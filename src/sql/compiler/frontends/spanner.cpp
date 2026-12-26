@@ -712,7 +712,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
   return statement;
 }
 
-void Parser::spannerViewDefinition(Statement &statement, DdlSyntax &ddl) {
+void Parser::spannerViewDefinition(Statement &statement, ModelDdl &ddl) {
   CstSpanGuard viewCst(*this, cst::SyntaxKind::ViewClause, current().range.begin);
   const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
   if (statement.kind != StatementKind::Create)
@@ -774,7 +774,7 @@ Parser::DmlGrammar SpannerPostgresParser::dmlGrammar() const {
   return grammar;
 }
 
-bool SpannerPostgresParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool SpannerPostgresParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("HIDDEN")) return false;
   if (column.visibility) fail("duplicate Spanner HIDDEN column option");
   column.visibility = ColumnVisibility{false, previous().range};
@@ -788,21 +788,21 @@ void Parser::spannerKeyword(std::string_view keyword, std::size_t ahead) {
     nameCompletionProbe_->keywords.emplace_back(keyword);
 }
 
-void Parser::noteSpannerTtlColumns(const DdlSyntax &ddl) {
+void Parser::noteSpannerTtlColumns(const ModelDdl &ddl) {
   if (!completionNameAhead()) return;
-  noteTableColumn(ddl.name);
+  QualifiedName target;
+  for (const auto &part : ddl.name) target.push_back({part, false, ddl.nameOrigin});
+  noteTableColumn(target);
   auto &columns = nameCompletionProbe_->ttlColumns.emplace();
   for (const auto &column : ddl.definitions) {
     checkStop(context_);
     const auto type = resolveDeclaredType(column.type,
         {context_.dialect, context_.options.extension}, TypeUse::Declaration).type;
-    if (possibleSpannerTtlColumn(&type))
-      columns.push_back(canonicalIdentifier(context_.dialect,
-          column.name.text, column.name.quoted));
+    if (possibleSpannerTtlColumn(&type)) columns.push_back(column.name);
   }
 }
 
-bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
+bool SpannerPostgresParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (!ddl.spannerTtl) {
     if (!ddl.spannerInterleave) spannerKeyword("INTERLEAVE IN");
@@ -820,15 +820,15 @@ bool SpannerPostgresParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-BasicSpannerInterleave<QualifiedName> Parser::spannerInterleaveClause() {
+BasicSpannerInterleave<std::vector<std::string>> Parser::spannerInterleaveClause() {
   const auto begin = current().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, begin);
   expect("INTERLEAVE");
   spannerKeyword("IN");
   expect("IN");
   spannerKeyword("PARENT");
-  BasicSpannerInterleave<QualifiedName> layout;
+  BasicSpannerInterleave<std::vector<std::string>> layout;
   layout.enforceParent = eat("PARENT");
-  layout.parent = referencedName(NameCompletionKind::Table);
+  layout.parent = canon(referencedName(NameCompletionKind::Table));
   if (layout.enforceParent) {
     spannerKeyword("ON DELETE");
     if (at("ON")) spannerKeyword("DELETE", 1);
@@ -852,23 +852,25 @@ BasicSpannerInterleave<QualifiedName> Parser::spannerInterleaveClause() {
   return layout;
 }
 
-bool SpannerGoogleSqlParser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &key) {
+bool SpannerGoogleSqlParser::customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &key) {
   if (key.kind != ConstraintKind::PrimaryKey) return false;
   if (key.name) fail("Spanner does not support naming the primary key");
   expect("(");
   if (!at(")")) do {
     syntaxNode();
-    key.columns.push_back(namePart());
+    const auto col = namePart();
+    key.columns.push_back(canon(col));
+    key.columnOrigins.push_back(col.range);
     auto &direction = key.spannerKeyDescending.emplace_back();
     if (eat("ASC")) direction = false;
     else if (eat("DESC")) direction = true;
-    if (cstRecorder_ && previous().range.end > key.columns.back().range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OrderItem, {key.columns.back().range.begin, previous().range.end});
+    if (cstRecorder_ && previous().range.end > col.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OrderItem, {col.range.begin, previous().range.end});
   } while (eat(","));
   expect(")");
   return true;
 }
 
-bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool SpannerGoogleSqlParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.orReplace || ddl.temporary || ddl.unlogged || ddl.unique)
     fail("invalid Spanner CREATE TABLE prefix");
@@ -916,7 +918,7 @@ bool SpannerGoogleSqlParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction action, std::size_t begin) {
+void SpannerGoogleSqlParser::rowDeletionPolicy(ModelDdl &ddl, SpannerTtlAction action, std::size_t begin) {
   CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
   expect("ROW");
   expect("DELETION");
@@ -930,8 +932,7 @@ void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction 
     expect("OLDER_THAN");
     expect("(");
     noteSpannerTtlColumns(ddl);
-    policy.column = namePart();
-    policy.columnOrigin = policy.column->range;
+    const auto col = namePart(); policy.column = canon(col); policy.columnOrigin = col.range;
     expect(",");
     spannerKeyword("INTERVAL");
     expect("INTERVAL"); const auto ivBegin = previous().range.begin;
@@ -951,7 +952,7 @@ void SpannerGoogleSqlParser::rowDeletionPolicy(DdlSyntax &ddl, SpannerTtlAction 
   policy.origin = {begin, previous().range.end};
 }
 
-bool SpannerGoogleSqlParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool SpannerGoogleSqlParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const auto begin = current().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::AlterAction, begin);
   if ((at("ADD") || at("REPLACE") || at("DROP")) && at("ROW", 1))
@@ -967,10 +968,10 @@ bool SpannerGoogleSqlParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   if (!at("ALTER") || !at("COLUMN", 1) || at("SET", 3) || at("DROP", 3)) return false;
   expect("ALTER");
   expect("COLUMN");
-  noteTableColumn(ddl.name);
+  { QualifiedName t; for (const auto &p : ddl.name) t.push_back({p, false, ddl.nameOrigin}); noteTableColumn(t); }
   auto &action = ddl.actions.emplace_back();
   action.kind = AlterKind::AlterType;
-  action.name = namePart();
+  action.name = canon(namePart());
   action.type = typeSpec();
   if (eat("NOT")) {
     expect("NULL");
@@ -981,15 +982,15 @@ bool SpannerGoogleSqlParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-void validateSpannerGoogleTable(Compilation &c, const ModelDdl &ddl, const DdlSyntax &syntax) {
+void validateSpannerGoogleTable(Compilation &c, const ModelDdl &ddl) {
   std::map<std::string_view, std::size_t, std::less<>> columns;
   std::set<std::string> foldedColumns;
-  for (std::size_t i = 0; i < syntax.definitions.size(); ++i) {
+  for (std::size_t i = 0; i < ddl.definitions.size(); ++i) {
     checkStop(c);
-    const auto &column = syntax.definitions[i];
-    const std::string_view name = column.name.text;
+    const auto &column = ddl.definitions[i];
+    const std::string_view name = column.name;
     if (!foldedColumns.insert(asciiUpper(name)).second)
-      c.report(DiagnosticCode::InvalidQueryShape, column.name.range, "duplicate Spanner column: " + std::string(name));
+      c.report(DiagnosticCode::InvalidQueryShape, column.origin, "duplicate Spanner column: " + std::string(name));
     columns.emplace(name, i);
     if (column.nullable == true)
       c.report(DiagnosticCode::InvalidQueryShape, column.nullabilityOrigin, "Spanner columns are nullable by default; use NOT NULL for a constraint");
@@ -997,7 +998,7 @@ void validateSpannerGoogleTable(Compilation &c, const ModelDdl &ddl, const DdlSy
       if (constraint.kind != ConstraintKind::PrimaryKey || constraint.name)
         c.report(DiagnosticCode::InvalidQueryShape, constraint.origin, "only an unnamed PRIMARY KEY can be declared inline in Spanner");
   }
-  const BasicConstraint<NamePart, QualifiedName> *primary = nullptr;
+  const BasicConstraint<std::string, std::vector<std::string>> *primary = nullptr;
   const auto collect = [&](const auto &constraints) {
     for (const auto &constraint : constraints) {
       if (constraint.kind == ConstraintKind::Unique)
@@ -1009,31 +1010,32 @@ void validateSpannerGoogleTable(Compilation &c, const ModelDdl &ddl, const DdlSy
         primary = &constraint;
     }
   };
-  for (const auto &column : syntax.definitions) collect(column.constraints);
-  collect(syntax.constraints);
+  for (const auto &column : ddl.definitions) collect(column.constraints);
+  collect(ddl.constraints);
   if (!primary) return;
   if (primary->columns.size() > 16)
     c.report(DiagnosticCode::InvalidQueryShape, primary->origin, "Spanner primary keys support at most 16 columns");
   std::set<std::string_view> used;
-  for (const auto &part : primary->columns) {
+  for (std::size_t i = 0; i < primary->columns.size(); ++i) {
     checkStop(c);
-    const std::string_view name = part.text;
+    const std::string_view name = primary->columns[i];
+    const SourceRange origin = i < primary->columnOrigins.size() ? primary->columnOrigins[i] : primary->origin;
     const auto column = columns.find(name);
     if (column == columns.end()) {
-      c.report(DiagnosticCode::UnknownColumn, part.range, "unknown Spanner primary-key column: " + std::string(name));
+      c.report(DiagnosticCode::UnknownColumn, origin, "unknown Spanner primary-key column: " + std::string(name));
       continue;
     }
     if (!used.insert(name).second)
-      c.report(DiagnosticCode::InvalidQueryShape, part.range, "duplicate Spanner primary-key column: " + std::string(name));
+      c.report(DiagnosticCode::InvalidQueryShape, origin, "duplicate Spanner primary-key column: " + std::string(name));
     const auto &type = ddl.definitions[column->second].type;
     const auto resolved = resolveDeclaredType(type, c.model.sourceProfile(), TypeUse::Declaration);
     if (resolved.type.arrayDimensions || (type.name.size() == 1 &&
         (asciiUpper(type.name.front()) == "JSON" || asciiUpper(type.name.front()) == "FLOAT32")))
-      c.report(DiagnosticCode::InvalidQueryShape, part.range, "Spanner primary keys cannot use this column type");
+      c.report(DiagnosticCode::InvalidQueryShape, origin, "Spanner primary keys cannot use this column type");
   }
 }
 
-void SpannerPostgresParser::ttl(DdlSyntax &ddl, SpannerTtlAction action, std::size_t begin) {
+void SpannerPostgresParser::ttl(ModelDdl &ddl, SpannerTtlAction action, std::size_t begin) {
   CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, begin);
   expect("TTL");
   auto &policy = ddl.spannerTtl.emplace();
@@ -1049,13 +1051,12 @@ void SpannerPostgresParser::ttl(DdlSyntax &ddl, SpannerTtlAction action, std::si
     spannerKeyword("ON");
     expect("ON");
     noteSpannerTtlColumns(ddl);
-    policy.column = namePart();
-    policy.columnOrigin = policy.column->range;
+    const auto col = namePart(); policy.column = canon(col); policy.columnOrigin = col.range;
   }
   policy.origin = {begin, previous().range.end};
 }
 
-bool SpannerPostgresParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool SpannerPostgresParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("TTL", 1)) return false;
   const auto begin = current().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::AlterAction, begin);
   if (eat("ADD")) ttl(ddl, SpannerTtlAction::Add, begin);
@@ -1066,13 +1067,13 @@ bool SpannerPostgresParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-void SpannerPostgresParser::customIndexTail(DdlSyntax &ddl) {
+void SpannerPostgresParser::customIndexTail(ModelDdl &ddl) {
   if (!eat("INTERLEAVE")) return;
   const auto begin = previous().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, begin);
   spannerKeyword("IN");
   expect("IN");
   auto &layout = ddl.spannerIndexInterleave.emplace();
-  layout.parent = referencedName(NameCompletionKind::Table);
+  layout.parent = canon(referencedName(NameCompletionKind::Table));
   layout.origin = {begin, previous().range.end};
 }
 
@@ -1082,12 +1083,9 @@ void SpannerPostgresParser::validateDialectStatement(const Statement &statement)
     fail("Spanner requires a persistent CREATE TABLE", DiagnosticCode::UnsupportedSyntax);
   if (statement.kind == StatementKind::Alter && statement.ddl && statement.ddl->object == ObjectKind::Table) {
     const auto &actions = statement.ddl->actions;
-    const auto normalizedName = [&](const NamePart &name) {
-      return canonicalIdentifier(context_.dialect, name.text, name.quoted);
-    };
     const bool combinedAlter = actions.size() == 2 && actions[0].kind == AlterKind::AlterType &&
         (actions[1].kind == AlterKind::SetNotNull || actions[1].kind == AlterKind::DropNotNull) &&
-        actions[0].name && actions[1].name && normalizedName(*actions[0].name) == normalizedName(*actions[1].name);
+        actions[0].name && actions[1].name && *actions[0].name == *actions[1].name;
     if (actions.size() > 1 && !combinedAlter) {
       context_.report(DiagnosticCode::UnsupportedSyntax, actions[1].origin,
                       "Spanner permits a second ALTER action only to change nullability after retyping the same column");

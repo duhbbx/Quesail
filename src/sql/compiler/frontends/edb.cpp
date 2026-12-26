@@ -164,7 +164,7 @@ Statement EdbAdvancedServerParser::sessionStatement() {
   return statement;
 }
 
-bool EdbAdvancedServerParser::customTableOption(DdlSyntax &ddl) {
+bool EdbAdvancedServerParser::customTableOption(ModelDdl &ddl) {
   if (!at("WITH") || !at("(", 1)) return false;
   if (!at("ROWIDS", 2)) return false;
   const auto begin = take().range.begin;

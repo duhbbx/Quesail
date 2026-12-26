@@ -81,7 +81,7 @@ ExprId MonetDbParser::postfix(ExprId base) {
   return base;
 }
 
-void MonetDbParser::tableStorePrefix(DdlSyntax &ddl) {
+void MonetDbParser::tableStorePrefix(ModelDdl &ddl) {
   if ((at("ORDERED") || at("IMPRINTS")) && at("INDEX", 1)) {
     if (ddl.unique) fail("MonetDB UNIQUE is available only for unqualified CREATE INDEX");
     auto &index = ddl.emplaceExt<MonetDbIndexSyntax>();
@@ -98,26 +98,27 @@ void MonetDbParser::tableStorePrefix(DdlSyntax &ddl) {
   if (cstRecorder_ && layout.origin.end > layout.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, layout.origin);
 }
 
-bool MonetDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool MonetDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
   if (ddl.name.size() != 1 || ddl.orReplace || ddl.temporary || ddl.unlogged)
     fail("MonetDB index names are unqualified and inherit the table schema");
   auto &index = ddl.ensureExt<MonetDbIndexSyntax>();
-  if (index.kind == MonetDbIndexKind::Declared) index.origin = ddl.name.front().range;
+  if (index.kind == MonetDbIndexKind::Declared) index.origin = ddl.nameOrigin;
   index.uniqueSpelling = ddl.unique;
   ddl.unique = false;
   expect("ON");
-  ddl.indexedTable = referencedName(NameCompletionKind::Table);
+  const auto table = referencedName(NameCompletionKind::Table);
+  setDdlIndexedTable(ddl, context_.dialect, table);
   if (ddl.indexedTable.size() > 2) fail("MonetDB index tables accept at most one schema qualifier");
-  index.tableOrigin = {ddl.indexedTable.front().range.begin, previous().range.end};
+  index.tableOrigin = {table.front().range.begin, previous().range.end};
   expect("(");
   do {
     if (ddl.keys.size() >= context_.options.limits.columnsPerQuery)
       fail("MonetDB index column limit exceeded", DiagnosticCode::ResourceLimit);
     if (completionNameAhead()) noteTableColumn(ddl.indexedTable);
     const auto name = namePart();
-    StandaloneIndexElement<QualifiedName> key;
+    StandaloneIndexElement<std::vector<std::string>> key;
     key.expression = node(ExprKind::Name, name.range, {}, {name}, {});
     ddl.keys.push_back(std::move(key));
   } while (eat(","));
@@ -139,7 +140,7 @@ void MonetDbParser::validateDialectStatement(const Statement &statement) {
     context_.report(DiagnosticCode::ExpectedToken, statement.range, "MonetDB DROP INDEX accepts one name with an optional schema");
 }
 
-bool MonetDbParser::customTableOption(DdlSyntax &ddl) {
+bool MonetDbParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("PARTITION")) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   if (!ddl.monetDbTable || ddl.monetDbTable->kind != Kind::Merge)
@@ -167,7 +168,7 @@ bool MonetDbParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-void MonetDbParser::createTableQueryTail(DdlSyntax &ddl) {
+void MonetDbParser::createTableQueryTail(ModelDdl &ddl) {
   if (at("WITH") && (at("DATA", 1) || at("NO", 1))) {
     take();
     ddl.withNoData = eat("NO");
@@ -176,7 +177,7 @@ void MonetDbParser::createTableQueryTail(DdlSyntax &ddl) {
   customTableOption(ddl);
 }
 
-bool MonetDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool MonetDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("SET") && (at("READ", 1) || at("INSERT", 1))) {
     const auto begin = take().range.begin;
@@ -203,8 +204,9 @@ bool MonetDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   link.action = at("ADD") ? Action::Add : at("SET") ? Action::Set : Action::Drop;
   link.origin.begin = take().range.begin;
   expect("TABLE");
-  link.relation = referencedName(NameCompletionKind::Table);
-  link.relationOrigin = {link.relation.front().range.begin, previous().range.end};
+  const auto rel = referencedName(NameCompletionKind::Table);
+  link.relation = canon(rel);
+  link.relationOrigin = {rel.front().range.begin, previous().range.end};
   if (link.action == Action::Drop) {
     link.cascade = eat("CASCADE");
     if (!link.cascade) link.restrict = eat("RESTRICT");

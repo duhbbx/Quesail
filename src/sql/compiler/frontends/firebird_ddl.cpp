@@ -275,14 +275,14 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
   return std::nullopt;
 }
 
-bool FirebirdParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName> &col) {
+bool FirebirdParser::customColumnType(BasicColumnSpec<std::string, std::vector<std::string>> &col) {
   if (!at("COMPUTED") && !(at("GENERATED") && at("ALWAYS", 1) && at("AS", 2))) return false;
   setTypeName(col.type, context_.dialect, {{"COMPUTED", false, current().range}});
   col.type.origin = current().range;
   return true;
 }
 
-void FirebirdParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &col) {
+void FirebirdParser::columnTypeOptions(BasicColumnSpec<std::string, std::vector<std::string>> &col) {
   const auto cstBegin = current().range.begin;
   bool anyOpt = false;
   if (col.type.name.size() == 1 && !col.type.isQuoted(0) &&
@@ -315,7 +315,7 @@ void FirebirdParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> 
   if (anyOpt && cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, {cstBegin, previous().range.end});
 }
 
-bool FirebirdParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &col) {
+bool FirebirdParser::customColumnGeneration(BasicColumnSpec<std::string, std::vector<std::string>> &col) {
   if (!eat("COMPUTED")) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   eat("BY");
@@ -325,7 +325,7 @@ bool FirebirdParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedN
   return true;
 }
 
-void FirebirdParser::sequenceOptions(DdlSyntax &d, bool alter) {
+void FirebirdParser::sequenceOptions(ModelDdl &d, bool alter) {
   const auto cstBegin = current().range.begin;
   const auto initialCount = d.sequenceOptions.size();
   while (true) {
@@ -347,7 +347,7 @@ void FirebirdParser::sequenceOptions(DdlSyntax &d, bool alter) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 
-bool FirebirdParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
+bool FirebirdParser::alterDialectTableAction(const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &action) {
   const auto cstBegin = current().range.begin;
   if (eat("SET") && at("SQL") && at("SECURITY", 1)) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, cstBegin);
@@ -367,7 +367,7 @@ bool FirebirdParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, cstBegin);
   take(); // ALTER
   eat("COLUMN");
-  action.name = namePart();
+  action.name = canon(namePart());
   if (eat("TYPE")) {
     action.kind = AlterKind::AlterType;
     action.type = typeSpec();
@@ -378,7 +378,7 @@ bool FirebirdParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction
   }
   if (eat("TO")) {
     action.kind = AlterKind::RenameColumn;
-    action.newName = namePart();
+    action.newName = canon(namePart());
     return true;
   }
   if (eat("POSITION")) {

@@ -5,7 +5,7 @@
 
 namespace quesail::sql::compiler {
 namespace {
-BasicMppTableLayout<NamePart> &mppLayout(DdlSyntax &ddl, std::size_t start) {
+BasicMppTableLayout<std::string> &mppLayout(ModelDdl &ddl, std::size_t start) {
   if (!ddl.mppLayout) {
     ddl.mppLayout.emplace();
     ddl.mppLayout->origin.begin = start;
@@ -214,7 +214,7 @@ void InformixParser::pagination(SelectStatement &query) {
   if (query.limit.syntax == LimitSyntax::None) query.limit.syntax = LimitSyntax::LimitOffset;
 }
 
-bool InformixParser::customTableOption(DdlSyntax &ddl) {
+bool InformixParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("WITH") || !at("NO", 1) || !at("LOG", 2)) return false;
   if (!ddl.temporary)
     fail("Informix WITH NO LOG requires a temporary table", DiagnosticCode::InvalidQueryShape);
@@ -261,7 +261,7 @@ void VerticaParser::pagination(SelectStatement &query) {
   query.limit = {};
 }
 
-bool VerticaParser::customTableOption(DdlSyntax &ddl) {
+bool VerticaParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("ORDER") || at("SEGMENTED") || at("UNSEGMENTED"))) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &layout = mppLayout(ddl, current().range.begin);
@@ -271,7 +271,9 @@ bool VerticaParser::customTableOption(DdlSyntax &ddl) {
     do {
       if (layout.sortColumns.size() >= context_.options.limits.columnsPerQuery)
         fail("table sorting key limit exceeded", DiagnosticCode::ResourceLimit);
-      layout.sortColumns.push_back(namePart());
+      const auto part = namePart();
+      layout.sortColumns.push_back(canon(part));
+      layout.sortOrigins.push_back(part.range);
     } while (eat(","));
   } else {
     if (layout.segmentation || layout.replicated) fail("duplicate Vertica segmentation option");
@@ -310,7 +312,7 @@ void TeradataParser::selectPrefix(SelectStatement &query) {
   query.limit.syntax = LimitSyntax::Top;
 }
 
-void TeradataParser::tableStorePrefix(DdlSyntax &ddl) {
+void TeradataParser::tableStorePrefix(ModelDdl &ddl) {
   if ((at("SET") || at("MULTISET")) && (at("TABLE", 1) || at("GLOBAL", 1) || at("VOLATILE", 1))) {
     ddl.teradataMultiset = at("MULTISET");
     take();
@@ -342,9 +344,18 @@ bool TeradataParser::ctasColumnListAhead() const {
   return false;
 }
 
-bool TeradataParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool TeradataParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("AS") && !ctasColumnListAhead())) return false;
-  if (at("(")) columnList(ddl.columns);
+  if (at("(")) {
+    expect("(");
+    do {
+      syntaxNode();
+      const auto part = namePart();
+      ddl.columns.push_back(canon(part));
+      ddl.parseOrigins.ensure().columns.push_back(part.range);
+    } while (eat(","));
+    expect(")");
+  }
   auto &ctas = ddl.teradataCtas.emplace();
   ctas.origin.begin = current().range.begin;
   expect("AS");
@@ -401,7 +412,7 @@ bool TeradataParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   return true;
 }
 
-bool TeradataParser::customTableOption(DdlSyntax &ddl) {
+bool TeradataParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("ON") && at("COMMIT", 1)) {
     if (!ddl.onCommit.empty()) fail("duplicate Teradata ON COMMIT clause");
@@ -429,8 +440,15 @@ bool TeradataParser::customTableOption(DdlSyntax &ddl) {
   layout.primaryIndex = none ? TeradataPrimaryIndex::None
       : unique ? TeradataPrimaryIndex::Unique : TeradataPrimaryIndex::NonUnique;
   if (!none) {
-    if (!at("(")) layout.primaryIndexName = namePart();
-    columnList(layout.distributionColumns);
+    if (!at("(")) layout.primaryIndexName = canon(namePart());
+    expect("(");
+    do {
+      syntaxNode();
+      const auto part = namePart();
+      layout.distributionColumns.push_back(canon(part));
+      layout.distributionOrigins.push_back(part.range);
+    } while (eat(","));
+    expect(")");
   }
   layout.origin.end = previous().range.end;
   return true;
@@ -929,7 +947,7 @@ void ExasolParser::pagination(SelectStatement &query) {
   if (at("PREFERRING")) fail("Exasol PREFERRING must precede ORDER BY and LIMIT");
 }
 
-bool ExasolParser::customTableElement(DdlSyntax &ddl) {
+bool ExasolParser::customTableElement(ModelDdl &ddl) {
   if (!(at("DISTRIBUTE") || at("PARTITION")) || !at("BY", 1)) return false;
   CstSpanGuard cstGuard(*this, at("PARTITION") ? cst::SyntaxKind::PartitionClause : cst::SyntaxKind::OptionClause, current().range.begin);
   auto &layout = mppLayout(ddl, current().range.begin);
@@ -937,11 +955,14 @@ bool ExasolParser::customTableElement(DdlSyntax &ddl) {
   if (!distribute) expect("PARTITION");
   expect("BY");
   auto &columns = distribute ? layout.distributionColumns : layout.partitionColumns;
+  auto &origins = distribute ? layout.distributionOrigins : layout.partitionOrigins;
   if (!columns.empty()) fail("duplicate Exasol table placement clause");
   do {
     if (columns.size() >= context_.options.limits.columnsPerQuery)
       fail("table placement key limit exceeded", DiagnosticCode::ResourceLimit);
-    columns.push_back(namePart());
+    const auto part = namePart();
+    columns.push_back(canon(part));
+    origins.push_back(part.range);
     if (!at(",") || (at("DISTRIBUTE", 1) || at("PARTITION", 1))) break;
     take();
   } while (true);

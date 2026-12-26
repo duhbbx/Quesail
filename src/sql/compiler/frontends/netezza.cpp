@@ -83,7 +83,7 @@ ExprId NetezzaParser::postfix(ExprId value) {
   return Parser::postfix(value);
 }
 
-bool NetezzaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool NetezzaParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.name.empty() || ddl.name.size() > 3 || ddl.unlogged || ddl.orReplace)
     fail("Netezza expects a database, schema and table name for CREATE TABLE");
@@ -94,7 +94,9 @@ bool NetezzaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
         syntaxNode();
         if (ddl.columns.size() >= context_.options.limits.columnsPerQuery)
           fail("Netezza CTAS name count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
-        ddl.columns.push_back(namePart());
+        const auto part = namePart();
+        ddl.columns.push_back(canon(part));
+        ddl.parseOrigins.ensure().columns.push_back(part.range);
       } while (eat(","));
     } else {
       do {
@@ -133,13 +135,13 @@ bool NetezzaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     spec.rowSecurity = true;
   }
   if (customAliasBoundary()) fail("duplicate or misplaced Netezza table option");
-  spec.origin = {ddl.name.front().range.begin, previous().range.end};
+  spec.origin = {ddl.nameOrigin.begin, previous().range.end};
   advisoryConstraints(ddl.constraints);
   for (auto &column : ddl.definitions) advisoryConstraints(column.constraints);
   return true;
 }
 
-void NetezzaParser::placement(DdlSyntax &ddl, bool distribution) {
+void NetezzaParser::placement(ModelDdl &ddl, bool distribution) {
   const auto start = take().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, start);
   expect("ON");
@@ -159,12 +161,15 @@ void NetezzaParser::placement(DdlSyntax &ddl, bool distribution) {
       eat("HASH");
     }
     auto &keys = distribution ? layout.distributionColumns : layout.sortColumns;
+    auto &origins = distribution ? layout.distributionOrigins : layout.sortOrigins;
     expect("(");
     do {
       if (keys.size() == 4)
         fail("Netezza distribution and organization accept at most four columns",
              DiagnosticCode::InvalidQueryShape);
-      keys.push_back(namePart());
+      const auto part = namePart();
+      keys.push_back(canon(part));
+      origins.push_back(part.range);
     } while (eat(","));
     expect(")");
   }
@@ -189,7 +194,7 @@ std::uint64_t NetezzaParser::retention(bool temporary) {
   return days;
 }
 
-bool NetezzaParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool NetezzaParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("ORGANIZE") || at("BACKUP") || at("DATA_VERSION_RETENTION_TIME"))) return false;
   auto &spec = ddl.emplaceExt<NetezzaTableOptions>();

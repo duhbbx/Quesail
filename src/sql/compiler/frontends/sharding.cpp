@@ -5,7 +5,7 @@
 #include <set>
 
 namespace quesail::sql::compiler {
-bool TdSqlParser::customTableOption(DdlSyntax &ddl) {
+bool TdSqlParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("SHARDKEY")) return false;
   if (ddl.sharding) fail("duplicate TDSQL SHARDKEY clause");
   auto &layout = ddl.sharding.emplace();
@@ -15,14 +15,15 @@ bool TdSqlParser::customTableOption(DdlSyntax &ddl) {
   if (eat("NOSHARDKEY_ALLSET")) layout.placement = ShardPlacement::Broadcast;
   else {
     layout.placement = ShardPlacement::Hash;
-    layout.key = namePart();
-    layout.keyOrigin = layout.key->range;
+    const auto key = namePart();
+    layout.key = canon(key);
+    layout.keyOrigin = key.range;
   }
   layout.origin.end = previous().range.end;
   return true;
 }
 
-bool OpenTenBaseParser::customTableOption(DdlSyntax &ddl) {
+bool OpenTenBaseParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("DISTRIBUTE") || (at("TO") && at("GROUP", 1)))) return false;
   if (ddl.sharding) fail("duplicate or misplaced OpenTenBase distribution clause");
   auto &layout = ddl.sharding.emplace();
@@ -35,20 +36,21 @@ bool OpenTenBaseParser::customTableOption(DdlSyntax &ddl) {
       expect("SHARD");
       layout.placement = ShardPlacement::Shard;
       expect("(");
-      layout.key = namePart();
-      layout.keyOrigin = layout.key->range;
+      const auto key = namePart();
+      layout.key = canon(key);
+      layout.keyOrigin = key.range;
       expect(")");
     }
   }
   if (eat("TO")) {
     expect("GROUP");
-    layout.group = namePart();
+    layout.group = canon(namePart());
   }
   layout.origin.end = previous().range.end;
   return true;
 }
 
-void PolarDbXParser::tableStorePrefix(DdlSyntax &ddl) {
+void PolarDbXParser::tableStorePrefix(ModelDdl &ddl) {
   if (at("PARTITION") && at("TABLE", 1)) {
     if (ddl.temporary) fail("temporary tables cannot use PolarDB-X auto partitioning", DiagnosticCode::InvalidQueryShape);
     ddl.polarDbXPartitionPrefix = take().range;
@@ -67,13 +69,13 @@ bool PolarDbXParser::customInlineIndexAhead(std::size_t offset) const {
   return indexKind(offset) && (at("INDEX", offset + 1) || at("KEY", offset + 1));
 }
 
-bool PolarDbXParser::takeGlobalIndexPrefix(DdlSyntax &ddl) {
+bool PolarDbXParser::takeGlobalIndexPrefix(ModelDdl &ddl) {
   const bool unique = at("UNIQUE");
   const std::size_t offset = unique ? 1 : 0;
   const auto kind = indexKind(offset);
   if (!kind || !at("INDEX", offset + 1)) return false;
   if (unique) take();
-  auto index = std::make_shared<BasicPolarDbXIndex<NamePart>>();
+  auto index = std::make_shared<BasicPolarDbXIndex<std::string>>();
   index->kind = *kind;
   index->origin = take().range;
   ddl.polarDbXIndex = std::move(index);
@@ -81,7 +83,7 @@ bool PolarDbXParser::takeGlobalIndexPrefix(DdlSyntax &ddl) {
   return true;
 }
 
-BasicTableIndex<NamePart> PolarDbXParser::customInlineIndex(const DdlSyntax &ddl) {
+BasicTableIndex<std::string> PolarDbXParser::customInlineIndex(const ModelDdl &ddl) {
   const auto start = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::IndexDef, start);
   const bool unique = eat("UNIQUE");
@@ -98,7 +100,7 @@ BasicTableIndex<NamePart> PolarDbXParser::customInlineIndex(const DdlSyntax &ddl
   return index;
 }
 
-void PolarDbXParser::customIndexTail(DdlSyntax &ddl) {
+void PolarDbXParser::customIndexTail(ModelDdl &ddl) {
   if (!ddl.polarDbXIndex) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   ddl.polarDbXIndex = indexTail(ddl.polarDbXIndex->kind, ddl.polarDbXIndex->origin, false);
@@ -114,9 +116,9 @@ void PolarDbXParser::customIndexTail(DdlSyntax &ddl) {
   }
 }
 
-std::shared_ptr<const BasicPolarDbXIndex<NamePart>> PolarDbXParser::indexTail(
+std::shared_ptr<const BasicPolarDbXIndex<std::string>> PolarDbXParser::indexTail(
     PolarDbXIndexKind kind, SourceRange prefix, bool temporary) {
-  auto index = std::make_shared<BasicPolarDbXIndex<NamePart>>();
+  auto index = std::make_shared<BasicPolarDbXIndex<std::string>>();
   index->kind = kind;
   index->origin = prefix;
   if (kind == PolarDbXIndexKind::Local && (at("COVERING") || at("PARTITION") || at("DBPARTITION")))
@@ -129,7 +131,7 @@ std::shared_ptr<const BasicPolarDbXIndex<NamePart>> PolarDbXParser::indexTail(
       if (index->coveringColumns.size() >= context_.options.limits.columnsPerQuery)
         fail("COVERING column limit exceeded", DiagnosticCode::ResourceLimit);
       const auto column = namePart();
-      index->coveringColumns.push_back(column);
+      index->coveringColumns.push_back(canon(column));
       index->coveringOrigins.push_back(column.range);
     } while (eat(","));
     expect(")");
@@ -141,8 +143,8 @@ std::shared_ptr<const BasicPolarDbXIndex<NamePart>> PolarDbXParser::indexTail(
   return index;
 }
 
-BasicDrdsPartitionRule<NamePart> PolarDbXParser::partitionRule(bool database) {
-  BasicDrdsPartitionRule<NamePart> rule;
+BasicDrdsPartitionRule<std::string> PolarDbXParser::partitionRule(bool database) {
+  BasicDrdsPartitionRule<std::string> rule;
   rule.origin.begin = current().range.begin;
   if (current().kind != TokenKind::Word) fail("expected a PolarDB-X DRDS partition function");
   rule.algorithm = asciiUpper(current().value);
@@ -157,24 +159,27 @@ BasicDrdsPartitionRule<NamePart> PolarDbXParser::partitionRule(bool database) {
   take();
   expect("(");
   if (!(database && rule.algorithm == "HASH" && at(")"))) {
-    rule.columns.push_back(namePart());
+    const auto first = namePart();
+    rule.columns.push_back(canon(first));
+    rule.columnOrigins.push_back(first.range);
     if (rule.algorithm == "RANGE_HASH") {
       expect(",");
-      rule.columns.push_back(namePart());
+      const auto second = namePart();
+      rule.columns.push_back(canon(second));
+      rule.columnOrigins.push_back(second.range);
     }
     if (rule.algorithm == "RANGE_HASH" || rule.algorithm == "RIGHT_SHIFT") {
       expect(",");
       rule.argument = ddlUnsignedInteger();
     }
   }
-  for (const auto &column : rule.columns) rule.columnOrigins.push_back(column.range);
   expect(")");
   rule.origin.end = previous().range.end;
   return rule;
 }
 
-BasicDrdsLayout<NamePart> PolarDbXParser::drdsPartition() {
-  BasicDrdsLayout<NamePart> drds;
+BasicDrdsLayout<std::string> PolarDbXParser::drdsPartition() {
+  BasicDrdsLayout<std::string> drds;
   CstSpanGuard cst(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   expect("DBPARTITION");
   expect("BY");
@@ -191,7 +196,7 @@ BasicDrdsLayout<NamePart> PolarDbXParser::drdsPartition() {
   return drds;
 }
 
-bool PolarDbXParser::databaseOption(DdlSyntax &ddl) {
+bool PolarDbXParser::databaseOption(ModelDdl &ddl) {
   if (!(at("MODE") || at("PARTITION_MODE") || at("DEFAULT_SINGLE") || at("LOCALITY"))) return false;
   auto options = ddl.polarDbXDatabase
       ? std::make_shared<PolarDbXDatabaseOptions>(*ddl.polarDbXDatabase)
@@ -227,7 +232,7 @@ bool PolarDbXParser::databaseOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool PolarDbXParser::customTableOption(DdlSyntax &ddl) {
+bool PolarDbXParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Schema) return databaseOption(ddl);
   if (ddl.object != ObjectKind::Table) return false;
   if (!ddl.definitions.empty() && at("PARTITION") && at("BY", 1)) {

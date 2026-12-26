@@ -82,7 +82,7 @@ Statement DamengParser::sessionStatement() {
   return statement;
 }
 
-bool DamengParser::customTableOption(DdlSyntax &ddl) {
+bool DamengParser::customTableOption(ModelDdl &ddl) {
   if (damengStorageOption(ddl)) return true;
   const auto cstBegin = current().range.begin;
   if (at("COMPRESS")) {
@@ -115,7 +115,7 @@ bool DamengParser::customTableOption(DdlSyntax &ddl) {
   return OracleParser::customTableOption(ddl);
 }
 
-void DamengParser::customIndexTail(DdlSyntax &ddl) {
+void DamengParser::customIndexTail(ModelDdl &ddl) {
   const auto cstBegin = current().range.begin;
   damengStorageOption(ddl);
   while (at("LEXER") || at("SYNC")) {
@@ -136,7 +136,7 @@ void DamengParser::customIndexTail(DdlSyntax &ddl) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 
-bool DamengParser::damengStorageOption(DdlSyntax &ddl) {
+bool DamengParser::damengStorageOption(ModelDdl &ddl) {
   if (!at("STORAGE")) return false;
   if (ddl.damengStorage) fail("duplicate Dameng STORAGE clause");
   const auto begin = current().range.begin;
@@ -145,7 +145,7 @@ bool DamengParser::damengStorageOption(DdlSyntax &ddl) {
   expect("(");
   if (at(")")) fail("Dameng STORAGE clause cannot be empty");
 
-  BasicDamengStorage<NamePart> storage;
+  BasicDamengStorage<std::string> storage;
   const auto positiveInteger = [&](std::string_view option) {
     const auto value = ddlUnsignedInteger();
     if (value == 0)
@@ -186,7 +186,7 @@ bool DamengParser::damengStorageOption(DdlSyntax &ddl) {
     if (eat("ON")) {
       context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.tablespace) fail("duplicate ON in Dameng STORAGE clause");
-      storage.tablespace = namePart();
+      storage.tablespace = canon(namePart());
     } else if (eat("CLUSTERBTR")) {
       context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.clusterBtr) fail("duplicate CLUSTERBTR in Dameng STORAGE clause");
@@ -293,11 +293,11 @@ bool DamengParser::damengStorageOption(DdlSyntax &ddl) {
   } while (eat(","));
   expect(")");
   storage.origin = {begin, previous().range.end};
-  ddl.damengStorage = std::make_shared<const BasicDamengStorage<NamePart>>(std::move(storage));
+  ddl.damengStorage = std::make_shared<const BasicDamengStorage<std::string>>(std::move(storage));
   return true;
 }
 
-bool DamengParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool DamengParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
   return damengAutoIncrementOption(ddl);

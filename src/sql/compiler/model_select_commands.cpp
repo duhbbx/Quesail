@@ -1090,7 +1090,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
                  view.action != OracleViewAction::ReadWrite) {
         const auto previousSchema = names.schema;
         if (target.size() == 2) names.schema = target.front();
-        validateOracleViewKeys(c, *s.ddl, *m.ddl, names, catalog, existing ? &*existing : nullptr);
+        validateOracleViewKeys(c, *m.ddl, names, catalog, existing ? &*existing : nullptr);
         names.schema = previousSchema;
         if (existing) {
           if (const auto error = alterOracleViewConstraints(*existing, view))
@@ -1098,10 +1098,10 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
         }
       }
     }
-    if (isDb2ForI(c.options.extension)) validateDb2iNames(c, *s.ddl, *m.ddl);
+    if (isDb2ForI(c.options.extension)) validateDb2iNames(c, *m.ddl);
     if (m.ddl->couchbaseNamespace)
       bind(m, m.ddl->couchbaseNamespace->options, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
-    if (const auto &native = s.ddl->trino) {
+    if (const auto &native = m.ddl->trino) {
       const auto option = [&](ExprId value) {
         if (const auto range = trinoColumnOrQuery(c, value))
           c.report(DiagnosticCode::InvalidQueryShape, *range,
@@ -1110,11 +1110,10 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
       for (const auto &property : native->properties) option(property.value);
       for (const auto &column : native->columnProperties)
         for (const auto &property : column.second) option(property.value);
-      for (const auto &column : s.ddl->definitions) option(column.defaultValue);
+      for (const auto &column : m.ddl->definitions) option(column.defaultValue);
       if (catalog)
         for (const auto &like : native->likes) {
-          const auto name = qualified(c, like.table);
-          if (!catalog->findTable(names, name) && catalog->tableLookupComplete(names, name))
+          if (!catalog->findTable(names, like.table) && catalog->tableLookupComplete(names, like.table))
             c.report(DiagnosticCode::UnknownTable, like.origin, "table used by Trino LIKE is not in the supplied catalog");
         }
     }
@@ -1126,10 +1125,13 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
          (ddl.object == ObjectKind::Table && s.kind != StatementKind::Create &&
           sqlServerTriggerRowsetName(ddl.name)));
     if (transitionDdl) {
-      const auto &host = ddl.object == ObjectKind::Index ? s.ddl->indexedTable : s.ddl->name;
-      if (!host.empty())
-        c.report(DiagnosticCode::InvalidQueryShape, {host.front().range.begin, host.back().range.end},
+      const auto &host = ddl.object == ObjectKind::Index ? ddl.indexedTable : ddl.name;
+      if (!host.empty()) {
+        const SourceRange hostOrigin = ddl.object == ObjectKind::Index
+            ? (ddl.parseOrigins ? ddl.parseOrigins->indexedTable : ddl.nameOrigin) : ddl.nameOrigin;
+        c.report(DiagnosticCode::InvalidQueryShape, hostOrigin,
                  "SQL Server trigger rowsets cannot be modified by DDL");
+      }
     }
     if (ddl.snowflakeClone) {
       const auto &clone = *ddl.snowflakeClone;
@@ -1138,8 +1140,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
       if (!clone.snapshot && ddl.object == ObjectKind::Table && catalog &&
           !(ddl.ifNotExists && catalog->findTable(names, ddl.name))) {
         const auto relation = catalog->findTable(names, clone.source);
-        const auto &source = s.ddl->snowflakeClone->source;
-        const SourceRange origin{source.front().range.begin, source.back().range.end};
+        const SourceRange origin = clone.sourceOrigin.end ? clone.sourceOrigin : clone.origin;
         if (!relation && catalog->tableLookupComplete(names, clone.source))
           c.report(DiagnosticCode::UnknownTable, origin, "Snowflake clone source table was not found");
         else if (relation && relation->kindKnown && relation->kind != ObjectKind::Table)
@@ -1151,20 +1152,19 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
       bind(m, ddl.verticaProjection->lower, {}, false, ctes, {}, pendingQueries, noRelations);
       bind(m, ddl.verticaProjection->upper, {}, false, ctes, {}, pendingQueries, noRelations);
     }
-    if (ddl.db2BusinessPeriod) validateDb2BusinessPeriod(c, *s.ddl, ddl);
+    if (ddl.db2BusinessPeriod) validateDb2BusinessPeriod(c, ddl);
     if (ddl.athenaTable) validateAthenaTable(c, ddl);
     if (ddl.athenaPartitionChange) validateAthenaPartitionChange(c, m, catalog);
     if (ddl.hasExt<SapAseTableLock>() && s.kind == StatementKind::Alter && catalog) {
       const auto relation = catalog->findTable(names, ddl.name);
-      const auto &target = s.ddl->name;
-      const SourceRange origin{target.front().range.begin, target.back().range.end};
+      const SourceRange origin = ddl.nameOrigin;
       if (!relation && catalog->tableLookupComplete(names, ddl.name))
         c.report(DiagnosticCode::UnknownTable, origin, "SAP ASE table to alter was not found");
       else if (relation && relation->kindKnown && relation->kind != ObjectKind::Table)
         c.report(DiagnosticCode::InvalidQueryShape, origin, "SAP ASE LOCK scheme requires a base table");
     }
     if (c.options.extension == SqlExtension::Spanner && s.kind == StatementKind::Create && ddl.object == ObjectKind::Table)
-      validateSpannerGoogleTable(c, ddl, *s.ddl);
+      validateSpannerGoogleTable(c, ddl);
     if (ddl.spannerInterleave && catalog && catalog->current()) {
       const auto &interleave = *ddl.spannerInterleave;
       const auto parent = catalog->findTable(names, interleave.parent);
@@ -1230,8 +1230,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
         (s.kind == StatementKind::Alter || s.kind == StatementKind::RefreshMaterializedView);
     if ((dialectSemanticTraits(c.dialect).isTrino || olapDrop || starRocksCommand) && ddl.object == ObjectKind::MaterializedView &&
         s.kind != StatementKind::Create && catalog && catalog->current()) {
-      const auto &parts = s.ddl->name;
-      const SourceRange range{parts.front().range.begin, parts.back().range.end};
+      const SourceRange range = ddl.nameOrigin;
       const auto target = catalog->findTable(names, ddl.name);
       if (target && target->kindKnown && target->kind != ObjectKind::MaterializedView &&
           ((!olapDrop && !starRocksCommand) || catalog->tableLookupComplete(names, ddl.name)))
@@ -1242,8 +1241,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
           ddl.olap->view->action == StarRocksViewAction::Swap && !ddl.olap->view->swapTarget.empty()) {
         auto other = ddl.olap->view->swapTarget;
         if (other.size() == 1 && ddl.name.size() == 2) other.insert(other.begin(), ddl.name.front());
-        const auto &tokens = s.ddl->olap->view->swapTarget;
-        const SourceRange otherRange{tokens.front().range.begin, tokens.back().range.end};
+        const SourceRange otherRange = ddl.olap->view->actionOrigin;
         if (catalog->tableLookupComplete(names, other)) {
           const auto replacement = catalog->findTable(names, other);
           if (!replacement)
@@ -1269,8 +1267,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
     }
     if (catalog && catalog->current() && ddl.object == ObjectKind::View && s.source &&
         (s.kind == StatementKind::Alter || ddl.sqlServerCreateOrAlter)) {
-      const auto &spelling = s.ddl->name;
-      const SourceRange origin{spelling.front().range.begin, spelling.back().range.end};
+      const SourceRange origin = ddl.nameOrigin;
       const auto target = catalog->findTable(names, ddl.name);
       if (target && target->kind != ObjectKind::View)
         c.report(DiagnosticCode::InvalidQueryShape, origin, "view definition targets an object that is not a view");
@@ -1284,7 +1281,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
                  "PostgreSQL CONCURRENTLY cannot be combined with WITH NO DATA");
       if (catalog && catalog->current()) {
         const auto target = catalog->findTable(names, ddl.name);
-        const SourceRange nameRange{s.ddl->name.front().range.begin, s.ddl->name.back().range.end};
+        const SourceRange nameRange = ddl.nameOrigin;
         if (!target && catalog->tableLookupComplete(names, ddl.name))
           c.report(DiagnosticCode::UnknownTable, nameRange, "materialized view to refresh does not exist");
         else if (target && target->kind != ObjectKind::MaterializedView)
@@ -1295,14 +1292,13 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
       }
     }
     if (ddl.partition && s.kind == StatementKind::Create)
-      validateTablePartition(c, m, *s.ddl->partition);
+      validateTablePartition(c, m, *ddl.partition);
     if (ddl.partitionOperation && catalog) {
       const auto &operation = *ddl.partitionOperation;
       const auto &target = operation.exchangeTable;
       if (!target.empty()) {
         const auto table = catalog->findTable(names, target);
-        const auto &source = s.ddl->partitionOperation->exchangeTable;
-        const SourceRange origin{source.front().range.begin, source.back().range.end};
+        const SourceRange origin = operation.exchangeTableOrigin.end ? operation.exchangeTableOrigin : operation.origin;
         if (!table && catalog->tableLookupComplete(names, target))
           c.report(DiagnosticCode::UnknownTable, origin,
                    "exchange table not found in supplied catalog snapshot");
@@ -1316,7 +1312,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
           std::none_of(table->columns.begin(), table->columns.end(), [&](const auto &column) {
             return catalog->columnNameEquals(column.name, *ddl.commentColumn);
           }))
-        c.report(DiagnosticCode::UnknownColumn, s.ddl->commentColumn->range,
+        c.report(DiagnosticCode::UnknownColumn, ddl.parseOrigins ? ddl.parseOrigins->commentColumn : ddl.nameOrigin,
                  "comment target column not found: " + *ddl.commentColumn);
     }
     for (const auto &signature : ddl.routineIdentities)
@@ -1457,9 +1453,9 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
               std::any_of(ddl.actions.begin(), ddl.actions.end(), [](const auto &action) {
                 return action.kind == AlterKind::AddIndex || action.kind == AlterKind::DropIndex;
               })))) {
-          const auto &host = ddl.object == ObjectKind::Index ? s.ddl->indexedTable : s.ddl->name;
-          if (!host.empty() && catalog->tableLookupComplete(names, local.name)) {
-            const SourceRange range{host.front().range.begin, host.back().range.end};
+          if (!local.name.empty() && catalog->tableLookupComplete(names, local.name)) {
+            const SourceRange range = ddl.object == ObjectKind::Index
+                ? (ddl.parseOrigins ? ddl.parseOrigins->indexedTable : ddl.nameOrigin) : ddl.nameOrigin;
             if (!definition && !(s.kind == StatementKind::Drop && ddl.ifExists))
               c.report(DiagnosticCode::UnknownTable, range, "找不到索引所属的表");
             else if (definition && definition->kindKnown && definition->kind == ObjectKind::View)
@@ -1469,24 +1465,20 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
         if (ddl.sqlServerAlterIndex && catalog->current() && !definition &&
             std::none_of(local.name.begin(), local.name.end(), [](const auto &part) { return part.empty(); }) &&
             catalog->tableLookupComplete(names, local.name)) {
-          const auto &host = s.ddl->indexedTable;
-          c.report(DiagnosticCode::UnknownTable, {host.front().range.begin, host.back().range.end},
+          c.report(DiagnosticCode::UnknownTable, ddl.parseOrigins ? ddl.parseOrigins->indexedTable : ddl.nameOrigin,
                    "ALTER INDEX target table or view not found");
         }
         if (ddl.couchbaseIndex && !definition && catalog->current() && catalog->tableLookupComplete(names, local.name)) {
-          const auto &host = s.ddl->indexedTable;
-          c.report(DiagnosticCode::UnknownTable, {host.front().range.begin, host.back().range.end},
+          c.report(DiagnosticCode::UnknownTable, ddl.parseOrigins ? ddl.parseOrigins->indexedTable : ddl.nameOrigin,
                    "Couchbase index target collection not found");
         }
         if (ddl.sapIqIndex && !definition && catalog->current() && catalog->tableLookupComplete(names, local.name)) {
-          const auto &host = s.ddl->indexedTable;
-          c.report(DiagnosticCode::UnknownTable, {host.front().range.begin, host.back().range.end},
+          c.report(DiagnosticCode::UnknownTable, ddl.parseOrigins ? ddl.parseOrigins->indexedTable : ddl.nameOrigin,
                    "SAP IQ index target table not found");
         }
         if (s.kind == StatementKind::Create && ddl.object == ObjectKind::Index &&
             dialectSemanticTraits(c.dialect).isPostgres && catalog->current()) {
-          const auto &host = s.ddl->indexedTable;
-          const SourceRange origin{host.front().range.begin, host.back().range.end};
+          const SourceRange origin = ddl.parseOrigins ? ddl.parseOrigins->indexedTable : ddl.nameOrigin;
           if (!definition && catalog->tableLookupComplete(names, local.name))
             c.report(DiagnosticCode::UnknownTable, origin, "index target relation not found");
           if (definition && definition->kind == ObjectKind::View)
@@ -1496,7 +1488,10 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
               checkStop(c);
               if (std::none_of(definition->columns.begin(), definition->columns.end(),
                   [&](const auto &column) { return columnEquals(column.name, ddl.includeColumns[i]); }))
-                c.report(DiagnosticCode::UnknownColumn, s.ddl->includeColumns[i].range, "included index column not found");
+                c.report(DiagnosticCode::UnknownColumn,
+                         ddl.parseOrigins && i < ddl.parseOrigins->includeColumns.size()
+                             ? ddl.parseOrigins->includeColumns[i] : origin,
+                         "included index column not found");
             }
           }
         }
@@ -1507,7 +1502,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
         }
       }
       if (ddl.partition && s.kind == StatementKind::Alter)
-        validateTablePartition(c, m, *s.ddl->partition, local.definition.get());
+        validateTablePartition(c, m, *ddl.partition, local.definition.get());
       if (c.options.extension == SqlExtension::CockroachDb && s.kind == StatementKind::Create &&
           ddl.object == ObjectKind::Index && !ddl.includeColumns.empty()) {
         std::set<std::string> seen;
@@ -1521,7 +1516,9 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
         for (std::size_t i = 0; i < ddl.includeColumns.size(); ++i) {
           checkStop(c);
           if (!seen.insert(ddl.includeColumns[i]).second)
-            c.report(DiagnosticCode::InvalidQueryShape, s.ddl->includeColumns[i].range,
+            c.report(DiagnosticCode::InvalidQueryShape,
+                     ddl.parseOrigins && i < ddl.parseOrigins->includeColumns.size()
+                         ? ddl.parseOrigins->includeColumns[i] : ddl.nameOrigin,
                      "index already contains stored column: " + ddl.includeColumns[i]);
         }
       }
@@ -1689,7 +1686,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
                  "QuestDB partitioned tables require a designated timestamp");
       if (layout.timestamp && !visible.empty() && m.tables[visible.front()].definition) {
         const auto &definition = *m.tables[visible.front()].definition;
-        const auto &origin = s.ddl->questDbTable->timestamp->range;
+        const SourceRange origin = layout.timestampOrigin.end ? layout.timestampOrigin : layout.partitionRange;
         const auto column = std::find_if(definition.columns.begin(), definition.columns.end(),
             [&](const auto &entry) { return columnEquals(entry.name, *layout.timestamp); });
         if (column == definition.columns.end()) {
@@ -1729,13 +1726,13 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
         };
         std::unordered_map<std::string, const ColumnDefinition *> columns;
         for (const auto &column : definition.columns) columns.emplace(comparisonKey(column.name), &column);
-        const auto checkColumns = [&](const auto &names, const auto &syntax, bool partition) {
+        const auto checkColumns = [&](const auto &names, const auto &origins, bool partition) {
           std::unordered_set<std::string> seen;
           for (std::size_t i = 0; i < names.size(); ++i) {
             checkStop(c);
             const auto key = comparisonKey(names[i]);
             const auto found = columns.find(key);
-            const auto range = syntax[i].range;
+            const auto range = i < origins.size() ? origins[i] : layout.origin;
             if (!seen.insert(key).second)
               c.report(DiagnosticCode::InvalidQueryShape, range, "duplicate table layout column: " + names[i]);
             if (found == columns.end()) {
@@ -1764,10 +1761,9 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
             }
           }
         };
-        const auto &layoutSyntax = *s.ddl->mppLayout;
-        checkColumns(layout.distributionColumns, layoutSyntax.distributionColumns, false);
-        checkColumns(layout.partitionColumns, layoutSyntax.partitionColumns, true);
-        checkColumns(layout.sortColumns, layoutSyntax.sortColumns, false);
+        checkColumns(layout.distributionColumns, layout.distributionOrigins, false);
+        checkColumns(layout.partitionColumns, layout.partitionOrigins, true);
+        checkColumns(layout.sortColumns, layout.sortOrigins, false);
       }
     }
     if (ddl.phoenixLayout)
@@ -1966,8 +1962,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
     if (const auto &action = ddl.sqlServerTableSwitch) {
       bindDdl(action->sourcePartition, false);
       bindDdl(action->targetPartition, false);
-      const auto &source = s.ddl->name;
-      validateSqlServerSwitchTables(c, m, {source.front().range.begin, source.back().range.end}, catalog);
+      validateSqlServerSwitchTables(c, m, ddl.nameOrigin, catalog);
     }
     bindDdl(ddl.predicate, true);
     if (c.options.extension == SqlExtension::SpannerPostgres || c.options.extension == SqlExtension::Spanner)

@@ -23,7 +23,7 @@ std::uint64_t Parser::ddlUnsignedInteger() {
   return value;
 }
 
-bool Parser::distributionOption(DdlSyntax &d, bool alter) {
+bool Parser::distributionOption(ModelDdl &d, bool alter) {
   const auto grammar = ddlGrammar();
   const auto begin = current().range.begin;
   const bool setGroup = alter && at("SET") && at("TABLEGROUP", 1);
@@ -76,7 +76,7 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
   return true;
 }
 
-void Parser::tableGroupSharding(DdlSyntax &d) {
+void Parser::tableGroupSharding(ModelDdl &d) {
   if (!at("SHARDING")) return;
   if (featureStatus(context_.dialect, context_.options, SqlFeature::OceanBaseTableGroupSharding) ==
       FeatureStatus::RequiresNewerVersion)
@@ -92,16 +92,18 @@ void Parser::tableGroupSharding(DdlSyntax &d) {
   d.distribution.push_back({DistributionOptionKind::Sharding, mode, optRange});
 }
 
-void Parser::yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &key) {
+void Parser::yugabytePrimaryKey(BasicConstraint<std::string, std::vector<std::string>> &key) {
   using Order = YugabyteIndexOrder;
   bool explicitLayout = false;
   const auto add = [&]() -> YugabytePrimaryKeyPart & {
     syntaxNode();
     if (key.columns.size() >= context_.options.limits.columnsPerQuery)
       fail("primary key column budget exceeded", DiagnosticCode::ResourceLimit);
-    key.columns.push_back(namePart());
+    const auto col = namePart();
+    key.columns.push_back(canon(col));
+    key.columnOrigins.push_back(col.range);
     auto &part = key.yugabyteKeyOrder.emplace_back();
-    part.origin = key.columns.back().range;
+    part.origin = col.range;
     return part;
   };
   expect("(");
@@ -140,7 +142,7 @@ void Parser::yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &key) {
   if (!explicitLayout) key.yugabyteKeyOrder.clear();
 }
 
-bool Parser::yugabyteTabletOption(DdlSyntax &d) {
+bool Parser::yugabyteTabletOption(ModelDdl &d) {
   if (context_.options.extension != SqlExtension::YugabyteDb || !eat("SPLIT")) return false;
   const auto begin = previous().range.begin;
   if (d.tabletCount || !d.yugabyteSplitPoints.empty()) fail("duplicate SPLIT clause");
@@ -183,7 +185,7 @@ bool Parser::yugabyteTabletOption(DdlSyntax &d) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, d.yugabyteSplitOrigin);
   return true;
 }
-bool Parser::yugabyteHashIndexGroup(DdlSyntax &d) {
+bool Parser::yugabyteHashIndexGroup(ModelDdl &d) {
   if (!at("(")) return false;
   std::size_t nested = 0;
   bool group = false;
@@ -207,7 +209,7 @@ bool Parser::yugabyteHashIndexGroup(DdlSyntax &d) {
   const auto first = d.keys.size();
   do {
     syntaxNode();
-    StandaloneIndexElement<QualifiedName> key;
+    StandaloneIndexElement<std::vector<std::string>> key;
     key.expression = expression();
     requireScalar(key.expression);
     key.yugabyteOrder = YugabyteIndexOrder::Hash;
@@ -267,7 +269,7 @@ void Parser::olapProperties(std::vector<std::pair<std::string, std::string>> &pr
   expect(")");
 }
 
-void Parser::dorisColumnRole(BasicColumnSpec<NamePart, QualifiedName> &col) {
+void Parser::dorisColumnRole(BasicColumnSpec<std::string, std::vector<std::string>> &col) {
   const bool completing = completionNameAhead();
   const auto type = completing && col.type.name.size() == 1
       ? asciiUpper(col.type.name.front()) : std::string{};
@@ -281,7 +283,7 @@ void Parser::dorisColumnRole(BasicColumnSpec<NamePart, QualifiedName> &col) {
   }
 }
 
-void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<NamePart, QualifiedName> &action,
+void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<std::string, std::vector<std::string>> &action,
                                std::optional<SourceRange> group) {
   const bool add = action.kind == AlterKind::AddColumn;
   const bool drop = action.kind == AlterKind::DropColumn;
@@ -293,7 +295,7 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<Name
     nameCompletionProbe_->keywords.emplace_back(keyword);
     nameCompletionProbe_->keywordPunctuation = true;
   };
-  BasicDorisColumnChange<NamePart> change;
+  BasicDorisColumnChange<std::string> change;
   change.group = group;
   change.origin.begin = group ? group->begin : current().range.begin;
   if (reorder) {
@@ -315,7 +317,7 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<Name
         context_.report(DiagnosticCode::InvalidQueryShape, column.range, "duplicate column in Doris ALTER TABLE ORDER BY");
         throw ParseFailure{};
       }
-      change.order.push_back(column);
+      change.order.push_back(canon(column));
     } while (eat(","));
     expect(")");
   } else if (!drop && !group) {
@@ -325,19 +327,19 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<Name
     else if (eat("AFTER")) {
       noteTableColumn(table);
       if (completionNameAhead())
-        nameCompletionProbe_->dorisExcludedColumns.emplace_back(action.column->name.text);
-      change.after = namePart();
-      const auto &column = action.column->name;
-      if (asciiUpper(change.after->text) ==
-          asciiUpper(column.text)) {
-        context_.report(DiagnosticCode::InvalidQueryShape, change.after->range, "a column cannot follow itself");
+        nameCompletionProbe_->dorisExcludedColumns.emplace_back(action.column->name);
+      const auto after = namePart();
+      change.after = canon(after);
+      if (asciiUpper(after.text) ==
+          asciiUpper(action.column->name)) {
+        context_.report(DiagnosticCode::InvalidQueryShape, after.range, "a column cannot follow itself");
         throw ParseFailure{};
       }
     }
   }
   const auto rollupClause = add ? "TO" : "FROM";
   offer(rollupClause);
-  if (eat(rollupClause)) change.rollup = namePart();
+  if (eat(rollupClause)) change.rollup = canon(namePart());
   if (!drop) {
     offer("PROPERTIES");
     if (eat("PROPERTIES")) olapProperties(change.properties);
@@ -346,10 +348,10 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<Name
   change.origin.end = previous().range.end;
   if (cstRecorder_ && change.origin.end > change.origin.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, change.origin);
-  action.dorisChange = std::make_shared<const BasicDorisColumnChange<NamePart>>(std::move(change));
+  action.dorisChange = std::make_shared<const BasicDorisColumnChange<std::string>>(std::move(change));
 }
 
-bool Parser::vendorTableOption(DdlSyntax &d) {
+bool Parser::vendorTableOption(ModelDdl &d) {
   const bool view = d.object == ObjectKind::MaterializedView &&
                     context_.options.extension == SqlExtension::StarRocks;
   if (!view && d.object != ObjectKind::Table) return false;
@@ -367,7 +369,7 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
     return count;
   };
   if (!isOlapExtension(extension)) return false;
-  auto layout = [&]() -> BasicOlapLayout<NamePart> & {
+  auto layout = [&]() -> BasicOlapLayout<std::string> & {
     if (!d.olap) d.olap.emplace();
     return *d.olap;
   };
@@ -382,7 +384,9 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
     if (value.key != OlapKeyKind::Unspecified) fail("duplicate OLAP key clause");
     value.key = key;
     expect("KEY");
-    columnList(value.keyColumns);
+    std::vector<NamePart> kcols;
+    columnList(kcols);
+    value.keyColumns = canon(kcols);
     value.keyOrigin = {begin, previous().range.end};
     if (cstRecorder_ && value.keyOrigin.end > value.keyOrigin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, value.keyOrigin);
@@ -428,7 +432,7 @@ bool Parser::vendorTableOption(DdlSyntax &d) {
   return false;
 }
 
-bool Parser::damengAutoIncrementOption(DdlSyntax &ddl) {
+bool Parser::damengAutoIncrementOption(ModelDdl &ddl) {
   if (!eat("AUTO_INCREMENT")) return false;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (completionNameAhead()) {
@@ -442,7 +446,7 @@ bool Parser::damengAutoIncrementOption(DdlSyntax &ddl) {
   ddl.damengAutoIncrementStart = boundary;
   return true;
 }
-bool Parser::mysqlEngineOrCommentOption(DdlSyntax &d) {
+bool Parser::mysqlEngineOrCommentOption(ModelDdl &d) {
   if (eat("ENGINE")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     eat("=");
@@ -461,7 +465,7 @@ bool Parser::mysqlEngineOrCommentOption(DdlSyntax &d) {
   return true;
 }
 
-bool Parser::mysqlStorageOption(DdlSyntax &d) {
+bool Parser::mysqlStorageOption(ModelDdl &d) {
   const auto option = asciiUpper(current().value);
   if (current().kind != TokenKind::Word) return false;
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
@@ -520,7 +524,7 @@ bool Parser::mysqlStorageOption(DdlSyntax &d) {
   return true;
 }
 
-void Parser::tableOptions(DdlSyntax &d) {
+void Parser::tableOptions(ModelDdl &d) {
   CstSpanGuard storageGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const auto g = ddlGrammar();
@@ -675,7 +679,7 @@ ExprId Parser::sequenceIntegerLiteral(bool allowSign) {
   return sign ? node(ExprKind::Unary, {sign->range.begin, token.range.end}, sign->value, {}, {value}) : value;
 }
 
-void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
+void Parser::defaultSequenceOptions(ModelDdl &d, bool alter) {
   const auto g = ddlGrammar();
   const bool oceanBaseOracle = context_.options.extension == SqlExtension::OceanBaseOracle;
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
@@ -1017,7 +1021,7 @@ const char *sqlServerViewAttributeName(SqlServerViewAttribute attribute) {
   return "";
 }
 
-void Parser::mysqlViewHeader(DdlSyntax &d, bool altering) {
+void Parser::mysqlViewHeader(ModelDdl &d, bool altering) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   if (!(syn.isMySqlOrMariaDb || syn.isTiDb) ||
       !(at("ALGORITHM") || at("DEFINER") || at("SQL"))) return;
@@ -1062,7 +1066,7 @@ void Parser::mysqlViewHeader(DdlSyntax &d, bool altering) {
   if (!at("VIEW")) fail("MySQL view options must be followed by VIEW");
 }
 
-void Parser::defaultMaterializedViewQueryTail(DdlSyntax &ddl) {
+void Parser::defaultMaterializedViewQueryTail(ModelDdl &ddl) {
   if (!eat("WITH")) return;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (!ddlGrammar().postgres) fail("materialized WITH DATA is PostgreSQL-specific");
@@ -1071,7 +1075,7 @@ void Parser::defaultMaterializedViewQueryTail(DdlSyntax &ddl) {
 }
 
 
-void Parser::defaultCreateTableQueryTail(DdlSyntax &ddl) {
+void Parser::defaultCreateTableQueryTail(ModelDdl &ddl) {
   if (!ddlGrammar().postgres || !eat("WITH")) return;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   expect("NO");
@@ -1079,7 +1083,7 @@ void Parser::defaultCreateTableQueryTail(DdlSyntax &ddl) {
   ddl.withNoData = true;
 }
 
-void Parser::postgresViewOptions(DdlSyntax &ddl, bool altering) {
+void Parser::postgresViewOptions(ModelDdl &ddl, bool altering) {
   const auto suggest = [&](std::initializer_list<std::string_view> words) {
     if (!completionNameAhead()) return;
     for (const auto word : words) nameCompletionProbe_->keywords.emplace_back(word);
@@ -1157,11 +1161,14 @@ void Parser::postgresViewOptions(DdlSyntax &ddl, bool altering) {
   ddl.postgresViewOptions = std::move(options);
 }
 
-void Parser::postgresAlterView(DdlSyntax &ddl) {
+void Parser::postgresAlterView(ModelDdl &ddl) {
   CstSpanGuard viewGuard(*this, cst::SyntaxKind::ViewClause, current().range.begin);
   if (ddl.name.size() > 3) fail("PostgreSQL 视图名最多允许数据库、模式和对象名三部分");
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
+  };
+  const auto noteViewCol = [&] {
+    if (!ddl.name.empty() && completionNameAhead()) { ModelTable t; t.name = ddl.name; noteTableColumn(t); }
   };
   const bool columnRename = context_.options.postgresAtLeast(13);
   suggest({"ALTER COLUMN", "RENAME TO", "OWNER TO", "SET SCHEMA", "SET (", "RESET ("});
@@ -1173,7 +1180,9 @@ void Parser::postgresAlterView(DdlSyntax &ddl) {
     auto owner = postgresNamespaceOwner();
     if (owner.kind == PgRoleReferenceKind::CurrentRole && !context_.options.postgresAtLeast(14))
       fail("OWNER TO CURRENT_ROLE 需要 PostgreSQL 14 或更高版本", DiagnosticCode::UnsupportedVersion);
-    ddl.postgresViewOwner = std::make_shared<const BasicPgRoleReference<NamePart>>(std::move(owner));
+    BasicPgRoleReference<std::string> lowered{owner.kind, {}, owner.origin};
+    if (owner.name) lowered.name = canon(*owner.name);
+    ddl.postgresViewOwner = std::make_shared<const BasicPgRoleReference<std::string>>(std::move(lowered));
     return;
   }
   if (at("SET") && at("SCHEMA", 1)) {
@@ -1182,7 +1191,7 @@ void Parser::postgresAlterView(DdlSyntax &ddl) {
     take();
     const auto schema = referencedName(NameCompletionKind::Schema);
     if (schema.size() != 1) fail("SET SCHEMA 需要未限定的模式名");
-    ddl.postgresViewSchema = schema.front();
+    ddl.postgresViewSchema = canon(schema.front());
     return;
   }
   if (at("SET") || at("RESET")) {
@@ -1201,19 +1210,19 @@ void Parser::postgresAlterView(DdlSyntax &ddl) {
       if (!columnRename)
         fail("ALTER VIEW RENAME COLUMN 需要 PostgreSQL 13 或更高版本", DiagnosticCode::UnsupportedVersion);
       eat("COLUMN");
-      noteTableColumn(ddl.name);
+      noteViewCol();
       action.kind = AlterKind::RenameColumn;
-      action.name = namePart();
+      action.name = canon(namePart());
       suggest({"TO"});
       expect("TO");
     }
-    action.newName = namePart();
+    action.newName = canon(namePart());
   } else {
     expect("ALTER");
     suggest({"COLUMN"});
     eat("COLUMN");
-    noteTableColumn(ddl.name);
-    action.name = namePart();
+    noteViewCol();
+    action.name = canon(namePart());
     suggest({"SET DEFAULT", "DROP DEFAULT"});
     const bool set = eat("SET");
     if (!set) expect("DROP");

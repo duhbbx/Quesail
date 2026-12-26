@@ -151,24 +151,25 @@ Statement SQLiteParser::triggerStatement() {
   result.trigger = std::move(trigger);
   return result;
 }
-void Parser::defaultCreateVirtualTable(DdlSyntax &) {
+void Parser::defaultCreateVirtualTable(ModelDdl &) {
   fail("CREATE VIRTUAL TABLE requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
 }
-void SQLiteParser::createVirtualTable(DdlSyntax &ddl) {
+void SQLiteParser::createVirtualTable(ModelDdl &ddl) {
   CstSpanGuard cst(*this, cst::SyntaxKind::CreateTableClause, current().range.begin);
   expect("TABLE");
   ddl.object = ObjectKind::Table;
   ifNotExists(ddl);
-  ddl.name = qualifiedName();
-  if (ddl.name.size() > 2) fail("SQLite virtual table name permits only a database qualifier");
+  const auto tableName = qualifiedName();
+  if (tableName.size() > 2) fail("SQLite virtual table name permits only a database qualifier");
+  setDdlName(ddl, context_.dialect, tableName);
   expect("USING");
-  auto module = std::make_shared<BasicVirtualTable<NamePart>>();
+  auto module = std::make_shared<BasicVirtualTable<std::string>>();
   if (current().kind == TokenKind::String) {
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    module->module = {token.value, true, token.range};
+    module->module = canon(NamePart{token.value, true, token.range});
   } else {
-    module->module = namePart();
+    module->module = canon(namePart());
   }
   if (eat("(")) {
     module->argumentList = true;
@@ -330,7 +331,7 @@ int SQLiteParser::precedence(std::string_view op) const {
   if (op == "<<" || op == ">>") return 80;
   return Parser::defaultPrecedence(op);
 }
-bool SQLiteParser::customTableOption(DdlSyntax &) {
+bool SQLiteParser::customTableOption(ModelDdl &) {
   if (eat("STRICT")) {
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
     return true;
@@ -371,7 +372,7 @@ ExprId SQLiteParser::specializedValue() {
   }
   return Parser::specializedValue();
 }
-bool SQLiteParser::customTableElement(DdlSyntax &) {
+bool SQLiteParser::customTableElement(ModelDdl &) {
   const std::size_t off = at("CONSTRAINT") ? 2 : 0;
   std::size_t scan = off;
   if (at("PRIMARY", scan) && at("KEY", scan + 1)) scan += 2;
@@ -402,7 +403,7 @@ bool SQLiteParser::customTableElement(DdlSyntax &) {
     expect("REPLACE");
   return true;
 }
-bool SQLiteParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &col) {
+bool SQLiteParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &col) {
   if (at("AS") && at("(", 1)) {
     take();
     expect("(");

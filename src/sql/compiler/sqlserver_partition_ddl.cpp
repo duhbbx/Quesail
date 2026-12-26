@@ -32,23 +32,21 @@ ExprId Parser::sqlServerPartitionValue() {
   return node(ExprKind::SqlServerPartitionValue, {begin, previous().range.end}, {}, std::move(name), {value});
 }
 
-void Parser::sqlServerTablePlacement(DdlSyntax &ddl) {
+void Parser::sqlServerTablePlacement(ModelDdl &ddl) {
   auto &placement = ddl.sqlServerTablePlacement.emplace();
   placement.origin.begin = current().range.begin;
   expect("ON");
   if (completionNameAhead()) nameCompletionProbe_->sqlServerPartitionObject = CatalogObjectKind::PartitionScheme;
   if (current().kind == TokenKind::String) {
-    const auto token = take();
-    placement.dataSpace = {token.value, true, token.range};
-  } else placement.dataSpace = namePart();
+    placement.dataSpace = take().value;
+  } else placement.dataSpace = canon(namePart());
   if (eat("(")) {
     if (completionNameAhead()) {
       auto &columns = nameCompletionProbe_->partitionKeyColumns.emplace();
       for (const auto &column : ddl.definitions)
-        columns.push_back(canonicalIdentifier(context_.dialect, column.name.text,
-                                              column.name.quoted));
+        columns.push_back(column.name);
     }
-    placement.partitionColumn = namePart();
+    placement.partitionColumn = canon(namePart());
     expect(")");
   }
   placement.origin.end = previous().range.end;

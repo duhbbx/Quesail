@@ -23,11 +23,11 @@ Db2zTableLocation Db2zParser::tableLocation() {
   return result;
 }
 
-bool Db2zParser::customTableOption(DdlSyntax &ddl) {
+bool Db2zParser::customTableOption(ModelDdl &ddl) {
   return ddl.object == ObjectKind::Table && db2zTableOption(ddl, true);
 }
 
-bool Db2zParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool Db2zParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("IN")) fail("Db2 for z/OS ALTER TABLE cannot specify physical placement");
   if (!db2zTableOption(ddl, false)) return false;
@@ -36,7 +36,7 @@ bool Db2zParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-bool Db2zParser::db2zTableOption(DdlSyntax &ddl, bool create) {
+bool Db2zParser::db2zTableOption(ModelDdl &ddl, bool create) {
   const bool restrict = (create ? at("WITH") : at("ADD") || at("DROP")) && at("RESTRICT", 1);
   const bool logging = create && (at("LOGGED") || (at("NOT") && at("LOGGED", 1)));
   const bool volatileTable = at("VOLATILE") || (at("NOT") && at("VOLATILE", 1));

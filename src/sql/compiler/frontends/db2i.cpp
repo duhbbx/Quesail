@@ -65,19 +65,27 @@ Db2iPhysicalName Db2iParser::physicalName() {
           part.range, part.quoted};
 }
 
-bool Db2iParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool Db2iParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (!supportsSystemName(ddl.object) || !at("FOR") || !at("SYSTEM", 1)) return false;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("FOR");
   expect("SYSTEM");
   expect("NAME");
   auto options = std::make_shared<Db2iObjectOptions>();
+  for (std::size_t i = cursor_; i > 0; --i) {
+    const auto &tok = tokens_[i - 1];
+    if (tok.range.end <= ddl.nameOrigin.end && tok.range.begin >= ddl.nameOrigin.begin) {
+      options->logicalNameOrigin = tok.range;
+      options->logicalNameQuoted = tok.kind == TokenKind::Identifier;
+      break;
+    }
+  }
   options->systemName = physicalName();
   ddl.db2iObject = std::move(options);
   return false;
 }
 
-bool Db2iParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool Db2iParser::customColumnType(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!at("FOR") || !at("COLUMN", 1)) return false;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   expect("FOR");
@@ -87,7 +95,7 @@ bool Db2iParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName> &colu
   return true;
 }
 
-bool Db2iParser::customTableOption(DdlSyntax &ddl) {
+bool Db2iParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const bool record = at("RCDFMT");
   if (!record && !at("VOLATILE") && !(at("NOT") && at("VOLATILE", 1))) return false;
@@ -112,7 +120,7 @@ bool Db2iParser::allowsCreateOrReplace(ObjectKind kind) const {
   return kind == ObjectKind::Table || kind == ObjectKind::View;
 }
 
-void validateDb2iNames(Compilation &c, const DdlSyntax &syntax, const ModelDdl &ddl) {
+void validateDb2iNames(Compilation &c, const ModelDdl &ddl) {
   const auto check = [&](const Db2iPhysicalName &name, const char *role, bool column = false) {
     if (!physicalNameValid(name, column))
       c.report(DiagnosticCode::InvalidQueryShape, name.origin,
@@ -124,9 +132,10 @@ void validateDb2iNames(Compilation &c, const DdlSyntax &syntax, const ModelDdl &
     if (options.systemName) {
       check(*options.systemName, "system object name");
       const auto &logical = ddl.name.back();
-      const auto &part = syntax.name.back();
-      if (!hasNonAscii(logical) && physicalNameValid({logical, part.range, part.quoted}, false))
-        c.report(DiagnosticCode::InvalidQueryShape, part.range,
+      const auto origin = options.logicalNameOrigin.end > options.logicalNameOrigin.begin
+          ? options.logicalNameOrigin : ddl.nameOrigin;
+      if (!hasNonAscii(logical) && physicalNameValid({logical, origin, options.logicalNameQuoted}, false))
+        c.report(DiagnosticCode::InvalidQueryShape, origin,
                  "FOR SYSTEM NAME requires a SQL object name that is not a valid system name");
     }
   }

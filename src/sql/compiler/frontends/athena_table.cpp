@@ -36,9 +36,9 @@ std::string_view transformName(AthenaTransformKind transform) {
 
 } // namespace
 
-void AthenaParser::tableStorePrefix(DdlSyntax &ddl) {
+void AthenaParser::tableStorePrefix(ModelDdl &ddl) {
   if (!at("EXTERNAL") || !at("TABLE", 1)) return;
-  auto table = std::make_shared<BasicAthenaTable<NamePart>>();
+  auto table = std::make_shared<BasicAthenaTable<std::string>>();
   table->external = true;
   table->origin.begin = take().range.begin;
   ddl.athenaTable = std::move(table);
@@ -91,9 +91,9 @@ std::vector<AthenaTextProperty> AthenaParser::textProperties() {
   return properties;
 }
 
-void AthenaParser::tableDefinition(DdlSyntax &ddl) {
-  auto table = ddl.athenaTable ? std::make_shared<BasicAthenaTable<NamePart>>(*ddl.athenaTable)
-                              : std::make_shared<BasicAthenaTable<NamePart>>();
+void AthenaParser::tableDefinition(ModelDdl &ddl) {
+  auto table = ddl.athenaTable ? std::make_shared<BasicAthenaTable<std::string>>(*ddl.athenaTable)
+                              : std::make_shared<BasicAthenaTable<std::string>>();
   const bool external = table->external;
   if (!external) table->origin.begin = current().range.begin;
   if (ddl.temporary || ddl.orReplace || ddl.unique || ddl.name.size() > (external ? 2u : 3u))
@@ -110,7 +110,7 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
     syntaxNode();
     const auto begin = current().range.begin;
     auto &definition = ddl.definitions.emplace_back();
-    definition.name = namePart();
+    definition.name = canon(namePart());
     definition.type = typeSpec();
     if (eat("COMMENT")) definition.comment = hiveText().value;
     definition.origin = {begin, previous().range.end};
@@ -130,7 +130,7 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
         fail("Athena table partition key limit exceeded", DiagnosticCode::ResourceLimit);
       syntaxNode();
       const auto begin = current().range.begin;
-      using Partition = BasicAthenaTable<NamePart>::Partition;
+      using Partition = BasicAthenaTable<std::string>::Partition;
       Partition entry;
       if (external) {
         column();
@@ -143,10 +143,10 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
           entry.width = tableCount();
           expect(",");
         }
-        entry.column = namePart();
+        entry.column = canon(namePart());
         expect(")");
       } else {
-        entry.column = namePart();
+        entry.column = canon(namePart());
       }
       entry.origin = {begin, previous().range.end};
       table->partitions.push_back(std::move(entry));
@@ -156,7 +156,9 @@ void AthenaParser::tableDefinition(DdlSyntax &ddl) {
   if (external && eat("CLUSTERED")) {
     CstSpanGuard clusterGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("BY");
-    columnList(table->bucketColumns);
+    std::vector<NamePart> bucketCols;
+    columnList(bucketCols);
+    table->bucketColumns = canon(bucketCols);
     expect("INTO");
     table->bucketCount = tableCount();
     expect("BUCKETS");

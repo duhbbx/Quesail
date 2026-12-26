@@ -286,7 +286,7 @@ bool FlinkParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string
   return true;
 }
 
-bool FlinkParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool FlinkParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (eat("COMMENT")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (column.comment || current().kind != TokenKind::String) fail("expected one Flink column comment string");
@@ -305,7 +305,7 @@ bool FlinkParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &c
   return true;
 }
 
-void FlinkParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void FlinkParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind != ConstraintKind::PrimaryKey)
     fail("Flink table constraints support PRIMARY KEY NOT ENFORCED");
   expect("NOT");
@@ -313,7 +313,7 @@ void FlinkParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> 
   constraint.notEnforced = true;
 }
 
-bool FlinkParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool FlinkParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   auto &layout = ddl.flinkLayout.emplace();
   if (eat("(")) {
@@ -328,17 +328,18 @@ bool FlinkParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
         expect("AS");
         const auto value = expression();
         requireScalar(value);
-        layout.watermark = BasicFlinkLayout<NamePart>::Watermark{column, value, column.range};
+        layout.watermark = BasicFlinkLayout<std::string>::Watermark{canon(column), value, column.range};
       } else if (constraintStart()) {
         ddl.constraints.push_back(constraintSpec());
       } else if (nameToken() && at("AS", 1)) {
         auto &column = ddl.definitions.emplace_back();
-        column.name = namePart();
+        const auto colName = namePart();
+        column.name = canon(colName);
         expect("AS");
         column.generated = expression();
         requireScalar(column.generated);
         if (at("COMMENT")) customColumnOption(column);
-        column.origin = {column.name.range.begin, previous().range.end};
+        column.origin = {colName.range.begin, previous().range.end};
       } else {
         ddl.definitions.push_back(columnSpec());
       }
@@ -362,8 +363,10 @@ bool FlinkParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
       }
       expect(")");
     } else {
-      columnList(layout.partitionColumns);
-      for (const auto &name : layout.partitionColumns) layout.partitionOrigins.push_back(name.range);
+      std::vector<NamePart> parts;
+      columnList(parts);
+      layout.partitionColumns = canon(parts);
+      for (const auto &name : parts) layout.partitionOrigins.push_back(name.range);
     }
   }
   if (eat("WITH")) {

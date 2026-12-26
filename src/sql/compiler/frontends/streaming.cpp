@@ -110,7 +110,7 @@ bool RisingWaveParser::customAliasBoundary() const {
   return at("EMIT") && at("ON", 1);
 }
 
-bool RisingWaveParser::customTableElement(DdlSyntax &ddl) {
+bool RisingWaveParser::customTableElement(ModelDdl &ddl) {
   if (!at("WATERMARK") || !at("FOR", 1)) return false;
   if (ddl.risingWaveWatermark)
     fail("the table already has a RisingWave watermark", DiagnosticCode::InvalidQueryShape);
@@ -118,8 +118,9 @@ bool RisingWaveParser::customTableElement(DdlSyntax &ddl) {
   watermark.origin.begin = take().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, watermark.origin.begin);
   expect("FOR");
-  watermark.column = namePart();
-  watermark.columnOrigin = watermark.column.range;
+  const auto column = namePart();
+  watermark.column = canon(column);
+  watermark.columnOrigin = column.range;
   expect("AS");
   watermark.expression = expression();
   requireScalar(watermark.expression);
@@ -131,7 +132,7 @@ bool RisingWaveParser::customTableElement(DdlSyntax &ddl) {
   return true;
 }
 
-bool RisingWaveParser::customTableOption(DdlSyntax &ddl) {
+bool RisingWaveParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("APPEND")) return false;
   CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (ddl.risingWaveAppendOnly) fail("duplicate RisingWave APPEND ONLY", DiagnosticCode::InvalidQueryShape);
@@ -140,7 +141,7 @@ bool RisingWaveParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-void RisingWaveParser::materializedViewQueryTail(DdlSyntax &ddl) {
+void RisingWaveParser::materializedViewQueryTail(ModelDdl &ddl) {
   if (!eat("EMIT")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   expect("ON");
@@ -153,13 +154,13 @@ void RisingWaveParser::materializedViewQueryTail(DdlSyntax &ddl) {
   ddl.risingWaveEmit = RisingWaveEmit::OnWindowClose;
 }
 
-void MaterializeParser::materializedViewOptions(DdlSyntax &ddl) {
+void MaterializeParser::materializedViewOptions(ModelDdl &ddl) {
   if (!at("IN") && !at("WITH")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto &view = ddl.materializeView.emplace();
   if (eat("IN")) {
     expect("CLUSTER");
-    view.cluster = namePart();
+    view.cluster = canon(namePart());
   }
   if (!eat("WITH")) return;
   expect("(");
@@ -170,20 +171,20 @@ void MaterializeParser::materializedViewOptions(DdlSyntax &ddl) {
       if (view.assertNotNull.size() >= context_.options.limits.columnsPerQuery)
         fail("Materialize assertion count exceeds the column limit", DiagnosticCode::ResourceLimit);
       const auto column = namePart();
-      view.assertNotNull.push_back({column, column.range});
+      view.assertNotNull.push_back({canon(column), column.range});
     } else {
       if (!view.partitionBy.empty()) fail("duplicate Materialize PARTITION BY", DiagnosticCode::InvalidQueryShape);
       expect("PARTITION");
       expect("BY");
       std::vector<NamePart> columns;
       columnList(columns);
-      for (const auto &column : columns) view.partitionBy.push_back({column, column.range});
+      for (const auto &column : columns) view.partitionBy.push_back({canon(column), column.range});
     }
   } while (eat(","));
   expect(")");
 }
 
-void MaterializeParser::materializedViewQueryTail(DdlSyntax &) {
+void MaterializeParser::materializedViewQueryTail(ModelDdl &) {
   if (at("WITH")) fail("Materialize does not support WITH DATA on materialized views");
 }
 } // namespace quesail::sql::compiler

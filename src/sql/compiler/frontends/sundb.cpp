@@ -13,12 +13,12 @@ void SunDbParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> 
   }
 }
 
-BasicSunDbShard<NamePart> SunDbParser::shard(SunDbPlacement placement) {
-  BasicSunDbShard<NamePart> result;
+BasicSunDbShard<std::string> SunDbParser::shard(SunDbPlacement placement) {
+  BasicSunDbShard<std::string> result;
   result.origin.begin = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::PartitionClause, result.origin.begin);
   expect("SHARD");
-  result.name = namePart();
+  result.name = canon(namePart());
   expect("VALUES");
   const bool range = placement == SunDbPlacement::Range;
   if (range) {
@@ -48,13 +48,13 @@ BasicSunDbShard<NamePart> SunDbParser::shard(SunDbPlacement placement) {
   if (eat("AT")) {
     expect("CLUSTER");
     expect("GROUP");
-    result.group = namePart();
+    result.group = canon(namePart());
   }
   result.origin.end = previous().range.end;
   return result;
 }
 
-bool SunDbParser::customTableOption(DdlSyntax &ddl) {
+bool SunDbParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("CLONED") && !at("SHARDING"))) return false;
   if (ddl.sunDbLayout) fail("multiple SUNDB table placement clauses");
   auto &layout = ddl.sunDbLayout.emplace();
@@ -74,7 +74,7 @@ bool SunDbParser::customTableOption(DdlSyntax &ddl) {
       if (layout.keys.size() >= context_.options.limits.columnsPerQuery)
         fail("SUNDB sharding key count exceeds the list limit", DiagnosticCode::ResourceLimit);
       const auto key = namePart();
-      layout.keys.push_back(key);
+      layout.keys.push_back(canon(key));
       layout.keyOrigins.push_back(key.range);
     } while (eat(","));
     expect(")");
@@ -94,7 +94,7 @@ bool SunDbParser::customTableOption(DdlSyntax &ddl) {
         if (layout.groups.size() >= context_.options.limits.columnsPerQuery)
           fail("SUNDB cluster group count exceeds the list limit", DiagnosticCode::ResourceLimit);
         const auto group = namePart();
-        layout.groups.push_back(group);
+        layout.groups.push_back(canon(group));
         layout.groupOrigins.push_back(group.range);
       } while (eat(","));
     }
@@ -110,7 +110,7 @@ bool SunDbParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool SunDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool SunDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("REBALANCE")) return false;
   if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, previous().range);
   auto &layout = ddl.sunDbLayout.emplace();

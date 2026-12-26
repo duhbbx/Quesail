@@ -148,7 +148,7 @@ std::optional<Db2BusinessPortion> Parser::db2WritePortion() {
   return portion;
 }
 
-bool Db2Parser::customTableElement(DdlSyntax &ddl) {
+bool Db2Parser::customTableElement(ModelDdl &ddl) {
   if (context_.options.extension != SqlExtension::None) return false;
   if (completionNameAhead() && !ddl.db2BusinessPeriod)
     nameCompletionProbe_->keywords.emplace_back("PERIOD BUSINESS_TIME");
@@ -163,15 +163,15 @@ bool Db2Parser::customTableElement(DdlSyntax &ddl) {
   expect(",");
   auto end = namePart();
   expect(")");
-  ddl.db2BusinessPeriod = BasicDb2BusinessPeriod<NamePart>{start, end, {begin, previous().range.end}};
+  ddl.db2BusinessPeriod = BasicDb2BusinessPeriod<std::string>{
+      canon(start), canon(end), {begin, previous().range.end}, start.range, end.range};
   return true;
 }
 
-void validateDb2BusinessPeriod(Compilation &c, const DdlSyntax &syntax, const ModelDdl &ddl) {
+void validateDb2BusinessPeriod(Compilation &c, const ModelDdl &ddl) {
   const auto &period = *ddl.db2BusinessPeriod;
-  const auto &source = *syntax.db2BusinessPeriod;
   if (period.start == period.end)
-    c.report(DiagnosticCode::DuplicateAlias, source.end.range, "Db2 BUSINESS_TIME requires two distinct columns");
+    c.report(DiagnosticCode::DuplicateAlias, period.endOrigin, "Db2 BUSINESS_TIME requires two distinct columns");
   const auto check = [&](const std::string &name, SourceRange origin) {
     const auto position = std::find_if(ddl.definitions.begin(), ddl.definitions.end(), [&](const auto &column) {
       return column.name == name;
@@ -188,12 +188,12 @@ void validateDb2BusinessPeriod(Compilation &c, const DdlSyntax &syntax, const Mo
       c.report(DiagnosticCode::InvalidQueryShape, origin, "Db2 BUSINESS_TIME needs a non-generated DATE or TIMESTAMP(0–12) NOT NULL column");
     return type;
   };
-  const auto start = check(period.start, source.start.range);
-  const auto end = check(period.end, source.end.range);
+  const auto start = check(period.start, period.startOrigin);
+  const auto end = check(period.end, period.endOrigin);
   if (start.family != TypeFamily::Unknown && end.family != TypeFamily::Unknown &&
       (start.family != end.family ||
        (start.family == TypeFamily::Timestamp && start.precision.value_or(6) != end.precision.value_or(6))))
-    c.report(DiagnosticCode::InvalidQueryShape, source.end.range, "Db2 BUSINESS_TIME columns must have matching datetime types");
+    c.report(DiagnosticCode::InvalidQueryShape, period.endOrigin, "Db2 BUSINESS_TIME columns must have matching datetime types");
   for (const auto &column : ddl.definitions)
     if (column.name == "BUSINESS_TIME")
       c.report(DiagnosticCode::DuplicateAlias, column.origin, "Db2 table column conflicts with its BUSINESS_TIME period");
@@ -693,7 +693,7 @@ std::optional<Statement> Db2Parser::dialectStatement() {
   return Parser::dialectStatement();
 }
 
-bool Db2Parser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+bool Db2Parser::alterDialectDdl(Statement &s, ModelDdl &d) {
   if (d.object != ObjectKind::Table) return false;
   bool hit = (at("ACTIVATE") && at("NOT", 1) && at("LOGGED", 2)) ||
              ((at("ACTIVATE") || at("DEACTIVATE")) && at("VALUE", 1)) ||
@@ -760,7 +760,7 @@ bool Db2Parser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   return true;
 }
 
-bool Db2Parser::customTableOption(DdlSyntax &) {
+bool Db2Parser::customTableOption(ModelDdl &) {
   const auto cstBegin = current().range.begin;
   bool matched = true;
   struct OptSpan {
@@ -879,7 +879,7 @@ bool Db2Parser::customTableOption(DdlSyntax &) {
   return false;
 }
 
-void Db2Parser::customIndexTail(DdlSyntax &) {
+void Db2Parser::customIndexTail(ModelDdl &) {
   const auto cstBegin = current().range.begin;
   auto skipBalancedParens = [&]() {
     expect("(");

@@ -1204,16 +1204,17 @@ bool ClickHouseParser::contextualIdentifier(std::string_view word) const {
          u == "FIRST" || u == "INSERT" || u == "CAST" || u == "SET";
 }
 
-bool ClickHouseParser::customTableElement(DdlSyntax &d) {
+bool ClickHouseParser::customTableElement(ModelDdl &d) {
   if (!at("PROJECTION") && !(at("INDEX") && cursor_ + 3 < tokens_.size())) {
     const bool isWord = current().kind == TokenKind::Word || current().kind == TokenKind::Identifier;
     if (isWord && (at("DEFAULT", 1) || at("MATERIALIZED", 1) || at("ALIAS", 1) || at("EPHEMERAL", 1))) {
       const auto u = asciiUpper(current().value);
       if (u != "CONSTRAINT" && u != "PRIMARY" && u != "UNIQUE" && u != "INDEX" &&
           u != "PROJECTION" && u != "FOREIGN" && u != "CHECK") {
-        BasicColumnSpec<NamePart, QualifiedName> col;
-        col.name = namePart(true);
-        col.origin.begin = col.name.range.begin;
+        BasicColumnSpec<std::string, std::vector<std::string>> col;
+        const auto colName = namePart(true);
+        col.name = canon(colName);
+        col.origin.begin = colName.range.begin;
         if (eat("DEFAULT")) col.defaultValue = expression();
         else (void)customColumnOption(col);
         while (customColumnOption(col)) {}
@@ -1380,11 +1381,11 @@ bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::s
   return true;
 }
 
-bool ClickHouseParser::createDialectDdl(Statement &, DdlSyntax &d) {
+bool ClickHouseParser::createDialectDdl(Statement &, ModelDdl &d) {
   if (d.object != ObjectKind::Table || !at("AS") || at("SELECT", 1) || at("WITH", 1) || at("(", 1))
     return false;
   take();
-  d.likeTable = referencedName(NameCompletionKind::Table);
+  d.likeTable = canon(referencedName(NameCompletionKind::Table));
   if (eat("(")) {
     int depth = 1;
     while (depth > 0 && current().kind != TokenKind::End) {

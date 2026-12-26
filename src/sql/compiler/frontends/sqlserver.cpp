@@ -863,7 +863,7 @@ void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::strin
     throw ParseFailure{};
   }
 }
-bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+bool SQLServerParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) {
   if (at("GENERATED") && at("ALWAYS", 1) && at("AS", 2) && at("ROW", 3)) {
     CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     take(); take(); take(); take();
@@ -911,7 +911,7 @@ bool SQLServerParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
   return false;
 }
 
-bool SQLServerParser::customTableOption(DdlSyntax &ddl) {
+bool SQLServerParser::customTableOption(ModelDdl &ddl) {
   if (SqlServerCorpusExtensions::tableOption(*this, ddl)) return true;
   if (!at("WITH") || !at("(", 1) || at("DISTRIBUTION", 2)) return false;
   CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
@@ -929,7 +929,7 @@ bool SQLServerParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-void SQLServerParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void SQLServerParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   SqlServerCorpusExtensions::constraintTail(*this, constraint);
 }
 
@@ -1074,21 +1074,20 @@ void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedd
   CstSpanGuard cst(*this, cst::SyntaxKind::IntoClause, begin);
   auto &ddl = query.ddl.emplace();
   ddl.object = ObjectKind::Table;
+  QualifiedName target;
   if (at(".", 1) && at(".", 2)) {
-    ddl.name.push_back(namePart());
-    expect(".");
+    target.push_back(namePart()); expect(".");
     const auto gap = current().range.begin;
-    ddl.name.push_back({"", false, {gap, gap}});
+    target.push_back({"", false, {gap, gap}});
     expect(".");
-    ddl.name.push_back(namePart(true));
-  } else {
-    ddl.name = referencedName(NameCompletionKind::AliasDeclaration);
-  }
-  if (ddl.name.size() > 3) fail("SELECT INTO cannot create a table on a remote server");
+    target.push_back(namePart(true));
+  } else target = referencedName(NameCompletionKind::AliasDeclaration);
+  if (target.size() > 3) fail("SELECT INTO cannot create a table on a remote server");
   if (eat("ON")) namePart();
-  const auto &name = ddl.name.back().text;
+  const auto &name = target.back().text;
   ddl.temporary = !name.empty() && name.front() == '#';
   ddl.globalTemporary = name.compare(0, 2, "##") == 0;
+  setDdlName(ddl, context_.dialect, target);
   ddl.sqlServerSelectInto = SourceRange{begin, previous().range.end};
 }
 
@@ -1401,7 +1400,7 @@ ExprId Parser::sqlServerSequenceValue() {
                std::move(sequence), {});
 }
 
-bool SQLServerParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+bool SQLServerParser::alterDialectDdl(Statement &s, ModelDdl &d) {
   if (context_.options.extension != SqlExtension::None || d.object != ObjectKind::Table) return false;
   bool matched = false;
   if (at("ALTER") && at("COLUMN", 1)) {

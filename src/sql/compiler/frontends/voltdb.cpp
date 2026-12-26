@@ -12,12 +12,12 @@ std::optional<Statement> VoltDbParser::dialectStatement() {
   return {};
 }
 
-bool VoltDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool VoltDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.temporary || ddl.unlogged || ddl.orReplace || ddl.name.size() != 1)
     fail("VoltDB CREATE TABLE requires a managed, unqualified table name");
   auto &spec = ddl.voltDbTable.emplace();
-  const auto begin = ddl.name.front().range.begin;
+  const auto begin = ddl.nameOrigin.begin;
   if (at("EXPORT") || at("MIGRATE")) spec.route = route(false);
   tableDefinition(ddl, false);
   if (at("USING") && at("TTL", 1)) spec.ttl = ttl();
@@ -25,7 +25,7 @@ bool VoltDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-bool VoltDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool VoltDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (!(at("ADD") && at("USING", 1) && at("TTL", 2)) && !(at("DROP") && at("TTL", 1)))
     return false;
@@ -52,7 +52,8 @@ Statement VoltDbParser::streamStatement(bool drop) {
   expect("STREAM");
   auto &spec = ddl.voltDbTable.emplace();
   spec.stream = true;
-  ddl.name.push_back(namePart());
+  const auto name = namePart();
+  setDdlName(ddl, context_.dialect, {name});
   if (drop) {
     ifExists(ddl);
   } else {
@@ -75,39 +76,47 @@ Statement VoltDbParser::partitionStatement() {
   ddl.object = ObjectKind::Table;
   const auto begin = take().range.begin;
   expect("TABLE");
-  ddl.name.push_back(namePart());
+  const auto name = namePart();
+  setDdlName(ddl, context_.dialect, {name});
   auto &spec = ddl.voltDbTable.emplace();
   expect("ON");
   expect("COLUMN");
-  spec.partition = namePart();
-  spec.partitionOrigin = spec.partition->range;
+  const auto part = namePart();
+  spec.partition = canon(part);
+  spec.partitionOrigin = part.range;
   spec.origin = {begin, previous().range.end};
   return statement;
 }
 
-void VoltDbParser::partitionColumn(BasicVoltTable<NamePart> &spec) {
+void VoltDbParser::partitionColumn(BasicVoltTable<std::string> &spec) {
   CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   expect("PARTITION");
   expect("ON");
   expect("COLUMN");
-  spec.partition = namePart();
-  spec.partitionOrigin = spec.partition->range;
+  const auto part = namePart();
+  spec.partition = canon(part);
+  spec.partitionOrigin = part.range;
 }
 
-void VoltDbParser::tableDefinition(DdlSyntax &ddl, bool stream) {
+void VoltDbParser::tableDefinition(ModelDdl &ddl, bool stream) {
   expect("(");
   do {
     if (ddl.definitions.size() + ddl.constraints.size() >=
         std::min<std::size_t>(1024, context_.options.limits.columnsPerQuery))
       fail("VoltDB table column or constraint count exceeds the supported range", DiagnosticCode::ResourceLimit);
     if (at("ASSUMEUNIQUE") || (at("CONSTRAINT") && at("ASSUMEUNIQUE", 2))) {
-      BasicConstraint<NamePart, QualifiedName> key;
+      BasicConstraint<std::string, std::vector<std::string>> key;
       key.origin.begin = current().range.begin;
-      if (eat("CONSTRAINT")) key.name = namePart();
+      if (eat("CONSTRAINT")) key.name = canon(namePart());
       expect("ASSUMEUNIQUE");
       key.kind = ConstraintKind::Unique;
       key.voltAssumeUnique = key.notEnforced = true;
-      columnList(key.columns);
+      std::vector<NamePart> cols;
+      columnList(cols);
+      for (const auto &col : cols) {
+        key.columns.push_back(canon(col));
+        key.columnOrigins.push_back(col.range);
+      }
       key.origin.end = previous().range.end;
       ddl.constraints.push_back(std::move(key));
     } else if (constraintStart()) {
@@ -132,7 +141,7 @@ void VoltDbParser::tableDefinition(DdlSyntax &ddl, bool stream) {
     fail("VoltDB streams cannot declare keys or other table constraints");
 }
 
-bool VoltDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool VoltDbParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("ASSUMEUNIQUE")) return false;
   if (cstRecorder_ && previous().range.end > previous().range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, previous().range);
   auto &key = column.constraints.emplace_back();
@@ -160,8 +169,8 @@ bool VoltDbParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::strin
   return true;
 }
 
-BasicVoltRoute<NamePart> VoltDbParser::route(bool stream) {
-  BasicVoltRoute<NamePart> route;
+BasicVoltRoute<std::string> VoltDbParser::route(bool stream) {
+  BasicVoltRoute<std::string> route;
   const auto begin = current().range.begin;
   CstSpanGuard routeGuard(*this, cst::SyntaxKind::OptionClause, begin);
   route.migrate = eat("MIGRATE");
@@ -171,7 +180,7 @@ BasicVoltRoute<NamePart> VoltDbParser::route(bool stream) {
   if (route.topic && context_.options.nativeProductVersion && context_.options.nativeProductVersion->major < 11)
     fail("VoltDB topic export and migration require version 11 or later", DiagnosticCode::UnsupportedVersion);
   if (!route.topic) expect("TARGET");
-  route.target = namePart();
+  route.target = canon(namePart());
   if (!stream && !route.migrate && eat("ON")) {
     std::set<VoltExportEvent> seen;
     do {
@@ -188,20 +197,28 @@ BasicVoltRoute<NamePart> VoltDbParser::route(bool stream) {
     } while (eat(","));
   }
   if (route.topic && eat("WITH")) {
-    if (eat("KEY")) columnList(route.key);
-    if (eat("VALUE")) columnList(route.value);
+    if (eat("KEY")) {
+      std::vector<NamePart> cols;
+      columnList(cols);
+      for (const auto &col : cols) route.key.push_back(canon(col));
+    }
+    if (eat("VALUE")) {
+      std::vector<NamePart> cols;
+      columnList(cols);
+      for (const auto &col : cols) route.value.push_back(canon(col));
+    }
     if (route.key.empty() && route.value.empty()) fail("VoltDB topic WITH requires KEY or VALUE");
   }
   route.origin = {begin, previous().range.end};
   return route;
 }
 
-BasicVoltTtl<NamePart> VoltDbParser::ttl() {
+BasicVoltTtl<std::string> VoltDbParser::ttl() {
   const auto begin = current().range.begin;
   CstSpanGuard ttlGuard(*this, cst::SyntaxKind::OptionClause, begin);
   expect("USING");
   expect("TTL");
-  BasicVoltTtl<NamePart> spec;
+  BasicVoltTtl<std::string> spec;
   spec.value = ddlUnsignedInteger();
   if (eat("MINUTES")) spec.unit = IntervalUnit::Minute;
   else if (eat("HOURS")) spec.unit = IntervalUnit::Hour;
@@ -209,7 +226,7 @@ BasicVoltTtl<NamePart> VoltDbParser::ttl() {
   else eat("SECONDS");
   expect("ON");
   expect("COLUMN");
-  spec.column = namePart();
+  spec.column = canon(namePart());
   if (eat("BATCH_SIZE")) spec.batchSize = ddlUnsignedInteger();
   if (eat("MAX_FREQUENCY")) spec.maxFrequency = ddlUnsignedInteger();
   spec.origin = {begin, previous().range.end};

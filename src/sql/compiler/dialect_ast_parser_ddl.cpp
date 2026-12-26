@@ -934,7 +934,7 @@ SchemaParseResult DialectAstParser::tryParseSchemaBackedDdl(
   return parseDialectAstBySchema(tokens, startIdx);
 }
 
-void DialectAstParser::parseAlterDialectDdl(Parser &p, Statement &s, const DdlSyntax &d) {
+void DialectAstParser::parseAlterDialectDdl(Parser &p, Statement &s, const ModelDdl &d) {
   s.kind = StatementKind::DialectAdminDdl;
   s.ddl.reset();
   DialectAdminDdlSyntax ast;
@@ -942,10 +942,9 @@ void DialectAstParser::parseAlterDialectDdl(Parser &p, Statement &s, const DdlSy
   ast.objectKind = fromDdlObjectKind(d.object);
   ast.objectKeyword = std::string(dialectObjectKindName(ast.objectKind));
   ast.ifExists = d.ifExists;
-  ast.name = d.name;
-  if (!ast.name.empty()) {
-    ast.nameOrigin = {ast.name.front().range.begin, ast.name.back().range.end};
-  }
+  ast.name.reserve(d.name.size());
+  for (const auto &part : d.name) ast.name.push_back({part, false, d.nameOrigin});
+  ast.nameOrigin = d.nameOrigin;
   ast.origin.begin = s.range.begin ? s.range.begin : p.current().range.begin;
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;

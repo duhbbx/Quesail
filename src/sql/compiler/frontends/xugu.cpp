@@ -10,9 +10,9 @@ Parser::DmlGrammar XuguParser::dmlGrammar() const {
   return grammar;
 }
 
-BasicXuguPartitionLevel<NamePart> XuguParser::partitionLevel(bool subpartition) {
+BasicXuguPartitionLevel<std::string> XuguParser::partitionLevel(bool subpartition) {
   using Boundary = XuguPartitionBoundary;
-  BasicXuguPartitionLevel<NamePart> level;
+  BasicXuguPartitionLevel<std::string> level;
   level.origin.begin = current().range.begin;
   CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, level.origin.begin);
   expect(subpartition ? "SUBPARTITION" : "PARTITION");
@@ -27,8 +27,9 @@ BasicXuguPartitionLevel<NamePart> XuguParser::partitionLevel(bool subpartition) 
   do {
     if (level.keys.size() >= context_.options.limits.columnsPerQuery)
       fail("XuguDB partition key count exceeds the limit", DiagnosticCode::ResourceLimit);
-    level.keys.push_back(namePart());
-    level.keyOrigins.push_back(level.keys.back().range);
+    const auto key = namePart();
+    level.keys.push_back(canon(key));
+    level.keyOrigins.push_back(key.range);
   } while (eat(","));
   expect(")");
 
@@ -56,10 +57,10 @@ BasicXuguPartitionLevel<NamePart> XuguParser::partitionLevel(bool subpartition) 
       auto &entry = level.entries.emplace_back();
       entry.origin.begin = current().range.begin;
       if (level.method == PartitionMethod::Hash) {
-        entry.name = namePart();
+        entry.name = canon(namePart());
       } else {
         if (!at("(")) {
-          entry.name = namePart();
+          entry.name = canon(namePart());
           expect("VALUES");
           if (level.method == PartitionMethod::Range) {
             expect("LESS");
@@ -88,7 +89,7 @@ BasicXuguPartitionLevel<NamePart> XuguParser::partitionLevel(bool subpartition) 
   return level;
 }
 
-bool XuguParser::customTableOption(DdlSyntax &ddl) {
+bool XuguParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("PARTITION") || !at("BY", 1)) return false;
   if (ddl.xuguPartitions) fail("duplicate XuguDB partition policy");
   auto &layout = ddl.xuguPartitions.emplace();

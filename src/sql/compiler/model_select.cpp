@@ -2295,7 +2295,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       }
       if (oracleViewSource) {
         retainOracleViewBindingDiagnostics(c, *m.ddl, sourceDiagnostics);
-        validateOracleViewKeys(c, *s.ddl, *m.ddl, names, catalog);
+        validateOracleViewKeys(c, *m.ddl, names, catalog);
         names.schema = originalSchema;
         if (m.ddl->columns.empty()) {
           const auto result = output(c.model.queries.at(m.source - 1));
@@ -2412,7 +2412,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
             c.report(DiagnosticCode::InvalidQueryShape, m.ddl->teradataCtas->sourceOrigin,
                      "Teradata CTAS expressions need an output alias or a target column name");
           if (!column.empty() && !seen.insert(column).second) {
-            const auto range = i < declared.size() ? s.ddl->columns[i].range : m.origin;
+            const auto range = (m.ddl->parseOrigins && i < m.ddl->parseOrigins->columns.size()) ? m.ddl->parseOrigins->columns[i] : m.origin;
             c.report(DiagnosticCode::DuplicateAlias, range, "duplicate CTAS output column: " + column);
           }
         }
@@ -2455,7 +2455,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         for (std::size_t i = 0; i < declared.size(); ++i) {
           checkStop(c);
           if (!seen.insert(declared[i]).second)
-            c.report(DiagnosticCode::DuplicateAlias, s.ddl->columns[i].range,
+            c.report(DiagnosticCode::DuplicateAlias, (m.ddl->parseOrigins && i < m.ddl->parseOrigins->columns.size()) ? m.ddl->parseOrigins->columns[i] : dynamic.origin,
                      "duplicate Snowflake dynamic table output column: " + declared[i]);
         }
       }
@@ -2475,7 +2475,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         checkStop(c);
         const auto relation = catalog->findTable(names, m.ddl->names[i]);
         if (relation && relation->snowflakeDynamicTable)
-          c.report(DiagnosticCode::InvalidQueryShape, s.ddl->names[i].back().range,
+          c.report(DiagnosticCode::InvalidQueryShape, m.ddl->names.size() == 1 ? m.ddl->nameOrigin : m.origin,
                    "Snowflake dynamic tables cannot be truncated");
       }
     }

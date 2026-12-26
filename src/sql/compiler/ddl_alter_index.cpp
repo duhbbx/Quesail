@@ -29,7 +29,7 @@ void Parser::mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &index) {
   expect("PARSER");
   index.parser = namePart();
 }
-IndexElement Parser::defaultMysqlIndexKey(const DdlSyntax &owner, bool special, bool alter, bool alreadyMultiValued) {
+IndexElement Parser::defaultMysqlIndexKey(const ModelDdl &owner, bool special, bool alter, bool alreadyMultiValued) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   IndexElement key;
   const auto begin = current().range.begin;
@@ -49,8 +49,8 @@ IndexElement Parser::defaultMysqlIndexKey(const DdlSyntax &owner, bool special, 
                                                          : DiagnosticCode::UnsupportedSyntax);
     take();
     struct RestoreOwner {
-      const DdlSyntax *&slot;
-      const DdlSyntax *previous;
+      const ModelDdl *&slot;
+      const ModelDdl *previous;
       bool &defining;
       bool previousDefining;
       MySqlIndexCastSite *&cast;
@@ -87,7 +87,7 @@ IndexElement Parser::defaultMysqlIndexKey(const DdlSyntax &owner, bool special, 
     key.mysqlExpressionKey = true;
   } else {
     if (alter && !special && completionNameAhead()) {
-      noteTableColumn(owner.name);
+      if (!owner.name.empty()) { ModelTable t; t.name = owner.name; noteTableColumn(t); }
       nameCompletionProbe_->kind = NameCompletionKind::MySqlIndexColumn;
     }
     const auto column = namePart();
@@ -147,7 +147,7 @@ std::optional<MySqlIndexVisibility> Parser::mysqlIndexVisibility(bool required, 
   }
   return MySqlIndexVisibility{visible, {start, previous().range.end}};
 }
-ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
+ExprId Parser::tiDbIndexPredicate(const ModelDdl &owner) {
   const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::TiDbPartialIndex);
   if (status != FeatureStatus::Available)
     fail("partial indexes require TiDB 8.5.7 or later",
@@ -159,8 +159,8 @@ ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
   const auto operand = [&](bool offerColumn) {
     if (at("(")) fail("TiDB partial index predicates require unparenthesized operands");
     struct Restore {
-      const DdlSyntax *&slot;
-      const DdlSyntax *previous;
+      const ModelDdl *&slot;
+      const ModelDdl *previous;
       ~Restore() { slot = previous; }
     } restore{tiDbPartialIndex_, tiDbPartialIndex_};
     tiDbPartialIndex_ = offerColumn ? &owner : nullptr;
@@ -197,7 +197,7 @@ ExprId Parser::tiDbIndexPredicate(const DdlSyntax &owner) {
     fail("TiDB 8.5.7 supports a single comparison or NULL test as an index predicate", DiagnosticCode::UnsupportedSyntax);
   return predicate;
 }
-void Parser::tableIndexMethod(BasicTableIndex<NamePart> &index) {
+void Parser::tableIndexMethod(BasicTableIndex<std::string> &index) {
   if (index.mysqlSpecialIndex)
     fail("USING is unavailable on FULLTEXT and SPATIAL indexes", DiagnosticCode::UnsupportedSyntax);
   if (index.method != TableIndexMethod::Default && !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isTiDb)
@@ -234,7 +234,7 @@ bool Parser::mysqlUniqueIndexAhead(std::size_t i) const {
   return false;
 }
 
-void Parser::mysqlKeyOptions(BasicTableIndex<NamePart> &index) {
+void Parser::mysqlKeyOptions(BasicTableIndex<std::string> &index) {
   for (;;) {
     const auto optBegin = current().range.begin;
     if (eat("USING")) {
@@ -269,7 +269,7 @@ void Parser::mysqlKeyOptions(BasicTableIndex<NamePart> &index) {
   }
 }
 
-void Parser::tiDbIndexOptions(const DdlSyntax &owner, BasicTableIndex<NamePart> &index) {
+void Parser::tiDbIndexOptions(const ModelDdl &owner, BasicTableIndex<std::string> &index) {
   while (true) {
     const auto optBegin = current().range.begin;
     bool isWhere = false;
@@ -299,20 +299,24 @@ void Parser::tiDbIndexOptions(const DdlSyntax &owner, BasicTableIndex<NamePart> 
       choices.emplace_back("WHERE");
   }
 }
-BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNotExists) {
+BasicTableIndex<std::string> Parser::tableIndex(const ModelDdl &owner, bool *ifNotExists) {
   syntaxNode();
-  BasicTableIndex<NamePart> index;
+  BasicTableIndex<std::string> index;
   index.origin.begin=current().range.begin;
   CstSpanGuard indexGuard(*this, cst::SyntaxKind::IndexDef, index.origin.begin);
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool native = syn.isNativeMySql;
   if (native && eat("CONSTRAINT")) {
     index.mysqlConstraint = true;
-    if (!at("UNIQUE")) index.mysqlConstraintName = namePart();
+    if (!at("UNIQUE")) index.mysqlConstraintName = canon(namePart());
     if (!at("UNIQUE")) fail("此索引约束需要 UNIQUE");
   }
   index.unique = eat("UNIQUE");
-  if (!index.unique) index.mysqlSpecialIndex = mysqlSpecialIndex();
+  if (!index.unique) {
+    if (auto sp = mysqlSpecialIndex())
+      index.mysqlSpecialIndex.emplace(BasicMySqlSpecialIndex<std::string>{
+          sp->kind, sp->parser ? std::optional<std::string>(canon(*sp->parser)) : std::nullopt, sp->origin});
+  }
   if (!eat("KEY")) {
     if (index.mysqlSpecialIndex || (native && index.unique)) eat("INDEX");
     else expect("INDEX");
@@ -334,7 +338,7 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
       *ifNotExists = true;
     }
   }
-  if (!at("USING") && (nameToken() || (syn.isMySqlOrMariaDb && (at("INDEX") || at("KEY")) && (at("(", 1) || at("USING", 1))))) index.name = namePart(true);
+  if (!at("USING") && (nameToken() || (syn.isMySqlOrMariaDb && (at("INDEX") || at("KEY")) && (at("(", 1) || at("USING", 1))))) index.name = canon(namePart(true));
   else if (index.mysqlConstraintName) {
     // Explicit index names win over the optional constraint symbol.
     index.name = index.mysqlConstraintName;
@@ -360,7 +364,11 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
       CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       tableIndexMethod(index);
     }
-    if (index.mysqlSpecialIndex) mysqlSpecialIndexOptions(*index.mysqlSpecialIndex);
+    if (index.mysqlSpecialIndex) {
+      BasicMySqlSpecialIndex<NamePart> sp{index.mysqlSpecialIndex->kind, {}, index.mysqlSpecialIndex->origin};
+      mysqlSpecialIndexOptions(sp);
+      if (sp.parser) index.mysqlSpecialIndex->parser = canon(*sp.parser);
+    }
     const auto vis = mysqlIndexVisibility(false, !index.mysqlSpecialIndex);
     if (vis && cstRecorder_ && vis->origin.end > vis->origin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, vis->origin);
@@ -374,7 +382,7 @@ BasicTableIndex<NamePart> Parser::tableIndex(const DdlSyntax &owner, bool *ifNot
   index.origin.end=previous().range.end;
   return index;
 }
-void Parser::alterDdl(Statement &s, DdlSyntax &d) {
+void Parser::alterDdl(Statement &s, ModelDdl &d) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const auto g = ddlGrammar();
   const bool hsql = syn.isHsqlDb;
@@ -388,8 +396,9 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   if (viewDefinitionSupported && eat("VIEW")) {
     CstSpanGuard viewGuard(*this, cst::SyntaxKind::ViewClause, alterViewBegin);
     d.object = ObjectKind::View;
-    d.name = referencedName(NameCompletionKind::View);
-    if (d.name.size() > 2 || (g.sqlserver && d.name.back().text.find('#') == 0))
+    const auto viewName = referencedName(NameCompletionKind::View);
+    setDdlName(d, context_.dialect, viewName);
+    if (d.name.size() > 2 || (g.sqlserver && viewName.back().text.find('#') == 0))
       fail("ALTER VIEW requires a non-temporary name with at most one qualifier");
     viewDefinition(s, d);
     return;
@@ -403,7 +412,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       at("FOREIGN") && at("TABLE", 1);
   if (foreignTable) {
     take();
-    d.postgresForeignTable = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
+    d.postgresForeignTable = std::make_shared<BasicPgForeignTable<std::string, std::vector<std::string>>>();
   }
   if (maria && (at("ONLINE") || at("OFFLINE")) && (at("TABLE", 1) || (at("IGNORE", 1) && at("TABLE", 2)))) take();
   if (maria && at("IGNORE") && at("TABLE", 1)) take();
@@ -446,7 +455,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
   const bool wrapped = only && eat("(");
   const bool nativeOracleIndex = g.oracle && d.object == ObjectKind::Index &&
       context_.options.extension == SqlExtension::None;
-  d.name = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
+  const auto targetName = referencedName(nativeOracleIndex ? NameCompletionKind::OracleIndexName : ddlNameCompletionKind(d.object));
+  setDdlName(d, context_.dialect, targetName);
   if (alterDialectDdl(s, d)) return;
   if (d.object == ObjectKind::Type) {
     if (g.sqlserver)
@@ -582,8 +592,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         expect("EXISTS");
         item.ifExists = true;
       }
-      if (completionNameAhead() && kind == AlterKind::DropColumn) noteTableColumn(d.name);
-      item.name = namePart();
+      if (completionNameAhead() && kind == AlterKind::DropColumn) noteTableColumn(targetName);
+      item.name = canon(namePart());
       if (at(".")) fail("ALTER TABLE DROP names must be unqualified");
       item.origin.end = previous().range.end;
     } while (eat(","));
@@ -623,7 +633,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       }
       continue;
     }
-    BasicAlterAction<NamePart, QualifiedName> action;
+    BasicAlterAction<std::string, std::vector<std::string>> action;
     action.origin.begin = current().range.begin;
     CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, action.origin.begin);
     const bool rowSecurity = g.postgres && (usesCoreSqlGrammar(context_.options.extension) || context_.options.extension == SqlExtension::OpenGauss) &&
@@ -668,7 +678,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         expect("EXISTS");
         action.ifExists = true;
       }
-      action.name = namePart();
+      action.name = canon(namePart());
     } else if (nativeMySql && (at("ALTER") || at("DROP")) && (at("CHECK", 1) || at("CONSTRAINT", 1))) {
       const bool generic = at("CONSTRAINT", 1);
       if (!context_.options.mySqlAtLeast(8, 0, generic ? 19 : 16))
@@ -679,7 +689,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       expect(generic ? "CONSTRAINT" : "CHECK");
       if (generic) action.kind = setEnforcement ? AlterKind::MySqlSetConstraintEnforcement : AlterKind::DropConstraint;
       else action.kind = setEnforcement ? AlterKind::MySqlSetCheckEnforcement : AlterKind::MySqlDropCheck;
-      action.name = namePart();
+      action.name = canon(namePart());
       if (setEnforcement) {
         if (completionNameAhead()) nameCompletionProbe_->keywords = {"ENFORCED", "NOT ENFORCED"};
         const bool enforced = !eat("NOT");
@@ -695,10 +705,10 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       take();
       take();
       action.kind = AlterKind::RenameConstraint;
-      action.name = namePart();
+      action.name = canon(namePart());
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
       expect("TO");
-      action.newName = namePart();
+      action.newName = canon(namePart());
       if (!d.actions.empty() || at(","))
         fail("RENAME CONSTRAINT must be a separate statement", DiagnosticCode::InvalidQueryShape);
     } else if (sqlServerTableMaintenance &&
@@ -716,7 +726,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"ALL"};
       if (!eat("ALL")) do {
         syntaxNode();
-        mode.names.push_back(namePart());
+        mode.names.push_back(canon(namePart()));
         if (at(".")) fail("ALTER TABLE constraint names must be unqualified");
       } while (eat(","));
       if (!d.actions.empty() || at(","))
@@ -735,7 +745,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       };
       if (!dameng) mode.validateExisting = validation();
       expect("CONSTRAINT");
-      mode.names.push_back(namePart());
+      mode.names.push_back(canon(namePart()));
       if (dameng) {
         mode.validateExisting = validation();
         if (!mode.enabled && mode.validateExisting == true)
@@ -765,7 +775,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         if (completionNameAhead()) nameCompletionProbe_->keywords = {"ALL"};
         if (!eat("ALL")) do {
           syntaxNode();
-          mode.names.push_back(namePart());
+          mode.names.push_back(canon(namePart()));
           if (at(".")) fail("ALTER TABLE trigger names must be unqualified");
         } while (eat(","));
       }
@@ -807,15 +817,15 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         action.ifExists = true;
       }
       if (completionNameAhead()) {
-        noteTableColumn(d.name);
+        noteTableColumn(targetName);
         nameCompletionProbe_->kind = NameCompletionKind::MySqlAlterIndexName;
         if (guard && !action.ifExists) nameCompletionProbe_->keywords = {"IF EXISTS"};
       }
-      action.name = namePart();
+      action.name = canon(namePart());
       if (rename) {
         if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
         expect("TO");
-        action.newName = namePart();
+        action.newName = canon(namePart());
       }
       if (visibility) action.indexVisibility = mysqlIndexVisibility(true);
     } else if (isDorisGrammar(context_.options.extension) && at("ORDER")) {
@@ -838,7 +848,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         const auto groupStart = d.actions.size();
         do {
           syntaxNode();
-          BasicAlterAction<NamePart, QualifiedName> grouped;
+          BasicAlterAction<std::string, std::vector<std::string>> grouped;
           grouped.origin.begin = current().range.begin;
           CstSpanGuard groupedGuard(*this, cst::SyntaxKind::AlterAction, grouped.origin.begin);
           grouped.ifNotExists = action.ifNotExists;
@@ -857,7 +867,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         expect(")");
         if (isDorisGrammar(context_.options.extension)) {
           auto &first = d.actions[groupStart];
-          dorisColumnChange(d.name, first, SourceRange{first.origin.begin, d.actions.back().origin.end});
+          dorisColumnChange(targetName, first, SourceRange{first.origin.begin, d.actions.back().origin.end});
           // One shared suffix for the group, even for large PROPERTIES lists.
           for (auto i = groupStart + 1; i < d.actions.size(); ++i) d.actions[i].dorisChange = first.dorisChange;
         }
@@ -890,7 +900,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           expect("EXISTS");
           action.ifExists = true;
         }
-        action.name = namePart();
+        action.name = canon(namePart());
       } else if (at("PRIMARY") || ((nativeMySql || maria || dialectParserTraits(context_.dialect).hasSnowflakeParserRules) && at("FOREIGN")) ||
                  (oracleTableMaintenance && context_.options.extension == SqlExtension::None && at("UNIQUE"))) {
         action.kind = AlterKind::DropConstraint;
@@ -913,24 +923,27 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
             expect("EXISTS");
             action.ifExists = true;
           }
-          action.name = namePart();
+          action.name = canon(namePart());
           if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules) (void)(eat("CASCADE") || eat("RESTRICT"));
         } else {
           expect("UNIQUE");
           key.kind = ConstraintKind::Unique;
-          columnList(key.columns);
+          std::vector<NamePart> ucols;
+          columnList(ucols);
+          for (const auto &p : ucols) { key.columns.push_back(canon(p)); key.columnOrigins.push_back(p.range); }
         }
       } else if (lexerDialectTraits(context_.dialect).isSparkSql && eat("COLUMNS")) {
         const bool dropIfExists = eat("IF") && (expect("EXISTS"), true);
         const bool paren = eat("(");
         bool first = true;
         do {
-          BasicAlterAction<NamePart, QualifiedName> dropCol;
+          BasicAlterAction<std::string, std::vector<std::string>> dropCol;
           CstSpanGuard dropColGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
           dropCol.kind = AlterKind::DropColumn;
           dropCol.ifExists = dropIfExists;
-          dropCol.name = namePart();
-          while (eat(".")) dropCol.name = namePart();
+          auto col = namePart();
+          while (eat(".")) col = namePart();
+          dropCol.name = canon(col);
           if (first) { action = std::move(dropCol); first = false; }
           else d.actions.push_back(std::move(dropCol));
         } while (eat(","));
@@ -946,8 +959,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
             fail("DROP COLUMN IF EXISTS is unavailable in this dialect");
           action.ifExists = true;
         }
-        if (isDorisGrammar(context_.options.extension)) noteTableColumn(d.name);
-        action.name = namePart();
+        if (isDorisGrammar(context_.options.extension)) noteTableColumn(targetName);
+        action.name = canon(namePart());
       }
     } else if (eat("RENAME")) {
       if (g.sqlserver)
@@ -959,21 +972,23 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           expect("EXISTS");
           action.ifExists = true;
         }
-        action.name = namePart();
-        if (lexerDialectTraits(context_.dialect).isSparkSql || lexerDialectTraits(context_.dialect).isFlink) while (eat(".")) action.name = namePart();
+        auto oldCol = namePart();
+        if (lexerDialectTraits(context_.dialect).isSparkSql || lexerDialectTraits(context_.dialect).isFlink) while (eat(".")) oldCol = namePart();
+        action.name = canon(oldCol);
         expect("TO");
-        action.newName = namePart();
-        if (lexerDialectTraits(context_.dialect).isFlink) while (eat(".")) action.newName = namePart();
+        auto newCol = namePart();
+        if (lexerDialectTraits(context_.dialect).isFlink) while (eat(".")) newCol = namePart();
+        action.newName = canon(newCol);
       } else {
         action.kind = AlterKind::RenameTable;
         if (g.mysql) {
           if (!eat("TO")) eat("AS");
           auto target = referencedName(NameCompletionKind::Table);
           if (target.size() > 2) fail("ALTER TABLE RENAME accepts at most [database.]table");
-          action.newName = target.back();
+          action.newName = canon(target.back());
         } else {
           expect("TO");
-          action.newName = namePart();
+          action.newName = canon(namePart());
         }
       }
     } else if (eat("MODIFY")) {
@@ -992,7 +1007,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
           fail("grouped MODIFY is Oracle-specific in this baseline");
         do {
           syntaxNode();
-          BasicAlterAction<NamePart, QualifiedName> grouped;
+          BasicAlterAction<std::string, std::vector<std::string>> grouped;
           grouped.kind = AlterKind::ModifyColumn;
           grouped.origin.begin = current().range.begin;
           CstSpanGuard groupedGuard(*this, cst::SyntaxKind::AlterAction, grouped.origin.begin);
@@ -1004,7 +1019,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
         continue;
       }
       if (isDorisGrammar(context_.options.extension) ||
-          hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::MySqlColumnPlacement)) noteTableColumn(d.name);
+          hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::MySqlColumnPlacement)) noteTableColumn(targetName);
       action.column = columnSpec(g.oracle);
     } else if (eat("CHANGE")) {
       if (!g.mysql)
@@ -1012,8 +1027,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       eat("COLUMN");
       action.kind = AlterKind::ChangeColumn;
       action.ifExists = mysqlColumnReplacementGuard();
-      if (hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::MySqlColumnPlacement)) noteTableColumn(d.name);
-      action.name = namePart();
+      if (hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::MySqlColumnPlacement)) noteTableColumn(targetName);
+      action.name = canon(namePart());
       action.column = columnSpec();
     } else if (eat("ALTER")) {
       eat("COLUMN");
@@ -1023,8 +1038,8 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       }
       if (foreignTable || damengTableMaintenance || g.h2 || hsql ||
           (g.mysql && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::InvisibleColumns)))
-        noteTableColumn(d.name);
-      action.name = namePart();
+        noteTableColumn(targetName);
+      action.name = canon(namePart());
       if (foreignTable && completionNameAhead()) nameCompletionProbe_->keywords = {"OPTIONS", "TYPE", "SET", "DROP"};
       if (foreignTable && at("OPTIONS")) {
         action.kind = AlterKind::PostgresForeignOptions;
@@ -1087,7 +1102,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
       } else if ((g.h2 || hsql || damengTableMaintenance) && eat("RENAME")) {
         action.kind = AlterKind::RenameColumn;
         expect("TO");
-        action.newName = namePart();
+        action.newName = canon(namePart());
       } else if (eat("SET")) {
         const bool setVisibility = g.mysql && !syn.isMariaDb;
         if (setVisibility && completionNameAhead() &&
@@ -1181,9 +1196,9 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     } else
       fail("unsupported ALTER TABLE action", DiagnosticCode::UnsupportedSyntax);
     if (isDorisGrammar(context_.options.extension))
-      dorisColumnChange(d.name, action);
+      dorisColumnChange(targetName, action);
     else if (g.mysql)
-      mysqlColumnPlacement(d.name, action);
+      mysqlColumnPlacement(targetName, action);
     if (foreignTable) {
       switch (action.kind) {
       case AlterKind::AddColumn:

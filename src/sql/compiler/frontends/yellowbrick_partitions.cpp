@@ -7,7 +7,7 @@
 
 namespace quesail::sql::compiler {
 
-void YellowbrickParser::tablePartitions(BasicYellowbrickLayout<NamePart> &layout) {
+void YellowbrickParser::tablePartitions(BasicYellowbrickLayout<std::string> &layout) {
   if (!eat("PARTITION")) return;
   CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
   layout.partitionOrigin.begin = previous().range.begin;
@@ -22,7 +22,7 @@ void YellowbrickParser::tablePartitions(BasicYellowbrickLayout<NamePart> &layout
     const bool range = eat("RANGE");
     if (!range) expect("HASH");
     expect("(");
-    partition.column = namePart();
+    partition.column = canon(namePart());
     if (range) {
       expect("BETWEEN");
       partition.start = expression(21);

@@ -47,7 +47,7 @@ void HanaParser::pagination(SelectStatement &query) {
   limitOffset(query, false, false);
 }
 
-void HanaParser::tableStorePrefix(DdlSyntax &ddl) {
+void HanaParser::tableStorePrefix(ModelDdl &ddl) {
   if (!at("TABLE", 1)) return;
   const auto cstBegin = current().range.begin;
   if (eat("ROW")) ddl.emplaceExt<HanaTableStorage>().store = HanaTableStore::Row;
@@ -56,7 +56,7 @@ void HanaParser::tableStorePrefix(DdlSyntax &ddl) {
   if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
 }
 
-bool HanaParser::customTableOption(DdlSyntax &ddl) {
+bool HanaParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("LOADABLE", 1)) return false;
   const auto unit = at("PAGE") ? std::optional{HanaLoadUnit::Page}
       : at("COLUMN") ? std::optional{HanaLoadUnit::Column}
@@ -151,7 +151,7 @@ void PhoenixParser::nativeUpsertTail(Statement &statement) {
   statement.nativeUpsert->origin.end = arm.origin.end;
 }
 
-bool PhoenixParser::customTableOption(DdlSyntax &ddl) {
+bool PhoenixParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("SALT_BUCKETS") || at("IMMUTABLE_ROWS") || at("SPLIT")))
     return false;
   if (!ddl.phoenixLayout) {

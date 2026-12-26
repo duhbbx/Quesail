@@ -2,8 +2,8 @@
 #include <charconv>
 
 namespace quesail::sql::compiler {
-void Parser::oracleDomainIndex(DdlSyntax &ddl) {
-  using Index = BasicOracleDomainIndex<NamePart, QualifiedName>;
+void Parser::oracleDomainIndex(ModelDdl &ddl) {
+  using Index = BasicOracleDomainIndex<std::string, std::vector<std::string>>;
   auto index = std::make_shared<Index>();
   index->origin.begin = current().range.begin;
   const auto choices = [&](std::initializer_list<const char *> words) {
@@ -20,12 +20,10 @@ void Parser::oracleDomainIndex(DdlSyntax &ddl) {
     return value;
   };
   const auto column = [&] {
-    if (completionNameAhead()) {
+    if (completionNameAhead() && !ddl.indexedTable.empty()) {
       auto &site = *nameCompletionProbe_;
       site.kind = NameCompletionKind::TableColumn;
-      for (const auto &part : ddl.indexedTable)
-        site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-            part.text, part.quoted));
+      site.columnTable = ddl.indexedTable;
       site.columnAlias = site.columnTable.back();
     }
     const auto part = namePart();
@@ -35,10 +33,10 @@ void Parser::oracleDomainIndex(DdlSyntax &ddl) {
   choices({"IS"});
   expect("IS");
   typeSite();
-  index->type.push_back(namePart());
+  index->type.push_back(canon(namePart()));
   if (eat(".")) {
     typeSite();
-    index->type.push_back(namePart());
+    index->type.push_back(canon(namePart()));
   }
   choices({"ONLINE", "FILTER BY", "ORDER BY", "LOCAL", "PARALLEL", "NOPARALLEL", "PARAMETERS", "UNUSABLE"});
   index->online = eat("ONLINE");
@@ -69,7 +67,7 @@ void Parser::oracleDomainIndex(DdlSyntax &ddl) {
         Index::Partition part;
         part.origin.begin = current().range.begin;
         expect("PARTITION");
-        part.name = namePart();
+        part.name = canon(namePart());
         if (eat("PARAMETERS")) part.parameters = parameters();
         part.origin.end = previous().range.end;
         index->partitions.push_back(std::move(part));

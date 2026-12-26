@@ -216,11 +216,11 @@ Statement Parser::postgresForeignDataStatement() {
   return statement;
 }
 
-void Parser::postgresCreateForeignTable(DdlSyntax &ddl) {
+void Parser::postgresCreateForeignTable(ModelDdl &ddl) {
   if (ddl.temporary || ddl.unlogged || ddl.orReplace || ddl.unique)
     fail("CREATE FOREIGN TABLE does not accept this prefix");
   if (ddl.name.size() > 2) fail("a foreign table allows at most one schema qualifier");
-  auto table = std::make_shared<BasicPgForeignTable<NamePart, QualifiedName>>();
+  auto table = std::make_shared<BasicPgForeignTable<std::string, std::vector<std::string>>>();
   ddl.postgresForeignTable = table;
   if (at("PARTITION") && at("OF", 1)) {
     postgresPartitionLink(ddl, true);
@@ -238,7 +238,7 @@ void Parser::postgresCreateForeignTable(DdlSyntax &ddl) {
         syntaxNode();
         if (table->parents.size() >= context_.options.limits.columnsPerQuery)
           fail("foreign table inheritance limit exceeded", DiagnosticCode::ResourceLimit);
-        table->parents.push_back(referencedName(NameCompletionKind::Table));
+        table->parents.push_back(canon(referencedName(NameCompletionKind::Table)));
         if (table->parents.back().size() > 2) fail("a foreign parent table allows at most one schema qualifier");
       } while (eat(","));
       expect(")");
@@ -262,7 +262,7 @@ void Parser::postgresCreateForeignTable(DdlSyntax &ddl) {
   }
   expect("SERVER");
   noteReferencedName(NameCompletionKind::PostgresForeignServer);
-  table->server = namePart();
+  table->server = canon(namePart());
   if (completionNameAhead()) {
     nameCompletionProbe_->postgresForeignData = true;
     nameCompletionProbe_->keywords = {"OPTIONS"};

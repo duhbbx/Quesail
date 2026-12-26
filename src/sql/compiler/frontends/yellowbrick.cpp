@@ -27,7 +27,7 @@ bool YellowbrickParser::ctasColumnListAhead() const {
   return false;
 }
 
-void YellowbrickParser::onCommit(DdlSyntax &ddl) {
+void YellowbrickParser::onCommit(ModelDdl &ddl) {
   if (!eat("ON")) return;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   expect("COMMIT");
@@ -44,7 +44,7 @@ void YellowbrickParser::onCommit(DdlSyntax &ddl) {
   }
 }
 
-void YellowbrickParser::tableLayout(BasicYellowbrickLayout<NamePart> &layout) {
+void YellowbrickParser::tableLayout(BasicYellowbrickLayout<std::string> &layout) {
   if (eat("DISTRIBUTE")) {
     CstSpanGuard distGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     layout.distributionOrigin.begin = previous().range.begin;
@@ -60,7 +60,7 @@ void YellowbrickParser::tableLayout(BasicYellowbrickLayout<NamePart> &layout) {
       if (!on) fail("Yellowbrick hash distribution requires DISTRIBUTE ON (column)");
       layout.placement = MppPlacement::Hash;
       expect("(");
-      layout.distributionColumn = namePart();
+      layout.distributionColumn = canon(namePart());
       expect(")");
     }
     layout.distributionOrigin.end = previous().range.end;
@@ -74,7 +74,7 @@ void YellowbrickParser::tableLayout(BasicYellowbrickLayout<NamePart> &layout) {
     do {
       if (layout.orderColumns.size() == (layout.clustered ? 4u : 1u))
         fail("Yellowbrick permits one sort column or up to four clustering columns");
-      layout.orderColumns.push_back(namePart());
+      layout.orderColumns.push_back(canon(namePart()));
     } while (eat(","));
     expect(")");
     layout.orderOrigin.end = previous().range.end;
@@ -83,18 +83,23 @@ void YellowbrickParser::tableLayout(BasicYellowbrickLayout<NamePart> &layout) {
     fail("Yellowbrick requires one distribution clause followed by SORT ON or CLUSTER ON");
 }
 
-bool YellowbrickParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool YellowbrickParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.orReplace || ddl.unlogged || ddl.unique || ddl.name.size() > 3)
     fail("invalid Yellowbrick CREATE TABLE modifier or name");
   if (ddl.temporary && ddl.name.size() != 1)
     fail("Yellowbrick temporary table names cannot be schema-qualified");
 
-  auto layout = std::make_shared<BasicYellowbrickLayout<NamePart>>();
+  auto layout = std::make_shared<BasicYellowbrickLayout<std::string>>();
   const bool columnNames = ctasColumnListAhead();
   bool definitions = false;
   if (columnNames) {
-    columnList(ddl.columns);
+    std::vector<NamePart> cols;
+    columnList(cols);
+    for (const auto &col : cols) {
+      ddl.columns.push_back(canon(col));
+      ddl.parseOrigins.ensure().columns.push_back(col.range);
+    }
   } else if (eat("(")) {
     definitions = true;
     if (!at(")")) do {
@@ -150,7 +155,7 @@ bool YellowbrickParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::
   return true;
 }
 
-void YellowbrickParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void YellowbrickParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind == ConstraintKind::Check || constraint.deferrable || constraint.initiallyDeferred)
     fail("Yellowbrick supports advisory PRIMARY KEY, FOREIGN KEY and UNIQUE constraints");
   if (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::Unique ||

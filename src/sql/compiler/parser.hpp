@@ -61,14 +61,14 @@ std::vector<std::string> sqlServerRelationCatalogName(std::vector<std::string>,
                                                      const CatalogSnapshot * = nullptr);
 std::optional<Diagnostic> validateVirtualTableArgument(std::string_view, std::function<bool()> shouldStop);
 std::optional<Diagnostic> copyOptionError(const ModelCopy &, SourceRange = {});
-void collectDdlExpressions(const DdlSyntax &, std::vector<ExprId> &);
+void collectDdlExpressions(const ModelDdl &, std::vector<ExprId> &);
 std::optional<Diagnostic> applyTableAlterations(
     TableDefinition &, const ModelDdl &, DialectProfile,
     const std::function<bool(std::string_view, std::string_view)> &columnNameEquals);
-ModelDdl lowerDdl(const Compilation &, StatementKind, const DdlSyntax &,
+ModelDdl lowerDdl(const Compilation &, StatementKind, const ModelDdl &,
                   const std::unordered_map<ExprId, ExprId> &);
 void validateTablePartition(Compilation &, const ModelStatement &,
-                            const BasicTablePartition<NamePart> &, const TableDefinition * = nullptr);
+                            const BasicTablePartition<std::string> &, const TableDefinition * = nullptr);
 void validatePartitionAlterBounds(Compilation &, const ModelStatement &);
 void validateSqlServerStatisticsOptions(Compilation &, const std::vector<SqlServerStatisticsOption> &, bool create, bool filtered = false);
 void validatePostgresStatistics(Compilation &, const ModelStatement &);
@@ -151,7 +151,7 @@ void validateSpannerViewQuery(Compilation &, ModelStatement &);
 void validateSpannerChangeReads(Compilation &);
 SqlType spannerChangeReadArgumentType(Dialect, SpannerReadArgument);
 TableDefinition spannerChangeReadShape(const ModelTable &, Dialect);
-void validateSpannerGoogleTable(Compilation &, const ModelDdl &, const DdlSyntax &);
+void validateSpannerGoogleTable(Compilation &, const ModelDdl &);
 std::optional<TableDefinition> findSpannerGoogleRelation(const CatalogSnapshot &,
     const NameResolutionContext &, const std::vector<std::string> &, const std::function<void()> &check);
 ModelSpannerStream lowerSpannerChangeStream(Compilation &, const SpannerStreamSyntax &,
@@ -256,7 +256,8 @@ void validatePostgresJsonSemantics(Compilation &);
 bool possibleJsonLiteral(std::string_view, bool allowBom = false);
 void inferSqlTypes(Compilation &, const std::vector<QueryId> &,
                    std::size_t startQuery = 0, std::size_t startBinding = 0);
-void pushTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const std::string &, bool); void setTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const QualifiedName &); QualifiedName typeNameAsQualified(const BasicTypeSpec<std::vector<std::string>> &); ModelExpression makeExpr(ExprKind, SourceRange, std::string = {}, QualifiedName = {}, std::vector<ExprId> = {}); QualifiedName exprNameAsQualified(const ModelExpression &); std::vector<std::string> canonicalNames(Dialect, const std::vector<NamePart> &); void setTableName(ModelTable &, Dialect, const QualifiedName &); void setTableAlias(ModelTable &, Dialect, const NamePart &);
+void pushTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const std::string &, bool); void setTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const QualifiedName &); QualifiedName typeNameAsQualified(const BasicTypeSpec<std::vector<std::string>> &); ModelExpression makeExpr(ExprKind, SourceRange, std::string = {}, QualifiedName = {}, std::vector<ExprId> = {}); QualifiedName exprNameAsQualified(const ModelExpression &); std::vector<std::string> canonicalNames(Dialect, const std::vector<NamePart> &); void setTableName(ModelTable &, Dialect, const QualifiedName &); void setTableAlias(ModelTable &, Dialect, const NamePart &); void setDdlName(ModelDdl &, Dialect, const QualifiedName &); void setDdlIndexedTable(ModelDdl &, Dialect, const QualifiedName &);
+void setDdlIndexedTable(ModelDdl &, Dialect, const QualifiedName &);
 void validateGroupingSemantics(Compilation &);
 bool trinoMapConstructor(const ModelExpression &);
 SqlType trinoOrdinalityType();
@@ -281,7 +282,7 @@ bool needsIdentifierDelimiter(Dialect, const std::string &upper);
 struct ParseFailure {};
 struct CompilationAborted {};
 void checkStop(Compilation &);
-void validateDb2BusinessPeriod(Compilation &, const DdlSyntax &, const ModelDdl &);
+void validateDb2BusinessPeriod(Compilation &, const ModelDdl &);
 void validateDb2BusinessPortion(Compilation &, const ModelStatement &, const Db2BusinessPortion &,
                                const std::vector<Assignment> &);
 void validateDb2BusinessPortionTypes(Compilation &);
@@ -551,7 +552,7 @@ public:
   void setCstEventRecorder(cst::ParserCstEventRecorder *recorder) { cstRecorder_ = recorder; }
   const std::vector<Diagnostic> &analysisDiagnostics() const { return analysisDiagnostics_; }
   BasicTypeSpec<std::vector<std::string>> parseTypeAt(std::size_t byteOffset);
-  std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
+  std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset); std::string canon(const NamePart &p) const { return canonicalIdentifier(context_.dialect, p.text, p.quoted); } std::vector<std::string> canon(const QualifiedName &q) const { return canonicalNames(context_.dialect, q); }
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameterDeclarations();
   const ModelExpression &astExpr(ExprId id) const; ModelExpression &astExprMut(ExprId id); ExprId astAddExpr(ModelExpression node);
   const SelectStatement &astQuery(QueryId id) const; SelectStatement &astQueryMut(QueryId id); QueryId astAddQuery(SelectStatement query);
@@ -583,8 +584,8 @@ protected:
   MySqlIndexCastSite *mysqlIndexCast_ = nullptr;
   void mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<std::vector<std::string>> &type,
                         std::string_view charset = {}, bool explicitInteger = false);
-  const DdlSyntax *mysqlExpressionIndex_ = nullptr;
-  const DdlSyntax *tiDbPartialIndex_ = nullptr;
+  const ModelDdl *mysqlExpressionIndex_ = nullptr;
+  const ModelDdl *tiDbPartialIndex_ = nullptr;
   OracleFlashbackCompletion oracleFlashbackExpression_ = OracleFlashbackCompletion::None;
   std::vector<Diagnostic> analysisDiagnostics_;
   bool recoveryEnabled_ = false;
@@ -679,12 +680,12 @@ protected:
   std::vector<std::string> completionCtes_;
   bool completionNameAhead() const;
   bool mysqlColumnReplacementGuard();
-  void mysqlColumnPlacement(const QualifiedName &, BasicAlterAction<NamePart, QualifiedName> &);
-  void mysqlIndexDirectives(DdlSyntax &);
-  bool mysqlAlterDirective(DdlSyntax &);
+  void mysqlColumnPlacement(const QualifiedName &, BasicAlterAction<std::string, std::vector<std::string>> &);
+  void mysqlIndexDirectives(ModelDdl &);
+  bool mysqlAlterDirective(ModelDdl &);
   void noteReferencedName(NameCompletionKind);
   void noteTableColumn(const QualifiedName &table, const std::optional<NamePart> &alias = {});
-  void noteTableColumn(const ModelTable &);
+  void noteTableColumn(const ModelTable &); void noteTableColumn(const std::vector<std::string> &name) { ModelTable t; t.name = name; noteTableColumn(t); }
   NameCompletionProbe *nameCompletionProbe_ = nullptr;
   ExprId node(ModelExpression expression); ExprId node(ExprKind k, SourceRange r, std::string v = {}, QualifiedName n = {}, std::vector<ExprId> ops = {}) { return node(makeExpr(k, r, std::move(v), std::move(n), std::move(ops))); }
   void syntaxNode();
@@ -881,7 +882,7 @@ protected:
   Statement oracleDatabaseLinkStatement();
   Statement postgresForeignDataStatement();
   Statement postgresEventTriggerStatement();
-  void postgresCreateForeignTable(DdlSyntax &);
+  void postgresCreateForeignTable(ModelDdl &);
   std::vector<PgForeignOption> postgresForeignOptions(bool edit);
   std::string oracleDatabaseLinkName(const OracleDatabaseLinkOptions *ddl = nullptr);
   QualifiedName oracleQualifiedLinkSuffix();
@@ -904,8 +905,8 @@ protected:
   bool sqlServerTableDeclarationAhead() const;
   bool sqlServerTableVariableName(ModelTable &, NameCompletionKind);
   Statement sqlServerTableDeclaration();
-  void sqlServerTableDefinition(DdlSyntax &, bool userDefinedType);
-  BasicSqlServerLocalIndex<NamePart> sqlServerLocalIndex(const DdlSyntax &, std::optional<std::size_t> column = {});
+  void sqlServerTableDefinition(ModelDdl &, bool userDefinedType);
+  BasicSqlServerLocalIndex<std::string> sqlServerLocalIndex(const ModelDdl &, std::optional<std::size_t> column = {});
   SqlServerHashBuckets sqlServerHashBuckets();
   bool sqlServerLocalTableDefinition_ = false;
   void oracleErrorLogging(Statement &);
@@ -924,8 +925,8 @@ protected:
   const QualifiedName *postgresPublicationFilterTable_ = nullptr;
   Statement copyStatement() { return hooks_.stmt.copyStatement ? hooks_.stmt.copyStatement(*this) : defaultCopyStatement(); }
   Statement defaultCopyStatement();
-  void createVirtualTable(DdlSyntax & ddl) { return hooks_.ddl.createVirtualTable ? hooks_.ddl.createVirtualTable(*this, ddl) : defaultCreateVirtualTable(ddl); }
-  void defaultCreateVirtualTable(DdlSyntax & ddl);
+  void createVirtualTable(ModelDdl & ddl) { return hooks_.ddl.createVirtualTable ? hooks_.ddl.createVirtualTable(*this, ddl) : defaultCreateVirtualTable(ddl); }
+  void defaultCreateVirtualTable(ModelDdl & ddl);
   TriggerDefiner storedObjectDefiner();
   RoleAccount mySqlRoleAccount(bool allowCurrentUser = false);
   Statement triggerStatement() { return hooks_.stmt.triggerStatement ? hooks_.stmt.triggerStatement(*this) : defaultTriggerStatement(); }
@@ -940,55 +941,52 @@ protected:
   bool wrappedArrayType(BasicTypeSpec<std::vector<std::string>> &);
   bool allowsNumericTypeModifier(const BasicTypeSpec<std::vector<std::string>> & t, std::string_view m) const { return hooks_.type.allowsNumericTypeModifier ? hooks_.type.allowsNumericTypeModifier(*this, t, m) : false; }
   virtual void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) {}
-  void tableOptions(DdlSyntax &);
-  bool mysqlEngineOrCommentOption(DdlSyntax &);
-  bool mysqlStorageOption(DdlSyntax &);
-  BasicSpannerInterleave<QualifiedName> spannerInterleaveClause();
-  void noteSpannerTtlColumns(const DdlSyntax &);
+  void tableOptions(ModelDdl &);
+  bool mysqlEngineOrCommentOption(ModelDdl &);
+  bool mysqlStorageOption(ModelDdl &);
+  BasicSpannerInterleave<std::vector<std::string>> spannerInterleaveClause();
+  void noteSpannerTtlColumns(const ModelDdl &);
   void spannerKeyword(std::string_view keyword, std::size_t ahead = 0);
-  void createDdl(Statement &, DdlSyntax &);
-  virtual void tableStorePrefix(DdlSyntax &) {}
+  void createDdl(Statement &, ModelDdl &);
+  virtual void tableStorePrefix(ModelDdl &) {}
   bool allowsGlobalTemporaryTables() const { return caps_.allowsGlobalTemporaryTables; }
   bool allowsCreateOrReplace(ObjectKind kind) const { return hooks_.ddl.allowsCreateOrReplace ? hooks_.ddl.allowsCreateOrReplace(*this, kind) : false; }
-  BasicTableIndex<NamePart> tableIndex(const DdlSyntax &owner,
+  BasicTableIndex<std::string> tableIndex(const ModelDdl &owner,
                                       bool *ifNotExists = nullptr);
-  virtual bool customTableElement(DdlSyntax &) { return false; }
+  virtual bool customTableElement(ModelDdl &) { return false; }
   bool customInlineIndexAhead(std::size_t offset = 0) const { return hooks_.ddl.customInlineIndexAhead ? hooks_.ddl.customInlineIndexAhead(*this, offset) : false; }
-  BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax & ddl) { return hooks_.ddl.customInlineIndex ? hooks_.ddl.customInlineIndex(*this, ddl) : BasicTableIndex<NamePart>{}; }
-  void customIndexTail(DdlSyntax & ddl) { if (hooks_.ddl.customIndexTail) hooks_.ddl.customIndexTail(*this, ddl); }
-  BasicTablePartition<NamePart> mysqlPartitionSpec(bool temporary);
-  BasicConstraint<NamePart, QualifiedName>
+  BasicTableIndex<std::string> customInlineIndex(const ModelDdl & ddl) { return hooks_.ddl.customInlineIndex ? hooks_.ddl.customInlineIndex(*this, ddl) : BasicTableIndex<std::string>{}; }
+  void customIndexTail(ModelDdl & ddl) { if (hooks_.ddl.customIndexTail) hooks_.ddl.customIndexTail(*this, ddl); }
+  BasicTablePartition<std::string> mysqlPartitionSpec(bool temporary);
+  BasicConstraint<std::string, std::vector<std::string>>
   constraintSpec(std::optional<NamePart> column = {});
   bool constraintStart() const;
-  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> & c) { return hooks_.ddl.customConstraintColumns ? hooks_.ddl.customConstraintColumns(*this, c) : false; }
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> & c) { if (hooks_.ddl.customConstraintTail) hooks_.ddl.customConstraintTail(*this, c); }
-  bool takeGlobalIndexPrefix(DdlSyntax & ddl) { return hooks_.ddl.takeGlobalIndexPrefix ? hooks_.ddl.takeGlobalIndexPrefix(*this, ddl) : false; }
-  virtual bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) { return false; }
-  void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> & c) { if (hooks_.ddl.columnTypeOptions) hooks_.ddl.columnTypeOptions(*this, c); }
-  bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> & c) { return hooks_.ddl.customColumnGeneration ? hooks_.ddl.customColumnGeneration(*this, c) : false; }
-  bool customColumnType(BasicColumnSpec<NamePart, QualifiedName> & c) { return hooks_.ddl.customColumnType ? hooks_.ddl.customColumnType(*this, c) : false; }
-  bool customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> & c, IdentityKind k) { return hooks_.ddl.customGeneratedAs ? hooks_.ddl.customGeneratedAs(*this, c, k) : false; }
+  bool customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> & c) { return hooks_.ddl.customConstraintColumns ? hooks_.ddl.customConstraintColumns(*this, c) : false; }
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> & c) { if (hooks_.ddl.customConstraintTail) hooks_.ddl.customConstraintTail(*this, c); }
+  bool takeGlobalIndexPrefix(ModelDdl & ddl) { return hooks_.ddl.takeGlobalIndexPrefix ? hooks_.ddl.takeGlobalIndexPrefix(*this, ddl) : false; }
+  virtual bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) { return false; }
+  void columnTypeOptions(BasicColumnSpec<std::string, std::vector<std::string>> & c) { if (hooks_.ddl.columnTypeOptions) hooks_.ddl.columnTypeOptions(*this, c); }
+  bool customColumnGeneration(BasicColumnSpec<std::string, std::vector<std::string>> & c) { return hooks_.ddl.customColumnGeneration ? hooks_.ddl.customColumnGeneration(*this, c) : false; }
+  bool customColumnType(BasicColumnSpec<std::string, std::vector<std::string>> & c) { return hooks_.ddl.customColumnType ? hooks_.ddl.customColumnType(*this, c) : false; }
+  bool customGeneratedAs(BasicColumnSpec<std::string, std::vector<std::string>> & c, IdentityKind k) { return hooks_.ddl.customGeneratedAs ? hooks_.ddl.customGeneratedAs(*this, c, k) : false; }
   bool supportsGeneratedIdentity() const { return caps_.supportsGeneratedIdentity || ddlGrammar().postgres || ddlGrammar().oracle || ddlGrammar().h2; }
-  bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> & c) { return hooks_.ddl.customIdentityOptions ? hooks_.ddl.customIdentityOptions(*this, c) : false; }
-  virtual bool customTableOption(DdlSyntax &) { return false; }
-  void createTableQueryTail(DdlSyntax & ddl) { return hooks_.ddl.createTableQueryTail ? hooks_.ddl.createTableQueryTail(*this, ddl) : defaultCreateTableQueryTail(ddl); }
-  void defaultCreateTableQueryTail(DdlSyntax & ddl);
-  void materializedViewQueryTail(DdlSyntax & ddl) { return hooks_.ddl.materializedViewQueryTail ? hooks_.ddl.materializedViewQueryTail(*this, ddl) : defaultMaterializedViewQueryTail(ddl); }
-  void defaultMaterializedViewQueryTail(DdlSyntax & ddl);
+  bool customIdentityOptions(BasicColumnSpec<std::string, std::vector<std::string>> & c) { return hooks_.ddl.customIdentityOptions ? hooks_.ddl.customIdentityOptions(*this, c) : false; }
+  virtual bool customTableOption(ModelDdl &) { return false; }
+  void createTableQueryTail(ModelDdl & ddl) { return hooks_.ddl.createTableQueryTail ? hooks_.ddl.createTableQueryTail(*this, ddl) : defaultCreateTableQueryTail(ddl); }
+  void defaultCreateTableQueryTail(ModelDdl & ddl);
+  void materializedViewQueryTail(ModelDdl & ddl) { return hooks_.ddl.materializedViewQueryTail ? hooks_.ddl.materializedViewQueryTail(*this, ddl) : defaultMaterializedViewQueryTail(ddl); }
+  void defaultMaterializedViewQueryTail(ModelDdl & ddl);
   std::optional<NativeUpsertMode> nativeUpsertMode() const { return hooks_.stmt.nativeUpsertMode ? hooks_.stmt.nativeUpsertMode(*this) : std::nullopt; }
   void nativeUpsertTail(Statement & s) { if (hooks_.stmt.nativeUpsertTail) hooks_.stmt.nativeUpsertTail(*this, s); }
   void assignments(std::vector<Assignment> &out, bool qualified, const ModelTable *target = nullptr,
                    bool updateSet = false);
-  BasicColumnSpec<NamePart, QualifiedName>
+  BasicColumnSpec<std::string, std::vector<std::string>>
   columnSpec(bool allowMissingType = false, bool postgresForeign = false);
-  void dorisColumnRole(BasicColumnSpec<NamePart, QualifiedName> &);
-  void dorisColumnChange(const QualifiedName &, BasicAlterAction<NamePart, QualifiedName> &,
+  void dorisColumnRole(BasicColumnSpec<std::string, std::vector<std::string>> &);
+  void dorisColumnChange(const QualifiedName &, BasicAlterAction<std::string, std::vector<std::string>> &,
                          std::optional<SourceRange> group = {});
-  void layoutKeyColumns(const DdlSyntax &ddl, std::vector<NamePart> &columns) {
-    if (hooks_.ddl.layoutKeyColumns) { hooks_.ddl.layoutKeyColumns(*this, ddl, columns); return; }
-    columnList(columns);
-  }
-  bool vendorTableOption(DdlSyntax &);
+  void layoutKeyColumns(const ModelDdl &ddl, std::vector<std::string> &columns) { if (hooks_.ddl.layoutKeyColumns) { hooks_.ddl.layoutKeyColumns(*this, ddl, columns); return; } std::vector<NamePart> raw; columnList(raw); columns = canon(raw); }
+  bool vendorTableOption(ModelDdl &);
   void olapProperties(std::vector<std::pair<std::string, std::string>> &,
                       std::vector<SourceRange> *ranges = nullptr,
                       std::optional<DorisIndexType> method = {},
@@ -998,9 +996,9 @@ protected:
   Statement statement(bool nested = false);
   virtual std::optional<Statement> dialectStatement() { return std::nullopt; }
   friend struct DialectAstParser;
-  void ifNotExists(DdlSyntax &); void ifExists(DdlSyntax &);
+  void ifNotExists(ModelDdl &); void ifExists(ModelDdl &);
   std::uint64_t ddlUnsignedInteger(); ExprId sequenceIntegerLiteral(bool allowSign);
-  bool damengAutoIncrementOption(DdlSyntax &); ExprId quantifiedLikePatterns(std::size_t begin, ExprId left, const std::string &op, bool negated);
+  bool damengAutoIncrementOption(ModelDdl &); ExprId quantifiedLikePatterns(std::size_t begin, ExprId left, const std::string &op, bool negated);
   virtual ExprId specializedValue() { return 0; }
   virtual ExprId postfix(ExprId base);
   ExprId dialectPredicate(ExprId lhs, int minPrec) { return hooks_.expr.dialectPredicate ? hooks_.expr.dialectPredicate(*this, lhs, minPrec) : 0; }
@@ -1050,7 +1048,7 @@ protected:
   void implicitRowSource(ModelTable & t, const std::unordered_set<std::string> & seen) { if (hooks_.query.implicitRowSource) hooks_.query.implicitRowSource(*this, t, seen); }
   Statement update() { return hooks_.stmt.update ? hooks_.stmt.update(*this) : defaultUpdate(); }
   Statement defaultUpdate();
-  void columnList(std::vector<NamePart> &, bool declareAliases = false);
+  void columnList(std::vector<NamePart> &, bool declareAliases = false); void columnList(std::vector<std::string> &out, bool declareAliases = false) { std::vector<NamePart> raw; columnList(raw, declareAliases); out = canon(raw); }
   void writeValues(Statement &, bool allowEmpty, bool multiple, bool explicitRow = false);
   void valueRows(Statement &);
   void returning(Statement &);
@@ -1147,111 +1145,111 @@ private:
   int setPrecedence() const;
   void setTail(Statement &, int, bool mysqlOuterResult, std::size_t mySqlCteBase, bool setDestinationAllowed);
   Statement ddl();
-  void duckDbCreateMacro(Statement &, DdlSyntax &);
-  void duckDbDropMacro(DdlSyntax &);
+  void duckDbCreateMacro(Statement &, ModelDdl &);
+  void duckDbDropMacro(ModelDdl &);
   ObjectKind objectKind();
-  void postgresCreateType(DdlSyntax &); void postgresExcludeConstraint(BasicConstraint<NamePart, QualifiedName> &, BasicPgConstraintDetails<NamePart> &);
+  void postgresCreateType(ModelDdl &); void postgresExcludeConstraint(BasicConstraint<std::string, std::vector<std::string>> &, BasicPgConstraintDetails<std::string> &);
   ColumnVisibility columnVisibility();
-  void referenceTail(BasicConstraint<NamePart, QualifiedName> &);
+  void referenceTail(BasicConstraint<std::string, std::vector<std::string>> &);
   void postgresKeyColumns(std::vector<NamePart> &, std::optional<SourceRange> &temporal, bool foreign); bool postgresCtasColumnListAhead() const;
-  void oracleDomainIndex(DdlSyntax &);
-  void oracleModifyConstraint(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
-  void oracleIndexDdl(DdlSyntax &, OracleIndexOperation);
-  std::optional<OracleIndexSyntax::Option> oracleIndexOption(OracleIndexOperation, bool subpartition);
-  void oraclePartitionSpec(DdlSyntax &);
-  bool oraclePartitionAlter(DdlSyntax &);
+  void oracleDomainIndex(ModelDdl &);
+  void oracleModifyConstraint(const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &);
+  void oracleIndexDdl(ModelDdl &, OracleIndexOperation);
+  std::optional<ModelOracleIndex::Option> oracleIndexOption(OracleIndexOperation, bool subpartition);
+  void oraclePartitionSpec(ModelDdl &);
+  bool oraclePartitionAlter(ModelDdl &);
   OraclePartitionBound oraclePartitionDatum(bool maximumAllowed);
   std::vector<OraclePartitionBound> oraclePartitionTuple(bool maximumAllowed);
   std::vector<std::vector<OraclePartitionBound>> oraclePartitionListValues(bool grouped, std::size_t keyWidth = 1);
-  OraclePartitionKey<NamePart> oraclePartitionKey(const DdlSyntax &, bool subpartition);
+  OraclePartitionKey<NamePart> oraclePartitionKey(const ModelDdl &, bool subpartition);
   OraclePartitionDescriptor<NamePart> oraclePartitionDescriptor(const OraclePartitionKey<NamePart> &,
                                                                  bool subpartition, bool named);
   OraclePartitionQuantity<NamePart> oraclePartitionQuantity();
   std::vector<NamePart> oraclePartitionTablespaces();
-  IndexElement mysqlIndexKey(const DdlSyntax & owner, bool special, bool alter, bool alreadyMultiValued) { return hooks_.ddl.mysqlIndexKey ? hooks_.ddl.mysqlIndexKey(*this, owner, special, alter, alreadyMultiValued) : defaultMysqlIndexKey(owner, special, alter, alreadyMultiValued); }
-  IndexElement defaultMysqlIndexKey(const DdlSyntax & owner, bool special, bool alter, bool alreadyMultiValued);
-  ExprId tiDbIndexPredicate(const DdlSyntax &owner);
-  void tableIndexMethod(BasicTableIndex<NamePart> &);
+  IndexElement mysqlIndexKey(const ModelDdl & owner, bool special, bool alter, bool alreadyMultiValued) { return hooks_.ddl.mysqlIndexKey ? hooks_.ddl.mysqlIndexKey(*this, owner, special, alter, alreadyMultiValued) : defaultMysqlIndexKey(owner, special, alter, alreadyMultiValued); }
+  IndexElement defaultMysqlIndexKey(const ModelDdl & owner, bool special, bool alter, bool alreadyMultiValued);
+  ExprId tiDbIndexPredicate(const ModelDdl &owner);
+  void tableIndexMethod(BasicTableIndex<std::string> &);
   bool mysqlUniqueIndexAhead(std::size_t offset = 0) const;
-  void mysqlKeyOptions(BasicTableIndex<NamePart> &);
-  void tiDbIndexOptions(const DdlSyntax &, BasicTableIndex<NamePart> &);
+  void mysqlKeyOptions(BasicTableIndex<std::string> &);
+  void tiDbIndexOptions(const ModelDdl &, BasicTableIndex<std::string> &);
   std::optional<MySqlIndexVisibility> mysqlIndexVisibility(bool required, bool suggest = true);
   std::optional<BasicMySqlSpecialIndex<NamePart>> mysqlSpecialIndex();
   void mysqlSpecialIndexOptions(BasicMySqlSpecialIndex<NamePart> &);
-  virtual bool createDialectDdl(Statement &, DdlSyntax &) { return false; }
-  bool createDialectNamespace(DdlSyntax & ddl) { return hooks_.ddl.createDialectNamespace ? hooks_.ddl.createDialectNamespace(*this, ddl) : false; }
-  void alterDialectPrefix(DdlSyntax & ddl) { if (hooks_.ddl.alterDialectPrefix) hooks_.ddl.alterDialectPrefix(*this, ddl); }
-  bool alterDialectTableAction(const DdlSyntax & ddl, BasicAlterAction<NamePart, QualifiedName> & a) { return hooks_.ddl.alterDialectTableAction ? hooks_.ddl.alterDialectTableAction(*this, ddl, a) : false; }
-  bool alterDialectTableOption(DdlSyntax & ddl) { return hooks_.ddl.alterDialectTableOption ? hooks_.ddl.alterDialectTableOption(*this, ddl) : false; }
-  virtual bool alterDialectDdl(Statement &, DdlSyntax &) { return false; }
-  bool alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> & a) { return hooks_.ddl.alterColumnTypeOption ? hooks_.ddl.alterColumnTypeOption(*this, a) : false; }
-  void alterDdl(Statement &, DdlSyntax &);
-  void postgresPartitionSpec(DdlSyntax &);
-  void postgresInheritanceClause(DdlSyntax &);
+  virtual bool createDialectDdl(Statement &, ModelDdl &) { return false; }
+  bool createDialectNamespace(ModelDdl & ddl) { return hooks_.ddl.createDialectNamespace ? hooks_.ddl.createDialectNamespace(*this, ddl) : false; }
+  void alterDialectPrefix(ModelDdl & ddl) { if (hooks_.ddl.alterDialectPrefix) hooks_.ddl.alterDialectPrefix(*this, ddl); }
+  bool alterDialectTableAction(const ModelDdl & ddl, BasicAlterAction<std::string, std::vector<std::string>> & a) { return hooks_.ddl.alterDialectTableAction ? hooks_.ddl.alterDialectTableAction(*this, ddl, a) : false; }
+  bool alterDialectTableOption(ModelDdl & ddl) { return hooks_.ddl.alterDialectTableOption ? hooks_.ddl.alterDialectTableOption(*this, ddl) : false; }
+  virtual bool alterDialectDdl(Statement &, ModelDdl &) { return false; }
+  bool alterColumnTypeOption(BasicAlterAction<std::string, std::vector<std::string>> & a) { return hooks_.ddl.alterColumnTypeOption ? hooks_.ddl.alterColumnTypeOption(*this, a) : false; }
+  void alterDdl(Statement &, ModelDdl &);
+  void postgresPartitionSpec(ModelDdl &);
+  void postgresInheritanceClause(ModelDdl &);
   Statement refreshMaterializedView() { return hooks_.stmt.refreshMaterializedView ? hooks_.stmt.refreshMaterializedView(*this) : defaultRefreshMaterializedView(); }
   Statement defaultRefreshMaterializedView();
   Statement postgresExtensionStatement();
-  void postgresPartitionLink(DdlSyntax &, bool creating);
+  void postgresPartitionLink(ModelDdl &, bool creating);
   PgPartitionBounds postgresPartitionBounds();
-  bool postgresTableControl(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
-  void postgresMoveAllTables(DdlSyntax &);
-  void mysqlViewHeader(DdlSyntax &, bool altering = false);
-  void oracleViewHeader(DdlSyntax &);
-  void oracleViewColumns(DdlSyntax &, OracleViewSyntax &);
-  void oracleViewFields(const DdlSyntax &, std::vector<NamePart> &, const QualifiedName *parent = nullptr);
-  void oracleViewKey(const DdlSyntax &, OracleViewSyntax &, std::optional<NamePart> inlineAlias = {});
-  void oracleViewDefinition(Statement &, DdlSyntax &);
-  void oracleAlterView(DdlSyntax &);
-  void oracleMaterializedOptions(OracleViewSyntax &, bool altering);
+  bool postgresTableControl(const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &);
+  void postgresMoveAllTables(ModelDdl &);
+  void mysqlViewHeader(ModelDdl &, bool altering = false);
+  void oracleViewHeader(ModelDdl &);
+  void oracleViewColumns(ModelDdl &, ModelOracleView &);
+  void oracleViewFields(const ModelDdl &, std::vector<NamePart> &, const QualifiedName *parent = nullptr);
+  void oracleViewKey(const ModelDdl &, ModelOracleView &, std::optional<NamePart> inlineAlias = {});
+  void oracleViewDefinition(Statement &, ModelDdl &);
+  void oracleAlterView(ModelDdl &);
+  void oracleMaterializedOptions(ModelOracleView &, bool altering);
   void offerOracleViewKeywords(std::initializer_list<std::string_view>);
-  void postgresCreateNamespace(DdlSyntax &);
-  void postgresSchemaElements(PgNamespaceSyntax &, const DdlSyntax &);
-  void postgresAlterNamespace(DdlSyntax &);
-  void postgresAlterType(DdlSyntax &);
+  void postgresCreateNamespace(ModelDdl &);
+  void postgresSchemaElements(ModelPgNamespace &, const ModelDdl &);
+  void postgresAlterNamespace(ModelDdl &);
+  void postgresAlterType(ModelDdl &);
   PostgresEnumLabel postgresEnumLabel();
-  void postgresDropDatabase(DdlSyntax &);
-  void postgresDatabaseOptions(PgNamespaceSyntax &, bool altering);
+  void postgresDropDatabase(ModelDdl &);
+  void postgresDatabaseOptions(ModelPgNamespace &, bool altering);
   BasicPgRoleReference<NamePart> postgresNamespaceOwner();
   PgRoleSetting postgresStoredSetting();
-  void postgresViewOptions(DdlSyntax &, bool altering = false);
-  void postgresAlterView(DdlSyntax &);
-  void viewDefinition(Statement &, DdlSyntax &);
-  void spannerViewDefinition(Statement &, DdlSyntax &);
-  void materializedViewOptions(DdlSyntax & ddl) { if (hooks_.ddl.materializedViewOptions) hooks_.ddl.materializedViewOptions(*this, ddl); }
-  void sqlServerAlterIndex(DdlSyntax &);
+  void postgresViewOptions(ModelDdl &, bool altering = false);
+  void postgresAlterView(ModelDdl &);
+  void viewDefinition(Statement &, ModelDdl &);
+  void spannerViewDefinition(Statement &, ModelDdl &);
+  void materializedViewOptions(ModelDdl & ddl) { if (hooks_.ddl.materializedViewOptions) hooks_.ddl.materializedViewOptions(*this, ddl); }
+  void sqlServerAlterIndex(ModelDdl &);
   SqlServerIndexWait sqlServerLowPriorityWait();
-  void sqlServerTableSwitch(DdlSyntax &);
+  void sqlServerTableSwitch(ModelDdl &);
   Statement sqlServerPartitionDdl();
-  void sqlServerTablePlacement(DdlSyntax &);
+  void sqlServerTablePlacement(ModelDdl &);
   ExprId sqlServerPartitionValue();
   ExprId sqlServerSequenceValue();
-  bool mysqlTableMaintenance(BasicAlterAction<NamePart, QualifiedName> &);
+  bool mysqlTableMaintenance(BasicAlterAction<std::string, std::vector<std::string>> &);
   Statement mySqlInnoDbTablespace();
-  void commentDialectTarget(DdlSyntax & ddl) { if (hooks_.ddl.commentDialectTarget) hooks_.ddl.commentDialectTarget(*this, ddl); }
-  bool dropDialectDdl(DdlSyntax & ddl) { return hooks_.ddl.dropDialectDdl ? hooks_.ddl.dropDialectDdl(*this, ddl) : false; }
-  void dropDdl(DdlSyntax &);
+  void commentDialectTarget(ModelDdl & ddl) { if (hooks_.ddl.commentDialectTarget) hooks_.ddl.commentDialectTarget(*this, ddl); }
+  bool dropDialectDdl(ModelDdl & ddl) { return hooks_.ddl.dropDialectDdl ? hooks_.ddl.dropDialectDdl(*this, ddl) : false; }
+  void dropDdl(ModelDdl &);
   std::optional<ObjectKind> routineDdlObject();
-  void truncateDdl(DdlSyntax &);
-  void renameDdl(DdlSyntax &);
-  void sequenceOptions(DdlSyntax & ddl, bool alter = false) { return hooks_.ddl.sequenceOptions ? hooks_.ddl.sequenceOptions(*this, ddl, alter) : defaultSequenceOptions(ddl, alter); }
-  void defaultSequenceOptions(DdlSyntax & ddl, bool alter);
-  void mysqlPartition(DdlSyntax &);
+  void truncateDdl(ModelDdl &);
+  void renameDdl(ModelDdl &);
+  void sequenceOptions(ModelDdl & ddl, bool alter = false) { return hooks_.ddl.sequenceOptions ? hooks_.ddl.sequenceOptions(*this, ddl, alter) : defaultSequenceOptions(ddl, alter); }
+  void defaultSequenceOptions(ModelDdl & ddl, bool alter);
+  void mysqlPartition(ModelDdl &);
   void mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>> &,
                                  std::optional<PartitionMethod> &, std::optional<std::size_t>,
                                  bool allowSubpartitions, bool columnList);
-  bool mysqlPartitionAlter(DdlSyntax &, bool afterComma = false);
+  bool mysqlPartitionAlter(ModelDdl &, bool afterComma = false);
   void mysqlPartitionSelection(ModelTable &);
   void oraclePartitionSelection(ModelTable &);
   bool tableIndexHintAhead() const;
   void tableIndexHints(ModelTable &, bool deleteTarget);
   PartitionValue mysqlPartitionValue(bool allowMaximum);
-  void yugabytePrimaryKey(BasicConstraint<NamePart, QualifiedName> &);
-  bool yugabyteTabletOption(DdlSyntax &);
-  bool yugabyteHashIndexGroup(DdlSyntax &);
-  bool distributionOption(DdlSyntax &, bool alter = false);
-  bool tiDbTtlOption(DdlSyntax &, bool alter = false);
-  void noteTiDbTtlOptions(const DdlSyntax &);
-  void tableGroupSharding(DdlSyntax &);
+  void yugabytePrimaryKey(BasicConstraint<std::string, std::vector<std::string>> &);
+  bool yugabyteTabletOption(ModelDdl &);
+  bool yugabyteHashIndexGroup(ModelDdl &);
+  bool distributionOption(ModelDdl &, bool alter = false);
+  bool tiDbTtlOption(ModelDdl &, bool alter = false);
+  void noteTiDbTtlOptions(const ModelDdl &);
+  void tableGroupSharding(ModelDdl &);
   void requireOracleExistenceGuard(ObjectKind);
   Statement merge();
   bool h2MergeUsingAhead() const;

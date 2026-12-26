@@ -345,6 +345,7 @@ template <class Name> struct BasicQuestDbTable {
   std::optional<Name> timestamp;
   std::optional<QuestDbPartition> partition;
   SourceRange partitionRange;
+  SourceRange timestampOrigin = {};
 };
 enum class TeradataPrimaryIndex { None, NonUnique, Unique };
 enum class MppPlacement { Hash, Random, Replicated, Modulo };
@@ -406,6 +407,7 @@ template <class Name> struct BasicMppTableLayout {
   std::vector<std::vector<Name>> distributionOperatorClasses;
   std::optional<Name> primaryIndexName;
   SourceRange origin;
+  std::vector<SourceRange> distributionOrigins = {}, partitionOrigins = {}, sortOrigins = {};
 };
 template <class Name> struct BasicTdengineSubtable {
   std::vector<Name> columns;

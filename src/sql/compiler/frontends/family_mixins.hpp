@@ -34,17 +34,17 @@ protected:
     };
   }
   void bindMaterializedViewQueryTail() {
-    this->hooks_.ddl.materializedViewQueryTail = +[](Parser &p, DdlSyntax &ddl) {
+    this->hooks_.ddl.materializedViewQueryTail = +[](Parser &p, ModelDdl &ddl) {
       static_cast<Derived &>(p).materializedViewQueryTail(ddl);
     };
   }
   void bindCustomConstraintTail() {
-    this->hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint) {
+    this->hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> &constraint) {
       static_cast<Derived &>(p).customConstraintTail(constraint);
     };
   }
   void bindCreateTableQueryTail() {
-    this->hooks_.ddl.createTableQueryTail = +[](Parser &p, DdlSyntax &ddl) {
+    this->hooks_.ddl.createTableQueryTail = +[](Parser &p, ModelDdl &ddl) {
       static_cast<Derived &>(p).createTableQueryTail(ddl);
     };
   }
@@ -58,7 +58,7 @@ public:
 
 protected:
   void bindGlobalIndexPrefix() {
-    this->hooks_.ddl.takeGlobalIndexPrefix = +[](Parser &p, DdlSyntax &ddl) -> bool {
+    this->hooks_.ddl.takeGlobalIndexPrefix = +[](Parser &p, ModelDdl &ddl) -> bool {
       return static_cast<Derived &>(p).takeGlobalIndexPrefix(ddl);
     };
   }
@@ -66,15 +66,15 @@ protected:
     this->hooks_.ddl.customInlineIndexAhead = +[](const Parser &p, std::size_t offset) -> bool {
       return static_cast<const Derived &>(p).customInlineIndexAhead(offset);
     };
-    this->hooks_.ddl.customInlineIndex = +[](Parser &p, const DdlSyntax &ddl) -> BasicTableIndex<NamePart> {
+    this->hooks_.ddl.customInlineIndex = +[](Parser &p, const ModelDdl &ddl) -> BasicTableIndex<std::string> {
       return static_cast<Derived &>(p).customInlineIndex(ddl);
     };
-    this->hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &ddl) {
+    this->hooks_.ddl.customIndexTail = +[](Parser &p, ModelDdl &ddl) {
       static_cast<Derived &>(p).customIndexTail(ddl);
     };
   }
   void bindAlterDialectTableOption() {
-    this->hooks_.ddl.alterDialectTableOption = +[](Parser &p, DdlSyntax &ddl) -> bool {
+    this->hooks_.ddl.alterDialectTableOption = +[](Parser &p, ModelDdl &ddl) -> bool {
       return static_cast<Derived &>(p).alterDialectTableOption(ddl);
     };
   }

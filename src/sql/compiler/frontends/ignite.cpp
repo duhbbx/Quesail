@@ -77,11 +77,15 @@ std::optional<Statement> IgniteParser::dialectStatement() {
   ifNotExists(ddl);
   if (at("ON") && (!legacy || ddl.ifNotExists)) fail("expected an Ignite index name");
   if (!at("ON")) {
-    if (legacy) ddl.name = qualifiedName();
-    else ddl.name.push_back(namePart());
+    if (legacy) setDdlName(ddl, context_.dialect, qualifiedName());
+    else {
+      const auto part = namePart();
+      ddl.name.push_back(canon(part));
+      ddl.nameOrigin = part.range;
+    }
   }
   expect("ON");
-  ddl.indexedTable = referencedName(NameCompletionKind::Table);
+  setDdlIndexedTable(ddl, context_.dialect, referencedName(NameCompletionKind::Table));
 
   auto &layout = ddl.emplaceExt<IgniteSecondaryIndex>();
   layout.origin.begin = current().range.begin;
@@ -143,7 +147,7 @@ void Ignite2Parser::selectPrefix(SelectStatement &query) {
   query.limit.syntax = LimitSyntax::Top;
 }
 
-bool Ignite2Parser::customTableOption(DdlSyntax &ddl) {
+bool Ignite2Parser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("WITH")) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (ddl.igniteTable) fail("duplicate Ignite 2 cache option clause");
@@ -215,14 +219,14 @@ std::optional<Statement> Ignite3Parser::dialectStatement() {
     expect("EXISTS");
     ddl.ifExists = true;
   }
-  ddl.name = qualifiedName();
-  auto zone = std::make_shared<BasicIgniteZone<NamePart>>();
+  setDdlName(ddl, context_.dialect, qualifiedName());
+  auto zone = std::make_shared<BasicIgniteZone<std::string>>();
   zone->origin.begin = begin;
   if (creating) zoneOptions(*zone, true);
   else if (statement.kind == StatementKind::Alter) {
     if (eat("RENAME")) {
       expect("TO");
-      zone->renameTo = namePart();
+      zone->renameTo = canon(namePart());
       if (at(".")) fail("Ignite RENAME TO requires an unqualified zone name");
     } else {
       expect("SET");
@@ -235,7 +239,7 @@ std::optional<Statement> Ignite3Parser::dialectStatement() {
   return statement;
 }
 
-void Ignite3Parser::zoneOptions(BasicIgniteZone<NamePart> &zone, bool creating) {
+void Ignite3Parser::zoneOptions(BasicIgniteZone<std::string> &zone, bool creating) {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   zone.legacySyntax = creating ? eat("WITH") : at("=", 1);
   if (zone.legacySyntax) {
@@ -265,7 +269,7 @@ void Ignite3Parser::zoneOptions(BasicIgniteZone<NamePart> &zone, bool creating) 
   expect("]");
 }
 
-void Ignite3Parser::zoneOption(BasicIgniteZone<NamePart> &zone) {
+void Ignite3Parser::zoneOption(BasicIgniteZone<std::string> &zone) {
   syntaxNode();
   if (zone.options.size() >= context_.options.limits.columnsPerQuery)
     fail("Ignite zone options exceed the configured limit", DiagnosticCode::ResourceLimit);
@@ -339,7 +343,7 @@ void Ignite3Parser::zoneOption(BasicIgniteZone<NamePart> &zone) {
   option.origin.end = previous().range.end;
 }
 
-bool Ignite3Parser::customTableOption(DdlSyntax &ddl) {
+bool Ignite3Parser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("WITH"))
     fail("Ignite 3 uses COLOCATE, ZONE and STORAGE PROFILE for table layout", DiagnosticCode::UnsupportedSyntax);
@@ -349,10 +353,16 @@ bool Ignite3Parser::customTableOption(DdlSyntax &ddl) {
   auto &layout = ddl.igniteTable.emplace();
   if (eat("COLOCATE")) {
     eat("BY");
-    columnList(layout.colocation);
-    for (const auto &key : layout.colocation) layout.colocationOrigins.push_back(key.range);
+    expect("(");
+    do {
+      syntaxNode();
+      const auto key = namePart();
+      layout.colocation.push_back(canon(key));
+      layout.colocationOrigins.push_back(key.range);
+    } while (eat(","));
+    expect(")");
   }
-  if (eat("ZONE")) layout.zone = namePart();
+  if (eat("ZONE")) layout.zone = canon(namePart());
   if (eat("STORAGE")) {
     expect("PROFILE");
     if (current().kind != TokenKind::String)
@@ -362,7 +372,7 @@ bool Ignite3Parser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool Ignite3Parser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
+bool Ignite3Parser::customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind != ConstraintKind::PrimaryKey || !eat("USING")) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   auto &index = constraint.ignitePrimaryKey.emplace();
@@ -374,7 +384,9 @@ bool Ignite3Parser::customConstraintColumns(BasicConstraint<NamePart, QualifiedN
   expect("(");
   do {
     syntaxNode();
-    constraint.columns.push_back(namePart());
+    const auto part = namePart();
+    constraint.columns.push_back(canon(part));
+    constraint.columnOrigins.push_back(part.range);
     if (index.method == IgnitePrimaryIndex::Sorted) {
       auto &descending = index.descending.emplace_back();
       if (eat("ASC")) descending = false;

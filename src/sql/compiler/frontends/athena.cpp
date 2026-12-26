@@ -26,12 +26,13 @@ std::optional<Statement> AthenaParser::dialectStatement() {
   unload->destinationOrigin = destination.range;
   unload->destination = std::move(destination.value);
   expect("WITH");
-  unload->properties = trinoProperties(true);
+  for (auto &prop : trinoProperties(true))
+    unload->properties.push_back({{prop.name, false, prop.origin}, prop.value, prop.origin});
   unload->origin.end = previous().range.end;
   return statement;
 }
 
-bool AthenaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool AthenaParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table)
     return TrinoParser::createDialectDdl(statement, ddl);
   if (ddl.athenaTable || at("(")) {
@@ -47,7 +48,7 @@ bool AthenaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     nameCompletionProbe_->keywords.assign(words.begin(), words.end());
     nameCompletionProbe_->keywordPunctuation = true;
   };
-  auto native = std::make_shared<BasicTrinoDdl<NamePart, QualifiedName>>();
+  auto native = std::make_shared<BasicTrinoDdl<std::string, std::vector<std::string>>>();
   offer({"WITH (", "AS"});
   if (eat("WITH")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);

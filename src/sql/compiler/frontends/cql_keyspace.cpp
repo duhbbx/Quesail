@@ -102,7 +102,7 @@ std::optional<Statement> CqlParser::dialectStatement() {
     expect("EXISTS");
     ddl.ifExists = true;
   }
-  ddl.name.push_back(keyspaceName(create ? NameCompletionKind::None : NameCompletionKind::Schema));
+  setDdlName(ddl, context_.dialect, {keyspaceName(create ? NameCompletionKind::None : NameCompletionKind::Schema)});
   if (statement.kind == StatementKind::Drop) ddl.emplaceExt<CqlKeyspaceSpec>();
   else {
     const auto version = context_.options.nativeProductVersion;
@@ -248,7 +248,7 @@ void CqlParser::validateDialectStatement(const Statement &statement) {
   const auto &ddl = *statement.ddl;
   if (ddl.name.size() <= 2) return;
   if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
-    analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, ddl.name[2].range,
+    analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, ddl.nameOrigin,
                                     "CQL table names accept only a keyspace qualifier"});
 }
 } // namespace quesail::sql::compiler

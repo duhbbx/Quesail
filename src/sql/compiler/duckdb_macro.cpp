@@ -4,17 +4,19 @@
 
 namespace quesail::sql::compiler {
 
-void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
-  auto macro = std::make_shared<BasicDuckDbMacro<NamePart, QualifiedName>>();
+void Parser::duckDbCreateMacro(Statement &statement, ModelDdl &ddl) {
+  auto macro = std::make_shared<BasicDuckDbMacro<std::string, std::vector<std::string>>>();
   ddl.object = ObjectKind::Macro;
   ddl.temporary = eat("TEMPORARY") || eat("TEMP");
   macro->functionKeyword = eat("FUNCTION");
   if (!macro->functionKeyword) expect("MACRO");
   ifNotExists(ddl);
-  ddl.name = qualifiedName();
+  const auto macroName = qualifiedName();
+  for (const auto &part : macroName) ddl.name.push_back(part.text);
+  ddl.nameOrigin = macroName.empty() ? SourceRange{} : SourceRange{macroName.front().range.begin, macroName.back().range.end};
   if (ddl.name.size() > 4) fail("a DuckDB macro accepts at most three name qualifiers");
   if (ddl.temporary && ddl.name.size() == 3 &&
-      asciiUpper(ddl.name.front().text) != "TEMP")
+      asciiUpper(macroName.front().text) != "TEMP")
     fail("a temporary DuckDB macro can only use the temp catalog");
   expect("(");
   bool optionalParameter = false;
@@ -25,9 +27,10 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
       if (macro->parameters.size() >= context_.options.limits.columnsPerQuery)
         fail("macro parameter limit exceeded", DiagnosticCode::ResourceLimit);
       auto &parameter = macro->parameters.emplace_back();
-      parameter.name = namePart();
-      parameter.origin = parameter.name.range;
-      if (!declared.insert(asciiUpper(parameter.name.text)).second)
+      const auto paramName = namePart();
+      parameter.name = paramName.text;
+      parameter.origin = paramName.range;
+      if (!declared.insert(asciiUpper(paramName.text)).second)
         fail("duplicate DuckDB macro parameter", DiagnosticCode::InvalidQueryShape);
       if (!at(":=") && !at(",") && !at(")")) parameter.type = typeSpec();
       if (eat(":=")) {
@@ -44,8 +47,7 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
   expect("AS");
   if (nameCompletionProbe_ && nameCompletionProbe_->offset >= previous().range.end) {
     for (const auto &parameter : macro->parameters)
-      nameCompletionProbe_->duckDbMacroParameters.push_back(
-          parameter.name.text);
+      nameCompletionProbe_->duckDbMacroParameters.push_back(parameter.name);
   }
   macro->table = eat("TABLE");
   if (macro->table) {
@@ -86,8 +88,8 @@ void Parser::duckDbCreateMacro(Statement &statement, DdlSyntax &ddl) {
   ddl.duckDbMacro = std::move(macro);
 }
 
-void Parser::duckDbDropMacro(DdlSyntax &ddl) {
-  auto macro = std::make_shared<BasicDuckDbMacro<NamePart, QualifiedName>>();
+void Parser::duckDbDropMacro(ModelDdl &ddl) {
+  auto macro = std::make_shared<BasicDuckDbMacro<std::string, std::vector<std::string>>>();
   ddl.object = ObjectKind::Macro;
   macro->functionKeyword = eat("FUNCTION");
   if (!macro->functionKeyword) {
@@ -96,7 +98,9 @@ void Parser::duckDbDropMacro(DdlSyntax &ddl) {
   }
   ifExists(ddl);
   if (macro->table && completionNameAhead()) nameCompletionProbe_->duckDbDropTableMacro = true;
-  ddl.name = referencedName(NameCompletionKind::FunctionObject);
+  const auto macroName = referencedName(NameCompletionKind::FunctionObject);
+  for (const auto &part : macroName) ddl.name.push_back(part.text);
+  ddl.nameOrigin = macroName.empty() ? SourceRange{} : SourceRange{macroName.front().range.begin, macroName.back().range.end};
   if (ddl.name.size() > 4) fail("a DuckDB macro accepts at most three name qualifiers");
   ddl.names = {ddl.name};
   if (eat("CASCADE")) ddl.dropBehavior = DropBehavior::Cascade;

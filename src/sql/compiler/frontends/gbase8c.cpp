@@ -2,7 +2,7 @@
 
 namespace quesail::sql::compiler {
 
-void GBase8cParser::distribution(BasicMppTableLayout<NamePart> &layout) {
+void GBase8cParser::distribution(BasicMppTableLayout<std::string> &layout) {
   if (layout.placement) fail("duplicate GBase 8c distribution policy");
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("DISTRIBUTE");
@@ -21,29 +21,31 @@ void GBase8cParser::distribution(BasicMppTableLayout<NamePart> &layout) {
   do {
     if (layout.distributionColumns.size() >= context_.options.limits.columnsPerQuery)
       fail("GBase 8c distribution key count exceeds the limit", DiagnosticCode::ResourceLimit);
-    layout.distributionColumns.push_back(namePart());
+    const auto part = namePart();
+    layout.distributionColumns.push_back(canon(part));
+    layout.distributionOrigins.push_back(part.range);
   } while (eat(","));
   expect(")");
 }
 
-void GBase8cParser::distributionTarget(BasicMppTableLayout<NamePart> &layout) {
+void GBase8cParser::distributionTarget(BasicMppTableLayout<std::string> &layout) {
   if (layout.targetGroup || !layout.targetNodes.empty()) fail("duplicate GBase 8c distribution target");
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("TO");
-  if (eat("GROUP")) layout.targetGroup = namePart();
+  if (eat("GROUP")) layout.targetGroup = canon(namePart());
   else {
     expect("NODE");
     expect("(");
     do {
       if (layout.targetNodes.size() >= context_.options.limits.columnsPerQuery)
         fail("GBase 8c distribution target count exceeds the limit", DiagnosticCode::ResourceLimit);
-      layout.targetNodes.push_back(namePart());
+      layout.targetNodes.push_back(canon(namePart()));
     } while (eat(","));
     expect(")");
   }
 }
 
-bool GBase8cParser::storageOption(DdlSyntax &ddl) {
+bool GBase8cParser::storageOption(ModelDdl &ddl) {
   const bool with = at("WITH") && at("(", 1) &&
       (at("ORIENTATION", 2) || at("FILLFACTOR", 2));
   if (!with && !at("COMPRESS") && !at("NOCOMPRESS")) return false;
@@ -79,7 +81,7 @@ bool GBase8cParser::storageOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool GBase8cParser::customTableOption(DdlSyntax &ddl) {
+bool GBase8cParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (storageOption(ddl)) return true;
   const bool policy = at("DISTRIBUTE") && at("BY", 1);
@@ -96,7 +98,7 @@ bool GBase8cParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool GBase8cParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool GBase8cParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (!at("DISTRIBUTE") || !at("BY", 1) || !customTableOption(ddl)) return false;
   while (at("TO") && customTableOption(ddl)) {}
   return true;

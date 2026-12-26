@@ -16,7 +16,7 @@ public:
     hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<OracleParser &>(p).lockingRead(a0); };
     caps_.tableAliasWithAS = false;
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const OracleParser &>(p).requiredFromMessage(); };
-    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &d) { static_cast<OracleParser &>(p).customIndexTail(d); };
+    hooks_.ddl.customIndexTail = +[](Parser &p, ModelDdl &d) { static_cast<OracleParser &>(p).customIndexTail(d); };
     hooks_.expr.dialectPredicate = &OracleCorpusExtensions::isJsonPredicate;
     caps_.nullOrdering = true;
   }
@@ -38,8 +38,8 @@ private:
 
 protected:
   std::optional<Statement> dialectStatement() override;
-  bool customTableOption(DdlSyntax &) override;
-  void customIndexTail(DdlSyntax &);
+  bool customTableOption(ModelDdl &) override;
+  void customIndexTail(ModelDdl &);
   ExprId specializedValue() override;
   bool nameToken() const override;
   DmlGrammar dmlGrammar() const override;
@@ -61,7 +61,7 @@ private:
   void selectBeforeQuantifier(SelectStatement &);
   void pagination(SelectStatement &) override {}
   bool customAliasBoundary() const override;
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool createDialectDdl(Statement &, ModelDdl &) override;
   ExprId pageBound();
   TimesTenAgingPeriod period();
 };
@@ -70,10 +70,10 @@ public:
   using OracleParser::OracleParser;
 
 private:
-  bool customTableOption(DdlSyntax &) override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customTableOption(ModelDdl &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
-  BasicSunDbShard<NamePart> shard(SunDbPlacement placement);
+  BasicSunDbShard<std::string> shard(SunDbPlacement placement);
 };
 class OscarParser final : public OracleParser {
 public:
@@ -95,9 +95,9 @@ public:
 private:
   DmlGrammar dmlGrammar() const override;
   std::string_view requiredFromMessage() const { return {}; }
-  bool customTableOption(DdlSyntax &) override;
+  bool customTableOption(ModelDdl &) override;
   void tableRevision(ModelTable &, bool rowSource);
-  BasicXuguPartitionLevel<NamePart> partitionLevel(bool subpartition);
+  BasicXuguPartitionLevel<std::string> partitionLevel(bool subpartition);
 };
 class OceanBaseOracleParser final : public OracleParser {
 public:
@@ -108,7 +108,7 @@ public:
 
 private:
   std::optional<Statement> dialectStatement() override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   DmlGrammar dmlGrammar() const override;
   bool dialectExplainAhead() const;
   Statement dialectExplain() { return oceanBaseExplain(); }
@@ -118,9 +118,9 @@ public:
   using OracleParser::OracleParser;
 
 private:
-  bool customTableOption(DdlSyntax &) override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  bool tableLayout(DdlSyntax &, bool altering);
+  bool customTableOption(ModelDdl &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool tableLayout(ModelDdl &, bool altering);
 };
 class DamengParser final : public OracleParser {
 public:
@@ -136,7 +136,7 @@ public:
     hooks_.stmt.dialectExplainAhead = +[](const Parser &p) -> bool { return static_cast<const DamengParser &>(p).dialectExplainAhead(); };
     hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<DamengParser &>(p).dialectExplain(); };
     hooks_.query.limitValue = +[](Parser &p) -> ExprId { return static_cast<DamengParser &>(p).limitValue(); };
-    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax &a0) { static_cast<DamengParser &>(p).customIndexTail(a0); };
+    hooks_.ddl.customIndexTail = +[](Parser &p, ModelDdl &a0) { static_cast<DamengParser &>(p).customIndexTail(a0); };
   }
 
 private:
@@ -144,10 +144,10 @@ private:
   Statement callStatement();
   bool sessionStatementAhead() const;
   Statement sessionStatement();
-  bool customTableOption(DdlSyntax &) override;
-  void customIndexTail(DdlSyntax &);
-  bool damengStorageOption(DdlSyntax &);
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customTableOption(ModelDdl &) override;
+  void customIndexTail(ModelDdl &);
+  bool damengStorageOption(ModelDdl &);
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   std::string_view requiredFromMessage() const { return {}; }

@@ -148,7 +148,7 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
   return PostgreSQLParser::dialectStatement();
 }
 
-bool OpenGaussParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+bool OpenGaussParser::alterDialectDdl(Statement &s, ModelDdl &d) {
   if (d.object != ObjectKind::Table) return false;
   bool addConstraintUsingIndex = false;
   if (at("ADD") && (at("CONSTRAINT", 1) || at("UNIQUE", 1) || (at("PRIMARY", 1) && at("KEY", 2)) ||
@@ -318,7 +318,7 @@ ExprId OpenGaussParser::specializedValue() {
   return PostgreSQLParser::specializedValue();
 }
 
-bool OpenGaussParser::customTableOption(DdlSyntax &d) {
+bool OpenGaussParser::customTableOption(ModelDdl &d) {
   auto skipBalancedParens = [&]() {
     expect("(");
     std::size_t depth = 1;
@@ -377,7 +377,7 @@ bool OpenGaussParser::customTableOption(DdlSyntax &d) {
   return PostgreSQLParser::customTableOption(d);
 }
 
-bool OpenGaussParser::customTableElement(DdlSyntax &) {
+bool OpenGaussParser::customTableElement(ModelDdl &) {
   auto skipBalancedParens = [&]() {
     expect("(");
     std::size_t depth = 1;
@@ -500,7 +500,7 @@ std::pair<std::string, int> OpenGaussParser::binaryOperator() const {
   return PostgreSQLParser::binaryOperator();
 }
 
-bool OpenGaussParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+bool OpenGaussParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) {
   if (eat("CHARSET") || (at("CHARACTER") && at("SET", 1))) {
     CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, at("CHARACTER") ? current().range.begin : previous().range.begin);
     if (at("CHARACTER")) { take(); take(); }
@@ -516,7 +516,7 @@ bool OpenGaussParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
   return false;
 }
 
-bool OpenGaussParser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
+bool OpenGaussParser::customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique)
     return false;
   if (!at("(")) return false;
@@ -531,7 +531,9 @@ bool OpenGaussParser::customConstraintColumns(BasicConstraint<NamePart, Qualifie
         take();
       }
     } else {
-      constraint.columns.push_back(namePart());
+      const auto part = namePart();
+      constraint.columns.push_back(canon(part));
+      constraint.columnOrigins.push_back(part.range);
     }
     (void)(eat("ASC") || eat("DESC"));
     if (eat("NULLS")) {

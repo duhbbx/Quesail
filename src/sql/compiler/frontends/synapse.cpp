@@ -54,13 +54,14 @@ std::optional<Statement> SynapseParser::dialectStatement() {
     const auto begin = take().range.begin;
     expect("OBJECT");
     eat("::");
-    ddl.name = referencedName(NameCompletionKind::Table);
-    if (ddl.name.size() > 3 || ddl.name.back().text.compare(0, 1, "#") == 0)
+    const auto target = referencedName(NameCompletionKind::Table);
+    if (target.size() > 3 || target.back().text.compare(0, 1, "#") == 0)
       fail("Synapse RENAME OBJECT requires a permanent user table");
+    setDdlName(ddl, context_.dialect, target);
     expect("TO");
     auto &rename = ddl.actions.emplace_back();
     rename.kind = AlterKind::RenameTable;
-    rename.newName = namePart();
+    rename.newName = canon(namePart());
     rename.origin = {begin, previous().range.end};
     return result;
   }
@@ -83,12 +84,12 @@ std::optional<Statement> SynapseParser::dialectStatement() {
   return result;
 }
 
-bool SynapseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool SynapseParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.ifNotExists || ddl.orReplace || ddl.name.size() > 3)
     fail("Synapse dedicated pool CREATE TABLE takes a table name with at most two qualifiers");
   auto &layout = ddl.synapseTable.emplace();
-  const auto &table = ddl.name.back().text;
+  const auto &table = ddl.name.back();
   const bool local = !table.empty() && table.front() == '#';
   if (local && (table.compare(0, 2, "##") == 0 || ddl.name.size() != 1))
     fail("Synapse supports only unqualified local temporary table names");
@@ -99,7 +100,9 @@ bool SynapseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     if ((tokenKind == TokenKind::Word || tokenKind == TokenKind::Identifier) && (at(",", 1) || at(")", 1))) {
       do {
         syntaxNode();
-        ddl.columns.push_back(namePart());
+        const auto col = namePart();
+        ddl.columns.push_back(canon(col));
+        ddl.parseOrigins.ensure().columns.push_back(col.range);
       } while (eat(","));
     } else {
       do {
@@ -138,7 +141,7 @@ bool SynapseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   return true;
 }
 
-void SynapseParser::layoutOptions(BasicSynapseTable<NamePart> &layout) {
+void SynapseParser::layoutOptions(BasicSynapseTable<std::string> &layout) {
   const auto begin = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
   expect("WITH");
@@ -158,7 +161,7 @@ void SynapseParser::layoutOptions(BasicSynapseTable<NamePart> &layout) {
           if (layout.distributionKeys.size() >= 8)
             fail("Synapse HASH distribution supports at most eight columns", DiagnosticCode::InvalidQueryShape);
           const auto column = namePart();
-          layout.distributionKeys.push_back(column);
+          layout.distributionKeys.push_back(canon(column));
           layout.distributionOrigins.push_back(column.range);
         } while (eat(","));
         expect(")");
@@ -178,8 +181,9 @@ void SynapseParser::layoutOptions(BasicSynapseTable<NamePart> &layout) {
             if (layout.indexKeys.size() >= context_.options.limits.columnsPerQuery)
               fail("Synapse index key count exceeds the column limit", DiagnosticCode::ResourceLimit);
             auto &key = layout.indexKeys.emplace_back();
-            key.column = namePart();
-            key.origin = key.column.range;
+            const auto col = namePart();
+            key.column = canon(col);
+            key.origin = col.range;
             if (!columnstore) {
               if (eat("ASC")) key.descending = false;
               else if (eat("DESC")) key.descending = true;
@@ -195,8 +199,9 @@ void SynapseParser::layoutOptions(BasicSynapseTable<NamePart> &layout) {
       partition.origin.begin = previous().range.begin;
       CstSpanGuard pCst(*this, cst::SyntaxKind::PartitionClause, partition.origin.begin);
       expect("(");
-      partition.column = namePart();
-      partition.columnOrigin = partition.column.range;
+      const auto col = namePart();
+      partition.column = canon(col);
+      partition.columnOrigin = col.range;
       expect("RANGE");
       partition.right = eat("RIGHT");
       if (!partition.right) eat("LEFT");
@@ -229,7 +234,7 @@ void SynapseParser::validateColumnType(const BasicTypeSpec<std::vector<std::stri
   }
 }
 
-void SynapseParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void SynapseParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique)
     fail("Synapse dedicated pool supports only non-enforced primary and unique key constraints");
   if (constraint.kind == ConstraintKind::PrimaryKey && constraint.clustering != PrimaryKeyClustering::Nonclustered)

@@ -591,7 +591,12 @@ QUESAIL_DECLARE_DIALECT_EXT(HanaTableStorage, "ddl.hana.storage", Dialect::SapHa
 QUESAIL_DECLARE_DIALECT_EXT(SapAseTableLock, "ddl.sap_ase.table_lock", Dialect::SQLServer);
 QUESAIL_DECLARE_DIALECT_EXT(NetezzaTableOptions, "ddl.netezza.table", Dialect::Netezza);
 
+struct DdlParseOrigins {
+  SourceRange indexedTable = {}, commentColumn = {};
+  std::vector<SourceRange> includeColumns, columns, cnosDbTags;
+};
 template <class Name, class Qualified> struct BasicDdl {
+  ColdOptional<DdlParseOrigins> parseOrigins;
   CopyableBox<DialectExtBag> dialectExts;
   template <class T> const std::decay_t<T> *ext() const noexcept { return dialectExts ? dialectExts->template get<T>() : nullptr; }
   template <class T> const std::decay_t<T> *getExt() const noexcept { return ext<T>(); }
@@ -783,7 +788,6 @@ template <class Name, class Qualified> struct BasicDdl {
   bool ifExists = false, ifNotExists = false, orReplace = false, temporary = false, globalTemporary = false, unlogged = false, unique = false, withNoData = false;
   bool purge = false, truncateOnly = false, truncateDescendants = false, sqlServerCreateOrAlter = false, yugabyteIndexNonconcurrently = false;
 };
-using DdlSyntax = BasicDdl<NamePart, QualifiedName>;
 using ModelDdl = BasicDdl<std::string, std::vector<std::string>>;
 
 } // namespace quesail::sql::compiler

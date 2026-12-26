@@ -24,7 +24,7 @@ std::string_view oraclePartitionOperationName(Action action) {
   return found == std::end(actions) ? std::string_view{} : found->text;
 }
 
-bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
+bool Parser::oraclePartitionAlter(ModelDdl &ddl) {
   const auto partitionAhead = [&](std::size_t offset) {
     return at("PARTITION", offset) || at("PARTITIONS", offset) ||
            at("SUBPARTITION", offset) || at("SUBPARTITIONS", offset);
@@ -48,7 +48,7 @@ bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
     return false;
   }
 
-  auto operation = std::make_shared<BasicOraclePartitionOperation<NamePart, QualifiedName>>();
+  auto operation = std::make_shared<BasicOraclePartitionOperation<std::string, std::vector<std::string>>>();
   operation->origin.begin = take().range.begin;
   const auto kind = operation->kind = found->kind;
   operation->subpartition = at("SUBPARTITION") || at("SUBPARTITIONS");
@@ -71,22 +71,22 @@ bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
       expect("(");
       entry.keyValues = oraclePartitionTuple(false);
       expect(")");
-    } else entry.name = namePart();
+    } else entry.name = canon(namePart());
     entry.origin.end = previous().range.end;
   };
-  const auto tablespace = [&]() -> std::optional<NamePart> {
+  const auto tablespace = [&]() -> std::optional<std::string> {
     if (!eat("TABLESPACE")) return std::nullopt;
     CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
-    return namePart();
+    return canon(namePart());
   };
   const auto definition = [&](bool boundsAllowed, bool nameRequired) {
     syntaxNode();
-    OraclePartitionDescriptor<NamePart> part;
+    OraclePartitionDescriptor<std::string> part;
     part.origin.begin = previous().range.end;
     if (nameRequired || (!at("VALUES") && !at("TABLESPACE") && !at("UPDATE") &&
         !at("PARALLEL") && !at("NOPARALLEL") && !at("ONLINE") && !at(",") &&
         !at(")") && !at(";") && current().kind != TokenKind::End))
-      part.name = namePart();
+      part.name = canon(namePart());
     std::optional<Method> method;
     if (boundsAllowed && eat("VALUES")) {
       if (eat("LESS")) {
@@ -141,7 +141,7 @@ bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
     suggest({"WITH TABLE"});
     expect("WITH");
     expect("TABLE");
-    operation->exchangeTable = referencedName(NameCompletionKind::Table);
+    operation->exchangeTable = canon(referencedName(NameCompletionKind::Table));
     if (operation->exchangeTable.size() > 2) fail("Oracle exchange table permits at most a schema qualifier");
     suggest({"INCLUDING INDEXES", "EXCLUDING INDEXES", "WITH VALIDATION", "WITHOUT VALIDATION", "UPDATE INDEXES"});
     if (at("INCLUDING") || at("EXCLUDING")) {
@@ -159,7 +159,7 @@ bool Parser::oraclePartitionAlter(DdlSyntax &ddl) {
     target();
     suggest({"TO"});
     expect("TO");
-    operation->renamed = namePart();
+    operation->renamed = canon(namePart());
     break;
   case Action::Move:
     target();

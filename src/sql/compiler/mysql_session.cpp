@@ -83,7 +83,7 @@ Statement MySQLParser::sessionStatement() {
   return statement;
 }
 
-bool MySQLParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+bool MySQLParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) {
   if (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MariaDbOracle) return false;
   if (eat("BINARY") || eat("BYTE") || eat("UNICODE") || eat("ASCII") || eat("COMPRESSED") || eat("KEY")) return true;
   if (eat("SRID")) {

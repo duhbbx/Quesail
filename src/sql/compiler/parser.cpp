@@ -1206,8 +1206,7 @@ ExprId Parser::primary() {
     if (!site.mysqlIndexExpression)
       for (const auto &column : owner.definitions) {
         if (mysqlIndexDefiningTable_ && column.identity == IdentityKind::AutoIncrement) continue;
-        site.mysqlInlineIndexColumns.push_back(canonicalIdentifier(context_.dialect,
-            column.name.text, column.name.quoted));
+        site.mysqlInlineIndexColumns.push_back(column.name);
       }
     site.mysqlIndexExpression = true;
     site.tiDbPartialIndexColumn = tiDbPartialIndex_ != nullptr;

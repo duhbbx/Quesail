@@ -992,7 +992,7 @@ Parser::DdlGrammar PostgreSQLParser::ddlGrammar() const {
   g.postgres = true;
   return g;
 }
-bool PostgreSQLParser::customTableOption(DdlSyntax &ddl) {
+bool PostgreSQLParser::customTableOption(ModelDdl &ddl) {
   if (context_.options.extension == SqlExtension::OpenGauss && at("PARTITION") && at("BY", 1) &&
       (at("RANGE", 2) || at("LIST", 2) || at("HASH", 2))) {
     take(); take(); take();
@@ -1011,10 +1011,11 @@ bool PostgreSQLParser::customTableOption(DdlSyntax &ddl) {
       context_.options.extension != SqlExtension::OpenGauss &&
       context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CockroachDb) return false;
   take();
-  ddl.postgresIndexStorage = postgresIndexOptions(true);
+  auto rawOpts = postgresIndexOptions(true);
+  ddl.postgresIndexStorage.clear(); for (auto &o : rawOpts) ddl.postgresIndexStorage.push_back({canon(o.name), o.argument});
   return true;
 }
-void PostgreSQLParser::materializedViewOptions(DdlSyntax &ddl) {
+void PostgreSQLParser::materializedViewOptions(ModelDdl &ddl) {
   // CREATE MATERIALIZED VIEW places its storage clauses between the column
   // list and AS: [ USING method ] [ WITH (storage_parameter) ] [ TABLESPACE name ].
   if (!usesCoreSqlGrammar(context_.options.extension)) return;
@@ -1024,7 +1025,7 @@ void PostgreSQLParser::materializedViewOptions(DdlSyntax &ddl) {
     ddl.postgresAccessMethod = canonicalIdentifier(
         context_.dialect, method.text, method.quoted);
   }
-  if (eat("WITH")) ddl.postgresIndexStorage = postgresIndexOptions(true);
+  if (eat("WITH")) { auto r = postgresIndexOptions(true); ddl.postgresIndexStorage.clear(); for (auto &o : r) ddl.postgresIndexStorage.push_back({canon(o.name), o.argument}); }
   if (eat("TABLESPACE")) {
     auto tablespace = namePart();
     ddl.tablespace = canonicalIdentifier(

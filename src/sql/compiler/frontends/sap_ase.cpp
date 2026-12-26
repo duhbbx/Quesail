@@ -40,13 +40,13 @@ void SapAseParser::selectAfterProjections(SelectStatement &query, bool embedded)
     fail("SELECT INTO EXISTING TABLE requires a SAP ASE proxy table", DiagnosticCode::UnsupportedSyntax);
   auto &ddl = query.ddl.emplace();
   ddl.object = ObjectKind::Table;
-  ddl.name = referencedName(NameCompletionKind::Table);
-  if (ddl.name.size() > 3) fail("SAP ASE SELECT INTO allows database and owner qualifiers");
-  const auto &target = ddl.name.back();
-  const auto &name = target.text;
-  ddl.temporary = !target.quoted && !name.empty() && name.front() == '#';
+  const auto targetName = referencedName(NameCompletionKind::Table);
+  if (targetName.size() > 3) fail("SAP ASE SELECT INTO allows database and owner qualifiers");
+  const auto &target = targetName.back();
+  ddl.temporary = !target.quoted && !target.text.empty() && target.text.front() == '#';
+  setDdlName(ddl, context_.dialect, targetName);
   auto &into = ddl.sapAseSelectInto.emplace();
-  if (eat("ON")) into.segment = namePart();
+  if (eat("ON")) into.segment = canon(namePart());
   customTableOption(ddl);
   if (eat("WITH")) {
     expect("DML_LOGGING");
@@ -139,7 +139,7 @@ void SapAseParser::queryTail(SelectStatement &query) {
   }
 }
 
-bool SapAseParser::customTableOption(DdlSyntax &ddl) {
+bool SapAseParser::customTableOption(ModelDdl &ddl) {
   if (!eat("LOCK")) return false;
   if (ddl.hasExt<SapAseTableLock>()) fail("duplicate SAP ASE table locking scheme");
   const auto begin = previous().range.begin;
@@ -152,7 +152,7 @@ bool SapAseParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool SapAseParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool SapAseParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   return ddl.object == ObjectKind::Table && customTableOption(ddl);
 }
 

@@ -6,19 +6,19 @@
 
 namespace quesail::sql::compiler {
 
-void Parser::postgresInheritanceClause(DdlSyntax &ddl) {
+void Parser::postgresInheritanceClause(ModelDdl &ddl) {
   const auto begin = current().range.begin;
   expect("INHERITS");
   expect("(");
-  auto inheritance = std::make_shared<BasicPgInheritance<QualifiedName>>();
+  auto inheritance = std::make_shared<BasicPgInheritance<std::vector<std::string>>>();
   do {
     syntaxNode();
     if (inheritance->parents.size() >= context_.options.limits.columnsPerQuery)
       fail("PostgreSQL inheritance parent list exceeds the analysis budget", DiagnosticCode::ResourceLimit);
-    auto parent = referencedName(NameCompletionKind::Table);
+    const auto parent = referencedName(NameCompletionKind::Table);
     if (parent.size() > 2) fail("inheritance parents allow at most one schema qualifier");
     const SourceRange origin{parent.front().range.begin, parent.back().range.end};
-    inheritance->parents.push_back({std::move(parent), origin});
+    inheritance->parents.push_back({canon(parent), origin});
   } while (eat(","));
   expect(")");
   inheritance->origin = {begin, previous().range.end};

@@ -558,7 +558,7 @@ std::optional<SqlType> sparkConstructedType(const ModelStatement &query, const M
   return result;
 }
 
-bool SparkSqlParser::customTableOption(DdlSyntax &d) {
+bool SparkSqlParser::customTableOption(ModelDdl &d) {
   auto skipBalancedParen = [&]() {
     if (!eat("(")) return;
     int depth = 1;

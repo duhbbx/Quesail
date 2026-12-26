@@ -32,7 +32,7 @@ bool transactionalOrc(std::string_view format) {
 }
 } // namespace
 
-void TranswarpParser::tableStorePrefix(DdlSyntax &ddl) {
+void TranswarpParser::tableStorePrefix(ModelDdl &ddl) {
   if (!at("EXTERNAL") || !at("TABLE", 1)) return;
   const auto token = take();
   if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, token.range);
@@ -41,7 +41,7 @@ void TranswarpParser::tableStorePrefix(DdlSyntax &ddl) {
   layout.origin = token.range;
 }
 
-bool TranswarpParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool TranswarpParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("ADD") || at("DROP")) || !at("SECONDARY", 1) || !at("INDEX", 2))
     return false;
   auto &index = ddl.transwarpSecondaryIndex.emplace();
@@ -52,13 +52,13 @@ bool TranswarpParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   expect("SECONDARY");
   expect("INDEX");
   expect("(");
-  index.column = namePart();
+  index.column = canon(namePart());
   expect(")");
   index.origin.end = previous().range.end;
   return true;
 }
 
-bool TranswarpParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool TranswarpParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("COMMENT")) return false;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   if (current().kind != TokenKind::String) fail("Transwarp column comment requires a string literal");
@@ -66,7 +66,7 @@ bool TranswarpParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
   return true;
 }
 
-bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
+bool TranswarpParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("STORED") || at("CLUSTERED") || at("PARTITIONED") || at("TBLPROPERTIES") || at("LOCATION") || at("COMMENT")))
     return false;
@@ -95,8 +95,9 @@ bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
     do {
       if (layout.bucketColumns.size() >= context_.options.limits.columnsPerQuery)
         fail("Transwarp bucket key exceeds the column limit", DiagnosticCode::ResourceLimit);
-      layout.bucketColumns.push_back(namePart());
-      layout.bucketColumnOrigins.push_back(layout.bucketColumns.back().range);
+      const auto col = namePart();
+      layout.bucketColumns.push_back(canon(col));
+      layout.bucketColumnOrigins.push_back(col.range);
     } while (eat(","));
     expect(")");
     if (eat("SORTED")) {
@@ -106,8 +107,9 @@ bool TranswarpParser::customTableOption(DdlSyntax &ddl) {
         if (layout.order.size() >= context_.options.limits.columnsPerQuery)
           fail("Transwarp sorted key count exceeds the limit", DiagnosticCode::ResourceLimit);
         auto &order = layout.order.emplace_back();
-        order.column = namePart();
-        order.origin.begin = order.column.range.begin;
+        const auto col = namePart();
+        order.column = canon(col);
+        order.origin.begin = col.range.begin;
         order.descending = eat("DESC");
         if (!order.descending) eat("ASC");
         order.origin.end = previous().range.end;

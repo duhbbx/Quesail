@@ -2,7 +2,7 @@
 #include <set>
 
 namespace quesail::sql::compiler {
-bool GBase8aParser::customTableOption(DdlSyntax &ddl) {
+bool GBase8aParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("DISTRIBUTED") || at("REPLICATED"))) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (ddl.mppLayout) fail("duplicate GBase 8a distribution");
@@ -23,8 +23,13 @@ bool GBase8aParser::customTableOption(DdlSyntax &ddl) {
       if (current().kind == TokenKind::String) {
         const auto key = take();
         if (key.value.empty()) fail("empty GBase 8a distribution column");
-        layout.distributionColumns.push_back({key.value, false, key.range});
-      } else layout.distributionColumns.push_back(namePart());
+        layout.distributionColumns.push_back(canon({key.value, false, key.range}));
+        layout.distributionOrigins.push_back(key.range);
+      } else {
+        const auto part = namePart();
+        layout.distributionColumns.push_back(canon(part));
+        layout.distributionOrigins.push_back(part.range);
+      }
     } while (eat(","));
     expect(")");
   }
@@ -32,7 +37,7 @@ bool GBase8aParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-void GBase8sParser::tableStorePrefix(DdlSyntax &ddl) {
+void GBase8sParser::tableStorePrefix(ModelDdl &ddl) {
   if (!at("TABLE", 1) || !(at("RAW") || at("STANDARD"))) return;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   auto &layout = ddl.gbase8sLayout.emplace();
@@ -40,13 +45,13 @@ void GBase8sParser::tableStorePrefix(DdlSyntax &ddl) {
   if (layout.tableKind == GBase8sTableKind::Standard) expect("STANDARD");
 }
 
-bool GBase8sParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool GBase8sParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Database) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (ddl.ifNotExists || ddl.orReplace || ddl.unique || ddl.temporary || ddl.unlogged)
     fail("invalid GBase 8s database modifier");
   auto &layout = ddl.gbase8sLayout.emplace();
-  if (eat("IN")) layout.dbspace = namePart();
+  if (eat("IN")) layout.dbspace = canon(namePart());
   if (eat("WITH")) {
     const bool buffered = eat("BUFFERED");
     expect("LOG");
@@ -66,7 +71,7 @@ bool GBase8sParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-bool GBase8sParser::customTableOption(DdlSyntax &ddl) {
+bool GBase8sParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("FRAGMENT") || at("IN") || (at("LOCK") && at("MODE", 1))))
     return InformixParser::customTableOption(ddl);
   if (!ddl.gbase8sLayout) ddl.gbase8sLayout.emplace();
@@ -75,7 +80,7 @@ bool GBase8sParser::customTableOption(DdlSyntax &ddl) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (layout.dbspace || layout.fragmentation)
       fail("GBase 8s table cannot have more than one storage layout clause");
-    layout.dbspace = namePart();
+    layout.dbspace = canon(namePart());
   } else if (eat("LOCK")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (layout.lockMode) fail("duplicate GBase 8s LOCK MODE clause");
@@ -93,7 +98,7 @@ bool GBase8sParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-void GBase8sParser::fragmentation(BasicGBase8sLayout<NamePart> &layout) {
+void GBase8sParser::fragmentation(BasicGBase8sLayout<std::string> &layout) {
   expect("FRAGMENT");
   const auto begin = previous().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, begin);
@@ -111,7 +116,7 @@ void GBase8sParser::fragmentation(BasicGBase8sLayout<NamePart> &layout) {
     auto &entry = fragments.entries.emplace_back();
     entry.origin.begin = current().range.begin;
     if (!roundRobin) {
-      if (eat("PARTITION")) entry.name = namePart();
+      if (eat("PARTITION")) entry.name = canon(namePart());
       entry.remainder = eat("REMAINDER");
       if (!entry.remainder) {
         struct ResetFragmentPredicate {
@@ -124,7 +129,7 @@ void GBase8sParser::fragmentation(BasicGBase8sLayout<NamePart> &layout) {
       }
       expect("IN");
     }
-    entry.dbspace = namePart();
+    entry.dbspace = canon(namePart());
     entry.origin.end = previous().range.end;
   } while (eat(","));
   fragments.origin = {begin, previous().range.end};

@@ -200,7 +200,7 @@ std::optional<MySqlCloneParseResult> parseMySqlCloneStatement(
 }
 
 struct MySqlCorpusExtensions {
-  static bool constraintColumns(Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint) {
+  static bool constraintColumns(Parser &p, BasicConstraint<std::string, std::vector<std::string>> &constraint) {
     if (p.context_.dialect != Dialect::MySQL || p.context_.options.extension != SqlExtension::None ||
         (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique))
       return false;
@@ -218,7 +218,7 @@ struct MySqlCorpusExtensions {
     if (!p.at("(") && !p.at("USING")) p.take();
     if (p.at("USING") && (p.at("BTREE", 1) || p.at("HASH", 1))) { p.take(); p.take(); }
     p.expect("(");
-    DdlSyntax owner;
+    ModelDdl owner;
     owner.object = ObjectKind::Table;
     bool seenMultiValued = false;
     do {
@@ -227,17 +227,19 @@ struct MySqlCorpusExtensions {
       const auto &expr = p.astExpr(key.expression);
       if (expr.kind == ExprKind::Name && !expr.name.empty()) {
         const std::size_t i = expr.name.size() - 1;
-        constraint.columns.push_back(NamePart{expr.name[i], i < expr.nameQuoted.size() && expr.nameQuoted[i], expr.nameRange(i)});
-      } else
-        constraint.columns.push_back(NamePart{
-            std::string(p.context_.source.slice(expr.origin)), true, expr.origin});
+        constraint.columns.push_back(expr.name[i]);
+        constraint.columnOrigins.push_back(expr.nameRange(i));
+      } else {
+        constraint.columns.push_back(std::string(p.context_.source.slice(expr.origin)));
+        constraint.columnOrigins.push_back(expr.origin);
+      }
     } while (p.eat(","));
     p.expect(")");
     return true;
   }
 };
 
-bool MySQLParser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
+bool MySQLParser::customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   return MySqlCorpusExtensions::constraintColumns(*this, constraint);
 }
 

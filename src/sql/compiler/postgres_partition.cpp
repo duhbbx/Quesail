@@ -17,8 +17,8 @@ std::string_view pgPartitionStrategyName(PgPartitionStrategy strategy) {
   return {};
 }
 
-void Parser::postgresPartitionSpec(DdlSyntax &ddl) {
-  auto partition = std::make_shared<BasicPgPartitionSpec<NamePart, QualifiedName>>();
+void Parser::postgresPartitionSpec(ModelDdl &ddl) {
+  auto partition = std::make_shared<BasicPgPartitionSpec<std::string, std::vector<std::string>>>();
   partition->origin.begin = current().range.begin;
   const auto suggest = [&](std::initializer_list<const char *> keywords) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
@@ -47,10 +47,8 @@ void Parser::postgresPartitionSpec(DdlSyntax &ddl) {
     key.origin.begin = current().range.begin;
     if (completionNameAhead()) {
       auto &columns = nameCompletionProbe_->partitionKeyColumns.emplace();
-      for (const auto &definition : ddl.definitions) {
-        const auto spelling = definition.name.text;
-        columns.push_back(canonicalIdentifier(context_.dialect, spelling, definition.name.quoted));
-      }
+      for (const auto &definition : ddl.definitions)
+        columns.push_back(definition.name);
     }
     if (eat("(")) {
       key.expression = expression();
@@ -66,10 +64,10 @@ void Parser::postgresPartitionSpec(DdlSyntax &ddl) {
         if (value.kind != ExprKind::Call && value.kind != ExprKind::Extract &&
             value.kind != ExprKind::Cast)
           fail("a PostgreSQL partition key expression needs parentheses");
-      } else key.column = namePart();
+      } else key.column = canon(namePart());
     }
-    if (eat("COLLATE")) key.collation = collationName();
-    if (!at(",") && !at(")")) key.operatorClass = qualifiedName();
+    if (eat("COLLATE")) key.collation = canon(collationName());
+    if (!at(",") && !at(")")) key.operatorClass = canon(qualifiedName());
     key.origin.end = previous().range.end;
     if (cstRecorder_ && key.origin.end > key.origin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, key.origin);
@@ -156,11 +154,11 @@ PgPartitionBounds Parser::postgresPartitionBounds() {
   return bounds;
 }
 
-void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
+void Parser::postgresPartitionLink(ModelDdl &ddl, bool creating) {
   if (!context_.options.postgresAtLeast(10))
     fail("declarative partitioning requires PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
   CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
-  auto link = std::make_shared<BasicPgPartitionLink<QualifiedName>>();
+  auto link = std::make_shared<BasicPgPartitionLink<std::vector<std::string>>>();
   if (creating) {
     expect("PARTITION");
     expect("OF");
@@ -170,17 +168,19 @@ void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION"};
     expect("PARTITION");
   }
-  link->relation = referencedName(NameCompletionKind::Table);
-  link->relationOrigin = {link->relation.front().range.begin, link->relation.back().range.end};
+  const auto relation = referencedName(NameCompletionKind::Table);
+  link->relation = canon(relation);
+  link->relationOrigin = {relation.front().range.begin, relation.back().range.end};
   if (creating && eat("(")) {
     CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, previous().range.begin);
     do {
       if (constraintStart()) {
         ddl.constraints.push_back(constraintSpec());
       } else {
-        BasicColumnSpec<NamePart, QualifiedName> col;
-        col.origin.begin = current().range.begin;
-        col.name = namePart();
+        BasicColumnSpec<std::string, std::vector<std::string>> col;
+        const auto colName = namePart();
+        col.origin.begin = colName.range.begin;
+        col.name = canon(colName);
         if (eat("WITH")) expect("OPTIONS");
         while (!at(",") && !at(")") && current().kind != TokenKind::End) {
           if (eat("NOT")) {
@@ -208,7 +208,7 @@ void Parser::postgresPartitionLink(DdlSyntax &ddl, bool creating) {
               else if (eat("VIRTUAL")) col.stored = false;
             }
           } else if (constraintStart()) {
-            col.constraints.push_back(constraintSpec(col.name));
+            col.constraints.push_back(constraintSpec(colName));
           } else {
             fail("unsupported partition column option", DiagnosticCode::UnsupportedSyntax);
           }

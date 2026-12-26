@@ -69,7 +69,7 @@ std::optional<Statement> TimescaleDbParser::dialectStatement() {
   return PostgreSQLParser::dialectStatement();
 }
 
-void TimescaleDbParser::materializedViewOptions(DdlSyntax &ddl) {
+void TimescaleDbParser::materializedViewOptions(ModelDdl &ddl) {
   if (!at("WITH") || !at("(", 1)) return;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   auto options = std::make_shared<TimescaleContinuousAggregate>();

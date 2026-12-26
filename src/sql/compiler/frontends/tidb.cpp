@@ -133,7 +133,7 @@ bool TiDBParser::customAliasBoundary() const {
   return at("TABLESAMPLE");
 }
 
-void TiDBParser::customIndexTail(DdlSyntax &) {
+void TiDBParser::customIndexTail(ModelDdl &) {
   auto skipBalancedParens = [&]() {
     expect("(");
     std::size_t depth = 1;
@@ -531,7 +531,7 @@ std::optional<Statement> TiDBParser::dialectStatement() {
   return MySQLParser::dialectStatement();
 }
 
-bool TiDBParser::customTableOption(DdlSyntax &) {
+bool TiDBParser::customTableOption(ModelDdl &) {
   auto skipBalancedParens = [&]() {
     expect("(");
     std::size_t depth = 1;

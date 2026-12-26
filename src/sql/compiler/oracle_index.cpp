@@ -81,9 +81,9 @@ std::string_view oracleIndexCompressionName(OracleIndexCompressionMode mode) {
   return {};
 }
 
-std::optional<OracleIndexSyntax::Option> Parser::oracleIndexOption(OracleIndexOperation operation, bool subpartition) {
+std::optional<ModelOracleIndex::Option> Parser::oracleIndexOption(OracleIndexOperation operation, bool subpartition) {
   const auto begin = current().range.begin;
-  OracleIndexSyntax::Option result{Kind::Online, {}, {}};
+  ModelOracleIndex::Option result{Kind::Online, {}, {}};
   const auto yesNo = [&](Kind kind, std::string_view yes) {
     result.kind = kind;
     result.value = eat(yes);
@@ -96,7 +96,7 @@ std::optional<OracleIndexSyntax::Option> Parser::oracleIndexOption(OracleIndexOp
   };
   if (eat("TABLESPACE")) {
     result.kind = Kind::Tablespace;
-    result.value = namePart();
+    result.value = canon(namePart());
   } else if (at("REVERSE") || at("NOREVERSE")) {
     if (operation == Operation::Create && at("NOREVERSE")) fail("NOREVERSE is an Oracle index rebuild option");
     yesNo(Kind::Reverse, "REVERSE");
@@ -175,8 +175,8 @@ std::optional<OracleIndexSyntax::Option> Parser::oracleIndexOption(OracleIndexOp
   return result;
 }
 
-void Parser::oracleIndexDdl(DdlSyntax &ddl, OracleIndexOperation operation) {
-  auto index = std::make_shared<OracleIndexSyntax>();
+void Parser::oracleIndexDdl(ModelDdl &ddl, OracleIndexOperation operation) {
+  auto index = std::make_shared<ModelOracleIndex>();
   index->operation = operation;
   index->bitmap = ddl.oracleIndex && ddl.oracleIndex->bitmap;
   index->origin.begin = index->bitmap ? ddl.oracleIndex->origin.begin : previous().range.end;
@@ -196,12 +196,12 @@ void Parser::oracleIndexDdl(DdlSyntax &ddl, OracleIndexOperation operation) {
       index->operation = Operation::Rebuild;
       add({"PARTITION", "SUBPARTITION"});
       index->subpartition = eat("SUBPARTITION");
-      if (index->subpartition || eat("PARTITION")) index->partition = namePart();
+      if (index->subpartition || eat("PARTITION")) index->partition = canon(namePart());
     } else if (eat("RENAME")) {
       index->operation = Operation::Rename;
       add({"TO"});
       expect("TO");
-      index->rename = namePart();
+      index->rename = canon(namePart());
     } else if (eat("UNUSABLE")) index->operation = Operation::Unusable;
     else if (eat("COALESCE")) index->operation = Operation::Coalesce;
     else if (eat("ENABLE")) index->operation = Operation::Enable;

@@ -21,7 +21,7 @@ std::string_view oraclePartitionMethodName(Method method) {
   return {};
 }
 
-OraclePartitionKey<NamePart> Parser::oraclePartitionKey(const DdlSyntax &ddl, bool subpartition) {
+OraclePartitionKey<NamePart> Parser::oraclePartitionKey(const ModelDdl &ddl, bool subpartition) {
   OraclePartitionKey<NamePart> key;
   key.origin.begin = current().range.begin;
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"BY"};
@@ -49,8 +49,7 @@ OraclePartitionKey<NamePart> Parser::oraclePartitionKey(const DdlSyntax &ddl, bo
       if (completionNameAhead()) {
         auto &columns = nameCompletionProbe_->partitionKeyColumns.emplace();
         for (const auto &definition : ddl.definitions)
-          columns.push_back(canonicalIdentifier(context_.dialect,
-              definition.name.text, definition.name.quoted));
+          columns.push_back(definition.name);
       }
       key.columns.push_back(namePart());
     } while (eat(","));
@@ -180,11 +179,41 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
   return part;
 }
 
-void Parser::oraclePartitionSpec(DdlSyntax &ddl) {
-  auto partition = std::make_shared<BasicOraclePartitionSpec<NamePart>>();
+void Parser::oraclePartitionSpec(ModelDdl &ddl) {
+  const auto canonList = [&](const std::vector<NamePart> &parts) {
+    std::vector<std::string> out;
+    out.reserve(parts.size());
+    for (const auto &part : parts) out.push_back(canon(part));
+    return out;
+  };
+  const auto canonKey = [&](const OraclePartitionKey<NamePart> &src) {
+    OraclePartitionKey<std::string> dst;
+    dst.method = src.method;
+    dst.columns = canonList(src.columns);
+    dst.origin = src.origin;
+    return dst;
+  };
+  const auto canonQty = [&](const OraclePartitionQuantity<NamePart> &src) {
+    OraclePartitionQuantity<std::string> dst;
+    dst.count = src.count;
+    dst.tablespaces = canonList(src.tablespaces);
+    return dst;
+  };
+  const auto canonDesc = [&](const OraclePartitionDescriptor<NamePart> &src) {
+    OraclePartitionDescriptor<std::string> dst;
+    if (src.name) dst.name = canon(*src.name);
+    dst.bounds = src.bounds;
+    if (src.tablespace) dst.tablespace = canon(*src.tablespace);
+    dst.defaultPartition = src.defaultPartition;
+    dst.groupedValues = src.groupedValues;
+    dst.rangeUpperBound = src.rangeUpperBound;
+    dst.origin = src.origin;
+    return dst;
+  };
+  auto partition = std::make_shared<BasicOraclePartitionSpec<std::string>>();
   partition->origin.begin = current().range.begin;
   expect("PARTITION");
-  partition->key = oraclePartitionKey(ddl, false);
+  partition->key = canonKey(oraclePartitionKey(ddl, false));
   const auto method = partition->key.method;
   if (completionNameAhead()) {
     auto &keywords = nameCompletionProbe_->keywords;
@@ -203,43 +232,49 @@ void Parser::oraclePartitionSpec(DdlSyntax &ddl) {
     partition->interval = expression();
     requireScalar(partition->interval);
     expect(")");
-    if (eat("STORE")) partition->tablespaces = oraclePartitionTablespaces();
+    if (eat("STORE")) partition->tablespaces = canonList(oraclePartitionTablespaces());
   } else if (method == Method::List && eat("AUTOMATIC")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!supportsOracleMultiColumnList(context_.options))
       fail("automatic list partitioning requires Oracle 12.2 or later", DiagnosticCode::UnsupportedVersion);
     partition->automaticList = true;
-    if (eat("STORE")) partition->tablespaces = oraclePartitionTablespaces();
+    if (eat("STORE")) partition->tablespaces = canonList(oraclePartitionTablespaces());
   }
+  std::optional<OraclePartitionKey<NamePart>> rawSubKey;
   const auto subparts = [&](auto &output, bool named) {
     do {
-      output.push_back(oraclePartitionDescriptor(*partition->subpartitionKey, true, named));
+      output.push_back(canonDesc(oraclePartitionDescriptor(*rawSubKey, true, named)));
     } while (eat(","));
     expect(")");
   };
   if (method != Method::System && eat("SUBPARTITION")) {
-    partition->subpartitionKey = oraclePartitionKey(ddl, true);
+    rawSubKey = oraclePartitionKey(ddl, true);
+    partition->subpartitionKey = canonKey(*rawSubKey);
     if (eat("SUBPARTITION")) {
       expect("TEMPLATE");
       if (eat("(")) subparts(partition->subpartitionTemplate, true);
       else {
-        partition->subpartitionQuantity = oraclePartitionQuantity();
+        partition->subpartitionQuantity = canonQty(oraclePartitionQuantity());
         partition->subpartitionQuantityIsTemplate = true;
         if (!partition->subpartitionQuantity->tablespaces.empty())
           fail("STORE IN is unavailable in an Oracle subpartition quantity template");
       }
     } else if (eat("SUBPARTITIONS"))
-      partition->subpartitionQuantity = oraclePartitionQuantity();
+      partition->subpartitionQuantity = canonQty(oraclePartitionQuantity());
   }
+  OraclePartitionKey<NamePart> rawKey;
+  rawKey.method = partition->key.method;
+  rawKey.columns.resize(partition->key.columns.size());
+  rawKey.origin = partition->key.origin;
   if ((method == Method::Hash || method == Method::System) && eat("PARTITIONS")) {
-    partition->quantity = oraclePartitionQuantity();
+    partition->quantity = canonQty(oraclePartitionQuantity());
   } else if (eat("(")) {
     do {
       auto &part = partition->partitions.emplace_back();
-      static_cast<OraclePartitionDescriptor<NamePart> &>(part) = oraclePartitionDescriptor(partition->key, false, false);
+      static_cast<OraclePartitionDescriptor<std::string> &>(part) = canonDesc(oraclePartitionDescriptor(rawKey, false, false));
       if (partition->subpartitionKey) {
         if (eat("(")) subparts(part.subpartitions, false);
-        else if (eat("SUBPARTITIONS")) part.subpartitionQuantity = oraclePartitionQuantity();
+        else if (eat("SUBPARTITIONS")) part.subpartitionQuantity = canonQty(oraclePartitionQuantity());
         part.origin.end = previous().range.end;
       }
     } while (eat(","));

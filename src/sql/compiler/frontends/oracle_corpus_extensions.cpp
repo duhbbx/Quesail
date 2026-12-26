@@ -22,7 +22,7 @@ bool isOracleConstraintStopWord(std::string_view upper) {
 
 } // namespace
 
-bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint) {
+bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (p.context_.dialect != Dialect::Oracle ||
       (p.context_.options.extension != SqlExtension::None &&
        p.context_.options.extension != SqlExtension::Dameng)) return false;
@@ -48,7 +48,7 @@ bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePart,
     p.expect("CREATE");
     Statement nested;
     nested.kind = StatementKind::Create;
-    DdlSyntax nestedDdl;
+    ModelDdl nestedDdl;
     p.createDdl(nested, nestedDdl);
     if (nestedDdl.object != ObjectKind::Index)
       p.fail("USING INDEX subquery must be a CREATE INDEX statement", DiagnosticCode::InvalidQueryShape);
@@ -65,7 +65,7 @@ bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePart,
   return true;
 }
 
-bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, DdlSyntax &d) {
+bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, ModelDdl &d) {
   if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
   if (!p.at("MATERIALIZED") || !p.at("VIEW", 1) || !p.at("LOG", 2)) return false;
   if (d.orReplace || d.unique || d.temporary || d.globalTemporary)
@@ -79,7 +79,7 @@ bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, 
   // Use a quiet non-relation ObjectKind so script_context_observe does not
   // overwrite the base table or invalidate earlier schema state.
   d.object = ObjectKind::Tablespace;
-  d.name = p.qualifiedName();
+  setDdlName(d, p.context_.dialect, p.qualifiedName());
   if (d.name.size() > 2)
     p.fail("Oracle materialized view log target allows at most a schema qualifier");
   for (;;) {
@@ -96,7 +96,14 @@ bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, 
     auto parseColumns = [&] {
       if (seenCols) p.fail("duplicate column list in CREATE MATERIALIZED VIEW LOG WITH clause");
       seenCols = true;
-      p.columnList(d.columns);
+      p.expect("(");
+      do {
+        p.syntaxNode();
+        const auto part = p.namePart();
+        d.columns.push_back(p.canon(part));
+        d.parseOrigins.ensure().columns.push_back(part.range);
+      } while (p.eat(","));
+      p.expect(")");
       parsedAny = true;
     };
     do {
@@ -139,12 +146,12 @@ bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, 
   return true;
 }
 
-void OracleCorpusExtensions::viewHeader(Parser &p, DdlSyntax &d) {
+void OracleCorpusExtensions::viewHeader(Parser &p, ModelDdl &d) {
   if (p.at("NONEDITIONING")) {
     if (!p.context_.options.oracleAtLeast(12))
       p.fail("NONEDITIONING views require Oracle 12c or later", DiagnosticCode::UnsupportedVersion);
-    auto view = d.oracleView ? std::make_shared<OracleViewSyntax>(*d.oracleView)
-                             : std::make_shared<OracleViewSyntax>();
+    auto view = d.oracleView ? std::make_shared<ModelOracleView>(*d.oracleView)
+                             : std::make_shared<ModelOracleView>();
     view->origin.begin = p.current().range.begin;
     p.take();
     if (p.cstRecorder_) p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, p.previous().range);
@@ -157,12 +164,12 @@ void OracleCorpusExtensions::viewHeader(Parser &p, DdlSyntax &d) {
   p.oracleViewHeader(d);
 }
 
-void OracleCorpusExtensions::trailingViewEditioning(Parser &p, DdlSyntax &d) {
+void OracleCorpusExtensions::trailingViewEditioning(Parser &p, ModelDdl &d) {
   if (d.object != ObjectKind::View || (!p.at("EDITIONING") && !p.at("NONEDITIONING"))) return;
   const bool nonEditioning = p.at("NONEDITIONING");
   Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.current().range.begin);
-  auto view = d.oracleView ? std::make_shared<OracleViewSyntax>(*d.oracleView)
-                           : std::make_shared<OracleViewSyntax>();
+  auto view = d.oracleView ? std::make_shared<ModelOracleView>(*d.oracleView)
+                           : std::make_shared<ModelOracleView>();
   if (nonEditioning) {
     if (!p.context_.options.oracleAtLeast(12))
       p.fail("NONEDITIONING views require Oracle 12c or later", DiagnosticCode::UnsupportedVersion);
@@ -184,7 +191,7 @@ void OracleCorpusExtensions::trailingViewEditioning(Parser &p, DdlSyntax &d) {
   d.oracleView = std::move(view);
 }
 
-bool OracleCorpusExtensions::columnOption(Parser &p, BasicColumnSpec<NamePart, QualifiedName> &) {
+bool OracleCorpusExtensions::columnOption(Parser &p, BasicColumnSpec<std::string, std::vector<std::string>> &) {
   if (p.context_.dialect != Dialect::Oracle ||
       (p.context_.options.extension != SqlExtension::None &&
        p.context_.options.extension != SqlExtension::Dameng)) return false;
@@ -282,7 +289,7 @@ ExprId OracleCorpusExtensions::parseCheckExpression(Parser &p) {
   return p.expression();
 }
 
-bool OracleCorpusExtensions::alterDatabase(Parser &p, Statement &, DdlSyntax &d) {
+bool OracleCorpusExtensions::alterDatabase(Parser &p, Statement &, ModelDdl &d) {
   if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
   if (d.object != ObjectKind::Database) return false;
   if (p.at("ADD") && (p.at("DATAFILE", 1) || p.at("TEMPFILE", 1))) {

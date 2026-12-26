@@ -92,7 +92,7 @@ void FabricWarehouseParser::validateColumnType(const BasicTypeSpec<std::vector<s
   }
 }
 
-void FabricWarehouseParser::validateColumn(const BasicColumnSpec<NamePart, QualifiedName> &column, bool adding) {
+void FabricWarehouseParser::validateColumn(const BasicColumnSpec<std::string, std::vector<std::string>> &column, bool adding) {
   const auto reject = [&](SourceRange origin, std::string message) {
     context_.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
     throw ParseFailure{};
@@ -108,20 +108,20 @@ void FabricWarehouseParser::validateColumn(const BasicColumnSpec<NamePart, Quali
       reject(column.origin, "Fabric Warehouse identity needs a new BIGINT IDENTITY column without seed or increment");
   }
   if (!column.collation.empty() &&
-      (column.collation.size() != 1 || !supportedCollation(column.collation.front().text)))
-    reject(column.collation.front().range, "collation is unavailable for Fabric Warehouse storage");
+      (column.collation.size() != 1 || !supportedCollation(column.collation.front())))
+    reject(column.origin, "collation is unavailable for Fabric Warehouse storage");
 }
 
-bool FabricWarehouseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool FabricWarehouseParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::CreateTableClause, current().range.begin);
-  const auto &name = ddl.name.back().text;
+  const auto &name = ddl.name.back();
   const bool temporary = name.front() == '#';
   if (ddl.ifNotExists || ddl.orReplace || ddl.name.size() > 3 || ddl.temporary || ddl.unlogged)
     fail("Fabric Warehouse CREATE TABLE expects a table name without creation modifiers");
   if (temporary && (name.compare(0, 2, "##") == 0 || ddl.name.size() != 1))
     fail("Fabric Warehouse supports only unqualified session-scoped #temp table names");
-  auto layout = std::make_shared<BasicFabricWarehouseTable<NamePart>>();
+  auto layout = std::make_shared<BasicFabricWarehouseTable<std::string>>();
   layout->storage = temporary ? Storage::LocalTemporary : Storage::Warehouse;
   ddl.temporary = temporary;
   if (eat("(")) {
@@ -129,7 +129,9 @@ bool FabricWarehouseParser::createDialectDdl(Statement &statement, DdlSyntax &dd
     do {
       if (list) {
         syntaxNode();
-        ddl.columns.push_back(namePart());
+        const auto col = namePart();
+        ddl.columns.push_back(canon(col));
+        ddl.parseOrigins.ensure().columns.push_back(col.range);
       } else {
         if (constraintStart()) fail("add Fabric Warehouse keys using ALTER TABLE after creation");
         ddl.definitions.push_back(columnSpec());
@@ -156,7 +158,7 @@ bool FabricWarehouseParser::createDialectDdl(Statement &statement, DdlSyntax &dd
           fail("Fabric Warehouse data clustering supports up to four columns", DiagnosticCode::InvalidQueryShape);
         auto key = namePart();
         layout->clusteringOrigins.push_back(key.range);
-        layout->clusteringColumns.push_back(std::move(key));
+        layout->clusteringColumns.push_back(canon(key));
       } while (eat(","));
       expect(")");
     }
@@ -185,7 +187,7 @@ bool FabricWarehouseParser::createDialectDdl(Statement &statement, DdlSyntax &dd
   return true;
 }
 
-bool FabricWarehouseParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool FabricWarehouseParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.name.size() > 3 || ddl.ifExists)
     fail("invalid Fabric Warehouse ALTER TABLE target");
@@ -222,12 +224,12 @@ bool FabricWarehouseParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       if (eat("COLUMN")) kind = AlterKind::DropColumn;
       else if (eat("CONSTRAINT")) kind = AlterKind::DropConstraint;
       action.kind = kind;
-      if (kind == AlterKind::DropColumn) noteTableColumn(ddl.name);
-      action.name = namePart();
+      if (kind == AlterKind::DropColumn) { ModelTable t; t.name = ddl.name; noteTableColumn(t); }
+      action.name = canon(namePart());
     });
   } else if (eat("ALTER")) {
     expect("COLUMN");
-    noteTableColumn(ddl.name);
+    { ModelTable t; t.name = ddl.name; noteTableColumn(t); }
     auto &action = ddl.actions.emplace_back();
     action.kind = AlterKind::AlterType;
     action.column = columnSpec();
@@ -244,7 +246,7 @@ bool FabricWarehouseParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-void FabricWarehouseParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void FabricWarehouseParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   const auto key = constraint.kind;
   if (key == ConstraintKind::PrimaryKey || key == ConstraintKind::Unique) {
     if (constraint.clustering != PrimaryKeyClustering::Nonclustered || !constraint.sqlServerKeyDescending.empty())
@@ -270,13 +272,13 @@ void FabricWarehouseParser::selectAfterProjections(SelectStatement &query, bool 
     fail("Fabric Warehouse SELECT INTO requires the outer SELECT statement", DiagnosticCode::UnsupportedSyntax);
   auto &ddl = query.ddl.emplace();
   ddl.object = ObjectKind::Table;
-  ddl.name = referencedName(NameCompletionKind::Table);
+  setDdlName(ddl, context_.dialect, referencedName(NameCompletionKind::Table));
   if (ddl.name.size() > 3) fail("Fabric Warehouse SELECT INTO allows up to three destination name parts");
-  const auto &name = ddl.name.back().text;
+  const auto &name = ddl.name.back();
   ddl.temporary = !name.empty() && name.front() == '#';
   if (ddl.temporary && (name.compare(0, 2, "##") == 0 || ddl.name.size() != 1))
     fail("Fabric Warehouse supports only unqualified session-scoped #temp table names");
-  auto layout = std::make_shared<BasicFabricWarehouseTable<NamePart>>();
+  auto layout = std::make_shared<BasicFabricWarehouseTable<std::string>>();
   layout->storage = ddl.temporary ? Storage::LocalTemporary : Storage::Warehouse;
   layout->selectInto = SourceRange{begin, previous().range.end};
   ddl.fabricWarehouseTable = std::move(layout);
@@ -364,13 +366,13 @@ void FabricWarehouseParser::validateDialectStatement(const Statement &statement)
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Type)
     reject(statement.range, "this object is unavailable through Fabric Warehouse T-SQL DDL");
   if (ddl.object == ObjectKind::Table || ddl.object == ObjectKind::Schema) {
-    const auto validateName = [&](const QualifiedName &name) {
+    const auto validateName = [&](const std::vector<std::string> &name, SourceRange range) {
       for (const auto &part : name)
-        if (badFabricName(part.text))
-          reject(part.range, "Fabric Warehouse schema and table names cannot contain slash characters or end in a dot");
+        if (badFabricName(part))
+          reject(range, "Fabric Warehouse schema and table names cannot contain slash characters or end in a dot");
     };
-    validateName(ddl.name);
-    for (const auto &name : ddl.names) validateName(name);
+    validateName(ddl.name, ddl.nameOrigin);
+    for (const auto &name : ddl.names) validateName(name, statement.range);
   }
 }
 

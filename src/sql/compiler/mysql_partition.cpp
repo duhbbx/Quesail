@@ -41,15 +41,15 @@ PartitionValue Parser::mysqlPartitionValue(bool allowMaximum) {
   return value;
 }
 
-void Parser::mysqlPartition(DdlSyntax &ddl) {
+void Parser::mysqlPartition(ModelDdl &ddl) {
   ddl.partition = mysqlPartitionSpec(ddl.temporary);
 }
 
-BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
+BasicTablePartition<std::string> Parser::mysqlPartitionSpec(bool temporary) {
   constexpr std::uint32_t maximumPartitions = 8192;
   const auto syn = syntaxDialectTraits(context_.dialect);
   const bool mysql = syn.isMySqlOrMariaDb || syn.isTiDb;
-  BasicTablePartition<NamePart> partition;
+  BasicTablePartition<std::string> partition;
   partition.origin.begin = current().range.begin;
   expect("PARTITION");
   expect("BY");
@@ -67,7 +67,8 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
   const bool list = partition.method == PartitionMethod::List;
   const bool key = partition.method == PartitionMethod::Key;
   partition.columnList = (range || list) && eat("COLUMNS");
-  const auto readKey = [&](auto &layout, bool columns, bool allowImplicitKey) {
+  const auto readKey = [&](auto &layout, bool columns, bool allowImplicitKey,
+                           std::vector<SourceRange> *origins) {
     if (layout.method == PartitionMethod::Key && eat("ALGORITHM")) {
       expect("=");
       const auto algorithm = ddlUnsignedInteger();
@@ -79,10 +80,14 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
       if (!allowImplicitKey || !at(")")) do {
         if (layout.columns.size() >= context_.options.limits.columnsPerQuery)
           fail("partition column limit exceeded", DiagnosticCode::ResourceLimit);
-        layout.columns.push_back(namePart());
+        const auto part = namePart();
+        layout.columns.push_back(canon(part));
+        if (origins) origins->push_back(part.range);
       } while (eat(","));
     } else if (nameToken() && at(")", 1)) {
-      layout.columns.push_back(namePart());
+      const auto part = namePart();
+      layout.columns.push_back(canon(part));
+      if (origins) origins->push_back(part.range);
     } else {
       if (!mysql)
         fail("this frontend supports HASH partitioning on a direct integer column", DiagnosticCode::UnsupportedSyntax);
@@ -91,6 +96,29 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
     }
     expect(")");
   };
+  const auto convertDefs = [&](const std::vector<PartitionDefinition<NamePart>> &src) {
+    std::vector<PartitionDefinition<std::string>> out;
+    out.reserve(src.size());
+    for (const auto &def : src) {
+      PartitionDefinition<std::string> dst;
+      dst.name = canon(def.name);
+      dst.values = def.values;
+      if (def.engine) dst.engine = canon(*def.engine);
+      dst.comment = def.comment;
+      dst.origin = def.origin;
+      dst.subpartitions.reserve(def.subpartitions.size());
+      for (const auto &sub : def.subpartitions) {
+        SubpartitionDefinition<std::string> sd;
+        sd.name = canon(sub.name);
+        if (sub.engine) sd.engine = canon(*sub.engine);
+        sd.comment = sub.comment;
+        sd.origin = sub.origin;
+        dst.subpartitions.push_back(std::move(sd));
+      }
+      out.push_back(std::move(dst));
+    }
+    return out;
+  };
   const auto readCount = [&](std::string_view keyword) -> std::optional<std::uint32_t> {
     if (!eat(keyword)) return {};
     const auto count = ddlUnsignedInteger();
@@ -98,7 +126,7 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
       fail(std::string(keyword) + " requires an integer between 1 and 8192", DiagnosticCode::InvalidQueryShape);
     return static_cast<std::uint32_t>(count);
   };
-  readKey(partition, key || partition.columnList, key);
+  readKey(partition, key || partition.columnList, key, &partition.columnOrigins);
   if (syn.isTiDb && range && eat("INTERVAL")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     auto skipBalancedParens = [&]() {
@@ -140,7 +168,7 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
     sub.linear = eat("LINEAR");
     if (eat("KEY")) sub.method = PartitionMethod::Key;
     else expect("HASH");
-    readKey(sub, sub.method == PartitionMethod::Key, false);
+    readKey(sub, sub.method == PartitionMethod::Key, false, nullptr);
     sub.count = readCount("SUBPARTITIONS");
     sub.origin.end = previous().range.end;
     if (cstRecorder_ && sub.origin.end > sub.origin.begin)
@@ -151,8 +179,10 @@ BasicTablePartition<NamePart> Parser::mysqlPartitionSpec(bool temporary) {
   if ((range || list) && !at("(")) fail("RANGE and LIST require explicit partition definitions");
   if (at("(")) {
     std::optional<PartitionMethod> method = partition.method;
-    mysqlPartitionDefinitions(partition.definitions, method, partition.columnList ? partition.columns.size() : 1,
+    std::vector<PartitionDefinition<NamePart>> defs;
+    mysqlPartitionDefinitions(defs, method, partition.columnList ? partition.columns.size() : 1,
                               bool(partition.subpartition), partition.columnList);
+    partition.definitions = convertDefs(defs);
     if (partition.count && *partition.count != partition.definitions.size())
       fail("PARTITIONS count must match the number of explicit definitions", DiagnosticCode::InvalidQueryShape);
   }
@@ -315,7 +345,7 @@ void Parser::mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>
   expect(")");
 }
 
-bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
+bool Parser::mysqlPartitionAlter(ModelDdl &ddl, bool afterComma) {
   if (context_.dialect != Dialect::MySQL) return false;
   if (at("PARTITION") && at("BY", 1)) {
     if (afterComma) fail("PARTITION BY follows other ALTER TABLE actions without a comma");
@@ -359,12 +389,37 @@ bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
   operation.kind = *kind;
   operation.origin.begin = take().range.begin;
   take(); // PARTITION or PARTITIONING
+  const auto convertDefs = [&](const std::vector<PartitionDefinition<NamePart>> &src) {
+    std::vector<PartitionDefinition<std::string>> out;
+    out.reserve(src.size());
+    for (const auto &def : src) {
+      PartitionDefinition<std::string> dst;
+      dst.name = canon(def.name);
+      dst.values = def.values;
+      if (def.engine) dst.engine = canon(*def.engine);
+      dst.comment = def.comment;
+      dst.origin = def.origin;
+      dst.subpartitions.reserve(def.subpartitions.size());
+      for (const auto &sub : def.subpartitions) {
+        SubpartitionDefinition<std::string> sd;
+        sd.name = canon(sub.name);
+        if (sub.engine) sd.engine = canon(*sub.engine);
+        sd.comment = sub.comment;
+        sd.origin = sub.origin;
+        dst.subpartitions.push_back(std::move(sd));
+      }
+      out.push_back(std::move(dst));
+    }
+    return out;
+  };
   switch (*kind) {
   case Kind::Remove:
     break;
   case Kind::Add:
     if (at("(")) {
-      mysqlPartitionDefinitions(operation.definitions, operation.partitionMethod, {}, true, false);
+      std::vector<PartitionDefinition<NamePart>> defs;
+      mysqlPartitionDefinitions(defs, operation.partitionMethod, {}, true, false);
+      operation.definitions = convertDefs(defs);
       break;
     }
     expect("PARTITIONS");
@@ -376,28 +431,40 @@ bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
     operation.count = static_cast<std::uint32_t>(count);
     break;
   }
-  case Kind::Exchange:
-    operation.targets.push_back(namePart());
+  case Kind::Exchange: {
+    const auto target = namePart();
+    operation.targets.push_back(canon(target));
+    operation.targetsRange = target.range;
     expect("WITH");
     expect("TABLE");
-    operation.exchangeTable = referencedName(NameCompletionKind::Table);
-    if (operation.exchangeTable.size() > 2) fail("EXCHANGE PARTITION requires a table or database-qualified table");
+    const auto exchange = referencedName(NameCompletionKind::Table);
+    if (exchange.size() > 2) fail("EXCHANGE PARTITION requires a table or database-qualified table");
+    operation.exchangeTable = canon(exchange);
+    if (!exchange.empty()) operation.exchangeTableOrigin = {exchange.front().range.begin, exchange.back().range.end};
     if (at("WITH") || at("WITHOUT")) {
       operation.validation = eat("WITH");
       if (!*operation.validation) expect("WITHOUT");
       expect("VALIDATION");
     }
     break;
+  }
   case Kind::Reorganize:
     if (at(";") || current().kind == TokenKind::End) break;
     do {
       syntaxNode();
       if (operation.targets.size() >= 8192)
         fail("partition list exceeds 8192 names", DiagnosticCode::ResourceLimit);
-      operation.targets.push_back(namePart());
+      const auto target = namePart();
+      if (!operation.targetsRange.end) operation.targetsRange.begin = target.range.begin;
+      operation.targetsRange.end = target.range.end;
+      operation.targets.push_back(canon(target));
     } while (eat(","));
     expect("INTO");
-    mysqlPartitionDefinitions(operation.definitions, operation.partitionMethod, {}, true, false);
+    {
+      std::vector<PartitionDefinition<NamePart>> defs;
+      mysqlPartitionDefinitions(defs, operation.partitionMethod, {}, true, false);
+      operation.definitions = convertDefs(defs);
+    }
     break;
   default:
     if (*kind != Kind::Drop && eat("ALL")) {
@@ -407,7 +474,10 @@ bool Parser::mysqlPartitionAlter(DdlSyntax &ddl, bool afterComma) {
         syntaxNode();
         if (operation.targets.size() >= 8192)
           fail("partition list exceeds 8192 names", DiagnosticCode::ResourceLimit);
-        operation.targets.push_back(namePart());
+        const auto target = namePart();
+        if (!operation.targetsRange.end) operation.targetsRange.begin = target.range.begin;
+        operation.targetsRange.end = target.range.end;
+        operation.targets.push_back(canon(target));
         if (at(",") &&
             (at("ANALYZE", 1) || at("CHECK", 1) || at("OPTIMIZE", 1) ||
              at("REBUILD", 1) || at("REPAIR", 1) || at("TRUNCATE", 1) ||
@@ -652,12 +722,13 @@ class PartitionSemantics {
     }
   }
   template <class ModelLayout, class SyntaxLayout>
-  void validateKey(const ModelLayout &layout, const SyntaxLayout &syntax, bool columnList) {
+  void validateKey(const ModelLayout &layout, const SyntaxLayout &syntax, bool columnList,
+                   const std::vector<SourceRange> *origins) {
     std::set<std::string> seen;
     for (std::size_t i = 0; i < layout.columns.size(); ++i) {
       checkStop(c);
       const auto &name = layout.columns[i];
-      const auto origin = syntax.columns[i].range;
+      const auto origin = origins && i < origins->size() ? (*origins)[i] : syntax.origin;
       const auto key = asciiUpper(name);
       if (!seen.insert(key).second) {
         report(origin, "partition column is repeated: " + name, DiagnosticCode::DuplicateAlias);
@@ -682,10 +753,10 @@ public:
       : c(context), q(query), ddl(*query.ddl) {
     for (const auto &entry : ddl.definitions) declared.emplace(asciiUpper(entry.name), &entry);
   }
-  void run(const BasicTablePartition<NamePart> &syntax, const TableDefinition *table) {
+  void run(const BasicTablePartition<std::string> &syntax, const TableDefinition *table) {
     const auto &partition = *ddl.partition;
-    validateKey(partition, syntax, partition.columnList);
-    if (partition.subpartition) validateKey(*partition.subpartition, *syntax.subpartition, false);
+    validateKey(partition, syntax, partition.columnList, &syntax.columnOrigins);
+    if (partition.subpartition) validateKey(*partition.subpartition, *syntax.subpartition, false, nullptr);
     if (q.kind == StatementKind::Create) {
       for (const auto &[name, origin] : used)
         if (!declared.count(name)) report(origin, "partition column is not declared: " + name, DiagnosticCode::UnknownColumn);
@@ -718,7 +789,7 @@ public:
 } // namespace
 
 void validateTablePartition(Compilation &c, const ModelStatement &q,
-                            const BasicTablePartition<NamePart> &syntax, const TableDefinition *table) {
+                            const BasicTablePartition<std::string> &syntax, const TableDefinition *table) {
   PartitionSemantics(c, q).run(syntax, table);
 }
 void validatePartitionAlterBounds(Compilation &c, const ModelStatement &q) {

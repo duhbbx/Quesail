@@ -61,13 +61,13 @@ void Parser::offerOracleViewKeywords(std::initializer_list<std::string_view> cho
   nameCompletionProbe_->keywordPunctuation = true;
 }
 
-void Parser::oracleViewHeader(DdlSyntax &ddl) {
+void Parser::oracleViewHeader(ModelDdl &ddl) {
   offerOracleViewKeywords({"FORCE VIEW", "NOFORCE VIEW"});
   if (context_.options.oracleAtLeast(11)) offerOracleViewKeywords({"EDITIONING VIEW"});
   if (context_.options.oracleAtLeast(12)) offerOracleViewKeywords({"EDITIONABLE VIEW", "NONEDITIONABLE VIEW"});
   if (!at("FORCE") && !at("NOFORCE") && !(at("NO") && at("FORCE", 1)) && !at("EDITIONING") &&
       !at("EDITIONABLE") && !at("NONEDITIONABLE")) return;
-  auto view = std::make_shared<OracleViewSyntax>();
+  auto view = std::make_shared<ModelOracleView>();
   view->origin.begin = current().range.begin;
   if (eat("FORCE")) view->force = true;
   else if (eat("NOFORCE")) view->force = false;
@@ -103,7 +103,7 @@ void Parser::oracleViewHeader(DdlSyntax &ddl) {
   ddl.oracleView = std::move(view);
 }
 
-void Parser::oracleMaterializedOptions(OracleViewSyntax &view, bool altering) {
+void Parser::oracleMaterializedOptions(ModelOracleView &view, bool altering) {
   CstSpanGuard mvOptGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   using Build = OracleMaterializedBuild;
   using Refresh = OracleMaterializedRefresh;
@@ -127,7 +127,7 @@ void Parser::oracleMaterializedOptions(OracleViewSyntax &view, bool altering) {
     } else {
       if (eat("TABLESPACE")) {
         CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
-        view.tablespace = namePart();
+        view.tablespace = canon(namePart());
       }
       offerOracleViewKeywords({"BUILD IMMEDIATE", "BUILD DEFERRED"});
       if (eat("BUILD")) {
@@ -198,10 +198,7 @@ void Parser::oracleMaterializedOptions(OracleViewSyntax &view, bool altering) {
   }
 }
 
-void Parser::oracleViewFields(const DdlSyntax &ddl, std::vector<NamePart> &columns, const QualifiedName *parent) {
-  const auto canonical = [&](const NamePart &name) {
-    return canonicalIdentifier(context_.dialect, name.text, name.quoted);
-  };
+void Parser::oracleViewFields(const ModelDdl &ddl, std::vector<NamePart> &columns, const QualifiedName *parent) {
   expect("(");
   do {
     syntaxNode();
@@ -210,14 +207,18 @@ void Parser::oracleViewFields(const DdlSyntax &ddl, std::vector<NamePart> &colum
     if (completionNameAhead()) {
       auto &probe = *nameCompletionProbe_;
       if (parent || ddl.columns.empty()) {
-        noteTableColumn(parent ? *parent : ddl.name);
+        if (parent) noteTableColumn(*parent);
+        else if (!ddl.name.empty()) {
+          probe.kind = NameCompletionKind::TableColumn;
+          probe.columnTable = ddl.name;
+          probe.columnAlias = ddl.name.back();
+        }
         if (probe.columnTable.size() == 1 && ddl.name.size() == 2)
-          probe.columnTable.insert(probe.columnTable.begin(), canonical(ddl.name.front()));
+          probe.columnTable.insert(probe.columnTable.begin(), ddl.name.front());
       } else {
-        auto &available = probe.oracleViewAliases.emplace();
-        for (const auto &alias : ddl.columns) available.push_back(canonical(alias));
+        probe.oracleViewAliases = ddl.columns;
       }
-      for (const auto &prior : columns) probe.oracleViewKeyColumns.push_back(canonical(prior));
+      for (const auto &prior : columns) probe.oracleViewKeyColumns.push_back(canon(prior));
     }
     columns.push_back(namePart());
   } while (eat(","));
@@ -226,14 +227,16 @@ void Parser::oracleViewFields(const DdlSyntax &ddl, std::vector<NamePart> &colum
 
 // Unlike a table constraint, a view key must be disabled. Keep it out
 // of the physical constraints used for nullability, FDs and write plans.
-void Parser::oracleViewKey(const DdlSyntax &ddl, OracleViewSyntax &view, std::optional<NamePart> inlineAlias) {
+void Parser::oracleViewKey(const ModelDdl &ddl, ModelOracleView &view, std::optional<NamePart> inlineAlias) {
   syntaxNode();
   auto &key = view.keys.emplace_back();
   key.origin.begin = current().range.begin;
   key.aliasesBefore = ddl.columns.size();
   key.inlineColumn = inlineAlias.has_value();
   if (eat("CONSTRAINT")) {
-    key.name = namePart();
+    const auto name = namePart();
+    key.name = canon(name);
+    key.nameOrigin = name.range;
     offerOracleViewKeywords({"PRIMARY KEY", "UNIQUE"});
     if (inlineAlias) offerOracleViewKeywords({"REFERENCES"});
     else offerOracleViewKeywords({"FOREIGN KEY"});
@@ -253,14 +256,31 @@ void Parser::oracleViewKey(const DdlSyntax &ddl, OracleViewSyntax &view, std::op
   } else {
     fail("an Oracle view accepts only PRIMARY KEY, UNIQUE and REFERENCES constraints");
   }
-  if (inlineAlias) key.columns.push_back(*inlineAlias);
-  else oracleViewFields(ddl, key.columns);
+  if (inlineAlias) {
+    key.columns.push_back(canon(*inlineAlias));
+    key.columnOrigins.push_back(inlineAlias->range);
+  } else {
+    std::vector<NamePart> cols;
+    oracleViewFields(ddl, cols);
+    for (const auto &col : cols) {
+      key.columns.push_back(canon(col));
+      key.columnOrigins.push_back(col.range);
+    }
+  }
   if (key.kind == ConstraintKind::ForeignKey) {
     offerOracleViewKeywords({"REFERENCES"});
     expect("REFERENCES");
-    key.referencedTable = referencedName(NameCompletionKind::Relation);
+    const auto ref = referencedName(NameCompletionKind::Relation);
+    key.referencedTable = canon(ref);
     if (key.referencedTable.size() > 2) fail("Oracle REFERENCES expects [schema.]table or view");
-    if (at("(")) oracleViewFields(ddl, key.referencedColumns, &key.referencedTable);
+    if (at("(")) {
+      std::vector<NamePart> refCols;
+      oracleViewFields(ddl, refCols, &ref);
+      for (const auto &col : refCols) {
+        key.referencedColumns.push_back(canon(col));
+        key.referencedColumnOrigins.push_back(col.range);
+      }
+    }
     if (!key.referencedColumns.empty() && key.referencedColumns.size() != key.columns.size())
       fail("Oracle view foreign key column counts differ", DiagnosticCode::InvalidQueryShape);
   }
@@ -278,7 +298,7 @@ void Parser::oracleViewKey(const DdlSyntax &ddl, OracleViewSyntax &view, std::op
     cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, key.origin);
 }
 
-void Parser::oracleViewColumns(DdlSyntax &ddl, OracleViewSyntax &view) {
+void Parser::oracleViewColumns(ModelDdl &ddl, ModelOracleView &view) {
   CstSpanGuard colListGuard(*this, cst::SyntaxKind::ColumnDefList, current().range.begin);
   expect("(");
   do {
@@ -294,7 +314,8 @@ void Parser::oracleViewColumns(DdlSyntax &ddl, OracleViewSyntax &view) {
     if (ddl.columns.size() >= context_.options.limits.columnsPerQuery)
       fail("too many Oracle view columns", DiagnosticCode::ResourceLimit);
     const auto alias = namePart();
-    ddl.columns.push_back(alias);
+    ddl.columns.push_back(canon(alias));
+    ddl.parseOrigins.ensure().columns.push_back(alias.range);
     if (context_.options.oracleAtLeast(12)) offerOracleViewKeywords({"VISIBLE", "INVISIBLE"});
     if (at("VISIBLE") || at("INVISIBLE"))
       view.visibility.emplace_back(ddl.columns.size() - 1, columnVisibility());
@@ -307,15 +328,22 @@ void Parser::oracleViewColumns(DdlSyntax &ddl, OracleViewSyntax &view) {
   expect(")");
 }
 
-void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
+void Parser::oracleViewDefinition(Statement &statement, ModelDdl &ddl) {
   if (ddl.name.size() > 2) fail("Oracle view names permit at most a schema qualifier");
-  auto view = ddl.oracleView ? std::make_shared<OracleViewSyntax>(*ddl.oracleView)
-                             : std::make_shared<OracleViewSyntax>();
+  auto view = ddl.oracleView ? std::make_shared<ModelOracleView>(*ddl.oracleView)
+                             : std::make_shared<ModelOracleView>();
   if (!ddl.oracleView) view->origin.begin = current().range.begin;
   const bool materialized = ddl.object == ObjectKind::MaterializedView;
   if (at("(")) {
-    if (materialized) columnList(ddl.columns);
-    else oracleViewColumns(ddl, *view);
+    if (materialized) {
+      std::vector<NamePart> cols;
+      columnList(cols);
+      auto &origins = ddl.parseOrigins.ensure().columns;
+      for (const auto &col : cols) {
+        ddl.columns.push_back(canon(col));
+        origins.push_back(col.range);
+      }
+    } else oracleViewColumns(ddl, *view);
   }
   if (materialized) {
     oracleMaterializedOptions(*view, false);
@@ -379,7 +407,7 @@ void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
         ddl.viewCheck = "DEFAULT";
       } else fail("editioning views only accept WITH READ ONLY");
       offerOracleViewKeywords({"CONSTRAINT"});
-      if (eat("CONSTRAINT")) view->constraint = namePart();
+      if (eat("CONSTRAINT")) view->constraint = canon(namePart());
     }
   }
   view->origin.end = previous().range.end;
@@ -389,9 +417,9 @@ void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
     ddl.oracleView = std::move(view);
 }
 
-void Parser::oracleAlterView(DdlSyntax &ddl) {
+void Parser::oracleAlterView(ModelDdl &ddl) {
   if (ddl.name.size() > 2) fail("Oracle view names permit at most a schema qualifier");
-  auto view = std::make_shared<OracleViewSyntax>();
+  auto view = std::make_shared<ModelOracleView>();
   view->origin.begin = current().range.begin;
   CstSpanGuard viewGuard(*this, cst::SyntaxKind::ViewClause, view->origin.begin);
   CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, view->origin.begin);
@@ -407,12 +435,9 @@ void Parser::oracleAlterView(DdlSyntax &ddl) {
     if (context_.options.oracleAtLeast(12)) offerOracleViewKeywords({"EDITIONABLE", "NONEDITIONABLE"});
   }
   const auto constraintName = [&] {
-    if (completionNameAhead()) {
-      for (const auto &part : ddl.name)
-        nameCompletionProbe_->oracleViewConstraintTarget.push_back(
-            canonicalIdentifier(context_.dialect, part.text, part.quoted));
-    }
-    view->constraint = namePart();
+    if (completionNameAhead())
+      nameCompletionProbe_->oracleViewConstraintTarget = ddl.name;
+    view->constraint = canon(namePart());
   };
   if (eat("COMPILE") || (!materialized && eat("RECOMPILE"))) {
     view->action = OracleViewAction::Compile;
@@ -440,7 +465,12 @@ void Parser::oracleAlterView(DdlSyntax &ddl) {
     } else {
       expect("UNIQUE");
       view->action = OracleViewAction::DropUnique;
-      oracleViewFields(ddl, view->uniqueColumns);
+      std::vector<NamePart> cols;
+      oracleViewFields(ddl, cols);
+      for (const auto &col : cols) {
+        view->uniqueColumns.push_back(canon(col));
+        view->uniqueColumnOrigins.push_back(col.range);
+      }
     }
   } else if (!materialized && (at("EDITIONABLE") || at("NONEDITIONABLE"))) {
     if (!context_.options.oracleAtLeast(12))
@@ -582,7 +612,7 @@ std::optional<Diagnostic> alterOracleViewConstraints(TableDefinition &table, con
   return {};
 }
 
-void validateOracleViewKeys(Compilation &c, const DdlSyntax &syntax, const ModelDdl &ddl,
+void validateOracleViewKeys(Compilation &c, const ModelDdl &ddl,
                             const NameResolutionContext &names, const CatalogSnapshot *catalog,
                             const TableDefinition *existing) {
   std::set<std::string_view> aliases, constraints;
@@ -596,17 +626,18 @@ void validateOracleViewKeys(Compilation &c, const DdlSyntax &syntax, const Model
   for (std::size_t i = 0; i < ddl.columns.size(); ++i) {
     checkStop(c);
     const auto &alias = ddl.columns[i];
+    const auto range = ddl.parseOrigins && i < ddl.parseOrigins->columns.size()
+        ? ddl.parseOrigins->columns[i] : ddl.nameOrigin;
     if (!aliases.insert(alias).second)
-      c.report(DiagnosticCode::DuplicateAlias, syntax.columns.at(i).range, "duplicate Oracle view alias: " + alias);
+      c.report(DiagnosticCode::DuplicateAlias, range, "duplicate Oracle view alias: " + alias);
   }
-  if (!ddl.oracleView || !syntax.oracleView) return;
-  const auto &written = *syntax.oracleView;
+  if (!ddl.oracleView) return;
   const auto &view = *ddl.oracleView;
   const bool complete = view.action == OracleViewAction::Definition || (existing && existing->complete);
   std::set<std::string_view> dropped;
   for (std::size_t i = 0; i < view.uniqueColumns.size(); ++i) {
     const auto &field = view.uniqueColumns[i];
-    const auto range = written.uniqueColumns.at(i).range;
+    const auto range = i < view.uniqueColumnOrigins.size() ? view.uniqueColumnOrigins[i] : view.origin;
     if (!dropped.insert(field).second)
       c.report(DiagnosticCode::InvalidQueryShape, range, "repeated Oracle UNIQUE column: " + field);
     else if (complete && !aliases.count(field))
@@ -625,9 +656,9 @@ void validateOracleViewKeys(Compilation &c, const DdlSyntax &syntax, const Model
   for (std::size_t index = 0; index < view.keys.size(); ++index) {
     checkStop(c);
     const auto &key = view.keys[index];
-    const auto &decl = written.keys.at(index);
     if (key.name && !constraints.insert(*key.name).second)
-      c.report(DiagnosticCode::InvalidQueryShape, decl.name->range, "duplicate Oracle view constraint: " + *key.name);
+      c.report(DiagnosticCode::InvalidQueryShape, key.nameOrigin.end ? key.nameOrigin : key.origin,
+               "duplicate Oracle view constraint: " + *key.name);
     if (key.kind == ConstraintKind::PrimaryKey) {
       if (primary) c.report(DiagnosticCode::InvalidQueryShape, key.origin, "multiple primary keys on an Oracle view");
       primary = true;
@@ -635,7 +666,7 @@ void validateOracleViewKeys(Compilation &c, const DdlSyntax &syntax, const Model
     std::set<std::string_view> used;
     for (std::size_t i = 0; i < key.columns.size(); ++i) {
       const auto &field = key.columns[i];
-      const auto range = decl.columns.at(i).range;
+      const auto range = i < key.columnOrigins.size() ? key.columnOrigins[i] : key.origin;
       if (!used.insert(field).second)
         c.report(DiagnosticCode::InvalidQueryShape, range, "repeated Oracle view key column: " + field);
       else if (complete && !aliases.count(field))
@@ -648,7 +679,7 @@ void validateOracleViewKeys(Compilation &c, const DdlSyntax &syntax, const Model
                       (target.size() == 1 || target.front() == names.schema);
     for (std::size_t i = 0; i < key.referencedColumns.size(); ++i) {
       const auto &field = key.referencedColumns[i];
-      const auto range = decl.referencedColumns.at(i).range;
+      const auto range = i < key.referencedColumnOrigins.size() ? key.referencedColumnOrigins[i] : key.origin;
       if (!used.insert(field).second)
         c.report(DiagnosticCode::InvalidQueryShape, range, "repeated referenced column: " + field);
       else if (self && complete && !aliases.count(field))
@@ -662,7 +693,7 @@ void validateOracleViewKeys(Compilation &c, const DdlSyntax &syntax, const Model
     const auto table = catalog->findTable(names, target);
     if (!table) {
       if (catalog->tableLookupComplete(names, target) && !catalog->findOracleSynonym(names, target))
-        c.report(DiagnosticCode::UnknownTable, written.keys.at(keys.front()).referencedTable.back().range,
+        c.report(DiagnosticCode::UnknownTable, view.keys[keys.front()].origin,
                  "unknown referenced table or view: " + target.back());
       continue;
     }
@@ -677,9 +708,10 @@ void validateOracleViewKeys(Compilation &c, const DdlSyntax &syntax, const Model
     }
     std::map<std::string_view, SourceRange> missing;
     for (const auto index : keys) {
-      const auto &fields = view.keys[index].referencedColumns;
-      const auto &parts = written.keys.at(index).referencedColumns;
-      for (std::size_t i = 0; i < fields.size(); ++i) missing.emplace(fields[i], parts.at(i).range);
+      const auto &key = view.keys[index];
+      const auto &fields = key.referencedColumns;
+      for (std::size_t i = 0; i < fields.size(); ++i)
+        missing.emplace(fields[i], i < key.referencedColumnOrigins.size() ? key.referencedColumnOrigins[i] : key.origin);
     }
     for (const auto &column : table->columns) {
       if (missing.empty()) break;

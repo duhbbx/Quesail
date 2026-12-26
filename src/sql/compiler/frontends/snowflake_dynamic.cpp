@@ -33,7 +33,7 @@ std::optional<std::uint64_t> lagInSeconds(std::string_view value) {
 }
 } // namespace
 
-void SnowflakeParser::dynamicTableOptions(DdlSyntax &ddl, BasicSnowflakeDynamicTable<NamePart> &table, bool create) {
+void SnowflakeParser::dynamicTableOptions(ModelDdl &ddl, BasicSnowflakeDynamicTable<std::string> &table, bool create) {
   bool requireOption = !create;
   do {
     if (completionNameAhead()) {
@@ -88,7 +88,7 @@ void SnowflakeParser::dynamicTableOptions(DdlSyntax &ddl, BasicSnowflakeDynamicT
       auto &warehouse = initialization ? table.initializationWarehouse : table.warehouse;
       duplicate(warehouse.has_value(), option.value.c_str());
       expect("=");
-      warehouse = namePart();
+      warehouse = canon(namePart());
     } else if (at("DATA_RETENTION_TIME_IN_DAYS") || at("MAX_DATA_EXTENSION_TIME_IN_DAYS")) {
       const bool retention = at("DATA_RETENTION_TIME_IN_DAYS");
       const auto option = take();
@@ -434,9 +434,10 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   ddl.orReplace = replace;
   if (create) ifNotExists(ddl);
   else ifExists(ddl);
-  ddl.name = referencedName(NameCompletionKind::Table);
-  if (ddl.name.size() > 3) fail("Snowflake dynamic tables allow at most three name parts");
-  auto table = std::make_shared<BasicSnowflakeDynamicTable<NamePart>>();
+  const auto tableName = referencedName(NameCompletionKind::Table);
+  if (tableName.size() > 3) fail("Snowflake dynamic tables allow at most three name parts");
+  setDdlName(ddl, context_.dialect, tableName);
+  auto table = std::make_shared<BasicSnowflakeDynamicTable<std::string>>();
   table->transient = transient;
   if (create) {
     if (eat("CLONE")) {
@@ -472,14 +473,15 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
           comment = take().value;
         }
         if (type) {
-          BasicColumnSpec<NamePart, QualifiedName> column;
-          column.name = name;
+          BasicColumnSpec<std::string, std::vector<std::string>> column;
+          column.name = canon(name);
           column.type = std::move(*type);
           column.comment = comment;
           column.origin = {name.range.begin, previous().range.end};
           ddl.definitions.push_back(std::move(column));
         }
-        ddl.columns.push_back(name);
+        ddl.columns.push_back(canon(name));
+        ddl.parseOrigins.ensure().columns.push_back(name.range);
         table->columnComments.push_back(std::move(comment));
       } while (eat(","));
       expect(")");
@@ -501,7 +503,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         syntaxNode();
         auto target = referencedName(NameCompletionKind::Table);
         if (target.size() > 3) fail("Snowflake dynamic tables allow at most three name parts");
-        ddl.names.push_back(std::move(target));
+        ddl.names.push_back(canon(target));
       }
       expect("REFRESH");
       if (eat("COPY")) {
@@ -515,7 +517,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
       expect("TO");
       auto target = referencedName(NameCompletionKind::Table);
       if (target.size() > 3) fail("Snowflake dynamic tables allow at most three name parts");
-      ddl.renames.emplace_back(ddl.name, std::move(target));
+      ddl.renames.emplace_back(ddl.name, canon(target));
     } else if (eat("SET")) {
       table->action = Action::Set;
       dynamicTableOptions(ddl, *table, false);
@@ -526,7 +528,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
       expect("WITH");
       auto target = referencedName(NameCompletionKind::Table);
       table->action = Action::Rename;
-      ddl.renames.emplace_back(ddl.name, std::move(target));
+      ddl.renames.emplace_back(ddl.name, canon(target));
     } else if (((at("ADD") || at("DROP")) && at("ROW", 1) && at("ACCESS", 2) && at("POLICY", 3)) ||
                (at("DROP") && at("ALL", 1) && at("ROW", 2) && at("ACCESS", 3) && at("POLICIES", 4))) {
       table->action = Action::Set;

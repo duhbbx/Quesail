@@ -70,7 +70,7 @@ bool SqlServerCorpusExtensions::inlineIndexAhead(const Parser &p, std::size_t of
   return false;
 }
 
-BasicTableIndex<NamePart> SqlServerCorpusExtensions::inlineIndex(Parser &p, const DdlSyntax &) {
+BasicTableIndex<std::string> SqlServerCorpusExtensions::inlineIndex(Parser &p, const ModelDdl &) {
   auto skipBalancedParens = [&] {
     if (!p.eat("(")) return;
     int depth = 1;
@@ -91,11 +91,11 @@ BasicTableIndex<NamePart> SqlServerCorpusExtensions::inlineIndex(Parser &p, cons
     }
   };
   p.syntaxNode();
-  BasicTableIndex<NamePart> index;
+  BasicTableIndex<std::string> index;
   index.origin.begin = p.current().range.begin;
   Parser::CstSpanGuard cst(p, cst::SyntaxKind::IndexDef, index.origin.begin);
   p.expect("INDEX");
-  index.name = p.namePart(true);
+  index.name = p.canon(p.namePart(true));
   (void)(p.eat("CLUSTERED") || p.eat("NONCLUSTERED"));
   (void)p.eat("HASH");
   skipBalancedParens();
@@ -419,7 +419,7 @@ bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> 
   return false;
 }
 
-void SqlServerCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePart, QualifiedName> &) {
+void SqlServerCorpusExtensions::constraintTail(Parser &p, BasicConstraint<std::string, std::vector<std::string>> &) {
   auto isIndexWithOption = [](std::string_view word) {
     const auto u = asciiUpper(word);
     return u == "FILLFACTOR" || u == "SORTED_DATA" || u == "SORTED_DATA_REORG" ||
@@ -468,7 +468,7 @@ void SqlServerCorpusExtensions::constraintTail(Parser &p, BasicConstraint<NamePa
   }
 }
 
-bool SqlServerCorpusExtensions::tableOption(Parser &p, DdlSyntax &) {
+bool SqlServerCorpusExtensions::tableOption(Parser &p, ModelDdl &) {
   bool consumed = false;
   while (p.eat("TEXTIMAGE_ON") || p.eat("FILESTREAM_ON")) {
     Parser::CstSpanGuard cst(p, cst::SyntaxKind::StorageClause, p.previous().range.begin);

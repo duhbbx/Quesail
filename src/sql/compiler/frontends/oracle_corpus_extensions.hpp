@@ -7,14 +7,14 @@
 namespace quesail::sql::compiler {
 
 struct OracleCorpusExtensions {
-  static bool constraintTail(Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint);
-  static bool createMaterializedViewLog(Parser &p, Statement &s, DdlSyntax &d);
-  static void viewHeader(Parser &p, DdlSyntax &d);
-  static void trailingViewEditioning(Parser &p, DdlSyntax &d);
-  static bool columnOption(Parser &p, BasicColumnSpec<NamePart, QualifiedName> &col);
+  static bool constraintTail(Parser &p, BasicConstraint<std::string, std::vector<std::string>> &constraint);
+  static bool createMaterializedViewLog(Parser &p, Statement &s, ModelDdl &d);
+  static void viewHeader(Parser &p, ModelDdl &d);
+  static void trailingViewEditioning(Parser &p, ModelDdl &d);
+  static bool columnOption(Parser &p, BasicColumnSpec<std::string, std::vector<std::string>> &col);
   static ExprId isJsonPredicate(Parser &p, ExprId left, int minimum);
   static ExprId parseCheckExpression(Parser &p);
-  static bool alterDatabase(Parser &p, Statement &s, DdlSyntax &d);
+  static bool alterDatabase(Parser &p, Statement &s, ModelDdl &d);
 };
 
 } // namespace quesail::sql::compiler

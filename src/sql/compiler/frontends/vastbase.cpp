@@ -3,7 +3,7 @@
 
 namespace quesail::sql::compiler {
 
-bool VastbaseParser::customTableElement(DdlSyntax &ddl) {
+bool VastbaseParser::customTableElement(ModelDdl &ddl) {
   if (!at("PARTIAL") || !at("CLUSTER", 1)) return false;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   auto &layout = ddl.vastbaseLayout ? *ddl.vastbaseLayout : ddl.vastbaseLayout.emplace();
@@ -16,7 +16,7 @@ bool VastbaseParser::customTableElement(DdlSyntax &ddl) {
     if (layout.clusterKey.size() >= context_.options.limits.columnsPerQuery)
       fail("Vastbase cluster key exceeds the column count limit", DiagnosticCode::ResourceLimit);
     const auto key = namePart();
-    layout.clusterKey.push_back(key);
+    layout.clusterKey.push_back(canon(key));
     layout.clusterKeyOrigins.push_back(key.range);
   } while (eat(","));
   expect(")");
@@ -24,7 +24,7 @@ bool VastbaseParser::customTableElement(DdlSyntax &ddl) {
   return true;
 }
 
-bool VastbaseParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool VastbaseParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   using Compression = VastbaseColumnCompression;
   const auto set = [&](Compression mode) {
     if (column.vastbaseCompression) fail("duplicate Vastbase column compression");
@@ -40,7 +40,7 @@ bool VastbaseParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName>
   return false;
 }
 
-bool VastbaseParser::customTableOption(DdlSyntax &ddl) {
+bool VastbaseParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const bool parameters = at("WITH") && at("(", 1);
   if (!parameters && !at("COMPRESS") && !at("NOCOMPRESS")) return false;

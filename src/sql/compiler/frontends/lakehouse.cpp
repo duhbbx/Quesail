@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler {
 namespace {
-BasicLakehouseLayout<NamePart> &layoutFor(DdlSyntax &ddl, std::size_t start) {
+BasicLakehouseLayout<std::string> &layoutFor(ModelDdl &ddl, std::size_t start) {
   if (!ddl.lakehouseLayout) {
     ddl.lakehouseLayout.emplace();
     ddl.lakehouseLayout->origin.begin = start;
@@ -156,7 +156,7 @@ void ImpalaParser::pagination(SelectStatement &query) {
     fail("Impala OFFSET requires ORDER BY", DiagnosticCode::InvalidQueryShape);
 }
 
-bool ImpalaParser::customTableOption(DdlSyntax &ddl) {
+bool ImpalaParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("PARTITIONED") || at("SORT") || at("STORED") || at("LOCATION") || at("COMMENT")))
     return false;
@@ -171,15 +171,15 @@ bool ImpalaParser::customTableOption(DdlSyntax &ddl) {
       if (layout.partitions.size() >= context_.options.limits.columnsPerQuery)
         fail("partition column limit exceeded", DiagnosticCode::ResourceLimit);
       const auto begin = current().range.begin;
-      NamePart column;
+      std::string column;
       if (typed) {
         auto definition = columnSpec();
         column = definition.name;
         ddl.definitions.push_back(std::move(definition));
       } else {
-        column = namePart();
+        column = canon(namePart());
       }
-      layout.partitions.push_back({column, LakehouseTransform::Identity, {}, {begin, previous().range.end}});
+      layout.partitions.push_back({std::move(column), LakehouseTransform::Identity, {}, {begin, previous().range.end}});
     } while (eat(","));
     expect(")");
   } else if (eat("SORT")) {
@@ -219,7 +219,7 @@ void DremioParser::pagination(SelectStatement &query) {
   limitOffset(query, false, false);
 }
 
-bool DremioParser::customTableOption(DdlSyntax &ddl) {
+bool DremioParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("PARTITION") && !at("LOCALSORT"))) return false;
   auto &layout = layoutFor(ddl, current().range.begin);
   if (eat("LOCALSORT")) {
@@ -259,7 +259,7 @@ bool DremioParser::customTableOption(DdlSyntax &ddl) {
       }
       const auto column = namePart();
       if (transform != Transform::Identity) expect(")");
-      layout.partitions.push_back({column, transform, size, {begin, previous().range.end}});
+      layout.partitions.push_back({canon(column), transform, size, {begin, previous().range.end}});
     } while (eat(","));
     expect(")");
   }
@@ -277,7 +277,7 @@ void DatabendParser::pagination(SelectStatement &query) {
   limitOffset(query, true, false);
 }
 
-bool DatabendParser::customTableOption(DdlSyntax &ddl) {
+bool DatabendParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("ENGINE") || (at("PARTITION") && at("BY", 1)) || (at("CLUSTER") && at("BY", 1)))) return false;
   if (eat("ENGINE")) {

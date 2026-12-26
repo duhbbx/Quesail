@@ -104,31 +104,32 @@ MySqlNdbStorageSelection MySqlNdbParser::storageMedium(bool column) {
   return {medium, {begin, previous().range.end}};
 }
 
-bool MySqlNdbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool MySqlNdbParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!at("STORAGE")) return false;
   if (column.mysqlNdbStorage) fail("duplicate NDB column STORAGE option");
   column.mysqlNdbStorage = storageMedium(true);
   return true;
 }
 
-bool MySqlNdbParser::customTableOption(DdlSyntax &ddl) {
+bool MySqlNdbParser::customTableOption(ModelDdl &ddl) {
   if (!at("TABLESPACE") && !at("STORAGE")) return false;
-  auto options = ddl.mysqlNdbStorage ? *ddl.mysqlNdbStorage : BasicMySqlNdbTableStorage<NamePart>{};
+  auto options = ddl.mysqlNdbStorage ? *ddl.mysqlNdbStorage : BasicMySqlNdbTableStorage<std::string>{};
   if (eat("TABLESPACE")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (options.tablespace) fail("duplicate NDB table TABLESPACE option");
     eat("=");
-    options.tablespace = namePart();
-    options.tablespaceOrigin = options.tablespace->range;
+    const auto ts = namePart();
+    options.tablespace = canon(ts);
+    options.tablespaceOrigin = ts.range;
   } else {
     if (options.storage) fail("duplicate NDB table STORAGE option");
     options.storage = storageMedium(false);
   }
-  ddl.mysqlNdbStorage = std::make_shared<const BasicMySqlNdbTableStorage<NamePart>>(std::move(options));
+  ddl.mysqlNdbStorage = std::make_shared<const BasicMySqlNdbTableStorage<std::string>>(std::move(options));
   return true;
 }
 
-bool MySqlNdbParser::alterDialectTableOption(DdlSyntax &ddl) {
+bool MySqlNdbParser::alterDialectTableOption(ModelDdl &ddl) {
   return customTableOption(ddl) || mysqlEngineOrCommentOption(ddl);
 }
 

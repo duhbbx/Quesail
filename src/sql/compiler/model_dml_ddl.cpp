@@ -2377,10 +2377,10 @@ auto Lowering::lowerPostgresRecursiveView(const Statement &syntax, const Ctes &p
     if (view.columns.size() > c.options.limits.columnsPerQuery)
       limit("递归视图列数超过限制");
     ModelStatement::CTE self;
-    self.name = identifier(c, view.name.back());
-    for (const auto &col : view.columns) { self.columns.push_back(identifier(c, col)); self.columnOrigins.push_back(col.range); }
+    self.name = view.name.back();
+    for (std::size_t i = 0; i < view.columns.size(); ++i) { self.columns.push_back(view.columns[i]); self.columnOrigins.push_back(view.parseOrigins && i < view.parseOrigins->columns.size() ? view.parseOrigins->columns[i] : view.nameOrigin); }
     self.query = syntax.source;
-    self.origin = {view.name.back().range.begin, view.columns.back().range.end};
+    self.origin = view.parseOrigins && !view.parseOrigins->columns.empty() ? SourceRange{view.nameOrigin.begin, view.parseOrigins->columns.back().end} : view.nameOrigin;
     Ctes scope{parent.visibleScope(), {}};
     // A placeholder shadows an equally named catalog relation in the seed.
     // A schema-qualified relation never resolves through this binding.
@@ -2765,8 +2765,8 @@ auto Lowering::lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vec
     return id;
   }
 
-void Lowering::lowerPostgresSchemaElements(const PgNamespaceSyntax &syntax, ModelDdl &ddl) {
-    auto ns = std::make_shared<ModelPgNamespace>(*ddl.postgresNamespace);
+void Lowering::lowerPostgresSchemaElements(const ModelPgNamespace &syntax, ModelDdl &ddl) {
+    auto ns = std::make_shared<ModelPgNamespace>(*ddl.postgresNamespace); ns->elements.clear();
     struct RestoreScope {
       const CatalogSnapshot *&catalog;
       const CatalogSnapshot *parent;

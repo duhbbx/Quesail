@@ -5,7 +5,7 @@
 #include <array>
 namespace quesail::sql::compiler {
 MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
-  hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax & a0, bool a1) { static_cast<MariaDBParser &>(p).sequenceOptions(a0, a1); };
+  hooks_.ddl.sequenceOptions = +[](Parser &p, ModelDdl & a0, bool a1) { static_cast<MariaDBParser &>(p).sequenceOptions(a0, a1); };
   hooks_.query.tableRevision = +[](Parser &p, ModelTable &t, bool rowSource) { static_cast<MariaDBParser &>(p).tableRevision(t, rowSource); };
   hooks_.query.tableRevisionAfterAlias = +[](Parser &p, ModelTable &t, bool rowSource) { static_cast<MariaDBParser &>(p).tableRevision(t, rowSource); };
   hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const MariaDBParser &>(p).precedence(a0); };
@@ -256,7 +256,7 @@ int MariaDBParser::precedence(std::string_view op) const {
   // those dialect-specific operand categories.
   return MySQLParser::precedence(op);
 }
-void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
+void MariaDBParser::sequenceOptions(ModelDdl &ddl, bool alter) {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   using Kind = SequenceOptionKind;
   if (featureStatus(context_.dialect, context_.options, SqlFeature::MariaDbSequences) != FeatureStatus::Available)

@@ -8,7 +8,7 @@ namespace quesail::sql::compiler {
 
 struct Statement {
   StatementKind kind = StatementKind::Select;
-  IndirectOptional<DdlSyntax> ddl;
+  IndirectOptional<ModelDdl> ddl;
   IndirectOptional<InspectionSyntax> inspection;
   std::shared_ptr<const BasicIoTDbTreeCommand<NamePart>> iotDbCommand;
   std::shared_ptr<const std::vector<BasicManticoreQueryOption<NamePart>>> manticoreOptions;

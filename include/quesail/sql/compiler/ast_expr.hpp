@@ -499,6 +499,7 @@ template<class Qualified> struct BasicSnowflakeClone {
   bool copyTags = false;
   bool copyComments = false;
   SourceRange origin;
+  SourceRange sourceOrigin = {};
 };
 
 struct TiDbSnapshot {

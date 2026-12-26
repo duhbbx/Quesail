@@ -247,7 +247,7 @@ bool Parser::mysqlColumnReplacementGuard() {
   return true;
 }
 
-void Parser::mysqlColumnPlacement(const QualifiedName &table, BasicAlterAction<NamePart, QualifiedName> &action) {
+void Parser::mysqlColumnPlacement(const QualifiedName &table, BasicAlterAction<std::string, std::vector<std::string>> &action) {
   const auto profile = context_.model.sourceProfile();
   if (!action.column || !mysqlPlacementSupported(profile, action.kind, MySqlColumnPosition::First)) return;
   const bool before = mysqlPlacementSupported(profile, action.kind, MySqlColumnPosition::Before);
@@ -267,14 +267,13 @@ void Parser::mysqlColumnPlacement(const QualifiedName &table, BasicAlterAction<N
       noteTableColumn(table);
       auto &probe = *nameCompletionProbe_;
       probe.mysqlPlacementAnchor = true;
-      const auto exclude = [&](const NamePart &part) {
-        probe.mysqlPlacementExcluded.push_back(
-            canonicalIdentifier(context_.dialect, part.text, part.quoted));
+      const auto exclude = [&](const std::string &name) {
+        probe.mysqlPlacementExcluded.push_back(name);
       };
       exclude(action.column->name);
       if (action.name) exclude(*action.name);
     }
-    position.anchor = namePart();
+    position.anchor = canon(namePart());
   }
   position.origin.end = previous().range.end;
   if (cstRecorder_ && position.origin.end > position.origin.begin)
@@ -283,7 +282,7 @@ void Parser::mysqlColumnPlacement(const QualifiedName &table, BasicAlterAction<N
 
 // CREATE/DROP INDEX use the same values as ALTER TABLE but no commas,
 // and each option can appear only once. Neither order is privileged.
-void Parser::mysqlIndexDirectives(DdlSyntax &ddl) {
+void Parser::mysqlIndexDirectives(ModelDdl &ddl) {
   bool algorithm = false, lock = false;
   for (;;) {
     if (completionNameAhead()) {
@@ -300,7 +299,7 @@ void Parser::mysqlIndexDirectives(DdlSyntax &ddl) {
   }
 }
 
-bool Parser::mysqlAlterDirective(DdlSyntax &ddl) {
+bool Parser::mysqlAlterDirective(ModelDdl &ddl) {
   const bool algorithm = at("ALGORITHM");
   if (!algorithm && !at("LOCK")) return false;
   const auto dialect = context_.dialect;

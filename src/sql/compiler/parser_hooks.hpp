@@ -125,34 +125,34 @@ struct ParserExprHooks {
 };
 
 struct ParserDdlHooks {
-  void (*createVirtualTable)(Parser &, DdlSyntax &) = nullptr;
+  void (*createVirtualTable)(Parser &, ModelDdl &) = nullptr;
   bool (*allowsCreateOrReplace)(const Parser &, ObjectKind) = nullptr;
   bool (*customInlineIndexAhead)(const Parser &, std::size_t) = nullptr;
-  BasicTableIndex<NamePart> (*customInlineIndex)(Parser &, const DdlSyntax &) = nullptr;
-  void (*customIndexTail)(Parser &, DdlSyntax &) = nullptr;
-  bool (*customConstraintColumns)(Parser &, BasicConstraint<NamePart, QualifiedName> &) = nullptr;
-  void (*customConstraintTail)(Parser &, BasicConstraint<NamePart, QualifiedName> &) = nullptr;
-  bool (*takeGlobalIndexPrefix)(Parser &, DdlSyntax &) = nullptr;
-  void (*columnTypeOptions)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &) = nullptr;
-  bool (*customColumnGeneration)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &) = nullptr;
-  bool (*customColumnType)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &) = nullptr;
-  bool (*customGeneratedAs)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &, IdentityKind) = nullptr;
-  bool (*customIdentityOptions)(Parser &, BasicColumnSpec<NamePart, QualifiedName> &) = nullptr;
-  void (*createTableQueryTail)(Parser &, DdlSyntax &) = nullptr;
-  void (*materializedViewQueryTail)(Parser &, DdlSyntax &) = nullptr;
-  void (*layoutKeyColumns)(Parser &, const DdlSyntax &, std::vector<NamePart> &) = nullptr;
+  BasicTableIndex<std::string> (*customInlineIndex)(Parser &, const ModelDdl &) = nullptr;
+  void (*customIndexTail)(Parser &, ModelDdl &) = nullptr;
+  bool (*customConstraintColumns)(Parser &, BasicConstraint<std::string, std::vector<std::string>> &) = nullptr;
+  void (*customConstraintTail)(Parser &, BasicConstraint<std::string, std::vector<std::string>> &) = nullptr;
+  bool (*takeGlobalIndexPrefix)(Parser &, ModelDdl &) = nullptr;
+  void (*columnTypeOptions)(Parser &, BasicColumnSpec<std::string, std::vector<std::string>> &) = nullptr;
+  bool (*customColumnGeneration)(Parser &, BasicColumnSpec<std::string, std::vector<std::string>> &) = nullptr;
+  bool (*customColumnType)(Parser &, BasicColumnSpec<std::string, std::vector<std::string>> &) = nullptr;
+  bool (*customGeneratedAs)(Parser &, BasicColumnSpec<std::string, std::vector<std::string>> &, IdentityKind) = nullptr;
+  bool (*customIdentityOptions)(Parser &, BasicColumnSpec<std::string, std::vector<std::string>> &) = nullptr;
+  void (*createTableQueryTail)(Parser &, ModelDdl &) = nullptr;
+  void (*materializedViewQueryTail)(Parser &, ModelDdl &) = nullptr;
+  void (*layoutKeyColumns)(Parser &, const ModelDdl &, std::vector<std::string> &) = nullptr;
   void (*validateColumnType)(Parser &, const BasicTypeSpec<std::vector<std::string>> &) = nullptr;
   void (*dialectTableHints)(Parser &) = nullptr;
-  IndexElement (*mysqlIndexKey)(Parser &, const DdlSyntax &, bool, bool, bool) = nullptr;
-  bool (*createDialectNamespace)(Parser &, DdlSyntax &) = nullptr;
-  void (*alterDialectPrefix)(Parser &, DdlSyntax &) = nullptr;
-  bool (*alterDialectTableAction)(Parser &, const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &) = nullptr;
-  bool (*alterDialectTableOption)(Parser &, DdlSyntax &) = nullptr;
-  bool (*alterColumnTypeOption)(Parser &, BasicAlterAction<NamePart, QualifiedName> &) = nullptr;
-  void (*materializedViewOptions)(Parser &, DdlSyntax &) = nullptr;
-  void (*commentDialectTarget)(Parser &, DdlSyntax &) = nullptr;
-  bool (*dropDialectDdl)(Parser &, DdlSyntax &) = nullptr;
-  void (*sequenceOptions)(Parser &, DdlSyntax &, bool) = nullptr;
+  IndexElement (*mysqlIndexKey)(Parser &, const ModelDdl &, bool, bool, bool) = nullptr;
+  bool (*createDialectNamespace)(Parser &, ModelDdl &) = nullptr;
+  void (*alterDialectPrefix)(Parser &, ModelDdl &) = nullptr;
+  bool (*alterDialectTableAction)(Parser &, const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &) = nullptr;
+  bool (*alterDialectTableOption)(Parser &, ModelDdl &) = nullptr;
+  bool (*alterColumnTypeOption)(Parser &, BasicAlterAction<std::string, std::vector<std::string>> &) = nullptr;
+  void (*materializedViewOptions)(Parser &, ModelDdl &) = nullptr;
+  void (*commentDialectTarget)(Parser &, ModelDdl &) = nullptr;
+  bool (*dropDialectDdl)(Parser &, ModelDdl &) = nullptr;
+  void (*sequenceOptions)(Parser &, ModelDdl &, bool) = nullptr;
 };
 
 struct ParserTypeHooks {

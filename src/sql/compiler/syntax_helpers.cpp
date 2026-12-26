@@ -78,6 +78,17 @@ void setTableAlias(ModelTable &t, Dialect d, const NamePart &a) {
   t.aliasOrigin = a.range;
 }
 
+void setDdlName(ModelDdl &d, Dialect dialect, const QualifiedName &parts) {
+  d.name = canonicalNames(dialect, parts);
+  d.nameOrigin = parts.empty() ? SourceRange{} : SourceRange{parts.front().range.begin, parts.back().range.end};
+}
+
+void setDdlIndexedTable(ModelDdl &d, Dialect dialect, const QualifiedName &parts) {
+  d.indexedTable = canonicalNames(dialect, parts);
+  if (!parts.empty())
+    d.parseOrigins.ensure().indexedTable = {parts.front().range.begin, parts.back().range.end};
+}
+
 std::vector<std::size_t> relationLeaves(const ModelStatement &query, RelationId root,
                                         const std::function<void()> &checkCancellation) {
   std::vector<std::size_t> result;

@@ -84,7 +84,7 @@ std::optional<SqlType> parseClickHouseCatalogType(Compilation &context) {
   });
 }
 
-bool ClickHouseParser::customTableOption(DdlSyntax &d) {
+bool ClickHouseParser::customTableOption(ModelDdl &d) {
   const auto cstBegin = current().range.begin;
   auto skipClauseExpr = [&]() {
     int paren = 0;
@@ -158,7 +158,7 @@ bool ClickHouseParser::customTableOption(DdlSyntax &d) {
   return false;
 }
 
-bool ClickHouseParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+bool ClickHouseParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) {
   const auto cstBegin = current().range.begin;
   auto skipExpr = [&]() {
     int paren = 0;

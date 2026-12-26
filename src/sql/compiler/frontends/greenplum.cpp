@@ -149,7 +149,7 @@ bool GreenplumFamilyParser::customAliasBoundary() const {
   return at("DISTRIBUTED") && (at("BY", 1) || at("RANDOMLY", 1) || at("REPLICATED", 1));
 }
 
-bool GreenplumFamilyParser::distribution(DdlSyntax &ddl) {
+bool GreenplumFamilyParser::distribution(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("DISTRIBUTED")) return false;
   if (ddl.mppLayout) fail("duplicate MPP table distribution policy", DiagnosticCode::InvalidQueryShape);
   auto &layout = ddl.mppLayout.emplace();
@@ -167,9 +167,11 @@ bool GreenplumFamilyParser::distribution(DdlSyntax &ddl) {
     do {
       if (layout.distributionColumns.size() >= context_.options.limits.columnsPerQuery)
         fail("MPP table distribution key exceeds the column limit", DiagnosticCode::ResourceLimit);
-      layout.distributionColumns.push_back(namePart());
+      const auto part = namePart();
+      layout.distributionColumns.push_back(canon(part));
+      layout.distributionOrigins.push_back(part.range);
       auto &operatorClass = layout.distributionOperatorClasses.emplace_back();
-      if (!at(",") && !at(")")) operatorClass = qualifiedName();
+      if (!at(",") && !at(")")) operatorClass = canon(qualifiedName());
     } while (eat(","));
     expect(")");
   }
@@ -177,13 +179,13 @@ bool GreenplumFamilyParser::distribution(DdlSyntax &ddl) {
   return true;
 }
 
-bool GreenplumFamilyParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool GreenplumFamilyParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("SET") || !at("DISTRIBUTED", 1)) return false;
   take();
   return distribution(ddl);
 }
 
-void GreenplumFamilyParser::createTableQueryTail(DdlSyntax &ddl) {
+void GreenplumFamilyParser::createTableQueryTail(ModelDdl &ddl) {
   if (eat("WITH")) {
     ddl.withNoData = eat("NO");
     expect("DATA");
@@ -212,10 +214,15 @@ bool GreenplumFamilyParser::ctasColumnListAhead() const {
   return false;
 }
 
-bool GreenplumFamilyParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool GreenplumFamilyParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !ctasColumnListAhead()) return false;
   if (ddl.orReplace) fail("CREATE OR REPLACE is unavailable for tables");
-  columnList(ddl.columns);
+  std::vector<NamePart> cols;
+  columnList(cols);
+  ddl.columns = canon(cols);
+  auto &origins = ddl.parseOrigins.ensure().columns;
+  origins.clear();
+  for (const auto &col : cols) origins.push_back(col.range);
   tableOptions(ddl);
   if (ddl.mppLayout) fail("CTAS distribution follows its query");
   expect("AS");
@@ -224,7 +231,7 @@ bool GreenplumFamilyParser::createDialectDdl(Statement &statement, DdlSyntax &dd
   return true;
 }
 
-bool GreenplumFamilyParser::customTableOption(DdlSyntax &ddl) {
+bool GreenplumFamilyParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (distribution(ddl)) return true;
   if (!at("USING") && !(at("WITH") && at("(", 1))) return false;
@@ -236,7 +243,7 @@ bool GreenplumFamilyParser::customTableOption(DdlSyntax &ddl) {
   if (storage.origin.begin == storage.origin.end) storage.origin.begin = begin;
   if (accessMethod) {
     if (!storage.accessMethod.empty()) fail("duplicate table access method");
-    storage.accessMethod = qualifiedName();
+    storage.accessMethod = canon(qualifiedName());
   } else {
     if (!storage.relOptions.empty()) fail("duplicate table storage options");
     storageOptions(storage);
@@ -245,7 +252,7 @@ bool GreenplumFamilyParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool GreenplumFamilyParser::customTableElement(DdlSyntax &ddl) {
+bool GreenplumFamilyParser::customTableElement(ModelDdl &ddl) {
   if (at("DEFAULT") && at("COLUMN", 1) && at("ENCODING", 2)) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     take(); take(); take();
@@ -257,13 +264,13 @@ bool GreenplumFamilyParser::customTableElement(DdlSyntax &ddl) {
   take();
   if (!ddl.mppStorage) ddl.mppStorage.emplace();
   auto &entry = ddl.mppStorage->columnEncodings.emplace_back();
-  entry.column = namePart();
+  entry.column = canon(namePart());
   expect("ENCODING");
   entry.encoding = columnEncoding();
   return true;
 }
 
-bool GreenplumFamilyParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool GreenplumFamilyParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (eat("COMPRESSION")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     (void)namePart(true);
@@ -276,7 +283,7 @@ bool GreenplumFamilyParser::customColumnOption(BasicColumnSpec<NamePart, Qualifi
   return true;
 }
 
-void GreenplumFamilyParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void GreenplumFamilyParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind == ConstraintKind::ForeignKey) constraint.notEnforced = true;
 }
 
@@ -319,7 +326,8 @@ bool GreenplumFamilyParser::encodingOption(MppColumnEncoding &encoding, std::str
 
 void GreenplumFamilyParser::storageOptions(Storage &storage) {
   const auto begin = previous().range.begin;
-  storage.relOptions = postgresIndexOptions(true);
+  for (auto &option : postgresIndexOptions(true))
+    storage.relOptions.push_back({canon(option.name), std::move(option.argument)});
   std::unordered_set<std::string> seen;
   MppColumnEncoding encoding;
   const auto boolean = [&](const Token &argument) {
@@ -332,7 +340,7 @@ void GreenplumFamilyParser::storageOptions(Storage &storage) {
     std::string key;
     for (const auto &part : option.name) {
       if (!key.empty()) key += '.';
-      key += optionName(context_, part);
+      key += asciiUpper(part);
     }
     if (key == "APPENDONLY") key = "APPENDOPTIMIZED";
     if (!seen.insert(key).second) fail("duplicate table storage option", DiagnosticCode::InvalidQueryShape);

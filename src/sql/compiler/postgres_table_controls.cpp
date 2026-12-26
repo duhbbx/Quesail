@@ -1,15 +1,15 @@
 #include "parser.hpp"
 
 namespace quesail::sql::compiler {
-void Parser::postgresMoveAllTables(DdlSyntax &ddl) {
-  auto move = std::make_shared<BasicPgTablespaceMove<NamePart>>();
+void Parser::postgresMoveAllTables(ModelDdl &ddl) {
+  auto move = std::make_shared<BasicPgTablespaceMove<std::string>>();
   move->origin.begin = current().range.begin;
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
   const auto tablespace = [&]() {
     suggest({"pg_default"});
-    const auto result = namePart();
+    const auto result = canon(namePart());
     if (at(".")) fail("tablespace names must be unqualified");
     return result;
   };
@@ -25,7 +25,10 @@ void Parser::postgresMoveAllTables(DdlSyntax &ddl) {
     expect("BY");
     do {
       syntaxNode();
-      move->owners.push_back(postgresNamespaceOwner());
+      const auto rawOwner = postgresNamespaceOwner();
+      BasicPgRoleReference<std::string> owner{rawOwner.kind, {}, rawOwner.origin};
+      if (rawOwner.name) owner.name = canon(*rawOwner.name);
+      move->owners.push_back(std::move(owner));
     } while (eat(","));
   }
   suggest({"SET TABLESPACE"});
@@ -41,9 +44,17 @@ void Parser::postgresMoveAllTables(DdlSyntax &ddl) {
   ddl.postgresTablespaceMove = std::move(move);
 }
 
-bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePart, QualifiedName> &action) {
+bool Parser::postgresTableControl(const ModelDdl &ddl, BasicAlterAction<std::string, std::vector<std::string>> &action) {
   if (context_.dialect != Dialect::PostgreSQL || !usesCoreSqlGrammar(context_.options.extension))
     return false;
+  const auto noteTable = [&]() {
+    if (completionNameAhead() && !ddl.name.empty()) {
+      auto &site = *nameCompletionProbe_;
+      site.kind = NameCompletionKind::TableColumn;
+      site.columnTable = ddl.name;
+      site.columnAlias = ddl.name.back();
+    }
+  };
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
@@ -52,7 +63,7 @@ bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePar
     suggest({"CONSTRAINT"});
     expect("CONSTRAINT");
     action.kind = AlterKind::ValidateConstraint;
-    action.name = namePart();
+    action.name = canon(namePart());
     return true;
   }
   if (native && (at("CLUSTER") || (at("SET") && at("WITHOUT", 1) && at("CLUSTER", 2)))) {
@@ -61,10 +72,10 @@ bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePar
       suggest({"ON"});
       expect("ON");
       if (completionNameAhead()) {
-        noteTableColumn(ddl.name);
+        noteTable();
         nameCompletionProbe_->kind = NameCompletionKind::PostgresTableIndexName;
       }
-      action.name = namePart();
+      action.name = canon(namePart());
       if (at(".")) fail("a clustering index name must be unqualified");
     } else {
       expect("SET");
@@ -102,7 +113,7 @@ bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePar
       action.kind = AlterKind::PostgresSetTablespace;
       suggest({"pg_default"});
     }
-    action.name = namePart();
+    action.name = canon(namePart());
     if (at(".")) fail("storage object names must be unqualified");
     if (action.kind == AlterKind::PostgresSetTablespace && at("NOWAIT"))
       fail("NOWAIT requires ALTER TABLE ALL IN TABLESPACE");
@@ -121,11 +132,11 @@ bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePar
       suggest({"INDEX"});
       expect("INDEX");
       if (completionNameAhead()) {
-        noteTableColumn(ddl.name);
+        noteTable();
         nameCompletionProbe_->kind = NameCompletionKind::PostgresTableIndexName;
       }
       action.replicaIdentity = PgReplicaIdentity::Index;
-      action.name = namePart();
+      action.name = canon(namePart());
       if (at(".")) fail("a replica identity index name must be unqualified");
     }
     return true;
@@ -142,7 +153,7 @@ bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePar
   if (namedOnly) suggest({"TRIGGER", "RULE"});
   if (eat("RULE")) {
     action.kind = AlterKind::PostgresRuleMode;
-    action.name = namePart();
+    action.name = canon(namePart());
     return true;
   }
   expect("TRIGGER");
@@ -152,10 +163,10 @@ bool Parser::postgresTableControl(const DdlSyntax &ddl, BasicAlterAction<NamePar
   else if (!namedOnly && eat("USER")) action.triggerSelector = PgTriggerSelector::User;
   else {
     if (completionNameAhead()) {
-      noteTableColumn(ddl.name);
+      noteTable();
       nameCompletionProbe_->kind = NameCompletionKind::PostgresTableTriggerName;
     }
-    action.name = namePart();
+    action.name = canon(namePart());
   }
   return true;
 }

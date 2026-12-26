@@ -205,11 +205,11 @@ std::vector<std::pair<std::string, std::string>> IoTDbTreeParser::properties() {
   return result;
 }
 
-BasicIoTDbMeasurement<NamePart> IoTDbTreeParser::measurement(NamePart name, bool aligned, std::size_t begin) {
-  BasicIoTDbMeasurement<NamePart> result;
-  result.name = std::move(name);
+BasicIoTDbMeasurement<std::string> IoTDbTreeParser::measurement(NamePart name, bool aligned, std::size_t begin) {
+  BasicIoTDbMeasurement<std::string> result;
+  result.name = canon(name);
   if (eat("(")) {
-    result.alias = namePart();
+    result.alias = canon(namePart());
     expect(")");
   }
   if (!aligned) {
@@ -243,17 +243,18 @@ Statement IoTDbTreeParser::createTreeObject() {
   auto &ddl = query.ddl.emplace();
   if (eat("DATABASE")) {
     ddl.object = ObjectKind::Database;
-    ddl.name = path(false, 2).parts;
+    setDdlName(ddl, context_.dialect, path(false, 2).parts);
     return query;
   }
   const bool aligned = eat("ALIGNED");
   expect("TIMESERIES");
   ddl.object = ObjectKind::Timeseries;
-  ddl.name = path(false, aligned ? 2 : 3).parts;
+  const auto fullPath = path(false, aligned ? 2 : 3).parts;
+  setDdlName(ddl, context_.dialect, fullPath);
   auto &tree = ddl.iotDbTree.emplace();
   tree.aligned = aligned;
   if (!aligned) {
-    tree.measurements.push_back(measurement(ddl.name.back(), false, ddl.name.back().range.begin));
+    tree.measurements.push_back(measurement(fullPath.back(), false, fullPath.back().range.begin));
     return query;
   }
   expect("(");
@@ -336,8 +337,8 @@ Statement IoTDbTreeParser::treePathCommand() {
       command->paths.push_back(path(true, 2));
     } while (eat(","));
     if (query.ddl) {
-      query.ddl->name = command->paths.front().parts;
-      for (const auto &written : command->paths) query.ddl->names.push_back(written.parts);
+      setDdlName(*query.ddl, context_.dialect, command->paths.front().parts);
+      for (const auto &written : command->paths) query.ddl->names.push_back(canon(written.parts));
     }
     if (command->kind == Command::DeleteData && eat("WHERE")) {
       query.where = expression();

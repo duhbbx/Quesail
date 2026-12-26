@@ -9,7 +9,7 @@
 
 namespace quesail::sql::compiler {
 
-bool AuroraDsqlParser::createDialectNamespace(DdlSyntax &ddl) {
+bool AuroraDsqlParser::createDialectNamespace(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   if (ddl.ifNotExists || ddl.postgresIndexConcurrently)
     fail("Aurora DSQL requires INDEX ASYNC before IF NOT EXISTS or the index name",
@@ -128,16 +128,16 @@ void AuroraDsqlParser::finishDialectStatement(Statement &statement) {
     statement.transaction->snapshotAtBegin = true;
 }
 
-void AuroraDsqlParser::alterDialectPrefix(DdlSyntax &ddl) {
+void AuroraDsqlParser::alterDialectPrefix(ModelDdl &ddl) {
   if (ddl.object == ObjectKind::Table && eat("ASYNC")) ddl.auroraDsqlAsync = previous().range;
 }
 
-bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
+bool AuroraDsqlParser::alterDialectTableAction(const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &action) {
   const auto cstBegin = current().range.begin;
   if (eat("VALIDATE")) {
     expect("CONSTRAINT");
     action.kind = AlterKind::ValidateConstraint;
-    action.name = namePart();
+    action.name = canon(namePart());
     if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
     return true;
   }
@@ -145,9 +145,9 @@ bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterActi
     take();
     take();
     action.kind = AlterKind::RenameConstraint;
-    action.name = namePart();
+    action.name = canon(namePart());
     expect("TO");
-    action.newName = namePart();
+    action.newName = canon(namePart());
     if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, {cstBegin, previous().range.end});
     return true;
   }
@@ -155,7 +155,7 @@ bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterActi
     take();
     take();
     action.kind = AlterKind::SetConstraintTiming;
-    action.name = namePart();
+    action.name = canon(namePart());
     if (at("DEFERRABLE") || (at("NOT") && at("DEFERRABLE", 1))) {
       action.auroraDsqlDeferrable = !eat("NOT");
       expect("DEFERRABLE");
@@ -174,7 +174,7 @@ bool AuroraDsqlParser::alterDialectTableAction(const DdlSyntax &, BasicAlterActi
   return false;
 }
 
-bool AuroraDsqlParser::alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> &action) {
+bool AuroraDsqlParser::alterColumnTypeOption(BasicAlterAction<std::string, std::vector<std::string>> &action) {
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("STORAGE");
   if (!eat("STORAGE")) return false;
   action.kind = AlterKind::SetColumnStorage;
@@ -182,28 +182,28 @@ bool AuroraDsqlParser::alterColumnTypeOption(BasicAlterAction<NamePart, Qualifie
   return true;
 }
 
-bool AuroraDsqlParser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
+bool AuroraDsqlParser::customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind != ConstraintKind::Unique || !eat("USING")) return false;
   expect("INDEX");
-  auto options = std::make_shared<BasicAuroraDsqlConstraint<NamePart>>();
-  options->usingIndex = namePart();
+  auto options = std::make_shared<BasicAuroraDsqlConstraint<std::string>>();
+  options->usingIndex = canon(namePart());
   constraint.auroraDsql = std::move(options);
   return true;
 }
 
-void AuroraDsqlParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void AuroraDsqlParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (!at("NOT") || !at("VALID", 1)) return;
   const auto begin = take().range.begin;
   take();
   auto options = constraint.auroraDsql
-      ? std::make_shared<BasicAuroraDsqlConstraint<NamePart>>(*constraint.auroraDsql)
-      : std::make_shared<BasicAuroraDsqlConstraint<NamePart>>();
+      ? std::make_shared<BasicAuroraDsqlConstraint<std::string>>(*constraint.auroraDsql)
+      : std::make_shared<BasicAuroraDsqlConstraint<std::string>>();
   options->notValid = SourceRange{begin, previous().range.end};
   constraint.auroraDsql = std::move(options);
 }
 
 
-void AuroraDsqlParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
+void AuroraDsqlParser::columnTypeOptions(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("STORAGE");
   if (eat("STORAGE")) column.auroraDsqlStorage = columnStorageMode();
 }
@@ -222,7 +222,7 @@ AuroraDsqlColumnStorage AuroraDsqlParser::columnStorageMode() {
   fail("expected PLAIN, EXTERNAL, EXTENDED, MAIN or DEFAULT storage mode");
 }
 
-void AuroraDsqlParser::parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedName> &sequence,
+void AuroraDsqlParser::parseSequenceOptions(BasicAuroraDsqlSequence<std::vector<std::string>> &sequence,
                                            SequenceOptions &options, bool alter, bool identity) {
   using Kind = SequenceOptionKind;
   struct Option {
@@ -271,7 +271,7 @@ void AuroraDsqlParser::parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedNam
       expect("BY");
       sequence.ownedBy.emplace();
       if (!eat("NONE")) {
-        *sequence.ownedBy = qualifiedName();
+        *sequence.ownedBy = canon(qualifiedName());
         if (sequence.ownedBy->size() < 2 || sequence.ownedBy->size() > 3)
           fail("OWNED BY requires a table column with an optional schema qualifier");
       }
@@ -280,7 +280,7 @@ void AuroraDsqlParser::parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedNam
     if (identity && eat("SEQUENCE")) {
       if (!sequence.identitySequenceName.empty()) fail("duplicate identity sequence name");
       expect("NAME");
-      sequence.identitySequenceName = qualifiedName();
+      sequence.identitySequenceName = canon(qualifiedName());
       if (sequence.identitySequenceName.size() > 2)
         fail("identity sequence names allow at most one schema qualifier");
       continue;
@@ -309,9 +309,9 @@ void AuroraDsqlParser::parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedNam
     fail("ALTER SEQUENCE requires an option");
 }
 
-void AuroraDsqlParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
+void AuroraDsqlParser::sequenceOptions(ModelDdl &ddl, bool alter) {
   if (ddl.name.size() > 2) fail("sequence names allow at most one schema qualifier");
-  auto sequence = std::make_shared<BasicAuroraDsqlSequence<QualifiedName>>();
+  auto sequence = std::make_shared<BasicAuroraDsqlSequence<std::vector<std::string>>>();
   sequence->origin.begin = current().range.begin;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, sequence->origin.begin);
   parseSequenceOptions(*sequence, ddl.sequenceOptions, alter, false);
@@ -319,8 +319,8 @@ void AuroraDsqlParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
   ddl.auroraDsqlSequence = std::move(sequence);
 }
 
-bool AuroraDsqlParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
-  auto sequence = std::make_shared<BasicAuroraDsqlSequence<QualifiedName>>();
+bool AuroraDsqlParser::customIdentityOptions(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
+  auto sequence = std::make_shared<BasicAuroraDsqlSequence<std::vector<std::string>>>();
   sequence->origin.begin = current().range.begin;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, sequence->origin.begin);
   expect("(");

@@ -5,7 +5,7 @@
 
 namespace quesail::sql::compiler {
 
-bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool AthenaParser::alterDialectDdl(Statement &statement, ModelDdl &ddl) {
   const bool add = at("ADD");
   const bool drop = at("DROP");
   const bool guarded = at("IF", 1);
@@ -14,7 +14,7 @@ bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
     return TrinoParser::alterDialectDdl(statement, ddl);
   CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   if (ddl.name.size() > 2) fail("Athena Hive partition maintenance allows one database qualifier");
-  auto change = std::make_shared<BasicAthenaPartitionChange<NamePart>>();
+  auto change = std::make_shared<BasicAthenaPartitionChange<std::string>>();
   change->origin.begin = take().range.begin;
   change->action = add ? AthenaPartitionAction::Add : AthenaPartitionAction::Drop;
   change->guarded = eat("IF");
@@ -39,7 +39,7 @@ bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
       expect("=");
       const auto value = expression();
       const SourceRange origin{column.range.begin, previous().range.end};
-      partition.keys.push_back({std::move(column), value, origin});
+      partition.keys.push_back({canon(column), value, origin});
     } while (eat(","));
     expect(")");
     if (add && eat("LOCATION")) {
@@ -58,7 +58,7 @@ bool AthenaParser::alterDialectDdl(Statement &statement, DdlSyntax &ddl) {
 
 Statement AthenaParser::repairTable() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::AthenaCommandStatement, current().range.begin);
-  auto change = std::make_shared<BasicAthenaPartitionChange<NamePart>>();
+  auto change = std::make_shared<BasicAthenaPartitionChange<std::string>>();
   change->action = AthenaPartitionAction::Repair;
   change->origin.begin = current().range.begin;
   expect("MSCK");
@@ -68,7 +68,7 @@ Statement AthenaParser::repairTable() {
   statement.kind = StatementKind::AthenaRepairTable;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Table;
-  ddl.name = referencedName(NameCompletionKind::Table);
+  setDdlName(ddl, context_.dialect, referencedName(NameCompletionKind::Table));
   if (ddl.name.size() > 2) fail("Athena MSCK REPAIR TABLE allows one database qualifier");
   change->origin.end = previous().range.end;
   ddl.athenaPartitionChange = std::move(change);

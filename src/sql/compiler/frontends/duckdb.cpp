@@ -393,11 +393,12 @@ ExprId DuckDbParser::specializedValue() {
   return node(ExprKind::String, {begin, previous().range.end}, mapPrefix ? "MAP{}" : "{}", {}, {});
 }
 
-bool DuckDbParser::customTableElement(DdlSyntax &d) {
+bool DuckDbParser::customTableElement(ModelDdl &d) {
   if (!Parser::nameToken() || !at("AS", 1) || !at("(", 2)) return false;
-  BasicColumnSpec<NamePart, QualifiedName> col;
-  col.name = namePart();
-  col.origin.begin = col.name.range.begin;
+  BasicColumnSpec<std::string, std::vector<std::string>> col;
+  const auto colName = namePart();
+  col.name = canon(colName);
+  col.origin.begin = colName.range.begin;
   expect("AS");
   expect("(");
   int depth = 1;
@@ -411,7 +412,7 @@ bool DuckDbParser::customTableElement(DdlSyntax &d) {
   return true;
 }
 
-bool DuckDbParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+bool DuckDbParser::alterDialectDdl(Statement &s, ModelDdl &d) {
   if (d.object != ObjectKind::Table) return false;
   const bool dottedRename = at("RENAME") && (at(".", 2) || ((at("COLUMN", 1) || at("TO", 1)) && at(".", 3)));
   if (!dottedRename) {

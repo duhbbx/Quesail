@@ -97,7 +97,7 @@ bool QuestDbParser::dialectJoinCondition(Relation &relation) {
   return true;
 }
 
-bool QuestDbParser::customTableOption(DdlSyntax &ddl) {
+bool QuestDbParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("TIMESTAMP") || (at("PARTITION") && at("BY", 1)))) return false;
   if (!ddl.questDbTable) ddl.questDbTable.emplace();
@@ -106,7 +106,9 @@ bool QuestDbParser::customTableOption(DdlSyntax &ddl) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (layout.timestamp) fail("duplicate QuestDB designated timestamp");
     expect("(");
-    layout.timestamp = namePart();
+    const auto ts = namePart();
+    layout.timestamp = canon(ts);
+    layout.timestampOrigin = ts.range;
     expect(")");
   } else {
     if (layout.partition) fail("duplicate QuestDB partition unit");
@@ -574,14 +576,20 @@ Statement CnosDbParser::inspectionStatement() {
   return statement;
 }
 
-bool CnosDbParser::customTableElement(DdlSyntax &ddl) {
+bool CnosDbParser::customTableElement(ModelDdl &ddl) {
   if (!at("TAGS") || !at("(", 1)) return false;
   if (ddl.definitions.empty())
     fail("CnosDB TAGS follows at least one field definition");
   if (!ddl.cnosDbTags.empty()) fail("duplicate CnosDB TAGS clause");
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   take();
-  columnList(ddl.cnosDbTags);
+  std::vector<NamePart> tags;
+  columnList(tags);
+  auto &tagOrigins = ddl.parseOrigins.ensure().cnosDbTags;
+  for (const auto &tag : tags) {
+    ddl.cnosDbTags.push_back(canon(tag));
+    tagOrigins.push_back(tag.range);
+  }
   if (!at(")")) fail("CnosDB TAGS must end the table definition");
   return true;
 }
@@ -711,7 +719,7 @@ CnosDbDatabaseOption CnosDbParser::databaseOption(bool alter) {
   return option;
 }
 
-bool CnosDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool CnosDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::Table && ddl.name.size() > 2)
     fail("CnosDB table names permit at most a database qualifier");
   if (ddl.object != ObjectKind::Database) return false;
@@ -727,7 +735,13 @@ bool CnosDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-bool CnosDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool CnosDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+  const auto tableTarget = [&] {
+    QualifiedName q;
+    q.reserve(ddl.name.size());
+    for (const auto &part : ddl.name) q.push_back({part, false, ddl.nameOrigin});
+    return q;
+  };
   if (ddl.object == ObjectKind::Database) {
     if (ddl.name.size() != 1) fail("CnosDB ALTER DATABASE requires an unqualified database name");
     expect("SET");
@@ -743,9 +757,10 @@ bool CnosDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       action.kind = AlterKind::AddColumn;
       if (eat("TAG")) {
         auto &column = action.column.emplace();
-        column.name = namePart();
+        const auto part = namePart();
+        column.name = canon(part);
         pushTypeName(column.type, context_.dialect, "STRING", false);
-        column.origin = column.name.range;
+        column.origin = part.range;
         column.cnosDbRole = CnosDbColumnRole::Tag;
       } else {
         expect("FIELD");
@@ -758,19 +773,19 @@ bool CnosDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
     } else if (eat("DROP")) {
       action.kind = AlterKind::DropColumn;
       if (at("COLUMN")) fail("CnosDB DROP takes the column name directly");
-      if (completionNameAhead()) noteTableColumn(ddl.name);
-      action.name = namePart();
+      if (completionNameAhead()) noteTableColumn(tableTarget());
+      action.name = canon(namePart());
     } else if (eat("RENAME")) {
       expect("COLUMN");
       action.kind = AlterKind::RenameColumn;
-      if (completionNameAhead()) noteTableColumn(ddl.name);
-      action.name = namePart();
+      if (completionNameAhead()) noteTableColumn(tableTarget());
+      action.name = canon(namePart());
       expect("TO");
-      action.newName = namePart();
+      action.newName = canon(namePart());
     } else if (eat("ALTER")) {
       action.kind = AlterKind::CnosDbSetCodec;
-      if (completionNameAhead()) noteTableColumn(ddl.name);
-      action.name = namePart();
+      if (completionNameAhead()) noteTableColumn(tableTarget());
+      action.name = canon(namePart());
       expect("SET");
       expect("CODEC");
       action.cnosDbCodec = cnosDbCodec(true);
@@ -882,7 +897,7 @@ std::optional<Diagnostic> validateCnosDbTableAlteration(const TableDefinition &t
   return std::nullopt;
 }
 
-bool CnosDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool CnosDbParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("CODEC")) return false;
   if (column.cnosDbCodec) fail("duplicate CnosDB CODEC clause");
   column.cnosDbCodec = cnosDbCodec();

@@ -20,7 +20,7 @@ public:
     hooks_.stmt.copyStatement = +[](Parser &p) -> Statement { return static_cast<PostgreSQLParser &>(p).copyStatement(); };
     hooks_.stmt.triggerStatement = +[](Parser &p) -> Statement { return static_cast<PostgreSQLParser &>(p).triggerStatement(); };
     hooks_.expr.functionNameToken = +[](const Parser &p) -> bool { return static_cast<const PostgreSQLParser &>(p).functionNameToken(); };
-    hooks_.ddl.materializedViewOptions = +[](Parser &p, DdlSyntax & a0) { static_cast<PostgreSQLParser &>(p).materializedViewOptions(a0); };
+    hooks_.ddl.materializedViewOptions = +[](Parser &p, ModelDdl & a0) { static_cast<PostgreSQLParser &>(p).materializedViewOptions(a0); };
     caps_.nullOrdering = true;
     hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const PostgreSQLParser &>(p).precedence(a0); };
     hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<PostgreSQLParser &>(p).dialectPredicate(a0, a1); };
@@ -41,7 +41,7 @@ protected:
   Statement sessionStatement();
   bool typeNameToken() const;
   bool bareProjectionAliasToken() const;
-  bool customTableOption(DdlSyntax &) override;
+  bool customTableOption(ModelDdl &) override;
 
 private:
   Statement searchPathStatement();
@@ -76,7 +76,7 @@ private:
   bool nameToken() const override;
   bool functionNameToken() const;
   DdlGrammar ddlGrammar() const override;
-  void materializedViewOptions(DdlSyntax &);
+  void materializedViewOptions(ModelDdl &);
   void selectPrefix(SelectStatement &) override;
   void pagination(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
@@ -90,32 +90,32 @@ public:
 class AuroraDsqlParser final : public PostgreSQLParser {
 public:
   explicit AuroraDsqlParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.ddl.createDialectNamespace = +[](Parser &p, DdlSyntax & a0) -> bool { return static_cast<AuroraDsqlParser &>(p).createDialectNamespace(a0); };
+    hooks_.ddl.createDialectNamespace = +[](Parser &p, ModelDdl & a0) -> bool { return static_cast<AuroraDsqlParser &>(p).createDialectNamespace(a0); };
     hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<AuroraDsqlParser &>(p).lockingRead(a0); };
-    hooks_.ddl.columnTypeOptions = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) { static_cast<AuroraDsqlParser &>(p).columnTypeOptions(a0); };
-    hooks_.ddl.sequenceOptions = +[](Parser &p, DdlSyntax & a0, bool a1) { static_cast<AuroraDsqlParser &>(p).sequenceOptions(a0, a1); };
-    hooks_.ddl.customIdentityOptions = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) -> bool { return static_cast<AuroraDsqlParser &>(p).customIdentityOptions(a0); };
-    hooks_.ddl.alterDialectPrefix = +[](Parser &p, DdlSyntax & a0) { static_cast<AuroraDsqlParser &>(p).alterDialectPrefix(a0); };
-    hooks_.ddl.alterDialectTableAction = +[](Parser &p, const DdlSyntax & a0, BasicAlterAction<NamePart, QualifiedName> & a1) -> bool { return static_cast<AuroraDsqlParser &>(p).alterDialectTableAction(a0, a1); };
-    hooks_.ddl.alterColumnTypeOption = +[](Parser &p, BasicAlterAction<NamePart, QualifiedName> & a0) -> bool { return static_cast<AuroraDsqlParser &>(p).alterColumnTypeOption(a0); };
-    hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) -> bool { return static_cast<AuroraDsqlParser &>(p).customConstraintColumns(a0); };
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<AuroraDsqlParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.columnTypeOptions = +[](Parser &p, BasicColumnSpec<std::string, std::vector<std::string>> & a0) { static_cast<AuroraDsqlParser &>(p).columnTypeOptions(a0); };
+    hooks_.ddl.sequenceOptions = +[](Parser &p, ModelDdl & a0, bool a1) { static_cast<AuroraDsqlParser &>(p).sequenceOptions(a0, a1); };
+    hooks_.ddl.customIdentityOptions = +[](Parser &p, BasicColumnSpec<std::string, std::vector<std::string>> & a0) -> bool { return static_cast<AuroraDsqlParser &>(p).customIdentityOptions(a0); };
+    hooks_.ddl.alterDialectPrefix = +[](Parser &p, ModelDdl & a0) { static_cast<AuroraDsqlParser &>(p).alterDialectPrefix(a0); };
+    hooks_.ddl.alterDialectTableAction = +[](Parser &p, const ModelDdl & a0, BasicAlterAction<std::string, std::vector<std::string>> & a1) -> bool { return static_cast<AuroraDsqlParser &>(p).alterDialectTableAction(a0, a1); };
+    hooks_.ddl.alterColumnTypeOption = +[](Parser &p, BasicAlterAction<std::string, std::vector<std::string>> & a0) -> bool { return static_cast<AuroraDsqlParser &>(p).alterColumnTypeOption(a0); };
+    hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) -> bool { return static_cast<AuroraDsqlParser &>(p).customConstraintColumns(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<AuroraDsqlParser &>(p).customConstraintTail(a0); };
     hooks_.stmt.finishDialectStatement = +[](Parser &p, Statement & a0) { static_cast<AuroraDsqlParser &>(p).finishDialectStatement(a0); };
   }
 
 private:
-  bool createDialectNamespace(DdlSyntax &);
+  bool createDialectNamespace(ModelDdl &);
   void lockingRead(SelectStatement &);
   void validateDialectStatement(const Statement &) override;
-  void columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &);
-  void sequenceOptions(DdlSyntax &, bool alter);
-  bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &);
-  void parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedName> &, SequenceOptions &, bool alter, bool identity);
-  void alterDialectPrefix(DdlSyntax &);
-  bool alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &);
-  bool alterColumnTypeOption(BasicAlterAction<NamePart, QualifiedName> &);
-  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &);
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
+  void columnTypeOptions(BasicColumnSpec<std::string, std::vector<std::string>> &);
+  void sequenceOptions(ModelDdl &, bool alter);
+  bool customIdentityOptions(BasicColumnSpec<std::string, std::vector<std::string>> &);
+  void parseSequenceOptions(BasicAuroraDsqlSequence<std::vector<std::string>> &, SequenceOptions &, bool alter, bool identity);
+  void alterDialectPrefix(ModelDdl &);
+  bool alterDialectTableAction(const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &);
+  bool alterColumnTypeOption(BasicAlterAction<std::string, std::vector<std::string>> &);
+  bool customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &);
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
   AuroraDsqlColumnStorage columnStorageMode();
   std::optional<Statement> dialectStatement() override;
   void finishDialectStatement(Statement &);
@@ -124,19 +124,19 @@ class YellowbrickParser final : public PostgreSQLParser {
 public:
   explicit YellowbrickParser(Compilation &c) : PostgreSQLParser(c) {
     hooks_.expr.bareProjectionAliasToken = +[](const Parser &p) -> bool { return static_cast<const YellowbrickParser &>(p).bareProjectionAliasToken(); };
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<YellowbrickParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<YellowbrickParser &>(p).customConstraintTail(a0); };
   }
 
 private:
   bool bareProjectionAliasToken() const;
   bool customAliasBoundary() const override;
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool createDialectDdl(Statement &, ModelDdl &) override;
   bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
   bool ctasColumnListAhead() const;
-  void onCommit(DdlSyntax &);
-  void tableLayout(BasicYellowbrickLayout<NamePart> &);
-  void tablePartitions(BasicYellowbrickLayout<NamePart> &);
+  void onCommit(ModelDdl &);
+  void tableLayout(BasicYellowbrickLayout<std::string> &);
+  void tablePartitions(BasicYellowbrickLayout<std::string> &);
 };
 class DuckDbParser final : public PostgreSQLParser {
 public:
@@ -146,8 +146,8 @@ private:
   std::optional<Statement> dialectStatement() override;
   bool dialectRowSourceAhead() const;
   ModelTable dialectRowSource();
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  bool customTableElement(DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool customTableElement(ModelDdl &) override;
   ExprId specializedValue() override;
   ExprId postfix(ExprId) override;
   bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
@@ -156,31 +156,31 @@ private:
 class TimescaleDbParser final : public PostgreSQLParser {
 public:
   explicit TimescaleDbParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.ddl.materializedViewOptions = +[](Parser &p, DdlSyntax & a0) { static_cast<TimescaleDbParser &>(p).materializedViewOptions(a0); };
+    hooks_.ddl.materializedViewOptions = +[](Parser &p, ModelDdl & a0) { static_cast<TimescaleDbParser &>(p).materializedViewOptions(a0); };
   }
 
 private:
   std::optional<Statement> dialectStatement() override;
-  void materializedViewOptions(DdlSyntax &);
+  void materializedViewOptions(ModelDdl &);
 };
 class FireboltParser final : public PostgreSQLParser {
 public:
   explicit FireboltParser(Compilation &c) : PostgreSQLParser(c) {
     hooks_.expr.typeNameToken = +[](const Parser &p) -> bool { return static_cast<const FireboltParser &>(p).typeNameToken(); };
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<FireboltParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<FireboltParser &>(p).customConstraintTail(a0); };
   }
 
 private:
   bool typeNameToken() const;
   bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
-  void tableStorePrefix(DdlSyntax &) override;
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
+  void tableStorePrefix(ModelDdl &) override;
+  bool createDialectDdl(Statement &, ModelDdl &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
   bool customAliasBoundary() const override;
-  void primaryIndex(BasicFireboltTable<NamePart> &, FireboltPrimaryIndexAction);
-  void tableLayout(DdlSyntax &);
+  void primaryIndex(BasicFireboltTable<std::string> &, FireboltPrimaryIndexAction);
+  void tableLayout(ModelDdl &);
   ExprId storageParameter();
 };
 class AlloyDbParser final : public PostgresFamilyMixin<AlloyDbParser> {
@@ -196,7 +196,7 @@ public:
     hooks_.expr.typeNameToken = +[](const Parser &p) -> bool { return static_cast<const CrateDbParser &>(p).typeNameToken(); };
     hooks_.stmt.sessionStatementAhead = +[](const Parser &p) -> bool { return static_cast<const CrateDbParser &>(p).sessionStatementAhead(); };
     hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement { return static_cast<CrateDbParser &>(p).sessionStatement(); };
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<CrateDbParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<CrateDbParser &>(p).customConstraintTail(a0); };
   }
 
 private:
@@ -208,32 +208,32 @@ private:
   bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   bool customAliasBoundary() const override;
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  bool customTableElement(DdlSyntax &) override;
-  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
-  bool customTableOption(DdlSyntax &) override;
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
+  bool createDialectDdl(Statement &, ModelDdl &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool customTableElement(ModelDdl &) override;
+  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
+  bool customTableOption(ModelDdl &) override;
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
   std::optional<std::string> analyzer();
-  BasicCrateColumnPath<NamePart> columnPath();
-  std::vector<BasicCrateColumnPath<NamePart>> keyColumns();
-  void settings(DdlSyntax &, SourceRange start, bool reset);
+  BasicCrateColumnPath<std::string> columnPath();
+  std::vector<BasicCrateColumnPath<std::string>> keyColumns();
+  void settings(ModelDdl &, SourceRange start, bool reset);
 };
 class MonetDbParser final : public PostgreSQLParser {
 public:
   explicit MonetDbParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.ddl.createTableQueryTail = +[](Parser &p, DdlSyntax & a0) { static_cast<MonetDbParser &>(p).createTableQueryTail(a0); };
+    hooks_.ddl.createTableQueryTail = +[](Parser &p, ModelDdl & a0) { static_cast<MonetDbParser &>(p).createTableQueryTail(a0); };
   }
 
 private:
   DmlGrammar dmlGrammar() const override;
   bool customAliasBoundary() const override;
   ExprId postfix(ExprId) override;
-  void tableStorePrefix(DdlSyntax &) override;
-  bool customTableOption(DdlSyntax &) override;
-  void createTableQueryTail(DdlSyntax &);
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  void tableStorePrefix(ModelDdl &) override;
+  bool customTableOption(ModelDdl &) override;
+  void createTableQueryTail(ModelDdl &);
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool createDialectDdl(Statement &, ModelDdl &) override;
   void validateDialectStatement(const Statement &) override;
 };
 class HologresParser final : public PostgresFamilyMixin<HologresParser> {
@@ -241,9 +241,9 @@ public:
   using PostgresFamilyMixin::PostgresFamilyMixin;
 
 private:
-  bool customTableOption(DdlSyntax &) override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  void tableProperties(DdlSyntax &, SourceRange);
+  bool customTableOption(ModelDdl &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  void tableProperties(ModelDdl &, SourceRange);
 };
 class RedshiftParser final : public PostgreSQLParser {
 public:
@@ -263,7 +263,7 @@ private:
   void queryTail(SelectStatement &) override;
   ExprId specializedValue() override;
   ExprId postfix(ExprId) override;
-  bool customTableOption(DdlSyntax &) override;
+  bool customTableOption(ModelDdl &) override;
   std::optional<Statement> dialectStatement() override;
   bool dialectRowSourceAhead() const;
   ModelTable dialectRowSource();
@@ -277,7 +277,7 @@ public:
   using PostgresFamilyMixin::PostgresFamilyMixin;
 
 private:
-  bool customTableOption(DdlSyntax &) override;
+  bool customTableOption(ModelDdl &) override;
 };
 class DoltgresParser final : public PostgresFamilyMixin<DoltgresParser> {
 public:
@@ -311,24 +311,24 @@ private:
 class GreenplumFamilyParser : public PostgreSQLParser {
 public:
   explicit GreenplumFamilyParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<GreenplumFamilyParser &>(p).customConstraintTail(a0); };
-    hooks_.ddl.createTableQueryTail = +[](Parser &p, DdlSyntax & a0) { static_cast<GreenplumFamilyParser &>(p).createTableQueryTail(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<GreenplumFamilyParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.createTableQueryTail = +[](Parser &p, ModelDdl & a0) { static_cast<GreenplumFamilyParser &>(p).createTableQueryTail(a0); };
   }
 
 private:
-  using Storage = BasicMppTableStorage<NamePart, QualifiedName>;
+  using Storage = BasicMppTableStorage<std::string, std::vector<std::string>>;
   std::optional<Statement> dialectStatement() override;
   ExprId specializedValue() override;
   std::pair<std::string, int> binaryOperator() const override;
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
-  bool customTableOption(DdlSyntax &) override;
-  bool customTableElement(DdlSyntax &) override;
-  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool createDialectDdl(Statement &, ModelDdl &) override;
+  bool customTableOption(ModelDdl &) override;
+  bool customTableElement(ModelDdl &) override;
+  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   bool customAliasBoundary() const override;
-  void createTableQueryTail(DdlSyntax &);
-  bool distribution(DdlSyntax &);
+  void createTableQueryTail(ModelDdl &);
+  bool distribution(ModelDdl &);
   bool ctasColumnListAhead() const;
   void storageOptions(Storage &);
   MppColumnEncoding columnEncoding();
@@ -354,33 +354,33 @@ protected:
 
 private:
   std::optional<Statement> dialectStatement() override;
-  bool customTableElement(DdlSyntax &) override;
-  bool customTableOption(DdlSyntax &) override;
+  bool customTableElement(ModelDdl &) override;
+  bool customTableOption(ModelDdl &) override;
   bool customAliasBoundary() const override;
   std::pair<std::string, int> binaryOperator() const override;
-  void materializedViewQueryTail(DdlSyntax &);
+  void materializedViewQueryTail(ModelDdl &);
 };
 class MaterializeParser final : public PostgreSQLParser {
 public:
   explicit MaterializeParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.ddl.materializedViewOptions = +[](Parser &p, DdlSyntax & a0) { static_cast<MaterializeParser &>(p).materializedViewOptions(a0); };
-    hooks_.ddl.materializedViewQueryTail = +[](Parser &p, DdlSyntax & a0) { static_cast<MaterializeParser &>(p).materializedViewQueryTail(a0); };
+    hooks_.ddl.materializedViewOptions = +[](Parser &p, ModelDdl & a0) { static_cast<MaterializeParser &>(p).materializedViewOptions(a0); };
+    hooks_.ddl.materializedViewQueryTail = +[](Parser &p, ModelDdl & a0) { static_cast<MaterializeParser &>(p).materializedViewQueryTail(a0); };
   }
 
 private:
-  void materializedViewOptions(DdlSyntax &);
-  void materializedViewQueryTail(DdlSyntax &);
+  void materializedViewOptions(ModelDdl &);
+  void materializedViewQueryTail(ModelDdl &);
 };
 class KwDbParser final : public PostgreSQLParser {
 public:
   explicit KwDbParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.ddl.createDialectNamespace = +[](Parser &p, DdlSyntax & a0) -> bool { return static_cast<KwDbParser &>(p).createDialectNamespace(a0); };
+    hooks_.ddl.createDialectNamespace = +[](Parser &p, ModelDdl & a0) -> bool { return static_cast<KwDbParser &>(p).createDialectNamespace(a0); };
   }
 
 private:
-  void tableStorePrefix(DdlSyntax &) override;
-  bool customTableOption(DdlSyntax &) override;
-  bool createDialectNamespace(DdlSyntax &);
+  void tableStorePrefix(ModelDdl &) override;
+  bool customTableOption(ModelDdl &) override;
+  bool createDialectNamespace(ModelDdl &);
   KwDbRetention retention();
 };
 class SpannerPostgresParser final : public PostgreSQLParser {
@@ -388,7 +388,7 @@ public:
   explicit SpannerPostgresParser(Compilation &c) : PostgreSQLParser(c) {
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SpannerPostgresParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<SpannerPostgresParser &>(p).dialectRowSource(); };
-    hooks_.ddl.customIndexTail = +[](Parser &p, DdlSyntax & a0) { static_cast<SpannerPostgresParser &>(p).customIndexTail(a0); };
+    hooks_.ddl.customIndexTail = +[](Parser &p, ModelDdl & a0) { static_cast<SpannerPostgresParser &>(p).customIndexTail(a0); };
   }
 
 private:
@@ -396,17 +396,17 @@ private:
   bool dialectRowSourceAhead() const;
   ModelTable dialectRowSource();
   DmlGrammar dmlGrammar() const override;
-  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
-  bool customTableOption(DdlSyntax &) override;
-  void customIndexTail(DdlSyntax &);
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
+  bool customTableOption(ModelDdl &) override;
+  void customIndexTail(ModelDdl &);
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   void validateDialectStatement(const Statement &) override;
-  void ttl(DdlSyntax &, SpannerTtlAction, std::size_t begin);
+  void ttl(ModelDdl &, SpannerTtlAction, std::size_t begin);
 };
 class OpenGaussParser final : public PostgreSQLParser {
 public:
   explicit OpenGaussParser(Compilation &c) : PostgreSQLParser(c) {
-    hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> &a0) -> bool {
+    hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> &a0) -> bool {
       return static_cast<OpenGaussParser &>(p).customConstraintColumns(a0);
     };
   }
@@ -414,12 +414,12 @@ public:
 private:
   std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
-  bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &);
-  bool customTableOption(DdlSyntax &) override;
-  bool customTableElement(DdlSyntax &) override;
-  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &);
+  bool customTableOption(ModelDdl &) override;
+  bool customTableElement(ModelDdl &) override;
+  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
   std::pair<std::string, int> binaryOperator() const override;
   ExprId specializedValue() override;
 };
@@ -428,20 +428,20 @@ public:
   using PostgreSQLParser::PostgreSQLParser;
 
 private:
-  bool customTableOption(DdlSyntax &) override;
-  bool customTableElement(DdlSyntax &) override;
-  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
+  bool customTableOption(ModelDdl &) override;
+  bool customTableElement(ModelDdl &) override;
+  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
 };
 class GBase8cParser final : public PostgreSQLParser {
 public:
   using PostgreSQLParser::PostgreSQLParser;
 
 private:
-  bool customTableOption(DdlSyntax &) override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  void distribution(BasicMppTableLayout<NamePart> &);
-  void distributionTarget(BasicMppTableLayout<NamePart> &);
-  bool storageOption(DdlSyntax &);
+  bool customTableOption(ModelDdl &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  void distribution(BasicMppTableLayout<std::string> &);
+  void distributionTarget(BasicMppTableLayout<std::string> &);
+  bool storageOption(ModelDdl &);
 };
 class CockroachParser final : public PostgreSQLParser {
 public:
@@ -454,22 +454,22 @@ public:
     hooks_.stmt.noteTransactionOptions = +[](Parser &p, const TransactionSyntax & a0) { static_cast<CockroachParser &>(p).noteTransactionOptions(a0); };
     hooks_.query.namedTableReference = +[](Parser &p, ModelTable & a0, bool a1, NameCompletionKind a2) { static_cast<CockroachParser &>(p).namedTableReference(a0, a1, a2); };
     hooks_.query.tableRevision = +[](Parser &p, ModelTable & a0, bool a1) { static_cast<CockroachParser &>(p).tableRevision(a0, a1); };
-    hooks_.ddl.commentDialectTarget = +[](Parser &p, DdlSyntax & a0) { static_cast<CockroachParser &>(p).commentDialectTarget(a0); };
-    hooks_.ddl.dropDialectDdl = +[](Parser &p, DdlSyntax & a0) -> bool { return static_cast<CockroachParser &>(p).dropDialectDdl(a0); };
+    hooks_.ddl.commentDialectTarget = +[](Parser &p, ModelDdl & a0) { static_cast<CockroachParser &>(p).commentDialectTarget(a0); };
+    hooks_.ddl.dropDialectDdl = +[](Parser &p, ModelDdl & a0) -> bool { return static_cast<CockroachParser &>(p).dropDialectDdl(a0); };
     hooks_.stmt.dialectExplainAhead = +[](const Parser &p) -> bool { return static_cast<const CockroachParser &>(p).dialectExplainAhead(); };
     hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<CockroachParser &>(p).dialectExplain(); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const CockroachParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<CockroachParser &>(p).dialectRowSource(); };
     hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<CockroachParser &>(p).dialectPredicate(a0, a1); };
-    hooks_.ddl.customIdentityOptions = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) -> bool { return static_cast<CockroachParser &>(p).customIdentityOptions(a0); };
+    hooks_.ddl.customIdentityOptions = +[](Parser &p, BasicColumnSpec<std::string, std::vector<std::string>> & a0) -> bool { return static_cast<CockroachParser &>(p).customIdentityOptions(a0); };
   }
 
 private:
   std::optional<Statement> dialectStatement() override;
-  bool customTableElement(DdlSyntax &) override;
-  bool customTableOption(DdlSyntax &) override;
-  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
-  bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &);
+  bool customTableElement(ModelDdl &) override;
+  bool customTableOption(ModelDdl &) override;
+  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
+  bool customIdentityOptions(BasicColumnSpec<std::string, std::vector<std::string>> &);
   bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   bool dialectRowSourceAhead() const;
   ModelTable dialectRowSource();
@@ -484,16 +484,16 @@ private:
   void noteTransactionOptions(const TransactionSyntax &);
   ExprId specializedValue() override;
   ExprId postfix(ExprId) override;
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
+  bool createDialectDdl(Statement &, ModelDdl &) override;
   void namedTableReference(ModelTable &, bool allowWildcard, NameCompletionKind);
   void tableRevision(ModelTable &, bool rowSource);
   void indexFlags(ModelTable &);
-  void commentDialectTarget(DdlSyntax &);
-  bool dropDialectDdl(DdlSyntax &);
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  void commentDialectTarget(ModelDdl &);
+  bool dropDialectDdl(ModelDdl &);
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   void indexVisibility(CockroachIndexSyntax &);
-  void indexTarget(QualifiedName &, DdlSyntax &, CockroachIndexSyntax &);
-  void indexStorage(DdlSyntax &, CockroachIndexSyntax &);
+  void indexTarget(std::vector<std::string> &, SourceRange &, ModelDdl &, CockroachIndexSyntax &);
+  void indexStorage(ModelDdl &, CockroachIndexSyntax &);
   ExprId typeAnnotation(ExprId input, std::size_t begin, bool functionForm);
   ExprId historicalTimestamp();
   bool dialectExplainAhead() const;
@@ -524,7 +524,7 @@ private:
   Statement synonymStatement();
   Statement databaseLinkStatement();
   Statement sessionStatement();
-  bool customTableOption(DdlSyntax &) override;
+  bool customTableOption(ModelDdl &) override;
   ExprId specializedValue() override;
   bool bareProjectionAliasToken() const;
   std::pair<std::string, int> binaryOperator() const override;

@@ -398,6 +398,7 @@ template <class Name, class Qualified> struct BasicConstraint {
   bool voltAssumeUnique = false;
   std::shared_ptr<const BasicAuroraDsqlConstraint<Name>> auroraDsql;
   std::vector<std::optional<bool>> spannerKeyDescending = {};
+  std::vector<SourceRange> columnOrigins = {};
 };
 enum class JsonTableColumnKind { Path, Exists, Ordinality, Nested };
 enum class JsonTableResponseKind { Unspecified, Null, Error, Default };
@@ -597,6 +598,8 @@ struct Db2iPhysicalName {
 struct Db2iObjectOptions {
   std::optional<Db2iPhysicalName> systemName, recordFormat;
   std::optional<bool> volatileTable;
+  SourceRange logicalNameOrigin = {};
+  bool logicalNameQuoted = false;
 };
 
 enum class HsqlDbRowBoundary { Start, End };

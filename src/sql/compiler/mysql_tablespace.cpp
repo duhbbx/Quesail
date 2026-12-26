@@ -52,9 +52,9 @@ Statement Parser::mySqlInnoDbTablespace() {
   auto &ddl = *result.ddl;
   ddl.object = ObjectKind::Tablespace;
   if (!create && completionNameAhead()) nameCompletionProbe_->mySqlTablespace = true;
-  ddl.name.push_back(namePart());
+  ddl.name.push_back(canon(namePart()));
   if (at(".")) fail("tablespace names are not qualified");
-  auto space = std::make_shared<BasicMySqlInnoDbTablespace<NamePart>>();
+  auto space = std::make_shared<BasicMySqlInnoDbTablespace<std::string>>();
   space->undo = undo;
 
   const auto suggest = [&](std::initializer_list<const char *> words) {
@@ -117,7 +117,7 @@ Statement Parser::mySqlInnoDbTablespace() {
     if (!context_.options.mySqlAtLeast(8, 0))
       fail("InnoDB tablespace rename requires MySQL 8.0 or later", DiagnosticCode::UnsupportedVersion);
     expect("TO");
-    space->renamed = namePart();
+    space->renamed = canon(namePart());
     if (at(".")) fail("tablespace names are not qualified");
   } else if (create || alter) {
     if (create) suggest({"ADD DATAFILE", "AUTOEXTEND_SIZE", "FILE_BLOCK_SIZE", "ENCRYPTION", "ENGINE"});

@@ -11,7 +11,6 @@
 #include <vector>
 
 using quesail::sql::compiler::ColdOptional;
-using quesail::sql::compiler::DdlSyntax;
 using quesail::sql::compiler::ModelDdl;
 using quesail::sql::compiler::ModelExpression;
 using quesail::sql::compiler::Statement;
@@ -30,7 +29,6 @@ constexpr std::size_t kMaxDdlBytes = 2700;
 constexpr std::size_t kMaxStatementBytes = 3000;
 constexpr std::size_t kMaxModelExprBytes = 272;
 #endif
-static_assert(sizeof(DdlSyntax) < kMaxDdlBytes, "DdlSyntax exceeded ABI size budget");
 static_assert(sizeof(ModelDdl) < kMaxDdlBytes, "ModelDdl exceeded ABI size budget");
 // Note: Statement holds 72 std::shared_ptr (1152B), 30 std::vector (720B), and
 // 61 IndirectOptional (488B); reaching <1400B requires boxing those fields
@@ -253,7 +251,6 @@ int main() {
   std::cout << "sizeof(ColdOptional<int>) = " << sizeof(ColdOptional<int>) << '\n'
             << "sizeof(ModelExpression) = " << sizeof(ModelExpression) << '\n'
             << "sizeof(Statement) = " << sizeof(Statement) << '\n'
-            << "sizeof(DdlSyntax) = " << sizeof(DdlSyntax) << '\n'
             << "sizeof(ModelDdl) = " << sizeof(ModelDdl) << '\n';
 
   testDefaultAndNullopt();

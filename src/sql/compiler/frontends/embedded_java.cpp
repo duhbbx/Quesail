@@ -3,7 +3,7 @@
 #include <string_view>
 
 namespace quesail::sql::compiler {
-bool EmbeddedJavaParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool EmbeddedJavaParser::customIdentityOptions(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("(")) return true;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   do {
@@ -40,10 +40,17 @@ bool EmbeddedJavaParser::ctasColumnListAhead() const {
   return false;
 }
 
-bool EmbeddedJavaParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool EmbeddedJavaParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("AS") && !ctasColumnListAhead())) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
-  if (at("(")) columnList(ddl.columns);
+  if (at("(")) {
+    std::vector<NamePart> cols;
+    columnList(cols);
+    ddl.columns = canon(cols);
+    auto &origins = ddl.parseOrigins.ensure().columns;
+    origins.clear();
+    for (const auto &col : cols) origins.push_back(col.range);
+  }
   expect("AS");
   const bool derby = context_.dialect == Dialect::Derby;
   if (!derby && !at("(")) fail("HyperSQL requires parentheses around the CREATE TABLE AS query");
@@ -59,7 +66,7 @@ Statement HsqlDbParser::dialectExplain() {
   return h2Explain();
 }
 
-void HsqlDbParser::tableStorePrefix(DdlSyntax &ddl) {
+void HsqlDbParser::tableStorePrefix(ModelDdl &ddl) {
   if (!at("TABLE", 1)) return;
   const auto cstBegin = current().range.begin;
   if (eat("MEMORY")) ddl.hsqlTableStorage = HsqlTableStorage::Memory;
@@ -152,7 +159,7 @@ ExprId HsqlDbParser::dialectPredicate(ExprId left, int minimum) {
   return node(ExprKind::HsqlDbRowOverlaps, {begin, previous().range.end}, "OVERLAPS", {}, std::move(operands));
 }
 
-bool HsqlDbParser::customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> &column, IdentityKind mode) {
+bool HsqlDbParser::customGeneratedAs(BasicColumnSpec<std::string, std::vector<std::string>> &column, IdentityKind mode) {
   if (mode == IdentityKind::GeneratedAlways) offerTemporal({"ROW START", "ROW END"});
   if (!at("ROW")) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
@@ -168,7 +175,7 @@ bool HsqlDbParser::customGeneratedAs(BasicColumnSpec<NamePart, QualifiedName> &c
   return true;
 }
 
-BasicHsqlDbPeriod<NamePart> HsqlDbParser::period() {
+BasicHsqlDbPeriod<std::string> HsqlDbParser::period() {
   const auto first = current().range;
   expect("PERIOD");
   requireTemporalVersion(first);
@@ -181,22 +188,22 @@ BasicHsqlDbPeriod<NamePart> HsqlDbParser::period() {
   expect(",");
   const auto end = namePart();
   expect(")");
-  return {start, end, start.range, end.range, {first.begin, previous().range.end}};
+  return {canon(start), canon(end), start.range, end.range, {first.begin, previous().range.end}};
 }
 
-bool HsqlDbParser::customTableElement(DdlSyntax &ddl) {
+bool HsqlDbParser::customTableElement(ModelDdl &ddl) {
   offerTemporal({"PERIOD FOR SYSTEM_TIME"});
   if (!at("PERIOD") || !at("FOR", 1)) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   if (ddl.hsqlDbTemporal) fail("HyperSQL allows one SYSTEM_TIME period per table");
-  auto temporal = std::make_shared<BasicHsqlDbTemporal<NamePart>>();
+  auto temporal = std::make_shared<BasicHsqlDbTemporal<std::string>>();
   temporal->period = period();
   temporal->origin = temporal->period->origin;
   ddl.hsqlDbTemporal = std::move(temporal);
   return true;
 }
 
-bool HsqlDbParser::customTableOption(DdlSyntax &ddl) {
+bool HsqlDbParser::customTableOption(ModelDdl &ddl) {
   if (ddl.hsqlDbTemporal) offerTemporal({"WITH SYSTEM VERSIONING"});
   if (!at("WITH") || !at("SYSTEM", 1)) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
@@ -205,8 +212,8 @@ bool HsqlDbParser::customTableOption(DdlSyntax &ddl) {
   expect("SYSTEM");
   offerTemporal({"VERSIONING"});
   expect("VERSIONING");
-  auto temporal = ddl.hsqlDbTemporal ? std::make_shared<BasicHsqlDbTemporal<NamePart>>(*ddl.hsqlDbTemporal)
-                                    : std::make_shared<BasicHsqlDbTemporal<NamePart>>();
+  auto temporal = ddl.hsqlDbTemporal ? std::make_shared<BasicHsqlDbTemporal<std::string>>(*ddl.hsqlDbTemporal)
+                                    : std::make_shared<BasicHsqlDbTemporal<std::string>>();
   if (temporal->versioned) fail("duplicate WITH SYSTEM VERSIONING");
   temporal->versioned = true;
   temporal->versioningOrigin = {first.begin, previous().range.end};
@@ -216,14 +223,14 @@ bool HsqlDbParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool HsqlDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool HsqlDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("ADD") && !at("DROP"))) return false;
   const bool add = at("ADD");
   if (!at("PERIOD", 1) && !at("SYSTEM", 1)) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   const auto first = take().range;
   requireTemporalVersion(first);
-  auto temporal = std::make_shared<BasicHsqlDbTemporal<NamePart>>();
+  auto temporal = std::make_shared<BasicHsqlDbTemporal<std::string>>();
   if (eat("SYSTEM")) {
     offerTemporal({"VERSIONING"});
     expect("VERSIONING");
@@ -238,11 +245,8 @@ bool HsqlDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       expect("COLUMN");
       auto column = columnSpec();
       const auto &name = role == HsqlDbRowBoundary::Start ? temporal->period->start : temporal->period->end;
-      const auto canonical = [&](const NamePart &part) {
-        return canonicalIdentifier(context_.dialect, part.text, part.quoted);
-      };
-      if (canonical(name) != canonical(column.name)) {
-        context_.report(DiagnosticCode::InvalidQueryShape, column.name.range,
+      if (name != column.name) {
+        context_.report(DiagnosticCode::InvalidQueryShape, column.origin,
                          "HyperSQL ADD PERIOD requires its start and end columns in declaration order");
         throw ParseFailure{};
       }
@@ -272,17 +276,14 @@ void HsqlDbParser::validateDialectStatement(const Statement &statement) {
   const auto *written = temporal && temporal->period ? &*temporal->period : nullptr;
   if (!written && temporal && temporal->operation == HsqlDbTemporalOperation::Define && temporal->versioned)
     report(temporal->versioningOrigin, "WITH SYSTEM VERSIONING requires a SYSTEM_TIME period");
-  const auto canonical = [&](const NamePart &part) {
-    return canonicalIdentifier(context_.dialect, part.text, part.quoted);
-  };
   const auto validateColumn = [&](const auto &column) {
     if (!column.hsqlDbBoundary) return;
     const auto &boundary = *column.hsqlDbBoundary;
     if (!written)
       report(boundary.origin, "HyperSQL ROW START or ROW END requires a SYSTEM_TIME period");
     const auto &name = boundary.role == HsqlDbRowBoundary::Start ? written->start : written->end;
-    if (canonical(column.name) != canonical(name))
-      report(column.name.range, "the generated period column is not the matching SYSTEM_TIME boundary");
+    if (column.name != name)
+      report(column.origin, "the generated period column is not the matching SYSTEM_TIME boundary");
     const auto &type = column.type;
     if (type.name.size() != 1 || type.isQuoted(0) ||
         asciiUpper(type.name.front()) != "TIMESTAMP" ||
@@ -299,18 +300,17 @@ void HsqlDbParser::validateDialectStatement(const Statement &statement) {
   if (written) {
     if (ddl.temporary || ddl.hsqlTableStorage == HsqlTableStorage::Text)
       report(written->origin, "HyperSQL temporary and text tables do not support SYSTEM_TIME periods");
-    if (canonical(written->start) == canonical(written->end))
+    if (written->start == written->end)
       report(written->endOrigin, "SYSTEM_TIME period boundaries must use different columns");
-    const auto check = [&](const NamePart &name, HsqlDbRowBoundary role) {
-      const auto key = canonical(name);
+    const auto check = [&](const std::string &name, SourceRange origin, HsqlDbRowBoundary role) {
       const auto found = std::find_if(ddl.definitions.begin(), ddl.definitions.end(),
-                                      [&](const auto &candidate) { return canonical(candidate.name) == key; });
+                                      [&](const auto &candidate) { return candidate.name == name; });
       if (found == ddl.definitions.end() || !found->hsqlDbBoundary || found->hsqlDbBoundary->role != role)
-        report(name.range, role == HsqlDbRowBoundary::Start ? "the period start requires a generated ROW START column"
+        report(origin, role == HsqlDbRowBoundary::Start ? "the period start requires a generated ROW START column"
                                                           : "the period end requires a generated ROW END column");
     };
-    check(written->start, HsqlDbRowBoundary::Start);
-    check(written->end, HsqlDbRowBoundary::End);
+    check(written->start, written->startOrigin, HsqlDbRowBoundary::Start);
+    check(written->end, written->endOrigin, HsqlDbRowBoundary::End);
   }
   for (const auto &column : ddl.definitions) validateColumn(column);
   for (const auto &action : ddl.actions)
@@ -724,7 +724,7 @@ std::optional<Statement> DerbyParser::dialectStatement() {
   ddl.object = ObjectKind::Table;
   ddl.temporary = ddl.globalTemporary = ddl.unlogged = true;
   auto &temporary = ddl.emplaceExt<DerbyTemporaryTable>();
-  ddl.name = qualifiedName();
+  setDdlName(ddl, context_.dialect, qualifiedName());
   expect("(");
   do {
     syntaxNode();

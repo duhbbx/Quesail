@@ -22,7 +22,7 @@ void SapIqParser::typePrefix(BasicTypeSpec<std::vector<std::string>> &type) {
   }
 }
 
-bool SapIqParser::customTableOption(DdlSyntax &ddl) {
+bool SapIqParser::customTableOption(ModelDdl &ddl) {
   if ((at("ENABLE") || at("DISABLE")) && at("RLV", 1)) {
     CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, current().range.begin);
     if (ddl.sapIqRlvStore.has_value()) fail("duplicate SAP IQ RLV STORE option");
@@ -43,7 +43,7 @@ bool SapIqParser::customTableOption(DdlSyntax &ddl) {
   return SqlAnywhereParser::customTableOption(ddl);
 }
 
-bool SapIqParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool SapIqParser::customColumnGeneration(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (at("CONSTRAINT") && at("IQ", 2) && at("UNIQUE", 3))
     fail("SAP IQ UNIQUE is a cardinality declaration and cannot be named");
   if (!at("IQ") || !at("UNIQUE", 1)) return SqlAnywhereParser::customColumnGeneration(column);

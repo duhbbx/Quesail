@@ -86,19 +86,28 @@ std::optional<ParsedDrillQuotingChange> parseDrillQuotingChange(
 
 void DrillParser::pagination(SelectStatement &query) { limitOffset(query, false, false); }
 
-bool DrillParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool DrillParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::Index || ddl.object == ObjectKind::Sequence)
     fail("Apache Drill does not define standalone indexes or sequences");
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.orReplace || ddl.unlogged || ddl.globalTemporary || ddl.name.size() > 3)
     fail("expected a Drill table or a storage plugin, workspace and table name");
   auto &table = ddl.drillTable.emplace();
-  if (at("(")) columnList(ddl.columns);
+  if (at("(")) {
+    std::vector<NamePart> cols;
+    columnList(cols);
+    ddl.columns = canon(cols);
+    auto &origins = ddl.parseOrigins.ensure().columns;
+    origins.clear();
+    for (const auto &col : cols) origins.push_back(col.range);
+  }
   if (eat("PARTITION")) {
     CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
     expect("BY");
-    columnList(table.partitions);
-    for (const auto &column : table.partitions) table.partitionOrigins.push_back(column.range);
+    std::vector<NamePart> parts;
+    columnList(parts);
+    table.partitions = canon(parts);
+    for (const auto &column : parts) table.partitionOrigins.push_back(column.range);
   }
   expect("AS");
   statement.source = storeQuery(select(false, true));

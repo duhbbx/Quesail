@@ -201,7 +201,7 @@ bool CrateDbParser::customAliasBoundary() const {
   return at("CLUSTERED") || at("PARTITIONED") || at("SET");
 }
 
-bool CrateDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool CrateDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::Index)
     fail("CrateDB defines indexes as part of a table");
   if (ddl.object != ObjectKind::Table) return false;
@@ -212,7 +212,7 @@ bool CrateDbParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   return false;
 }
 
-void CrateDbParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void CrateDbParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Check)
     fail("CrateDB supports PRIMARY KEY and CHECK table constraints");
   if (constraint.deferrable || constraint.initiallyDeferred || constraint.postgres)
@@ -233,11 +233,12 @@ std::optional<std::string> CrateDbParser::analyzer() {
   return token.value;
 }
 
-BasicCrateColumnPath<NamePart> CrateDbParser::columnPath() {
+BasicCrateColumnPath<std::string> CrateDbParser::columnPath() {
   syntaxNode();
-  BasicCrateColumnPath<NamePart> path;
-  path.column = namePart();
-  path.origin = path.column.range;
+  BasicCrateColumnPath<std::string> path;
+  const auto part = namePart();
+  path.column = canon(part);
+  path.origin = part.range;
   while (eat("[")) {
     if (path.fields.size() >= context_.options.limits.nesting)
       fail("CrateDB object path nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -249,8 +250,8 @@ BasicCrateColumnPath<NamePart> CrateDbParser::columnPath() {
   return path;
 }
 
-std::vector<BasicCrateColumnPath<NamePart>> CrateDbParser::keyColumns() {
-  std::vector<BasicCrateColumnPath<NamePart>> columns;
+std::vector<BasicCrateColumnPath<std::string>> CrateDbParser::keyColumns() {
+  std::vector<BasicCrateColumnPath<std::string>> columns;
   expect("(");
   do {
     if (columns.size() >= context_.options.limits.columnsPerQuery)
@@ -261,14 +262,15 @@ std::vector<BasicCrateColumnPath<NamePart>> CrateDbParser::keyColumns() {
   return columns;
 }
 
-bool CrateDbParser::customTableElement(DdlSyntax &ddl) {
+bool CrateDbParser::customTableElement(ModelDdl &ddl) {
   if (!at("INDEX") || !at("USING", 2)) return false;
   const auto begin = take().range.begin;
   CstSpanGuard idxGuard(*this, cst::SyntaxKind::IndexDef, begin);
   auto &layout = ddl.crateTable ? *ddl.crateTable : ddl.crateTable.emplace();
   auto &index = layout.fullTextIndexes.emplace_back();
-  index.name = namePart();
-  index.nameOrigin = index.name.range;
+  const auto part = namePart();
+  index.name = canon(part);
+  index.nameOrigin = part.range;
   expect("USING");
   expect("FULLTEXT");
   index.columns = keyColumns();
@@ -277,7 +279,7 @@ bool CrateDbParser::customTableElement(DdlSyntax &ddl) {
   return true;
 }
 
-bool CrateDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool CrateDbParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("INDEX")) return false;
   const auto begin = previous().range.begin;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
@@ -296,7 +298,7 @@ bool CrateDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> 
   return true;
 }
 
-bool CrateDbParser::customTableOption(DdlSyntax &ddl) {
+bool CrateDbParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (eat("PARTITIONED")) {
     CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
@@ -330,14 +332,14 @@ bool CrateDbParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool CrateDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool CrateDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("(", 1) || (!at("SET") && !at("RESET"))) return false;
   const bool reset = at("RESET");
   settings(ddl, take().range, reset);
   return true;
 }
 
-void CrateDbParser::settings(DdlSyntax &ddl, SourceRange start, bool reset) {
+void CrateDbParser::settings(ModelDdl &ddl, SourceRange start, bool reset) {
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, start.begin);
   auto &layout = ddl.crateTable ? *ddl.crateTable : ddl.crateTable.emplace();
   if (layout.settingsOrigin) fail("duplicate CrateDB table setting clause");

@@ -40,14 +40,14 @@ void CubridParser::validateDialectStatement(const Statement &statement) {
   if (ddl.object == ObjectKind::Sequence && !ddl.cubridSerial)
     fail("CUBRID uses SERIAL for sequence objects", DiagnosticCode::UnsupportedSyntax);
   if (statement.kind != StatementKind::Create) return;
-  const auto validate = [&](const NamePart &part, std::string_view disallowed) {
-    if (part.text.find_first_of(disallowed) == std::string_view::npos) return;
-    context_.report(DiagnosticCode::InvalidQueryShape, part.range,
+  const auto validate = [&](const std::string &text, SourceRange range, std::string_view disallowed) {
+    if (text.find_first_of(disallowed) == std::string_view::npos) return;
+    context_.report(DiagnosticCode::InvalidQueryShape, range,
                     "CUBRID identifier contains punctuation unavailable in this declaration");
     throw ParseFailure{};
   };
-  for (const auto &part : ddl.name) validate(part, ".[]");
-  for (const auto &column : ddl.definitions) validate(column.name, "[]");
+  for (const auto &part : ddl.name) validate(part, ddl.nameOrigin, ".[]");
+  for (const auto &column : ddl.definitions) validate(column.name, column.origin, "[]");
 }
 
 std::optional<Statement> CubridParser::dialectStatement() {
@@ -64,18 +64,18 @@ std::optional<Statement> CubridParser::dialectStatement() {
     expect("EXISTS");
     ddl.ifExists = true;
   }
-  ddl.name = referencedName(NameCompletionKind::Sequence);
+  setDdlName(ddl, context_.dialect, referencedName(NameCompletionKind::Sequence));
   if (ddl.name.size() > 2) fail("CUBRID SERIAL accepts at most one schema qualifier");
   if (result.kind != StatementKind::Drop) serialOptions(ddl, result.kind == StatementKind::Alter);
   ddl.cubridSerial = SourceRange{start, previous().range.end};
   return result;
 }
 
-void CubridParser::serialOptions(DdlSyntax &ddl, bool alter) {
+void CubridParser::serialOptions(ModelDdl &ddl, bool alter) {
   const auto cstBegin = current().range.begin;
   if (alter && eat("OWNER")) {
     expect("TO");
-    ddl.cubridSerialOwner = namePart();
+    ddl.cubridSerialOwner = canon(namePart());
   }
   std::array<bool, 6> seen{};
   while (!ddl.cubridSerialOwner) {

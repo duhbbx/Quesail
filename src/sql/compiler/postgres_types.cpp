@@ -3,7 +3,7 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 
 namespace quesail::sql::compiler {
-void Parser::postgresCreateType(DdlSyntax &type) {
+void Parser::postgresCreateType(ModelDdl &type) {
   if (!eat("AS"))
     fail("CREATE TYPE supports composite attributes and ENUM labels in this grammar",
          DiagnosticCode::UnsupportedSyntax);
@@ -29,11 +29,12 @@ void Parser::postgresCreateType(DdlSyntax &type) {
     if (type.definitions.size() >= context_.options.limits.columnsPerQuery)
       fail("composite type attribute limit exceeded", DiagnosticCode::ResourceLimit);
     syntaxNode();
-    BasicColumnSpec<NamePart, QualifiedName> attribute;
-    attribute.name = namePart();
+    BasicColumnSpec<std::string, std::vector<std::string>> attribute;
+    const auto attrName = namePart();
+    attribute.name = canon(attrName);
     attribute.type = typeSpec();
-    if (eat("COLLATE")) attribute.collation = collationName();
-    attribute.origin = {attribute.name.range.begin, previous().range.end};
+    if (eat("COLLATE")) attribute.collation = canon(collationName());
+    attribute.origin = {attrName.range.begin, previous().range.end};
     type.definitions.push_back(std::move(attribute));
   } while (eat(","));
   expect(")");
@@ -43,9 +44,9 @@ PostgresEnumLabel Parser::postgresEnumLabel() {
   auto token = take();
   return {std::move(token.value), token.range};
 }
-void Parser::postgresAlterType(DdlSyntax &ddl) {
-  using Alter = BasicPgTypeAlter<NamePart, QualifiedName>;
-  using Attribute = BasicPgTypeAttributeAlter<NamePart, QualifiedName>;
+void Parser::postgresAlterType(ModelDdl &ddl) {
+  using Alter = BasicPgTypeAlter<std::string, std::vector<std::string>>;
+  using Attribute = BasicPgTypeAttributeAlter<std::string, std::vector<std::string>>;
   using Action = PgTypeAttributeAction;
   if (ddl.ifExists) fail("ALTER TYPE does not accept IF EXISTS");
   const auto attributes = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresAlterTypeAttributes);
@@ -64,9 +65,7 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
   };
   const auto existingAttribute = [&] {
     if (completionNameAhead())
-      for (const auto &part : ddl.name)
-        nameCompletionProbe_->postgresTypeAttributeTarget.push_back(
-            canonicalIdentifier(context_.dialect, part.text, part.quoted));
+      nameCompletionProbe_->postgresTypeAttributeTarget = ddl.name;
     return namePart();
   };
   const auto setBehavior = [&](Attribute &attribute) {
@@ -80,7 +79,7 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
       nameCompletionProbe_->keywords = {"TO", "VALUE"};
       if (attributes == FeatureStatus::Available) nameCompletionProbe_->keywords.emplace_back("ATTRIBUTE");
     }
-    if (eat("TO")) ddl.postgresTypeAlter = std::make_shared<Alter>(PgTypeRename<NamePart>{namePart()});
+    if (eat("TO")) ddl.postgresTypeAlter = std::make_shared<Alter>(PgTypeRename<std::string>{canon(namePart())});
     else if (eat("VALUE")) {
       auto existing = postgresEnumLabel();
       expect("TO");
@@ -90,11 +89,12 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
       const auto begin = previous().range.begin;
       expect("ATTRIBUTE");
       requireAttributes();
-      Attribute change{Action::Rename, existingAttribute()};
-      change.attributeOrigin = change.attribute.range;
+      const auto attrName = existingAttribute();
+      Attribute change{Action::Rename, canon(attrName)};
+      change.attributeOrigin = attrName.range;
       change.origin.begin = begin;
       expect("TO");
-      change.newName = namePart();
+      change.newName = canon(namePart());
       setBehavior(change);
       ddl.postgresTypeAlter = std::make_shared<Alter>(std::vector<Attribute>{std::move(change)});
     }
@@ -103,14 +103,17 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
   }
   if (eat("OWNER")) {
     expect("TO");
-    ddl.postgresTypeAlter = std::make_shared<Alter>(postgresNamespaceOwner());
+    const auto rawOwner = postgresNamespaceOwner();
+    BasicPgRoleReference<std::string> owner{rawOwner.kind, {}, rawOwner.origin};
+    if (rawOwner.name) owner.name = canon(*rawOwner.name);
+    ddl.postgresTypeAlter = std::make_shared<Alter>(std::move(owner));
     return;
   }
   if (eat("SET")) {
     expect("SCHEMA");
     const auto schema = referencedName(NameCompletionKind::Schema);
     if (schema.size() != 1) fail("the new schema name must be unqualified");
-    ddl.postgresTypeAlter = std::make_shared<Alter>(PgTypeSetSchema<NamePart>{schema.front()});
+    ddl.postgresTypeAlter = std::make_shared<Alter>(PgTypeSetSchema<std::string>{canon(schema.front())});
     return;
   }
   if (at("ADD") && at("VALUE", 1)) {
@@ -154,8 +157,9 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
       expect("EXISTS");
       guarded = true;
     }
-    Attribute change{action, action == Action::Add ? namePart() : existingAttribute()};
-    change.attributeOrigin = change.attribute.range;
+    const auto attrName = action == Action::Add ? namePart() : existingAttribute();
+    Attribute change{action, canon(attrName)};
+    change.attributeOrigin = attrName.range;
     change.origin.begin = start;
     change.ifExists = guarded;
     if (action == Action::Retype) {
@@ -164,7 +168,7 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
     }
     if (action != Action::Drop) {
       change.type = typeSpec();
-      if (eat("COLLATE")) change.collation = collationName();
+      if (eat("COLLATE")) change.collation = canon(collationName());
     }
     setBehavior(change);
     changes.push_back(std::move(change));
@@ -172,8 +176,8 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
   ddl.postgresTypeAlter = std::make_shared<Alter>(std::move(changes));
 }
 void Parser::postgresExcludeConstraint(
-    BasicConstraint<NamePart, QualifiedName> &constraint,
-    BasicPgConstraintDetails<NamePart> &postgres) {
+    BasicConstraint<std::string, std::vector<std::string>> &constraint,
+    BasicPgConstraintDetails<std::string> &postgres) {
   const auto clauseStart = current().range.begin;
   if (eat("USING")) (void)namePart();
   expect("(");

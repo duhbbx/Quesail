@@ -9,10 +9,10 @@ namespace quesail::sql::compiler {
 struct SqlServerCorpusExtensions {
   static void tableRevision(Parser &p, ModelTable &table, bool rowSource);
   static bool inlineIndexAhead(const Parser &p, std::size_t offset);
-  static BasicTableIndex<NamePart> inlineIndex(Parser &p, const DdlSyntax &ddl);
+  static BasicTableIndex<std::string> inlineIndex(Parser &p, const ModelDdl &ddl);
   static bool extendedDdl(Parser &p, std::optional<Statement> &out);
-  static void constraintTail(Parser &p, BasicConstraint<NamePart, QualifiedName> &constraint);
-  static bool tableOption(Parser &p, DdlSyntax &ddl);
+  static void constraintTail(Parser &p, BasicConstraint<std::string, std::vector<std::string>> &constraint);
+  static bool tableOption(Parser &p, ModelDdl &ddl);
   static bool extraQueryHint(Parser &p);
 };
 

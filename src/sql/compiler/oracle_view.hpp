@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler {
 void retainOracleViewBindingDiagnostics(Compilation &, ModelDdl &, std::size_t first);
-void validateOracleViewKeys(Compilation &, const DdlSyntax &, const ModelDdl &, const NameResolutionContext &,
+void validateOracleViewKeys(Compilation &, const ModelDdl &, const NameResolutionContext &,
                             const CatalogSnapshot *, const TableDefinition *existing = nullptr);
 void rememberOracleViewConstraints(TableDefinition &, const ModelDdl &);
 std::optional<Diagnostic> alterOracleViewConstraints(TableDefinition &, const ModelOracleView &);

@@ -43,7 +43,7 @@ bool FireboltParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::str
   return wrappedArrayType(type);
 }
 
-void FireboltParser::tableStorePrefix(DdlSyntax &ddl) {
+void FireboltParser::tableStorePrefix(ModelDdl &ddl) {
   if (!at("DIMENSION") && !at("FACT")) return;
   if (context_.options.extension == SqlExtension::FireboltCore)
     fail("Firebolt Core uses CREATE TABLE without a FACT or DIMENSION modifier");
@@ -56,7 +56,7 @@ void FireboltParser::tableStorePrefix(DdlSyntax &ddl) {
   layout.kindOrigin = keyword.range;
 }
 
-bool FireboltParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool FireboltParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.temporary || ddl.unlogged || ddl.orReplace || ddl.name.size() > 3)
     fail("Firebolt CREATE TABLE expects a managed table name");
@@ -65,7 +65,7 @@ bool FireboltParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     fail("CREATE TABLE CLONE is unavailable in Firebolt Core");
   if (eat("CLONE")) {
     ddl.fireboltTable->clone = true;
-    ddl.likeTable = referencedName(NameCompletionKind::Table);
+    ddl.likeTable = canon(referencedName(NameCompletionKind::Table));
     return true;
   }
   if (eat("(")) {
@@ -73,7 +73,9 @@ bool FireboltParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     if ((tokenKind == TokenKind::Word || tokenKind == TokenKind::Identifier) && (at(",", 1) || at(")", 1))) {
       do {
         syntaxNode();
-        ddl.columns.push_back(namePart());
+        const auto col = namePart();
+        ddl.columns.push_back(canon(col));
+        ddl.parseOrigins.ensure().columns.push_back(col.range);
       } while (eat(","));
     } else {
       do {
@@ -91,7 +93,7 @@ bool FireboltParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   return true;
 }
 
-void FireboltParser::primaryIndex(BasicFireboltTable<NamePart> &layout, FireboltPrimaryIndexAction action) {
+void FireboltParser::primaryIndex(BasicFireboltTable<std::string> &layout, FireboltPrimaryIndexAction action) {
   if (layout.primaryOrigin) fail("duplicate Firebolt PRIMARY INDEX clause");
   const auto begin = current().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, begin);
@@ -105,7 +107,7 @@ void FireboltParser::primaryIndex(BasicFireboltTable<NamePart> &layout, Firebolt
       if (layout.primaryIndex.size() >= context_.options.limits.columnsPerQuery)
         fail("Firebolt index key count exceeds the column limit", DiagnosticCode::ResourceLimit);
       const auto column = namePart();
-      layout.primaryIndex.push_back(column);
+      layout.primaryIndex.push_back(canon(column));
       layout.primaryOrigins.push_back(column.range);
     } while (eat(","));
     if (wrapped) expect(")");
@@ -114,7 +116,7 @@ void FireboltParser::primaryIndex(BasicFireboltTable<NamePart> &layout, Firebolt
   layout.primaryOrigin = {begin, previous().range.end};
 }
 
-void FireboltParser::tableLayout(DdlSyntax &ddl) {
+void FireboltParser::tableLayout(ModelDdl &ddl) {
   auto &layout = *ddl.fireboltTable;
   while (at("PRIMARY") || at("PARTITION") || (at("WITH") && at("(", 1))) {
     const auto begin = current().range.begin;
@@ -170,7 +172,7 @@ ExprId FireboltParser::storageParameter() {
   fail("expected a Firebolt storage option literal or identifier");
 }
 
-bool FireboltParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool FireboltParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("PRIMARY", 1) || !at("INDEX", 2) ||
       (!at("SET") && !at("DROP"))) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
@@ -180,7 +182,7 @@ bool FireboltParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
   return true;
 }
 
-bool FireboltParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool FireboltParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (at("COMPRESSION") || at("COMPRESSION_LEVEL")) {
     const bool codec = at("COMPRESSION");
     const auto begin = take().range.begin;
@@ -210,7 +212,7 @@ bool FireboltParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName>
   return true;
 }
 
-void FireboltParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void FireboltParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.name || constraint.deferrable || constraint.initiallyDeferred)
     fail("Firebolt UNIQUE and FOREIGN KEY constraints are unnamed and not deferrable");
   if (constraint.kind == ConstraintKind::ForeignKey) {

@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler {
 
-void Parser::oracleModifyConstraint(const DdlSyntax &table, BasicAlterAction<NamePart, QualifiedName> &action) {
+void Parser::oracleModifyConstraint(const ModelDdl &table, BasicAlterAction<std::string, std::vector<std::string>> &action) {
   const bool dameng = context_.options.extension == SqlExtension::Dameng;
   expect("MODIFY");
   action.kind = AlterKind::ModifyConstraint;
@@ -20,8 +20,13 @@ void Parser::oracleModifyConstraint(const DdlSyntax &table, BasicAlterAction<Nam
       expect("(");
       do {
         syntaxNode();
-        if (completionNameAhead()) noteTableColumn(table.name);
-        selector.columns.push_back(namePart());
+        if (completionNameAhead() && !table.name.empty()) {
+          auto &site = *nameCompletionProbe_;
+          site.kind = NameCompletionKind::TableColumn;
+          site.columnTable = table.name;
+          site.columnAlias = table.name.back();
+        }
+        selector.columns.push_back(canon(namePart()));
       } while (eat(","));
       expect(")");
     }
@@ -30,7 +35,7 @@ void Parser::oracleModifyConstraint(const DdlSyntax &table, BasicAlterAction<Nam
       cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, selector.origin);
   } else {
     expect("CONSTRAINT");
-    action.name = namePart();
+    action.name = canon(namePart());
     if (at(".")) fail("constraint names must be unqualified");
   }
 

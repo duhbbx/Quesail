@@ -241,14 +241,14 @@ Statement Parser::sqlServerTableDeclaration() {
   ModelTable variable;
   if (!sqlServerTableVariableName(variable, NameCompletionKind::None))
     fail("expected a local table variable");
-  for (std::size_t i = 0; i < variable.name.size(); ++i)
-    table.name.push_back({std::move(variable.name[i]), i == 0 && variable.nameFrontQuoted, variable.sourceNameOrigin});
+  table.name = variable.name;
+  table.nameOrigin = variable.sourceNameOrigin;
   eat("AS");
   expect("TABLE");
   sqlServerTableDefinition(table, false);
   return result;
 }
-void Parser::sqlServerTableDefinition(DdlSyntax &table, bool userDefinedType) {
+void Parser::sqlServerTableDefinition(ModelDdl &table, bool userDefinedType) {
   struct RestoreLocalTableMode {
     bool &active, prior;
     ~RestoreLocalTableMode() { active = prior; }
@@ -328,16 +328,17 @@ SqlServerHashBuckets Parser::sqlServerHashBuckets() {
   return {count, value};
 }
 
-BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &table, std::optional<std::size_t> column) {
+BasicSqlServerLocalIndex<std::string> Parser::sqlServerLocalIndex(const ModelDdl &table, std::optional<std::size_t> column) {
   syntaxNode();
   if (!context_.options.sqlServerAtLeast(12))
     fail("inline indexes require SQL Server 2014 or later", DiagnosticCode::UnsupportedVersion);
-  BasicSqlServerLocalIndex<NamePart> index;
+  BasicSqlServerLocalIndex<std::string> index;
   index.origin.begin = current().range.begin;
   index.inlineColumn = column;
   expect("INDEX");
-  index.name = namePart();
-  index.nameOrigin = index.name.range;
+  const auto indexName = namePart();
+  index.name = canon(indexName);
+  index.nameOrigin = indexName.range;
   const auto offer = [&](std::initializer_list<const char *> candidates) {
     if (completionNameAhead())
       nameCompletionProbe_->keywords.insert(nameCompletionProbe_->keywords.end(), candidates.begin(), candidates.end());
@@ -361,17 +362,16 @@ BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &
       syntaxNode();
       if (completionNameAhead()) {
         std::unordered_set<std::string_view> used;
-        for (const auto &item : index.keys) used.emplace(item.name.text);
-        for (const auto &item : index.included) used.emplace(item.name.text);
+        for (const auto &item : index.keys) used.emplace(item.name);
+        for (const auto &item : index.included) used.emplace(item.name);
         auto &available = nameCompletionProbe_->sqlServerLocalIndexColumns.emplace();
         for (const auto &field : table.definitions) {
           checkStop(context_);
-          const auto &name = field.name.text;
-          if (!used.count(name)) available.push_back(name);
+          if (!used.count(field.name)) available.push_back(field.name);
         }
       }
       const auto name = namePart();
-      auto &key = list.emplace_back(BasicSqlServerLocalIndex<NamePart>::Column{name, {}, name.range});
+      auto &key = list.emplace_back(BasicSqlServerLocalIndex<std::string>::Column{canon(name), {}, name.range});
       if (ordered) {
         if (!hash) offer({"ASC", "DESC"});
         if (eat("ASC")) key.descending = false;
@@ -384,8 +384,8 @@ BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &
   if (index.explicitKeys) {
     columns(index.keys, true);
   } else {
-    const auto &name = table.definitions.at(*column).name;
-    index.keys.push_back({name, {}, name.range});
+    const auto &field = table.definitions.at(*column);
+    index.keys.push_back({field.name, {}, field.origin});
   }
   if (hash) index.hashBuckets = sqlServerHashBuckets();
   if (!hash && !column && context_.options.sqlServerAtLeast(15) && index.clustering != PrimaryKeyClustering::Clustered)

@@ -33,11 +33,12 @@ bool VerticaParser::customAliasBoundary() const {
                               (at("ON") && at("PARTITION", 1)));
 }
 
-BasicVerticaProjection<NamePart>::Column VerticaParser::projectionColumn(std::size_t group) {
-  BasicVerticaProjection<NamePart>::Column column;
-  column.name = namePart();
+BasicVerticaProjection<std::string>::Column VerticaParser::projectionColumn(std::size_t group) {
+  BasicVerticaProjection<std::string>::Column column;
+  const auto rawName = namePart();
+  column.name = canon(rawName);
   column.storageGroup = group;
-  column.origin.begin = column.name.range.begin;
+  column.origin.begin = rawName.range.begin;
   projectionKeywords({"ENCODING", "ACCESSRANK"});
   if (eat("ENCODING")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
@@ -59,7 +60,7 @@ BasicVerticaProjection<NamePart>::Column VerticaParser::projectionColumn(std::si
   return column;
 }
 
-void VerticaParser::projectionRange(BasicVerticaProjection<NamePart> &projection, bool includeOn) {
+void VerticaParser::projectionRange(BasicVerticaProjection<std::string> &projection, bool includeOn) {
   CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
   if (includeOn) expect("ON");
   expect("PARTITION");
@@ -85,7 +86,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
   expect("PROJECTION");
   Statement statement;
   auto *ddl = &statement.ddl.emplace();
-  auto projection = std::make_shared<BasicVerticaProjection<NamePart>>();
+  auto projection = std::make_shared<BasicVerticaProjection<std::string>>();
   ddl->object = ObjectKind::Projection;
   ddl->verticaProjection = projection;
   projection->origin.begin = operation.range.begin;
@@ -99,22 +100,25 @@ std::optional<Statement> VerticaParser::dialectStatement() {
     projection->action = Action::Drop;
     projectionKeywords({"IF EXISTS"});
     ifExists(*ddl);
+    QualifiedName firstName;
     do {
       syntaxNode();
-      ddl->names.push_back(readName(true));
+      auto n = readName(true);
+      if (firstName.empty()) firstName = n;
+      ddl->names.push_back(canon(n));
     } while (eat(","));
-    ddl->name = ddl->names.front();
+    setDdlName(*ddl, context_.dialect, firstName);
     projectionKeywords({"RESTRICT", "CASCADE"});
     if (eat("CASCADE")) ddl->dropBehavior = DropBehavior::Cascade;
     else if (eat("RESTRICT")) ddl->dropBehavior = DropBehavior::Restrict;
   } else if (verb == "ALTER") {
     statement.kind = StatementKind::Alter;
-    ddl->name = readName(true);
+    setDdlName(*ddl, context_.dialect, readName(true));
     projectionKeywords({"RENAME TO", "ON PARTITION RANGE BETWEEN", "REMOVE PARTITION RANGE", "ENABLE", "DISABLE"});
     if (eat("RENAME")) {
       projection->action = Action::Rename;
       expect("TO");
-      projection->rename = namePart();
+      projection->rename = canon(namePart());
     } else if (eat("ENABLE")) projection->action = Action::Enable;
     else if (eat("DISABLE")) projection->action = Action::Disable;
     else if (eat("REMOVE")) {
@@ -128,7 +132,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
     statement.kind = StatementKind::Create;
     projectionKeywords({"IF NOT EXISTS"});
     ifNotExists(*ddl);
-    ddl->name = readName(false);
+    setDdlName(*ddl, context_.dialect, readName(false));
     projectionKeywords({"AS SELECT", "("});
     if (eat("(")) {
       std::size_t group = 0;

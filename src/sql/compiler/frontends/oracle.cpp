@@ -962,7 +962,7 @@ std::pair<std::string, int> OracleParser::binaryOperator() const {
     return {"LIKE", Parser::precedence("LIKE")};
   return Parser::binaryOperator();
 }
-bool OracleParser::customTableOption(DdlSyntax &) {
+bool OracleParser::customTableOption(ModelDdl &) {
   CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   bool consumed = false;
   auto skipBalanced = [&] {
@@ -1010,7 +1010,7 @@ bool OracleParser::customTableOption(DdlSyntax &) {
   }
   return consumed;
 }
-void OracleParser::customIndexTail(DdlSyntax &d) {
+void OracleParser::customIndexTail(ModelDdl &d) {
   if (context_.options.extension != SqlExtension::None) return;
   if (d.oracleIndex && d.oracleIndex->bitmap && eat("FROM")) {
     do {

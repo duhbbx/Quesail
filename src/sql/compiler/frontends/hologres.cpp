@@ -106,21 +106,21 @@ bool unsupportedKeyType(const SqlType &type, Property kind) {
 }
 } // namespace
 
-bool HologresParser::customTableOption(DdlSyntax &ddl) {
+bool HologresParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("WITH") || !at("(", 1)) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   tableProperties(ddl, take().range);
   return true;
 }
 
-bool HologresParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool HologresParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("SET") || !at("(", 1)) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   tableProperties(ddl, take().range);
   return true;
 }
 
-void HologresParser::tableProperties(DdlSyntax &ddl, SourceRange keyword) {
+void HologresParser::tableProperties(ModelDdl &ddl, SourceRange keyword) {
   if (ddl.hologresProperties) fail("duplicate Hologres table property clause");
   auto properties = std::make_shared<std::vector<HologresProperty>>();
   std::set<std::string, std::less<>> names;

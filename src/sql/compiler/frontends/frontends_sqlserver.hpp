@@ -24,7 +24,7 @@ public:
     hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const SQLServerParser &>(p).precedence(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<SQLServerParser &>(p).dialectRowSource(); };
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> &a0) { static_cast<SQLServerParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> &a0) { static_cast<SQLServerParser &>(p).customConstraintTail(a0); };
   }
 
 protected:
@@ -43,12 +43,12 @@ private:
   std::optional<Statement> extendedDdlStatement();
   bool dialectRowSourceAhead() const;
   ModelTable dialectRowSource();
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   ExprId specializedValue() override;
   void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
-  bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
-  bool customTableOption(DdlSyntax &) override;
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
+  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
+  bool customTableOption(ModelDdl &) override;
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   bool privilegeStatementAhead() const;
@@ -106,8 +106,8 @@ private:
   void pagination(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
   void dmlTop(Statement &);
-  bool customTableOption(DdlSyntax &) override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
+  bool customTableOption(ModelDdl &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
   void validateDialectStatement(const Statement &) override;
   void selectAfterProjections(SelectStatement &, bool);
   void typePrefix(BasicTypeSpec<std::vector<std::string>> &);
@@ -117,32 +117,32 @@ private:
 class SynapseParser final : public SQLServerParser {
 public:
   explicit SynapseParser(Compilation &c) : SQLServerParser(c) {
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<SynapseParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<SynapseParser &>(p).customConstraintTail(a0); };
     hooks_.ddl.validateColumnType = +[](Parser &p, const BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<SynapseParser &>(p).validateColumnType(a0); };
   }
 
 private:
   std::optional<Statement> dialectStatement() override;
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
+  bool createDialectDdl(Statement &, ModelDdl &) override;
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
   void validateColumnType(const BasicTypeSpec<std::vector<std::string>> &);
-  void layoutOptions(BasicSynapseTable<NamePart> &);
+  void layoutOptions(BasicSynapseTable<std::string> &);
 };
 class FabricWarehouseParser final : public SQLServerParser {
 public:
   explicit FabricWarehouseParser(Compilation &c) : SQLServerParser(c) {
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) { static_cast<FabricWarehouseParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<FabricWarehouseParser &>(p).customConstraintTail(a0); };
     hooks_.ddl.validateColumnType = +[](Parser &p, const BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<FabricWarehouseParser &>(p).validateColumnType(a0); };
     hooks_.query.selectAfterProjections = +[](Parser &p, SelectStatement & a0, bool a1) { static_cast<FabricWarehouseParser &>(p).selectAfterProjections(a0, a1); };
   }
 
 private:
-  bool createDialectDdl(Statement &, DdlSyntax &) override;
-  bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
+  bool createDialectDdl(Statement &, ModelDdl &) override;
+  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
   void validateDialectStatement(const Statement &) override;
   void validateColumnType(const BasicTypeSpec<std::vector<std::string>> &);
-  void validateColumn(const BasicColumnSpec<NamePart, QualifiedName> &, bool adding);
+  void validateColumn(const BasicColumnSpec<std::string, std::vector<std::string>> &, bool adding);
   void selectAfterProjections(SelectStatement &, bool embedded);
   std::optional<Statement> dialectStatement() override;
   void queryTail(SelectStatement &) override;

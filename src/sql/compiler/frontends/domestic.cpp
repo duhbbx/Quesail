@@ -4,7 +4,7 @@
 #include <charconv>
 
 namespace quesail::sql::compiler {
-bool YashanParser::tableLayout(DdlSyntax &ddl, bool altering) {
+bool YashanParser::tableLayout(ModelDdl &ddl, bool altering) {
   if (ddl.object != ObjectKind::Table) return false;
   const bool creation = !altering && (at("ORGANIZATION") || (at("ORDER") && at("BY", 1)));
   const bool maintenance = (at("ENABLE") || at("DISABLE")) &&
@@ -26,8 +26,10 @@ bool YashanParser::tableLayout(DdlSyntax &ddl, bool altering) {
     if (!layout.sortColumns.empty()) fail("duplicate YashanDB table sort definition");
     const auto begin = previous().range.begin;
     expect("BY");
-    columnList(layout.sortColumns);
-    for (const auto &key : layout.sortColumns) layout.sortColumnOrigins.push_back(key.range);
+    std::vector<NamePart> sortCols;
+    columnList(sortCols);
+    layout.sortColumns = canon(sortCols);
+    for (const auto &key : sortCols) layout.sortColumnOrigins.push_back(key.range);
     while (at("ASC") || at("DESC") || at("NULLS")) {
       if (eat("NULLS")) {
         if (layout.sortNullsFirst) fail("duplicate NULLS option in YashanDB table sort");
@@ -73,24 +75,24 @@ bool YashanParser::tableLayout(DdlSyntax &ddl, bool altering) {
   return true;
 }
 
-bool YashanParser::customTableOption(DdlSyntax &ddl) {
+bool YashanParser::customTableOption(ModelDdl &ddl) {
   return tableLayout(ddl, false);
 }
 
-bool YashanParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool YashanParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   return tableLayout(ddl, true);
 }
 
-void KwDbParser::tableStorePrefix(DdlSyntax &ddl) {
+void KwDbParser::tableStorePrefix(ModelDdl &ddl) {
   if (at("TS") && at("DATABASE", 1)) ddl.emplaceExt<KwDbTimeSeriesDatabase>().origin = take().range;
 }
 
-bool KwDbParser::createDialectNamespace(DdlSyntax &ddl) {
+bool KwDbParser::createDialectNamespace(ModelDdl &ddl) {
   if (!ddl.hasExt<KwDbTimeSeriesDatabase>()) return false;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (ddl.orReplace || ddl.unique || ddl.temporary || ddl.unlogged)
     fail("invalid KWDB time-series database modifier");
-  ddl.name.push_back(namePart());
+  setDdlName(ddl, context_.dialect, {namePart()});
   auto &database = ddl.ensureExt<KwDbTimeSeriesDatabase>();
   if (eat("RETENTIONS")) database.retention = retention();
   if (eat("PARTITION")) {
@@ -141,7 +143,7 @@ KwDbRetention KwDbParser::retention() {
   return {amount, parsedUnit, {token.range.begin, previous().range.end}};
 }
 
-bool KwDbParser::customTableOption(DdlSyntax &ddl) {
+bool KwDbParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("TAGS") || at("ATTRIBUTES") || (at("PRIMARY") && (at("TAGS", 1) || at("ATTRIBUTES", 1))))) return false;
   if (ddl.kwDbTimeSeriesTable) fail("duplicate or misplaced KWDB tag clause");
@@ -158,8 +160,10 @@ bool KwDbParser::customTableOption(DdlSyntax &ddl) {
   expect(")");
   expect("PRIMARY");
   if (!eat("TAGS")) expect("ATTRIBUTES");
-  columnList(table.primaryTags);
-  for (const auto &tag : table.primaryTags) table.primaryTagOrigins.push_back(tag.range);
+  std::vector<NamePart> primaryTagParts;
+  columnList(primaryTagParts);
+  table.primaryTags = canon(primaryTagParts);
+  for (const auto &tag : primaryTagParts) table.primaryTagOrigins.push_back(tag.range);
   if (eat("RETENTIONS")) table.retention = retention();
   if (eat("COMMENT")) {
     eat("=");

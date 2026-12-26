@@ -106,7 +106,7 @@ void CockroachParser::indexFlags(ModelTable &source) {
   source.cockroachHints = std::move(flags);
 }
 
-void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) {
+void CockroachParser::indexStorage(ModelDdl &ddl, CockroachIndexSyntax &index) {
   const auto cstBegin = current().range.begin;
   const auto canonical = [&](const NamePart &part) {
     return canonicalIdentifier(context_.dialect, part.text, part.quoted);
@@ -136,7 +136,12 @@ void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) 
   else if (eat("COVERING")) index.stored = CockroachStoredColumns::Covering;
   else if (eat("INCLUDE")) index.stored = CockroachStoredColumns::Include;
   if (index.stored != CockroachStoredColumns::None) {
-    columnList(ddl.includeColumns);
+    std::vector<NamePart> incl;
+    columnList(incl);
+    ddl.includeColumns = canon(incl);
+    auto &origins = ddl.parseOrigins.ensure().includeColumns;
+    origins.clear();
+    for (const auto &part : incl) origins.push_back(part.range);
     if (at("STORING") || at("COVERING") || at("INCLUDE"))
       fail("duplicate stored column clause");
   }
@@ -186,7 +191,7 @@ void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) 
       auto option = postgresIndexOption(true);
       if (option.name.size() != 1 || option.argument.kind == TokenKind::End)
         fail("索引存储参数需要名称和值");
-      ddl.postgresIndexStorage.push_back(std::move(option));
+      ddl.postgresIndexStorage.push_back({canon(option.name), std::move(option.argument)});
     }
   } while (eat(","));
   expect(")");
@@ -194,7 +199,7 @@ void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) 
     cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
 }
 
-bool CockroachParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool CockroachParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   if (ddl.orReplace || ddl.temporary || ddl.unlogged || ddl.globalTemporary)
     fail("CockroachDB CREATE INDEX 不接受替换、临时或无日志修饰符");
@@ -202,7 +207,7 @@ bool CockroachParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.cockroachIndex) *index = *ddl.cockroachIndex;
   else index->origin = previous().range;
   expect("ON");
-  ddl.indexedTable = referencedName(NameCompletionKind::IndexRelation);
+  setDdlIndexedTable(ddl, context_.dialect, referencedName(NameCompletionKind::IndexRelation));
   auto kind = index->prefix;
   if (at("USING")) {
     if (kind != CockroachIndexPrefix::Ordinary)
@@ -215,12 +220,12 @@ bool CockroachParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     if (kind == CockroachIndexPrefix::Ordinary && method != "btree")
       context_.report(DiagnosticCode::UnsupportedSyntax, part.range,
                       method == "hash" ? "CockroachDB 的 USING HASH 应放在索引键列表之后" : "CockroachDB 不支持该索引访问方法");
-    ddl.indexMethod.push_back(part);
+    ddl.indexMethod.push_back(method);
   }
   expect("(");
   do {
     syntaxNode();
-    StandaloneIndexElement<QualifiedName> key;
+    StandaloneIndexElement<std::vector<std::string>> key;
     key.expression = postgresIndexExpression();
     requireScalar(key.expression);
     if (completionNameAhead()) {
@@ -232,7 +237,7 @@ bool CockroachParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     }
     if (!at("ASC") && !at("DESC") && !at("NULLS") &&
         (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier))
-      key.operatorClass.push_back(namePart());
+      key.operatorClass.push_back(canon(namePart()));
     key.descending = eat("DESC");
     if (!key.descending) eat("ASC");
     if (eat("NULLS")) {
@@ -282,38 +287,49 @@ void CockroachParser::indexVisibility(CockroachIndexSyntax &index) {
 
 // In db.schema.table@index the left side identifies a table, not a schema.
 // Keep ordinary qualified index names in the shared DDL name slots.
-void CockroachParser::indexTarget(QualifiedName &name, DdlSyntax &ddl, CockroachIndexSyntax &index) {
+void CockroachParser::indexTarget(std::vector<std::string> &name, SourceRange &nameOrigin, ModelDdl &ddl, CockroachIndexSyntax &index) {
   if (name.empty() || name.size() > 3) fail("索引或表名最多允许三级限定");
   auto &target = index.targets.emplace_back();
-  target.origin.begin = name.front().range.begin;
+  target.origin.begin = nameOrigin.begin;
   if (eat("@")) {
     if (completionNameAhead()) {
-      noteTableColumn(name);
+      ModelTable ownerTable;
+      ownerTable.name = name;
+      noteTableColumn(ownerTable);
       nameCompletionProbe_->kind = NameCompletionKind::PostgresTableIndexName;
     }
-    for (const auto &part : name)
-      target.owner.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
-    if (index.targets.size() == 1) ddl.indexedTable = std::move(name);
-    name = {namePart(true)};
+    target.owner = name;
+    if (index.targets.size() == 1) {
+      ddl.indexedTable = std::move(name);
+      ddl.parseOrigins.ensure().indexedTable = nameOrigin;
+    }
+    const auto part = namePart(true);
+    name = {canon(part)};
+    nameOrigin = part.range;
   }
   if (index.targets.size() > 1) ddl.indexedTable.clear();
-  target.origin.end = name.back().range.end;
+  target.origin.end = nameOrigin.end;
 }
 
-bool CockroachParser::dropDialectDdl(DdlSyntax &ddl) {
+bool CockroachParser::dropDialectDdl(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   if (ddl.temporary) fail("DROP INDEX 不支持 TEMPORARY");
   auto index = std::make_shared<CockroachIndexSyntax>();
   index->origin = previous().range;
   ddl.postgresIndexConcurrently = eat("CONCURRENTLY");
   ifExists(ddl);
+  SourceRange firstOrigin;
   do {
     syntaxNode();
-    auto name = qualifiedName();
-    indexTarget(name, ddl, *index);
+    auto raw = qualifiedName();
+    SourceRange origin = raw.empty() ? SourceRange{} : SourceRange{raw.front().range.begin, raw.back().range.end};
+    auto name = canon(raw);
+    indexTarget(name, origin, ddl, *index);
+    if (ddl.names.empty()) firstOrigin = origin;
     ddl.names.push_back(std::move(name));
   } while (eat(","));
   ddl.name = ddl.names.front();
+  ddl.nameOrigin = firstOrigin;
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"CASCADE", "RESTRICT"};
   if (eat("CASCADE")) ddl.dropBehavior = DropBehavior::Cascade;
   else if (eat("RESTRICT")) ddl.dropBehavior = DropBehavior::Restrict;
@@ -322,20 +338,20 @@ bool CockroachParser::dropDialectDdl(DdlSyntax &ddl) {
   return true;
 }
 
-void CockroachParser::commentDialectTarget(DdlSyntax &ddl) {
+void CockroachParser::commentDialectTarget(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return;
   auto index = std::make_shared<CockroachIndexSyntax>();
-  indexTarget(ddl.name, ddl, *index);
+  indexTarget(ddl.name, ddl.nameOrigin, ddl, *index);
   index->origin = index->targets.front().origin;
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"IS"};
   ddl.cockroachIndex = std::move(index);
 }
 
-bool CockroachParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool CockroachParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   auto index = std::make_shared<CockroachIndexSyntax>();
-  index->origin = ddl.name.front().range;
-  indexTarget(ddl.name, ddl, *index);
+  index->origin = ddl.nameOrigin;
+  indexTarget(ddl.name, ddl.nameOrigin, ddl, *index);
   if (completionNameAhead())
     nameCompletionProbe_->keywords = {"RENAME TO", "VISIBLE", "NOT VISIBLE", "INVISIBLE", "VISIBILITY"};
   if (eat("RENAME")) {
@@ -721,7 +737,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
   return PostgreSQLParser::dialectStatement();
 }
 
-bool CockroachParser::customTableElement(DdlSyntax &) {
+bool CockroachParser::customTableElement(ModelDdl &) {
   auto skipBalancedParens = [&]() {
     expect("(");
     std::size_t depth = 1;
@@ -875,7 +891,7 @@ bool CockroachParser::customTableElement(DdlSyntax &) {
   return false;
 }
 
-bool CockroachParser::customTableOption(DdlSyntax &d) {
+bool CockroachParser::customTableOption(ModelDdl &d) {
   auto skipBalancedParens = [&]() {
     expect("(");
     std::size_t depth = 1;
@@ -925,7 +941,7 @@ bool CockroachParser::customTableOption(DdlSyntax &d) {
   return PostgreSQLParser::customTableOption(d);
 }
 
-bool CockroachParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &col) {
+bool CockroachParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &col) {
   if (at("AS") && at("(", 1)) {
     take();
     expect("(");
@@ -1060,7 +1076,7 @@ std::pair<std::string, int> CockroachParser::binaryOperator() const {
   return PostgreSQLParser::binaryOperator();
 }
 
-bool CockroachParser::customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &col) {
+bool CockroachParser::customIdentityOptions(BasicColumnSpec<std::string, std::vector<std::string>> &col) {
   if (!eat("(")) return false;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
   while (!at(")") && current().kind != TokenKind::End) {

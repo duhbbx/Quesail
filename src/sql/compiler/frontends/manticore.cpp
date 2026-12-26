@@ -32,7 +32,7 @@ ExprId ManticoreParser::specializedValue() {
                {{"MATCH", false, token.range}}, {value});
 }
 
-bool ManticoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool ManticoreParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!(at("INDEXED") || at("STORED") || at("ATTRIBUTE"))) return false;
   if (column.type.name.size() != 1) return false;
   const auto type = asciiUpper(column.type.name.front());
@@ -49,7 +49,7 @@ bool ManticoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
   return true;
 }
 
-bool ManticoreParser::customTableOption(DdlSyntax &ddl) {
+bool ManticoreParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || current().kind != TokenKind::Word ||
       !at("=", 1) || !tableOption(asciiUpper(current().value))) return false;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);

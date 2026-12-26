@@ -49,7 +49,7 @@ Statement CqlParser::indexStatement() {
       expect("EXISTS");
       ddl.ifExists = true;
     }
-    ddl.name = qualifiedName();
+    setDdlName(ddl, context_.dialect, qualifiedName());
     if (ddl.name.size() > 2) fail("CQL index names allow one keyspace qualifier");
     index.origin.end = previous().range.end;
     return statement;
@@ -59,9 +59,9 @@ Statement CqlParser::indexStatement() {
   index.custom = eat("CUSTOM");
   expect("INDEX");
   ifNotExists(ddl);
-  if (!at("ON")) ddl.name.push_back(namePart());
+  if (!at("ON")) { const auto n = namePart(); ddl.name.push_back(canon(n)); ddl.nameOrigin = n.range; }
   expect("ON");
-  ddl.indexedTable = referencedName(NameCompletionKind::Table);
+  setDdlIndexedTable(ddl, context_.dialect, referencedName(NameCompletionKind::Table));
   if (ddl.indexedTable.size() > 2) fail("CQL index tables allow one keyspace qualifier");
   expect("(");
   if (eat("(")) {
@@ -69,8 +69,8 @@ Statement CqlParser::indexStatement() {
       fail("only ScyllaDB supports local secondary index syntax");
     do {
       syntaxNode();
-      noteTableColumn(ddl.indexedTable, {});
-      index.localPartition.push_back(namePart());
+      noteTableColumn(ddl.indexedTable);
+      index.localPartition.push_back(canon(namePart()));
     } while (eat(","));
     expect(")");
     expect(",");
@@ -86,10 +86,10 @@ Statement CqlParser::indexStatement() {
       else if (eat("FULL")) selector = CqlIndexSelector::Full;
     }
     if (selector != CqlIndexSelector::Column) expect("(");
-    noteTableColumn(ddl.indexedTable, {});
+    noteTableColumn(ddl.indexedTable);
     const auto field = namePart();
     if (selector != CqlIndexSelector::Column) expect(")");
-    index.targets.push_back({field, selector, {begin, previous().range.end}});
+    index.targets.push_back({canon(field), selector, {begin, previous().range.end}});
     if (index.targets.size() >= context_.options.limits.columnsPerQuery && at(","))
       fail("CQL index target count exceeds the column limit", DiagnosticCode::ResourceLimit);
   } while (eat(","));

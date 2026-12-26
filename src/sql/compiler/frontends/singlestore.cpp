@@ -5,13 +5,13 @@
 
 namespace quesail::sql::compiler {
 namespace {
-auto editLayout(DdlSyntax &ddl) {
-  return ddl.singleStoreLayout ? std::make_shared<BasicSingleStoreLayout<NamePart>>(*ddl.singleStoreLayout)
-                               : std::make_shared<BasicSingleStoreLayout<NamePart>>();
+auto editLayout(ModelDdl &ddl) {
+  return ddl.singleStoreLayout ? std::make_shared<BasicSingleStoreLayout<std::string>>(*ddl.singleStoreLayout)
+                               : std::make_shared<BasicSingleStoreLayout<std::string>>();
 }
 } // namespace
 
-void SingleStoreParser::tableStorePrefix(DdlSyntax &ddl) {
+void SingleStoreParser::tableStorePrefix(ModelDdl &ddl) {
   if (!at("ROWSTORE") && !at("REFERENCE")) return;
   auto layout = editLayout(ddl);
   layout->prefix.begin = current().range.begin;
@@ -31,9 +31,9 @@ void SingleStoreParser::tableStorePrefix(DdlSyntax &ddl) {
   ddl.singleStoreLayout = std::move(layout);
 }
 
-BasicSingleStoreKey<NamePart> SingleStoreParser::distributionKey(bool shard, std::size_t begin) {
-  BasicSingleStoreKey<NamePart> key;
-  if (!at("(") && !at("USING")) key.name = namePart();
+BasicSingleStoreKey<std::string> SingleStoreParser::distributionKey(bool shard, std::size_t begin) {
+  BasicSingleStoreKey<std::string> key;
+  if (!at("(") && !at("USING")) key.name = canon(namePart());
   const auto readMethod = [&] {
     if (!shard || key.method) fail("unexpected SingleStore key USING clause");
     if (eat("HASH")) key.method = TableIndexMethod::Hash;
@@ -47,7 +47,7 @@ BasicSingleStoreKey<NamePart> SingleStoreParser::distributionKey(bool shard, std
     if (key.columns.size() >= context_.options.limits.columnsPerQuery)
       fail("SingleStore key column limit exceeded", DiagnosticCode::ResourceLimit);
     const auto column = namePart();
-    key.columns.push_back(column);
+    key.columns.push_back(canon(column));
     key.columnOrigins.push_back(column.range);
     if (!shard) {
       if (eat("DESC")) key.descending.push_back(true);
@@ -62,7 +62,7 @@ BasicSingleStoreKey<NamePart> SingleStoreParser::distributionKey(bool shard, std
   return key;
 }
 
-bool SingleStoreParser::customTableElement(DdlSyntax &ddl) {
+bool SingleStoreParser::customTableElement(ModelDdl &ddl) {
   const bool namedShard = at("CONSTRAINT") &&
       ((at("SHARD", 1) && at("KEY", 2)) || (at("SHARD", 2) && at("KEY", 3)));
   const bool shard = namedShard || (at("SHARD") && at("KEY", 1));
@@ -75,7 +75,7 @@ bool SingleStoreParser::customTableElement(DdlSyntax &ddl) {
   if (group) {
     if (layout->columnGroup) fail("duplicate SingleStore COLUMN GROUP");
     expect("GROUP");
-    if (!at("(")) layout->columnGroupName = namePart();
+    if (!at("(")) layout->columnGroupName = canon(namePart());
     expect("(");
     expect("*");
     expect(")");
@@ -83,9 +83,9 @@ bool SingleStoreParser::customTableElement(DdlSyntax &ddl) {
   } else {
     auto &key = shard ? layout->shard : layout->sort;
     if (key) fail(shard ? "duplicate SingleStore SHARD KEY" : "duplicate SingleStore SORT KEY");
-    std::optional<NamePart> constraint;
+    std::optional<std::string> constraint;
     if (namedShard) {
-      if (!at("SHARD")) constraint = namePart();
+      if (!at("SHARD")) constraint = canon(namePart());
       expect("SHARD");
     }
     expect("KEY");
@@ -97,7 +97,7 @@ bool SingleStoreParser::customTableElement(DdlSyntax &ddl) {
   return true;
 }
 
-bool SingleStoreParser::customTableOption(DdlSyntax &ddl) {
+bool SingleStoreParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   using Option = SingleStoreTableOptionKind;
   std::optional<Option> option;
@@ -123,7 +123,7 @@ bool SingleStoreParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool SingleStoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool SingleStoreParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("SERIES")) return false;
   if (column.singleStoreSeriesTimestamp) fail("duplicate SingleStore SERIES TIMESTAMP");
   const auto begin = previous().range.begin;

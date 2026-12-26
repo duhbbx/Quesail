@@ -3,7 +3,7 @@
 
 namespace quesail::sql::compiler {
 
-bool GoldenDbParser::takeGlobalIndexPrefix(DdlSyntax &ddl) {
+bool GoldenDbParser::takeGlobalIndexPrefix(ModelDdl &ddl) {
   if (!at("GLOBAL") || !(at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) return false;
   const auto tok = take();
   if (cstRecorder_ && tok.range.end > tok.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectClause, tok.range);
@@ -11,7 +11,7 @@ bool GoldenDbParser::takeGlobalIndexPrefix(DdlSyntax &ddl) {
   return true;
 }
 
-bool GoldenDbParser::customTableElement(DdlSyntax &ddl) {
+bool GoldenDbParser::customTableElement(ModelDdl &ddl) {
   if (!at("GLOBAL") || !(at("INDEX", 1) || (at("UNIQUE", 1) && at("INDEX", 2)))) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
   take();
@@ -21,7 +21,7 @@ bool GoldenDbParser::customTableElement(DdlSyntax &ddl) {
   return true;
 }
 
-bool GoldenDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool GoldenDbParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("KEY")) return false;
   if (cstRecorder_ && previous().range.end > previous().range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConstraintDef, previous().range);
   auto &key = column.constraints.emplace_back();
@@ -31,7 +31,7 @@ bool GoldenDbParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName>
   return true;
 }
 
-bool GoldenDbParser::customTableOption(DdlSyntax &ddl) {
+bool GoldenDbParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("DISTRIBUTED") || !at("BY", 1)) return false;
   if (ddl.goldenDistribution) fail("duplicate GoldenDB distribution");
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);
@@ -45,8 +45,9 @@ bool GoldenDbParser::customTableOption(DdlSyntax &ddl) {
   do {
     if (distribution.keys.size() >= context_.options.limits.columnsPerQuery)
       fail("GoldenDB distribution key count exceeds the limit", DiagnosticCode::ResourceLimit);
-    distribution.keys.push_back(namePart());
-    distribution.keyOrigins.push_back(distribution.keys.back().range);
+    const auto key = namePart();
+    distribution.keys.push_back(canon(key));
+    distribution.keyOrigins.push_back(key.range);
   } while (eat(","));
   expect(")");
   expect("(");
@@ -55,7 +56,7 @@ bool GoldenDbParser::customTableOption(DdlSyntax &ddl) {
       fail("GoldenDB shard group count exceeds the limit", DiagnosticCode::ResourceLimit);
     auto &shard = distribution.shards.emplace_back();
     shard.origin.begin = current().range.begin;
-    shard.group = namePart();
+    shard.group = canon(namePart());
     if (distribution.range) {
       expect("VALUES");
       expect("LESS");

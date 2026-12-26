@@ -58,6 +58,7 @@ struct Db2BusinessPortion {
 template<class Name> struct BasicDb2BusinessPeriod {
   Name start, end;
   SourceRange origin;
+  SourceRange startOrigin = {}, endOrigin = {};
 };
 struct Db2LockTimeoutSetting {
   std::optional<int> seconds; // -1 waits indefinitely, 0 returns immediately.

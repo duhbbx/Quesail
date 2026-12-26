@@ -230,15 +230,15 @@ void RedshiftParser::queryTail(SelectStatement &query) {
   }
 }
 
-bool RedshiftParser::customTableOption(DdlSyntax &ddl) {
+bool RedshiftParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("DISTSTYLE") || at("DISTKEY") || at("SORTKEY") || at("COMPOUND") ||
         at("INTERLEAVED") || at("BACKUP") || at("ENCODE"))) return false;
   const auto begin = current().range.begin;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, begin);
   // Options are parsed once and the resulting syntax payload is immutable.
-  auto layout = ddl.redshiftLayout ? std::make_shared<BasicRedshiftLayout<NamePart>>(*ddl.redshiftLayout)
-                                  : std::make_shared<BasicRedshiftLayout<NamePart>>();
+  auto layout = ddl.redshiftLayout ? std::make_shared<BasicRedshiftLayout<std::string>>(*ddl.redshiftLayout)
+                                  : std::make_shared<BasicRedshiftLayout<std::string>>();
   if (!ddl.redshiftLayout) layout->origin.begin = begin;
   if (eat("DISTSTYLE")) {
     if (layout->distribution) fail("duplicate Redshift DISTSTYLE clause");
@@ -252,7 +252,7 @@ bool RedshiftParser::customTableOption(DdlSyntax &ddl) {
   } else if (eat("DISTKEY")) {
     if (layout->distributionKey) fail("duplicate Redshift DISTKEY clause");
     expect("(");
-    layout->distributionKey = namePart();
+    layout->distributionKey = canon(namePart());
     expect(")");
   } else if (eat("BACKUP")) {
     if (layout->backup) fail("duplicate Redshift BACKUP clause");
@@ -270,7 +270,9 @@ bool RedshiftParser::customTableOption(DdlSyntax &ddl) {
     if (!compound && !interleaved && eat("AUTO")) layout->sortStyle = RedshiftSortStyle::Auto;
     else {
       layout->sortStyle = interleaved ? RedshiftSortStyle::Interleaved : RedshiftSortStyle::Compound;
-      columnList(layout->sortKeys);
+      std::vector<NamePart> sortKeys;
+      columnList(sortKeys);
+      layout->sortKeys = canon(sortKeys);
     }
   }
   layout->origin.end = previous().range.end;
@@ -729,7 +731,7 @@ void SnowflakeParser::tableRevisionAfterAlias(ModelTable &table, bool) {
   fail("Snowflake Time Travel must precede the relation alias");
 }
 
-bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+bool SnowflakeParser::alterDialectDdl(Statement &s, ModelDdl &d) {
   if (d.object != ObjectKind::Table) return false;
   auto wordAt = [&](std::size_t i) -> std::string {
     return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
@@ -764,18 +766,20 @@ bool SnowflakeParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   return true;
 }
 
-bool SnowflakeParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool SnowflakeParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (!at("CLONE") || (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::Schema &&
                        ddl.object != ObjectKind::Database)) return false;
   if (ddl.orReplace && ddl.ifNotExists) fail("Snowflake CREATE CLONE cannot combine OR REPLACE and IF NOT EXISTS");
   if (ddl.unlogged || ddl.unique || (ddl.temporary && ddl.object != ObjectKind::Table))
     fail("invalid prefix for Snowflake CREATE CLONE");
-  auto clone = std::make_shared<BasicSnowflakeClone<QualifiedName>>();
+  auto clone = std::make_shared<BasicSnowflakeClone<std::vector<std::string>>>();
   clone->origin.begin = take().range.begin;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, clone->origin.begin);
   const auto nameKind = ddl.object == ObjectKind::Table ? NameCompletionKind::Table :
       ddl.object == ObjectKind::Schema ? NameCompletionKind::Schema : NameCompletionKind::Database;
-  clone->source = referencedName(nameKind);
+  const auto sourceName = referencedName(nameKind);
+  clone->source = canon(sourceName);
+  if (!sourceName.empty()) clone->sourceOrigin = {sourceName.front().range.begin, sourceName.back().range.end};
   const std::size_t parts = ddl.object == ObjectKind::Table ? 3 : ddl.object == ObjectKind::Schema ? 2 : 1;
   if (clone->source.size() > parts || ddl.name.size() > parts)
     fail("Snowflake clone name has too many qualifiers");
@@ -1186,7 +1190,7 @@ ModelTable SnowflakeParser::dialectRowSource() {
   return source;
 }
 
-void SnowflakeParser::tableStorePrefix(DdlSyntax &d) {
+void SnowflakeParser::tableStorePrefix(ModelDdl &d) {
   while (eat("TRANSIENT") || eat("SCOPED") || eat("VOLATILE") ||
          eat("LOCAL") || eat("GLOBAL") || eat("TEMP") || eat("TEMPORARY")) {
     const auto w = asciiUpper(previous().value);
@@ -1194,7 +1198,7 @@ void SnowflakeParser::tableStorePrefix(DdlSyntax &d) {
   }
 }
 
-bool SnowflakeParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) {
+bool SnowflakeParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) {
   auto skipBalancedParen = [&]() {
     if (!eat("(")) return;
     int depth = 1;

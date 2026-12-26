@@ -90,7 +90,7 @@ SqlServerIndexWait Parser::sqlServerLowPriorityWait() {
   return {static_cast<unsigned>(duration), minutes, abort};
 }
 
-void Parser::sqlServerAlterIndex(DdlSyntax &ddl) {
+void Parser::sqlServerAlterIndex(ModelDdl &ddl) {
   auto result = std::make_shared<SqlServerAlterIndex>();
   auto *probe = nameCompletionProbe_;
   const auto atProbe = [&] { return probe && probe->offset == current().range.begin; };
@@ -131,22 +131,22 @@ void Parser::sqlServerAlterIndex(DdlSyntax &ddl) {
     noteReferencedName(NameCompletionKind::SqlServerAlterIndexName);
     words({"ALL"});
   }
-  if (!eat("ALL")) ddl.name.push_back(namePart());
+  if (!eat("ALL")) setDdlName(ddl, context_.dialect, {namePart()});
   keyword("ON");
   noteReferencedName(NameCompletionKind::SqlServerAlterIndexRelation);
-  ddl.indexedTable.push_back(namePart());
+  QualifiedName indexedTable;
+  indexedTable.push_back(namePart());
   while (eat(".")) {
-    if (ddl.indexedTable.size() >= 3)
+    if (indexedTable.size() >= 3)
       fail("ALTER INDEX relation accepts up to three name components");
-    if (ddl.indexedTable.size() == 1 && at("."))
-      ddl.indexedTable.push_back({"", false, current().range});
+    if (indexedTable.size() == 1 && at("."))
+      indexedTable.push_back({"", false, current().range});
     else
-      ddl.indexedTable.push_back(namePart(true));
+      indexedTable.push_back(namePart(true));
   }
+  setDdlIndexedTable(ddl, context_.dialect, indexedTable);
   if (indexSite && probe->kind == NameCompletionKind::SqlServerAlterIndexName)
-    for (const auto &part : ddl.indexedTable)
-      probe->columnTable.push_back(canonicalIdentifier(context_.dialect,
-          part.text, part.quoted));
+    probe->columnTable = ddl.indexedTable;
 
   result->origin.begin = current().range.begin;
   result->action = static_cast<Action>(select(actions, "expected an ALTER INDEX action"));

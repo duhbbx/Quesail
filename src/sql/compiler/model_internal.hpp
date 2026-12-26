@@ -374,7 +374,7 @@ private:
                                   const Visible &visible, const Frames &outer);
   QueryId lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vector<std::string>> &macro,
                               const Statement &body, const Ctes &ctes, const Frames &outer);
-  void lowerPostgresSchemaElements(const PgNamespaceSyntax &syntax, ModelDdl &ddl);
+  void lowerPostgresSchemaElements(const ModelPgNamespace &syntax, ModelDdl &ddl);
 
   [[noreturn]] void limit(const char *message) {
     c.report(DiagnosticCode::ResourceLimit, {}, message);

@@ -100,35 +100,45 @@ bool CqlParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>>
   return true;
 }
 
-bool CqlParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool CqlParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!eat("STATIC")) return false;
   if (column.cqlStatic) fail("duplicate CQL STATIC column modifier");
   column.cqlStatic = true;
   return true;
 }
 
-bool CqlParser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
+bool CqlParser::customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind != ConstraintKind::PrimaryKey) return false;
   expect("(");
-  if (at("(")) columnList(constraint.columns);
-  else constraint.columns.push_back(namePart());
+  if (at("(")) {
+    std::vector<NamePart> cols;
+    columnList(cols);
+    constraint.columns = canon(cols);
+    for (const auto &col : cols) constraint.columnOrigins.push_back(col.range);
+  } else {
+    const auto col = namePart();
+    constraint.columns.push_back(canon(col));
+    constraint.columnOrigins.push_back(col.range);
+  }
   constraint.cqlPartitionCount = constraint.columns.size();
   while (eat(",")) {
     if (constraint.columns.size() >= context_.options.limits.columnsPerQuery)
       fail("CQL primary key column limit exceeded", DiagnosticCode::ResourceLimit);
-    constraint.columns.push_back(namePart());
+    const auto col = namePart();
+    constraint.columns.push_back(canon(col));
+    constraint.columnOrigins.push_back(col.range);
   }
   expect(")");
   return true;
 }
 
-void CqlParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &constraint) {
+void CqlParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (constraint.kind != ConstraintKind::PrimaryKey)
     fail("CQL table key constraints use PRIMARY KEY");
   if (!constraint.cqlPartitionCount) constraint.cqlPartitionCount = 1;
 }
 
-bool CqlParser::customTableOption(DdlSyntax &ddl) {
+bool CqlParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("WITH") ||
       (!at("CLUSTERING", 1) && !at("DEFAULT_TIME_TO_LIVE", 1))) return false;
   if (ddl.cqlLayout) fail("duplicate CQL table property list");
@@ -147,7 +157,7 @@ bool CqlParser::customTableOption(DdlSyntax &ddl) {
         const auto field = namePart();
         const bool descending = eat("DESC");
         if (!descending) eat("ASC");
-        layout.clusteringOrder.push_back({field, descending, field.range});
+        layout.clusteringOrder.push_back({canon(field), descending, field.range});
       } while (eat(","));
       expect(")");
     } else {

@@ -180,7 +180,7 @@ Parser::DmlGrammar OceanBaseOracleParser::dmlGrammar() const {
   return grammar;
 }
 
-bool OceanBaseOracleParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool OceanBaseOracleParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::TableGroup && eat("ADD")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, previous().range.begin);
     if (ddl.name.size() != 1) fail("TABLEGROUP names are unqualified");
@@ -190,7 +190,7 @@ bool OceanBaseOracleParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       const auto begin = current().range.begin;
       auto table = referencedName(NameCompletionKind::Table);
       if (table.size() > 2) fail("a table group member allows at most one schema qualifier");
-      ddl.oceanBaseTableGroupMembers.push_back({std::move(table), {begin, previous().range.end}});
+      ddl.oceanBaseTableGroupMembers.push_back({canon(table), {begin, previous().range.end}});
     } while (eat(","));
     return true;
   }
@@ -204,9 +204,9 @@ bool OceanBaseOracleParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       syntaxNode();
       const auto begin = current().range.begin;
       noteTableColumn(ddl.name);
-      BasicAlterAction<NamePart, QualifiedName> column;
+      BasicAlterAction<std::string, std::vector<std::string>> column;
       column.kind = AlterKind::DropColumn;
-      column.name = namePart();
+      column.name = canon(namePart());
       column.origin = {begin, previous().range.end};
       ddl.actions.push_back(std::move(column));
     } while (eat(","));

@@ -365,6 +365,10 @@ public:
     ptr_ = std::make_unique<T>(std::forward<Args>(args)...);
     return *ptr_;
   }
+  T &ensure() {
+    if (!ptr_) ptr_ = std::make_unique<T>();
+    return *ptr_;
+  }
 
   void reset() noexcept { ptr_.reset(); }
   void swap(ColdOptional &other) noexcept { ptr_.swap(other.ptr_); }

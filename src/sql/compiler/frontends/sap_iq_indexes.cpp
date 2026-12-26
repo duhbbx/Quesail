@@ -28,7 +28,7 @@ std::string_view sapIqIndexKindName(SapIqIndexKind kind) {
   return item == indexKinds.end() ? std::string_view{} : item->first;
 }
 
-void SapIqParser::tableStorePrefix(DdlSyntax &ddl) {
+void SapIqParser::tableStorePrefix(ModelDdl &ddl) {
   if (at("INDEX", 1) && current().kind == TokenKind::Word) {
     const auto spelling = asciiUpper(current().value);
     for (const auto &[name, kind] : indexKinds)
@@ -47,24 +47,25 @@ void SapIqParser::tableStorePrefix(DdlSyntax &ddl) {
   SqlAnywhereParser::tableStorePrefix(ddl);
 }
 
-bool SapIqParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool SapIqParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return SqlAnywhereParser::createDialectDdl(statement, ddl);
   if (ddl.name.size() != 1 || ddl.temporary || ddl.orReplace)
     fail("SAP IQ CREATE INDEX requires an unqualified name without temporary or replacement modifiers");
   if (!ddl.sapIqIndex) {
     ddl.sapIqIndex.emplace();
-    ddl.sapIqIndex->origin.begin = ddl.name.front().range.begin;
+    ddl.sapIqIndex->origin.begin = ddl.nameOrigin.begin;
   }
   auto &index = *ddl.sapIqIndex;
   CstSpanGuard cst(*this, cst::SyntaxKind::IndexDef, index.origin.begin);
   expect("ON");
-  ddl.indexedTable = referencedName(NameCompletionKind::Table);
-  if (ddl.indexedTable.size() > 2) fail("SAP IQ index target accepts at most one owner qualifier");
+  const auto tableName = referencedName(NameCompletionKind::Table);
+  if (tableName.size() > 2) fail("SAP IQ index target accepts at most one owner qualifier");
+  setDdlIndexedTable(ddl, context_.dialect, tableName);
   expect("(");
   do {
     if (ddl.keys.size() >= context_.options.limits.columnsPerQuery)
       fail("SAP IQ index key count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
-    noteTableColumn(ddl.indexedTable);
+    noteTableColumn(tableName);
     auto column = qualifiedName();
     if (column.size() > 2) fail("SAP IQ index column allows at most one relation qualifier");
     auto expression = makeExpr(ExprKind::Name, {column.front().range.begin, column.back().range.end}, {}, std::move(column), {});

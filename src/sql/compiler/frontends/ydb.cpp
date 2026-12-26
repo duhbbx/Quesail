@@ -230,15 +230,16 @@ bool YdbParser::customInlineIndexAhead(std::size_t offset) const {
   return at("INDEX", offset);
 }
 
-BasicTableIndex<NamePart> YdbParser::customInlineIndex(const DdlSyntax &ddl) {
+BasicTableIndex<std::string> YdbParser::customInlineIndex(const ModelDdl &ddl) {
   syntaxNode();
-  BasicTableIndex<NamePart> result;
+  BasicTableIndex<std::string> result;
   result.origin.begin = current().range.begin;
   CstSpanGuard idxGuard(*this, cst::SyntaxKind::IndexDef, result.origin.begin);
   expect("INDEX");
-  result.name = namePart();
-  auto options = std::make_shared<BasicYdbIndexOptions<NamePart>>();
-  options->nameOrigin = result.name->range;
+  const auto indexName = namePart();
+  result.name = canon(indexName);
+  auto options = std::make_shared<BasicYdbIndexOptions<std::string>>();
+  options->nameOrigin = indexName.range;
   if (at("LOCAL"))
     fail("YDB local indexes require a specialized index method", DiagnosticCode::UnsupportedSyntax);
   expect("GLOBAL");
@@ -254,15 +255,21 @@ BasicTableIndex<NamePart> YdbParser::customInlineIndex(const DdlSyntax &ddl) {
   }
   if (at("USING"))
     fail("this YDB index method requires a specialized index definition", DiagnosticCode::UnsupportedSyntax);
+  const auto tableTarget = [&] {
+    QualifiedName q;
+    q.reserve(ddl.name.size());
+    for (const auto &part : ddl.name) q.push_back({part, false, ddl.nameOrigin});
+    return q;
+  };
   expect("ON");
   expect("(");
   do {
     syntaxNode();
     if (options->keyColumns.size() >= context_.options.limits.columnsPerQuery)
       fail("YDB index key column limit exceeded", DiagnosticCode::ResourceLimit);
-    if (completionNameAhead()) noteTableColumn(ddl.name);
+    if (completionNameAhead()) noteTableColumn(tableTarget());
     const auto column = namePart();
-    options->keyColumns.push_back(column);
+    options->keyColumns.push_back(canon(column));
     options->keyOrigins.push_back(column.range);
   } while (eat(","));
   expect(")");
@@ -272,9 +279,9 @@ BasicTableIndex<NamePart> YdbParser::customInlineIndex(const DdlSyntax &ddl) {
       syntaxNode();
       if (options->coveredColumns.size() >= context_.options.limits.columnsPerQuery)
         fail("YDB index covering column limit exceeded", DiagnosticCode::ResourceLimit);
-      if (completionNameAhead()) noteTableColumn(ddl.name);
+      if (completionNameAhead()) noteTableColumn(tableTarget());
       const auto column = namePart();
-      options->coveredColumns.push_back(column);
+      options->coveredColumns.push_back(canon(column));
       options->coveredOrigins.push_back(column.range);
     } while (eat(","));
     expect(")");
@@ -284,7 +291,7 @@ BasicTableIndex<NamePart> YdbParser::customInlineIndex(const DdlSyntax &ddl) {
   return result;
 }
 
-bool YdbParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
+bool YdbParser::alterDialectTableAction(const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &action) {
   if (at("RENAME") && at("COLUMN", 1)) fail("YDB does not support RENAME COLUMN");
   if (!(at("DROP") || at("RENAME")) || !at("INDEX", 1)) return false;
   CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
@@ -292,11 +299,11 @@ bool YdbParser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<Name
   if (!rename) expect("DROP");
   expect("INDEX");
   if (at("IF") && at("EXISTS", 1)) fail("YDB DROP INDEX has no IF EXISTS clause");
-  action.name = namePart();
+  action.name = canon(namePart());
   action.kind = rename ? AlterKind::RenameIndex : AlterKind::DropIndex;
   if (rename) {
     expect("TO");
-    action.newName = namePart();
+    action.newName = canon(namePart());
   }
   return true;
 }
@@ -316,7 +323,7 @@ void YdbParser::tableRevision(ModelTable &source, bool rowSource) {
   view.origin.end = previous().range.end;
 }
 
-bool YdbParser::customTableOption(DdlSyntax &ddl) {
+bool YdbParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (eat("PARTITION")) {
     CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, previous().range.begin);
@@ -330,7 +337,7 @@ bool YdbParser::customTableOption(DdlSyntax &ddl) {
       if (layout.partitions.size() >= context_.options.limits.columnsPerQuery)
         fail("YDB partition key column limit exceeded", DiagnosticCode::ResourceLimit);
       const auto column = namePart();
-      layout.partitions.push_back(column);
+      layout.partitions.push_back(canon(column));
       layout.partitionOrigins.push_back(column.range);
     } while (eat(","));
     expect(")");
@@ -346,7 +353,7 @@ bool YdbParser::customTableOption(DdlSyntax &ddl) {
 void YdbParser::validateDialectStatement(const Statement &statement) {
   if (statement.kind != StatementKind::Create || !statement.ddl) return;
   if (statement.ddl->object == ObjectKind::Index) {
-    context_.report(DiagnosticCode::ExpectedToken, statement.ddl->name.front().range,
+    context_.report(DiagnosticCode::ExpectedToken, statement.ddl->nameOrigin,
                     "YDB secondary indexes are defined within CREATE TABLE or ALTER TABLE");
     return;
   }
@@ -358,14 +365,14 @@ void YdbParser::validateDialectStatement(const Statement &statement) {
                         "YDB primary keys must be written as a table constraint");
 }
 
-bool YdbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
+bool YdbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("(", 1) || (!at("SET") && !at("RESET"))) return false;
   const bool reset = at("RESET");
   tableSettings(ddl, take().range, reset);
   return true;
 }
 
-void YdbParser::tableSettings(DdlSyntax &ddl, SourceRange start, bool reset) {
+void YdbParser::tableSettings(ModelDdl &ddl, SourceRange start, bool reset) {
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, start.begin);
   auto &layout = ddl.ydbTable ? *ddl.ydbTable : ddl.ydbTable.emplace();
   if (layout.settingsOrigin) fail("duplicate YDB settings clause");
@@ -422,13 +429,13 @@ void YdbParser::tableSettings(DdlSyntax &ddl, SourceRange start, bool reset) {
   layout.settingsOrigin = SourceRange{start.begin, previous().range.end};
 }
 
-BasicYdbTtl<NamePart, QualifiedName> YdbParser::ttlPolicy() {
-  BasicYdbTtl<NamePart, QualifiedName> result;
+BasicYdbTtl<std::string, std::vector<std::string>> YdbParser::ttlPolicy() {
+  BasicYdbTtl<std::string, std::vector<std::string>> result;
   result.origin.begin = current().range.begin;
   CstSpanGuard ttlGuard(*this, cst::SyntaxKind::OptionClause, result.origin.begin);
   do {
     syntaxNode();
-    BasicYdbTtlTier<QualifiedName> tier;
+    BasicYdbTtlTier<std::vector<std::string>> tier;
     tier.origin.begin = current().range.begin;
     expect("INTERVAL");
     expect("(");
@@ -443,7 +450,7 @@ BasicYdbTtl<NamePart, QualifiedName> YdbParser::ttlPolicy() {
       expect("EXTERNAL");
       expect("DATA");
       expect("SOURCE");
-      tier.externalSource = referencedName(NameCompletionKind::Table);
+      tier.externalSource = canon(referencedName(NameCompletionKind::Table));
     } else {
       const bool deleteAction = eat("DELETE");
       if (!deleteAction && !result.tiers.empty())
@@ -456,8 +463,9 @@ BasicYdbTtl<NamePart, QualifiedName> YdbParser::ttlPolicy() {
     if (result.tiers.back().externalSource.empty()) fail("YDB TTL DELETE must be the last tier");
   } while (true);
   expect("ON");
-  result.column = namePart();
-  result.columnOrigin = result.column.range;
+  const auto col = namePart();
+  result.column = canon(col);
+  result.columnOrigin = col.range;
   if (eat("AS")) {
     const auto unit = ttlUnit(current().value);
     if (!unit || current().kind != TokenKind::Word)

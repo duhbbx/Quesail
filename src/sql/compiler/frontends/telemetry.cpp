@@ -4,11 +4,11 @@
 
 namespace quesail::sql::compiler {
 
-void TdengineParser::tableStorePrefix(DdlSyntax &ddl) {
+void TdengineParser::tableStorePrefix(ModelDdl &ddl) {
   if (at("STABLE")) ddl.tdengineSuperTable = true;
 }
 
-bool TdengineParser::customTableOption(DdlSyntax &ddl) {
+bool TdengineParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("TAGS")) return false;
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, previous().range.begin);
   if (!ddl.tdengineTags.empty()) fail("duplicate TDengine TAGS clause");
@@ -23,13 +23,17 @@ bool TdengineParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-bool TdengineParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool TdengineParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || ddl.tdengineSuperTable || !eat("USING")) return false;
   const auto begin = previous().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
-  ddl.likeTable = referencedName(NameCompletionKind::Table);
+  ddl.likeTable = canon(referencedName(NameCompletionKind::Table));
   auto &subtable = ddl.tdengineSubtable.emplace();
-  if (at("(")) columnList(subtable.columns);
+  if (at("(")) {
+    std::vector<NamePart> cols;
+    columnList(cols);
+    for (const auto &col : cols) subtable.columns.push_back(canon(col));
+  }
   expect("TAGS");
   expect("(");
   do {
@@ -141,7 +145,7 @@ std::optional<IoTDbColumnRole> IoTDbTableParser::columnRole() {
   return {};
 }
 
-bool IoTDbTableParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool IoTDbTableParser::customColumnType(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (!(at("TAG") || at("ATTRIBUTE") || at("TIME"))) return false;
   column.iotDbRole = columnRole();
   const auto where = previous().range;
@@ -151,7 +155,7 @@ bool IoTDbTableParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName>
   return true;
 }
 
-bool IoTDbTableParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool IoTDbTableParser::customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   if (const auto role = columnRole()) {
     if (column.iotDbRole) fail("duplicate IoTDB column role");
     column.iotDbRole = role;
@@ -164,7 +168,7 @@ bool IoTDbTableParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedNam
   return true;
 }
 
-bool IoTDbTableParser::customTableOption(DdlSyntax &ddl) {
+bool IoTDbTableParser::customTableOption(ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (eat("COMMENT")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);

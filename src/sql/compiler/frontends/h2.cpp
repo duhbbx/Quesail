@@ -861,13 +861,13 @@ ExprId H2Parser::specializedValue() {
                {}, {{name, false, token.range}}, std::move(operands));
 }
 
-bool H2Parser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
+bool H2Parser::alterDialectTableAction(const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &action) {
   if (context_.options.extension != SqlExtension::H2Oracle || !eat("MODIFY")) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, previous().range.begin);
   const bool grouped = eat("(");
   if (!grouped) eat("COLUMN");
   if (!grouped && (at("NOT", 1) || at("NULL", 1))) {
-    action.name = namePart();
+    action.name = canon(namePart());
     if (eat("NOT")) {
       expect("NULL");
       action.kind = AlterKind::SetNotNull;
@@ -896,11 +896,11 @@ bool H2Parser::customInlineIndexAhead(std::size_t offset) const {
   return !type || (type->family == TypeFamily::Unknown && !type->opaqueName.empty());
 }
 
-BasicTableIndex<NamePart> H2Parser::customInlineIndex(const DdlSyntax &owner) {
+BasicTableIndex<std::string> H2Parser::customInlineIndex(const ModelDdl &owner) {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
-  BasicTableIndex<NamePart> index;
+  BasicTableIndex<std::string> index;
   index.origin.begin = take().range.begin;
-  if (!at("(")) index.name = namePart();
+  if (!at("(")) index.name = canon(namePart());
   expect("(");
   do {
     syntaxNode();
@@ -929,12 +929,19 @@ BasicTableIndex<NamePart> H2Parser::customInlineIndex(const DdlSyntax &owner) {
   return index;
 }
 
-bool H2Parser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &constraint) {
+bool H2Parser::customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (!h2MySqlFamilyMode(context_.options.extension) || constraint.kind != ConstraintKind::Unique)
     return false;
   if (!eat("KEY")) eat("INDEX");
-  if (!at("(")) constraint.name = namePart();
-  columnList(constraint.columns);
+  if (!at("(")) constraint.name = canon(namePart());
+  expect("(");
+  do {
+    syntaxNode();
+    const auto part = namePart();
+    constraint.columns.push_back(canon(part));
+    constraint.columnOrigins.push_back(part.range);
+  } while (eat(","));
+  expect(")");
   return true;
 }
 

@@ -5,9 +5,9 @@
 #include <charconv>
 
 namespace quesail::sql::compiler {
-void Parser::sqlServerTableSwitch(DdlSyntax &ddl) {
+void Parser::sqlServerTableSwitch(ModelDdl &ddl) {
   if (ddl.name.size() > 3) fail("SWITCH source accepts up to three name components");
-  auto action = std::make_shared<BasicSqlServerTableSwitch<QualifiedName>>();
+  auto action = std::make_shared<BasicSqlServerTableSwitch<std::vector<std::string>>>();
   action->origin.begin = current().range.begin;
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
@@ -25,7 +25,7 @@ void Parser::sqlServerTableSwitch(DdlSyntax &ddl) {
   suggest({"TO"});
   expect("TO");
   action->targetOrigin.begin = current().range.begin;
-  action->target = referencedName(NameCompletionKind::Table);
+  action->target = canon(referencedName(NameCompletionKind::Table));
   action->targetOrigin.end = previous().range.end;
   if (action->target.size() > 3) fail("SWITCH destination accepts up to three name components");
   suggest({"PARTITION", "WITH"});

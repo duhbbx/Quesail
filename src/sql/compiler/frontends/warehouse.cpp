@@ -20,7 +20,7 @@ SparkSqlParser::SparkSqlParser(Compilation &c) : WarehouseSqlParser(c) {
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
     return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::MaterializedView;
   };
-  hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> &a0) {
+  hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> &a0) {
     static_cast<SparkSqlParser &>(p).customConstraintTail(a0);
   };
 }
@@ -47,7 +47,7 @@ std::optional<Statement> SparkSqlParser::dialectStatement() {
     auto &d = s.ddl.emplace();
     d.object = ObjectKind::MaterializedView;
     take(); take(); take();
-    d.name = referencedName(NameCompletionKind::MaterializedView);
+    setDdlName(d, context_.dialect, referencedName(NameCompletionKind::MaterializedView));
     if (context_.options.extension == SqlExtension::DatabricksSql)
       (void)(eat("ASYNC") || eat("SYNC") || eat("FULL"));
     return s;
@@ -711,7 +711,7 @@ ExprId SparkSqlParser::specializedValue() {
   return WarehouseSqlParser::specializedValue();
 }
 
-bool SparkSqlParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
+bool SparkSqlParser::alterDialectDdl(Statement &s, ModelDdl &d) {
   if (d.object == ObjectKind::View) {
     DialectAstParser::parseAlterDialectDdl(*this, s, d);
     return true;
@@ -737,7 +737,7 @@ bool SparkSqlParser::alterDialectDdl(Statement &s, DdlSyntax &d) {
   CstSpanGuard actGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin); DialectAstParser::parseAlterDialectDdl(*this, s, d); return true;
 }
 
-void SparkSqlParser::tableStorePrefix(DdlSyntax &d) { CstSpanGuard g(*this, cst::SyntaxKind::OptionClause, current().range.begin);
+void SparkSqlParser::tableStorePrefix(ModelDdl &d) { CstSpanGuard g(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   while (eat("EXTERNAL") || eat("MANAGED") || eat("TRANSACTIONAL") ||
          eat("TEMPORARY") || eat("TEMP")) {
     if (asciiUpper(previous().value) == "TEMPORARY" || asciiUpper(previous().value) == "TEMP")
@@ -745,7 +745,7 @@ void SparkSqlParser::tableStorePrefix(DdlSyntax &d) { CstSpanGuard g(*this, cst:
   }
 }
 
-void SparkSqlParser::customConstraintTail(BasicConstraint<NamePart, QualifiedName> &) { CstSpanGuard g(*this, cst::SyntaxKind::OptionClause, current().range.begin);
+void SparkSqlParser::customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &) { CstSpanGuard g(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   while (eat("ENABLE") || eat("DISABLE") || eat("VALIDATE") ||
          eat("NOVALIDATE") || eat("RELY") || eat("NORELY") || eat("ENFORCED") ||
          (at("NOT") && at("ENFORCED", 1))) {

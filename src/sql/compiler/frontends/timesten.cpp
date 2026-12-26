@@ -72,7 +72,7 @@ TimesTenAgingPeriod TimesTenParser::period() {
   return value;
 }
 
-bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
+bool TimesTenParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.name.size() > 2 || ddl.orReplace || ddl.ifNotExists || ddl.unique)
     fail("TimesTen CREATE TABLE accepts an optional owner and a table name");
@@ -83,18 +83,23 @@ bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
           std::min<std::size_t>(1000, context_.options.limits.columnsPerQuery))
         fail("TimesTen table element count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
       if (constraintStart()) ddl.constraints.push_back(constraintSpec());
-      else if (at(",", 1) || at(")", 1)) ddl.columns.push_back(namePart());
-      else ddl.definitions.push_back(columnSpec());
+      else if (at(",", 1) || at(")", 1)) {
+        const auto col = namePart();
+        ddl.columns.push_back(canon(col));
+        ddl.parseOrigins.ensure().columns.push_back(col.range);
+      } else ddl.definitions.push_back(columnSpec());
     } while (eat(","));
     expect(")");
   }
   auto &options = ddl.timesTenTable.emplace();
-  options.origin.begin = ddl.name.front().range.begin;
+  options.origin.begin = ddl.nameOrigin.begin;
   if (eat("UNIQUE")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     expect("HASH");
     expect("ON");
-    columnList(options.hashColumns);
+    std::vector<NamePart> hashCols;
+    columnList(hashCols);
+    for (const auto &col : hashCols) options.hashColumns.push_back(canon(col));
     expect("PAGES");
     expect("=");
     options.hashPages = ddlUnsignedInteger();
@@ -108,7 +113,7 @@ bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     auto &aging = options.aging.emplace();
     if (!eat("LRU")) {
       expect("USE");
-      aging.column = namePart();
+      aging.column = canon(namePart());
       expect("LIFETIME");
       aging.lifetime = period();
       if (eat("CYCLE")) aging.cycle = period();
@@ -123,11 +128,15 @@ bool TimesTenParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
     expect("BY");
     if (eat("HASH")) {
       options.distribution = TimesTenDistribution::Hash;
-      if (at("(")) columnList(options.distributionColumns);
+      if (at("(")) {
+        std::vector<NamePart> distCols;
+        columnList(distCols);
+        for (const auto &col : distCols) options.distributionColumns.push_back(canon(col));
+      }
     } else if (eat("REFERENCE")) {
       options.distribution = TimesTenDistribution::Reference;
       if (eat("(")) {
-        options.foreignKey = namePart();
+        options.foreignKey = canon(namePart());
         expect(")");
       }
     } else {

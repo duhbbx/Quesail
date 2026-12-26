@@ -69,13 +69,13 @@ SqlAnywhereParser::SqlAnywhereParser(Compilation &context)
       limitReserved_(context.options.sqlAnywhereLimitKeyword),
       limitExcluded_(context.options.sqlAnywhereLimitNonKeyword) {
   hooks_.stmt.writeStatementTail = +[](Parser &p, Statement & a0) { static_cast<SqlAnywhereParser &>(p).writeStatementTail(a0); };
-  hooks_.ddl.customColumnGeneration = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) -> bool { return static_cast<SqlAnywhereParser &>(p).customColumnGeneration(a0); };
+  hooks_.ddl.customColumnGeneration = +[](Parser &p, BasicColumnSpec<std::string, std::vector<std::string>> & a0) -> bool { return static_cast<SqlAnywhereParser &>(p).customColumnGeneration(a0); };
   hooks_.stmt.beforeStatementParsed = +[](Parser &p) { static_cast<SqlAnywhereParser &>(p).beforeStatementParsed(); };
   hooks_.stmt.afterStatementParsed = +[](Parser &p, const Statement & a0) { static_cast<SqlAnywhereParser &>(p).afterStatementParsed(a0); };
   hooks_.stmt.dmlTop = +[](Parser &p, Statement & a0) { static_cast<SqlAnywhereParser &>(p).dmlTop(a0); };
   caps_.allowsGlobalTemporaryTables = true;
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &p, ObjectKind a0) -> bool { return static_cast<const SqlAnywhereParser &>(p).allowsCreateOrReplace(a0); };
-  hooks_.ddl.createTableQueryTail = +[](Parser &p, DdlSyntax & a0) { static_cast<SqlAnywhereParser &>(p).createTableQueryTail(a0); };
+  hooks_.ddl.createTableQueryTail = +[](Parser &p, ModelDdl & a0) { static_cast<SqlAnywhereParser &>(p).createTableQueryTail(a0); };
 }
 
 Parser::DmlGrammar SqlAnywhereParser::dmlGrammar() const {
@@ -394,7 +394,7 @@ bool SqlAnywhereParser::allowsCreateOrReplace(ObjectKind object) const {
   return object == ObjectKind::Table || object == ObjectKind::View;
 }
 
-void SqlAnywhereParser::tableStorePrefix(DdlSyntax &ddl) {
+void SqlAnywhereParser::tableStorePrefix(ModelDdl &ddl) {
   if (ddl.globalTemporary) {
     ddl.sqlAnywhereTemporaryTable = SqlAnywhereTemporaryTable{
         SqlAnywhereTemporaryScope::Global, {}, false, previous().range};
@@ -407,21 +407,22 @@ void SqlAnywhereParser::tableStorePrefix(DdlSyntax &ddl) {
   }
 }
 
-bool SqlAnywhereParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool SqlAnywhereParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const auto &last = ddl.name.back();
-  const auto name = last.text;
-  if (!ddl.temporary && !last.quoted && !name.empty() && name.front() == '#') {
+  const auto raw = context_.source.slice(ddl.nameOrigin);
+  const bool quoted = !raw.empty() && (raw.back() == '"' || raw.back() == ']' || raw.back() == '`');
+  if (!ddl.temporary && !quoted && !last.empty() && last.front() == '#') {
     ddl.temporary = true;
-    ddl.sqlAnywhereTemporaryTable = SqlAnywhereTemporaryTable{SqlAnywhereTemporaryScope::HashLocal, {}, false, last.range};
+    ddl.sqlAnywhereTemporaryTable = SqlAnywhereTemporaryTable{SqlAnywhereTemporaryScope::HashLocal, {}, false, ddl.nameOrigin};
   }
   if (!eat("LIKE")) return false;
-  ddl.likeTable = referencedName(NameCompletionKind::Table);
+  ddl.likeTable = canon(referencedName(NameCompletionKind::Table));
   tableOptions(ddl);
   return true;
 }
 
-bool SqlAnywhereParser::customTableOption(DdlSyntax &ddl) {
+bool SqlAnywhereParser::customTableOption(ModelDdl &ddl) {
   const bool commit = at("ON") && at("COMMIT", 1);
   const bool nonTransactional = at("NOT") && at("TRANSACTIONAL", 1);
   const bool shared = at("SHARE") && at("BY", 1);
@@ -457,7 +458,7 @@ bool SqlAnywhereParser::customTableOption(DdlSyntax &ddl) {
   return true;
 }
 
-void SqlAnywhereParser::createTableQueryTail(DdlSyntax &ddl) {
+void SqlAnywhereParser::createTableQueryTail(ModelDdl &ddl) {
   if (eat("WITH")) {
     if (ddl.temporary) fail("SQL Anywhere WITH DATA applies to persistent tables");
     ddl.withNoData = eat("NO");
@@ -466,7 +467,7 @@ void SqlAnywhereParser::createTableQueryTail(DdlSyntax &ddl) {
   tableOptions(ddl);
 }
 
-bool SqlAnywhereParser::customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &column) {
+bool SqlAnywhereParser::customColumnGeneration(BasicColumnSpec<std::string, std::vector<std::string>> &column) {
   const auto begin = current().range.begin;
   const bool compute = at("COMPUTE");
   const bool identity = at("IDENTITY");

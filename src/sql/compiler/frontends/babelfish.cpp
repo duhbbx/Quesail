@@ -107,7 +107,7 @@ void BabelfishParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::strin
 void BabelfishParser::finishDialectStatement(Statement &statement) {
   if (statement.ddl && statement.ddl->object == ObjectKind::Table) {
     bool seenRowversion = false;
-    const auto validate = [&](const BasicColumnSpec<NamePart, QualifiedName> &column) {
+    const auto validate = [&](const BasicColumnSpec<std::string, std::vector<std::string>> &column) {
       if (!rowversionType(typeNameAsQualified(column.type))) return;
       if (column.defaultValue)
         reportSettingError(astExpr(column.defaultValue).origin, "a Babelfish ROWVERSION column cannot declare a default");

@@ -627,8 +627,8 @@ Statement CouchbaseSqlParser::namespaceDdl() {
     command.guard = CouchbaseExistencePlacement::Prefix;
   }
   const auto nameBegin = current().range.begin;
-  command.nameSpace = namespaceName(false);
-  ddl.name = referencedName(NameCompletionKind::Relation);
+  if (const auto ns = namespaceName(false)) command.nameSpace = canon(*ns);
+  setDdlName(ddl, context_.dialect, referencedName(NameCompletionKind::Relation));
   if (scope ? ddl.name.size() != 2 :
               ddl.name.size() != 3 && (ddl.name.size() != 1 || command.nameSpace))
     fail(scope ? "Couchbase SQL++ scope paths use bucket.scope" :
@@ -660,7 +660,7 @@ void CouchbaseSqlParser::createIndexKeys(Statement &statement) {
   if (!index.primary) {
     expect("(");
     do {
-      StandaloneIndexElement<QualifiedName> key;
+      StandaloneIndexElement<std::vector<std::string>> key;
       key.expression = expression();
       requireScalar(key.expression);
       bool direction = false, missing = false;
@@ -702,7 +702,7 @@ void CouchbaseSqlParser::createIndexKeys(Statement &statement) {
   }
 }
 
-void CouchbaseSqlParser::buildIndexList(DdlSyntax &ddl) {
+void CouchbaseSqlParser::buildIndexList(ModelDdl &ddl) {
   expect("(");
   auto &names = ddl.couchbaseIndex->build;
   do {
@@ -710,7 +710,7 @@ void CouchbaseSqlParser::buildIndexList(DdlSyntax &ddl) {
     syntaxNode();
     if (nameToken() && (at(",", 1) || at(")", 1))) {
       const auto name = namePart();
-      names.push_back({name, name.range});
+      names.push_back({canon(name), name.range});
     } else {
       const auto value = expression();
       requireScalar(value);
@@ -743,14 +743,19 @@ Statement CouchbaseSqlParser::indexDdl() {
     index.guard = CouchbaseExistencePlacement::Prefix;
   }
   if (!build && !(index.primary && (at("ON") || at("IF")))) {
-    if (!create) index.nameSpace = namespaceName(false);
-    ddl.name = referencedName(NameCompletionKind::Relation);
-    if (!create && !at("ON") && ddl.name.size() == 2 && !index.primary) {
+    if (!create) {
+      if (const auto ns = namespaceName(false)) index.nameSpace = canon(*ns);
+    }
+    auto rawName = referencedName(NameCompletionKind::Relation);
+    if (!create && !at("ON") && rawName.size() == 2 && !index.primary) {
       index.legacyDropTarget = true;
-      ddl.indexedTable.push_back(ddl.name.front());
-      ddl.name.erase(ddl.name.begin());
-    } else if (ddl.name.size() != 1 || index.nameSpace) {
+      setDdlIndexedTable(ddl, context_.dialect, {rawName.front()});
+      rawName.erase(rawName.begin());
+      setDdlName(ddl, context_.dialect, rawName);
+    } else if (rawName.size() != 1 || index.nameSpace) {
       fail("Couchbase SQL++ expects an unqualified index name before ON");
+    } else {
+      setDdlName(ddl, context_.dialect, rawName);
     }
   }
   if (!build && at("IF")) {
@@ -764,9 +769,9 @@ Statement CouchbaseSqlParser::indexDdl() {
     auto target = keyspace(NameCompletionKind::Relation, false);
     if (target.couchbaseSource->nameSpace == "system")
       fail("Couchbase SQL++ indexes require a collection in the default namespace");
-    if (target.couchbaseSource->nameSpace) index.nameSpace = NamePart{*target.couchbaseSource->nameSpace, false, target.sourceRange};
-    ddl.indexedTable.clear();
-    for (std::size_t i = 0; i < target.name.size(); ++i) ddl.indexedTable.push_back({target.name[i], i == 0 && target.nameFrontQuoted, target.sourceNameOrigin});
+    if (target.couchbaseSource->nameSpace) index.nameSpace = *target.couchbaseSource->nameSpace;
+    ddl.indexedTable = target.name;
+    ddl.parseOrigins.ensure().indexedTable = target.sourceNameOrigin;
   }
   if (create) createIndexKeys(statement);
   if (build) buildIndexList(ddl);

@@ -43,7 +43,9 @@ Statement KsqlDbParser::sourceStatement(bool drop) {
   }
   if (drop) ifExists(ddl);
   else ifNotExists(ddl);
-  ddl.name.push_back(namePart());
+  const auto sourceName = namePart();
+  ddl.name.push_back(canon(sourceName));
+  ddl.nameOrigin = sourceName.range;
   if (drop) {
     if (eat("DELETE")) {
       expect("TOPIC");
@@ -57,13 +59,14 @@ Statement KsqlDbParser::sourceStatement(bool drop) {
         ddl.definitions.push_back(sourceColumn());
       } while (eat(","));
       expect(")");
-      BasicConstraint<NamePart, QualifiedName> primary;
+      BasicConstraint<std::string, std::vector<std::string>> primary;
       primary.kind = ConstraintKind::PrimaryKey;
       for (const auto &column : ddl.definitions) {
         if (column.ksqlColumn->role != KsqlColumnRole::PrimaryKey) continue;
         if (primary.columns.empty()) primary.origin.begin = column.ksqlColumn->origin.begin;
         primary.origin.end = column.ksqlColumn->origin.end;
         primary.columns.push_back(column.name);
+        primary.columnOrigins.push_back(column.origin);
       }
       if (!primary.columns.empty()) ddl.constraints.push_back(std::move(primary));
     }
@@ -91,7 +94,9 @@ Statement KsqlDbParser::alterSource() {
     expect("TABLE");
     source.kind = KsqlSourceKind::Table;
   }
-  ddl.name.push_back(namePart());
+  const auto sourceName = namePart();
+  ddl.name.push_back(canon(sourceName));
+  ddl.nameOrigin = sourceName.range;
   do {
     const auto start = current().range.begin;
     expect("ADD");
@@ -101,19 +106,21 @@ Statement KsqlDbParser::alterSource() {
     auto &add = ddl.actions.emplace_back();
     add.kind = AlterKind::AddColumn;
     auto &column = add.column.emplace();
-    column.name = namePart();
+    const auto colName = namePart();
+    column.name = canon(colName);
     column.type = typeSpec();
-    column.origin = {column.name.range.begin, previous().range.end};
+    column.origin = {colName.range.begin, previous().range.end};
     add.origin = {start, previous().range.end};
   } while (eat(","));
   source.origin = {begin, previous().range.end};
   return statement;
 }
 
-BasicColumnSpec<NamePart, QualifiedName> KsqlDbParser::sourceColumn() {
-  BasicColumnSpec<NamePart, QualifiedName> column;
-  column.name = namePart();
-  column.origin.begin = column.name.range.begin;
+BasicColumnSpec<std::string, std::vector<std::string>> KsqlDbParser::sourceColumn() {
+  BasicColumnSpec<std::string, std::vector<std::string>> column;
+  const auto colName = namePart();
+  column.name = canon(colName);
+  column.origin.begin = colName.range.begin;
   column.type = typeSpec();
   auto &role = column.ksqlColumn.emplace();
   role.origin.begin = current().range.begin;

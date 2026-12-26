@@ -123,11 +123,11 @@ PinotTableType PinotParser::pinotTableType() {
   return PinotTableType::Realtime;
 }
 
-BasicColumnSpec<NamePart, QualifiedName> PinotParser::pinotColumn() {
-  BasicColumnSpec<NamePart, QualifiedName> column;
+BasicColumnSpec<std::string, std::vector<std::string>> PinotParser::pinotColumn() {
+  BasicColumnSpec<std::string, std::vector<std::string>> column;
   column.origin.begin = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::ColumnDef, column.origin.begin);
-  column.name = namePart(true);
+  column.name = canon(namePart(true));
   column.type = typeSpec();
   if (at("NOT") || at("NULL")) {
     column.nullabilityOrigin.begin = current().range.begin;
@@ -175,7 +175,7 @@ BasicColumnSpec<NamePart, QualifiedName> PinotParser::pinotColumn() {
   return column;
 }
 
-bool PinotParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
+bool PinotParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   requireTableDdlVersion();
   if (ddl.orReplace || ddl.temporary || ddl.unlogged || ddl.unique)
@@ -203,9 +203,16 @@ bool PinotParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     if (eat("PRIMARY")) {
       CstSpanGuard pkCst(*this, cst::SyntaxKind::ConstraintDef, previous().range.begin);
       expect("KEY");
-      BasicConstraint<NamePart, QualifiedName> key;
+      BasicConstraint<std::string, std::vector<std::string>> key;
       key.kind = ConstraintKind::PrimaryKey;
-      columnList(key.columns);
+      expect("(");
+      do {
+        syntaxNode();
+        const auto part = namePart();
+        key.columns.push_back(canon(part));
+        key.columnOrigins.push_back(part.range);
+      } while (eat(","));
+      expect(")");
       ddl.constraints.push_back(std::move(key));
     }
     expect("TABLE_TYPE");
@@ -247,7 +254,7 @@ std::optional<Statement> PinotParser::tableCommand() {
         expect("EXISTS");
         ddl.ifExists = true;
       }
-      ddl.name = referencedName(NameCompletionKind::Table);
+      setDdlName(ddl, context_.dialect, referencedName(NameCompletionKind::Table));
       auto table = std::make_shared<PinotTableSyntax>();
       if (eat("TYPE")) table->type = pinotTableType();
       ddl.pinotTable = std::move(table);

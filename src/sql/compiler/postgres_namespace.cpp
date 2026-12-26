@@ -100,7 +100,7 @@ BasicPgRoleReference<NamePart> Parser::postgresNamespaceOwner() {
   return result;
 }
 
-void Parser::postgresDatabaseOptions(PgNamespaceSyntax &ns, bool altering) {
+void Parser::postgresDatabaseOptions(ModelPgNamespace &ns, bool altering) {
   eat("WITH");
   std::array<bool, databaseOptions.size()> seen{};
   const bool openGauss = context_.options.extension == SqlExtension::OpenGauss;
@@ -159,7 +159,7 @@ void Parser::postgresDatabaseOptions(PgNamespaceSyntax &ns, bool altering) {
     if (seen[optionIndex]) fail("duplicate PostgreSQL database option: " + std::string(info->name));
     seen[optionIndex] = true;
     eat("=");
-    PgNamespaceSyntax::Option option{info->kind, {}, {}};
+    ModelPgNamespace::Option option{info->kind, {}, {}};
     switch (info->kind) {
     case Kind::OpenGaussCompatibility: {
       choices({"'A'", "'B'", "'C'", "'PG'"});
@@ -184,7 +184,7 @@ void Parser::postgresDatabaseOptions(PgNamespaceSyntax &ns, bool altering) {
       }
       if (!eat("DEFAULT")) {
         if (current().kind == TokenKind::String) option.value = take().value;
-        else option.value = PgDatabaseNameValue<NamePart>{namePart()};
+        else option.value = PgDatabaseNameValue<std::string>{canon(namePart())};
       }
       break;
     case Kind::ConnectionLimit:
@@ -259,7 +259,7 @@ void Parser::postgresDatabaseOptions(PgNamespaceSyntax &ns, bool altering) {
     }
 }
 
-void Parser::postgresCreateNamespace(DdlSyntax &ddl) {
+void Parser::postgresCreateNamespace(ModelDdl &ddl) {
   if (ddl.orReplace || ddl.unique || ddl.temporary || ddl.unlogged)
     fail("invalid PostgreSQL database or schema modifier");
   const bool schema = ddl.object == ObjectKind::Schema;
@@ -269,35 +269,38 @@ void Parser::postgresCreateNamespace(DdlSyntax &ddl) {
       fail("CREATE DATABASE IF NOT EXISTS requires openGauss 7 or later", DiagnosticCode::UnsupportedVersion);
     if (feature == FeatureStatus::Unavailable) fail("PostgreSQL CREATE DATABASE has no IF NOT EXISTS");
   }
-  auto ns = std::make_shared<PgNamespaceSyntax>();
+  auto ns = std::make_shared<ModelPgNamespace>();
   ns->origin.begin = current().range.begin;
   if (schema && completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("AUTHORIZATION");
   ns->inferredSchemaName = schema && at("AUTHORIZATION");
-  if (!ns->inferredSchemaName) ddl.name.push_back(namePart());
+  if (!ns->inferredSchemaName) setDdlName(ddl, context_.dialect, {namePart()});
   if (schema) {
     if (completionNameAhead() && !ns->inferredSchemaName) nameCompletionProbe_->keywords.emplace_back("AUTHORIZATION");
     if (eat("AUTHORIZATION")) {
-      ns->owner = postgresNamespaceOwner();
-      if (ns->inferredSchemaName && ns->owner->name) ddl.name = {*ns->owner->name};
+      const auto rawOwner = postgresNamespaceOwner();
+      BasicPgRoleReference<std::string> owner{rawOwner.kind, {}, rawOwner.origin};
+      if (rawOwner.name) owner.name = canon(*rawOwner.name);
+      ns->owner = std::move(owner);
+      if (ns->inferredSchemaName && rawOwner.name) setDdlName(ddl, context_.dialect, {*rawOwner.name});
     }
-    if (!ddl.name.empty()) {
-      const auto &part = ddl.name.front();
-      const auto name = canonicalIdentifier(context_.dialect, part.text, part.quoted);
-      if (name.compare(0, 3, "pg_") == 0)
-        fail("the PostgreSQL pg_ schema prefix is reserved", DiagnosticCode::InvalidQueryShape);
-    }
+    if (!ddl.name.empty() && ddl.name.front().compare(0, 3, "pg_") == 0)
+      fail("the PostgreSQL pg_ schema prefix is reserved", DiagnosticCode::InvalidQueryShape);
     postgresSchemaElements(*ns, ddl);
   } else postgresDatabaseOptions(*ns, false);
   ns->origin.end = previous().range.end;
   if (ns->owner || !ns->options.empty() || !ns->elements.empty()) ddl.postgresNamespace = std::move(ns);
 }
 
-void Parser::postgresSchemaElements(PgNamespaceSyntax &ns, const DdlSyntax &ddl) {
-  const auto schemaName = [&](const NamePart &part) {
-    return canonicalIdentifier(context_.dialect, part.text, part.quoted);
+void Parser::postgresSchemaElements(ModelPgNamespace &ns, const ModelDdl &ddl) {
+  const auto checkCanonOwner = [&](const std::vector<std::string> &name, SourceRange origin) {
+    if (name.size() > 1 && !ddl.name.empty() && name[name.size() - 2] != ddl.name.front()) {
+      context_.report(DiagnosticCode::InvalidQueryShape, origin,
+                      "embedded PostgreSQL schema objects must be created in the enclosing schema");
+      throw ParseFailure{};
+    }
   };
   const auto checkOwner = [&](const QualifiedName &name) {
-    if (name.size() > 1 && !ddl.name.empty() && schemaName(name[name.size() - 2]) != schemaName(ddl.name.front())) {
+    if (name.size() > 1 && !ddl.name.empty() && canon(name[name.size() - 2]) != ddl.name.front()) {
       context_.report(DiagnosticCode::InvalidQueryShape, name[name.size() - 2].range,
                       "embedded PostgreSQL schema objects must be created in the enclosing schema");
       throw ParseFailure{};
@@ -329,7 +332,10 @@ void Parser::postgresSchemaElements(PgNamespaceSyntax &ns, const DdlSyntax &ddl)
           fail("PostgreSQL CREATE TABLE AS cannot be embedded in CREATE SCHEMA");
         if (definition.postgresIndexConcurrently)
           fail("an embedded PostgreSQL index cannot be created CONCURRENTLY", DiagnosticCode::InvalidQueryShape);
-        checkOwner(definition.object == ObjectKind::Index ? definition.indexedTable : definition.name);
+        const bool isIndex = definition.object == ObjectKind::Index;
+        const auto origin = isIndex && definition.parseOrigins
+            ? definition.parseOrigins->indexedTable : definition.nameOrigin;
+        checkCanonOwner(isIndex ? definition.indexedTable : definition.name, origin);
       } else if (element.trigger) checkOwner(element.trigger->target);
     }
     element.range = {start, previous().range.end};
@@ -337,14 +343,14 @@ void Parser::postgresSchemaElements(PgNamespaceSyntax &ns, const DdlSyntax &ddl)
   }
 }
 
-void Parser::postgresAlterNamespace(DdlSyntax &ddl) {
+void Parser::postgresAlterNamespace(ModelDdl &ddl) {
   if (ddl.ifExists) fail("PostgreSQL ALTER DATABASE and ALTER SCHEMA do not accept IF EXISTS");
   const bool schema = ddl.object == ObjectKind::Schema;
   const bool openGauss = context_.options.extension == SqlExtension::OpenGauss;
   if (completionNameAhead() && !schema) nameCompletionProbe_->postgresRoleDatabase = true;
-  ddl.name = referencedName(schema ? NameCompletionKind::Schema : NameCompletionKind::None);
+  setDdlName(ddl, context_.dialect, referencedName(schema ? NameCompletionKind::Schema : NameCompletionKind::None));
   if (ddl.name.size() != 1) fail("PostgreSQL database and schema names are unqualified");
-  auto ns = std::make_shared<PgNamespaceSyntax>();
+  auto ns = std::make_shared<ModelPgNamespace>();
   ns->origin.begin = current().range.begin;
   if (completionNameAhead()) {
     nameCompletionProbe_->keywords = {"RENAME TO", "OWNER TO"};
@@ -358,23 +364,22 @@ void Parser::postgresAlterNamespace(DdlSyntax &ddl) {
   if (eat("RENAME")) {
     expect("TO");
     ns->action = Action::Rename;
-    ns->newName = namePart();
-    if (schema) {
-      const auto &part = *ns->newName;
-      const auto name = canonicalIdentifier(context_.dialect, part.text, part.quoted);
-      if (name.compare(0, 3, "pg_") == 0)
-        fail("the PostgreSQL pg_ schema prefix is reserved", DiagnosticCode::InvalidQueryShape);
-    }
+    ns->newName = canon(namePart());
+    if (schema && ns->newName->compare(0, 3, "pg_") == 0)
+      fail("the PostgreSQL pg_ schema prefix is reserved", DiagnosticCode::InvalidQueryShape);
   } else if (eat("OWNER")) {
     expect("TO");
     ns->action = Action::Owner;
-    ns->owner = postgresNamespaceOwner();
+    const auto rawOwner = postgresNamespaceOwner();
+    BasicPgRoleReference<std::string> owner{rawOwner.kind, {}, rawOwner.origin};
+    if (rawOwner.name) owner.name = canon(*rawOwner.name);
+    ns->owner = std::move(owner);
   } else if (schema) fail("expected RENAME or OWNER for ALTER SCHEMA");
   else if (at("SET") && at("TABLESPACE", 1)) {
     take();
     take();
     ns->action = Action::Tablespace;
-    ns->tablespace = namePart();
+    ns->tablespace = canon(namePart());
   } else if (eat("REFRESH")) {
     if (openGauss) fail("REFRESH COLLATION VERSION is unavailable in the openGauss database grammar",
                         DiagnosticCode::UnsupportedSyntax);
@@ -400,12 +405,12 @@ void Parser::postgresAlterNamespace(DdlSyntax &ddl) {
   ddl.postgresNamespace = std::move(ns);
 }
 
-void Parser::postgresDropDatabase(DdlSyntax &ddl) {
+void Parser::postgresDropDatabase(ModelDdl &ddl) {
   if (completionNameAhead()) {
     nameCompletionProbe_->postgresRoleDatabase = true;
     if (!ddl.ifExists) nameCompletionProbe_->keywords = {"IF EXISTS"};
   }
-  ddl.name.push_back(namePart());
+  setDdlName(ddl, context_.dialect, {namePart()});
   ddl.names = {ddl.name};
   const auto begin = current().range.begin;
   if (context_.options.extension == SqlExtension::OpenGauss) return;
@@ -421,7 +426,7 @@ void Parser::postgresDropDatabase(DdlSyntax &ddl) {
     expect("FORCE");
   } while (eat(","));
   expect(")");
-  auto ns = std::make_shared<PgNamespaceSyntax>();
+  auto ns = std::make_shared<ModelPgNamespace>();
   ns->action = Action::ForceDrop;
   ns->origin = {begin, previous().range.end};
   ddl.postgresNamespace = std::move(ns);

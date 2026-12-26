@@ -121,6 +121,7 @@ template <class Name> struct BasicTablePartition {
   std::optional<BasicSubpartition<Name>> subpartition;
   std::vector<PartitionDefinition<Name>> definitions;
   SourceRange origin;
+  std::vector<SourceRange> columnOrigins = {};
 };
 enum class PartitionOperationKind {
   Remove, Add, Reorganize, Coalesce, Drop, Truncate, Analyze, Check, Optimize,
@@ -138,6 +139,7 @@ template <class Name, class Qualified> struct BasicPartitionOperation {
   Qualified exchangeTable;
   std::optional<bool> validation;
   SourceRange origin;
+  SourceRange exchangeTableOrigin = {};
 };
 struct VirtualTableArgument {
   std::string payload;
@@ -487,7 +489,6 @@ template<class Name> struct BasicPgNamespace {
   std::vector<QueryId> elements;
   SourceRange origin;
 };
-using PgNamespaceSyntax = BasicPgNamespace<NamePart>;
 using ModelPgNamespace = BasicPgNamespace<std::string>;
 
 template<class Name> struct BasicPgRole {
@@ -653,7 +654,6 @@ template<class Name> struct BasicOracleIndex {
   std::vector<Option> options;
   SourceRange origin;
 };
-using OracleIndexSyntax = BasicOracleIndex<NamePart>;
 using ModelOracleIndex = BasicOracleIndex<std::string>;
 enum class OracleViewRestriction { ReadOnly, CheckOption };
 enum class OracleViewAction { Definition, Compile, ReadOnly, ReadWrite, ModifyMaterialized, ConsiderFresh, PreserveTable,
@@ -676,6 +676,8 @@ template<class Name> struct BasicOracleViewKey {
   bool inlineColumn = false, explicitNovalidate = false;
   std::optional<bool> rely;
   SourceRange origin;
+  SourceRange nameOrigin = {};
+  std::vector<SourceRange> columnOrigins = {}, referencedColumnOrigins = {};
 };
 template<class Name> struct BasicOracleView {
   OracleViewAction action = OracleViewAction::Definition;
@@ -697,8 +699,8 @@ template<class Name> struct BasicOracleView {
   // FORCE permits these source-binding failures and creates an invalid view.
   std::vector<Diagnostic> deferredDiagnostics;
   SourceRange origin;
+  std::vector<SourceRange> uniqueColumnOrigins = {};
 };
-using OracleViewSyntax = BasicOracleView<NamePart>;
 using ModelOracleView = BasicOracleView<std::string>;
 
 template <class Name, class Qualified> struct BasicOracleDomainIndex {

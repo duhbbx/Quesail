@@ -153,7 +153,7 @@ Statement Parser::defaultRefreshMaterializedView() {
   expect("VIEW");
   suggest({"CONCURRENTLY"});
   refresh.concurrently = eat("CONCURRENTLY");
-  ddl.name = referencedName(NameCompletionKind::MaterializedView);
+  setDdlName(ddl, context_.dialect, referencedName(NameCompletionKind::MaterializedView));
   if (ddl.name.size() > 3) fail("PostgreSQL materialized view name has too many qualifiers");
   if (refresh.concurrently) suggest({"WITH DATA"});
   else suggest({"WITH DATA", "WITH NO DATA"});

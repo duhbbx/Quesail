@@ -22,7 +22,7 @@ bool validJobInterval(std::string_view value) {
 }
 } // namespace
 
-bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
+bool Parser::tiDbTtlOption(ModelDdl &ddl, bool alter) {
   const bool remove = alter && at("REMOVE") && at("TTL", 1);
   const bool rule = at("TTL"), enabled = at("TTL_ENABLE"), interval = at("TTL_JOB_INTERVAL");
   if (!remove && !rule && !enabled && !interval) return false;
@@ -35,8 +35,8 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
     fail(interval ? "TTL_JOB_INTERVAL requires TiDB 6.6 or later" : "table TTL requires TiDB 6.5 or later",
          DiagnosticCode::UnsupportedVersion);
   syntaxNode();
-  auto ttl = ddl.tiDbTtl ? std::make_shared<BasicTiDbTtl<NamePart>>(*ddl.tiDbTtl)
-                        : std::make_shared<BasicTiDbTtl<NamePart>>();
+  auto ttl = ddl.tiDbTtl ? std::make_shared<BasicTiDbTtl<std::string>>(*ddl.tiDbTtl)
+                        : std::make_shared<BasicTiDbTtl<std::string>>();
   const auto start = take().range.begin;
   if (!ddl.tiDbTtl) ttl->origin.begin = start;
   if (ttl->remove || (remove && ddl.tiDbTtl))
@@ -53,15 +53,14 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
     eat("=");
     if (rule) {
       if (completionNameAhead()) {
-        noteTableColumn(ddl.name);
+        if (!ddl.name.empty()) { ModelTable t; t.name = ddl.name; noteTableColumn(t); }
         auto &candidates = nameCompletionProbe_->ttlColumns.emplace();
         for (const auto &column : ddl.definitions) {
           checkStop(context_);
           const auto type = column.type;
           const auto resolved = resolveDeclaredType(type, dialect).type;
           if (possibleTiDbTtlColumn(typeCategory(type.name, dialect), &resolved))
-            candidates.push_back(canonicalIdentifier(dialect,
-                column.name.text, column.name.quoted));
+            candidates.push_back(column.name);
         }
       }
       const auto column = namePart();
@@ -89,7 +88,7 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
           choices.emplace_back(intervalUnitName(static_cast<IntervalUnit>(i)));
         nameCompletionProbe_->keywordPunctuation = true;
       }
-      ttl->rule = BasicTiDbTtl<NamePart>::Rule{column, column.range, amount, mySqlIntervalUnit()};
+      ttl->rule = BasicTiDbTtl<std::string>::Rule{canon(column), column.range, amount, mySqlIntervalUnit()};
     } else {
       if (enabled) keywords({"'ON'", "'OFF'"});
       else keywords({"'30m'", "'1h'", "'1d'"});
@@ -118,7 +117,7 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
   return true;
 }
 
-void Parser::noteTiDbTtlOptions(const DdlSyntax &ddl) {
+void Parser::noteTiDbTtlOptions(const ModelDdl &ddl) {
   if (!ddl.tiDbTtl || !completionNameAhead()) return;
   const auto &ttl = *ddl.tiDbTtl;
   auto &choices = nameCompletionProbe_->keywords;
