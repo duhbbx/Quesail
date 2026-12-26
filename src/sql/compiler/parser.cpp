@@ -918,7 +918,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
       continue;
     }
-    auto right = expression(operandMinimum,postgresqlRestricted);
+    auto right = parseRecoverableBinaryRhs(begin, operandMinimum, postgresqlRestricted);
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && op=="GLOB" && at("ESCAPE")) fail("SQLite GLOB ESCAPE requires a three-argument function model; unsupported here",DiagnosticCode::UnsupportedSyntax);
     std::vector<ExprId> operands{left, right}; const bool escaped = (op == "LIKE" || op == "ILIKE" || detail::isPostgresSimilarMatchOperator(op)) && eat("ESCAPE");
     if (escaped) operands.push_back(patternEscapeOperand(std::max(51, operandMinimum)));
@@ -1445,7 +1445,7 @@ ExprId Parser::primary() {
     const auto groupBegin = current().range.begin;
     expect("(");
     const auto query = nestedQuery();
-    expect(")");
+    expectRecoverable(")");
     if (cstRecorder_ && previous().range.end > groupBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {groupBegin, previous().range.end});
       cstRecorder_->recordSpan(cst::SyntaxKind::UnaryExpression, {token.range.begin, previous().range.end});
@@ -1458,7 +1458,7 @@ ExprId Parser::primary() {
     const auto groupBegin = previous().range.begin;
     if (at("SELECT") || at("WITH") || mysqlParenthesizedScalarQueryAhead() || (dialectParserTraits(context_.dialect).hasH2ParserRules && (tableQueryAhead() || (at("(") && queryAhead()))) || ((dialectParserTraits(context_.dialect).hasMariaDbParserRules || context_.options.extension == SqlExtension::DuckDb || dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite)) && valuesQueryAhead()) || (at("(") && queryAhead() && (context_.options.extension == SqlExtension::DuckDb || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isOracle && [&]{ int d = 0; for (std::size_t k = 0; cursor_ + k < tokens_.size(); ++k) { if (at("(", k)) ++d; else if (at(")", k)) { if (d == 0) break; --d; } else if (d == 0 && (at("UNION", k) || at("INTERSECT", k) || at("EXCEPT", k) || at("MINUS", k))) return true; } return false; }())))) {
       const auto query = nestedQuery();
-    expect(")");
+    expectRecoverable(")");
       Expr e{ExprKind::Subquery,
              {token.range.begin, previous().range.end},
              "",
@@ -1477,7 +1477,7 @@ ExprId Parser::primary() {
       if (!(context_.options.extension == SqlExtension::CockroachDb && at(")"))) do {
         row.push_back(expression());
       } while (eat(","));
-    expect(")");
+    expectRecoverable(")");
       if (cstRecorder_ && previous().range.end > groupBegin) {
         cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
                                  {groupBegin, previous().range.end});
@@ -1489,7 +1489,7 @@ ExprId Parser::primary() {
                    std::move(row)});
     }
     if (context_.options.extension == SqlExtension::ClickHouse && eat("AS")) (void)namePart(true);
-    expect(")");
+    expectRecoverable(")");
     if (cstRecorder_ && previous().range.end > groupBegin) {
       cstRecorder_->recordSpan(cst::SyntaxKind::ParenthesizedGroup,
                                {groupBegin, previous().range.end});

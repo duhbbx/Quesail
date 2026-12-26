@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "quesail/sql/cst/pure_cst_views.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
@@ -797,6 +798,46 @@ int main() {
     const auto dxRef = SyntaxRef::root(dxRes.green.get(), dxSql);
     const auto dxNode = findFirstDescendantOfKind(dxRef, SyntaxKind::DialectDynamicExecStatement);
     FG_REQUIRE(dxNode.has_value() && dxNode->as<DialectDynamicExecStmtRef>().has_value());
+  }
+  // Part B: IDE resilient partial-SQL local recovery across PG/MySQL/SQLite/Oracle.
+  {
+    auto checkRecovery = [](compiler::Dialect d, const std::string &sql,
+                            std::initializer_list<SyntaxKind> requiredKinds) {
+      const auto res = parseSqlCst(d, sql);
+      FG_REQUIRE(res.green && res.green->toText() == sql);
+      const auto rootRef = SyntaxRef::root(res.green.get(), sql);
+      for (const auto k : requiredKinds) {
+        FG_REQUIRE(findFirstDescendantOfKind(rootRef, k).has_value());
+      }
+      FG_REQUIRE(findFirstDescendantOfKind(rootRef, SyntaxKind::Missing).has_value());
+      const auto comp = compiler::compile(d, sql, {});
+      FG_REQUIRE(comp && !comp->ok() && !comp->diagnostics.empty());
+    };
+    for (const auto d : {compiler::Dialect::PostgreSQL, compiler::Dialect::MySQL,
+                         compiler::Dialect::SQLite, compiler::Dialect::Oracle}) {
+      // 1. Incomplete JOIN ON binary RHS preserves JoinClause & WhereClause.
+      checkRecovery(d, "SELECT u.id FROM users u JOIN orders o ON u.id =  WHERE o.total > 10;",
+                    {SyntaxKind::FromClause, SyntaxKind::JoinClause, SyntaxKind::WhereClause});
+      // 2. Unclosed '(' in WHERE preserves ParenthesizedGroup, WhereClause, and OrderByClause.
+      checkRecovery(d, "SELECT id FROM users WHERE (age > 18 AND status = 'active' ORDER BY id;",
+                    {SyntaxKind::ParenthesizedGroup, SyntaxKind::WhereClause, SyntaxKind::OrderByClause});
+      // 3. Incomplete CASE missing END preserves CaseExpression, SelectClause, and FromClause.
+      checkRecovery(d, "SELECT id, CASE WHEN age > 18 THEN 'adult' FROM users;",
+                    {SyntaxKind::CaseExpression, SyntaxKind::SelectClause, SyntaxKind::FromClause});
+      // 4. Trailing commas in GROUP BY / ORDER BY preserve GroupByClause, OrderByClause, LimitClause.
+      if (d != compiler::Dialect::Oracle) {
+        checkRecovery(d, "SELECT id FROM users GROUP BY id, ORDER BY id, LIMIT 10;",
+                      {SyntaxKind::GroupByClause, SyntaxKind::OrderByClause, SyntaxKind::LimitClause});
+      }
+      // 5. UPDATE SET missing RHS & trailing comma preserve SetClause and WhereClause.
+      checkRecovery(d, "UPDATE users SET name = , age = 20 WHERE id = 1;",
+                    {SyntaxKind::SetClause, SyntaxKind::WhereClause});
+      checkRecovery(d, "UPDATE users SET name = 'a', WHERE id = 1;",
+                    {SyntaxKind::SetClause, SyntaxKind::WhereClause});
+      // 6. INSERT trailing commas in column list & VALUES preserve InsertColumnList and ValuesClause.
+      checkRecovery(d, "INSERT INTO users (id, ) VALUES (1, );",
+                    {SyntaxKind::InsertColumnList, SyntaxKind::ValuesClause});
+    }
   }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;

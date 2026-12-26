@@ -171,7 +171,7 @@
       "tier": "A",
       "goal": "Upgrade core query/expression/JOIN/temporal parser paths to emit complete lossless CST spans",
       "file_count": 9,
-      "line_count": 7392,
+      "line_count": 7279,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
         "src/sql/compiler/joins.cpp",
@@ -191,7 +191,7 @@
       "tier": "A",
       "goal": "Upgrade core DML/DDL/MERGE parser paths to emit ConflictClause, MergeActionClause, TruncateClause, TypeSpec, OptionClause",
       "file_count": 5,
-      "line_count": 6531,
+      "line_count": 6528,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
         "src/sql/compiler/ddl.cpp",

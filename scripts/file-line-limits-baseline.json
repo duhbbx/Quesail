@@ -130,7 +130,7 @@
     "src/sql/compiler/completion_internal.hpp": 1169,
     "src/sql/compiler/conversion.cpp": 3054,
     "src/sql/compiler/ddl.cpp": 1832,
-    "src/sql/compiler/dml.cpp": 1743,
+    "src/sql/compiler/dml.cpp": 1740,
     "src/sql/compiler/dump.cpp": 3783,
     "src/sql/compiler/dump_ddl.cpp": 3193,
     "src/sql/compiler/frontends/frontends_other.hpp": 1151,

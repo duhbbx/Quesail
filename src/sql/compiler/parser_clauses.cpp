@@ -1250,99 +1250,6 @@ ExprId Parser::postgresKeywordFunction(QualifiedName name, std::size_t begin, st
   expect(")");
   return node({ExprKind::Call, {begin, previous().range.end}, {}, std::move(name), std::move(operands)});
 }
-bool Parser::expectRecoverable(std::string_view spelling) {
-  if (eat(spelling)) return true;
-  if (!recoveryEnabled_ || !recoveryBudgetRemaining())
-    fail("expected '" + std::string(spelling) + "'", DiagnosticCode::ExpectedToken, std::string(spelling));
-  reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,
-                   "expected '" + std::string(spelling) + "'", std::string(spelling));
-  if (cstRecorder_) cstRecorder_->recordMissing(std::string(spelling), current().range);
-  statementRecovered_ = true;
-  return false;
-}
-bool Parser::atJoinBoundary() const {
-  return at("JOIN") || at("INNER") || at("LEFT") || at("RIGHT") || at("FULL") ||
-         at("CROSS") || at("NATURAL") || at("STRAIGHT_JOIN") || at("APPLY") || at("OUTER");
-}
-bool Parser::atSelectClauseBoundary() const {
-  if (current().kind == TokenKind::End || at(";") || at(")")) return true;
-  return at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") ||
-         at("WINDOW") || at("QUALIFY") || at("ORDER") || at("LIMIT") ||
-         at("OFFSET") || at("FETCH") || at("UNION") || at("INTERSECT") ||
-         at("EXCEPT") || at("FOR") || at("INTO") ||
-         (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && at("MODEL") &&
-          (at("PARTITION", 1) || at("DIMENSION", 1) || at("REFERENCE", 1) || at("MAIN", 1) ||
-           at("RETURN", 1) || at("IGNORE", 1) || at("KEEP", 1) || at("UNIQUE", 1) || at("RULES", 1)));
-}
-void Parser::syncToClauseBoundary(bool stopAtComma, bool stopAtCloseParen) {
-  std::size_t parenDepth = 0;
-  while (current().kind != TokenKind::End) {
-    if ((cursor_ & 63u) == 0) checkStop(context_);
-    if (at(";")) break;
-    if (at("(")) {
-      ++parenDepth;
-      take();
-      continue;
-    }
-    if (at(")")) {
-      if (parenDepth == 0) {
-        if (stopAtCloseParen) break;
-        take();
-        continue;
-      }
-      --parenDepth;
-      take();
-      continue;
-    }
-    if (parenDepth == 0) {
-      if (stopAtComma && at(",")) break;
-      if (atSelectClauseBoundary()) break;
-    }
-    take();
-  }
-}
-void Parser::syncToJoinOrClauseBoundary(bool stopAtComma) {
-  std::size_t parenDepth = 0;
-  while (current().kind != TokenKind::End) {
-    if ((cursor_ & 63u) == 0) checkStop(context_);
-    if (at(";")) break;
-    if (at("(")) {
-      ++parenDepth;
-      take();
-      continue;
-    }
-    if (at(")")) {
-      if (parenDepth == 0) break;
-      --parenDepth;
-      take();
-      continue;
-    }
-    if (parenDepth == 0) {
-      if (stopAtComma && at(",")) break;
-      if (atJoinBoundary() || atSelectClauseBoundary()) break;
-    }
-    take();
-  }
-}
-std::optional<ExprId> Parser::recoverMissingExpression(std::size_t begin, bool stopAtComma,
-                                                       bool stopAtCloseParen) {
-  if (recordingExpected_ && cursor_ == expectedTokenIndex_) {
-    recordExpectedExpression();
-    recordExpectedIdentifier();
-  }
-  if (!recoveryEnabled_ || !recoveryBudgetRemaining()) return std::nullopt;
-  if (nameToken() || (current().kind == TokenKind::Word && at("(", 1)))
-    return std::nullopt;
-  const bool boundary = current().kind == TokenKind::End || at(";") ||
-                        (stopAtComma && at(",")) || (stopAtCloseParen && at(")")) ||
-                        atSelectClauseBoundary() || atJoinBoundary();
-  if (!boundary)
-    return std::nullopt;
-  reportDiagnostic(DiagnosticCode::ExpectedToken, current().range,
-                   "expected expression", "expression");
-  if (cstRecorder_) cstRecorder_->recordMissing("expression", current().range);
-  return makeErrorExpr({begin, current().range.begin});
-}
 void Parser::recordExpectedSpelling(std::string_view spelling) const {
   if (spelling.empty())
     return;
@@ -1370,26 +1277,6 @@ void Parser::recordExpectedExpression() const {
 }
 void Parser::recordExpectedTypeName() const {
   context_.expectedTokens.expectsTypeName = true;
-}
-void Parser::syncInsideParens(bool stopAtComma) {
-  std::size_t parenDepth = 0;
-  while (current().kind != TokenKind::End) {
-    if ((cursor_ & 63u) == 0) checkStop(context_);
-    if (at(";")) break;
-    if (at("(")) {
-      ++parenDepth;
-      take();
-      continue;
-    }
-    if (at(")")) {
-      if (parenDepth == 0) break;
-      --parenDepth;
-      take();
-      continue;
-    }
-    if (parenDepth == 0 && stopAtComma && at(",")) break;
-    take();
-  }
 }
 ExprId Parser::defaultLimitValue() {
   if (lexerDialectTraits(context_.dialect).isSparkSql || (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isDb2 && !at("ALL"))) {

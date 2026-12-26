@@ -756,6 +756,8 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
                                "",
                                {},
                                std::move(values)});
+    } else if (updateSet && recoverMissingExpression(current().range.begin, /*stopAtComma=*/true, /*stopAtCloseParen=*/true)) {
+      assignment.value = makeErrorExpr({assignBegin, current().range.begin});
     } else
       assignment.value = assignmentValue();
     if (tuple &&
@@ -771,21 +773,10 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Tab
       if (!updateSet || !recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
       assignment.value = makeErrorExpr({assignBegin, current().range.begin});
       out.push_back(std::move(assignment));
-      std::size_t parenDepth = 0;
-      while (current().kind != TokenKind::End) {
-        if ((cursor_ & 63u) == 0) checkStop(context_);
-        if (at(";")) break;
-        if (at("(")) { ++parenDepth; take(); continue; }
-        if (at(")")) { if (parenDepth == 0) break; --parenDepth; take(); continue; }
-        if (parenDepth == 0 && (at(",") || at("FROM") || at("WHERE") || at("RETURNING") ||
-                                at("OUTPUT") || at("ORDER") || at("LIMIT"))) {
-          break;
-        }
-        take();
-      }
+      syncDmlAssignmentBoundary();
       if (!at(",")) break;
     }
-  } while (eat(","));
+  } while (eat(",") && !(updateSet && recoveryEnabled_ && (at("FROM") || at("WHERE") || at("RETURNING") || at("OUTPUT") || at("ORDER") || at("LIMIT") || at(";") || current().kind == TokenKind::End) && (reportDiagnostic(DiagnosticCode::ExpectedToken, current().range, "expected identifier", "identifier"), cstRecorder_ ? cstRecorder_->recordMissing("identifier", current().range) : void(), statementRecovered_ = true, true)));
 }
 void Parser::defaultDmlTop(Statement &s) {
   if (!dmlGrammar().output || !at("TOP"))
@@ -1432,10 +1423,15 @@ Statement Parser::insert(InsertVerb verb) {
     take();
     if (!g.mysql || !eat(")")) {
       do {
+        if (recoveryEnabled_ && recoveryBudgetRemaining() && at(")")) {
+          reportDiagnostic(DiagnosticCode::ExpectedToken, current().range, "expected identifier", "identifier");
+          if (cstRecorder_) cstRecorder_->recordMissing("identifier", current().range);
+          statementRecovered_ = true; break;
+        }
         if (s.target->informixLocation) noteTableColumn(*s.target);
         s.columns.push_back(namePart()); if ((syn.isOracle || g.mysql) && eat(".")) s.columns.back() = namePart(); if (lexerDialectTraits(context_.dialect).isSparkSql && current().kind == TokenKind::Parameter && current().value == "?") take(); while (context_.options.extension == SqlExtension::OpenGauss && (at("[") || at("."))) { if (eat(".")) (void)namePart(true); else { expect("["); (void)expression(); if (eat(",")) (void)expression(); expect("]"); } }
       } while (eat(","));
-      expect(")");
+      expectRecoverable(")");
     }
   }
   if (g.output)
@@ -1545,11 +1541,12 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
     std::vector<ExprId> row;
     if (!eat(")")) {
       do {
+        if (auto err = recoverMissingExpression(current().range.begin, /*stopAtComma=*/true, /*stopAtCloseParen=*/true)) { row.push_back(*err); continue; }
         const auto cell = assignmentValue();
         if (explicitRow) requireScalar(cell);
         row.push_back(cell);
       } while (eat(","));
-      expect(")");
+      expectRecoverable(")");
     }
     if (row.empty() && !allowEmpty)
       fail("empty VALUES row is only available in MySQL mode");

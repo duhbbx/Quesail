@@ -1427,16 +1427,16 @@ ExprId Parser::caseExpression(std::size_t begin) {
       operands.push_back(expression());
     }
     indexCase({"THEN"});
-    expect("THEN");
-    operands.push_back(expression());
+    if (expectRecoverable("THEN")) operands.push_back(parseRecoverableCaseBranchExpr(current().range.begin));
+    else operands.push_back(makeErrorExpr({begin, current().range.begin}));
     indexCase({"WHEN", "ELSE", "END"});
   } while (eat("WHEN"));
   const bool hasElse = eat("ELSE");
   if (hasElse) {
-    operands.push_back(expression());
+    operands.push_back(parseRecoverableCaseBranchExpr(current().range.begin));
     indexCase({"END"});
   }
-  expect("END");
+  expectRecoverable("END");
   Expr e{ExprKind::Case,
          {begin, previous().range.end},
          simple ? "simple" : "searched",

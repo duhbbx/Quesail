@@ -346,7 +346,6 @@ enum class PostgresJsonPredicateCompletion { None, Operator, Kind, Uniqueness, U
 enum class PostgresJsonCompletion { None, AfterDocument, Path, Clauses, PassingName, ResultType, Format, Wrapper, Quotes, Fallback, ResponseEvent, TablePath, TableColumn, TableColumnType };
 enum class Db2OrderSite { None, Key, Of, Designator, AfterDesignator };
 enum class ClickHouseTypeSlot { Regular, MapKey, NullableArgument, DictionaryValue, DictionaryKey, RowLimit };
-
 struct NameCompletionProbe {
   std::size_t offset;
   NameCompletionKind kind = NameCompletionKind::None;
@@ -620,9 +619,10 @@ protected:
   void syncToClauseBoundary(bool stopAtComma, bool stopAtCloseParen);
   void syncToJoinOrClauseBoundary(bool stopAtComma);
   void syncInsideParens(bool stopAtComma);
-  std::optional<ExprId> recoverMissingExpression(std::size_t begin, bool stopAtComma,
-                                                 bool stopAtCloseParen);
-
+  void syncDmlAssignmentBoundary();
+  std::optional<ExprId> recoverMissingExpression(std::size_t begin, bool stopAtComma, bool stopAtCloseParen);
+  ExprId parseRecoverableBinaryRhs(std::size_t begin, int operandMinimum, bool postgresqlRestricted);
+  ExprId parseRecoverableCaseBranchExpr(std::size_t begin);
   bool recordingExpected_ = false;
   std::size_t expectedTokenIndex_ = 0;
   mutable std::unordered_set<std::string> seenExpectedKeywords_;

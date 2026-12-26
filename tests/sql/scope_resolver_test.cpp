@@ -414,6 +414,19 @@ void testCstCteBodyInferenceAndAntiLeakage() {
     }
     assert(sawU && sawO && !sawZ);
   }
+  // 5. Incomplete binary RHS (`ON u.id =  WHERE ...`) keeps both u and o visible for completion.
+  {
+    const std::string sql =
+        "SELECT u.id FROM users u JOIN orders o ON u.id =  WHERE o.total > 10;";
+    const std::size_t cursor = sql.find("= ") + 2;
+    const auto ctx = analyzeCompletionContext(Dialect::PostgreSQL, sql, cursor, &cat, {});
+    bool sawU = false, sawO = false;
+    for (const auto &rel : ctx.visibleRelations) {
+      if (rel.alias == "u") sawU = true;
+      if (rel.alias == "o") sawO = true;
+    }
+    assert(sawU && sawO);
+  }
 }
 
 } // namespace
