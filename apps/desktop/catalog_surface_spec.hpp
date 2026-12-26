@@ -45,6 +45,7 @@ enum class CatalogActivationAction {
     ExpandAndOpenObjects,
     OpenServerAccounts,
     OpenScheduledJobs,
+    OpenTablespaces,
     OpenEvent,
     PreviewNode,
     OpenSnippet,

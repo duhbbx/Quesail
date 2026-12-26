@@ -592,12 +592,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     connect(quickEntries_, &QuickEntryBar::aiRequested, this, &MainWindow::toggleAiAssistant);
     connect(quickEntries_, &QuickEntryBar::biRequested, this,
             &MainWindow::showQuickBi);
-    connect(navigation_, &NavigationPane::serverAccountsRequested, this,
-            [this](const QString& id) { openServerAccounts(id); });
-    connect(navigation_, &NavigationPane::scheduledJobsRequested, this,
-            [this](const QString& id) { openScheduledJobs(id, {}, true); });
-    connect(navigation_, &NavigationPane::eventRequested, this,
-            [this](const QString& id, const quesail::CatalogNode& node) { openMysqlEventList(id, node, true); });
+    connect(navigation_, &NavigationPane::serverAccountsRequested, this, [this](const QString& id) { openServerAccounts(id); });
+    connect(navigation_, &NavigationPane::scheduledJobsRequested, this, [this](const QString& id) { openScheduledJobs(id, {}, true); });
+    connect(navigation_, &NavigationPane::tablespaceRequested, this, [this](const QString& id, const quesail::CatalogNode& node) { openTablespacePane(id, node); });
+    connect(navigation_, &NavigationPane::eventRequested, this, [this](const QString& id, const quesail::CatalogNode& node) { openMysqlEventList(id, node, true); });
     connect(removeConnectionButton_, &QToolButton::clicked, this,
             &MainWindow::removeConnection);
     connect(tabs_, &QTabWidget::currentChanged, this, [this] {

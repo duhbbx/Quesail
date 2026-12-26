@@ -1077,8 +1077,14 @@ TablespacePane *MainWindow::openTablespacePane(const QString &id, const quesail:
         QTimer::singleShot(0, this, [this, id, meta, targetNode, action] {
             if (action == quesail::TablespaceAction::DropWithContents || targetNode.kind == QLatin1String("database"))
                 navigation_->queueRefresh(id);
-            else
-                navigation_->refreshFolder(id, targetNode, meta.folderKind);
+            else {
+                quesail::CatalogNode refreshNode = targetNode;
+                if (!meta.databaseScoped) {
+                    refreshNode.database.clear();
+                    refreshNode.schema.clear();
+                }
+                navigation_->refreshFolder(id, refreshNode, meta.folderKind);
+            }
         });
     };
     auto *pane = new TablespacePane(*found, node, initialAction, resolver, onMutated, this);

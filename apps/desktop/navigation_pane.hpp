@@ -180,6 +180,7 @@ class NavigationPane final : public QWidget {
     void objectsRequested(QTreeWidgetItem *item);
     void serverAccountsRequested(const QString& profileId);
     void scheduledJobsRequested(const QString& profileId);
+    void tablespaceRequested(const QString& profileId, const quesail::CatalogNode& node);
     void eventRequested(const QString& profileId, const quesail::CatalogNode& node);
     void previewRequested(QTreeWidgetItem *item);
     void tableChildRequested(QTreeWidgetItem *item);

@@ -957,6 +957,7 @@ TablespaceSurfaceMeta tablespaceSurfaceMeta(DatabaseKind kind) {
         meta.archetype = TablespaceStorageArchetype::FileBacked;
         meta.hasDataFiles = true;
         meta.hasCapacityMetrics = true;
+        meta.hasUsagePercent = true;
         meta.hasStatusColumn = true;
         meta.hasAutoExtendColumn = (family != Family::Informix);
         meta.hasOwnerColumn = false;
@@ -966,7 +967,8 @@ TablespaceSurfaceMeta tablespaceSurfaceMeta(DatabaseKind kind) {
         meta.archetype = TablespaceStorageArchetype::DirectoryBacked;
         meta.hasDataFiles = false;
         meta.hasCapacityMetrics = false;
-        meta.hasStatusColumn = (kind == DatabaseKind::Kingbase);
+        meta.hasUsagePercent = false;
+        meta.hasStatusColumn = true;
         meta.hasAutoExtendColumn = false;
         meta.hasOwnerColumn = (family == Family::PostgreSql);
         break;
@@ -979,7 +981,8 @@ TablespaceSurfaceMeta tablespaceSurfaceMeta(DatabaseKind kind) {
         meta.archetype = TablespaceStorageArchetype::Managed;
         meta.hasDataFiles = false;
         meta.hasCapacityMetrics = (family == Family::MySql || family == Family::MariaDb || family == Family::Db2);
-        meta.hasStatusColumn = (family == Family::Db2);
+        meta.hasUsagePercent = (family == Family::Db2);
+        meta.hasStatusColumn = true;
         meta.hasAutoExtendColumn = (family == Family::MySql || family == Family::Db2);
         meta.hasOwnerColumn = false;
         break;
@@ -988,7 +991,8 @@ TablespaceSurfaceMeta tablespaceSurfaceMeta(DatabaseKind kind) {
         meta.archetype = TablespaceStorageArchetype::PolicyBacked;
         meta.hasDataFiles = (family == Family::ClickHouse);
         meta.hasCapacityMetrics = (family == Family::ClickHouse);
-        meta.hasStatusColumn = false;
+        meta.hasUsagePercent = (family == Family::ClickHouse);
+        meta.hasStatusColumn = true;
         meta.hasAutoExtendColumn = false;
         meta.hasOwnerColumn = (family == Family::Yugabyte);
         break;

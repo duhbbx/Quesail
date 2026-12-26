@@ -174,8 +174,8 @@ TablespaceActionDialog::TablespaceActionDialog(quesail::ConnectionProfile profil
                        ? (meta_.newActionLabel.isEmpty() ? quesail::tablespaceActionName(action_) : meta_.newActionLabel)
                        : quesail::tablespaceActionName(action_));
     setModal(true);
-    setMinimumWidth(520);
-    resize(560, action_ == Action::Create ? 520 : 410);
+    setMinimumWidth(580);
+    resize(600, action_ == Action::Create ? 420 : 370);
 
     buildUi();
     populateDataFiles(initialFileIdentity);
@@ -326,8 +326,10 @@ void TablespaceActionDialog::buildUi() {
     bodyLayout->setSpacing(8);
 
     form_ = new QFormLayout;
+    form_->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form_->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    form_->setHorizontalSpacing(12);
+    form_->setHorizontalSpacing(14);
     form_->setVerticalSpacing(8);
 
     nameBox_ = new QWidget(body);
@@ -516,8 +518,11 @@ void TablespaceActionDialog::buildUi() {
     advancedPanel_ = new QFrame(body);
     advancedPanel_->setObjectName(QStringLiteral("tablespaceActionAdvancedPanel"));
     advancedForm_ = new QFormLayout(advancedPanel_);
+    advancedForm_->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    advancedForm_->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    advancedForm_->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     advancedForm_->setContentsMargins(10, 8, 10, 8);
-    advancedForm_->setHorizontalSpacing(12);
+    advancedForm_->setHorizontalSpacing(14);
     advancedForm_->setVerticalSpacing(7);
 
     bigfileCheck_ = new CheckBox(quesail::trText(QStringLiteral("使用单个大文件 (BIGFILE)")), advancedPanel_);
@@ -553,6 +558,27 @@ void TablespaceActionDialog::buildUi() {
 
     scroll->setWidget(body);
     root->addWidget(scroll, 1);
+
+    // Expand fields horizontally across the dialog width
+    for (QWidget *w : {nameBox_, static_cast<QWidget *>(nameInput_), static_cast<QWidget *>(typeSelect_),
+                       static_cast<QWidget *>(ownerInput_), static_cast<QWidget *>(encryptionSelect_),
+                       static_cast<QWidget *>(damengCacheSelect_), static_cast<QWidget *>(fileSelect_),
+                       static_cast<QWidget *>(logicalFileNameInput_), pathBox_, static_cast<QWidget *>(locationInput_),
+                       static_cast<QWidget *>(newFilePathInput_), sizeBox_, static_cast<QWidget *>(fileLimitSpin_),
+                       static_cast<QWidget *>(growthStepSpin_), static_cast<QWidget *>(growthLimitSpin_),
+                       static_cast<QWidget *>(commentInput_), static_cast<QWidget *>(maxSizeInput_),
+                       static_cast<QWidget *>(db2ResizeSelect_), static_cast<QWidget *>(db2IncreaseInput_),
+                       static_cast<QWidget *>(plannerOptionSelect_), static_cast<QWidget *>(plannerValueInput_),
+                       static_cast<QWidget *>(replicaInput_), static_cast<QWidget *>(readReplicaInput_),
+                       static_cast<QWidget *>(confirmInput_), static_cast<QWidget *>(advMaxSizeInput_),
+                       static_cast<QWidget *>(segmentLocationsInput_), static_cast<QWidget *>(advReplicaInput_),
+                       static_cast<QWidget *>(advReadReplicaInput_)}) {
+        if (w) {
+            QSizePolicy sp = w->sizePolicy();
+            sp.setHorizontalPolicy(QSizePolicy::Expanding);
+            w->setSizePolicy(sp);
+        }
+    }
 
     // SQL preview header & box
     auto *sqlHeader = new QHBoxLayout;
@@ -597,7 +623,7 @@ void TablespaceActionDialog::buildUi() {
     executeBtn_ = new PushButton(quesail::tablespaceActionName(action_), this);
     executeBtn_->setObjectName(QStringLiteral("tablespaceActionExecuteBtn"));
     if (isDestructive(action_))
-        executeBtn_->setProperty("danger", true);
+        executeBtn_->setProperty("destructive", true);
     else
         executeBtn_->setProperty("primary", true);
     executeBtn_->setEnabled(false);

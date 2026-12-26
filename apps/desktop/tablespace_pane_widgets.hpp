@@ -22,6 +22,7 @@ inline constexpr int kTablespaceStatusRole = Qt::UserRole + 21;
 inline constexpr int kTablespaceSortRole = Qt::UserRole + 22;
 inline constexpr int kTablespaceStatusLabelRole = Qt::UserRole + 23;
 inline constexpr int kTablespaceObjectNameRole = Qt::UserRole + 24;
+inline constexpr int kTablespaceValueHintRole = Qt::UserRole + 25;
 
 struct TablespaceRowMetrics {
     QString typeLabel;
@@ -49,6 +50,7 @@ struct TablespaceRowMetrics {
 };
 
 QString formatStorageBytes(qint64 bytes);
+QString formatPropertySizeHint(const QString &propertyLabel, const QString &rawValue);
 QString formatTablespaceStatusLabel(TablespaceStatusKind kind, const QString &rawStatus = {});
 TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &node,
                                                  const quesail::CatalogObjectDetails *details,
@@ -81,6 +83,17 @@ private:
 
     int usageColumn_ = -1;
     int statusColumn_ = -1;
+};
+
+class TablespacePropertyValueDelegate final : public QStyledItemDelegate {
+    Q_OBJECT
+
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter *painter,
+               const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override;
 };
 
 } // namespace quesail::ui

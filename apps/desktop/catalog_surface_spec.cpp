@@ -242,6 +242,9 @@ CatalogActivationAction resolveCatalogActivation(const CatalogNode &node,
         return CatalogActivationAction::OpenServerAccounts;
     if (k == QLatin1String("scheduledJobs"))
         return CatalogActivationAction::OpenScheduledJobs;
+    if (k == QLatin1String("tablespaces") || k == QLatin1String("filegroups") ||
+        k == QLatin1String("tablespace") || k == QLatin1String("filegroup"))
+        return CatalogActivationAction::OpenTablespaces;
     if (k == QLatin1String("event"))
         return CatalogActivationAction::OpenEvent;
     if (k == QLatin1String("foreignTable") || k == QLatin1String("dynamicTable"))

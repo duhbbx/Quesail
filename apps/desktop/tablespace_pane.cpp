@@ -7,6 +7,7 @@
 #include "quesail/ui_theme.hpp"
 #include "search_highlights.hpp"
 #include "tablespace_action_dialog.hpp"
+#include "toolbar_menu.hpp"
 
 #include <QAbstractItemView>
 #include <QAction>
@@ -99,7 +100,9 @@ QString headerForColumn(TablespacePane::ColumnId col, const quesail::TablespaceS
     case TablespacePane::ColumnId::Owner:
         return quesail::trText(QStringLiteral("所有者"));
     case TablespacePane::ColumnId::Capacity:
-        return quesail::trText(QStringLiteral("已用 / 总容量"));
+        return meta.hasUsagePercent
+                   ? quesail::trText(QStringLiteral("已用 / 总容量"))
+                   : quesail::trText(QStringLiteral("文件大小"));
     case TablespacePane::ColumnId::Usage:
         return quesail::trText(QStringLiteral("使用率"));
     case TablespacePane::ColumnId::Status:
@@ -193,8 +196,8 @@ TablespacePane::TablespacePane(quesail::ConnectionProfile profile,
     setObjectName(QStringLiteral("tablespacePane"));
 
     folderNode_.kind = meta_.folderKind;
-    folderNode_.database = database;
-    folderNode_.schema = initialNode.schema;
+    folderNode_.database = meta_.databaseScoped ? (!initialNode.database.isEmpty() ? initialNode.database : profile_.database) : QString{};
+    folderNode_.schema = meta_.databaseScoped ? initialNode.schema : QString{};
     if (initialNode.kind == meta_.itemKind)
         spaces_.append(initialNode);
 
@@ -240,10 +243,10 @@ void TablespacePane::computeColumns() {
         break;
     case Archetype::Managed:
         columns_.append(ColumnId::Type);
-        if (meta_.hasCapacityMetrics) {
+        if (meta_.hasCapacityMetrics)
             columns_.append(ColumnId::Capacity);
+        if (meta_.hasUsagePercent)
             columns_.append(ColumnId::Usage);
-        }
         if (meta_.hasStatusColumn)
             columns_.append(ColumnId::Status);
         if (meta_.hasAutoExtendColumn)
@@ -257,6 +260,8 @@ void TablespacePane::computeColumns() {
             columns_.append(ColumnId::Owner);
         if (meta_.hasCapacityMetrics)
             columns_.append(ColumnId::Capacity);
+        if (meta_.hasStatusColumn)
+            columns_.append(ColumnId::Status);
         columns_.append(ColumnId::Path);
         columns_.append(ColumnId::Comment);
         break;
@@ -307,8 +312,7 @@ void TablespacePane::buildUi() {
         meta_.newActionLabel.isEmpty() ? quesail::trText(QStringLiteral("新建表空间")) : meta_.newActionLabel, this);
     newSpaceBtn_->setObjectName(QStringLiteral("tablespacePaneNewBtn"));
     newSpaceBtn_->setProperty("primary", true);
-    newSpaceBtn_->setIcon(quesail::ui::quickActionIcon(
-        Icon::Add, false, QColor(quesail::activeThemeSpec().colors.accentText)));
+    newSpaceBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false, Qt::white));
     newSpaceBtn_->setVisible(!meta_.readOnlySurface && !meta_.newActionLabel.isEmpty());
 
     primaryBtn1_ = new quesail::ui::PushButton(QString{}, this);
@@ -319,16 +323,14 @@ void TablespacePane::buildUi() {
     primaryBtn2_->setObjectName(QStringLiteral("tablespacePanePrimaryBtn2"));
     primaryBtn2_->setVisible(false);
 
-    statusMenuBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("状态")), this);
-    statusMenuBtn_->setObjectName(QStringLiteral("tablespacePaneStatusBtn"));
-    statusMenu_ = new QMenu(statusMenuBtn_);
-    statusMenuBtn_->setMenu(statusMenu_);
+    statusMenuBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("状态")),
+                                             QStringLiteral("tablespacePaneStatusBtn"), this);
+    statusMenu_ = quesail::ui::attachToolbarMenu(statusMenuBtn_, Qt::AlignLeft);
     statusMenuBtn_->setVisible(false);
 
-    moreMenuBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("更多")), this);
-    moreMenuBtn_->setObjectName(QStringLiteral("tablespacePaneMoreBtn"));
-    moreMenu_ = new QMenu(moreMenuBtn_);
-    moreMenuBtn_->setMenu(moreMenu_);
+    moreMenuBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("更多")),
+                                           QStringLiteral("tablespacePaneMoreBtn"), this);
+    moreMenu_ = quesail::ui::attachToolbarMenu(moreMenuBtn_, Qt::AlignLeft);
     moreMenuBtn_->setVisible(false);
 
     dropBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("删除")), this);
@@ -347,6 +349,7 @@ void TablespacePane::buildUi() {
 
     detailToggleBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("详情")), this);
     detailToggleBtn_->setObjectName(QStringLiteral("tablespaceToggleDetailBtn"));
+    detailToggleBtn_->setIcon(quesail::ui::quickActionIcon(Icon::LayoutBelow, false));
     detailToggleBtn_->setCheckable(true);
     detailToggleBtn_->setChecked(true);
 
@@ -516,8 +519,7 @@ QWidget *TablespacePane::buildListCard(QWidget *parent) {
         meta_.newActionLabel.isEmpty() ? quesail::trText(QStringLiteral("新建表空间")) : meta_.newActionLabel,
         emptyPage);
     emptyCreateBtn_->setProperty("primary", true);
-    emptyCreateBtn_->setIcon(quesail::ui::quickActionIcon(
-        Icon::Add, false, QColor(quesail::activeThemeSpec().colors.accentText)));
+    emptyCreateBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false, Qt::white));
     emptyCreateBtn_->setVisible(!meta_.readOnlySurface && !meta_.newActionLabel.isEmpty());
     emptyLayout->addWidget(emptyTitleLabel_, 0, Qt::AlignCenter);
     emptyLayout->addWidget(emptyCreateBtn_, 0, Qt::AlignCenter);
@@ -564,6 +566,7 @@ QWidget *TablespacePane::buildDetailCard(QWidget *parent) {
     selectedStatusPill_->setVisible(false);
     collapseDetailBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("收起")), detailCard_);
     collapseDetailBtn_->setObjectName(QStringLiteral("tablespaceCollapseDetailBtn"));
+    collapseDetailBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Down, false));
     collapseDetailBtn_->setFlat(true);
 
     selBar->addWidget(selectedNameLabel_);
@@ -585,6 +588,7 @@ QWidget *TablespacePane::buildDetailCard(QWidget *parent) {
     propsTree_->setAlternatingRowColors(true);
     propsTree_->header()->setStretchLastSection(true);
     propsTree_->setColumnWidth(0, 170);
+    propsTree_->setItemDelegate(new quesail::ui::TablespacePropertyValueDelegate(propsTree_));
     propsTree_->setProperty("i18nSkip", true);
 
     if (meta_.hasDataFiles) {
@@ -727,17 +731,19 @@ void TablespacePane::applyThemeStyles() {
         selectedNameLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(c.textPrimary));
     if (emptyTitleLabel_)
         emptyTitleLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(c.textSecondary));
-    if (newSpaceBtn_) {
-        newSpaceBtn_->setIcon(quesail::ui::quickActionIcon(
-            Icon::Add, false, QColor(c.accentText)));
-    }
-    if (emptyCreateBtn_) {
-        emptyCreateBtn_->setIcon(quesail::ui::quickActionIcon(
-            Icon::Add, false, QColor(c.accentText)));
-    }
+    if (newSpaceBtn_)
+        newSpaceBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false, Qt::white));
+    if (emptyCreateBtn_)
+        emptyCreateBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Add, false, Qt::white));
+    if (detailToggleBtn_)
+        detailToggleBtn_->setIcon(quesail::ui::quickActionIcon(Icon::LayoutBelow, false));
+    if (collapseDetailBtn_)
+        collapseDetailBtn_->setIcon(quesail::ui::quickActionIcon(Icon::Down, false));
     syncToolbarAndSelectionHeader();
     if (listView_)
         listView_->viewport()->update();
+    if (propsTree_)
+        propsTree_->viewport()->update();
     applyingTheme_ = false;
 }
 
@@ -749,12 +755,17 @@ void TablespacePane::updateHeaderTitle() {
 }
 
 void TablespacePane::focusNode(const quesail::CatalogNode &node, std::optional<Action> initialAction) {
-    if (!node.database.isEmpty()) {
+    if (!node.database.isEmpty())
         database = node.database;
-        folderNode_.database = node.database;
+    if (meta_.databaseScoped) {
+        if (!node.database.isEmpty())
+            folderNode_.database = node.database;
+        if (!node.schema.isEmpty())
+            folderNode_.schema = node.schema;
+    } else {
+        folderNode_.database.clear();
+        folderNode_.schema.clear();
     }
-    if (!node.schema.isEmpty())
-        folderNode_.schema = node.schema;
 
     activeNode_ = node;
     if (node.kind == meta_.itemKind && !node.object.isEmpty()) {
@@ -806,8 +817,16 @@ void TablespacePane::openActionDialog(Action action, const QString &initialFileI
     connect(dlg, &quesail::ui::TablespaceActionDialog::applied, this,
             [this, target](const QString &name, Action act) {
                 detailsCache_.remove(target.object);
-                if (onMutated_)
-                    onMutated_(target, act);
+                if (onMutated_) {
+                    quesail::CatalogNode notifyNode = target;
+                    if (!meta_.databaseScoped) {
+                        notifyNode.database.clear();
+                        notifyNode.schema.clear();
+                    } else if (notifyNode.database.isEmpty()) {
+                        notifyNode.database = folderNode_.database;
+                    }
+                    onMutated_(notifyNode, act);
+                }
                 if (act == Action::Drop || act == Action::DropWithContents) {
                     activeNode_ = folderNode_;
                     details_ = {};
@@ -1237,8 +1256,14 @@ void TablespacePane::syncFileToolbar() {
 
 void TablespacePane::populateDetailsViews(const quesail::CatalogObjectDetails &details) {
     propsTree_->clear();
-    for (const auto &prop : details.properties)
-        new QTreeWidgetItem(propsTree_, QStringList{prop.first, prop.second});
+    for (const auto &prop : details.properties) {
+        auto *row = new QTreeWidgetItem(propsTree_, QStringList{prop.first, prop.second});
+        const QString hint = quesail::ui::formatPropertySizeHint(prop.first, prop.second);
+        if (!hint.isEmpty()) {
+            row->setData(1, quesail::ui::kTablespaceValueHintRole, hint);
+            row->setToolTip(1, QStringLiteral("%1 (%2)").arg(prop.second, hint));
+        }
+    }
     if (propsTree_->topLevelItemCount() == 0 && !activeNode_.object.isEmpty()) {
         new QTreeWidgetItem(propsTree_, QStringList{quesail::trText(QStringLiteral("名称")), activeNode_.object});
         if (!activeNode_.detail.isEmpty())

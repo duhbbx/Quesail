@@ -16,6 +16,7 @@
 #include <QVariantMap>
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace quesail::ui {
 namespace {
@@ -136,12 +137,30 @@ QString formatStorageBytes(qint64 bytes) {
     return QStringLiteral("%1 %2").arg(QString::number(value, 'f', precision), QLatin1String(kUnits[unitIdx]));
 }
 
+QString formatPropertySizeHint(const QString &propertyLabel, const QString &rawValue) {
+    bool ok = false;
+    const qint64 n = rawValue.trimmed().toLongLong(&ok);
+    if (!ok || n < 1024)
+        return {};
+    const QString label = propertyLabel;
+    if (label.contains(QStringLiteral("字节")) || label.contains(QLatin1String("bytes"), Qt::CaseInsensitive))
+        return formatStorageBytes(n);
+    if (label.contains(QLatin1String("KiB"), Qt::CaseInsensitive) || label.contains(QLatin1String("KB"), Qt::CaseInsensitive)) {
+        if (n <= std::numeric_limits<qint64>::max() / 1024)
+            return formatStorageBytes(n * 1024);
+    } else if (label.contains(QLatin1String("MiB"), Qt::CaseInsensitive) || label.contains(QLatin1String("MB"), Qt::CaseInsensitive)) {
+        if (n <= std::numeric_limits<qint64>::max() / 1048576)
+            return formatStorageBytes(n * 1048576);
+    }
+    return {};
+}
+
 QString formatTablespaceStatusLabel(TablespaceStatusKind kind, const QString &rawStatus) {
     switch (kind) {
     case TablespaceStatusKind::Online:
         return quesail::trText(QStringLiteral("在线"));
     case TablespaceStatusKind::Offline:
-        return quesail::trText(QStringLiteral("离线"));
+        return quesail::trText(QStringLiteral("脱机"));
     case TablespaceStatusKind::ReadOnly:
         return quesail::trText(QStringLiteral("只读"));
     case TablespaceStatusKind::Alert:
@@ -205,11 +224,10 @@ TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &nod
     m.status = classifyStatus(rawStatus, readOnlyFlag);
     if (m.status == TablespaceStatusKind::Unknown && !rawStatus.isEmpty()) {
         m.statusText = formatTablespaceStatusLabel(m.status, rawStatus);
-    } else if (m.status == TablespaceStatusKind::Unknown &&
-               (family == quesail::TablespaceFamily::PostgreSql ||
-                family == quesail::TablespaceFamily::MySql ||
-                family == quesail::TablespaceFamily::MariaDb ||
-                family == quesail::TablespaceFamily::Db2)) {
+    } else if (m.status == TablespaceStatusKind::Unknown && rawStatus.isEmpty() &&
+               family != quesail::TablespaceFamily::Oracle &&
+               family != quesail::TablespaceFamily::Dameng &&
+               family != quesail::TablespaceFamily::Unsupported) {
         m.status = TablespaceStatusKind::Online;
         m.statusText = formatTablespaceStatusLabel(m.status);
     } else {
@@ -217,14 +235,16 @@ TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &nod
     }
 
     const qint64 propBytes = parsePositiveBytes(props.value(QStringLiteral("bytes")));
-    const qint64 propAllocated = parsePositiveBytes(props.value(QStringLiteral("allocated")));
+    const qint64 propUsedBytes = parsePositiveBytes(props.value(QStringLiteral("usedBytes")));
     const qint64 propFreeBytes = parsePositiveBytes(props.value(QStringLiteral("freeBytes")));
     if (propBytes >= 0) {
         m.totalBytes = propBytes;
-        if (family == quesail::TablespaceFamily::YashanDb && propFreeBytes >= 0)
+        // MySQL/MariaDB ALLOCATED_SIZE measures OS block allocation rather than used InnoDB pages,
+        // so do not treat it as logical utilization percentage.
+        if (propFreeBytes >= 0)
             m.usedBytes = std::max<qint64>(0, propBytes - propFreeBytes);
-        else if (propAllocated >= 0)
-            m.usedBytes = std::min(propAllocated, propBytes);
+        else if (propUsedBytes >= 0)
+            m.usedBytes = std::min(propUsedBytes, propBytes);
     }
 
     if (props.contains(QStringLiteral("files")))
@@ -317,8 +337,6 @@ TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &nod
             if (m.totalBytes < 0 &&
                 (prop.first.contains(QStringLiteral("文件大小")) || prop.first.contains(QStringLiteral("容量（字节）")))) {
                 m.totalBytes = parsePositiveBytes(prop.second);
-            } else if (m.usedBytes < 0 && prop.first.contains(QStringLiteral("已分配"))) {
-                m.usedBytes = parsePositiveBytes(prop.second);
             } else if (m.usedBytes < 0 && prop.first.contains(QStringLiteral("空闲空间")) && m.totalBytes >= 0) {
                 const qint64 freeB = parsePositiveBytes(prop.second);
                 if (freeB >= 0)
@@ -501,6 +519,49 @@ void TablespaceUsageDelegate::paintStatusCell(QPainter *painter,
                           pillRect.right() - dotRect.right() - gap - pillPadX, pillRect.height());
     painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
                       fm.elidedText(text, Qt::ElideRight, int(textRect.width())));
+    painter->restore();
+}
+
+void TablespacePropertyValueDelegate::paint(QPainter *painter,
+                                            const QStyleOptionViewItem &option,
+                                            const QModelIndex &index) const {
+    const QString hint = index.column() == 1 ? index.data(kTablespaceValueHintRole).toString() : QString{};
+    if (hint.isEmpty()) {
+        QStyledItemDelegate::paint(painter, option, index);
+        return;
+    }
+
+    QStyleOptionViewItem opt(option);
+    initStyleOption(&opt, index);
+    const QString primary = opt.text;
+    opt.text.clear();
+
+    QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
+    if (style)
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+    painter->save();
+    const auto &c = quesail::activeThemeSpec().colors;
+    const bool selected = (option.state & QStyle::State_Selected) != 0;
+    const QRect textRect = style ? style->subElementRect(QStyle::SE_ItemViewItemText, &opt, opt.widget)
+                                 : option.rect.adjusted(6, 0, -6, 0);
+    const QFontMetrics fm(option.font);
+    const int primaryWidth = fm.horizontalAdvance(primary);
+
+    painter->setFont(option.font);
+    painter->setPen(QColor(selected ? c.textSelected : c.textPrimary));
+    painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
+                      fm.elidedText(primary, Qt::ElideRight, textRect.width()));
+
+    const int gap = 8;
+    const int avail = textRect.width() - primaryWidth - gap;
+    if (avail > 16) {
+        const QString suffix = QStringLiteral("(%1)").arg(hint);
+        painter->setPen(QColor(c.textMuted));
+        painter->drawText(textRect.adjusted(primaryWidth + gap, 0, 0, 0),
+                          Qt::AlignLeft | Qt::AlignVCenter,
+                          fm.elidedText(suffix, Qt::ElideRight, avail));
+    }
     painter->restore();
 }
 

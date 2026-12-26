@@ -1220,12 +1220,11 @@ void NavigationPane::activate(QTreeWidgetItem *item) {
         item->setExpanded(true);
         emit objectsRequested(item);
         return;
-    case quesail::CatalogActivationAction::OpenServerAccounts:
-        emit serverAccountsRequested(id);
-        return;
-    case quesail::CatalogActivationAction::OpenScheduledJobs:
-        emit scheduledJobsRequested(id);
-        return;
+    case quesail::CatalogActivationAction::OpenServerAccounts: emit serverAccountsRequested(id); return;
+    case quesail::CatalogActivationAction::OpenScheduledJobs: emit scheduledJobsRequested(id); return;
+    case quesail::CatalogActivationAction::OpenTablespaces:
+        if (node.expandable) { item->setExpanded(true); requestLoad(item); }
+        emit tablespaceRequested(id, node); return;
     case quesail::CatalogActivationAction::OpenEvent:
         emit eventRequested(id, node);
         return;
@@ -1839,7 +1838,7 @@ void NavigationPane::refreshFolder(const QString &id,
                ((kind != "indexes" && kind != "columns") || context.object.isEmpty() || node.object == context.object);
     });
     if (item && (!onlyExpanded || item->isExpanded())) {
-        if(kind=="views") {
+        if(kind=="views" || kind=="tablespaces" || kind=="filegroups") {
             const QPersistentModelIndex index(tree_->indexFromItem(item));
             if(!refreshItems_.contains(index))refreshItems_<<index;
             scheduleRefresh();

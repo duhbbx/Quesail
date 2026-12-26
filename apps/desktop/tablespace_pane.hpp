@@ -28,6 +28,7 @@ class QTreeWidget;
 class QWidget;
 
 namespace quesail::ui {
+class Button;
 class PushButton;
 class TextInput;
 }
@@ -141,9 +142,9 @@ private:
     quesail::ui::PushButton *newSpaceBtn_ = nullptr;
     quesail::ui::PushButton *primaryBtn1_ = nullptr;
     quesail::ui::PushButton *primaryBtn2_ = nullptr;
-    quesail::ui::PushButton *statusMenuBtn_ = nullptr;
+    quesail::ui::Button *statusMenuBtn_ = nullptr;
     QMenu *statusMenu_ = nullptr;
-    quesail::ui::PushButton *moreMenuBtn_ = nullptr;
+    quesail::ui::Button *moreMenuBtn_ = nullptr;
     QMenu *moreMenu_ = nullptr;
     quesail::ui::PushButton *dropBtn_ = nullptr;
     quesail::ui::TextInput *searchInput_ = nullptr;

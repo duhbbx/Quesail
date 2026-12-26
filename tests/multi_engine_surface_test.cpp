@@ -230,6 +230,11 @@ void MultiEngineSurfaceTest::queryScopeAndCatalogActivationSpec() {
     QCOMPARE(resolveCatalogActivation(node, DatabaseKind::SQLite, false), CatalogActivationAction::OpenConnection);
     node.expandable = true;
     QCOMPARE(resolveCatalogActivation(node, DatabaseKind::PostgreSQL, false), CatalogActivationAction::ToggleExpandAndOpenObjects);
+    for (const QString &tsKind : QStringList{QStringLiteral("tablespaces"), QStringLiteral("filegroups"),
+                                             QStringLiteral("tablespace"), QStringLiteral("filegroup")}) {
+        node.kind = tsKind;
+        QCOMPARE(resolveCatalogActivation(node, DatabaseKind::Dameng, false), CatalogActivationAction::OpenTablespaces);
+    }
 }
 
 void MultiEngineSurfaceTest::nonSqlSyntaxHighlightingAllLanguages() {

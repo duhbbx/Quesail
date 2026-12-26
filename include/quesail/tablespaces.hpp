@@ -80,6 +80,7 @@ struct TablespaceSurfaceMeta {
     TablespaceStorageArchetype archetype = TablespaceStorageArchetype::FileBacked;
     bool hasDataFiles = false;
     bool hasCapacityMetrics = false;
+    bool hasUsagePercent = false;
     bool hasStatusColumn = false;
     bool hasAutoExtendColumn = false;
     bool hasOwnerColumn = false;

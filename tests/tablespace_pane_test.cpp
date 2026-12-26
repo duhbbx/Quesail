@@ -10,10 +10,12 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QFormLayout>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTreeWidget>
 #include <QtTest>
 
 using quesail::CatalogNode;
@@ -37,6 +39,15 @@ private slots:
         QCOMPARE(quesail::ui::formatStorageBytes(2048), QStringLiteral("2.00 KiB"));
         QCOMPARE(quesail::ui::formatStorageBytes(qint64(128) * 1024 * 1024), QStringLiteral("128 MiB"));
         QCOMPARE(quesail::ui::formatStorageBytes(qint64(2) * 1024 * 1024 * 1024), QStringLiteral("2.00 GiB"));
+        QCOMPARE(quesail::ui::formatTablespaceStatusLabel(TablespaceStatusKind::Offline), QStringLiteral("脱机"));
+        QCOMPARE(quesail::ui::formatPropertySizeHint(QStringLiteral("文件大小（字节） 1"), QStringLiteral("134217728")),
+                 QStringLiteral("128 MiB"));
+        QCOMPARE(quesail::ui::formatPropertySizeHint(QStringLiteral("扩展步长（KiB） 1"), QStringLiteral("16384")),
+                 QStringLiteral("16.0 MiB"));
+        QCOMPARE(quesail::ui::formatPropertySizeHint(QStringLiteral("扩展上限（字节） 1"), QStringLiteral("2147483648")),
+                 QStringLiteral("2.00 GiB"));
+        QVERIFY(quesail::ui::formatPropertySizeHint(QStringLiteral("文件大小（字节） 1"), QStringLiteral("512")).isEmpty());
+        QVERIFY(quesail::ui::formatPropertySizeHint(QStringLiteral("总页数"), QStringLiteral("8192")).isEmpty());
     }
 
     void surfaceMetaClassifiesFourArchetypes() {
@@ -50,7 +61,7 @@ private slots:
 
         const auto mysql = quesail::tablespaceSurfaceMeta(DatabaseKind::MySQL);
         QCOMPARE(mysql.archetype, TablespaceStorageArchetype::Managed);
-        QVERIFY(!mysql.hasDataFiles && mysql.hasCapacityMetrics && mysql.hasAutoExtendColumn);
+        QVERIFY(!mysql.hasDataFiles && mysql.hasCapacityMetrics && !mysql.hasUsagePercent && mysql.hasAutoExtendColumn);
 
         const auto ch = quesail::tablespaceSurfaceMeta(DatabaseKind::ClickHouse);
         QCOMPARE(ch.archetype, TablespaceStorageArchetype::PolicyBacked);
@@ -85,22 +96,39 @@ private slots:
             QCOMPARE(m.primaryPath, QStringLiteral("/u01/oradata/users01.dbf"));
         }
 
-        // MySQL
+        // MySQL: ALLOCATED_SIZE must NOT be treated as logical usage percent
         {
             CatalogNode n;
             n.kind = QStringLiteral("tablespace");
             n.object = QStringLiteral("ts_app");
             n.detail = QStringLiteral("General");
             n.tableProperties.insert(QStringLiteral("bytes"), qint64(100) * 1048576);
-            n.tableProperties.insert(QStringLiteral("allocated"), qint64(90) * 1048576);
+            n.tableProperties.insert(QStringLiteral("allocated"), qint64(100) * 1048576);
             n.tableProperties.insert(QStringLiteral("autoExtendBytes"), qint64(16) * 1048576);
+            n.tableProperties.insert(QStringLiteral("dataFile"), QStringLiteral("./ts_app.ibd"));
 
             const auto m = quesail::ui::extractTablespaceRowMetrics(n, nullptr, TablespaceFamily::MySql);
             QCOMPARE(m.totalBytes, qint64(100) * 1048576);
-            QCOMPARE(m.usedBytes, qint64(90) * 1048576);
-            QVERIFY(qAbs(m.usagePercent - 90.0) < 0.01);
-            QVERIFY(m.isAlert());
+            QCOMPARE(m.usedBytes, qint64(-1));
+            QVERIFY(m.usagePercent < 0.0);
+            QVERIFY(!m.isAlert());
             QCOMPARE(m.autoExtendState, 1);
+            QCOMPARE(m.primaryPath, QStringLiteral("./ts_app.ibd"));
+        }
+
+        // YashanDB: bytes + freeBytes gives real logical usage percent
+        {
+            CatalogNode n;
+            n.kind = QStringLiteral("tablespace");
+            n.object = QStringLiteral("YAS_TS");
+            n.tableProperties.insert(QStringLiteral("status"), QStringLiteral("ONLINE"));
+            n.tableProperties.insert(QStringLiteral("bytes"), qint64(1000));
+            n.tableProperties.insert(QStringLiteral("freeBytes"), qint64(250));
+
+            const auto m = quesail::ui::extractTablespaceRowMetrics(n, nullptr, TablespaceFamily::YashanDb);
+            QCOMPARE(m.usedBytes, qint64(750));
+            QVERIFY(qAbs(m.usagePercent - 75.0) < 0.01);
+            QVERIFY(!m.isAlert());
         }
 
         // Dameng corrupt
@@ -158,14 +186,18 @@ private slots:
 
         auto pgPane = makePane(DatabaseKind::PostgreSQL);
         QVERIFY(pgPane->columnHeadersForTest().contains(QStringLiteral("所有者")));
+        QVERIFY(pgPane->columnHeadersForTest().contains(QStringLiteral("状态")));
         QVERIFY(!pgPane->columnHeadersForTest().contains(QStringLiteral("使用率")));
         QVERIFY(pgPane->findChild<QTabWidget *>(QStringLiteral("tablespaceDetailTabs")) == nullptr);
 
         auto mysqlPane = makePane(DatabaseKind::MySQL);
         QVERIFY(mysqlPane->columnHeadersForTest().contains(QStringLiteral("加密")));
-        QVERIFY(mysqlPane->columnHeadersForTest().contains(QStringLiteral("使用率")));
+        QVERIFY(mysqlPane->columnHeadersForTest().contains(QStringLiteral("文件大小")));
+        QVERIFY(mysqlPane->columnHeadersForTest().contains(QStringLiteral("状态")));
+        QVERIFY(!mysqlPane->columnHeadersForTest().contains(QStringLiteral("使用率")));
 
         auto chPane = makePane(DatabaseKind::ClickHouse);
+        QVERIFY(chPane->columnHeadersForTest().contains(QStringLiteral("状态")));
         QVERIFY(chPane->columnHeadersForTest().contains(QStringLiteral("策略 / 磁盘")));
         auto *newBtn = chPane->findChild<QPushButton *>(QStringLiteral("tablespacePaneNewBtn"));
         auto *dropBtn = chPane->findChild<QPushButton *>(QStringLiteral("tablespacePaneDropBtn"));
@@ -176,9 +208,9 @@ private slots:
 
     void listSearchAlertToggleAndCollapsibleDetail() {
         ConnectionProfile prof;
-        prof.id = QStringLiteral("p-mysql");
-        prof.name = QStringLiteral("mysql-test");
-        prof.driver = DatabaseKind::MySQL;
+        prof.id = QStringLiteral("p-yas");
+        prof.name = QStringLiteral("yas-test");
+        prof.driver = DatabaseKind::YashanDb;
         prof.http.enabled = true;
 
         CatalogNode folder;
@@ -191,21 +223,23 @@ private slots:
         CatalogNode ts1;
         ts1.kind = QStringLiteral("tablespace");
         ts1.object = QStringLiteral("ts_normal");
-        ts1.detail = QStringLiteral("General");
+        ts1.detail = QStringLiteral("PERMANENT");
+        ts1.tableProperties.insert(QStringLiteral("status"), QStringLiteral("ONLINE"));
         ts1.tableProperties.insert(QStringLiteral("bytes"), qint64(100) * 1048576);
-        ts1.tableProperties.insert(QStringLiteral("allocated"), qint64(40) * 1048576);
+        ts1.tableProperties.insert(QStringLiteral("freeBytes"), qint64(60) * 1048576);
 
         CatalogNode ts2;
         ts2.kind = QStringLiteral("tablespace");
         ts2.object = QStringLiteral("ts_hot");
-        ts2.detail = QStringLiteral("General");
+        ts2.detail = QStringLiteral("PERMANENT");
+        ts2.tableProperties.insert(QStringLiteral("status"), QStringLiteral("ONLINE"));
         ts2.tableProperties.insert(QStringLiteral("bytes"), qint64(100) * 1048576);
-        ts2.tableProperties.insert(QStringLiteral("allocated"), qint64(92) * 1048576);
+        ts2.tableProperties.insert(QStringLiteral("freeBytes"), qint64(8) * 1048576);
 
         CatalogNode ts3;
         ts3.kind = QStringLiteral("tablespace");
         ts3.object = QStringLiteral("ts_offline");
-        ts3.detail = QStringLiteral("General");
+        ts3.detail = QStringLiteral("PERMANENT");
         ts3.tableProperties.insert(QStringLiteral("status"), QStringLiteral("OFFLINE"));
 
         pane.setTablespacesForTest({ts1, ts2, ts3});
@@ -236,6 +270,19 @@ private slots:
         QVERIFY(!toggleBtn->isChecked());
         toggleBtn->click();
         QVERIFY(pane.isDetailVisible());
+        QVERIFY(!collapseBtn->icon().isNull());
+        QVERIFY(!toggleBtn->icon().isNull());
+
+        CatalogObjectDetails det;
+        det.properties.append(qMakePair(QStringLiteral("文件大小（字节） 1"), QStringLiteral("134217728")));
+        det.properties.append(qMakePair(QStringLiteral("总页数"), QStringLiteral("8192")));
+        pane.setDetailsForTest(QStringLiteral("ts_hot"), det);
+        auto *propsTree = pane.findChild<QTreeWidget *>(QStringLiteral("tablespacePropsTree"));
+        QVERIFY(propsTree);
+        QCOMPARE(propsTree->topLevelItemCount(), 2);
+        QCOMPARE(propsTree->topLevelItem(0)->data(1, quesail::ui::kTablespaceValueHintRole).toString(),
+                 QStringLiteral("128 MiB"));
+        QVERIFY(propsTree->topLevelItem(1)->data(1, quesail::ui::kTablespaceValueHintRole).toString().isEmpty());
     }
 
     void unifiedActionDialogCreateAndSingleOps() {
@@ -247,6 +294,10 @@ private slots:
             folder.kind = QStringLiteral("tablespaces");
 
             TablespaceActionDialog dlg(prof, folder, TablespaceAction::Create, QStringList{QStringLiteral("USERS")});
+            auto *form = dlg.findChild<QFormLayout *>();
+            QVERIFY(form);
+            QCOMPARE(form->formAlignment(), Qt::AlignLeft | Qt::AlignTop);
+            QCOMPARE(form->fieldGrowthPolicy(), QFormLayout::AllNonFixedFieldsGrow);
             auto *nameEdit = dlg.findChild<QLineEdit *>(QStringLiteral("tablespaceActionName"));
             auto *sizeSpin = dlg.findChild<QSpinBox *>(QStringLiteral("tablespaceActionSize"));
             auto *unitCombo = dlg.findChild<QComboBox *>(QStringLiteral("tablespaceActionSizeUnit"));
@@ -366,6 +417,69 @@ private slots:
         quesail::setCurrentThemeId(original);
         quesail::ui::notifyThemeRefreshes();
         QVERIFY(pane.columnCountForTest() >= 5);
+    }
+
+    void mutationCallbackUsesMatchingNavFolderScope() {
+        // Server-level MySQL tablespaces folder must emit empty database/schema even when profile.database is set.
+        {
+            ConnectionProfile prof;
+            prof.id = QStringLiteral("p-mysql");
+            prof.name = QStringLiteral("mysql-scope");
+            prof.driver = DatabaseKind::MySQL;
+            prof.database = QStringLiteral("appdb");
+            prof.http.enabled = true;
+
+            CatalogNode folder;
+            folder.kind = QStringLiteral("tablespaces");
+
+            bool called = false;
+            CatalogNode emitted;
+            TablespaceAction emittedAct = TablespaceAction::Drop;
+            TablespacePane pane(prof, folder, std::nullopt, {},
+                                [&](const CatalogNode &node, TablespaceAction act) {
+                                    called = true;
+                                    emitted = node;
+                                    emittedAct = act;
+                                });
+            pane.openActionDialog(TablespaceAction::Create);
+            auto *dlg = pane.findChild<TablespaceActionDialog *>(QStringLiteral("tablespaceActionDialog"));
+            QVERIFY(dlg);
+            emit dlg->applied(QStringLiteral("ts_new"), TablespaceAction::Create);
+            QVERIFY(called);
+            QCOMPARE(emittedAct, TablespaceAction::Create);
+            QVERIFY(emitted.database.isEmpty());
+            QVERIFY(emitted.schema.isEmpty());
+            dlg->close();
+        }
+
+        // Database-scoped SQL Server filegroups must preserve database scope.
+        {
+            ConnectionProfile prof;
+            prof.id = QStringLiteral("p-mssql");
+            prof.name = QStringLiteral("mssql-scope");
+            prof.driver = DatabaseKind::SQLServer;
+            prof.database = QStringLiteral("appdb");
+            prof.http.enabled = true;
+
+            CatalogNode folder;
+            folder.kind = QStringLiteral("filegroups");
+            folder.database = QStringLiteral("appdb");
+
+            bool called = false;
+            CatalogNode emitted;
+            TablespacePane pane(prof, folder, std::nullopt, {},
+                                [&](const CatalogNode &node, TablespaceAction) {
+                                    called = true;
+                                    emitted = node;
+                                });
+            pane.openActionDialog(TablespaceAction::Create);
+            auto *dlg = pane.findChild<TablespaceActionDialog *>(QStringLiteral("tablespaceActionDialog"));
+            QVERIFY(dlg);
+            emit dlg->applied(QStringLiteral("FG_NEW"), TablespaceAction::Create);
+            QVERIFY(called);
+            QCOMPARE(emitted.database, QStringLiteral("appdb"));
+            dlg->close();
+        }
     }
 };
 

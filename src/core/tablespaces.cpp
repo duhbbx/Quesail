@@ -433,22 +433,18 @@ SpaceRows spaces(Database& db, const ConnectionProfile& profile, const Cancellat
                 "AND COLUMN_NAME='ENCRYPTION'",cancel,{},1).rows.isEmpty()
             : version >= QVersionNumber(8, 0, 13);
         const bool growth = !polar && !standard && version >= QVersionNumber(8, 0, 23);
-        const QString table = modern ? "INNODB_TABLESPACES" : "INNODB_SYS_TABLESPACES";
+        const QString table = modern ? "INNODB_TABLESPACES" : "INNODB_SYS_TABLESPACES", datafiles = modern ? "INNODB_DATAFILES" : "INNODB_SYS_DATAFILES";
         const QString spaceTypes = standard ?
-            " WHERE (SPACE_TYPE='General' OR (SPACE_TYPE='Single' AND LOCATE('/',NAME)>0 AND "
-            "LOWER(SUBSTRING_INDEX(NAME,'/',1)) NOT IN ('mysql','sys','information_schema','performance_schema')))" :
-            " WHERE SPACE_TYPE='General'";
-        result = read(db, "SELECT NAME,SPACE,SPACE_TYPE,FILE_SIZE,ALLOCATED_SIZE" +
-            (encryption ? QString(",ENCRYPTION") : QString(",NULL")) +
-            (growth ? QString(",AUTOEXTEND_SIZE") : QString(",NULL")) + " FROM information_schema." + table +
-            spaceTypes + (one ? " AND BINARY NAME=?1" : "") + " ORDER BY NAME",
-            cancel, args, limit);
+            " WHERE (s.SPACE_TYPE='General' OR (s.SPACE_TYPE='Single' AND LOCATE('/',s.NAME)>0 AND LOWER(SUBSTRING_INDEX(s.NAME,'/',1)) NOT IN ('mysql','sys','information_schema','performance_schema')))" :
+            " WHERE s.SPACE_TYPE='General'";
+        result = read(db, "SELECT s.NAME,s.SPACE,s.SPACE_TYPE,s.FILE_SIZE,s.ALLOCATED_SIZE" + (encryption ? QString(",s.ENCRYPTION") : QString(",NULL")) +
+            (growth ? QString(",s.AUTOEXTEND_SIZE") : QString(",NULL")) + ",(SELECT MIN(f.PATH) FROM information_schema." + datafiles + " f WHERE f.SPACE=s.SPACE)" +
+            " FROM information_schema." + table + " s" + spaceTypes + (one ? " AND BINARY s.NAME=?1" : "") + " ORDER BY s.NAME", cancel, args, limit);
         for (const auto& row : result.rows) {
             spaces.nodes << item(row[0].toString(), row[1].toString(), row[2].toString(), {
-                {"bytes", row[3]}, {"allocated", row[4]}, {"encryption", row.value(5)},
+                {"bytes", row[3]}, {"allocated", row[4]}, {"encryption", row.value(5)}, {"dataFile", row.value(7)},
                 {"canRename", modern && !standard}, {"canEncrypt", encryption && !standard}, {"autoExtendBytes", row.value(6)},
-                {"maxAutoExtendMiB", growth ? (version == QVersionNumber(8, 0, 23) ? 64 : 4096) : 0}
-            });
+                {"maxAutoExtendMiB", growth ? (version == QVersionNumber(8, 0, 23) ? 64 : 4096) : 0}});
         }
     } else if (family == Family::MariaDb) {
         const auto filename = read(db, "SELECT 1 FROM information_schema.COLUMNS "
