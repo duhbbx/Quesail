@@ -37,7 +37,8 @@ std::string_view resolveEol(std::string_view text, const FormatStyle &style) {
 bool containsRoutineBodyNode(const GreenNode &node) {
   if (node.kind == SyntaxKind::RoutineHeader ||
       node.kind == SyntaxKind::BeginEndBlock ||
-      node.kind == SyntaxKind::DeclareSection) {
+      node.kind == SyntaxKind::DeclareSection ||
+      node.kind == SyntaxKind::DialectStatement) {
     return true;
   }
   for (const auto &ch : node.children) {

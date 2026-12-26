@@ -155,7 +155,7 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
         if (!posStack.empty()) posStack.pop_back();
         continue;
       }
-      if (!cstOnlyMode_ && !nameCompletionProbe_ && pd > 0 && hasNext &&
+      if (!nameCompletionProbe_ && pd > 0 && hasNext &&
           at("->", off) && tokens_[cursor_ + off + 1].kind != TokenKind::String &&
           (at(")", off - 1) || (off >= 2 && isIdTok(off - 1) && (at(",", off - 2) || at("(", off - 2)))))
         return DialectAstParser::parseSession(*this);

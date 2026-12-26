@@ -108,7 +108,7 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
     return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
   };
   const auto w1 = wordAt(off), w2 = wordAt(off + 1), w3 = wordAt(off + 2);
-  if (!cstOnlyMode_ && w1 == "TRIGGER" && (create || alter || at("DROP")))
+  if (w1 == "TRIGGER" && (create || alter || at("DROP")))
     return DialectAstParser::parseRoutineBlock(*this, false);
   const bool singleObj =
       w1 == "CERTIFICATE" || w1 == "CREDENTIAL" || w1 == "LOGIN" || w1 == "USER" ||

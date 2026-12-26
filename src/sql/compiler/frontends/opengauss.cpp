@@ -21,7 +21,7 @@ void OpenGaussParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) 
 }
 
 std::optional<Statement> OpenGaussParser::dialectStatement() {
-  if (!cstOnlyMode_) {
+  if (true) {
     if (at("DECLARE")) return DialectAstParser::parseRoutineBlock(*this, false);
     if (at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) && !at("ISOLATION", 1) &&
         !at("READ", 1) && !at("DEFERRABLE", 1) && !at("NOT", 1) && !at(";", 1) &&
@@ -29,7 +29,7 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
       return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
-  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+  if (!nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
       if (at("CAST", i) && at("(", i + 1)) {
         int depth = 1;

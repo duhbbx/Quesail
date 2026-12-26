@@ -550,7 +550,7 @@ public:
   virtual ~Parser() = default;
   void parse();
   void setNameCompletionProbe(NameCompletionProbe *probe) { nameCompletionProbe_ = probe; }
-  void setCstEventRecorder(cst::ParserCstEventRecorder *recorder, bool cstOnlyMode = false) { cstRecorder_ = recorder; cstOnlyMode_ = cstOnlyMode; }
+  void setCstEventRecorder(cst::ParserCstEventRecorder *recorder) { cstRecorder_ = recorder; }
   const std::vector<Diagnostic> &analysisDiagnostics() const { return analysisDiagnostics_; }
   BasicTypeSpec<QualifiedName> parseTypeAt(std::size_t byteOffset);
   std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
@@ -592,7 +592,7 @@ protected:
   std::vector<Diagnostic> analysisDiagnostics_;
   bool recoveryEnabled_ = false;
   bool statementRecovered_ = false;
-  cst::ParserCstEventRecorder *cstRecorder_ = nullptr; bool cstOnlyMode_ = false;
+  cst::ParserCstEventRecorder *cstRecorder_ = nullptr;
   struct CstSpanGuard {
     const Parser &parser;
     std::size_t handle = std::size_t(-1);

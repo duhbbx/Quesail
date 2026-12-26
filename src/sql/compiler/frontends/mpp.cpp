@@ -693,7 +693,7 @@ std::optional<Statement> ExasolParser::dialectStatement() {
           }()) ||
           (at("VALUES", i) && (at("(", i + 1) || at("BETWEEN", i + 1) || (!at("(", i + 1) && i > 0 && at("(", i - 1)))) ||
           (at("INVALID", 1) && (at("PRIMARY", 2) || at("FOREIGN", 2)) && at("KEY", 3)) ||
-          (!cstOnlyMode_ && !nameCompletionProbe_ && at("INTO", i) && at("TABLE", i + 1) && [&] {
+          (!nameCompletionProbe_ && at("INTO", i) && at("TABLE", i + 1) && [&] {
             int pd = 0;
             for (std::size_t j = 1; j < i; ++j) {
               if (at("(", j)) ++pd;

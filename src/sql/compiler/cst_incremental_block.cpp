@@ -296,14 +296,9 @@ bool blockErrorShapeMatches(const GreenNode &orig, const GreenNode &reparsed) {
   return isSingleInteriorError(orig) == isSingleInteriorError(reparsed);
 }
 
-struct SubBlockSpliceRes {
-  bool matched = false;
-  std::shared_ptr<const GreenNode> newNode;
-  std::size_t reusedBlocks = 0;
-  std::size_t reparsedBlocks = 0;
-};
+} // namespace
 
-SubBlockSpliceRes trySpliceSubBlock(
+detail::SubBlockSpliceResult detail::trySpliceSubBlock(
     const std::shared_ptr<const GreenNode> &node,
     std::size_t nodeAbsBegin,
     std::size_t editBegin,
@@ -311,7 +306,7 @@ SubBlockSpliceRes trySpliceSubBlock(
     std::ptrdiff_t delta,
     bool insidePackageBody,
     Dialect dialect,
-    const std::string &newText,
+    std::string_view newText,
     const LanguageOptions &options,
     std::uint64_t contextDigest,
     GreenNodeCache *nodeCache,
@@ -476,7 +471,7 @@ SubBlockSpliceRes trySpliceSubBlock(
                 auto rebuiltCte = makeRebuilt(*childNode, std::move(cteUpdated));
                 std::vector<GreenNode::Child> withUpdated = node->children;
                 withUpdated[enclosingIdx] = std::move(rebuiltCte);
-                return SubBlockSpliceRes{
+                return detail::SubBlockSpliceResult{
                     true, makeRebuilt(*node, std::move(withUpdated)), cteCount - 1, 1};
               }
             }
@@ -581,7 +576,7 @@ SubBlockSpliceRes trySpliceSubBlock(
         if (newBlk) {
           std::vector<GreenNode::Child> updated = node->children;
           updated[enclosingIdx] = std::move(newBlk);
-          return SubBlockSpliceRes{
+          return detail::SubBlockSpliceResult{
               true, makeRebuilt(*node, std::move(updated)), blockCount - 1, 1};
         }
       }
@@ -590,8 +585,6 @@ SubBlockSpliceRes trySpliceSubBlock(
 
   return {};
 }
-
-} // namespace
 
 bool detail::isValidUtf8Strict(std::string_view input) {
   for (std::size_t i = 0; i < input.size();) {
@@ -874,6 +867,13 @@ detail::IncrementalSliceResult detail::parseIncrementalSlice(
     }
   }
 
+  struct CachedMainStmt {
+    std::unique_ptr<Compilation> comp;
+    ParserCstEventRecorder recorder;
+  };
+  std::unordered_map<std::string_view, CachedMainStmt> sliceCache;
+  sliceCache.reserve(std::min<std::size_t>(stmtSlices.size(), 64));
+
   std::size_t parsedEnd = 0;
   for (const auto &stmtSpan : stmtSlices) {
     const std::size_t sBegin = stmtSpan.first;
@@ -890,8 +890,16 @@ detail::IncrementalSliceResult detail::parseIncrementalSlice(
       }
     }
 
+    auto [it, inserted] = sliceCache.try_emplace(stmtSlice);
+    if (inserted) {
+      it->second.comp = compiler::parseSyntaxWithCstEvents(
+          dialect, std::string(stmtSlice), options, &it->second.recorder);
+    }
+    CstParseResult stmtCst = it->second.comp
+        ? buildGreenCstFromParserEvents(dialect, stmtSlice, *it->second.comp,
+                                        it->second.recorder, nodeCache)
+        : buildGreenCstFromParserEvents(dialect, stmtSlice, it->second.recorder, options, nodeCache);
     std::shared_ptr<const GreenNode> stmtNode;
-    CstParseResult stmtCst = parseSqlCst(dialect, stmtSlice, options, nodeCache);
     if (stmtCst.green && stmtCst.green->children.size() == 2 &&
         std::holds_alternative<std::shared_ptr<const GreenNode>>(stmtCst.green->children[0])) {
       const auto &cand = std::get<std::shared_ptr<const GreenNode>>(stmtCst.green->children[0]);
@@ -1039,7 +1047,7 @@ bool detail::tryBlockLevelIncrementalUpdate(
             oldStmts[0], 0, edit.oldBegin, edit.oldEnd, delta, dialect, newText, options,
             nodeCache);
         if (cs.matched && cs.newNode) {
-          spliced = SubBlockSpliceRes{true, std::move(cs.newNode), cs.reusedClauses, cs.reparsedClauses};
+          spliced = detail::SubBlockSpliceResult{true, std::move(cs.newNode), cs.reusedClauses, cs.reparsedClauses};
         }
       }
       if (spliced.matched && spliced.newNode &&

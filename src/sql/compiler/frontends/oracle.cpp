@@ -61,7 +61,7 @@ std::optional<Statement> OracleParser::dialectStatement() {
   if (context_.options.extension != SqlExtension::None &&
       context_.options.extension != SqlExtension::OceanBaseOracle)
     return std::nullopt;
-  if (!cstOnlyMode_ && !nameCompletionProbe_ && !context_.names.oraclePlSql &&
+  if (!nameCompletionProbe_ && !context_.names.oraclePlSql &&
       context_.options.extension == SqlExtension::None) {
     if (at("BEGIN")) {
       bool hasEnd = false;
@@ -79,7 +79,7 @@ std::optional<Statement> OracleParser::dialectStatement() {
       if (hasEnd && !hasForall) return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
-  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+  if (!nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     int pDepth = 0;
     bool seenFrom = false;
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
@@ -245,9 +245,9 @@ std::optional<Statement> OracleParser::dialectStatement() {
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
-  if (!cstOnlyMode_ && w1 == "TRIGGER" && (create || !alter))
+  if (w1 == "TRIGGER" && (create || !alter))
     return DialectAstParser::parseRoutineBlock(*this, false);
-  if (!cstOnlyMode_ && create && w1 == "TYPE" && w2 == "BODY")
+  if (create && w1 == "TYPE" && w2 == "BODY")
     return DialectAstParser::parseRoutineBlock(*this, true);
   const bool singleObj =
       w1 == "TYPE" || w1 == "DIRECTORY" || w1 == "PROFILE" || w1 == "CONTEXT" ||

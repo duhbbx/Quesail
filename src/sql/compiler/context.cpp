@@ -654,7 +654,7 @@ std::unique_ptr<Compilation> parseSyntaxWithCstEvents(
     std::unique_ptr<Parser> parser;
     if (out->diagnostics.empty()) {
       parser = createParser(*out);
-      parser->setCstEventRecorder(cstRecorder, /*cstOnlyMode=*/true);
+      parser->setCstEventRecorder(cstRecorder);
       parser->parse();
     }
     out->syntaxValid = out->diagnostics.empty();

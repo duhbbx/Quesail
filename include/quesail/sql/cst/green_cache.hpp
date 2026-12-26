@@ -390,6 +390,27 @@ bool tryBlockLevelIncrementalUpdate(
     std::vector<compiler::Diagnostic> &outDiagnostics,
     BlockCstReuseStats &outStats);
 
+struct SubBlockSpliceResult {
+  bool matched = false;
+  std::shared_ptr<const GreenNode> newNode;
+  std::size_t reusedBlocks = 0;
+  std::size_t reparsedBlocks = 0;
+};
+
+SubBlockSpliceResult trySpliceSubBlock(
+    const std::shared_ptr<const GreenNode> &node,
+    std::size_t nodeAbsBegin,
+    std::size_t editBegin,
+    std::size_t editEnd,
+    std::ptrdiff_t delta,
+    bool insidePackageBody,
+    compiler::Dialect dialect,
+    std::string_view newText,
+    const compiler::LanguageOptions &options,
+    std::uint64_t contextDigest,
+    GreenNodeCache *nodeCache,
+    BlockGreenCache *blockCache);
+
 bool isValidUtf8Strict(std::string_view input);
 
 } // namespace detail

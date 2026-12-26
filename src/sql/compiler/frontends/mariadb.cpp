@@ -93,7 +93,7 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
       }
     }
   }
-  if (!cstOnlyMode_ && (at("CREATE") || at("DROP"))) {
+  if ((at("CREATE") || at("DROP"))) {
     const std::size_t off = (at("CREATE") && at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
     const bool aggregateFn = at("CREATE") && at("AGGREGATE", off) && at("FUNCTION", off + 1);
     if (at("PROCEDURE", off) || at("FUNCTION", off) || aggregateFn) {

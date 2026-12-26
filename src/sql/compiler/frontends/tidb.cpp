@@ -511,7 +511,7 @@ std::optional<Statement> TiDBParser::dialectStatement() {
         return DialectAstParser::parseSession(*this);
     }
   }
-  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("DELETE") || at("UPDATE"))) {
+  if (!nameCompletionProbe_ && (at("DELETE") || at("UPDATE"))) {
     int pDepth = 0;
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at("(", i)) ++pDepth;
@@ -521,7 +521,7 @@ std::optional<Statement> TiDBParser::dialectStatement() {
                             : DialectAstParser::parseExtendedUpdate(*this);
     }
   }
-  if (!cstOnlyMode_ && !nameCompletionProbe_ && at("INSERT")) {
+  if (!nameCompletionProbe_ && at("INSERT")) {
     for (std::size_t i = 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
       if (at(":=", i))
         return DialectAstParser::parseExtendedInsert(*this);

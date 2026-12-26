@@ -576,7 +576,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
   }
   if ((at("CREATE") || at("ALTER") || at("DROP")) && at("EXTERNAL", 1) && at("CONNECTION", 2))
     return DialectAstParser::parseAdminDdl(*this);
-  if (!cstOnlyMode_ && !nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
+  if (!nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     for (std::size_t i = 1; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
       if ((at("LOCALTIMESTAMP", i) || at("CURRENT_TIMESTAMP", i) ||
            at("CURRENT_TIME", i) || at("LOCALTIME", i)) && at("(", i + 1)) {
@@ -587,7 +587,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
       }
     }
   }
-  if (!cstOnlyMode_ && !nameCompletionProbe_ && at("INSERT") && at("INTO", 1)) {
+  if (!nameCompletionProbe_ && at("INSERT") && at("INTO", 1)) {
     std::size_t off = 2;
     while (cursor_ + off + 1 < tokens_.size() && at(".", off + 1)) off += 2;
     ++off;
@@ -712,7 +712,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
   }
   if (at("COMMENT") && at("ON", 1) && at("CONSTRAINT", 2))
     return DialectAstParser::parseAdminDdl(*this);
-  if (!cstOnlyMode_ && !nameCompletionProbe_ && at("WITH")) {
+  if (!nameCompletionProbe_ && at("WITH")) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i)
       if (at("(", i) && at("SHOW", i + 1)) return DialectAstParser::parseSession(*this);
   }

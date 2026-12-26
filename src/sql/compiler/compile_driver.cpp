@@ -67,7 +67,7 @@ static std::unique_ptr<Compilation> compileSource(
     if (out->diagnostics.empty()) {
       parser = createParser(*out);
       parser->setNameCompletionProbe(probe);
-      parser->setCstEventRecorder(activeRecorder, /*cstOnlyMode=*/(cstRecorder != nullptr));
+      parser->setCstEventRecorder(activeRecorder);
       parser->parse();
     }
     out->syntaxValid = out->diagnostics.empty();
