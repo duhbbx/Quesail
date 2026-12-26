@@ -277,7 +277,7 @@ ExprId Parser::intervalExpression() {
   result.interval=std::make_shared<const IntervalSpec>(std::move(spec));
   result.range.end=previous().range.end;return node(std::move(result));
 }
-void Parser::intervalTypeTail(BasicTypeSpec<QualifiedName> &type) {
+void Parser::intervalTypeTail(BasicTypeSpec<std::vector<std::string>> &type) {
   const auto typeBegin = type.origin.begin < current().range.begin ? type.origin.begin : current().range.begin;
   CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, typeBegin);
   const auto tt = dialectTemporalTraits(context_.dialect);

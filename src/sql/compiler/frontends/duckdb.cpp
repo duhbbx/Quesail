@@ -469,9 +469,9 @@ ExprId DuckDbParser::postfix(ExprId base) {
   return base;
 }
 
-bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
-  const auto name = asciiUpper(type.name.front().text);
+bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0) || !at("(")) return false;
+  const auto name = asciiUpper(type.name.front());
   if ((name == "VARCHAR" || name == "TEXT" || name == "STRING") &&
       cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String && at(")", 2)) {
     CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
@@ -496,7 +496,7 @@ bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
     expect(")");
     return true;
   }
-  auto s = std::make_shared<typename BasicTypeSpec<QualifiedName>::Structured>();
+  auto s = std::make_shared<typename BasicTypeSpec<std::vector<std::string>>::Structured>();
   s->kind = name == "MAP" ? StructuredTypeKind::Map : StructuredTypeKind::Row;
   s->olapDialect = SqlExtension::DuckDb;
   if (name == "MAP") {
@@ -509,7 +509,7 @@ bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
     do {
       if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) {
         auto fieldName = namePart(true);
-        s->names.push_back({std::move(fieldName)});
+        s->names.push_back({canonicalIdentifier(context_.dialect, fieldName.text, fieldName.quoted)});
       }
       s->fields.push_back(typeSpec());
     } while (eat(","));

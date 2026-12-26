@@ -299,7 +299,7 @@ void DrillParser::inlineFileSchema(DrillFileRead &read, const DrillFileRead::Opt
         column.name = field.text;
         if (!names.insert(asciiUpper(column.name)).second)
           reject(origin(field.range), "duplicate Apache Drill schema field: " + column.name, DiagnosticCode::DuplicateAlias);
-        auto type = lowerTypeSpec(schema, parser.typeSpec());
+        auto type = parser.typeSpec();
         type.origin = origin(type.origin);
         column.type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
         if (parser.eat("NOT")) {

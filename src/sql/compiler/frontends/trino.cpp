@@ -649,10 +649,10 @@ void TrinoParser::pagination(SelectStatement &query) {
   }
 }
 
-bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted)
+bool TrinoParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0))
     return false;
-  const auto name = asciiUpper(type.name.front().text);
+  const auto name = asciiUpper(type.name.front());
   if (name != "ARRAY" && name != "MAP" && name != "ROW") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Trino structured type nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -664,7 +664,7 @@ bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   const auto begin = type.origin.begin;
   expect("(");
   if (name != "ARRAY") {
-    using Structured = BasicTypeSpec<QualifiedName>::Structured;
+    using Structured = BasicTypeSpec<std::vector<std::string>>::Structured;
     auto structure = std::make_shared<Structured>();
     if (name == "MAP") {
       structure->kind = StructuredTypeKind::Map;
@@ -682,7 +682,7 @@ bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
             ((at("TIME") || at("TIMESTAMP")) && (at("WITH", 1) || at("WITHOUT", 1))) ||
             ((at("CHAR") || at("CHARACTER")) && at("VARYING", 1));
         if (nameToken() && !typeModifier && (next == TokenKind::Word || next == TokenKind::Identifier))
-          field.push_back(namePart());
+          { const auto p = namePart(); field.push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted)); }
         structure->fields.push_back(typeSpec());
       } while (eat(","));
     }

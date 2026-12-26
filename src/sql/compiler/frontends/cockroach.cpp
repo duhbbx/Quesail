@@ -434,8 +434,8 @@ ExprId CockroachParser::typeAnnotation(ExprId input, std::size_t begin, bool fun
   auto type = typeSpec();
   if (functionForm) expect(")");
   // An annotation constrains inference. It must never become a converting CAST.
-  Expr result{ExprKind::TypeAnnotation, {begin, previous().range.end}, {}, type.name, {input}};
-  result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+  Expr result{ExprKind::TypeAnnotation, {begin, previous().range.end}, {}, typeNameAsQualified(type), {input}};
+  result.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
 
@@ -963,9 +963,9 @@ bool CockroachParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
   return false;
 }
 
-bool CockroachParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+bool CockroachParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
   if (type.name.size() != 1 || !at("(")) return false;
-  const auto upper = asciiUpper(type.name.front().text);
+  const auto upper = asciiUpper(type.name.front());
   if (upper != "GEOMETRY" && upper != "GEOGRAPHY") return false;
   CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   take();

@@ -34,7 +34,7 @@ struct Expr {
   // Belongs to this window invocation, independently of any named window.
   ColdOptional<WindowNullTreatmentSyntax> windowNullTreatment = {};
   ColdOptional<WindowValuePositionSyntax> windowValuePosition = {};
-  std::shared_ptr<const BasicTypeSpec<QualifiedName>> castType = {};
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> castType = {};
   std::shared_ptr<const IntervalSpec> interval = {};
   // Last operand is the per-row ordering argument for WITHIN GROUP.
   std::shared_ptr<const WindowOrdering> withinGroup = {};

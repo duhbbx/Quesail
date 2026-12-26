@@ -14,7 +14,7 @@ void SapIqParser::writeStatementTail(Statement &statement) {
   if (statement.kind == StatementKind::Update) SqlAnywhereParser::writeStatementTail(statement);
 }
 
-void SapIqParser::typePrefix(BasicTypeSpec<QualifiedName> &type) {
+void SapIqParser::typePrefix(BasicTypeSpec<std::vector<std::string>> &type) {
   if (eat("UNSIGNED")) type.modifiers.push_back("UNSIGNED");
   else if (at("LONG") && (at("VARCHAR", 1) || at("BINARY", 1))) {
     take();

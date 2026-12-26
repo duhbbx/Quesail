@@ -256,7 +256,7 @@ void validatePostgresJsonSemantics(Compilation &);
 bool possibleJsonLiteral(std::string_view, bool allowBom = false);
 void inferSqlTypes(Compilation &, const std::vector<QueryId> &,
                    std::size_t startQuery = 0, std::size_t startBinding = 0);
-BasicTypeSpec<std::vector<std::string>> lowerTypeSpec(const Compilation &,const BasicTypeSpec<QualifiedName> &);
+void pushTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const std::string &, bool); void setTypeName(BasicTypeSpec<std::vector<std::string>> &, Dialect, const QualifiedName &); QualifiedName typeNameAsQualified(const BasicTypeSpec<std::vector<std::string>> &);
 void validateGroupingSemantics(Compilation &);
 bool trinoMapConstructor(const ModelExpression &);
 SqlType trinoOrdinalityType();
@@ -550,7 +550,7 @@ public:
   void setNameCompletionProbe(NameCompletionProbe *probe) { nameCompletionProbe_ = probe; }
   void setCstEventRecorder(cst::ParserCstEventRecorder *recorder) { cstRecorder_ = recorder; }
   const std::vector<Diagnostic> &analysisDiagnostics() const { return analysisDiagnostics_; }
-  BasicTypeSpec<QualifiedName> parseTypeAt(std::size_t byteOffset);
+  BasicTypeSpec<std::vector<std::string>> parseTypeAt(std::size_t byteOffset);
   std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameterDeclarations();
   const Expr &astExpr(ExprId id) const; Expr &astExprMut(ExprId id); ExprId astAddExpr(Expr node);
@@ -581,7 +581,7 @@ protected:
     bool alreadyMultiValued;
   };
   MySqlIndexCastSite *mysqlIndexCast_ = nullptr;
-  void mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<QualifiedName> &type,
+  void mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<std::vector<std::string>> &type,
                         std::string_view charset = {}, bool explicitInteger = false);
   const DdlSyntax *mysqlExpressionIndex_ = nullptr;
   const DdlSyntax *tiDbPartialIndex_ = nullptr;
@@ -761,7 +761,7 @@ protected:
   IntervalSpec trinoIntervalQualifier();
   IntervalUnit mySqlIntervalUnit();
   ExprId extractExpression();
-  void intervalTypeTail(BasicTypeSpec<QualifiedName> &);
+  void intervalTypeTail(BasicTypeSpec<std::vector<std::string>> &);
   bool oracleWindowValueArgument_ = false;
   bool windowProbeHere(std::size_t ahead = 0) const;
   void noteWindowModifiers(std::initializer_list<const char *>);
@@ -798,7 +798,7 @@ protected:
   PendingWindow inheritWindow(PendingWindow, const PendingWindow &);
   void windowClause(Statement &);
   void resolveWindows(Statement &);
-  ExprId mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeSpec<QualifiedName> type);
+  ExprId mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeSpec<std::vector<std::string>> type);
   ExprId castType(ExprId base, std::size_t begin,
                   bool closeParenthesis = false);
   QueryId nestedQuery();
@@ -933,13 +933,13 @@ protected:
   Statement packageStatement() { return hooks_.stmt.packageStatement ? hooks_.stmt.packageStatement(*this) : defaultPackageStatement(); }
   Statement defaultPackageStatement();
   Statement compatiblePackageStatement();
-  BasicTypeSpec<QualifiedName> typeSpec(bool literalName=false);
-  void typePrefix(BasicTypeSpec<QualifiedName> & t) { if (hooks_.type.typePrefix) hooks_.type.typePrefix(*this, t); }
-  virtual bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) { return false; }
-  bool warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &);
-  bool wrappedArrayType(BasicTypeSpec<QualifiedName> &);
-  bool allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> & t, std::string_view m) const { return hooks_.type.allowsNumericTypeModifier ? hooks_.type.allowsNumericTypeModifier(*this, t, m) : false; }
-  virtual void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) {}
+  BasicTypeSpec<std::vector<std::string>> typeSpec(bool literalName=false);
+  void typePrefix(BasicTypeSpec<std::vector<std::string>> & t) { if (hooks_.type.typePrefix) hooks_.type.typePrefix(*this, t); }
+  virtual bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) { return false; }
+  bool warehouseAngleTypeArguments(BasicTypeSpec<std::vector<std::string>> &);
+  bool wrappedArrayType(BasicTypeSpec<std::vector<std::string>> &);
+  bool allowsNumericTypeModifier(const BasicTypeSpec<std::vector<std::string>> & t, std::string_view m) const { return hooks_.type.allowsNumericTypeModifier ? hooks_.type.allowsNumericTypeModifier(*this, t, m) : false; }
+  virtual void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) {}
   void tableOptions(DdlSyntax &);
   bool mysqlEngineOrCommentOption(DdlSyntax &);
   bool mysqlStorageOption(DdlSyntax &);
@@ -994,7 +994,7 @@ protected:
                       std::optional<DorisIndexType> method = {},
                       std::optional<InspectionKind> policy = {});
   std::optional<BasicRoutineIdentity<NamePart, QualifiedName>> routineIdentity(const QualifiedName &, ObjectKind);
-  void validateColumnType(const BasicTypeSpec<QualifiedName> & type) { if (hooks_.ddl.validateColumnType) hooks_.ddl.validateColumnType(*this, type); }
+  void validateColumnType(const BasicTypeSpec<std::vector<std::string>> & type) { if (hooks_.ddl.validateColumnType) hooks_.ddl.validateColumnType(*this, type); }
   Statement statement(bool nested = false);
   virtual std::optional<Statement> dialectStatement() { return std::nullopt; }
   friend struct DialectAstParser;

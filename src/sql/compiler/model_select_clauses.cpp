@@ -879,7 +879,7 @@ void lowerSelectStatementHeader(
     if (s.ydbDeclaration) {
       const auto &declaration = *s.ydbDeclaration;
       m.ydbDeclaration = BasicYdbDeclaration<std::vector<std::string>>{
-          declaration.name, lowerTypeSpec(c, declaration.type), declaration.optional,
+          declaration.name, declaration.type, declaration.optional,
           declaration.origin, declaration.nameOrigin};
     }
     m.mySqlQueryGroup = s.mySqlQueryGroup;

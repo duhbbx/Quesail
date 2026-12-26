@@ -162,7 +162,7 @@ ExprId Parser::postgresJsonFunction(QualifiedName name, std::size_t begin) {
   notePostgresJson(Site::Path);
   operands.push_back(scalar());
 
-  std::shared_ptr<const BasicTypeSpec<QualifiedName>> returns;
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> returns;
   const auto clauses = [&] {
     if (!completionNameAhead()) return;
     auto &probe = *nameCompletionProbe_;
@@ -229,7 +229,7 @@ ExprId Parser::postgresJsonFunction(QualifiedName name, std::size_t begin) {
   }
   if (!exists && eat("RETURNING")) {
     notePostgresJson(Site::ResultType);
-    returns = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
+    returns = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(typeSpec());
     if (query) syntax.outputFormat = postgresJsonFormat();
     else if (at("FORMAT")) fail("JSON_VALUE RETURNING cannot specify FORMAT JSON", DiagnosticCode::InvalidQueryShape);
     clauses();

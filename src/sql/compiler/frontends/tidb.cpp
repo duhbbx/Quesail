@@ -82,7 +82,7 @@ bool TiDBParser::nameToken() const {
   if (current().kind==TokenKind::Word && (at("SSL") || at("REQUIRE"))) return false;
   return MySQLParser::nameToken();
 }
-void TiDBParser::validateColumnType(const BasicTypeSpec<QualifiedName> &type) {
+void TiDBParser::validateColumnType(const BasicTypeSpec<std::vector<std::string>> &type) {
   // TiDB Type is a closed union of NumericType, StringType and DateAndTimeType;
   // PostgreSQL-style user-defined/qualified/quoted type names are not allowed.
   static const std::unordered_set<std::string> names{
@@ -91,10 +91,10 @@ void TiDBParser::validateColumnType(const BasicTypeSpec<QualifiedName> &type) {
       "CHARACTER","CHAR","NCHAR","NATIONAL","VARCHAR","VARCHARACTER","NVARCHAR","BINARY","VARBINARY",
       "TINYBLOB","BLOB","MEDIUMBLOB","LONGBLOB","TINYTEXT","TEXT","MEDIUMTEXT","LONGTEXT","ENUM","SET","JSON","LONG","VECTOR",
       "DATE","DATETIME","TIMESTAMP","TIME","YEAR","SQL_TSI_YEAR"};
-  if (type.name.size()!=1 || type.name.front().quoted ||
-      !names.count(asciiUpper(type.name.front().text)))
+  if (type.name.size()!=1 || type.isQuoted(0) ||
+      !names.count(asciiUpper(type.name.front())))
     fail("expected a built-in TiDB column type");
-  const auto base=asciiUpper(type.name.front().text);
+  const auto base=asciiUpper(type.name.front());
   if (base=="NATIONAL")
     fail("multiword TiDB NATIONAL character types require a dedicated prefix model",DiagnosticCode::UnsupportedSyntax);
   const bool varying=std::find(type.modifiers.begin(),type.modifiers.end(),"VARYING")!=type.modifiers.end();
@@ -167,9 +167,9 @@ void TiDBParser::customIndexTail(DdlSyntax &) {
   }
 }
 
-bool TiDBParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+bool TiDBParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
   if (type.name.size() != 1 || !at("<")) return false;
-  if (asciiUpper(type.name.front().text) != "VECTOR") return false;
+  if (asciiUpper(type.name.front()) != "VECTOR") return false;
   take();
   (void)namePart();
   expect(">");

@@ -43,7 +43,7 @@ template <class Name, class Qualified> struct BasicAlterAction {
   PgTriggerSelector triggerSelector = PgTriggerSelector::Named;
   PgReplicaIdentity replicaIdentity = PgReplicaIdentity::Default;
   std::vector<PgForeignOption> postgresForeignOptions;
-  std::optional<BasicTypeSpec<Qualified>> type;
+  std::optional<BasicTypeSpec<std::vector<std::string>>> type;
   ExprId value = 0;
   bool defaultParenthesized = false;
   bool defaultOnNull = false;
@@ -279,7 +279,7 @@ template <class Name, class Qualified> struct BasicRoutineIdentity {
   struct Argument {
     RoutineIdentityMode mode = RoutineIdentityMode::Implicit;
     std::optional<Name> name;
-    BasicTypeSpec<Qualified> type;
+    BasicTypeSpec<std::vector<std::string>> type;
   };
   std::vector<Argument> arguments;
 };
@@ -297,7 +297,7 @@ template<class Name, class Qualified> struct BasicPgExtension {
     PgExtensionMemberKind kind = PgExtensionMemberKind::Table;
     Qualified name;
     std::optional<Name> accessMethod, language;
-    std::optional<BasicTypeSpec<Qualified>> sourceType, targetType;
+    std::optional<BasicTypeSpec<std::vector<std::string>>> sourceType, targetType;
     std::optional<BasicRoutineIdentity<Name, Qualified>> signature;
     SourceRange origin;
   };
@@ -582,7 +582,7 @@ template<class Name, class Qualified> struct BasicSqlServerPartitionCommand {
   SqlServerPartitionAction action;
   Name name;
   std::optional<Name> function, collation;
-  std::optional<BasicTypeSpec<Qualified>> parameterType;
+  std::optional<BasicTypeSpec<std::vector<std::string>>> parameterType;
   std::optional<bool> rangeRight;
   std::vector<ExprId> boundaries;
   std::vector<Name> filegroups;

@@ -81,7 +81,7 @@ class DorisParser final : public OlapParser {
 public:
   explicit DorisParser(Compilation &c) : OlapParser(c) {
     caps_.nullOrdering = true;
-    hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<QualifiedName> & a0) { static_cast<DorisParser &>(p).typePrefix(a0); };
+    hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<DorisParser &>(p).typePrefix(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const DorisParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<DorisParser &>(p).dialectRowSource(); };
     hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<DorisParser &>(p).dialectPredicate(a0, a1); };
@@ -101,9 +101,9 @@ private:
   ExprId specializedValue() override;
   ExprId postfix(ExprId base) override;
   std::size_t collectionDepth_ = 0;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
-  void typePrefix(BasicTypeSpec<QualifiedName> &) {
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
+  void typePrefix(BasicTypeSpec<std::vector<std::string>> &) {
     if (completionNameAhead()) {
       nameCompletionProbe_->typeName = true;
       nameCompletionProbe_->dorisCollectionDepth = collectionDepth_;
@@ -116,7 +116,7 @@ public:
     hooks_.ddl.materializedViewOptions = +[](Parser &p, DdlSyntax & a0) { static_cast<StarRocksParser &>(p).materializedViewOptions(a0); };
     hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<StarRocksParser &>(p).inspectionStatement(); };
     hooks_.ddl.layoutKeyColumns = +[](Parser &p, const DdlSyntax & a0, std::vector<NamePart> & a1) { static_cast<StarRocksParser &>(p).layoutKeyColumns(a0, a1); };
-    hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<QualifiedName> & a0) { static_cast<StarRocksParser &>(p).typePrefix(a0); };
+    hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<StarRocksParser &>(p).typePrefix(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const StarRocksParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<StarRocksParser &>(p).dialectRowSource(); };
   }
@@ -137,11 +137,11 @@ private:
   void layoutKeyColumns(const DdlSyntax &, std::vector<NamePart> &);
   void noteViewKey(const DdlSyntax &, const std::vector<NamePart> &);
   void partitionScheme(const DdlSyntax &, OlapViewOptions<NamePart> &);
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) override {
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) override {
     return warehouseAngleTypeArguments(type);
   }
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
-  void typePrefix(BasicTypeSpec<QualifiedName> &) {
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
+  void typePrefix(BasicTypeSpec<std::vector<std::string>> &) {
     if (completionNameAhead()) nameCompletionProbe_->typeName = true;
   }
   void viewIndex(const DdlSyntax &, OlapViewOptions<NamePart> &);
@@ -184,7 +184,7 @@ private:
   TableSource dialectRowSource();
   bool customAliasBoundary() const override;
   bool contextualIdentifier(std::string_view) const;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool customTableElement(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
@@ -360,7 +360,7 @@ private:
   std::optional<Statement> dialectStatement() override;
   std::pair<std::string, int> binaryOperator() const override;
   ExprId specializedValue() override;
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   void afterSelectFrom(SelectStatement &);
 };
 class OceanBaseParser final : public MySQLParser {
@@ -377,7 +377,7 @@ private:
 class TiDBParser final : public MySQLParser {
 public:
   explicit TiDBParser(Compilation &c) : MySQLParser(c) {
-    hooks_.ddl.validateColumnType = +[](Parser &p, const BasicTypeSpec<QualifiedName> & a0) { static_cast<TiDBParser &>(p).validateColumnType(a0); };
+    hooks_.ddl.validateColumnType = +[](Parser &p, const BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<TiDBParser &>(p).validateColumnType(a0); };
     hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<TiDBParser &>(p).inspectionStatement(); };
     hooks_.stmt.triggerStatement = +[](Parser &p) -> Statement { return static_cast<TiDBParser &>(p).triggerStatement(); };
     hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const TiDBParser &>(p).contextualIdentifier(a0); };
@@ -386,7 +386,7 @@ public:
 
 private:
   bool nameToken() const override;
-  void validateColumnType(const BasicTypeSpec<QualifiedName> &);
+  void validateColumnType(const BasicTypeSpec<std::vector<std::string>> &);
   DdlGrammar ddlGrammar() const override;
   std::optional<Statement> dialectStatement() override;
   bool customTableOption(DdlSyntax &) override;
@@ -395,7 +395,7 @@ private:
   ExprId specializedValue() override;
   bool contextualIdentifier(std::string_view word) const;
   void customIndexTail(DdlSyntax &);
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   Statement inspectionStatement();
   Statement triggerStatement();
 };

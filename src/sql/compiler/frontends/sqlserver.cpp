@@ -266,7 +266,7 @@ std::vector<SqlServerDynamicParameter> Parser::sqlServerDynamicParameterDeclarat
     if (!names.insert(key).second)
       fail("sp_executesql parameter is declared more than once", DiagnosticCode::RoutineArgumentName);
     const auto syntax = typeSpec();
-    auto specification = lowerTypeSpec(context_, syntax);
+    auto specification = syntax;
     auto type = resolveDeclaredType(specification, Dialect::SQLServer, TypeUse::Signature);
     if (!type.error.empty()) fail(std::move(type.error), DiagnosticCode::InvalidQueryShape);
     parameter.type = std::make_shared<const SqlType>(std::move(type.type));
@@ -329,7 +329,7 @@ std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
         column.origin.begin = name.range.begin;
         column.name = name.text;
         if (completionNameAhead()) nameCompletionProbe_->sqlServerExecResultType = true;
-        column.type = lowerTypeSpec(context_, typeSpec());
+        column.type = typeSpec();
         const auto resolved = resolveDeclaredType(column.type, Dialect::SQLServer);
         if (!resolved.error.empty()) report(column.type.origin, resolved.error);
         if (completionNameAhead())
@@ -801,7 +801,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
       column.name = namePart();
       column.type = typeSpec(); if (eat("COLLATE")) (void)collationName();
       if (current().kind == TokenKind::String) column.path = primary();
-      const bool jsonTarget = nameCompletionProbe_ && sqlServerJsonFragmentType(lowerTypeSpec(context_, column.type));
+      const bool jsonTarget = nameCompletionProbe_ && sqlServerJsonFragmentType(column.type);
       if (completionNameAhead()) {
         nameCompletionProbe_->sqlServerJsonKeywords = true;
         nameCompletionProbe_->sqlServerJsonPath = !column.path;
@@ -846,10 +846,10 @@ bool SQLServerParser::nameToken() const {
   }
   return Parser::nameToken();
 }
-void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
   if (context_.options.extension != SqlExtension::None || type.name.empty() || type.name.size() > 2 ||
-      asciiUpper(type.name.back().text) != "JSON") return;
-  if (type.name.size() == 2 && asciiUpper(type.name.front().text) != "SYS") return;
+      asciiUpper(type.name.back()) != "JSON") return;
+  if (type.name.size() == 2 && asciiUpper(type.name.front()) != "SYS") return;
   // A user-defined alias called json can exist on older servers. Only a
   // sys-qualified name unambiguously requests the engine type there.
   if (!context_.options.sqlServerAtLeast(17)) {
@@ -932,27 +932,27 @@ void SQLServerParser::customConstraintTail(BasicConstraint<NamePart, QualifiedNa
   SqlServerCorpusExtensions::constraintTail(*this, constraint);
 }
 
-bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
   if (nameCompletionProbe_ && context_.options.extension == SqlExtension::None && at("(") &&
       cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset &&
       (type.name.size() == 1 || (type.name.size() == 2 &&
-          asciiUpper(type.name.front().text) == "SYS"))) {
-    const auto name = asciiUpper(type.name.back().text);
+          asciiUpper(type.name.front()) == "SYS"))) {
+    const auto name = asciiUpper(type.name.back());
     if (name == "NVARCHAR" || name == "VARCHAR" || name == "VARBINARY") {
       nameCompletionProbe_->keywords = {"MAX"};
       nameCompletionProbe_->keywordPunctuation = true;
     }
   }
-  if (type.name.empty() || asciiUpper(type.name.back().text) != "XML" ||
+  if (type.name.empty() || asciiUpper(type.name.back()) != "XML" ||
       (type.name.size() > 1 && (type.name.size() != 2 ||
-          asciiUpper(type.name.front().text) != "SYS"))) return false;
+          asciiUpper(type.name.front()) != "SYS"))) return false;
   expect("(");
-  auto syntax = std::make_shared<BasicSqlServerXmlType<QualifiedName>>();
+  auto syntax = std::make_shared<BasicSqlServerXmlType<std::vector<std::string>>>();
   if (completionNameAhead() && !at("DOCUMENT") && !at("CONTENT"))
     nameCompletionProbe_->keywords = {"CONTENT", "DOCUMENT"};
   if (eat("DOCUMENT")) syntax->mode = SqlServerXmlMode::Document;
   else if (eat("CONTENT")) syntax->mode = SqlServerXmlMode::Content;
-  syntax->collection = qualifiedName();
+  for (const auto &part : qualifiedName()) syntax->collection.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
   if (syntax->collection.size() > 2)
     fail("an XML schema collection accepts at most one schema qualifier");
   expect(")");
@@ -1445,7 +1445,7 @@ ExprId SQLServerParser::specializedValue() {
     expect(")");
     Expr call{ExprKind::Call, {tok.range.begin, previous().range.end}, {},
               {{asciiUpper(tok.value), false, tok.range}}, std::move(args)};
-    call.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    call.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
     return node(std::move(call));
   }
   return Parser::specializedValue();

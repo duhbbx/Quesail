@@ -744,7 +744,7 @@ bool CnosDbParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
       if (eat("TAG")) {
         auto &column = action.column.emplace();
         column.name = namePart();
-        column.type.name.push_back({"STRING", false, column.name.range});
+        pushTypeName(column.type, context_.dialect, "STRING", false);
         column.origin = column.name.range;
         column.cnosDbRole = CnosDbColumnRole::Tag;
       } else {

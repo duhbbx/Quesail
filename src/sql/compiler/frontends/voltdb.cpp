@@ -146,9 +146,9 @@ bool VoltDbParser::nameToken() const {
   return current().kind != TokenKind::Identifier && Parser::nameToken();
 }
 
-bool VoltDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(type.name.front().text);
+bool VoltDbParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!at("(") || type.name.size() != 1 || type.isQuoted(0)) return false;
+  const auto name = asciiUpper(type.name.front());
   if (name != "VARCHAR" && name != "VARBINARY" && name != "GEOGRAPHY") return false;
   expect("(");
   const auto length = ddlUnsignedInteger();

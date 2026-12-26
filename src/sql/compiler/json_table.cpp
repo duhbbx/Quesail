@@ -332,7 +332,7 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
   if (!context_.options.mySqlAtLeast(8, 0, 21))
     fail("JSON_VALUE requires MySQL 8.0.21 or later", DiagnosticCode::UnsupportedVersion);
   MySqlJsonValueSpec syntax;
-  std::shared_ptr<const BasicTypeSpec<QualifiedName>> returnType;
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> returnType;
   const auto complete = [&](Site site) {
     if (!completionNameAhead()) return;
     auto &probe = *nameCompletionProbe_;
@@ -377,11 +377,11 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
       fail("invalid MySQL JSON_VALUE return type");
     if (typeName == "YEAR" && !context_.options.mySqlAtLeast(8, 0, 22))
       fail("JSON_VALUE RETURNING YEAR requires MySQL 8.0.22 or later", DiagnosticCode::UnsupportedVersion);
-    BasicTypeSpec<QualifiedName> type;
+    BasicTypeSpec<std::vector<std::string>> type;
     if (at("SIGNED") || at("UNSIGNED")) {
       auto sign = take();
       type.origin = sign.range;
-      type.name.push_back({typeName, false, sign.range});
+      pushTypeName(type, context_.dialect, typeName, false);
       if (eat("INTEGER")) type.origin.end = previous().range.end;
     } else {
       type = typeSpec();
@@ -394,7 +394,7 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
       const auto charset = namePart();
       syntax.characterSet = charset.text;
     }
-    returnType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    returnType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
     complete(Site::Clauses);
   }
   const auto defaultValue = [&] {

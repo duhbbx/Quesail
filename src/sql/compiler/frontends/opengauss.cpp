@@ -13,10 +13,10 @@ Parser::DmlGrammar OpenGaussParser::dmlGrammar() const {
   return grammar;
 }
 
-void OpenGaussParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() == 1 && !type.name.front().quoted && !type.arguments.empty() &&
-      asciiUpper(type.name.front().text) == "INTEGER") {
-    type.name.front().text = "NUMERIC";
+void OpenGaussParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() == 1 && !type.isQuoted(0) && !type.arguments.empty() &&
+      asciiUpper(type.name.front()) == "INTEGER") {
+    type.name.front() = "NUMERIC";
   }
 }
 

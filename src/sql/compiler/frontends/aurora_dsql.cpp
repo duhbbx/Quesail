@@ -258,10 +258,10 @@ void AuroraDsqlParser::parseSequenceOptions(BasicAuroraDsqlSequence<QualifiedNam
     if (eat("AS")) {
       if (alter || identity || sequence.explicitBigint) fail("unexpected AS type in sequence options");
       const auto type = typeSpec();
-      if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions ||
+      if (type.name.size() != 1 || type.isQuoted(0) || type.arrayDimensions ||
           !type.modifiers.empty() || !type.arguments.empty())
         fail("Aurora DSQL sequence type must be BIGINT");
-      const auto base = asciiUpper(type.name.front().text);
+      const auto base = asciiUpper(type.name.front());
       if (base != "BIGINT" && base != "INT8") fail("Aurora DSQL sequence type must be BIGINT");
       sequence.explicitBigint = type.origin;
       continue;

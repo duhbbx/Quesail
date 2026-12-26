@@ -284,8 +284,8 @@ void HsqlDbParser::validateDialectStatement(const Statement &statement) {
     if (canonical(column.name) != canonical(name))
       report(column.name.range, "the generated period column is not the matching SYSTEM_TIME boundary");
     const auto &type = column.type;
-    if (type.name.size() != 1 || type.name.front().quoted ||
-        asciiUpper(type.name.front().text) != "TIMESTAMP" ||
+    if (type.name.size() != 1 || type.isQuoted(0) ||
+        asciiUpper(type.name.front()) != "TIMESTAMP" ||
         type.arrayDimensions != 0)
       report(type.origin, "HyperSQL period boundaries require a TIMESTAMP type");
     if (!type.arguments.empty()) {
@@ -770,8 +770,8 @@ void DerbyParser::validateDialectStatement(const Statement &statement) {
     fail("Derby DDL does not support IF EXISTS or IF NOT EXISTS", DiagnosticCode::UnsupportedSyntax);
 }
 
-void DerbyParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  const auto base = asciiUpper(type.name.front().text);
+void DerbyParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  const auto base = asciiUpper(type.name.front());
   const bool longCharacter = type.name.size() == 1 && base == "LONG" && eat("VARCHAR");
   if (longCharacter) type.modifiers.emplace_back("VARCHAR");
   if (!at("FOR") || !at("BIT", 1)) return;

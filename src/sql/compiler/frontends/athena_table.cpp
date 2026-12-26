@@ -44,7 +44,7 @@ void AthenaParser::tableStorePrefix(DdlSyntax &ddl) {
   ddl.athenaTable = std::move(table);
 }
 
-bool AthenaParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+bool AthenaParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
   const auto cstBegin = current().range.begin;
   const bool matched = hiveTypeSyntax_ ? warehouseAngleTypeArguments(type)
                                        : TrinoParser::specializedTypeArguments(type);

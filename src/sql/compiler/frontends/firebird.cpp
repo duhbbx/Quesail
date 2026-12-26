@@ -101,11 +101,11 @@ Statement FirebirdParser::sessionStatement() {
   return statement;
 }
 
-void FirebirdParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted ||
+void FirebirdParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0) ||
       featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
     return;
-  const auto name = asciiUpper(type.name.front().text);
+  const auto name = asciiUpper(type.name.front());
   const auto unavailable = [&](std::string message) {
     context_.report(DiagnosticCode::UnsupportedVersion, type.origin, std::move(message));
     throw ParseFailure{};

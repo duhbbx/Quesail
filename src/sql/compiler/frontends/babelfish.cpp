@@ -96,8 +96,8 @@ void BabelfishParser::reportSettingError(SourceRange where, std::string message)
     analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, where, std::move(message)});
 }
 
-void BabelfishParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (!rowversionType(type.name)) return;
+void BabelfishParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!rowversionType(typeNameAsQualified(type))) return;
   if (context_.options.babelfishRowversion == BabelfishRowversionMode::Strict)
     reportSettingError(type.origin, "Babelfish ROWVERSION and TIMESTAMP require escape_hatch_rowversion set to ignore");
   else if (!type.arguments.empty() || !type.modifiers.empty() || type.arrayDimensions)
@@ -108,7 +108,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
   if (statement.ddl && statement.ddl->object == ObjectKind::Table) {
     bool seenRowversion = false;
     const auto validate = [&](const BasicColumnSpec<NamePart, QualifiedName> &column) {
-      if (!rowversionType(column.type.name)) return;
+      if (!rowversionType(typeNameAsQualified(column.type))) return;
       if (column.defaultValue)
         reportSettingError(astExpr(column.defaultValue).range, "a Babelfish ROWVERSION column cannot declare a default");
       if (std::exchange(seenRowversion, true))

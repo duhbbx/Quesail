@@ -109,13 +109,13 @@ ExprId Parser::sqlServerJsonScalarCall(QualifiedName name, std::size_t begin, co
         clause->kind = SqlServerJsonClause::Kind::Returning;
         if (completionNameAhead()) nameCompletionProbe_->sqlServerJsonReturnType = true;
         auto type = typeSpec();
-        const auto lowered = lowerTypeSpec(context_, type);
+        const auto lowered = type;
         const auto problem = sqlServerJsonReturnTypeError(lowered);
         if (!problem.empty()) {
           context_.report(DiagnosticCode::InvalidQueryShape, type.origin, problem);
           throw ParseFailure{};
         }
-        call.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+        call.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
       } else {
         clause->kind = SqlServerJsonClause::Kind::ArrayWrapper;
         note("ARRAY WRAPPER");

@@ -270,7 +270,7 @@ void Parser::olapProperties(std::vector<std::pair<std::string, std::string>> &pr
 void Parser::dorisColumnRole(BasicColumnSpec<NamePart, QualifiedName> &col) {
   const bool completing = completionNameAhead();
   const auto type = completing && col.type.name.size() == 1
-      ? asciiUpper(col.type.name.front().text) : std::string{};
+      ? asciiUpper(col.type.name.front()) : std::string{};
   for (const auto &[role, keyword] : dorisColumnRoles) {
     if (completing && !dorisColumnRoleError(role, type, col.type.structured || col.type.arrayDimensions))
       nameCompletionProbe_->keywords.emplace_back(keyword);
@@ -690,7 +690,7 @@ void Parser::defaultSequenceOptions(DdlSyntax &d, bool alter) {
   if (g.sqlserver && featureStatus(context_.dialect, context_.options, SqlFeature::SqlServerSequence) != FeatureStatus::Available)
     fail("sequences require SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
   if (g.h2 && !alter && eat("AS"))
-    d.h2SequenceType = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
+    d.h2SequenceType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(typeSpec());
   const bool nativePostgresSequence = g.postgres && usesCoreSqlGrammar(context_.options.extension);
   const bool legacyHighGo = context_.options.extension == SqlExtension::HighGo &&
       !context_.options.postgresAtLeast(10);

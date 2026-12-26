@@ -4,9 +4,9 @@
 
 namespace quesail::sql::compiler {
 
-void SunDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name[0].quoted || !type.arguments.empty() ||
-      asciiUpper(type.name[0].text) != "LONG") return;
+void SunDbParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0) || !type.arguments.empty() ||
+      asciiUpper(type.name[0]) != "LONG") return;
   if (eat("VARCHAR") || eat("VARBINARY")) {
     type.modifiers.push_back(asciiUpper(previous().value));
     type.origin.end = previous().range.end;

@@ -78,7 +78,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     else if (eat("IMMUTABLE")) result.writable = false;
     offer({"IN"});
     if (!at("IN") && !at(",")) {
-      auto syntax = lowerTypeSpec(context_, typeSpec());
+      auto syntax = typeSpec();
       if (eat("%")) {
         if (syntax.name.size() > 2 || !syntax.arguments.empty() || !syntax.modifiers.empty() ||
             syntax.arrayDimensions || syntax.intervalType || syntax.lengthSemantics)

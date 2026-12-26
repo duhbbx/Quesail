@@ -166,10 +166,13 @@ template <class Qualified> struct BasicTypeSpec {
   std::shared_ptr<const Structured> structured = {};
   // Firebird 3 measures FLOAT(p) in decimal digits, Firebird 4 in binary digits.
   bool firebirdLegacyFloatPrecision = false;
+  bool isQuoted(std::size_t index) const noexcept {
+    return index < nameQuoted.size() && nameQuoted[index];
+  }
 };
 template<class QName> struct BasicDorisFunctionSignature {
   DorisFunctionScope scope = DorisFunctionScope::Default;
-  std::vector<BasicTypeSpec<QName>> arguments;
+  std::vector<BasicTypeSpec<std::vector<std::string>>> arguments;
   QName owner;
   SourceRange origin;
 };
@@ -202,7 +205,7 @@ struct SqlServerLocalScalar {
 };
 struct SqlServerScalarDeclaration {
   SqlServerScalarName variable;
-  BasicTypeSpec<QualifiedName> type;
+  BasicTypeSpec<std::vector<std::string>> type;
 };
 struct TableDefinition;
 struct ModelSqlServerScalarDeclaration {
@@ -213,7 +216,7 @@ struct ModelSqlServerScalarDeclaration {
 template<class Name, class Qualified> struct BasicPostgresTableFunction {
   struct Column {
     Name name;
-    BasicTypeSpec<Qualified> type;
+    BasicTypeSpec<std::vector<std::string>> type;
     SourceRange origin;
   };
   struct Member {
@@ -244,7 +247,7 @@ template<class Name, class Qualified> struct BasicSqlServerFullTextTable {
 template<class Name, class Qualified> struct BasicSqlServerTableFunction {
   struct Column {
     Name name;
-    BasicTypeSpec<Qualified> type;
+    BasicTypeSpec<std::vector<std::string>> type;
     ExprId path = 0;
     bool asJson = false;
     SourceRange origin;
@@ -272,7 +275,7 @@ struct OracleSqlMacro {
 };
 template <class Name, class Qualified> struct BasicPackageParameter {
   Name name;
-  BasicTypeSpec<Qualified> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   ParameterMode mode=ParameterMode::In;
   bool noCopy=false;
   ExprId defaultValue=0;
@@ -280,7 +283,7 @@ template <class Name, class Qualified> struct BasicPackageParameter {
 };
 template <class Name, class Qualified> struct BasicPackageRecordField {
   Name name;
-  BasicTypeSpec<Qualified> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   ExprId initializer = 0;
   bool notNull = false;
   bool catalogDefault = false; // The initializer belongs to a separate stored package specification.
@@ -289,14 +292,14 @@ template <class Name, class Qualified> struct BasicPackageRecordField {
 template <class Name, class Qualified> struct BasicPackageDeclaration {
   PackageDeclarationKind kind=PackageDeclarationKind::Variable;
   Name name;
-  BasicTypeSpec<Qualified> type; // Return type for a function.
+  BasicTypeSpec<std::vector<std::string>> type; // Return type for a function.
   std::vector<BasicPackageParameter<Name, Qualified>> parameters;
   ExprId initializer=0;
   bool deterministic=false;
   SourceRange origin;
   std::optional<OracleSqlMacro> oracleSqlMacro;
   std::vector<BasicPackageRecordField<Name, Qualified>> recordFields;
-  std::optional<BasicTypeSpec<Qualified>> cursorResult;
+  std::optional<BasicTypeSpec<std::vector<std::string>>> cursorResult;
 };
 template<class Name> struct BasicPackageRestriction {
   Name routine;
@@ -404,7 +407,7 @@ struct JsonTableResponse {
 template<class Name, class Qualified> struct BasicJsonTableColumn {
   JsonTableColumnKind kind = JsonTableColumnKind::Path;
   std::optional<Name> name;
-  BasicTypeSpec<Qualified> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   std::string path;
   JsonTableResponse onEmpty, onError;
   std::vector<BasicJsonTableColumn> children;
@@ -426,7 +429,7 @@ template<class Name, class Qualified> struct BasicPostgresJsonTableColumn {
   std::optional<Name> name;
   std::optional<Name> pathName;
   std::optional<std::string> path;
-  BasicTypeSpec<Qualified> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   PostgresJsonFormat format = PostgresJsonFormat::Default;
   PostgresJsonWrapper wrapper = PostgresJsonWrapper::Default;
   PostgresJsonQuotes quotes = PostgresJsonQuotes::Default;
@@ -620,7 +623,7 @@ template <class Name> struct BasicDorisColumnChange {
 template <class Name, class Qualified> struct BasicColumnSpec {
   std::optional<SourceRange> singleStoreSeriesTimestamp;
   Name name;
-  BasicTypeSpec<Qualified> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   std::optional<bool> nullable;
   ExprId defaultValue = 0, generated = 0, identityStart = 0,
          identityIncrement = 0;

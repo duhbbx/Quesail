@@ -131,7 +131,7 @@ private:
   bool bareProjectionAliasToken() const;
   bool customAliasBoundary() const override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
   bool ctasColumnListAhead() const;
   void onCommit(DdlSyntax &);
@@ -150,7 +150,7 @@ private:
   bool customTableElement(DdlSyntax &) override;
   ExprId specializedValue() override;
   ExprId postfix(ExprId) override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   std::pair<std::string, int> binaryOperator() const override;
 };
 class TimescaleDbParser final : public PostgreSQLParser {
@@ -172,7 +172,7 @@ public:
 
 private:
   bool typeNameToken() const;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   void tableStorePrefix(DdlSyntax &) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
@@ -205,8 +205,8 @@ private:
   bool sessionStatementAhead() const;
   Statement sessionStatement();
   bool objectKeySetting(std::size_t) const;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   bool customAliasBoundary() const override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
@@ -415,7 +415,7 @@ private:
   std::optional<Statement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &);
   bool customTableOption(DdlSyntax &) override;
   bool customTableElement(DdlSyntax &) override;
@@ -470,7 +470,7 @@ private:
   bool customTableOption(DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool customIdentityOptions(BasicColumnSpec<NamePart, QualifiedName> &);
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   ExprId dialectPredicate(ExprId left, int minimum);
@@ -530,6 +530,6 @@ private:
   std::pair<std::string, int> binaryOperator() const override;
   bool customAliasBoundary() const override;
   void hierarchyClause(SelectStatement &);
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
 };
 } // namespace quesail::sql::compiler

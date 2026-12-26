@@ -269,8 +269,8 @@ void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
       fail("typed sequences require MariaDB 11.5 or later", DiagnosticCode::UnsupportedVersion);
     take();
     auto type = typeSpec();
-    const auto base = asciiUpper(type.name.back().text);
-    if (type.name.size() != 1 || type.name.front().quoted || !type.arguments.empty() ||
+    const auto base = asciiUpper(type.name.back());
+    if (type.name.size() != 1 || type.isQuoted(0) || !type.arguments.empty() ||
         (base != "TINYINT" && base != "SMALLINT" && base != "MEDIUMINT" && base != "INT" &&
          base != "INTEGER" && base != "BIGINT") ||
          (!type.modifiers.empty() && type.modifiers != std::vector<std::string>{"UNSIGNED"} &&
@@ -280,7 +280,7 @@ void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
       type.modifiers.push_back("SIGNED");
       type.origin.end = previous().range.end;
     }
-    ddl.mariaDbSequenceType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    ddl.mariaDbSequenceType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   };
   struct Option {
     std::string_view spelling, connector;

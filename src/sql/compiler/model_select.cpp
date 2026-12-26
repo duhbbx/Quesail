@@ -87,7 +87,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       variable.origin = syntax.origin;
       variable.nameOrigin = syntax.nameOrigin;
       if (syntax.type)
-        variable.type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c, *syntax.type));
+        variable.type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(*syntax.type);
       m.transactionEffect = syntax.database && syntax.action != SqlAnywhereVariableAction::Assign
           ? TransactionEffect::ImplicitCommit : TransactionEffect::NonTransactionalWithoutCommit;
     }
@@ -114,7 +114,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       auto declarations = std::make_shared<std::vector<ModelSqlServerScalarDeclaration>>();
       for (std::size_t i = 0; i < s.sqlServerScalarDeclarations->size(); ++i) {
         const auto &syntax = s.sqlServerScalarDeclarations->at(i);
-        auto type = lowerTypeSpec(c, syntax.type);
+        auto type = syntax.type;
         auto resolved = resolveDeclaredType(type, activeProfile(), TypeUse::Declaration);
         const auto base = type.name.size() == 1 ? asciiUpper(type.name.front()) : std::string{};
         if (!resolved.error.empty())
@@ -281,15 +281,15 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         member.name = qualified(c, source.name);
         if (source.accessMethod) member.accessMethod = identifier(c, *source.accessMethod);
         if (source.language) member.language = identifier(c, *source.language);
-        if (source.sourceType) member.sourceType = lowerTypeSpec(c, *source.sourceType);
-        if (source.targetType) member.targetType = lowerTypeSpec(c, *source.targetType);
+        if (source.sourceType) member.sourceType = *source.sourceType;
+        if (source.targetType) member.targetType = *source.targetType;
         if (source.signature) {
           auto &arguments = member.signature.emplace().arguments;
           for (const auto &part : source.signature->arguments) {
             auto &argument = arguments.emplace_back();
             argument.mode = part.mode;
             if (part.name) argument.name = identifier(c, *part.name);
-            argument.type = lowerTypeSpec(c, part.type);
+            argument.type = part.type;
           }
         }
       }
@@ -454,7 +454,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           mysqlExpressionWrites.push_back({e.value, e.range});
       }
       out.interval=e.interval;
-      if (e.castType) out.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c,*e.castType));
+      if (e.castType) out.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(*e.castType);
       if (catalog && (out.kind == ExprKind::Cast || out.kind == ExprKind::TypeAnnotation) && out.castType &&
           hasFeatureGrammar(activeProfile(), SqlFeature::PostgresUserTypes)) {
         const auto resolved = resolveDeclaredType(*out.castType, activeProfile(), TypeUse::Cast);
@@ -1161,7 +1161,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (!prepared.all && !immediate) prepared.name = identifier(c, s.prepared->name);
       prepared.parameterCount = s.prepared->parameterCount;
       for (const auto &type : s.prepared->parameterTypes)
-        prepared.parameterTypes.push_back(lowerTypeSpec(c, type));
+        prepared.parameterTypes.push_back(type);
       prepared.source = ids.at(s.prepared->source);
       if (dialectSemanticTraits(c.dialect).isPostgres || dialectSemanticTraits(c.dialect).isTrino) prepared.preservesHandles = true;
       if (immediate) {
@@ -1505,7 +1505,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       command->nameOrigin = source->nameOrigin;
       if (source->function) command->function = identifier(c, *source->function);
       if (source->collation) command->collation = identifier(c, *source->collation);
-      if (source->parameterType) command->parameterType = lowerTypeSpec(c, *source->parameterType);
+      if (source->parameterType) command->parameterType = *source->parameterType;
       command->rangeRight = source->rangeRight;
       command->allFilegroups = source->allFilegroups;
       for (const auto &filegroup : source->filegroups) command->filegroups.push_back(identifier(c, filegroup));
@@ -1908,7 +1908,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         signature->owner = qualified(c, syntax.owner);
         signature->arguments.reserve(syntax.arguments.size());
         for (const auto &argument : syntax.arguments)
-          signature->arguments.push_back(lowerTypeSpec(c, argument));
+          signature->arguments.push_back(argument);
         // Database snapshots are not a registry of GLOBAL or SESSION UDFs.
         // Resolve only the declared owner and only trust known formal lists.
         if (catalog && signature->scope == DorisFunctionScope::Default) {

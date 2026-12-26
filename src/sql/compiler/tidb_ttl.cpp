@@ -57,7 +57,7 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
         auto &candidates = nameCompletionProbe_->ttlColumns.emplace();
         for (const auto &column : ddl.definitions) {
           checkStop(context_);
-          const auto type = lowerTypeSpec(context_, column.type);
+          const auto type = column.type;
           const auto resolved = resolveDeclaredType(type, dialect).type;
           if (possibleTiDbTtlColumn(typeCategory(type.name, dialect), &resolved))
             candidates.push_back(canonicalIdentifier(dialect,

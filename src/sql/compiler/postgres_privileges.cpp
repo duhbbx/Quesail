@@ -349,7 +349,7 @@ std::shared_ptr<const Model> lowerPostgresPrivilege(const Compilation &compilati
         auto &argument = signature.arguments.emplace_back();
         argument.mode = arg.mode;
         if (arg.name) argument.name = name(*arg.name);
-        argument.type = lowerTypeSpec(compilation, arg.type);
+        argument.type = arg.type;
       }
     }
   }

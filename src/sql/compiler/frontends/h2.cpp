@@ -87,7 +87,7 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
       if (completionNameAhead()) nameCompletionProbe_->h2TypedTableName = true;
       const auto column = namePart();
       if (completionNameAhead()) nameCompletionProbe_->typeName = true;
-      auto type = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
+      auto type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(typeSpec());
       if (completionNameAhead()) {
         nameCompletionProbe_->keywords = {"=", "ARRAY"};
         nameCompletionProbe_->keywordPunctuation = true;
@@ -299,7 +299,7 @@ ExprId H2Parser::postfix(ExprId base) {
     const auto begin = astExpr(base).range.begin;
     if (eat("::")) {
       CstSpanGuard castGuard(*this, cst::SyntaxKind::CastExpression, begin);
-      auto type = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
+      auto type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(typeSpec());
       Expr cast{ExprKind::Cast, {begin, previous().range.end}, "::", {}, {base}};
       cast.castType = std::move(type);
       base = node(std::move(cast));
@@ -938,12 +938,12 @@ bool H2Parser::customConstraintColumns(BasicConstraint<NamePart, QualifiedName> 
   return true;
 }
 
-void H2Parser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+void H2Parser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
   if (!supportsH2ModeFeature(context_.options.extension, H2Feature::BitData) || !at("FOR") || !at("BIT", 1))
     return;
-  if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions)
+  if (type.name.size() != 1 || type.isQuoted(0) || type.arrayDimensions)
     fail("H2 FOR BIT DATA requires CHAR, CHARACTER or VARCHAR");
-  const auto name = asciiUpper(type.name.front().text);
+  const auto name = asciiUpper(type.name.front());
   if (name != "CHAR" && name != "CHARACTER" && name != "VARCHAR")
     fail("H2 FOR BIT DATA requires CHAR, CHARACTER or VARCHAR");
   take();
@@ -994,10 +994,10 @@ void H2Parser::queryTail(SelectStatement &statement) {
   isolationSuffix(statement);
 }
 
-bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &type, std::string_view modifier) const {
+bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<std::vector<std::string>> &type, std::string_view modifier) const {
   if (!h2MySqlFamilyMode(context_.options.extension) || modifier != "UNSIGNED" ||
-      type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = type.name.front().text;
+      type.name.size() != 1 || type.isQuoted(0)) return false;
+  const auto name = type.name.front();
   if (asciiUpper(name) == "MEDIUMINT") return true;
   const auto storage = catalogTypeFromText(Dialect::H2, name);
   if (!storage) return false;

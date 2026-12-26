@@ -45,9 +45,9 @@ ExprId MariaDbOracleParser::specializedValue() {
   return MariaDBParser::specializedValue();
 }
 
-void MariaDbOracleParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted ||
-      asciiUpper(type.name.front().text) != "NUMBER") return;
+void MariaDbOracleParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0) ||
+      asciiUpper(type.name.front()) != "NUMBER") return;
   for (const auto &argument : type.arguments)
     if (argument.kind != TokenKind::Number || argument.value.find_first_not_of("0123456789") != std::string::npos) {
       context_.report(DiagnosticCode::ExpectedToken, type.origin,

@@ -80,9 +80,9 @@ private:
   bool customAliasBoundary() const override;
   ExprId specializedValue() override;
   ExprId dialectPredicate(ExprId, int);
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
-  void collectionType(BasicTypeSpec<QualifiedName> &, StructuredTypeKind);
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
+  void collectionType(BasicTypeSpec<std::vector<std::string>> &, StructuredTypeKind);
   void indexHints(Statement &);
   ExprId limitExpression(int precedence = 0, std::size_t nesting = 0);
   void limitClause(RowLimit &, bool allowOffset);
@@ -105,8 +105,8 @@ protected:
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   std::optional<Statement> dialectStatement() override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   void selectBeforeQuantifier(SelectStatement &);
   bool contextualIdentifier(std::string_view) const;
   bool customAliasBoundary() const override;
@@ -164,7 +164,7 @@ public:
   explicit SapIqParser(Compilation &c) : SqlAnywhereParser(c) {
     hooks_.stmt.dmlTop = +[](Parser &p, Statement & a0) { static_cast<SapIqParser &>(p).dmlTop(a0); };
     hooks_.stmt.writeStatementTail = +[](Parser &p, Statement & a0) { static_cast<SapIqParser &>(p).writeStatementTail(a0); };
-    hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<QualifiedName> & a0) { static_cast<SapIqParser &>(p).typePrefix(a0); };
+    hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<SapIqParser &>(p).typePrefix(a0); };
     hooks_.ddl.customColumnGeneration = +[](Parser &p, BasicColumnSpec<NamePart, QualifiedName> & a0) -> bool { return static_cast<SapIqParser &>(p).customColumnGeneration(a0); };
   }
 
@@ -174,7 +174,7 @@ private:
   void queryTail(SelectStatement &) override;
   void dmlTop(Statement &) {}
   void writeStatementTail(Statement &);
-  void typePrefix(BasicTypeSpec<QualifiedName> &);
+  void typePrefix(BasicTypeSpec<std::vector<std::string>> &);
   bool customTableOption(DdlSyntax &) override;
   bool customColumnGeneration(BasicColumnSpec<NamePart, QualifiedName> &);
   void validateDialectStatement(const Statement &) override;
@@ -277,7 +277,7 @@ public:
     hooks_.ddl.customInlineIndexAhead = +[](const Parser &p, std::size_t a0) -> bool { return static_cast<const H2Parser &>(p).customInlineIndexAhead(a0); };
     hooks_.ddl.customInlineIndex = +[](Parser &p, const DdlSyntax & a0) -> BasicTableIndex<NamePart> { return static_cast<H2Parser &>(p).customInlineIndex(a0); };
     hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<NamePart, QualifiedName> & a0) -> bool { return static_cast<H2Parser &>(p).customConstraintColumns(a0); };
-    hooks_.type.allowsNumericTypeModifier = +[](const Parser &p, const BasicTypeSpec<QualifiedName> & a0, std::string_view a1) -> bool { return static_cast<const H2Parser &>(p).allowsNumericTypeModifier(a0, a1); };
+    hooks_.type.allowsNumericTypeModifier = +[](const Parser &p, const BasicTypeSpec<std::vector<std::string>> & a0, std::string_view a1) -> bool { return static_cast<const H2Parser &>(p).allowsNumericTypeModifier(a0, a1); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const H2Parser &>(p).dialectRowSourceAhead(); }; hooks_.query.dialectRowSource = +[](Parser &p) -> TableSource { return static_cast<H2Parser &>(p).dialectRowSource(); };
     hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<H2Parser &>(p).dialectPredicate(a0, a1); };
   }
@@ -301,8 +301,8 @@ private: bool dialectRowSourceAhead() const; TableSource dialectRowSource(); Exp
   bool customInlineIndexAhead(std::size_t) const;
   BasicTableIndex<NamePart> customInlineIndex(const DdlSyntax &);
   bool customConstraintColumns(BasicConstraint<NamePart, QualifiedName> &);
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
-  bool allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &, std::string_view) const;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
+  bool allowsNumericTypeModifier(const BasicTypeSpec<std::vector<std::string>> &, std::string_view) const;
   std::pair<std::string, int> binaryOperator() const override;
 };
 class TrinoParser : public Parser {
@@ -326,7 +326,7 @@ protected:
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   std::vector<BasicTrinoProperty<NamePart>> trinoProperties(bool parenthesized);
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
 
 private:
   Statement refreshMaterializedView();
@@ -358,7 +358,7 @@ private:
   void tableStorePrefix(DdlSyntax &) override;
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   void validateDialectStatement(const Statement &) override;
   void tableDefinition(DdlSyntax &);
   Statement repairTable();
@@ -384,7 +384,7 @@ protected:
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override { return {}; }
   void validateDialectStatement(const Statement &) override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   ExprId specializedValue() override;
 };
 class CqlParser final : public Parser {
@@ -414,7 +414,7 @@ private:
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
   void pagination(SelectStatement &) override;
   ExprId specializedValue() override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   std::string_view requiredFromMessage() const { return "CQL SELECT requires one table"; }
   void writeStatementTail(Statement &);
   ExprId integerOperand(bool signedValue);
@@ -429,7 +429,7 @@ private: bool nameToken() const override; std::optional<Statement> dialectStatem
   bool createDialectDdl(Statement &, DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   void customConstraintTail(BasicConstraint<NamePart, QualifiedName> &);
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   void pagination(SelectStatement &) override;
 };
 class SparkSqlParser : public WarehouseSqlParser {
@@ -450,7 +450,7 @@ private:
   Statement inspectionStatement();
   void tableStorePrefix(DdlSyntax &) override;
   bool customTableOption(DdlSyntax &) override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   std::shared_ptr<BasicSparkGenerator<QualifiedName>> readGenerator(SparkGeneratorSite, std::size_t begin);
   std::pair<std::string, int> binaryOperator() const override;
 };
@@ -523,7 +523,7 @@ private:
   bool dialectRowSourceAhead() const;
   TableSource dialectRowSource();
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   void tableStorePrefix(DdlSyntax &) override;
   std::optional<Statement> dialectStatement() override;
   void dynamicTableOptions(DdlSyntax &, BasicSnowflakeDynamicTable<NamePart> &, bool create);
@@ -666,7 +666,7 @@ private:
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
   bool customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &) override;
   bool nameToken() const override;
-  bool specializedTypeArguments(BasicTypeSpec<QualifiedName> &) override;
+  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   void pagination(SelectStatement &) override;
   ExprId specializedValue() override;
   Statement streamStatement(bool drop);
@@ -1004,7 +1004,7 @@ private:
   std::optional<Statement> dialectStatement() override;
   Statement triggerStatement();
   void validateDialectStatement(const Statement &) override;
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   void pagination(SelectStatement &) override;
   void queryTail(SelectStatement &) override;
   std::pair<std::string, int> binaryOperator() const override;
@@ -1026,7 +1026,7 @@ public:
   }
 
 private:
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   bool sessionStatementAhead() const;
   Statement sessionStatement();
   std::shared_ptr<const FirebirdLiteralCharset> literalCharset();

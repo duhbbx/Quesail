@@ -36,7 +36,7 @@ template<class Name> struct BasicPreparedStatement {
   Name name;
   ExprId source = 0;
   std::vector<ExprId> arguments;
-  std::vector<BasicTypeSpec<std::vector<Name>>> parameterTypes;
+  std::vector<BasicTypeSpec<std::vector<std::string>>> parameterTypes;
   std::optional<std::size_t> parameterCount;
   bool all = false;
 };

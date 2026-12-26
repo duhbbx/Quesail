@@ -794,7 +794,7 @@ void Parser::noteSpannerTtlColumns(const DdlSyntax &ddl) {
   auto &columns = nameCompletionProbe_->ttlColumns.emplace();
   for (const auto &column : ddl.definitions) {
     checkStop(context_);
-    const auto type = resolveDeclaredType(lowerTypeSpec(context_, column.type),
+    const auto type = resolveDeclaredType(column.type,
         {context_.dialect, context_.options.extension}, TypeUse::Declaration).type;
     if (possibleSpannerTtlColumn(&type))
       columns.push_back(canonicalIdentifier(context_.dialect,

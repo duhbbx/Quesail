@@ -141,7 +141,7 @@ struct ParserDdlHooks {
   void (*createTableQueryTail)(Parser &, DdlSyntax &) = nullptr;
   void (*materializedViewQueryTail)(Parser &, DdlSyntax &) = nullptr;
   void (*layoutKeyColumns)(Parser &, const DdlSyntax &, std::vector<NamePart> &) = nullptr;
-  void (*validateColumnType)(Parser &, const BasicTypeSpec<QualifiedName> &) = nullptr;
+  void (*validateColumnType)(Parser &, const BasicTypeSpec<std::vector<std::string>> &) = nullptr;
   void (*dialectTableHints)(Parser &) = nullptr;
   IndexElement (*mysqlIndexKey)(Parser &, const DdlSyntax &, bool, bool, bool) = nullptr;
   bool (*createDialectNamespace)(Parser &, DdlSyntax &) = nullptr;
@@ -156,8 +156,8 @@ struct ParserDdlHooks {
 };
 
 struct ParserTypeHooks {
-  void (*typePrefix)(Parser &, BasicTypeSpec<QualifiedName> &) = nullptr;
-  bool (*allowsNumericTypeModifier)(const Parser &, const BasicTypeSpec<QualifiedName> &, std::string_view) = nullptr;
+  void (*typePrefix)(Parser &, BasicTypeSpec<std::vector<std::string>> &) = nullptr;
+  bool (*allowsNumericTypeModifier)(const Parser &, const BasicTypeSpec<std::vector<std::string>> &, std::string_view) = nullptr;
 };
 
 struct ParserHooks {

@@ -338,7 +338,7 @@ void Lowering::lowerPackage(ModelStatement &statement,const PackageSyntax &synta
       }
     };
     const auto lowerType=[&](const auto &input,TypeUse use) {
-      auto type=lowerTypeSpec(c,input);
+      auto type=input;
       auto resolved=resolveDeclaredType(type,activeProfile(),use);
       if(!resolved.error.empty())
         c.report(DiagnosticCode::InvalidQueryShape,type.origin,resolved.error);
@@ -2319,7 +2319,7 @@ auto Lowering::postgresJsonTableColumns(const std::vector<BasicPostgresJsonTable
         type.bits = 32;
         type.unsignedInteger = false;
       } else {
-        column.type = lowerTypeSpec(c, source.type);
+        column.type = source.type;
         const auto declared = resolveDeclaredType(column.type, activeProfile(), TypeUse::Declaration);
         if (declared.error.empty()) type = declared.type;
         else c.report(DiagnosticCode::InvalidQueryShape, source.type.origin, declared.error);
@@ -2367,7 +2367,7 @@ auto Lowering::jsonTableColumns(const std::vector<BasicJsonTableColumn<NamePart,
           field.sqlType = std::make_shared<const SqlType>(std::move(type));
           field.nonNullKnown = !complemented;
         } else {
-          column.type = lowerTypeSpec(c, source.type);
+          column.type = source.type;
           const auto resolved = resolveDeclaredType(column.type, activeProfile(), TypeUse::Declaration);
           if (!resolved.error.empty())
             c.report(DiagnosticCode::InvalidQueryShape, source.type.origin, resolved.error);

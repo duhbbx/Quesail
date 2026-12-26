@@ -632,7 +632,7 @@ ExprId ClickHouseParser::postfix(ExprId base) {
     const bool negative = eat("-");
     if (eat(":")) {
       std::string tag = current().kind == TokenKind::Identifier || current().kind == TokenKind::String || current().kind == TokenKind::Word ? take().value : "";
-      if (tag.empty()) { const auto t = typeSpec(); tag = t.name.empty() ? std::string{} : t.name.back().text; }
+      if (tag.empty()) { const auto t = typeSpec(); tag = t.name.empty() ? std::string{} : t.name.back(); }
       else if (eat("(")) { for (int d = 1; d > 0 && current().kind != TokenKind::End; take()) { if (at("(")) ++d; else if (at(")")) --d; } }
       key = node({ExprKind::String, {keyBegin, previous().range.end}, ":" + tag, {}, {}});
     } else if (eat("^")) {
@@ -1261,9 +1261,9 @@ bool ClickHouseParser::customTableElement(DdlSyntax &d) {
   return false;
 }
 
-bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
-  const auto name = asciiUpper(type.name.front().text);
+bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0) || !at("(")) return false;
+  const auto name = asciiUpper(type.name.front());
   const bool wrapper = name == "ARRAY" || name == "NULLABLE" || name == "LOWCARDINALITY" ||
                        name == "MAP" || name == "TUPLE" || name == "NESTED" ||
                        name == "DYNAMIC" || name == "JSON" ||
@@ -1328,13 +1328,13 @@ bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &ty
   if (name == "ARRAY" || name == "NULLABLE" || name == "LOWCARDINALITY") {
     auto inner = typeSpec();
     if (name == "ARRAY") {
-      type.name = std::move(inner.name);
+      type.name = std::move(inner.name); type.nameQuoted = std::move(inner.nameQuoted);
       type.arguments = std::move(inner.arguments);
       type.modifiers = std::move(inner.modifiers);
       type.structured = std::move(inner.structured);
       type.arrayDimensions = inner.arrayDimensions + 1;
     } else {
-      auto s = std::make_shared<typename BasicTypeSpec<QualifiedName>::Structured>();
+      auto s = std::make_shared<typename BasicTypeSpec<std::vector<std::string>>::Structured>();
       s->kind = StructuredTypeKind::Row;
       s->fields.push_back(std::move(inner));
       s->olapDialect = SqlExtension::ClickHouse;
@@ -1344,7 +1344,7 @@ bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &ty
     return true;
   }
   if (name == "MAP") {
-    auto s = std::make_shared<typename BasicTypeSpec<QualifiedName>::Structured>();
+    auto s = std::make_shared<typename BasicTypeSpec<std::vector<std::string>>::Structured>();
     s->kind = StructuredTypeKind::Map;
     s->olapDialect = SqlExtension::ClickHouse;
     s->fields.push_back(typeSpec());
@@ -1355,7 +1355,7 @@ bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &ty
     return true;
   }
   if (name == "TUPLE" || name == "NESTED") {
-    auto s = std::make_shared<typename BasicTypeSpec<QualifiedName>::Structured>();
+    auto s = std::make_shared<typename BasicTypeSpec<std::vector<std::string>>::Structured>();
     s->kind = StructuredTypeKind::Row;
     s->olapDialect = SqlExtension::ClickHouse;
     if (!at(")")) {
@@ -1365,7 +1365,7 @@ bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &ty
             (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
             tokens_[cursor_ + 1].value != "," && tokens_[cursor_ + 1].value != ")") {
           auto fieldName = namePart(true);
-          s->names.push_back({std::move(fieldName)});
+          s->names.push_back({canonicalIdentifier(context_.dialect, fieldName.text, fieldName.quoted)});
         }
         s->fields.push_back(typeSpec());
       } while (eat(","));

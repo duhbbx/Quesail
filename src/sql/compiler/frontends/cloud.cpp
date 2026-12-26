@@ -482,8 +482,8 @@ ExprId GoogleSqlParser::specializedValue() {
         if (eat("AT")) { expect("TIME"); expect("ZONE"); (void)expression(); }
       }
       expect(")");
-      Expr cast{ExprKind::Cast, {begin, previous().range.end}, {}, t.name, {val}};
-      cast.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(t));
+      Expr cast{ExprKind::Cast, {begin, previous().range.end}, {}, typeNameAsQualified(t), {val}};
+      cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(t));
       return node(std::move(cast));
     }
     if ((at("DATE_DIFF") || at("DATETIME_DIFF") || at("TIMESTAMP_DIFF") || at("TIME_DIFF") ||
@@ -1242,9 +1242,9 @@ bool SnowflakeParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
   return false;
 }
 
-bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(type.name.front().text);
+bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!at("(") || type.name.size() != 1 || type.isQuoted(0)) return false;
+  const auto name = asciiUpper(type.name.front());
   if (name != "ARRAY" && name != "MAP" && name != "OBJECT" && name != "VECTOR") return false;
   CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
@@ -1275,7 +1275,7 @@ bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
     type.origin.end = previous().range.end;
     return true;
   }
-  auto complex = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  auto complex = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
   if (name == "MAP") {
     complex->kind = StructuredTypeKind::Map;
     complex->fields.push_back(typeSpec());
@@ -1289,7 +1289,7 @@ bool SnowflakeParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
       do {
         if (complex->fields.size() >= context_.options.limits.columnsPerQuery)
           fail("Snowflake OBJECT field count exceeds the limit", DiagnosticCode::ResourceLimit);
-        complex->names.push_back({namePart()});
+        const auto part = namePart(); complex->names.push_back({canonicalIdentifier(context_.dialect, part.text, part.quoted)});
         complex->fields.push_back(typeSpec());
         if (at("NOT") && at("NULL", 1)) { take(); take(); }
       } while (eat(","));

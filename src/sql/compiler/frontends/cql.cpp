@@ -25,10 +25,10 @@ ExprId CqlParser::specializedValue() {
     value.kind = ExprKind::TypedLiteral;
     value.range = token.range;
     value.value = token.value;
-    BasicTypeSpec<QualifiedName> type;
-    type.name.push_back({"uuid", false, token.range});
+    BasicTypeSpec<std::vector<std::string>> type;
+    pushTypeName(type, context_.dialect, "uuid", false);
     type.origin = token.range;
-    value.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    value.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
     return node(std::move(value));
   }
   if (current().kind == TokenKind::BinaryLiteral) {
@@ -44,9 +44,9 @@ ExprId CqlParser::specializedValue() {
   return 0;
 }
 
-bool CqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (!at("<") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(type.name.front().text);
+bool CqlParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!at("<") || type.name.size() != 1 || type.isQuoted(0)) return false;
+  const auto name = asciiUpper(type.name.front());
   if (name != "LIST" && name != "SET" && name != "FROZEN" && name != "MAP" && name != "TUPLE" &&
       name != "VECTOR") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
@@ -73,7 +73,7 @@ bool CqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     return true;
   }
   if (name == "MAP" || name == "TUPLE") {
-    auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+    auto fields = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
     fields->kind = name == "MAP" ? StructuredTypeKind::Map : StructuredTypeKind::Row;
     fields->fields.push_back(std::move(child));
     if (name == "MAP") {

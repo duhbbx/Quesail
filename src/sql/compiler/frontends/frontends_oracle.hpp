@@ -72,7 +72,7 @@ public:
 private:
   bool customTableOption(DdlSyntax &) override;
   bool alterDialectDdl(Statement &, DdlSyntax &) override;
-  void applyDialectTypeRules(BasicTypeSpec<QualifiedName> &) override;
+  void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   BasicSunDbShard<NamePart> shard(SunDbPlacement placement);
 };
 class OscarParser final : public OracleParser {

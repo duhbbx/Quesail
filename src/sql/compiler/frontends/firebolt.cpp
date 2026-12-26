@@ -39,7 +39,7 @@ bool FireboltParser::typeNameToken() const {
   return at("ARRAY") || PostgreSQLParser::typeNameToken();
 }
 
-bool FireboltParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+bool FireboltParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
   return wrappedArrayType(type);
 }
 

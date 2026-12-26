@@ -454,7 +454,7 @@ auto RoutineParser::type(ProceduralSymbolId &typeSource,
     if(!typeParser){typeParser=createParser(lexed);typeParser->setTypeTokenStream(tokens);}
     try {
       auto syntax=typeParser->parseTypeAt(begin);
-      auto result=lowerTypeSpec(lexed,syntax);
+      auto result=syntax;
       const bool pg = dialectRoutineTraits(lexed.dialect).isPostgresEngine;
       const bool oracle = dialectRoutineTraits(lexed.dialect).isOracleEngine;
       const bool supportsCursorAnchor = oracle || mariaOracle() || out.model.edbSpl;

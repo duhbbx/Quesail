@@ -249,30 +249,30 @@ void CubridParser::lockingRead(SelectStatement &query) {
   query.rowLocks.push_back(std::move(lock));
 }
 
-bool CubridParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto kind = collectionKind(asciiUpper(type.name.front().text));
+bool CubridParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!at("(") || type.name.size() != 1 || type.isQuoted(0)) return false;
+  const auto kind = collectionKind(asciiUpper(type.name.front()));
   if (!kind) return false;
   collectionType(type, *kind);
   return true;
 }
 
-void CubridParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted || type.structured) return;
-  const auto kind = collectionKind(asciiUpper(type.name.front().text));
+void CubridParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0) || type.structured) return;
+  const auto kind = collectionKind(asciiUpper(type.name.front()));
   if (!kind) return;
   collectionType(type, *kind);
   type.origin.end = previous().range.end;
 }
 
-void CubridParser::collectionType(BasicTypeSpec<QualifiedName> &type, StructuredTypeKind kind) {
+void CubridParser::collectionType(BasicTypeSpec<std::vector<std::string>> &type, StructuredTypeKind kind) {
   CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("CUBRID collection nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
   ++depth_;
 
-  using Type = BasicTypeSpec<QualifiedName>;
+  using Type = BasicTypeSpec<std::vector<std::string>>;
   auto domains = std::make_shared<Type::Structured>();
   domains->kind = kind;
   eat("OF");
@@ -287,7 +287,7 @@ void CubridParser::collectionType(BasicTypeSpec<QualifiedName> &type, Structured
     auto next = std::make_shared<Type::Structured>();
     next->kind = *nextKind;
     finalCollection.emplace();
-    finalCollection->name = {{prefix.value, false, prefix.range}};
+    pushTypeName(*finalCollection, context_.dialect, prefix.value, false);
     finalCollection->structured = std::move(next);
     finalCollection->origin = {prefix.range.begin, previous().range.end};
   }

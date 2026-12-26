@@ -120,8 +120,8 @@ ExprId IoTDbTreeParser::specializedValue() {
     const auto literal = take();
     if (cstRecorder_ && literal.range.end > literal.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, literal.range);
     Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
-    auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
-    type->name.push_back({"TIMESTAMP", false, literal.range});
+    auto type = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
+    pushTypeName(*type, context_.dialect, "TIMESTAMP", false);
     type->origin = literal.range;
     value.castType = std::move(type);
     return node(std::move(value));

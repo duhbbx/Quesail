@@ -105,7 +105,7 @@ template<class Name, class Qualified> struct BasicDuckDbMacro {
   struct Parameter {
     Name name;
     SourceRange origin;
-    std::optional<BasicTypeSpec<Qualified>> type;
+    std::optional<BasicTypeSpec<std::vector<std::string>>> type;
     ExprId defaultValue = 0;
   };
   std::vector<Parameter> parameters;
@@ -121,7 +121,7 @@ template<class Name, class Qualified> struct BasicPgTypeAttributeAlter {
   PgTypeAttributeAction action;
   Name attribute;
   std::optional<Name> newName;
-  std::optional<BasicTypeSpec<Qualified>> type;
+  std::optional<BasicTypeSpec<std::vector<std::string>>> type;
   Qualified collation;
   DropBehavior behavior = DropBehavior::Default;
   bool ifExists = false;
@@ -694,7 +694,7 @@ template <class Name> struct BasicDrillTable {
 };
 template <class Qualified> struct BasicYdbDeclaration {
   std::string name;
-  BasicTypeSpec<Qualified> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   bool optional = false;
   SourceRange origin, nameOrigin;
 };

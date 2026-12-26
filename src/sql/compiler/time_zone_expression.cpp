@@ -94,7 +94,7 @@ ExprId Parser::mySqlUtcCast(ExprId input, std::size_t begin) {
   }
   Expr result{ExprKind::AtTimeZone, {begin, previous().range.end},
               interval ? "AT TIME ZONE INTERVAL" : "AT TIME ZONE", {}, {input, zone}};
-  result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+  result.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
 } // namespace quesail::sql::compiler

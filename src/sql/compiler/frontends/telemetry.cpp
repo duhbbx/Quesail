@@ -146,7 +146,7 @@ bool IoTDbTableParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName>
   column.iotDbRole = columnRole();
   const auto where = previous().range;
   const auto type = column.iotDbRole == IoTDbColumnRole::Time ? "TIMESTAMP" : "STRING";
-  column.type.name.push_back({type, false, where});
+  pushTypeName(column.type, context_.dialect, type, false);
   column.type.origin = where;
   return true;
 }

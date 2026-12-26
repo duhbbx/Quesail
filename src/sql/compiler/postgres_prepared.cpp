@@ -63,9 +63,9 @@ Statement Parser::postgresPrepared() {
       checkStop(context_);
       if (used.count(index)) continue;
       const bool needsType = index > declared || [&] {
-        const auto &type = command.parameterTypes[index - 1].name;
-        return !type.empty() && canonicalIdentifier(context_.dialect,
-            type.back().text, type.back().quoted) == "unknown";
+        const auto &type = command.parameterTypes[index - 1];
+        return !type.name.empty() && canonicalIdentifier(context_.dialect,
+            type.name.back(), type.isQuoted(type.name.size() - 1)) == "unknown";
       }();
       if (needsType)
         context_.report(DiagnosticCode::InvalidQueryShape, command.name.range,

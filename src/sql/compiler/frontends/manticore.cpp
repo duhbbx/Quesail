@@ -35,7 +35,7 @@ ExprId ManticoreParser::specializedValue() {
 bool ManticoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!(at("INDEXED") || at("STORED") || at("ATTRIBUTE"))) return false;
   if (column.type.name.size() != 1) return false;
-  const auto type = asciiUpper(column.type.name.front().text);
+  const auto type = asciiUpper(column.type.name.front());
   if (type != "STRING" && type != "TEXT") return false;
   if (!column.manticoreText) column.manticoreText.emplace();
   auto &flags = *column.manticoreText;

@@ -186,8 +186,8 @@ ExprId YdbParser::specializedValue() {
     else if (suffix != "S") fail("unsupported YDB string literal suffix");
     take();
   }
-  auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
-  type->name.push_back({std::string(typeName), false, token.range});
+  auto type = std::make_shared<BasicTypeSpec<std::vector<std::string>>>();
+  pushTypeName(*type, context_.dialect, std::string(typeName), false);
   Expr expression;
   expression.kind = ExprKind::TypedLiteral;
   expression.range = {token.range.begin, previous().range.end};

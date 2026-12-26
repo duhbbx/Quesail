@@ -143,9 +143,9 @@ void Parser::postgresKeyColumns(std::vector<NamePart> &columns,
   } while (eat(","));
   expect(")");
 }
-bool Parser::wrappedArrayType(BasicTypeSpec<QualifiedName> &type) {
-  if (!at("(") || type.name.size() != 1 || type.name.front().quoted ||
-      asciiUpper(type.name.front().text) != "ARRAY") return false;
+bool Parser::wrappedArrayType(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!at("(") || type.name.size() != 1 || type.isQuoted(0) ||
+      asciiUpper(type.name.front()) != "ARRAY") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("array type nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
@@ -159,14 +159,14 @@ bool Parser::wrappedArrayType(BasicTypeSpec<QualifiedName> &type) {
   if (cstRecorder_ && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin);
   return true;
 }
-BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
+BasicTypeSpec<std::vector<std::string>> Parser::typeSpec(bool literalName) {
   syntaxNode();
   // Record the type position before parsing its arguments. An unfinished
   // CONVERT can fail at the comma while the target type is still known.
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   if (syn.isSqlServer && completionNameAhead())
     nameCompletionProbe_->typeName = true;
-  BasicTypeSpec<QualifiedName> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   type.origin.begin = current().range.begin;
   typePrefix(type);
   if (ddlGrammar().sqlserver && at("NATIONAL"))
@@ -179,11 +179,11 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     if (literalName && at(".",1) && !nameToken())
       fail("a qualified PostgreSQL type literal requires a column-identifier prefix");
     const bool qualifiedType=functionNameToken() || literalQualifier;
-    type.name.push_back(namePart(true));
+    { auto p = namePart(true); pushTypeName(type, context_.dialect, p.text, p.quoted); }
     while (eat(".")) {
       if (!qualifiedType) fail("this PostgreSQL system type keyword cannot qualify a type name");
       if (type.name.size()>=4) fail("at most four type name components are supported",DiagnosticCode::UnsupportedSyntax);
-      type.name.push_back(namePart(true));
+      { auto p = namePart(true); pushTypeName(type, context_.dialect, p.text, p.quoted); }
     }
   } else if (at("TIME") || (ddlGrammar().h2 && at("IDENTITY")) || (ddlGrammar().mysql && at("SET")) ||
              (syn.isCubrid && (at("SET") || at("SEQUENCE"))) || (ddlGrammar().sqlserver && at("DOUBLE")) ||
@@ -193,12 +193,12 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
               (at("ARRAY") || at("MAP") || at("STRUCT"))) ||
              (syn.isCassandra && at("SET") && at("<", 1))) {
     auto token = take();
-    type.name.push_back({token.value, false, token.range});
+    pushTypeName(type, context_.dialect, token.value, false);
   } else
-    type.name = qualifiedName();
-  auto base = asciiUpper(type.name.back().text);
+    setTypeName(type, context_.dialect, qualifiedName());
+  auto base = asciiUpper(type.name.back());
   const bool mysqlChoices = syn.isNativeMySql &&
-      type.name.size() == 1 && !type.name.front().quoted && (base == "ENUM" || base == "SET");
+      type.name.size() == 1 && !type.isQuoted(0) && (base == "ENUM" || base == "SET");
   if (ddlGrammar().sqlserver && base=="DOUBLE") {
     expect("PRECISION");type.modifiers.push_back("PRECISION");
   } else if ((base == "DOUBLE" && eat("PRECISION")) ||
@@ -229,10 +229,10 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
       type.arguments.push_back({TokenKind::String, take().value});
     } while (eat(","));
     expect(")");
-  } else if(base=="INTERVAL" && type.name.size()==1 && !type.name[0].quoted)intervalTypeTail(type);
+  } else if(base=="INTERVAL" && type.name.size()==1 && !type.isQuoted(0))intervalTypeTail(type);
   else if ((at("(") || at("<") || (syn.isGoogleSql && at("<>"))) &&
            specializedTypeArguments(type)) {
-    base = asciiUpper(type.name.back().text);
+    base = asciiUpper(type.name.back());
   } else if (at("(")) {
     expect("(");
     do {
@@ -251,7 +251,7 @@ BasicTypeSpec<QualifiedName> Parser::typeSpec(bool literalName) {
     expect(")");
   }
   const bool damengDateTime = context_.options.extension == SqlExtension::Dameng && base == "DATETIME" &&
-      type.name.size() == 1 && !type.name.front().quoted;
+      type.name.size() == 1 && !type.isQuoted(0);
   if ((base == "TIME" || base == "TIMESTAMP" || damengDateTime) && (at("WITH") || at("WITHOUT"))) {
     std::string modifier = asciiUpper(take().value);
     if (eat("LOCAL"))
@@ -605,8 +605,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   if (postgresForeign) col.postgresForeignOptions = postgresForeignOptions(false);
   if (syn.isExactMySql && context_.options.extension != SqlExtension::StarRocks && !isDorisGrammar(context_.options.extension) &&
       col.type.name.size()==1 && !col.type.arrayDimensions &&
-      !col.type.name.front().quoted && col.type.arguments.empty() &&
-      asciiUpper(col.type.name.front().text)=="VARCHAR") {
+      !col.type.isQuoted(0) && col.type.arguments.empty() &&
+      asciiUpper(col.type.name.front())=="VARCHAR") {
     context_.report(DiagnosticCode::ExpectedToken,col.type.origin,"MySQL VARCHAR columns require a length");
     throw ParseFailure{};
   }
@@ -649,8 +649,8 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       auto &words = nameCompletionProbe_->keywords;
       words.insert(words.end(), {"GENERATED ALWAYS AS", "AS", "DEFAULT", "NULL", "NOT NULL", "COMMENT",
                                  "PRIMARY KEY", "UNIQUE"});
-      if (ddlGrammar().tidb && col.type.name.size() == 1 && !col.type.name.front().quoted) {
-        const auto typeName = asciiUpper(col.type.name.front().text);
+      if (ddlGrammar().tidb && col.type.name.size() == 1 && !col.type.isQuoted(0)) {
+        const auto typeName = asciiUpper(col.type.name.front());
         if (typeName == "BIGINT" || typeName == "INT8") words.emplace_back("AUTO_RANDOM");
       }
       nameCompletionProbe_->keywordPunctuation = true;
@@ -822,7 +822,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
     fail("PostgreSQL identity columns cannot also have DEFAULT");
   if (syn.isExactMySql && col.defaultValue && col.type.name.size() == 1) {
     const auto &value = astExpr(col.defaultValue);
-    const auto type = asciiUpper(col.type.name.front().text);
+    const auto type = asciiUpper(col.type.name.front());
     static const std::unordered_set<std::string> expressionTypes{
         "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "TINYTEXT", "TEXT",
         "MEDIUMTEXT", "LONGTEXT", "JSON", "GEOMETRY", "POINT", "LINESTRING",
@@ -1453,11 +1453,11 @@ Parser::routineIdentity(const QualifiedName &routine, ObjectKind kind) {
     if (eat("%")) {
       const auto &anchor = argument.type.name;
       if (nameCompletionProbe_ && anchor.size() > 1 &&
-          anchor.back().range.begin == nameCompletionProbe_->offset) {
+          cursor_ >= 2 && tokens_[cursor_ - 2].range.begin == nameCompletionProbe_->offset) {
         nameCompletionProbe_->kind = NameCompletionKind::QualifiedRelationColumn;
         nameCompletionProbe_->routineIdentity.reset();
         for (auto owner = anchor.begin(); owner != anchor.end() - 1; ++owner)
-          nameCompletionProbe_->columnTable.push_back(spelling(*owner));
+          nameCompletionProbe_->columnTable.push_back(*owner);
       }
       if (argument.type.name.size() < 2 || argument.type.arrayDimensions ||
           !argument.type.arguments.empty() || !argument.type.modifiers.empty() || argument.type.intervalType)

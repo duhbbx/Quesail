@@ -448,7 +448,7 @@ constexpr bool h2TypedTable(H2RowFunctionKind kind) {
 }
 template<class Name, class Qualified> struct BasicH2TableColumn {
   Name name;
-  std::shared_ptr<const BasicTypeSpec<Qualified>> type;
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> type;
   SourceRange origin;
 };
 template<class Name, class Qualified> struct BasicH2RowFunction {

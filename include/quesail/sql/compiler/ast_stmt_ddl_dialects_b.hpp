@@ -762,8 +762,8 @@ template <class Name, class Qualified> struct BasicDdl {
   ColdOptional<KsqlSource> ksqlSource;
   ColdOptional<BasicTimesTenTable<Name>> timesTenTable;
   ColdOptional<BasicVoltTable<Name>> voltDbTable;
-  std::shared_ptr<const BasicTypeSpec<Qualified>> mariaDbSequenceType = {};
-  std::shared_ptr<const BasicTypeSpec<Qualified>> h2SequenceType = {};
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> mariaDbSequenceType = {};
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> h2SequenceType = {};
   std::shared_ptr<const StarRocksIndexOptions> starRocksIndex = {};
   std::shared_ptr<const DorisIndexOptions> dorisIndex = {};
   // Packed small scalars and <=8-byte optionals to minimize trailing padding.

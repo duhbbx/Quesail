@@ -62,9 +62,9 @@ bool fabricWarehousePersistable(const SqlType &type) {
   }
 }
 
-void FabricWarehouseParser::validateColumnType(const BasicTypeSpec<QualifiedName> &type) {
-  const auto spelling = [&](const NamePart &part) {
-    return asciiUpper(part.text);
+void FabricWarehouseParser::validateColumnType(const BasicTypeSpec<std::vector<std::string>> &type) {
+  const auto spelling = [&](const std::string &part) {
+    return asciiUpper(part);
   };
   const auto name = type.name.empty() ? std::string{} : spelling(type.name.back());
   static const std::set<std::string, std::less<>> persisted{
@@ -104,7 +104,7 @@ void FabricWarehouseParser::validateColumn(const BasicColumnSpec<NamePart, Quali
   if (column.identity != IdentityKind::None) {
     if (adding || column.identity != IdentityKind::Identity || column.identityStart ||
         column.identityIncrement || column.nullable == true ||
-        asciiUpper(column.type.name.back().text) != "BIGINT")
+        asciiUpper(column.type.name.back()) != "BIGINT")
       reject(column.origin, "Fabric Warehouse identity needs a new BIGINT IDENTITY column without seed or increment");
   }
   if (!column.collation.empty() &&

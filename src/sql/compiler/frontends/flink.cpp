@@ -244,9 +244,9 @@ std::optional<Statement> FlinkParser::dialectStatement() {
   return {};
 }
 
-bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (at("<") && type.name.size() == 1 && !type.name.front().quoted &&
-      asciiUpper(type.name.front().text) == "STRUCTURED") {
+bool FlinkParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (at("<") && type.name.size() == 1 && !type.isQuoted(0) &&
+      asciiUpper(type.name.front()) == "STRUCTURED") {
     CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
     expect("<");
     int d = 1;
@@ -258,8 +258,8 @@ bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     type.origin.end = previous().range.end;
     return true;
   }
-  if ((!at("<") && !at("(")) || type.name.size() != 1 || type.name.front().quoted ||
-      asciiUpper(type.name.front().text) != "ROW")
+  if ((!at("<") && !at("(")) || type.name.size() != 1 || type.isQuoted(0) ||
+      asciiUpper(type.name.front()) != "ROW")
     return WarehouseSqlParser::specializedTypeArguments(type);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Flink row type nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -269,13 +269,13 @@ bool FlinkParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   const bool parens = at("(");
   const char *open = parens ? "(" : "<";
   const char *close = parens ? ")" : ">";
-  auto row = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  auto row = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
   row->kind = StructuredTypeKind::Row;
   expect(open);
   do {
     if (row->names.size() >= context_.options.limits.columnsPerQuery)
       fail("Flink row type field count exceeds the limit", DiagnosticCode::ResourceLimit);
-    row->names.push_back({namePart(true)});
+    const auto part = namePart(true); row->names.push_back({canonicalIdentifier(context_.dialect, part.text, part.quoted)});
     row->fields.push_back(typeSpec());
     if (eat("COMMENT") && current().kind == TokenKind::String) take();
     else if (current().kind == TokenKind::String) take();

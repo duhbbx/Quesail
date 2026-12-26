@@ -137,7 +137,7 @@ ParserCheckpoint Parser::makeCheckpoint() noexcept { return ParserCheckpoint(*th
 void Parser::advanceCursorTo(std::size_t nextCursor) noexcept {
   cursor_ = tokens_.empty() ? 0 : std::min(nextCursor, tokens_.size() - 1);
 }
-BasicTypeSpec<QualifiedName> Parser::parseTypeAt(std::size_t byteOffset) {
+BasicTypeSpec<std::vector<std::string>> Parser::parseTypeAt(std::size_t byteOffset) {
   seek(byteOffset);
   return typeSpec();
 }
@@ -1139,7 +1139,7 @@ ExprId Parser::typedLiteral() {
   auto value = dialectParserTraits(context_.dialect).hasGoogleSqlParserRules ? googleSqlLiteralChunks(true) : take();
   if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (value.range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, {begin, value.range.end}); }
   Expr result{ExprKind::TypedLiteral,{begin,value.range.end},std::move(value.value),{}, {}};
-  result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+  result.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
 ExprId Parser::arrayConstructor(bool named) {
@@ -1541,15 +1541,15 @@ ExprId Parser::primary() {
     Expr null;
     null.range = token.range;
     const auto value = node(std::move(null));
-    BasicTypeSpec<QualifiedName> type;
+    BasicTypeSpec<std::vector<std::string>> type;
     type.origin = token.range;
-    type.name.push_back({"BOOLEAN", false, token.range});
+    pushTypeName(type, context_.dialect, "BOOLEAN", false);
     Expr result;
     result.kind = ExprKind::Cast;
     result.range = token.range;
-    result.name = type.name;
+    result.name = typeNameAsQualified(type);
     result.operands = {value};
-    result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    result.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
     return node(std::move(result));
   }
   if ((at("TRUE") || at("FALSE")) && dialectParserTraits(context_.dialect).parsesBooleanKeywordLiterals) {
@@ -2241,7 +2241,7 @@ ExprId Parser::primary() {
   fail("expected expression; unsupported or incomplete syntax",
        DiagnosticCode::UnsupportedSyntax);
 }
-ExprId Parser::mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeSpec<QualifiedName> type) {
+ExprId Parser::mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeSpec<std::vector<std::string>> type) {
   if (completionNameAhead())
     for (auto charset : mySqlLiteralCharsets) nameCompletionProbe_->keywords.emplace_back(charset);
   const auto charset = mySqlLiteralCharacterSet("_" + current().value);
@@ -2256,16 +2256,16 @@ ExprId Parser::mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeS
   const bool usingCharset = type.name.empty();
   if (usingCharset) {
     type.origin = target.range;
-    type.name.push_back({charset == "binary" ? "BINARY" : "CHAR", false, target.range});
+    pushTypeName(type, context_.dialect, charset == "binary" ? "BINARY" : "CHAR", false);
   }
   Expr result{ExprKind::Convert, {begin, previous().range.end},
               usingCharset ? "CONVERT USING" : "CAST CHARACTER SET",
               {{target.value, target.kind != TokenKind::Word, target.range}}, {base}}; if (cstRecorder_) { if (!usingCharset && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
-  result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+  result.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
 ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
-  BasicTypeSpec<QualifiedName> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   bool explicitInteger = false;
   if (mysqlIndexCast_ && mysqlIndexCast_->begin == begin && completionNameAhead()) {
     nameCompletionProbe_->keywords = {"UNSIGNED", "SIGNED", "CHAR", "DECIMAL", "DATE", "DATETIME", "TIME"};
@@ -2273,14 +2273,14 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   }
   if(dmlGrammar().mysql && (at("SIGNED") || at("UNSIGNED"))) {
     const auto token=take();type.origin=token.range;
-    type.name.push_back({asciiUpper(token.value),false,token.range});
+    pushTypeName(type, context_.dialect, asciiUpper(token.value), false);
     explicitInteger = eat("INTEGER") || eat("INT");
     if (explicitInteger) type.origin.end = previous().range.end;
     else if (mysqlIndexCast_ && mysqlIndexCast_->begin == begin && completionNameAhead() && !at("INTEGER", 1))
       nameCompletionProbe_->keywords = {"INTEGER"};
   } else type=typeSpec();
-  if (closeParenthesis && dmlGrammar().mysql && type.name.size() == 1 && !type.name.front().quoted &&
-      asciiUpper(type.name.front().text) == "CHAR") {
+  if (closeParenthesis && dmlGrammar().mysql && type.name.size() == 1 && !type.isQuoted(0) &&
+      asciiUpper(type.name.front()) == "CHAR") {
     while (eat("BINARY") || eat("UNICODE") || eat("ASCII")) {}
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"CHARACTER SET", "CHARSET"};
     if (eat("CHARACTER")) {
@@ -2293,15 +2293,15 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   if (closeParenthesis) mysqlArraySuffix(begin, type, {}, explicitInteger);
   // Keep the compatibility name field, but the structured syntax owns modifiers,
   // lengths, signed scales and arrays. No SQL fragment is hidden in a string.
-  auto name = type.name;
+  auto name = typeNameAsQualified(type);
   if (closeParenthesis) { if (lexerDialectTraits(context_.dialect).isSparkSql || context_.options.extension == SqlExtension::BigQuery || dialectParserTraits(context_.dialect).hasH2ParserRules) { if (eat("COLLATE")) (void)namePart(); if (eat("FORMAT")) { if (eat("(")) { if (current().kind == TokenKind::String) take(); else (void)expression(); expect(")"); } else if (current().kind == TokenKind::String) take(); else if (dialectParserTraits(context_.dialect).hasH2ParserRules) (void)expression(); if (context_.options.extension == SqlExtension::BigQuery && eat("AT")) { expect("TIME"); expect("ZONE"); (void)expression(); } } } if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) || context_.options.extension == SqlExtension::OpenGauss) { if (eat("DEFAULT")) { if (!(at("ON") && at("CONVERSION", 1))) (void)expression(); expect("ON"); expect("CONVERSION"); expect("ERROR"); } if (context_.options.extension == SqlExtension::OpenGauss && current().kind == TokenKind::String) take(); while (eat(",")) (void)expression(); } expect(")"); }
   Expr result{ExprKind::Cast,{begin,previous().range.end},{},std::move(name),{base}}; if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end}); }
-  result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+  result.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
 ExprId Parser::postfix(ExprId base) { return base; }
 ExprId Parser::sqlServerConversion(std::string function, std::size_t begin) {
-  BasicTypeSpec<QualifiedName> type;
+  BasicTypeSpec<std::vector<std::string>> type;
   std::vector<ExprId> operands;
   if (function=="TRY_CAST") {
     operands.push_back(expression());
@@ -2317,9 +2317,9 @@ ExprId Parser::sqlServerConversion(std::string function, std::size_t begin) {
   for (const auto id:operands)
     if (ensureParseArena(context_).expression(id).kind==ExprKind::Star)
       fail("type conversions require scalar value and style expressions");
-  auto name=type.name;
+  auto name = typeNameAsQualified(type);
   Expr result{ExprKind::Convert,{begin,previous().range.end},std::move(function),std::move(name),std::move(operands)}; if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
-  result.castType=std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+  result.castType=std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
   return node(std::move(result));
 }
 ExprId Parser::sqlServerFullTextPredicate(QualifiedName name, std::size_t begin) {

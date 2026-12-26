@@ -195,7 +195,7 @@ enum class SqlAnywhereVariableAction { Create, Drop, Assign };
 template<class Qualified> struct BasicSqlAnywhereVariable {
   SqlAnywhereVariableAction action;
   Qualified name;
-  std::shared_ptr<const BasicTypeSpec<Qualified>> type;
+  std::shared_ptr<const BasicTypeSpec<std::vector<std::string>>> type;
   bool database = false, replace = false, existenceGuard = false;
   SourceRange origin, nameOrigin;
 };

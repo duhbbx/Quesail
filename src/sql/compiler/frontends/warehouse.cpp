@@ -378,8 +378,8 @@ ExprId SparkSqlParser::postfix(ExprId base) {
       }
     } else if (context_.options.extension != SqlExtension::Hive && eat("::")) {
       auto target = typeSpec(); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end});
-      Expr cast{ExprKind::Cast, {begin, target.origin.end}, {}, target.name, {base}};
-      cast.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(target));
+      Expr cast{ExprKind::Cast, {begin, target.origin.end}, {}, typeNameAsQualified(target), {base}};
+      cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(target));
       base = node(std::move(cast));
     } else if (context_.options.extension != SqlExtension::Hive &&
                astExpr(base).kind != ExprKind::String &&
@@ -441,8 +441,8 @@ ExprId SparkSqlParser::specializedValue() {
     expect("AS");
     auto t = typeSpec();
     expect(")"); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CastExpression, {begin, previous().range.end});
-    Expr cast{ExprKind::Cast, {begin, previous().range.end}, {}, t.name, {val}};
-    cast.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(t));
+    Expr cast{ExprKind::Cast, {begin, previous().range.end}, {}, typeNameAsQualified(t), {val}};
+    cast.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(t));
     return node(std::move(cast));
   }
   if (context_.options.extension == SqlExtension::DatabricksSql && at("TABLE") && at("(", 1) && queryAhead(2)) {
@@ -753,21 +753,21 @@ void SparkSqlParser::customConstraintTail(BasicConstraint<NamePart, QualifiedNam
   }
 }
 
-bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (!at("<") && !(at("(") && type.name.size() == 1 && !type.name.front().quoted &&
-      (asciiUpper(type.name.front().text) == "GEOMETRY" ||
-       asciiUpper(type.name.front().text) == "GEOGRAPHY" ||
-       asciiUpper(type.name.front().text) == "ROW")))
+bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!at("<") && !(at("(") && type.name.size() == 1 && !type.isQuoted(0) &&
+      (asciiUpper(type.name.front()) == "GEOMETRY" ||
+       asciiUpper(type.name.front()) == "GEOGRAPHY" ||
+       asciiUpper(type.name.front()) == "ROW")))
     return WarehouseSqlParser::specializedTypeArguments(type);
-  if (type.name.size() != 1 || type.name.front().quoted)
+  if (type.name.size() != 1 || type.isQuoted(0))
     return WarehouseSqlParser::specializedTypeArguments(type);
-  const auto name = asciiUpper(type.name.front().text);
+  const auto name = asciiUpper(type.name.front());
   if (at("(") && name == "ROW") {
     expect("(");
-    auto complex = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+    auto complex = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
     complex->kind = StructuredTypeKind::Row;
     if (!at(")")) do {
-      complex->names.push_back({namePart(true)});
+      { const auto p = namePart(true); complex->names.push_back({canonicalIdentifier(context_.dialect, p.text, p.quoted)}); }
       complex->fields.push_back(typeSpec());
     } while (eat(","));
     expect(")");
@@ -788,7 +788,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
     fail("Spark/Hive complex type nesting limit exceeded", DiagnosticCode::ResourceLimit);
   struct Nesting { std::size_t &depth; ~Nesting() { --depth; } } nesting{depth_};
   ++depth_;
-  auto complex = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  auto complex = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
   expect("<");
   const auto expectCloseAngle = [&]() {
     if (eat(">")) return;
@@ -820,7 +820,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
   } else if (name == "UNIONTYPE") {
     complex->kind = StructuredTypeKind::Row;
     do {
-      complex->names.push_back({NamePart{"u" + std::to_string(complex->names.size()), false, type.origin}});
+      complex->names.push_back({canonicalIdentifier(context_.dialect, "u" + std::to_string(complex->names.size()), false)});
       complex->fields.push_back(typeSpec());
     } while (eat(","));
   } else {
@@ -830,9 +830,9 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type
         fail("Spark/Hive STRUCT field count exceeds the limit", DiagnosticCode::ResourceLimit);
       if (context_.dialect == Dialect::SparkSql && current().kind == TokenKind::Word) {
         const auto ft = take();
-        complex->names.push_back({NamePart{ft.value, false, ft.range}});
+        complex->names.push_back({canonicalIdentifier(context_.dialect, ft.value, false)});
       } else {
-        complex->names.push_back({namePart()});
+        const auto p = namePart(); complex->names.push_back({canonicalIdentifier(context_.dialect, p.text, p.quoted)});
       }
       if (context_.options.extension == SqlExtension::Hive || context_.options.extension == SqlExtension::DatabricksSql) eat(":");
       else expect(":");
@@ -1147,19 +1147,19 @@ void GoogleSqlParser::tableRevision(TableSource &source, bool rowSource) {
   source.name = std::move(path);
 }
 
-bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+bool WarehouseSqlParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
   return (isWarehouseSql(context_.dialect) || context_.dialect == Dialect::Impala) &&
       warehouseAngleTypeArguments(type);
 }
 
-bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted) return false;
+bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0)) return false;
   const bool google = context_.dialect == Dialect::GoogleSql;
-  const auto name = asciiUpper(type.name.front().text);
+  const auto name = asciiUpper(type.name.front());
   const bool doris = isDorisGrammar(context_.options.extension);
   const bool starRocks = context_.options.extension == SqlExtension::StarRocks;
   if (google && name == "STRUCT" && eat("<>")) {
-    auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+    auto fields = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
     fields->kind = StructuredTypeKind::Row;
     type.structured = std::move(fields);
     return true;
@@ -1194,7 +1194,7 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     type = std::move(element);
     return true;
   }
-  auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  auto fields = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
   if (starRocks || doris) fields->olapDialect = context_.options.extension;
   fields->kind = name == "MAP" ? StructuredTypeKind::Map : StructuredTypeKind::Row;
   if (name == "MAP") {
@@ -1210,14 +1210,14 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<QualifiedName> &type) {
     do {
       if (fields->fields.size() >= context_.options.limits.columnsPerQuery)
         fail("STRUCT field limit exceeded", DiagnosticCode::ResourceLimit);
-      auto &field = fields->names.emplace_back();
+      auto &field = fields->names.emplace_back(); SourceRange partRange;
       const auto next = tokens_.at(std::min(cursor_ + 1, tokens_.size() - 1)).kind;
       if (!google || (nameToken() && (next == TokenKind::Word || next == TokenKind::Identifier || (context_.options.extension == SqlExtension::BigQuery && at(":", 1)))))
-        field.push_back(namePart(context_.dialect == Dialect::SparkSql));
+        { const auto p = namePart(context_.dialect == Dialect::SparkSql); partRange = p.range; field.push_back(canonicalIdentifier(context_.dialect, p.text, p.quoted)); }
       if (starRocks || doris) {
-        const auto key = asciiUpper(field.front().text);
+        const auto key = asciiUpper(field.front());
         if (!fieldNames.insert(key).second)
-          context_.report(DiagnosticCode::DuplicateAlias, field.front().range, "STRUCT 中存在重名字段");
+          context_.report(DiagnosticCode::DuplicateAlias, partRange, "STRUCT 中存在重名字段");
       }
       if (!starRocks && !google) expect(":");
       else if (google) (void)eat(":");
@@ -1275,7 +1275,7 @@ ExprId Parser::googleSqlArrayConstructor() {
     auto &literal = astExprMut(id);
     literal.value = "ARRAY";
     literal.range.begin = start;
-    literal.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
+    literal.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
     return id;
   }
   const auto start = take().range.begin;
@@ -1294,7 +1294,7 @@ ExprId Parser::warehouseStructConstructor() {
   const bool hive = context_.options.extension == SqlExtension::Hive;
   Expr structure{ExprKind::Row, {start, start}, "STRUCT", {}, {}};
   if (!spark && (at("<", 1) || at("<>", 1)))
-    structure.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec(true));
+    structure.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(typeSpec(true));
   else if (!eat("ROW"))
     expect("STRUCT");
   expect("(");

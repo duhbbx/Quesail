@@ -456,7 +456,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
         const bool hasType = !at("COMMENT") && !at(",") && !at(")");
         if (typed && *typed != hasType) fail("dynamic table declarations must consistently include or omit column types");
         typed = hasType;
-        std::optional<BasicTypeSpec<QualifiedName>> type;
+        std::optional<BasicTypeSpec<std::vector<std::string>>> type;
         if (hasType) type = typeSpec();
         while (eat("WITH") || eat("MASKING") || eat("POLICY") || eat("TAG")) {
           if (previous().value == "TAG" || at("(")) {

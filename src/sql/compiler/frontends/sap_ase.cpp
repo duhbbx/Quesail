@@ -60,7 +60,7 @@ void SapAseParser::selectAfterProjections(SelectStatement &query, bool embedded)
   into.origin = {begin, previous().range.end};
 }
 
-void SapAseParser::typePrefix(BasicTypeSpec<QualifiedName> &type) {
+void SapAseParser::typePrefix(BasicTypeSpec<std::vector<std::string>> &type) {
   if (!eat("UNSIGNED")) return;
   if (!at("BIGINT") && !at("INT") && !at("INTEGER") && !at("SMALLINT"))
     fail("SAP ASE UNSIGNED requires SMALLINT, INT, INTEGER or BIGINT");

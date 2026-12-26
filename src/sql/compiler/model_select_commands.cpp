@@ -579,7 +579,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
           auto name = identifier(c, column.name);
           if (!names.insert(name).second)
             c.report(DiagnosticCode::DuplicateAlias, column.origin, "duplicate H2 table column: " + name);
-          auto type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(lowerTypeSpec(c, *column.type));
+          auto type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(*column.type);
           auto resolved = resolveDeclaredType(*type, activeProfile(), TypeUse::Declaration);
           if (!resolved.error.empty()) c.report(DiagnosticCode::InvalidQueryShape, type->origin, resolved.error);
           resolved.type.nullability = Nullability::Nullable;
@@ -696,7 +696,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         bind(m, item.call, function->argumentTables, false, ctes, outer, pendingQueries, scope,
              1, false, false, false, false, true);
         for (const auto &column : member.columns)
-          item.columns.push_back({identifier(c, column.name), lowerTypeSpec(c, column.type), column.origin});
+          item.columns.push_back({identifier(c, column.name), column.type, column.origin});
       }
       auto definition = postgresFunctionOutput(m, out, *function);
       if (!t.columnAliases.empty()) {
@@ -735,7 +735,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         bind(m, id, function->argumentTables, false, ctes, outer, pendingQueries, argumentShape);
       }
       for (const auto &column : t.sqlServerFunction->columns)
-        function->columns.push_back({identifier(c, column.name), lowerTypeSpec(c, column.type),
+        function->columns.push_back({identifier(c, column.name), column.type,
                                      ids.at(column.path), column.asJson, column.origin});
       auto definition = sqlServerFunctionOutput(m, out, *function, t.range);
       if (!t.columnAliases.empty()) {

@@ -229,7 +229,7 @@ Statement SqlAnywhereParser::createVariable() {
   if (definition.replace && (definition.existenceGuard || definition.name.size() > 1))
     fail("SQL Anywhere OR REPLACE disallows an explicit owner or IF NOT EXISTS");
   definition.nameOrigin = {definition.name.front().range.begin, definition.name.back().range.end};
-  definition.type = std::make_shared<const BasicTypeSpec<QualifiedName>>(typeSpec());
+  definition.type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(typeSpec());
   if (eat("=") || eat("DEFAULT")) {
     const auto value = expression();
     requireScalar(value);

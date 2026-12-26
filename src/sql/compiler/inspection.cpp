@@ -379,8 +379,8 @@ Statement MySQLParser::inspectionStatement() {
         auto parameter = typeSpec();
         // The dialect frontend checks each scalar leaf of nested collections.
         if (!parameter.structured && !parameter.arrayDimensions) {
-          const auto token = asciiUpper(parameter.name.front().text);
-          if (parameter.name.size() != 1 || parameter.name.front().quoted ||
+          const auto token = asciiUpper(parameter.name.front());
+          if (parameter.name.size() != 1 || parameter.isQuoted(0) ||
               !detail::dorisSignatureType(token))
             fail("不支持此 Doris 函数参数类型", DiagnosticCode::UnsupportedSyntax);
           if (!detail::validDorisSignatureType(token, parameter))

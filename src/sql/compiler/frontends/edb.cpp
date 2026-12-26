@@ -265,9 +265,9 @@ std::pair<std::string, int> EdbAdvancedServerParser::binaryOperator() const {
   return PostgreSQLParser::binaryOperator();
 }
 
-void EdbAdvancedServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted ||
-      asciiUpper(type.name.front().text) != "LONG") return;
+void EdbAdvancedServerParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0) ||
+      asciiUpper(type.name.front()) != "LONG") return;
   if (eat("RAW") || eat("VARCHAR")) {
     type.modifiers.push_back(asciiUpper(previous().value));
     type.origin.end = previous().range.end;

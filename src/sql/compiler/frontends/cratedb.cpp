@@ -150,9 +150,9 @@ ExprId CrateDbParser::specializedValue() {
   return node(std::move(object));
 }
 
-bool CrateDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(type.name.front().text);
+bool CrateDbParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!at("(") || type.name.size() != 1 || type.isQuoted(0)) return false;
+  const auto name = asciiUpper(type.name.front());
   if (name == "OBJECT") {
     CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
     expect("(");
@@ -168,10 +168,10 @@ bool CrateDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type)
   return matched;
 }
 
-void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted) return;
+void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0)) return;
   if (type.arrayDimensions > 32) fail("CrateDB array nesting limit exceeded", DiagnosticCode::ResourceLimit);
-  if (asciiUpper(type.name.front().text) != "OBJECT" || type.structured ||
+  if (asciiUpper(type.name.front()) != "OBJECT" || type.structured ||
       !at("AS") || !at("(", 1) || at("{", 2)) return;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("CrateDB object nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -180,7 +180,7 @@ void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   expect("AS");
   CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   expect("(");
-  auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  auto fields = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
   fields->kind = StructuredTypeKind::Row;
   std::set<std::string> names;
   do {
@@ -189,7 +189,7 @@ void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
     const auto field = namePart();
     if (!names.insert(canonicalIdentifier(Dialect::PostgreSQL, field.text, field.quoted)).second)
       fail("duplicate CrateDB object field");
-    fields->names.push_back({field});
+    fields->names.push_back({canonicalIdentifier(context_.dialect, field.text, field.quoted)});
     fields->fields.push_back(typeSpec());
   } while (eat(","));
   expect(")");

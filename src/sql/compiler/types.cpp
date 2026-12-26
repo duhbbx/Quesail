@@ -1745,7 +1745,7 @@ std::optional<SqlType> catalogTypeFromText(DialectProfile profile, std::string t
     const auto syntax=parser->parseTypeAt(0);
     for(const auto &token:parsed.tokens)
       if(token.range.begin>=syntax.origin.end && token.kind!=TokenKind::End && token.kind!=TokenKind::Comment)return {};
-    const auto resolved=resolveDeclaredType(lowerTypeSpec(parsed,syntax),profile,TypeUse::Catalog);
+    const auto resolved=resolveDeclaredType(syntax,profile,TypeUse::Catalog);
     if(!resolved.error.empty())return {};
     return resolved.type;
   }catch(const ParseFailure &){return {};}catch(const CompilationAborted &){return {};}

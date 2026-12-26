@@ -217,10 +217,10 @@ void SynapseParser::layoutOptions(BasicSynapseTable<NamePart> &layout) {
   layout.origin = {begin, previous().range.end};
 }
 
-void SynapseParser::validateColumnType(const BasicTypeSpec<QualifiedName> &type) {
+void SynapseParser::validateColumnType(const BasicTypeSpec<std::vector<std::string>> &type) {
   if (type.name.empty()) return;
   if (type.name.size() > 1) fail("Synapse dedicated pool does not support user-defined column types");
-  const auto name = asciiUpper(type.name.front().text);
+  const auto name = asciiUpper(type.name.front());
   static const std::set<std::string_view> unsupported{"GEOGRAPHY", "GEOMETRY", "HIERARCHYID", "IMAGE", "NTEXT",
       "ROWVERSION", "SQL_VARIANT", "TEXT", "TIMESTAMP", "XML"};
   if (unsupported.count(name)) {

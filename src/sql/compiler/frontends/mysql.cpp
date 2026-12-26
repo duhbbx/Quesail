@@ -14,8 +14,8 @@ void MySQLParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &co
   if (context_.dialect != Dialect::MariaDB &&
       !(context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None)) return;
   const auto &type = column.type;
-  if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions) return;
-  const auto name = asciiUpper(type.name.front().text);
+  if (type.name.size() != 1 || type.isQuoted(0) || type.arrayDimensions) return;
+  const auto name = asciiUpper(type.name.front());
   const auto has = [&](const char *modifier) {
     return std::find(type.modifiers.begin(), type.modifiers.end(), modifier) != type.modifiers.end();
   };
@@ -39,7 +39,7 @@ void MySQLParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> &co
   nameCompletionProbe_->mysqlZerofillOption = !at("ZEROFILL", 1);
 }
 
-void Parser::mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<QualifiedName> &type,
+void Parser::mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<std::vector<std::string>> &type,
                              std::string_view charset, bool explicitInteger) {
   if (!mysqlIndexCast_ || mysqlIndexCast_->begin != begin) {
     if (context_.dialect == Dialect::MySQL && context_.options.extension == SqlExtension::None && at("ARRAY"))
@@ -52,8 +52,8 @@ void Parser::mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<QualifiedNa
   const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlMultiValuedIndex);
   const bool stored = context_.names.localScope || context_.names.mySqlTriggerRows ||
       context_.names.environment != SemanticEnvironment::Sql;
-  const auto name = type.name.size() == 1 && !type.name.front().quoted
-      ? asciiUpper(type.name.front().text) : std::string{};
+  const auto name = type.name.size() == 1 && !type.isQuoted(0)
+      ? asciiUpper(type.name.front()) : std::string{};
   const auto *error = mysql_array_index::elementError(name, type, charset, explicitInteger);
   if (completing && !stored && !mysqlIndexCast_->alreadyMultiValued && !error &&
       status == FeatureStatus::Available && !at("ARRAY", 1)) {
@@ -489,13 +489,13 @@ ExprId DorisParser::specializedValue() {
     // Keep failure-to-NULL semantics distinct from a normal Cast node.
   auto target = typeSpec();
   if (!target.structured && !target.arrayDimensions) {
-    if (target.name.size() != 1 || target.name.front().quoted ||
-        !detail::dorisSignatureType(asciiUpper(target.name.front().text)))
+    if (target.name.size() != 1 || target.isQuoted(0) ||
+        !detail::dorisSignatureType(asciiUpper(target.name.front())))
       fail("暂不支持此 Doris TRY_CAST 目标类型", DiagnosticCode::UnsupportedSyntax);
   }
   expect(")");
-  Expr converted{ExprKind::Convert, {start, previous().range.end}, "TRY_CAST", target.name, {value}};
-  converted.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(target));
+  Expr converted{ExprKind::Convert, {start, previous().range.end}, "TRY_CAST", typeNameAsQualified(target), {value}};
+  converted.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(target));
   return node(std::move(converted));
 }
 
@@ -517,7 +517,7 @@ ExprId DorisParser::postfix(ExprId base) {
   return base;
 }
 
-bool DorisParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
+bool DorisParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
   if (!at("<")) return false;
   if (collectionDepth_ >= detail::dorisCollectionLimit)
     fail("Doris 集合类型嵌套超过限制", DiagnosticCode::ResourceLimit);
@@ -530,7 +530,7 @@ bool DorisParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   return warehouseAngleTypeArguments(type);
 }
 
-void DorisParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+void DorisParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
   // ARRAY is represented by the element and its rank. The element was
   // already checked by the nested typeSpec() before increasing the rank.
   if (type.arrayDimensions || type.structured) {
@@ -538,23 +538,23 @@ void DorisParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
     return;
   }
   if (type.name.empty()) return;
-  const auto token = asciiUpper(type.name.front().text);
-  if (type.name.size() == 1 && !type.name.front().quoted &&
+  const auto token = asciiUpper(type.name.front());
+  if (type.name.size() == 1 && !type.isQuoted(0) &&
       (token == "ARRAY" || token == "MAP" || token == "STRUCT"))
     fail("Doris 的 ARRAY、MAP 和 STRUCT 需要用尖括号指定成员类型");
-  if (token == "TIMESTAMPTZ" && !type.name.front().quoted && type.name.size() == 1 &&
+  if (token == "TIMESTAMPTZ" && !type.isQuoted(0) && type.name.size() == 1 &&
       detail::dorisBefore4(context_.options))
     fail("此 Doris 版本不支持 TIMESTAMPTZ", DiagnosticCode::UnsupportedVersion);
   if (!collectionDepth_) return;
-  if (type.name.size() != 1 || type.name.front().quoted || !detail::dorisSignatureType(token))
+  if (type.name.size() != 1 || type.isQuoted(0) || !detail::dorisSignatureType(token))
     fail("不支持此 Doris 集合成员类型", DiagnosticCode::UnsupportedSyntax);
   if (!detail::validDorisSignatureType(token, type))
     fail("集合成员类型的长度、精度或修饰符不正确", DiagnosticCode::InvalidQueryShape);
 }
 
-void StarRocksParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
-  if (type.name.size() != 1 || type.name.front().quoted || type.structured) return;
-  const auto base = asciiUpper(type.name.front().text);
+void StarRocksParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (type.name.size() != 1 || type.isQuoted(0) || type.structured) return;
+  const auto base = asciiUpper(type.name.front());
   // A successfully parsed ARRAY is already normalized to its element
   // type plus rank. Do not accept an unparameterized collection as a UDT.
   if (base == "ARRAY" || base == "MAP" || base == "STRUCT")

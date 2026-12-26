@@ -148,7 +148,7 @@ void MySqlNdbParser::finishDialectStatement(Statement &statement) {
   const auto readColumn = [&](auto &column) {
     checkStop(context_);
     if (!column.comment || column.type.name.empty()) return;
-    const auto type = column.type.name.back().text;
+    const auto type = column.type.name.back();
     auto [blob, error] = readMySqlNdbBlobOptions(*column.comment, column.commentOrigin, type);
     column.mysqlNdbBlob = std::move(blob);
     diagnose(column.commentOrigin, error);

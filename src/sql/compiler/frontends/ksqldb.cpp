@@ -162,9 +162,9 @@ std::vector<KsqlProperty> KsqlDbParser::sourceProperties() {
   return properties;
 }
 
-bool KsqlDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
-  if (!at("<") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(type.name.front().text);
+bool KsqlDbParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &type) {
+  if (!at("<") || type.name.size() != 1 || type.isQuoted(0)) return false;
+  const auto name = asciiUpper(type.name.front());
   if (name != "ARRAY" && name != "MAP" && name != "STRUCT") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("ksqlDB type nesting exceeds the analysis limit", DiagnosticCode::ResourceLimit);
@@ -183,7 +183,7 @@ bool KsqlDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
     ++type.arrayDimensions;
     return true;
   }
-  auto fields = std::make_shared<BasicTypeSpec<QualifiedName>::Structured>();
+  auto fields = std::make_shared<BasicTypeSpec<std::vector<std::string>>::Structured>();
   fields->kind = name == "MAP" ? StructuredTypeKind::Map : StructuredTypeKind::Row;
   if (name == "MAP") {
     fields->fields.push_back(typeSpec());
@@ -197,7 +197,7 @@ bool KsqlDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
       const auto field = namePart();
       const auto key = canonicalIdentifier(context_.dialect, field.text, field.quoted);
       if (!names.insert(key).second) fail("duplicate ksqlDB STRUCT field");
-      fields->names.push_back({field});
+      fields->names.push_back({key});
       fields->fields.push_back(typeSpec());
     } while (eat(","));
   }
@@ -206,7 +206,7 @@ bool KsqlDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
   return true;
 }
 
-void KsqlDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
+void KsqlDbParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &type) {
   while (eat("ARRAY")) {
     if (++type.arrayDimensions > 32)
       fail("ksqlDB ARRAY dimensions exceed the analysis limit", DiagnosticCode::ResourceLimit);

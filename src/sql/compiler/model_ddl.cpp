@@ -205,7 +205,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       result.push_back(name(p));
     return result;
   };
-  auto type = [&](const BasicTypeSpec<QualifiedName> &t) { return lowerTypeSpec(c,t); };
+  auto type = [&](const BasicTypeSpec<std::vector<std::string>> &t) { return t; };
   auto constraint = [&](const BasicConstraint<NamePart, QualifiedName> &k) {
     BasicConstraint<std::string, std::vector<std::string>> out;
     out.kind = k.kind;
@@ -861,11 +861,11 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
     out.sequenceOptions.push_back({opt.first, id(opt.second)});
   if (in.mariaDbSequenceType)
     out.mariaDbSequenceType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(
-        lowerTypeSpec(c, *in.mariaDbSequenceType));
+        *in.mariaDbSequenceType);
   out.postgresSequenceType = in.postgresSequenceType;
   if (in.h2SequenceType)
     out.h2SequenceType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(
-        lowerTypeSpec(c, *in.h2SequenceType));
+        *in.h2SequenceType);
   out.predicate = id(in.predicate);
   out.commentValue = id(in.commentValue);
   if (in.commentColumn) out.commentColumn = name(*in.commentColumn);
@@ -877,7 +877,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
       auto &lowered = output->arguments.emplace_back();
       lowered.mode = argument.mode;
       if (argument.name) lowered.name = name(*argument.name);
-      lowered.type = lowerTypeSpec(c, argument.type);
+      lowered.type = argument.type;
     }
   }
   for (const auto &target : in.truncateTargets)
@@ -976,7 +976,7 @@ ModelDdl lowerDdl(const Compilation &c, StatementKind kind, const DdlSyntax &in,
           mapped.action = attribute.action;
           mapped.attribute = name(attribute.attribute);
           if (attribute.newName) mapped.newName = name(*attribute.newName);
-          if (attribute.type) mapped.type = lowerTypeSpec(c, *attribute.type);
+          if (attribute.type) mapped.type = *attribute.type;
           mapped.collation = qualified(attribute.collation);
           mapped.behavior = attribute.behavior;
           mapped.ifExists = attribute.ifExists;
