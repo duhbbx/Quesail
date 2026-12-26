@@ -68,7 +68,7 @@ TableSource Parser::postgresJsonTableSource() {
   if (at("WITH") && at("ORDINALITY", 1))
     fail("use FOR ORDINALITY in JSON_TABLE's COLUMNS list");
   TableSource table;
-  table.name = {{astIntern("json_table"), false, function.range}};
+  table.name = {{"json_table", false, function.range}};
   table.alias = alias(true);
   if (table.alias && at("(")) columnList(table.columnAliases, true);
   table.postgresJsonTable = std::move(syntax);

@@ -85,7 +85,7 @@ bool SapIqParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   if (eat("IN") || eat("ON")) {
     CstSpanGuard stCst(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     const auto space = namePart();
-    ddl.tablespace = astIdent(space.identifier);
+    ddl.tablespace = space.text;
   }
   if (eat("NOTIFY")) {
     CstSpanGuard optCst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);

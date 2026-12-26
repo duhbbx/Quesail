@@ -48,7 +48,7 @@ void Parser::noteOracleIteratorLocals() {
 std::uint32_t Parser::oracleIteratorReference(const QualifiedName &name) const {
   if (name.empty()) return 0;
   const auto canonical = canonicalIdentifier(Dialect::Oracle,
-      astIdent(name.front().identifier), name.front().quoted);
+      name.front().text, name.front().quoted);
   for (auto binding = oracleIteratorScopes_.rbegin(); binding != oracleIteratorScopes_.rend(); ++binding)
     if (binding->binding->name == canonical) return binding->binding->symbol;
   return 0;
@@ -70,7 +70,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     OracleAssociativeIteration::Iterand result;
     const auto binding = namePart();
     result.name = canonicalIdentifier(Dialect::Oracle,
-        astIdent(binding.identifier), binding.quoted);
+        binding.text, binding.quoted);
     result.origin = binding.range;
     result.symbol = ++nextOracleIteratorSymbol_;
     offer({"MUTABLE", "IMMUTABLE", "IN"});
@@ -140,7 +140,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
     if (value.name.empty() || (value.kind != ExprKind::Name && value.kind != ExprKind::Call)) return {};
     std::vector<std::string> name;
     for (const auto &part : value.name)
-      name.push_back(canonicalIdentifier(Dialect::Oracle, astIdent(part.identifier), part.quoted));
+      name.push_back(canonicalIdentifier(Dialect::Oracle, part.text, part.quoted));
     const auto &names = context_.names;
     if (value.kind == ExprKind::Call) {
       const auto routine = std::find_if(names.routines.begin(), names.routines.end(),
@@ -237,7 +237,7 @@ ExprId Parser::oracleAssociativeIterator(const RoutineDefinition &definition, bo
           auto index = position;
           if (value.kind == ExprKind::NamedArgument) {
             const auto &part = value.name.front();
-            const auto name = canonicalIdentifier(Dialect::Oracle, astIdent(part.identifier), part.quoted);
+            const auto name = canonicalIdentifier(Dialect::Oracle, part.text, part.quoted);
             const auto formal = std::find_if(formals.begin(), formals.end(),
                 [&](const auto &candidate) { return candidate.name == name; });
             if (formal == formals.end()) {

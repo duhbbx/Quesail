@@ -229,7 +229,7 @@ struct MySqlCorpusExtensions {
         constraint.columns.push_back(expr.name.back());
       else
         constraint.columns.push_back(NamePart{
-            p.astIntern(std::string(p.context_.source.slice(expr.range))), true, expr.range});
+            std::string(p.context_.source.slice(expr.range)), true, expr.range});
     } while (p.eat(","));
     p.expect(")");
     return true;

@@ -66,13 +66,13 @@ std::optional<Statement> InformixParser::dialectStatement() {
       noteReferencedName(NameCompletionKind::Database);
       const auto database = namePart();
       if (database.quoted) fail("database name cannot be a delimited identifier");
-      session.database = astIdent(database.identifier);
+      session.database = database.text;
       if (at("@")) {
         const auto separator = take();
         if (!gbase && (database.range.end != separator.range.begin || separator.range.end != current().range.begin))
           fail("Informix database and server names must be adjacent to @");
         const auto server = namePart();
-        session.server = astIdent(server.identifier);
+        session.server = server.text;
         if (server.quoted || !validInformixDatabaseName(session.server))
           fail("DATABASE requires an undelimited server name of at most 128 bytes");
       }
@@ -112,7 +112,7 @@ BasicInformixRelationLocation<NamePart> InformixParser::informixLocation() {
   const bool gbase = context_.options.extension == SqlExtension::GBase8s;
   if (!at("@")) {
     location.database = namePart();
-    const auto spelling = astIdent(location.database->identifier);
+    const auto spelling = location.database->text;
     if (location.database->quoted || spelling.size() > 128)
       fail("Informix database qualifiers require an undelimited name of at most 128 bytes");
   } else if (gbase) {
@@ -124,7 +124,7 @@ BasicInformixRelationLocation<NamePart> InformixParser::informixLocation() {
                    separator.range.end != current().range.begin))
       fail("Informix database and server names must be adjacent to @");
     location.server = namePart();
-    const auto spelling = astIdent(location.server->identifier);
+    const auto spelling = location.server->text;
     if (location.server->quoted || spelling.size() > 128 ||
         (!gbase && spelling.find_first_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") != std::string::npos))
       fail(gbase ? "GBase 8s requires an undelimited server name of at most 128 bytes"
@@ -145,7 +145,7 @@ void InformixParser::namedTableReference(TableSource &source, bool wildcard, Nam
     nameCompletionProbe_->informixRemoteRelation = location.server.has_value();
     if (location.database)
       nameCompletionProbe_->informixDatabase = canonicalIdentifier(
-          context_.dialect, astIdent(location.database->identifier), false);
+          context_.dialect, location.database->text, false);
   }
   source.name = qualifiedName(wildcard, role);
   if (source.name.size() > 2)
@@ -166,7 +166,7 @@ ExprId InformixParser::specializedValue() {
   value.name = qualifiedName(true, NameCompletionKind::None);
   if (value.name.size() < 2 || value.name.size() > 3)
     fail("Informix qualified columns require a table and at most one owner");
-  value.kind = astIdent(value.name.back().identifier) == "*" && !value.name.back().quoted
+  value.kind = value.name.back().text == "*" && !value.name.back().quoted
       ? ExprKind::Star : ExprKind::Name;
   location.origin.end = value.name.back().range.end;
   value.range = location.origin;
@@ -731,7 +731,7 @@ ExprId ExasolParser::specializedValue() {
     call.kind = ExprKind::Call;
     call.range = token.range;
     call.value = "KEYWORD";
-    call.name = {{astIntern("ROWID"), false, token.range}};
+    call.name = {{"ROWID", false, token.range}};
     return node(std::move(call));
   }
   if (!at(".", 1) && !at("(", 1) &&

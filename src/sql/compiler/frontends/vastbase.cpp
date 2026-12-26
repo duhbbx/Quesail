@@ -59,7 +59,7 @@ bool VastbaseParser::customTableOption(DdlSyntax &ddl) {
     if (layout.parameters.size() >= context_.options.limits.columnsPerQuery)
       fail("Vastbase storage parameters exceed the list limit", DiagnosticCode::ResourceLimit);
     const auto name = namePart(true);
-    const auto option = asciiUpper(astIdent(name.identifier));
+    const auto option = asciiUpper(name.text);
     expect("=");
     const auto kind = current().kind;
     if (kind != TokenKind::Word && kind != TokenKind::Identifier && kind != TokenKind::String && kind != TokenKind::Number)

@@ -53,7 +53,7 @@ Statement Parser::sqliteMaintenanceStatement() {
     if (current().kind != TokenKind::String) return namePart();
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    return NamePart{astIntern(token.value), true, token.range};
+    return NamePart{token.value, true, token.range};
   };
   if ((!vacuum || !at("INTO")) && (nameToken() || current().kind == TokenKind::String)) {
     operation.targetRange.begin = current().range.begin;
@@ -166,7 +166,7 @@ void SQLiteParser::createVirtualTable(DdlSyntax &ddl) {
   if (current().kind == TokenKind::String) {
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    module->module = {astIntern(token.value), true, token.range};
+    module->module = {token.value, true, token.range};
   } else {
     module->module = namePart();
   }
@@ -244,7 +244,7 @@ Statement SQLiteParser::pragmaStatement() {
     if (!pragmaName()) fail("expected a SQLite PRAGMA name");
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    return NamePart{astIntern(token.value), token.kind != TokenKind::Word, token.range};
+    return NamePart{token.value, token.kind != TokenKind::Word, token.range};
   };
   pragma.name.push_back(readName());
   if (eat(".")) pragma.name.push_back(readName());
@@ -356,7 +356,7 @@ ExprId SQLiteParser::specializedValue() {
     if (eat(",")) args.push_back(expression());
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern("RAISE"), false, tok.range}}, std::move(args)});
+                 {{"RAISE", false, tok.range}}, std::move(args)});
   }
   if ((at("GLOB") || at("LIKE")) && at("(", 1)) {
     const auto tok = take();
@@ -367,7 +367,7 @@ ExprId SQLiteParser::specializedValue() {
     } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
   }
   return Parser::specializedValue();
 }

@@ -35,7 +35,7 @@ Statement Parser::oracleMultiInsert() {
             nameCompletionProbe_->kind = NameCompletionKind::TableColumn;
             for (const auto &part : target.table)
               nameCompletionProbe_->columnTable.push_back(canonicalIdentifier(context_.dialect,
-                  astIdent(part.identifier), part.quoted));
+                  part.text, part.quoted));
           }
           target.columns.push_back(namePart());
         } while (eat(","));

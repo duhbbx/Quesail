@@ -23,7 +23,7 @@ bool GBase8aParser::customTableOption(DdlSyntax &ddl) {
       if (current().kind == TokenKind::String) {
         const auto key = take();
         if (key.value.empty()) fail("empty GBase 8a distribution column");
-        layout.distributionColumns.push_back({astIntern(key.value), false, key.range});
+        layout.distributionColumns.push_back({key.value, false, key.range});
       } else layout.distributionColumns.push_back(namePart());
     } while (eat(","));
     expect(")");

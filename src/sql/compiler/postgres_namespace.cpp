@@ -68,7 +68,7 @@ PgRoleSetting Parser::postgresStoredSetting() {
           fail("PostgreSQL parameter name exceeds the identifier depth limit", DiagnosticCode::ResourceLimit);
         const auto part = namePart();
         setting.parameter.push_back(canonicalIdentifier(context_.dialect,
-            astIdent(part.identifier), false));
+            part.text, false));
       } while (eat("."));
       expect("FROM");
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"CURRENT"};
@@ -132,7 +132,7 @@ void Parser::postgresDatabaseOptions(PgNamespaceSyntax &ns, bool altering) {
   const auto literal = [&]() {
     if (current().kind == TokenKind::String) return take().value;
     const auto part = namePart();
-    return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+    return canonicalIdentifier(context_.dialect, part.text, part.quoted);
   };
   for (;;) {
     checkStop(context_);
@@ -282,7 +282,7 @@ void Parser::postgresCreateNamespace(DdlSyntax &ddl) {
     }
     if (!ddl.name.empty()) {
       const auto &part = ddl.name.front();
-      const auto name = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+      const auto name = canonicalIdentifier(context_.dialect, part.text, part.quoted);
       if (name.compare(0, 3, "pg_") == 0)
         fail("the PostgreSQL pg_ schema prefix is reserved", DiagnosticCode::InvalidQueryShape);
     }
@@ -294,7 +294,7 @@ void Parser::postgresCreateNamespace(DdlSyntax &ddl) {
 
 void Parser::postgresSchemaElements(PgNamespaceSyntax &ns, const DdlSyntax &ddl) {
   const auto schemaName = [&](const NamePart &part) {
-    return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+    return canonicalIdentifier(context_.dialect, part.text, part.quoted);
   };
   const auto checkOwner = [&](const QualifiedName &name) {
     if (name.size() > 1 && !ddl.name.empty() && schemaName(name[name.size() - 2]) != schemaName(ddl.name.front())) {
@@ -361,7 +361,7 @@ void Parser::postgresAlterNamespace(DdlSyntax &ddl) {
     ns->newName = namePart();
     if (schema) {
       const auto &part = *ns->newName;
-      const auto name = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+      const auto name = canonicalIdentifier(context_.dialect, part.text, part.quoted);
       if (name.compare(0, 3, "pg_") == 0)
         fail("the PostgreSQL pg_ schema prefix is reserved", DiagnosticCode::InvalidQueryShape);
     }

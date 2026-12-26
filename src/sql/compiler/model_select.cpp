@@ -152,7 +152,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       const auto &in = *s.dorisIndexPolicy;
       auto policy = std::make_shared<ModelDorisIndexPolicy>();
       policy->listing = in.listing;
-      policy->name = rawIdentifier(c, in.name);
+      policy->name = in.name.text;
       policy->guarded = in.guarded;
       policy->origin = in.origin;
       policy->kindRange = in.kindRange;
@@ -480,7 +480,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (e.oracleSequenceDatabaseLink)
         out.oracleMut().sequenceDatabaseLink = std::make_shared<const std::vector<std::string>>(qualified(c, *e.oracleSequenceDatabaseLink));
       if (e.duckDbLambdaBodyName)
-        for (const auto &part : e.name) out.name.push_back(rawIdentifier(c, part));
+        for (const auto &part : e.name) out.name.push_back(part.text);
       else out.name = qualified(c, e.name);
       if (((dialectSemanticTraits(c.dialect).isTrino || c.options.extension == SqlExtension::ClickHouse) &&
            e.kind == ExprKind::Name && e.name.size() > 1) || e.kind == ExprKind::TrinoRowField) {
@@ -493,7 +493,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       const auto &redshift = m.context.redshiftSuperSettings;
       if (redshift && e.kind == ExprKind::Name && e.name.size() > 1 && redshift->caseSensitiveAttributes) {
         auto sourcePath = std::make_shared<std::vector<std::string>>();
-        for (const auto &part : e.name) sourcePath->push_back(rawIdentifier(c, part));
+        for (const auto &part : e.name) sourcePath->push_back(part.text);
         out.dialectMut().redshiftSourcePath = std::move(sourcePath);
       }
       if (redshift && e.kind == ExprKind::String && e.name.size() == 1) {
@@ -603,7 +603,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       if (e.duckDbLambda) {
         std::vector<DuckDbLambdaParameter<std::string>> parameters;
         for (const auto &parameter : *e.duckDbLambda)
-          parameters.push_back({rawIdentifier(c, parameter.name), parameter.symbol});
+          parameters.push_back({parameter.name.text, parameter.symbol});
         out.duckDbMut().lambda = std::make_shared<const decltype(parameters)>(std::move(parameters));
       }
       if (e.clickHouseSubstitution) out.clickHouseMut().substitution = e.clickHouseSubstitution;
@@ -872,7 +872,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     for (const auto &p : s.projections) {
       const auto expression=ids.at(p.expression);
       auto alias = p.alias ? (c.options.extension == SqlExtension::DuckDb
-          ? rawIdentifier(c, *p.alias) : identifier(c, *p.alias)) : std::string{};
+          ? p.alias->text : identifier(c, *p.alias)) : std::string{};
       if (!p.alias && dialectSemanticTraits(c.dialect).isPostgres) {
         auto field=expression;
         bool collated = false;

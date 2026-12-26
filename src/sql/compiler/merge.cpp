@@ -309,19 +309,19 @@ Statement Parser::merge() {
               fail("MERGE INSERT columns must be unqualified");
             const auto &target = *s.target;
             const auto prefix = canonicalIdentifier(
-                context_.dialect, astIdent(name[0].identifier),
+                context_.dialect, name[0].text,
                 name[0].quoted);
             const auto &symbol =
                 target.alias ? *target.alias : target.name.back();
             if (prefix !=
                 canonicalIdentifier(context_.dialect,
-                                    astIdent(symbol.identifier),
+                                    symbol.text,
                                     symbol.quoted))
               fail("MERGE INSERT column qualifier must name its target");
           }
           auto col = name.back();
           auto key = canonicalIdentifier(
-              context_.dialect, astIdent(col.identifier),
+              context_.dialect, col.text,
               col.quoted);
           if (!seen.insert(key).second)
             fail("duplicate MERGE INSERT column");

@@ -327,7 +327,7 @@ std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
         SqlServerResultColumn column;
         const auto name = namePart();
         column.origin.begin = name.range.begin;
-        column.name = astIdent(name.identifier);
+        column.name = name.text;
         if (completionNameAhead()) nameCompletionProbe_->sqlServerExecResultType = true;
         column.type = lowerTypeSpec(context_, typeSpec());
         const auto resolved = resolveDeclaredType(column.type, Dialect::SQLServer);
@@ -336,7 +336,7 @@ std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
           nameCompletionProbe_->sqlServerExecKeywords = {"COLLATE", "NULL", "NOT NULL"};
         if (eat("COLLATE")) {
           const auto collation = collationName().front();
-          column.collation = astIdent(collation.identifier);
+          column.collation = collation.text;
           const auto category = valueCategory(resolved.type);
           if (resolved.error.empty() && category != ValueType::String && category != ValueType::Unknown)
             report(collation.range, "COLLATE requires a character result column type");
@@ -368,7 +368,7 @@ std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
         else expect("OBJECT");
         noteReferencedName(tableType ? NameCompletionKind::TypeObject : NameCompletionKind::Relation);
         reference.origin.begin = current().range.begin;
-        reference.name.push_back(astIdent(namePart().identifier));
+        reference.name.push_back(namePart().text);
         while (eat(".")) {
           if (!tableType && reference.name.size() == 1 && at(".")) {
             take();
@@ -377,7 +377,7 @@ std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
           if (reference.name.size() >= (tableType ? 2u : 4u))
             fail(tableType ? "AS TYPE accepts at most one schema qualifier"
                            : "too many qualifiers for an AS OBJECT reference");
-          reference.name.push_back(astIdent(namePart(true).identifier));
+          reference.name.push_back(namePart(true).text);
         }
         reference.origin.end = previous().range.end;
         if (!tableType && (reference.name.size() > 3 ||
@@ -441,7 +441,7 @@ void Parser::sqlServerDynamicCallHeader(Statement &statement) {
     if (command.kind == ExprKind::String && nameCompletionProbe_->offset == command.range.begin) {
       nameCompletionProbe_->sqlServerDynamicLiteral = true;
       if (module.size() == 3)
-        nameCompletionProbe_->sqlServerDynamicDatabase = astIdent(module.front().identifier);
+        nameCompletionProbe_->sqlServerDynamicDatabase = module.front().text;
       if (system.parametersKnown) nameCompletionProbe_->sqlServerDynamicParameters = system.parameters;
     }
   }
@@ -478,13 +478,13 @@ Statement Parser::sqlServerExecuteStatement() {
       if (statement.routine.size() >= 4)
         fail("SQL Server module names have at most four components");
       if (at("."))
-        statement.routine.push_back({astIntern(""), false, current().range});
+        statement.routine.push_back({"", false, current().range});
       else
         statement.routine.push_back(namePart(true));
     }
     for (std::size_t i = 0; i < statement.routine.size(); ++i) {
       const auto &part = statement.routine[i];
-      if (astIdent(part.identifier).empty() &&
+      if (part.text.empty() &&
           (i + 2 != statement.routine.size() || statement.routine.size() < 3))
         fail("only a middle schema name can be omitted in EXECUTE");
     }
@@ -492,7 +492,7 @@ Statement Parser::sqlServerExecuteStatement() {
 
   const auto &module = statement.routine;
   const auto modulePart = [&](std::size_t index) {
-    return asciiUpper(astIdent(module.at(index).identifier));
+    return asciiUpper(module.at(index).text);
   };
   const bool masterAlias = module.size() == 3 && modulePart(0) == "MASTER" &&
       (modulePart(1).empty() || modulePart(1) == "DBO");
@@ -516,14 +516,14 @@ Statement Parser::sqlServerExecuteStatement() {
         CallArgumentSite site{{}, statement.arguments.size(), named, true, association};
         site.sqlServerValueParameter = std::move(valueParameter);
         for (const auto &part : statement.routine)
-          site.routine.push_back(astIdent(part.identifier));
+          site.routine.push_back(part.text);
         if (execute.spExecuteSql && execute.spExecuteSql->parametersKnown && site.index >= 2) {
           site.sqlServerDynamicFormals = execute.spExecuteSql->parameters;
           site.precedingNames.clear();
           for (std::size_t i = 2; i < statement.arguments.size(); ++i) {
             const auto &supplied = astExpr(statement.arguments[i]);
             if (supplied.kind == ExprKind::NamedArgument)
-              site.precedingNames.emplace(astIdent(supplied.name.front().identifier));
+              site.precedingNames.emplace(supplied.name.front().text);
           }
         }
         nameCompletionProbe_->callArgument = std::move(site);
@@ -532,7 +532,7 @@ Statement Parser::sqlServerExecuteStatement() {
       if (association) {
         const auto token = take();
         const auto name = token.value.substr(1);
-        parameter = NamePart{astIntern(name), false, token.range};
+        parameter = NamePart{name, false, token.range};
         expect("=");
         noteArgument(name);
         named.insert(name);
@@ -598,7 +598,7 @@ Statement Parser::sqlServerExecuteStatement() {
     }
     if (eat("AT")) {
       const auto server = namePart();
-      dynamic.linkedServer = astIdent(server.identifier);
+      dynamic.linkedServer = server.text;
     }
   }
   if (eat("WITH")) {
@@ -705,9 +705,9 @@ TableSource Parser::sqlServerTableFunctionSource() {
     if (nameCompletionProbe_ && method.range.begin == nameCompletionProbe_->offset) {
       nameCompletionProbe_->sqlServerXmlRowMethod = true;
       nameCompletionProbe_->sqlServerMethodReceiver = variable.range;
-      method.identifier = astIntern("nodes");
+      method.text = "nodes";
       recoveringXmlMethod = !at("(");
-    } else if (astIdent(method.identifier) != "nodes") {
+    } else if (method.text != "nodes") {
       fail("expected case-sensitive XML table method nodes");
     }
     source.name = {method};
@@ -715,7 +715,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
     function->xmlReceiver = node({ExprKind::Parameter, variable.range, variable.value, {}, {}});
   } else if (at("CHANGETABLE")) {
     const auto tok = take();
-    source.name = {{astIntern(tok.value), false, tok.range}};
+    source.name = {{tok.value, false, tok.range}};
     expect("(");
     int d = 1;
     while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) { if (--d == 0) break; } take(); }
@@ -726,7 +726,7 @@ TableSource Parser::sqlServerTableFunctionSource() {
     return source;
   } else if (at("CONTAINSTABLE") || at("FREETEXTTABLE")) {
     const auto token = take();
-    source.name = {{astIntern(token.value), false, token.range}};
+    source.name = {{token.value, false, token.range}};
     function->kind = asciiUpper(token.value) == "CONTAINSTABLE" ? SqlServerRowFunction::ContainsTable
                                                                 : SqlServerRowFunction::FreeTextTable;
   } else {
@@ -739,12 +739,12 @@ TableSource Parser::sqlServerTableFunctionSource() {
       nameCompletionProbe_->sqlServerXmlRowMethod = true;
       nameCompletionProbe_->sqlServerMethodReceiver =
           SourceRange{start, source.name[source.name.size() - 2].range.end};
-      source.name.back().identifier = astIntern("nodes");
+      source.name.back().text = "nodes";
       recoveringXmlMethod = !at("(");
     }
   }
   if (source.name.size() == 1 && !source.name.front().quoted) {
-    const auto spelling = asciiUpper(std::string(astIdent(source.name.front().identifier)));
+    const auto spelling = asciiUpper(std::string(source.name.front().text));
     for (const auto kind : {SqlServerRowFunction::OpenJson, SqlServerRowFunction::StringSplit, SqlServerRowFunction::GenerateSeries})
       if (spelling == sqlServerRowFunctionName(kind)) function->kind = kind;
   }
@@ -848,8 +848,8 @@ bool SQLServerParser::nameToken() const {
 }
 void SQLServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (context_.options.extension != SqlExtension::None || type.name.empty() || type.name.size() > 2 ||
-      asciiUpper(astIdent(type.name.back().identifier)) != "JSON") return;
-  if (type.name.size() == 2 && asciiUpper(astIdent(type.name.front().identifier)) != "SYS") return;
+      asciiUpper(type.name.back().text) != "JSON") return;
+  if (type.name.size() == 2 && asciiUpper(type.name.front().text) != "SYS") return;
   // A user-defined alias called json can exist on older servers. Only a
   // sys-qualified name unambiguously requests the engine type there.
   if (!context_.options.sqlServerAtLeast(17)) {
@@ -936,16 +936,16 @@ bool SQLServerParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &typ
   if (nameCompletionProbe_ && context_.options.extension == SqlExtension::None && at("(") &&
       cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset &&
       (type.name.size() == 1 || (type.name.size() == 2 &&
-          asciiUpper(astIdent(type.name.front().identifier)) == "SYS"))) {
-    const auto name = asciiUpper(astIdent(type.name.back().identifier));
+          asciiUpper(type.name.front().text) == "SYS"))) {
+    const auto name = asciiUpper(type.name.back().text);
     if (name == "NVARCHAR" || name == "VARCHAR" || name == "VARBINARY") {
       nameCompletionProbe_->keywords = {"MAX"};
       nameCompletionProbe_->keywordPunctuation = true;
     }
   }
-  if (type.name.empty() || asciiUpper(astIdent(type.name.back().identifier)) != "XML" ||
+  if (type.name.empty() || asciiUpper(type.name.back().text) != "XML" ||
       (type.name.size() > 1 && (type.name.size() != 2 ||
-          asciiUpper(astIdent(type.name.front().identifier)) != "SYS"))) return false;
+          asciiUpper(type.name.front().text) != "SYS"))) return false;
   expect("(");
   auto syntax = std::make_shared<BasicSqlServerXmlType<QualifiedName>>();
   if (completionNameAhead() && !at("DOCUMENT") && !at("CONTENT"))
@@ -967,7 +967,7 @@ ExprId SQLServerParser::postfix(ExprId base) {
     const auto &column = candidate.name[candidate.name.size() - 2];
     nameCompletionProbe_->sqlServerMethodReceiver = SourceRange{initial.range.begin, column.range.end};
     candidate.kind = ExprKind::Call;
-    candidate.name.back().identifier = astIntern("GetLevel");
+    candidate.name.back().text = "GetLevel";
     return node(std::move(candidate));
   }
   for (;;) {
@@ -981,7 +981,7 @@ ExprId SQLServerParser::postfix(ExprId base) {
     QualifiedName name;
     if (at("::") && input.kind == ExprKind::Name) {
       std::vector<std::string> owner;
-      for (const auto &part : input.name) owner.push_back(astIdent(part.identifier));
+      for (const auto &part : input.name) owner.push_back(part.text);
       typeOwner = sqlServerMethodOwner(owner);
       if (!typeOwner || std::none_of(sqlServerTypeMethods.begin(), sqlServerTypeMethods.end(),
               [&](const auto &method) { return method.owner == *typeOwner && method.staticMethod; })) {
@@ -1019,7 +1019,7 @@ ExprId SQLServerParser::postfix(ExprId base) {
       else nameCompletionProbe_->sqlServerMethodReceiver = receiverRange;
       if (!at("(", 1)) {
         const auto marker = take();
-        name.push_back({astIntern(scoped ? "GetRoot" : "GetLevel"), false, marker.range});
+        name.push_back({scoped ? "GetRoot" : "GetLevel", false, marker.range});
         return node({ExprKind::SqlServerTypeMethod, {begin, marker.range.end}, scoped ? "::" : ".",
                      std::move(name), std::move(arguments)});
       }
@@ -1079,7 +1079,7 @@ void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedd
     ddl.name.push_back(namePart());
     expect(".");
     const auto gap = current().range.begin;
-    ddl.name.push_back({astIntern(""), false, {gap, gap}});
+    ddl.name.push_back({"", false, {gap, gap}});
     expect(".");
     ddl.name.push_back(namePart(true));
   } else {
@@ -1087,7 +1087,7 @@ void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedd
   }
   if (ddl.name.size() > 3) fail("SELECT INTO cannot create a table on a remote server");
   if (eat("ON")) namePart();
-  const auto &name = astIdent(ddl.name.back().identifier);
+  const auto &name = ddl.name.back().text;
   ddl.temporary = !name.empty() && name.front() == '#';
   ddl.globalTemporary = name.compare(0, 2, "##") == 0;
   ddl.sqlServerSelectInto = SourceRange{begin, previous().range.end};
@@ -1432,7 +1432,7 @@ ExprId SQLServerParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern("MATCH"), false, tok.range}}, {}});
+                 {{"MATCH", false, tok.range}}, {}});
   }
   if ((at("TRY_PARSE") || at("PARSE")) && at("(", 1)) {
     const auto tok = take();
@@ -1444,7 +1444,7 @@ ExprId SQLServerParser::specializedValue() {
     if (eat("USING")) args.push_back(expression());
     expect(")");
     Expr call{ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-              {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)};
+              {{asciiUpper(tok.value), false, tok.range}}, std::move(args)};
     call.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
     return node(std::move(call));
   }
@@ -1477,7 +1477,7 @@ TableSource SQLServerParser::dialectRowSource() {
     }
   }
   if (eat("AS")) {
-    source.alias = at("ROWS") ? NamePart{astIntern(take().value), false, previous().range} : namePart();
+    source.alias = at("ROWS") ? NamePart{take().value, false, previous().range} : namePart();
   } else if (nameToken() && !at("JOIN") && !at("INNER") && !at("LEFT") && !at("RIGHT") &&
              !at("FULL") && !at("CROSS") && !at("ON") && !at("WHERE") && !at("GROUP") &&
              !at("ORDER") && !at("HAVING") && !at("UNION") && !at("EXCEPT") &&
@@ -1492,7 +1492,7 @@ TableSource SQLServerParser::dialectRowSource() {
       take();
     }
   }
-  source.name = {{astIntern(asciiUpper(fn.value)), false, fn.range}};
+  source.name = {{asciiUpper(fn.value), false, fn.range}};
   source.range.end = previous().range.end;
   return source;
 }

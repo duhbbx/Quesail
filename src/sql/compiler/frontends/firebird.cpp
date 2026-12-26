@@ -105,7 +105,7 @@ void FirebirdParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted ||
       featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdExtendedTypes) == FeatureStatus::Available)
     return;
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   const auto unavailable = [&](std::string message) {
     context_.report(DiagnosticCode::UnsupportedVersion, type.origin, std::move(message));
     throw ParseFailure{};
@@ -188,8 +188,8 @@ ExprId FirebirdParser::specializedValue() {
         const auto target = expression();
         expect(")");
         return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                     {{astIntern("DATEADD"), false, {begin, begin + 7}},
-                      {astIntern(asciiUpper(unit.value)), false, unit.range}},
+                     {{"DATEADD", false, {begin, begin + 7}},
+                      {asciiUpper(unit.value), false, unit.range}},
                      {amount, target}});
       }
       const auto amount = expression();
@@ -199,8 +199,8 @@ ExprId FirebirdParser::specializedValue() {
       const auto target = expression();
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{astIntern("DATEADD"), false, {begin, begin + 7}},
-                    {astIntern(asciiUpper(unit.value)), false, unit.range}},
+                   {{"DATEADD", false, {begin, begin + 7}},
+                    {asciiUpper(unit.value), false, unit.range}},
                    {amount, target}});
     }
     if (fn == "CRYPT_HASH" || fn == "HASH") {
@@ -215,7 +215,7 @@ ExprId FirebirdParser::specializedValue() {
       }
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{astIntern(fn), false, {begin, begin + fn.size()}}}, std::move(args)});
+                   {{fn, false, {begin, begin + fn.size()}}}, std::move(args)});
     }
     if (fn == "MOD" || fn == "MAXVALUE" || fn == "MINVALUE") {
       const auto begin = take().range.begin;
@@ -226,7 +226,7 @@ ExprId FirebirdParser::specializedValue() {
       } while (eat(","));
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{astIntern(fn), false, {begin, begin + fn.size()}}}, std::move(args)});
+                   {{fn, false, {begin, begin + fn.size()}}}, std::move(args)});
     }
     if (fn == "OVERLAY") {
       const auto begin = take().range.begin;
@@ -240,7 +240,7 @@ ExprId FirebirdParser::specializedValue() {
       if (eat("FOR")) args.push_back(expression());
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{astIntern("OVERLAY"), false, {begin, begin + 7}}}, std::move(args)});
+                   {{"OVERLAY", false, {begin, begin + 7}}}, std::move(args)});
     }
     if (fn == "DATEDIFF") {
       const auto begin = take().range.begin;
@@ -260,8 +260,8 @@ ExprId FirebirdParser::specializedValue() {
       }
       expect(")");
       return node({ExprKind::Call, {begin, previous().range.end}, "KEYWORD",
-                   {{astIntern("DATEDIFF"), false, {begin, begin + 8}},
-                    {astIntern(asciiUpper(unit.value)), false, unit.range}},
+                   {{"DATEDIFF", false, {begin, begin + 8}},
+                    {asciiUpper(unit.value), false, unit.range}},
                    {first, second}});
     }
   }
@@ -289,8 +289,8 @@ ExprId FirebirdParser::specializedValue() {
     const auto fieldToken = take();
     expect(")");
     return node({ExprKind::Call, {function.range.begin, previous().range.end}, "KEYWORD",
-                 {{astIntern(spelling), false, function.range},
-                  {astIntern(std::string(field->name)), false, fieldToken.range}}, {}});
+                 {{spelling, false, function.range},
+                  {std::string(field->name), false, fieldToken.range}}, {}});
   }
   if (at("(", 1)) return 0;
   const auto *value = firebirdContextVariable(spelling);
@@ -298,7 +298,7 @@ ExprId FirebirdParser::specializedValue() {
       (value->relationTriggerOnly && !context_.names.firebirdDmlTrigger)) return 0;
   const auto token = take();
   return node({ExprKind::Call, token.range, "KEYWORD",
-               {{astIntern(spelling), false, token.range}}, {}});
+               {{spelling, false, token.range}}, {}});
 }
 
 ExprId FirebirdParser::postfix(ExprId base) {

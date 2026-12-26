@@ -92,7 +92,7 @@ std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerato
   source->outer = site == SparkGeneratorSite::LateralView && eat("OUTER");
   source->function = referencedName(NameCompletionKind::RowFunction);
   if (source->function.size() == 1) {
-    const auto name = astIdent(source->function.front().identifier);
+    const auto name = source->function.front().text;
     const auto [kind, outer] = sparkGenerator(name, extension);
     source->kind = kind;
     source->outerFunction = outer;
@@ -114,7 +114,7 @@ std::shared_ptr<BasicSparkGenerator<QualifiedName>> SparkSqlParser::readGenerato
     std::optional<NamePart> parameter;
     if (site == SparkGeneratorSite::TableReference && nameToken() && at("=>", 1)) {
       parameter = namePart();
-      const auto name = asciiUpper(astIdent(parameter->identifier));
+      const auto name = asciiUpper(parameter->text);
       if (!(databricks ? atLeast(13, 3) : atLeast(3, 5)))
         fail("named table-valued function arguments require a newer server version", DiagnosticCode::UnsupportedVersion);
       if ((source->kind == Generator::PosExplode || source->kind == Generator::Inline) &&
@@ -149,7 +149,7 @@ TableSource SparkSqlParser::dialectRowSource() {
         take();
       }
       expect(")");
-      source.name.push_back({astIntern("STREAM"), false, {source.range.begin, previous().range.end}});
+      source.name.push_back({"STREAM", false, {source.range.begin, previous().range.end}});
     } else {
       source.name = referencedName(NameCompletionKind::RowFunction);
       if (eat("(")) {

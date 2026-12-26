@@ -25,7 +25,7 @@ void Parser::oracleDomainIndex(DdlSyntax &ddl) {
       site.kind = NameCompletionKind::TableColumn;
       for (const auto &part : ddl.indexedTable)
         site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-            astIdent(part.identifier), part.quoted));
+            part.text, part.quoted));
       site.columnAlias = site.columnTable.back();
     }
     const auto part = namePart();

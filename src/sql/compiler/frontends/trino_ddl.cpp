@@ -17,7 +17,7 @@ std::vector<BasicTrinoProperty<NamePart>> TrinoParser::trinoProperties(bool pare
     BasicTrinoProperty<NamePart> property;
     property.origin.begin = current().range.begin;
     property.name = namePart();
-    if (!names.insert(asciiUpper(astIdent(property.name.identifier))).second)
+    if (!names.insert(asciiUpper(property.name.text)).second)
       fail("duplicate Trino connector property", DiagnosticCode::DuplicateAlias);
     expect("=");
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"DEFAULT", "TRUE", "FALSE", "ARRAY"};

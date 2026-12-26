@@ -38,7 +38,7 @@ QualifiedName Parser::sqlServerStatisticsName(std::size_t maximum) {
   while (eat(".")) {
     if (name.size() >= maximum) fail("statistics name has too many qualified components");
     if (name.size() == 1 && at("."))
-      name.push_back({astIntern(""), false, current().range});
+      name.push_back({"", false, current().range});
     else
       name.push_back(namePart(true));
   }
@@ -55,7 +55,7 @@ Statement Parser::sqlServerUpdateStatistics() {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
     noteReferencedName(NameCompletionKind::SqlServerStatisticsName);
     for (const auto &name : statistics.table)
-      nameCompletionProbe_->columnTable.push_back(astIdent(name.identifier));
+      nameCompletionProbe_->columnTable.push_back(name.text);
   };
   const auto tableStart = current().range.begin;
   noteReferencedName(NameCompletionKind::SqlServerAlterIndexRelation);
@@ -136,7 +136,7 @@ Statement Parser::sqlServerDropStatistics() {
     if (name.size() < 2) fail("DROP STATISTICS requires a table or view and a statistics name");
     const auto statisticName = name.back();
     name.pop_back();
-    if (astIdent(name.back().identifier).empty())
+    if (name.back().text.empty())
       fail("DROP STATISTICS requires a table or view name");
     statement.sqlServerDropStatistics.push_back(
         {std::move(name), statisticName, {start, statisticName.range.end}, statisticName.range});

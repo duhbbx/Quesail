@@ -433,7 +433,7 @@ Statement DialectAstParser::parseDataTransfer(Parser &p) {
           std::string s;
           for (std::size_t i = 0; i < src.size(); ++i) {
             if (i) s.push_back('.');
-            s += p.astIdent(src[i].identifier);
+            s += src[i].text;
           }
           ast.sourceUri = std::move(s);
         }

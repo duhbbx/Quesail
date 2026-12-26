@@ -14,7 +14,7 @@ void Parser::duckDbWildcardModifiers(Projection &projection, bool nested) {
   const auto record = [&](const QualifiedName &name, std::string_view keyword) {
     std::vector<std::string> folded;
     for (const auto &part : name)
-      folded.push_back(asciiUpper(astIdent(part.identifier)));
+      folded.push_back(asciiUpper(part.text));
     auto &sameName = targets[folded.back()];
     for (const auto &other : sameName) {
       checkStop(context_);
@@ -163,7 +163,7 @@ ExprId Parser::duckDbColumnSelector() {
     } else if (argument.kind == ExprKind::Star) {
       if (!argument.name.empty())
         for (auto part = argument.name.begin(); part != argument.name.end() - 1; ++part)
-          syntax.qualifierSpelling.push_back(astIdent(part->identifier));
+          syntax.qualifierSpelling.push_back(part->text);
       auto wildcard = std::make_shared<Projection>();
       wildcard->expression = selected;
       duckDbWildcardModifiers(*wildcard, true);
@@ -178,7 +178,7 @@ ExprId Parser::duckDbColumnSelector() {
   for (std::size_t i = 0; i < wrappers; ++i) expect(")");
   expect(")");
   Expr result{ExprKind::Call, {name.range.begin, previous().range.end}, "",
-              {{astIntern(name.value), false, name.range}}, std::move(operands)};
+              {{name.value, false, name.range}}, std::move(operands)};
   if (cstRecorder_ && result.range.end > result.range.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbColumnsExpr, result.range);
   result.duckDbColumns = std::make_shared<const DuckDbColumnSelection<Projection>>(std::move(syntax));

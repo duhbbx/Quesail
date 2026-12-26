@@ -112,7 +112,7 @@ Statement Parser::postgresEventTriggerStatement() {
           nameCompletionProbe_->keywords.emplace_back(entry.second);
     }
     const auto eventName = namePart();
-    const auto spelling = canonicalIdentifier(context_.dialect, astIdent(eventName.identifier), eventName.quoted);
+    const auto spelling = canonicalIdentifier(context_.dialect, eventName.text, eventName.quoted);
     const auto event = std::find_if(std::begin(events), std::end(events),
         [&](const auto &entry) { return entry.second == spelling; });
     if (event == std::end(events)) {

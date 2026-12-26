@@ -408,7 +408,7 @@ ExprId TrinoParser::specializedValue() {
       if (cstRecorder_ && previous().range.end > tok.range.begin)
         cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {tok.range.begin, previous().range.end});
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{astIntern("SUBSTRING"), false, tok.range}}, std::move(args)});
+                   {{"SUBSTRING", false, tok.range}}, std::move(args)});
     }
   }
   if ((at("JSON_VALUE") || at("JSON_QUERY") || at("JSON_EXISTS")) && at("(", 1)) {
@@ -448,7 +448,7 @@ ExprId TrinoParser::specializedValue() {
     if (cstRecorder_ && previous().range.end > tok.range.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {tok.range.begin, previous().range.end});
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
   }
   if (!at("CURRENT_PATH") && !at("CURRENT_CATALOG") && !at("CURRENT_SCHEMA")) return 0;
   if (!at("CURRENT_PATH") &&
@@ -457,7 +457,7 @@ ExprId TrinoParser::specializedValue() {
   const auto keyword = take();
   if (cstRecorder_ && keyword.range.end > keyword.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, keyword.range);
   return node({ExprKind::Call, keyword.range, "KEYWORD",
-               {{astIntern(asciiUpper(keyword.value)), false, keyword.range}}, {}});
+               {{asciiUpper(keyword.value), false, keyword.range}}, {}});
 }
 
 Statement TrinoParser::sessionStatement() {
@@ -652,7 +652,7 @@ void TrinoParser::pagination(SelectStatement &query) {
 bool TrinoParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted)
     return false;
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   if (name != "ARRAY" && name != "MAP" && name != "ROW") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("Trino structured type nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -735,7 +735,7 @@ TableSource TrinoParser::dialectRowSource() {
       take();
     }
     expect(")");
-    source.name.push_back({astIntern("TABLE_FUNCTION"), false, {begin, previous().range.end}});
+    source.name.push_back({"TABLE_FUNCTION", false, {begin, previous().range.end}});
     if (!at("MATCH_RECOGNIZE")) source.alias = alias(true);
     if (source.alias && eat("(")) {
       do { source.columnAliases.push_back(namePart(true)); } while (eat(","));

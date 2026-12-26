@@ -320,7 +320,7 @@ ExprId OracleParser::specializedValue() {
         (void)namePart();
         expect(")");
         return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                     {{astIntern(name), false, tok.range}}, {arg}});
+                     {{name, false, tok.range}}, {arg}});
       }
     }
   }
@@ -365,7 +365,7 @@ ExprId OracleParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(name), false, tok.range}}, std::move(args)});
+                 {{name, false, tok.range}}, std::move(args)});
   }
   if (name == "JSON_VALUE" || name == "JSON_QUERY" || name == "JSON_EXISTS") {
     const auto tok = take();
@@ -408,7 +408,7 @@ ExprId OracleParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(name), false, tok.range}}, std::move(args)});
+                 {{name, false, tok.range}}, std::move(args)});
   }
   if (!xmlFn && !hasDefault) return Parser::specializedValue();
   const auto tok = take();
@@ -420,7 +420,7 @@ ExprId OracleParser::specializedValue() {
     take();
   }
   return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-               {{astIntern(name), false, tok.range}}, {}});
+               {{name, false, tok.range}}, {}});
 }
 ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
   CstSpanGuard listAggCst(*this, cst::SyntaxKind::OracleListAggClause, begin);
@@ -595,7 +595,7 @@ Statement Parser::compatiblePackageStatement() {
         expect("(");
         BasicPackageRestriction<NamePart> pragma;
         pragma.origin.begin = declaration.origin.begin;
-        if (eat("DEFAULT")) pragma.routine = {astIntern("DEFAULT"), false, previous().range};
+        if (eat("DEFAULT")) pragma.routine = {"DEFAULT", false, previous().range};
         else pragma.routine = namePart();
         expect(",");
         do {
@@ -783,7 +783,7 @@ TableSource OracleParser::dialectRowSource() {
       take();
     }
     row.value = node({ExprKind::Call, {begin, previous().range.end}, {},
-                      {{astIntern("XMLTABLE"), false, tok.range}}, {}});
+                      {{"XMLTABLE", false, tok.range}}, {}});
   } else if (eat("TABLE")) {
     row.form = OracleRowSource::Form::Collection;
     expect("(");

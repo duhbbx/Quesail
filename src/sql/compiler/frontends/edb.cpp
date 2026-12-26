@@ -78,7 +78,7 @@ Statement EdbAdvancedServerParser::databaseLinkStatement() {
   if (link->action != Action::Create) noteReferencedName(NameCompletionKind::OracleDatabaseLink);
   const auto name = namePart();
   link->nameOrigin = name.range;
-  link->name = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
+  link->name = canonicalIdentifier(context_.dialect, name.text, name.quoted);
   if (link->action == Action::Alter && eat("OWNER")) {
     if (link->publicLink || link->guarded)
       fail("ALTER DATABASE LINK OWNER TO does not accept PUBLIC or IF EXISTS");
@@ -199,14 +199,14 @@ ExprId EdbAdvancedServerParser::specializedValue() {
     NamePart cursor;
     if (implicitCursor) {
       const auto keyword = take();
-      cursor = {astIntern("SQL"), true, keyword.range};
+      cursor = {"SQL", true, keyword.range};
     } else {
       cursor = namePart();
     }
     expect("%");
     if (splExpression && completing)
       nameCompletionProbe_->oracleCursorForAttribute = implicitCursor ? "SQL" :
-          canonicalIdentifier(context_.dialect, astIdent(cursor.identifier), cursor.quoted);
+          canonicalIdentifier(context_.dialect, cursor.text, cursor.quoted);
     if (!attribute) fail("expected FOUND, NOTFOUND, ROWCOUNT or ISOPEN after the SPL cursor's %");
     const auto suffix = take();
     const SourceRange range{begin, suffix.range.end};
@@ -224,7 +224,7 @@ ExprId EdbAdvancedServerParser::specializedValue() {
     Expr call;
     call.kind = ExprKind::Call;
     call.range = token.range;
-    call.name.push_back({astIntern("sysdate"), false, token.range});
+    call.name.push_back({"sysdate", false, token.range});
     return node(std::move(call));
   }
   return 0;
@@ -267,7 +267,7 @@ std::pair<std::string, int> EdbAdvancedServerParser::binaryOperator() const {
 
 void EdbAdvancedServerParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted ||
-      asciiUpper(astIdent(type.name.front().identifier)) != "LONG") return;
+      asciiUpper(type.name.front().text) != "LONG") return;
   if (eat("RAW") || eat("VARCHAR")) {
     type.modifiers.push_back(asciiUpper(previous().value));
     type.origin.end = previous().range.end;

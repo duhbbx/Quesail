@@ -85,7 +85,7 @@ ExprId AccessParser::specializedValue() {
   if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, literal.range);
   Expr value{ExprKind::TypedLiteral, literal.range, literal.value, {}, {}};
   auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
-  type->name.push_back({astIntern("DATETIME"), false, literal.range});
+  type->name.push_back({"DATETIME", false, literal.range});
   type->origin = literal.range;
   value.castType = std::move(type);
   return node(std::move(value));

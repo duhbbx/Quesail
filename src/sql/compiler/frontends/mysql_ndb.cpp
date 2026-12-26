@@ -49,7 +49,7 @@ std::optional<Statement> MySqlNdbParser::dialectStatement() {
       if (disk->engine) fail("duplicate NDB storage ENGINE option");
       eat("=");
       const auto engine = namePart();
-      disk->engine = astIdent(engine.identifier);
+      disk->engine = engine.text;
       if (!mysqlNdbEngine(*disk->engine)) fail("NDB Disk Data requires ENGINE NDB or NDBCLUSTER");
       if (space && (drop || disk->dropFile) && context_.options.mySqlAtLeast(8, 4))
         fail("ENGINE is unavailable here on MySQL NDB 8.4", DiagnosticCode::UnsupportedVersion);
@@ -148,7 +148,7 @@ void MySqlNdbParser::finishDialectStatement(Statement &statement) {
   const auto readColumn = [&](auto &column) {
     checkStop(context_);
     if (!column.comment || column.type.name.empty()) return;
-    const auto type = astIdent(column.type.name.back().identifier);
+    const auto type = column.type.name.back().text;
     auto [blob, error] = readMySqlNdbBlobOptions(*column.comment, column.commentOrigin, type);
     column.mysqlNdbBlob = std::move(blob);
     diagnose(column.commentOrigin, error);

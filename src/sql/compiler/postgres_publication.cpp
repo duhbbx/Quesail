@@ -407,7 +407,7 @@ std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, con
   model->allSequences = syntax.allSequences;
   model->options = syntax.options;
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, compilationIdent(c, part.identifier), part.quoted);
+    return canonicalIdentifier(c.dialect, part.text, part.quoted);
   };
   for (const auto &part : syntax.names) model->names.push_back(name(part));
   if (syntax.rename) model->rename = name(*syntax.rename);

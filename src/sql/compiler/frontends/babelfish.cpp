@@ -86,8 +86,8 @@ void BabelfishParser::dmlTop(Statement &statement) {
 
 bool BabelfishParser::rowversionType(const QualifiedName &name) const {
   if (name.empty() || name.size() > 2) return false;
-  if (name.size() == 2 && asciiUpper(astIdent(name.front().identifier)) != "SYS") return false;
-  const auto base = asciiUpper(astIdent(name.back().identifier));
+  if (name.size() == 2 && asciiUpper(name.front().text) != "SYS") return false;
+  const auto base = asciiUpper(name.back().text);
   return base == "ROWVERSION" || base == "TIMESTAMP";
 }
 
@@ -120,7 +120,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
   }
   if (!statement.sqlServerExecute || statement.routine.empty() || statement.routine.size() > 2 ||
       statement.arguments.size() < 2 || statement.arguments.size() > 3) return;
-  const auto spelling = [&](const NamePart &name) { return asciiUpper(astIdent(name.identifier)); };
+  const auto spelling = [&](const NamePart &name) { return asciiUpper(name.text); };
   if (spelling(statement.routine.back()) != "SP_BABELFISH_CONFIGURE" ||
       (statement.routine.size() == 2 && spelling(statement.routine.front()) != "SYS")) return;
   constexpr std::array<std::string_view, 3> formals{"OPTION_NAME", "OPTION_VALUE", "OPTION_SCOPE"};

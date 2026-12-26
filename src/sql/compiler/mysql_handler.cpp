@@ -51,7 +51,7 @@ Statement Parser::mysqlHandler() {
         nameCompletionProbe_->kind = NameCompletionKind::MySqlHandlerIndex;
         const auto &name = command->name.front();
         nameCompletionProbe_->mysqlHandlerAlias =
-            canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
+            canonicalIdentifier(context_.dialect, name.text, name.quoted);
         nameCompletionProbe_->keywords = {"FIRST", "NEXT"};
       }
       const auto readExpression = [&] {

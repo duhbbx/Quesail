@@ -55,7 +55,7 @@ std::optional<Statement> SynapseParser::dialectStatement() {
     expect("OBJECT");
     eat("::");
     ddl.name = referencedName(NameCompletionKind::Table);
-    if (ddl.name.size() > 3 || astIdent(ddl.name.back().identifier).compare(0, 1, "#") == 0)
+    if (ddl.name.size() > 3 || ddl.name.back().text.compare(0, 1, "#") == 0)
       fail("Synapse RENAME OBJECT requires a permanent user table");
     expect("TO");
     auto &rename = ddl.actions.emplace_back();
@@ -88,7 +88,7 @@ bool SynapseParser::createDialectDdl(Statement &statement, DdlSyntax &ddl) {
   if (ddl.ifNotExists || ddl.orReplace || ddl.name.size() > 3)
     fail("Synapse dedicated pool CREATE TABLE takes a table name with at most two qualifiers");
   auto &layout = ddl.synapseTable.emplace();
-  const auto &table = astIdent(ddl.name.back().identifier);
+  const auto &table = ddl.name.back().text;
   const bool local = !table.empty() && table.front() == '#';
   if (local && (table.compare(0, 2, "##") == 0 || ddl.name.size() != 1))
     fail("Synapse supports only unqualified local temporary table names");
@@ -220,7 +220,7 @@ void SynapseParser::layoutOptions(BasicSynapseTable<NamePart> &layout) {
 void SynapseParser::validateColumnType(const BasicTypeSpec<QualifiedName> &type) {
   if (type.name.empty()) return;
   if (type.name.size() > 1) fail("Synapse dedicated pool does not support user-defined column types");
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   static const std::set<std::string_view> unsupported{"GEOGRAPHY", "GEOMETRY", "HIERARCHYID", "IMAGE", "NTEXT",
       "ROWVERSION", "SQL_VARIANT", "TEXT", "TIMESTAMP", "XML"};
   if (unsupported.count(name)) {

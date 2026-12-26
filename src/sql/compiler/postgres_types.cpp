@@ -66,7 +66,7 @@ void Parser::postgresAlterType(DdlSyntax &ddl) {
     if (completionNameAhead())
       for (const auto &part : ddl.name)
         nameCompletionProbe_->postgresTypeAttributeTarget.push_back(
-            canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
+            canonicalIdentifier(context_.dialect, part.text, part.quoted));
     return namePart();
   };
   const auto setBehavior = [&](Attribute &attribute) {

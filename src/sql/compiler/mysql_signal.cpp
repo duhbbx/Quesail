@@ -28,7 +28,7 @@ Statement Parser::mysqlSignalStatement() {
   } else if (!signal->resignal || (!at("SET") && !at(";") && current().kind != TokenKind::End)) {
     if (at("SET") || !nameToken()) fail("expected a SQLSTATE or a declared condition name");
     const auto condition = namePart();
-    signal->conditionName = astIdent(condition.identifier);
+    signal->conditionName = condition.text;
     signal->stateOrigin = condition.range;
   }
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"SET"};

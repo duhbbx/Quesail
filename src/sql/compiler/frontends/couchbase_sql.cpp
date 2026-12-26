@@ -65,11 +65,11 @@ std::optional<NamePart> CouchbaseSqlParser::namespaceName(bool systemAllowed) {
     const bool system = at("SYSTEM");
     if (system && !systemAllowed) fail("Couchbase scope and collection DDL uses the default namespace");
     const auto token = take();
-    name = {astIntern(system ? "system" : "default"), false, token.range};
+    name = {system ? "system" : "default", false, token.range};
     context_.identifierRanges.push_back(token.range);
   } else {
     name = namePart();
-    const auto &spelling = astIdent(name.identifier);
+    const auto &spelling = name.text;
     if (spelling != "default" && (!systemAllowed || spelling != "system"))
       fail(systemAllowed ? "Couchbase SQL++ namespace must be default or system"
                          : "Couchbase scope and collection DDL uses the default namespace");
@@ -490,7 +490,7 @@ ExprId CouchbaseSqlParser::expirationPath() {
     fail("Couchbase SQL++ META takes at most one expression");
   expect(".");
   const auto field = namePart();
-  if (astIdent(field.identifier) != "expiration") {
+  if (field.text != "expiration") {
     context_.report(DiagnosticCode::ExpectedToken, field.range,
                     "only META().expiration can be assigned in Couchbase SQL++ UPDATE");
     throw ParseFailure{};
@@ -591,7 +591,7 @@ void CouchbaseSqlParser::requireStaticOption(ExprId root) {
     work.pop_back();
     const auto &value = astExpr(id);
     const auto operation = value.kind == ExprKind::Call && value.name.size() == 1
-        ? builtinOperator(Dialect::CouchbaseSql, {astIdent(value.name.front().identifier)},
+        ? builtinOperator(Dialect::CouchbaseSql, {value.name.front().text},
                           {value.name.front().quoted}, value.operands.size()) : std::nullopt;
     const bool dynamicCall = operation && (operation->volatility != FunctionVolatility::Immutable ||
                                            operation->kind != RoutineKind::Scalar);
@@ -763,7 +763,7 @@ Statement CouchbaseSqlParser::indexDdl() {
     expect("ON");
     auto target = keyspace(NameCompletionKind::Relation, false);
     if (target.couchbaseSource->nameSpace &&
-        astIdent(target.couchbaseSource->nameSpace->identifier) == "system")
+        target.couchbaseSource->nameSpace->text == "system")
       fail("Couchbase SQL++ indexes require a collection in the default namespace");
     index.nameSpace = target.couchbaseSource->nameSpace;
     ddl.indexedTable = std::move(target.name);

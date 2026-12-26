@@ -40,14 +40,14 @@ ExprId MariaDbOracleParser::specializedValue() {
     const auto token = take();
     if (cstRecorder_ && token.range.end > token.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::LiteralExpression, token.range);
     return node({ExprKind::Call, token.range, "KEYWORD",
-                 {{astIntern("SYSDATE"), false, token.range}}, {}});
+                 {{"SYSDATE", false, token.range}}, {}});
   }
   return MariaDBParser::specializedValue();
 }
 
 void MariaDbOracleParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted ||
-      asciiUpper(astIdent(type.name.front().identifier)) != "NUMBER") return;
+      asciiUpper(type.name.front().text) != "NUMBER") return;
   for (const auto &argument : type.arguments)
     if (argument.kind != TokenKind::Number || argument.value.find_first_not_of("0123456789") != std::string::npos) {
       context_.report(DiagnosticCode::ExpectedToken, type.origin,
@@ -59,7 +59,7 @@ void MariaDbOracleParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &ty
 void MariaDbOracleParser::afterSelectFrom(SelectStatement &statement) {
   for (const auto &table : statement.tables) {
     if (table.name.size() != 1 || table.name.front().quoted ||
-        asciiUpper(astIdent(table.name.front().identifier)) != "DUAL") continue;
+        asciiUpper(table.name.front().text) != "DUAL") continue;
     const auto origin = table.name.front().range;
     if (statement.tables.size() != 1 || table.range.end != origin.end) {
       context_.report(DiagnosticCode::ExpectedToken, origin,

@@ -397,8 +397,6 @@ using SelectStatement =
 
 struct ParseArena {
   ParseArena();
-  IdentifierId intern(std::string value);
-  const std::string &identifier(IdentifierId id) const;
   ExprId add(Expr node);
   const Expr &expression(ExprId id) const;
   QueryId addQuery(SelectStatement query);
@@ -406,8 +404,6 @@ struct ParseArena {
   std::size_t queryCount() const { return queries_.size(); }
   std::size_t size() const { return expressions_.size() - 1; }
   Expr &mutableExpression(ExprId);
-  std::vector<std::string> identifiers_;
-  std::unordered_map<std::string, IdentifierId> identifierIds_;
   std::vector<Expr> expressions_;
   std::vector<SelectStatement> queries_;
   std::vector<SelectStatement> statements;
@@ -419,9 +415,6 @@ const ParseArena &requireParseArena(const Compilation &c);
 void releaseParseArena(Compilation &c) noexcept;
 
 namespace model_detail {
-inline const std::string &syntaxIdent(const Compilation &c, IdentifierId id) {
-  return requireParseArena(c).identifier(id);
-}
 inline const Expr &syntaxExpr(const Compilation &c, ExprId id) {
   return requireParseArena(c).expression(id);
 }

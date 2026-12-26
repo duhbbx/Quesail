@@ -269,7 +269,7 @@ void MariaDBParser::sequenceOptions(DdlSyntax &ddl, bool alter) {
       fail("typed sequences require MariaDB 11.5 or later", DiagnosticCode::UnsupportedVersion);
     take();
     auto type = typeSpec();
-    const auto base = asciiUpper(astIdent(type.name.back().identifier));
+    const auto base = asciiUpper(type.name.back().text);
     if (type.name.size() != 1 || type.name.front().quoted || !type.arguments.empty() ||
         (base != "TINYINT" && base != "SMALLINT" && base != "MEDIUMINT" && base != "INT" &&
          base != "INTEGER" && base != "BIGINT") ||
@@ -392,7 +392,7 @@ ExprId MariaDBParser::specializedValue() {
     }
     expect(")");
     Expr result{ExprKind::Call, {matchTok.range.begin, previous().range.end}, {},
-                {{astIntern("MATCH"), false, matchTok.range}}, std::move(operands)};
+                {{"MATCH", false, matchTok.range}}, std::move(operands)};
     result.mySqlFullText = mode;
     return node(std::move(result));
     }
@@ -411,7 +411,7 @@ ExprId MariaDBParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(fn.value)), false, fn.range}}, std::move(args)});
+                 {{asciiUpper(fn.value), false, fn.range}}, std::move(args)});
   }
   const auto completionAt = [&](std::size_t ahead) {
     return nameCompletionProbe_ && cursor_ + ahead < tokens_.size() &&

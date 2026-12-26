@@ -253,7 +253,7 @@ NamePart Parser::namePart(bool qualified) {
     while ((static_cast<unsigned char>(token.value[boundary]) & 0xc0) == 0x80) --boundary;
     token.value.resize(boundary);
   }
-  return {ensureParseArena(context_).intern(token.value), token.kind == TokenKind::Identifier,
+  return {token.value, token.kind == TokenKind::Identifier,
           token.range};
 }
 NamePart Parser::declaredAlias() {
@@ -296,7 +296,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
                                     : "at most four name components are supported",
            trinoPath || clickHousePath || dorisPath || oracleRecord ? DiagnosticCode::ResourceLimit : DiagnosticCode::UnsupportedSyntax);
     if (allowStar && eat("*")) {
-      name.push_back({ensureParseArena(context_).intern("*"), false, previous().range});
+      name.push_back({"*", false, previous().range});
       break;
     }
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::Dameng) &&
@@ -304,7 +304,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
         detail::hasOracleCollectionMethod(asciiUpper(current().value))) {
       std::vector<std::string> receiver;
       for (const auto &part : name)
-        receiver.push_back(canonicalIdentifier(context_.dialect, ensureParseArena(context_).identifier(part.identifier), part.quoted));
+        receiver.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
       const auto &names = context_.names;
       const ExternalSymbol *local = nullptr;
       if (names.localScope) {
@@ -320,7 +320,7 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
       if (local && local->oracleCollection) {
         const auto method = take();
         context_.identifierRanges.push_back(method.range);
-        name.push_back({ensureParseArena(context_).intern(method.value), false, method.range});
+        name.push_back({method.value, false, method.range});
         break;
       }
     }
@@ -349,7 +349,7 @@ void Parser::noteReferencedName(NameCompletionKind kind) {
 void Parser::noteTableColumn(const QualifiedName &table, const std::optional<NamePart> &alias) {
   if (table.empty() || !completionNameAhead()) return;
   const auto canonical = [&](const NamePart &name) {
-    return canonicalIdentifier(context_.dialect, ensureParseArena(context_).identifier(name.identifier), name.quoted);
+    return canonicalIdentifier(context_.dialect, name.text, name.quoted);
   };
   auto &site = *nameCompletionProbe_;
   site.kind = NameCompletionKind::TableColumn;
@@ -364,7 +364,7 @@ void Parser::noteTableColumn(const TableSource &table) {
   nameCompletionProbe_->informixRemoteRelation = location.server.has_value();
   if (location.database)
     nameCompletionProbe_->informixDatabase = canonicalIdentifier(
-        context_.dialect, ensureParseArena(context_).identifier(location.database->identifier), false);
+        context_.dialect, location.database->text, false);
 }
 
 void Parser::syntaxNode() {
@@ -394,7 +394,7 @@ void Parser::requireScalar(ExprId expression) {
   if (syntax.kind != ExprKind::Star || context_.options.extension == SqlExtension::DatabricksSql) return;
   if (postgresTriggerPredicate_ && syntax.name.size() == 2) {
     const auto &first = syntax.name.front();
-    const auto name = canonicalIdentifier(context_.dialect, ensureParseArena(context_).identifier(first.identifier), first.quoted);
+    const auto name = canonicalIdentifier(context_.dialect, first.text, first.quoted);
     if (name == "old" || name == "new") return;
   }
   fail("wildcard is only supported as a projection or a sole function argument",
@@ -488,12 +488,12 @@ QualifiedName Parser::collationName() {
   if ((dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) || dmlGrammar().mysql) &&
       current().kind == TokenKind::String) {
     const auto literal = take();
-    return {{ensureParseArena(context_).intern(literal.value), true, literal.range}};
+    return {{literal.value, true, literal.range}};
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && at("BINARY")) {
     const auto token = take();
     context_.identifierRanges.push_back(token.range);
-    return {{ensureParseArena(context_).intern(token.value), false, token.range}};
+    return {{token.value, false, token.range}};
   }
   return {namePart()};
 }
@@ -932,7 +932,7 @@ const RoutineDefinition *Parser::oracleAssociativeType(const QualifiedName &type
       context_.names.routines.empty()) return nullptr;
   std::vector<std::string> spelling;
   for (const auto &part : type)
-    spelling.push_back(canonicalIdentifier(context_.dialect, ensureParseArena(context_).identifier(part.identifier), part.quoted));
+    spelling.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
   const auto &routines = context_.names.routines;
   for (std::size_t i = 0; i < routines.size(); ++i) {
     if ((i & 255u) == 0) checkStop(context_);
@@ -996,7 +996,7 @@ ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
     CallArgumentSite site{{}, index, usedNames, procedure, association};
     for (const auto &part : routine)
       site.routine.push_back(canonicalIdentifier(context_.dialect,
-          ensureParseArena(context_).identifier(part.identifier), part.quoted));
+          part.text, part.quoted));
     if (!procedure && index == 1 && context_.options.extension == SqlExtension::DuckDb)
       nameCompletionProbe_->duckDbLambdaArgument = duckDbLambdaFunction(site.routine);
     nameCompletionProbe_->callArgument = std::move(site);
@@ -1004,7 +1004,7 @@ ExprId Parser::callArgument(const QualifiedName &routine, std::size_t index,
   if (association) {
     const auto parameter = namePart();
     const auto spelling = canonicalIdentifier(context_.dialect,
-        ensureParseArena(context_).identifier(parameter.identifier), parameter.quoted);
+        parameter.text, parameter.quoted);
     if (!usedNames.insert(spelling).second)
       fail("duplicate named routine argument " + spelling);
     const auto notation = take().value;
@@ -1022,7 +1022,7 @@ ExprId Parser::functionArgument(const QualifiedName &name,std::size_t index) {
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && name.size() >= 2 && eat("DEFAULT"))
     return node({ExprKind::Default, previous().range, {}, {}, {}});
   if (!dmlGrammar().mysql || name.size()!=1 || name.front().quoted) return expression();
-  const auto function=asciiUpper(ensureParseArena(context_).identifier(name.front().identifier));
+  const auto function=asciiUpper(name.front().text);
   const bool offset=(function=="NTILE" && index==0) ||
       ((function=="LAG" || function=="LEAD") && index==1);
   if (dialectParserTraits(context_.dialect).hasMySqlCoreOffsetLimit && offset) {
@@ -1211,7 +1211,7 @@ ExprId Parser::primary() {
       for (const auto &column : owner.definitions) {
         if (mysqlIndexDefiningTable_ && column.identity == IdentityKind::AutoIncrement) continue;
         site.mysqlInlineIndexColumns.push_back(canonicalIdentifier(context_.dialect,
-            ensureParseArena(context_).identifier(column.name.identifier), column.name.quoted));
+            column.name.text, column.name.quoted));
       }
     site.mysqlIndexExpression = true;
     site.tiDbPartialIndexColumn = tiDbPartialIndex_ != nullptr;
@@ -1278,7 +1278,7 @@ ExprId Parser::primary() {
       at("(", 1) && (at("JSON_EXISTS") || at("JSON_VALUE") || at("JSON_QUERY"))) {
     const auto function = take();
     expect("(");
-    return postgresJsonFunction({{ensureParseArena(context_).intern(function.value), false, function.range}}, function.range.begin);
+    return postgresJsonFunction({{function.value, false, function.range}}, function.range.begin);
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Db2))
     if (const auto value = readDb2Register()) return *value;
@@ -1513,7 +1513,7 @@ ExprId Parser::primary() {
       token.kind == TokenKind::Parameter && !token.value.empty() && token.value.front() == ':') {
     take();
     expect(".");
-    QualifiedName rowField{{ensureParseArena(context_).intern(token.value), false, token.range}, namePart(true)};
+    QualifiedName rowField{{token.value, false, token.range}, namePart(true)};
     const auto end = rowField.back().range.end;
     return node({ExprKind::Parameter, {token.range.begin, end}, token.value, std::move(rowField), {}});
   }
@@ -1543,7 +1543,7 @@ ExprId Parser::primary() {
     const auto value = node(std::move(null));
     BasicTypeSpec<QualifiedName> type;
     type.origin = token.range;
-    type.name.push_back({ensureParseArena(context_).intern("BOOLEAN"), false, token.range});
+    type.name.push_back({"BOOLEAN", false, token.range});
     Expr result;
     result.kind = ExprKind::Cast;
     result.range = token.range;
@@ -1572,7 +1572,7 @@ ExprId Parser::primary() {
     Expr call{ExprKind::Call,
          {part.range.begin, previous().range.end},
          "",
-         {{ensureParseArena(context_).intern(asciiUpper(part.value)), false, part.range}},
+         {{asciiUpper(part.value), false, part.range}},
          {id}};
     call.openGaussIncomingValue = openGaussValues;
     const auto result = node(std::move(call));
@@ -1584,7 +1584,7 @@ ExprId Parser::primary() {
     if ((dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer)) &&
         word=="USER") {
       const auto part=take();
-      return node({ExprKind::Call,part.range,"KEYWORD",{{ensureParseArena(context_).intern(word),false,part.range}}, {}});
+      return node({ExprKind::Call,part.range,"KEYWORD",{{word,false,part.range}}, {}});
     }
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && word=="CURRENT_TIME")
       fail("SQL Server does not have a bare CURRENT_TIME expression in this parser profile");
@@ -1594,7 +1594,7 @@ ExprId Parser::primary() {
          (word == "CURRENT_CATALOG" || word == "CURRENT_ROLE" || word == "CURRENT_SCHEMA")) ||
         (dialectParserTraits(context_.dialect).hasMonetDbParserRules && word == "CURRENT_SCHEMA")) {
       const auto part=take();
-      return node({ExprKind::Call,part.range,"KEYWORD",{{ensureParseArena(context_).intern(word),false,part.range}}, {}});
+      return node({ExprKind::Call,part.range,"KEYWORD",{{word,false,part.range}}, {}});
     }
     // UTC keyword forms permit omitted parentheses. CURDATE/CURTIME/NOW
     // also occur in native productions, but their function-name lexer tokens
@@ -1603,14 +1603,14 @@ ExprId Parser::primary() {
         (word=="UTC_DATE" || word=="UTC_TIME" || word=="UTC_TIMESTAMP")) {
       const auto part=take();
       return node({ExprKind::Call,part.range,"",
-                   {{ensureParseArena(context_).intern(word),false,part.range}}, {}});
+                   {{word,false,part.range}}, {}});
     }
     if (timeOrSessionValue(context_.dialect, word, ddlGrammar().oracle, at(".", 1))) {
       const auto token = take();
       return node({ExprKind::Call,
                    token.range,
                    "KEYWORD",
-                   {{ensureParseArena(context_).intern(word), false, token.range}},
+                   {{word, false, token.range}},
                    {}});
     }
   }
@@ -1619,7 +1619,7 @@ ExprId Parser::primary() {
     expect("(");
     expect(")");
     return node({ExprKind::Call, {function.range.begin, previous().range.end}, "",
-                 {{ensureParseArena(context_).intern(function.value), false, function.range}}, {}});
+                 {{function.value, false, function.range}}, {}});
   }
   if (dmlGrammar().mysql && at("INSERT") && !at("(",1))
     fail("INSERT string function requires an opening parenthesis",DiagnosticCode::ExpectedToken);
@@ -1637,14 +1637,14 @@ ExprId Parser::primary() {
     if (columnTest) {
       if (completionNameAhead()) nameCompletionProbe_->sqlServerTriggerColumn = true;
       const auto column = namePart();
-      syntax->column = canonicalIdentifier(context_.dialect, ensureParseArena(context_).identifier(column.identifier), column.quoted);
+      syntax->column = canonicalIdentifier(context_.dialect, column.text, column.quoted);
       syntax->columnOrigin = column.range;
       if (at(".") || at(","))
         fail("UPDATE requires one unqualified trigger column", DiagnosticCode::InvalidQueryShape);
     }
     expect(")");
     Expr call{ExprKind::Call, {function.range.begin, previous().range.end}, "",
-              {{ensureParseArena(context_).intern(asciiUpper(function.value)), false, function.range}}, {}};
+              {{asciiUpper(function.value), false, function.range}}, {}};
     call.sqlServerTriggerTest = std::move(syntax);
     return node(std::move(call));
   }
@@ -1664,21 +1664,21 @@ ExprId Parser::primary() {
     QualifiedName name;
     if(sqlServerKeywordFunction || oracleKeywordCall) {
       const auto part=take();context_.identifierRanges.push_back(part.range);
-      name.push_back({ensureParseArena(context_).intern(part.value),false,part.range});
+      name.push_back({part.value,false,part.range});
     }
-    else if(mysqlKeywordCall) {const auto part=take();name.push_back({ensureParseArena(context_).intern(asciiUpper(part.value)),false,part.range});}
+    else if(mysqlKeywordCall) {const auto part=take();name.push_back({asciiUpper(part.value),false,part.range});}
     else if (postgresFunction && !nameToken()) name.push_back(namePart(true));
     else name=qualifiedName(true, NameCompletionKind::None, true);
     if (isDorisGrammar(context_.options.extension) && name.size() > 4 &&
-        (at("(") || (!name.back().quoted && ensureParseArena(context_).identifier(name.back().identifier) == "*")))
+        (at("(") || (!name.back().quoted && name.back().text == "*")))
       fail("Doris 的扩展限定名仅适用于 STRUCT 列的字段访问", DiagnosticCode::UnsupportedSyntax);
     if (context_.options.extension == SqlExtension::ClickHouse && name.size() > 4 &&
-        (at("(") || (!name.back().quoted && ensureParseArena(context_).identifier(name.back().identifier) == "*")))
+        (at("(") || (!name.back().quoted && name.back().text == "*")))
       fail("extended ClickHouse qualification is only supported for field paths", DiagnosticCode::UnsupportedSyntax);
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && at("@") &&
         (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::Dameng)) {
       const auto &member = name.back();
-      const auto value = canonicalIdentifier(context_.dialect, ensureParseArena(context_).identifier(member.identifier), member.quoted);
+      const auto value = canonicalIdentifier(context_.dialect, member.text, member.quoted);
       if (context_.options.extension == SqlExtension::Dameng || name.size() < 2 || !isOracleSequenceMember(value)) {
         Expr remote;
         remote.kind = ExprKind::OracleRemoteCall;
@@ -1701,7 +1701,7 @@ ExprId Parser::primary() {
              DiagnosticCode::UnsupportedSyntax);
       take();
       const auto owner = canonicalIdentifier(context_.dialect,
-          ensureParseArena(context_).identifier(name.front().identifier), name.front().quoted);
+          name.front().text, name.front().quoted);
       if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
         nameCompletionProbe_->oracleCursorForAttribute = owner;
       if (at("BULK_ROWCOUNT") || at("BULK_EXCEPTIONS")) {
@@ -1753,21 +1753,21 @@ ExprId Parser::primary() {
       if (const auto *type = oracleAssociativeType(name))
         return oracleAssociativeExpression(std::move(name), token.range.begin, *type);
       if (postgresSpecial) {
-        const auto word=asciiUpper(ensureParseArena(context_).identifier(name.front().identifier));
+        const auto word=asciiUpper(name.front().text);
         static const std::unordered_set<std::string> calls={"COALESCE","NULLIF","GREATEST","LEAST","GROUPING","SUBSTRING","TRIM"};
         if (word == "NORMALIZE" || word == "OVERLAY" || word == "POSITION" || word == "JSON_ARRAYAGG" || word == "JSON_OBJECTAGG" || word == "JSON_OBJECT" || word == "JSON_ARRAY") return postgresKeywordFunction(std::move(name), token.range.begin, word);
         if (!calls.count(word)) fail("this PostgreSQL keyword function requires a specialized expression grammar",DiagnosticCode::UnsupportedSyntax);
-      } else if (lexerDialectTraits(context_.dialect).isSparkSql && name.size() == 1 && !name.front().quoted && asciiUpper(ensureParseArena(context_).identifier(name.front().identifier)) == "OVERLAY") return postgresKeywordFunction(std::move(name), token.range.begin, "OVERLAY");
-      if (!name.back().quoted && ensureParseArena(context_).identifier(name.back().identifier) == "*")
+      } else if (lexerDialectTraits(context_.dialect).isSparkSql && name.size() == 1 && !name.front().quoted && asciiUpper(name.front().text) == "OVERLAY") return postgresKeywordFunction(std::move(name), token.range.begin, "OVERLAY");
+      if (!name.back().quoted && name.back().text == "*")
         fail("wildcard cannot be called");
       if (name.size() == 1 && !name.front().quoted &&
-          asciiUpper(ensureParseArena(context_).identifier(name.front().identifier)) == "TRIM" &&
+          asciiUpper(name.front().text) == "TRIM" &&
           hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::StandardTrim))
         return sqlTrim(token.range.begin);
-      if (((syntaxDialectTraits(context_.dialect).isMySql && (context_.options.extension == SqlExtension::None || isOlapExtension(context_.options.extension))) || dialectParserTraits(context_.dialect).hasH2ParserRules) && name.size() == 1 && !name.front().quoted && asciiUpper(ensureParseArena(context_).identifier(name.front().identifier)) == "GROUP_CONCAT") return mysqlOrderedAggregate(std::move(name), token.range.begin, false);
+      if (((syntaxDialectTraits(context_.dialect).isMySql && (context_.options.extension == SqlExtension::None || isOlapExtension(context_.options.extension))) || dialectParserTraits(context_.dialect).hasH2ParserRules) && name.size() == 1 && !name.front().quoted && asciiUpper(name.front().text) == "GROUP_CONCAT") return mysqlOrderedAggregate(std::move(name), token.range.begin, false);
       if (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary && context_.options.extension == SqlExtension::None &&
           name.size() == 1 && !name.front().quoted &&
-          asciiUpper(ensureParseArena(context_).identifier(name.front().identifier)) == "CONVERT") {
+          asciiUpper(name.front().text) == "CONVERT") {
         const auto base = expression();
         if (ensureParseArena(context_).expression(base).kind == ExprKind::Star)
           fail("CONVERT requires a scalar expression");
@@ -1782,7 +1782,7 @@ ExprId Parser::primary() {
       }
       if (dialectParserTraits(context_.dialect).supportsMySqlOrMariaDbBinary &&
           name.size() == 1 && !name.front().quoted) {
-        const auto spelling = asciiUpper(ensureParseArena(context_).identifier(name.front().identifier));
+        const auto spelling = asciiUpper(name.front().text);
         if (mySqlJsonAggregate({context_.dialect, context_.options.extension}, spelling)) {
           if (!mySqlJsonAggregateAvailable(context_.dialect, context_.options))
             fail(spelling + " is unavailable in the selected database version", DiagnosticCode::UnsupportedVersion);
@@ -1794,17 +1794,17 @@ ExprId Parser::primary() {
       }
       if (dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension == SqlExtension::None &&
           name.size() == 1 && !name.front().quoted &&
-          asciiUpper(ensureParseArena(context_).identifier(name.front().identifier)) == "JSON_VALUE")
+          asciiUpper(name.front().text) == "JSON_VALUE")
         return mySqlJsonValue(std::move(name), token.range.begin);
       if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && name.size() == 1 && !name.front().quoted &&
-          asciiUpper(ensureParseArena(context_).identifier(name.front().identifier)) == "LISTAGG")
+          asciiUpper(name.front().text) == "LISTAGG")
         return oracleListAgg(std::move(name), token.range.begin);
       if (dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension == SqlExtension::None &&
           name.size() == 1 && !name.front().quoted && (at("*") || at("ALL") || at("DISTINCT")) &&
-          extremumName(asciiUpper(ensureParseArena(context_).identifier(name.front().identifier))))
+          extremumName(asciiUpper(name.front().text)))
         fail("GREATEST and LEAST require a list of scalar values");
       if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && name.size()==1 && !name.front().quoted) {
-        const auto function=asciiUpper(ensureParseArena(context_).identifier(name.front().identifier));
+        const auto function=asciiUpper(name.front().text);
         if (extremumName(function) && context_.options.extension == SqlExtension::None) {
           if (!context_.options.sqlServerAtLeast(16))
             fail(function + " requires SQL Server 2022 or later", DiagnosticCode::UnsupportedVersion);
@@ -1855,12 +1855,12 @@ ExprId Parser::primary() {
       std::vector<ExprId> args;
       if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && context_.options.extension == SqlExtension::None &&
           name.size() == 1 && !name.front().quoted && (at("DISTINCT") || at("ALL")) &&
-          asciiUpper(ensureParseArena(context_).identifier(name.front().identifier)) == "LNNVL")
+          asciiUpper(name.front().text) == "LNNVL")
         fail("LNNVL expects a condition without an aggregate quantifier");
       const bool distinct = eat("DISTINCT") || (dmlGrammar().mysql && eat("DISTINCTROW"));
       if (distinct && at("ALL")) {
         if (name.size()!=1 || name.front().quoted ||
-            !builtinAcceptsDistinctAll(context_.dialect,ensureParseArena(context_).identifier(name.front().identifier)))
+            !builtinAcceptsDistinctAll(context_.dialect,name.front().text))
           fail("DISTINCT ALL is unavailable for this function/dialect");
         take();
       }
@@ -1870,7 +1870,7 @@ ExprId Parser::primary() {
       if (all && (at("DISTINCT") || at("DISTINCTROW")))
         fail("function quantifier cannot combine DISTINCT and ALL");
       const auto nativeName=name.size()==1 && !name.front().quoted?
-          asciiUpper(ensureParseArena(context_).identifier(name.front().identifier)):std::string{};
+          asciiUpper(name.front().text):std::string{};
       if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && (distinct || all || at("*"))) {
         const DialectProfile profile{context_.dialect, context_.options.extension};
         if ((profile.extension == SqlExtension::None || profile.extension == SqlExtension::Dameng) &&
@@ -1888,9 +1888,9 @@ ExprId Parser::primary() {
       } visibility{lambdaVisibleFrom_, lambdaVisibleFrom_};
       const bool arrayLambda = context_.options.extension == SqlExtension::ClickHouse &&
           name.size() == 1 && !name.front().quoted &&
-          detail::isClickHouseArrayFunction(ensureParseArena(context_).identifier(name.front().identifier)) && clickHouseLambdaAhead();
+          detail::isClickHouseArrayFunction(name.front().text) && clickHouseLambdaAhead();
       if (context_.options.extension == SqlExtension::DuckDb && !lambdaScopes_.empty() && !name.empty()) {
-        const auto &function = ensureParseArena(context_).identifier(name.back().identifier);
+        const auto &function = name.back().text;
         for (std::size_t count : {0u, 1u, 2u}) {
           const auto builtin = builtinOperator(referenceEngineDialect(CoreReferenceEngine::Postgres), {function}, {false}, count);
           if (builtin && builtin->kind == RoutineKind::Aggregate) {
@@ -2128,7 +2128,7 @@ ExprId Parser::primary() {
         std::vector<std::string> spelling;
         std::vector<bool> quoted;
         for (const auto &part:name) {
-          spelling.push_back(canonicalIdentifier(context_.dialect,ensureParseArena(context_).identifier(part.identifier),part.quoted));
+          spelling.push_back(canonicalIdentifier(context_.dialect,part.text,part.quoted));
           quoted.push_back(part.quoted);
         }
         const auto op=builtinOperator(context_.model.sourceProfile(),spelling,quoted,args.size());
@@ -2148,7 +2148,7 @@ ExprId Parser::primary() {
         // turning it into DISTINCT or a spurious identifier operand.
       }
       if (dmlGrammar().mysql && name.size()==1 && !name.front().quoted) {
-        const auto function=asciiUpper(ensureParseArena(context_).identifier(name.front().identifier));
+        const auto function=asciiUpper(name.front().text);
         if (function=="INSERT" && args.size()!=4)
           fail("INSERT string function requires four expressions",DiagnosticCode::ExpectedToken);
         const bool bit=function=="BIT_AND" || function=="BIT_OR" || function=="BIT_XOR";
@@ -2211,8 +2211,7 @@ ExprId Parser::primary() {
       call.windowNullTreatment = innerNullTreatment;
       return node(std::move(call));
     }
-    const auto kind = !name.back().quoted && ensureParseArena(context_).identifier(
-                                                 name.back().identifier) == "*"
+    const auto kind = !name.back().quoted && name.back().text == "*"
                           ? ExprKind::Star
                           : ExprKind::Name;
     const auto symbol = kind == ExprKind::Name && !lambdaScopes_.empty() ? lambdaReference(name) : 0;
@@ -2257,11 +2256,11 @@ ExprId Parser::mySqlCharsetConversion(ExprId base, std::size_t begin, BasicTypeS
   const bool usingCharset = type.name.empty();
   if (usingCharset) {
     type.origin = target.range;
-    type.name.push_back({ensureParseArena(context_).intern(charset == "binary" ? "BINARY" : "CHAR"), false, target.range});
+    type.name.push_back({charset == "binary" ? "BINARY" : "CHAR", false, target.range});
   }
   Expr result{ExprKind::Convert, {begin, previous().range.end},
               usingCharset ? "CONVERT USING" : "CAST CHARACTER SET",
-              {{ensureParseArena(context_).intern(target.value), target.kind != TokenKind::Word, target.range}}, {base}}; if (cstRecorder_) { if (!usingCharset && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
+              {{target.value, target.kind != TokenKind::Word, target.range}}, {base}}; if (cstRecorder_) { if (!usingCharset && type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
   result.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
   return node(std::move(result));
 }
@@ -2274,14 +2273,14 @@ ExprId Parser::castType(ExprId base, std::size_t begin, bool closeParenthesis) {
   }
   if(dmlGrammar().mysql && (at("SIGNED") || at("UNSIGNED"))) {
     const auto token=take();type.origin=token.range;
-    type.name.push_back({ensureParseArena(context_).intern(asciiUpper(token.value)),false,token.range});
+    type.name.push_back({asciiUpper(token.value),false,token.range});
     explicitInteger = eat("INTEGER") || eat("INT");
     if (explicitInteger) type.origin.end = previous().range.end;
     else if (mysqlIndexCast_ && mysqlIndexCast_->begin == begin && completionNameAhead() && !at("INTEGER", 1))
       nameCompletionProbe_->keywords = {"INTEGER"};
   } else type=typeSpec();
   if (closeParenthesis && dmlGrammar().mysql && type.name.size() == 1 && !type.name.front().quoted &&
-      asciiUpper(ensureParseArena(context_).identifier(type.name.front().identifier)) == "CHAR") {
+      asciiUpper(type.name.front().text) == "CHAR") {
     while (eat("BINARY") || eat("UNICODE") || eat("ASCII")) {}
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"CHARACTER SET", "CHARSET"};
     if (eat("CHARACTER")) {
@@ -2333,7 +2332,7 @@ ExprId Parser::sqlServerFullTextPredicate(QualifiedName name, std::size_t begin)
     nameCompletionProbe_->sqlServerFullText = site;
     for (const auto &part : firstColumn)
       nameCompletionProbe_->sqlServerFullTextFirstColumn.push_back(
-          canonicalIdentifier(context_.dialect, ensureParseArena(context_).identifier(part.identifier), part.quoted));
+          canonicalIdentifier(context_.dialect, part.text, part.quoted));
   };
   const auto column = [&](Site site, bool allowWildcard) {
     complete(site);
@@ -2346,7 +2345,7 @@ ExprId Parser::sqlServerFullTextPredicate(QualifiedName name, std::size_t begin)
         if (parts.size() == 5)
           fail("SQL Server full-text column references support at most five name components");
         if (allowWildcard && eat("*")) {
-          parts.push_back({ensureParseArena(context_).intern("*"), false, previous().range});
+          parts.push_back({"*", false, previous().range});
           return node({ExprKind::Star, {start, previous().range.end}, "", std::move(parts), {}});
         }
         parts.push_back(namePart(true));

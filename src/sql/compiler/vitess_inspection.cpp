@@ -134,7 +134,7 @@ std::optional<Statement> VitessParser::vitessShow() {
   } else if (form->target == ShowTarget::Route && (eat("FROM") || eat("IN"))) {
     const auto keyspace = namePart();
     auto route = std::make_shared<VitessRoutingTarget>();
-    route->written = route->keyspace = astIdent(keyspace.identifier);
+    route->written = route->keyspace = keyspace.text;
     route->origin = keyspace.range;
     command->route = std::move(route);
   } else if (form->target == ShowTarget::Migration) {

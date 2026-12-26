@@ -41,7 +41,7 @@ bool exprContainsPostgresAggregate(const Compilation &c, ExprId id, std::size_t 
     if (expr.withinGroup || expr.aggregateInputOrder) return true;
     if (!expr.name.empty()) {
       const auto &last = expr.name.back();
-      const auto upper = asciiUpper(compilationIdent(c, last.identifier));
+      const auto upper = asciiUpper(last.text);
       if (isPostgresAggregateFunctionName(upper)) return true;
     }
   }

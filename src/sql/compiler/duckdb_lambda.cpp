@@ -50,10 +50,10 @@ bool Parser::duckDbLambdaAhead() const {
 }
 std::uint32_t Parser::lambdaReference(const QualifiedName &name) const {
   if (name.empty()) return 0;
-  const auto &wanted = astIdent(name.front().identifier);
+  const auto &wanted = name.front().text;
   for (auto index = lambdaScopes_.size(); index > lambdaVisibleFrom_; --index)
     for (const auto &parameter : lambdaScopes_[index - 1])
-      if (astIdent(parameter.name.identifier) == wanted) return parameter.symbol;
+      if (parameter.name.text == wanted) return parameter.symbol;
   return 0;
 }
 void Parser::noteLambdaLocals() {
@@ -64,7 +64,7 @@ void Parser::noteLambdaLocals() {
   std::unordered_set<std::string> seen;
   for (auto index = lambdaScopes_.size(); index > lambdaVisibleFrom_; --index)
     for (const auto &parameter : lambdaScopes_[index - 1]) {
-      const auto &name = astIdent(parameter.name.identifier);
+      const auto &name = parameter.name.text;
       if (seen.insert(name).second) locals.push_back(name);
     }
 }
@@ -84,7 +84,7 @@ ExprId Parser::lambdaExpression() {
       fail(arrow ? "ClickHouse lambda parameter limit exceeded" : "DuckDB lambda parameter limit exceeded",
            DiagnosticCode::ResourceLimit);
     auto name = namePart();
-    const auto &spelling = astIdent(name.identifier);
+    const auto &spelling = name.text;
     if (!names.insert(arrow ? spelling : asciiUpper(spelling)).second) {
       context_.report(DiagnosticCode::DuplicateAlias, name.range,
                       arrow ? "duplicate ClickHouse lambda parameter" : "duplicate DuckDB lambda parameter");

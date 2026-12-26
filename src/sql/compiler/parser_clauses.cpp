@@ -215,14 +215,14 @@ std::optional<NamePart> Parser::alias(bool isTable) {
                     dialectParserTraits(context_.dialect).hasImpalaStringPath) && current().kind==TokenKind::String) {
       const auto token=take();
       if(token.value.empty())fail("empty string aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
-      return NamePart{astIntern(token.value),true,token.range};
+      return NamePart{token.value,true,token.range};
     }
     return namePart();
   };
   if (eat("AS")) {
     if (isTable && !tableAliasWithAS())
       fail("AS is not allowed for table aliases in this dialect");
-    if (isTable) { if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && (at("NATURAL") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("OUTER") || at("CROSS"))) { const auto kw = take(); return emitAlias(NamePart{astIntern(kw.value), false, kw.range}); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return emitAlias(NamePart{astIntern(kw.value), false, kw.range}); } return emitAlias(declaredAlias()); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return emitAlias(NamePart{astIntern(kw.value), false, kw.range}); }
+    if (isTable) { if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && (at("NATURAL") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("OUTER") || at("CROSS"))) { const auto kw = take(); return emitAlias(NamePart{kw.value, false, kw.range}); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return emitAlias(NamePart{kw.value, false, kw.range}); } return emitAlias(declaredAlias()); } if (context_.options.extension == SqlExtension::DatabricksSql && at("WINDOW")) { const auto kw = take(); return emitAlias(NamePart{kw.value, false, kw.range}); }
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres))
       return emitAlias(namePart(true));
     return emitAlias(aliasName());
@@ -272,7 +272,7 @@ void Parser::defaultNamedTableReference(TableSource &table, bool allowWildcard, 
     table.name.push_back(namePart());
     expect(".");
     const auto gap = current().range.begin;
-    table.name.push_back({astIntern(""), false, {gap, gap}});
+    table.name.push_back({"", false, {gap, gap}});
     expect(".");
     noteReferencedName(role);
     table.name.push_back(namePart(true));
@@ -779,7 +779,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       };
       input.query = storeInner();
       input.range = group;
-      input.alias = NamePart{astIntern("__quesail_query_result"), false, {}};
+      input.alias = NamePart{"__quesail_query_result", false, {}};
       s.mySqlQueryGroup = MySqlQueryGroup{group, 0, tailBoundary};
       s.mysqlSelectInto = into;
       s.mysqlFileOutput = file;

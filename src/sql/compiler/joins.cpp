@@ -101,11 +101,11 @@ TableSource Parser::postgresFunctionSource(PostgresRowFunction kind) {
     const auto ordinal=take().range;
     if (cstRecorder_ && ordinal.end > ordBegin)
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {ordBegin, ordinal.end});
-    source.ordinalityColumn=NamePart{astIntern("ordinality"),false,ordinal};
+    source.ordinalityColumn=NamePart{"ordinality",false,ordinal};
   }
   source.alias=alias(true);
   source.inferredFunctionAlias=!source.alias;
-  const NamePart defaultName{astIntern(unnest?"unnest":"generate_series"),false,location};
+  const NamePart defaultName{unnest?"unnest":"generate_series",false,location};
   auto field=source.alias.value_or(defaultName);
   if (source.alias && eat("(")) {
     field=declaredAlias();
@@ -140,7 +140,7 @@ bool Parser::postgresMultiUnnest(ExprId call) {
       expression.name.size() != 1 || expression.operands.size() < 2 || expression.distinct ||
       expression.aggregateInputOrder || expression.withinGroup || expression.window) return false;
   const auto &part = expression.name.front();
-  if (canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted) != "unnest")
+  if (canonicalIdentifier(context_.dialect, part.text, part.quoted) != "unnest")
     return false;
   if (expression.operands.size() > std::min<std::size_t>(64, context_.options.limits.columnsPerQuery))
     fail("UNNEST array count exceeds the local limit", DiagnosticCode::ResourceLimit);
@@ -387,7 +387,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     implicitRowSource(source, *aliases);
     if (source.alias || !source.name.empty()) {
       const auto &name = source.alias ? *source.alias : source.name.back();
-      aliases->insert(asciiUpper(astIdent(name.identifier)));
+      aliases->insert(asciiUpper(name.text));
     }
   }
   source.sourceLateralKeyword |= lateralKeyword;
@@ -661,7 +661,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       auto &rightTable = s.tables.at(s.relations.at(r.right - 1).table);
       if (!rightTable.alias) {
         const auto tok = take();
-        rightTable.alias = NamePart{astIntern(tok.value), false, tok.range};
+        rightTable.alias = NamePart{tok.value, false, tok.range};
       }
     }
     const auto &rightRelation = s.relations[r.right - 1];

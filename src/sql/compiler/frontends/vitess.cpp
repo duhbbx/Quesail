@@ -109,7 +109,7 @@ Statement VitessParser::useTarget() {
   expect("USE");
   const auto name = namePart();
   auto target = std::make_shared<VitessRoutingTarget>();
-  target->written = astIdent(name.identifier);
+  target->written = name.text;
   target->origin = name.range;
   if (target->written.empty()) fail("Vitess USE requires a nonempty routing target");
   Statement statement;

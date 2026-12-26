@@ -343,7 +343,7 @@ void Parser::requireNamedWindows() const {
 }
 std::string Parser::windowName(const NamePart &part) const {
   auto value = canonicalIdentifier(
-      context_.dialect, astIdent(part.identifier), part.quoted);
+      context_.dialect, part.text, part.quoted);
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool sqlServerIgnoreCase = syn.isSqlServer &&
       !context_.options.sqlServerCaseSensitiveIdentifiers.value_or(
@@ -692,13 +692,13 @@ Parser::windowCallModifiers(ExprId base) {
     std::vector<std::string> name;
     std::vector<bool> quoted;
     for (const auto &part : call.name) {
-      name.push_back(canonicalIdentifier(dialect, astIdent(part.identifier), part.quoted));
+      name.push_back(canonicalIdentifier(dialect, part.text, part.quoted));
       quoted.push_back(part.quoted);
     }
     function = builtinOperator(dialect, name, quoted, call.operands.size());
     const auto synLocal = syntaxDialectTraits(DialectProfile{dialect, context_.options.extension});
     if (!function && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::BigQuery || synLocal.isH2 || synLocal.isTrino) && call.name.size() == 1 && !call.name.front().quoted) {
-      const auto upper = asciiUpper(astIdent(call.name.front().identifier));
+      const auto upper = asciiUpper(call.name.front().text);
       if (windowSupportsNullTreatment(dialect, upper) ||
           (context_.options.extension == SqlExtension::BigQuery &&
            (upper == "ARRAY_AGG" || upper == "ANY_VALUE" || upper == "STRING_AGG" ||
@@ -710,17 +710,17 @@ Parser::windowCallModifiers(ExprId base) {
     }
   }
   const bool bqNullOk = context_.options.extension == SqlExtension::BigQuery && call.kind == ExprKind::Call && call.name.size() == 1 && !call.name.front().quoted &&
-                        (windowSupportsNullTreatment(dialect, asciiUpper(astIdent(call.name.front().identifier))) ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "ARRAY_AGG" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "ANY_VALUE" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "STRING_AGG" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "PERCENTILE_CONT" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "PERCENTILE_DISC" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "SUM" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "AVG" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "MIN" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "MAX" ||
-                         asciiUpper(astIdent(call.name.front().identifier)) == "COUNT");
+                        (windowSupportsNullTreatment(dialect, asciiUpper(call.name.front().text)) ||
+                         asciiUpper(call.name.front().text) == "ARRAY_AGG" ||
+                         asciiUpper(call.name.front().text) == "ANY_VALUE" ||
+                         asciiUpper(call.name.front().text) == "STRING_AGG" ||
+                         asciiUpper(call.name.front().text) == "PERCENTILE_CONT" ||
+                         asciiUpper(call.name.front().text) == "PERCENTILE_DISC" ||
+                         asciiUpper(call.name.front().text) == "SUM" ||
+                         asciiUpper(call.name.front().text) == "AVG" ||
+                         asciiUpper(call.name.front().text) == "MIN" ||
+                         asciiUpper(call.name.front().text) == "MAX" ||
+                         asciiUpper(call.name.front().text) == "COUNT");
   const bool knownFunction = bqNullOk || (function && function->kind == RoutineKind::Window &&
                              windowSupportsNullTreatment(dialect, function->name));
   const bool innerNullOk = knownFunction && (context_.options.extension == SqlExtension::Redshift || context_.options.extension == SqlExtension::StarRocks);
@@ -765,8 +765,8 @@ Parser::windowCallModifiers(ExprId base) {
   }
   const bool h2ExtremumNulls = syn.isH2 && call.kind == ExprKind::Call && call.name.size() == 1 &&
       !call.name.front().quoted &&
-      (asciiUpper(astIdent(call.name.front().identifier)) == "LEAST" ||
-       asciiUpper(astIdent(call.name.front().identifier)) == "GREATEST");
+      (asciiUpper(call.name.front().text) == "LEAST" ||
+       asciiUpper(call.name.front().text) == "GREATEST");
   if (windowNullTreatmentAhead()) {
     if (mode) fail("use one window NULL treatment");
     if (status == FeatureStatus::RequiresNewerVersion) {
@@ -787,8 +787,8 @@ Parser::windowCallModifiers(ExprId base) {
     if (mode) noteWindowModifiers({"OVER"});
     const bool sparkAgg = lexerDialectTraits(context_.dialect).isSparkSql &&
         call.name.size() == 1 && !call.name.front().quoted &&
-        (asciiUpper(astIdent(call.name.front().identifier)) == "FIRST" ||
-         asciiUpper(astIdent(call.name.front().identifier)) == "LAST");
+        (asciiUpper(call.name.front().text) == "FIRST" ||
+         asciiUpper(call.name.front().text) == "LAST");
     if (!at("OVER") && !sparkAgg && !h2ExtremumNulls) fail("window function modifiers require an OVER clause");
   }
   return {mode, position};
@@ -806,7 +806,7 @@ ExprId Parser::window(ExprId base) {
   if (at("OVER") && baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 &&
       !baseExpression.name.front().quoted &&
       mySqlJsonAggregate(context_.model.sourceProfile(),
-                         asciiUpper(astIdent(baseExpression.name.front().identifier)))) {
+                         asciiUpper(baseExpression.name.front().text))) {
     if (syn.isMariaDb)
       fail("MariaDB JSON aggregates cannot be used as window functions");
     if (!context_.options.mySqlAtLeast(8, 0, 14))
@@ -814,7 +814,7 @@ ExprId Parser::window(ExprId base) {
   }
   const auto sqlServerCallName = syn.isSqlServer &&
       baseExpression.kind == ExprKind::Call && baseExpression.name.size() == 1 && !baseExpression.name.front().quoted
-      ? asciiUpper(astIdent(baseExpression.name.front().identifier)) : std::string{};
+      ? asciiUpper(baseExpression.name.front().text) : std::string{};
   const bool sqlServerApprox = sqlServerApproxPercentile(sqlServerCallName);
   const bool sqlServerExact = sqlServerExactPercentile(sqlServerCallName);
   const bool sqlServerPercentile = sqlServerExact || sqlServerApprox;
@@ -829,7 +829,7 @@ ExprId Parser::window(ExprId base) {
     auto call=astExpr(base);
     const auto isName=[&](const NamePart &part,std::string_view expected) {
       return canonicalIdentifier(context_.dialect,
-          std::string(astIdent(part.identifier)),part.quoted)==expected;
+          std::string(part.text),part.quoted)==expected;
     };
     const bool isSparkWithin = lexerDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSparkSql;
     const bool isSnowflakeWithin = dialectParserTraits(context_.dialect).hasSnowflakeParserRules;
@@ -904,7 +904,7 @@ ExprId Parser::window(ExprId base) {
     auto call=astExpr(base);
     if (call.kind!=ExprKind::Call || call.distinct || call.name.size()!=1 ||
         call.name.front().quoted ||
-        asciiUpper(astIdent(call.name.front().identifier))!="COUNT" ||
+        asciiUpper(call.name.front().text)!="COUNT" ||
         call.operands.size()!=1 || astExpr(call.operands.front()).kind!=ExprKind::Star)
       fail("Calcite WITHIN DISTINCT currently supports COUNT(*)",DiagnosticCode::UnsupportedSyntax);
     expect("(");
@@ -926,7 +926,7 @@ ExprId Parser::window(ExprId base) {
     // are NULL. Therefore a nullable key retains its own distinct bucket.
     const SourceRange range{start,previous().range.end};
     call.operands={node({ExprKind::Row,range,"ROW",{},std::move(keys)})};
-    call.name.insert(call.name.begin(),{astIntern("pg_catalog"),false,call.range});
+    call.name.insert(call.name.begin(),{"pg_catalog",false,call.range});
     call.range.end=range.end;
     call.value="withinDistinct";
     call.distinct=true;

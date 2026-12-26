@@ -297,7 +297,7 @@ Statement Db2Parser::sessionStatement() {
     target->value = token.value;
   } else {
     const auto name = namePart();
-    target->value = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
+    target->value = canonicalIdentifier(context_.dialect, name.text, name.quoted);
   }
   if (target->kind != Db2SchemaValueKind::HostVariable && !db2SchemaValueFits(target->value))
     context_.report(DiagnosticCode::InvalidQueryShape, target->origin, "Db2 schema names must occupy 1 to 128 bytes");
@@ -344,7 +344,7 @@ Statement Db2Parser::setPath() {
         fail("expected a Db2 path host variable");
     } else {
       const auto part = namePart();
-      term.value = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+      term.value = canonicalIdentifier(context_.dialect, part.text, part.quoted);
     }
     term.origin.end = previous().range.end;
     setting->terms.push_back(std::move(term));

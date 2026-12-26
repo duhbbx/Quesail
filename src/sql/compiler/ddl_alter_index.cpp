@@ -389,7 +389,7 @@ void Parser::alterDdl(Statement &s, DdlSyntax &d) {
     CstSpanGuard viewGuard(*this, cst::SyntaxKind::ViewClause, alterViewBegin);
     d.object = ObjectKind::View;
     d.name = referencedName(NameCompletionKind::View);
-    if (d.name.size() > 2 || (g.sqlserver && astIdent(d.name.back().identifier).find('#') == 0))
+    if (d.name.size() > 2 || (g.sqlserver && d.name.back().text.find('#') == 0))
       fail("ALTER VIEW requires a non-temporary name with at most one qualifier");
     viewDefinition(s, d);
     return;

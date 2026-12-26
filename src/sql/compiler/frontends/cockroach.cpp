@@ -92,7 +92,7 @@ void CockroachParser::indexFlags(TableSource &source) {
         const auto name = namePart(true);
         hint.index = name;
         if (hint.kind == H::ForceZigzag) {
-          const auto value = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
+          const auto value = canonicalIdentifier(context_.dialect, name.text, name.quoted);
           if (!zigzagNames.insert(value).second)
             context_.report(DiagnosticCode::InvalidQueryShape, hint.indexOrigin, "FORCE_ZIGZAG 索引名重复");
         }
@@ -111,7 +111,7 @@ void CockroachParser::indexFlags(TableSource &source) {
 void CockroachParser::indexStorage(DdlSyntax &ddl, CockroachIndexSyntax &index) {
   const auto cstBegin = current().range.begin;
   const auto canonical = [&](const NamePart &part) {
-    return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+    return canonicalIdentifier(context_.dialect, part.text, part.quoted);
   };
   const auto buckets = [&] {
     if (index.bucketCount) fail("BUCKET_COUNT 不能重复指定", DiagnosticCode::InvalidQueryShape);
@@ -212,7 +212,7 @@ bool CockroachParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
     take();
     if (completionNameAhead()) nameCompletionProbe_->postgresIndexChoices = {"btree", "gin", "gist", "cspann", "hnsw"};
     const auto part = namePart();
-    const auto method = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+    const auto method = canonicalIdentifier(context_.dialect, part.text, part.quoted);
     kind = cockroachIndexKind(kind, method);
     if (kind == CockroachIndexPrefix::Ordinary && method != "btree")
       context_.report(DiagnosticCode::UnsupportedSyntax, part.range,
@@ -294,7 +294,7 @@ void CockroachParser::indexTarget(QualifiedName &name, DdlSyntax &ddl, Cockroach
       nameCompletionProbe_->kind = NameCompletionKind::PostgresTableIndexName;
     }
     for (const auto &part : name)
-      target.owner.push_back(canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
+      target.owner.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
     if (index.targets.size() == 1) ddl.indexedTable = std::move(name);
     name = {namePart(true)};
   }
@@ -344,7 +344,7 @@ bool CockroachParser::alterDialectDdl(Statement &, DdlSyntax &ddl) {
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"TO"};
     expect("TO");
     const auto part = namePart(true);
-    index->renameTo = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+    index->renameTo = canonicalIdentifier(context_.dialect, part.text, part.quoted);
     index->renameOrigin = part.range;
   } else {
     indexVisibility(*index);
@@ -454,7 +454,7 @@ ExprId CockroachParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
   }
   if (!at("ANNOTATE_TYPE") || !at("(", 1)) return 0;
   const auto begin = take().range.begin;
@@ -965,7 +965,7 @@ bool CockroachParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName
 
 bool CockroachParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || !at("(")) return false;
-  const auto upper = asciiUpper(astIdent(type.name.front().identifier));
+  const auto upper = asciiUpper(type.name.front().text);
   if (upper != "GEOMETRY" && upper != "GEOGRAPHY") return false;
   CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
   take();
@@ -1009,7 +1009,7 @@ TableSource CockroachParser::dialectRowSource() {
       }
       take();
     }
-    source.name = {{astIntern("__crdb_bracket_source"), false, source.range}};
+    source.name = {{"__crdb_bracket_source", false, source.range}};
   }
   source.alias = alias(true);
   source.range.end = previous().range.end;

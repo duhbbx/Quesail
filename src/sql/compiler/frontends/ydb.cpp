@@ -187,7 +187,7 @@ ExprId YdbParser::specializedValue() {
     take();
   }
   auto type = std::make_shared<BasicTypeSpec<QualifiedName>>();
-  type->name.push_back({astIntern(std::string(typeName)), false, token.range});
+  type->name.push_back({std::string(typeName), false, token.range});
   Expr expression;
   expression.kind = ExprKind::TypedLiteral;
   expression.range = {token.range.begin, previous().range.end};

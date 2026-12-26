@@ -40,7 +40,7 @@ TableSource DuckDbParser::dialectRowSource() {
   }
   const auto tok = take();
   source.range = tok.range;
-  source.name.push_back({astIntern(tok.value), true, tok.range});
+  source.name.push_back({tok.value, true, tok.range});
   source.alias = alias(true);
   return source;
 }
@@ -326,7 +326,7 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     (void)eat("TABLE");
     if (current().kind == TokenKind::String) {
       const auto tok = take();
-      inspection.target.push_back({astIntern(tok.value), true, tok.range});
+      inspection.target.push_back({tok.value, true, tok.range});
     } else {
       if (completionNameAhead()) nameCompletionProbe_->duckDbInspectionSource = true;
       inspection.target = referencedName(NameCompletionKind::Relation);
@@ -354,7 +354,7 @@ ExprId DuckDbParser::specializedValue() {
     if (cstRecorder_ && previous().range.end > starBegin)
       cstRecorder_->recordSpan(cst::SyntaxKind::DuckDbColumnsExpr, {starBegin, previous().range.end});
     return node({ExprKind::Call, {starBegin, previous().range.end}, {},
-                 {{astIntern("COLUMNS"), false, fn.range}}, std::move(args)});
+                 {{"COLUMNS", false, fn.range}}, std::move(args)});
   }
   if (at("#") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Number) {
     const auto begin = take().range.begin;
@@ -471,7 +471,7 @@ ExprId DuckDbParser::postfix(ExprId base) {
 
 bool DuckDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   if ((name == "VARCHAR" || name == "TEXT" || name == "STRING") &&
       cursor_ + 2 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String && at(")", 2)) {
     CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);

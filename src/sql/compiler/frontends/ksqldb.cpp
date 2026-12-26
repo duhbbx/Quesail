@@ -147,7 +147,7 @@ std::vector<KsqlProperty> KsqlDbParser::sourceProperties() {
     if (properties.size() >= context_.options.limits.columnsPerQuery)
       fail("ksqlDB source property count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
     const auto begin = current().range.begin;
-    const auto property = current().kind == TokenKind::String ? take().value : astIdent(namePart().identifier);
+    const auto property = current().kind == TokenKind::String ? take().value : namePart().text;
     const auto name = asciiUpper(property);
     if (!names.insert(name).second) fail("duplicate ksqlDB source property");
     expect("=");
@@ -164,7 +164,7 @@ std::vector<KsqlProperty> KsqlDbParser::sourceProperties() {
 
 bool KsqlDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!at("<") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   if (name != "ARRAY" && name != "MAP" && name != "STRUCT") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("ksqlDB type nesting exceeds the analysis limit", DiagnosticCode::ResourceLimit);
@@ -195,7 +195,7 @@ bool KsqlDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
       if (fields->fields.size() >= context_.options.limits.columnsPerQuery)
         fail("ksqlDB STRUCT field count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
       const auto field = namePart();
-      const auto key = canonicalIdentifier(context_.dialect, astIdent(field.identifier), field.quoted);
+      const auto key = canonicalIdentifier(context_.dialect, field.text, field.quoted);
       if (!names.insert(key).second) fail("duplicate ksqlDB STRUCT field");
       fields->names.push_back({field});
       fields->fields.push_back(typeSpec());
@@ -250,7 +250,7 @@ void KsqlDbParser::afterSelectFrom(SelectStatement &query) {
   window.origin.begin = previous().range.begin;
   if (!at("TUMBLING") && !at("HOPPING") && !at("SESSION")) {
     const auto name = namePart();
-    window.name = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
+    window.name = canonicalIdentifier(context_.dialect, name.text, name.quoted);
   }
   if (eat("TUMBLING")) window.kind = KsqlWindowKind::Tumbling;
   else if (eat("HOPPING")) window.kind = KsqlWindowKind::Hopping;

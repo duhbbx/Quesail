@@ -139,14 +139,14 @@ void Parser::sqlServerAlterIndex(DdlSyntax &ddl) {
     if (ddl.indexedTable.size() >= 3)
       fail("ALTER INDEX relation accepts up to three name components");
     if (ddl.indexedTable.size() == 1 && at("."))
-      ddl.indexedTable.push_back({astIntern(""), false, current().range});
+      ddl.indexedTable.push_back({"", false, current().range});
     else
       ddl.indexedTable.push_back(namePart(true));
   }
   if (indexSite && probe->kind == NameCompletionKind::SqlServerAlterIndexName)
     for (const auto &part : ddl.indexedTable)
       probe->columnTable.push_back(canonicalIdentifier(context_.dialect,
-          astIdent(part.identifier), part.quoted));
+          part.text, part.quoted));
 
   result->origin.begin = current().range.begin;
   result->action = static_cast<Action>(select(actions, "expected an ALTER INDEX action"));

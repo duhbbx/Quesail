@@ -65,8 +65,6 @@
 
 namespace quesail::sql::compiler::model_detail {
 
-std::string rawIdentifier(const Compilation &c, IdentifierId id);
-std::string rawIdentifier(const Compilation &c, const NamePart &name);
 std::string identifier(const Compilation &c, const NamePart &name);
 std::vector<std::string> qualified(const Compilation &c, const std::vector<NamePart> &parts);
 std::optional<bool> mySqlTransitionRow(const NameResolutionContext &context, const ModelExpression &e);

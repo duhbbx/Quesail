@@ -586,14 +586,14 @@ QualifiedName DialectAstParser::parseQualifiedTarget(Parser &p) {
     const auto tok = p.take();
     const bool quoted = tok.kind == TokenKind::Identifier &&
                         (!tok.value.empty() && (tok.value.front() == '"' || tok.value.front() == '`' || tok.value.front() == '['));
-    result.push_back({p.astIntern(tok.value), quoted, tok.range});
+    result.push_back({tok.value, quoted, tok.range});
     if (p.eat("::")) {
       continue;
     }
     if (p.eat(".")) {
       // Handle SQL Server db..obj empty schema part.
       if (p.eat(".")) {
-        result.push_back({p.astIntern(""), false, p.previous().range});
+        result.push_back({"", false, p.previous().range});
       }
       continue;
     }

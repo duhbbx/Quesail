@@ -41,7 +41,7 @@ void CubridParser::validateDialectStatement(const Statement &statement) {
     fail("CUBRID uses SERIAL for sequence objects", DiagnosticCode::UnsupportedSyntax);
   if (statement.kind != StatementKind::Create) return;
   const auto validate = [&](const NamePart &part, std::string_view disallowed) {
-    if (astIdent(part.identifier).find_first_of(disallowed) == std::string_view::npos) return;
+    if (part.text.find_first_of(disallowed) == std::string_view::npos) return;
     context_.report(DiagnosticCode::InvalidQueryShape, part.range,
                     "CUBRID identifier contains punctuation unavailable in this declaration");
     throw ParseFailure{};
@@ -251,7 +251,7 @@ void CubridParser::lockingRead(SelectStatement &query) {
 
 bool CubridParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto kind = collectionKind(asciiUpper(astIdent(type.name.front().identifier)));
+  const auto kind = collectionKind(asciiUpper(type.name.front().text));
   if (!kind) return false;
   collectionType(type, *kind);
   return true;
@@ -259,7 +259,7 @@ bool CubridParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) 
 
 void CubridParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted || type.structured) return;
-  const auto kind = collectionKind(asciiUpper(astIdent(type.name.front().identifier)));
+  const auto kind = collectionKind(asciiUpper(type.name.front().text));
   if (!kind) return;
   collectionType(type, *kind);
   type.origin.end = previous().range.end;
@@ -287,7 +287,7 @@ void CubridParser::collectionType(BasicTypeSpec<QualifiedName> &type, Structured
     auto next = std::make_shared<Type::Structured>();
     next->kind = *nextKind;
     finalCollection.emplace();
-    finalCollection->name = {{astIntern(prefix.value), false, prefix.range}};
+    finalCollection->name = {{prefix.value, false, prefix.range}};
     finalCollection->structured = std::move(next);
     finalCollection->origin = {prefix.range.begin, previous().range.end};
   }
@@ -374,7 +374,7 @@ ExprId CubridParser::specializedValue() {
   }
   if (at("ROWNUM") && !at("(", 1) && !at(".", 1)) {
     const auto token = take();
-    return node({ExprKind::Call, token.range, "KEYWORD", {{astIntern("ROWNUM"), false, token.range}}, {}});
+    return node({ExprKind::Call, token.range, "KEYWORD", {{"ROWNUM", false, token.range}}, {}});
   }
   const auto member = [&](std::size_t position) -> std::string_view {
     if (cursor_ + position >= tokens_.size()) return {};

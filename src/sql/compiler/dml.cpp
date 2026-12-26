@@ -91,7 +91,7 @@ std::vector<CommonTableExpression> Parser::withClause(bool &recursive, std::size
       nameCompletionProbe_->completedCteEnd = cte.range.end;
     if (nameCompletionProbe_ && cte.range.end <= nameCompletionProbe_->offset)
       completionCtes_.push_back(canonicalIdentifier(context_.dialect,
-          astIdent(cte.name.identifier), cte.name.quoted));
+          cte.name.text, cte.name.quoted));
     result.push_back(std::move(cte));
   } while (eat(","));
   if (cstRecorder_ && !result.empty() && start < tokens_.size() && previous().range.end > tokens_[start].range.begin)
@@ -529,10 +529,10 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
       if (current().kind==TokenKind::String) {
         const auto token=take();
         if (token.value.empty()) fail("empty projection aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
-        assignedAlias=NamePart{astIntern(token.value),true,token.range};
+        assignedAlias=NamePart{token.value,true,token.range};
       } else if (nameToken()) assignedAlias=namePart();
       if (assignedAlias) {
-        if (astIdent(assignedAlias->identifier).empty())
+        if (assignedAlias->text.empty())
           fail("empty projection aliases cannot be represented by this output model",DiagnosticCode::UnsupportedSyntax);
         expect("=");
       }
@@ -603,7 +603,7 @@ void Parser::projections(std::vector<Projection> &out, bool selectList, bool nes
     if (duckDb && at("AS") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
       take();
       const auto literal = take();
-      projection.alias = NamePart{astIntern(literal.value), true, literal.range};
+      projection.alias = NamePart{literal.value, true, literal.range};
     } else {
       if (selectList && context_.names.oracleBulkSelect && completionNameAhead() &&
           current().range.begin == nameCompletionProbe_->offset && astExpr(e).range.end < current().range.begin)
@@ -910,7 +910,7 @@ void Parser::returning(Statement &s) {
           if (site.sqlServerOutputIntoLocal) site.columnTable = {sink.tableVariable};
           else for (const auto &part : sink.table)
             site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-                astIdent(part.identifier), part.quoted));
+                part.text, part.quoted));
         }
       }
       sink.origin.end=previous().range.end; if (cstRecorder_ && sink.origin.end > sink.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OutputIntoClause, sink.origin);
@@ -1046,7 +1046,7 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
           fail("GLOBAL requires a cursor name, not a cursor variable");
         const auto variable = take();
         clause.kind = Kind::Variable;
-        clause.name = {astIntern(variable.value), false, variable.range};
+        clause.name = {variable.value, false, variable.range};
       } else {
         clause.name = namePart();
       }
@@ -1650,7 +1650,7 @@ Statement Parser::deleteStatement() {
     do {
       auto target = qualifiedName(true);
       if (!target.back().quoted &&
-          astIdent(target.back().identifier) == "*")
+          target.back().text == "*")
         target.pop_back();
       s.deleteTargets.push_back(std::move(target));
     } while (eat(","));
@@ -1681,7 +1681,7 @@ Statement Parser::deleteStatement() {
       nameCompletionProbe_->keywords = {"FROM", "USING", "WHERE", "RETURNING"};
     }
     const bool wildcard=g.mysql && !s.target->name.back().quoted &&
-        astIdent(s.target->name.back().identifier)=="*";
+        s.target->name.back().text=="*";
     if (wildcard) s.target->name.pop_back();
     if (g.mysql && (at(",") || at("USING")) && s.target->alias)
       fail("multi-table DELETE targets name existing aliases; they cannot declare aliases");
@@ -1698,7 +1698,7 @@ Statement Parser::deleteStatement() {
       while (eat(",")) {
         auto target = qualifiedName(true);
         if (!target.back().quoted &&
-            astIdent(target.back().identifier) == "*")
+            target.back().text == "*")
           target.pop_back();
         s.deleteTargets.push_back(std::move(target));
       }

@@ -37,7 +37,7 @@ bool SapIqParser::customTableOption(DdlSyntax &ddl) {
     CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     if (!ddl.tablespace.empty()) fail("duplicate SAP IQ table dbspace");
     const auto name = namePart();
-    ddl.tablespace = astIdent(name.identifier);
+    ddl.tablespace = name.text;
     return true;
   }
   return SqlAnywhereParser::customTableOption(ddl);

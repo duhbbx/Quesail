@@ -48,7 +48,7 @@ void Parser::postgresPartitionSpec(DdlSyntax &ddl) {
     if (completionNameAhead()) {
       auto &columns = nameCompletionProbe_->partitionKeyColumns.emplace();
       for (const auto &definition : ddl.definitions) {
-        const auto spelling = astIdent(definition.name.identifier);
+        const auto spelling = definition.name.text;
         columns.push_back(canonicalIdentifier(context_.dialect, spelling, definition.name.quoted));
       }
     }

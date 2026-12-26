@@ -185,7 +185,7 @@ TableSource DrillParser::dialectRowSource() {
           context_.identifierRanges.push_back(keyRange);
           option.name = take().value;
         } else {
-          option.name = astIdent(namePart().identifier);
+          option.name = namePart().text;
         }
         if (!names.insert(option.name).second) {
           context_.report(DiagnosticCode::DuplicateAlias, keyRange, "duplicate Apache Drill file option: " + option.name);
@@ -296,7 +296,7 @@ void DrillParser::inlineFileSchema(DrillFileRead &read, const DrillFileRead::Opt
           reject(origin(parser.current().range), "Apache Drill inline schema exceeds the column limit", DiagnosticCode::ResourceLimit);
         const auto field = parser.namePart();
         DrillFileRead::Field column;
-        column.name = compilationIdent(schema, field.identifier);
+        column.name = field.text;
         if (!names.insert(asciiUpper(column.name)).second)
           reject(origin(field.range), "duplicate Apache Drill schema field: " + column.name, DiagnosticCode::DuplicateAlias);
         auto type = lowerTypeSpec(schema, parser.typeSpec());
@@ -333,7 +333,7 @@ ExprId DrillParser::postfix(ExprId base) {
       fail("Drill field access nesting limit exceeded", DiagnosticCode::ResourceLimit);
     if (eat(".")) {
       const auto field = namePart();
-      access.operands.push_back(node({ExprKind::String, field.range, astIdent(field.identifier), {}, {}}));
+      access.operands.push_back(node({ExprKind::String, field.range, field.text, {}, {}}));
     } else {
       expect("[");
       const auto begin = current().range.begin;

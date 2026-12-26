@@ -200,7 +200,7 @@ void Parser::oracleMaterializedOptions(OracleViewSyntax &view, bool altering) {
 
 void Parser::oracleViewFields(const DdlSyntax &ddl, std::vector<NamePart> &columns, const QualifiedName *parent) {
   const auto canonical = [&](const NamePart &name) {
-    return canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
+    return canonicalIdentifier(context_.dialect, name.text, name.quoted);
   };
   expect("(");
   do {
@@ -354,7 +354,7 @@ void Parser::oracleViewDefinition(Statement &statement, DdlSyntax &ddl) {
         throw ParseFailure{};
       }
       const auto &column = expr.name.back();
-      if (!columns.insert(canonicalIdentifier(context_.dialect, astIdent(column.identifier),
+      if (!columns.insert(canonicalIdentifier(context_.dialect, column.text,
                                               column.quoted)).second) {
         context_.report(DiagnosticCode::InvalidQueryShape, column.range, "duplicate base column in an editioning view");
         throw ParseFailure{};
@@ -410,7 +410,7 @@ void Parser::oracleAlterView(DdlSyntax &ddl) {
     if (completionNameAhead()) {
       for (const auto &part : ddl.name)
         nameCompletionProbe_->oracleViewConstraintTarget.push_back(
-            canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted));
+            canonicalIdentifier(context_.dialect, part.text, part.quoted));
     }
     view->constraint = namePart();
   };

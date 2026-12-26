@@ -39,13 +39,13 @@ void Parser::sqlServerTablePlacement(DdlSyntax &ddl) {
   if (completionNameAhead()) nameCompletionProbe_->sqlServerPartitionObject = CatalogObjectKind::PartitionScheme;
   if (current().kind == TokenKind::String) {
     const auto token = take();
-    placement.dataSpace = {astIntern(token.value), true, token.range};
+    placement.dataSpace = {token.value, true, token.range};
   } else placement.dataSpace = namePart();
   if (eat("(")) {
     if (completionNameAhead()) {
       auto &columns = nameCompletionProbe_->partitionKeyColumns.emplace();
       for (const auto &column : ddl.definitions)
-        columns.push_back(canonicalIdentifier(context_.dialect, astIdent(column.name.identifier),
+        columns.push_back(canonicalIdentifier(context_.dialect, column.name.text,
                                               column.name.quoted));
     }
     placement.partitionColumn = namePart();
@@ -77,7 +77,7 @@ Statement Parser::sqlServerPartitionDdl() {
     const auto token = take();
     if (token.value.empty())
       fail("partition filegroup name cannot be empty");
-    return NamePart{astIntern(token.value), true, token.range};
+    return NamePart{token.value, true, token.range};
   };
   const auto boundary = [&] {
     syntaxNode();

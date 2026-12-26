@@ -73,12 +73,12 @@ TableSource Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
   if (at(".", 1)) {
     const auto schema = namePart();
     function.rangeSchema = canonicalIdentifier(context_.dialect,
-        astIdent(schema.identifier), schema.quoted);
+        schema.text, schema.quoted);
     expect(".");
   }
   const auto spelling = take();
   const auto* name = kind == Function::GenerateSeries ? "SYSTEM_RANGE" : h2RowFunctionName(kind);
-  source.name.push_back({astIntern(name), false, spelling.range});
+  source.name.push_back({name, false, spelling.range});
   expect("(");
   if (h2TypedTable(kind)) {
     do {
@@ -305,7 +305,7 @@ ExprId H2Parser::postfix(ExprId base) {
       base = node(std::move(cast));
     } else if (eat(".")) {
       auto field = namePart(true);
-      const auto key = node({ExprKind::String, field.range, astIdent(field.identifier), {}, {}});
+      const auto key = node({ExprKind::String, field.range, field.text, {}, {}});
       base = node({ExprKind::Subscript, {begin, field.range.end}, ".", {}, {base, key}});
     } else {
       take();
@@ -574,7 +574,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
       for (const auto &mode : h2Modes) nameCompletionProbe_->keywords.emplace_back(mode.name);
     }
     const auto name = namePart();
-    const auto mode = asciiUpper(astIdent(name.identifier));
+    const auto mode = asciiUpper(name.text);
     const auto extension = h2ModeExtension(mode);
     if (!extension) {
       context_.report(DiagnosticCode::InvalidQueryShape, name.range, "unknown H2 compatibility mode: " + mode);
@@ -600,7 +600,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
   if (current().kind == TokenKind::String) {
     auto schema = take();
     if (schema.value.empty()) fail("H2 schema name must be nonempty");
-    statement.useSchema = NamePart{astIntern(schema.value), true, schema.range};
+    statement.useSchema = NamePart{schema.value, true, schema.range};
   } else {
     auto schema = referencedName(NameCompletionKind::Schema);
     if (schema.size() != 1) fail("H2 SET SCHEMA expects an unqualified schema name");
@@ -618,7 +618,7 @@ TableSource H2Parser::dialectRowSource() {
   TableSource source;
   const auto begin = current().range.begin;
   if (eat("VALUES")) {
-    source.name.push_back({astIntern("VALUES"), false, previous().range});
+    source.name.push_back({"VALUES", false, previous().range});
     const bool sawTuple = at("(");
     while (current().kind != TokenKind::End && !at(";") && !at(")") &&
            !(at(",") && sawTuple && !at("(", 1))) {
@@ -661,7 +661,7 @@ TableSource H2Parser::dialectRowSource() {
     take();
   }
   expect(")");
-  source.name.push_back({astIntern(asciiUpper(kind) + "_TABLE"), false, {begin, previous().range.end}});
+  source.name.push_back({asciiUpper(kind) + "_TABLE", false, {begin, previous().range.end}});
   source.alias = alias(true);
   source.range = {begin, previous().range.end};
   return source;
@@ -701,7 +701,7 @@ ExprId H2Parser::specializedValue() {
     while (eat(",")) args.push_back(expression());
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
   }
   if (at("SUBSTRING") && at("(", 1)) {
     std::size_t depth = 1;
@@ -720,7 +720,7 @@ ExprId H2Parser::specializedValue() {
       if (eat("FOR")) args.push_back(expression());
       expect(")");
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{astIntern("SUBSTRING"), false, tok.range}}, std::move(args)});
+                   {{"SUBSTRING", false, tok.range}}, std::move(args)});
     }
   }
   if (at("(") && at(")", 1)) {
@@ -741,7 +741,7 @@ ExprId H2Parser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern("UNIQUE"), false, tok.range}}, {}});
+                 {{"UNIQUE", false, tok.range}}, {}});
   }
   if ((at("TRUNCATE") || at("INSERT") || at("LEFT") || at("RIGHT") || at("SET") || at("DATABASE")) && at("(", 1)) {
     const auto tok = take();
@@ -750,7 +750,7 @@ ExprId H2Parser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
   }
   if (at("(") && at("VALUES", 1)) {
     const auto begin = take().range.begin;
@@ -762,7 +762,7 @@ ExprId H2Parser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {begin, previous().range.end}, {},
-                 {{astIntern("VALUES"), false, {begin, begin}}}, {}});
+                 {{"VALUES", false, {begin, begin}}}, {}});
   }
   if (at("JSON") && cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String) {
     const auto tok = take();
@@ -776,7 +776,7 @@ ExprId H2Parser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
   }
   if (at("MOD") && at("(", 1)) {
     const auto tok = take();
@@ -785,7 +785,7 @@ ExprId H2Parser::specializedValue() {
     do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern("MOD"), false, tok.range}}, std::move(args)});
+                 {{"MOD", false, tok.range}}, std::move(args)});
   }
   if (const auto &hex = current(); hex.kind == TokenKind::Number &&
       (hex.value.compare(0, 2, "0x") == 0 || hex.value.compare(0, 2, "0X") == 0)) {
@@ -809,7 +809,7 @@ ExprId H2Parser::specializedValue() {
     expect(")");
     const auto reference = node({ExprKind::Name, origin, {}, name, {}});
     Expr values{ExprKind::Call, {function.range.begin, previous().range.end}, {},
-                {{astIntern("VALUES"), false, function.range}}, {reference}};
+                {{"VALUES", false, function.range}}, {reference}};
     values.h2IncomingValue = true;
     return node(std::move(values));
   }
@@ -820,7 +820,7 @@ ExprId H2Parser::specializedValue() {
     call.kind = ExprKind::Call;
     call.range = {name.range.begin, previous().range.end};
     call.value = "KEYWORD";
-    call.name = {{astIntern(asciiUpper(name.value)), false, name.range}};
+    call.name = {{asciiUpper(name.value), false, name.range}};
     return node(std::move(call));
   }
   if ((at("NEXT") || at("CURRENT")) && at("VALUE", 1) && at("FOR", 2)) {
@@ -858,7 +858,7 @@ ExprId H2Parser::specializedValue() {
     expect(")");
   }
   return node({ExprKind::Call, {token.range.begin, previous().range.end},
-               {}, {{astIntern(name), false, token.range}}, std::move(operands)});
+               {}, {{name, false, token.range}}, std::move(operands)});
 }
 
 bool H2Parser::alterDialectTableAction(const DdlSyntax &, BasicAlterAction<NamePart, QualifiedName> &action) {
@@ -943,7 +943,7 @@ void H2Parser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
     return;
   if (type.name.size() != 1 || type.name.front().quoted || type.arrayDimensions)
     fail("H2 FOR BIT DATA requires CHAR, CHARACTER or VARCHAR");
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   if (name != "CHAR" && name != "CHARACTER" && name != "VARCHAR")
     fail("H2 FOR BIT DATA requires CHAR, CHARACTER or VARCHAR");
   take();
@@ -997,7 +997,7 @@ void H2Parser::queryTail(SelectStatement &statement) {
 bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<QualifiedName> &type, std::string_view modifier) const {
   if (!h2MySqlFamilyMode(context_.options.extension) || modifier != "UNSIGNED" ||
       type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = astIdent(type.name.front().identifier);
+  const auto name = type.name.front().text;
   if (asciiUpper(name) == "MEDIUMINT") return true;
   const auto storage = catalogTypeFromText(Dialect::H2, name);
   if (!storage) return false;

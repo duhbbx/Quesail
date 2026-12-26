@@ -29,13 +29,13 @@ ExprId ManticoreParser::specializedValue() {
   const auto value = node({ExprKind::String, search.range, search.value, {}, {}});
   expect(")");
   return node({ExprKind::Call, {token.range.begin, previous().range.end}, "MANTICORE_MATCH",
-               {{astIntern("MATCH"), false, token.range}}, {value}});
+               {{"MATCH", false, token.range}}, {value}});
 }
 
 bool ManticoreParser::customColumnOption(BasicColumnSpec<NamePart, QualifiedName> &column) {
   if (!(at("INDEXED") || at("STORED") || at("ATTRIBUTE"))) return false;
   if (column.type.name.size() != 1) return false;
-  const auto type = asciiUpper(astIdent(column.type.name.front().identifier));
+  const auto type = asciiUpper(column.type.name.front().text);
   if (type != "STRING" && type != "TEXT") return false;
   if (!column.manticoreText) column.manticoreText.emplace();
   auto &flags = *column.manticoreText;

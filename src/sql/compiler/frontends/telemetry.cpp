@@ -120,7 +120,7 @@ ExprId TdengineParser::specializedValue() {
     const auto token = take();
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, token.range);
     return node({ExprKind::Call, token.range, "KEYWORD",
-                 {{astIntern(asciiUpper(token.value)), false, token.range}}, {}});
+                 {{asciiUpper(token.value), false, token.range}}, {}});
   }
   return 0;
 }
@@ -146,7 +146,7 @@ bool IoTDbTableParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName>
   column.iotDbRole = columnRole();
   const auto where = previous().range;
   const auto type = column.iotDbRole == IoTDbColumnRole::Time ? "TIMESTAMP" : "STRING";
-  column.type.name.push_back({astIntern(type), false, where});
+  column.type.name.push_back({type, false, where});
   column.type.origin = where;
   return true;
 }

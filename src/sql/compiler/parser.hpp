@@ -536,7 +536,6 @@ void validateSqlServerLocalIndexes(Compilation &, const ModelStatement &);
 std::optional<Diagnostic> sqlServerMemoryTypeVersionError(const ModelDdl &, const LanguageOptions &);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, NameResolutionContext::LocalTable);
 std::optional<Diagnostic> declareSqlServerLocalTable(NameResolutionContext &, const ModelStatement &);
-const std::string &compilationIdent(const Compilation &c, IdentifierId id);
 const Expr &compilationExpr(const Compilation &c, ExprId id);
 ExprId compilationAddExpr(Compilation &c, Expr node);
 } // namespace quesail::sql::compiler
@@ -554,7 +553,6 @@ public:
   BasicTypeSpec<QualifiedName> parseTypeAt(std::size_t byteOffset);
   std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset);
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameterDeclarations();
-  const std::string &astIdent(IdentifierId id) const; IdentifierId astIntern(std::string value);
   const Expr &astExpr(ExprId id) const; Expr &astExprMut(ExprId id); ExprId astAddExpr(Expr node);
   const SelectStatement &astQuery(QueryId id) const; SelectStatement &astQueryMut(QueryId id); QueryId astAddQuery(SelectStatement query);
   std::size_t astExprCount() const; std::size_t astQueryCount() const;

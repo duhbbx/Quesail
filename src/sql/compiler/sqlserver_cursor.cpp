@@ -37,7 +37,7 @@ Statement Parser::sqlServerCursor() {
     if (!sqlServerLocalVariableAhead())
       fail("expected a local Transact-SQL variable");
     const auto token = take();
-    return NamePart{astIntern(token.value), false, token.range};
+    return NamePart{token.value, false, token.range};
   };
   const auto reference = [&] {
     const bool global = eat("GLOBAL");

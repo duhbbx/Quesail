@@ -560,7 +560,7 @@ ExprId SnowflakeParser::specializedValue() {
   }
   if (current().kind == TokenKind::Word && at("!", 1)) {
     const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{astIntern(tok.value), false, tok.range}}, {}});
+    return node({ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {}});
   }
   if (at("{")) {
     const auto begin = take().range.begin;
@@ -588,7 +588,7 @@ ExprId SnowflakeParser::specializedValue() {
     expect(")");
     const auto unitExpr = node({ExprKind::String, unitTok.range, asciiUpper(unitTok.value), {}, {}});
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern("DATE_PART"), false, tok.range}}, {unitExpr, arg}});
+                 {{"DATE_PART", false, tok.range}}, {unitExpr, arg}});
   }
   if (at("TRY_CAST") && at("(", 1)) {
     const auto begin = take().range.begin;
@@ -598,7 +598,7 @@ ExprId SnowflakeParser::specializedValue() {
   }
   if (at("POSITION") && at("(", 1)) {
     const auto begin = take().range.begin;
-    auto name = QualifiedName{{astIntern("POSITION"), false, {begin, previous().range.end}}};
+    auto name = QualifiedName{{"POSITION", false, {begin, previous().range.end}}};
     expect("(");
     return postgresKeywordFunction(std::move(name), begin, "POSITION");
   }
@@ -614,7 +614,7 @@ ExprId SnowflakeParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern("FILTER"), false, tok.range}}, {}});
+                 {{"FILTER", false, tok.range}}, {}});
   }
   if ((at("SELECT") || at("WITH")) && cursor_ > 0 &&
       (tokens_[cursor_ - 1].value == "(" || tokens_[cursor_ - 1].value == ",")) {
@@ -632,15 +632,15 @@ ExprId SnowflakeParser::specializedValue() {
     if (!at(")")) do { args.push_back(expression()); } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
   }
   if (at("LATERAL") && !at("(", 1) && !at("VIEW", 1) && !at("FLATTEN", 1)) {
     const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{astIntern(tok.value), false, tok.range}}, {}});
+    return node({ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {}});
   }
   if ((at("USING") || at("WINDOW") || at("AT") || at("END")) && !at("(", 1) && !at("CASE", 1)) {
     const auto tok = take();
-    return node({ExprKind::Name, tok.range, {}, {{astIntern(tok.value), false, tok.range}}, {}});
+    return node({ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {}});
   }
   if (at("@")) {
     const auto begin = take().range.begin;

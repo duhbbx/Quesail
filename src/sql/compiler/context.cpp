@@ -65,19 +65,7 @@ SourcePosition SourceBuffer::position(std::size_t offset) const {
       std::upper_bound(lines_.begin(), lines_.end(), offset) - lines_.begin();
   return {static_cast<std::size_t>(line), offset - lines_[line - 1] + 1};
 }
-ParseArena::ParseArena() : identifiers_(1), expressions_(1) {}
-IdentifierId ParseArena::intern(std::string value) {
-  const auto found = identifierIds_.find(value);
-  if (found != identifierIds_.end())
-    return found->second;
-  const auto id = static_cast<IdentifierId>(identifiers_.size());
-  identifiers_.push_back(std::move(value));
-  identifierIds_.emplace(identifiers_.back(), id);
-  return id;
-}
-const std::string &ParseArena::identifier(IdentifierId id) const {
-  return identifiers_.at(id);
-}
+ParseArena::ParseArena() : expressions_(1) {}
 ExprId ParseArena::add(Expr node) {
   expressions_.push_back(std::move(node));
   return static_cast<ExprId>(expressions_.size() - 1);
@@ -667,8 +655,6 @@ std::unique_ptr<Compilation> parseSyntaxWithCstEvents(
   return out;
 }
 
-const std::string &compilationIdent(const Compilation &c, IdentifierId id) { return requireParseArena(c).identifier(id); }
-
 void NameResolutionContext::configureSqlServerQueryNames(Dialect engine, const LanguageOptions &options) {
   if (dialectSpecFor(engine).isFamily(DialectFamily::SqlServer) &&
       options.extension == SqlExtension::None &&
@@ -677,8 +663,6 @@ void NameResolutionContext::configureSqlServerQueryNames(Dialect engine, const L
 }
 const Expr &compilationExpr(const Compilation &c, ExprId id) { return requireParseArena(c).expression(id); }
 ExprId compilationAddExpr(Compilation &c, Expr node) { return ensureParseArena(c).add(std::move(node)); }
-const std::string &Parser::astIdent(IdentifierId id) const { return requireParseArena(context_).identifier(id); }
-IdentifierId Parser::astIntern(std::string value) { return ensureParseArena(context_).intern(std::move(value)); }
 const Expr &Parser::astExpr(ExprId id) const { return requireParseArena(context_).expression(id); }
 Expr &Parser::astExprMut(ExprId id) { return ensureParseArena(context_).mutableExpression(id); }
 ExprId Parser::astAddExpr(Expr node) { return ensureParseArena(context_).add(std::move(node)); }

@@ -277,7 +277,7 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
 
 bool FirebirdParser::customColumnType(BasicColumnSpec<NamePart, QualifiedName> &col) {
   if (!at("COMPUTED") && !(at("GENERATED") && at("ALWAYS", 1) && at("AS", 2))) return false;
-  col.type.name = {{astIntern("COMPUTED"), false, current().range}};
+  col.type.name = {{"COMPUTED", false, current().range}};
   col.type.origin = current().range;
   return true;
 }
@@ -286,7 +286,7 @@ void FirebirdParser::columnTypeOptions(BasicColumnSpec<NamePart, QualifiedName> 
   const auto cstBegin = current().range.begin;
   bool anyOpt = false;
   if (col.type.name.size() == 1 && !col.type.name.front().quoted &&
-      asciiUpper(astIdent(col.type.name.front().identifier)) == "BLOB") {
+      asciiUpper(col.type.name.front().text) == "BLOB") {
     if (eat("SUB_TYPE")) {
       anyOpt = true;
       if (eat("-")) {

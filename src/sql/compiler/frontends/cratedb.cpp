@@ -132,7 +132,7 @@ ExprId CrateDbParser::specializedValue() {
         fail("CrateDB object literal exceeds the field limit", DiagnosticCode::ResourceLimit);
       if (at("}")) fail("expected a CrateDB object key after ','");
       const auto key = namePart();
-      const auto effective = canonicalIdentifier(Dialect::PostgreSQL, astIdent(key.identifier), key.quoted);
+      const auto effective = canonicalIdentifier(Dialect::PostgreSQL, key.text, key.quoted);
       if (!keys.insert(effective).second) {
         context_.report(DiagnosticCode::DuplicateAlias, key.range, "duplicate CrateDB object key: " + effective);
         throw ParseFailure{};
@@ -152,7 +152,7 @@ ExprId CrateDbParser::specializedValue() {
 
 bool CrateDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   if (name == "OBJECT") {
     CstSpanGuard typeGuard(*this, cst::SyntaxKind::TypeSpec, type.origin.begin);
     expect("(");
@@ -171,7 +171,7 @@ bool CrateDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type)
 void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted) return;
   if (type.arrayDimensions > 32) fail("CrateDB array nesting limit exceeded", DiagnosticCode::ResourceLimit);
-  if (asciiUpper(astIdent(type.name.front().identifier)) != "OBJECT" || type.structured ||
+  if (asciiUpper(type.name.front().text) != "OBJECT" || type.structured ||
       !at("AS") || !at("(", 1) || at("{", 2)) return;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
     fail("CrateDB object nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -187,7 +187,7 @@ void CrateDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
     if (fields->fields.size() >= context_.options.limits.columnsPerQuery)
       fail("CrateDB object field count exceeds the column limit", DiagnosticCode::ResourceLimit);
     const auto field = namePart();
-    if (!names.insert(canonicalIdentifier(Dialect::PostgreSQL, astIdent(field.identifier), field.quoted)).second)
+    if (!names.insert(canonicalIdentifier(Dialect::PostgreSQL, field.text, field.quoted)).second)
       fail("duplicate CrateDB object field");
     fields->names.push_back({field});
     fields->fields.push_back(typeSpec());

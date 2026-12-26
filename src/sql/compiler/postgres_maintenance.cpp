@@ -305,7 +305,7 @@ Statement PostgreSQLParser::reindexStatement() {
       else if (option == "tablespace") {
         if (current().kind == TokenKind::String) {
           const auto token = take();
-          index->tablespace = NamePart{astIntern(token.value), true, token.range};
+          index->tablespace = NamePart{token.value, true, token.range};
         } else index->tablespace = namePart();
       } else {
         context_.report(DiagnosticCode::ExpectedToken, origin, "unknown PostgreSQL REINDEX option");
@@ -397,7 +397,7 @@ Statement PostgreSQLParser::repackStatement() {
         auto &site = *nameCompletionProbe_;
         site.kind = NameCompletionKind::PostgresTableIndexName;
         for (const auto &table : repack->table) {
-          const auto spelling = astIdent(table.identifier);
+          const auto spelling = table.text;
           site.columnTable.push_back(canonicalIdentifier(context_.dialect, spelling, table.quoted));
         }
       }
@@ -469,7 +469,7 @@ std::shared_ptr<const ModelPgRepack> lowerPgRepack(Compilation &compilation, con
     const NameResolutionContext &context, const CatalogSnapshot *catalog) {
   auto model = std::make_shared<ModelPgRepack>();
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, compilationIdent(compilation, part.identifier), part.quoted);
+    return canonicalIdentifier(compilation.dialect, part.text, part.quoted);
   };
   model->settings = syntax.settings;
   for (const auto &part : syntax.table) model->table.push_back(name(part));
@@ -520,7 +520,7 @@ std::shared_ptr<const ModelPgReindex> lowerPgReindex(Compilation &compilation, c
   using Target = PgReindexTarget;
   auto model = std::make_shared<ModelPgReindex>();
   const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, compilationIdent(compilation, part.identifier), part.quoted);
+    return canonicalIdentifier(compilation.dialect, part.text, part.quoted);
   };
   model->target = syntax.target;
   model->targetOrigin = syntax.targetOrigin;

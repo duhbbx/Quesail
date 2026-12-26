@@ -26,7 +26,7 @@ ExprId CqlParser::specializedValue() {
     value.range = token.range;
     value.value = token.value;
     BasicTypeSpec<QualifiedName> type;
-    type.name.push_back({astIntern("uuid"), false, token.range});
+    type.name.push_back({"uuid", false, token.range});
     type.origin = token.range;
     value.castType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
     return node(std::move(value));
@@ -39,14 +39,14 @@ ExprId CqlParser::specializedValue() {
     const auto begin = previous().range.begin;
     const auto marker = namePart();
     return node({ExprKind::Parameter, {begin, marker.range.end},
-                 ":" + canonicalIdentifier(Dialect::Cassandra, astIdent(marker.identifier), marker.quoted), {}, {}});
+                 ":" + canonicalIdentifier(Dialect::Cassandra, marker.text, marker.quoted), {}, {}});
   }
   return 0;
 }
 
 bool CqlParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!at("<") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   if (name != "LIST" && name != "SET" && name != "FROZEN" && name != "MAP" && name != "TUPLE" &&
       name != "VECTOR") return false;
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))

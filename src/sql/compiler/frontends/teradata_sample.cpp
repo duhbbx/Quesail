@@ -78,7 +78,7 @@ ExprId TeradataParser::specializedValue() {
     expect(")");
     if (cstRecorder_ && previous().range.end > tok.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, {tok.range.begin, previous().range.end});
     return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                 {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
   }
   if (current().kind == TokenKind::Word || current().kind == TokenKind::Identifier) {
     std::size_t off = 0;
@@ -95,7 +95,7 @@ ExprId TeradataParser::specializedValue() {
       QualifiedName qn;
       for (;;) {
         const auto tok = take();
-        qn.push_back({astIntern(tok.value), tok.kind != TokenKind::Word, tok.range});
+        qn.push_back({tok.value, tok.kind != TokenKind::Word, tok.range});
         if (!eat(".")) break;
       }
       if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::QualifiedName, {begin, previous().range.end});
@@ -107,7 +107,7 @@ ExprId TeradataParser::specializedValue() {
   if (at("(")) fail("Teradata SAMPLEID is a keyword expression without parentheses");
   if (cstRecorder_ && spelling.range.end > spelling.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::FunctionCall, spelling.range);
   return node({ExprKind::Call, spelling.range, "KEYWORD",
-               {{astIntern("SAMPLEID"), false, spelling.range}}, {}});
+               {{"SAMPLEID", false, spelling.range}}, {}});
 }
 
 void TeradataParser::sampleAmounts(TeradataSample::Group &group) {

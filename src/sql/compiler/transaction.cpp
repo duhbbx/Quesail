@@ -225,7 +225,7 @@ Statement Parser::transactionStatement() {
       transactionKeyword();
       if (current().kind == TokenKind::Variable || current().kind == TokenKind::Parameter) {
         const auto tok = take();
-        control.name = NamePart{astIntern(tok.value), false, tok.range};
+        control.name = NamePart{tok.value, false, tok.range};
       } else if (nameToken()) control.name = namePart();
     } else if (start || monetDb) {
       expect("TRANSACTION");
@@ -267,7 +267,7 @@ Statement Parser::transactionStatement() {
     transactionKeyword();
     if (current().kind == TokenKind::Variable || current().kind == TokenKind::Parameter) {
       const auto tok = take();
-      control.name = NamePart{astIntern(tok.value), false, tok.range};
+      control.name = NamePart{tok.value, false, tok.range};
       if (!commit) control.action = TransactionAction::NamedRollback;
     } else if (nameToken()) {
       control.name = namePart();

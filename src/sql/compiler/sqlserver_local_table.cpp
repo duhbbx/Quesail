@@ -227,7 +227,7 @@ bool Parser::sqlServerTableVariableName(TableSource &source, NameCompletionKind 
     nameCompletionProbe_->kind = kind;
   }
   const auto token = take();
-  source.name.push_back({astIntern(token.value), false, token.range});
+  source.name.push_back({token.value, false, token.range});
   source.sqlServerTableVariable = true;
   return true;
 }
@@ -360,12 +360,12 @@ BasicSqlServerLocalIndex<NamePart> Parser::sqlServerLocalIndex(const DdlSyntax &
       syntaxNode();
       if (completionNameAhead()) {
         std::unordered_set<std::string_view> used;
-        for (const auto &item : index.keys) used.emplace(astIdent(item.name.identifier));
-        for (const auto &item : index.included) used.emplace(astIdent(item.name.identifier));
+        for (const auto &item : index.keys) used.emplace(item.name.text);
+        for (const auto &item : index.included) used.emplace(item.name.text);
         auto &available = nameCompletionProbe_->sqlServerLocalIndexColumns.emplace();
         for (const auto &field : table.definitions) {
           checkStop(context_);
-          const auto &name = astIdent(field.name.identifier);
+          const auto &name = field.name.text;
           if (!used.count(name)) available.push_back(name);
         }
       }

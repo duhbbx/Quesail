@@ -121,13 +121,13 @@ ExprId MySQLParser::specializedValue() {
   if (context_.options.extension == SqlExtension::None) {
     if (at("TYPE") && !at("(", 1)) {
       const auto tok = take();
-      return node({ExprKind::Name, tok.range, {}, {{astIntern(tok.value), false, tok.range}}, {}});
+      return node({ExprKind::Name, tok.range, {}, {{tok.value, false, tok.range}}, {}});
     }
     if (at("POSITION") && at("(", 1)) {
       const auto tok = take();
       expect("(");
       return postgresKeywordFunction(
-          QualifiedName{{astIntern("POSITION"), false, tok.range}}, tok.range.begin, "POSITION");
+          QualifiedName{{"POSITION", false, tok.range}}, tok.range.begin, "POSITION");
     }
     if (at("MOD") && at("(", 1)) {
       const auto tok = take();
@@ -136,7 +136,7 @@ ExprId MySQLParser::specializedValue() {
       if (!at(")")) do { args.push_back(expression()); } while (eat(","));
       expect(")");
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{astIntern("MOD"), false, tok.range}}, std::move(args)});
+                   {{"MOD", false, tok.range}}, std::move(args)});
     }
     if ((at("CURRENT_TIME") || at("CURRENT_TIMESTAMP")) && at("(", 1)) {
       const auto tok = take();
@@ -145,7 +145,7 @@ ExprId MySQLParser::specializedValue() {
       if (!at(")")) args.push_back(expression());
       expect(")");
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                   {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
     }
     if ((at("MID") || at("SUBSTR")) && at("(", 1)) {
       bool hasFrom = false;
@@ -165,7 +165,7 @@ ExprId MySQLParser::specializedValue() {
         if (eat("FOR")) args.push_back(expression());
         expect(")");
         return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                     {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                     {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
       }
     }
     if (at("CHAR") && at("(", 1)) {
@@ -186,7 +186,7 @@ ExprId MySQLParser::specializedValue() {
             current().kind == TokenKind::String) take();
         expect(")");
         return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                     {{astIntern("CHAR"), false, tok.range}}, std::move(args)});
+                     {{"CHAR", false, tok.range}}, std::move(args)});
       }
     }
     if ((at("SUBSTRING") || at("SUBSTR")) && at("(", 1)) {
@@ -207,7 +207,7 @@ ExprId MySQLParser::specializedValue() {
         if (eat("FOR")) args.push_back(expression());
         expect(")");
         return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                     {{astIntern(asciiUpper(tok.value)), false, tok.range}}, std::move(args)});
+                     {{asciiUpper(tok.value), false, tok.range}}, std::move(args)});
       }
     }
     if (at("WEIGHT_STRING") && at("(", 1)) {
@@ -223,7 +223,7 @@ ExprId MySQLParser::specializedValue() {
       }
       expect(")");
       return node({ExprKind::Call, {tok.range.begin, previous().range.end}, {},
-                   {{astIntern("WEIGHT_STRING"), false, tok.range}}, std::move(args)});
+                   {{"WEIGHT_STRING", false, tok.range}}, std::move(args)});
     }
     if (at("BINARY") && !at("(", 1)) {
       const auto tok = take();

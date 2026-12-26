@@ -6,7 +6,7 @@ namespace quesail::sql::compiler {
 
 void SunDbParser::applyDialectTypeRules(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name[0].quoted || !type.arguments.empty() ||
-      asciiUpper(astIdent(type.name[0].identifier)) != "LONG") return;
+      asciiUpper(type.name[0].text) != "LONG") return;
   if (eat("VARCHAR") || eat("VARBINARY")) {
     type.modifiers.push_back(asciiUpper(previous().value));
     type.origin.end = previous().range.end;

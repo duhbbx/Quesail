@@ -107,7 +107,6 @@ struct Token {
   std::string value;
 };
 
-using IdentifierId = std::uint32_t;
 using ExprId =
     std::uint32_t; // 0 is invalid; ASTContext owns all expression nodes.
 using QueryId = std::uint32_t; // 1-based arena index, 0 means no nested query.

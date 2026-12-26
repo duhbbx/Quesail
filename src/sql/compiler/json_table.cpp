@@ -381,7 +381,7 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
     if (at("SIGNED") || at("UNSIGNED")) {
       auto sign = take();
       type.origin = sign.range;
-      type.name.push_back({astIntern(typeName), false, sign.range});
+      type.name.push_back({typeName, false, sign.range});
       if (eat("INTEGER")) type.origin.end = previous().range.end;
     } else {
       type = typeSpec();
@@ -392,7 +392,7 @@ ExprId Parser::mySqlJsonValue(QualifiedName name, std::size_t begin) {
       else expect("CHARSET");
       complete(Site::Charset);
       const auto charset = namePart();
-      syntax.characterSet = astIdent(charset.identifier);
+      syntax.characterSet = charset.text;
     }
     returnType = std::make_shared<const BasicTypeSpec<QualifiedName>>(std::move(type));
     complete(Site::Clauses);

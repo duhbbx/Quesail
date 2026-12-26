@@ -148,7 +148,7 @@ bool VoltDbParser::nameToken() const {
 
 bool VoltDbParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (!at("(") || type.name.size() != 1 || type.name.front().quoted) return false;
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   if (name != "VARCHAR" && name != "VARBINARY" && name != "GEOGRAPHY") return false;
   expect("(");
   const auto length = ddlUnsignedInteger();
@@ -223,7 +223,7 @@ ExprId VoltDbParser::specializedValue() {
   Expr expr;
   expr.kind = ExprKind::Call;
   expr.range = value.range;
-  expr.name.push_back({astIntern("NOW"), false, value.range});
+  expr.name.push_back({"NOW", false, value.range});
   return node(std::move(expr));
 }
 

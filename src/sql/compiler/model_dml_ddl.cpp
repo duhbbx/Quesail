@@ -589,7 +589,7 @@ void Lowering::bindCteTraversal(const CommonTableExpression &syntax, const Model
       const auto marked = ids.at(entry.markValue), normal = ids.at(entry.defaultValue);
       auto type = marked && normal ? postgresCycleMarkType(c, owner.expressions.at(marked), owner.expressions.at(normal)) :
           categoryType(ValueType::Boolean, Nullability::NotNull);
-      cte.cycle = BasicCteCycle<std::string>{keys(entry.keys), add(entry.markColumn, std::move(type)), entry.pathColumn.identifier ? add(entry.pathColumn, record(true)) : std::string{}, marked, normal, entry.origin};
+      cte.cycle = BasicCteCycle<std::string>{keys(entry.keys), add(entry.markColumn, std::move(type)), !entry.pathColumn.text.empty() ? add(entry.pathColumn, record(true)) : std::string{}, marked, normal, entry.origin};
     }
   }
 
@@ -1993,7 +1993,7 @@ void Lowering::validateDistribution(const ModelDdl &ddl, StatementKind statement
   }
 
 void Lowering::applyRowMatch(const RowMatchSyntax &syntax,ModelTable &table) {
-    if (!syntax.order.identifier) return; ModelRowMatch match;
+    if (syntax.order.text.empty()) return; ModelRowMatch match;
     if (syntax.partition) match.partition=identifier(c,*syntax.partition);
     match.order=identifier(c,syntax.order);
     match.measure=identifier(c,syntax.measure);

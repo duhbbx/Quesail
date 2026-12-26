@@ -321,16 +321,10 @@ MemoryCatalog::findRoutines(const NameResolutionContext &ctx,
 
 namespace quesail::sql::compiler::model_detail {
 
-std::string rawIdentifier(const Compilation &c, IdentifierId id) {
-  return compilationIdent(c, id);
-}
-std::string rawIdentifier(const Compilation &c, const NamePart &name) {
-  return compilationIdent(c, name.identifier);
-}
 std::string identifier(const Compilation &c, const NamePart &name) {
   const bool preserveQuotedCase = name.quoted && (c.options.extension != SqlExtension::Redshift ||
       (c.names.redshiftSuperSettings && c.names.redshiftSuperSettings->caseSensitiveIdentifiers));
-  return canonicalIdentifier(c.dialect, compilationIdent(c, name.identifier),
+  return canonicalIdentifier(c.dialect, name.text,
                              preserveQuotedCase);
 }
 std::vector<std::string> qualified(const Compilation &c,

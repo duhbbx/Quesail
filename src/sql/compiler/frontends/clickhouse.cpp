@@ -469,7 +469,7 @@ void ClickHouseParser::queryOutputTail(Statement &query) {
   if (completionNameAhead()) nameCompletionProbe_->clickHouseFormatName = true;
   if (at("FORMAT") || at("SETTINGS")) fail("expected a ClickHouse output format name");
   const auto format = namePart(true);
-  output->format = astIdent(format.identifier);
+  output->format = format.text;
   output->formatRange = format.range;
   if (completionNameAhead()) {
     nameCompletionProbe_->clickHouseSourceSlot = true;
@@ -488,7 +488,7 @@ std::string ClickHouseParser::settingName(SourceRange &origin) {
     syntaxNode();
     const auto part = namePart(true);
     if (!name.empty()) name += '.';
-    name += astIdent(part.identifier);
+    name += part.text;
     origin.end = part.range.end;
   } while (eat("."));
   return name;
@@ -500,7 +500,7 @@ NamePart ClickHouseParser::substitutionName() {
   const auto name = namePart(true);
   if (nameCompletionProbe_ && name.range.begin < nameCompletionProbe_->offset &&
       nameCompletionProbe_->clickHouseSubstitutions.size() < 256)
-    nameCompletionProbe_->clickHouseSubstitutions[astIdent(name.identifier)] = name.range;
+    nameCompletionProbe_->clickHouseSubstitutions[name.text] = name.range;
   return name;
 }
 
@@ -632,12 +632,12 @@ ExprId ClickHouseParser::postfix(ExprId base) {
     const bool negative = eat("-");
     if (eat(":")) {
       std::string tag = current().kind == TokenKind::Identifier || current().kind == TokenKind::String || current().kind == TokenKind::Word ? take().value : "";
-      if (tag.empty()) { const auto t = typeSpec(); tag = t.name.empty() ? std::string{} : astIdent(t.name.back().identifier); }
+      if (tag.empty()) { const auto t = typeSpec(); tag = t.name.empty() ? std::string{} : t.name.back().text; }
       else if (eat("(")) { for (int d = 1; d > 0 && current().kind != TokenKind::End; take()) { if (at("(")) ++d; else if (at(")")) --d; } }
       key = node({ExprKind::String, {keyBegin, previous().range.end}, ":" + tag, {}, {}});
     } else if (eat("^")) {
       const auto field = namePart(true);
-      key = node({ExprKind::String, {keyBegin, field.range.end}, "^" + astIdent(field.identifier), {}, {}});
+      key = node({ExprKind::String, {keyBegin, field.range.end}, "^" + field.text, {}, {}});
     } else if (current().kind == TokenKind::Number) {
       if (current().value.find_first_not_of("0123456789") != std::string::npos) fail("expected an integer tuple position");
       const auto token = take();
@@ -646,7 +646,7 @@ ExprId ClickHouseParser::postfix(ExprId base) {
     } else {
       if (negative || (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)) fail("expected a tuple field name or integer position");
       const auto field = namePart(true);
-      key = node({ExprKind::String, field.range, astIdent(field.identifier), {}, {}});
+      key = node({ExprKind::String, field.range, field.text, {}, {}});
     }
     if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ClickHouseTupleElementExpr, {begin, previous().range.end});
     base = node({ExprKind::ClickHouseTupleElement, {begin, previous().range.end}, ".", {}, {base, key}});
@@ -666,7 +666,7 @@ ExprId ClickHouseParser::specializedValue() {
     } while (eat(","));
     expect(")");
     return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                 {{astIntern(asciiUpper(fn.value)), false, fn.range}}, std::move(args)});
+                 {{asciiUpper(fn.value), false, fn.range}}, std::move(args)});
   }
   if ((at("INF") || at("NAN")) && !at("(", 1) && !at(".", 1)) {
     const auto tok = take();
@@ -675,7 +675,7 @@ ExprId ClickHouseParser::specializedValue() {
   if ((at("LIKE") || at("IGNORE")) && !at("(", 1)) {
     const auto tok = take();
     return node({ExprKind::Name, tok.range, {},
-                 {{astIntern(tok.value), false, tok.range}}, {}});
+                 {{tok.value, false, tok.range}}, {}});
   }
   if (at("INTERVAL")) {
     const auto begin = current().range.begin;
@@ -709,7 +709,7 @@ ExprId ClickHouseParser::specializedValue() {
     args.push_back(expression());
     expect(")");
     return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                 {{astIntern("TRIM"), false, fn.range}}, std::move(args)});
+                 {{"TRIM", false, fn.range}}, std::move(args)});
   }
   if (at("POSITION") && at("(", 1)) {
     const auto fn = take();
@@ -724,7 +724,7 @@ ExprId ClickHouseParser::specializedValue() {
     }
     expect(")");
     return node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                 {{astIntern("POSITION"), false, fn.range}}, std::move(args)});
+                 {{"POSITION", false, fn.range}}, std::move(args)});
   }
   if (current().kind == TokenKind::Word && at("(", 1)) {
     if (current().value == "map") return collectionExpression(ExprKind::ClickHouseMap);
@@ -768,7 +768,7 @@ ExprId ClickHouseParser::substitutionExpression(ClickHouseTypeSlot slot) {
   // A ClickHouse substitution is a server-side value, not a positional '?'
   // bind. Preserve its case and type without retaining interleaved comments.
   auto substitution = std::make_shared<ClickHouseSubstitution>();
-  substitution->name = astIdent(name.identifier);
+  substitution->name = name.text;
   substitution->nameRange = name.range;
   substitution->type = std::move(type);
   std::string spelling = "{" + substitution->name + ":";
@@ -804,7 +804,7 @@ ClickHouseSettings::Value ClickHouseParser::settingParameterType(std::size_t dep
   ClickHouseSettings::Value type;
   type.kind = Kind::ParameterType;
   const auto part = namePart(true);
-  type.text = astIdent(part.identifier);
+  type.text = part.text;
   type.origin = part.range;
   // Keep the case of native types for the formatter. Never parse type arguments
   // as SQL expressions (notably column names or functions from the query).
@@ -846,12 +846,12 @@ ClickHouseSettings::Value ClickHouseParser::settingParameterType(std::size_t dep
       std::optional<NamePart> label;
       if (named) {
         label = namePart(true);
-        if (!fields.insert(astIdent(label->identifier)).second)
+        if (!fields.insert(label->text).second)
           fail("duplicate ClickHouse tuple field");
       }
       auto field = settingParameterType(depth + 1);
       if (label) {
-        field.fieldName = astIdent(label->identifier);
+        field.fieldName = label->text;
         field.fieldRange = label->range;
       }
       type.children.push_back(std::move(field));
@@ -930,7 +930,7 @@ ClickHouseSettings::Value ClickHouseParser::settingValue(bool parameter, std::si
              tokens_[cursor_ + 1].kind == TokenKind::Word) {
     take();
     value.kind = Kind::Substitution;
-    value.text = astIdent(substitutionName().identifier);
+    value.text = substitutionName().text;
     expect(":");
     value.children.push_back(settingParameterType(depth + 1));
     expect("}");
@@ -1173,7 +1173,7 @@ TableSource ClickHouseParser::dialectRowSource() {
     take();
     take();
     merge.database = node({ExprKind::Call, {fn.range.begin, previous().range.end}, {},
-                           {{astIntern("CURRENTDATABASE"), false, fn.range}}, {}});
+                           {{"CURRENTDATABASE", false, fn.range}}, {}});
     expect(",");
     merge.tablePattern = text();
   } else {
@@ -1263,7 +1263,7 @@ bool ClickHouseParser::customTableElement(DdlSyntax &d) {
 
 bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<QualifiedName> &type) {
   if (type.name.size() != 1 || type.name.front().quoted || !at("(")) return false;
-  const auto name = asciiUpper(astIdent(type.name.front().identifier));
+  const auto name = asciiUpper(type.name.front().text);
   const bool wrapper = name == "ARRAY" || name == "NULLABLE" || name == "LOWCARDINALITY" ||
                        name == "MAP" || name == "TUPLE" || name == "NESTED" ||
                        name == "DYNAMIC" || name == "JSON" ||
@@ -1404,7 +1404,7 @@ ExprId ClickHouseParser::dialectPredicate(ExprId left, int minimum) {
     expect(":");
     const auto elseExpr = expression();
     Expr call{ExprKind::Call, {begin, previous().range.end}, {},
-              {{astIntern("if"), false, {begin, begin}}}, {left, thenExpr, elseExpr}};
+              {{"if", false, {begin, begin}}}, {left, thenExpr, elseExpr}};
     return node(std::move(call));
   }
   if ((at("ILIKE") || (at("NOT") && at("ILIKE", 1))) && minimum <= precedence("LIKE")) {

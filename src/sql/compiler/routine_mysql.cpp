@@ -180,7 +180,7 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
              DiagnosticCode::InvalidQueryShape);
     while (token().range.begin < bodyAt) take();
     const auto part = [&](const NamePart &name) {
-      return canonicalIdentifier(lexed.dialect, model_detail::syntaxIdent(lexed, name.identifier), name.quoted);
+      return canonicalIdentifier(lexed.dialect, name.text, name.quoted);
     };
     auto &trigger = out.model.mySqlTrigger.emplace();
     trigger.currentRole = currentRole;

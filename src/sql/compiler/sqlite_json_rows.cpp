@@ -41,7 +41,7 @@ TableSource Parser::sqliteJsonWalkSource() {
   table.range.begin = current().range.begin;
   table.name = referencedName(NameCompletionKind::RowFunction);
   auto &source = table.sqliteJsonWalk.emplace();
-  source.kind = *sqliteJsonWalkKind(astIdent(table.name.back().identifier));
+  source.kind = *sqliteJsonWalkKind(table.name.back().text);
   source.origin.begin = table.range.begin;
   if (!sqliteJsonWalkAvailable(context_.options, source.kind))
     fail("this JSON row source is unavailable in this SQLite build or version", DiagnosticCode::UnsupportedVersion);

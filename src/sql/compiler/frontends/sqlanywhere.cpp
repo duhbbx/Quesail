@@ -410,7 +410,7 @@ void SqlAnywhereParser::tableStorePrefix(DdlSyntax &ddl) {
 bool SqlAnywhereParser::createDialectDdl(Statement &, DdlSyntax &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const auto &last = ddl.name.back();
-  const auto name = astIdent(last.identifier);
+  const auto name = last.text;
   if (!ddl.temporary && !last.quoted && !name.empty() && name.front() == '#') {
     ddl.temporary = true;
     ddl.sqlAnywhereTemporaryTable = SqlAnywhereTemporaryTable{SqlAnywhereTemporaryScope::HashLocal, {}, false, last.range};

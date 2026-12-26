@@ -26,7 +26,7 @@ struct GroupingSetQuantifier {
   SourceRange origin;
 };
 struct NamePart {
-  IdentifierId identifier = 0;
+  std::string text;
   bool quoted = false;
   SourceRange range;
 };

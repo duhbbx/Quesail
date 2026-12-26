@@ -43,7 +43,7 @@ std::shared_ptr<const OracleDatabaseLinkReference> Parser::damengModuleLink() {
   noteReferencedName(NameCompletionKind::OracleDatabaseLink);
   const auto part = namePart();
   return std::make_shared<const OracleDatabaseLinkReference>(OracleDatabaseLinkReference{
-      canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted),
+      canonicalIdentifier(context_.dialect, part.text, part.quoted),
       {begin, part.range.end}});
 }
 

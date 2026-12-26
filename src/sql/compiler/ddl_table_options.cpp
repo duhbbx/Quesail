@@ -64,7 +64,7 @@ bool Parser::distributionOption(DdlSyntax &d, bool alter) {
       if (*kind == Option::TableGroup) noteReferencedName(NameCompletionKind::OceanBaseTableGroup);
       const auto name = namePart();
       option.value = canonicalIdentifier(context_.dialect,
-          astIdent(name.identifier), name.quoted);
+          name.text, name.quoted);
     } else {
       option.value = ddlUnsignedInteger();
     }
@@ -270,7 +270,7 @@ void Parser::olapProperties(std::vector<std::pair<std::string, std::string>> &pr
 void Parser::dorisColumnRole(BasicColumnSpec<NamePart, QualifiedName> &col) {
   const bool completing = completionNameAhead();
   const auto type = completing && col.type.name.size() == 1
-      ? asciiUpper(astIdent(col.type.name.front().identifier)) : std::string{};
+      ? asciiUpper(col.type.name.front().text) : std::string{};
   for (const auto &[role, keyword] : dorisColumnRoles) {
     if (completing && !dorisColumnRoleError(role, type, col.type.structured || col.type.arrayDimensions))
       nameCompletionProbe_->keywords.emplace_back(keyword);
@@ -311,7 +311,7 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<Name
         nameCompletionProbe_->dorisExcludedColumns.assign(seen.begin(), seen.end());
       }
       const auto column = namePart();
-      if (!seen.insert(asciiUpper(astIdent(column.identifier))).second) {
+      if (!seen.insert(asciiUpper(column.text)).second) {
         context_.report(DiagnosticCode::InvalidQueryShape, column.range, "duplicate column in Doris ALTER TABLE ORDER BY");
         throw ParseFailure{};
       }
@@ -325,11 +325,11 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<Name
     else if (eat("AFTER")) {
       noteTableColumn(table);
       if (completionNameAhead())
-        nameCompletionProbe_->dorisExcludedColumns.emplace_back(astIdent(action.column->name.identifier));
+        nameCompletionProbe_->dorisExcludedColumns.emplace_back(action.column->name.text);
       change.after = namePart();
       const auto &column = action.column->name;
-      if (asciiUpper(astIdent(change.after->identifier)) ==
-          asciiUpper(astIdent(column.identifier))) {
+      if (asciiUpper(change.after->text) ==
+          asciiUpper(column.text)) {
         context_.report(DiagnosticCode::InvalidQueryShape, change.after->range, "a column cannot follow itself");
         throw ParseFailure{};
       }
@@ -447,7 +447,7 @@ bool Parser::mysqlEngineOrCommentOption(DdlSyntax &d) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     eat("=");
     const auto name = namePart();
-    d.engine = astIdent(name.identifier);
+    d.engine = name.text;
     return true;
   }
   if (!eat("COMMENT")) return false;
@@ -549,9 +549,9 @@ void Parser::tableOptions(DdlSyntax &d) {
       if (eat("COLLATE")) {
         eat("=");
         auto n = ((syn.isMariaDb || g.mysql) && (at("DEFAULT") || current().kind == TokenKind::String))
-                     ? NamePart{astIntern(take().value), false, previous().range}
+                     ? NamePart{take().value, false, previous().range}
                      : namePart();
-        d.collation = astIdent(n.identifier);
+        d.collation = n.text;
       } else {
         if (!eat("CHARSET")) {
           if (!eat("CHAR")) expect("CHARACTER");
@@ -559,9 +559,9 @@ void Parser::tableOptions(DdlSyntax &d) {
         }
         eat("=");
         auto n = ((syn.isMariaDb || g.mysql) && (at("DEFAULT") || at("BINARY") || current().kind == TokenKind::String))
-                     ? NamePart{astIntern(take().value), false, previous().range}
+                     ? NamePart{take().value, false, previous().range}
                      : namePart();
-        d.characterSet = astIdent(n.identifier);
+        d.characterSet = n.text;
       }
     } else if ((g.oracle || g.postgres ||
                 (syn.isNativeMySql &&
@@ -572,7 +572,7 @@ void Parser::tableOptions(DdlSyntax &d) {
         if (completionNameAhead()) nameCompletionProbe_->mySqlTablespace = true;
       }
       auto n = namePart();
-      d.tablespace = astIdent(n.identifier);
+      d.tablespace = n.text;
       if (syn.isExactMySql && eat("STORAGE") && (at("DISK") || at("MEMORY") || at("DEFAULT"))) take();
     } else if (g.oracle && context_.options.extension == SqlExtension::None &&
                (at("LOGGING") || at("NOLOGGING") || at("CACHE") || at("NOCACHE") ||
@@ -968,7 +968,7 @@ std::vector<ConflictTarget<QualifiedName>::Option> Parser::postgresIndexOptions(
         const auto used = std::any_of(options.begin(), options.end(), [&](const auto &previous) {
           if (previous.name.size() != 1) return false;
           const auto &part = previous.name.front();
-          return canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted) == option;
+          return canonicalIdentifier(context_.dialect, part.text, part.quoted) == option;
         });
         if (!used) nameCompletionProbe_->postgresIndexChoices.emplace_back(option);
       };
@@ -1110,7 +1110,7 @@ void Parser::postgresViewOptions(DdlSyntax &ddl, bool altering) {
     if (!used(Key::Invoker) && context_.options.postgresAtLeast(15)) suggest({"security_invoker"});
     if (!ddl.postgresRecursiveView && !used(Key::Check)) suggest({"check_option"});
     const auto part = namePart();
-    const auto key = canonicalIdentifier(context_.dialect, astIdent(part.identifier), part.quoted);
+    const auto key = canonicalIdentifier(context_.dialect, part.text, part.quoted);
     if (key != "check_option" && key != "security_barrier" && key != "security_invoker")
       fail("不支持的 PostgreSQL 视图选项");
     const auto kind = key == "check_option" ? Key::Check : key == "security_barrier" ? Key::Barrier : Key::Invoker;

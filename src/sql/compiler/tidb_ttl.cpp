@@ -61,7 +61,7 @@ bool Parser::tiDbTtlOption(DdlSyntax &ddl, bool alter) {
           const auto resolved = resolveDeclaredType(type, dialect).type;
           if (possibleTiDbTtlColumn(typeCategory(type.name, dialect), &resolved))
             candidates.push_back(canonicalIdentifier(dialect,
-                astIdent(column.name.identifier), column.name.quoted));
+                column.name.text, column.name.quoted));
         }
       }
       const auto column = namePart();

@@ -97,7 +97,7 @@ MySqlIntoPlacement Parser::mySqlSelectDestination(SelectStatement &query, MySqlI
       target.name = take().value;
     } else {
       const auto name = namePart();
-      target.name = canonicalIdentifier(context_.dialect, astIdent(name.identifier), name.quoted);
+      target.name = canonicalIdentifier(context_.dialect, name.text, name.quoted);
     }
     into->targets.push_back(std::move(target));
   } while (eat(","));
