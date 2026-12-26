@@ -5,6 +5,7 @@
 #include "quesail/sql/compiler/conversion_matrix.hpp"
 #include "quesail/sql/compiler/schema_migration_pipeline.hpp"
 #include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/optimizer/equivalence_verifier.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 #include "editor_offsets.hpp"
 #include "components.hpp"
@@ -215,6 +216,71 @@ public:
 signals:
   void completed(const sc::ConversionResult &, bool usedIrPipeline);
 };
+class EquivalenceVerifyTask final : public QObject, public QRunnable {
+  Q_OBJECT
+public:
+  sc::Dialect source = sc::Dialect::PostgreSQL;
+  sc::Dialect target = sc::Dialect::PostgreSQL;
+  sc::SqlExtension sourceExt = sc::SqlExtension::None;
+  sc::SqlExtension targetExt = sc::SqlExtension::None;
+  sc::NameResolutionContext names;
+  quesail::MetadataSnapshotPtr snapshot;
+  QString originalSql;
+  QString rewrittenSql;
+  void run() override {
+    int statusCode = int(quesail::sql::optimizer::EquivalenceStatus::Unsupported);
+    QString summary;
+    QString detail;
+    try {
+      quesail::sql::optimizer::EquivalenceOptions opts;
+      opts.names = names;
+      opts.sourceOptions.extension = sourceExt;
+      opts.targetOptions.extension = targetExt;
+      opts.limits.binaryTextComparison = true;
+      quesail::MetadataCatalog catalog(snapshot);
+      const bool useCatalog = snapshot && snapshot->usable() &&
+                              snapshot->database.toStdString() == names.database &&
+                              snapshot->schema.toStdString() == names.schema &&
+                              quesail::compilerDialectFor(snapshot->driver) == source &&
+                              quesail::compilerExtensionFor(snapshot->driver) == sourceExt;
+      const auto verdict = quesail::sql::optimizer::verifySqlEquivalence(
+          source, originalSql.toUtf8().toStdString(),
+          target, rewrittenSql.toUtf8().toStdString(),
+          useCatalog ? &catalog : nullptr, opts);
+      statusCode = int(verdict.status);
+      if (verdict.equivalent()) {
+        summary = quesail::trText(QStringLiteral("边界等价校验通过（已验证 %1 行合成边界样本，原输出 %2 行，改写输出 %3 行）。"))
+                      .arg(qulonglong(verdict.witnessRowCount))
+                      .arg(qulonglong(verdict.originalRowCount))
+                      .arg(qulonglong(verdict.rewrittenRowCount));
+      } else if (verdict.status == quesail::sql::optimizer::EquivalenceStatus::NotEquivalent &&
+                 verdict.counterexample) {
+        const auto &ce = *verdict.counterexample;
+        summary = quesail::trText(QStringLiteral("边界等价校验发现差异：%1"))
+                      .arg(QString::fromStdString(ce.reason));
+        detail = quesail::trText(QStringLiteral("反例第 %1 行 · 原输出：%2 · 改写输出：%3（样本：%4）"))
+                     .arg(qulonglong(ce.rowIndex + 1))
+                     .arg(QString::fromStdString(ce.expectedRow),
+                          QString::fromStdString(ce.actualRow),
+                          QString::fromStdString(ce.witnessSummary));
+      } else {
+        const QString reason = !verdict.diagnostics.empty()
+                                   ? QString::fromStdString(verdict.diagnostics.front().message)
+                                   : QString::fromLatin1(quesail::sql::optimizer::equivalenceStatusName(verdict.status));
+        summary = quesail::trText(QStringLiteral("当前语句暂不支持本地边界等价校验：%1"))
+                      .arg(reason);
+      }
+    } catch (const std::exception &e) {
+      summary = quesail::trText(QStringLiteral("边界等价校验异常：%1")).arg(QString::fromUtf8(e.what()));
+    } catch (...) {
+      summary = quesail::trText(QStringLiteral("边界等价校验发生未知异常。"));
+    }
+    emit finished(statusCode, summary, detail);
+    conversionSlots.release();
+  }
+signals:
+  void finished(int statusCode, const QString &summary, const QString &counterexampleDetail);
+};
 class ConversionDialog final : public quesail::ui::Dialog {
   sc::Dialect initial;
   quesail::DatabaseKind sourceKind;
@@ -231,7 +297,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
   QPlainTextEdit *model;
   QListWidget *diagnostics, *changes;
   QLabel *status, *fidelitySummary;
-  quesail::ui::Button *convert, *cancel, *copy, *save;
+  quesail::ui::Button *convert, *cancel, *verifyEquivalence, *copy, *save;
   quesail::ui::TextInput *from, *to;
   QCheckBox *ddl, *canonicalMatrix, *topologicalPipeline;
   std::shared_ptr<std::atomic_bool> active;
@@ -313,10 +379,46 @@ class ConversionDialog final : public quesail::ui::Dialog {
     changes->clear();
     copy->setEnabled(false);
     save->setEnabled(false);
+    if (verifyEquivalence) verifyEquivalence->setEnabled(false);
     cancel->setEnabled(false);
     convert->setEnabled(true);
     status->setText("更改后请重新转换；原查询不会被修改。");
     fidelitySummary->clear();
+  }
+  void runEquivalenceCheck() {
+    const QString outSql = output->toPlainText().trimmed();
+    if (outSql.isEmpty()) return;
+    if (!conversionSlots.tryAcquire()) {
+      status->setText(quesail::trText(QStringLiteral("校验任务较多，请稍后再试。")));
+      return;
+    }
+    auto *task = new EquivalenceVerifyTask;
+    task->source = static_cast<sc::Dialect>(sourceDialect->currentData().toInt());
+    task->sourceExt = static_cast<sc::SqlExtension>(sourceDialect->currentData(Qt::UserRole + 1).toInt());
+    task->target = static_cast<sc::Dialect>(targetDialect->currentData().toInt());
+    task->targetExt = quesail::compilerExtensionFor(targetKind());
+    task->names = names;
+    task->snapshot = snapshot;
+    task->originalSql = source->toPlainText();
+    task->rewrittenSql = outSql;
+    const auto stamp = revision;
+    verifyEquivalence->setEnabled(false);
+    status->setText(quesail::trText(QStringLiteral("正在执行本地边界等价校验")));
+    connect(task, &EquivalenceVerifyTask::finished, this,
+            [this, stamp](int statusCode, const QString &summary, const QString &detail) {
+              if (stamp != revision) return;
+              verifyEquivalence->setEnabled(!output->toPlainText().trimmed().isEmpty());
+              status->setText(summary);
+              auto *item = new QListWidgetItem(
+                  detail.isEmpty() ? summary : (summary + QStringLiteral("\n") + detail),
+                  diagnostics);
+              if (statusCode == int(quesail::sql::optimizer::EquivalenceStatus::NotEquivalent)) {
+                item->setForeground(QColor(quesail::activeThemeSpec().colors.danger));
+              } else if (statusCode == int(quesail::sql::optimizer::EquivalenceStatus::Equivalent)) {
+                item->setForeground(QColor(quesail::activeThemeSpec().colors.success));
+              }
+            }, Qt::QueuedConnection);
+    conversionPool().start(task);
   }
   void start() {
     invalidate();
@@ -400,6 +502,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
               output->setSourceSql(QString::fromStdString(result.sql));
               copy->setEnabled(true);
               save->setEnabled(true);
+              verifyEquivalence->setEnabled(true);
               status->setText(
                   quesail::trText(QStringLiteral("部分语句已转换（等价 %1 · 降级 %2 · 需人工 %3），点击下方诊断定位原文。"))
                       .arg(qulonglong(result.equivalentStatements))
@@ -437,6 +540,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
           }
           copy->setEnabled(true);
           save->setEnabled(true);
+          verifyEquivalence->setEnabled(true);
           status->setText("目标语法验证通过；未执行。执行前仍须核对目标版本、字"
                           "段类型、排序规则和权限。");
           const auto bytes=source->toPlainText().toUtf8();
@@ -530,8 +634,11 @@ public:
     context->addStretch();
     convert = new quesail::ui::Button("转换 SQL", "convertSqlNow");
     cancel = new quesail::ui::Button("取消转换", "cancelSqlConversion");
+    verifyEquivalence = new quesail::ui::Button(quesail::trText(QStringLiteral("边界等价校验")), "verifySqlEquivalence");
+    verifyEquivalence->setEnabled(false);
     context->addWidget(convert);
     context->addWidget(cancel);
+    context->addWidget(verifyEquivalence);
     layout->addLayout(context);
     auto *versionsLayout = new QHBoxLayout;
     versionsLayout->addWidget(new QLabel("目标版本"));
@@ -649,6 +756,7 @@ public:
     footer->addWidget(close);
     layout->addLayout(footer);
     connect(convert, &QToolButton::clicked, this, [this] { start(); });
+    connect(verifyEquivalence, &QToolButton::clicked, this, [this] { runEquivalenceCheck(); });
     connect(cancel, &QToolButton::clicked, this, [this] {
       invalidate();
       status->setText("转换已取消。");

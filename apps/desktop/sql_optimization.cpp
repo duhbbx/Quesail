@@ -7,13 +7,16 @@
 #include "editor.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/query_plan.hpp"
+#include "quesail/sql/compiler/doc_printer.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/optimizer/equivalence_verifier.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_compare.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/virtual_index_advisor.hpp"
 #include <QApplication>
 #include <QClipboard>
 #include <QDoubleSpinBox>
@@ -145,6 +148,9 @@ public:
     opt::OptimizationResult result;
     auto stats = request.manual;
     QString planSql, planSqlError;
+    QStringList indexAdviceItems, indexAdviceDdls;
+    int planEquivStatus = -1;
+    QString planEquivSummary;
     try {
       if (request.load && !request.save)
         stats = readManual(request.storePath, request.cacheKey);
@@ -233,12 +239,50 @@ public:
             format.maxOutputBytes=generation.maxBytes;
             format.shouldStop=language.shouldStop;
             auto formatted = quesail::sql::cst::formatSqlPreferred(request.dialect, preview.sql, request.formatting, format);
-            if (formatted.ok() && formatted.syntaxSupported)
+            if (formatted.ok() && formatted.syntaxSupported) {
               planSql=name(formatted.sql);
-            else
-              planSqlError="计划 SQL 未通过当前服务器语法校验";
+            } else {
+              auto docComp = sc::compile(request.dialect, preview.sql, language,
+                                         request.metadata ? &catalog : nullptr, request.context);
+              const std::string docSql = (docComp && docComp->ok())
+                  ? sc::printQueryWithDocIr(docComp->model, planProfile)
+                  : std::string{};
+              if (!docSql.empty()) planSql = name(docSql);
+              else planSqlError="计划 SQL 未通过当前服务器语法校验";
+            }
           } else {
             planSqlError=name(preview.diagnostics.front().message);
+          }
+        }
+        if (result.ok() && request.metadata) {
+          opt::VirtualIndexBudget budget;
+          budget.maxIndexes = 3;
+          const auto idxReport = opt::recommendVirtualIndexes(
+              planProfile, catalog, {{request.sql.toUtf8().toStdString(), 1.0}},
+              budget, request.options);
+          for (const auto &rec : idxReport.recommendations) {
+            const int pct = static_cast<int>(std::round(rec.benefitRatio * 100.0));
+            indexAdviceItems.push_back(
+                quesail::trText(QStringLiteral("[虚拟索引建议] 预估降本 %1% · %2\n%3"))
+                    .arg(pct)
+                    .arg(name(rec.rationale), name(rec.createIndexDdl)));
+            indexAdviceDdls.push_back(name(rec.createIndexDdl));
+          }
+        }
+        if (result.ok() && !planSql.isEmpty()) {
+          opt::EquivalenceOptions eqOpts;
+          eqOpts.rowsPerTable = 12;
+          eqOpts.limits.binaryTextComparison = true;
+          eqOpts.names = request.context;
+          eqOpts.sourceOptions = language;
+          eqOpts.targetOptions = language;
+          const auto verdict = opt::verifySqlEquivalence(
+              request.dialect, request.sql.toUtf8().toStdString(),
+              request.dialect, planSql.toUtf8().toStdString(),
+              request.metadata ? &catalog : nullptr, eqOpts);
+          planEquivStatus = static_cast<int>(verdict.status);
+          if (verdict.counterexample) {
+            planEquivSummary = name(verdict.counterexample->reason);
           }
         }
       }
@@ -249,13 +293,18 @@ public:
       result.diagnostics.push_back(
           {sc::DiagnosticCode::InvalidQueryShape, {}, quesail::trText(QStringLiteral("未知内部异常")).toStdString()});
     }
-    emit completed(result, stats, planSql, planSqlError);
+    emit completed(result, stats, planSql, planSqlError, indexAdviceItems,
+                   indexAdviceDdls, planEquivStatus, planEquivSummary);
     optimizationSlots.release();
   }
 signals:
   void completed(const opt::OptimizationResult &,
                  const opt::MemoryStatistics &, const QString &planSql,
-                 const QString &planSqlError);
+                 const QString &planSqlError,
+                 const QStringList &indexAdviceItems,
+                 const QStringList &indexAdviceDdls,
+                 int planEquivStatus,
+                 const QString &planEquivSummary);
 };
 class Dialog final : public quesail::ui::Dialog {
   Request base;
@@ -270,7 +319,9 @@ class Dialog final : public quesail::ui::Dialog {
   QStandardItemModel *statistics;
   QPlainTextEdit *report;
   SqlReadOnlyView *planSql=nullptr;
+  QLabel *planEquivBadge = nullptr;
   quesail::ui::Button *applyPlanSql = nullptr;
+  quesail::ui::Button *copyVirtualIndexDdl = nullptr;
   QString lastPlanSql_;
   QPlainTextEdit *liveExplainInput = nullptr;
   QPlainTextEdit *calibrationDiffView = nullptr;
@@ -339,6 +390,10 @@ class Dialog final : public quesail::ui::Dialog {
     lastPlanSql_.clear();
     if (applyPlanSql)
       applyPlanSql->setEnabled(false);
+    if (copyVirtualIndexDdl)
+      copyVirtualIndexDdl->setEnabled(false);
+    if (planEquivBadge)
+      planEquivBadge->clear();
     reportBytes.clear();
     status->setText(
         "更改后请重新分析。成本为通用相对单位，缺少统计时使用假设值。");
@@ -613,7 +668,11 @@ class Dialog final : public quesail::ui::Dialog {
     widget->expandToDepth(4);
   }
   void showResult(const opt::OptimizationResult &result, const QString &preview,
-                  const QString &previewError) {
+                  const QString &previewError,
+                  const QStringList &indexAdviceItems = {},
+                  const QStringList &indexAdviceDdls = {},
+                  int planEquivStatus = -1,
+                  const QString &planEquivSummary = {}) {
     active.reset();
     analyze->setEnabled(true);
     cancel->setEnabled(false);
@@ -649,6 +708,26 @@ class Dialog final : public quesail::ui::Dialog {
                                  preview.trimmed() != source->toPlainText().trimmed());
       if (!previewError.isEmpty())
         planSql->setPlaceholderText(quesail::trText(QStringLiteral("该逻辑计划暂时无法生成目标方言 SQL。\n%1")).arg(previewError));
+      if (planEquivBadge) {
+        QPalette badgePal = planEquivBadge->palette();
+        const auto &themeColors = quesail::activeThemeSpec().colors;
+        if (planEquivStatus == static_cast<int>(opt::EquivalenceStatus::Equivalent)) {
+          planEquivBadge->setText(quesail::trText(QStringLiteral("等价校验通过")));
+          badgePal.setColor(QPalette::WindowText, QColor(themeColors.success));
+        } else if (planEquivStatus == static_cast<int>(opt::EquivalenceStatus::NotEquivalent)) {
+          planEquivBadge->setText(
+              planEquivSummary.isEmpty()
+                  ? quesail::trText(QStringLiteral("发现边界差异"))
+                  : quesail::trText(QStringLiteral("发现边界差异：%1")).arg(planEquivSummary));
+          badgePal.setColor(QPalette::WindowText, QColor(themeColors.danger));
+        } else if (planEquivStatus >= 0) {
+          planEquivBadge->setText(quesail::trText(QStringLiteral("等价校验未结论")));
+          badgePal.setColor(QPalette::WindowText, QColor(themeColors.textMuted));
+        } else {
+          planEquivBadge->clear();
+        }
+        planEquivBadge->setPalette(badgePal);
+      }
     }
 
     {
@@ -688,7 +767,14 @@ class Dialog final : public quesail::ui::Dialog {
       item->setData(Qt::UserRole, qulonglong(a.origin.begin));
       item->setData(Qt::UserRole + 1, qulonglong(a.origin.end));
     }
-    if (result.advice.empty())
+    for (int idx = 0; idx < indexAdviceItems.size(); ++idx) {
+      auto *item = new QListWidgetItem(indexAdviceItems.at(idx), advice);
+      if (idx < indexAdviceDdls.size() && !indexAdviceDdls.at(idx).isEmpty()) {
+        item->setData(Qt::UserRole + 2, indexAdviceDdls.at(idx));
+        item->setToolTip(quesail::trText(QStringLiteral("双击或点击下方按钮复制 CREATE INDEX 语句")));
+      }
+    }
+    if (result.advice.empty() && indexAdviceItems.isEmpty())
       new QListWidgetItem(
           quesail::trText(QStringLiteral("当前规则未发现明显问题；这不表示查询一定最优。")),
           advice);
@@ -794,10 +880,15 @@ class Dialog final : public quesail::ui::Dialog {
         task, &Task::completed, this,
         [this, stamp](const opt::OptimizationResult &r,
                       const opt::MemoryStatistics &stats, const QString &preview,
-                      const QString &previewError) {
+                      const QString &previewError,
+                      const QStringList &indexAdviceItems,
+                      const QStringList &indexAdviceDdls,
+                      int planEquivStatus,
+                      const QString &planEquivSummary) {
           if (stamp == revision) {
             base.manual = stats;
-            showResult(r,preview,previewError);
+            showResult(r, preview, previewError, indexAdviceItems,
+                       indexAdviceDdls, planEquivStatus, planEquivSummary);
           }
         },
         Qt::QueuedConnection);
@@ -910,9 +1001,19 @@ public:
     rules->setWordWrap(true);
     report = new QPlainTextEdit;
     report->setReadOnly(true);
+    auto *advicePage = new QWidget;
+    auto *adviceLayout = new QVBoxLayout(advicePage);
+    adviceLayout->setContentsMargins(0, 0, 0, 0);
+    adviceLayout->addWidget(advice, 1);
+    auto *adviceBar = new QHBoxLayout;
+    copyVirtualIndexDdl = new quesail::ui::Button(quesail::trText(QStringLiteral("复制索引 DDL")), "copyVirtualIndexDdl");
+    copyVirtualIndexDdl->setEnabled(false);
+    adviceBar->addWidget(copyVirtualIndexDdl);
+    adviceBar->addStretch();
+    adviceLayout->addLayout(adviceBar);
     tabs->addTab(best, "候选计划");
     tabs->addTab(baseline, "基线计划");
-    tabs->addTab(advice, "建议 / 诊断");
+    tabs->addTab(advicePage, "建议 / 诊断");
     tabs->addTab(rules, "规则轨迹");
     const sc::DialectProfile planProfile{base.dialect, quesail::compilerExtensionFor(base.kind)};
     if (opt::supportsPlanSqlGeneration(planProfile)) {
@@ -926,8 +1027,11 @@ public:
       auto *planSqlBar = new QHBoxLayout;
       applyPlanSql = new quesail::ui::Button("应用到源 SQL", "applyOptimizationPlanSql");
       applyPlanSql->setEnabled(false);
+      planEquivBadge = new quesail::ui::SingleLineStatusLabel;
+      planEquivBadge->setObjectName("optimizationPlanEquivBadge");
       planSqlBar->addWidget(applyPlanSql);
-      planSqlBar->addStretch();
+      planSqlBar->addSpacing(8);
+      planSqlBar->addWidget(planEquivBadge, 1);
       planSqlLayout->addLayout(planSqlBar);
       planSqlLayout->addWidget(planSql->withActions(), 1);
       const auto sqlTab = tabs->addTab(planSqlPage,"计划 SQL");
@@ -1083,8 +1187,27 @@ public:
               }
               invalidate();
             });
+    auto copySelectedIndexDdl = [this](QListWidgetItem *item) {
+      if (!item) return false;
+      const QString ddl = item->data(Qt::UserRole + 2).toString();
+      if (ddl.isEmpty()) return false;
+      QApplication::clipboard()->setText(ddl);
+      status->setText(quesail::trText(QStringLiteral("已复制虚拟索引 CREATE INDEX DDL。")));
+      return true;
+    };
+    connect(advice, &QListWidget::currentItemChanged, this,
+            [this](QListWidgetItem *current, QListWidgetItem *) {
+              if (copyVirtualIndexDdl)
+                copyVirtualIndexDdl->setEnabled(current && !current->data(Qt::UserRole + 2).toString().isEmpty());
+            });
+    connect(copyVirtualIndexDdl, &QToolButton::clicked, this,
+            [this, copySelectedIndexDdl] { copySelectedIndexDdl(advice->currentItem()); });
+    connect(advice, &QListWidget::itemDoubleClicked, this,
+            [copySelectedIndexDdl](QListWidgetItem *item) { (void)copySelectedIndexDdl(item); });
     connect(
         advice, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+          if (!item->data(Qt::UserRole + 2).toString().isEmpty())
+            return;
           if (!item->data(Qt::UserRole).isValid())
             return;
           const auto bytes = source->toPlainText().toUtf8();
