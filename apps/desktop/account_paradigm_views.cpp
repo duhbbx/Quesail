@@ -630,7 +630,7 @@ KvAclBuilderWidget::KvAclBuilderWidget(quesail::AccountEngine engine, QWidget *p
         modeGroup->addButton(exactModeBtn_);
         modeRow->addWidget(prefixModeBtn_);
         modeRow->addWidget(exactModeBtn_);
-        connect(modeGroup, &QButtonGroup::buttonClicked, this, &KvAclBuilderWidget::updatePreview);
+        connect(modeGroup, &QButtonGroup::idClicked, this, &KvAclBuilderWidget::updatePreview);
     }
 
     auto *permGroup = new QButtonGroup(this);
@@ -676,7 +676,7 @@ KvAclBuilderWidget::KvAclBuilderWidget(quesail::AccountEngine engine, QWidget *p
     previewLabel_->setProperty("i18nSkip", true);
     root->addWidget(previewLabel_);
 
-    connect(permGroup, &QButtonGroup::buttonClicked, this, &KvAclBuilderWidget::updatePreview);
+    connect(permGroup, &QButtonGroup::idClicked, this, &KvAclBuilderWidget::updatePreview);
     connect(pathInput_, &QLineEdit::textChanged, this, &KvAclBuilderWidget::updatePreview);
     connect(grantBtn_, &QToolButton::clicked, this, [this] {
         emit applyChangeRequested(buildChange(quesail::AccountAction::Grant));
