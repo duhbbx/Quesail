@@ -1904,6 +1904,71 @@ private slots:
     void realWorldDamengToMySqlFixes() {
         verifyRealWorldDamengToMySqlFixes();
     }
+
+    void mysqlPrefixAndNullableUniqueIndexMigration() {
+        using K = quesail::DatabaseKind;
+        quesail::TableColumn cName, cEmail;
+        cName.name = QStringLiteral("name"); cName.type = QStringLiteral("VARCHAR(200)"); cName.nullable = true;
+        cEmail.name = QStringLiteral("email"); cEmail.type = QStringLiteral("VARCHAR(200)"); cEmail.nullable = true;
+
+        // 1. Parse and render MySQL prefix index keys (including DESC and multi-column)
+        quesail::TableObject prefixIdx;
+        prefixIdx.name = QStringLiteral("idx_emp_name_prefix");
+        prefixIdx.method = QStringLiteral("BTREE");
+        prefixIdx.expression = QStringLiteral("`name`(20)");
+        const auto parsed = quesail::parseIndexKeysToIr(prefixIdx, K::MySQL);
+        QVERIFY(parsed.has_value());
+        QCOMPARE(parsed->size(), 1);
+        QCOMPARE(parsed->at(0).column, QStringLiteral("name"));
+        QCOMPARE(parsed->at(0).prefixLength, 20);
+        QCOMPARE(quesail::renderIndexKeysFromIr(*parsed, K::MySQL), QStringLiteral("`name`(20)"));
+
+        quesail::TableObject multiPrefix;
+        multiPrefix.expression = QStringLiteral("`name`(20) DESC, `email`(32)");
+        const auto parsedMulti = quesail::parseIndexKeysToIr(multiPrefix, K::MySQL);
+        QVERIFY(parsedMulti.has_value());
+        QCOMPARE(parsedMulti->size(), 2);
+        QCOMPARE(parsedMulti->at(0).prefixLength, 20);
+        QCOMPARE(parsedMulti->at(0).order, quesail::IndexKeyOrder::Descending);
+        QCOMPARE(parsedMulti->at(1).prefixLength, 32);
+        QCOMPARE(quesail::renderIndexKeysFromIr(*parsedMulti, K::MySQL), QStringLiteral("`name`(20) DESC, `email`(32)"));
+
+        // 2. Same-dialect MySQL -> MySQL: prefix & nullable unique indexes are Equivalent/AutoSuccess
+        const auto prefixSame = quesail::evaluateIndexMigration(prefixIdx, K::MySQL, K::MySQL, {cName, cEmail});
+        QCOMPARE(prefixSame.disposition, quesail::ConversionDisposition::Equivalent);
+        QCOMPARE(prefixSame.conversionStatus, quesail::DdlConversionStatus::AutoSuccess);
+
+        quesail::TableObject ukEmail;
+        ukEmail.name = QStringLiteral("uk_emp_email");
+        ukEmail.method = QStringLiteral("BTREE");
+        ukEmail.unique = true;
+        ukEmail.expression = QStringLiteral("`email`");
+        const auto ukSame = quesail::evaluateIndexMigration(ukEmail, K::MySQL, K::MySQL, {cName, cEmail});
+        QCOMPARE(ukSame.disposition, quesail::ConversionDisposition::Equivalent);
+        QCOMPARE(ukSame.conversionStatus, quesail::DdlConversionStatus::AutoSuccess);
+
+        quesail::TableObject ukPrefix = prefixIdx;
+        ukPrefix.unique = true;
+        const auto ukPrefixSame = quesail::evaluateIndexMigration(ukPrefix, K::MySQL, K::MySQL, {cName, cEmail});
+        QCOMPARE(ukPrefixSame.disposition, quesail::ConversionDisposition::Equivalent);
+        QCOMPARE(ukPrefixSame.conversionStatus, quesail::DdlConversionStatus::AutoSuccess);
+
+        // 3. Cross-dialect safety checks remain ManualRequired
+        const auto ukCross = quesail::evaluateIndexMigration(ukEmail, K::MySQL, K::SQLServer, {cName, cEmail});
+        QCOMPARE(ukCross.disposition, quesail::ConversionDisposition::ManualRequired);
+        const auto prefixCross = quesail::evaluateIndexMigration(prefixIdx, K::MySQL, K::PostgreSQL, {cName, cEmail});
+        QCOMPARE(prefixCross.disposition, quesail::ConversionDisposition::ManualRequired);
+
+        // 4. compareIndexSemantics compares prefixLength
+        quesail::SemanticAudit audit;
+        auto expected = prefixSame.ir;
+        auto actual = expected;
+        quesail::compareIndexSemantics(audit, expected, actual, Qt::CaseInsensitive);
+        QCOMPARE(audit.check, quesail::SemanticCheck::Matched);
+        actual.keyColumns[0].prefixLength = 30;
+        quesail::compareIndexSemantics(audit, expected, actual, Qt::CaseInsensitive);
+        QCOMPARE(audit.check, quesail::SemanticCheck::Mismatch);
+    }
 };
 
 QTEST_MAIN(MigrationCompareRollbackTest)

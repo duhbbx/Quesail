@@ -1757,25 +1757,24 @@ std::optional<QVector<IndexKeyIR>> parseIndexKeysToIr(const TableObject &object,
     };
     size_t i = 0;
     while (i < tokens.size()) {
-        if (tokens[i].kind != sql::TokenKind::Word && tokens[i].kind != sql::TokenKind::Identifier)
-            return std::nullopt;
+        if (tokens[i].kind != sql::TokenKind::Word && tokens[i].kind != sql::TokenKind::Identifier) return std::nullopt;
         IndexKeyIR key{unquoteIdentToken(spelling(i++))};
-        if (key.column.isEmpty())
-            return std::nullopt;
+        if (key.column.isEmpty()) return std::nullopt;
+        if (i + 2 < tokens.size() && tokens[i].kind == sql::TokenKind::Symbol && spelling(i) == QLatin1Char('(') &&
+            tokens[i + 1].kind == sql::TokenKind::Number && tokens[i + 2].kind == sql::TokenKind::Symbol && spelling(i + 2) == QLatin1Char(')')) {
+            bool ok = false; const int len = spelling(i + 1).toInt(&ok);
+            if (!ok || len <= 0) return std::nullopt;
+            key.prefixLength = len; i += 3;
+        }
         if (i < tokens.size() && tokens[i].kind == sql::TokenKind::Word) {
             const auto order = spelling(i++).toUpper();
-            if (order == QLatin1String("DESC"))
-                key.order = IndexKeyOrder::Descending;
-            else if (order == QLatin1String("ASC"))
-                key.order = IndexKeyOrder::Ascending;
-            else
-                return std::nullopt;
+            if (order == QLatin1String("DESC")) key.order = IndexKeyOrder::Descending;
+            else if (order == QLatin1String("ASC")) key.order = IndexKeyOrder::Ascending;
+            else return std::nullopt;
         }
         keys.push_back(std::move(key));
-        if (i == tokens.size())
-            return keys;
-        if (tokens[i].kind != sql::TokenKind::Symbol || spelling(i++) != QLatin1Char(','))
-            return std::nullopt;
+        if (i == tokens.size()) return keys;
+        if (tokens[i].kind != sql::TokenKind::Symbol || spelling(i++) != QLatin1Char(',')) return std::nullopt;
     }
     return std::nullopt;
 }
@@ -1784,10 +1783,9 @@ QString renderIndexKeysFromIr(const QVector<IndexKeyIR> &keys, DatabaseKind targ
     QStringList expressions;
     for (const auto &key : keys) {
         QString value = quoteIdentifier(key.column, targetKind);
-        if (key.order == IndexKeyOrder::Descending)
-            value += QStringLiteral(" DESC");
-        else if (key.order == IndexKeyOrder::Ascending)
-            value += QStringLiteral(" ASC");
+        if (key.prefixLength > 0 && isMySqlFamily(targetKind)) value += QStringLiteral("(%1)").arg(key.prefixLength);
+        if (key.order == IndexKeyOrder::Descending) value += QStringLiteral(" DESC");
+        else if (key.order == IndexKeyOrder::Ascending) value += QStringLiteral(" ASC");
         expressions.append(value);
     }
     return expressions.join(QStringLiteral(", "));
@@ -1968,23 +1966,25 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
     }
     out.storageLabel = indexStorageTypeLabel(out.ir.storageKind, out.ir.clustered);
 
+    const bool sameDialect = (sourceKind != DatabaseKind::Unknown && sourceKind == targetKind);
     auto validateBoundKeys = [&](QString *errorOut) -> bool {
         if (out.ir.hasExpressionKeys || out.ir.keyColumns.isEmpty()) {
-            if (errorOut)
-                *errorOut = QStringLiteral("表达式索引需要可验证的目标表达式");
+            if (errorOut) *errorOut = QStringLiteral("表达式索引需要可验证的目标表达式");
             return false;
         }
         for (const auto &key : out.ir.keyColumns) {
             const auto column = std::find_if(targetColumns.cbegin(), targetColumns.cend(),
                 [&](const auto &col) { return col.name == key.column; });
             if (column == targetColumns.cend()) {
-                if (errorOut)
-                    *errorOut = quesail::trText(QStringLiteral("无法在目标表中绑定索引键列 %1")).arg(key.column);
+                if (errorOut) *errorOut = quesail::trText(QStringLiteral("无法在目标表中绑定索引键列 %1")).arg(key.column);
                 return false;
             }
-            if (out.ir.unique && column->nullable) {
-                if (errorOut)
-                    *errorOut = QStringLiteral("可空唯一索引键需要核验目标库对 NULL 的判重规则");
+            if (key.prefixLength > 0 && !isMySqlFamily(targetKind)) {
+                if (errorOut) *errorOut = QStringLiteral("前缀索引长度需核验目标库支持情况");
+                return false;
+            }
+            if (out.ir.unique && column->nullable && !sameDialect) {
+                if (errorOut) *errorOut = QStringLiteral("可空唯一索引键需要核验目标库对 NULL 的判重规则");
                 return false;
             }
         }
@@ -2071,7 +2071,6 @@ IndexMigrationDecision evaluateIndexMigration(const TableObject &index,
         return out;
     }
 
-    const bool sameDialect = (sourceKind != DatabaseKind::Unknown && sourceKind == targetKind);
     if (out.ir.storageKind == IndexStorageType::Spatial ||
         out.ir.storageKind == IndexStorageType::FullText) {
         if (!sameDialect) {
@@ -2290,7 +2289,7 @@ void compareIndexSemantics(SemanticAudit &audit, const IndexIR &expected, const 
         for (int i = 0; i < expected.keyColumns.size(); ++i) {
             const auto &a = expected.keyColumns[i];
             const auto &b = actual.keyColumns[i];
-            if (a.column.compare(b.column, cs) != 0 ||
+            if (a.column.compare(b.column, cs) != 0 || a.prefixLength != b.prefixLength ||
                 (a.order == IndexKeyOrder::Descending) != (b.order == IndexKeyOrder::Descending)) {
                 audit.detail = quesail::trText(QStringLiteral("目标索引第 %1 个键列或排序方向与计划不同")).arg(i + 1);
                 return;

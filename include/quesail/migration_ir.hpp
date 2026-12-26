@@ -97,6 +97,7 @@ enum class IndexKeyOrder { Unspecified, Ascending, Descending };
 struct IndexKeyIR {
     QString column;
     IndexKeyOrder order = IndexKeyOrder::Unspecified;
+    int prefixLength = 0;
 };
 
 enum class IndexStorageType { BTree, Hash, Bitmap, ColumnStore, Spatial, FullText, Unknown };

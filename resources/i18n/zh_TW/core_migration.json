@@ -397,6 +397,7 @@
     "初始化 PostgreSQL 系列建议：创建数据库时指定 ENCODING='UTF8'，LC_COLLATE/LC_CTYPE 与目标排序语义匹配，标准页大小 8KB": "初始化 PostgreSQL 系列建議：建立資料庫時指定 ENCODING='UTF8'，LC_COLLATE/LC_CTYPE 與目標排序語義匹配，標準頁大小 8KB",
     "初始化 SQL Server 建议：选用支持 UTF-8 的排序规则（如 Chinese_PRC_CI_AS 或 Latin1_General_100_CI_AS_SC_UTF8），并开启 READ_COMMITTED_SNAPSHOT": "初始化 SQL Server 建議：選用支援 UTF-8 的排序規則（如 Chinese_PRC_CI_AS 或 Latin1_General_100_CI_AS_SC_UTF8），並開啟 READ_COMMITTED_SNAPSHOT",
     "初始化达梦实例建议：设置 UTF-8 字符集 (UNICODE_FLAG=1)、页大小 32KB (PAGE_SIZE=32) 及 LENGTH_IN_CHAR=1": "初始化達夢實例建議：設定 UTF-8 字元集 (UNICODE_FLAG=1)、頁大小 32KB (PAGE_SIZE=32) 及 LENGTH_IN_CHAR=1",
+    "前缀索引长度需核验目标库支持情况": "前綴索引長度需核驗目標庫支援情況",
     "前置依赖已愈合，零 LLM 调用直接重放执行成功": "前置依賴已癒合，零 LLM 呼叫直接重放執行成功",
     "前置依赖愈合后零成本重放编译通过": "前置依賴癒合後零成本重放編譯通過",
     "加外键 %1 · 加约束 %2": "加外部索引鍵 %1 · 加條件約束 %2",
