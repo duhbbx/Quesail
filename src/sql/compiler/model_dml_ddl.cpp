@@ -429,7 +429,7 @@ void Lowering::lowerPackage(ModelStatement &statement,const ModelPackage &syntax
     statement.package=std::move(package);
   }
 
-auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<std::size_t> {
+auto Lowering::cteDependencyOrder(const ModelStatement &owner) -> std::vector<std::size_t> {
     std::vector<std::size_t> order; order.reserve(owner.ctes.size());
     if (!owner.recursiveWith || !dialectSemanticTraits(c.dialect).isPostgres || owner.ctes.size() < 2) {
       for (std::size_t i = 0; i < owner.ctes.size(); ++i) order.push_back(i);
@@ -445,7 +445,7 @@ auto Lowering::cteDependencyOrder(const SelectStatement &owner) -> std::vector<s
       }
     }
     std::vector<cst::CteRef> cstCtes;
-    if (const auto s = findCstStatementByRange(c, owner.range))
+    if (const auto s = findCstStatementByRange(c, owner.origin))
       if (const auto w = s.withClause()) for (const auto d : w->ctes()) cstCtes.push_back(d);
     if (cstCtes.size() != owner.ctes.size()) {
       for (std::size_t i = 0; i < owner.ctes.size(); ++i) order.push_back(i);
@@ -573,7 +573,7 @@ void Lowering::bindCteTraversal(const ModelSelect::CTE &syntax, const ModelSelec
     }
   }
 
-auto Lowering::expressionInputs(const SelectStatement &s) -> std::vector<ExprId> {
+auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> {
     std::vector<ExprId> work = s.distinctOn;
     if (s.vitessRows) work.push_back(s.vitessRows);
     if (s.sqlServerPartitionDdl)
@@ -775,8 +775,8 @@ auto Lowering::expressionInputs(const SelectStatement &s) -> std::vector<ExprId>
     work.push_back(s.where);
     if (s.rowPolicy) work.push_back(s.rowPolicy->check);
     work.push_back(s.having);
-    work.push_back(s.limit.count);
-    work.push_back(s.limit.offset);
+    work.push_back(s.limit);
+    work.push_back(s.offset);
     work.push_back(s.sqlAnywhereStartAt);
     if (s.ksqlQuery && s.ksqlQuery->partition) {
       const auto &keys = s.ksqlQuery->partition->keys;
@@ -786,8 +786,8 @@ auto Lowering::expressionInputs(const SelectStatement &s) -> std::vector<ExprId>
     if (s.cubridIndexHints)
       for (const auto &index : s.cubridIndexHints->indexes)
         work.insert(work.end(), {index.keyLimit.count, index.keyLimit.offset});
-    if (s.limit.rowNumberRange)
-      work.insert(work.end(), {s.limit.rowNumberRange->first, s.limit.rowNumberRange->last});
+    if (s.rowNumberRange)
+      work.insert(work.end(), {s.rowNumberRange->first, s.rowNumberRange->last});
     for (auto id : s.groupBy)
       work.push_back(id);
     for (const auto &o : s.orderBy) {
@@ -894,7 +894,7 @@ void Lowering::lowerPostgresTrigger(const ModelTrigger &syntax, ModelTrigger &tr
     trigger.postgres = native;
   }
 
-auto Lowering::lateralInputs(const Statement &s, RelationId root, std::size_t built) -> Visible {
+auto Lowering::lateralInputs(const ModelStatement &s, RelationId root, std::size_t built) -> Visible {
     Visible inputs;
     std::vector<RelationId> work{root};
     while (!work.empty()) {
@@ -1221,7 +1221,7 @@ auto Lowering::googleSqlEarlyValueType(const ModelStatement &query, std::size_t 
     return type;
   }
 
-void Lowering::bindSparkGenerator(ModelStatement &query, const Statement &statement, const ModelTable &table,
+void Lowering::bindSparkGenerator(ModelStatement &query, const ModelStatement &statement, const ModelTable &table,
                             ModelTable &output, const std::unordered_map<ExprId, ExprId> &ids, std::size_t tableOffset,
                             const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
     const auto &source = table.sparkGenerator->syntax;
@@ -1303,7 +1303,7 @@ void Lowering::bindSparkGenerator(ModelStatement &query, const Statement &statem
     output.sparkGenerator = std::move(view);
   }
 
-void Lowering::bindRedshiftSuperSource(ModelStatement &query, const Statement &statement, const ModelTable &table,
+void Lowering::bindRedshiftSuperSource(ModelStatement &query, const ModelStatement &statement, const ModelTable &table,
                                ModelTable &output, ExprId input, std::size_t tableOffset,
                                const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
     const auto &source = table.redshiftSuperSource->syntax;
@@ -1376,7 +1376,7 @@ void Lowering::bindRedshiftSuperSource(ModelStatement &query, const Statement &s
     output.redshiftSuperSource = std::move(row);
   }
 
-void Lowering::bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const ModelTable &table,
+void Lowering::bindGoogleSqlUnnest(ModelStatement &query, const ModelStatement &statement, const ModelTable &table,
                            ModelTable &output, ExprId argument, std::size_t tableOffset,
                            const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries) {
     const auto &source = table.googleSqlUnnest->syntax;
@@ -2336,7 +2336,7 @@ void Lowering::finishValuesOutput(ModelSelect &q) {
     q.tables.front().definition = std::make_shared<const TableDefinition>(std::move(output));
   }
 
-auto Lowering::lowerPostgresRecursiveView(const Statement &syntax, const Ctes &parent, const Frames &outer) -> QueryId {
+auto Lowering::lowerPostgresRecursiveView(const ModelStatement &syntax, const Ctes &parent, const Frames &outer) -> QueryId {
     // CREATE RECURSIVE VIEW s.v (x) AS ... binds like an implicit
     // WITH RECURSIVE v(x) AS (...) SELECT x FROM v. Keep the original query
     // and offsets; don't invent SELECT tokens or expose a CTE to siblings.
@@ -2352,7 +2352,7 @@ auto Lowering::lowerPostgresRecursiveView(const Statement &syntax, const Ctes &p
     // A placeholder shadows an equally named catalog relation in the seed.
     // A schema-qualified relation never resolves through this binding.
     scope.local[cteKey(self.name)] = {};
-    return run(syntaxQuery(c, self.query), scope, outer, &self);
+    return run(parsed.query(self.query), scope, outer, &self);
   }
 
 void Lowering::deduplicateDuckDbColumns(TableDefinition &definition) {
@@ -2471,7 +2471,7 @@ void Lowering::applySqliteBooleanOutputNames(TableDefinition &definition) const 
       }
   }
 
-auto Lowering::validateRecursiveMember(const Statement &syntax, const ModelSelect &member,
+auto Lowering::validateRecursiveMember(const ModelStatement &syntax, const ModelSelect &member,
                                QueryId owner) -> bool {
     const auto references = std::count_if(member.tables.begin(), member.tables.end(),
         [&](const auto &table) { return table.workingTableOf == owner; });
@@ -2499,8 +2499,8 @@ auto Lowering::validateRecursiveMember(const Statement &syntax, const ModelSelec
       if (features->aggregate)
         c.report(DiagnosticCode::UnsupportedSyntax, member.origin,
                  "PostgreSQL recursive term cannot aggregate over the working table");
-      if (!syntax.orderBy.empty() || syntax.limit.syntax != LimitSyntax::None || !syntax.rowLocks.empty())
-        c.report(DiagnosticCode::UnsupportedSyntax, syntax.range,
+      if (!syntax.orderBy.empty() || syntax.limitSyntax != LimitSyntax::None || !syntax.rowLocks.empty())
+        c.report(DiagnosticCode::UnsupportedSyntax, syntax.origin,
                  "递归 UNION 顶层不能指定 ORDER BY、分页或行锁，请将它们移到外层查询");
       return true;
     }
@@ -2508,7 +2508,7 @@ auto Lowering::validateRecursiveMember(const Statement &syntax, const ModelSelec
         [](const auto &r) { return r.join == JoinKind::Left || r.join == JoinKind::Right ||
                                    r.join == JoinKind::Full; });
     const auto recursiveLimit = featureStatus(c.dialect, c.options, SqlFeature::BoundedRecursiveUnion);
-    const bool cappedUnion = syntax.limit.count || syntax.limit.offset;
+    const bool cappedUnion = syntax.limit || syntax.offset;
     if (references != 1 || member.distinct || member.having ||
         !member.groupBy.empty() || member.groupByAll || features->aggregate || features->window ||
         outerJoin || !member.orderBy.empty() || member.limit || member.offset ||
@@ -2516,7 +2516,7 @@ auto Lowering::validateRecursiveMember(const Statement &syntax, const ModelSelec
       c.report(DiagnosticCode::UnsupportedSyntax, member.origin,
                "recursive member requires one direct work-table input and no aggregation, window, outer join, ordering or member pagination");
     if (cappedUnion && recursiveLimit == FeatureStatus::RequiresNewerVersion)
-      c.report(DiagnosticCode::UnsupportedVersion, syntax.range, "recursive CTE LIMIT requires MySQL 8.0.19 or later");
+      c.report(DiagnosticCode::UnsupportedVersion, syntax.origin, "recursive CTE LIMIT requires MySQL 8.0.19 or later");
     return true;
   }
 
@@ -2690,7 +2690,7 @@ auto Lowering::bindOracleCollectionMethod(const ModelSelect &query, ModelExpress
   }
 
 auto Lowering::lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vector<std::string>> &macro,
-                              const Statement &body, const Ctes &ctes, const Frames &outer) -> QueryId {
+                              const ModelStatement &body, const Ctes &ctes, const Frames &outer) -> QueryId {
     struct RestoreLocalScope {
       NameResolutionContext &names;
       std::vector<ExternalSymbol> locals;
@@ -2766,7 +2766,7 @@ void Lowering::lowerPostgresSchemaElements(const ModelPgNamespace &syntax, Model
     // deploying a compound schema definition, preserving order within a class.
     std::array<std::vector<QueryId>, 6> batches;
     for (const auto id : syntax.elements) {
-      const auto &element = syntaxQuery(c, id);
+      const auto &element = parsed.query(id);
       std::size_t phase = 5;
       if (element.trigger) phase = 4;
       else if (element.ddl) {
@@ -2784,7 +2784,7 @@ void Lowering::lowerPostgresSchemaElements(const ModelPgNamespace &syntax, Model
       for (const auto id : batch) {
         checkStop(c);
         const auto before = c.diagnostics.size();
-        const auto model = run(syntaxQuery(c, id));
+        const auto model = run(parsed.query(id));
         ns->elements.push_back(model);
         if (c.diagnostics.size() == before)
           if (const auto error = scoped.observe(c.model, model)) {

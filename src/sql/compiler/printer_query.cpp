@@ -2689,7 +2689,7 @@ void Printer::conflictArm(const ModelStatement &q, const ModelConflict &conflict
       const bool openGauss = targetExtension == SqlExtension::OpenGauss && program.sourceExtension == targetExtension;
       if (!mysql() && !openGauss) fail("ON DUPLICATE KEY UPDATE requires a compatible native target");
       put(" ON DUPLICATE KEY UPDATE ");
-      if (conflict.action == ConflictClause::Action::DuplicateKeyNothing) {
+      if (conflict.action == ConflictAction::DuplicateKeyNothing) {
         if (!openGauss) fail("ON DUPLICATE KEY UPDATE NOTHING requires openGauss");
         put("NOTHING");
       } else assignments(q, conflict.assignments);
@@ -2698,10 +2698,10 @@ void Printer::conflictArm(const ModelStatement &q, const ModelConflict &conflict
         put(" WHERE ");
         expr(q, conflict.where);
       }
-    } else if (conflict.action != ConflictClause::Action::None) {
+    } else if (conflict.action != ConflictAction::None) {
       if ((!pg() && !sqlite()) || program.sourceDialect != dialect)
         fail("ON CONFLICT requires the same dialect's uniqueness behavior");
-      const auto select = conflict.action == ConflictClause::Action::Select;
+      const auto select = conflict.action == ConflictAction::Select;
       if (select && (!hasFeatureGrammar(program.sourceProfile(), SqlFeature::PostgresConflictSelect) ||
                      (conflict.targets.empty() && conflict.constraint.empty()) || q.returning.empty() ||
                      !conflict.assignments.empty()))
@@ -2738,7 +2738,7 @@ void Printer::conflictArm(const ModelStatement &q, const ModelConflict &conflict
         put(" WHERE ");
         expr(q, conflict.targetWhere);
       }
-      if (conflict.action == ConflictClause::Action::Nothing)
+      if (conflict.action == ConflictAction::Nothing)
         put(" DO NOTHING");
       else {
         if (select) {

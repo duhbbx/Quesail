@@ -2,7 +2,7 @@
 
 namespace quesail::sql::compiler {
 
-std::optional<Statement> EdbAdvancedServerParser::dialectStatement() {
+std::optional<ModelStatement> EdbAdvancedServerParser::dialectStatement() {
   if (!at("CREATE") && !at("ALTER") && !at("DROP")) return std::nullopt;
   const bool replace = at("CREATE") && at("OR", 1) && at("REPLACE", 2);
   std::size_t offset = replace ? 3 : 1;
@@ -13,7 +13,7 @@ std::optional<Statement> EdbAdvancedServerParser::dialectStatement() {
   return std::nullopt;
 }
 
-Statement EdbAdvancedServerParser::synonymStatement() {
+ModelStatement EdbAdvancedServerParser::synonymStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleSynonymStatement, current().range.begin);
   using Action = OracleSynonymAction;
   auto synonym = std::make_shared<ModelOracleSynonym>();
@@ -54,13 +54,13 @@ Statement EdbAdvancedServerParser::synonymStatement() {
     synonym->newOwner.push_back(canon(namePart()));
   }
   if (!at(";") && current().kind != TokenKind::End) fail("unexpected clause in EDB synonym statement");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::OracleSynonym;
   statement.oracleSynonym = std::move(synonym);
   return statement;
 }
 
-Statement EdbAdvancedServerParser::databaseLinkStatement() {
+ModelStatement EdbAdvancedServerParser::databaseLinkStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleDatabaseLinkStatement, current().range.begin);
   using Action = OracleDatabaseLinkAction;
   using Mode = OracleDatabaseLinkMode;
@@ -122,13 +122,13 @@ Statement EdbAdvancedServerParser::databaseLinkStatement() {
     }
   }
   if (!at(";") && current().kind != TokenKind::End) fail("unexpected clause in EDB database link statement");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::OracleDatabaseLink;
   statement.oracleDatabaseLink = std::move(link);
   return statement;
 }
 
-Statement EdbAdvancedServerParser::sessionStatement() {
+ModelStatement EdbAdvancedServerParser::sessionStatement() {
   auto statement = PostgreSQLParser::sessionStatement();
   const auto &original = statement.postgresRuntimeSetting;
   if (!original || original->parameter.size() != 1 || original->action == PgSettingAction::Show)
@@ -235,7 +235,7 @@ bool EdbAdvancedServerParser::customAliasBoundary() const {
   return (at("START") && at("WITH", 1)) || (at("CONNECT") && at("BY", 1));
 }
 
-void EdbAdvancedServerParser::hierarchyClause(SelectStatement &select) {
+void EdbAdvancedServerParser::hierarchyClause(ModelStatement &select) {
   if (!customAliasBoundary()) return;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::OracleHierarchyClause, current().range.begin);
   auto &tree = select.hierarchy.emplace();

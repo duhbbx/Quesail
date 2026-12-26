@@ -174,16 +174,16 @@ SnowflakeParser::SnowflakeParser(Compilation &c) : Parser(c) {
   hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const SnowflakeParser &>(p).contextualIdentifier(a0); };
   hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SnowflakeParser &>(p).dialectRowSourceAhead(); };
   hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<SnowflakeParser &>(p).dialectRowSource(); };
-  hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<SnowflakeParser &>(p).inspectionStatement(); };
+  hooks_.stmt.inspectionStatement = +[](Parser &p) -> ModelStatement { return static_cast<SnowflakeParser &>(p).inspectionStatement(); };
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
     return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::MaterializedView ||
            kind == ObjectKind::Sequence || kind == ObjectKind::Schema || kind == ObjectKind::Database;
   };
 }
 
-Statement SnowflakeParser::inspectionStatement() {
+ModelStatement SnowflakeParser::inspectionStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Inspect;
   auto &inspection = result.inspection.emplace();
   inspection.kind = InspectionKind::Tables;
@@ -197,7 +197,7 @@ Statement SnowflakeParser::inspectionStatement() {
   return result;
 }
 
-std::optional<Statement> SnowflakeParser::dialectStatement() {
+std::optional<ModelStatement> SnowflakeParser::dialectStatement() {
   if (!nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("START", i) && at("WITH", i + 1)) ||
@@ -427,7 +427,7 @@ std::optional<Statement> SnowflakeParser::dialectStatement() {
   CstSpanGuard cst(*this, create ? cst::SyntaxKind::CreateTableClause : alter ? cst::SyntaxKind::AlterClause : cst::SyntaxKind::DropClause, start);
   for (std::size_t index = 0; index < offset; ++index) take();
   expect("TABLE");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = create ? StatementKind::Create : alter ? StatementKind::Alter : StatementKind::Drop;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Table;

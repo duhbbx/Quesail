@@ -42,7 +42,7 @@ ModelTable FlinkParser::dialectRowSource() {
   source.sourceRange = {begin, previous().range.end};
   return source;
 }
-void FlinkParser::pagination(SelectStatement &query) {
+void FlinkParser::pagination(ModelStatement &query) {
   limitOffset(query, false, false);
 }
 
@@ -158,7 +158,7 @@ ExprId FlinkParser::specializedValue() {
   return WarehouseSqlParser::specializedValue();
 }
 
-std::optional<Statement> FlinkParser::dialectStatement() {
+std::optional<ModelStatement> FlinkParser::dialectStatement() {
   const auto adminDdl = [&]() {
     CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
     return DialectAstParser::parseAdminDdl(*this);
@@ -313,7 +313,7 @@ void FlinkParser::customConstraintTail(BasicConstraint<std::string, std::vector<
   constraint.notEnforced = true;
 }
 
-bool FlinkParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool FlinkParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   auto &layout = ddl.flinkLayout.emplace();
   if (eat("(")) {

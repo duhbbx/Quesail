@@ -32,14 +32,14 @@ ExprId TimesTenParser::pageBound() {
   return node(ExprKind::Number, token.range, token.value, {}, {});
 }
 
-void TimesTenParser::selectBeforeQuantifier(SelectStatement &query) {
+void TimesTenParser::selectBeforeQuantifier(ModelStatement &query) {
   if (at("FIRST")) {
     const auto lookahead = tokens_.at(cursor_ + 1).kind;
     if (lookahead != TokenKind::Parameter && lookahead != TokenKind::Number && !at("-", 1)) return;
     CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     take();
-    query.limit.count = pageBound();
-    query.limit.syntax = LimitSyntax::TimesTenFirst;
+    query.limit = pageBound();
+    query.limitSyntax = LimitSyntax::TimesTenFirst;
   } else if (at("ROWS")) {
     const auto lookahead = tokens_.at(cursor_ + 1).kind;
     if (lookahead != TokenKind::Parameter && lookahead != TokenKind::Number && !at("-", 1)) return;
@@ -48,8 +48,8 @@ void TimesTenParser::selectBeforeQuantifier(SelectStatement &query) {
     const auto first = pageBound();
     expect("TO");
     const auto last = pageBound();
-    query.limit.syntax = LimitSyntax::TimesTenRows;
-    query.limit.rowNumberRange = RowNumberRange{first, last, {begin, previous().range.end}};
+    query.limitSyntax = LimitSyntax::TimesTenRows;
+    query.rowNumberRange = RowNumberRange{first, last, {begin, previous().range.end}};
   }
 }
 
@@ -72,7 +72,7 @@ TimesTenAgingPeriod TimesTenParser::period() {
   return value;
 }
 
-bool TimesTenParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool TimesTenParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.name.size() > 2 || ddl.orReplace || ddl.ifNotExists || ddl.unique)
     fail("TimesTen CREATE TABLE accepts an optional owner and a table name");

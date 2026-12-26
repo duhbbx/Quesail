@@ -262,7 +262,7 @@ bool Db2Parser::sessionStatementAhead() const {
       (keyword == 1 && at("CURRENT_PATH", keyword)) || (keyword == 2 && at("SQLID", keyword));
 }
 
-Statement Db2Parser::sessionStatement() {
+ModelStatement Db2Parser::sessionStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::Db2SessionStatement, current().range.begin);
   expect("SET");
   if (eat("CURRENT_PATH")) return setPath();
@@ -299,13 +299,13 @@ Statement Db2Parser::sessionStatement() {
   }
   if (target->kind != Db2SchemaValueKind::HostVariable && !db2SchemaValueFits(target->value))
     context_.report(DiagnosticCode::InvalidQueryShape, target->origin, "Db2 schema names must occupy 1 to 128 bytes");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Db2SetSchema;
   statement.db2Schema = std::move(target);
   return statement;
 }
 
-Statement Db2Parser::setPath() {
+ModelStatement Db2Parser::setPath() {
   eat("=");
   auto setting = std::make_shared<Db2PathSetting>();
   setting->origin.begin = current().range.begin;
@@ -348,7 +348,7 @@ Statement Db2Parser::setPath() {
     setting->terms.push_back(std::move(term));
   } while (eat(","));
   setting->origin.end = previous().range.end;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Db2SetPath;
   result.db2SetPath = std::move(setting);
   return result;
@@ -362,7 +362,7 @@ std::optional<Db2Isolation> Db2Parser::isolationLevel() {
   return {};
 }
 
-Statement Db2Parser::setIsolation() {
+ModelStatement Db2Parser::setIsolation() {
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead())
       nameCompletionProbe_->keywords.assign(words.begin(), words.end());
@@ -398,13 +398,13 @@ Statement Db2Parser::setIsolation() {
       fail("expected a Db2 isolation level or RESET");
     }
   }
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Db2SetIsolation;
   result.db2SetIsolation = Db2IsolationSetting{level, {begin, previous().range.end}};
   return result;
 }
 
-Statement Db2Parser::setLockTimeout() {
+ModelStatement Db2Parser::setLockTimeout() {
   if (!eat("TIMEOUT")) expect("MODE");
   if (!eat("=")) eat("TO");
   const auto offer = [&](std::initializer_list<const char *> words) {
@@ -440,13 +440,13 @@ Statement Db2Parser::setLockTimeout() {
     }
   }
   setting.origin.end = previous().range.end;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Db2SetLockTimeout;
   result.db2SetLockTimeout = std::move(setting);
   return result;
 }
 
-Statement Db2Parser::dialectExplain() {
+ModelStatement Db2Parser::dialectExplain() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead())
@@ -520,14 +520,14 @@ Statement Db2Parser::dialectExplain() {
     fail("expected a Db2 SQL statement after EXPLAIN FOR");
   auto child = statement();
   if (!db2ExplainStatementKind(child.kind)) fail("invalid Db2 EXPLAIN statement");
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   result.db2Explain = std::move(explain);
   result.source = storeQuery(std::move(child));
   return result;
 }
 
-void Db2Parser::writeStatementTail(Statement &statement) {
+void Db2Parser::writeStatementTail(ModelStatement &statement) {
   if (completionNameAhead()) {
     if (statement.kind == StatementKind::Merge)
       nameCompletionProbe_->keywords.emplace_back("WITH");
@@ -552,14 +552,14 @@ std::pair<std::string, int> Db2Parser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
-void Db2Parser::pagination(SelectStatement &query) {
+void Db2Parser::pagination(ModelStatement &query) {
   if (at("LIMIT")) limitOffset(query, true, false);
   else offsetFetch(query, false);
-  if (query.limit.withTies)
+  if (query.limitWithTies)
     fail("Db2 FETCH uses ONLY; WITH TIES is unavailable in the local LUW grammar");
 }
 
-void Db2Parser::queryTail(SelectStatement &query) {
+void Db2Parser::queryTail(ModelStatement &query) {
   pagination(query);
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead())
@@ -632,9 +632,9 @@ bool Db2Parser::callAhead() const {
   return true;
 }
 
-std::optional<Statement> Db2Parser::dialectStatement() {
+std::optional<ModelStatement> Db2Parser::dialectStatement() {
   const auto cstBegin = current().range.begin;
-  const auto emitDialectStmt = [&](Statement st, cst::SyntaxKind kind = cst::SyntaxKind::DialectAdminDdlStatement) -> std::optional<Statement> {
+  const auto emitDialectStmt = [&](ModelStatement st, cst::SyntaxKind kind = cst::SyntaxKind::DialectAdminDdlStatement) -> std::optional<ModelStatement> {
     if (cstRecorder_ && previous().range.end > cstBegin)
       cstRecorder_->recordSpan(kind, {cstBegin, previous().range.end});
     return st;
@@ -693,7 +693,7 @@ std::optional<Statement> Db2Parser::dialectStatement() {
   return Parser::dialectStatement();
 }
 
-bool Db2Parser::alterDialectDdl(Statement &s, ModelDdl &d) {
+bool Db2Parser::alterDialectDdl(ModelStatement &s, ModelDdl &d) {
   if (d.object != ObjectKind::Table) return false;
   bool hit = (at("ACTIVATE") && at("NOT", 1) && at("LOGGED", 2)) ||
              ((at("ACTIVATE") || at("DEACTIVATE")) && at("VALUE", 1)) ||
@@ -944,7 +944,7 @@ void Db2Parser::customIndexTail(ModelDdl &) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 
-bool Db2Parser::dialectInsertValues(Statement &s) {
+bool Db2Parser::dialectInsertValues(ModelStatement &s) {
   if (at("(")) return false;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::ValuesClause, current().range.begin);
   s.insertSource = InsertSource::Values;

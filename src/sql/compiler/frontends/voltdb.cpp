@@ -5,14 +5,14 @@
 
 namespace quesail::sql::compiler {
 
-std::optional<Statement> VoltDbParser::dialectStatement() {
+std::optional<ModelStatement> VoltDbParser::dialectStatement() {
   if (at("CREATE") && at("STREAM", 1)) return streamStatement(false);
   if (at("DROP") && at("STREAM", 1)) return streamStatement(true);
   if (at("PARTITION") && at("TABLE", 1)) return partitionStatement();
   return {};
 }
 
-bool VoltDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool VoltDbParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.temporary || ddl.unlogged || ddl.orReplace || ddl.name.size() != 1)
     fail("VoltDB CREATE TABLE requires a managed, unqualified table name");
@@ -25,7 +25,7 @@ bool VoltDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-bool VoltDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool VoltDbParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (!(at("ADD") && at("USING", 1) && at("TTL", 2)) && !(at("DROP") && at("TTL", 1)))
     return false;
@@ -42,9 +42,9 @@ bool VoltDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-Statement VoltDbParser::streamStatement(bool drop) {
+ModelStatement VoltDbParser::streamStatement(bool drop) {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = drop ? StatementKind::Drop : StatementKind::Create;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Table;
@@ -68,9 +68,9 @@ Statement VoltDbParser::streamStatement(bool drop) {
   return statement;
 }
 
-Statement VoltDbParser::partitionStatement() {
+ModelStatement VoltDbParser::partitionStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Alter;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Table;
@@ -240,6 +240,6 @@ ExprId VoltDbParser::specializedValue() {
   return node(ExprKind::Call, value.range, {}, {{"NOW", false, value.range}}, {});
 }
 
-void VoltDbParser::pagination(SelectStatement &query) { limitOffset(query, false, true); }
+void VoltDbParser::pagination(ModelStatement &query) { limitOffset(query, false, true); }
 
 } // namespace quesail::sql::compiler

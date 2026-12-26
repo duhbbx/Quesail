@@ -63,8 +63,8 @@ bool OracleParser::privilegeStatementAhead() const {
   return context_.options.extension == SqlExtension::None && (at("GRANT") || at("REVOKE"));
 }
 
-Statement OracleParser::privilegeStatement() {
-  Statement statement;
+ModelStatement OracleParser::privilegeStatement() {
+  ModelStatement statement;
   const bool revoke = eat("REVOKE");
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;

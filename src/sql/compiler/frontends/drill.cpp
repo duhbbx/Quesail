@@ -84,9 +84,9 @@ std::optional<ParsedDrillQuotingChange> parseDrillQuotingChange(
   return result;
 }
 
-void DrillParser::pagination(SelectStatement &query) { limitOffset(query, false, false); }
+void DrillParser::pagination(ModelStatement &query) { limitOffset(query, false, false); }
 
-bool DrillParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool DrillParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::Index || ddl.object == ObjectKind::Sequence)
     fail("Apache Drill does not define standalone indexes or sequences");
   if (ddl.object != ObjectKind::Table) return false;
@@ -114,7 +114,7 @@ bool DrillParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   return true;
 }
 
-std::optional<Statement> DrillParser::dialectStatement() {
+std::optional<ModelStatement> DrillParser::dialectStatement() {
   if (auto quoting = parseDrillQuotingChange(context_, tokens_, cursor_, tokens_.size())) {
     if (quoting->error) {
       const auto &error = *quoting->error;
@@ -124,7 +124,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
     advanceCursorTo(quoting->next);
     if (cstRecorder_ && quoting->command.origin.end > quoting->command.origin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::DrillCommandStatement, quoting->command.origin);
-    Statement result;
+    ModelStatement result;
     result.kind = StatementKind::DrillCommand;
     auto &command = result.drillCommand.emplace();
     command.kind = DrillCommandKind::Quoting;
@@ -134,7 +134,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
   }
   if (!at("USE") && !(at("SHOW") && (at("FILES", 1) || at("TABLES", 1) || at("SCHEMAS", 1) || at("DATABASES", 1))))
     return {};
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::DrillCommand;
   auto &command = result.drillCommand.emplace();
   command.origin.begin = current().range.begin;
@@ -363,7 +363,7 @@ ExprId DrillParser::postfix(ExprId base) {
 
 bool DrillParser::customAliasBoundary() const { return at("PARTITION"); }
 
-void DrillParser::validateDialectStatement(const Statement &statement) {
+void DrillParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind == StatementKind::Update || statement.kind == StatementKind::Delete ||
       statement.kind == StatementKind::Merge || statement.kind == StatementKind::Truncate)
     fail("this data modification statement is unavailable in Apache Drill");

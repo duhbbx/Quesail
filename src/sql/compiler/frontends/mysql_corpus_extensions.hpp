@@ -10,7 +10,7 @@
 namespace quesail::sql::compiler {
 
 struct MySqlCloneParseResult {
-  std::optional<Statement> statement;
+  std::optional<ModelStatement> statement;
   std::optional<Diagnostic> error;
   std::size_t next = 0;
 };

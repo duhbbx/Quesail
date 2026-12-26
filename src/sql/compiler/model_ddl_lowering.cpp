@@ -242,10 +242,15 @@ void Lowering::sqliteJoinColumns(const ModelSelect &m, const ModelRelation &rela
       if (!omitRight[i]) out.columns.push_back(right.columns[i]);
   }
 
-void Lowering::validateFirebirdUpsert(const ModelStatement &model, const Statement &statement,
+void Lowering::validateFirebirdUpsert(const ModelStatement &model, const ModelStatement &statement,
                              const TableDefinition *definition) {
     const auto &keys = model.firebirdUpsert->matching;
-    validateTargetColumns(keys, statement.firebirdUpsert->matching, definition, "MATCHING");
+    const auto &origins = statement.firebirdUpsert->matchingOrigins;
+    std::vector<NamePart> keyParts;
+    keyParts.reserve(keys.size());
+    for (std::size_t i = 0; i < keys.size(); ++i)
+      keyParts.push_back({keys[i], false, i < origins.size() ? origins[i] : statement.firebirdUpsert->matchingOrigin});
+    validateTargetColumns(keys, keyParts, definition, "MATCHING");
     const auto *matching = keys.empty()
         ? (definition && definition->primaryKeyKnown ? &definition->primaryKey : nullptr) : &keys;
     if (!matching) return;
@@ -258,7 +263,8 @@ void Lowering::validateFirebirdUpsert(const ModelStatement &model, const Stateme
     for (std::size_t i = 0; i < matching->size(); ++i)
       if (std::none_of(model.columns.begin(), model.columns.end(),
                        [&](const auto &column) { return columnEquals(column, (*matching)[i]); })) {
-        const auto origin = keys.empty() ? statement.target->sourceRange : statement.firebirdUpsert->matching[i].range;
+        const auto origin = keys.empty() ? statement.target->sourceRange
+            : (i < origins.size() ? origins[i] : statement.firebirdUpsert->matchingOrigin);
         c.report(DiagnosticCode::InvalidQueryShape, origin,
                  "Firebird matching column requires a supplied value: " + (*matching)[i]);
       }
@@ -299,7 +305,7 @@ void Lowering::validateTargetColumns(const std::vector<std::string> &columns,
     }
   }
 
-void Lowering::validateDamengIdentityWrites(const ModelSelect &m, const Statement &syntax) {
+void Lowering::validateDamengIdentityWrites(const ModelSelect &m, const ModelStatement &syntax) {
     if (!m.target || !m.target->definition || !m.target->definition->damengGeneratedColumn ||
         m.target->definition->damengGeneratedColumn->kind == IdentityKind::None)
       return;
@@ -356,7 +362,8 @@ void Lowering::validateDamengIdentityWrites(const ModelSelect &m, const Statemen
       if (m.columns.empty()) index = implicitAutoOrdinal();
       else if (const auto match = writtenColumn(m.columns); match != m.columns.end()) {
         index = static_cast<std::size_t>(match - m.columns.begin());
-        validateExplicit(syntax.columns[*index].range);
+        validateExplicit(syntax.parseOrigins && *index < syntax.parseOrigins->columns.size()
+                             ? syntax.parseOrigins->columns[*index] : syntax.origin);
       }
       if (index)
         for (const auto &row : m.rows)

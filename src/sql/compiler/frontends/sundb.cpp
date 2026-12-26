@@ -110,7 +110,7 @@ bool SunDbParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-bool SunDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool SunDbParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !eat("REBALANCE")) return false;
   if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::AlterAction, previous().range);
   auto &layout = ddl.sunDbLayout.emplace();

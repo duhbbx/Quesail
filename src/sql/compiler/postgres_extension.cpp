@@ -79,8 +79,8 @@ bool postgresExtensionMembershipOnly(Action action) {
   return action == Action::AddMember || action == Action::DropMember;
 }
 
-Statement Parser::postgresExtensionStatement() {
-  Statement statement;
+ModelStatement Parser::postgresExtensionStatement() {
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresExtension;
   auto edit = std::make_shared<ModelPgExtension>();
   edit->origin.begin = current().range.begin;

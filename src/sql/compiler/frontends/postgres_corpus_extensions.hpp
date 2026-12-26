@@ -27,8 +27,9 @@ struct PostgresGraphTableOps {
   std::function<ExprId()> expression;
   std::function<void(ExprId)> requireScalar;
   std::function<ExprId(ModelExpression)> node;
-  std::function<QueryId(Statement &&)> storeQuery;
-  std::function<RelationId(Statement &, Relation)> addRelation;
+  std::function<const ModelExpression &(ExprId)> expr;
+  std::function<QueryId(ModelStatement &&)> storeQuery;
+  std::function<RelationId(ModelStatement &, ModelRelation)> addRelation;
   std::function<std::optional<NamePart>(bool)> alias;
   std::function<void()> syntaxNode;
   cst::ParserCstEventRecorder *cstRecorder = nullptr;
@@ -48,14 +49,14 @@ bool isPostgresGroupByAllTerminator(const Token &token);
 bool isPostgresAggregateFunctionName(std::string_view upperName);
 
 // Returns true if the expression tree contains an aggregate call (excluding window calls and subqueries).
-bool exprContainsPostgresAggregate(const Compilation &c, ExprId id, std::size_t depth = 0);
+bool exprContainsPostgresAggregate(const Parser &p, ExprId id, std::size_t depth = 0);
 
-// Clones an expression subtree inside the Compilation AST arena using public helpers.
-ExprId clonePostgresGroupExpr(Compilation &c, ExprId id, std::size_t depth = 0);
+// Clones an expression subtree inside the parser's AST arena using public helpers.
+ExprId clonePostgresGroupExpr(Parser &p, ExprId id, std::size_t depth = 0);
 
 // Populates s.groupBy with cloned non-aggregate projections for PostgreSQL GROUP BY ALL.
 // Returns true if `lookahead` terminates a bare GROUP BY ALL clause (so the caller should consume ALL).
-bool tryPopulatePostgresGroupByAll(Compilation &context, SelectStatement &s, const Token &lookahead);
+bool tryPopulatePostgresGroupByAll(Parser &p, ModelStatement &s, const Token &lookahead);
 
 // Recognizes FOLLOWS / PRECEDES trigger ordering keywords.
 std::optional<TriggerOrder> parsePostgresTriggerOrderKeyword(const Token &token);
@@ -63,8 +64,9 @@ std::optional<TriggerOrder> parsePostgresTriggerOrderKeyword(const Token &token)
 // Handles PostgreSQL GROUP BY ALL / GROUP BY DISTINCT|ALL grouping quantifier prefix.
 // Returns true when bare GROUP BY ALL was consumed and handled (so groupingClause must be skipped).
 bool handlePostgresGroupingQuantifier(
+    Parser &p,
     Compilation &context,
-    SelectStatement &s,
+    ModelStatement &s,
     const std::vector<Token> &tokens,
     std::size_t &cursor,
     const std::function<bool(std::string_view, std::size_t)> &at,

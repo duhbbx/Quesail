@@ -120,8 +120,8 @@ bool Parser::mySqlReplicationAhead() const {
       ((at("LOCAL", 1) || at("NO_WRITE_TO_BINLOG", 1)) && at("PRIVILEGES", 2)));
 }
 
-Statement Parser::mySqlReplicationStatement() {
-  Statement result;
+ModelStatement Parser::mySqlReplicationStatement() {
+  ModelStatement result;
   result.kind = StatementKind::MySqlReplication;
   auto command = std::make_shared<MySqlReplication>();
   result.mySqlReplication = command;

@@ -23,7 +23,7 @@ bool TdengineParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-bool TdengineParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool TdengineParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || ddl.tdengineSuperTable || !eat("USING")) return false;
   const auto begin = previous().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
@@ -69,7 +69,7 @@ bool TdengineParser::nameToken() const {
   return !(at("INTERVAL") && at("(", 1)) && Parser::nameToken();
 }
 
-void TdengineParser::beforeSelectOrder(SelectStatement &query) {
+void TdengineParser::beforeSelectOrder(ModelStatement &query) {
   if (!at("INTERVAL") && !(at("PARTITION") && at("BY", 1))) return;
   const auto begin = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::TdengineWindowClause, begin);
@@ -129,7 +129,7 @@ ExprId TdengineParser::specializedValue() {
   return 0;
 }
 
-void TdengineParser::pagination(SelectStatement &query) {
+void TdengineParser::pagination(ModelStatement &query) {
   limitOffset(query, true, false);
 }
 
@@ -197,7 +197,7 @@ bool IoTDbTableParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-void IoTDbTableParser::pagination(SelectStatement &query) {
+void IoTDbTableParser::pagination(ModelStatement &query) {
   limitOffset(query, false, true);
 }
 

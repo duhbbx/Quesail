@@ -83,7 +83,7 @@ void YellowbrickParser::tableLayout(BasicYellowbrickLayout<std::string> &layout)
     fail("Yellowbrick requires one distribution clause followed by SORT ON or CLUSTER ON");
 }
 
-bool YellowbrickParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool YellowbrickParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.orReplace || ddl.unlogged || ddl.unique || ddl.name.size() > 3)
     fail("invalid Yellowbrick CREATE TABLE modifier or name");

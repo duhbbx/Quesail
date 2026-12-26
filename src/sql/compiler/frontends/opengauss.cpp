@@ -20,7 +20,7 @@ void OpenGaussParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::strin
   }
 }
 
-std::optional<Statement> OpenGaussParser::dialectStatement() {
+std::optional<ModelStatement> OpenGaussParser::dialectStatement() {
   if (true) {
     if (at("DECLARE")) return DialectAstParser::parseRoutineBlock(*this, false);
     if (at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) && !at("ISOLATION", 1) &&
@@ -148,7 +148,7 @@ std::optional<Statement> OpenGaussParser::dialectStatement() {
   return PostgreSQLParser::dialectStatement();
 }
 
-bool OpenGaussParser::alterDialectDdl(Statement &s, ModelDdl &d) {
+bool OpenGaussParser::alterDialectDdl(ModelStatement &s, ModelDdl &d) {
   if (d.object != ObjectKind::Table) return false;
   bool addConstraintUsingIndex = false;
   if (at("ADD") && (at("CONSTRAINT", 1) || at("UNIQUE", 1) || (at("PRIMARY", 1) && at("KEY", 2)) ||

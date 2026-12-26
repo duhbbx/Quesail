@@ -29,7 +29,7 @@ bool ClickHouseParser::scalarWithAhead() const {
   return !(at(")", part) && cteOpenAt(part + 1));
 }
 
-std::optional<Statement> ClickHouseParser::dialectStatement() {
+std::optional<ModelStatement> ClickHouseParser::dialectStatement() {
   if (at("OPTIMIZE")) return DialectAstParser::parseMaintenance(*this);
   if (at("DESC") || at("DESCRIBE")) return DialectAstParser::parseSession(*this);
   if (at("REPLACE") && (at("TABLE", 1) || (at("TEMPORARY", 1) && at("TABLE", 2))))
@@ -245,14 +245,14 @@ std::optional<Statement> ClickHouseParser::dialectStatement() {
       if (at("ON", i) && at("CLUSTER", i + 1)) return DialectAstParser::parseExtendedUpdate(*this);
   }
   if (!at("SET") || at("TRANSACTION", 1)) return MySQLParser::dialectStatement();
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::ClickHouseSet;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ClickHouseSetStatement, current().range.begin);
   statement.clickHouseSettings = settingsClause(true);
   return statement;
 }
 
-void ClickHouseParser::dialectInsertSourcePrefix(Statement &statement) {
+void ClickHouseParser::dialectInsertSourcePrefix(ModelStatement &statement) {
   // INSERT settings belong to the write, independently of a SELECT's own tail.
   const bool hasSettings = at("SETTINGS");
   if (hasSettings) {
@@ -279,24 +279,24 @@ std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
   if (sql.empty() || sql.size() > language.limits.sourceBytes) return {};
   auto c = std::make_unique<Compilation>(Dialect::MySQL, std::string(sql), language, "<clickhouse-tail>");
   c->names.dialect = c->dialect;
+  std::unique_ptr<Parser> parser;
   bool parsedOk = false;
   try {
     lex(*c);
     if (!c->diagnostics.empty()) return {};
-    auto parser = createParser(*c);
+    parser = createParser(*c);
     parser->parse();
-    const auto *arena = tryParseArena(*c);
     parsedOk = c->diagnostics.empty() && parser->analysisDiagnostics().empty() &&
-               arena && arena->statements.size() == 1;
+               parser->parsed().items.size() == 1;
   } catch (const CompilationAborted &) {
     return {};
   }
   if (parsedOk) {
-    const auto &query = requireParseArena(*c).statements.front();
+    const auto &query = parser->parsed().items.front();
     if (query.kind != StatementKind::Select || query.setOperation || query.valuesQuery ||
         query.mySqlQueryGroup || query.mysqlSelectInto || !query.rowLocks.empty()) return {};
     ClickHouseSelectTail result;
-    result.limited = query.limit.syntax != LimitSyntax::None || query.limitBy.has_value();
+    result.limited = query.limitSyntax != LimitSyntax::None || query.limitBy.has_value();
     auto boundary = sql.size();
     const auto recordSettings = [&](const ClickHouseSettings &settings) {
       result.settingsEnd = settings.origin.end;
@@ -431,7 +431,7 @@ std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
   return result;
 }
 
-void ClickHouseParser::queryTail(SelectStatement &query) {
+void ClickHouseParser::queryTail(ModelStatement &query) {
   if (at("WITH") && at("TOTALS", 1)) {
     CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take();
@@ -444,7 +444,7 @@ void ClickHouseParser::queryTail(SelectStatement &query) {
   } else Parser::lockingRead(query);
 }
 
-void ClickHouseParser::queryOutputTail(Statement &query) {
+void ClickHouseParser::queryOutputTail(ModelStatement &query) {
   // FORMAT operates on the final result, never on an embedded SELECT. The
   // outer output settings remain separate from a SELECT's own settings.
   if (query.clickHouseSettings && completionNameAhead()) {
@@ -1025,7 +1025,7 @@ bool ClickHouseParser::customAliasBoundary() const {
   return at("SETTINGS") || (at("FORMAT") && unreservedNameAhead(1)) || modifiedJoinAhead() || arrayJoin;
 }
 
-void ClickHouseParser::afterSelectFrom(SelectStatement &) {
+void ClickHouseParser::afterSelectFrom(ModelStatement &) {
   while ((at("ARRAY") && at("JOIN", 1)) ||
          ((at("INNER") || at("LEFT")) && at("ARRAY", 1) && at("JOIN", 2))) {
     CstSpanGuard joinGuard(*this, cst::SyntaxKind::JoinClause, current().range.begin);
@@ -1058,7 +1058,7 @@ bool ClickHouseParser::modifiedJoinAhead() const {
                     at("ASOF", offset) || at("SEMI", offset) || at("ANTI", offset));
 }
 
-std::optional<JoinKind> ClickHouseParser::dialectJoinOperator(Relation &relation) {
+std::optional<JoinKind> ClickHouseParser::dialectJoinOperator(ModelRelation &relation) {
   using Strictness = ClickHouseJoinModifiers::Strictness;
   if (!modifiedJoinAhead() && !at("LEFT") && !at("RIGHT") && !at("FULL") &&
       !at("INNER") && !at("CROSS") && !at("ASOF") && !at("SEMI") && !at("ANTI")) return std::nullopt;
@@ -1095,7 +1095,7 @@ std::optional<JoinKind> ClickHouseParser::dialectJoinOperator(Relation &relation
   return kind;
 }
 
-bool ClickHouseParser::dialectJoinCondition(Relation &relation) {
+bool ClickHouseParser::dialectJoinCondition(ModelRelation &relation) {
   if (relation.join == JoinKind::Cross) {
     if (at("ON") || at("USING")) fail("ClickHouse CROSS JOIN does not take ON or USING");
     return true;
@@ -1114,7 +1114,9 @@ bool ClickHouseParser::dialectJoinCondition(Relation &relation) {
   do {
     if (relation.usingColumns.size() >= context_.options.limits.columnsPerQuery)
       fail("ClickHouse join key limit exceeded", DiagnosticCode::ResourceLimit);
-    relation.usingColumns.push_back(namePart());
+    const auto col = namePart();
+    relation.usingColumns.push_back(canon(col));
+    relation.usingOrigins.push_back(col.range);
   } while (eat(","));
   return true;
 }
@@ -1381,7 +1383,7 @@ bool ClickHouseParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::s
   return true;
 }
 
-bool ClickHouseParser::createDialectDdl(Statement &, ModelDdl &d) {
+bool ClickHouseParser::createDialectDdl(ModelStatement &, ModelDdl &d) {
   if (d.object != ObjectKind::Table || !at("AS") || at("SELECT", 1) || at("WITH", 1) || at("(", 1))
     return false;
   take();

@@ -6,8 +6,8 @@
 #include <set>
 
 namespace quesail::sql::compiler {
-Statement Parser::mysqlSignalStatement() {
-  Statement statement;
+ModelStatement Parser::mysqlSignalStatement() {
+  ModelStatement statement;
   statement.kind = StatementKind::MySqlSignal;
   auto signal = std::make_shared<MySqlSignalSpec>();
   signal->origin.begin = current().range.begin;

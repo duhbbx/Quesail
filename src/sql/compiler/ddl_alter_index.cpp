@@ -382,7 +382,7 @@ BasicTableIndex<std::string> Parser::tableIndex(const ModelDdl &owner, bool *ifN
   index.origin.end=previous().range.end;
   return index;
 }
-void Parser::alterDdl(Statement &s, ModelDdl &d) {
+void Parser::alterDdl(ModelStatement &s, ModelDdl &d) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const auto g = ddlGrammar();
   const bool hsql = syn.isHsqlDb;

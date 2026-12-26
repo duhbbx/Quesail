@@ -39,7 +39,7 @@ bool RedshiftParser::sessionStatementAhead() const {
   });
 }
 
-Statement RedshiftParser::sessionStatement() {
+ModelStatement RedshiftParser::sessionStatement() {
   const bool set = at("SET");
   const auto offset = set && (at("SESSION", 1) || at("LOCAL", 1)) ? 2u : 1u;
   if (nameCompletionProbe_ && cursor_ + offset < tokens_.size()) {
@@ -210,23 +210,23 @@ void RedshiftParser::implicitRowSource(ModelTable &table, const std::unordered_s
   table.redshiftSuperSource = std::move(source);
 }
 
-void RedshiftParser::selectBeforeQuantifier(SelectStatement &query) {
+void RedshiftParser::selectBeforeQuantifier(ModelStatement &query) {
   if (!eat("TOP")) return;
   CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (current().kind != TokenKind::Number || current().value.find_first_not_of('0') == std::string::npos)
     fail("Redshift TOP requires a positive integer");
-  query.limit.count = Parser::limitValue();
-  query.limit.syntax = LimitSyntax::Top;
+  query.limit = Parser::limitValue();
+  query.limitSyntax = LimitSyntax::Top;
 }
 
-void RedshiftParser::queryTail(SelectStatement &query) {
-  if (query.limit.syntax == LimitSyntax::Top && at("LIMIT"))
+void RedshiftParser::queryTail(ModelStatement &query) {
+  if (query.limitSyntax == LimitSyntax::Top && at("LIMIT"))
     fail("Redshift TOP cannot share a SELECT with LIMIT", DiagnosticCode::InvalidQueryShape);
   if (at("LIMIT")) limitOffset(query, false, true);
   else if (at("FETCH")) offsetFetch(query, false);
   else if (eat("OFFSET")) {
-    query.limit.offset = Parser::limitValue();
-    if (query.limit.syntax == LimitSyntax::None) query.limit.syntax = LimitSyntax::LimitOffset;
+    query.offset = Parser::limitValue();
+    if (query.limitSyntax == LimitSyntax::None) query.limitSyntax = LimitSyntax::LimitOffset;
   }
 }
 
@@ -280,13 +280,13 @@ bool RedshiftParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-void RedshiftParser::validateDialectStatement(const Statement &statement) {
+void RedshiftParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Create || !statement.ddl) return;
   if (statement.ddl->unlogged)
     fail("Redshift does not support UNLOGGED tables", DiagnosticCode::UnsupportedSyntax);
 }
 
-std::optional<Statement> RedshiftParser::dialectStatement() {
+std::optional<ModelStatement> RedshiftParser::dialectStatement() {
   if (!nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     for (std::size_t i = 1; cursor_ + i + 1 < tokens_.size() && !at(";", i); ++i) {
       if ((at("(", i) && at("+", i + 1) && cursor_ + i + 2 < tokens_.size() && at(")", i + 2)) ||
@@ -372,7 +372,7 @@ std::optional<Statement> RedshiftParser::dialectStatement() {
   return PostgreSQLParser::dialectStatement();
 }
 
-std::optional<Statement> GoogleSqlParser::dialectStatement() {
+std::optional<ModelStatement> GoogleSqlParser::dialectStatement() {
   if (context_.options.extension != SqlExtension::BigQuery) return {};
   if (at("BEGIN") && at("TRANSACTION", 1) && cursor_ + 2 < tokens_.size() && !at(";", 2))
     return DialectAstParser::parseSession(*this);
@@ -731,7 +731,7 @@ void SnowflakeParser::tableRevisionAfterAlias(ModelTable &table, bool) {
   fail("Snowflake Time Travel must precede the relation alias");
 }
 
-bool SnowflakeParser::alterDialectDdl(Statement &s, ModelDdl &d) {
+bool SnowflakeParser::alterDialectDdl(ModelStatement &s, ModelDdl &d) {
   if (d.object != ObjectKind::Table) return false;
   auto wordAt = [&](std::size_t i) -> std::string {
     return (cursor_ + i < tokens_.size()) ? asciiUpper(tokens_[cursor_ + i].value) : std::string{};
@@ -766,7 +766,7 @@ bool SnowflakeParser::alterDialectDdl(Statement &s, ModelDdl &d) {
   return true;
 }
 
-bool SnowflakeParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool SnowflakeParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (!at("CLONE") || (ddl.object != ObjectKind::Table && ddl.object != ObjectKind::Schema &&
                        ddl.object != ObjectKind::Database)) return false;
   if (ddl.orReplace && ddl.ifNotExists) fail("Snowflake CREATE CLONE cannot combine OR REPLACE and IF NOT EXISTS");
@@ -845,19 +845,19 @@ bool SnowflakeParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-void SnowflakeParser::selectPrefix(SelectStatement &query) {
+void SnowflakeParser::selectPrefix(ModelStatement &query) {
   if (!at("TOP")) return;
   if (at("(", 1) || at(":", 1) || at(".", 1) || at(",", 1) || at("FROM", 1) || at("AS", 1) ||
       at(";", 1) || at(")", 1) || cursor_ + 1 >= tokens_.size() || tokens_[cursor_ + 1].kind == TokenKind::End)
     return;
   take();
   if (current().kind != TokenKind::Number) fail("Snowflake TOP requires a nonnegative integer");
-  query.limit.count = Parser::limitValue();
-  query.limit.syntax = LimitSyntax::Top;
+  query.limit = Parser::limitValue();
+  query.limitSyntax = LimitSyntax::Top;
 }
 
-void SnowflakeParser::pagination(SelectStatement &query) {
-  if (query.limit.syntax == LimitSyntax::Top && (at("LIMIT") || at("OFFSET") || at("FETCH")))
+void SnowflakeParser::pagination(ModelStatement &query) {
+  if (query.limitSyntax == LimitSyntax::Top && (at("LIMIT") || at("OFFSET") || at("FETCH")))
     fail("Snowflake TOP cannot share a SELECT with LIMIT, OFFSET or FETCH", DiagnosticCode::InvalidQueryShape);
   if (at("LIMIT") && (cursor_ + 1 >= tokens_.size() || at(";", 1) || at(")", 1) ||
                       tokens_[cursor_ + 1].kind == TokenKind::End)) { take(); return; }
@@ -867,15 +867,15 @@ void SnowflakeParser::pagination(SelectStatement &query) {
     return;
   }
   if (eat("OFFSET")) {
-    query.limit.offset = Parser::limitValue();
+    query.offset = Parser::limitValue();
     if (!eat("ROW")) eat("ROWS");
   }
   expect("FETCH");
   if (!eat("FIRST")) eat("NEXT");
-  query.limit.count = Parser::limitValue();
+  query.limit = Parser::limitValue();
   if (!eat("ROW")) eat("ROWS");
   eat("ONLY");
-  query.limit.syntax = LimitSyntax::Fetch;
+  query.limitSyntax = LimitSyntax::Fetch;
 }
 
 bool SnowflakeParser::contextualIdentifier(std::string_view word) const {
@@ -1061,10 +1061,10 @@ ModelTable SnowflakeParser::dialectRowSource() {
     return source;
   }
   if (at("VALUES") && at("(", 1)) {
-    Statement values;
-    source.sourceRange.begin = values.range.begin = current().range.begin;
+    ModelStatement values;
+    source.sourceRange.begin = values.origin.begin = current().range.begin;
     valueRows(values);
-    values.range.end = previous().range.end;
+    values.origin.end = previous().range.end;
     source.query = storeQuery(std::move(values));
     setAlias();
     if (!source.alias.empty() && eat("(")) {

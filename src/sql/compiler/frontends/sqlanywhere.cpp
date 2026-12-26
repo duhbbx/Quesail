@@ -68,11 +68,11 @@ SqlAnywhereParser::SqlAnywhereParser(Compilation &context)
     : Parser(context), quotedIdentifier_(context.options.sqlAnywhereQuotedIdentifier),
       limitReserved_(context.options.sqlAnywhereLimitKeyword),
       limitExcluded_(context.options.sqlAnywhereLimitNonKeyword) {
-  hooks_.stmt.writeStatementTail = +[](Parser &p, Statement & a0) { static_cast<SqlAnywhereParser &>(p).writeStatementTail(a0); };
+  hooks_.stmt.writeStatementTail = +[](Parser &p, ModelStatement & a0) { static_cast<SqlAnywhereParser &>(p).writeStatementTail(a0); };
   hooks_.ddl.customColumnGeneration = +[](Parser &p, BasicColumnSpec<std::string, std::vector<std::string>> & a0) -> bool { return static_cast<SqlAnywhereParser &>(p).customColumnGeneration(a0); };
   hooks_.stmt.beforeStatementParsed = +[](Parser &p) { static_cast<SqlAnywhereParser &>(p).beforeStatementParsed(); };
-  hooks_.stmt.afterStatementParsed = +[](Parser &p, const Statement & a0) { static_cast<SqlAnywhereParser &>(p).afterStatementParsed(a0); };
-  hooks_.stmt.dmlTop = +[](Parser &p, Statement & a0) { static_cast<SqlAnywhereParser &>(p).dmlTop(a0); };
+  hooks_.stmt.afterStatementParsed = +[](Parser &p, const ModelStatement & a0) { static_cast<SqlAnywhereParser &>(p).afterStatementParsed(a0); };
+  hooks_.stmt.dmlTop = +[](Parser &p, ModelStatement & a0) { static_cast<SqlAnywhereParser &>(p).dmlTop(a0); };
   caps_.allowsGlobalTemporaryTables = true;
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &p, ObjectKind a0) -> bool { return static_cast<const SqlAnywhereParser &>(p).allowsCreateOrReplace(a0); };
   hooks_.ddl.createTableQueryTail = +[](Parser &p, ModelDdl & a0) { static_cast<SqlAnywhereParser &>(p).createTableQueryTail(a0); };
@@ -124,11 +124,11 @@ void SqlAnywhereParser::beforeStatementParsed() {
   }
 }
 
-std::optional<Statement> SqlAnywhereParser::dialectStatement() {
+std::optional<ModelStatement> SqlAnywhereParser::dialectStatement() {
   if (at("DECLARE") && at("LOCAL", 1) && at("TEMPORARY", 2) && at("TABLE", 3)) {
     CstSpanGuard cst(*this, cst::SyntaxKind::CreateTableClause, current().range.begin);
     expect("DECLARE");
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::Create;
     auto &ddl = statement.ddl.emplace();
     createDdl(statement, ddl);
@@ -150,9 +150,9 @@ std::optional<Statement> SqlAnywhereParser::dialectStatement() {
   return {};
 }
 
-Statement SqlAnywhereParser::sessionOption(std::size_t begin, bool temporary, bool option) {
+ModelStatement SqlAnywhereParser::sessionOption(std::size_t begin, bool temporary, bool option) {
   CstSpanGuard cst(*this, cst::SyntaxKind::SqlAnywhereSessionStatement, begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SqlAnywhereSetOption;
   auto &setting = statement.sqlAnywhereSetting.emplace();
   setting.origin.begin = begin;
@@ -187,7 +187,7 @@ Statement SqlAnywhereParser::sessionOption(std::size_t begin, bool temporary, bo
   return statement;
 }
 
-void SqlAnywhereParser::afterStatementParsed(const Statement &statement) {
+void SqlAnywhereParser::afterStatementParsed(const ModelStatement &statement) {
   if (!statement.sqlAnywhereSetting) return;
   const auto &setting = *statement.sqlAnywhereSetting;
   switch (setting.kind) {
@@ -204,10 +204,10 @@ void SqlAnywhereParser::afterStatementParsed(const Statement &statement) {
   }
 }
 
-Statement SqlAnywhereParser::createVariable() {
+ModelStatement SqlAnywhereParser::createVariable() {
   expect("CREATE");
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SqlAnywhereVariable;
   auto &definition = statement.sqlAnywhereVariable.emplace();
   definition.action = SqlAnywhereVariableAction::Create;
@@ -240,9 +240,9 @@ Statement SqlAnywhereParser::createVariable() {
   return statement;
 }
 
-Statement SqlAnywhereParser::variable(SqlAnywhereVariableAction action) {
+ModelStatement SqlAnywhereParser::variable(SqlAnywhereVariableAction action) {
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SqlAnywhereVariable;
   auto &variable = statement.sqlAnywhereVariable.emplace();
   variable.action = action;
@@ -314,26 +314,26 @@ ExprId SqlAnywhereParser::paginationArithmetic(int precedence, std::size_t nesti
   }
 }
 
-void SqlAnywhereParser::selectPrefix(SelectStatement &query) {
+void SqlAnywhereParser::selectPrefix(ModelStatement &query) {
   if (eat("FIRST")) {
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, previous().range);
-    query.limit.syntax = LimitSyntax::SqlAnywhereFirst;
-    query.limit.count = node(ExprKind::Number, previous().range, "1", {}, {});
+    query.limitSyntax = LimitSyntax::SqlAnywhereFirst;
+    query.limit = node(ExprKind::Number, previous().range, "1", {}, {});
   } else if (eat("TOP")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-    query.limit.syntax = LimitSyntax::SqlAnywhereTop;
-    if (!eat("ALL")) query.limit.count = paginationValue();
+    query.limitSyntax = LimitSyntax::SqlAnywhereTop;
+    if (!eat("ALL")) query.limit = paginationValue();
     if (eat("START")) {
       expect("AT");
       query.sqlAnywhereStartAt = paginationValue();
       const auto range = astExpr(query.sqlAnywhereStartAt).origin;
       const auto one = node(ExprKind::Number, {range.end, range.end}, "1", {}, {});
-      query.limit.offset = node(ExprKind::Binary, range, "-", {}, {query.sqlAnywhereStartAt, one});
+      query.offset = node(ExprKind::Binary, range, "-", {}, {query.sqlAnywhereStartAt, one});
     }
   }
 }
 
-void SqlAnywhereParser::cursorMode(Statement &statement) {
+void SqlAnywhereParser::cursorMode(ModelStatement &statement) {
   if (!eat("FOR")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::RowLockClause, previous().range.begin);
   auto &cursor = statement.sqlAnywhereCursor.emplace();
@@ -355,7 +355,7 @@ void SqlAnywhereParser::cursorMode(Statement &statement) {
         do {
           if (cursor.columns.size() >= context_.options.limits.columnsPerQuery)
             fail("SQL Anywhere cursor column count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
-          cursor.columns.push_back(namePart());
+          cursor.columns.push_back(canon(namePart()));
         } while (eat(","));
         expect(")");
       }
@@ -364,31 +364,31 @@ void SqlAnywhereParser::cursorMode(Statement &statement) {
   cursor.origin.end = previous().range.end;
 }
 
-void SqlAnywhereParser::queryTail(SelectStatement &query) {
+void SqlAnywhereParser::queryTail(ModelStatement &query) {
   cursorMode(query);
   if (!at("LIMIT")) return;
   if (!limitReserved_ || limitExcluded_)
     fail("SQL Anywhere LIMIT is disabled in reserved_keywords for this session", DiagnosticCode::UnsupportedSyntax);
-  if (query.limit.syntax != LimitSyntax::None) fail("SQL Anywhere allows only one row limit per query block");
+  if (query.limitSyntax != LimitSyntax::None) fail("SQL Anywhere allows only one row limit per query block");
   expect("LIMIT");
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-  query.limit.syntax = LimitSyntax::LimitOffset;
-  query.limit.count = paginationValue();
+  query.limitSyntax = LimitSyntax::LimitOffset;
+  query.limit = paginationValue();
   if (eat(",")) {
-    query.limit.syntax = LimitSyntax::CommaLimit;
-    query.limit.offset = query.limit.count;
-    query.limit.count = paginationValue();
+    query.limitSyntax = LimitSyntax::CommaLimit;
+    query.offset = query.limit;
+    query.limit = paginationValue();
   } else if (eat("OFFSET")) {
-    query.limit.offset = paginationValue();
+    query.offset = paginationValue();
   }
 }
 
-void SqlAnywhereParser::dmlTop(Statement &statement) {
+void SqlAnywhereParser::dmlTop(ModelStatement &statement) {
   if (statement.kind == StatementKind::Update || statement.kind == StatementKind::Delete)
     selectPrefix(statement);
 }
 
-void SqlAnywhereParser::writeStatementTail(Statement &statement) {
+void SqlAnywhereParser::writeStatementTail(ModelStatement &statement) {
   if (statement.kind == StatementKind::Update || statement.kind == StatementKind::Delete) orderBy(statement);
 }
 
@@ -409,7 +409,7 @@ void SqlAnywhereParser::tableStorePrefix(ModelDdl &ddl) {
   }
 }
 
-bool SqlAnywhereParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool SqlAnywhereParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const auto &last = ddl.name.back();
   const auto raw = context_.source.slice(ddl.nameOrigin);
@@ -508,7 +508,7 @@ bool SqlAnywhereParser::customColumnGeneration(BasicColumnSpec<std::string, std:
   return true;
 }
 
-void SqlAnywhereParser::validateDialectStatement(const Statement &statement) {
+void SqlAnywhereParser::validateDialectStatement(const ModelStatement &statement) {
   if (!statement.ddl || statement.kind != StatementKind::Create) return;
   const auto &ddl = *statement.ddl;
   if (ddl.temporary && !ddl.sqlAnywhereTemporaryTable)

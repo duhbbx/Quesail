@@ -75,9 +75,9 @@ bool CrateDbParser::sessionStatementAhead() const {
   return objectKeySetting(offset);
 }
 
-Statement CrateDbParser::sessionStatement() {
+ModelStatement CrateDbParser::sessionStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PostgresRuntimeSettingStatement, current().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::PostgresRuntimeSetting;
   auto setting = std::make_shared<PgRuntimeSetting>();
   setting->crateObjectKeyPolicy.emplace();
@@ -201,7 +201,7 @@ bool CrateDbParser::customAliasBoundary() const {
   return at("CLUSTERED") || at("PARTITIONED") || at("SET");
 }
 
-bool CrateDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool CrateDbParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::Index)
     fail("CrateDB defines indexes as part of a table");
   if (ddl.object != ObjectKind::Table) return false;
@@ -332,7 +332,7 @@ bool CrateDbParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-bool CrateDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool CrateDbParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("(", 1) || (!at("SET") && !at("RESET"))) return false;
   const bool reset = at("RESET");
   settings(ddl, take().range, reset);

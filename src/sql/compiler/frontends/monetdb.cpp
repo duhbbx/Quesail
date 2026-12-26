@@ -98,7 +98,7 @@ void MonetDbParser::tableStorePrefix(ModelDdl &ddl) {
   if (cstRecorder_ && layout.origin.end > layout.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, layout.origin);
 }
 
-bool MonetDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool MonetDbParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::IndexDef, current().range.begin);
   if (ddl.name.size() != 1 || ddl.orReplace || ddl.temporary || ddl.unlogged)
@@ -127,17 +127,17 @@ bool MonetDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-void MonetDbParser::validateDialectStatement(const Statement &statement) {
+void MonetDbParser::validateDialectStatement(const ModelStatement &statement) {
   if (!statement.ddl || statement.ddl->object != ObjectKind::Index ||
       (statement.kind != StatementKind::Create && statement.kind != StatementKind::Drop))
     return;
   const auto &ddl = *statement.ddl;
   if ((ddl.ifExists || ddl.ifNotExists) &&
       featureStatus(context_.dialect, context_.options, SqlFeature::MonetDbIndexExistenceGuard) != FeatureStatus::Available)
-    context_.report(DiagnosticCode::UnsupportedVersion, statement.range, "MonetDB index existence guards require 11.55 or later");
+    context_.report(DiagnosticCode::UnsupportedVersion, statement.origin, "MonetDB index existence guards require 11.55 or later");
   if (statement.kind == StatementKind::Drop &&
       (ddl.name.size() > 2 || ddl.names.size() != 1 || ddl.dropBehavior != DropBehavior::Default))
-    context_.report(DiagnosticCode::ExpectedToken, statement.range, "MonetDB DROP INDEX accepts one name with an optional schema");
+    context_.report(DiagnosticCode::ExpectedToken, statement.origin, "MonetDB DROP INDEX accepts one name with an optional schema");
 }
 
 bool MonetDbParser::customTableOption(ModelDdl &ddl) {
@@ -177,7 +177,7 @@ void MonetDbParser::createTableQueryTail(ModelDdl &ddl) {
   customTableOption(ddl);
 }
 
-bool MonetDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool MonetDbParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("SET") && (at("READ", 1) || at("INSERT", 1))) {
     const auto begin = take().range.begin;

@@ -155,10 +155,10 @@ ModelOracleDatabaseLink::Identity Parser::oracleLinkIdentity(bool credential) {
   return identity;
 }
 
-Statement Parser::oracleDatabaseLinkStatement() {
+ModelStatement Parser::oracleDatabaseLinkStatement() {
   using Action = OracleDatabaseLinkAction;
   using Mode = OracleDatabaseLinkMode;
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::OracleDatabaseLink;
   auto link = std::make_shared<ModelOracleDatabaseLink>();
   statement.oracleDatabaseLink = link;

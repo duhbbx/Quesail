@@ -27,7 +27,7 @@ bool Db2zParser::customTableOption(ModelDdl &ddl) {
   return ddl.object == ObjectKind::Table && db2zTableOption(ddl, true);
 }
 
-bool Db2zParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool Db2zParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (at("IN")) fail("Db2 for z/OS ALTER TABLE cannot specify physical placement");
   if (!db2zTableOption(ddl, false)) return false;

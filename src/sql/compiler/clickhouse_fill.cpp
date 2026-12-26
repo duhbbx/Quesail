@@ -42,7 +42,7 @@ void Parser::clickHouseOrderFill(OrderItem &order) {
   order.clickHouseFill = std::move(fill);
 }
 
-void Parser::clickHouseInterpolate(Statement &statement) {
+void Parser::clickHouseInterpolate(ModelStatement &statement) {
   const bool hasFill = std::any_of(statement.orderBy.begin(), statement.orderBy.end(),
                                    [](const auto &item) { return bool(item.clickHouseFill); });
   const auto atProbe = [&] {

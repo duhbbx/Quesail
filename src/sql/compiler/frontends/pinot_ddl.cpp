@@ -175,7 +175,7 @@ BasicColumnSpec<std::string, std::vector<std::string>> PinotParser::pinotColumn(
   return column;
 }
 
-bool PinotParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool PinotParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   requireTableDdlVersion();
   if (ddl.orReplace || ddl.temporary || ddl.unlogged || ddl.unique)
@@ -239,8 +239,8 @@ bool PinotParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-std::optional<Statement> PinotParser::tableCommand() {
-  Statement statement;
+std::optional<ModelStatement> PinotParser::tableCommand() {
+  ModelStatement statement;
   if ((at("DROP") && at("TABLE", 1)) ||
       (at("SHOW") && (at("TABLES", 1) || (at("CREATE", 1) && at("TABLE", 2))))) {
     requireTableDdlVersion();

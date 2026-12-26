@@ -696,17 +696,17 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     }
     if (!family && !upsertHandledByMatrix &&
         std::any_of(q.conflicts.begin(), q.conflicts.end(), [](const ModelConflict &arm) {
-          return arm.action != ConflictClause::Action::None && arm.action != ConflictClause::Action::Select;
+          return arm.action != ConflictAction::None && arm.action != ConflictAction::Select;
         }))
       issue(errors, q.origin,
             "upsert conflict targets and unique-key behavior have no automatic "
             "equivalent");
     for (const auto &arm : q.conflicts) {
       if (targetLanguage.extension == SqlExtension::OpenGauss &&
-          arm.action != ConflictClause::Action::None && !isDuplicateKeyAction(arm.action) &&
+          arm.action != ConflictAction::None && !isDuplicateKeyAction(arm.action) &&
           featureStatus(target, targetLanguage, SqlFeature::OpenGaussOnConflict) == FeatureStatus::RequiresNewerVersion)
         errors.push_back({DiagnosticCode::UnsupportedVersion, arm.origin, "ON CONFLICT requires openGauss 7 or later"});
-      if (arm.action == ConflictClause::Action::Select &&
+      if (arm.action == ConflictAction::Select &&
           featureStatus(target, targetLanguage, SqlFeature::PostgresConflictSelect) != FeatureStatus::Available) {
         errors.push_back({dialectSpecFor(target).isFamily(DialectFamily::Postgres) ? DiagnosticCode::UnsupportedVersion :
                                                          DiagnosticCode::UnsupportedSyntax,

@@ -9,11 +9,11 @@
 
 namespace quesail::sql::compiler {
 
-std::optional<Statement> AthenaParser::dialectStatement() {
+std::optional<ModelStatement> AthenaParser::dialectStatement() {
   if (at("MSCK")) return repairTable();
   if (!eat("UNLOAD")) return {};
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::AthenaCommandStatement, previous().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::AthenaUnload;
   auto *unload = &statement.emplaceExt<BasicAthenaUnload<NamePart>>();
   unload->origin.begin = previous().range.begin;
@@ -32,7 +32,7 @@ std::optional<Statement> AthenaParser::dialectStatement() {
   return statement;
 }
 
-bool AthenaParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool AthenaParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table)
     return TrinoParser::createDialectDdl(statement, ddl);
   if (ddl.athenaTable || at("(")) {

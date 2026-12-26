@@ -72,8 +72,8 @@ std::optional<std::string> validateOracleSessionSetting(const OracleSessionSetti
   return "unknown Oracle ALTER SESSION value type";
 }
 
-Statement Parser::oracleSessionStatement() {
-  Statement statement;
+ModelStatement Parser::oracleSessionStatement() {
+  ModelStatement statement;
   statement.kind = StatementKind::OracleSession;
   expect("ALTER");
   expect("SESSION");

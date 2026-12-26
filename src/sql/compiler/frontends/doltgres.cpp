@@ -30,13 +30,13 @@ void DoltgresParser::tableRevision(ModelTable &source, bool readable) {
   source.doltRevision = revision();
 }
 
-Statement DoltgresParser::inspectionStatement() {
+ModelStatement DoltgresParser::inspectionStatement() {
   const bool describe = at("DESCRIBE") || at("DESC");
   const bool tableList = at("SHOW") && at("TABLES", 1);
   const bool definition = at("SHOW") && at("CREATE", 1) && at("TABLE", 2);
   if (!describe && !tableList && !definition) return PostgreSQLParser::inspectionStatement();
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
-  Statement query;
+  ModelStatement query;
   query.kind = StatementKind::Inspect;
   auto &inspection = query.inspection.emplace();
   take();

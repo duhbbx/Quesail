@@ -2,11 +2,11 @@
 
 namespace quesail::sql::compiler {
 
-void KylinParser::pagination(SelectStatement &query) {
+void KylinParser::pagination(ModelStatement &query) {
   const auto cstBegin = current().range.begin;
   const bool limit = at("LIMIT");
   limitOffset(query, false, true);
-  if (limit && query.limit.offset && !eat("ROW")) eat("ROWS");
+  if (limit && query.offset && !eat("ROW")) eat("ROWS");
   if (!at("FETCH")) {
     if (cstRecorder_ && previous().range.end > cstBegin)
       cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {cstBegin, previous().range.end});
@@ -15,13 +15,13 @@ void KylinParser::pagination(SelectStatement &query) {
   if (limit)
     fail("Kylin LIMIT and FETCH are alternative row counts", DiagnosticCode::InvalidQueryShape);
   offsetFetch(query, false);
-  if (query.limit.withTies)
+  if (query.limitWithTies)
     fail("Kylin FETCH supports ONLY", DiagnosticCode::UnsupportedSyntax);
   if (cstRecorder_ && previous().range.end > cstBegin)
     cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {cstBegin, previous().range.end});
 }
 
-void KylinParser::validateDialectStatement(const Statement &statement) {
+void KylinParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Select)
     fail("Kylin's SQL query frontend accepts query statements", DiagnosticCode::UnsupportedSyntax);
 }
@@ -33,16 +33,16 @@ Parser::DmlGrammar HanaParser::dmlGrammar() const {
   return grammar;
 }
 
-void HanaParser::selectPrefix(SelectStatement &query) {
+void HanaParser::selectPrefix(ModelStatement &query) {
   if (!eat("TOP")) return;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (current().kind != TokenKind::Number) fail("SAP HANA TOP requires an integer literal");
-  query.limit.count = Parser::limitValue();
-  query.limit.syntax = LimitSyntax::Top;
+  query.limit = Parser::limitValue();
+  query.limitSyntax = LimitSyntax::Top;
 }
 
-void HanaParser::pagination(SelectStatement &query) {
-  if (query.limit.syntax == LimitSyntax::Top && at("LIMIT"))
+void HanaParser::pagination(ModelStatement &query) {
+  if (query.limitSyntax == LimitSyntax::Top && at("LIMIT"))
     fail("SAP HANA TOP and LIMIT cannot share a SELECT", DiagnosticCode::InvalidQueryShape);
   limitOffset(query, false, false);
 }
@@ -80,7 +80,7 @@ std::optional<NativeUpsertMode> HanaParser::nativeUpsertMode() const {
   return {};
 }
 
-void HanaParser::nativeUpsertTail(Statement &statement) {
+void HanaParser::nativeUpsertTail(ModelStatement &statement) {
   if (statement.insertSource == InsertSource::Values && eat("WITH")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::ConflictClause, previous().range.begin);
     expect("PRIMARY");
@@ -102,21 +102,21 @@ Parser::DmlGrammar PhoenixParser::dmlGrammar() const {
   return grammar;
 }
 
-void PhoenixParser::pagination(SelectStatement &query) {
+void PhoenixParser::pagination(ModelStatement &query) {
   limitOffset(query, false, false);
   if (eat("OFFSET")) {
-    if (query.limit.offset) fail("duplicate Phoenix OFFSET");
-    query.limit.offset = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::LimitOffset;
+    if (query.offset) fail("duplicate Phoenix OFFSET");
+    query.offset = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::LimitOffset;
   }
-  if (query.limit.offset && !eat("ROW")) eat("ROWS");
+  if (query.offset && !eat("ROW")) eat("ROWS");
   if (eat("FETCH")) {
     if (!eat("FIRST")) expect("NEXT");
-    if (!at("ROW") && !at("ROWS")) query.limit.count = Parser::limitValue();
-    else if (!query.limit.count) query.limit.count = node(ExprKind::Number, current().range, "1", {}, {});
+    if (!at("ROW") && !at("ROWS")) query.limit = Parser::limitValue();
+    else if (!query.limit) query.limit = node(ExprKind::Number, current().range, "1", {}, {});
     if (!eat("ROW")) expect("ROWS");
     expect("ONLY");
-    query.limit.syntax = LimitSyntax::Fetch;
+    query.limitSyntax = LimitSyntax::Fetch;
   }
 }
 
@@ -125,7 +125,7 @@ std::optional<NativeUpsertMode> PhoenixParser::nativeUpsertMode() const {
   return {};
 }
 
-void PhoenixParser::nativeUpsertTail(Statement &statement) {
+void PhoenixParser::nativeUpsertTail(ModelStatement &statement) {
   statement.nativeUpsert->origin.end = previous().range.end;
   if (!at("ON")) return;
   if (statement.insertSource != InsertSource::Values)
@@ -141,10 +141,10 @@ void PhoenixParser::nativeUpsertTail(Statement &statement) {
   expect("KEY");
   arm.actionRange.begin = current().range.begin;
   if (eat("IGNORE")) {
-    arm.action = ConflictClause::Action::DuplicateKeyNothing;
+    arm.action = ConflictAction::DuplicateKeyNothing;
   } else {
     expect("UPDATE");
-    arm.action = ConflictClause::Action::DuplicateKey;
+    arm.action = ConflictAction::DuplicateKey;
     assignments(arm.assignments, false);
   }
   arm.actionRange.end = arm.origin.end = previous().range.end;
@@ -196,7 +196,7 @@ bool PhoenixParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-void PhoenixParser::validateDialectStatement(const Statement &statement) {
+void PhoenixParser::validateDialectStatement(const ModelStatement &statement) {
   if ((statement.kind == StatementKind::Insert && !statement.nativeUpsert) ||
       statement.kind == StatementKind::Update || statement.kind == StatementKind::Merge)
     fail("Phoenix writes use UPSERT or DELETE", DiagnosticCode::UnsupportedSyntax);

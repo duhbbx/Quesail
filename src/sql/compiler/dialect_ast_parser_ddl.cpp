@@ -843,8 +843,8 @@ bool DialectAstParser::tryMatchPrefixModifier(Parser &p, ModelDialectAdminDdl &a
   return false;
 }
 
-Statement DialectAstParser::parseAdminDdl(Parser &p) {
-  Statement stmt;
+ModelStatement DialectAstParser::parseAdminDdl(Parser &p) {
+  ModelStatement stmt;
   stmt.kind = StatementKind::DialectAdminDdl;
   ModelDialectAdminDdl ast;
   ast.origin.begin = p.current().range.begin;
@@ -924,8 +924,8 @@ Statement DialectAstParser::parseAdminDdl(Parser &p) {
     }
   }
   ast.origin.end = p.previous().range.end;
-  stmt.range = ast.origin;
-  if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectAdminDdlStatement, stmt.range);
+  stmt.origin = ast.origin;
+  if (p.cstRecorder_ && stmt.origin.end > stmt.origin.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectAdminDdlStatement, stmt.origin);
   stmt.setExt<ModelDialectAdminDdl>(std::move(ast));
   return stmt;
 }
@@ -935,7 +935,7 @@ SchemaParseResult DialectAstParser::tryParseSchemaBackedDdl(
   return parseDialectAstBySchema(tokens, startIdx);
 }
 
-void DialectAstParser::parseAlterDialectDdl(Parser &p, Statement &s, const ModelDdl &d) {
+void DialectAstParser::parseAlterDialectDdl(Parser &p, ModelStatement &s, const ModelDdl &d) {
   s.kind = StatementKind::DialectAdminDdl;
   s.ddl.reset();
   ModelDialectAdminDdl ast;
@@ -945,10 +945,10 @@ void DialectAstParser::parseAlterDialectDdl(Parser &p, Statement &s, const Model
   ast.ifExists = d.ifExists;
   ast.name = d.name;
   ast.nameOrigin = d.nameOrigin;
-  ast.origin.begin = s.range.begin ? s.range.begin : p.current().range.begin;
+  ast.origin.begin = s.origin.begin ? s.origin.begin : p.current().range.begin;
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;
-  s.range.end = ast.origin.end;
+  s.origin.end = ast.origin.end;
   s.setExt<ModelDialectAdminDdl>(std::move(ast));
 }
 

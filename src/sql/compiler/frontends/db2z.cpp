@@ -2,10 +2,10 @@
 
 namespace quesail::sql::compiler {
 
-std::optional<Statement> Db2zParser::dialectStatement() {
+std::optional<ModelStatement> Db2zParser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) ||
       !(at("DATABASE", 1) || at("STOGROUP", 1) || at("TABLESPACE", 1))) return {};
-  Statement statement;
+  ModelStatement statement;
   statement.kind = at("CREATE") ? StatementKind::Create : at("DROP") ? StatementKind::Drop : StatementKind::Alter;
   const bool create = statement.kind == StatementKind::Create;
   const bool drop = statement.kind == StatementKind::Drop;

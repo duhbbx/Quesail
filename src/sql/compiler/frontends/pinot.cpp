@@ -50,8 +50,8 @@ PinotQueryOption PinotParser::queryOption(bool legacy, bool tableOption) {
   return option;
 }
 
-std::optional<Statement> PinotParser::dialectStatement() {
-  Statement result;
+std::optional<ModelStatement> PinotParser::dialectStatement() {
+  ModelStatement result;
   if (eat("SET")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::PinotSetOptionStatement, previous().range.begin);
     result.kind = StatementKind::PinotSetOption;
@@ -68,7 +68,7 @@ std::optional<Statement> PinotParser::dialectStatement() {
   return result;
 }
 
-void PinotParser::validateDialectStatement(const Statement &statement) {
+void PinotParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Select && statement.kind != StatementKind::Explain &&
       statement.kind != StatementKind::PinotSetOption && !statement.inspection &&
       (!statement.ddl || !statement.ddl->pinotTable))
@@ -78,11 +78,11 @@ void PinotParser::validateDialectStatement(const Statement &statement) {
 
 bool PinotParser::customAliasBoundary() const { return at("OPTION") && at("(", 1); }
 
-void PinotParser::queryTail(SelectStatement &query) {
+void PinotParser::queryTail(ModelStatement &query) {
   limitOffset(query, true, false);
-  if (!query.limit.offset && eat("OFFSET")) {
-    query.limit.offset = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::LimitOffset;
+  if (!query.offset && eat("OFFSET")) {
+    query.offset = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::LimitOffset;
   }
   if (!eat("OPTION")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);

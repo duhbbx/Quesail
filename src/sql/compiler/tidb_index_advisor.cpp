@@ -72,7 +72,7 @@ std::string_view tiDbAdvisorOptionName(TiDbAdvisorOptionKind kind) {
   return {};
 }
 
-Statement Parser::tiDbIndexAdvisor() {
+ModelStatement Parser::tiDbIndexAdvisor() {
   const auto status = featureStatus(context_.dialect, context_.options, SqlFeature::TiDbIndexAdvisor);
   if (status != FeatureStatus::Available)
     fail("RECOMMEND INDEX requires TiDB 8.5 or newer",
@@ -88,7 +88,7 @@ Statement Parser::tiDbIndexAdvisor() {
   expect("INDEX");
   offer(Site::Keywords, {"RUN", "SHOW", "SET"});
 
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::TiDbIndexAdvisor;
   auto advisor = std::make_shared<TiDbIndexAdvisor>();
   result.tiDbIndexAdvisor = advisor;

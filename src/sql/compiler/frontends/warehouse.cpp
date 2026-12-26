@@ -15,8 +15,8 @@ Parser::DmlGrammar WarehouseSqlParser::dmlGrammar() const {
 SparkSqlParser::SparkSqlParser(Compilation &c) : WarehouseSqlParser(c) {
   hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SparkSqlParser &>(p).dialectRowSourceAhead(); };
   hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<SparkSqlParser &>(p).dialectRowSource(); };
-  hooks_.query.afterSelectFrom = +[](Parser &p, SelectStatement & a0) { static_cast<SparkSqlParser &>(p).afterSelectFrom(a0); };
-  hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<SparkSqlParser &>(p).inspectionStatement(); };
+  hooks_.query.afterSelectFrom = +[](Parser &p, ModelStatement & a0) { static_cast<SparkSqlParser &>(p).afterSelectFrom(a0); };
+  hooks_.stmt.inspectionStatement = +[](Parser &p) -> ModelStatement { return static_cast<SparkSqlParser &>(p).inspectionStatement(); };
   hooks_.ddl.allowsCreateOrReplace = +[](const Parser &, ObjectKind kind) -> bool {
     return kind == ObjectKind::Table || kind == ObjectKind::View || kind == ObjectKind::MaterializedView;
   };
@@ -25,8 +25,8 @@ SparkSqlParser::SparkSqlParser(Compilation &c) : WarehouseSqlParser(c) {
   };
 }
 
-Statement SparkSqlParser::inspectionStatement() { CstSpanGuard g(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
-  Statement result;
+ModelStatement SparkSqlParser::inspectionStatement() { CstSpanGuard g(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
+  ModelStatement result;
   result.kind = StatementKind::Inspect;
   auto &inspection = result.inspection.emplace();
   inspection.kind = InspectionKind::Tables;
@@ -40,9 +40,9 @@ Statement SparkSqlParser::inspectionStatement() { CstSpanGuard g(*this, cst::Syn
   return result;
 }
 
-std::optional<Statement> SparkSqlParser::dialectStatement() {
+std::optional<ModelStatement> SparkSqlParser::dialectStatement() {
   if (at("REFRESH") && at("MATERIALIZED", 1) && at("VIEW", 2)) {
-    CstSpanGuard g(*this, cst::SyntaxKind::RefreshMaterializedViewStatement, current().range.begin); Statement s;
+    CstSpanGuard g(*this, cst::SyntaxKind::RefreshMaterializedViewStatement, current().range.begin); ModelStatement s;
     s.kind = StatementKind::RefreshMaterializedView;
     auto &d = s.ddl.emplace();
     d.object = ObjectKind::MaterializedView;
@@ -711,7 +711,7 @@ ExprId SparkSqlParser::specializedValue() {
   return WarehouseSqlParser::specializedValue();
 }
 
-bool SparkSqlParser::alterDialectDdl(Statement &s, ModelDdl &d) {
+bool SparkSqlParser::alterDialectDdl(ModelStatement &s, ModelDdl &d) {
   if (d.object == ObjectKind::View) {
     DialectAstParser::parseAlterDialectDdl(*this, s, d);
     return true;
@@ -883,7 +883,7 @@ std::pair<std::string, int> SparkSqlParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
-void SparkSqlParser::queryTail(SelectStatement &query) {
+void SparkSqlParser::queryTail(ModelStatement &query) {
   if (at("DISTRIBUTE") || at("SORT") || at("CLUSTER")) { CstSpanGuard partGuard(*this, cst::SyntaxKind::SparkPartitioningClause, current().range.begin);
     if (!query.orderBy.empty() || query.sparkPartitioning)
       fail("ORDER BY and partition ordering cannot share one query tail", DiagnosticCode::InvalidQueryShape);
@@ -1081,17 +1081,17 @@ void GoogleSqlParser::implicitRowSource(ModelTable &source, const std::unordered
          DiagnosticCode::InvalidQueryShape);
 }
 
-void GoogleSqlParser::selectPrefix(SelectStatement &query) {
+void GoogleSqlParser::selectPrefix(ModelStatement &query) {
   if (!eat("AS")) return;
   const auto start = previous().range.begin; CstSpanGuard preGuard(*this, cst::SyntaxKind::DialectClause, start);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"STRUCT", "VALUE"};
   const auto mode = eat("STRUCT") ? GoogleSqlSelectAs::Struct : GoogleSqlSelectAs::Value;
   if (mode == GoogleSqlSelectAs::Value) expect("VALUE");
   if (at("DISTINCT") || at("ALL")) fail("GoogleSQL SELECT quantifiers precede AS STRUCT or AS VALUE");
-  query.googleSqlValueTable = GoogleSqlValueTableSyntax{mode, {start, previous().range.end}};
+  auto vt = std::make_shared<ModelGoogleSqlValueTable>(); vt->syntax = GoogleSqlValueTableSyntax{mode, {start, previous().range.end}}; query.googleSqlValueTable = std::move(vt);
 }
 
-void GoogleSqlParser::pagination(SelectStatement &query) {
+void GoogleSqlParser::pagination(ModelStatement &query) {
   limitOffset(query, context_.options.extension == SqlExtension::Hive, true);
   if (context_.options.extension == SqlExtension::BigQuery) {
     while (at("|") && at(">", 1)) {
@@ -1475,12 +1475,12 @@ ExprId WarehouseSqlParser::specializedValue() {
   return node(ExprKind::ArrayConstructor, {begin, previous().range.end}, "ARRAY", {}, std::move(elements));
 }
 
-void WarehouseSqlParser::validateDialectStatement(const Statement &statement) {
+void WarehouseSqlParser::validateDialectStatement(const ModelStatement &statement) {
   if (context_.options.extension != SqlExtension::BigQuery) return;
   bool named = false, positional = false;
-  const auto begin = std::lower_bound(tokens_.begin(), tokens_.end(), statement.range.begin,
+  const auto begin = std::lower_bound(tokens_.begin(), tokens_.end(), statement.origin.begin,
       [](const Token &token, std::size_t offset) { return token.range.begin < offset; });
-  for (auto token = begin; token != tokens_.end() && token->range.begin < statement.range.end; ++token) {
+  for (auto token = begin; token != tokens_.end() && token->range.begin < statement.origin.end; ++token) {
     if (token->kind != TokenKind::Parameter) continue;
     named |= token->value.front() == '@';
     positional |= token->value == "?";

@@ -1,7 +1,7 @@
 #include "frontends.hpp"
 
 namespace quesail::sql::compiler {
-Statement IvorySqlParser::sessionStatement() {
+ModelStatement IvorySqlParser::sessionStatement() {
   const auto cstBegin = current().range.begin;
   auto statement = PostgreSQLParser::sessionStatement();
   if (!statement.postgresRuntimeSetting) return statement;

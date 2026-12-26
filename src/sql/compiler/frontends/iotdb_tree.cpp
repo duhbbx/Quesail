@@ -136,7 +136,7 @@ ExprId IoTDbTreeParser::specializedValue() {
   return node(ExprKind::Name, {begin, previous().range.end}, {}, std::move(series.parts), {});
 }
 
-void IoTDbTreeParser::selectBeforeQuantifier(SelectStatement &query) {
+void IoTDbTreeParser::selectBeforeQuantifier(ModelStatement &query) {
   query.iotDbRead.emplace();
   query.iotDbRead->last = eat("LAST");
 }
@@ -153,14 +153,14 @@ std::uint64_t IoTDbTreeParser::unsignedInteger() {
   return number;
 }
 
-void IoTDbTreeParser::queryTail(SelectStatement &query) {
+void IoTDbTreeParser::queryTail(ModelStatement &query) {
   if (!query.iotDbRead) return;
   auto &read = *query.iotDbRead;
   while (at("LIMIT") || at("OFFSET") || at("SLIMIT") || at("SOFFSET")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     const auto option = take();
     const auto word = asciiUpper(option.value);
-    if ((word == "LIMIT" && query.limit.count) || (word == "OFFSET" && query.limit.offset) ||
+    if ((word == "LIMIT" && query.limit) || (word == "OFFSET" && query.offset) ||
         (word == "SLIMIT" && read.seriesLimit) || (word == "SOFFSET" && read.seriesOffset))
       fail("duplicate IoTDB pagination clause");
     const auto range = current().range;
@@ -169,9 +169,9 @@ void IoTDbTreeParser::queryTail(SelectStatement &query) {
     else if (word == "SOFFSET") read.seriesOffset = number;
     else {
       const auto value = node(ExprKind::Number, range, std::to_string(number), {}, {});
-      query.limit.syntax = LimitSyntax::LimitOffset;
-      if (word == "LIMIT") query.limit.count = value;
-      else query.limit.offset = value;
+      query.limitSyntax = LimitSyntax::LimitOffset;
+      if (word == "LIMIT") query.limit = value;
+      else query.offset = value;
     }
   }
   if (eat("ALIGN")) {
@@ -235,10 +235,10 @@ BasicIoTDbMeasurement<std::string> IoTDbTreeParser::measurement(NamePart name, b
   return result;
 }
 
-Statement IoTDbTreeParser::createTreeObject() {
+ModelStatement IoTDbTreeParser::createTreeObject() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
   expect("CREATE");
-  Statement query;
+  ModelStatement query;
   query.kind = StatementKind::Create;
   auto &ddl = query.ddl.emplace();
   if (eat("DATABASE")) {
@@ -269,11 +269,11 @@ Statement IoTDbTreeParser::createTreeObject() {
   return query;
 }
 
-Statement IoTDbTreeParser::insertTreeData() {
+ModelStatement IoTDbTreeParser::insertTreeData() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
   expect("INSERT");
   expect("INTO");
-  Statement query;
+  ModelStatement query;
   query.kind = StatementKind::Insert;
   auto &target = query.target.emplace();
   target.sourceRange.begin = current().range.begin;
@@ -285,8 +285,13 @@ Statement IoTDbTreeParser::insertTreeData() {
       fail("IoTDB insert exceeds the measurement limit", DiagnosticCode::ResourceLimit);
     if (at("TIME") || at("TIMESTAMP")) {
       const auto token = take();
-      query.columns.push_back({token.value, false, token.range});
-    } else query.columns.push_back(namePart());
+      query.columns.push_back(token.value);
+      query.parseOrigins.ensure().columns.push_back(token.range);
+    } else {
+      const auto col = namePart();
+      query.columns.push_back(canon(col));
+      query.parseOrigins.ensure().columns.push_back(col.range);
+    }
   } while (eat(","));
   expect(")");
   query.iotDbAlignedWrite = eat("ALIGNED");
@@ -295,13 +300,13 @@ Statement IoTDbTreeParser::insertTreeData() {
   return query;
 }
 
-Statement IoTDbTreeParser::treePathCommand() {
+ModelStatement IoTDbTreeParser::treePathCommand() {
   CstSpanGuard cstGuard(*this, at("SHOW") ? cst::SyntaxKind::InspectStatement
       : (at("TIMESERIES", 1) || at("DATABASE", 1)) ? cst::SyntaxKind::DialectAdminDdlStatement
                                                   : cst::SyntaxKind::DialectDmlStatement,
       current().range.begin);
   using Command = IoTDbTreeCommandKind;
-  Statement query;
+  ModelStatement query;
   auto command = std::make_shared<BasicIoTDbTreeCommand<std::string>>();
   std::vector<BasicIoTDbPath<NamePart>> rawPaths;
   const auto pushPath = [&](bool allowWildcard, std::size_t minimumParts) {
@@ -355,14 +360,14 @@ Statement IoTDbTreeParser::treePathCommand() {
   return query;
 }
 
-std::optional<Statement> IoTDbTreeParser::dialectStatement() {
+std::optional<ModelStatement> IoTDbTreeParser::dialectStatement() {
   if (at("CREATE")) return createTreeObject();
   if (at("INSERT")) return insertTreeData();
   if (at("SHOW") || at("DELETE")) return treePathCommand();
   return std::nullopt;
 }
 
-void IoTDbTreeParser::validateDialectStatement(const Statement &query) {
+void IoTDbTreeParser::validateDialectStatement(const ModelStatement &query) {
   if (query.kind == StatementKind::Select) {
     if (query.tables.empty() || !query.ctes.empty() || query.setOperation || query.valuesQuery || query.distinct ||
         std::any_of(query.tables.begin(), query.tables.end(), [&](const auto &table) {
@@ -383,7 +388,7 @@ void IoTDbTreeParser::validateDialectStatement(const Statement &query) {
   fail("this statement is not supported by the IoTDB tree frontend", DiagnosticCode::UnsupportedSyntax);
 }
 
-void validateIoTDbTree(Compilation &c, const Statement &syntax, const ModelStatement &query) {
+void validateIoTDbTree(Compilation &c, const ModelStatement &syntax, const ModelStatement &query) {
   if (query.iotDbRead) {
     if (query.iotDbRead->seriesLimit == 0)
       c.report(DiagnosticCode::InvalidQueryShape, query.origin, "IoTDB SLIMIT must be greater than zero");
@@ -419,13 +424,17 @@ void validateIoTDbTree(Compilation &c, const Statement &syntax, const ModelState
   if (query.kind == StatementKind::Insert) {
     std::set<std::string_view> names;
     bool hasTime = false;
-    for (const auto &column : syntax.columns) {
+    const auto *origins = syntax.parseOrigins ? &syntax.parseOrigins->columns : nullptr;
+    for (std::size_t i = 0; i < syntax.columns.size(); ++i) {
       checkStop(c);
-      const auto &name = column.text;
-      const bool time = !column.quoted && timeName(name);
+      const auto &name = syntax.columns[i];
+      const SourceRange origin = (origins && i < origins->size()) ? (*origins)[i] : SourceRange{};
+      const auto slice = origin.end > origin.begin ? c.source.slice(origin) : std::string_view{};
+      const bool quoted = !slice.empty() && (slice.front() == '`' || slice.front() == '"');
+      const bool time = !quoted && timeName(name);
       hasTime |= time;
       if (!names.insert(time ? std::string_view{} : name).second)
-        c.report(DiagnosticCode::InvalidQueryShape, column.range, "duplicate IoTDB insertion measurement or timestamp");
+        c.report(DiagnosticCode::InvalidQueryShape, origin, "duplicate IoTDB insertion measurement or timestamp");
     }
     if (query.rows.size() > 1 && !hasTime)
       c.report(DiagnosticCode::InvalidQueryShape, query.origin, "IoTDB multi-row inserts require a timestamp column");

@@ -55,26 +55,26 @@ Parser::DmlGrammar AccessParser::dmlGrammar() const {
   return grammar;
 }
 
-void AccessParser::selectBeforeQuantifier(SelectStatement &query) {
+void AccessParser::selectBeforeQuantifier(ModelStatement &query) {
   query.accessDistinctRow = eat("DISTINCTROW");
   if (query.accessDistinctRow && (at("ALL") || at("DISTINCT")))
     fail("Access DISTINCTROW requires its own SELECT predicate");
 }
 
-void AccessParser::selectPrefix(SelectStatement &query) {
+void AccessParser::selectPrefix(ModelStatement &query) {
   if (!eat("TOP")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (query.accessDistinctRow) fail("Access DISTINCTROW cannot be combined with TOP");
   if (current().kind != TokenKind::Number || current().value.find_first_not_of("0123456789") != std::string::npos)
     fail("Access TOP requires an unsigned integer");
   const auto count = take();
-  query.limit.count = node(ExprKind::Number, count.range, count.value, {}, {});
-  query.limit.syntax = LimitSyntax::Top;
-  if (eat("PERCENT")) query.limit.unit = RowLimitUnit::Percent;
+  query.limit = node(ExprKind::Number, count.range, count.value, {}, {});
+  query.limitSyntax = LimitSyntax::Top;
+  if (eat("PERCENT")) query.limitUnit = RowLimitUnit::Percent;
 }
 
-void AccessParser::queryTail(SelectStatement &query) {
-  if (query.limit.syntax == LimitSyntax::Top && !query.orderBy.empty()) query.limit.withTies = true;
+void AccessParser::queryTail(ModelStatement &query) {
+  if (query.limitSyntax == LimitSyntax::Top && !query.orderBy.empty()) query.limitWithTies = true;
 }
 
 ExprId AccessParser::specializedValue() {
@@ -100,11 +100,11 @@ bool InterSystemsParser::nameToken() const {
   return !at("%NOLOCK") && Parser::nameToken();
 }
 
-void InterSystemsParser::selectBeforeQuantifier(SelectStatement &query) {
+void InterSystemsParser::selectBeforeQuantifier(ModelStatement &query) {
   if (eat("%NOLOCK")) query.irisNoLock = previous().range;
 }
 
-void InterSystemsParser::selectPrefix(SelectStatement &query) {
+void InterSystemsParser::selectPrefix(ModelStatement &query) {
   if (query.distinct && eat("BY")) {
     const auto begin = previous().range.begin;
     CstSpanGuard cst(*this, cst::SyntaxKind::DistinctOnClause, begin);
@@ -121,13 +121,13 @@ void InterSystemsParser::selectPrefix(SelectStatement &query) {
   }
   if (!eat("TOP")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-  query.limit.syntax = LimitSyntax::Top;
-  if (!eat("ALL")) query.limit.count = Parser::limitValue();
+  query.limitSyntax = LimitSyntax::Top;
+  if (!eat("ALL")) query.limit = Parser::limitValue();
 }
 
-void InterSystemsParser::pagination(SelectStatement &query) {
+void InterSystemsParser::pagination(ModelStatement &query) {
   if (context_.dialect == Dialect::Cache) return;
-  if (query.limit.syntax == LimitSyntax::Top && (at("LIMIT") || at("OFFSET") || at("FETCH")))
+  if (query.limitSyntax == LimitSyntax::Top && (at("LIMIT") || at("OFFSET") || at("FETCH")))
     fail("InterSystems IRIS TOP cannot be combined with another row limit", DiagnosticCode::InvalidQueryShape);
   if (at("LIMIT")) {
     limitOffset(query, false, false);
@@ -135,19 +135,19 @@ void InterSystemsParser::pagination(SelectStatement &query) {
   }
   if (eat("OFFSET")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-    query.limit.offset = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::Fetch;
+    query.offset = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
   }
   if (at("FETCH") && !(at("FIRST", 1) || at("NEXT", 1))) {
     CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     take();
-    query.limit.count = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::Fetch;
+    query.limit = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::Fetch;
     return;
   }
   offsetFetch(query, false);
-  if (query.limit.withTies)
+  if (query.limitWithTies)
     fail("InterSystems IRIS FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
 }
 

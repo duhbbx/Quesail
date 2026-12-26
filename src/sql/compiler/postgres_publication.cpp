@@ -120,15 +120,15 @@ std::string pgPublicationOperationsText(const PgPublicationOperations &operation
   return result;
 }
 
-Statement Parser::defaultPostgresPublicationStatement() {
+ModelStatement Parser::defaultPostgresPublicationStatement() {
   fail("publication DDL requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 
-Statement PostgreSQLParser::postgresPublicationStatement() {
+ModelStatement PostgreSQLParser::postgresPublicationStatement() {
   const auto begin = current().range.begin;
   if (!context_.options.postgresAtLeast(10))
     fail("logical replication publications require PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresPublication;
   auto publication = std::make_shared<ModelPgPublication>();
   statement.postgresPublication = publication;
@@ -401,7 +401,7 @@ PgPublicationOptions PostgreSQLParser::publicationOptions() {
 
 std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, const ModelPgPublication &syntax,
     const NameResolutionContext &names, const CatalogSnapshot *catalog,
-    const std::function<QueryId(const Statement &)> &bindPredicate) {
+    const std::function<QueryId(const ModelStatement &)> &bindPredicate) {
   auto model = std::make_shared<ModelPgPublication>(syntax);
   const bool hasSchema = std::any_of(model->members.begin(), model->members.end(),
       [](const auto &member) { return member.kind != MemberKind::Table; });
@@ -413,8 +413,8 @@ std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, con
       std::optional<TableDefinition> catalogTable;
       const TableDefinition *table = nullptr;
       if (member.filter) {
-        Statement scope;
-        scope.range = member.origin;
+        ModelStatement scope;
+        scope.origin = member.origin;
         scope.where = member.filter->expression;
         auto &relation = scope.relations.emplace_back();
         relation.range = member.nameOrigin;

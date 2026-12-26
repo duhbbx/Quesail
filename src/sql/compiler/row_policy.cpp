@@ -23,8 +23,8 @@ std::string_view rowPolicyRoleName(RowPolicyRoleKind role) {
   return {};
 }
 
-Statement Parser::rowPolicyStatement() {
-  Statement statement;
+ModelStatement Parser::rowPolicyStatement() {
+  ModelStatement statement;
   statement.kind = StatementKind::RowPolicy;
   auto policy = std::make_shared<ModelRowPolicy>();
   const bool create = eat("CREATE");

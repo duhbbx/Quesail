@@ -19,7 +19,7 @@ MariaDBParser::MariaDBParser(Compilation &c) : MySQLParser(c) {
            ((asciiUpper(word) == "ROW" || asciiUpper(word) == "FILTER" || asciiUpper(word) == "MATCH") && !m.at("(", 1));
   };
 }
-std::optional<Statement> MariaDBParser::dialectStatement() {
+std::optional<ModelStatement> MariaDBParser::dialectStatement() {
   const bool mariadbExplainExt =
       (at("EXPLAIN") || at("DESCRIBE") || at("DESC")) && (at("EXTENDED", 1) || at("PARTITIONS", 1));
   const bool mariadbUserRole =
@@ -157,11 +157,11 @@ std::optional<Statement> MariaDBParser::dialectStatement() {
   }
   if (eat("USE")) {
     CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UseSchemaStatement, previous().range.begin);
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::UseSchema;
     const auto database = referencedName(NameCompletionKind::Database);
     if (database.size() != 1) fail("MariaDB USE requires one database name");
-    statement.useSchema = database.front();
+    statement.useSchema = canon(database.front());
     return statement;
   }
   if (at("DROP") || at("ALTER") || at("CREATE")) {
@@ -228,13 +228,13 @@ Parser::DmlGrammar MariaDBParser::dmlGrammar() const {
   grammar.returning = true;
   return grammar;
 }
-void MariaDBParser::pagination(SelectStatement &s) {
+void MariaDBParser::pagination(ModelStatement &s) {
   MySQLParser::pagination(s);
-  if (!s.limit.count && !s.limit.offset && (at("OFFSET") || at("FETCH"))) {
+  if (!s.limit && !s.offset && (at("OFFSET") || at("FETCH"))) {
     offsetFetch(s, false);
   }
 }
-void MariaDBParser::queryTail(SelectStatement &s) {
+void MariaDBParser::queryTail(ModelStatement &s) {
   if (at("PROCEDURE") && at("ANALYSE", 1)) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
     take(); // PROCEDURE

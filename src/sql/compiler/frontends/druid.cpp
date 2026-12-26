@@ -28,12 +28,12 @@ std::string_view canonicalGranularity(std::string_view value, Granularity syntax
 
 } // namespace
 
-std::optional<Statement> DruidParser::dialectStatement() {
+std::optional<ModelStatement> DruidParser::dialectStatement() {
   if (eat("EXPLAIN")) {
     CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, previous().range.begin);
     expect("PLAN");
     expect("FOR");
-    Statement result;
+    ModelStatement result;
     result.kind = StatementKind::Explain;
     result.source = storeQuery(at("INSERT") || at("REPLACE") ? ingestionStatement() : select(true));
     return result;
@@ -42,9 +42,9 @@ std::optional<Statement> DruidParser::dialectStatement() {
   return {};
 }
 
-Statement DruidParser::ingestionStatement() {
+ModelStatement DruidParser::ingestionStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InsertClause, current().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Insert;
   result.insertSource = InsertSource::Query;
   auto &load = result.druidIngestion.emplace();
@@ -91,7 +91,7 @@ Statement DruidParser::ingestionStatement() {
     load.clusterOrigin = {begin, previous().range.end};
   }
   load.origin.end = previous().range.end;
-  result.range = load.origin;
+  result.origin = load.origin;
   return result;
 }
 
@@ -149,7 +149,7 @@ void DruidParser::partitionGranularity(DruidIngestion &load) {
   load.partitionOrigin = {begin, previous().range.end};
 }
 
-void DruidParser::pagination(SelectStatement &query) {
+void DruidParser::pagination(ModelStatement &query) {
   if (at("FETCH") || (at("OFFSET") && (at("ROW", 2) || at("ROWS", 2)))) offsetFetch(query, false);
   else limitOffset(query, false, true);
 }
@@ -158,7 +158,7 @@ bool DruidParser::customAliasBoundary() const {
   return (at("PARTITIONED") || at("CLUSTERED")) && at("BY", 1);
 }
 
-void DruidParser::validateDialectStatement(const Statement &statement) {
+void DruidParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Select && statement.kind != StatementKind::Explain && !statement.druidIngestion)
     fail("Druid executes SELECT, EXPLAIN and SQL ingestion statements in this grammar", DiagnosticCode::UnsupportedSyntax);
 }

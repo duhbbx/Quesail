@@ -24,7 +24,7 @@ bool InformixParser::validInformixDatabaseName(std::string_view name) const {
       });
 }
 
-std::optional<Statement> InformixParser::dialectStatement() {
+std::optional<ModelStatement> InformixParser::dialectStatement() {
   const bool close = at("CLOSE") && at("DATABASE", 1);
   if (!close && !at("DATABASE")) {
     if (at("CLOSE") && nameCompletionProbe_ && cursor_ + 1 < tokens_.size() &&
@@ -87,7 +87,7 @@ std::optional<Statement> InformixParser::dialectStatement() {
     if (session.exclusive && at("EXCLUSIVE")) fail("duplicate DATABASE EXCLUSIVE option");
   }
   session.origin = {begin, previous().range.end};
-  Statement s;
+  ModelStatement s;
   s.kind = StatementKind::InformixDatabaseSession;
   s.informixDatabaseSession = std::make_shared<const InformixDatabaseSession>(std::move(session));
   return s;
@@ -186,7 +186,7 @@ ExprId InformixParser::specializedValue() {
   return node(std::move(value));
 }
 
-void InformixParser::selectBeforeQuantifier(SelectStatement &query) {
+void InformixParser::selectBeforeQuantifier(ModelStatement &query) {
   const auto bound = [&](std::size_t offset) {
     if (cursor_ + offset >= tokens_.size()) return false;
     const auto kind = tokens_[cursor_ + offset].kind;
@@ -195,23 +195,23 @@ void InformixParser::selectBeforeQuantifier(SelectStatement &query) {
   if (at("SKIP") && bound(1)) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     take();
-    query.limit.offset = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::InformixProjection;
+    query.offset = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::InformixProjection;
   }
   if ((at("FIRST") || at("LIMIT")) && bound(1)) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     take();
-    query.limit.count = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::InformixProjection;
+    query.limit = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::InformixProjection;
   }
 }
 
-void InformixParser::pagination(SelectStatement &query) {
+void InformixParser::pagination(ModelStatement &query) {
   if (!eat("LIMIT")) return;
-  if (query.limit.count)
+  if (query.limit)
     fail("Informix SELECT already has a row limit", DiagnosticCode::InvalidQueryShape);
-  query.limit.count = Parser::limitValue();
-  if (query.limit.syntax == LimitSyntax::None) query.limit.syntax = LimitSyntax::LimitOffset;
+  query.limit = Parser::limitValue();
+  if (query.limitSyntax == LimitSyntax::None) query.limitSyntax = LimitSyntax::LimitOffset;
 }
 
 bool InformixParser::customTableOption(ModelDdl &ddl) {
@@ -227,15 +227,15 @@ bool InformixParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-void VerticaParser::pagination(SelectStatement &query) {
+void VerticaParser::pagination(ModelStatement &query) {
   const auto begin = current().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, begin);
   limitOffset(query, false, true);
   if (!eat("OVER")) return;
-  if (!query.limit.count || query.limit.offset)
+  if (!query.limit || query.offset)
     fail("Vertica LIMIT OVER requires a row count and no OFFSET", DiagnosticCode::InvalidQueryShape);
   GroupedRowLimit grouped;
-  grouped.count = query.limit.count;
+  grouped.count = query.limit;
   expect("(");
   expect("PARTITION");
   expect("BY");
@@ -258,7 +258,12 @@ void VerticaParser::pagination(SelectStatement &query) {
     fail("Vertica LIMIT OVER does not accept OFFSET", DiagnosticCode::InvalidQueryShape);
   grouped.origin = {begin, previous().range.end};
   query.limitBy = std::move(grouped);
-  query.limit = {};
+  query.limit = 0;
+  query.offset = 0;
+  query.limitSyntax = LimitSyntax::None;
+  query.limitWithTies = false;
+  query.limitUnit = RowLimitUnit::Rows;
+  query.rowNumberRange.reset();
 }
 
 bool VerticaParser::customTableOption(ModelDdl &ddl) {
@@ -301,15 +306,15 @@ ExprId VerticaParser::postfix(ExprId value) {
   return Parser::postfix(value);
 }
 
-void TeradataParser::selectPrefix(SelectStatement &query) {
+void TeradataParser::selectPrefix(ModelStatement &query) {
   if (!eat("TOP")) return;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-  query.limit.count = Parser::limitValue();
+  query.limit = Parser::limitValue();
   if (eat("WITH")) {
     expect("TIES");
-    query.limit.withTies = true;
+    query.limitWithTies = true;
   }
-  query.limit.syntax = LimitSyntax::Top;
+  query.limitSyntax = LimitSyntax::Top;
 }
 
 void TeradataParser::tableStorePrefix(ModelDdl &ddl) {
@@ -344,7 +349,7 @@ bool TeradataParser::ctasColumnListAhead() const {
   return false;
 }
 
-bool TeradataParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool TeradataParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("AS") && !ctasColumnListAhead())) return false;
   if (at("(")) {
     expect("(");
@@ -370,15 +375,15 @@ bool TeradataParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
     setTableName(table, context_.dialect, referencedName(NameCompletionKind::Relation));
     table.sourceRange.end = previous().range.end;
     if (table.name.size() > 2) fail("Teradata CTAS source tables allow at most a database or user qualifier");
-    SelectStatement source;
+    ModelStatement source;
     source.kind = StatementKind::Select;
-    source.range = table.sourceRange;
-    Relation leaf;
+    source.origin = table.sourceRange;
+    ModelRelation leaf;
     leaf.range = table.sourceRange;
     source.tables.push_back(std::move(table));
     source.from = relation(source, std::move(leaf));
     ModelProjection originalColumns;
-    originalColumns.expression = node(ExprKind::Star, source.range, {}, {}, {});
+    originalColumns.expression = node(ExprKind::Star, source.origin, {}, {}, {});
     source.projections.push_back(std::move(originalColumns));
     statement.source = storeQuery(std::move(source));
   }
@@ -454,7 +459,7 @@ bool TeradataParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-std::optional<Statement> TeradataParser::dialectStatement() {
+std::optional<ModelStatement> TeradataParser::dialectStatement() {
   if (at("EXECUTE") || at("EXEC")) return DialectAstParser::parseSession(*this);
   if (at("SET") && at("QUERY_BAND", 1)) return DialectAstParser::parseSession(*this);
   if (at("REPLACE") && at("VIEW", 1)) return DialectAstParser::parseAdminDdl(*this);
@@ -585,7 +590,7 @@ std::pair<std::string, int> ExasolParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
-std::optional<Statement> ExasolParser::dialectStatement() {
+std::optional<ModelStatement> ExasolParser::dialectStatement() {
   if (at("FLUSH") && at("STATISTICS", 1)) return DialectAstParser::parseMaintenance(*this);
   if (at("DELETE") && at("*", 1) && at("FROM", 2)) return DialectAstParser::parseDialectDelete(*this);
   if (at("GRANT") || at("REVOKE")) return DialectAstParser::parseGrantRevoke(*this);
@@ -650,9 +655,9 @@ std::optional<Statement> ExasolParser::dialectStatement() {
         if (at("CREATE", i) || at("DROP", i)) break;
       }
       if (hasBegin) return DialectAstParser::parseRoutineBlock(*this, false);
-      Statement stmt;
+      ModelStatement stmt;
       stmt.kind = StatementKind::RoutineBlock;
-      stmt.range.begin = current().range.begin;
+      stmt.origin.begin = current().range.begin;
       int pDepth = 0;
       while (current().kind != TokenKind::End) {
         if (at("(")) ++pDepth;
@@ -660,7 +665,7 @@ std::optional<Statement> ExasolParser::dialectStatement() {
         else if (pDepth == 0 && at("END")) { take(); eat(";"); break; }
         take();
       }
-      stmt.range.end = previous().range.end;
+      stmt.origin.end = previous().range.end;
       return stmt;
     }
     if (at("SCRIPT", off) || at("CONNECTION", off) || at("ROLE", off) || at("USER", off) ||
@@ -780,7 +785,7 @@ bool ExasolParser::allowsImplicitSelectSource() const {
   return !version || (version->major < 8 ? version->couldMeet(7, 1, 21) : version->couldMeet(8, 9));
 }
 
-void ExasolParser::hierarchyClause(SelectStatement &select) {
+void ExasolParser::hierarchyClause(ModelStatement &select) {
   const bool supported = select.from || allowsImplicitSelectSource();
   const auto completeClauses = [&](const OracleHierarchy *tree) {
     if (!supported || !completionNameAhead()) return;
@@ -896,7 +901,7 @@ std::size_t ExasolParser::preferenceTerm(ExasolSkyline &skyline, unsigned preced
   return left;
 }
 
-void ExasolParser::rowPreferenceClause(Statement &query) {
+void ExasolParser::rowPreferenceClause(ModelStatement &query) {
   if (query.kind != StatementKind::Select && query.kind != StatementKind::Update &&
       query.kind != StatementKind::Delete) return;
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("PREFERRING");
@@ -936,12 +941,12 @@ void ExasolParser::rowPreferenceClause(Statement &query) {
   if (at("PREFERRING")) fail("duplicate Exasol PREFERRING clause");
 }
 
-void ExasolParser::selectAfterBody(SelectStatement &) {
+void ExasolParser::selectAfterBody(ModelStatement &) {
   if (hierarchyAhead()) fail("Exasol START WITH and CONNECT BY must precede PREFERRING, GROUP BY, HAVING and WINDOW");
   if (at("PREFERRING")) fail("Exasol PREFERRING must precede GROUP BY, HAVING and WINDOW clauses");
 }
 
-void ExasolParser::pagination(SelectStatement &query) {
+void ExasolParser::pagination(ModelStatement &query) {
   if (at("PREFERRING")) fail("Exasol PREFERRING must precede ORDER BY and LIMIT");
   limitOffset(query, true, false);
   if (at("PREFERRING")) fail("Exasol PREFERRING must precede ORDER BY and LIMIT");

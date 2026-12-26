@@ -162,7 +162,7 @@ std::pair<std::string, int> YdbParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
-void YdbParser::pagination(SelectStatement &query) {
+void YdbParser::pagination(ModelStatement &query) {
   limitOffset(query, false, false);
 }
 
@@ -204,10 +204,10 @@ std::optional<NativeUpsertMode> YdbParser::nativeUpsertMode() const {
   return {};
 }
 
-std::optional<Statement> YdbParser::dialectStatement() {
+std::optional<ModelStatement> YdbParser::dialectStatement() {
   if (!eat("DECLARE")) return {};
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::YdbDeclareStatement, previous().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::YdbDeclare;
   auto &declaration = statement.ydbDeclaration.emplace();
   declaration.origin.begin = previous().range.begin;
@@ -350,7 +350,7 @@ bool YdbParser::customTableOption(ModelDdl &ddl) {
   return false;
 }
 
-void YdbParser::validateDialectStatement(const Statement &statement) {
+void YdbParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Create || !statement.ddl) return;
   if (statement.ddl->object == ObjectKind::Index) {
     context_.report(DiagnosticCode::ExpectedToken, statement.ddl->nameOrigin,
@@ -365,7 +365,7 @@ void YdbParser::validateDialectStatement(const Statement &statement) {
                         "YDB primary keys must be written as a table constraint");
 }
 
-bool YdbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool YdbParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("(", 1) || (!at("SET") && !at("RESET"))) return false;
   const bool reset = at("RESET");
   tableSettings(ddl, take().range, reset);

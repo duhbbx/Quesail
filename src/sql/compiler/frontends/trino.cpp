@@ -51,7 +51,7 @@ std::string_view trinoExplainError(const TrinoExplain &explain, SqlExtension pro
   return {};
 }
 
-std::optional<Statement> TrinoParser::dialectStatement() {
+std::optional<ModelStatement> TrinoParser::dialectStatement() {
   if (at("START") && at("TRANSACTION", 1))
     return DialectAstParser::parseSession(*this);
   if (at("WITH") && at("FUNCTION", 1))
@@ -98,12 +98,12 @@ std::optional<Statement> TrinoParser::dialectStatement() {
   return {};
 }
 
-Statement TrinoParser::inspectionStatement() {
+ModelStatement TrinoParser::inspectionStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   using Kind = InspectionKind;
   using Object = InspectionObject;
   using Completion = NameCompletionKind;
-  Statement s;
+  ModelStatement s;
   s.kind = StatementKind::Inspect;
   auto &command = s.inspection.emplace();
   const bool legacy = context_.options.extension == SqlExtension::PrestoSql;
@@ -168,7 +168,7 @@ Statement TrinoParser::inspectionStatement() {
       if (query.kind != StatementKind::Select) fail("SHOW STATS FOR requires a query");
       if (legacy && (!query.ctes.empty() || query.setOperation || query.valuesQuery ||
                      query.tableQuery != TableQuerySyntax::None || !query.orderBy.empty() ||
-                     query.limit.syntax != LimitSyntax::None || query.limit.offset))
+                     query.limitSyntax != LimitSyntax::None || query.offset))
         fail("PrestoSQL 350 SHOW STATS FOR requires a single SELECT specification", DiagnosticCode::UnsupportedVersion);
       s.source = storeQuery(std::move(query));
       expect(")");
@@ -236,10 +236,10 @@ Statement TrinoParser::inspectionStatement() {
   return s;
 }
 
-void PrestoSqlParser::validateDialectStatement(const Statement &s) {
+void PrestoSqlParser::validateDialectStatement(const ModelStatement &s) {
   switch (s.kind) {
   case StatementKind::Update: case StatementKind::Merge: case StatementKind::Truncate:
-    context_.report(DiagnosticCode::UnsupportedVersion, s.range,
+    context_.report(DiagnosticCode::UnsupportedVersion, s.origin,
                     std::string(statementKindName(s.kind)) + " is unavailable in PrestoSQL 350");
     throw ParseFailure{};
   default:
@@ -258,15 +258,16 @@ std::optional<TrinoImmediateAnalysis> analyzeTrinoImmediate(
   };
   Compilation body(outer.dialect, literal.value, outer.options, "<trino dynamic SQL>");
   lex(body);
-  if (body.diagnostics.empty()) createParser(body)->parse();
+  auto bodyParser = body.diagnostics.empty() ? createParser(body) : nullptr;
+  if (bodyParser) bodyParser->parse();
   if (!body.diagnostics.empty()) {
     for (const auto &diagnostic : body.diagnostics)
       report(diagnostic.code, diagnostic.range, diagnostic.message);
     return {};
   }
-  const auto &bodyStatements = ensureParseArena(body).statements;
+  const auto &bodyStatements = bodyParser->parsed().items;
   if (bodyStatements.size() != 1) {
-    const auto origin = bodyStatements.size() > 1 ? bodyStatements[1].range : SourceRange{};
+    const auto origin = bodyStatements.size() > 1 ? bodyStatements[1].origin : SourceRange{};
     report(DiagnosticCode::InvalidQueryShape, origin, "exactly one statement is required");
     return {};
   }
@@ -284,7 +285,7 @@ std::optional<TrinoImmediateAnalysis> analyzeTrinoImmediate(
   }
   if (root.prepared && (root.prepared->action == PreparedAction::Execute ||
                         root.prepared->action == PreparedAction::ExecuteImmediate)) {
-    report(DiagnosticCode::InvalidQueryShape, root.range, "a nested EXECUTE cannot be invoked directly");
+    report(DiagnosticCode::InvalidQueryShape, root.origin, "a nested EXECUTE cannot be invoked directly");
     return {};
   }
   result.preservesScope = root.kind == StatementKind::Select || root.kind == StatementKind::Inspect ||
@@ -301,9 +302,9 @@ bool TrinoParser::dialectPreparedAhead() const {
         !at(";", 2) && !at(".", 2)));
 }
 
-Statement TrinoParser::dialectPrepared() {
+ModelStatement TrinoParser::dialectPrepared() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PreparedStatement, current().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Prepared;
   auto &command = result.prepared.emplace();
   const auto offer = [&](std::initializer_list<const char *> words) {
@@ -462,9 +463,9 @@ ExprId TrinoParser::specializedValue() {
                {{asciiUpper(keyword.value), false, keyword.range}}, {});
 }
 
-Statement TrinoParser::sessionStatement() {
+ModelStatement TrinoParser::sessionStatement() {
   using Action = TrinoSessionAction;
-  Statement s;
+  ModelStatement s;
   s.kind = StatementKind::TrinoSession;
   auto &command = s.trinoSession.emplace();
   command.origin.begin = current().range.begin;
@@ -547,7 +548,7 @@ std::string_view trinoSessionActionName(TrinoSessionAction action) {
   return {};
 }
 
-Statement TrinoParser::dialectExplain() {
+ModelStatement TrinoParser::dialectExplain() {
   const auto begin = take().range.begin;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, begin);
   if (depth_ >= std::min<std::size_t>(32, context_.options.limits.nesting))
@@ -557,7 +558,7 @@ Statement TrinoParser::dialectExplain() {
     explicit Nesting(std::size_t &value) : depth(value) { ++depth; }
     ~Nesting() { --depth; }
   } nesting(depth_);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   auto &explain = result.trinoExplain.emplace();
   explain.origin.begin = begin;
@@ -626,25 +627,25 @@ std::pair<std::string, int> TrinoParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
-void TrinoParser::pagination(SelectStatement &query) {
+void TrinoParser::pagination(ModelStatement &query) {
   const auto offer = [&](std::initializer_list<const char *> keywords) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(keywords.begin(), keywords.end());
   };
-  if (query.limit.syntax != LimitSyntax::None && (at("OFFSET") || at("LIMIT") || at("FETCH")))
+  if (query.limitSyntax != LimitSyntax::None && (at("OFFSET") || at("LIMIT") || at("FETCH")))
     fail("a second row limit requires an outer Trino query");
   offer({"OFFSET", "LIMIT", "FETCH FIRST", "FETCH NEXT"});
   if (eat("OFFSET")) {
     CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-    query.limit.offset = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::Fetch;
+    query.offset = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
     offer({"LIMIT", "FETCH FIRST", "FETCH NEXT"});
   }
   if (eat("LIMIT")) {
     CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     offer({"ALL"});
-    if (!eat("ALL")) query.limit.count = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::LimitOffset;
+    if (!eat("ALL")) query.limit = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::LimitOffset;
     if (at("OFFSET")) fail("Trino OFFSET must precede LIMIT");
   } else {
     offsetFetch(query, false);

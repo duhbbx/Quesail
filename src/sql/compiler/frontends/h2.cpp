@@ -6,7 +6,7 @@
 #include <sstream>
 
 namespace quesail::sql::compiler {
-Statement Parser::h2Explain() {
+ModelStatement Parser::h2Explain() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   expect("EXPLAIN");
   const auto offer = [&](std::initializer_list<std::string_view> words) {
@@ -26,7 +26,7 @@ Statement Parser::h2Explain() {
   if (!queryAhead() && !at("INSERT") && !at("UPDATE") && !at("DELETE") && !at("MERGE"))
     fail("expected a query or data modification after H2 EXPLAIN");
   auto child = statement();
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   result.h2Explain = mode;
   result.source = storeQuery(std::move(child));
@@ -136,14 +136,14 @@ ModelTable Parser::h2RowFunctionSource(JoinKind join, H2RowFunctionKind kind) {
   return source;
 }
 
-Statement Parser::h2CallTable() {
+ModelStatement Parser::h2CallTable() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::CallStatement, current().range.begin);
   const auto call = take();
   const auto kind = h2RowFunctionAhead();
   if (!kind || !h2TypedTable(*kind)) fail("expected H2 TABLE or TABLE_DISTINCT");
   auto source = h2RowFunctionSource(JoinKind::First, *kind);
   if (!source.alias.empty()) fail("a CALL table expression does not accept a relation alias");
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Select;
   result.h2TableCall = true;
   ModelProjection projection;
@@ -151,7 +151,7 @@ Statement Parser::h2CallTable() {
   result.projections.push_back(std::move(projection));
   const auto origin = source.sourceRange;
   result.tables.push_back(std::move(source));
-  Relation root;
+  ModelRelation root;
   root.table = 0;
   root.range = origin;
   result.from = relation(result, std::move(root));
@@ -372,7 +372,7 @@ bool supportsH2ModeFeature(SqlExtension extension, H2ModeFeature feature) {
   return false;
 }
 
-std::optional<Statement> H2Parser::dialectStatement() {
+std::optional<ModelStatement> H2Parser::dialectStatement() {
   if (at("REPLACE") && h2MySqlFamilyMode(context_.options.extension)) return h2MergeInto(true);
   if (!nameCompletionProbe_ && (at("SELECT") || at("WITH"))) {
     bool seenCase = false;
@@ -584,7 +584,7 @@ std::optional<Statement> H2Parser::dialectStatement() {
       context_.report(DiagnosticCode::InvalidQueryShape, name.range, "unknown H2 compatibility mode: " + mode);
       throw ParseFailure{};
     }
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::H2SetMode;
     statement.h2SetMode = H2ModeSetting{*extension, name.range};
     return statement;
@@ -599,16 +599,16 @@ std::optional<Statement> H2Parser::dialectStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UseSchemaStatement, current().range.begin);
   take();
   take();
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::UseSchema;
   if (current().kind == TokenKind::String) {
     auto schema = take();
     if (schema.value.empty()) fail("H2 schema name must be nonempty");
-    statement.useSchema = NamePart{schema.value, true, schema.range};
+    statement.useSchema = canon(NamePart{schema.value, true, schema.range});
   } else {
     auto schema = referencedName(NameCompletionKind::Schema);
     if (schema.size() != 1) fail("H2 SET SCHEMA expects an unqualified schema name");
-    statement.useSchema = schema.front();
+    statement.useSchema = canon(schema.front());
   }
   return statement;
 }
@@ -960,7 +960,7 @@ void H2Parser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &ty
   type.origin.end = previous().range.end;
 }
 
-void H2Parser::isolationSuffix(Statement &statement) {
+void H2Parser::isolationSuffix(ModelStatement &statement) {
   if (!supportsH2ModeFeature(context_.options.extension, H2Feature::IsolationSuffix)) return;
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("WITH");
   if (!eat("WITH")) return;
@@ -991,11 +991,11 @@ void H2Parser::isolationSuffix(Statement &statement) {
   read.origin.end = previous().range.end;
 }
 
-void H2Parser::writeStatementTail(Statement &statement) {
+void H2Parser::writeStatementTail(ModelStatement &statement) {
   if (statement.kind == StatementKind::Insert) isolationSuffix(statement);
 }
 
-void H2Parser::queryTail(SelectStatement &statement) {
+void H2Parser::queryTail(ModelStatement &statement) {
   pagination(statement);
   Parser::lockingRead(statement);
   isolationSuffix(statement);
@@ -1016,19 +1016,19 @@ bool H2Parser::allowsNumericTypeModifier(const BasicTypeSpec<std::vector<std::st
   }
 }
 
-void H2Parser::dmlTop(Statement &statement) {
+void H2Parser::dmlTop(ModelStatement &statement) {
   if (!supportsH2ModeFeature(context_.options.extension, H2Feature::ModifyTop) ||
       statement.kind == StatementKind::Insert ||
       !eat("TOP")) return;
   if (statement.kind == StatementKind::Update) {
     expect("(");
-    statement.limit.count = Parser::limitValue();
+    statement.limit = Parser::limitValue();
     expect(")");
   } else {
-    statement.limit.count = primary();
-    requireScalar(statement.limit.count);
+    statement.limit = primary();
+    requireScalar(statement.limit);
   }
-  statement.limit.syntax = LimitSyntax::Top;
+  statement.limitSyntax = LimitSyntax::Top;
 }
 
 void H2Parser::dialectTableHints() {
@@ -1051,7 +1051,7 @@ void H2Parser::dialectTableHints() {
   expect(")");
 }
 
-void H2Parser::selectPrefix(SelectStatement &statement) {
+void H2Parser::selectPrefix(ModelStatement &statement) {
   distinctOnClause(statement);
   if (!at("TOP")) return;
   if (!supportsH2ModeFeature(context_.options.extension, H2Feature::SelectTop))
@@ -1060,14 +1060,14 @@ void H2Parser::selectPrefix(SelectStatement &statement) {
   take();
   if (current().kind == TokenKind::Number || current().kind == TokenKind::Parameter) {
     const auto tok = take();
-    statement.limit.count = node({tok.kind == TokenKind::Number ? ExprKind::Number : ExprKind::Parameter, tok.range, tok.value, {}, {}});
+    statement.limit = node({tok.kind == TokenKind::Number ? ExprKind::Number : ExprKind::Parameter, tok.range, tok.value, {}, {}});
   } else {
-    statement.limit.count = expression(100);
-    requireScalar(statement.limit.count);
+    statement.limit = expression(100);
+    requireScalar(statement.limit);
   }
   (void)eat("PERCENT");
-  if (at("WITH") && at("TIES", 1)) { take(); take(); statement.limit.withTies = true; }
-  statement.limit.syntax = LimitSyntax::Top;
+  if (at("WITH") && at("TIES", 1)) { take(); take(); statement.limitWithTies = true; }
+  statement.limitSyntax = LimitSyntax::Top;
 }
 
 ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
@@ -1122,10 +1122,10 @@ ExprId H2Parser::dialectPredicate(ExprId left, int minimum) {
                negated ? "IS NOT OF" : "IS OF", {}, {left});
 }
 
-void H2Parser::pagination(SelectStatement &statement) {
+void H2Parser::pagination(ModelStatement &statement) {
   if (!at("LIMIT") && !at("OFFSET") && !at("FETCH")) return;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
-  if (statement.limit.syntax == LimitSyntax::Top)
+  if (statement.limitSyntax == LimitSyntax::Top)
     fail("TOP cannot be combined with another row limit");
   if (at("LIMIT")) {
     if (!supportsH2ModeFeature(context_.options.extension, H2Feature::Limit))
@@ -1135,8 +1135,8 @@ void H2Parser::pagination(SelectStatement &statement) {
     return;
   }
   if (eat("OFFSET")) {
-    statement.limit.offset = Parser::limitValue();
-    statement.limit.syntax = LimitSyntax::Fetch;
+    statement.offset = Parser::limitValue();
+    statement.limitSyntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
   }
   offsetFetch(statement, false);
@@ -1148,7 +1148,7 @@ ExprId H2Parser::limitValue() {
   return value;
 }
 
-void H2Parser::lockingRead(SelectStatement &statement) {
+void H2Parser::lockingRead(ModelStatement &statement) {
   const auto suggest = [&](std::initializer_list<const char *> keywords) {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
     auto &site = *nameCompletionProbe_;

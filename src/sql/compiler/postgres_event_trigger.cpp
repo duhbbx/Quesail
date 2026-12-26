@@ -70,9 +70,9 @@ bool Parser::postgresEventTriggerAhead() const {
   return (at("CREATE") || at("ALTER") || at("DROP")) && at("EVENT", 1) && at("TRIGGER", 2);
 }
 
-Statement Parser::postgresEventTriggerStatement() {
+ModelStatement Parser::postgresEventTriggerStatement() {
   using Action = PgEventTriggerAction;
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresEventTrigger;
   auto trigger = std::make_shared<ModelPgEventTrigger>();
   statement.postgresEventTrigger = trigger;

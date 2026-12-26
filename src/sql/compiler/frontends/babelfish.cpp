@@ -36,7 +36,7 @@ bool BabelfishParser::sessionStatementAhead() const {
       SQLServerParser::sessionStatementAhead();
 }
 
-Statement BabelfishParser::sessionStatement() {
+ModelStatement BabelfishParser::sessionStatement() {
   const bool estimated = at("BABELFISH_SHOWPLAN_ALL", 1);
   if (!estimated && !at("BABELFISH_STATISTICS", 1)) return SQLServerParser::sessionStatement();
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::SqlServerSetStatement, current().range.begin);
@@ -51,15 +51,15 @@ Statement BabelfishParser::sessionStatement() {
                                        : SqlServerSetOption::BabelfishStatisticsProfile);
   setting->enabled = eat("ON");
   if (!setting->enabled) expect("OFF");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SqlServerSet;
   statement.sqlServerSet = std::move(setting);
   return statement;
 }
 
-void BabelfishParser::queryTail(SelectStatement &query) {
+void BabelfishParser::queryTail(ModelStatement &query) {
   SQLServerParser::queryTail(query);
-  if (query.limit.withTies)
+  if (query.limitWithTies)
     fail("Babelfish TOP does not support WITH TIES", DiagnosticCode::UnsupportedSyntax);
   if (query.sqlServerOutput && (query.sqlServerOutput->mode == SqlServerOutputMode::Browse ||
                                 query.sqlServerOutput->mode == SqlServerOutputMode::XmlExplicit)) {
@@ -69,7 +69,7 @@ void BabelfishParser::queryTail(SelectStatement &query) {
   }
 }
 
-void BabelfishParser::pagination(SelectStatement &query) {
+void BabelfishParser::pagination(ModelStatement &query) {
   if (at("OFFSET") || at("FETCH")) {
     const auto &version = context_.options.nativeProductVersion;
     if (version && (!version->couldMeet(3, 5) || (version->major == 4 && !version->couldMeet(4, 1))))
@@ -78,9 +78,9 @@ void BabelfishParser::pagination(SelectStatement &query) {
   SQLServerParser::pagination(query);
 }
 
-void BabelfishParser::dmlTop(Statement &statement) {
+void BabelfishParser::dmlTop(ModelStatement &statement) {
   Parser::defaultDmlTop(statement);
-  if (statement.limit.syntax == LimitSyntax::Top && at("PERCENT"))
+  if (statement.limitSyntax == LimitSyntax::Top && at("PERCENT"))
     fail("Babelfish TOP PERCENT is supported only in SELECT", DiagnosticCode::UnsupportedSyntax);
 }
 
@@ -104,7 +104,7 @@ void BabelfishParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::strin
     reportSettingError(type.origin, "Babelfish ROWVERSION and TIMESTAMP do not accept type modifiers");
 }
 
-void BabelfishParser::finishDialectStatement(Statement &statement) {
+void BabelfishParser::finishDialectStatement(ModelStatement &statement) {
   if (statement.ddl && statement.ddl->object == ObjectKind::Table) {
     bool seenRowversion = false;
     const auto validate = [&](const BasicColumnSpec<std::string, std::vector<std::string>> &column) {
@@ -120,7 +120,7 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
   }
   if (!statement.sqlServerExecute || statement.routine.empty() || statement.routine.size() > 2 ||
       statement.arguments.size() < 2 || statement.arguments.size() > 3) return;
-  const auto spelling = [&](const NamePart &name) { return asciiUpper(name.text); };
+  const auto spelling = [&](const std::string &name) { return asciiUpper(name); };
   if (spelling(statement.routine.back()) != "SP_BABELFISH_CONFIGURE" ||
       (statement.routine.size() == 2 && spelling(statement.routine.front()) != "SYS")) return;
   constexpr std::array<std::string_view, 3> formals{"OPTION_NAME", "OPTION_VALUE", "OPTION_SCOPE"};
@@ -170,9 +170,9 @@ void BabelfishParser::finishDialectStatement(Statement &statement) {
   statement.sqlServerExecute->babelfishRowversion = BabelfishRowversionSetting{mode, serverScope, value.origin};
 }
 
-void BabelfishParser::validateDialectStatement(const Statement &statement) {
+void BabelfishParser::validateDialectStatement(const ModelStatement &statement) {
   const auto reject = [&](const char *message) {
-    context_.report(DiagnosticCode::UnsupportedSyntax, statement.range, message);
+    context_.report(DiagnosticCode::UnsupportedSyntax, statement.origin, message);
     throw ParseFailure{};
   };
   if (statement.kind == StatementKind::Merge) reject("Babelfish does not support MERGE");

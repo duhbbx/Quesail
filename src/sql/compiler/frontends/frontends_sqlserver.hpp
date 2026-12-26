@@ -12,14 +12,14 @@ public:
     hooks_.ddl.customInlineIndexAhead = &SqlServerCorpusExtensions::inlineIndexAhead;
     hooks_.ddl.customInlineIndex = &SqlServerCorpusExtensions::inlineIndex;
     hooks_.stmt.sessionStatementAhead = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).sessionStatementAhead(); };
-    hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement { return static_cast<SQLServerParser &>(p).sessionStatement(); };
-    hooks_.query.selectAfterProjections = +[](Parser &p, SelectStatement & a0, bool a1) { static_cast<SQLServerParser &>(p).selectAfterProjections(a0, a1); };
-    hooks_.stmt.finishDialectStatement = +[](Parser &p, Statement & a0) { static_cast<SQLServerParser &>(p).finishDialectStatement(a0); };
+    hooks_.stmt.sessionStatement = +[](Parser &p) -> ModelStatement { return static_cast<SQLServerParser &>(p).sessionStatement(); };
+    hooks_.query.selectAfterProjections = +[](Parser &p, ModelStatement & a0, bool a1) { static_cast<SQLServerParser &>(p).selectAfterProjections(a0, a1); };
+    hooks_.stmt.finishDialectStatement = +[](Parser &p, ModelStatement & a0) { static_cast<SQLServerParser &>(p).finishDialectStatement(a0); };
     hooks_.stmt.privilegeStatementAhead = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).privilegeStatementAhead(); };
-    hooks_.stmt.privilegeStatement = +[](Parser &p) -> Statement { return static_cast<SQLServerParser &>(p).privilegeStatement(); };
+    hooks_.stmt.privilegeStatement = +[](Parser &p) -> ModelStatement { return static_cast<SQLServerParser &>(p).privilegeStatement(); };
     hooks_.expr.functionNameToken = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).functionNameToken(); };
     hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const SQLServerParser &>(p).contextualIdentifier(a0); };
-    hooks_.stmt.dmlTop = +[](Parser &p, Statement & a0) { static_cast<SQLServerParser &>(p).dmlTop(a0); };
+    hooks_.stmt.dmlTop = +[](Parser &p, ModelStatement & a0) { static_cast<SQLServerParser &>(p).dmlTop(a0); };
     hooks_.query.limitValue = +[](Parser &p) -> ExprId { return static_cast<SQLServerParser &>(p).limitValue(); };
     hooks_.expr.precedence = +[](const Parser &p, std::string_view a0) -> int { return static_cast<const SQLServerParser &>(p).precedence(a0); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const SQLServerParser &>(p).dialectRowSourceAhead(); };
@@ -28,22 +28,22 @@ public:
   }
 
 protected:
-  std::optional<Statement> dialectStatement() override;
+  std::optional<ModelStatement> dialectStatement() override;
   bool nameToken() const override;
   bool sessionStatementAhead() const;
-  Statement sessionStatement();
-  void queryTail(SelectStatement &) override;
-  void pagination(SelectStatement &) override;
+  ModelStatement sessionStatement();
+  void queryTail(ModelStatement &) override;
+  void pagination(ModelStatement &) override;
 
-  void selectAfterProjections(SelectStatement &, bool);
-  void finishDialectStatement(Statement &);
+  void selectAfterProjections(ModelStatement &, bool);
+  void finishDialectStatement(ModelStatement &);
 
 private:
-  Statement triggerModeStatement();
-  std::optional<Statement> extendedDdlStatement();
+  ModelStatement triggerModeStatement();
+  std::optional<ModelStatement> extendedDdlStatement();
   bool dialectRowSourceAhead() const;
   ModelTable dialectRowSource();
-  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool alterDialectDdl(ModelStatement &, ModelDdl &) override;
   ExprId specializedValue() override;
   void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
@@ -52,18 +52,18 @@ private:
   ExprId postfix(ExprId base) override;
   bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   bool privilegeStatementAhead() const;
-  Statement privilegeStatement();
+  ModelStatement privilegeStatement();
   bool customAliasBoundary() const override {
     return at("TABLESAMPLE") && (at("(", 1) || at("SYSTEM", 1));
   }
   bool functionNameToken() const;
   bool contextualIdentifier(std::string_view) const;
-  void selectPrefix(SelectStatement &) override;
+  void selectPrefix(ModelStatement &) override;
   DmlGrammar dmlGrammar() const override;
   DdlGrammar ddlGrammar() const override;
   virtual ExprId topExpression();
   virtual void validateTopPercent() const;
-  void dmlTop(Statement &);
+  void dmlTop(ModelStatement &);
   RowLimit sqlServerTopLimit(bool select);
   ExprId limitValue();
   std::pair<std::string, int> binaryOperator() const override;
@@ -73,21 +73,21 @@ class BabelfishParser final : public SQLServerParser {
 public:
   explicit BabelfishParser(Compilation &c) : SQLServerParser(c) {
     hooks_.stmt.sessionStatementAhead = +[](const Parser &p) -> bool { return static_cast<const BabelfishParser &>(p).sessionStatementAhead(); };
-    hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement { return static_cast<BabelfishParser &>(p).sessionStatement(); };
-    hooks_.stmt.dmlTop = +[](Parser &p, Statement & a0) { static_cast<BabelfishParser &>(p).dmlTop(a0); };
-    hooks_.stmt.finishDialectStatement = +[](Parser &p, Statement & a0) { static_cast<BabelfishParser &>(p).finishDialectStatement(a0); };
+    hooks_.stmt.sessionStatement = +[](Parser &p) -> ModelStatement { return static_cast<BabelfishParser &>(p).sessionStatement(); };
+    hooks_.stmt.dmlTop = +[](Parser &p, ModelStatement & a0) { static_cast<BabelfishParser &>(p).dmlTop(a0); };
+    hooks_.stmt.finishDialectStatement = +[](Parser &p, ModelStatement & a0) { static_cast<BabelfishParser &>(p).finishDialectStatement(a0); };
   }
 
 private:
   ExprId topExpression() override;
   void validateTopPercent() const override;
   bool sessionStatementAhead() const;
-  Statement sessionStatement();
-  void queryTail(SelectStatement &) override;
-  void pagination(SelectStatement &) override;
-  void dmlTop(Statement &);
-  void validateDialectStatement(const Statement &) override;
-  void finishDialectStatement(Statement &);
+  ModelStatement sessionStatement();
+  void queryTail(ModelStatement &) override;
+  void pagination(ModelStatement &) override;
+  void dmlTop(ModelStatement &);
+  void validateDialectStatement(const ModelStatement &) override;
+  void finishDialectStatement(ModelStatement &);
   void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   bool rowversionType(const QualifiedName &) const;
   void reportSettingError(SourceRange, std::string);
@@ -95,21 +95,21 @@ private:
 class SapAseParser final : public SQLServerParser {
 public:
   explicit SapAseParser(Compilation &c) : SQLServerParser(c) {
-    hooks_.stmt.dmlTop = +[](Parser &p, Statement & a0) { static_cast<SapAseParser &>(p).dmlTop(a0); };
-    hooks_.query.selectAfterProjections = +[](Parser &p, SelectStatement & a0, bool a1) { static_cast<SapAseParser &>(p).selectAfterProjections(a0, a1); };
+    hooks_.stmt.dmlTop = +[](Parser &p, ModelStatement & a0) { static_cast<SapAseParser &>(p).dmlTop(a0); };
+    hooks_.query.selectAfterProjections = +[](Parser &p, ModelStatement & a0, bool a1) { static_cast<SapAseParser &>(p).selectAfterProjections(a0, a1); };
     hooks_.type.typePrefix = +[](Parser &p, BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<SapAseParser &>(p).typePrefix(a0); };
   }
 
 private:
   bool nameToken() const override;
-  void selectPrefix(SelectStatement &) override;
-  void pagination(SelectStatement &) override;
-  void queryTail(SelectStatement &) override;
-  void dmlTop(Statement &);
+  void selectPrefix(ModelStatement &) override;
+  void pagination(ModelStatement &) override;
+  void queryTail(ModelStatement &) override;
+  void dmlTop(ModelStatement &);
   bool customTableOption(ModelDdl &) override;
-  bool alterDialectDdl(Statement &, ModelDdl &) override;
-  void validateDialectStatement(const Statement &) override;
-  void selectAfterProjections(SelectStatement &, bool);
+  bool alterDialectDdl(ModelStatement &, ModelDdl &) override;
+  void validateDialectStatement(const ModelStatement &) override;
+  void selectAfterProjections(ModelStatement &, bool);
   void typePrefix(BasicTypeSpec<std::vector<std::string>> &);
   ExprId unsignedCount(std::string_view clause);
   ExprId pageCount();
@@ -122,8 +122,8 @@ public:
   }
 
 private:
-  std::optional<Statement> dialectStatement() override;
-  bool createDialectDdl(Statement &, ModelDdl &) override;
+  std::optional<ModelStatement> dialectStatement() override;
+  bool createDialectDdl(ModelStatement &, ModelDdl &) override;
   void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
   void validateColumnType(const BasicTypeSpec<std::vector<std::string>> &);
   void layoutOptions(BasicSynapseTable<std::string> &);
@@ -133,18 +133,18 @@ public:
   explicit FabricWarehouseParser(Compilation &c) : SQLServerParser(c) {
     hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<FabricWarehouseParser &>(p).customConstraintTail(a0); };
     hooks_.ddl.validateColumnType = +[](Parser &p, const BasicTypeSpec<std::vector<std::string>> & a0) { static_cast<FabricWarehouseParser &>(p).validateColumnType(a0); };
-    hooks_.query.selectAfterProjections = +[](Parser &p, SelectStatement & a0, bool a1) { static_cast<FabricWarehouseParser &>(p).selectAfterProjections(a0, a1); };
+    hooks_.query.selectAfterProjections = +[](Parser &p, ModelStatement & a0, bool a1) { static_cast<FabricWarehouseParser &>(p).selectAfterProjections(a0, a1); };
   }
 
 private:
-  bool createDialectDdl(Statement &, ModelDdl &) override;
-  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool createDialectDdl(ModelStatement &, ModelDdl &) override;
+  bool alterDialectDdl(ModelStatement &, ModelDdl &) override;
   void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
-  void validateDialectStatement(const Statement &) override;
+  void validateDialectStatement(const ModelStatement &) override;
   void validateColumnType(const BasicTypeSpec<std::vector<std::string>> &);
   void validateColumn(const BasicColumnSpec<std::string, std::vector<std::string>> &, bool adding);
-  void selectAfterProjections(SelectStatement &, bool embedded);
-  std::optional<Statement> dialectStatement() override;
-  void queryTail(SelectStatement &) override;
+  void selectAfterProjections(ModelStatement &, bool embedded);
+  std::optional<ModelStatement> dialectStatement() override;
+  void queryTail(ModelStatement &) override;
 };
 } // namespace quesail::sql::compiler

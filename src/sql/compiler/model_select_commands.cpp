@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler::model_detail {
 
-void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
+void Lowering::lowerTriggerBlock(const ModelStatement &s, ModelSelect &m,
                                  std::shared_ptr<ModelTrigger> &trigger,
                                  Ctes &derbyTriggerTables, std::string &triggerSchema,
                                  RestoreNamespace &restoreNamespace) {
@@ -17,7 +17,7 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
       return i < trigger->updateColumnOrigins.size() ? trigger->updateColumnOrigins[i] : trigger->targetOrigin;
     };
     if (syntax.postgres)
-      lowerPostgresTrigger(syntax, *trigger, s.range);
+      lowerPostgresTrigger(syntax, *trigger, s.origin);
     if (!syntax.drop) {
       std::optional<TableDefinition> table;
       if(dialectSemanticTraits(c.dialect).isSqlite) {
@@ -26,7 +26,7 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
         bool temp = syntax.temporary || asciiUpper(schema) == "TEMP" ||
             (!explicitSchema && trigger->target.size() == 2 && asciiUpper(trigger->target[0]) == "TEMP");
         if (syntax.temporary && trigger->name.size() == 2 && asciiUpper(trigger->name[0]) != "TEMP")
-          c.report(DiagnosticCode::InvalidQueryShape, s.range, "SQLite TEMP trigger must be stored in the temp schema");
+          c.report(DiagnosticCode::InvalidQueryShape, s.origin, "SQLite TEMP trigger must be stored in the temp schema");
         auto lookup = names;
         if (!temp && (!names.schema.empty() || asciiUpper(schema) != "MAIN")) lookup.schema = schema;
         if (catalog && !explicitSchema && trigger->target.size() == 1) {
@@ -50,7 +50,7 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
       } else if (syntax.derby) {
         const auto triggerNameSchema = trigger->name.size() == 2 ? trigger->name.front() : names.schema;
         if (triggerNameSchema.rfind("SYS", 0) == 0)
-          c.report(DiagnosticCode::InvalidQueryShape, s.range, "Derby triggers cannot use a system schema");
+          c.report(DiagnosticCode::InvalidQueryShape, s.origin, "Derby triggers cannot use a system schema");
         if (catalog) table = catalog->findTable(names, trigger->target);
         if (!table && catalog && catalog->tableLookupComplete(names, trigger->target))
           c.report(DiagnosticCode::UnknownTable, syntax.targetOrigin, "Derby trigger target was not found");
@@ -185,7 +185,7 @@ void Lowering::foldRedshiftTable(ModelTable &table) const {
   for (auto &col : table.columnAliases) col = canonicalIdentifier(c.dialect, std::move(col), false);
 }
 
-void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
+void Lowering::lowerTablesBlock(const ModelStatement &s, ModelSelect &m,
                                 const std::vector<ModelTable> &tables,
                                 std::size_t tableOffset,
                                 std::unordered_map<ExprId, ExprId> &ids,
@@ -640,7 +640,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
         auto shape = shapeForTables(m, visible);
         frames.push_back({&m, std::move(visible), std::move(shape)});
       }
-      out.query = run(syntaxQuery(c, t.query), ctes, std::move(frames), nullptr, false, false,
+      out.query = run(parsed.query(t.query), ctes, std::move(frames), nullptr, false, false,
                       s.mySqlQueryGroup ? mySqlQueryCtes : nullptr);
       auto definition = output(c.model.queries[out.query - 1], OutputUse::Relation);
       if (out.ordinalityColumn) {
@@ -1015,7 +1015,7 @@ void Lowering::lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
   }
 }
 
-void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
+void Lowering::lowerDdlSyntaxBlock(const ModelStatement &s, ModelSelect &m,
                                    const std::unordered_map<ExprId, ExprId> &ids,
                                    const std::shared_ptr<ModelTrigger> &trigger,
                                    const Ctes &ctes, PendingExpressions &pendingQueries) {
@@ -1088,7 +1088,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
       bind(m, m.ddl->couchbaseNamespace->options, {}, false, ctes, {}, pendingQueries, std::make_shared<const Shape>());
     if (const auto &native = m.ddl->trino) {
       const auto option = [&](ExprId value) {
-        if (const auto range = trinoColumnOrQuery(c, value))
+        if (const auto range = trinoColumnOrQuery(parsed, value))
           c.report(DiagnosticCode::InvalidQueryShape, *range,
                    "Trino property values and column defaults cannot reference columns or subqueries");
       };
@@ -1515,7 +1515,7 @@ void Lowering::lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
   }
 }
 
-void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
+void Lowering::validateDdlBlock(const ModelStatement &s, ModelSelect &m,
                                 const Visible &visible,
                                 const std::shared_ptr<const Shape> &visibleShape,
                                 const Ctes &ctes, const Frames &outer,
@@ -2044,7 +2044,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
       if (!ddl.postgresInheritance && std::all_of(ddl.definitions.begin(), ddl.definitions.end(), [](const auto &column) {
             return column.visibility && !column.visibility->visible;
           }))
-        c.report(DiagnosticCode::InvalidQueryShape, s.range, "a table must have a visible column");
+        c.report(DiagnosticCode::InvalidQueryShape, s.origin, "a table must have a visible column");
       using Column = BasicColumnSpec<std::string, std::vector<std::string>>;
       std::unordered_map<std::string, const Column *> columnsSeen;
       std::unordered_set<std::string> constraintsSeen;
@@ -2103,7 +2103,7 @@ void Lowering::validateDdlBlock(const SelectStatement &s, ModelSelect &m,
       const auto definition = output(c.model.queries[m.source - 1]);
       if (definition.arityKnown &&
           definition.columns.size() != ddl.columns.size())
-        c.report(DiagnosticCode::InvalidQueryShape, s.range,
+        c.report(DiagnosticCode::InvalidQueryShape, s.origin,
                  "DDL column/source query counts differ");
     }
   }

@@ -11,13 +11,14 @@ bool DamengParser::callAhead() const {
   return !at("EXEC") && !at("EXECUTE") && nameToken() && (at("(", 1) || at(".", 1) || at("@", 1));
 }
 
-Statement DamengParser::callStatement() {
+ModelStatement DamengParser::callStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::CallStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Call;
   auto &syntax = statement.damengCall.emplace();
   syntax.explicitCall = eat("CALL");
-  statement.routine = referencedName(NameCompletionKind::Procedure);
+  const auto rawRoutine = referencedName(NameCompletionKind::Procedure);
+  statement.routine = canon(rawRoutine);
   if (statement.routine.size() > 3)
     fail("Dameng module calls expect [schema.][package.]module");
   if (at("@")) statement.oracleRoutineLink = damengModuleLink();
@@ -26,7 +27,7 @@ Statement DamengParser::callStatement() {
 
   std::unordered_set<std::string> used;
   do {
-    const auto value = callArgument(statement.routine, statement.arguments.size(), used,
+    const auto value = callArgument(rawRoutine, statement.arguments.size(), used,
                                     true, bool(statement.oracleRoutineLink));
     requireScalar(value);
     statement.arguments.push_back(value);
@@ -51,12 +52,12 @@ bool DamengParser::sessionStatementAhead() const {
   return at("SET") && at("IDENTITY_INSERT", 1);
 }
 
-Statement DamengParser::sessionStatement() {
+ModelStatement DamengParser::sessionStatement() {
   const auto begin = current().range.begin;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DamengIdentityInsertStatement, begin);
   expect("SET");
   expect("IDENTITY_INSERT");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::DamengIdentityInsert;
   auto &setting = statement.damengIdentityInsert.emplace();
   const auto rawTable = referencedName(NameCompletionKind::Table);
@@ -299,7 +300,7 @@ bool DamengParser::damengStorageOption(ModelDdl &ddl) {
   return true;
 }
 
-bool DamengParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool DamengParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
   return damengAutoIncrementOption(ddl);
@@ -320,7 +321,7 @@ ExprId DamengParser::limitValue() {
   return value;
 }
 
-void DamengParser::selectPrefix(SelectStatement &query) {
+void DamengParser::selectPrefix(ModelStatement &query) {
   if (completionNameAhead()) {
     auto &choices = nameCompletionProbe_->expressionKeywords;
     choices = query.distinct ? std::vector<std::string>{"TOP"} :
@@ -328,26 +329,26 @@ void DamengParser::selectPrefix(SelectStatement &query) {
   }
   if (!eat("TOP")) return;
   CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-  query.limit.syntax = LimitSyntax::Top;
+  query.limitSyntax = LimitSyntax::Top;
   const auto first = Parser::limitValue();
   if (eat(",")) {
-    query.limit.offset = first;
-    query.limit.count = Parser::limitValue();
+    query.offset = first;
+    query.limit = Parser::limitValue();
   } else {
-    query.limit.count = first;
+    query.limit = first;
   }
-  if (eat("PERCENT")) query.limit.unit = RowLimitUnit::Percent;
+  if (eat("PERCENT")) query.limitUnit = RowLimitUnit::Percent;
   if (eat("WITH")) {
     expect("TIES");
-    query.limit.withTies = true;
+    query.limitWithTies = true;
   }
 }
 
-void DamengParser::beforeSelectOrder(SelectStatement &query) {
+void DamengParser::beforeSelectOrder(ModelStatement &query) {
   if (at("LIMIT")) pagination(query);
 }
 
-void DamengParser::queryTail(SelectStatement &query) {
+void DamengParser::queryTail(ModelStatement &query) {
   if (at("FOR")) {
     Parser::lockingRead(query);
     pagination(query);
@@ -357,7 +358,7 @@ void DamengParser::queryTail(SelectStatement &query) {
   if (at("FOR")) fail("DM8 allows only one FOR clause per query");
 }
 
-void DamengParser::lockingRead(SelectStatement &query) {
+void DamengParser::lockingRead(ModelStatement &query) {
   if (completionNameAhead()) nameCompletionProbe_->additiveTailKeywords = {"FOR READ ONLY", "FOR UPDATE"};
   if (nameCompletionProbe_ && at("FOR") && cursor_ + 1 < tokens_.size() &&
       tokens_[cursor_ + 1].range.begin == nameCompletionProbe_->offset)
@@ -374,10 +375,10 @@ void DamengParser::lockingRead(SelectStatement &query) {
   query.damengReadOnly = SourceRange{begin, previous().range.end};
 }
 
-Statement DamengParser::dialectExplain() {
+ModelStatement DamengParser::dialectExplain() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   expect("EXPLAIN");
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   auto &explain = result.damengExplain.emplace();
   explain.origin.begin = previous().range.begin;
@@ -405,20 +406,20 @@ Statement DamengParser::dialectExplain() {
   return result;
 }
 
-void DamengParser::pagination(SelectStatement &query) {
-  if (query.limit.syntax != LimitSyntax::None && (at("LIMIT") || at("OFFSET") || at("FETCH")))
+void DamengParser::pagination(ModelStatement &query) {
+  if (query.limitSyntax != LimitSyntax::None && (at("LIMIT") || at("OFFSET") || at("FETCH")))
     fail("DM8 allows only one row-limiting clause per query");
   if (at("LIMIT")) {
     limitOffset(query, true, false);
   } else if (eat("OFFSET")) {
     // DM8 recognizes both OFFSET n LIMIT m and the standard OFFSET n ROWS.
-    query.limit.offset = Parser::limitValue();
+    query.offset = Parser::limitValue();
     if (eat("LIMIT")) {
-      query.limit.count = Parser::limitValue();
-      query.limit.syntax = LimitSyntax::LimitOffset;
+      query.limit = Parser::limitValue();
+      query.limitSyntax = LimitSyntax::LimitOffset;
     } else {
       if (!eat("ROW")) expect("ROWS");
-      query.limit.syntax = LimitSyntax::Fetch;
+      query.limitSyntax = LimitSyntax::Fetch;
       OracleParser::pagination(query);
     }
   } else if (at("FETCH")) {
@@ -426,7 +427,7 @@ void DamengParser::pagination(SelectStatement &query) {
   }
 }
 
-std::optional<Statement> DamengParser::dialectStatement() {
+std::optional<ModelStatement> DamengParser::dialectStatement() {
   if (at("DECLARE")) return DialectAstParser::parseRoutineBlock(*this, false);
   if (at("BEGIN") && !at("TRANSACTION", 1) && !at("WORK", 1) && !at(";", 1) &&
       cursor_ + 1 < tokens_.size()) {

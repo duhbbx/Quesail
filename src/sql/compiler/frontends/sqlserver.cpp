@@ -9,8 +9,8 @@
 #include <algorithm>
 #include <set>
 namespace quesail::sql::compiler {
-Statement SQLServerParser::triggerModeStatement() {
-  Statement statement;
+ModelStatement SQLServerParser::triggerModeStatement() {
+  ModelStatement statement;
   statement.kind = StatementKind::Alter;
   auto &mode = statement.sqlServerTriggerMode.emplace();
   mode.enabled = eat("ENABLE");
@@ -49,7 +49,7 @@ Statement SQLServerParser::triggerModeStatement() {
     fail("database and server triggers are not schema-qualified", DiagnosticCode::InvalidQueryShape);
   return statement;
 }
-std::optional<Statement> SQLServerParser::extendedDdlStatement() {
+std::optional<ModelStatement> SQLServerParser::extendedDdlStatement() {
   if (at("BACKUP") || at("RESTORE")) return DialectAstParser::parseMaintenance(*this);
   if (at("TRUNCATE") && at("TABLE", 1)) {
     for (std::size_t i = 2; cursor_ + i + 2 < tokens_.size() && !at(";", i); ++i) {
@@ -63,7 +63,7 @@ std::optional<Statement> SQLServerParser::extendedDdlStatement() {
         return DialectAstParser::parseAdminDdl(*this);
     }
   }
-  if (std::optional<Statement> ext; SqlServerCorpusExtensions::extendedDdl(*this, ext)) return ext;
+  if (std::optional<ModelStatement> ext; SqlServerCorpusExtensions::extendedDdl(*this, ext)) return ext;
   if (at("CREATE")) {
     std::size_t i = 1;
     if (at("UNIQUE", i)) ++i;
@@ -179,7 +179,7 @@ bool SQLServerParser::sessionStatementAhead() const {
   return at("STATISTICS", 1) ||
       (option.kind == TokenKind::Word && sqlServerSetSpelling(option.value, false));
 }
-Statement SQLServerParser::sessionStatement() {
+ModelStatement SQLServerParser::sessionStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::SqlServerSetStatement, current().range.begin);
   expect("SET");
   const bool statistics = eat("STATISTICS");
@@ -197,7 +197,7 @@ Statement SQLServerParser::sessionStatement() {
   } while (eat(","));
   setting->enabled = eat("ON");
   if (!setting->enabled) expect("OFF");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SqlServerSet;
   statement.sqlServerSet = std::move(setting);
   return statement;
@@ -394,7 +394,7 @@ std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
   expect(")");
   return definitions;
 }
-void Parser::sqlServerDynamicCallHeader(Statement &statement) {
+void Parser::sqlServerDynamicCallHeader(ModelStatement &statement) {
   auto &system = *statement.sqlServerExecute->spExecuteSql;
   const auto &module = statement.routine;
   // The two system arguments are consumed in source order. Named binding
@@ -443,17 +443,17 @@ void Parser::sqlServerDynamicCallHeader(Statement &statement) {
     if (command.kind == ExprKind::String && nameCompletionProbe_->offset == command.origin.begin) {
       nameCompletionProbe_->sqlServerDynamicLiteral = true;
       if (module.size() == 3)
-        nameCompletionProbe_->sqlServerDynamicDatabase = module.front().text;
+        nameCompletionProbe_->sqlServerDynamicDatabase = module.front();
       if (system.parametersKnown) nameCompletionProbe_->sqlServerDynamicParameters = system.parameters;
     }
   }
 }
-Statement Parser::sqlServerExecuteStatement() {
+ModelStatement Parser::sqlServerExecuteStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::CallStatement, current().range.begin);
   take(); // EXEC or EXECUTE.
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Call;
-  auto &execute = statement.sqlServerExecute.emplace();
+  auto &execute = statement.sqlServerExecute.emplace(); QualifiedName moduleParts;
   const auto local = [](const Token &token) {
     return token.kind == TokenKind::Parameter && token.value.size() > 1 && token.value.front() == '@';
   };
@@ -475,24 +475,25 @@ Statement Parser::sqlServerExecuteStatement() {
     execute.moduleVariable = primary();
   } else {
     noteReferencedName(NameCompletionKind::Procedure);
-    statement.routine.push_back(namePart());
+    moduleParts.push_back(namePart());
     while (eat(".")) {
-      if (statement.routine.size() >= 4)
+      if (moduleParts.size() >= 4)
         fail("SQL Server module names have at most four components");
       if (at("."))
-        statement.routine.push_back({"", false, current().range});
+        moduleParts.push_back({"", false, current().range});
       else
-        statement.routine.push_back(namePart(true));
+        moduleParts.push_back(namePart(true));
     }
-    for (std::size_t i = 0; i < statement.routine.size(); ++i) {
-      const auto &part = statement.routine[i];
+    for (std::size_t i = 0; i < moduleParts.size(); ++i) {
+      const auto &part = moduleParts[i];
       if (part.text.empty() &&
-          (i + 2 != statement.routine.size() || statement.routine.size() < 3))
+          (i + 2 != moduleParts.size() || moduleParts.size() < 3))
         fail("only a middle schema name can be omitted in EXECUTE");
+      statement.routine.push_back(part.text.empty() ? std::string{} : canon(part));
     }
   }
 
-  const auto &module = statement.routine;
+  const auto &module = moduleParts;
   const auto modulePart = [&](std::size_t index) {
     return asciiUpper(module.at(index).text);
   };
@@ -514,10 +515,10 @@ Statement Parser::sqlServerExecuteStatement() {
       std::optional<NamePart> parameter;
       const bool association = local(current()) && at("=", 1);
       const auto noteArgument = [&](std::optional<std::string> valueParameter = {}) {
-        if (!completionNameAhead() || statement.routine.empty()) return;
+        if (!completionNameAhead() || moduleParts.empty()) return;
         CallArgumentSite site{{}, statement.arguments.size(), named, true, association};
         site.sqlServerValueParameter = std::move(valueParameter);
-        for (const auto &part : statement.routine)
+        for (const auto &part : moduleParts)
           site.routine.push_back(part.text);
         if (execute.spExecuteSql && execute.spExecuteSql->parametersKnown && site.index >= 2) {
           site.sqlServerDynamicFormals = execute.spExecuteSql->parameters;
@@ -1067,7 +1068,7 @@ Parser::DmlGrammar SQLServerParser::dmlGrammar() const {
   g.naturalUsing = false;
   return g;
 }
-void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedded) {
+void SQLServerParser::selectAfterProjections(ModelStatement &query, bool embedded) {
   if (context_.options.extension != SqlExtension::None || !eat("INTO")) return;
   if (embedded) fail("SQL Server SELECT INTO belongs to the first SELECT of the outer statement");
   if (!query.projections.empty() && query.projections.front().sqlServerAssignment)
@@ -1093,27 +1094,27 @@ void SQLServerParser::selectAfterProjections(SelectStatement &query, bool embedd
   ddl.sqlServerSelectInto = SourceRange{begin, previous().range.end};
 }
 
-void SQLServerParser::finishDialectStatement(Statement &statement) {
+void SQLServerParser::finishDialectStatement(ModelStatement &statement) {
   if (statement.kind != StatementKind::Select || !statement.ddl) return;
   const auto &ddl = *statement.ddl;
   if (!ddl.sqlServerSelectInto && !ddl.sapAseSelectInto &&
       !(ddl.fabricWarehouseTable && ddl.fabricWarehouseTable->selectInto)) return;
   // Wrap the complete source (including WITH and set operands) as a write.
-  Statement command;
+  ModelStatement command;
   command.kind = StatementKind::Create;
-  command.range = statement.range;
+  command.origin = statement.origin;
   command.ddl = std::move(statement.ddl);
   statement.ddl.reset();
   command.source = storeQuery(std::move(statement));
   statement = std::move(command);
 }
 
-void SQLServerParser::selectPrefix(SelectStatement &s) {
-  if (at("TOP")) s.limit = sqlServerTopLimit(true);
+void SQLServerParser::selectPrefix(ModelStatement &s) {
+  if (at("TOP")) { const auto l = sqlServerTopLimit(true); s.limit = l.count; s.offset = l.offset; s.limitSyntax = l.syntax; s.limitWithTies = l.withTies; s.limitUnit = l.unit; s.rowNumberRange = l.rowNumberRange; }
 }
-void SQLServerParser::dmlTop(Statement &statement) {
+void SQLServerParser::dmlTop(ModelStatement &statement) {
   if (context_.options.extension != SqlExtension::None) return Parser::defaultDmlTop(statement);
-  if (at("TOP")) statement.limit = sqlServerTopLimit(false);
+  if (at("TOP")) { const auto l = sqlServerTopLimit(false); statement.limit = l.count; statement.offset = l.offset; statement.limitSyntax = l.syntax; statement.limitWithTies = l.withTies; statement.limitUnit = l.unit; statement.rowNumberRange = l.rowNumberRange; }
 }
 RowLimit SQLServerParser::sqlServerTopLimit(bool select) {
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, current().range.begin);
@@ -1180,17 +1181,17 @@ ExprId SQLServerParser::limitValue() {
   }
   return root;
 }
-void SQLServerParser::pagination(SelectStatement &s) {
-  if (s.limit.syntax == LimitSyntax::Top && (at("OFFSET") || at("FETCH")))
+void SQLServerParser::pagination(ModelStatement &s) {
+  if (s.limitSyntax == LimitSyntax::Top && (at("OFFSET") || at("FETCH")))
     fail("TOP and OFFSET/FETCH cannot appear in the same SQL Server query",
          context_.options.extension == SqlExtension::None ? DiagnosticCode::InvalidQueryShape : DiagnosticCode::UnsupportedSyntax);
   if (context_.options.extension == SqlExtension::None && !context_.options.sqlServerAtLeast(11) && at("OFFSET"))
     fail("OFFSET/FETCH requires SQL Server 2012 or later", DiagnosticCode::UnsupportedVersion);
   offsetFetch(s, true);
-  if (context_.options.extension != SqlExtension::None && s.limit.syntax==LimitSyntax::Fetch) {
+  if (context_.options.extension != SqlExtension::None && s.limitSyntax==LimitSyntax::Fetch) {
     std::vector<ExprId> work;
-    if (s.limit.count) work.push_back(s.limit.count);
-    if (s.limit.offset) work.push_back(s.limit.offset);
+    if (s.limit) work.push_back(s.limit);
+    if (s.offset) work.push_back(s.offset);
     while (!work.empty()) {
       checkStop(context_);
       const auto &value=astExpr(work.back());
@@ -1201,7 +1202,7 @@ void SQLServerParser::pagination(SelectStatement &s) {
     }
   }
 }
-void Parser::sqlServerQueryHints(Statement &s) {
+void Parser::sqlServerQueryHints(ModelStatement &s) {
   if (context_.dialect != Dialect::SQLServer || context_.options.extension != SqlExtension::None ||
       !eat("OPTION")) return;
   CstSpanGuard hintCst(*this, cst::SyntaxKind::SqlServerQueryHintClause, previous().range.begin);
@@ -1284,7 +1285,7 @@ void Parser::sqlServerQueryHints(Statement &s) {
   if (at("OPTION")) fail("expected only one OPTION clause");
 }
 
-void SQLServerParser::queryTail(SelectStatement &s) {
+void SQLServerParser::queryTail(ModelStatement &s) {
   Parser::queryTail(s);
   if (at("WITH") && at("(", 1) && at("DISTRIBUTED_AGG", 2)) {
     take();
@@ -1402,7 +1403,7 @@ ExprId Parser::sqlServerSequenceValue() {
                std::move(sequence), {});
 }
 
-bool SQLServerParser::alterDialectDdl(Statement &s, ModelDdl &d) {
+bool SQLServerParser::alterDialectDdl(ModelStatement &s, ModelDdl &d) {
   if (context_.options.extension != SqlExtension::None || d.object != ObjectKind::Table) return false;
   bool matched = false;
   if (at("ALTER") && at("COLUMN", 1)) {

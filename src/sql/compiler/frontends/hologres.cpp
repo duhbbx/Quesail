@@ -113,7 +113,7 @@ bool HologresParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-bool HologresParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool HologresParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("SET") || !at("(", 1)) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   tableProperties(ddl, take().range);

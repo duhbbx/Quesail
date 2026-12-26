@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler {
 
-void Parser::duckDbCreateMacro(Statement &statement, ModelDdl &ddl) {
+void Parser::duckDbCreateMacro(ModelStatement &statement, ModelDdl &ddl) {
   auto macro = std::make_shared<BasicDuckDbMacro<std::string, std::vector<std::string>>>();
   ddl.object = ObjectKind::Macro;
   ddl.temporary = eat("TEMPORARY") || eat("TEMP");
@@ -56,13 +56,13 @@ void Parser::duckDbCreateMacro(Statement &statement, ModelDdl &ddl) {
     if (parenthesized) expect(")");
     statement.source = storeQuery(std::move(query));
   } else {
-    Statement expressionBody;
+    ModelStatement expressionBody;
     expressionBody.kind = StatementKind::Select;
     const auto begin = current().range.begin;
     auto &projection = expressionBody.projections.emplace_back();
     projection.expression = expression();
     requireScalar(projection.expression);
-    expressionBody.range = {begin, previous().range.end};
+    expressionBody.origin = {begin, previous().range.end};
     statement.source = storeQuery(std::move(expressionBody));
   }
   while (eat(",")) {

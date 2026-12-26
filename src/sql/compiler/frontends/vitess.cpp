@@ -87,7 +87,7 @@ std::optional<std::string> parseVitessTarget(VitessRoutingTarget &target) {
 }
 } // namespace
 
-std::optional<Statement> VitessParser::dialectStatement() {
+std::optional<ModelStatement> VitessParser::dialectStatement() {
   if (at("USE")) return useTarget();
   if (at("ALTER") && at("VSCHEMA", 1)) {
     CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
@@ -104,7 +104,7 @@ std::optional<Statement> VitessParser::dialectStatement() {
   return {};
 }
 
-Statement VitessParser::useTarget() {
+ModelStatement VitessParser::useTarget() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UseSchemaStatement, current().range.begin);
   expect("USE");
   const auto name = namePart();
@@ -112,7 +112,7 @@ Statement VitessParser::useTarget() {
   target->written = name.text;
   target->origin = name.range;
   if (target->written.empty()) fail("Vitess USE requires a nonempty routing target");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::UseSchema;
   statement.vitessTarget = std::move(target);
   return statement;
@@ -157,7 +157,7 @@ ExprId VitessParser::dialectPredicate(ExprId left, int minimum) {
   return node(ExprKind::In, {begin, previous().range.end}, negated ? "NOT IN" : "IN", {}, {left, right});
 }
 
-bool VitessParser::dialectInsertValues(Statement &statement) {
+bool VitessParser::dialectInsertValues(ModelStatement &statement) {
   if (!listBindAhead()) return false;
   CstSpanGuard valGuard(*this, cst::SyntaxKind::ValuesClause, current().range.begin);
   statement.insertSource = InsertSource::Values;

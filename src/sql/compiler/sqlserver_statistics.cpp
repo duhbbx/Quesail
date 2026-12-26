@@ -45,10 +45,10 @@ QualifiedName Parser::sqlServerStatisticsName(std::size_t maximum) {
   return name;
 }
 
-Statement Parser::sqlServerUpdateStatistics() {
+ModelStatement Parser::sqlServerUpdateStatistics() {
   expect("UPDATE");
   expect("STATISTICS");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SqlServerUpdateStatistics;
   auto &statistics = statement.sqlServerUpdateStatistics.emplace();
   QualifiedName rawTable;
@@ -82,10 +82,10 @@ Statement Parser::sqlServerUpdateStatistics() {
   return statement;
 }
 
-Statement Parser::sqlServerCreateStatistics() {
+ModelStatement Parser::sqlServerCreateStatistics() {
   expect("CREATE");
   expect("STATISTICS");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SqlServerCreateStatistics;
   auto &statistics = statement.sqlServerCreateStatistics.emplace();
   statistics.name = canon(namePart());
@@ -99,7 +99,7 @@ Statement Parser::sqlServerCreateStatistics() {
   ModelTable source;
   setTableName(source, context_.dialect, rawTable);
   source.sourceRange = statistics.tableOrigin;
-  Relation leaf;
+  ModelRelation leaf;
   leaf.range = source.sourceRange;
   statement.tables.push_back(std::move(source));
   statement.from = relation(statement, std::move(leaf));
@@ -126,10 +126,10 @@ Statement Parser::sqlServerCreateStatistics() {
   return statement;
 }
 
-Statement Parser::sqlServerDropStatistics() {
+ModelStatement Parser::sqlServerDropStatistics() {
   expect("DROP");
   expect("STATISTICS");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SqlServerDropStatistics;
   do {
     syntaxNode();

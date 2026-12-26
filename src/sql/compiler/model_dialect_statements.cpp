@@ -614,54 +614,54 @@ bool lowerDialectStatementFromCst(Compilation &c, cst::StatementRef cstStmt, Mod
   return false;
 }
 
-void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect &m) {
+void lowerDialectStatement(Compilation &c, const ModelStatement &s, ModelSelect &m) {
   switch (s.kind) {
   case StatementKind::DialectAdminDdl: {
     if (const auto *in = s.ext<ModelDialectAdminDdl>()) m.setExt<ModelDialectAdminDdl>(*in);
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectAdminDdl>(c, s.range, m);
+    backfillOriginFromCst<ModelDialectAdminDdl>(c, s.origin, m);
     break;
   }
   case StatementKind::DialectGrant: {
     if (const auto *in = s.ext<ModelDialectPrivilege>()) m.setExt<ModelDialectPrivilege>(*in);
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectPrivilege>(c, s.range, m);
+    backfillOriginFromCst<ModelDialectPrivilege>(c, s.origin, m);
     break;
   }
   case StatementKind::DialectMaintenance: {
     if (const auto *in = s.ext<ModelDialectMaintenance>()) m.setExt<ModelDialectMaintenance>(*in);
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectMaintenance>(c, s.range, m);
+    backfillOriginFromCst<ModelDialectMaintenance>(c, s.origin, m);
     break;
   }
   case StatementKind::DialectSession: {
     if (const auto *in = s.ext<ModelDialectSession>()) m.setExt<ModelDialectSession>(*in);
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectSession>(c, s.range, m);
+    backfillOriginFromCst<ModelDialectSession>(c, s.origin, m);
     break;
   }
   case StatementKind::DialectDataTransfer: {
     if (const auto *in = s.ext<ModelDialectDataTransfer>()) m.setExt<ModelDialectDataTransfer>(*in);
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectDataTransfer>(c, s.range, m);
+    backfillOriginFromCst<ModelDialectDataTransfer>(c, s.origin, m);
     break;
   }
   case StatementKind::DialectDml: {
     if (const auto *in = s.ext<ModelDialectDml>()) m.setExt<ModelDialectDml>(*in);
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectDml>(c, s.range, m);
+    backfillOriginFromCst<ModelDialectDml>(c, s.origin, m);
     break;
   }
   case StatementKind::DialectDynamicExec: {
     if (const auto *in = s.ext<ModelDialectDynamicExec>()) m.setExt<ModelDialectDynamicExec>(*in);
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectDynamicExec>(c, s.range, m);
+    backfillOriginFromCst<ModelDialectDynamicExec>(c, s.origin, m);
     break;
   }
   case StatementKind::DialectExplain: {
     if (const auto *in = s.ext<ModelDialectExplain>()) m.setExt<ModelDialectExplain>(*in);
     m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    backfillOriginFromCst<ModelDialectExplain>(c, s.range, m);
+    backfillOriginFromCst<ModelDialectExplain>(c, s.origin, m);
     break;
   }
   case StatementKind::RoutineBlock: {

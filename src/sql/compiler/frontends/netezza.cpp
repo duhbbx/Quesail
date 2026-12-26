@@ -28,7 +28,7 @@ bool NetezzaParser::customAliasBoundary() const {
          at("STORAGETYPE") || (at("ROW") && at("SECURITY", 1));
 }
 
-void NetezzaParser::pagination(SelectStatement &query) { limitOffset(query, false, true); }
+void NetezzaParser::pagination(ModelStatement &query) { limitOffset(query, false, true); }
 
 void NetezzaParser::tableRevision(ModelTable &source, bool rowSource) {
   if (!at("FOR") || !at("SYSTEM_TIME", 1)) return;
@@ -83,7 +83,7 @@ ExprId NetezzaParser::postfix(ExprId value) {
   return Parser::postfix(value);
 }
 
-bool NetezzaParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool NetezzaParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.name.empty() || ddl.name.size() > 3 || ddl.unlogged || ddl.orReplace)
     fail("Netezza expects a database, schema and table name for CREATE TABLE");
@@ -194,7 +194,7 @@ std::uint64_t NetezzaParser::retention(bool temporary) {
   return days;
 }
 
-bool NetezzaParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool NetezzaParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table ||
       !(at("ORGANIZE") || at("BACKUP") || at("DATA_VERSION_RETENTION_TIME"))) return false;
   auto &spec = ddl.emplaceExt<NetezzaTableOptions>();
@@ -209,14 +209,14 @@ bool NetezzaParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-std::optional<Statement> NetezzaParser::dialectStatement() {
+std::optional<ModelStatement> NetezzaParser::dialectStatement() {
   if (at("GENERATE") && at("STATISTICS", 1)) return statistics();
   if (at("GROOM") && at("TABLE", 1)) return groom();
   return {};
 }
 
-Statement NetezzaParser::statistics() {
-  Statement statement;
+ModelStatement NetezzaParser::statistics() {
+  ModelStatement statement;
   statement.kind = StatementKind::NetezzaMaintenance;
   const auto start = take().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::NetezzaMaintenanceStatement, start);
@@ -230,8 +230,8 @@ Statement NetezzaParser::statistics() {
   return statement;
 }
 
-Statement NetezzaParser::groom() {
-  Statement statement;
+ModelStatement NetezzaParser::groom() {
+  ModelStatement statement;
   statement.kind = StatementKind::NetezzaMaintenance;
   const auto start = take().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::NetezzaMaintenanceStatement, start);
@@ -271,7 +271,7 @@ Statement NetezzaParser::groom() {
   return statement;
 }
 
-void NetezzaParser::validateDialectStatement(const Statement &statement) {
+void NetezzaParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.ddl && statement.ddl->object == ObjectKind::Index)
     fail("Netezza organizes tables through distribution and organization keys", DiagnosticCode::UnsupportedSyntax);
 }

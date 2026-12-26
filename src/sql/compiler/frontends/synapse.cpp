@@ -44,10 +44,10 @@ bool variablePartitionBoundary(const ModelStatement &query, ExprId root) {
 }
 } // namespace
 
-std::optional<Statement> SynapseParser::dialectStatement() {
+std::optional<ModelStatement> SynapseParser::dialectStatement() {
   if (at("RENAME") && at("OBJECT", 1)) {
     CstSpanGuard cst(*this, cst::SyntaxKind::RenameStatement, current().range.begin);
-    Statement result;
+    ModelStatement result;
     result.kind = StatementKind::Alter;
     auto &ddl = result.ddl.emplace();
     ddl.object = ObjectKind::Table;
@@ -78,13 +78,13 @@ std::optional<Statement> SynapseParser::dialectStatement() {
   const auto value = automatic ? 0 : ddlUnsignedInteger();
   if (!automatic && value != 10 && value != 20 && value != 30 && value != 40 && value != 50 && value != 9000)
     fail("invalid Synapse DW_COMPATIBILITY_LEVEL", DiagnosticCode::InvalidQueryShape);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Alter;
   result.setExt<SynapseCompatibility>({static_cast<std::uint16_t>(value), {begin, previous().range.end}});
   return result;
 }
 
-bool SynapseParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool SynapseParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.ifNotExists || ddl.orReplace || ddl.name.size() > 3)
     fail("Synapse dedicated pool CREATE TABLE takes a table name with at most two qualifiers");

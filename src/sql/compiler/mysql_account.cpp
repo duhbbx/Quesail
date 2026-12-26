@@ -25,9 +25,9 @@ bool Parser::mySqlAccountAhead() const {
   return (at("ALTER") || at("RENAME")) && at("USER", 1);
 }
 
-Statement Parser::mySqlAccountStatement() {
+ModelStatement Parser::mySqlAccountStatement() {
   auto command = std::make_shared<MySqlAccountManagement>();
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::MySqlAccount;
   result.mySqlAccount = command;
   command->atomic = context_.options.mySqlAtLeast(8, 0, 11);

@@ -31,9 +31,9 @@ bool isPostgresAggregateFunctionName(std::string_view upperName) {
   return aggregates.count(std::string(upperName)) > 0;
 }
 
-bool exprContainsPostgresAggregate(const Compilation &c, ExprId id, std::size_t depth) {
+bool exprContainsPostgresAggregate(const Parser &p, ExprId id, std::size_t depth) {
   if (!id || depth > 64) return false;
-  const auto &expr = compilationExpr(c, id);
+  const auto &expr = p.astExpr(id);
   if (expr.kind == ExprKind::Subquery || expr.kind == ExprKind::Exists) return false;
   if (expr.kind == ExprKind::AggregateFilter) return true;
   if (expr.kind == ExprKind::Call) {
@@ -46,32 +46,32 @@ bool exprContainsPostgresAggregate(const Compilation &c, ExprId id, std::size_t 
     }
   }
   for (const auto child : expr.operands) {
-    if (exprContainsPostgresAggregate(c, child, depth + 1)) return true;
+    if (exprContainsPostgresAggregate(p, child, depth + 1)) return true;
   }
   return false;
 }
 
-ExprId clonePostgresGroupExpr(Compilation &c, ExprId id, std::size_t depth) {
+ExprId clonePostgresGroupExpr(Parser &p, ExprId id, std::size_t depth) {
   if (!id || depth > 64) return id;
-  ModelExpression copy = compilationExpr(c, id);
+  ModelExpression copy = p.astExpr(id);
   for (auto &child : copy.operands) {
-    child = clonePostgresGroupExpr(c, child, depth + 1);
+    child = clonePostgresGroupExpr(p, child, depth + 1);
   }
-  return compilationAddExpr(c, std::move(copy));
+  return p.astAddExpr(std::move(copy));
 }
 
-bool tryPopulatePostgresGroupByAll(Compilation &context, SelectStatement &s, const Token &lookahead) {
+bool tryPopulatePostgresGroupByAll(Parser &p, ModelStatement &s, const Token &lookahead) {
   if (!isPostgresGroupByAllTerminator(lookahead)) return false;
   for (const auto &proj : s.projections) {
     if (!proj.expression) continue;
-    const auto &expr = compilationExpr(context, proj.expression);
+    const auto &expr = p.astExpr(proj.expression);
     if (expr.kind == ExprKind::Star) continue;
     if (expr.kind == ExprKind::Number || expr.kind == ExprKind::String ||
         expr.kind == ExprKind::Boolean || expr.kind == ExprKind::Null ||
         expr.kind == ExprKind::BinaryLiteral)
       continue;
-    if (exprContainsPostgresAggregate(context, proj.expression)) continue;
-    s.groupBy.push_back(clonePostgresGroupExpr(context, proj.expression));
+    if (exprContainsPostgresAggregate(p, proj.expression)) continue;
+    s.groupBy.push_back(clonePostgresGroupExpr(p, proj.expression));
   }
   return true;
 }
@@ -85,8 +85,9 @@ std::optional<TriggerOrder> parsePostgresTriggerOrderKeyword(const Token &token)
 }
 
 bool handlePostgresGroupingQuantifier(
+    Parser &p,
     Compilation &context,
-    SelectStatement &s,
+    ModelStatement &s,
     const std::vector<Token> &tokens,
     std::size_t &cursor,
     const std::function<bool(std::string_view, std::size_t)> &at,
@@ -106,7 +107,7 @@ bool handlePostgresGroupingQuantifier(
       const auto allTok = take();
       if (cstRecorder && allTok.range.end > allTok.range.begin)
         cstRecorder->recordSpan(cst::SyntaxKind::GroupingSetsClause, allTok.range);
-      tryPopulatePostgresGroupByAll(context, s, lookahead);
+      tryPopulatePostgresGroupByAll(p, s, lookahead);
       return true;
     }
   }

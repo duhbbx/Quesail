@@ -17,8 +17,8 @@ const char *pgCursorDirectionName(PgCursorDirection direction) {
   return nullptr;
 }
 
-Statement Parser::postgresCursor() {
-  Statement result;
+ModelStatement Parser::postgresCursor() {
+  ModelStatement result;
   result.kind = StatementKind::Cursor;
   ModelPgCursor cursor;
   using Operation = PgCursorAction;

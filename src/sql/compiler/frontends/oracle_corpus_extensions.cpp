@@ -46,7 +46,7 @@ bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<std::stri
     p.syntaxNode();
     p.take();
     p.expect("CREATE");
-    Statement nested;
+    ModelStatement nested;
     nested.kind = StatementKind::Create;
     ModelDdl nestedDdl;
     p.createDdl(nested, nestedDdl);
@@ -65,7 +65,7 @@ bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<std::stri
   return true;
 }
 
-bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, Statement &s, ModelDdl &d) {
+bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, ModelStatement &s, ModelDdl &d) {
   if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
   if (!p.at("MATERIALIZED") || !p.at("VIEW", 1) || !p.at("LOG", 2)) return false;
   if (d.orReplace || d.unique || d.temporary || d.globalTemporary)
@@ -289,7 +289,7 @@ ExprId OracleCorpusExtensions::parseCheckExpression(Parser &p) {
   return p.expression();
 }
 
-bool OracleCorpusExtensions::alterDatabase(Parser &p, Statement &, ModelDdl &d) {
+bool OracleCorpusExtensions::alterDatabase(Parser &p, ModelStatement &, ModelDdl &d) {
   if (p.context_.dialect != Dialect::Oracle || p.context_.options.extension != SqlExtension::None) return false;
   if (d.object != ObjectKind::Database) return false;
   if (p.at("ADD") && (p.at("DATAFILE", 1) || p.at("TEMPFILE", 1))) {

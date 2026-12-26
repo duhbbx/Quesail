@@ -852,7 +852,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   if (cstRecorder_ && col.origin.end > col.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ColumnDef, col.origin);
   return col;
 }
-void Parser::viewDefinition(Statement &s, ModelDdl &d) {
+void Parser::viewDefinition(ModelStatement &s, ModelDdl &d) {
   if (d.object == ObjectKind::View && (context_.options.extension == SqlExtension::SpannerPostgres ||
                                         context_.options.extension == SqlExtension::Spanner)) {
     spannerViewDefinition(s, d);
@@ -913,7 +913,7 @@ void Parser::viewDefinition(Statement &s, ModelDdl &d) {
                 SqlServerViewAttribute::SchemaBinding) != d.sqlServerViewAttributes.end())
     nameCompletionProbe_->sqlServerSchemaBoundModule = true;
   auto source = select(false, true);
-  if (g.sqlserver && !source.orderBy.empty() && source.limit.syntax==LimitSyntax::None)
+  if (g.sqlserver && !source.orderBy.empty() && source.limitSyntax==LimitSyntax::None)
     fail("ORDER BY in a SQL Server view requires TOP or OFFSET");
   s.source = storeQuery(std::move(source));
   if (d.object == ObjectKind::MaterializedView) {
@@ -950,7 +950,7 @@ void Parser::viewDefinition(Statement &s, ModelDdl &d) {
   }
 }
 
-void Parser::createDdl(Statement &s, ModelDdl &d) {
+void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const auto createBegin = previous().range.begin;
   CstSpanGuard createGuard(*this, cst::SyntaxKind::CreateClause, createBegin);
@@ -1739,7 +1739,7 @@ void Parser::renameDdl(ModelDdl &d) {
       fail("Oracle RENAME only accepts one object");
   } while (eat(","));
 }
-Statement Parser::ddl() {
+ModelStatement Parser::ddl() {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   syntaxNode();
   const auto grammar=ddlGrammar();
@@ -1783,7 +1783,7 @@ Statement Parser::ddl() {
     CstSpanGuard trigGuard(*this, at("DROP") ? cst::SyntaxKind::DropClause : cst::SyntaxKind::TriggerClause, current().range.begin);
     return triggerStatement();
   }
-  Statement s;
+  ModelStatement s;
   ModelDdl d;
   if (eat("CREATE")) { s.kind = StatementKind::Create; createDdl(s, d); }
   else if (eat("ALTER")) { CstSpanGuard alterGuard(*this, cst::SyntaxKind::AlterClause, previous().range.begin); s.kind = StatementKind::Alter; alterDdl(s, d); }

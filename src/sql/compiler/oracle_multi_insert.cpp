@@ -1,9 +1,9 @@
 #include "parser.hpp"
 
 namespace quesail::sql::compiler {
-Statement Parser::oracleMultiInsert() {
+ModelStatement Parser::oracleMultiInsert() {
   CstSpanGuard multiGuard(*this, cst::SyntaxKind::MultiInsertStatement, previous().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::MultiInsert;
   auto insert = std::make_shared<ModelOracleMultiInsert>();
   insert->first = eat("FIRST");

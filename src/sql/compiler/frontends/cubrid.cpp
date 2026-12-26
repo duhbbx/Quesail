@@ -34,7 +34,7 @@ constexpr SerialOption serialOptionSpecs[]{
     {"NOCACHE", Option::NoCache, Option::Cache, false}};
 } // namespace
 
-void CubridParser::validateDialectStatement(const Statement &statement) {
+void CubridParser::validateDialectStatement(const ModelStatement &statement) {
   if (!statement.ddl) return;
   const auto &ddl = *statement.ddl;
   if (ddl.object == ObjectKind::Sequence && !ddl.cubridSerial)
@@ -50,9 +50,9 @@ void CubridParser::validateDialectStatement(const Statement &statement) {
   for (const auto &column : ddl.definitions) validate(column.name, column.origin, "[]");
 }
 
-std::optional<Statement> CubridParser::dialectStatement() {
+std::optional<ModelStatement> CubridParser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("SERIAL", 1)) return {};
-  Statement result;
+  ModelStatement result;
   const auto start = current().range.begin;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, start);
   result.kind = eat("CREATE") ? StatementKind::Create : eat("ALTER") ? StatementKind::Alter : StatementKind::Drop;
@@ -108,15 +108,15 @@ void CubridParser::serialOptions(ModelDdl &ddl, bool alter) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 
-void CubridParser::selectBeforeQuantifier(SelectStatement &query) {
+void CubridParser::selectBeforeQuantifier(ModelStatement &query) {
   query.distinct = eat("DISTINCTROW") || eat("UNIQUE");
 }
 
 bool CubridParser::customAliasBoundary() const { return at("USING") && at("INDEX", 1); }
 
-void CubridParser::selectAfterBody(SelectStatement &query) { indexHints(query); }
+void CubridParser::selectAfterBody(ModelStatement &query) { indexHints(query); }
 
-void CubridParser::indexHints(Statement &query) {
+void CubridParser::indexHints(ModelStatement &query) {
   if (!eat("USING")) return;
   auto &hints = query.cubridIndexHints.emplace();
   hints.origin.begin = previous().range.begin;
@@ -134,16 +134,17 @@ void CubridParser::indexHints(Statement &query) {
   do {
     if (hints.indexes.size() >= context_.options.limits.columnsPerQuery)
       fail("CUBRID index hint count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
-    BasicCubridIndexHint<QualifiedName> hint;
+    BasicCubridIndexHint<std::vector<std::string>> hint;
     hint.origin.begin = current().range.begin;
     if (at(".", 1) && at("NONE", 2)) {
-      hint.name.push_back(namePart());
+      hint.name.push_back(canon(namePart()));
       expect(".");
       expect("NONE");
       hint.disposition = CubridIndexDisposition::NoTableIndex;
     } else {
-      hint.name = qualifiedName();
-      if (hint.name.size() > 2) fail("CUBRID index hint accepts at most one table qualifier");
+      const auto rawName = qualifiedName();
+      if (rawName.size() > 2) fail("CUBRID index hint accepts at most one table qualifier");
+      hint.name = canon(rawName);
       if (eat("(")) {
         if (eat("+")) hint.disposition = CubridIndexDisposition::Force;
         else {
@@ -209,7 +210,7 @@ void CubridParser::limitClause(RowLimit &limit, bool allowOffset) {
   }
 }
 
-void CubridParser::orderFilter(Statement &statement) {
+void CubridParser::orderFilter(ModelStatement &statement) {
   if (statement.orderBy.empty() || !at("FOR") || at("UPDATE", 1)) return;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   expect("FOR");
@@ -217,23 +218,41 @@ void CubridParser::orderFilter(Statement &statement) {
   requireScalar(statement.cubridOrderFilter);
 }
 
-void CubridParser::queryTail(SelectStatement &query) {
+void CubridParser::queryTail(ModelStatement &query) {
   orderFilter(query);
-  limitClause(query.limit, true);
+  RowLimit lim;
+  limitClause(lim, true);
+  if (lim.syntax != LimitSyntax::None) {
+    query.limit = lim.count;
+    query.offset = lim.offset;
+    query.limitSyntax = lim.syntax;
+    query.limitWithTies = lim.withTies;
+    query.limitUnit = lim.unit;
+    query.rowNumberRange = lim.rowNumberRange;
+  }
   Parser::lockingRead(query);
 }
 
-void CubridParser::writeStatementTail(Statement &statement) {
+void CubridParser::writeStatementTail(ModelStatement &statement) {
   if (statement.kind != StatementKind::Update && statement.kind != StatementKind::Delete) return;
   indexHints(statement);
   if (statement.kind == StatementKind::Update) {
     orderBy(statement);
     orderFilter(statement);
   }
-  limitClause(statement.limit, false);
+  RowLimit lim;
+  limitClause(lim, false);
+  if (lim.syntax != LimitSyntax::None) {
+    statement.limit = lim.count;
+    statement.offset = lim.offset;
+    statement.limitSyntax = lim.syntax;
+    statement.limitWithTies = lim.withTies;
+    statement.limitUnit = lim.unit;
+    statement.rowNumberRange = lim.rowNumberRange;
+  }
 }
 
-void CubridParser::lockingRead(SelectStatement &query) {
+void CubridParser::lockingRead(ModelStatement &query) {
   if (!eat("FOR")) return;
   ModelRowLock lock;
   lock.origin.begin = previous().range.begin;

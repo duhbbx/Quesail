@@ -73,7 +73,7 @@ bool Parser::mySqlSelectIntoAhead() const {
           context_.options.extension == SqlExtension::None && at("INTO")) ||
          mysqlFileOutputAhead();
 }
-MySqlIntoPlacement Parser::mySqlSelectDestination(SelectStatement &query, MySqlIntoPlacement placement) {
+MySqlIntoPlacement Parser::mySqlSelectDestination(ModelStatement &query, MySqlIntoPlacement placement) {
   if (query.mysqlSelectInto || query.mysqlFileOutput)
     fail("a result can have only one INTO destination", DiagnosticCode::InvalidQueryShape);
   if ((query.valuesQuery || query.tableQuery != TableQuerySyntax::None) &&
@@ -108,7 +108,7 @@ MySqlIntoPlacement Parser::mySqlSelectDestination(SelectStatement &query, MySqlI
   query.mysqlSelectInto = std::move(into);
   return placement;
 }
-void Parser::mysqlSelectFileOutput(SelectStatement &query, MySqlFileOutputPlacement placement) {
+void Parser::mysqlSelectFileOutput(ModelStatement &query, MySqlFileOutputPlacement placement) {
   if (query.mysqlFileOutput) fail("SELECT accepts only one file output clause");
   auto output = std::make_shared<MySqlFileOutput>();
   output->placement = placement;
@@ -125,10 +125,10 @@ void Parser::mysqlSelectFileOutput(SelectStatement &query, MySqlFileOutputPlacem
   output->origin.end = previous().range.end;
   query.mysqlFileOutput = std::move(output);
 }
-Statement Parser::mysqlLoadStatement() {
+ModelStatement Parser::mysqlLoadStatement() {
   expect("LOAD");
   expect("DATA");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::MySqlLoadData;
   auto load = std::make_shared<MySqlLoadData>();
   if (eat("LOW_PRIORITY")) load->priority = MySqlLoadPriority::Low;
@@ -174,8 +174,10 @@ Statement Parser::mysqlLoadStatement() {
           field.userVariable = take().value;
         } else {
           noteTableColumn(target);
+          const auto column = namePart();
           field.column = statement.columns.size();
-          statement.columns.push_back(namePart());
+          statement.columns.push_back(canon(column));
+          statement.parseOrigins.ensure().columns.push_back(column.range);
         }
         fields.push_back(std::move(field));
       } while (eat(","));

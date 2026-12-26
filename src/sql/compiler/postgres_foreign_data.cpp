@@ -45,12 +45,12 @@ std::vector<PgForeignOption> Parser::postgresForeignOptions(bool edit) {
   return options;
 }
 
-Statement Parser::postgresForeignDataStatement() {
+ModelStatement Parser::postgresForeignDataStatement() {
   using Action = PgForeignDataAction;
   using Object = PgForeignDataObject;
   using Principal = PgRoleReferenceKind;
   using Filter = PgForeignTableFilter;
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresForeignData;
   auto command = std::make_shared<ModelPgForeignData>();
   statement.postgresForeignData = command;

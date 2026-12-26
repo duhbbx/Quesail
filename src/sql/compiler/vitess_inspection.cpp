@@ -114,7 +114,7 @@ std::string_view vitessExplainName(VitessExplainMode mode) {
   return explainModes[static_cast<std::size_t>(mode)];
 }
 
-std::optional<Statement> VitessParser::vitessShow() {
+std::optional<ModelStatement> VitessParser::vitessShow() {
   const auto begin = current().range.begin;
   // Inspect the full phrase before consuming SHOW so MySQL inspection remains available.
   std::size_t length = 0;
@@ -125,7 +125,7 @@ std::optional<Statement> VitessParser::vitessShow() {
   if (form == std::end(showForms)) return {};
   for (std::size_t index = 0; index < length; ++index) take();
 
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Inspect;
   auto command = std::make_shared<ModelVitessShow>();
   command->kind = form->kind;
@@ -163,7 +163,7 @@ std::optional<Statement> VitessParser::vitessShow() {
   return result;
 }
 
-Statement VitessParser::vitessExplain() {
+ModelStatement VitessParser::vitessExplain() {
   const auto prefix = take();
   auto command = std::make_shared<VitessExplain>();
   const auto &tokens = context_.tokens;
@@ -189,7 +189,7 @@ Statement VitessParser::vitessExplain() {
       statementToExplain.kind != StatementKind::Update && statementToExplain.kind != StatementKind::Delete)
     fail("VEXPLAIN requires SELECT, INSERT, REPLACE, UPDATE, or DELETE");
   command->origin = {prefix.range.begin, previous().range.end};
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   result.source = storeQuery(std::move(statementToExplain));
   result.vitessExplain = std::move(command);

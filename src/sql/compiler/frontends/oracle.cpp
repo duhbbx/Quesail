@@ -61,7 +61,7 @@ ExprId OracleParser::postfix(ExprId base) {
   return base;
 }
 
-std::optional<Statement> OracleParser::dialectStatement() {
+std::optional<ModelStatement> OracleParser::dialectStatement() {
   if (context_.options.extension != SqlExtension::None &&
       context_.options.extension != SqlExtension::OceanBaseOracle)
     return std::nullopt;
@@ -484,7 +484,7 @@ ExprId Parser::oracleListAgg(QualifiedName name, std::size_t begin) {
 }
 // Native Oracle uses the same error logging production on four writes.
 // For MERGE it precedes RETURNING, for the other three it follows it.
-void Parser::oracleErrorLogging(Statement &statement) {
+void Parser::oracleErrorLogging(ModelStatement &statement) {
   if (context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) return;
   const auto offer = [&](const char *word) {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
@@ -500,10 +500,11 @@ void Parser::oracleErrorLogging(Statement &statement) {
   expect("ERRORS");
   offer("INTO");
   if (eat("INTO")) {
-    log.table = referencedName(NameCompletionKind::Table);
-    if (log.table.size() > 2)
+    const auto table = referencedName(NameCompletionKind::Table);
+    if (table.size() > 2)
       fail("LOG ERRORS INTO accepts only a local [schema.]table");
-    log.tableOrigin = {log.table.front().range.begin, log.table.back().range.end};
+    log.table = canon(table);
+    log.tableOrigin = {table.front().range.begin, table.back().range.end};
   }
   if (eat("(")) {
     log.tag = expression();
@@ -521,12 +522,12 @@ void Parser::oracleErrorLogging(Statement &statement) {
   log.origin.end = previous().range.end;
 }
 
-Statement Parser::defaultPackageStatement() {
+ModelStatement Parser::defaultPackageStatement() {
   fail("package syntax requires the Oracle frontend",DiagnosticCode::UnsupportedSyntax);
 }
-Statement OracleParser::packageStatement() { return compatiblePackageStatement(); }
+ModelStatement OracleParser::packageStatement() { return compatiblePackageStatement(); }
 
-Statement Parser::compatiblePackageStatement() {
+ModelStatement Parser::compatiblePackageStatement() {
   CstSpanGuard pkgCst(*this, cst::SyntaxKind::PackageSpec, current().range.begin);
   const bool edb = context_.options.extension == SqlExtension::EdbAdvancedServer;
   const auto packageType = [&] {
@@ -540,7 +541,7 @@ Statement Parser::compatiblePackageStatement() {
     type.origin.end = previous().range.end;
     return type;
   };
-  Statement result;
+  ModelStatement result;
   result.kind=StatementKind::Package;
   auto package=std::make_shared<ModelPackage>();
   package->drop=eat("DROP");
@@ -816,7 +817,7 @@ ModelTable OracleParser::dialectRowSource() {
   source.sourceRange = {begin, previous().range.end};
   return source;
 }
-void OracleParser::hierarchyClause(SelectStatement &s) {
+void OracleParser::hierarchyClause(ModelStatement &s) {
   if (!at("START") && !at("CONNECT")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::OracleHierarchyClause, current().range.begin);
   auto &hierarchy = s.hierarchy.emplace();
@@ -857,7 +858,7 @@ ExprId OracleParser::paginationExpression() {
   requireScalar(root);
   return root;
 }
-void OracleParser::pagination(SelectStatement &s) {
+void OracleParser::pagination(ModelStatement &s) {
   if ((at("OFFSET") || at("FETCH")) && !context_.options.oracleAtLeast(12))
     fail("Oracle OFFSET and FETCH require Oracle 12c or later", DiagnosticCode::UnsupportedVersion);
   const auto complete = [&](std::initializer_list<const char *> alternatives, bool value = false) {
@@ -871,10 +872,10 @@ void OracleParser::pagination(SelectStatement &s) {
   if (eat("OFFSET")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     complete({"NULL"}, true);
-    s.limit.offset = paginationExpression();
+    s.offset = paginationExpression();
     complete({"ROWS", "ROW"});
     if (!eat("ROW")) expect("ROWS");
-    s.limit.syntax = LimitSyntax::Fetch;
+    s.limitSyntax = LimitSyntax::Fetch;
     complete({"FETCH FIRST", "FETCH NEXT"});
   }
   if (eat("FETCH")) {
@@ -883,12 +884,12 @@ void OracleParser::pagination(SelectStatement &s) {
     if (!eat("FIRST")) expect("NEXT");
     complete({"ROWS", "ROW", "NULL"}, true);
     if (at("ROW") || at("ROWS")) {
-      s.limit.count = node(ExprKind::Number, current().range, "1", {}, {});
+      s.limit = node(ExprKind::Number, current().range, "1", {}, {});
     } else {
-      s.limit.count = paginationExpression();
+      s.limit = paginationExpression();
       complete({"ROWS", "ROW", "PERCENT"});
       if (eat("PERCENT")) {
-        s.limit.unit = RowLimitUnit::Percent;
+        s.limitUnit = RowLimitUnit::Percent;
         complete({"ROWS", "ROW"});
       }
     }
@@ -897,17 +898,17 @@ void OracleParser::pagination(SelectStatement &s) {
     if (eat("WITH")) {
       complete({"TIES"});
       expect("TIES");
-      s.limit.withTies = true;
+      s.limitWithTies = true;
     } else {
       expect("ONLY");
     }
-    s.limit.syntax = LimitSyntax::Fetch;
+    s.limitSyntax = LimitSyntax::Fetch;
   }
   if (at("OFFSET") || at("FETCH"))
     fail(std::string(context_.options.extension == SqlExtension::Dameng ? "Dameng" : "Oracle") +
          " row limiting requires OFFSET before a single FETCH clause");
 }
-void OracleParser::lockingRead(SelectStatement &s) {
+void OracleParser::lockingRead(ModelStatement &s) {
   if (!at("FOR")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
   syntaxNode();

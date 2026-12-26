@@ -14,7 +14,7 @@
 #include <charconv>
 #include <set>
 namespace quesail::sql::compiler {
-std::optional<Statement> PostgreSQLParser::dialectStatement() {
+std::optional<ModelStatement> PostgreSQLParser::dialectStatement() {
   if (auto ext = extendedDdlStatement()) return ext;
   const bool allowPackages = context_.options.extension == SqlExtension::HighGo ||
                              context_.options.extension == SqlExtension::OpenGauss ||
@@ -66,7 +66,7 @@ bool PostgreSQLParser::sessionStatementAhead() const {
   return at("TO", offset + 1) || at("=", offset + 1) ||
          (nameCompletionProbe_ && next < tokens_.size() && tokens_[next].range.begin == nameCompletionProbe_->offset);
 }
-Statement PostgreSQLParser::sessionStatement() {
+ModelStatement PostgreSQLParser::sessionStatement() {
   if (at("LISTEN") || at("NOTIFY") || at("UNLISTEN")) return notificationStatement();
   const auto stmtBegin = current().range.begin;
   std::optional<PgRuntimeSetting::SystemOptions> system;
@@ -112,16 +112,16 @@ Statement PostgreSQLParser::sessionStatement() {
     const auto name = referencedName(NameCompletionKind::Schema);
     if (name.size() != 1 || (current().kind != TokenKind::End && !at(";")))
       fail("MonetDB SET SCHEMA requires one unqualified schema identifier");
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::UseSchema;
-    statement.useSchema = name.front();
+    statement.useSchema = canon(name.front());
     return statement;
   }
   if (!system && !at(".", offset + 1) && (asciiUpper(parameter.value) == "SEARCH_PATH" ||
       (set && at("SCHEMA", offset) && !at("TO", offset + 1) && !at("=", offset + 1))))
     return searchPathStatement();
 
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresRuntimeSetting;
   CstSpanGuard rsCst(*this, cst::SyntaxKind::PostgresRuntimeSettingStatement, stmtBegin);
   auto setting = std::make_shared<PgRuntimeSetting>();
@@ -282,9 +282,9 @@ Statement PostgreSQLParser::sessionStatement() {
   }
   return statement;
 }
-Statement PostgreSQLParser::notificationStatement() {
+ModelStatement PostgreSQLParser::notificationStatement() {
   const auto cstBegin = current().range.begin;
-  Statement statement;
+  ModelStatement statement;
   auto notification = std::make_shared<BasicPgNotification<std::string>>();
   if (eat("LISTEN")) statement.kind = StatementKind::PostgresListen;
   else if (eat("NOTIFY")) statement.kind = StatementKind::PostgresNotify;
@@ -348,9 +348,9 @@ PgSettingValue PostgreSQLParser::runtimeSettingValue(bool zone) {
   value.origin.end = previous().range.end;
   return value;
 }
-Statement PostgreSQLParser::searchPathStatement() {
+ModelStatement PostgreSQLParser::searchPathStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::PostgresSearchPathStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresSearchPath;
   auto setting = std::make_shared<PgSearchPath>();
   statement.postgresSearchPath = setting;
@@ -402,9 +402,9 @@ Statement PostgreSQLParser::searchPathStatement() {
   } while (eat(","));
   return statement;
 }
-Statement PostgreSQLParser::triggerStatement() {
+ModelStatement PostgreSQLParser::triggerStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Trigger;
   auto trigger = std::make_shared<ModelTrigger>();
   auto native = std::make_shared<BasicPostgresTrigger<std::string, std::vector<std::string>>>();
@@ -634,13 +634,13 @@ bool PostgreSQLParser::optionBoolean() {
   take();
   return word == "TRUE" || word == "ON";
 }
-Statement Parser::defaultCopyStatement() {
+ModelStatement Parser::defaultCopyStatement() {
   fail("COPY requires the PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
-Statement PostgreSQLParser::copyStatement() {
+ModelStatement PostgreSQLParser::copyStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::CopyStatement, current().range.begin);
   expect("COPY");
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Copy;
   auto copy = std::make_shared<ModelCopy>();
   const auto offer = [&](std::initializer_list<const char *> words) {
@@ -820,14 +820,14 @@ std::optional<Diagnostic> copyOptionError(const ModelCopy &options, SourceRange 
     return invalid("COPY NULL marker cannot contain a delimiter, quote, or line break");
   return {};
 }
-Statement Parser::defaultVacuumStatement() {
+ModelStatement Parser::defaultVacuumStatement() {
   fail("VACUUM syntax is only modeled for PostgreSQL", DiagnosticCode::UnsupportedSyntax);
 }
-Statement PostgreSQLParser::vacuumStatement() {
+ModelStatement PostgreSQLParser::vacuumStatement() {
   const auto cstBegin = current().range.begin; const bool analyze = eat("ANALYZE") || eat("ANALYSE");
   CstSpanGuard cst(*this, analyze ? cst::SyntaxKind::PostgresAnalyzeStatement : cst::SyntaxKind::VacuumStatement, cstBegin);
   if (!analyze) expect("VACUUM");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = analyze ? StatementKind::PostgresAnalyze : StatementKind::Vacuum;
   auto vacuum = std::make_shared<ModelVacuum>();
   using Kind = VacuumOptionKind;
@@ -1124,7 +1124,7 @@ ExprId PostgreSQLParser::paginationValue(bool restricted) {
     fail("FETCH and OFFSET ROWS require a primary expression, parentheses or a signed numeric literal");
   return value;
 }
-void PostgreSQLParser::selectPrefix(SelectStatement &s) {
+void PostgreSQLParser::selectPrefix(ModelStatement &s) {
   if (!hooks_.query.dialectRowSourceAhead) {
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool {
       const auto &self = static_cast<const PostgreSQLParser &>(p);
@@ -1153,8 +1153,9 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
           [&]() { return self.expression(); },
           [&](ExprId e) { self.requireScalar(e); },
           [&](ModelExpression e) { return self.node(std::move(e)); },
-          [&](Statement &&q) { return self.storeQuery(std::move(q)); },
-          [&](Statement &q, Relation r) { return self.relation(q, std::move(r)); },
+          [&](ExprId id) -> const ModelExpression & { return self.astExpr(id); },
+          [&](ModelStatement &&q) { return self.storeQuery(std::move(q)); },
+          [&](ModelStatement &q, ModelRelation r) { return self.relation(q, std::move(r)); },
           [&](bool t) { return self.alias(t); },
           [&]() { self.syntaxNode(); }, self.cstRecorder_,
       };
@@ -1166,7 +1167,7 @@ void PostgreSQLParser::selectPrefix(SelectStatement &s) {
     fail("DISTINCT ON requires dialect-specific row selection rules", DiagnosticCode::UnsupportedSyntax);
   distinctOnClause(s);
 }
-void PostgreSQLParser::pagination(SelectStatement &s) {
+void PostgreSQLParser::pagination(ModelStatement &s) {
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, current().range.begin);
   const auto note = [&](bool value, std::vector<std::string> choices) {
     if (!completionNameAhead() ||
@@ -1184,29 +1185,29 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
           at("%", 1) && (cursor_ + 2 >= tokens_.size() || tokens_[cursor_ + 2].kind == TokenKind::End ||
                          at(";", 2) || at(")", 2) || at("OFFSET", 2) ||
                          at("UNION", 2) || at("INTERSECT", 2) || at("EXCEPT", 2) || at("ORDER", 2))) {
-        s.limit.count = primary();
+        s.limit = primary();
         take();
       } else {
-        s.limit.count = paginationValue();
+        s.limit = paginationValue();
       }
       if (context_.options.extension == SqlExtension::DuckDb) (void)(eat("%") || eat("PERCENT"));
       if (context_.options.extension == SqlExtension::OpenGauss && eat(",")) {
-        s.limit.offset = s.limit.count;
-        s.limit.count = paginationValue();
+        s.offset = s.limit;
+        s.limit = paginationValue();
       }
     }
-    s.limit.syntax = LimitSyntax::LimitOffset;
+    s.limitSyntax = LimitSyntax::LimitOffset;
     return true;
   };
   const auto offset = [&] {
     if (!eat("OFFSET")) return;
     if (nameCompletionProbe_) note(true, {"NULL"});
     const auto begin=cursor_;
-    s.limit.offset = paginationValue();
-    if ((at("ROW") || at("ROWS")) && !paginationPrimary(begin,s.limit.offset))
+    s.offset = paginationValue();
+    if ((at("ROW") || at("ROWS")) && !paginationPrimary(begin,s.offset))
       fail("OFFSET ROWS requires a primary or parenthesized expression");
     if (!eat("ROW")) eat("ROWS");
-    if (s.limit.syntax == LimitSyntax::None) s.limit.syntax = LimitSyntax::LimitOffset;
+    if (s.limitSyntax == LimitSyntax::None) s.limitSyntax = LimitSyntax::LimitOffset;
   };
   if (limit()) {
     offset();
@@ -1219,13 +1220,13 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
     if (!eat("FIRST")) expect("NEXT");
     if (nameCompletionProbe_) note(true, {"ROW ONLY", "ROWS ONLY", "NULL"});
     const bool omitted=(at("ROW") || at("ROWS")) && (at("ONLY",1) || at("WITH",1));
-    s.limit.count=omitted?node(ExprKind::Number,current().range,"1",{}, {}):paginationValue(true);
+    s.limit=omitted?node(ExprKind::Number,current().range,"1",{}, {}):paginationValue(true);
     if (nameCompletionProbe_) note(false, {"ROW", "ROWS"});
     if (!eat("ROW")) expect("ROWS");
     const auto ties = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresFetchWithTies);
     const auto suggestTies = [&] {
       return ties == FeatureStatus::Available && !s.orderBy.empty() &&
-             astExpr(s.limit.count).kind != ExprKind::Null &&
+             astExpr(s.limit).kind != ExprKind::Null &&
              std::none_of(s.rowLocks.begin(), s.rowLocks.end(), [](const auto &lock) {
                return lock.wait == RowLockWait::SkipLocked;
              });
@@ -1244,14 +1245,14 @@ void PostgreSQLParser::pagination(SelectStatement &s) {
       if (ties == FeatureStatus::RequiresNewerVersion)
         fail("FETCH WITH TIES requires PostgreSQL 13 or later", DiagnosticCode::UnsupportedVersion);
       expect("TIES");
-      s.limit.withTies = true;
+      s.limitWithTies = true;
     }
     else expect("ONLY");
-    s.limit.syntax=LimitSyntax::Fetch;
-    if (!s.limit.offset) offset();
+    s.limitSyntax=LimitSyntax::Fetch;
+    if (!s.offset) offset();
   }
 }
-void PostgreSQLParser::queryTail(SelectStatement &s) {
+void PostgreSQLParser::queryTail(ModelStatement &s) {
   if (at("FOR") && rowLockGrammar(context_.dialect, context_.options).keyStrengths) {
     Parser::lockingRead(s);
     pagination(s);
@@ -1260,7 +1261,7 @@ void PostgreSQLParser::queryTail(SelectStatement &s) {
     Parser::queryTail(s);
   }
 }
-void PostgreSQLParser::lockingRead(SelectStatement &s) {
+void PostgreSQLParser::lockingRead(ModelStatement &s) {
   const auto grammar = rowLockGrammar(context_.dialect, context_.options);
   if (!grammar.keyStrengths) return;
   if (at("FOR") && at("READ", 1)) {

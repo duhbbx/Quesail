@@ -5,7 +5,7 @@
 #include <array>
 
 namespace quesail::sql::compiler {
-std::optional<Statement> MySqlNdbParser::dialectStatement() {
+std::optional<ModelStatement> MySqlNdbParser::dialectStatement() {
   using Object = MySqlNdbStorageObject;
   using Option = MySqlNdbStorageOption;
   const bool create = at("CREATE"), alter = at("ALTER"), drop = at("DROP");
@@ -85,7 +85,7 @@ std::optional<Statement> MySqlNdbParser::dialectStatement() {
       disk->parameters.push_back({option, value, {begin, previous().range.end}});
     }
   }
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::MySqlNdbStorage;
   result.mysqlNdbDisk = std::move(disk);
   return result;
@@ -135,7 +135,7 @@ bool MySqlNdbParser::alterDialectTableOption(ModelDdl &ddl) {
   return customTableOption(ddl) || mysqlEngineOrCommentOption(ddl);
 }
 
-void MySqlNdbParser::finishDialectStatement(Statement &statement) {
+void MySqlNdbParser::finishDialectStatement(ModelStatement &statement) {
   if (!statement.ddl || statement.ddl->object != ObjectKind::Table ||
       !mysqlNdbEngine(statement.ddl->engine) ||
       (statement.kind != StatementKind::Create && statement.kind != StatementKind::Alter)) return;

@@ -10,8 +10,8 @@ bool MySQLParser::sessionStatementAhead() const {
   return at("NAMES", 1) || at("CHARSET", 1) || (at("CHARACTER", 1) && at("SET", 2));
 }
 
-Statement MySQLParser::sessionStatement() {
-  Statement statement;
+ModelStatement MySQLParser::sessionStatement() {
+  ModelStatement statement;
   statement.kind = StatementKind::MySqlSetVariables;
   auto targets = std::make_shared<std::vector<MySqlSetTarget>>();
   expect("SET");
@@ -241,7 +241,7 @@ ExprId MySQLParser::specializedValue() {
   return Parser::specializedValue();
 }
 
-std::optional<Statement> MySQLParser::extendedMySqlStatement() {
+std::optional<ModelStatement> MySQLParser::extendedMySqlStatement() {
   if (context_.options.extension != SqlExtension::None) return std::nullopt;
   if (!nameCompletionProbe_ && at("CREATE")) {
     std::size_t pOff = 1;

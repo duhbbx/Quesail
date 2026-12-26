@@ -435,6 +435,7 @@ struct Db2MergeSignal {
 template <class Name> struct BasicFirebirdUpsert {
   std::vector<Name> matching;
   SourceRange origin, matchingOrigin;
+  std::vector<SourceRange> matchingOrigins = {};
 };
 template<class Name>struct BasicMergeClause {
   MergeMatch match=MergeMatch::Matched;
@@ -448,8 +449,8 @@ template<class Name>struct BasicMergeClause {
   std::optional<Db2MergeSignal> db2Signal;
   std::optional<Db2BusinessPortion> db2BusinessPortion;
   SourceRange origin;
+  std::vector<SourceRange> columnOrigins = {};
 };
-using MergeClause=BasicMergeClause<NamePart>;
 using ModelMergeClause=BasicMergeClause<std::string>;
 enum class InsertSource { None, Values, Query, DefaultValues, Assignments };
 enum class ConflictSort { Unspecified, Ascending, Descending };
@@ -468,20 +469,9 @@ struct NativeUpsert {
   SourceRange origin;
   std::optional<std::uint64_t> partition;
 };
-struct ConflictClause {
-  enum class Action { None, Nothing, Update, DuplicateKey, Select, DuplicateKeyNothing };
-  Action action = Action::None;
-  std::vector<ConflictTarget<QualifiedName>> targets;
-  std::optional<NamePart> constraint;
-  ExprId targetWhere = 0, where = 0;
-  std::vector<Assignment> assignments;
-  std::optional<NamePart> rowAlias; // MySQL VALUES / SET AS new.
-  std::vector<NamePart> columnAliases;
-  std::optional<RowLockStrength> selectLock;
-  SourceRange origin, actionRange;
-};
-constexpr bool isDuplicateKeyAction(ConflictClause::Action action) {
-  return action == ConflictClause::Action::DuplicateKey || action == ConflictClause::Action::DuplicateKeyNothing;
+enum class ConflictAction { None, Nothing, Update, DuplicateKey, Select, DuplicateKeyNothing };
+constexpr bool isDuplicateKeyAction(ConflictAction action) {
+  return action == ConflictAction::DuplicateKey || action == ConflictAction::DuplicateKeyNothing;
 }
 // Explicit binary relation tree; table indices refer to the statement's leaf
 // pool.
@@ -553,23 +543,6 @@ template<class Name> struct BasicQuestDbTimeJoin {
   std::vector<Key> sameNameKeys;
   std::optional<QuestDbJoinTolerance> tolerance;
   SourceRange origin;
-};
-struct Relation {
-  RelationId left = 0, right = 0;
-  std::size_t table = 0;
-  JoinKind join = JoinKind::First;
-  ExprId condition = 0;
-  bool natural = false;
-  bool lateral = false;
-  bool implicitLateral = false;
-  bool fixedOrder = false;
-  std::vector<NamePart> usingColumns;
-  SourceRange range;
-  bool comma = false;
-  bool explicitLateral = false;
-  std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
-  std::optional<BasicQuestDbTimeJoin<NamePart>> questDbTimeJoin;
-  std::optional<ClickHouseJoinModifiers> clickHouseJoin;
 };
 enum class ObjectKind {
   Table, View, Index, Schema, Database, Sequence, MaterializedView, TableGroup,

@@ -40,7 +40,7 @@ bool EmbeddedJavaParser::ctasColumnListAhead() const {
   return false;
 }
 
-bool EmbeddedJavaParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool EmbeddedJavaParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("AS") && !ctasColumnListAhead())) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   if (at("(")) {
@@ -62,7 +62,7 @@ bool EmbeddedJavaParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
   return true;
 }
 
-Statement HsqlDbParser::dialectExplain() {
+ModelStatement HsqlDbParser::dialectExplain() {
   return h2Explain();
 }
 
@@ -223,7 +223,7 @@ bool HsqlDbParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-bool HsqlDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool HsqlDbParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || (!at("ADD") && !at("DROP"))) return false;
   const bool add = at("ADD");
   if (!at("PERIOD", 1) && !at("SYSTEM", 1)) return false;
@@ -265,7 +265,7 @@ bool HsqlDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-void HsqlDbParser::validateDialectStatement(const Statement &statement) {
+void HsqlDbParser::validateDialectStatement(const ModelStatement &statement) {
   if (!statement.ddl || statement.ddl->object != ObjectKind::Table) return;
   const auto &ddl = *statement.ddl;
   const auto report = [&](SourceRange origin, std::string message) {
@@ -442,21 +442,21 @@ void validateHsqlDbHistoricalBounds(Compilation &compilation) {
   }
 }
 
-void HsqlDbParser::selectPrefix(SelectStatement &query) {
+void HsqlDbParser::selectPrefix(ModelStatement &query) {
   if (eat("TOP")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-    query.limit.count = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::Top;
+    query.limit = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::Top;
   } else if (eat("LIMIT")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-    query.limit.offset = Parser::limitValue();
-    query.limit.count = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::HsqlPrefix;
+    query.offset = Parser::limitValue();
+    query.limit = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::HsqlPrefix;
   }
 }
 
-void HsqlDbParser::pagination(SelectStatement &query) {
-  if (query.limit.syntax != LimitSyntax::None && (at("LIMIT") || at("OFFSET") || at("FETCH")))
+void HsqlDbParser::pagination(ModelStatement &query) {
+  if (query.limitSyntax != LimitSyntax::None && (at("LIMIT") || at("OFFSET") || at("FETCH")))
     fail("HyperSQL SELECT can have only one row limit", DiagnosticCode::InvalidQueryShape);
   if (at("LIMIT")) {
     limitOffset(query, true, false);
@@ -464,15 +464,15 @@ void HsqlDbParser::pagination(SelectStatement &query) {
   }
   if (eat("OFFSET")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-    query.limit.offset = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::Fetch;
+    query.offset = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
     offsetFetch(query, false);
-    if (query.limit.withTies) fail("HyperSQL FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
+    if (query.limitWithTies) fail("HyperSQL FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
     return;
   }
   offsetFetch(query, false);
-  if (query.limit.withTies) fail("HyperSQL FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
+  if (query.limitWithTies) fail("HyperSQL FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
 }
 
 std::pair<std::string, int> HsqlDbParser::binaryOperator() const {
@@ -480,12 +480,12 @@ std::pair<std::string, int> HsqlDbParser::binaryOperator() const {
   return Parser::binaryOperator();
 }
 
-Statement DerbyParser::triggerStatement() {
+ModelStatement DerbyParser::triggerStatement() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
   auto trigger = std::make_shared<ModelTrigger>();
   auto derby = std::make_shared<BasicDerbyTrigger<std::string>>();
   trigger->derby = derby;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Trigger;
   result.trigger = trigger;
   trigger->drop = eat("DROP");
@@ -679,7 +679,7 @@ ModelTable DerbyParser::dialectRowSource() {
   return source;
 }
 
-std::optional<Statement> DerbyParser::dialectStatement() {
+std::optional<ModelStatement> DerbyParser::dialectStatement() {
   if ((at("CREATE") || at("DROP")) && at("TRIGGER", 1)) return Parser::triggerStatement();
   if (at("DECLARE") && at("CURSOR", 2)) fail("Derby cursor names are assigned by JDBC");
   if (at("SET") && at("SQLID", 1)) fail("Derby SET SQLID requires CURRENT");
@@ -689,7 +689,7 @@ std::optional<Statement> DerbyParser::dialectStatement() {
     take();
     if (!eat("CURRENT") || !eat("SQLID")) expect("SCHEMA");
     eat("=");
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::UseSchema;
     if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("USER");
     if (eat("USER")) {
@@ -700,13 +700,13 @@ std::optional<Statement> DerbyParser::dialectStatement() {
       statement.arguments.push_back(primary());
     } else if (current().kind == TokenKind::String) {
       const auto schema = take();
-      statement.useSchema = NamePart{schema.value, true, schema.range};
+      statement.useSchema = canon(NamePart{schema.value, true, schema.range});
     } else {
       const auto schema = referencedName(NameCompletionKind::Schema);
       if (schema.size() != 1) fail("Derby SET SCHEMA expects an unqualified schema name");
-      statement.useSchema = schema.front();
+      statement.useSchema = canon(schema.front());
     }
-    if (statement.useSchema && statement.useSchema->text.empty())
+    if (statement.useSchema && statement.useSchema->empty())
       fail("Derby schema name must be nonempty");
     return statement;
   }
@@ -716,7 +716,7 @@ std::optional<Statement> DerbyParser::dialectStatement() {
   expect("GLOBAL");
   expect("TEMPORARY");
   expect("TABLE");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Create;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Table;
@@ -763,7 +763,7 @@ std::optional<Statement> DerbyParser::dialectStatement() {
   return statement;
 }
 
-void DerbyParser::validateDialectStatement(const Statement &statement) {
+void DerbyParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.ddl && (statement.ddl->ifExists || statement.ddl->ifNotExists))
     fail("Derby DDL does not support IF EXISTS or IF NOT EXISTS", DiagnosticCode::UnsupportedSyntax);
 }
@@ -783,17 +783,17 @@ void DerbyParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> 
   type.modifiers.emplace_back("FOR BIT DATA");
 }
 
-void DerbyParser::pagination(SelectStatement &query) {
+void DerbyParser::pagination(ModelStatement &query) {
   offsetFetch(query, false);
-  if (query.limit.withTies) fail("Derby FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
+  if (query.limitWithTies) fail("Derby FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
 }
 
-void DerbyParser::queryTail(SelectStatement &query) {
+void DerbyParser::queryTail(ModelStatement &query) {
   pagination(query);
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
-  BasicDerbyCursorClause<NamePart> cursor;
+  BasicDerbyCursorClause<std::string> cursor;
   cursor.origin.begin = current().range.begin;
   if (eat("FOR")) {
     offer({"UPDATE", "READ ONLY", "FETCH ONLY"});
@@ -804,7 +804,7 @@ void DerbyParser::queryTail(SelectStatement &query) {
         do {
           syntaxNode();
           if (query.tables.size() == 1) noteTableColumn(query.tables.front());
-          cursor.columns.push_back(namePart());
+          cursor.columns.push_back(canon(namePart()));
           if (at(".")) fail("Derby FOR UPDATE OF requires unqualified column names");
         } while (eat(","));
       }

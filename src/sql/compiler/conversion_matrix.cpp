@@ -1243,7 +1243,7 @@ bool applyCanonicalUpsertMatrix(ModelStatement &q,
   if (pgOrSqliteSrc && pgOrSqliteDst && !q.conflicts.empty() && q.insertSource != InsertSource::DefaultValues) {
     bool supported = q.conflicts.size() == 1 || dialectConversionTraits(target).supportsSqliteMaintenance;
     for (const auto &arm : q.conflicts) {
-      if (arm.action == ConflictClause::Action::Select || !arm.constraint.empty()) {
+      if (arm.action == ConflictAction::Select || !arm.constraint.empty()) {
         supported = false;
         break;
       }
@@ -1265,7 +1265,7 @@ bool applyCanonicalUpsertMatrix(ModelStatement &q,
 
   // Case 2: PostgreSQL / SQLite ON CONFLICT DO NOTHING -> MySQL INSERT IGNORE
   if (pgOrSqliteSrc && isMySqlFamilyTarget(target) && q.conflicts.size() == 1 &&
-      q.conflicts.front().action == ConflictClause::Action::Nothing &&
+      q.conflicts.front().action == ConflictAction::Nothing &&
       !q.conflicts.front().where && q.conflicts.front().constraint.empty() &&
       q.modifiers.empty()) {
     q.conflicts.clear();
@@ -1284,7 +1284,7 @@ bool applyCanonicalUpsertMatrix(ModelStatement &q,
     if (ignoreIt != q.modifiers.end()) {
       q.modifiers.erase(ignoreIt);
       ModelConflict conflict;
-      conflict.action = ConflictClause::Action::Nothing;
+      conflict.action = ConflictAction::Nothing;
       conflict.origin = q.origin;
       q.conflicts.push_back(std::move(conflict));
       fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "upsert",
@@ -1297,14 +1297,14 @@ bool applyCanonicalUpsertMatrix(ModelStatement &q,
 
   // Case 4: PostgreSQL / SQLite ON CONFLICT (...) DO UPDATE SET ... -> MySQL ON DUPLICATE KEY UPDATE ...
   if (pgOrSqliteSrc && isMySqlFamilyTarget(target) && q.conflicts.size() == 1 &&
-      q.conflicts.front().action == ConflictClause::Action::Update &&
+      q.conflicts.front().action == ConflictAction::Update &&
       !q.conflicts.front().where && !q.conflicts.front().targetWhere &&
       q.conflicts.front().constraint.empty()) {
     auto &arm = q.conflicts.front();
     const bool usesExcluded = std::any_of(arm.assignments.begin(), arm.assignments.end(),
         [&](const Assignment &a) { return exprUsesExcluded(q, a.value); });
     if (!usesExcluded && !arm.assignments.empty()) {
-      arm.action = ConflictClause::Action::DuplicateKey;
+      arm.action = ConflictAction::DuplicateKey;
       arm.targets.clear();
       arm.incomingTable.reset();
       fidelityEntries.push_back({FidelityLevel::Approximate, statementNumber, "upsert",

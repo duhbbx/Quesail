@@ -111,7 +111,7 @@ BasicTableIndex<std::string> SqlServerCorpusExtensions::inlineIndex(Parser &p, c
   return index;
 }
 
-bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<Statement> &out) {
+bool SqlServerCorpusExtensions::extendedDdl(Parser &p, std::optional<ModelStatement> &out) {
   if (p.at("DBCC") || p.at("CHECKPOINT") || p.at("RECONFIGURE") || p.at("SHUTDOWN")) {
     out = DialectAstParser::parseMaintenance(p);
     return true;

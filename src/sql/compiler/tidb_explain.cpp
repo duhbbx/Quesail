@@ -19,8 +19,8 @@ bool Parser::tiDbExplainAhead() const {
          at("INSERT", 1) || at("REPLACE", 1) || at("UPDATE", 1) || at("DELETE", 1) ||
          queryAhead(1);
 }
-Statement Parser::tiDbExplain() {
-  Statement result;
+ModelStatement Parser::tiDbExplain() {
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   auto &command = result.tiDbExplain.emplace();
   command.origin.begin = take().range.begin;

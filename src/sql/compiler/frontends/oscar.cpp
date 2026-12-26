@@ -2,7 +2,7 @@
 
 namespace quesail::sql::compiler {
 
-std::optional<Statement> OscarParser::dialectStatement() {
+std::optional<ModelStatement> OscarParser::dialectStatement() {
   if (!at("CREATE") || !at("TABLESPACE", 1)) return {};
   const auto begin = take().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::OracleStorageStatement, begin);
@@ -22,7 +22,7 @@ std::optional<Statement> OscarParser::dialectStatement() {
   if (at("AUTOEXTEND")) file.autoextend = oracleFileAutoextend();
   storage->files.push_back(std::move(file));
   storage->origin = {begin, previous().range.end};
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::OracleStorage;
   statement.oracleStorage = std::move(storage);
   return statement;

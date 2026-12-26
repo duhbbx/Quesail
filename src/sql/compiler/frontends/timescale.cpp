@@ -2,7 +2,7 @@
 #include "../dialect_ast_parser.hpp"
 
 namespace quesail::sql::compiler {
-std::optional<Statement> TimescaleDbParser::dialectStatement() {
+std::optional<ModelStatement> TimescaleDbParser::dialectStatement() {
   if (at("ANALYZE") || at("ANALYSE")) return DialectAstParser::parseMaintenance(*this);
   if (at("ALTER") && at("INDEX", 1)) return DialectAstParser::parseAdminDdl(*this);
   if (at("SELECT") || at("WITH")) {

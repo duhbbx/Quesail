@@ -71,19 +71,19 @@ NamePart CqlParser::keyspaceName(NameCompletionKind completion) {
   return key;
 }
 
-std::optional<Statement> CqlParser::dialectStatement() {
+std::optional<ModelStatement> CqlParser::dialectStatement() {
   if ((at("CREATE") && (at("INDEX", 1) || (at("CUSTOM", 1) && at("INDEX", 2)))) ||
       (at("DROP") && at("INDEX", 1))) return indexStatement();
   if (eat("USE")) {
     CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UseSchemaStatement, previous().range.begin);
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::UseSchema;
-    statement.useSchema = keyspaceName(NameCompletionKind::Schema);
+    statement.useSchema = canon(keyspaceName(NameCompletionKind::Schema));
     return statement;
   }
   if (!at("KEYSPACE", 1) || (!at("CREATE") && !at("ALTER") && !at("DROP"))) return {};
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Schema;
   const auto begin = current().range.begin;
@@ -243,7 +243,7 @@ CqlKeyspaceSpec CqlParser::keyspaceOptions(bool requireReplication) {
   return spec;
 }
 
-void CqlParser::validateDialectStatement(const Statement &statement) {
+void CqlParser::validateDialectStatement(const ModelStatement &statement) {
   if (!statement.ddl || statement.ddl->object != ObjectKind::Table) return;
   const auto &ddl = *statement.ddl;
   if (ddl.name.size() <= 2) return;

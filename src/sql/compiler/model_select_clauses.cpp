@@ -794,43 +794,43 @@ bool lowerCstStatementHeader(Compilation &c, cst::StatementRef stmt, ModelSelect
 }
 
 std::optional<SourceRange> selectStarProjectionRange(
-    const Compilation &c, const SelectStatement &s, cst::StatementRef cstStmt) {
-  if (!cstStmt) cstStmt = findCstStatementByRange(c, s.range);
+    const Compilation &c, const ParsedProgram &parsed, const ModelStatement &s, cst::StatementRef cstStmt) {
+  if (!cstStmt) cstStmt = findCstStatementByRange(c, s.origin);
   if (cstStmt) {
     if (auto r = cstStarProjectionRange(cstStmt)) return r;
     if (cstStmt.selectClause() && cstStmt.selectClause()->itemList()) return std::nullopt;
   }
   for (const auto &projection : s.projections) {
-    const auto &value = syntaxExpr(c, projection.expression);
+    const auto &value = parsed.expression(projection.expression);
     if (value.kind == ExprKind::Star) return value.origin;
   }
   return std::nullopt;
 }
 
 std::optional<StatementKind> sourceStatementKind(
-    const Compilation &c, const SelectStatement &s, cst::StatementRef cstStmt) {
-  if (!cstStmt) cstStmt = findCstStatementByRange(c, s.range);
+    const Compilation &c, const ParsedProgram &parsed, const ModelStatement &s, cst::StatementRef cstStmt) {
+  if (!cstStmt) cstStmt = findCstStatementByRange(c, s.origin);
   if (cstStmt) {
     if (auto k = cstSourceStatementKind(cstStmt)) return k;
   }
   if (!s.source) return std::nullopt;
-  return syntaxQuery(c, s.source).kind;
+  return parsed.query(s.source).kind;
 }
 
 bool trinoUnnestConditionIsTrue(
-    const Compilation &c, ExprId condition, SourceRange *outRange,
+    const Compilation &c, const ParsedProgram &parsed, ExprId condition, SourceRange *outRange,
     cst::JoinClauseRef cstJoin) {
   if (cstJoin) {
     if (auto ok = cstTrinoUnnestJoinIsOnTrue(cstJoin, outRange)) return *ok;
   }
-  const auto &on = syntaxExpr(c, condition);
+  const auto &on = parsed.expression(condition);
   if (outRange) *outRange = on.origin;
   return on.kind == ExprKind::Boolean && asciiUpper(on.value) == "TRUE";
 }
 
 std::optional<SourceRange> directLimitCountRange(
-    const Compilation &c, QueryId queryId, cst::StatementRef cstStmt) {
-  if (!cstStmt) cstStmt = findCstStatementByRange(c, syntaxQuery(c, queryId).range);
+    const Compilation &c, const ParsedProgram &parsed, QueryId queryId, cst::StatementRef cstStmt) {
+  if (!cstStmt) cstStmt = findCstStatementByRange(c, parsed.query(queryId).origin);
   if (cstStmt) {
     if (auto lim = cstStmt.limitClause()) {
       bool skippedLead = false;
@@ -850,13 +850,13 @@ std::optional<SourceRange> directLimitCountRange(
       if (auto lead = lim->leadToken()) return lead.textRange();
     }
   }
-  if (const auto limit = syntaxQuery(c, queryId).limit.count)
-    return syntaxExpr(c, limit).origin;
+  if (const auto limit = parsed.query(queryId).limit)
+    return parsed.expression(limit).origin;
   return std::nullopt;
 }
 
 void lowerSelectStatementHeader(
-    Compilation &c, const SelectStatement &s, ModelSelect &m,
+    Compilation &c, const ParsedProgram &parsed, const ModelStatement &s, ModelSelect &m,
     const CatalogSnapshot *catalog, const NameResolutionContext &names,
     std::size_t loweringDepth,
     const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal,
@@ -878,7 +878,7 @@ void lowerSelectStatementHeader(
     m.mySqlQueryGroup = s.mySqlQueryGroup;
     m.mariaDbDual = s.mariaDbDual;
     if (m.mariaDbDual) {
-      if (const auto starRange = selectStarProjectionRange(c, s, cstStmt))
+      if (const auto starRange = selectStarProjectionRange(c, parsed, s, cstStmt))
         c.report(DiagnosticCode::InvalidQueryShape, *starRange, "MariaDB DUAL does not expose table columns");
     }
     m.iotDbRead = s.iotDbRead;
@@ -917,7 +917,7 @@ void lowerSelectStatementHeader(
     }
     if (s.damengExplain) {
       m.damengExplain = *s.damengExplain;
-      if (s.source && m.damengExplain->structured && sourceStatementKind(c, s, cstStmt) == StatementKind::Merge)
+      if (s.source && m.damengExplain->structured && sourceStatementKind(c, parsed, s, cstStmt) == StatementKind::Merge)
         c.report(DiagnosticCode::InvalidQueryShape, m.damengExplain->origin,
                  "Dameng MERGE requires the text EXPLAIN form");
     }
@@ -963,7 +963,7 @@ void lowerSelectStatementHeader(
     m.olapNamespace = s.olapNamespace;
     if (m.olapNamespace) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     if (s.useSchema) {
-      m.useSchema = identifier(c, *s.useSchema);
+      m.useSchema = *s.useSchema;
       if (dialectSemanticTraits(c.dialect).isH2 || dialectSemanticTraits(c.dialect).isMonetDb || dialectSemanticTraits(c.dialect).isSqlServer ||
           dialectSemanticTraits({c.dialect, c.options.extension}).isNativeMySql)
         m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
@@ -1081,7 +1081,7 @@ void lowerSelectStatementHeader(
       const auto &mode = *s.sqlServerTriggerMode;
       if (catalog && !mode.relation.empty() && catalog->current() &&
           catalog->tableLookupComplete(names, mode.relation) && !catalog->findTable(names, mode.relation))
-        c.report(DiagnosticCode::UnknownTable, mode.relationOrigin.end > mode.relationOrigin.begin ? mode.relationOrigin : s.range,
+        c.report(DiagnosticCode::UnknownTable, mode.relationOrigin.end > mode.relationOrigin.begin ? mode.relationOrigin : s.origin,
                  "SQL Server trigger target was not found in the supplied catalog");
       m.sqlServerTriggerMode = mode;
       m.transactionEffect = TransactionEffect::TransactionalDdl;
@@ -1101,7 +1101,7 @@ void lowerSelectStatementHeader(
     if (s.transaction) {
       const auto &control = *s.transaction;
       if (dialectSemanticTraits(c.dialect).isMonetDb && control.access == TransactionAccess::ReadOnly)
-        c.report(DiagnosticCode::InvalidQueryShape, s.range, "MonetDB does not support read-only transactions");
+        c.report(DiagnosticCode::InvalidQueryShape, s.origin, "MonetDB does not support read-only transactions");
       m.transaction = control;
       m.transactionEffect = TransactionEffect::ExplicitControl;
     }
@@ -1113,12 +1113,7 @@ void lowerSelectStatementHeader(
     m.valuesQuery = s.valuesQuery;
     m.db2Read = s.db2Read;
     if (s.derbyCursor) {
-      const auto &written = *s.derbyCursor;
-      auto &cursor = m.derbyCursor.emplace();
-      cursor.mode = written.mode;
-      cursor.isolation = written.isolation;
-      cursor.origin = written.origin;
-      for (const auto &column : written.columns) cursor.columns.push_back(identifier(c, column));
+      m.derbyCursor = *s.derbyCursor;
     }
     m.sapAseIsolation = s.sapAseIsolation;
     if (m.sapAseIsolation && (loweringDepth != 1 || s.sqlServerOutput))
@@ -1139,32 +1134,25 @@ void lowerSelectStatementHeader(
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "row locking cannot be applied to a set operation or VALUES");
     if (!m.rowLocks.empty() && dialectSemanticTraits(c.dialect).isOracle &&
-        c.options.extension != SqlExtension::Dameng && s.limit.syntax != LimitSyntax::None)
+        c.options.extension != SqlExtension::Dameng && s.limitSyntax != LimitSyntax::None)
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "Oracle FOR UPDATE cannot be combined with OFFSET or FETCH in the 19c baseline");
     m.sqlServerValueConstructor = s.sqlServerValueConstructor;
     m.sqlServerQueryHints = s.sqlServerQueryHints;
-    m.routine = qualified(c, s.routine);
+    m.routine = s.routine;
     m.damengCall = s.damengCall;
     m.oracleRoutineLink = s.oracleRoutineLink;
     m.sourceFile = c.source.name();
-    m.origin = s.range;
+    m.origin = s.origin;
     m.insertSource = s.insertSource;
     m.identityOverride = s.identityOverride;
-    if (s.firebirdUpsert)
-      m.firebirdUpsert = BasicFirebirdUpsert<std::string>{
-          qualified(c, s.firebirdUpsert->matching), s.firebirdUpsert->origin, s.firebirdUpsert->matchingOrigin};
+    m.firebirdUpsert = s.firebirdUpsert;
     m.firebirdReturning = s.firebirdReturning;
     m.modifiers = s.modifiers;
-    for (const auto &col : s.columns)
-      m.columns.push_back(identifier(c, col));
+    m.columns = s.columns;
     m.h2Replace = s.h2Replace;
-    if (s.h2MergeKeys) {
-      auto &keys = m.h2MergeKeys.emplace();
-      for (const auto &key : *s.h2MergeKeys) keys.push_back(identifier(c, key));
-    }
-    for (const auto &target : s.deleteTargets)
-      m.deleteTargets.push_back(qualified(c, target));
+    m.h2MergeKeys = s.h2MergeKeys;
+    m.deleteTargets = s.deleteTargets;
 }
 
 } // namespace quesail::sql::compiler::model_detail

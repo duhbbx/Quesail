@@ -199,7 +199,7 @@ void CockroachParser::indexStorage(ModelDdl &ddl, CockroachIndexSyntax &index) {
     cstRecorder_->recordSpan(cst::SyntaxKind::StorageClause, {cstBegin, previous().range.end});
 }
 
-bool CockroachParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool CockroachParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   if (ddl.orReplace || ddl.temporary || ddl.unlogged || ddl.globalTemporary)
     fail("CockroachDB CREATE INDEX 不接受替换、临时或无日志修饰符");
@@ -347,7 +347,7 @@ void CockroachParser::commentDialectTarget(ModelDdl &ddl) {
   ddl.cockroachIndex = std::move(index);
 }
 
-bool CockroachParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool CockroachParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return false;
   auto index = std::make_shared<CockroachIndexSyntax>();
   index->origin = ddl.nameOrigin;
@@ -496,7 +496,7 @@ Parser::DmlGrammar CockroachParser::dmlGrammar() const {
 bool CockroachParser::historicalReadAhead() const {
   return at("AS") && at("OF", 1) && at("SYSTEM", 2);
 }
-void CockroachParser::lockingRead(SelectStatement &query) {
+void CockroachParser::lockingRead(ModelStatement &query) {
   if (query.systemTime && at("FOR") && !at("READ", 1))
     fail("AS OF SYSTEM TIME is read-only and does not accept locking reads", DiagnosticCode::InvalidQueryShape);
   PostgreSQLParser::lockingRead(query);
@@ -566,12 +566,12 @@ ExprId CockroachParser::historicalTimestamp() {
   requireScalar(value);
   return value;
 }
-void CockroachParser::historicalReadClause(SelectStatement &query) {
+void CockroachParser::historicalReadClause(ModelStatement &query) {
   if (!query.tables.empty() && Parser::historicalReadAhead())
     query.systemTime = historicalTimestamp();
 }
 
-std::optional<Statement> CockroachParser::dialectStatement() {
+std::optional<ModelStatement> CockroachParser::dialectStatement() {
   if (at("EXPLAIN")) {
     std::size_t off = 1;
     if (at("(", off)) {
@@ -628,7 +628,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
   }
   if (at("EXPORT") && at("INTO", 1)) {
     CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectDataTransferStatement, current().range.begin);
-    Statement stmt;
+    ModelStatement stmt;
     stmt.kind = StatementKind::DialectDataTransfer;
     ModelDialectDataTransfer ast;
     ast.kind = DialectDataTransferKind::DuckDbCopy;
@@ -656,7 +656,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
       take();
     }
     ast.origin.end = previous().range.end;
-    stmt.range = ast.origin;
+    stmt.origin = ast.origin;
     stmt.setExt<ModelDialectDataTransfer>(std::move(ast));
     return stmt;
   }

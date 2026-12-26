@@ -54,9 +54,9 @@ ModelTable parsePostgresGraphTable(PostgresGraphTableOps &ops) {
              DiagnosticCode::UnsupportedSyntax);
   }
 
-  Statement inner;
+  ModelStatement inner;
   inner.kind = StatementKind::Select;
-  inner.range.begin = start;
+  inner.origin.begin = start;
   std::vector<ExprId> predicates;
   const std::size_t maxPatterns = std::max<std::size_t>(16, std::min<std::size_t>(128, ops.context.options.limits.columnsPerQuery));
 
@@ -72,7 +72,7 @@ ModelTable parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     const auto tableIndex = inner.tables.size();
     inner.tables.push_back(std::move(tbl));
 
-    Relation leaf;
+    ModelRelation leaf;
     leaf.table = tableIndex;
     leaf.join = JoinKind::First;
     leaf.range = span;
@@ -80,7 +80,7 @@ ModelTable parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     if (inner.from == 0) {
       inner.from = leafId;
     } else {
-      Relation join;
+      ModelRelation join;
       join.left = inner.from;
       join.right = leafId;
       join.join = JoinKind::Cross;
@@ -209,8 +209,8 @@ ModelTable parsePostgresGraphTable(PostgresGraphTableOps &ops) {
     if (!inner.where) {
       inner.where = pred;
     } else {
-      const auto begin = compilationExpr(ops.context, inner.where).origin.begin;
-      const auto end = compilationExpr(ops.context, pred).origin.end;
+      const auto begin = ops.expr(inner.where).origin.begin;
+      const auto end = ops.expr(pred).origin.end;
       inner.where = ops.node(makeExpr(ExprKind::Binary, {begin, end}, "AND", {}, {inner.where, pred}));
     }
   }
@@ -237,7 +237,7 @@ ModelTable parsePostgresGraphTable(PostgresGraphTableOps &ops) {
   if (ops.cstRecorder && colsEnd > colsBegin) {
     ops.cstRecorder->recordSpan(cst::SyntaxKind::ColumnDefList, {colsBegin, colsEnd});
   }
-  inner.range.end = colsEnd;
+  inner.origin.end = colsEnd;
 
   ops.expect(")");
 

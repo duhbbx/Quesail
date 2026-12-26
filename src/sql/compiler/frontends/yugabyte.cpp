@@ -6,11 +6,11 @@ namespace quesail::sql::compiler {
 bool YugabyteParser::dialectExplainAhead() const {
   return at("EXPLAIN") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::YugabyteExplain);
 }
-Statement YugabyteParser::dialectExplain() {
+ModelStatement YugabyteParser::dialectExplain() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   return postgresExplain();
 }
-std::optional<Statement> YugabyteParser::dialectStatement() {
+std::optional<ModelStatement> YugabyteParser::dialectStatement() {
   if (at("GRANT") || at("REVOKE"))
     return DialectAstParser::parseGrantRevoke(*this);
   if (at("ANALYZE") || at("ANALYSE") ||

@@ -52,7 +52,7 @@ void Parser::sqlServerTablePlacement(ModelDdl &ddl) {
   placement.origin.end = previous().range.end;
 }
 
-Statement Parser::sqlServerPartitionDdl() {
+ModelStatement Parser::sqlServerPartitionDdl() {
   const auto begin = current().range.begin;
   const bool create = eat("CREATE");
   const bool alter = !create && eat("ALTER");
@@ -143,7 +143,7 @@ Statement Parser::sqlServerPartitionDdl() {
     spec->action = scheme ? PartitionAction::DropScheme : PartitionAction::DropFunction;
   }
   spec->origin = {begin, previous().range.end};
-  Statement statement;
+  ModelStatement statement;
   statement.kind = create ? StatementKind::Create : alter ? StatementKind::Alter : StatementKind::Drop;
   statement.sqlServerPartitionDdl = std::move(spec);
   return statement;

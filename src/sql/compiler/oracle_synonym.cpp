@@ -15,10 +15,10 @@ bool Parser::oracleSynonymAhead() const {
   return at("SYNONYM", offset);
 }
 
-Statement Parser::oracleSynonymStatement() {
+ModelStatement Parser::oracleSynonymStatement() {
   using Action = OracleSynonymAction;
   using Sharing = OracleSynonymSharing;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::OracleSynonym;
   auto synonym = std::make_shared<ModelOracleSynonym>();
   result.oracleSynonym = synonym;

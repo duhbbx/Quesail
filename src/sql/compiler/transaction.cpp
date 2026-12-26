@@ -150,9 +150,9 @@ void Parser::transactionCharacteristics(ModelTransaction &control, bool start) {
                     "AS OF SYSTEM TIME cannot be combined with READ WRITE");
 }
 
-Statement Parser::transactionStatement() {
+ModelStatement Parser::transactionStatement() {
   CstSpanGuard txGuard(*this, cst::SyntaxKind::TransactionClause, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Transaction;
   auto &control = statement.transaction.emplace();
   const auto tx = dialectTransactionTraits(context_.dialect);

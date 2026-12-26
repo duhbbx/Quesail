@@ -38,7 +38,7 @@ void VitessParser::vindexOptions(ModelVitessVSchema &command) {
   } while (eat(","));
 }
 
-Statement VitessParser::alterVSchema() {
+ModelStatement VitessParser::alterVSchema() {
   using Action = VitessVSchemaAction;
   auto command = std::make_shared<ModelVitessVSchema>();
   const auto rawTexts = [](const QualifiedName &parts) {
@@ -93,7 +93,7 @@ Statement VitessParser::alterVSchema() {
   }
   if (current().kind != TokenKind::End && !at(";")) fail("unexpected clause in ALTER VSCHEMA");
   command->origin.end = previous().range.end;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Alter;
   result.vitessVSchema = std::move(command);
   return result;

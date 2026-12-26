@@ -167,10 +167,10 @@ ModelTable SparkSqlParser::dialectRowSource() {
     return source;
   }
   if (at("VALUES") && at("(", 1)) {
-    Statement values;
-    source.sourceRange.begin = values.range.begin = current().range.begin;
+    ModelStatement values;
+    source.sourceRange.begin = values.origin.begin = current().range.begin;
     valueRows(values);
-    values.range.end = previous().range.end;
+    values.origin.end = previous().range.end;
     source.query = storeQuery(std::move(values));
     if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
     if (!source.alias.empty() && eat("(")) {
@@ -183,16 +183,16 @@ ModelTable SparkSqlParser::dialectRowSource() {
     return source;
   }
   if (at("VALUES") && !at("(", 1) && context_.options.extension != SqlExtension::Hive) {
-    Statement values;
+    ModelStatement values;
     values.valuesQuery = true;
-    source.sourceRange.begin = values.range.begin = current().range.begin;
+    source.sourceRange.begin = values.origin.begin = current().range.begin;
     take();
     do {
       auto item = expression();
       requireScalar(item);
       values.rows.push_back({item});
     } while (eat(","));
-    values.range.end = previous().range.end;
+    values.origin.end = previous().range.end;
     source.query = storeQuery(std::move(values));
     if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
     if (!source.alias.empty() && eat("(")) {
@@ -228,7 +228,7 @@ ModelTable SparkSqlParser::dialectRowSource() {
   return source;
 }
 
-void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
+void SparkSqlParser::afterSelectFrom(ModelStatement &query) {
   const bool hive = context_.options.extension == SqlExtension::Hive;
   while (at("LATERAL") && at("VIEW", 1)) {
     const auto begin = take().range.begin;
@@ -253,7 +253,7 @@ void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
     auto mg = std::make_shared<ModelSparkGenerator>();
     mg->syntax = {canonicalNames(context_.dialect, view->function), view->kind, view->site, std::move(view->arguments), view->outer, view->outerFunction, view->origin};
     source.sparkGenerator = std::move(mg);
-    Relation leaf;
+    ModelRelation leaf;
     leaf.table = query.tables.size();
     leaf.range = source.sourceRange;
     const auto join = source.join;
@@ -263,7 +263,7 @@ void SparkSqlParser::afterSelectFrom(SelectStatement &query) {
       query.from = right;
       continue;
     }
-    Relation apply;
+    ModelRelation apply;
     apply.left = query.from;
     apply.right = right;
     apply.join = join;

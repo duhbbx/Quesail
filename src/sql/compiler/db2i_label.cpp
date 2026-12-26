@@ -7,7 +7,7 @@
 
 namespace quesail::sql::compiler {
 
-Statement Db2iParser::labelStatement() {
+ModelStatement Db2iParser::labelStatement() {
   auto label = std::make_shared<ModelDb2iLabel>();
   label->origin.begin = current().range.begin;
   expect("LABEL");
@@ -51,7 +51,7 @@ Statement Db2iParser::labelStatement() {
   label->origin.end = previous().range.end;
   label->tableOrigin = {rawTable.front().range.begin, rawTable.back().range.end};
   label->table = canon(rawTable);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Comment;
   statement.db2iLabel = std::move(label);
   return statement;

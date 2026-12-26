@@ -11,11 +11,11 @@ bool Parser::postgresRoleAhead() const {
           (at("USER", 1) && !(at("MAPPING", 2) && at("FOR", 3))));
 }
 
-Statement Parser::postgresRoleStatement() {
+ModelStatement Parser::postgresRoleStatement() {
   using Action = PgRoleAction;
   using Kind = PgRoleReferenceKind;
   using Membership = PgRoleMembership;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::PostgresRole;
   auto role = std::make_shared<ModelPgRole>();
   result.postgresRole = role;

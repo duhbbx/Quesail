@@ -7,7 +7,7 @@ ModelTable Parser::defaultDialectRowSource() {
   fail("unsupported dialect row source", DiagnosticCode::UnsupportedSyntax);
 }
 
-RelationId Parser::relation(Statement &s, Relation r) {
+RelationId Parser::relation(ModelStatement &s, ModelRelation r) {
   if (syntaxNodes_ + astExprCount() + astQueryCount() >=
       context_.options.limits.nodes)
     fail("relation node limit exceeded", DiagnosticCode::ResourceLimit);
@@ -120,8 +120,8 @@ ModelTable Parser::postgresFunctionSource(PostgresRowFunction kind) {
     expect(")");
   }
   if (source.alias.empty()) setTableAlias(source, context_.dialect, defaultName);
-  Statement rows;
-  rows.range=location;
+  ModelStatement rows;
+  rows.origin=location;
   ModelProjection row{call, canonicalIdentifier(context_.dialect, field.text, field.quoted)};
   row.aliasOrigin = field.range;
   rows.projections = {std::move(row)};
@@ -264,7 +264,7 @@ ModelTable Parser::finishPostgresTableFunction(ModelTable source,
   source.postgresTableFunction = std::move(function);
   return source;
 }
-RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
+RelationId Parser::tableFactor(ModelStatement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
   std::optional<NamePart> prefixAlias;
   if (context_.options.extension == SqlExtension::DuckDb && s.kind == StatementKind::Select &&
       nameToken() && at(":", 1)) {
@@ -300,7 +300,7 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     auto root = joinedTable(s, aliases ? 0 : preceding, aliases ? &groupAliases : nullptr);
     while (eat(",")) {
       const auto next = tableFactor(s, preceding, aliases ? &groupAliases : nullptr);
-      Relation cross;
+      ModelRelation cross;
       cross.left = root;
       cross.right = next;
       cross.join = JoinKind::Cross;
@@ -407,13 +407,13 @@ RelationId Parser::tableFactor(Statement &s, RelationId preceding, std::unordere
     source.lateralOuter = preceding;
   if (cstRecorder_ && source.sourceRange.end > source.sourceRange.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, source.sourceRange);
-  Relation r;
+  ModelRelation r;
   r.table = s.tables.size();
   r.range = source.sourceRange;
   s.tables.push_back(std::move(source));
   return relation(s, std::move(r));
 }
-RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
+RelationId Parser::joinedTable(ModelStatement &s, RelationId preceding, std::unordered_set<std::string> *aliases) {
   auto left = tableFactor(s, preceding, aliases);
   auto &head = s.relations[left - 1];
   if (s.kind == StatementKind::Select && !head.left) {
@@ -428,10 +428,10 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
     if (auto source = dialectLateralJoin()) {
       source->lateralLeft = left;
       source->lateralOuter = preceding;
-      Relation leaf;
+      ModelRelation leaf;
       leaf.table = s.tables.size();
       leaf.range = source->sourceRange;
-      Relation joined;
+      ModelRelation joined;
       joined.left = left;
       joined.right = relation(s, std::move(leaf));
       joined.join = source->join;
@@ -443,7 +443,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       left = relation(s, std::move(joined));
       continue;
     }
-    Relation r;
+    ModelRelation r;
     JoinKind kind;
     bool apply = false;
     bool positional = false;
@@ -636,7 +636,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           const auto innerJoinBegin = current().range.begin;
           auto innerKind = nestedJoinStart();
           if (!innerKind) break;
-          Relation inner;
+          ModelRelation inner;
           inner.left = r.right;
           inner.right = tableFactor(s, preceding, aliases);
           inner.join = *innerKind;
@@ -650,7 +650,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
           } else if (eat("USING")) {
             const auto usingBegin = previous().range.begin;
             expect("(");
-            do { inner.usingColumns.push_back(namePart()); } while (eat(","));
+            do { const auto col = namePart(); inner.usingColumns.push_back(canon(col)); inner.usingOrigins.push_back(col.range); } while (eat(","));
             expect(")");
             if (cstRecorder_ && previous().range.end > usingBegin)
               cstRecorder_->recordSpan(cst::SyntaxKind::UsingClause, {usingBegin, previous().range.end});
@@ -777,7 +777,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
       do {
         auto col = namePart();
         if (dialectParserTraits(context_.dialect).hasSnowflakeParserRules && eat(".")) col = namePart();
-        r.usingColumns.push_back(std::move(col));
+        r.usingOrigins.push_back(col.range); r.usingColumns.push_back(canon(col));
       } while (eat(","));
       expect(")");
       if (cstRecorder_ && previous().range.end > usingBegin)
@@ -818,7 +818,7 @@ RelationId Parser::joinedTable(Statement &s, RelationId preceding, std::unordere
   }
   return left;
 }
-void Parser::fromClause(Statement &s) {
+void Parser::fromClause(ModelStatement &s) {
   std::unordered_set<std::string> rangeAliases;
   auto *aliases = syntaxDialectTraits(context_.dialect).isGoogleSql || context_.options.extension == SqlExtension::Redshift
       ? &rangeAliases : nullptr;
@@ -829,7 +829,7 @@ void Parser::fromClause(Statement &s) {
          at("LIMIT") || at("OFFSET") || at("FETCH") || at("UNION") || at("INTERSECT") ||
          at("EXCEPT") || at(";") || at(")") || current().kind == TokenKind::End))
       break;
-    Relation r;
+    ModelRelation r;
     r.left = left;
     const auto firstRightTable = s.tables.size();
     try {

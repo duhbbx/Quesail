@@ -496,11 +496,11 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
   }
   for (const auto &arm : sql.conflicts) {
     if (isDuplicateKeyAction(arm.action))
-      child(arm.action == ConflictClause::Action::DuplicateKeyNothing ?
+      child(arm.action == ConflictAction::DuplicateKeyNothing ?
             "ON DUPLICATE KEY UPDATE NOTHING" : "ON DUPLICATE KEY UPDATE", arm.origin);
-    else if (arm.action == ConflictClause::Action::Select) child("ON CONFLICT DO SELECT", arm.origin);
-    else if (arm.action != ConflictClause::Action::None)
-      child(arm.action == ConflictClause::Action::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
+    else if (arm.action == ConflictAction::Select) child("ON CONFLICT DO SELECT", arm.origin);
+    else if (arm.action != ConflictAction::None)
+      child(arm.action == ConflictAction::Nothing ? "ON CONFLICT DO NOTHING" : "ON CONFLICT DO UPDATE", arm.origin);
   }
   for (const auto &branch : sql.mergeClauses) {
     std::string label = branch.match == MergeMatch::Matched ? "WHEN MATCHED" :

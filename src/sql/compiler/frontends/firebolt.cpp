@@ -56,7 +56,7 @@ void FireboltParser::tableStorePrefix(ModelDdl &ddl) {
   layout.kindOrigin = keyword.range;
 }
 
-bool FireboltParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool FireboltParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.temporary || ddl.unlogged || ddl.orReplace || ddl.name.size() > 3)
     fail("Firebolt CREATE TABLE expects a managed table name");
@@ -172,7 +172,7 @@ ExprId FireboltParser::storageParameter() {
   fail("expected a Firebolt storage option literal or identifier");
 }
 
-bool FireboltParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool FireboltParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("PRIMARY", 1) || !at("INDEX", 2) ||
       (!at("SET") && !at("DROP"))) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);

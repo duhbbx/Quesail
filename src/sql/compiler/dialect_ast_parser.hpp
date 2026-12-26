@@ -9,19 +9,19 @@
 namespace quesail::sql::compiler {
 
 struct DialectAstParser {
-  static Statement parseAdminDdl(Parser &p);
+  static ModelStatement parseAdminDdl(Parser &p);
   static SchemaParseResult tryParseSchemaBackedDdl(const std::vector<Token> &tokens, std::size_t startIdx = 0);
-  static void parseAlterDialectDdl(Parser &p, Statement &s, const ModelDdl &d);
-  static Statement parseGrantRevoke(Parser &p);
-  static Statement parseMaintenance(Parser &p);
-  static Statement parseSession(Parser &p);
-  static Statement parseDataTransfer(Parser &p);
-  static Statement parseExtendedInsert(Parser &p);
-  static Statement parseExtendedUpdate(Parser &p);
-  static Statement parseDialectDelete(Parser &p);
-  static Statement parseDynamicExec(Parser &p);
-  static Statement parseDialectExplain(Parser &p);
-  static Statement parseRoutineBlock(Parser &p, bool isPackage = false);
+  static void parseAlterDialectDdl(Parser &p, ModelStatement &s, const ModelDdl &d);
+  static ModelStatement parseGrantRevoke(Parser &p);
+  static ModelStatement parseMaintenance(Parser &p);
+  static ModelStatement parseSession(Parser &p);
+  static ModelStatement parseDataTransfer(Parser &p);
+  static ModelStatement parseExtendedInsert(Parser &p);
+  static ModelStatement parseExtendedUpdate(Parser &p);
+  static ModelStatement parseDialectDelete(Parser &p);
+  static ModelStatement parseDynamicExec(Parser &p);
+  static ModelStatement parseDialectExplain(Parser &p);
+  static ModelStatement parseRoutineBlock(Parser &p, bool isPackage = false);
 
   static QualifiedName parseQualifiedTarget(Parser &p);
   static std::vector<DialectDdlClause> parseStructuredClauses(Parser &p);

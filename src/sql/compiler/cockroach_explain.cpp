@@ -50,9 +50,9 @@ std::string_view cockroachExplainError(const CockroachExplain &explain) {
 bool CockroachParser::dialectExplainAhead() const {
   return at("EXPLAIN") && hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::CockroachExplain);
 }
-Statement CockroachParser::dialectExplain() {
+ModelStatement CockroachParser::dialectExplain() {
   expect("EXPLAIN");
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   auto &explain = result.cockroachExplain.emplace();
   const bool fingerprint = featureStatus(context_.dialect, context_.options, SqlFeature::CockroachExplainFingerprint) ==
@@ -134,10 +134,10 @@ Statement CockroachParser::dialectExplain() {
     fail("EXPLAIN requires a query, write or supported DDL statement", DiagnosticCode::UnsupportedSyntax);
   }
   if (explain.mode == Mode::Ddl && !source.ddl)
-    context_.report(DiagnosticCode::InvalidQueryShape, source.range,
+    context_.report(DiagnosticCode::InvalidQueryShape, source.origin,
                     "EXPLAIN (DDL) requires a declarative schema change");
   if (explain.mode == Mode::Fingerprint)
-    explain.fingerprintSource = std::make_shared<const std::string>(context_.source.slice(source.range));
+    explain.fingerprintSource = std::make_shared<const std::string>(context_.source.slice(source.origin));
   result.source = astAddQuery(std::move(source));
   return result;
 }

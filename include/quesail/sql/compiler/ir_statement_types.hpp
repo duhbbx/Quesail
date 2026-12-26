@@ -24,6 +24,7 @@ template<class Qualified,class Column,class OutputProjection> struct BasicOutput
   std::vector<Column> columns;
   std::vector<OutputProjection> projections;
   SourceRange origin, tableOrigin;
+  std::vector<SourceRange> columnOrigins = {};
 };
 enum class DmlRowVersion { Old, New };
 template<class Name> struct PostgresReturning {

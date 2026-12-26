@@ -2,7 +2,7 @@
 
 namespace quesail::sql::compiler {
 
-std::optional<Statement> MariaDbOracleParser::dialectStatement() {
+std::optional<ModelStatement> MariaDbOracleParser::dialectStatement() {
   if (at("DROP")) {
     if (at("PACKAGE", 1)) return compatiblePackageStatement();
     if (at("PROCEDURE", 1) || at("FUNCTION", 1)) return std::nullopt;
@@ -56,7 +56,7 @@ void MariaDbOracleParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::s
     }
 }
 
-void MariaDbOracleParser::afterSelectFrom(SelectStatement &statement) {
+void MariaDbOracleParser::afterSelectFrom(ModelStatement &statement) {
   for (const auto &table : statement.tables) {
     if (table.name.size() != 1 || table.nameFrontQuoted ||
         asciiUpper(table.name.front()) != "DUAL") continue;

@@ -65,37 +65,6 @@ SourcePosition SourceBuffer::position(std::size_t offset) const {
       std::upper_bound(lines_.begin(), lines_.end(), offset) - lines_.begin();
   return {static_cast<std::size_t>(line), offset - lines_[line - 1] + 1};
 }
-ParseArena::ParseArena() : expressions_(1) {}
-ExprId ParseArena::add(ModelExpression node) {
-  expressions_.push_back(std::move(node));
-  return static_cast<ExprId>(expressions_.size() - 1);
-}
-ModelExpression &ParseArena::mutableExpression(ExprId id) { return expressions_.at(id); }
-const ModelExpression &ParseArena::expression(ExprId id) const {
-  return expressions_.at(id);
-}
-QueryId ParseArena::addQuery(SelectStatement query) {
-  queries_.push_back(std::move(query));
-  return static_cast<QueryId>(queries_.size());
-}
-const SelectStatement &ParseArena::query(QueryId id) const {
-  return queries_.at(id - 1);
-}
-ParseArena &ensureParseArena(Compilation &c) {
-  if (!c.parseArena_) c.parseArena_ = std::make_shared<ParseArena>();
-  return *c.parseArena_;
-}
-const ParseArena *tryParseArena(const Compilation &c) noexcept {
-  return c.parseArena_.get();
-}
-const ParseArena &requireParseArena(const Compilation &c) {
-  if (!c.parseArena_)
-    throw std::logic_error("ParseArena has already been released or was never allocated");
-  return *c.parseArena_;
-}
-void releaseParseArena(Compilation &c) noexcept {
-  c.parseArena_.reset();
-}
 Compilation::Compilation(Dialect d, std::string sql, LanguageOptions o,
                          std::string file)
     : dialect(d), options(o), source(std::move(sql), std::move(file)) {
@@ -651,7 +620,6 @@ std::unique_ptr<Compilation> parseSyntaxWithCstEvents(
   } catch (const CompilationAborted &) {
     out->syntaxValid = false;
   }
-  releaseParseArena(*out);
   return out;
 }
 
@@ -661,15 +629,5 @@ void NameResolutionContext::configureSqlServerQueryNames(Dialect engine, const L
       options.sqlServerCaseSensitiveIdentifiers.has_value())
     sqlServerQueryCaseSensitive = options.sqlServerCaseSensitiveIdentifiers;
 }
-const ModelExpression &compilationExpr(const Compilation &c, ExprId id) { return requireParseArena(c).expression(id); }
-ExprId compilationAddExpr(Compilation &c, ModelExpression node) { return ensureParseArena(c).add(std::move(node)); }
-const ModelExpression &Parser::astExpr(ExprId id) const { return requireParseArena(context_).expression(id); }
-ModelExpression &Parser::astExprMut(ExprId id) { return ensureParseArena(context_).mutableExpression(id); }
-ExprId Parser::astAddExpr(ModelExpression node) { return ensureParseArena(context_).add(std::move(node)); }
-const SelectStatement &Parser::astQuery(QueryId id) const { return requireParseArena(context_).query(id); }
-SelectStatement &Parser::astQueryMut(QueryId id) { return ensureParseArena(context_).queries_.at(id - 1); }
-QueryId Parser::astAddQuery(SelectStatement query) { return ensureParseArena(context_).addQuery(std::move(query)); }
-std::size_t Parser::astExprCount() const { const auto *a = tryParseArena(context_); return a ? a->size() : 0; }
-std::size_t Parser::astQueryCount() const { const auto *a = tryParseArena(context_); return a ? a->queryCount() : 0; }
 
 } // namespace quesail::sql::compiler

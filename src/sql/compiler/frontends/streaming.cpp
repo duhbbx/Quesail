@@ -8,7 +8,7 @@ std::pair<std::string, int> RisingWaveParser::binaryOperator() const {
   return PostgresFamilyMixin<RisingWaveParser>::binaryOperator();
 }
 
-std::optional<Statement> RisingWaveParser::dialectStatement() {
+std::optional<ModelStatement> RisingWaveParser::dialectStatement() {
   if (at("EXPLAIN")) return DialectAstParser::parseDialectExplain(*this);
   if (at("DESCRIBE") || at("DESC") || at("SHOW")) return DialectAstParser::parseSession(*this);
   if (at("SET") && !at("TRANSACTION", 1) && !at("CONSTRAINTS", 1))

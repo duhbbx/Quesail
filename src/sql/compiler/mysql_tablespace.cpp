@@ -32,7 +32,7 @@ std::uint64_t Parser::mySqlStorageParameter(bool size) {
   return value * multiplier;
 }
 
-Statement Parser::mySqlInnoDbTablespace() {
+ModelStatement Parser::mySqlInnoDbTablespace() {
   const auto begin = current().range.begin;
   const bool create = eat("CREATE");
   const bool alter = !create && eat("ALTER");
@@ -46,7 +46,7 @@ Statement Parser::mySqlInnoDbTablespace() {
   if (at("IF") && (at("EXISTS", 1) || at("NOT", 1)))
     fail("InnoDB tablespace DDL does not support IF EXISTS or IF NOT EXISTS");
 
-  Statement result;
+  ModelStatement result;
   result.kind = create ? StatementKind::Create : alter ? StatementKind::Alter : StatementKind::Drop;
   result.ddl.emplace();
   auto &ddl = *result.ddl;

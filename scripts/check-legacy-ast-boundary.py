@@ -147,8 +147,48 @@ def scan_model_files() -> List[str]:
             lineno = masked.count("\n", 0, match.start()) + 1
             hits.append(
                 f"{rel}:{lineno}: direct ASTContext/.ast access in model lowering "
-                f"(use parse_arena helpers)"
+                f"(use Pure-CST SyntaxRef/Model* builders)"
             )
+    return hits
+
+
+INTERNAL_DELETED_ARENA_HEADER = ROOT / "src" / "sql" / "compiler" / "parse_arena.hpp"
+INTERNAL_DELETED_ARENA_INCLUDE_RE = re.compile(r"parse_arena\.hpp")
+INTERNAL_FORBIDDEN_LEGACY_RE = re.compile(
+    r"\bParseArena\b|\bparseArena_\b|\bensureParseArena\b|\btryParseArena\b|"
+    r"\brequireParseArena\b|\breleaseParseArena\b|\bSelectStatement\b|"
+    r"\bTableSource\b|\bDdlSyntax\b|\bDmlSyntax\b|\bIdentifierId\b|"
+    r"\bsyntaxExpr\b|\bsyntaxQuery\b|\bsyntaxIdent\b|\bstruct\s+Expr\b"
+)
+
+
+def scan_internal_parse_arena_and_legacy_syntax() -> List[str]:
+    hits: List[str] = []
+    if INTERNAL_DELETED_ARENA_HEADER.exists():
+        hits.append(
+            "src/sql/compiler/parse_arena.hpp: deleted ParseArena header reappeared on disk"
+        )
+    for rel_dir in ("include/quesail/sql", "src/sql/compiler"):
+        base = ROOT / rel_dir
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in CPP_EXTS:
+                continue
+            rel = path.relative_to(ROOT).as_posix()
+            raw = path.read_text(encoding="utf-8", errors="replace")
+            for lineno, line in enumerate(raw.splitlines(), start=1):
+                stripped = line.lstrip()
+                if stripped.startswith("//") or stripped.startswith("/*") or stripped.startswith("*"):
+                    continue
+                if INTERNAL_DELETED_ARENA_INCLUDE_RE.search(line):
+                    hits.append(f"{rel}:{lineno}: forbidden parse_arena.hpp reference")
+            masked = strip_comments_and_strings(raw)
+            for match in INTERNAL_FORBIDDEN_LEGACY_RE.finditer(masked):
+                lineno = masked.count("\n", 0, match.start()) + 1
+                hits.append(
+                    f"{rel}:{lineno}: forbidden internal ParseArena/legacy-syntax ref ({match.group(0)})"
+                )
     return hits
 
 
@@ -415,6 +455,7 @@ def main() -> int:
     forbidden_hits.extend(scan_naked_cursor_assignments())
     forbidden_hits.extend(scan_model_files())
     forbidden_hits.extend(scan_frontend_and_syntax_files())
+    forbidden_hits.extend(scan_internal_parse_arena_and_legacy_syntax())
     int_counts = scan_internal_compiler_ast_consumers()
     if forbidden_hits:
         print("Legacy SQL AST boundary violations (hard-zero zone):", file=sys.stderr)
@@ -548,6 +589,7 @@ def main() -> int:
 
     print(
         f"Legacy SQL AST boundary OK: 0 forbidden raw AST refs; "
+        f"0 forbidden internal ParseArena/legacy-syntax refs; "
         f"{total} ratcheted RoutineCompilation::ast refs across {len(routine_counts)} file(s) "
         f"(baseline {max_total}); "
         f"{ide_total} ratcheted IDE legacy AST refs across {len(ide_counts)} file(s) "

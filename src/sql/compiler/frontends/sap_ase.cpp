@@ -22,16 +22,16 @@ ExprId SapAseParser::unsignedCount(std::string_view clause) {
   return primary();
 }
 
-void SapAseParser::selectPrefix(SelectStatement &query) {
+void SapAseParser::selectPrefix(ModelStatement &query) {
   if (!eat("TOP")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-  query.limit.count = unsignedCount("TOP");
-  query.limit.syntax = LimitSyntax::Top;
+  query.limit = unsignedCount("TOP");
+  query.limitSyntax = LimitSyntax::Top;
   if (at("PERCENT") || (at("WITH") && at("TIES", 1)))
     fail("SAP ASE TOP accepts only a row count");
 }
 
-void SapAseParser::selectAfterProjections(SelectStatement &query, bool embedded) {
+void SapAseParser::selectAfterProjections(ModelStatement &query, bool embedded) {
   if (!eat("INTO")) return;
   if (embedded) fail("SAP ASE SELECT INTO belongs to the first SELECT of the outer statement");
   const auto begin = previous().range.begin;
@@ -67,13 +67,13 @@ void SapAseParser::typePrefix(BasicTypeSpec<std::vector<std::string>> &type) {
   type.modifiers.emplace_back("UNSIGNED");
 }
 
-void SapAseParser::dmlTop(Statement &statement) {
+void SapAseParser::dmlTop(ModelStatement &statement) {
   if (!eat("TOP")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (statement.kind != StatementKind::Update && statement.kind != StatementKind::Delete)
     fail("SAP ASE allows TOP on SELECT, UPDATE and DELETE");
-  statement.limit.count = unsignedCount("TOP");
-  statement.limit.syntax = LimitSyntax::Top;
+  statement.limit = unsignedCount("TOP");
+  statement.limitSyntax = LimitSyntax::Top;
 }
 
 ExprId SapAseParser::pageCount() {
@@ -81,27 +81,27 @@ ExprId SapAseParser::pageCount() {
   return unsignedCount("ROWS pagination");
 }
 
-void SapAseParser::pagination(SelectStatement &query) {
+void SapAseParser::pagination(ModelStatement &query) {
   if (!at("ROWS") || (!at("LIMIT", 1) && !at("OFFSET", 1))) return;
   const auto &version = context_.options.nativeProductVersion;
   if (version && !version->couldMeet(16, 0, 2, 5))
     fail("SAP ASE ROWS pagination requires version 16.0 SP02 PL05 or later", DiagnosticCode::UnsupportedVersion);
-  if (query.limit.count || query.limit.offset)
+  if (query.limit || query.offset)
     fail("SAP ASE ROWS pagination requires a separate query level from an existing row bound");
   expect("ROWS");
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
   if (eat("LIMIT")) {
-    query.limit.count = pageCount();
-    if (eat("OFFSET")) query.limit.offset = pageCount();
+    query.limit = pageCount();
+    if (eat("OFFSET")) query.offset = pageCount();
   } else {
     expect("OFFSET");
-    query.limit.offset = pageCount();
-    if (eat("LIMIT")) query.limit.count = pageCount();
+    query.offset = pageCount();
+    if (eat("LIMIT")) query.limit = pageCount();
   }
-  query.limit.syntax = LimitSyntax::SapAseRows;
+  query.limitSyntax = LimitSyntax::SapAseRows;
 }
 
-void SapAseParser::queryTail(SelectStatement &query) {
+void SapAseParser::queryTail(ModelStatement &query) {
   pagination(query);
   if (eat("AT")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::TransactionClause, previous().range.begin);
@@ -152,11 +152,11 @@ bool SapAseParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-bool SapAseParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool SapAseParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   return ddl.object == ObjectKind::Table && customTableOption(ddl);
 }
 
-void SapAseParser::validateDialectStatement(const Statement &statement) {
+void SapAseParser::validateDialectStatement(const ModelStatement &statement) {
   if (!statement.returning.empty() || statement.outputInto)
     fail("SAP ASE write statements do not take an OUTPUT clause");
   if (statement.ddl && statement.ddl->sapAseSelectInto && (statement.sapAseIsolation || statement.sqlServerOutput))

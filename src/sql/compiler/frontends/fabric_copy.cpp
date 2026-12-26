@@ -106,12 +106,12 @@ const char *fabricCopyOptionName(FabricCopyOptionKind kind) {
   return options[static_cast<std::size_t>(kind)].name;
 }
 
-std::optional<Statement> FabricWarehouseParser::dialectStatement() {
+std::optional<ModelStatement> FabricWarehouseParser::dialectStatement() {
   if (!eat("COPY")) return SQLServerParser::dialectStatement();
   const auto begin = previous().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::CopyStatement, begin);
   expect("INTO");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Copy;
   auto &target = statement.target.emplace();
   setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
@@ -294,7 +294,7 @@ std::optional<Statement> FabricWarehouseParser::dialectStatement() {
         report(column.origin, "Fabric COPY JSON path must start with '$'");
     }
   }
-  statement.range = {begin, previous().range.end};
+  statement.origin = {begin, previous().range.end};
   return statement;
 }
 } // namespace quesail::sql::compiler

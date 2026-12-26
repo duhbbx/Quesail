@@ -31,9 +31,9 @@ bool PostgresExplain::enabled(PgExplainOptionKind kind) const {
   return false;
 }
 
-Statement Parser::postgresExplain() {
+ModelStatement Parser::postgresExplain() {
   expect("EXPLAIN");
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   PostgresExplain explain;
   const auto offer = [&](std::initializer_list<std::string_view> words) {
@@ -210,7 +210,7 @@ Statement Parser::postgresExplain() {
   if (yugabyte) check(Option::Dist, true);
   if (!wireAtLeast(13)) check(Option::Buffers, true);
   if (yugabyte && (explain.enabled(Option::QueryIdentifier) || explain.enabled(Option::PlanIdentifier)))
-    explain.sourceForIdentifiers = std::make_shared<const std::string>(context_.source.slice(query.range));
+    explain.sourceForIdentifiers = std::make_shared<const std::string>(context_.source.slice(query.origin));
   result.source = astAddQuery(std::move(query));
   result.postgresExplain = std::make_shared<const PostgresExplain>(std::move(explain));
   return result;

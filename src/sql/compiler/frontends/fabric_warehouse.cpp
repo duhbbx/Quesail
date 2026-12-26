@@ -112,7 +112,7 @@ void FabricWarehouseParser::validateColumn(const BasicColumnSpec<std::string, st
     reject(column.origin, "collation is unavailable for Fabric Warehouse storage");
 }
 
-bool FabricWarehouseParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool FabricWarehouseParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::CreateTableClause, current().range.begin);
   const auto &name = ddl.name.back();
@@ -187,7 +187,7 @@ bool FabricWarehouseParser::createDialectDdl(Statement &statement, ModelDdl &ddl
   return true;
 }
 
-bool FabricWarehouseParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool FabricWarehouseParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.name.size() > 3 || ddl.ifExists)
     fail("invalid Fabric Warehouse ALTER TABLE target");
@@ -264,7 +264,7 @@ void FabricWarehouseParser::customConstraintTail(BasicConstraint<std::string, st
   constraint.notEnforced = true;
 }
 
-void FabricWarehouseParser::selectAfterProjections(SelectStatement &query, bool embedded) {
+void FabricWarehouseParser::selectAfterProjections(ModelStatement &query, bool embedded) {
   if (!eat("INTO")) return;
   const auto begin = previous().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::IntoClause, begin);
@@ -307,7 +307,7 @@ bool fabricUtcTimestamp(std::string_view time) {
 }
 }
 
-void FabricWarehouseParser::queryTail(SelectStatement &query) {
+void FabricWarehouseParser::queryTail(ModelStatement &query) {
   SQLServerParser::queryTail(query);
   if (query.sqlServerOutput && query.sqlServerOutput->mode != SqlServerOutputMode::Browse &&
       !isSqlServerJsonOutput(query.sqlServerOutput->mode))
@@ -339,7 +339,7 @@ void FabricWarehouseParser::queryTail(SelectStatement &query) {
       FabricWarehouseSnapshot{value.value, {begin, previous().range.end}, value.range});
 }
 
-void FabricWarehouseParser::validateDialectStatement(const Statement &statement) {
+void FabricWarehouseParser::validateDialectStatement(const ModelStatement &statement) {
   const auto reject = [&](SourceRange origin, std::string message) {
     context_.report(DiagnosticCode::UnsupportedSyntax, origin, std::move(message));
     throw ParseFailure{};
@@ -353,18 +353,18 @@ void FabricWarehouseParser::validateDialectStatement(const Statement &statement)
     rejectNested(statement.ctes);
     if (statement.source) rejectNested(astQuery(statement.source).ctes);
   }
-  if (statement.trigger) reject(statement.range, "triggers are unavailable in Fabric Warehouse");
+  if (statement.trigger) reject(statement.origin, "triggers are unavailable in Fabric Warehouse");
   if (statement.sqlServerCreateStatistics && statement.sqlServerCreateStatistics->columns.size() > 1)
-    reject(statement.range, "Fabric Warehouse manual statistics support one column");
+    reject(statement.origin, "Fabric Warehouse manual statistics support one column");
   if (!statement.ddl) return;
   const auto &ddl = *statement.ddl;
   if (ddl.object == ObjectKind::View && statement.source)
     if (const auto &snapshot = astQuery(statement.source).fabricWarehouseSnapshot)
       reject(snapshot->origin, "Fabric Warehouse view definitions cannot include time travel");
   if (ddl.object == ObjectKind::MaterializedView)
-    reject(statement.range, "materialized views are unavailable in Fabric Warehouse");
+    reject(statement.origin, "materialized views are unavailable in Fabric Warehouse");
   if (ddl.object == ObjectKind::Database || ddl.object == ObjectKind::Type)
-    reject(statement.range, "this object is unavailable through Fabric Warehouse T-SQL DDL");
+    reject(statement.origin, "this object is unavailable through Fabric Warehouse T-SQL DDL");
   if (ddl.object == ObjectKind::Table || ddl.object == ObjectKind::Schema) {
     const auto validateName = [&](const std::vector<std::string> &name, SourceRange range) {
       for (const auto &part : name)
@@ -372,7 +372,7 @@ void FabricWarehouseParser::validateDialectStatement(const Statement &statement)
           reject(range, "Fabric Warehouse schema and table names cannot contain slash characters or end in a dot");
     };
     validateName(ddl.name, ddl.nameOrigin);
-    for (const auto &name : ddl.names) validateName(name, statement.range);
+    for (const auto &name : ddl.names) validateName(name, statement.origin);
   }
 }
 

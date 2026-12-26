@@ -5,7 +5,7 @@
 
 namespace quesail::sql::compiler {
 
-std::optional<Statement> DorisParser::dorisExtendedStatement() {
+std::optional<ModelStatement> DorisParser::dorisExtendedStatement() {
   if (at("GRANT") || at("REVOKE"))
     return DialectAstParser::parseGrantRevoke(*this);
   if (at("TRUNCATE")) {
@@ -207,7 +207,7 @@ std::optional<Statement> DorisParser::dorisExtendedStatement() {
   return std::nullopt;
 }
 
-std::optional<Statement> StarRocksParser::starRocksExtendedStatement() {
+std::optional<ModelStatement> StarRocksParser::starRocksExtendedStatement() {
   if (at("GRANT") || at("REVOKE"))
     return DialectAstParser::parseGrantRevoke(*this);
   if (at("TRUNCATE")) {
@@ -418,7 +418,7 @@ ModelTable DorisParser::dialectRowSource() {
   return source;
 }
 
-void DorisParser::queryOutputTail(Statement &) {
+void DorisParser::queryOutputTail(ModelStatement &) {
   if (!at("INTO")) return;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::IntoClause, current().range.begin);
   take();

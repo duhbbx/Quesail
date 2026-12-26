@@ -35,9 +35,9 @@ CollectionShape collectionShape(const SqlType *type) {
 }
 } // namespace
 
-Statement CqlParser::indexStatement() {
+ModelStatement CqlParser::indexStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Index;
   auto &index = ddl.cqlIndex.emplace();

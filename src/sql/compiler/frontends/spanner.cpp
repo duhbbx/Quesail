@@ -235,10 +235,10 @@ std::optional<std::int64_t> ttlDays(Compilation &c, std::string_view interval, S
   return {};
 }
 } // namespace
-std::optional<Statement> SpannerPostgresParser::dialectStatement() {
+std::optional<ModelStatement> SpannerPostgresParser::dialectStatement() {
   return spannerChangeStreamStatement();
 }
-std::optional<Statement> SpannerGoogleSqlParser::dialectStatement() {
+std::optional<ModelStatement> SpannerGoogleSqlParser::dialectStatement() {
   if (auto stream = spannerChangeStreamStatement()) return stream;
   return GoogleSqlParser::dialectStatement();
 }
@@ -546,7 +546,7 @@ void validateSpannerChangeReads(Compilation &c) {
   }
 }
 
-std::optional<Statement> Parser::spannerChangeStreamStatement() {
+std::optional<ModelStatement> Parser::spannerChangeStreamStatement() {
   if ((!at("CREATE") && !at("ALTER") && !at("DROP")) || !at("CHANGE", 1) || !at("STREAM", 2))
     return {};
   const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
@@ -701,13 +701,13 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
     }
   }
   stream->origin = {begin, previous().range.end};
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::SpannerChangeStream;
   statement.spannerChangeStream = std::move(stream);
   return statement;
 }
 
-void Parser::spannerViewDefinition(Statement &statement, ModelDdl &ddl) {
+void Parser::spannerViewDefinition(ModelStatement &statement, ModelDdl &ddl) {
   CstSpanGuard viewCst(*this, cst::SyntaxKind::ViewClause, current().range.begin);
   const bool postgres = context_.options.extension == SqlExtension::SpannerPostgres;
   if (statement.kind != StatementKind::Create)
@@ -865,7 +865,7 @@ bool SpannerGoogleSqlParser::customConstraintColumns(BasicConstraint<std::string
   return true;
 }
 
-bool SpannerGoogleSqlParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool SpannerGoogleSqlParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   if (ddl.orReplace || ddl.temporary || ddl.unlogged || ddl.unique)
     fail("invalid Spanner CREATE TABLE prefix");
@@ -947,7 +947,7 @@ void SpannerGoogleSqlParser::rowDeletionPolicy(ModelDdl &ddl, SpannerTtlAction a
   policy.origin = {begin, previous().range.end};
 }
 
-bool SpannerGoogleSqlParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool SpannerGoogleSqlParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
   const auto begin = current().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::AlterAction, begin);
   if ((at("ADD") || at("REPLACE") || at("DROP")) && at("ROW", 1))
@@ -1051,7 +1051,7 @@ void SpannerPostgresParser::ttl(ModelDdl &ddl, SpannerTtlAction action, std::siz
   policy.origin = {begin, previous().range.end};
 }
 
-bool SpannerPostgresParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool SpannerPostgresParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("TTL", 1)) return false;
   const auto begin = current().range.begin; CstSpanGuard cst(*this, cst::SyntaxKind::AlterAction, begin);
   if (eat("ADD")) ttl(ddl, SpannerTtlAction::Add, begin);
@@ -1072,7 +1072,7 @@ void SpannerPostgresParser::customIndexTail(ModelDdl &ddl) {
   layout.origin = {begin, previous().range.end};
 }
 
-void SpannerPostgresParser::validateDialectStatement(const Statement &statement) {
+void SpannerPostgresParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind == StatementKind::Create && statement.ddl &&
       statement.ddl->object == ObjectKind::Table && (statement.ddl->temporary || statement.ddl->unlogged))
     fail("Spanner requires a persistent CREATE TABLE", DiagnosticCode::UnsupportedSyntax);
@@ -1099,7 +1099,7 @@ void SpannerPostgresParser::validateDialectStatement(const Statement &statement)
     return column.kind != ExprKind::Name || column.name.size() != 1 || target.parenthesized ||
            !target.collation.empty() || !target.operatorClass.empty() || target.sort != ConflictSort::Unspecified;
   });
-  if (!conflict.constraint && !conflict.targetWhere && !conflict.where && !nonColumnTarget) return;
+  if (conflict.constraint.empty() && !conflict.targetWhere && !conflict.where && !nonColumnTarget) return;
   context_.report(DiagnosticCode::UnsupportedSyntax, conflict.origin,
                   "Spanner ON CONFLICT accepts primary-key columns and an unconditional action");
   throw ParseFailure{};

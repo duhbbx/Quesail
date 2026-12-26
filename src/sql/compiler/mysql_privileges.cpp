@@ -40,8 +40,8 @@ bool MySQLParser::privilegeStatementAhead() const {
          (at("GRANT") || at("REVOKE"));
 }
 
-Statement MySQLParser::privilegeStatement() {
-  Statement statement;
+ModelStatement MySQLParser::privilegeStatement() {
+  ModelStatement statement;
   const bool revoke = eat("REVOKE");
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;

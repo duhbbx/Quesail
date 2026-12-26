@@ -30,25 +30,27 @@ void QuestDbParser::fromPrimarySuffix(ModelTable &source) {
   source.sourceRange.end = previous().range.end;
 }
 
-std::optional<JoinKind> QuestDbParser::dialectJoinOperator(Relation &relation) {
+std::optional<JoinKind> QuestDbParser::dialectJoinOperator(ModelRelation &relation) {
   if (!nativeTimeJoinAhead()) return std::nullopt;
-  auto &time = relation.questDbTimeJoin.emplace();
-  time.origin = current().range;
-  CstSpanGuard joinOpGuard(*this, cst::SyntaxKind::QuestDbClause, time.origin.begin);
-  if (eat("ASOF")) time.kind = QuestDbTimeJoinKind::AsOf;
-  else if (eat("LT")) time.kind = QuestDbTimeJoinKind::LessThan;
+  auto time = std::make_shared<ModelQuestDbTimeJoin>();
+  time->origin = current().range;
+  CstSpanGuard joinOpGuard(*this, cst::SyntaxKind::QuestDbClause, time->origin.begin);
+  if (eat("ASOF")) time->kind = QuestDbTimeJoinKind::AsOf;
+  else if (eat("LT")) time->kind = QuestDbTimeJoinKind::LessThan;
   else {
     expect("SPLICE");
-    time.kind = QuestDbTimeJoinKind::Splice;
+    time->kind = QuestDbTimeJoinKind::Splice;
   }
   expect("JOIN");
-  time.origin.end = previous().range.end;
-  return time.kind == QuestDbTimeJoinKind::Splice ? JoinKind::Full : JoinKind::Left;
+  time->origin.end = previous().range.end;
+  const auto kind = time->kind == QuestDbTimeJoinKind::Splice ? JoinKind::Full : JoinKind::Left;
+  relation.questDbTimeJoin = std::move(time);
+  return kind;
 }
 
-bool QuestDbParser::dialectJoinCondition(Relation &relation) {
+bool QuestDbParser::dialectJoinCondition(ModelRelation &relation) {
   if (!relation.questDbTimeJoin) return false;
-  auto &time = *relation.questDbTimeJoin;
+  auto time = std::make_shared<ModelQuestDbTimeJoin>(*relation.questDbTimeJoin);
   if (eat("ON")) {
     const auto id = expression();
     const auto &on = astExpr(id);
@@ -59,9 +61,9 @@ bool QuestDbParser::dialectJoinCondition(Relation &relation) {
                         "QuestDB same-name join keys must be unqualified column names");
         throw ParseFailure{};
       }
-      if (time.sameNameKeys.size() >= context_.options.limits.columnsPerQuery)
+      if (time->sameNameKeys.size() >= context_.options.limits.columnsPerQuery)
         fail("QuestDB time-series join key limit exceeded", DiagnosticCode::ResourceLimit);
-      time.sameNameKeys.push_back({exprNameAsQualified(column).front(), column.origin});
+      time->sameNameKeys.push_back({column.name.front(), column.origin});
     };
     if (on.kind == ExprKind::Row && on.value.empty()) {
       for (auto item : on.operands) key(item);
@@ -76,9 +78,9 @@ bool QuestDbParser::dialectJoinCondition(Relation &relation) {
   }
   if (eat("TOLERANCE")) {
     CstSpanGuard tolGuard(*this, cst::SyntaxKind::QuestDbClause, previous().range.begin);
-    if (time.kind == QuestDbTimeJoinKind::Splice)
+    if (time->kind == QuestDbTimeJoinKind::Splice)
       fail("QuestDB TOLERANCE is available for ASOF and LT joins only");
-    time.tolerance.emplace();
+    time->tolerance.emplace();
     const auto token = current();
     const auto spelling = std::string_view(token.value);
     const auto unit = spelling.find_first_not_of("0123456789");
@@ -90,10 +92,11 @@ bool QuestDbParser::dialectJoinCondition(Relation &relation) {
     const auto result = std::from_chars(spelling.data(), spelling.data() + unit, amount);
     if (result.ec != std::errc{} || !amount || amount > std::numeric_limits<std::int32_t>::max())
       fail("QuestDB TOLERANCE must be between 1 and 2147483647", DiagnosticCode::InvalidQueryShape);
-    time.tolerance = QuestDbJoinTolerance{amount, spelling[unit], token.range};
+    time->tolerance = QuestDbJoinTolerance{amount, spelling[unit], token.range};
     take();
     if (at("ON")) fail("QuestDB ON must precede TOLERANCE");
   }
+  relation.questDbTimeJoin = std::move(time);
   return true;
 }
 
@@ -127,7 +130,7 @@ bool QuestDbParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-void QuestDbParser::beforeSelectOrder(SelectStatement &query) {
+void QuestDbParser::beforeSelectOrder(ModelStatement &query) {
   if (eat("LATEST")) {
     const auto begin = previous().range.begin;
     CstSpanGuard latestGuard(*this, cst::SyntaxKind::QuestDbClause, begin);
@@ -207,10 +210,10 @@ ExprId QuestDbParser::nameExpression() {
   return node(ExprKind::Name, range, {}, std::move(name), {});
 }
 
-void QuestDbParser::pagination(SelectStatement &query) {
+void QuestDbParser::pagination(ModelStatement &query) {
   if (!eat("LIMIT")) return;
   CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-  query.limit.syntax = LimitSyntax::LimitOffset;
+  query.limitSyntax = LimitSyntax::LimitOffset;
   const auto endpoint = [&] {
     if (at("-")) {
       const auto begin = take().range.begin;
@@ -222,10 +225,10 @@ void QuestDbParser::pagination(SelectStatement &query) {
   const auto begin = current().range.begin;
   const auto first = endpoint();
   if (eat(",")) {
-    query.limit.rowNumberRange = RowNumberRange{first, endpoint(), {begin, previous().range.end}};
-    query.limit.syntax = LimitSyntax::CommaLimit;
+    query.rowNumberRange = RowNumberRange{first, endpoint(), {begin, previous().range.end}};
+    query.limitSyntax = LimitSyntax::CommaLimit;
   } else {
-    query.limit.count = first;
+    query.limit = first;
   }
 }
 
@@ -498,7 +501,7 @@ bool DataFusionSqlParser::nameToken() const {
   return Parser::nameToken() || at("TIME") || at("VALUE");
 }
 
-void DataFusionSqlParser::pagination(SelectStatement &query) {
+void DataFusionSqlParser::pagination(ModelStatement &query) {
   limitOffset(query, false, true);
 }
 
@@ -536,14 +539,14 @@ ExprId DataFusionSqlParser::postfix(ExprId value) {
   }
 }
 
-void InfluxDb3Parser::validateDialectStatement(const Statement &statement) {
+void InfluxDb3Parser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Select)
     fail("InfluxDB 3 Core SQL endpoint accepts queries", DiagnosticCode::UnsupportedSyntax);
 }
 
-Statement CnosDbParser::inspectionStatement() {
+ModelStatement CnosDbParser::inspectionStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();
   const auto offer = [&](std::initializer_list<const char *> words) {
@@ -723,7 +726,7 @@ CnosDbDatabaseOption CnosDbParser::databaseOption(bool alter) {
   return option;
 }
 
-bool CnosDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool CnosDbParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::Table && ddl.name.size() > 2)
     fail("CnosDB table names permit at most a database qualifier");
   if (ddl.object != ObjectKind::Database) return false;
@@ -739,7 +742,7 @@ bool CnosDbParser::createDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-bool CnosDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool CnosDbParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   const auto tableTarget = [&] {
     QualifiedName q;
     q.reserve(ddl.name.size());
@@ -803,12 +806,12 @@ bool CnosDbParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-void CnosDbParser::validateDialectStatement(const Statement &statement) {
+void CnosDbParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Drop || !statement.ddl ||
       statement.ddl->object != ObjectKind::Database) return;
   const auto &ddl = *statement.ddl;
   if (ddl.name.size() != 1 || ddl.names.size() != 1 || ddl.dropBehavior != DropBehavior::Default)
-    context_.report(DiagnosticCode::ExpectedToken, statement.range, "CnosDB DROP DATABASE accepts one unqualified name");
+    context_.report(DiagnosticCode::ExpectedToken, statement.origin, "CnosDB DROP DATABASE accepts one unqualified name");
 }
 
 CodecOption CnosDbParser::cnosDbCodec(bool requireKnown) {

@@ -4,9 +4,9 @@
 
 namespace quesail::sql::compiler {
 OceanBaseParser::OceanBaseParser(Compilation &c) : MySQLParser(c) {
-  hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement { return static_cast<OceanBaseParser &>(p).inspectionStatement(); };
+  hooks_.stmt.inspectionStatement = +[](Parser &p) -> ModelStatement { return static_cast<OceanBaseParser &>(p).inspectionStatement(); };
   hooks_.stmt.dialectExplainAhead = +[](const Parser &p) -> bool { return static_cast<const OceanBaseParser &>(p).dialectExplainAhead(); };
-  hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<OceanBaseParser &>(p).dialectExplain(); };
+  hooks_.stmt.dialectExplain = +[](Parser &p) -> ModelStatement { return static_cast<OceanBaseParser &>(p).dialectExplain(); };
 }
 
 Parser::DdlGrammar OceanBaseParser::ddlGrammar() const {
@@ -15,7 +15,7 @@ Parser::DdlGrammar OceanBaseParser::ddlGrammar() const {
   return grammar;
 }
 
-std::optional<Statement> OceanBaseParser::dialectStatement() {
+std::optional<ModelStatement> OceanBaseParser::dialectStatement() {
   if (at("ALTER") && at("SYSTEM", 1)) {
     CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
@@ -64,7 +64,7 @@ std::optional<Statement> OceanBaseParser::dialectStatement() {
   return MySQLParser::dialectStatement();
 }
 
-std::optional<Statement> OceanBaseOracleParser::dialectStatement() {
+std::optional<ModelStatement> OceanBaseOracleParser::dialectStatement() {
   if (at("ALTER") && at("SYSTEM", 1)) {
     CstSpanGuard g(*this, cst::SyntaxKind::DialectSessionStatement, current().range.begin);
     return DialectAstParser::parseSession(*this);
@@ -103,11 +103,11 @@ std::optional<Statement> OceanBaseOracleParser::dialectStatement() {
   return OracleParser::dialectStatement();
 }
 
-Statement OceanBaseParser::inspectionStatement() {
+ModelStatement OceanBaseParser::inspectionStatement() {
   if (at("SHOW") && at("RECYCLEBIN", 1)) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
     take(); take();
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::Inspect;
     statement.inspection.emplace().kind = InspectionKind::OceanBaseRecycleBin;
     return statement;
@@ -118,7 +118,7 @@ Statement OceanBaseParser::inspectionStatement() {
       !hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::OceanBaseShowTableGroups))
     return MySQLParser::inspectionStatement();
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();
   expect("SHOW");
@@ -182,7 +182,7 @@ Parser::DmlGrammar OceanBaseOracleParser::dmlGrammar() const {
   return grammar;
 }
 
-bool OceanBaseOracleParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool OceanBaseOracleParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::TableGroup && eat("ADD")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::AlterAction, previous().range.begin);
     if (ddl.name.size() != 1) fail("TABLEGROUP names are unqualified");
@@ -218,11 +218,11 @@ bool OceanBaseOracleParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   return false;
 }
 
-Statement Parser::oceanBaseExplain() {
+ModelStatement Parser::oceanBaseExplain() {
   const bool explainKeyword = eat("EXPLAIN");
   if (!explainKeyword && !eat("DESC")) expect("DESCRIBE");
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::ExplainStatement, previous().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   auto &command = result.oceanBaseExplain.emplace();
   const auto oracleMode = context_.options.extension == SqlExtension::OceanBaseOracle;

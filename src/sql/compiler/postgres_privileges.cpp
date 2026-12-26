@@ -89,7 +89,7 @@ std::string_view postgresPrivilegeObjectName(PgPrivilegeObject kind, bool allInS
 std::string_view postgresPrivilegeOptionName(PgPrivilegeOption kind) { return findName(optionNames, kind); }
 std::string_view postgresRoleReferenceName(PgRoleReferenceKind kind) { return findName(roleNames, kind); }
 
-Statement Parser::defaultPrivilegeStatement() {
+ModelStatement Parser::defaultPrivilegeStatement() {
   fail("this dialect has no local privilege statement grammar", DiagnosticCode::UnsupportedSyntax);
 }
 bool PostgreSQLParser::privilegeStatementAhead() const {
@@ -98,8 +98,8 @@ bool PostgreSQLParser::privilegeStatementAhead() const {
          (at("GRANT") || at("REVOKE"));
 }
 
-Statement PostgreSQLParser::privilegeStatement() {
-  Statement statement;
+ModelStatement PostgreSQLParser::privilegeStatement() {
+  ModelStatement statement;
   const bool revoke = eat("REVOKE");
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;

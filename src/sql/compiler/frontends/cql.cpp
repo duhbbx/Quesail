@@ -176,7 +176,7 @@ ExprId CqlParser::integerOperand(bool signedValue) {
   return sequenceIntegerLiteral(signedValue);
 }
 
-void CqlParser::pagination(SelectStatement &query) {
+void CqlParser::pagination(ModelStatement &query) {
   const auto cstBegin = current().range.begin;
   CqlReadOptions options;
   if (eat("PER")) {
@@ -185,8 +185,8 @@ void CqlParser::pagination(SelectStatement &query) {
     options.perPartitionLimit = integerOperand(true);
   }
   if (eat("LIMIT")) {
-    query.limit.syntax = LimitSyntax::LimitOffset;
-    query.limit.count = integerOperand(true);
+    query.limitSyntax = LimitSyntax::LimitOffset;
+    query.limit = integerOperand(true);
   }
   if (eat("ALLOW")) {
     expect("FILTERING");
@@ -202,7 +202,7 @@ void CqlParser::pagination(SelectStatement &query) {
     cstRecorder_->recordSpan(cst::SyntaxKind::CqlOptionClause, {cstBegin, previous().range.end});
 }
 
-void CqlParser::writeStatementTail(Statement &statement) {
+void CqlParser::writeStatementTail(ModelStatement &statement) {
   if (statement.kind != StatementKind::Insert) return;
   const auto cstBegin = current().range.begin;
   CqlWriteOptions options;

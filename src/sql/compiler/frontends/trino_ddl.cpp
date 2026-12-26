@@ -33,7 +33,7 @@ std::vector<BasicTrinoProperty<std::string>> TrinoParser::trinoProperties(bool p
   return entries;
 }
 
-bool TrinoParser::createDialectDdl(Statement &s, ModelDdl &ddl) {
+bool TrinoParser::createDialectDdl(ModelStatement &s, ModelDdl &ddl) {
   using Object = ObjectKind;
   if (ddl.object != Object::Table && ddl.object != Object::Schema && ddl.object != Object::View &&
       ddl.object != Object::MaterializedView)
@@ -221,7 +221,7 @@ bool TrinoParser::createDialectDdl(Statement &s, ModelDdl &ddl) {
   return true;
 }
 
-bool TrinoParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool TrinoParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object == ObjectKind::MaterializedView) {
     if (ddl.name.size() > 3) fail("too many qualifiers in the Trino materialized view name");
     if (completionNameAhead()) {
@@ -267,9 +267,9 @@ bool TrinoParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
   return true;
 }
 
-Statement TrinoParser::refreshMaterializedView() {
+ModelStatement TrinoParser::refreshMaterializedView() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::RefreshMaterializedViewStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::MaterializedView;

@@ -13,8 +13,8 @@ std::optional<std::size_t> postgresParameterOrdinal(std::string_view marker) {
   return number;
 }
 
-Statement Parser::postgresPrepared() {
-  Statement result;
+ModelStatement Parser::postgresPrepared() {
+  ModelStatement result;
   result.kind = StatementKind::Prepared;
   auto &command = result.prepared.emplace();
   const auto completion = [&] {

@@ -5,7 +5,7 @@
 
 namespace quesail::sql::compiler {
 
-bool AthenaParser::alterDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool AthenaParser::alterDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   const bool add = at("ADD");
   const bool drop = at("DROP");
   const bool guarded = at("IF", 1);
@@ -56,7 +56,7 @@ bool AthenaParser::alterDialectDdl(Statement &statement, ModelDdl &ddl) {
   return true;
 }
 
-Statement AthenaParser::repairTable() {
+ModelStatement AthenaParser::repairTable() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::AthenaCommandStatement, current().range.begin);
   auto change = std::make_shared<BasicAthenaPartitionChange<std::string>>();
   change->action = AthenaPartitionAction::Repair;
@@ -64,7 +64,7 @@ Statement AthenaParser::repairTable() {
   expect("MSCK");
   expect("REPAIR");
   expect("TABLE");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::AthenaRepairTable;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Table;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
-#include "../../src/sql/compiler/parse_arena.hpp"
 #include "quesail/sql/compiler/cold_optional.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
 
 #include <cstdlib>
 #include <iostream>
@@ -13,7 +13,7 @@
 using quesail::sql::compiler::ColdOptional;
 using quesail::sql::compiler::ModelDdl;
 using quesail::sql::compiler::ModelExpression;
-using quesail::sql::compiler::Statement;
+using quesail::sql::compiler::ModelStatement;
 
 static_assert(sizeof(ColdOptional<int>) == sizeof(void *),
               "ColdOptional<int> must be pointer-sized");
@@ -21,19 +21,18 @@ static_assert(sizeof(ColdOptional<std::string>) == sizeof(void *),
               "ColdOptional<std::string> must be pointer-sized");
 #if defined(_LIBCPP_VERSION)
 constexpr std::size_t kMaxDdlBytes = 2500;
-constexpr std::size_t kMaxStatementBytes = 2850;
+constexpr std::size_t kMaxStatementBytes = 4096;
 constexpr std::size_t kMaxModelExprBytes = 256;
 #else
 // libstdc++ and MSVC std::string are 32B (vs 24B on libc++), adding ~8B per inline string field.
 constexpr std::size_t kMaxDdlBytes = 2700;
-constexpr std::size_t kMaxStatementBytes = 3000;
+constexpr std::size_t kMaxStatementBytes = 4096;
 constexpr std::size_t kMaxModelExprBytes = 272;
 #endif
 static_assert(sizeof(ModelDdl) < kMaxDdlBytes, "ModelDdl exceeded ABI size budget");
-// Note: Statement holds 72 std::shared_ptr (1152B), 30 std::vector (720B), and
-// 61 IndirectOptional (488B); reaching <1400B requires boxing those fields
-// (breaking direct field access in unowned src/sql/compiler/*.cpp).
-static_assert(sizeof(Statement) < kMaxStatementBytes, "Statement exceeded ABI size budget");
+// Note: ModelStatement holds 79 std::shared_ptr, 30 std::vector, and 64
+// IndirectOptional fields (matching the 4096B budget in compiler_test_part07/08).
+static_assert(sizeof(ModelStatement) <= kMaxStatementBytes, "ModelStatement exceeded ABI size budget");
 static_assert(sizeof(ModelExpression) <= kMaxModelExprBytes, "ModelExpression exceeded ABI size budget");
 
 namespace {
@@ -250,7 +249,7 @@ void testConversionsEmplaceResetAndSwap() {
 int main() {
   std::cout << "sizeof(ColdOptional<int>) = " << sizeof(ColdOptional<int>) << '\n'
             << "sizeof(ModelExpression) = " << sizeof(ModelExpression) << '\n'
-            << "sizeof(Statement) = " << sizeof(Statement) << '\n'
+            << "sizeof(ModelStatement) = " << sizeof(ModelStatement) << '\n'
             << "sizeof(ModelDdl) = " << sizeof(ModelDdl) << '\n';
 
   testDefaultAndNullopt();

@@ -527,7 +527,7 @@ void testIncrementalDirectCstSession() {
     assert(session.greenRoot() && session.greenRoot()->toText() == session.text());
 
     const auto comp = sc::compile(sc::Dialect::PostgreSQL, session.text(), {});
-    assert(comp && comp->ok() && !comp->parseArena_ && comp->model.roots.size() == 1);
+    assert(comp && comp->ok() && comp->model.roots.size() == 1);
   }
 }
 

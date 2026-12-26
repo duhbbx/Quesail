@@ -13,7 +13,7 @@ BasicLakehouseLayout<std::string> &layoutFor(ModelDdl &ddl, std::size_t start) {
 }
 }
 
-std::optional<Statement> ImpalaParser::dialectStatement() {
+std::optional<ModelStatement> ImpalaParser::dialectStatement() {
   const auto adminDdl = [&]() {
     CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
     return DialectAstParser::parseAdminDdl(*this);
@@ -150,9 +150,9 @@ std::pair<std::string, int> ImpalaParser::binaryOperator() const {
   return WarehouseSqlParser::binaryOperator();
 }
 
-void ImpalaParser::pagination(SelectStatement &query) {
+void ImpalaParser::pagination(ModelStatement &query) {
   limitOffset(query, false, false);
-  if (query.limit.offset && query.orderBy.empty())
+  if (query.offset && query.orderBy.empty())
     fail("Impala OFFSET requires ORDER BY", DiagnosticCode::InvalidQueryShape);
 }
 
@@ -215,7 +215,7 @@ Parser::DmlGrammar DremioParser::dmlGrammar() const {
   return grammar;
 }
 
-void DremioParser::pagination(SelectStatement &query) {
+void DremioParser::pagination(ModelStatement &query) {
   limitOffset(query, false, false);
 }
 
@@ -273,7 +273,7 @@ Parser::DmlGrammar DatabendParser::dmlGrammar() const {
   return grammar;
 }
 
-void DatabendParser::pagination(SelectStatement &query) {
+void DatabendParser::pagination(ModelStatement &query) {
   limitOffset(query, true, false);
 }
 

@@ -45,7 +45,7 @@ void GBase8sParser::tableStorePrefix(ModelDdl &ddl) {
   if (layout.tableKind == GBase8sTableKind::Standard) expect("STANDARD");
 }
 
-bool GBase8sParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool GBase8sParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Database) return false;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   if (ddl.ifNotExists || ddl.orReplace || ddl.unique || ddl.temporary || ddl.unlogged)

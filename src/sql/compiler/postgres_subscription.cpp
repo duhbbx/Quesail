@@ -124,11 +124,11 @@ TransactionEffect pgSubscriptionEffect(const ModelPgSubscription &subscription) 
       ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
 }
 
-Statement Parser::defaultPostgresSubscriptionStatement() {
+ModelStatement Parser::defaultPostgresSubscriptionStatement() {
   fail("subscription DDL requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 
-Statement PostgreSQLParser::postgresSubscriptionStatement() {
+ModelStatement PostgreSQLParser::postgresSubscriptionStatement() {
   const auto begin = current().range.begin;
   if (!context_.options.postgresAtLeast(10))
     fail("logical replication subscriptions require PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
@@ -136,7 +136,7 @@ Statement PostgreSQLParser::postgresSubscriptionStatement() {
   const bool drop = !create && eat("DROP");
   if (!create && !drop) expect("ALTER");
   expect("SUBSCRIPTION");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresSubscription;
   auto subscription = std::make_shared<ModelPgSubscription>();
   statement.postgresSubscription = subscription;

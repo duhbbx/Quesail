@@ -6,7 +6,7 @@
 #include <unordered_set>
 
 namespace quesail::sql::compiler {
-std::optional<Statement> GreenplumFamilyParser::dialectStatement() {
+std::optional<ModelStatement> GreenplumFamilyParser::dialectStatement() {
   const auto adminDdl = [&]() {
     CstSpanGuard g(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
     return DialectAstParser::parseAdminDdl(*this);
@@ -179,7 +179,7 @@ bool GreenplumFamilyParser::distribution(ModelDdl &ddl) {
   return true;
 }
 
-bool GreenplumFamilyParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool GreenplumFamilyParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !at("SET") || !at("DISTRIBUTED", 1)) return false;
   take();
   return distribution(ddl);
@@ -214,7 +214,7 @@ bool GreenplumFamilyParser::ctasColumnListAhead() const {
   return false;
 }
 
-bool GreenplumFamilyParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool GreenplumFamilyParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !ctasColumnListAhead()) return false;
   if (ddl.orReplace) fail("CREATE OR REPLACE is unavailable for tables");
   std::vector<NamePart> cols;

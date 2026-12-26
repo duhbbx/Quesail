@@ -11,7 +11,7 @@ bool isFirebirdRoutineWord(std::string_view word) {
 
 } // namespace
 
-std::optional<Statement> FirebirdParser::dialectStatement() {
+std::optional<ModelStatement> FirebirdParser::dialectStatement() {
   const auto indexDir = [&](std::size_t off) {
     return at("ASC", off) || at("ASCENDING", off) || at("DESC", off) || at("DESCENDING", off);
   };
@@ -39,14 +39,14 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
     }
   };
   const auto adminDdl = [&](std::size_t begin, DialectDdlVerb verb, DialectObjectKind kind, std::string keyword) {
-    Statement stmt;
+    ModelStatement stmt;
     stmt.kind = StatementKind::DialectAdminDdl;
     ModelDialectAdminDdl ast;
     ast.verb = verb;
     ast.objectKind = kind;
     ast.objectKeyword = std::move(keyword);
     ast.origin = {begin, previous().range.end};
-    stmt.range = ast.origin;
+    stmt.origin = ast.origin;
     if (cstRecorder_ && ast.origin.end > ast.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectAdminDdlStatement, ast.origin);
     stmt.setExt<ModelDialectAdminDdl>(std::move(ast));
     return stmt;

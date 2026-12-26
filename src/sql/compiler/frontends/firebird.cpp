@@ -25,11 +25,11 @@ bool FirebirdParser::sessionStatementAhead() const {
          (at("ALTER") && at("SESSION", 1));
 }
 
-Statement FirebirdParser::sessionStatement() {
+ModelStatement FirebirdParser::sessionStatement() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::FirebirdSessionStatement, current().range.begin);
   if (featureStatus(context_.dialect, context_.options, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
     fail("Firebird session management requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::FirebirdSession;
   auto &setting = statement.firebirdSession.emplace();
   setting.origin.begin = current().range.begin;
@@ -321,21 +321,22 @@ ExprId FirebirdParser::postfix(ExprId base) {
   return node(ExprKind::Subscript, {begin, previous().range.end}, std::move(axes), {}, std::move(operands));
 }
 
-Statement FirebirdParser::callStatement() {
+ModelStatement FirebirdParser::callStatement() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::CallStatement, current().range.begin);
   if (at("CALL")) fail("Firebird uses EXECUTE PROCEDURE", DiagnosticCode::UnsupportedSyntax);
-  Statement invocation;
+  ModelStatement invocation;
   invocation.kind = StatementKind::Call;
   expect("EXECUTE");
   expect("PROCEDURE");
-  invocation.routine = referencedName(NameCompletionKind::Procedure);
+  const auto rawRoutine = referencedName(NameCompletionKind::Procedure);
+  invocation.routine = canon(rawRoutine);
   if (invocation.routine.size() > 2)
     fail("Firebird procedure references use procedure or package.procedure", DiagnosticCode::InvalidQueryShape);
   const bool grouped = eat("(");
   if (grouped || (current().kind != TokenKind::End && !at(";"))) {
     std::unordered_set<std::string> named;
     do {
-      const auto value = callArgument(invocation.routine, invocation.arguments.size(), named, true);
+      const auto value = callArgument(rawRoutine, invocation.arguments.size(), named, true);
       requireScalar(value);
       invocation.arguments.push_back(value);
     } while (eat(","));
@@ -370,62 +371,62 @@ bool FirebirdParser::firstSkipBoundAhead() const {
   return at("(", 1) || kind == TokenKind::Number || kind == TokenKind::Parameter;
 }
 
-void FirebirdParser::selectBeforeQuantifier(SelectStatement &query) {
+void FirebirdParser::selectBeforeQuantifier(ModelStatement &query) {
   const auto cstBegin = current().range.begin;
   if (completionNameAhead()) nameCompletionProbe_->expressionKeywords = {"FIRST", "SKIP", "DISTINCT"};
   if (at("FIRST") && firstSkipBoundAhead()) {
     take();
-    query.limit.count = firstSkipValue();
+    query.limit = firstSkipValue();
   }
-  if (completionNameAhead() && query.limit.count) nameCompletionProbe_->expressionKeywords = {"SKIP", "DISTINCT"};
+  if (completionNameAhead() && query.limit) nameCompletionProbe_->expressionKeywords = {"SKIP", "DISTINCT"};
   if (at("SKIP") && firstSkipBoundAhead()) {
     take();
-    query.limit.offset = firstSkipValue();
+    query.offset = firstSkipValue();
   }
-  if (query.limit.count || query.limit.offset) {
-    query.limit.syntax = LimitSyntax::FirebirdFirstSkip;
+  if (query.limit || query.offset) {
+    query.limitSyntax = LimitSyntax::FirebirdFirstSkip;
     if (cstRecorder_ && previous().range.end > cstBegin) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {cstBegin, previous().range.end});
   }
 }
 
-void FirebirdParser::selectPrefix(SelectStatement &query) {
+void FirebirdParser::selectPrefix(ModelStatement &query) {
   // FIRST and SKIP can also be ordinary column names. Parentheses may
   // introduce a call when the row-limit position has already passed.
   if ((at("FIRST") || at("SKIP")) && !at("(", 1) && firstSkipBoundAhead() &&
-      (query.distinct || query.limit.syntax == LimitSyntax::FirebirdFirstSkip))
+      (query.distinct || query.limitSyntax == LimitSyntax::FirebirdFirstSkip))
     fail("FIRST and SKIP must precede the Firebird SELECT quantifier");
 }
 
-void FirebirdParser::rowsClause(Statement &statement) {
+void FirebirdParser::rowsClause(ModelStatement &statement) {
   if (!eat("ROWS")) return;
   const auto begin = previous().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, begin);
   const auto first = expression();
   requireScalar(first);
-  statement.limit.syntax = LimitSyntax::FirebirdRows;
+  statement.limitSyntax = LimitSyntax::FirebirdRows;
   if (!eat("TO")) {
-    statement.limit.count = first;
+    statement.limit = first;
     return;
   }
   const auto last = expression();
   requireScalar(last);
-  statement.limit.rowNumberRange = RowNumberRange{first, last, {begin, previous().range.end}};
+  statement.rowNumberRange = RowNumberRange{first, last, {begin, previous().range.end}};
 }
 
-void FirebirdParser::pagination(SelectStatement &query) {
+void FirebirdParser::pagination(ModelStatement &query) {
   if (at("LIMIT")) fail("Firebird pagination uses FIRST/SKIP, ROWS or OFFSET/FETCH");
-  if (query.limit.syntax != LimitSyntax::None && (at("ROWS") || at("OFFSET") || at("FETCH")))
+  if (query.limitSyntax != LimitSyntax::None && (at("ROWS") || at("OFFSET") || at("FETCH")))
     fail("FIRST/SKIP cannot be combined with ROWS or OFFSET/FETCH");
   rowsClause(query);
-  if (query.limit.syntax == LimitSyntax::FirebirdRows) {
+  if (query.limitSyntax == LimitSyntax::FirebirdRows) {
     if (at("OFFSET") || at("FETCH")) fail("ROWS cannot be combined with OFFSET/FETCH");
     return;
   }
   offsetFetch(query, false);
-  if (query.limit.withTies) fail("Firebird FETCH only supports ROWS ONLY");
+  if (query.limitWithTies) fail("Firebird FETCH only supports ROWS ONLY");
 }
 
-void FirebirdParser::queryTail(SelectStatement &query) {
+void FirebirdParser::queryTail(ModelStatement &query) {
   pagination(query);
   const auto start = current().range.begin;
   bool seenForUpdate = false;
@@ -463,15 +464,15 @@ void FirebirdParser::queryTail(SelectStatement &query) {
   }
 }
 
-void FirebirdParser::beforeWriteReturning(Statement &statement) {
+void FirebirdParser::beforeWriteReturning(ModelStatement &statement) {
   orderBy(statement);
   rowsClause(statement);
 }
 
-Statement FirebirdParser::update() {
+ModelStatement FirebirdParser::update() {
   if (!at("OR", 1)) return Parser::defaultUpdate();
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Insert;
   auto &upsert = statement.firebirdUpsert.emplace();
   upsert.origin.begin = current().range.begin;
@@ -496,7 +497,9 @@ Statement FirebirdParser::update() {
       if (upsert.matching.size() >= context_.options.limits.columnsPerQuery)
         fail("Firebird MATCHING column limit exceeded", DiagnosticCode::ResourceLimit);
       noteTableColumn(target);
-      upsert.matching.push_back(namePart());
+      const auto col = namePart();
+      upsert.matching.push_back(canon(col));
+      upsert.matchingOrigins.push_back(col.range);
     } while (eat(","));
     expect(")");
     upsert.matchingOrigin.end = previous().range.end;

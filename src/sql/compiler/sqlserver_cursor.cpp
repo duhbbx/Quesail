@@ -18,13 +18,13 @@ bool Parser::sqlServerCursorAhead() const {
   return at("SCROLL", 2) && at("CURSOR", 3);
 }
 
-Statement Parser::sqlServerCursor() {
+ModelStatement Parser::sqlServerCursor() {
   using Action = SqlServerCursorAction;
   using Scroll = SqlServerCursorScroll;
   using Kind = SqlServerCursorStorage;
   using Access = SqlServerCursorAccess;
   using Scope = SqlServerCursorScope;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Cursor;
   ModelSqlServerCursor cursor;
   const auto completion = [&] {
@@ -103,7 +103,7 @@ Statement Parser::sqlServerCursor() {
     if (!queryAhead() && !at("WITH")) fail("a cursor declaration requires SELECT or WITH");
     auto source = select(false, true);
     sqlServerQueryHints(source);
-    source.range.end = previous().range.end;
+    source.origin.end = previous().range.end;
     if (source.kind != StatementKind::Select || source.target)
       fail("a cursor definition cannot use SELECT INTO", DiagnosticCode::InvalidQueryShape);
     result.source = storeQuery(std::move(source));

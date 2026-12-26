@@ -16,8 +16,8 @@ const char *mysqlHandlerAccess(MySqlHandlerAccess access) {
   return "";
 }
 
-Statement Parser::mysqlHandler() {
-  Statement statement;
+ModelStatement Parser::mysqlHandler() {
+  ModelStatement statement;
   statement.kind = StatementKind::MySqlHandler;
   auto command = std::make_shared<ModelMySqlHandler>();
   expect("HANDLER");

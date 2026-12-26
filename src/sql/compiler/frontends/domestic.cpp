@@ -79,7 +79,7 @@ bool YashanParser::customTableOption(ModelDdl &ddl) {
   return tableLayout(ddl, false);
 }
 
-bool YashanParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool YashanParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   return tableLayout(ddl, true);
 }
 

@@ -715,7 +715,7 @@ void openGaussUpsert() {
     const auto &root = parsed->model.front();
     const auto &arm = root.conflicts.front();
     const auto &incoming = root.expressions.at(arm.assignments.front().value);
-    CHECK(arm.action == ConflictClause::Action::DuplicateKey && arm.where);
+    CHECK(arm.action == ConflictAction::DuplicateKey && arm.where);
     CHECK(incoming.postgresOrEmpty().openGaussIncomingValue && parsed->model.types.get(incoming.sqlType).family == TypeFamily::Integer);
     CHECK(dumpAST(*parsed).find("\"openGaussIncomingValue\":true") != std::string::npos);
     CHECK(dumpModel(*parsed).find("\"openGaussIncomingValue\":true") != std::string::npos);
@@ -724,7 +724,7 @@ void openGaussUpsert() {
     success(*compile(dialect, emitted.sql, language, &catalog, names));
     const auto nothing = checked("NOTHING;");
     success(*nothing);
-    CHECK(nothing->model.front().conflicts.front().action == ConflictClause::Action::DuplicateKeyNothing);
+    CHECK(nothing->model.front().conflicts.front().action == ConflictAction::DuplicateKeyNothing);
     CHECK(!checked("NOTHING RETURNING id;")->syntaxValid);
     CHECK(!compile(dialect, "WITH w AS (SELECT 1) " + source, language)->syntaxValid);
     CHECK(has(*checked("qty=VALUES(unavailable);"), DiagnosticCode::UnknownColumn));

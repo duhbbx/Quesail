@@ -1,6 +1,5 @@
 #include "compiler_test_common.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
-#include "../../src/sql/compiler/parse_arena.hpp"
 
 void phase3ParserRecoveryAndMultiDiagnostics() {
   const auto checkCstRecovers = [](std::string_view sql) {
@@ -13,7 +12,6 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
     const auto c = compile(Dialect::PostgreSQL, std::string(sql));
     CHECK(!c->syntaxValid);
     CHECK(c->diagnostics.size() >= 3);
-    CHECK(!c->parseArena_);
     CHECK(checkCstRecovers(sql));
     CHECK(c->cstRoot && c->cstRoot->hasErrors && c->cstRoot->toText() == sql);
   }
@@ -135,7 +133,6 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
 void phase17DialectExtRegistryAndMixins() {
   static_assert(sizeof(ModelExpression) <= 320);
   static_assert(sizeof(ModelStatement) <= 4096);
-  static_assert(sizeof(Statement) <= 4096);
 
   // 1. DialectExtSlot & DialectExtBag Copy-on-Write + API
   {
@@ -165,9 +162,6 @@ void phase17DialectExtRegistryAndMixins() {
     CHECK(expr.getExt<Phase17CustomPayload>()->weight == 42);
     CHECK(expr.eraseExt<Phase17CustomPayload>() && !expr.hasExt<Phase17CustomPayload>());
 
-    Statement stmt;
-    stmt.setExt(Phase17CustomPayload{"stmt-tag", 9});
-    CHECK(stmt.hasExt<Phase17CustomPayload>() && stmt.ext<Phase17CustomPayload>()->weight == 9);
     ModelStatement modelStmt;
     modelStmt.ensureExt<Phase17CustomPayload>().label = "model-tag";
     CHECK(modelStmt.ext<Phase17CustomPayload>()->label == "model-tag");
@@ -311,7 +305,6 @@ void malformedInputs() {
     for (int j = 0, count = int(random() % 60); j < count; ++j)
       sql += pieces[random() % pieces.size()];
     auto c = compile(static_cast<Dialect>(i % 7), sql);
-    CHECK(!c->parseArena_);
     CHECK(c->diagnostics.size() <= c->options.limits.diagnostics);
     if (!c->syntaxValid)
       CHECK(c->model.empty());
@@ -1465,7 +1458,7 @@ void postgresConflictSelect() {
   success(*parsed);
   const auto &q = parsed->model.front();
   const auto &arm = q.conflicts.front();
-  CHECK(arm.action == ConflictClause::Action::Select && arm.selectLock == RowLockStrength::NoKeyUpdate);
+  CHECK(arm.action == ConflictAction::Select && arm.selectLock == RowLockStrength::NoKeyUpdate);
   CHECK(arm.incomingTable && arm.where && arm.assignments.empty() && q.returning.size() == 2);
   const auto &predicate = q.expressions.at(arm.where);
   const auto excluded = q.expressions.at(predicate.operands.at(1)).binding;

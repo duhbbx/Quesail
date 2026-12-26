@@ -142,13 +142,13 @@ void TeradataParser::sampleAmounts(TeradataSample::Group &group) {
   group.origin.end = previous().range.end;
 }
 
-void TeradataParser::selectAfterBody(SelectStatement &query) {
-  if (!query.limit.count && query.groupingSets.empty()) sampleKeywords({"SAMPLE"});
+void TeradataParser::selectAfterBody(ModelStatement &query) {
+  if (!query.limit && query.groupingSets.empty()) sampleKeywords({"SAMPLE"});
   if (!eat("SAMPLE")) return;
   CstSpanGuard sampleGuard(*this, cst::SyntaxKind::TeradataSampleClause, previous().range.begin);
   auto sample = std::make_shared<TeradataSample>();
   sample->origin.begin = previous().range.begin;
-  if (query.limit.count || !query.groupingSets.empty())
+  if (query.limit || !query.groupingSets.empty())
     fail("Teradata SAMPLE cannot be combined with TOP or extended GROUP BY in the same query block",
          DiagnosticCode::InvalidQueryShape);
   sampleKeywords({"WITH REPLACEMENT", "RANDOMIZED ALLOCATION", "WHEN"});

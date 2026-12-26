@@ -53,13 +53,11 @@ static std::unique_ptr<Compilation> compileSource(
     }
     out->syntaxValid = out->diagnostics.empty();
     if (out->syntaxValid && parser && !parser->analysisDiagnostics().empty()) {
-      releaseParseArena(*out);
       out->diagnostics = parser->analysisDiagnostics();
       return out;
     }
     if (out->syntaxValid) {
-      lowerAndAnalyze(*out, catalog, names);
-      releaseParseArena(*out);
+      lowerAndAnalyze(*out, parser ? parser->takeParsed() : ParsedProgram{}, catalog, names);
       validateTypedDialectSemantics(*out);
       const auto exactSignedDomain = [](const SqlType &type, int dimensions) {
         return type.family == TypeFamily::Integer && type.unsignedInteger == false &&
@@ -110,12 +108,10 @@ static std::unique_ptr<Compilation> compileSource(
       }
     }
   } catch (const CompilationAborted &) {
-    releaseParseArena(*out);
     out->syntaxValid = false;
     out->model.queries.clear();
     out->model.roots.clear();
   }
-  releaseParseArena(*out);
   return out;
 }
 

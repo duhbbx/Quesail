@@ -15,7 +15,7 @@ std::string_view postgresStatisticsKindName(PostgresStatisticsKind kind) {
   return kinds.at(static_cast<std::size_t>(kind));
 }
 
-Statement Parser::postgresStatisticsStatement() {
+ModelStatement Parser::postgresStatisticsStatement() {
   using Role = RowPolicyRoleKind;
   const bool create = eat("CREATE");
   const bool drop = !create && eat("DROP");
@@ -23,7 +23,7 @@ Statement Parser::postgresStatisticsStatement() {
   expect("STATISTICS");
   if (!context_.options.postgresAtLeast(10))
     fail("extended statistics require PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresStatistics;
   auto &statistics = statement.postgresStatistics.emplace();
   const auto offer = [&](std::initializer_list<std::string_view> choices) {
@@ -103,7 +103,7 @@ Statement Parser::postgresStatisticsStatement() {
     if (at(",") || at("JOIN") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("CROSS"))
       fail("CREATE STATISTICS accepts exactly one source relation");
     source.sourceRange.end = previous().range.end;
-    Relation leaf;
+    ModelRelation leaf;
     leaf.range = source.sourceRange;
     statement.tables.push_back(std::move(source));
     statement.from = relation(statement, std::move(leaf));

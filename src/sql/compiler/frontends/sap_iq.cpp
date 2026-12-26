@@ -3,14 +3,14 @@
 
 namespace quesail::sql::compiler {
 
-void SapIqParser::queryTail(SelectStatement &query) {
+void SapIqParser::queryTail(ModelStatement &query) {
   SqlAnywhereParser::queryTail(query);
-  if (query.limit.syntax == LimitSyntax::None) return;
+  if (query.limitSyntax == LimitSyntax::None) return;
   if (depth_ > 1) fail("SAP IQ row limits are restricted to the outer SELECT block", DiagnosticCode::UnsupportedSyntax);
   if (query.orderBy.empty()) fail("SAP IQ FIRST, TOP and LIMIT require ORDER BY", DiagnosticCode::InvalidQueryShape);
 }
 
-void SapIqParser::writeStatementTail(Statement &statement) {
+void SapIqParser::writeStatementTail(ModelStatement &statement) {
   if (statement.kind == StatementKind::Update) SqlAnywhereParser::writeStatementTail(statement);
 }
 
@@ -58,14 +58,14 @@ bool SapIqParser::customColumnGeneration(BasicColumnSpec<std::string, std::vecto
   return true;
 }
 
-void SapIqParser::validateDialectStatement(const Statement &statement) {
+void SapIqParser::validateDialectStatement(const ModelStatement &statement) {
   SqlAnywhereParser::validateDialectStatement(statement);
   if (!statement.ddl) return;
   const auto &ddl = *statement.ddl;
   if (ddl.object == ObjectKind::View && statement.source) {
     const auto &source = astQuery(statement.source);
-    if (!source.orderBy.empty() || source.limit.syntax != LimitSyntax::None) {
-      context_.report(DiagnosticCode::InvalidQueryShape, source.range,
+    if (!source.orderBy.empty() || source.limitSyntax != LimitSyntax::None) {
+      context_.report(DiagnosticCode::InvalidQueryShape, source.origin,
                       "SAP IQ view definitions cannot use ORDER BY or row limitation");
       throw ParseFailure{};
     }

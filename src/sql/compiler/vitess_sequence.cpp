@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler {
 
-bool VitessParser::specializedSelect(SelectStatement &query) {
+bool VitessParser::specializedSelect(ModelStatement &query) {
   using Cache = VitessSequenceCache;
   if (!at("SELECT")) return false;
   if ((at("DISTINCT", 1) || at("DISTINCTROW", 1) || at("ALL", 1)) && at("NEXT", 2))
@@ -53,7 +53,7 @@ bool VitessParser::specializedSelect(SelectStatement &query) {
   noteReferencedName(NameCompletionKind::Relation);
   setTableName(source, context_.dialect, vSchemaObject());
   source.sourceRange.end = previous().range.end;
-  Relation leaf;
+  ModelRelation leaf;
   leaf.range = source.sourceRange;
   query.tables.push_back(std::move(source));
   query.from = relation(query, std::move(leaf));

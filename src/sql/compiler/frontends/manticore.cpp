@@ -67,7 +67,7 @@ bool ManticoreParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-void ManticoreParser::queryTail(SelectStatement &query) {
+void ManticoreParser::queryTail(ModelStatement &query) {
   MySQLParser::pagination(query);
   if (!eat("OPTION")) return;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
@@ -99,11 +99,11 @@ void ManticoreParser::queryTail(SelectStatement &query) {
   query.manticoreOptions = std::move(options);
 }
 
-Statement ManticoreParser::inspectionStatement() {
+ModelStatement ManticoreParser::inspectionStatement() {
   if (!at("SHOW") || !(at("META", 1) || at("VERSION", 1))) return MySQLParser::inspectionStatement();
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   expect("SHOW");
-  Statement query;
+  ModelStatement query;
   query.kind = StatementKind::Inspect;
   auto &inspection = query.inspection.emplace();
   if (eat("META")) {

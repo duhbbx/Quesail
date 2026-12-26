@@ -23,10 +23,10 @@ ModelTable DuckDbParser::dialectRowSource() {
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::TableSourceNode, current().range.begin);
   ModelTable source;
   if (at("VALUES") && at("(", 1)) {
-    Statement values;
-    source.sourceRange.begin = values.range.begin = current().range.begin;
+    ModelStatement values;
+    source.sourceRange.begin = values.origin.begin = current().range.begin;
     valueRows(values);
-    values.range.end = previous().range.end;
+    values.origin.end = previous().range.end;
     source.query = storeQuery(std::move(values));
     if (auto a = alias(true)) setTableAlias(source, context_.dialect, *a);
     if (!source.alias.empty() && eat("(")) {
@@ -45,9 +45,9 @@ ModelTable DuckDbParser::dialectRowSource() {
   return source;
 }
 
-std::optional<Statement> DuckDbParser::dialectStatement() {
+std::optional<ModelStatement> DuckDbParser::dialectStatement() {
   if (at("USE")) {
-    Statement result;
+    ModelStatement result;
     result.kind = StatementKind::Inspect;
     auto &inspection = result.inspection.emplace();
     inspection.kind = InspectionKind::Databases;
@@ -307,7 +307,7 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
   if (!at("SUMMARIZE") && !at("DESCRIBE") && !at("DESC"))
     return PostgreSQLParser::dialectStatement();
 
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Inspect;
   auto &inspection = result.inspection.emplace();
   inspection.kind = at("SUMMARIZE") ? InspectionKind::DuckDbSummarize : InspectionKind::Describe;
@@ -417,7 +417,7 @@ bool DuckDbParser::customTableElement(ModelDdl &d) {
   return true;
 }
 
-bool DuckDbParser::alterDialectDdl(Statement &s, ModelDdl &d) {
+bool DuckDbParser::alterDialectDdl(ModelStatement &s, ModelDdl &d) {
   if (d.object != ObjectKind::Table) return false;
   const bool dottedRename = at("RENAME") && (at(".", 2) || ((at("COLUMN", 1) || at("TO", 1)) && at(".", 3)));
   if (!dottedRename) {

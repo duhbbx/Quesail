@@ -5,7 +5,7 @@
 
 namespace quesail::sql::compiler {
 
-std::optional<Statement> PostgreSQLParser::extendedDdlStatement() {
+std::optional<ModelStatement> PostgreSQLParser::extendedDdlStatement() {
   if (!nameCompletionProbe_ && context_.options.extension != SqlExtension::AuroraDsql &&
       at("CREATE") && at("TYPE", 1)) {
     std::size_t tOff = 2;
@@ -344,9 +344,9 @@ ModelTable PostgreSQLParser::xmlTableRowSource() {
   (void)expression();
   if (eat("AS")) (void)namePart();
   expect("COLUMNS");
-  Statement inner;
+  ModelStatement inner;
   inner.kind = StatementKind::Select;
-  inner.range.begin = start;
+  inner.origin.begin = start;
   do {
     const auto colName = namePart();
     if (eat("FOR")) {
@@ -370,7 +370,7 @@ ModelTable PostgreSQLParser::xmlTableRowSource() {
     inner.projections.push_back(std::move(p));
   } while (eat(","));
   expect(")");
-  inner.range.end = previous().range.end;
+  inner.origin.end = previous().range.end;
   ModelTable source;
   source.query = storeQuery(std::move(inner));
   source.sourceRange = {start, previous().range.end};

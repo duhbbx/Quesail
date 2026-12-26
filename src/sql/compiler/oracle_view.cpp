@@ -328,7 +328,7 @@ void Parser::oracleViewColumns(ModelDdl &ddl, ModelOracleView &view) {
   expect(")");
 }
 
-void Parser::oracleViewDefinition(Statement &statement, ModelDdl &ddl) {
+void Parser::oracleViewDefinition(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.name.size() > 2) fail("Oracle view names permit at most a schema qualifier");
   auto view = ddl.oracleView ? std::make_shared<ModelOracleView>(*ddl.oracleView)
                              : std::make_shared<ModelOracleView>();
@@ -365,7 +365,7 @@ void Parser::oracleViewDefinition(Statement &statement, ModelDdl &ddl) {
   if (view->editioning) {
     if (query.tables.size() != 1 || !query.ctes.empty() || query.distinct || query.setOperation ||
         query.where || query.having || query.hierarchy || !query.groupBy.empty() || !query.groupingSets.empty() ||
-        !query.orderBy.empty() || query.limit.syntax != LimitSyntax::None || !query.rowLocks.empty())
+        !query.orderBy.empty() || query.limitSyntax != LimitSyntax::None || !query.rowLocks.empty())
       fail("an Oracle editioning view must select directly from one table without filtering or grouping",
            DiagnosticCode::InvalidQueryShape);
     const auto &table = query.tables.front();

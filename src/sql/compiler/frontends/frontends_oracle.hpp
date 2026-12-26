@@ -8,12 +8,12 @@ class OracleParser : public Parser {
 public:
   explicit OracleParser(Compilation &c) : Parser(c) {
     hooks_.stmt.privilegeStatementAhead = +[](const Parser &p) -> bool { return static_cast<const OracleParser &>(p).privilegeStatementAhead(); };
-    hooks_.stmt.privilegeStatement = +[](Parser &p) -> Statement { return static_cast<OracleParser &>(p).privilegeStatement(); };
+    hooks_.stmt.privilegeStatement = +[](Parser &p) -> ModelStatement { return static_cast<OracleParser &>(p).privilegeStatement(); };
     hooks_.query.dialectRowSourceAhead = +[](const Parser &p) -> bool { return static_cast<const OracleParser &>(p).dialectRowSourceAhead(); };
     hooks_.query.dialectRowSource = +[](Parser &p) -> ModelTable { return static_cast<OracleParser &>(p).dialectRowSource(); };
-    hooks_.query.hierarchyClause = +[](Parser &p, SelectStatement & a0) { static_cast<OracleParser &>(p).hierarchyClause(a0); };
-    hooks_.stmt.packageStatement = +[](Parser &p) -> Statement { return static_cast<OracleParser &>(p).packageStatement(); };
-    hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<OracleParser &>(p).lockingRead(a0); };
+    hooks_.query.hierarchyClause = +[](Parser &p, ModelStatement & a0) { static_cast<OracleParser &>(p).hierarchyClause(a0); };
+    hooks_.stmt.packageStatement = +[](Parser &p) -> ModelStatement { return static_cast<OracleParser &>(p).packageStatement(); };
+    hooks_.query.lockingRead = +[](Parser &p, ModelStatement & a0) { static_cast<OracleParser &>(p).lockingRead(a0); };
     caps_.tableAliasWithAS = false;
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const OracleParser &>(p).requiredFromMessage(); };
     hooks_.ddl.customIndexTail = +[](Parser &p, ModelDdl &d) { static_cast<OracleParser &>(p).customIndexTail(d); };
@@ -24,7 +24,7 @@ public:
 private:
   ExprId postfix(ExprId base) override;
   bool privilegeStatementAhead() const;
-  Statement privilegeStatement();
+  ModelStatement privilegeStatement();
   bool dialectRowSourceAhead() const;
   ModelTable dialectRowSource();
   bool customAliasBoundary() const override {
@@ -32,19 +32,19 @@ private:
            ((at("LOG") && at("ERRORS", 1)) ||
             (at("SAMPLE") && (at("(", 1) || (at("BLOCK", 1) && at("(", 2)))));
   }
-  void hierarchyClause(SelectStatement &);
-  Statement packageStatement();
+  void hierarchyClause(ModelStatement &);
+  ModelStatement packageStatement();
   DdlGrammar ddlGrammar() const override;
 
 protected:
-  std::optional<Statement> dialectStatement() override;
+  std::optional<ModelStatement> dialectStatement() override;
   bool customTableOption(ModelDdl &) override;
   void customIndexTail(ModelDdl &);
   ExprId specializedValue() override;
   bool nameToken() const override;
   DmlGrammar dmlGrammar() const override;
-  void pagination(SelectStatement &) override;
-  void lockingRead(SelectStatement &);
+  void pagination(ModelStatement &) override;
+  void lockingRead(ModelStatement &);
   ExprId paginationExpression();
   std::string_view requiredFromMessage() const {
     return "FROM is required by the Oracle 12c/19c grammar baseline";
@@ -54,14 +54,14 @@ protected:
 class TimesTenParser final : public OracleParser {
 public:
   explicit TimesTenParser(Compilation &c) : OracleParser(c) {
-    hooks_.query.selectBeforeQuantifier = +[](Parser &p, SelectStatement & a0) { static_cast<TimesTenParser &>(p).selectBeforeQuantifier(a0); };
+    hooks_.query.selectBeforeQuantifier = +[](Parser &p, ModelStatement & a0) { static_cast<TimesTenParser &>(p).selectBeforeQuantifier(a0); };
   }
 
 private:
-  void selectBeforeQuantifier(SelectStatement &);
-  void pagination(SelectStatement &) override {}
+  void selectBeforeQuantifier(ModelStatement &);
+  void pagination(ModelStatement &) override {}
   bool customAliasBoundary() const override;
-  bool createDialectDdl(Statement &, ModelDdl &) override;
+  bool createDialectDdl(ModelStatement &, ModelDdl &) override;
   ExprId pageBound();
   TimesTenAgingPeriod period();
 };
@@ -71,7 +71,7 @@ public:
 
 private:
   bool customTableOption(ModelDdl &) override;
-  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool alterDialectDdl(ModelStatement &, ModelDdl &) override;
   void applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>> &) override;
   BasicSunDbShard<std::string> shard(SunDbPlacement placement);
 };
@@ -83,7 +83,7 @@ public:
 
 private:
   std::string_view requiredFromMessage() const { return {}; }
-  std::optional<Statement> dialectStatement() override;
+  std::optional<ModelStatement> dialectStatement() override;
 };
 class XuguParser final : public OracleParser {
 public:
@@ -103,15 +103,15 @@ class OceanBaseOracleParser final : public OracleParser {
 public:
   explicit OceanBaseOracleParser(Compilation &c) : OracleParser(c) {
     hooks_.stmt.dialectExplainAhead = +[](const Parser &p) -> bool { return static_cast<const OceanBaseOracleParser &>(p).dialectExplainAhead(); };
-    hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<OceanBaseOracleParser &>(p).dialectExplain(); };
+    hooks_.stmt.dialectExplain = +[](Parser &p) -> ModelStatement { return static_cast<OceanBaseOracleParser &>(p).dialectExplain(); };
   }
 
 private:
-  std::optional<Statement> dialectStatement() override;
-  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  std::optional<ModelStatement> dialectStatement() override;
+  bool alterDialectDdl(ModelStatement &, ModelDdl &) override;
   DmlGrammar dmlGrammar() const override;
   bool dialectExplainAhead() const;
-  Statement dialectExplain() { return oceanBaseExplain(); }
+  ModelStatement dialectExplain() { return oceanBaseExplain(); }
 };
 class YashanParser final : public OracleParser {
 public:
@@ -119,45 +119,45 @@ public:
 
 private:
   bool customTableOption(ModelDdl &) override;
-  bool alterDialectDdl(Statement &, ModelDdl &) override;
+  bool alterDialectDdl(ModelStatement &, ModelDdl &) override;
   bool tableLayout(ModelDdl &, bool altering);
 };
 class DamengParser final : public OracleParser {
 public:
   explicit DamengParser(Compilation &c) : OracleParser(c) {
     hooks_.stmt.callAhead = +[](const Parser &p) -> bool { return static_cast<const DamengParser &>(p).callAhead(); };
-    hooks_.stmt.callStatement = +[](Parser &p) -> Statement { return static_cast<DamengParser &>(p).callStatement(); };
+    hooks_.stmt.callStatement = +[](Parser &p) -> ModelStatement { return static_cast<DamengParser &>(p).callStatement(); };
     hooks_.stmt.sessionStatementAhead = +[](const Parser &p) -> bool { return static_cast<const DamengParser &>(p).sessionStatementAhead(); };
-    hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement { return static_cast<DamengParser &>(p).sessionStatement(); };
+    hooks_.stmt.sessionStatement = +[](Parser &p) -> ModelStatement { return static_cast<DamengParser &>(p).sessionStatement(); };
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const DamengParser &>(p).requiredFromMessage(); };
     caps_.tableAliasWithAS = true;
-    hooks_.query.beforeSelectOrder = +[](Parser &p, SelectStatement & a0) { static_cast<DamengParser &>(p).beforeSelectOrder(a0); };
-    hooks_.query.lockingRead = +[](Parser &p, SelectStatement & a0) { static_cast<DamengParser &>(p).lockingRead(a0); };
+    hooks_.query.beforeSelectOrder = +[](Parser &p, ModelStatement & a0) { static_cast<DamengParser &>(p).beforeSelectOrder(a0); };
+    hooks_.query.lockingRead = +[](Parser &p, ModelStatement & a0) { static_cast<DamengParser &>(p).lockingRead(a0); };
     hooks_.stmt.dialectExplainAhead = +[](const Parser &p) -> bool { return static_cast<const DamengParser &>(p).dialectExplainAhead(); };
-    hooks_.stmt.dialectExplain = +[](Parser &p) -> Statement { return static_cast<DamengParser &>(p).dialectExplain(); };
+    hooks_.stmt.dialectExplain = +[](Parser &p) -> ModelStatement { return static_cast<DamengParser &>(p).dialectExplain(); };
     hooks_.query.limitValue = +[](Parser &p) -> ExprId { return static_cast<DamengParser &>(p).limitValue(); };
     hooks_.ddl.customIndexTail = +[](Parser &p, ModelDdl &a0) { static_cast<DamengParser &>(p).customIndexTail(a0); };
   }
 
 private:
   bool callAhead() const;
-  Statement callStatement();
+  ModelStatement callStatement();
   bool sessionStatementAhead() const;
-  Statement sessionStatement();
+  ModelStatement sessionStatement();
   bool customTableOption(ModelDdl &) override;
   void customIndexTail(ModelDdl &);
   bool damengStorageOption(ModelDdl &);
-  bool alterDialectDdl(Statement &, ModelDdl &) override;
-  std::optional<Statement> dialectStatement() override;
+  bool alterDialectDdl(ModelStatement &, ModelDdl &) override;
+  std::optional<ModelStatement> dialectStatement() override;
   DmlGrammar dmlGrammar() const override;
   std::string_view requiredFromMessage() const { return {}; }
-  void beforeSelectOrder(SelectStatement &);
-  void queryTail(SelectStatement &) override;
-  void selectPrefix(SelectStatement &) override;
-  void pagination(SelectStatement &) override;
-  void lockingRead(SelectStatement &);
+  void beforeSelectOrder(ModelStatement &);
+  void queryTail(ModelStatement &) override;
+  void selectPrefix(ModelStatement &) override;
+  void pagination(ModelStatement &) override;
+  void lockingRead(ModelStatement &);
   bool dialectExplainAhead() const { return at("EXPLAIN"); }
-  Statement dialectExplain();
+  ModelStatement dialectExplain();
   ExprId limitValue();
 };
 } // namespace quesail::sql::compiler

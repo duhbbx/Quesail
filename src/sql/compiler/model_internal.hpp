@@ -54,7 +54,7 @@
 #include "sqlserver_partition_ddl.hpp"
 #include "sql_literal.hpp"
 #include "spark_literals.hpp"
-#include "parse_arena.hpp"
+#include "parser.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include <algorithm>
 #include <array>
@@ -69,7 +69,7 @@ std::string identifier(const Compilation &c, const NamePart &name);
 std::vector<std::string> qualified(const Compilation &c, const std::vector<NamePart> &parts);
 std::optional<bool> mySqlTransitionRow(const NameResolutionContext &context, const ModelExpression &e);
 ValueType literalType(const ModelExpression &e);
-std::optional<SourceRange> trinoColumnOrQuery(Compilation &context, ExprId root);
+std::optional<SourceRange> trinoColumnOrQuery(const ParsedProgram &parsed, ExprId root);
 void inspectPreparedSource(const Compilation &owner, const ModelExpression &source, ModelPrepared &p);
 
 struct CteBinding {
@@ -147,9 +147,9 @@ struct RestoreNamespace {
 class Lowering {
 
 public:
-  Lowering(Compilation &c, const CatalogSnapshot *catalog,
+  Lowering(Compilation &c, const ParsedProgram &parsed, const CatalogSnapshot *catalog,
            const NameResolutionContext &names, std::vector<QueryId> &bindingOrder)
-      : c(c), catalog(catalog), names(names),
+      : c(c), parsed(parsed), catalog(catalog), names(names),
         foldCteCase(detail::foldQueryNames(c.dialect, c.options.extension) ||
                     (c.dialect != Dialect::CouchbaseSql && catalog && catalog->relationNameEquals("A", "a"))),
         bindingOrder(bindingOrder) {}
@@ -157,7 +157,7 @@ public:
   void finishOutputUsage() {
     outputUsage.finish();
   }
-  QueryId run(const SelectStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
+  QueryId run(const ModelStatement &s, const Ctes &parentCtes = {}, Frames outer = {},
               const ModelStatement::CTE *recursiveCte = nullptr, bool commandBody = false,
               bool oracleSequenceProjection = false, Ctes *mySqlQueryCtes = nullptr);
   std::shared_ptr<const TableDefinition> queryOutput(QueryId id);
@@ -222,22 +222,22 @@ private:
                     const std::unordered_map<ExprId,ExprId> &ids);
 
   std::string cteKey(const std::string &name) const { return foldCteCase ? asciiUpper(name) : name; }
-  std::vector<std::size_t> cteDependencyOrder(const SelectStatement &owner);
+  std::vector<std::size_t> cteDependencyOrder(const ModelStatement &owner);
   void bindCteTraversal(const ModelSelect::CTE &syntax, const ModelSelect &owner, ModelSelect::CTE &cte,
                         TableDefinition &definition, const std::unordered_map<ExprId, ExprId> &ids);
-  std::vector<ExprId> expressionInputs(const SelectStatement &s);
+  std::vector<ExprId> expressionInputs(const ModelStatement &s);
   void lowerPostgresTrigger(const ModelTrigger &syntax, ModelTrigger &trigger, SourceRange origin);
 
-  bool lowerLateralAsApply(const Statement &s, const Relation &r) const {
+  bool lowerLateralAsApply(const ModelStatement &s, const ModelRelation &r) const {
     if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino ||
         c.dialect == Dialect::GoogleSql || c.dialect == Dialect::SparkSql || c.dialect == Dialect::Snowflake)
       return false;
     const auto &right = s.relations.at(r.right - 1);
     return right.left || (!s.tables.at(right.table).postgresTableFunction && !s.tables.at(right.table).postgresJsonTable);
   }
-  Visible lateralInputs(const Statement &s, RelationId root, std::size_t built);
+  Visible lateralInputs(const ModelStatement &s, RelationId root, std::size_t built);
 
-  Visible lateralTableInputs(const Statement &s, const ModelTable &table, std::size_t built) {
+  Visible lateralTableInputs(const ModelStatement &s, const ModelTable &table, std::size_t built) {
     auto inputs = table.lateralOuter ? lateralInputs(s, table.lateralOuter, built) : Visible{};
     if (table.lateralLeft) {
       auto joined = lateralInputs(s, table.lateralLeft, built);
@@ -252,13 +252,13 @@ private:
   std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueFields(
       const ModelStatement &query, GoogleSqlValueTableSyntax syntax, const Visible &visible, const Shape &shape);
   SqlType googleSqlEarlyValueType(const ModelStatement &query, std::size_t depth = 0);
-  void bindSparkGenerator(ModelStatement &query, const Statement &statement, const ModelTable &table,
+  void bindSparkGenerator(ModelStatement &query, const ModelStatement &statement, const ModelTable &table,
                             ModelTable &output, const std::unordered_map<ExprId, ExprId> &ids, std::size_t tableOffset,
                             const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries);
-  void bindRedshiftSuperSource(ModelStatement &query, const Statement &statement, const ModelTable &table,
+  void bindRedshiftSuperSource(ModelStatement &query, const ModelStatement &statement, const ModelTable &table,
                                ModelTable &output, ExprId input, std::size_t tableOffset,
                                const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries);
-  void bindGoogleSqlUnnest(ModelStatement &query, const Statement &statement, const ModelTable &table,
+  void bindGoogleSqlUnnest(ModelStatement &query, const ModelStatement &statement, const ModelTable &table,
                            ModelTable &output, ExprId argument, std::size_t tableOffset,
                            const Ctes &ctes, const Frames &outer, PendingExpressions &pendingQueries);
   TableDefinition derbyTableFunctionOutput(ModelExpression &call);
@@ -282,7 +282,7 @@ private:
   jsonTableColumns(const std::vector<BasicJsonTableColumn<std::string, std::vector<std::string>>> &syntax,
                    TableDefinition &output, std::set<std::string> &seen, bool complemented);
   void finishValuesOutput(ModelSelect &q);
-  QueryId lowerPostgresRecursiveView(const Statement &syntax, const Ctes &parent, const Frames &outer);
+  QueryId lowerPostgresRecursiveView(const ModelStatement &syntax, const Ctes &parent, const Frames &outer);
 
 
   void assignCteColumns(TableDefinition &definition, const std::vector<std::string> &names,
@@ -303,11 +303,12 @@ private:
   void applyDerivedColumnAliases(TableDefinition &definition, const std::vector<std::string> &aliases,
                                  SourceRange origin);
   void applySqliteBooleanOutputNames(TableDefinition &definition) const;
-  bool validateRecursiveMember(const Statement &syntax, const ModelSelect &member,
+  bool validateRecursiveMember(const ModelStatement &syntax, const ModelSelect &member,
                                QueryId owner);
 
   DialectProfile activeProfile() const { return {c.dialect, c.options.extension}; }
   Compilation &c;
+  const ParsedProgram &parsed;
 
   detail::QueryOutputUsage outputUsage{c}
 ;
@@ -373,7 +374,7 @@ private:
   bool bindOracleCollectionMethod(const ModelSelect &query, ModelExpression &access,
                                   const Visible &visible, const Frames &outer);
   QueryId lowerDuckDbMacroBody(const BasicDuckDbMacro<std::string, std::vector<std::string>> &macro,
-                              const Statement &body, const Ctes &ctes, const Frames &outer);
+                              const ModelStatement &body, const Ctes &ctes, const Frames &outer);
   void lowerPostgresSchemaElements(const ModelPgNamespace &syntax, ModelDdl &ddl);
 
   [[noreturn]] void limit(const char *message) {
@@ -415,7 +416,7 @@ private:
   bool mysqlColumnNames() const {
     return isMySqlDialect(c.dialect);
   }
-  void validateFirebirdUpsert(const ModelStatement &model, const Statement &statement,
+  void validateFirebirdUpsert(const ModelStatement &model, const ModelStatement &statement,
                              const TableDefinition *definition);
 
   bool columnEquals(std::string_view a, std::string_view b) const {
@@ -432,7 +433,7 @@ private:
                              const std::vector<NamePart> &written,
                              const TableDefinition *def,
                              std::string_view operation);
-  void validateDamengIdentityWrites(const ModelSelect &m, const Statement &syntax);
+  void validateDamengIdentityWrites(const ModelSelect &m, const ModelStatement &syntax);
   void validateH2GeneratedValueRows(const ModelSelect &m, const TableDefinition &table);
   void validateHsqlDbInsertPeriodValues(const ModelStatement &statement, const TableDefinition &table);
   void validateVerticaProjection(ModelStatement &statement, const ModelSelect &source);
@@ -650,31 +651,31 @@ private:
             bool groupInputOnly = false, bool postgresGeneration = false,
             bool rowSourceCall = false, bool oracleOutputDestination = false);
   void foldRedshiftTable(ModelTable &table) const;
-  void lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
+  void lowerTriggerBlock(const ModelStatement &s, ModelSelect &m,
                          std::shared_ptr<ModelTrigger> &trigger,
                          Ctes &derbyTriggerTables, std::string &triggerSchema,
                          RestoreNamespace &restoreNamespace);
-  void lowerTablesBlock(const SelectStatement &s, ModelSelect &m,
+  void lowerTablesBlock(const ModelStatement &s, ModelSelect &m,
                         const std::vector<ModelTable> &tables,
                         std::size_t tableOffset,
                         std::unordered_map<ExprId, ExprId> &ids,
                         const Ctes &ctes, const Frames &outer,
                         Ctes *mySqlQueryCtes, PendingExpressions &pendingQueries);
-  void lowerDdlSyntaxBlock(const SelectStatement &s, ModelSelect &m,
+  void lowerDdlSyntaxBlock(const ModelStatement &s, ModelSelect &m,
                            const std::unordered_map<ExprId, ExprId> &ids,
                            const std::shared_ptr<ModelTrigger> &trigger,
                            const Ctes &ctes, PendingExpressions &pendingQueries);
-  void validateDdlBlock(const SelectStatement &s, ModelSelect &m,
+  void validateDdlBlock(const ModelStatement &s, ModelSelect &m,
                         const Visible &visible,
                         const std::shared_ptr<const Shape> &visibleShape,
                         const Ctes &ctes, const Frames &outer,
                         PendingExpressions &pendingQueries);
 };
 
-void lowerDialectStatement(Compilation &c, const SelectStatement &s, ModelSelect &m);
+void lowerDialectStatement(Compilation &c, const ModelStatement &s, ModelSelect &m);
 bool lowerDialectStatementFromCst(Compilation &c, cst::StatementRef cstStmt, ModelSelect &m);
 
-// Zero-copy CST lowering descriptors (no SelectStatement/Expr/ASTContext reads).
+// Zero-copy CST lowering descriptors (no legacy AST reads).
 struct CstExprLoweringInfo {
   cst::SyntaxKind kind = cst::SyntaxKind::EndOfFile;
   SourceRange range{};
@@ -750,22 +751,21 @@ bool lowerCstStatementHeader(Compilation &c, cst::StatementRef stmt, ModelSelect
 
 // CST-first semantic inspection helpers with legacy AST fallback while Tier A spans land.
 std::optional<SourceRange> selectStarProjectionRange(
-    const Compilation &c, const SelectStatement &s, cst::StatementRef cstStmt = {});
+    const Compilation &c, const ParsedProgram &parsed, const ModelStatement &s, cst::StatementRef cstStmt = {});
 std::optional<StatementKind> sourceStatementKind(
-    const Compilation &c, const SelectStatement &s, cst::StatementRef cstStmt = {});
+    const Compilation &c, const ParsedProgram &parsed, const ModelStatement &s, cst::StatementRef cstStmt = {});
 bool trinoUnnestConditionIsTrue(
-    const Compilation &c, ExprId condition, SourceRange *outRange = nullptr,
+    const Compilation &c, const ParsedProgram &parsed, ExprId condition, SourceRange *outRange = nullptr,
     cst::JoinClauseRef cstJoin = {});
 std::optional<SourceRange> directLimitCountRange(
-    const Compilation &c, QueryId queryId, cst::StatementRef cstStmt = {});
+    const Compilation &c, const ParsedProgram &parsed, QueryId queryId, cst::StatementRef cstStmt = {});
 
 void lowerSelectStatementHeader(
-    Compilation &c, const SelectStatement &s, ModelSelect &m,
+    Compilation &c, const ParsedProgram &parsed, const ModelStatement &s, ModelSelect &m,
     const CatalogSnapshot *catalog, const NameResolutionContext &names,
     std::size_t loweringDepth,
     const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal,
     cst::StatementRef cstStmt = {});
-
 } // namespace quesail::sql::compiler::model_detail
 
 namespace quesail::sql::compiler {

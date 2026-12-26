@@ -529,9 +529,9 @@ struct ModelRelation {
   std::shared_ptr<const KsqlJoinWindow> ksqlJoinWindow;
   std::shared_ptr<const ModelQuestDbTimeJoin> questDbTimeJoin;
   std::optional<ClickHouseJoinModifiers> clickHouseJoin;
+  SourceRange range = {}; bool explicitLateral = false; std::vector<SourceRange> usingOrigins = {};
 };
-struct ModelConflict {
-  ConflictClause::Action action = ConflictClause::Action::None;
+struct ModelConflict { using Action = ConflictAction; ConflictAction action = ConflictAction::None;
   std::vector<ConflictTarget<std::vector<std::string>>> targets;
   std::string constraint;
   ExprId targetWhere = 0, where = 0;
@@ -681,7 +681,7 @@ struct ModelStatement {
   TransactionEffect transactionEffect = TransactionEffect::PreservesTransaction;
   SourceRange origin;
   IndirectOptional<ModelTable> target, targetReference;
-  std::optional<std::size_t> targetTable;
+  std::optional<std::size_t> targetTable; struct ParseOrigins { std::vector<SourceRange> columns, deleteTargets; }; ColdOptional<ParseOrigins> parseOrigins;
   std::vector<std::string> columns, modifiers;
   InsertSource insertSource = InsertSource::None;
   IdentityOverride identityOverride = IdentityOverride::None;
@@ -788,7 +788,7 @@ struct ModelStatement {
   };
   std::vector<CTE> ctes;
   std::vector<BasicClickHouseScalar<std::string>> clickHouseScalars;
-  bool recursiveWith = false, valuesQuery = false, sqlServerValueConstructor = false;
+  bool recursiveWith = false, valuesQuery = false, sqlServerValueConstructor = false, targetInTables = false, recovered = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
   struct NamedWindow { std::string name; WindowSpec specification; std::vector<ExprId> keys; SourceRange origin; std::optional<WindowSource> source = {}; };
   std::vector<NamedWindow> namedWindows;

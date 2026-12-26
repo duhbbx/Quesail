@@ -21,7 +21,7 @@ bool AuroraDsqlParser::createDialectNamespace(ModelDdl &ddl) {
   return false;
 }
 
-void AuroraDsqlParser::lockingRead(SelectStatement &query) {
+void AuroraDsqlParser::lockingRead(ModelStatement &query) {
   PostgreSQLParser::lockingRead(query);
   for (auto &lock : query.rowLocks) {
     if ((lock.strength != RowLockStrength::Update && lock.strength != RowLockStrength::KeyShare) ||
@@ -34,9 +34,9 @@ void AuroraDsqlParser::lockingRead(SelectStatement &query) {
   }
 }
 
-void AuroraDsqlParser::validateDialectStatement(const Statement &statement) {
+void AuroraDsqlParser::validateDialectStatement(const ModelStatement &statement) {
   const auto reject = [&](std::string message) {
-    context_.report(DiagnosticCode::UnsupportedSyntax, statement.range, std::move(message));
+    context_.report(DiagnosticCode::UnsupportedSyntax, statement.origin, std::move(message));
     throw ParseFailure{};
   };
   if (statement.transaction) {
@@ -99,12 +99,12 @@ void AuroraDsqlParser::validateDialectStatement(const Statement &statement) {
   }
 }
 
-std::optional<Statement> AuroraDsqlParser::dialectStatement() {
+std::optional<ModelStatement> AuroraDsqlParser::dialectStatement() {
   if (!at("SET") || !at("CONSTRAINTS", 1)) return PostgreSQLParser::dialectStatement();
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::TransactionClause, current().range.begin);
   take();
   take();
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Transaction;
   auto &control = statement.transaction.emplace();
   control.action = TransactionAction::SetConstraintTiming;
@@ -123,7 +123,7 @@ std::optional<Statement> AuroraDsqlParser::dialectStatement() {
   return statement;
 }
 
-void AuroraDsqlParser::finishDialectStatement(Statement &statement) {
+void AuroraDsqlParser::finishDialectStatement(ModelStatement &statement) {
   if (statement.transaction && statement.transaction->action == TransactionAction::Begin)
     statement.transaction->snapshotAtBegin = true;
 }

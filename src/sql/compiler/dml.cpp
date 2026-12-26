@@ -25,7 +25,7 @@ void Parser::endStatement(bool nested) {
          current().kind == TokenKind::Number || current().kind == TokenKind::String ? DiagnosticCode::ExpectedToken : DiagnosticCode::UnsupportedSyntax);
 }
 std::vector<ModelStatement::CTE> Parser::withClause(bool &recursive, std::size_t mySqlCteBase,
-                                                       ClickHouseScalars *scalars) {
+                                                       std::vector<BasicClickHouseScalar<std::string>> *scalars) {
   std::vector<ModelStatement::CTE> result;
   const auto start = cursor_;
   if (!eat("WITH")) return result;
@@ -49,7 +49,7 @@ std::vector<ModelStatement::CTE> Parser::withClause(bool &recursive, std::size_t
       requireScalar(value);
       expect("AS");
       const auto name = declaredAlias();
-      scalars->push_back({name, value, {begin, name.range.end}});
+      scalars->push_back({canon(name), value, {begin, name.range.end}});
       continue;
     }
     ModelStatement::CTE cte;
@@ -97,14 +97,14 @@ std::vector<ModelStatement::CTE> Parser::withClause(bool &recursive, std::size_t
     cstRecorder_->recordSpan(cst::SyntaxKind::WithClause, {tokens_[start].range.begin, previous().range.end});
   return result;
 }
-Statement Parser::defaultDialectExplain() {
+ModelStatement Parser::defaultDialectExplain() {
   fail("EXPLAIN is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
 }
-Statement Parser::statement(bool nested) {
+ModelStatement Parser::statement(bool nested) {
   const auto begin = current().range.begin;
   bool recursive = false;
   CompletionCteScope completionCtes(completionCtes_);
-  ClickHouseScalars scalars;
+  std::vector<BasicClickHouseScalar<std::string>> scalars;
   if ((syntaxDialectTraits(context_.dialect).isTrino && at("WITH") && at("FUNCTION", 1)) || (!nested && (at("SELECT") || at("WITH")) && (context_.options.extension == SqlExtension::ClickHouse || lexerDialectTraits(context_.dialect).isSparkSql || isLakehouseSql(context_.dialect) || context_.options.extension == SqlExtension::RisingWave || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Cloudberry || context_.options.extension == SqlExtension::Greenplum || context_.options.extension == SqlExtension::TimescaleDb || dialectTypeTraits(context_.dialect).hasTeradataKeywordArgs || syntaxDialectTraits(context_.dialect).isOracle || lexerDialectTraits(context_.dialect).isTiDb || syntaxDialectTraits(context_.dialect).isPostgres || syntaxDialectTraits(context_.dialect).isSqlServer || syntaxDialectTraits(context_.dialect).isNativeMySql || syntaxDialectTraits(context_.dialect).isH2 || dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::BigQuery || (dialectParserTraits(context_.dialect).supportsPriorConnectByPrefix && !syntaxDialectTraits(context_.dialect).isOracle)))) { if (auto native = dialectStatement()) return std::move(*native); } auto ctes = withClause(recursive, std::string::npos, &scalars);
   if (!scalars.empty() && !queryAhead())
     fail("scalar WITH items require a query", DiagnosticCode::UnsupportedSyntax);
@@ -112,7 +112,7 @@ Statement Parser::statement(bool nested) {
   // local reserves a separate Statement temporary per branch in debug
   // builds, even while withClause recursively parses a nested CTE.
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
-  const auto parseBody = [&]() -> Statement {
+  const auto parseBody = [&]() -> ModelStatement {
     if (queryAhead()) {
       if (!ctes.empty() && syn.isNativeMySql)
         return select(nested, false, false, false, completionCtes.size,
@@ -149,7 +149,7 @@ Statement Parser::statement(bool nested) {
       if (!ctes.empty() || nested) fail("DO requires a standalone statement");
       expect("DO");
       CstSpanGuard doGuard(*this, cst::SyntaxKind::MySqlDoStatement, previous().range.begin);
-      Statement s;
+      ModelStatement s;
       s.kind = StatementKind::MySqlDo;
       if (syn.isExactMySql) {
         // MySQL's DO uses the select item list, including aliases.
@@ -260,7 +260,7 @@ Statement Parser::statement(bool nested) {
       take();
       if (!at(";") && current().kind != TokenKind::End)
         fail("CHECKPOINT does not accept arguments");
-      Statement s;
+      ModelStatement s;
       s.kind = StatementKind::PostgresCheckpoint;
       return s;
     } else if (at("VACUUM") || (syn.isNativePostgres && (at("ANALYZE") || at("ANALYSE")))) {
@@ -405,16 +405,16 @@ Statement Parser::statement(bool nested) {
     s.clickHouseScalars = std::move(scalars);
     s.recursiveWith = recursive;
   }
-  s.range = {begin, previous().range.end};
+  s.origin = {begin, previous().range.end};
   if (!statementRecovered_) validateDialectStatement(s);
   endStatement(nested);
   finishDialectStatement(s);
   return s;
 }
-Statement Parser::defaultDialectPrepared() {
+ModelStatement Parser::defaultDialectPrepared() {
   fail("prepared statement control is unavailable in this dialect", DiagnosticCode::UnsupportedSyntax);
 }
-Statement Parser::defaultSessionStatement() {
+ModelStatement Parser::defaultSessionStatement() {
   fail("this dialect does not support the requested session setting", DiagnosticCode::UnsupportedSyntax);
 }
 RoleAccount Parser::mySqlRoleAccount(bool allowCurrentUser) {
@@ -437,8 +437,8 @@ RoleAccount Parser::mySqlRoleAccount(bool allowCurrentUser) {
   account.range.end = previous().range.end;
   return account;
 }
-Statement Parser::roleStatement() {
-  Statement result;
+ModelStatement Parser::roleStatement() {
+  ModelStatement result;
   result.kind = StatementKind::Role;
   auto &command = result.role.emplace();
   expect("SET");
@@ -468,32 +468,32 @@ Statement Parser::roleStatement() {
   }
   return result;
 }
-Statement Parser::defaultCallStatement() {
+ModelStatement Parser::defaultCallStatement() {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   if (syn.isTiDb) fail("TiDB does not support stored procedure CALL", DiagnosticCode::UnsupportedSyntax);
   if (syn.isSqlite || syn.isSqlServer)
     fail("CALL is not available in this dialect baseline",
          DiagnosticCode::UnsupportedSyntax);
-  Statement s;
+  ModelStatement s;
   s.kind = StatementKind::Call;
   expect("CALL");
   CstSpanGuard callGuard(*this, cst::SyntaxKind::CallStatement, previous().range.begin);
-  s.routine = referencedName(NameCompletionKind::Procedure);
+  const auto routineName = referencedName(NameCompletionKind::Procedure); s.routine = canon(routineName);
   if (syn.isNativeOracle && at("@")) {
-    s.oracleRoutineLink = oracleRemoteInvocation(s.routine, s.arguments, true);
+    s.oracleRoutineLink = oracleRemoteInvocation(routineName, s.arguments, true);
     return s;
   }
   if (!(syn.isMySqlOrMariaDb || syn.isDb2) || at("(")) {
     expect("(");
     if (!eat(")")) {
       std::unordered_set<std::string> namedArguments;
-      do { s.arguments.push_back(callArgument(s.routine, s.arguments.size(), namedArguments, true)); } while (eat(","));
+      do { s.arguments.push_back(callArgument(routineName, s.arguments.size(), namedArguments, true)); } while (eat(","));
       expect(")");
     }
   }
   return s;
 }
-QueryId Parser::storeQuery(Statement &&s) {
+QueryId Parser::storeQuery(ModelStatement &&s) {
   if (syntaxNodes_ + astExprCount() + astQueryCount() >=
           context_.options.limits.nodes ||
       astQueryCount() >= context_.options.limits.queries)
@@ -777,16 +777,16 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Mod
     }
   } while (eat(",") && !(updateSet && recoveryEnabled_ && (at("FROM") || at("WHERE") || at("RETURNING") || at("OUTPUT") || at("ORDER") || at("LIMIT") || at(";") || current().kind == TokenKind::End) && (reportDiagnostic(DiagnosticCode::ExpectedToken, current().range, "expected identifier", "identifier"), cstRecorder_ ? cstRecorder_->recordMissing("identifier", current().range) : void(), statementRecovered_ = true, true)));
 }
-void Parser::defaultDmlTop(Statement &s) {
+void Parser::defaultDmlTop(ModelStatement &s) {
   if (!dmlGrammar().output || !at("TOP"))
     return;
   expect("TOP");
   expect("(");
-  s.limit.count = limitValue();
+  s.limit = limitValue();
   expect(")");
-  s.limit.syntax = LimitSyntax::Top;
+  s.limitSyntax = LimitSyntax::Top;
 }
-void Parser::returning(Statement &s) {
+void Parser::returning(ModelStatement &s) {
   const auto g = dmlGrammar();
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   const bool mariaDb = syn.isMariaDb;
@@ -868,7 +868,7 @@ void Parser::returning(Statement &s) {
           expect("AS");
           auto alias = namePart();
           output.aliases.push_back({old ? DmlRowVersion::Old : DmlRowVersion::New,
-                                    alias, {aliasStart, alias.range.end}});
+                                    canon(alias), {aliasStart, alias.range.end}});
         } while (eat(","));
         expect(")");
       }
@@ -892,24 +892,19 @@ void Parser::returning(Statement &s) {
         }
         sink.tableVariable = take().value;
       } else {
-        sink.table=referencedName(NameCompletionKind::Relation);
-        if (sink.table.size()>3)
-          fail("OUTPUT INTO requires a local table");
+        const auto sinkTable = referencedName(NameCompletionKind::Relation);
+        if (sinkTable.size() > 3) fail("OUTPUT INTO requires a local table");
+        sink.table = canon(sinkTable);
       }
       sink.tableOrigin.end=previous().range.end;
       if (at("(")) {
-        columnList(sink.columns);
-        if (nameCompletionProbe_ &&
-            std::any_of(sink.columns.begin(), sink.columns.end(), [&](const auto &column) {
-              return column.range.begin == nameCompletionProbe_->offset;
-            })) {
+        std::vector<NamePart> sinkCols; columnList(sinkCols);
+        for (const auto &c : sinkCols) { sink.columns.push_back(canon(c)); sink.columnOrigins.push_back(c.range); }
+        if (nameCompletionProbe_ && std::any_of(sinkCols.begin(), sinkCols.end(), [&](const auto &c) { return c.range.begin == nameCompletionProbe_->offset; })) {
           auto &site = *nameCompletionProbe_;
           site.sqlServerOutputIntoColumn = true;
           site.sqlServerOutputIntoLocal = !sink.tableVariable.empty();
-          if (site.sqlServerOutputIntoLocal) site.columnTable = {sink.tableVariable};
-          else for (const auto &part : sink.table)
-            site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-                part.text, part.quoted));
+          site.columnTable = site.sqlServerOutputIntoLocal ? std::vector<std::string>{sink.tableVariable} : sink.table;
         }
       }
       sink.origin.end=previous().range.end; if (cstRecorder_ && sink.origin.end > sink.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::OutputIntoClause, sink.origin);
@@ -952,7 +947,7 @@ OrderItem Parser::orderItem() {
   if (eat("NULLS")) { if (!nullOrdering() && !clickHouse) fail("NULLS FIRST/LAST is not available in this frontend", DiagnosticCode::UnsupportedSyntax); order.nulls = eat("FIRST") ? "FIRST" : (expect("LAST"), "LAST"); }
   return order;
 }
-void Parser::orderBy(Statement &s) {
+void Parser::orderBy(ModelStatement &s) {
   if (eat("ORDER")) {
     const auto begin = previous().range.begin;
     const bool edb = context_.options.extension == SqlExtension::EdbAdvancedServer;
@@ -1016,7 +1011,7 @@ void Parser::orderBy(Statement &s) {
     if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::OrderByClause, {begin, previous().range.end});
   }
 }
-void Parser::dmlTail(Statement &s, bool allowLimit) {
+void Parser::dmlTail(ModelStatement &s, bool allowLimit) {
   if (eat("WHERE")) {
     const auto whereBegin = previous().range.begin;
     const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
@@ -1063,16 +1058,16 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
     orderBy(s);
     if (eat("LIMIT")) {
       const auto limitBegin = previous().range.begin;
-      s.limit.count = limitValue();
-      s.limit.syntax = LimitSyntax::LimitOffset; if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite) { const bool comma = eat(","); if (comma || eat("OFFSET")) { const auto v = limitValue(); if (comma) { s.limit.offset = s.limit.count; s.limit.count = v; s.limit.syntax = LimitSyntax::CommaLimit; } else s.limit.offset = v; } }
+      s.limit = limitValue();
+      s.limitSyntax = LimitSyntax::LimitOffset; if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite) { const bool comma = eat(","); if (comma || eat("OFFSET")) { const auto v = limitValue(); if (comma) { s.offset = s.limit; s.limit = v; s.limitSyntax = LimitSyntax::CommaLimit; } else s.offset = v; } }
       if (cstRecorder_ && previous().range.end > limitBegin) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {limitBegin, previous().range.end});
     }
   }
   beforeWriteReturning(s);
   if (!dmlGrammar().output)
-    returning(s); if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite && allowLimit && s.orderBy.empty() && !s.limit.count && (at("ORDER") || at("LIMIT"))) { orderBy(s); if (eat("LIMIT")) { const auto lb = previous().range.begin; s.limit.count = limitValue(); s.limit.syntax = LimitSyntax::LimitOffset; if (cstRecorder_ && previous().range.end > lb) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {lb, previous().range.end}); } }
+    returning(s); if (syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlite && allowLimit && s.orderBy.empty() && !s.limit && (at("ORDER") || at("LIMIT"))) { orderBy(s); if (eat("LIMIT")) { const auto lb = previous().range.begin; s.limit = limitValue(); s.limitSyntax = LimitSyntax::LimitOffset; if (cstRecorder_ && previous().range.end > lb) cstRecorder_->recordSpan(cst::SyntaxKind::LimitClause, {lb, previous().range.end}); } }
 }
-void Parser::conflict(Statement &s) {
+void Parser::conflict(ModelStatement &s) {
   if (h2MySqlFamilyMode(context_.options.extension)) {
     const auto offer = [&](std::string_view keyword) {
       if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back(keyword);
@@ -1087,7 +1082,7 @@ void Parser::conflict(Statement &s) {
     offer("UPDATE");
     expect("UPDATE");
     auto &arm = s.conflicts.emplace_back();
-    arm.action = ConflictClause::Action::DuplicateKey;
+    arm.action = ConflictAction::DuplicateKey;
     arm.actionRange.begin = previous().range.begin;
     struct RestoreTarget {
       const ModelTable *&target;
@@ -1128,7 +1123,7 @@ void Parser::conflict(Statement &s) {
     expect("NOTHING");
     syntaxNode();
     auto &arm = s.conflicts.emplace_back();
-    arm.action = ConflictClause::Action::Nothing;
+    arm.action = ConflictAction::Nothing;
     arm.origin = {begin, previous().range.end};
     if (cstRecorder_ && arm.origin.end > arm.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConflictClause, arm.origin);
     return;
@@ -1143,8 +1138,8 @@ void Parser::conflict(Statement &s) {
     const auto *query = &source;
     while (query->setOperation) query = &astQuery(query->setOperation->right);
     if (query->from && !query->where && query->groupBy.empty() && !query->having &&
-        source.orderBy.empty() && query->orderBy.empty() && !source.limit.count &&
-        !query->limit.count && query->namedWindows.empty()) {
+        source.orderBy.empty() && query->orderBy.empty() && !source.limit &&
+        !query->limit && query->namedWindows.empty()) {
       const auto &lastRelation = query->relations.at(query->from - 1);
       if (!lastRelation.condition && lastRelation.usingColumns.empty())
         fail("ambiguous SQLite INSERT SELECT before ON CONFLICT; add a WHERE clause to the SELECT");
@@ -1163,9 +1158,9 @@ void Parser::conflict(Statement &s) {
     expect("KEY");
     expect("UPDATE");
     arm.actionRange.begin = previous().range.begin;
-    arm.action = ConflictClause::Action::DuplicateKey;
+    arm.action = ConflictAction::DuplicateKey;
     if (openGauss && eat("NOTHING")) {
-      arm.action = ConflictClause::Action::DuplicateKeyNothing;
+      arm.action = ConflictAction::DuplicateKeyNothing;
     } else {
       OpenGaussConflictScope incoming{*s.target, {}};
       struct RestoreConflictScope {
@@ -1216,7 +1211,7 @@ void Parser::conflict(Statement &s) {
     if (arm.targets.empty()) fail("only the final SQLite ON CONFLICT clause may omit its target");
   } while (true);
 }
-void Parser::conflictArm(ConflictClause &arm) {
+void Parser::conflictArm(ModelConflict &arm) {
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
   expect("ON");
   arm.origin.begin = previous().range.begin;
@@ -1234,14 +1229,14 @@ void Parser::conflictArm(ConflictClause &arm) {
         if (!target.parenthesized && !(key.kind == ExprKind::Call || key.kind == ExprKind::Cast ||
               key.kind == ExprKind::Extract || (key.kind == ExprKind::Name && key.name.size() == 1)))
           fail("PostgreSQL conflict target expressions require parentheses");
-        if (eat("COLLATE")) target.collation = collationName();
+        if (eat("COLLATE")) target.collation = canon(collationName());
         if (nameToken()) {
-          target.operatorClass = qualifiedName();
-          if (at("(")) target.operatorClassOptions = postgresIndexOptions(false);
+          target.operatorClass = canon(qualifiedName());
+          if (at("(")) for (auto &o : postgresIndexOptions(false)) target.operatorClassOptions.push_back({canon(o.name), std::move(o.argument)});
         }
         if (at("ASC") || at("DESC") || at("NULLS")) fail("ordering is not allowed on a PostgreSQL conflict target");
       } else if (syn.isSqlite) {
-        if (eat("COLLATE")) target.collation = collationName();
+        if (eat("COLLATE")) target.collation = canon(collationName());
         if (eat("ASC")) target.sort = ConflictSort::Ascending;
         else if (eat("DESC")) target.sort = ConflictSort::Descending;
         if (at("NULLS")) fail("NULLS FIRST/LAST is not supported on a SQLite conflict target");
@@ -1258,25 +1253,25 @@ void Parser::conflictArm(ConflictClause &arm) {
     if (!syn.isPostgres)
       fail("ON CONSTRAINT is PostgreSQL-specific");
     expect("CONSTRAINT");
-    arm.constraint = namePart();
+    arm.constraint = canon(namePart());
   }
   expect("DO");
   if (eat("NOTHING"))
-    arm.action = ConflictClause::Action::Nothing;
+    arm.action = ConflictAction::Nothing;
   else {
     const auto selectStatus = featureStatus(context_.dialect, context_.options, SqlFeature::PostgresConflictSelect);
     if (at("SELECT") && selectStatus != FeatureStatus::Unavailable) {
       if (selectStatus == FeatureStatus::RequiresNewerVersion)
         fail("ON CONFLICT DO SELECT requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
-      arm.action = ConflictClause::Action::Select;
+      arm.action = ConflictAction::Select;
       arm.actionRange.begin = take().range.begin;
       if (eat("FOR")) arm.selectLock = postgresRowLockStrength();
     } else {
       expect("UPDATE");
       arm.actionRange.begin = previous().range.begin;
       expect("SET"); const auto setBegin = previous().range.begin;
-      arm.action = ConflictClause::Action::Update;
-      if (syn.isPostgres && arm.targets.empty() && !arm.constraint)
+      arm.action = ConflictAction::Update;
+      if (syn.isPostgres && arm.targets.empty() && arm.constraint.empty())
         fail("PostgreSQL DO UPDATE requires a conflict target");
       assignments(arm.assignments, false); if (cstRecorder_ && previous().range.end > setBegin) cstRecorder_->recordSpan(cst::SyntaxKind::SetClause, {setBegin, previous().range.end});
     }
@@ -1343,8 +1338,8 @@ bool Parser::mysqlInsertRowQueryAhead() const {
   }
   return false;
 }
-Statement Parser::insert(InsertVerb verb) {
-  Statement s;
+ModelStatement Parser::insert(InsertVerb verb) {
+  ModelStatement s;
   s.kind = StatementKind::Insert;
   CstSpanGuard insertGuard(*this, cst::SyntaxKind::InsertClause, current().range.begin);
   const auto syn = syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension});
@@ -1427,7 +1422,7 @@ Statement Parser::insert(InsertVerb verb) {
           statementRecovered_ = true; break;
         }
         if (s.target->informixLocation) noteTableColumn(*s.target);
-        s.columns.push_back(namePart()); if ((syn.isOracle || g.mysql) && eat(".")) s.columns.back() = namePart(); if (lexerDialectTraits(context_.dialect).isSparkSql && current().kind == TokenKind::Parameter && current().value == "?") take(); while (context_.options.extension == SqlExtension::OpenGauss && (at("[") || at("."))) { if (eat(".")) (void)namePart(true); else { expect("["); (void)expression(); if (eat(",")) (void)expression(); expect("]"); } }
+        auto col = namePart(); if ((syn.isOracle || g.mysql) && eat(".")) col = namePart(); if (lexerDialectTraits(context_.dialect).isSparkSql && current().kind == TokenKind::Parameter && current().value == "?") take(); while (context_.options.extension == SqlExtension::OpenGauss && (at("[") || at("."))) { if (eat(".")) (void)namePart(true); else { expect("["); (void)expression(); if (eat(",")) (void)expression(); expect("]"); } } s.columns.push_back(canon(col)); s.parseOrigins.ensure().columns.push_back(col.range);
       } while (eat(","));
       expectRecoverable(")");
     }
@@ -1482,7 +1477,7 @@ Statement Parser::insert(InsertVerb verb) {
       assignments(s.assignments, false);
     }
   } else if (lexerDialectTraits(context_.dialect).isSparkSql && eat("TABLE")) {
-    SelectStatement q; ModelTable src; src.sourceRange.begin = current().range.begin; setTableName(src, context_.dialect, referencedName(NameCompletionKind::Relation)); src.sourceRange.end = previous().range.end; q.projections.push_back({node(ExprKind::Star, src.sourceRange, "*", {}, {}), {}}); q.tables.push_back(std::move(src)); Relation rel; rel.table = 0; rel.range = q.tables[0].sourceRange; q.relations.push_back(std::move(rel)); q.from = 1; s.insertSource = InsertSource::Query; s.source = storeQuery(std::move(q));
+    ModelStatement q; ModelTable src; src.sourceRange.begin = current().range.begin; setTableName(src, context_.dialect, referencedName(NameCompletionKind::Relation)); src.sourceRange.end = previous().range.end; q.projections.push_back({node(ExprKind::Star, src.sourceRange, "*", {}, {}), {}}); q.tables.push_back(std::move(src)); ModelRelation rel; rel.table = 0; rel.range = q.tables[0].sourceRange; q.relations.push_back(std::move(rel)); q.from = 1; s.insertSource = InsertSource::Query; s.source = storeQuery(std::move(q));
   } else if (queryAhead()) {
     s.insertSource = InsertSource::Query;
     const bool parens = !syn.isMySqlOrMariaDb && eat("(");
@@ -1499,12 +1494,12 @@ Statement Parser::insert(InsertVerb verb) {
     if (!syn.isExactMySql && !syn.isTiDb)
       fail("VALUES/SET row aliases require the MySQL dialect", DiagnosticCode::UnsupportedSyntax);
     auto &incoming = s.conflicts.emplace_back();
-    incoming.rowAlias = declaredAlias();
+    incoming.rowAlias = canon(declaredAlias());
     if (eat("(")) {
       do {
         if (incoming.columnAliases.size() >= context_.options.limits.columnsPerQuery)
           fail("inserted row column-alias budget exceeded", DiagnosticCode::ResourceLimit);
-        incoming.columnAliases.push_back(declaredAlias());
+        incoming.columnAliases.push_back(canon(declaredAlias()));
       } while (eat(","));
       expect(")");
       const auto width = s.insertSource == InsertSource::Values
@@ -1525,7 +1520,7 @@ Statement Parser::insert(InsertVerb verb) {
     returning(s);
   return s;
 }
-void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, bool explicitRow) {
+void Parser::writeValues(ModelStatement &statement, bool allowEmpty, bool multiple, bool explicitRow) {
   statement.insertSource = InsertSource::Values;
   do {
     if (explicitRow) {
@@ -1559,8 +1554,8 @@ void Parser::writeValues(Statement &statement, bool allowEmpty, bool multiple, b
     }
   } while (eat(",") || (context_.options.extension == SqlExtension::XuguDb && at("(")));
 }
-Statement Parser::defaultUpdate() {
-  Statement s;
+ModelStatement Parser::defaultUpdate() {
+  ModelStatement s;
   s.kind = StatementKind::Update;
   CstSpanGuard updateGuard(*this, cst::SyntaxKind::UpdateClause, current().range.begin);
   expect("UPDATE");
@@ -1613,8 +1608,8 @@ Statement Parser::defaultUpdate() {
   dmlTail(s, s.tables.size() <= 1);
   return s;
 }
-Statement Parser::deleteStatement() {
-  Statement s;
+ModelStatement Parser::deleteStatement() {
+  ModelStatement s;
   s.kind = StatementKind::Delete;
   CstSpanGuard deleteGuard(*this, cst::SyntaxKind::DeleteClause, current().range.begin);
   expect("DELETE");
@@ -1646,20 +1641,19 @@ Statement Parser::deleteStatement() {
   dmlTop(s);
   if (syn.isAccess && eat("*")) s.modifiers.push_back("ACCESS DELETE STAR");
   if (g.mysql && !at("FROM")) {
+    QualifiedName firstTarget;
     do {
       auto target = qualifiedName(true);
-      if (!target.back().quoted &&
-          target.back().text == "*")
-        target.pop_back();
-      s.deleteTargets.push_back(std::move(target));
+      if (!target.back().quoted && target.back().text == "*") target.pop_back();
+      if (firstTarget.empty()) firstTarget = target;
+      s.parseOrigins.ensure().deleteTargets.push_back({target.front().range.begin, target.back().range.end});
+      s.deleteTargets.push_back(canon(target));
     } while (eat(","));
     expect("FROM");
     fromClause(s);
     s.targetInTables = true;
-    // Resolve deletion aliases during lowering instead of assuming the first
-    // joined table.
     ModelTable target;
-    setTableName(target, context_.dialect, s.deleteTargets.front());
+    setTableName(target, context_.dialect, firstTarget);
     target.sourceRange = target.sourceNameOrigin; if (cstRecorder_ && target.sourceRange.end > target.sourceRange.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.sourceRange);
     s.target = target;
   } else {
@@ -1692,13 +1686,13 @@ Statement Parser::deleteStatement() {
     if (g.output)
       returning(s);
     if (g.mysql && at(",")) {
-      { QualifiedName qn; for (std::size_t i=0;i<s.target->name.size();++i) qn.push_back({s.target->name[i], i==0 && s.target->nameFrontQuoted, s.target->sourceNameOrigin}); s.deleteTargets.push_back(std::move(qn)); }
+      s.deleteTargets.push_back(s.target->name); s.parseOrigins.ensure().deleteTargets.push_back(s.target->sourceNameOrigin);
       while (eat(",")) {
         auto target = qualifiedName(true);
         if (!target.back().quoted &&
             target.back().text == "*")
           target.pop_back();
-        s.deleteTargets.push_back(std::move(target));
+        s.parseOrigins.ensure().deleteTargets.push_back({target.front().range.begin, target.back().range.end}); s.deleteTargets.push_back(canon(target));
       }
       expect("USING"); const auto ub = previous().range.begin;
       fromClause(s); if (cstRecorder_ && previous().range.end > ub) cstRecorder_->recordSpan(cst::SyntaxKind::UsingClause, {ub, previous().range.end});
@@ -1719,7 +1713,7 @@ Statement Parser::deleteStatement() {
       fromClause(s);
     } else if (g.mysql && eat("USING")) {
       CstSpanGuard fromGuard(*this, cst::SyntaxKind::UsingClause, previous().range.begin);
-      { QualifiedName qn; for (std::size_t i=0;i<s.target->name.size();++i) qn.push_back({s.target->name[i], i==0 && s.target->nameFrontQuoted, s.target->sourceNameOrigin}); s.deleteTargets.push_back(std::move(qn)); }
+      s.deleteTargets.push_back(s.target->name); s.parseOrigins.ensure().deleteTargets.push_back(s.target->sourceNameOrigin);
       fromClause(s);
       s.targetInTables = true;
     }

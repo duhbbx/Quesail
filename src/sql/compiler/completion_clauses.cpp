@@ -612,7 +612,7 @@ auto Completer::conflictAssignmentGrammar() -> bool {
     if (depth || (assignment!=before.size() && (!duplicateKey || qualifier.size()!=1 ||
         assignment+2!=before.size() || !ident(before[assignment]) || !hintSymbol(assignment+1,".")))) return false;
     const auto readTarget=[&](const ModelStatement &statement) {
-      const auto action=duplicateKey?ConflictClause::Action::DuplicateKey:ConflictClause::Action::Update;
+      const auto action=duplicateKey?ConflictAction::DuplicateKey:ConflictAction::Update;
       if (statement.kind!=StatementKind::Insert || !statement.target ||
           statement.target->name.empty()) return false;
       const auto &target=*statement.target;

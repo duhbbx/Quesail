@@ -54,10 +54,10 @@ std::string_view tableLockModeName(TableLockMode mode) {
   return {};
 }
 
-Statement Parser::tableLockStatement() {
+ModelStatement Parser::tableLockStatement() {
   const bool pg = syntaxDialectTraits(context_.dialect).isPostgres;
   const bool db2 = syntaxDialectTraits(context_.dialect).isDb2;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::LockTable;
   auto lock = std::make_shared<ModelTableLock>();
   const auto words = [&](const std::initializer_list<std::string_view> choices) {
@@ -167,7 +167,7 @@ Statement Parser::tableLockStatement() {
   return result;
 }
 
-Statement Parser::mysqlSessionLocks() {
+ModelStatement Parser::mysqlSessionLocks() {
   using Mode = TableLockMode;
   const bool maria = syntaxDialectTraits(context_.dialect).isMariaDb;
   const bool lowPriority = maria || context_.options.mysqlLegacyLockPriority;
@@ -181,7 +181,7 @@ Statement Parser::mysqlSessionLocks() {
   offer({"TABLES"});
   if (!eat("TABLES")) expect("TABLE");
 
-  Statement result;
+  ModelStatement result;
   if (release) {
     result.kind = StatementKind::UnlockTables;
     if (cstRecorder_ && previous().range.end > stmtBegin)

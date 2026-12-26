@@ -197,7 +197,6 @@ template<class Name> struct BasicClickHouseScalar {
   ExprId expression;
   SourceRange origin;
 };
-using ClickHouseScalars = std::vector<BasicClickHouseScalar<NamePart>>;
 struct ClickHouseScalarReference {
   QueryId scope = 0;
   ExprId expression = 0;

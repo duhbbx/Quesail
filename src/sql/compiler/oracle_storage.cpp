@@ -283,10 +283,10 @@ void Parser::oracleAlterStorage(ModelOracleStorage &value) {
   }
 }
 
-Statement Parser::oracleStorageStatement() {
+ModelStatement Parser::oracleStorageStatement() {
   const auto begin = current().range.begin;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleStorageStatement, begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::OracleStorage;
   auto value = std::make_shared<ModelOracleStorage>();
   statement.oracleStorage = value;

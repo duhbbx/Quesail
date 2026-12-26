@@ -371,12 +371,11 @@ ValueType literalType(const ModelExpression &e) {
     return ValueType::Unknown;
   }
 }
-std::optional<SourceRange> trinoColumnOrQuery(Compilation &context, ExprId root) {
+std::optional<SourceRange> trinoColumnOrQuery(const ParsedProgram &parsed, ExprId root) {
   if (!root) return {};
   auto pending = std::vector<ExprId>{root};
   while (!pending.empty()) {
-    checkStop(context);
-    const auto &expression = syntaxExpr(context, pending.back());
+    const auto &expression = parsed.expression(pending.back());
     pending.pop_back();
     if (expression.kind == ExprKind::Name || expression.kind == ExprKind::Star || expression.query)
       return expression.origin;
@@ -422,7 +421,8 @@ void inspectPreparedSource(const Compilation &owner, const ModelExpression &sour
 
 namespace quesail::sql::compiler {
 using model_detail::Lowering;
-void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
+void lowerAndAnalyze(Compilation &c, ParsedProgram &&parsed,
+                     const CatalogSnapshot *catalog,
                      const NameResolutionContext &initialNames) {
   if (c.options.extension == SqlExtension::PolarDbPostgres) {
     for (const auto &token : c.tokens)
@@ -438,17 +438,14 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
   if (c.options.extension == SqlExtension::SpannerPostgres && names.schema.empty()) names.schema = "public";
   ScriptContext script(c.dialect, catalog, names);
   std::vector<QueryId> bindingOrder;
-  Lowering lower(c, &script, names, bindingOrder);
+  Lowering lower(c, parsed, &script, names, bindingOrder);
   const bool describeEmbedded = traits.isSqlServer &&
       c.options.sqlServerResultAnalysis == SqlServerResultAnalysis::EmbeddedBatches;
   auto remainingEmbeddedBytes = std::min<std::size_t>(c.options.limits.sourceBytes, 192 * 1024);
   const auto initialExtension = c.options.extension;
   std::size_t inferredQueries = 0;
   std::size_t inferredBindings = 0;
-  static const std::vector<SelectStatement> kEmptyStatements;
-  const auto *arena = tryParseArena(c);
-  const auto &parsedStatements = arena ? arena->statements : kEmptyStatements;
-  for (const auto &statement : parsedStatements) {
+  for (const auto &statement : parsed.items) {
     const auto errors = c.diagnostics.size();
     const auto root = [&] {
       struct RestoreExtension {
@@ -500,7 +497,7 @@ void lowerAndAnalyze(Compilation &c, const CatalogSnapshot *catalog,
                  "a MySQL view definition cannot assign a user variable");
       query.mysqlExpressionWrites = std::move(writes);
     }
-    if (c.options.describeSelectArity && parsedStatements.size() == 1 &&
+    if (c.options.describeSelectArity && parsed.items.size() == 1 &&
         c.diagnostics.size() == errors)
       c.selectArity = lower.selectArity(root);
     if (traits.isTiDb && c.diagnostics.size() == errors)

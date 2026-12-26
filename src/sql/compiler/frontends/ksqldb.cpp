@@ -17,15 +17,15 @@ Parser::DmlGrammar KsqlDbParser::dmlGrammar() const {
   return grammar;
 }
 
-std::optional<Statement> KsqlDbParser::dialectStatement() {
+std::optional<ModelStatement> KsqlDbParser::dialectStatement() {
   if (at("CREATE") || at("DROP")) return sourceStatement(at("DROP"));
   if (at("ALTER") && (at("TABLE", 1) || at("STREAM", 1))) return alterSource();
   return {};
 }
 
-Statement KsqlDbParser::sourceStatement(bool drop) {
+ModelStatement KsqlDbParser::sourceStatement(bool drop) {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   const auto begin = take().range.begin;
   statement.kind = drop ? StatementKind::Drop : StatementKind::Create;
   auto &ddl = statement.ddl.emplace();
@@ -82,9 +82,9 @@ Statement KsqlDbParser::sourceStatement(bool drop) {
   return statement;
 }
 
-Statement KsqlDbParser::alterSource() {
+ModelStatement KsqlDbParser::alterSource() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Alter;
   const auto begin = take().range.begin;
   auto &ddl = statement.ddl.emplace();
@@ -221,7 +221,7 @@ void KsqlDbParser::applyDialectTypeRules(BasicTypeSpec<std::vector<std::string>>
   }
 }
 
-void KsqlDbParser::selectBeforeQuantifier(SelectStatement &) {
+void KsqlDbParser::selectBeforeQuantifier(ModelStatement &) {
   if (at("DISTINCT") || at("ALL")) fail("ksqlDB SELECT does not accept a projection quantifier");
 }
 
@@ -249,7 +249,7 @@ KsqlDuration KsqlDbParser::duration() {
   return {amount, unit, {begin, previous().range.end}};
 }
 
-void KsqlDbParser::afterSelectFrom(SelectStatement &query) {
+void KsqlDbParser::afterSelectFrom(ModelStatement &query) {
   if (!eat("WINDOW")) return;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::KsqlQueryClause, previous().range.begin);
   query.ksqlQuery.emplace();
@@ -292,7 +292,7 @@ void KsqlDbParser::afterSelectFrom(SelectStatement &query) {
   window.origin.end = previous().range.end;
 }
 
-void KsqlDbParser::beforeJoinCondition(Relation &relation) {
+void KsqlDbParser::beforeJoinCondition(ModelRelation &relation) {
   if (relation.join == JoinKind::Cross || relation.natural || relation.comma || relation.lateral)
     fail("ksqlDB requires an INNER or OUTER join with ON");
   if (eat("WITHIN")) {
@@ -319,7 +319,7 @@ void KsqlDbParser::beforeJoinCondition(Relation &relation) {
   if (!at("ON")) fail("ksqlDB JOIN requires ON");
 }
 
-void KsqlDbParser::beforeSelectHaving(SelectStatement &query) {
+void KsqlDbParser::beforeSelectHaving(ModelStatement &query) {
   if (!eat("PARTITION")) return;
   const auto begin = previous().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, begin);
@@ -356,7 +356,7 @@ void KsqlDbParser::beforeSelectHaving(SelectStatement &query) {
   partition.origin = {begin, previous().range.end};
 }
 
-void KsqlDbParser::queryTail(SelectStatement &query) {
+void KsqlDbParser::queryTail(ModelStatement &query) {
   if (query.setOperation || !query.orderBy.empty()) fail("ksqlDB does not accept set queries or ORDER BY");
   if (eat("EMIT")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::KsqlQueryClause, previous().range.begin);
@@ -372,12 +372,12 @@ void KsqlDbParser::queryTail(SelectStatement &query) {
   }
   if (eat("LIMIT")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-    query.limit.syntax = LimitSyntax::LimitOffset;
-    query.limit.count = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::LimitOffset;
+    query.limit = Parser::limitValue();
   }
 }
 
-void KsqlDbParser::validateDialectStatement(const Statement &statement) {
+void KsqlDbParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Select && statement.kind != StatementKind::Insert &&
       !(statement.ddl && statement.ddl->ksqlSource))
     fail("this statement is outside the ksqlDB streaming SQL grammar", DiagnosticCode::UnsupportedSyntax);

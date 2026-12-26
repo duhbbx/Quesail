@@ -98,7 +98,7 @@ bool GBase8cParser::customTableOption(ModelDdl &ddl) {
   return true;
 }
 
-bool GBase8cParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool GBase8cParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (!at("DISTRIBUTE") || !at("BY", 1) || !customTableOption(ddl)) return false;
   while (at("TO") && customTableOption(ddl)) {}
   return true;

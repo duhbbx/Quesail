@@ -2,8 +2,8 @@
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 
 namespace quesail::sql::compiler {
-Statement Parser::preparedStatement() {
-  Statement statement;
+ModelStatement Parser::preparedStatement() {
+  ModelStatement statement;
   statement.kind = StatementKind::Prepared;
   auto &prepared = statement.prepared.emplace();
   const auto userVariable = [&] {

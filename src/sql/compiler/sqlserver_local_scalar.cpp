@@ -108,8 +108,8 @@ ExprId Parser::sqlServerXmlModifyArgument(std::optional<SourceRange> receiver) {
   expect(")");
   return argument;
 }
-Statement Parser::sqlServerScalarStatement() {
-  Statement statement;
+ModelStatement Parser::sqlServerScalarStatement() {
+  ModelStatement statement;
   const auto value = [&] {
     const auto expressionId = expression();
     requireScalar(expressionId);

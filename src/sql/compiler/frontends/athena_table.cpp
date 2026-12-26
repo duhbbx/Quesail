@@ -251,14 +251,14 @@ void AthenaParser::tableDefinition(ModelDdl &ddl) {
   ddl.athenaTable = std::move(table);
 }
 
-void AthenaParser::validateDialectStatement(const Statement &statement) {
+void AthenaParser::validateDialectStatement(const ModelStatement &statement) {
   const bool hiveDdl = statement.ddl && !statement.source &&
       (statement.ddl->object == ObjectKind::Table || statement.ddl->object == ObjectKind::Database ||
        statement.ddl->object == ObjectKind::Schema);
   if (hiveDdl) return;
-  auto token = std::lower_bound(tokens_.begin(), tokens_.end(), statement.range.begin,
+  auto token = std::lower_bound(tokens_.begin(), tokens_.end(), statement.origin.begin,
       [](const Token &entry, std::size_t offset) { return entry.range.begin < offset; });
-  for (; token != tokens_.end() && token->range.begin < statement.range.end; ++token) {
+  for (; token != tokens_.end() && token->range.begin < statement.origin.end; ++token) {
     checkStop(context_);
     if (token->kind == TokenKind::Identifier && context_.source.slice(token->range).substr(0, 1) == "\x60") {
       context_.report(DiagnosticCode::ExpectedToken, token->range, "Athena queries require double quotes for quoted identifiers");

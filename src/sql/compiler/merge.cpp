@@ -15,7 +15,7 @@ bool Parser::h2MergeUsingAhead() const {
           at("USING", afterTable + (at("AS", afterTable) ? 2 : 1)));
 }
 
-Statement Parser::h2MergeInto(bool replace) {
+ModelStatement Parser::h2MergeInto(bool replace) {
   expect(replace ? "REPLACE" : "MERGE");
   const auto verb = previous().range;
   CstSpanGuard mergeGuard(*this, cst::SyntaxKind::MergeClause, verb.begin);
@@ -24,7 +24,7 @@ Statement Parser::h2MergeInto(bool replace) {
     nameCompletionProbe_->keywordPunctuation = true;
   }
   expect("INTO");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Merge;
   if (replace) statement.h2Replace = verb;
   auto &keys = statement.h2MergeKeys.emplace();
@@ -35,7 +35,7 @@ Statement Parser::h2MergeInto(bool replace) {
   target.sourceRange.end = previous().range.end;
   if (cstRecorder_ && target.sourceRange.end > target.sourceRange.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.sourceRange);
-  const auto columnList = [&](std::vector<NamePart> &columns, cst::SyntaxKind listKind) {
+  const auto columnList = [&](std::vector<std::string> &columns, std::vector<SourceRange> *origins, cst::SyntaxKind listKind) {
     CstSpanGuard listGuard(*this, listKind, current().range.begin);
     expect("(");
     do {
@@ -43,11 +43,13 @@ Statement Parser::h2MergeInto(bool replace) {
       if (columns.size() >= context_.options.limits.columnsPerQuery)
         fail("MERGE column limit exceeded", DiagnosticCode::ResourceLimit);
       noteTableColumn(target);
-      columns.push_back(namePart());
+      const auto col = namePart();
+      columns.push_back(canon(col));
+      if (origins) origins->push_back(col.range);
     } while (eat(","));
     expect(")");
   };
-  if (at("(") && !queryAhead(1)) columnList(statement.columns, cst::SyntaxKind::InsertColumnList);
+  if (at("(") && !queryAhead(1)) columnList(statement.columns, &statement.parseOrigins.ensure().columns, cst::SyntaxKind::InsertColumnList);
   const auto offer = [&](std::initializer_list<const char *> options) {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
     auto &site = *nameCompletionProbe_;
@@ -59,7 +61,7 @@ Statement Parser::h2MergeInto(bool replace) {
     if (statement.columns.empty()) offer({"USING"});
     if (eat("KEY")) {
       CstSpanGuard keyGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
-      columnList(keys, cst::SyntaxKind::ParenthesizedGroup);
+      columnList(keys, nullptr, cst::SyntaxKind::ParenthesizedGroup);
     }
   }
   offer({"VALUES", "SELECT", "WITH", "TABLE"});
@@ -78,7 +80,7 @@ Statement Parser::h2MergeInto(bool replace) {
   return statement;
 }
 
-Statement Parser::merge() {
+ModelStatement Parser::merge() {
   const auto grammar = ddlGrammar();
   const bool db2 = syntaxDialectTraits(context_.dialect).isDb2;
   const bool spark = lexerDialectTraits(context_.dialect).isSparkSql;
@@ -92,7 +94,7 @@ Statement Parser::merge() {
   const bool firebird = syntaxDialectTraits(context_.dialect).isFirebird;
   if (!grammar.postgres && !grammar.oracle && !grammar.sqlserver && !grammar.h2 && !db2 && !derby && !spark && !snowflake && !googleSql && !trino && !firebird)
     fail("MERGE is unavailable in this dialect baseline");
-  Statement s;
+  ModelStatement s;
   s.kind = StatementKind::Merge;
   if (postgresModern && !context_.options.postgresAtLeast(15))
     fail("MERGE requires PostgreSQL 15 or later", DiagnosticCode::UnsupportedVersion);
@@ -198,7 +200,7 @@ Statement Parser::merge() {
   while (eat("WHEN")) {
     if (s.mergeClauses.size() >= 256)
       fail("MERGE clause count exceeds budget", DiagnosticCode::ResourceLimit);
-    MergeClause clause;
+    ModelMergeClause clause;
     clause.origin.begin = previous().range.begin;
     CstSpanGuard actionGuard(*this, cst::SyntaxKind::MergeActionClause, clause.origin.begin);
     offerBranches(true);
@@ -322,7 +324,7 @@ Statement Parser::merge() {
               col.quoted);
           if (!seen.insert(key).second)
             fail("duplicate MERGE INSERT column");
-          clause.columns.push_back(col);
+          clause.columns.push_back(canon(col)); clause.columnOrigins.push_back(col.range);
         } while (eat(","));
         expect(")");
       }

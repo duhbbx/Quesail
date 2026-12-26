@@ -4,9 +4,9 @@
 #include <unordered_set>
 
 namespace quesail::sql::compiler {
-Statement Parser::tiDbRecovery() {
+ModelStatement Parser::tiDbRecovery() {
   using Action = TiDbRecoveryAction;
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::TiDbRecovery;
   auto &command = statement.tiDbRecovery.emplace();
   command.origin.begin = current().range.begin;
@@ -191,7 +191,7 @@ bool TiDBParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::string>
   return true;
 }
 
-std::optional<Statement> TiDBParser::dialectStatement() {
+std::optional<ModelStatement> TiDBParser::dialectStatement() {
   if (at("EXPLAIN") && at("EXPLORE", 1))
     return DialectAstParser::parseMaintenance(*this);
   if ((at("CREATE") || at("DROP")) && at("STATISTICS", 1))
@@ -605,7 +605,7 @@ bool TiDBParser::customTableOption(ModelDdl &) {
   return false;
 }
 
-Statement TiDBParser::inspectionStatement() {
+ModelStatement TiDBParser::inspectionStatement() {
   const auto adminBegin = current().range.begin;
   if (!eat("ADMIN")) {
     auto result = MySQLParser::inspectionStatement();
@@ -617,7 +617,7 @@ Statement TiDBParser::inspectionStatement() {
     fail("only ADMIN SHOW DDL and ADMIN SHOW DDL JOBS are covered",
          DiagnosticCode::UnsupportedSyntax);
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, adminBegin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Inspect;
   auto &inspection = statement.inspection.emplace();
   inspection.kind = InspectionKind::DdlStatus;
@@ -639,25 +639,25 @@ Statement TiDBParser::inspectionStatement() {
   return statement;
 }
 
-Statement TiDBParser::triggerStatement() {
+ModelStatement TiDBParser::triggerStatement() {
   fail("TiDB does not support triggers", DiagnosticCode::UnsupportedSyntax);
 }
 
-void TiDBParser::pagination(SelectStatement &s) {
+void TiDBParser::pagination(ModelStatement &s) {
   MySQLParser::pagination(s);
-  if (!s.limit.count && eat("FETCH")) {
+  if (!s.limit && eat("FETCH")) {
     CstSpanGuard limGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
     if (!eat("FIRST")) expect("NEXT");
     if (!at("ROW") && !at("ROWS")) {
-      s.limit.count = expression();
-      requireScalar(s.limit.count);
+      s.limit = expression();
+      requireScalar(s.limit);
     } else {
       const auto tok = previous();
-      s.limit.count = node(ExprKind::Number, tok.range, "1", {}, {});
+      s.limit = node(ExprKind::Number, tok.range, "1", {}, {});
     }
     if (!eat("ROW")) expect("ROWS");
     expect("ONLY");
-    s.limit.syntax = LimitSyntax::Fetch;
+    s.limitSyntax = LimitSyntax::Fetch;
   }
 }
 

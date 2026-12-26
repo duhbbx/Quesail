@@ -900,7 +900,7 @@ int main() {
                    {SyntaxKind::ClickHouseSettingsClause, SyntaxKind::InExpr}, chOpts);
     }
   }
-  // Part D: Wave P5 closure + Wave P6 + Wave P9 (compile()->cstRoot, zero-ParseArena outline,
+  // Part D: Wave P5 closure + Wave P6 + Wave P9 (compile()->cstRoot, Pure-CST outline,
   // Postgres GRAPH_TABLE & GROUP BY ALL fine-grained CST spans).
   {
     // 1. compile() populates Compilation::cstRoot losslessly across PG/MySQL/Oracle.
@@ -964,7 +964,7 @@ int main() {
     }
   }
   // Part E: Wave P7-P9 Pure-CST CTE dependency ordering, Derby updatable cursor range,
-  // and Oracle/PG row lock target validation (no ParseArena dependency).
+  // and Oracle/PG row lock target validation (Pure-CST, zero legacy arena).
   {
     // 1. PostgreSQL WITH RECURSIVE forward-reference ordering succeeds via Pure-CST walker.
     {

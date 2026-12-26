@@ -367,13 +367,13 @@ void Parser::noteTableColumn(const ModelTable &table) {
 }
 
 void Parser::syntaxNode() {
-  if (syntaxNodes_ + ensureParseArena(context_).size() + ensureParseArena(context_).queryCount() >=
+  if (syntaxNodes_ + astExprCount() + astQueryCount() >=
       context_.options.limits.nodes)
     fail("syntax node limit exceeded", DiagnosticCode::ResourceLimit);
   ++syntaxNodes_;
 }
 ExprId Parser::node(ModelExpression expr) {
-  if (syntaxNodes_ + ensureParseArena(context_).size() + ensureParseArena(context_).queryCount() >=
+  if (syntaxNodes_ + astExprCount() + astQueryCount() >=
       context_.options.limits.nodes)
     fail("AST node limit exceeded", DiagnosticCode::ResourceLimit);
   for (auto operand : expr.operands)
@@ -383,10 +383,10 @@ ExprId Parser::node(ModelExpression expr) {
     if (expr.dialectOrEmpty().firebirdLiteralCharset) cstRecorder_->recordSpan(cst::SyntaxKind::FirebirdLiteralCharsetExpr, expr.origin);
     if (const auto k = exprSyntaxKind(expr.kind); k != cst::SyntaxKind::Count_) cstRecorder_->recordSpan(k, expr.origin);
   }
-  return ensureParseArena(context_).add(std::move(expr));
+  return astAddExpr(std::move(expr));
 }
 void Parser::requireScalar(ExprId expression) {
-  const auto &syntax = ensureParseArena(context_).expression(expression);
+  const auto &syntax = astExpr(expression);
   if (syntax.kind == ExprKind::PostgresCompositeWildcard || syntax.kind == ExprKind::TrinoRowWildcard ||
       syntax.kind == ExprKind::TrinoRelationOrRowWildcard)
     fail("composite wildcard is only supported as a projection", DiagnosticCode::UnsupportedSyntax);
@@ -439,7 +439,7 @@ int Parser::mysqlExpressionLevel(ExprId id) const {
   // 0=simple_expr, 1=bit_expr, 2=predicate, 3=bool_pri, 4=expr.
   // Parentheses promote any expression to simple_expr. Read previous() before
   // consuming the following operator: grouping parentheses are not AST nodes.
-  const auto &e=ensureParseArena(context_).expression(id);
+  const auto &e=astExpr(id);
   if (previous().range.end>e.origin.end) return 0;
   if (e.kind==ExprKind::Unary) return e.value=="NOT"?4:0;
   if (e.kind==ExprKind::TruthTest) return dialectSpecFor(context_.dialect).truthTestPrecedence;
@@ -454,7 +454,7 @@ int Parser::mysqlExpressionLevel(ExprId id) const {
   return e.value=="CONCAT"?0:1;
 }
 int Parser::postgresqlNonAssociativeLevel(ExprId id) const {
-  const auto &e=ensureParseArena(context_).expression(id);
+  const auto &e=astExpr(id);
   if (previous().range.end>e.origin.end) return -1;
   if (e.kind==ExprKind::Between || e.kind==ExprKind::LikeEscape) return 60;
   // IN(list), IS NULL/TRUE and quantified comparisons end in a fixed token
@@ -527,9 +527,9 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     const bool sparkSignedLiteral = dialectParserTraits(context_.dialect).hasSparkSqlSignedLiterals &&
         context_.options.extension != SqlExtension::Hive && op == "-" && current().kind == TokenKind::Number;
     auto operand = expression(precedence("UNARY"),postgresqlRestricted);
-    if ((googleMinimum || sparkSignedLiteral) && ensureParseArena(context_).expression(operand).kind == ExprKind::Number) {
+    if ((googleMinimum || sparkSignedLiteral) && astExpr(operand).kind == ExprKind::Number) {
       // The signed minimum is representable even when its positive magnitude is not.
-      auto &literal = ensureParseArena(context_).mutableExpression(operand);
+      auto &literal = astExprMut(operand);
       literal.value.insert(literal.value.begin(), '-');
       literal.origin.begin = begin;
       left = operand;
@@ -553,7 +553,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       if (dialectParserTraits(context_.dialect).supportsColonAssign && !context_.options.mySqlAtLeast(5, 7, unquote ? 13 : 9))
         fail(unquote ? "->> requires MySQL 5.7.13 or later" : "-> requires MySQL 5.7.9 or later",
              DiagnosticCode::UnsupportedVersion);
-      const auto &document = ensureParseArena(context_).expression(left);
+      const auto &document = astExpr(left);
       if (document.kind != ExprKind::Name || document.origin.begin != begin || previous().range.end != document.origin.end)
         fail("MySQL JSON path operators require a column reference; use JSON_EXTRACT for general expressions");
       take();
@@ -566,7 +566,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     }
     if (!enclosingCollation && !postgresqlRestricted && minimum <= collationPrecedence() &&
         (at("COLLATE") || (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset))) {
-      const auto &input = ensureParseArena(context_).expression(left);
+      const auto &input = astExpr(left);
       const bool repeated = dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && input.kind == ExprKind::Collate &&
                             previous().range.end == input.origin.end;
       if (at("COLLATE")) {
@@ -718,7 +718,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
             expect(")"); sub.origin.end = previous().range.end; right = node(std::move(sub));
           } else right = expression(predicatePower + 1, postgresqlRestricted);
           const bool different = distinctForm != negate;
-          if (sqlite && ensureParseArena(context_).expression(right).kind == ExprKind::Null) left = node(ExprKind::IsNull, {begin, previous().range.end}, different ? "IS NOT NULL" : "IS NULL", {}, {left});
+          if (sqlite && astExpr(right).kind == ExprKind::Null) left = node(ExprKind::IsNull, {begin, previous().range.end}, different ? "IS NOT NULL" : "IS NULL", {}, {left});
           else { left = node(ExprKind::Binary, {begin, previous().range.end}, different ? "IS DISTINCT FROM" : "IS NOT DISTINCT FROM", {}, {left, right}); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end}); }
           continue;
         }
@@ -848,7 +848,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
     if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && postgresqlNonAssociativeLevel(left)==precedence)
       fail("non-associative PostgreSQL operators require parentheses");
     if (dialectParserTraits(context_.dialect).allowsEmptyIdentifierName) {
-      const auto &operand = ensureParseArena(context_).expression(left);
+      const auto &operand = astExpr(left);
       const auto comparison = [](std::string_view value) {
         return value == "=" || value == "<>" || value == "<" || value == ">" || value == "<=" || value == ">=";
       };
@@ -947,7 +947,7 @@ ExprId Parser::oracleAssociativeExpression(QualifiedName type, std::size_t begin
       fail("associative array choice limit exceeded", DiagnosticCode::ResourceLimit);
     if (at("FOR")) {
       const auto choice = oracleAssociativeIterator(definition, indexed);
-      indexed |= ensureParseArena(context_).expression(choice).oracleOrEmpty().associativeIteration->association != OracleIteratorAssociation::Sequence;
+      indexed |= astExpr(choice).oracleOrEmpty().associativeIteration->association != OracleIteratorAssociation::Sequence;
       choices.push_back(choice);
       continue;
     }
@@ -967,7 +967,7 @@ ExprId Parser::oracleAssociativeExpression(QualifiedName type, std::size_t begin
                            valueCategory(*definition.oracleAssociativeIndex) == ValueType::String)) {
       const auto message = indexed ? "positional choices cannot follow indexed choices"
                                    : "a string-indexed associative array requires an explicit index";
-      context_.report(DiagnosticCode::InvalidQueryShape, ensureParseArena(context_).expression(choice).origin, message);
+      context_.report(DiagnosticCode::InvalidQueryShape, astExpr(choice).origin, message);
       throw ParseFailure{};
     }
     choices.push_back(choice);
@@ -1036,7 +1036,7 @@ ExprId Parser::functionArgument(const QualifiedName &name,std::size_t index) {
       if (at("(",1) || at(".",1)) fail("this MySQL window argument requires a bare routine variable");
       const auto begin=cursor_;
       const auto id=primary();
-      auto &argument=ensureParseArena(context_).mutableExpression(id);
+      auto &argument=astExprMut(id);
       if (cursor_!=begin+1 || argument.kind!=ExprKind::Name || argument.name.size()!=1)
         fail("this MySQL window argument requires a bare routine variable");
       argument.value="MYSQL_ROUTINE_INTEGER";
@@ -1058,7 +1058,7 @@ ExprId Parser::patternEscapeOperand(int minimum) {
   if (tidb && current().kind!=TokenKind::String)
     fail("TiDB ESCAPE requires a string literal");
   const auto id=expression(minimum);
-  if (tidb && ensureParseArena(context_).expression(id).kind!=ExprKind::String)
+  if (tidb && astExpr(id).kind!=ExprKind::String)
     fail("TiDB ESCAPE requires a string literal");
   return id;
 }
@@ -1521,7 +1521,7 @@ ExprId Parser::primary() {
       // expression on its right, even inside another operator's operand.
       const auto assigned = expression();
       requireScalar(assigned);
-      if (ensureParseArena(context_).expression(assigned).kind == ExprKind::Default)
+      if (astExpr(assigned).kind == ExprKind::Default)
         fail("a MySQL user variable requires an expression value");
       return node(ExprKind::MySqlUserVariableAssignment,
                   {token.range.begin, previous().range.end}, std::move(token.value), {}, {assigned});
@@ -1762,7 +1762,7 @@ ExprId Parser::primary() {
           name.size() == 1 && !name.front().quoted &&
           asciiUpper(name.front().text) == "CONVERT") {
         const auto base = expression();
-        if (ensureParseArena(context_).expression(base).kind == ExprKind::Star)
+        if (astExpr(base).kind == ExprKind::Star)
           fail("CONVERT requires a scalar expression");
         if (completionNameAhead()) nameCompletionProbe_->keywords = {"USING"};
         if (eat("USING")) return mySqlCharsetConversion(base, token.range.begin, {});
@@ -2000,7 +2000,7 @@ ExprId Parser::primary() {
         if (context_.options.extension == SqlExtension::BigQuery && (at("IGNORE") || at("RESPECT")) && at("NULLS", 1)) { take(); take(); } if (context_.options.extension == SqlExtension::BigQuery && eat("LIMIT")) (void)expression(); if (dialectParserTraits(context_.dialect).hasTrinoParserRules && nativeName == "LISTAGG" && eat("ON")) { expect("OVERFLOW"); if (!eat("ERROR")) { expect("TRUNCATE"); if (current().kind == TokenKind::String) take(); if (eat("WITH") || eat("WITHOUT")) expect("COUNT"); } } if ((dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) || lexerDialectTraits({context_.dialect, context_.options.extension}).isSparkSql || context_.options.extension == SqlExtension::BigQuery || dialectParserTraits(context_.dialect).hasTrinoParserRules) && eat("ORDER")) {
           expect("BY");
           if (postgresSpecial || std::any_of(args.begin(), args.end(), [&](ExprId id) {
-                return ensureParseArena(context_).expression(id).kind == ExprKind::Star;
+                return astExpr(id).kind == ExprKind::Star;
               }))
             fail("this argument list cannot have aggregate ORDER BY");
           aggregateOrder = std::make_shared<AggregateInputOrder>();
@@ -2033,7 +2033,7 @@ ExprId Parser::primary() {
         if (distinct || all || aggregateOrder)
           fail("PostgreSQL " + nativeName + " does not accept aggregate modifiers");
         for (const auto id : args) {
-          auto &argument = ensureParseArena(context_).mutableExpression(id);
+          auto &argument = astExprMut(id);
           if ((argument.kind == ExprKind::Star && argument.name.size() < 2) ||
               argument.kind == ExprKind::NamedArgument)
             fail("PostgreSQL " + nativeName + " requires positional expressions");
@@ -2058,7 +2058,7 @@ ExprId Parser::primary() {
         }
         if (distinct || all || aggregateOrder) fail(nativeName + " requires positional scalar arguments");
         for (const auto arg : args) {
-          const auto kind = ensureParseArena(context_).expression(arg).kind;
+          const auto kind = astExpr(arg).kind;
           if (kind == ExprKind::NamedArgument || kind == ExprKind::Star)
             fail(nativeName + " requires positional scalar arguments");
           requireScalar(arg);
@@ -2066,8 +2066,8 @@ ExprId Parser::primary() {
         // DM8 DATE_PART(date, 'unit') is date-first. Decide by the
         // second operand before reclassifying a possible column named DD.
         if (date->units == DateFunctionSyntax::Units::Dameng && nativeName == "DATE_PART" &&
-            ensureParseArena(context_).expression(args.back()).kind == ExprKind::String) {
-          auto &unit = ensureParseArena(context_).mutableExpression(args.back());
+            astExpr(args.back()).kind == ExprKind::String) {
+          auto &unit = astExprMut(args.back());
           const auto spelling = asciiUpper(unit.value);
           if (!date->acceptsPart(nativeName, spelling)) {
             context_.report(DiagnosticCode::ExpectedToken, unit.origin,
@@ -2076,7 +2076,7 @@ ExprId Parser::primary() {
           }
           unit = makeExpr(ExprKind::DatePart, unit.origin, spelling, {}, {}); if (cstRecorder_ && unit.origin.end > unit.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, unit.origin);
         } else if (date->usesPart(args.size())) {
-          auto &unit = ensureParseArena(context_).mutableExpression(args.front());
+          auto &unit = astExprMut(args.front());
           const auto &first = tokens_[firstArgumentToken];
           const auto spelling = asciiUpper(first.value);
           if (first.kind != TokenKind::Word || unit.kind != ExprKind::Name ||
@@ -2101,7 +2101,7 @@ ExprId Parser::primary() {
       const bool snowflakeObjectConstructor = dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
           (nativeName == "OBJECT_CONSTRUCT" || nativeName == "OBJECT_CONSTRUCT_KEEP_NULL");
       for (auto arg : args)
-        if (const auto &argument = ensureParseArena(context_).expression(arg);
+        if (const auto &argument = astExpr(arg);
             argument.kind == ExprKind::Star && argument.value != "POSTGRES_WHOLE_ROW" &&
             !(postgresReturning_ && !argument.name.empty()) && !(dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) && !argument.name.empty()) &&
             (distinct || args.size() != 1 || (!argument.name.empty() && !snowflakeObjectConstructor && context_.options.extension != SqlExtension::DuckDb && context_.options.extension != SqlExtension::CockroachDb)))
@@ -2128,7 +2128,7 @@ ExprId Parser::primary() {
             (!op || op->kind!=RoutineKind::Aggregate))
           fail("ALL on this function requires a dialect-specific signature",DiagnosticCode::UnsupportedSyntax);
         for (const auto arg:args)
-          if (ensureParseArena(context_).expression(arg).kind==ExprKind::Star &&
+          if (astExpr(arg).kind==ExprKind::Star &&
               (!dmlGrammar().mysql || dialectParserTraits(context_.dialect).hasTiDbParserRules || !op || op->name!="COUNT"))
             fail("ALL wildcard is unavailable for this function/dialect");
         // ALL is the default for these calls. Normalize it away rather than
@@ -2149,7 +2149,7 @@ ExprId Parser::primary() {
           fail("aggregate argument list does not match its native grammar");
         if (bit || statistics || jsonArray || jsonObject)
           for (const auto arg:args) {
-            const auto kind = ensureParseArena(context_).expression(arg).kind;
+            const auto kind = astExpr(arg).kind;
             if (kind == ExprKind::Star)
               fail("this aggregate requires an expression rather than a wildcard");
             if (kind == ExprKind::Row && mySqlJsonAggregate(context_.model.sourceProfile(), function))
@@ -2165,7 +2165,7 @@ ExprId Parser::primary() {
           if (distinct || args.size()>1)
             fail("temporal function permits at most one integer precision",DiagnosticCode::ExpectedToken);
           if (!args.empty()) {
-            const auto &argument=ensureParseArena(context_).expression(args.front());
+            const auto &argument=astExpr(args.front());
             if (argument.kind!=ExprKind::Number || argument.value.empty() ||
                 argument.value.find_first_not_of("0123456789")!=std::string::npos)
               fail("temporal precision requires an unsigned integer literal",DiagnosticCode::ExpectedToken);
@@ -2301,7 +2301,7 @@ ExprId Parser::sqlServerConversion(std::string function, std::size_t begin) {
   }
   expect(")");
   for (const auto id:operands)
-    if (ensureParseArena(context_).expression(id).kind==ExprKind::Star)
+    if (astExpr(id).kind==ExprKind::Star)
       fail("type conversions require scalar value and style expressions");
   auto name = typeNameAsQualified(type);
   auto result = makeExpr(ExprKind::Convert,{begin,previous().range.end},std::move(function),std::move(name),std::move(operands)); if (cstRecorder_) { if (type.origin.end > type.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::TypeSpec, type.origin); if (previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::ConvertExpr, {begin, previous().range.end}); }
@@ -2366,7 +2366,7 @@ ExprId Parser::sqlServerFullTextPredicate(QualifiedName name, std::size_t begin)
     target = node(ExprKind::Row, {start, previous().range.end}, "", {}, std::move(columns));
   } else {
     target = column(Site::Target, true);
-    if (ensureParseArena(context_).expression(target).kind == ExprKind::Star)
+    if (astExpr(target).kind == ExprKind::Star)
       syntax.target = Target::AllColumns;
   }
   expect(",");
@@ -2446,7 +2446,7 @@ void Parser::parse() {
       parsed.recovered = statementRecovered_;
       if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && parsed.ddl &&
           detail::isSqlServerBatchExclusiveDdl(parsed.kind,parsed.ddl->object)) {
-        if (!ensureParseArena(context_).statements.empty())
+        if (!parsed_.items.empty())
           fail("SQL Server schema/view definition must begin a separate batch");
         if (parsed.ddl->object==ObjectKind::Schema &&
             (at("CREATE") || at("GRANT") || at("DENY") || at("REVOKE")))
@@ -2462,7 +2462,7 @@ void Parser::parse() {
       }
       afterStatementParsed(parsed);
       if (!parsed.recovered)
-        ensureParseArena(context_).statements.push_back(std::move(parsed));
+        parsed_.items.push_back(std::move(parsed));
     } catch (const ParseFailure &) {
       // Recover at statement boundaries; never treat a partial statement as
       // valid.

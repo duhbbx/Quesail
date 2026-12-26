@@ -18,7 +18,7 @@ struct DepthGuard {
   ~DepthGuard() { --depth; }
 };
 } // namespace
-void Parser::groupingClause(Statement &s) {
+void Parser::groupingClause(ModelStatement &s) {
   using Group=std::vector<ExprId>;using Sets=std::vector<Group>;
   const auto maxSets=std::min<std::size_t>(4096,context_.options.limits.groupingSets);
   const auto maxRefs=std::min<std::size_t>(65536,context_.options.limits.groupingReferences);
@@ -159,8 +159,8 @@ void Parser::groupingClause(Statement &s) {
     groupingSetCount_+=expanded.size();groupingReferenceCount_+=refs;s.groupingSets=std::move(expanded);
   }
 }
-void Parser::selectPrefix(SelectStatement &) {}
-void Parser::distinctOnClause(SelectStatement &s) {
+void Parser::selectPrefix(ModelStatement &) {}
+void Parser::distinctOnClause(ModelStatement &s) {
   if (!s.distinct || !eat("ON")) return; CstSpanGuard distinctOnGuard(*this, cst::SyntaxKind::DistinctOnClause, previous().range.begin);
   expect("(");
   do {
@@ -174,7 +174,7 @@ void Parser::distinctOnClause(SelectStatement &s) {
   } while (eat(","));
   expect(")");
 }
-void Parser::pagination(SelectStatement &) {}
+void Parser::pagination(ModelStatement &) {}
 bool Parser::trailingProjectionAlias() const {
   if (!dialectSpecFor(context_.dialect).isFamily(DialectFamily::Postgres) || !bareProjectionAliasToken()) return false;
   if (cursor_+1>=tokens_.size() || tokens_[cursor_+1].kind==TokenKind::End) return true;
@@ -314,11 +314,11 @@ ModelTable Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWildc
     const auto groupBegin = previous().range.begin;
     const bool constructor = (dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) || dialectParserTraits(context_.dialect).supportsConnectBy) && at("VALUES");
     if (constructor) {
-      Statement values;
-      values.range.begin = current().range.begin;
+      ModelStatement values;
+      values.origin.begin = current().range.begin;
       values.sqlServerValueConstructor = true;
       valueRows(values);
-      values.range.end = previous().range.end;
+      values.origin.end = previous().range.end;
       source.query = storeQuery(std::move(values));
     } else if (context_.options.extension == SqlExtension::DuckDb && (at("PIVOT") || at("UNPIVOT"))) {
       const auto pivotBegin = current().range.begin;
@@ -328,10 +328,10 @@ ModelTable Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWildc
         else if (at(")")) { if (pDepth == 0) break; --pDepth; }
         take();
       }
-      Statement pivotQuery;
+      ModelStatement pivotQuery;
       pivotQuery.kind = StatementKind::Select;
-      pivotQuery.range = {pivotBegin, previous().range.end};
-      pivotQuery.projections.push_back({node(ExprKind::Star, pivotQuery.range, "", {}, {}), {}});
+      pivotQuery.origin = {pivotBegin, previous().range.end};
+      pivotQuery.projections.push_back({node(ExprKind::Star, pivotQuery.origin, "", {}, {}), {}});
       source.query = storeQuery(std::move(pivotQuery));
     } else {
       source.query = nestedQuery();
@@ -656,7 +656,7 @@ std::string tableSamplePercent(std::uint32_t rate) {
   }
   return whole;
 }
-void Parser::valueRows(Statement &s) {
+void Parser::valueRows(ModelStatement &s) {
   CstSpanGuard valuesGuard(*this, cst::SyntaxKind::ValuesClause, current().range.begin); expect("VALUES");
   s.valuesQuery = true;
   do {
@@ -714,7 +714,7 @@ QueryId Parser::postgresCteBody() {
          DiagnosticCode::UnsupportedSyntax);
   return storeQuery(std::move(body));
 }
-SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool mysqlParenthesizedResult,
+ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool mysqlParenthesizedResult,
                                std::size_t mySqlCteBase, std::optional<SelectWith> prefix, bool setDestinationAllowed) {
   if (depth_ >= context_.options.limits.nesting || detail::lowCompilerStack())
     fail("query nesting limit exceeded", DiagnosticCode::ResourceLimit);
@@ -730,11 +730,11 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   const bool nativeMysql = dialectParserTraits(context_.dialect).supportsColonAssign && context_.options.extension == SqlExtension::None;
   const bool mariaDbLayered = syntaxDialectTraits(context_.dialect).isMariaDb && context_.options.extension == SqlExtension::None;
   const bool mysqlOuterResult = (!nested && !embedded) || mysqlParenthesizedResult;
-  SelectStatement s;
+  ModelStatement s;
   bool recursive = prefix && prefix->recursive;
   CompletionCteScope completionCtes(completionCtes_, mySqlCteBase != std::string::npos);
   if (nativeMysql && mySqlCteBase == std::string::npos) mySqlCteBase = completionCtes.size;
-  ClickHouseScalars scalars;
+  std::vector<BasicClickHouseScalar<std::string>> scalars;
   auto outerCtes = prefix ? std::move(prefix->ctes) : withClause(recursive, mySqlCteBase, &scalars);
   const bool supportsLayeredTail = nativeMysql &&
       featureStatus(context_.dialect, context_.options, SqlFeature::MySqlLayeredQueryTail) == FeatureStatus::Available;
@@ -743,7 +743,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       fail("Vitess SELECT NEXT requires a query without a preceding WITH or a direct set operator");
     if (!embedded && current().kind != TokenKind::End && !at(";") && !(nested && at(")")))
       fail("unexpected clause after Vitess SELECT NEXT");
-    s.range = {begin, previous().range.end};
+    s.origin = {begin, previous().range.end};
     return s;
   }
   const bool parenthesized = eat("(");
@@ -755,8 +755,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {open, previous().range.end});
     }
     const bool innerTailBoundary = s.mySqlQueryGroup && s.mySqlQueryGroup->layeredTail;
-    const bool layeredTail = (at("ORDER") && (!s.orderBy.empty() || s.limit.count || s.limit.offset || innerTailBoundary)) ||
-        (at("LIMIT") && (s.limit.count || s.limit.offset || !s.rowLocks.empty() || innerTailBoundary));
+    const bool layeredTail = (at("ORDER") && (!s.orderBy.empty() || s.limit || s.offset || innerTailBoundary)) ||
+        (at("LIMIT") && (s.limit || s.offset || !s.rowLocks.empty() || innerTailBoundary));
     const bool outsideLock = at("FOR") || at("LOCK");
     const bool withBoundary = !outerCtes.empty() && !s.ctes.empty();
     const bool tailBoundary = layeredTail || outsideLock || (supportsLayeredTail && mySqlSelectIntoAhead());
@@ -790,7 +790,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       s.ctes = std::move(queryCtes);
       s.recursiveWith = queryRecursive;
       s.tables.push_back(std::move(input));
-      Relation leaf;
+      ModelRelation leaf;
       leaf.range = group;
       s.from = relation(s, std::move(leaf));
       s.projections.push_back({node(ExprKind::Star, group, {}, {}, {}), {}});
@@ -818,7 +818,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     if (enclosed) expect(")");
     s.tableQuery = only ? TableQuerySyntax::Only : TableQuerySyntax::Table;
     if (postgres && !only && eat("*")) s.tableQuery = TableQuerySyntax::IncludeDescendants;
-    Relation leaf;
+    ModelRelation leaf;
     leaf.range = source.sourceRange;
     s.tables.push_back(std::move(source));
     s.from = relation(s, std::move(leaf));
@@ -976,7 +976,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
         }
         const bool sqlServerGroupAll = !s.groupByAll && dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer) && !fabric && eat("ALL") && !at(",") && !at(";") && current().kind != TokenKind::End;
         const bool pgGroupAll = !s.groupByAll && handlePostgresGroupingQuantifier(
-            context_, s, tokens_, cursor_,
+            *this, context_, s, tokens_, cursor_,
             [&](std::string_view w, std::size_t a) { return at(w, a); },
             [&]() { return take(); },
             [&](const std::string &m, DiagnosticCode c) { fail(m, c); }, cstRecorder_);
@@ -1027,8 +1027,8 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
       });
     }
   }
-  s.range.begin = begin;
-  s.range.end = previous().range.end;
+  s.origin.begin = begin;
+  s.origin.end = previous().range.end;
   if (context_.options.extension == SqlExtension::ClickHouse && !parenthesized &&
       (at("ORDER") || at("LIMIT") || at("SETTINGS"))) {
     int pDepth = 0;
@@ -1056,9 +1056,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
   }
   const bool compound = !setOperand && setPrecedence() != 0;
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Firebird) && (setOperand || compound) &&
-      s.limit.syntax == LimitSyntax::FirebirdRows)
+      s.limitSyntax == LimitSyntax::FirebirdRows)
     fail("Firebird UNION operands require FIRST/SKIP or OFFSET/FETCH; ROWS applies to the whole UNION");
-  if ((setOperand || compound) && s.limit.withTies && s.orderBy.empty() &&
+  if ((setOperand || compound) && s.limitWithTies && s.orderBy.empty() &&
       dialectSpecFor(context_.dialect).isFamily(DialectFamily::SqlServer))
     fail("TOP WITH TIES in a set operand requires its own ORDER BY");
   if (compound) {
@@ -1080,7 +1080,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     return s;
   }
   if (!nativeMysql && !mariaDbLayered && parenthesized && !compound &&
-      (!s.orderBy.empty() || s.fabricWarehouseOrderAll || s.limit.count || s.limit.offset || s.limit.rowNumberRange ||
+      (!s.orderBy.empty() || s.fabricWarehouseOrderAll || s.limit || s.offset || s.rowNumberRange ||
        (dialectParserTraits(context_.dialect).supportsColonAssign && !s.rowLocks.empty())) &&
       (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") ||
        (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Firebird) && at("ROWS"))))
@@ -1155,9 +1155,9 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     recoverTailClause([&] { queryTail(s); }); if (mysqlFileOutputAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Trailing); if (context_.options.extension == SqlExtension::OpenGauss && at("INTO") && (at("@", 1) || (cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::Variable))) { take(); do { if (eat("@")) (void)namePart(); else take(); } while (eat(",")); }
   }
   if (cstRecorder_ && cursor_ > tailCursorStart &&
-      (s.limit.count || s.limit.offset || s.limit.rowNumberRange || s.limitBy) &&
+      (s.limit || s.offset || s.rowNumberRange || s.limitBy) &&
       previous().range.end > tailByteStart) {
-    cstRecorder_->recordSpan(s.limitBy && !s.limit.count && !s.limit.offset && !s.limit.rowNumberRange ? cst::SyntaxKind::LimitByClause : cst::SyntaxKind::LimitClause, {tailByteStart, previous().range.end});
+    cstRecorder_->recordSpan(s.limitBy && !s.limit && !s.offset && !s.rowNumberRange ? cst::SyntaxKind::LimitByClause : cst::SyntaxKind::LimitClause, {tailByteStart, previous().range.end});
   }
   if (s.fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
     context_.report(DiagnosticCode::UnsupportedSyntax, s.fabricWarehouseSnapshot->origin,
@@ -1182,10 +1182,10 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     fail("Oracle FOR UPDATE is allowed only on a top-level SELECT");
   if (s.setOperation && s.limitBy)
     fail("LIMIT BY on a set operation requires an outer SELECT", DiagnosticCode::UnsupportedSyntax);
-  if (s.limit.withTies && s.orderBy.empty() && !s.fabricWarehouseOrderAll && !dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && !dialectParserTraits(context_.dialect).hasTrinoParserRules)
+  if (s.limitWithTies && s.orderBy.empty() && !s.fabricWarehouseOrderAll && !dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && !dialectParserTraits(context_.dialect).hasTrinoParserRules)
     fail("WITH TIES requires ORDER BY in this query");
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) &&
-      (!s.orderBy.empty() || s.limit.count || s.limit.offset)) {
+      (!s.orderBy.empty() || s.limit || s.offset)) {
     const auto *last = &s;
     while (last->setOperation) last = &astQuery(last->setOperation->right);
     if (last->valuesQuery)
@@ -1197,7 +1197,7 @@ SelectStatement Parser::select(bool nested, bool embedded, bool setOperand, bool
     queryOutputTail(s);
     sqlServerQueryHints(s);
   }
-  s.range.end = previous().range.end;
+  s.origin.end = previous().range.end;
   if (!embedded)
     endStatement(nested);
   return s;
@@ -1306,24 +1306,24 @@ ExprId Parser::defaultLimitValue() {
     fail("row limit must be an integer");
   return primary();
 }
-void Parser::limitOffset(SelectStatement &s, bool comma, bool all) {
+void Parser::limitOffset(ModelStatement &s, bool comma, bool all) {
   if (eat("LIMIT")) {
-    s.limit.syntax = LimitSyntax::LimitOffset;
+    s.limitSyntax = LimitSyntax::LimitOffset;
     if (!(all && eat("ALL")))
-      s.limit.count = limitValue();
+      s.limit = limitValue();
     if (context_.options.extension == SqlExtension::DuckDb) (void)(eat("%") || eat("PERCENT"));
     if (comma && eat(",")) {
-      s.limit.offset = s.limit.count;
-      s.limit.count = limitValue();
-      s.limit.syntax = LimitSyntax::CommaLimit;
+      s.offset = s.limit;
+      s.limit = limitValue();
+      s.limitSyntax = LimitSyntax::CommaLimit;
     } else if (eat("OFFSET"))
-      s.limit.offset = limitValue();
+      s.offset = limitValue();
     if (context_.options.extension == SqlExtension::ClickHouse && eat("BY")) {
       const auto lbBegin = previous().range.begin;
       if (s.limitBy) fail("duplicate LIMIT BY clause");
       GroupedRowLimit grouped;
-      grouped.count = s.limit.count;
-      grouped.offset = s.limit.offset;
+      grouped.count = s.limit;
+      grouped.offset = s.offset;
       grouped.all = eat("ALL");
       if (!grouped.all) do {
         if (grouped.keys.size() >= context_.options.limits.columnsPerQuery)
@@ -1334,46 +1334,46 @@ void Parser::limitOffset(SelectStatement &s, bool comma, bool all) {
       } while (eat(","));
       if (cstRecorder_ && previous().range.end > lbBegin) cstRecorder_->recordSpan(cst::SyntaxKind::LimitByClause, {lbBegin, previous().range.end});
       s.limitBy = std::move(grouped);
-      s.limit = {};
+      s.limit = 0; s.offset = 0; s.limitSyntax = LimitSyntax::None; s.limitWithTies = false; s.limitUnit = RowLimitUnit::Rows; s.rowNumberRange.reset();
       if (at("LIMIT")) limitOffset(s, comma, all);
     }
   } else if (all && eat("OFFSET")) {
-    s.limit.offset = limitValue();
+    s.offset = limitValue();
     if (!eat("ROW"))
       eat("ROWS");
-    s.limit.syntax = LimitSyntax::LimitOffset;
+    s.limitSyntax = LimitSyntax::LimitOffset;
     if (eat("LIMIT")) {
       if (!eat("ALL"))
-        s.limit.count = limitValue();
+        s.limit = limitValue();
     }
   }
 }
-void Parser::offsetFetch(SelectStatement &s, bool requireOrder) {
+void Parser::offsetFetch(ModelStatement &s, bool requireOrder) {
   if (eat("OFFSET")) {
     if (requireOrder && s.orderBy.empty() && !s.fabricWarehouseOrderAll)
       fail("OFFSET requires ORDER BY in SQL Server");
-    s.limit.offset = limitValue();
+    s.offset = limitValue();
     if (!eat("ROW"))
       expect("ROWS");
-    s.limit.syntax = LimitSyntax::Fetch;
+    s.limitSyntax = LimitSyntax::Fetch;
   }
   if (eat("FETCH")) {
     const bool approx = requireOrder && (eat("APPROX") || eat("APPROXIMATE"));
-    if (requireOrder && !approx && !s.limit.offset)
+    if (requireOrder && !approx && !s.offset)
       fail("FETCH requires OFFSET in SQL Server");
     if (!eat("FIRST")) expect("NEXT");
     if (!requireOrder && (at("ROW") || at("ROWS")))
-      s.limit.count = node(ExprKind::Number, current().range, "1", {}, {});
-    else s.limit.count = limitValue();
+      s.limit = node(ExprKind::Number, current().range, "1", {}, {});
+    else s.limit = limitValue();
     if (dialectParserTraits(context_.dialect).hasH2ParserRules) (void)eat("PERCENT"); if (!eat("ROW"))
       expect("ROWS");
     if (!requireOrder && eat("WITH")) {
       expect("TIES");
-      s.limit.withTies = true;
+      s.limitWithTies = true;
     } else {
       expect("ONLY");
     }
-    s.limit.syntax = LimitSyntax::Fetch;
+    s.limitSyntax = LimitSyntax::Fetch;
   }
 }
 ExprId Parser::quantifiedLikePatterns(std::size_t begin, ExprId left, const std::string &op, bool negated) {

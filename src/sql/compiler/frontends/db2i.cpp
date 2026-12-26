@@ -43,7 +43,7 @@ bool supportsSystemName(ObjectKind kind) {
 
 } // namespace
 
-std::optional<Statement> Db2iParser::dialectStatement() {
+std::optional<ModelStatement> Db2iParser::dialectStatement() {
   if (at("LABEL")) return labelStatement();
   return {};
 }
@@ -65,7 +65,7 @@ Db2iPhysicalName Db2iParser::physicalName() {
           part.range, part.quoted};
 }
 
-bool Db2iParser::createDialectDdl(Statement &, ModelDdl &ddl) {
+bool Db2iParser::createDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (!supportsSystemName(ddl.object) || !at("FOR") || !at("SYSTEM", 1)) return false;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   expect("FOR");

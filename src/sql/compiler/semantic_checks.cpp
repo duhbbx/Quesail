@@ -205,7 +205,7 @@ void validateRedshift(Compilation &c) {
   }
 }
 void validateSpannerPostgres(Compilation &c) {
-  using Action = ConflictClause::Action;
+  using Action = ConflictAction;
   for (const auto &query : c.model.queries) {
     checkStop(c);
     if (query.kind == StatementKind::Create && query.ddl && query.ddl->object == ObjectKind::Table) {

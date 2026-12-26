@@ -231,8 +231,8 @@ bool Parser::sqlServerTableVariableName(ModelTable &source, NameCompletionKind k
   source.sqlServerTableVariable = true;
   return true;
 }
-Statement Parser::sqlServerTableDeclaration() {
-  Statement result;
+ModelStatement Parser::sqlServerTableDeclaration() {
+  ModelStatement result;
   result.kind = StatementKind::DeclareTableVariable;
   auto &table = result.ddl.emplace();
   expect("DECLARE");

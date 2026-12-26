@@ -187,12 +187,12 @@ std::optional<MySqlCloneParseResult> parseMySqlCloneStatement(
     return p.failHere("expected LOCAL or INSTANCE after CLONE");
   }
 
-  Statement statement;
+  ModelStatement statement;
   // TODO(stmt-kind): introduce a dedicated StatementKind::MySqlClone when AST
   // printing/conversion for CLONE is needed. MySqlReplication with a null payload
   // is safely handled as a no-op by model lowering and JSON dump.
   statement.kind = StatementKind::MySqlReplication;
-  statement.range = {cloneRange.begin, p.previous().range.end};
+  statement.origin = {cloneRange.begin, p.previous().range.end};
   MySqlCloneParseResult result;
   result.statement = std::move(statement);
   result.next = p.pos();

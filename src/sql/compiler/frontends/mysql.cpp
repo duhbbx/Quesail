@@ -78,7 +78,7 @@ void Parser::mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<std::vector
       std::make_shared<const MySqlArrayIndexPart>(MySqlArrayIndexPart{keyword, explicitInteger});
 }
 
-std::optional<Statement> MySQLParser::dialectStatement() {
+std::optional<ModelStatement> MySQLParser::dialectStatement() {
   if (isOlapExtension(context_.options.extension)) {
     if (at("REFRESH")) return olapMetadataRefresh();
     return olapNamespaceStatement();
@@ -94,22 +94,22 @@ std::optional<Statement> MySQLParser::dialectStatement() {
     return std::move(clone->statement);
   }
   if (!eat("USE")) return {}; CstSpanGuard cstGuard(*this, cst::SyntaxKind::UseSchemaStatement, previous().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::UseSchema;
   const auto database = referencedName(NameCompletionKind::Database);
   if (database.size() != 1) fail("MySQL USE requires one database name");
-  statement.useSchema = database.front();
+  statement.useSchema = canon(database.front());
   return statement;
 }
 
   // Preserve catalog vs database changes separately.
-std::optional<Statement> MySQLParser::olapNamespaceStatement() {
+std::optional<ModelStatement> MySQLParser::olapNamespaceStatement() {
   const bool star = context_.options.extension == SqlExtension::StarRocks;
   const bool set = star && at("SET") && at("CATALOG", 1);
   const bool change = !star && at("SWITCH");
   if (!set && !change && !at("USE")) return {}; CstSpanGuard cstGuard(*this, cst::SyntaxKind::UseSchemaStatement, current().range.begin);
 
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::UseSchema;
   auto command = std::make_shared<OlapNamespace>();
   command->origin.begin = current().range.begin;
@@ -145,9 +145,9 @@ std::optional<Statement> MySQLParser::olapNamespaceStatement() {
     if (at(".", 1)) {
       catalogIdentifier();
       expect(".");
-      statement.useSchema = namePart(true);
+      statement.useSchema = canon(namePart(true));
     } else {
-      statement.useSchema = namePart();
+      statement.useSchema = canon(namePart());
     }
   }
   if (command->catalog && (command->catalog->find_first_not_of(" \t\n\r\f\v") == std::string::npos ||
@@ -160,8 +160,8 @@ std::optional<Statement> MySQLParser::olapNamespaceStatement() {
 }
 
   // External metadata refresh does not populate or rebuild a materialized view.
-Statement MySQLParser::olapMetadataRefresh() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::OlapMetadataRefreshStatement, current().range.begin);
-  Statement result;
+ModelStatement MySQLParser::olapMetadataRefresh() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::OlapMetadataRefreshStatement, current().range.begin);
+  ModelStatement result;
   result.kind = StatementKind::OlapMetadataRefresh;
   auto refresh = std::make_shared<BasicOlapRefresh<std::vector<std::string>>>();
   refresh->origin.begin = current().range.begin;
@@ -361,17 +361,17 @@ void StarRocksParser::partitionScheme(const ModelDdl &ddl, OlapViewOptions<std::
   view.partitionOrigin.end = previous().range.end;
 }
 
-std::optional<Statement> DorisParser::dialectStatement() {
+std::optional<ModelStatement> DorisParser::dialectStatement() {
   if ((at("CREATE") || at("DROP")) && at("INVERTED", 1)) return indexPolicy(at("DROP"));
   if (at("BUILD")) return indexBuild(false);
   if (at("CANCEL") && at("BUILD", 1)) return indexBuild(true);
   if (auto ext = dorisExtendedStatement()) return ext; return MySQLParser::dialectStatement();
 }
 
-Statement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DorisIndexStatement, current().range.begin);
-  Statement result;
+ModelStatement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DorisIndexStatement, current().range.begin);
+  ModelStatement result;
   result.kind = drop ? StatementKind::DorisDropIndexPolicy : StatementKind::DorisCreateIndexPolicy;
-  auto change = std::make_shared<BasicDorisIndexPolicy<std::string>>();
+  auto change = std::make_shared<ModelDorisIndexPolicy>();
   change->origin.begin = current().range.begin;
   expect(drop ? "DROP" : "CREATE");
   requireViewKeyword("INVERTED");
@@ -406,10 +406,10 @@ Statement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst
 }
 
     // Backfilling or cancelling an index job preserves missing selectors.
-Statement DorisParser::indexBuild(bool cancel) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DorisIndexStatement, current().range.begin);
-  Statement result;
+ModelStatement DorisParser::indexBuild(bool cancel) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DorisIndexStatement, current().range.begin);
+  ModelStatement result;
   result.kind = cancel ? StatementKind::DorisCancelBuildIndex : StatementKind::DorisBuildIndex;
-  auto build = std::make_shared<BasicDorisIndexBuild<std::string>>();
+  auto build = std::make_shared<ModelDorisIndexBuild>();
   build->origin.begin = current().range.begin;
   if (cancel) requireViewKeyword("CANCEL");
   requireViewKeyword("BUILD");
@@ -847,12 +847,12 @@ void StarRocksParser::manualRefresh(OlapViewOptions<std::string> &view) {
   }
 }
 
-Statement StarRocksParser::inspectionStatement() {
+ModelStatement StarRocksParser::inspectionStatement() {
   const bool jobs = at("ALTER", 1) && at("MATERIALIZED", 2);
   if (!at("SHOW") || (!jobs && !at("MATERIALIZED", 1)))
     return MySQLParser::inspectionStatement();
 
-  Statement statement; CstSpanGuard cstGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
+  ModelStatement statement; CstSpanGuard cstGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   statement.kind = StatementKind::Inspect;
   auto &show = statement.inspection.emplace();
   show.kind = jobs ? InspectionKind::StarRocksMaterializedViewJobs : InspectionKind::StarRocksMaterializedViews;
@@ -879,11 +879,11 @@ Statement StarRocksParser::inspectionStatement() {
   return statement;
 }
 
-std::optional<Statement> StarRocksParser::dialectStatement() {
+std::optional<ModelStatement> StarRocksParser::dialectStatement() {
   const bool alter = at("ALTER") && at("MATERIALIZED", 1);
   const bool cancel = at("CANCEL") && at("REFRESH", 1);
   if (!alter && !cancel && (!at("REFRESH") || at("EXTERNAL", 1) || at("CONNECTIONS", 1) || at("DICTIONARY", 1))) { if (auto ext = starRocksExtendedStatement()) return ext; return MySQLParser::dialectStatement(); }
-  Statement statement; CstSpanGuard cstGuard(*this, alter ? cst::SyntaxKind::AlterClause : cst::SyntaxKind::RefreshMaterializedViewStatement, current().range.begin);
+  ModelStatement statement; CstSpanGuard cstGuard(*this, alter ? cst::SyntaxKind::AlterClause : cst::SyntaxKind::RefreshMaterializedViewStatement, current().range.begin);
   statement.kind = alter ? StatementKind::Alter : StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::MaterializedView;
@@ -1014,8 +1014,8 @@ bool Parser::mysqlSetVariablesAhead() const {
        tokens_[cursor_ + 2].kind == TokenKind::Variable);
 }
 
-Statement Parser::mysqlSetVariables() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::MySqlSetVariablesStatement, current().range.begin);
-  Statement statement;
+ModelStatement Parser::mysqlSetVariables() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::MySqlSetVariablesStatement, current().range.begin);
+  ModelStatement statement;
   statement.kind = StatementKind::MySqlSetVariables;
   auto targets = std::make_shared<std::vector<MySqlSetTarget>>();
   expect("SET");
@@ -1281,7 +1281,7 @@ Parser::DmlGrammar MySQLParser::dmlGrammar() const {
   g.qualifiedAssignment = true;
   return g;
 }
-void MySQLParser::pagination(SelectStatement &s) {
+void MySQLParser::pagination(ModelStatement &s) {
   limitOffset(s, true, false);
 }
 ModelRowLock MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
@@ -1311,7 +1311,7 @@ ModelRowLock MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
   }
   return lock;
 }
-void DoltParser::lockingRead(SelectStatement &select) {
+void DoltParser::lockingRead(ModelStatement &select) {
   if (!at("FOR") && !at("LOCK")) return; CstSpanGuard cstGuard(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
   auto clause = rowLockPrefix(false, false);
   if (!clause.legacyShare && eat("NOWAIT")) clause.wait = RowLockWait::NoWait;
@@ -1334,7 +1334,7 @@ void DoltParser::tableRevision(ModelTable &source, bool readable) {
   source.doltRevision = DoltTableRevision{revision, {begin, previous().range.end}};
 }
 
-void MySQLParser::lockingRead(SelectStatement &s) {
+void MySQLParser::lockingRead(ModelStatement &s) {
   using Wait = RowLockWaitGrammar;
   const auto grammar = rowLockGrammar(context_.dialect, context_.options);
   if (grammar.update == Wait::Unavailable || (!at("FOR") && !at("LOCK"))) return; CstSpanGuard cstGuard(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
@@ -1462,8 +1462,8 @@ ModelTrigger Parser::mySqlTriggerHeader(bool drop) {
   if (trigger.order != TriggerOrder::None) trigger.relativeTrigger = canon(namePart());
   return trigger;
 }
-Statement MySQLParser::triggerStatement() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
-  Statement result;
+ModelStatement MySQLParser::triggerStatement() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
+  ModelStatement result;
   result.kind=StatementKind::Trigger;
   const bool drop = eat("DROP");
   std::optional<TriggerDefiner> definer;
@@ -1480,7 +1480,7 @@ Statement MySQLParser::triggerStatement() { CstSpanGuard cstGuard(*this, cst::Sy
     do {
       if(trigger->body.size()>=context_.options.limits.statements)
         fail("MySQL trigger step limit exceeded",DiagnosticCode::ResourceLimit);
-      Statement step;
+      ModelStatement step;
       const auto begin=current().range.begin;
       if(eat("SET")) { CstSpanGuard setGuard(*this, cst::SyntaxKind::TriggerSetStatement, begin);
         step.kind=StatementKind::TriggerSet;
@@ -1499,7 +1499,7 @@ Statement MySQLParser::triggerStatement() { CstSpanGuard cstGuard(*this, cst::Sy
           requireScalar(value);
           step.assignments.push_back({{target},value});
         } while(eat(","));
-        step.range={begin,previous().range.end};
+        step.origin={begin,previous().range.end};
       } else if(at("INSERT") || at("UPDATE") || at("DELETE") ||
                 (at("DO") && hasFeatureGrammar({context_.dialect, context_.options.extension}, SqlFeature::MySqlDo))) {
         step=statement();

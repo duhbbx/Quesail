@@ -1,9 +1,9 @@
 #include "frontends_other.hpp"
 #include <unordered_set>
 namespace quesail::sql::compiler {
-void CloudflareD1Parser::validateDialectStatement(const Statement &statement) {
+void CloudflareD1Parser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Transaction) return;
-  context_.report(DiagnosticCode::UnsupportedSyntax, statement.range,
+  context_.report(DiagnosticCode::UnsupportedSyntax, statement.origin,
                   "Cloudflare D1 manages transactions through its batch API");
   throw ParseFailure{};
 }
@@ -37,12 +37,12 @@ bool Parser::sqliteJoinOperator(JoinKind &kind, bool &natural, bool &comma) {
          cross ? JoinKind::Cross : JoinKind::Inner;
   return true;
 }
-Statement Parser::defaultPragmaStatement() {
+ModelStatement Parser::defaultPragmaStatement() {
   fail("PRAGMA requires the SQLite frontend", DiagnosticCode::UnsupportedSyntax);
 }
-Statement Parser::sqliteMaintenanceStatement() {
+ModelStatement Parser::sqliteMaintenanceStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::SqliteMaintenanceStatement, current().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::SqliteMaintenance;
   auto &operation = result.sqliteMaintenance.emplace();
   if (eat("ANALYZE")) operation.action = SqliteMaintenanceAction::Analyze;
@@ -73,12 +73,12 @@ Statement Parser::sqliteMaintenanceStatement() {
     fail("unexpected token after SQLite maintenance arguments");
   return result;
 }
-Statement Parser::defaultTriggerStatement() {
+ModelStatement Parser::defaultTriggerStatement() {
   fail("trigger grammar is unavailable for this dialect", DiagnosticCode::UnsupportedSyntax);
 }
-Statement SQLiteParser::triggerStatement() {
+ModelStatement SQLiteParser::triggerStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Trigger;
   auto trigger = std::make_shared<ModelTrigger>();
   trigger->drop = eat("DROP");
@@ -144,7 +144,7 @@ Statement SQLiteParser::triggerStatement() {
       }
       if (!step.returning.empty() || step.insertSource == InsertSource::DefaultValues ||
           ((step.kind == StatementKind::Update || step.kind == StatementKind::Delete) &&
-           (!step.orderBy.empty() || step.limit.count || step.limit.offset)))
+           (!step.orderBy.empty() || step.limit || step.offset)))
         fail("SQLite trigger steps do not allow RETURNING, DEFAULT VALUES or UPDATE/DELETE pagination",
              DiagnosticCode::InvalidQueryShape);
       expect(";");
@@ -223,10 +223,10 @@ std::optional<Diagnostic> validateVirtualTableArgument(std::string_view payload,
   if (depth) return Diagnostic{DiagnosticCode::InvalidQueryShape, {}, "unclosed SQLite module argument"};
   return {};
 }
-Statement SQLiteParser::pragmaStatement() {
+ModelStatement SQLiteParser::pragmaStatement() {
   expect("PRAGMA");
   CstSpanGuard cst(*this, cst::SyntaxKind::PragmaStatement, previous().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Pragma;
   auto &pragma = statement.pragma.emplace();
   // These words have no identifier fallback in the PRAGMA name production.
@@ -287,7 +287,7 @@ Parser::DmlGrammar SQLiteParser::dmlGrammar() const {
   g.returning = true;
   return g;
 }
-void SQLiteParser::pagination(SelectStatement &s) {
+void SQLiteParser::pagination(ModelStatement &s) {
   if (!eat("LIMIT")) {
     if (at("OFFSET")) fail("SQLite OFFSET requires a preceding LIMIT");
     return;
@@ -299,13 +299,13 @@ void SQLiteParser::pagination(SelectStatement &s) {
     requireScalar(id);
     return id;
   };
-  s.limit.count=value();
-  s.limit.syntax=LimitSyntax::LimitOffset;
+  s.limit=value();
+  s.limitSyntax=LimitSyntax::LimitOffset;
   if (eat(",")) {
-    s.limit.offset=s.limit.count;
-    s.limit.count=value();
-    s.limit.syntax=LimitSyntax::CommaLimit;
-  } else if (eat("OFFSET")) s.limit.offset=value();
+    s.offset=s.limit;
+    s.limit=value();
+    s.limitSyntax=LimitSyntax::CommaLimit;
+  } else if (eat("OFFSET")) s.offset=value();
   if (at(",") || at("OFFSET")) fail("SQLite pagination contains an extra offset or count");
 }
 std::pair<std::string, int> SQLiteParser::binaryOperator() const {

@@ -47,7 +47,7 @@ void SapIqParser::tableStorePrefix(ModelDdl &ddl) {
   SqlAnywhereParser::tableStorePrefix(ddl);
 }
 
-bool SapIqParser::createDialectDdl(Statement &statement, ModelDdl &ddl) {
+bool SapIqParser::createDialectDdl(ModelStatement &statement, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Index) return SqlAnywhereParser::createDialectDdl(statement, ddl);
   if (ddl.name.size() != 1 || ddl.temporary || ddl.orReplace)
     fail("SAP IQ CREATE INDEX requires an unqualified name without temporary or replacement modifiers");

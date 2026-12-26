@@ -88,7 +88,7 @@ const char *inspectionObjectName(InspectionObject object) {
   }
   return "UNKNOWN";
 }
-Statement Parser::defaultInspectionStatement() {
+ModelStatement Parser::defaultInspectionStatement() {
   fail("inspection statement is not implemented for this dialect",
        DiagnosticCode::UnsupportedSyntax);
 }
@@ -126,9 +126,9 @@ bool Parser::mysqlExplainAhead() const {
          queryAhead(1);
 }
 
-Statement Parser::mysqlExplain() {
+ModelStatement Parser::mysqlExplain() {
   using Format = MySqlExplainFormat;
-  Statement result;
+  ModelStatement result;
   result.kind = StatementKind::Explain;
   auto &command = result.mysqlExplain.emplace();
   command.origin.begin = take().range.begin;
@@ -252,8 +252,8 @@ Statement Parser::mysqlExplain() {
   return result;
 }
 
-Statement MySQLParser::inspectionStatement() {
-  Statement s;
+ModelStatement MySQLParser::inspectionStatement() {
+  ModelStatement s;
   s.kind = StatementKind::Inspect;
   s.inspection.emplace();
   auto &out = *s.inspection;

@@ -571,7 +571,6 @@ void testCstDirectModelLoweringInQueryGraph() {
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
   check(directRes.compilation && directRes.compilation->ok(), "QueryGraph compilation failed");
   check(directRes.compilation->model.roots.size() == 1, "QueryGraph should populate model.roots");
-  check(!directRes.compilation->parseArena_, "QueryGraph must not retain ParseArena");
   const auto st1 = graph.stats();
   check(st1.singlePassCstParses >= 1, "Expected singlePassCstParses >= 1");
   const auto cached = graph.cachedCst(uri, sql, sc::Dialect::PostgreSQL, {});
@@ -587,7 +586,7 @@ void testCstDirectModelLoweringInQueryGraph() {
   const auto reuseRes = graph.analyzeScriptContext(
       editedUri, editedSql, sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       false, false, false);
-  check(reuseRes.compilation && reuseRes.compilation->ok() && !reuseRes.compilation->parseArena_,
+  check(reuseRes.compilation && reuseRes.compilation->ok(),
         "Incremental edit analyzeScriptContext failed");
   check(graph.stats().singlePassCstParses >= 2, "Expected singlePassCstParses >= 2 after edit");
 
@@ -604,7 +603,6 @@ void testCstDirectModelLoweringInQueryGraph() {
       sc::Dialect::PostgreSQL, {}, nullptr, 1, {}, lintOpts,
       /*procedural=*/false, /*runScriptContext=*/false, /*computeQuickFixes=*/false);
   check(fbRes.compilation && fbRes.compilation->ok(), "DDL QueryGraph compilation failed");
-  check(!fbRes.compilation->parseArena_, "DDL QueryGraph must release ParseArena");
 }
 
 void testBrokenTrailingStatementCacheReuseAndCstLint() {

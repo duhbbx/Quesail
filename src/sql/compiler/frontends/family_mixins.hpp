@@ -19,12 +19,12 @@ protected:
     };
   }
   void bindSessionStatement() {
-    this->hooks_.stmt.sessionStatement = +[](Parser &p) -> Statement {
+    this->hooks_.stmt.sessionStatement = +[](Parser &p) -> ModelStatement {
       return static_cast<Derived &>(p).sessionStatement();
     };
   }
   void bindInspectionStatement() {
-    this->hooks_.stmt.inspectionStatement = +[](Parser &p) -> Statement {
+    this->hooks_.stmt.inspectionStatement = +[](Parser &p) -> ModelStatement {
       return static_cast<Derived &>(p).inspectionStatement();
     };
   }
@@ -79,18 +79,18 @@ protected:
     };
   }
   void bindFinishDialectStatement() {
-    this->hooks_.stmt.finishDialectStatement = +[](Parser &p, Statement &statement) {
+    this->hooks_.stmt.finishDialectStatement = +[](Parser &p, ModelStatement &statement) {
       static_cast<Derived &>(p).finishDialectStatement(statement);
     };
   }
 
-  std::optional<Statement> parseSimpleUseSchemaStatement(const char *errorMessage) {
+  std::optional<ModelStatement> parseSimpleUseSchemaStatement(const char *errorMessage) {
     if (!this->eat("USE")) return {};
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::UseSchema;
     const auto schema = this->referencedName(NameCompletionKind::Schema);
     if (schema.size() != 1) this->fail(errorMessage);
-    statement.useSchema = schema.front();
+    statement.useSchema = canonicalIdentifier(this->context_.dialect, schema.front().text, schema.front().quoted);
     return statement;
   }
 };

@@ -74,7 +74,7 @@ void VerticaParser::projectionRange(BasicVerticaProjection<std::string> &project
   requireScalar(projection.upper);
 }
 
-std::optional<Statement> VerticaParser::dialectStatement() {
+std::optional<ModelStatement> VerticaParser::dialectStatement() {
   using Action = VerticaProjectionAction;
   using Kind = VerticaProjectionKind;
   if (!(at("CREATE") || at("ALTER") || at("DROP"))) return {};
@@ -84,7 +84,7 @@ std::optional<Statement> VerticaParser::dialectStatement() {
   const auto operation = take();
   const auto verb = asciiUpper(operation.value);
   expect("PROJECTION");
-  Statement statement;
+  ModelStatement statement;
   auto *ddl = &statement.ddl.emplace();
   auto projection = std::make_shared<BasicVerticaProjection<std::string>>();
   ddl->object = ObjectKind::Projection;
@@ -166,8 +166,8 @@ std::optional<Statement> VerticaParser::dialectStatement() {
     auto query = select(false, true);
     if (query.setOperation || query.tables.size() != 1 || query.tables.front().name.empty() ||
         query.valuesQuery || query.distinct || !query.ctes.empty() || query.where || query.having ||
-        query.qualify || !query.namedWindows.empty() || query.limit.count || query.limit.offset) {
-      context_.report(DiagnosticCode::InvalidQueryShape, query.range,
+        query.qualify || !query.namedWindows.empty() || query.limit || query.offset) {
+      context_.report(DiagnosticCode::InvalidQueryShape, query.origin,
                        "Vertica projection requires one anchor table and a supported SELECT shape");
       throw ParseFailure{};
     }

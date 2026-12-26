@@ -305,7 +305,7 @@ void Parser::postgresSchemaElements(ModelPgNamespace &ns, const ModelDdl &ddl) {
     if (ns.elements.size() >= std::min<std::size_t>(128, context_.options.limits.statements))
       fail("PostgreSQL schema element count exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
     const auto start = current().range.begin;
-    Statement element;
+    ModelStatement element;
     if (at("GRANT")) {
       element = privilegeStatement();
       if (!element.postgresPrivilege || !element.postgresPrivilege->objectKind)
@@ -331,7 +331,7 @@ void Parser::postgresSchemaElements(ModelPgNamespace &ns, const ModelDdl &ddl) {
         checkCanonOwner(isIndex ? definition.indexedTable : definition.name, origin);
       } else if (element.trigger) checkCanonOwner(element.trigger->target, element.trigger->targetOrigin);
     }
-    element.range = {start, previous().range.end};
+    element.origin = {start, previous().range.end};
     ns.elements.push_back(storeQuery(std::move(element)));
   }
 }

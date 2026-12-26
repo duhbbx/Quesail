@@ -41,7 +41,7 @@ void TranswarpParser::tableStorePrefix(ModelDdl &ddl) {
   layout.origin = token.range;
 }
 
-bool TranswarpParser::alterDialectDdl(Statement &, ModelDdl &ddl) {
+bool TranswarpParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table || !(at("ADD") || at("DROP")) || !at("SECONDARY", 1) || !at("INDEX", 2))
     return false;
   auto &index = ddl.transwarpSecondaryIndex.emplace();

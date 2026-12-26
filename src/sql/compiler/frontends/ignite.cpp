@@ -30,12 +30,12 @@ Parser::DmlGrammar IgniteParser::dmlGrammar() const {
   return grammar;
 }
 
-Statement IgniteParser::dialectExplain() {
+ModelStatement IgniteParser::dialectExplain() {
   return h2Explain();
 }
 
-void IgniteParser::pagination(SelectStatement &query) {
-  if (query.limit.syntax == LimitSyntax::Top && (at("LIMIT") || at("OFFSET") || at("FETCH")))
+void IgniteParser::pagination(ModelStatement &query) {
+  if (query.limitSyntax == LimitSyntax::Top && (at("LIMIT") || at("OFFSET") || at("FETCH")))
     fail("Ignite TOP cannot be combined with another row limit");
   if (at("LIMIT")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
@@ -44,20 +44,20 @@ void IgniteParser::pagination(SelectStatement &query) {
   }
   if (eat("OFFSET")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-    query.limit.offset = Parser::limitValue();
-    query.limit.syntax = LimitSyntax::Fetch;
+    query.offset = Parser::limitValue();
+    query.limitSyntax = LimitSyntax::Fetch;
     if (!eat("ROW")) eat("ROWS");
     offsetFetch(query, false);
-    if (query.limit.withTies)
+    if (query.limitWithTies)
       fail("Ignite FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
     return;
   }
   offsetFetch(query, false);
-  if (query.limit.withTies)
+  if (query.limitWithTies)
     fail("Ignite FETCH requires ONLY", DiagnosticCode::InvalidQueryShape);
 }
 
-std::optional<Statement> IgniteParser::dialectStatement() {
+std::optional<ModelStatement> IgniteParser::dialectStatement() {
   if (!at("CREATE")) return {};
   if (at("UNIQUE", 1) && at("INDEX", 2)) fail("Ignite CREATE INDEX does not support UNIQUE");
   const bool legacy = context_.dialect == Dialect::Ignite2;
@@ -70,7 +70,7 @@ std::optional<Statement> IgniteParser::dialectStatement() {
     expect("SPATIAL");
   }
   expect("INDEX");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Create;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::Index;
@@ -131,7 +131,7 @@ std::optional<Statement> IgniteParser::dialectStatement() {
   return statement;
 }
 
-void IgniteParser::validateDialectStatement(const Statement &statement) {
+void IgniteParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.kind != StatementKind::Create || !statement.ddl ||
       statement.ddl->object != ObjectKind::Table) return;
   if (statement.source)
@@ -140,11 +140,11 @@ void IgniteParser::validateDialectStatement(const Statement &statement) {
     fail("Ignite does not support temporary or unlogged tables", DiagnosticCode::UnsupportedSyntax);
 }
 
-void Ignite2Parser::selectPrefix(SelectStatement &query) {
+void Ignite2Parser::selectPrefix(ModelStatement &query) {
   if (!eat("TOP")) return;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-  query.limit.count = Parser::limitValue();
-  query.limit.syntax = LimitSyntax::Top;
+  query.limit = Parser::limitValue();
+  query.limitSyntax = LimitSyntax::Top;
 }
 
 bool Ignite2Parser::customTableOption(ModelDdl &ddl) {
@@ -201,11 +201,11 @@ const char *igniteZoneParameterName(IgniteZoneParameter kind) {
   return "";
 }
 
-std::optional<Statement> Ignite3Parser::dialectStatement() {
+std::optional<ModelStatement> Ignite3Parser::dialectStatement() {
   if (!(at("CREATE") || at("ALTER") || at("DROP")) || !at("ZONE", 1))
     return IgniteParser::dialectStatement();
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectAdminDdlStatement, current().range.begin);
-  Statement statement;
+  ModelStatement statement;
   statement.kind = eat("CREATE") ? StatementKind::Create :
                    eat("ALTER") ? StatementKind::Alter : StatementKind::Drop;
   const bool creating = statement.kind == StatementKind::Create;

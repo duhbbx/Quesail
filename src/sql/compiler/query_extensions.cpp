@@ -32,7 +32,7 @@ bool unitFraction(std::string_view text, bool negative) {
 }
 }
 
-ExprId Parser::starRocksQualify(const SelectStatement &select) {
+ExprId Parser::starRocksQualify(const ModelStatement &select) {
   for (const auto &projection : select.projections) {
     const auto &item = astExpr(projection.expression);
     if (item.kind != ExprKind::Name) {
@@ -1018,7 +1018,7 @@ ExprId Parser::window(ExprId base) {
   }
   return id;
 }
-void Parser::windowClause(Statement &) {
+void Parser::windowClause(ModelStatement &) {
   if (!at("WINDOW")) return;
   requireNamedWindows();
   const auto winBegin = current().range.begin;
@@ -1056,7 +1056,7 @@ void Parser::windowClause(Statement &) {
     cstRecorder_->recordSpan(cst::SyntaxKind::WindowClause, {winBegin, previous().range.end});
   }
 }
-void Parser::resolveWindows(Statement &statement) {
+void Parser::resolveWindows(ModelStatement &statement) {
   auto *scope = windowScopes_.back().get();
   std::map<std::string, int> state;
   std::function<PendingWindow(const NamePart &, std::size_t)> resolve;
@@ -1187,7 +1187,7 @@ int Parser::setPrecedence() const {
     return 10;
   return 0;
 }
-void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase,
+void Parser::setTail(ModelStatement &left, int minimum, bool mysqlOuterResult, std::size_t mySqlCteBase,
                           bool setDestinationAllowed) {
   while (setPrecedence() && setPrecedence() >= minimum) {
     const auto precedence = setPrecedence();
@@ -1279,7 +1279,7 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
         if (eat("ON")) { expect("("); do { (void)namePart(true); } while (eat(",")); expect(")"); }
       }
     }
-    Statement right;
+    ModelStatement right;
     if (eat("(")) {
       if (syn.isSqlite)
         fail("SQLite set operands require a SELECT/derived-query wrapper, not "
@@ -1303,9 +1303,9 @@ void Parser::setTail(Statement &left, int minimum, bool mysqlOuterResult, std::s
       fail("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (setPrecedence() > precedence)
       setTail(right, precedence + 1, mysqlOuterResult, mySqlCteBase, setDestinationAllowed);
-    Statement parent;
+    ModelStatement parent;
     parent.kind = StatementKind::Select;
-    parent.range = {left.range.begin, right.range.end};
+    parent.origin = {left.origin.begin, right.origin.end};
     parent.mysqlSelectInto = std::move(right.mysqlSelectInto);
     parent.mysqlFileOutput = std::move(right.mysqlFileOutput);
     if (setDestinationAllowed) {

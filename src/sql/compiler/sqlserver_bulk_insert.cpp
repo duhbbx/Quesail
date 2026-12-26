@@ -65,14 +65,14 @@ const char *sqlServerBulkOptionName(SqlServerBulkOptionKind kind) {
   return options[static_cast<std::size_t>(kind)].name;
 }
 
-std::optional<Statement> SQLServerParser::dialectStatement() {
+std::optional<ModelStatement> SQLServerParser::dialectStatement() {
   if (context_.options.extension == SqlExtension::None && eat("USE")) {
     CstSpanGuard useGuard(*this, cst::SyntaxKind::UseSchemaStatement, previous().range.begin);
-    Statement statement;
+    ModelStatement statement;
     statement.kind = StatementKind::UseSchema;
     const auto database = referencedName(NameCompletionKind::Database);
     if (database.size() != 1) fail("SQL Server USE requires a single database name");
-    statement.useSchema = database.front();
+    statement.useSchema = canon(database.front());
     return statement;
   }
   if (context_.options.extension == SqlExtension::None &&
@@ -91,7 +91,7 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
   const auto begin = take().range.begin;
   CstSpanGuard bulkGuard(*this, cst::SyntaxKind::CopyStatement, begin);
   expect("INSERT");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::Copy;
   auto &target = statement.target.emplace();
   setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
@@ -239,7 +239,7 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
     fail("BULK INSERT ERRORFILE_DATA_SOURCE requires ERRORFILE", DiagnosticCode::InvalidQueryShape);
   if (firstRow && lastRow && *lastRow < *firstRow)
     fail("BULK INSERT LASTROW precedes FIRSTROW", DiagnosticCode::InvalidQueryShape);
-  statement.range = {begin, previous().range.end};
+  statement.origin = {begin, previous().range.end};
   statement.sqlServerBulkInsert = std::move(bulk);
   return statement;
 }

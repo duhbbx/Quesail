@@ -71,8 +71,8 @@ bool SQLServerParser::privilegeStatementAhead() const {
   return at("GRANT") || at("DENY") || at("REVOKE");
 }
 
-Statement SQLServerParser::privilegeStatement() {
-  Statement statement;
+ModelStatement SQLServerParser::privilegeStatement() {
+  ModelStatement statement;
   statement.kind = eat("GRANT") ? StatementKind::Grant : eat("DENY") ? StatementKind::Deny : StatementKind::Revoke;
   const bool revoke = statement.kind == StatementKind::Revoke;
   const bool grant = statement.kind == StatementKind::Grant;

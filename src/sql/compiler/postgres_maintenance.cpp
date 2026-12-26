@@ -137,8 +137,8 @@ std::string_view pgReindexTargetName(PgReindexTarget target) {
   return {};
 }
 
-Statement Parser::defaultRefreshMaterializedView() {
-  Statement statement;
+ModelStatement Parser::defaultRefreshMaterializedView() {
+  ModelStatement statement;
   statement.kind = StatementKind::RefreshMaterializedView;
   auto &ddl = statement.ddl.emplace();
   ddl.object = ObjectKind::MaterializedView;
@@ -168,10 +168,10 @@ Statement Parser::defaultRefreshMaterializedView() {
   return statement;
 }
 
-Statement Parser::defaultPostgresMaintenanceStatement() {
+ModelStatement Parser::defaultPostgresMaintenanceStatement() {
   fail("PostgreSQL maintenance requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
-Statement PostgreSQLParser::postgresMaintenanceStatement() {
+ModelStatement PostgreSQLParser::postgresMaintenanceStatement() {
   if (at("REINDEX")) return reindexStatement();
   if (at("CLUSTER")) return clusterStatement();
   const bool repack = at("REPACK");
@@ -233,9 +233,9 @@ bool PostgreSQLParser::maintenanceBoolean() {
   return false;
 }
 
-Statement PostgreSQLParser::clusterStatement() {
+ModelStatement PostgreSQLParser::clusterStatement() {
   expect("CLUSTER");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresCluster;
   auto cluster = std::make_shared<ModelPgCluster>();
   statement.postgresCluster = cluster;
@@ -282,11 +282,11 @@ Statement PostgreSQLParser::clusterStatement() {
   return statement;
 }
 
-Statement PostgreSQLParser::reindexStatement() {
+ModelStatement PostgreSQLParser::reindexStatement() {
   using Target = PgReindexTarget;
   constexpr Target targets[]{Target::Index, Target::Table, Target::Schema, Target::Database, Target::System};
   expect("REINDEX");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresReindex;
   auto index = std::make_shared<ModelPgReindex>();
   statement.postgresReindex = index;
@@ -354,9 +354,9 @@ Statement PostgreSQLParser::reindexStatement() {
   return statement;
 }
 
-Statement PostgreSQLParser::repackStatement() {
+ModelStatement PostgreSQLParser::repackStatement() {
   expect("REPACK");
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresRepack;
   auto repack = std::make_shared<ModelPgRepack>();
   repack->tableOrigin = previous().range;
@@ -414,7 +414,7 @@ Statement PostgreSQLParser::repackStatement() {
   return statement;
 }
 
-Statement PostgreSQLParser::walWaitStatement() {
+ModelStatement PostgreSQLParser::walWaitStatement() {
   expect("WAIT");
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
@@ -426,7 +426,7 @@ Statement PostgreSQLParser::walWaitStatement() {
   if (current().kind != TokenKind::String) fail("WAIT FOR LSN requires a quoted WAL position");
   const auto position = take();
   auto wait = std::make_shared<PgWalWait>();
-  Statement statement;
+  ModelStatement statement;
   statement.kind = StatementKind::PostgresWalWait;
   statement.postgresWalWait = wait;
   wait->lsnOrigin = position.range;
