@@ -59,7 +59,7 @@ Statement Parser::tableLockStatement() {
   const bool db2 = syntaxDialectTraits(context_.dialect).isDb2;
   Statement result;
   result.kind = StatementKind::LockTable;
-  auto lock = std::make_shared<TableLockSyntax>();
+  auto lock = std::make_shared<ModelTableLock>();
   const auto words = [&](const std::initializer_list<std::string_view> choices) {
     if (!nameCompletionProbe_ || nameCompletionProbe_->offset != current().range.begin) return;
     for (const auto choice : choices) nameCompletionProbe_->keywords.emplace_back(choice);
@@ -76,11 +76,14 @@ Statement Parser::tableLockStatement() {
   }
   do {
     syntaxNode();
-    BasicTableLockTarget<NamePart, QualifiedName> target;
+    BasicTableLockTarget<std::string, std::vector<std::string>> target;
     target.origin.begin = current().range.begin;
     if (pg) words({"ONLY"});
     if (pg && eat("ONLY")) target.inheritance = TableInheritance::Only;
-    target.name = referencedName(NameCompletionKind::LockRelation);
+    const auto rawName = referencedName(NameCompletionKind::LockRelation);
+    target.name = canon(rawName);
+    if (!rawName.empty())
+      target.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
     if (target.name.size() > (pg ? 3u : 2u))
       fail("LOCK TABLE target has too many qualifiers");
     if (pg && target.inheritance == TableInheritance::Default && eat("*"))
@@ -94,7 +97,7 @@ Statement Parser::tableLockStatement() {
           fail("LOCK TABLE PARTITION FOR requires a partition-key expression model",
                DiagnosticCode::UnsupportedSyntax);
         expect("(");
-        target.partition = namePart();
+        target.partition = canon(namePart());
         expect(")");
       }
       if (at("@") || current().kind == TokenKind::Variable || current().kind == TokenKind::Parameter)
@@ -187,12 +190,15 @@ Statement Parser::mysqlSessionLocks() {
   }
   CstSpanGuard lockGuard(*this, cst::SyntaxKind::LockTableStatement, stmtBegin);
   result.kind = StatementKind::LockTable;
-  auto lock = std::make_shared<TableLockSyntax>();
+  auto lock = std::make_shared<ModelTableLock>();
   do {
     syntaxNode();
     auto &target = lock->targets.emplace_back();
     target.origin.begin = current().range.begin;
-    target.name = referencedName(NameCompletionKind::LockRelation);
+    const auto rawName = referencedName(NameCompletionKind::LockRelation);
+    target.name = canon(rawName);
+    if (!rawName.empty())
+      target.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
     if (target.name.size() > 2) fail("MySQL-family table locks allow a database qualifier");
     const auto modeHints = [&] {
       offer({"READ", "READ LOCAL", "WRITE"});
@@ -203,14 +209,15 @@ Statement Parser::mysqlSessionLocks() {
     modeHints();
     if (eat("AS")) {
       const auto aliasBegin = previous().range.begin;
-      target.alias = namePart();
+      target.alias = canon(namePart());
       if (cstRecorder_ && previous().range.end > aliasBegin)
         cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, {aliasBegin, previous().range.end});
     } else if (!at("READ") && !at("WRITE") && !at("LOW_PRIORITY") &&
                !at("NOWAIT") && !at("WAIT") && nameToken()) {
-      target.alias = namePart();
-      if (cstRecorder_ && target.alias->range.end > target.alias->range.begin)
-        cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, target.alias->range);
+      const auto rawAlias = namePart();
+      target.alias = canon(rawAlias);
+      if (cstRecorder_ && rawAlias.range.end > rawAlias.range.begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::TableAliasClause, rawAlias.range);
     }
     if (target.alias) modeHints();
     {

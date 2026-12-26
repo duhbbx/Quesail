@@ -7,6 +7,6 @@ std::string_view postgresPrivilegeObjectName(PgPrivilegeObject, bool allInSchema
 std::string_view postgresPrivilegeOptionName(PgPrivilegeOption);
 std::string_view postgresRoleReferenceName(PgRoleReferenceKind);
 std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>>
-lowerPostgresPrivilege(const Compilation &, const BasicPgPrivilegeChange<NamePart, QualifiedName> &);
+lowerPostgresPrivilege(const Compilation &, const BasicPgPrivilegeChange<std::string, std::vector<std::string>> &);
 void validatePostgresPrivilege(Compilation &, const ModelStatement &, const CatalogSnapshot *);
 } // namespace quesail::sql::compiler

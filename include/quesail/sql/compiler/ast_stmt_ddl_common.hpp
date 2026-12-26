@@ -81,7 +81,6 @@ template<class Name> struct BasicRowPolicy {
   DropBehavior dropBehavior = DropBehavior::Default;
   ExprId check = 0;
 };
-using RowPolicySyntax = BasicRowPolicy<NamePart>;
 using ModelRowPolicy = BasicRowPolicy<std::string>;
 enum class PostgresStatisticsAction { Create, Target, Rename, SetSchema, Owner, Drop };
 enum class PostgresStatisticsKind { Distinct, Dependencies, MostCommonValues };
@@ -103,7 +102,6 @@ template<class Name, class Qualified> struct BasicPostgresStatistics {
   DropBehavior dropBehavior = DropBehavior::Default;
   SourceRange targetOrigin;
 };
-using PostgresStatisticsSyntax = BasicPostgresStatistics<NamePart, QualifiedName>;
 using ModelPostgresStatistics = BasicPostgresStatistics<std::string, std::vector<std::string>>;
 enum class SequenceOptionKind {
   Start,
@@ -316,7 +314,6 @@ template <class Name, class Qualified> struct BasicPackageSpec {
   PackageEdition edition=PackageEdition::Default;
   bool drop=false, replace=false, bodyOnly=false;
 };
-using PackageSyntax=BasicPackageSpec<NamePart, QualifiedName>;
 using ModelPackage=BasicPackageSpec<std::string, std::vector<std::string>>;
 using PackageTypeDefinition = BasicPackageDeclaration<std::string, std::vector<std::string>>;
 struct PackageVariableDefinition {

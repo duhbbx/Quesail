@@ -154,7 +154,7 @@ TableDefinition spannerChangeReadShape(const ModelTable &, Dialect);
 void validateSpannerGoogleTable(Compilation &, const ModelDdl &);
 std::optional<TableDefinition> findSpannerGoogleRelation(const CatalogSnapshot &,
     const NameResolutionContext &, const std::vector<std::string> &, const std::function<void()> &check);
-ModelSpannerStream lowerSpannerChangeStream(Compilation &, const SpannerStreamSyntax &,
+ModelSpannerStream lowerSpannerChangeStream(Compilation &, const ModelSpannerStream &,
                                            const NameResolutionContext &, const CatalogSnapshot *);
 void validateRedshiftSuperCall(Compilation &, const ModelStatement &, const ModelExpression &,
                                std::string_view, const std::vector<SqlType> &);
@@ -552,7 +552,7 @@ public:
   void setCstEventRecorder(cst::ParserCstEventRecorder *recorder) { cstRecorder_ = recorder; }
   const std::vector<Diagnostic> &analysisDiagnostics() const { return analysisDiagnostics_; }
   BasicTypeSpec<std::vector<std::string>> parseTypeAt(std::size_t byteOffset);
-  std::pair<TriggerSyntax, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset); std::string canon(const NamePart &p) const { return canonicalIdentifier(context_.dialect, p.text, p.quoted); } std::vector<std::string> canon(const QualifiedName &q) const { return canonicalNames(context_.dialect, q); }
+  std::pair<ModelTrigger, std::size_t> parseMySqlTriggerHeaderAt(std::size_t byteOffset); std::string canon(const NamePart &p) const { return canonicalIdentifier(context_.dialect, p.text, p.quoted); } std::vector<std::string> canon(const QualifiedName &q) const { return canonicalNames(context_.dialect, q); }
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameterDeclarations();
   const ModelExpression &astExpr(ExprId id) const; ModelExpression &astExprMut(ExprId id); ExprId astAddExpr(ModelExpression node);
   const SelectStatement &astQuery(QueryId id) const; SelectStatement &astQueryMut(QueryId id); QueryId astAddQuery(SelectStatement query);
@@ -636,7 +636,7 @@ protected:
   ExprId lambdaExpression();
   const Token &current() const;
   void seek(std::size_t byteOffset);
-  TriggerSyntax mySqlTriggerHeader(bool drop);
+  ModelTrigger mySqlTriggerHeader(bool drop);
   std::uint64_t mySqlStorageParameter(bool size);
   std::optional<Statement> spannerChangeStreamStatement();
   bool spannerChangeReadAhead() const;
@@ -876,8 +876,8 @@ protected:
   OracleFileAutoextend oracleFileAutoextend();
   std::vector<OracleStorageFile> oracleStorageFiles();
   OracleFileReference oracleStorageFileReference();
-  void oracleCreateStorage(OracleStorageSyntax &);
-  void oracleAlterStorage(OracleStorageSyntax &);
+  void oracleCreateStorage(ModelOracleStorage &);
+  void oracleAlterStorage(ModelOracleStorage &);
   Statement oracleSynonymStatement();
   Statement oracleDatabaseLinkStatement();
   Statement postgresForeignDataStatement();
@@ -891,14 +891,14 @@ protected:
   std::shared_ptr<const OracleDatabaseLinkReference> oracleRemoteInvocation(
       const QualifiedName &, std::vector<ExprId> &, bool procedure);
   void oracleDatabaseLinkReference(ModelTable &);
-  OracleDatabaseLinkSyntax::Identity oracleLinkIdentity(bool credential);
+  ModelOracleDatabaseLink::Identity oracleLinkIdentity(bool credential);
   bool mySqlAccountAhead() const;
   Statement mySqlAccountStatement();
   bool mySqlReplicationAhead() const;
   Statement mySqlReplicationStatement();
   std::optional<SqlServerScalarOperator> sqlServerScalarOperatorAhead(std::size_t offset) const;
   SqlServerScalarName sqlServerScalarName();
-  std::shared_ptr<const SqlServerScalarAssignment> sqlServerScalarAssignment();
+  std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment();
   bool sqlServerXmlModifyAhead() const;
   ExprId sqlServerXmlModifyArgument(std::optional<SourceRange> receiver = {});
   Statement sqlServerScalarStatement();
@@ -1105,14 +1105,14 @@ protected:
   void beforeWriteReturning(Statement & s) { if (hooks_.stmt.beforeWriteReturning) hooks_.stmt.beforeWriteReturning(*this, s); }
 private:
   void writeStatementTail(Statement & s) { if (hooks_.stmt.writeStatementTail) hooks_.stmt.writeStatementTail(*this, s); }
-  void oracleTransactionOptions(TransactionSyntax &);
+  void oracleTransactionOptions(ModelTransaction &);
   Statement oracleSessionStatement();
   Statement oracleRoutineAlter();
   Statement transactionStatement();
   bool setTransactionCharacteristicsAhead() const { return hooks_.stmt.setTransactionCharacteristicsAhead && hooks_.stmt.setTransactionCharacteristicsAhead(*this); }
-  bool dialectTransactionCharacteristic(TransactionSyntax & t) { return hooks_.stmt.dialectTransactionCharacteristic ? hooks_.stmt.dialectTransactionCharacteristic(*this, t) : false; }
-  void noteTransactionOptions(const TransactionSyntax & t) { if (hooks_.stmt.noteTransactionOptions) hooks_.stmt.noteTransactionOptions(*this, t); }
-  void transactionCharacteristics(TransactionSyntax &, bool start);
+  bool dialectTransactionCharacteristic(ModelTransaction & t) { return hooks_.stmt.dialectTransactionCharacteristic ? hooks_.stmt.dialectTransactionCharacteristic(*this, t) : false; }
+  void noteTransactionOptions(const ModelTransaction & t) { if (hooks_.stmt.noteTransactionOptions) hooks_.stmt.noteTransactionOptions(*this, t); }
+  void transactionCharacteristics(ModelTransaction &, bool start);
   Statement preparedStatement();
   Statement roleStatement();
   ModelTable jsonTableSource();

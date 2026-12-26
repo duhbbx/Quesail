@@ -16,11 +16,12 @@ std::optional<Statement> MySqlNdbParser::dialectStatement() {
   take();
   take();
   if (group) expect("GROUP");
-  auto disk = std::make_shared<BasicMySqlNdbDiskCommand<NamePart>>();
+  auto disk = std::make_shared<BasicMySqlNdbDiskCommand<std::string>>();
   disk->object = group ? Object::LogfileGroup : Object::Tablespace;
   disk->operation = create ? StatementKind::Create : alter ? StatementKind::Alter : StatementKind::Drop;
-  disk->name = namePart();
-  disk->nameOrigin = disk->name.range;
+  const auto rawName = namePart();
+  disk->nameOrigin = rawName.range;
+  disk->name = canon(rawName);
 
   const auto string = [&] {
     if (current().kind != TokenKind::String) fail("an NDB storage file or comment requires a string literal");
@@ -39,8 +40,9 @@ std::optional<Statement> MySqlNdbParser::dialectStatement() {
     expect("USE");
     expect("LOGFILE");
     expect("GROUP");
-    disk->logfileGroup = namePart();
-    disk->logfileGroupOrigin = disk->logfileGroup->range;
+    const auto rawGroup = namePart();
+    disk->logfileGroupOrigin = rawGroup.range;
+    disk->logfileGroup = canon(rawGroup);
   }
 
   while (true) {

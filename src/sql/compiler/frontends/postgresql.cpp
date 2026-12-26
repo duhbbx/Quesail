@@ -285,7 +285,7 @@ Statement PostgreSQLParser::sessionStatement() {
 Statement PostgreSQLParser::notificationStatement() {
   const auto cstBegin = current().range.begin;
   Statement statement;
-  auto notification = std::make_shared<BasicPgNotification<NamePart>>();
+  auto notification = std::make_shared<BasicPgNotification<std::string>>();
   if (eat("LISTEN")) statement.kind = StatementKind::PostgresListen;
   else if (eat("NOTIFY")) statement.kind = StatementKind::PostgresNotify;
   else {
@@ -294,7 +294,7 @@ Statement PostgreSQLParser::notificationStatement() {
   }
   CstSpanGuard cst(*this, statement.kind == StatementKind::PostgresListen ? cst::SyntaxKind::PostgresListenStatement : statement.kind == StatementKind::PostgresNotify ? cst::SyntaxKind::PostgresNotifyStatement : cst::SyntaxKind::PostgresUnlistenStatement, cstBegin);
   if (statement.kind != StatementKind::PostgresUnlisten || !eat("*"))
-    notification->channel = namePart();
+    notification->channel = canon(namePart());
   if (statement.kind == StatementKind::PostgresNotify && eat(",")) {
     if (current().kind != TokenKind::String)
       fail("NOTIFY requires a string literal payload");
@@ -406,8 +406,8 @@ Statement PostgreSQLParser::triggerStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
   Statement result;
   result.kind = StatementKind::Trigger;
-  auto trigger = std::make_shared<TriggerSyntax>();
-  auto native = std::make_shared<BasicPostgresTrigger<NamePart, QualifiedName>>();
+  auto trigger = std::make_shared<ModelTrigger>();
+  auto native = std::make_shared<BasicPostgresTrigger<std::string, std::vector<std::string>>>();
   const auto keywords = [&](std::initializer_list<const char *> choices) {
     if (nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin)
       nameCompletionProbe_->keywords.assign(choices.begin(), choices.end());
@@ -416,9 +416,9 @@ Statement PostgreSQLParser::triggerStatement() {
     if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
       analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, previous().range, message});
   };
-  const auto relation = [&](QualifiedName &target, SourceRange &origin) {
+  const auto relation = [&](std::vector<std::string> &target, SourceRange &origin) {
     origin.begin = current().range.begin;
-    target = referencedName(NameCompletionKind::Table);
+    target = canon(referencedName(NameCompletionKind::Table));
     origin.end = previous().range.end;
   };
   trigger->drop = eat("DROP");
@@ -439,7 +439,7 @@ Statement PostgreSQLParser::triggerStatement() {
     expect("EXISTS");
     trigger->ifGuard = true;
   }
-  trigger->name = {namePart()};
+  trigger->name = {canon(namePart())};
   if (trigger->drop) {
     expect("ON");
     relation(trigger->target, trigger->targetOrigin);
@@ -476,7 +476,7 @@ Statement PostgreSQLParser::triggerStatement() {
       do {
         if (trigger->updateColumns.size() >= context_.options.limits.columnsPerQuery)
           fail("trigger column limit exceeded", DiagnosticCode::ResourceLimit);
-        trigger->updateColumns.push_back(namePart());
+        const auto col = namePart(); trigger->updateColumns.push_back(canon(col)); trigger->updateColumnOrigins.push_back(col.range);
       } while (eat(","));
     }
   } while (eat("OR"));
@@ -484,14 +484,12 @@ Statement PostgreSQLParser::triggerStatement() {
   expect("ON");
   relation(trigger->target, trigger->targetOrigin);
   if (nameCompletionProbe_ &&
-      std::any_of(trigger->updateColumns.begin(), trigger->updateColumns.end(), [&](const auto &column) {
-        return column.range.begin == nameCompletionProbe_->offset;
+      std::any_of(trigger->updateColumnOrigins.begin(), trigger->updateColumnOrigins.end(), [&](const auto &range) {
+        return range.begin == nameCompletionProbe_->offset;
       })) {
     auto &site = *nameCompletionProbe_;
     site.kind = NameCompletionKind::TableColumn;
-    for (const auto &part : trigger->target)
-      site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-          part.text, part.quoted));
+    site.columnTable = trigger->target;
     site.columnAlias = site.columnTable.back();
   }
   if (native->constraint) {
@@ -523,14 +521,10 @@ Statement PostgreSQLParser::triggerStatement() {
       if (!oldRow) expect("NEW");
       expect("TABLE");
       eat("AS");
-      auto alias = namePart();
+      auto alias = canon(namePart());
       if ((oldRow && hasEvent(TriggerEvent::Insert)) || (!oldRow && hasEvent(TriggerEvent::Delete)) ||
           std::any_of(native->transitionTables.begin(), native->transitionTables.end(),
-              [&](const auto &entry) {
-                return entry.oldRow == oldRow ||
-                    canonicalIdentifier(context_.dialect, entry.name.text, entry.name.quoted) ==
-                    canonicalIdentifier(context_.dialect, alias.text, alias.quoted);
-              }))
+              [&](const auto &entry) { return entry.oldRow == oldRow || entry.name == alias; }))
         invalid("invalid or duplicate transition table for this trigger event");
       native->transitionTables.push_back({oldRow, std::move(alias)});
     } while (at("OLD") || at("NEW"));
@@ -544,7 +538,7 @@ Statement PostgreSQLParser::triggerStatement() {
   if (const auto order = parsePostgresTriggerOrderKeyword(current())) {
     take();
     trigger->order = *order;
-    trigger->relativeTrigger = namePart();
+    trigger->relativeTrigger = canon(namePart());
   }
   if (native->constraint && (!trigger->explicitRow || trigger->timing != TriggerTiming::After))
     invalid("constraint triggers require AFTER ... FOR EACH ROW");
@@ -562,9 +556,7 @@ Statement PostgreSQLParser::triggerStatement() {
       if (!nameCompletionProbe_ || nameCompletionProbe_->offset < conditionStart ||
           nameCompletionProbe_->offset > current().range.begin) return;
       auto &site = nameCompletionProbe_->postgresTriggerWhen.emplace();
-      for (const auto &part : trigger->target)
-        site.table.push_back(canonicalIdentifier(context_.dialect,
-            part.text, part.quoted));
+      site.table = trigger->target;
       site.oldRow = trigger->explicitRow && !hasEvent(TriggerEvent::Insert);
       site.newRow = trigger->explicitRow && !hasEvent(TriggerEvent::Delete);
     };
@@ -595,7 +587,7 @@ Statement PostgreSQLParser::triggerStatement() {
       fail("EXECUTE FUNCTION requires PostgreSQL 11 or later", DiagnosticCode::UnsupportedVersion);
   }
   native->functionOrigin.begin = current().range.begin;
-  native->function = referencedName(NameCompletionKind::TriggerFunction);
+  native->function = canon(referencedName(NameCompletionKind::TriggerFunction));
   native->functionOrigin.end = previous().range.end;
   expect("(");
   if (!eat(")")) {
@@ -650,7 +642,7 @@ Statement PostgreSQLParser::copyStatement() {
   expect("COPY");
   Statement result;
   result.kind = StatementKind::Copy;
-  auto copy = std::make_shared<CopySyntax>();
+  auto copy = std::make_shared<ModelCopy>();
   const auto offer = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
@@ -661,15 +653,13 @@ Statement PostgreSQLParser::copyStatement() {
     if (jsonStatus == FeatureStatus::Unavailable)
       fail("COPY JSON options are unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
   };
-  const auto columns = [&] {
-    std::vector<NamePart> list;
+  const auto columns = [&](std::vector<std::string> &list, std::vector<SourceRange> &origins) {
     do {
       syntaxNode();
       if (result.target) noteTableColumn(*result.target);
-      list.push_back(namePart());
+      const auto col = namePart(); list.push_back(canon(col)); origins.push_back(col.range);
     } while (eat(","));
     expect(")");
-    return list;
   };
   if (eat("(")) {
     result.source = nestedQuery();
@@ -681,7 +671,7 @@ Statement PostgreSQLParser::copyStatement() {
     target.sourceRange.end = previous().range.end;
     if (target.name.size() > 3) fail("COPY table name has too many qualifiers");
     result.target = std::move(target);
-    if (eat("(")) copy->columns = columns();
+    if (eat("(")) columns(copy->columns, copy->columnOrigins);
   }
   if (result.source) offer({"TO"});
   else offer({"FROM", "TO"});
@@ -773,10 +763,9 @@ Statement PostgreSQLParser::copyStatement() {
         if (name == "FORCE_QUOTE" && eat("*")) copy->forceQuoteAll = true;
         else {
           expect("(");
-          auto names = columns();
-          if (name == "FORCE_QUOTE") copy->forceQuote = std::move(names);
-          else if (name == "FORCE_NOT_NULL") copy->forceNotNull = std::move(names);
-          else copy->forceNull = std::move(names);
+          if (name == "FORCE_QUOTE") columns(copy->forceQuote, copy->forceQuoteOrigins);
+          else if (name == "FORCE_NOT_NULL") columns(copy->forceNotNull, copy->forceNotNullOrigins);
+          else columns(copy->forceNull, copy->forceNullOrigins);
         }
       } else if (extraCopyOption(name, from, optionRange)) {
       } else fail("COPY option is not supported by the PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
@@ -840,7 +829,7 @@ Statement PostgreSQLParser::vacuumStatement() {
   if (!analyze) expect("VACUUM");
   Statement statement;
   statement.kind = analyze ? StatementKind::PostgresAnalyze : StatementKind::Vacuum;
-  auto vacuum = std::make_shared<VacuumSyntax>();
+  auto vacuum = std::make_shared<ModelVacuum>();
   using Kind = VacuumOptionKind;
   if (analyze && at("(") && !context_.options.postgresAtLeast(11))
     fail("parenthesized ANALYZE options require PostgreSQL 11 or later", DiagnosticCode::UnsupportedVersion);
@@ -930,7 +919,7 @@ Statement PostgreSQLParser::vacuumStatement() {
              analyze ? DiagnosticCode::UnsupportedVersion : DiagnosticCode::UnsupportedSyntax);
       target.only = analyze && eat("ONLY");
       const bool wrapped = target.only && eat("(");
-      target.name = referencedName(analyze ? NameCompletionKind::Relation : NameCompletionKind::Table);
+      target.name = canon(referencedName(analyze ? NameCompletionKind::Relation : NameCompletionKind::Table));
       if (wrapped) expect(")");
       if (at("*") && (!analyze || !context_.options.postgresAtLeast(18)))
         fail(analyze ? "explicit ANALYZE inheritance requires PostgreSQL 18 or later" :
@@ -944,7 +933,7 @@ Statement PostgreSQLParser::vacuumStatement() {
         do {
           syntaxNode();
           noteTableColumn(target.name);
-          target.columns.push_back(namePart());
+          const auto col = namePart(); target.columns.push_back(canon(col)); target.columnOrigins.push_back(col.range);
         } while (eat(","));
         expect(")");
       }
@@ -1284,13 +1273,13 @@ void PostgreSQLParser::lockingRead(SelectStatement &s) {
   while (at("FOR")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
     syntaxNode();
-    RowLockSyntax lock;
+    ModelRowLock lock;
     lock.origin.begin = take().range.begin;
     lock.strength = postgresRowLockStrength();
     if (eat("OF")) {
       do {
         syntaxNode();
-        lock.targets.push_back(qualifiedName());
+        lock.targets.push_back(canon(qualifiedName()));
       } while (eat(","));
     }
     if (eat("NOWAIT")) lock.wait = RowLockWait::NoWait;

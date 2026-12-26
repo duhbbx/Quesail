@@ -38,7 +38,7 @@ protected:
   void columnTypeOptions(BasicColumnSpec<std::string, std::vector<std::string>> &);
   void pagination(SelectStatement &) override;
   void lockingRead(SelectStatement &);
-  RowLockSyntax rowLockPrefix(bool forShare, bool tableTargets);
+  ModelRowLock rowLockPrefix(bool forShare, bool tableTargets);
   std::pair<std::string, int> binaryOperator() const override;
   int precedence(std::string_view op) const;
   bool customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &);
@@ -218,7 +218,7 @@ private:
   std::optional<Statement> vitessShow();
   Statement vitessExplain();
   QualifiedName vSchemaObject();
-  void vindexOptions(VitessVSchemaSyntax &);
+  void vindexOptions(ModelVitessVSchema &);
 };
 class MySqlNdbParser final : public MySqlFamilyMixin<MySqlNdbParser> {
 public:

@@ -52,7 +52,7 @@ Statement Parser::postgresForeignDataStatement() {
   using Filter = PgForeignTableFilter;
   Statement statement;
   statement.kind = StatementKind::PostgresForeignData;
-  auto command = std::make_shared<PgForeignDataSyntax>();
+  auto command = std::make_shared<ModelPgForeignData>();
   statement.postgresForeignData = command;
   const auto choices = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) {
@@ -70,14 +70,14 @@ Statement Parser::postgresForeignDataStatement() {
     return namePart();
   };
   const auto principal = [&](bool mapping) {
-    BasicPgRoleReference<NamePart> role;
+    BasicPgRoleReference<std::string> role;
     role.origin.begin = current().range.begin;
     if (eat("CURRENT_USER")) role.kind = Principal::CurrentUser;
     else if (eat("CURRENT_ROLE")) role.kind = Principal::CurrentRole;
     else if (!mapping && eat("SESSION_USER")) role.kind = Principal::SessionUser;
     else if (mapping && eat("USER")) role.kind = Principal::CurrentUser;
     else if (mapping && eat("PUBLIC")) role.kind = Principal::Public;
-    else role.name = name();
+    else role.name = canon(name());
     role.origin.end = previous().range.end;
     return role;
   };
@@ -86,7 +86,7 @@ Statement Parser::postgresForeignDataStatement() {
     command->object = Object::Schema;
     expect("FOREIGN");
     expect("SCHEMA");
-    command->name = name();
+    command->name = canon(name());
     choices({"LIMIT TO", "EXCEPT", "FROM SERVER"});
     if (eat("LIMIT")) {
       expect("TO");
@@ -100,17 +100,17 @@ Statement Parser::postgresForeignDataStatement() {
         syntaxNode();
         if (command->tables.size() >= context_.options.limits.columnsPerQuery)
           fail("foreign schema table-list limit exceeded", DiagnosticCode::ResourceLimit);
-        command->tables.push_back(name());
+        command->tables.push_back(canon(name()));
       } while (eat(","));
       expect(")");
     }
     expect("FROM");
     choices({"SERVER"});
     expect("SERVER");
-    command->server = name(NameCompletionKind::PostgresForeignServer);
+    command->server = canon(name(NameCompletionKind::PostgresForeignServer));
     choices({"INTO"});
     expect("INTO");
-    command->namespaceTarget = name(NameCompletionKind::Schema);
+    command->namespaceTarget = canon(name(NameCompletionKind::Schema));
     choices({"OPTIONS"});
     command->options = postgresForeignOptions(false);
   } else {
@@ -147,10 +147,10 @@ Statement Parser::postgresForeignDataStatement() {
       command->principal = principal(true);
       choices({"SERVER"});
       expect("SERVER");
-      command->server = name(NameCompletionKind::PostgresForeignServer);
+      command->server = canon(name(NameCompletionKind::PostgresForeignServer));
     } else {
-      command->name = name(creating ? NameCompletionKind::None :
-          server ? NameCompletionKind::PostgresForeignServer : NameCompletionKind::PostgresForeignWrapper);
+      command->name = canon(name(creating ? NameCompletionKind::None :
+          server ? NameCompletionKind::PostgresForeignServer : NameCompletionKind::PostgresForeignWrapper));
     }
     if (dropping) {
       if (!mapping) {
@@ -164,7 +164,7 @@ Statement Parser::postgresForeignDataStatement() {
       command->owner = principal(false);
     } else if (!creating && !mapping && eat("RENAME")) {
       expect("TO");
-      command->rename = name();
+      command->rename = canon(name());
     } else {
       if (server) {
         if (creating) choices({"TYPE", "VERSION", "FOREIGN DATA WRAPPER"});
@@ -178,7 +178,7 @@ Statement Parser::postgresForeignDataStatement() {
           expect("FOREIGN");
           expect("DATA");
           expect("WRAPPER");
-          command->wrapper = name(NameCompletionKind::PostgresForeignWrapper);
+          command->wrapper = canon(name(NameCompletionKind::PostgresForeignWrapper));
         }
       } else if (!mapping) {
         if (creating) choices({"HANDLER", "NO HANDLER", "VALIDATOR", "NO VALIDATOR", "OPTIONS"});
@@ -189,7 +189,7 @@ Statement Parser::postgresForeignDataStatement() {
         }
         while (at("HANDLER") || at("VALIDATOR") || at("CONNECTION") || at("NO")) {
           const bool disable = eat("NO");
-          std::optional<QualifiedName> *slot = nullptr;
+          std::optional<std::vector<std::string>> *slot = nullptr;
           if (eat("HANDLER")) slot = &command->handler;
           else if (eat("VALIDATOR")) slot = &command->validator;
           else {
@@ -200,7 +200,7 @@ Statement Parser::postgresForeignDataStatement() {
           }
           if (*slot) fail("duplicate foreign-data callback", DiagnosticCode::InvalidQueryShape);
           if (!disable && completionNameAhead()) nameCompletionProbe_->postgresForeignData = true;
-          *slot = disable ? QualifiedName{} : referencedName(NameCompletionKind::FunctionObject);
+          *slot = disable ? std::vector<std::string>{} : canon(referencedName(NameCompletionKind::FunctionObject));
           if ((*slot)->size() > 2) fail("foreign-data callbacks allow at most one schema qualifier");
         }
       }

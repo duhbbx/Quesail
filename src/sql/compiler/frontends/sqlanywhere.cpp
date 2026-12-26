@@ -223,12 +223,13 @@ Statement SqlAnywhereParser::createVariable() {
     expect("EXISTS");
     definition.existenceGuard = true;
   }
-  definition.name = qualifiedName();
-  if (definition.name.size() > (definition.database ? 2u : 1u))
+  const auto rawName = qualifiedName();
+  if (rawName.size() > (definition.database ? 2u : 1u))
     fail("SQL Anywhere variable name has too many components");
-  if (definition.replace && (definition.existenceGuard || definition.name.size() > 1))
+  if (definition.replace && (definition.existenceGuard || rawName.size() > 1))
     fail("SQL Anywhere OR REPLACE disallows an explicit owner or IF NOT EXISTS");
-  definition.nameOrigin = {definition.name.front().range.begin, definition.name.back().range.end};
+  definition.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
+  definition.name = canon(rawName);
   definition.type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(typeSpec());
   if (eat("=") || eat("DEFAULT")) {
     const auto value = expression();
@@ -257,10 +258,11 @@ Statement SqlAnywhereParser::variable(SqlAnywhereVariableAction action) {
   } else {
     expect("SET");
   }
-  variable.name = qualifiedName();
-  if (variable.name.size() > (variable.database || action == SqlAnywhereVariableAction::Assign ? 2u : 1u))
+  const auto rawName = qualifiedName();
+  if (rawName.size() > (variable.database || action == SqlAnywhereVariableAction::Assign ? 2u : 1u))
     fail("SQL Anywhere variable name has too many components");
-  variable.nameOrigin = {variable.name.front().range.begin, variable.name.back().range.end};
+  variable.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
+  variable.name = canon(rawName);
   if (action == SqlAnywhereVariableAction::Assign) {
     expect("=");
     const auto value = expression();

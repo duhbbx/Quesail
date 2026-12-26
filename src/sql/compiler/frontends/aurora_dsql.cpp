@@ -114,7 +114,7 @@ std::optional<Statement> AuroraDsqlParser::dialectStatement() {
       syntaxNode();
       auto name = qualifiedName();
       if (name.size() > 2) fail("constraint names allow at most one schema qualifier");
-      control.constraintNames.push_back(std::move(name));
+      control.constraintNames.push_back(canon(name));
     } while (eat(","));
   }
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"DEFERRED", "IMMEDIATE"};

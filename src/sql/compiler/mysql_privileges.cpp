@@ -4,7 +4,6 @@
 
 namespace quesail::sql::compiler {
 namespace {
-using Syntax = BasicMySqlPrivilegeChange<NamePart, QualifiedName>;
 using Model = BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>;
 using Scope = MySqlPrivilegeScope;
 using Form = MySqlPrivilegeForm;
@@ -46,7 +45,7 @@ Statement MySQLParser::privilegeStatement() {
   const bool revoke = eat("REVOKE");
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;
-  auto grant = std::make_shared<Syntax>();
+  auto grant = std::make_shared<Model>();
   statement.mySqlPrivilege = grant;
   const auto requireVersion = [&](int major, int minor, int patch, const char *message) {
     if (context_.options.mySqlAtLeast(major, minor, patch)) return;
@@ -94,7 +93,7 @@ Statement MySQLParser::privilegeStatement() {
         nameCompletionProbe_->keywords.emplace_back("PROXY");
         if (context_.options.mySqlAtLeast(8, 2)) nameCompletionProbe_->keywords.emplace_back("SET_ANY_DEFINER");
       }
-      Syntax::Item item;
+      Model::Item item;
       item.origin.begin = current().range.begin;
       std::size_t tokens = 0;
       for (const auto spelling : staticPrivileges) {
@@ -121,7 +120,7 @@ Statement MySQLParser::privilegeStatement() {
         do {
           limit(totalColumns++);
           const auto column = namePart();
-          item.columns.push_back(column);
+          item.columns.push_back(canon(column));
           item.columnOrigins.push_back(column.range);
         } while (eat(","));
         expect(")");
@@ -147,12 +146,12 @@ Statement MySQLParser::privilegeStatement() {
       noteReferencedName(grant->scope == Scope::Function ? NameCompletionKind::FunctionObject :
                          grant->scope == Scope::Procedure ? NameCompletionKind::ProcedureObject :
                          NameCompletionKind::Relation);
-      grant->target.push_back(namePart());
+      grant->target.push_back(canon(namePart()));
       if (eat(".")) {
         if (eat("*")) {
           if (routineScope(grant->scope)) fail("stored routine privileges require a routine name");
           grant->scope = Scope::Database;
-        } else grant->target.push_back(namePart(true));
+        } else grant->target.push_back(canon(namePart(true)));
       }
     }
     grant->targetOrigin.end = previous().range.end;
@@ -209,33 +208,8 @@ Statement MySQLParser::privilegeStatement() {
   return statement;
 }
 
-std::shared_ptr<const Model> lowerMySqlPrivilege(const Compilation &compilation, const Syntax &input) {
-  auto model = std::make_shared<Model>();
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, part.text, part.quoted);
-  };
-  model->form = input.form;
-  model->scope = input.scope;
-  for (const auto &part : input.target) model->target.push_back(name(part));
-  model->targetOrigin = input.targetOrigin;
-  model->grantees = input.grantees;
-  model->roles = input.roles;
-  model->proxyTarget = input.proxyTarget;
-  model->grantor = input.grantor;
-  model->grantorRoleMode = input.grantorRoleMode;
-  model->grantorRoles = input.grantorRoles;
-  model->ifExists = input.ifExists;
-  model->ignoreUnknownUser = input.ignoreUnknownUser;
-  model->grantOption = input.grantOption;
-  model->adminOption = input.adminOption;
-  for (const auto &item : input.items) {
-    auto &output = model->items.emplace_back();
-    output.privilege = item.privilege;
-    output.origin = item.origin;
-    output.columnOrigins = item.columnOrigins;
-    for (const auto &column : item.columns) output.columns.push_back(name(column));
-  }
-  return model;
+std::shared_ptr<const Model> lowerMySqlPrivilege(const Compilation &, const Model &input) {
+  return std::make_shared<Model>(input);
 }
 
 void validateMySqlPrivilege(Compilation &compilation, const ModelStatement &statement, const CatalogSnapshot *catalog) {

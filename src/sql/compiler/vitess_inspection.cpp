@@ -127,10 +127,10 @@ std::optional<Statement> VitessParser::vitessShow() {
 
   Statement result;
   result.kind = StatementKind::Inspect;
-  auto command = std::make_shared<VitessShowSyntax>();
+  auto command = std::make_shared<ModelVitessShow>();
   command->kind = form->kind;
   if (form->target == ShowTarget::Table && (eat("FROM") || eat("ON"))) {
-    command->table = vSchemaObject();
+    command->table = canon(vSchemaObject());
   } else if (form->target == ShowTarget::Route && (eat("FROM") || eat("IN"))) {
     const auto keyspace = namePart();
     auto route = std::make_shared<VitessRoutingTarget>();

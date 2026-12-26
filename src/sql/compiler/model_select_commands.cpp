@@ -9,22 +9,13 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
                                  Ctes &derbyTriggerTables, std::string &triggerSchema,
                                  RestoreNamespace &restoreNamespace) {
   if (s.trigger) {
+    trigger = std::make_shared<ModelTrigger>(*s.trigger);
+    trigger->body.clear();
+    trigger->when = 0;
     const auto &syntax = *s.trigger;
-    trigger = std::make_shared<ModelTrigger>();
-    trigger->name = qualified(c, syntax.name);
-    trigger->target = qualified(c, syntax.target);
-    trigger->targetOrigin = syntax.targetOrigin;
-    trigger->event = syntax.event;
-    trigger->timing = syntax.timing;
-    trigger->drop = syntax.drop;
-    trigger->temporary = syntax.temporary;
-    trigger->ifGuard = syntax.ifGuard;
-    trigger->explicitRow = syntax.explicitRow;
-    trigger->compound = syntax.compound;
-    trigger->order = syntax.order;
-    trigger->definer = syntax.definer;
-    if(syntax.relativeTrigger)trigger->relativeTrigger=identifier(c,*syntax.relativeTrigger);
-    trigger->updateColumns = qualified(c, syntax.updateColumns);
+    const auto updateColOrigin = [&](std::size_t i) {
+      return i < trigger->updateColumnOrigins.size() ? trigger->updateColumnOrigins[i] : trigger->targetOrigin;
+    };
     if (syntax.postgres)
       lowerPostgresTrigger(syntax, *trigger, s.range);
     if (!syntax.drop) {
@@ -57,9 +48,6 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
           }
         }
       } else if (syntax.derby) {
-        auto derby = std::make_shared<BasicDerbyTrigger<std::string>>();
-        derby->db2SqlMode = syntax.derby->db2SqlMode;
-        derby->explicitStatement = syntax.derby->explicitStatement;
         const auto triggerNameSchema = trigger->name.size() == 2 ? trigger->name.front() : names.schema;
         if (triggerNameSchema.rfind("SYS", 0) == 0)
           c.report(DiagnosticCode::InvalidQueryShape, s.range, "Derby triggers cannot use a system schema");
@@ -79,14 +67,13 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
             if (std::none_of(table->columns.begin(), table->columns.end(), [&](const auto &column) {
                   return columnEquals(column.name, trigger->updateColumns[i]);
                 }))
-              c.report(DiagnosticCode::UnknownColumn, syntax.updateColumns[i].range, "Derby UPDATE OF column was not found");
+              c.report(DiagnosticCode::UnknownColumn, updateColOrigin(i), "Derby UPDATE OF column was not found");
         std::set<std::string> updateColumns;
         for (std::size_t i = 0; i < trigger->updateColumns.size(); ++i)
           if (!updateColumns.insert(trigger->updateColumns[i]).second)
-            c.report(DiagnosticCode::DuplicateAlias, syntax.updateColumns[i].range, "duplicate Derby UPDATE OF column");
+            c.report(DiagnosticCode::DuplicateAlias, updateColOrigin(i), "duplicate Derby UPDATE OF column");
         std::array<bool, 2> seen{};
         for (const auto &transition : syntax.derby->transitions) {
-          const auto alias = identifier(c, transition.name);
           if (seen[transition.oldValue])
             c.report(DiagnosticCode::DuplicateAlias, transition.origin, "duplicate Derby trigger transition");
           seen[transition.oldValue] = true;
@@ -98,9 +85,7 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
             c.report(DiagnosticCode::InvalidQueryShape, transition.origin, "Derby transition is unavailable for this trigger event");
           if (transition.table && trigger->timing == TriggerTiming::Before)
             c.report(DiagnosticCode::InvalidQueryShape, transition.origin, "Derby BEFORE triggers allow only row transitions");
-          derby->transitions.push_back({alias, transition.oldValue, transition.table, transition.origin});
         }
-        trigger->derby = std::move(derby);
       } else if (trigger->postgres) {
         if (catalog) table = catalog->findTable(names, trigger->target);
         if (!table && catalog && catalog->tableLookupComplete(names, trigger->target))
@@ -117,7 +102,7 @@ void Lowering::lowerTriggerBlock(const SelectStatement &s, ModelSelect &m,
             if (table->complete && std::none_of(table->columns.begin(), table->columns.end(), [&](const auto &column) {
                   return columnEquals(column.name, trigger->updateColumns[i]);
                 }))
-              c.report(DiagnosticCode::UnknownColumn, syntax.updateColumns[i].range,
+              c.report(DiagnosticCode::UnknownColumn, updateColOrigin(i),
                        "trigger UPDATE OF column is absent from the target relation");
         }
       } else {

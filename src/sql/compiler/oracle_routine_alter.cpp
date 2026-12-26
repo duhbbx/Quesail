@@ -91,8 +91,9 @@ Statement Parser::oracleRoutineAlter() {
   const auto nameKind = package ? NameCompletionKind::Package :
       trigger ? NameCompletionKind::None :
       alter.object == OracleRoutineObject::Procedure ? NameCompletionKind::ProcedureObject : NameCompletionKind::FunctionObject;
-  alter.name = referencedName(nameKind);
-  alter.nameOrigin = {alter.name.front().range.begin, alter.name.back().range.end};
+  const auto rawName = referencedName(nameKind);
+  alter.name = canon(rawName);
+  alter.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
   if (alter.name.size() > 2) fail("standalone Oracle objects accept at most one schema qualifier");
   if (trigger) {
     offer(damengTrigger ? std::vector<std::string>{"ENABLE", "DISABLE", "COMPILE"} :

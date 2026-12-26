@@ -20,7 +20,7 @@ const char *pgCursorDirectionName(PgCursorDirection direction) {
 Statement Parser::postgresCursor() {
   Statement result;
   result.kind = StatementKind::Cursor;
-  PgCursorSyntax cursor;
+  ModelPgCursor cursor;
   using Operation = PgCursorAction;
   using Direction = PgCursorDirection;
   const auto completion = [&] {
@@ -31,11 +31,11 @@ Statement Parser::postgresCursor() {
   };
   const auto cursorName = [&] {
     if (completion()) nameCompletionProbe_->cursorName = true;
-    cursor.name = namePart();
+    cursor.name = canon(namePart());
   };
   if (eat("DECLARE")) {
     cursor.action = Operation::Declare;
-    cursor.name = namePart();
+    cursor.name = canon(namePart());
     while (!at("CURSOR")) {
       checkStop(context_);
       words({"BINARY", "ASENSITIVE", "INSENSITIVE", "NO SCROLL", "SCROLL", "CURSOR"});
@@ -138,7 +138,7 @@ Statement Parser::postgresCursor() {
     if (!eat("FROM")) eat("IN");
     cursorName();
   }
-  result.postgresCursor = std::make_shared<const PgCursorSyntax>(std::move(cursor));
+  result.postgresCursor = std::make_shared<const ModelPgCursor>(std::move(cursor));
   return result;
 }
 }

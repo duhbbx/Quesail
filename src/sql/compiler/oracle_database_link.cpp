@@ -127,15 +127,15 @@ std::shared_ptr<const OracleDatabaseLinkReference> Parser::oracleRemoteInvocatio
   return link;
 }
 
-OracleDatabaseLinkSyntax::Identity Parser::oracleLinkIdentity(bool credential) {
-  OracleDatabaseLinkSyntax::Identity identity;
+ModelOracleDatabaseLink::Identity Parser::oracleLinkIdentity(bool credential) {
+  ModelOracleDatabaseLink::Identity identity;
   identity.origin.begin = current().range.begin;
   if (credential) {
-    identity.credential = qualifiedName();
+    identity.credential = canon(qualifiedName());
     if (identity.credential.size() > 2)
       fail("an Oracle database link credential may have one schema qualifier");
   } else {
-    identity.user = namePart();
+    identity.user = canon(namePart());
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"IDENTIFIED BY"};
     expect("IDENTIFIED");
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"BY"};
@@ -160,7 +160,7 @@ Statement Parser::oracleDatabaseLinkStatement() {
   using Mode = OracleDatabaseLinkMode;
   Statement statement;
   statement.kind = StatementKind::OracleDatabaseLink;
-  auto link = std::make_shared<OracleDatabaseLinkSyntax>();
+  auto link = std::make_shared<ModelOracleDatabaseLink>();
   statement.oracleDatabaseLink = link;
   const bool create = eat("CREATE");
   if (!create) {

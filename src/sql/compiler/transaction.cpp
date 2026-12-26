@@ -37,7 +37,7 @@ bool Parser::transactionAhead() const {
                         (mssql && (at("TRAN", 1) || at("TRANSACTION", 1)))));
 }
 
-void Parser::oracleTransactionOptions(TransactionSyntax &control) {
+void Parser::oracleTransactionOptions(ModelTransaction &control) {
   control.action = TransactionAction::OracleSet;
   control.oracleOptionsRange.begin = current().range.begin;
   CstSpanGuard optsGuard(*this, cst::SyntaxKind::OptionClause, control.oracleOptionsRange.begin);
@@ -67,7 +67,7 @@ void Parser::oracleTransactionOptions(TransactionSyntax &control) {
     expect("ROLLBACK");
     note({"SEGMENT"});
     expect("SEGMENT");
-    control.oracleRollbackSegment = namePart();
+    control.oracleRollbackSegment = canon(namePart());
   } else if (!at("NAME")) {
     fail("Oracle SET TRANSACTION requires READ, ISOLATION LEVEL, USE ROLLBACK SEGMENT or NAME");
   }
@@ -86,7 +86,7 @@ void Parser::oracleTransactionOptions(TransactionSyntax &control) {
   control.oracleOptionsRange.end = previous().range.end;
 }
 
-void Parser::transactionCharacteristics(TransactionSyntax &control, bool start) {
+void Parser::transactionCharacteristics(ModelTransaction &control, bool start) {
   CstSpanGuard charGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   const auto tx = dialectTransactionTraits(context_.dialect);
   const bool pg = tx.usesPostgresTransactions;
@@ -165,7 +165,7 @@ Statement Parser::transactionStatement() {
       }
       control.action = TransactionAction::Begin;
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"NAME"};
-      if (eat("NAME")) control.name = namePart();
+      if (eat("NAME")) control.name = canon(namePart());
     } else {
       const bool commit = eat("COMMIT");
       if (!commit) expect("ROLLBACK");
@@ -225,8 +225,8 @@ Statement Parser::transactionStatement() {
       transactionKeyword();
       if (current().kind == TokenKind::Variable || current().kind == TokenKind::Parameter) {
         const auto tok = take();
-        control.name = NamePart{tok.value, false, tok.range};
-      } else if (nameToken()) control.name = namePart();
+        control.name = canon(NamePart{tok.value, false, tok.range});
+      } else if (nameToken()) control.name = canon(namePart());
     } else if (start || monetDb) {
       expect("TRANSACTION");
     } else if (sqlite) {
@@ -249,14 +249,14 @@ Statement Parser::transactionStatement() {
     take();
     if (mssql) transactionKeyword();
     control.action = TransactionAction::Savepoint;
-    control.name = namePart();
+    control.name = canon(namePart());
     return statement;
   }
   if (eat("RELEASE")) {
     if (mysql || monetDb) expect("SAVEPOINT");
     else eat("SAVEPOINT");
     control.action = TransactionAction::Release;
-    control.name = namePart();
+    control.name = canon(namePart());
     return statement;
   }
 
@@ -267,10 +267,10 @@ Statement Parser::transactionStatement() {
     transactionKeyword();
     if (current().kind == TokenKind::Variable || current().kind == TokenKind::Parameter) {
       const auto tok = take();
-      control.name = NamePart{tok.value, false, tok.range};
+      control.name = canon(NamePart{tok.value, false, tok.range});
       if (!commit) control.action = TransactionAction::NamedRollback;
     } else if (nameToken()) {
-      control.name = namePart();
+      control.name = canon(namePart());
       if (!commit) control.action = TransactionAction::NamedRollback;
     }
     if (commit && at("WITH") && at("(", 1)) {
@@ -303,7 +303,7 @@ Statement Parser::transactionStatement() {
     if (monetDb) expect("SAVEPOINT");
     else eat("SAVEPOINT");
     control.action = TransactionAction::RollbackTo;
-    control.name = namePart();
+    control.name = canon(namePart());
   } else {
     if ((pg || mysql) && eat("AND")) {
       control.chain = eat("NO") ? TransactionEndOption::No : TransactionEndOption::Yes;

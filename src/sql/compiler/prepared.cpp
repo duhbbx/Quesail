@@ -13,14 +13,14 @@ Statement Parser::preparedStatement() {
   };
   if (eat("PREPARE")) {
     prepared.action = PreparedAction::Prepare;
-    prepared.name = namePart();
+    prepared.name = canon(namePart());
     expect("FROM");
     if (current().kind != TokenKind::String && !userVariable())
       fail("PREPARE FROM requires a SQL string literal or a MySQL user variable");
     prepared.source = primary();
   } else if (eat("EXECUTE")) {
     prepared.action = PreparedAction::Execute;
-    prepared.name = namePart();
+    prepared.name = canon(namePart());
     if (eat("USING")) {
       do {
         if (syntaxDialectTraits(context_.dialect).isMariaDb) {
@@ -36,7 +36,7 @@ Statement Parser::preparedStatement() {
     if (!eat("DROP")) expect("DEALLOCATE");
     expect("PREPARE");
     prepared.action = PreparedAction::Deallocate;
-    prepared.name = namePart();
+    prepared.name = canon(namePart());
   }
   return statement;
 }

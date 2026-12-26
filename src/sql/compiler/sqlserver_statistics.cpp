@@ -51,15 +51,17 @@ Statement Parser::sqlServerUpdateStatistics() {
   Statement statement;
   statement.kind = StatementKind::SqlServerUpdateStatistics;
   auto &statistics = statement.sqlServerUpdateStatistics.emplace();
+  QualifiedName rawTable;
   const auto namedStatistic = [&] {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
     noteReferencedName(NameCompletionKind::SqlServerStatisticsName);
-    for (const auto &name : statistics.table)
+    for (const auto &name : rawTable)
       nameCompletionProbe_->columnTable.push_back(name.text);
   };
   const auto tableStart = current().range.begin;
   noteReferencedName(NameCompletionKind::SqlServerAlterIndexRelation);
-  statistics.table = sqlServerStatisticsName(3);
+  rawTable = sqlServerStatisticsName(3);
+  statistics.table = canon(rawTable);
   statistics.tableOrigin = {tableStart, previous().range.end};
 
   if (eat("(")) {
@@ -67,13 +69,13 @@ Statement Parser::sqlServerUpdateStatistics() {
     do {
       namedStatistic();
       syntaxNode();
-      statistics.statistics.push_back(namePart());
+      statistics.statistics.push_back(canon(namePart()));
     } while (eat(","));
     expect(")");
   } else if (!at("WITH") && nameToken()) {
     namedStatistic();
     sqlServerStatisticsKeywords({"WITH"});
-    statistics.statistics.push_back(namePart());
+    statistics.statistics.push_back(canon(namePart()));
   }
   sqlServerStatisticsKeywords({"WITH"});
   if (eat("WITH")) sqlServerStatisticsOptions(statistics.options, false);
@@ -86,15 +88,16 @@ Statement Parser::sqlServerCreateStatistics() {
   Statement statement;
   statement.kind = StatementKind::SqlServerCreateStatistics;
   auto &statistics = statement.sqlServerCreateStatistics.emplace();
-  statistics.name = namePart();
+  statistics.name = canon(namePart());
   sqlServerStatisticsKeywords({"ON"});
   expect("ON");
   noteReferencedName(NameCompletionKind::SqlServerAlterIndexRelation);
   const auto start = current().range.begin;
-  statistics.table = sqlServerStatisticsName(3);
+  const auto rawTable = sqlServerStatisticsName(3);
+  statistics.table = canon(rawTable);
   statistics.tableOrigin = {start, previous().range.end};
   ModelTable source;
-  setTableName(source, context_.dialect, statistics.table);
+  setTableName(source, context_.dialect, rawTable);
   source.sourceRange = statistics.tableOrigin;
   Relation leaf;
   leaf.range = source.sourceRange;
@@ -103,8 +106,8 @@ Statement Parser::sqlServerCreateStatistics() {
   expect("(");
   do {
     syntaxNode();
-    noteTableColumn(statistics.table);
-    statistics.columns.push_back(namePart());
+    noteTableColumn(rawTable);
+    statistics.columns.push_back(canon(namePart()));
   } while (eat(","));
   expect(")");
   sqlServerStatisticsKeywords({"WHERE", "WITH"});
@@ -139,7 +142,7 @@ Statement Parser::sqlServerDropStatistics() {
     if (name.back().text.empty())
       fail("DROP STATISTICS requires a table or view name");
     statement.sqlServerDropStatistics.push_back(
-        {std::move(name), statisticName, {start, statisticName.range.end}, statisticName.range});
+        {canon(name), canon(statisticName), {start, statisticName.range.end}, statisticName.range});
   } while (eat(","));
   return statement;
 }

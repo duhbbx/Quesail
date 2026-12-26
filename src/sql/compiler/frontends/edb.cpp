@@ -16,7 +16,7 @@ std::optional<Statement> EdbAdvancedServerParser::dialectStatement() {
 Statement EdbAdvancedServerParser::synonymStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleSynonymStatement, current().range.begin);
   using Action = OracleSynonymAction;
-  auto synonym = std::make_shared<OracleSynonymSyntax>();
+  auto synonym = std::make_shared<ModelOracleSynonym>();
   if (eat("CREATE")) {
     if (eat("OR")) {
       expect("REPLACE");
@@ -33,25 +33,25 @@ Statement EdbAdvancedServerParser::synonymStatement() {
     fail("ALTER SYNONYM addresses public synonyms through the public schema");
   expect("SYNONYM");
   synonym->nameOrigin.begin = current().range.begin;
-  synonym->name = qualifiedName(false, synonym->action == Action::Create
-      ? NameCompletionKind::None : NameCompletionKind::OracleSynonym);
+  synonym->name = canon(qualifiedName(false, synonym->action == Action::Create
+      ? NameCompletionKind::None : NameCompletionKind::OracleSynonym));
   synonym->nameOrigin.end = previous().range.end;
   if (synonym->name.size() > (synonym->publicSynonym ? 1u : 2u))
     fail("EDB synonyms accept one schema qualifier, or PUBLIC with an unqualified name");
   if (synonym->action == Action::Create) {
     expect("FOR");
     synonym->targetOrigin.begin = current().range.begin;
-    synonym->target = referencedName(NameCompletionKind::OracleSynonymTarget);
+    synonym->target = canon(referencedName(NameCompletionKind::OracleSynonymTarget));
     if (synonym->target.size() > 2) fail("an EDB synonym target accepts at most one schema qualifier");
     if (eat("@")) {
       noteReferencedName(NameCompletionKind::OracleDatabaseLink);
-      synonym->databaseLink.push_back(namePart());
+      synonym->databaseLink.push_back(canon(namePart()));
     }
     synonym->targetOrigin.end = previous().range.end;
   } else if (synonym->action == Action::SetOwner) {
     expect("OWNER");
     expect("TO");
-    synonym->newOwner.push_back(namePart());
+    synonym->newOwner.push_back(canon(namePart()));
   }
   if (!at(";") && current().kind != TokenKind::End) fail("unexpected clause in EDB synonym statement");
   Statement statement;
@@ -64,7 +64,7 @@ Statement EdbAdvancedServerParser::databaseLinkStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleDatabaseLinkStatement, current().range.begin);
   using Action = OracleDatabaseLinkAction;
   using Mode = OracleDatabaseLinkMode;
-  auto link = std::make_shared<OracleDatabaseLinkSyntax>();
+  auto link = std::make_shared<ModelOracleDatabaseLink>();
   if (eat("ALTER")) link->action = Action::Alter;
   else if (eat("DROP")) link->action = Action::Drop;
   else expect("CREATE");
@@ -89,7 +89,7 @@ Statement EdbAdvancedServerParser::databaseLinkStatement() {
     if (eat("CURRENT_ROLE")) owner.kind = Owner::CurrentRole;
     else if (eat("CURRENT_USER")) owner.kind = Owner::CurrentUser;
     else if (eat("SESSION_USER")) owner.kind = Owner::SessionUser;
-    else owner.name = namePart();
+    else owner.name = canon(namePart());
     owner.origin.end = previous().range.end;
   } else if (link->action != Action::Drop) {
     const bool changesUser = eat("CONNECT");
@@ -101,13 +101,14 @@ Statement EdbAdvancedServerParser::databaseLinkStatement() {
       } else {
         link->mode = Mode::FixedUser;
         auto &identity = link->connection.emplace();
-        identity.user = namePart();
+        const auto user = namePart();
+        identity.user = canon(user);
         expect("IDENTIFIED");
         expect("BY");
         if (current().kind != TokenKind::String) fail("expected a string literal for the database link password");
         const auto password = take();
         identity.password = OracleDatabaseLinkPassword{password.value, true, password.range};
-        identity.origin = {identity.user.range.begin, password.range.end};
+        identity.origin = {user.range.begin, password.range.end};
       }
     }
     if (eat("USING")) {

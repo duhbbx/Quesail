@@ -4,7 +4,7 @@
 
 namespace quesail::sql::compiler {
 struct Statement;
-std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &, const PgPublicationSyntax &,
+std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &, const ModelPgPublication &,
     const NameResolutionContext &, const CatalogSnapshot *,
     const std::function<QueryId(const Statement &)> &bindPredicate);
 }

@@ -104,8 +104,8 @@ template<class Names, class Name> struct BasicTiDbRecovery {
   std::optional<Name> newName;
   std::optional<std::uint64_t> job; // Job ID after BY JOB, or count after a table name.
   SourceRange origin;
+  SourceRange destinationOrigin = {};
 };
-using TiDbRecoverySyntax = BasicTiDbRecovery<QualifiedName, NamePart>;
 using ModelTiDbRecovery = BasicTiDbRecovery<std::vector<std::string>, std::string>;
 enum class PinotOptionValue { Boolean, Number, String, Legacy };
 struct PinotQueryOption {

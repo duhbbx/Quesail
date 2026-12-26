@@ -6,6 +6,6 @@ std::string_view oraclePrivilegeTargetName(OraclePrivilegeTarget);
 std::string_view oraclePrivilegeDelegationName(OraclePrivilegeDelegation);
 bool oraclePrivilegeKeyword(std::string_view, std::optional<OraclePrivilegeTarget>);
 std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>>
-lowerOraclePrivilege(const Compilation &, const BasicOraclePrivilegeChange<NamePart, QualifiedName> &);
+lowerOraclePrivilege(const Compilation &, const BasicOraclePrivilegeChange<std::string, std::vector<std::string>> &);
 void validateOraclePrivilege(Compilation &, const ModelStatement &, const CatalogSnapshot *);
 } // namespace quesail::sql::compiler

@@ -63,12 +63,15 @@ SqlServerScalarName Parser::sqlServerScalarName() {
   auto token = take();
   return {std::move(token.value), token.range};
 }
-std::shared_ptr<const SqlServerScalarAssignment> Parser::sqlServerScalarAssignment() {
+std::shared_ptr<const ModelSqlServerScalarAssignment> Parser::sqlServerScalarAssignment() {
   auto name = sqlServerScalarName();
   const auto operation = sqlServerScalarOperatorAhead(0);
   if (!operation) fail("expected an assignment operator after the SQL Server variable");
   take();
-  return std::make_shared<const SqlServerScalarAssignment>(SqlServerScalarAssignment{std::move(name), *operation});
+  ModelSqlServerScalarAssignment result;
+  result.variable = std::move(name);
+  result.operation = *operation;
+  return std::make_shared<const ModelSqlServerScalarAssignment>(std::move(result));
 }
 bool Parser::sqlServerXmlModifyAhead() const {
   if (context_.dialect != Dialect::SQLServer || !at(".", 1) || cursor_ + 2 >= tokens_.size()) return false;
@@ -114,7 +117,7 @@ Statement Parser::sqlServerScalarStatement() {
   };
   if (eat("DECLARE")) {
     statement.kind = StatementKind::SqlServerDeclareScalar;
-    auto declarations = std::make_shared<std::vector<SqlServerScalarDeclaration>>();
+    auto declarations = std::make_shared<std::vector<ModelSqlServerScalarDeclaration>>();
     do {
       if (declarations->size() >= context_.options.limits.columnsPerQuery)
         fail("SQL Server scalar declarations exceed the list limit", DiagnosticCode::ResourceLimit);
@@ -125,7 +128,10 @@ Statement Parser::sqlServerScalarStatement() {
       if (at("TABLE") || at("CURSOR"))
         fail("table and cursor variables require their own DECLARE statement");
       auto type = typeSpec();
-      declarations->push_back({std::move(name), std::move(type)});
+      ModelSqlServerScalarDeclaration declaration;
+      declaration.binding.variable = std::move(name);
+      declaration.type = std::move(type);
+      declarations->push_back(std::move(declaration));
       statement.arguments.push_back(eat("=") ? value() : 0);
     } while (eat(","));
     statement.sqlServerScalarDeclarations = std::move(declarations);
@@ -134,8 +140,10 @@ Statement Parser::sqlServerScalarStatement() {
     statement.kind = StatementKind::SqlServerAssignScalar;
     if (at(".", 1)) {
       auto variable = sqlServerScalarName();
-      statement.sqlServerScalarAssignment = std::make_shared<const SqlServerScalarAssignment>(
-          SqlServerScalarAssignment{std::move(variable), SqlServerScalarOperator::XmlModify});
+      ModelSqlServerScalarAssignment assignment;
+      assignment.variable = std::move(variable);
+      assignment.operation = SqlServerScalarOperator::XmlModify;
+      statement.sqlServerScalarAssignment = std::make_shared<const ModelSqlServerScalarAssignment>(std::move(assignment));
       statement.arguments.push_back(sqlServerXmlModifyArgument());
     } else {
       statement.sqlServerScalarAssignment = sqlServerScalarAssignment();

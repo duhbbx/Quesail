@@ -19,10 +19,11 @@ const char *mysqlHandlerAccess(MySqlHandlerAccess access) {
 Statement Parser::mysqlHandler() {
   Statement statement;
   statement.kind = StatementKind::MySqlHandler;
-  auto command = std::make_shared<MySqlHandlerSyntax>();
+  auto command = std::make_shared<ModelMySqlHandler>();
   expect("HANDLER");
-  command->name = referencedName(NameCompletionKind::MySqlHandlerName);
-  command->nameOrigin = {command->name.front().range.begin, command->name.back().range.end};
+  const auto rawName = referencedName(NameCompletionKind::MySqlHandlerName);
+  command->name = canon(rawName);
+  command->nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
   const auto atCompletion = [&] {
     return nameCompletionProbe_ && nameCompletionProbe_->offset == current().range.begin;
   };
@@ -38,7 +39,7 @@ Statement Parser::mysqlHandler() {
   if (eat("OPEN")) {
     command->action = MySqlHandlerAction::Open;
     words({"AS"});
-    if (eat("AS") || (nameToken() && !at(";"))) command->alias = namePart();
+    if (eat("AS") || (nameToken() && !at(";"))) command->alias = canon(namePart());
   } else {
     if (command->name.size() != 1)
       fail("HANDLER READ or CLOSE requires an unqualified open table or alias");
@@ -49,9 +50,7 @@ Statement Parser::mysqlHandler() {
       command->action = MySqlHandlerAction::Read;
       if (atCompletion()) {
         nameCompletionProbe_->kind = NameCompletionKind::MySqlHandlerIndex;
-        const auto &name = command->name.front();
-        nameCompletionProbe_->mysqlHandlerAlias =
-            canonicalIdentifier(context_.dialect, name.text, name.quoted);
+        nameCompletionProbe_->mysqlHandlerAlias = command->name.front();
         nameCompletionProbe_->keywords = {"FIRST", "NEXT"};
       }
       const auto readExpression = [&] {
@@ -76,8 +75,9 @@ Statement Parser::mysqlHandler() {
       else if (eat("NEXT")) command->access = Access::Next;
       else {
         if (at("PRIMARY")) fail("quote the PRIMARY index name in HANDLER READ");
-        command->index = namePart();
-        command->indexOrigin = command->index->range;
+        const auto index = namePart();
+        command->index = canon(index);
+        command->indexOrigin = index.range;
         words({"FIRST", "NEXT", "PREV", "LAST", "=", ">=", "<=", ">", "<"});
         if (atCompletion()) nameCompletionProbe_->keywordPunctuation = true;
         bool found = false;

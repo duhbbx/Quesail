@@ -26,7 +26,7 @@ Statement Parser::sqlServerCursor() {
   using Scope = SqlServerCursorScope;
   Statement result;
   result.kind = StatementKind::Cursor;
-  SqlServerCursorSyntax cursor;
+  ModelSqlServerCursor cursor;
   const auto completion = [&] {
     return nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset;
   };
@@ -47,28 +47,36 @@ Statement Parser::sqlServerCursor() {
     }
     if (!global && current().kind == TokenKind::Parameter) {
       cursor.reference = CursorReferenceKind::Variable;
-      cursor.name = variable();
+      const auto name = variable();
+      cursor.name = canon(name);
+      cursor.nameOrigin = name.range;
     } else {
       cursor.reference = global ? CursorReferenceKind::Global : CursorReferenceKind::Named;
-      cursor.name = namePart();
+      const auto name = namePart();
+      cursor.name = canon(name);
+      cursor.nameOrigin = name.range;
     }
   };
   const bool declare = eat("DECLARE");
   if (declare || eat("SET")) {
     if (current().kind == TokenKind::Parameter) {
       cursor.reference = CursorReferenceKind::Variable;
-      cursor.name = variable();
+      const auto name = variable();
+      cursor.name = canon(name);
+      cursor.nameOrigin = name.range;
       if (declare) {
         eat("AS");
         expect("CURSOR");
         cursor.action = Action::DeclareVariable;
-        result.sqlServerCursor = std::make_shared<const SqlServerCursorSyntax>(std::move(cursor));
+        result.sqlServerCursor = std::make_shared<const ModelSqlServerCursor>(std::move(cursor));
         return result;
       }
       cursor.action = Action::Assign;
       expect("=");
     } else {
-      cursor.name = namePart();
+      const auto name = namePart();
+      cursor.name = canon(name);
+      cursor.nameOrigin = name.range;
       cursor.action = Action::Declare;
       cursor.insensitive = eat("INSENSITIVE");
       cursor.isoScroll = eat("SCROLL");
@@ -116,7 +124,8 @@ Statement Parser::sqlServerCursor() {
                   return part.range.begin == nameCompletionProbe_->offset;
                 }))
               nameCompletionProbe_->sqlServerCursorUpdateColumns = true;
-            cursor.updateColumns.push_back(std::move(column));
+            cursor.updateColumns.push_back(canon(column));
+            cursor.updateOrigins.push_back({column.front().range.begin, column.back().range.end});
           } while (eat(","));
         }
       }
@@ -152,7 +161,9 @@ Statement Parser::sqlServerCursor() {
     }
     if (cursor.fetch == PgCursorDirection::Absolute || cursor.fetch == PgCursorDirection::Relative) {
       if (current().kind == TokenKind::Parameter) {
-        cursor.offsetVariable = variable();
+        const auto offsetVar = variable();
+        cursor.offsetVariable = canon(offsetVar);
+        cursor.offsetOrigin = offsetVar.range;
       } else {
         const bool negative = eat("-");
         if (current().kind != TokenKind::Number) fail("cursor offset requires an integer or local variable");
@@ -173,11 +184,13 @@ Statement Parser::sqlServerCursor() {
         if (cursor.destinations.size() >= context_.options.limits.columnsPerQuery)
           fail("cursor destination budget exceeded", DiagnosticCode::ResourceLimit);
         if (completion()) nameCompletionProbe_->sqlServerCursorDestination = true;
-        cursor.destinations.push_back(variable());
+        const auto destination = variable();
+        cursor.destinations.push_back(canon(destination));
+        cursor.destinationOrigins.push_back(destination.range);
       } while (eat(","));
     }
   }
-  result.sqlServerCursor = std::make_shared<const SqlServerCursorSyntax>(std::move(cursor));
+  result.sqlServerCursor = std::make_shared<const ModelSqlServerCursor>(std::move(cursor));
   return result;
 }
 } // namespace quesail::sql::compiler

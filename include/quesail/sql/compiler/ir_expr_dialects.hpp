@@ -36,7 +36,6 @@ template<class Name> struct BasicRowLock {
   std::optional<RowLockDuration> explicitWait = {};
   bool checkAtCommit = false;
 };
-using RowLockSyntax = BasicRowLock<QualifiedName>;
 using ModelRowLock = BasicRowLock<std::vector<std::string>>;
 enum class Db2Isolation { UncommittedRead, CursorStability, ReadStability, RepeatableRead };
 enum class Db2KeepLocks { Share, Update, Exclusive };
@@ -234,7 +233,6 @@ template<class Name, class Qualified> struct BasicVitessVSchema {
   std::vector<BasicVitessVindexParameter<Name, Qualified>> parameters;
   SourceRange origin;
 };
-using VitessVSchemaSyntax = BasicVitessVSchema<NamePart, QualifiedName>;
 using ModelVitessVSchema = BasicVitessVSchema<std::string, std::vector<std::string>>;
 enum class VitessShowKind : std::uint8_t {
   Keyspaces, Shards, Tablets, Target, ReplicationStatus, MetadataVariables,
@@ -250,7 +248,6 @@ template<class Qualified> struct BasicVitessShow {
   bool filterIgnored = false;
   SourceRange origin;
 };
-using VitessShowSyntax = BasicVitessShow<QualifiedName>;
 using ModelVitessShow = BasicVitessShow<std::vector<std::string>>;
 enum class VitessExplainMode : std::uint8_t { Plan, Queries, All, Trace, Keys };
 struct VitessExplain {

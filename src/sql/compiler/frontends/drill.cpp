@@ -141,7 +141,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DrillCommandStatement, command.origin.begin);
   if (eat("USE")) {
     command.kind = DrillCommandKind::Use;
-    command.workspace = qualifiedName();
+    command.workspace = canon(qualifiedName());
   } else {
     expect("SHOW");
     if (eat("FILES")) command.kind = DrillCommandKind::ShowFiles;
@@ -151,7 +151,7 @@ std::optional<Statement> DrillParser::dialectStatement() {
       command.kind = DrillCommandKind::ShowSchemas;
     }
     if (command.kind != DrillCommandKind::ShowSchemas && (eat("IN") || eat("FROM")))
-      command.workspace = qualifiedName();
+      command.workspace = canon(qualifiedName());
     if (command.kind == DrillCommandKind::ShowFiles && (at("LIKE") || at("WHERE")))
       fail("Apache Drill SHOW FILES does not accept a filter");
     if (eat("LIKE")) {

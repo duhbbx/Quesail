@@ -5,7 +5,6 @@
 
 namespace quesail::sql::compiler {
 namespace {
-using Syntax = BasicOraclePrivilegeChange<NamePart, QualifiedName>;
 using Model = BasicOraclePrivilegeChange<std::string, std::vector<std::string>>;
 using Target = OraclePrivilegeTarget;
 using Delegation = OraclePrivilegeDelegation;
@@ -69,7 +68,7 @@ Statement OracleParser::privilegeStatement() {
   const bool revoke = eat("REVOKE");
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;
-  auto grant = std::make_shared<Syntax>();
+  auto grant = std::make_shared<Model>();
   statement.oraclePrivilege = grant;
   const auto connector = revoke ? "FROM" : "TO";
   const auto limit = [&](std::size_t count) {
@@ -88,7 +87,7 @@ Statement OracleParser::privilegeStatement() {
   std::size_t totalColumns = 0;
   do {
     limit(grant->items.size());
-    Syntax::Item item;
+    Model::Item item;
     item.origin.begin = current().range.begin;
     std::string_view keyword;
     std::size_t keyTokens = 0;
@@ -114,7 +113,7 @@ Statement OracleParser::privilegeStatement() {
       item.keyword = keyword;
       if (keyword == "ALL") eat("PRIVILEGES");
     } else if (!namespaceKind) {
-      item.role = namePart();
+      item.role = canon(namePart());
     } else {
       fail("unknown Oracle privilege for this target");
     }
@@ -122,7 +121,7 @@ Statement OracleParser::privilegeStatement() {
       do {
         limit(totalColumns++);
         const auto column = namePart();
-        item.columns.push_back(column);
+        item.columns.push_back(canon(column));
         item.columnOrigins.push_back(column.range);
       } while (eat(","));
       expect(")");
@@ -146,11 +145,11 @@ Statement OracleParser::privilegeStatement() {
     grant->targetOrigin.begin = current().range.begin;
     if (target == Target::Directory || target == Target::User || target == Target::Edition || target == Target::Schema) {
       if (target == Target::Schema && completionNameAhead()) nameCompletionProbe_->privilegeCatalogObject = CatalogObjectKind::Schema;
-      grant->target.push_back(namePart());
+      grant->target.push_back(canon(namePart()));
     } else {
       if (target == Target::Named && !at(".", 1))
         (void)(eat("PROCEDURE") || eat("FUNCTION") || eat("PACKAGE"));
-      grant->target = qualifiedName();
+      grant->target = canon(qualifiedName());
       if (grant->target.size() > 2) fail("Oracle privilege targets permit at most a schema qualifier");
     }
     grant->targetOrigin.end = previous().range.end;
@@ -159,10 +158,10 @@ Statement OracleParser::privilegeStatement() {
   expect(connector);
   do {
     limit(grant->grantees.size());
-    Syntax::Grantee grantee;
+    Model::Grantee grantee;
     grantee.origin.begin = current().range.begin;
     choices({"PUBLIC"});
-    if (!eat("PUBLIC")) grantee.name = namePart();
+    if (!eat("PUBLIC")) grantee.name = canon(namePart());
     grantee.origin.end = previous().range.end;
     grant->grantees.push_back(std::move(grantee));
   } while (eat(","));
@@ -205,30 +204,8 @@ Statement OracleParser::privilegeStatement() {
   return statement;
 }
 
-std::shared_ptr<const Model> lowerOraclePrivilege(const Compilation &compilation, const Syntax &input) {
-  auto model = std::make_shared<Model>();
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, part.text, part.quoted);
-  };
-  model->targetKind = input.targetKind;
-  for (const auto &part : input.target) model->target.push_back(name(part));
-  model->targetOrigin = input.targetOrigin;
-  model->delegation = input.delegation;
-  model->container = input.container;
-  model->hierarchy = input.hierarchy;
-  model->cascadeConstraints = input.cascadeConstraints;
-  model->force = input.force;
-  for (const auto &item : input.items) {
-    auto &output = model->items.emplace_back();
-    output.keyword = item.keyword;
-    output.origin = item.origin;
-    if (item.role) output.role = name(*item.role);
-    for (const auto &column : item.columns) output.columns.push_back(name(column));
-    output.columnOrigins = item.columnOrigins;
-  }
-  for (const auto &grantee : input.grantees)
-    model->grantees.push_back({grantee.name ? std::optional<std::string>{name(*grantee.name)} : std::nullopt, grantee.origin});
-  return model;
+std::shared_ptr<const Model> lowerOraclePrivilege(const Compilation &, const Model &input) {
+  return std::make_shared<const Model>(input);
 }
 
 void validateOraclePrivilege(Compilation &compilation, const ModelStatement &statement, const CatalogSnapshot *catalog) {

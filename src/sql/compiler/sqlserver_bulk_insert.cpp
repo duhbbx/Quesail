@@ -107,7 +107,7 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
   };
   const auto location = stringValue("FROM");
   if (location.value.empty()) fail("BULK INSERT requires a source path");
-  auto bulk = std::make_shared<BasicSqlServerBulkInsert<NamePart>>();
+  auto bulk = std::make_shared<BasicSqlServerBulkInsert<std::string>>();
   bulk->sourceLocation = location.range;
   std::array<bool, options.size()> seen{};
   const auto has = [&](Option option) { return seen[static_cast<std::size_t>(option)]; };
@@ -138,8 +138,8 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
       if (!fabric && !context_.options.sqlServerAtLeast(spec->firstSqlServerVersion))
         fail("BULK INSERT " + name + " requires SQL Server 2017 or later", DiagnosticCode::UnsupportedVersion);
       seen[index] = true;
-      BasicSqlServerBulkOption<NamePart> option{kind, true, fabric && spec->fabric == FabricSupport::Ignored,
-                                               {take().range.begin, 0}};
+      BasicSqlServerBulkOption<std::string> option{kind, true, fabric && spec->fabric == FabricSupport::Ignored,
+                                                   {take().range.begin, 0}};
       if (spec->argument != Argument::Flag && spec->argument != Argument::Order) expect("=");
       switch (spec->argument) {
       case Argument::Location: {
@@ -195,7 +195,7 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
         break;
       }
       case Argument::Order: {
-        std::vector<BasicSqlServerBulkOrder<NamePart>> columns;
+        std::vector<BasicSqlServerBulkOrder<std::string>> columns;
         CstSpanGuard orderGuard(*this, cst::SyntaxKind::OrderByClause, current().range.begin);
         expect("(");
         do {
@@ -207,7 +207,7 @@ std::optional<Statement> SQLServerParser::dialectStatement() {
           const SourceRange itemRange{column.range.begin, previous().range.end};
           if (cstRecorder_ && itemRange.end > itemRange.begin)
             cstRecorder_->recordSpan(cst::SyntaxKind::OrderItem, itemRange);
-          columns.push_back({column, descending, itemRange});
+          columns.push_back({canon(column), descending, itemRange});
         } while (eat(","));
         expect(")");
         option.value = std::move(columns);

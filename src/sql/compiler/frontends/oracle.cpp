@@ -542,7 +542,7 @@ Statement Parser::compatiblePackageStatement() {
   };
   Statement result;
   result.kind=StatementKind::Package;
-  auto package=std::make_shared<PackageSyntax>();
+  auto package=std::make_shared<ModelPackage>();
   package->drop=eat("DROP");
   if(!package->drop) {
     expect("CREATE");
@@ -577,7 +577,7 @@ Statement Parser::compatiblePackageStatement() {
       expect("EXISTS");
     }
   }
-  package->name = package->drop ? referencedName(NameCompletionKind::Package) : qualifiedName();
+  package->name = canon(package->drop ? referencedName(NameCompletionKind::Package) : qualifiedName());
   if(package->name.size()>2)fail("package names allow only a schema qualifier");
   if(!package->drop) {
     if(eat("AUTHID")) {
@@ -588,15 +588,15 @@ Statement Parser::compatiblePackageStatement() {
     while(!at("END")) {
       syntaxNode();
       using Kind=PackageDeclarationKind;
-      BasicPackageDeclaration<NamePart,QualifiedName> declaration;
+      BasicPackageDeclaration<std::string,std::vector<std::string>> declaration;
       declaration.origin.begin=current().range.begin;
       if (edb && eat("PRAGMA")) {
         expect("RESTRICT_REFERENCES");
         expect("(");
-        BasicPackageRestriction<NamePart> pragma;
+        BasicPackageRestriction<std::string> pragma;
         pragma.origin.begin = declaration.origin.begin;
-        if (eat("DEFAULT")) pragma.routine = {"DEFAULT", false, previous().range};
-        else pragma.routine = namePart();
+        if (eat("DEFAULT")) pragma.routine = "DEFAULT";
+        else pragma.routine = canon(namePart());
         expect(",");
         do {
           if (completionNameAhead()) nameCompletionProbe_->keywords = {"RNDS", "RNPS", "TRUST", "WNDS", "WNPS"};
@@ -617,7 +617,7 @@ Statement Parser::compatiblePackageStatement() {
       if (edb && at("CURSOR"))
         fail("EDB public static cursor declarations require procedural catalog binding", DiagnosticCode::UnsupportedSyntax);
       if (edb && eat("TYPE")) {
-        declaration.name = namePart();
+        declaration.name = canon(namePart());
         expect("IS");
         if (completionNameAhead()) nameCompletionProbe_->keywords = {"RECORD", "REF CURSOR"};
         if (eat("RECORD")) {
@@ -627,7 +627,7 @@ Statement Parser::compatiblePackageStatement() {
             syntaxNode();
             auto &field = declaration.recordFields.emplace_back();
             field.origin.begin = current().range.begin;
-            field.name = namePart();
+            field.name = canon(namePart());
             field.type = packageType();
             if (eat("NOT")) {
               expect("NULL");
@@ -653,7 +653,7 @@ Statement Parser::compatiblePackageStatement() {
       }
       const bool procedure=eat("PROCEDURE");
       const bool function=!procedure && eat("FUNCTION");
-      declaration.name=namePart();
+      declaration.name=canon(namePart());
       if(procedure || function) {
         declaration.kind=procedure?Kind::Procedure:Kind::Function;
         if(eat("(")) {
@@ -662,9 +662,9 @@ Statement Parser::compatiblePackageStatement() {
             if (context_.options.extension == SqlExtension::Dameng &&
                 declaration.parameters.size() >= damengModuleParameterLimit)
               fail("a Dameng module accepts at most 2100 parameters", DiagnosticCode::InvalidQueryShape);
-            BasicPackageParameter<NamePart,QualifiedName> parameter;
+            BasicPackageParameter<std::string,std::vector<std::string>> parameter;
             parameter.origin.begin=current().range.begin;
-            parameter.name=namePart();
+            parameter.name=canon(namePart());
             if(eat("IN"))parameter.mode=eat("OUT")?ParameterMode::InOut:ParameterMode::In;
             else if (eat("OUT"))
               parameter.mode = context_.options.extension == SqlExtension::Dameng && eat("IN")
@@ -731,7 +731,7 @@ Statement Parser::compatiblePackageStatement() {
       package->declarations.push_back(std::move(declaration));
     }
     expect("END");
-    if(nameToken())package->endName=namePart();
+    if(nameToken())package->endName=canon(namePart());
   }
   result.package=std::move(package);
   return result;
@@ -911,13 +911,13 @@ void OracleParser::lockingRead(SelectStatement &s) {
   if (!at("FOR")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::RowLockClause, current().range.begin);
   syntaxNode();
-  RowLockSyntax lock;
+  ModelRowLock lock;
   lock.origin.begin = take().range.begin;
   expect("UPDATE");
   if (eat("OF")) {
     do {
       syntaxNode();
-      lock.targets.push_back(qualifiedName());
+      lock.targets.push_back(canon(qualifiedName()));
     } while (eat(","));
   }
   if (eat("NOWAIT")) lock.wait = RowLockWait::NoWait;

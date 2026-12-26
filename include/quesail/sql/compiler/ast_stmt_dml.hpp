@@ -28,7 +28,6 @@ template<class Name> struct BasicTransaction {
   bool oracleNationalName = false;
   SourceRange oracleOptionsRange, oracleTransactionNameRange;
 };
-using TransactionSyntax = BasicTransaction<NamePart>;
 using ModelTransaction = BasicTransaction<std::string>;
 enum class PreparedAction { Prepare, Execute, Deallocate, DescribeInput, DescribeOutput, ExecuteImmediate };
 template<class Name> struct BasicPreparedStatement {
@@ -40,7 +39,6 @@ template<class Name> struct BasicPreparedStatement {
   std::optional<std::size_t> parameterCount;
   bool all = false;
 };
-using PreparedSyntax = BasicPreparedStatement<NamePart>;
 struct ModelPrepared : BasicPreparedStatement<std::string> {
   bool preservesHandles = false;
 };
@@ -239,8 +237,8 @@ template<class Name, class QName> struct BasicInspection {
   QName dorisBaseTable = {};
   // A present signature with zero arguments is distinct from a bare name.
   std::shared_ptr<const BasicDorisFunctionSignature<QName>> dorisFunction = {};
+  SourceRange targetOrigin = {};
 };
-using InspectionSyntax = BasicInspection<NamePart, QualifiedName>;
 using ModelInspection = BasicInspection<std::string, std::vector<std::string>>;
 
 template<class QName> struct BasicDamengIdentityInsert {
@@ -270,7 +268,6 @@ template<class QName> struct BasicPragma {
   PragmaArgumentStyle style = PragmaArgumentStyle::None;
   ExprId argument = 0;
 };
-using PragmaSyntax = BasicPragma<QualifiedName>;
 using ModelPragma = BasicPragma<std::vector<std::string>>;
 
 enum class SqliteMaintenanceAction { Vacuum, Analyze, Reindex };
@@ -281,7 +278,6 @@ template<class QName> struct BasicSqliteMaintenance {
   ExprId filename = 0;
   SourceRange targetRange;
 };
-using SqliteMaintenanceSyntax = BasicSqliteMaintenance<QualifiedName>;
 using ModelSqliteMaintenance = BasicSqliteMaintenance<std::vector<std::string>>;
 
 enum class VacuumOptionKind { Full, Freeze, Verbose, Analyze, DisablePageSkipping,
@@ -299,13 +295,13 @@ template<class Name, class QName> struct BasicVacuumTarget {
   std::vector<Name> columns;
   SourceRange origin;
   bool only = false, descendants = false;
+  std::vector<SourceRange> columnOrigins = {};
 };
 template<class Name, class QName> struct BasicVacuum {
   std::vector<VacuumOption> options;
   std::vector<BasicVacuumTarget<Name, QName>> targets;
   bool legacyAnalyzeOptions = false;
 };
-using VacuumSyntax = BasicVacuum<NamePart, QualifiedName>;
 using ModelVacuum = BasicVacuum<std::string, std::vector<std::string>>;
 
 enum class TableLockMode {
@@ -323,6 +319,7 @@ template<class Name, class QName> struct BasicTableLockTarget {
   SourceRange origin;
   std::optional<Name> alias;
   std::optional<TableLockMode> sessionMode;
+  SourceRange nameOrigin = {};
 };
 template<class Name, class QName> struct BasicTableLock {
   std::vector<BasicTableLockTarget<Name, QName>> targets;
@@ -331,7 +328,6 @@ template<class Name, class QName> struct BasicTableLock {
   bool nowait = false;
   std::optional<std::string> decimalWaitSeconds;
 };
-using TableLockSyntax = BasicTableLock<NamePart, QualifiedName>;
 using ModelTableLock = BasicTableLock<std::string, std::vector<std::string>>;
 
 enum class TriggerEvent { Insert, Update, Delete, Truncate };
@@ -389,8 +385,8 @@ template<class Name, class QName> struct BasicTrigger {
     for (const auto additional : additionalEvents) mask |= triggerEventBit(additional);
     return mask;
   }
+  std::vector<SourceRange> updateColumnOrigins = {};
 };
-using TriggerSyntax = BasicTrigger<NamePart, QualifiedName>;
 using ModelTrigger = BasicTrigger<std::string, std::vector<std::string>>;
 
 enum class CopyDirection { From, To };
@@ -409,8 +405,8 @@ struct CopyOptions {
 };
 template<class Name> struct BasicCopy : CopyOptions {
   std::vector<Name> columns, forceQuote, forceNotNull, forceNull;
+  std::vector<SourceRange> columnOrigins = {}, forceQuoteOrigins = {}, forceNotNullOrigins = {}, forceNullOrigins = {};
 };
-using CopySyntax = BasicCopy<NamePart>;
 using ModelCopy = BasicCopy<std::string>;
 
 struct Assignment {
@@ -591,7 +587,6 @@ template<class Qualified> struct BasicOracleRoutineAlter {
   std::optional<bool> triggerEnabled = {};
   std::vector<OracleSessionSetting> settings;
 };
-using OracleRoutineAlterSyntax = BasicOracleRoutineAlter<QualifiedName>;
 using ModelOracleRoutineAlter = BasicOracleRoutineAlter<std::vector<std::string>>;
 enum class SqlServerTriggerScope { Relation, Database, Server };
 template<class QName> struct BasicSqlServerTriggerMode {
@@ -599,6 +594,7 @@ template<class QName> struct BasicSqlServerTriggerMode {
   SqlServerTriggerScope scope = SqlServerTriggerScope::Relation;
   std::vector<QName> names; // Empty denotes ALL.
   QName relation;
+  SourceRange relationOrigin = {};
 };
 enum class OracleSynonymAction { Create, Compile, SetEditionable, Drop, SetOwner };
 enum class OracleSynonymSharing { Default, Metadata, None };
@@ -611,7 +607,6 @@ template<class Qualified> struct BasicOracleSynonym {
   bool publicSynonym = false, replace = false, guarded = false, force = false;
   Qualified newOwner;
 };
-using OracleSynonymSyntax = BasicOracleSynonym<QualifiedName>;
 using ModelOracleSynonym = BasicOracleSynonym<std::vector<std::string>>;
 
 enum class OracleDatabaseLinkAction { Create, Alter, Drop };
@@ -649,7 +644,6 @@ template<class Name, class Qualified> struct BasicOracleDatabaseLink : OracleDat
   using Owner = BasicOracleDatabaseLinkOwner<Name>;
   std::optional<Owner> edbOwner;
 };
-using OracleDatabaseLinkSyntax = BasicOracleDatabaseLink<NamePart, QualifiedName>;
 using ModelOracleDatabaseLink = BasicOracleDatabaseLink<std::string, std::vector<std::string>>;
 enum class OracleStorageAction { Create, Drop, AddFile, DropFile, Rename, Resize, Autoextend, Shrink, Coalesce,
                                  Group, Retention, Logging, Status, DatabaseFileResize, DatabaseFileAutoextend,
@@ -692,7 +686,6 @@ template<class Name> struct BasicOracleStorage : OracleStorageOptions {
   std::optional<Name> name, rename, group;
   SourceRange nameOrigin = {};
 };
-using OracleStorageSyntax = BasicOracleStorage<NamePart>;
 using ModelOracleStorage = BasicOracleStorage<std::string>;
 std::string oracleStorageSizeText(const OracleStorageSize &);
 std::string_view oracleRoutineObjectName(OracleRoutineObject);

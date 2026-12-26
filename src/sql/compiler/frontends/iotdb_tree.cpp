@@ -302,7 +302,13 @@ Statement IoTDbTreeParser::treePathCommand() {
       current().range.begin);
   using Command = IoTDbTreeCommandKind;
   Statement query;
-  auto command = std::make_shared<BasicIoTDbTreeCommand<NamePart>>();
+  auto command = std::make_shared<BasicIoTDbTreeCommand<std::string>>();
+  std::vector<BasicIoTDbPath<NamePart>> rawPaths;
+  const auto pushPath = [&](bool allowWildcard, std::size_t minimumParts) {
+    auto p = path(allowWildcard, minimumParts);
+    command->paths.push_back({canon(p.parts), p.wildcards});
+    rawPaths.push_back(std::move(p));
+  };
   if (eat("SHOW")) {
     query.kind = StatementKind::Inspect;
     if (eat("DEVICES")) command->kind = Command::ShowDevices;
@@ -311,7 +317,7 @@ Statement IoTDbTreeParser::treePathCommand() {
       expect("TIMESERIES");
       command->kind = Command::ShowTimeseries;
     }
-    if (at("ROOT")) command->paths.push_back(path(true, 1));
+    if (at("ROOT")) pushPath(true, 1);
     if (command->kind == Command::ShowDevices && eat("WITH")) {
       expect("DATABASE");
       command->withDatabase = true;
@@ -334,11 +340,11 @@ Statement IoTDbTreeParser::treePathCommand() {
     do {
       if (command->paths.size() >= context_.options.limits.columnsPerQuery)
         fail("IoTDB path count exceeds the limit", DiagnosticCode::ResourceLimit);
-      command->paths.push_back(path(true, 2));
+      pushPath(true, 2);
     } while (eat(","));
     if (query.ddl) {
-      setDdlName(*query.ddl, context_.dialect, command->paths.front().parts);
-      for (const auto &written : command->paths) query.ddl->names.push_back(canon(written.parts));
+      setDdlName(*query.ddl, context_.dialect, rawPaths.front().parts);
+      for (const auto &written : command->paths) query.ddl->names.push_back(written.parts);
     }
     if (command->kind == Command::DeleteData && eat("WHERE")) {
       query.where = expression();

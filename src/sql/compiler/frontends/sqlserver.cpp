@@ -22,7 +22,7 @@ Statement SQLServerParser::triggerModeStatement() {
       syntaxNode();
       auto name = qualifiedName();
       if (name.size() > 2) fail("a trigger allows at most one schema qualifier");
-      mode.names.push_back(std::move(name));
+      mode.names.push_back(canon(name));
     } while (eat(","));
   }
   expect("ON");
@@ -39,7 +39,9 @@ Statement SQLServerParser::triggerModeStatement() {
     expect("SERVER");
     mode.scope = SqlServerTriggerScope::Server;
   } else {
-    mode.relation = referencedName(NameCompletionKind::Relation);
+    const auto rel = referencedName(NameCompletionKind::Relation);
+    mode.relationOrigin = {rel.front().range.begin, rel.back().range.end};
+    mode.relation = canon(rel);
     if (mode.relation.size() > 3) fail("trigger target accepts at most three name parts");
   }
   if (mode.scope != SqlServerTriggerScope::Relation &&

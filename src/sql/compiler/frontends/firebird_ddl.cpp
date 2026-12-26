@@ -41,14 +41,14 @@ std::optional<Statement> FirebirdParser::dialectStatement() {
   const auto adminDdl = [&](std::size_t begin, DialectDdlVerb verb, DialectObjectKind kind, std::string keyword) {
     Statement stmt;
     stmt.kind = StatementKind::DialectAdminDdl;
-    DialectAdminDdlSyntax ast;
+    ModelDialectAdminDdl ast;
     ast.verb = verb;
     ast.objectKind = kind;
     ast.objectKeyword = std::move(keyword);
     ast.origin = {begin, previous().range.end};
     stmt.range = ast.origin;
     if (cstRecorder_ && ast.origin.end > ast.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DialectAdminDdlStatement, ast.origin);
-    stmt.setExt<DialectAdminDdlSyntax>(std::move(ast));
+    stmt.setExt<ModelDialectAdminDdl>(std::move(ast));
     return stmt;
   };
 

@@ -131,7 +131,9 @@ Statement OceanBaseParser::inspectionStatement() {
     inspection.kind = InspectionKind::CreateDefinition;
     inspection.object = InspectionObject::TableGroup;
     noteReferencedName(NameCompletionKind::OceanBaseTableGroup);
-    inspection.target = {namePart()};
+    const auto raw = namePart();
+    inspection.targetOrigin = raw.range;
+    inspection.target = {canon(raw)};
   }
   return statement;
 }
@@ -236,7 +238,7 @@ Statement Parser::oceanBaseExplain() {
     words.insert(words.begin(), {"INTO", "SET STATEMENT_ID"});
   }
   if (explainKeyword && eat("INTO")) {
-    command.into = referencedName(NameCompletionKind::Relation);
+    command.into = canon(referencedName(NameCompletionKind::Relation));
     if (command.into.size() > 2) fail("OceanBase EXPLAIN INTO expects a table in the session database");
   }
   if (explainKeyword && eat("SET")) {

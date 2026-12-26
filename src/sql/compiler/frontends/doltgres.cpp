@@ -42,7 +42,9 @@ Statement DoltgresParser::inspectionStatement() {
   take();
   if (describe) {
     inspection.kind = InspectionKind::Describe;
-    inspection.target = referencedName(NameCompletionKind::Table);
+    const auto rawTarget = referencedName(NameCompletionKind::Table);
+    inspection.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+    inspection.target = canon(rawTarget);
     if (at("AS") && at("OF", 1)) inspection.doltRevision = revision();
   } else if (tableList) {
     expect("TABLES");
@@ -51,7 +53,9 @@ Statement DoltgresParser::inspectionStatement() {
     expect("CREATE");
     expect("TABLE");
     inspection.kind = InspectionKind::CreateDefinition;
-    inspection.target = referencedName(NameCompletionKind::Table);
+    const auto rawTarget = referencedName(NameCompletionKind::Table);
+    inspection.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+    inspection.target = canon(rawTarget);
   }
   return query;
 }

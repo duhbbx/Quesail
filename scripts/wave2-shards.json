@@ -20,7 +20,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch A",
       "file_count": 30,
-      "line_count": 13919,
+      "line_count": 13931,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/alloydb.cpp",
@@ -61,7 +61,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch B",
       "file_count": 30,
-      "line_count": 12372,
+      "line_count": 12378,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/embedded_java.cpp",
@@ -102,7 +102,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch C",
       "file_count": 29,
-      "line_count": 13390,
+      "line_count": 13377,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/office.cpp",
@@ -142,7 +142,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch D",
       "file_count": 18,
-      "line_count": 7463,
+      "line_count": 7475,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/teradata_sample.cpp",
@@ -207,7 +207,7 @@
       "tier": "B",
       "goal": "Lower SELECT/expr/DML directly from frozen zero-copy SyntaxRef views without reading SelectStatement/Expr",
       "file_count": 6,
-      "line_count": 12938,
+      "line_count": 12472,
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
         "src/sql/compiler/model_dml_ddl.cpp",
@@ -224,7 +224,7 @@
       "tier": "B",
       "goal": "Lower DDL/dialect statements, dump, and outline bridge directly from frozen SyntaxRef views (zero model/dump/outline legacy AST refs)",
       "file_count": 6,
-      "line_count": 7095,
+      "line_count": 6953,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(foundation|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
         "src/sql/compiler/dump.cpp",
@@ -241,7 +241,7 @@
       "tier": "C",
       "goal": "Emit RoutineHeader/VarDecl/ReturnStatement/AssignStatement/CallStatement/EmbeddedSqlStatement CST events across all routine dialects",
       "file_count": 9,
-      "line_count": 6785,
+      "line_count": 6782,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(conversion|completion-provider|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
         "src/sql/compiler/routine.cpp",
@@ -275,5 +275,5 @@
       ]
     }
   ],
-  "total_lines": 97152
+  "total_lines": 96558
 }

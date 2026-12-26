@@ -7,7 +7,7 @@
 
 namespace quesail::sql::compiler {
 
-std::shared_ptr<const ModelVitessVSchema> lowerVitessVSchema(const Compilation &, const VitessVSchemaSyntax &);
+std::shared_ptr<const ModelVitessVSchema> lowerVitessVSchema(const Compilation &, const ModelVitessVSchema &);
 
 // VTGate topology changes are independent of the physical MySQL catalog.
 class VitessScriptVSchema {

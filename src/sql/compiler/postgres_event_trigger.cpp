@@ -74,7 +74,7 @@ Statement Parser::postgresEventTriggerStatement() {
   using Action = PgEventTriggerAction;
   Statement statement;
   statement.kind = StatementKind::PostgresEventTrigger;
-  auto trigger = std::make_shared<PgEventTriggerSyntax>();
+  auto trigger = std::make_shared<ModelPgEventTrigger>();
   statement.postgresEventTrigger = trigger;
   if (eat("CREATE")) trigger->action = Action::Create;
   else if (eat("DROP")) trigger->action = Action::Drop;
@@ -101,7 +101,7 @@ Statement Parser::postgresEventTriggerStatement() {
     }
   }
   if (trigger->action != Action::Create) noteReferencedName(NameCompletionKind::PostgresEventTrigger);
-  trigger->name = namePart();
+  trigger->name = canon(namePart());
   if (trigger->action == Action::Create) {
     choices({"ON"});
     expect("ON");
@@ -157,7 +157,7 @@ Statement Parser::postgresEventTriggerStatement() {
     trigger->executeProcedure = !eat("FUNCTION");
     if (trigger->executeProcedure) expect("PROCEDURE");
     trigger->functionOrigin.begin = current().range.begin;
-    trigger->function = referencedName(NameCompletionKind::PostgresEventTriggerFunction);
+    trigger->function = canon(referencedName(NameCompletionKind::PostgresEventTriggerFunction));
     trigger->functionOrigin.end = previous().range.end;
     if (trigger->function.size() > 2) fail("event trigger function permits at most one schema qualifier");
     expect("(");
@@ -183,7 +183,7 @@ Statement Parser::postgresEventTriggerStatement() {
     } else if (eat("RENAME")) {
       trigger->action = Action::Rename;
       expect("TO");
-      trigger->rename = namePart();
+      trigger->rename = canon(namePart());
     } else {
       expect("OWNER");
       expect("TO");
@@ -193,7 +193,7 @@ Statement Parser::postgresEventTriggerStatement() {
       if (eat("CURRENT_USER")) owner.kind = PgRoleReferenceKind::CurrentUser;
       else if (eat("CURRENT_ROLE")) owner.kind = PgRoleReferenceKind::CurrentRole;
       else if (eat("SESSION_USER")) owner.kind = PgRoleReferenceKind::SessionUser;
-      else owner.name = namePart();
+      else owner.name = canon(namePart());
       owner.origin.end = previous().range.end;
     }
   }

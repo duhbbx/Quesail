@@ -26,7 +26,7 @@ std::string_view rowPolicyRoleName(RowPolicyRoleKind role) {
 Statement Parser::rowPolicyStatement() {
   Statement statement;
   statement.kind = StatementKind::RowPolicy;
-  auto policy = std::make_shared<RowPolicySyntax>();
+  auto policy = std::make_shared<ModelRowPolicy>();
   const bool create = eat("CREATE");
   const bool alter = !create && eat("ALTER");
   if (!create && !alter) expect("DROP");
@@ -42,7 +42,7 @@ Statement Parser::rowPolicyStatement() {
     expect("EXISTS");
     policy->ifExists = true;
   }
-  policy->name = namePart();
+  policy->name = canon(namePart());
   offer({"ON"});
   expect("ON");
   ModelTable target;
@@ -60,7 +60,7 @@ Statement Parser::rowPolicyStatement() {
     offer({"TO"});
     expect("TO");
     policy->action = RowPolicyAction::Rename;
-    policy->newName = namePart();
+    policy->newName = canon(namePart());
   } else {
     if (create) {
       if (context_.options.postgresAtLeast(10))
@@ -111,12 +111,12 @@ Statement Parser::rowPolicyStatement() {
       do {
         syntaxNode();
         offer({"PUBLIC", "CURRENT_ROLE", "CURRENT_USER", "SESSION_USER"});
-        BasicRowPolicyRole<NamePart> role;
+        BasicRowPolicyRole<std::string> role;
         if (eat("PUBLIC")) role.kind = RowPolicyRoleKind::Public;
         else if (eat("CURRENT_ROLE")) role.kind = RowPolicyRoleKind::CurrentRole;
         else if (eat("CURRENT_USER")) role.kind = RowPolicyRoleKind::CurrentUser;
         else if (eat("SESSION_USER")) role.kind = RowPolicyRoleKind::SessionUser;
-        else role.name = namePart();
+        else role.name = canon(namePart());
         policy->roles.push_back(std::move(role));
       } while (eat(","));
       if (canUsing && canCheck) offer({"USING", "WITH CHECK"});

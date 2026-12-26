@@ -429,7 +429,7 @@ void FirebirdParser::queryTail(SelectStatement &query) {
   pagination(query);
   const auto start = current().range.begin;
   bool seenForUpdate = false;
-  RowLockSyntax lock;
+  ModelRowLock lock;
   lock.strength = RowLockStrength::Update;
   if (at("FOR") && at("UPDATE", 1)) {
     seenForUpdate = true;
@@ -439,7 +439,7 @@ void FirebirdParser::queryTail(SelectStatement &query) {
       do {
         auto name = qualifiedName();
         if (name.size() > 2) fail("Firebird FOR UPDATE OF allows at most one qualifier");
-        lock.targets.push_back(std::move(name));
+        lock.targets.push_back(canon(name));
       } while (eat(","));
     }
   }

@@ -57,10 +57,10 @@ Statement Parser::sqliteMaintenanceStatement() {
   };
   if ((!vacuum || !at("INTO")) && (nameToken() || current().kind == TokenKind::String)) {
     operation.targetRange.begin = current().range.begin;
-    operation.target.push_back(targetName());
+    operation.target.push_back(canon(targetName()));
     if (eat(".")) {
       if (vacuum) fail("SQLite VACUUM accepts a schema name without a table qualifier");
-      operation.target.push_back(targetName());
+      operation.target.push_back(canon(targetName()));
     }
     operation.targetRange.end = previous().range.end;
     if (at(".")) fail("SQLite maintenance object names permit at most a schema qualifier");
@@ -80,7 +80,7 @@ Statement SQLiteParser::triggerStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
   Statement result;
   result.kind = StatementKind::Trigger;
-  auto trigger = std::make_shared<TriggerSyntax>();
+  auto trigger = std::make_shared<ModelTrigger>();
   trigger->drop = eat("DROP");
   if (!trigger->drop) {
     expect("CREATE");
@@ -92,7 +92,7 @@ Statement SQLiteParser::triggerStatement() {
     expect("EXISTS");
     trigger->ifGuard = true;
   }
-  trigger->name = qualifiedName();
+  trigger->name = canon(qualifiedName());
   if (trigger->name.size() > 2) fail("SQLite trigger name permits only a database qualifier");
   if (!trigger->drop) {
     if (eat("BEFORE")) trigger->timing = TriggerTiming::Before;
@@ -108,13 +108,16 @@ Statement SQLiteParser::triggerStatement() {
       trigger->event = TriggerEvent::Update;
       if (eat("OF")) do {
         syntaxNode();
-        trigger->updateColumns.push_back(namePart());
+        const auto col = namePart();
+        trigger->updateColumns.push_back(canon(col));
+        trigger->updateColumnOrigins.push_back(col.range);
       } while (eat(","));
     }
     expect("ON");
-    trigger->target = referencedName(NameCompletionKind::Relation);
-    if (trigger->target.size() > 2) fail("SQLite trigger target permits only a database qualifier");
-    trigger->targetOrigin = {trigger->target.front().range.begin, trigger->target.back().range.end};
+    const auto rawTarget = referencedName(NameCompletionKind::Relation);
+    if (rawTarget.size() > 2) fail("SQLite trigger target permits only a database qualifier");
+    trigger->targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+    trigger->target = canon(rawTarget);
     if (eat("FOR")) {
       expect("EACH");
       expect("ROW");
@@ -247,8 +250,8 @@ Statement SQLiteParser::pragmaStatement() {
     context_.identifierRanges.push_back(token.range);
     return NamePart{token.value, token.kind != TokenKind::Word, token.range};
   };
-  pragma.name.push_back(readName());
-  if (eat(".")) pragma.name.push_back(readName());
+  pragma.name.push_back(canon(readName()));
+  if (eat(".")) pragma.name.push_back(canon(readName()));
   if (eat("=")) pragma.style = PragmaArgumentStyle::Assignment;
   else if (eat("(")) pragma.style = PragmaArgumentStyle::Parenthesized;
   else return statement;

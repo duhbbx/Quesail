@@ -138,7 +138,7 @@ Statement PostgreSQLParser::postgresSubscriptionStatement() {
   expect("SUBSCRIPTION");
   Statement statement;
   statement.kind = StatementKind::PostgresSubscription;
-  auto subscription = std::make_shared<PgSubscriptionSyntax>();
+  auto subscription = std::make_shared<ModelPgSubscription>();
   statement.postgresSubscription = subscription;
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
@@ -151,8 +151,9 @@ Statement PostgreSQLParser::postgresSubscriptionStatement() {
     }
   }
   if (!create && completionNameAhead()) nameCompletionProbe_->postgresReplicationObject = CatalogObjectKind::Subscription;
-  subscription->name = namePart();
-  subscription->nameOrigin = subscription->name.range;
+  const auto name = namePart();
+  subscription->name = canon(name);
+  subscription->nameOrigin = name.range;
   const auto connection = [&] {
     expect("CONNECTION");
     if (current().kind != TokenKind::String) fail("expected a quoted PostgreSQL subscription connection string");
@@ -164,7 +165,7 @@ Statement PostgreSQLParser::postgresSubscriptionStatement() {
     if (!context_.options.postgresAtLeast(19))
       fail("subscription SERVER requires PostgreSQL 19 or later", DiagnosticCode::UnsupportedVersion);
     expect("SERVER");
-    subscription->server = namePart();
+    subscription->server = canon(namePart());
   };
   if (create) {
     suggest({"CONNECTION"});
@@ -241,11 +242,15 @@ Statement PostgreSQLParser::postgresSubscriptionStatement() {
       expect(")");
     } else if (eat("OWNER")) {
       subscription->action = Action::Owner;
-      subscription->owner = replicationOwner();
+      const auto ownerRef = replicationOwner();
+      subscription->owner = BasicPgRoleReference<std::string>{
+          ownerRef.kind,
+          ownerRef.name ? std::optional<std::string>{canon(*ownerRef.name)} : std::nullopt,
+          ownerRef.origin};
     } else if (eat("RENAME")) {
       subscription->action = Action::Rename;
       expect("TO");
-      subscription->rename = namePart();
+      subscription->rename = canon(namePart());
     } else fail("expected a PostgreSQL ALTER SUBSCRIPTION operation");
   }
   const auto use = optionUse(subscription->action);
@@ -257,22 +262,21 @@ Statement PostgreSQLParser::postgresSubscriptionStatement() {
   return statement;
 }
 
-void PostgreSQLParser::subscriptionPublications(PgSubscriptionSyntax &subscription) {
+void PostgreSQLParser::subscriptionPublications(ModelPgSubscription &subscription) {
   expect("PUBLICATION");
   do {
     if (subscription.publications.size() >= context_.options.limits.columnsPerQuery)
       fail("subscribed-publication list exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
     syntaxNode();
     if (subscription.action == Action::DropPublications && completionNameAhead())
-      nameCompletionProbe_->postgresSubscribedPublications = canonicalIdentifier(
-          context_.dialect, subscription.name.text, subscription.name.quoted);
+      nameCompletionProbe_->postgresSubscribedPublications = subscription.name;
     const auto name = namePart();
-    subscription.publications.push_back(name);
+    subscription.publications.push_back(canon(name));
     subscription.publicationOrigins.push_back(name.range);
   } while (eat(","));
 }
 
-void PostgreSQLParser::subscriptionSettings(PgSubscriptionSyntax &subscription) {
+void PostgreSQLParser::subscriptionSettings(ModelPgSubscription &subscription) {
   const auto use = optionUse(subscription.action);
   std::unordered_set<Option> seen;
   expect("(");
@@ -373,35 +377,14 @@ void PostgreSQLParser::subscriptionSettings(PgSubscriptionSyntax &subscription) 
   expect(")");
 }
 
-std::shared_ptr<const ModelPgSubscription> lowerPgSubscription(Compilation &c, const PgSubscriptionSyntax &source) {
-  auto model = std::make_shared<ModelPgSubscription>();
-  model->action = source.action;
-  model->origin = source.origin;
-  model->nameOrigin = source.nameOrigin;
-  model->connectionOrigin = source.connectionOrigin;
-  model->connection = source.connection;
-  model->ifExists = source.ifExists;
-  model->dropBehavior = source.dropBehavior;
-  model->skipLsn = source.skipLsn;
-  model->settings = source.settings;
-  model->publicationOrigins = source.publicationOrigins;
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, part.text, part.quoted);
-  };
-  model->name = name(source.name);
-  if (source.server) model->server = name(*source.server);
-  if (source.rename) model->rename = name(*source.rename);
-  if (source.owner)
-    model->owner = BasicPgRoleReference<std::string>{
-        source.owner->kind, source.owner->name ? std::optional<std::string>{name(*source.owner->name)} : std::nullopt,
-        source.owner->origin};
+std::shared_ptr<const ModelPgSubscription> lowerPgSubscription(Compilation &c, const ModelPgSubscription &source) {
+  auto model = std::make_shared<ModelPgSubscription>(source);
   std::unordered_set<std::string_view> seen;
-  model->publications.reserve(source.publications.size());
-  for (const auto &publication : source.publications) {
+  for (std::size_t i = 0; i < model->publications.size(); ++i) {
     checkStop(c);
-    model->publications.push_back(name(publication));
-    if (!seen.insert(model->publications.back()).second)
-      c.report(DiagnosticCode::InvalidQueryShape, publication.range, "duplicate publication in a PostgreSQL subscription");
+    if (!seen.insert(model->publications[i]).second)
+      c.report(DiagnosticCode::InvalidQueryShape, model->publicationOrigins[i],
+               "duplicate publication in a PostgreSQL subscription");
   }
   if (model->connection && model->connection->find('\0') != std::string::npos)
     c.report(DiagnosticCode::InvalidQueryShape, model->connectionOrigin, "subscription connection strings cannot contain NUL");

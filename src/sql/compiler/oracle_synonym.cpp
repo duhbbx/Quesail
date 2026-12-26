@@ -20,7 +20,7 @@ Statement Parser::oracleSynonymStatement() {
   using Sharing = OracleSynonymSharing;
   Statement result;
   result.kind = StatementKind::OracleSynonym;
-  auto synonym = std::make_shared<OracleSynonymSyntax>();
+  auto synonym = std::make_shared<ModelOracleSynonym>();
   result.oracleSynonym = synonym;
   const bool native = context_.options.extension == SqlExtension::None;
   const bool create = eat("CREATE");
@@ -66,7 +66,8 @@ Statement Parser::oracleSynonymStatement() {
   }
   synonym->nameOrigin.begin = current().range.begin;
   if (nameCompletionProbe_) nameCompletionProbe_->oraclePublicSynonym = synonym->publicSynonym;
-  synonym->name = referencedName(create && !synonym->replace ? NameCompletionKind::None : NameCompletionKind::OracleSynonym);
+  const auto rawName = referencedName(create && !synonym->replace ? NameCompletionKind::None : NameCompletionKind::OracleSynonym);
+  synonym->name = canon(rawName);
   synonym->nameOrigin.end = previous().range.end;
   if (synonym->name.size() > (synonym->publicSynonym ? 1u : 2u))
     fail(synonym->publicSynonym ? "a public Oracle synonym cannot be schema-qualified"
@@ -89,10 +90,10 @@ Statement Parser::oracleSynonymStatement() {
     }
     expect("FOR");
     synonym->targetOrigin.begin = current().range.begin;
-    synonym->target = referencedName(NameCompletionKind::OracleSynonymTarget);
+    synonym->target = canon(referencedName(NameCompletionKind::OracleSynonymTarget));
     if (synonym->target.size() > 2)
       fail("an Oracle synonym target may specify at most one schema qualifier");
-    if (at("@")) synonym->databaseLink = oracleQualifiedLinkSuffix();
+    if (at("@")) synonym->databaseLink = canon(oracleQualifiedLinkSuffix());
     synonym->targetOrigin.end = previous().range.end;
   } else if (synonym->action == Action::Drop) {
     if (native) choices({"FORCE"});

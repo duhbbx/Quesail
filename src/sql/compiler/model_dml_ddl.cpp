@@ -213,7 +213,7 @@ void Lowering::bindCompositeProjection(ModelSelect &query, ModelProjection &proj
     projection.compositeFields = std::move(fields);
   }
 
-auto Lowering::lowerSqlServerAssignment(const SqlServerScalarAssignment &syntax) -> std::shared_ptr<const ModelSqlServerScalarAssignment> {
+auto Lowering::lowerSqlServerAssignment(const ModelSqlServerScalarAssignment &syntax) -> std::shared_ptr<const ModelSqlServerScalarAssignment> {
     const auto &variable = syntax.variable;
     const auto local = std::find_if(c.names.localSymbols().begin(), c.names.localSymbols().end(), [&](const auto &symbol) {
       if (symbol.name.size() != 1) return false;
@@ -226,8 +226,9 @@ auto Lowering::lowerSqlServerAssignment(const SqlServerScalarAssignment &syntax)
       else validateSqlServerXmlModify(scalar ? names.sqlServerScalars->at(*scalar).type.get() : nullptr,
                                       ValueType::Unknown, variable.origin);
     }
-    return std::make_shared<const ModelSqlServerScalarAssignment>(
-        ModelSqlServerScalarAssignment{syntax, local == c.names.localSymbols().end() ? 0u : local->symbol});
+    auto out = std::make_shared<ModelSqlServerScalarAssignment>(syntax);
+    out->localSymbol = local == c.names.localSymbols().end() ? 0u : local->symbol;
+    return out;
   }
 
 auto Lowering::resolveSqlServerScalar(std::string_view name, SourceRange origin,
@@ -277,25 +278,17 @@ void Lowering::validateSqlServerSequenceDefaults(const ModelStatement &query) {
     }
   }
 
-void Lowering::lowerPackage(ModelStatement &statement,const PackageSyntax &syntax,
+void Lowering::lowerPackage(ModelStatement &statement,const ModelPackage &syntax,
                     const std::unordered_map<ExprId,ExprId> &ids) {
     using Kind=PackageDeclarationKind;
-    auto package=std::make_shared<ModelPackage>();
-    package->name=qualified(c,syntax.name);
-    package->edition=syntax.edition;
-    package->auth=syntax.auth;
-    package->drop=syntax.drop;
-    package->replace=syntax.replace;
-    package->bodyOnly=syntax.bodyOnly;
+    auto package=std::make_shared<ModelPackage>(syntax);
+    package->declarations.clear();
+    package->declarations.reserve(syntax.declarations.size());
     const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
     statement.transactionEffect = edb ? TransactionEffect::TransactionalDdl : TransactionEffect::ImplicitCommit;
-    for (const auto &pragma : syntax.edbRestrictions)
-      package->edbRestrictions.push_back({identifier(c, pragma.routine), pragma.flags, pragma.origin});
-    if(syntax.endName) {
-      package->endName=identifier(c,*syntax.endName);
-      if(*package->endName!=package->name.back())
-        c.report(DiagnosticCode::InvalidQueryShape,syntax.endName->range,
-                 "package END name does not match its declaration");
+    if(package->endName && *package->endName!=package->name.back()) {
+      c.report(DiagnosticCode::InvalidQueryShape,statement.origin,
+               "package END name does not match its declaration");
     }
     statement.context.environment=SemanticEnvironment::ProceduralScalar;
     statement.context.clearLocalSymbols();
@@ -349,27 +342,20 @@ void Lowering::lowerPackage(ModelStatement &statement,const PackageSyntax &synta
     };
     for(const auto &member:syntax.declarations) {
       checkStop(c);
-      BasicPackageDeclaration<std::string,std::vector<std::string>> declaration;
-      declaration.name=identifier(c,member.name);
-      declaration.kind=member.kind;
-      declaration.deterministic=member.deterministic;
-      declaration.oracleSqlMacro=member.oracleSqlMacro;
+      auto declaration=member;
       declaration.initializer=ids.at(member.initializer);
-      declaration.origin=member.origin;
       const bool routine=member.kind==Kind::Procedure || member.kind==Kind::Function;
       if(routine) {
         if(nonRoutines.count(declaration.name))
-          c.report(DiagnosticCode::InvalidQueryShape,member.name.range,"package name collides with a state declaration");
+          c.report(DiagnosticCode::InvalidQueryShape,member.origin,"package name collides with a state declaration");
         routineNames.insert(declaration.name);
         std::set<std::string> parameters;
         std::vector<std::string> signature{declaration.name};
+        declaration.parameters.clear();
+        declaration.parameters.reserve(member.parameters.size());
         for(const auto &parameter:member.parameters) {
           checkStop(c);
-          BasicPackageParameter<std::string,std::vector<std::string>> bound;
-          bound.name=identifier(c,parameter.name);
-          bound.mode=parameter.mode;
-          bound.noCopy=parameter.noCopy;
-          bound.origin=parameter.origin;
+          auto bound=parameter;
           bound.defaultValue=ids.at(parameter.defaultValue);
           auto [type,resolved]=lowerType(parameter.type,TypeUse::Signature);
           bound.type=std::move(type);
@@ -378,7 +364,7 @@ void Lowering::lowerPackage(ModelStatement &statement,const PackageSyntax &synta
             c.report(DiagnosticCode::InvalidQueryShape, bound.type.origin,
                      "a scalar SQL macro cannot take DBMS_TF.TABLE_T");
           if(!parameters.insert(bound.name).second)
-            c.report(DiagnosticCode::InvalidQueryShape,parameter.name.range,"duplicate package formal parameter");
+            c.report(DiagnosticCode::InvalidQueryShape,parameter.origin,"duplicate package formal parameter");
           if((bound.noCopy && bound.mode==ParameterMode::In) ||
              (bound.defaultValue && bound.mode!=ParameterMode::In))
             c.report(DiagnosticCode::InvalidQueryShape,parameter.origin,
@@ -403,24 +389,20 @@ void Lowering::lowerPackage(ModelStatement &statement,const PackageSyntax &synta
       } else {
         const bool inserted=nonRoutines.insert(declaration.name).second;
         if(!inserted || routineNames.count(declaration.name))
-          c.report(DiagnosticCode::InvalidQueryShape,member.name.range,"duplicate package declaration");
+          c.report(DiagnosticCode::InvalidQueryShape,member.origin,"duplicate package declaration");
         if(member.kind==Kind::Constant && !declaration.initializer)
           c.report(DiagnosticCode::InvalidQueryShape,member.origin,"package constant requires an initializer");
         bindInitializer(declaration.initializer);
         if (member.kind == Kind::RecordType) {
           std::set<std::string> fields;
-          for (const auto &field : member.recordFields) {
+          for (auto &out : declaration.recordFields) {
             checkStop(c);
-            auto &out = declaration.recordFields.emplace_back();
-            out.name = identifier(c, field.name);
-            out.origin = field.origin;
-            out.type = lowerType(field.type, TypeUse::Declaration).first;
-            out.initializer = ids.at(field.initializer);
-            out.notNull = field.notNull;
+            out.type = lowerType(out.type, TypeUse::Declaration).first;
+            out.initializer = ids.at(out.initializer);
             if (!fields.insert(out.name).second)
-              c.report(DiagnosticCode::DuplicateAlias, field.name.range, "duplicate EDB package record field: " + out.name);
-            if (field.notNull && (!out.initializer || statement.expressions.at(out.initializer).kind == ExprKind::Null))
-              c.report(DiagnosticCode::InvalidQueryShape, field.origin, "NOT NULL record fields require a non-null initializer");
+              c.report(DiagnosticCode::DuplicateAlias, out.origin, "duplicate EDB package record field: " + out.name);
+            if (out.notNull && (!out.initializer || statement.expressions.at(out.initializer).kind == ExprKind::Null))
+              c.report(DiagnosticCode::InvalidQueryShape, out.origin, "NOT NULL record fields require a non-null initializer");
             bindInitializer(out.initializer);
           }
         } else if (member.kind == Kind::RefCursorType) {
@@ -876,23 +858,8 @@ auto Lowering::expressionInputs(const SelectStatement &s) -> std::vector<ExprId>
     return work;
   }
 
-void Lowering::lowerPostgresTrigger(const TriggerSyntax &syntax, ModelTrigger &trigger, SourceRange origin) {
-    const auto &in = *syntax.postgres;
-    auto native = std::make_shared<BasicPostgresTrigger<std::string, std::vector<std::string>>>();
-    native->events = in.events;
-    native->function = qualified(c, in.function);
-    native->referencedTable = qualified(c, in.referencedTable);
-    native->functionOrigin = in.functionOrigin;
-    native->referencedTableOrigin = in.referencedTableOrigin;
-    native->arguments = in.arguments;
-    native->replace = in.replace;
-    native->constraint = in.constraint;
-    native->useProcedureKeyword = in.useProcedureKeyword;
-    native->deferrable = in.deferrable;
-    native->initiallyDeferred = in.initiallyDeferred;
-    native->cascade = in.cascade;
-    for (const auto &table : in.transitionTables)
-      native->transitionTables.push_back({table.oldRow, identifier(c, table.name)});
+void Lowering::lowerPostgresTrigger(const ModelTrigger &syntax, ModelTrigger &trigger, SourceRange origin) {
+    const auto &native = syntax.postgres;
     if (!native->referencedTable.empty() && catalog &&
         !catalog->findTable(names, native->referencedTable) &&
         catalog->tableLookupComplete(names, native->referencedTable))
@@ -924,7 +891,7 @@ void Lowering::lowerPostgresTrigger(const TriggerSyntax &syntax, ModelTrigger &t
     }
     if (trigger.drop && trigger.target.empty())
       c.report(DiagnosticCode::InvalidQueryShape, origin, "DROP TRIGGER requires its owning relation");
-    trigger.postgres = std::move(native);
+    trigger.postgres = native;
   }
 
 auto Lowering::lateralInputs(const Statement &s, RelationId root, std::size_t built) -> Visible {

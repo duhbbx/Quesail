@@ -77,7 +77,7 @@ Statement SQLServerParser::privilegeStatement() {
   const bool revoke = statement.kind == StatementKind::Revoke;
   const bool grant = statement.kind == StatementKind::Grant;
   if (revoke) expect("REVOKE");
-  auto command = std::make_shared<SqlServerPermissionSyntax>();
+  auto command = std::make_shared<ModelSqlServerPermission>();
   statement.sqlServerPermission = command;
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
@@ -91,13 +91,14 @@ Statement SQLServerParser::privilegeStatement() {
   }
   const auto listLimit = std::min<std::size_t>(256, context_.options.limits.columnsPerQuery);
   std::size_t columnCount = 0;
-  const auto readColumns = [&](std::vector<NamePart> &columns, std::vector<SourceRange> &origins) {
+  QualifiedName rawTarget;
+  const auto readColumns = [&](std::vector<std::string> &columns, std::vector<SourceRange> &origins) {
     if (!eat("(")) return;
     do {
       if (columnCount++ >= listLimit) fail("SQL Server permission column list exceeds the local analysis limit", DiagnosticCode::ResourceLimit);
-      if (!command->target.empty()) noteTableColumn(command->target);
+      if (!rawTarget.empty()) noteTableColumn(rawTarget);
       const auto part = namePart(true);
-      columns.push_back(part);
+      columns.push_back(canon(part));
       origins.push_back(part.range);
     } while (eat(","));
     expect(")");
@@ -166,11 +167,12 @@ Statement SQLServerParser::privilegeStatement() {
       expect("::");
       command->explicitSecurable = true;
     }
-    command->target = referencedName(command->securable == Securable::Object
+    rawTarget = referencedName(command->securable == Securable::Object
         ? NameCompletionKind::Relation : NameCompletionKind::None);
+    command->target = canon(rawTarget);
     if (command->target.size() > (selected == std::end(securables) ? 3 : selected->maxParts))
       fail("SQL Server permission target has too many qualifiers");
-    command->targetOrigin = {command->target.front().range.begin, command->target.back().range.end};
+    command->targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
     readColumns(command->targetColumns, command->targetColumnOrigins);
   }
   if (revoke && eat("TO")) command->revokeTo = true;
@@ -183,7 +185,7 @@ Statement SQLServerParser::privilegeStatement() {
     principal.origin.begin = current().range.begin;
     if (eat("PUBLIC")) principal.kind = SqlServerPrincipalKind::Public;
     else if (eat("NULL")) principal.kind = SqlServerPrincipalKind::Null;
-    else principal.name = namePart();
+    else principal.name = canon(namePart());
     principal.origin.end = previous().range.end;
   } while (eat(","));
   if (grant) {
@@ -198,39 +200,13 @@ Statement SQLServerParser::privilegeStatement() {
     suggest({"CASCADE", "AS"});
     command->cascade = eat("CASCADE");
   }
-  if (eat("AS")) command->asPrincipal = namePart();
+  if (eat("AS")) command->asPrincipal = canon(namePart());
   return statement;
 }
 
 std::shared_ptr<const ModelSqlServerPermission> lowerSqlServerPermissions(
-    Compilation &compilation, const SqlServerPermissionSyntax &syntax) {
-  auto model = std::make_shared<ModelSqlServerPermission>();
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, part.text, part.quoted);
-  };
-  model->securable = syntax.securable;
-  model->explicitSecurable = syntax.explicitSecurable;
-  for (const auto &part : syntax.target) model->target.push_back(name(part));
-  model->targetOrigin = syntax.targetOrigin;
-  for (const auto &part : syntax.targetColumns) model->targetColumns.push_back(name(part));
-  model->targetColumnOrigins = syntax.targetColumnOrigins;
-  model->grantOption = syntax.grantOption;
-  model->grantOptionFor = syntax.grantOptionFor;
-  model->cascade = syntax.cascade;
-  model->revokeTo = syntax.revokeTo;
-  if (syntax.asPrincipal) model->asPrincipal = name(*syntax.asPrincipal);
-  for (const auto &principal : syntax.principals)
-    model->principals.push_back({principal.kind, principal.name ? std::optional<std::string>(name(*principal.name)) :
-                                std::nullopt, principal.origin});
-  for (const auto &permission : syntax.permissions) {
-    auto &item = model->permissions.emplace_back();
-    item.name = permission.name;
-    item.origin = permission.origin;
-    item.privilegesSpelling = permission.privilegesSpelling;
-    item.columnOrigins = permission.columnOrigins;
-    for (const auto &column : permission.columns) item.columns.push_back(name(column));
-  }
-  return model;
+    Compilation &, const ModelSqlServerPermission &command) {
+  return std::make_shared<const ModelSqlServerPermission>(command);
 }
 
 void validateSqlServerPermissions(Compilation &compilation, const ModelStatement &statement,

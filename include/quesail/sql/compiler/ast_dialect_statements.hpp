@@ -396,43 +396,23 @@ struct BasicDialectRoutine {
   SourceRange bodyRange;
   SourceRange origin;
 };
-
-using DialectAdminDdlSyntax = BasicDialectAdminDdl<QualifiedName>;
 using ModelDialectAdminDdl = BasicDialectAdminDdl<std::vector<std::string>>;
-using DialectPrivilegeSyntax = BasicDialectPrivilege<QualifiedName>;
 using ModelDialectPrivilege = BasicDialectPrivilege<std::vector<std::string>>;
-using DialectMaintenanceSyntax = BasicDialectMaintenance<QualifiedName>;
 using ModelDialectMaintenance = BasicDialectMaintenance<std::vector<std::string>>;
-using DialectSessionSyntax = BasicDialectSession<QualifiedName>;
 using ModelDialectSession = BasicDialectSession<std::vector<std::string>>;
-using DialectDataTransferSyntax = BasicDialectDataTransfer<QualifiedName>;
 using ModelDialectDataTransfer = BasicDialectDataTransfer<std::vector<std::string>>;
-using DialectDmlSyntax = BasicDialectDml<QualifiedName>;
 using ModelDialectDml = BasicDialectDml<std::vector<std::string>>;
-using DialectDynamicExecSyntax = BasicDialectDynamicExec<QualifiedName>;
 using ModelDialectDynamicExec = BasicDialectDynamicExec<std::vector<std::string>>;
-using DialectExplainSyntax = BasicDialectExplain<QualifiedName>;
 using ModelDialectExplain = BasicDialectExplain<std::vector<std::string>>;
-using DialectRoutineSyntax = BasicDialectRoutine<QualifiedName>;
 using ModelDialectRoutine = BasicDialectRoutine<std::vector<std::string>>;
-
-QUESAIL_DECLARE_DIALECT_EXT(DialectAdminDdlSyntax, "dialect.ast.admin_ddl", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectAdminDdl, "dialect.model.admin_ddl", Dialect::Count);
-QUESAIL_DECLARE_DIALECT_EXT(DialectPrivilegeSyntax, "dialect.ast.privilege", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectPrivilege, "dialect.model.privilege", Dialect::Count);
-QUESAIL_DECLARE_DIALECT_EXT(DialectMaintenanceSyntax, "dialect.ast.maintenance", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectMaintenance, "dialect.model.maintenance", Dialect::Count);
-QUESAIL_DECLARE_DIALECT_EXT(DialectSessionSyntax, "dialect.ast.session", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectSession, "dialect.model.session", Dialect::Count);
-QUESAIL_DECLARE_DIALECT_EXT(DialectDataTransferSyntax, "dialect.ast.data_transfer", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectDataTransfer, "dialect.model.data_transfer", Dialect::Count);
-QUESAIL_DECLARE_DIALECT_EXT(DialectDmlSyntax, "dialect.ast.dml", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectDml, "dialect.model.dml", Dialect::Count);
-QUESAIL_DECLARE_DIALECT_EXT(DialectDynamicExecSyntax, "dialect.ast.dynamic_exec", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectDynamicExec, "dialect.model.dynamic_exec", Dialect::Count);
-QUESAIL_DECLARE_DIALECT_EXT(DialectExplainSyntax, "dialect.ast.explain", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectExplain, "dialect.model.explain", Dialect::Count);
-QUESAIL_DECLARE_DIALECT_EXT(DialectRoutineSyntax, "dialect.ast.routine", Dialect::Count);
 QUESAIL_DECLARE_DIALECT_EXT(ModelDialectRoutine, "dialect.model.routine", Dialect::Count);
 
 std::string_view dialectClauseKindName(DialectClauseKind);

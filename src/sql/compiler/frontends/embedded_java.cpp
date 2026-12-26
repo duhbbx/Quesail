@@ -482,8 +482,8 @@ std::pair<std::string, int> HsqlDbParser::binaryOperator() const {
 
 Statement DerbyParser::triggerStatement() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
-  auto trigger = std::make_shared<TriggerSyntax>();
-  auto derby = std::make_shared<BasicDerbyTrigger<NamePart>>();
+  auto trigger = std::make_shared<ModelTrigger>();
+  auto derby = std::make_shared<BasicDerbyTrigger<std::string>>();
   trigger->derby = derby;
   Statement result;
   result.kind = StatementKind::Trigger;
@@ -497,7 +497,7 @@ Statement DerbyParser::triggerStatement() {
   };
   if (trigger->drop && at("IF") && at("EXISTS", 1))
     fail("Derby DROP TRIGGER does not allow IF EXISTS", DiagnosticCode::ExpectedToken);
-  trigger->name = qualifiedName();
+  trigger->name = canon(qualifiedName());
   if (trigger->name.size() > 2) fail("Derby trigger names permit at most one schema qualifier");
   if (trigger->drop) return result;
   offer({"AFTER", "NO CASCADE BEFORE"});
@@ -519,22 +519,23 @@ Statement DerbyParser::triggerStatement() {
     offer({"OF", "ON"});
     if (eat("OF")) do {
       syntaxNode();
-      trigger->updateColumns.push_back(namePart());
+      const auto column = namePart();
+      trigger->updateColumns.push_back(canon(column));
+      trigger->updateColumnOrigins.push_back(column.range);
     } while (eat(","));
   }
   offer({"ON"});
   expect("ON");
-  trigger->target = referencedName(NameCompletionKind::Table);
-  if (trigger->target.size() > 2) fail("Derby trigger targets permit at most one schema qualifier");
-  trigger->targetOrigin = {trigger->target.front().range.begin, trigger->target.back().range.end};
+  const auto rawTarget = referencedName(NameCompletionKind::Table);
+  if (rawTarget.size() > 2) fail("Derby trigger targets permit at most one schema qualifier");
+  trigger->targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+  trigger->target = canon(rawTarget);
   if (nameCompletionProbe_ &&
-      std::any_of(trigger->updateColumns.begin(), trigger->updateColumns.end(),
-                  [&](const auto &column) { return column.range.begin == nameCompletionProbe_->offset; })) {
+      std::any_of(trigger->updateColumnOrigins.begin(), trigger->updateColumnOrigins.end(),
+                  [&](const auto &range) { return range.begin == nameCompletionProbe_->offset; })) {
     auto &site = *nameCompletionProbe_;
     site.kind = NameCompletionKind::TableColumn;
-    for (const auto &part : trigger->target)
-      site.columnTable.push_back(canonicalIdentifier(context_.dialect,
-          part.text, part.quoted));
+    site.columnTable = trigger->target;
   }
   offer({"REFERENCING", "FOR EACH", "MODE DB2SQL", "WHEN", "VALUES", "INSERT", "UPDATE", "DELETE", "CALL"});
   if (eat("REFERENCING")) {
@@ -550,7 +551,7 @@ Statement DerbyParser::triggerStatement() {
       if (derby->transitions.size() == 2) fail("Derby triggers have at most two transitions");
       eat("AS");
       auto name = namePart();
-      derby->transitions.push_back({name, old, table, {begin, previous().range.end}});
+      derby->transitions.push_back({canon(name), old, table, {begin, previous().range.end}});
     } while (at("OLD") || at("NEW") || at("OLD_TABLE") || at("NEW_TABLE"));
   }
   offer({"FOR EACH", "MODE DB2SQL", "WHEN", "VALUES", "INSERT", "UPDATE", "DELETE", "CALL"});
@@ -570,16 +571,13 @@ Statement DerbyParser::triggerStatement() {
   }
   if (nameCompletionProbe_ && nameCompletionProbe_->offset >= current().range.begin) {
     auto &site = nameCompletionProbe_->derbyTrigger.emplace();
-    const auto spelling = [&](const NamePart &part) {
-      return canonicalIdentifier(context_.dialect, part.text, part.quoted);
-    };
-    for (const auto &part : trigger->target) site.target.push_back(spelling(part));
+    site.target = trigger->target;
     for (const auto &transition : derby->transitions) {
       if (transition.table == trigger->explicitRow ||
           (transition.table && trigger->timing == TriggerTiming::Before) ||
           (transition.oldValue && trigger->event == TriggerEvent::Insert) ||
           (!transition.oldValue && trigger->event == TriggerEvent::Delete)) continue;
-      (transition.table ? site.tables : site.rows).push_back(spelling(transition.name));
+      (transition.table ? site.tables : site.rows).push_back(transition.name);
     }
   }
   if (eat("WHEN")) {

@@ -237,7 +237,7 @@ Statement PostgreSQLParser::clusterStatement() {
   expect("CLUSTER");
   Statement statement;
   statement.kind = StatementKind::PostgresCluster;
-  auto cluster = std::make_shared<PgClusterSyntax>();
+  auto cluster = std::make_shared<ModelPgCluster>();
   statement.postgresCluster = cluster;
   if (at("(") && !context_.options.postgresAtLeast(14))
     fail("parenthesized CLUSTER options require PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
@@ -261,21 +261,24 @@ Statement PostgreSQLParser::clusterStatement() {
   auto object = referencedName(NameCompletionKind::Relation);
   if (!cluster->parenthesizedOptions && eat("ON")) {
     if (object.size() != 1) fail("CLUSTER index names must be unqualified");
-    cluster->index = object.front();
-    cluster->table = referencedName(NameCompletionKind::Relation);
+    cluster->index = canon(object.front());
+    auto table = referencedName(NameCompletionKind::Relation);
+    if (table.size() > 3) fail("CLUSTER relation name has too many qualifiers");
+    cluster->tableOrigin = {table.front().range.begin, table.back().range.end};
+    cluster->table = canon(table);
   } else {
-    cluster->table = std::move(object);
+    if (object.size() > 3) fail("CLUSTER relation name has too many qualifiers");
+    cluster->tableOrigin = {object.front().range.begin, object.back().range.end};
+    cluster->table = canon(object);
     if (eat("USING")) {
       if (completionNameAhead()) {
-        noteTableColumn(cluster->table);
+        noteTableColumn(object);
         nameCompletionProbe_->kind = NameCompletionKind::PostgresTableIndexName;
       }
-      cluster->index = namePart();
+      cluster->index = canon(namePart());
       if (at(".")) fail("CLUSTER index names must be unqualified");
     }
   }
-  if (cluster->table.size() > 3) fail("CLUSTER relation name has too many qualifiers");
-  cluster->tableOrigin = {cluster->table.front().range.begin, cluster->table.back().range.end};
   return statement;
 }
 
@@ -285,7 +288,7 @@ Statement PostgreSQLParser::reindexStatement() {
   expect("REINDEX");
   Statement statement;
   statement.kind = StatementKind::PostgresReindex;
-  auto index = std::make_shared<PgReindexSyntax>();
+  auto index = std::make_shared<ModelPgReindex>();
   statement.postgresReindex = index;
   const bool utilityOptions = context_.options.postgresAtLeast(14);
   if (eat("(")) {
@@ -305,8 +308,8 @@ Statement PostgreSQLParser::reindexStatement() {
       else if (option == "tablespace") {
         if (current().kind == TokenKind::String) {
           const auto token = take();
-          index->tablespace = NamePart{token.value, true, token.range};
-        } else index->tablespace = namePart();
+          index->tablespace = canonicalIdentifier(context_.dialect, token.value, true);
+        } else index->tablespace = canon(namePart());
       } else {
         context_.report(DiagnosticCode::ExpectedToken, origin, "unknown PostgreSQL REINDEX option");
         throw ParseFailure{};
@@ -338,14 +341,16 @@ Statement PostgreSQLParser::reindexStatement() {
       fail("omitting the REINDEX database name requires PostgreSQL 16 or later", DiagnosticCode::UnsupportedVersion);
     return statement;
   }
+  QualifiedName rawName;
   if (*target == Target::Index || *target == Target::Table) {
-    index->name = qualifiedName();
-    if (index->name.size() > 3) fail("too many PostgreSQL REINDEX target qualifiers");
+    rawName = qualifiedName();
+    if (rawName.size() > 3) fail("too many PostgreSQL REINDEX target qualifiers");
   } else {
-    index->name.push_back(namePart());
+    rawName.push_back(namePart());
     if (at(".")) fail("this PostgreSQL REINDEX scope requires a single unqualified name");
   }
-  index->nameOrigin = {index->name.front().range.begin, index->name.back().range.end};
+  index->nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
+  index->name = canon(rawName);
   return statement;
 }
 
@@ -353,7 +358,7 @@ Statement PostgreSQLParser::repackStatement() {
   expect("REPACK");
   Statement statement;
   statement.kind = StatementKind::PostgresRepack;
-  auto repack = std::make_shared<PgRepackSyntax>();
+  auto repack = std::make_shared<ModelPgRepack>();
   repack->tableOrigin = previous().range;
   statement.postgresRepack = repack;
   const auto suggest = [&](std::initializer_list<const char *> words) {
@@ -373,16 +378,17 @@ Statement PostgreSQLParser::repackStatement() {
   }
   suggest({"USING INDEX"});
   if (!at("USING") && !at(";") && current().kind != TokenKind::End) {
-    repack->table = referencedName(NameCompletionKind::LockRelation);
-    repack->tableOrigin = {repack->table.front().range.begin, repack->table.back().range.end};
-    if (repack->table.size() > 3) fail("REPACK table name has too many qualifiers");
+    const auto rawTable = referencedName(NameCompletionKind::LockRelation);
+    repack->tableOrigin = {rawTable.front().range.begin, rawTable.back().range.end};
+    if (rawTable.size() > 3) fail("REPACK table name has too many qualifiers");
+    repack->table = canon(rawTable);
     if (eat("(")) {
       do {
         syntaxNode();
-        noteTableColumn(repack->table);
+        noteTableColumn(rawTable);
         auto column = namePart();
         repack->columnOrigins.push_back(column.range);
-        repack->columns.push_back(column);
+        repack->columns.push_back(canon(column));
       } while (eat(","));
       expect(")");
     }
@@ -396,14 +402,12 @@ Statement PostgreSQLParser::repackStatement() {
       if (completionNameAhead()) {
         auto &site = *nameCompletionProbe_;
         site.kind = NameCompletionKind::PostgresTableIndexName;
-        for (const auto &table : repack->table) {
-          const auto spelling = table.text;
-          site.columnTable.push_back(canonicalIdentifier(context_.dialect, spelling, table.quoted));
-        }
+        site.columnTable = repack->table;
       }
       if (!at(";") && current().kind != TokenKind::End) {
-        repack->index = namePart();
-        repack->indexOrigin = repack->index->range;
+        const auto indexName = namePart();
+        repack->indexOrigin = indexName.range;
+        repack->index = canon(indexName);
       }
     }
   }
@@ -465,20 +469,9 @@ Statement PostgreSQLParser::walWaitStatement() {
   return statement;
 }
 
-std::shared_ptr<const ModelPgRepack> lowerPgRepack(Compilation &compilation, const PgRepackSyntax &syntax,
+std::shared_ptr<const ModelPgRepack> lowerPgRepack(Compilation &compilation, const ModelPgRepack &syntax,
     const NameResolutionContext &context, const CatalogSnapshot *catalog) {
-  auto model = std::make_shared<ModelPgRepack>();
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, part.text, part.quoted);
-  };
-  model->settings = syntax.settings;
-  for (const auto &part : syntax.table) model->table.push_back(name(part));
-  model->tableOrigin = syntax.tableOrigin;
-  for (const auto &column : syntax.columns) model->columns.push_back(name(column));
-  model->columnOrigins = syntax.columnOrigins;
-  model->usingIndex = syntax.usingIndex;
-  if (syntax.index) model->index = name(*syntax.index);
-  model->indexOrigin = syntax.indexOrigin;
+  auto model = std::make_shared<ModelPgRepack>(syntax);
   const bool concurrent = model->settings.concurrently.value_or(false);
   const bool analyze = model->settings.analyze.value_or(false);
   if (model->table.empty() && (concurrent || analyze)) {
@@ -515,28 +508,17 @@ std::shared_ptr<const ModelPgRepack> lowerPgRepack(Compilation &compilation, con
   // The catalog can suggest known indexes but cannot prove the list is complete.
   return model;
 }
-std::shared_ptr<const ModelPgReindex> lowerPgReindex(Compilation &compilation, const PgReindexSyntax &syntax,
+std::shared_ptr<const ModelPgReindex> lowerPgReindex(Compilation &compilation, const ModelPgReindex &syntax,
     const NameResolutionContext &context, const CatalogSnapshot *catalog) {
   using Target = PgReindexTarget;
-  auto model = std::make_shared<ModelPgReindex>();
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, part.text, part.quoted);
-  };
-  model->target = syntax.target;
-  model->targetOrigin = syntax.targetOrigin;
-  model->nameOrigin = syntax.nameOrigin;
-  for (const auto &part : syntax.name) model->name.push_back(name(part));
-  model->verbose = syntax.verbose;
-  model->concurrently = syntax.concurrently;
-  model->concurrentlyKeyword = syntax.concurrentlyKeyword;
-  if (syntax.tablespace) model->tablespace = name(*syntax.tablespace);
+  auto model = std::make_shared<ModelPgReindex>(syntax);
 
   if (model->usesConcurrentRebuild() && model->target == Target::System)
     compilation.report(DiagnosticCode::InvalidQueryShape, model->targetOrigin,
                        "PostgreSQL cannot reindex system catalogs concurrently");
   const bool usesDatabase = model->target == Target::Database || model->target == Target::System || model->name.size() == 3;
   if (usesDatabase && !model->name.empty() && !context.database.empty() && model->name.front() != context.database)
-    compilation.report(DiagnosticCode::InvalidQueryShape, syntax.name.front().range,
+    compilation.report(DiagnosticCode::InvalidQueryShape, model->nameOrigin,
                        "REINDEX can only target the current PostgreSQL database");
   if (model->target != Target::Table || !catalog || !catalog->current()) return model;
   const auto table = catalog->findTable(context, model->name);

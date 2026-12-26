@@ -52,7 +52,9 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     auto &inspection = result.inspection.emplace();
     inspection.kind = InspectionKind::Databases;
     take();
-    inspection.target = referencedName(NameCompletionKind::Relation);
+    const auto rawTarget = referencedName(NameCompletionKind::Relation);
+    inspection.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+    inspection.target = canon(rawTarget);
     return result;
   }
   if (at("ATTACH") || at("DETACH") || at("INSTALL") || at("LOAD") ||
@@ -326,10 +328,13 @@ std::optional<Statement> DuckDbParser::dialectStatement() {
     (void)eat("TABLE");
     if (current().kind == TokenKind::String) {
       const auto tok = take();
-      inspection.target.push_back({tok.value, true, tok.range});
+      inspection.targetOrigin = tok.range;
+      inspection.target.push_back(canon(NamePart{tok.value, true, tok.range}));
     } else {
       if (completionNameAhead()) nameCompletionProbe_->duckDbInspectionSource = true;
-      inspection.target = referencedName(NameCompletionKind::Relation);
+      const auto rawTarget = referencedName(NameCompletionKind::Relation);
+      inspection.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+      inspection.target = canon(rawTarget);
       if (inspection.target.size() > 3)
         fail("DuckDB inspection accepts at most catalog.schema.relation", DiagnosticCode::InvalidQueryShape);
     }

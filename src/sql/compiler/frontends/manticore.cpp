@@ -71,13 +71,13 @@ void ManticoreParser::queryTail(SelectStatement &query) {
   MySQLParser::pagination(query);
   if (!eat("OPTION")) return;
   CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
-  auto options = std::make_shared<std::vector<BasicManticoreQueryOption<NamePart>>>();
+  auto options = std::make_shared<std::vector<BasicManticoreQueryOption<std::string>>>();
   do {
     if (options->size() >= context_.options.limits.columnsPerQuery)
       fail("Manticore query option count exceeds the limit", DiagnosticCode::ResourceLimit);
     auto &option = options->emplace_back();
     const auto begin = current().range.begin;
-    option.name = namePart();
+    option.name = canon(namePart());
     expect("=");
     if (eat("(")) {
       do {
@@ -85,7 +85,7 @@ void ManticoreParser::queryTail(SelectStatement &query) {
           fail("Manticore query weights exceed the limit", DiagnosticCode::ResourceLimit);
         const auto key = namePart();
         expect("=");
-        option.weights.emplace_back(key, ddlUnsignedInteger());
+        option.weights.emplace_back(canon(key), ddlUnsignedInteger());
       } while (eat(","));
       expect(")");
     } else {

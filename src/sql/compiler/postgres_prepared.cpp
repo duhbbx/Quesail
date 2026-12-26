@@ -22,7 +22,8 @@ Statement Parser::postgresPrepared() {
   };
   if (eat("PREPARE")) {
     command.action = PreparedAction::Prepare;
-    command.name = namePart();
+    const auto name = namePart();
+    command.name = canon(name);
     if (eat("(")) {
       do {
         checkStop(context_);
@@ -68,7 +69,7 @@ Statement Parser::postgresPrepared() {
             type.name.back(), type.isQuoted(type.name.size() - 1)) == "unknown";
       }();
       if (needsType)
-        context_.report(DiagnosticCode::InvalidQueryShape, command.name.range,
+        context_.report(DiagnosticCode::InvalidQueryShape, name.range,
                         "cannot infer the type of unused prepared parameter $" + std::to_string(index));
       if (context_.diagnostics.size() >= std::max<std::size_t>(1, context_.options.limits.diagnostics)) break;
     }
@@ -77,7 +78,7 @@ Statement Parser::postgresPrepared() {
   } else if (eat("EXECUTE")) {
     command.action = PreparedAction::Execute;
     if (completion()) nameCompletionProbe_->preparedName = true;
-    command.name = namePart();
+    command.name = canon(namePart());
     if (eat("(")) {
       do {
         if (command.arguments.size() >= context_.options.limits.columnsPerQuery)
@@ -95,7 +96,7 @@ Statement Parser::postgresPrepared() {
       nameCompletionProbe_->keywords = {"ALL"};
     }
     command.all = eat("ALL");
-    if (!command.all) command.name = namePart();
+    if (!command.all) command.name = canon(namePart());
   }
   return result;
 }

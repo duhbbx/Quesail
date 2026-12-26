@@ -114,7 +114,7 @@ OracleFileReference Parser::oracleStorageFileReference() {
   return value;
 }
 
-void Parser::oracleCreateStorage(OracleStorageSyntax &value) {
+void Parser::oracleCreateStorage(ModelOracleStorage &value) {
   if (value.kind == Space::Temporary ? at("TEMPFILE") : at("DATAFILE")) {
     CstSpanGuard fileGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
     take();
@@ -205,7 +205,7 @@ void Parser::oracleCreateStorage(OracleStorageSyntax &value) {
       if (current().kind == TokenKind::String && current().value.empty()) {
         take();
         value.clearGroup = true;
-      } else value.group = namePart();
+      } else value.group = canon(namePart());
     } else break;
   }
   if ((value.kind == Space::Temporary && (value.extents == Extents::Autoallocate || value.extents == Extents::Dictionary)) ||
@@ -217,7 +217,7 @@ void Parser::oracleCreateStorage(OracleStorageSyntax &value) {
     fail("segment space management requires a locally managed tablespace", DiagnosticCode::InvalidQueryShape);
 }
 
-void Parser::oracleAlterStorage(OracleStorageSyntax &value) {
+void Parser::oracleAlterStorage(ModelOracleStorage &value) {
   CstSpanGuard actionGuard(*this, cst::SyntaxKind::AlterAction, current().range.begin);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"ADD DATAFILE", "ADD TEMPFILE", "DROP DATAFILE",
       "DROP TEMPFILE", "RENAME TO", "ONLINE", "OFFLINE", "READ ONLY", "READ WRITE", "RESIZE", "AUTOEXTEND",
@@ -237,7 +237,7 @@ void Parser::oracleAlterStorage(OracleStorageSyntax &value) {
   } else if (eat("RENAME")) {
     value.action = Action::Rename;
     expect("TO");
-    value.rename = namePart();
+    value.rename = canon(namePart());
   } else if (eat("RESIZE")) {
     value.action = Action::Resize;
     value.size = oracleStorageSize();
@@ -256,7 +256,7 @@ void Parser::oracleAlterStorage(OracleStorageSyntax &value) {
     if (current().kind == TokenKind::String && current().value.empty()) {
       take();
       value.clearGroup = true;
-    } else value.group = namePart();
+    } else value.group = canon(namePart());
   } else if (eat("RETENTION")) {
     value.action = Action::Retention;
     value.retention = eat("GUARANTEE");
@@ -288,7 +288,7 @@ Statement Parser::oracleStorageStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleStorageStatement, begin);
   Statement statement;
   statement.kind = StatementKind::OracleStorage;
-  auto value = std::make_shared<OracleStorageSyntax>();
+  auto value = std::make_shared<ModelOracleStorage>();
   statement.oracleStorage = value;
   const auto create = eat("CREATE");
   const auto drop = !create && eat("DROP");
@@ -297,7 +297,9 @@ Statement Parser::oracleStorageStatement() {
     if (eat("DEFAULT")) {
       value->action = eat("TEMPORARY") ? Action::DefaultTemporary : Action::DefaultPermanent;
       expect("TABLESPACE");
-      value->name = namePart();
+      const auto rawName = namePart();
+      value->name = canon(rawName);
+      value->nameOrigin = rawName.range;
     } else {
       value->tempfile = eat("TEMPFILE");
       if (!value->tempfile) expect("DATAFILE");
@@ -329,7 +331,9 @@ Statement Parser::oracleStorageStatement() {
       expect("EXISTS");
       value->guarded = true;
     }
-    value->name = namePart();
+    const auto rawName = namePart();
+    value->name = canon(rawName);
+    value->nameOrigin = rawName.range;
     if (create) {
       value->action = Action::Create;
       oracleCreateStorage(*value);

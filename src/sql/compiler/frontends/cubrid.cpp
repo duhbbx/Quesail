@@ -235,14 +235,14 @@ void CubridParser::writeStatementTail(Statement &statement) {
 
 void CubridParser::lockingRead(SelectStatement &query) {
   if (!eat("FOR")) return;
-  RowLockSyntax lock;
+  ModelRowLock lock;
   lock.origin.begin = previous().range.begin;
   expect("UPDATE");
   if (eat("OF")) {
     do {
       if (lock.targets.size() >= context_.options.limits.columnsPerQuery)
         fail("CUBRID lock target count exceeds the analysis limit", DiagnosticCode::ResourceLimit);
-      lock.targets.push_back(referencedName(NameCompletionKind::Relation));
+      lock.targets.push_back(canon(referencedName(NameCompletionKind::Relation)));
     } while (eat(","));
   }
   lock.origin.end = previous().range.end;

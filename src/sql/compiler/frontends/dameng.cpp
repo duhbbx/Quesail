@@ -59,9 +59,11 @@ Statement DamengParser::sessionStatement() {
   Statement statement;
   statement.kind = StatementKind::DamengIdentityInsert;
   auto &setting = statement.damengIdentityInsert.emplace();
-  setting.table = referencedName(NameCompletionKind::Table);
-  if (setting.table.size() > 2)
+  const auto rawTable = referencedName(NameCompletionKind::Table);
+  if (rawTable.size() > 2)
     fail("Dameng IDENTITY_INSERT expects [schema.]table");
+  setting.tableOrigin = {rawTable.front().range.begin, rawTable.back().range.end};
+  setting.table = canon(rawTable);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON", "OFF"};
   setting.enabled = eat("ON");
   if (!setting.enabled) {
@@ -382,7 +384,7 @@ Statement DamengParser::dialectExplain() {
   if (completionNameAhead())
     nameCompletionProbe_->keywords = {"AS", "FOR", "SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"};
   if (eat("AS")) {
-    explain.planName = namePart();
+    explain.planName = canon(namePart());
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOR"};
     expect("FOR");
     explain.structured = true;

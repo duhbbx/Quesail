@@ -121,7 +121,6 @@ template<class Name, class Qualified> struct BasicPgRepack {
   SourceRange indexOrigin;
   bool partitionedTarget = false;
 };
-using PgRepackSyntax = BasicPgRepack<NamePart, QualifiedName>;
 using ModelPgRepack = BasicPgRepack<std::string, std::vector<std::string>>;
 
 enum class PgReindexTarget { Index, Table, Schema, Database, System };
@@ -136,7 +135,6 @@ template<class Name, class Qualified> struct BasicPgReindex {
   bool partitionedTarget = false;
   bool usesConcurrentRebuild() const { return concurrentlyKeyword || concurrently.value_or(false); }
 };
-using PgReindexSyntax = BasicPgReindex<NamePart, QualifiedName>;
 using ModelPgReindex = BasicPgReindex<std::string, std::vector<std::string>>;
 template<class Name, class Qualified> struct BasicPgCluster {
   Qualified table;
@@ -146,7 +144,6 @@ template<class Name, class Qualified> struct BasicPgCluster {
   bool partitioned = false;
   SourceRange tableOrigin;
 };
-using PgClusterSyntax = BasicPgCluster<NamePart, QualifiedName>;
 using ModelPgCluster = BasicPgCluster<std::string, std::vector<std::string>>;
 
 enum class SqlServerSecurable {
@@ -179,7 +176,6 @@ template<class Name, class Qualified> struct BasicSqlServerPermissionChange {
   std::optional<Name> asPrincipal;
   bool grantOption = false, grantOptionFor = false, cascade = false, revokeTo = false;
 };
-using SqlServerPermissionSyntax = BasicSqlServerPermissionChange<NamePart, QualifiedName>;
 using ModelSqlServerPermission = BasicSqlServerPermissionChange<std::string, std::vector<std::string>>;
 enum class MySqlDiagnosticField {
   ClassOrigin, SubclassOrigin, MessageText, ErrorNumber, ConstraintCatalog,
@@ -451,7 +447,6 @@ template<class Name, class Qualified> struct BasicDb2iLabel {
   std::vector<BasicDb2iLabelEntry<Name>> entries;
   SourceRange origin, tableOrigin;
 };
-using Db2iLabelSyntax = BasicDb2iLabel<NamePart, QualifiedName>;
 using ModelDb2iLabel = BasicDb2iLabel<std::string, std::vector<std::string>>;
 
 enum class Db2SchemaValueKind { Identifier, String, Authorization, HostVariable, Default };
@@ -499,7 +494,6 @@ template<class Name, class Qualified> struct BasicSqlServerUpdateStatistics {
   std::vector<SqlServerStatisticsOption> options;
   SourceRange tableOrigin;
 };
-using SqlServerUpdateStatisticsSyntax = BasicSqlServerUpdateStatistics<NamePart, QualifiedName>;
 using ModelSqlServerUpdateStatistics = BasicSqlServerUpdateStatistics<std::string, std::vector<std::string>>;
 template<class Name, class Qualified> struct BasicSqlServerCreateStatistics {
   Name name;
@@ -509,14 +503,12 @@ template<class Name, class Qualified> struct BasicSqlServerCreateStatistics {
   ExprId filter = 0;
   std::vector<SqlServerStatisticsOption> options;
 };
-using SqlServerCreateStatisticsSyntax = BasicSqlServerCreateStatistics<NamePart, QualifiedName>;
 using ModelSqlServerCreateStatistics = BasicSqlServerCreateStatistics<std::string, std::vector<std::string>>;
 template<class Name, class Qualified> struct BasicSqlServerStatisticsTarget {
   Qualified table;
   Name name;
   SourceRange origin, nameOrigin;
 };
-using SqlServerStatisticsTarget = BasicSqlServerStatisticsTarget<NamePart, QualifiedName>;
 using ModelSqlServerStatisticsTarget = BasicSqlServerStatisticsTarget<std::string, std::vector<std::string>>;
 enum class MySqlHandlerAction { Open, Read, Close };
 enum class MySqlHandlerAccess { First, Next, Prev, Last, Equal, Less, LessEqual, Greater, GreaterEqual };
@@ -528,7 +520,6 @@ template<class Name, class QualifiedNameT> struct BasicMySqlHandler {
   MySqlHandlerAccess access = MySqlHandlerAccess::Next;
   SourceRange nameOrigin, indexOrigin;
 };
-using MySqlHandlerSyntax = BasicMySqlHandler<NamePart, QualifiedName>;
 using ModelMySqlHandler = BasicMySqlHandler<std::string, std::vector<std::string>>;
 enum class PgExplainOptionKind { Analyze, Verbose, Costs, Settings, GenericPlan, Buffers,
                                  Serialize, Wal, Timing, Summary, Memory, Format, Io,
@@ -555,7 +546,6 @@ template<class Name> struct BasicPgCursor {
   std::optional<std::int64_t> count;
   bool binary = false, all = false;
 };
-using PgCursorSyntax = BasicPgCursor<NamePart>;
 using ModelPgCursor = BasicPgCursor<std::string>;
 enum class CursorReferenceKind { Named, Global, Variable };
 enum class SqlServerCursorAction { Declare, DeclareVariable, Assign, Open, Fetch, Close, Deallocate };
@@ -580,7 +570,6 @@ template<class Name, class QName> struct BasicSqlServerCursor {
   std::vector<Name> destinations;
   std::vector<QName> updateColumns;
 };
-using SqlServerCursorSyntax = BasicSqlServerCursor<NamePart, QualifiedName>;
 struct ModelSqlServerCursor : BasicSqlServerCursor<std::string, std::vector<std::string>> {
   std::uint32_t localSymbol = 0, offsetSymbol = 0;
   SourceRange nameOrigin, offsetOrigin;
@@ -592,7 +581,6 @@ template<class Name> struct BasicCurrentOf {
   CursorReferenceKind kind = CursorReferenceKind::Named;
   SourceRange origin, nameOrigin;
 };
-using CurrentOfSyntax = BasicCurrentOf<NamePart>;
 struct ModelCurrentOf : BasicCurrentOf<std::string> {
   std::uint32_t localSymbol = 0;
 };
@@ -603,6 +591,7 @@ template<class Column, class Name> struct BasicOracleMultiInsert {
     std::vector<Column> columns;
     std::vector<ExprId> values;
     SourceRange origin, tableOrigin;
+    std::vector<SourceRange> columnOrigins = {};
   };
   struct Branch {
     ExprId condition = 0;
@@ -613,7 +602,6 @@ template<class Column, class Name> struct BasicOracleMultiInsert {
   bool first = false;
   std::vector<Branch> branches;
 };
-using OracleMultiInsert = BasicOracleMultiInsert<NamePart, QualifiedName>;
 using ModelOracleMultiInsert = BasicOracleMultiInsert<std::string, std::vector<std::string>>;
 
 enum class H2ExplainMode { Plain, PlanFor, Analyze };

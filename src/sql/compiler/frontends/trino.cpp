@@ -111,7 +111,9 @@ Statement TrinoParser::inspectionStatement() {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
   const auto readTarget = [&](Completion kind, std::size_t limit) {
-    command.target = referencedName(kind);
+    const auto rawTarget = referencedName(kind);
+    command.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+    command.target = canon(rawTarget);
     if (command.target.size() > limit)
       fail("too many qualifiers in Trino inspection target", DiagnosticCode::InvalidQueryShape);
   };
@@ -309,12 +311,12 @@ Statement TrinoParser::dialectPrepared() {
   };
   const auto handle = [&] {
     if (completionNameAhead()) nameCompletionProbe_->preparedName = true;
-    return namePart();
+    return canon(namePart());
   };
   if (eat("PREPARE")) {
     if (preparing_) fail("Trino cannot prepare another PREPARE", DiagnosticCode::InvalidQueryShape);
     command.action = PreparedAction::Prepare;
-    command.name = namePart();
+    command.name = canon(namePart());
     offer({"FROM"});
     expect("FROM");
     offer({"SELECT", "WITH", "VALUES", "TABLE", "INSERT INTO", "DELETE FROM", "CREATE TABLE", "CREATE VIEW",
@@ -471,7 +473,7 @@ Statement TrinoParser::sessionStatement() {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
   if (eat("USE")) {
-    command.name = referencedName(NameCompletionKind::Schema);
+    command.name = canon(referencedName(NameCompletionKind::Schema));
   } else {
     const bool set = eat("SET");
     if (!set) expect("RESET");
@@ -488,19 +490,19 @@ Statement TrinoParser::sessionStatement() {
         if (command.path.size() >= 128) fail("Trino SQL path has too many entries", DiagnosticCode::ResourceLimit);
         auto path = referencedName(NameCompletionKind::Schema);
         if (path.size() > 2) fail("Trino SQL path entries use schema or catalog.schema");
-        command.path.push_back(std::move(path));
+        command.path.push_back(canon(path));
       } while (eat(","));
     } else if (set && eat("ROLE")) {
       command.action = Action::SetRole;
       offer({"ALL", "NONE"});
       if (eat("ALL")) command.role = TrinoRoleSelection::All;
       else if (eat("NONE")) command.role = TrinoRoleSelection::None;
-      else command.name.push_back(namePart());
+      else command.name.push_back(canon(namePart()));
       const auto hasCatalog = featureStatus(context_.dialect, context_.options, SqlFeature::TrinoRoleCatalog) == FeatureStatus::Available;
       if (hasCatalog) offer({"IN"});
       if (eat("IN")) {
         if (!hasCatalog) fail("SET ROLE IN requires Trino 362 or newer", DiagnosticCode::UnsupportedVersion);
-        command.roleCatalog = referencedName(NameCompletionKind::Database);
+        command.roleCatalog = canon(referencedName(NameCompletionKind::Database));
         if (command.roleCatalog.size() != 1) fail("Trino SET ROLE IN expects a single catalog name");
       }
     } else if (set && eat("TIME")) {
@@ -519,7 +521,7 @@ Statement TrinoParser::sessionStatement() {
       expect("SESSION");
       if (at("AUTHORIZATION") && !at("=", 1))
         fail("session authorization commands need a dedicated principal parser", DiagnosticCode::UnsupportedSyntax);
-      command.name = qualifiedName();
+      command.name = canon(qualifiedName());
       if (set) {
         expect("=");
         command.value = expression();

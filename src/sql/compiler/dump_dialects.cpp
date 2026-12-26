@@ -1391,7 +1391,7 @@ void ksqlJoinJson(std::ostream &out, const std::shared_ptr<const KsqlJoinWindow>
   out << '}';
 }
 
-void sqlServerAssignmentJson(std::ostream &out, const SqlServerScalarAssignment &assignment, ExprId value) {
+void sqlServerAssignmentJson(std::ostream &out, const ModelSqlServerScalarAssignment &assignment, ExprId value) {
   out << ",\"sqlServerScalarAssignment\":{\"name\":" << json(assignment.variable.name)
       << ",\"operator\":" << json(sqlServerScalarOperatorName(assignment.operation)) << ",\"range\":";
   range(out, assignment.variable.origin);

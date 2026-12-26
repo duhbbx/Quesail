@@ -73,8 +73,8 @@ struct ParserStmtHooks {
   void (*beforeWriteReturning)(Parser &, Statement &) = nullptr;
   void (*writeStatementTail)(Parser &, Statement &) = nullptr;
   bool (*setTransactionCharacteristicsAhead)(const Parser &) = nullptr;
-  bool (*dialectTransactionCharacteristic)(Parser &, TransactionSyntax &) = nullptr;
-  void (*noteTransactionOptions)(Parser &, const TransactionSyntax &) = nullptr;
+  bool (*dialectTransactionCharacteristic)(Parser &, ModelTransaction &) = nullptr;
+  void (*noteTransactionOptions)(Parser &, const ModelTransaction &) = nullptr;
   Statement (*refreshMaterializedView)(Parser &) = nullptr;
   void (*dmlTop)(Parser &, Statement &) = nullptr;
   void (*dialectInsertSourcePrefix)(Parser &, Statement &) = nullptr;

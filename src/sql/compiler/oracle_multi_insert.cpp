@@ -5,7 +5,7 @@ Statement Parser::oracleMultiInsert() {
   CstSpanGuard multiGuard(*this, cst::SyntaxKind::MultiInsertStatement, previous().range.begin);
   Statement result;
   result.kind = StatementKind::MultiInsert;
-  auto insert = std::make_shared<OracleMultiInsert>();
+  auto insert = std::make_shared<ModelOracleMultiInsert>();
   insert->first = eat("FIRST");
   const bool all = !insert->first && eat("ALL");
   std::size_t targets = 0;
@@ -20,8 +20,9 @@ Statement Parser::oracleMultiInsert() {
       auto &target = branch.targets.emplace_back();
       target.origin.begin = current().range.begin;
       expect("INTO");
-      target.table = referencedName(NameCompletionKind::Relation);
-      target.tableOrigin = {target.table.front().range.begin, target.table.back().range.end};
+      const auto rawTable = referencedName(NameCompletionKind::Relation);
+      target.table = canon(rawTable);
+      target.tableOrigin = {rawTable.front().range.begin, rawTable.back().range.end};
       if (cstRecorder_ && target.tableOrigin.end > target.tableOrigin.begin)
         cstRecorder_->recordSpan(cst::SyntaxKind::TableSourceNode, target.tableOrigin);
       if (target.table.size() > 2)
@@ -34,10 +35,11 @@ Statement Parser::oracleMultiInsert() {
           if (completion()) {
             nameCompletionProbe_->kind = NameCompletionKind::TableColumn;
             for (const auto &part : target.table)
-              nameCompletionProbe_->columnTable.push_back(canonicalIdentifier(context_.dialect,
-                  part.text, part.quoted));
+              nameCompletionProbe_->columnTable.push_back(part);
           }
-          target.columns.push_back(namePart());
+          const auto column = namePart();
+          target.columns.push_back(canon(column));
+          target.columnOrigins.push_back(column.range);
         } while (eat(","));
         expect(")");
       }

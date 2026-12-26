@@ -299,13 +299,6 @@ void Parser::postgresSchemaElements(ModelPgNamespace &ns, const ModelDdl &ddl) {
       throw ParseFailure{};
     }
   };
-  const auto checkOwner = [&](const QualifiedName &name) {
-    if (name.size() > 1 && !ddl.name.empty() && canon(name[name.size() - 2]) != ddl.name.front()) {
-      context_.report(DiagnosticCode::InvalidQueryShape, name[name.size() - 2].range,
-                      "embedded PostgreSQL schema objects must be created in the enclosing schema");
-      throw ParseFailure{};
-    }
-  };
   while (at("CREATE") || at("GRANT")) {
     checkStop(context_);
     if (ddl.ifNotExists) fail("CREATE SCHEMA IF NOT EXISTS cannot include embedded objects");
@@ -336,7 +329,7 @@ void Parser::postgresSchemaElements(ModelPgNamespace &ns, const ModelDdl &ddl) {
         const auto origin = isIndex && definition.parseOrigins
             ? definition.parseOrigins->indexedTable : definition.nameOrigin;
         checkCanonOwner(isIndex ? definition.indexedTable : definition.name, origin);
-      } else if (element.trigger) checkOwner(element.trigger->target);
+      } else if (element.trigger) checkCanonOwner(element.trigger->target, element.trigger->targetOrigin);
     }
     element.range = {start, previous().range.end};
     ns.elements.push_back(storeQuery(std::move(element)));

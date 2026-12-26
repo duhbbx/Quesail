@@ -504,7 +504,7 @@ void CockroachParser::lockingRead(SelectStatement &query) {
 bool CockroachParser::setTransactionCharacteristicsAhead() const {
   return at("SET") && at("TRANSACTION", 1);
 }
-void CockroachParser::noteTransactionOptions(const TransactionSyntax &control) {
+void CockroachParser::noteTransactionOptions(const ModelTransaction &control) {
   if (!completionNameAhead()) return;
   auto &site = *nameCompletionProbe_;
   site.cockroachTransactionOptions = true;
@@ -518,7 +518,7 @@ void CockroachParser::noteTransactionOptions(const TransactionSyntax &control) {
   if (!control.cockroachTimestamp && control.access != TransactionAccess::ReadWrite)
     site.keywords.emplace_back("AS OF SYSTEM TIME");
 }
-bool CockroachParser::dialectTransactionCharacteristic(TransactionSyntax &control) {
+bool CockroachParser::dialectTransactionCharacteristic(ModelTransaction &control) {
   const auto cstBegin = current().range.begin;
   if (at("AS")) {
     if (control.cockroachTimestamp)
@@ -630,7 +630,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
     CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DialectDataTransferStatement, current().range.begin);
     Statement stmt;
     stmt.kind = StatementKind::DialectDataTransfer;
-    DialectDataTransferSyntax ast;
+    ModelDialectDataTransfer ast;
     ast.kind = DialectDataTransferKind::DuckDbCopy;
     ast.isExport = true;
     ast.origin.begin = current().range.begin;
@@ -657,7 +657,7 @@ std::optional<Statement> CockroachParser::dialectStatement() {
     }
     ast.origin.end = previous().range.end;
     stmt.range = ast.origin;
-    stmt.setExt<DialectDataTransferSyntax>(std::move(ast));
+    stmt.setExt<ModelDialectDataTransfer>(std::move(ast));
     return stmt;
   }
   if (at("SET") && !setTransactionCharacteristicsAhead() &&

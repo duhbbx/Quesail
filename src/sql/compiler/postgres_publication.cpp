@@ -130,7 +130,7 @@ Statement PostgreSQLParser::postgresPublicationStatement() {
     fail("logical replication publications require PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
   Statement statement;
   statement.kind = StatementKind::PostgresPublication;
-  auto publication = std::make_shared<PgPublicationSyntax>();
+  auto publication = std::make_shared<ModelPgPublication>();
   statement.postgresPublication = publication;
   const bool create = eat("CREATE");
   const bool drop = !create && eat("DROP");
@@ -146,7 +146,7 @@ Statement PostgreSQLParser::postgresPublicationStatement() {
     if (!create && completionNameAhead()) nameCompletionProbe_->postgresReplicationObject = CatalogObjectKind::Publication;
     auto name = namePart();
     publication->nameOrigins.push_back(name.range);
-    publication->names.push_back(name);
+    publication->names.push_back(canon(name));
   } while (drop && eat(","));
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
@@ -180,11 +180,15 @@ Statement PostgreSQLParser::postgresPublicationStatement() {
       }
     } else if (eat("OWNER")) {
       publication->action = Action::Owner;
-      publication->owner = replicationOwner();
+      const auto ownerRef = replicationOwner();
+      publication->owner = BasicPgRoleReference<std::string>{
+          ownerRef.kind,
+          ownerRef.name ? std::optional<std::string>{canon(*ownerRef.name)} : std::nullopt,
+          ownerRef.origin};
     } else if (eat("RENAME")) {
       publication->action = Action::Rename;
       expect("TO");
-      publication->rename = namePart();
+      publication->rename = canon(namePart());
     } else fail("expected a PostgreSQL ALTER PUBLICATION operation");
   }
   publication->origin = {begin, previous().range.end};
@@ -211,7 +215,7 @@ BasicPgRoleReference<NamePart> PostgreSQLParser::replicationOwner() {
   return owner;
 }
 
-void PostgreSQLParser::publicationMembers(PgPublicationSyntax &publication, bool allowAll) {
+void PostgreSQLParser::publicationMembers(ModelPgPublication &publication, bool allowAll) {
   const auto suggest = [&](bool allOnly) {
     if (!completionNameAhead()) return;
     auto &words = nameCompletionProbe_->keywords;
@@ -285,7 +289,7 @@ void PostgreSQLParser::publicationMembers(PgPublicationSyntax &publication, bool
         if (eat("CURRENT_SCHEMA")) member.kind = MemberKind::CurrentSchema;
         else {
           member.kind = MemberKind::Schema;
-          member.name.push_back(namePart());
+          member.name.push_back(canon(namePart()));
         }
         member.origin = member.nameOrigin = {first, previous().range.end};
         if (!at(",") || at("TABLE", 1) || (at("TABLES", 1) && at("IN", 2))) break;
@@ -295,7 +299,7 @@ void PostgreSQLParser::publicationMembers(PgPublicationSyntax &publication, bool
   } while (eat(","));
 }
 
-void PostgreSQLParser::publicationTableList(std::vector<PgPublicationSyntax::Member> &members, bool excluded, bool removing) {
+void PostgreSQLParser::publicationTableList(std::vector<ModelPgPublication::Member> &members, bool excluded, bool removing) {
   for (;;) {
     syntaxNode();
     auto &member = members.emplace_back();
@@ -304,9 +308,10 @@ void PostgreSQLParser::publicationTableList(std::vector<PgPublicationSyntax::Mem
     const bool only = eat("ONLY");
     const bool grouped = only && eat("(");
     if (completionNameAhead()) nameCompletionProbe_->postgresReplicationObject = CatalogObjectKind::Table;
-    member.name = qualifiedName();
-    if (member.name.size() > 3) fail("too many PostgreSQL publication table qualifiers");
-    member.nameOrigin = {member.name.front().range.begin, member.name.back().range.end};
+    const auto rawName = qualifiedName();
+    if (rawName.size() > 3) fail("too many PostgreSQL publication table qualifiers");
+    member.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
+    member.name = canon(rawName);
     if (grouped) expect(")");
     if (only) member.inheritance = TableInheritance::Only;
     else if (eat("*")) member.inheritance = TableInheritance::IncludeDescendants;
@@ -317,10 +322,10 @@ void PostgreSQLParser::publicationTableList(std::vector<PgPublicationSyntax::Mem
       if (removing) maintenanceError(opening, "ALTER PUBLICATION DROP TABLE cannot include a column list");
       do {
         syntaxNode();
-        noteTableColumn(member.name);
+        noteTableColumn(rawName);
         const auto field = namePart();
         member.columnOrigins.push_back(field.range);
-        member.columns.push_back(field);
+        member.columns.push_back(canon(field));
       } while (eat(","));
       expect(")");
     }
@@ -336,8 +341,8 @@ void PostgreSQLParser::publicationTableList(std::vector<PgPublicationSyntax::Mem
         const QualifiedName *&active;
         const QualifiedName *previous;
         ~RestoreScope() { active = previous; }
-      } restore{postgresPublicationFilterTable_, std::exchange(postgresPublicationFilterTable_, &member.name)};
-      member.filter = expression();
+      } restore{postgresPublicationFilterTable_, std::exchange(postgresPublicationFilterTable_, &rawName)};
+      member.filter = ModelPgPublicationPredicate{0, expression()};
       expect(")");
     }
     member.origin = {begin, previous().range.end};
@@ -394,55 +399,30 @@ PgPublicationOptions PostgreSQLParser::publicationOptions() {
   return options;
 }
 
-std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, const PgPublicationSyntax &syntax,
+std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, const ModelPgPublication &syntax,
     const NameResolutionContext &names, const CatalogSnapshot *catalog,
     const std::function<QueryId(const Statement &)> &bindPredicate) {
-  auto model = std::make_shared<ModelPgPublication>();
-  model->action = syntax.action;
-  model->nameOrigins = syntax.nameOrigins;
-  model->origin = syntax.origin;
-  model->ifExists = syntax.ifExists;
-  model->dropBehavior = syntax.dropBehavior;
-  model->allTables = syntax.allTables;
-  model->allSequences = syntax.allSequences;
-  model->options = syntax.options;
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, part.text, part.quoted);
-  };
-  for (const auto &part : syntax.names) model->names.push_back(name(part));
-  if (syntax.rename) model->rename = name(*syntax.rename);
-  if (syntax.owner) {
-    model->owner = BasicPgRoleReference<std::string>{
-        syntax.owner->kind, syntax.owner->name ? std::optional<std::string>{name(*syntax.owner->name)} : std::nullopt,
-        syntax.owner->origin};
-  }
-  const bool hasSchema = std::any_of(syntax.members.begin(), syntax.members.end(),
+  auto model = std::make_shared<ModelPgPublication>(syntax);
+  const bool hasSchema = std::any_of(model->members.begin(), model->members.end(),
       [](const auto &member) { return member.kind != MemberKind::Table; });
-  const auto lowerMembers = [&](const auto &input, auto &output, bool excluded) {
-    for (const auto &source : input) {
+  const auto validateMembers = [&](auto &output, bool excluded) {
+    for (auto &member : output) {
       checkStop(c);
-      auto &member = output.emplace_back();
-      member.kind = source.kind;
-      member.origin = source.origin;
-      member.nameOrigin = source.nameOrigin;
-      member.columnOrigins = source.columnOrigins;
-      member.inheritance = source.inheritance;
-      for (const auto &part : source.name) member.name.push_back(name(part));
-      for (const auto &part : source.columns) member.columns.push_back(name(part));
       if (member.kind != MemberKind::Table) continue;
 
       std::optional<TableDefinition> catalogTable;
       const TableDefinition *table = nullptr;
-      if (source.filter) {
+      if (member.filter) {
         Statement scope;
-        scope.range = source.origin;
-        scope.where = *source.filter;
+        scope.range = member.origin;
+        scope.where = member.filter->expression;
         auto &relation = scope.relations.emplace_back();
-        relation.range = source.nameOrigin;
+        relation.range = member.nameOrigin;
         scope.from = 1;
         auto &target = scope.tables.emplace_back();
-        setTableName(target, c.dialect, source.name);
-        target.sourceRange = source.nameOrigin;
+        target.name = member.name;
+        target.sourceNameOrigin = member.nameOrigin;
+        target.sourceRange = member.nameOrigin;
         target.inheritance = TableInheritance::Only;
         const auto query = bindPredicate(scope);
         const auto &bound = c.model.at(query - 1);
@@ -465,10 +445,10 @@ std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, con
                    "exclude the root partitioned table instead of an individual partition");
         const bool partitioned = table->postgresPartitionStrategy &&
             table->postgresPartitionStrategy != PgPartitionStrategy::Unpartitioned;
-        if (partitioned && syntax.action == Action::Create &&
-            (!syntax.options || !syntax.options->viaPartitionRoot.value_or(false)) &&
-            (source.filter || !source.columns.empty()))
-          c.report(DiagnosticCode::InvalidQueryShape, source.origin,
+        if (partitioned && model->action == Action::Create &&
+            (!model->options || !model->options->viaPartitionRoot.value_or(false)) &&
+            (member.filter || !member.columns.empty()))
+          c.report(DiagnosticCode::InvalidQueryShape, member.origin,
                    "a partition-root filter or column list requires publish_via_partition_root");
       }
       if (member.columns.empty()) continue;
@@ -495,8 +475,8 @@ std::shared_ptr<const ModelPgPublication> lowerPgPublication(Compilation &c, con
       }
     }
   };
-  lowerMembers(syntax.members, model->members, false);
-  lowerMembers(syntax.exclusions, model->exclusions, true);
+  validateMembers(model->members, false);
+  validateMembers(model->exclusions, true);
   return model;
 }
 

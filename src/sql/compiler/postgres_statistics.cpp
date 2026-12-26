@@ -34,7 +34,7 @@ Statement Parser::postgresStatisticsStatement() {
   const auto objectName = [&] {
     auto name = qualifiedName();
     if (name.size() > 2) fail("a statistics object may have only a schema qualifier");
-    statistics.names.push_back(std::move(name));
+    statistics.names.push_back(canon(name));
   };
   if (create) {
     offer({"IF NOT EXISTS", "ON"});
@@ -99,7 +99,7 @@ Statement Parser::postgresStatisticsStatement() {
     if (wrapped) expect(")");
     if (only) source.inheritance = TableInheritance::Only;
     else if (eat("*")) source.inheritance = TableInheritance::IncludeDescendants;
-    statistics.relationAlias = alias(true);
+    if (const auto relationAlias = alias(true)) statistics.relationAlias = canon(*relationAlias);
     if (at(",") || at("JOIN") || at("LEFT") || at("RIGHT") || at("FULL") || at("INNER") || at("CROSS"))
       fail("CREATE STATISTICS accepts exactly one source relation");
     source.sourceRange.end = previous().range.end;
@@ -133,7 +133,7 @@ Statement Parser::postgresStatisticsStatement() {
     offer({"STATISTICS", "SCHEMA"});
     if (eat("SCHEMA")) {
       statistics.action = Action::SetSchema;
-      statistics.newName = namePart();
+      statistics.newName = canon(namePart());
     } else {
       expect("STATISTICS");
       statistics.action = Action::Target;
@@ -157,7 +157,7 @@ Statement Parser::postgresStatisticsStatement() {
   } else if (eat("RENAME")) {
     expect("TO");
     statistics.action = Action::Rename;
-    statistics.newName = namePart();
+    statistics.newName = canon(namePart());
   } else {
     expect("OWNER");
     expect("TO");
@@ -166,7 +166,7 @@ Statement Parser::postgresStatisticsStatement() {
     if (eat("CURRENT_ROLE")) statistics.owner.kind = Role::CurrentRole;
     else if (eat("CURRENT_USER")) statistics.owner.kind = Role::CurrentUser;
     else if (eat("SESSION_USER")) statistics.owner.kind = Role::SessionUser;
-    else statistics.owner.name = namePart();
+    else statistics.owner.name = canon(namePart());
   }
   if (statistics.ifExists && statistics.action != Action::Target)
     fail("ALTER STATISTICS IF EXISTS is available for setting the statistics target");

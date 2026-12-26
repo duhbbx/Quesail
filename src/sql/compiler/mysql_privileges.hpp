@@ -4,6 +4,6 @@
 namespace quesail::sql::compiler {
 bool mySqlPrivilegeName(std::string_view);
 std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>>
-lowerMySqlPrivilege(const Compilation &, const BasicMySqlPrivilegeChange<NamePart, QualifiedName> &);
+lowerMySqlPrivilege(const Compilation &, const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>> &);
 void validateMySqlPrivilege(Compilation &, const ModelStatement &, const CatalogSnapshot *);
 } // namespace quesail::sql::compiler

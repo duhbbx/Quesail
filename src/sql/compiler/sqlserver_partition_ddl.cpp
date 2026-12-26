@@ -64,12 +64,13 @@ Statement Parser::sqlServerPartitionDdl() {
   suggest({"FUNCTION", "SCHEME"});
   const bool scheme = eat("SCHEME");
   if (!scheme) expect("FUNCTION");
-  auto spec = std::make_shared<SqlServerPartitionSyntax>();
+  auto spec = std::make_shared<ModelSqlServerPartition>();
   if (!create && completionNameAhead())
     nameCompletionProbe_->sqlServerPartitionObject = scheme ? CatalogObjectKind::PartitionScheme
                                                             : CatalogObjectKind::PartitionFunction;
-  spec->name = namePart();
-  spec->nameOrigin = spec->name.range;
+  const auto rawName = namePart();
+  spec->name = canon(rawName);
+  spec->nameOrigin = rawName.range;
   const auto filegroup = [&] {
     if (current().kind != TokenKind::String) return namePart();
     const auto token = take();
@@ -87,7 +88,7 @@ Statement Parser::sqlServerPartitionDdl() {
     spec->action = PartitionAction::CreateFunction;
     expect("(");
     spec->parameterType = typeSpec();
-    if (eat("COLLATE")) spec->collation = namePart();
+    if (eat("COLLATE")) spec->collation = canon(namePart());
     expect(")");
     expect("AS");
     expect("RANGE");
@@ -111,7 +112,7 @@ Statement Parser::sqlServerPartitionDdl() {
     expect("AS");
     expect("PARTITION");
     if (completionNameAhead()) nameCompletionProbe_->sqlServerPartitionObject = CatalogObjectKind::PartitionFunction;
-    spec->function = namePart();
+    spec->function = canon(namePart());
     suggest({"ALL TO", "TO"});
     spec->allFilegroups = eat("ALL");
     expect("TO");
@@ -120,7 +121,7 @@ Statement Parser::sqlServerPartitionDdl() {
       syntaxNode();
       if (spec->filegroups.size() >= context_.options.limits.columnsPerQuery)
         fail("partition scheme filegroup list exceeds the analysis limit", DiagnosticCode::ResourceLimit);
-      spec->filegroups.push_back(filegroup());
+      spec->filegroups.push_back(canon(filegroup()));
     } while (eat(","));
     expect(")");
   } else if (alter && !scheme) {
@@ -137,7 +138,7 @@ Statement Parser::sqlServerPartitionDdl() {
     spec->action = PartitionAction::NextUsed;
     expect("NEXT");
     expect("USED");
-    if ((nameToken() && !at("GO")) || current().kind == TokenKind::String) spec->filegroups.push_back(filegroup());
+    if ((nameToken() && !at("GO")) || current().kind == TokenKind::String) spec->filegroups.push_back(canon(filegroup()));
   } else {
     spec->action = scheme ? PartitionAction::DropScheme : PartitionAction::DropFunction;
   }

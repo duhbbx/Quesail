@@ -290,7 +290,6 @@ template<class Name, class Qualified> struct BasicSpannerStream {
   bool guarded = false;
   SourceRange origin;
 };
-using SpannerStreamSyntax = BasicSpannerStream<NamePart, QualifiedName>;
 using ModelSpannerStream = BasicSpannerStream<std::string, std::vector<std::string>>;
 struct SpannerViewReference {
   std::string database, schema, relation;

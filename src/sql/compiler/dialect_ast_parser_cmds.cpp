@@ -93,7 +93,7 @@ std::vector<DialectRoutineParam> DialectAstParser::parseRoutineParameters(Parser
 Statement DialectAstParser::parseGrantRevoke(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectGrant;
-  DialectPrivilegeSyntax ast;
+  ModelDialectPrivilege ast;
   ast.origin.begin = p.current().range.begin;
 
   if (p.eat("GRANT")) ast.action = DialectPrivilegeAction::Grant;
@@ -131,7 +131,7 @@ Statement DialectAstParser::parseGrantRevoke(Parser &p) {
 
   if (p.eat("ON")) {
     if (p.eat("CLUSTER")) {
-      ast.onCluster = parseQualifiedTarget(p);
+      ast.onCluster = p.canon(parseQualifiedTarget(p));
     } else {
       const auto wAt = [&](std::size_t off) -> std::string {
         return (p.cursor_ + off < p.tokens_.size()) ? wordUpper(p.tokens_[p.cursor_ + off]) : std::string{};
@@ -146,9 +146,10 @@ Statement DialectAstParser::parseGrantRevoke(Parser &p) {
         ast.objectKeyword = std::move(canonical);
         for (std::size_t i = 0; i < consumed; ++i) p.take();
       }
-      ast.objectName = parseQualifiedTarget(p);
-      if (!ast.objectName.empty()) {
-        ast.objectOrigin = {ast.objectName.front().range.begin, ast.objectName.back().range.end};
+      const auto rawObjectName = parseQualifiedTarget(p);
+      if (!rawObjectName.empty()) {
+        ast.objectOrigin = {rawObjectName.front().range.begin, rawObjectName.back().range.end};
+        ast.objectName = p.canon(rawObjectName);
       }
     }
   }
@@ -189,7 +190,7 @@ Statement DialectAstParser::parseGrantRevoke(Parser &p) {
       ast.cascade = true;
     } else if (p.at("ON") && p.at("CLUSTER", 1)) {
       p.take(); p.take();
-      ast.onCluster = parseQualifiedTarget(p);
+      ast.onCluster = p.canon(parseQualifiedTarget(p));
     } else {
       auto more = parseStructuredClauses(p);
       ast.clauses.insert(ast.clauses.end(), more.begin(), more.end());
@@ -200,14 +201,14 @@ Statement DialectAstParser::parseGrantRevoke(Parser &p) {
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectGrantStatement, stmt.range);
-  stmt.setExt<DialectPrivilegeSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectPrivilege>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseMaintenance(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectMaintenance;
-  DialectMaintenanceSyntax ast;
+  ModelDialectMaintenance ast;
   ast.origin.begin = p.current().range.begin;
 
   if (p.eat("ANALYZE")) {
@@ -261,7 +262,7 @@ Statement DialectAstParser::parseMaintenance(Parser &p) {
     ast.origin.end = p.previous().range.end;
     stmt.range = ast.origin;
     if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectMaintenanceStatement, stmt.range);
-    stmt.setExt<DialectMaintenanceSyntax>(std::move(ast));
+    stmt.setExt<ModelDialectMaintenance>(std::move(ast));
     return stmt;
   }
 
@@ -275,14 +276,14 @@ Statement DialectAstParser::parseMaintenance(Parser &p) {
           p.at("FOR") || p.at(";") || p.current().kind == TokenKind::End) break;
       auto t = parseQualifiedTarget(p);
       if (t.empty()) break;
-      ast.targets.push_back(std::move(t));
+      ast.targets.push_back(p.canon(t));
     } while (p.eat(","));
   }
 
   while (p.current().kind != TokenKind::End && !p.at(";")) {
     if (p.at("ON") && p.at("CLUSTER", 1)) {
       p.take(); p.take();
-      ast.onCluster = parseQualifiedTarget(p);
+      ast.onCluster = p.canon(parseQualifiedTarget(p));
     } else if (p.eat("SYNC")) {
       ast.sync = true;
     } else if (p.at("COMPUTE") && p.at("STATISTICS", 1)) {
@@ -298,14 +299,14 @@ Statement DialectAstParser::parseMaintenance(Parser &p) {
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectMaintenanceStatement, stmt.range);
-  stmt.setExt<DialectMaintenanceSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectMaintenance>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseSession(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectSession;
-  DialectSessionSyntax ast;
+  ModelDialectSession ast;
   ast.origin.begin = p.current().range.begin;
 
   if (p.eat("ALTER") && p.eat("SESSION")) {
@@ -365,7 +366,7 @@ Statement DialectAstParser::parseSession(Parser &p) {
   }
 
   if (ast.command != DialectSessionCommand::Attach) {
-    ast.target = parseQualifiedTarget(p);
+    ast.target = p.canon(parseQualifiedTarget(p));
   }
   if ((p.eat("=") || p.eat("TO")) && p.current().kind != TokenKind::End && !p.at(";")) {
     ast.assignedValue = p.at("(") ? collectParenText(p) : tokenText(p.take());
@@ -374,14 +375,14 @@ Statement DialectAstParser::parseSession(Parser &p) {
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectSessionStatement, stmt.range);
-  stmt.setExt<DialectSessionSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectSession>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseDataTransfer(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectDataTransfer;
-  DialectDataTransferSyntax ast;
+  ModelDialectDataTransfer ast;
   ast.origin.begin = p.current().range.begin;
 
   if (p.eat("LOAD")) {
@@ -404,13 +405,13 @@ Statement DialectAstParser::parseDataTransfer(Parser &p) {
     }
     p.eat("INTO");
     p.eat("TABLE");
-    ast.target = parseQualifiedTarget(p);
+    ast.target = p.canon(parseQualifiedTarget(p));
     auto more = parseStructuredClauses(p);
     ast.options.insert(ast.options.end(), more.begin(), more.end());
     ast.origin.end = p.previous().range.end;
     stmt.range = ast.origin;
     if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDataTransferStatement, stmt.range);
-    stmt.setExt<DialectDataTransferSyntax>(std::move(ast));
+    stmt.setExt<ModelDialectDataTransfer>(std::move(ast));
     return stmt;
   }
 
@@ -418,7 +419,7 @@ Statement DialectAstParser::parseDataTransfer(Parser &p) {
   if (p.eat("INTO")) {
     ast.kind = DialectDataTransferKind::SnowflakeCopyInto;
     if (p.current().kind == TokenKind::String) ast.targetUri = p.take().value;
-    else ast.target = parseQualifiedTarget(p);
+    else ast.target = p.canon(parseQualifiedTarget(p));
     if (p.eat("FROM")) {
       if (p.current().kind == TokenKind::String) ast.sourceUri = p.take().value;
       else if (p.at("(")) {
@@ -448,7 +449,7 @@ Statement DialectAstParser::parseDataTransfer(Parser &p) {
       q.value = collectParenText(p);
       ast.options.push_back(std::move(q));
     } else {
-      ast.target = parseQualifiedTarget(p);
+      ast.target = p.canon(parseQualifiedTarget(p));
     }
     if (p.eat("TO")) {
       ast.isExport = true;
@@ -463,14 +464,14 @@ Statement DialectAstParser::parseDataTransfer(Parser &p) {
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDataTransferStatement, stmt.range);
-  stmt.setExt<DialectDataTransferSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectDataTransfer>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseExtendedInsert(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectDml;
-  DialectDmlSyntax ast;
+  ModelDialectDml ast;
   ast.origin.begin = p.current().range.begin;
 
   p.eat("INSERT");
@@ -486,15 +487,20 @@ Statement DialectAstParser::parseExtendedInsert(Parser &p) {
       if (p.current().kind == TokenKind::String) ast.directoryPath = p.take().value;
     } else {
       p.eat("TABLE");
-      ast.target = parseQualifiedTarget(p);
+      const auto rawTarget = parseQualifiedTarget(p);
+      if (!rawTarget.empty()) {
+        ast.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+        ast.target = p.canon(rawTarget);
+      }
     }
   } else if (p.eat("INTO")) {
     ast.kind = DialectDmlKind::InsertPartition;
     p.eat("TABLE");
-    ast.target = parseQualifiedTarget(p);
-  }
-  if (!ast.target.empty()) {
-    ast.targetOrigin = {ast.target.front().range.begin, ast.target.back().range.end};
+    const auto rawTarget = parseQualifiedTarget(p);
+    if (!rawTarget.empty()) {
+      ast.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+      ast.target = p.canon(rawTarget);
+    }
   }
   while (p.current().kind != TokenKind::End && !p.at(";")) {
     if (p.at("BY") && p.at("NAME", 1)) {
@@ -520,14 +526,14 @@ Statement DialectAstParser::parseExtendedInsert(Parser &p) {
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDmlStatement, stmt.range);
-  stmt.setExt<DialectDmlSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectDml>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseExtendedUpdate(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectDml;
-  DialectDmlSyntax ast;
+  ModelDialectDml ast;
   ast.kind = DialectDmlKind::UpdateRemoteSource;
   ast.origin.begin = p.current().range.begin;
   p.eat("UPDATE");
@@ -546,34 +552,35 @@ Statement DialectAstParser::parseExtendedUpdate(Parser &p) {
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDmlStatement, stmt.range);
-  stmt.setExt<DialectDmlSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectDml>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseDialectDelete(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectDml;
-  DialectDmlSyntax ast;
+  ModelDialectDml ast;
   ast.kind = DialectDmlKind::DeleteOnCluster;
   ast.origin.begin = p.current().range.begin;
   p.eat("DELETE");
   p.eat("FROM");
-  ast.target = parseQualifiedTarget(p);
-  if (!ast.target.empty()) {
-    ast.targetOrigin = {ast.target.front().range.begin, ast.target.back().range.end};
+  const auto rawTarget = parseQualifiedTarget(p);
+  if (!rawTarget.empty()) {
+    ast.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+    ast.target = p.canon(rawTarget);
   }
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDmlStatement, stmt.range);
-  stmt.setExt<DialectDmlSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectDml>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseDynamicExec(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectDynamicExec;
-  DialectDynamicExecSyntax ast;
+  ModelDialectDynamicExec ast;
   ast.origin.begin = p.current().range.begin;
   p.eat("EXECUTE");
   p.eat("IMMEDIATE");
@@ -592,7 +599,7 @@ Statement DialectAstParser::parseDynamicExec(Parser &p) {
     do {
       auto t = parseQualifiedTarget(p);
       if (t.empty()) break;
-      ast.intoTargets.push_back(std::move(t));
+      ast.intoTargets.push_back(p.canon(t));
     } while (p.eat(","));
   }
   if (p.eat("USING")) {
@@ -618,14 +625,14 @@ Statement DialectAstParser::parseDynamicExec(Parser &p) {
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectDynamicExecStatement, stmt.range);
-  stmt.setExt<DialectDynamicExecSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectDynamicExec>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseDialectExplain(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectExplain;
-  DialectExplainSyntax ast;
+  ModelDialectExplain ast;
   ast.origin.begin = p.current().range.begin;
 
   if (p.eat("DESCRIBE") || p.eat("DESC")) {
@@ -643,22 +650,22 @@ Statement DialectAstParser::parseDialectExplain(Parser &p) {
   }
   if (ast.isDescribe && (p.at("TABLE") || p.at("DATABASE") || p.at("SCHEMA") || p.at("FUNCTION"))) {
     ast.targetKeyword = wordUpper(p.take());
-    ast.target = parseQualifiedTarget(p);
+    ast.target = p.canon(parseQualifiedTarget(p));
   } else if (ast.isDescribe && isWordLike(p.current()) && !p.at("SELECT") && !p.at("WITH")) {
-    ast.target = parseQualifiedTarget(p);
+    ast.target = p.canon(parseQualifiedTarget(p));
   }
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectExplainStatement, stmt.range);
-  stmt.setExt<DialectExplainSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectExplain>(std::move(ast));
   return stmt;
 }
 
 Statement DialectAstParser::parseRoutineBlock(Parser &p, bool isPackage) {
   Statement stmt;
   stmt.kind = StatementKind::RoutineBlock;
-  DialectRoutineSyntax ast;
+  ModelDialectRoutine ast;
   ast.origin.begin = p.current().range.begin;
 
   if (p.at("DECLARE")) {
@@ -681,13 +688,16 @@ Statement DialectAstParser::parseRoutineBlock(Parser &p, bool isPackage) {
       ast.kind = DialectRoutineKind::Trigger;
     }
     if (p.at("IF") && p.at("EXISTS", 1)) { p.take(); p.take(); ast.ifExists = true; }
-    ast.name = parseQualifiedTarget(p);
-    if (!ast.name.empty()) ast.nameOrigin = {ast.name.front().range.begin, ast.name.back().range.end};
+    const auto rawName = parseQualifiedTarget(p);
+    if (!rawName.empty()) {
+      ast.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
+      ast.name = p.canon(rawName);
+    }
     while (p.current().kind != TokenKind::End && !p.at(";")) p.take();
     ast.origin.end = p.previous().range.end;
     stmt.range = ast.origin;
     if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::RoutineBlockStatement, stmt.range);
-    stmt.setExt<DialectRoutineSyntax>(std::move(ast));
+    stmt.setExt<ModelDialectRoutine>(std::move(ast));
     return stmt;
   } else if (p.at("CREATE") || p.at("ALTER")) {
     ast.action = DialectRoutineAction::Create;
@@ -705,8 +715,11 @@ Statement DialectAstParser::parseRoutineBlock(Parser &p, bool isPackage) {
       ast.kind = DialectRoutineKind::Trigger;
     }
     if (p.at("IF") && p.at("NOT", 1) && p.at("EXISTS", 2)) { p.take(); p.take(); p.take(); }
-    ast.name = parseQualifiedTarget(p);
-    if (!ast.name.empty()) ast.nameOrigin = {ast.name.front().range.begin, ast.name.back().range.end};
+    const auto rawName = parseQualifiedTarget(p);
+    if (!rawName.empty()) {
+      ast.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
+      ast.name = p.canon(rawName);
+    }
     if (p.at("(")) ast.parameters = parseRoutineParameters(p);
     if (p.eat("RETURN") || p.eat("RETURNS")) {
       std::string prev;
@@ -817,7 +830,7 @@ Statement DialectAstParser::parseRoutineBlock(Parser &p, bool isPackage) {
   stmt.range = ast.origin;
   if (p.cstRecorder_ && !recordedBeginEnd && stmt.range.end > stmt.range.begin)
     p.cstRecorder_->recordSpan(cst::SyntaxKind::RoutineBlockStatement, stmt.range);
-  stmt.setExt<DialectRoutineSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectRoutine>(std::move(ast));
   return stmt;
 }
 

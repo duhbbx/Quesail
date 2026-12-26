@@ -187,7 +187,7 @@ void assignments(std::ostream &out, const std::vector<Assignment> &values);
 void rows(std::ostream &out, const std::vector<std::vector<ExprId>> &values);
 void ksqlDurationJson(std::ostream &out, const char *field, const KsqlDuration &value);
 void ksqlJoinJson(std::ostream &out, const std::shared_ptr<const KsqlJoinWindow> &window);
-void sqlServerAssignmentJson(std::ostream &out, const SqlServerScalarAssignment &assignment, ExprId value);
+void sqlServerAssignmentJson(std::ostream &out, const ModelSqlServerScalarAssignment &assignment, ExprId value);
 void tiDbAdvisorJson(std::ostream &out, const std::shared_ptr<const TiDbIndexAdvisor> &advisor);
 void fabricWarehouseSnapshotJson(std::ostream &out, const std::shared_ptr<const FabricWarehouseSnapshot> &snapshot);
 void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain> &explain, QueryId query);

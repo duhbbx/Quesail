@@ -555,7 +555,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::SpannerChangeStreamStatement, begin);
   expect("CHANGE");
   expect("STREAM");
-  auto stream = std::make_shared<SpannerStreamSyntax>();
+  auto stream = std::make_shared<ModelSpannerStream>();
   stream->action = create ? SpannerStreamAction::Create : SpannerStreamAction::Drop;
   if ((create || drop) && eat("IF")) {
     if (create) expect("NOT");
@@ -564,7 +564,7 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
   }
   if (completionNameAhead() && (create || drop) && !stream->guarded)
     nameCompletionProbe_->keywords.emplace_back(create ? "IF NOT EXISTS" : "IF EXISTS");
-  stream->name = create ? qualifiedName() : referencedName(NameCompletionKind::SpannerChangeStream);
+  stream->name = canon(create ? qualifiedName() : referencedName(NameCompletionKind::SpannerChangeStream));
   const auto tracking = [&] {
     if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("ALL");
     if (eat("ALL")) {
@@ -576,20 +576,15 @@ std::optional<Statement> Parser::spannerChangeStreamStatement() {
       syntaxNode();
       auto &target = stream->targets.emplace_back();
       target.origin.begin = current().range.begin;
-      target.table = referencedName(NameCompletionKind::SpannerStreamRelation);
+      target.table = canon(referencedName(NameCompletionKind::SpannerStreamRelation));
       if (eat("(")) {
         auto &columns = target.columns.emplace();
         if (!eat(")")) {
           do {
             syntaxNode();
             noteTableColumn(target.table);
-            if (completionNameAhead()) {
-              auto &selected = nameCompletionProbe_->spannerStreamSelectedColumns.emplace();
-              for (const auto &column : columns)
-                selected.push_back(canonicalIdentifier(context_.dialect,
-                    column.text, column.quoted));
-            }
-            columns.push_back(namePart());
+            if (completionNameAhead()) nameCompletionProbe_->spannerStreamSelectedColumns = columns;
+            columns.push_back(canon(namePart()));
           } while (eat(","));
           expect(")");
         }
@@ -1272,17 +1267,9 @@ std::optional<TableDefinition> findSpannerGoogleRelation(const CatalogSnapshot &
   return std::move(match);
 }
 
-ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamSyntax &syntax,
+ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const ModelSpannerStream &syntax,
                                            const NameResolutionContext &names, const CatalogSnapshot *catalog) {
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, part.text, part.quoted);
-  };
   const bool postgres = c.options.extension == SqlExtension::SpannerPostgres;
-  const auto qualified = [&](const QualifiedName &parts) {
-    std::vector<std::string> result;
-    for (const auto &part : parts) result.push_back(name(part));
-    return result;
-  };
   const auto equal = [&](std::string_view a, std::string_view b) {
     return postgres ? a == b : asciiUpper(a) == asciiUpper(b);
   };
@@ -1292,7 +1279,7 @@ ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamS
                     : findSpannerGoogleRelation(*catalog, context, target, [&] { checkStop(c); });
   };
   ModelSpannerStream result;
-  result.name = qualified(syntax.name);
+  result.name = syntax.name;
   result.action = syntax.action;
   result.tracking = syntax.tracking;
   result.guarded = syntax.guarded;
@@ -1305,21 +1292,21 @@ ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamS
   const bool skipped = defaultSchema && result.action == SpannerStreamAction::Create && result.guarded &&
       catalog && catalog->current() && catalog->hasSpannerChangeStream(streamContext, result.name);
   if (!defaultSchema)
-    c.report(DiagnosticCode::InvalidQueryShape, syntax.name.front().range,
+    c.report(DiagnosticCode::InvalidQueryShape, syntax.origin,
              postgres ? "Spanner change streams must use the public schema" : "Spanner GoogleSQL change streams use an unqualified name");
   else if (!postgres && std::count_if(result.name.back().begin(), result.name.back().end(),
       [](unsigned char ch) { return (ch & 0xc0u) != 0x80u; }) > 118)
-    c.report(DiagnosticCode::InvalidQueryShape, syntax.name.back().range,
+    c.report(DiagnosticCode::InvalidQueryShape, syntax.origin,
              "Spanner GoogleSQL change stream names are limited to 118 characters");
   else if (result.action == SpannerStreamAction::Create && !skipped && catalog && catalog->current() &&
            lookup(streamContext, result.name))
-    c.report(DiagnosticCode::DuplicateAlias, syntax.name.back().range,
+    c.report(DiagnosticCode::DuplicateAlias, syntax.origin,
              "Spanner change stream name conflicts with a relation: " + result.name.back());
   std::set<std::vector<std::string>> seenTables;
   for (const auto &input : syntax.targets) {
     checkStop(c);
     auto &target = result.targets.emplace_back();
-    target.table = qualified(input.table);
+    target.table = input.table;
     target.origin = input.origin;
     const auto table = skipped ? std::optional<TableDefinition>{} : lookup(names, target.table);
     auto identity = target.table;
@@ -1347,22 +1334,22 @@ ModelSpannerStream lowerSpannerChangeStream(Compilation &c, const SpannerStreamS
     std::set<std::string> seenColumns;
     for (const auto &part : *input.columns) {
       checkStop(c);
-      auto &column = columns.emplace_back(name(part));
+      auto &column = columns.emplace_back(part);
       if (!skipped && !seenColumns.insert(column).second)
-        c.report(DiagnosticCode::DuplicateAlias, part.range, "duplicate Spanner change stream column: " + column);
+        c.report(DiagnosticCode::DuplicateAlias, input.origin, "duplicate Spanner change stream column: " + column);
       if (!table) continue;
       const auto field = std::find_if(table->columns.begin(), table->columns.end(), [&](const auto &candidate) {
         return equal(candidate.name, column);
       });
       if (field != table->columns.end() && !postgres) column = field->name;
       if (table->complete && field == table->columns.end())
-        c.report(DiagnosticCode::UnknownColumn, part.range, "Spanner change stream column not found: " + column);
+        c.report(DiagnosticCode::UnknownColumn, input.origin, "Spanner change stream column not found: " + column);
       if (std::any_of(table->primaryKey.begin(), table->primaryKey.end(),
                      [&](const auto &key) { return equal(key, column); }))
-        c.report(DiagnosticCode::InvalidQueryShape, part.range,
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin,
                  "Spanner change streams track primary keys automatically: " + column);
       else if (field != table->columns.end() && postgresGeneratedColumn(field->postgresGenerated))
-        c.report(DiagnosticCode::InvalidQueryShape, part.range,
+        c.report(DiagnosticCode::InvalidQueryShape, input.origin,
                  "Spanner change streams cannot explicitly track this generated column: " + column);
     }
   }

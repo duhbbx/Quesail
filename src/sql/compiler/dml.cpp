@@ -1045,9 +1045,9 @@ void Parser::dmlTail(Statement &s, bool allowLimit) {
           fail("GLOBAL requires a cursor name, not a cursor variable");
         const auto variable = take();
         clause.kind = Kind::Variable;
-        clause.name = {variable.value, false, variable.range};
+        clause.name = canonicalIdentifier(context_.dialect, variable.value, false);
       } else {
-        clause.name = namePart();
+        clause.name = canon(namePart());
       }
       clause.origin = {begin, previous().range.end};
       if (at("AND") || at("OR"))

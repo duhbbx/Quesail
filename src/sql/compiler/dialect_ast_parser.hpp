@@ -34,7 +34,7 @@ struct DialectAstParser {
   static std::string collectParenText(Parser &p);
   static std::vector<std::pair<std::string, std::string>> parseOptionEntries(Parser &p);
   static std::string tokenText(const Token &tok);
-  static bool tryMatchPrefixModifier(Parser &p, DialectAdminDdlSyntax &ast);
+  static bool tryMatchPrefixModifier(Parser &p, ModelDialectAdminDdl &ast);
   static std::vector<DialectRoutineParam> parseRoutineParameters(Parser &p);
 };
 

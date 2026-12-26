@@ -312,7 +312,6 @@ template<class Name, class Qualified> struct BasicPgExtension {
   bool hasExistenceGuard = false, cascade = false;
   SourceRange origin;
 };
-using PgExtensionSyntax = BasicPgExtension<NamePart, QualifiedName>;
 using ModelPgExtension = BasicPgExtension<std::string, std::vector<std::string>>;
 enum class PgPrivilege { All, Select, Insert, Update, Delete, Truncate, References, Trigger, Maintain,
                          Usage, Create, Connect, Temporary, Execute, Set, AlterSystem };
@@ -344,7 +343,6 @@ template<class Name, class Qualified> struct BasicPgEventTrigger : PgEventTrigge
   std::optional<Name> rename;
   std::optional<BasicPgRoleReference<Name>> owner;
 };
-using PgEventTriggerSyntax = BasicPgEventTrigger<NamePart, QualifiedName>;
 using ModelPgEventTrigger = BasicPgEventTrigger<std::string, std::vector<std::string>>;
 std::string_view postgresEventTriggerEventName(PgEventTriggerEvent);
 enum class PgForeignDataAction { Create, Alter, Drop, Import };
@@ -365,7 +363,6 @@ template<class Name, class Qualified> struct BasicPgForeignData : PgForeignDataO
   std::vector<Name> tables;
   std::optional<Qualified> handler, validator, connection;
 };
-using PgForeignDataSyntax = BasicPgForeignData<NamePart, QualifiedName>;
 using ModelPgForeignData = BasicPgForeignData<std::string, std::vector<std::string>>;
 template<class Name, class Qualified> struct BasicPgForeignTable {
   std::optional<Name> server; // DROP FOREIGN TABLE has no server clause.
@@ -411,7 +408,6 @@ template<class Name, class Qualified, class Predicate> struct BasicPgPublication
   DropBehavior dropBehavior = DropBehavior::Default;
   SourceRange origin;
 };
-using PgPublicationSyntax = BasicPgPublication<NamePart, QualifiedName, ExprId>;
 using ModelPgPublication = BasicPgPublication<std::string, std::vector<std::string>, ModelPgPublicationPredicate>;
 enum class PgSubscriptionAction {
   Create, Drop, Connection, Server, SetPublications, AddPublications, DropPublications,
@@ -447,7 +443,6 @@ template<class Name> struct BasicPgSubscription {
   bool ifExists = false;
   DropBehavior dropBehavior = DropBehavior::Default;
 };
-using PgSubscriptionSyntax = BasicPgSubscription<NamePart>;
 using ModelPgSubscription = BasicPgSubscription<std::string>;
 enum class PgRoleAction { Create, Alter, Rename, Drop, Configure, AddMembers, DropMembers };
 enum class PgRoleSpelling { Role, User, Group };
@@ -510,7 +505,6 @@ template<class Name> struct BasicPgRole {
   bool all = false, ifExists = false;
   SourceRange origin;
 };
-using PgRoleSyntax = BasicPgRole<NamePart>;
 using ModelPgRole = BasicPgRole<std::string>;
 template <class Name, class Qualified> struct BasicPgPrivilegeChange {
   struct Privilege {
@@ -590,7 +584,6 @@ template<class Name, class Qualified> struct BasicSqlServerPartitionCommand {
   bool allFilegroups = false;
   SourceRange origin, nameOrigin;
 };
-using SqlServerPartitionSyntax = BasicSqlServerPartitionCommand<NamePart, QualifiedName>;
 using ModelSqlServerPartition = BasicSqlServerPartitionCommand<std::string, std::vector<std::string>>;
 template<class Name> struct BasicSqlServerTablePlacement {
   Name dataSpace;

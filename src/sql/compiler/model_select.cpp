@@ -64,7 +64,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       scalarDeclarationNames.clear();
       if (s.sqlServerScalarDeclarations)
         for (const auto &declaration : *s.sqlServerScalarDeclarations) {
-          const auto &variable = declaration.variable;
+          const auto &variable = declaration.binding.variable;
           if (!scalarDeclarationNames.insert(scalarNameKey(variable.name)).second)
             c.report(DiagnosticCode::DuplicateAlias, variable.origin,
                      "SQL Server variable is already declared in this statement: " + variable.name);
@@ -77,18 +77,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.transactionEffect = s.sqlAnywhereSetting->temporary ? TransactionEffect::NonTransactionalWithoutCommit
                                                             : TransactionEffect::ImplicitCommit;
     if (s.sqlAnywhereVariable) {
-      const auto &syntax = *s.sqlAnywhereVariable;
-      auto &variable = m.sqlAnywhereVariable.emplace();
-      variable.action = syntax.action;
-      variable.name = qualified(c, syntax.name);
-      variable.database = syntax.database;
-      variable.replace = syntax.replace;
-      variable.existenceGuard = syntax.existenceGuard;
-      variable.origin = syntax.origin;
-      variable.nameOrigin = syntax.nameOrigin;
-      if (syntax.type)
-        variable.type = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(*syntax.type);
-      m.transactionEffect = syntax.database && syntax.action != SqlAnywhereVariableAction::Assign
+      const auto &variable = *s.sqlAnywhereVariable;
+      m.sqlAnywhereVariable = variable;
+      m.transactionEffect = variable.database && variable.action != SqlAnywhereVariableAction::Assign
           ? TransactionEffect::ImplicitCommit : TransactionEffect::NonTransactionalWithoutCommit;
     }
     m.ksqlQuery = s.ksqlQuery;
@@ -112,6 +103,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     if (s.sqlServerScalarDeclarations) {
       auto declarations = std::make_shared<std::vector<ModelSqlServerScalarDeclaration>>();
+      declarations->reserve(s.sqlServerScalarDeclarations->size());
       for (std::size_t i = 0; i < s.sqlServerScalarDeclarations->size(); ++i) {
         const auto &syntax = s.sqlServerScalarDeclarations->at(i);
         auto type = syntax.type;
@@ -131,7 +123,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                    "a declared table variable cannot have a scalar initializer");
         if (tableType && (!type.arguments.empty() || !type.modifiers.empty()))
           c.report(DiagnosticCode::InvalidQueryShape, type.origin, "a table type takes no type arguments");
-        declarations->push_back({{syntax.variable, std::make_shared<const SqlType>(std::move(resolved.type))},
+        declarations->push_back({{syntax.binding.variable, std::make_shared<const SqlType>(std::move(resolved.type))},
                                  std::move(type), std::move(tableType)});
       }
       m.sqlServerScalarDeclarations = std::move(declarations);
@@ -149,20 +141,11 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     m.catalogChecked = catalog && catalog->current() && !tiDbHistoricalRead(m.context.tiDbReadContext) &&
         !m.context.cockroachHistoricalRead && !s.oracleRoutineLink && !s.oracleCloseLink;
     if (s.dorisIndexPolicy) {
-      const auto &in = *s.dorisIndexPolicy;
       auto policy = std::make_shared<ModelDorisIndexPolicy>();
-      policy->listing = in.listing;
-      policy->name = in.name.text;
-      policy->guarded = in.guarded;
-      policy->origin = in.origin;
-      policy->kindRange = in.kindRange;
-      policy->nameRange = in.nameRange;
-      policy->propertiesRange = in.propertiesRange;
-      chargeColumns(in.properties.size());
-      policy->properties = in.properties;
-      policy->propertyRanges = in.propertyRanges;
+      static_cast<BasicDorisIndexPolicy<std::string> &>(*policy) = *s.dorisIndexPolicy;
+      chargeColumns(policy->properties.size());
       if (!policy->validFor(s.kind, c.options.extension))
-        c.report(DiagnosticCode::InvalidQueryShape, in.origin, "倒排索引组件与操作不匹配");
+        c.report(DiagnosticCode::InvalidQueryShape, policy->origin, "倒排索引组件与操作不匹配");
       else if (s.kind == StatementKind::DorisCreateIndexPolicy)
         detail::lowerDorisPipeline(c, *policy, m.catalogChecked ? catalog : nullptr, [&] { chargeColumns(1); });
       m.dorisIndexPolicy = std::move(policy);
@@ -171,26 +154,17 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
     if (s.dorisIndexBuild) {
-      const auto &in = *s.dorisIndexBuild;
       auto build = std::make_shared<ModelDorisIndexBuild>();
-      build->table = qualified(c, in.table);
-      if (in.index) build->index = identifier(c, *in.index);
-      build->tableRange = in.tableRange;
-      build->indexRange = in.indexRange;
-      build->selectorRange = in.selectorRange;
-      build->origin = in.origin;
-      build->jobs = in.jobs;
-      build->partitions = in.partitions;
-      build->temporary = in.temporary;
+      static_cast<BasicDorisIndexBuild<std::string> &>(*build) = *s.dorisIndexBuild;
       if (!build->validFor(s.kind, c.options.extension))
-        c.report(DiagnosticCode::InvalidQueryShape, in.origin, "索引构建任务与目标方言或选择范围不匹配");
+        c.report(DiagnosticCode::InvalidQueryShape, build->origin, "索引构建任务与目标方言或选择范围不匹配");
       else if (m.catalogChecked) {
         const auto table = catalog->findTable(names, build->table);
         const bool complete = catalog->tableLookupComplete(names, build->table);
         if (!table && complete)
-          c.report(DiagnosticCode::UnknownTable, in.tableRange, "找不到索引构建所属的表");
+          c.report(DiagnosticCode::UnknownTable, build->tableRange, "找不到索引构建所属的表");
         else if (table && table->kindKnown && table->kind == ObjectKind::View && complete)
-          c.report(DiagnosticCode::InvalidQueryShape, in.tableRange, "普通视图不能作为索引构建目标");
+          c.report(DiagnosticCode::InvalidQueryShape, build->tableRange, "普通视图不能作为索引构建目标");
         if (build->index) {
           build->keyColumns = catalog->tableIndexKeys(names, build->table, *build->index);
           chargeColumns(build->keyColumns.size());
@@ -225,29 +199,23 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
     }
     if (s.postgresCluster) {
-      const auto &syntax = *s.postgresCluster;
-      auto cluster = std::make_shared<ModelPgCluster>();
-      cluster->table = qualified(c, syntax.table);
-      cluster->tableOrigin = syntax.tableOrigin;
-      if (syntax.index) cluster->index = identifier(c, *syntax.index);
-      cluster->verbose = syntax.verbose;
-      cluster->parenthesizedOptions = syntax.parenthesizedOptions;
+      auto cluster = std::make_shared<ModelPgCluster>(*s.postgresCluster);
       if (cluster->table.size() == 3 && !names.database.empty() && cluster->table.front() != names.database)
-        c.report(DiagnosticCode::InvalidQueryShape, syntax.tableOrigin, "CLUSTER can only target the current database");
+        c.report(DiagnosticCode::InvalidQueryShape, cluster->tableOrigin, "CLUSTER can only target the current database");
       if (!cluster->table.empty() && catalog && catalog->current()) {
         const auto table = catalog->findTable(names, cluster->table);
         if (!table && catalog->tableLookupComplete(names, cluster->table))
-          c.report(DiagnosticCode::UnknownTable, syntax.tableOrigin, "unknown PostgreSQL CLUSTER relation");
+          c.report(DiagnosticCode::UnknownTable, cluster->tableOrigin, "unknown PostgreSQL CLUSTER relation");
         if (table && table->kindKnown && table->kind != ObjectKind::Table && table->kind != ObjectKind::MaterializedView)
-          c.report(DiagnosticCode::InvalidQueryShape, syntax.tableOrigin, "CLUSTER requires a table or materialized view");
+          c.report(DiagnosticCode::InvalidQueryShape, cluster->tableOrigin, "CLUSTER requires a table or materialized view");
         cluster->partitioned = table && table->postgresPartitionStrategy &&
             table->postgresPartitionStrategy != PgPartitionStrategy::Unpartitioned;
         if (cluster->partitioned) {
           if (!c.options.postgresAtLeast(15))
-            c.report(DiagnosticCode::UnsupportedVersion, syntax.tableOrigin,
+            c.report(DiagnosticCode::UnsupportedVersion, cluster->tableOrigin,
                      "CLUSTER on a partitioned table requires PostgreSQL 15 or later");
           else if (!cluster->index)
-            c.report(DiagnosticCode::InvalidQueryShape, syntax.tableOrigin,
+            c.report(DiagnosticCode::InvalidQueryShape, cluster->tableOrigin,
                      "CLUSTER on a partitioned table requires USING an index");
         }
       }
@@ -263,37 +231,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           ? TransactionEffect::ForbiddenInTransaction : TransactionEffect::TransactionalDdl;
     }
     if (s.postgresExtension) {
-      const auto &syntax = *s.postgresExtension;
-      auto edit = std::make_shared<ModelPgExtension>();
-      edit->action = syntax.action;
-      edit->dropBehavior = syntax.dropBehavior;
-      edit->hasExistenceGuard = syntax.hasExistenceGuard;
-      edit->cascade = syntax.cascade;
-      edit->origin = syntax.origin;
-      edit->version = syntax.version;
-      for (const auto &name : syntax.names) edit->names.push_back(identifier(c, name));
-      if (syntax.schema) edit->schema = identifier(c, *syntax.schema);
-      if (syntax.member) {
-        const auto &source = *syntax.member;
-        auto &member = edit->member.emplace();
-        member.kind = source.kind;
-        member.origin = source.origin;
-        member.name = qualified(c, source.name);
-        if (source.accessMethod) member.accessMethod = identifier(c, *source.accessMethod);
-        if (source.language) member.language = identifier(c, *source.language);
-        if (source.sourceType) member.sourceType = *source.sourceType;
-        if (source.targetType) member.targetType = *source.targetType;
-        if (source.signature) {
-          auto &arguments = member.signature.emplace().arguments;
-          for (const auto &part : source.signature->arguments) {
-            auto &argument = arguments.emplace_back();
-            argument.mode = part.mode;
-            if (part.name) argument.name = identifier(c, *part.name);
-            argument.type = part.type;
-          }
-        }
-      }
-      m.postgresExtension = std::move(edit);
+      m.postgresExtension = s.postgresExtension;
       m.transactionEffect = TransactionEffect::TransactionalDdl;
       validatePostgresExtension(c, m, catalog);
     }
@@ -328,18 +266,12 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     if (s.tiDbRecovery) {
       using Action = TiDbRecoveryAction;
-      const auto &syntax = *s.tiDbRecovery;
-      auto &recovery = m.tiDbRecovery.emplace();
-      recovery.action = syntax.action;
-      recovery.historicalName = qualified(c, syntax.historicalName);
-      if (syntax.newName) recovery.newName = identifier(c, *syntax.newName);
-      recovery.job = syntax.job;
-      recovery.origin = syntax.origin;
+      const auto &recovery = *s.tiDbRecovery;
+      m.tiDbRecovery = recovery;
       m.transactionEffect = TransactionEffect::ImplicitCommit;
       if (m.catalogChecked && !recovery.historicalName.empty()) {
         auto destination = recovery.historicalName;
         if (recovery.newName) destination.back() = *recovery.newName;
-        const auto origin = syntax.newName ? syntax.newName->range : syntax.historicalName.back().range;
         bool exists = false;
         if (recovery.action == Action::FlashbackDatabase) {
           const auto databases = catalog->listObjects(names, CatalogObjectKind::Database, 1024);
@@ -350,7 +282,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           exists = bool(catalog->findTable(names, destination));
         }
         if (exists)
-          c.report(DiagnosticCode::InvalidQueryShape, origin, "TiDB recovery destination already exists: " + destination.back());
+          c.report(DiagnosticCode::InvalidQueryShape, recovery.destinationOrigin.end ? recovery.destinationOrigin : recovery.origin,
+                   "TiDB recovery destination already exists: " + destination.back());
       }
     }
     if (!outer.empty()) {
@@ -1096,15 +1029,9 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.tiDbIndexAdvisor = std::move(command);
     }
     if (s.prepared) {
-      auto &prepared = m.prepared.emplace();
-      prepared.action = s.prepared->action;
-      prepared.all = s.prepared->all;
+      auto &prepared = m.prepared.emplace(*s.prepared);
       const bool immediate = prepared.action == PreparedAction::ExecuteImmediate;
-      if (!prepared.all && !immediate) prepared.name = identifier(c, s.prepared->name);
-      prepared.parameterCount = s.prepared->parameterCount;
-      for (const auto &type : s.prepared->parameterTypes)
-        prepared.parameterTypes.push_back(type);
-      prepared.source = ids.at(s.prepared->source);
+      prepared.source = ids.at(prepared.source);
       if (dialectSemanticTraits(c.dialect).isPostgres || dialectSemanticTraits(c.dialect).isTrino) prepared.preservesHandles = true;
       if (immediate) {
         const auto &payload = m.expressions.at(prepared.source);
@@ -1118,10 +1045,11 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       } else if (prepared.source) {
         inspectPreparedSource(c, m.expressions.at(prepared.source), prepared);
       }
-      for (auto argument : s.prepared->arguments) {
-        prepared.arguments.push_back(ids.at(argument));
+      for (auto &argument : prepared.arguments) {
+        const auto raw = argument;
+        argument = ids.at(raw);
         if (!dialectSemanticTraits(c.dialect).isTrino) continue;
-        if (const auto range = trinoColumnOrQuery(c, argument))
+        if (const auto range = trinoColumnOrQuery(c, raw))
           c.report(DiagnosticCode::InvalidQueryShape, *range,
                    "Trino EXECUTE USING requires expressions without column references or subqueries");
       }
@@ -1193,15 +1121,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.exasolSkyline = std::move(skyline);
     }
     if (s.manticoreOptions) {
-      auto options = std::make_shared<std::vector<BasicManticoreQueryOption<std::string>>>();
-      for (const auto &written : *s.manticoreOptions) {
-        auto &option = options->emplace_back();
-        option.name = identifier(c, written.name);
-        option.value = ids.at(written.value);
-        option.origin = written.origin;
-        for (const auto &[key, weight] : written.weights)
-          option.weights.emplace_back(identifier(c, key), weight);
-      }
+      auto options = std::make_shared<std::vector<BasicManticoreQueryOption<std::string>>>(*s.manticoreOptions);
+      for (auto &option : *options) option.value = ids.at(option.value);
       m.manticoreOptions = std::move(options);
     }
     if (s.tdengineWindow) {
@@ -1249,12 +1170,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     m.where = ids[s.where];
     if (const auto &cursor = s.currentOf) {
-      auto &positioned = m.currentOf.emplace();
-      positioned.name = identifier(c, cursor->name);
-      positioned.kind = cursor->kind;
-      positioned.origin = cursor->origin;
-      positioned.nameOrigin = cursor->nameOrigin;
-      if (dialectSemanticTraits(c.dialect).isPostgres || cursor->kind == CursorReferenceKind::Variable) {
+      auto &positioned = m.currentOf.emplace(*cursor);
+      if (dialectSemanticTraits(c.dialect).isPostgres || positioned.kind == CursorReferenceKind::Variable) {
         const auto local = std::find_if(names.localSymbols().begin(), names.localSymbols().end(), [&](const auto &symbol) {
           if (symbol.name.size() != 1 || symbol.name.front() != positioned.name)
             return false;
@@ -1266,20 +1183,8 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       }
     }
     if (s.rowPolicy) {
-      const auto &source = *s.rowPolicy;
-      auto policy = std::make_shared<ModelRowPolicy>();
-      policy->action = source.action;
-      policy->name = identifier(c, source.name);
-      policy->behavior = source.behavior;
-      policy->command = source.command;
-      policy->ifExists = source.ifExists;
-      policy->dropBehavior = source.dropBehavior;
-      policy->check = ids.at(source.check);
-      if (source.newName) policy->newName = identifier(c, *source.newName);
-      for (const auto &role : source.roles) {
-        const auto name = role.name ? std::optional<std::string>{identifier(c, *role.name)} : std::nullopt;
-        policy->roles.push_back({role.kind, name});
-      }
+      auto policy = std::make_shared<ModelRowPolicy>(*s.rowPolicy);
+      policy->check = ids.at(policy->check);
       m.rowPolicy = std::move(policy);
       m.transactionEffect = TransactionEffect::TransactionalDdl;
       if (m.targetTable) {
@@ -1402,72 +1307,56 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
     }
     m.from = s.from;
     m.sourceFrom = s.from;
+    const auto makeWrittenParts = [](const std::vector<std::string> &cols,
+                                     const std::vector<SourceRange> &origins = {},
+                                     SourceRange fallback = {}) {
+      std::vector<NamePart> parts;
+      parts.reserve(cols.size());
+      for (std::size_t i = 0; i < cols.size(); ++i)
+        parts.push_back({cols[i], false, i < origins.size() ? origins[i] : fallback});
+      return parts;
+    };
     if (s.pragma) {
-      const auto &in = *s.pragma;
-      m.pragma = ModelPragma{qualified(c, in.name), in.style, ids.at(in.argument)};
+      auto &pragma = m.pragma.emplace(*s.pragma);
+      pragma.argument = ids.at(pragma.argument);
     }
     if (s.sqliteMaintenance) {
-      const auto &in = *s.sqliteMaintenance;
-      const auto filename = ids.at(in.filename);
-      m.sqliteMaintenance = ModelSqliteMaintenance{in.action, qualified(c, in.target), filename, in.targetRange};
-      if (in.action == SqliteMaintenanceAction::Vacuum)
+      auto &maint = m.sqliteMaintenance.emplace(*s.sqliteMaintenance);
+      maint.filename = ids.at(maint.filename);
+      if (maint.action == SqliteMaintenanceAction::Vacuum)
         m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
-      bind(m, filename, {}, false, ctes, outer, pendingQueries, std::make_shared<const Shape>());
+      bind(m, maint.filename, {}, false, ctes, outer, pendingQueries, std::make_shared<const Shape>());
     }
     if (s.sqlServerUpdateStatistics) {
-      const auto &syntax = *s.sqlServerUpdateStatistics;
-      auto &statistics = m.sqlServerUpdateStatistics.emplace();
-      statistics.table = qualified(c, syntax.table);
-      statistics.parenthesized = syntax.parenthesized;
-      statistics.options = syntax.options;
-      statistics.tableOrigin = syntax.tableOrigin;
+      const auto &statistics = *s.sqlServerUpdateStatistics;
       std::set<std::string> written;
-      for (const auto &part : syntax.statistics) {
+      for (const auto &name : statistics.statistics) {
         checkStop(c);
-        auto name = identifier(c, part);
         if (!written.insert(name).second)
-          c.report(DiagnosticCode::InvalidQueryShape, part.range, "statistics name appears more than once");
-        statistics.statistics.push_back(std::move(name));
+          c.report(DiagnosticCode::InvalidQueryShape, statistics.tableOrigin, "statistics name appears more than once");
       }
       if (catalog && !catalog->findTable(names, statistics.table) &&
           catalog->tableLookupComplete(names, statistics.table))
         c.report(DiagnosticCode::UnknownTable, statistics.tableOrigin,
                  "UPDATE STATISTICS target not found in the supplied catalog");
       validateSqlServerStatisticsOptions(c, statistics.options, false);
+      m.sqlServerUpdateStatistics = statistics;
     }
     if (const auto &source = s.sqlServerPartitionDdl) {
-      auto command = std::make_shared<ModelSqlServerPartition>();
-      command->action = source->action;
-      command->name = identifier(c, source->name);
-      command->origin = source->origin;
-      command->nameOrigin = source->nameOrigin;
-      if (source->function) command->function = identifier(c, *source->function);
-      if (source->collation) command->collation = identifier(c, *source->collation);
-      if (source->parameterType) command->parameterType = *source->parameterType;
-      command->rangeRight = source->rangeRight;
-      command->allFilegroups = source->allFilegroups;
-      for (const auto &filegroup : source->filegroups) command->filegroups.push_back(identifier(c, filegroup));
-      for (const auto boundary : source->boundaries) {
-        const auto value = ids.at(boundary);
-        bind(m, value, {}, false, ctes, outer, pendingQueries, std::make_shared<const Shape>());
-        command->boundaries.push_back(value);
+      auto command = std::make_shared<ModelSqlServerPartition>(*source);
+      for (auto &boundary : command->boundaries) {
+        boundary = ids.at(boundary);
+        bind(m, boundary, {}, false, ctes, outer, pendingQueries, std::make_shared<const Shape>());
       }
       m.sqlServerPartitionDdl = std::move(command);
       m.transactionEffect = TransactionEffect::TransactionalDdl;
       validateSqlServerPartitionDdl(c, m);
     }
     if (s.sqlServerCreateStatistics) {
-      const auto &syntax = *s.sqlServerCreateStatistics;
-      auto &statistics = m.sqlServerCreateStatistics.emplace();
-      statistics.name = identifier(c, syntax.name);
-      statistics.table = qualified(c, syntax.table);
-      statistics.tableOrigin = syntax.tableOrigin;
-      statistics.filter = ids.at(syntax.filter);
-      statistics.options = syntax.options;
-      for (const auto &column : syntax.columns)
-        statistics.columns.push_back(identifier(c, column));
+      auto &statistics = m.sqlServerCreateStatistics.emplace(*s.sqlServerCreateStatistics);
+      statistics.filter = ids.at(statistics.filter);
       const auto *definition = m.tables.empty() ? nullptr : m.tables.front().definition.get();
-      validateTargetColumns(statistics.columns, syntax.columns, definition, "statistics");
+      validateTargetColumns(statistics.columns, makeWrittenParts(statistics.columns, {}, statistics.tableOrigin), definition, "statistics");
       validateSqlServerStatisticsOptions(c, statistics.options, true, statistics.filter != 0);
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
@@ -1475,81 +1364,50 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       std::set<std::pair<std::vector<std::string>, std::string>> written;
       for (const auto &target : s.sqlServerDropStatistics) {
         checkStop(c);
-        auto table = qualified(c, target.table);
-        auto name = identifier(c, target.name);
-        auto key = table;
-        auto keyName = name;
+        auto key = target.table;
+        auto keyName = target.name;
         if (catalog && catalog->columnNameEquals("a", "A")) {
           for (auto &part : key) part = asciiUpper(part);
-          keyName = asciiUpper(name);
+          keyName = asciiUpper(keyName);
         }
         if (!written.emplace(std::move(key), std::move(keyName)).second)
           c.report(DiagnosticCode::InvalidQueryShape, target.nameOrigin, "statistics name appears more than once on this relation");
         if (catalog && catalog->current()) {
-          if (!catalog->findTable(names, table) && catalog->tableLookupComplete(names, table))
+          if (!catalog->findTable(names, target.table) && catalog->tableLookupComplete(names, target.table))
             c.report(DiagnosticCode::UnknownTable, target.origin, "DROP STATISTICS target not found in the supplied catalog");
           const auto matches = [&](const auto &index) {
             checkStop(c);
-            return columnEquals(index, name);
+            return columnEquals(index, target.name);
           };
-          if (!catalog->matchingTableObjects(names, table, CatalogObjectKind::Index, 1, matches).empty())
+          if (!catalog->matchingTableObjects(names, target.table, CatalogObjectKind::Index, 1, matches).empty())
             c.report(DiagnosticCode::InvalidQueryShape, target.nameOrigin, "statistics owned by an index require DROP INDEX");
         }
-        m.sqlServerDropStatistics.push_back({std::move(table), std::move(name), target.origin, target.nameOrigin});
       }
+      m.sqlServerDropStatistics = s.sqlServerDropStatistics;
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
     if (s.postgresStatistics) {
-      const auto &syntax = *s.postgresStatistics;
-      auto &statistics = m.postgresStatistics.emplace();
-      statistics.action = syntax.action;
-      statistics.ifExists = syntax.ifExists;
-      statistics.ifNotExists = syntax.ifNotExists;
-      statistics.kinds = syntax.kinds;
-      statistics.elements = syntax.elements;
-      statistics.target = syntax.target;
-      statistics.targetOrigin = syntax.targetOrigin;
-      statistics.dropBehavior = syntax.dropBehavior;
-      if (syntax.newName) statistics.newName = identifier(c, *syntax.newName);
-      if (syntax.relationAlias) statistics.relationAlias = identifier(c, *syntax.relationAlias);
-      statistics.owner.kind = syntax.owner.kind;
-      if (syntax.owner.name) statistics.owner.name = identifier(c, *syntax.owner.name);
-      for (const auto &name : syntax.names) statistics.names.push_back(qualified(c, name));
+      auto &statistics = m.postgresStatistics.emplace(*s.postgresStatistics);
       for (auto &element : statistics.elements) element.expression = ids.at(element.expression);
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
     if (s.sqlServerBulkInsert) {
-      const auto &syntax = *s.sqlServerBulkInsert;
-      auto bulk = std::make_shared<BasicSqlServerBulkInsert<std::string>>();
-      bulk->sourceKind = syntax.sourceKind;
-      bulk->format = syntax.format;
-      bulk->sourceLocation = syntax.sourceLocation;
+      const auto &bulk = *s.sqlServerBulkInsert;
       const auto *definition = m.target ? m.target->definition.get() : nullptr;
-      for (const auto &item : syntax.options) {
-        BasicSqlServerBulkOption<std::string> option{item.kind, true, item.ignored, item.origin};
-        std::visit([&](const auto &value) {
-          using Value = std::decay_t<decltype(value)>;
-          if constexpr (std::is_same_v<Value, std::vector<BasicSqlServerBulkOrder<NamePart>>>) {
-            std::vector<BasicSqlServerBulkOrder<std::string>> columns;
-            columns.reserve(value.size());
-            for (const auto &column : value) {
-              checkStop(c);
-              auto name = identifier(c, column.column);
-              if (!item.ignored && definition && definition->complete &&
-                  std::none_of(definition->columns.begin(), definition->columns.end(), [&](const auto &candidate) {
-                    return columnEquals(candidate.name, name);
-                  }))
-                c.report(DiagnosticCode::UnknownColumn, column.column.range, "BULK INSERT ORDER column not found");
-              columns.push_back({std::move(name), column.descending, column.origin});
-            }
-            option.value = std::move(columns);
-          } else {
-            option.value = value;
+      for (const auto &item : bulk.options) {
+        if (item.ignored) continue;
+        if (const auto *columns = std::get_if<std::vector<BasicSqlServerBulkOrder<std::string>>>(&item.value)) {
+          for (const auto &column : *columns) {
+            checkStop(c);
+            if (definition && definition->complete &&
+                std::none_of(definition->columns.begin(), definition->columns.end(), [&](const auto &candidate) {
+                  return columnEquals(candidate.name, column.column);
+                }))
+              c.report(DiagnosticCode::UnknownColumn, column.origin, "BULK INSERT ORDER column not found");
           }
-        }, item.value);
-        bulk->options.push_back(std::move(option));
+        }
       }
-      m.sqlServerBulkInsert = std::move(bulk);
+      m.sqlServerBulkInsert = s.sqlServerBulkInsert;
     }
     if (const auto *fabricCopySrc = s.ext<BasicFabricCopy<NamePart>>()) {
       const auto &source = *fabricCopySrc;
@@ -1594,49 +1452,41 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.setExt<BasicFabricCopy<std::string>>(std::move(copy));
     }
     if (s.copy) {
-      const auto &syntax = *s.copy;
-      auto copy = std::make_shared<ModelCopy>();
-      static_cast<CopyOptions &>(*copy) = syntax;
-      copy->columns = qualified(c, syntax.columns);
-      copy->forceQuote = qualified(c, syntax.forceQuote);
-      copy->forceNotNull = qualified(c, syntax.forceNotNull);
-      copy->forceNull = qualified(c, syntax.forceNull);
-      if (const auto error = copyOptionError(*copy, s.range)) c.report(error->code, error->range, error->message);
-      const auto checkColumns = [&](const auto &cols, const auto &parts, bool force) {
+      const auto &copy = *s.copy;
+      if (const auto error = copyOptionError(copy, s.range)) c.report(error->code, error->range, error->message);
+      const auto checkColumns = [&](const auto &cols, const auto &origins, bool force) {
         std::set<std::string> seen;
         for (std::size_t i = 0; i < cols.size(); ++i) {
           checkStop(c);
+          const auto range = i < origins.size() ? origins[i] : s.range;
           if (!force && !seen.insert(cols[i]).second)
-            c.report(DiagnosticCode::InvalidQueryShape, parts[i].range, "COPY column appears more than once");
+            c.report(DiagnosticCode::InvalidQueryShape, range, "COPY column appears more than once");
           if (m.target && m.target->definition && m.target->definition->complete &&
               std::none_of(m.target->definition->columns.begin(),m.target->definition->columns.end(),
                            [&](const auto &column){return columnEquals(column.name,cols[i]);}))
-            c.report(DiagnosticCode::UnknownColumn, parts[i].range, "COPY column not found in the supplied catalog");
-          if (force && !copy->columns.empty() && std::find(copy->columns.begin(),copy->columns.end(),cols[i])==copy->columns.end())
-            c.report(DiagnosticCode::InvalidQueryShape, parts[i].range, "COPY FORCE column is not in the transfer column list");
+            c.report(DiagnosticCode::UnknownColumn, range, "COPY column not found in the supplied catalog");
+          if (force && !copy.columns.empty() && std::find(copy.columns.begin(),copy.columns.end(),cols[i])==copy.columns.end())
+            c.report(DiagnosticCode::InvalidQueryShape, range, "COPY FORCE column is not in the transfer column list");
         }
       };
-      checkColumns(copy->columns, syntax.columns, false);
-      checkColumns(copy->forceQuote, syntax.forceQuote, true);
-      checkColumns(copy->forceNotNull, syntax.forceNotNull, true);
-      checkColumns(copy->forceNull, syntax.forceNull, true);
+      checkColumns(copy.columns, copy.columnOrigins, false);
+      checkColumns(copy.forceQuote, copy.forceQuoteOrigins, true);
+      checkColumns(copy.forceNotNull, copy.forceNotNullOrigins, true);
+      checkColumns(copy.forceNull, copy.forceNullOrigins, true);
       if (s.where && !pendingQueries.queries.empty())
         c.report(DiagnosticCode::InvalidQueryShape, m.expressions.at(ids.at(s.where)).origin,
                  "COPY WHERE does not accept a subquery");
-      m.copy = std::move(copy);
+      m.copy = s.copy;
     }
     if (s.vacuum) {
       using Kind = VacuumOptionKind;
-      const auto &in = *s.vacuum;
-      auto vacuum = std::make_shared<ModelVacuum>();
+      const auto &vacuum = *s.vacuum;
       const bool analyzeStatement = s.kind == StatementKind::PostgresAnalyze;
       const std::string command = analyzeStatement ? "ANALYZE" : "VACUUM";
-      vacuum->legacyAnalyzeOptions = in.legacyAnalyzeOptions;
-      vacuum->options = in.options;
       const auto last = [&](Kind kind) -> const VacuumOption * {
-        const auto option = std::find_if(in.options.rbegin(), in.options.rend(),
+        const auto option = std::find_if(vacuum.options.rbegin(), vacuum.options.rend(),
                                          [&](const auto &value) { return value.kind == kind; });
-        return option == in.options.rend() ? nullptr : &*option;
+        return option == vacuum.options.rend() ? nullptr : &*option;
       };
       const auto enabled = [&](Kind kind, bool defaultValue = false) {
         const auto option = last(kind);
@@ -1655,64 +1505,56 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
                    "VACUUM FULL requires PROCESS_TOAST");
       }
       const bool analyze = analyzeStatement || enabled(Kind::Analyze);
-      for (const auto &target : in.targets) {
+      for (const auto &target : vacuum.targets) {
         checkStop(c);
-        auto name = qualified(c, target.name);
-        auto columns = qualified(c, target.columns);
-        if (!columns.empty() && !analyze)
-          c.report(DiagnosticCode::InvalidQueryShape, target.columns.front().range,
+        const auto colOrigin = [&](std::size_t i) {
+          return i < target.columnOrigins.size() ? target.columnOrigins[i] : target.origin;
+        };
+        if (!target.columns.empty() && !analyze)
+          c.report(DiagnosticCode::InvalidQueryShape, colOrigin(0),
                    "VACUUM column lists require the ANALYZE option");
         if (catalog) {
-          const auto table = catalog->findTable(names, name);
-          if (!table && catalog->tableLookupComplete(names, name))
-            c.report(DiagnosticCode::UnknownTable, {target.name.front().range.begin, target.name.back().range.end},
+          const auto table = catalog->findTable(names, target.name);
+          if (!table && catalog->tableLookupComplete(names, target.name))
+            c.report(DiagnosticCode::UnknownTable, target.origin,
                      command + " target not found in supplied catalog snapshot");
-          if (table && table->complete && table->arityKnown) for (std::size_t i = 0; i < columns.size(); ++i) {
+          if (table && table->complete && table->arityKnown) for (std::size_t i = 0; i < target.columns.size(); ++i) {
             if (std::none_of(table->columns.begin(), table->columns.end(), [&](const auto &column) {
-                  return catalog->columnNameEquals(column.name, columns[i]);
+                  return catalog->columnNameEquals(column.name, target.columns[i]);
                 }))
-              c.report(DiagnosticCode::UnknownColumn, target.columns[i].range,
+              c.report(DiagnosticCode::UnknownColumn, colOrigin(i),
                        command + " column not found in supplied catalog snapshot");
           }
         }
-        vacuum->targets.push_back({std::move(name), std::move(columns), target.origin, target.only, target.descendants});
       }
-      m.vacuum = std::move(vacuum);
+      m.vacuum = s.vacuum;
       m.transactionEffect = analyzeStatement ? TransactionEffect::TransactionalDdl : TransactionEffect::ForbiddenInTransaction;
     }
     if (s.kind == StatementKind::PostgresCheckpoint) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     else lowerDialectStatement(c, s, m);
     if (s.mysqlHandler) {
-      const auto &input = *s.mysqlHandler;
-      auto command = std::make_shared<ModelMySqlHandler>();
-      command->action = input.action;
-      command->name = qualified(c, input.name);
-      command->nameOrigin = input.nameOrigin;
-      command->indexOrigin = input.indexOrigin;
-      command->access = input.access;
-      if (input.index) command->index = identifier(c, *input.index);
-      if (input.alias) command->alias = identifier(c, *input.alias);
-      if (input.action == MySqlHandlerAction::Open && catalog) {
-        const auto table = catalog->findTable(names, command->name);
+      const auto &command = *s.mysqlHandler;
+      if (command.action == MySqlHandlerAction::Open && catalog) {
+        const auto table = catalog->findTable(names, command.name);
         if (table && table->kind != ObjectKind::Table)
-          c.report(DiagnosticCode::InvalidQueryShape, input.nameOrigin, "HANDLER OPEN requires a base table");
-        else if (!table && catalog->current() && catalog->tableLookupComplete(names, command->name))
-          c.report(DiagnosticCode::UnknownTable, input.nameOrigin, "HANDLER OPEN table not found");
+          c.report(DiagnosticCode::InvalidQueryShape, command.nameOrigin, "HANDLER OPEN requires a base table");
+        else if (!table && catalog->current() && catalog->tableLookupComplete(names, command.name))
+          c.report(DiagnosticCode::UnknownTable, command.nameOrigin, "HANDLER OPEN table not found");
       }
-      if (input.action == MySqlHandlerAction::Read) {
+      if (command.action == MySqlHandlerAction::Read) {
         const auto *script = dynamic_cast<const ScriptContext *>(catalog);
-        const auto active = script ? script->mysqlHandler(command->name.front()) : std::nullopt;
+        const auto active = script ? script->mysqlHandler(command.name.front()) : std::nullopt;
         ModelTable table;
-        table.name = command->name; // The open handle's name is the visible SQL qualifier.
-        table.alias = command->name.front();
+        table.name = command.name; // The open handle's name is the visible SQL qualifier.
+        table.alias = command.name.front();
         if (active && active->open) {
           if (auto definition = catalog->findTable(names, active->table)) {
             chargeColumns(definition->columns.size());
-            if (command->index && !s.arguments.empty()) {
-              auto keys = asciiUpper(*command->index) == "PRIMARY" && definition->primaryKeyKnown
-                  ? definition->primaryKey : catalog->tableIndexKeys(names, active->table, *command->index);
+            if (command.index && !s.arguments.empty()) {
+              auto keys = asciiUpper(*command.index) == "PRIMARY" && definition->primaryKeyKnown
+                  ? definition->primaryKey : catalog->tableIndexKeys(names, active->table, *command.index);
               if (!keys.empty() && s.arguments.size() > keys.size())
-                c.report(DiagnosticCode::InvalidQueryShape, input.indexOrigin,
+                c.report(DiagnosticCode::InvalidQueryShape, command.indexOrigin,
                          "HANDLER key value count exceeds the number of index parts");
             }
             table.definition = std::make_shared<const TableDefinition>(std::move(*definition));
@@ -1725,23 +1567,17 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         m.relations.push_back(relation);
         m.from = static_cast<RelationId>(m.relations.size());
       }
-      m.mysqlHandler = std::move(command);
+      m.mysqlHandler = s.mysqlHandler;
     }
     if (s.tableLock) {
-      const auto &input = *s.tableLock;
-      auto lock = std::make_shared<ModelTableLock>();
-      lock->mode = input.mode;
-      lock->nowait = input.nowait;
-      lock->waitSeconds = input.waitSeconds;
-      lock->decimalWaitSeconds = input.decimalWaitSeconds;
+      const auto &lock = *s.tableLock;
       std::set<std::pair<std::string, std::string>> sessionAliases;
-      for (const auto &target : input.targets) {
+      for (const auto &target : lock.targets) {
         checkStop(c);
-        auto name = qualified(c, target.name);
-        const SourceRange range{target.name.front().range.begin, target.name.back().range.end};
+        const SourceRange range = target.nameOrigin.end > target.nameOrigin.begin ? target.nameOrigin : target.origin;
         if (catalog) {
-          const auto object = catalog->findTable(names, name);
-          if (!object && catalog->current() && catalog->tableLookupComplete(names, name))
+          const auto object = catalog->findTable(names, target.name);
+          if (!object && catalog->current() && catalog->tableLookupComplete(names, target.name))
             c.report(DiagnosticCode::UnknownTable, range, "lock target not found in supplied catalog snapshot");
           if (object && dialectSemanticTraits(c.dialect).isPostgres && object->kind == ObjectKind::MaterializedView)
             c.report(DiagnosticCode::InvalidQueryShape, range, "PostgreSQL cannot lock a materialized view with LOCK TABLE");
@@ -1752,20 +1588,14 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
           if (object && target.partition && object->kind == ObjectKind::View)
             c.report(DiagnosticCode::InvalidQueryShape, range, "an Oracle partition lock requires a table");
         }
-        const auto partition = target.partition
-            ? std::optional<std::string>{identifier(c, *target.partition)} : std::nullopt;
-        const auto alias = target.alias
-            ? std::optional<std::string>{identifier(c, *target.alias)} : std::nullopt;
         if (target.sessionMode) {
-          const auto &database = name.size() == 2 ? name.front() : names.database;
-          if (!sessionAliases.emplace(database, alias.value_or(name.back())).second)
-            c.report(DiagnosticCode::DuplicateAlias, target.alias ? target.alias->range : range,
+          const auto &database = target.name.size() == 2 ? target.name.front() : names.database;
+          if (!sessionAliases.emplace(database, target.alias.value_or(target.name.back())).second)
+            c.report(DiagnosticCode::DuplicateAlias, range,
                      "duplicate table or alias in LOCK TABLES");
         }
-        lock->targets.push_back({std::move(name), partition, target.inheritance,
-                                 target.subpartition, target.origin, alias, target.sessionMode});
       }
-      m.tableLock = std::move(lock);
+      m.tableLock = s.tableLock;
       if (dialectSpecFor(c.dialect).isFamily(DialectFamily::MySql)) m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
     if (s.kind == StatementKind::UnlockTables)
@@ -1785,16 +1615,10 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.setExt<BasicAthenaUnload<std::string>>(std::move(command));
     }
     if (s.trinoSession) {
-      const auto &syntax = *s.trinoSession;
-      auto &command = m.trinoSession.emplace();
-      command.action = syntax.action;
-      command.name = qualified(c, syntax.name);
-      command.value = ids.at(syntax.value);
-      command.origin = syntax.origin;
-      command.role = syntax.role;
-      command.roleCatalog = qualified(c, syntax.roleCatalog);
-      for (const auto &entry : syntax.path) command.path.push_back(qualified(c, entry));
-      if (const auto range = trinoColumnOrQuery(c, syntax.value))
+      auto &command = m.trinoSession.emplace(*s.trinoSession);
+      const auto rawValue = command.value;
+      command.value = ids.at(rawValue);
+      if (const auto range = trinoColumnOrQuery(c, rawValue))
         c.report(DiagnosticCode::InvalidQueryShape, *range, "Trino session values cannot reference columns or subqueries");
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
@@ -1818,89 +1642,63 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.from = RelationId(m.relations.size());
     }
     if (s.inspection) {
-      const auto &in = *s.inspection;
-      ModelInspection inspection;
-      inspection.kind = in.kind; inspection.object = in.object;
-      inspection.scope = in.scope; inspection.full = in.full;
-      inspection.extended = in.extended; inspection.ifNotExists = in.ifNotExists;
-      inspection.dorisBrief = in.dorisBrief;
-      inspection.dorisBaseTable = qualified(c, in.dorisBaseTable);
-      inspection.describeAll = in.describeAll;
-      inspection.catalogLiteral = in.catalogLiteral;
-      if (in.catalog) inspection.catalog = identifier(c, *in.catalog);
-      inspection.target = qualified(c, in.target);
-      if (isDorisGrammar(c.options.extension) && in.kind == InspectionKind::CreateDefinition &&
-          in.object == InspectionObject::Procedure && !in.target.empty()) {
+      auto &inspection = m.inspection.emplace(*s.inspection);
+      const auto targetOrigin = inspection.targetOrigin.end > inspection.targetOrigin.begin
+          ? inspection.targetOrigin : s.range;
+      if (isDorisGrammar(c.options.extension) && inspection.kind == InspectionKind::CreateDefinition &&
+          inspection.object == InspectionObject::Procedure && !inspection.target.empty()) {
         if (!catalog || !catalog->routineLookupComplete(names, inspection.target, true))
           m.catalogChecked = false;
         else if (catalog->findRoutines(names, inspection.target, true).empty())
-          c.report(DiagnosticCode::UnknownRoutine,
-                   {in.target.front().range.begin, in.target.back().range.end},
+          c.report(DiagnosticCode::UnknownRoutine, targetOrigin,
                    "在指定数据库中未找到该存储过程");
       }
-      if (in.dorisFunction) {
-        const auto &syntax = *in.dorisFunction;
-        auto signature = std::make_shared<BasicDorisFunctionSignature<std::vector<std::string>>>();
-        signature->scope = syntax.scope;
-        signature->origin = syntax.origin;
-        signature->owner = qualified(c, syntax.owner);
-        signature->arguments.reserve(syntax.arguments.size());
-        for (const auto &argument : syntax.arguments)
-          signature->arguments.push_back(argument);
+      if (inspection.dorisFunction) {
+        const auto &signature = *inspection.dorisFunction;
         // Database snapshots are not a registry of GLOBAL or SESSION UDFs.
         // Resolve only the declared owner and only trust known formal lists.
-        if (catalog && signature->scope == DorisFunctionScope::Default) {
+        if (catalog && signature.scope == DorisFunctionScope::Default) {
           auto lookup = names;
           auto function = inspection.target;
-          if (!signature->owner.empty()) {
-            if (signature->owner.size() == 2) {
-              lookup.database = signature->owner.front();
+          if (!signature.owner.empty()) {
+            if (signature.owner.size() == 2) {
+              lookup.database = signature.owner.front();
               lookup.separateMySqlSchema = true;
             }
-            function = {signature->owner.back(), inspection.target.back()};
+            function = {signature.owner.back(), inspection.target.back()};
           }
           const auto candidates = catalog->findRoutines(lookup, function, false);
           if (!catalog->routineLookupComplete(lookup, function, false)) m.catalogChecked = false;
           else if (candidates.empty()) {
-            c.report(DiagnosticCode::UnknownRoutine,
-                     {in.target.front().range.begin, in.target.back().range.end},
+            c.report(DiagnosticCode::UnknownRoutine, targetOrigin,
                      "在指定数据库中未找到该函数");
           } else if (std::none_of(candidates.begin(), candidates.end(), [&](const RoutineDefinition &routine) {
                        return routine.variadic || !routine.parameters ||
-                              routine.parameters->size() == signature->arguments.size();
+                              routine.parameters->size() == signature.arguments.size();
                      })) {
-            c.report(DiagnosticCode::RoutineArgumentCount, syntax.origin, "函数签名的参数数量与可用重载不匹配");
+            c.report(DiagnosticCode::RoutineArgumentCount, signature.origin, "函数签名的参数数量与可用重载不匹配");
           }
         } else m.catalogChecked = false;
-        inspection.dorisFunction = std::move(signature);
       }
-      if (in.database) inspection.database = identifier(c, *in.database);
-      if (in.column) inspection.column = identifier(c, *in.column);
-      inspection.pattern = ids.at(in.pattern);
-      inspection.escape = ids.at(in.escape);
-      inspection.jobCount = in.jobCount;
-      inspection.diagnosticOptions = in.diagnosticOptions;
-      inspection.pinotTableType = in.pinotTableType;
-      if (in.doltRevision) {
-        inspection.doltRevision = in.doltRevision;
+      inspection.pattern = ids.at(inspection.pattern);
+      inspection.escape = ids.at(inspection.escape);
+      if (inspection.doltRevision) {
         auto &revision = *inspection.doltRevision;
         revision.expression = ids.at(revision.expression);
         bind(m, revision.expression, {}, false, ctes, outer, pendingQueries, std::make_shared<const Shape>());
         m.catalogChecked = false;
       }
-      inspection.legacyReplicationTerminology = in.legacyReplicationTerminology;
-      inspection.replicationChannel = in.replicationChannel;
-      const bool relation = in.kind == InspectionKind::Columns || olapPartitionListing(in.kind) ||
-          (in.kind == InspectionKind::Describe && in.object == InspectionObject::Table) ||
-          in.kind == InspectionKind::TableStatistics || in.kind == InspectionKind::DuckDbSummarize ||
-          (in.kind == InspectionKind::Grants && in.object == InspectionObject::Table) ||
-          in.kind == InspectionKind::Indexes || (in.kind == InspectionKind::CreateDefinition &&
-          (in.object == InspectionObject::Table || in.object == InspectionObject::View ||
-           in.object == InspectionObject::MaterializedView));
+      const bool relation = inspection.kind == InspectionKind::Columns || olapPartitionListing(inspection.kind) ||
+          (inspection.kind == InspectionKind::Describe && inspection.object == InspectionObject::Table) ||
+          inspection.kind == InspectionKind::TableStatistics || inspection.kind == InspectionKind::DuckDbSummarize ||
+          (inspection.kind == InspectionKind::Grants && inspection.object == InspectionObject::Table) ||
+          inspection.kind == InspectionKind::Indexes || (inspection.kind == InspectionKind::CreateDefinition &&
+          (inspection.object == InspectionObject::Table || inspection.object == InspectionObject::View ||
+           inspection.object == InspectionObject::MaterializedView));
       if (relation && catalog && !inspection.doltRevision && !inspection.target.empty()) {
         // A synchronous Doris MV is a local rollup, not a schema object.
         // Only the base table can be resolved against a relation snapshot.
-        const bool rollup = !in.dorisBaseTable.empty();
+        const bool rollup = !inspection.dorisBaseTable.empty();
         auto targetName = rollup ? inspection.dorisBaseTable : inspection.target;
         if (inspection.pinotTableType)
           targetName.back() += *inspection.pinotTableType == PinotTableType::Offline ? "_OFFLINE" : "_REALTIME";
@@ -1909,34 +1707,24 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
         if (inspection.catalog && targetName.size() == 2)
           targetName.insert(targetName.begin(), *inspection.catalog);
         const auto target = catalog->findTable(names, targetName);
-        const auto &path = rollup ? in.dorisBaseTable : in.target;
-        const SourceRange range{path.front().range.begin, path.back().range.end};
         if (!target && catalog->tableLookupComplete(names, targetName))
-          c.report(DiagnosticCode::UnknownTable, range, "inspection target not found in supplied catalog snapshot");
+          c.report(DiagnosticCode::UnknownTable, targetOrigin, "inspection target not found in supplied catalog snapshot");
         else if (target && target->kindKnown && isOlapExtension(c.options.extension) &&
-                 (in.dorisBrief || in.object == InspectionObject::MaterializedView) &&
+                 (inspection.dorisBrief || inspection.object == InspectionObject::MaterializedView) &&
                  catalog->tableLookupComplete(names, targetName)) {
-          if ((rollup || in.dorisBrief) && target->kind != ObjectKind::Table)
-            c.report(DiagnosticCode::InvalidQueryShape, range, "此语句要求指定基表");
-          else if (!rollup && in.object == InspectionObject::MaterializedView &&
+          if ((rollup || inspection.dorisBrief) && target->kind != ObjectKind::Table)
+            c.report(DiagnosticCode::InvalidQueryShape, targetOrigin, "此语句要求指定基表");
+          else if (!rollup && inspection.object == InspectionObject::MaterializedView &&
                    target->kind != ObjectKind::MaterializedView)
-            c.report(DiagnosticCode::InvalidQueryShape, range, "SHOW CREATE MATERIALIZED VIEW 需要物化视图");
+            c.report(DiagnosticCode::InvalidQueryShape, targetOrigin, "SHOW CREATE MATERIALIZED VIEW 需要物化视图");
         }
       }
       addInspectionOutput(m, inspectionOutput(inspection, names, c.options));
-      m.inspection = std::move(inspection);
     }
     if (s.vitessShow) {
-      const auto &syntax = *s.vitessShow;
-      auto show = std::make_shared<ModelVitessShow>();
-      show->kind = syntax.kind;
-      show->table = qualified(c, syntax.table);
-      show->migrationId = syntax.migrationId;
-      show->pattern = ids.at(syntax.pattern);
-      show->filter = ids.at(syntax.filter);
-      show->filterIgnored = syntax.filterIgnored;
-      show->origin = syntax.origin;
-      show->route = syntax.route;
+      auto show = std::make_shared<ModelVitessShow>(*s.vitessShow);
+      show->pattern = ids.at(show->pattern);
+      show->filter = ids.at(show->filter);
       if (show->kind == VitessShowKind::Migrations || show->kind == VitessShowKind::MigrationLogs) {
         const auto &route = names.vitessTarget;
         if (route && route->tablet != VitessTablet::Default && route->tablet != VitessTablet::Unknown &&
@@ -2324,8 +2112,7 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       validateDruidIngestion(c, m, input, output(input));
     }
     if (s.oracleMultiInsert) {
-      auto insert = std::make_shared<ModelOracleMultiInsert>();
-      insert->first = s.oracleMultiInsert->first;
+      auto insert = std::make_shared<ModelOracleMultiInsert>(*s.oracleMultiInsert);
       auto sourceShape = output(c.model.queries.at(m.source - 1));
       const auto width = sourceShape.columns.size();
       const auto knownWidth = sourceShape.arityKnown;
@@ -2337,35 +2124,28 @@ auto Lowering::run(const SelectStatement &s, const Ctes &parentCtes, Frames oute
       m.tables.push_back(std::move(input)); m.scope.tables.push_back({{}, inputIndex});
       const Visible row{inputIndex};
       const auto scope = shapeForTables(m, row);
-      for (const auto &written : s.oracleMultiInsert->branches) {
+      for (auto &branch : insert->branches) {
         checkStop(c);
-        auto &branch = insert->branches.emplace_back();
-        branch.condition = ids.at(written.condition);
-        branch.fallback = written.fallback;
-        branch.origin = written.origin;
+        branch.condition = ids.at(branch.condition);
         bind(m, branch.condition, row, false, ctes, outer, pendingQueries, scope);
-        for (const auto &entry : written.targets) {
+        for (auto &target : branch.targets) {
           checkStop(c);
-          auto &target = branch.targets.emplace_back();
-          target.table = qualified(c, entry.table);
-          target.columns = qualified(c, entry.columns);
-          target.origin = entry.origin;
-          target.tableOrigin = entry.tableOrigin;
           const auto found = catalog ? catalog->findTable(names, target.table) : std::nullopt;
           if (found && found->kind != ObjectKind::Table)
-            c.report(DiagnosticCode::InvalidQueryShape, entry.tableOrigin,
+            c.report(DiagnosticCode::InvalidQueryShape, target.tableOrigin,
                      "Oracle multi-table INSERT destinations must be base tables");
           if (!found && catalog && catalog->tableLookupComplete(names, target.table))
-            c.report(DiagnosticCode::UnknownTable, entry.tableOrigin,
+            c.report(DiagnosticCode::UnknownTable, target.tableOrigin,
                      "multi-table INSERT destination is not in the supplied catalog");
-          validateTargetColumns(target.columns, entry.columns, found ? &*found : nullptr, "INSERT");
-          if (entry.values.empty() && !target.columns.empty() && knownWidth && target.columns.size() != width)
-            c.report(DiagnosticCode::InvalidQueryShape, entry.origin,
+          validateTargetColumns(target.columns,
+                                makeWrittenParts(target.columns, target.columnOrigins, target.tableOrigin),
+                                found ? &*found : nullptr, "INSERT");
+          if (target.values.empty() && !target.columns.empty() && knownWidth && target.columns.size() != width)
+            c.report(DiagnosticCode::InvalidQueryShape, target.origin,
                      "multi-table INSERT destination columns do not match the source SELECT width");
-          for (auto value : entry.values) {
-            const auto lowered = ids.at(value);
-            bind(m, lowered, row, false, ctes, outer, pendingQueries, scope);
-            target.values.push_back(lowered);
+          for (auto &value : target.values) {
+            value = ids.at(value);
+            bind(m, value, row, false, ctes, outer, pendingQueries, scope);
           }
         }
       }

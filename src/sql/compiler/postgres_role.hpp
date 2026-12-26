@@ -17,5 +17,5 @@ inline constexpr std::array postgresRoleFlags = {
     PgRoleFlagSpelling{PgRoleAttribute::Replication, "REPLICATION", "NOREPLICATION"},
     PgRoleFlagSpelling{PgRoleAttribute::BypassRls, "BYPASSRLS", "NOBYPASSRLS"},
 };
-ModelPgRole lowerPostgresRole(Compilation &, const PgRoleSyntax &);
+ModelPgRole lowerPostgresRole(Compilation &, const ModelPgRole &);
 } // namespace quesail::sql::compiler

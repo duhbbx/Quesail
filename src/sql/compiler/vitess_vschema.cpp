@@ -13,14 +13,14 @@ QualifiedName VitessParser::vSchemaObject() {
   return name;
 }
 
-void VitessParser::vindexOptions(VitessVSchemaSyntax &command) {
-  if (eat("USING")) command.indexType = namePart();
+void VitessParser::vindexOptions(ModelVitessVSchema &command) {
+  if (eat("USING")) command.indexType = namePart().text;
   if (!eat("WITH")) return;
   do {
     syntaxNode();
-    BasicVitessVindexParameter<NamePart, QualifiedName> parameter;
+    BasicVitessVindexParameter<std::string, std::vector<std::string>> parameter;
     parameter.origin.begin = current().range.begin;
-    parameter.name = namePart(true);
+    parameter.name = namePart(true).text;
     expect("=");
     if (current().kind == TokenKind::String) {
       parameter.kind = VitessVindexValueKind::String;
@@ -30,8 +30,8 @@ void VitessParser::vindexOptions(VitessVSchemaSyntax &command) {
       parameter.kind = VitessVindexValueKind::Integer;
       parameter.literal = take().value;
     } else {
-      parameter.identifier.push_back(namePart(true));
-      if (eat(".")) parameter.identifier.push_back(namePart(true));
+      parameter.identifier.push_back(namePart(true).text);
+      if (eat(".")) parameter.identifier.push_back(namePart(true).text);
     }
     parameter.origin.end = previous().range.end;
     command.parameters.push_back(std::move(parameter));
@@ -40,21 +40,27 @@ void VitessParser::vindexOptions(VitessVSchemaSyntax &command) {
 
 Statement VitessParser::alterVSchema() {
   using Action = VitessVSchemaAction;
-  auto command = std::make_shared<VitessVSchemaSyntax>();
+  auto command = std::make_shared<ModelVitessVSchema>();
+  const auto rawTexts = [](const QualifiedName &parts) {
+    std::vector<std::string> out;
+    out.reserve(parts.size());
+    for (const auto &part : parts) out.push_back(part.text);
+    return out;
+  };
   command->origin.begin = current().range.begin;
   expect("ALTER");
   expect("VSCHEMA");
   if (eat("ON")) {
-    command->object = vSchemaObject();
+    command->object = rawTexts(vSchemaObject());
     const bool add = eat("ADD");
     if (!add) expect("DROP");
     if (eat("VINDEX")) {
       command->action = add ? Action::AttachVindex : Action::DetachVindex;
-      command->indexName = namePart();
+      command->indexName = namePart().text;
       if (add) {
         std::vector<NamePart> columns;
         columnList(columns);
-        for (const auto &column : columns) command->columns.emplace_back(column, column.range);
+        for (const auto &column : columns) command->columns.emplace_back(column.text, column.range);
         vindexOptions(*command);
       }
     } else {
@@ -62,15 +68,15 @@ Statement VitessParser::alterVSchema() {
       command->action = add ? Action::AddAutoIncrement : Action::DropAutoIncrement;
       if (add) {
         const auto column = namePart();
-        command->columns.emplace_back(column, column.range);
+        command->columns.emplace_back(column.text, column.range);
         expect("USING");
-        command->sequence = vSchemaObject();
+        command->sequence = rawTexts(vSchemaObject());
       }
     }
   } else if (eat("CREATE")) {
     expect("VINDEX");
     command->action = Action::CreateVindex;
-    command->object = vSchemaObject();
+    command->object = rawTexts(vSchemaObject());
     vindexOptions(*command);
   } else {
     const bool add = eat("ADD");
@@ -83,7 +89,7 @@ Statement VitessParser::alterVSchema() {
       expect("TABLE");
       command->action = add ? Action::AddTable : Action::DropTable;
     }
-    command->object = vSchemaObject();
+    command->object = rawTexts(vSchemaObject());
   }
   if (current().kind != TokenKind::End && !at(";")) fail("unexpected clause in ALTER VSCHEMA");
   command->origin.end = previous().range.end;
@@ -93,25 +99,8 @@ Statement VitessParser::alterVSchema() {
   return result;
 }
 
-std::shared_ptr<const ModelVitessVSchema> lowerVitessVSchema(const Compilation &c, const VitessVSchemaSyntax &syntax) {
-  auto command = std::make_shared<ModelVitessVSchema>();
-  const auto name = [&](const NamePart &part) { return part.text; };
-  const auto qualify = [&](const QualifiedName &parts) {
-    std::vector<std::string> result;
-    for (const auto &part : parts) result.emplace_back(name(part));
-    return result;
-  };
-  command->action = syntax.action;
-  command->origin = syntax.origin;
-  command->object = qualify(syntax.object);
-  command->sequence = qualify(syntax.sequence);
-  if (syntax.indexName) command->indexName = name(*syntax.indexName);
-  if (syntax.indexType) command->indexType = name(*syntax.indexType);
-  for (const auto &[column, origin] : syntax.columns) command->columns.emplace_back(name(column), origin);
-  for (const auto &parameter : syntax.parameters)
-    command->parameters.push_back({name(parameter.name), parameter.kind, qualify(parameter.identifier),
-                                   parameter.literal, parameter.origin});
-  return command;
+std::shared_ptr<const ModelVitessVSchema> lowerVitessVSchema(const Compilation &, const ModelVitessVSchema &syntax) {
+  return std::make_shared<ModelVitessVSchema>(syntax);
 }
 
 VitessScriptVSchema::Vindex VitessScriptVSchema::definition(const ModelVitessVSchema &command) {

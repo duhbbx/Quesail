@@ -82,7 +82,7 @@ bool postgresExtensionMembershipOnly(Action action) {
 Statement Parser::postgresExtensionStatement() {
   Statement statement;
   statement.kind = StatementKind::PostgresExtension;
-  auto edit = std::make_shared<PgExtensionSyntax>();
+  auto edit = std::make_shared<ModelPgExtension>();
   edit->origin.begin = current().range.begin;
   const bool create = eat("CREATE");
   const bool drop = !create && eat("DROP");
@@ -98,7 +98,7 @@ Statement Parser::postgresExtensionStatement() {
   };
   const auto name = [&] {
     syntaxNode();
-    edit->names.push_back(namePart());
+    edit->names.push_back(canon(namePart()));
     if (at(".")) fail("a PostgreSQL extension name cannot be schema-qualified");
   };
   if (create || drop) suggest({create ? "IF NOT EXISTS" : "IF EXISTS"});
@@ -117,7 +117,7 @@ Statement Parser::postgresExtensionStatement() {
         if (edit->schema) fail("duplicate PostgreSQL extension SCHEMA");
         auto schema = referencedName(NameCompletionKind::Schema);
         if (schema.size() != 1) fail("a PostgreSQL extension schema must be unqualified");
-        edit->schema = schema.front();
+        edit->schema = canon(schema.front());
       } else if (eat("VERSION")) {
         if (edit->version) fail("duplicate PostgreSQL extension VERSION");
         edit->version = version();
@@ -145,7 +145,7 @@ Statement Parser::postgresExtensionStatement() {
       expect("SCHEMA");
       auto schema = referencedName(NameCompletionKind::Schema);
       if (schema.size() != 1) fail("a PostgreSQL extension schema must be unqualified");
-      edit->schema = schema.front();
+      edit->schema = canon(schema.front());
     } else {
       edit->action = eat("ADD") ? Action::AddMember : Action::DropMember;
       if (edit->action == Action::DropMember) expect("DROP");
@@ -174,15 +174,25 @@ Statement Parser::postgresExtensionStatement() {
         expect("FOR");
         member.sourceType = typeSpec();
         expect("LANGUAGE");
-        member.language = namePart();
+        member.language = canon(namePart());
       } else {
-        member.name = referencedName(found->completion);
+        auto rawName = referencedName(found->completion);
+        member.name = canon(rawName);
         if (member.name.size() > found->maximumParts) fail("PostgreSQL extension member name has too many qualifiers");
-        if (const auto object = routineObject(member.kind))
-          member.signature = routineIdentity(member.name, *object);
+        if (const auto object = routineObject(member.kind)) {
+          if (auto sig = routineIdentity(rawName, *object)) {
+            auto &dst = member.signature.emplace();
+            for (const auto &arg : sig->arguments) {
+              auto &a = dst.arguments.emplace_back();
+              a.mode = arg.mode;
+              if (arg.name) a.name = canon(*arg.name);
+              a.type = arg.type;
+            }
+          }
+        }
         if (member.kind == Kind::OperatorClass || member.kind == Kind::OperatorFamily) {
           expect("USING");
-          member.accessMethod = namePart();
+          member.accessMethod = canon(namePart());
         }
       }
       member.origin.end = previous().range.end;

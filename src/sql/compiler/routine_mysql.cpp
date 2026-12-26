@@ -163,7 +163,7 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
       completionSite->triggerRelation = probe.kind == NameCompletionKind::Table;
       if (!probe.keywords.empty()) completionSite->keywords = std::move(probe.keywords);
     };
-    TriggerSyntax syntax;
+    ModelTrigger syntax;
     std::size_t bodyAt = 0;
     const auto diagnosticStart = lexed.diagnostics.size();
     try {
@@ -176,18 +176,15 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
     }
     collectCompletion();
     if (out.model.action == RoutineDefinitionAction::CreateOrReplace && syntax.ifGuard)
-      failAt(syntax.name.front().range, "OR REPLACE and IF NOT EXISTS cannot be combined",
+      failAt(token().range, "OR REPLACE and IF NOT EXISTS cannot be combined",
              DiagnosticCode::InvalidQueryShape);
     while (token().range.begin < bodyAt) take();
-    const auto part = [&](const NamePart &name) {
-      return canonicalIdentifier(lexed.dialect, name.text, name.quoted);
-    };
     auto &trigger = out.model.mySqlTrigger.emplace();
     trigger.currentRole = currentRole;
     auto &header = trigger.header;
-    for (const auto &name : syntax.name) header.name.push_back(part(name));
-    for (const auto &name : syntax.target) header.target.push_back(part(name));
-    for (const auto &name : syntax.updateColumns) header.updateColumns.push_back(part(name));
+    header.name = std::move(syntax.name);
+    header.target = std::move(syntax.target);
+    header.updateColumns = std::move(syntax.updateColumns);
     if (completionSite && probe.mariaDbTriggerUpdateColumn)
       completionSite->mariaDbTriggerUpdateColumnTable = header.target;
     header.targetOrigin = syntax.targetOrigin;
@@ -197,7 +194,7 @@ void RoutineParser::mySqlTriggerDefinition(bool currentRole) {
     header.explicitRow = syntax.explicitRow;
     header.ifGuard = syntax.ifGuard;
     header.order = syntax.order;
-    if (syntax.relativeTrigger) header.relativeTrigger = part(*syntax.relativeTrigger);
+    header.relativeTrigger = std::move(syntax.relativeTrigger);
     out.model.name = header.name;
     enter();
     const auto events = header.eventMask();

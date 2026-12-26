@@ -48,7 +48,9 @@ Statement Parser::tiDbRecovery() {
       if (auto *site = probe()) site->tiDbRecoveryDestination = true;
       command.job = jobNumber();
     } else {
-      command.historicalName = historicalName(false);
+      const auto raw = historicalName(false);
+      command.historicalName = canon(raw);
+      if (!raw.empty()) command.destinationOrigin = raw.back().range;
       if (current().kind == TokenKind::Number) command.job = jobNumber();
       if (at("TO")) fail("RECOVER TABLE keeps the original name. Use FLASHBACK TABLE to set a new name");
     }
@@ -63,14 +65,18 @@ Statement Parser::tiDbRecovery() {
       expect("TABLE");
       command.action = Action::FlashbackTable;
     }
-    command.historicalName = historicalName(command.action == Action::FlashbackDatabase);
+    const auto raw = historicalName(command.action == Action::FlashbackDatabase);
+    command.historicalName = canon(raw);
+    if (!raw.empty()) command.destinationOrigin = raw.back().range;
     offer({"TO"});
     if (at(",") || (at("TO") && (at("TSO", 1) || at("TIMESTAMP", 1)) &&
         (tokens_[cursor_ + 2].kind == TokenKind::String || tokens_[cursor_ + 2].kind == TokenKind::Number)))
       fail("TiDB point-in-time flashback requires server-side planning", DiagnosticCode::UnsupportedSyntax);
     if (eat("TO")) {
       if (auto *site = probe()) site->tiDbRecoveryDestination = true;
-      command.newName = namePart();
+      const auto rawNew = namePart();
+      command.newName = canon(rawNew);
+      command.destinationOrigin = rawNew.range;
       if (at(".")) fail("a TiDB recovery destination is an unqualified name");
     }
   }

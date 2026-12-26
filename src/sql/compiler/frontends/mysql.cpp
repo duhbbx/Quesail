@@ -163,7 +163,7 @@ std::optional<Statement> MySQLParser::olapNamespaceStatement() {
 Statement MySQLParser::olapMetadataRefresh() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::OlapMetadataRefreshStatement, current().range.begin);
   Statement result;
   result.kind = StatementKind::OlapMetadataRefresh;
-  auto refresh = std::make_shared<BasicOlapRefresh<QualifiedName>>();
+  auto refresh = std::make_shared<BasicOlapRefresh<std::vector<std::string>>>();
   refresh->origin.begin = current().range.begin;
   const auto keyword = [&](std::string_view word) {
     expect(word);
@@ -185,8 +185,8 @@ Statement MySQLParser::olapMetadataRefresh() { CstSpanGuard cstGuard(*this, cst:
   const bool table = refresh->kind == OlapRefreshKind::Table;
   const bool database = refresh->kind == OlapRefreshKind::Database;
   if (table || database)
-    refresh->target = referencedName(table ? NameCompletionKind::Table : NameCompletionKind::Database);
-  else refresh->target.push_back(namePart());
+    refresh->target = canon(referencedName(table ? NameCompletionKind::Table : NameCompletionKind::Database));
+  else refresh->target.push_back(canon(namePart()));
   if (refresh->target.size() > (table ? 3u : database ? 2u : 1u) || at("."))
     fail("刷新目标的名称层级过多");
   if (star && at("PARTITION")) {
@@ -371,7 +371,7 @@ std::optional<Statement> DorisParser::dialectStatement() {
 Statement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DorisIndexStatement, current().range.begin);
   Statement result;
   result.kind = drop ? StatementKind::DorisDropIndexPolicy : StatementKind::DorisCreateIndexPolicy;
-  auto change = std::make_shared<BasicDorisIndexPolicy<NamePart>>();
+  auto change = std::make_shared<BasicDorisIndexPolicy<std::string>>();
   change->origin.begin = current().range.begin;
   expect(drop ? "DROP" : "CREATE");
   requireViewKeyword("INVERTED");
@@ -393,8 +393,7 @@ Statement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst
     expect("EXISTS");
     change->guarded = true;
   }
-  change->name = namePart();
-  change->nameRange = change->name.range;
+  const auto rawName = namePart(); change->name = canon(rawName); change->nameRange = rawName.range;
   if (!drop) {
     requireViewKeyword("PROPERTIES");
     change->propertiesRange.begin = previous().range.begin;
@@ -410,19 +409,18 @@ Statement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this, cst
 Statement DorisParser::indexBuild(bool cancel) { CstSpanGuard cstGuard(*this, cst::SyntaxKind::DorisIndexStatement, current().range.begin);
   Statement result;
   result.kind = cancel ? StatementKind::DorisCancelBuildIndex : StatementKind::DorisBuildIndex;
-  auto build = std::make_shared<BasicDorisIndexBuild<NamePart>>();
+  auto build = std::make_shared<BasicDorisIndexBuild<std::string>>();
   build->origin.begin = current().range.begin;
   if (cancel) requireViewKeyword("CANCEL");
   requireViewKeyword("BUILD");
   requireViewKeyword("INDEX");
   if (!cancel && !at("ON")) {
-    build->index = namePart();
-    build->indexRange = build->index->range;
+    const auto rawIndex = namePart(); build->index = canon(rawIndex); build->indexRange = rawIndex.range;
   }
   requireViewKeyword("ON");
-  build->table = referencedName(NameCompletionKind::Table);
-  if (build->table.size() > 3 || at(".")) fail("索引构建目标最多包含目录、数据库和表名");
-  build->tableRange = {build->table.front().range.begin, build->table.back().range.end};
+  const auto rawTable = referencedName(NameCompletionKind::Table);
+  if (rawTable.size() > 3 || at(".")) fail("索引构建目标最多包含目录、数据库和表名");
+  build->tableRange = {rawTable.front().range.begin, rawTable.back().range.end}; build->table = canon(rawTable);
   if (cancel && eat("(")) {
     build->selectorRange.begin = previous().range.begin;
     std::unordered_set<std::uint64_t> seen;
@@ -866,8 +864,8 @@ Statement StarRocksParser::inspectionStatement() {
   if (eat("FROM") || eat("IN")) {
     auto database = referencedName(NameCompletionKind::Database);
     if (database.size() > 2) fail("expected [catalog.]database after SHOW");
-    if (database.size() == 1) show.database = database.front();
-    else show.target = std::move(database);
+    if (database.size() == 1) show.database = canon(database.front());
+    else { show.targetOrigin = {database.front().range.begin, database.back().range.end}; show.target = canon(database); }
   }
   if (!jobs && eat("LIKE")) {
     if (current().kind != TokenKind::String) fail("SHOW MATERIALIZED VIEWS LIKE requires a string pattern");
@@ -1286,9 +1284,9 @@ Parser::DmlGrammar MySQLParser::dmlGrammar() const {
 void MySQLParser::pagination(SelectStatement &s) {
   limitOffset(s, true, false);
 }
-RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
+ModelRowLock MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
   syntaxNode();
-  RowLockSyntax lock;
+  ModelRowLock lock;
   lock.origin.begin = current().range.begin;
   if (eat("FOR")) {
     if (forShare && eat("SHARE")) lock.strength = RowLockStrength::Share;
@@ -1298,7 +1296,7 @@ RowLockSyntax MySQLParser::rowLockPrefix(bool forShare, bool tableTargets) {
         syntaxNode();
         auto target = qualifiedName(false, NameCompletionKind::LockRelation);
         if (target.size() > 2) fail("lock targets allow only a database qualifier");
-        lock.targets.push_back(std::move(target));
+        lock.targets.push_back(canon(target));
       } while (eat(","));
     } else if (at("OF")) {
       fail("this dialect does not accept an OF list for locking reads");
@@ -1382,8 +1380,8 @@ void MySQLParser::lockingRead(SelectStatement &s) {
     s.rowLocks.push_back(std::move(lock));
   } while (at("FOR") || at("LOCK"));
 }
-TriggerSyntax Parser::mySqlTriggerHeader(bool drop) {
-  TriggerSyntax trigger;
+ModelTrigger Parser::mySqlTriggerHeader(bool drop) {
+  ModelTrigger trigger;
   trigger.drop = drop;
   expect("TRIGGER");
   if (!drop && (context_.dialect == Dialect::MariaDB ||
@@ -1402,7 +1400,7 @@ TriggerSyntax Parser::mySqlTriggerHeader(bool drop) {
     expect("EXISTS");
     trigger.ifGuard = true;
   }
-  trigger.name = qualifiedName();
+  trigger.name = canon(qualifiedName());
   if (trigger.name.size() > 2) fail("MySQL trigger names allow only a database qualifier");
   if (drop) return trigger;
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"BEFORE", "AFTER"};
@@ -1445,14 +1443,14 @@ TriggerSyntax Parser::mySqlTriggerHeader(bool drop) {
       if (trigger.updateColumns.size() >= context_.options.limits.columnsPerQuery)
         fail("trigger update column count exceeds budget", DiagnosticCode::ResourceLimit);
       if (completionNameAhead()) nameCompletionProbe_->mariaDbTriggerUpdateColumn = true;
-      trigger.updateColumns.push_back(namePart());
+      const auto col = namePart(); trigger.updateColumns.push_back(canon(col)); trigger.updateColumnOrigins.push_back(col.range);
     } while (eat(","));
     if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON"};
   }
   expect("ON");
-  trigger.target = referencedName(NameCompletionKind::Table);
-  if (trigger.target.size() > 2) fail("MySQL trigger targets allow only a database qualifier");
-  trigger.targetOrigin = {trigger.target.front().range.begin, trigger.target.back().range.end};
+  const auto rawTarget = referencedName(NameCompletionKind::Table);
+  if (rawTarget.size() > 2) fail("MySQL trigger targets allow only a database qualifier");
+  trigger.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end}; trigger.target = canon(rawTarget);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOR EACH ROW"};
   expect("FOR");
   expect("EACH");
@@ -1461,7 +1459,7 @@ TriggerSyntax Parser::mySqlTriggerHeader(bool drop) {
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"FOLLOWS", "PRECEDES", "BEGIN"};
   if (eat("FOLLOWS")) trigger.order = TriggerOrder::Follows;
   else if (eat("PRECEDES")) trigger.order = TriggerOrder::Precedes;
-  if (trigger.order != TriggerOrder::None) trigger.relativeTrigger = namePart();
+  if (trigger.order != TriggerOrder::None) trigger.relativeTrigger = canon(namePart());
   return trigger;
 }
 Statement MySQLParser::triggerStatement() { CstSpanGuard cstGuard(*this, cst::SyntaxKind::TriggerClause, current().range.begin);
@@ -1473,7 +1471,7 @@ Statement MySQLParser::triggerStatement() { CstSpanGuard cstGuard(*this, cst::Sy
     expect("CREATE");
     if (eat("DEFINER")) definer = storedObjectDefiner();
   }
-  auto trigger = std::make_shared<TriggerSyntax>(mySqlTriggerHeader(drop));
+  auto trigger = std::make_shared<ModelTrigger>(mySqlTriggerHeader(drop));
   trigger->definer = std::move(definer);
   if (!trigger->additionalEvents.empty() || !trigger->updateColumns.empty())
     fail("MariaDB event lists and update column filters require procedural compilation", DiagnosticCode::UnsupportedSyntax);

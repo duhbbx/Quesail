@@ -1160,13 +1160,13 @@ void H2Parser::lockingRead(SelectStatement &statement) {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::RowLockClause, start);
   suggest({"UPDATE"});
   expect("UPDATE");
-  RowLockSyntax lock;
+  ModelRowLock lock;
   if (eat("OF")) {
     do {
       syntaxNode();
       auto name = qualifiedName();
       if (name.size() > 2) fail("H2 FOR UPDATE OF allows at most one qualifier");
-      lock.targets.push_back(std::move(name));
+      lock.targets.push_back(canon(name));
     } while (eat(","));
   }
   suggest({"NOWAIT", "WAIT", "SKIP LOCKED"});

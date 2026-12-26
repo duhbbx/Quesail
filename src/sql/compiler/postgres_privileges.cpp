@@ -11,7 +11,6 @@ using Privilege = PgPrivilege;
 using Object = PgPrivilegeObject;
 using Option = PgPrivilegeOption;
 using Role = PgRoleReferenceKind;
-using Syntax = BasicPgPrivilegeChange<NamePart, QualifiedName>;
 using Model = BasicPgPrivilegeChange<std::string, std::vector<std::string>>;
 
 constexpr std::pair<Privilege, std::string_view> privilegeNames[] = {
@@ -104,7 +103,7 @@ Statement PostgreSQLParser::privilegeStatement() {
   const bool revoke = eat("REVOKE");
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;
-  auto change = std::make_shared<Syntax>();
+  auto change = std::make_shared<Model>();
   statement.postgresPrivilege = change;
   const auto diagnose = [&](DiagnosticCode code, SourceRange range, std::string message) {
     if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
@@ -144,7 +143,7 @@ Statement PostgreSQLParser::privilegeStatement() {
           if (kind != Privilege::Maintain || context_.options.postgresAtLeast(17))
             nameCompletionProbe_->keywords.emplace_back(name);
       }
-      Syntax::Privilege privilege;
+      Model::Privilege privilege;
       privilege.origin.begin = current().range.begin;
       if (eat("TEMP")) {
         privilege.kind = Privilege::Temporary;
@@ -165,7 +164,7 @@ Statement PostgreSQLParser::privilegeStatement() {
         do {
           limit(totalColumns++);
           const auto column = namePart();
-          privilege.columns.push_back(column);
+          privilege.columns.push_back(canon(column));
           privilege.columnOrigins.push_back(column.range);
         } while (eat(","));
         expect(")");
@@ -208,7 +207,7 @@ Statement PostgreSQLParser::privilegeStatement() {
     const auto routine = routineKind(object);
     do {
       limit(change->objects.size());
-      Syntax::Object target;
+      Model::Object target;
       target.origin.begin = current().range.begin;
       if (object == Object::LargeObject) {
         const auto &token = current();
@@ -223,7 +222,7 @@ Statement PostgreSQLParser::privilegeStatement() {
         if (completionNameAhead() && (all || object == Object::Schema || object == Object::Database))
           nameCompletionProbe_->privilegeCatalogObject = all || object == Object::Schema
               ? CatalogObjectKind::Schema : CatalogObjectKind::Database;
-        target.name.push_back(namePart());
+        target.name.push_back(canon(namePart()));
       } else {
         const auto hint = object == Object::Table ? NameCompletionKind::Relation :
             object == Object::Function ? NameCompletionKind::FunctionObject :
@@ -231,8 +230,19 @@ Statement PostgreSQLParser::privilegeStatement() {
             object == Object::Routine ? NameCompletionKind::RoutineObject : NameCompletionKind::None;
         if (completionNameAhead() && (object == Object::Sequence || object == Object::Type || object == Object::Domain))
           nameCompletionProbe_->privilegeCatalogObject = object == Object::Sequence ? CatalogObjectKind::Sequence : CatalogObjectKind::Type;
-        target.name = referencedName(hint);
-        if (routine) target.signature = routineIdentity(target.name, *routine);
+        const auto rawName = referencedName(hint);
+        target.name = canon(rawName);
+        if (routine) {
+          if (auto sig = routineIdentity(rawName, *routine)) {
+            auto &dst = target.signature.emplace();
+            for (const auto &arg : sig->arguments) {
+              auto &a = dst.arguments.emplace_back();
+              a.mode = arg.mode;
+              if (arg.name) a.name = canon(*arg.name);
+              a.type = arg.type;
+            }
+          }
+        }
       }
       target.origin.end = previous().range.end;
       change->objects.push_back(std::move(target));
@@ -243,21 +253,20 @@ Statement PostgreSQLParser::privilegeStatement() {
           if (range.begin == nameCompletionProbe_->offset) {
             auto &site = *nameCompletionProbe_;
             site.kind = NameCompletionKind::TableColumn;
-            for (const auto &part : change->objects.front().name)
-              site.columnTable.push_back(canonicalIdentifier(context_.dialect, part.text, part.quoted));
+            site.columnTable = change->objects.front().name;
             site.columnAlias = site.columnTable.back();
           }
     }
   } else {
     do {
       limit(change->roles.size());
-      change->roles.push_back(namePart());
+      change->roles.push_back(canon(namePart()));
     } while (eat(","));
   }
   choices({connector});
   expect(connector);
   const auto principal = [&](bool allowGroup) {
-    Syntax::Principal role;
+    Model::Principal role;
     role.origin.begin = current().range.begin;
     choices({"PUBLIC", "CURRENT_ROLE", "CURRENT_USER", "SESSION_USER"});
     const bool group = allowGroup && eat("GROUP");
@@ -266,7 +275,7 @@ Statement PostgreSQLParser::privilegeStatement() {
         role.kind = kind;
         break;
       }
-    if (role.kind == Role::Named) role.name = namePart();
+    if (role.kind == Role::Named) role.name = canon(namePart());
     role.origin.end = previous().range.end;
     return role;
   };
@@ -311,49 +320,8 @@ Statement PostgreSQLParser::privilegeStatement() {
   return statement;
 }
 
-std::shared_ptr<const Model> lowerPostgresPrivilege(const Compilation &compilation, const Syntax &input) {
-  auto model = std::make_shared<Model>();
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(compilation.dialect, part.text, part.quoted);
-  };
-  const auto principal = [&](const Syntax::Principal &role) {
-    Model::Principal result;
-    result.kind = role.kind;
-    if (role.name) result.name = name(*role.name);
-    result.origin = role.origin;
-    return result;
-  };
-  model->objectKind = input.objectKind;
-  model->allInSchema = input.allInSchema;
-  model->options = input.options;
-  model->revokeOption = input.revokeOption;
-  model->behavior = input.behavior;
-  if (input.grantor) model->grantor = principal(*input.grantor);
-  for (const auto &role : input.roles) model->roles.push_back(name(role));
-  for (const auto &role : input.grantees) model->grantees.push_back(principal(role));
-  for (const auto &item : input.privileges) {
-    auto &privilege = model->privileges.emplace_back();
-    privilege.kind = item.kind;
-    privilege.origin = item.origin;
-    privilege.columnOrigins = item.columnOrigins;
-    for (const auto &column : item.columns) privilege.columns.push_back(name(column));
-  }
-  for (const auto &item : input.objects) {
-    auto &object = model->objects.emplace_back();
-    for (const auto &part : item.name) object.name.push_back(name(part));
-    object.oid = item.oid;
-    object.origin = item.origin;
-    if (item.signature) {
-      auto &signature = object.signature.emplace();
-      for (const auto &arg : item.signature->arguments) {
-        auto &argument = signature.arguments.emplace_back();
-        argument.mode = arg.mode;
-        if (arg.name) argument.name = name(*arg.name);
-        argument.type = arg.type;
-      }
-    }
-  }
-  return model;
+std::shared_ptr<const Model> lowerPostgresPrivilege(const Compilation &, const Model &input) {
+  return std::make_shared<Model>(input);
 }
 
 void validatePostgresPrivilege(Compilation &compilation, const ModelStatement &statement, const CatalogSnapshot *catalog) {

@@ -264,12 +264,14 @@ std::optional<Statement> PinotParser::tableCommand() {
       statement.kind = StatementKind::Inspect;
       auto &inspection = statement.inspection.emplace();
       if (eat("TABLES")) {
-        if (eat("FROM")) inspection.database = namePart(true);
+        if (eat("FROM")) inspection.database = canon(namePart(true));
       } else {
         expect("CREATE");
         expect("TABLE");
         inspection.kind = InspectionKind::CreateDefinition;
-        inspection.target = referencedName(NameCompletionKind::Table);
+        const auto rawTarget = referencedName(NameCompletionKind::Table);
+        inspection.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+        inspection.target = canon(rawTarget);
         if (inspection.target.size() > 2)
           fail("expected a table or database.table in Apache Pinot");
         if (eat("TYPE")) inspection.pinotTableType = pinotTableType();

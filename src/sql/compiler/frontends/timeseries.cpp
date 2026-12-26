@@ -553,12 +553,16 @@ Statement CnosDbParser::inspectionStatement() {
     inspection.kind = InspectionKind::Describe;
     offer({"TABLE", "DATABASE"});
     if (eat("TABLE")) {
-      inspection.target = referencedName(NameCompletionKind::Relation);
+      const auto rawTarget = referencedName(NameCompletionKind::Relation);
+      inspection.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+      inspection.target = canon(rawTarget);
       if (inspection.target.size() > 2) fail("CnosDB DESCRIBE TABLE accepts at most database.table");
     } else {
       expect("DATABASE");
       inspection.object = InspectionObject::Database;
-      inspection.target = referencedName(NameCompletionKind::Database);
+      const auto rawTarget = referencedName(NameCompletionKind::Database);
+      inspection.targetOrigin = {rawTarget.front().range.begin, rawTarget.back().range.end};
+      inspection.target = canon(rawTarget);
       if (inspection.target.size() != 1) fail("CnosDB DESCRIBE DATABASE requires an unqualified name");
     }
   } else {

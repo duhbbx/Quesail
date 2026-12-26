@@ -141,7 +141,7 @@ BasicTypeSpec<std::vector<std::string>> Parser::parseTypeAt(std::size_t byteOffs
   seek(byteOffset);
   return typeSpec();
 }
-std::pair<TriggerSyntax, std::size_t> Parser::parseMySqlTriggerHeaderAt(std::size_t byteOffset) {
+std::pair<ModelTrigger, std::size_t> Parser::parseMySqlTriggerHeaderAt(std::size_t byteOffset) {
   seek(byteOffset);
   auto trigger = mySqlTriggerHeader(false);
   return {std::move(trigger), current().range.begin};

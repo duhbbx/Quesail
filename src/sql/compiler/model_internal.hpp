@@ -196,7 +196,7 @@ private:
         (!type && category != ValueType::Unknown && category != ValueType::Null))
       c.report(DiagnosticCode::InvalidQueryShape, origin, "XML modify requires an XML variable or column");
   }
-  std::shared_ptr<const ModelSqlServerScalarAssignment> lowerSqlServerAssignment(const SqlServerScalarAssignment &syntax);
+  std::shared_ptr<const ModelSqlServerScalarAssignment> lowerSqlServerAssignment(const ModelSqlServerScalarAssignment &syntax);
 
   std::string scalarNameKey(std::string_view name) const {
     return names.sqlServerScalarCaseSensitive == false ? asciiUpper(name) : std::string(name);
@@ -218,7 +218,7 @@ private:
                  "Oracle sequence " + expression.value + " is not permitted in this clause or query block");
     }
   }
-  void lowerPackage(ModelStatement &statement,const PackageSyntax &syntax,
+  void lowerPackage(ModelStatement &statement,const ModelPackage &syntax,
                     const std::unordered_map<ExprId,ExprId> &ids);
 
   std::string cteKey(const std::string &name) const { return foldCteCase ? asciiUpper(name) : name; }
@@ -226,7 +226,7 @@ private:
   void bindCteTraversal(const ModelSelect::CTE &syntax, const ModelSelect &owner, ModelSelect::CTE &cte,
                         TableDefinition &definition, const std::unordered_map<ExprId, ExprId> &ids);
   std::vector<ExprId> expressionInputs(const SelectStatement &s);
-  void lowerPostgresTrigger(const TriggerSyntax &syntax, ModelTrigger &trigger, SourceRange origin);
+  void lowerPostgresTrigger(const ModelTrigger &syntax, ModelTrigger &trigger, SourceRange origin);
 
   bool lowerLateralAsApply(const Statement &s, const Relation &r) const {
     if (!r.lateral || r.implicitLateral || c.dialect == Dialect::Trino ||

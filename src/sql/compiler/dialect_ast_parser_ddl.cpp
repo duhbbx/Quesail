@@ -776,7 +776,7 @@ std::vector<DialectDdlClause> DialectAstParser::parseStructuredClauses(Parser &p
   return clauses;
 }
 
-bool DialectAstParser::tryMatchPrefixModifier(Parser &p, DialectAdminDdlSyntax &ast) {
+bool DialectAstParser::tryMatchPrefixModifier(Parser &p, ModelDialectAdminDdl &ast) {
   if (p.at("OR") && p.at("REPLACE", 1)) {
     p.take(); p.take();
     ast.orReplace = true;
@@ -846,7 +846,7 @@ bool DialectAstParser::tryMatchPrefixModifier(Parser &p, DialectAdminDdlSyntax &
 Statement DialectAstParser::parseAdminDdl(Parser &p) {
   Statement stmt;
   stmt.kind = StatementKind::DialectAdminDdl;
-  DialectAdminDdlSyntax ast;
+  ModelDialectAdminDdl ast;
   ast.origin.begin = p.current().range.begin;
 
   if (p.eat("CREATE")) ast.verb = DialectDdlVerb::Create;
@@ -885,20 +885,21 @@ Statement DialectAstParser::parseAdminDdl(Parser &p) {
 
   if (p.at("ON") && p.at("CLUSTER", 1)) {
     p.take(); p.take();
-    ast.onCluster = parseQualifiedTarget(p);
+    ast.onCluster = p.canon(parseQualifiedTarget(p));
   }
 
   if (ast.objectKind != DialectObjectKind::DefaultPrivileges &&
       ast.objectKind != DialectObjectKind::SensitivityClassification) {
-    ast.name = parseQualifiedTarget(p);
-    if (!ast.name.empty()) {
-      ast.nameOrigin = {ast.name.front().range.begin, ast.name.back().range.end};
+    const auto rawName = parseQualifiedTarget(p);
+    if (!rawName.empty()) {
+      ast.nameOrigin = {rawName.front().range.begin, rawName.back().range.end};
+      ast.name = p.canon(rawName);
     }
   }
 
   if (ast.onCluster.empty() && p.at("ON") && p.at("CLUSTER", 1)) {
     p.take(); p.take();
-    ast.onCluster = parseQualifiedTarget(p);
+    ast.onCluster = p.canon(parseQualifiedTarget(p));
   }
 
   if ((ast.objectKind == DialectObjectKind::Index ||
@@ -909,7 +910,7 @@ Statement DialectAstParser::parseAdminDdl(Parser &p) {
        ast.objectKind == DialectObjectKind::ColumnstoreIndex ||
        ast.objectKind == DialectObjectKind::FulltextIndex) &&
       p.eat("ON")) {
-    ast.targetTable = parseQualifiedTarget(p);
+    ast.targetTable = p.canon(parseQualifiedTarget(p));
   }
 
   ast.clauses = parseStructuredClauses(p);
@@ -925,7 +926,7 @@ Statement DialectAstParser::parseAdminDdl(Parser &p) {
   ast.origin.end = p.previous().range.end;
   stmt.range = ast.origin;
   if (p.cstRecorder_ && stmt.range.end > stmt.range.begin) p.cstRecorder_->recordSpan(cst::SyntaxKind::DialectAdminDdlStatement, stmt.range);
-  stmt.setExt<DialectAdminDdlSyntax>(std::move(ast));
+  stmt.setExt<ModelDialectAdminDdl>(std::move(ast));
   return stmt;
 }
 
@@ -937,19 +938,18 @@ SchemaParseResult DialectAstParser::tryParseSchemaBackedDdl(
 void DialectAstParser::parseAlterDialectDdl(Parser &p, Statement &s, const ModelDdl &d) {
   s.kind = StatementKind::DialectAdminDdl;
   s.ddl.reset();
-  DialectAdminDdlSyntax ast;
+  ModelDialectAdminDdl ast;
   ast.verb = DialectDdlVerb::Alter;
   ast.objectKind = fromDdlObjectKind(d.object);
   ast.objectKeyword = std::string(dialectObjectKindName(ast.objectKind));
   ast.ifExists = d.ifExists;
-  ast.name.reserve(d.name.size());
-  for (const auto &part : d.name) ast.name.push_back({part, false, d.nameOrigin});
+  ast.name = d.name;
   ast.nameOrigin = d.nameOrigin;
   ast.origin.begin = s.range.begin ? s.range.begin : p.current().range.begin;
   ast.clauses = parseStructuredClauses(p);
   ast.origin.end = p.previous().range.end;
   s.range.end = ast.origin.end;
-  s.setExt<DialectAdminDdlSyntax>(std::move(ast));
+  s.setExt<ModelDialectAdminDdl>(std::move(ast));
 }
 
 } // namespace quesail::sql::compiler

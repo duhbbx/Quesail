@@ -264,7 +264,9 @@ Statement MySQLParser::inspectionStatement() {
     out.pattern = node(ExprKind::String, t.range, std::move(t.value), {}, {});
   };
   auto target = [&](NameCompletionKind kind = NameCompletionKind::Relation) {
-    out.target = referencedName(kind);
+    const auto raw = referencedName(kind);
+    out.target = canon(raw);
+    out.targetOrigin = raw.empty() ? SourceRange{} : SourceRange{raw.front().range.begin, raw.back().range.end};
     const bool olapRelation = isOlapExtension(context_.options.extension) &&
         (out.object == InspectionObject::Table || out.object == InspectionObject::View ||
          (isDorisGrammar(context_.options.extension) &&
@@ -351,7 +353,7 @@ Statement MySQLParser::inspectionStatement() {
     if (current().kind == TokenKind::String)
       pattern();
     else if (nameToken())
-      out.column = namePart();
+      out.column = canon(namePart());
     return s;
   }
   expect("SHOW");
@@ -362,7 +364,7 @@ Statement MySQLParser::inspectionStatement() {
     expect("CREATE");
     out.kind = InspectionKind::CreateDefinition;
     out.object = InspectionObject::Function;
-    auto signature = std::make_shared<BasicDorisFunctionSignature<QualifiedName>>();
+    auto signature = std::make_shared<BasicDorisFunctionSignature<std::vector<std::string>>>();
     if (eat("GLOBAL")) signature->scope = DorisFunctionScope::Global;
     else if (eat("SESSION")) signature->scope = DorisFunctionScope::Session;
     else if (eat("LOCAL")) signature->scope = DorisFunctionScope::Local;
@@ -392,11 +394,11 @@ Statement MySQLParser::inspectionStatement() {
     expect(")");
     signature->origin.end = previous().range.end;
     if (eat("FROM") || eat("IN")) {
-      signature->owner = referencedName(NameCompletionKind::Database);
+      const auto rawOwner = referencedName(NameCompletionKind::Database);
+      signature->owner = canon(rawOwner);
       if (signature->owner.size() > 2) fail("函数所属数据库最多包含目录名和库名");
       if (out.target.size() == 2 &&
-          out.target.front().text !=
-          signature->owner.back().text)
+          out.target.front() != signature->owner.back())
         fail("函数名和所属数据库的限定名不一致", DiagnosticCode::InvalidQueryShape);
     }
     out.dorisFunction = std::move(signature);
@@ -417,7 +419,9 @@ Statement MySQLParser::inspectionStatement() {
     context_.ddlOptionKeywords.push_back(previous().range);
     out.kind = InspectionKind::DorisCatalog;
     out.object = InspectionObject::Catalog;
-    out.target.push_back(namePart());
+    const auto rawCatalog = namePart();
+    out.target.push_back(canon(rawCatalog));
+    out.targetOrigin = rawCatalog.range;
     return s;
   }
   if (doris && at("INVERTED")) {
@@ -442,7 +446,7 @@ Statement MySQLParser::inspectionStatement() {
     if (eat("FROM") || eat("IN")) {
       auto owner = referencedName(NameCompletionKind::Database);
       if (owner.size() != 1) fail("SHOW BUILD INDEX 只接受当前目录下的数据库名");
-      out.database = owner.front();
+      out.database = canon(owner.front());
     }
     if (eat("WHERE")) s.where = expression();
     orderBy(s);
@@ -490,10 +494,13 @@ Statement MySQLParser::inspectionStatement() {
       auto owner = referencedName(NameCompletionKind::Database);
       if (out.kind == InspectionKind::Databases) {
         if (owner.size() != 1) fail("SHOW DATABASES FROM 需要一个目录名");
-        out.target = std::move(owner);
-      } else if (owner.size() == 1) out.database = owner.front();
-      else if (owner.size() == 2) out.target = std::move(owner);
-      else fail("需要数据库名或目录名.数据库名");
+        out.target = canon(owner);
+        out.targetOrigin = {owner.front().range.begin, owner.back().range.end};
+      } else if (owner.size() == 1) out.database = canon(owner.front());
+      else if (owner.size() == 2) {
+        out.target = canon(owner);
+        out.targetOrigin = {owner.front().range.begin, owner.back().range.end};
+      } else fail("需要数据库名或目录名.数据库名");
     }
     if (!olapTableJobs(out.kind) && eat("LIKE")) pattern();
     if ((star || !out.pattern) && eat("WHERE")) s.where = expression();
@@ -660,7 +667,8 @@ Statement MySQLParser::inspectionStatement() {
       const auto literal = take();
       if (literal.value.find_first_not_of(" \t\n\r\f\v") == std::string::npos ||
           literal.value.find('\0') != std::string::npos) fail("目录名称无效");
-      out.target.push_back({literal.value, true, literal.range});
+      out.target.push_back(canonicalIdentifier(context_.dialect, literal.value, true));
+      out.targetOrigin = literal.range;
       out.catalogLiteral = true;
     } else {
       if (isOlapExtension(context_.options.extension) &&
@@ -673,7 +681,7 @@ Statement MySQLParser::inspectionStatement() {
       // asynchronous MV, in contrast, is itself a qualified relation.
       if (out.target.size() != 1) fail("同步物化视图名不能带库名，请在 ON 后限定基表");
       context_.ddlOptionKeywords.push_back(take().range);
-      out.dorisBaseTable = referencedName(NameCompletionKind::Table);
+      out.dorisBaseTable = canon(referencedName(NameCompletionKind::Table));
       if (out.dorisBaseTable.size() > 3) fail("基表名最多包含目录、数据库和表名");
     }
     if (out.object == InspectionObject::Catalog && out.target.size() != 1)
@@ -687,7 +695,9 @@ Statement MySQLParser::inspectionStatement() {
       out.kind = InspectionKind::SessionProperties;
       if (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier)
         fail("expected storage engine name after SHOW ENGINE");
-      out.target.push_back(namePart(true));
+      const auto rawEngine = namePart(true);
+      out.target.push_back(canon(rawEngine));
+      out.targetOrigin = rawEngine.range;
       if (!eat("STATUS") && !eat("MUTEX") && !eat("LOGS"))
         fail("expected STATUS, MUTEX, or LOGS after SHOW ENGINE name");
       return s;
@@ -843,16 +853,16 @@ Statement MySQLParser::inspectionStatement() {
     if ((star || doris) && (out.kind == InspectionKind::Columns || out.kind == InspectionKind::Indexes)) {
       auto owner = referencedName(NameCompletionKind::Database);
       if (owner.size() > 2) fail("需要数据库名或目录名.数据库名");
-      if (owner.size() == 2) out.catalog = owner.front();
-      out.database = owner.back();
-    } else out.database = namePart();
+      if (owner.size() == 2) out.catalog = canon(owner.front());
+      out.database = canon(owner.back());
+    } else out.database = canon(namePart());
   }
   // These are alternative spellings for the same database qualifier. Reject
   // contradictory qualifiers rather than silently choosing one.
   if (out.database && out.target.size() == 3)
     fail("已指定完整对象名，不能再次指定数据库");
   if (out.database && out.target.size() == 2 &&
-      out.database->text != out.target[0].text)
+      *out.database != out.target[0])
     fail("conflicting database qualifiers in SHOW statement");
   if (filter && like && eat("LIKE")) pattern();
   const bool starRelation = star && (out.kind == InspectionKind::Columns || out.kind == InspectionKind::Indexes);

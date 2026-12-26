@@ -7,8 +7,10 @@ std::optional<Statement> OscarParser::dialectStatement() {
   const auto begin = take().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::OracleStorageStatement, begin);
   expect("TABLESPACE");
-  auto storage = std::make_shared<OracleStorageSyntax>();
-  storage->name = namePart();
+  auto storage = std::make_shared<ModelOracleStorage>();
+  const auto name = namePart();
+  storage->nameOrigin = name.range;
+  storage->name = canon(name);
   CstSpanGuard fileCst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   expect("DATAFILE");
   if (current().kind != TokenKind::String || current().value.empty())

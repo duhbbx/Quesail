@@ -17,7 +17,7 @@ Statement Parser::postgresRoleStatement() {
   using Membership = PgRoleMembership;
   Statement result;
   result.kind = StatementKind::PostgresRole;
-  auto role = std::make_shared<PgRoleSyntax>();
+  auto role = std::make_shared<ModelPgRole>();
   result.postgresRole = role;
   const auto start = current().range.begin;
   if (eat("CREATE")) role->action = Action::Create;
@@ -39,7 +39,7 @@ Statement Parser::postgresRoleStatement() {
   };
   const auto principal = [&](bool suggestions, bool special) {
     const auto origin = current().range.begin;
-    BasicPgRoleReference<NamePart> ref;
+    BasicPgRoleReference<std::string> ref;
     if (completionNameAhead()) {
       nameCompletionProbe_->postgresRoleName = suggestions;
       if (special) choices({"CURRENT_ROLE", "CURRENT_USER", "SESSION_USER"});
@@ -48,7 +48,7 @@ Statement Parser::postgresRoleStatement() {
     else if (eat("CURRENT_ROLE")) ref.kind = Kind::CurrentRole;
     else if (eat("CURRENT_USER")) ref.kind = Kind::CurrentUser;
     else if (eat("SESSION_USER")) ref.kind = Kind::SessionUser;
-    else ref.name = namePart();
+    else ref.name = canon(namePart());
     ref.origin = {origin, previous().range.end};
     if (ref.kind == Kind::Public || (!special && ref.kind != Kind::Named))
       diagnose(ref.origin, "this PostgreSQL role operation requires a named role");
@@ -92,7 +92,7 @@ Statement Parser::postgresRoleStatement() {
       if (role->targets.front().kind != Kind::Named)
         diagnose(role->targets.front().origin, "RENAME requires the written name of a PostgreSQL role");
       expect("TO");
-      role->newName = namePart();
+      role->newName = canon(namePart());
       role->action = Action::Rename;
     } else if (!create && group) {
       if (eat("ADD")) role->action = Action::AddMembers;
@@ -105,7 +105,7 @@ Statement Parser::postgresRoleStatement() {
       if (eat("IN")) {
         expect("DATABASE");
         if (completionNameAhead()) nameCompletionProbe_->postgresRoleDatabase = true;
-        role->database = namePart();
+        role->database = canon(namePart());
       }
       role->setting = postgresStoredSetting();
     } else {
@@ -175,47 +175,19 @@ Statement Parser::postgresRoleStatement() {
   return result;
 }
 
-ModelPgRole lowerPostgresRole(Compilation &c, const PgRoleSyntax &syntax) {
+ModelPgRole lowerPostgresRole(Compilation &c, const ModelPgRole &syntax) {
   using Action = PgRoleAction;
-  ModelPgRole role;
-  role.action = syntax.action;
-  role.spelling = syntax.spelling;
-  role.flags = syntax.flags;
-  role.connectionLimit = syntax.connectionLimit;
-  role.sysid = syntax.sysid;
-  role.password = syntax.password;
-  role.validUntil = syntax.validUntil;
-  role.setting = syntax.setting;
-  role.ifExists = syntax.ifExists;
-  role.all = syntax.all;
-  role.origin = syntax.origin;
-  const auto name = [&](const NamePart &part) {
-    return canonicalIdentifier(c.dialect, part.text, part.quoted);
-  };
-  const auto newRoleName = [&](const NamePart &part) {
-    auto spelling = name(part);
+  ModelPgRole role = syntax;
+  const auto checkNewRoleName = [&](const std::string &spelling, SourceRange origin) {
     if (spelling == "public" || spelling.rfind("pg_", 0) == 0)
-      c.report(DiagnosticCode::InvalidQueryShape, part.range, "reserved PostgreSQL role name: " + spelling);
-    return spelling;
+      c.report(DiagnosticCode::InvalidQueryShape, origin, "reserved PostgreSQL role name: " + spelling);
   };
-  const auto references = [&](const auto &source, auto &target) {
-    for (const auto &reference : source) {
-      checkStop(c);
-      target.push_back({reference.kind, reference.name ? std::optional<std::string>(name(*reference.name))
-                                                        : std::nullopt, reference.origin});
-    }
-  };
-  references(syntax.targets, role.targets);
-  references(syntax.members, role.members);
-  if (role.action == Action::Create && !syntax.targets.empty() && syntax.targets.front().name)
-    role.targets.front().name = newRoleName(*syntax.targets.front().name);
-  if (syntax.newName) role.newName = newRoleName(*syntax.newName);
-  if (syntax.database) role.database = name(*syntax.database);
-  for (const auto &membership : syntax.membership) {
-    auto &target = role.membership.emplace_back();
-    target.kind = membership.kind;
-    references(membership.roles, target.roles);
-    for (const auto &member : target.roles)
+  if (role.action == Action::Create && !role.targets.empty() && role.targets.front().name)
+    checkNewRoleName(*role.targets.front().name, role.targets.front().origin);
+  if (role.newName) checkNewRoleName(*role.newName, role.origin);
+  for (const auto &membership : role.membership) {
+    checkStop(c);
+    for (const auto &member : membership.roles)
       if (!role.targets.empty() && member.name && member.name == role.targets.front().name)
         c.report(DiagnosticCode::InvalidQueryShape, member.origin, "a PostgreSQL role cannot be a member of itself");
   }
