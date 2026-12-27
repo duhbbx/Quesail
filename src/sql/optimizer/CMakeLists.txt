@@ -90,6 +90,7 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     explain_feedback.cpp
     explain_antipatterns.cpp
     equivalence_verifier.cpp
+    conversion_verifier.cpp
     virtual_index_advisor.cpp
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_ir)

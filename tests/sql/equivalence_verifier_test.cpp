@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/optimizer/equivalence_verifier.hpp"
+#include "quesail/sql/optimizer/conversion_verifier.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -165,6 +166,52 @@ int main() {
         &cat, textOpts);
     assert(v.status == EquivalenceStatus::NotEquivalent);
     assert(v.counterexample.has_value());
+  }
+
+  // Phase D-1c: convertAndVerifySql integrates convertSql + verifySqlEquivalence.
+  {
+    quesail::sql::compiler::ConversionOptions convOpts;
+    convOpts.catalog = &cat;
+    convOpts.names = opts.names;
+    convOpts.preserveCommentsAndLayout = true;
+    const auto v = convertAndVerifySql(
+        Dialect::PostgreSQL,
+        Dialect::PostgreSQL,
+        "SELECT id, /* keep */ COALESCE(amt, 0) FROM orders WHERE amt >= 0",
+        convOpts, opts);
+    assert(v.conversion.ok() && v.conversion.losslessPatched);
+    assert(v.conversion.sql.find("/* keep */") != std::string::npos);
+    assert(v.verifiedEquivalent == 1 && v.verifiedNotEquivalent == 0);
+    assert(v.allVerifiedEquivalent());
+  }
+  {
+    quesail::sql::compiler::ConversionOptions convOpts;
+    convOpts.catalog = &cat;
+    convOpts.names = opts.names;
+    convOpts.enableCanonicalFunctionMatrix = true;
+    const auto v = convertAndVerifySql(
+        Dialect::PostgreSQL,
+        Dialect::SQLite,
+        "SELECT id FROM orders WHERE id > 0",
+        convOpts, opts);
+    assert(v.conversion.ok());
+    assert(v.verifiedEquivalent == 1 && v.verifiedNotEquivalent == 0);
+    assert(v.allVerifiedEquivalent());
+  }
+  {
+    // Non-native interpreter source dialect (MySQL) degrades gracefully to skipped.
+    quesail::sql::compiler::ConversionOptions convOpts;
+    convOpts.catalog = &cat;
+    convOpts.enableCanonicalFunctionMatrix = true;
+    convOpts.preserveCommentsAndLayout = true;
+    const auto v = convertAndVerifySql(
+        Dialect::MySQL,
+        Dialect::PostgreSQL,
+        "SELECT `id`, /* keep */ IFNULL(`amt`, 0) FROM `orders`",
+        convOpts, opts);
+    assert(v.conversion.ok() && v.conversion.losslessPatched);
+    assert(v.conversion.sql.find("/* keep */") != std::string::npos);
+    assert(v.verifiedNotEquivalent == 0 && v.verifiedSkipped == 1);
   }
 
   std::cout << "quesail-sql-equivalence-verifier passed\n";

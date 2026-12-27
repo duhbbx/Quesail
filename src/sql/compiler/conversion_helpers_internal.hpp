@@ -287,5 +287,76 @@ std::string canonicalTargetCastType(DialectProfile target, std::string_view rawT
 std::string canonicalTargetFunction(DialectProfile target, std::string_view rawFn);
 std::string_view canonicalExceptKeyword(DialectProfile target);
 
+struct TrinoUnnestExpressions {
+  std::vector<ModelExpression> &appended;
+  std::size_t nodeLimit;
+  std::set<ExprId> arrayCasts;
+  std::set<ExprId> binaryLiterals;
+};
+const char *postgresScalarArrayElement(const SqlType &type);
+
+struct LowerQueryExpressionsContext {
+  ModelProgram &model;
+  ModelStatement &q;
+  Dialect source;
+  Dialect target;
+  const ConversionOptions &options;
+  std::vector<Diagnostic> &errors;
+  const ConversionChanges &change;
+  const LanguageOptions &targetLanguage;
+  bool family;
+  bool nativeOracle;
+  bool nativeTsql;
+  bool nativeMySql;
+  bool nativePgCalendar;
+  bool dmSource;
+  bool legacySqlServer;
+  bool firebirdPrecisionEpochChange;
+  bool convertLiteralNulls;
+  bool wideOffsets;
+  std::size_t targetNodeLimit;
+  bool countFilterTarget;
+  bool postgresOracleWindow;
+  bool postgresComparisonMayBeShadowed;
+  bool needsStandardSqlServerNulls;
+  std::optional<std::vector<bool>> &predicateContext;
+  const std::set<ExprId> &windowBases;
+  const std::set<ExprId> &transferredWindowCalls;
+  const std::set<ExprId> &transferredWindows;
+  const std::unordered_set<ExprId> &matrixRewrittenIds;
+  const std::set<std::string> &portableCalls;
+  std::vector<ModelExpression> &appended;
+  const std::set<ExprId> &consumedConstructors;
+  TrinoUnnestExpressions &portableUnnest;
+  std::function<void(const ModelStatement &, std::vector<WindowOrdering> &, SourceRange)> preserveNullOrderingFn;
+  std::function<void(WindowSpec &, SourceRange)> preserveExclusionFn;
+  std::function<bool(const ModelExpression &)> transferableTemporal;
+  std::function<bool(const ModelExpression &)> transferableNull;
+  std::function<bool(const ModelExpression &)> decodeToCase;
+  std::function<void(std::vector<std::string> &, SourceRange)> mappedName;
+  std::function<void(ModelProgram &, ModelStatement &, ModelExpression &, Dialect, Dialect, std::vector<Diagnostic> &)> convertCastFn;
+};
+void rewriteQueryExpressions(LowerQueryExpressionsContext &ctx);
+
+struct CstPatchOutcome {
+  std::string sql;
+  bool losslessPatched = false;
+};
+CstPatchOutcome applyCstLosslessPatch(
+    Dialect source, Dialect target,
+    const LanguageOptions &sourceLanguage,
+    const LanguageOptions &targetLanguage,
+    std::string_view rawSourceSlice,
+    const std::string &canonicalSql,
+    const ModelProgram &convertedProgram,
+    const CatalogSnapshot *verifyCatalog,
+    NameResolutionContext verifyNames);
+
 } // namespace conversion_detail
+
+bool lowerTarget(ModelProgram &model, Dialect target,
+                 const ConversionOptions &options,
+                 std::vector<Diagnostic> &errors,
+                 const conversion_detail::ConversionChanges &change,
+                 std::vector<FidelityEntry> *fidelityEntries = nullptr);
 } // namespace quesail::sql::compiler

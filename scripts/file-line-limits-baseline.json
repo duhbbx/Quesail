@@ -127,7 +127,6 @@
     "src/sql/compiler/completion.cpp": 1693,
     "src/sql/compiler/completion_dialects.cpp": 1743,
     "src/sql/compiler/completion_internal.hpp": 1169,
-    "src/sql/compiler/conversion.cpp": 3054,
     "src/sql/compiler/ddl.cpp": 1830,
     "src/sql/compiler/dml.cpp": 1730,
     "src/sql/compiler/dump.cpp": 3242,

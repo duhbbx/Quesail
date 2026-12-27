@@ -307,6 +307,59 @@ int main() {
               "MySQL INSERT IGNORE -> SQLite ON CONFLICT DO NOTHING execution mismatch");
     }
 
+    // 9. Phase D-1b: CST-aware lossless conversion patch mode preserves comments & layout.
+    {
+      ConversionOptions patchOpts;
+      patchOpts.enableCanonicalFunctionMatrix = true;
+      patchOpts.preserveCommentsAndLayout = true;
+
+      // Oracle -> PostgreSQL: NVL -> COALESCE, preserves line comment & indentation.
+      const std::string oraSql =
+          "-- keep user header\n"
+          "SELECT id,\n"
+          "       NVL(bio, 'missing') AS bio /* keep inline */\n"
+          "  FROM pg_users\n"
+          " FETCH FIRST 1 ROWS ONLY;";
+      const auto oraRes = convertSql(Dialect::Oracle, Dialect::PostgreSQL, oraSql, patchOpts);
+      require(oraRes.ok(), "Oracle->PG patch mode failed: " +
+              (oraRes.diagnostics.empty() ? std::string{} : oraRes.diagnostics.front().message));
+      require(oraRes.sql.find("COALESCE") != std::string::npos, "expected COALESCE in patched SQL: " + oraRes.sql);
+      require(oraRes.sql.find("-- keep user header") != std::string::npos,
+              "expected leading comment preserved in patched SQL");
+      require(oraRes.sql.find("/* keep inline */") != std::string::npos,
+              "expected inline block comment preserved in patched SQL");
+
+      // MySQL -> PostgreSQL: backtick identifier re-quoting + IFNULL -> COALESCE.
+      const std::string mySql =
+          "SELECT `id`, /* note */ IFNULL(`bio`, 'none') FROM `pg_users` LIMIT 2;";
+      const auto myRes = convertSql(Dialect::MySQL, Dialect::PostgreSQL, mySql, patchOpts);
+      require(myRes.ok() && myRes.losslessPatched, "MySQL->PG lossless patch expected true");
+      require(myRes.sql.find("\"id\"") != std::string::npos &&
+                  myRes.sql.find("\"pg_users\"") != std::string::npos &&
+                  myRes.sql.find("COALESCE") != std::string::npos &&
+                  myRes.sql.find("/* note */") != std::string::npos,
+              "MySQL->PG surgical patch mismatch: " + myRes.sql);
+
+      // SQLite -> MySQL: double-quote re-quoting + comment preservation.
+      const std::string sqSql =
+          "-- sqlite header\nSELECT \"id\", \"name\" FROM \"pg_users\" LIMIT 1;";
+      const auto sqRes = convertSql(Dialect::SQLite, Dialect::MySQL, sqSql, patchOpts);
+      require(sqRes.ok() && sqRes.losslessPatched, "SQLite->MySQL lossless patch expected true");
+      require(sqRes.sql.find("`id`") != std::string::npos &&
+                  sqRes.sql.find("-- sqlite header") != std::string::npos,
+              "SQLite->MySQL surgical patch mismatch: " + sqRes.sql);
+
+      // Fallback preserves leading comment even when full canonical rewrite runs.
+      ConversionOptions fallbackOpts = opts;
+      fallbackOpts.preserveCommentsAndLayout = true;
+      const std::string myIfSql =
+          "-- fallback header\nSELECT IF(id > 0, 'y', 'n') FROM pg_users;";
+      const auto fbRes = convertSql(Dialect::MySQL, Dialect::SQLite, myIfSql, fallbackOpts);
+      require(fbRes.ok(), "MySQL->SQLite fallback with comments failed");
+      require(fbRes.sql.find("-- fallback header") != std::string::npos,
+              "expected leading comment preserved on fallback path: " + fbRes.sql);
+    }
+
     std::cout << "PASS conversion_diff: executed PG/MySQL/SQLServer DDL and 10+ cross-dialect queries in SQLite\n";
     return 0;
   } catch (const std::exception &e) {

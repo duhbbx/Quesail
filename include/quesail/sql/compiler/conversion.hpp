@@ -713,6 +713,7 @@ struct ConversionOptions {
   std::size_t maxModelBytes = 2 * 1024 * 1024;
   bool enableCanonicalFunctionMatrix = false;
   bool enableDorisCrossDialectMapping = false;
+  bool preserveCommentsAndLayout = false;
 };
 struct ConversionResult {
   Dialect source = Dialect::PostgreSQL, target = Dialect::MySQL;
@@ -727,6 +728,7 @@ struct ConversionResult {
   bool changesTruncated = false;
   bool modelReportTruncated = false;
   bool targetValidated = false;
+  bool losslessPatched = false;
   ConversionFidelityReport fidelity;
   bool ok() const { return targetValidated && diagnostics.empty(); }
   bool partial() const {
