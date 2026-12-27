@@ -22,6 +22,7 @@
 #include <QRegularExpression>
 #include <QScopeGuard>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSslError>
 #include <QTimer>
 #include <QUuid>
@@ -128,6 +129,8 @@ ObjectStorageTransferManager::ObjectStorageTransferManager(QObject *parent)
     : QObject(parent), network_(new QNetworkAccessManager(this)) {}
 
 ObjectStorageTransferManager::~ObjectStorageTransferManager() {
+    destroying_ = true;
+    const QSignalBlocker blocker(this);
     cancelAll();
 }
 
@@ -398,6 +401,7 @@ void ObjectStorageTransferManager::clearFinished() {
 }
 
 void ObjectStorageTransferManager::pumpQueue() {
+    if (destroying_) return;
     while (int(active_.size()) < concurrencyLimit_) {
         int nextIdx = -1;
         for (int i = int(items_.size()) - 1; i >= 0; --i) {
@@ -993,6 +997,7 @@ void ObjectStorageTransferPanel::applyTheme() {
 }
 
 void ObjectStorageTransferPanel::rebuildRows() {
+    if (!listLayout_ || !listBox_ || !summaryLabel_ || !cancelAllBtn_ || !clearBtn_) return;
     while (listLayout_->count() > 0) {
         QLayoutItem *li = listLayout_->takeAt(0);
         if (QWidget *w = li->widget()) w->deleteLater();

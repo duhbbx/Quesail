@@ -553,7 +553,8 @@ ExprId SparkSqlParser::specializedValue() {
     const auto tok = take();
     expect(".");
     auto field = namePart(true);
-    return node(ExprKind::Name, {tok.range.begin, field.range.end}, {},
+    const SourceRange fieldRange{tok.range.begin, field.range.end};
+    return node(ExprKind::Name, fieldRange, {},
                  {{"default", false, tok.range}, std::move(field)}, {});
   }
   if ((at("JSON_QUERY") || at("JSON_VALUE") || at("JSON_EXISTS")) && at("(", 1)) {

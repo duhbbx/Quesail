@@ -876,9 +876,10 @@ ExprId TrinoParser::postfix(ExprId base) {
     } else {
       expect(".");
       auto field = namePart();
-      base = node(ExprKind::TrinoRowField, {begin, field.range.end}, {}, {std::move(field)}, {base});
-      if (cstRecorder_ && field.range.end > begin)
-        cstRecorder_->recordSpan(cst::SyntaxKind::TrinoRowFieldExpr, {begin, field.range.end});
+      const auto fieldEnd = field.range.end;
+      base = node(ExprKind::TrinoRowField, {begin, fieldEnd}, {}, {std::move(field)}, {base});
+      if (cstRecorder_ && fieldEnd > begin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::TrinoRowFieldExpr, {begin, fieldEnd});
     }
   }
   return base;

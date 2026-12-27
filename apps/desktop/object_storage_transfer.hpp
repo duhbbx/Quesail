@@ -159,6 +159,7 @@ private:
     qint64 bandwidthLimitBytesPerSec_ = 0;
     qint64 multipartThresholdBytes_ = 16LL * 1024 * 1024;
     qint64 multipartPartSizeBytes_ = 8LL * 1024 * 1024;
+    bool destroying_ = false;
 };
 
 class ObjectStorageTransferPanel final : public QFrame {

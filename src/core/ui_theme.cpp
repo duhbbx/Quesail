@@ -649,7 +649,8 @@ bool registerCustomThemeJson(const QByteArray &jsonBytes, QString *outId, QStrin
     if (outId)
         *outId = parsed.id;
     QMutexLocker locker(&themeMutex());
-    customThemesStorage().insert(parsed.id, std::move(parsed));
+    const QString themeId = parsed.id;
+    customThemesStorage().insert(themeId, std::move(parsed));
     activeThemeCacheValidStorage() = false;
     activeThemeGenerationStorage().fetch_add(1, std::memory_order_release);
     return true;
