@@ -561,6 +561,7 @@
     "只读模式": "Solo lectura",
     "只读连接不能执行调试辅助语句。": "Las conexiones de solo lectura no pueden ejecutar sentencias auxiliares de depuración.",
     "只读连接写入": "Escritura solo lectura",
+    "只读连接已拦截 %1 条写入或结构变更语句": "La conexión de solo lectura bloqueó %1 sentencia(s) de escritura o DDL",
     "可删除同一分区内最多 %1 条记录。": "Se pueden eliminar hasta %1 registros de la misma partición.",
     "可空性": "Nulabilidad",
     "可视化图表": "Gráfico visual",

@@ -83,6 +83,7 @@ set(quesail_core_sources
     src/core/query_parameters.cpp
     src/core/query_plan.cpp
     src/core/query_safety.cpp
+    src/core/read_only_guard.cpp
     src/core/query_service.cpp
     src/core/query_snippets.cpp
     src/core/result_export.cpp

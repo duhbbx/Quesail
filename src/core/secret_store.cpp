@@ -22,10 +22,32 @@ namespace {
   throw std::runtime_error("本机加密凭据无法读取或校验，请重新输入并保存密码");
 }
 #ifndef Q_OS_WIN
+QByteArray readValidatedKeyFile(const QString &path) {
+  if (QFileInfo(path).isSymLink())
+    fail();
+  QFile file(path);
+  if (!file.exists())
+    return {};
+  if (!file.open(QIODevice::ReadOnly) || file.size() != 64)
+    fail();
+  const auto forbidden = QFileDevice::ReadGroup | QFileDevice::WriteGroup |
+                         QFileDevice::ReadOther | QFileDevice::WriteOther;
+  if (file.permissions() & forbidden)
+    fail();
+  return file.readAll();
+}
 QByteArray keyFor(const QString &db, bool create, LocalStore &store) {
   const auto path = db + ".key";
+  if (QFileInfo(path).isSymLink())
+    fail();
+  if (!create) {
+    auto existing = readValidatedKeyFile(path);
+    if (!existing.isEmpty())
+      return existing;
+  }
   QLockFile lock(path + ".lock");
-  if (!lock.tryLock(1500))
+  lock.setStaleLockTime(5000);
+  if (!lock.tryLock(3000))
     fail();
   QFile file(path);
   if (QFileInfo(path).isSymLink())
@@ -43,13 +65,10 @@ QByteArray keyFor(const QString &db, bool create, LocalStore &store) {
     store.putDocument("vault-key-created", "1");
     return bytes;
   }
-  if (!file.open(QIODevice::ReadOnly) || file.size() != 64)
+  auto bytes = readValidatedKeyFile(path);
+  if (bytes.isEmpty())
     fail();
-  const auto forbidden = QFileDevice::ReadGroup | QFileDevice::WriteGroup |
-                         QFileDevice::ReadOther | QFileDevice::WriteOther;
-  if (file.permissions() & forbidden)
-    fail();
-  return file.readAll();
+  return bytes;
 }
 #endif
 QByteArray crypt(const QByteArray &bytes, const ConnectionProfile &p,
@@ -125,18 +144,54 @@ void saveConnectionSecrets(const ConnectionProfile &p,
       return;
     throw std::runtime_error("请先输入要记住的密码");
   }
+  QJsonObject prev;
+  if (const auto existingCipher = transaction->secret(p.id)) {
+    try {
+      auto prevPlain = crypt(*existingCipher, p, false, *transaction);
+      const auto prevDoc = QJsonDocument::fromJson(prevPlain);
+      prevPlain.fill('\0');
+      const auto prevObj = prevDoc.object();
+      if (prevObj["version"].toInt() == 1 &&
+          (prevObj["identity"].toString() == metadataIdentity(p) || !p.secretsLoaded)) {
+        prev = prevObj;
+      }
+    } catch (...) {
+      // Existing ciphertext unreadable or mismatched; overwrite with new supplied secrets.
+    }
+  }
+  const auto pickSecret = [](bool enabled, const QString &current, const QString &fallback) {
+    if (!enabled)
+      return QString{};
+    return !current.isEmpty() ? current : fallback;
+  };
+  const QString dbPwd = pickSecret(p.savePassword, p.password, prev["password"].toString());
+  const QString sshPwd = pickSecret(p.ssh.savePassword, p.ssh.password, prev["sshPassword"].toString());
+  const QString sshPass = pickSecret(p.ssh.savePassphrase, p.ssh.passphrase, prev["sshPassphrase"].toString());
+  const QString dmPwd = pickSecret(p.ssl.saveDamengKeystorePassword, p.ssl.damengKeystorePassword,
+                                   prev["damengKeystorePassword"].toString());
+  const QString httpPwd = pickSecret(p.http.savePassword, p.http.password, prev["httpPassword"].toString());
+  const QString httpProxyPwd = pickSecret(p.http.savePassword, p.http.proxyPassword, prev["proxyPassword"].toString());
+  const QString connProxyPwd = pickSecret(p.proxy.savePassword, p.proxy.password,
+                                          prev["connectionProxyPassword"].toString());
+  const bool hasAnyEnabledValue =
+      !dbPwd.isEmpty() || !sshPwd.isEmpty() || !sshPass.isEmpty() ||
+      !dmPwd.isEmpty() || !httpPwd.isEmpty() || !httpProxyPwd.isEmpty() ||
+      !connProxyPwd.isEmpty();
+  if (!hasAnyEnabledValue && !p.secretsLoaded) {
+    if (transaction->secret(p.id))
+      return;
+    throw std::runtime_error("请先输入要记住的密码");
+  }
   QJsonObject root{
       {"version", 1},
       {"identity", metadataIdentity(p)},
-      {"password", p.savePassword ? p.password : QString{}},
-      {"sshPassword", p.ssh.savePassword ? p.ssh.password : QString{}},
-      {"sshPassphrase", p.ssh.savePassphrase ? p.ssh.passphrase : QString{}},
-      {"damengKeystorePassword", p.ssl.saveDamengKeystorePassword ? p.ssl.damengKeystorePassword : QString{}},
-      {"httpPassword", p.http.savePassword ? p.http.password : QString{}},
-      {"proxyPassword",
-       p.http.savePassword ? p.http.proxyPassword : QString{}},
-      {"connectionProxyPassword",
-       p.proxy.savePassword ? p.proxy.password : QString{}}};
+      {"password", dbPwd},
+      {"sshPassword", sshPwd},
+      {"sshPassphrase", sshPass},
+      {"damengKeystorePassword", dmPwd},
+      {"httpPassword", httpPwd},
+      {"proxyPassword", httpProxyPwd},
+      {"connectionProxyPassword", connProxyPwd}};
   auto plain = QJsonDocument(root).toJson(QJsonDocument::Compact);
   if (plain.size() > 60000)
     throw std::runtime_error("凭据长度超过上限");

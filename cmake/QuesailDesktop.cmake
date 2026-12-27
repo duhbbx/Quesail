@@ -377,6 +377,7 @@ set(quesail_desktop_library_sources
     apps/desktop/query_pane_ts_bar.cpp
     apps/desktop/query_result_surface.cpp
     apps/desktop/query_safety_controller.cpp
+    apps/desktop/read_only_guard_dialog.cpp
     apps/desktop/query_session_controller.cpp
     apps/desktop/query_snippet_controller.cpp
     apps/desktop/query_surface_spec.cpp

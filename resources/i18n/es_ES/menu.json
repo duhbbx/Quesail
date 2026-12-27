@@ -178,6 +178,7 @@
     "保存当前筛选为配置": "Guardar filtro actual como perfil",
     "保存脱敏规则失败": "No se pudieron guardar las reglas de enmascaramiento de datos",
     "保存表视图配置": "Guardar configuración de vista de tabla",
+    "保存连接元数据失败": "Error al guardar los metadatos de conexión",
     "修复表": "Reparar tabla",
     "修改 Payload 中的字段。省略的字段保留，设为 null 会移除该字段。": "Modifique los campos en Payload. Los campos omitidos se conservan; establecer un campo en null lo elimina.",
     "修改向量的数值或具名向量。省略的具名向量保留。": "Modifique los valores del vector o los vectores con nombre. Los vectores con nombre omitidos se conservan.",

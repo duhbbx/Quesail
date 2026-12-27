@@ -546,7 +546,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                         if (it == profiles_.end()) return;
                         if (!jar.isEmpty() && it->jdbcDriverJar != jar) {
                             it->jdbcDriverJar = jar;
-                            saveProfileWorkspaceAsync(store_, {profiles_, navigation_->connectionGroups()}, this, [this](const QString &err) {
+                            saveProfileMetadataAsync(store_, profileId, [jar](quesail::ConnectionProfile &entry) { if (entry.jdbcDriverJar == jar) return false; entry.jdbcDriverJar = jar; return true; }, this, [this](const QString &err) {
                                 if (!err.isEmpty()) showError(quesail::trText(QStringLiteral("无法保存连接配置")), err);
                                 else lastConnectionsDigest_ = connectionsDigest(dataDirectory_);
                             });
@@ -2429,7 +2429,7 @@ void MainWindow::updateServerInfo(const QString &id, const QString &raw,
                     quesail::compilerServerVersions(p.driver, p.version, detected, raw);
                 p.serverVersion = raw;
                 p.detectedVersion = detected;
-                saveProfileWorkspaceAsync(store_, {profiles_, navigation_->connectionGroups()}, this, [this](const QString &err) {
+                saveProfileMetadataAsync(store_, id, [raw, detected](quesail::ConnectionProfile &entry) { if (entry.serverVersion == raw && entry.detectedVersion == detected) return false; entry.serverVersion = raw; entry.detectedVersion = detected; return true; }, this, [this](const QString &err) {
                     if (!err.isEmpty()) status_->setText(err);
                     else lastConnectionsDigest_ = connectionsDigest(dataDirectory_);
                 });

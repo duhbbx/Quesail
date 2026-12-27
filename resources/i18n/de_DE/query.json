@@ -561,6 +561,7 @@
     "只读模式": "Schreibgeschützt",
     "只读连接不能执行调试辅助语句。": "Schreibgeschützte Verbindungen können keine Debug-Hilfsanweisungen ausführen.",
     "只读连接写入": "Schreibgeschütztes Schreiben",
+    "只读连接已拦截 %1 条写入或结构变更语句": "Schreibgeschützte Verbindung hat %1 Schreib- oder DDL-Anweisung(en) blockiert",
     "可删除同一分区内最多 %1 条记录。": "Bis zu %1 Datensätze in derselben Partition können gelöscht werden.",
     "可空性": "Nullbarkeit",
     "可视化图表": "Visuelles Diagramm",

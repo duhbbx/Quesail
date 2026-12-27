@@ -242,6 +242,9 @@ private:
     ResolveProfile resolveProfile_;
     quesail::ui::ExportContext exportContext_;
     quesail::DatabaseKind driver_;
+    bool connectionReadOnly_ = false;
+    QString connectionName_;
+    quesail::ConnectionEnvironment connectionEnvironment_ = quesail::ConnectionEnvironment::Unspecified;
     quesail::CatalogNode node;
     quesail::DataPageResult page;
     quesail::DataPageRequest pending;

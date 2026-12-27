@@ -22,7 +22,23 @@ class ConnectionPasswordDialog final : public quesail::ui::Dialog {
     Q_OBJECT
 
 public:
+    struct PromptSpec {
+        QString windowTitle;
+        QString subtitle;
+        QString host;
+        QString port;
+        QString user;
+        QString passwordLabel;
+        QString placeholder;
+        QString rememberLabel;
+        bool defaultRemember = false;
+    };
+
     ConnectionPasswordDialog(const quesail::ConnectionProfile &profile,
+                             bool allowRemember,
+                             QWidget *parent = nullptr);
+    ConnectionPasswordDialog(const quesail::ConnectionProfile &profile,
+                             const PromptSpec &spec,
                              bool allowRemember,
                              QWidget *parent = nullptr);
 
@@ -65,9 +81,19 @@ public:
     void importThirdPartyConnections();
     void importOpenSshConfig();
     void exportConnections(const QString& preferredId = {});
+    enum class RememberedSecretKind {
+        DatabasePassword,
+        SshPassword,
+        SshPassphrase,
+        HttpPassword,
+        ProxyPassword,
+        DamengKeystorePassword,
+    };
+
     bool promptPassword(quesail::ConnectionProfile &);
     bool prepareSilentCredentials(quesail::ConnectionProfile &);
     bool persistRememberedPassword(quesail::ConnectionProfile &);
+    bool persistRememberedSecret(quesail::ConnectionProfile &, RememberedSecretKind kind);
     std::optional<quesail::ConnectionProfile> authenticatedProfile(const QString &id);
     quesail::SshEnvironment sshEnvironment(const quesail::ConnectionProfile &) const;
     void setSshDefaults(const quesail::SshSessionOptions &defaults) { sshDefaults_ = defaults; }

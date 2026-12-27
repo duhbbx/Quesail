@@ -3,6 +3,7 @@
 #pragma once
 #include "types.hpp"
 #include <QJsonArray>
+#include <functional>
 
 namespace quesail {
 QJsonObject connectionProfileJson(const ConnectionProfile&);
@@ -18,6 +19,9 @@ public:
     WorkspaceProfiles loadWorkspace() const;
     void saveWorkspace(const WorkspaceProfiles&) const;
     void save(const QVector<ConnectionProfile>&) const;
+    bool saveProfileCredentials(const ConnectionProfile &profile) const;
+    bool updateProfileMetadata(const QString &profileId,
+                               const std::function<bool(ConnectionProfile &)> &mutate) const;
 private:
     QString path_;
 };

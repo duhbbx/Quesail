@@ -243,6 +243,37 @@ void saveProfileWorkspaceAsync(const quesail::ProfileStore &store, quesail::Work
         }));
 }
 
+void saveProfileMetadataAsync(const quesail::ProfileStore &store, QString profileId,
+                              std::function<bool(quesail::ConnectionProfile &)> mutate,
+                              QObject *receiver, std::function<void(QString)> onFinished) {
+    QPointer<QObject> guard(receiver);
+    workspaceSessionWritePool().start(QRunnable::create(
+        [store, profileId = std::move(profileId), mutate = std::move(mutate), guard,
+         onFinished = std::move(onFinished)]() mutable {
+            QString errorText;
+            try {
+                store.updateProfileMetadata(profileId, mutate);
+            } catch (const std::exception &e) {
+                errorText = QString::fromUtf8(e.what());
+            } catch (...) {
+                errorText = QStringLiteral("保存连接元数据失败");
+            }
+            if (!onFinished)
+                return;
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(
+                    app,
+                    [guard, receiverPresent = (guard != nullptr), errorText = std::move(errorText),
+                     onFinished = std::move(onFinished)]() mutable {
+                        if (receiverPresent && !guard)
+                            return;
+                        onFinished(std::move(errorText));
+                    },
+                    Qt::QueuedConnection);
+            }
+        }));
+}
+
 void flushWorkspaceWrites() {
     workspaceSessionWritePool().waitForDone();
 }

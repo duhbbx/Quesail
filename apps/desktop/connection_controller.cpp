@@ -45,9 +45,31 @@ bool unencryptedOpenSshKey(const QString &path) {
 ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProfile &profile,
                                                    bool allowRemember,
                                                    QWidget *parent)
+    : ConnectionPasswordDialog(
+          profile,
+          PromptSpec{
+              quesail::trText(QStringLiteral("连接密码")),
+              quesail::databaseKindName(profile.driver),
+              !profile.host.trimmed().isEmpty()
+                  ? profile.host.trimmed()
+                  : (!profile.http.url.trimmed().isEmpty() ? profile.http.url.trimmed() : QStringLiteral("-")),
+              profile.port > 0 ? QString::number(profile.port) : QStringLiteral("-"),
+              !profile.user.trimmed().isEmpty() ? profile.user.trimmed() : QStringLiteral("-"),
+              quesail::trText(QStringLiteral("密码")),
+              quesail::trText(QStringLiteral("请输入连接密码")),
+              quesail::trText(QStringLiteral("记住密码")),
+              profile.savePassword,
+          },
+          allowRemember,
+          parent) {}
+
+ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProfile &profile,
+                                                   const PromptSpec &spec,
+                                                   bool allowRemember,
+                                                   QWidget *parent)
     : quesail::ui::Dialog(parent), allowRemember_(allowRemember) {
     setObjectName(QStringLiteral("connectionPasswordDialog"));
-    setWindowTitle(quesail::trText(QStringLiteral("连接密码")));
+    setWindowTitle(spec.windowTitle.isEmpty() ? quesail::trText(QStringLiteral("连接密码")) : spec.windowTitle);
     setMinimumWidth(440);
 
     auto *root = new QVBoxLayout(this);
@@ -74,7 +96,7 @@ ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProf
 
     auto *subRow = new QHBoxLayout;
     subRow->setSpacing(8);
-    auto *driverLbl = new QLabel(quesail::databaseKindName(profile.driver), this);
+    auto *driverLbl = new QLabel(spec.subtitle.isEmpty() ? quesail::databaseKindName(profile.driver) : spec.subtitle, this);
     driverLbl->setObjectName(QStringLiteral("muted"));
     driverLbl->setProperty("i18nSkip", true);
     subRow->addWidget(driverLbl);
@@ -117,11 +139,9 @@ ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProf
         grid->addWidget(valLbl, infoRow, 1, Qt::AlignLeft | Qt::AlignVCenter);
         ++infoRow;
     };
-    const QString hostText = !profile.host.trimmed().isEmpty()
-        ? profile.host.trimmed()
-        : (!profile.http.url.trimmed().isEmpty() ? profile.http.url.trimmed() : QStringLiteral("-"));
-    const QString portText = profile.port > 0 ? QString::number(profile.port) : QStringLiteral("-");
-    const QString userText = !profile.user.trimmed().isEmpty() ? profile.user.trimmed() : QStringLiteral("-");
+    const QString hostText = !spec.host.trimmed().isEmpty() ? spec.host.trimmed() : QStringLiteral("-");
+    const QString portText = !spec.port.trimmed().isEmpty() ? spec.port.trimmed() : QStringLiteral("-");
+    const QString userText = !spec.user.trimmed().isEmpty() ? spec.user.trimmed() : QStringLiteral("-");
     makeRow(QStringLiteral("主机"), hostText, QStringLiteral("connectionPasswordHost"));
     makeRow(QStringLiteral("端口"), portText, QStringLiteral("connectionPasswordPort"));
     makeRow(QStringLiteral("用户名"), userText, QStringLiteral("connectionPasswordUser"));
@@ -130,22 +150,23 @@ ConnectionPasswordDialog::ConnectionPasswordDialog(const quesail::ConnectionProf
     // Password input
     auto *pwRow = new QHBoxLayout;
     pwRow->setSpacing(10);
-    auto *pwLbl = new QLabel(quesail::trText(QStringLiteral("密码")), this);
+    auto *pwLbl = new QLabel(spec.passwordLabel.isEmpty() ? quesail::trText(QStringLiteral("密码")) : spec.passwordLabel, this);
     pwLbl->setObjectName(QStringLiteral("connectionPasswordLabel"));
     pwLbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     passwordInput_ = new quesail::ui::connectionForm::PasswordInput(this);
     passwordInput_->setObjectName(QStringLiteral("connectionPasswordInput"));
-    passwordInput_->setPlaceholderText(quesail::trText(QStringLiteral("请输入连接密码")));
+    passwordInput_->setPlaceholderText(spec.placeholder.isEmpty() ? quesail::trText(QStringLiteral("请输入连接密码")) : spec.placeholder);
     passwordInput_->setMinimumHeight(34);
     pwRow->addWidget(pwLbl, 0, Qt::AlignVCenter);
     pwRow->addWidget(passwordInput_, 1);
     root->addLayout(pwRow);
 
     // Remember password checkbox
-    rememberCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("记住密码")), this);
+    rememberCheck_ = new quesail::ui::CheckBox(
+        spec.rememberLabel.isEmpty() ? quesail::trText(QStringLiteral("记住密码")) : spec.rememberLabel, this);
     rememberCheck_->setObjectName(QStringLiteral("connectionPasswordRemember"));
     rememberCheck_->setToolTip(quesail::trText(QStringLiteral("加密保存密码到本地工作区，并在连接设置中记住密码，下次连接无需再次输入")));
-    rememberCheck_->setChecked(allowRemember && profile.savePassword);
+    rememberCheck_->setChecked(allowRemember && spec.defaultRemember);
     root->addWidget(rememberCheck_);
     rememberCheck_->setVisible(allowRemember);
 
@@ -262,6 +283,13 @@ void ConnectionController::view(const QString &id) {
         return;
     auto snapshot = *found;
     snapshot.credentialStorePath = storePath_;
+    if (quesail::hasRememberedSecrets(snapshot) && !snapshot.secretsLoaded) {
+        try {
+            quesail::loadConnectionSecrets(snapshot);
+        } catch (const std::exception &error) {
+            emit statusChanged(QString::fromUtf8(error.what()));
+        }
+    }
     ConnectionDialog preview(snapshot, true, workspace_.groups(), service_, owner_, false, true);
     dialog_ = &preview;
     preview.setSshDefaults(sshDefaults_);
@@ -562,50 +590,108 @@ bool ConnectionController::trustSshHop(const QString &id, const QString &key) {
 }
 
 bool ConnectionController::persistRememberedPassword(quesail::ConnectionProfile &p) {
+    return persistRememberedSecret(p, RememberedSecretKind::DatabasePassword);
+}
+
+bool ConnectionController::persistRememberedSecret(quesail::ConnectionProfile &p, RememberedSecretKind kind) {
     const QString profileId = p.id;
     const QString profileName = p.name;
-    if (profileId.isEmpty() || p.password.isEmpty() ||
-        !quesail::localSecretStoreAvailable() || !storePath_.endsWith(QLatin1String(".sqlite")))
+    if (profileId.isEmpty() || !quesail::localSecretStoreAvailable() ||
+        !storePath_.endsWith(QLatin1String(".sqlite")))
         return false;
 
-    quesail::WorkspaceProfiles updated{profiles_, workspace_.groups()};
-    auto found = std::find_if(updated.connections.begin(), updated.connections.end(),
-                              [&](const auto &entry) { return entry.id == profileId; });
-    if (found == updated.connections.end())
+    auto live = std::find_if(profiles_.begin(), profiles_.end(),
+                             [&](const auto &entry) { return entry.id == profileId; });
+    if (live == profiles_.end())
         return false;
 
-    if (p.secretsLoaded) {
-        if (!p.ssh.password.isEmpty()) found->ssh.password = p.ssh.password;
-        if (!p.ssh.passphrase.isEmpty()) found->ssh.passphrase = p.ssh.passphrase;
-        if (!p.http.password.isEmpty()) found->http.password = p.http.password;
-        if (!p.http.proxyPassword.isEmpty()) found->http.proxyPassword = p.http.proxyPassword;
-        if (!p.proxy.password.isEmpty()) found->proxy.password = p.proxy.password;
-        if (!p.ssl.damengKeystorePassword.isEmpty()) found->ssl.damengKeystorePassword = p.ssl.damengKeystorePassword;
+    quesail::ConnectionProfile target = *live;
+    if (!p.password.isEmpty()) target.password = p.password;
+    if (!p.ssh.password.isEmpty()) target.ssh.password = p.ssh.password;
+    if (!p.ssh.passphrase.isEmpty()) target.ssh.passphrase = p.ssh.passphrase;
+    if (!p.http.password.isEmpty()) target.http.password = p.http.password;
+    if (!p.http.proxyPassword.isEmpty()) target.http.proxyPassword = p.http.proxyPassword;
+    if (!p.proxy.password.isEmpty()) target.proxy.password = p.proxy.password;
+    if (!p.ssl.damengKeystorePassword.isEmpty()) target.ssl.damengKeystorePassword = p.ssl.damengKeystorePassword;
+
+    bool hasValue = false;
+    switch (kind) {
+    case RememberedSecretKind::DatabasePassword:
+        hasValue = !target.password.isEmpty();
+        target.savePassword = hasValue;
+        break;
+    case RememberedSecretKind::SshPassword:
+        hasValue = !target.ssh.password.isEmpty();
+        target.ssh.savePassword = hasValue;
+        break;
+    case RememberedSecretKind::SshPassphrase:
+        hasValue = !target.ssh.passphrase.isEmpty();
+        target.ssh.savePassphrase = hasValue;
+        break;
+    case RememberedSecretKind::HttpPassword:
+        hasValue = !target.http.password.isEmpty();
+        target.http.savePassword = hasValue;
+        break;
+    case RememberedSecretKind::ProxyPassword:
+        hasValue = !target.proxy.password.isEmpty();
+        target.proxy.savePassword = hasValue;
+        break;
+    case RememberedSecretKind::DamengKeystorePassword:
+        hasValue = !target.ssl.damengKeystorePassword.isEmpty();
+        target.ssl.saveDamengKeystorePassword = hasValue;
+        break;
     }
-    found->password = p.password;
-    found->savePassword = true;
-    found->credentialSource = quesail::CredentialSource::LocalEncrypted;
-    found->secretsLoaded = true;
-    found->credentialStorePath = storePath_;
+    if (!hasValue)
+        return false;
+
+    target.credentialSource = quesail::CredentialSource::LocalEncrypted;
+    target.secretsLoaded = target.secretsLoaded || p.secretsLoaded;
+    target.credentialStorePath = storePath_;
 
     try {
-        store_.saveWorkspace(updated);
+        if (!store_.saveProfileCredentials(target))
+            return false;
     } catch (const std::exception &error) {
         quesail::ui::MessageDialog::warning(
             owner_, quesail::trText(QStringLiteral("无法保存密码")), QString::fromUtf8(error.what()));
         return false;
     }
 
-    auto live = std::find_if(profiles_.begin(), profiles_.end(),
-                             [&](const auto &entry) { return entry.id == profileId; });
-    if (live != profiles_.end())
-        *live = *found;
-    if (live == profiles_.end() || &p != &(*live)) {
-        p.savePassword = true;
-        p.credentialSource = quesail::CredentialSource::LocalEncrypted;
-        p.secretsLoaded = true;
-        p.credentialStorePath = storePath_;
-    }
+    auto applyFlags = [&](quesail::ConnectionProfile &dst) {
+        dst.credentialSource = quesail::CredentialSource::LocalEncrypted;
+        dst.credentialStorePath = storePath_;
+        switch (kind) {
+        case RememberedSecretKind::DatabasePassword:
+            dst.savePassword = true;
+            dst.password = target.password;
+            break;
+        case RememberedSecretKind::SshPassword:
+            dst.ssh.savePassword = true;
+            dst.ssh.password = target.ssh.password;
+            break;
+        case RememberedSecretKind::SshPassphrase:
+            dst.ssh.savePassphrase = true;
+            dst.ssh.passphrase = target.ssh.passphrase;
+            break;
+        case RememberedSecretKind::HttpPassword:
+            dst.http.savePassword = true;
+            dst.http.password = target.http.password;
+            break;
+        case RememberedSecretKind::ProxyPassword:
+            dst.proxy.savePassword = true;
+            dst.proxy.password = target.proxy.password;
+            break;
+        case RememberedSecretKind::DamengKeystorePassword:
+            dst.ssl.saveDamengKeystorePassword = true;
+            dst.ssl.damengKeystorePassword = target.ssl.damengKeystorePassword;
+            break;
+        }
+        if (target.secretsLoaded)
+            dst.secretsLoaded = true;
+    };
+    applyFlags(*live);
+    if (&p != &(*live))
+        applyFlags(p);
     emit credentialsPersisted(profileId);
     emit statusChanged(quesail::trText(QStringLiteral("已加密保存「%1」的密码，下次连接无需再次输入")).arg(profileName));
     return true;
@@ -620,53 +706,112 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
             quesail::loadConnectionSecrets(p);
         } catch (const std::exception &e) {
             emit statusChanged(QString::fromUtf8(e.what()));
-            p.secretsLoaded = true;
         }
     }
+    const bool canRemember = !p.id.isEmpty() && quesail::localSecretStoreAvailable() &&
+        storePath_.endsWith(QLatin1String(".sqlite")) &&
+        std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == p.id; });
     if (p.ssh.enabled && p.ssh.password.isEmpty() &&
         (p.ssh.authentication == quesail::SshAuthentication::Password ||
          p.ssh.authentication == quesail::SshAuthentication::PasswordAndKey)) {
-        bool ok = false;
-        auto password = QInputDialog::getText(owner_, "SSH 密码",
-                                              p.ssh.user + "@" + p.ssh.host,
-                                              QLineEdit::Password, {}, &ok);
-        if (!ok)
+        ConnectionPasswordDialog::PromptSpec spec{
+            quesail::trText(QStringLiteral("SSH 密码")),
+            quesail::trText(QStringLiteral("SSH 隧道 / 主机认证")),
+            p.ssh.host,
+            p.ssh.port > 0 ? QString::number(p.ssh.port) : QStringLiteral("22"),
+            p.ssh.user,
+            quesail::trText(QStringLiteral("密码")),
+            quesail::trText(QStringLiteral("请输入 SSH 登录密码")),
+            quesail::trText(QStringLiteral("记住密码")),
+            p.ssh.savePassword,
+        };
+        ConnectionPasswordDialog dialog(p, spec, canRemember, owner_);
+        if (dialog.exec() != QDialog::Accepted)
             return false;
-        p.ssh.password = password;
+        p.ssh.password = dialog.password();
+        if (canRemember && dialog.rememberPassword() && !p.ssh.password.isEmpty())
+            persistRememberedSecret(p, RememberedSecretKind::SshPassword);
     }
     if (p.ssh.enabled && p.ssh.passphrase.isEmpty() &&
         (p.ssh.authentication == quesail::SshAuthentication::PublicKey ||
          p.ssh.authentication == quesail::SshAuthentication::PasswordAndKey) &&
         !unencryptedOpenSshKey(p.ssh.keyFile) && !quesail::hasSshKeychainPassphrase(quesail::expandLocalPath(p.ssh.keyFile))) {
-        bool ok = false;
-        p.ssh.passphrase = QInputDialog::getText(owner_, "SSH 私钥密码",
-            "请输入私钥密码。私钥未加密时可留空。", QLineEdit::Password, {}, &ok);
-        if (!ok) return false;
+        ConnectionPasswordDialog::PromptSpec spec{
+            quesail::trText(QStringLiteral("SSH 私钥密码")),
+            quesail::trText(QStringLiteral("私钥未加密时可留空")),
+            p.ssh.host,
+            p.ssh.port > 0 ? QString::number(p.ssh.port) : QStringLiteral("22"),
+            p.ssh.user,
+            quesail::trText(QStringLiteral("私钥密码")),
+            quesail::trText(QStringLiteral("请输入私钥密码")),
+            quesail::trText(QStringLiteral("记住私钥密码")),
+            p.ssh.savePassphrase,
+        };
+        ConnectionPasswordDialog dialog(p, spec, canRemember, owner_);
+        if (dialog.exec() != QDialog::Accepted)
+            return false;
+        p.ssh.passphrase = dialog.password();
+        if (canRemember && dialog.rememberPassword() && !p.ssh.passphrase.isEmpty())
+            persistRememberedSecret(p, RememberedSecretKind::SshPassphrase);
     }
     if (p.http.enabled && p.http.authentication && p.http.password.isEmpty()) {
-        bool ok = false;
-        auto password = QInputDialog::getText(owner_, "HTTP 验证", p.http.user,
-                                              QLineEdit::Password, {}, &ok);
-        if (!ok)
+        ConnectionPasswordDialog::PromptSpec spec{
+            quesail::trText(QStringLiteral("HTTP 验证")),
+            quesail::trText(QStringLiteral("HTTP 隧道认证")),
+            p.http.url,
+            QStringLiteral("-"),
+            p.http.user,
+            quesail::trText(QStringLiteral("密码")),
+            quesail::trText(QStringLiteral("请输入 HTTP 隧道密码")),
+            quesail::trText(QStringLiteral("记住密码")),
+            p.http.savePassword,
+        };
+        ConnectionPasswordDialog dialog(p, spec, canRemember, owner_);
+        if (dialog.exec() != QDialog::Accepted)
             return false;
-        p.http.password = password;
+        p.http.password = dialog.password();
+        if (canRemember && dialog.rememberPassword() && !p.http.password.isEmpty())
+            persistRememberedSecret(p, RememberedSecretKind::HttpPassword);
     }
     if (p.proxy.type != quesail::ConnectionProxyType::None &&
         !p.proxy.user.trimmed().isEmpty() && p.proxy.password.isEmpty()) {
-        bool ok = false;
-        auto password = QInputDialog::getText(owner_, "网络代理密码", p.proxy.user,
-                                              QLineEdit::Password, {}, &ok);
-        if (!ok)
+        ConnectionPasswordDialog::PromptSpec spec{
+            quesail::trText(QStringLiteral("网络代理密码")),
+            quesail::trText(QStringLiteral("代理认证")),
+            p.proxy.host,
+            p.proxy.port > 0 ? QString::number(p.proxy.port) : QStringLiteral("-"),
+            p.proxy.user,
+            quesail::trText(QStringLiteral("密码")),
+            quesail::trText(QStringLiteral("请输入网络代理密码")),
+            quesail::trText(QStringLiteral("记住代理密码")),
+            p.proxy.savePassword,
+        };
+        ConnectionPasswordDialog dialog(p, spec, canRemember, owner_);
+        if (dialog.exec() != QDialog::Accepted)
             return false;
-        p.proxy.password = password;
+        p.proxy.password = dialog.password();
+        if (canRemember && dialog.rememberPassword() && !p.proxy.password.isEmpty())
+            persistRememberedSecret(p, RememberedSecretKind::ProxyPassword);
     }
     if (p.driver == quesail::DatabaseKind::Dameng && p.tls && p.ssl.damengKeystorePassword.isEmpty()) {
-        bool ok = false;
-        const auto password = QInputDialog::getText(owner_, "达梦 SSL 密钥库",
-            "请输入 .keystore 的密码，留空使用默认密码。", QLineEdit::Password, {}, &ok);
-        if (!ok)
+        ConnectionPasswordDialog::PromptSpec spec{
+            quesail::trText(QStringLiteral("达梦 SSL 密钥库")),
+            quesail::trText(QStringLiteral("留空使用默认密码")),
+            p.host,
+            p.port > 0 ? QString::number(p.port) : QStringLiteral("-"),
+            p.user,
+            quesail::trText(QStringLiteral("密钥库密码")),
+            quesail::trText(QStringLiteral("请输入 .keystore 密码")),
+            quesail::trText(QStringLiteral("记住密钥库密码")),
+            p.ssl.saveDamengKeystorePassword,
+        };
+        ConnectionPasswordDialog dialog(p, spec, canRemember, owner_);
+        if (dialog.exec() != QDialog::Accepted)
             return false;
-        p.ssl.damengKeystorePassword = password.isEmpty() ? QStringLiteral("changeit") : password;
+        const QString entered = dialog.password();
+        p.ssl.damengKeystorePassword = entered.isEmpty() ? QStringLiteral("changeit") : entered;
+        if (canRemember && dialog.rememberPassword() && !p.ssl.damengKeystorePassword.isEmpty())
+            persistRememberedSecret(p, RememberedSecretKind::DamengKeystorePassword);
     }
     if (quesail::isRedisFamily(p.driver) && p.redis.mode == quesail::RedisMode::Sentinel &&
         p.redis.sentinelAuthentication && p.redis.sentinelPassword.isEmpty()) {
@@ -684,9 +829,6 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
         quesail::usesExternalDatabaseAuth(p) ||
         !p.password.isEmpty())
         return true;
-    const bool canRemember = !p.id.isEmpty() && quesail::localSecretStoreAvailable() &&
-        storePath_.endsWith(QLatin1String(".sqlite")) &&
-        std::any_of(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == p.id; });
     ConnectionPasswordDialog dialog(p, canRemember, owner_);
     if (dialog.exec() != QDialog::Accepted)
         return false;
@@ -704,7 +846,6 @@ bool ConnectionController::prepareSilentCredentials(quesail::ConnectionProfile &
         try {
             quesail::loadConnectionSecrets(p);
         } catch (...) {
-            p.secretsLoaded = true;
             return false;
         }
     }

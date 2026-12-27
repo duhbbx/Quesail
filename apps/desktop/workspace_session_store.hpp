@@ -51,6 +51,7 @@ private:
 
 namespace quesail {
 class ProfileStore;
+struct ConnectionProfile;
 struct WorkspaceProfiles;
 } // namespace quesail
 
@@ -58,4 +59,7 @@ struct WorkspaceProfiles;
 void runWorkspaceDiskWrite(const std::function<void()> &write);
 void saveProfileWorkspaceAsync(const quesail::ProfileStore &store, quesail::WorkspaceProfiles workspace,
                                QObject *receiver = nullptr, std::function<void(QString)> onFinished = {});
+void saveProfileMetadataAsync(const quesail::ProfileStore &store, QString profileId,
+                              std::function<bool(quesail::ConnectionProfile &)> mutate,
+                              QObject *receiver = nullptr, std::function<void(QString)> onFinished = {});
 void flushWorkspaceWrites();

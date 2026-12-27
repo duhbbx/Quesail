@@ -14,6 +14,8 @@
 #include "theme_style.hpp"
 
 #include <QApplication>
+#include <QHBoxLayout>
+#include <QLabel>
 #include <QListView>
 #include <QMainWindow>
 #include <QStatusBar>
@@ -489,6 +491,46 @@ private slots:
                          qAbs(bottomPx.blue() - accent.blue()) <= 8,
                      qPrintable(QStringLiteral("bottomPx=%1 accent=%2").arg(bottomPx.name(), accent.name())));
         }
+    }
+
+    void queryToolbarEnvironmentBadgeAppearsLeftOfConnection() {
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("qm-env-badge-left");
+        profile.name = QStringLiteral("Prod MySQL");
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = QStringLiteral("app_db");
+        profile.environment = ConnectionEnvironment::Production;
+
+        QueryPane pane({profile}, WorkspaceTabKind::Query);
+        pane.profileId = profile.id;
+        pane.database = profile.database;
+        pane.updateEditorContext(profile);
+        pane.resize(1100, 500);
+        pane.show();
+        QApplication::processEvents();
+        pane.layout()->activate();
+        QApplication::processEvents();
+
+        auto *toolbar = pane.findChild<QWidget *>(QStringLiteral("queryToolbar"));
+        QVERIFY(toolbar != nullptr);
+        auto *tools = qobject_cast<QHBoxLayout *>(toolbar->layout());
+        QVERIFY(tools != nullptr);
+        auto *badge = pane.findChild<QLabel *>(QStringLiteral("queryEnvironmentBadge"));
+        QVERIFY(badge != nullptr);
+        QVERIFY(badge->isVisible());
+
+        const int badgeIdx = tools->indexOf(badge);
+        const int connIdx = tools->indexOf(pane.connection);
+        const int dbIdx = tools->indexOf(pane.databaseContext);
+        const int schemaIdx = tools->indexOf(pane.schemaContext);
+        QVERIFY(badgeIdx >= 0);
+        QVERIFY(badgeIdx < connIdx);
+        QVERIFY(connIdx < dbIdx);
+        QVERIFY(dbIdx < schemaIdx);
+        QVERIFY2(badge->geometry().right() < pane.connection->geometry().left(),
+                 qPrintable(QStringLiteral("badge=%1 conn=%2")
+                                .arg(badge->geometry().right())
+                                .arg(pane.connection->geometry().left())));
     }
 
     void queryViewLayoutButtonsAreIconOnlyWithTooltips() {

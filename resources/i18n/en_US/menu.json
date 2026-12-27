@@ -178,6 +178,7 @@
     "保存当前筛选为配置": "Save Current Filter as Profile",
     "保存脱敏规则失败": "Failed to save data masking rules",
     "保存表视图配置": "Save Table View Configuration",
+    "保存连接元数据失败": "Failed to save connection metadata",
     "修复表": "Repair Table",
     "修改 Payload 中的字段。省略的字段保留，设为 null 会移除该字段。": "Modify fields in Payload. Omitted fields are preserved; setting a field to null removes it.",
     "修改向量的数值或具名向量。省略的具名向量保留。": "Modify vector values or named vectors. Omitted named vectors are preserved.",

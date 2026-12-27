@@ -574,6 +574,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             return;
         }
     }
+    flushWorkspaceWrites();
     event->accept();
 }
 void MainWindow::presentTaskCenterPane(WorkspacePane *pane) {
@@ -1193,6 +1194,8 @@ void MainWindow::reloadSharedConnectionsIfChanged() {
                     updated.http.password = prev.http.password;
                 if (updated.http.proxyPassword.isEmpty() && !prev.http.proxyPassword.isEmpty())
                     updated.http.proxyPassword = prev.http.proxyPassword;
+                if (updated.proxy.password.isEmpty() && !prev.proxy.password.isEmpty())
+                    updated.proxy.password = prev.proxy.password;
                 if (updated.ssl.damengKeystorePassword.isEmpty() &&
                     !prev.ssl.damengKeystorePassword.isEmpty())
                     updated.ssl.damengKeystorePassword = prev.ssl.damengKeystorePassword;
@@ -1201,6 +1204,8 @@ void MainWindow::reloadSharedConnectionsIfChanged() {
                     updated.redis.sentinelPassword = prev.redis.sentinelPassword;
                 if (updated.sshJumps.isEmpty() && !prev.sshJumps.isEmpty())
                     updated.sshJumps = prev.sshJumps;
+                if (prev.secretsLoaded)
+                    updated.secretsLoaded = true;
             }
         }
         profiles_ = std::move(workspace.connections);

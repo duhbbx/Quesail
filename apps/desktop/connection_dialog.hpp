@@ -36,7 +36,7 @@ private:
     quesail::QueryService& service_;
     QString testId_, databaseListId_;
     std::optional<quesail::ConnectionProfile> testedProfile_, databaseListProfile_;
-    bool testing_=false,editing_=false,driverReady_=false,readOnlyView_=false,autoDownloadDriver_=false;
+    bool testing_=false,editing_=false,driverReady_=false,readOnlyView_=false,readOnlySupported_=false,autoDownloadDriver_=false;
     quesail::DatabaseKind kind_=quesail::DatabaseKind::Unknown;
     quesail::DatabaseKind pendingKind_=quesail::DatabaseKind::Unknown;
     QMap<int,quesail::ConnectionProfile> drafts_;

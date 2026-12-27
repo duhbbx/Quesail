@@ -282,6 +282,102 @@ void ProfileStore::saveWorkspace(const WorkspaceProfiles &workspace) const {
         throw std::runtime_error("连接配置保存失败");
 }
 
+bool ProfileStore::saveProfileCredentials(const ConnectionProfile &profile) const {
+    if (profile.id.isEmpty() || !path_.endsWith(QLatin1String(".sqlite")))
+        return false;
+    LocalStore db(path_);
+    bool updated = false;
+    db.transaction([&] {
+        const auto raw = db.document("connections");
+        if (!raw)
+            return;
+        QJsonParseError err;
+        const auto doc = QJsonDocument::fromJson(*raw, &err);
+        if (err.error != QJsonParseError::NoError || (!doc.isArray() && !doc.isObject()))
+            throw std::runtime_error("连接配置损坏，请备份后检查 JSON 文件");
+        QJsonObject root = doc.isObject() ? doc.object() : QJsonObject{{"version", 3}, {"groups", QJsonArray{}}};
+        QJsonArray connections = doc.isArray() ? doc.array() : root["connections"].toArray();
+        for (int i = 0; i < connections.size(); ++i) {
+            const auto entryObj = connections.at(i).toObject();
+            if (entryObj["id"].toString() != profile.id)
+                continue;
+            ConnectionProfile diskProfile = connectionProfileFromJson(entryObj);
+            diskProfile.credentialStorePath = path_;
+            diskProfile.credentialSource = profile.credentialSource;
+            diskProfile.savePassword = profile.savePassword;
+            diskProfile.ssh.savePassword = profile.ssh.savePassword;
+            diskProfile.ssh.savePassphrase = profile.ssh.savePassphrase;
+            diskProfile.http.savePassword = profile.http.savePassword;
+            diskProfile.proxy.savePassword = profile.proxy.savePassword;
+            diskProfile.ssl.saveDamengKeystorePassword = profile.ssl.saveDamengKeystorePassword;
+            diskProfile.password = profile.password;
+            diskProfile.ssh.password = profile.ssh.password;
+            diskProfile.ssh.passphrase = profile.ssh.passphrase;
+            diskProfile.http.password = profile.http.password;
+            diskProfile.http.proxyPassword = profile.http.proxyPassword;
+            diskProfile.proxy.password = profile.proxy.password;
+            diskProfile.ssl.damengKeystorePassword = profile.ssl.damengKeystorePassword;
+            diskProfile.secretsLoaded = profile.secretsLoaded;
+            useSessionCredentialsOnly(diskProfile);
+            saveConnectionSecrets(diskProfile, &db);
+            connections[i] = connectionProfileJson(diskProfile);
+            root["version"] = 3;
+            root["connections"] = connections;
+            db.putDocument("connections", QJsonDocument(root).toJson());
+            updated = true;
+            return;
+        }
+    });
+    return updated;
+}
+
+bool ProfileStore::updateProfileMetadata(const QString &profileId,
+                                         const std::function<bool(ConnectionProfile &)> &mutate) const {
+    if (profileId.isEmpty() || !mutate)
+        return false;
+    if (!path_.endsWith(QLatin1String(".sqlite"))) {
+        auto workspace = loadWorkspace();
+        for (auto &entry : workspace.connections) {
+            if (entry.id != profileId)
+                continue;
+            if (!mutate(entry))
+                return false;
+            saveWorkspace(workspace);
+            return true;
+        }
+        return false;
+    }
+    LocalStore db(path_);
+    bool updated = false;
+    db.transaction([&] {
+        const auto raw = db.document("connections");
+        if (!raw)
+            return;
+        QJsonParseError err;
+        const auto doc = QJsonDocument::fromJson(*raw, &err);
+        if (err.error != QJsonParseError::NoError || (!doc.isArray() && !doc.isObject()))
+            throw std::runtime_error("连接配置损坏，请备份后检查 JSON 文件");
+        QJsonObject root = doc.isObject() ? doc.object() : QJsonObject{{"version", 3}, {"groups", QJsonArray{}}};
+        QJsonArray connections = doc.isArray() ? doc.array() : root["connections"].toArray();
+        for (int i = 0; i < connections.size(); ++i) {
+            const auto entryObj = connections.at(i).toObject();
+            if (entryObj["id"].toString() != profileId)
+                continue;
+            ConnectionProfile diskProfile = connectionProfileFromJson(entryObj);
+            diskProfile.credentialStorePath = path_;
+            if (!mutate(diskProfile))
+                return;
+            connections[i] = connectionProfileJson(diskProfile);
+            root["version"] = 3;
+            root["connections"] = connections;
+            db.putDocument("connections", QJsonDocument(root).toJson());
+            updated = true;
+            return;
+        }
+    });
+    return updated;
+}
+
 QString ensureConnectionGroup(WorkspaceProfiles &workspace, const QString &groupName) {
     const QString cleaned = groupName.trimmed();
     if (cleaned.isEmpty())

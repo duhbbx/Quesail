@@ -698,6 +698,10 @@ public:
         connect(resultsBeside, &QToolButton::clicked, this, [this] { setResultsLayout(true); });
         connect(focusEditor, &QToolButton::clicked, this, &QueryPane::setEditorFocus);
         auto* toolbar=new QWidget;toolbar->setObjectName("queryToolbar");toolbar->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Fixed);auto* tools=new QHBoxLayout(toolbar);quesail::ui::compactToolbarRow(tools,3,3);
+        envBadge_ = quesail::ui::makeBadgeLabel(QString(), QStringLiteral("default"));
+        envBadge_->setObjectName("queryEnvironmentBadge");
+        envBadge_->hide();
+        tools->addWidget(envBadge_);
         auto* connectionPicker = new quesail::ui::ContextSelect;
         connectionPicker->setProperty("connectionPicker", true);
         connectionPicker->setSearchPlaceholder("搜索连接…");
@@ -710,10 +714,6 @@ public:
             if (!quesail::isNonDatabaseConnection(profile.driver))
                 connection->addItem(quesail::ui::connectionListIcon(profile.driver), profile.name, profile.id);
         tools->addWidget(connection);
-        envBadge_ = quesail::ui::makeBadgeLabel(QString(), QStringLiteral("default"));
-        envBadge_->setObjectName("queryEnvironmentBadge");
-        envBadge_->hide();
-        tools->addWidget(envBadge_);
         databaseContext=new quesail::ui::ContextSelect;databaseContext->setObjectName("queryDatabase");databaseContext->setSearchPlaceholder("搜索数据库…");databaseContext->setNamesCopyable(true);databaseContext->setAccessibleName("数据库");databaseContext->setEditable(true);databaseContext->setMinimumWidth(130);databaseContext->setMaximumWidth(300);tools->addWidget(databaseContext);
         schemaContext=new quesail::ui::ContextSelect;schemaContext->setObjectName("querySchema");schemaContext->setSearchPlaceholder("搜索 Schema…");schemaContext->setNamesCopyable(true);schemaContext->setAccessibleName("Schema");schemaContext->setEditable(true);schemaContext->setMinimumWidth(120);schemaContext->setMaximumWidth(260);tools->addWidget(schemaContext);
         redisSessionDatabase = new QLabel;

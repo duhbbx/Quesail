@@ -23,6 +23,7 @@
 #include "quesail/vector_service.hpp"
 #include <algorithm>
 #include "env_watermark_overlay.hpp"
+#include "read_only_guard_dialog.hpp"
 #include "message_dialog.hpp"
 #include "ui_motion.hpp"
 #include <QActionGroup>
@@ -939,19 +940,13 @@ void QueryPane::hookGridSelection(QTableView *grid) {
     if (!grid || !grid->selectionModel())
         return;
     auto *sel = grid->selectionModel();
-    if (sel->property("_quesailSelectionHooked").toBool())
-        return;
+    if (!sel || sel->property("_quesailSelectionHooked").toBool()) return;
     sel->setProperty("_quesailSelectionHooked", true);
+    quesail::ui::bindReadOnlyGridGuardForQueryPane(grid, this);
     connect(sel, &QItemSelectionModel::selectionChanged, this,
-            [this, g = QPointer<QTableView>(grid)](const QItemSelection &, const QItemSelection &) {
-                if (g)
-                    updateSelectionInspector(g);
-            });
+            [this, g = QPointer<QTableView>(grid)](const QItemSelection &, const QItemSelection &) { if (g) updateSelectionInspector(g); });
     connect(sel, &QItemSelectionModel::currentChanged, this,
-            [this, g = QPointer<QTableView>(grid)](const QModelIndex &, const QModelIndex &) {
-                if (g)
-                    updateSelectionInspector(g);
-            });
+            [this, g = QPointer<QTableView>(grid)](const QModelIndex &, const QModelIndex &) { if (g) updateSelectionInspector(g); });
 }
 
 void QueryPane::updateSelectionInspector(QTableView *grid) {
@@ -1036,6 +1031,8 @@ void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
     updateEnvironmentBadge(profile.environment);
     if (!watermarkOverlay_)
         watermarkOverlay_ = new quesail::ui::EnvWatermarkOverlay(this);
+    setProperty("quesailReadOnlyConn", profile.readOnly); setProperty("quesailConnName", profile.name); setProperty("quesailConnDriver", int(profile.driver));
+    setProperty("quesailConnEnv", int(profile.environment)); setProperty("quesailConnDb", database); setProperty("quesailConnSchema", schema);
     watermarkOverlay_->configure(profile.environment, profile.name, profile.user);
     if (table)
         table->setProperty("quesailDialect", int(profile.driver));

@@ -11,6 +11,8 @@
 #include "quesail/operation_timing.hpp"
 #include "query_pane_cql_bar.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/read_only_guard.hpp"
+#include "read_only_guard_dialog.hpp"
 
 #include "message_dialog.hpp"
 #include <QDateTime>
@@ -401,6 +403,17 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     options.allowExplicitColumnResultEditing = allowExplicitColumnQueryEditing_;
     if (const auto redisKey = pane.property("redisPreviewKey"); redisKey.isValid())
         options.redisKey = QByteArray::fromBase64(redisKey.toString().toLatin1());
+    if (mode == Mode::Run && action == quesail::TransactionAction::None && target.readOnly) {
+        const auto blocked = quesail::inspectReadOnlyBlockedSql(
+            target.driver, sql, quesail::connectionScriptDialect(target));
+        if (!blocked.isEmpty()) {
+            emit statusChanged(quesail::trText(QStringLiteral("只读连接已拦截 %1 条写入或结构变更语句")).arg(blocked.size()));
+            quesail::ui::ReadOnlyGuardDialog::showSqlBlocked(owner_, target, options.schema, blocked, sql);
+            if (authorization)
+                authorization->finish("blocked");
+            return;
+        }
+    }
     if (mode == Mode::Run && action == quesail::TransactionAction::None &&
         ((safetyPolicy_.enabled && quesail::mightNeedQuerySafety(target.driver, sql)) ||
          target.advanced.restrictDdl)) {

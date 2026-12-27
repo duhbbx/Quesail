@@ -12,6 +12,7 @@
 #include "components.hpp"
 #include "editor.hpp"
 #include "env_watermark_overlay.hpp"
+#include "read_only_guard_dialog.hpp"
 #include "quesail/ui_theme.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/database_tools.hpp"
@@ -1678,21 +1679,14 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
                    QWidget *parent)
     : WorkspacePane(parent), service_(service), resolveProfile_(std::move(resolveProfile)),
       exportContext_(quesail::ui::exportContext(p, n.database, n.schema)),
-      driver_(p.driver), node(n) {
+      driver_(p.driver), connectionReadOnly_(p.readOnly), connectionName_(p.name), connectionEnvironment_(p.environment), node(n) {
     kind=quesail::WorkspaceTabKind::TableData;profileId=p.id;database=n.database;page.request.node=n;pending.node=n;setObjectName("tableDataPane");
-    auto* watermark = new quesail::ui::EnvWatermarkOverlay(this);
-    watermark->setObjectName(QStringLiteral("dataProdWatermarkOverlay"));
-    watermark->configure(p.environment, p.name, p.user);
+    auto* watermark = new quesail::ui::EnvWatermarkOverlay(this); watermark->setObjectName(QStringLiteral("dataProdWatermarkOverlay")); watermark->configure(p.environment, p.name, p.user);
     auto* layout=new QVBoxLayout(this);layout->setContentsMargins(0,0,0,0);layout->setSpacing(0);
-    auto* toolbar = new quesail::ui::OverflowStrip;
-    toolbar->setObjectName("dataToolbar");
-    auto* tools = toolbar->row();
+    auto* toolbar = new quesail::ui::OverflowStrip; toolbar->setObjectName("dataToolbar"); auto* tools = toolbar->row();
     QList<QToolButton*> toolbarButtons;
     auto button = [&](const char* text, const char* name, quesail::ui::QuickActionIcon icon) {
-        auto* tool = new quesail::ui::Button(text, name, icon);
-        tools->addWidget(tool);
-        toolbarButtons << tool;
-        return tool;
+        auto* tool = new quesail::ui::Button(text, name, icon); tools->addWidget(tool); toolbarButtons << tool; return tool;
     };
     using Icon = quesail::ui::QuickActionIcon;
     refresh = button("刷新", "refreshData", Icon::Refresh);
@@ -1893,6 +1887,11 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     });
     grid->setProperty("quesailColumnOrderKey", p.id + QLatin1Char('/') + n.database + QLatin1Char('/') + n.schema + QLatin1Char('/') + n.object);
     grid->viewport()->installEventFilter(this);
+    quesail::ui::installReadOnlyGridGuard(grid, [this](const QModelIndex &idx, const QString &act) -> std::optional<quesail::ui::ReadOnlyCellEditContext> {
+        if (!loaded || busy_ || !connectionReadOnly_) return std::nullopt;
+        const QString col = (idx.column() >= 0 && idx.column() < model->schema.columns.size()) ? model->schema.columns.at(idx.column()).name : QString{};
+        return quesail::ui::ReadOnlyCellEditContext{connectionName_, driver_, connectionEnvironment_, node.database, node.schema, node.object, col, idx.row() + 1, act};
+    });
     quesail::ui::retainResultColumnVisibility(*grid);
     grid->horizontalHeader()->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(grid->horizontalHeader(), &QWidget::customContextMenuRequested, this, &DataPane::showColumnSortMenu);
@@ -2393,7 +2392,7 @@ std::optional<quesail::ConnectionProfile> DataPane::targetProfile() {
     if (target) {
         *target = quesail::scopeDatabase(std::move(*target), node);
         exportContext_ = quesail::ui::exportContext(*target, node.database, node.schema);
-        driver_ = target->driver;
+        driver_ = target->driver; connectionReadOnly_ = target->readOnly; connectionName_ = target->name; connectionEnvironment_ = target->environment;
     }
     return target;
 }

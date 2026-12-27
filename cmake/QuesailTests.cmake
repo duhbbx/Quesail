@@ -529,6 +529,14 @@ quesail_add_desktop_test(quesail-query-messages-tests quesail-query-messages
     SOURCES tests/query_messages_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-read-only-guard-tests quesail-read-only-guard
+    SOURCES tests/read_only_guard_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-password-persistence-tests quesail-password-persistence
+    SOURCES tests/password_persistence_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-query-surface-spec-tests quesail-query-surface-spec
     SOURCES tests/query_surface_spec_test.cpp
     TIMEOUT 60)
