@@ -32,7 +32,7 @@
     "apps/desktop/main_window_menus.cpp": 1587,
     "apps/desktop/mongo_workbench_pane.cpp": 2459,
     "apps/desktop/mq_workbench_pane.cpp": 2003,
-    "apps/desktop/navigation_actions.cpp": 2881,
+    "apps/desktop/navigation_actions.cpp": 2818,
     "apps/desktop/navigation_pane.cpp": 4463,
     "apps/desktop/olap_ts_workbench_pane.cpp": 2258,
     "apps/desktop/query_pane.cpp": 3630,

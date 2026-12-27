@@ -386,6 +386,12 @@ set(quesail_core_sources
     src/core/column_lineage.cpp
     src/core/comm_tools.cpp
     src/core/data_compare.cpp
+    src/core/database_clone.cpp
+    src/core/database_clone_extended_meta.cpp
+    src/core/database_clone_metadata.cpp
+    src/core/database_clone_runners.cpp
+    src/core/database_clone_same_conn.cpp
+    src/core/database_clone_stream.cpp
     src/core/data_transfer.cpp
     src/core/db_monitor.cpp
     src/core/server_dashboard.cpp

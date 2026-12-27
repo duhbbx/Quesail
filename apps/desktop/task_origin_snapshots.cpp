@@ -414,6 +414,157 @@ std::optional<DataCompareSnapshot> dataCompareSnapshotFromJson(const QJsonObject
     return s;
 }
 
+QJsonObject databaseCloneSnapshotToJson(const DatabaseCloneTaskSnapshot &s) {
+    QJsonObject scopeObj{
+        {QStringLiteral("tables"), s.scope.includeTables},
+        {QStringLiteral("views"), s.scope.includeViews},
+        {QStringLiteral("routines"), s.scope.includeRoutines},
+        {QStringLiteral("triggers"), s.scope.includeTriggers},
+        {QStringLiteral("events"), s.scope.includeEvents},
+        {QStringLiteral("sequences"), s.scope.includeSequences},
+        {QStringLiteral("types"), s.scope.includeTypes},
+        {QStringLiteral("tableFilter"), cappedStringArray(s.scope.tableFilter, 512)}
+    };
+    QJsonObject optsObj{
+        {QStringLiteral("stripDefiner"), s.options.stripDefiner},
+        {QStringLiteral("syncSequences"), s.options.syncSequences},
+        {QStringLiteral("tryPgTemplateFirst"), s.options.tryPgTemplateFirst},
+        {QStringLiteral("continueOnError"), s.options.continueOnError},
+        {QStringLiteral("batchSize"), s.options.batchSize},
+        {QStringLiteral("concurrency"), s.options.concurrency},
+        {QStringLiteral("charset"), s.options.charset},
+        {QStringLiteral("collation"), s.options.collation}
+    };
+    QJsonObject out{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("sourceProfileId"), s.sourceProfileId},
+        {QStringLiteral("sourceProfileName"), s.sourceProfileName},
+        {QStringLiteral("targetProfileId"), s.targetProfileId},
+        {QStringLiteral("targetProfileName"), s.targetProfileName},
+        {QStringLiteral("sourceDatabase"), s.sourceDatabase},
+        {QStringLiteral("sourceSchema"), s.sourceSchema},
+        {QStringLiteral("targetDatabase"), s.targetDatabase},
+        {QStringLiteral("targetSchema"), s.targetSchema},
+        {QStringLiteral("isSchemaScope"), s.isSchemaScope},
+        {QStringLiteral("mode"), s.mode},
+        {QStringLiteral("conflictPolicy"), s.conflictPolicy},
+        {QStringLiteral("scope"), scopeObj},
+        {QStringLiteral("options"), optsObj},
+        {QStringLiteral("strategyLabel"), s.strategyLabel},
+        {QStringLiteral("hasReport"), s.hasReport}
+    };
+    if (s.hasReport) {
+        QJsonArray itemsArr;
+        const int maxItems = qMin(int(s.report.items.size()), 120);
+        for (int i = 0; i < maxItems; ++i) {
+            const auto &it = s.report.items[i];
+            itemsArr.append(QJsonObject{
+                {QStringLiteral("kind"), int(it.kind)},
+                {QStringLiteral("name"), it.name},
+                {QStringLiteral("status"), int(it.status)},
+                {QStringLiteral("rows"), qint64(it.rowsCopied)},
+                {QStringLiteral("ms"), qint64(it.elapsedMs)},
+                {QStringLiteral("msg"), it.message.left(512)}
+            });
+        }
+        out.insert(QStringLiteral("report"), QJsonObject{
+            {QStringLiteral("succeeded"), s.report.succeeded},
+            {QStringLiteral("partial"), s.report.partial},
+            {QStringLiteral("cancelled"), s.report.cancelled},
+            {QStringLiteral("strategyUsed"), int(s.report.strategyUsed)},
+            {QStringLiteral("fellBackFromPgTemplate"), s.report.fellBackFromPgTemplate},
+            {QStringLiteral("fallbackNote"), s.report.fallbackNote},
+            {QStringLiteral("totalElapsedMs"), qint64(s.report.totalElapsedMs)},
+            {QStringLiteral("totalRowsCopied"), qint64(s.report.totalRowsCopied)},
+            {QStringLiteral("tablesCopied"), s.report.tablesCopied},
+            {QStringLiteral("objectsSucceeded"), s.report.objectsSucceeded},
+            {QStringLiteral("objectsSkipped"), s.report.objectsSkipped},
+            {QStringLiteral("objectsWarned"), s.report.objectsWarned},
+            {QStringLiteral("objectsFailed"), s.report.objectsFailed},
+            {QStringLiteral("summary"), s.report.summary},
+            {QStringLiteral("items"), itemsArr}
+        });
+    }
+    return out;
+}
+
+std::optional<DatabaseCloneTaskSnapshot> databaseCloneSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    DatabaseCloneTaskSnapshot s;
+    s.sourceProfileId = obj.value(QStringLiteral("sourceProfileId")).toString();
+    s.targetProfileId = obj.value(QStringLiteral("targetProfileId")).toString();
+    if (s.sourceProfileId.isEmpty() || s.targetProfileId.isEmpty())
+        return std::nullopt;
+    s.sourceProfileName = obj.value(QStringLiteral("sourceProfileName")).toString();
+    s.targetProfileName = obj.value(QStringLiteral("targetProfileName")).toString();
+    s.sourceDatabase = obj.value(QStringLiteral("sourceDatabase")).toString();
+    s.sourceSchema = obj.value(QStringLiteral("sourceSchema")).toString();
+    s.targetDatabase = obj.value(QStringLiteral("targetDatabase")).toString();
+    s.targetSchema = obj.value(QStringLiteral("targetSchema")).toString();
+    s.isSchemaScope = obj.value(QStringLiteral("isSchemaScope")).toBool(false);
+    s.mode = obj.value(QStringLiteral("mode")).toInt(0);
+    s.conflictPolicy = obj.value(QStringLiteral("conflictPolicy")).toInt(0);
+    s.strategyLabel = obj.value(QStringLiteral("strategyLabel")).toString();
+
+    const QJsonObject scopeObj = obj.value(QStringLiteral("scope")).toObject();
+    if (!scopeObj.isEmpty()) {
+        s.scope.includeTables = scopeObj.value(QStringLiteral("tables")).toBool(true);
+        s.scope.includeViews = scopeObj.value(QStringLiteral("views")).toBool(true);
+        s.scope.includeRoutines = scopeObj.value(QStringLiteral("routines")).toBool(true);
+        s.scope.includeTriggers = scopeObj.value(QStringLiteral("triggers")).toBool(true);
+        s.scope.includeEvents = scopeObj.value(QStringLiteral("events")).toBool(true);
+        s.scope.includeSequences = scopeObj.value(QStringLiteral("sequences")).toBool(true);
+        s.scope.includeTypes = scopeObj.value(QStringLiteral("types")).toBool(true);
+        s.scope.tableFilter = readStringArray(scopeObj.value(QStringLiteral("tableFilter")), 512);
+    }
+
+    const QJsonObject optsObj = obj.value(QStringLiteral("options")).toObject();
+    if (!optsObj.isEmpty()) {
+        s.options.stripDefiner = optsObj.value(QStringLiteral("stripDefiner")).toBool(true);
+        s.options.syncSequences = optsObj.value(QStringLiteral("syncSequences")).toBool(true);
+        s.options.tryPgTemplateFirst = optsObj.value(QStringLiteral("tryPgTemplateFirst")).toBool(true);
+        s.options.continueOnError = optsObj.value(QStringLiteral("continueOnError")).toBool(false);
+        s.options.batchSize = optsObj.value(QStringLiteral("batchSize")).toInt(500);
+        s.options.concurrency = optsObj.value(QStringLiteral("concurrency")).toInt(1);
+        s.options.charset = optsObj.value(QStringLiteral("charset")).toString();
+        s.options.collation = optsObj.value(QStringLiteral("collation")).toString();
+    }
+
+    s.hasReport = obj.value(QStringLiteral("hasReport")).toBool(false);
+    const QJsonObject repObj = obj.value(QStringLiteral("report")).toObject();
+    if (s.hasReport && !repObj.isEmpty()) {
+        s.report.succeeded = repObj.value(QStringLiteral("succeeded")).toBool(false);
+        s.report.partial = repObj.value(QStringLiteral("partial")).toBool(false);
+        s.report.cancelled = repObj.value(QStringLiteral("cancelled")).toBool(false);
+        s.report.strategyUsed = static_cast<quesail::DatabaseCloneStrategy>(
+            repObj.value(QStringLiteral("strategyUsed")).toInt(0));
+        s.report.fellBackFromPgTemplate = repObj.value(QStringLiteral("fellBackFromPgTemplate")).toBool(false);
+        s.report.fallbackNote = repObj.value(QStringLiteral("fallbackNote")).toString();
+        s.report.totalElapsedMs = repObj.value(QStringLiteral("totalElapsedMs")).toVariant().toLongLong();
+        s.report.totalRowsCopied = repObj.value(QStringLiteral("totalRowsCopied")).toVariant().toLongLong();
+        s.report.tablesCopied = repObj.value(QStringLiteral("tablesCopied")).toInt(0);
+        s.report.objectsSucceeded = repObj.value(QStringLiteral("objectsSucceeded")).toInt(0);
+        s.report.objectsSkipped = repObj.value(QStringLiteral("objectsSkipped")).toInt(0);
+        s.report.objectsWarned = repObj.value(QStringLiteral("objectsWarned")).toInt(0);
+        s.report.objectsFailed = repObj.value(QStringLiteral("objectsFailed")).toInt(0);
+        s.report.summary = repObj.value(QStringLiteral("summary")).toString();
+        const QJsonArray itemsArr = repObj.value(QStringLiteral("items")).toArray();
+        for (const auto &v : itemsArr) {
+            const QJsonObject it = v.toObject();
+            quesail::DatabaseCloneObjectReport r;
+            r.kind = static_cast<quesail::DatabaseCloneObjectKind>(it.value(QStringLiteral("kind")).toInt(0));
+            r.name = it.value(QStringLiteral("name")).toString();
+            r.status = static_cast<quesail::DatabaseCloneItemStatus>(it.value(QStringLiteral("status")).toInt(0));
+            r.rowsCopied = it.value(QStringLiteral("rows")).toVariant().toLongLong();
+            r.elapsedMs = it.value(QStringLiteral("ms")).toVariant().toLongLong();
+            r.message = it.value(QStringLiteral("msg")).toString();
+            s.report.items.push_back(r);
+        }
+    }
+    return s;
+}
+
 } // namespace quesail::ui
 
 // --- Window / Pane Snapshot & Restore Methods ---

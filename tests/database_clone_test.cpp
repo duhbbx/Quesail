@@ -1,0 +1,604 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/database.hpp"
+#include "quesail/database_clone.hpp"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <atomic>
+
+using namespace quesail;
+
+namespace {
+void createEmptyFile(const QString &path) {
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.close();
+}
+
+QString formatCloneFailures(const DatabaseCloneReport &rep) {
+    QStringList parts;
+    parts.push_back(rep.summary);
+    for (const auto &it : rep.items) {
+        if (it.status == DatabaseCloneItemStatus::Failed ||
+            it.status == DatabaseCloneItemStatus::Warning) {
+            parts.push_back(QStringLiteral("[%1:%2] %3").arg(databaseCloneObjectKindLabel(it.kind), it.name, it.message));
+        }
+    }
+    return parts.join(QStringLiteral(" | "));
+}
+} // namespace
+
+class DatabaseCloneTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void engineFamilyClassification();
+    void planValidationAndRouting();
+    void splitCircularForeignKeys();
+    void rewriteObjectDdlScopeAndStripDefiner();
+    void viewTopologicalOrderAndCycle();
+    void weightedProgressMonotonicity();
+    void sqliteEndToEndFileAndLogicalClone();
+    void sqliteCancellationAndConflictPolicies();
+    void extendedRelationalFamiliesAndExhaustiveInvariant();
+    void localFileCopyForAccessAndEmbeddedFirebird();
+};
+
+void DatabaseCloneTest::engineFamilyClassification() {
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::MySQL, DatabaseKind::MySQL));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::MySQL, DatabaseKind::MariaDB));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::MySQL, DatabaseKind::TiDB));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::MySQL, DatabaseKind::OceanBase));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::Doris, DatabaseKind::StarRocks));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::TimescaleDb));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::OpenGauss));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::Kingbase));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::CockroachDb));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::SQLite, DatabaseKind::SQLite));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::DuckDb, DatabaseKind::DuckDb));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::Dameng, DatabaseKind::Dameng));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::SQLServer, DatabaseKind::SQLServer));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::ClickHouse, DatabaseKind::ClickHouse));
+
+    // Cross-family rejections
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::MySQL, DatabaseKind::PostgreSQL));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::MySQL, DatabaseKind::SQLite));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::Oracle));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::Oracle, DatabaseKind::Dameng));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::SQLServer, DatabaseKind::MySQL));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::Redis, DatabaseKind::Redis));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::Unknown, DatabaseKind::MySQL));
+}
+
+void DatabaseCloneTest::planValidationAndRouting() {
+    ConnectionProfile mysqlA;
+    mysqlA.id = QStringLiteral("m1");
+    mysqlA.name = QStringLiteral("MySQL A");
+    mysqlA.driver = DatabaseKind::MySQL;
+
+    ConnectionProfile mysqlB = mysqlA;
+    mysqlB.id = QStringLiteral("m2");
+    mysqlB.name = QStringLiteral("MySQL B");
+
+    ConnectionProfile pgA;
+    pgA.id = QStringLiteral("p1");
+    pgA.name = QStringLiteral("PG A");
+    pgA.driver = DatabaseKind::PostgreSQL;
+
+    ConnectionProfile sqA;
+    sqA.id = QStringLiteral("s1");
+    sqA.driver = DatabaseKind::SQLite;
+
+    // Empty target scope rejected
+    {
+        DatabaseCloneRequest req;
+        req.source = mysqlA;
+        req.target = mysqlA;
+        req.sourceDatabase = QStringLiteral("app");
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(!plan.valid);
+        QVERIFY(!plan.error.isEmpty());
+    }
+
+    // Identical source and target rejected
+    {
+        DatabaseCloneRequest req;
+        req.source = mysqlA;
+        req.target = mysqlA;
+        req.sourceDatabase = QStringLiteral("app");
+        req.targetDatabase = QStringLiteral("APP");
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(!plan.valid);
+    }
+
+    // Read-only target rejected
+    {
+        DatabaseCloneRequest req;
+        req.source = mysqlA;
+        req.target = mysqlB;
+        req.target.readOnly = true;
+        req.sourceDatabase = QStringLiteral("app");
+        req.targetDatabase = QStringLiteral("app_copy");
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(!plan.valid);
+        QVERIFY(plan.error.contains(QStringLiteral("只读")));
+    }
+
+    // DataOnly + DropAndRecreate rejected
+    {
+        DatabaseCloneRequest req;
+        req.source = mysqlA;
+        req.target = mysqlA;
+        req.sourceDatabase = QStringLiteral("app");
+        req.targetDatabase = QStringLiteral("app_copy");
+        req.mode = DatabaseCloneMode::DataOnly;
+        req.conflictPolicy = DatabaseCloneConflictPolicy::DropAndRecreate;
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(!plan.valid);
+    }
+
+    // Tier 1: Same-connection MySQL native
+    {
+        DatabaseCloneRequest req;
+        req.source = mysqlA;
+        req.target = mysqlA;
+        req.sourceDatabase = QStringLiteral("app");
+        req.targetDatabase = QStringLiteral("app_copy");
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(plan.valid);
+        QVERIFY(plan.canRunDirectClone);
+        QCOMPARE(plan.strategy, DatabaseCloneStrategy::SameConnectionNative);
+    }
+
+    // Tier 1: PG DB-level prefers WITH TEMPLATE
+    {
+        DatabaseCloneRequest req;
+        req.source = pgA;
+        req.target = pgA;
+        req.sourceDatabase = QStringLiteral("app");
+        req.targetDatabase = QStringLiteral("app_copy");
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(plan.valid);
+        QCOMPARE(plan.strategy, DatabaseCloneStrategy::SameConnectionPgTemplate);
+
+        // Schema-level uses SameConnectionNative
+        req.isSchemaScope = true;
+        req.sourceSchema = QStringLiteral("s1");
+        req.targetSchema = QStringLiteral("s2");
+        const auto schemaPlan = planDatabaseClone(req);
+        QVERIFY(schemaPlan.valid);
+        QCOMPARE(schemaPlan.strategy, DatabaseCloneStrategy::SameConnectionNative);
+    }
+
+    // Tier 1: SQLite file backup
+    {
+        DatabaseCloneRequest req;
+        req.source = sqA;
+        req.target = sqA;
+        req.sourceDatabase = QStringLiteral("/tmp/a.db");
+        req.targetDatabase = QStringLiteral("/tmp/b.db");
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(plan.valid);
+        QCOMPARE(plan.strategy, DatabaseCloneStrategy::LocalFileBackup);
+    }
+
+    // Tier 2: Cross-connection same-engine stream
+    {
+        DatabaseCloneRequest req;
+        req.source = mysqlA;
+        req.target = mysqlB;
+        req.sourceDatabase = QStringLiteral("app");
+        req.targetDatabase = QStringLiteral("app_copy");
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(plan.valid);
+        QVERIFY(plan.canRunDirectClone);
+        QCOMPARE(plan.strategy, DatabaseCloneStrategy::CrossConnectionNativeStream);
+    }
+
+    // Tier 3: Cross-dialect fallback
+    {
+        DatabaseCloneRequest req;
+        req.source = mysqlA;
+        req.target = pgA;
+        req.sourceDatabase = QStringLiteral("app");
+        req.targetDatabase = QStringLiteral("app_copy");
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(plan.valid);
+        QVERIFY(!plan.canRunDirectClone);
+        QCOMPARE(plan.strategy, DatabaseCloneStrategy::FallbackCrossDialectMigration);
+    }
+}
+
+void DatabaseCloneTest::splitCircularForeignKeys() {
+    const QString mysqlDdl = QStringLiteral(
+        "CREATE TABLE `src_db`.`employees` (\n"
+        "  `id` int NOT NULL,\n"
+        "  `dept_id` int DEFAULT NULL,\n"
+        "  `manager_id` int DEFAULT NULL,\n"
+        "  `ext_id` int DEFAULT NULL,\n"
+        "  PRIMARY KEY (`id`),\n"
+        "  CONSTRAINT `fk_emp_dept` FOREIGN KEY (`dept_id`) REFERENCES `src_db`.`departments` (`id`),\n"
+        "  CONSTRAINT `fk_emp_mgr` FOREIGN KEY (`manager_id`) REFERENCES `src_db`.`employees` (`id`),\n"
+        "  CONSTRAINT `fk_emp_ext` FOREIGN KEY (`ext_id`) REFERENCES `other_db`.`ext_ref` (`id`)\n"
+        ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;");
+
+    const auto res = splitTableForeignKeysFromDdl(
+        mysqlDdl, DatabaseKind::MySQL,
+        QStringLiteral("src_db"), QStringLiteral("dst_db"), QStringLiteral("employees"));
+
+    QCOMPARE(int(res.deferredForeignKeySqls.size()), 3);
+    QVERIFY(!res.skeletonDdl.contains(QStringLiteral("FOREIGN KEY"), Qt::CaseInsensitive));
+    QVERIFY(res.skeletonDdl.contains(QStringLiteral("PRIMARY KEY (`id`)")));
+    QVERIFY(res.skeletonDdl.contains(QStringLiteral("ENGINE=InnoDB")));
+
+    // src_db rewritten to dst_db; third-party other_db preserved!
+    QVERIFY(res.deferredForeignKeySqls[0].contains(QStringLiteral("ALTER TABLE `dst_db`.`employees` ADD")));
+    QVERIFY(res.deferredForeignKeySqls[0].contains(QStringLiteral("REFERENCES `dst_db`.`departments`")));
+    QVERIFY(res.deferredForeignKeySqls[1].contains(QStringLiteral("REFERENCES `dst_db`.`employees`")));
+    QVERIFY(res.deferredForeignKeySqls[2].contains(QStringLiteral("REFERENCES `other_db`.`ext_ref`")));
+
+    // PostgreSQL syntax
+    const QString pgDdl = QStringLiteral(
+        "CREATE TABLE \"public\".\"orders\" (\n"
+        "  \"id\" bigint NOT NULL,\n"
+        "  \"user_id\" bigint,\n"
+        "  CONSTRAINT \"orders_pkey\" PRIMARY KEY (\"id\"),\n"
+        "  CONSTRAINT \"orders_user_fk\" FOREIGN KEY (\"user_id\") REFERENCES \"public\".\"users\" (\"id\")\n"
+        ")");
+    const auto pgRes = splitTableForeignKeysFromDdl(
+        pgDdl, DatabaseKind::PostgreSQL,
+        QStringLiteral("public"), QStringLiteral("public_copy"), QStringLiteral("orders"));
+    QCOMPARE(int(pgRes.deferredForeignKeySqls.size()), 1);
+    QVERIFY(pgRes.deferredForeignKeySqls[0].contains(QStringLiteral("ALTER TABLE \"public_copy\".\"orders\" ADD")));
+    QVERIFY(pgRes.deferredForeignKeySqls[0].contains(QStringLiteral("REFERENCES \"public_copy\".\"users\"")));
+}
+
+void DatabaseCloneTest::rewriteObjectDdlScopeAndStripDefiner() {
+    const QString viewDdl = QStringLiteral(
+        "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER "
+        "VIEW `src_db`.`v_orders` AS "
+        "/* src_db.comment_should_stay */ "
+        "SELECT id, 'src_db.literal_should_stay' AS note -- src_db.line_comment\n"
+        "FROM `src_db`.`orders` JOIN `other_db`.`cfg` ON 1=1");
+
+    const QString out = rewriteObjectDdlScope(
+        viewDdl, DatabaseKind::MySQL, QStringLiteral("src_db"), QStringLiteral("dst_db"), true);
+
+    QVERIFY(!out.contains(QStringLiteral("DEFINER=`root`"), Qt::CaseInsensitive));
+    QVERIFY(out.contains(QStringLiteral("VIEW `dst_db`.`v_orders`")));
+    QVERIFY(out.contains(QStringLiteral("FROM `dst_db`.`orders`")));
+    QVERIFY(out.contains(QStringLiteral("JOIN `other_db`.`cfg`")));
+    // String literal & comments untouched!
+    QVERIFY(out.contains(QStringLiteral("'src_db.literal_should_stay'")));
+    QVERIFY(out.contains(QStringLiteral("/* src_db.comment_should_stay */")));
+    QVERIFY(out.contains(QStringLiteral("-- src_db.line_comment")));
+}
+
+void DatabaseCloneTest::viewTopologicalOrderAndCycle() {
+    QVector<QPair<QString, QString>> views;
+    views.push_back({QStringLiteral("v3"), QStringLiteral("CREATE VIEW v3 AS SELECT * FROM v2")});
+    views.push_back({QStringLiteral("v1"), QStringLiteral("CREATE VIEW v1 AS SELECT * FROM base_tbl")});
+    views.push_back({QStringLiteral("v2"), QStringLiteral("CREATE VIEW v2 AS SELECT * FROM v1")});
+
+    const QStringList order = orderViewsByReference(views, DatabaseKind::MySQL);
+    QCOMPARE(int(order.size()), 3);
+    QVERIFY(order.indexOf(QStringLiteral("v1")) < order.indexOf(QStringLiteral("v2")));
+    QVERIFY(order.indexOf(QStringLiteral("v2")) < order.indexOf(QStringLiteral("v3")));
+
+    // Mutual cycle returns all items deterministically without hanging.
+    QVector<QPair<QString, QString>> cycle;
+    cycle.push_back({QStringLiteral("va"), QStringLiteral("CREATE VIEW va AS SELECT * FROM vb")});
+    cycle.push_back({QStringLiteral("vb"), QStringLiteral("CREATE VIEW vb AS SELECT * FROM va")});
+    const QStringList cycleOrder = orderViewsByReference(cycle, DatabaseKind::MySQL);
+    QCOMPARE(int(cycleOrder.size()), 2);
+}
+
+void DatabaseCloneTest::weightedProgressMonotonicity() {
+    for (auto mode : {DatabaseCloneMode::SchemaAndData, DatabaseCloneMode::SchemaOnly, DatabaseCloneMode::DataOnly}) {
+        const int maxStage = (mode == DatabaseCloneMode::SchemaAndData) ? 5
+                           : (mode == DatabaseCloneMode::SchemaOnly) ? 4 : 3;
+        int prev = -1;
+        for (int s = 1; s <= maxStage; ++s) {
+            for (double f : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+                const int pct = computeWeightedClonePercent(mode, s, f);
+                QVERIFY(pct >= 0 && pct <= 100);
+                QVERIFY(pct >= prev);
+                prev = pct;
+            }
+        }
+        QCOMPARE(prev, 100);
+    }
+}
+
+void DatabaseCloneTest::sqliteEndToEndFileAndLogicalClone() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString srcPath = dir.filePath(QStringLiteral("src.db"));
+    const QString hotPath = dir.filePath(QStringLiteral("hot.db"));
+    const QString schemaOnlyPath = dir.filePath(QStringLiteral("schema_only.db"));
+    createEmptyFile(srcPath);
+
+    // Build source DB with circular FK (departments <-> employees + self-ref manager_id),
+    // secondary index, chained views (v2 -> v1), and trigger.
+    ConnectionProfile sq;
+    sq.id = QStringLiteral("sqlite-src");
+    sq.name = QStringLiteral("SQLite Src");
+    sq.driver = DatabaseKind::SQLite;
+    sq.database = srcPath;
+
+    {
+        auto db = connectDatabase(sq);
+        QueryLimits lim;
+        db->execute(QStringLiteral("PRAGMA foreign_keys = OFF"), lim, cancellation());
+        db->execute(QStringLiteral(
+            "CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT, head_id INTEGER REFERENCES employees(id))"), lim, cancellation());
+        db->execute(QStringLiteral(
+            "CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER REFERENCES departments(id), manager_id INTEGER REFERENCES employees(id))"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE INDEX idx_emp_name ON employees(name)"), lim, cancellation());
+        db->execute(QStringLiteral("INSERT INTO departments VALUES (1, 'Eng', 10)"), lim, cancellation());
+        db->execute(QStringLiteral("INSERT INTO employees VALUES (10, 'Alice', 1, NULL)"), lim, cancellation());
+        db->execute(QStringLiteral("INSERT INTO employees VALUES (11, 'Bob', 1, 10)"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE VIEW v_emp AS SELECT id, name FROM employees"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE VIEW v_emp_top AS SELECT * FROM v_emp WHERE id = 10"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE TABLE audit_log (msg TEXT)"), lim, cancellation());
+        db->executeDefinition(QStringLiteral(
+            "CREATE TRIGGER trg_emp_ins AFTER INSERT ON employees BEGIN INSERT INTO audit_log VALUES (NEW.name); END"), lim, cancellation());
+    }
+
+    // 1. Full hot backup clone
+    {
+        DatabaseCloneRequest req;
+        req.source = sq;
+        req.target = sq;
+        req.sourceDatabase = srcPath;
+        req.targetDatabase = hotPath;
+        req.mode = DatabaseCloneMode::SchemaAndData;
+
+        int lastPct = -1;
+        TaskContext ctx;
+        ctx.cancel = std::make_shared<std::atomic_bool>(false);
+        ctx.report = [&](const TaskProgress &tp) {
+            if (tp.percentOverride >= 0) {
+                QVERIFY(tp.percentOverride >= lastPct);
+                lastPct = tp.percentOverride;
+            }
+        };
+        const auto rep = executeDatabaseClone(req, ctx);
+        QVERIFY2(rep.succeeded, qPrintable(formatCloneFailures(rep)));
+        QCOMPARE(rep.strategyUsed, DatabaseCloneStrategy::LocalFileBackup);
+        QVERIFY(QFileInfo::exists(hotPath));
+
+        ConnectionProfile check = sq;
+        check.database = hotPath;
+        auto dst = connectDatabase(check);
+        QueryLimits lim;
+        const auto cnt = dst->execute(QStringLiteral("SELECT COUNT(*) FROM employees"), lim, cancellation());
+        QCOMPARE(cnt.rows[0][0].toInt(), 2);
+        const auto fkc = dst->execute(QStringLiteral("PRAGMA foreign_key_check"), lim, cancellation());
+        QVERIFY(fkc.rows.isEmpty());
+    }
+
+    // 2. Schema-only logical clone (verifies circular FKs, chained views, triggers, 0 rows)
+    {
+        DatabaseCloneRequest req;
+        req.source = sq;
+        req.target = sq;
+        req.sourceDatabase = srcPath;
+        req.targetDatabase = schemaOnlyPath;
+        req.mode = DatabaseCloneMode::SchemaOnly;
+        TaskContext ctx;
+        ctx.cancel = std::make_shared<std::atomic_bool>(false);
+        const auto rep = executeDatabaseClone(req, ctx);
+        QVERIFY2(rep.succeeded, qPrintable(formatCloneFailures(rep)));
+
+        ConnectionProfile check = sq;
+        check.database = schemaOnlyPath;
+        auto dst = connectDatabase(check);
+        QueryLimits lim;
+        QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM employees"), lim, cancellation()).rows[0][0].toInt(), 0);
+        QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM v_emp_top"), lim, cancellation()).rows[0][0].toInt(), 0);
+
+        // 3. Data-only clone into the empty schemaOnly DB
+        DatabaseCloneRequest dataReq;
+        dataReq.source = sq;
+        dataReq.target = sq;
+        dataReq.sourceDatabase = srcPath;
+        dataReq.targetDatabase = schemaOnlyPath;
+        dataReq.mode = DatabaseCloneMode::DataOnly;
+        dataReq.conflictPolicy = DatabaseCloneConflictPolicy::Merge;
+        const auto dataRep = executeDatabaseClone(dataReq, ctx);
+        QVERIFY2(dataRep.succeeded, qPrintable(formatCloneFailures(dataRep)));
+        QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM employees"), lim, cancellation()).rows[0][0].toInt(), 2);
+        QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM departments"), lim, cancellation()).rows[0][0].toInt(), 1);
+        QVERIFY(dst->execute(QStringLiteral("PRAGMA foreign_key_check"), lim, cancellation()).rows.isEmpty());
+    }
+}
+
+void DatabaseCloneTest::sqliteCancellationAndConflictPolicies() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString srcPath = dir.filePath(QStringLiteral("c_src.db"));
+    const QString dstPath = dir.filePath(QStringLiteral("c_dst.db"));
+    createEmptyFile(srcPath);
+    createEmptyFile(dstPath);
+
+    ConnectionProfile sq;
+    sq.id = QStringLiteral("sqlite-c");
+    sq.driver = DatabaseKind::SQLite;
+    sq.database = srcPath;
+    {
+        auto db = connectDatabase(sq);
+        QueryLimits lim;
+        db->execute(QStringLiteral("CREATE TABLE t1 (id INTEGER PRIMARY KEY, v TEXT)"), lim, cancellation());
+        db->execute(QStringLiteral("INSERT INTO t1 VALUES (1, 'a')"), lim, cancellation());
+    }
+
+    // Create existing destination
+    {
+        ConnectionProfile dstP = sq;
+        dstP.database = dstPath;
+        auto db = connectDatabase(dstP);
+        QueryLimits lim;
+        db->execute(QStringLiteral("CREATE TABLE old_t (id INTEGER PRIMARY KEY)"), lim, cancellation());
+    }
+
+    // Abort when target exists
+    {
+        DatabaseCloneRequest req;
+        req.source = sq;
+        req.target = sq;
+        req.sourceDatabase = srcPath;
+        req.targetDatabase = dstPath;
+        req.conflictPolicy = DatabaseCloneConflictPolicy::Abort;
+        TaskContext ctx;
+        ctx.cancel = std::make_shared<std::atomic_bool>(false);
+        const auto rep = executeDatabaseClone(req, ctx);
+        QVERIFY(!rep.succeeded);
+        QVERIFY(rep.objectsFailed > 0);
+    }
+
+    // DropAndRecreate replaces target
+    {
+        DatabaseCloneRequest req;
+        req.source = sq;
+        req.target = sq;
+        req.sourceDatabase = srcPath;
+        req.targetDatabase = dstPath;
+        req.conflictPolicy = DatabaseCloneConflictPolicy::DropAndRecreate;
+        TaskContext ctx;
+        ctx.cancel = std::make_shared<std::atomic_bool>(false);
+        const auto rep = executeDatabaseClone(req, ctx);
+        QVERIFY2(rep.succeeded, qPrintable(formatCloneFailures(rep)));
+    }
+
+    // Pre-cancelled token exits cleanly
+    {
+        const QString cancelDst = dir.filePath(QStringLiteral("cancelled.db"));
+        DatabaseCloneRequest req;
+        req.source = sq;
+        req.target = sq;
+        req.sourceDatabase = srcPath;
+        req.targetDatabase = cancelDst;
+        TaskContext ctx;
+        ctx.cancel = std::make_shared<std::atomic_bool>(true);
+        const auto rep = executeDatabaseClone(req, ctx);
+        QVERIFY(rep.cancelled);
+        QVERIFY(!rep.succeeded);
+    }
+}
+
+void DatabaseCloneTest::extendedRelationalFamiliesAndExhaustiveInvariant() {
+    // Newly included MySQL / PG family members
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::MySQL, DatabaseKind::SingleStore));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::MySQL, DatabaseKind::GBase8a));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::Hologres));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::Redshift));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::KwDb));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::SpannerPostgres));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::RisingWave));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::Materialize));
+
+    // Extended standalone relational / SQL engines
+    for (const auto k : {
+             DatabaseKind::Db2, DatabaseKind::Firebird, DatabaseKind::SapHana,
+             DatabaseKind::H2, DatabaseKind::H2Legacy, DatabaseKind::HsqlDb, DatabaseKind::Derby,
+             DatabaseKind::Informix, DatabaseKind::GBase8s, DatabaseKind::Oscar,
+             DatabaseKind::SunDb, DatabaseKind::XuguDb, DatabaseKind::Teradata,
+             DatabaseKind::Access, DatabaseKind::Rqlite, DatabaseKind::Turso, DatabaseKind::CloudflareD1,
+             DatabaseKind::Snowflake, DatabaseKind::BigQuery, DatabaseKind::DatabricksSql,
+             DatabaseKind::Databend, DatabaseKind::Vertica, DatabaseKind::Exasol,
+             DatabaseKind::Trino, DatabaseKind::PrestoSql, DatabaseKind::Hive, DatabaseKind::SparkSql,
+             DatabaseKind::Impala, DatabaseKind::Kyuubi, DatabaseKind::Dremio,
+             DatabaseKind::Ignite2, DatabaseKind::Ignite3, DatabaseKind::Iris, DatabaseKind::Cache,
+             DatabaseKind::Spanner, DatabaseKind::Phoenix, DatabaseKind::Inceptor, DatabaseKind::ArgoDb,
+             DatabaseKind::CustomJdbc, DatabaseKind::JdbcX
+         }) {
+        QVERIFY2(areSameCloneEngineFamily(k, k), qPrintable(databaseKindKey(k)));
+    }
+
+    // H2 & H2Legacy share family; heterogeneous ANSI/JDBC/RemoteSqlite must NOT cross-match.
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::H2, DatabaseKind::H2Legacy));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::HsqlDb, DatabaseKind::Derby));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::H2, DatabaseKind::Derby));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::Oscar, DatabaseKind::Informix));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::Snowflake, DatabaseKind::BigQuery));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::Rqlite, DatabaseKind::Turso));
+
+    // Exhaustive invariant across all registered DatabaseKind values:
+    // Non-DB / command / NoSQL / unknown kinds MUST NEVER claim direct-clone support.
+    for (const auto k : allDatabaseKinds()) {
+        const bool forbidden = (k == DatabaseKind::Unknown ||
+                                isNonDatabaseConnection(k) ||
+                                isCommandDatabase(k));
+        if (forbidden) {
+            QVERIFY2(!areSameCloneEngineFamily(k, k), qPrintable(databaseKindKey(k)));
+            ConnectionProfile p;
+            p.id = QStringLiteral("c1");
+            p.driver = k;
+            DatabaseCloneRequest req;
+            req.source = p;
+            req.target = p;
+            req.sourceDatabase = QStringLiteral("src");
+            req.targetDatabase = QStringLiteral("dst");
+            const auto plan = planDatabaseClone(req);
+            QVERIFY2(!plan.canRunDirectClone, qPrintable(databaseKindKey(k)));
+        }
+    }
+}
+
+void DatabaseCloneTest::localFileCopyForAccessAndEmbeddedFirebird() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    const auto verifyCopy = [&](DatabaseKind kind, bool fbEmbedded, const QString &ext) {
+        const QString srcPath = dir.filePath(QStringLiteral("src_%1.%2").arg(databaseKindKey(kind), ext));
+        const QString dstPath = dir.filePath(QStringLiteral("dst_%1.%2").arg(databaseKindKey(kind), ext));
+        {
+            QFile f(srcPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("QUESAIL_BINARY_PAYLOAD_12345");
+            f.close();
+        }
+        ConnectionProfile p;
+        p.id = QStringLiteral("local-%1").arg(databaseKindKey(kind));
+        p.driver = kind;
+        p.firebirdEmbedded = fbEmbedded;
+        p.database = srcPath;
+
+        DatabaseCloneRequest req;
+        req.source = p;
+        req.target = p;
+        req.sourceDatabase = srcPath;
+        req.targetDatabase = dstPath;
+        const auto plan = planDatabaseClone(req);
+        QVERIFY(plan.valid);
+        QCOMPARE(plan.strategy, DatabaseCloneStrategy::LocalFileBackup);
+
+        TaskContext ctx;
+        ctx.cancel = cancellation();
+        const auto rep = executeDatabaseClone(req, ctx);
+        QVERIFY2(rep.succeeded, qPrintable(formatCloneFailures(rep)));
+        QVERIFY(QFileInfo::exists(dstPath));
+
+        // Abort when target already exists
+        req.conflictPolicy = DatabaseCloneConflictPolicy::Abort;
+        const auto abortRep = executeDatabaseClone(req, ctx);
+        QVERIFY(!abortRep.succeeded);
+
+        // DropAndRecreate succeeds
+        req.conflictPolicy = DatabaseCloneConflictPolicy::DropAndRecreate;
+        const auto replaceRep = executeDatabaseClone(req, ctx);
+        QVERIFY2(replaceRep.succeeded, qPrintable(formatCloneFailures(replaceRep)));
+    };
+
+    verifyCopy(DatabaseKind::Access, false, QStringLiteral("accdb"));
+    verifyCopy(DatabaseKind::Firebird, true, QStringLiteral("fdb"));
+}
+
+QTEST_MAIN(DatabaseCloneTest)
+#include "database_clone_test.moc"

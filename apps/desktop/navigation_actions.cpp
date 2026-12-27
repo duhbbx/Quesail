@@ -1321,75 +1321,12 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::CopyDatabase: {
-      added = menu.addAction(QStringLiteral("拷贝数据库"), this, [this, id, node] {
+      const QString copyLabel = node.kind == QLatin1String("schema")
+          ? QStringLiteral("拷贝 Schema")
+          : QStringLiteral("拷贝数据库");
+      added = menu.addAction(copyLabel, this, [this, id, node] {
         QTimer::singleShot(0, this, [this, id, node] {
-          quesail::ui::Dialog dialog(this);
-          dialog.setObjectName(QStringLiteral("databaseCopyDialog"));
-          dialog.setWindowTitle(QStringLiteral("拷贝数据库"));
-          dialog.resize(480, 260);
-          auto *layout = new QVBoxLayout(&dialog);
-          auto *form = new QFormLayout;
-          const auto srcIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
-              [&](const auto &p) { return p.id == id; });
-          const QString srcConnName = srcIt != profiles_.cend() ? srcIt->name : id;
-          const QString srcScope = node.schema.isEmpty() ? node.database : node.schema;
-          auto *sourceLabel = new QLabel(QStringLiteral("%1 · %2").arg(srcConnName, srcScope), &dialog);
-          form->addRow(QStringLiteral("源数据库"), sourceLabel);
-
-          auto *targetConn = new quesail::ui::Select(&dialog);
-          targetConn->setObjectName(QStringLiteral("copyTargetConnection"));
-          for (const auto &p : profiles_) {
-            if (!quesail::isNonDatabaseConnection(p.driver) && !quesail::isCommandDatabase(p.driver))
-              targetConn->addItem(quesail::ui::connectionListIcon(p.driver), p.name, p.id);
-          }
-          if (const int idx = targetConn->findData(id); idx >= 0)
-            targetConn->setCurrentIndex(idx);
-          form->addRow(QStringLiteral("目标连接"), targetConn);
-
-          auto *targetScope = new quesail::ui::TextInput(&dialog);
-          targetScope->setObjectName(QStringLiteral("copyTargetDatabase"));
-          targetScope->setText(srcScope.isEmpty() ? QString{} : (srcScope + QStringLiteral("_copy")));
-          form->addRow(QStringLiteral("目标库 / Schema"), targetScope);
-
-          auto *modeCombo = new quesail::ui::Select(&dialog);
-          modeCombo->setObjectName(QStringLiteral("copyMode"));
-          modeCombo->addItem(QStringLiteral("结构与数据"), true);
-          modeCombo->addItem(QStringLiteral("仅结构"), false);
-          form->addRow(QStringLiteral("拷贝内容"), modeCombo);
-          layout->addLayout(form);
-
-          auto *buttons = new quesail::ui::FormButtons(&dialog);
-          buttons->setStandardButtons(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-          buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("开始配置"));
-          layout->addWidget(buttons);
-          connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-            quesail::DatabaseCopyPlan plan;
-            plan.sourceProfileId = id;
-            plan.sourceDatabase = node.database;
-            plan.sourceSchema = node.schema;
-            plan.targetProfileId = targetConn->currentData().toString();
-            const QString dst = targetScope->text().trimmed();
-            if (node.schema.isEmpty())
-              plan.targetDatabase = dst;
-            else
-              plan.targetSchema = dst;
-            plan.includeSchema = true;
-            plan.includeData = modeCombo->currentData().toBool();
-            const auto checked = quesail::validateDatabaseCopyPlan(plan);
-            if (!checked.error.isEmpty()) {
-              showError(QStringLiteral("无法拷贝数据库"), checked.error);
-              return;
-            }
-            dialog.accept();
-          });
-          connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-          if (dialog.exec() != QDialog::Accepted)
-            return;
-          openDataTransfer();
-          if (auto *pane = qobject_cast<DataTransferPane *>(tabs_->currentWidget())) {
-            pane->setSourceSelection(id, srcScope);
-            pane->setTargetSelection(targetConn->currentData().toString(), targetScope->text().trimmed());
-          }
+          openDatabaseCopyDialog(id, node);
         });
       });
       added->setObjectName(QStringLiteral("contextCopyDatabase"));

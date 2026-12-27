@@ -1,0 +1,725 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "database_copy_dialog.hpp"
+
+#include "message_dialog.hpp"
+#include "quesail/i18n.hpp"
+
+#include <QButtonGroup>
+#include <QEvent>
+#include <QFormLayout>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QInputDialog>
+#include <QListWidget>
+#include <QMetaObject>
+#include <QRunnable>
+#include <QThreadPool>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <algorithm>
+#include <memory>
+
+namespace quesail::ui {
+namespace {
+
+bool isEligibleTargetProfile(const ConnectionProfile &p) {
+    return p.driver != DatabaseKind::Unknown &&
+           !isNonDatabaseConnection(p.driver) &&
+           !isCommandDatabase(p.driver);
+}
+
+QString defaultCopyName(const QString &srcScope, DatabaseKind kind) {
+    if (srcScope.isEmpty())
+        return QStringLiteral("copy_db");
+    if (kind == DatabaseKind::SQLite && srcScope.contains(QLatin1Char('.'))) {
+        const int dot = srcScope.lastIndexOf(QLatin1Char('.'));
+        return srcScope.left(dot) + QStringLiteral("_copy") + srcScope.mid(dot);
+    }
+    return srcScope + QStringLiteral("_copy");
+}
+
+} // namespace
+
+DatabaseCopyDialog::DatabaseCopyDialog(const QVector<ConnectionProfile> &profiles,
+                                       const QString &sourceProfileId,
+                                       const CatalogNode &sourceNode,
+                                       QWidget *parent)
+    : QDialog(parent),
+      profiles_(profiles),
+      sourceProfileId_(sourceProfileId),
+      sourceNode_(sourceNode),
+      isSchemaScope_(sourceNode.kind == QLatin1String("schema")),
+      sourceScopeName_(sourceNode.schema.trimmed().isEmpty() ? sourceNode.database.trimmed() : sourceNode.schema.trimmed()) {
+    setObjectName(QStringLiteral("databaseCopyDialog"));
+    setWindowTitle(isSchemaScope_ ? trText("拷贝 Schema") : trText("拷贝数据库"));
+    resize(560, 520);
+
+    existDebounce_.setSingleShot(true);
+    existDebounce_.setInterval(250);
+    connect(&existDebounce_, &QTimer::timeout, this, &DatabaseCopyDialog::runTargetExistenceCheck);
+
+    buildUi();
+    populateTargetConnections();
+    updatePlanBanner();
+    applyThemeColors();
+    bindThemeRefresh(this, [this] { applyThemeColors(); });
+}
+
+DatabaseCopyDialog::~DatabaseCopyDialog() {
+    if (existCancel_)
+        existCancel_->store(true);
+    if (tablesCancel_)
+        tablesCancel_->store(true);
+}
+
+const ConnectionProfile *DatabaseCopyDialog::findProfile(const QString &id) const {
+    for (const auto &p : profiles_) {
+        if (p.id == id)
+            return &p;
+    }
+    return nullptr;
+}
+
+DatabaseCloneMode DatabaseCopyDialog::selectedMode() const {
+    if (!modeGroup_)
+        return DatabaseCloneMode::SchemaAndData;
+    const int id = modeGroup_->checkedId();
+    if (id == int(DatabaseCloneMode::SchemaOnly))
+        return DatabaseCloneMode::SchemaOnly;
+    if (id == int(DatabaseCloneMode::DataOnly))
+        return DatabaseCloneMode::DataOnly;
+    return DatabaseCloneMode::SchemaAndData;
+}
+
+QString DatabaseCopyDialog::selectedTargetProfileId() const {
+    return targetConnSelect_ ? targetConnSelect_->currentData().toString() : QString{};
+}
+
+QString DatabaseCopyDialog::selectedTargetName() const {
+    return targetNameInput_ ? targetNameInput_->text().trimmed() : QString{};
+}
+
+void DatabaseCopyDialog::buildUi() {
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(18, 16, 18, 16);
+    root->setSpacing(12);
+
+    auto *form = new QFormLayout;
+    form->setHorizontalSpacing(12);
+    form->setVerticalSpacing(10);
+
+    const auto *srcProfile = findProfile(sourceProfileId_);
+    const QString srcName = srcProfile ? srcProfile->name : sourceProfileId_;
+    auto *srcRowWidget = new QWidget(this);
+    auto *srcRowLayout = new QHBoxLayout(srcRowWidget);
+    srcRowLayout->setContentsMargins(0, 0, 0, 0);
+    srcRowLayout->setSpacing(6);
+    auto *srcIcon = new QLabel(srcRowWidget);
+    if (srcProfile)
+        srcIcon->setPixmap(connectionListIcon(srcProfile->driver).pixmap(16, 16));
+    sourceLabel_ = new QLabel(QStringLiteral("%1 · %2").arg(srcName, sourceScopeName_), srcRowWidget);
+    sourceLabel_->setProperty("i18nSkip", true);
+    applyRelativeFont(sourceLabel_, 0, true);
+    srcRowLayout->addWidget(srcIcon);
+    srcRowLayout->addWidget(sourceLabel_, 1);
+    form->addRow(isSchemaScope_ ? trText("源 Schema") : trText("源数据库"), srcRowWidget);
+
+    targetConnSelect_ = new Select(this);
+    targetConnSelect_->setObjectName(QStringLiteral("copyTargetConnection"));
+    connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        updatePlanBanner();
+        scheduleTargetExistenceCheck();
+    });
+    form->addRow(trText("目标连接"), targetConnSelect_);
+
+    auto *nameWrap = new QWidget(this);
+    auto *nameLayout = new QVBoxLayout(nameWrap);
+    nameLayout->setContentsMargins(0, 0, 0, 0);
+    nameLayout->setSpacing(4);
+    targetNameInput_ = new TextInput(nameWrap);
+    targetNameInput_->setObjectName(QStringLiteral("copyTargetDatabase"));
+    const DatabaseKind srcKind = srcProfile ? srcProfile->driver : DatabaseKind::Unknown;
+    targetNameInput_->setText(defaultCopyName(sourceScopeName_, srcKind));
+    connect(targetNameInput_, &QLineEdit::textChanged, this, [this] {
+        updatePlanBanner();
+        scheduleTargetExistenceCheck();
+    });
+    targetStatusLabel_ = new QLabel(nameWrap);
+    applyRelativeFont(targetStatusLabel_, -1, false);
+    nameLayout->addWidget(targetNameInput_);
+    nameLayout->addWidget(targetStatusLabel_);
+    form->addRow(isSchemaScope_ ? trText("目标 Schema") : trText("目标数据库"), nameWrap);
+
+    conflictRow_ = new QWidget(this);
+    auto *conflictLayout = new QHBoxLayout(conflictRow_);
+    conflictLayout->setContentsMargins(0, 0, 0, 0);
+    conflictLayout->setSpacing(8);
+    conflictPolicySelect_ = new Select(conflictRow_);
+    conflictPolicySelect_->setObjectName(QStringLiteral("copyConflictPolicy"));
+    conflictPolicySelect_->addItem(trText("中止（防误覆盖）"), int(DatabaseCloneConflictPolicy::Abort));
+    conflictPolicySelect_->addItem(trText("合并写入（跳过已有表）"), int(DatabaseCloneConflictPolicy::Merge));
+    conflictPolicySelect_->addItem(trText("清空目标后重建"), int(DatabaseCloneConflictPolicy::DropAndRecreate));
+    connect(conflictPolicySelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        updatePlanBanner();
+    });
+    conflictLayout->addWidget(conflictPolicySelect_, 1);
+    form->addRow(trText("目标已存在时"), conflictRow_);
+    conflictRow_->hide();
+
+    // Mode segmented buttons
+    auto *modeWrap = new QWidget(this);
+    auto *modeLayout = new QHBoxLayout(modeWrap);
+    modeLayout->setContentsMargins(0, 0, 0, 0);
+    modeLayout->setSpacing(6);
+    modeGroup_ = new QButtonGroup(this);
+    modeGroup_->setExclusive(true);
+
+    modeSchemaDataBtn_ = new PushButton(trText("结构与数据"), modeWrap);
+    modeSchemaDataBtn_->setObjectName(QStringLiteral("copyModeSchemaAndData"));
+    modeSchemaDataBtn_->setCheckable(true);
+    modeSchemaDataBtn_->setChecked(true);
+    modeSchemaOnlyBtn_ = new PushButton(trText("仅结构"), modeWrap);
+    modeSchemaOnlyBtn_->setObjectName(QStringLiteral("copyModeSchemaOnly"));
+    modeSchemaOnlyBtn_->setCheckable(true);
+    modeDataOnlyBtn_ = new PushButton(trText("仅数据"), modeWrap);
+    modeDataOnlyBtn_->setObjectName(QStringLiteral("copyModeDataOnly"));
+    modeDataOnlyBtn_->setCheckable(true);
+
+    modeGroup_->addButton(modeSchemaDataBtn_, int(DatabaseCloneMode::SchemaAndData));
+    modeGroup_->addButton(modeSchemaOnlyBtn_, int(DatabaseCloneMode::SchemaOnly));
+    modeGroup_->addButton(modeDataOnlyBtn_, int(DatabaseCloneMode::DataOnly));
+    modeLayout->addWidget(modeSchemaDataBtn_, 1);
+    modeLayout->addWidget(modeSchemaOnlyBtn_, 1);
+    modeLayout->addWidget(modeDataOnlyBtn_, 1);
+    connect(modeGroup_, QOverload<int>::of(&QButtonGroup::idClicked), this, [this] {
+        updateConflictRowVisibility();
+        updatePlanBanner();
+    });
+    form->addRow(trText("拷贝模式"), modeWrap);
+    root->addLayout(form);
+
+    // Strategy banner card
+    strategyCard_ = new QFrame(this);
+    strategyCard_->setObjectName(QStringLiteral("copyStrategyCard"));
+    auto *scLayout = new QVBoxLayout(strategyCard_);
+    scLayout->setContentsMargins(12, 10, 12, 10);
+    scLayout->setSpacing(4);
+    strategyTitleLabel_ = new QLabel(strategyCard_);
+    applyRelativeFont(strategyTitleLabel_, 0, true);
+    strategyDetailLabel_ = new QLabel(strategyCard_);
+    strategyDetailLabel_->setWordWrap(true);
+    applyRelativeFont(strategyDetailLabel_, -1, false);
+    scLayout->addWidget(strategyTitleLabel_);
+    scLayout->addWidget(strategyDetailLabel_);
+    root->addWidget(strategyCard_);
+
+    // Production warning banner
+    prodWarningCard_ = new QFrame(this);
+    auto *pwLayout = new QHBoxLayout(prodWarningCard_);
+    pwLayout->setContentsMargins(12, 8, 12, 8);
+    prodWarningLabel_ = new QLabel(trText("提示：目标连接标记为生产环境，执行前将再次确认。"), prodWarningCard_);
+    prodWarningLabel_->setWordWrap(true);
+    pwLayout->addWidget(prodWarningLabel_, 1);
+    root->addWidget(prodWarningCard_);
+    prodWarningCard_->hide();
+
+    // Collapsible Scope section
+    scopeToggleBtn_ = new QToolButton(this);
+    scopeToggleBtn_->setText(trText("对象范围（默认全部对象）"));
+    scopeToggleBtn_->setCheckable(true);
+    scopeToggleBtn_->setChecked(false);
+    scopeToggleBtn_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    scopeToggleBtn_->setArrowType(Qt::RightArrow);
+    scopeToggleBtn_->setAutoRaise(true);
+    connect(scopeToggleBtn_, &QToolButton::toggled, this, &DatabaseCopyDialog::toggleScopeSection);
+    root->addWidget(scopeToggleBtn_);
+
+    scopePanel_ = new QWidget(this);
+    auto *scopeLayout = new QVBoxLayout(scopePanel_);
+    scopeLayout->setContentsMargins(12, 6, 4, 6);
+    scopeLayout->setSpacing(6);
+    auto *checksRow = new QHBoxLayout;
+    chkTables_ = new CheckBox(trText("表"), scopePanel_);
+    chkTables_->setChecked(true);
+    chkViews_ = new CheckBox(trText("视图"), scopePanel_);
+    chkViews_->setChecked(true);
+    chkRoutines_ = new CheckBox(trText("函数/过程"), scopePanel_);
+    chkRoutines_->setChecked(true);
+    chkTriggers_ = new CheckBox(trText("触发器"), scopePanel_);
+    chkTriggers_->setChecked(true);
+    chkEvents_ = new CheckBox(trText("事件"), scopePanel_);
+    chkEvents_->setChecked(true);
+    chkSequences_ = new CheckBox(trText("序列/类型"), scopePanel_);
+    chkSequences_->setChecked(true);
+    checksRow->addWidget(chkTables_);
+    checksRow->addWidget(chkViews_);
+    checksRow->addWidget(chkRoutines_);
+    checksRow->addWidget(chkTriggers_);
+    checksRow->addWidget(chkEvents_);
+    checksRow->addWidget(chkSequences_);
+    checksRow->addStretch();
+    scopeLayout->addLayout(checksRow);
+
+    for (auto *cb : {chkTables_, chkViews_, chkRoutines_, chkTriggers_, chkEvents_, chkSequences_}) {
+        connect(cb, &QCheckBox::toggled, this, [this] { updatePlanBanner(); });
+    }
+
+    auto *filterBar = new QHBoxLayout;
+    tableSearchInput_ = new TextInput(scopePanel_);
+    tableSearchInput_->setPlaceholderText(trText("筛选表名"));
+    connect(tableSearchInput_, &QLineEdit::textChanged, this, &DatabaseCopyDialog::filterTableList);
+    selectAllTablesBtn_ = new Button(trText("全选"), QString{}, scopePanel_);
+    clearAllTablesBtn_ = new Button(trText("全不选"), QString{}, scopePanel_);
+    connect(selectAllTablesBtn_, &QAbstractButton::clicked, this, [this] {
+        for (int i = 0; i < tableList_->count(); ++i) {
+            auto *item = tableList_->item(i);
+            if (!item->isHidden())
+                item->setCheckState(Qt::Checked);
+        }
+        updatePlanBanner();
+    });
+    connect(clearAllTablesBtn_, &QAbstractButton::clicked, this, [this] {
+        for (int i = 0; i < tableList_->count(); ++i) {
+            auto *item = tableList_->item(i);
+            if (!item->isHidden())
+                item->setCheckState(Qt::Unchecked);
+        }
+        updatePlanBanner();
+    });
+    filterBar->addWidget(tableSearchInput_, 1);
+    filterBar->addWidget(selectAllTablesBtn_);
+    filterBar->addWidget(clearAllTablesBtn_);
+    scopeLayout->addLayout(filterBar);
+
+    tableStatusLabel_ = new QLabel(scopePanel_);
+    applyRelativeFont(tableStatusLabel_, -1, false);
+    scopeLayout->addWidget(tableStatusLabel_);
+
+    tableList_ = new QListWidget(scopePanel_);
+    tableList_->setMaximumHeight(130);
+    connect(tableList_, &QListWidget::itemChanged, this, [this] { updatePlanBanner(); });
+    scopeLayout->addWidget(tableList_);
+    root->addWidget(scopePanel_);
+    scopePanel_->hide();
+
+    // Collapsible Advanced section
+    advToggleBtn_ = new QToolButton(this);
+    advToggleBtn_->setText(trText("高级选项"));
+    advToggleBtn_->setCheckable(true);
+    advToggleBtn_->setChecked(false);
+    advToggleBtn_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    advToggleBtn_->setArrowType(Qt::RightArrow);
+    advToggleBtn_->setAutoRaise(true);
+    connect(advToggleBtn_, &QToolButton::toggled, this, &DatabaseCopyDialog::toggleAdvancedSection);
+    root->addWidget(advToggleBtn_);
+
+    advPanel_ = new QWidget(this);
+    auto *advLayout = new QVBoxLayout(advPanel_);
+    advLayout->setContentsMargins(12, 6, 4, 6);
+    advLayout->setSpacing(6);
+    chkStripDefiner_ = new CheckBox(trText("去除 DEFINER（避免跨账号权限报错）"), advPanel_);
+    chkStripDefiner_->setChecked(true);
+    chkSyncSequences_ = new CheckBox(trText("同步自增与序列水位"), advPanel_);
+    chkSyncSequences_->setChecked(true);
+    chkContinueOnError_ = new CheckBox(trText("遇错继续执行并记录失败明细"), advPanel_);
+    chkContinueOnError_->setChecked(false);
+    chkTryPgTemplate_ = new CheckBox(trText("PostgreSQL 优先尝试 WITH TEMPLATE 物理克隆"), advPanel_);
+    chkTryPgTemplate_->setChecked(true);
+    connect(chkTryPgTemplate_, &QCheckBox::toggled, this, [this] { updatePlanBanner(); });
+
+    auto *concRow = new QHBoxLayout;
+    concurrencyLabel_ = new QLabel(trText("跨连接流式并发度"), advPanel_);
+    concurrencySpin_ = new NumberInput(advPanel_);
+    concurrencySpin_->setRange(1, 4);
+    concurrencySpin_->setValue(2);
+    concRow->addWidget(concurrencyLabel_);
+    concRow->addWidget(concurrencySpin_);
+    concRow->addStretch();
+
+    advLayout->addWidget(chkStripDefiner_);
+    advLayout->addWidget(chkSyncSequences_);
+    advLayout->addWidget(chkContinueOnError_);
+    advLayout->addWidget(chkTryPgTemplate_);
+    advLayout->addLayout(concRow);
+    root->addWidget(advPanel_);
+    advPanel_->hide();
+
+    root->addStretch(1);
+
+    // Footer
+    auto *footer = new QHBoxLayout;
+    handoffButton_ = new Button(trText("转入跨库迁移"), QStringLiteral("copyHandoffMigration"), this);
+    connect(handoffButton_, &QAbstractButton::clicked, this, &DatabaseCopyDialog::onHandoffClicked);
+
+    cancelButton_ = new Button(trText("取消"), QString{}, this);
+    connect(cancelButton_, &QAbstractButton::clicked, this, &QDialog::reject);
+
+    primaryButton_ = new PushButton(trText("立即拷贝"), this);
+    primaryButton_->setObjectName(QStringLiteral("copyPrimaryAction"));
+    primaryButton_->setDefault(true);
+    connect(primaryButton_, &QPushButton::clicked, this, &DatabaseCopyDialog::onAcceptClicked);
+
+    footer->addWidget(handoffButton_);
+    footer->addStretch();
+    footer->addWidget(cancelButton_);
+    footer->addWidget(primaryButton_);
+    root->addLayout(footer);
+}
+
+void DatabaseCopyDialog::populateTargetConnections() {
+    QSignalBlocker blocker(targetConnSelect_);
+    targetConnSelect_->clear();
+    const auto *src = findProfile(sourceProfileId_);
+    const DatabaseKind srcKind = src ? src->driver : DatabaseKind::Unknown;
+
+    QVector<ConnectionProfile> sameEngine;
+    QVector<ConnectionProfile> otherEngine;
+    for (const auto &p : profiles_) {
+        if (!isEligibleTargetProfile(p))
+            continue;
+        if (areSameCloneEngineFamily(srcKind, p.driver)) {
+            if (p.id == sourceProfileId_)
+                sameEngine.prepend(p);
+            else
+                sameEngine.push_back(p);
+        } else {
+            otherEngine.push_back(p);
+        }
+    }
+
+    for (const auto &p : sameEngine) {
+        QString label = p.name;
+        if (p.id == sourceProfileId_)
+            label += trText("（当前连接）");
+        if (p.readOnly)
+            label += trText("（只读）");
+        targetConnSelect_->addItem(connectionListIcon(p.driver), label, p.id);
+    }
+    for (const auto &p : otherEngine) {
+        QString label = p.name + trText("（异构 · 跨库迁移）");
+        if (p.readOnly)
+            label += trText("（只读）");
+        targetConnSelect_->addItem(connectionListIcon(p.driver), label, p.id);
+    }
+
+    if (const int idx = targetConnSelect_->findData(sourceProfileId_); idx >= 0)
+        targetConnSelect_->setCurrentIndex(idx);
+}
+
+void DatabaseCopyDialog::applyThemeColors() {
+    const auto spec = quesail::activeThemeSpec();
+    styleCardPanel(strategyCard_, currentThemeMode());
+    styleCardPanel(prodWarningCard_, currentThemeMode());
+    if (strategyTitleLabel_) {
+        QPalette pal = strategyTitleLabel_->palette();
+        pal.setColor(QPalette::WindowText, QColor(spec.colors.accent));
+        strategyTitleLabel_->setPalette(pal);
+    }
+    if (strategyDetailLabel_) {
+        QPalette pal = strategyDetailLabel_->palette();
+        pal.setColor(QPalette::WindowText, QColor(spec.colors.textSecondary));
+        strategyDetailLabel_->setPalette(pal);
+    }
+    if (prodWarningLabel_) {
+        QPalette pal = prodWarningLabel_->palette();
+        pal.setColor(QPalette::WindowText, QColor(spec.colors.danger));
+        prodWarningLabel_->setPalette(pal);
+    }
+    if (targetStatusLabel_) {
+        QPalette pal = targetStatusLabel_->palette();
+        if (!targetExistsKnown_)
+            pal.setColor(QPalette::WindowText, QColor(spec.colors.textMuted));
+        else if (targetExists_)
+            pal.setColor(QPalette::WindowText, QColor(spec.colors.warning));
+        else
+            pal.setColor(QPalette::WindowText, QColor(spec.colors.success));
+        targetStatusLabel_->setPalette(pal);
+    }
+}
+
+DatabaseCloneRequest DatabaseCopyDialog::buildCurrentRequest() const {
+    DatabaseCloneRequest req;
+    if (const auto *src = findProfile(sourceProfileId_))
+        req.source = *src;
+    if (const auto *dst = findProfile(selectedTargetProfileId()))
+        req.target = *dst;
+    req.sourceDatabase = sourceNode_.database;
+    req.sourceSchema = sourceNode_.schema;
+    req.isSchemaScope = isSchemaScope_;
+    const QString dstName = selectedTargetName();
+    if (isSchemaScope_) {
+        req.targetDatabase = sourceNode_.database;
+        req.targetSchema = dstName;
+    } else {
+        req.targetDatabase = dstName;
+    }
+    req.mode = selectedMode();
+    req.conflictPolicy = conflictPolicySelect_
+        ? static_cast<DatabaseCloneConflictPolicy>(conflictPolicySelect_->currentData().toInt())
+        : DatabaseCloneConflictPolicy::Abort;
+
+    req.scope.includeTables = chkTables_ ? chkTables_->isChecked() : true;
+    req.scope.includeViews = chkViews_ ? chkViews_->isChecked() : true;
+    req.scope.includeRoutines = chkRoutines_ ? chkRoutines_->isChecked() : true;
+    req.scope.includeTriggers = chkTriggers_ ? chkTriggers_->isChecked() : true;
+    req.scope.includeEvents = chkEvents_ ? chkEvents_->isChecked() : true;
+    req.scope.includeSequences = chkSequences_ ? chkSequences_->isChecked() : true;
+    req.scope.includeTypes = req.scope.includeSequences;
+
+    if (tablesLoaded_ && tableList_ && tableList_->count() > 0) {
+        QStringList selected;
+        for (int i = 0; i < tableList_->count(); ++i) {
+            const auto *item = tableList_->item(i);
+            if (item && item->checkState() == Qt::Checked)
+                selected.push_back(item->text());
+        }
+        if (int(selected.size()) < tableList_->count())
+            req.scope.tableFilter = selected;
+    }
+
+    req.options.stripDefiner = chkStripDefiner_ ? chkStripDefiner_->isChecked() : true;
+    req.options.syncSequences = chkSyncSequences_ ? chkSyncSequences_->isChecked() : true;
+    req.options.continueOnError = chkContinueOnError_ ? chkContinueOnError_->isChecked() : false;
+    req.options.tryPgTemplateFirst = chkTryPgTemplate_ ? chkTryPgTemplate_->isChecked() : true;
+    req.options.concurrency = concurrencySpin_ ? concurrencySpin_->value() : 2;
+    return req;
+}
+
+void DatabaseCopyDialog::updateConflictRowVisibility() {
+    if (!conflictRow_)
+        return;
+    const bool show = targetExists_ || selectedMode() == DatabaseCloneMode::DataOnly;
+    conflictRow_->setVisible(show);
+}
+
+void DatabaseCopyDialog::updatePlanBanner() {
+    const auto req = buildCurrentRequest();
+    currentPlan_ = planDatabaseClone(req);
+    const auto spec = quesail::activeThemeSpec();
+
+    if (!currentPlan_.valid) {
+        strategyTitleLabel_->setText(trText("配置待修正"));
+        strategyDetailLabel_->setText(currentPlan_.error);
+        QPalette pal = strategyTitleLabel_->palette();
+        pal.setColor(QPalette::WindowText, QColor(spec.colors.danger));
+        strategyTitleLabel_->setPalette(pal);
+        primaryButton_->setEnabled(false);
+        primaryButton_->setText(trText("立即拷贝"));
+    } else if (!currentPlan_.canRunDirectClone) {
+        strategyTitleLabel_->setText(currentPlan_.strategyLabel);
+        strategyDetailLabel_->setText(currentPlan_.strategyDetail);
+        QPalette pal = strategyTitleLabel_->palette();
+        pal.setColor(QPalette::WindowText, QColor(spec.colors.warning));
+        strategyTitleLabel_->setPalette(pal);
+        primaryButton_->setEnabled(true);
+        primaryButton_->setText(trText("前往跨库迁移"));
+    } else {
+        strategyTitleLabel_->setText(currentPlan_.strategyLabel);
+        strategyDetailLabel_->setText(currentPlan_.strategyDetail);
+        QPalette pal = strategyTitleLabel_->palette();
+        pal.setColor(QPalette::WindowText, QColor(spec.colors.accent));
+        strategyTitleLabel_->setPalette(pal);
+        primaryButton_->setEnabled(true);
+        primaryButton_->setText(trText("立即拷贝"));
+    }
+
+    const bool isProd = (req.target.environment == ConnectionEnvironment::Production);
+    prodWarningCard_->setVisible(isProd && currentPlan_.canRunDirectClone);
+
+    const bool isPg = usesPostgresCompatibleSql(req.source.driver) || isDistributedPostgres(req.source.driver);
+    if (chkTryPgTemplate_)
+        chkTryPgTemplate_->setVisible(isPg && !isSchemaScope_ && currentPlan_.sameConnection);
+    if (concurrencyLabel_ && concurrencySpin_) {
+        const bool showConc = !currentPlan_.sameConnection && currentPlan_.canRunDirectClone;
+        concurrencyLabel_->setVisible(showConc);
+        concurrencySpin_->setVisible(showConc);
+    }
+    updateConflictRowVisibility();
+}
+
+void DatabaseCopyDialog::scheduleTargetExistenceCheck() {
+    targetExistsKnown_ = false;
+    targetExists_ = false;
+    if (!existCheckEnabled_) {
+        targetStatusLabel_->clear();
+        return;
+    }
+    const QString name = selectedTargetName();
+    if (name.isEmpty()) {
+        targetStatusLabel_->setText(trText("请填写目标名称"));
+        applyThemeColors();
+        return;
+    }
+    targetStatusLabel_->setText(trText("正在检查目标是否存在"));
+    applyThemeColors();
+    existDebounce_.start();
+}
+
+void DatabaseCopyDialog::runTargetExistenceCheck() {
+    if (!existCheckEnabled_)
+        return;
+    const auto *dst = findProfile(selectedTargetProfileId());
+    if (!dst || !isEligibleTargetProfile(*dst))
+        return;
+    const QString name = selectedTargetName();
+    if (name.isEmpty())
+        return;
+    if (existCancel_)
+        existCancel_->store(true);
+    existCancel_ = std::make_shared<std::atomic_bool>(false);
+    const auto token = existCancel_;
+    const quint64 gen = ++existGen_;
+    const ConnectionProfile profile = *dst;
+    const QString dbName = isSchemaScope_ ? sourceNode_.database : name;
+    const QString schName = isSchemaScope_ ? name : QString{};
+    const bool isSchema = isSchemaScope_;
+
+    QPointer<DatabaseCopyDialog> guard(this);
+    QThreadPool::globalInstance()->start([guard, profile, dbName, schName, isSchema, token, gen] {
+        QString err;
+        const bool exists = checkTargetScopeExists(profile, dbName, schName, isSchema, token, &err);
+        if (token->load() || !guard)
+            return;
+        QMetaObject::invokeMethod(guard, [guard, gen, exists, err] {
+            if (!guard || gen != guard->existGen_)
+                return;
+            if (!err.isEmpty()) {
+                guard->targetExistsKnown_ = false;
+                guard->targetExists_ = false;
+                guard->targetStatusLabel_->setText(trText("未能在线校验目标（将在执行时校验）"));
+            } else {
+                guard->targetExistsKnown_ = true;
+                guard->targetExists_ = exists;
+                guard->targetStatusLabel_->setText(
+                    exists ? trText("目标已存在，请选择下方冲突策略")
+                           : trText("目标不存在，将自动创建"));
+            }
+            guard->updateConflictRowVisibility();
+            guard->applyThemeColors();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void DatabaseCopyDialog::toggleScopeSection(bool expanded) {
+    scopeToggleBtn_->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    scopePanel_->setVisible(expanded);
+    if (expanded)
+        loadSourceTablesIfNeeded();
+}
+
+void DatabaseCopyDialog::toggleAdvancedSection(bool expanded) {
+    advToggleBtn_->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
+    advPanel_->setVisible(expanded);
+}
+
+void DatabaseCopyDialog::loadSourceTablesIfNeeded() {
+    if (tablesLoaded_ || tablesLoading_ || !existCheckEnabled_)
+        return;
+    const auto *src = findProfile(sourceProfileId_);
+    if (!src)
+        return;
+    tablesLoading_ = true;
+    tableStatusLabel_->setText(trText("正在加载源表清单"));
+    if (tablesCancel_)
+        tablesCancel_->store(true);
+    tablesCancel_ = std::make_shared<std::atomic_bool>(false);
+    const auto token = tablesCancel_;
+    const ConnectionProfile profile = *src;
+    const QString dbName = sourceNode_.database;
+    const QString schName = sourceNode_.schema;
+    const bool isSchema = isSchemaScope_;
+
+    QPointer<DatabaseCopyDialog> guard(this);
+    QThreadPool::globalInstance()->start([guard, profile, dbName, schName, isSchema, token] {
+        QString err;
+        const QStringList tables = listCloneableSourceTables(profile, dbName, schName, isSchema, token, &err);
+        if (token->load() || !guard)
+            return;
+        QMetaObject::invokeMethod(guard, [guard, tables, err] {
+            if (!guard)
+                return;
+            guard->tablesLoading_ = false;
+            if (!err.isEmpty()) {
+                guard->tableStatusLabel_->setText(trText("加载表清单失败：%1").arg(err));
+                return;
+            }
+            guard->tablesLoaded_ = true;
+            guard->loadedTables_ = tables;
+            guard->tableList_->clear();
+            for (const QString &t : tables) {
+                auto *item = new QListWidgetItem(t, guard->tableList_);
+                item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+                item->setCheckState(Qt::Checked);
+            }
+            guard->tableStatusLabel_->setText(trText("共 %1 张表，默认全选").arg(int(tables.size())));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void DatabaseCopyDialog::filterTableList(const QString &keyword) {
+    const QString kw = keyword.trimmed();
+    for (int i = 0; i < tableList_->count(); ++i) {
+        auto *item = tableList_->item(i);
+        const bool match = kw.isEmpty() || item->text().contains(kw, Qt::CaseInsensitive);
+        item->setHidden(!match);
+    }
+}
+
+void DatabaseCopyDialog::onHandoffClicked() {
+    request_ = buildCurrentRequest();
+    resultAction_ = ResultAction::OpenCrossDialectMigration;
+    accept();
+}
+
+void DatabaseCopyDialog::onAcceptClicked() {
+    const auto req = buildCurrentRequest();
+    const auto plan = planDatabaseClone(req);
+    if (!plan.valid) {
+        MessageDialog::warning(this, trText("无法拷贝"), plan.error);
+        return;
+    }
+    if (!plan.canRunDirectClone) {
+        request_ = req;
+        resultAction_ = ResultAction::OpenCrossDialectMigration;
+        accept();
+        return;
+    }
+    if (req.conflictPolicy == DatabaseCloneConflictPolicy::DropAndRecreate) {
+        bool ok = false;
+        const QString dstName = req.targetScopeName();
+        const QString typed = QInputDialog::getText(
+            this, trText("确认清空并重建目标"),
+            trText("此操作会删除目标 %1 中的现有数据并重建。\n请输入目标名称「%1」以确认：").arg(dstName),
+            QLineEdit::Normal, QString{}, &ok);
+        if (!ok || typed.trimmed() != dstName) {
+            if (ok) {
+                MessageDialog::warning(this, trText("名称不匹配"),
+                                       trText("输入的目标名称与「%1」不一致，已取消执行。").arg(dstName));
+            }
+            return;
+        }
+    }
+    if (req.target.environment == ConnectionEnvironment::Production) {
+        const auto btn = MessageDialog::warning(
+            this, trText("生产环境确认"),
+            trText("目标连接「%1」标记为生产环境，确认向目标「%2」执行拷贝？")
+                .arg(req.target.name, req.targetScopeName()),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+        if (btn != QMessageBox::Yes)
+            return;
+    }
+
+    request_ = req;
+    currentPlan_ = plan;
+    resultAction_ = ResultAction::DirectClone;
+    accept();
+}
+
+void DatabaseCopyDialog::changeEvent(QEvent *event) {
+    QDialog::changeEvent(event);
+    if (event && event->type() == QEvent::PaletteChange)
+        applyThemeColors();
+}
+
+} // namespace quesail::ui

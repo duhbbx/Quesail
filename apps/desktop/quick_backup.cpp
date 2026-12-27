@@ -430,6 +430,9 @@ void MainWindow::registerTaskOriginRestorers() {
     taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginDataCompare), [this](const quesail::TaskInfo& task) {
         return restoreDataComparePane(task);
     });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginDatabaseClone), [this](const quesail::TaskInfo& task) {
+        return restoreDatabaseCloneDialog(task);
+    });
 }
 
 bool MainWindow::restoreDumpTaskDialog(const quesail::TaskInfo& task) {

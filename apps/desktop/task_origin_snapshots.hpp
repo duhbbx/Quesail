@@ -3,6 +3,7 @@
 #pragma once
 
 #include "quesail/background_tasks.hpp"
+#include "quesail/database_clone.hpp"
 #include "quesail/table_actions.hpp"
 #include <QJsonObject>
 #include <QString>
@@ -22,6 +23,7 @@ inline constexpr const char *kOriginDataGenerator = "data_generator";
 inline constexpr const char *kOriginDataTransfer = "data_transfer";
 inline constexpr const char *kOriginSchemaCompare = "schema_compare";
 inline constexpr const char *kOriginDataCompare = "data_compare";
+inline constexpr const char *kOriginDatabaseClone = "database_clone";
 
 QString serializeOriginPayload(const QJsonObject &obj);
 std::optional<QJsonObject> parseOriginPayload(const QString &json);
@@ -129,5 +131,26 @@ struct DataCompareSnapshot {
 };
 QJsonObject dataCompareSnapshotToJson(const DataCompareSnapshot &snapshot);
 std::optional<DataCompareSnapshot> dataCompareSnapshotFromJson(const QJsonObject &obj);
+
+struct DatabaseCloneTaskSnapshot {
+    QString sourceProfileId;
+    QString sourceProfileName;
+    QString targetProfileId;
+    QString targetProfileName;
+    QString sourceDatabase;
+    QString sourceSchema;
+    QString targetDatabase;
+    QString targetSchema;
+    bool isSchemaScope = false;
+    int mode = int(quesail::DatabaseCloneMode::SchemaAndData);
+    int conflictPolicy = int(quesail::DatabaseCloneConflictPolicy::Abort);
+    quesail::DatabaseCloneScope scope;
+    quesail::DatabaseCloneOptions options;
+    QString strategyLabel;
+    bool hasReport = false;
+    quesail::DatabaseCloneReport report;
+};
+QJsonObject databaseCloneSnapshotToJson(const DatabaseCloneTaskSnapshot &snapshot);
+std::optional<DatabaseCloneTaskSnapshot> databaseCloneSnapshotFromJson(const QJsonObject &obj);
 
 } // namespace quesail::ui

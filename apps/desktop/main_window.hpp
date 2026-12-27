@@ -197,9 +197,11 @@ class MainWindow final : public QMainWindow {
     void openDumpConfigDialog(const QString &profileId = {},
                               const QVector<quesail::CatalogNode> &preselected = {},
                               bool defaultWithData = true);
+    void openDatabaseCopyDialog(const QString &profileId, const quesail::CatalogNode &node);
     void registerTaskOriginRestorers();
     void presentTaskCenterPane(WorkspacePane *pane);
     bool restoreDumpTaskDialog(const quesail::TaskInfo &task);
+    bool restoreDatabaseCloneDialog(const quesail::TaskInfo &task);
     bool restoreSqlFileTaskDialog(const quesail::TaskInfo &task);
     bool restoreTableTaskDialog(const quesail::TaskInfo &task);
     bool restoreImportWizardDialog(const quesail::TaskInfo &task);

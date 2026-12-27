@@ -225,6 +225,9 @@ set(quesail_quick_entry_sources
     apps/desktop/import_wizard_dialog.cpp
     apps/desktop/dump_config_dialog.cpp
     apps/desktop/dump_progress_page.cpp
+    apps/desktop/database_copy_dialog.cpp
+    apps/desktop/database_clone_detail_dialog.cpp
+    apps/desktop/database_clone_launcher.cpp
     apps/desktop/quick_backup.cpp
     apps/desktop/task_origin_snapshots.cpp
     apps/desktop/quick_entries.cpp

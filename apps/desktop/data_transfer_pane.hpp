@@ -62,6 +62,8 @@ public:
     void refreshConnections();
     void setSourceSelection(const QString &profileId, const QString &schema = {});
     void setTargetSelection(const QString &profileId, const QString &schema = {});
+    void setPreferredTransferMode(quesail::DataTransferMode mode) { preferredTransferMode_ = mode; }
+    quesail::DataTransferMode preferredTransferMode() const { return preferredTransferMode_; }
     quesail::TaskSpec buildBackgroundTaskSpec(const QString &title, const QString &scope) const;
     bool restoreFromTaskSnapshot(const QJsonObject &snapshot);
 
@@ -591,6 +593,7 @@ private:
     MigrationReportDashboard *reportDashboard_ = nullptr;
 
     // Runtime & State
+    quesail::DataTransferMode preferredTransferMode_ = quesail::DataTransferMode::SchemaAndData;
     bool busy_ = false;
     bool externalBusy_ = false;
     quesail::Cancellation activeCancel_;
