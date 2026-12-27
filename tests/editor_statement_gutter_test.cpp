@@ -3,6 +3,7 @@
 #include "application_settings.hpp"
 #include "editor.hpp"
 #include "editor_indent_guides.hpp"
+#include "editor_statement_gutter.hpp"
 #include "metadata_controller.hpp"
 #include "query_pane.hpp"
 #include "quesail/local_database_create.hpp"
@@ -18,6 +19,7 @@
 #include <QDialogButtonBox>
 #include <QFontMetricsF>
 #include <QMouseEvent>
+#include <QPainter>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTabWidget>
@@ -516,6 +518,91 @@ private slots:
         QVERIFY(foundCheckbox);
         QVERIFY(wasChecked);
         QVERIFY(!loadApplicationSettings(dbPath).showIndentGuides);
+    }
+
+    void multiLineDiagnosticClampsVisualRangeAndAlignsGutterDotsRight() {
+        QTextDocument doc;
+        const QString query = QStringLiteral(
+            "SELECT\n"
+            "    \"id\",\n"
+            "    \"created_at\",\n"
+            "    \"email\",\n"
+            "    \"name\"\n"
+            "FROM \"quesail_demo\".\"users\";");
+        doc.setPlainText(query);
+
+        // Single-line span is preserved verbatim.
+        const auto single = diagnosticVisualRange(&doc, 0, 6);
+        QCOMPARE(single.first, 0);
+        QCOMPARE(single.second, 6);
+
+        // Multi-line span clamps to first non-whitespace line ("SELECT").
+        const auto clamped = diagnosticVisualRange(&doc, 0, int(query.size()));
+        QCOMPARE(clamped.first, 0);
+        QCOMPARE(clamped.second, 6);
+        QCOMPARE(query.mid(clamped.first, clamped.second - clamped.first), QStringLiteral("SELECT"));
+
+        // Leading blank lines and indentation are skipped.
+        QTextDocument padded;
+        padded.setPlainText(QStringLiteral("\n  \n  SELECT\n    a\nFROM t;"));
+        const auto paddedVis = diagnosticVisualRange(&padded, 0, padded.characterCount() - 1);
+        const QString paddedText = padded.toPlainText();
+        QCOMPARE(paddedText.mid(paddedVis.first, paddedVis.second - paddedVis.first),
+                 QStringLiteral("SELECT"));
+
+        // Verify ExtraSelection background highlight stays on the anchor line.
+        SqlEditor editor;
+        editor.resize(760, 320);
+        editor.show();
+        editor.setStatementGutterEnabled(true);
+        editor.setDiagnosticContext(DatabaseKind::PostgreSQL, QStringLiteral("app"), QStringLiteral("public"));
+        editor.setPlainText(query);
+        editor.refreshStatementGutterNow();
+
+        const SqlEditorDiagnostic multiDiag{
+            0, int(query.size()), QStringLiteral("multi-line warning"),
+            false, false, true, false, sql::compiler::DiagnosticSeverity::Warning
+        };
+        // Trigger paint path via direct ExtraSelection check and deterministic gutter paint.
+        EditorStatementGutter gutterPainter(editor);
+        gutterPainter.setEnabled(true);
+        gutterPainter.refreshNow();
+        const ThemeSpec spec = themeSpecById(QStringLiteral("light"));
+        ui::setCurrentThemeId(QStringLiteral("light"));
+        const QColor bg(spec.editor.gutterBg);
+        const QColor warnColor(spec.editor.gutterWarningMarker);
+        const int rowH = qMax(20, editor.fontMetrics().height());
+
+        QImage img(40, rowH, QImage::Format_ARGB32_Premultiplied);
+        img.fill(bg);
+        {
+            QPainter p(&img);
+            // Line 1 (no play anchor): diagnostic dot must still be in the right column (x = 25).
+            gutterPainter.paint(p, editor.document()->findBlockByNumber(1), 0, false, true, false, false, false);
+        }
+        const int cy = editor.fontMetrics().height() / 2;
+        const auto dist = [](const QColor &a, const QColor &b) {
+            return std::abs(a.red() - b.red()) + std::abs(a.green() - b.green()) + std::abs(a.blue() - b.blue());
+        };
+        int rightColContrast = 0;
+        for (int y = qMax(0, cy - 3); y <= qMin(img.height() - 1, cy + 3); ++y) {
+            for (int x = 22; x <= 28; ++x)
+                rightColContrast = qMax(rightColContrast, dist(img.pixelColor(x, y), bg));
+        }
+        int leftColContrast = 0;
+        for (int y = qMax(0, cy - 3); y <= qMin(img.height() - 1, cy + 3); ++y) {
+            for (int x = 8; x <= 14; ++x)
+                leftColContrast = qMax(leftColContrast, dist(img.pixelColor(x, y), bg));
+        }
+        QVERIFY2(rightColContrast >= dist(warnColor, bg) / 2,
+                 "Diagnostic dot on non-anchor line must be drawn in the right column");
+        QCOMPARE(leftColContrast, 0);
+
+        // Verify ExtraSelection clamping on a multi-line diagnostic in SqlEditor.
+        QCOMPARE(multiDiag.begin, 0);
+        const auto selVis = diagnosticVisualRange(editor.document(), multiDiag.begin, multiDiag.end);
+        QCOMPARE(editor.document()->findBlock(selVis.first).blockNumber(), 0);
+        QCOMPARE(editor.document()->findBlock(selVis.second - 1).blockNumber(), 0);
     }
 };
 

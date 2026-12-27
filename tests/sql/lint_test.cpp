@@ -78,11 +78,18 @@ int main() {
 
     // 1. lint.dml_without_where
     {
-      const auto d1 = runLint(c::Dialect::PostgreSQL, "DELETE FROM users");
+      const std::string delSql = "DELETE\nFROM users";
+      const auto d1 = runLint(c::Dialect::PostgreSQL, delSql);
       const auto *r1 = findRule(d1, "lint.dml_without_where");
       check(r1 && r1->severity == c::DiagnosticSeverity::Warning, "DELETE without WHERE must warn");
-      const auto d2 = runLint(c::Dialect::PostgreSQL, "UPDATE users SET age = 1");
-      check(findRule(d2, "lint.dml_without_where") != nullptr, "UPDATE without WHERE must warn");
+      check(delSql.substr(r1->range.begin, r1->range.end - r1->range.begin) == "DELETE",
+            "DELETE without WHERE range must cover only DELETE");
+      const std::string updSql = "UPDATE\n  users\nSET age = 1";
+      const auto d2 = runLint(c::Dialect::PostgreSQL, updSql);
+      const auto *r2 = findRule(d2, "lint.dml_without_where");
+      check(r2 != nullptr, "UPDATE without WHERE must warn");
+      check(updSql.substr(r2->range.begin, r2->range.end - r2->range.begin) == "UPDATE",
+            "UPDATE without WHERE range must cover only UPDATE");
       const auto d3 = runLint(c::Dialect::PostgreSQL, "DELETE FROM users WHERE id = 1");
       check(findRule(d3, "lint.dml_without_where") == nullptr, "DELETE with WHERE must not trigger dml_without_where");
     }

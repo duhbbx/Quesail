@@ -5,13 +5,17 @@
 #include <QMap>
 #include <QMetaObject>
 #include <QObject>
+#include <QPair>
 #include <QString>
 #include <QTextBlock>
 #include <QTimer>
 #include <QVector>
 
 class QPainter;
+class QTextDocument;
 class SqlEditor;
+
+QPair<int, int> diagnosticVisualRange(const QTextDocument *doc, int begin, int end);
 
 class EditorStatementGutter final : public QObject {
     Q_OBJECT

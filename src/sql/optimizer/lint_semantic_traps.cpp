@@ -546,6 +546,13 @@ void checkCqlAdvisories(const Compilation &compilation,
         Diagnostic d;
         d.code = DiagnosticCode::InvalidQueryShape;
         d.range = stmt.origin;
+        for (const auto &tok : code) {
+          if (tok.range.begin >= stmt.origin.begin && tok.range.end <= stmt.origin.end &&
+              tok.range.begin < tok.range.end) {
+            d.range = tok.range;
+            break;
+          }
+        }
         d.message = "CQL SELECT without WHERE performs a full-table scan across the cluster";
         d.severity = DiagnosticSeverity::Warning;
         d.ruleId = "lint.cql_select_without_where";
@@ -609,7 +616,7 @@ void checkCqlAdvisories(const Compilation &compilation,
     if (tables.size() > 1) {
       Diagnostic d;
       d.code = DiagnosticCode::InvalidQueryShape;
-      d.range = {code[i].range.begin, code[endIdx].range.end};
+      d.range = {code[i].range.begin, code[i + 1].range.end};
       d.message = "Logged CQL BATCH spanning multiple tables adds coordinator batchlog overhead; consider UNLOGGED BATCH or single-partition writes";
       d.severity = DiagnosticSeverity::Warning;
       d.ruleId = "lint.cql_logged_batch";

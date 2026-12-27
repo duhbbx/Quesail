@@ -1463,8 +1463,9 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
   const auto &c = spec.colors;
   const auto &ed = spec.editor;
   bool problem = false, warn = false, safety = false, info = false, hint = false;
-  for (const auto &mark : diagnostics_)
-    if (mark.end > block.position() && mark.begin < block.position() + block.length()) {
+  for (const auto &mark : diagnostics_) {
+    const auto vis = diagnosticVisualRange(document(), mark.begin, mark.end);
+    if (vis.second > block.position() && vis.first < block.position() + block.length()) {
       const bool sevErr = !mark.safety && (mark.error || mark.metadata ||
           mark.severity == quesail::sql::compiler::DiagnosticSeverity::Error);
       const bool sevWarn = !sevErr &&
@@ -1479,6 +1480,7 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
       hint |= sevHint;
       safety |= mark.safety;
     }
+  }
   const auto center = top + fontMetrics().height() / 2.0;
   if (!debugGutter_ && statementGutter_ && statementGutter_->isActive()) {
     statementGutter_->paint(painter, block, top, problem, warn, info, hint, safety);
@@ -1579,14 +1581,13 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
       if (!block.isVisible() || geometry.bottom() < 0 || !block.layout())
         continue;
       for (const auto &mark : diagnostics_) {
-        if (mark.end <= block.position() || mark.begin >= block.position() + block.length()) continue;
+        const auto vis = diagnosticVisualRange(document(), mark.begin, mark.end);
+        if (vis.second <= block.position() || vis.first >= block.position() + block.length()) continue;
         using Sev = quesail::sql::compiler::DiagnosticSeverity;
         const bool severe = !mark.safety && (mark.error || mark.metadata || mark.severity == Sev::Error);
         const bool warn = !severe && (mark.warning || mark.safety || mark.severity == Sev::Warning);
         const bool hintOnly = !severe && !warn && mark.severity == Sev::Hint;
         const bool infoOnly = !severe && !warn && !hintOnly;
-        // Avoid flooding whole queries with multi-line waves for advisories or giant warnings.
-        if ((infoOnly || hintOnly || (!severe && mark.end - mark.begin > 160)) && mark.begin < block.position()) continue;
         const bool thinWave = severe || warn || infoOnly;
         const QColor uColor(severe ? ed.errorUnderline : warn ? ed.warningUnderline : infoOnly ? c.accent : c.textMuted);
         QPen underline(uColor, hintOnly ? 1.1 : (infoOnly ? 1.15 : (thinWave ? 1.3 : 2.6)),
@@ -1594,12 +1595,10 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
         if (warn) underline.setDashPattern({2.0, 0.8});
         else if (infoOnly) underline.setDashPattern({2.0, 1.0});
         painter.setPen(underline);
-        const QString blockText = (mark.begin < block.position()) ? block.text() : QString{};
         for (int i = 0; i < block.layout()->lineCount(); ++i) {
           const auto line = block.layout()->lineAt(i);
-          int begin = qMax(mark.begin - block.position(), line.textStart());
-          const int end = qMin(mark.end - block.position(), line.textStart() + line.textLength());
-          while (mark.begin < block.position() && begin < end && begin < blockText.size() && blockText.at(begin).isSpace()) ++begin;
+          const int begin = qMax(vis.first - block.position(), line.textStart());
+          const int end = qMin(vis.second - block.position(), line.textStart() + line.textLength());
           if (end <= begin) continue;
           const auto a = geometry.left() + line.cursorToX(begin), b = geometry.left() + line.cursorToX(end);
           const auto left = qMax<qreal>(-3, qMin(a, b)), right = qMin<qreal>(viewport()->width() + 3, qMax(a, b));
@@ -3182,8 +3181,8 @@ void SqlEditor::updateEditorSelections() {
     }
   }
   for (const auto &diagnostic : diagnostics_) {
-    const int b = qBound(0, diagnostic.begin, maxDocPos);
-    const int e = qBound(0, diagnostic.end, maxDocPos);
+    const auto vis = diagnosticVisualRange(document(), diagnostic.begin, diagnostic.end);
+    const int b = vis.first, e = vis.second;
     if (e <= b)
       continue;
     QTextEdit::ExtraSelection mark;

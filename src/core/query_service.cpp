@@ -1404,22 +1404,7 @@ bool QueryService::testConnection(const ConnectionProfile& profile,QString reque
                 auto db=connectDatabase(profile);
                 outcome.serverVersion=db->serverVersion();outcome.detectedVersion=detectVersion(profile.driver,outcome.serverVersion);
                 QueryLimits limits;limits.maxRows=1;limits.maxBytes=1024;
-                QString probe = "SELECT 1";
-                if (profile.driver == DatabaseKind::QuestDb) probe = "SELECT build()";
-                else if (profile.driver == DatabaseKind::ManticoreSearch) probe = "SHOW STATUS LIKE 'version'";
-                else if (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::Dameng) probe = "SELECT 1 FROM dual";
-                else if (profile.driver == DatabaseKind::Db2) probe = "VALUES 1";
-                else if (isRedisFamily(profile.driver)) probe = "PING";
-                else if (isHttpMetadataService(profile.driver) || profile.driver==DatabaseKind::Mqtt || profile.driver==DatabaseKind::Nats) probe = R"({"operation":"info"})";
-                else if (profile.driver == DatabaseKind::Neo4j) probe = "RETURN 1";
-                else if (profile.driver == DatabaseKind::NebulaGraph) probe = "YIELD 1";
-                else if (isMongoFamily(profile.driver)) probe = R"({"ping":1})";
-                else if (profile.driver == DatabaseKind::RabbitMq) probe = R"({"resource":"overview"})";
-                else if (isEtcd(profile.driver) || profile.driver == DatabaseKind::Kafka)
-                    probe = R"({"operation":"status"})";
-                else if (profile.driver == DatabaseKind::RocketMq) probe = R"({"op":"status"})";
-                else if (profile.driver == DatabaseKind::ZooKeeper)
-                    probe = R"({"operation":"stat"})";
+                const QString probe = connectionTestProbe(profile.driver);
                 if (!isManualJdbc(profile.driver)) outcome.result=db->execute(probe,limits,token);
                 if (profile.driver == DatabaseKind::QuestDb && outcome.result.error.isEmpty() && !outcome.result.rows.isEmpty())
                     outcome.serverVersion=outcome.result.rows.first().value(0).toString();

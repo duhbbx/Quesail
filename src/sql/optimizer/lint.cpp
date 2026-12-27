@@ -752,8 +752,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
 
     // 1. lint.dml_without_where
     if ((stmt.kind == StatementKind::Update || stmt.kind == StatementKind::Delete) && stmt.where == 0) {
-      SourceRange r = stmt.origin;
-      if (!validRange(source, r)) r = {0, std::min<std::size_t>(source.size(), 6)};
+      SourceRange r = firstTokenRange(compilation.tokens, stmt.origin);
       Diagnostic d{DiagnosticCode::InvalidQueryShape, r,
                    "UPDATE/DELETE statement has no WHERE clause; all rows may be modified",
                    {}, {}, DiagnosticSeverity::Warning, "lint.dml_without_where"};

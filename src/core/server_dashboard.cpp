@@ -734,7 +734,9 @@ ServerDashboardSnapshot collectServerDashboardSnapshot(
                                      ? QStringLiteral("SELECT 1 FROM DUAL")
                                      : (profile.driver == K::Firebird
                                             ? QStringLiteral("SELECT 1 FROM RDB$DATABASE")
-                                            : QStringLiteral("SELECT 1"));
+                                            : (isCqlFamily(profile.driver)
+                                                   ? QStringLiteral("SELECT release_version FROM system.local")
+                                                   : QStringLiteral("SELECT 1")));
         (void)db->execute(probeSql, dashboardLimits(), cancel);
         const double latencyMs = static_cast<double>(probeTimer.nsecsElapsed()) / 1e6;
         if (cancel && cancel->load()) {

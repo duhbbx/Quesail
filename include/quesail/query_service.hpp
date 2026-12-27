@@ -48,6 +48,40 @@ struct Db2MqtRequest;
 class QueryWorker;
 struct QueryLane;
 struct DataReadLane;
+inline QString connectionTestProbe(DatabaseKind driver) {
+    if (driver == DatabaseKind::QuestDb)
+        return QStringLiteral("SELECT build()");
+    if (driver == DatabaseKind::ManticoreSearch)
+        return QStringLiteral("SHOW STATUS LIKE 'version'");
+    if (usesOracleSql(driver) || driver == DatabaseKind::Dameng)
+        return QStringLiteral("SELECT 1 FROM dual");
+    if (driver == DatabaseKind::Firebird)
+        return QStringLiteral("SELECT 1 FROM RDB$DATABASE");
+    if (driver == DatabaseKind::Db2)
+        return QStringLiteral("VALUES 1");
+    if (isCqlFamily(driver))
+        return QStringLiteral("SELECT release_version FROM system.local");
+    if (isRedisFamily(driver))
+        return QStringLiteral("PING");
+    if (isHttpMetadataService(driver) || driver == DatabaseKind::Mqtt || driver == DatabaseKind::Nats)
+        return QStringLiteral(R"({"operation":"info"})");
+    if (driver == DatabaseKind::Neo4j)
+        return QStringLiteral("RETURN 1");
+    if (driver == DatabaseKind::NebulaGraph)
+        return QStringLiteral("YIELD 1");
+    if (isMongoFamily(driver))
+        return QStringLiteral(R"({"ping":1})");
+    if (driver == DatabaseKind::RabbitMq)
+        return QStringLiteral(R"({"resource":"overview"})");
+    if (isEtcd(driver) || driver == DatabaseKind::Kafka)
+        return QStringLiteral(R"({"operation":"status"})");
+    if (driver == DatabaseKind::RocketMq)
+        return QStringLiteral(R"({"op":"status"})");
+    if (driver == DatabaseKind::ZooKeeper)
+        return QStringLiteral(R"({"operation":"stat"})");
+    return QStringLiteral("SELECT 1");
+}
+
 class QueryService final : public QObject {
     Q_OBJECT
 public:

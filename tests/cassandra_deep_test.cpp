@@ -11,6 +11,7 @@
 #include "quesail/database_types.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/estimated_plan.hpp"
+#include "quesail/query_service.hpp"
 #include "quesail/server_dashboard.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
@@ -286,12 +287,30 @@ void testCqlLintAdvisories() {
         return false;
     };
 
-    const std::string sql1 = "SELECT id FROM users ALLOW FILTERING;";
+    const std::string sql1 = "SELECT\n  id\nFROM users\nALLOW FILTERING;";
     const auto c1 = compile(Dialect::Cassandra, sql1);
     expect(c1->ok(), "ALLOW FILTERING still compiles ok()");
     const auto l1 = lintSql(Dialect::Cassandra, sql1, *c1);
     expect(hasRule(l1, "lint.cql_allow_filtering"), "allow filtering advisory");
     expect(hasRule(l1, "lint.cql_select_without_where"), "missing WHERE advisory");
+    for (const auto &d : l1) {
+        if (d.ruleId == "lint.cql_select_without_where") {
+            expect(sql1.substr(d.range.begin, d.range.end - d.range.begin) == "SELECT",
+                   "cql_select_without_where range must cover only SELECT");
+        }
+    }
+
+    const std::string batchSql = "BEGIN BATCH\n  INSERT INTO a (id) VALUES (1);\n  INSERT INTO b (id) VALUES (2);\nAPPLY BATCH;";
+    const auto cBatch = compile(Dialect::Cassandra, batchSql);
+    if (cBatch && cBatch->syntaxValid) {
+        const auto lBatch = lintSql(Dialect::Cassandra, batchSql, *cBatch);
+        for (const auto &d : lBatch) {
+            if (d.ruleId == "lint.cql_logged_batch") {
+                expect(batchSql.substr(d.range.begin, d.range.end - d.range.begin) == "BEGIN BATCH",
+                       "cql_logged_batch range must cover only BEGIN BATCH");
+            }
+        }
+    }
 
     const std::string sysSql = "SELECT keyspace_name FROM system_schema.keyspaces;";
     const auto cSys = compile(Dialect::Cassandra, sysSql);
@@ -334,6 +353,18 @@ void testMonitorAndDashboard() {
     expect(fallbackDash.warnings.join('\n').contains(QLatin1String("system_views")), "virtual table fallback warning");
 }
 
+void testConnectionProbe() {
+    using K = quesail::DatabaseKind;
+    expect(quesail::connectionTestProbe(K::Cassandra) == QStringLiteral("SELECT release_version FROM system.local"),
+           "Cassandra connection test probe must use system.local");
+    expect(quesail::connectionTestProbe(K::ScyllaDb) == QStringLiteral("SELECT release_version FROM system.local"),
+           "ScyllaDB connection test probe must use system.local");
+    expect(quesail::connectionTestProbe(K::Firebird) == QStringLiteral("SELECT 1 FROM RDB$DATABASE"),
+           "Firebird connection test probe must use RDB$DATABASE");
+    expect(quesail::connectionTestProbe(K::PostgreSQL) == QStringLiteral("SELECT 1"),
+           "PostgreSQL connection test probe must default to SELECT 1");
+}
+
 } // namespace
 
 int main(int argc, char **argv) {
@@ -345,6 +376,7 @@ int main(int argc, char **argv) {
     testTracingPlan();
     testCqlLintAdvisories();
     testMonitorAndDashboard();
+    testConnectionProbe();
     std::cout << "cassandra-deep tests passed" << std::endl;
     return 0;
 }

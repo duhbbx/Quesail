@@ -51,6 +51,35 @@ int offsetAtByte(const QVector<int> &map, std::size_t bytePos) {
 
 } // namespace
 
+QPair<int, int> diagnosticVisualRange(const QTextDocument *doc, int begin, int end) {
+    if (!doc)
+        return {0, 0};
+    const int maxDocPos = qMax(0, doc->characterCount() - 1);
+    int b = qBound(0, begin, maxDocPos);
+    const int e = qBound(0, end, maxDocPos);
+    if (e <= b)
+        return {b, b};
+    const QTextBlock startBlock = doc->findBlock(b);
+    const QTextBlock endBlock = doc->findBlock(e - 1);
+    if (!startBlock.isValid() || !endBlock.isValid() || startBlock == endBlock)
+        return {b, e};
+    while (b < e && doc->characterAt(b).isSpace())
+        ++b;
+    if (b >= e) {
+        const int clamped = qBound(0, begin, maxDocPos);
+        return {clamped, clamped};
+    }
+    const QTextBlock anchorBlock = doc->findBlock(b);
+    if (!anchorBlock.isValid())
+        return {b, e};
+    int lineEnd = qMin(e, anchorBlock.position() + anchorBlock.text().size());
+    while (lineEnd > b && doc->characterAt(lineEnd - 1).isSpace())
+        --lineEnd;
+    if (lineEnd <= b)
+        lineEnd = qMin(e, b + 1);
+    return {b, lineEnd};
+}
+
 EditorStatementGutter::EditorStatementGutter(SqlEditor &editor)
     : QObject(&editor), editor_(editor) {
     refreshTimer_.setSingleShot(true);
@@ -427,7 +456,7 @@ void EditorStatementGutter::paint(QPainter &painter, const QTextBlock &block, in
         const QColor color(problem ? ed.gutterErrorMarker
                                    : warn ? ed.gutterWarningMarker
                                           : info ? c.accent : c.textMuted);
-        const qreal dotX = hasAnchor ? kErrorCenterX : kPlayCenterX;
+        const qreal dotX = kErrorCenterX;
         painter.setPen(color);
         painter.setBrush(color);
         if (safety && !problem) {
