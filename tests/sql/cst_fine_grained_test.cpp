@@ -1156,6 +1156,65 @@ int main() {
       FG_REQUIRE(found2[0].first == 13);
       FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::MissingToken)) == "MissingToken");
     }
+    // Phase C-2b: multi-clause structured error recovery preserves downstream clauses
+    // and guarantees 100% byte-lossless green->toText() == sql across 5 major dialects.
+    {
+      const std::vector<std::pair<std::string, std::vector<SyntaxKind>>> cases = {
+          {"SELECT a +, b FROM users WHERE id = 1 GROUP BY b HAVING COUNT(*) > 0 ORDER BY b",
+           {SyntaxKind::FromClause, SyntaxKind::WhereClause, SyntaxKind::GroupByClause,
+            SyntaxKind::HavingClause, SyntaxKind::OrderByClause}},
+          {"SELECT a FROM users WHERE a = ORDER BY a",
+           {SyntaxKind::FromClause, SyntaxKind::WhereClause, SyntaxKind::OrderByClause}},
+          {"SELECT a FROM users JOIN orders ON WHERE a = 1 ORDER BY a",
+           {SyntaxKind::FromClause, SyntaxKind::WhereClause, SyntaxKind::OrderByClause}},
+      };
+      for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::Oracle,
+                                 Dialect::SQLServer, Dialect::SQLite}) {
+        for (const auto &[sql, expectedKinds] : cases) {
+          ParserCstEventRecorder rec;
+          auto comp = compiler::parseSyntaxWithCstEvents(dialect, sql, {}, &rec);
+          FG_REQUIRE(comp != nullptr && !comp->syntaxValid);
+          verifySpansValid(rec, sql.size());
+          auto cst = buildGreenCstFromParserEvents(dialect, sql, *comp, rec);
+          FG_REQUIRE(cst.green != nullptr && cst.green->toText() == sql);
+          FG_REQUIRE(cst.green->hasErrors);
+          std::set<SyntaxKind> seen;
+          collectKinds(*cst.green, seen);
+          for (const auto k : expectedKinds) {
+            FG_REQUIRE(seen.count(k) > 0);
+          }
+        }
+      }
+      // Malformed LIMIT / ORDER tail still preserves preceding WHERE & ORDER BY.
+      for (const auto dialect : {Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLite}) {
+        const std::string badLimit = "SELECT a FROM users WHERE id = 1 ORDER BY a LIMIT";
+        ParserCstEventRecorder rec;
+        auto comp = compiler::parseSyntaxWithCstEvents(dialect, badLimit, {}, &rec);
+        FG_REQUIRE(comp != nullptr && !comp->syntaxValid);
+        auto cst = buildGreenCstFromParserEvents(dialect, badLimit, *comp, rec);
+        FG_REQUIRE(cst.green != nullptr && cst.green->toText() == badLimit);
+        FG_REQUIRE(cst.green->hasErrors);
+        std::set<SyntaxKind> seen;
+        collectKinds(*cst.green, seen);
+        FG_REQUIRE(seen.count(SyntaxKind::FromClause) > 0);
+        FG_REQUIRE(seen.count(SyntaxKind::WhereClause) > 0);
+        FG_REQUIRE(seen.count(SyntaxKind::OrderByClause) > 0);
+      }
+      // Missing BY in ORDER clause keeps OrderByClause structured and lossless.
+      {
+        const std::string missingBy = "SELECT a FROM users ORDER a LIMIT 5";
+        ParserCstEventRecorder rec;
+        auto comp = compiler::parseSyntaxWithCstEvents(Dialect::PostgreSQL, missingBy, {}, &rec);
+        FG_REQUIRE(comp != nullptr && !comp->syntaxValid);
+        auto cst = buildGreenCstFromParserEvents(Dialect::PostgreSQL, missingBy, *comp, rec);
+        FG_REQUIRE(cst.green != nullptr && cst.green->toText() == missingBy);
+        FG_REQUIRE(cst.green->hasErrors);
+        std::set<SyntaxKind> seen;
+        collectKinds(*cst.green, seen);
+        FG_REQUIRE(seen.count(SyntaxKind::FromClause) > 0);
+        FG_REQUIRE(seen.count(SyntaxKind::OrderByClause) > 0);
+      }
+    }
   }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;

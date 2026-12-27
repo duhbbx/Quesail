@@ -24,10 +24,11 @@ bool Parser::atJoinBoundary() const {
 
 bool Parser::atSelectClauseBoundary() const {
   if (current().kind == TokenKind::End || at(";") || at(")")) return true;
-  return at("FROM") || at("WHERE") || at("GROUP") || at("HAVING") ||
+  return at("FROM") || at("PREWHERE") || at("WHERE") || at("GROUP") || at("HAVING") ||
          at("WINDOW") || at("QUALIFY") || at("ORDER") || at("LIMIT") ||
-         at("OFFSET") || at("FETCH") || at("UNION") || at("INTERSECT") ||
-         at("EXCEPT") || at("FOR") || at("INTO") ||
+         at("OFFSET") || at("FETCH") || at("SETTINGS") || at("ROWS") ||
+         at("UNION") || at("INTERSECT") || at("EXCEPT") || at("MINUS") ||
+         at("FOR") || at("LOCK") || at("INTO") ||
          (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && at("MODEL") &&
           (at("PARTITION", 1) || at("DIMENSION", 1) || at("REFERENCE", 1) || at("MAIN", 1) ||
            at("RETURN", 1) || at("IGNORE", 1) || at("KEEP", 1) || at("UNIQUE", 1) || at("RULES", 1)));

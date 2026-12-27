@@ -1089,12 +1089,15 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
          DiagnosticCode::UnsupportedSyntax);
   const bool writtenOuterPage = at("ORDER") || at("LIMIT");
   const auto recoverTailClause = [&](auto &&body) {
+    const auto tailErrBegin = current().range.begin;
     try {
       body();
     } catch (const ParseFailure &) {
       if (!recoveryEnabled_ || !recoveryBudgetRemaining()) throw;
       statementRecovered_ = true;
       syncToClauseBoundary(/*stopAtComma=*/false, /*stopAtCloseParen=*/nested);
+      if (cstRecorder_ && previous().range.end > tailErrBegin)
+        cstRecorder_->recordSpan(cst::SyntaxKind::ErrorNode, {tailErrBegin, previous().range.end});
     }
   };
   const auto orderCursorStart = cursor_;
@@ -1103,8 +1106,9 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
     beforeSelectOrder(s);
     orderBy(s);
   });
-  if (cstRecorder_ && cursor_ > orderCursorStart && !s.orderBy.empty() &&
-      previous().range.end > orderByteStart) {
+  if (cstRecorder_ && cursor_ > orderCursorStart &&
+      previous().range.end > orderByteStart &&
+      (!s.orderBy.empty() || s.ext().fabricWarehouseOrderAll || statementRecovered_)) {
     cstRecorder_->recordSpan(cst::SyntaxKind::OrderByClause, {orderByteStart, previous().range.end});
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Firebird) && s.setOperation)
@@ -1122,7 +1126,8 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
   const auto tailCursorStart = cursor_;
   const auto tailByteStart = current().range.begin;
   if (nativeMysql) {
-    pagination(s); if (dialectParserTraits(context_.dialect).hasMariaDbParserRules && at("PROCEDURE") && at("ANALYSE", 1)) { take(); take(); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } }
+    recoverTailClause([&] { pagination(s); });
+    if (dialectParserTraits(context_.dialect).hasMariaDbParserRules && at("PROCEDURE") && at("ANALYSE", 1)) { take(); take(); if (eat("(")) { int d = 1; while (d > 0 && current().kind != TokenKind::End) { if (at("(")) ++d; else if (at(")")) --d; take(); } } }
     // MySQL binds a compound query's trailing lock to its last SELECT,
     // including when the final operand was parenthesized.
     auto *last = &s;

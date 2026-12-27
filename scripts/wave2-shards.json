@@ -170,14 +170,15 @@
       "name": "parser-query",
       "tier": "A",
       "goal": "Upgrade core query/expression/JOIN/temporal parser paths to emit complete lossless CST spans",
-      "file_count": 9,
-      "line_count": 7254,
+      "file_count": 10,
+      "line_count": 7302,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
         "src/sql/compiler/joins.cpp",
         "src/sql/compiler/oracle_calendar.cpp",
         "src/sql/compiler/parser.cpp",
         "src/sql/compiler/parser_clauses.cpp",
+        "src/sql/compiler/parser_primary.cpp",
         "src/sql/compiler/postgres_calendar.cpp",
         "src/sql/compiler/qualified_interval.cpp",
         "src/sql/compiler/query_extensions.cpp",
@@ -275,5 +276,5 @@
       ]
     }
   ],
-  "total_lines": 96452
+  "total_lines": 96500
 }
