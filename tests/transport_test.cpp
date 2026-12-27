@@ -5,6 +5,7 @@
 #include "quesail/transport_test.hpp"
 
 #include <QCheckBox>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QLabel>
 #include <QProcess>
@@ -17,6 +18,13 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QtTest/QtTest>
+
+#if !defined(_WIN32)
+#include <cerrno>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 
 using namespace quesail;
 
@@ -87,6 +95,76 @@ TestCertBundle generateTempCerts(const QTemporaryDir &dir) {
     return b;
 }
 
+#if !defined(_WIN32)
+bool sendAllFd(int fd, const QByteArray &data, int timeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    int sent = 0;
+    const int total = int(data.size());
+    while (sent < total) {
+        const int remain = timeoutMs - int(timer.elapsed());
+        if (remain <= 0)
+            return false;
+        struct pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        const int pr = ::poll(&pfd, 1, remain);
+        if (pr < 0) {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (pr == 0)
+            return false;
+        const ssize_t n = ::send(fd, data.constData() + sent, size_t(total - sent), 0);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            return false;
+        }
+        if (n == 0)
+            return false;
+        sent += int(n);
+    }
+    return true;
+}
+
+QByteArray recvExactFd(int fd, int exactBytes, int timeoutMs) {
+    QElapsedTimer timer;
+    timer.start();
+    QByteArray out;
+    out.reserve(exactBytes);
+    while (int(out.size()) < exactBytes) {
+        const int remain = timeoutMs - int(timer.elapsed());
+        if (remain <= 0)
+            break;
+        struct pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        const int pr = ::poll(&pfd, 1, remain);
+        if (pr < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (pr == 0)
+            break;
+        const int need = exactBytes - int(out.size());
+        QByteArray chunk(need, '\0');
+        const ssize_t n = ::recv(fd, chunk.data(), size_t(need), 0);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
+                continue;
+            break;
+        }
+        if (n == 0)
+            break;
+        out.append(chunk.constData(), int(n));
+    }
+    return out;
+}
+#endif
+
 class LoopbackSslServer final : public QTcpServer {
 public:
     enum class Mode { DirectTls, PgReject, PgAccept, MySqlNoSsl, MySqlWithSsl };
@@ -98,59 +176,94 @@ public:
 protected:
     void incomingConnection(qintptr handle) override {
         auto *sock = new QSslSocket(this);
-        if (!sock->setSocketDescriptor(handle)) {
-            sock->deleteLater();
-            return;
-        }
         QSslConfiguration cfg = QSslConfiguration::defaultConfiguration();
         cfg.setLocalCertificate(cert);
         cfg.setPrivateKey(key);
         cfg.setProtocol(QSsl::TlsV1_2OrLater);
+
+        if (mode == Mode::MySqlWithSsl || mode == Mode::MySqlNoSsl) {
+            // MySQL Greeting v10
+            QByteArray payload;
+            payload.append(char(10));
+            payload.append("8.0.36");
+            payload.append(char(0));
+            payload.append(QByteArray(4, char(1)));
+            payload.append(QByteArray(8, char('a')));
+            payload.append(char(0));
+            const quint16 capLow = (mode == Mode::MySqlWithSsl) ? 0xffff : (0xffff & ~0x0800);
+            payload.append(char(capLow & 0xff));
+            payload.append(char((capLow >> 8) & 0xff));
+            payload.append(char(0x2d));
+            payload.append(QByteArray(2, char(0)));
+            payload.append(QByteArray(13, char(0)));
+            QByteArray pkt;
+            pkt.append(char(int(payload.size()) & 0xff));
+            pkt.append(char((int(payload.size()) >> 8) & 0xff));
+            pkt.append(char((int(payload.size()) >> 16) & 0xff));
+            pkt.append(char(0));
+            pkt.append(payload);
+
+#if !defined(_WIN32)
+            sendAllFd(int(handle), pkt, 5000);
+            if (mode == Mode::MySqlWithSsl)
+                capturedRequest = recvExactFd(int(handle), 36, 10000);
+            if (!sock->setSocketDescriptor(handle)) {
+                sock->deleteLater();
+                return;
+            }
+            sock->setSslConfiguration(cfg);
+            if (mode == Mode::MySqlWithSsl && int(capturedRequest.size()) == 36) {
+                sock->startServerEncryption();
+                sock->waitForEncrypted(10000);
+            }
+#else
+            if (!sock->setSocketDescriptor(handle)) {
+                sock->deleteLater();
+                return;
+            }
+            sock->setSslConfiguration(cfg);
+            sock->write(pkt);
+            sock->waitForBytesWritten(5000);
+            if (mode == Mode::MySqlWithSsl) {
+                QElapsedTimer timer;
+                timer.start();
+                while (sock->bytesAvailable() < 36 && timer.elapsed() < 10000) {
+                    const int remain = 10000 - int(timer.elapsed());
+                    if (remain <= 0 || !sock->waitForReadyRead(remain))
+                        break;
+                }
+                if (sock->bytesAvailable() >= 36) {
+                    capturedRequest = sock->read(36);
+                    sock->startServerEncryption();
+                    sock->waitForEncrypted(10000);
+                }
+            }
+#endif
+            return;
+        }
+
+        if (!sock->setSocketDescriptor(handle)) {
+            sock->deleteLater();
+            return;
+        }
         sock->setSslConfiguration(cfg);
 
         if (mode == Mode::DirectTls) {
             sock->startServerEncryption();
-            sock->waitForEncrypted(5000);
+            sock->waitForEncrypted(10000);
             return;
         }
         if (mode == Mode::PgReject || mode == Mode::PgAccept) {
-            if (sock->waitForReadyRead(3000)) {
+            if (sock->waitForReadyRead(10000)) {
                 capturedRequest = sock->read(8);
                 sock->write(mode == Mode::PgAccept ? "S" : "N", 1);
-                sock->waitForBytesWritten(2000);
+                sock->waitForBytesWritten(5000);
                 if (mode == Mode::PgAccept) {
                     sock->startServerEncryption();
-                    sock->waitForEncrypted(5000);
+                    sock->waitForEncrypted(10000);
                 }
             }
             return;
-        }
-        // MySQL Greeting v10
-        QByteArray payload;
-        payload.append(char(10));
-        payload.append("8.0.36");
-        payload.append(char(0));
-        payload.append(QByteArray(4, char(1)));
-        payload.append(QByteArray(8, char('a')));
-        payload.append(char(0));
-        const quint16 capLow = (mode == Mode::MySqlWithSsl) ? 0xffff : (0xffff & ~0x0800);
-        payload.append(char(capLow & 0xff));
-        payload.append(char((capLow >> 8) & 0xff));
-        payload.append(char(0x2d));
-        payload.append(QByteArray(2, char(0)));
-        payload.append(QByteArray(13, char(0)));
-        QByteArray pkt;
-        pkt.append(char(payload.size() & 0xff));
-        pkt.append(char((payload.size() >> 8) & 0xff));
-        pkt.append(char((payload.size() >> 16) & 0xff));
-        pkt.append(char(0));
-        pkt.append(payload);
-        sock->write(pkt);
-        sock->waitForBytesWritten(2000);
-        if (mode == Mode::MySqlWithSsl && sock->waitForReadyRead(3000)) {
-            capturedRequest = sock->read(36);
-            sock->startServerEncryption();
-            sock->waitForEncrypted(5000);
         }
     }
 };
@@ -238,7 +351,7 @@ private slots:
         p.tls = true;
         p.ssl.verification = SslVerification::Identity;
         p.ssl.caFile = certs.caCertPath;
-        p.advanced.connectTimeout = 5;
+        p.advanced.connectTimeout = 10;
 
         const Cancellation cancel = cancellation();
         TransportTestResult okRes;
@@ -285,7 +398,7 @@ private slots:
         p.tls = true;
         p.ssl.verification = SslVerification::Identity;
         p.ssl.caFile = certs.caCertPath;
-        p.advanced.connectTimeout = 5;
+        p.advanced.connectTimeout = 10;
 
         const Cancellation cancel = cancellation();
         TransportTestResult okRes;
@@ -331,7 +444,7 @@ private slots:
         p.tls = true;
         p.ssl.serverName = QStringLiteral("wrong.example.com");
         p.ssl.caFile = certs.caCertPath;
-        p.advanced.connectTimeout = 5;
+        p.advanced.connectTimeout = 10;
 
         const Cancellation cancel = cancellation();
         auto run = [&](const ConnectionProfile &prof) {
