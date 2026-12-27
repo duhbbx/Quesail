@@ -257,6 +257,169 @@ void checkOrderByWithoutLimit(cst::StatementRef stmt,
            "ORDER BY without LIMIT may sort and transfer unbounded rows");
 }
 
+void checkLeadingWildcardLike(cst::StatementRef stmt,
+                              std::string_view source,
+                              const LintOptions &options,
+                              std::vector<Diagnostic> &out) {
+  std::vector<CstTokenSlice> toks;
+  collectCodeTokens(stmt, toks);
+  for (std::size_t i = 0; i + 1 < toks.size(); ++i) {
+    if (toks[i].kind != TokenKind::Word) continue;
+    if (!eqUpper(toks[i].text, "LIKE") && !eqUpper(toks[i].text, "ILIKE")) continue;
+    const auto &rhs = toks[i + 1];
+    if (rhs.kind != TokenKind::String || rhs.text.size() < 3) continue;
+    if (rhs.text.front() == '\'' && rhs.text[1] == '%') {
+      emitDiag(out, options, source, "leading-wildcard-like", "QSL-CST-005",
+               LintSeverity::Warning, {toks[i].range.begin, rhs.range.end},
+               "Leading wildcard in LIKE/ILIKE prevents standard B-tree index usage");
+    }
+  }
+}
+
+void checkNotInSubquery(cst::StatementRef stmt,
+                        std::string_view source,
+                        const LintOptions &options,
+                        std::vector<Diagnostic> &out) {
+  std::vector<CstTokenSlice> toks;
+  collectCodeTokens(stmt, toks);
+  for (std::size_t i = 0; i + 3 < toks.size(); ++i) {
+    if (toks[i].kind == TokenKind::Word && eqUpper(toks[i].text, "NOT") &&
+        toks[i + 1].kind == TokenKind::Word && eqUpper(toks[i + 1].text, "IN") &&
+        toks[i + 2].kind == TokenKind::Symbol && toks[i + 2].text == "(" &&
+        toks[i + 3].kind == TokenKind::Word && eqUpper(toks[i + 3].text, "SELECT")) {
+      emitDiag(out, options, source, "not-in-subquery", "QSL-CST-006",
+               LintSeverity::Warning, {toks[i].range.begin, toks[i + 3].range.end},
+               "NOT IN (SELECT ...) returns zero rows if subquery yields NULL; prefer NOT EXISTS");
+    }
+  }
+}
+
+void checkNullEquality(cst::StatementRef stmt,
+                       std::string_view source,
+                       const LintOptions &options,
+                       std::vector<Diagnostic> &out,
+                       std::vector<compiler::QuickFix> *fixes) {
+  std::vector<CstTokenSlice> toks;
+  collectCodeTokens(stmt, toks);
+  bool inUpdateSet = false;
+  int parenDepth = 0;
+  for (std::size_t i = 0; i + 1 < toks.size(); ++i) {
+    const auto &t = toks[i];
+    if (t.kind == TokenKind::Symbol && t.text == "(") { ++parenDepth; continue; }
+    if (t.kind == TokenKind::Symbol && t.text == ")" && parenDepth > 0) { --parenDepth; continue; }
+    if (parenDepth == 0 && t.kind == TokenKind::Word) {
+      if (eqUpper(t.text, "SET")) { inUpdateSet = true; continue; }
+      if (eqUpper(t.text, "WHERE") || eqUpper(t.text, "HAVING") ||
+          eqUpper(t.text, "ON") || eqUpper(t.text, "RETURNING")) {
+        inUpdateSet = false;
+      }
+    }
+    if (inUpdateSet && parenDepth == 0) continue;
+    if (t.kind != TokenKind::Symbol) continue;
+    const bool isEq = (t.text == "=");
+    const bool isNeq = (t.text == "!=" || t.text == "<>");
+    if (!isEq && !isNeq) continue;
+    const auto &rhs = toks[i + 1];
+    if (rhs.kind != TokenKind::Word || !eqUpper(rhs.text, "NULL")) continue;
+    const SourceRange span{t.range.begin, rhs.range.end};
+    if (options.respectInlineSuppressions &&
+        isInlineSuppressed(source, span.begin, "null-equality-comparison", "QSL-CST-007")) {
+      continue;
+    }
+    if (fixes) {
+      compiler::QuickFix qf;
+      qf.title = isEq ? "Replace '= NULL' with 'IS NULL'"
+                      : "Replace with 'IS NOT NULL'";
+      qf.isPreferred = true;
+      qf.edits.push_back({span, isEq ? "IS NULL" : "IS NOT NULL"});
+      fixes->push_back(std::move(qf));
+    } else {
+      emitDiag(out, options, source, "null-equality-comparison", "QSL-CST-007",
+               LintSeverity::Warning, span,
+               isEq ? "Use 'IS NULL' instead of '= NULL'"
+                    : "Use 'IS NOT NULL' instead of '!= NULL' / '<> NULL'");
+    }
+  }
+}
+
+void checkSelectDistinctStar(cst::SelectClauseRef selRef,
+                             std::string_view source,
+                             const LintOptions &options,
+                             std::vector<Diagnostic> &out,
+                             std::vector<compiler::QuickFix> *fixes) {
+  std::vector<CstTokenSlice> toks;
+  collectCodeTokens(selRef, toks);
+  for (std::size_t i = 0; i + 2 < toks.size(); ++i) {
+    if (toks[i].kind == TokenKind::Word && eqUpper(toks[i].text, "SELECT") &&
+        toks[i + 1].kind == TokenKind::Word && eqUpper(toks[i + 1].text, "DISTINCT") &&
+        toks[i + 2].kind == TokenKind::Symbol && toks[i + 2].text == "*") {
+      const SourceRange span{toks[i + 1].range.begin, toks[i + 2].range.begin};
+      if (options.respectInlineSuppressions &&
+          isInlineSuppressed(source, toks[i + 1].range.begin, "select-distinct-star", "QSL-CST-008")) {
+        continue;
+      }
+      if (fixes) {
+        compiler::QuickFix qf;
+        qf.title = "Remove redundant DISTINCT from SELECT DISTINCT *";
+        qf.isPreferred = false;
+        qf.edits.push_back({span, ""});
+        fixes->push_back(std::move(qf));
+      } else {
+        emitDiag(out, options, source, "select-distinct-star", "QSL-CST-008",
+                 LintSeverity::Warning, {toks[i + 1].range.begin, toks[i + 2].range.end},
+                 "Avoid SELECT DISTINCT *; deduplicating all columns is costly and fragile");
+      }
+    }
+  }
+}
+
+void checkRedundantWhereTautology(cst::StatementRef stmt,
+                                  std::string_view source,
+                                  const LintOptions &options,
+                                  std::vector<Diagnostic> &out) {
+  const auto wc = stmt.whereClause();
+  if (!wc) return;
+  std::vector<CstTokenSlice> toks;
+  collectCodeTokens(*wc, toks);
+  std::size_t start = 0;
+  if (!toks.empty() && toks[0].kind == TokenKind::Word && eqUpper(toks[0].text, "WHERE")) {
+    start = 1;
+  }
+  const std::size_t rem = toks.size() - start;
+  const bool isTrue = (rem == 1 && toks[start].kind == TokenKind::Word &&
+                       eqUpper(toks[start].text, "TRUE"));
+  const bool isOneEqOne = (rem == 3 && toks[start].kind == TokenKind::Number &&
+                           toks[start].text == "1" && toks[start + 1].kind == TokenKind::Symbol &&
+                           toks[start + 1].text == "=" && toks[start + 2].kind == TokenKind::Number &&
+                           toks[start + 2].text == "1");
+  if (isTrue || isOneEqOne) {
+    emitDiag(out, options, source, "redundant-where-tautology", "QSL-CST-009",
+             LintSeverity::Info, wc->fullRange(),
+             "Redundant WHERE tautology matches every row");
+  }
+}
+
+void checkImplicitCrossJoin(cst::StatementRef stmt,
+                            std::string_view source,
+                            const LintOptions &options,
+                            std::vector<Diagnostic> &out) {
+  const auto fc = stmt.fromClause();
+  if (!fc) return;
+  std::vector<CstTokenSlice> toks;
+  collectCodeTokens(*fc, toks);
+  int parenDepth = 0;
+  for (const auto &t : toks) {
+    if (t.kind == TokenKind::Symbol && t.text == "(") ++parenDepth;
+    else if (t.kind == TokenKind::Symbol && t.text == ")" && parenDepth > 0) --parenDepth;
+    else if (parenDepth == 0 && t.kind == TokenKind::Symbol && t.text == ",") {
+      emitDiag(out, options, source, "implicit-cross-join", "QSL-CST-010",
+               LintSeverity::Warning, t.range,
+               "Avoid comma-separated FROM tables; use explicit JOIN syntax");
+      return;
+    }
+  }
+}
+
 } // namespace
 
 std::vector<Diagnostic> lintSqlCst(const cst::GreenNode &root,
@@ -269,9 +432,15 @@ std::vector<Diagnostic> lintSqlCst(const cst::GreenNode &root,
     if (out.size() >= options.maxDiagnostics) return;
     if (const auto sel = stmt.selectClause()) {
       checkSelectStar(*sel, source, options, out);
+      checkSelectDistinctStar(*sel, source, options, out, nullptr);
       checkOrderByWithoutLimit(stmt, source, options, out);
     }
     checkDmlMissingWhere(stmt, source, options, out);
+    checkLeadingWildcardLike(stmt, source, options, out);
+    checkNotInSubquery(stmt, source, options, out);
+    checkNullEquality(stmt, source, options, out, nullptr);
+    checkRedundantWhereTautology(stmt, source, options, out);
+    checkImplicitCrossJoin(stmt, source, options, out);
     checkMissingSyntax(stmt, source, options, out);
   };
 
@@ -295,6 +464,29 @@ std::vector<Diagnostic> lintSqlCst(Dialect dialect,
   const auto parsed = cst::parseSqlCst(dialect, source, langOptions);
   if (!parsed.green) return {};
   return lintSqlCst(*parsed.green, source, options);
+}
+
+std::vector<compiler::QuickFix> computeCstLintQuickFixes(const cst::GreenNode &root,
+                                                         std::string_view source,
+                                                         const LintOptions &options) {
+  std::vector<compiler::QuickFix> fixes;
+  if (!options.enabled) return fixes;
+  std::vector<Diagnostic> unused;
+  auto collectOne = [&](cst::StatementRef stmt) {
+    if (const auto sel = stmt.selectClause()) {
+      checkSelectDistinctStar(*sel, source, options, unused, &fixes);
+    }
+    checkNullEquality(stmt, source, options, unused, &fixes);
+  };
+  if (root.kind == cst::SyntaxKind::Statement) {
+    collectOne(cst::StatementRef(cst::SyntaxRef::root(&root, source)));
+  } else {
+    const auto script = cst::ScriptRef::root(&root, source);
+    for (const auto stmt : script.statements()) {
+      collectOne(stmt);
+    }
+  }
+  return fixes;
 }
 
 } // namespace quesail::sql::optimizer

@@ -957,6 +957,15 @@ void testPhase51LspHighlightLinkedEditingAndCodeLens() {
     LSP_REQUIRE(msg.find("\"items\"") != std::string::npos);
     LSP_REQUIRE(msg.find("\"id\"") != std::string::npos);
   }
+  // 6. P1: textDocument/codeAction surfaces CST lint quick-fixes even on malformed SQL.
+  {
+    server.handleMessage(
+        R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///cstqf.sql","languageId":"sql","version":1,"text":"SELECT id FROM users WHERE deleted_at = NULL;\n"}}})");
+    const auto rAct = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":7,"method":"textDocument/codeAction","params":{"textDocument":{"uri":"file:///cstqf.sql"},"range":{"start":{"line":0,"character":38},"end":{"line":0,"character":44}},"context":{"diagnostics":[]}}})");
+    LSP_REQUIRE(rAct.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(rAct.outgoingJsonMessages[0].find("IS NULL") != std::string::npos);
+  }
 }
 
 } // namespace

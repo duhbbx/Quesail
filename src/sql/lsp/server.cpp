@@ -5,6 +5,7 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/optimizer/lint_cst_rules.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
@@ -1885,11 +1886,9 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       auto act = JsonValue::object();
       act.set("title", qf.title);
       act.set("kind", "quickfix");
-      if (qf.isPreferred)
-        act.set("isPreferred", true);
+      if (qf.isPreferred) act.set("isPreferred", true);
       auto edits = JsonValue::array();
-      for (const auto &te : qf.edits)
-        edits.push(makeLspTextEdit(idx, te.range, te.replacement));
+      for (const auto &te : qf.edits) edits.push(makeLspTextEdit(idx, te.range, te.replacement));
       auto changes = JsonValue::object();
       changes.set(doc.uri, std::move(edits));
       auto wsEdit = JsonValue::object();
@@ -1898,6 +1897,7 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
       actions.push(std::move(act));
     };
 
+    if (doc.cstSession && doc.cstSession->greenRoot()) { for (const auto &qf : optimizer::computeCstLintQuickFixes(*doc.cstSession->greenRoot(), doc.text)) { bool inRange = false; for (const auto &te : qf.edits) if (!(te.range.end < reqRange.begin || te.range.begin > reqRange.end)) inRange = true; if (inRange) pushQuickFix(qf); } }
     if (ensureCompilation(doc)) {
       for (const auto &qf : compiler::computeSqlQuickFixes(
                doc.dialect, doc.text, *doc.compilation, &effectiveCatalog_,

@@ -455,6 +455,168 @@ private:
   CompletionGrammarHook hook_;
 };
 
+class GroupByCompletionProvider final : public ICompletionProvider {
+public:
+  std::string_view id() const override { return "group_by_non_aggregates"; }
+  CompletionStage stage() const override { return CompletionStage::JoinHints; }
+  int priority() const override { return 90; }
+
+  void provide(const CompletionContext &ctx, CompletionSink &sink) const override {
+    if (ctx.siteKind != CompletionSiteKind::Expression ||
+        (ctx.qualifier && !ctx.qualifier->empty()) ||
+        ctx.parameterPrefix || ctx.quotedPrefix ||
+        !ctx.beforeTokens || !ctx.cstContext) {
+      return;
+    }
+    const auto &before = *ctx.beforeTokens;
+    const auto lastOpt = prevNonCommentIndex(before, before.size());
+    if (!lastOpt) return;
+    const auto &last = before[*lastOpt];
+    const bool afterGroupBy =
+        tokenWordEq(before, *lastOpt, "BY", sink) &&
+        *lastOpt > 0 &&
+        tokenWordEq(before, *lastOpt - 1, "GROUP", sink);
+    const bool afterCommaInGroup =
+        ctx.cstContext->clause == CstClauseKind::GroupByClause &&
+        last.kind == TokenKind::Symbol && last.value == ",";
+    if (!afterGroupBy && !afterCommaInGroup) return;
+    // Defer clean top-level GROUP BY | to the built-in AST grouping-keys snippet provider;
+    // handle incremental comma continuations (GROUP BY a, |) and error-recovered SQL.
+    if (afterGroupBy && ctx.cstContext->resolvedFromAstOrCst &&
+        !ctx.cstContext->partialOrderOrGroupClause) {
+      return;
+    }
+
+    // Locate the enclosing SELECT ... FROM at paren depth 0.
+    int depth = 0;
+    std::size_t selectIdx = std::string::npos;
+    std::size_t fromIdx = std::string::npos;
+    std::size_t groupByIdx = std::string::npos;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+      const auto &t = before[i];
+      if (t.kind == TokenKind::Comment) continue;
+      if (t.kind == TokenKind::Symbol && t.value == "(") { ++depth; continue; }
+      if (t.kind == TokenKind::Symbol && t.value == ")" && depth > 0) { --depth; continue; }
+      if (depth != 0 || t.kind != TokenKind::Word) continue;
+      if (tokenWordEq(before, i, "SELECT", sink)) {
+        selectIdx = i;
+        fromIdx = std::string::npos;
+        groupByIdx = std::string::npos;
+      } else if (selectIdx != std::string::npos && fromIdx == std::string::npos &&
+                 tokenWordEq(before, i, "FROM", sink)) {
+        fromIdx = i;
+      } else if (fromIdx != std::string::npos &&
+                 tokenWordEq(before, i, "GROUP", sink) &&
+                 i + 1 < before.size() && tokenWordEq(before, i + 1, "BY", sink)) {
+        groupByIdx = i + 2;
+      }
+    }
+    if (selectIdx == std::string::npos || fromIdx == std::string::npos || fromIdx <= selectIdx + 1) {
+      return;
+    }
+
+    auto isAggName = [&](std::string_view w) {
+      const std::string up = sink.foldIdentifier(w);
+      return up == "COUNT" || up == "SUM" || up == "AVG" || up == "MIN" ||
+             up == "MAX" || up == "STRING_AGG" || up == "GROUP_CONCAT" ||
+             up == "ARRAY_AGG" || up == "JSON_AGG" || up == "JSONB_AGG";
+    };
+
+    // Collect already-listed GROUP BY items so we only suggest missing ones.
+    std::set<std::string> alreadyGrouped;
+    if (groupByIdx != std::string::npos) {
+      std::string cur;
+      for (std::size_t i = groupByIdx; i < before.size(); ++i) {
+        const auto &t = before[i];
+        if (t.kind == TokenKind::Comment) continue;
+        if (t.kind == TokenKind::Symbol && t.value == ",") {
+          if (!cur.empty()) alreadyGrouped.insert(sink.foldIdentifier(cur));
+          cur.clear();
+        } else if (t.kind == TokenKind::Word || t.kind == TokenKind::Identifier ||
+                   (t.kind == TokenKind::Symbol && t.value == ".")) {
+          cur += t.value;
+        }
+      }
+      if (!cur.empty()) alreadyGrouped.insert(sink.foldIdentifier(cur));
+    }
+
+    // Parse SELECT items at depth 0, extracting plain column or qualified.column expressions.
+    std::vector<std::string> missing;
+    std::set<std::string> seenMissing;
+    std::size_t itemStart = selectIdx + 1;
+    if (itemStart < fromIdx &&
+        (tokenWordEq(before, itemStart, "DISTINCT", sink) ||
+         tokenWordEq(before, itemStart, "ALL", sink))) {
+      ++itemStart;
+    }
+    auto flushItem = [&](std::size_t b, std::size_t e) {
+      std::vector<const Token *> toks;
+      for (std::size_t i = b; i < e; ++i) {
+        if (before[i].kind == TokenKind::Comment) continue;
+        toks.push_back(&before[i]);
+      }
+      if (toks.empty()) return;
+      // Strip optional trailing AS alias or bare alias.
+      if (toks.size() >= 3 && toks[toks.size() - 2]->kind == TokenKind::Word &&
+          sink.foldIdentifier(toks[toks.size() - 2]->value) == "AS") {
+        toks.resize(toks.size() - 2);
+      }
+      // Skip any item containing an aggregate call or non-column expression.
+      bool hasParen = false;
+      bool hasAgg = false;
+      for (std::size_t i = 0; i < toks.size(); ++i) {
+        if (toks[i]->kind == TokenKind::Symbol && toks[i]->value == "(") {
+          hasParen = true;
+          if (i > 0 && isAggName(toks[i - 1]->value)) hasAgg = true;
+        }
+      }
+      if (hasAgg || hasParen) return;
+      if (toks.size() == 1 && (toks[0]->kind == TokenKind::Word || toks[0]->kind == TokenKind::Identifier)) {
+        const std::string expr = toks[0]->value;
+        const std::string key = sink.foldIdentifier(expr);
+        if (!key.empty() && !alreadyGrouped.count(key) && seenMissing.insert(key).second) {
+          missing.push_back(expr);
+        }
+      } else if (toks.size() == 3 &&
+                 (toks[0]->kind == TokenKind::Word || toks[0]->kind == TokenKind::Identifier) &&
+                 toks[1]->kind == TokenKind::Symbol && toks[1]->value == "." &&
+                 (toks[2]->kind == TokenKind::Word || toks[2]->kind == TokenKind::Identifier)) {
+        const std::string expr = toks[0]->value + "." + toks[2]->value;
+        const std::string key = sink.foldIdentifier(expr);
+        if (!key.empty() && !alreadyGrouped.count(key) && seenMissing.insert(key).second) {
+          missing.push_back(expr);
+        }
+      }
+    };
+    int pd = 0;
+    std::size_t seg = itemStart;
+    for (std::size_t i = itemStart; i < fromIdx; ++i) {
+      const auto &t = before[i];
+      if (t.kind == TokenKind::Comment) continue;
+      if (t.kind == TokenKind::Symbol && t.value == "(") ++pd;
+      else if (t.kind == TokenKind::Symbol && t.value == ")" && pd > 0) --pd;
+      else if (pd == 0 && t.kind == TokenKind::Symbol && t.value == ",") {
+        flushItem(seg, i);
+        seg = i + 1;
+      }
+    }
+    flushItem(seg, fromIdx);
+
+    if (missing.empty()) return;
+    if (missing.size() >= 2) {
+      std::string combined;
+      for (std::size_t i = 0; i < missing.size(); ++i) {
+        if (i > 0) combined += ", ";
+        combined += missing[i];
+      }
+      sink.emit(combined, combined, "all non-aggregate SELECT columns", CompletionKind::Snippet, 220);
+    }
+    for (const auto &col : missing) {
+      sink.emit(col, col, "non-aggregate SELECT column", CompletionKind::Column, 195);
+    }
+  }
+};
+
 } // namespace
 
 void registerBuiltInCompletionProviders(CompletionProviderRegistry &registry) {
@@ -486,6 +648,7 @@ void registerBuiltInCompletionProviders(CompletionProviderRegistry &registry) {
   registry.registerProvider(std::make_shared<CstScopeSymbolProvider>());
   registerProceduralLocalSymbolProvider(registry);
   registry.registerProvider(std::make_shared<JoinConditionCompletionProvider>());
+  registry.registerProvider(std::make_shared<GroupByCompletionProvider>());
   registry.registerProvider(std::make_shared<LikeWildcardSnippetProvider>());
 }
 

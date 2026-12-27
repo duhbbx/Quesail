@@ -93,6 +93,84 @@ void testMissingSyntaxRecovery() {
         "convenience lintSqlCst malformed SQL should trigger cst-missing-syntax");
 }
 
+void testExtendedRulesAndQuickFixes() {
+  // QSL-CST-005: leading wildcard LIKE/ILIKE
+  check(hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name LIKE '%foo';"),
+                "leading-wildcard-like"),
+        "leading % in LIKE should warn");
+  check(!hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE name LIKE 'foo%';"),
+                 "leading-wildcard-like"),
+        "trailing % in LIKE must not warn");
+
+  // QSL-CST-006: NOT IN (SELECT ...)
+  check(hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL,
+                                "SELECT id FROM users WHERE id NOT IN (SELECT user_id FROM bans);"),
+                "not-in-subquery"),
+        "NOT IN (SELECT ...) should warn");
+
+  // QSL-CST-007: = NULL / != NULL / <> NULL (must skip UPDATE SET col = NULL!)
+  const std::string eqNull = "SELECT id FROM users WHERE deleted_at = NULL;";
+  check(hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL, eqNull), "null-equality-comparison"),
+        "= NULL should warn");
+  check(!hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL, "UPDATE users SET deleted_at = NULL WHERE id = 1;"),
+                 "null-equality-comparison"),
+        "UPDATE SET col = NULL must not warn");
+
+  // Apply quick-fix for = NULL -> IS NULL
+  {
+    const auto parsed = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, eqNull);
+    const auto fixes = opt::computeCstLintQuickFixes(*parsed.green, eqNull);
+    check(fixes.size() == 1 && fixes[0].edits.size() == 1, "expected 1 quick-fix for = NULL");
+    std::string patched = eqNull;
+    const auto &ed = fixes[0].edits[0];
+    patched.replace(ed.range.begin, ed.range.end - ed.range.begin, ed.replacement);
+    check(patched == "SELECT id FROM users WHERE deleted_at IS NULL;", "quick-fix = NULL mismatch: " + patched);
+  }
+  {
+    const std::string neqNull = "SELECT id FROM users WHERE deleted_at <> NULL;";
+    const auto parsed = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, neqNull);
+    const auto fixes = opt::computeCstLintQuickFixes(*parsed.green, neqNull);
+    check(fixes.size() == 1 && fixes[0].edits.size() == 1, "expected 1 quick-fix for <> NULL");
+    std::string patched = neqNull;
+    const auto &ed = fixes[0].edits[0];
+    patched.replace(ed.range.begin, ed.range.end - ed.range.begin, ed.replacement);
+    check(patched == "SELECT id FROM users WHERE deleted_at IS NOT NULL;", "quick-fix <> NULL mismatch: " + patched);
+  }
+
+  // QSL-CST-008: SELECT DISTINCT *
+  const std::string distStar = "SELECT DISTINCT * FROM users;";
+  check(hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL, distStar), "select-distinct-star"),
+        "SELECT DISTINCT * should warn");
+  {
+    const auto parsed = quesail::sql::cst::parseSqlCst(sc::Dialect::PostgreSQL, distStar);
+    const auto fixes = opt::computeCstLintQuickFixes(*parsed.green, distStar);
+    check(fixes.size() == 1 && fixes[0].edits.size() == 1, "expected quick-fix for DISTINCT *");
+    std::string patched = distStar;
+    const auto &ed = fixes[0].edits[0];
+    patched.replace(ed.range.begin, ed.range.end - ed.range.begin, ed.replacement);
+    check(patched == "SELECT * FROM users;", "quick-fix DISTINCT * mismatch: " + patched);
+  }
+
+  // QSL-CST-009: redundant WHERE tautology
+  check(hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE 1 = 1;"),
+                "redundant-where-tautology"),
+        "WHERE 1 = 1 should warn");
+  check(!hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL, "SELECT id FROM users WHERE 1 = 1 AND id > 0;"),
+                 "redundant-where-tautology"),
+        "WHERE 1 = 1 AND ... must not warn");
+
+  // QSL-CST-010: implicit cross join
+  check(hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL, "SELECT a.id FROM users a, orders b;"),
+                "implicit-cross-join"),
+        "FROM a, b should warn");
+
+  // Inline suppression works on new rules too
+  check(!hasRule(opt::lintSqlCst(sc::Dialect::PostgreSQL,
+                                 "-- quesail-disable-next-line QSL-CST-005\nSELECT id FROM users WHERE name LIKE '%foo';"),
+                 "leading-wildcard-like"),
+        "inline suppression must silence QSL-CST-005");
+}
+
 } // namespace
 
 int main() {
@@ -101,6 +179,7 @@ int main() {
   testOrderByWithoutLimitRule();
   testOptionsAndSuppression();
   testMissingSyntaxRecovery();
+  testExtendedRulesAndQuickFixes();
   std::cout << "quesail-sql-cst-lint: all tests passed\n";
   return 0;
 }

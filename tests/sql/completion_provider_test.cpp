@@ -697,6 +697,60 @@ void testCachedCst500StatementLatency() {
   assert(hasItemLabel(staleRes, "amount"));
 }
 
+void testGroupByAndJoinOnSmartCompletion() {
+  MemoryCatalog catalog;
+  TableDefinition users;
+  users.name = "users";
+  users.primaryKeyKnown = true;
+  users.primaryKey = {"id"};
+  users.columns = {
+      makeTypedCol("id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("region", ValueType::String, TypeFamily::String),
+      makeTypedCol("role", ValueType::String, TypeFamily::String),
+  };
+  TableDefinition orders;
+  orders.name = "orders";
+  orders.primaryKeyKnown = true;
+  orders.primaryKey = {"id"};
+  orders.columns = {
+      makeTypedCol("id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("user_id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("amount", ValueType::Decimal, TypeFamily::Decimal),
+  };
+  ForeignKeyDefinition fk;
+  fk.name = "fk_orders_user";
+  fk.columns = {"user_id"};
+  fk.refTable = "users";
+  fk.refColumns = {"id"};
+  orders.foreignKeys.push_back(fk);
+  catalog.tables = {users, orders};
+
+  // GROUP BY auto-suggests missing non-aggregate SELECT columns + combined snippet on broken SQL.
+  {
+    const std::string sql = "SELECT u.region, u.role AS r, COUNT(*) FROM users u WHERE x =  GROUP BY ";
+    const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, {});
+    assert(hasItemLabel(res, "u.region, u.role"));
+    assert(hasItemLabel(res, "u.region"));
+    assert(hasItemLabel(res, "u.role"));
+  }
+  // GROUP BY filters out already-grouped columns.
+  {
+    const std::string sql = "SELECT u.region, u.role, COUNT(*) FROM users u GROUP BY u.region, ";
+    const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, {});
+    assert(hasItemLabel(res, "u.role"));
+    assert(!hasItemLabel(res, "u.region, u.role"));
+  }
+  // JOIN ON emits ready-to-insert FK snippet.
+  {
+    const std::string sql = "SELECT u.id FROM orders o JOIN users u ON ";
+    const auto parsed = quesail::sql::cst::parseSqlCst(Dialect::PostgreSQL, sql);
+    CompletionOptions opts;
+    opts.cachedCstRoot = parsed.green;
+    const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, {}, opts);
+    assert(hasItemLabel(res, "o.user_id = u.id") || hasItemLabel(res, "u.id = o.user_id"));
+  }
+}
+
 } // namespace
 
 int main() {
@@ -710,6 +764,7 @@ int main() {
   testCstFirstContextClassificationAndBrokenSql();
   testSmartFkTypeAndMatchScoring();
   testCachedCst500StatementLatency();
+  testGroupByAndJoinOnSmartCompletion();
   std::cout << "completion_provider_test: ALL PASSED\n";
   return 0;
 }
