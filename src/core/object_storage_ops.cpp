@@ -146,7 +146,7 @@ ObjectStorageProviderCapabilities objectStorageProviderCapabilities(ObjectStorag
         caps.tagging = false;
         caps.multipart = false;
         caps.storageClass = false;
-        caps.storageClasses = {};
+        caps.storageClasses.clear();
         break;
     default:
         caps.storageClasses = QStringList{QStringLiteral("STANDARD"), QStringLiteral("STANDARD_IA"),

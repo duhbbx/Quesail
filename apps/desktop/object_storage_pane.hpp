@@ -104,6 +104,7 @@ private:
     QString boundInitialBucket_;
     bool applyingTheme_ = false;
     bool updatingForm_ = false;
+    bool uiReady_ = false;
 
     // Header
     QLabel *providerIconLabel_ = nullptr;

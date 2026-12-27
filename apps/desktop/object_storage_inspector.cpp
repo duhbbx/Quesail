@@ -182,11 +182,13 @@ ObjectStorageInspector::ObjectStorageInspector(QWidget *parent)
     root->addWidget(bannerLabel_);
 
     quesail::ui::bindThemeRefresh(this, [this] { applyTheme(); });
+    uiReady_ = true;
     applyTheme();
     clearObject();
 }
 
 ObjectStorageInspector::~ObjectStorageInspector() {
+    uiReady_ = false;
     abortPending();
 }
 
@@ -479,13 +481,16 @@ void ObjectStorageInspector::setupVersionsTab() {
 }
 
 void ObjectStorageInspector::abortPending() {
-    for (auto &ptr : pendingReplies_) {
+    ++requestSeq_;
+    const auto replies = pendingReplies_;
+    pendingReplies_.clear();
+    for (const auto &ptr : replies) {
         if (ptr) {
+            ptr->disconnect(this);
             ptr->abort();
             ptr->deleteLater();
         }
     }
-    pendingReplies_.clear();
 }
 
 void ObjectStorageInspector::trackReply(QNetworkReply *reply) {
@@ -1101,6 +1106,7 @@ void ObjectStorageInspector::deleteSelectedVersion() {
 }
 
 void ObjectStorageInspector::setBanner(const QString &text, const QString &tone) {
+    if (!uiReady_ || !bannerLabel_) return;
     const auto &c = quesail::activeThemeSpec().colors;
     const QString color = (tone == QLatin1String("success")) ? c.success
         : (tone == QLatin1String("danger")) ? c.danger
@@ -1113,12 +1119,13 @@ void ObjectStorageInspector::setBanner(const QString &text, const QString &tone)
 
 void ObjectStorageInspector::changeEvent(QEvent *event) {
     QWidget::changeEvent(event);
+    if (!uiReady_) return;
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
         applyTheme();
 }
 
 void ObjectStorageInspector::applyTheme() {
-    if (applyingTheme_) return;
+    if (!uiReady_ || applyingTheme_) return;
     applyingTheme_ = true;
     const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
 
@@ -1127,13 +1134,17 @@ void ObjectStorageInspector::applyTheme() {
     const QString edCss = QStringLiteral(
         "QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px; }")
         .arg(spec.editor.background, spec.editor.foreground, c.borderSubtle);
-    previewEdit_->setStyleSheet(edCss);
-    hexEdit_->setStyleSheet(edCss);
-    markdownView_->setStyleSheet(QStringLiteral(
-        "QTextBrowser { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 8px; }")
-        .arg(spec.editor.background, spec.editor.foreground, c.borderSubtle));
-    subtitleLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textSecondary));
-    imageInfoLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textSecondary));
+    if (previewEdit_) previewEdit_->setStyleSheet(edCss);
+    if (hexEdit_) hexEdit_->setStyleSheet(edCss);
+    if (markdownView_) {
+        markdownView_->setStyleSheet(QStringLiteral(
+            "QTextBrowser { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 8px; }")
+            .arg(spec.editor.background, spec.editor.foreground, c.borderSubtle));
+    }
+    if (subtitleLabel_)
+        subtitleLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textSecondary));
+    if (imageInfoLabel_)
+        imageInfoLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textSecondary));
 }
 
 } // namespace quesail::ui

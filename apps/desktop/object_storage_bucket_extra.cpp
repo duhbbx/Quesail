@@ -331,8 +331,8 @@ void ObjectStorageWebsiteCdnTab::applyTheme() {
     const auto &spec = quesail::activeThemeSpec();
     const QString edCss = QStringLiteral("QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px; }")
                               .arg(spec.editor.background, spec.editor.foreground, spec.colors.borderSubtle);
-    cdnUrlsEdit_->setStyleSheet(edCss);
-    cdnCmdEdit_->setStyleSheet(edCss);
+    if (cdnUrlsEdit_) cdnUrlsEdit_->setStyleSheet(edCss);
+    if (cdnCmdEdit_) cdnCmdEdit_->setStyleSheet(edCss);
 }
 
 void ObjectStorageWebsiteCdnTab::loadWebsite() {

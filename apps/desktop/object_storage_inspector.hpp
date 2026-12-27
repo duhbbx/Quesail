@@ -80,6 +80,7 @@ private:
     bool editablePreview_ = false;
     quint64 requestSeq_ = 0;
     bool applyingTheme_ = false;
+    bool uiReady_ = false;
 
     QLabel *titleLabel_ = nullptr;
     QLabel *subtitleLabel_ = nullptr;

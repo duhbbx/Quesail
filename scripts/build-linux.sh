@@ -35,8 +35,40 @@ fi
 cmake --build "$build_dir" --parallel "${QUESAIL_JOBS:-4}"
 QT_QPA_PLATFORM=offscreen "$build_dir/quesail" --version
 if grep -q '^BUILD_TESTING:BOOL=ON$' "$build_dir/CMakeCache.txt"; then
-  QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --parallel "${QUESAIL_JOBS:-4}" --output-on-failure --output-junit "$build_dir/test-results.xml"
+  ctest_rc=0
+  QT_QPA_PLATFORM=offscreen ctest --test-dir "$build_dir" --parallel "${QUESAIL_JOBS:-4}" --output-on-failure --output-junit "$build_dir/test-results.xml" || ctest_rc=$?
   cp "$build_dir/test-results.xml" "$package_dir/test-results-$target-$arch.xml" || true
+  if [[ "$ctest_rc" -ne 0 ]] && command -v gdb >/dev/null 2>&1 && [[ -f "$build_dir/Testing/Temporary/LastTestsFailed.log" ]]; then
+    QT_QPA_PLATFORM=offscreen python3 - "$build_dir" <<'PY' || true
+import json, os, subprocess, sys
+build_dir = sys.argv[1]
+failed = []
+with open(os.path.join(build_dir, "Testing/Temporary/LastTestsFailed.log"), "r", encoding="utf-8") as fh:
+    for line in fh:
+        line = line.strip()
+        if ":" in line:
+            failed.append(line.split(":", 1)[1])
+meta = json.loads(subprocess.check_output(["ctest", "--test-dir", build_dir, "--show-only=json-v1"], text=True))
+by_name = {t["name"]: t for t in meta.get("tests", [])}
+for name in failed[:5]:
+    t = by_name.get(name)
+    if not t or not t.get("command"):
+        continue
+    cwd = None
+    for prop in t.get("properties", []):
+        if prop.get("name") == "WORKING_DIRECTORY":
+            cwd = prop.get("value")
+    print(f"\n=== GDB backtrace for failed test: {name} ===", flush=True)
+    cmd = ["gdb", "-batch", "-ex", "set pagination off", "-ex", "run", "-ex", "bt 40", "--args"] + t["command"]
+    try:
+        subprocess.run(cmd, cwd=cwd, timeout=90, check=False)
+    except subprocess.TimeoutExpired:
+        print(f"=== GDB timed out for {name} ===", flush=True)
+PY
+  fi
+  if [[ "$ctest_rc" -ne 0 ]]; then
+    exit "$ctest_rc"
+  fi
 fi
 version="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$build_dir/CMakeCache.txt")"
 if [[ "$target" == ubuntu && "$arch" == x86_64 ]]; then

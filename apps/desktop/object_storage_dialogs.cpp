@@ -200,9 +200,12 @@ void ObjectStoragePresignDialog::applyTheme() {
     applyingTheme_ = true;
     const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
     const auto &spec = quesail::activeThemeSpec();
-    urlEdit_->setStyleSheet(QStringLiteral("QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px; }")
-                                .arg(spec.editor.background, spec.editor.foreground, spec.colors.borderSubtle));
-    statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(spec.colors.textSecondary));
+    if (urlEdit_) {
+        urlEdit_->setStyleSheet(QStringLiteral("QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px; }")
+                                    .arg(spec.editor.background, spec.editor.foreground, spec.colors.borderSubtle));
+    }
+    if (statusLabel_)
+        statusLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(spec.colors.textSecondary));
 }
 
 // ============================================================================

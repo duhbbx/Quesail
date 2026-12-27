@@ -988,7 +988,8 @@ void ObjectStorageTransferPanel::applyTheme() {
         "QProgressBar { background-color: %3; border: 1px solid %2; border-radius: 4px; height: 8px; text-align: center; }"
         "QProgressBar::chunk { background-color: %4; border-radius: 3px; }")
         .arg(c.bgSurface, c.borderSubtle, c.bgSubtle, c.accent));
-    summaryLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textPrimary));
+    if (summaryLabel_)
+        summaryLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textPrimary));
 }
 
 void ObjectStorageTransferPanel::rebuildRows() {

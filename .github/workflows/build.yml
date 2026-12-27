@@ -847,7 +847,15 @@ jobs:
           mkdir -p "$PWD/.ccache"
           GO_ROOT="$(go env GOROOT)"
           trap 'sudo chown -R "$(id -u):$(id -g)" "$PWD/.ccache" 2>/dev/null || true' EXIT
-          docker run --rm -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk \
+          for attempt in 1 2 3; do
+            docker pull "$IMAGE" && break
+            if [[ "$attempt" -eq 3 ]]; then
+              echo "Failed to pull $IMAGE after 3 attempts" >&2
+              exit 125
+            fi
+            sleep $((attempt * 10))
+          done
+          docker run --rm --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk \
             -e CCACHE_DIR=/ccache -e CCACHE_BASEDIR=/src -e CCACHE_MAXSIZE=2G \
             -e CCACHE_COMPRESS=1 -e CCACHE_COMPRESSLEVEL=6 \
             -e CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime \
@@ -884,7 +892,7 @@ jobs:
                 sed -i "s|http://security.ubuntu.com/ubuntu|http://archive.ubuntu.com/ubuntu|g" /etc/apt/sources.list.d/ubuntu.sources
               fi
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
-              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends ccache build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
+              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends ccache build-essential cmake ninja-build python3 pkg-config ca-certificates qt6-base-dev qt6-qpa-plugins qt6-5compat-dev qt6-websockets-dev libsqlite3-dev libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file gdb
             fi
             if command -v ccache >/dev/null 2>&1; then
               ccache -z || true

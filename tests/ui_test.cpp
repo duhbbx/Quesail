@@ -1,5 +1,6 @@
 #include "ui_test.hpp"
 #include "quesail/generation_configuration.hpp"
+#include "tablespace_pane.hpp"
 
 #include <QAbstractItemDelegate>
 #include <QImage>
@@ -3490,18 +3491,20 @@ void UiTest::tablespaceNavigationFormsPreviewAndConfirm() {
     create->trigger();
     QVERIFY(!window.findChild<QDialog*>("tablespaceDialog"));
     auto* pane = window.findChild<QWidget*>("tablespacePane");
-    QVERIFY(pane);
-    auto* run = pane->findChild<QPushButton*>("tablespacePaneExecuteBtn");
-    auto* name = pane->findChild<QLineEdit*>("tablespaceName");
-    auto* path = pane->findChild<QLineEdit*>("tablespaceLocation");
-    auto* sql = pane->findChild<QPlainTextEdit*>("tablespaceSqlPreview");
-    QVERIFY(run && name && path && sql);
-    QVERIFY(!run->isEnabled());
+    QVERIFY(pane && pane->findChild<QPushButton*>("tablespacePaneNewBtn"));
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QDialog*>("tablespaceActionDialog") != nullptr, 3000);
+    auto* createDlg = window.findChild<QDialog*>("tablespaceActionDialog");
+    auto* run = createDlg->findChild<QPushButton*>("tablespaceActionExecuteBtn");
+    auto* name = createDlg->findChild<QLineEdit*>("tablespaceActionName");
+    auto* path = createDlg->findChild<QLineEdit*>("tablespaceActionPath");
+    auto* sql = createDlg->findChild<QPlainTextEdit*>("tablespaceSqlPreview");
+    QVERIFY(run && name && path && sql && !run->isEnabled());
     name->setText("owned_space");
     QVERIFY(!run->isEnabled());
     path->setText("/server/owned_space");
-    QVERIFY(run->isEnabled());
-    QVERIFY(sql->toPlainText().contains("LOCATION E'/server/owned_space'"));
+    QVERIFY(run->isEnabled() && sql->toPlainText().contains("LOCATION E'/server/owned_space'"));
+    createDlg->reject();
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QDialog*>("tablespaceActionDialog") == nullptr, 3000);
 
     CatalogNode space;
     space.kind = "tablespace";
@@ -3513,29 +3516,25 @@ void UiTest::tablespaceNavigationFormsPreviewAndConfirm() {
     QAction* manageAction = nullptr;
     for (auto* menuAction : manageMenu.actions())
         if (menuAction->text() == "管理表空间") manageAction = menuAction;
-    QVERIFY(manageAction);
-    QVERIFY(manageAction->menu() == nullptr);
+    QVERIFY(manageAction && manageAction->menu() == nullptr);
     manageAction->trigger();
     QVERIFY(!window.findChild<QDialog*>("tablespaceDialog"));
-    auto* actionList = pane->findChild<QListWidget*>("tablespaceActionList");
-    QVERIFY(actionList);
-    bool foundDrop = false;
-    for (int i = 0; i < actionList->count(); ++i) {
-        if (actionList->item(i)->text() == "删除表空间") {
-            actionList->setCurrentRow(i);
-            foundDrop = true;
-            break;
-        }
-    }
-    QVERIFY(foundDrop);
-    auto* dropRun = pane->findChild<QPushButton*>("tablespacePaneExecuteBtn");
-    auto* dropConfirm = pane->findChild<QLineEdit*>("confirmNamespaceDrop");
-    QVERIFY(dropRun && dropConfirm);
-    QVERIFY(!dropRun->isEnabled());
+    qobject_cast<TablespacePane*>(pane)->setTablespacesForTest({space});
+    auto* dropBtn = pane->findChild<QPushButton*>("tablespacePaneDropBtn");
+    QVERIFY(dropBtn);
+    QTRY_VERIFY_WITH_TIMEOUT(dropBtn->isEnabled(), 5000);
+    dropBtn->click();
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QDialog*>("tablespaceActionDialog") != nullptr, 3000);
+    auto* dropDlg = window.findChild<QDialog*>("tablespaceActionDialog");
+    auto* dropRun = dropDlg->findChild<QPushButton*>("tablespaceActionExecuteBtn");
+    auto* dropConfirm = dropDlg->findChild<QLineEdit*>("tablespaceActionConfirm");
+    QVERIFY(dropRun && dropConfirm && !dropRun->isEnabled());
     dropConfirm->setText("OWNED_SPACE");
     QVERIFY(!dropRun->isEnabled());
     dropConfirm->setText("owned_space");
     QVERIFY(dropRun->isEnabled());
+    dropDlg->reject();
+    QTRY_VERIFY_WITH_TIMEOUT(window.findChild<QDialog*>("tablespaceActionDialog") == nullptr, 3000);
 
     space.object = "pg_default";
     setNode(item, space);

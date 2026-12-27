@@ -644,6 +644,7 @@ ObjectStoragePane::ObjectStoragePane(const QString &dataDirectory, QWidget *pare
     updateHeaderBadge();
     rebuildBreadcrumbs();
     updateSelectionActions();
+    uiReady_ = true;
     applyTheme();
 }
 
@@ -681,12 +682,14 @@ ObjectStoragePane::ObjectStoragePane(const quesail::ConnectionProfile &profile,
     rebuildBreadcrumbs();
 
     QTimer::singleShot(0, this, [this, bucket = s3.bucket] {
+        if (!uiReady_) return;
         if (!bucket.isEmpty()) listObjects(bucket, {});
         else listBuckets();
     });
 }
 
 ObjectStoragePane::~ObjectStoragePane() {
+    uiReady_ = false;
     abortActiveReply();
 }
 
@@ -700,6 +703,7 @@ QJsonObject ObjectStoragePane::sessionState() const {
 
 void ObjectStoragePane::changeEvent(QEvent *event) {
     WorkspacePane::changeEvent(event);
+    if (!uiReady_) return;
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange)
         applyTheme();
 }
@@ -724,17 +728,21 @@ void ObjectStoragePane::dropEvent(QDropEvent *event) {
 }
 
 void ObjectStoragePane::applyTheme() {
-    if (applyingTheme_) return;
+    if (!uiReady_ || applyingTheme_) return;
     applyingTheme_ = true;
     const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
 
     const auto &c = quesail::activeThemeSpec().colors;
-    providerBadge_->setStyleSheet(QStringLiteral(
-        "QLabel#objectStorageProviderBadge { background: %1; color: %2; border: 1px solid %3; "
-        "border-radius: 10px; padding: 2px 8px; font-weight: 600; }")
-        .arg(c.accentSoft, c.accentText, c.accentBorder));
-    endpointSubtitle_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textSecondary));
-    summaryLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textMuted));
+    if (providerBadge_) {
+        providerBadge_->setStyleSheet(QStringLiteral(
+            "QLabel#objectStorageProviderBadge { background: %1; color: %2; border: 1px solid %3; "
+            "border-radius: 10px; padding: 2px 8px; font-weight: 600; }")
+            .arg(c.accentSoft, c.accentText, c.accentBorder));
+    }
+    if (endpointSubtitle_)
+        endpointSubtitle_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textSecondary));
+    if (summaryLabel_)
+        summaryLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; }").arg(c.textMuted));
     updateHeaderBadge();
 }
 
@@ -793,6 +801,8 @@ void ObjectStoragePane::updateProviderPresets(quesail::ObjectStorageProvider pro
 }
 
 void ObjectStoragePane::updateHeaderBadge() {
+    if (!providerCombo_ || !providerBadge_ || !providerIconLabel_ || !endpointSubtitle_ || !endpointEdit_)
+        return;
     const auto provider = quesail::objectStorageProviderFromKey(providerCombo_->currentData().toString());
     providerBadge_->setText(quesail::objectStorageProviderName(provider));
     providerIconLabel_->setPixmap(quesail::ui::databaseIcon(kindForObjectStorageProvider(provider)).pixmap(20, 20));
@@ -956,18 +966,20 @@ void ObjectStoragePane::attachSslHandler(QNetworkReply *reply) {
 
 void ObjectStoragePane::abortActiveReply() {
     if (activeReply_) {
-        activeReply_->abort();
-        activeReply_->deleteLater();
+        QNetworkReply *reply = activeReply_.data();
         activeReply_.clear();
+        reply->disconnect(this);
+        reply->abort();
+        reply->deleteLater();
     }
     if (inspector_) inspector_->abortPending();
-    setBusyState(false);
+    if (uiReady_) setBusyState(false);
 }
 
 void ObjectStoragePane::setBusyState(bool busy, const QString &status, const QString &tone) {
-    connectBtn_->setEnabled(!busy);
-    stopBtn_->setEnabled(busy);
-    if (!status.isEmpty()) {
+    if (connectBtn_) connectBtn_->setEnabled(!busy);
+    if (stopBtn_) stopBtn_->setEnabled(busy);
+    if (!status.isEmpty() && statusLabel_) {
         const auto &c = quesail::activeThemeSpec().colors;
         const QString color = (tone == QLatin1String("success")) ? c.success
             : (tone == QLatin1String("danger")) ? c.danger
