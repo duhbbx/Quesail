@@ -4,6 +4,9 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
+#include "quesail/sql/optimizer/rel_egraph.hpp"
+#include "quesail/sql/optimizer/rex_lowering.hpp"
+#include "quesail/sql/optimizer/usemiring_equivalence.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -253,6 +256,16 @@ const char *equivalenceStatusName(EquivalenceStatus status) noexcept {
   return "unsupported";
 }
 
+const char *equivalenceProofMethodName(EquivalenceProofMethod method) noexcept {
+  switch (method) {
+  case EquivalenceProofMethod::None: return "none";
+  case EquivalenceProofMethod::USemiringAlgebraic: return "usemiring_algebraic";
+  case EquivalenceProofMethod::RelEGraphSaturation: return "rel_egraph_saturation";
+  case EquivalenceProofMethod::WitnessDifferential: return "witness_differential";
+  }
+  return "none";
+}
+
 EquivalenceVerdict verifySqlEquivalence(
     compiler::Dialect sourceDialect,
     std::string_view originalSql,
@@ -281,6 +294,45 @@ EquivalenceVerdict verifySqlEquivalence(
     verdict.status = EquivalenceStatus::CompileError;
     if (rewrComp) verdict.diagnostics = rewrComp->diagnostics;
     return verdict;
+  }
+
+  const bool orderSensitive =
+      options.orderSensitive || hasOuterOrderBy(origComp->model) || hasOuterOrderBy(rewrComp->model);
+
+  // Algebraic fast path: U-Semiring proof -> RelEGraph equality saturation.
+  if (options.enableAlgebraicFastPath && !options.oracleEmptyStringIsNull && !orderSensitive &&
+      origComp->model.roots.size() == 1 && rewrComp->model.roots.size() == 1) {
+    LogicalPlan planA = buildLogicalPlan(origComp->model);
+    LogicalPlan planB = buildLogicalPlan(rewrComp->model);
+    if (planA.root != 0 && planB.root != 0) {
+      lowerAllRelExpressionsToRex(planA, 32768, false, true);
+      lowerAllRelExpressionsToRex(planB, 32768, false, true);
+
+      const USemiringVerdict uVerdict =
+          verifyUSemiringEquivalence(planA, planB, catalog);
+      if (uVerdict.provenEquivalent()) {
+        verdict.status = EquivalenceStatus::Equivalent;
+        verdict.proofMethod = EquivalenceProofMethod::USemiringAlgebraic;
+        verdict.proofSummary = uVerdict.proofSummary;
+        return verdict;
+      }
+      if (uVerdict.provenNotEquivalent()) {
+        verdict.status = EquivalenceStatus::NotEquivalent;
+        verdict.proofMethod = EquivalenceProofMethod::USemiringAlgebraic;
+        verdict.proofSummary = uVerdict.divergenceReason;
+        verdict.counterexample = EquivalenceCounterexample{
+            uVerdict.divergenceReason, 0, "", "", "algebraic U-Semiring proof"};
+        return verdict;
+      }
+
+      std::string egSummary;
+      if (arePlansEquivalentInRelEGraph(planA, planB, catalog, {}, &egSummary)) {
+        verdict.status = EquivalenceStatus::Equivalent;
+        verdict.proofMethod = EquivalenceProofMethod::RelEGraphSaturation;
+        verdict.proofSummary = std::move(egSummary);
+        return verdict;
+      }
+    }
   }
 
   GuidedConstants guided;
@@ -320,6 +372,7 @@ EquivalenceVerdict verifySqlEquivalence(
 
   if (origOut.columns.size() != rewrOut.columns.size()) {
     verdict.status = EquivalenceStatus::NotEquivalent;
+    verdict.proofMethod = EquivalenceProofMethod::WitnessDifferential;
     verdict.counterexample = EquivalenceCounterexample{
         "column count mismatch: original has " + std::to_string(origOut.columns.size()) +
             ", rewritten has " + std::to_string(rewrOut.columns.size()),
@@ -337,8 +390,6 @@ EquivalenceVerdict verifySqlEquivalence(
   for (const auto &r : origOut.rows) origRows.push_back(formatRow(r));
   for (const auto &r : rewrOut.rows) rewrRows.push_back(formatRow(r));
 
-  const bool orderSensitive =
-      options.orderSensitive || hasOuterOrderBy(origComp->model) || hasOuterOrderBy(rewrComp->model);
   if (!orderSensitive) {
     std::sort(origRows.begin(), origRows.end());
     std::sort(rewrRows.begin(), rewrRows.end());
@@ -348,6 +399,7 @@ EquivalenceVerdict verifySqlEquivalence(
   for (std::size_t i = 0; i < common; ++i) {
     if (origRows[i] != rewrRows[i]) {
       verdict.status = EquivalenceStatus::NotEquivalent;
+      verdict.proofMethod = EquivalenceProofMethod::WitnessDifferential;
       verdict.counterexample = EquivalenceCounterexample{
           orderSensitive ? "ordered row mismatch" : "multiset row mismatch",
           i,
@@ -359,6 +411,7 @@ EquivalenceVerdict verifySqlEquivalence(
   }
   if (origRows.size() != rewrRows.size()) {
     verdict.status = EquivalenceStatus::NotEquivalent;
+    verdict.proofMethod = EquivalenceProofMethod::WitnessDifferential;
     verdict.counterexample = EquivalenceCounterexample{
         "row count mismatch: original returned " + std::to_string(origRows.size()) +
             ", rewritten returned " + std::to_string(rewrRows.size()),
@@ -370,6 +423,7 @@ EquivalenceVerdict verifySqlEquivalence(
   }
 
   verdict.status = EquivalenceStatus::Equivalent;
+  verdict.proofMethod = EquivalenceProofMethod::WitnessDifferential;
   return verdict;
 }
 

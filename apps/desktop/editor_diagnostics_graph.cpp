@@ -107,6 +107,9 @@ quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGrap
     bool computeQuickFixes,
     quesail::sql::optimizer::CancelToken cancel) {
   auto active = ensureEditorQueryGraph(graph);
+  if (catalog) {
+    active->setCatalogSnapshot(catalogVersion, catalog, names);
+  }
   if (!cancel && !uri.empty()) cancel = active->beginEpoch(uri);
   return active->analyzeScriptContext(uri, source, dialect, options, catalog,
                                       catalogVersion, names, lintOpts, procedural,

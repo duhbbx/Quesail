@@ -10,6 +10,7 @@
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/compilation_cache.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/query_graph_catalog.hpp"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -88,6 +89,10 @@ struct QueryGraphStats {
   std::uint64_t singlePassCstParses = 0;
   std::uint64_t cstLintRecomputes = 0;
   std::uint64_t cstLintEarlyCutoffs = 0;
+  std::uint64_t catalogEarlyCutoffs = 0;
+  std::uint64_t tableGranularCatalogSkips = 0;
+  std::uint64_t crossDocEarlyCutoffs = 0;
+  std::uint64_t catalogTrackedTables = 0;
 };
 
 struct CachedScriptContextAnalysis {
@@ -122,6 +127,9 @@ public:
   void setCatalogSnapshot(std::uint64_t catalogVersion,
                           const compiler::CatalogSnapshot *catalog,
                           compiler::NameResolutionContext names);
+  void registerDocumentProducers(const std::string &uri,
+                                 std::vector<std::string> objectNames);
+  void invalidateCatalogObjects(const std::vector<std::string> &objectNames);
   void setLintOptions(LintOptions opts);
   std::uint64_t bumpWorkspaceRevision();
   void setWorkspaceRevision(std::uint64_t rev);
@@ -253,6 +261,13 @@ private:
     std::uint64_t scriptCtxMediumRev = 0;
     std::uint64_t scriptCtxHighRev = 0;
     CachedScriptContextAnalysis cachedScriptContext;
+
+    compiler::StatementDependencySet catalogDeps;
+    bool hasCatalogDeps = false;
+    std::vector<std::string> producedObjects;
+    std::uint64_t producerChangedAt = 0;
+    std::uint64_t lastProducerSig = 0;
+    bool hasProducerSig = false;
   };
 
   mutable std::mutex mutex_;
@@ -269,10 +284,18 @@ private:
   LintOptions lintOptions_{};
   StatementCompilationCache cache_;
   std::unordered_map<std::string, DocumentState> docs_;
+  CatalogTableTracker catalogTracker_;
+  std::unordered_map<std::string, std::string> objectProducers_;
+  std::unordered_map<std::string, std::uint64_t> producerSigChangedAt_;
   QueryGraphStats stats_{};
 
   void ensureCstLocked(DocumentState &doc);
   void ensureAnalysisLocked(DocumentState &doc);
+  std::uint64_t effectiveProducerChangeRevLocked(
+      const compiler::StatementDependencySet &deps) const;
+  void syncProducerSignatureLocked(DocumentState &doc,
+                                   std::uint64_t newSig,
+                                   bool countCutoff);
 };
 
 } // namespace quesail::sql::optimizer

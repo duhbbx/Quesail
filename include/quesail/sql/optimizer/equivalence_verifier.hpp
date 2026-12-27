@@ -20,6 +20,13 @@ enum class EquivalenceStatus {
   ResourceLimit
 };
 
+enum class EquivalenceProofMethod {
+  None,
+  USemiringAlgebraic,
+  RelEGraphSaturation,
+  WitnessDifferential
+};
+
 struct EquivalenceCounterexample {
   std::string reason;
   std::size_t rowIndex = 0;
@@ -32,6 +39,7 @@ struct EquivalenceOptions {
   std::size_t rowsPerTable = 12;
   bool orderSensitive = false; // Automatically true if either outer query has ORDER BY.
   bool oracleEmptyStringIsNull = false;
+  bool enableAlgebraicFastPath = true;
   InterpreterLimits limits{};
   compiler::LanguageOptions sourceOptions{};
   compiler::LanguageOptions targetOptions{};
@@ -40,6 +48,8 @@ struct EquivalenceOptions {
 
 struct EquivalenceVerdict {
   EquivalenceStatus status = EquivalenceStatus::Unsupported;
+  EquivalenceProofMethod proofMethod = EquivalenceProofMethod::None;
+  std::string proofSummary;
   std::size_t witnessRowCount = 0;
   std::size_t originalRowCount = 0;
   std::size_t rewrittenRowCount = 0;
@@ -64,5 +74,6 @@ EquivalenceVerdict verifySqlEquivalence(
     const EquivalenceOptions &options = {});
 
 const char *equivalenceStatusName(EquivalenceStatus status) noexcept;
+const char *equivalenceProofMethodName(EquivalenceProofMethod method) noexcept;
 
 } // namespace quesail::sql::optimizer

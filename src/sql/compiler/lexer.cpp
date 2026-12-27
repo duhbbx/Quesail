@@ -5,6 +5,7 @@
 #include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"
 #include "quesail/sql/lexical_rules.hpp"
+#include "quesail/sql/simd_scanner.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
 #include "quesail/sql/client_line.hpp"
@@ -145,7 +146,7 @@ public:
     while (i < s.size() && c.diagnostics.empty()) {
       checkStop(c);
       if (space(s[i]) || ((pg || clickHouse) && s[i] == '\v')) {
-        ++i;
+        i = simd::skipAsciiWhitespaceSimd(s, i, pg || clickHouse);
         continue;
       }
       if (c.tokens.size() >= c.options.limits.tokens) {
@@ -234,10 +235,13 @@ public:
         // Native MySQL consumes through LF. A lone CR inside the comment
         // must not expose hidden SQL or parameters to the compiler. Leave
         // the CR in a CRLF pair to the formatter's newline handling.
-        while (i < s.size() && s[i] != '\n') {
-          if (s[i] == '\r' && (!nativeMySql || (i + 1 < s.size() && s[i + 1] == '\n'))) break;
-          if ((i & 4095u) == 0) checkStop(c);
-          ++i;
+        while (i < s.size()) {
+          checkStop(c);
+          const std::size_t end = std::min(i + 4096u, s.size());
+          i = simd::findLineEndSimd(std::string_view(s).substr(0, end), i, true);
+          if (i == end && end < s.size()) continue;
+          if (i < s.size() && s[i] == '\r' && nativeMySql && !(i + 1 < s.size() && s[i + 1] == '\n')) { ++i; continue; }
+          break;
         }
         if (ydb && c.tokens.empty() && s.compare(start, i - start, "--!ansi_lexer") == 0)
           c.options.ydbAnsiLexer = true;

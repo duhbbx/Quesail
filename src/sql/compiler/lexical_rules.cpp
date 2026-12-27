@@ -1,11 +1,11 @@
 #include "quesail/sql/lexical_rules.hpp"
+#include "quesail/sql/simd_scanner.hpp"
 #include "quesail/sql/alternative_quote.hpp"
 #include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/client_line.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "quesail/sql/warehouse_quoted_token.hpp"
 #include <cctype>
-#include <cstring>
 
 namespace quesail::sql::lexical {
 namespace {
@@ -181,9 +181,7 @@ std::size_t scanLineComment(std::string_view s, std::size_t pos, const DialectLe
   const bool hashMatch = flags.hashLineComment && s[pos] == '#';
   const bool slashSlashMatch = flags.slashSlashComment && s.substr(pos, 2) == "//";
   if (!dashMatch && !hashMatch && !slashSlashMatch) return pos;
-  auto i = pos;
-  while (i < s.size() && s[i] != '\n' && (!flags.crEndsLineComment || s[i] != '\r')) ++i;
-  return i;
+  return simd::findLineEndSimd(s, pos, flags.crEndsLineComment);
 }
 
 ScanResult scanBlockComment(std::string_view s, std::size_t pos, bool nestedComments) {
@@ -191,6 +189,8 @@ ScanResult scanBlockComment(std::string_view s, std::size_t pos, bool nestedComm
   auto i = pos + 2;
   int depth = 1;
   while (i < s.size() && depth > 0) {
+    i = simd::findBlockCommentInterestSimd(s, i, nestedComments);
+    if (i >= s.size()) break;
     if (nestedComments && s.substr(i, 2) == "/*") {
       ++depth;
       i += 2;
@@ -249,6 +249,8 @@ ScanResult scanQuotedToken(std::string_view s, std::size_t pos, const DialectLex
       (opening == '"' && flags.backslashEscapesInDouble);
 
   while (i < s.size()) {
+    i = simd::skipPlainQuotedSimd(s, i, closing, backslashEscapes);
+    if (i >= s.size()) break;
     if (s[i] == '\\' && backslashEscapes && i + 1 < s.size()) {
       i += 2;
       continue;
@@ -305,43 +307,6 @@ bool supportsFastSimpleScriptSplit(compiler::DialectProfile profile) noexcept {
   }
 }
 
-namespace {
-
-// Portable C++17 8-byte SWAR check: true iff all 8 bytes are plain ASCII
-// bytes strictly inside [0x21..0x7E] or space (0x20) excluding delimiter/quote
-// triggers. Uses memcpy so there is zero strict-aliasing UB.
-inline bool isPlainWordOrSpaceByte(unsigned char b) noexcept {
-  return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
-         (b >= '0' && b <= '9') || b == '_' || b == ' ' || b == '\t' || b == ',';
-}
-
-inline std::size_t skipPlainSingleQuotedSwar(std::string_view sql, std::size_t pos) noexcept {
-  while (pos + 8 <= sql.size()) {
-    std::uint64_t word = 0;
-    std::memcpy(&word, sql.data() + pos, 8);
-    // Reject words containing '\'' (0x27) or '\\' (0x5C) using classic zero-byte trick.
-    const std::uint64_t xq = word ^ 0x2727272727272727ULL;
-    const std::uint64_t xb = word ^ 0x5C5C5C5C5C5C5C5CULL;
-    const std::uint64_t hasQ = (xq - 0x0101010101010101ULL) & ~xq & 0x8080808080808080ULL;
-    const std::uint64_t hasB = (xb - 0x0101010101010101ULL) & ~xb & 0x8080808080808080ULL;
-    if (hasQ || hasB) break;
-    pos += 8;
-  }
-  return pos;
-}
-
-inline std::size_t skipPlainAsciiSpacesSwar(std::string_view sql, std::size_t pos) noexcept {
-  while (pos + 8 <= sql.size()) {
-    std::uint64_t word = 0;
-    std::memcpy(&word, sql.data() + pos, 8);
-    if (word != 0x2020202020202020ULL) break;
-    pos += 8;
-  }
-  return pos;
-}
-
-} // namespace
-
 bool scanSimpleStatementBoundaries(std::string_view sql,
                                    const DialectLexicalFlags &flags,
                                    std::vector<FastStatementSpan> &out) {
@@ -375,14 +340,15 @@ bool scanSimpleStatementBoundaries(std::string_view sql,
   };
 
   while (pos < sql.size()) {
-    pos = skipPlainAsciiSpacesSwar(sql, pos);
-    if (pos >= sql.size()) break;
-    const unsigned char ch = static_cast<unsigned char>(sql[pos]);
-    if (isAsciiSpaceFast(ch)) {
-      if (ch == '\n' || ch == '\r') atLineStart = true;
-      ++pos;
-      continue;
+    const std::size_t wsEnd = simd::skipAsciiWhitespaceSimd(sql, pos, /*includeVerticalTab=*/true);
+    if (wsEnd > pos) {
+      if (simd::findLineEndSimd(sql.substr(0, wsEnd), pos, /*stopOnCr=*/true) < wsEnd) {
+        atLineStart = true;
+      }
+      pos = wsEnd;
+      if (pos >= sql.size()) break;
     }
+    const unsigned char ch = static_cast<unsigned char>(sql[pos]);
 
     // Single-line comment
     if (const std::size_t lineEnd = scanLineComment(sql, pos, flags); lineEnd > pos) {
@@ -431,9 +397,10 @@ bool scanSimpleStatementBoundaries(std::string_view sql,
       }
     }
 
-    // SWAR fast-path for long plain single-quoted string literals.
+    // SIMD fast-path for long plain single-quoted string literals.
     if (ch == '\'' && pos + 16 <= sql.size()) {
-      const std::size_t afterRun = skipPlainSingleQuotedSwar(sql, pos + 1);
+      const std::size_t afterRun =
+          simd::skipPlainQuotedSimd(sql, pos + 1, '\'', /*backslashEscapes=*/true);
       if (afterRun < sql.size() && sql[afterRun] == '\'' &&
           (afterRun + 1 >= sql.size() || sql[afterRun + 1] != '\'')) {
         if (firstCode == std::string_view::npos) firstCode = pos;
@@ -461,7 +428,8 @@ bool scanSimpleStatementBoundaries(std::string_view sql,
 
     // Words: bail out cleanly on procedural or client-command keywords.
     if (isWordStartFast(ch)) {
-      const std::size_t start = pos++;
+      const std::size_t start = pos;
+      pos = simd::skipPlainAsciiWordSimd(sql, pos + 1);
       while (pos < sql.size() && isWordPartFast(static_cast<unsigned char>(sql[pos]))) ++pos;
       const std::string_view word = sql.substr(start, pos - start);
       if (iequalsAsciiWord(word, "BEGIN") ||
@@ -519,7 +487,6 @@ bool scanSimpleStatementBoundaries(std::string_view sql,
 
   if (parenDepth != 0) return false;
   flushStmt(sql.size(), false);
-  (void)isPlainWordOrSpaceByte;
   return true;
 }
 

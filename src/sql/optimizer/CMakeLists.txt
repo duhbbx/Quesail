@@ -91,6 +91,8 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     explain_antipatterns.cpp
     equivalence_verifier.cpp
     conversion_verifier.cpp
+    rel_egraph.cpp
+    usemiring_equivalence.cpp
     virtual_index_advisor.cpp
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_ir)
@@ -110,6 +112,7 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     procedural_advanced_analysis.cpp
     compilation_cache.cpp
     query_graph.cpp
+    query_graph_catalog.cpp
     rewrite_rule_dsl.cpp
 )
 target_link_libraries(quesail_sql_lint PUBLIC quesail_sql_optimizer quesail_sql_ide)
@@ -305,4 +308,16 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-cst-lint PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-cst-lint COMMAND quesail-sql-cst-lint)
  set_tests_properties(quesail-sql-cst-lint PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-rel-egraph-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/rel_egraph_usemiring_test.cpp")
+ target_link_libraries(quesail-sql-rel-egraph-tests PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-rel-egraph-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-rel-egraph COMMAND quesail-sql-rel-egraph-tests)
+ set_tests_properties(quesail-sql-rel-egraph PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-salsa-graph-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/salsa_query_graph_test.cpp")
+ target_link_libraries(quesail-sql-salsa-graph-tests PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-salsa-graph-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-salsa-graph COMMAND quesail-sql-salsa-graph-tests)
+ set_tests_properties(quesail-sql-salsa-graph PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

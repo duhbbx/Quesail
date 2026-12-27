@@ -13,12 +13,14 @@ namespace quesail::sql::optimizer {
 struct IrQueryConversionOptions {
   compiler::ConversionOptions conversion;
   bool enableAlgebraicSimplification = true;
+  bool enableRelEGraphExtraction = false;
   bool fallbackToAstConverter = true;
 };
 
 struct IrQueryConversionResult {
   compiler::ConversionResult conversion;
   bool usedIrPipeline = false;
+  bool usedRelEGraph = false;
   std::size_t simplifiedPredicates = 0;
   std::size_t selfContainedRexExprs = 0;
   std::string fallbackReason;

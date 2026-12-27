@@ -3,6 +3,7 @@
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
+#include "quesail/sql/optimizer/rel_egraph.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
 #include <string>
 
@@ -29,6 +30,7 @@ IrQueryConversionResult convertQueryViaIr(compiler::DialectProfile source,
 
   auto fallbackWith = [&](std::string reason) -> IrQueryConversionResult {
     out.usedIrPipeline = false;
+    out.usedRelEGraph = false;
     out.fallbackReason = std::move(reason);
     if (options.fallbackToAstConverter) {
       compiler::ConversionOptions convOpts = options.conversion;
@@ -103,7 +105,30 @@ IrQueryConversionResult convertQueryViaIr(compiler::DialectProfile source,
 
   compiler::GenerationOptions genOpts = options.conversion.generation;
   genOpts.compactExpressions = true;
-  compiler::GeneratedSql rendered = optimizer::generatePlanSql(optRes, target, genOpts);
+  compiler::GeneratedSql rendered;
+  if (options.enableRelEGraphExtraction) {
+    const RelId egraphSourceRoot =
+        optRes.heuristicRoot ? optRes.heuristicRoot : optRes.logical.root;
+    RelEGraph eg;
+    const EClassId rootClass =
+        eg.addPlan(optRes.logical, egraphSourceRoot, options.conversion.catalog);
+    if (rootClass != kInvalidEClass) {
+      eg.saturate();
+      const LogicalPlan extracted =
+          eg.extractBestPlan(rootClass, optRes.logical, target);
+      if (extracted.root != 0) {
+        compiler::GeneratedSql egRendered =
+            optimizer::generatePlanSql(extracted, extracted.root, target, genOpts);
+        if (egRendered.ok() && !egRendered.sql.empty()) {
+          rendered = std::move(egRendered);
+          out.usedRelEGraph = true;
+        }
+      }
+    }
+  }
+  if (rendered.sql.empty()) {
+    rendered = optimizer::generatePlanSql(optRes, target, genOpts);
+  }
   if (!rendered.ok() || rendered.sql.empty())
     return fallbackWith(rendered.diagnostics.empty()
                             ? std::string("plan-SQL emitter declined query shape")
@@ -117,7 +142,28 @@ IrQueryConversionResult convertQueryViaIr(compiler::DialectProfile source,
       (source.dialect == target.dialect) ? options.conversion.catalog : nullptr;
   const auto revalidated = compiler::compile(
       target.dialect, rendered.sql, tgtLang, tgtCatalog, tgtNames);
-  if (!revalidated || !revalidated->ok() || hasCompilationError(*revalidated)) {
+  if ((!revalidated || !revalidated->ok() || hasCompilationError(*revalidated)) &&
+      out.usedRelEGraph) {
+    out.usedRelEGraph = false;
+    compiler::GeneratedSql plain = optimizer::generatePlanSql(optRes, target, genOpts);
+    if (plain.ok() && !plain.sql.empty()) {
+      const auto plainCheck = compiler::compile(
+          target.dialect, plain.sql, tgtLang, tgtCatalog, tgtNames);
+      if (plainCheck && plainCheck->ok() && !hasCompilationError(*plainCheck)) {
+        rendered = std::move(plain);
+      } else {
+        std::string detail = revalidated && !revalidated->diagnostics.empty()
+                                 ? revalidated->diagnostics.front().message
+                                 : "unknown compile failure";
+        return fallbackWith("target dialect revalidation failed (" + detail + "): " + rendered.sql);
+      }
+    } else {
+      std::string detail = revalidated && !revalidated->diagnostics.empty()
+                               ? revalidated->diagnostics.front().message
+                               : "unknown compile failure";
+      return fallbackWith("target dialect revalidation failed (" + detail + "): " + rendered.sql);
+    }
+  } else if (!revalidated || !revalidated->ok() || hasCompilationError(*revalidated)) {
     std::string detail = revalidated && !revalidated->diagnostics.empty()
                              ? revalidated->diagnostics.front().message
                              : "unknown compile failure";

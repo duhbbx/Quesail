@@ -6,6 +6,7 @@
 #include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"
 #include "quesail/sql/lexical_rules.hpp"
+#include "quesail/sql/simd_scanner.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_variables.hpp"
 #include "quesail/sql/client_line.hpp"
@@ -121,6 +122,12 @@ bool validUTF8(Compilation &c) {
   const std::string_view input = c.source.text();
   for (std::size_t i = 0; i < input.size();) {
     if ((i & 4095u) == 0) checkStop(c);
+    const std::size_t chunkEnd = std::min((i & ~std::size_t(4095u)) + 4096u, input.size());
+    const std::size_t asciiEnd = simd::validateAsciiPrefixSimd(input.substr(0, chunkEnd), i);
+    if (asciiEnd > i) {
+      i = asciiEnd;
+      if (i >= chunkEnd) continue;
+    }
     const auto count = utf8CharacterBytes(input.substr(i), false);
     if (!count) {
       c.report(DiagnosticCode::InvalidEncoding, {i, i + 1}, "expected UTF-8 without NUL bytes");

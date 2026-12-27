@@ -1,4 +1,5 @@
 #include "cst_incremental_clause.hpp"
+#include "cst_incremental_subtree.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
 #include "parser.hpp"
@@ -364,7 +365,11 @@ detail::SubBlockSpliceResult detail::trySpliceSubBlock(
     off += w;
   }
 
-  if (enclosingIdx == std::size_t(-1)) return {};
+  if (enclosingIdx == std::size_t(-1)) {
+    return detail::trySpliceSubtreeEnhanced(node, nodeAbsBegin, editBegin, editEnd, delta,
+                                            insidePackageBody, dialect, newText, options,
+                                            contextDigest, nodeCache, blockCache);
+  }
   const auto &childNode =
       std::get<std::shared_ptr<const GreenNode>>(node->children[enclosingIdx]);
 
@@ -583,7 +588,9 @@ detail::SubBlockSpliceResult detail::trySpliceSubBlock(
     }
   }
 
-  return {};
+  return detail::trySpliceSubtreeEnhanced(node, nodeAbsBegin, editBegin, editEnd, delta,
+                                          insidePackageBody, dialect, newText, options,
+                                          contextDigest, nodeCache, blockCache);
 }
 
 bool detail::isValidUtf8Strict(std::string_view input) {

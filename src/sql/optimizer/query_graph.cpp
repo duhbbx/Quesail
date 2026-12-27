@@ -573,6 +573,9 @@ void SqlQueryGraph::setDocumentText(std::string uri, std::string text) {
   doc.text = std::move(text);
   doc.inputRev = revision_;
   ++durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Low)];
+  if (!doc.producedObjects.empty()) {
+    syncProducerSignatureLocked(doc, computeSignatureDigest(doc.text), true);
+  }
 }
 
 cst::BlockCstReuseStats SqlQueryGraph::applyIncrementalEdit(
@@ -646,6 +649,9 @@ cst::BlockCstReuseStats SqlQueryGraph::applyIncrementalEdit(
     doc.cstChangedAt = revision_;
     ++stats_.cstRecomputes;
   }
+  if (!doc.producedObjects.empty()) {
+    syncProducerSignatureLocked(doc, newSig, true);
+  }
   return reuse;
 }
 
@@ -674,12 +680,53 @@ void SqlQueryGraph::setCatalogSnapshot(std::uint64_t catalogVersion,
                                        compiler::NameResolutionContext names) {
   std::lock_guard<std::mutex> lock(mutex_);
   ++revision_;
-  if (catalogVersion_ != catalogVersion)
-    ++durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Medium)];
+  const auto diff = catalogTracker_.sync(revision_, catalog, names);
+  stats_.catalogTrackedTables = diff.trackedTables;
   catalogVersion_ = catalogVersion;
   catalog_ = catalog;
   names_ = std::move(names);
+  if (!diff.catalogContentChanged && !diff.fullReset) {
+    ++stats_.catalogEarlyCutoffs;
+    return;
+  }
+  ++durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Medium)];
   catalogChangedAt_ = revision_;
+}
+
+void SqlQueryGraph::registerDocumentProducers(const std::string &uri,
+                                              std::vector<std::string> objectNames) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++revision_;
+  auto &doc = docs_[uri];
+  if (doc.uri.empty()) doc.uri = uri;
+  for (const auto &oldObj : doc.producedObjects) {
+    auto pit = objectProducers_.find(oldObj);
+    if (pit != objectProducers_.end() && pit->second == uri) objectProducers_.erase(pit);
+  }
+  doc.producedObjects.clear();
+  for (const auto &raw : objectNames) {
+    for (const auto &key : normalizeCatalogLookupKeys(raw)) {
+      if (std::find(doc.producedObjects.begin(), doc.producedObjects.end(), key) ==
+          doc.producedObjects.end()) {
+        doc.producedObjects.push_back(key);
+        objectProducers_[key] = uri;
+      }
+    }
+  }
+  if (!doc.text.empty()) {
+    doc.lastProducerSig = (doc.hasSignatureDigest && doc.cstVerifiedAt >= doc.inputRev)
+                              ? doc.signatureDigest
+                              : computeSignatureDigest(doc.text);
+    doc.hasProducerSig = true;
+  }
+}
+
+void SqlQueryGraph::invalidateCatalogObjects(const std::vector<std::string> &objectNames) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  ++revision_;
+  catalogTracker_.invalidateObjects(revision_, objectNames);
+  catalogChangedAt_ = revision_;
+  ++durabilityRevs_[static_cast<std::size_t>(compiler::InputDurability::Medium)];
 }
 
 void SqlQueryGraph::setLintOptions(LintOptions opts) {
@@ -730,6 +777,10 @@ void SqlQueryGraph::removeDocument(std::string_view uri) {
   std::lock_guard<std::mutex> lock(mutex_);
   auto it = docs_.find(std::string(uri));
   if (it != docs_.end()) {
+    for (const auto &obj : it->second.producedObjects) {
+      auto pit = objectProducers_.find(obj);
+      if (pit != objectProducers_.end() && pit->second == it->first) objectProducers_.erase(pit);
+    }
     if (it->second.activeCancel && !it->second.activeCancel->isCancelled()) {
       it->second.activeCancel->cancel();
       ++stats_.cancelledTasks;
@@ -801,24 +852,65 @@ void SqlQueryGraph::ensureCstLocked(DocumentState &doc) {
     doc.cstChangedAt = revision_;
     ++stats_.cstRecomputes;
   }
+  if (!doc.producedObjects.empty()) syncProducerSignatureLocked(doc, sig, false);
+}
+
+std::uint64_t SqlQueryGraph::effectiveProducerChangeRevLocked(
+    const compiler::StatementDependencySet &deps) const {
+  if (producerSigChangedAt_.empty()) return 0;
+  std::uint64_t effective = 0;
+  for (const auto &t : deps.tables) {
+    const auto it = producerSigChangedAt_.find(t);
+    if (it != producerSigChangedAt_.end() && it->second > effective) effective = it->second;
+  }
+  for (const auto &r : deps.routines) {
+    const auto it = producerSigChangedAt_.find(r);
+    if (it != producerSigChangedAt_.end() && it->second > effective) effective = it->second;
+  }
+  return effective;
+}
+
+void SqlQueryGraph::syncProducerSignatureLocked(DocumentState &doc,
+                                                std::uint64_t newSig,
+                                                bool countCutoff) {
+  if (!doc.hasProducerSig) {
+    doc.lastProducerSig = newSig;
+    doc.hasProducerSig = true;
+    return;
+  }
+  if (newSig == doc.lastProducerSig) {
+    if (countCutoff) ++stats_.crossDocEarlyCutoffs;
+    return;
+  }
+  doc.lastProducerSig = newSig;
+  doc.producerChangedAt = revision_;
+  for (const auto &obj : doc.producedObjects) producerSigChangedAt_[obj] = revision_;
 }
 
 void SqlQueryGraph::ensureAnalysisLocked(DocumentState &doc) {
   ensureCstLocked(doc);
+  const std::uint64_t effectiveCatRev =
+      doc.hasCatalogDeps ? catalogTracker_.effectiveCatalogChangeRev(doc.catalogDeps)
+                         : catalogChangedAt_;
+  const std::uint64_t effectiveProdRev =
+      doc.hasCatalogDeps ? effectiveProducerChangeRevLocked(doc.catalogDeps) : 0;
   const std::uint64_t depRev = std::max(
-      doc.cstChangedAt,
-      std::max(catalogChangedAt_, std::max(lintOptsChangedAt_, workspaceChangedAt_)));
-  if (doc.diagVerifiedAt >= depRev && !doc.text.empty()) {
-    ++stats_.lintEarlyCutoffs;
-    return;
-  }
-  if (doc.diagVerifiedAt >= depRev && doc.cachedAnalysis.totalStatements == 0 && doc.text.empty()) {
+      std::max(doc.cstChangedAt, effectiveCatRev),
+      std::max(effectiveProdRev, std::max(lintOptsChangedAt_, workspaceChangedAt_)));
+  if (doc.diagVerifiedAt >= depRev &&
+      (!doc.text.empty() || doc.cachedAnalysis.totalStatements == 0)) {
+    if (catalogChangedAt_ > doc.diagVerifiedAt && effectiveCatRev <= doc.diagVerifiedAt) {
+      ++stats_.tableGranularCatalogSkips;
+      ++stats_.durabilityFastSkips;
+    }
     ++stats_.lintEarlyCutoffs;
     return;
   }
   doc.cachedAnalysis = cache_.analyzeScript(
       doc.cstRoot, doc.text, doc.dialect, doc.langOptions, catalog_, catalogVersion_,
       names_, lintOptions_, doc.uri.empty() ? std::string_view("<graph>") : std::string_view(doc.uri));
+  doc.catalogDeps = collectDocumentDependencies(doc.cachedAnalysis, doc.cstRoot.get(), doc.text);
+  doc.hasCatalogDeps = true;
   doc.diagVerifiedAt = revision_;
   doc.inlayVerifiedAt = revision_;
   ++stats_.compileRecomputes;
@@ -855,8 +947,14 @@ std::shared_ptr<const compiler::Compilation> SqlQueryGraph::cachedCompilation(
   const auto it = docs_.find(uri);
   if (it == docs_.end()) return nullptr;
   const auto &doc = it->second;
-  if (!doc.cachedCompilationPtr ||
-      doc.compilationVerifiedAt < std::max(doc.cstChangedAt, catalogChangedAt_) ||
+  const std::uint64_t effectiveCatRev =
+      doc.hasCatalogDeps ? catalogTracker_.effectiveCatalogChangeRev(doc.catalogDeps)
+                         : catalogChangedAt_;
+  const std::uint64_t effectiveProdRev =
+      doc.hasCatalogDeps ? effectiveProducerChangeRevLocked(doc.catalogDeps) : 0;
+  const std::uint64_t depRev =
+      std::max(doc.cstChangedAt, std::max(effectiveCatRev, effectiveProdRev));
+  if (!doc.cachedCompilationPtr || doc.compilationVerifiedAt < depRev ||
       doc.inputRev > doc.cstVerifiedAt) {
     return nullptr;
   }
@@ -870,6 +968,8 @@ void SqlQueryGraph::storeCompilation(
   std::lock_guard<std::mutex> lock(mutex_);
   auto &doc = docs_[uri];
   if (doc.uri.empty()) doc.uri = uri;
+  doc.catalogDeps = compiler::extractStatementDependencies(*compilation);
+  doc.hasCatalogDeps = true;
   doc.cachedCompilationPtr = std::move(compilation);
   doc.compilationVerifiedAt = revision_;
 }
@@ -1099,6 +1199,8 @@ ScriptCacheAnalysis SqlQueryGraph::analyzeWithExternalCst(
   ++stats_.cstRecomputes;
   doc.cachedAnalysis = cache_.analyzeScript(
       greenRoot, text, dialect, lang, catalog, catalogVersion, names, lintOpts, uri);
+  doc.catalogDeps = collectDocumentDependencies(doc.cachedAnalysis, greenRoot.get(), text);
+  doc.hasCatalogDeps = true;
   doc.diagVerifiedAt = revision_;
   doc.inlayVerifiedAt = revision_;
   ++stats_.compileRecomputes;
