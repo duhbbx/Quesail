@@ -3,6 +3,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include <algorithm>
 #ifdef NDEBUG
@@ -53,6 +54,147 @@ const std::vector<const char *> kAllPresets = {
     "Readable", "Compact", "Expanded", "River",
     "Navicat", "DataGrip", "PgFormatter", "OneLine"};
 
+std::vector<std::string> collectCstComments(Dialect dialect,
+                                            std::string_view sql,
+                                            const compiler::LanguageOptions &langOpts) {
+  std::vector<std::string> comments;
+  const auto parsed = cst::parseSqlCst(dialect, sql, langOpts);
+  if (!parsed.green) return comments;
+  auto collectTrivia = [&](const std::vector<cst::GreenTrivia> &trivia) {
+    for (const auto &tr : trivia) {
+      if (tr.kind == cst::SyntaxKind::LineCommentTrivia ||
+          tr.kind == cst::SyntaxKind::BlockCommentTrivia) {
+        comments.push_back(tr.text);
+      }
+    }
+  };
+  std::function<void(const cst::GreenNode &)> walk = [&](const cst::GreenNode &node) {
+    for (const auto &ch : node.children) {
+      if (std::holds_alternative<std::shared_ptr<const cst::GreenNode>>(ch)) {
+        if (const auto &sub = std::get<std::shared_ptr<const cst::GreenNode>>(ch)) {
+          walk(*sub);
+        }
+      } else if (const auto &tk = std::get<std::shared_ptr<const cst::GreenToken>>(ch)) {
+        if (!tk) continue;
+        collectTrivia(tk->leadingTrivia);
+        collectTrivia(tk->trailingTrivia);
+      }
+    }
+  };
+  walk(*parsed.green);
+  return comments;
+}
+
+void checkThreeInvariantCorpusGate() {
+  struct CorpusEntry {
+    const char *label;
+    Dialect dialect;
+    SqlExtension extension;
+    const char *sql;
+  };
+  const std::vector<CorpusEntry> kMultiDialectCorpus = {
+      {"postgres_select_comments", Dialect::PostgreSQL, SqlExtension::None,
+       "/* lead */ select a, -- col a\n b /* col b */ from t where a=1 and b='x' order by a desc; -- tail"},
+      {"postgres_cte_window", Dialect::PostgreSQL, SqlExtension::None,
+       "with r as (select id, dept, row_number() over (partition by dept order by sal desc) rn from emp) select id, rn from r where rn<=3;"},
+      {"postgres_ddl", Dialect::PostgreSQL, SqlExtension::None,
+       "create table orders (id bigserial primary key, note text not null, amt numeric(12,2) default 0);"},
+      {"postgres_upsert", Dialect::PostgreSQL, SqlExtension::None,
+       "insert into kv (k, v) values ('a', 1), ('b', 2) on conflict (k) do update set v = excluded.v;"},
+      {"mysql_join_comments", Dialect::MySQL, SqlExtension::None,
+       "select /* pick */ u.id, o.total from users u left join orders o on u.id=o.user_id where o.status='PAID' order by o.total desc limit 10;"},
+      {"mysql_ddl_options", Dialect::MySQL, SqlExtension::None,
+       "create table items (id int primary key, label varchar(128)) engine=InnoDB default charset=utf8mb4 row_format=dynamic;"},
+      {"mariadb_cte_union", Dialect::MariaDB, SqlExtension::None,
+       "select id, name from t1 where active=1 union all select id, name from t2 where active=1 order by id;"},
+      {"sqlite_json_values", Dialect::SQLite, SqlExtension::None,
+       "insert into notes (id, body) values (1, 'hello'), (2, 'world');"},
+      {"sqlite_select_case", Dialect::SQLite, SqlExtension::None,
+       "select id, case when amt>100 then 'BIG' else 'SMALL' end as bucket from sales group by id, bucket;"},
+      {"oracle_hier", Dialect::Oracle, SqlExtension::None,
+       "select department_id, department_name from departments start with parent_id is null connect by prior department_id=parent_id;"},
+      {"oracle_merge", Dialect::Oracle, SqlExtension::None,
+       "merge into dst t using (select id, val from src) s on (t.id=s.id) when matched then update set t.val=s.val when not matched then insert (id, val) values (s.id, s.val);"},
+      {"dameng_compat", Dialect::Oracle, SqlExtension::Dameng,
+       "select employee_id, -- id\nemployee_name from employees where dept_id='D01' and salary>=3000;"},
+      {"sqlserver_hints", Dialect::SQLServer, SqlExtension::None,
+       "select o.id, c.name from dbo.orders o with (nolock) join dbo.customers c with (nolock) on c.id=o.customer_id where o.total>10;"},
+      {"sqlserver_top", Dialect::SQLServer, SqlExtension::None,
+       "select top 10 id, name from dbo.items where active=1 order by id desc;"},
+      {"db2_select", Dialect::Db2, SqlExtension::None,
+       "select id, name from schema1.emp where status='A' fetch first 5 rows only;"},
+      {"duckdb_select", Dialect::PostgreSQL, SqlExtension::DuckDb,
+       "select id, sum(amount) as total from events where status='ok' group by id order by total desc;"},
+      {"clickhouse_select", Dialect::MySQL, SqlExtension::ClickHouse,
+       "select user_id, count() as cnt from events where event_date >= '2026-01-01' group by user_id order by cnt desc limit 20;"},
+      {"cockroach_select", Dialect::PostgreSQL, SqlExtension::CockroachDb,
+       "select id, balance from accounts where balance > 0 order by id limit 5;"},
+      {"tidb_ddl", Dialect::TiDB, SqlExtension::None,
+       "create table t_tidb (id bigint primary key, name varchar(64)) engine=InnoDB;"},
+      {"oceanbase_select", Dialect::OceanBase, SqlExtension::None,
+       "select id, name from users where tenant_id=1 and status='ACTIVE';"},
+      {"snowflake_select", Dialect::Snowflake, SqlExtension::None,
+       "select id, amount from analytics.sales where region='US' order by amount desc;"},
+      {"bigquery_select", Dialect::GoogleSql, SqlExtension::BigQuery,
+       "select id, name from `proj.ds.tbl` where active=true limit 10;"},
+      {"trino_select", Dialect::Trino, SqlExtension::None,
+       "select id, count(*) as c from hive.sales.orders group by id order by c desc;"},
+      {"spark_select", Dialect::SparkSql, SqlExtension::None,
+       "select t.id from (select 3 as id) t distribute by t.id sort by t.id desc nulls last;"},
+      {"firebird_select", Dialect::Firebird, SqlExtension::None,
+       "select first 5 id, name from customers where active=1 order by id;"},
+  };
+
+  std::size_t totalChecks = 0;
+  std::size_t idempotentPass = 0;
+  std::size_t commentPass = 0;
+  std::size_t syntaxPass = 0;
+  std::vector<std::string> failures;
+
+  for (const auto &entry : kMultiDialectCorpus) {
+    FormatOptions opts;
+    opts.language.extension = entry.extension;
+    opts.bestEffortOnSyntaxError = true;
+    const auto origComp = compiler::compile(entry.dialect, entry.sql, opts.language);
+    const auto origComments = collectCstComments(entry.dialect, entry.sql, opts.language);
+    for (const char *preset : kAllPresets) {
+      ++totalChecks;
+      const FormatStyle style = compiler::formatPreset(preset);
+      const auto r1 = cst::formatSqlPreferred(entry.dialect, entry.sql, style, opts);
+      const auto r2 = r1.ok() ? cst::formatSqlPreferred(entry.dialect, r1.sql, style, opts)
+                              : compiler::FormatResult{};
+      const bool idemOk = r1.ok() && r2.ok() && r2.sql == r1.sql;
+      if (idemOk) ++idempotentPass;
+      else failures.push_back(std::string("IDEM ") + entry.label + "/" + preset);
+
+      const auto fmtComments = r1.ok() ? collectCstComments(entry.dialect, r1.sql, opts.language)
+                                       : std::vector<std::string>{};
+      const bool cmtOk = r1.ok() && fmtComments == origComments;
+      if (cmtOk) ++commentPass;
+      else failures.push_back(std::string("COMMENT ") + entry.label + "/" + preset);
+
+      const auto fmtComp = r1.ok() ? compiler::compile(entry.dialect, r1.sql, opts.language)
+                                   : std::unique_ptr<compiler::Compilation>{};
+      const bool synOk = r1.ok() && fmtComp && (fmtComp->syntaxValid == origComp->syntaxValid);
+      if (synOk) ++syntaxPass;
+      else failures.push_back(std::string("SYNTAX ") + entry.label + "/" + preset +
+                              " (orig=" + std::to_string(origComp->syntaxValid) +
+                              " fmt=" + std::to_string(fmtComp ? fmtComp->syntaxValid : false) + ")");
+    }
+  }
+
+  std::cout << "3-invariant corpus gate: total=" << totalChecks
+            << " idempotent=" << idempotentPass << "/" << totalChecks
+            << " comments=" << commentPass << "/" << totalChecks
+            << " syntax=" << syntaxPass << "/" << totalChecks << "\n";
+  if (!failures.empty()) {
+    for (const auto &f : failures) {
+      std::cerr << "FAIL: " << f << "\n";
+    }
+    assert(false);
+  }
+}
+
 void checkCorpusPresetMatrixAndIdempotency() {
   // Representative golden corpus covering scenarios 1..30 (messy, joins, CTE, window,
   // CASE, CONNECT BY, set ops, DDL, INSERT VALUES, UPDATE/DELETE, PL/SQL, MERGE, full-width).
@@ -98,15 +240,44 @@ void checkCorpusPresetMatrixAndIdempotency() {
   };
 
   const FormatOptions opts = damengOpts();
+  std::size_t coreTotal = 0;
+  std::size_t coreIdem = 0;
+  std::size_t coreComments = 0;
+  std::size_t coreSyntax = 0;
   for (std::size_t ci = 0; ci < kCoreCases.size(); ++ci) {
+    const auto origComments = collectCstComments(Dialect::Oracle, kCoreCases[ci], opts.language);
+    const auto origComp = compiler::compile(Dialect::Oracle, kCoreCases[ci], opts.language);
     for (const char *preset : kAllPresets) {
+      ++coreTotal;
       const FormatStyle style = compiler::formatPreset(preset);
       const auto r1 = cst::formatSqlPreferred(Dialect::Oracle, kCoreCases[ci], style, opts);
       assert(r1.ok());
       const auto r2 = cst::formatSqlPreferred(Dialect::Oracle, r1.sql, style, opts);
       assert(r2.ok() && r2.sql == r1.sql);
+      ++coreIdem;
+
+      const auto fmtComments = collectCstComments(Dialect::Oracle, r1.sql, opts.language);
+      if (fmtComments != origComments) {
+        std::cerr << "Comment mismatch on core case " << ci << " preset " << preset << "\n";
+        assert(false);
+      }
+      ++coreComments;
+
+      const auto fmtComp = compiler::compile(Dialect::Oracle, r1.sql, opts.language);
+      if (fmtComp->syntaxValid != origComp->syntaxValid) {
+        std::cerr << "Syntax validity changed on core case " << ci << " preset " << preset
+                  << " (orig=" << origComp->syntaxValid << " fmt=" << fmtComp->syntaxValid << ")\n"
+                  << "--- ORIG ---\n" << kCoreCases[ci]
+                  << "\n--- FMT ---\n" << r1.sql << "\n";
+        assert(false);
+      }
+      ++coreSyntax;
     }
   }
+  std::cout << "Core 80-corpus 3-invariant gate: total=" << coreTotal
+            << " idempotent=" << coreIdem << "/" << coreTotal
+            << " comments=" << coreComments << "/" << coreTotal
+            << " syntax=" << coreSyntax << "/" << coreTotal << "\n";
 }
 
 void checkTier1DeepeningLayout() {
@@ -275,6 +446,7 @@ void checkSemanticTrapLintAndQuickFix() {
 
 int main() {
   checkCorpusPresetMatrixAndIdempotency();
+  checkThreeInvariantCorpusGate();
   checkTier1DeepeningLayout();
   checkEdgeCases31To80FormattingAndIsolation();
   checkSemanticTrapLintAndQuickFix();

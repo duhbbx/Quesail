@@ -71,4 +71,17 @@ compiler::FormatResult formatSqlRangePreferred(
     compiler::FormatOptions options = {},
     GreenNodeCache *cache = nullptr);
 
+/**
+ * Snaps `selection` to the minimal enclosing CST statement or clause node(s)
+ * via RedNode (never cutting inside a token or expression), formats only the
+ * snapped span, and preserves bytes before and after verbatim (including
+ * leading/trailing comments and base indentation).
+ * Returns `sql` unchanged for empty, out-of-bounds, or unformattable selections.
+ */
+std::string formatSqlRange(
+    compiler::Dialect dialect,
+    std::string_view sql,
+    compiler::SourceRange selection,
+    const compiler::FormatOptions &options = {});
+
 } // namespace quesail::sql::cst

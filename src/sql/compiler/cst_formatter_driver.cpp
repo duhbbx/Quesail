@@ -4,6 +4,234 @@
 
 namespace quesail::sql::compiler::cst_fmt_detail {
 
+namespace {
+
+struct CstFormatterRoles {
+  std::vector<SourceRange> identTokens;
+  std::vector<std::vector<SourceRange>> optionSpans;
+  std::vector<SourceRange> optionKeywords;
+};
+
+std::size_t greenChildWidth(const cst::GreenNode::Child &child) {
+  if (std::holds_alternative<std::shared_ptr<const cst::GreenToken>>(child)) {
+    const auto &tk = std::get<std::shared_ptr<const cst::GreenToken>>(child);
+    return tk ? tk->widthBytes() : 0;
+  }
+  const auto &nd = std::get<std::shared_ptr<const cst::GreenNode>>(child);
+  return nd ? nd->widthBytes : 0;
+}
+
+std::optional<SourceRange> greenNodeTextRange(const cst::GreenNode &node, std::size_t offset) {
+  std::optional<SourceRange> span;
+  std::size_t cur = offset;
+  for (const auto &child : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const cst::GreenToken>>(child)) {
+      const auto &tk = std::get<std::shared_ptr<const cst::GreenToken>>(child);
+      if (tk && tk->kind != cst::SyntaxKind::EndOfFile && !tk->text.empty()) {
+        const std::size_t b = cur + tk->leadingWidthBytes();
+        const std::size_t e = b + tk->text.size();
+        if (!span) span = SourceRange{b, e};
+        else span->end = e;
+      }
+      cur += tk ? tk->widthBytes() : 0;
+    } else if (const auto &sub = std::get<std::shared_ptr<const cst::GreenNode>>(child)) {
+      if (auto subSpan = greenNodeTextRange(*sub, cur)) {
+        if (!span) span = subSpan;
+        else span->end = subSpan->end;
+      }
+      cur += sub->widthBytes;
+    }
+  }
+  return span;
+}
+
+bool isOptionListContainerKind(cst::SyntaxKind kind) noexcept {
+  return kind == cst::SyntaxKind::StorageClause ||
+         kind == cst::SyntaxKind::Statement ||
+         kind == cst::SyntaxKind::CreateClause ||
+         kind == cst::SyntaxKind::CreateTableClause ||
+         kind == cst::SyntaxKind::AlterClause ||
+         kind == cst::SyntaxKind::ViewClause;
+}
+
+bool isIdentRoleNodeKind(cst::SyntaxKind kind) noexcept {
+  return kind == cst::SyntaxKind::QualifiedName ||
+         kind == cst::SyntaxKind::NameExpr ||
+         kind == cst::SyntaxKind::TypeSpec ||
+         kind == cst::SyntaxKind::ParameterExpr;
+}
+
+bool isLeadingNameNodeKind(cst::SyntaxKind kind) noexcept {
+  return kind == cst::SyntaxKind::ColumnDef ||
+         kind == cst::SyntaxKind::VarDecl ||
+         kind == cst::SyntaxKind::CteDefinition ||
+         kind == cst::SyntaxKind::CursorDecl;
+}
+
+bool isOptionValueIdentifierLead(std::string_view up) noexcept {
+  return up == "ENGINE" || up == "CHARSET" || up == "SET" ||
+         up == "COLLATE" || up == "COMPRESSION" || up == "TABLESPACE" ||
+         up == "COMMENT" || up == "USING";
+}
+
+void collectCstFormatterRoles(const cst::GreenNode &node,
+                              std::size_t offset,
+                              bool inIdent,
+                              bool inAlias,
+                              bool inOption,
+                              bool inDrop,
+                              bool inHint,
+                              bool inDrillFileRead,
+                              CstFormatterRoles &out) {
+  const cst::SyntaxKind kind = node.kind;
+  const bool nextInIdent = inIdent || isIdentRoleNodeKind(kind);
+  const bool nextInAlias = inAlias || kind == cst::SyntaxKind::AliasClause ||
+                           kind == cst::SyntaxKind::TableAliasClause;
+  const bool nextInOption = inOption || kind == cst::SyntaxKind::OptionClause ||
+                            kind == cst::SyntaxKind::StorageClause;
+  const bool nextInDrop = inDrop || kind == cst::SyntaxKind::DropClause;
+  const bool nextInHint = inHint || kind == cst::SyntaxKind::TableHintClause ||
+                          kind == cst::SyntaxKind::IndexHintClause;
+  const bool nextInDrillFileRead = inDrillFileRead ||
+                                   kind == cst::SyntaxKind::DrillFileReadClause;
+  const bool trackLeadingName = isLeadingNameNodeKind(kind);
+  bool sawLeadingName = false;
+
+  // Extract option lists from direct OptionClause children.
+  if (isOptionListContainerKind(kind)) {
+    std::vector<SourceRange> currentRun;
+    auto flushRun = [&] {
+      if (!currentRun.empty()) {
+        out.optionSpans.push_back(std::move(currentRun));
+        currentRun.clear();
+      }
+    };
+    std::size_t scanOff = offset;
+    for (const auto &child : node.children) {
+      if (std::holds_alternative<std::shared_ptr<const cst::GreenNode>>(child)) {
+        const auto &sub = std::get<std::shared_ptr<const cst::GreenNode>>(child);
+        if (sub && sub->kind == cst::SyntaxKind::OptionClause) {
+          if (auto span = greenNodeTextRange(*sub, scanOff)) {
+            currentRun.push_back(*span);
+          }
+          scanOff += sub->widthBytes;
+          continue;
+        }
+        // Nested StorageClause inside an outer StorageClause still belongs to option traversal.
+        if (sub && kind == cst::SyntaxKind::StorageClause &&
+            sub->kind == cst::SyntaxKind::StorageClause) {
+          scanOff += sub->widthBytes;
+          continue;
+        }
+      }
+      flushRun();
+      scanOff += greenChildWidth(child);
+    }
+    flushRun();
+  }
+
+  std::size_t cur = offset;
+  std::string prevOptionWord;
+  bool afterOptionEq = false;
+  std::string prevHintWord;
+  int indexHintParenDepth = 0;
+  std::optional<SourceRange> pendingDrillWord;
+  bool pendingDrillEq = false;
+  for (const auto &child : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const cst::GreenToken>>(child)) {
+      const auto &tk = std::get<std::shared_ptr<const cst::GreenToken>>(child);
+      if (tk && tk->kind != cst::SyntaxKind::EndOfFile && !tk->text.empty()) {
+        const std::size_t b = cur + tk->leadingWidthBytes();
+        const std::size_t e = b + tk->text.size();
+        const bool isWordOrIdent =
+            tk->tokenKind == TokenKind::Word || tk->tokenKind == TokenKind::Identifier;
+        if (isWordOrIdent) {
+          const std::string up = upper(tk->text);
+          if (nextInIdent) {
+            out.identTokens.push_back({b, e});
+          } else if (nextInAlias && up != "AS") {
+            out.identTokens.push_back({b, e});
+          } else if (trackLeadingName && !sawLeadingName) {
+            if (up != "WITH" && up != "RECURSIVE" && up != "CURSOR" && up != "DECLARE") {
+              out.identTokens.push_back({b, e});
+              sawLeadingName = true;
+            }
+          } else if (nextInHint && indexHintParenDepth > 0) {
+            out.identTokens.push_back({b, e});
+          }
+          if (nextInDrillFileRead && tk->tokenKind == TokenKind::Word) {
+            pendingDrillWord = SourceRange{b, e};
+            pendingDrillEq = false;
+          }
+          if (nextInHint) {
+            prevHintWord = up;
+          }
+          if (nextInOption && tk->tokenKind == TokenKind::Word) {
+            const bool skipAsValue = isOptionValueIdentifierLead(prevOptionWord) ||
+                                     (afterOptionEq && isOptionValueIdentifierLead(prevOptionWord));
+            if (!nextInIdent && !skipAsValue) {
+              out.optionKeywords.push_back({b, e});
+            }
+            if (!afterOptionEq) {
+              prevOptionWord = up;
+            } else {
+              prevOptionWord.clear();
+              afterOptionEq = false;
+            }
+          } else if (nextInDrop && tk->tokenKind == TokenKind::Word && up == "FORCE") {
+            out.optionKeywords.push_back({b, e});
+          }
+        } else {
+          if (nextInDrillFileRead && tk->tokenKind == TokenKind::Symbol && pendingDrillWord) {
+            if (tk->text == "=>" || (pendingDrillEq && tk->text == ">")) {
+              out.identTokens.push_back(*pendingDrillWord);
+              pendingDrillWord.reset();
+              pendingDrillEq = false;
+            } else if (tk->text == "=") {
+              pendingDrillEq = true;
+            } else {
+              pendingDrillWord.reset();
+              pendingDrillEq = false;
+            }
+          } else if (nextInDrillFileRead) {
+            pendingDrillWord.reset();
+            pendingDrillEq = false;
+          }
+          if (nextInHint && tk->tokenKind == TokenKind::Symbol) {
+            if (tk->text == "(") {
+              if (indexHintParenDepth > 0 || prevHintWord == "INDEX") {
+                ++indexHintParenDepth;
+              }
+            } else if (tk->text == ")") {
+              if (indexHintParenDepth > 0) {
+                --indexHintParenDepth;
+              }
+            }
+            if (tk->text != "(") {
+              prevHintWord.clear();
+            }
+          }
+          if (nextInOption && tk->tokenKind == TokenKind::Symbol) {
+            if (tk->text == "=") {
+              afterOptionEq = true;
+            } else {
+              prevOptionWord.clear();
+              afterOptionEq = false;
+            }
+          }
+        }
+      }
+      cur += tk ? tk->widthBytes() : 0;
+    } else if (const auto &sub = std::get<std::shared_ptr<const cst::GreenNode>>(child)) {
+      collectCstFormatterRoles(*sub, cur, nextInIdent, nextInAlias, nextInOption,
+                               nextInDrop, nextInHint, nextInDrillFileRead, out);
+      cur += sub->widthBytes;
+    }
+  }
+}
+
+} // namespace
+
 std::string trim(std::string_view s) {
   const auto a = s.find_first_not_of(" \t\r\n");
   return a == std::string_view::npos
@@ -475,10 +703,14 @@ FormatResult runFormat(Dialect dialect, std::string source,
         if (action.type) markTypeModifier(*action.type);
       }
     }
+    CstFormatterRoles cstRoles;
+    if (ast->cstRoot) {
+      collectCstFormatterRoles(*ast->cstRoot, 0, false, false, false, false, false, false, cstRoles);
+    }
     std::unordered_set<std::size_t> names;
     for (auto range : routineIdentifiers)
       names.insert(range.begin);
-    for (auto range : ast->identifierRanges)
+    for (auto range : cstRoles.identTokens)
       names.insert(range.begin);
     for (const auto offset : astHints.typedLiteralEraseOffsets)
       names.erase(offset);
@@ -519,7 +751,8 @@ FormatResult runFormat(Dialect dialect, std::string source,
       };
       forEachModelQuery(*ast, markAliases);
     }
-    for (const auto &list : ast->ddlOptionLists) {
+    for (const auto &list : cstRoles.optionSpans) {
+      if (list.empty()) continue;
       const auto first = tokenAt(list.front().begin);
       if (first == tokens.end() || first->range.begin != list.front().begin) continue;
       first->ddlOptionListEnd = tokenAt(list.back().end) - tokens.begin();
@@ -530,7 +763,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
         token->ddlOptionEnd = tokenAt(option.end) - tokens.begin();
       }
     }
-    for (const auto keyword : ast->ddlOptionKeywords) {
+    for (const auto keyword : cstRoles.optionKeywords) {
       const auto token = tokenAt(keyword.begin);
       if (token != tokens.end() && token->range.begin == keyword.begin)
         token->contextualKeyword = true;

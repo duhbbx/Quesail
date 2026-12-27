@@ -139,7 +139,7 @@ add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
     completion_provider_registry.cpp completion_builtin_providers.cpp completion_provider_expected_type.cpp
     scope_resolver.cpp scope_resolver_cst_recovery.cpp outline.cpp outline_procedural.cpp signature_help.cpp symbol_info.cpp symbol_info_routine.cpp symbol_info_rename.cpp symbol_graph.cpp
     quick_fix.cpp cpct_repair.cpp workspace_index.cpp workspace_index_parallel.cpp refactoring_migration.cpp refactoring_engine.cpp refactoring_query_transforms.cpp
-    format_style.cpp format_style_config.cpp doc_printer.cpp cst_formatter_tokens.cpp cst_formatter_doc.cpp cst_formatter_tree.cpp cst_formatter.cpp cst_formatter_postprocess.cpp cst_formatter_recovery.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_editor.cpp
+    format_style.cpp format_style_config.cpp doc_printer.cpp cst_formatter_tokens.cpp cst_formatter_doc.cpp cst_formatter_tree.cpp cst_formatter.cpp cst_formatter_postprocess.cpp cst_formatter_recovery.cpp cst_formatter_layout.cpp cst_formatter_driver.cpp cst_formatter_range.cpp cst_editor.cpp
 )
 target_include_directories(quesail_sql_ide PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"

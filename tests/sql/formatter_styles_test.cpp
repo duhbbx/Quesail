@@ -1590,6 +1590,93 @@ void checkLineCommentWrapAndStandalone() {
   }
 }
 
+void checkCstFormatSqlRange() {
+  // 1. Empty / inverted / out-of-bounds selections return source verbatim.
+  const std::string sample = "select a,b from t1;\nselect x,y from t2 where x=1 and y=2;\n";
+  assert(cst::formatSqlRange(Dialect::PostgreSQL, "", {0, 0}).empty());
+  assert(cst::formatSqlRange(Dialect::PostgreSQL, sample, {0, 0}) == sample);
+  assert(cst::formatSqlRange(Dialect::PostgreSQL, sample, {5, 5}) == sample);
+  assert(cst::formatSqlRange(Dialect::PostgreSQL, sample, {10, 5}) == sample);
+  assert(cst::formatSqlRange(Dialect::PostgreSQL, sample, {sample.size() + 10, sample.size() + 20}) == sample);
+
+  // 2. Clamped out-of-bounds end formats valid overlapping statements.
+  const std::size_t stmt2Pos = sample.find("select x");
+  const std::string clampedOut =
+      cst::formatSqlRange(Dialect::PostgreSQL, sample, {stmt2Pos, sample.size() + 100});
+  assert(clampedOut.find("select a,b from t1;\n") == 0);
+  assert(clampedOut.find("SELECT") != std::string::npos);
+  assert(clampedOut.back() == '\n');
+
+  // 3. Selection inside comments/whitespace between statements leaves SQL untouched.
+  const std::string commented =
+      "-- leading comment\nselect a,b from t1;\n/* gap comment */\nselect c,d from t2;\n-- trailing comment\n";
+  const std::size_t gapPos = commented.find("/* gap comment */");
+  assert(cst::formatSqlRange(Dialect::PostgreSQL, commented, {gapPos, gapPos + 17}) == commented);
+
+  // 4. Multi-statement selection preserves prefix/suffix statements & comments verbatim.
+  const std::string fourStmt =
+      "-- lead\nselect a,b from t1;\nselect c,d from t2;\nselect e,f from t3;\nselect g,h from t4; -- tail";
+  const std::size_t s2 = fourStmt.find("select c");
+  const std::size_t s3End = fourStmt.find("t3;") + 3;
+  const std::string multiFmt =
+      cst::formatSqlRange(Dialect::PostgreSQL, fourStmt, {s2 + 2, s3End - 4});
+  assert(multiFmt.find("-- lead\nselect a,b from t1;\n") == 0);
+  assert(multiFmt.find("\nselect g,h from t4; -- tail") != std::string::npos);
+  assert(multiFmt.find("SELECT c, d") != std::string::npos);
+  assert(multiFmt.find("SELECT e, f") != std::string::npos);
+
+  // 5. Single-clause selection snaps to minimal enclosing clause node and keeps
+  //    surrounding clauses and base indentation verbatim.
+  const std::string clauseSql =
+      "select a,b\nfrom t1\n  where x=1 and y=2\norder by a;";
+  const std::size_t predPos = clauseSql.find("x=1");
+  const std::string clauseFmt =
+      cst::formatSqlRange(Dialect::PostgreSQL, clauseSql, {predPos, predPos + 3});
+  assert(clauseFmt.find("select a,b\nfrom t1\n  ") == 0);
+  assert(clauseFmt.find("\norder by a;") != std::string::npos);
+  assert(clauseFmt.find("WHERE x = 1") != std::string::npos);
+  assert(clauseFmt.find("  AND y = 2") != std::string::npos);
+  // Multi-line continuation inside indented clause inherits the 2-space base indent.
+  assert(clauseFmt.find("\n    AND y = 2") != std::string::npos ||
+         clauseFmt.find("\n  AND y = 2") != std::string::npos);
+
+  // 6. Never cuts inside a token or string literal; snaps to minimal enclosing clause.
+  const std::string tokSql = "select employee_name from emp where status='active';";
+  const std::size_t midTok = tokSql.find("_name");
+  const std::string tokFmt =
+      cst::formatSqlRange(Dialect::PostgreSQL, tokSql, {midTok, midTok + 5});
+  assert(tokFmt == "SELECT employee_name from emp where status='active';");
+  const std::size_t midLit = tokSql.find("ive");
+  const std::string litFmt =
+      cst::formatSqlRange(Dialect::PostgreSQL, tokSql, {midLit, midLit + 3});
+  assert(litFmt == "select employee_name from emp WHERE status = 'active';");
+
+  // 7. Leading and trailing comments attached to a selected statement stay verbatim.
+  const std::string edged =
+      "-- keep lead\nselect a,b from t1 where x=1; -- keep tail\n";
+  const std::size_t inner = edged.find("from t1");
+  const std::string edgedFmt =
+      cst::formatSqlRange(Dialect::PostgreSQL, edged, {inner, inner + 4});
+  assert(edgedFmt.find("-- keep lead\n") == 0);
+  assert(edgedFmt.find(" -- keep tail\n") != std::string::npos);
+  assert(edgedFmt.find("FROM t1") != std::string::npos);
+
+  // 8. Error statement stays verbatim when bestEffortOnSyntaxError is false.
+  const std::string broken = "select from where (((;\n";
+  compiler::FormatOptions strictOpts;
+  strictOpts.bestEffortOnSyntaxError = false;
+  assert(cst::formatSqlRange(Dialect::PostgreSQL, broken, {0, broken.size()}, strictOpts) == broken);
+
+  // 9. CRLF line endings stay intact.
+  const std::string crlf = "select a,b from t1;\r\nselect x,y from t2 where x=1;\r\n";
+  const std::size_t crlfS2 = crlf.find("select x");
+  const std::string crlfFmt =
+      cst::formatSqlRange(Dialect::PostgreSQL, crlf, {crlfS2, crlf.size()});
+  assert(crlfFmt.find("select a,b from t1;\r\n") == 0);
+  assert(crlfFmt.find("\r\n") != std::string::npos);
+  assert(crlfFmt.find("SELECT") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1614,6 +1701,7 @@ int main() {
   checkPgRaiseTriggerMatViewAndCreateOrReplace();
   checkSqliteTriggerInsertValuesIndent();
   checkLineCommentWrapAndStandalone();
+  checkCstFormatSqlRange();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

@@ -163,7 +163,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "refactoring_engine.cpp", "refactoring_query_transforms.cpp", "format_style.cpp",
         "format_style_config.cpp",
         "cst_formatter_tokens.cpp", "cst_formatter_doc.cpp", "cst_formatter_tree.cpp", "cst_formatter.cpp", "cst_formatter_postprocess.cpp", "cst_formatter_recovery.cpp", "cst_formatter_layout.cpp",
-        "cst_formatter_driver.cpp", "cst_editor.cpp",
+        "cst_formatter_driver.cpp", "cst_formatter_range.cpp", "cst_editor.cpp",
     }
     ide_headers = {
         "completion.hpp", "completion_internal.hpp",
