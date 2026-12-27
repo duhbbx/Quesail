@@ -300,6 +300,119 @@ void testCaseCastWindowAndAdvancedRel() {
   }
 }
 
+void checkProvenanceRanges(const opt::CstToRelResult &res, const std::string &sql, const std::string &label) {
+  check(res.provenance.size() + 1 == res.plan.nodes.size(),
+        label + ": expected provenance entry for every RelNode");
+  for (const auto &p : res.provenance) {
+    check(p.relId > 0 && p.relId < res.plan.nodes.size(), label + ": invalid relId");
+    check(p.range.end > p.range.begin && p.range.end <= sql.size(),
+          label + ": expected valid lossless CST byte range");
+  }
+}
+
+void testRecursiveCteAndDmlAndProvenance() {
+  const auto cat = makeCatalog();
+
+  // WITH RECURSIVE CTE
+  {
+    const std::string sql =
+        "WITH RECURSIVE tree AS ("
+        "SELECT id, age FROM users WHERE id = 1 "
+        "UNION ALL "
+        "SELECT u.id, u.age FROM users u INNER JOIN tree t ON u.age = t.id"
+        ") SELECT id FROM tree;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst, "expected WITH RECURSIVE loweredFromCst=true");
+    check(res.hasRecursiveCte, "expected hasRecursiveCte=true");
+    check(!res.cteNames.empty() && res.cteNames[0] == "tree", "expected cteName=tree");
+    bool sawRepeatUnion = false;
+    bool sawWorkingScan = false;
+    for (std::size_t i = 1; i < res.plan.nodes.size(); ++i) {
+      if (res.plan.nodes[i].kind == opt::RelKind::RepeatUnion) sawRepeatUnion = true;
+      if (res.plan.nodes[i].kind == opt::RelKind::WorkingTableScan) sawWorkingScan = true;
+    }
+    check(sawRepeatUnion && sawWorkingScan, "expected RepeatUnion and WorkingTableScan");
+    checkProvenanceRanges(res, sql, "recursive-cte");
+  }
+
+  // Window metadata + provenance
+  {
+    const std::string sql =
+        "SELECT id, ROW_NUMBER() OVER (PARTITION BY age ORDER BY id) AS rn FROM users;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst && res.hasWindow, "expected hasWindow=true");
+    checkProvenanceRanges(res, sql, "window");
+  }
+
+  // Set operation metadata + provenance
+  {
+    const std::string sql =
+        "SELECT id FROM users INTERSECT SELECT user_id FROM orders;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst && res.hasSetOperation, "expected hasSetOperation=true");
+    bool sawIntersect = false;
+    for (std::size_t i = 1; i < res.plan.nodes.size(); ++i) {
+      if (res.plan.nodes[i].kind == opt::RelKind::SetOperation &&
+          res.plan.nodes[i].setKind == sc::SetKind::Intersect) {
+        sawIntersect = true;
+      }
+    }
+    check(sawIntersect, "expected SetKind::Intersect");
+    checkProvenanceRanges(res, sql, "intersect");
+  }
+
+  // INSERT INTO ... VALUES ...
+  {
+    const std::string sql = "INSERT INTO users (id, name, age) VALUES (1, 'Alice', 30), (2, 'Bob', 25);";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst, "expected INSERT VALUES loweredFromCst=true");
+    check(res.statementKind == sc::StatementKind::Insert, "expected StatementKind::Insert");
+    check(res.plan.nodes[res.plan.root].kind == opt::RelKind::Modify, "expected Modify root for INSERT");
+    check(!res.scanTables.empty() && res.scanTables[0] == "users", "expected target table users");
+    checkProvenanceRanges(res, sql, "insert-values");
+  }
+
+  // INSERT INTO ... SELECT ...
+  {
+    const std::string sql = "INSERT INTO orders (id, user_id, amount) SELECT id, id, age FROM users WHERE age >= 21;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst, "expected INSERT SELECT loweredFromCst=true");
+    check(res.statementKind == sc::StatementKind::Insert, "expected StatementKind::Insert");
+    check(res.plan.nodes[res.plan.root].kind == opt::RelKind::Modify, "expected Modify root for INSERT SELECT");
+    checkProvenanceRanges(res, sql, "insert-select");
+  }
+
+  // UPDATE ... SET ... WHERE ...
+  {
+    const std::string sql = "UPDATE users SET age = 31 WHERE id = 1;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst, "expected UPDATE loweredFromCst=true");
+    check(res.statementKind == sc::StatementKind::Update, "expected StatementKind::Update");
+    check(res.plan.nodes[res.plan.root].kind == opt::RelKind::Modify, "expected Modify root for UPDATE");
+    bool sawFilter = false;
+    for (std::size_t i = 1; i < res.plan.nodes.size(); ++i) {
+      if (res.plan.nodes[i].kind == opt::RelKind::Filter) sawFilter = true;
+    }
+    check(sawFilter, "expected Filter node in UPDATE");
+    checkProvenanceRanges(res, sql, "update");
+  }
+
+  // DELETE FROM ... WHERE ...
+  {
+    const std::string sql = "DELETE FROM orders WHERE amount < 10;";
+    const auto res = opt::lowerCstToRel(sc::Dialect::PostgreSQL, sql, &cat);
+    check(res.loweredFromCst, "expected DELETE loweredFromCst=true");
+    check(res.statementKind == sc::StatementKind::Delete, "expected StatementKind::Delete");
+    check(res.plan.nodes[res.plan.root].kind == opt::RelKind::Modify, "expected Modify root for DELETE");
+    bool sawFilter = false;
+    for (std::size_t i = 1; i < res.plan.nodes.size(); ++i) {
+      if (res.plan.nodes[i].kind == opt::RelKind::Filter) sawFilter = true;
+    }
+    check(sawFilter, "expected Filter node in DELETE");
+    checkProvenanceRanges(res, sql, "delete");
+  }
+}
+
 } // namespace
 
 // Defined in ir_header_isolation_check.cpp (compile-time isolation proof).
@@ -313,6 +426,7 @@ int main() {
   testParityWithLegacyBuilder();
   testResilientMalformedSql();
   testCaseCastWindowAndAdvancedRel();
+  testRecursiveCteAndDmlAndProvenance();
   std::cout << "quesail-sql-cst-to-rel: all tests passed\n";
   return 0;
 }

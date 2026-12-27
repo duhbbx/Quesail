@@ -7,13 +7,136 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace quesail::sql::optimizer {
 
 using CostEstimate = Cost;
+
+struct EquiHeightBucket {
+  double lower = 0.0;
+  double upper = 0.0;
+  double frequency = 0.0;
+  double distinct = 1.0;
+};
+
+struct ColumnStats {
+  std::string name;
+  double ndv = 0.0;
+  double nullFraction = 0.0;
+  double averageBytes = 8.0;
+  std::vector<McvEntry> mcv;
+  std::vector<EquiHeightBucket> histogram;
+  double minValue = 0.0;
+  double maxValue = 0.0;
+  bool hasMinMax = false;
+};
+
+struct IndexStats {
+  std::string name;
+  std::vector<std::string> columns;
+  bool unique = false;
+  double height = 0.0;
+  double pages = 0.0;
+  std::vector<std::string> includeColumns;
+};
+
+struct TableStats {
+  std::string name;
+  double rows = 0.0;
+  double averageRowBytes = 64.0;
+  std::vector<ColumnStats> columns;
+  std::vector<IndexStats> indexes;
+
+  const ColumnStats *findColumn(std::string_view columnName) const;
+  const IndexStats *findIndex(std::string_view indexName) const;
+
+  static TableStats fromTableStatistics(const TableStatistics &src);
+  TableStatistics toTableStatistics() const;
+};
+
+// Selectivity & cardinality estimation helpers driven by TableStats/ColumnStats.
+double estimateEqualitySelectivity(const ColumnStats &col,
+                                   double tableRows,
+                                   std::string_view literalValue = {});
+
+double estimateRangeSelectivity(const ColumnStats &col,
+                                std::optional<double> lower,
+                                bool lowerInclusive,
+                                std::optional<double> upper,
+                                bool upperInclusive);
+
+double estimateJoinCardinality(double leftRows,
+                               double rightRows,
+                               double leftNdv,
+                               double rightNdv,
+                               double fallbackSelectivity = 0.1);
+
+double estimateIndexSelectivity(const TableStats &table,
+                                const IndexStats &index,
+                                std::size_t equalityPrefixCols,
+                                bool hasRangeOnNextCol = false,
+                                double rangeSelectivity = 0.3);
+
+double estimateIndexAccessRows(const TableStats &table,
+                               const IndexStats &index,
+                               std::size_t equalityPrefixCols,
+                               bool hasRangeOnNextCol = false,
+                               double rangeSelectivity = 0.3);
+
+// Bottom-up connected-subset DP (DPccp-style) join order solver for 2-10 relations.
+constexpr std::size_t maxDpJoinRelations = 10;
+
+struct JoinRelation {
+  std::string name;
+  double rows = 0.0;
+  double rowBytes = 64.0;
+  TableStats stats;
+};
+
+struct JoinEdge {
+  std::size_t leftIndex = 0;
+  std::size_t rightIndex = 0;
+  std::string leftColumn;
+  std::string rightColumn;
+  // If > 0, overrides NDV-based selectivity estimation.
+  double selectivity = 0.0;
+};
+
+struct JoinOrderNode {
+  bool isLeaf = true;
+  std::size_t relationIndex = 0;
+  int left = -1;
+  int right = -1;
+  double rows = 0.0;
+  double rowBytes = 0.0;
+  double selfCost = 0.0;
+  double totalCost = 0.0;
+  bool cartesian = false;
+  PhysicalKind physicalJoin = PhysicalKind::HashJoin;
+  bool buildLeft = false;
+};
+
+struct JoinOrderPlan {
+  std::vector<JoinOrderNode> nodes;
+  int root = -1;
+  double totalCost = 0.0;
+  double estimatedRows = 0.0;
+  unsigned cartesianCount = 0;
+  bool leftDeep = false;
+  std::vector<std::size_t> relationOrder;
+
+  bool valid() const noexcept { return root >= 0 && static_cast<std::size_t>(root) < nodes.size(); }
+};
+
+JoinOrderPlan solveJoinOrderDP(const std::vector<JoinRelation> &relations,
+                               const std::vector<JoinEdge> &edges,
+                               const PlannerOptions &options = {},
+                               bool leftDeep = false);
 
 struct CostModelContext {
   double pageBytes = 8192.0;

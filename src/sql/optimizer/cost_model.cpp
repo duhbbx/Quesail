@@ -28,7 +28,287 @@ double clampScale(double v) {
   return std::clamp(v, 0.001, 1000.0);
 }
 
+bool eqIgnoreCase(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) !=
+        std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+double clampSelectivity(double s) {
+  if (!std::isfinite(s)) return 0.1;
+  return std::clamp(s, 1e-6, 1.0);
+}
+
 } // namespace
+
+const ColumnStats *TableStats::findColumn(std::string_view columnName) const {
+  for (const auto &col : columns) {
+    if (eqIgnoreCase(col.name, columnName)) return &col;
+  }
+  return nullptr;
+}
+
+const IndexStats *TableStats::findIndex(std::string_view indexName) const {
+  for (const auto &idx : indexes) {
+    if (eqIgnoreCase(idx.name, indexName)) return &idx;
+  }
+  return nullptr;
+}
+
+TableStats TableStats::fromTableStatistics(const TableStatistics &src) {
+  TableStats out;
+  out.name = src.name;
+  out.rows = std::max(0.0, src.rows);
+  out.averageRowBytes = src.averageRowBytes > 0.0 ? src.averageRowBytes : 64.0;
+  out.columns.reserve(src.columns.size());
+  for (const auto &c : src.columns) {
+    ColumnStats cs;
+    cs.name = c.name;
+    cs.ndv = c.distinct.has_value() ? std::max(0.0, *c.distinct) : 0.0;
+    cs.nullFraction = c.nullFraction.has_value()
+                          ? std::clamp(*c.nullFraction, 0.0, 1.0)
+                          : 0.0;
+    cs.averageBytes = c.averageBytes.has_value() && *c.averageBytes > 0.0
+                          ? *c.averageBytes
+                          : 8.0;
+    cs.mcv = c.mcv;
+    cs.histogram.reserve(c.histogram.size());
+    for (const auto &b : c.histogram) {
+      EquiHeightBucket eb;
+      eb.lower = b.lower;
+      eb.upper = b.upper;
+      eb.frequency = std::max(0.0, b.frequency);
+      eb.distinct = std::max(1.0, b.distinct);
+      cs.histogram.push_back(eb);
+    }
+    if (!cs.histogram.empty()) {
+      cs.minValue = cs.histogram.front().lower;
+      cs.maxValue = cs.histogram.back().upper;
+      for (const auto &b : cs.histogram) {
+        if (b.lower < cs.minValue) cs.minValue = b.lower;
+        if (b.upper > cs.maxValue) cs.maxValue = b.upper;
+      }
+      cs.hasMinMax = std::isfinite(cs.minValue) && std::isfinite(cs.maxValue) &&
+                     cs.maxValue >= cs.minValue;
+    }
+    out.columns.push_back(std::move(cs));
+  }
+  out.indexes.reserve(src.indexes.size());
+  for (const auto &idx : src.indexes) {
+    IndexStats is;
+    is.name = idx.name;
+    is.columns = idx.columns;
+    is.unique = idx.unique;
+    is.pages = idx.pages.has_value() ? std::max(0.0, *idx.pages) : 0.0;
+    is.includeColumns = idx.includeColumns;
+    out.indexes.push_back(std::move(is));
+  }
+  return out;
+}
+
+TableStatistics TableStats::toTableStatistics() const {
+  TableStatistics out;
+  out.name = name;
+  out.rows = std::max(0.0, rows);
+  out.averageRowBytes = averageRowBytes > 0.0 ? averageRowBytes : 64.0;
+  out.source = StatisticsSource::Manual;
+  out.columns.reserve(columns.size());
+  for (const auto &cs : columns) {
+    ColumnStatistics c;
+    c.name = cs.name;
+    if (cs.ndv > 0.0) c.distinct = cs.ndv;
+    c.nullFraction = std::clamp(cs.nullFraction, 0.0, 1.0);
+    if (cs.averageBytes > 0.0) c.averageBytes = cs.averageBytes;
+    c.mcv = cs.mcv;
+    c.histogram.reserve(cs.histogram.size());
+    for (const auto &eb : cs.histogram) {
+      HistogramBucket b;
+      b.lower = eb.lower;
+      b.upper = eb.upper;
+      b.frequency = std::max(0.0, eb.frequency);
+      b.distinct = std::max(1.0, eb.distinct);
+      c.histogram.push_back(b);
+    }
+    out.columns.push_back(std::move(c));
+  }
+  out.indexes.reserve(indexes.size());
+  for (const auto &is : indexes) {
+    IndexStatistics idx;
+    idx.name = is.name;
+    idx.columns = is.columns;
+    idx.unique = is.unique;
+    if (is.pages > 0.0) idx.pages = is.pages;
+    idx.includeColumns = is.includeColumns;
+    out.indexes.push_back(std::move(idx));
+  }
+  return out;
+}
+
+double estimateEqualitySelectivity(const ColumnStats &col,
+                                   double tableRows,
+                                   std::string_view literalValue) {
+  const double nonNull = 1.0 - std::clamp(col.nullFraction, 0.0, 1.0);
+  if (nonNull <= 0.0) return 0.0;
+
+  if (!literalValue.empty() && !col.mcv.empty()) {
+    double mcvFreqSum = 0.0;
+    for (const auto &entry : col.mcv) {
+      mcvFreqSum += std::max(0.0, entry.frequency);
+      if (entry.value == literalValue) {
+        return clampSelectivity(entry.frequency);
+      }
+    }
+    const double remainingFreq = std::max(0.0, nonNull - mcvFreqSum);
+    const double remainingNdv = std::max(1.0, col.ndv - static_cast<double>(col.mcv.size()));
+    if (col.ndv > 0.0) {
+      return clampSelectivity(remainingFreq / remainingNdv);
+    }
+  }
+
+  double ndv = col.ndv;
+  if (ndv <= 0.0) {
+    // No NDV known: fall back to conservative 10% (or row-bounded) selectivity.
+    if (tableRows > 0.0 && tableRows < 10.0) {
+      return clampSelectivity(nonNull / tableRows);
+    }
+    return clampSelectivity(nonNull * 0.1);
+  }
+  if (tableRows > 0.0) {
+    ndv = std::min(ndv, tableRows);
+  }
+  return clampSelectivity(nonNull / std::max(1.0, ndv));
+}
+
+double estimateRangeSelectivity(const ColumnStats &col,
+                                std::optional<double> lower,
+                                bool lowerInclusive,
+                                std::optional<double> upper,
+                                bool upperInclusive) {
+  const double nonNull = 1.0 - std::clamp(col.nullFraction, 0.0, 1.0);
+  if (nonNull <= 0.0) return 0.0;
+  if (!lower.has_value() && !upper.has_value()) return nonNull;
+  if (lower.has_value() && upper.has_value()) {
+    if (*lower > *upper) return 0.0;
+    if (*lower == *upper) {
+      if (!lowerInclusive || !upperInclusive) return 0.0;
+      return estimateEqualitySelectivity(col, 0.0, {});
+    }
+  }
+
+  if (!col.histogram.empty()) {
+    double totalFreq = 0.0;
+    double matchedFreq = 0.0;
+    for (const auto &b : col.histogram) {
+      if (b.frequency <= 0.0 || !std::isfinite(b.lower) || !std::isfinite(b.upper)) continue;
+      totalFreq += b.frequency;
+      const double bLo = b.lower;
+      const double bHi = std::max(b.lower, b.upper);
+      if (lower.has_value() && (*lower > bHi || (!lowerInclusive && *lower == bHi))) {
+        continue;
+      }
+      if (upper.has_value() && (*upper < bLo || (!upperInclusive && *upper == bLo))) {
+        continue;
+      }
+      if (bHi <= bLo) {
+        // Point bucket: either fully matched or skipped above.
+        matchedFreq += b.frequency;
+        continue;
+      }
+      const double effLo = lower.has_value() ? std::max(bLo, *lower) : bLo;
+      const double effHi = upper.has_value() ? std::min(bHi, *upper) : bHi;
+      if (effHi < effLo) continue;
+      double frac = (effHi - effLo) / (bHi - bLo);
+      if (effLo == effHi) {
+        if (effLo > bLo && effHi < bHi && lowerInclusive && upperInclusive) {
+          frac = 1.0 / std::max(1.0, b.distinct);
+        } else {
+          continue;
+        }
+      }
+      matchedFreq += b.frequency * std::clamp(frac, 0.0, 1.0);
+    }
+    if (totalFreq > 0.0) {
+      const double normalized = std::clamp(matchedFreq / totalFreq, 0.0, 1.0);
+      return std::clamp(nonNull * normalized, 1e-6, 1.0);
+    }
+  }
+
+  if (col.hasMinMax && col.maxValue > col.minValue) {
+    const double effLo = lower.has_value() ? std::max(col.minValue, *lower) : col.minValue;
+    const double effHi = upper.has_value() ? std::min(col.maxValue, *upper) : col.maxValue;
+    if (effHi < effLo) return 0.0;
+    if (effHi == effLo) return estimateEqualitySelectivity(col, 0.0, {});
+    const double frac = std::clamp((effHi - effLo) / (col.maxValue - col.minValue), 0.0, 1.0);
+    return std::clamp(nonNull * frac, 1e-6, 1.0);
+  }
+
+  // Fallback when no histogram or min/max bounds exist.
+  const double base = (lower.has_value() && upper.has_value()) ? 0.15 : 0.33;
+  return std::clamp(nonNull * base, 1e-6, 1.0);
+}
+
+double estimateJoinCardinality(double leftRows,
+                               double rightRows,
+                               double leftNdv,
+                               double rightNdv,
+                               double fallbackSelectivity) {
+  const double l = std::max(0.0, leftRows);
+  const double r = std::max(0.0, rightRows);
+  if (l <= 0.0 || r <= 0.0) return 0.0;
+  const double prod = l * r;
+  double card = 0.0;
+  if (leftNdv > 0.0 && rightNdv > 0.0 && std::isfinite(leftNdv) && std::isfinite(rightNdv)) {
+    const double denom = std::max(1.0, std::max(leftNdv, rightNdv));
+    card = prod / denom;
+  } else if (leftNdv > 0.0 && std::isfinite(leftNdv)) {
+    card = prod / std::max(1.0, leftNdv);
+  } else if (rightNdv > 0.0 && std::isfinite(rightNdv)) {
+    card = prod / std::max(1.0, rightNdv);
+  } else {
+    card = prod * clampSelectivity(fallbackSelectivity);
+  }
+  return std::clamp(card, 0.0, 1e18);
+}
+
+double estimateIndexSelectivity(const TableStats &table,
+                                const IndexStats &index,
+                                std::size_t equalityPrefixCols,
+                                bool hasRangeOnNextCol,
+                                double rangeSelectivity) {
+  if (index.columns.empty()) return 1.0;
+  const std::size_t eqCount = std::min(equalityPrefixCols, index.columns.size());
+  if (index.unique && eqCount == index.columns.size() && !hasRangeOnNextCol) {
+    return table.rows > 0.0 ? clampSelectivity(1.0 / table.rows) : 1e-6;
+  }
+  double sel = 1.0;
+  for (std::size_t i = 0; i < eqCount; ++i) {
+    if (const ColumnStats *cs = table.findColumn(index.columns[i])) {
+      sel *= estimateEqualitySelectivity(*cs, table.rows, {});
+    } else {
+      sel *= 0.1;
+    }
+  }
+  if (hasRangeOnNextCol && eqCount < index.columns.size()) {
+    sel *= clampSelectivity(rangeSelectivity);
+  }
+  return clampSelectivity(sel);
+}
+
+double estimateIndexAccessRows(const TableStats &table,
+                               const IndexStats &index,
+                               std::size_t equalityPrefixCols,
+                               bool hasRangeOnNextCol,
+                               double rangeSelectivity) {
+  if (table.rows <= 0.0) return 0.0;
+  const double sel = estimateIndexSelectivity(
+      table, index, equalityPrefixCols, hasRangeOnNextCol, rangeSelectivity);
+  return std::clamp(table.rows * sel, 1.0, table.rows);
+}
 
 CostModelContext CostModelContext::fromOptions(const PlannerOptions &options,
                                                const OptimizerDialectPolicy &policy,

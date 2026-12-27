@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/optimizer/cost_model.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_compare.hpp"
@@ -315,6 +316,313 @@ void testPureRexIrHelpers() {
         "RexKind::Parameter must be movable and self-contained");
 }
 
+void testCardinalityMisestimates() {
+  opt::ExplainFeedback fb;
+  fb.hasActualStats = true;
+  // Exactly 10x: NOT flagged by strict > 10.0 default.
+  fb.tables.push_back({"exact10", 1000.0, 1000.0, 100.0, 10.0, true, ""});
+  // > 10x underestimate: flagged!
+  fb.tables.push_back({"orders", 55000.0, 50000.0, 50.0, 1000.0, true, ""});
+  // > 10x overestimate: flagged!
+  fb.tables.push_back({"customers", 20.0, 20.0, 50000.0, 0.0004, true, "idx_pk"});
+  // Join misestimate: 100 est vs 25000 actual (250x).
+  fb.joins.push_back({{"customers", "orders"}, 25000.0, 100.0, 250.0, true, "Hash Join"});
+
+  const auto mis = opt::detectCardinalityMisestimates(fb, 10.0);
+  check(mis.size() == 3, "expected exactly 3 misestimates (>10x), got " + std::to_string(mis.size()));
+  check(mis[0].ratio >= mis[1].ratio && mis[1].ratio >= mis[2].ratio,
+        "misestimates must be sorted descending by ratio");
+  bool sawOrdersUnder = false;
+  bool sawCustomersOver = false;
+  bool sawJoin = false;
+  for (const auto &m : mis) {
+    if (m.object == "orders" && !m.isJoin && m.underestimated && m.ratio > 999.0) sawOrdersUnder = true;
+    if (m.object == "customers" && !m.isJoin && !m.underestimated && m.ratio > 2000.0) sawCustomersOver = true;
+    if (m.isJoin && m.underestimated && m.ratio > 200.0) sawJoin = true;
+  }
+  check(sawOrdersUnder && sawCustomersOver && sawJoin,
+        "missing expected table/join misestimate classifications");
+
+  // Lower threshold flags exact10 too.
+  const auto mis5 = opt::detectCardinalityMisestimates(fb, 5.0);
+  check(mis5.size() == 4, "threshold 5.0 should flag exact10 table");
+}
+
+void verifyByteRanges(const std::vector<opt::RewritePatchSuggestion> &patches,
+                      std::string_view sql,
+                      const std::string &ctx) {
+  for (const auto &p : patches) {
+    check(p.byteBegin <= p.byteEnd && p.byteEnd <= sql.size(),
+          ctx + ": invalid patch byte range for " + p.ruleCode);
+    check(p.originalText == sql.substr(p.byteBegin, p.byteEnd - p.byteBegin),
+          ctx + ": originalText mismatch for " + p.ruleCode);
+  }
+}
+
+void testAntiPatternRewritePipeline() {
+  DemoCatalog catalog;
+
+  // AP001: Non-sargable predicate (YEAR, DATE, LOWER, COALESCE, CAST)
+  {
+    const std::string sql = "SELECT id FROM orders WHERE YEAR(created_at) = 2024;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP001-YEAR");
+    check(p.size() == 1 && p[0].kind == opt::AntiPatternKind::NonSargablePredicate,
+          "expected AP001 for YEAR(col) = 2024");
+    const std::string rewritten = opt::applyRewritePatches(sql, p);
+    check(rewritten.find("created_at >= '2024-01-01' AND created_at < '2025-01-01'") != std::string::npos,
+          "expected half-open range rewrite for YEAR()");
+  }
+  {
+    const std::string sql = "SELECT id FROM orders WHERE DATE(created_at) = '2024-02-28';";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP001-DATE-LEAP");
+    check(!p.empty() && p[0].replacementSql.find("'2024-02-29'") != std::string::npos,
+          "expected leap-year next-day rewrite for DATE()");
+  }
+  {
+    const std::string sql = "SELECT id FROM orders WHERE COALESCE(amount, 0) = 100;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP001-COALESCE");
+    check(!p.empty() && p[0].replacementSql.find("IS NULL") != std::string::npos,
+          "expected IS NULL branch in COALESCE rewrite");
+  }
+  {
+    const std::string sql = "SELECT id FROM orders WHERE CAST(id AS TEXT) = '42';";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP001-CAST");
+    check(!p.empty() && p[0].kind == opt::AntiPatternKind::NonSargablePredicate,
+          "expected AP001 for CAST(col AS TEXT)");
+  }
+
+  // AP002: SELECT * and SELECT u.* with catalog expansion
+  {
+    const std::string sql = "SELECT * FROM orders;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP002-star");
+    check(p.size() == 1 && p[0].kind == opt::AntiPatternKind::SelectStar && p[0].safeAutoFix,
+          "expected safe AP002 with catalog expansion");
+    const std::string rewritten = opt::applyRewritePatches(sql, p);
+    check(rewritten == "SELECT id, customer_id, amount FROM orders;",
+          "unexpected SELECT * expansion: " + rewritten);
+  }
+  {
+    const std::string sql = "SELECT o.* FROM orders o;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP002-qstar");
+    check(p.size() == 1 && p[0].kind == opt::AntiPatternKind::SelectStar,
+          "expected AP002 for o.*");
+    const std::string rewritten = opt::applyRewritePatches(sql, p);
+    check(rewritten == "SELECT o.id, o.customer_id, o.amount FROM orders o;",
+          "unexpected o.* expansion: " + rewritten);
+  }
+  // COUNT(*) must NOT trigger SELECT *
+  {
+    const std::string sql = "SELECT COUNT(*) FROM orders;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    check(p.empty(), "COUNT(*) must not trigger AP002");
+  }
+
+  // AP003: Nullable NOT IN (SELECT ...)
+  {
+    const std::string sql = "SELECT id FROM customers WHERE id NOT IN (SELECT customer_id FROM orders WHERE amount > 0);";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP003");
+    check(p.size() == 1 && p[0].kind == opt::AntiPatternKind::NullableNotInSubquery,
+          "expected AP003 for NOT IN (SELECT ...)");
+    const std::string rewritten = opt::applyRewritePatches(sql, p);
+    check(rewritten.find("NOT EXISTS (SELECT 1 FROM orders WHERE (amount > 0) AND orders.customer_id = id)") != std::string::npos,
+          "unexpected NOT EXISTS rewrite: " + rewritten);
+  }
+
+  // AP004: Leading-wildcard LIKE
+  {
+    const std::string sql = "SELECT id FROM customers WHERE tier LIKE '%vip%';";
+    const auto pg = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    const auto my = opt::detectSqlAntiPatterns(sc::Dialect::MySQL, sql, &catalog);
+    verifyByteRanges(pg, sql, "AP004-pg");
+    verifyByteRanges(my, sql, "AP004-my");
+    check(pg.size() == 1 && pg[0].replacementSql.find("to_tsvector") != std::string::npos,
+          "expected PG FTS suggestion for '%vip%'");
+    check(my.size() == 1 && my[0].replacementSql.find("MATCH(tier)") != std::string::npos,
+          "expected MySQL MATCH() suggestion for '%vip%'");
+  }
+  {
+    const std::string sql = "SELECT id FROM customers WHERE tier LIKE '%gold';";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP004-suffix");
+    check(p.size() == 1 && p[0].replacementSql.find("REVERSE(tier) LIKE 'dlog%'") != std::string::npos,
+          "expected REVERSE() rewrite for suffix LIKE");
+  }
+
+  // AP005: Cross-column OR -> UNION (and same-column OR must NOT trigger)
+  {
+    const std::string sql = "SELECT id FROM orders WHERE customer_id = 1 OR amount = 50;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP005");
+    check(p.size() == 1 && p[0].kind == opt::AntiPatternKind::CrossColumnOr,
+          "expected AP005 for cross-column OR");
+    const std::string rewritten = opt::applyRewritePatches(sql, p);
+    check(rewritten.find("UNION") != std::string::npos,
+          "expected UNION rewrite for cross-column OR: " + rewritten);
+  }
+  {
+    const std::string sql = "SELECT id FROM orders WHERE customer_id = 1 OR customer_id = 2;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    check(p.empty(), "same-column OR must not trigger AP005");
+  }
+
+  // AP006: Deep OFFSET
+  {
+    const std::string sql = "SELECT id FROM orders ORDER BY id LIMIT 20 OFFSET 5000;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP006");
+    check(p.size() == 1 && p[0].kind == opt::AntiPatternKind::DeepOffset &&
+              p[0].replacementSql.find(":last_id") != std::string::npos,
+          "expected AP006 keyset suggestion for OFFSET 5000");
+  }
+  {
+    const std::string sql = "SELECT id FROM orders ORDER BY id LIMIT 20 OFFSET 100;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    check(p.empty(), "OFFSET 100 must not trigger default 1000 threshold");
+  }
+
+  // AP007: Redundant DISTINCT on PK (and non-unique DISTINCT must NOT trigger)
+  {
+    const std::string sql = "SELECT DISTINCT id, amount FROM orders;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    verifyByteRanges(p, sql, "AP007");
+    check(p.size() == 1 && p[0].kind == opt::AntiPatternKind::RedundantDistinctOnKey &&
+              p[0].safeAutoFix,
+          "expected safe AP007 for DISTINCT on PK");
+    const std::string rewritten = opt::applyRewritePatches(sql, p);
+    check(rewritten == "SELECT id, amount FROM orders;",
+          "unexpected DISTINCT removal: " + rewritten);
+  }
+  {
+    const std::string sql = "SELECT DISTINCT amount FROM orders;";
+    const auto p = opt::detectSqlAntiPatterns(sc::Dialect::PostgreSQL, sql, &catalog);
+    check(p.empty(), "DISTINCT on non-unique column must not trigger AP007");
+  }
+}
+
+void testCostModelStatsAndDpJoinOrder() {
+  // 1. TableStats / ColumnStats / EquiHeightBucket selectivity + roundtrip
+  opt::TableStats ts;
+  ts.name = "orders";
+  ts.rows = 100000.0;
+  ts.averageRowBytes = 80.0;
+
+  opt::ColumnStats statusCol;
+  statusCol.name = "status";
+  statusCol.ndv = 5.0;
+  statusCol.nullFraction = 0.1;
+  statusCol.mcv = {{"paid", 0.6}};
+  ts.columns.push_back(statusCol);
+
+  opt::ColumnStats amtCol;
+  amtCol.name = "amount";
+  amtCol.ndv = 1000.0;
+  amtCol.nullFraction = 0.0;
+  amtCol.histogram = {
+      {0.0, 100.0, 0.25, 100.0},
+      {100.0, 200.0, 0.25, 100.0},
+      {200.0, 500.0, 0.25, 300.0},
+      {500.0, 1000.0, 0.25, 500.0},
+  };
+  ts.columns.push_back(amtCol);
+
+  opt::IndexStats idx;
+  idx.name = "idx_orders_status_amt";
+  idx.columns = {"status", "amount"};
+  ts.indexes.push_back(idx);
+
+  const double mcvSel = opt::estimateEqualitySelectivity(statusCol, ts.rows, "paid");
+  check(std::abs(mcvSel - 0.6) < 1e-6, "MCV hit must return exact frequency");
+  const double nonMcvSel = opt::estimateEqualitySelectivity(statusCol, ts.rows, "rare");
+  check(nonMcvSel > 0.0 && nonMcvSel < 0.15, "non-MCV selectivity must use remaining mass");
+
+  const double rangeSel = opt::estimateRangeSelectivity(amtCol, 50.0, true, 200.0, true);
+  // Half of [0,100] (0.125) + full [100,200] (0.25) = 0.375
+  check(std::abs(rangeSel - 0.375) < 1e-6, "equi-height histogram range selectivity mismatch");
+
+  const double idxSel = opt::estimateIndexSelectivity(ts, idx, 1, true, rangeSel);
+  check(idxSel > 0.0 && idxSel < rangeSel, "composite index selectivity must combine prefix & range");
+  const double idxRows = opt::estimateIndexAccessRows(ts, idx, 1, true, rangeSel);
+  check(idxRows >= 1.0 && idxRows < ts.rows * 0.2, "index access rows mismatch");
+
+  const double joinCard = opt::estimateJoinCardinality(100000.0, 1000.0, 1000.0, 1000.0);
+  check(std::abs(joinCard - 100000.0) < 1e-6, "NDV join cardinality formula mismatch");
+
+  const auto roundtripped = opt::TableStats::fromTableStatistics(ts.toTableStatistics());
+  check(roundtripped.name == "orders" && roundtripped.columns.size() == 2 &&
+            roundtripped.columns[1].histogram.size() == 4,
+        "TableStats <-> TableStatistics roundtrip failed");
+
+  // 2. DPccp Join Order Solver: 4-table chain avoids Cartesian & picks optimal order
+  auto makeRel = [](const std::string &name, double rows, double width,
+                    const std::vector<std::pair<std::string, double>> &colNdvs) {
+    opt::JoinRelation r;
+    r.name = name;
+    r.rows = rows;
+    r.rowBytes = width;
+    r.stats.name = name;
+    r.stats.rows = rows;
+    r.stats.averageRowBytes = width;
+    for (const auto &kv : colNdvs) {
+      opt::ColumnStats cs;
+      cs.name = kv.first;
+      cs.ndv = kv.second;
+      r.stats.columns.push_back(cs);
+    }
+    return r;
+  };
+
+  const std::vector<opt::JoinRelation> rels4 = {
+      makeRel("big", 1000000.0, 128.0, {{"k1", 1000.0}}),
+      makeRel("mid", 10000.0, 64.0, {{"k1", 1000.0}, {"k2", 100.0}}),
+      makeRel("tiny", 50.0, 32.0, {{"k2", 50.0}, {"k3", 25.0}}),
+      makeRel("small", 200.0, 48.0, {{"k3", 200.0}}),
+  };
+  const std::vector<opt::JoinEdge> edges4 = {
+      {0, 1, "k1", "k1", 0.0},
+      {1, 2, "k2", "k2", 0.0},
+      {2, 3, "k3", "k3", 0.0},
+  };
+  const auto plan4Bushy = opt::solveJoinOrderDP(rels4, edges4, {}, false);
+  const auto plan4Left = opt::solveJoinOrderDP(rels4, edges4, {}, true);
+  check(plan4Bushy.valid() && plan4Bushy.cartesianCount == 0 && plan4Bushy.relationOrder.size() == 4,
+        "4-table DP bushy plan must be valid with 0 cartesian products");
+  check(plan4Left.valid() && plan4Left.cartesianCount == 0,
+        "4-table DP left-deep plan must be valid with 0 cartesian products");
+  check(plan4Bushy.totalCost <= plan4Left.totalCost + 1e-6,
+        "bushy DP cost must be <= left-deep DP cost");
+
+  // 3. 8-table connected join graph (exercises > maxJoinSearchInputs=6 up to 10!)
+  std::vector<opt::JoinRelation> rels8;
+  std::vector<opt::JoinEdge> edges8;
+  for (std::size_t i = 0; i < 8; ++i) {
+    rels8.push_back(makeRel("t" + std::to_string(i),
+                            static_cast<double>(100 * (i + 1)),
+                            48.0,
+                            {{"k", static_cast<double>(50 * (i + 1))}}));
+    if (i > 0) edges8.push_back({i - 1, i, "k", "k", 0.0});
+  }
+  const auto plan8 = opt::solveJoinOrderDP(rels8, edges8, {}, false);
+  check(plan8.valid() && plan8.cartesianCount == 0 && plan8.relationOrder.size() == 8,
+        "8-table connected DP plan must succeed with 0 cartesian products");
+
+  // 4. Disconnected graph flags cartesianCount > 0; out-of-range sizes return invalid
+  const auto cartPlan = opt::solveJoinOrderDP(rels4, {edges4[0]}, {}, false);
+  check(cartPlan.valid() && cartPlan.cartesianCount == 2,
+        "disconnected 4-table graph with 1 edge must report 2 cartesian joins");
+  check(!opt::solveJoinOrderDP({rels4[0]}, {}, {}, false).valid(),
+        "single relation must return invalid JoinOrderPlan");
+  std::vector<opt::JoinRelation> rels11(11, rels4[2]);
+  check(!opt::solveJoinOrderDP(rels11, {}, {}, false).valid(),
+        ">10 relations must return invalid JoinOrderPlan");
+}
+
 } // namespace
 
 int main() {
@@ -322,6 +630,9 @@ int main() {
   testFeedbackLoopCalibratesOptimizer();
   testUnifiedPlanSqlModes();
   testPureRexIrHelpers();
+  testCardinalityMisestimates();
+  testAntiPatternRewritePipeline();
+  testCostModelStatsAndDpJoinOrder();
   if (failures > 0) {
     std::cerr << failures << " explain feedback test failure(s)\n";
     return EXIT_FAILURE;

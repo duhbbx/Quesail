@@ -27,11 +27,45 @@ struct JoinCardinalityFeedback {
   std::string liveJoinAlgorithm;
 };
 
+struct CardinalityMisestimate {
+  std::string object;
+  std::string nodeType;
+  double estimatedRows = 0.0;
+  double actualRows = 0.0;
+  double ratio = 1.0;
+  bool underestimated = true;
+  bool isJoin = false;
+  std::string recommendation;
+};
+
+enum class AntiPatternKind {
+  NonSargablePredicate,
+  SelectStar,
+  NullableNotInSubquery,
+  LeadingWildcardLike,
+  CrossColumnOr,
+  DeepOffset,
+  RedundantDistinctOnKey
+};
+
+struct RewritePatchSuggestion {
+  AntiPatternKind kind = AntiPatternKind::SelectStar;
+  std::string ruleCode;
+  std::string title;
+  std::string rationale;
+  std::size_t byteBegin = 0;
+  std::size_t byteEnd = 0;
+  std::string originalText;
+  std::string replacementSql;
+  bool safeAutoFix = false;
+};
+
 struct ExplainFeedback {
   compiler::Dialect dialect = compiler::Dialect::PostgreSQL;
   bool hasActualStats = false;
   std::vector<TableCardinalityFeedback> tables;
   std::vector<JoinCardinalityFeedback> joins;
+  std::vector<CardinalityMisestimate> misestimates;
   double globalSelectivityCalibration = 1.0;
   std::string provenance;
 };

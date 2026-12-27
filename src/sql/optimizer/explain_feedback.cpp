@@ -123,7 +123,75 @@ ExplainFeedback extractExplainFeedback(
   fb.provenance = fb.hasActualStats
                       ? "calibrated from live EXPLAIN ANALYZE actual rows"
                       : "calibrated from live EXPLAIN estimated rows";
+  fb.misestimates = detectCardinalityMisestimates(fb, 10.0);
   return fb;
+}
+
+std::vector<CardinalityMisestimate> detectCardinalityMisestimates(
+    const ExplainFeedback &feedback,
+    double thresholdRatio) {
+  std::vector<CardinalityMisestimate> out;
+  const double threshold = (std::isfinite(thresholdRatio) && thresholdRatio > 1.0)
+                               ? thresholdRatio
+                               : 10.0;
+
+  for (const auto &tf : feedback.tables) {
+    if (!tf.hasActualRows) continue;
+    const double est = std::max(1.0, tf.estimatedRows);
+    const double act = std::max(1.0, tf.observedOutputRows);
+    const bool under = act >= est;
+    const double ratio = under ? (act / est) : (est / act);
+    if (ratio > threshold) {
+      CardinalityMisestimate m;
+      m.object = tf.tableName;
+      m.nodeType = tf.indexUsed.empty() ? "Scan" : ("Index Scan (" + tf.indexUsed + ")");
+      m.estimatedRows = tf.estimatedRows;
+      m.actualRows = tf.observedOutputRows;
+      m.ratio = ratio;
+      m.underestimated = under;
+      m.isJoin = false;
+      m.recommendation =
+          under
+              ? ("Cardinality underestimated on " + tf.tableName +
+                 "; run ANALYZE " + tf.tableName +
+                 " and check skewed values or missing histograms.")
+              : ("Cardinality overestimated on " + tf.tableName +
+                 "; refresh table statistics with ANALYZE " + tf.tableName + ".");
+      out.push_back(std::move(m));
+    }
+  }
+
+  for (const auto &jf : feedback.joins) {
+    if (!jf.hasActualRows) continue;
+    const double est = std::max(1.0, jf.estimatedRows);
+    const double act = std::max(1.0, jf.observedRows);
+    const bool under = act >= est;
+    const double ratio = under ? (act / est) : (est / act);
+    if (ratio > threshold) {
+      CardinalityMisestimate m;
+      std::string joined;
+      for (std::size_t i = 0; i < jf.tables.size(); ++i) {
+        if (i > 0) joined += ", ";
+        joined += jf.tables[i];
+      }
+      m.object = std::move(joined);
+      m.nodeType = jf.liveJoinAlgorithm.empty() ? "Join" : jf.liveJoinAlgorithm;
+      m.estimatedRows = jf.estimatedRows;
+      m.actualRows = jf.observedRows;
+      m.ratio = ratio;
+      m.underestimated = under;
+      m.isJoin = true;
+      m.recommendation =
+          "Join cardinality misestimate across (" + m.object +
+          "); consider extended multi-column statistics, updated NDV, or verifying join skew.";
+      out.push_back(std::move(m));
+    }
+  }
+
+  std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) {
+    return a.ratio > b.ratio;
+  });
+  return out;
 }
 
 MemoryStatistics applyFeedbackToStatistics(

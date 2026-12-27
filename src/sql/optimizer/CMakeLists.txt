@@ -88,6 +88,7 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     plan_sql.cpp
     plan_compare.cpp
     explain_feedback.cpp
+    explain_antipatterns.cpp
     equivalence_verifier.cpp
     virtual_index_advisor.cpp
 )

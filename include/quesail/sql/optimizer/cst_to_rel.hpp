@@ -10,15 +10,29 @@
 
 namespace quesail::sql::optimizer {
 
+struct CstRelProvenance {
+  RelId relId = 0;
+  RelKind relKind = RelKind::Values;
+  cst::SyntaxKind cstKind = cst::SyntaxKind::Statement;
+  compiler::SourceRange range{};
+};
+
 struct CstToRelResult {
   LogicalPlan plan;
   bool loweredFromCst = false;
   std::vector<std::string> scanTables;
   std::vector<std::string> diagnostics;
+  compiler::StatementKind statementKind = compiler::StatementKind::Select;
+  std::vector<std::string> cteNames;
+  bool hasRecursiveCte = false;
+  bool hasWindow = false;
+  bool hasSetOperation = false;
+  std::vector<CstRelProvenance> provenance;
 };
 
-// Lowers a SELECT statement directly from an existing lossless Green CST
-// into RelNode + RexArena without constructing ASTContext or ModelProgram.
+// Lowers a SELECT, WITH / WITH RECURSIVE, set-operation, window, or DML
+// (INSERT / UPDATE / DELETE) statement from a lossless Green CST into
+// RelNode + RexArena while preserving byte-range provenance back to CST nodes.
 CstToRelResult lowerCstToRel(const cst::GreenNode &root,
                              std::string_view source,
                              compiler::Dialect dialect,

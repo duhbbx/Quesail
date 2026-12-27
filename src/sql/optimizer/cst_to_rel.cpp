@@ -48,17 +48,374 @@ void collectMissingDiagnostics(cst::SyntaxRef ref, std::vector<std::string> &out
 void collectScanTables(const LogicalPlan &plan, std::vector<std::string> &out) {
   for (std::size_t i = 1; i < plan.nodes.size(); ++i) {
     const auto &n = plan.nodes[i];
-    if (n.kind != RelKind::Scan || !n.table || n.query == 0 ||
-        n.query > plan.program.queries.size()) {
+    if ((n.kind != RelKind::Scan && n.kind != RelKind::Modify) || !n.table ||
+        n.query == 0 || n.query > plan.program.queries.size()) {
       continue;
     }
     const auto &q = plan.program.queries[n.query - 1];
     if (*n.table >= q.tables.size()) continue;
     const auto &t = q.tables[*n.table];
     if (!t.name.empty()) {
-      out.push_back(t.name.back());
+      const std::string &name = t.name.back();
+      if (std::find(out.begin(), out.end(), name) == out.end()) {
+        out.push_back(name);
+      }
     }
   }
+}
+
+struct CstClauseInfo {
+  compiler::StatementKind stmtKind = compiler::StatementKind::Select;
+  compiler::SourceRange statementRange{};
+  std::vector<std::string> cteNames;
+  std::vector<compiler::SourceRange> cteRanges;
+  bool hasRecursiveCte = false;
+  bool hasWindow = false;
+  bool hasSetOperation = false;
+  std::vector<std::pair<cst::SyntaxKind, compiler::SourceRange>> clauseRanges;
+  std::string dmlTargetTable;
+  compiler::SourceRange dmlTargetRange{};
+  compiler::SourceRange whereRange{};
+  compiler::SourceRange valuesRange{};
+  std::size_t valuesRowCount = 0;
+};
+
+bool validRange(const compiler::SourceRange &r, std::size_t sourceLen) noexcept {
+  return r.end > r.begin && r.end <= sourceLen;
+}
+
+void inspectCstClauses(cst::SyntaxRef ref,
+                       std::string_view source,
+                       CstClauseInfo &info,
+                       std::size_t depth = 0) {
+  if (!ref || depth > 96) return;
+  if (!ref.isNode()) return;
+
+  const auto k = ref.kind();
+  const auto range = ref.textRange();
+  const compiler::SourceRange sr{range.begin, range.end};
+
+  if (k == cst::SyntaxKind::Statement && !validRange(info.statementRange, source.size()) &&
+      validRange(sr, source.size())) {
+    info.statementRange = sr;
+  }
+
+  switch (k) {
+  case cst::SyntaxKind::WithClause:
+    info.clauseRanges.emplace_back(k, sr);
+    for (const auto ch : ref.children()) {
+      if (ch.isToken() && ch.greenToken() &&
+          ch.greenToken()->tokenKind == TokenKind::Word &&
+          eqAsciiUpper(ch.text(), "RECURSIVE")) {
+        info.hasRecursiveCte = true;
+      }
+    }
+    break;
+  case cst::SyntaxKind::CteDefinition: {
+    info.cteRanges.push_back(sr);
+    for (const auto ch : ref.children()) {
+      if (ch.isToken() && ch.greenToken() &&
+          ch.greenToken()->tokenKind == TokenKind::Word) {
+        if (eqAsciiUpper(ch.text(), "AS") || eqAsciiUpper(ch.text(), "NOT") ||
+            eqAsciiUpper(ch.text(), "MATERIALIZED")) {
+          break;
+        }
+        info.cteNames.push_back(std::string(ch.text()));
+        break;
+      }
+      if (ch.isNode() && ch.kind() == cst::SyntaxKind::QualifiedName) {
+        info.cteNames.push_back(std::string(ch.text()));
+        break;
+      }
+    }
+    break;
+  }
+  case cst::SyntaxKind::InsertClause:
+    if (info.stmtKind == compiler::StatementKind::Select) {
+      info.stmtKind = compiler::StatementKind::Insert;
+    }
+    info.clauseRanges.emplace_back(k, sr);
+    break;
+  case cst::SyntaxKind::UpdateClause:
+    if (info.stmtKind == compiler::StatementKind::Select) {
+      info.stmtKind = compiler::StatementKind::Update;
+    }
+    info.clauseRanges.emplace_back(k, sr);
+    break;
+  case cst::SyntaxKind::DeleteClause:
+    if (info.stmtKind == compiler::StatementKind::Select) {
+      info.stmtKind = compiler::StatementKind::Delete;
+    }
+    info.clauseRanges.emplace_back(k, sr);
+    break;
+  case cst::SyntaxKind::OverClause:
+    info.hasWindow = true;
+    info.clauseRanges.emplace_back(k, sr);
+    break;
+  case cst::SyntaxKind::SetOperationClause:
+    info.hasSetOperation = true;
+    info.clauseRanges.emplace_back(k, sr);
+    break;
+  case cst::SyntaxKind::SelectClause:
+  case cst::SyntaxKind::FromClause:
+  case cst::SyntaxKind::JoinClause:
+  case cst::SyntaxKind::GroupByClause:
+  case cst::SyntaxKind::HavingClause:
+  case cst::SyntaxKind::OrderByClause:
+  case cst::SyntaxKind::LimitClause:
+  case cst::SyntaxKind::SetClause:
+    info.clauseRanges.emplace_back(k, sr);
+    break;
+  case cst::SyntaxKind::WhereClause:
+    if (!validRange(info.whereRange, source.size())) info.whereRange = sr;
+    info.clauseRanges.emplace_back(k, sr);
+    break;
+  case cst::SyntaxKind::ValuesClause: {
+    if (!validRange(info.valuesRange, source.size())) info.valuesRange = sr;
+    info.clauseRanges.emplace_back(k, sr);
+    std::size_t rows = 0;
+    for (const auto ch : ref.children()) {
+      if (ch.isNode() && ch.kind() == cst::SyntaxKind::ParenthesizedGroup) {
+        ++rows;
+      }
+    }
+    if (rows > 0) info.valuesRowCount = std::max(info.valuesRowCount, rows);
+    break;
+  }
+  default:
+    break;
+  }
+
+  for (const auto ch : ref.children()) {
+    if (ch.isNode()) inspectCstClauses(ch, source, info, depth + 1);
+  }
+}
+
+void extractDmlTargetFromTokens(const cst::GreenNode &root,
+                                std::string_view source,
+                                CstClauseInfo &info) {
+  struct Tok {
+    TokenKind kind;
+    std::string_view text;
+    compiler::SourceRange range;
+  };
+  std::vector<Tok> toks;
+  const auto walk = [&](auto &&self, cst::SyntaxRef ref) -> void {
+    if (!ref) return;
+    if (ref.isToken()) {
+      const auto *gt = ref.greenToken();
+      if (!gt || gt->tokenKind == TokenKind::Comment || gt->tokenKind == TokenKind::End) return;
+      const auto r = ref.textRange();
+      toks.push_back({gt->tokenKind, ref.text(), {r.begin, r.end}});
+      return;
+    }
+    for (const auto ch : ref.children()) self(self, ch);
+  };
+  walk(walk, cst::SyntaxRef::root(&root, source));
+
+  for (std::size_t i = 0; i < toks.size(); ++i) {
+    if (toks[i].kind != TokenKind::Word) continue;
+    if (info.stmtKind == compiler::StatementKind::Insert && eqAsciiUpper(toks[i].text, "INTO")) {
+      std::size_t j = i + 1;
+      while (j < toks.size() && toks[j].kind == TokenKind::Word &&
+             (eqAsciiUpper(toks[j].text, "OR") || eqAsciiUpper(toks[j].text, "IGNORE") ||
+              eqAsciiUpper(toks[j].text, "REPLACE"))) {
+        ++j;
+      }
+      if (j < toks.size() && toks[j].kind == TokenKind::Word) {
+        std::size_t last = j;
+        while (last + 2 < toks.size() && toks[last + 1].text == "." &&
+               toks[last + 2].kind == TokenKind::Word) {
+          last += 2;
+        }
+        info.dmlTargetTable = std::string(toks[last].text);
+        info.dmlTargetRange = {toks[j].range.begin, toks[last].range.end};
+        return;
+      }
+    } else if (info.stmtKind == compiler::StatementKind::Update &&
+               eqAsciiUpper(toks[i].text, "UPDATE")) {
+      std::size_t j = i + 1;
+      while (j < toks.size() && toks[j].kind == TokenKind::Word &&
+             eqAsciiUpper(toks[j].text, "ONLY")) {
+        ++j;
+      }
+      if (j < toks.size() && toks[j].kind == TokenKind::Word) {
+        std::size_t last = j;
+        while (last + 2 < toks.size() && toks[last + 1].text == "." &&
+               toks[last + 2].kind == TokenKind::Word) {
+          last += 2;
+        }
+        info.dmlTargetTable = std::string(toks[last].text);
+        info.dmlTargetRange = {toks[j].range.begin, toks[last].range.end};
+        return;
+      }
+    } else if (info.stmtKind == compiler::StatementKind::Delete &&
+               eqAsciiUpper(toks[i].text, "FROM")) {
+      std::size_t j = i + 1;
+      while (j < toks.size() && toks[j].kind == TokenKind::Word &&
+             eqAsciiUpper(toks[j].text, "ONLY")) {
+        ++j;
+      }
+      if (j < toks.size() && toks[j].kind == TokenKind::Word) {
+        std::size_t last = j;
+        while (last + 2 < toks.size() && toks[last + 1].text == "." &&
+               toks[last + 2].kind == TokenKind::Word) {
+          last += 2;
+        }
+        info.dmlTargetTable = std::string(toks[last].text);
+        info.dmlTargetRange = {toks[j].range.begin, toks[last].range.end};
+        return;
+      }
+    }
+  }
+}
+
+cst::SyntaxKind defaultCstKindForRel(RelKind rk, compiler::StatementKind stmtKind) noexcept {
+  switch (rk) {
+  case RelKind::Scan:
+    return stmtKind == compiler::StatementKind::Select ? cst::SyntaxKind::FromClause
+                                                       : cst::SyntaxKind::Statement;
+  case RelKind::Filter:
+    return cst::SyntaxKind::WhereClause;
+  case RelKind::Join:
+    return cst::SyntaxKind::JoinClause;
+  case RelKind::SetOperation:
+  case RelKind::RepeatUnion:
+    return cst::SyntaxKind::SetOperationClause;
+  case RelKind::Aggregate:
+    return cst::SyntaxKind::GroupByClause;
+  case RelKind::Project:
+    return cst::SyntaxKind::SelectClause;
+  case RelKind::Sort:
+    return cst::SyntaxKind::OrderByClause;
+  case RelKind::Limit:
+    return cst::SyntaxKind::LimitClause;
+  case RelKind::Window:
+    return cst::SyntaxKind::OverClause;
+  case RelKind::Subquery:
+    return cst::SyntaxKind::CteDefinition;
+  case RelKind::Values:
+    return cst::SyntaxKind::ValuesClause;
+  case RelKind::Modify:
+    if (stmtKind == compiler::StatementKind::Insert) return cst::SyntaxKind::InsertClause;
+    if (stmtKind == compiler::StatementKind::Update) return cst::SyntaxKind::UpdateClause;
+    if (stmtKind == compiler::StatementKind::Delete) return cst::SyntaxKind::DeleteClause;
+    return cst::SyntaxKind::Statement;
+  default:
+    return cst::SyntaxKind::Statement;
+  }
+}
+
+compiler::SourceRange findBestClauseRange(const CstClauseInfo &info,
+                                          cst::SyntaxKind preferred,
+                                          std::size_t sourceLen) {
+  for (const auto &entry : info.clauseRanges) {
+    if (entry.first == preferred && validRange(entry.second, sourceLen)) {
+      return entry.second;
+    }
+  }
+  if (validRange(info.statementRange, sourceLen)) return info.statementRange;
+  return {0, sourceLen};
+}
+
+void attachProvenance(CstToRelResult &result,
+                      const CstClauseInfo &info,
+                      std::string_view source) {
+  result.statementKind = info.stmtKind;
+  result.cteNames = info.cteNames;
+  result.hasRecursiveCte = info.hasRecursiveCte;
+  result.hasWindow = info.hasWindow;
+  result.hasSetOperation = info.hasSetOperation;
+  result.provenance.clear();
+  for (std::size_t i = 1; i < result.plan.nodes.size(); ++i) {
+    auto &node = result.plan.nodes[i];
+    const cst::SyntaxKind ck = defaultCstKindForRel(node.kind, info.stmtKind);
+    compiler::SourceRange range = node.origin;
+    if (!validRange(range, source.size())) {
+      range = findBestClauseRange(info, ck, source.size());
+      node.origin = range;
+    }
+    CstRelProvenance prov;
+    prov.relId = static_cast<RelId>(i);
+    prov.relKind = node.kind;
+    prov.cstKind = ck;
+    prov.range = range;
+    result.provenance.push_back(prov);
+  }
+}
+
+bool tryDirectDmlFromCst(const cst::GreenNode &root,
+                         std::string_view source,
+                         Dialect dialect,
+                         const CstClauseInfo &info,
+                         CstToRelResult &result) {
+  if (info.stmtKind != compiler::StatementKind::Insert &&
+      info.stmtKind != compiler::StatementKind::Update &&
+      info.stmtKind != compiler::StatementKind::Delete) {
+    return false;
+  }
+  if (info.dmlTargetTable.empty()) return false;
+
+  LogicalPlan plan;
+  plan.program.sourceDialect = dialect;
+  plan.nodes.emplace_back(); // slot 0 reserved
+
+  compiler::ModelSelect q;
+  q.id = 1;
+  q.kind = info.stmtKind;
+  q.origin = validRange(info.statementRange, source.size())
+                 ? info.statementRange
+                 : compiler::SourceRange{0, source.size()};
+  compiler::ModelTable tbl;
+  tbl.name.push_back(info.dmlTargetTable);
+  q.tables.push_back(std::move(tbl));
+  q.targetTable = 0;
+  plan.program.queries.push_back(std::move(q));
+  plan.program.roots.push_back(1);
+
+  RelId inputId = 0;
+  if (info.stmtKind == compiler::StatementKind::Insert) {
+    RelNode vals;
+    vals.kind = RelKind::Values;
+    vals.query = 1;
+    vals.valueCount = std::max<std::size_t>(1, info.valuesRowCount);
+    vals.origin = validRange(info.valuesRange, source.size()) ? info.valuesRange : plan.program.queries[0].origin;
+    inputId = static_cast<RelId>(plan.nodes.size());
+    plan.nodes.push_back(std::move(vals));
+  } else {
+    RelNode scan;
+    scan.kind = RelKind::Scan;
+    scan.query = 1;
+    scan.table = 0;
+    scan.origin = validRange(info.dmlTargetRange, source.size()) ? info.dmlTargetRange : plan.program.queries[0].origin;
+    inputId = static_cast<RelId>(plan.nodes.size());
+    plan.nodes.push_back(std::move(scan));
+    if (validRange(info.whereRange, source.size())) {
+      RelNode flt;
+      flt.kind = RelKind::Filter;
+      flt.query = 1;
+      flt.inputs = {inputId};
+      flt.origin = info.whereRange;
+      inputId = static_cast<RelId>(plan.nodes.size());
+      plan.nodes.push_back(std::move(flt));
+    }
+  }
+
+  RelNode mod;
+  mod.kind = RelKind::Modify;
+  mod.query = 1;
+  mod.table = 0;
+  mod.inputs = {inputId};
+  mod.origin = findBestClauseRange(info, defaultCstKindForRel(RelKind::Modify, info.stmtKind), source.size());
+  plan.root = static_cast<RelId>(plan.nodes.size());
+  plan.nodes.push_back(std::move(mod));
+
+  result.plan = std::move(plan);
+  result.loweredFromCst = true;
+  result.scanTables = {info.dmlTargetTable};
+  result.diagnostics.clear();
+  (void)root;
+  return true;
 }
 
 std::string stripStrayCommasBeforeClause(const cst::GreenNode &root, std::string_view source) {
@@ -491,10 +848,23 @@ CstToRelResult lowerCstToRel(const cst::GreenNode &root,
                              const CatalogSnapshot *catalog) {
   CstToRelResult result;
   result.plan.program.sourceDialect = dialect;
-  collectMissingDiagnostics(cst::SyntaxRef::root(&root, source), result.diagnostics);
+  const cst::SyntaxRef rootRef = cst::SyntaxRef::root(&root, source);
+  collectMissingDiagnostics(rootRef, result.diagnostics);
+
+  CstClauseInfo info;
+  inspectCstClauses(rootRef, source, info);
+  if (info.stmtKind != compiler::StatementKind::Select) {
+    extractDmlTargetFromTokens(root, source, info);
+  }
+  result.statementKind = info.stmtKind;
+  result.cteNames = info.cteNames;
+  result.hasRecursiveCte = info.hasRecursiveCte;
+  result.hasWindow = info.hasWindow;
+  result.hasSetOperation = info.hasSetOperation;
 
   LanguageOptions opts;
   if (tryCompileAndPlan(source, dialect, catalog, opts, result)) {
+    attachProvenance(result, info, source);
     return result;
   }
 
@@ -502,11 +872,18 @@ CstToRelResult lowerCstToRel(const cst::GreenNode &root,
   const std::string repaired = stripStrayCommasBeforeClause(root, source);
   if (!repaired.empty() &&
       tryCompileAndPlan(repaired, dialect, catalog, opts, result)) {
+    attachProvenance(result, info, source);
+    return result;
+  }
+
+  // Direct CST lowering fallback for DML (INSERT / UPDATE / DELETE).
+  if (tryDirectDmlFromCst(root, source, dialect, info, result)) {
+    attachProvenance(result, info, source);
     return result;
   }
 
   if (result.diagnostics.empty()) {
-    result.diagnostics.push_back("no SELECT statement lowered from CST");
+    result.diagnostics.push_back("no SELECT or DML statement lowered from CST");
   }
   return result;
 }
