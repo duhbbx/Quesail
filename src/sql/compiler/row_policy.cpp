@@ -24,6 +24,7 @@ std::string_view rowPolicyRoleName(RowPolicyRoleKind role) {
 }
 
 ModelStatement Parser::rowPolicyStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::RowPolicyStatement, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::RowPolicy;
   auto policy = std::make_shared<ModelRowPolicy>();

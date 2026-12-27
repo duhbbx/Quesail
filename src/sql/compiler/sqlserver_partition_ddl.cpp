@@ -53,6 +53,10 @@ void Parser::sqlServerTablePlacement(ModelDdl &ddl) {
 }
 
 ModelStatement Parser::sqlServerPartitionDdl() {
+  const auto partKind = at("CREATE") ? cst::SyntaxKind::CreateClause
+                      : at("ALTER")  ? cst::SyntaxKind::AlterClause
+                                     : cst::SyntaxKind::DropClause;
+  CstSpanGuard stmtGuard(*this, partKind, current().range.begin);
   const auto begin = current().range.begin;
   const bool create = eat("CREATE");
   const bool alter = !create && eat("ALTER");

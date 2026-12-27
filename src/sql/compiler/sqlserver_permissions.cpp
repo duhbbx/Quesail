@@ -72,6 +72,10 @@ bool SQLServerParser::privilegeStatementAhead() const {
 }
 
 ModelStatement SQLServerParser::privilegeStatement() {
+  const auto permKind = at("GRANT") ? cst::SyntaxKind::GrantStatement
+                      : at("DENY")  ? cst::SyntaxKind::DenyStatement
+                                    : cst::SyntaxKind::RevokeStatement;
+  CstSpanGuard stmtGuard(*this, permKind, current().range.begin);
   ModelStatement statement;
   statement.kind = eat("GRANT") ? StatementKind::Grant : eat("DENY") ? StatementKind::Deny : StatementKind::Revoke;
   const bool revoke = statement.kind == StatementKind::Revoke;

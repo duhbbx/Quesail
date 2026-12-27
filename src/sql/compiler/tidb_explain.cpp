@@ -20,6 +20,7 @@ bool Parser::tiDbExplainAhead() const {
          queryAhead(1);
 }
 ModelStatement Parser::tiDbExplain() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   ModelStatement result;
   result.kind = StatementKind::Explain;
   auto &command = result.tiDbExplain.emplace();

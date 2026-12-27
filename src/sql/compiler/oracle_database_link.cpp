@@ -156,6 +156,7 @@ ModelOracleDatabaseLink::Identity Parser::oracleLinkIdentity(bool credential) {
 }
 
 ModelStatement Parser::oracleDatabaseLinkStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleDatabaseLinkStatement, current().range.begin);
   using Action = OracleDatabaseLinkAction;
   using Mode = OracleDatabaseLinkMode;
   ModelStatement statement;

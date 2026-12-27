@@ -16,6 +16,7 @@ std::string_view postgresStatisticsKindName(PostgresStatisticsKind kind) {
 }
 
 ModelStatement Parser::postgresStatisticsStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PostgresStatisticsStatement, current().range.begin);
   using Role = RowPolicyRoleKind;
   const bool create = eat("CREATE");
   const bool drop = !create && eat("DROP");

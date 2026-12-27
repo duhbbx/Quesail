@@ -46,6 +46,7 @@ QualifiedName Parser::sqlServerStatisticsName(std::size_t maximum) {
 }
 
 ModelStatement Parser::sqlServerUpdateStatistics() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::UpdateStatisticsStatement, current().range.begin);
   expect("UPDATE");
   expect("STATISTICS");
   ModelStatement statement;
@@ -83,6 +84,7 @@ ModelStatement Parser::sqlServerUpdateStatistics() {
 }
 
 ModelStatement Parser::sqlServerCreateStatistics() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::CreateStatisticsStatement, current().range.begin);
   expect("CREATE");
   expect("STATISTICS");
   ModelStatement statement;
@@ -127,6 +129,7 @@ ModelStatement Parser::sqlServerCreateStatistics() {
 }
 
 ModelStatement Parser::sqlServerDropStatistics() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DropStatisticsStatement, current().range.begin);
   expect("DROP");
   expect("STATISTICS");
   ModelStatement statement;

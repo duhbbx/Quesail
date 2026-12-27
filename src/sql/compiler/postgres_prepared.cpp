@@ -14,6 +14,7 @@ std::optional<std::size_t> postgresParameterOrdinal(std::string_view marker) {
 }
 
 ModelStatement Parser::postgresPrepared() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PreparedStatement, current().range.begin);
   ModelStatement result;
   result.kind = StatementKind::Prepared;
   auto &command = result.prepared.emplace();

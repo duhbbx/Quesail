@@ -80,6 +80,7 @@ bool postgresExtensionMembershipOnly(Action action) {
 }
 
 ModelStatement Parser::postgresExtensionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PostgresExtensionStatement, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::PostgresExtension;
   auto edit = std::make_shared<ModelPgExtension>();

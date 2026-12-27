@@ -7,6 +7,7 @@
 
 namespace quesail::sql::compiler {
 ModelStatement Parser::mysqlSignalStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::MySqlSignalStatement, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::MySqlSignal;
   auto signal = std::make_shared<MySqlSignalSpec>();

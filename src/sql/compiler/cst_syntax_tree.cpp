@@ -536,10 +536,12 @@ void IncrementalCstSession::reset(std::string sql) {
   for (const auto &c : green_->children) {
     if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) ++stmts;
   }
-  stats_ = {stmts, 0, stmts};
+  const std::size_t totalNodes = green_ ? countGreenNodes(*green_) : 0;
+  stats_ = {stmts, 0, stmts, 0, 0, 0, totalNodes};
 }
 
 IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
+  const std::shared_ptr<const GreenNode> prevRoot = green_;
   const std::size_t clampedBegin = std::min(change.range.begin, text_.size());
   const std::size_t clampedEnd = std::max(clampedBegin, std::min(change.range.end, text_.size()));
   const std::string oldText = text_;
@@ -592,7 +594,11 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
         if (candidateRoot && candidateRoot->toText() == text_) {
           green_ = std::move(candidateRoot);
           diagnostics_ = std::move(nextDiags);
-          stats_ = {1, 0, 1, spliced.reusedBlocks, spliced.reparsedBlocks};
+          const std::size_t totalNodes = countGreenNodes(*green_);
+          const std::size_t reusedNodes =
+              prevRoot ? countSharedGreenNodes(*prevRoot, *green_) : 0;
+          stats_ = {1, 0, 1, spliced.reusedBlocks, spliced.reparsedBlocks,
+                    reusedNodes, totalNodes};
           return stats_;
         }
       }
@@ -610,7 +616,8 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     for (const auto &c : green_->children) {
       if (std::holds_alternative<std::shared_ptr<const GreenNode>>(c)) ++stmts;
     }
-    stats_ = {stmts, 0, stmts};
+    const std::size_t totalNodes = green_ ? countGreenNodes(*green_) : 0;
+    stats_ = {stmts, 0, stmts, 0, 0, 0, totalNodes};
     return stats_;
   }
 
@@ -651,7 +658,11 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
     green_ = detail::assembleIncrementalScriptRoot(std::move(finalStmts), std::move(tail.eofToken),
                                                    std::move(tail.unattributedDiagnostics),
                                                    diagnostics_);
-    stats_ = {green_->children.size() - 1, oldStmts.size(), reparsedCount};
+    const std::size_t totalNodes = green_ ? countGreenNodes(*green_) : 0;
+    const std::size_t reusedNodes =
+        (prevRoot && green_) ? countSharedGreenNodes(*prevRoot, *green_) : 0;
+    stats_ = {green_->children.size() - 1, oldStmts.size(), reparsedCount, 0, 0,
+              reusedNodes, totalNodes};
     return stats_;
   }
 
@@ -703,10 +714,17 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
 
       green_ = detail::assembleIncrementalScriptRoot(std::move(finalStmts), std::move(finalEof),
                                                      std::move(tailDiags), diagnostics_);
+      const std::size_t totalNodes = green_ ? countGreenNodes(*green_) : 0;
+      const std::size_t reusedNodes =
+          (prevRoot && green_) ? countSharedGreenNodes(*prevRoot, *green_) : 0;
       stats_ = {
           prefixCount + mid.statements.size() + suffixCount,
           prefixCount + suffixCount,
-          mid.statements.size()};
+          mid.statements.size(),
+          0,
+          0,
+          reusedNodes,
+          totalNodes};
       return stats_;
     }
 

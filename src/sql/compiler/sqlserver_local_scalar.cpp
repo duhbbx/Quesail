@@ -109,6 +109,7 @@ ExprId Parser::sqlServerXmlModifyArgument(std::optional<SourceRange> receiver) {
   return argument;
 }
 ModelStatement Parser::sqlServerScalarStatement() {
+  CstSpanGuard stmtGuard(*this, at("DECLARE") ? cst::SyntaxKind::SqlServerDeclareScalarStatement : cst::SyntaxKind::SqlServerAssignScalarStatement, current().range.begin);
   ModelStatement statement;
   const auto value = [&] {
     const auto expressionId = expression();

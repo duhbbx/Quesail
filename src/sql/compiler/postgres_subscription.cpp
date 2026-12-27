@@ -129,6 +129,7 @@ ModelStatement Parser::defaultPostgresSubscriptionStatement() {
 }
 
 ModelStatement PostgreSQLParser::postgresSubscriptionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PostgresSubscriptionStatement, current().range.begin);
   const auto begin = current().range.begin;
   if (!context_.options.postgresAtLeast(10))
     fail("logical replication subscriptions require PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);

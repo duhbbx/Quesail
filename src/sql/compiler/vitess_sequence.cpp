@@ -12,6 +12,7 @@ bool VitessParser::specializedSelect(ModelStatement &query) {
   const auto cache = at("SQL_CACHE", 1) ? Cache::Cache : at("SQL_NO_CACHE", 1) ? Cache::NoCache : Cache::Default;
   if (!at("NEXT", cache == Cache::Default ? 1 : 2)) return false;
   const auto begin = take().range.begin;
+  CstSpanGuard selectGuard(*this, cst::SyntaxKind::SelectClause, begin);
   if (cache != Cache::Default) take();
   const auto next = take();
   auto command = std::make_shared<VitessSequenceRead>();

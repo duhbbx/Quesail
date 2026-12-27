@@ -60,6 +60,7 @@ std::optional<std::string> validateOracleCompilerSetting(const OracleSessionSett
   return "unsupported Oracle PL/SQL compiler parameter: " + parameter;
 }
 ModelStatement Parser::oracleRoutineAlter() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::AlterClause, current().range.begin);
   const bool dameng = context_.options.extension == SqlExtension::Dameng;
   const bool damengTrigger = dameng && at("TRIGGER", 1);
   if (context_.options.extension != SqlExtension::None && !dameng)

@@ -33,6 +33,10 @@ std::uint64_t Parser::mySqlStorageParameter(bool size) {
 }
 
 ModelStatement Parser::mySqlInnoDbTablespace() {
+  const auto tblKind = at("CREATE") ? cst::SyntaxKind::CreateClause
+                     : at("ALTER")  ? cst::SyntaxKind::AlterClause
+                                    : cst::SyntaxKind::DropClause;
+  CstSpanGuard stmtGuard(*this, tblKind, current().range.begin);
   const auto begin = current().range.begin;
   const bool create = eat("CREATE");
   const bool alter = !create && eat("ALTER");

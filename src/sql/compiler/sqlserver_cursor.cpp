@@ -19,6 +19,7 @@ bool Parser::sqlServerCursorAhead() const {
 }
 
 ModelStatement Parser::sqlServerCursor() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::CursorStatement, current().range.begin);
   using Action = SqlServerCursorAction;
   using Scroll = SqlServerCursorScroll;
   using Kind = SqlServerCursorStorage;

@@ -1094,6 +1094,68 @@ int main() {
         FG_REQUIRE(findKind(findKind, *cst.green, SyntaxKind::CreateTableClause));
       }
     }
+    // 7. First-class zero-width SyntaxKind::MissingToken carries expected token text.
+    {
+      auto findMissingTokens = [](const GreenNode &root) {
+        std::vector<std::pair<std::size_t, std::shared_ptr<const GreenToken>>> out;
+        auto walk = [&](const auto &self, const GreenNode &n, std::size_t off) -> void {
+          std::size_t cur = off;
+          for (const auto &ch : n.children) {
+            if (const auto *tp = std::get_if<std::shared_ptr<const GreenToken>>(&ch)) {
+              if (*tp) {
+                if ((*tp)->kind == SyntaxKind::MissingToken) {
+                  out.emplace_back(cur, *tp);
+                }
+                cur += (*tp)->widthBytes();
+              }
+            } else if (const auto *np = std::get_if<std::shared_ptr<const GreenNode>>(&ch)) {
+              if (*np) {
+                self(self, **np, cur);
+                cur += (*np)->widthBytes;
+              }
+            }
+          }
+        };
+        walk(walk, root, 0);
+        return out;
+      };
+
+      const std::string truncSelect = "SELECT a FROM users WHERE x =";
+      ParserCstEventRecorder rec;
+      auto comp = compiler::parseSyntaxWithCstEvents(Dialect::PostgreSQL, truncSelect, {}, &rec);
+      FG_REQUIRE(comp != nullptr && !comp->syntaxValid);
+      FG_REQUIRE(!rec.missingSites().empty());
+      const std::string expectedLabel = rec.missingSites().front().expected;
+      auto cst = buildGreenCstFromParserEvents(Dialect::PostgreSQL, truncSelect, *comp, rec);
+      FG_REQUIRE(cst.green != nullptr && cst.green->toText() == truncSelect);
+      FG_REQUIRE(cst.green->hasErrors);
+      const auto found = findMissingTokens(*cst.green);
+      FG_REQUIRE(!found.empty());
+      FG_REQUIRE(found.front().second->kind == SyntaxKind::MissingToken);
+      FG_REQUIRE(found.front().second->tokenKind == compiler::TokenKind::End);
+      FG_REQUIRE(found.front().second->text.empty());
+      FG_REQUIRE(found.front().second->widthBytes() == 0);
+      FG_REQUIRE(found.front().second->hasError);
+      FG_REQUIRE(found.front().second->value == expectedLabel);
+      FG_REQUIRE(found.front().first == truncSelect.size());
+
+      // Verify exact byte position and expected token for a recorded missing site.
+      const std::string midSql = "SELECT a FROM  WHERE b = 1;";
+      ParserCstEventRecorder rec2;
+      rec2.recordMissing("table_name", {14, 14});
+      auto cst2 = buildGreenCstFromParserEvents(Dialect::PostgreSQL, midSql, rec2);
+      FG_REQUIRE(cst2.green != nullptr && cst2.green->toText() == midSql);
+      FG_REQUIRE(cst2.green->hasErrors);
+      const auto found2 = findMissingTokens(*cst2.green);
+      FG_REQUIRE(found2.size() == 1);
+      FG_REQUIRE(found2[0].second->kind == SyntaxKind::MissingToken);
+      FG_REQUIRE(found2[0].second->tokenKind == compiler::TokenKind::End);
+      FG_REQUIRE(found2[0].second->text.empty());
+      FG_REQUIRE(found2[0].second->hasError);
+      FG_REQUIRE(found2[0].second->value == "table_name");
+      FG_REQUIRE(found2[0].first == 13);
+      FG_REQUIRE(std::string_view(syntaxKindName(SyntaxKind::MissingToken)) == "MissingToken");
+    }
   }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;

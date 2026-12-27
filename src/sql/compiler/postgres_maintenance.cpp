@@ -172,6 +172,11 @@ ModelStatement Parser::defaultPostgresMaintenanceStatement() {
   fail("PostgreSQL maintenance requires the native PostgreSQL frontend", DiagnosticCode::UnsupportedSyntax);
 }
 ModelStatement PostgreSQLParser::postgresMaintenanceStatement() {
+  const auto stmtKind = at("REINDEX") ? cst::SyntaxKind::PostgresReindexStatement
+                      : at("CLUSTER") ? cst::SyntaxKind::PostgresClusterStatement
+                      : at("REPACK")  ? cst::SyntaxKind::PostgresRepackStatement
+                                      : cst::SyntaxKind::PostgresWalWaitStatement;
+  CstSpanGuard stmtGuard(*this, stmtKind, current().range.begin);
   if (at("REINDEX")) return reindexStatement();
   if (at("CLUSTER")) return clusterStatement();
   const bool repack = at("REPACK");

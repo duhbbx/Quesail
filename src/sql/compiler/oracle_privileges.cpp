@@ -64,6 +64,7 @@ bool OracleParser::privilegeStatementAhead() const {
 }
 
 ModelStatement OracleParser::privilegeStatement() {
+  CstSpanGuard stmtGuard(*this, at("REVOKE") ? cst::SyntaxKind::RevokeStatement : cst::SyntaxKind::GrantStatement, current().range.begin);
   ModelStatement statement;
   const bool revoke = eat("REVOKE");
   if (!revoke) expect("GRANT");

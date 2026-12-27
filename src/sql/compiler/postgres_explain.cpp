@@ -32,6 +32,7 @@ bool PostgresExplain::enabled(PgExplainOptionKind kind) const {
 }
 
 ModelStatement Parser::postgresExplain() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   expect("EXPLAIN");
   ModelStatement result;
   result.kind = StatementKind::Explain;

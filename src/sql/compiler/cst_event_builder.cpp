@@ -224,7 +224,10 @@ CstParseResult buildGreenTreeFromEvents(
       d.message = ev.text.empty() ? "missing expected token" : ("expected " + ev.text);
       topDiagnostics.push_back(d);
       compiler::Diagnostic rel = toStmtRel(d);
-      auto missingNode = GreenNode::make(SyntaxKind::Missing, {}, {rel}, true, false, false);
+      auto missingTok = GreenToken::make(SyntaxKind::MissingToken, compiler::TokenKind::End,
+                                         "", ev.text, {}, {}, /*hasError=*/true);
+      auto missingNode = GreenNode::make(SyntaxKind::Missing, {std::move(missingTok)}, {rel},
+                                         true, false, false);
       attachChild(std::move(missingNode), true, {rel});
       break;
     }
@@ -305,7 +308,7 @@ void flattenGreenTokens(const std::shared_ptr<const GreenNode> &node,
   for (const auto &ch : node->children) {
     if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
       const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
-      if (tk) out.push_back(tk);
+      if (tk && tk->kind != SyntaxKind::MissingToken) out.push_back(tk);
     } else {
       flattenGreenTokens(std::get<std::shared_ptr<const GreenNode>>(ch), out);
     }

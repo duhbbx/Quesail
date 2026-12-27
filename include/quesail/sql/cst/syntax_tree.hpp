@@ -120,6 +120,7 @@ struct GreenCacheStats;
   /* Recovery & placeholders */ \
   X(ErrorNode, 10, "Error") \
   X(Missing, 11, "Missing") \
+  X(MissingToken, 11, "MissingToken") \
   /* === Pure-CST Wave 1: Fine-grained core query clauses & items === */ \
   X(TableSourceNode, 3, "TABLE SOURCE") \
   X(TableAliasClause, 4, "ALIAS") \
@@ -523,6 +524,8 @@ struct IncrementalCstStats {
   std::size_t reparsedSubtrees = 0;
   std::size_t reusedInnerBlocks = 0;
   std::size_t reparsedInnerBlocks = 0;
+  std::size_t reusedNodeCount = 0;
+  std::size_t totalNodeCount = 0;
 };
 
 /**

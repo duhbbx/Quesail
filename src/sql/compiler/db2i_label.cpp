@@ -8,6 +8,7 @@
 namespace quesail::sql::compiler {
 
 ModelStatement Db2iParser::labelStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::CommentStatement, current().range.begin);
   auto label = std::make_shared<ModelDb2iLabel>();
   label->origin.begin = current().range.begin;
   expect("LABEL");

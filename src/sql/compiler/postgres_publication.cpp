@@ -125,6 +125,7 @@ ModelStatement Parser::defaultPostgresPublicationStatement() {
 }
 
 ModelStatement PostgreSQLParser::postgresPublicationStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PostgresPublicationStatement, current().range.begin);
   const auto begin = current().range.begin;
   if (!context_.options.postgresAtLeast(10))
     fail("logical replication publications require PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);

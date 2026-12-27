@@ -73,6 +73,7 @@ std::optional<std::string> validateOracleSessionSetting(const OracleSessionSetti
 }
 
 ModelStatement Parser::oracleSessionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::OracleSessionStatement, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::OracleSession;
   expect("ALTER");

@@ -99,6 +99,7 @@ bool PostgreSQLParser::privilegeStatementAhead() const {
 }
 
 ModelStatement PostgreSQLParser::privilegeStatement() {
+  CstSpanGuard stmtGuard(*this, at("REVOKE") ? cst::SyntaxKind::RevokeStatement : cst::SyntaxKind::GrantStatement, current().range.begin);
   ModelStatement statement;
   const bool revoke = eat("REVOKE");
   if (!revoke) expect("GRANT");

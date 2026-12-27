@@ -18,6 +18,7 @@ const char *pgCursorDirectionName(PgCursorDirection direction) {
 }
 
 ModelStatement Parser::postgresCursor() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::CursorStatement, current().range.begin);
   ModelStatement result;
   result.kind = StatementKind::Cursor;
   ModelPgCursor cursor;

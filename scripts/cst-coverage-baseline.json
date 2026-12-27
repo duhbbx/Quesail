@@ -3,5 +3,5 @@
   "max_lossless_mismatches": 0,
   "max_statements_without_node": 0,
   "max_root_bare_tokens": 0,
-  "min_fine_grained_coverage_pct": 96.85
+  "min_fine_grained_coverage_pct": 99.70
 }

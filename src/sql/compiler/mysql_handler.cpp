@@ -17,6 +17,7 @@ const char *mysqlHandlerAccess(MySqlHandlerAccess access) {
 }
 
 ModelStatement Parser::mysqlHandler() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::MySqlHandlerStatement, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::MySqlHandler;
   auto command = std::make_shared<ModelMySqlHandler>();

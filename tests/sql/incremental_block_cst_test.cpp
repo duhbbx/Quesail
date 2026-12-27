@@ -625,7 +625,78 @@ void testTwoClauseIncrementalSplice() {
     const auto st = session.applyEdit({{diff.oldBegin, diff.oldEnd}, diff.replacement});
     BLK_REQUIRE(session.text() == edited);
     BLK_REQUIRE(st.reusedInnerBlocks >= 1 || st.reusedSubtrees >= 1);
+    BLK_REQUIRE(st.reusedNodeCount > 0);
+    BLK_REQUIRE(st.totalNodeCount > st.reusedNodeCount);
     const auto full = parseSqlCst(Dialect::PostgreSQL, edited);
+    BLK_REQUIRE(full.green != nullptr);
+    BLK_REQUIRE(greenNodesEqual(*session.greenRoot(), *full.green));
+  }
+}
+
+void testThousandStatementScriptAndMultiClauseReuse() {
+  std::string script;
+  script.reserve(64000);
+  for (int i = 0; i < 1000; ++i) {
+    script += "SELECT id, name FROM tbl_" + std::to_string(i) +
+              " WHERE val = " + std::to_string(i) + ";\n";
+  }
+
+  const std::string needle = "WHERE val = 500;";
+  const std::size_t pos = script.find(needle);
+  BLK_REQUIRE(pos != std::string::npos);
+  const std::string replacement = "WHERE val = 999999;";
+  std::string edited = script;
+  edited.replace(pos, needle.size(), replacement);
+
+  // 1. IncrementalBlockCstEngine: > 99% GreenNode reuse across 1,000 statements.
+  {
+    IncrementalBlockCstEngine engine(Dialect::PostgreSQL, script);
+    const auto st = engine.applyEdit(pos, pos + needle.size(), replacement);
+    BLK_REQUIRE(!st.fellBackToFullReparse);
+    BLK_REQUIRE(st.reusedBlocks == 999);
+    BLK_REQUIRE(st.reparsedBlocks == 1);
+    BLK_REQUIRE(st.totalGreenNodes > 0);
+    BLK_REQUIRE(st.reusedGreenNodes > 0);
+    const double ratio = st.greenNodeReuseRatio();
+    std::cout << "1000-stmt block engine reuse: " << st.reusedGreenNodes << "/"
+              << st.totalGreenNodes << " (" << (ratio * 100.0) << "%)\n";
+    BLK_REQUIRE(ratio > 0.99);
+    assertMatchesFullParse(Dialect::PostgreSQL, engine, edited);
+  }
+
+  // 2. IncrementalCstSession: > 99% GreenNode reuse via reusedNodeCount / totalNodeCount.
+  {
+    IncrementalCstSession session(Dialect::PostgreSQL, script);
+    const auto st = session.applyEdit({{pos, pos + needle.size()}, replacement});
+    BLK_REQUIRE(st.totalStatements == 1000);
+    BLK_REQUIRE(st.reusedSubtrees == 999);
+    BLK_REQUIRE(st.reparsedSubtrees == 1);
+    BLK_REQUIRE(st.totalNodeCount > 0);
+    const double ratio = static_cast<double>(st.reusedNodeCount) /
+                         static_cast<double>(st.totalNodeCount);
+    std::cout << "1000-stmt session reuse: " << st.reusedNodeCount << "/"
+              << st.totalNodeCount << " (" << (ratio * 100.0) << "%)\n";
+    BLK_REQUIRE(ratio > 0.99);
+    BLK_REQUIRE(session.greenRoot()->toText() == edited);
+    const auto full = parseSqlCst(Dialect::PostgreSQL, edited);
+    BLK_REQUIRE(full.green != nullptr);
+    BLK_REQUIRE(greenNodesEqual(*session.greenRoot(), *full.green));
+  }
+
+  // 3. Clause-level reuse inside a multi-clause SELECT statement.
+  {
+    const std::string qBase =
+        "SELECT a, b FROM orders WHERE total > 10 GROUP BY a, b ORDER BY a LIMIT 5;";
+    const std::string qEdited =
+        "SELECT a, b FROM orders WHERE total > 250 GROUP BY a, b ORDER BY a LIMIT 5;";
+    IncrementalCstSession session(Dialect::PostgreSQL, qBase);
+    const CstEditRange diff = computeMinimalEditRange(qBase, qEdited);
+    const auto st = session.applyEdit({{diff.oldBegin, diff.oldEnd}, diff.replacement});
+    BLK_REQUIRE(st.reusedInnerBlocks >= 4);
+    BLK_REQUIRE(st.reparsedInnerBlocks == 1);
+    BLK_REQUIRE(st.reusedNodeCount > 0);
+    BLK_REQUIRE(st.totalNodeCount > st.reusedNodeCount);
+    const auto full = parseSqlCst(Dialect::PostgreSQL, qEdited);
     BLK_REQUIRE(full.green != nullptr);
     BLK_REQUIRE(greenNodesEqual(*session.greenRoot(), *full.green));
   }
@@ -643,6 +714,7 @@ int main() {
   testLosslessOnTruncatedAndErrorBlocks();
   testIncrementalCompileCacheIntegration();
   testTwoClauseIncrementalSplice();
+  testThousandStatementScriptAndMultiClauseReuse();
   std::cout << "incremental_block_cst_test: all checks passed\n";
   return 0;
 }

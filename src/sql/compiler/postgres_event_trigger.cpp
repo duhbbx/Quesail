@@ -71,6 +71,7 @@ bool Parser::postgresEventTriggerAhead() const {
 }
 
 ModelStatement Parser::postgresEventTriggerStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PostgresEventTriggerStatement, current().range.begin);
   using Action = PgEventTriggerAction;
   ModelStatement statement;
   statement.kind = StatementKind::PostgresEventTrigger;

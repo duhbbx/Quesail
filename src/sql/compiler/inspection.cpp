@@ -253,6 +253,7 @@ ModelStatement Parser::mysqlExplain() {
 }
 
 ModelStatement MySQLParser::inspectionStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::InspectStatement, current().range.begin);
   ModelStatement s;
   s.kind = StatementKind::Inspect;
   s.inspection.emplace();

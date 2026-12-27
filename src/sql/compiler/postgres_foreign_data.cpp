@@ -46,6 +46,7 @@ std::vector<PgForeignOption> Parser::postgresForeignOptions(bool edit) {
 }
 
 ModelStatement Parser::postgresForeignDataStatement() {
+  CstSpanGuard stmtGuard(*this, cst::SyntaxKind::PostgresForeignDataStatement, current().range.begin);
   using Action = PgForeignDataAction;
   using Object = PgForeignDataObject;
   using Principal = PgRoleReferenceKind;
