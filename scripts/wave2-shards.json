@@ -191,14 +191,16 @@
       "name": "parser-dml-ddl",
       "tier": "A",
       "goal": "Upgrade core DML/DDL/MERGE parser paths to emit ConflictClause, MergeActionClause, TruncateClause, TypeSpec, OptionClause",
-      "file_count": 5,
-      "line_count": 6564,
+      "file_count": 7,
+      "line_count": 6592,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
         "src/sql/compiler/ddl.cpp",
+        "src/sql/compiler/ddl_actions.cpp",
         "src/sql/compiler/ddl_alter_index.cpp",
         "src/sql/compiler/ddl_table_options.cpp",
         "src/sql/compiler/dml.cpp",
+        "src/sql/compiler/dml_merge.cpp",
         "src/sql/compiler/merge.cpp"
       ]
     },
@@ -276,5 +278,5 @@
       ]
     }
   ],
-  "total_lines": 96500
+  "total_lines": 96528
 }

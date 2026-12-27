@@ -148,7 +148,7 @@ def sql_sublayer(rel_path: str) -> str | None:
     norm = normalize_path(rel_path)
     name = norm.rsplit("/", 1)[-1]
     ide_sources = {
-        "completion.cpp", "completion_recovery_scopes.cpp", "completion_clauses.cpp", "completion_dialects.cpp",
+        "completion.cpp", "completion_driver.cpp", "completion_recovery_scopes.cpp", "completion_clauses.cpp", "completion_dialects.cpp",
         "completion_ddl.cpp", "completion_cst_providers.cpp",
         "completion_cst_context.cpp", "completion_scoring.cpp",
         "completion_dialect_tables.cpp", "completion_provider_columns.cpp",

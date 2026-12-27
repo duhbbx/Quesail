@@ -360,11 +360,100 @@ std::vector<SqlLexicalSegment> splitSqlAroundMalformedLexLines(std::string_view 
   return out;
 }
 
+namespace {
+
+bool isFmtDirective(std::string_view line, std::string_view targetWord) {
+  std::size_t i = 0;
+  while (i < line.size() && (line[i] == ' ' || line[i] == '\t' || line[i] == '\r')) ++i;
+  std::string_view body;
+  if (i + 2 <= line.size() && line[i] == '-' && line[i + 1] == '-') {
+    body = line.substr(i + 2);
+  } else if (i + 2 <= line.size() && line[i] == '/' && line[i + 1] == '*') {
+    const auto close = line.find("*/", i + 2);
+    if (close == std::string_view::npos) return false;
+    body = line.substr(i + 2, close - (i + 2));
+  } else {
+    return false;
+  }
+  std::size_t b = 0;
+  while (b < body.size() && (body[b] == ' ' || body[b] == '\t')) ++b;
+  std::string low;
+  for (std::size_t k = b; k < body.size(); ++k) {
+    low.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(body[k]))));
+  }
+  while (!low.empty() && (low.back() == ' ' || low.back() == '\t' || low.back() == '\r'))
+    low.pop_back();
+  if (low.rfind("fmt:", 0) != 0) return false;
+  std::size_t p = 4;
+  while (p < low.size() && (low[p] == ' ' || low[p] == '\t')) ++p;
+  return std::string_view(low).substr(p) == targetWord;
+}
+
+struct FmtRegion {
+  std::string_view text;
+  bool disabled = false;
+};
+
+std::optional<std::vector<FmtRegion>> splitFmtOffOnRegions(std::string_view source) {
+  std::vector<FmtRegion> regions;
+  bool hasDirective = false;
+  bool disabled = false;
+  std::size_t segStart = 0;
+  std::size_t pos = 0;
+  while (pos <= source.size()) {
+    const std::size_t nl = source.find('\n', pos);
+    const std::size_t lineEnd = (nl == std::string_view::npos) ? source.size() : (nl + 1);
+    const std::string_view line = source.substr(pos, (nl == std::string_view::npos ? source.size() : nl) - pos);
+    if (!disabled && isFmtDirective(line, "off")) {
+      hasDirective = true;
+      if (pos > segStart) regions.push_back({source.substr(segStart, pos - segStart), false});
+      segStart = pos;
+      disabled = true;
+    } else if (disabled && isFmtDirective(line, "on")) {
+      hasDirective = true;
+      regions.push_back({source.substr(segStart, lineEnd - segStart), true});
+      segStart = lineEnd;
+      disabled = false;
+    }
+    if (nl == std::string_view::npos) break;
+    pos = lineEnd;
+  }
+  if (!hasDirective) return std::nullopt;
+  if (segStart < source.size()) regions.push_back({source.substr(segStart), disabled});
+  return regions;
+}
+
+} // namespace
+
 CstFormatResult formatSqlCstPreservingTrivia(Dialect dialect,
                                              std::string_view source,
                                              const FormatStyle &style,
                                              const FormatOptions &options,
                                              GreenNodeCache *cache) {
+  if (const auto regions = splitFmtOffOnRegions(source)) {
+    CstFormatResult out;
+    out.ok = true;
+    FormatStyle segStyle = style;
+    segStyle.finalNewline = false;
+    for (const auto &reg : *regions) {
+      if (reg.disabled || reg.text.find_first_not_of(" \t\r\n") == std::string_view::npos) {
+        out.sql.append(reg.text);
+        continue;
+      }
+      const auto sub = formatSqlCstPreservingTriviaImpl(dialect, reg.text, segStyle, options, cache, 0);
+      if (!sub.ok) return sub;
+      out.sql.append(sub.sql);
+      if (!reg.text.empty() && reg.text.back() == '\n' &&
+          (out.sql.empty() || out.sql.back() != '\n')) {
+        out.sql.push_back('\n');
+      }
+      out.formattedStatements += sub.formattedStatements;
+      out.bestEffortFormattedStatements += sub.bestEffortFormattedStatements;
+      out.verbatimErrorStatements += sub.verbatimErrorStatements;
+      out.preservedComments += sub.preservedComments;
+    }
+    return out;
+  }
   return formatSqlCstPreservingTriviaImpl(dialect, source, style, options, cache, 0);
 }
 
@@ -373,6 +462,26 @@ compiler::FormatResult formatSqlPreferred(Dialect dialect,
                                           const FormatStyle &style,
                                           FormatOptions options,
                                           GreenNodeCache *cache) {
+  if (const auto regions = splitFmtOffOnRegions(source)) {
+    compiler::FormatResult out;
+    out.syntaxSupported = true;
+    FormatStyle segStyle = style;
+    segStyle.finalNewline = false;
+    for (const auto &reg : *regions) {
+      if (reg.disabled || reg.text.find_first_not_of(" \t\r\n") == std::string_view::npos) {
+        out.sql.append(reg.text);
+        continue;
+      }
+      auto sub = formatSqlPreferred(dialect, std::string(reg.text), segStyle, options, cache);
+      if (!sub.ok()) return sub;
+      out.sql.append(sub.sql);
+      if (!reg.text.empty() && reg.text.back() == '\n' &&
+          (out.sql.empty() || out.sql.back() != '\n')) {
+        out.sql.push_back('\n');
+      }
+    }
+    return out;
+  }
   // Tier 1: strict healthy CST formatting (no syntax errors).
   FormatOptions strictOpts = options;
   strictOpts.bestEffortOnSyntaxError = false;

@@ -1677,6 +1677,36 @@ void checkCstFormatSqlRange() {
   assert(crlfFmt.find("SELECT") != std::string::npos);
 }
 
+void checkFmtOffOnDirectives() {
+  const std::string sql =
+      "select a,b from t1;\n"
+      "-- fmt: off\n"
+      "select   ugly  ,  spacing   from   t2   where   x=1;\n"
+      "-- fmt: on\n"
+      "select c,d from t3;\n";
+  const auto r1 = cst::formatSqlPreferred(Dialect::PostgreSQL, sql, FormatStyle{});
+  assert(r1.ok());
+  assert(r1.sql.find("select   ugly  ,  spacing   from   t2   where   x=1;\n") != std::string::npos);
+  assert(r1.sql.find("SELECT") != std::string::npos);
+  assert(r1.sql.find("FROM t1") != std::string::npos);
+  assert(r1.sql.find("FROM t3") != std::string::npos);
+
+  const auto r2 = cst::formatSqlCstPreservingTrivia(Dialect::PostgreSQL, sql, FormatStyle{});
+  assert(r2.ok);
+  assert(r2.sql.find("select   ugly  ,  spacing   from   t2   where   x=1;\n") != std::string::npos);
+
+  // Block comment form /* fmt: off */ ... /* fmt: on */
+  const std::string blk =
+      "select a from t1;\n"
+      "/* fmt: off */\n"
+      "select   x,y   from   t2;\n"
+      "/* fmt: on */\n"
+      "select b from t3;\n";
+  const auto r3 = cst::formatSqlPreferred(Dialect::PostgreSQL, blk, FormatStyle{});
+  assert(r3.ok());
+  assert(r3.sql.find("select   x,y   from   t2;\n") != std::string::npos);
+}
+
 } // namespace
 
 int main() {
@@ -1702,6 +1732,7 @@ int main() {
   checkSqliteTriggerInsertValuesIndent();
   checkLineCommentWrapAndStandalone();
   checkCstFormatSqlRange();
+  checkFmtOffOnDirectives();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

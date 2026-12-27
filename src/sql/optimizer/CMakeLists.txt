@@ -98,6 +98,7 @@ quesail_configure_sql_lib(quesail_sql_optimizer)
 
 add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint.cpp
+    lint_query_rules.cpp
     lint_cst_rules.cpp
     lint_custom_rules.cpp
     lint_rule_pack_parser.cpp

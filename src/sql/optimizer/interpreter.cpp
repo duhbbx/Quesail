@@ -554,18 +554,20 @@ class Interpreter {
     }
     case ModelExprKind::Call: {
       // Native conditional expressions have different evaluation contracts.
-      if (!nativePostgres(plan.program.sourceProfile()) || e.routineResolved || e.name.size() != 1 ||
+      const bool pgNative = nativePostgres(plan.program.sourceProfile());
+      if ((!pgNative && !sqlite) || e.routineResolved || e.name.size() != 1 ||
           (!e.nameQuoted.empty() && e.nameQuoted.front()) || e.extraOrEmpty().window || e.distinct || e.operands.empty()) break;
       const auto &result = plan.program.types.get(e.sqlType);
       const auto name = uppercase(e.name.front());
-      if (!signedIntegerBits(result) && !numericType(result) && !plainBoolean(result)) {
+      if (sqlite && name != "COALESCE" && !(name == "IFNULL" && e.operands.size() == 2)) break;
+      if (!sqlite && !signedIntegerBits(result) && !numericType(result) && !plainBoolean(result)) {
         // PG resolves an all-NULL list to text, but no collation comparison
         // occurs. Only admit actual NULL tokens, never nullable expressions.
         if (!compiler::extremumName(name) || !std::all_of(e.operands.begin(), e.operands.end(), [&](auto id) {
               return exprAt({ref.query, id}).kind == ModelExprKind::Null;
             })) break;
       }
-      if (compiler::extremumName(name)) {
+      if (!sqlite && compiler::extremumName(name)) {
         if (!postgresOperatorsUnshadowed(plan, ref.query)) break;
         // Unlike COALESCE, every argument must be evaluated. Reduce in
         // input order without building a temporary vector of local values.
@@ -584,7 +586,7 @@ class Interpreter {
         if (numericType(result)) instruction(out, {Op::ExactNumeric, e.origin});
         return;
       }
-      if (name == "NULLIF") {
+      if (!sqlite && name == "NULLIF") {
         if (e.operands.size() != 2 || !postgresOperatorsUnshadowed(plan, ref.query)) break;
         // Both arguments execute once, including the right side when the
         // left is NULL. Preserve the promoted left value for an unknown test.
@@ -601,29 +603,19 @@ class Interpreter {
         if (numericType(result)) instruction(out, {Op::ExactNumeric, e.origin});
         return;
       }
-      if (name != "COALESCE") break;
-      std::vector<std::size_t> finish;
-      charge(e.origin, e.operands.size() * sizeof(std::size_t));
+      if (name != "COALESCE" && !(sqlite && name == "IFNULL")) break;
+      std::vector<std::size_t> finish; charge(e.origin, e.operands.size() * sizeof(std::size_t));
       for (std::size_t i = 0; i < e.operands.size(); ++i) {
-        const ModelRef arg{ref.query, e.operands[i]};
-        const auto &value = exprAt(arg);
-        const auto &type = plan.program.types.get(value.sqlType);
-        if (value.kind != ModelExprKind::Null &&
-            !(plainBoolean(result) ? plainBoolean(type) :
-              (signedIntegerBits(type) || (numericType(result) && numericType(type)))))
-          fail(value.origin, "COALESCE operand requires a native type coercion");
+        const ModelRef arg{ref.query, e.operands[i]}; const auto &value = exprAt(arg); const auto &type = plan.program.types.get(value.sqlType);
+        if (!sqlite && value.kind != ModelExprKind::Null && !(plainBoolean(result) ? plainBoolean(type) : (signedIntegerBits(type) || (numericType(result) && numericType(type))))) fail(value.origin, "COALESCE operand requires a native type coercion");
         compileScalar(out, arg, input, projected, depth + 1, aggregate);
         if (i + 1 == e.operands.size()) break;
-        // Test a copy. Keep the original non-null value on the stack and
-        // jump past all remaining alternatives without evaluating them.
-        instruction(out, {Op::Duplicate, value.origin});
-        instruction(out, {Op::IsNull, value.origin});
-        finish.push_back(out.size());
-        instruction(out, {Op::JumpUnlessTrue, value.origin});
-        instruction(out, {Op::Pop, value.origin});
+        // Test a copy. Keep the original non-null value on the stack and jump past remaining alternatives.
+        instruction(out, {Op::Duplicate, value.origin}); instruction(out, {Op::IsNull, value.origin});
+        finish.push_back(out.size()); instruction(out, {Op::JumpUnlessTrue, value.origin}); instruction(out, {Op::Pop, value.origin});
       }
       for (auto jump : finish) out[jump].argument = out.size();
-      if (numericType(result)) instruction(out, {Op::ExactNumeric, e.origin});
+      if (!sqlite && numericType(result)) instruction(out, {Op::ExactNumeric, e.origin});
       return;
     }
     case ModelExprKind::Case:

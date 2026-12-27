@@ -199,6 +199,21 @@ int main() {
     assert(v.allVerifiedEquivalent());
   }
   {
+    // P2: SQLite IFNULL/COALESCE local interpreter enables end-to-end equivalence proof.
+    quesail::sql::compiler::ConversionOptions convOpts;
+    convOpts.catalog = &cat;
+    convOpts.names = opts.names;
+    convOpts.enableCanonicalFunctionMatrix = true;
+    const auto v = convertAndVerifySql(
+        Dialect::SQLite,
+        Dialect::PostgreSQL,
+        "SELECT id, IFNULL(amt, 0) FROM orders WHERE amt >= 0",
+        convOpts, opts);
+    assert(v.conversion.ok());
+    assert(v.verifiedEquivalent == 1 && v.verifiedNotEquivalent == 0);
+    assert(v.allVerifiedEquivalent());
+  }
+  {
     // Non-native interpreter source dialect (MySQL) degrades gracefully to skipped.
     quesail::sql::compiler::ConversionOptions convOpts;
     convOpts.catalog = &cat;
