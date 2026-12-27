@@ -248,6 +248,7 @@ set(quesail_desktop_library_sources
     apps/desktop/new_local_database_dialog.cpp
     apps/desktop/rename_connection_dialog.cpp
     apps/desktop/connection_options_editor.cpp
+    apps/desktop/connection_transport_tester.cpp
     apps/desktop/connection_transfer.cpp
     apps/desktop/consul_acl_editor.cpp
     apps/desktop/cql_index_dialog.cpp

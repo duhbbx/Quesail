@@ -3,6 +3,7 @@
 #include "quesail/ui_theme.hpp"
 #include "quesail/search_index.hpp"
 #include "connection_dialog.hpp"
+#include "connection_transport_tester.hpp"
 #include "local_database_create_panel.hpp"
 #include "quesail/driver_packages.hpp"
 #include "connection_search.hpp"
@@ -819,7 +820,8 @@ void ConnectionDialog::buildSettings() {
     databaseLabel_ = new QLabel;
     databaseLabel_->setBuddy(database_);
 
-    extra_ = new ConnectionOptionsEditor(this);
+    extra_ = new ConnectionOptionsEditor(this); transportTester_ = new quesail::ui::ConnectionTransportTester(this);
+    extra_->testSshRequested = [this] { runTransportTest(false); }; extra_->testSslRequested = [this] { runTransportTest(true); };
     extra_->setSshDefaults(sshDefaults_);
     sshEnvironment_ = new quesail::ui::Select(extra_->sshPage);
     sshEnvironment_->setObjectName("sshEnvironmentSelect");
@@ -2397,6 +2399,7 @@ void ConnectionDialog::setTesting(bool value) {
         ((quesail::usesJdbcDriver(kind_) || kind_ == K::Oracle || kind_ == K::SQLServer) &&
          quesail::jdbcBridgeSupported()) ||
         (quesail::isRedisFamily(kind_) && quesail::managedRedisSupported());
+    if (extra_) extra_->setTransportTesting(value);
     test_->setEnabled(!value && (driverReady_ || canGuide));
     generalDatabases_->setEnabled(!value && !readOnlyView_ && driverReady_);
     initialDatabases_->setEnabled(!value && !readOnlyView_ && driverReady_);
@@ -2407,47 +2410,31 @@ void ConnectionDialog::handleSaveClicked() {
     auto c = profile(); if (c.name.isEmpty()) { setResult("请填写连接名称。", quesail::activeThemeSpec().colors.danger); name_->setFocus(); return; }
     if (!promptMissingDriverIfNeeded(c)) { createCancel_ = quesail::cancellation(); localCreate_->beginCreateSave(this, c, createCancel_, [this](bool b) { setTesting(b); }, [this](const QString& m, const QString& col) { setResult(m, col); }, [this](const QString& norm) { createCancel_.reset(); database_->setText(norm); localCreated_ = true; localCreate_->resetToOpenMode(); accept(); }); }
 }
-void ConnectionDialog::reject(){if(createCancel_)createCancel_->store(true);if(testing_)service_.cancel();Dialog::reject();}
-
-namespace {
-constexpr auto kFavoriteDriversKey = "connectionDialog/favoriteDrivers";
+void ConnectionDialog::reject(){if(createCancel_)createCancel_->store(true);if(transportTester_)transportTester_->cancel();if(testing_)service_.cancel();Dialog::reject();}
+void ConnectionDialog::runTransportTest(bool sslMode) {
+    if (testing_ || !transportTester_) return;
+    auto c = profile(); if ((c.driver == K::Ssh || c.ssh.enabled) && !c.ssh.jumpIds.isEmpty() && resolveSshRoute_ && !resolveSshRoute_(c, true)) return;
+    transportTester_->executeForDialog(this, sslMode, c, extra_->hostKey, trustSshHop_, [this](bool b) { setTesting(b); }, [this, sslMode](const QString &m, const QString &hex, const QString &det) { if (sslMode) extra_->setSslTestResult(m, hex, det); else extra_->setSshTestResult(m, hex, det); setResult(m, hex); }, [this, sslMode] { runTransportTest(sslMode); });
 }
 
+namespace { constexpr auto kFavoriteDriversKey = "connectionDialog/favoriteDrivers"; }
 QSet<quesail::DatabaseKind> ConnectionDialog::favoriteDrivers() {
-    QSettings settings;
-    const QStringList keys = settings.value(QLatin1String(kFavoriteDriversKey)).toStringList();
-    QSet<quesail::DatabaseKind> result;
-    for (const QString& key : keys) {
-        const auto kind = quesail::databaseKindFromKey(key);
-        if (kind != quesail::DatabaseKind::Unknown)
-            result.insert(kind);
-    }
+    QSettings settings; QSet<quesail::DatabaseKind> result;
+    for (const QString& key : settings.value(QLatin1String(kFavoriteDriversKey)).toStringList())
+        if (const auto kind = quesail::databaseKindFromKey(key); kind != quesail::DatabaseKind::Unknown) result.insert(kind);
     return result;
 }
-
 void ConnectionDialog::setFavoriteDrivers(const QSet<quesail::DatabaseKind>& kinds) {
-    QStringList keys;
-    keys.reserve(kinds.size());
-    for (const auto kind : kinds) {
-        if (kind != quesail::DatabaseKind::Unknown)
-            keys << quesail::databaseKindKey(kind);
-    }
+    QStringList keys; keys.reserve(kinds.size());
+    for (const auto kind : kinds) if (kind != quesail::DatabaseKind::Unknown) keys << quesail::databaseKindKey(kind);
     std::sort(keys.begin(), keys.end());
-    QSettings settings;
-    settings.setValue(QLatin1String(kFavoriteDriversKey), keys);
+    QSettings().setValue(QLatin1String(kFavoriteDriversKey), keys);
 }
-
 bool ConnectionDialog::toggleFavoriteDriver(quesail::DatabaseKind kind) {
-    if (kind == quesail::DatabaseKind::Unknown)
-        return false;
-    auto current = favoriteDrivers();
-    const bool added = !current.contains(kind);
-    if (added)
-        current.insert(kind);
-    else
-        current.remove(kind);
-    setFavoriteDrivers(current);
-    return added;
+    if (kind == quesail::DatabaseKind::Unknown) return false;
+    auto current = favoriteDrivers(); const bool added = !current.contains(kind);
+    if (added) current.insert(kind); else current.remove(kind);
+    setFavoriteDrivers(current); return added;
 }
 
 void ConnectionDialog::changeEvent(QEvent *event) {

@@ -29,7 +29,12 @@ public:
     quesail::SqlServerAuthMode sqlServerAuthMode() const;
     quesail::SnowflakeAuthMode snowflakeAuthMode() const;
     std::function<void()> changed;
+    std::function<void()> testSshRequested;
+    std::function<void()> testSslRequested;
     std::function<quesail::ui::ExportContext()> outputContext;
+    void setTransportTesting(bool testing);
+    void setSshTestResult(const QString& text, const QString& colorHex = {}, const QString& detail = {});
+    void setSslTestResult(const QString& text, const QString& colorHex = {}, const QString& detail = {});
     void setProfile(const quesail::ConnectionProfile&);
     void setSshDefaults(const quesail::SshSessionOptions &);
     void setJdbcDriverJar(const QString&);
@@ -53,6 +58,11 @@ private:
     QFormLayout *behaviorForm_, *sslForm_, *sshAuthForm_, *sshSessionForm_;
     quesail::SshSessionOptions sshDefaults_;
     QLabel *sshHeading_;
+    quesail::ui::PushButton *testSshBtn_ = nullptr;
+    quesail::ui::PushButton *testSslBtn_ = nullptr;
+    QLabel *sshTestResult_ = nullptr;
+    QLabel *sslTestResult_ = nullptr;
+    bool transportTesting_ = false;
     void optionalNumber(QFormLayout*, const QString& flag, const QString& key,
                         const QString& label, int minimum, int maximum);
     quesail::ui::TextInput* input(QFormLayout*,QString key,QString label,bool password=false);

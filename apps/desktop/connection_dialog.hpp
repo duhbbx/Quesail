@@ -11,6 +11,7 @@
 class QTreeWidget;
 class ConnectionStatusLabel;
 class LocalDatabaseCreatePanel;
+namespace quesail::ui { class ConnectionTransportTester; }
 
 // A draft wizard: testing creates an isolated connection; saving never connects.
 class ConnectionDialog final : public quesail::ui::Dialog {
@@ -53,6 +54,7 @@ private:
     ConnectionStatusLabel* result_;
     QWidget *generalPage_,*advancedPage_,*databasePage_,*sslPage_,*path_,*endpoint_;
     ConnectionOptionsEditor* extra_=nullptr;
+    quesail::ui::ConnectionTransportTester* transportTester_=nullptr;
     quesail::SshSessionOptions sshDefaults_;
     QWidget* oracleIdentity_;
     QStackedWidget* pages_;
@@ -123,6 +125,7 @@ private:
     void applyReadOnlyView();
     void handleSaveClicked();
     void setTesting(bool);
+    void runTransportTest(bool sslMode);
     void setResult(const QString&, const QString& color = {});
 protected:
     void changeEvent(QEvent *event) override;

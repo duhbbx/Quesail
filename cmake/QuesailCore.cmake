@@ -41,6 +41,7 @@ set(quesail_core_sources
     src/core/secret_store.cpp
     src/core/ssh_network_profiles.cpp
     src/core/ssh_tunnel.cpp
+    src/core/transport_test.cpp
     src/core/version.cpp
     resources/tunnel/tunnel.qrc
 

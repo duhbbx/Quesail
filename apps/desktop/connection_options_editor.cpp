@@ -27,11 +27,25 @@
 #include <QTableWidget>
 #include "message_dialog.hpp"
 #include "quesail/http_tunnel.hpp"
+#include "quesail/ui_theme.hpp"
+#include <QPalette>
 namespace {
 using K=quesail::DatabaseKind;
 using namespace quesail::ui;
 using namespace quesail::ui::connectionForm;
 
+void applyInlineTestLabel(QLabel *label, const QString &text, const QString &colorHex, const QString &detail) {
+    if (!label)
+        return;
+    label->setText(text);
+    label->setToolTip(detail.isEmpty() ? text : detail);
+    QPalette pal = label->palette();
+    const QColor color = colorHex.isEmpty()
+                             ? QColor(quesail::activeThemeSpec().colors.textMuted)
+                             : QColor(colorHex);
+    pal.setColor(QPalette::WindowText, color);
+    label->setPalette(pal);
+}
 }
 bool ConnectionOptionsEditor::sshEnabled() const { return check_.value("useSsh")->isChecked(); }
 quesail::SqlServerAuthMode ConnectionOptionsEditor::sqlServerAuthMode() const {
@@ -42,7 +56,23 @@ quesail::SnowflakeAuthMode ConnectionOptionsEditor::snowflakeAuthMode() const {
     auto *box = select_.value("snowflakeAuthMode", nullptr);
     return box ? quesail::SnowflakeAuthMode(qBound(0, box->currentIndex(), 2)) : quesail::SnowflakeAuthMode::Password;
 }
-void ConnectionOptionsEditor::notify(){if(changed)changed();}
+void ConnectionOptionsEditor::notify(){
+    if (!transportTesting_) {
+        applyInlineTestLabel(sshTestResult_, {}, {}, {});
+        applyInlineTestLabel(sslTestResult_, {}, {}, {});
+    }
+    if(changed)changed();
+}
+void ConnectionOptionsEditor::setTransportTesting(bool testing) {
+    transportTesting_ = testing;
+    updateEnabled();
+}
+void ConnectionOptionsEditor::setSshTestResult(const QString& text, const QString& colorHex, const QString& detail) {
+    applyInlineTestLabel(sshTestResult_, text, colorHex, detail);
+}
+void ConnectionOptionsEditor::setSslTestResult(const QString& text, const QString& colorHex, const QString& detail) {
+    applyInlineTestLabel(sslTestResult_, text, colorHex, detail);
+}
 void ConnectionOptionsEditor::setJdbcDriverJar(const QString& path) { text_["jdbcDriverJar"]->setText(path); }
 void ConnectionOptionsEditor::watch(QWidget* widget){if(auto* e=qobject_cast<QLineEdit*>(widget))connect(e,&QLineEdit::textChanged,this,[this]{notify();});else if(auto* c=qobject_cast<QComboBox*>(widget))connect(c,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{updateEnabled();notify();});else if(auto* s=qobject_cast<QSpinBox*>(widget))connect(s,QOverload<int>::of(&QSpinBox::valueChanged),this,[this]{notify();});else if(auto* b=qobject_cast<QCheckBox*>(widget))connect(b,&QCheckBox::toggled,this,[this]{updateEnabled();notify();});}
 TextInput* ConnectionOptionsEditor::input(QFormLayout* form, QString key, QString label, bool password) {
@@ -294,6 +324,25 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     damengTlsHelp->setObjectName("connectionHint");
     ssl->addRow(damengTlsHelp);
     rows_["damengTlsHelp"] = damengTlsHelp;
+    auto* sslTestRow = new QWidget(sslPage);
+    auto* sslTestLayout = new QHBoxLayout(sslTestRow);
+    sslTestLayout->setContentsMargins(0, 4, 0, 0);
+    sslTestLayout->setSpacing(10);
+    testSslBtn_ = new PushButton(quesail::trText(QStringLiteral("测试 SSL 连接")), sslTestRow);
+    testSslBtn_->setObjectName(QStringLiteral("testSslConnection"));
+    buttonIcon(testSslBtn_, "shield-check");
+    sslTestResult_ = new QLabel(sslTestRow);
+    sslTestResult_->setObjectName(QStringLiteral("sslTestResult"));
+    sslTestResult_->setProperty("i18nSkip", true);
+    sslTestResult_->setTextFormat(Qt::PlainText);
+    sslTestResult_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    sslTestResult_->setWordWrap(true);
+    sslTestLayout->addWidget(testSslBtn_, 0, Qt::AlignTop);
+    sslTestLayout->addWidget(sslTestResult_, 1, Qt::AlignVCenter);
+    ssl->addRow(QString{}, sslTestRow);
+    connect(testSslBtn_, &QPushButton::clicked, this, [this] {
+        if (testSslRequested) testSslRequested();
+    });
 
     QVBoxLayout* sshColumn;
     sshPage = page(sshColumn, parent);
@@ -365,6 +414,25 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     buttonIcon(clearKey, "key-round");
     auth->addRow(QString{}, clearKey);
     connect(clearKey, &QPushButton::clicked, this, [this] { resetHostKey(); });
+    auto* sshTestRow = new QWidget(sshPage);
+    auto* sshTestLayout = new QHBoxLayout(sshTestRow);
+    sshTestLayout->setContentsMargins(0, 4, 0, 0);
+    sshTestLayout->setSpacing(10);
+    testSshBtn_ = new PushButton(quesail::trText(QStringLiteral("测试 SSH 连接")), sshTestRow);
+    testSshBtn_->setObjectName(QStringLiteral("testSshConnection"));
+    buttonIcon(testSshBtn_, "terminal");
+    sshTestResult_ = new QLabel(sshTestRow);
+    sshTestResult_->setObjectName(QStringLiteral("sshTestResult"));
+    sshTestResult_->setProperty("i18nSkip", true);
+    sshTestResult_->setTextFormat(Qt::PlainText);
+    sshTestResult_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    sshTestResult_->setWordWrap(true);
+    sshTestLayout->addWidget(testSshBtn_, 0, Qt::AlignTop);
+    sshTestLayout->addWidget(sshTestResult_, 1, Qt::AlignVCenter);
+    auth->addRow(QString{}, sshTestRow);
+    connect(testSshBtn_, &QPushButton::clicked, this, [this] {
+        if (testSshRequested) testSshRequested();
+    });
 
     QVBoxLayout* httpColumn;
     httpPage = page(httpColumn, parent);
@@ -835,6 +903,8 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
         text_[key]->setEnabled(netProxyOn);
     number_["netProxyPort"]->setEnabled(netProxyOn);
     check_["saveNetProxyPassword"]->setEnabled(netProxyOn && quesail::localSecretStoreAvailable());
+    if (testSslBtn_) testSslBtn_->setEnabled(!transportTesting_ && tls->isChecked() && !http);
+    if (testSshBtn_) testSshBtn_->setEnabled(!transportTesting_ && ssh && quesail::sshAvailable());
 }
 
 bool ConnectionOptionsEditor::sqliteEncrypted() const {

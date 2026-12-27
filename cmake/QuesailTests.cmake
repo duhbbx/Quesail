@@ -559,6 +559,10 @@ quesail_add_desktop_test(quesail-account-surface-tests quesail-account-surface
     SOURCES tests/account_surface_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-transport-tests quesail-transport
+    SOURCES tests/transport_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-editor-statement-gutter-tests quesail-editor-statement-gutter
     SOURCES tests/editor_statement_gutter_test.cpp
     TIMEOUT 60)
