@@ -1,7 +1,4 @@
 {
-  "locale": "es_ES",
-  "module": "tools",
-  "version": 1,
   "entries": {
     "\n\n现有同名文件将被覆盖。": "\n\nSe sobrescribirán los archivos existentes con el mismo nombre.",
     "\n## %1\n\n![ER 图](images/%2)\n": "\n## %1\n\n![Diagrama ER](images/%2)\n",
@@ -274,6 +271,7 @@
     "CREATE 创建": "CREATE (crear)",
     "CREATE 创建关系": "CREATE relación",
     "CROSS JOIN 不应包含 ON 连接条件，请改用 INNER JOIN。": "CROSS JOIN no debe incluir una cláusula ON; use INNER JOIN.",
+    "CST 无损补丁": "Parche CST sin pérdida",
     "Calcite 扩展语法": "Sintaxis extendida de Calcite",
     "Cassandra / ScyllaDB 运维与诊断工具": "Herramientas de operación y diagnóstico Cassandra / ScyllaDB",
     "Cassandra / ScyllaDB 运维与诊断工具 · %1": "Herramientas Cassandra / ScyllaDB · %1",
@@ -1345,6 +1343,7 @@
     "保留快照数": "Instantáneas retenidas",
     "保留时长": "Duración de retención",
     "保留本地配置 (KeepLocal)": "Conservar configuración local (KeepLocal)",
+    "保留注释与排版": "Conservar comentarios y formato",
     "保留源窗口函数读取 NULL 的行为": "Conservar el comportamiento de la función de ventana de origen al leer NULL",
     "保留窗口 ": "Retención ",
     "保留策略 (Retention)": "Política de retención (Retention)",
@@ -2409,6 +2408,7 @@
     "启用会话 Profile": "Activar Profile de sesión",
     "启用动态分区": "Activar partición dinámica",
     "启用压缩": "Activar compresión",
+    "启用后在目标方言允许时优先采用 CST 手术级补丁，保留源 SQL 注释与原始排版。": "Cuando el dialecto de destino lo permita, priorizar parches CST precisos para conservar los comentarios SQL y el formato original.",
     "启用后尝试通过规范函数矩阵映射跨方言内建函数并输出保真度评估。": "Al activarlo, asigna funciones integradas entre dialectos mediante la matriz canónica y muestra la evaluación de fidelidad.",
     "启用外键约束 (foreign_keys)": "Habilitar claves foráneas (foreign_keys)",
     "启用实例（上线）": "Habilitar instancia (en línea)",
@@ -8525,5 +8525,8 @@
     "（空值）": "(Vacío)",
     "（空文件）": "(Archivo vacío)",
     "（结果已按上限截断）": "(Resultados truncados según el límite)"
-  }
+  },
+  "locale": "es_ES",
+  "module": "tools",
+  "version": 1
 }

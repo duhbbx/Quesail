@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/lint_cst_rules.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -227,6 +228,18 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
     }
   };
 
+  const auto appendCstLint = [&](const std::string &stmtSql, std::size_t absBegin,
+                                 const quesail::sql::compiler::LanguageOptions &langOpts) {
+    if (!lintOpts.enabled || stmtSql.size() > 32768) return;
+    const auto parsed = quesail::sql::cst::parseSqlCst(dialect, stmtSql, langOpts);
+    if (!parsed.green) return;
+    for (const auto &d : quesail::sql::optimizer::lintSqlCst(*parsed.green, stmtSql, lintOpts)) {
+      appendDiag(d, absBegin, true);
+    }
+    for (const auto &qf : quesail::sql::optimizer::computeCstLintQuickFixes(*parsed.green, stmtSql, lintOpts)) {
+      out.quickFixes.emplace_back(absBegin, qf);
+    }
+  };
   quesail::sql::compiler::LanguageOptions malformedOpts = options;
   malformedOpts.limits.diagnostics = 8;
   quesail::sql::compiler::LanguageOptions cacheLangOpts = options;
@@ -315,6 +328,7 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
           auto lds = quesail::sql::optimizer::lintSql(
               comp->dialect, stmtSql, *comp, nullptr, {activeNames.database, activeNames.schema}, lintOpts);
           for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
+          appendCstLint(stmtSql, sl.absBegin, malformedOpts);
         }
       }
       markUnparsedCreate(stmtSql, activeNames);
@@ -339,6 +353,7 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
         for (const auto &d : cached->compilation->diagnostics) appendDiag(d, sl.absBegin, false);
         if (lintOpts.enabled) {
           for (const auto &ld : cached->lintDiagnostics) appendDiag(ld, sl.absBegin, true);
+          if (!cached->compilation->syntaxValid) appendCstLint(stmtSql, sl.absBegin, cacheLangOpts);
         }
         for (const auto &qf : cached->quickFixes) out.quickFixes.emplace_back(sl.absBegin, qf);
       } else {
@@ -360,6 +375,7 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
           auto lds = quesail::sql::optimizer::lintSql(
               comp->dialect, stmtSql, *comp, comp->syntaxValid ? activeCatalog : nullptr, {activeNames.database, activeNames.schema}, lintOpts);
           for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
+          if (!comp->syntaxValid) appendCstLint(stmtSql, sl.absBegin, cacheLangOpts);
         }
       } else {
         markUnparsedCreate(stmtSql, activeNames);

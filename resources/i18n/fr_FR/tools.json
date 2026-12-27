@@ -1,7 +1,4 @@
 {
-  "locale": "fr_FR",
-  "module": "tools",
-  "version": 1,
   "entries": {
     "\n\n现有同名文件将被覆盖。": "\n\nLes fichiers existants portant le même nom seront écrasés.",
     "\n## %1\n\n![ER 图](images/%2)\n": "\n## %1\n\n![Diagramme ER](images/%2)\n",
@@ -274,6 +271,7 @@
     "CREATE 创建": "CREATE (créer)",
     "CREATE 创建关系": "CREATE relation",
     "CROSS JOIN 不应包含 ON 连接条件，请改用 INNER JOIN。": "CROSS JOIN ne doit pas contenir de clause ON ; utilisez INNER JOIN.",
+    "CST 无损补丁": "Correctif CST sans perte",
     "Calcite 扩展语法": "Syntaxe étendue Calcite",
     "Cassandra / ScyllaDB 运维与诊断工具": "Outils d'exploitation et diagnostic Cassandra / ScyllaDB",
     "Cassandra / ScyllaDB 运维与诊断工具 · %1": "Outils Cassandra / ScyllaDB · %1",
@@ -1345,6 +1343,7 @@
     "保留快照数": "Instantanés conservés",
     "保留时长": "Durée de rétention",
     "保留本地配置 (KeepLocal)": "Conserver la configuration locale (KeepLocal)",
+    "保留注释与排版": "Conserver les commentaires et la mise en forme",
     "保留源窗口函数读取 NULL 的行为": "Conserver le comportement de la fonction de fenêtre source lors de la lecture de NULL",
     "保留窗口 ": "Rétention ",
     "保留策略 (Retention)": "Politique de rétention (Retention)",
@@ -2409,6 +2408,7 @@
     "启用会话 Profile": "Activer le Profile de session",
     "启用动态分区": "Activer les partitions dynamiques",
     "启用压缩": "Activer la compression",
+    "启用后在目标方言允许时优先采用 CST 手术级补丁，保留源 SQL 注释与原始排版。": "Lorsque le dialecte cible le permet, privilégier des correctifs CST ciblés pour conserver les commentaires SQL et la mise en forme d’origine.",
     "启用后尝试通过规范函数矩阵映射跨方言内建函数并输出保真度评估。": "Une fois activé, mappe les fonctions intégrées entre dialectes via la matrice canonique et affiche le rapport de fidélité.",
     "启用外键约束 (foreign_keys)": "Activer clés étrangères (foreign_keys)",
     "启用实例（上线）": "Activer l'instance (en ligne)",
@@ -8525,5 +8525,8 @@
     "（空值）": "(Vide)",
     "（空文件）": "(Fichier vide)",
     "（结果已按上限截断）": "(Résultats tronqués à la limite maximale)"
-  }
+  },
+  "locale": "fr_FR",
+  "module": "tools",
+  "version": 1
 }

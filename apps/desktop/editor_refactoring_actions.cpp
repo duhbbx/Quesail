@@ -2,6 +2,7 @@
 #include "editor_internal.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/lint_cst_rules.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
 #include "json_code_view.hpp"
@@ -78,54 +79,70 @@ QVector<SqlQuickFix> SqlEditor::quickFixesAtCursor() const {
                   quesail::sql::compiler::compile(
                       profile.dialect, bytes.toStdString(), lang,
                       compilerMetadata_ ? &cat : nullptr, ctx));
+    auto appendFixes = [&](const std::vector<quesail::sql::compiler::QuickFix> &fixes, bool checkCursorRange) {
+      for (const auto &f : fixes) {
+        SqlQuickFix mapped;
+        mapped.id = QString::fromStdString(f.id);
+        mapped.title = quesail::desktop::localizeSqlQuickFixTitle(
+            mapped.id, QString::fromStdString(f.title));
+        mapped.isPreferred = f.isPreferred;
+        bool overlapsPos = !checkCursorRange;
+        for (const auto &e : f.edits) {
+          if (e.range.end > std::size_t(bytes.size()) || e.range.begin > e.range.end) continue;
+          if (e.range.begin <= bytePos && bytePos <= e.range.end)
+            overlapsPos = true;
+          const int b = useDocSnap
+                            ? docSnap->utf16OffsetForByte(e.range.begin)
+                            : QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
+          const int en = useDocSnap
+                             ? docSnap->utf16OffsetForByte(e.range.end)
+                             : QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
+          mapped.edits.push_back({b, en, QString::fromStdString(e.replacement)});
+        }
+        if (overlapsPos)
+          pushUnique(mapped);
+      }
+    };
+    const auto buildLintOpts = [&]() {
+      quesail::sql::optimizer::LintOptions lintOpts;
+      const QString cfgJson = diagnosticController_->lintRuleConfigJson();
+      if (!cfgJson.isEmpty()) {
+        if (const auto parsed =
+                quesail::sql::optimizer::LintOptions::parseJsonConfig(cfgJson.toStdString())) {
+          lintOpts = *parsed;
+        }
+      }
+      for (const QString &rule : diagnosticController_->disabledLintRules()) {
+        const QString trimmed = rule.trimmed();
+        if (!trimmed.isEmpty())
+          lintOpts.disabledRules.insert(trimmed.toStdString());
+      }
+      return lintOpts;
+    };
     if (comp) {
       const auto computed = quesail::sql::compiler::computeSqlQuickFixes(
           profile.dialect, bytes.toStdString(), *comp, compilerMetadata_ ? &cat : nullptr, ctx, bytePos);
-      auto appendFixes = [&](const std::vector<quesail::sql::compiler::QuickFix> &fixes, bool checkCursorRange) {
-        for (const auto &f : fixes) {
-          SqlQuickFix mapped;
-          mapped.id = QString::fromStdString(f.id);
-          mapped.title = quesail::desktop::localizeSqlQuickFixTitle(
-              mapped.id, QString::fromStdString(f.title));
-          mapped.isPreferred = f.isPreferred;
-          bool overlapsPos = !checkCursorRange;
-          for (const auto &e : f.edits) {
-            if (e.range.end > std::size_t(bytes.size()) || e.range.begin > e.range.end) continue;
-            if (e.range.begin <= bytePos && bytePos <= e.range.end)
-              overlapsPos = true;
-            const int b = useDocSnap
-                              ? docSnap->utf16OffsetForByte(e.range.begin)
-                              : QString::fromUtf8(bytes.constData(), int(e.range.begin)).size();
-            const int en = useDocSnap
-                               ? docSnap->utf16OffsetForByte(e.range.end)
-                               : QString::fromUtf8(bytes.constData(), int(e.range.end)).size();
-            mapped.edits.push_back({b, en, QString::fromStdString(e.replacement)});
-          }
-          if (overlapsPos)
-            pushUnique(mapped);
-        }
-      };
       appendFixes(computed, false);
       if (diagnosticController_->staticLintEnabled() && comp->syntaxValid) {
-        quesail::sql::optimizer::LintOptions lintOpts;
-        const QString cfgJson = diagnosticController_->lintRuleConfigJson();
-        if (!cfgJson.isEmpty()) {
-          if (const auto parsed =
-                  quesail::sql::optimizer::LintOptions::parseJsonConfig(cfgJson.toStdString())) {
-            lintOpts = *parsed;
-          }
-        }
-        for (const QString &rule : diagnosticController_->disabledLintRules()) {
-          const QString trimmed = rule.trimmed();
-          if (!trimmed.isEmpty())
-            lintOpts.disabledRules.insert(trimmed.toStdString());
-        }
+        const auto lintOpts = buildLintOpts();
         for (const auto &ld : quesail::sql::optimizer::lintSql(
                  profile.dialect, bytes.toStdString(), *comp,
                  compilerMetadata_ ? &cat : nullptr, ctx, lintOpts)) {
           if (ld.range.begin <= bytePos && bytePos <= ld.range.end)
             appendFixes(ld.quickFixes, false);
         }
+      }
+    }
+    if (diagnosticController_->staticLintEnabled()) {
+      const auto lintOpts = buildLintOpts();
+      const auto greenRoot =
+          (cstSession_ && cstSession_->greenRoot() && cstSession_->text() == bytes.toStdString())
+              ? cstSession_->greenRoot()
+              : quesail::sql::cst::parseSqlCst(profile.dialect, bytes.toStdString(), lang).green;
+      if (greenRoot) {
+        appendFixes(
+            quesail::sql::optimizer::computeCstLintQuickFixes(*greenRoot, bytes.toStdString(), lintOpts),
+            true);
       }
     }
   }

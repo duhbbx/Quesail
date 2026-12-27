@@ -110,6 +110,7 @@ public:
   QString text, fromQualifier, toQualifier;
   bool allowDdl = false;
   bool enableCanonicalMatrix = false;
+  bool preserveCommentsAndLayout = false;
   sc::ConversionMode mode = sc::ConversionMode::Strict;
   bool topologicalSchema = false;
   sc::NameResolutionContext names;
@@ -147,6 +148,7 @@ public:
       options.targetLanguage->limits.sourceBytes = options.generation.maxBytes;
       options.allowDdlTransactionChange = allowDdl;
       options.enableCanonicalFunctionMatrix = enableCanonicalMatrix;
+      options.preserveCommentsAndLayout = preserveCommentsAndLayout;
       options.mode = mode;
       if (!fromQualifier.isEmpty())
         options.qualifiers.push_back(
@@ -173,6 +175,7 @@ public:
         }
       } else {
         if (enableCanonicalMatrix && options.qualifiers.empty() &&
+            !preserveCommentsAndLayout &&
             mode != sc::ConversionMode::BestEffortAnnotated) {
           quesail::sql::optimizer::IrQueryConversionOptions irOpts;
           irOpts.conversion = options;
@@ -299,7 +302,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
   QLabel *status, *fidelitySummary;
   quesail::ui::Button *convert, *cancel, *verifyEquivalence, *copy, *save;
   quesail::ui::TextInput *from, *to;
-  QCheckBox *ddl, *canonicalMatrix, *topologicalPipeline;
+  QCheckBox *ddl, *canonicalMatrix, *topologicalPipeline, *preserveComments;
   std::shared_ptr<std::atomic_bool> active;
   std::uint64_t revision = 0;
   sc::ServerVersionOptions currentSourceVersions() const {
@@ -452,6 +455,7 @@ class ConversionDialog final : public quesail::ui::Dialog {
     task->snapshot = snapshot;
     task->allowDdl = ddl->isChecked();
     task->enableCanonicalMatrix = canonicalMatrix->isChecked();
+    task->preserveCommentsAndLayout = preserveComments && preserveComments->isChecked();
     task->mode = static_cast<sc::ConversionMode>(conversionMode->currentData().toInt());
     task->topologicalSchema = topologicalPipeline->isChecked();
     task->fromQualifier = from->text().trimmed();
@@ -472,9 +476,11 @@ class ConversionDialog final : public quesail::ui::Dialog {
           convert->setEnabled(true);
           cancel->setEnabled(false);
           const QString pipelineLabel =
-              usedIrPipeline
-                  ? quesail::trText(QStringLiteral("Rel/Rex IR 语义转译"))
-                  : quesail::trText(QStringLiteral("AST 语法转译"));
+              result.losslessPatched
+                  ? quesail::trText(QStringLiteral("CST 无损补丁"))
+                  : (usedIrPipeline
+                         ? quesail::trText(QStringLiteral("Rel/Rex IR 语义转译"))
+                         : quesail::trText(QStringLiteral("AST 语法转译")));
           const auto showFidelity = [this, pipelineLabel](const sc::ConversionFidelityReport &fid, bool fallbackOverall = false) {
             if (!fid.entries.empty() || fid.approximateCount > 0 ||
                 fid.manualReviewCount > 0 || fid.unsupportedCount > 0 ||
@@ -697,6 +703,11 @@ public:
     canonicalMatrix->setToolTip(
         "启用后尝试通过规范函数矩阵映射跨方言内建函数并输出保真度评估。");
     optionsRow->addWidget(canonicalMatrix);
+    preserveComments = new QCheckBox("保留注释与排版");
+    preserveComments->setObjectName("conversionPreserveCommentsAndLayout");
+    preserveComments->setToolTip(
+        "启用后在目标方言允许时优先采用 CST 手术级补丁，保留源 SQL 注释与原始排版。");
+    optionsRow->addWidget(preserveComments);
     optionsRow->addStretch();
     layout->addLayout(optionsRow);
     ddl = new QCheckBox(

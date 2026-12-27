@@ -1,7 +1,4 @@
 {
-  "locale": "en_US",
-  "module": "tools",
-  "version": 1,
   "entries": {
     "\n\n现有同名文件将被覆盖。": "\n\nExisting files with the same name will be overwritten.",
     "\n## %1\n\n![ER 图](images/%2)\n": "\n## %1\n\n![ER Diagram](images/%2)\n",
@@ -274,6 +271,7 @@
     "CREATE 创建": "CREATE",
     "CREATE 创建关系": "CREATE relationship",
     "CROSS JOIN 不应包含 ON 连接条件，请改用 INNER JOIN。": "CROSS JOIN should not include an ON condition; use INNER JOIN instead.",
+    "CST 无损补丁": "CST lossless patch",
     "Calcite 扩展语法": "Calcite Extended Syntax",
     "Cassandra / ScyllaDB 运维与诊断工具": "Cassandra / ScyllaDB Ops & Diagnostics",
     "Cassandra / ScyllaDB 运维与诊断工具 · %1": "Cassandra / ScyllaDB Ops & Diagnostics · %1",
@@ -1345,6 +1343,7 @@
     "保留快照数": "Retained snapshots",
     "保留时长": "Retention Duration",
     "保留本地配置 (KeepLocal)": "Keep Local Configuration (KeepLocal)",
+    "保留注释与排版": "Preserve comments and layout",
     "保留源窗口函数读取 NULL 的行为": "Preserve source window function behavior when reading NULL",
     "保留窗口 ": "Retention ",
     "保留策略 (Retention)": "Retention policy (Retention)",
@@ -2409,6 +2408,7 @@
     "启用会话 Profile": "Enable Session Profile",
     "启用动态分区": "Enable Dynamic Partition",
     "启用压缩": "Enable compression",
+    "启用后在目标方言允许时优先采用 CST 手术级补丁，保留源 SQL 注释与原始排版。": "When supported by the target dialect, prefer surgical CST patches to preserve source SQL comments and original layout.",
     "启用后尝试通过规范函数矩阵映射跨方言内建函数并输出保真度评估。": "When enabled, maps cross-dialect built-in functions through the canonical function matrix and reports conversion fidelity.",
     "启用外键约束 (foreign_keys)": "Enable foreign keys (foreign_keys)",
     "启用实例（上线）": "Enable Instance (Online)",
@@ -8525,5 +8525,8 @@
     "（空值）": "(Empty)",
     "（空文件）": "(Empty file)",
     "（结果已按上限截断）": "(Results truncated at limit)"
-  }
+  },
+  "locale": "en_US",
+  "module": "tools",
+  "version": 1
 }

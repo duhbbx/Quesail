@@ -1,7 +1,4 @@
 {
-  "locale": "zh_TW",
-  "module": "tools",
-  "version": 1,
   "entries": {
     "\n\n现有同名文件将被覆盖。": "\n\n現有同名檔案將被覆蓋。",
     "\n## %1\n\n![ER 图](images/%2)\n": "\n## %1\n\n![ER 圖](images/%2)\n",
@@ -274,6 +271,7 @@
     "CREATE 创建": "CREATE 建立",
     "CREATE 创建关系": "CREATE 建立關聯",
     "CROSS JOIN 不应包含 ON 连接条件，请改用 INNER JOIN。": "CROSS JOIN 不應包含 ON 連線條件，請改用 INNER JOIN。",
+    "CST 无损补丁": "CST 無損補丁",
     "Calcite 扩展语法": "Calcite 擴充套件語法",
     "Cassandra / ScyllaDB 运维与诊断工具": "Cassandra / ScyllaDB 維運與診斷工具",
     "Cassandra / ScyllaDB 运维与诊断工具 · %1": "Cassandra / ScyllaDB 維運與診斷工具 · %1",
@@ -1345,6 +1343,7 @@
     "保留快照数": "保留快照數",
     "保留时长": "保留時長",
     "保留本地配置 (KeepLocal)": "保留本地配置 (KeepLocal)",
+    "保留注释与排版": "保留註解與排版",
     "保留源窗口函数读取 NULL 的行为": "保留源視窗函式讀取 NULL 的行為",
     "保留窗口 ": "保留視窗 ",
     "保留策略 (Retention)": "保留原則 (Retention)",
@@ -2409,6 +2408,7 @@
     "启用会话 Profile": "啟用工作階段 Profile",
     "启用动态分区": "啟用動態分割區",
     "启用压缩": "啟用壓縮",
+    "启用后在目标方言允许时优先采用 CST 手术级补丁，保留源 SQL 注释与原始排版。": "啟用後在目標方言允許時優先採用 CST 手術級補丁，保留來源 SQL 註解與原始排版。",
     "启用后尝试通过规范函数矩阵映射跨方言内建函数并输出保真度评估。": "啟用後嘗試透過規範函數矩陣映射跨方言內建函數並輸出保真度評估。",
     "启用外键约束 (foreign_keys)": "啟用外部索引鍵條件約束 (foreign_keys)",
     "启用实例（上线）": "啟用執行個體（上線）",
@@ -8525,5 +8525,8 @@
     "（空值）": "（空值）",
     "（空文件）": "（空檔案）",
     "（结果已按上限截断）": "（結果已按上限截斷）"
-  }
+  },
+  "locale": "zh_TW",
+  "module": "tools",
+  "version": 1
 }
