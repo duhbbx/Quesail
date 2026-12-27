@@ -17,6 +17,7 @@ class QFormLayout;
 class QFrame;
 class QLabel;
 class QPlainTextEdit;
+class QScrollArea;
 class QWidget;
 
 namespace quesail::ui {
@@ -44,6 +45,8 @@ public:
     QString suggestedPath() const;
     bool isAdvancedExpanded() const { return advancedExpanded_; }
     void setAdvancedExpanded(bool expanded);
+    void showInlineError(const QString &message);
+    void clearInlineError();
 
 signals:
     void applied(const QString &tablespaceName, quesail::TablespaceAction action);
@@ -62,8 +65,7 @@ private:
     void refreshValidationAndSql();
     void submitAction();
     void setWorking(bool working, const QString &message = {});
-    void showInlineError(const QString &message);
-    void clearInlineError();
+    void syncFormHeight(bool allowShrink = false);
     bool supportsCreateSizing() const;
     bool supportsCreatePath() const;
     bool hasCreateGrowth() const;
@@ -92,6 +94,9 @@ private:
     QLabel *titleLabel_ = nullptr;
     QLabel *targetBadge_ = nullptr;
     QLabel *hintLabel_ = nullptr;
+    QScrollArea *formScroll_ = nullptr;
+    QWidget *formBody_ = nullptr;
+    int heightBeforeError_ = 0;
 
     // Main adaptive form
     QFormLayout *form_ = nullptr;

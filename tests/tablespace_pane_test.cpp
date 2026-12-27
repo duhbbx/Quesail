@@ -14,6 +14,7 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QTreeWidget>
 #include <QtTest>
@@ -500,6 +501,44 @@ private slots:
             QCOMPARE(emitted.database, QStringLiteral("appdb"));
             dlg->close();
         }
+    }
+
+    void inlineErrorExpandsDialogWithoutCompressingForm() {
+        ConnectionProfile prof;
+        prof.id = QStringLiteral("p-pg-err");
+        prof.name = QStringLiteral("pg-err");
+        prof.driver = DatabaseKind::PostgreSQL;
+        prof.database = QStringLiteral("postgres");
+
+        CatalogNode folder;
+        folder.kind = QStringLiteral("tablespaces");
+
+        TablespaceActionDialog dlg(prof, folder, TablespaceAction::Create);
+        dlg.show();
+        QCoreApplication::processEvents();
+
+        auto *scroll = dlg.findChild<QScrollArea *>(QStringLiteral("tablespaceActionFormScroll"));
+        auto *body = dlg.findChild<QWidget *>(QStringLiteral("tablespaceActionFormBody"));
+        auto *banner = dlg.findChild<QFrame *>(QStringLiteral("tablespaceActionErrorBanner"));
+        QVERIFY(scroll && body && banner);
+        QVERIFY(!banner->isVisible());
+
+        const int dialogH0 = dlg.height();
+        const int formH0 = scroll->height();
+        QVERIFY2(formH0 >= body->sizeHint().height(), "Form should not be clipped before showing an error");
+
+        dlg.showInlineError(QStringLiteral("ERROR: directory \"/var/lib/postgresql/tablespaces/test\" does not exist"));
+        QCoreApplication::processEvents();
+
+        QVERIFY(banner->isVisible());
+        QVERIFY2(dlg.height() > dialogH0, "Dialog must expand downward when showing an inline error");
+        QVERIFY2(scroll->height() >= formH0, "Upper form height must not be compressed by the inline error banner");
+
+        dlg.clearInlineError();
+        QCoreApplication::processEvents();
+
+        QVERIFY(!banner->isVisible());
+        QCOMPARE(dlg.height(), dialogH0);
     }
 };
 

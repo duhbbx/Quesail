@@ -183,6 +183,7 @@ TablespaceActionDialog::TablespaceActionDialog(quesail::ConnectionProfile profil
     applyTheme();
     quesail::ui::bindThemeRefresh(this, [this] { applyTheme(); });
     refreshValidationAndSql();
+    syncFormHeight(false);
 }
 
 TablespaceActionDialog::~TablespaceActionDialog() {
@@ -289,6 +290,9 @@ void TablespaceActionDialog::setAdvancedExpanded(bool expanded) {
                                         ? quesail::trText(QStringLiteral("高级选项 ▾"))
                                         : quesail::trText(QStringLiteral("高级选项 ▸")));
     }
+    if (errorBanner_ && errorBanner_->isVisible() && heightBeforeError_ > 0)
+        heightBeforeError_ = 0;
+    syncFormHeight(!expanded);
 }
 
 void TablespaceActionDialog::buildUi() {
@@ -318,9 +322,13 @@ void TablespaceActionDialog::buildUi() {
 
     // Scrollable adaptive form
     auto *scroll = new QScrollArea(this);
+    scroll->setObjectName(QStringLiteral("tablespaceActionFormScroll"));
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     auto *body = new QWidget(scroll);
+    body->setObjectName(QStringLiteral("tablespaceActionFormBody"));
+    formScroll_ = scroll;
+    formBody_ = body;
     auto *bodyLayout = new QVBoxLayout(body);
     bodyLayout->setContentsMargins(0, 2, 0, 2);
     bodyLayout->setSpacing(8);
@@ -595,8 +603,8 @@ void TablespaceActionDialog::buildUi() {
     sqlPreview_->setObjectName(QStringLiteral("tablespaceSqlPreview"));
     sqlPreview_->setReadOnly(true);
     sqlPreview_->setFont(monoPreviewFont());
-    sqlPreview_->setMinimumHeight(68);
-    sqlPreview_->setMaximumHeight(110);
+    sqlPreview_->setMinimumHeight(64);
+    sqlPreview_->setMaximumHeight(92);
     sqlPreview_->setProperty("i18nSkip", true);
     root->addWidget(sqlPreview_);
 
@@ -607,6 +615,7 @@ void TablespaceActionDialog::buildUi() {
     errLayout->setContentsMargins(10, 6, 10, 6);
     errorBannerLabel_ = new QLabel(errorBanner_);
     errorBannerLabel_->setWordWrap(true);
+    errorBannerLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     errorBannerLabel_->setProperty("i18nSkip", true);
     errLayout->addWidget(errorBannerLabel_, 1);
     errorBanner_->setVisible(false);
@@ -979,12 +988,15 @@ void TablespaceActionDialog::refreshValidationAndSql() {
     }
 
     const bool dup = isNameDuplicate();
+    const bool prevDupVisible = nameFeedback_->isVisible();
     if (dup) {
         nameFeedback_->setText(quesail::trText(QStringLiteral("已存在同名对象，请更换名称")));
         nameFeedback_->setVisible(true);
     } else {
         nameFeedback_->setVisible(false);
     }
+    if (prevDupVisible != nameFeedback_->isVisible())
+        syncFormHeight(!nameFeedback_->isVisible());
 
     sqlValid_ = false;
     lastGeneratedSql_.clear();
@@ -1094,14 +1106,54 @@ void TablespaceActionDialog::setWorking(bool working, const QString &message) {
         statusLabel_->setText(message);
 }
 
+void TablespaceActionDialog::syncFormHeight(bool allowShrink) {
+    if (!formScroll_ || !formBody_)
+        return;
+    if (auto *bl = formBody_->layout())
+        bl->activate();
+    const int desiredFormH = std::clamp(formBody_->sizeHint().height() + 8, 56, 280);
+    formScroll_->setMinimumHeight(desiredFormH);
+    if (auto *rl = layout())
+        rl->activate();
+    constexpr int maxDialogH = 720;
+    const int minBaseH = (action_ == Action::Create) ? 420 : 370;
+    const int neededH = std::min(maxDialogH, sizeHint().height());
+    if (neededH > height()) {
+        resize(width(), neededH);
+    } else if (allowShrink) {
+        const int targetH = std::max(minBaseH, neededH);
+        if (targetH < height())
+            resize(width(), targetH);
+    }
+}
+
 void TablespaceActionDialog::showInlineError(const QString &message) {
-    errorBannerLabel_->setText(message);
-    errorBanner_->setVisible(!message.isEmpty());
+    if (!message.isEmpty()) {
+        if (!errorBanner_->isVisible())
+            heightBeforeError_ = height();
+        errorBannerLabel_->setText(message);
+        errorBanner_->setVisible(true);
+        syncFormHeight(false);
+        const int spacing = layout() ? layout()->spacing() : 10;
+        const int bannerExtra = errorBanner_->sizeHint().height() + spacing;
+        const int targetH = std::min(720, std::max(sizeHint().height(), heightBeforeError_ + bannerExtra));
+        if (targetH > height())
+            resize(width(), targetH);
+    } else {
+        errorBannerLabel_->clear();
+        errorBanner_->setVisible(false);
+        syncFormHeight(true);
+        if (heightBeforeError_ > 0) {
+            const int restored = std::max(sizeHint().height(), heightBeforeError_);
+            if (restored < height())
+                resize(width(), restored);
+            heightBeforeError_ = 0;
+        }
+    }
 }
 
 void TablespaceActionDialog::clearInlineError() {
-    errorBannerLabel_->clear();
-    errorBanner_->setVisible(false);
+    showInlineError({});
 }
 
 void TablespaceActionDialog::applyTheme() {
