@@ -2,8 +2,12 @@
 #include "quesail/sql/compiler/completion_provider.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
+#include "../../src/sql/compiler/completion_cst_context.hpp"
+#include "../../src/sql/compiler/completion_scoring.hpp"
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -408,6 +412,291 @@ void testIncompleteSqlCstRecoveryCompletion() {
   }
 }
 
+int indexOfItem(const CompletionResult &result,
+                std::string_view label,
+                std::optional<CompletionKind> kind = std::nullopt) {
+  for (std::size_t i = 0; i < result.items.size(); ++i) {
+    if (result.items[i].label == label && (!kind || result.items[i].kind == *kind)) {
+      return static_cast<int>(i);
+    }
+  }
+  return -1;
+}
+
+ColumnDefinition makeTypedCol(std::string name, ValueType vt, TypeFamily tf) {
+  ColumnDefinition col;
+  col.name = std::move(name);
+  col.type = vt;
+  col.sqlType = std::make_shared<SqlType>(SqlType{tf});
+  return col;
+}
+
+void testCstFirstContextClassificationAndBrokenSql() {
+  using quesail::sql::compiler::completion_detail::CompletionCstSyntaxContext;
+  using quesail::sql::compiler::completion_detail::classifyCompletionCstContext;
+
+  auto classify = [](const std::string &sql, std::size_t cursor) {
+    const auto parsed = quesail::sql::cst::parseSqlCst(Dialect::PostgreSQL, sql);
+    assert(parsed.green != nullptr);
+    return classifyCompletionCstContext(parsed.green, cursor, sql);
+  };
+
+  {
+    const std::string sql = "SELECT u. FROM users u WHERE";
+    const std::size_t pos = sql.find("u.") + 2;
+    const auto ctx = classify(sql, pos);
+    assert(ctx.valid);
+    assert(ctx.kind == CompletionCstSyntaxContext::QualifiedMember);
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::SelectProjection);
+    assert(ctx.qualifier == "u");
+    assert(!ctx.relations.empty());
+  }
+  {
+    const std::string sql = "SELECT * FROM orders o JOIN customers c ON o.";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.valid);
+    assert(ctx.kind == CompletionCstSyntaxContext::QualifiedMember);
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::JoinOn);
+    assert(ctx.qualifier == "o");
+    assert(ctx.relations.size() == 2);
+  }
+  {
+    const std::string sql = "SELECT * FROM orders o WHERE o.customer_id = ";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::WhereExpr);
+    assert(ctx.comparisonQualifier == "o");
+    assert(ctx.comparisonColumn == "customer_id");
+  }
+  {
+    const std::string sql = "SELECT * FROM orders o GROUP BY ";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::GroupBy);
+  }
+  {
+    const std::string sql = "SELECT * FROM orders o ORDER BY ";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::OrderBy);
+  }
+  {
+    const std::string sql = "INSERT INTO orders (";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::InsertColumns);
+  }
+  {
+    const std::string sql = "UPDATE orders SET amount = ";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::UpdateSet);
+    assert(ctx.comparisonColumn == "amount");
+  }
+  {
+    const std::string sql = "CREATE TABLE accounts (id INT, email ";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::DdlColumnType);
+  }
+  {
+    const std::string sql = "SELECT COALESCE(amount, ";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.kind == CompletionCstSyntaxContext::FunctionArgs);
+    assert(ctx.callName == "COALESCE");
+    assert(ctx.callArgIndex == 1);
+  }
+  {
+    const std::string sql = "SELECT * FROM ";
+    const auto ctx = classify(sql, sql.size());
+    assert(ctx.enclosingClause == CompletionCstSyntaxContext::FromRelation);
+  }
+
+  // End-to-end broken-SQL completion checks.
+  MemoryCatalog catalog;
+  TableDefinition users;
+  users.name = "users";
+  users.columns = {
+      makeTypedCol("id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("email", ValueType::String, TypeFamily::String),
+  };
+  TableDefinition customers;
+  customers.name = "customers";
+  customers.primaryKeyKnown = true;
+  customers.primaryKey = {"id"};
+  customers.columns = {
+      makeTypedCol("id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("full_name", ValueType::String, TypeFamily::String),
+  };
+  TableDefinition orders;
+  orders.name = "orders";
+  orders.primaryKeyKnown = true;
+  orders.primaryKey = {"order_id"};
+  orders.columns = {
+      makeTypedCol("order_id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("customer_id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("notes", ValueType::String, TypeFamily::String),
+      makeTypedCol("total_amount", ValueType::Decimal, TypeFamily::Decimal),
+  };
+  ForeignKeyDefinition fk;
+  fk.name = "fk_orders_customer";
+  fk.columns = {"customer_id"};
+  fk.refTable = "customers";
+  fk.refColumns = {"id"};
+  orders.foreignKeys.push_back(fk);
+  catalog.tables = {users, customers, orders};
+
+  {
+    const std::string sql = "SELECT u. FROM users u WHERE";
+    const std::size_t pos = sql.find("u.") + 2;
+    const auto res = completeSql(Dialect::PostgreSQL, sql, pos, &catalog, {});
+    assert(hasItemLabel(res, "id"));
+    assert(hasItemLabel(res, "email"));
+  }
+  {
+    const std::string sql = "SELECT * FROM orders o JOIN customers c ON o.";
+    const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, {});
+    assert(hasItemLabel(res, "customer_id"));
+    assert(hasItemLabel(res, "notes"));
+  }
+}
+
+void testSmartFkTypeAndMatchScoring() {
+  using namespace quesail::sql::compiler::completion_detail;
+
+  // 1. Direct match-quality scoring: exact > prefix > snake/camel initials > substring > fuzzy.
+  const int sExact = scoreMatchQuality("customer_id", "customer_id");
+  const int sPrefix = scoreMatchQuality("customer_id", "cust");
+  const int sInitials = scoreMatchQuality("customer_id", "ci");
+  const int sSubstring = scoreMatchQuality("customer_id", "tomer");
+  const int sFuzzy = scoreMatchQuality("customer_id", "ctrd");
+  assert(sExact > sPrefix);
+  assert(sPrefix > sInitials);
+  assert(sInitials > sSubstring);
+  assert(sSubstring > sFuzzy);
+  assert(scoreMatchQuality("customer_id", "zzz") < 0);
+
+  // 2. Direct SQL type compatibility scoring.
+  assert(scoreTypeCompatibility(ValueType::Integer, TypeFamily::Integer,
+                                ValueType::Integer, TypeFamily::Integer, true) >
+         scoreTypeCompatibility(ValueType::Integer, TypeFamily::Integer,
+                                ValueType::Decimal, TypeFamily::Decimal, true));
+  assert(scoreTypeCompatibility(ValueType::Integer, TypeFamily::Integer,
+                                ValueType::Decimal, TypeFamily::Decimal, true) >
+         scoreTypeCompatibility(ValueType::Integer, TypeFamily::Integer,
+                                ValueType::String, TypeFamily::String, true));
+
+  // 3. End-to-end FK join-key ranking in JOIN ... ON o.
+  MemoryCatalog catalog;
+  TableDefinition customers;
+  customers.name = "customers";
+  customers.primaryKeyKnown = true;
+  customers.primaryKey = {"id"};
+  customers.columns = {
+      makeTypedCol("id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("full_name", ValueType::String, TypeFamily::String),
+  };
+  TableDefinition orders;
+  orders.name = "orders";
+  orders.primaryKeyKnown = true;
+  orders.primaryKey = {"order_id"};
+  orders.columns = {
+      makeTypedCol("order_id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("alpha_note", ValueType::String, TypeFamily::String),
+      makeTypedCol("customer_id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("beta_status", ValueType::String, TypeFamily::String),
+  };
+  ForeignKeyDefinition fk;
+  fk.name = "fk_orders_customer";
+  fk.columns = {"customer_id"};
+  fk.refTable = "customers";
+  fk.refColumns = {"id"};
+  orders.foreignKeys.push_back(fk);
+  catalog.tables = {customers, orders};
+
+  {
+    const std::string sql = "SELECT * FROM orders o JOIN customers c ON o.";
+    const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, {});
+    const int fkIdx = indexOfItem(res, "customer_id", CompletionKind::Column);
+    const int noteIdx = indexOfItem(res, "alpha_note", CompletionKind::Column);
+    assert(fkIdx >= 0 && noteIdx >= 0);
+    assert(fkIdx < noteIdx);
+  }
+  // 4. Inferred FK convention (no explicit FK constraint) still beats unrelated columns.
+  {
+    MemoryCatalog noFkCat = catalog;
+    noFkCat.tables[1].foreignKeys.clear();
+    const std::string sql = "SELECT * FROM orders o JOIN customers c ON o.";
+    const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &noFkCat, {});
+    const int fkIdx = indexOfItem(res, "customer_id", CompletionKind::Column);
+    const int noteIdx = indexOfItem(res, "alpha_note", CompletionKind::Column);
+    assert(fkIdx >= 0 && noteIdx >= 0);
+    assert(fkIdx < noteIdx);
+  }
+  // 5. Type compatibility ranking in WHERE col = .
+  {
+    const std::string sql = "SELECT * FROM orders o WHERE o.customer_id = ";
+    const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, {});
+    const int intIdx = indexOfItem(res, "order_id", CompletionKind::Column);
+    const int strIdx = indexOfItem(res, "alpha_note", CompletionKind::Column);
+    assert(intIdx >= 0 && strIdx >= 0);
+    assert(intIdx < strIdx);
+  }
+}
+
+void testCachedCst500StatementLatency() {
+  MemoryCatalog catalog;
+  TableDefinition orders;
+  orders.name = "orders";
+  orders.primaryKeyKnown = true;
+  orders.primaryKey = {"order_id"};
+  orders.columns = {
+      makeTypedCol("order_id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("customer_id", ValueType::Integer, TypeFamily::Integer),
+      makeTypedCol("amount", ValueType::Decimal, TypeFamily::Decimal),
+      makeTypedCol("status", ValueType::String, TypeFamily::String),
+  };
+  catalog.tables.push_back(orders);
+
+  std::string script;
+  script.reserve(32000);
+  for (int i = 0; i < 499; ++i) {
+    script += "SELECT order_id, customer_id, amount FROM orders WHERE order_id = " +
+              std::to_string(i) + ";\n";
+  }
+  const std::string activeStmt = "SELECT o.cu FROM orders o WHERE o.order_id = 1;";
+  const std::size_t stmtStart = script.size();
+  script += activeStmt;
+  const std::size_t cursor = stmtStart + activeStmt.find("cu") + 2;
+
+  const auto parsed = quesail::sql::cst::parseSqlCst(Dialect::PostgreSQL, script);
+  assert(parsed.green != nullptr);
+
+  CompletionOptions opts;
+  opts.enableTrace = true;
+  opts.cachedCstRoot = parsed.green;
+
+  // Warmup once, then measure median/best of 5 runs.
+  auto res = completeSql(Dialect::PostgreSQL, script, cursor, &catalog, {}, opts);
+  assert(hasItemLabel(res, "customer_id"));
+  assert(hasTrace(res, "cst_cache"));
+  assert(res.replacement.begin == stmtStart + activeStmt.find("cu"));
+  assert(res.replacement.end == cursor);
+
+  double bestMs = 1e9;
+  for (int iter = 0; iter < 5; ++iter) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto r = completeSql(Dialect::PostgreSQL, script, cursor, &catalog, {}, opts);
+    const auto t1 = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    if (ms < bestMs) bestMs = ms;
+    assert(hasItemLabel(r, "customer_id"));
+  }
+  std::cout << "completion_500_stmt_cached_cst_best_ms=" << bestMs << "\n";
+  assert(bestMs < 5.0);
+
+  // Stale cachedCstRoot (different text of same length) must safely fall back.
+  std::string mutated = script;
+  mutated[stmtStart + activeStmt.find("o.cu") + 2] = 'a';
+  mutated[stmtStart + activeStmt.find("o.cu") + 3] = 'm';
+  const auto staleRes = completeSql(Dialect::PostgreSQL, mutated, cursor, &catalog, {}, opts);
+  assert(hasItemLabel(staleRes, "amount"));
+}
+
 } // namespace
 
 int main() {
@@ -418,6 +707,9 @@ int main() {
   testBuiltInLikeWildcardAndJoinHints();
   testMultiStageTraceAndNestedCteScope();
   testIncompleteSqlCstRecoveryCompletion();
+  testCstFirstContextClassificationAndBrokenSql();
+  testSmartFkTypeAndMatchScoring();
+  testCachedCst500StatementLatency();
   std::cout << "completion_provider_test: ALL PASSED\n";
   return 0;
 }

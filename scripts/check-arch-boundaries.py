@@ -150,6 +150,7 @@ def sql_sublayer(rel_path: str) -> str | None:
     ide_sources = {
         "completion.cpp", "completion_recovery_scopes.cpp", "completion_clauses.cpp", "completion_dialects.cpp",
         "completion_ddl.cpp", "completion_cst_providers.cpp",
+        "completion_cst_context.cpp", "completion_scoring.cpp",
         "completion_dialect_tables.cpp", "completion_provider_columns.cpp",
         "completion_provider_scope_symbols.cpp", "completion_provider_olap_dialects.cpp",
         "completion_provider_query_grammar.cpp", "completion_provider_enterprise_dialects.cpp",
@@ -166,6 +167,7 @@ def sql_sublayer(rel_path: str) -> str | None:
     }
     ide_headers = {
         "completion.hpp", "completion_internal.hpp",
+        "completion_cst_context.hpp", "completion_scoring.hpp",
         "completion_dialect_tables.hpp", "completion_provider.hpp",
         "scope_resolver.hpp", "scope_resolver_cst_recovery.hpp", "outline.hpp", "outline_internal.hpp",
         "signature_help.hpp", "symbol_info.hpp", "symbol_info_internal.hpp", "symbol_graph.hpp",

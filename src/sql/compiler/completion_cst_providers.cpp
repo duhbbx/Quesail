@@ -1,4 +1,6 @@
 #include "completion_internal.hpp"
+#include "completion_cst_context.hpp"
+#include "completion_scoring.hpp"
 #include "quesail/sql/compiler/completion_dialect_tables.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
@@ -21,7 +23,187 @@ bool isComparisonOp(const Token &tok) {
           tok.value == "<" || tok.value == "<=" || tok.value == ">" || tok.value == ">=");
 }
 
+const std::shared_ptr<const cst::GreenNode> &pickCachedCst(const CompletionOptions &opts) noexcept {
+  return opts.cachedCstRoot ? opts.cachedCstRoot : opts.cachedCst;
+}
+
+void shiftRanges(CompletionResult &res, std::size_t delta) {
+  if (delta == 0) return;
+  auto shift = [delta](SourceRange &r) {
+    r.begin += delta;
+    r.end += delta;
+  };
+  shift(res.replacement);
+  for (auto &item : res.items) shift(item.replacement);
+  for (auto &diag : res.diagnostics) shift(diag.range);
+  for (auto &site : res.projectionAliasSites) shift(site);
+}
+
+bool looksLikeJoinOnClause(std::string_view sql, std::size_t cursor) {
+  const std::size_t end = std::min(cursor, sql.size());
+  const std::size_t start = end > 512 ? end - 512 : 0;
+  std::string up;
+  up.reserve(end - start);
+  for (std::size_t i = start; i < end; ++i) {
+    const unsigned char c = static_cast<unsigned char>(sql[i]);
+    up.push_back(static_cast<char>(c >= 'a' && c <= 'z' ? c - ('a' - 'A') : c));
+  }
+  const auto onPos = up.rfind("ON");
+  if (onPos == std::string::npos) return false;
+  const auto isWord = [](char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+  };
+  if (onPos > 0 && isWord(up[onPos - 1])) return false;
+  if (onPos + 2 < up.size() && isWord(up[onPos + 2])) return false;
+  const auto joinPos = up.rfind("JOIN", onPos);
+  if (joinPos == std::string::npos) return false;
+  if (joinPos > 0 && isWord(up[joinPos - 1])) return false;
+  if (joinPos + 4 < up.size() && isWord(up[joinPos + 4])) return false;
+  return true;
+}
+
+std::string_view currentTypedPrefix(std::string_view sql, std::size_t cursor) noexcept {
+  const std::size_t end = std::min(cursor, sql.size());
+  std::size_t start = end;
+  while (start > 0 && wordByte(static_cast<unsigned char>(sql[start - 1]))) --start;
+  return sql.substr(start, end - start);
+}
+
+void hydrateRelationBindings(const std::vector<CstRelationBinding> &bindings,
+                             const CatalogSnapshot *catalog,
+                             const NameResolutionContext &names,
+                             std::vector<CompletionVisibleRelation> &out) {
+  out.clear();
+  out.reserve(bindings.size());
+  for (const auto &b : bindings) {
+    CompletionVisibleRelation rel;
+    rel.alias = b.alias;
+    rel.tableName = b.tableName;
+    rel.depth = 0;
+    if (catalog && !b.tableName.empty() && !b.isCte) {
+      if (auto found = catalog->findTable(names, b.tableName)) {
+        rel.definition = std::make_shared<TableDefinition>(std::move(*found));
+      }
+    }
+    out.push_back(std::move(rel));
+  }
+}
+
+void mergeCstContextIntoScope(const CstCursorContext &cstMeta,
+                              CompletionCstContext &out) {
+  if (!cstMeta.valid) return;
+  if (out.clause == CstClauseKind::Unknown) {
+    const auto mapped = toScopeClauseKind(
+        cstMeta.enclosingClause != CompletionCstSyntaxContext::Unknown
+            ? cstMeta.enclosingClause
+            : cstMeta.kind);
+    if (mapped != CstClauseKind::Unknown) out.clause = mapped;
+  }
+  if (out.qualifier.empty() && !cstMeta.qualifier.empty()) {
+    out.qualifier = cstMeta.qualifier;
+  }
+  if (out.comparisonColumn.empty() && !cstMeta.comparisonColumn.empty()) {
+    out.comparisonColumn = cstMeta.comparisonColumn;
+    out.comparisonQualifier = cstMeta.comparisonQualifier;
+  }
+  if (out.callName.empty() && !cstMeta.callName.empty()) {
+    out.callName = cstMeta.callName;
+    out.callArgIndex = cstMeta.callArgIndex;
+  }
+}
+
 } // namespace
+
+CompletionResult runCompleteSqlWithCstFastPath(Dialect d,
+                                               std::string source,
+                                               std::size_t cursor,
+                                               const CatalogSnapshot *catalog,
+                                               NameResolutionContext names,
+                                               CompletionOptions options) {
+  const auto &cachedRoot = pickCachedCst(options);
+  std::size_t sliceOffset = 0;
+  std::shared_ptr<const cst::GreenNode> activeRoot = cachedRoot;
+  std::string activeSource;
+  if (cachedRoot) {
+    const std::string_view cachedSrcView =
+        options.cachedCstRoot ? std::string_view{} : std::string_view(options.cachedCstSource);
+    const auto slice = trySliceReadOnlyScriptFromCst(cachedRoot, cursor, source, cachedSrcView);
+    if (slice.valid && slice.statementGreen) {
+      sliceOffset = slice.range.begin;
+      activeSource = source.substr(slice.range.begin, slice.range.end - slice.range.begin);
+      activeRoot = slice.statementGreen;
+      auto sliceOpts = options;
+      sliceOpts.cachedCst = slice.statementGreen;
+      sliceOpts.cachedCstSource = activeSource;
+      sliceOpts.cachedCstRoot = slice.statementGreen;
+      CompletionResult res = Completer(d, activeSource, cursor - sliceOffset,
+                                       catalog, names, std::move(sliceOpts)).run();
+      shiftRanges(res, sliceOffset);
+      // Apply smart contextual scoring directly from the cached statement CST.
+      if (!res.items.empty() && activeRoot) {
+        const auto cstMeta = classifyCompletionCstContext(activeRoot, cursor - sliceOffset, activeSource);
+        std::vector<CompletionVisibleRelation> rels;
+        hydrateRelationBindings(cstMeta.relations, catalog, names, rels);
+        CompletionScoringContext sc;
+        sc.syntaxContext = cstMeta.kind;
+        sc.enclosingClause = cstMeta.enclosingClause;
+        sc.prefix = currentTypedPrefix(activeSource, cursor - sliceOffset);
+        sc.qualifier = cstMeta.qualifier;
+        sc.comparisonColumn = cstMeta.comparisonColumn;
+        sc.comparisonQualifier = cstMeta.comparisonQualifier;
+        sc.visibleRelations = rels.empty() ? nullptr : &rels;
+        sc.recentUsage = options.recentUsage.empty() ? nullptr : &options.recentUsage;
+        sc.isJoinCondition = (cstMeta.enclosingClause == CompletionCstSyntaxContext::JoinOn ||
+                              cstMeta.kind == CompletionCstSyntaxContext::JoinOn);
+        sc.typeRankingAlreadyApplied = true;
+        applySmartCompletionScoring(sc, res.items);
+        std::stable_sort(res.items.begin(), res.items.end(), betterCandidate);
+      }
+      return res;
+    }
+    if (options.cachedCstRoot && options.cachedCstSource.empty() &&
+        cachedCstCoversCursor(cachedRoot, cursor, source)) {
+      options.cachedCst = cachedRoot;
+      options.cachedCstSource = source;
+    }
+  }
+
+  CompletionResult res = Completer(d, source, cursor, catalog, names, options).run();
+  if (!res.items.empty()) {
+    CstCursorContext cstMeta;
+    const bool haveCached = activeRoot && cachedCstCoversCursor(
+        activeRoot, cursor, source, options.cachedCstRoot ? std::string_view{} : std::string_view(options.cachedCstSource));
+    if (haveCached) {
+      cstMeta = classifyCompletionCstContext(activeRoot, cursor, source);
+    } else if (looksLikeJoinOnClause(source, cursor) && source.size() <= 32768) {
+      const auto parsedCst = cst::parseSqlCst(d, source, options.language);
+      if (parsedCst.green) cstMeta = classifyCompletionCstContext(parsedCst.green, cursor, source);
+    }
+    if (cstMeta.valid &&
+        (cstMeta.kind == CompletionCstSyntaxContext::JoinOn ||
+         cstMeta.enclosingClause == CompletionCstSyntaxContext::JoinOn ||
+         cstMeta.kind == CompletionCstSyntaxContext::QualifiedMember ||
+         !cstMeta.comparisonColumn.empty())) {
+      std::vector<CompletionVisibleRelation> rels;
+      hydrateRelationBindings(cstMeta.relations, catalog, names, rels);
+      CompletionScoringContext sc;
+      sc.syntaxContext = cstMeta.kind;
+      sc.enclosingClause = cstMeta.enclosingClause;
+      sc.prefix = currentTypedPrefix(source, cursor);
+      sc.qualifier = cstMeta.qualifier;
+      sc.comparisonColumn = cstMeta.comparisonColumn;
+      sc.comparisonQualifier = cstMeta.comparisonQualifier;
+      sc.visibleRelations = rels.empty() ? nullptr : &rels;
+      sc.recentUsage = options.recentUsage.empty() ? nullptr : &options.recentUsage;
+      sc.isJoinCondition = (cstMeta.enclosingClause == CompletionCstSyntaxContext::JoinOn ||
+                            cstMeta.kind == CompletionCstSyntaxContext::JoinOn);
+      sc.typeRankingAlreadyApplied = true;
+      applySmartCompletionScoring(sc, res.items);
+      std::stable_sort(res.items.begin(), res.items.end(), betterCandidate);
+    }
+  }
+  return res;
+}
 
 const CompletionCstContext &Completer::ensureCstContext() {
   if (!cstContext_) {
@@ -29,18 +211,21 @@ const CompletionCstContext &Completer::ensureCstContext() {
     // Single-parse reuse: when the main completer already compiled a usable
     // ModelProgram for the same document slice, pass it (plus any host-cached
     // lossless Green CST matching the exact text) to ScopeResolver.
+    const auto &cachedRoot = pickCachedCst(options);
+    const std::string_view cachedSrc =
+        options.cachedCstRoot ? std::string_view{} : std::string_view(options.cachedCstSource);
     const bool hasCachedCst =
-        options.cachedCst && options.cachedCstSource == source;
+        cachedRoot && cachedCstCoversCursor(cachedRoot, cursor, source, cachedSrc);
     if (base == 0 && parsed && parsed->syntaxValid && !parsed->model.empty() && source.size() <= 32768) {
       CompletionPreparsedHint hint{parsed.get(), base, relCursor,
-                                   hasCachedCst ? options.cachedCst : nullptr,
-                                   hasCachedCst ? std::string_view(options.cachedCstSource) : std::string_view{}};
+                                   hasCachedCst ? cachedRoot : nullptr,
+                                   hasCachedCst ? std::string_view(source) : std::string_view{}};
       cstContext_ = analyzeCompletionContext(
           dialect, source, cursor, catalog, names, options.language, &hint);
     } else if (source.size() <= 32768) {
       CompletionPreparsedHint hint{nullptr, 0, cursor,
-                                   hasCachedCst ? options.cachedCst : nullptr,
-                                   hasCachedCst ? std::string_view(options.cachedCstSource) : std::string_view{}};
+                                   hasCachedCst ? cachedRoot : nullptr,
+                                   hasCachedCst ? std::string_view(source) : std::string_view{}};
       cstContext_ = analyzeCompletionContext(
           dialect, source, cursor, catalog, names, options.language, hasCachedCst ? &hint : nullptr);
     } else if (code.size() <= 32768) {
@@ -51,6 +236,11 @@ const CompletionCstContext &Completer::ensureCstContext() {
           dialect, code, relCursor, catalog, names, options.language, hintPtr);
     } else {
       cstContext_.emplace();
+    }
+    if (hasCachedCst) {
+      const auto cstMeta = classifyCompletionCstContext(cachedRoot, cursor, source);
+      mergeCstContextIntoScope(cstMeta, *cstContext_);
+      cstContext_->reusedCachedCst = true;
     }
     if (options.enableTrace && cstContext_->reusedCachedCst) {
       result.providerTrace.push_back({"cst_cache", "scope", true});

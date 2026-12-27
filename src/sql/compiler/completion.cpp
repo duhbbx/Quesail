@@ -1650,16 +1650,15 @@ void Completer::scopes() {
 
 } // namespace quesail::sql::compiler::completion_detail
 
+namespace quesail::sql::compiler::completion_detail {
+CompletionResult runCompleteSqlWithCstFastPath(Dialect, std::string, std::size_t,
+                                               const CatalogSnapshot *, NameResolutionContext, CompletionOptions);
+} // namespace quesail::sql::compiler::completion_detail
 namespace quesail::sql::compiler {
-using completion_detail::Completer;
-
 CompletionResult completeSql(Dialect d, std::string source, std::size_t cursor,
-                             const CatalogSnapshot *catalog,
-                             NameResolutionContext names,
+                             const CatalogSnapshot *catalog, NameResolutionContext names,
                              CompletionOptions options) {
-  return Completer(d, std::move(source), cursor, catalog, std::move(names),
-                   std::move(options))
-      .run();
+  return completion_detail::runCompleteSqlWithCstFastPath(d, std::move(source), cursor, catalog, std::move(names), std::move(options));
 }
 const char *completionKindName(CompletionKind k) {
   switch (k) {

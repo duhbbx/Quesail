@@ -57,6 +57,9 @@ struct CompletionOptions {
   // Optional pre-built lossless CST matching the exact source text passed to completeSql.
   std::shared_ptr<const cst::GreenNode> cachedCst = {};
   std::string cachedCstSource = {};
+  // Optional pre-built lossless CST root (works with or without cachedCstSource;
+  // when cachedCstSource is empty, the enclosing statement text is verified directly).
+  std::shared_ptr<const cst::GreenNode> cachedCstRoot = {};
 };
 struct CompletionResult {
   std::vector<CompletionItem> items;

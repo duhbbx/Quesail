@@ -132,7 +132,7 @@ target_link_libraries(quesail_sql_frontend INTERFACE quesail_sql_sema)
 # IDE tooling layer placed strictly above quesail_sql_ir so completion, quick-fix,
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.
 add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
-    completion.cpp completion_recovery_scopes.cpp completion_terminator.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_cst_providers.cpp
+    completion.cpp completion_recovery_scopes.cpp completion_terminator.cpp completion_clauses.cpp completion_dialects.cpp completion_ddl.cpp completion_cst_providers.cpp completion_cst_context.cpp completion_scoring.cpp
     completion_dialect_tables.cpp completion_provider_columns.cpp completion_provider_scope_symbols.cpp
     completion_provider_olap_dialects.cpp completion_provider_query_grammar.cpp completion_provider_enterprise_dialects.cpp
     completion_provider_ddl_table.cpp completion_provider_ddl_admin.cpp
