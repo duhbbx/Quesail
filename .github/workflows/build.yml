@@ -829,6 +829,7 @@ jobs:
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
+          save-always: true
           restore-keys: |
             ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
             ccache-linux-${{ matrix.edition }}-${{ matrix.arch }}-
