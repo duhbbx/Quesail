@@ -94,6 +94,7 @@ void collectCstFormatterRoles(const cst::GreenNode &node,
                           kind == cst::SyntaxKind::IndexHintClause;
   const bool nextInDrillFileRead = inDrillFileRead ||
                                    kind == cst::SyntaxKind::DrillFileReadClause;
+  const bool inCteSearchCycle = kind == cst::SyntaxKind::CteSearchCycleClause;
   const bool trackLeadingName = isLeadingNameNodeKind(kind);
   bool sawLeadingName = false;
 
@@ -137,6 +138,7 @@ void collectCstFormatterRoles(const cst::GreenNode &node,
   int indexHintParenDepth = 0;
   std::optional<SourceRange> pendingDrillWord;
   bool pendingDrillEq = false;
+  bool cteIdentSlot = false;
   for (const auto &child : node.children) {
     if (std::holds_alternative<std::shared_ptr<const cst::GreenToken>>(child)) {
       const auto &tk = std::get<std::shared_ptr<const cst::GreenToken>>(child);
@@ -156,8 +158,17 @@ void collectCstFormatterRoles(const cst::GreenNode &node,
               out.identTokens.push_back({b, e});
               sawLeadingName = true;
             }
-          } else if (nextInHint && indexHintParenDepth > 0) {
+          } else if (nextInHint && indexHintParenDepth > 0 && up != "PRIMARY") {
             out.identTokens.push_back({b, e});
+          } else if (inCteSearchCycle) {
+            if (up == "BY" || up == "CYCLE" || up == "SET" || up == "USING") {
+              cteIdentSlot = true;
+            } else if (up == "TO" || up == "DEFAULT" || up == "SEARCH" || up == "BREADTH" ||
+                       up == "DEPTH" || up == "FIRST") {
+              cteIdentSlot = false;
+            } else if (cteIdentSlot) {
+              out.identTokens.push_back({b, e});
+            }
           }
           if (nextInDrillFileRead && tk->tokenKind == TokenKind::Word) {
             pendingDrillWord = SourceRange{b, e};
@@ -199,7 +210,8 @@ void collectCstFormatterRoles(const cst::GreenNode &node,
           }
           if (nextInHint && tk->tokenKind == TokenKind::Symbol) {
             if (tk->text == "(") {
-              if (indexHintParenDepth > 0 || prevHintWord == "INDEX") {
+              if (indexHintParenDepth > 0 || prevHintWord == "INDEX" ||
+                  prevHintWord == "KEY" || prevHintWord == "JOIN" || prevHintWord == "BY") {
                 ++indexHintParenDepth;
               }
             } else if (tk->text == ")") {

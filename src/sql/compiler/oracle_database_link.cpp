@@ -147,6 +147,7 @@ ModelOracleDatabaseLink::Identity Parser::oracleLinkIdentity(bool credential) {
     if (password.kind == TokenKind::Identifier && (context_.source.text()[password.range.begin] != '"' ||
         password.value.find_first_of("\"\0", 0, 2) != std::string::npos))
       fail("invalid quoted Oracle database link password");
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::NameExpr, password.range);
     context_.identifierRanges.push_back(password.range);
     identity.password = OracleDatabaseLinkPassword{password.value, password.kind == TokenKind::Identifier, password.range};
     take();
