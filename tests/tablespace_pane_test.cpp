@@ -46,6 +46,20 @@ private slots:
                  QStringLiteral("16.0 MiB"));
         QCOMPARE(quesail::ui::formatPropertySizeHint(QStringLiteral("扩展上限（字节） 1"), QStringLiteral("2147483648")),
                  QStringLiteral("2.00 GiB"));
+        QCOMPARE(quesail::ui::formatPropertySizeHint(QStringLiteral("自动扩展步长"), QStringLiteral("服务器默认")),
+                 QStringLiteral("动态：1 页 → 1 MiB → 4 MiB"));
+        QCOMPARE(quesail::ui::formatPropertySizeHint(QStringLiteral("自动扩展步长"), QStringLiteral("16777216 字节")),
+                 QStringLiteral("16.0 MiB"));
+        QCOMPARE(quesail::ui::formatTablespacePropertyDisplay(QStringLiteral("加密"), QStringLiteral("N")),
+                 QStringLiteral("未加密"));
+        QCOMPARE(quesail::ui::formatTablespacePropertyDisplay(QStringLiteral("加密"), QStringLiteral("Y")),
+                 QStringLiteral("已加密"));
+        QCOMPARE(quesail::ui::formatTablespacePropertyDisplay(QStringLiteral("用途"), QStringLiteral("General")),
+                 QStringLiteral("通用"));
+        QCOMPARE(quesail::ui::formatTablespacePropertyDisplay(QStringLiteral("状态"), QStringLiteral("ONLINE")),
+                 QStringLiteral("在线"));
+        QCOMPARE(quesail::ui::formatTablespacePropertyDisplay(QStringLiteral("自动扩展 1"), QStringLiteral("YES")),
+                 QStringLiteral("是"));
         QVERIFY(quesail::ui::formatPropertySizeHint(QStringLiteral("文件大小（字节） 1"), QStringLiteral("512")).isEmpty());
         QVERIFY(quesail::ui::formatPropertySizeHint(QStringLiteral("总页数"), QStringLiteral("8192")).isEmpty());
     }
@@ -113,7 +127,13 @@ private slots:
             QVERIFY(m.usagePercent < 0.0);
             QVERIFY(!m.isAlert());
             QCOMPARE(m.autoExtendState, 1);
+            QCOMPARE(m.autoExtendText, QStringLiteral("是 (16.0 MiB)"));
             QCOMPARE(m.primaryPath, QStringLiteral("./ts_app.ibd"));
+
+            n.tableProperties.insert(QStringLiteral("autoExtendBytes"), qint64(0));
+            const auto mDefault = quesail::ui::extractTablespaceRowMetrics(n, nullptr, TablespaceFamily::MySql);
+            QCOMPARE(mDefault.autoExtendState, 1);
+            QCOMPARE(mDefault.autoExtendText, QStringLiteral("服务器默认"));
         }
 
         // YashanDB: bytes + freeBytes gives real logical usage percent

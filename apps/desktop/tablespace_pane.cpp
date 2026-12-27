@@ -1257,11 +1257,12 @@ void TablespacePane::syncFileToolbar() {
 void TablespacePane::populateDetailsViews(const quesail::CatalogObjectDetails &details) {
     propsTree_->clear();
     for (const auto &prop : details.properties) {
-        auto *row = new QTreeWidgetItem(propsTree_, QStringList{prop.first, prop.second});
+        const QString displayVal = quesail::ui::formatTablespacePropertyDisplay(prop.first, prop.second);
+        auto *row = new QTreeWidgetItem(propsTree_, QStringList{prop.first, displayVal});
         const QString hint = quesail::ui::formatPropertySizeHint(prop.first, prop.second);
         if (!hint.isEmpty()) {
             row->setData(1, quesail::ui::kTablespaceValueHintRole, hint);
-            row->setToolTip(1, QStringLiteral("%1 (%2)").arg(prop.second, hint));
+            row->setToolTip(1, QStringLiteral("%1 (%2)").arg(displayVal, hint));
         }
     }
     if (propsTree_->topLevelItemCount() == 0 && !activeNode_.object.isEmpty()) {

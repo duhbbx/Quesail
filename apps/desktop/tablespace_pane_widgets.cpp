@@ -138,12 +138,27 @@ QString formatStorageBytes(qint64 bytes) {
 }
 
 QString formatPropertySizeHint(const QString &propertyLabel, const QString &rawValue) {
+    const QString trimmed = rawValue.trimmed();
+    if (propertyLabel.contains(QStringLiteral("自动扩展步长")) &&
+        (trimmed == quesail::trText(QStringLiteral("服务器默认")) || trimmed == QStringLiteral("服务器默认"))) {
+        return quesail::trText(QStringLiteral("动态：1 页 → 1 MiB → 4 MiB"));
+    }
+    QString numeric = trimmed;
+    const QString byteSuffix = quesail::trText(QStringLiteral(" 字节"));
+    bool explicitBytes = false;
+    if (numeric.endsWith(QStringLiteral(" 字节"))) {
+        numeric.chop(3);
+        explicitBytes = true;
+    } else if (numeric.endsWith(byteSuffix)) {
+        numeric.chop(byteSuffix.size());
+        explicitBytes = true;
+    }
     bool ok = false;
-    const qint64 n = rawValue.trimmed().toLongLong(&ok);
+    const qint64 n = numeric.trimmed().toLongLong(&ok);
     if (!ok || n < 1024)
         return {};
     const QString label = propertyLabel;
-    if (label.contains(QStringLiteral("字节")) || label.contains(QLatin1String("bytes"), Qt::CaseInsensitive))
+    if (explicitBytes || label.contains(QStringLiteral("字节")) || label.contains(QLatin1String("bytes"), Qt::CaseInsensitive))
         return formatStorageBytes(n);
     if (label.contains(QLatin1String("KiB"), Qt::CaseInsensitive) || label.contains(QLatin1String("KB"), Qt::CaseInsensitive)) {
         if (n <= std::numeric_limits<qint64>::max() / 1024)
@@ -153,6 +168,35 @@ QString formatPropertySizeHint(const QString &propertyLabel, const QString &rawV
             return formatStorageBytes(n * 1048576);
     }
     return {};
+}
+
+QString formatTablespacePropertyDisplay(const QString &propertyLabel, const QString &rawValue) {
+    const QString trimmed = rawValue.trimmed();
+    const QString upper = trimmed.toUpper();
+    if (propertyLabel.contains(QStringLiteral("加密")) && !propertyLabel.contains(QStringLiteral("算法"))) {
+        if (upper == QLatin1String("Y") || upper == QLatin1String("YES") ||
+            upper == QLatin1String("TRUE") || upper == QLatin1String("1"))
+            return quesail::trText(QStringLiteral("已加密"));
+        if (upper == QLatin1String("N") || upper == QLatin1String("NO") ||
+            upper == QLatin1String("FALSE") || upper == QLatin1String("0"))
+            return quesail::trText(QStringLiteral("未加密"));
+    }
+    if (propertyLabel == QStringLiteral("用途"))
+        return localizeTypeToken(trimmed, false);
+    if (propertyLabel == QStringLiteral("状态")) {
+        const auto kind = classifyStatus(trimmed, false);
+        if (kind != TablespaceStatusKind::Unknown)
+            return formatTablespaceStatusLabel(kind, trimmed);
+    }
+    if (propertyLabel.contains(QStringLiteral("自动扩展")) && !propertyLabel.contains(QStringLiteral("步长"))) {
+        if (upper == QLatin1String("YES") || upper == QLatin1String("Y") ||
+            upper == QLatin1String("ON") || upper == QLatin1String("TRUE"))
+            return quesail::trText(QStringLiteral("是"));
+        if (upper == QLatin1String("NO") || upper == QLatin1String("N") ||
+            upper == QLatin1String("OFF") || upper == QLatin1String("FALSE"))
+            return quesail::trText(QStringLiteral("否"));
+    }
+    return rawValue;
 }
 
 QString formatTablespaceStatusLabel(TablespaceStatusKind kind, const QString &rawStatus) {
@@ -257,10 +301,10 @@ TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &nod
         const qint64 aeBytes = parsePositiveBytes(props.value(QStringLiteral("autoExtendBytes")));
         if (aeBytes > 0) {
             m.autoExtendState = 1;
-            const qint64 maxMiB = parsePositiveBytes(props.value(QStringLiteral("maxAutoExtendMiB")));
-            m.autoExtendText = maxMiB > 0
-                ? quesail::trText(QStringLiteral("是 (%1)")).arg(formatStorageBytes(maxMiB * 1048576))
-                : quesail::trText(QStringLiteral("是"));
+            m.autoExtendText = quesail::trText(QStringLiteral("是 (%1)")).arg(formatStorageBytes(aeBytes));
+        } else if (aeBytes == 0) {
+            m.autoExtendState = 1;
+            m.autoExtendText = quesail::trText(QStringLiteral("服务器默认"));
         }
     } else if (family == quesail::TablespaceFamily::Db2 && props.contains(QStringLiteral("db2Growth"))) {
         const QVariantList members = props.value(QStringLiteral("db2Growth")).toList();

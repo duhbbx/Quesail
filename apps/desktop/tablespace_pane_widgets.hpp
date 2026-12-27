@@ -51,6 +51,7 @@ struct TablespaceRowMetrics {
 
 QString formatStorageBytes(qint64 bytes);
 QString formatPropertySizeHint(const QString &propertyLabel, const QString &rawValue);
+QString formatTablespacePropertyDisplay(const QString &propertyLabel, const QString &rawValue);
 QString formatTablespaceStatusLabel(TablespaceStatusKind kind, const QString &rawStatus = {});
 TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &node,
                                                  const quesail::CatalogObjectDetails *details,
