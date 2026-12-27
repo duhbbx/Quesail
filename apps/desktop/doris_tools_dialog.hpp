@@ -27,6 +27,8 @@ class DorisMvPage;
 class DorisProfilePage;
 class DorisStoragePage;
 class DorisStreamLoadPage;
+class OlapLoadJobMonitorWidget;
+class OlapPartitionSkewWidget;
 class Select;
 
 class DorisToolsDialog final : public Dialog {
@@ -247,6 +249,8 @@ private:
     DorisProfilePage *profilePage_ = nullptr;
     DorisIngestPage *ingestPage_ = nullptr;
     DorisGovernancePage *governancePage_ = nullptr;
+    OlapLoadJobMonitorWidget *jobMonitor_ = nullptr;
+    OlapPartitionSkewWidget *skewWidget_ = nullptr;
 
     // Console & Footer
     MultiLineInput *consoleOutput_ = nullptr;

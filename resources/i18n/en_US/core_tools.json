@@ -1439,6 +1439,8 @@
     "模型连接在回复完成前断开。": "Model connection was closed before the response completed.",
     "模式权限": "Schema Privileges",
     "模式：%1，节点：%2": "Mode: %1, nodes: %2",
+    "模板 JSON 格式无效：缺少 templates 数组": "Invalid template JSON format: missing templates array",
+    "模板 JSON 解析失败：%1": "Failed to parse template JSON: %1",
     "次数": "Count",
     "正在创建目标表": "Creating target tables",
     "正在创建索引和约束": "Creating indexes and constraints",

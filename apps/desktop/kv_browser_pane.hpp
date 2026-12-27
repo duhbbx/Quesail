@@ -19,6 +19,7 @@ class QPlainTextEdit;
 class QToolButton;
 class QTreeWidget;
 class QTreeWidgetItem;
+class ConfigWatchPanel;
 
 namespace quesail {
 
@@ -62,6 +63,12 @@ public:
     QString exportVisibleEntries(quesail::KvExportFormat format) const;
     void openBatchExportDialog(quesail::KvExportFormat format);
     void openConfigDiffDialog();
+    void toggleWatchPanel();
+    void openRevisionHistoryDialog();
+    void openServiceGovernanceDialog();
+    void openEtcdLeaseDialog();
+    void openZkAclDialog();
+    ConfigWatchPanel *watchPanel() const { return watchPanel_; }
     QJsonObject sessionState() const override;
 
     quesail::DatabaseKind driverKind() const { return driverKind_; }
@@ -80,6 +87,7 @@ private:
     void createNewKey();
     void saveCurrentValue();
     void deleteCurrentKey();
+    void submitRawCommand(const QString &sessionId, const QString &jsonCommand);
 
     quesail::DatabaseKind driverKind_ = quesail::DatabaseKind::Unknown;
     quesail::QueryService *service_ = nullptr;
@@ -87,6 +95,7 @@ private:
     std::function<void(const QString &)> openQueryDraft_;
     std::function<void()> onCatalogMutated_;
     QString sessionId_;
+    QString watchSessionId_;
     QString connectionName_;
     QString namespaceId_;
     bool readOnly_ = false;
@@ -104,7 +113,13 @@ private:
     QToolButton *refreshBtn_ = nullptr;
     QToolButton *newKeyBtn_ = nullptr;
     QToolButton *exportBatchBtn_ = nullptr;
+    QToolButton *watchToggleBtn_ = nullptr;
+    QToolButton *historyBtn_ = nullptr;
+    QToolButton *serviceGovBtn_ = nullptr;
+    QToolButton *etcdLeaseBtn_ = nullptr;
+    QToolButton *zkAclBtn_ = nullptr;
     QToolButton *openCmdBtn_ = nullptr;
+    ConfigWatchPanel *watchPanel_ = nullptr;
     QLineEdit *filterInput_ = nullptr;
     QTreeWidget *keyTree_ = nullptr;
     QLabel *selectedKeyLabel_ = nullptr;

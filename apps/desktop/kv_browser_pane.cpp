@@ -2,6 +2,9 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "kv_browser_pane.hpp"
 #include "kv_browser_export.hpp"
+#include "config_governance_dialogs.hpp"
+#include "config_watch_panel.hpp"
+#include "quesail/config_watch_ops.hpp"
 
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -253,6 +256,7 @@ KvBrowserPane::KvBrowserPane(const quesail::ConnectionProfile &profile,
       openQueryDraft_(std::move(openQueryDraft)),
       onCatalogMutated_(std::move(onCatalogMutated)),
       sessionId_(QuerySessionController::createLocalResultSessionId()),
+      watchSessionId_(QuerySessionController::createLocalResultSessionId()),
       connectionName_(profile.name),
       namespaceId_(profile.database.trimmed()),
       readOnly_(profile.readOnly) {
@@ -319,14 +323,37 @@ void KvBrowserPane::setupUi() {
         openBatchExportDialog(quesail::KvExportFormat::Properties);
     })->setObjectName(QStringLiteral("kvExportPropertiesAction"));
     openCmdBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("原始命令")), QStringLiteral("kvOpenCommandBtn"), Icon::Query, this);
+    watchToggleBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("实时监听")), QStringLiteral("kvWatchToggleBtn"), Icon::Tasks, this);
+    watchToggleBtn_->setCheckable(true);
     header->addWidget(refreshBtn_);
     header->addWidget(newKeyBtn_);
     header->addWidget(exportBatchBtn_);
+    header->addWidget(watchToggleBtn_);
+
+    if (driverKind_ == quesail::DatabaseKind::Nacos || driverKind_ == quesail::DatabaseKind::Apollo) {
+        historyBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("版本历史")), QStringLiteral("kvHistoryBtn"), Icon::Undo, this);
+        header->addWidget(historyBtn_);
+    }
+    if (driverKind_ == quesail::DatabaseKind::Nacos || driverKind_ == quesail::DatabaseKind::Consul) {
+        serviceGovBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("服务治理")), QStringLiteral("kvServiceGovBtn"), Icon::Network, this);
+        header->addWidget(serviceGovBtn_);
+    }
+    if (quesail::isEtcd(driverKind_)) {
+        etcdLeaseBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("租约与快照")), QStringLiteral("kvEtcdLeaseBtn"), Icon::Backup, this);
+        header->addWidget(etcdLeaseBtn_);
+    }
+    if (driverKind_ == quesail::DatabaseKind::ZooKeeper) {
+        zkAclBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("节点 ACL")), QStringLiteral("kvZkAclBtn"), Icon::Protection, this);
+        header->addWidget(zkAclBtn_);
+    }
     header->addStretch();
     header->addWidget(openCmdBtn_);
     root->addLayout(header);
 
-    auto *splitter = new QSplitter(Qt::Horizontal, this);
+    auto *mainVSplitter = new QSplitter(Qt::Vertical, this);
+    mainVSplitter->setChildrenCollapsible(false);
+
+    auto *splitter = new QSplitter(Qt::Horizontal, mainVSplitter);
     splitter->setChildrenCollapsible(false);
 
     auto *leftHost = new QWidget(splitter);
@@ -396,7 +423,18 @@ void KvBrowserPane::setupUi() {
 
     splitter->setStretchFactor(0, 2);
     splitter->setStretchFactor(1, 3);
-    root->addWidget(splitter, 1);
+    mainVSplitter->addWidget(splitter);
+
+    watchPanel_ = new ConfigWatchPanel(driverKind_, mainVSplitter);
+    watchPanel_->setPollCallback([this](const QString &prefix) {
+        const QString p = prefix.isEmpty() ? currentPrefix() : prefix;
+        submitRawCommand(watchSessionId_, quesail::buildConfigWatchCommand(driverKind_, p, 0, namespaceId_));
+    });
+    watchPanel_->setVisible(false);
+    mainVSplitter->addWidget(watchPanel_);
+    mainVSplitter->setStretchFactor(0, 3);
+    mainVSplitter->setStretchFactor(1, 1);
+    root->addWidget(mainVSplitter, 1);
 
     statusLabel_ = new QLabel(quesail::trText(QStringLiteral("点击“刷新”加载键空间")), this);
     statusLabel_->setObjectName(QStringLiteral("kvStatusLabel"));
@@ -419,6 +457,15 @@ void KvBrowserPane::setupUi() {
     });
     connect(saveBtn_, &QToolButton::clicked, this, &KvBrowserPane::saveCurrentValue);
     connect(deleteBtn_, &QToolButton::clicked, this, &KvBrowserPane::deleteCurrentKey);
+    connect(watchToggleBtn_, &QToolButton::clicked, this, &KvBrowserPane::toggleWatchPanel);
+    if (historyBtn_)
+        connect(historyBtn_, &QToolButton::clicked, this, &KvBrowserPane::openRevisionHistoryDialog);
+    if (serviceGovBtn_)
+        connect(serviceGovBtn_, &QToolButton::clicked, this, &KvBrowserPane::openServiceGovernanceDialog);
+    if (etcdLeaseBtn_)
+        connect(etcdLeaseBtn_, &QToolButton::clicked, this, &KvBrowserPane::openEtcdLeaseDialog);
+    if (zkAclBtn_)
+        connect(zkAclBtn_, &QToolButton::clicked, this, &KvBrowserPane::openZkAclDialog);
 }
 
 void KvBrowserPane::refreshThemeStyles() {
@@ -440,6 +487,10 @@ void KvBrowserPane::updateControls() {
     saveBtn_->setEnabled(!busy && !readOnly_ && hasKey);
     deleteBtn_->setEnabled(!busy && !readOnly_ && hasKey);
     formatJsonBtn_->setEnabled(hasKey);
+    if (historyBtn_)
+        historyBtn_->setEnabled(hasKey);
+    if (zkAclBtn_)
+        zkAclBtn_->setEnabled(hasKey || !currentPrefix().isEmpty());
     if (compareBtn_)
         compareBtn_->setEnabled(hasKey || allEntries_.size() >= 2);
     copyValueBtn_->setEnabled(hasKey);
@@ -587,7 +638,38 @@ void KvBrowserPane::submitCommand(PendingOp op, const QString &jsonCommand, cons
     service_->run(*profile, jsonCommand, limits, options);
 }
 
+void KvBrowserPane::submitRawCommand(const QString &sessionId, const QString &jsonCommand) {
+    if (!service_ || !resolveProfile_)
+        return;
+    const auto profile = resolveProfile_();
+    if (!profile)
+        return;
+    quesail::QueryExecutionOptions options;
+    options.sessionId = sessionId;
+    quesail::QueryLimits limits;
+    limits.maxRows = 500;
+    service_->run(*profile, jsonCommand, limits, options);
+}
+
 void KvBrowserPane::handleOutcome(const quesail::QueryOutcome &outcome) {
+    if (outcome.sessionId == watchSessionId_) {
+        if (watchPanel_ && outcome.result.error.isEmpty()) {
+            QVector<quesail::ConfigWatchEvent> events;
+            for (int r = 0; r < int(outcome.result.rows.size()); ++r) {
+                const auto &row = outcome.result.rows.at(r);
+                QJsonObject obj;
+                for (int c = 0; c < qMin(int(outcome.result.columns.size()), int(row.size())); ++c)
+                    obj.insert(outcome.result.columns.at(c), row.at(c).toString());
+                const QString json = QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+                const auto parsed = quesail::parseConfigWatchEvents(driverKind_, json);
+                for (int p = 0; p < int(parsed.size()); ++p)
+                    events.push_back(parsed.at(p));
+            }
+            if (!events.isEmpty())
+                watchPanel_->appendEvents(events);
+        }
+        return;
+    }
     if (outcome.sessionId != sessionId_)
         return;
     const PendingOp finished = pendingOp_;
@@ -879,6 +961,82 @@ void KvBrowserPane::openConfigDiffDialog() {
     });
     connect(closeBtn, &QPushButton::clicked, &dialog, &QDialog::accept);
     dialog.exec();
+}
+
+void KvBrowserPane::toggleWatchPanel() {
+    if (!watchPanel_)
+        return;
+    const bool show = !watchPanel_->isVisible();
+    watchPanel_->setVisible(show);
+    if (watchToggleBtn_)
+        watchToggleBtn_->setChecked(show);
+    if (show && watchPanel_->watchPrefix().isEmpty())
+        watchPanel_->setWatchPrefix(currentPrefix());
+}
+
+void KvBrowserPane::openRevisionHistoryDialog() {
+    const QString key = selectedKey_.isEmpty() ? currentPrefix() : selectedKey_;
+    const QString curVal = valueEditor_ ? valueEditor_->toPlainText() : loadedValue_;
+    auto *dlg = new ConfigRevisionDiffDialog(
+        driverKind_, key, selectedGroup_, curVal, namespaceId_,
+        [this](const QString &cmd, const quesail::ConfigRevisionEntry &rev) {
+            if (statusLabel_)
+                statusLabel_->setText(quesail::trText(QStringLiteral("已提交回滚到版本 %1")).arg(rev.versionId));
+            submitCommand(PendingOp::Put, cmd, selectedKey_, selectedGroup_);
+        },
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setReadOnly(readOnly_);
+    dlg->show();
+}
+
+void KvBrowserPane::openServiceGovernanceDialog() {
+    auto *dlg = new ServiceGovernanceDialog(
+        driverKind_, selectedGroup_, namespaceId_,
+        [this](const QStringList &commands) {
+            for (int i = 0; i < int(commands.size()); ++i)
+                submitRawCommand(sessionId_, commands.at(i));
+            if (statusLabel_)
+                statusLabel_->setText(quesail::trText(QStringLiteral("已提交 %1 条服务治理命令")).arg(int(commands.size())));
+        },
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setReadOnly(readOnly_);
+    dlg->show();
+}
+
+void KvBrowserPane::openEtcdLeaseDialog() {
+    QString endpoints;
+    if (resolveProfile_) {
+        if (const auto profile = resolveProfile_())
+            endpoints = QStringLiteral("%1:%2").arg(profile->host).arg(profile->port);
+    }
+    auto *dlg = new EtcdLeaseSnapshotDialog(
+        endpoints,
+        [this](const QString &cmd) {
+            submitRawCommand(sessionId_, cmd);
+            if (statusLabel_)
+                statusLabel_->setText(quesail::trText(QStringLiteral("已提交 etcd 租约命令")));
+        },
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setReadOnly(readOnly_);
+    dlg->show();
+}
+
+void KvBrowserPane::openZkAclDialog() {
+    const QString path = selectedKey_.isEmpty() ? currentPrefix() : selectedKey_;
+    auto *dlg = new ZkAclNodeDialog(
+        path.isEmpty() ? QStringLiteral("/") : path,
+        [this](const QString &cmd) {
+            submitRawCommand(sessionId_, cmd);
+            if (statusLabel_)
+                statusLabel_->setText(quesail::trText(QStringLiteral("已提交 ZooKeeper ACL 命令")));
+        },
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setReadOnly(readOnly_);
+    dlg->show();
 }
 
 QJsonObject KvBrowserPane::sessionState() const {

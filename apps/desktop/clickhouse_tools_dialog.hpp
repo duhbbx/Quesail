@@ -20,6 +20,8 @@ class QWidget;
 
 namespace quesail::ui {
 
+class OlapLoadJobMonitorWidget;
+class OlapPartitionSkewWidget;
 class Select;
 
 class ClickHouseToolsDialog final : public Dialog {
@@ -201,6 +203,8 @@ private:
     SingleLineStatusLabel *footerStatus_ = nullptr;
     PushButton *cancelBtn_ = nullptr;
     PushButton *closeBtn_ = nullptr;
+    OlapPartitionSkewWidget *skewWidget_ = nullptr;
+    OlapLoadJobMonitorWidget *jobMonitor_ = nullptr;
 };
 
 } // namespace quesail::ui

@@ -402,6 +402,7 @@ set(quesail_core_sources
     src/core/i18n.cpp
     src/core/keymap_presets.cpp
     src/core/local_file_analytics.cpp
+    src/core/config_watch_ops.cpp
     src/core/memory_diagnostics.cpp
     src/core/migration_agent.cpp
     src/core/migration_assessment.cpp
@@ -419,7 +420,9 @@ set(quesail_core_sources
     src/core/migration_ir.cpp
     src/core/migration_memory.cpp
     src/core/migration_task.cpp
+    src/core/mq_payload_codec.cpp
     src/core/navigation_display.cpp
+    src/core/nosql_specialized_ops.cpp
     src/core/object_storage.cpp
     src/core/object_storage_advanced.cpp
     src/core/object_storage_ops.cpp
@@ -429,7 +432,9 @@ set(quesail_core_sources
     src/core/recovery_wizard.cpp
     src/core/schema_compare.cpp
     src/core/server_tools.cpp
+    src/core/sftp_sync_ops.cpp
     src/core/sql_folding.cpp
+    src/core/sql_olap_lakehouse_ops.cpp
     src/core/team_sync.cpp
     src/core/third_party_import.cpp
     src/core/ui_theme.cpp

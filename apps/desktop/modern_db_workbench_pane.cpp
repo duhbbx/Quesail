@@ -2,10 +2,12 @@
 
 #include "components.hpp"
 #include "editor.hpp"
+#include "nosql_specialized_dialogs.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/postgres_materialized_view.hpp"
 #include "quesail/ui_theme.hpp"
+#include "vector_workbench_dialog.hpp"
 
 #include <QApplication>
 #include <QClipboard>
@@ -282,6 +284,25 @@ ModernDbWorkbenchPane::ModernDbWorkbenchPane(std::function<void(QString)> openQu
     auto *rootLayout = new QVBoxLayout(this);
     rootLayout->setContentsMargins(10, 10, 10, 10);
     rootLayout->setSpacing(8);
+
+    auto *nosqlBar = new QHBoxLayout();
+    nosqlBar->setSpacing(6);
+    nosqlBar->addWidget(new QLabel(quesail::trText(QStringLiteral("NoSQL 专项工具")), this));
+    auto *vecBtn = new Button(quesail::trText(QStringLiteral("向量检索工作台")), QStringLiteral("openVectorWorkbenchBtn"), Icon::Search, this);
+    auto *dynBtn = new Button(quesail::trText(QStringLiteral("DynamoDB 查询")), QStringLiteral("openDynamoQueryBtn"), Icon::Query, this);
+    auto *hbBtn = new Button(quesail::trText(QStringLiteral("HBase 扫描器")), QStringLiteral("openHBaseScannerBtn"), Icon::Tables, this);
+    auto *meiliBtn = new Button(quesail::trText(QStringLiteral("Meilisearch 调优")), QStringLiteral("openMeiliTuningBtn"), Icon::Bi, this);
+    nosqlBar->addWidget(vecBtn);
+    nosqlBar->addWidget(dynBtn);
+    nosqlBar->addWidget(hbBtn);
+    nosqlBar->addWidget(meiliBtn);
+    nosqlBar->addStretch(1);
+    rootLayout->addLayout(nosqlBar);
+
+    connect(vecBtn, &QToolButton::clicked, this, &ModernDbWorkbenchPane::openVectorWorkbench);
+    connect(dynBtn, &QToolButton::clicked, this, &ModernDbWorkbenchPane::openDynamoDbQueryDialog);
+    connect(hbBtn, &QToolButton::clicked, this, &ModernDbWorkbenchPane::openHBaseScannerDialog);
+    connect(meiliBtn, &QToolButton::clicked, this, &ModernDbWorkbenchPane::openMeilisearchTuningDialog);
 
     tabs_ = new QTabWidget(this);
     tabs_->setObjectName(QStringLiteral("modernDbWorkbenchTabs"));
@@ -1339,4 +1360,41 @@ void ModernDbWorkbenchPane::copySqlToClipboard(const QString &sql) {
         return;
     if (auto *cb = QApplication::clipboard())
         cb->setText(trimmed);
+}
+
+void ModernDbWorkbenchPane::openVectorWorkbench() {
+    auto *dlg = new VectorWorkbenchDialog(
+        quesail::DatabaseKind::Qdrant,
+        QString(),
+        [this](const QString &cmd) { sendSqlToQuery(cmd); },
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
+void ModernDbWorkbenchPane::openDynamoDbQueryDialog() {
+    auto *dlg = new DynamoDbQueryDialog(
+        QString(),
+        [this](const QString &cmd) { sendSqlToQuery(cmd); },
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
+void ModernDbWorkbenchPane::openHBaseScannerDialog() {
+    auto *dlg = new HBaseScannerDialog(
+        QString(),
+        [this](const QString &cmd) { sendSqlToQuery(cmd); },
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
+void ModernDbWorkbenchPane::openMeilisearchTuningDialog() {
+    auto *dlg = new MeilisearchTuningDialog(
+        QString(),
+        [this](const QString &json) { sendSqlToQuery(json); },
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
 }

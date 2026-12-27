@@ -1439,6 +1439,8 @@
     "模型连接在回复完成前断开。": "La connexion au modèle a été fermée avant la fin de la réponse.",
     "模式权限": "Privilèges de schéma",
     "模式：%1，节点：%2": "Mode : %1, nœuds : %2",
+    "模板 JSON 格式无效：缺少 templates 数组": "Format JSON de modèle invalide : tableau templates manquant",
+    "模板 JSON 解析失败：%1": "Échec de l'analyse JSON du modèle : %1",
     "次数": "Nombre",
     "正在创建目标表": "Création des tables cibles",
     "正在创建索引和约束": "Création des index et des contraintes",

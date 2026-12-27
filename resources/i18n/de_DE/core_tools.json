@@ -1439,6 +1439,8 @@
     "模型连接在回复完成前断开。": "Die Modellverbindung wurde getrennt, bevor die Antwort abgeschlossen war.",
     "模式权限": "Schemaberechtigungen",
     "模式：%1，节点：%2": "Modus: %1, Knoten: %2",
+    "模板 JSON 格式无效：缺少 templates 数组": "Ungültiges Vorlagen-JSON-Format: templates-Array fehlt",
+    "模板 JSON 解析失败：%1": "Vorlagen-JSON-Parsing fehlgeschlagen: %1",
     "次数": "Anzahl",
     "正在创建目标表": "Zieltabellen werden erstellt",
     "正在创建索引和约束": "Indizes und Einschränkungen werden erstellt",

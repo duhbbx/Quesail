@@ -2,12 +2,12 @@
 
 #include "components.hpp"
 #include "editor.hpp"
+#include "nosql_specialized_dialogs.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/ui_theme.hpp"
 #include "query_session_controller.hpp"
-
 #include <QAbstractItemView>
 #include <QApplication>
 #include <QClipboard>
@@ -573,6 +573,11 @@ void OlapTsWorkbenchPane::setupUi() {
     });
     header->addWidget(openQueryBtn_);
 
+    if (mode_ == quesail::OlapTsWorkbenchMode::TimeSeries) {
+        auto *ovBtn = new Button(QStringLiteral("叠加与保留策略"), QStringLiteral("tsOpenOverlayDialogBtn"), Icon::Bi, this);
+        connect(ovBtn, &QToolButton::clicked, this, &OlapTsWorkbenchPane::openTsOverlayDialog);
+        header->addWidget(ovBtn);
+    }
     refreshTabBtn_ = new Button(QStringLiteral("刷新当前页"), QStringLiteral("olapWorkbenchRefresh"), Icon::Refresh, this);
     connect(refreshTabBtn_, &QToolButton::clicked, this, &OlapTsWorkbenchPane::refreshCurrentTab);
     header->addWidget(refreshTabBtn_);
@@ -1605,13 +1610,8 @@ void OlapTsWorkbenchPane::refreshCurrentTab() {
     }
 }
 
-void OlapTsWorkbenchPane::loadOlapDatabases() {
-    enqueueTask(TaskKind::OlapDatabases, quesail::buildOlapDatabasesSql(driver_), {}, {}, 500);
-}
-
-void OlapTsWorkbenchPane::loadOlapTables(const QString &db) {
-    enqueueTask(TaskKind::OlapTables, quesail::buildOlapTablesSql(driver_, db), db, {}, 1000);
-}
+void OlapTsWorkbenchPane::loadOlapDatabases() { enqueueTask(TaskKind::OlapDatabases, quesail::buildOlapDatabasesSql(driver_), {}, {}, 500); }
+void OlapTsWorkbenchPane::loadOlapTables(const QString &db) { enqueueTask(TaskKind::OlapTables, quesail::buildOlapTablesSql(driver_, db), db, {}, 1000); }
 
 void OlapTsWorkbenchPane::loadOlapPartitions() {
     const QString db = olapDbSelect_ ? olapDbSelect_->currentText().trimmed() : activeDatabase_;
@@ -1876,9 +1876,7 @@ void OlapTsWorkbenchPane::renderOlapReplicasAndTopology() {
     }
 }
 
-void OlapTsWorkbenchPane::loadTsDatabases() {
-    enqueueTask(TaskKind::TsDatabases, quesail::buildTimeSeriesDatabasesSql(driver_, iotdbTable_), {}, {}, 500);
-}
+void OlapTsWorkbenchPane::loadTsDatabases() { enqueueTask(TaskKind::TsDatabases, quesail::buildTimeSeriesDatabasesSql(driver_, iotdbTable_), {}, {}, 500); }
 
 void OlapTsWorkbenchPane::loadTsCatalog() {
     const QString db = tsDbSelect_ ? tsDbSelect_->currentText().trimmed() : activeDatabase_;
@@ -2249,11 +2247,12 @@ void OlapTsWorkbenchPane::restoreView(const QJsonObject &state) {
 }
 
 void OlapTsWorkbenchPane::disconnect() {
-    ++requestGeneration_;
-    queue_.clear();
-    activeTask_.reset();
-    pumpRetryCount_ = 0;
-    if (service_)
-        service_->disconnectSession(profileId, database, sessionId_);
+    ++requestGeneration_; queue_.clear(); activeTask_.reset(); pumpRetryCount_ = 0;
+    if (service_) service_->disconnectSession(profileId, database, sessionId_);
     updateControls();
+}
+void OlapTsWorkbenchPane::openTsOverlayDialog() {
+    auto *dlg = new TimeSeriesOverlayDialog(driver_, activeTable_.isEmpty() ? activeDatabase_ : activeTable_,
+        [this](const QString &sql) { if (openQueryDraft_) openQueryDraft_(activeDatabase_, sql); }, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose); dlg->show();
 }

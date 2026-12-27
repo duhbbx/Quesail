@@ -528,23 +528,201 @@ QStringList buildKubectlArgs(const QString &context, const QString &ns, const QS
 }
 
 QStringList buildKubectlLogsArgs(const QString &context, const QString &ns, const QString &podName, int tailLines) {
-    const QString ctx = sanitizeCliToken(context);
-    const QString nsClean = sanitizeCliToken(ns);
-    const QString podClean = sanitizeCliToken(podName);
+    KubeLogsOptions opt;
+    opt.context = context;
+    opt.ns = ns;
+    opt.podName = podName;
+    opt.tailLines = tailLines;
+    return buildKubectlLogsArgs(opt);
+}
+
+QStringList buildKubectlLogsArgs(const KubeLogsOptions &options) {
+    const QString ctx = sanitizeCliToken(options.context);
+    const QString nsClean = sanitizeCliToken(options.ns);
+    const QString podClean = sanitizeCliToken(options.podName);
+    const QString containerClean = sanitizeCliToken(options.container);
     if (podClean.isEmpty() || containsControlOrWhitespace(podClean))
         return {};
 
-    const int clampedTail = qBound(1, tailLines, 5000);
+    const int clampedTail = qBound(1, options.tailLines, 5000);
     QStringList args;
     if (!ctx.isEmpty())
         args << QStringLiteral("--context") << ctx;
     if (!nsClean.isEmpty())
         args << QStringLiteral("--namespace") << nsClean;
-    args << QStringLiteral("logs") << QStringLiteral("--tail") << QString::number(clampedTail);
+    args << QStringLiteral("logs");
+    if (options.follow)
+        args << QStringLiteral("-f");
+    if (options.timestamps)
+        args << QStringLiteral("--timestamps");
+    args << QStringLiteral("--tail") << QString::number(clampedTail);
+    if (!containerClean.isEmpty() && !containerClean.startsWith(QLatin1Char('-')) &&
+        !containsControlOrWhitespace(containerClean)) {
+        args << QStringLiteral("-c") << containerClean;
+    }
     if (podClean.startsWith(QLatin1Char('-')))
         args << QStringLiteral("--");
     args << podClean;
     return args;
+}
+
+static QStringList kubectlPrefixArgs(const QString &context, const QString &ns) {
+    QStringList args;
+    const QString ctx = sanitizeCliToken(context);
+    const QString nsClean = sanitizeCliToken(ns);
+    if (!ctx.isEmpty())
+        args << QStringLiteral("--context") << ctx;
+    if (!nsClean.isEmpty())
+        args << QStringLiteral("--namespace") << nsClean;
+    return args;
+}
+
+static bool isSafeK8sObjectToken(const QString &tok) {
+    return !tok.isEmpty() && !tok.startsWith(QLatin1Char('-')) && !containsControlOrWhitespace(tok);
+}
+
+QStringList buildKubectlGetYamlArgs(const QString &context, const QString &ns,
+                                    const QString &resourceKind, const QString &name) {
+    const QString kindClean = sanitizeCliToken(resourceKind);
+    const QString nameClean = sanitizeCliToken(name);
+    if (!isSafeK8sObjectToken(kindClean) || !isSafeK8sObjectToken(nameClean))
+        return {};
+    QStringList args = kubectlPrefixArgs(context, ns);
+    args << QStringLiteral("get") << kindClean << nameClean << QStringLiteral("-o") << QStringLiteral("yaml");
+    return args;
+}
+
+QStringList buildKubectlApplyArgs(const QString &context, const QString &ns) {
+    QStringList args = kubectlPrefixArgs(context, ns);
+    args << QStringLiteral("apply") << QStringLiteral("-f") << QStringLiteral("-");
+    return args;
+}
+
+QStringList buildKubectlScaleArgs(const QString &context, const QString &ns,
+                                  const QString &resourceKind, const QString &name, int replicas) {
+    const QString kindClean = sanitizeCliToken(resourceKind);
+    const QString nameClean = sanitizeCliToken(name);
+    if (!isSafeK8sObjectToken(kindClean) || !isSafeK8sObjectToken(nameClean))
+        return {};
+    const int clamped = qBound(0, replicas, 1000);
+    QStringList args = kubectlPrefixArgs(context, ns);
+    args << QStringLiteral("scale") << QStringLiteral("%1/%2").arg(kindClean, nameClean)
+         << QStringLiteral("--replicas=%1").arg(clamped);
+    return args;
+}
+
+QStringList buildKubectlRolloutRestartArgs(const QString &context, const QString &ns,
+                                           const QString &resourceKind, const QString &name) {
+    const QString kindClean = sanitizeCliToken(resourceKind);
+    const QString nameClean = sanitizeCliToken(name);
+    if (!isSafeK8sObjectToken(kindClean) || !isSafeK8sObjectToken(nameClean))
+        return {};
+    QStringList args = kubectlPrefixArgs(context, ns);
+    args << QStringLiteral("rollout") << QStringLiteral("restart")
+         << QStringLiteral("%1/%2").arg(kindClean, nameClean);
+    return args;
+}
+
+QStringList buildKubectlDeleteArgs(const QString &context, const QString &ns,
+                                   const QString &resourceKind, const QString &name) {
+    const QString kindClean = sanitizeCliToken(resourceKind);
+    const QString nameClean = sanitizeCliToken(name);
+    if (!isSafeK8sObjectToken(kindClean) || !isSafeK8sObjectToken(nameClean))
+        return {};
+    QStringList args = kubectlPrefixArgs(context, ns);
+    args << QStringLiteral("delete") << kindClean << nameClean;
+    return args;
+}
+
+QStringList buildKubectlEventsArgs(const QString &context, const QString &ns,
+                                   const QString &fieldSelector) {
+    QStringList args = kubectlPrefixArgs(context, ns);
+    args << QStringLiteral("get") << QStringLiteral("events")
+         << QStringLiteral("-o") << QStringLiteral("json");
+    const QString fs = sanitizeCliToken(fieldSelector);
+    if (!fs.isEmpty() && !fs.startsWith(QLatin1Char('-')))
+        args << QStringLiteral("--field-selector") << fs;
+    return args;
+}
+
+QStringList buildKubectlExecArgs(const QString &context, const QString &ns,
+                                 const QString &podName, const QString &container,
+                                 const QString &command) {
+    const QString podClean = sanitizeCliToken(podName);
+    const QString containerClean = sanitizeCliToken(container);
+    const QString cmdClean = command.trimmed();
+    if (!isSafeK8sObjectToken(podClean) || cmdClean.isEmpty())
+        return {};
+    QStringList args = kubectlPrefixArgs(context, ns);
+    args << QStringLiteral("exec");
+    if (isSafeK8sObjectToken(containerClean))
+        args << QStringLiteral("-c") << containerClean;
+    args << podClean << QStringLiteral("--")
+         << QStringLiteral("sh") << QStringLiteral("-c") << cmdClean;
+    return args;
+}
+
+QVector<K8sEventEntry> parseK8sEventsJson(const QByteArray &jsonBytes) {
+    QVector<K8sEventEntry> entries;
+    if (jsonBytes.trimmed().isEmpty())
+        return entries;
+
+    QJsonParseError err{};
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return entries;
+
+    const QJsonObject root = doc.object();
+    QJsonArray items;
+    if (root.value(QStringLiteral("items")).isArray()) {
+        items = root.value(QStringLiteral("items")).toArray();
+    } else if (root.contains(QStringLiteral("reason")) || root.contains(QStringLiteral("message"))) {
+        items.append(root);
+    }
+
+    const int limit = qMin(items.size(), kMaxKubeResources);
+    entries.reserve(limit);
+    for (int i = 0; i < limit; ++i) {
+        if (!items.at(i).isObject())
+            continue;
+        const QJsonObject obj = items.at(i).toObject();
+        const QJsonObject meta = obj.value(QStringLiteral("metadata")).toObject();
+        QJsonObject ref = obj.value(QStringLiteral("involvedObject")).toObject();
+        if (ref.isEmpty())
+            ref = obj.value(QStringLiteral("regarding")).toObject();
+
+        K8sEventEntry e;
+        e.type = obj.value(QStringLiteral("type")).toString(QStringLiteral("Normal"));
+        e.reason = obj.value(QStringLiteral("reason")).toString();
+        e.objectKind = ref.value(QStringLiteral("kind")).toString();
+        e.objectName = ref.value(QStringLiteral("name")).toString();
+        if (!e.objectKind.isEmpty() && !e.objectName.isEmpty())
+            e.involvedObject = QStringLiteral("%1/%2").arg(e.objectKind, e.objectName);
+        else
+            e.involvedObject = e.objectName.isEmpty() ? e.objectKind : e.objectName;
+
+        int count = obj.value(QStringLiteral("count")).toVariant().toInt();
+        if (count <= 0) {
+            const QJsonObject series = obj.value(QStringLiteral("series")).toObject();
+            count = series.value(QStringLiteral("count")).toVariant().toInt();
+        }
+        e.count = qMax(1, count);
+
+        e.lastTimestamp = obj.value(QStringLiteral("lastTimestamp")).toString();
+        if (e.lastTimestamp.isEmpty())
+            e.lastTimestamp = obj.value(QStringLiteral("deprecatedLastTimestamp")).toString();
+        if (e.lastTimestamp.isEmpty())
+            e.lastTimestamp = obj.value(QStringLiteral("eventTime")).toString();
+        if (e.lastTimestamp.isEmpty())
+            e.lastTimestamp = meta.value(QStringLiteral("creationTimestamp")).toString();
+
+        e.message = obj.value(QStringLiteral("message")).toString();
+        if (e.message.isEmpty())
+            e.message = obj.value(QStringLiteral("note")).toString();
+        e.ns = meta.value(QStringLiteral("namespace")).toString();
+        entries.append(e);
+    }
+    return entries;
 }
 
 bool parseLdapUrl(const QString &url, QString &schemeOut, QString &hostOut, int &portOut, QString &errorOut) {
@@ -780,6 +958,135 @@ QVector<LdapEntry> parseLdifEntries(const QString &ldifText, bool maskSecrets) {
 
     flushEntry();
     return entries;
+}
+
+static bool ldifNeedsBase64(const QString &value) {
+    if (value.isEmpty())
+        return false;
+    const QChar first = value.at(0);
+    if (first == QLatin1Char(' ') || first == QLatin1Char(':') || first == QLatin1Char('<'))
+        return true;
+    if (value.at(value.size() - 1) == QLatin1Char(' '))
+        return true;
+    for (int i = 0; i < value.size(); ++i) {
+        const ushort u = value.at(i).unicode();
+        if (u < 0x20 || u > 0x7E)
+            return true;
+    }
+    return false;
+}
+
+static QString formatLdifAttrLine(const QString &name, const QString &value) {
+    if (ldifNeedsBase64(value))
+        return QStringLiteral("%1:: %2").arg(name, QString::fromLatin1(value.toUtf8().toBase64()));
+    return QStringLiteral("%1: %2").arg(name, value);
+}
+
+QString buildLdifAdd(const LdapEntry &entry) {
+    const QString dnClean = sanitizeCliToken(entry.dn);
+    if (dnClean.isEmpty())
+        return {};
+    QStringList lines;
+    lines << formatLdifAttrLine(QStringLiteral("dn"), dnClean);
+    lines << QStringLiteral("changetype: add");
+    for (int i = 0; i < entry.attributes.size(); ++i) {
+        const auto &pair = entry.attributes.at(i);
+        const QString attrName = sanitizeCliToken(pair.first);
+        if (attrName.isEmpty() || attrName.compare(QStringLiteral("dn"), Qt::CaseInsensitive) == 0)
+            continue;
+        for (int j = 0; j < pair.second.size(); ++j)
+            lines << formatLdifAttrLine(attrName, pair.second.at(j));
+    }
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+QString buildLdifModify(const LdapModifyEntry &entry) {
+    const QString dnClean = sanitizeCliToken(entry.dn);
+    if (dnClean.isEmpty())
+        return {};
+    QStringList lines;
+    lines << formatLdifAttrLine(QStringLiteral("dn"), dnClean);
+    lines << QStringLiteral("changetype: modify");
+    bool firstChange = true;
+    for (int i = 0; i < entry.changes.size(); ++i) {
+        const LdapModifyAttribute &chg = entry.changes.at(i);
+        const QString attrName = sanitizeCliToken(chg.name);
+        if (attrName.isEmpty())
+            continue;
+        if (!firstChange)
+            lines << QStringLiteral("-");
+        firstChange = false;
+
+        QString opStr = QStringLiteral("replace");
+        if (chg.op == LdapModifyOp::Add)
+            opStr = QStringLiteral("add");
+        else if (chg.op == LdapModifyOp::Delete)
+            opStr = QStringLiteral("delete");
+        lines << QStringLiteral("%1: %2").arg(opStr, attrName);
+        for (int j = 0; j < chg.values.size(); ++j)
+            lines << formatLdifAttrLine(attrName, chg.values.at(j));
+    }
+    if (firstChange)
+        return {};
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+QString buildLdifDelete(const QString &dn) {
+    const QString dnClean = sanitizeCliToken(dn);
+    if (dnClean.isEmpty())
+        return {};
+    QStringList lines;
+    lines << formatLdifAttrLine(QStringLiteral("dn"), dnClean);
+    lines << QStringLiteral("changetype: delete");
+    return lines.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+QString buildLdapModifyPasswordLdif(const QString &dn, const QString &newPassword) {
+    LdapModifyEntry entry;
+    entry.dn = dn;
+    LdapModifyAttribute chg;
+    chg.op = LdapModifyOp::Replace;
+    chg.name = QStringLiteral("userPassword");
+    chg.values = QStringList{newPassword};
+    entry.changes.append(chg);
+    return buildLdifModify(entry);
+}
+
+QStringList buildLdapModifyArgs(const LdapConnectionSpec &spec, bool isAdd) {
+    const QString url = sanitizeCliToken(spec.url);
+    const QString bindDn = sanitizeCliToken(spec.bindDn);
+    // Never pass passwords on CLI arguments; callers provide -y <tempFile> in memory lifecycle.
+    QStringList args;
+    args << QStringLiteral("-x");
+    if (isAdd) {
+        // ldapadd implies add; keep args compatible with both ldapadd and ldapmodify -a
+        args << QStringLiteral("-a");
+    }
+    if (spec.startTls)
+        args << QStringLiteral("-ZZ");
+    if (!url.isEmpty())
+        args << QStringLiteral("-H") << url;
+    if (!bindDn.isEmpty())
+        args << QStringLiteral("-D") << bindDn;
+    return args;
+}
+
+QStringList buildLdapDeleteArgs(const LdapConnectionSpec &spec, const QString &dn) {
+    const QString url = sanitizeCliToken(spec.url);
+    const QString bindDn = sanitizeCliToken(spec.bindDn);
+    const QString dnClean = sanitizeCliToken(dn);
+    if (dnClean.isEmpty())
+        return {};
+    QStringList args;
+    args << QStringLiteral("-x");
+    if (spec.startTls)
+        args << QStringLiteral("-ZZ");
+    if (!url.isEmpty())
+        args << QStringLiteral("-H") << url;
+    if (!bindDn.isEmpty())
+        args << QStringLiteral("-D") << bindDn;
+    args << dnClean;
+    return args;
 }
 
 KubePortForwardCommand buildKubePortForwardCommand(const KubePortForwardSpec &spec) {

@@ -658,6 +658,31 @@ quesail_add_desktop_test(quesail-mq-workbench-tests quesail-mq-workbench
     SOURCES tests/mq_workbench_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-other-connect-deep-tests quesail-other-connect-deep
+    SOURCES tests/other_connect_deep_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-mq-deep-workbench-tests quesail-mq-deep-workbench
+    SOURCES tests/mq_deep_workbench_test.cpp
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-config-center-deep-tests quesail-config-center-deep
+    SOURCES tests/config_center_deep_test.cpp
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-nosql-longtail-tests quesail-nosql-longtail
+    SOURCES tests/nosql_longtail_test.cpp
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-ssh-sftp-deep-tests quesail-ssh-sftp-deep
+    SOURCES tests/ssh_sftp_deep_test.cpp
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-sql-olap-lakehouse-tests quesail-sql-olap-lakehouse
+    SOURCES tests/sql_olap_lakehouse_test.cpp
+    TIMEOUT 90)
+
 quesail_add_desktop_test(quesail-graph-workbench-tests quesail-graph-workbench
     SOURCES tests/graph_workbench_test.cpp
     TIMEOUT 60)

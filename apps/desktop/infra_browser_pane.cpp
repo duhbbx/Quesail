@@ -1,9 +1,11 @@
 #include "infra_browser_pane.hpp"
-#include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "database_job.hpp"
 #include "export_paths.hpp"
+#include "k8s_ops_dialogs.hpp"
+#include "ldap_edit_dialog.hpp"
 #include "message_dialog.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QAbstractTableModel>
 #include <QApplication>
@@ -401,10 +403,20 @@ QWidget *InfraBrowserPane::buildKubeTab() {
     kubeDetailTitle_ = new QLabel(QStringLiteral("资源详情 / Pod 日志"), detailCard);
     kubeDetailTitle_->setObjectName(QStringLiteral("sectionTitle"));
     kubeMaskBadge_ = makeBadgeLabel(QStringLiteral("Secret 已自动脱敏"), QStringLiteral("success"), detailCard);
+    kubeStreamLogsBtn_ = new Button(QStringLiteral("实时日志"), QStringLiteral("k8sStreamLogs"), Icon::Document, detailCard);
+    kubeYamlBtn_ = new Button(QStringLiteral("YAML/操作"), QStringLiteral("k8sYamlOps"), Icon::Edit, detailCard);
+    kubeEventsBtn_ = new Button(QStringLiteral("事件"), QStringLiteral("k8sEvents"), Icon::Refresh, detailCard);
+    kubePortForwardBtn_ = new Button(QStringLiteral("端口转发"), QStringLiteral("k8sPortForward"), Icon::Plug, detailCard);
+    kubeExecBtn_ = new Button(QStringLiteral("Exec"), QStringLiteral("k8sExec"), Icon::Run, detailCard);
     kubeCopyDetailBtn_ = new Button(QStringLiteral("复制详情"), QStringLiteral("k8sCopyDetail"), Icon::Copy, detailCard);
     detailHeader->addWidget(kubeDetailTitle_);
     detailHeader->addWidget(kubeMaskBadge_);
     detailHeader->addStretch();
+    detailHeader->addWidget(kubeStreamLogsBtn_);
+    detailHeader->addWidget(kubeYamlBtn_);
+    detailHeader->addWidget(kubeEventsBtn_);
+    detailHeader->addWidget(kubePortForwardBtn_);
+    detailHeader->addWidget(kubeExecBtn_);
     detailHeader->addWidget(kubeCopyDetailBtn_);
     detailLayout->addLayout(detailHeader);
 
@@ -422,6 +434,11 @@ QWidget *InfraBrowserPane::buildKubeTab() {
     connect(kubeLoadCtxBtn_, &QToolButton::clicked, this, &InfraBrowserPane::loadKubeContexts);
     connect(kubeQueryBtn_, &QToolButton::clicked, this, &InfraBrowserPane::queryKubeResources);
     connect(kubeLogsBtn_, &QToolButton::clicked, this, &InfraBrowserPane::viewSelectedPodLogs);
+    connect(kubeStreamLogsBtn_, &QToolButton::clicked, this, &InfraBrowserPane::openK8sLogsDialog);
+    connect(kubeYamlBtn_, &QToolButton::clicked, this, &InfraBrowserPane::openK8sYamlDialog);
+    connect(kubeEventsBtn_, &QToolButton::clicked, this, &InfraBrowserPane::openK8sEventsDialog);
+    connect(kubePortForwardBtn_, &QToolButton::clicked, this, &InfraBrowserPane::openK8sPortForwardDialog);
+    connect(kubeExecBtn_, &QToolButton::clicked, this, &InfraBrowserPane::openK8sExecDialog);
     connect(kubeStopBtn_, &QToolButton::clicked, this, &InfraBrowserPane::stopKubeOperation);
     connect(kubeCopyDetailBtn_, &QToolButton::clicked, this, &InfraBrowserPane::copyKubeDetail);
 
@@ -543,9 +560,13 @@ QWidget *InfraBrowserPane::buildLdapTab() {
     ldapEntryTitle_ = new QLabel(QStringLiteral("条目属性"), attrCard);
     ldapEntryTitle_->setObjectName(QStringLiteral("sectionTitle"));
     ldapMaskBadge_ = makeBadgeLabel(QStringLiteral("敏感属性脱敏"), QStringLiteral("success"), attrCard);
+    ldapNewBtn_ = new Button(QStringLiteral("新建条目"), QStringLiteral("ldapNewEntry"), Icon::Add, attrCard);
+    ldapEditBtn_ = new Button(QStringLiteral("编辑条目"), QStringLiteral("ldapEditEntry"), Icon::Edit, attrCard);
     ldapCopyBtn_ = new Button(QStringLiteral("复制条目"), QStringLiteral("ldapCopyEntry"), Icon::Copy, attrCard);
     attrHeader->addWidget(ldapEntryTitle_, 1);
     attrHeader->addWidget(ldapMaskBadge_);
+    attrHeader->addWidget(ldapNewBtn_);
+    attrHeader->addWidget(ldapEditBtn_);
     attrHeader->addWidget(ldapCopyBtn_);
     attrLayout->addLayout(attrHeader);
 
@@ -569,6 +590,8 @@ QWidget *InfraBrowserPane::buildLdapTab() {
     connect(ldapSearchBtn_, &QToolButton::clicked, this, &InfraBrowserPane::executeLdapSearch);
     connect(ldapStopBtn_, &QToolButton::clicked, this, &InfraBrowserPane::stopLdapOperation);
     connect(ldapCopyBtn_, &QToolButton::clicked, this, &InfraBrowserPane::copyLdapEntryDetails);
+    connect(ldapNewBtn_, &QToolButton::clicked, this, [this] { openLdapEditDialog(true); });
+    connect(ldapEditBtn_, &QToolButton::clicked, this, [this] { openLdapEditDialog(false); });
     connect(ldapTree_, &QTreeWidget::itemSelectionChanged, this, &InfraBrowserPane::onLdapTreeSelectionChanged);
     connect(ldapMaskSecretsCheck_, &QCheckBox::toggled, this, [this](bool checked) {
         ldapMaskBadge_->setVisible(checked);
@@ -971,9 +994,12 @@ void InfraBrowserPane::updateKubeActionStates() {
     kubeQueryBtn_->setEnabled(!busy);
 
     const int row = kubeTable_->currentIndex().row();
-    const bool isPod = (row >= 0 && row < kubeResources_.size() &&
-                        kubeResources_.at(row).kind.compare(QStringLiteral("Pod"), Qt::CaseInsensitive) == 0);
+    const bool hasRow = (row >= 0 && row < kubeResources_.size());
+    const bool isPod = (hasRow && kubeResources_.at(row).kind.compare(QStringLiteral("Pod"), Qt::CaseInsensitive) == 0);
     kubeLogsBtn_->setEnabled(!busy && isPod);
+    if (kubeStreamLogsBtn_) kubeStreamLogsBtn_->setEnabled(isPod);
+    if (kubeYamlBtn_) kubeYamlBtn_->setEnabled(hasRow);
+    if (kubeExecBtn_) kubeExecBtn_->setEnabled(isPod);
     kubeStopBtn_->setEnabled(busy);
     kubeCopyDetailBtn_->setEnabled(!kubeDetailView_->toPlainText().isEmpty());
 }
@@ -1165,6 +1191,12 @@ void InfraBrowserPane::updateLdapActionStates() {
     ldapSearchBtn_->setEnabled(!busy);
     ldapStopBtn_->setEnabled(busy);
     ldapCopyBtn_->setEnabled(ldapAttrModel_ && ldapAttrModel_->rowCount() > 0);
+    if (ldapNewBtn_) ldapNewBtn_->setEnabled(!busy);
+    if (ldapEditBtn_) {
+        const auto sel = ldapTree_->selectedItems();
+        const bool hasEntry = !sel.isEmpty() && sel.first()->data(0, Qt::UserRole).toInt() >= 0;
+        ldapEditBtn_->setEnabled(!busy && hasEntry);
+    }
 }
 
 void InfraBrowserPane::launchProcessTask(const QString &program,
@@ -1314,4 +1346,116 @@ void InfraBrowserPane::stopAllProcesses() {
         }
     }
     activeProcesses_.clear();
+}
+
+namespace {
+K8sOpTarget makeK8sTarget(const QString &kubeconfig, const QString &ctx, const QString &ns,
+                          const std::optional<quesail::ConnectionProfile> &profile,
+                          const quesail::KubeResourceItem *item) {
+    K8sOpTarget t;
+    t.kubeconfigPath = kubeconfig;
+    t.context = ctx;
+    t.ns = (item && !item->ns.isEmpty()) ? item->ns : ns;
+    if (item) {
+        t.kind = item->kind;
+        t.name = item->name;
+    }
+    if (profile && profile->driver == quesail::DatabaseKind::Kubernetes) {
+        const QString host = profile->host.trimmed();
+        if (!host.isEmpty()) {
+            t.serverUrl = host.contains(QStringLiteral("://"))
+                              ? host
+                              : QStringLiteral("%1://%2:%3")
+                                    .arg(profile->tls ? QStringLiteral("https") : QStringLiteral("http"), host)
+                                    .arg(profile->port > 0 ? profile->port : 6443);
+        }
+        t.insecureSkipTlsVerify = profile->kubernetes.insecureSkipTlsVerify;
+        t.bearerToken = profile->password;
+    }
+    return t;
+}
+} // namespace
+
+void InfraBrowserPane::openK8sLogsDialog() {
+    const int row = kubeTable_->currentIndex().row();
+    if (row < 0 || row >= kubeResources_.size()) return;
+    auto *dlg = new K8sLogsDialog(
+        makeK8sTarget(resolvedKubeconfigPath(), kubeContextSelect_->currentData().toString(),
+                      kubeNamespaceInput_->text().trimmed(), boundProfile_, &kubeResources_.at(row)),
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
+void InfraBrowserPane::openK8sYamlDialog() {
+    const int row = kubeTable_->currentIndex().row();
+    if (row < 0 || row >= kubeResources_.size()) return;
+    auto *dlg = new K8sYamlDialog(
+        makeK8sTarget(resolvedKubeconfigPath(), kubeContextSelect_->currentData().toString(),
+                      kubeNamespaceInput_->text().trimmed(), boundProfile_, &kubeResources_.at(row)),
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+    dlg->loadYaml();
+}
+
+void InfraBrowserPane::openK8sEventsDialog() {
+    const int row = kubeTable_->currentIndex().row();
+    const quesail::KubeResourceItem *item = (row >= 0 && row < kubeResources_.size()) ? &kubeResources_.at(row) : nullptr;
+    auto *dlg = new K8sEventsDialog(
+        makeK8sTarget(resolvedKubeconfigPath(), kubeContextSelect_->currentData().toString(),
+                      kubeNamespaceInput_->text().trimmed(), boundProfile_, item),
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+    dlg->refreshEvents();
+}
+
+void InfraBrowserPane::openK8sPortForwardDialog() {
+    const int row = kubeTable_->currentIndex().row();
+    const quesail::KubeResourceItem *item = (row >= 0 && row < kubeResources_.size()) ? &kubeResources_.at(row) : nullptr;
+    auto *dlg = new K8sPortForwardDialog(
+        makeK8sTarget(resolvedKubeconfigPath(), kubeContextSelect_->currentData().toString(),
+                      kubeNamespaceInput_->text().trimmed(), boundProfile_, item),
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
+void InfraBrowserPane::openK8sExecDialog() {
+    const int row = kubeTable_->currentIndex().row();
+    if (row < 0 || row >= kubeResources_.size()) return;
+    auto *dlg = new K8sExecDialog(
+        makeK8sTarget(resolvedKubeconfigPath(), kubeContextSelect_->currentData().toString(),
+                      kubeNamespaceInput_->text().trimmed(), boundProfile_, &kubeResources_.at(row)),
+        this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->show();
+}
+
+void InfraBrowserPane::openLdapEditDialog(bool createNew) {
+    LdapOpTarget target;
+    target.spec.url = ldapUrlInput_->text().trimmed();
+    target.spec.baseDn = ldapBaseDnInput_->text().trimmed();
+    target.spec.bindDn = ldapBindDnInput_->text().trimmed();
+    target.spec.startTls = ldapStartTlsCheck_->isChecked();
+    if (boundProfile_ && boundProfile_->driver == quesail::DatabaseKind::Ldap)
+        target.bindPassword = boundProfile_->password;
+
+    quesail::LdapEntry initial;
+    if (!createNew) {
+        const auto items = ldapTree_->selectedItems();
+        if (items.isEmpty()) return;
+        const int idx = items.first()->data(0, Qt::UserRole).toInt();
+        if (idx < 0 || idx >= ldapEntries_.size()) return;
+        initial = ldapEntries_.at(idx);
+    } else {
+        initial.dn = target.spec.baseDn.isEmpty() ? QString() : QStringLiteral("uid=newuser,%1").arg(target.spec.baseDn);
+    }
+
+    auto *dlg = new LdapEntryEditDialog(
+        target, createNew ? LdapEntryEditDialog::Mode::Create : LdapEntryEditDialog::Mode::Edit, initial, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dlg, &LdapEntryEditDialog::directoryChanged, this, &InfraBrowserPane::executeLdapSearch);
+    dlg->show();
 }

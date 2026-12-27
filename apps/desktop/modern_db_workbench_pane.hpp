@@ -78,6 +78,10 @@ private:
     void applyBadgeColors(QLabel *label, const QString &bg, const QString &fg, const QString &border);
     void sendSqlToQuery(const QString &sql);
     void copySqlToClipboard(const QString &sql);
+    void openVectorWorkbench();
+    void openDynamoDbQueryDialog();
+    void openHBaseScannerDialog();
+    void openMeilisearchTuningDialog();
 
     std::function<void(QString)> openQuery_;
     QTabWidget *tabs_ = nullptr;

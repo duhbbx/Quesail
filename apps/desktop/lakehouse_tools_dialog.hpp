@@ -20,6 +20,9 @@ class QWidget;
 
 namespace quesail::ui {
 
+class DistributedPlanViewerWidget;
+class LakehouseDdlDecompilerWidget;
+
 class LakehouseToolsDialog final : public Dialog {
 public:
     explicit LakehouseToolsDialog(const ConnectionProfile &profile, QWidget *parent = nullptr);
@@ -200,6 +203,8 @@ private:
     SingleLineStatusLabel *footerStatus_ = nullptr;
     PushButton *cancelBtn_ = nullptr;
     PushButton *closeBtn_ = nullptr;
+    LakehouseDdlDecompilerWidget *ddlDecompiler_ = nullptr;
+    DistributedPlanViewerWidget *distPlanViewer_ = nullptr;
 };
 
 } // namespace quesail::ui

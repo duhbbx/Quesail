@@ -1,17 +1,24 @@
 #include "comm_pane.hpp"
-#include "quesail/i18n.hpp"
+#include "comm_advanced_widgets.hpp"
 #include "components.hpp"
+#include "export_paths.hpp"
+#include "message_dialog.hpp"
+#include "quesail/i18n.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDateTime>
+#include <QFile>
+#include <QFileDialog>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMetaObject>
 #include <QPlainTextEdit>
 #include <QSpinBox>
+#include <QSplitter>
 #include <QTabWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -131,7 +138,7 @@ CommPane::CommPane(const quesail::ConnectionProfile &profile, QWidget *parent)
         tcpPortSpin_->setValue(profile.port > 0 ? profile.port : 8080);
         const int leIdx = tcpLineEndingCombo_->findData(lineEndingFromInt(profile.comm.lineEnding));
         if (leIdx >= 0) tcpLineEndingCombo_->setCurrentIndex(leIdx);
-        tcpHexCheck_->setChecked(profile.comm.hexDisplay);
+        tcpHexToolbar_->setHexMode(profile.comm.hexDisplay);
         QTimer::singleShot(0, this, [this] { toggleTcp(); });
     } else if (profile.driver == quesail::DatabaseKind::Telnet) {
         tabs_->removeTab(2);
@@ -155,7 +162,7 @@ CommPane::CommPane(const quesail::ConnectionProfile &profile, QWidget *parent)
             serialParityCombo_->setCurrentIndex(idx);
         if (const int idx = serialLineEndingCombo_->findData(lineEndingFromInt(profile.comm.lineEnding)); idx >= 0)
             serialLineEndingCombo_->setCurrentIndex(idx);
-        serialHexCheck_->setChecked(profile.comm.hexDisplay);
+        serialHexToolbar_->setHexMode(profile.comm.hexDisplay);
         QTimer::singleShot(0, this, [this] { toggleSerial(); });
     }
 }
@@ -210,8 +217,15 @@ QWidget *CommPane::buildTcpTab() {
     connRow->addWidget(tcpToggleBtn_);
     layout->addLayout(connRow);
 
+    tcpClientList_ = new CommTcpClientListWidget(page);
+    tcpClientList_->setVisible(false);
+    layout->addWidget(tcpClientList_);
+
     tcpLog_ = createCommLog("commTcpLog");
     layout->addWidget(tcpLog_, 1);
+
+    tcpHexToolbar_ = new CommHexToolbarWidget(page, QStringLiteral("commTcpHex"));
+    layout->addWidget(tcpHexToolbar_);
 
     auto *sendRow = new QHBoxLayout;
     compactToolbarRow(sendRow, 0, 0, 0);
@@ -220,15 +234,14 @@ QWidget *CommPane::buildTcpTab() {
     tcpSendEdit_->setPlaceholderText("输入要发送的数据（开启 Hex 时按字节序列解析，例如 48 65 6C 6C 6F）");
     tcpLineEndingCombo_ = lineEndingCombo();
     tcpLineEndingCombo_->setObjectName("commTcpLineEnding");
-    tcpHexCheck_ = new CheckBox("Hex 收发");
-    tcpHexCheck_->setObjectName("commTcpHex");
     auto *sendBtn = new Button("发送", "commTcpSend", QuickActionIcon::Run);
     auto *clearBtn = new Button("清屏", "commTcpClear", QuickActionIcon::Erase);
+    auto *exportBtn = new Button("导出日志", "commTcpExport", QuickActionIcon::Export);
     sendRow->addWidget(tcpSendEdit_, 1);
     sendRow->addWidget(tcpLineEndingCombo_);
-    sendRow->addWidget(tcpHexCheck_);
     sendRow->addWidget(sendBtn);
     sendRow->addWidget(clearBtn);
+    sendRow->addWidget(exportBtn);
     layout->addLayout(sendRow);
 
     tcpStatus_ = new QLabel("未连接");
@@ -239,16 +252,49 @@ QWidget *CommPane::buildTcpTab() {
         stopTcp();
         const bool server = idx == 1;
         tcpPeerCombo_->setVisible(server);
+        tcpClientList_->setVisible(server);
         tcpToggleBtn_->setText(server ? "开始监听" : "连接");
     });
     connect(tcpToggleBtn_, &QToolButton::clicked, this, &CommPane::toggleTcp);
     connect(sendBtn, &QToolButton::clicked, this, &CommPane::sendTcpPayload);
     connect(tcpSendEdit_, &QLineEdit::returnPressed, this, &CommPane::sendTcpPayload);
     connect(clearBtn, &QToolButton::clicked, tcpLog_, &QPlainTextEdit::clear);
+    connect(exportBtn, &QToolButton::clicked, this, [this] {
+        exportTrafficLog(tcpLog_, QStringLiteral("tcp_traffic.log"), tcpStatus_);
+    });
+    connect(tcpHexToolbar_, &CommHexToolbarWidget::cyclicSendTriggered, this, &CommPane::sendTcpPayload);
+    connect(tcpHexToolbar_, &CommHexToolbarWidget::saveTemplateRequested, this, [this] {
+        savePacketTemplateFromInput(tcpHexToolbar_, tcpSendEdit_->text(), tcpLineEndingCombo_);
+    });
+    connect(tcpHexToolbar_, &CommHexToolbarWidget::templateSelected, this, [this](const quesail::CommPacketTemplate &tpl) {
+        tcpSendEdit_->setText(tpl.payload);
+        tcpHexToolbar_->setHexMode(tpl.hexMode);
+        tcpHexToolbar_->setChecksumType(tpl.checksum);
+        const int leIdx = tcpLineEndingCombo_->findData(int(tpl.lineEnding));
+        if (leIdx >= 0) tcpLineEndingCombo_->setCurrentIndex(leIdx);
+    });
+    connect(tcpClientList_, &CommTcpClientListWidget::disconnectRequested, this, [this](quintptr clientId) {
+        for (int i = 0; i < tcpServerPeers_.size(); ++i) {
+            QTcpSocket *peer = tcpServerPeers_.at(i);
+            if (peer && reinterpret_cast<quintptr>(peer) == clientId) {
+                peer->disconnectFromHost();
+                break;
+            }
+        }
+    });
+    connect(tcpClientList_, &CommTcpClientListWidget::disconnectAllRequested, this, [this] {
+        const auto copy = tcpServerPeers_;
+        for (int i = 0; i < copy.size(); ++i) {
+            if (copy.at(i))
+                copy.at(i)->disconnectFromHost();
+        }
+    });
     return page;
 }
 
 void CommPane::stopTcp() {
+    if (tcpHexToolbar_)
+        tcpHexToolbar_->stopCyclicSend();
     if (tcpClient_) {
         tcpClient_->abort();
         tcpClient_->deleteLater();
@@ -262,6 +308,8 @@ void CommPane::stopTcp() {
     }
     tcpServerPeers_.clear();
     tcpPeerCombo_->clear();
+    if (tcpClientList_)
+        tcpClientList_->clearClients();
     if (tcpServer_) {
         tcpServer_->close();
         tcpServer_->deleteLater();
@@ -288,7 +336,7 @@ void CommPane::toggleTcp() {
         });
         connect(tcpClient_, &QTcpSocket::readyRead, this, [this] {
             if (!tcpClient_) return;
-            appendTrafficLog(tcpLog_, "RX", tcpClient_->readAll(), tcpHexCheck_->isChecked());
+            appendTrafficLog(tcpLog_, "RX", tcpClient_->readAll(), tcpHexToolbar_->isHexMode());
         });
         connect(tcpClient_, &QTcpSocket::disconnected, this, [this] {
             tcpStatus_->setText("对端已关闭连接");
@@ -314,15 +362,23 @@ void CommPane::toggleTcp() {
         connect(tcpServer_, &QTcpServer::newConnection, this, [this] {
             while (tcpServer_ && tcpServer_->hasPendingConnections()) {
                 auto *peer = tcpServer_->nextPendingConnection();
+                const quintptr peerId = reinterpret_cast<quintptr>(peer);
                 const QString label = QString("%1:%2").arg(peer->peerAddress().toString()).arg(peer->peerPort());
                 tcpServerPeers_.append(peer);
-                tcpPeerCombo_->addItem(label, qint64(reinterpret_cast<quintptr>(peer)));
+                tcpPeerCombo_->addItem(label, qint64(peerId));
+                if (tcpClientList_)
+                    tcpClientList_->addClient(peerId, label);
                 tcpLog_->appendPlainText(quesail::trText(QString("[%1] 客户端已接入：%2")).arg(QTime::currentTime().toString("HH:mm:ss"), label));
-                connect(peer, &QTcpSocket::readyRead, this, [this, peer, label] {
-                    appendTrafficLog(tcpLog_, "RX(" + label + ")", peer->readAll(), tcpHexCheck_->isChecked());
+                connect(peer, &QTcpSocket::readyRead, this, [this, peer, peerId, label] {
+                    const QByteArray incoming = peer->readAll();
+                    if (tcpClientList_)
+                        tcpClientList_->recordBytes(peerId, incoming.size(), 0);
+                    appendTrafficLog(tcpLog_, "RX(" + label + ")", incoming, tcpHexToolbar_->isHexMode());
                 });
-                connect(peer, &QTcpSocket::disconnected, this, [this, peer, label] {
+                connect(peer, &QTcpSocket::disconnected, this, [this, peer, peerId, label] {
                     tcpServerPeers_.removeAll(peer);
+                    if (tcpClientList_)
+                        tcpClientList_->removeClient(peerId);
                     for (int i = 0; i < tcpPeerCombo_->count(); ++i) {
                         if (tcpPeerCombo_->itemText(i) == label) {
                             tcpPeerCombo_->removeItem(i);
@@ -338,9 +394,10 @@ void CommPane::toggleTcp() {
 
 void CommPane::sendTcpPayload() {
     QByteArray data;
-    if (tcpHexCheck_->isChecked()) {
+    const bool hexMode = tcpHexToolbar_->isHexMode();
+    if (hexMode) {
         QString err;
-        auto parsed = quesail::parseHexPayload(tcpSendEdit_->text(), &err);
+        auto parsed = quesail::hexStringToBytes(tcpSendEdit_->text(), &err);
         if (!parsed) {
             tcpStatus_->setText(err);
             return;
@@ -349,16 +406,44 @@ void CommPane::sendTcpPayload() {
     } else {
         data = quesail::applyLineEnding(tcpSendEdit_->text().toUtf8(), selectedLineEnding(tcpLineEndingCombo_));
     }
+    data = quesail::appendChecksum(data, tcpHexToolbar_->checksumType());
+
     if (tcpClient_ && tcpClient_->state() == QAbstractSocket::ConnectedState) {
         tcpClient_->write(data);
-        appendTrafficLog(tcpLog_, "TX", data, tcpHexCheck_->isChecked());
+        appendTrafficLog(tcpLog_, "TX", data, hexMode);
         return;
     }
-    const int idx = tcpPeerCombo_->currentIndex();
-    if (tcpServer_ && idx >= 0 && idx < tcpServerPeers_.size() && tcpServerPeers_.at(idx)) {
-        tcpServerPeers_.at(idx)->write(data);
-        appendTrafficLog(tcpLog_, "TX(" + tcpPeerCombo_->currentText() + ")", data, tcpHexCheck_->isChecked());
-        return;
+    if (tcpServer_ && !tcpServerPeers_.isEmpty()) {
+        if (tcpClientList_ && tcpClientList_->isBroadcastMode()) {
+            for (int i = 0; i < tcpServerPeers_.size(); ++i) {
+                QTcpSocket *peer = tcpServerPeers_.at(i);
+                if (peer) {
+                    peer->write(data);
+                    tcpClientList_->recordBytes(reinterpret_cast<quintptr>(peer), 0, data.size());
+                }
+            }
+            appendTrafficLog(tcpLog_, QStringLiteral("TX(广播)"), data, hexMode);
+            return;
+        }
+        const quintptr targetId = tcpClientList_ ? tcpClientList_->selectedClientId() : 0;
+        QTcpSocket *target = nullptr;
+        for (int i = 0; i < tcpServerPeers_.size(); ++i) {
+            if (tcpServerPeers_.at(i) && reinterpret_cast<quintptr>(tcpServerPeers_.at(i)) == targetId) {
+                target = tcpServerPeers_.at(i);
+                break;
+            }
+        }
+        const int idx = tcpPeerCombo_->currentIndex();
+        if (!target && idx >= 0 && idx < tcpServerPeers_.size())
+            target = tcpServerPeers_.at(idx);
+        if (target) {
+            target->write(data);
+            if (tcpClientList_)
+                tcpClientList_->recordBytes(reinterpret_cast<quintptr>(target), 0, data.size());
+            const QString label = QStringLiteral("%1:%2").arg(target->peerAddress().toString()).arg(target->peerPort());
+            appendTrafficLog(tcpLog_, "TX(" + label + ")", data, hexMode);
+            return;
+        }
     }
     tcpStatus_->setText("请先建立 TCP 连接或等待客户端接入");
 }
@@ -397,10 +482,12 @@ QWidget *CommPane::buildTelnetTab() {
     telnetHexCheck_ = new CheckBox("Hex 显示");
     auto *sendBtn = new Button("发送命令", "commTelnetSend", QuickActionIcon::Run);
     auto *clearBtn = new Button("清屏", "commTelnetClear", QuickActionIcon::Erase);
+    auto *exportBtn = new Button("导出日志", "commTelnetExport", QuickActionIcon::Export);
     sendRow->addWidget(telnetCommandEdit_, 1);
     sendRow->addWidget(telnetHexCheck_);
     sendRow->addWidget(sendBtn);
     sendRow->addWidget(clearBtn);
+    sendRow->addWidget(exportBtn);
     layout->addLayout(sendRow);
 
     telnetStatus_ = new QLabel("未连接");
@@ -411,6 +498,9 @@ QWidget *CommPane::buildTelnetTab() {
     connect(sendBtn, &QToolButton::clicked, this, &CommPane::sendTelnetCommand);
     connect(telnetCommandEdit_, &QLineEdit::returnPressed, this, &CommPane::sendTelnetCommand);
     connect(clearBtn, &QToolButton::clicked, telnetLog_, &QPlainTextEdit::clear);
+    connect(exportBtn, &QToolButton::clicked, this, [this] {
+        exportTrafficLog(telnetLog_, QStringLiteral("telnet_traffic.log"), telnetStatus_);
+    });
     return page;
 }
 
@@ -512,8 +602,17 @@ QWidget *CommPane::buildSerialTab() {
     connRow->addWidget(serialToggleBtn_);
     layout->addLayout(connRow);
 
+    auto *serialSplitter = new QSplitter(Qt::Vertical, page);
+    serialSplitter->setChildrenCollapsible(false);
     serialLog_ = createCommLog("commSerialLog");
-    layout->addWidget(serialLog_, 1);
+    serialPlotter_ = new CommSerialPlotterWidget(serialSplitter);
+    serialSplitter->addWidget(serialLog_);
+    serialSplitter->addWidget(serialPlotter_);
+    serialSplitter->setSizes({260, 170});
+    layout->addWidget(serialSplitter, 1);
+
+    serialHexToolbar_ = new CommHexToolbarWidget(page, QStringLiteral("commSerialHex"));
+    layout->addWidget(serialHexToolbar_);
 
     auto *sendRow = new QHBoxLayout;
     compactToolbarRow(sendRow, 0, 0, 0);
@@ -521,14 +620,14 @@ QWidget *CommPane::buildSerialTab() {
     serialSendEdit_->setObjectName("commSerialPayload");
     serialSendEdit_->setPlaceholderText("输入要发送到串口的数据");
     serialLineEndingCombo_ = lineEndingCombo();
-    serialHexCheck_ = new CheckBox("Hex 收发");
     auto *sendBtn = new Button("发送", "commSerialSend", QuickActionIcon::Run);
     auto *clearBtn = new Button("清屏", "commSerialClear", QuickActionIcon::Erase);
+    auto *exportBtn = new Button("导出日志", "commSerialExport", QuickActionIcon::Export);
     sendRow->addWidget(serialSendEdit_, 1);
     sendRow->addWidget(serialLineEndingCombo_);
-    sendRow->addWidget(serialHexCheck_);
     sendRow->addWidget(sendBtn);
     sendRow->addWidget(clearBtn);
+    sendRow->addWidget(exportBtn);
     layout->addLayout(sendRow);
 
     serialStatus_ = new QLabel("串口未打开");
@@ -540,6 +639,20 @@ QWidget *CommPane::buildSerialTab() {
     connect(sendBtn, &QToolButton::clicked, this, &CommPane::sendSerialPayload);
     connect(serialSendEdit_, &QLineEdit::returnPressed, this, &CommPane::sendSerialPayload);
     connect(clearBtn, &QToolButton::clicked, serialLog_, &QPlainTextEdit::clear);
+    connect(exportBtn, &QToolButton::clicked, this, [this] {
+        exportTrafficLog(serialLog_, QStringLiteral("serial_traffic.log"), serialStatus_);
+    });
+    connect(serialHexToolbar_, &CommHexToolbarWidget::cyclicSendTriggered, this, &CommPane::sendSerialPayload);
+    connect(serialHexToolbar_, &CommHexToolbarWidget::saveTemplateRequested, this, [this] {
+        savePacketTemplateFromInput(serialHexToolbar_, serialSendEdit_->text(), serialLineEndingCombo_);
+    });
+    connect(serialHexToolbar_, &CommHexToolbarWidget::templateSelected, this, [this](const quesail::CommPacketTemplate &tpl) {
+        serialSendEdit_->setText(tpl.payload);
+        serialHexToolbar_->setHexMode(tpl.hexMode);
+        serialHexToolbar_->setChecksumType(tpl.checksum);
+        const int leIdx = serialLineEndingCombo_->findData(int(tpl.lineEnding));
+        if (leIdx >= 0) serialLineEndingCombo_->setCurrentIndex(leIdx);
+    });
     refreshSerialList();
     return page;
 }
@@ -557,6 +670,8 @@ void CommPane::refreshSerialList() {
 }
 
 void CommPane::stopSerialWorker() {
+    if (serialHexToolbar_)
+        serialHexToolbar_->stopCyclicSend();
     if (serialStopFlag_)
         serialStopFlag_->store(true);
     if (serialThread_) {
@@ -597,10 +712,21 @@ void CommPane::toggleSerial() {
         serialStatus_->setText(quesail::trText(QStringLiteral("串口已打开：%1")).arg(path));
     });
     connect(worker, &SerialWorker::bytesReceived, this, [this](const QByteArray &bytes) {
-        appendTrafficLog(serialLog_, "RX", bytes, serialHexCheck_->isChecked());
+        const bool hexMode = serialHexToolbar_->isHexMode();
+        appendTrafficLog(serialLog_, "RX", bytes, hexMode);
+        if (!hexMode && serialPlotter_) {
+            serialPlotPartial_.append(QString::fromUtf8(bytes));
+            int nl = -1;
+            while ((nl = serialPlotPartial_.indexOf(QLatin1Char('\n'))) >= 0) {
+                const QString line = serialPlotPartial_.left(nl).trimmed();
+                serialPlotPartial_.remove(0, nl + 1);
+                if (!line.isEmpty())
+                    serialPlotter_->appendLine(line);
+            }
+        }
     });
     connect(worker, &SerialWorker::bytesSent, this, [this](const QByteArray &bytes) {
-        appendTrafficLog(serialLog_, "TX", bytes, serialHexCheck_->isChecked());
+        appendTrafficLog(serialLog_, "TX", bytes, serialHexToolbar_->isHexMode());
     });
     connect(worker, &SerialWorker::failed, this, [this](const QString &err) {
         serialStatus_->setText(err);
@@ -615,9 +741,9 @@ void CommPane::sendSerialPayload() {
         return;
     }
     QByteArray data;
-    if (serialHexCheck_->isChecked()) {
+    if (serialHexToolbar_->isHexMode()) {
         QString err;
-        auto parsed = quesail::parseHexPayload(serialSendEdit_->text(), &err);
+        auto parsed = quesail::hexStringToBytes(serialSendEdit_->text(), &err);
         if (!parsed) {
             serialStatus_->setText(err);
             return;
@@ -626,7 +752,47 @@ void CommPane::sendSerialPayload() {
     } else {
         data = quesail::applyLineEnding(serialSendEdit_->text().toUtf8(), selectedLineEnding(serialLineEndingCombo_));
     }
+    data = quesail::appendChecksum(data, serialHexToolbar_->checksumType());
     QMetaObject::invokeMethod(serialWorker_, "writeBytes", Qt::QueuedConnection, Q_ARG(QByteArray, data));
+}
+
+void CommPane::exportTrafficLog(QPlainTextEdit *log, const QString &defaultName, QLabel *statusLabel) {
+    if (!log)
+        return;
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("导出通信日志"),
+        quesail::ui::defaultSaveFilePath(this, defaultName),
+        QStringLiteral("日志文件 (*.log *.txt);;所有文件 (*)"));
+    if (path.isEmpty())
+        return;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        quesail::ui::MessageDialog::warning(this, QStringLiteral("导出失败"), file.errorString());
+        return;
+    }
+    file.write(log->toPlainText().toUtf8());
+    if (statusLabel)
+        statusLabel->setText(quesail::trText(QStringLiteral("已导出日志到：%1")).arg(path));
+}
+
+void CommPane::savePacketTemplateFromInput(CommHexToolbarWidget *toolbar, const QString &payload,
+                                           QComboBox *lineEndingCombo) {
+    if (!toolbar)
+        return;
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("保存数据包模板"),
+                                               QStringLiteral("模板名称"), QLineEdit::Normal, QString(), &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
+    quesail::CommPacketTemplate tpl;
+    tpl.name = name;
+    tpl.payload = payload;
+    tpl.hexMode = toolbar->isHexMode();
+    tpl.lineEnding = selectedLineEnding(lineEndingCombo);
+    tpl.checksum = toolbar->checksumType();
+    auto list = toolbar->templates();
+    list.append(tpl);
+    toolbar->setTemplates(list);
 }
 
 void CommPane::appendTrafficLog(QPlainTextEdit *log, const QString &direction,

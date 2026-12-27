@@ -49,6 +49,64 @@ QStringList buildKubectlArgs(const QString &context, const QString &ns, const QS
 QStringList buildKubectlLogsArgs(const QString &context, const QString &ns, const QString &podName,
                                  int tailLines = 200);
 
+/// Options for streaming or container-scoped `kubectl logs`.
+struct KubeLogsOptions {
+    QString context;
+    QString ns;
+    QString podName;
+    QString container;
+    int tailLines = 200;
+    bool follow = false;
+    bool timestamps = false;
+};
+
+/// Builds an injection-safe argument vector for `kubectl logs [-f] [--timestamps] [-c <container>] --tail=N <pod>`.
+QStringList buildKubectlLogsArgs(const KubeLogsOptions &options);
+
+/// Builds an injection-safe argument vector for `kubectl get <kind> <name> -o yaml`.
+QStringList buildKubectlGetYamlArgs(const QString &context, const QString &ns,
+                                    const QString &resourceKind, const QString &name);
+
+/// Builds an injection-safe argument vector for `kubectl apply -f -`.
+QStringList buildKubectlApplyArgs(const QString &context, const QString &ns);
+
+/// Builds an injection-safe argument vector for `kubectl scale <kind> <name> --replicas=N`.
+QStringList buildKubectlScaleArgs(const QString &context, const QString &ns,
+                                  const QString &resourceKind, const QString &name, int replicas);
+
+/// Builds an injection-safe argument vector for `kubectl rollout restart <kind> <name>`.
+QStringList buildKubectlRolloutRestartArgs(const QString &context, const QString &ns,
+                                           const QString &resourceKind, const QString &name);
+
+/// Builds an injection-safe argument vector for `kubectl delete <kind> <name>`.
+QStringList buildKubectlDeleteArgs(const QString &context, const QString &ns,
+                                   const QString &resourceKind, const QString &name);
+
+/// Builds an injection-safe argument vector for `kubectl get events -o json [--field-selector ...]`.
+QStringList buildKubectlEventsArgs(const QString &context, const QString &ns,
+                                   const QString &fieldSelector = {});
+
+/// Builds an injection-safe argument vector for `kubectl exec [-c <container>] <pod> -- sh -c <command>`.
+QStringList buildKubectlExecArgs(const QString &context, const QString &ns,
+                                 const QString &podName, const QString &container,
+                                 const QString &command);
+
+/// Parsed Kubernetes Event entry from `kubectl get events -o json`.
+struct K8sEventEntry {
+    QString type;
+    QString reason;
+    QString objectKind;
+    QString objectName;
+    QString involvedObject;
+    int count = 1;
+    QString lastTimestamp;
+    QString message;
+    QString ns;
+};
+
+/// Parses `kubectl get events -o json` output supporting both core/v1 and events.k8s.io/v1 shapes.
+QVector<K8sEventEntry> parseK8sEventsJson(const QByteArray &jsonBytes);
+
 /// Non-secret LDAP search connection specification. Passwords are never stored or passed via CLI.
 struct LdapConnectionSpec {
     QString url;
@@ -74,6 +132,41 @@ QStringList buildLdapSearchArgs(const LdapConnectionSpec &spec, const QString &f
 
 /// Parses LDIF text (including folded continuation lines and `::` base64 values), masking secrets by default.
 QVector<LdapEntry> parseLdifEntries(const QString &ldifText, bool maskSecrets = true);
+
+enum class LdapModifyOp {
+    Add,
+    Replace,
+    Delete
+};
+
+struct LdapModifyAttribute {
+    LdapModifyOp op = LdapModifyOp::Replace;
+    QString name;
+    QStringList values;
+};
+
+struct LdapModifyEntry {
+    QString dn;
+    QVector<LdapModifyAttribute> changes;
+};
+
+/// Builds an RFC 2849 LDIF record suitable for `ldapadd`.
+QString buildLdifAdd(const LdapEntry &entry);
+
+/// Builds an RFC 2849 LDIF modify record suitable for `ldapmodify`.
+QString buildLdifModify(const LdapModifyEntry &entry);
+
+/// Builds an RFC 2849 LDIF delete record suitable for `ldapmodify` or inspection.
+QString buildLdifDelete(const QString &dn);
+
+/// Builds an RFC 2849 LDIF record replacing `userPassword` (caller keeps password in memory only).
+QString buildLdapModifyPasswordLdif(const QString &dn, const QString &newPassword);
+
+/// Builds an injection-safe argument vector for `ldapadd` / `ldapmodify` without CLI passwords.
+QStringList buildLdapModifyArgs(const LdapConnectionSpec &spec, bool isAdd = false);
+
+/// Builds an injection-safe argument vector for `ldapdelete` without CLI passwords.
+QStringList buildLdapDeleteArgs(const LdapConnectionSpec &spec, const QString &dn);
 
 struct KubePortForwardSpec {
     QString contextName;

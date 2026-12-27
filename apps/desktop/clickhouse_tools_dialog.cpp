@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "clickhouse_tools_dialog.hpp"
 
+#include "olap_deep_ops_widgets.hpp"
 #include "quesail/i18n.hpp"
 #include "select.hpp"
 #include "theme_style.hpp"
@@ -22,6 +23,7 @@
 #include <QStyle>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTabWidget>
 #include <QThread>
 #include <QVBoxLayout>
 
@@ -160,8 +162,20 @@ void ClickHouseToolsDialog::buildUi() {
 
     pages_ = new QStackedWidget(topPane);
     pages_->setObjectName(QStringLiteral("clickHousePages"));
-    pages_->addWidget(buildPartsPage());
-    pages_->addWidget(buildMergesAndMutationsPage());
+    auto wrapTab = [&](QWidget *mainPage, const QString &mainLabel, QWidget *extra, const QString &extraLabel) {
+        auto *tabs = new QTabWidget(pages_);
+        tabs->addTab(mainPage, mainLabel);
+        tabs->addTab(extra, extraLabel);
+        return tabs;
+    };
+    skewWidget_ = new OlapPartitionSkewWidget(DatabaseKind::ClickHouse, pages_);
+    jobMonitor_ = new OlapLoadJobMonitorWidget(DatabaseKind::ClickHouse, pages_);
+    connect(skewWidget_, &OlapPartitionSkewWidget::copySqlRequested, this, [this](const QString &sql) {
+        previewSqlText(trText(QStringLiteral("分区健康诊断 SQL")), sql, trText(QStringLiteral("已生成并复制诊断 SQL")));
+    });
+    connect(jobMonitor_, &OlapLoadJobMonitorWidget::refreshRequested, this, [this] { onLoadMutations(); });
+    pages_->addWidget(wrapTab(buildPartsPage(), trText(QStringLiteral("分区与段")), skewWidget_, trText(QStringLiteral("倾斜与健康分析"))));
+    pages_->addWidget(wrapTab(buildMergesAndMutationsPage(), trText(QStringLiteral("合并与 Mutation")), jobMonitor_, trText(QStringLiteral("作业监控"))));
     pages_->addWidget(buildReplicasAndStoragePage());
     pages_->addWidget(buildQueriesAndProcessesPage());
     topLayout->addWidget(pages_, 1);
@@ -1283,6 +1297,22 @@ void ClickHouseToolsDialog::populatePartsTable(const QVector<ClickHousePartSumma
         setRowValues(partsTable_, r, QStringList{it.database, it.table, it.partition, numText(it.parts), numText(it.rows),
             formatBytes(it.bytesOnDisk), formatBytes(it.uncompressedBytes), fixedText(it.compressionRatio, 2), it.minTime, it.maxTime}, aligns);
     }
+    if (skewWidget_) {
+        QVector<OlapPartitionHealth> healthRows;
+        healthRows.reserve(int(items.size()));
+        for (int r = 0; r < int(items.size()); ++r) {
+            const auto &it = items.at(r);
+            OlapPartitionHealth h;
+            h.table = it.database.isEmpty() ? it.table : (it.database + QLatin1Char('.') + it.table);
+            h.partition = it.partition;
+            h.rows = it.rows;
+            h.bytes = it.bytesOnDisk;
+            h.partsOrTablets = int(it.parts);
+            h.compactionScore = double(it.parts) / 10.0;
+            healthRows.append(h);
+        }
+        skewWidget_->setPartitionData(healthRows);
+    }
 }
 
 void ClickHouseToolsDialog::populateMergesTable(const QVector<ClickHouseMergeInfo> &items) {
@@ -1305,6 +1335,23 @@ void ClickHouseToolsDialog::populateMutationsTable(const QVector<ClickHouseMutat
         const auto &it = items.at(r);
         setRowValues(mutationsTable_, r, QStringList{it.database, it.table, it.mutationId, yesNoText(it.isDone),
             numText(it.partsToDo), it.createTime, it.command.simplified().left(140), it.latestFailReason.simplified().left(140)}, aligns);
+    }
+    if (jobMonitor_) {
+        QVector<OlapLoadJobEntry> jobs;
+        jobs.reserve(int(items.size()));
+        for (int r = 0; r < int(items.size()); ++r) {
+            const auto &it = items.at(r);
+            OlapLoadJobEntry j;
+            j.jobId = it.mutationId;
+            j.label = it.command.simplified().left(140);
+            j.table = it.database.isEmpty() ? it.table : (it.database + QLatin1Char('.') + it.table);
+            j.state = it.isDone ? QStringLiteral("FINISHED") : (!it.latestFailReason.isEmpty() ? QStringLiteral("FAILED") : QStringLiteral("RUNNING"));
+            j.progress = it.isDone ? 100.0 : (it.partsToDo == 0 ? 95.0 : 50.0);
+            j.errorMsg = it.latestFailReason;
+            j.createdAt = it.createTime;
+            jobs.append(j);
+        }
+        jobMonitor_->setJobs(jobs);
     }
 }
 

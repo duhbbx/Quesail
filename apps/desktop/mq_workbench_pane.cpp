@@ -1,4 +1,5 @@
 #include "mq_workbench_pane.hpp"
+#include "mq_topology_dlq_dialog.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "message_dialog.hpp"
@@ -184,22 +185,20 @@ void MqWorkbenchPane::setupUi() {
     connect(openQueryBtn_, &QToolButton::clicked, this, &MqWorkbenchPane::openCurrentDraftInQueryTab);
     header->addWidget(openQueryBtn_);
 
+    auto *extToolsBtn = new Button(QStringLiteral("扩展工具"), QStringLiteral("mqWorkbenchExtTools"), Icon::Network, this);
+    connect(extToolsBtn, &QToolButton::clicked, this, [this, extToolsBtn] {
+        openMqExtendedToolsMenu(this, extToolsBtn, driverKind_, activeVhost_, currentTarget(), readOnly_, openQueryDraft_);
+    });
+    header->addWidget(extToolsBtn);
+
     refreshTabBtn_ = new Button(QStringLiteral("刷新当前页"), QStringLiteral("mqWorkbenchRefresh"), Icon::Refresh);
     connect(refreshTabBtn_, &QToolButton::clicked, this, [this] {
-        if (!tabs_)
-            return;
+        if (!tabs_) return;
         switch (tabs_->currentIndex()) {
-        case kTabOverview:
-            loadOverview();
-            break;
-        case kTabMessages:
-            fetchMessages();
-            break;
-        case kTabGroups:
-            loadGroupsSection();
-            break;
-        default:
-            break;
+        case kTabOverview: loadOverview(); break;
+        case kTabMessages: fetchMessages(); break;
+        case kTabGroups: loadGroupsSection(); break;
+        default: break;
         }
     });
     header->addWidget(refreshTabBtn_);
@@ -228,18 +227,12 @@ void MqWorkbenchPane::setupUi() {
 
     connect(tabs_, &QTabWidget::currentChanged, this, [this](int index) {
         const int bit = 1 << index;
-        if (tabLoadedMask_ & bit)
-            return;
+        if (tabLoadedMask_ & bit) return;
         tabLoadedMask_ |= bit;
         switch (index) {
-        case kTabOverview:
-            loadOverview();
-            break;
-        case kTabGroups:
-            loadGroupsSection();
-            break;
-        default:
-            break;
+        case kTabOverview: loadOverview(); break;
+        case kTabGroups: loadGroupsSection(); break;
+        default: break;
         }
     });
 }
@@ -1367,6 +1360,9 @@ void MqWorkbenchPane::showTopicsContextMenu(const QPoint &pos) {
         addIconAction(menu, Icon::Add, QStringLiteral("新建 Topic"), this, &MqWorkbenchPane::openCreateTopicDialog)
             ->setEnabled(!readOnly_);
     }
+    addIconAction(menu, Icon::Network, QStringLiteral("拓扑与死信工具"), this, [this] {
+        openMqExtendedToolsMenu(this, topicsTable_, driverKind_, activeVhost_, currentTarget(), readOnly_, openQueryDraft_);
+    });
     addIconAction(menu, Icon::Refresh, QStringLiteral("刷新"), this, &MqWorkbenchPane::loadOverview);
     menu.execAt(topicsTable_->viewport()->mapToGlobal(pos), topicsTable_);
 }
@@ -1918,12 +1914,9 @@ QString MqWorkbenchPane::currentTarget() const {
 
 void MqWorkbenchPane::openSection(const QString &section, const QString &target) {
     int targetTab = kTabOverview;
-    if (section == QLatin1String("messages"))
-        targetTab = kTabMessages;
-    else if (section == QLatin1String("groups"))
-        targetTab = kTabGroups;
-    else if (section == QLatin1String("publish"))
-        targetTab = kTabPublish;
+    if (section == QLatin1String("messages")) targetTab = kTabMessages;
+    else if (section == QLatin1String("groups")) targetTab = kTabGroups;
+    else if (section == QLatin1String("publish")) targetTab = kTabPublish;
 
     if (!target.trimmed().isEmpty())
         selectTargetEverywhere(target.trimmed());

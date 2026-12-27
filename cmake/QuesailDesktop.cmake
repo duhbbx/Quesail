@@ -107,9 +107,12 @@ endif()
 
 set(quesail_desktop_infra_sources
     apps/desktop/cloud_secret_dialog.cpp
+    apps/desktop/comm_advanced_widgets.cpp
     apps/desktop/comm_pane.cpp
     apps/desktop/custom_jdbc_dialog.cpp
     apps/desktop/infra_browser_pane.cpp
+    apps/desktop/k8s_ops_dialogs.cpp
+    apps/desktop/ldap_edit_dialog.cpp
     apps/desktop/mq_ssh_tools_dialog.cpp
     apps/desktop/object_storage_bookmarks.cpp
     apps/desktop/object_storage_bucket_extra.cpp
@@ -123,12 +126,14 @@ set(quesail_desktop_infra_sources
     apps/desktop/redis_tools_dialog.cpp
     apps/desktop/redis_value_formats.cpp
     apps/desktop/server_ops_pane.cpp
+    apps/desktop/sftp_enhanced_dialogs.cpp
     apps/desktop/ssh_command_guard.cpp
     apps/desktop/ssh_forward_pane.cpp
     apps/desktop/ssh_key_dialog.cpp
     apps/desktop/ssh_network_profiles_dialog.cpp
     apps/desktop/ssh_pane.cpp
     apps/desktop/ssh_terminal.cpp
+    apps/desktop/ssh_terminal_extras.cpp
     apps/desktop/ssh_terminal_themes.cpp
 )
 add_library(quesail_desktop_infra STATIC ${quesail_desktop_infra_sources})
@@ -183,6 +188,8 @@ set(quesail_desktop_design_sources
     apps/desktop/er_canvas.cpp
     apps/desktop/health_recovery_pane.cpp
     apps/desktop/modern_db_workbench_pane.cpp
+    apps/desktop/nosql_specialized_dialogs.cpp
+    apps/desktop/vector_workbench_dialog.cpp
     apps/desktop/mysql_accounts_pane.cpp
     apps/desktop/mysql_event_dialog.cpp
     apps/desktop/namespace_dialog.cpp
@@ -280,6 +287,7 @@ set(quesail_desktop_library_sources
     apps/desktop/cn_pg_tools_dialog.cpp
     apps/desktop/clickhouse_tools_dialog.cpp
     apps/desktop/doris_tools_dialog.cpp
+    apps/desktop/olap_deep_ops_widgets.cpp
     apps/desktop/doris_stream_load_page.cpp
     apps/desktop/doris_layout_page.cpp
     apps/desktop/doris_mv_page.cpp
@@ -336,6 +344,8 @@ set(quesail_desktop_library_sources
     apps/desktop/main_window_session.cpp
     apps/desktop/metadata_controller.cpp
     apps/desktop/mongo_workbench_pane.cpp
+    apps/desktop/mq_mqtt_live_pane.cpp
+    apps/desktop/mq_topology_dlq_dialog.cpp
     apps/desktop/mq_workbench_pane.cpp
     apps/desktop/multi_query_pane.cpp
     apps/desktop/multi_query_views.cpp
@@ -346,6 +356,8 @@ set(quesail_desktop_library_sources
     apps/desktop/data_pane_json_view.cpp
     apps/desktop/data_surface_spec.cpp
     apps/desktop/kv_browser_export.cpp
+    apps/desktop/config_governance_dialogs.cpp
+    apps/desktop/config_watch_panel.cpp
     apps/desktop/kv_browser_pane.cpp
     apps/desktop/nacos_editor.cpp
     apps/desktop/navigation_actions.cpp

@@ -9,6 +9,7 @@
 #include "doris_profile_page.hpp"
 #include "doris_storage_page.hpp"
 #include "doris_stream_load_page.hpp"
+#include "olap_deep_ops_widgets.hpp"
 
 #include "quesail/i18n.hpp"
 #include "select.hpp"
@@ -30,6 +31,7 @@
 #include <QStyle>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTabWidget>
 #include <QThread>
 #include <QVBoxLayout>
 
@@ -185,9 +187,21 @@ void DorisToolsDialog::buildUi() {
 
     pages_ = new QStackedWidget(topPane);
     pages_->setObjectName(QStringLiteral("dorisPages"));
+    auto wrapTab = [&](QWidget *mainPage, const QString &mainLabel, QWidget *extra, const QString &extraLabel) {
+        auto *tabs = new QTabWidget(pages_);
+        tabs->addTab(mainPage, mainLabel);
+        tabs->addTab(extra, extraLabel);
+        return tabs;
+    };
+    jobMonitor_ = new OlapLoadJobMonitorWidget(profile_.driver, pages_);
+    skewWidget_ = new OlapPartitionSkewWidget(profile_.driver, pages_);
+    connect(jobMonitor_, &OlapLoadJobMonitorWidget::refreshRequested, this, [this] { onLoadJobs(); });
+    connect(skewWidget_, &OlapPartitionSkewWidget::copySqlRequested, this, [this](const QString &sql) {
+        previewSqlText(trText(QStringLiteral("分区健康诊断 SQL")), sql, trText(QStringLiteral("已生成并复制诊断 SQL")));
+    });
     pages_->addWidget(buildClusterNodesPage());
-    pages_->addWidget(buildLoadJobsPage());
-    pages_->addWidget(buildReplicaHealthPage());
+    pages_->addWidget(wrapTab(buildLoadJobsPage(), trText(QStringLiteral("导入作业")), jobMonitor_, trText(QStringLiteral("实时作业监控"))));
+    pages_->addWidget(wrapTab(buildReplicaHealthPage(), trText(QStringLiteral("副本与分桶")), skewWidget_, trText(QStringLiteral("倾斜与健康分析"))));
     pages_->addWidget(buildCompactionAndKillPage());
     pages_->addWidget(buildStreamLoadPage());
     DorisPageHost pageHost{
@@ -1252,6 +1266,22 @@ void DorisToolsDialog::populateLoadJobsTable(const QVector<DorisLoadJobInfo> &it
         const auto &j = items.at(r);
         setRowValues(loadTable_, r, QStringList{j.jobId, j.label, j.state, j.progress, j.type, j.createTime, j.loadFinishTime, j.errorMsg}, aligns);
     }
+    if (jobMonitor_) {
+        QVector<OlapLoadJobEntry> jobs;
+        jobs.reserve(int(items.size()));
+        for (int r = 0; r < int(items.size()); ++r) {
+            const auto &j = items.at(r);
+            OlapLoadJobEntry e;
+            e.jobId = j.jobId;
+            e.label = j.label;
+            e.state = j.state;
+            e.progress = (j.state.compare(QStringLiteral("FINISHED"), Qt::CaseInsensitive) == 0) ? 100.0 : 0.0;
+            e.errorMsg = j.errorMsg;
+            e.createdAt = j.createTime;
+            jobs.append(e);
+        }
+        jobMonitor_->setJobs(jobs);
+    }
 }
 
 void DorisToolsDialog::populateRoutineLoadsTable(const QVector<DorisRoutineLoadInfo> &items) {
@@ -1272,6 +1302,22 @@ void DorisToolsDialog::populateReplicaStatusTable(const QVector<DorisReplicaStat
         setRowValues(replicaTable_, r, QStringList{numText(e.tabletId), numText(e.replicaId), numText(e.backendId), numText(e.version),
                                                    numText(e.lastFailedVersion), numText(e.versionCount), numText(e.dataSize),
                                                    numText(e.rowCount), e.state, boolLabel(e.isBad), e.status}, aligns);
+    }
+    if (skewWidget_) {
+        QVector<OlapPartitionHealth> healthRows;
+        healthRows.reserve(int(items.size()));
+        for (int r = 0; r < int(items.size()); ++r) {
+            const auto &e = items.at(r);
+            OlapPartitionHealth h;
+            h.table = replicaTableInput_ ? replicaTableInput_->text().trimmed() : QString();
+            h.partition = QStringLiteral("tablet_%1").arg(e.tabletId);
+            h.rows = e.rowCount;
+            h.bytes = e.dataSize;
+            h.partsOrTablets = 1;
+            h.compactionScore = double(e.versionCount);
+            healthRows.append(h);
+        }
+        skewWidget_->setPartitionData(healthRows);
     }
 }
 

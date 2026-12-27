@@ -19,6 +19,9 @@ class QTcpServer;
 class QTcpSocket;
 class QThread;
 class QToolButton;
+class CommHexToolbarWidget;
+class CommSerialPlotterWidget;
+class CommTcpClientListWidget;
 
 class CommPane final : public WorkspacePane {
     Q_OBJECT
@@ -45,6 +48,9 @@ private:
     void toggleSerial();
     void sendSerialPayload();
     void stopSerialWorker();
+    void exportTrafficLog(QPlainTextEdit *log, const QString &defaultName, QLabel *statusLabel);
+    void savePacketTemplateFromInput(CommHexToolbarWidget *toolbar, const QString &payload,
+                                     QComboBox *lineEndingCombo);
 
     static void appendTrafficLog(QPlainTextEdit *log, const QString &direction,
                                  const QByteArray &bytes, bool hexMode);
@@ -59,7 +65,8 @@ private:
     QToolButton *tcpToggleBtn_ = nullptr;
     QLineEdit *tcpSendEdit_ = nullptr;
     QComboBox *tcpLineEndingCombo_ = nullptr;
-    QCheckBox *tcpHexCheck_ = nullptr;
+    CommHexToolbarWidget *tcpHexToolbar_ = nullptr;
+    CommTcpClientListWidget *tcpClientList_ = nullptr;
     QPlainTextEdit *tcpLog_ = nullptr;
     QLabel *tcpStatus_ = nullptr;
     QTcpSocket *tcpClient_ = nullptr;
@@ -85,11 +92,13 @@ private:
     QToolButton *serialToggleBtn_ = nullptr;
     QLineEdit *serialSendEdit_ = nullptr;
     QComboBox *serialLineEndingCombo_ = nullptr;
-    QCheckBox *serialHexCheck_ = nullptr;
+    CommHexToolbarWidget *serialHexToolbar_ = nullptr;
+    CommSerialPlotterWidget *serialPlotter_ = nullptr;
     QPlainTextEdit *serialLog_ = nullptr;
     QLabel *serialStatus_ = nullptr;
     QObject *serialWorker_ = nullptr;
     QThread *serialThread_ = nullptr;
     std::shared_ptr<std::atomic_bool> serialStopFlag_;
+    QString serialPlotPartial_;
     QLabel *titleLabel_ = nullptr;
 };

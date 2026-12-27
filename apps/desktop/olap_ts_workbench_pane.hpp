@@ -176,6 +176,7 @@ private:
     void renderTsQueryResult(const quesail::QueryResult &result);
     void loadTsStorageOverview();
     void jumpToTsSeriesForTarget(const QString &db, const QString &target, const QStringList &valueCols = QStringList());
+    void openTsOverlayDialog();
 
     QString sectionKeyForTab(int index) const;
     int tabIndexForSection(const QString &section) const;

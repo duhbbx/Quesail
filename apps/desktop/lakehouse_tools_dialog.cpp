@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "lakehouse_tools_dialog.hpp"
 
+#include "olap_deep_ops_widgets.hpp"
 #include "quesail/i18n.hpp"
 #include "theme_style.hpp"
 
@@ -21,6 +22,7 @@
 #include <QStyle>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTabWidget>
 #include <QThread>
 #include <QVBoxLayout>
 
@@ -172,10 +174,18 @@ void LakehouseToolsDialog::buildUi() {
 
     pages_ = new QStackedWidget(topPane);
     pages_->setObjectName(QStringLiteral("lakehousePages"));
-    pages_->addWidget(buildCatalogPage());
+    auto wrapTab = [&](QWidget *mainPage, const QString &mainLabel, QWidget *extra, const QString &extraLabel) {
+        auto *tabs = new QTabWidget(pages_);
+        tabs->addTab(mainPage, mainLabel);
+        tabs->addTab(extra, extraLabel);
+        return tabs;
+    };
+    ddlDecompiler_ = new LakehouseDdlDecompilerWidget(profile_.driver, pages_);
+    distPlanViewer_ = new DistributedPlanViewerWidget(profile_.driver, pages_);
+    pages_->addWidget(wrapTab(buildCatalogPage(), trText(QStringLiteral("Catalog 浏览")), ddlDecompiler_, trText(QStringLiteral("DDL 反编译"))));
     pages_->addWidget(buildSnapshotPage());
     pages_->addWidget(buildRepairPage());
-    pages_->addWidget(buildDiagnosticsPage());
+    pages_->addWidget(wrapTab(buildDiagnosticsPage(), trText(QStringLiteral("会话与锁")), distPlanViewer_, trText(QStringLiteral("分布式执行计划"))));
     topLayout->addWidget(pages_, 1);
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);

@@ -20,6 +20,8 @@ class QWidget;
 
 namespace quesail::ui {
 
+class DistributedPlanViewerWidget;
+class LakehouseDdlDecompilerWidget;
 class Select;
 
 class CloudDwToolsDialog final : public Dialog {
@@ -173,6 +175,8 @@ private:
     SingleLineStatusLabel *footerStatus_ = nullptr;
     PushButton *cancelBtn_ = nullptr;
     PushButton *closeBtn_ = nullptr;
+    DistributedPlanViewerWidget *distPlanViewer_ = nullptr;
+    LakehouseDdlDecompilerWidget *ddlDecompiler_ = nullptr;
 };
 
 } // namespace quesail::ui

@@ -71,6 +71,11 @@ private:
     void loadKubeContexts();
     void queryKubeResources();
     void viewSelectedPodLogs();
+    void openK8sLogsDialog();
+    void openK8sYamlDialog();
+    void openK8sEventsDialog();
+    void openK8sPortForwardDialog();
+    void openK8sExecDialog();
     void stopKubeOperation();
     void onKubeResourceSelected(int row);
     void copyKubeDetail();
@@ -81,6 +86,7 @@ private:
     void populateLdapTree();
     void onLdapTreeSelectionChanged();
     void copyLdapEntryDetails();
+    void openLdapEditDialog(bool createNew);
     void updateLdapActionStates();
 
     void launchProcessTask(const QString &program,
@@ -107,6 +113,11 @@ private:
     quesail::ui::Select *kubeKindSelect_ = nullptr;
     quesail::ui::Button *kubeQueryBtn_ = nullptr;
     quesail::ui::Button *kubeLogsBtn_ = nullptr;
+    quesail::ui::Button *kubeStreamLogsBtn_ = nullptr;
+    quesail::ui::Button *kubeYamlBtn_ = nullptr;
+    quesail::ui::Button *kubeEventsBtn_ = nullptr;
+    quesail::ui::Button *kubePortForwardBtn_ = nullptr;
+    quesail::ui::Button *kubeExecBtn_ = nullptr;
     quesail::ui::Button *kubeStopBtn_ = nullptr;
     QLabel *kubeStatusLabel_ = nullptr;
     quesail::ui::ObjectGrid *kubeTable_ = nullptr;
@@ -138,6 +149,8 @@ private:
     QLabel *ldapEntryTitle_ = nullptr;
     QLabel *ldapMaskBadge_ = nullptr;
     quesail::ui::Button *ldapCopyBtn_ = nullptr;
+    quesail::ui::Button *ldapNewBtn_ = nullptr;
+    quesail::ui::Button *ldapEditBtn_ = nullptr;
 
     QVector<quesail::LdapEntry> ldapEntries_;
     bool ldapBusy_ = false;

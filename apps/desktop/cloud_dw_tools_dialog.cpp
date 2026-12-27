@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "cloud_dw_tools_dialog.hpp"
 
+#include "olap_deep_ops_widgets.hpp"
 #include "quesail/i18n.hpp"
 #include "select.hpp"
 #include "theme_style.hpp"
@@ -22,6 +23,7 @@
 #include <QStyle>
 #include <QTableWidget>
 #include <QTableWidgetItem>
+#include <QTabWidget>
 #include <QThread>
 #include <QVBoxLayout>
 
@@ -171,8 +173,16 @@ void CloudDwToolsDialog::buildUi() {
 
     pages_ = new QStackedWidget(topPane);
     pages_->setObjectName(QStringLiteral("cloudDwPages"));
-    pages_->addWidget(buildJobCostPage());
-    pages_->addWidget(buildStoragePage());
+    auto wrapTab = [&](QWidget *mainPage, const QString &mainLabel, QWidget *extra, const QString &extraLabel) {
+        auto *tabs = new QTabWidget(pages_);
+        tabs->addTab(mainPage, mainLabel);
+        tabs->addTab(extra, extraLabel);
+        return tabs;
+    };
+    distPlanViewer_ = new DistributedPlanViewerWidget(profile_.driver, pages_);
+    ddlDecompiler_ = new LakehouseDdlDecompilerWidget(profile_.driver, pages_);
+    pages_->addWidget(wrapTab(buildJobCostPage(), trText(QStringLiteral("作业成本")), distPlanViewer_, trText(QStringLiteral("分布式执行计划"))));
+    pages_->addWidget(wrapTab(buildStoragePage(), trText(QStringLiteral("存储与膨胀")), ddlDecompiler_, trText(QStringLiteral("DDL 反编译"))));
     pages_->addWidget(buildLocksAndSessionsPage());
     pages_->addWidget(buildMaintenancePage());
     topLayout->addWidget(pages_, 1);
