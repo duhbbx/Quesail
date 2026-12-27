@@ -56,7 +56,7 @@ std::optional<QVector<BaseTable>> inspectSelect(const QByteArray &bytes, const C
     const auto &statement = program->model.front();
     if (statement.kind != ast::StatementKind::Select || statement.tables.size() > 8 ||
         statement.setOperation || !statement.ctes.empty() || !statement.rowLocks.empty() ||
-        statement.mysqlSelectInto || statement.mysqlFileOutput ||
+        statement.ext().mysqlSelectInto || statement.ext().mysqlFileOutput ||
         !ast::validateAgentSelectExpressions(*program, program->dialect == ast::Dialect::PostgreSQL))
         return {};
 

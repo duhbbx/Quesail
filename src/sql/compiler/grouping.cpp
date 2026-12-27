@@ -349,7 +349,7 @@ class Grouping {
   void couchbaseGrouping(bool hasAggregate) {
     auto work = roots();
     bool hasLetting = false;
-    for (const auto &declaration : q.couchbaseBindings) {
+    for (const auto &declaration : q.ext().couchbaseBindings) {
       if (declaration.kind != CouchbaseBindingKind::Letting) continue;
       work.push_back({declaration.value, false});
       hasLetting = true;
@@ -374,7 +374,7 @@ class Grouping {
         const auto &binding = path->binding;
         if (binding.scope != q.id) continue;
         if (binding.kind == CouchbaseNameBinding::Kind::Variable &&
-            q.couchbaseBindings.at(binding.index).kind != CouchbaseBindingKind::Let) continue;
+            q.ext().couchbaseBindings.at(binding.index).kind != CouchbaseBindingKind::Let) continue;
         bool groupedPath = false;
         while (!path->fields.empty()) {
           path->fields.pop_back();
@@ -426,7 +426,7 @@ public:
       }
     if (q.kind != StatementKind::Select || q.setOperation ||
         (!gt.isPostgres && !gt.isOracle && !gt.isSqlServer && !gt.isSqlite &&
-         !gt.isDb2 && !gt.isSqlAnywhere && !gt.isCouchbase && !q.questDbSample &&
+         !gt.isDb2 && !gt.isSqlAnywhere && !gt.isCouchbase && !q.ext().questDbSample &&
          (!gt.isH2 || q.rowLocks.empty())))
       return;
     distinctOrder();
@@ -475,23 +475,23 @@ public:
                  "SQLite HAVING requires an aggregate/grouped query");
       return;
     }
-    if (q.questDbSample) {
+    if (q.ext().questDbSample) {
       const bool possibleAggregate = features->aggregate ||
           std::any_of(q.expressions.begin(), q.expressions.end(), [&](const auto &value) {
             return value.kind == ExprKind::Call && !knownScalar(value);
           });
       if (!possibleAggregate)
-        c.report(DiagnosticCode::InvalidQueryShape, q.questDbSample->origin,
+        c.report(DiagnosticCode::InvalidQueryShape, q.ext().questDbSample->origin,
                  "QuestDB SAMPLE BY requires an aggregate in the SELECT list");
       // SAMPLE BY supplies a time bucket and implicitly groups unaggregated
       // projection expressions, including terms inside a mixed projection.
       if (q.groupBy.empty() && q.groupingSets.empty()) return;
     }
-    if (q.groupBy.empty() && q.groupingSets.empty() && (!q.groupByAll || q.oracleGroupingKeysResolved) &&
+    if (q.groupBy.empty() && q.groupingSets.empty() && (!q.groupByAll || q.ext().oracleGroupingKeysResolved) &&
         !q.having && !features->aggregate)
       return;
     std::set<std::size_t> grouped;
-    const bool unresolvedOracleGrouping = q.groupByAll && gt.isOracle && !q.oracleGroupingKeysResolved;
+    const bool unresolvedOracleGrouping = q.groupByAll && gt.isOracle && !q.ext().oracleGroupingKeysResolved;
     bool incompleteGroups = unresolvedOracleGrouping;
     std::map<std::size_t, std::set<std::string>> groupedColumns;
     const bool duckDbInference = q.groupByAll && c.options.extension == SqlExtension::DuckDb;

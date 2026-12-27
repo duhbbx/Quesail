@@ -145,8 +145,8 @@ void Completer::clickHouseInterpolationColumns() {
         skipColumn(query.expressions.at(projection.expression));
       }
     }
-    if (query.clickHouseInterpolation)
-      for (const auto &item : query.clickHouseInterpolation->items) {
+    if (query.ext().clickHouseInterpolation)
+      for (const auto &item : query.ext().clickHouseInterpolation->items) {
         stop();
         skipColumn(query.expressions.at(item.target));
       }
@@ -241,7 +241,7 @@ void Completer::outputAliases() {
     for (const auto &name : clickHouseAliases)
       add(name, spelling(name, quotedPrefix), "ClickHouse scalar WITH alias", CompletionKind::Column, 146);
     if (aliasClause == AliasClause::None) return;
-    if (cursorQuery->mySqlQueryGroup) {
+    if (cursorQuery->ext().mySqlQueryGroup) {
       const auto &output = cursorQuery->tables.front().definition;
       if (!output) return;
       ColumnBudget budget(*this);
@@ -462,7 +462,7 @@ void Completer::columns() {
     bool multiplePartial = false;
     const bool selectExpression = qualifier.empty() &&
         ((expressionSlot && cursorQuery && cursorQuery->kind == StatementKind::Select &&
-          !cursorQuery->mySqlQueryGroup) ||
+          !cursorQuery->ext().mySqlQueryGroup) ||
          (partialSelectExpression && expect == Expect::Expression));
     const auto observe = [&](const std::string &name, std::size_t depth) {
       auto &group = nearest.try_emplace(columnKey(name), Nearest{depth, 0}).first->second;

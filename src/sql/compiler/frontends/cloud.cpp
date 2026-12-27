@@ -48,7 +48,7 @@ ModelStatement RedshiftParser::sessionStatement() {
       for (const auto &entry : redshiftSuperOptions) nameCompletionProbe_->keywords.emplace_back(entry.first);
   }
   auto result = PostgreSQLParser::sessionStatement();
-  const auto &original = result.postgresRuntimeSetting;
+  const auto &original = result.ext().postgresRuntimeSetting;
   if (!original || original->parameter.size() != 1 || original->action == PgSettingAction::Show) return result;
   const auto name = asciiUpper(original->parameter.front());
   const auto option = std::find_if(redshiftSuperOptions.begin(), redshiftSuperOptions.end(),
@@ -74,7 +74,7 @@ ModelStatement RedshiftParser::sessionStatement() {
   }
   auto setting = std::make_shared<PgRuntimeSetting>(*original);
   setting->redshiftAssignment = PgRuntimeSetting::RedshiftAssignment{option->second, value};
-  result.postgresRuntimeSetting = std::move(setting);
+  result.mutExt().postgresRuntimeSetting = std::move(setting);
   return result;
 }
 
@@ -1361,7 +1361,6 @@ ExprId SnowflakeParser::postfix(ExprId base) {
       if (current().kind != TokenKind::Identifier && current().kind != TokenKind::Word)
         fail("expected a Snowflake object key");
       auto key = take();
-      context_.identifierRanges.push_back(key.range);
       const auto part = node(ExprKind::String, key.range, std::move(key.value), {}, {});
       base = node(ExprKind::Subscript, {begin, key.range.end}, op, {}, {base, part});
       path = true;
@@ -1385,7 +1384,6 @@ ExprId SnowflakeParser::postfix(ExprId base) {
       if (current().kind != TokenKind::Identifier && current().kind != TokenKind::Word)
         fail("expected a Snowflake object member after '!'");
       auto key = take();
-      context_.identifierRanges.push_back(key.range);
       if (eat("(")) {
         std::vector<ExprId> args{base};
         if (!at(")")) do {

@@ -110,7 +110,7 @@ ModelStatement Parser::mysqlHandler() {
       limitOffset(statement, true, false);
     }
   }
-  statement.mysqlHandler = std::move(command);
+  statement.mutExt().mysqlHandler = std::move(command);
   return statement;
 }
 } // namespace quesail::sql::compiler

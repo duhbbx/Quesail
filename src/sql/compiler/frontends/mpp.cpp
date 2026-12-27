@@ -89,7 +89,7 @@ std::optional<ModelStatement> InformixParser::dialectStatement() {
   session.origin = {begin, previous().range.end};
   ModelStatement s;
   s.kind = StatementKind::InformixDatabaseSession;
-  s.informixDatabaseSession = std::make_shared<const InformixDatabaseSession>(std::move(session));
+  s.mutExt().informixDatabaseSession = std::make_shared<const InformixDatabaseSession>(std::move(session));
   return s;
 }
 
@@ -937,7 +937,7 @@ void ExasolParser::rowPreferenceClause(ModelStatement &query) {
     if (parenList) expect(")");
   }
   skyline->origin = {begin, previous().range.end};
-  query.exasolSkyline = std::move(skyline);
+  query.mutExt().exasolSkyline = std::move(skyline);
   if (at("PREFERRING")) fail("duplicate Exasol PREFERRING clause");
 }
 

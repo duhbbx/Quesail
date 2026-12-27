@@ -26,7 +26,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
       result.columns.back().comment = comment;
       if (!quiet) inheritedCommentBytes += comment.size();
     };
-    if (m.googleSqlValueTable && !m.setOperation && m.googleSqlValueTable->syntax.mode == GoogleSqlSelectAs::Value) {
+    if (m.ext().googleSqlValueTable && !m.setOperation && m.ext().googleSqlValueTable->syntax.mode == GoogleSqlSelectAs::Value) {
       auto type = googleSqlEarlyValueType(m);
       if (type.structured && !type.arrayDimensions) {
         charge(type.structured->fields.size());
@@ -42,14 +42,14 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
       }
       return result;
     }
-    if (m.h2Explain) {
+    if (m.ext().h2Explain) {
       charge(1);
       auto type = catalogTypeFromText(referenceEngineDialect(CoreReferenceEngine::H2), "CHARACTER VARYING").value_or(SqlType{});
       result.columns.push_back({"PLAN", ValueType::String, std::make_shared<const SqlType>(std::move(type))});
       return result;
     }
-    if (m.cockroachExplain) {
-      const auto &explain = *m.cockroachExplain;
+    if (m.ext().cockroachExplain) {
+      const auto &explain = *m.ext().cockroachExplain;
       if (explain.mode == CockroachExplainMode::DistSql && !explain.analyze && !explain.has(CockroachExplainFlag::Json)) {
         // Versions and session settings can select either a text plan or
         // the legacy two-column distributed diagram result.
@@ -60,9 +60,9 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
       result.columns.push_back({"info", ValueType::String});
       return result;
     }
-    if (m.postgresExplain) {
+    if (m.ext().postgresExplain) {
       auto format = PgExplainFormat::Text;
-      for (const auto &option : m.postgresExplain->options)
+      for (const auto &option : m.ext().postgresExplain->options)
         if (option.kind == PgExplainOptionKind::Format)
           if (const auto *selected = std::get_if<PgExplainFormat>(&option.value))
             format = *selected;
@@ -73,9 +73,9 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
                                 std::make_shared<const SqlType>(std::move(sql))});
       return result;
     }
-    if (m.sqlServerOutput && m.sqlServerOutput->mode != SqlServerOutputMode::Browse) {
+    if (m.ext().sqlServerOutput && m.ext().sqlServerOutput->mode != SqlServerOutputMode::Browse) {
       charge(1);
-      auto type = sqlServerSerializedType(*m.sqlServerOutput);
+      auto type = sqlServerSerializedType(*m.ext().sqlServerOutput);
       const auto category = valueCategory(type);
       result.columns.push_back({{}, category, std::make_shared<const SqlType>(std::move(type))});
       result.complete = false;
@@ -138,7 +138,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
         if (!prefix.empty())
           prefix.pop_back();
         auto joined = queryShapes.at(m.id);
-        if (prefix.empty() && m.postgresReturning && m.kind == StatementKind::Merge && m.targetTable) {
+        if (prefix.empty() && m.ext().postgresReturning && m.kind == StatementKind::Merge && m.targetTable) {
           auto sourceFirst = relationLeaves(m, m.sourceFrom, [&] { checkStop(c); });
           sourceFirst.push_back(*m.targetTable);
           joined = shapeForTables(m, sourceFirst);
@@ -209,7 +209,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
             if (!matchesTable(m, i, prefix, e.dialectOrEmpty().informixLocation.get()))
               continue;
             const auto &t = m.tables[i];
-            if (prefix.empty() && m.firebirdReturning && t.rowVersion) continue;
+            if (prefix.empty() && m.ext().firebirdReturning && t.rowVersion) continue;
             foundTable = true;
             if (!t.definition) {
               result.complete = false;
@@ -300,7 +300,7 @@ auto Lowering::output(const ModelSelect &m, OutputUse use, bool quiet) -> TableD
         if (name.empty() && e.kind == ExprKind::SqlTrim && dialectSemanticTraits(c.dialect).isPostgres &&
             c.options.extension == SqlExtension::None)
           name = e.value == "LEADING" ? "ltrim" : e.value == "TRAILING" ? "rtrim" : "btrim";
-        if (name.empty() && e.kind == ExprKind::MergeAction && m.postgresReturning)
+        if (name.empty() && e.kind == ExprKind::MergeAction && m.ext().postgresReturning)
           name = "merge_action";
         if (name.empty() && dialectSemanticTraits(c.dialect).isPostgres && e.kind == ExprKind::Call && !e.name.empty())
           name = e.name.back();
@@ -394,7 +394,7 @@ auto Lowering::lookup(const Frame &frame, const ModelExpression &e) const -> Loo
       for (const auto &col : frame.shape->columns) {
         if (col.bindings.empty()) continue;
         const auto &binding = col.bindings.front();
-        bool matches = (m.inspection || m.vitessShow) ? asciiUpper(col.name) == asciiUpper(e.name.back())
+        bool matches = (m.inspection || m.ext().vitessShow) ? asciiUpper(col.name) == asciiUpper(e.name.back())
                                                     : columnEquals(col.name, e.name.back());
         if (!matches && isDb2ForI(c.options.extension))
           for (const auto &candidate : col.bindings) {
@@ -464,7 +464,7 @@ void Lowering::bindCouchbaseInsertSource(ModelSelect &m, const Ctes &ctes, const
     ModelTable row;
     row.query = m.source;
     row.pseudo = true;
-    if (!input.couchbaseProjection) {
+    if (!input.ext().couchbaseProjection) {
       auto fields = output(input);
       fields.complete = fields.arityKnown = false;
       chargeColumns(fields.columns.size());
@@ -473,7 +473,7 @@ void Lowering::bindCouchbaseInsertSource(ModelSelect &m, const Ctes &ctes, const
     const Visible visible{m.tables.size()};
     m.tables.push_back(std::move(row));
     const auto shape = shapeForTables(m, visible);
-    const auto &insert = *m.couchbaseInsert;
+    const auto &insert = *m.ext().couchbaseInsert;
     for (const auto value : {insert.key, insert.value, insert.options})
       bind(m, value, visible, false, ctes, outer, pending, shape);
   }
@@ -482,7 +482,7 @@ void Lowering::bindCouchbaseUpdates(ModelSelect &m, const Visible &visible, cons
                             const Frames &outer, PendingExpressions &pending,
                             const std::shared_ptr<const Shape> &shape) {
     const auto publish = [&](std::size_t index) {
-      const auto &binding = m.couchbaseBindings[index];
+      const auto &binding = m.ext().couchbaseBindings[index];
       auto &locals = couchbaseLocalNames[m.id];
       const bool shadowsTarget = m.targetTable && couchbaseSourceAlias(m.tables[*m.targetTable]) == binding.name;
       if (shadowsTarget || couchbaseOuterName(outer, binding.name) || !locals.emplace(binding.name, index).second)
@@ -492,7 +492,7 @@ void Lowering::bindCouchbaseUpdates(ModelSelect &m, const Visible &visible, cons
     const auto bindInDocument = [&](ExprId expression) {
       bind(m, expression, visible, false, ctes, outer, pending, shape);
     };
-    for (const auto &term : m.couchbaseUpdates) {
+    for (const auto &term : m.ext().couchbaseUpdates) {
       for (const auto &iterator : term.iterators) {
         bindInDocument(iterator.input);
         publish(iterator.item);
@@ -510,10 +510,10 @@ void Lowering::bindCouchbaseDeclarations(ModelSelect &m, const Visible &visible,
                                  const std::shared_ptr<const Shape> &shape) {
     std::size_t next = 0;
     std::set<std::string_view> sources;
-    if (!m.couchbaseBindings.empty())
+    if (!m.ext().couchbaseBindings.empty())
       for (const auto index : visible) sources.insert(couchbaseSourceAlias(m.tables[index]));
     const auto publish = [&] {
-      const auto &binding = m.couchbaseBindings[next];
+      const auto &binding = m.ext().couchbaseBindings[next];
       auto &locals = couchbaseLocalNames[m.id];
       if (sources.count(binding.name) || couchbaseOuterName(outer, binding.name) ||
           !locals.emplace(binding.name, next).second)
@@ -525,23 +525,23 @@ void Lowering::bindCouchbaseDeclarations(ModelSelect &m, const Visible &visible,
       bind(m, value, visible, false, ctes, outer, pending, shape);
     };
     const auto is = [&](CouchbaseBindingKind kind) {
-      return next < m.couchbaseBindings.size() && m.couchbaseBindings[next].kind == kind;
+      return next < m.ext().couchbaseBindings.size() && m.ext().couchbaseBindings[next].kind == kind;
     };
     // Declarations become visible only after their initializer has been bound.
     // Nested queries are lowered while binding that initializer.
     while (is(CouchbaseBindingKind::Let)) {
-      bindValue(m.couchbaseBindings[next].value);
+      bindValue(m.ext().couchbaseBindings[next].value);
       publish();
     }
     bindValue(m.where);
     for (const auto key : m.groupBy) {
       bindValue(key);
-      if (is(CouchbaseBindingKind::GroupKey) && m.couchbaseBindings[next].value == key)
+      if (is(CouchbaseBindingKind::GroupKey) && m.ext().couchbaseBindings[next].value == key)
         publish();
     }
     if (is(CouchbaseBindingKind::GroupRows)) publish();
     while (is(CouchbaseBindingKind::Letting)) {
-      bindValue(m.couchbaseBindings[next].value);
+      bindValue(m.ext().couchbaseBindings[next].value);
       publish();
     }
   }
@@ -824,7 +824,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         const auto source = std::find_if(it->visible.begin(), it->visible.end(), [&](const auto index) {
           const auto &table = it->query->tables[index];
           const bool valueTable = table.googleSqlUnnest ||
-              (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable);
+              (table.query && c.model.queries.at(table.query - 1).ext().googleSqlValueTable);
           const std::string_view alias = index < it->query->scope.tables.size() ? std::string_view(it->query->scope.tables[index].name) : std::string_view{};
           return valueTable && !alias.empty() && relationEquals(alias, e.name.front());
         });
@@ -915,7 +915,7 @@ void Lowering::bindName(ModelSelect &m, ModelExpression &e, const Visible &visib
         const bool triggerRow = it->query->trigger && it->query->trigger->postgres;
         const bool wholeRow = !star && !qualified &&
             hasFeatureGrammar(activeProfile(), SqlFeature::PostgresCompositeFields);
-        if (!it->query->postgresReturning && !it->query->firebirdReturning && !triggerRow && !wholeRow) return false;
+        if (!it->query->ext().postgresReturning && !it->query->ext().firebirdReturning && !triggerRow && !wholeRow) return false;
         std::optional<std::size_t> matched;
         for (const auto index : it->visible) {
           const auto &table = it->query->tables.at(index);
@@ -2153,14 +2153,14 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
                  m.expressions[e.operands.front()].kind==ExprKind::Row)
           arity=m.expressions[e.operands.front()].operands.size();
         if (e.kind == ExprKind::CubridCollection) continue;
-        const bool valueTable = c.model.queries.at(e.query - 1).googleSqlValueTable != nullptr;
+        const bool valueTable = c.model.queries.at(e.query - 1).ext().googleSqlValueTable != nullptr;
         if (!dialectSemanticTraits(c.dialect).isCouchbaseSql && e.kind != ExprKind::Exists &&
             (valueTable ? arity != 1 : result.arityKnown && result.columns.size() != arity))
           c.report(DiagnosticCode::InvalidQueryShape,e.origin,e.kind==ExprKind::ArrayConstructor?
                    "ARRAY subquery must return one column":"scalar/IN subquery must return one column");
         if (e.kind == ExprKind::Subquery && dialectSemanticTraits(activeProfile()).isNativePostgres &&
             result.arityKnown && result.columns.size() == 1 && !result.columns.front().name.empty())
-          m.postgresScalarLabels.emplace(e.query, result.columns.front().name);
+          m.mutExt().postgresScalarLabels.emplace(e.query, result.columns.front().name);
         if (!valueTable && result.columns.size() == 1) {
           if (e.kind == ExprKind::Subquery && !dialectSemanticTraits(c.dialect).isCouchbaseSql) e.type = result.columns[0].type;
           if (postgresTypes && (e.kind == ExprKind::Subquery || e.kind == ExprKind::ArrayConstructor))
@@ -2235,7 +2235,7 @@ void Lowering::bind(ModelSelect &m, ExprId root, const Visible &visible,
       }
       // VACUUM's own expression scope has no source tables. Preserve SQLite's
       // optional double-quoted string fallback without changing its spelling.
-      const bool quotedFilename = m.sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
+      const bool quotedFilename = m.ext().sqliteMaintenance && e.kind == ExprKind::Name && e.name.size() == 1 &&
           c.source.slice(e.origin).substr(0, 1) == "\"";
       if (c.options.extension == SqlExtension::ClickHouse && !e.duckDbOrEmpty().lambdaSymbol &&
           e.kind == ExprKind::Name && !e.name.empty()) {

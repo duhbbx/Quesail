@@ -12,9 +12,6 @@ ParserCheckpoint::ParserCheckpoint(Parser &parser) noexcept
       statementRecovered_(parser.statementRecovered_),
       diagnosticsCount_(parser.context_.diagnostics.size()),
       analysisDiagnosticsCount_(parser.analysisDiagnostics_.size()),
-      identifierRangesCount_(parser.context_.identifierRanges.size()),
-      ddlOptionListsCount_(parser.context_.ddlOptionLists.size()),
-      ddlOptionKeywordsCount_(parser.context_.ddlOptionKeywords.size()),
       parsedExprCount_(parser.parsed_.expressions.size()),
       parsedQueryCount_(parser.parsed_.queries.size()),
       initialUncaught_(std::uncaught_exceptions()),
@@ -35,9 +32,6 @@ ParserCheckpoint::ParserCheckpoint(ParserCheckpoint &&other) noexcept
       cstCompletedCount_(other.cstCompletedCount_),
       diagnosticsCount_(other.diagnosticsCount_),
       analysisDiagnosticsCount_(other.analysisDiagnosticsCount_),
-      identifierRangesCount_(other.identifierRangesCount_),
-      ddlOptionListsCount_(other.ddlOptionListsCount_),
-      ddlOptionKeywordsCount_(other.ddlOptionKeywordsCount_),
       parsedExprCount_(other.parsedExprCount_),
       parsedQueryCount_(other.parsedQueryCount_),
       initialUncaught_(other.initialUncaught_),
@@ -68,12 +62,6 @@ void ParserCheckpoint::restoreState(bool truncateParsed, bool keepDiagnostics) n
     if (parser_->analysisDiagnostics_.size() > analysisDiagnosticsCount_)
       parser_->analysisDiagnostics_.resize(analysisDiagnosticsCount_);
   }
-  if (parser_->context_.identifierRanges.size() > identifierRangesCount_)
-    parser_->context_.identifierRanges.resize(identifierRangesCount_);
-  if (parser_->context_.ddlOptionLists.size() > ddlOptionListsCount_)
-    parser_->context_.ddlOptionLists.resize(ddlOptionListsCount_);
-  if (parser_->context_.ddlOptionKeywords.size() > ddlOptionKeywordsCount_)
-    parser_->context_.ddlOptionKeywords.resize(ddlOptionKeywordsCount_);
   if (truncateParsed) {
     if (parser_->parsed_.expressions.size() > parsedExprCount_)
       parser_->parsed_.expressions.resize(parsedExprCount_);

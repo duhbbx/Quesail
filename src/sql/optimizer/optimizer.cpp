@@ -783,19 +783,19 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       if (!cte.query || cte.query>model.queries.size() ||
           model.queries[cte.query-1].kind!=compiler::StatementKind::Select)
         context.fail(q.origin,"local planning requires read-only, bound CTEs");
-    if (q.selectInto || !q.oracleBulkSelectInto.empty())
+    if (q.selectInto || !q.ext().oracleBulkSelectInto.empty())
       context.fail(q.origin, "procedural SELECT INTO changes local state and requires a routine plan");
     if (q.sqlServerAssignsFromSelect())
       context.fail(q.origin, "SQL Server SELECT assignments change local variables and require a native batch");
-    if (q.mysqlFileOutput)
-      context.fail(q.mysqlFileOutput->origin, "MySQL file output has external effects and requires the native server");
-    if (q.mysqlSelectInto)
-      context.fail(q.mysqlSelectInto->origin, "MySQL SELECT INTO writes variables and requires the native server");
-    if (q.mysqlExpressionWrites && !q.mysqlExpressionWrites->empty())
-      context.fail(q.mysqlExpressionWrites->front().origin,
+    if (q.ext().mysqlFileOutput)
+      context.fail(q.ext().mysqlFileOutput->origin, "MySQL file output has external effects and requires the native server");
+    if (q.ext().mysqlSelectInto)
+      context.fail(q.ext().mysqlSelectInto->origin, "MySQL SELECT INTO writes variables and requires the native server");
+    if (q.ext().mysqlExpressionWrites && !q.ext().mysqlExpressionWrites->empty())
+      context.fail(q.ext().mysqlExpressionWrites->front().origin,
                    "MySQL user variable assignments require the native server's evaluation order");
-    if (q.mySqlQueryGroup)
-      context.fail(q.mySqlQueryGroup->origin, q.mySqlQueryGroup->layeredTail
+    if (q.ext().mySqlQueryGroup)
+      context.fail(q.ext().mySqlQueryGroup->origin, q.ext().mySqlQueryGroup->layeredTail
           ? "layered MySQL query tails require native ordering guarantees"
           : "grouped MySQL WITH clauses require a scope-preserving native plan");
     if (q.setOperation && q.setOperation->mySqlSharedCtes)
@@ -826,11 +826,11 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       }
       context.charge(sizeof(set)+set.size()*sizeof(compiler::ExprId));
     }
-    if (q.oracleErrorLogging)
-      context.fail(q.oracleErrorLogging->origin, "Oracle DML error logging needs the native write planner");
+    if (q.ext().oracleErrorLogging)
+      context.fail(q.ext().oracleErrorLogging->origin, "Oracle DML error logging needs the native write planner");
     if (q.kind==compiler::StatementKind::Merge) {
       using namespace compiler;
-      if (q.h2MergeKeys)
+      if (q.ext().h2MergeKeys)
         context.fail(q.origin, "H2 KEY-based MERGE requires the database optimizer");
       if (optimizerDialectPolicy(model.sourceProfile()).requiresNativeMergePlanner)
         context.fail(q.origin, "Db2 MERGE requires the database optimizer");
@@ -859,10 +859,10 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         }
       }
     }
-    if (q.db2Read)
-      context.fail(q.db2Read->origin, "Db2 cursor and isolation clauses require the database optimizer");
-    if (q.db2WriteIsolation || q.context.db2SessionIsolation)
-      context.fail(q.db2WriteIsolation ? q.db2WriteIsolation->origin : q.origin,
+    if (q.ext().db2Read)
+      context.fail(q.ext().db2Read->origin, "Db2 cursor and isolation clauses require the database optimizer");
+    if (q.ext().db2WriteIsolation || q.context.db2SessionIsolation)
+      context.fail(q.ext().db2WriteIsolation ? q.ext().db2WriteIsolation->origin : q.origin,
                    "Db2 write or session isolation requires the database optimizer");
     if (!q.rowLocks.empty())
       context.fail(q.rowLocks.front().origin, "locking reads must use the database optimizer");
@@ -870,14 +870,14 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
       context.fail(q.origin, "composite expansion uses the database's field and evaluation order");
     if (!q.distinctOn.empty())
       context.fail(q.origin, "DISTINCT ON requires row selection with native PostgreSQL tie-breaking");
-    if (!q.sqlServerQueryHints.empty())
-      context.fail(q.sqlServerQueryHints.front().origin, "SQL Server query hints require the server optimizer");
-    if (q.sqlServerOutput)
-      context.fail(q.sqlServerOutput->origin, "SQL Server FOR output must use the database optimizer");
-    if (q.teradataSample)
-      context.fail(q.teradataSample->origin, "Teradata sampling requires the native engine's allocation policy");
-    if (q.exasolSkyline)
-      context.fail(q.exasolSkyline->origin, "Exasol Skyline preferences require the database optimizer");
+    if (!q.ext().sqlServerQueryHints.empty())
+      context.fail(q.ext().sqlServerQueryHints.front().origin, "SQL Server query hints require the server optimizer");
+    if (q.ext().sqlServerOutput)
+      context.fail(q.ext().sqlServerOutput->origin, "SQL Server FOR output must use the database optimizer");
+    if (q.ext().teradataSample)
+      context.fail(q.ext().teradataSample->origin, "Teradata sampling requires the native engine's allocation policy");
+    if (q.ext().exasolSkyline)
+      context.fail(q.ext().exasolSkyline->origin, "Exasol Skyline preferences require the database optimizer");
     if (q.hierarchy)
       context.fail(q.hierarchy->connectByRange, "Oracle hierarchical queries must use the database optimizer");
     for (const auto &cte : q.ctes) {
@@ -892,7 +892,7 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
         }))
       context.fail(q.origin, "identity overrides must use the database optimizer");
     if (q.prewhere || q.qualify || q.systemTime || q.context.cockroachHistoricalRead || q.limitBy || q.groupByAll ||
-        !q.clickHouseScalars.empty() || q.clickHouseInterpolation || q.clickHouseSettings ||
+        !q.ext().clickHouseScalars.empty() || q.ext().clickHouseInterpolation || q.ext().clickHouseSettings ||
         std::any_of(q.relations.begin(), q.relations.end(), [](const auto &r) { return bool(r.clickHouseJoin); }) ||
         std::any_of(q.orderBy.begin(), q.orderBy.end(), [](const auto &item) {
           return bool(item.clickHouseFill);
@@ -1026,8 +1026,8 @@ void lowerLogical(PlannerContext &context, const compiler::ModelProgram &model) 
                    q.expressions.size() * sizeof(compiler::ModelExpression) +
                    q.tables.size() * sizeof(compiler::ModelTable) +
                    q.relations.size() * sizeof(compiler::ModelRelation));
-    if (q.outputInto) {
-      const auto &output=*q.outputInto;
+    if (q.ext().outputInto) {
+      const auto &output=*q.ext().outputInto;
       context.charge(output.tableVariable.size()+
           output.projections.size()*sizeof(compiler::ModelProjection)+
           (output.table.size()+output.columns.size())*sizeof(std::string));

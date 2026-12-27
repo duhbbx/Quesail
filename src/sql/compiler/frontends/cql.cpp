@@ -197,7 +197,7 @@ void CqlParser::pagination(ModelStatement &query) {
     expect("CACHE");
     options.bypassCache = true;
   }
-  if (options.perPartitionLimit || options.allowFiltering || options.bypassCache) query.cqlRead = options;
+  if (options.perPartitionLimit || options.allowFiltering || options.bypassCache) query.mutExt().cqlRead = options;
   if (cstRecorder_ && previous().range.end > cstBegin)
     cstRecorder_->recordSpan(cst::SyntaxKind::CqlOptionClause, {cstBegin, previous().range.end});
 }
@@ -223,7 +223,7 @@ void CqlParser::writeStatementTail(ModelStatement &statement) {
       }
     } while (eat("AND"));
   }
-  if (options.ifNotExists || options.ttl || options.timestamp) statement.cqlWrite = options;
+  if (options.ifNotExists || options.ttl || options.timestamp) statement.mutExt().cqlWrite = options;
   if (cstRecorder_ && previous().range.end > cstBegin)
     cstRecorder_->recordSpan(cst::SyntaxKind::CqlOptionClause, {cstBegin, previous().range.end});
 }
@@ -306,15 +306,15 @@ void validateCqlSemantics(Compilation &c) {
         c.report(DiagnosticCode::InvalidQueryShape, query.origin,
                  "CQL SELECT requires one base table without aliases, joins or set operations");
       const bool scylla = c.options.extension == SqlExtension::ScyllaDb;
-      if (query.cqlRead)
-        validateNonnegative(c, query, query.cqlRead->perPartitionLimit, !scylla, "PER PARTITION LIMIT", scylla);
+      if (query.ext().cqlRead)
+        validateNonnegative(c, query, query.ext().cqlRead->perPartitionLimit, !scylla, "PER PARTITION LIMIT", scylla);
       validateNonnegative(c, query, query.limit, !scylla, "CQL LIMIT", scylla);
     }
     if (query.kind == StatementKind::Insert && query.insertSource != InsertSource::Values)
       c.report(DiagnosticCode::InvalidQueryShape, query.origin, "this CQL INSERT requires a single VALUES row");
-    if (query.cqlWrite) {
-      validateNonnegative(c, query, query.cqlWrite->ttl, false, "CQL TTL");
-      if (query.cqlWrite->ifNotExists && query.cqlWrite->timestamp)
+    if (query.ext().cqlWrite) {
+      validateNonnegative(c, query, query.ext().cqlWrite->ttl, false, "CQL TTL");
+      if (query.ext().cqlWrite->ifNotExists && query.ext().cqlWrite->timestamp)
         c.report(DiagnosticCode::InvalidQueryShape, query.origin, "conditional CQL INSERT cannot supply a client timestamp");
     }
   }

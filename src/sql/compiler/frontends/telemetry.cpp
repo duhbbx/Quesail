@@ -73,7 +73,7 @@ void TdengineParser::beforeSelectOrder(ModelStatement &query) {
   if (!at("INTERVAL") && !(at("PARTITION") && at("BY", 1))) return;
   const auto begin = current().range.begin;
   CstSpanGuard cst(*this, cst::SyntaxKind::TdengineWindowClause, begin);
-  auto &window = query.tdengineWindow.emplace();
+  auto &window = query.mutExt().tdengineWindow.emplace();
   if (eat("PARTITION")) {
     expect("BY");
     do {

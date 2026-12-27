@@ -209,7 +209,7 @@ std::optional<ModelStatement> YdbParser::dialectStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::YdbDeclareStatement, previous().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::YdbDeclare;
-  auto &declaration = statement.ydbDeclaration.emplace();
+  auto &declaration = statement.mutExt().ydbDeclaration.emplace();
   declaration.origin.begin = previous().range.begin;
   if (current().kind != TokenKind::Parameter) fail("YDB DECLARE requires a dollar-prefixed parameter name");
   auto parameter = take();

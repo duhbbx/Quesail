@@ -60,6 +60,8 @@ void observeRoutineLocalTableDdl(ScriptContext &script, const Compilation &compi
 void observeRoutineNodeDdl(ScriptContext &script, Dialect dialect, const std::string &source,
                            SourceRange expression, const LanguageOptions &opts,
                            const NameResolutionContext &names);
+void collectCstIdentifierRanges(const cst::GreenNode &node, std::size_t offset,
+                                bool inIdent, bool inAlias, std::vector<SourceRange> &out);
 
 class RoutineParser {
   Compilation lexed;

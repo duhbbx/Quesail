@@ -67,7 +67,7 @@ ModelStatement Parser::oracleRoutineAlter() {
     fail("Oracle routine compilation requires a native Oracle connection profile", DiagnosticCode::UnsupportedSyntax);
   ModelStatement statement;
   statement.kind = StatementKind::Alter;
-  auto &alter = statement.oracleRoutineAlter.emplace();
+  auto &alter = statement.mutExt().oracleRoutineAlter.emplace();
   expect("ALTER");
   if (eat("FUNCTION")) alter.object = OracleRoutineObject::Function;
   else if (eat("PROCEDURE")) alter.object = OracleRoutineObject::Procedure;

@@ -38,9 +38,9 @@ void Printer::postgresPartitionBounds(const ModelStatement &q, const PgPartition
   values(bounds.upper);
 }
 void Printer::postgresReindex(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresReindex)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.ext().postgresReindex)
     fail("REINDEX requires PostgreSQL index-storage and locking semantics");
-  const auto &command = *q.postgresReindex;
+  const auto &command = *q.ext().postgresReindex;
   put("REINDEX");
   bool opened = false;
   const auto option = [&](std::string_view spelling) {
@@ -72,9 +72,9 @@ void Printer::postgresReindex(const ModelStatement &q) {
 void Printer::postgresPublication(const ModelStatement &q) {
   using Action = PgPublicationAction;
   using Kind = PgPublicationMemberKind;
-  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresPublication)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.ext().postgresPublication)
     fail("publication SQL requires native PostgreSQL logical replication");
-  const auto &command = *q.postgresPublication;
+  const auto &command = *q.ext().postgresPublication;
   if (command.names.empty()) fail("publication statement has no name");
   const auto action = command.action;
   const bool create = action == Action::Create, drop = action == Action::Drop;
@@ -162,9 +162,9 @@ void Printer::postgresPublication(const ModelStatement &q) {
 }
 void Printer::postgresSubscription(const ModelStatement &q) {
   using Action = PgSubscriptionAction;
-  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresSubscription)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.ext().postgresSubscription)
     fail("subscription SQL requires native PostgreSQL logical replication");
-  const auto &command = *q.postgresSubscription;
+  const auto &command = *q.ext().postgresSubscription;
   const auto action = command.action;
   put(action == Action::Create ? "CREATE SUBSCRIPTION " : action == Action::Drop ? "DROP SUBSCRIPTION " : "ALTER SUBSCRIPTION ");
   if (command.ifExists) put("IF EXISTS ");
@@ -220,9 +220,9 @@ void Printer::postgresSubscription(const ModelStatement &q) {
   }
 }
 void Printer::postgresRepack(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresRepack)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.ext().postgresRepack)
     fail("REPACK requires PostgreSQL storage and locking semantics");
-  const auto &command = *q.postgresRepack;
+  const auto &command = *q.ext().postgresRepack;
   put("REPACK");
   bool opened = false;
   const auto option = [&](PgRepackOption kind, const std::optional<bool> &enabled) {
@@ -254,9 +254,9 @@ void Printer::postgresRepack(const ModelStatement &q) {
   }
 }
 void Printer::postgresWalWait(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresWalWait)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.ext().postgresWalWait)
     fail("WAIT FOR LSN requires the native PostgreSQL WAL protocol");
-  const auto &command = *q.postgresWalWait;
+  const auto &command = *q.ext().postgresWalWait;
   put("WAIT FOR LSN ");
   literal(pgWalPositionText(command.lsn));
   bool opened = false;
@@ -283,7 +283,7 @@ void Printer::mySqlPrivilege(const ModelStatement &q) {
   if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect ||
       program.sourceExtension != SqlExtension::None)
     fail("MySQL privileges require native account, grant and authorization semantics");
-  const auto &grant = *q.mySqlPrivilege;
+  const auto &grant = *q.ext().mySqlPrivilege;
   if (grant.grantees.empty()) fail("missing MySQL grantees", DiagnosticCode::InvalidQueryShape);
   const bool revoke = q.kind == StatementKind::Revoke;
   put(revoke ? "REVOKE " : "GRANT ");
@@ -339,9 +339,9 @@ void Printer::mySqlPrivilege(const ModelStatement &q) {
   if (grant.ignoreUnknownUser) put(" IGNORE UNKNOWN USER");
 }
 void Printer::oraclePrivilege(const ModelStatement &q) {
-  if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.oraclePrivilege)
+  if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !q.ext().oraclePrivilege)
     fail("Oracle privileges require native scope, ownership and delegation semantics");
-  const auto &grant = *q.oraclePrivilege;
+  const auto &grant = *q.ext().oraclePrivilege;
   const bool revoke = q.kind == StatementKind::Revoke;
   if (grant.items.empty() || grant.grantees.empty()) fail("missing Oracle privileges or grantees", DiagnosticCode::InvalidQueryShape);
   put(revoke ? "REVOKE " : "GRANT ");
@@ -492,10 +492,10 @@ void Printer::postgresParameterSetting(const PgRuntimeSetting &setting) {
 
 void Printer::postgresEventTrigger(const ModelStatement &query) {
   if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) ||
-      !query.postgresEventTrigger)
+      !query.ext().postgresEventTrigger)
     fail("event triggers require PostgreSQL event and function semantics");
   using Action = PgEventTriggerAction;
-  const auto &trigger = *query.postgresEventTrigger;
+  const auto &trigger = *query.ext().postgresEventTrigger;
   const auto action = trigger.action;
   put(action == Action::Create ? "CREATE " : action == Action::Drop ? "DROP " :
       action == Action::Comment ? "COMMENT ON " : "ALTER ");
@@ -570,12 +570,12 @@ void Printer::postgresForeignOptions(const std::vector<PgForeignOption> &options
 }
 
 void Printer::postgresForeignData(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresForeignData)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.ext().postgresForeignData)
     fail("foreign-data commands require PostgreSQL wrapper and connection semantics");
   using Action = PgForeignDataAction;
   using Object = PgForeignDataObject;
   using Filter = PgForeignTableFilter;
-  const auto &command = *q.postgresForeignData;
+  const auto &command = *q.ext().postgresForeignData;
   const auto id = [&](const auto &value) {
     if (!value) fail("missing PostgreSQL foreign-data identifier", DiagnosticCode::InvalidQueryShape);
     identifier(*value);
@@ -663,10 +663,10 @@ void Printer::postgresForeignData(const ModelStatement &q) {
 }
 
 void Printer::postgresRole(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresRole)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.ext().postgresRole)
     fail("role administration requires PostgreSQL cluster role and authentication semantics");
   using Action = PgRoleAction;
-  const auto &role = *q.postgresRole;
+  const auto &role = *q.ext().postgresRole;
   const auto principal = [&](const ModelPgRole::Reference &ref) {
     if (ref.kind == PgRoleReferenceKind::Named && ref.name) identifier(*ref.name);
     else if (const auto spelling = postgresRoleReferenceName(ref.kind); !spelling.empty()) put(spelling);
@@ -737,9 +737,9 @@ void Printer::postgresRole(const ModelStatement &q) {
 }
 
 void Printer::postgresPrivilege(const ModelStatement &q) {
-  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.postgresPrivilege)
+  if (!pg() || program.sourceDialect != dialect || !usesCoreSqlGrammar(program.sourceExtension) || !q.ext().postgresPrivilege)
     fail("PostgreSQL privileges require native roles, ownership and grant semantics");
-  const auto &change = *q.postgresPrivilege;
+  const auto &change = *q.ext().postgresPrivilege;
   const bool revoke = q.kind == StatementKind::Revoke;
   const auto principal = [&](const auto &role) {
     if (role.kind == PgRoleReferenceKind::Named && role.name) identifier(*role.name);

@@ -198,8 +198,8 @@ std::optional<ModelStatement> VerticaParser::dialectStatement() {
         CstSpanGuard segGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
         projection->segmentation = VerticaSegmentation::Hash;
         expect("BY");
-        query.verticaProjectionSegmentation = expression();
-        requireScalar(query.verticaProjectionSegmentation);
+        query.mutExt().verticaProjectionSegmentation = expression();
+        requireScalar(query.ext().verticaProjectionSegmentation);
         expect("ALL");
         expect("NODES");
         if (eat("OFFSET")) projection->offset = ddlUnsignedInteger();
@@ -228,8 +228,8 @@ std::optional<ModelStatement> VerticaParser::dialectStatement() {
 void validateVerticaProjectionSemantics(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
-    if (query.verticaProjectionSegmentation) {
-      const auto &expression = query.expressions.at(query.verticaProjectionSegmentation);
+    if (query.ext().verticaProjectionSegmentation) {
+      const auto &expression = query.expressions.at(query.ext().verticaProjectionSegmentation);
       const auto &type = c.model.types.get(expression.sqlType);
       const auto number = integerLiteral(query, expression);
       if (type.arrayDimensions || (number && *number < 0) ||

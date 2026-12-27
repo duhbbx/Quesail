@@ -218,7 +218,7 @@ def sql_sublayer(rel_path: str) -> str | None:
             return "sql_sema"
         if name in {
             "conversion.hpp", "conversion_matrix.hpp", "schema_migration_pipeline.hpp",
-            "script_context.hpp", "conversion_internal.hpp", "conversion_canonical.hpp",
+            "script_context.hpp", "incremental_script_cache.hpp", "conversion_internal.hpp", "conversion_canonical.hpp",
             "conversion_helpers_internal.hpp", "conversion_dialect_rules.hpp", "model_internal.hpp", "printer_internal.hpp",
             "dump_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
             "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
@@ -300,6 +300,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
         "src/sql/compiler/model_dml_ddl.cpp",
         "src/sql/compiler/model_ddl_lowering.cpp",
         "src/sql/compiler/script_context.cpp",
+        "src/sql/compiler/script_context_cache.cpp",
         "src/sql/compiler/script_context_observe.cpp",
         "src/sql/compiler/script_context_observe_ddl.cpp",
         "src/sql/compiler/conversion_ddl_rewrite.cpp",
@@ -443,7 +444,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 )
             elif sublayer == "sql_syntax" and base in {
                 "conversion.hpp", "conversion_matrix.hpp", "schema_migration_pipeline.hpp",
-                "script_context.hpp", "conversion_internal.hpp", "conversion_canonical.hpp",
+                "script_context.hpp", "incremental_script_cache.hpp", "conversion_internal.hpp", "conversion_canonical.hpp",
                 "conversion_helpers_internal.hpp", "conversion_dialect_rules.hpp", "model_internal.hpp", "printer_internal.hpp",
                 "dump_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
                 "script_context_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",

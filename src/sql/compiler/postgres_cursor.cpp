@@ -139,7 +139,7 @@ ModelStatement Parser::postgresCursor() {
     if (!eat("FROM")) eat("IN");
     cursorName();
   }
-  result.postgresCursor = std::make_shared<const ModelPgCursor>(std::move(cursor));
+  result.mutExt().postgresCursor = std::make_shared<const ModelPgCursor>(std::move(cursor));
   return result;
 }
 }

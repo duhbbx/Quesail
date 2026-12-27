@@ -44,7 +44,7 @@ ModelStatement Parser::sqliteMaintenanceStatement() {
   CstSpanGuard cst(*this, cst::SyntaxKind::SqliteMaintenanceStatement, current().range.begin);
   ModelStatement result;
   result.kind = StatementKind::SqliteMaintenance;
-  auto &operation = result.sqliteMaintenance.emplace();
+  auto &operation = result.mutExt().sqliteMaintenance.emplace();
   if (eat("ANALYZE")) operation.action = SqliteMaintenanceAction::Analyze;
   else if (eat("REINDEX")) operation.action = SqliteMaintenanceAction::Reindex;
   else expect("VACUUM");
@@ -52,7 +52,6 @@ ModelStatement Parser::sqliteMaintenanceStatement() {
   const auto targetName = [&]() {
     if (current().kind != TokenKind::String) return namePart();
     const auto token = take();
-    context_.identifierRanges.push_back(token.range);
     return NamePart{token.value, true, token.range};
   };
   if ((!vacuum || !at("INTO")) && (nameToken() || current().kind == TokenKind::String)) {
@@ -169,7 +168,6 @@ void SQLiteParser::createVirtualTable(ModelDdl &ddl) {
   auto module = std::make_shared<BasicVirtualTable<std::string>>();
   if (current().kind == TokenKind::String) {
     const auto token = take();
-    context_.identifierRanges.push_back(token.range);
     module->module = canon(NamePart{token.value, true, token.range});
   } else {
     module->module = canon(namePart());
@@ -247,7 +245,6 @@ ModelStatement SQLiteParser::pragmaStatement() {
   const auto readName = [&]() {
     if (!pragmaName()) fail("expected a SQLite PRAGMA name");
     const auto token = take();
-    context_.identifierRanges.push_back(token.range);
     return NamePart{token.value, token.kind != TokenKind::Word, token.range};
   };
   pragma.name.push_back(canon(readName()));

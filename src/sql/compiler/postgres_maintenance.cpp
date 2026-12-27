@@ -243,7 +243,7 @@ ModelStatement PostgreSQLParser::clusterStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::PostgresCluster;
   auto cluster = std::make_shared<ModelPgCluster>();
-  statement.postgresCluster = cluster;
+  statement.mutExt().postgresCluster = cluster;
   if (at("(") && !context_.options.postgresAtLeast(14))
     fail("parenthesized CLUSTER options require PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
   cluster->parenthesizedOptions = eat("(");
@@ -294,7 +294,7 @@ ModelStatement PostgreSQLParser::reindexStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::PostgresReindex;
   auto index = std::make_shared<ModelPgReindex>();
-  statement.postgresReindex = index;
+  statement.mutExt().postgresReindex = index;
   const bool utilityOptions = context_.options.postgresAtLeast(14);
   if (eat("(")) {
     do {
@@ -365,7 +365,7 @@ ModelStatement PostgreSQLParser::repackStatement() {
   statement.kind = StatementKind::PostgresRepack;
   auto repack = std::make_shared<ModelPgRepack>();
   repack->tableOrigin = previous().range;
-  statement.postgresRepack = repack;
+  statement.mutExt().postgresRepack = repack;
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
@@ -433,7 +433,7 @@ ModelStatement PostgreSQLParser::walWaitStatement() {
   auto wait = std::make_shared<PgWalWait>();
   ModelStatement statement;
   statement.kind = StatementKind::PostgresWalWait;
-  statement.postgresWalWait = wait;
+  statement.mutExt().postgresWalWait = wait;
   wait->lsnOrigin = position.range;
   if (const auto lsn = parsePgWalPosition(position.value)) wait->lsn = *lsn;
   else maintenanceError(position.range, "invalid PostgreSQL WAL position");

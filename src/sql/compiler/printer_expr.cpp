@@ -816,7 +816,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
       case ExprKind::NamedArgument:
         if (program.sourceDialect != dialect || e.name.size() != 1 || e.operands.size() != 1)
           fail("invalid or non-native named argument", DiagnosticCode::InvalidQueryShape);
-        if (mssql() && q.sqlServerExecute && e.value == "=") {
+        if (mssql() && q.ext().sqlServerExecute && e.value == "=") {
           parameter("@" + e.name.front());
         } else if ((pg() || oracle()) && (e.value == "=>" || (pg() && e.value == ":="))) {
           if (oracle() && e.oracleOrEmpty().recordOthers) put("OTHERS");
@@ -915,7 +915,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
         child(e.operands.front());
         break;
       case ExprKind::OutputArgument:
-        if (!mssql() || !q.sqlServerExecute || e.operands.size() != 1 ||
+        if (!mssql() || !q.ext().sqlServerExecute || e.operands.size() != 1 ||
             expression(q, e.operands.front()).kind != ExprKind::Parameter)
           fail("invalid EXECUTE OUTPUT argument", DiagnosticCode::InvalidQueryShape);
         text(" OUTPUT");

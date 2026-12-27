@@ -286,8 +286,8 @@ void validateKsqlSource(Compilation &c, const ModelStatement &statement, const S
   if (!keyFormat) keyFormat = property("FORMAT");
   if (statement.source && keyFormat && asciiUpper(keyFormat->value) != "NONE") {
     const auto &query = c.model.at(statement.source - 1);
-    if (query.ksqlQuery && query.ksqlQuery->partition) {
-      const auto &pkeys = query.ksqlQuery->partition->keys;
+    if (query.ext().ksqlQuery && query.ext().ksqlQuery->partition) {
+      const auto &pkeys = query.ext().ksqlQuery->partition->keys;
       if (pkeys.size() == 1 && query.expressions.at(pkeys.front()).kind == ExprKind::Null)
         report(keyFormat->origin, "ksqlDB PARTITION BY NULL cannot use a key format that encodes keys");
     }
@@ -433,7 +433,7 @@ std::optional<std::int64_t> sqlAnywhereEvalArith(std::string_view op, std::int64
 void checkSqlAnywherePagination(Compilation &c, const ModelStatement &query,
                                 const ScriptContext &catalog) {
   const auto count = query.limit;
-  const auto start = query.sqlAnywhereStartAt;
+  const auto start = query.ext().sqlAnywhereStartAt;
   const auto offset = start ? ExprId{} : query.offset;
   if (!count && !start && !offset) return;
   const auto &expressions = query.expressions;
@@ -634,8 +634,8 @@ void validateCubrid(Compilation &c, QueryId root, const ScriptContext &catalog) 
     std::vector<ExprId> limitExpressions;
     if (query.limit) limitExpressions.push_back(query.limit);
     if (query.offset) limitExpressions.push_back(query.offset);
-    if (query.cubridIndexHints) {
-      const auto &hints = *query.cubridIndexHints;
+    if (query.ext().cubridIndexHints) {
+      const auto &hints = *query.ext().cubridIndexHints;
       for (const auto &hint : hints.indexes) {
         checkStop(c);
         if (hints.mode == CubridIndexMode::AllExcept &&
@@ -672,14 +672,14 @@ void validateCubrid(Compilation &c, QueryId root, const ScriptContext &catalog) 
     if (query.limit && cubridUsesRowCounter(c, query, query.having, "GROUPBY_NUM"))
       c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(query.having).origin,
                "CUBRID LIMIT conflicts with GROUPBY_NUM in HAVING");
-    if (query.cubridOrderFilter) {
-      const auto &filter = query.expressions.at(query.cubridOrderFilter);
-      if (cubridContainsExpr(c, query, {query.cubridOrderFilter},
+    if (query.ext().cubridOrderFilter) {
+      const auto &filter = query.expressions.at(query.ext().cubridOrderFilter);
+      if (cubridContainsExpr(c, query, {query.ext().cubridOrderFilter},
                              [](const auto &node) { return node.query != 0; }))
         c.report(DiagnosticCode::InvalidQueryShape, filter.origin,
                  "CUBRID ORDER BY FOR cannot contain a subquery");
       if (query.limit && (query.kind != StatementKind::Update || !query.where) &&
-          cubridUsesRowCounter(c, query, query.cubridOrderFilter, "ORDERBY_NUM"))
+          cubridUsesRowCounter(c, query, query.ext().cubridOrderFilter, "ORDERBY_NUM"))
         c.report(DiagnosticCode::InvalidQueryShape, filter.origin,
                  "CUBRID LIMIT conflicts with ORDERBY_NUM in ORDER BY FOR");
     }
@@ -728,8 +728,8 @@ void validateKsqlDb(Compilation &c, QueryId root, const ScriptContext &catalog) 
         report(table.sourceNameOrigin, "ksqlDB FROM requires an unqualified Kafka source name");
     }
     validateKsqlJoins(c, query);
-    if (!query.ksqlQuery) continue;
-    const auto &stream = *query.ksqlQuery;
+    if (!query.ext().ksqlQuery) continue;
+    const auto &stream = *query.ext().ksqlQuery;
     if (stream.partition && stream.partition->keys.empty())
       report(stream.partition->origin, "ksqlDB PARTITION BY requires at least one expression");
     if (stream.emission == KsqlEmitMode::Final && !stream.window)

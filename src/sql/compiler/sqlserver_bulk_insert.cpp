@@ -240,7 +240,7 @@ std::optional<ModelStatement> SQLServerParser::dialectStatement() {
   if (firstRow && lastRow && *lastRow < *firstRow)
     fail("BULK INSERT LASTROW precedes FIRSTROW", DiagnosticCode::InvalidQueryShape);
   statement.origin = {begin, previous().range.end};
-  statement.sqlServerBulkInsert = std::move(bulk);
+  statement.mutExt().sqlServerBulkInsert = std::move(bulk);
   return statement;
 }
 } // namespace quesail::sql::compiler

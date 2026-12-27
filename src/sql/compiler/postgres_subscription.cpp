@@ -140,7 +140,7 @@ ModelStatement PostgreSQLParser::postgresSubscriptionStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::PostgresSubscription;
   auto subscription = std::make_shared<ModelPgSubscription>();
-  statement.postgresSubscription = subscription;
+  statement.mutExt().postgresSubscription = subscription;
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };

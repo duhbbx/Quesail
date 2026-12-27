@@ -154,7 +154,7 @@ ModelStatement SqlAnywhereParser::sessionOption(std::size_t begin, bool temporar
   CstSpanGuard cst(*this, cst::SyntaxKind::SqlAnywhereSessionStatement, begin);
   ModelStatement statement;
   statement.kind = StatementKind::SqlAnywhereSetOption;
-  auto &setting = statement.sqlAnywhereSetting.emplace();
+  auto &setting = statement.mutExt().sqlAnywhereSetting.emplace();
   setting.origin.begin = begin;
   setting.temporary = temporary || !option;
   if (option && at("PUBLIC") && at(".", 1)) {
@@ -188,8 +188,8 @@ ModelStatement SqlAnywhereParser::sessionOption(std::size_t begin, bool temporar
 }
 
 void SqlAnywhereParser::afterStatementParsed(const ModelStatement &statement) {
-  if (!statement.sqlAnywhereSetting) return;
-  const auto &setting = *statement.sqlAnywhereSetting;
+  if (!statement.ext().sqlAnywhereSetting) return;
+  const auto &setting = *statement.ext().sqlAnywhereSetting;
   switch (setting.kind) {
     case SqlAnywhereOptionKind::QuotedIdentifier:
       quotedIdentifier_ = setting.value ? asciiUpper(*setting.value) == "ON"
@@ -209,7 +209,7 @@ ModelStatement SqlAnywhereParser::createVariable() {
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, previous().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::SqlAnywhereVariable;
-  auto &definition = statement.sqlAnywhereVariable.emplace();
+  auto &definition = statement.mutExt().sqlAnywhereVariable.emplace();
   definition.action = SqlAnywhereVariableAction::Create;
   definition.origin.begin = previous().range.begin;
   if (eat("OR")) {
@@ -244,7 +244,7 @@ ModelStatement SqlAnywhereParser::variable(SqlAnywhereVariableAction action) {
   CstSpanGuard cst(*this, cst::SyntaxKind::DialectStatement, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::SqlAnywhereVariable;
-  auto &variable = statement.sqlAnywhereVariable.emplace();
+  auto &variable = statement.mutExt().sqlAnywhereVariable.emplace();
   variable.action = action;
   variable.origin.begin = current().range.begin;
   if (action == SqlAnywhereVariableAction::Drop) {
@@ -325,10 +325,10 @@ void SqlAnywhereParser::selectPrefix(ModelStatement &query) {
     if (!eat("ALL")) query.limit = paginationValue();
     if (eat("START")) {
       expect("AT");
-      query.sqlAnywhereStartAt = paginationValue();
-      const auto range = astExpr(query.sqlAnywhereStartAt).origin;
+      query.mutExt().sqlAnywhereStartAt = paginationValue();
+      const auto range = astExpr(query.ext().sqlAnywhereStartAt).origin;
       const auto one = node(ExprKind::Number, {range.end, range.end}, "1", {}, {});
-      query.offset = node(ExprKind::Binary, range, "-", {}, {query.sqlAnywhereStartAt, one});
+      query.offset = node(ExprKind::Binary, range, "-", {}, {query.ext().sqlAnywhereStartAt, one});
     }
   }
 }
@@ -336,7 +336,7 @@ void SqlAnywhereParser::selectPrefix(ModelStatement &query) {
 void SqlAnywhereParser::cursorMode(ModelStatement &statement) {
   if (!eat("FOR")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::RowLockClause, previous().range.begin);
-  auto &cursor = statement.sqlAnywhereCursor.emplace();
+  auto &cursor = statement.mutExt().sqlAnywhereCursor.emplace();
   cursor.origin.begin = previous().range.begin;
   if (eat("READ")) {
     expect("ONLY");

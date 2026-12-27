@@ -59,7 +59,7 @@ std::optional<Diagnostic> ScriptContext::observe(const ModelProgram &program, Qu
     write |= query.kind == StatementKind::Insert || query.kind == StatementKind::Update ||
              query.kind == StatementKind::Delete || query.kind == StatementKind::Merge;
     for (const auto &cte : query.ctes) pending.push_back(cte.query);
-    if (query.postgresExplain && query.postgresExplain->analyze()) pending.push_back(query.source);
+    if (query.ext().postgresExplain && query.ext().postgresExplain->analyze()) pending.push_back(query.source);
   }
   const auto reject = [&](std::string message) -> std::optional<Diagnostic> {
     work.rejected = true;
@@ -95,8 +95,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       d->cursors.clear();
       d->cursorNamespaceComplete = true;
     };
-    if (q.informixDatabaseSession) {
-      const auto &session = *q.informixDatabaseSession;
+    if (q.ext().informixDatabaseSession) {
+      const auto &session = *q.ext().informixDatabaseSession;
       if (d->transactionStart)
         return Diagnostic{DiagnosticCode::InvalidQueryShape, session.origin,
                           "end the active transaction before changing the Informix database"};
@@ -129,7 +129,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "no Informix database is open"};
     if (q.context.informixDatabaseScope == Scope::Remote && !q.transaction) return {};
   }
-  if (q.mysqlNdbDisk) {
+  if (q.ext().mysqlNdbDisk) {
     if (!d->mysqlNdbDisk) {
       const auto *previous = d->visibleNdbDisk();
       d->mysqlNdbDisk = std::make_unique<MySqlNdbDiskCatalog>(previous);
@@ -148,19 +148,19 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if ((dialectScriptTraits(d->dialect).isH2 || dialectScriptTraits(d->dialect).isSnowflake) && d->transactionStart &&
       q.transactionEffect == TransactionEffect::ImplicitCommit)
     d->finish();
-  if (q.h2SetMode) {
-    d->h2Mode = q.h2SetMode->extension;
+  if (q.ext().h2SetMode) {
+    d->h2Mode = q.ext().h2SetMode->extension;
     return {};
   }
   if (program.sourceExtension == SqlExtension::Babelfish) {
-    if (q.sqlServerSet)
-      if (const auto estimated = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::BabelfishShowplanAll)) {
+    if (q.ext().sqlServerSet)
+      if (const auto estimated = sqlServerSessionChange(*q.ext().sqlServerSet, SqlServerSetOption::BabelfishShowplanAll)) {
         d->babelfishEstimatedPlan = *estimated;
         return {};
       }
     if (d->babelfishEstimatedPlan) return {};
-    if (q.sqlServerExecute && q.sqlServerExecute->babelfishRowversion) {
-      d->babelfishPendingRowversion = q.sqlServerExecute->babelfishRowversion->mode;
+    if (q.ext().sqlServerExecute && q.ext().sqlServerExecute->babelfishRowversion) {
+      d->babelfishPendingRowversion = q.ext().sqlServerExecute->babelfishRowversion->mode;
       return {};
     }
   }
@@ -170,9 +170,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                         "Netezza maintenance must run outside a transaction"};
     return {};
   }
-  if (q.sqlAnywhereVariable) return d->observeSqlAnywhereVariable(program, q, *this);
-  if (q.sqlAnywhereSetting) {
-    const auto &setting = *q.sqlAnywhereSetting;
+  if (q.ext().sqlAnywhereVariable) return d->observeSqlAnywhereVariable(program, q, *this);
+  if (q.ext().sqlAnywhereSetting) {
+    const auto &setting = *q.ext().sqlAnywhereSetting;
     switch (setting.kind) {
       case SqlAnywhereOptionKind::QuotedIdentifier:
         d->sqlAnywhereQuotedIdentifier = setting.value ? std::optional<bool>{asciiUpper(*setting.value) == "ON"} : std::nullopt;
@@ -186,11 +186,11 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (dialectScriptTraits(d->dialect).isYdb && !q.ydbDeclaration &&
+  if (dialectScriptTraits(d->dialect).isYdb && !q.ext().ydbDeclaration &&
       q.kind != StatementKind::Pragma && q.kind != StatementKind::UseSchema)
     d->ydbDeclarationsOpen = false;
-  if (q.ydbDeclaration) {
-    const auto &declaration = *q.ydbDeclaration;
+  if (q.ext().ydbDeclaration) {
+    const auto &declaration = *q.ext().ydbDeclaration;
     if (!d->ydbDeclarationsOpen)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, declaration.origin,
                         "YDB DECLARE belongs before query and DDL statements"};
@@ -247,8 +247,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       }
       d->iotDbDevices.insert_or_assign(std::move(path), std::move(measurements));
       d->bytes += bytes;
-    } else if (q.iotDbCommand && q.kind == StatementKind::Drop) {
-      const auto &command = *q.iotDbCommand;
+    } else if (q.ext().iotDbCommand && q.kind == StatementKind::Drop) {
+      const auto &command = *q.ext().iotDbCommand;
       d->iotDbCatalogInherited = false;
       for (const auto &path : command.paths) {
         if (!path.wildcards.empty()) {
@@ -276,17 +276,17 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.sqlServerSet) {
-    if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::QuotedIdentifier)) {
+  if (q.ext().sqlServerSet) {
+    if (const auto value = sqlServerSessionChange(*q.ext().sqlServerSet, SqlServerSetOption::QuotedIdentifier)) {
       if (program.sourceExtension == SqlExtension::Babelfish) d->babelfishPendingQuotedIdentifier = value;
       else d->sqlServerQuotedIdentifier = value;
     }
-    if (const auto value = sqlServerSessionChange(*q.sqlServerSet, SqlServerSetOption::AnsiNulls))
+    if (const auto value = sqlServerSessionChange(*q.ext().sqlServerSet, SqlServerSetOption::AnsiNulls))
       d->sqlServerAnsiNulls = value;
     return {};
   }
-  if (q.postgresNotification) {
-    const auto &channel = q.postgresNotification->channel;
+  if (q.ext().postgresNotification) {
+    const auto &channel = q.ext().postgresNotification->channel;
     if (channel && channel->size() <= 1024 && d->postgresNotificationChannels.size() < 512)
       d->postgresNotificationChannels.insert(*channel);
     return {};
@@ -296,12 +296,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     const auto name = mySqlUserVariableName(spelling);
     if (!name.empty()) d->mysqlUserVariables.try_emplace(asciiUpper(name), spelling);
   };
-  if (q.mysqlExpressionWrites && (!q.mysqlExplain || q.mysqlExplain->analyze))
-    for (const auto &write : *q.mysqlExpressionWrites) {
+  if (q.ext().mysqlExpressionWrites && (!q.ext().mysqlExplain || q.ext().mysqlExplain->analyze))
+    for (const auto &write : *q.ext().mysqlExpressionWrites) {
       if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables) break;
       rememberUserVariable(write.userVariable);
     }
-  if (const auto &targets = q.mysqlSetTargets) {
+  if (const auto &targets = q.ext().mysqlSetTargets) {
     for (const auto &target : *targets) {
       if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables) break;
       if (target.kind == MySqlSetTargetKind::UserVariable && target.name.size() == 1)
@@ -309,7 +309,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (const auto &load = q.mysqlLoadData) {
+  if (const auto &load = q.ext().mysqlLoadData) {
     if (load->inputFields)
       for (const auto &field : *load->inputFields) {
         if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables) break;
@@ -317,14 +317,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       }
     return {};
   }
-  if (const auto &into = q.mysqlSelectInto) {
+  if (const auto &into = q.ext().mysqlSelectInto) {
     for (const auto &target : into->targets) {
       if (d->mysqlUserVariables.size() >= mySqlTrackedUserVariables) break;
       if (target.userVariable) rememberUserVariable(target.name);
     }
     return {};
   }
-  if (const auto &setting = q.postgresSearchPath) {
+  if (const auto &setting = q.ext().postgresSearchPath) {
     const bool local = setting->action == PgSearchPathAction::SetLocal;
     if (setting->action == PgSearchPathAction::Show || (local && !d->transactionStart)) return {};
     const bool useDefault = setting->useDefault || setting->action == PgSearchPathAction::Reset;
@@ -333,7 +333,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (!local) d->pgSessionPath = d->pgEffectivePath;
     return {};
   }
-  if (const auto &setting = q.postgresRuntimeSetting) {
+  if (const auto &setting = q.ext().postgresRuntimeSetting) {
     if (const auto &policy = setting->crateObjectKeyPolicy) {
       // CrateDB accepts SET LOCAL without changing this session option.
       if (setting->action == PgSettingAction::Set)
@@ -392,8 +392,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.damengIdentityInsert) {
-    auto setting = *q.damengIdentityInsert;
+  if (q.ext().damengIdentityInsert) {
+    auto setting = *q.ext().damengIdentityInsert;
     if (!setting.enabled) setting.table.clear();
     else if (setting.table.size() == 1) {
       const auto known = findTable(q.context, setting.table);
@@ -404,7 +404,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         std::make_shared<const BasicDamengIdentityInsert<std::vector<std::string>>>(std::move(setting));
     return {};
   }
-  if (q.db2SetPath) return observeDb2Path(d->names, *q.db2SetPath);
+  if (q.ext().db2SetPath) return observeDb2Path(d->names, *q.ext().db2SetPath);
   if (const auto *compat = q.ext<SynapseCompatibility>()) {
     d->synapseMultiColumnDistribution = compat->level >= 50;
     return {};
@@ -425,8 +425,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     endPinotRequest();
     if (q.ddl && q.ddl->pinotTable) return d->observePinotTable(q, *this);
   }
-  if (q.drillCommand) {
-    const auto &command = *q.drillCommand;
+  if (q.ext().drillCommand) {
+    const auto &command = *q.ext().drillCommand;
     if (command.kind == DrillCommandKind::Use) {
       d->drillPlugin = command.workspace.front();
       d->selectedSchema = command.workspace.size() == 2 ? command.workspace.back() : std::string{};
@@ -454,42 +454,42 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     if (tablet != VitessTablet::Default && tablet != VitessTablet::Unknown && tablet != VitessTablet::Primary)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Vitess writes require a primary tablet route"};
   }
-  if (q.vitessTarget) {
-    const auto &route = *q.vitessTarget;
+  if (q.ext().vitessTarget) {
+    const auto &route = *q.ext().vitessTarget;
     if (d->vitessInTransaction && (route.tabletCell ||
         (route.tablet != VitessTablet::Default && route.tablet != VitessTablet::Primary)))
       return Diagnostic{DiagnosticCode::InvalidQueryShape, route.origin,
                         "Vitess cannot change to a specific tablet or non-primary route in an active transaction"};
-    d->vitessTarget = q.vitessTarget;
+    d->vitessTarget = q.ext().vitessTarget;
     return {};
   }
   if (d->vitessVSchema) {
-    if (q.vitessSequence) return d->vitessVSchema->checkSequence(q);
-    if (q.vitessExplain && q.source) {
+    if (q.ext().vitessSequence) return d->vitessVSchema->checkSequence(q);
+    if (q.ext().vitessExplain && q.source) {
       const auto &explained = program.at(q.source - 1);
-      if (explained.vitessSequence) return d->vitessVSchema->checkSequence(explained);
+      if (explained.ext().vitessSequence) return d->vitessVSchema->checkSequence(explained);
     }
   }
-  if (q.vitessVSchema) {
+  if (q.ext().vitessVSchema) {
     if (!d->vitessVSchema) d->vitessVSchema = std::make_unique<VitessScriptVSchema>();
     return d->vitessVSchema->observe(q, *this);
   }
-  if (q.dorisIndexPolicy || q.kind == StatementKind::DorisCreateIndexPolicy ||
+  if (q.ext().dorisIndexPolicy || q.kind == StatementKind::DorisCreateIndexPolicy ||
       q.kind == StatementKind::DorisDropIndexPolicy)
     return observeDorisPolicy(q, program.sourceExtension);
   if (q.kind == StatementKind::DorisBuildIndex || q.kind == StatementKind::DorisCancelBuildIndex ||
-      q.dorisIndexBuild) {
-    if (!dialectScriptTraits(d->dialect).isMySql || !q.dorisIndexBuild ||
-        !q.dorisIndexBuild->validFor(q.kind, program.sourceExtension))
+      q.ext().dorisIndexBuild) {
+    if (!dialectScriptTraits(d->dialect).isMySql || !q.ext().dorisIndexBuild ||
+        !q.ext().dorisIndexBuild->validFor(q.kind, program.sourceExtension))
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "无效的索引构建任务"};
     // Neither backfilling nor cancelling a job changes the index definition.
     return {};
   }
-  if (q.kind == StatementKind::OlapMetadataRefresh || q.olapRefresh) {
+  if (q.kind == StatementKind::OlapMetadataRefresh || q.ext().olapRefresh) {
     if (!dialectScriptTraits(d->dialect).isMySql || q.kind != StatementKind::OlapMetadataRefresh ||
-        !q.olapRefresh || !q.olapRefresh->validFor(program.sourceExtension))
+        !q.ext().olapRefresh || !q.ext().olapRefresh->validFor(program.sourceExtension))
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "无效的外部元数据刷新语句"};
-    const auto &refresh = *q.olapRefresh;
+    const auto &refresh = *q.ext().olapRefresh;
     if (d->olapRefreshOverflow || !refresh.partitions.empty()) return {};
     Key scope;
     if (refresh.kind == OlapRefreshKind::Catalog) {
@@ -516,8 +516,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     d->olapRefreshBytes += bytes;
     return {};
   }
-  if (q.olapNamespace) {
-    const auto &command = *q.olapNamespace;
+  if (q.ext().olapNamespace) {
+    const auto &command = *q.ext().olapNamespace;
     const auto &prior = q.context;
     const bool doris = isDorisGrammar(program.sourceExtension);
     if (!isOlapExtension(program.sourceExtension) || !dialectScriptTraits(d->dialect).isMySql ||
@@ -571,8 +571,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (q.ddl && q.ddl->couchbaseNamespace) return d->observeCouchbaseNamespace(q, *this);
   if (q.ddl && q.ddl->couchbaseIndex) return d->observeCouchbaseIndex(q);
   if (q.ddl && q.ddl->hasExt<CqlKeyspaceSpec>()) return d->observeCqlKeyspace(q);
-  if (q.trinoSession) {
-    const auto &setting = *q.trinoSession;
+  if (q.ext().trinoSession) {
+    const auto &setting = *q.ext().trinoSession;
     if (setting.action == TrinoSessionAction::Use && !setting.name.empty()) {
       if (setting.name.size() == 2) d->trinoCatalog = setting.name.front();
       d->trinoSchema = setting.name.back();
@@ -583,17 +583,17 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.db2zStorage) return d->observeDb2zStorage(q);
-  if (q.db2SetIsolation) {
-    d->names.db2SessionIsolation = q.db2SetIsolation->level;
+  if (q.ext().db2zStorage) return d->observeDb2zStorage(q);
+  if (q.ext().db2SetIsolation) {
+    d->names.db2SessionIsolation = q.ext().db2SetIsolation->level;
     return {};
   }
-  if (q.db2SetLockTimeout) {
-    d->names.db2LockTimeoutSeconds = q.db2SetLockTimeout->seconds;
+  if (q.ext().db2SetLockTimeout) {
+    d->names.db2LockTimeoutSeconds = q.ext().db2SetLockTimeout->seconds;
     return {};
   }
-  if (q.firebirdSession) {
-    const auto &action = q.firebirdSession->action;
+  if (q.ext().firebirdSession) {
+    const auto &action = q.ext().firebirdSession->action;
     if (const auto *rounding = std::get_if<FirebirdDecFloatRounding>(&action))
       d->names.firebirdDecFloat.rounding = *rounding;
     else if (const auto *traps = std::get_if<FirebirdDecFloatTraps>(&action))
@@ -604,8 +604,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       invalidate(); // The reset rolls back active work, runs attachment triggers, and reloads connection defaults.
     return {};
   }
-  if (q.db2Schema) {
-    const auto &setting = *q.db2Schema;
+  if (q.ext().db2Schema) {
+    const auto &setting = *q.ext().db2Schema;
     if (setting.kind == Db2SchemaValueKind::Default) {
       d->names.db2iLibraryLookup = program.sourceExtension == SqlExtension::Db2ForISystem;
       d->names.schema = d->names.db2iLibraryLookup ? std::string{} : d->names.db2iDefaultSchema.value_or("");
@@ -624,12 +624,12 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
   if (dialectScriptTraits(d->dialect).isOracle) {
     // Closing a session's remote connection neither drops its catalog entry
     // nor establishes a different local schema or transaction.
-    if (q.oracleCloseLink) return {};
-    if (q.oracleSession) {
-      for (const auto &setting : *q.oracleSession)
+    if (q.ext().oracleCloseLink) return {};
+    if (q.ext().oracleSession) {
+      for (const auto &setting : *q.ext().oracleSession)
         if (const auto issue = validateOracleSessionSetting(setting))
           return Diagnostic{DiagnosticCode::InvalidQueryShape, setting.valueOrigin, *issue};
-      for (const auto &setting : *q.oracleSession) {
+      for (const auto &setting : *q.ext().oracleSession) {
         if (setting.parameter == "CURRENT_SCHEMA") d->oracleSessionSchema = setting.value;
         if (setting.parameter == "GROUP_BY_POSITION_ENABLED")
           d->oracleGroupByPosition = setting.value == "TRUE";
@@ -660,9 +660,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         d->oracleTransaction = State::Active;
     }
   }
-  if (q.tiDbRecovery) {
+  if (q.ext().tiDbRecovery) {
     using Action = TiDbRecoveryAction;
-    const auto &command = *q.tiDbRecovery;
+    const auto &command = *q.ext().tiDbRecovery;
     if (command.action == Action::RecoverJob || command.action == Action::FlashbackDatabase) {
       invalidate();
       return {};
@@ -679,14 +679,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     restored.complete = restored.arityKnown = false;
     return d->put(key, {State::Present, std::move(restored)}, q.origin);
   }
-  if (q.cockroachExplain) {
-    if (q.cockroachExplain->analyze && q.source) return observe(program, q.source);
+  if (q.ext().cockroachExplain) {
+    if (q.ext().cockroachExplain->analyze && q.source) return observe(program, q.source);
     return {};
   }
-  if (q.trinoExplain) {
+  if (q.ext().trinoExplain) {
     if (q.source && q.source <= program.queries.size()) {
       const auto &inner = program.queries[q.source - 1];
-      if (inner.prepared && q.trinoExplain->analyze &&
+      if (inner.prepared && q.ext().trinoExplain->analyze &&
           (inner.prepared->action == PreparedAction::Execute || inner.prepared->action == PreparedAction::ExecuteImmediate))
         return observe(program, q.source);
       if (inner.prepared && inner.prepared->action == PreparedAction::Execute) {
@@ -697,11 +697,11 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.postgresExplain) {
+  if (q.ext().postgresExplain) {
     if (q.source && q.source <= program.queries.size()) {
       const auto &statement = program.queries[q.source - 1];
       if (statement.prepared && statement.prepared->action == PreparedAction::Execute) {
-        if (!q.postgresExplain->analyze()) {
+        if (!q.ext().postgresExplain->analyze()) {
           const auto known = d->prepared.find(statement.prepared->name);
           return checkPreparedCall(statement, known != d->prepared.end() && known->second.allocated,
               known != d->prepared.end() || d->preparedNamespaceComplete,
@@ -709,25 +709,25 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         }
         return observe(program, q.source);
       }
-      if (q.postgresExplain->analyze() && (statement.kind == StatementKind::Create || statement.currentOf))
+      if (q.ext().postgresExplain->analyze() && (statement.kind == StatementKind::Create || statement.ext().currentOf))
         return observe(program, q.source);
     }
     return {};
   }
-  if (q.currentOf && !q.currentOf->localSymbol && dialectScriptTraits(d->dialect).isPostgres) {
-    const auto &reference = *q.currentOf;
+  if (q.ext().currentOf && !q.ext().currentOf->localSymbol && dialectScriptTraits(d->dialect).isPostgres) {
+    const auto &reference = *q.ext().currentOf;
     const auto cursor = d->cursors.find(reference.name);
     if (cursor != d->cursors.end() ? !cursor->second.open : d->cursorNamespaceComplete)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, reference.nameOrigin,
                         "cursor is closed or undeclared: " + reference.name};
   }
-  if (q.sqlServerScalarDeclarations) {
+  if (q.ext().sqlServerScalarDeclarations) {
     auto active = d->names;
     active.sqlServerScalarCaseSensitive = q.context.sqlServerScalarCaseSensitive;
     auto variables = active.sqlServerScalars ? std::make_shared<std::vector<SqlServerLocalScalar>>(*active.sqlServerScalars)
                                              : std::make_shared<std::vector<SqlServerLocalScalar>>();
     active.sqlServerScalars = variables;
-    for (const auto &declaration : *q.sqlServerScalarDeclarations) {
+    for (const auto &declaration : *q.ext().sqlServerScalarDeclarations) {
       const auto &name = declaration.binding.variable;
       if (variables->size() >= 1024)
         return Diagnostic{DiagnosticCode::ResourceLimit, name.origin, "SQL Server scalar variable count exceeded"};
@@ -752,8 +752,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
                         "SQL Server variable is already declared in this batch: " + q.ddl->name.front()};
     return declareSqlServerLocalTable(d->names, q);
   }
-  if (q.sqlServerCursor) {
-    const auto &cursor = *q.sqlServerCursor;
+  if (q.ext().sqlServerCursor) {
+    const auto &cursor = *q.ext().sqlServerCursor;
     using Action = SqlServerCursorAction;
     const auto spelling = fold(cursor.name);
     if (cursor.action == Action::Declare || cursor.action == Action::DeclareVariable ||
@@ -773,8 +773,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.mysqlHandler) {
-    const auto &command = *q.mysqlHandler;
+  if (q.ext().mysqlHandler) {
+    const auto &command = *q.ext().mysqlHandler;
     const auto &alias = command.alias ? *command.alias : command.name.back();
     const auto key = d->canonical(alias);
     const auto active = mysqlHandler(alias);
@@ -798,8 +798,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.postgresCursor) {
-    const auto &command = *q.postgresCursor;
+  if (q.ext().postgresCursor) {
+    const auto &command = *q.ext().postgresCursor;
     using Action = PgCursorAction;
     if (command.action == Action::Close && command.all) {
       d->cursors.clear();
@@ -835,28 +835,28 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (d->transactionStart && q.postgresReindex && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+  if (d->transactionStart && q.ext().postgresReindex && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL REINDEX form must run outside the active script transaction"};
   if (d->transactionStart && q.kind == StatementKind::Drop && q.ddl &&
       q.ddl->postgresIndexConcurrently && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "PostgreSQL DROP INDEX CONCURRENTLY must run outside the active script transaction"};
-  if (q.postgresPublication) return d->observePostgresPublication(*q.postgresPublication, q.context);
-  if (q.spannerChangeStream) {
+  if (q.ext().postgresPublication) return d->observePostgresPublication(*q.ext().postgresPublication, q.context);
+  if (q.ext().spannerChangeStream) {
     if (d->transactionStart)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                         "Spanner change stream DDL requires execution outside an explicit transaction"};
-    return d->observeSpannerChangeStream(*q.spannerChangeStream, q.context);
+    return d->observeSpannerChangeStream(*q.ext().spannerChangeStream, q.context);
   }
-  if (q.postgresSubscription) return d->observePostgresSubscription(*q.postgresSubscription, q.context);
-  if (d->transactionStart && q.postgresCluster && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+  if (q.ext().postgresSubscription) return d->observePostgresSubscription(*q.ext().postgresSubscription, q.context);
+  if (d->transactionStart && q.ext().postgresCluster && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL CLUSTER form must run outside the active script transaction"};
-  if (d->transactionStart && q.postgresRepack && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+  if (d->transactionStart && q.ext().postgresRepack && q.transactionEffect == TransactionEffect::ForbiddenInTransaction)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "this PostgreSQL REPACK form must run outside the active script transaction"};
-  if (d->transactionStart && q.sqliteMaintenance && q.sqliteMaintenance->action == SqliteMaintenanceAction::Vacuum)
+  if (d->transactionStart && q.ext().sqliteMaintenance && q.ext().sqliteMaintenance->action == SqliteMaintenanceAction::Vacuum)
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin,
                       "SQLite VACUUM must run outside the active script transaction"};
   if (q.role) {
@@ -1024,16 +1024,16 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.postgresRole) return d->observePostgresRole(*q.postgresRole);
-  if (q.mySqlAccount) return d->observeMySqlAccounts(*q.mySqlAccount, q.origin);
-  if (q.mySqlReplication && q.mySqlReplication->action == MySqlReplicationAction::FlushPrivileges) {
+  if (q.ext().postgresRole) return d->observePostgresRole(*q.ext().postgresRole);
+  if (q.ext().mySqlAccount) return d->observeMySqlAccounts(*q.ext().mySqlAccount, q.origin);
+  if (q.ext().mySqlReplication && q.ext().mySqlReplication->action == MySqlReplicationAction::FlushPrivileges) {
     d->forgetMySqlAccounts();
     return {};
   }
-  if (q.oracleStorage) {
+  if (q.ext().oracleStorage) {
     using Action = OracleStorageAction;
     using Space = OracleStorageKind;
-    const auto &storage = *q.oracleStorage;
+    const auto &storage = *q.ext().oracleStorage;
     if (!storage.name) return {}; // ALTER DATABASE DATAFILE/TEMPFILE references a file directly.
     const auto &name = *storage.name;
     const auto action = storage.action;
@@ -1091,10 +1091,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
       return error("RETENTION requires an undo tablespace");
     return {};
   }
-  if (q.postgresEventTrigger) {
+  if (q.ext().postgresEventTrigger) {
     using Action = PgEventTriggerAction;
     constexpr auto kind = CatalogObjectKind::EventTrigger;
-    const auto &trigger = *q.postgresEventTrigger;
+    const auto &trigger = *q.ext().postgresEventTrigger;
     const auto identity = [&](const auto &name) { return d->objectKey(kind, q.context, {name}, {}); };
     const auto state = [&](const auto &key) -> std::optional<bool> {
       const auto found = d->objects.find(key);
@@ -1135,9 +1135,9 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.postgresForeignData) return d->observePostgresForeignData(q);
-  if (q.oracleDatabaseLink) {
-    const auto &link = *q.oracleDatabaseLink;
+  if (q.ext().postgresForeignData) return d->observePostgresForeignData(q);
+  if (q.ext().oracleDatabaseLink) {
+    const auto &link = *q.ext().oracleDatabaseLink;
     using Action = OracleDatabaseLinkAction;
     using Mode = OracleDatabaseLinkMode;
     constexpr auto kind = CatalogObjectKind::DatabaseLink;
@@ -1201,8 +1201,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.oracleSynonym) {
-    const auto &synonym = *q.oracleSynonym;
+  if (q.ext().oracleSynonym) {
+    const auto &synonym = *q.ext().oracleSynonym;
     using Action = OracleSynonymAction;
     const bool edb = program.sourceExtension == SqlExtension::EdbAdvancedServer;
     if (synonym.name.empty() || (synonym.action == Action::Create && synonym.target.empty()))
@@ -1271,8 +1271,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     d->putObject(key, std::move(object));
     return {};
   }
-  if (q.postgresExtension) {
-    if (!postgresExtensionMembershipOnly(q.postgresExtension->action)) d->inherited = false;
+  if (q.ext().postgresExtension) {
+    if (!postgresExtensionMembershipOnly(q.ext().postgresExtension->action)) d->inherited = false;
     return {};
   }
   if (q.kind == StatementKind::Call) {
@@ -1356,7 +1356,7 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         owner.database, owner.schema, owner.name, {}, edb ? "SPL package" : "PL/SQL package"});
     return {};
   }
-  if (const auto &partition = q.sqlServerPartitionDdl) {
+  if (const auto &partition = q.ext().sqlServerPartitionDdl) {
     using Action = SqlServerPartitionAction;
     constexpr auto function = CatalogObjectKind::PartitionFunction;
     constexpr auto scheme = CatalogObjectKind::PartitionScheme;
@@ -1435,8 +1435,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     d->bytes += charge;
     return {};
   }
-  if (q.sqlServerCreateStatistics || !q.sqlServerDropStatistics.empty()) {
-    const auto count = q.sqlServerCreateStatistics ? 1 : q.sqlServerDropStatistics.size();
+  if (q.ext().sqlServerCreateStatistics || !q.ext().sqlServerDropStatistics.empty()) {
+    const auto count = q.ext().sqlServerCreateStatistics ? 1 : q.ext().sqlServerDropStatistics.size();
     if (count > 1024 || d->objects.size() > 1024 - count)
       return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script statistics context exceeds object budget"};
     struct Change {
@@ -1457,10 +1457,10 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
         change.object = CatalogObjectDefinition{kind, key.database, key.schema, name, relation.name, "script declaration"};
       changes.push_back(std::move(change));
     };
-    if (const auto &statistics = q.sqlServerCreateStatistics)
+    if (const auto &statistics = q.ext().sqlServerCreateStatistics)
       record(statistics->table, statistics->name, true);
     else
-      for (const auto &target : q.sqlServerDropStatistics)
+      for (const auto &target : q.ext().sqlServerDropStatistics)
         record(target.table, target.name, false);
     if (charge > 8 * 1024 * 1024 - d->bytes)
       return Diagnostic{DiagnosticCode::ResourceLimit, q.origin, "script statistics context exceeds byte budget"};
@@ -1468,8 +1468,8 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     d->bytes += charge;
     return {};
   }
-  if (q.oracleRoutineAlter) {
-    const auto &alter = *q.oracleRoutineAlter;
+  if (q.ext().oracleRoutineAlter) {
+    const auto &alter = *q.ext().oracleRoutineAlter;
     if (alter.object == OracleRoutineObject::Trigger) return {};
     if (alter.compile && alter.part != OraclePackageCompilePart::Body &&
         (!alter.reuseSettings || std::any_of(alter.settings.begin(), alter.settings.end(), [](const auto &setting) {
@@ -1497,14 +1497,14 @@ std::optional<Diagnostic> ScriptContext::observeStatement(const ModelProgram &pr
     }
     return {};
   }
-  if (q.druidIngestion && q.source && q.targetReference && !q.targetReference->name.empty()) {
+  if (q.ext().druidIngestion && q.source && q.targetReference && !q.targetReference->name.empty()) {
     const auto &reference = q.targetReference->name;
     const auto identity = d->key(q.context, reference);
     auto table = d->output(program, q.source);
     const auto previous = findTable(q.context, reference);
     if (previous && previous->kindKnown && previous->kind != ObjectKind::Table)
       return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "Druid ingestion target must be a datasource"};
-    if (q.druidIngestion->overwrite != DruidOverwriteMode::All) {
+    if (q.ext().druidIngestion->overwrite != DruidOverwriteMode::All) {
       if (previous) {
         std::unordered_set<std::string_view> loaded;
         for (const auto &column : table.columns) loaded.insert(column.name);

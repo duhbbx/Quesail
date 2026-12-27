@@ -95,7 +95,6 @@ BasicIoTDbPath<NamePart> IoTDbTreeParser::path(bool allowWildcard, std::size_t m
     if (value.empty()) fail("an IoTDB path segment cannot be empty");
     const SourceRange origin{begin, previous().range.end};
     if (wildcard) result.wildcards.push_back(result.parts.size());
-    else context_.identifierRanges.push_back(origin);
     result.parts.push_back({value, quoted, origin});
   }
   if (result.parts.size() < minimumParts)
@@ -137,8 +136,8 @@ ExprId IoTDbTreeParser::specializedValue() {
 }
 
 void IoTDbTreeParser::selectBeforeQuantifier(ModelStatement &query) {
-  query.iotDbRead.emplace();
-  query.iotDbRead->last = eat("LAST");
+  query.mutExt().iotDbRead.emplace();
+  query.mutExt().iotDbRead->last = eat("LAST");
 }
 
 std::uint64_t IoTDbTreeParser::unsignedInteger() {
@@ -154,8 +153,8 @@ std::uint64_t IoTDbTreeParser::unsignedInteger() {
 }
 
 void IoTDbTreeParser::queryTail(ModelStatement &query) {
-  if (!query.iotDbRead) return;
-  auto &read = *query.iotDbRead;
+  if (!query.ext().iotDbRead) return;
+  auto &read = *query.mutExt().iotDbRead;
   while (at("LIMIT") || at("OFFSET") || at("SLIMIT") || at("SOFFSET")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::LimitClause, current().range.begin);
     const auto option = take();
@@ -294,7 +293,7 @@ ModelStatement IoTDbTreeParser::insertTreeData() {
     }
   } while (eat(","));
   expect(")");
-  query.iotDbAlignedWrite = eat("ALIGNED");
+  query.mutExt().iotDbAlignedWrite = eat("ALIGNED");
   expect("VALUES");
   writeValues(query, false, true);
   return query;
@@ -356,7 +355,7 @@ ModelStatement IoTDbTreeParser::treePathCommand() {
       requireScalar(query.where);
     }
   }
-  query.iotDbCommand = std::move(command);
+  query.mutExt().iotDbCommand = std::move(command);
   return query;
 }
 
@@ -381,7 +380,7 @@ void IoTDbTreeParser::validateDialectStatement(const ModelStatement &query) {
            DiagnosticCode::UnsupportedSyntax);
     return;
   }
-  if (query.iotDbCommand || query.kind == StatementKind::Insert ||
+  if (query.ext().iotDbCommand || query.kind == StatementKind::Insert ||
       (query.kind == StatementKind::Create && query.ddl &&
        (query.ddl->object == ObjectKind::Database || query.ddl->iotDbTree)))
     return;
@@ -389,8 +388,8 @@ void IoTDbTreeParser::validateDialectStatement(const ModelStatement &query) {
 }
 
 void validateIoTDbTree(Compilation &c, const ModelStatement &syntax, const ModelStatement &query) {
-  if (query.iotDbRead) {
-    if (query.iotDbRead->seriesLimit == 0)
+  if (query.ext().iotDbRead) {
+    if (query.ext().iotDbRead->seriesLimit == 0)
       c.report(DiagnosticCode::InvalidQueryShape, query.origin, "IoTDB SLIMIT must be greater than zero");
     if (query.limit && query.expressions.at(query.limit).value == "0")
       c.report(DiagnosticCode::InvalidQueryShape, query.expressions.at(query.limit).origin,
@@ -441,7 +440,7 @@ void validateIoTDbTree(Compilation &c, const ModelStatement &syntax, const Model
     if (query.columns.size() == (hasTime ? 1u : 0u))
       c.report(DiagnosticCode::InvalidQueryShape, query.origin, "IoTDB insertion requires at least one measurement");
   }
-  if (query.iotDbCommand && query.iotDbCommand->kind == IoTDbTreeCommandKind::DeleteData && query.where) {
+  if (query.ext().iotDbCommand && query.ext().iotDbCommand->kind == IoTDbTreeCommandKind::DeleteData && query.where) {
     const auto &filter = query.expressions.at(query.where);
     const bool valid = atomicDeleteFilter(query, query.where) ||
         (filter.kind == ExprKind::Binary && filter.value == "AND" && filter.operands.size() == 2 &&

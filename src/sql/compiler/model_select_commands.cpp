@@ -641,7 +641,7 @@ void Lowering::lowerTablesBlock(const ModelStatement &s, ModelSelect &m,
         frames.push_back({&m, std::move(visible), std::move(shape)});
       }
       out.query = run(parsed.query(t.query), ctes, std::move(frames), nullptr, false, false,
-                      s.mySqlQueryGroup ? mySqlQueryCtes : nullptr);
+                      s.ext().mySqlQueryGroup ? mySqlQueryCtes : nullptr);
       auto definition = output(c.model.queries[out.query - 1], OutputUse::Relation);
       if (out.ordinalityColumn) {
         chargeColumns(1);

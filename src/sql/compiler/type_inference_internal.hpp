@@ -902,7 +902,7 @@ public:
   }
   void outerNullable(std::size_t query) {
     const auto &q=c.model.queries[query];auto &nullable=nullableTables[query];nullable.resize(q.tables.size());
-    if (q.postgresReturning) {
+    if (q.ext().postgresReturning) {
       const bool losesSource = q.kind == StatementKind::Merge &&
           std::any_of(q.mergeClauses.begin(), q.mergeClauses.end(), [](const auto &branch) {
             return branch.match == MergeMatch::NotMatchedSource && branch.action != MergeAction::Nothing;
@@ -960,8 +960,8 @@ public:
   SqlType projected(QueryId query,std::size_t column,std::size_t depth) {
     if(!query || query>c.model.queries.size())return {};
     const auto &q=c.model.queries[query-1];
-    if (q.sqlServerOutput && q.sqlServerOutput->mode != SqlServerOutputMode::Browse)
-      return column == 0 ? sqlServerSerializedType(*q.sqlServerOutput) : SqlType{};
+    if (q.ext().sqlServerOutput && q.ext().sqlServerOutput->mode != SqlServerOutputMode::Browse)
+      return column == 0 ? sqlServerSerializedType(*q.ext().sqlServerOutput) : SqlType{};
     const auto &fields=q.kind==StatementKind::Select?q.projections:q.returning;
     if (q.hasCompositeExpansion) {
       for (const auto &projection : fields) {
@@ -1266,7 +1266,7 @@ public:
         c.report(DiagnosticCode::InvalidQueryShape, set.origin, "GoogleSQL value-table set operands have incompatible types");
       return cached->second;
     }
-    const auto &value = *q.googleSqlValueTable;
+    const auto &value = *q.ext().googleSqlValueTable;
     if (!value.arityKnown) return cached->second;
     const auto fieldType = [&](const ModelGoogleSqlValueTable::Field &field) {
       if (field.expression) return expression(q.id, field.expression, depth + 1);
@@ -1400,7 +1400,7 @@ public:
         type=commonResult(cells);
         valuesTypes.emplace(key,type);
       }
-    } else if(q.setOperation && binding.table==0 && q.googleSqlValueTable) {
+    } else if(q.setOperation && binding.table==0 && q.ext().googleSqlValueTable) {
       type = googleSqlValueColumn(q, binding.column, depth);
     } else if(q.setOperation && binding.table==0) {
       type=projected(q.setOperation->left,binding.column,depth);
@@ -1435,7 +1435,7 @@ public:
     } else if (table.ordinalityColumn && binding.column==1 && table.definition &&
                table.definition->columns.size()==2 && table.definition->columns.back().sqlType) {
       type=*table.definition->columns.back().sqlType;
-    } else if (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable) {
+    } else if (table.query && c.model.queries.at(table.query - 1).ext().googleSqlValueTable) {
       type = googleSqlValueColumn(c.model.queries.at(table.query - 1), binding.column, depth);
     } else if(table.query)type=projected(table.query,binding.column,depth);
     if (c.dialect == Dialect::PostgreSQL && c.options.extension == SqlExtension::None &&

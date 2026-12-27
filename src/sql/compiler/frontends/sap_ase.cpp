@@ -105,7 +105,7 @@ void SapAseParser::queryTail(ModelStatement &query) {
   pagination(query);
   if (eat("AT")) {
     CstSpanGuard cst(*this, cst::SyntaxKind::TransactionClause, previous().range.begin);
-    auto &isolation = query.sapAseIsolation.emplace();
+    auto &isolation = query.mutExt().sapAseIsolation.emplace();
     isolation.origin.begin = previous().range.begin;
     expect("ISOLATION");
     if (current().kind == TokenKind::Number) {
@@ -133,7 +133,7 @@ void SapAseParser::queryTail(ModelStatement &query) {
     const auto begin = previous().range.begin;
     CstSpanGuard cst(*this, cst::SyntaxKind::DialectClause, begin);
     expect("BROWSE");
-    auto &output = query.sqlServerOutput.emplace();
+    auto &output = query.mutExt().sqlServerOutput.emplace();
     output.mode = SqlServerOutputMode::Browse;
     output.origin = {begin, previous().range.end};
   }
@@ -157,9 +157,9 @@ bool SapAseParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
 }
 
 void SapAseParser::validateDialectStatement(const ModelStatement &statement) {
-  if (!statement.returning.empty() || statement.outputInto)
+  if (!statement.returning.empty() || statement.ext().outputInto)
     fail("SAP ASE write statements do not take an OUTPUT clause");
-  if (statement.ddl && statement.ddl->sapAseSelectInto && (statement.sapAseIsolation || statement.sqlServerOutput))
+  if (statement.ddl && statement.ddl->sapAseSelectInto && (statement.ext().sapAseIsolation || statement.ext().sqlServerOutput))
     fail("SAP ASE SELECT INTO does not take AT ISOLATION or FOR BROWSE");
 }
 

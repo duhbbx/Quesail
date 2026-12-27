@@ -74,14 +74,14 @@ bool Parser::mySqlSelectIntoAhead() const {
          mysqlFileOutputAhead();
 }
 MySqlIntoPlacement Parser::mySqlSelectDestination(ModelStatement &query, MySqlIntoPlacement placement) {
-  if (query.mysqlSelectInto || query.mysqlFileOutput)
+  if (query.ext().mysqlSelectInto || query.ext().mysqlFileOutput)
     fail("a result can have only one INTO destination", DiagnosticCode::InvalidQueryShape);
   if ((query.valuesQuery || query.tableQuery != TableQuerySyntax::None) &&
       !context_.options.mySqlAtLeast(8, 0, 19))
     fail("MySQL TABLE and VALUES require MySQL 8.0.19 or later", DiagnosticCode::UnsupportedVersion);
   if (mysqlFileOutputAhead()) {
     mysqlSelectFileOutput(query, placement);
-    return query.mysqlFileOutput->placement;
+    return query.ext().mysqlFileOutput->placement;
   }
   auto into = std::make_shared<MySqlSelectInto>();
   into->origin.begin = take().range.begin;
@@ -105,11 +105,11 @@ MySqlIntoPlacement Parser::mySqlSelectDestination(ModelStatement &query, MySqlIn
     placement = MySqlIntoPlacement::BeforeLock;
   into->placement = placement;
   into->origin.end = previous().range.end;
-  query.mysqlSelectInto = std::move(into);
+  query.mutExt().mysqlSelectInto = std::move(into);
   return placement;
 }
 void Parser::mysqlSelectFileOutput(ModelStatement &query, MySqlFileOutputPlacement placement) {
-  if (query.mysqlFileOutput) fail("SELECT accepts only one file output clause");
+  if (query.ext().mysqlFileOutput) fail("SELECT accepts only one file output clause");
   auto output = std::make_shared<MySqlFileOutput>();
   output->placement = placement;
   output->origin.begin = current().range.begin;
@@ -123,7 +123,7 @@ void Parser::mysqlSelectFileOutput(ModelStatement &query, MySqlFileOutputPlaceme
   if (placement == MySqlFileOutputPlacement::Trailing && (at("FOR") || at("LOCK")))
     output->placement = MySqlFileOutputPlacement::BeforeLock;
   output->origin.end = previous().range.end;
-  query.mysqlFileOutput = std::move(output);
+  query.mutExt().mysqlFileOutput = std::move(output);
 }
 ModelStatement Parser::mysqlLoadStatement() {
   expect("LOAD");
@@ -185,7 +185,7 @@ ModelStatement Parser::mysqlLoadStatement() {
     }
   }
   if (eat("SET")) assignments(statement.assignments, false, &target);
-  statement.mysqlLoadData = std::move(load);
+  statement.mutExt().mysqlLoadData = std::move(load);
   return statement;
 }
 } // namespace quesail::sql::compiler

@@ -87,7 +87,7 @@ std::optional<ModelStatement> MySqlNdbParser::dialectStatement() {
   }
   ModelStatement result;
   result.kind = StatementKind::MySqlNdbStorage;
-  result.mysqlNdbDisk = std::move(disk);
+  result.mutExt().mysqlNdbDisk = std::move(disk);
   return result;
 }
 

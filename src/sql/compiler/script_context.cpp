@@ -798,7 +798,7 @@ void ScriptContext::Impl::rebuildSqlAnywhereScope() {
 }
 std::optional<Diagnostic> ScriptContext::Impl::observeSqlAnywhereVariable(
     const ModelProgram &program, const ModelStatement &query, const ScriptContext &script) {
-  const auto &variable = *query.sqlAnywhereVariable;
+  const auto &variable = *query.ext().sqlAnywhereVariable;
   if (variable.action == SqlAnywhereVariableAction::Assign) {
     if (script.sqlAnywhereVariableWasDropped(query.context, variable.name))
       return Diagnostic{DiagnosticCode::InvalidQueryShape, variable.nameOrigin,
@@ -1423,7 +1423,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observePostgresForeignData(const 
   using Object = PgForeignDataObject;
   constexpr auto wrapperKind = CatalogObjectKind::ForeignDataWrapper;
   constexpr auto serverKind = CatalogObjectKind::ForeignServer;
-  const auto &command = *query.postgresForeignData;
+  const auto &command = *query.ext().postgresForeignData;
   const auto &context = query.context;
   const auto key = [&](auto kind, const std::string &name) {
     return objectKey(kind, context, {name}, {});
@@ -1712,10 +1712,10 @@ std::vector<std::string> ScriptContext::listDorisIndexPolicies(InspectionKind ki
 // transaction on the current database. Store only names and dependencies,
 // never the property values or a pointer into the preceding compilation.
 std::optional<Diagnostic> ScriptContext::observeDorisPolicy(const ModelStatement &q, SqlExtension extension) {
-  if (!dialectScriptTraits(d->dialect).isMySql || !q.dorisIndexPolicy ||
-      !q.dorisIndexPolicy->validFor(q.kind, extension))
+  if (!dialectScriptTraits(d->dialect).isMySql || !q.ext().dorisIndexPolicy ||
+      !q.ext().dorisIndexPolicy->validFor(q.kind, extension))
     return Diagnostic{DiagnosticCode::InvalidQueryShape, q.origin, "无效的倒排索引组件操作"};
-  const auto &policy = *q.dorisIndexPolicy;
+  const auto &policy = *q.ext().dorisIndexPolicy;
   const auto key = detail::dorisPolicyKey(policy.name);
   if (key.empty()) return Diagnostic{DiagnosticCode::InvalidQueryShape, policy.nameRange, "组件名称不能为空"};
   const auto previous = dorisIndexPolicyKind(key);
@@ -2363,15 +2363,15 @@ std::optional<Diagnostic> ScriptContext::observe(const RoutineCompilation &routi
         std::any_of(node.code.queries.begin(), node.code.queries.end(),
                     [](const auto &query) {
                       return query.kind == StatementKind::Call ||
-                          (query.firebirdSession && std::holds_alternative<FirebirdSessionReset>(query.firebirdSession->action));
+                          (query.ext().firebirdSession && std::holds_alternative<FirebirdSessionReset>(query.ext().firebirdSession->action));
                     })) {
       invalidate();
       return {};
     }
     for (const auto &query : node.code.queries) {
-      if (!query.firebirdSession) continue;
+      if (!query.ext().firebirdSession) continue;
       // Runtime control flow can select a different setting.
-      if (std::holds_alternative<FirebirdTimeZoneSetting>(query.firebirdSession->action))
+      if (std::holds_alternative<FirebirdTimeZoneSetting>(query.ext().firebirdSession->action))
         d->names.firebirdTimeZone.reset();
       else
         d->names.firebirdDecFloat = {};

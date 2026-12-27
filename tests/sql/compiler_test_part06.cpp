@@ -923,7 +923,7 @@ void oracleRoutineCompilation() {
       "plsql_code_type=interpreted reuse settings;";
   const auto compiled = compile(ora, statement, version);
   success(*compiled);
-  const auto &feature = *compiled->model.front().oracleRoutineAlter;
+  const auto &feature = *compiled->model.front().ext().oracleRoutineAlter;
   CHECK(feature.object == OracleRoutineObject::Function && feature.compile && feature.ifExists && feature.reuseSettings);
   CHECK(feature.settings.size() == 2 && compiled->source.slice(feature.settings[0].valueOrigin) == "3");
   CHECK(compiled->model.front().transactionEffect == TransactionEffect::ImplicitCommit);
@@ -949,8 +949,8 @@ void oracleRoutineCompilation() {
   CHECK(has(*compile(ora, statement, compatibility), DiagnosticCode::UnsupportedSyntax));
   const auto package = compile(ora, "ALTER PACKAGE reporting.pkg COMPILE DEBUG BODY REUSE SETTINGS;", version);
   success(*package);
-  CHECK(package->model.front().oracleRoutineAlter->part == OraclePackageCompilePart::Body);
-  CHECK(package->model.front().oracleRoutineAlter->debug);
+  CHECK(package->model.front().ext().oracleRoutineAlter->part == OraclePackageCompilePart::Body);
+  CHECK(package->model.front().ext().oracleRoutineAlter->debug);
   success(*compile(ora, "ALTER PROCEDURE p_job NONEDITIONABLE;", version));
   for (const auto *sql : {"ALTER FUNCTION fn COMPILE PLSQL_OPTIMIZE_LEVEL=4;",
                           "ALTER FUNCTION fn COMPILE PLSQL_CODE_TYPE='NATIVE';",

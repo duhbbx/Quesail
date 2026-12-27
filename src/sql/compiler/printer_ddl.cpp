@@ -1204,7 +1204,7 @@ void Printer::partitionDefinitions(const ModelStatement &q,
 void Printer::sqlServerPermission(const ModelStatement &q) {
   if (!mssql() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None)
     fail("SQL Server permission changes require the native authorization hierarchy");
-  const auto &command = *q.sqlServerPermission;
+  const auto &command = *q.ext().sqlServerPermission;
   if (command.permissions.empty() || command.principals.empty())
     fail("missing SQL Server permissions or principals", DiagnosticCode::InvalidQueryShape);
   const bool revoke = q.kind == StatementKind::Revoke;
@@ -1267,7 +1267,7 @@ void Printer::ddl(const ModelStatement &q) {
     statement(q.source, 0, &*q.ddl);
     return;
   }
-  if (const auto &partition = q.sqlServerPartitionDdl) {
+  if (const auto &partition = q.ext().sqlServerPartitionDdl) {
     if (!mssql() || targetExtension != SqlExtension::None ||
         !dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile)
       fail("partition functions and schemes require native SQL Server storage semantics");
@@ -1326,11 +1326,11 @@ void Printer::ddl(const ModelStatement &q) {
     duckDbMacro(q, *q.ddl);
     return;
   }
-  if (q.sqlServerTriggerMode) {
+  if (q.ext().sqlServerTriggerMode) {
     if (!mssql() || targetExtension != SqlExtension::None ||
         !dialectPrinterTraits(program.sourceProfile()).isExactSqlServerProfile)
       fail("trigger control requires native Transact-SQL");
-    const auto &mode = *q.sqlServerTriggerMode;
+    const auto &mode = *q.ext().sqlServerTriggerMode;
     put(mode.enabled ? "ENABLE TRIGGER " : "DISABLE TRIGGER ");
     if (mode.names.empty()) put("ALL");
     else separated(mode.names, [&](const auto &trigger) { name(trigger); });
@@ -1342,8 +1342,8 @@ void Printer::ddl(const ModelStatement &q) {
     }
     return;
   }
-  if (q.oracleRoutineAlter) {
-    const auto &alter = *q.oracleRoutineAlter;
+  if (q.ext().oracleRoutineAlter) {
+    const auto &alter = *q.ext().oracleRoutineAlter;
     const bool dmTrigger = program.sourceExtension == SqlExtension::Dameng && alter.object == OracleRoutineObject::Trigger;
     if (!oracle() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Oracle) || program.sourceExtension != targetExtension ||
         (program.sourceExtension != SqlExtension::None && !dmTrigger))

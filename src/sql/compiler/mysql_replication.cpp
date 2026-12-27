@@ -124,7 +124,7 @@ ModelStatement Parser::mySqlReplicationStatement() {
   ModelStatement result;
   result.kind = StatementKind::MySqlReplication;
   auto command = std::make_shared<MySqlReplication>();
-  result.mySqlReplication = command;
+  result.mutExt().mySqlReplication = command;
   if (nameCompletionProbe_) nameCompletionProbe_->mySqlReplication = true;
   const auto choices = [&](std::initializer_list<std::string_view> words) {
     if (completionNameAhead())

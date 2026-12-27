@@ -1406,7 +1406,7 @@ void TypeInferenceEngine::inferCallExpression(
         }
       }
       const bool h2 = dialectTypeTraits(c.dialect).usesUtf16CharLength;
-      if (q.h2ActiveMode == SqlExtension::H2Oracle && name == "HEXTORAW" && operands.size() == 1) {
+      if (q.ext().h2ActiveMode == SqlExtension::H2Oracle && name == "HEXTORAW" && operands.size() == 1) {
         type.family = TypeFamily::VarBinary;
         type.lengthUnit = LengthUnit::Bytes;
         type.nullability = child(0).nullability;
@@ -1429,7 +1429,7 @@ void TypeInferenceEngine::inferCallExpression(
           type.timeZone=(pg && (name=="NOW" || name=="CURRENT_TIMESTAMP")) || (ora && (name=="SYSTIMESTAMP" || name=="CURRENT_TIMESTAMP"))?TimeZoneKind::With:TimeZoneKind::Without;
           if (dialectTypeTraits(c.dialect).usesZeroDefaultTimestampPrecision && (name == "CURRENT_TIMESTAMP" || name == "SYSTIMESTAMP"))
             type.timeZone = TimeZoneKind::With;
-          if (q.h2ActiveMode == SqlExtension::H2Oracle) {
+          if (q.ext().h2ActiveMode == SqlExtension::H2Oracle) {
             if (name == "SYSDATE") type.precision = 0;
             if (name == "SYSTIMESTAMP") {
               if (e.operands.empty()) type.precision = 6;
@@ -1656,7 +1656,7 @@ void TypeInferenceEngine::inferCallExpression(
         else results.push_back(categoryType(ValueType::Null, Nullability::Nullable));
         type = commonResult(results, e.origin);
         if (q.context.edbCompatibility) e.type = valueCategory(type);
-      } else if ((pg || (q.h2ActiveMode && supportsH2ModeFeature(*q.h2ActiveMode, H2ModeFeature::IgnoreNullExtremes))) &&
+      } else if ((pg || (q.ext().h2ActiveMode && supportsH2ModeFeature(*q.ext().h2ActiveMode, H2ModeFeature::IgnoreNullExtremes))) &&
                  extremumName(name)) {
         if (pg && c.options.extension == SqlExtension::None) checkPostgresExtremum(q, e, operands);
         type = commonResult(operands, e.origin);

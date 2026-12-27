@@ -200,12 +200,12 @@ ModelStatement Parser::postgresExtensionStatement() {
     }
   }
   edit->origin.end = previous().range.end;
-  statement.postgresExtension = std::move(edit);
+  statement.mutExt().postgresExtension = std::move(edit);
   return statement;
 }
 
 void validatePostgresExtension(Compilation &c, const ModelStatement &statement, const CatalogSnapshot *catalog) {
-  const auto &edit = *statement.postgresExtension;
+  const auto &edit = *statement.ext().postgresExtension;
   if (edit.version && edit.version->empty())
     c.report(DiagnosticCode::InvalidQueryShape, edit.origin, "PostgreSQL extension version cannot be empty");
   if (!edit.member) return;

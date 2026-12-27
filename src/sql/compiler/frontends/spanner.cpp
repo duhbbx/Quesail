@@ -703,7 +703,7 @@ std::optional<ModelStatement> Parser::spannerChangeStreamStatement() {
   stream->origin = {begin, previous().range.end};
   ModelStatement statement;
   statement.kind = StatementKind::SpannerChangeStream;
-  statement.spannerChangeStream = std::move(stream);
+  statement.mutExt().spannerChangeStream = std::move(stream);
   return statement;
 }
 
@@ -1476,7 +1476,7 @@ void validateSpannerViewQuery(Compilation &c, ModelStatement &view) {
     entry.relation.projectedColumns.assign(entry.projected.begin(), entry.projected.end());
     collected->push_back(std::move(entry.relation));
   }
-  view.spannerViewReferences = std::move(collected);
+  view.mutExt().spannerViewReferences = std::move(collected);
 
   auto *output = &c.model.queries.at(view.source - 1);
   while (output->setOperation) output = &c.model.queries.at(output->setOperation->left - 1);

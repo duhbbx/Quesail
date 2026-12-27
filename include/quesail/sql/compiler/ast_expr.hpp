@@ -299,12 +299,12 @@ struct MySqlQueryGroup {
 };
 template<class Query> QueryId mySqlRowLockInput(const Query &query) {
   if (query.setOperation) return query.setOperation->right;
-  if (query.mySqlQueryGroup && query.tables.size() == 1) return query.tables.front().query;
+  if (query.ext().mySqlQueryGroup && query.tables.size() == 1) return query.tables.front().query;
   return 0;
 }
 template<class Query> std::size_t mySqlRowLockSuffixCount(const Query &query) {
   if (query.setOperation) return query.setOperation->mySqlTrailingRowLocks;
-  return query.mySqlQueryGroup ? query.mySqlQueryGroup->trailingRowLocks : 0;
+  return query.ext().mySqlQueryGroup ? query.ext().mySqlQueryGroup->trailingRowLocks : 0;
 }
 enum class TableInheritance { Default, Only, IncludeDescendants };
 template<class Name, class Qualified> struct BasicJsonTable;

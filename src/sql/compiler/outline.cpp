@@ -173,8 +173,8 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
     if (const auto *nested = modelQueryAt(parsed, id))
       syntax(parent, parsed, *nested, shift, depth + 1, skippedLocks);
   };
-  if (sql.mysqlExplain && sql.mysqlExplain->olap) {
-    const auto &plan = *sql.mysqlExplain->olap;
+  if (sql.ext().mysqlExplain && sql.ext().mysqlExplain->olap) {
+    const auto &plan = *sql.ext().mysqlExplain->olap;
     if (const auto *option = detail::olapExplainOption(plan.mode)) {
       std::string label = "EXPLAIN ";
       label += option->word;
@@ -183,8 +183,8 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
       child(std::move(label), plan.prefix);
     }
   }
-  if (sql.dorisIndexPolicy) {
-    const auto &policy = *sql.dorisIndexPolicy;
+  if (sql.ext().dorisIndexPolicy) {
+    const auto &policy = *sql.ext().dorisIndexPolicy;
     child(withName(detail::dorisPolicyKeyword(policy.listing), policy.name),
           {policy.kindRange.begin, policy.nameRange.end});
     for (std::size_t i = 0; i < policy.properties.size() && i < policy.propertyRanges.size(); ++i) {
@@ -192,8 +192,8 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
       child(policy.properties[i].first, policy.propertyRanges[i]);
     }
   }
-  if (sql.dorisIndexBuild) {
-    const auto &build = *sql.dorisIndexBuild;
+  if (sql.ext().dorisIndexBuild) {
+    const auto &build = *sql.ext().dorisIndexBuild;
     if (build.index) child(withName("INDEX", *build.index), build.indexRange);
     child(withName("ON", joinedName(build.table)), build.tableRange);
     for (const auto &partition : build.partitions) {
@@ -205,8 +205,8 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
       child(withName("JOB", std::to_string(job.id)), job.origin);
     }
   }
-  if (sql.olapRefresh) {
-    const auto &refresh = *sql.olapRefresh;
+  if (sql.ext().olapRefresh) {
+    const auto &refresh = *sql.ext().olapRefresh;
     if (!refresh.target.empty())
       child(withName(olapRefreshObjectName(refresh.kind), joinedName(refresh.target)),
             findQualifiedRange(parsed.tokens, refresh.target, refresh.origin.begin, refresh.origin.end, refresh.origin));
@@ -217,9 +217,9 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
       child(withName("PARTITION", partition.value), partition.origin);
     }
   }
-  if (sql.olapNamespace) {
-    if (sql.olapNamespace->catalog)
-      child(withName("CATALOG", *sql.olapNamespace->catalog), sql.olapNamespace->catalogRange);
+  if (sql.ext().olapNamespace) {
+    if (sql.ext().olapNamespace->catalog)
+      child(withName("CATALOG", *sql.ext().olapNamespace->catalog), sql.ext().olapNamespace->catalogRange);
     if (sql.useSchema)
       child(withName("DATABASE", *sql.useSchema),
             findQualifiedRange(parsed.tokens, {*sql.useSchema}, sql.origin.begin, sql.origin.end, sql.origin));
@@ -250,8 +250,8 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
       child(withName("DATABASE", *show.database),
             findQualifiedRange(parsed.tokens, {*show.database}, sql.origin.begin, sql.origin.end, sql.origin));
   }
-  if (sql.sqlServerPartitionDdl) {
-    const auto &partition = *sql.sqlServerPartitionDdl;
+  if (sql.ext().sqlServerPartitionDdl) {
+    const auto &partition = *sql.ext().sqlServerPartitionDdl;
     child(withName("PARTITION", partition.name), partition.origin);
   }
   if (sql.ddl) {
@@ -443,8 +443,8 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
       }
   }
   std::unordered_set<QueryId> included;
-  if (sql.sqliteMaintenance) {
-    const auto &operation = *sql.sqliteMaintenance;
+  if (sql.ext().sqliteMaintenance) {
+    const auto &operation = *sql.ext().sqliteMaintenance;
     if (!operation.target.empty()) child(joinedName(operation.target), operation.targetRange);
     if (operation.filename) child("INTO", modelExprRange(sql, operation.filename));
   }
@@ -476,18 +476,18 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
       const auto end = last->rowLocks.size() - outerLocks;
       for (auto i = end - tailLocks; i < end; ++i) addLock(last->rowLocks[i]);
     }
-  } else if (!sql.setOperation && !sql.mySqlQueryGroup) {
+  } else if (!sql.setOperation && !sql.ext().mySqlQueryGroup) {
     for (std::size_t i = 0; i + outerLocks < sql.rowLocks.size(); ++i)
       addLock(sql.rowLocks[i]);
   }
-  if (sql.mysqlSelectInto) child("INTO", sql.mysqlSelectInto->origin);
-  if (sql.mysqlFileOutput)
-    child(sql.mysqlFileOutput->dumpFile ? "INTO DUMPFILE" : "INTO OUTFILE", sql.mysqlFileOutput->origin);
+  if (sql.ext().mysqlSelectInto) child("INTO", sql.ext().mysqlSelectInto->origin);
+  if (sql.ext().mysqlFileOutput)
+    child(sql.ext().mysqlFileOutput->dumpFile ? "INTO DUMPFILE" : "INTO OUTFILE", sql.ext().mysqlFileOutput->origin);
   if (!sql.distinctOn.empty())
     child("DISTINCT ON", {modelExprRange(sql, sql.distinctOn.front()).begin,
                           modelExprRange(sql, sql.distinctOn.back()).end});
-  if (sql.sqlServerOutput)
-    child("FOR " + std::string(sqlServerOutputName(sql.sqlServerOutput->mode)), sql.sqlServerOutput->origin);
+  if (sql.ext().sqlServerOutput)
+    child("FOR " + std::string(sqlServerOutputName(sql.ext().sqlServerOutput->mode)), sql.ext().sqlServerOutput->origin);
   if (sql.hierarchy) {
     const auto &tree = *sql.hierarchy;
     if (tree.startWith) child("START WITH", tree.startWithRange);
@@ -514,10 +514,10 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
     }
     child(std::move(label), branch.origin);
   }
-  if (sql.oracleErrorLogging) child("LOG ERRORS", sql.oracleErrorLogging->origin);
-  if (sql.db2MergeElseIgnore) child("ELSE IGNORE", *sql.db2MergeElseIgnore);
-  if (sql.postgresReturning) child("RETURNING", sql.postgresReturning->origin);
-  if (sql.cockroachReturningNothing) child("RETURNING NOTHING", *sql.cockroachReturningNothing);
+  if (sql.ext().oracleErrorLogging) child("LOG ERRORS", sql.ext().oracleErrorLogging->origin);
+  if (sql.ext().db2MergeElseIgnore) child("ELSE IGNORE", *sql.ext().db2MergeElseIgnore);
+  if (sql.ext().postgresReturning) child("RETURNING", sql.ext().postgresReturning->origin);
+  if (sql.ext().cockroachReturningNothing) child("RETURNING NOTHING", *sql.ext().cockroachReturningNothing);
   const auto addPartitions = [&](Node &parent, const auto &definitions) {
     for (const auto &part : definitions) {
       auto *entry = add(parent.children, withName("PARTITION", part.name),
@@ -551,7 +551,7 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
     }
   }
   for (const auto &table : sql.tables) {
-    if (sql.mySqlQueryGroup) {
+    if (sql.ext().mySqlQueryGroup) {
       if (auto *entry = child("Parenthesized query", table.sourceRange)) {
         included.insert(table.query);
         query(*entry, table.query, outerLocks + tailLocks);
@@ -584,33 +584,33 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
     if (!sub) return;
     if (auto *entry = child(std::move(label), sub->origin)) query(*entry, id, skippedLocks);
   };
-  if (sql.oracleSession)
-    for (const auto &setting : *sql.oracleSession)
+  if (sql.ext().oracleSession)
+    for (const auto &setting : *sql.ext().oracleSession)
       child(setting.parameter, setting.origin);
-  if (sql.db2Schema)
-    child(sql.db2Schema->value, sql.db2Schema->origin);
-  if (sql.db2SetPath)
-    for (const auto &term : sql.db2SetPath->terms)
+  if (sql.ext().db2Schema)
+    child(sql.ext().db2Schema->value, sql.ext().db2Schema->origin);
+  if (sql.ext().db2SetPath)
+    for (const auto &term : sql.ext().db2SetPath->terms)
       child(excerpt(shifted(term.origin, shift)), term.origin);
-  if (sql.postgresRuntimeSetting && sql.postgresRuntimeSetting->system) {
-    const auto &setting = *sql.postgresRuntimeSetting;
+  if (sql.ext().postgresRuntimeSetting && sql.ext().postgresRuntimeSetting->system) {
+    const auto &setting = *sql.ext().postgresRuntimeSetting;
     const auto &system = *setting.system;
     if (system.cluster) child("FOR CLUSTER", *system.cluster);
     if (system.reload) child("RELOAD", *system.reload);
     if (system.force) child("FORCE", *system.force);
     child(setting.form == PgSettingForm::All ? "ALL" : joinedName(setting.parameter), setting.parameterOrigin);
   }
-  if (sql.db2SetIsolation)
-    child(sql.db2SetIsolation->level ? std::string(db2IsolationName(*sql.db2SetIsolation->level)) : "RESET",
-          sql.db2SetIsolation->origin);
-  if (sql.db2SetLockTimeout)
-    child(excerpt(shifted(sql.db2SetLockTimeout->origin, shift)), sql.db2SetLockTimeout->origin);
-  if (sql.firebirdSession)
-    child(excerpt(shifted(sql.firebirdSession->origin, shift)), sql.firebirdSession->origin);
-  if (sql.exasolSkyline) child("PREFERRING", sql.exasolSkyline->origin);
-  if (sql.db2BusinessPortion) child("FOR PORTION OF BUSINESS_TIME", sql.db2BusinessPortion->origin);
-  if (sql.db2WriteIsolation && sql.db2WriteIsolation->level)
-    child("WITH " + std::string(db2IsolationName(*sql.db2WriteIsolation->level)), sql.db2WriteIsolation->origin);
+  if (sql.ext().db2SetIsolation)
+    child(sql.ext().db2SetIsolation->level ? std::string(db2IsolationName(*sql.ext().db2SetIsolation->level)) : "RESET",
+          sql.ext().db2SetIsolation->origin);
+  if (sql.ext().db2SetLockTimeout)
+    child(excerpt(shifted(sql.ext().db2SetLockTimeout->origin, shift)), sql.ext().db2SetLockTimeout->origin);
+  if (sql.ext().firebirdSession)
+    child(excerpt(shifted(sql.ext().firebirdSession->origin, shift)), sql.ext().firebirdSession->origin);
+  if (sql.ext().exasolSkyline) child("PREFERRING", sql.ext().exasolSkyline->origin);
+  if (sql.ext().db2BusinessPortion) child("FOR PORTION OF BUSINESS_TIME", sql.ext().db2BusinessPortion->origin);
+  if (sql.ext().db2WriteIsolation && sql.ext().db2WriteIsolation->level)
+    child("WITH " + std::string(db2IsolationName(*sql.ext().db2WriteIsolation->level)), sql.ext().db2WriteIsolation->origin);
   if (sql.transaction && sql.transaction->action == TransactionAction::OracleSet)
     child("SET TRANSACTION options", sql.transaction->oracleOptionsRange);
   if (sql.transaction && sql.transaction->cockroachTimestamp)
@@ -619,15 +619,15 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
     child("AS OF SYSTEM TIME", modelExprRange(sql, sql.systemTime));
   if (sql.transaction && sql.transaction->tiDbSnapshot)
     child("AS OF TIMESTAMP", sql.transaction->tiDbSnapshot->origin);
-  if (sql.currentOf) {
-    const auto &cursor = *sql.currentOf;
+  if (sql.ext().currentOf) {
+    const auto &cursor = *sql.ext().currentOf;
     child(withName(cursor.kind == CursorReferenceKind::Global ? "CURRENT OF GLOBAL" : "CURRENT OF", cursor.name),
           cursor.origin);
   }
   if (sql.ddl && sql.ddl->snowflakeClone)
     child(withName("CLONE", joinedName(sql.ddl->snowflakeClone->source)), sql.ddl->snowflakeClone->origin);
-  if (sql.source && (sql.h2Explain || sql.db2Explain || sql.postgresExplain || sql.mysqlExplain || sql.tiDbExplain ||
-                     sql.cockroachExplain || sql.postgresCursor || sql.sqlServerCursor ||
+  if (sql.source && (sql.ext().h2Explain || sql.ext().db2Explain || sql.ext().postgresExplain || sql.ext().mysqlExplain || sql.ext().tiDbExplain ||
+                     sql.ext().cockroachExplain || sql.ext().postgresCursor || sql.ext().sqlServerCursor ||
                      (sql.prepared && sql.prepared->action == PreparedAction::Prepare))) {
     const auto *nested = modelQueryAt(parsed, sql.source);
     if (nested) {
@@ -645,9 +645,9 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
 
   // Follow expression references without publishing a node for every literal.
   std::vector<ExprId> expressions{sql.where, sql.having, sql.mergeOn};
-  if (sql.exasolSkyline) {
-    for (const auto &term : sql.exasolSkyline->terms) expressions.push_back(term.expression);
-    expressions.insert(expressions.end(), sql.exasolSkyline->partitionBy.begin(), sql.exasolSkyline->partitionBy.end());
+  if (sql.ext().exasolSkyline) {
+    for (const auto &term : sql.ext().exasolSkyline->terms) expressions.push_back(term.expression);
+    expressions.insert(expressions.end(), sql.ext().exasolSkyline->partitionBy.begin(), sql.ext().exasolSkyline->partitionBy.end());
   }
   if (sql.hierarchy) {
     expressions.push_back(sql.hierarchy->startWith);
@@ -673,7 +673,7 @@ void outline_detail::OutlineBuilder::syntax(Node &root, const Compilation &parse
     expressions.push_back(arm.where);
     for (const auto &assignment : arm.assignments) expressions.push_back(assignment.value);
   }
-  if (sql.oracleErrorLogging) expressions.push_back(sql.oracleErrorLogging->tag);
+  if (sql.ext().oracleErrorLogging) expressions.push_back(sql.ext().oracleErrorLogging->tag);
   for (const auto &branch : sql.mergeClauses) {
     expressions.push_back(branch.condition);
     expressions.push_back(branch.deleteWhere);
@@ -701,16 +701,16 @@ namespace {
 std::string statementName(const Compilation &parsed,
                           const ModelStatement &stmt,
                           const std::string &verb) {
-  if (stmt.informixDatabaseSession) {
-    const auto &session = *stmt.informixDatabaseSession;
+  if (stmt.ext().informixDatabaseSession) {
+    const auto &session = *stmt.ext().informixDatabaseSession;
     if (session.close) return "CLOSE DATABASE";
     return withName("DATABASE", session.database + (session.server.empty() ? "" : "@" + session.server));
   }
-  if (stmt.postgresEventTrigger)
-    return withName(verb + " EVENT TRIGGER", sourceIdentifierAt(parsed, stmt.postgresEventTrigger->name, stmt.origin));
-  if (stmt.postgresForeignData) {
+  if (stmt.ext().postgresEventTrigger)
+    return withName(verb + " EVENT TRIGGER", sourceIdentifierAt(parsed, stmt.ext().postgresEventTrigger->name, stmt.origin));
+  if (stmt.ext().postgresForeignData) {
     using Object = PgForeignDataObject;
-    const auto &command = *stmt.postgresForeignData;
+    const auto &command = *stmt.ext().postgresForeignData;
     const auto type = command.object == Object::Schema ? "FOREIGN SCHEMA" :
         command.object == Object::Server ? "SERVER" :
         command.object == Object::UserMapping ? "USER MAPPING" : "FOREIGN DATA WRAPPER";
@@ -720,21 +720,21 @@ std::string statementName(const Compilation &parsed,
   if (stmt.ddl)
     return withName(verb + (stmt.ddl->postgresForeignTable ? " FOREIGN " : " ") + asciiUpper(objectKindName(stmt.ddl->object)),
                     sourceQualifiedAt(parsed, stmt.ddl->name, stmt.origin));
-  if (stmt.oracleCloseLink) return withName("ALTER SESSION CLOSE DATABASE LINK", stmt.oracleCloseLink->name);
-  if (stmt.oracleDatabaseLink) return withName(verb + " DATABASE LINK", stmt.oracleDatabaseLink->name);
+  if (stmt.ext().oracleCloseLink) return withName("ALTER SESSION CLOSE DATABASE LINK", stmt.ext().oracleCloseLink->name);
+  if (stmt.ext().oracleDatabaseLink) return withName(verb + " DATABASE LINK", stmt.ext().oracleDatabaseLink->name);
   if (stmt.trigger) return withName(verb + " TRIGGER", sourceQualifiedAt(parsed, stmt.trigger->name, stmt.origin));
   if (stmt.package) return withName(verb + " PACKAGE", sourceQualifiedAt(parsed, stmt.package->name, stmt.origin));
-  if (stmt.spannerChangeStream)
-    return withName(verb + " CHANGE STREAM", sourceQualifiedAt(parsed, stmt.spannerChangeStream->name, stmt.origin));
-  if (stmt.sqliteMaintenance)
-    return withName(sqliteMaintenanceName(stmt.sqliteMaintenance->action),
-                    sourceQualifiedAt(parsed, stmt.sqliteMaintenance->target, stmt.origin));
-  if (stmt.postgresRuntimeSetting && stmt.postgresRuntimeSetting->system)
-    return stmt.postgresRuntimeSetting->action == PgSettingAction::Reset ? "ALTER SYSTEM RESET" : "ALTER SYSTEM SET";
-  if (stmt.sqlServerCursor)
-    return withName(verb, sourceIdentifierAt(parsed, stmt.sqlServerCursor->name, stmt.origin));
-  if (stmt.postgresCursor) {
-    const auto &cursor = *stmt.postgresCursor;
+  if (stmt.ext().spannerChangeStream)
+    return withName(verb + " CHANGE STREAM", sourceQualifiedAt(parsed, stmt.ext().spannerChangeStream->name, stmt.origin));
+  if (stmt.ext().sqliteMaintenance)
+    return withName(sqliteMaintenanceName(stmt.ext().sqliteMaintenance->action),
+                    sourceQualifiedAt(parsed, stmt.ext().sqliteMaintenance->target, stmt.origin));
+  if (stmt.ext().postgresRuntimeSetting && stmt.ext().postgresRuntimeSetting->system)
+    return stmt.ext().postgresRuntimeSetting->action == PgSettingAction::Reset ? "ALTER SYSTEM RESET" : "ALTER SYSTEM SET";
+  if (stmt.ext().sqlServerCursor)
+    return withName(verb, sourceIdentifierAt(parsed, stmt.ext().sqlServerCursor->name, stmt.origin));
+  if (stmt.ext().postgresCursor) {
+    const auto &cursor = *stmt.ext().postgresCursor;
     if (cursor.action == PgCursorAction::Close && cursor.all) return "CLOSE ALL";
     return withName(verb, sourceIdentifierAt(parsed, cursor.name, stmt.origin));
   }
@@ -745,11 +745,11 @@ std::string statementName(const Compilation &parsed,
     return withName(label, sourceIdentifierAt(parsed, stmt.prepared->name, stmt.origin));
   }
   if (stmt.target)
-    return withName(stmt.cockroachUpsert ? "UPSERT" : statementKindName(stmt.kind),
+    return withName(stmt.ext().cockroachUpsert ? "UPSERT" : statementKindName(stmt.kind),
                     sourceQualifiedAt(parsed, stmt.target->name, stmt.origin));
   if (!stmt.routine.empty()) {
     auto routine = sourceQualifiedAt(parsed, stmt.routine, stmt.origin);
-    if (stmt.oracleRoutineLink) routine += "@" + stmt.oracleRoutineLink->name;
+    if (stmt.ext().oracleRoutineLink) routine += "@" + stmt.ext().oracleRoutineLink->name;
     return withName(verb, routine);
   }
   return stmt.kind == StatementKind::Select ? verb : statementKindName(stmt.kind);

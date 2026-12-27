@@ -126,7 +126,7 @@ std::optional<ModelStatement> DrillParser::dialectStatement() {
       cstRecorder_->recordSpan(cst::SyntaxKind::DrillCommandStatement, quoting->command.origin);
     ModelStatement result;
     result.kind = StatementKind::DrillCommand;
-    auto &command = result.drillCommand.emplace();
+    auto &command = result.mutExt().drillCommand.emplace();
     command.kind = DrillCommandKind::Quoting;
     command.origin = quoting->command.origin;
     command.quoting = std::move(quoting->command);
@@ -136,7 +136,7 @@ std::optional<ModelStatement> DrillParser::dialectStatement() {
     return {};
   ModelStatement result;
   result.kind = StatementKind::DrillCommand;
-  auto &command = result.drillCommand.emplace();
+  auto &command = result.mutExt().drillCommand.emplace();
   command.origin.begin = current().range.begin;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::DrillCommandStatement, command.origin.begin);
   if (eat("USE")) {
@@ -191,7 +191,6 @@ ModelTable DrillParser::dialectRowSource() {
         const auto keyRange = current().range;
         if (at("TYPE") || at("SCHEMA")) {
           // File options admit these contextual names without identifier quotes.
-          context_.identifierRanges.push_back(keyRange);
           option.name = take().value;
         } else {
           option.name = namePart().text;

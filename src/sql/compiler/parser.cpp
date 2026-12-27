@@ -220,7 +220,6 @@ NamePart Parser::namePart(bool qualified) {
     fail("expected identifier (quote reserved names)", DiagnosticCode::ExpectedToken, "identifier");
   }
   auto token = take();
-  context_.identifierRanges.push_back(token.range);
   if (context_.options.extension == SqlExtension::Yellowbrick && token.value.size() > 128) {
     std::size_t boundary = 128;
     while ((static_cast<unsigned char>(token.value[boundary]) & 0xc0) == 0x80) --boundary;
@@ -292,7 +291,6 @@ QualifiedName Parser::qualifiedName(bool allowStar, NameCompletionKind kind, boo
       }
       if (local && local->oracleCollection) {
         const auto method = take();
-        context_.identifierRanges.push_back(method.range);
         name.push_back({method.value, false, method.range});
         break;
       }
@@ -463,7 +461,6 @@ QualifiedName Parser::collationName() {
   }
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) && at("BINARY")) {
     const auto token = take();
-    context_.identifierRanges.push_back(token.range);
     return {{token.value, false, token.range}};
   }
   return {namePart()};
@@ -1627,7 +1624,7 @@ ExprId Parser::primary() {
   if (nameToken() || mysqlKeywordCall || postgresFunction || sqlServerKeywordFunction || oracleKeywordCall) {
     QualifiedName name;
     if(sqlServerKeywordFunction || oracleKeywordCall) {
-      const auto part=take();context_.identifierRanges.push_back(part.range);
+      const auto part=take();
       name.push_back({part.value,false,part.range});
     }
     else if(mysqlKeywordCall) {const auto part=take();name.push_back({asciiUpper(part.value),false,part.range});}
@@ -2426,12 +2423,12 @@ void Parser::parse() {
           fail("SQL Server CREATE SCHEMA elements require a nested definition model",DiagnosticCode::UnsupportedSyntax);
         batchExclusive=true;
       }
-      if (parsed.sqlServerSet && context_.options.extension != SqlExtension::Babelfish)
-        quotedIdentifier = detail::sqlServerQuotedIdentifierChange(*parsed.sqlServerSet)
+      if (parsed.ext().sqlServerSet && context_.options.extension != SqlExtension::Babelfish)
+        quotedIdentifier = detail::sqlServerQuotedIdentifierChange(*parsed.ext().sqlServerSet)
                                .value_or(quotedIdentifier);
       if (dialectParserTraits(context_.dialect).hasH2ParserRules) {
-        parsed.h2ActiveMode = context_.options.extension;
-        if (parsed.h2SetMode) context_.options.extension = parsed.h2SetMode->extension;
+        parsed.mutExt().h2ActiveMode = context_.options.extension;
+        if (parsed.ext().h2SetMode) context_.options.extension = parsed.ext().h2SetMode->extension;
       }
       afterStatementParsed(parsed);
       if (!parsed.recovered)

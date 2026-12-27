@@ -2,8 +2,10 @@
 // Copyright (c) 2026 Quesail Contributors
 
 #include "quesail/sql/compiler/incremental.hpp"
+#include "quesail/sql/compiler/incremental_script_cache.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
+#include <chrono>
 #include <cstdlib>
 #include <iostream>
 #include <string>
@@ -702,6 +704,71 @@ void testThousandStatementScriptAndMultiClauseReuse() {
   }
 }
 
+void testIncrementalScriptContextSnapshotCache() {
+  quesail::sql::compiler::IncrementalScriptSession session;
+  const std::string base =
+      "CREATE TABLE t_users (id INT PRIMARY KEY, name TEXT);\n"
+      "ALTER TABLE t_users ADD COLUMN email TEXT;\n"
+      "INSERT INTO t_users (id, name, email) VALUES (1, 'a', 'a@x.com');\n"
+      "SELECT id, email FROM t_users WHERE id = 1;\n";
+  const auto r1 = session.analyze(Dialect::PostgreSQL, base);
+  const auto ref1 = checkSqlScript(Dialect::PostgreSQL, base);
+  BLK_REQUIRE(r1.stats.totalStatements == 4);
+  BLK_REQUIRE(r1.stats.reusedStatements == 0);
+  BLK_REQUIRE(r1.stats.analyzedStatements == 4);
+  BLK_REQUIRE(r1.result.ok() == ref1.ok());
+
+  // Edit tail statement to reference a missing column; prefix 3 statements are reused.
+  const std::string badTail =
+      "CREATE TABLE t_users (id INT PRIMARY KEY, name TEXT);\n"
+      "ALTER TABLE t_users ADD COLUMN email TEXT;\n"
+      "INSERT INTO t_users (id, name, email) VALUES (1, 'a', 'a@x.com');\n"
+      "SELECT id, missing_col FROM t_users WHERE id = 1;\n";
+  const auto r2 = session.analyze(Dialect::PostgreSQL, badTail);
+  const auto ref2 = checkSqlScript(Dialect::PostgreSQL, badTail);
+  BLK_REQUIRE(r2.stats.reusedStatements == 3);
+  BLK_REQUIRE(r2.stats.analyzedStatements == 1);
+  BLK_REQUIRE(!r2.result.ok() && !ref2.ok());
+
+  // Edit middle statement (DROP TABLE) invalidating only statements from index 2 onward.
+  const std::string dropMid =
+      "CREATE TABLE t_users (id INT PRIMARY KEY, name TEXT);\n"
+      "ALTER TABLE t_users ADD COLUMN email TEXT;\n"
+      "DROP TABLE t_users;\n"
+      "SELECT id, email FROM t_users WHERE id = 1;\n";
+  const auto r3 = session.analyze(Dialect::PostgreSQL, dropMid);
+  const auto ref3 = checkSqlScript(Dialect::PostgreSQL, dropMid);
+  BLK_REQUIRE(r3.stats.reusedStatements == 2);
+  BLK_REQUIRE(r3.stats.analyzedStatements == 2);
+  BLK_REQUIRE(!r3.result.ok() && !ref3.ok());
+
+  // 100-statement DDL+DML script tail edit benchmark (< 2 ms, 99 reused, 1 analyzed).
+  std::string script100;
+  script100.reserve(8192);
+  for (int i = 0; i < 49; ++i) {
+    script100 += "CREATE TABLE t_" + std::to_string(i) + " (id INT PRIMARY KEY, val INT);\n";
+    script100 += "INSERT INTO t_" + std::to_string(i) + " (id, val) VALUES (1, 10);\n";
+  }
+  script100 += "CREATE TABLE t_last (id INT PRIMARY KEY, val INT);\n";
+  std::string script100A = script100 + "SELECT id, val FROM t_last WHERE id = 1;\n";
+  std::string script100B = script100 + "SELECT id, val FROM t_last WHERE val > 5;\n";
+  quesail::sql::compiler::IncrementalScriptSession benchSession;
+  const auto warm = benchSession.analyze(Dialect::PostgreSQL, script100A);
+  BLK_REQUIRE(warm.result.ok() && warm.stats.totalStatements == 100);
+  const auto t0 = std::chrono::steady_clock::now();
+  const auto inc = benchSession.analyze(Dialect::PostgreSQL, script100B);
+  const auto t1 = std::chrono::steady_clock::now();
+  const double elapsedMs =
+      std::chrono::duration<double, std::milli>(t1 - t0).count();
+  std::cout << "incremental_script_100_stmt_tail_edit_ms=" << elapsedMs
+            << " reused=" << inc.stats.reusedStatements
+            << " analyzed=" << inc.stats.analyzedStatements << "\n";
+  BLK_REQUIRE(inc.result.ok());
+  BLK_REQUIRE(inc.stats.reusedStatements == 99);
+  BLK_REQUIRE(inc.stats.analyzedStatements == 1);
+  BLK_REQUIRE(elapsedMs < 2.0);
+}
+
 } // namespace
 
 int main() {
@@ -715,6 +782,7 @@ int main() {
   testIncrementalCompileCacheIntegration();
   testTwoClauseIncrementalSplice();
   testThousandStatementScriptAndMultiClauseReuse();
+  testIncrementalScriptContextSnapshotCache();
   std::cout << "incremental_block_cst_test: all checks passed\n";
   return 0;
 }

@@ -24,7 +24,7 @@ std::optional<ModelStatement> Db2zParser::dialectStatement() {
   if (current().kind != TokenKind::End && !at(";")) fail("unexpected clause in Db2 for z/OS storage DDL");
   command->origin = {begin, previous().range.end};
 
-  statement.db2zStorage = std::move(command);
+  statement.mutExt().db2zStorage = std::move(command);
   return statement;
 }
 

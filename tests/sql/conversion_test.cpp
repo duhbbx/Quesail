@@ -255,7 +255,7 @@ void postgresSystemSettings() {
           dumpModel(*parsed).find("\"force\"") != std::string::npos,
           "PolarDB ALTER SYSTEM options were not represented in the AST and IR");
   const auto &statement = parsed->model.front();
-  const auto &scope = statement.postgresRuntimeSetting->system;
+  const auto &scope = statement.ext().postgresRuntimeSetting->system;
   require(scope && scope->cluster && scope->reload && scope->force &&
           parsed->source.slice(*scope->cluster) == "for cluster" &&
           statement.transactionEffect == TransactionEffect::ForbiddenInTransaction,
@@ -1132,9 +1132,9 @@ void sqlServerExecuteResultDefinitions() {
       "(([code name] NVARCHAR(24) COLLATE Latin1_General_CI_AS NOT NULL, qty INT NULL), "
       "AS OBJECT audit..logs, AS TYPE dbo.ledger, AS FOR XML);";
   const auto parsed = compile(ms, sql);
-  require(parsed->ok() && parsed->model.front().sqlServerExecute &&
-          parsed->model.front().sqlServerExecute->resultDefinitions, "EXECUTE result schema is absent");
-  const auto &sets = *parsed->model.front().sqlServerExecute->resultDefinitions;
+  require(parsed->ok() && parsed->model.front().ext().sqlServerExecute &&
+          parsed->model.front().ext().sqlServerExecute->resultDefinitions, "EXECUTE result schema is absent");
+  const auto &sets = *parsed->model.front().ext().sqlServerExecute->resultDefinitions;
   require(sets.size() == 4, "EXECUTE result sets lost their declared order");
   const auto &columns = std::get<std::vector<SqlServerResultColumn>>(sets[0].shape);
   require(columns.size() == 2 && columns[0].name == "code name" &&
@@ -1250,7 +1250,7 @@ void db2MergeEmission() {
           "Db2 MERGE lost native action metadata in the AST or IR");
   const auto &statement = original->model.at(original->model.roots.front() - 1);
   require(statement.mergeClauses.size() == 3 && statement.mergeClauses.front().db2Signal &&
-          statement.mergeClauses.front().db2Signal->message && statement.db2WriteIsolation,
+          statement.mergeClauses.front().db2Signal->message && statement.ext().db2WriteIsolation,
           "Db2 MERGE lost action order, SIGNAL expression or isolation");
   const auto replay = good(db2, db2, input);
   require(replay.sql.find("SIGNAL SQLSTATE '23I01' SET MESSAGE_TEXT") != std::string::npos &&
@@ -1329,7 +1329,7 @@ int main() {
           "ORDER BY item_id DESC LIMIT 2 OFFSET 1;";
       const auto replay = good(mysql, mysql, sql);
       const auto reparsed = compile(mysql, replay.sql);
-      require(reparsed->ok() && reparsed->model.front().mySqlQueryGroup &&
+      require(reparsed->ok() && reparsed->model.front().ext().mySqlQueryGroup &&
                   reparsed->model.front().tables.size() == 1 && reparsed->model.front().offset,
               "MySQL layered query generation dropped the independent outer tail");
       const auto &input = reparsed->model.at(reparsed->model.front().tables.front().query - 1);
@@ -1365,8 +1365,8 @@ int main() {
           "(WITH scope_rows AS (SELECT 2 AS visible) SELECT visible FROM scope_rows) ORDER BY visible;";
       const auto result = good(mysql, mysql, wrapped);
       const auto parsed = compile(mysql, result.sql);
-      require(parsed->ok() && parsed->model.front().mySqlQueryGroup &&
-                  !parsed->model.front().mySqlQueryGroup->layeredTail &&
+      require(parsed->ok() && parsed->model.front().ext().mySqlQueryGroup &&
+                  !parsed->model.front().ext().mySqlQueryGroup->layeredTail &&
                   parsed->model.front().tables.front().definition->columns.front().name == "visible" &&
                   parsed->model.at(parsed->model.front().tables.front().query - 1).ctes.size() == 1,
               "the nested WITH scope or its output disappeared during generation");
@@ -1384,8 +1384,8 @@ int main() {
                   replay.sql.find("LIMIT 1 INTO @chosen, @quantity FOR SHARE OF `w` NOWAIT") != std::string::npos,
               "MySQL layered generation moved a lock across its query tail or destination");
       const auto parsed = compile(mysql, replay.sql);
-      require(parsed->ok() && parsed->model.front().mySqlQueryGroup &&
-                  parsed->model.front().mySqlQueryGroup->trailingRowLocks == 1,
+      require(parsed->ok() && parsed->model.front().ext().mySqlQueryGroup &&
+                  parsed->model.front().ext().mySqlQueryGroup->trailingRowLocks == 1,
               "the grouped lock was not associated with the correct query tail");
       const auto &query = parsed->model.at(parsed->model.front().tables.front().query - 1);
       require(query.rowLocks.size() == 2, "both locks must bind to the original tables");
@@ -1432,10 +1432,10 @@ int main() {
           "@definitions = N'@in int = -9, @out int=0 OUTPUT', @out = @value OUTPUT, @in = DEFAULT;";
       const auto replay = good(engine, engine, source);
       const auto parsed = compile(engine, replay.sql);
-      require(parsed->ok() && parsed->model.front().sqlServerExecute &&
-                  parsed->model.front().sqlServerExecute->spExecuteSql,
+      require(parsed->ok() && parsed->model.front().ext().sqlServerExecute &&
+                  parsed->model.front().ext().sqlServerExecute->spExecuteSql,
               "sp_executesql lost its signature during generation");
-      const auto &system = *parsed->model.front().sqlServerExecute->spExecuteSql;
+      const auto &system = *parsed->model.front().ext().sqlServerExecute->spExecuteSql;
       require(system.parametersKnown && system.parameters.size() == 2 && system.parameters.front().hasDefault &&
                   system.bindings.size() == 2 && system.bindings[0].parameter == 1 &&
                   system.bindings[0].output && system.bindings[1].parameter == 0,
@@ -1457,7 +1457,7 @@ int main() {
           "SELECT 5 AS next_value', "
           "N'@input decimal(10,2)', @input=7;", language);
       require(described->ok(), "the valid dynamic batch did not compile");
-      const auto &batch = described->model.front().sqlServerExecute->embeddedBatch;
+      const auto &batch = described->model.front().ext().sqlServerExecute->embeddedBatch;
       require(batch && batch->advisories.empty() && batch->resultCountKnown && batch->resultSets.size() == 2,
               "the dynamic SQL description lost known result sets");
       const auto &first = batch->resultSets[0]->columns;
@@ -1479,9 +1479,9 @@ int main() {
               "the model did not publish dynamic result metadata");
       const auto uncertain = compile(engine,
           "EXEC (N'SELECT 1 AS known; EXEC dbo.runtime_command; SELECT 2 AS not_proven');", language);
-      require(uncertain->ok() && uncertain->model.front().sqlServerExecute->embeddedBatch &&
-                  !uncertain->model.front().sqlServerExecute->embeddedBatch->resultCountKnown &&
-                  uncertain->model.front().sqlServerExecute->embeddedBatch->resultSets.size() == 1,
+      require(uncertain->ok() && uncertain->model.front().ext().sqlServerExecute->embeddedBatch &&
+                  !uncertain->model.front().ext().sqlServerExecute->embeddedBatch->resultCountKnown &&
+                  uncertain->model.front().ext().sqlServerExecute->embeddedBatch->resultSets.size() == 1,
               "the model asserted later result sets across a runtime call");
     }
     {
@@ -1518,7 +1518,7 @@ int main() {
       require(described->ok() && described->model.roots.size() == 3 &&
                   replay.sql.find("PRIMARY KEY NONCLUSTERED ([id] DESC)") != std::string::npos,
               "SQL Server table type lost its ordered key during re-emission");
-      const auto &batch = described->model.queries.back().sqlServerExecute->embeddedBatch;
+      const auto &batch = described->model.queries.back().ext().sqlServerExecute->embeddedBatch;
       require(batch && batch->advisories.empty() && batch->resultSets.size() == 1 &&
                   batch->resultSets.front()->arityKnown,
               "dynamic SQL did not obtain the table parameter's columns");
@@ -1531,9 +1531,9 @@ int main() {
 
       const auto advisory = [&](std::string sql, std::string_view span, std::string_view message) {
         const auto checked = compile(engine, table + sql, language);
-        require(checked->ok() && checked->model.queries.back().sqlServerExecute->embeddedBatch,
+        require(checked->ok() && checked->model.queries.back().ext().sqlServerExecute->embeddedBatch,
                 "a dynamic SQL advisory must leave outer EXEC compilable");
-        const auto &issues = checked->model.queries.back().sqlServerExecute->embeddedBatch->advisories;
+        const auto &issues = checked->model.queries.back().ext().sqlServerExecute->embeddedBatch->advisories;
         require(issues.size() == 1 && issues.front().message.find(message) != std::string::npos &&
                     checked->source.slice(issues.front().range) == span,
                 "dynamic SQL table-type advisory did not map to the failing source range");
@@ -1546,8 +1546,8 @@ int main() {
                "AS TYPE dbo.LineList", "column count");
       const auto dropped = compile(engine, table + "DROP TYPE dbo.LineList; "
           "EXEC sys.sp_executesql N'SELECT * FROM @input;', N'@input dbo.LineList READONLY';", language);
-      require(dropped->ok() && dropped->model.queries.back().sqlServerExecute->embeddedBatch &&
-                  !dropped->model.queries.back().sqlServerExecute->embeddedBatch->resultSets.front()->arityKnown,
+      require(dropped->ok() && dropped->model.queries.back().ext().sqlServerExecute->embeddedBatch &&
+                  !dropped->model.queries.back().ext().sqlServerExecute->embeddedBatch->resultSets.front()->arityKnown,
               "DROP TYPE did not clear the prior row definition");
     }
     {
@@ -1574,10 +1574,10 @@ int main() {
         }
         const auto parsed = compile(Dialect::SQLServer,
             "EXEC sys.sp_executesql N'" + quoted + "', N'@flag int', @flag=1" + suffix, language);
-        require(parsed->ok() && parsed->model.front().sqlServerExecute &&
-                    parsed->model.front().sqlServerExecute->embeddedBatch,
+        require(parsed->ok() && parsed->model.front().ext().sqlServerExecute &&
+                    parsed->model.front().ext().sqlServerExecute->embeddedBatch,
                 "SQL Server control batch was not described");
-        return parsed->model.front().sqlServerExecute->embeddedBatch;
+        return parsed->model.front().ext().sqlServerExecute->embeddedBatch;
       };
       const auto aliases = describe("IF @flag=1 SELECT 1 AS first_name ELSE SELECT 2 AS second_name;");
       require(aliases->resultCountKnown && aliases->advisories.empty() && aliases->resultSets.size() == 1 &&
@@ -2482,7 +2482,7 @@ int main() {
           "RENAME USER 'writer'@'localhost' TO 'writer_new'@'localhost'; "
           "DROP USER IF EXISTS 'writer_new'@'localhost','reviewer'@'localhost'; DROP ROLE IF EXISTS reader;";
       const auto typed = compile(mysql, source);
-      require(typed->ok() && typed->model.queries.at(1).mySqlAccount &&
+      require(typed->ok() && typed->model.queries.at(1).ext().mySqlAccount &&
                   typed->model.queries.at(1).transactionEffect == TransactionEffect::ImplicitCommit,
               "MySQL accounts were not represented as typed administrative DDL");
       for (const auto &dump : {dumpAST(*typed), dumpModel(*typed)})
@@ -3281,11 +3281,11 @@ int main() {
       require(parsed->ok(), parsed->diagnostics.empty() ? "Oracle multi-table INSERT must parse"
                                                         : parsed->diagnostics.front().message.c_str());
       const auto &root = parsed->model.at(parsed->model.roots.front() - 1);
-      require(root.oracleMultiInsert && root.oracleMultiInsert->first &&
-              root.oracleMultiInsert->branches.size() == 2 &&
-              root.oracleMultiInsert->branches[1].fallback && root.source,
+      require(root.ext().oracleMultiInsert && root.ext().oracleMultiInsert->first &&
+              root.ext().oracleMultiInsert->branches.size() == 2 &&
+              root.ext().oracleMultiInsert->branches[1].fallback && root.source,
               "conditional INSERT lowering must retain branches and source");
-      const auto &target = root.oracleMultiInsert->branches.front().targets.front();
+      const auto &target = root.ext().oracleMultiInsert->branches.front().targets.front();
       const auto &value = root.expressions.at(target.values.front());
       require(value.binding && value.name.front() == "ORDER_KEY", "VALUES must bind to the source projection");
       const auto generated = convertSql(ora, ora, sql);
@@ -3299,7 +3299,7 @@ int main() {
       const auto parsed = compileRoutine(pg, code);
       require(parsed.ok() && std::any_of(parsed.model.nodes.begin(), parsed.model.nodes.end(),
           [](const auto &node) {
-            return !node.code.empty() && node.code.front().currentOf && node.code.front().currentOf->localSymbol;
+            return !node.code.empty() && node.code.front().ext().currentOf && node.code.front().ext().currentOf->localSymbol;
           }), "PL/pgSQL positioned cursor must bind to its refcursor variable");
       const auto generated = convertSql(pg, pg, code);
       require(generated.ok() && generated.sql.find("work_cursor") == std::string::npos &&
@@ -3312,8 +3312,8 @@ int main() {
       require(parsed->ok(), parsed->diagnostics.empty() ? "missing positioned write" :
                                                          parsed->diagnostics.front().message.c_str());
       const auto &write = parsed->model.at(parsed->model.roots.front()-1);
-      require(write.currentOf && write.currentOf->kind == CursorReferenceKind::Variable &&
-              write.currentOf->name == "@cursor_handle" && !write.where,
+      require(write.ext().currentOf && write.ext().currentOf->kind == CursorReferenceKind::Variable &&
+              write.ext().currentOf->name == "@cursor_handle" && !write.where,
               "CURRENT OF needs its own model representation");
       const auto generated = convertSql(ms, ms, source);
       require(generated.ok() && compile(ms, generated.sql)->ok(), "SQL Server cursor variable must round trip");
@@ -3327,9 +3327,9 @@ int main() {
       require(compiled->ok(), "SQL-level PostgreSQL cursor script must compile");
       const auto &declare = compiled->model.at(compiled->model.roots[1] - 1);
       const auto &fetch = compiled->model.at(compiled->model.roots[3] - 1);
-      require(declare.postgresCursor && declare.postgresCursor->hold == true && declare.source &&
-              fetch.postgresCursor && fetch.postgresCursor->direction == PgCursorDirection::Relative &&
-              fetch.postgresCursor->count == -2,
+      require(declare.ext().postgresCursor && declare.ext().postgresCursor->hold == true && declare.source &&
+              fetch.ext().postgresCursor && fetch.ext().postgresCursor->direction == PgCursorDirection::Relative &&
+              fetch.ext().postgresCursor->count == -2,
               "PostgreSQL cursor model must retain holdability, query and signed count");
       const auto generated = convertSql(pg, pg, sql);
       require(generated.ok() && compile(pg, generated.sql)->ok(), "SQL cursor model must reparse");
@@ -3495,7 +3495,7 @@ int main() {
           "INDEX CONCURRENTLY public.orders_by_date; REINDEX DATABASE;";
       const auto parsed = compile(pg, source, options.language);
       require(parsed->ok() && parsed->model.roots.size() == 2, "PostgreSQL REINDEX did not parse into separate roots");
-      const auto &index = *parsed->model.at(parsed->model.roots.front() - 1).postgresReindex;
+      const auto &index = *parsed->model.at(parsed->model.roots.front() - 1).ext().postgresReindex;
       require(index.target == PgReindexTarget::Index && index.usesConcurrentRebuild() &&
                   index.verbose == false && index.concurrently == false && index.tablespace == "With Space" &&
                   index.name == std::vector<std::string>{"public", "orders_by_date"},
@@ -3539,7 +3539,7 @@ int main() {
               "logical replication SQL regeneration lost qualifiers, scopes or ownership");
       const auto parsed = compile(pg, converted.sql, options.language);
       require(parsed->ok() && parsed->model.roots.size() == 4, "regenerated publication SQL failed to compile");
-      const auto &first = *parsed->model.at(parsed->model.roots.front() - 1).postgresPublication;
+      const auto &first = *parsed->model.at(parsed->model.roots.front() - 1).ext().postgresPublication;
       require(first.members.size() == 2 && first.members[0].filter && first.members[1].filter &&
                   first.members[0].filter->scope != first.members[1].filter->scope,
               "publication row filters share one model scope");
@@ -3814,8 +3814,8 @@ int main() {
           "OPTIONALLY ENCLOSED BY '\"' LINES TERMINATED BY '\\n' IGNORE 1 LINES "
           "(job_id, @label, job_id) SET label = UPPER(@label), status = DEFAULT;";
       const auto file = compile(mysql, load);
-      require(file->ok() && file->model.front().mysqlLoadData &&
-                  file->model.front().mysqlLoadData->inputFields->size() == 3 &&
+      require(file->ok() && file->model.front().ext().mysqlLoadData &&
+                  file->model.front().ext().mysqlLoadData->inputFields->size() == 3 &&
                   dumpAST(*file).find("inputFields") != std::string::npos &&
                   dumpModel(*file).find("OPTIONALLY ENCLOSED BY") != std::string::npos,
               "MySQL input path, duplicate fields or ordered delimiters were lost from AST or IR");
@@ -3920,8 +3920,8 @@ int main() {
           "SELECT 1 UNION ALL SELECT 2 INTO @test LIMIT 1; "
           "VALUES ROW(3, 4) INTO @test, @second;";
       const auto assigned = compile(mysql, assignments);
-      require(assigned->ok() && assigned->model.front().mysqlSelectInto &&
-                  assigned->model.front().mysqlSelectInto->targets.at(1).name == "@`quoted.destination`" &&
+      require(assigned->ok() && assigned->model.front().ext().mysqlSelectInto &&
+                  assigned->model.front().ext().mysqlSelectInto->targets.at(1).name == "@`quoted.destination`" &&
                   dumpAST(*assigned).find("mysqlSelectInto") != std::string::npos &&
                   dumpModel(*assigned).find("userVariable") != std::string::npos,
               "MySQL result variable destinations were lost in the AST or IR");
@@ -3943,11 +3943,11 @@ int main() {
           "BEGIN DECLARE local_value INT; SELECT 1, 'note' INTO local_value, @seen; RETURN local_value; END;";
       const auto mixed = compileRoutine(mysql, mix);
       const auto assignmentNode = std::find_if(mixed.model.nodes.begin(), mixed.model.nodes.end(), [](const auto &node) {
-        return !node.code.empty() && bool(node.code.front().mysqlSelectInto);
+        return !node.code.empty() && bool(node.code.front().ext().mysqlSelectInto);
       });
       require(mixed.ok() && assignmentNode != mixed.model.nodes.end() &&
-                  assignmentNode->code.front().mysqlSelectInto->targets.at(0).localSymbol == 1 &&
-                  assignmentNode->code.front().mysqlSelectInto->targets.at(1).userVariable,
+                  assignmentNode->code.front().ext().mysqlSelectInto->targets.at(0).localSymbol == 1 &&
+                  assignmentNode->code.front().ext().mysqlSelectInto->targets.at(1).userVariable,
               "MySQL mixed INTO did not bind its local destination");
       const auto mixedNative = convertSql(mysql, mysql, mix);
       require(mixedNative.ok() && mixedNative.sql.find(", @seen") != std::string::npos &&
@@ -3958,9 +3958,9 @@ int main() {
       const std::string expressionWrites =
           "SELECT 5 = @written := 2 OR 1; SELECT (SELECT @outer := @inner := 8);";
       const auto writes = compile(mysql, expressionWrites);
-      require(writes->ok() && writes->model.front().mysqlExpressionWrites &&
-                  writes->model.front().mysqlExpressionWrites->front().userVariable == "@written" &&
-                  writes->model.at(writes->model.roots.at(1) - 1).mysqlExpressionWrites->size() == 2 &&
+      require(writes->ok() && writes->model.front().ext().mysqlExpressionWrites &&
+                  writes->model.front().ext().mysqlExpressionWrites->front().userVariable == "@written" &&
+                  writes->model.at(writes->model.roots.at(1) - 1).ext().mysqlExpressionWrites->size() == 2 &&
                   dumpAST(*writes).find("mysqlUserVariableAssignment") != std::string::npos,
               "MySQL expression writes were lost across nested query or precedence boundaries");
       const auto writtenNative = convertSql(mysql, mysql, expressionWrites);
@@ -4196,7 +4196,7 @@ int main() {
       const auto parsed = compile(pg, source, options);
       require(parsed->ok(), "EXPLAIN must compile an enclosed UPDATE");
       const auto &root = parsed->model.at(parsed->model.roots.front() - 1);
-      require(root.kind == StatementKind::Explain && root.postgresExplain && !root.postgresExplain->analyze() &&
+      require(root.kind == StatementKind::Explain && root.ext().postgresExplain && !root.ext().postgresExplain->analyze() &&
               parsed->model.at(root.source - 1).kind == StatementKind::Update,
               "EXPLAIN and its planned statement need distinct model nodes");
       require(parsed->queryOutput && parsed->queryOutput->columns.size() == 1 &&
@@ -4474,7 +4474,7 @@ END;
               "SQLite VACUUM generation lost the schema or filename expression");
       const auto parsed = compile(sq, "VACUUM INTO :file;");
       require(parsed->ok() && parsed->model.front().transactionEffect == TransactionEffect::ForbiddenInTransaction &&
-              parsed->model.types.get(parsed->model.front().expressions.at(parsed->model.front().sqliteMaintenance->filename).sqlType).family == TypeFamily::String,
+              parsed->model.types.get(parsed->model.front().expressions.at(parsed->model.front().ext().sqliteMaintenance->filename).sqlType).family == TypeFamily::String,
               "SQLite VACUUM lost its transaction or text parameter semantics");
       const auto targeted = good(sq, sq, "ANALYZE main.ix; REINDEX NOCASE;");
       require(targeted.sql.find("ANALYZE \"main\".\"ix\"") != std::string::npos &&
@@ -4488,7 +4488,7 @@ END;
                                  "@result = @v out with result sets none, recompile;";
       const auto parsed = compile(ms, source);
       require(parsed->ok() && parsed->model.front().transactionEffect == TransactionEffect::Dynamic &&
-              parsed->model.front().sqlServerExecute->returnStatus &&
+              parsed->model.front().ext().sqlServerExecute->returnStatus &&
               dumpModel(*parsed).find("outputArgument") != std::string::npos,
               "EXEC result, named argument or output variable was erased");
       const auto rebuilt = good(ms, ms, source);
@@ -4716,11 +4716,11 @@ END;
       const auto parsed=compile(ms,both,{},&catalog,context);
       require(parsed->ok(),"OUTPUT INTO with a separate result projection was rejected");
       const auto &q=parsed->model.front();
-      require(q.outputInto && q.outputInto->table==std::vector<std::string>{"dbo","audit_log"} &&
-              q.outputInto->columns==std::vector<std::string>{"item_id","old_title"} &&
-              q.outputInto->projections.size()==2 && q.returning.size()==1 && q.returning.front().alias=="changed",
+      require(q.ext().outputInto && q.ext().outputInto->table==std::vector<std::string>{"dbo","audit_log"} &&
+              q.ext().outputInto->columns==std::vector<std::string>{"item_id","old_title"} &&
+              q.ext().outputInto->projections.size()==2 && q.returning.size()==1 && q.returning.front().alias=="changed",
               "stored and returned OUTPUT projections were conflated");
-      require(q.expressions.at(q.outputInto->projections.front().expression).binding.has_value() &&
+      require(q.expressions.at(q.ext().outputInto->projections.front().expression).binding.has_value() &&
               q.expressions.at(q.returning.front().expression).binding.has_value(),
               "OUTPUT pseudo-row references were lost in one of the lists");
       require(good(ms,ms,both).sql.find("INTO [dbo].[audit_log]")!=std::string::npos &&

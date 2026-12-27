@@ -186,7 +186,7 @@ ModelStatement Parser::postgresExplain() {
       query.kind != StatementKind::Insert && query.kind != StatementKind::Update &&
       query.kind != StatementKind::Delete && query.kind != StatementKind::Merge &&
       !(query.prepared && query.prepared->action == PreparedAction::Execute) &&
-      !(query.postgresCursor && query.postgresCursor->action == PgCursorAction::Declare))
+      !(query.ext().postgresCursor && query.ext().postgresCursor->action == PgCursorAction::Declare))
     fail("cannot explain this statement", DiagnosticCode::InvalidQueryShape);
   const auto effective = [&](Option kind) -> const PgExplainOption * {
     for (auto option = explain.options.rbegin(); option != explain.options.rend(); ++option)
@@ -213,7 +213,7 @@ ModelStatement Parser::postgresExplain() {
   if (yugabyte && (explain.enabled(Option::QueryIdentifier) || explain.enabled(Option::PlanIdentifier)))
     explain.sourceForIdentifiers = std::make_shared<const std::string>(context_.source.slice(query.origin));
   result.source = astAddQuery(std::move(query));
-  result.postgresExplain = std::make_shared<const PostgresExplain>(std::move(explain));
+  result.mutExt().postgresExplain = std::make_shared<const PostgresExplain>(std::move(explain));
   return result;
 }
 }

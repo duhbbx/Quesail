@@ -56,15 +56,15 @@ Parser::DmlGrammar AccessParser::dmlGrammar() const {
 }
 
 void AccessParser::selectBeforeQuantifier(ModelStatement &query) {
-  query.accessDistinctRow = eat("DISTINCTROW");
-  if (query.accessDistinctRow && (at("ALL") || at("DISTINCT")))
+  query.mutExt().accessDistinctRow = eat("DISTINCTROW");
+  if (query.ext().accessDistinctRow && (at("ALL") || at("DISTINCT")))
     fail("Access DISTINCTROW requires its own SELECT predicate");
 }
 
 void AccessParser::selectPrefix(ModelStatement &query) {
   if (!eat("TOP")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);
-  if (query.accessDistinctRow) fail("Access DISTINCTROW cannot be combined with TOP");
+  if (query.ext().accessDistinctRow) fail("Access DISTINCTROW cannot be combined with TOP");
   if (current().kind != TokenKind::Number || current().value.find_first_not_of("0123456789") != std::string::npos)
     fail("Access TOP requires an unsigned integer");
   const auto count = take();
@@ -101,7 +101,7 @@ bool InterSystemsParser::nameToken() const {
 }
 
 void InterSystemsParser::selectBeforeQuantifier(ModelStatement &query) {
-  if (eat("%NOLOCK")) query.irisNoLock = previous().range;
+  if (eat("%NOLOCK")) query.mutExt().irisNoLock = previous().range;
 }
 
 void InterSystemsParser::selectPrefix(ModelStatement &query) {
@@ -117,7 +117,7 @@ void InterSystemsParser::selectPrefix(ModelStatement &query) {
       query.distinctOn.push_back(key);
     } while (eat(","));
     expect(")");
-    query.irisDistinctBy = SourceRange{begin, previous().range.end};
+    query.mutExt().irisDistinctBy = SourceRange{begin, previous().range.end};
   }
   if (!eat("TOP")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::LimitClause, previous().range.begin);

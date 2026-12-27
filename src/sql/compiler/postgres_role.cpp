@@ -18,7 +18,7 @@ ModelStatement Parser::postgresRoleStatement() {
   ModelStatement result;
   result.kind = StatementKind::PostgresRole;
   auto role = std::make_shared<ModelPgRole>();
-  result.postgresRole = role;
+  result.mutExt().postgresRole = role;
   const auto start = current().range.begin;
   if (eat("CREATE")) role->action = Action::Create;
   else if (eat("DROP")) role->action = Action::Drop;

@@ -23,7 +23,7 @@ ModelStatement Parser::tiDbExplain() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ExplainStatement, current().range.begin);
   ModelStatement result;
   result.kind = StatementKind::Explain;
-  auto &command = result.tiDbExplain.emplace();
+  auto &command = result.mutExt().tiDbExplain.emplace();
   command.origin.begin = take().range.begin;
   command.analyze = eat("ANALYZE");
   using Site = TiDbExplainCompletion;

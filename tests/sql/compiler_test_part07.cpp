@@ -78,8 +78,8 @@ void postgresReturningRows() {
       {}, &catalog, names);
   success(*parsed);
   const auto &q = parsed->model.front();
-  CHECK(q.postgresReturning && q.postgresReturning->aliases.size() == 2);
-  CHECK(q.postgresReturning->aliases[0].version == DmlRowVersion::New);
+  CHECK(q.ext().postgresReturning && q.ext().postgresReturning->aliases.size() == 2);
+  CHECK(q.ext().postgresReturning->aliases[0].version == DmlRowVersion::New);
   const auto &before = q.expressions.at(q.returning.at(0).expression);
   const auto &after = q.expressions.at(q.returning.at(1).expression);
   CHECK(before.binding && q.tables.at(before.binding->table).rowVersion == DmlRowVersion::Old);
@@ -296,7 +296,7 @@ void sqlServerSerializedOutput() {
   success(*parsed);
   const auto &q = parsed->model.front();
   const auto &document = q.expressions.at(q.projections.at(0).expression);
-  const auto &json = parsed->model.queries.at(document.query - 1).sqlServerOutput;
+  const auto &json = parsed->model.queries.at(document.query - 1).ext().sqlServerOutput;
   CHECK(json && json->mode == SqlServerOutputMode::JsonPath && json->root && json->includeNullValues);
   const auto &jsonType = parsed->model.types.get(document.sqlType);
   CHECK(jsonType.family == TypeFamily::VarCharacter && jsonType.nationalCharacter == true && jsonType.flavor == "max");
@@ -1554,7 +1554,7 @@ void unifiedLexerRulesParity() {
 
 void phase2IrSlimmingAndPayloads() {
   static_assert(sizeof(ModelExpression) <= 320);
-  static_assert(sizeof(ModelStatement) <= 4096);
+  static_assert(sizeof(ModelStatement) <= 2048);
   static_assert(sizeof(ModelTable) <= 1024);
 
   {

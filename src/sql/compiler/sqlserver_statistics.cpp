@@ -51,7 +51,7 @@ ModelStatement Parser::sqlServerUpdateStatistics() {
   expect("STATISTICS");
   ModelStatement statement;
   statement.kind = StatementKind::SqlServerUpdateStatistics;
-  auto &statistics = statement.sqlServerUpdateStatistics.emplace();
+  auto &statistics = statement.mutExt().sqlServerUpdateStatistics.emplace();
   QualifiedName rawTable;
   const auto namedStatistic = [&] {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
@@ -89,7 +89,7 @@ ModelStatement Parser::sqlServerCreateStatistics() {
   expect("STATISTICS");
   ModelStatement statement;
   statement.kind = StatementKind::SqlServerCreateStatistics;
-  auto &statistics = statement.sqlServerCreateStatistics.emplace();
+  auto &statistics = statement.mutExt().sqlServerCreateStatistics.emplace();
   statistics.name = canon(namePart());
   sqlServerStatisticsKeywords({"ON"});
   expect("ON");
@@ -144,7 +144,7 @@ ModelStatement Parser::sqlServerDropStatistics() {
     name.pop_back();
     if (name.back().text.empty())
       fail("DROP STATISTICS requires a table or view name");
-    statement.sqlServerDropStatistics.push_back(
+    statement.mutExt().sqlServerDropStatistics.push_back(
         {canon(name), canon(statisticName), {start, statisticName.range.end}, statisticName.range});
   } while (eat(","));
   return statement;

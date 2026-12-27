@@ -692,7 +692,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
     for (const auto rootId : ast->model.roots) {
       if (!rootId || rootId > ast->model.queries.size()) continue;
       const auto &statement = ast->model.queries[rootId - 1];
-      if (const auto &execute = statement.sqlServerExecute) {
+      if (const auto &execute = statement.ext().sqlServerExecute) {
         const auto range = execute->resultSetsOrigin;
         auto token = std::lower_bound(tokens.begin(), tokens.end(), range.begin,
             [](const auto &entry, std::size_t offset) { return entry.range.begin < offset; });
@@ -823,14 +823,14 @@ FormatResult runFormat(Dialect dialect, std::string source,
           if (token != tokens.end() && token->range.begin == offset)
             token->contextualKeyword = token->clickHouseSettings = true;
         };
-        if (statement.clickHouseSettings && !statement.clickHouseSettings->standalone)
-          outputKeyword(statement.clickHouseSettings->origin.begin);
-        if (statement.clickHouseOutput) {
-          outputKeyword(statement.clickHouseOutput->origin.begin);
-          if (statement.clickHouseOutput->settings) outputKeyword(statement.clickHouseOutput->settings->origin.begin);
+        if (statement.ext().clickHouseSettings && !statement.ext().clickHouseSettings->standalone)
+          outputKeyword(statement.ext().clickHouseSettings->origin.begin);
+        if (statement.ext().clickHouseOutput) {
+          outputKeyword(statement.ext().clickHouseOutput->origin.begin);
+          if (statement.ext().clickHouseOutput->settings) outputKeyword(statement.ext().clickHouseOutput->settings->origin.begin);
         }
-        if (statement.clickHouseInterpolation) {
-          const auto at = statement.clickHouseInterpolation->origin.begin;
+        if (statement.ext().clickHouseInterpolation) {
+          const auto at = statement.ext().clickHouseInterpolation->origin.begin;
           const auto token = atOffset(at);
           if (token != tokens.end() && token->range.begin == at)
             token->contextualKeyword = token->clickHouseInterpolation = true;
@@ -949,12 +949,12 @@ FormatResult runFormat(Dialect dialect, std::string source,
             head->contextualKeyword = true;
           }
         }
-        if (statement.postgresExplain || statement.cockroachExplain) {
+        if (statement.ext().postgresExplain || statement.ext().cockroachExplain) {
           const auto keyword = tokenAt(statement.origin.begin);
           if (keyword != tokens.end() && keyword->is("EXPLAIN")) keyword->contextualKeyword = true;
         }
-        if (statement.postgresExplain)
-          for (const auto &option : statement.postgresExplain->options)
+        if (statement.ext().postgresExplain)
+          for (const auto &option : statement.ext().postgresExplain->options)
             for (auto token = tokenAt(option.origin.begin);
                  token != tokens.end() && token->range.begin < option.origin.end; ++token)
               token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
@@ -1077,14 +1077,14 @@ FormatResult runFormat(Dialect dialect, std::string source,
               }
             }
         }
-        if (statement.mySqlDelayed) {
-          const auto token = tokenAt(statement.mySqlDelayed->begin);
+        if (statement.ext().mySqlDelayed) {
+          const auto token = tokenAt(statement.ext().mySqlDelayed->begin);
           if (token != tokens.end() && token->is("DELAYED")) token->contextualKeyword = true;
         }
-        if (statement.oracleStorage || statement.oracleDatabaseLink || statement.oracleCloseLink || statement.postgresForeignData ||
-            statement.postgresEventTrigger ||
-            (statement.ddl && statement.ddl->postgresForeignTable) || statement.mySqlAccount ||
-            (statement.mySqlReplication && statement.arguments.empty()))
+        if (statement.ext().oracleStorage || statement.ext().oracleDatabaseLink || statement.ext().oracleCloseLink || statement.ext().postgresForeignData ||
+            statement.ext().postgresEventTrigger ||
+            (statement.ddl && statement.ddl->postgresForeignTable) || statement.ext().mySqlAccount ||
+            (statement.ext().mySqlReplication && statement.arguments.empty()))
           for (auto token = tokenAt(statement.origin.begin);
                token != tokens.end() && token->range.begin < statement.origin.end; ++token)
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
@@ -1097,7 +1097,7 @@ FormatResult runFormat(Dialect dialect, std::string source,
         };
         if (statement.ddl && statement.ddl->cockroachIndex)
           for (const auto &target : statement.ddl->cockroachIndex->targets) markHints(target.origin);
-        for (const auto &hint : statement.sqlServerQueryHints) markHints(hint.origin);
+        for (const auto &hint : statement.ext().sqlServerQueryHints) markHints(hint.origin);
         const auto markSelection = [&](const ModelTable &table) {
           if (table.cockroachHints) markHints(table.cockroachHints->origin);
           for (const auto &hint : table.indexHints) markHints(hint.origin);
@@ -1126,34 +1126,34 @@ FormatResult runFormat(Dialect dialect, std::string source,
                token != tokens.end() && token->range.begin < origin.end; ++token)
             token->contextualKeyword |= token->kind == TokenKind::Word && !token->identifier;
         };
-        if (const auto &log = statement.oracleErrorLogging) {
+        if (const auto &log = statement.ext().oracleErrorLogging) {
           for (auto token = tokenAt(log->origin.begin);
                token != tokens.end() && token->range.begin < log->origin.end; ++token)
             if (!token->identifier && (token->is("LOG") || token->is("ERRORS") || token->is("REJECT") ||
                 token->is("LIMIT") || token->is("UNLIMITED"))) token->contextualKeyword = true;
         }
-        if (statement.tiDbRecovery) markTraversal(statement.tiDbRecovery->origin);
-        if (statement.db2SetPath) markTraversal(statement.origin);
-        if (statement.db2SetLockTimeout || statement.firebirdSession) markTraversal(statement.origin);
-        if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->system)
-          markTraversal(statement.postgresRuntimeSetting->system->origin);
+        if (statement.ext().tiDbRecovery) markTraversal(statement.ext().tiDbRecovery->origin);
+        if (statement.ext().db2SetPath) markTraversal(statement.origin);
+        if (statement.ext().db2SetLockTimeout || statement.ext().firebirdSession) markTraversal(statement.origin);
+        if (statement.ext().postgresRuntimeSetting && statement.ext().postgresRuntimeSetting->system)
+          markTraversal(statement.ext().postgresRuntimeSetting->system->origin);
         if (isDb2 && statement.kind == StatementKind::Merge)
           for (const auto &branch : statement.mergeClauses)
             if (branch.db2Signal) markTraversal({branch.origin.begin, branch.db2Signal->stateOrigin.end});
-        if (statement.db2Explain && statement.source) {
-          markTraversal(statement.db2Explain->origin);
+        if (statement.ext().db2Explain && statement.source) {
+          markTraversal(statement.ext().db2Explain->origin);
           if (const auto qRange = modelQueryRange(*ast, statement.source)) {
             auto child = tokenAt(qRange->begin);
             if (child != tokens.end()) child->wrappedStatementStart = true;
           }
         }
-        if (const auto &setting = statement.damengIdentityInsert; setting && setting->tableOrigin.end > setting->tableOrigin.begin) {
+        if (const auto &setting = statement.ext().damengIdentityInsert; setting && setting->tableOrigin.end > setting->tableOrigin.begin) {
           markTraversal({setting->origin.begin, setting->tableOrigin.begin});
           markTraversal({setting->tableOrigin.end, setting->origin.end});
         }
-        if (statement.postgresRole && statement.postgresRole->action != PgRoleAction::Configure)
-          markTraversal(statement.postgresRole->origin);
-        if (statement.oracleSynonym) markTraversal(statement.origin);
+        if (statement.ext().postgresRole && statement.ext().postgresRole->action != PgRoleAction::Configure)
+          markTraversal(statement.ext().postgresRole->origin);
+        if (statement.ext().oracleSynonym) markTraversal(statement.origin);
         const auto markTemporalKey = [&](const auto &constraint) {
           if (!constraint.postgres) return;
           for (const auto &range : {constraint.postgres->withoutOverlaps, constraint.postgres->period,
@@ -1180,12 +1180,12 @@ FormatResult runFormat(Dialect dialect, std::string source,
           if (cte.search) markTraversal(cte.search->origin);
           if (cte.cycle) markTraversal(cte.cycle->origin);
         }
-        if (const auto &output = statement.sqlServerOutput) {
+        if (const auto &output = statement.ext().sqlServerOutput) {
           auto token = tokenAt(output->origin.begin);
           for (; token != tokens.end() && token->range.begin < output->origin.end; ++token)
             token->contextualKeyword = token->kind == TokenKind::Word;
         }
-        if (const auto &output = statement.postgresReturning)
+        if (const auto &output = statement.ext().postgresReturning)
           for (const auto &alias : output->aliases) {
             const auto token = tokenAt(alias.origin.begin);
             if (token != tokens.end() && token->range.begin == alias.origin.begin)

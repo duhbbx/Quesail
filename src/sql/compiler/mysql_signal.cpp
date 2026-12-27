@@ -66,12 +66,12 @@ ModelStatement Parser::mysqlSignalStatement() {
     } while (eat(","));
   }
   signal->origin.end = previous().range.end;
-  statement.mysqlSignal = std::move(signal);
+  statement.mutExt().mysqlSignal = std::move(signal);
   return statement;
 }
 
 void validateMySqlSignal(Compilation &c, const ModelStatement &statement) {
-  const auto &signal = *statement.mysqlSignal;
+  const auto &signal = *statement.ext().mysqlSignal;
   if (signal.resignal) {
     c.report(DiagnosticCode::InvalidQueryShape, signal.origin, "MySQL RESIGNAL requires an active condition handler");
   } else if (signal.conditionName) {

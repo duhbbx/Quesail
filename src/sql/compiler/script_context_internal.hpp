@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cloneable_unique_ptr.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "doris_policy.hpp"
@@ -32,9 +33,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
-
 #include "sqlserver_partition_ddl.hpp"
-
 
 namespace quesail::sql::compiler {
 namespace script_context_detail {
@@ -452,14 +451,14 @@ struct ScriptContext::Impl {
   }
   std::shared_ptr<const VitessRoutingTarget> vitessTarget;
   bool vitessInTransaction = false;
-  std::unique_ptr<VitessScriptVSchema> vitessVSchema;
-  std::unique_ptr<Db2zScriptStorage> db2zStorage;
+  CloneableUniquePtr<VitessScriptVSchema> vitessVSchema;
+  CloneableUniquePtr<Db2zScriptStorage> db2zStorage;
   Db2zScriptStorage &db2zCatalog() {
     if (!db2zStorage) db2zStorage = std::make_unique<Db2zScriptStorage>();
     return *db2zStorage;
   }
   std::optional<Diagnostic> observeDb2zStorage(const ModelStatement &);
-  std::unique_ptr<MySqlNdbDiskCatalog> mysqlNdbDisk;
+  CloneableUniquePtr<MySqlNdbDiskCatalog> mysqlNdbDisk;
   const MySqlNdbDiskCatalog *visibleNdbDisk() const {
     for (auto *scope = this; scope; ) {
       if (scope->mysqlNdbDisk) return scope->mysqlNdbDisk.get();

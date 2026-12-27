@@ -309,8 +309,8 @@ bool fabricUtcTimestamp(std::string_view time) {
 
 void FabricWarehouseParser::queryTail(ModelStatement &query) {
   SQLServerParser::queryTail(query);
-  if (query.sqlServerOutput && query.sqlServerOutput->mode != SqlServerOutputMode::Browse &&
-      !isSqlServerJsonOutput(query.sqlServerOutput->mode))
+  if (query.ext().sqlServerOutput && query.ext().sqlServerOutput->mode != SqlServerOutputMode::Browse &&
+      !isSqlServerJsonOutput(query.ext().sqlServerOutput->mode))
     fail("FOR XML is unavailable in Fabric Warehouse", DiagnosticCode::UnsupportedSyntax);
   if (!eat("OPTION")) return;
   const auto begin = previous().range.begin;
@@ -335,7 +335,7 @@ void FabricWarehouseParser::queryTail(ModelStatement &query) {
     throw ParseFailure{};
   }
   expect(")");
-  query.fabricWarehouseSnapshot = std::make_shared<const FabricWarehouseSnapshot>(
+  query.mutExt().fabricWarehouseSnapshot = std::make_shared<const FabricWarehouseSnapshot>(
       FabricWarehouseSnapshot{value.value, {begin, previous().range.end}, value.range});
 }
 
@@ -354,12 +354,12 @@ void FabricWarehouseParser::validateDialectStatement(const ModelStatement &state
     if (statement.source) rejectNested(astQuery(statement.source).ctes);
   }
   if (statement.trigger) reject(statement.origin, "triggers are unavailable in Fabric Warehouse");
-  if (statement.sqlServerCreateStatistics && statement.sqlServerCreateStatistics->columns.size() > 1)
+  if (statement.ext().sqlServerCreateStatistics && statement.ext().sqlServerCreateStatistics->columns.size() > 1)
     reject(statement.origin, "Fabric Warehouse manual statistics support one column");
   if (!statement.ddl) return;
   const auto &ddl = *statement.ddl;
   if (ddl.object == ObjectKind::View && statement.source)
-    if (const auto &snapshot = astQuery(statement.source).fabricWarehouseSnapshot)
+    if (const auto &snapshot = astQuery(statement.source).ext().fabricWarehouseSnapshot)
       reject(snapshot->origin, "Fabric Warehouse view definitions cannot include time travel");
   if (ddl.object == ObjectKind::MaterializedView)
     reject(statement.origin, "materialized views are unavailable in Fabric Warehouse");

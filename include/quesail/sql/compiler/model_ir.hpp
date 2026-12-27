@@ -553,130 +553,82 @@ struct ModelGoogleSqlValueTable {
   TypeId rowType = 0;
   bool arityKnown = true;
 };
+// Cold dialect-specific statement extensions (behind ColdOptional, 8B inline).
+struct ModelStatementDialectExt {
+  std::shared_ptr<const std::vector<SpannerViewReference>> spannerViewReferences; std::shared_ptr<const BasicIoTDbTreeCommand<std::string>> iotDbCommand; std::shared_ptr<const std::vector<BasicManticoreQueryOption<std::string>>> manticoreOptions;
+  IndirectOptional<IoTDbTreeRead> iotDbRead; bool iotDbAlignedWrite = false; IndirectOptional<ModelTiDbRecovery> tiDbRecovery = {};
+  IndirectOptional<ModelSqliteMaintenance> sqliteMaintenance; IndirectOptional<ModelSqlServerUpdateStatistics> sqlServerUpdateStatistics; std::shared_ptr<const ModelSqlServerPartition> sqlServerPartitionDdl;
+  IndirectOptional<ModelSqlServerCreateStatistics> sqlServerCreateStatistics; std::vector<ModelSqlServerStatisticsTarget> sqlServerDropStatistics; IndirectOptional<ModelPostgresStatistics> postgresStatistics;
+  std::shared_ptr<const ModelMySqlHandler> mysqlHandler; std::optional<H2ExplainMode> h2Explain = {}; std::optional<H2ModeSetting> h2SetMode;
+  std::optional<SourceRange> h2Replace; std::optional<SqlExtension> h2ActiveMode; std::shared_ptr<const BasicMySqlNdbDiskCommand<std::string>> mysqlNdbDisk;
+  IndirectOptional<Db2Explain> db2Explain; IndirectOptional<MySqlExplain> mysqlExplain = {}; IndirectOptional<TiDbExplain> tiDbExplain;
+  IndirectOptional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain; IndirectOptional<BasicDamengExplain<std::string>> damengExplain; IndirectOptional<TrinoExplain> trinoExplain;
+  std::optional<SourceRange> damengReadOnly; IndirectOptional<CockroachExplain> cockroachExplain; std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
+  bool h2TableCall = false; std::shared_ptr<const PostgresExplain> postgresExplain; std::shared_ptr<const ModelPgCursor> postgresCursor;
+  std::shared_ptr<const ModelSqlServerCursor> sqlServerCursor; IndirectOptional<ModelCurrentOf> currentOf; std::shared_ptr<const ModelOracleMultiInsert> oracleMultiInsert;
+  IndirectOptional<DruidIngestion> druidIngestion; std::shared_ptr<const PinotQueryOptions> pinotEffectiveOptions; std::optional<bool> pinotMultiStage;
+  std::shared_ptr<const BasicSqlServerBulkInsert<std::string>> sqlServerBulkInsert; std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession; std::shared_ptr<const OracleDatabaseLinkReference> oracleCloseLink = {};
+  std::shared_ptr<const Db2SchemaSetting> db2Schema; std::shared_ptr<const Db2zStorageCommand> db2zStorage = {}; std::shared_ptr<const ModelDb2iLabel> db2iLabel = {};
+  IndirectOptional<BasicTrinoSession<std::vector<std::string>>> trinoSession; IndirectOptional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert; std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
+  std::shared_ptr<const OlapNamespace> olapNamespace = {}; std::shared_ptr<const ModelDorisIndexPolicy> dorisIndexPolicy = {}; std::shared_ptr<const ModelDorisIndexBuild> dorisIndexBuild = {};
+  std::shared_ptr<const BasicOlapRefresh<std::vector<std::string>>> olapRefresh = {}; std::shared_ptr<const InformixDatabaseSession> informixDatabaseSession = {}; std::shared_ptr<const VitessRoutingTarget> vitessTarget;
+  std::shared_ptr<const ModelVitessVSchema> vitessVSchema; std::shared_ptr<const ModelVitessShow> vitessShow; std::shared_ptr<const VitessExplain> vitessExplain;
+  std::shared_ptr<const VitessSequenceRead> vitessSequence; ExprId vitessRows = 0; std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
+  std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {}; std::shared_ptr<const ModelPgRole> postgresRole = {}; std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
+  std::shared_ptr<const ModelOracleDatabaseLink> oracleDatabaseLink = {}; std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {}; IndirectOptional<DamengCallSyntax> damengCall = {};
+  std::shared_ptr<const ModelPgForeignData> postgresForeignData = {}; std::shared_ptr<const ModelPgEventTrigger> postgresEventTrigger = {}; std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
+  std::shared_ptr<const PgWalWait> postgresWalWait = {}; std::shared_ptr<const ModelPgRepack> postgresRepack = {}; std::shared_ptr<const ModelPgReindex> postgresReindex = {};
+  std::shared_ptr<const ModelPgCluster> postgresCluster = {}; std::shared_ptr<const ModelPgPublication> postgresPublication = {}; std::shared_ptr<const ModelSpannerStream> spannerChangeStream = {};
+  std::shared_ptr<const ModelPgSubscription> postgresSubscription = {}; std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {}; std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
+  std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {}; std::shared_ptr<const MySqlAccountManagement> mySqlAccount = {}; std::shared_ptr<const MySqlReplication> mySqlReplication = {};
+  std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {}; std::shared_ptr<const SqlServerSet> sqlServerSet = {}; std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
+  IndirectOptional<BasicDrillCommand<std::vector<std::string>>> drillCommand; IndirectOptional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration; IndirectOptional<SqlAnywhereSetting> sqlAnywhereSetting;
+  IndirectOptional<BasicSqlAnywhereVariable<std::vector<std::string>>> sqlAnywhereVariable; std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {}; std::shared_ptr<const ModelPgExtension> postgresExtension = {};
+  std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {}; std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
+  std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {}; std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {}; std::optional<SourceRange> mariaDbDual;
+  std::shared_ptr<const std::vector<MySqlExpressionWrite>> mysqlExpressionWrites = {}; std::shared_ptr<const Db2PathSetting> db2SetPath = {}; IndirectOptional<ModelOracleRoutineAlter> oracleRoutineAlter;
+  IndirectOptional<BasicSqlServerTriggerMode<std::vector<std::string>>> sqlServerTriggerMode = {}; IndirectOptional<OracleCollectionProcedure> oracleCollectionProcedure; IndirectOptional<SqlServerExecute> sqlServerExecute;
+  std::vector<std::string> oracleMergeOnColumns; std::optional<SourceRange> db2MergeElseIgnore; IndirectOptional<BasicOracleErrorLogging<std::string>> oracleErrorLogging = {};
+  IndirectOptional<std::vector<std::string>> h2MergeKeys; IndirectOptional<BasicFirebirdUpsert<std::string>> firebirdUpsert = {}; std::optional<SourceRange> mySqlDelayed = {};
+  std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {}; bool oracleBulkReturning = false; std::vector<ExprId> oracleBulkSelectInto;
+  IndirectOptional<PostgresReturning<std::string>> postgresReturning; std::optional<SourceRange> firebirdReturning; IndirectOptional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;
+  std::optional<CouchbaseProjectionMode> couchbaseProjection; std::vector<BasicCouchbaseBinding<std::string>> couchbaseBindings; std::vector<CouchbaseUpdateTerm> couchbaseUpdates;
+  IndirectOptional<CouchbaseInsert> couchbaseInsert; std::optional<CouchbaseProjectionMode> couchbaseReturning; std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueTable;
+  bool accessDistinctRow = false; std::optional<SourceRange> irisDistinctBy; std::optional<SourceRange> irisNoLock;
+  ExprId verticaProjectionSegmentation = 0; IndirectOptional<CqlReadOptions> cqlRead; IndirectOptional<CqlWriteOptions> cqlWrite;
+  IndirectOptional<QuestDbLatest> questDbLatest; IndirectOptional<QuestDbSample> questDbSample; IndirectOptional<TdengineWindow> tdengineWindow;
+  std::optional<SourceRange> fabricWarehouseFromFirst; IndirectOptional<FabricWarehouseOrderAll> fabricWarehouseOrderAll; std::shared_ptr<const FabricWarehouseSnapshot> fabricWarehouseSnapshot;
+  bool oracleGroupingKeysResolved = false; std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation; std::shared_ptr<const ClickHouseSettings> clickHouseSettings;
+  std::shared_ptr<const ClickHouseOutput> clickHouseOutput; std::shared_ptr<const SparkPartitioning> sparkPartitioning; ExprId sqlAnywhereStartAt = 0;
+  IndirectOptional<BasicSqlAnywhereCursor<std::string>> sqlAnywhereCursor; IndirectOptional<KsqlQuery> ksqlQuery; ExprId cubridOrderFilter = 0;
+  IndirectOptional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints; IndirectOptional<Db2ReadOptions> db2Read; IndirectOptional<BasicDerbyCursorClause<std::string>> derbyCursor;
+  IndirectOptional<SapAseIsolation> sapAseIsolation; IndirectOptional<Db2IsolationSetting> db2WriteIsolation; IndirectOptional<Db2BusinessPortion> db2BusinessPortion;
+  IndirectOptional<Db2IsolationSetting> db2SetIsolation; IndirectOptional<Db2LockTimeoutSetting> db2SetLockTimeout; IndirectOptional<FirebirdSessionSyntax> firebirdSession;
+  IndirectOptional<SqlServerOutput> sqlServerOutput; std::vector<SqlServerQueryHint> sqlServerQueryHints; std::shared_ptr<const ExasolSkyline> exasolSkyline;
+  std::shared_ptr<const TeradataSample> teradataSample; std::vector<BasicClickHouseScalar<std::string>> clickHouseScalars; IndirectOptional<MySqlQueryGroup> mySqlQueryGroup = {};
+  std::map<QueryId, std::string> postgresScalarLabels = {};
+};
 struct ModelStatement {
   StatementKind kind = StatementKind::Select;
   IndirectOptional<ModelDdl> ddl;
   std::shared_ptr<const TableDefinition> derivedTableDefinition;
-  std::shared_ptr<const std::vector<SpannerViewReference>> spannerViewReferences;
   IndirectOptional<ModelInspection> inspection;
-  std::shared_ptr<const BasicIoTDbTreeCommand<std::string>> iotDbCommand;
-  std::shared_ptr<const std::vector<BasicManticoreQueryOption<std::string>>> manticoreOptions;
-  IndirectOptional<IoTDbTreeRead> iotDbRead;
-  bool iotDbAlignedWrite = false;
-  IndirectOptional<ModelTiDbRecovery> tiDbRecovery = {};
   IndirectOptional<ModelPragma> pragma;
-  IndirectOptional<ModelSqliteMaintenance> sqliteMaintenance;
-  IndirectOptional<ModelSqlServerUpdateStatistics> sqlServerUpdateStatistics;
-  std::shared_ptr<const ModelSqlServerPartition> sqlServerPartitionDdl;
-  IndirectOptional<ModelSqlServerCreateStatistics> sqlServerCreateStatistics;
-  std::vector<ModelSqlServerStatisticsTarget> sqlServerDropStatistics;
-  IndirectOptional<ModelPostgresStatistics> postgresStatistics;
   std::shared_ptr<const ModelVacuum> vacuum;
   std::shared_ptr<const ModelTableLock> tableLock;
-  std::shared_ptr<const ModelMySqlHandler> mysqlHandler;
   std::shared_ptr<const ModelRowPolicy> rowPolicy;
-  std::optional<H2ExplainMode> h2Explain = {};
-  std::optional<H2ModeSetting> h2SetMode;
-  std::optional<SourceRange> h2Replace;
-  std::optional<SqlExtension> h2ActiveMode;
-  std::shared_ptr<const BasicMySqlNdbDiskCommand<std::string>> mysqlNdbDisk;
-  IndirectOptional<Db2Explain> db2Explain;
-  IndirectOptional<MySqlExplain> mysqlExplain = {};
-  IndirectOptional<TiDbExplain> tiDbExplain;
-  IndirectOptional<BasicOceanBaseExplain<std::vector<std::string>>> oceanBaseExplain;
-  IndirectOptional<BasicDamengExplain<std::string>> damengExplain;
-  IndirectOptional<TrinoExplain> trinoExplain;
-  std::optional<SourceRange> damengReadOnly;
-  IndirectOptional<CockroachExplain> cockroachExplain;
-  std::shared_ptr<const TiDbIndexAdvisor> tiDbIndexAdvisor;
-  bool h2TableCall = false;
-  std::shared_ptr<const PostgresExplain> postgresExplain;
-  std::shared_ptr<const ModelPgCursor> postgresCursor;
-  std::shared_ptr<const ModelSqlServerCursor> sqlServerCursor;
-  IndirectOptional<ModelCurrentOf> currentOf;
-  std::shared_ptr<const ModelOracleMultiInsert> oracleMultiInsert;
-  IndirectOptional<DruidIngestion> druidIngestion;
-  std::shared_ptr<const PinotQueryOptions> pinotEffectiveOptions;
-  std::optional<bool> pinotMultiStage;
   std::shared_ptr<const ModelTrigger> trigger;
   std::shared_ptr<const ModelPackage> package;
   std::shared_ptr<const ModelCopy> copy;
-  std::shared_ptr<const BasicSqlServerBulkInsert<std::string>> sqlServerBulkInsert;
   IndirectOptional<ModelTransaction> transaction;
-  std::shared_ptr<const std::vector<OracleSessionSetting>> oracleSession;
-  std::shared_ptr<const OracleDatabaseLinkReference> oracleCloseLink = {};
-  std::shared_ptr<const Db2SchemaSetting> db2Schema;
-  std::shared_ptr<const Db2zStorageCommand> db2zStorage = {};
-  std::shared_ptr<const ModelDb2iLabel> db2iLabel = {};
-  IndirectOptional<BasicTrinoSession<std::vector<std::string>>> trinoSession;
-  IndirectOptional<BasicDamengIdentityInsert<std::vector<std::string>>> damengIdentityInsert;
-  std::shared_ptr<const PgSearchPath> postgresSearchPath = {};
-  std::shared_ptr<const OlapNamespace> olapNamespace = {};
-  std::shared_ptr<const ModelDorisIndexPolicy> dorisIndexPolicy = {};
-  std::shared_ptr<const ModelDorisIndexBuild> dorisIndexBuild = {};
-  std::shared_ptr<const BasicOlapRefresh<std::vector<std::string>>> olapRefresh = {};
   std::optional<std::string> useSchema;
-  std::shared_ptr<const InformixDatabaseSession> informixDatabaseSession = {};
-  std::shared_ptr<const VitessRoutingTarget> vitessTarget;
-  std::shared_ptr<const ModelVitessVSchema> vitessVSchema;
-  std::shared_ptr<const ModelVitessShow> vitessShow;
-  std::shared_ptr<const VitessExplain> vitessExplain;
-  std::shared_ptr<const VitessSequenceRead> vitessSequence;
-  ExprId vitessRows = 0;
-  std::shared_ptr<const PgRuntimeSetting> postgresRuntimeSetting = {};
-  std::shared_ptr<const BasicPgNotification<std::string>> postgresNotification = {};
-  std::shared_ptr<const ModelPgRole> postgresRole = {};
-  std::shared_ptr<const ModelOracleSynonym> oracleSynonym = {};
-  std::shared_ptr<const ModelOracleDatabaseLink> oracleDatabaseLink = {};
-  std::shared_ptr<const OracleDatabaseLinkReference> oracleRoutineLink = {};
-  IndirectOptional<DamengCallSyntax> damengCall = {};
-  std::shared_ptr<const ModelPgForeignData> postgresForeignData = {};
-  std::shared_ptr<const ModelPgEventTrigger> postgresEventTrigger = {};
-  std::shared_ptr<const ModelOracleStorage> oracleStorage = {};
-  std::shared_ptr<const PgWalWait> postgresWalWait = {};
-  std::shared_ptr<const ModelPgRepack> postgresRepack = {};
-  std::shared_ptr<const ModelPgReindex> postgresReindex = {};
-  std::shared_ptr<const ModelPgCluster> postgresCluster = {};
-  std::shared_ptr<const ModelPgPublication> postgresPublication = {};
-  std::shared_ptr<const ModelSpannerStream> spannerChangeStream = {};
-  std::shared_ptr<const ModelPgSubscription> postgresSubscription = {};
-  std::shared_ptr<const BasicPgPrivilegeChange<std::string, std::vector<std::string>>> postgresPrivilege = {};
-  std::shared_ptr<const BasicOraclePrivilegeChange<std::string, std::vector<std::string>>> oraclePrivilege = {};
-  std::shared_ptr<const BasicMySqlPrivilegeChange<std::string, std::vector<std::string>>> mySqlPrivilege = {};
-  std::shared_ptr<const MySqlAccountManagement> mySqlAccount = {};
-  std::shared_ptr<const MySqlReplication> mySqlReplication = {};
-  std::shared_ptr<const ModelSqlServerPermission> sqlServerPermission = {};
-  std::shared_ptr<const SqlServerSet> sqlServerSet = {};
-  std::shared_ptr<const std::vector<ModelSqlServerScalarDeclaration>> sqlServerScalarDeclarations = {};
-  IndirectOptional<BasicDrillCommand<std::vector<std::string>>> drillCommand;
-  IndirectOptional<BasicYdbDeclaration<std::vector<std::string>>> ydbDeclaration;
-  IndirectOptional<SqlAnywhereSetting> sqlAnywhereSetting;
-  IndirectOptional<BasicSqlAnywhereVariable<std::vector<std::string>>> sqlAnywhereVariable;
-  std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerScalarAssignment = {};
-  std::shared_ptr<const ModelPgExtension> postgresExtension = {};
-  std::shared_ptr<const MySqlSignalSpec> mysqlSignal = {}; // Values are in arguments.
-  std::shared_ptr<const std::vector<MySqlSetTarget>> mysqlSetTargets = {};
-  std::shared_ptr<const MySqlLoadData> mysqlLoadData = {};
-  std::shared_ptr<const MySqlFileOutput> mysqlFileOutput = {};
-  std::shared_ptr<const MySqlSelectInto> mysqlSelectInto = {};
-  std::optional<SourceRange> mariaDbDual;
-  std::shared_ptr<const std::vector<MySqlExpressionWrite>> mysqlExpressionWrites = {};
-  std::shared_ptr<const Db2PathSetting> db2SetPath = {};
-  IndirectOptional<ModelOracleRoutineAlter> oracleRoutineAlter;
-  IndirectOptional<BasicSqlServerTriggerMode<std::vector<std::string>>> sqlServerTriggerMode = {};
   IndirectOptional<ModelPrepared> prepared;
   IndirectOptional<RoleControl> role;
   std::vector<std::string> routine;
-  IndirectOptional<OracleCollectionProcedure> oracleCollectionProcedure;
-  IndirectOptional<SqlServerExecute> sqlServerExecute;
   std::vector<ExprId> arguments;
   ExprId mergeOn=0;
   // Bound target columns that cannot appear on the left of Oracle MERGE SET.
-  std::vector<std::string> oracleMergeOnColumns;
   std::vector<ModelMergeClause> mergeClauses;
-  std::optional<SourceRange> db2MergeElseIgnore;
-  IndirectOptional<BasicOracleErrorLogging<std::string>> oracleErrorLogging = {};
-  IndirectOptional<std::vector<std::string>> h2MergeKeys;
   std::string sourceFile;
   TransactionEffect transactionEffect = TransactionEffect::PreservesTransaction;
   SourceRange origin;
@@ -686,20 +638,12 @@ struct ModelStatement {
   InsertSource insertSource = InsertSource::None;
   IdentityOverride identityOverride = IdentityOverride::None;
   bool replaceExisting = false;
-  IndirectOptional<BasicFirebirdUpsert<std::string>> firebirdUpsert = {};
-  std::optional<SourceRange> mySqlDelayed = {};
-  std::optional<SourceRange> cockroachUpsert = {}, cockroachReturningNothing = {};
   IndirectOptional<NativeUpsert> nativeUpsert;
   std::vector<std::vector<ExprId>> rows;
   std::vector<Assignment> assignments;
   QueryId source = 0;
   std::vector<ModelProjection> returning;
   std::vector<ExprId> returningInto;
-  bool oracleBulkReturning = false;
-  std::vector<ExprId> oracleBulkSelectInto;
-  IndirectOptional<PostgresReturning<std::string>> postgresReturning;
-  std::optional<SourceRange> firebirdReturning;
-  IndirectOptional<BasicOutputInto<std::vector<std::string>,std::string,ModelProjection>> outputInto;
   std::vector<std::vector<std::string>> deleteTargets;
   std::vector<ModelConflict> conflicts;
   std::vector<ModelRelation> relations;
@@ -707,16 +651,7 @@ struct ModelStatement {
 
   QueryId id = 0;
   NameResolutionContext context;
-  std::optional<CouchbaseProjectionMode> couchbaseProjection;
-  std::vector<BasicCouchbaseBinding<std::string>> couchbaseBindings;
-  std::vector<CouchbaseUpdateTerm> couchbaseUpdates;
-  IndirectOptional<CouchbaseInsert> couchbaseInsert;
-  std::optional<CouchbaseProjectionMode> couchbaseReturning;
   bool distinct = false;
-  std::shared_ptr<const ModelGoogleSqlValueTable> googleSqlValueTable;
-  bool accessDistinctRow = false;
-  std::optional<SourceRange> irisDistinctBy;
-  std::optional<SourceRange> irisNoLock;
   std::vector<ExprId> distinctOn;
   std::shared_ptr<const DistinctSelectionRewrite> distinctSelection;
   bool fixedJoinOrder = false;
@@ -725,52 +660,21 @@ struct ModelStatement {
   std::vector<ModelTable> tables;
   ExprId where = 0, having = 0, prewhere = 0, qualify = 0, systemTime = 0;
   IndirectOptional<GroupedRowLimit> limitBy;
-  ExprId verticaProjectionSegmentation = 0;
-  IndirectOptional<CqlReadOptions> cqlRead;
-  IndirectOptional<CqlWriteOptions> cqlWrite;
-  IndirectOptional<QuestDbLatest> questDbLatest;
-  IndirectOptional<QuestDbSample> questDbSample;
-  IndirectOptional<TdengineWindow> tdengineWindow;
-  std::optional<SourceRange> fabricWarehouseFromFirst;
-  IndirectOptional<FabricWarehouseOrderAll> fabricWarehouseOrderAll;
-  std::shared_ptr<const FabricWarehouseSnapshot> fabricWarehouseSnapshot;
   bool groupByAll = false;
   std::optional<GroupingSetQuantifier> groupQuantifier;
   bool groupingSetMultiplicityResolved = false;
-  bool oracleGroupingKeysResolved = false;
   std::vector<ExprId> groupBy;
   // A member empty vector is the explicit grand-total grouping set.
   // DISTINCT removes duplicate sets when their bound column identities are known.
   std::vector<std::vector<ExprId>> groupingSets;
   std::vector<OrderItem> orderBy;
-  std::shared_ptr<const ClickHouseInterpolation> clickHouseInterpolation;
-  std::shared_ptr<const ClickHouseSettings> clickHouseSettings;
-  std::shared_ptr<const ClickHouseOutput> clickHouseOutput;
-  std::shared_ptr<const SparkPartitioning> sparkPartitioning;
   ExprId limit = 0, offset = 0;
   LimitSyntax limitSyntax = LimitSyntax::None;
   bool limitWithTies = false;
   RowLimitUnit limitUnit = RowLimitUnit::Rows;
   IndirectOptional<RowNumberRange> rowNumberRange;
   std::vector<ModelRowLock> rowLocks;
-  ExprId sqlAnywhereStartAt = 0;
-  IndirectOptional<BasicSqlAnywhereCursor<std::string>> sqlAnywhereCursor;
-  IndirectOptional<KsqlQuery> ksqlQuery;
-  ExprId cubridOrderFilter = 0;
-  IndirectOptional<BasicCubridIndexHints<std::vector<std::string>>> cubridIndexHints;
-  IndirectOptional<Db2ReadOptions> db2Read;
-  IndirectOptional<BasicDerbyCursorClause<std::string>> derbyCursor;
-  IndirectOptional<SapAseIsolation> sapAseIsolation;
-  IndirectOptional<Db2IsolationSetting> db2WriteIsolation;
-  IndirectOptional<Db2BusinessPortion> db2BusinessPortion;
-  IndirectOptional<Db2IsolationSetting> db2SetIsolation;
-  IndirectOptional<Db2LockTimeoutSetting> db2SetLockTimeout;
-  IndirectOptional<FirebirdSessionSyntax> firebirdSession;
-  IndirectOptional<SqlServerOutput> sqlServerOutput;
-  std::vector<SqlServerQueryHint> sqlServerQueryHints;
   IndirectOptional<OracleHierarchy> hierarchy;
-  std::shared_ptr<const ExasolSkyline> exasolSkyline;
-  std::shared_ptr<const TeradataSample> teradataSample;
   IndirectOptional<SelectIntoAssignment> selectInto; // Bound routine symbols, never table creation.
   QueryScope scope;
   bool catalogChecked = false;
@@ -787,16 +691,13 @@ struct ModelStatement {
     std::vector<SourceRange> columnOrigins = {};
   };
   std::vector<CTE> ctes;
-  std::vector<BasicClickHouseScalar<std::string>> clickHouseScalars;
   bool recursiveWith = false, valuesQuery = false, sqlServerValueConstructor = false, targetInTables = false, recovered = false;
   TableQuerySyntax tableQuery = TableQuerySyntax::None;
   struct NamedWindow { std::string name; WindowSpec specification; std::vector<ExprId> keys; SourceRange origin; std::optional<WindowSource> source = {}; };
   std::vector<NamedWindow> namedWindows;
   IndirectOptional<SetOperation> setOperation;
-  IndirectOptional<MySqlQueryGroup> mySqlQueryGroup = {};
   // Nested scalar output names belong to this query, not to the spelling
   // of a Subquery expression. Indexed only for native PostgreSQL.
-  std::map<QueryId, std::string> postgresScalarLabels = {};
   CopyableBox<DialectExtBag> dialectExts;
 
   template <class T>
@@ -835,6 +736,12 @@ struct ModelStatement {
     // The parser requires every item in this SELECT list to be an assignment.
     return kind == StatementKind::Select && !projections.empty() && projections.front().sqlServerAssignment;
   }
+  ColdOptional<ModelStatementDialectExt> dialectExt;
+  const ModelStatementDialectExt &ext() const noexcept {
+    static const ModelStatementDialectExt kEmpty{};
+    return dialectExt ? *dialectExt : kEmpty;
+  }
+  ModelStatementDialectExt &mutExt() { return dialectExt.ensure(); }
 };
 using ModelSelect = ModelStatement;
 struct QueryFeatures {
@@ -861,7 +768,7 @@ struct ModelProgram {
   std::vector<SourceRange> polarDbHints;
   DialectProfile sourceProfile() const { return {sourceDialect, sourceExtension}; }
   DialectProfile sourceProfile(const ModelStatement &statement) const {
-    return {sourceDialect, statement.h2ActiveMode.value_or(sourceExtension)};
+    return {sourceDialect, statement.ext().h2ActiveMode.value_or(sourceExtension)};
   }
   bool empty() const { return queries.empty(); }
   std::size_t size() const { return queries.size(); }

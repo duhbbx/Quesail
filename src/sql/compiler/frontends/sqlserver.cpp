@@ -12,7 +12,7 @@ namespace quesail::sql::compiler {
 ModelStatement SQLServerParser::triggerModeStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::Alter;
-  auto &mode = statement.sqlServerTriggerMode.emplace();
+  auto &mode = statement.mutExt().sqlServerTriggerMode.emplace();
   mode.enabled = eat("ENABLE");
   if (!mode.enabled) expect("DISABLE");
   expect("TRIGGER");
@@ -199,7 +199,7 @@ ModelStatement SQLServerParser::sessionStatement() {
   if (!setting->enabled) expect("OFF");
   ModelStatement statement;
   statement.kind = StatementKind::SqlServerSet;
-  statement.sqlServerSet = std::move(setting);
+  statement.mutExt().sqlServerSet = std::move(setting);
   return statement;
 }
 ExprId Parser::sqlServerStringAgg(QualifiedName name, std::size_t begin) {
@@ -395,7 +395,7 @@ std::vector<SqlServerResultDefinition> Parser::sqlServerResultDefinitions() {
   return definitions;
 }
 void Parser::sqlServerDynamicCallHeader(ModelStatement &statement) {
-  auto &system = *statement.sqlServerExecute->spExecuteSql;
+  auto &system = *statement.mutExt().sqlServerExecute->spExecuteSql;
   const auto &module = statement.routine;
   // The two system arguments are consumed in source order. Named binding
   // applies to the parameters of the inner batch, starting at slot three.
@@ -453,7 +453,7 @@ ModelStatement Parser::sqlServerExecuteStatement() {
   take(); // EXEC or EXECUTE.
   ModelStatement statement;
   statement.kind = StatementKind::Call;
-  auto &execute = statement.sqlServerExecute.emplace(); QualifiedName moduleParts;
+  auto &execute = statement.mutExt().sqlServerExecute.emplace(); QualifiedName moduleParts;
   const auto local = [](const Token &token) {
     return token.kind == TokenKind::Parameter && token.value.size() > 1 && token.value.front() == '@';
   };
@@ -1279,7 +1279,7 @@ void Parser::sqlServerQueryHints(ModelStatement &s) {
       hint.argument = static_cast<std::uint32_t>(value);
     }
     hint.origin.end = previous().range.end;
-    s.sqlServerQueryHints.push_back(hint);
+    s.mutExt().sqlServerQueryHints.push_back(hint);
   } while (eat(","));
   expect(")");
   if (at("OPTION")) fail("expected only one OPTION clause");
@@ -1298,9 +1298,9 @@ void SQLServerParser::queryTail(ModelStatement &s) {
     }
   }
   if (!at("FOR") || (!at("JSON", 1) && !at("XML", 1) && !at("BROWSE", 1))) return;
-  if (s.sqlServerOutput) fail("a query can contain only one FOR output clause");
+  if (s.ext().sqlServerOutput) fail("a query can contain only one FOR output clause");
   using Mode = SqlServerOutputMode;
-  auto &output = s.sqlServerOutput.emplace();
+  auto &output = s.mutExt().sqlServerOutput.emplace();
   output.origin.begin = take().range.begin;
   CstSpanGuard outCst(*this, at("JSON") ? cst::SyntaxKind::SqlServerJsonClauseExpr : cst::SyntaxKind::OptionClause, output.origin.begin);
   const auto optionalName = [&]() -> ExprId {

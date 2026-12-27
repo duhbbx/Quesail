@@ -699,8 +699,8 @@ std::optional<Diagnostic> populateCreatedTableDefinition(
             }
         }
     }
-    if (q.spannerViewReferences) {
-      table.spannerViewReferences = q.spannerViewReferences;
+    if (q.ext().spannerViewReferences) {
+      table.spannerViewReferences = q.ext().spannerViewReferences;
       const auto priorView = ddl.orReplace ? host.findTable(q.context, ddl.name) : std::optional<TableDefinition>{};
       if (const auto error = host.checkSpannerViewDependencies(q, key, priorView ? &*priorView : nullptr, &table))
         return error;

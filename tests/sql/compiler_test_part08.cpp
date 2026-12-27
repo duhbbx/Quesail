@@ -132,7 +132,7 @@ void phase3ParserRecoveryAndMultiDiagnostics() {
 
 void phase17DialectExtRegistryAndMixins() {
   static_assert(sizeof(ModelExpression) <= 320);
-  static_assert(sizeof(ModelStatement) <= 4096);
+  static_assert(sizeof(ModelStatement) <= 2048);
 
   // 1. DialectExtSlot & DialectExtBag Copy-on-Write + API
   {
@@ -1325,7 +1325,7 @@ void mysqlInspectionStatements() {
   success(*compile(Dialect::MySQL, "SHOW ENGINE INNODB STATUS;")); CHECK(formatSql(Dialect::MySQL, "SHOW ENGINE INNODB STATUS;").ok()); CHECK(has(*compile(Dialect::MySQL, "SHOW UNKNOWN_WIDGET;"), DiagnosticCode::UnsupportedSyntax));
   for (const auto *text : {"DESCRIBE SELECT 1;", "EXPLAIN FORMAT=JSON SELECT 1;", "EXPLAIN FOR CONNECTION 2;"}) {
     const auto result = compile(Dialect::MySQL, text);
-    CHECK(result->ok() && result->model.front().mysqlExplain.has_value());
+    CHECK(result->ok() && result->model.front().ext().mysqlExplain.has_value());
   }
   auto view = table;
   view.kind = ObjectKind::View;

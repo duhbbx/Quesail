@@ -59,12 +59,12 @@ bool VitessParser::specializedSelect(ModelStatement &query) {
   query.tables.push_back(std::move(source));
   query.from = relation(query, std::move(leaf));
   command->origin.end = previous().range.end;
-  query.vitessSequence = std::move(command);
+  query.mutExt().vitessSequence = std::move(command);
   return true;
 }
 
 void validateVitessSequence(Compilation &c, const ModelStatement &query, bool innerQuery) {
-  const auto &sequence = *query.vitessSequence;
+  const auto &sequence = *query.ext().vitessSequence;
   if (innerQuery)
     c.report(DiagnosticCode::InvalidQueryShape, sequence.origin,
              "Vitess SELECT NEXT cannot allocate sequence values in a subquery, set operand or INSERT source");

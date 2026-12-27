@@ -862,50 +862,39 @@ void lowerSelectStatementHeader(
     const std::function<const ExternalSymbol *(const std::vector<std::string> &)> &findLocal,
     cst::StatementRef cstStmt) {
     m.kind = s.kind;
+    if (s.dialectExt) {
+      m.dialectExt = s.dialectExt;
+      m.mutExt().clickHouseScalars.clear();
+      m.mutExt().couchbaseBindings.clear();
+      m.mutExt().oracleBulkSelectInto.clear();
+    }
     if (const auto *compat = s.ext<SynapseCompatibility>())
       m.setExt<SynapseCompatibility>(*compat);
     if (const auto *pinotOpts = s.ext<PinotQueryOptions>())
       m.setExt<PinotQueryOptions>(*pinotOpts);
-    m.clickHouseSettings = s.clickHouseSettings;
-    m.clickHouseOutput = s.clickHouseOutput;
-    if (s.drillCommand) {
-      auto command = *s.drillCommand;
+    if (s.ext().drillCommand) {
+      auto command = *s.ext().drillCommand;
       for (auto &part : command.workspace)
         part = canonicalIdentifier(referenceEngineDialect(CoreReferenceEngine::Postgres), std::move(part), false);
-      m.drillCommand = std::move(command);
+      m.mutExt().drillCommand = std::move(command);
     }
-    m.ydbDeclaration = s.ydbDeclaration;
-    m.mySqlQueryGroup = s.mySqlQueryGroup;
-    m.mariaDbDual = s.mariaDbDual;
-    if (m.mariaDbDual) {
+    if (m.ext().mariaDbDual) {
       if (const auto starRange = selectStarProjectionRange(c, parsed, s, cstStmt))
         c.report(DiagnosticCode::InvalidQueryShape, *starRange, "MariaDB DUAL does not expose table columns");
     }
-    m.iotDbRead = s.iotDbRead;
-    m.iotDbAlignedWrite = s.iotDbAlignedWrite;
-    m.iotDbCommand = s.iotDbCommand;
-    m.h2Explain = s.h2Explain;
     if (dialectSemanticTraits(c.dialect).isH2) {
-      m.h2ActiveMode = c.options.extension;
-      m.h2SetMode = s.h2SetMode;
-      if (s.h2SetMode) m.transactionEffect = TransactionEffect::ImplicitCommit;
+      m.mutExt().h2ActiveMode = c.options.extension;
+      if (s.ext().h2SetMode) m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
-    if (s.mysqlNdbDisk) {
-      m.mysqlNdbDisk = s.mysqlNdbDisk;
+    if (s.ext().mysqlNdbDisk) {
       m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
-    m.db2Explain = s.db2Explain;
-    m.mysqlExplain = s.mysqlExplain;
-    m.vitessExplain = s.vitessExplain;
-    m.tiDbExplain = s.tiDbExplain;
-    m.trinoExplain = s.trinoExplain;
-    if (m.trinoExplain) {
-      if (const auto error = trinoExplainError(*m.trinoExplain, c.options.extension); !error.empty())
-        c.report(DiagnosticCode::InvalidQueryShape, m.trinoExplain->origin, std::string(error));
+    if (m.ext().trinoExplain) {
+      if (const auto error = trinoExplainError(*m.ext().trinoExplain, c.options.extension); !error.empty())
+        c.report(DiagnosticCode::InvalidQueryShape, m.ext().trinoExplain->origin, std::string(error));
     }
-    m.damengReadOnly = s.damengReadOnly;
-    if (s.damengIdentityInsert) {
-      const auto &command = *s.damengIdentityInsert;
+    if (s.ext().damengIdentityInsert) {
+      const auto &command = *s.ext().damengIdentityInsert;
       const auto found = catalog ? catalog->findTable(names, command.table) : std::nullopt;
       if (found && (found->kind != ObjectKind::Table ||
                     (found->damengGeneratedColumn && found->damengGeneratedColumn->kind != IdentityKind::Identity)))
@@ -913,20 +902,15 @@ void lowerSelectStatementHeader(
                  "SET IDENTITY_INSERT requires a table with an identity column");
       if (!found && catalog && catalog->tableLookupComplete(names, command.table))
         c.report(DiagnosticCode::UnknownTable, command.origin, "IDENTITY_INSERT target is not in the catalog");
-      m.damengIdentityInsert = command;
+      m.mutExt().damengIdentityInsert = command;
     }
-    if (s.damengExplain) {
-      m.damengExplain = *s.damengExplain;
-      if (s.source && m.damengExplain->structured && sourceStatementKind(c, parsed, s, cstStmt) == StatementKind::Merge)
-        c.report(DiagnosticCode::InvalidQueryShape, m.damengExplain->origin,
+    if (s.ext().damengExplain) {
+      m.mutExt().damengExplain = *s.ext().damengExplain;
+      if (s.source && m.ext().damengExplain->structured && sourceStatementKind(c, parsed, s, cstStmt) == StatementKind::Merge)
+        c.report(DiagnosticCode::InvalidQueryShape, m.ext().damengExplain->origin,
                  "Dameng MERGE requires the text EXPLAIN form");
     }
-    m.oceanBaseExplain = s.oceanBaseExplain;
-    m.cockroachExplain = s.cockroachExplain;
-    m.h2TableCall = s.h2TableCall;
-    m.postgresExplain = s.postgresExplain;
-    m.postgresCursor = s.postgresCursor;
-    if (const auto &syntax = s.sqlServerCursor) {
+    if (const auto &syntax = s.ext().sqlServerCursor) {
       auto target = std::make_shared<ModelSqlServerCursor>(*syntax);
       const auto local = [&](std::string_view spelling) -> std::uint32_t {
         for (const auto &symbol : c.names.localSymbols())
@@ -940,28 +924,19 @@ void lowerSelectStatementHeader(
       target->destinationSymbols.reserve(target->destinations.size());
       for (const auto &destination : target->destinations)
         target->destinationSymbols.push_back(local(destination));
-      m.sqlServerCursor = std::move(target);
+      m.mutExt().sqlServerCursor = std::move(target);
     }
     m.fixedJoinOrder = s.fixedJoinOrder;
-    m.oracleSession = s.oracleSession;
-    m.oracleCloseLink = s.oracleCloseLink;
-    m.sqlServerSet = s.sqlServerSet;
-    if (m.sqlServerSet) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    m.db2Schema = s.db2Schema;
-    m.db2zStorage = s.db2zStorage;
-    if (m.db2Schema && isDb2ForI(c.options.extension) &&
-        m.db2Schema->kind != Db2SchemaValueKind::Default && m.db2Schema->value == "*LIBL")
-      c.report(DiagnosticCode::InvalidQueryShape, m.db2Schema->origin,
+    if (m.ext().sqlServerSet) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    if (m.ext().db2Schema && isDb2ForI(c.options.extension) &&
+        m.ext().db2Schema->kind != Db2SchemaValueKind::Default && m.ext().db2Schema->value == "*LIBL")
+      c.report(DiagnosticCode::InvalidQueryShape, m.ext().db2Schema->origin,
                "SET SCHEMA DEFAULT selects the IBM i library list");
-    m.postgresSearchPath = s.postgresSearchPath;
-    m.informixDatabaseSession = s.informixDatabaseSession;
-    if (m.informixDatabaseSession) m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
-    if (s.olapRefresh) {
-      m.olapRefresh = s.olapRefresh;
+    if (m.ext().informixDatabaseSession) m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
+    if (s.ext().olapRefresh) {
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
-    m.olapNamespace = s.olapNamespace;
-    if (m.olapNamespace) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    if (m.ext().olapNamespace) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     if (s.useSchema) {
       m.useSchema = *s.useSchema;
       if (dialectSemanticTraits(c.dialect).isH2 || dialectSemanticTraits(c.dialect).isMonetDb || dialectSemanticTraits(c.dialect).isSqlServer ||
@@ -970,25 +945,22 @@ void lowerSelectStatementHeader(
     }
     if (s.kind == StatementKind::UseSchema && dialectSemanticTraits(c.dialect).isDerby)
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    if (s.vitessTarget) m.vitessTarget = lowerVitessTarget(c, *s.vitessTarget);
-    if (s.vitessVSchema) {
-      m.vitessVSchema = lowerVitessVSchema(c, *s.vitessVSchema);
+    if (s.ext().vitessTarget) m.mutExt().vitessTarget = lowerVitessTarget(c, *s.ext().vitessTarget);
+    if (s.ext().vitessVSchema) {
+      m.mutExt().vitessVSchema = lowerVitessVSchema(c, *s.ext().vitessVSchema);
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
     }
-    m.postgresRuntimeSetting = s.postgresRuntimeSetting;
-    if (m.postgresRuntimeSetting && m.postgresRuntimeSetting->system)
+    if (m.ext().postgresRuntimeSetting && m.ext().postgresRuntimeSetting->system)
       m.transactionEffect = TransactionEffect::ForbiddenInTransaction;
-    m.postgresNotification = s.postgresNotification;
-    if (s.postgresRole) {
-      m.postgresRole = std::make_shared<const ModelPgRole>(lowerPostgresRole(c, *s.postgresRole));
+    if (s.ext().postgresRole) {
+      m.mutExt().postgresRole = std::make_shared<const ModelPgRole>(lowerPostgresRole(c, *s.ext().postgresRole));
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
-    if (s.oracleStorage) {
-      m.oracleStorage = s.oracleStorage;
+    if (s.ext().oracleStorage) {
       m.transactionEffect = TransactionEffect::ImplicitCommit;
     }
-    if (s.postgresEventTrigger) {
-      const auto &trigger = *s.postgresEventTrigger;
+    if (s.ext().postgresEventTrigger) {
+      const auto &trigger = *s.ext().postgresEventTrigger;
       if (!trigger.function.empty() && catalog) {
         const auto routines = catalog->findRoutines(names, trigger.function, false);
         if (!routines.empty() && std::none_of(routines.begin(), routines.end(), [](const auto &routine) {
@@ -1001,21 +973,18 @@ void lowerSelectStatementHeader(
           c.report(DiagnosticCode::UnknownRoutine, trigger.functionOrigin,
                    "event trigger callback not found in the supplied catalog");
       }
-      m.postgresEventTrigger = s.postgresEventTrigger;
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
-    if (s.postgresForeignData) {
-      m.postgresForeignData = s.postgresForeignData;
+    if (s.ext().postgresForeignData) {
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
-    if (s.oracleDatabaseLink) {
-      m.oracleDatabaseLink = s.oracleDatabaseLink;
+    if (s.ext().oracleDatabaseLink) {
       m.transactionEffect = c.options.extension == SqlExtension::EdbAdvancedServer
           ? TransactionEffect::TransactionalDdl : TransactionEffect::ImplicitCommit;
     }
-    if (s.oracleSynonym) {
+    if (s.ext().oracleSynonym) {
       const bool edb = c.options.extension == SqlExtension::EdbAdvancedServer;
-      auto synonym = s.oracleSynonym;
+      auto synonym = s.ext().oracleSynonym;
       if (!edb && std::any_of(synonym->databaseLink.begin(), synonym->databaseLink.end(), [](const auto &part) {
             return std::any_of(part.begin(), part.end(), [](unsigned char ch) { return ch >= 'a' && ch <= 'z'; });
           })) {
@@ -1032,20 +1001,15 @@ void lowerSelectStatementHeader(
           c.report(DiagnosticCode::InvalidQueryShape, synonym->targetOrigin,
                    "an Oracle private synonym cannot name itself as its target");
       }
-      m.oracleSynonym = std::move(synonym);
+      m.mutExt().oracleSynonym = std::move(synonym);
       m.transactionEffect = edb ? TransactionEffect::TransactionalDdl : TransactionEffect::ImplicitCommit;
     }
-    m.postgresWalWait = s.postgresWalWait;
-    m.mysqlSignal = s.mysqlSignal;
-    if (m.mysqlSignal) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    m.mysqlSetTargets = s.mysqlSetTargets;
-    m.mysqlLoadData = s.mysqlLoadData;
-    if (m.mysqlLoadData) m.transactionEffect = TransactionEffect::Dynamic;
-    m.mysqlFileOutput = s.mysqlFileOutput;
-    if (m.mysqlFileOutput || s.mysqlSelectInto)
+    if (m.ext().mysqlSignal) m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
+    if (m.ext().mysqlLoadData) m.transactionEffect = TransactionEffect::Dynamic;
+    if (m.ext().mysqlFileOutput || s.ext().mysqlSelectInto)
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    if (s.mysqlSelectInto) {
-      auto into = std::make_shared<MySqlSelectInto>(*s.mysqlSelectInto);
+    if (s.ext().mysqlSelectInto) {
+      auto into = std::make_shared<MySqlSelectInto>(*s.ext().mysqlSelectInto);
       for (auto &target : into->targets) {
         checkStop(c);
         if (target.userVariable) continue;
@@ -1058,37 +1022,33 @@ void lowerSelectStatementHeader(
                    "SELECT INTO requires a writable scalar variable: " + target.name);
         else target.localSymbol = symbol->symbol;
       }
-      m.mysqlSelectInto = std::move(into);
+      m.mutExt().mysqlSelectInto = std::move(into);
     }
-    if (m.mysqlSetTargets) {
+    if (m.ext().mysqlSetTargets) {
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-      for (const auto &target : *m.mysqlSetTargets)
+      for (const auto &target : *m.ext().mysqlSetTargets)
         if (target.kind != MySqlSetTargetKind::UserVariable && target.name.size() == 1 &&
             asciiUpper(target.name.front()) == "AUTOCOMMIT" &&
             (target.scope == MySqlSetScope::Implicit || target.scope == MySqlSetScope::Session))
           m.transactionEffect = TransactionEffect::Dynamic;
     }
-    m.db2SetPath = s.db2SetPath;
-    m.db2SetIsolation = s.db2SetIsolation;
-    m.db2SetLockTimeout = s.db2SetLockTimeout;
-    if (m.db2Schema || m.db2SetPath || m.db2SetIsolation || m.db2SetLockTimeout)
+    if (m.ext().db2Schema || m.ext().db2SetPath || m.ext().db2SetIsolation || m.ext().db2SetLockTimeout)
       m.transactionEffect = TransactionEffect::NonTransactionalWithoutCommit;
-    m.firebirdSession = s.firebirdSession;
-    if (m.firebirdSession)
-      m.transactionEffect = std::holds_alternative<FirebirdSessionReset>(m.firebirdSession->action)
+    if (m.ext().firebirdSession)
+      m.transactionEffect = std::holds_alternative<FirebirdSessionReset>(m.ext().firebirdSession->action)
           ? TransactionEffect::Dynamic : TransactionEffect::NonTransactionalWithoutCommit;
-    if (s.sqlServerTriggerMode) {
-      const auto &mode = *s.sqlServerTriggerMode;
+    if (s.ext().sqlServerTriggerMode) {
+      const auto &mode = *s.ext().sqlServerTriggerMode;
       if (catalog && !mode.relation.empty() && catalog->current() &&
           catalog->tableLookupComplete(names, mode.relation) && !catalog->findTable(names, mode.relation))
         c.report(DiagnosticCode::UnknownTable, mode.relationOrigin.end > mode.relationOrigin.begin ? mode.relationOrigin : s.origin,
                  "SQL Server trigger target was not found in the supplied catalog");
-      m.sqlServerTriggerMode = mode;
+      m.mutExt().sqlServerTriggerMode = mode;
       m.transactionEffect = TransactionEffect::TransactionalDdl;
     }
-    if (s.oracleRoutineAlter) {
-      const auto &alter = *s.oracleRoutineAlter;
-      m.oracleRoutineAlter = alter;
+    if (s.ext().oracleRoutineAlter) {
+      const auto &alter = *s.ext().oracleRoutineAlter;
+      m.mutExt().oracleRoutineAlter = alter;
       m.transactionEffect = TransactionEffect::ImplicitCommit;
       if (!alter.ifExists && (alter.object == OracleRoutineObject::Function || alter.object == OracleRoutineObject::Procedure) &&
           catalog && catalog->current()) {
@@ -1111,15 +1071,12 @@ void lowerSelectStatementHeader(
     m.recursiveWith = s.recursiveWith;
     m.tableQuery = s.tableQuery;
     m.valuesQuery = s.valuesQuery;
-    m.db2Read = s.db2Read;
-    if (s.derbyCursor) {
-      m.derbyCursor = *s.derbyCursor;
+    if (s.ext().derbyCursor) {
+      m.mutExt().derbyCursor = *s.ext().derbyCursor;
     }
-    m.sapAseIsolation = s.sapAseIsolation;
-    if (m.sapAseIsolation && (loweringDepth != 1 || s.sqlServerOutput))
-      c.report(DiagnosticCode::InvalidQueryShape, m.sapAseIsolation->origin,
+    if (m.ext().sapAseIsolation && (loweringDepth != 1 || s.ext().sqlServerOutput))
+      c.report(DiagnosticCode::InvalidQueryShape, m.ext().sapAseIsolation->origin,
                "SAP ASE AT ISOLATION requires an outer SELECT without FOR BROWSE");
-    m.db2WriteIsolation = s.db2WriteIsolation;
     for (const auto &lock : s.rowLocks) {
       const auto *interval = lock.explicitWait ? &lock.explicitWait->interval :
           lock.waitSeconds ? &*lock.waitSeconds : nullptr;
@@ -1138,20 +1095,13 @@ void lowerSelectStatementHeader(
       c.report(DiagnosticCode::InvalidQueryShape, m.rowLocks.front().origin,
                "Oracle FOR UPDATE cannot be combined with OFFSET or FETCH in the 19c baseline");
     m.sqlServerValueConstructor = s.sqlServerValueConstructor;
-    m.sqlServerQueryHints = s.sqlServerQueryHints;
     m.routine = s.routine;
-    m.damengCall = s.damengCall;
-    m.oracleRoutineLink = s.oracleRoutineLink;
     m.sourceFile = c.source.name();
     m.origin = s.origin;
     m.insertSource = s.insertSource;
     m.identityOverride = s.identityOverride;
-    m.firebirdUpsert = s.firebirdUpsert;
-    m.firebirdReturning = s.firebirdReturning;
     m.modifiers = s.modifiers;
     m.columns = s.columns;
-    m.h2Replace = s.h2Replace;
-    m.h2MergeKeys = s.h2MergeKeys;
     m.deleteTargets = s.deleteTargets;
 }
 

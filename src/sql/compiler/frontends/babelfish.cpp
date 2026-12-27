@@ -53,7 +53,7 @@ ModelStatement BabelfishParser::sessionStatement() {
   if (!setting->enabled) expect("OFF");
   ModelStatement statement;
   statement.kind = StatementKind::SqlServerSet;
-  statement.sqlServerSet = std::move(setting);
+  statement.mutExt().sqlServerSet = std::move(setting);
   return statement;
 }
 
@@ -61,9 +61,9 @@ void BabelfishParser::queryTail(ModelStatement &query) {
   SQLServerParser::queryTail(query);
   if (query.limitWithTies)
     fail("Babelfish TOP does not support WITH TIES", DiagnosticCode::UnsupportedSyntax);
-  if (query.sqlServerOutput && (query.sqlServerOutput->mode == SqlServerOutputMode::Browse ||
-                                query.sqlServerOutput->mode == SqlServerOutputMode::XmlExplicit)) {
-    context_.report(DiagnosticCode::UnsupportedSyntax, query.sqlServerOutput->origin,
+  if (query.ext().sqlServerOutput && (query.ext().sqlServerOutput->mode == SqlServerOutputMode::Browse ||
+                                query.ext().sqlServerOutput->mode == SqlServerOutputMode::XmlExplicit)) {
+    context_.report(DiagnosticCode::UnsupportedSyntax, query.ext().sqlServerOutput->origin,
                     "Babelfish does not support this FOR output mode");
     throw ParseFailure{};
   }
@@ -118,7 +118,7 @@ void BabelfishParser::finishDialectStatement(ModelStatement &statement) {
     for (const auto &action : statement.ddl->actions)
       if (action.column) validate(*action.column);
   }
-  if (!statement.sqlServerExecute || statement.routine.empty() || statement.routine.size() > 2 ||
+  if (!statement.ext().sqlServerExecute || statement.routine.empty() || statement.routine.size() > 2 ||
       statement.arguments.size() < 2 || statement.arguments.size() > 3) return;
   const auto spelling = [&](const std::string &name) { return asciiUpper(name); };
   if (spelling(statement.routine.back()) != "SP_BABELFISH_CONFIGURE" ||
@@ -167,7 +167,7 @@ void BabelfishParser::finishDialectStatement(ModelStatement &statement) {
       return;
     }
   }
-  statement.sqlServerExecute->babelfishRowversion = BabelfishRowversionSetting{mode, serverScope, value.origin};
+  statement.mutExt().sqlServerExecute->babelfishRowversion = BabelfishRowversionSetting{mode, serverScope, value.origin};
 }
 
 void BabelfishParser::validateDialectStatement(const ModelStatement &statement) {

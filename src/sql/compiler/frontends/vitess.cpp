@@ -114,7 +114,7 @@ ModelStatement VitessParser::useTarget() {
   if (target->written.empty()) fail("Vitess USE requires a nonempty routing target");
   ModelStatement statement;
   statement.kind = StatementKind::UseSchema;
-  statement.vitessTarget = std::move(target);
+  statement.mutExt().vitessTarget = std::move(target);
   return statement;
 }
 
@@ -161,7 +161,7 @@ bool VitessParser::dialectInsertValues(ModelStatement &statement) {
   if (!listBindAhead()) return false;
   CstSpanGuard valGuard(*this, cst::SyntaxKind::ValuesClause, current().range.begin);
   statement.insertSource = InsertSource::Values;
-  statement.vitessRows = listBind();
+  statement.mutExt().vitessRows = listBind();
   return true;
 }
 

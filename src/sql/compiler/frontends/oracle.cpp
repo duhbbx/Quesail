@@ -494,7 +494,7 @@ void Parser::oracleErrorLogging(ModelStatement &statement) {
   offer("LOG ERRORS");
   if (!eat("LOG")) return;
   CstSpanGuard cst(*this, cst::SyntaxKind::OracleErrorLoggingClause, previous().range.begin);
-  auto &log = statement.oracleErrorLogging.emplace();
+  auto &log = statement.mutExt().oracleErrorLogging.emplace();
   log.origin.begin = previous().range.begin;
   offer("ERRORS");
   expect("ERRORS");

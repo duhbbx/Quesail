@@ -224,7 +224,7 @@ ModelStatement Parser::oceanBaseExplain() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::ExplainStatement, previous().range.begin);
   ModelStatement result;
   result.kind = StatementKind::Explain;
-  auto &command = result.oceanBaseExplain.emplace();
+  auto &command = result.mutExt().oceanBaseExplain.emplace();
   const auto oracleMode = context_.options.extension == SqlExtension::OceanBaseOracle;
   command.origin.begin = previous().range.begin;
   const auto offer = [&](std::initializer_list<const char *> words) {

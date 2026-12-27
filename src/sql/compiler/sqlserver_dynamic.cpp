@@ -61,7 +61,7 @@ void bindSqlServerDynamicLocals(NameResolutionContext &names,
 }
 
 void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call, const CatalogSnapshot *catalog) {
-  auto &system = *call.sqlServerExecute->spExecuteSql;
+  auto &system = *call.mutExt().sqlServerExecute->spExecuteSql;
   if (!system.statement) {
     compiled.report(DiagnosticCode::RoutineArgumentCount, call.origin, "sp_executesql requires a statement");
     return;
@@ -201,7 +201,7 @@ void bindSqlServerDynamicParameters(Compilation &compiled, ModelStatement &call,
 std::shared_ptr<const SqlServerBatchAnalysis> analyzeSqlServerDynamicBatch(
     const Compilation &outer, const ModelStatement &call, const CatalogSnapshot *catalog,
     std::size_t &remainingBytes) {
-  const auto &execute = *call.sqlServerExecute;
+  const auto &execute = *call.ext().sqlServerExecute;
   const auto &system = execute.spExecuteSql;
   ExprId command = system ? system->statement : 0;
   if (const auto &dynamic = execute.dynamic) {

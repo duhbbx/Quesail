@@ -44,9 +44,6 @@ private:
   std::size_t cstCompletedCount_ = 0;
   std::size_t diagnosticsCount_ = 0;
   std::size_t analysisDiagnosticsCount_ = 0;
-  std::size_t identifierRangesCount_ = 0;
-  std::size_t ddlOptionListsCount_ = 0;
-  std::size_t ddlOptionKeywordsCount_ = 0;
   std::size_t parsedExprCount_ = 0;
   std::size_t parsedQueryCount_ = 0;
   int initialUncaught_ = 0;

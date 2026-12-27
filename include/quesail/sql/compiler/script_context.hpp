@@ -15,6 +15,7 @@ public:
   ~ScriptContext();
   ScriptContext(const ScriptContext &) = delete;
   ScriptContext &operator=(const ScriptContext &) = delete;
+  std::unique_ptr<ScriptContext> clone() const;
 
   std::optional<Diagnostic> observe(const ModelProgram &, QueryId);
   std::optional<Diagnostic> observe(const RoutineCompilation &);

@@ -835,7 +835,7 @@ void DerbyParser::queryTail(ModelStatement &query) {
     cursor.origin.end = previous().range.end;
     if (cstRecorder_ && cursor.origin.end > cursor.origin.begin)
       cstRecorder_->recordSpan(cursor.mode ? cst::SyntaxKind::RowLockClause : cst::SyntaxKind::Db2QueryOptionClause, cursor.origin);
-    query.derbyCursor = std::move(cursor);
+    query.mutExt().derbyCursor = std::move(cursor);
   }
 }
 

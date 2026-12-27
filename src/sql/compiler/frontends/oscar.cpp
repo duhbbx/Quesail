@@ -24,7 +24,7 @@ std::optional<ModelStatement> OscarParser::dialectStatement() {
   storage->origin = {begin, previous().range.end};
   ModelStatement statement;
   statement.kind = StatementKind::OracleStorage;
-  statement.oracleStorage = std::move(storage);
+  statement.mutExt().oracleStorage = std::move(storage);
   return statement;
 }
 

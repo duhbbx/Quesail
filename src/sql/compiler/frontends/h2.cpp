@@ -28,7 +28,7 @@ ModelStatement Parser::h2Explain() {
   auto child = statement();
   ModelStatement result;
   result.kind = StatementKind::Explain;
-  result.h2Explain = mode;
+  result.mutExt().h2Explain = mode;
   result.source = storeQuery(std::move(child));
   return result;
 }
@@ -145,7 +145,7 @@ ModelStatement Parser::h2CallTable() {
   if (!source.alias.empty()) fail("a CALL table expression does not accept a relation alias");
   ModelStatement result;
   result.kind = StatementKind::Select;
-  result.h2TableCall = true;
+  result.mutExt().h2TableCall = true;
   ModelProjection projection;
   projection.expression = node(ExprKind::Star, call.range, "", {}, {});
   result.projections.push_back(std::move(projection));
@@ -586,7 +586,7 @@ std::optional<ModelStatement> H2Parser::dialectStatement() {
     }
     ModelStatement statement;
     statement.kind = StatementKind::H2SetMode;
-    statement.h2SetMode = H2ModeSetting{*extension, name.range};
+    statement.mutExt().h2SetMode = H2ModeSetting{*extension, name.range};
     return statement;
   }
   if (!at("SCHEMA", 1)) {
@@ -964,7 +964,7 @@ void H2Parser::isolationSuffix(ModelStatement &statement) {
   if (!supportsH2ModeFeature(context_.options.extension, H2Feature::IsolationSuffix)) return;
   if (completionNameAhead()) nameCompletionProbe_->keywords.emplace_back("WITH");
   if (!eat("WITH")) return;
-  auto &read = statement.db2Read.emplace();
+  auto &read = statement.mutExt().db2Read.emplace();
   read.origin.begin = previous().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::Db2QueryOptionClause, read.origin.begin);
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"UR", "CS", "RS", "RR"};

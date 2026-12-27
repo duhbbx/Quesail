@@ -21,17 +21,17 @@ static_assert(sizeof(ColdOptional<std::string>) == sizeof(void *),
               "ColdOptional<std::string> must be pointer-sized");
 #if defined(_LIBCPP_VERSION)
 constexpr std::size_t kMaxDdlBytes = 2500;
-constexpr std::size_t kMaxStatementBytes = 4096;
+constexpr std::size_t kMaxStatementBytes = 1792;
 constexpr std::size_t kMaxModelExprBytes = 256;
 #else
 // libstdc++ and MSVC std::string are 32B (vs 24B on libc++), adding ~8B per inline string field.
 constexpr std::size_t kMaxDdlBytes = 2700;
-constexpr std::size_t kMaxStatementBytes = 4096;
+constexpr std::size_t kMaxStatementBytes = 1984;
 constexpr std::size_t kMaxModelExprBytes = 272;
 #endif
 static_assert(sizeof(ModelDdl) < kMaxDdlBytes, "ModelDdl exceeded ABI size budget");
-// Note: ModelStatement holds 79 std::shared_ptr, 30 std::vector, and 64
-// IndirectOptional fields (matching the 4096B budget in compiler_test_part07/08).
+// Cold dialect-specific fields live behind ColdOptional<ModelStatementDialectExt>
+// (model_dialect_ext.hpp), shrinking ModelStatement from 4096B to ~1720B on libc++.
 static_assert(sizeof(ModelStatement) <= kMaxStatementBytes, "ModelStatement exceeded ABI size budget");
 static_assert(sizeof(ModelExpression) <= kMaxModelExprBytes, "ModelExpression exceeded ABI size budget");
 

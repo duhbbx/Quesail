@@ -1026,7 +1026,7 @@ void h2PostgresTypeAndCatalogModes() {
   };
   const auto &pg = model.at(model.roots.at(2) - 1);
   const auto &regular = model.at(model.roots.at(4) - 1);
-  check(pg.h2ActiveMode == SqlExtension::H2Postgres && regular.h2ActiveMode == SqlExtension::None,
+  check(pg.ext().h2ActiveMode == SqlExtension::H2Postgres && regular.ext().h2ActiveMode == SqlExtension::None,
         "H2 IR lost the effective per-statement mode");
   check(type(pg, 0).flavor == "decfloat" && type(pg, 0).precision == 100000,
         "H2 PostgreSQL unsized NUMERIC must be a 100000-digit decimal float");
@@ -1055,7 +1055,7 @@ void h2MsSqlServerModeTypes() {
   const auto type = [&](std::size_t index) -> const SqlType & {
     return model.types.get(query.expressions.at(query.projections.at(index).expression).sqlType);
   };
-  check(query.h2ActiveMode == SqlExtension::H2MsSqlServer && valueCategory(type(0)) == ValueType::String &&
+  check(query.ext().h2ActiveMode == SqlExtension::H2MsSqlServer && valueCategory(type(0)) == ValueType::String &&
         type(1).family == TypeFamily::Integer && type(2).length == 2,
         "H2 MSSQLServer lost concatenation, numeric coercion, or hexadecimal binary width");
   check(type(3).family == TypeFamily::Decimal && type(3).precision == 10 && type(3).scale == 4 &&
@@ -1172,7 +1172,7 @@ void firebirdDecimalSessionContext() {
   const auto root = [&](std::size_t index) -> const ModelStatement & {
     return session->model.at(session->model.roots.at(index) - 1);
   };
-  check(root(0).firebirdSession && root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit,
+  check(root(0).ext().firebirdSession && root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit,
         "Firebird DECFLOAT setting was treated as transactional");
   check(root(3).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::HalfEven &&
         root(6).context.firebirdDecFloat.rounding == FirebirdDecFloatRounding::Floor &&
@@ -1196,7 +1196,7 @@ void firebirdTimeZoneExpressions() {
   const auto root = [&](std::size_t index) -> const ModelStatement & {
     return session->model.at(session->model.roots.at(index) - 1);
   };
-  const auto setting = std::get_if<FirebirdTimeZoneSetting>(&root(0).firebirdSession->action);
+  const auto setting = std::get_if<FirebirdTimeZoneSetting>(&root(0).ext().firebirdSession->action);
   check(setting && setting->zone == "+05:30" && root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit,
         "Firebird SET TIME ZONE did not lower as attachment state");
   check(root(5).context.firebirdTimeZone && *root(5).context.firebirdTimeZone == "-03:45" &&
@@ -1314,7 +1314,7 @@ void firebirdLiteralCharsets() {
         !convertSql(fb, Dialect::PostgreSQL, "SELECT _OCTETS 'ab' FROM RDB$DATABASE").ok(),
         "Firebird character set was not retained in the compiler outputs or conversion guard");
   const auto zone = parse(fb, "SET TIME ZONE _ASCII X'2B30313A3032'; SELECT 1 FROM RDB$DATABASE");
-  const auto setting = std::get_if<FirebirdTimeZoneSetting>(&zone->model.front().firebirdSession->action);
+  const auto setting = std::get_if<FirebirdTimeZoneSetting>(&zone->model.front().ext().firebirdSession->action);
   const auto &effectiveZone = zone->model.queries.back().context.firebirdTimeZone;
   check(setting && setting->binary && setting->zone == "+01:02" && setting->charset && setting->charset->name == "ASCII" &&
         effectiveZone && *effectiveZone == "+01:02",

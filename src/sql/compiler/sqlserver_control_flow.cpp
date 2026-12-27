@@ -240,7 +240,7 @@ class Description {
           bool uncertainSession = false;
           const auto &code = batch.procedure.model.nodes.at(child).code;
           for (const auto root : code.roots)
-            if (const auto &setting = code.at(root - 1).sqlServerSet)
+            if (const auto &setting = code.at(root - 1).ext().sqlServerSet)
               uncertainSession |= std::any_of(setting->options.begin(), setting->options.end(), [](auto option) {
                 return option != SqlServerSetOption::NoCount && option != SqlServerSetOption::StatisticsIo &&
                        option != SqlServerSetOption::StatisticsTime;

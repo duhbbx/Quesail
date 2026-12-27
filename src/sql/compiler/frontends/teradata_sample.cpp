@@ -187,7 +187,7 @@ void TeradataParser::selectAfterBody(ModelStatement &query) {
     sampleAmounts(group);
   }
   sample->origin.end = previous().range.end;
-  query.teradataSample = std::move(sample);
+  query.mutExt().teradataSample = std::move(sample);
 }
 
 void validateTeradataSamples(Compilation &c) {
@@ -210,7 +210,7 @@ void validateTeradataSamples(Compilation &c) {
       visited[id] = true;
       const auto &value = query.expressions.at(id);
       if (value.query) predicateSubqueries[value.query - 1] = true;
-      if (query.teradataSample && sampleId(value))
+      if (query.ext().teradataSample && sampleId(value))
         c.report(DiagnosticCode::InvalidQueryShape, value.origin,
                  "Teradata SAMPLEID is unavailable in predicates evaluated before sampling");
       work.insert(work.end(), value.operands.begin(), value.operands.end());
@@ -219,14 +219,14 @@ void validateTeradataSamples(Compilation &c) {
   for (std::size_t i = 0; i < c.model.queries.size(); ++i) {
     checkStop(c);
     const auto &query = c.model.queries[i];
-    if (!query.teradataSample) {
+    if (!query.ext().teradataSample) {
       for (const auto &value : query.expressions)
         if (sampleId(value))
           c.report(DiagnosticCode::InvalidQueryShape, value.origin,
                    "Teradata SAMPLEID requires a SAMPLE clause in the same query block");
       continue;
     }
-    const auto &sample = *query.teradataSample;
+    const auto &sample = *query.ext().teradataSample;
     if (query.setOperation || setOperands[i] || predicateSubqueries[i])
       c.report(DiagnosticCode::InvalidQueryShape, sample.origin,
                "Teradata SAMPLE is unavailable on set operands and predicate subqueries");

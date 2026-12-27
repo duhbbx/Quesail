@@ -19,17 +19,17 @@ void db2IsolationSettings() {
     return compiled->model.at(compiled->model.roots[i] - 1);
   };
   CHECK(root(0).kind == StatementKind::Db2SetIsolation);
-  CHECK(root(0).db2SetIsolation->level == Db2Isolation::CursorStability);
+  CHECK(root(0).ext().db2SetIsolation->level == Db2Isolation::CursorStability);
   CHECK(root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
   CHECK(root(1).context.db2SessionIsolation == Db2Isolation::CursorStability);
-  CHECK(root(2).db2WriteIsolation->level == Db2Isolation::ReadStability);
-  CHECK(root(3).db2WriteIsolation->level == Db2Isolation::RepeatableRead);
-  CHECK(!compiled->model.at(root(3).source - 1).db2Read);
-  CHECK(root(4).db2WriteIsolation->level == Db2Isolation::UncommittedRead);
-  CHECK(root(5).db2WriteIsolation->level == Db2Isolation::CursorStability);
-  CHECK(root(7).db2Read->isolation == Db2Isolation::RepeatableRead);
+  CHECK(root(2).ext().db2WriteIsolation->level == Db2Isolation::ReadStability);
+  CHECK(root(3).ext().db2WriteIsolation->level == Db2Isolation::RepeatableRead);
+  CHECK(!compiled->model.at(root(3).source - 1).ext().db2Read);
+  CHECK(root(4).ext().db2WriteIsolation->level == Db2Isolation::UncommittedRead);
+  CHECK(root(5).ext().db2WriteIsolation->level == Db2Isolation::CursorStability);
+  CHECK(root(7).ext().db2Read->isolation == Db2Isolation::RepeatableRead);
   CHECK(root(7).context.db2SessionIsolation == Db2Isolation::CursorStability);
-  CHECK(root(8).db2SetIsolation && !root(8).db2SetIsolation->level);
+  CHECK(root(8).ext().db2SetIsolation && !root(8).ext().db2SetIsolation->level);
   CHECK(!root(9).context.db2SessionIsolation);
   const auto generated = generateSql(compiled->model, d);
   CHECK(generated.ok() && generated.sql.find("SET CURRENT ISOLATION = CS") != std::string::npos &&
@@ -96,7 +96,7 @@ void teradataSampleModel() {
   const auto parsed = compile(dialect, source, {}, &catalog, {"", "sales", dialect});
   success(*parsed);
   const auto &query = parsed->model.at(0);
-  const auto &sample = *query.teradataSample;
+  const auto &sample = *query.ext().teradataSample;
   CHECK(sample.stratified && sample.withReplacement && sample.randomizedAllocation && sample.groups.size() == 3);
   CHECK(sample.groups[0].kind == TeradataSampleAmountKind::Count && sample.groups[0].amounts.size() == 2);
   CHECK(sample.groups[1].kind == TeradataSampleAmountKind::Fraction && sample.groups[1].amounts.front().spelling == ".25");
@@ -190,11 +190,11 @@ void informixDatabaseSessions() {
   const auto root = [&](std::size_t i) -> const ModelStatement & {
     return parsed->model.at(parsed->model.roots.at(i) - 1);
   };
-  CHECK(root(0).informixDatabaseSession && root(0).informixDatabaseSession->exclusive);
+  CHECK(root(0).ext().informixDatabaseSession && root(0).ext().informixDatabaseSession->exclusive);
   CHECK(root(1).context.database == "archive" && root(1).context.informixDatabaseScope == InformixDatabaseScope::Local);
   CHECK(root(1).tables.front().definition->database == "archive");
-  CHECK(root(2).informixDatabaseSession && root(2).informixDatabaseSession->close);
-  CHECK(root(3).informixDatabaseSession && root(3).informixDatabaseSession->path);
+  CHECK(root(2).ext().informixDatabaseSession && root(2).ext().informixDatabaseSession->close);
+  CHECK(root(3).ext().informixDatabaseSession && root(3).ext().informixDatabaseSession->path);
   CHECK(root(4).context.informixDatabaseScope == InformixDatabaseScope::Remote);
   CHECK(!root(4).tables.front().definition && !root(4).catalogChecked);
   CHECK(dumpAST(*parsed).find("\"exclusive\":true") != std::string::npos);
@@ -281,7 +281,7 @@ void verticaProjectionModel() {
   CHECK(design.columns[1].accessRank == 2 && design.columns[1].storageGroup == 1);
   CHECK(design.segmentation == VerticaSegmentation::Hash && design.offset == 0 && design.ksafe == 1);
   const auto &query = parsed->model.at(ddl.source - 1);
-  const auto &hash = query.expressions.at(query.verticaProjectionSegmentation);
+  const auto &hash = query.expressions.at(query.ext().verticaProjectionSegmentation);
   CHECK(hash.name.size() == 1 && hash.operands.size() == 1);
   const auto &argument = query.expressions.at(hash.operands.front());
   CHECK(argument.outputColumn == 1 && argument.name.front() == "key_id");
@@ -306,8 +306,8 @@ void db2BusinessTimeModel() {
   const auto &ddl = *compiled->model.at(0).ddl;
   CHECK(ddl.db2BusinessPeriod && ddl.db2BusinessPeriod->start == "FIRST_DAY");
   const auto &write = compiled->model.at(1);
-  CHECK(write.db2BusinessPortion && write.target->definition->db2BusinessPeriodKnown);
-  const auto &portion = *write.db2BusinessPortion;
+  CHECK(write.ext().db2BusinessPortion && write.target->definition->db2BusinessPeriodKnown);
+  const auto &portion = *write.ext().db2BusinessPortion;
   CHECK(compiled->source.slice(portion.origin) == "FOR PORTION OF BUSINESS_TIME FROM ? TO ?");
   CHECK(write.expressions.at(portion.from).kind == ExprKind::Parameter);
   CHECK(compiled->model.types.get(write.expressions.at(portion.from).sqlType).family == TypeFamily::Date);
@@ -356,13 +356,13 @@ void db2Frontend() {
   const auto root = [&](std::size_t index) -> const ModelStatement & {
     return session->model.at(session->model.roots.at(index) - 1);
   };
-  CHECK(root(0).db2SetLockTimeout->seconds == 60 &&
+  CHECK(root(0).ext().db2SetLockTimeout->seconds == 60 &&
         root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
   CHECK(root(1).context.db2LockTimeoutSeconds == 60);
   CHECK(root(3).context.db2LockTimeoutSeconds == 60);
   CHECK(root(5).context.db2LockTimeoutSeconds == 0);
   CHECK(!root(7).context.db2LockTimeoutSeconds && !root(9).context.db2LockTimeoutSeconds &&
-        root(8).db2SetLockTimeout->hostVariable == ":timeout");
+        root(8).ext().db2SetLockTimeout->hostVariable == ":timeout");
   const auto &reg = root(3).expressions.at(root(3).rows.front().front());
   CHECK(reg.kind == ExprKind::Db2SpecialRegister && reg.value == "CURRENT LOCK TIMEOUT");
   CHECK(session->model.types.get(reg.sqlType).bits == 32);
@@ -375,9 +375,9 @@ void db2Frontend() {
   const auto explained = parse(explainText);
   success(*explained);
   const auto &plan = explained->model.front();
-  CHECK(plan.kind == StatementKind::Explain && plan.db2Explain->plan == Db2ExplainPlan::All);
-  CHECK(plan.db2Explain->snapshot == Db2ExplainSnapshot::Include && plan.db2Explain->reoptOnce &&
-        plan.db2Explain->queryNumber == 12 && plan.db2Explain->queryTag == "owner's plan");
+  CHECK(plan.kind == StatementKind::Explain && plan.ext().db2Explain->plan == Db2ExplainPlan::All);
+  CHECK(plan.ext().db2Explain->snapshot == Db2ExplainSnapshot::Include && plan.ext().db2Explain->reoptOnce &&
+        plan.ext().db2Explain->queryNumber == 12 && plan.ext().db2Explain->queryTag == "owner's plan");
   CHECK(explained->model.at(plan.source - 1).kind == StatementKind::Update);
   CHECK(dumpAST(*explained).find("\"queryNumber\":12") != std::string::npos);
   CHECK(dumpModel(*explained).find("\"reoptOnce\":true") != std::string::npos);
@@ -400,10 +400,10 @@ with rs use and keep share locks;)";
   CHECK(q.tables.front().name.front() == "ORDERS");
   CHECK(projection(*compiled).binding);
   CHECK(projection(*compiled, 1).name.front() == "Mixed");
-  CHECK(q.limit && q.offset && q.db2Read && q.db2Read->readOnly);
-  CHECK(q.db2Read->optimizeForRows == 1);
-  CHECK(q.db2Read->isolation == Db2Isolation::ReadStability);
-  CHECK(q.db2Read->keepLocks == Db2KeepLocks::Share);
+  CHECK(q.limit && q.offset && q.ext().db2Read && q.ext().db2Read->readOnly);
+  CHECK(q.ext().db2Read->optimizeForRows == 1);
+  CHECK(q.ext().db2Read->isolation == Db2Isolation::ReadStability);
+  CHECK(q.ext().db2Read->keepLocks == Db2KeepLocks::Share);
   CHECK(dumpAST(*compiled).find("\"isolation\":\"RS\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"keepLocks\":\"SHARE\"") != std::string::npos);
 

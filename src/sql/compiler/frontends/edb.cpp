@@ -56,7 +56,7 @@ ModelStatement EdbAdvancedServerParser::synonymStatement() {
   if (!at(";") && current().kind != TokenKind::End) fail("unexpected clause in EDB synonym statement");
   ModelStatement statement;
   statement.kind = StatementKind::OracleSynonym;
-  statement.oracleSynonym = std::move(synonym);
+  statement.mutExt().oracleSynonym = std::move(synonym);
   return statement;
 }
 
@@ -124,13 +124,13 @@ ModelStatement EdbAdvancedServerParser::databaseLinkStatement() {
   if (!at(";") && current().kind != TokenKind::End) fail("unexpected clause in EDB database link statement");
   ModelStatement statement;
   statement.kind = StatementKind::OracleDatabaseLink;
-  statement.oracleDatabaseLink = std::move(link);
+  statement.mutExt().oracleDatabaseLink = std::move(link);
   return statement;
 }
 
 ModelStatement EdbAdvancedServerParser::sessionStatement() {
   auto statement = PostgreSQLParser::sessionStatement();
-  const auto &original = statement.postgresRuntimeSetting;
+  const auto &original = statement.ext().postgresRuntimeSetting;
   if (!original || original->parameter.size() != 1 || original->action == PgSettingAction::Show)
     return statement;
   const auto &name = original->parameter.front();
@@ -161,7 +161,7 @@ ModelStatement EdbAdvancedServerParser::sessionStatement() {
   }
   auto setting = std::make_shared<PgRuntimeSetting>(*original);
   setting->edbAssignment = PgRuntimeSetting::EdbAssignment{*selected, value};
-  statement.postgresRuntimeSetting = std::move(setting);
+  statement.mutExt().postgresRuntimeSetting = std::move(setting);
   return statement;
 }
 

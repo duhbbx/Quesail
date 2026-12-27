@@ -75,7 +75,7 @@ class QueryOutputUsage {
     // DISTINCT, INTERSECT, EXCEPT and recursive comparisons can depend on
     // the entire row. Only a positional UNION ALL preserves independent slots.
     if (set.kind != SetKind::Union || !set.all || set.recursive || query.limitBy ||
-        query.fabricWarehouseOrderAll || query.googleSqlValueTable) return;
+        query.ext().fabricWarehouseOrderAll || query.ext().googleSqlValueTable) return;
     for (const auto &order : query.orderBy)
       if (!query.expressions.at(order.expression).outputColumn) return;
     for (auto child : {set.left, set.right}) {
@@ -95,8 +95,8 @@ class QueryOutputUsage {
   static bool simple(const ModelStatement &query) {
     return query.kind == StatementKind::Select && !query.setOperation && !query.distinct &&
         query.distinctOn.empty() && !query.groupByAll && !query.valuesQuery &&
-        !query.hasCompositeExpansion && !query.googleSqlValueTable && !query.mySqlQueryGroup &&
-        !query.sqlServerOutput && !query.fabricWarehouseOrderAll;
+        !query.hasCompositeExpansion && !query.ext().googleSqlValueTable && !query.ext().mySqlQueryGroup &&
+        !query.ext().sqlServerOutput && !query.ext().fabricWarehouseOrderAll;
   }
 
 public:

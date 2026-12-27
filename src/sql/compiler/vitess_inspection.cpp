@@ -159,7 +159,7 @@ std::optional<ModelStatement> VitessParser::vitessShow() {
   }
   if (current().kind != TokenKind::End && !at(";")) fail("unexpected option in Vitess SHOW");
   command->origin = {begin, previous().range.end};
-  result.vitessShow = std::move(command);
+  result.mutExt().vitessShow = std::move(command);
   return result;
 }
 
@@ -192,7 +192,7 @@ ModelStatement VitessParser::vitessExplain() {
   ModelStatement result;
   result.kind = StatementKind::Explain;
   result.source = storeQuery(std::move(statementToExplain));
-  result.vitessExplain = std::move(command);
+  result.mutExt().vitessExplain = std::move(command);
   return result;
 }
 

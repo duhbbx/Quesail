@@ -625,7 +625,7 @@ void validateTdengine(Compilation &c) {
       }
     }
 
-    const bool window = query.tdengineWindow && query.tdengineWindow->interval.has_value();
+    const bool window = query.ext().tdengineWindow && query.ext().tdengineWindow->interval.has_value();
     bool aggregate = false;
     for (const auto &expression : query.expressions) {
       checkStop(c);
@@ -644,7 +644,7 @@ void validateTdengine(Compilation &c) {
       }
     }
     if (!window) continue;
-    const auto &options = *query.tdengineWindow;
+    const auto &options = *query.ext().tdengineWindow;
     const auto interval = *options.interval;
     if (!aggregate)
       c.report(DiagnosticCode::InvalidQueryShape, options.origin,
@@ -675,11 +675,11 @@ void validateTdengine(Compilation &c) {
 void validateQuestDbQueries(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
-    if (!query.questDbLatest) continue;
+    if (!query.ext().questDbLatest) continue;
     const TableDefinition *table = nullptr;
     if (query.tables.size() == 1 && !query.tables.front().query)
       table = query.tables.front().definition.get();
-    const auto &latest = *query.questDbLatest;
+    const auto &latest = *query.ext().questDbLatest;
     const auto &timestamp = query.expressions.at(latest.timestamp);
     const auto &timestampType = c.model.types.get(timestamp.sqlType);
     if ((timestampType.family != TypeFamily::Unknown && timestampType.family != TypeFamily::Timestamp) ||

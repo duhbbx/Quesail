@@ -47,7 +47,7 @@ ModelStatement DruidParser::ingestionStatement() {
   ModelStatement result;
   result.kind = StatementKind::Insert;
   result.insertSource = InsertSource::Query;
-  auto &load = result.druidIngestion.emplace();
+  auto &load = result.mutExt().druidIngestion.emplace();
   const bool replace = eat("REPLACE");
   if (!replace) expect("INSERT");
   load.origin.begin = previous().range.begin;
@@ -159,13 +159,13 @@ bool DruidParser::customAliasBoundary() const {
 }
 
 void DruidParser::validateDialectStatement(const ModelStatement &statement) {
-  if (statement.kind != StatementKind::Select && statement.kind != StatementKind::Explain && !statement.druidIngestion)
+  if (statement.kind != StatementKind::Select && statement.kind != StatementKind::Explain && !statement.ext().druidIngestion)
     fail("Druid executes SELECT, EXPLAIN and SQL ingestion statements in this grammar", DiagnosticCode::UnsupportedSyntax);
 }
 
 void validateDruidIngestion(Compilation &c, ModelStatement &query, const ModelStatement &input,
                             const TableDefinition &output) {
-  const auto &load = *query.druidIngestion;
+  const auto &load = *query.ext().druidIngestion;
   const auto error = [&](SourceRange where, std::string message) {
     c.report(DiagnosticCode::InvalidQueryShape, where, std::move(message));
   };

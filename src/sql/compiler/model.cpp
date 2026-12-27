@@ -458,7 +458,7 @@ void lowerAndAnalyze(Compilation &c, ParsedProgram &&parsed,
         }
       } restoreExtension{c.options.extension, initialExtension, c.names.redshiftSuperSettings,
                          c.names.redshiftSuperSettings};
-      c.options.extension = statement.h2ActiveMode.value_or(initialExtension);
+      c.options.extension = statement.ext().h2ActiveMode.value_or(initialExtension);
       if (initialExtension == SqlExtension::Redshift)
         c.names.redshiftSuperSettings = script.namesAtStatement(names).redshiftSuperSettings;
       return lower.run(statement);
@@ -495,7 +495,7 @@ void lowerAndAnalyze(Compilation &c, ParsedProgram &&parsed,
       if (query.ddl && query.ddl->object == ObjectKind::View)
         c.report(DiagnosticCode::InvalidQueryShape, writes->front().origin,
                  "a MySQL view definition cannot assign a user variable");
-      query.mysqlExpressionWrites = std::move(writes);
+      query.mutExt().mysqlExpressionWrites = std::move(writes);
     }
     if (c.options.describeSelectArity && parsed.items.size() == 1 &&
         c.diagnostics.size() == errors)
@@ -506,8 +506,8 @@ void lowerAndAnalyze(Compilation &c, ParsedProgram &&parsed,
       validateIoTDbTree(c, statement, c.model.at(root - 1));
     if (describeEmbedded && c.diagnostics.size() == errors) {
       auto &query = c.model.queries.at(root - 1);
-      if (query.sqlServerExecute)
-        query.sqlServerExecute->embeddedBatch = analyzeSqlServerDynamicBatch(c, query, &script, remainingEmbeddedBytes);
+      if (query.ext().sqlServerExecute)
+        query.mutExt().sqlServerExecute->embeddedBatch = analyzeSqlServerDynamicBatch(c, query, &script, remainingEmbeddedBytes);
     }
     const bool observeOk = c.diagnostics.size() == errors;
     inferSqlTypes(c, bindingOrder, inferredQueries, inferredBindings);
@@ -577,8 +577,8 @@ void lowerAndAnalyze(Compilation &c, ParsedProgram &&parsed,
               validateOracleAssociativeIteration(c, query, element, value.oracleOrEmpty().associativeIndex.get());
           }
       }
-      if (query.oracleCollectionProcedure)
-        for (auto argument : query.arguments) checkIndex(query.oracleCollectionProcedure->receiver, argument);
+      if (query.ext().oracleCollectionProcedure)
+        for (auto argument : query.arguments) checkIndex(query.ext().oracleCollectionProcedure->receiver, argument);
     }
   }
   if (c.options.describeQueryOutput && c.model.roots.size() == 1 && c.diagnostics.empty())

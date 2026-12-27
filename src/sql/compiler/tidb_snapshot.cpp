@@ -136,7 +136,7 @@ std::optional<Diagnostic> observeTiDbSnapshotContext(TiDbReadContext &state, con
   if (state == State::Current) return {};
   const auto following = std::upper_bound(program.roots.begin(), program.roots.end(), id);
   const auto end = following == program.roots.end() ? program.queries.size() : *following - 1;
-  const auto &command = query.tiDbExplain && query.source ? program.queries.at(query.source - 1) : query;
+  const auto &command = query.ext().tiDbExplain && query.source ? program.queries.at(query.source - 1) : query;
   if (tiDbHistoricalRead(state) && isDataWrite(command.kind))
     return issue(command.origin, "TiDB historical transaction mode does not support this write or write plan");
   bool readsRows = false;
@@ -151,7 +151,7 @@ std::optional<Diagnostic> observeTiDbSnapshotContext(TiDbReadContext &state, con
     }
   }
   if (state == State::NextSnapshot && readsRows &&
-      (query.kind == StatementKind::Select || (query.tiDbExplain && query.source)))
+      (query.kind == StatementKind::Select || (query.ext().tiDbExplain && query.source)))
     state = State::Current;
   return {};
 }

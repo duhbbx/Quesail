@@ -391,7 +391,7 @@ std::vector<std::string> MySqlNdbDiskCatalog::children(std::string_view owner) c
 std::optional<Diagnostic> MySqlNdbDiskCatalog::observe(const ModelStatement &statement) {
   using Object = MySqlNdbStorageObject;
   using Option = MySqlNdbStorageOption;
-  const auto &command = *statement.mysqlNdbDisk;
+  const auto &command = *statement.ext().mysqlNdbDisk;
   const bool group = command.object == Object::LogfileGroup;
   const auto invalid = [](SourceRange origin, std::string message) {
     return Diagnostic{DiagnosticCode::InvalidQueryShape, origin, std::move(message)};

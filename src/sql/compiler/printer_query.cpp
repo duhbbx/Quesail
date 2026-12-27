@@ -373,14 +373,14 @@ void Printer::mySqlFactorChange(const MySqlFactorChange &change) {
   }
 
 void Printer::mySqlAccountManagement(const ModelStatement &q) {
-    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.mySqlAccount)
+    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.ext().mySqlAccount)
       fail("account changes require MySQL's native authentication and authorization semantics");
     using Action = MySqlAccountAction;
     using Tls = MySqlTlsRequirement;
     using Resource = MySqlAccountResource;
     using Policy = MySqlPasswordPolicy;
     using Value = MySqlPolicyValue;
-    const auto &command = *q.mySqlAccount;
+    const auto &command = *q.ext().mySqlAccount;
     switch (command.action) {
     case Action::CreateUser: put("CREATE USER "); break;
     case Action::AlterUser: put("ALTER USER "); break;
@@ -466,11 +466,11 @@ void Printer::mySqlAccountManagement(const ModelStatement &q) {
   }
 
 void Printer::mySqlReplicationControl(const ModelStatement &q) {
-    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.mySqlReplication)
+    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.ext().mySqlReplication)
       fail("replication control requires MySQL's native replication semantics");
     using Action = MySqlReplicationAction;
     using Until = MySqlReplicationStopAt;
-    const auto &command = *q.mySqlReplication;
+    const auto &command = *q.ext().mySqlReplication;
     const auto channel = [&](const std::optional<std::string> &name) {
       if (!name) return;
       put(" FOR CHANNEL ");
@@ -545,13 +545,13 @@ void Printer::mySqlReplicationControl(const ModelStatement &q) {
   }
 
 void Printer::oracleStorageCommand(const ModelStatement &query) {
-    if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !query.oracleStorage)
+    if (!oracle() || program.sourceDialect != dialect || program.sourceExtension != SqlExtension::None || !query.ext().oracleStorage)
       fail("storage changes require native Oracle file and tablespace semantics");
     using Action = OracleStorageAction;
     using State = OracleStorageState;
     using Extents = OracleExtentManagement;
     using Space = OracleStorageKind;
-    const auto &storage = *query.oracleStorage;
+    const auto &storage = *query.ext().oracleStorage;
     const auto size = [&](const OracleStorageSize &value) {
       if (value.unit > 6 || value.amount > (std::numeric_limits<std::uint64_t>::max() >> (10 * value.unit)))
         fail("invalid Oracle storage size", DiagnosticCode::InvalidQueryShape);
@@ -1683,8 +1683,8 @@ void Printer::order(const ModelStatement &q) {
   }
 
 void Printer::where(const ModelStatement &q) {
-    if (q.currentOf) {
-      const auto &cursor = *q.currentOf;
+    if (q.ext().currentOf) {
+      const auto &cursor = *q.ext().currentOf;
       if (q.where || program.sourceDialect != dialect || (!pg() && !oracle() && !mssql() && !firebird()) ||
           (cursor.kind != CursorReferenceKind::Named && !mssql()))
         fail("positioned writes require the source cursor semantics");
@@ -1704,11 +1704,11 @@ void Printer::where(const ModelStatement &q) {
   }
 
 void Printer::exasolSkyline(const ModelStatement &q) {
-    if (!q.exasolSkyline) return;
+    if (!q.ext().exasolSkyline) return;
     if (!dialectPrinterTraits(dialect).isExasolEngine || !dialectPrinterTraits(program.sourceDialect).isExasolEngine ||
         (q.kind != StatementKind::Select && q.kind != StatementKind::Update && q.kind != StatementKind::Delete))
       fail("PREFERRING requires the native Exasol Skyline semantics");
-    const auto &skyline = *q.exasolSkyline;
+    const auto &skyline = *q.ext().exasolSkyline;
     using Kind = ExasolPreferenceKind;
     enum class Token { Term, Close, Plus, PriorTo };
     std::vector<std::pair<Token, std::size_t>> pending{{Token::Term, skyline.root}};
@@ -1756,7 +1756,7 @@ void Printer::exasolSkyline(const ModelStatement &q) {
 void Printer::sqlServerCursor(const ModelStatement &q) {
     if (!mssql() || program.sourceDialect != dialect)
       fail("Transact-SQL cursors require the source cursor semantics");
-    const auto &cursor = *q.sqlServerCursor;
+    const auto &cursor = *q.ext().sqlServerCursor;
     using Action = SqlServerCursorAction;
     using Scope = SqlServerCursorScope;
     using Scroll = SqlServerCursorScroll;
@@ -1855,16 +1855,16 @@ void Printer::sqlServerCursor(const ModelStatement &q) {
   }
 
 void Printer::returning(const ModelStatement &q) {
-    if (q.cockroachReturningNothing) {
+    if (q.ext().cockroachReturningNothing) {
       if (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachReturningNothing) ||
-          program.sourceExtension != targetExtension || !q.returning.empty() || q.outputInto)
+          program.sourceExtension != targetExtension || !q.returning.empty() || q.ext().outputInto)
         fail("RETURNING NOTHING requires native CockroachDB write output");
       put(" RETURNING NOTHING");
       return;
     }
-    if (q.outputInto) {
+    if (q.ext().outputInto) {
       if (!mssql()) fail("target cannot preserve OUTPUT INTO");
-      const auto &sink=*q.outputInto;
+      const auto &sink=*q.ext().outputInto;
       put(" OUTPUT ");
       projections(q,sink.projections);
       put(" INTO ");
@@ -1888,13 +1888,13 @@ void Printer::returning(const ModelStatement &q) {
     if ((dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb) || program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::MariaDb)) &&
         dialect != program.sourceDialect)
       fail("MariaDB RETURNING requires the original write and result-set semantics");
-    if (q.postgresReturning && (!pg() || dialect != program.sourceDialect))
+    if (q.ext().postgresReturning && (!pg() || dialect != program.sourceDialect))
       fail("PostgreSQL RETURNING requires the source row-version output semantics");
-    if (q.firebirdReturning && (!firebird() || program.sourceDialect != dialect))
+    if (q.ext().firebirdReturning && (!firebird() || program.sourceDialect != dialect))
       fail("Firebird RETURNING requires native row-version output semantics");
     put(mssql() ? " OUTPUT " : " RETURNING ");
-    if (q.postgresReturning && !q.postgresReturning->aliases.empty()) {
-      const auto &aliases = q.postgresReturning->aliases;
+    if (q.ext().postgresReturning && !q.ext().postgresReturning->aliases.empty()) {
+      const auto &aliases = q.ext().postgresReturning->aliases;
       if (aliases.size() > 2 || (aliases.size() == 2 && (aliases[0].version == aliases[1].version || aliases[0].name == aliases[1].name)))
         fail("duplicate PostgreSQL RETURNING row alias", DiagnosticCode::InvalidQueryShape);
       put("WITH (");
@@ -1910,7 +1910,7 @@ void Printer::returning(const ModelStatement &q) {
     if (oracle()) {
       if (q.returningInto.empty())
         fail("Oracle RETURNING needs INTO bindings");
-      put(q.oracleBulkReturning ? " BULK COLLECT INTO " : " INTO ");
+      put(q.ext().oracleBulkReturning ? " BULK COLLECT INTO " : " INTO ");
       separated(q.returningInto, [&](auto e) { expr(q, e); });
     }
   }
@@ -1957,9 +1957,9 @@ void Printer::mySqlFileFormat(const MySqlFileFormat &format) {
   }
 
 void Printer::mySqlVariableDestination(const ModelStatement &q, MySqlIntoPlacement placement) {
-    if (!q.mysqlSelectInto) return;
-    const auto &into = *q.mysqlSelectInto;
-    const auto destination = (q.setOperation || q.mySqlQueryGroup) && into.placement == MySqlIntoPlacement::Projection
+    if (!q.ext().mysqlSelectInto) return;
+    const auto &into = *q.ext().mysqlSelectInto;
+    const auto destination = (q.setOperation || q.ext().mySqlQueryGroup) && into.placement == MySqlIntoPlacement::Projection
         ? MySqlIntoPlacement::Trailing : into.placement;
     if (destination != placement) return;
     put(" INTO ");
@@ -1978,9 +1978,9 @@ void Printer::mySqlVariableDestination(const ModelStatement &q, MySqlIntoPlaceme
   }
 
 void Printer::mySqlLoadData(const ModelStatement &q) {
-    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.mysqlLoadData)
+    if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || !q.ext().mysqlLoadData)
       fail("LOAD DATA requires native MySQL file and row handling");
-    const auto &load = *q.mysqlLoadData;
+    const auto &load = *q.ext().mysqlLoadData;
     put("LOAD DATA");
     if (load.priority == MySqlLoadPriority::Low) put(" LOW_PRIORITY");
     else if (load.priority == MySqlLoadPriority::Concurrent) put(" CONCURRENT");
@@ -2067,7 +2067,7 @@ void Printer::setQuery(const ModelStatement &q, std::size_t outerLocks, const Mo
       const bool prefixLimit = firebird() && child.limitSyntax == LimitSyntax::FirebirdFirstSkip;
       bool grouped = !child.ctes.empty() || !child.orderBy.empty() ||
                      child.rowNumberRange || (!prefixLimit && (child.offset || (child.limit && !mssql()))) ||
-                     child.rowLocks.size() > skippedLocks || child.damengReadOnly || child.sqlServerOutput.has_value() ||
+                     child.rowLocks.size() > skippedLocks || child.ext().damengReadOnly || child.ext().sqlServerOutput.has_value() ||
                      mySqlRowLockSuffixCount(child) != 0;
       if (child.setOperation) {
         const auto priority = setPriority(child.setOperation->kind),
@@ -2181,12 +2181,12 @@ void Printer::rankedDistinctSelection(const ModelStatement &q) {
   }
 
 void Printer::selectAssignment(const ModelStatement &q) {
-    if (!q.oracleBulkSelectInto.empty()) {
+    if (!q.ext().oracleBulkSelectInto.empty()) {
       if (!oracle() || program.sourceDialect != dialect || targetExtension != SqlExtension::None ||
           program.sourceExtension != SqlExtension::None || q.selectInto)
         fail("SELECT BULK COLLECT INTO requires native Oracle PL/SQL");
       put(" BULK COLLECT INTO ");
-      separated(q.oracleBulkSelectInto, [&](auto id) { expr(q, id); });
+      separated(q.ext().oracleBulkSelectInto, [&](auto id) { expr(q, id); });
       return;
     }
     if (!q.selectInto) return;
@@ -2221,7 +2221,7 @@ void Printer::select(const ModelStatement &q, std::size_t outerLocks, const Mode
       rankedDistinctSelection(q);
       return;
     }
-    if (q.h2TableCall) {
+    if (q.ext().h2TableCall) {
       if (dialect != referenceEngineDialect(CoreReferenceEngine::H2) || program.sourceDialect != dialect || q.tables.size() != 1 ||
           !q.tables.front().h2RowFunction || !h2TypedTable(q.tables.front().h2RowFunction->kind))
         fail("H2 CALL TABLE requires native row-source semantics");
@@ -2233,13 +2233,13 @@ void Printer::select(const ModelStatement &q, std::size_t outerLocks, const Mode
       setQuery(q, outerLocks, into);
       return;
     }
-    if (q.mySqlQueryGroup) {
+    if (q.ext().mySqlQueryGroup) {
       if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect || targetExtension != SqlExtension::None)
         fail("grouped query tails and WITH scopes require native MySQL output semantics");
       if (q.tables.size() != 1 || !q.tables.front().query || !q.rowLocks.empty())
         fail("invalid parenthesized query input or locking placement", DiagnosticCode::InvalidQueryShape);
       put("(");
-      statement(q.tables.front().query, outerLocks + q.mySqlQueryGroup->trailingRowLocks);
+      statement(q.tables.front().query, outerLocks + q.ext().mySqlQueryGroup->trailingRowLocks);
       put(")");
       order(q);
       pagination(q);
@@ -2388,8 +2388,8 @@ void Printer::select(const ModelStatement &q, std::size_t outerLocks, const Mode
   }
 
 void Printer::db2ReadOptions(const ModelStatement &q) {
-    if (!q.db2Read) return;
-    const auto &read = *q.db2Read;
+    if (!q.ext().db2Read) return;
+    const auto &read = *q.ext().db2Read;
     if (read.readOnly) put(" FOR READ ONLY");
     if (read.optimizeForRows) {
       put(" OPTIMIZE FOR ");
@@ -2416,8 +2416,8 @@ void Printer::db2ReadOptions(const ModelStatement &q) {
   }
 
 void Printer::sqlServerOutput(const ModelStatement &q) {
-    if (!q.sqlServerOutput) return;
-    const auto &output = *q.sqlServerOutput;
+    if (!q.ext().sqlServerOutput) return;
+    const auto &output = *q.ext().sqlServerOutput;
     if (!mssql() || program.sourceDialect != dialect)
       fail("SQL Server FOR output requires native serialization or cursor semantics");
     put(" FOR ");
@@ -2594,19 +2594,19 @@ void Printer::pagination(const ModelStatement &q) {
   }
 
 void Printer::insert(const ModelStatement &q) {
-    if (q.firebirdUpsert && (!firebird() || program.sourceDialect != dialect ||
+    if (q.ext().firebirdUpsert && (!firebird() || program.sourceDialect != dialect ||
         q.insertSource != InsertSource::Values || q.rows.size() != 1 || !q.conflicts.empty() ||
-        q.replaceExisting || q.cockroachUpsert))
+        q.replaceExisting || q.ext().cockroachUpsert))
       fail("UPDATE OR INSERT requires Firebird matching and write semantics");
     if (q.replaceExisting && (!mysql() || !q.conflicts.empty()))
       fail("REPLACE requires native delete/insert and unique-key semantics");
-    if (q.cockroachUpsert && (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachUpsert) ||
+    if (q.ext().cockroachUpsert && (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachUpsert) ||
         program.sourceExtension != targetExtension || q.replaceExisting || !q.conflicts.empty() ||
         q.identityOverride != IdentityOverride::None))
       fail("UPSERT requires native CockroachDB primary-key conflict semantics");
-    put(q.firebirdUpsert ? "UPDATE OR INSERT " :
-        q.cockroachUpsert ? "UPSERT " : q.replaceExisting ? "REPLACE " : "INSERT ");
-    if (q.mySqlDelayed) {
+    put(q.ext().firebirdUpsert ? "UPDATE OR INSERT " :
+        q.ext().cockroachUpsert ? "UPSERT " : q.replaceExisting ? "REPLACE " : "INSERT ");
+    if (q.ext().mySqlDelayed) {
       if (dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect)
         fail("DELAYED requires its original MySQL insert semantics");
       put("DELAYED ");
@@ -2649,10 +2649,10 @@ void Printer::insert(const ModelStatement &q) {
     default:
       fail("INSERT source missing", DiagnosticCode::InvalidQueryShape);
     }
-    if (q.firebirdUpsert) {
-      if (!q.firebirdUpsert->matching.empty()) {
+    if (q.ext().firebirdUpsert) {
+      if (!q.ext().firebirdUpsert->matching.empty()) {
         put(" MATCHING (");
-        separated(q.firebirdUpsert->matching, [&](const auto &column) { identifier(column); });
+        separated(q.ext().firebirdUpsert->matching, [&](const auto &column) { identifier(column); });
         put(")");
       }
       order(q);
@@ -2773,7 +2773,7 @@ void Printer::update(const ModelStatement &q) {
       relation(q, q.sourceFrom);
     else
       target(q, !mssql());
-    db2BusinessPortion(q, q.db2BusinessPortion);
+    db2BusinessPortion(q, q.ext().db2BusinessPortion);
     put(" SET ");
     assignments(q, q.assignments);
     if (mssql())
@@ -2831,7 +2831,7 @@ void Printer::deleteStatement(const ModelStatement &q) {
     } else {
       put("FROM ");
       target(q);
-      db2BusinessPortion(q, q.db2BusinessPortion);
+      db2BusinessPortion(q, q.ext().db2BusinessPortion);
       if (mssql())
         returning(q);
       if (q.sourceFrom) {
@@ -2863,9 +2863,9 @@ void Printer::h2KeyedMerge(const ModelStatement &q) {
       separated(q.columns, [&](const auto &column) { identifier(column); });
       put(")");
     }
-    if (!q.h2MergeKeys->empty()) {
+    if (!q.ext().h2MergeKeys->empty()) {
       put(" KEY (");
-      separated(*q.h2MergeKeys, [&](const auto &column) { identifier(column); });
+      separated(*q.ext().h2MergeKeys, [&](const auto &column) { identifier(column); });
       put(")");
     }
     if (q.insertSource == InsertSource::Values)
@@ -2902,8 +2902,8 @@ void Printer::sqlServerStatisticsOptions(const std::vector<SqlServerStatisticsOp
   }
 
 void Printer::oracleErrorLogging(const ModelStatement &q) {
-    if (!q.oracleErrorLogging) return;
-    const auto &log = *q.oracleErrorLogging;
+    if (!q.ext().oracleErrorLogging) return;
+    const auto &log = *q.ext().oracleErrorLogging;
     if (!oracle() || targetExtension != SqlExtension::None || program.sourceDialect != dialect ||
         program.sourceExtension != targetExtension)
       fail("LOG ERRORS requires native Oracle error logging semantics");
@@ -2928,18 +2928,18 @@ void Printer::merge(const ModelStatement &q) {
       fail("Derby MERGE requires native branch binding and generated column semantics");
     if ((db2() || dialectPrinterTraits(program.sourceDialect).isDb2Engine) && dialect != program.sourceDialect)
       fail("Db2 MERGE requires native row matching and update semantics");
-    if (q.db2MergeElseIgnore && !db2())
+    if (q.ext().db2MergeElseIgnore && !db2())
       fail("ELSE IGNORE is specific to Db2 LUW MERGE");
     if ((h2() || program.sourceDialect == referenceEngineDialect(CoreReferenceEngine::H2)) && dialect != program.sourceDialect)
       fail("H2 MERGE requires native row matching and update semantics");
-    if (q.h2MergeKeys) {
+    if (q.ext().h2MergeKeys) {
       if (!h2()) fail("KEY-based MERGE requires H2");
       h2KeyedMerge(q);
       return;
     }
     const bool oracleReturning = hasFeatureGrammar({dialect, targetExtension}, SqlFeature::OracleMergeReturning) &&
         program.sourceDialect == dialect && program.sourceExtension == targetExtension;
-    if ((!mssql() && q.outputInto) || (!mssql() && !pg() && !oracleReturning && !q.returning.empty()) ||
+    if ((!mssql() && q.ext().outputInto) || (!mssql() && !pg() && !oracleReturning && !q.returning.empty()) ||
         (!oracleReturning && !q.returningInto.empty()))
       fail("MERGE output clauses are not covered");
     if (mysql() || sqlite())
@@ -3034,7 +3034,7 @@ void Printer::merge(const ModelStatement &q) {
         expr(q, clause.deleteWhere);
       }
     }
-    if (q.db2MergeElseIgnore) put(" ELSE IGNORE");
+    if (q.ext().db2MergeElseIgnore) put(" ELSE IGNORE");
     writeIsolation(q);
     oracleErrorLogging(q);
     if (mssql() || pg() || oracleReturning) returning(q);
@@ -3044,12 +3044,12 @@ auto Printer::dorisCastProjection(const ModelStatement &q) -> bool {
     if (!isDorisGrammar(targetExtension) || program.sourceExtension != targetExtension ||
         dialect != referenceEngineDialect(CoreReferenceEngine::MySql) || program.sourceDialect != dialect ||
         q.kind != StatementKind::Select || q.projections.empty() || !q.tables.empty() ||
-        q.from || q.source || !q.ctes.empty() || q.selectInto || q.mysqlSelectInto ||
+        q.from || q.source || !q.ctes.empty() || q.selectInto || q.ext().mysqlSelectInto ||
         q.where || q.prewhere || q.having || q.qualify || q.setOperation || q.valuesQuery ||
         q.distinct || q.distinctSelection || q.fixedJoinOrder || !q.modifiers.empty() ||
         !q.groupBy.empty() || !q.groupingSets.empty() || !q.orderBy.empty() ||
         !q.namedWindows.empty() || q.limit || q.offset || !q.rowLocks.empty() ||
-        q.mySqlQueryGroup || q.tableQuery != TableQuerySyntax::None)
+        q.ext().mySqlQueryGroup || q.tableQuery != TableQuerySyntax::None)
       return false;
     for (const auto &field : q.projections) {
       tick();

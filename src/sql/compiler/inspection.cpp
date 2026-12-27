@@ -130,12 +130,12 @@ ModelStatement Parser::mysqlExplain() {
   using Format = MySqlExplainFormat;
   ModelStatement result;
   result.kind = StatementKind::Explain;
-  auto &command = result.mysqlExplain.emplace();
+  auto &command = result.mutExt().mysqlExplain.emplace();
   command.origin.begin = take().range.begin;
   const auto extension = context_.options.extension;
   if (isOlapExtension(extension)) {
     auto &plan = command.olap.emplace();
-    const auto keyword = [&] { context_.ddlOptionKeywords.push_back(take().range); };
+    const auto keyword = [&] { take(); };
     if (at("FORMAT")) fail("当前方言不支持 MySQL EXPLAIN FORMAT，请使用原生计划选项",
                            DiagnosticCode::UnsupportedSyntax);
     if (current().kind == TokenKind::Word) {
@@ -346,7 +346,6 @@ ModelStatement MySQLParser::inspectionStatement() {
       // ALL selects the base and rollup indexes. It never names a column.
       if (eat("ALL")) {
         out.describeAll = true;
-        context_.ddlOptionKeywords.push_back(previous().range);
       }
       return s;
     }
@@ -369,8 +368,6 @@ ModelStatement MySQLParser::inspectionStatement() {
     if (eat("GLOBAL")) signature->scope = DorisFunctionScope::Global;
     else if (eat("SESSION")) signature->scope = DorisFunctionScope::Session;
     else if (eat("LOCAL")) signature->scope = DorisFunctionScope::Local;
-    if (signature->scope != DorisFunctionScope::Default)
-      context_.ddlOptionKeywords.push_back(previous().range);
     expect("FUNCTION");
     target(NameCompletionKind::FunctionObject);
     signature->origin.begin = current().range.begin;
@@ -409,7 +406,6 @@ ModelStatement MySQLParser::inspectionStatement() {
   // table listing. Keep it separate from the MySQL FULL/EXTENDED flags.
   if (doris && eat("BRIEF")) {
     out.dorisBrief = previous().range;
-    context_.ddlOptionKeywords.push_back(*out.dorisBrief);
     expect("CREATE");
     expect("TABLE");
     out.kind = InspectionKind::CreateDefinition;
@@ -417,7 +413,6 @@ ModelStatement MySQLParser::inspectionStatement() {
     return s;
   }
   if (doris && eat("CATALOG")) {
-    context_.ddlOptionKeywords.push_back(previous().range);
     out.kind = InspectionKind::DorisCatalog;
     out.object = InspectionObject::Catalog;
     const auto rawCatalog = namePart();
@@ -426,24 +421,22 @@ ModelStatement MySQLParser::inspectionStatement() {
     return s;
   }
   if (doris && at("INVERTED")) {
-    context_.ddlOptionKeywords.push_back(take().range);
+    (void)take();
     expect("INDEX");
-    context_.ddlOptionKeywords.push_back(previous().range);
     for (const auto &policy : detail::dorisIndexPolicies) {
       if (!at(policy.keyword)) continue;
       if (!detail::dorisPolicyAvailable(context_.options, policy.listing))
         fail("当前 Doris 版本不支持此倒排索引分析组件", DiagnosticCode::UnsupportedVersion);
       out.kind = policy.listing;
-      context_.ddlOptionKeywords.push_back(take().range);
+      (void)take();
       return s;
     }
     fail("需要 ANALYZER、TOKENIZER、TOKEN_FILTER、CHAR_FILTER 或 NORMALIZER");
   }
   if (doris && at("BUILD")) {
     out.kind = InspectionKind::DorisIndexBuildJobs;
-    context_.ddlOptionKeywords.push_back(take().range);
+    (void)take();
     expect("INDEX");
-    context_.ddlOptionKeywords.push_back(previous().range);
     if (eat("FROM") || eat("IN")) {
       auto owner = referencedName(NameCompletionKind::Database);
       if (owner.size() != 1) fail("SHOW BUILD INDEX 只接受当前目录下的数据库名");
@@ -456,7 +449,7 @@ ModelStatement MySQLParser::inspectionStatement() {
   }
   if ((star || doris) && (at("PARTITIONS") || (at("TEMPORARY") && at("PARTITIONS", 1)))) {
     out.kind = eat("TEMPORARY") ? InspectionKind::OlapTemporaryPartitions : InspectionKind::OlapPartitions;
-    context_.ddlOptionKeywords.push_back(take().range);
+    (void)take();
     expect("FROM");
     target();
     if (eat("WHERE")) s.where = expression();
@@ -479,10 +472,8 @@ ModelStatement MySQLParser::inspectionStatement() {
         out.kind = InspectionKind::DorisMaterializedViewJobs;
       } else fail(star ? "SHOW ALTER TABLE 需要 COLUMN、ROLLUP 或 OPTIMIZE" :
                          "SHOW ALTER TABLE 需要 COLUMN、ROLLUP 或 MATERIALIZED VIEW");
-      context_.ddlOptionKeywords.push_back(previous().range);
     } else if (eat("CATALOGS")) {
       out.kind = InspectionKind::Catalogs;
-      context_.ddlOptionKeywords.push_back(previous().range);
     } else if (eat("DATABASES") || eat("SCHEMAS")) out.kind = InspectionKind::Databases;
     else if (eat("TABLES")) out.kind = InspectionKind::Tables;
     else {
@@ -627,7 +618,6 @@ ModelStatement MySQLParser::inspectionStatement() {
       out.object = InspectionObject::MaterializedView;
     }
     else if (isOlapExtension(context_.options.extension) && eat("CATALOG")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       out.object = InspectionObject::Catalog;
     }
     else if (eat("DATABASE") || eat("SCHEMA")) out.object = InspectionObject::Database;
@@ -681,7 +671,7 @@ ModelStatement MySQLParser::inspectionStatement() {
       // A synchronous rollup belongs to one base table. A standalone
       // asynchronous MV, in contrast, is itself a qualified relation.
       if (out.target.size() != 1) fail("同步物化视图名不能带库名，请在 ON 后限定基表");
-      context_.ddlOptionKeywords.push_back(take().range);
+      (void)take();
       out.dorisBaseTable = canon(referencedName(NameCompletionKind::Table));
       if (out.dorisBaseTable.size() > 3) fail("基表名最多包含目录、数据库和表名");
     }

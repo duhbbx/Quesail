@@ -252,8 +252,8 @@ KsqlDuration KsqlDbParser::duration() {
 void KsqlDbParser::afterSelectFrom(ModelStatement &query) {
   if (!eat("WINDOW")) return;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::KsqlQueryClause, previous().range.begin);
-  query.ksqlQuery.emplace();
-  auto &window = query.ksqlQuery->window.emplace();
+  query.mutExt().ksqlQuery.emplace();
+  auto &window = query.mutExt().ksqlQuery->window.emplace();
   window.origin.begin = previous().range.begin;
   if (!at("TUMBLING") && !at("HOPPING") && !at("SESSION")) {
     const auto name = namePart();
@@ -324,8 +324,8 @@ void KsqlDbParser::beforeSelectHaving(ModelStatement &query) {
   const auto begin = previous().range.begin;
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::PartitionClause, begin);
   expect("BY");
-  if (!query.ksqlQuery) query.ksqlQuery.emplace();
-  auto &partition = query.ksqlQuery->partition.emplace();
+  if (!query.ext().ksqlQuery) query.mutExt().ksqlQuery.emplace();
+  auto &partition = query.mutExt().ksqlQuery->partition.emplace();
   const bool wrapped = at("(") && (at(")", 1) || !at("SELECT", 1));
   bool list = false;
   if (wrapped) {
@@ -360,8 +360,8 @@ void KsqlDbParser::queryTail(ModelStatement &query) {
   if (query.setOperation || !query.orderBy.empty()) fail("ksqlDB does not accept set queries or ORDER BY");
   if (eat("EMIT")) {
     CstSpanGuard cstGuard(*this, cst::SyntaxKind::KsqlQueryClause, previous().range.begin);
-    if (!query.ksqlQuery) query.ksqlQuery.emplace();
-    auto &output = *query.ksqlQuery;
+    if (!query.ext().ksqlQuery) query.mutExt().ksqlQuery.emplace();
+    auto &output = *query.mutExt().ksqlQuery;
     output.emitOrigin.begin = previous().range.begin;
     if (eat("CHANGES")) output.emission = KsqlEmitMode::Changes;
     else {

@@ -81,7 +81,7 @@ ModelStatement CrateDbParser::sessionStatement() {
   result.kind = StatementKind::PostgresRuntimeSetting;
   auto setting = std::make_shared<PgRuntimeSetting>();
   setting->crateObjectKeyPolicy.emplace();
-  result.postgresRuntimeSetting = setting;
+  result.mutExt().postgresRuntimeSetting = setting;
   if (eat("SHOW")) setting->action = PgSettingAction::Show;
   else {
     expect("SET");

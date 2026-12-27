@@ -54,7 +54,7 @@ ModelStatement Parser::postgresForeignDataStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::PostgresForeignData;
   auto command = std::make_shared<ModelPgForeignData>();
-  statement.postgresForeignData = command;
+  statement.mutExt().postgresForeignData = command;
   const auto choices = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) {
       nameCompletionProbe_->postgresForeignData = true;

@@ -1353,34 +1353,34 @@ void emitAdminObjects(std::ostream &out, const ModelStatement &s,
                       WriteName writeName, WritePart writePart, WriteNames writeNames,
                       WritePubFilter writePubFilter,
                       const std::function<void()> &onPgExtAndPriv) {
-  if (s.vitessVSchema) vitessVSchemaJson(out, *s.vitessVSchema, writePart, writeNames);
+  if (s.ext().vitessVSchema) vitessVSchemaJson(out, *s.ext().vitessVSchema, writePart, writeNames);
   if (s.context.vitessTarget) vitessTargetJson(out, *s.context.vitessTarget, "vitessSessionTarget");
-  if (s.vitessShow) vitessShowJson(out, *s.vitessShow, writeNames);
-  if (s.vitessExplain) vitessExplainJson(out, *s.vitessExplain, s.source);
-  if (s.vitessSequence) vitessSequenceJson(out, *s.vitessSequence);
-  if (s.vitessRows) out << ",\"vitessRows\":" << s.vitessRows;
-  postgresRuntimeSettingJson(out, s.postgresRuntimeSetting.get());
-  postgresRoleJson(out, s.postgresRole, writePart);
-  postgresEventTriggerJson(out, s.postgresEventTrigger, writeName, writeNames);
-  postgresForeignDataJson(out, s.postgresForeignData, writeName, writeNames);
-  oracleSynonymJson(out, s.oracleSynonym, writeNames);
-  oracleDatabaseLinkJson(out, s.oracleDatabaseLink, writeName, writeNames);
-  oracleStorageJson(out, s.oracleStorage, writeName);
-  postgresNotificationJson(out, s.postgresNotification, writePart);
-  postgresReindexJson(out, s.postgresReindex, writeNames);
-  postgresClusterJson(out, s.postgresCluster, writeNames);
-  spannerStreamJson(out, s.spannerChangeStream, writeNames);
-  postgresPublicationJson(out, s.postgresPublication, writeNames, writePubFilter);
-  postgresSubscriptionJson(out, s.postgresSubscription, writeNames);
-  postgresRepackJson(out, s.postgresRepack, writeNames);
-  postgresWalWaitJson(out, s.postgresWalWait);
+  if (s.ext().vitessShow) vitessShowJson(out, *s.ext().vitessShow, writeNames);
+  if (s.ext().vitessExplain) vitessExplainJson(out, *s.ext().vitessExplain, s.source);
+  if (s.ext().vitessSequence) vitessSequenceJson(out, *s.ext().vitessSequence);
+  if (s.ext().vitessRows) out << ",\"vitessRows\":" << s.ext().vitessRows;
+  postgresRuntimeSettingJson(out, s.ext().postgresRuntimeSetting.get());
+  postgresRoleJson(out, s.ext().postgresRole, writePart);
+  postgresEventTriggerJson(out, s.ext().postgresEventTrigger, writeName, writeNames);
+  postgresForeignDataJson(out, s.ext().postgresForeignData, writeName, writeNames);
+  oracleSynonymJson(out, s.ext().oracleSynonym, writeNames);
+  oracleDatabaseLinkJson(out, s.ext().oracleDatabaseLink, writeName, writeNames);
+  oracleStorageJson(out, s.ext().oracleStorage, writeName);
+  postgresNotificationJson(out, s.ext().postgresNotification, writePart);
+  postgresReindexJson(out, s.ext().postgresReindex, writeNames);
+  postgresClusterJson(out, s.ext().postgresCluster, writeNames);
+  spannerStreamJson(out, s.ext().spannerChangeStream, writeNames);
+  postgresPublicationJson(out, s.ext().postgresPublication, writeNames, writePubFilter);
+  postgresSubscriptionJson(out, s.ext().postgresSubscription, writeNames);
+  postgresRepackJson(out, s.ext().postgresRepack, writeNames);
+  postgresWalWaitJson(out, s.ext().postgresWalWait);
   onPgExtAndPriv();
-  mySqlPrivilegeJson(out, s.mySqlPrivilege, writeNames);
-  mySqlAccountManagementJson(out, s.mySqlAccount);
-  mySqlReplicationJson(out, s.mySqlReplication);
-  sqlServerPermissionJson(out, s.sqlServerPermission, writeNames);
-  sqlServerSetJson(out, s.sqlServerSet);
-  oraclePrivilegeJson(out, s.oraclePrivilege, writeNames);
+  mySqlPrivilegeJson(out, s.ext().mySqlPrivilege, writeNames);
+  mySqlAccountManagementJson(out, s.ext().mySqlAccount);
+  mySqlReplicationJson(out, s.ext().mySqlReplication);
+  sqlServerPermissionJson(out, s.ext().sqlServerPermission, writeNames);
+  sqlServerSetJson(out, s.ext().sqlServerSet);
+  oraclePrivilegeJson(out, s.ext().oraclePrivilege, writeNames);
 }
 
 template <class Stmt, class WriteName, class WriteSingleName, class WriteNames, class WriteStatAlias, class WriteOptAlias>
@@ -1390,14 +1390,14 @@ void emitMiscObjects(std::ostream &out, const Compilation &c, const Stmt &s,
   preparedJson(out, c, s.prepared, s.source, writeSingleName);
   roleJson(out, s.role);
   pragmaJson(out, s.pragma, writeNames);
-  sqliteMaintenanceJson(out, s.sqliteMaintenance, writeNames);
-  sqlServerPartitionDdlJson(out, c, s.sqlServerPartitionDdl, writeName);
-  sqlServerStatisticsJson(out, s.sqlServerUpdateStatistics, writeNames);
-  sqlServerStatisticsDdlJson(out, s.sqlServerCreateStatistics, s.sqlServerDropStatistics, writeNames, writeStatAlias);
-  postgresStatisticsJson(out, s.postgresStatistics, writeNames, writeOptAlias);
+  sqliteMaintenanceJson(out, s.ext().sqliteMaintenance, writeNames);
+  sqlServerPartitionDdlJson(out, c, s.ext().sqlServerPartitionDdl, writeName);
+  sqlServerStatisticsJson(out, s.ext().sqlServerUpdateStatistics, writeNames);
+  sqlServerStatisticsDdlJson(out, s.ext().sqlServerCreateStatistics, s.ext().sqlServerDropStatistics, writeNames, writeStatAlias);
+  postgresStatisticsJson(out, s.ext().postgresStatistics, writeNames, writeOptAlias);
   rowPolicyJson(out, s.rowPolicy, s.where, writeName);
   tableLockJson(out, s.tableLock, writeNames, writeName);
-  mysqlHandlerJson(out, s.mysqlHandler, writeName, writeNames);
+  mysqlHandlerJson(out, s.ext().mysqlHandler, writeName, writeNames);
   vacuumJson(out, s.vacuum, s.kind == StatementKind::PostgresAnalyze, writeNames);
   triggerJson(out, s.trigger, writeNames);
   packageJson(out, c, s.package, writeNames);
@@ -1429,7 +1429,7 @@ void dumpStatementMiscObjects(std::ostream &out, const Compilation &c, const Mod
       [&](const auto &n) { out << (n ? json(*n) : "null"); });
   fabricCopyJson(out, m.ext<BasicFabricCopy<std::string>>(),
       [&](const std::string &n) { out << json(n); });
-  sqlServerBulkInsertJson(out, m.sqlServerBulkInsert,
+  sqlServerBulkInsertJson(out, m.ext().sqlServerBulkInsert,
       [&](const std::string &n) { out << json(n); });
   dumpDialectAstStatements(out, c, m);
 }

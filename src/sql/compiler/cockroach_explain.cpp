@@ -54,7 +54,7 @@ ModelStatement CockroachParser::dialectExplain() {
   expect("EXPLAIN");
   ModelStatement result;
   result.kind = StatementKind::Explain;
-  auto &explain = result.cockroachExplain.emplace();
+  auto &explain = result.mutExt().cockroachExplain.emplace();
   const bool fingerprint = featureStatus(context_.dialect, context_.options, SqlFeature::CockroachExplainFingerprint) ==
                            FeatureStatus::Available;
   const auto offer = [&] {

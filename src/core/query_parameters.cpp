@@ -483,8 +483,8 @@ QueryParameterPlan inspectQueryParameters(DatabaseKind kind, const QString& text
             if (parsed->syntaxValid && parsed->model.roots.size() == 1) {
                 const auto &statement = parsed->model.front();
                 // These inspection modes own the written placeholders.
-                if ((statement.postgresExplain && statement.postgresExplain->enabled(PgExplainOptionKind::GenericPlan)) ||
-                    (statement.cockroachExplain && statement.cockroachExplain->mode == CockroachExplainMode::Fingerprint))
+                if ((statement.ext().postgresExplain && statement.ext().postgresExplain->enabled(PgExplainOptionKind::GenericPlan)) ||
+                    (statement.ext().cockroachExplain && statement.ext().cockroachExplain->mode == CockroachExplainMode::Fingerprint))
                     continue;
             }
         }

@@ -210,12 +210,12 @@ void sqlServerStatisticsDdl() {
   success(*build);
   const auto &create = build->model.at(build->model.roots.front() - 1);
   const auto &drop = build->model.at(build->model.roots.back() - 1);
-  CHECK(create.kind == StatementKind::SqlServerCreateStatistics && create.sqlServerCreateStatistics);
-  const auto &statistics = *create.sqlServerCreateStatistics;
+  CHECK(create.kind == StatementKind::SqlServerCreateStatistics && create.ext().sqlServerCreateStatistics);
+  const auto &statistics = *create.ext().sqlServerCreateStatistics;
   CHECK(statistics.columns.size() == 2 && statistics.options.size() == 2);
   CHECK(create.expressions.at(statistics.filter).value == "AND");
-  CHECK(drop.kind == StatementKind::SqlServerDropStatistics && drop.sqlServerDropStatistics.size() == 2);
-  CHECK(drop.sqlServerDropStatistics.back().table[1].empty());
+  CHECK(drop.kind == StatementKind::SqlServerDropStatistics && drop.ext().sqlServerDropStatistics.size() == 2);
+  CHECK(drop.ext().sqlServerDropStatistics.back().table[1].empty());
   const auto emitted = generateSql(build->model, dialect);
   CHECK(emitted.ok() && emitted.sql.find("[warehouse]..[orders].[old_stat]") != std::string::npos);
   success(*compile(dialect, emitted.sql));
@@ -232,9 +232,9 @@ void sqlServerUpdateStatistics() {
   success(*parsed);
   const auto &model = parsed->model.at(parsed->model.roots.front() - 1);
   CHECK(model.kind == StatementKind::SqlServerUpdateStatistics);
-  CHECK(model.sqlServerUpdateStatistics && model.sqlServerUpdateStatistics->options.size() == 3);
-  CHECK(model.sqlServerUpdateStatistics->table.at(1).empty());
-  const auto &ranges = std::get<SqlServerStatisticsPartitions>(model.sqlServerUpdateStatistics->options.front().value);
+  CHECK(model.ext().sqlServerUpdateStatistics && model.ext().sqlServerUpdateStatistics->options.size() == 3);
+  CHECK(model.ext().sqlServerUpdateStatistics->table.at(1).empty());
+  const auto &ranges = std::get<SqlServerStatisticsPartitions>(model.ext().sqlServerUpdateStatistics->options.front().value);
   CHECK(ranges.size() == 2 && ranges.at(1).second == 5);
   const auto emitted = generateSql(parsed->model, Dialect::SQLServer);
   CHECK(emitted.ok() && emitted.sql.find("[warehouse]..[inventory]") != std::string::npos);
@@ -252,9 +252,9 @@ void postgresStatistics() {
   const auto parsed = compile(Dialect::PostgreSQL, sql);
   success(*parsed);
   const auto &create = parsed->model.at(parsed->model.roots.front() - 1);
-  CHECK(create.kind == StatementKind::PostgresStatistics && create.postgresStatistics);
-  CHECK(create.postgresStatistics->elements.size() == 2);
-  CHECK(create.postgresStatistics->kinds.front() == PostgresStatisticsKind::MostCommonValues);
+  CHECK(create.kind == StatementKind::PostgresStatistics && create.ext().postgresStatistics);
+  CHECK(create.ext().postgresStatistics->elements.size() == 2);
+  CHECK(create.ext().postgresStatistics->kinds.front() == PostgresStatisticsKind::MostCommonValues);
   CHECK(parsed->model.roots.size() == 3);
   const auto emitted = generateSql(parsed->model, Dialect::PostgreSQL);
   CHECK(emitted.ok() && emitted.sql.find("CREATE STATISTICS") != std::string::npos);
@@ -302,12 +302,12 @@ void clickHouseTimeSeriesFill() {
   const auto compiled = compile(Dialect::MySQL, input, options);
   success(*compiled);
   const auto &query = compiled->model.front();
-  CHECK(query.orderBy.front().clickHouseFill && query.clickHouseInterpolation);
+  CHECK(query.orderBy.front().clickHouseFill && query.ext().clickHouseInterpolation);
   const auto &fill = query.orderBy.front().clickHouseFill;
   CHECK(fill && query.expressions.at(fill->step).value == "1");
   CHECK(compiled->source.slice(fill->fromKeyword) == "from");
-  CHECK(query.clickHouseInterpolation && query.clickHouseInterpolation->items.size() == 1);
-  const auto &item = query.clickHouseInterpolation->items.front();
+  CHECK(query.ext().clickHouseInterpolation && query.ext().clickHouseInterpolation->items.size() == 1);
+  const auto &item = query.ext().clickHouseInterpolation->items.front();
   CHECK(query.expressions.at(item.target).outputColumn == 1);
   CHECK(query.expressions.at(item.expression).kind == ExprKind::Binary);
   CHECK(!generateSql(compiled->model, Dialect::PostgreSQL).ok());
@@ -386,7 +386,7 @@ void yugabyteExplainProfiles() {
   const auto run = [&](const std::string &sql) { return compile(pg, sql, language); };
   const auto distributed = run("EXPLAIN (ANALYZE, DIST, DEBUG, FORMAT JSON) SELECT 1");
   success(*distributed);
-  const auto &plan = *distributed->model.front().postgresExplain;
+  const auto &plan = *distributed->model.front().ext().postgresExplain;
   CHECK(plan.analyze());
   CHECK(plan.enabled(PgExplainOptionKind::Dist));
   CHECK(plan.enabled(PgExplainOptionKind::Debug));
@@ -397,8 +397,8 @@ void yugabyteExplainProfiles() {
   CHECK(!generateSql(distributed->model, pg).ok());
   const auto disabled = run("EXPLAIN (ANALYZE OFF, DIST OFF) DELETE FROM items");
   success(*disabled);
-  CHECK(!disabled->model.front().postgresExplain->analyze());
-  CHECK(!disabled->model.front().postgresExplain->enabled(PgExplainOptionKind::Dist));
+  CHECK(!disabled->model.front().ext().postgresExplain->analyze());
+  CHECK(!disabled->model.front().ext().postgresExplain->enabled(PgExplainOptionKind::Dist));
   CHECK(has(*run("EXPLAIN (DIST) SELECT 1"), DiagnosticCode::InvalidQueryShape));
   success(*run("EXPLAIN (BUFFERS) SELECT 1"));
   CHECK(!run("EXPLAIN (MEMORY) SELECT 1")->syntaxValid);
@@ -408,7 +408,7 @@ void yugabyteExplainProfiles() {
   const std::string identified = "EXPLAIN (QUERYID, PLANID, FORMAT JSON) SELECT id+1 FROM public.items";
   const auto identifiers = run(identified);
   success(*identifiers);
-  CHECK(identifiers->model.front().postgresExplain->enabled(PgExplainOptionKind::QueryIdentifier));
+  CHECK(identifiers->model.front().ext().postgresExplain->enabled(PgExplainOptionKind::QueryIdentifier));
   const auto emittedIds = generateSql(identifiers->model, profile);
   CHECK(emittedIds.ok() && emittedIds.sql.find("SELECT id+1 FROM public.items;") != std::string::npos);
   auto older = language;
@@ -723,7 +723,7 @@ void h2TypedTableSources() {
   const auto call = compile(dialect, "CALL TABLE(V INTEGER=ROW(1,2))", options);
   success(*call);
   CHECK(call->queryOutput && call->queryOutput->columns.front().name == "V");
-  CHECK(call->model.front().h2TableCall && generateSql(call->model, dialect).sql.find("CALL TABLE(") == 0);
+  CHECK(call->model.front().ext().h2TableCall && generateSql(call->model, dialect).sql.find("CALL TABLE(") == 0);
 }
 
 void h2RowFunctions() {
@@ -790,14 +790,14 @@ void h2Explain() {
     const auto parsed = compile(h2, sql, {}, &catalog, names);
     success(*parsed);
     const auto &root = parsed->model.front();
-    CHECK(root.kind == StatementKind::Explain && root.h2Explain == mode && root.source);
+    CHECK(root.kind == StatementKind::Explain && root.ext().h2Explain == mode && root.source);
     CHECK(parsed->model.at(root.source - 1).kind == inner);
     const auto generated = generateSql(parsed->model, h2);
     CHECK(generated.ok());
     CHECK(!generateSql(parsed->model, Dialect::PostgreSQL).ok());
     const auto regenerated = compile(h2, generated.sql, {}, &catalog, names);
     success(*regenerated);
-    CHECK(regenerated->model.front().h2Explain == mode);
+    CHECK(regenerated->model.front().ext().h2Explain == mode);
     CHECK(dumpModel(*parsed).find(mode == H2ExplainMode::Analyze ?
           "\"analyze\":true" : "\"analyze\":false") != std::string::npos);
     const auto formatted = formatSql(h2, sql);
@@ -822,8 +822,8 @@ void h2KeyedMerge() {
   const auto compiled = compile(D::H2, input);
   success(*compiled);
   const auto &q = compiled->model.front();
-  CHECK(q.kind == StatementKind::Merge && q.h2MergeKeys && q.h2MergeKeys->size() == 1);
-  CHECK(q.h2MergeKeys->front() == "ID");
+  CHECK(q.kind == StatementKind::Merge && q.ext().h2MergeKeys && q.ext().h2MergeKeys->size() == 1);
+  CHECK(q.ext().h2MergeKeys->front() == "ID");
   CHECK(q.columns.size() == 2 && q.columns[1] == "amount");
   const auto emitted = generateSql(compiled->model, D::H2);
   CHECK(emitted.ok());
@@ -1432,7 +1432,7 @@ select sales_id from orders;)";
   };
   CHECK(root(0).kind == StatementKind::Db2SetSchema);
   CHECK(root(0).transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
-  CHECK(root(0).db2Schema->kind == Db2SchemaValueKind::String && root(0).db2Schema->value == "Audit");
+  CHECK(root(0).ext().db2Schema->kind == Db2SchemaValueKind::String && root(0).ext().db2Schema->value == "Audit");
   CHECK(root(1).context.schema == "Audit" && root(1).expressions[root(1).projections[0].expression].binding);
   CHECK(root(1).expressions[root(1).projections[1].expression].routineResolved);
   CHECK(!root(1).expressions[root(1).projections[2].expression].routineResolved);
@@ -1537,7 +1537,7 @@ void exasolSkylineModel() {
   const auto compiled = compile(dialect, sql, {}, &catalog);
   success(*compiled);
   const auto &root = compiled->model.at(compiled->model.roots.front() - 1);
-  const auto &skyline = *root.exasolSkyline;
+  const auto &skyline = *root.ext().exasolSkyline;
   using Kind = ExasolPreferenceKind;
   const auto &priority = skyline.terms.at(skyline.root - 1);
   CHECK(priority.kind == Kind::PriorTo && priority.left && priority.right);
@@ -1577,7 +1577,7 @@ void derbyCursorClauses() {
   const std::string sql = "SELECT id FROM accounts FOR UPDATE OF balance, note WITH RS;";
   const auto compiled = compile(dialect, sql);
   success(*compiled);
-  const auto &cursor = *compiled->model.at(0).derbyCursor;
+  const auto &cursor = *compiled->model.at(0).ext().derbyCursor;
   CHECK(cursor.mode == DerbyCursorMode::Update && cursor.isolation == Db2Isolation::ReadStability);
   CHECK(cursor.columns.size() == 2 && cursor.columns.front() == "BALANCE");
   CHECK(compiled->source.slice(cursor.origin) == "FOR UPDATE OF balance, note WITH RS");
@@ -1589,7 +1589,7 @@ void derbyCursorClauses() {
 
   const auto positioned = compile(dialect, "DELETE FROM accounts WHERE CURRENT OF \"active accounts\";");
   success(*positioned);
-  const auto &reference = *positioned->model.at(0).currentOf;
+  const auto &reference = *positioned->model.at(0).ext().currentOf;
   CHECK(reference.name == "active accounts" && reference.kind == CursorReferenceKind::Named);
   CHECK(positioned->source.slice(reference.nameOrigin) == "\"active accounts\"");
 }

@@ -95,6 +95,6 @@ void resolveOracleGroupingAll(Compilation &c, ModelStatement &q) {
     keys.push_back(id);
   }
   q.groupBy = std::move(keys);
-  q.oracleGroupingKeysResolved = true;
+  q.mutExt().oracleGroupingKeysResolved = true;
 }
 } // namespace quesail::sql::compiler

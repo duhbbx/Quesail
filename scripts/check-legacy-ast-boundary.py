@@ -562,6 +562,7 @@ def main() -> int:
             )
     deleted_ast_re = re.compile(
         r"\bRoutineAst\b|\brecoveredStatements\b|\bASTContext\b|"
+        r"\bidentifierRanges\b|\bddlOptionLists\b|\bddlOptionKeywords\b|"
         r"legacy_ast_context\.hpp|legacy_ast_expr\.hpp|model_syntax_bridge|"
         r"\bparseSqlCstDirect\b|cst_direct_parser|"
         r"cst_model_lowering|cst_graduated_policy|\blowerCstToModel\b|\bcompileCstDirectFromGreen\b|\bisStrictCstGraduated\b"

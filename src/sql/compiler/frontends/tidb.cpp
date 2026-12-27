@@ -8,7 +8,7 @@ ModelStatement Parser::tiDbRecovery() {
   using Action = TiDbRecoveryAction;
   ModelStatement statement;
   statement.kind = StatementKind::TiDbRecovery;
-  auto &command = statement.tiDbRecovery.emplace();
+  auto &command = statement.mutExt().tiDbRecovery.emplace();
   command.origin.begin = current().range.begin;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::TiDbRecoveryStatement, command.origin.begin);
   const auto probe = [&]() -> NameCompletionProbe * {

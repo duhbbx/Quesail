@@ -29,7 +29,7 @@ ModelStatement Parser::mySqlAccountStatement() {
   auto command = std::make_shared<MySqlAccountManagement>();
   ModelStatement result;
   result.kind = StatementKind::MySqlAccount;
-  result.mySqlAccount = command;
+  result.mutExt().mySqlAccount = command;
   command->atomic = context_.options.mySqlAtLeast(8, 0, 11);
   if (nameCompletionProbe_) nameCompletionProbe_->mySqlAccountManagement = true;
   const auto choices = [&](std::initializer_list<const char *> words) {
@@ -153,7 +153,6 @@ ModelStatement Parser::mySqlAccountStatement() {
       if (!nameToken() && current().kind != TokenKind::String)
         fail("expected a MySQL authentication plugin name");
       const auto plugin = take();
-      if (plugin.kind != TokenKind::String) context_.identifierRanges.push_back(plugin.range);
       auth.plugin = plugin.value;
       auth.pluginOrigin = plugin.range;
       const auto pluginName = asciiUpper(plugin.value);

@@ -21,7 +21,7 @@ ModelStatement Parser::oracleSynonymStatement() {
   ModelStatement result;
   result.kind = StatementKind::OracleSynonym;
   auto synonym = std::make_shared<ModelOracleSynonym>();
-  result.oracleSynonym = synonym;
+  result.mutExt().oracleSynonym = synonym;
   const bool native = context_.options.extension == SqlExtension::None;
   const bool create = eat("CREATE");
   if (create) {

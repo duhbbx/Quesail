@@ -22,7 +22,6 @@ std::string Parser::oracleDatabaseLinkName(const OracleDatabaseLinkOptions *ddl)
         token.value.find_first_not_of(alphabet) != std::string::npos)
       fail("expected an Oracle database link name using ASCII letters, digits or link name punctuation");
     if (token.value.size() > 128) fail("Oracle database link names have a 128-byte limit");
-    context_.identifierRanges.push_back(token.range);
     return take().value;
   };
   const auto letter = [](char ch) {
@@ -148,7 +147,6 @@ ModelOracleDatabaseLink::Identity Parser::oracleLinkIdentity(bool credential) {
         password.value.find_first_of("\"\0", 0, 2) != std::string::npos))
       fail("invalid quoted Oracle database link password");
     if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::NameExpr, password.range);
-    context_.identifierRanges.push_back(password.range);
     identity.password = OracleDatabaseLinkPassword{password.value, password.kind == TokenKind::Identifier, password.range};
     take();
   }
@@ -163,7 +161,7 @@ ModelStatement Parser::oracleDatabaseLinkStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::OracleDatabaseLink;
   auto link = std::make_shared<ModelOracleDatabaseLink>();
-  statement.oracleDatabaseLink = link;
+  statement.mutExt().oracleDatabaseLink = link;
   const bool create = eat("CREATE");
   if (!create) {
     if (eat("ALTER")) link->action = Action::Alter;

@@ -885,7 +885,7 @@ std::pair<std::string, int> SparkSqlParser::binaryOperator() const {
 
 void SparkSqlParser::queryTail(ModelStatement &query) {
   if (at("DISTRIBUTE") || at("SORT") || at("CLUSTER")) { CstSpanGuard partGuard(*this, cst::SyntaxKind::SparkPartitioningClause, current().range.begin);
-    if (!query.orderBy.empty() || query.sparkPartitioning)
+    if (!query.orderBy.empty() || query.ext().sparkPartitioning)
       fail("ORDER BY and partition ordering cannot share one query tail", DiagnosticCode::InvalidQueryShape);
     const auto begin = current().range.begin;
     auto partition = std::make_shared<SparkPartitioning>();
@@ -911,7 +911,7 @@ void SparkSqlParser::queryTail(ModelStatement &query) {
     if (at("CLUSTER") || at("DISTRIBUTE") || at("SORT") || at("ORDER"))
       fail("conflicting query distribution or sorting clauses", DiagnosticCode::InvalidQueryShape);
     partition->origin = {begin, previous().range.end};
-    query.sparkPartitioning = std::move(partition);
+    query.mutExt().sparkPartitioning = std::move(partition);
   }
   limitOffset(query, context_.options.extension == SqlExtension::Hive, true);
   if (context_.options.extension == SqlExtension::DatabricksSql) {
@@ -1088,7 +1088,7 @@ void GoogleSqlParser::selectPrefix(ModelStatement &query) {
   const auto mode = eat("STRUCT") ? GoogleSqlSelectAs::Struct : GoogleSqlSelectAs::Value;
   if (mode == GoogleSqlSelectAs::Value) expect("VALUE");
   if (at("DISTINCT") || at("ALL")) fail("GoogleSQL SELECT quantifiers precede AS STRUCT or AS VALUE");
-  auto vt = std::make_shared<ModelGoogleSqlValueTable>(); vt->syntax = GoogleSqlValueTableSyntax{mode, {start, previous().range.end}}; query.googleSqlValueTable = std::move(vt);
+  auto vt = std::make_shared<ModelGoogleSqlValueTable>(); vt->syntax = GoogleSqlValueTableSyntax{mode, {start, previous().range.end}}; query.mutExt().googleSqlValueTable = std::move(vt);
 }
 
 void GoogleSqlParser::pagination(ModelStatement &query) {
@@ -1235,7 +1235,6 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<std::vector<std::string>>
         }
       }
       if (doris && eat("COMMENT")) {
-        context_.ddlOptionKeywords.push_back(previous().range);
         if (current().kind != TokenKind::String) fail("STRUCT 字段注释需要字符串");
         fields->fieldComments.resize(fields->fields.size());
         fields->fieldComments.back() = take().value;
@@ -1438,7 +1437,6 @@ ExprId WarehouseSqlParser::specializedValue() {
     if (marker.range.end != current().range.begin || (current().kind != TokenKind::Word && current().kind != TokenKind::Identifier))
       fail("expected a parameter name after ':'");
     const auto parameter = take();
-    context_.identifierRanges.push_back(parameter.range);
     return node(ExprKind::Parameter, {marker.range.begin, parameter.range.end}, ":" + parameter.value, {}, {});
   }
   if (at("ANY") && at("(", 1) && context_.options.extension == SqlExtension::DatabricksSql) {

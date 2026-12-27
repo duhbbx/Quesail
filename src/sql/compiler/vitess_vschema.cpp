@@ -95,7 +95,7 @@ ModelStatement VitessParser::alterVSchema() {
   command->origin.end = previous().range.end;
   ModelStatement result;
   result.kind = StatementKind::Alter;
-  result.vitessVSchema = std::move(command);
+  result.mutExt().vitessVSchema = std::move(command);
   return result;
 }
 
@@ -157,7 +157,7 @@ std::optional<Diagnostic> VitessScriptVSchema::checkSequence(const ModelStatemen
 std::optional<Diagnostic> VitessScriptVSchema::observe(const ModelStatement &query,
                                                        const CatalogSnapshot &catalog) {
   using Action = VitessVSchemaAction;
-  const auto &command = *query.vitessVSchema;
+  const auto &command = *query.ext().vitessVSchema;
   const auto action = command.action;
   const auto error = [&](std::string message) {
     return Diagnostic{DiagnosticCode::InvalidQueryShape, command.origin, std::move(message)};

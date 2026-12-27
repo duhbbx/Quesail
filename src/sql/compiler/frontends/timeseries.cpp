@@ -134,7 +134,7 @@ void QuestDbParser::beforeSelectOrder(ModelStatement &query) {
   if (eat("LATEST")) {
     const auto begin = previous().range.begin;
     CstSpanGuard latestGuard(*this, cst::SyntaxKind::QuestDbClause, begin);
-    auto &latest = query.questDbLatest.emplace();
+    auto &latest = query.mutExt().questDbLatest.emplace();
     expect("ON");
     latest.timestamp = nameExpression();
     expect("PARTITION");
@@ -147,7 +147,7 @@ void QuestDbParser::beforeSelectOrder(ModelStatement &query) {
     latest.origin = {begin, previous().range.end};
   }
   if (eat("SAMPLE")) {
-    auto &sample = query.questDbSample.emplace();
+    auto &sample = query.mutExt().questDbSample.emplace();
     const auto begin = previous().range.begin;
     CstSpanGuard sampleGuard(*this, cst::SyntaxKind::QuestDbClause, begin);
     expect("BY");
@@ -365,7 +365,7 @@ void resolveQuestDbJoinKeys(Compilation &c, const ModelStatement &query, const M
 QuestDbTimeAxis questDbProjectionAxis(const ModelStatement &query, QuestDbTimeAxis axis) {
   using State = QuestDbTimeAxis::State;
   if (axis.state != State::Ascending && axis.state != State::Descending) return axis;
-  if (query.distinct || query.setOperation || query.questDbSample || query.questDbLatest ||
+  if (query.distinct || query.setOperation || query.ext().questDbSample || query.ext().questDbLatest ||
       !query.groupBy.empty())
     return {};
   const auto refersToAxis = [&](const ModelExpression &value) {
@@ -390,8 +390,8 @@ QuestDbTimeAxis questDbProjectionAxis(const ModelStatement &query, QuestDbTimeAx
   return axis; // QuestDB preserves a designated timestamp hidden by a simple projection.
 }
 void validateQuestDbSample(Compilation &c, const ModelStatement &query, const QuestDbTimeAxis &axis) {
-  if (!query.questDbSample) return;
-  const auto &sample = *query.questDbSample;
+  if (!query.ext().questDbSample) return;
+  const auto &sample = *query.ext().questDbSample;
   using AxisState = QuestDbTimeAxis::State;
   if (!query.from || (!axis.sampleOrderUnknown &&
       (axis.state == AxisState::Absent || axis.state == AxisState::Descending)))

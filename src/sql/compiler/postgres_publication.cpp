@@ -132,7 +132,7 @@ ModelStatement PostgreSQLParser::postgresPublicationStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::PostgresPublication;
   auto publication = std::make_shared<ModelPgPublication>();
-  statement.postgresPublication = publication;
+  statement.mutExt().postgresPublication = publication;
   const bool create = eat("CREATE");
   const bool drop = !create && eat("DROP");
   if (!create && !drop) expect("ALTER");

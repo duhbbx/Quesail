@@ -1985,9 +1985,9 @@ void ksqlQueryJson(std::ostream &out, const Opt &query) {
 template <class StatementType, class WriteQualified, class WriteColumn>
 void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementType &statement,
                      WriteQualified writeQualified, WriteColumn writeColumn) {
-  if (statement.sqlAnywhereStartAt) out << ",\"sqlAnywhereStartAt\":" << statement.sqlAnywhereStartAt;
-  if (statement.sqlAnywhereSetting) {
-    const auto &setting = *statement.sqlAnywhereSetting;
+  if (statement.ext().sqlAnywhereStartAt) out << ",\"sqlAnywhereStartAt\":" << statement.ext().sqlAnywhereStartAt;
+  if (statement.ext().sqlAnywhereSetting) {
+    const auto &setting = *statement.ext().sqlAnywhereSetting;
     constexpr const char *kinds[]{"quoted-identifier", "reserved-keywords", "non-keywords"};
     out << ",\"sqlAnywhereSetting\":{\"kind\":" << json(kinds[static_cast<std::size_t>(setting.kind)])
         << ",\"temporary\":" << (setting.temporary ? "true" : "false")
@@ -1997,8 +1997,8 @@ void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementTyp
     range(out, setting.origin);
     out << '}';
   }
-  if (statement.sqlAnywhereVariable) {
-    const auto &variable = *statement.sqlAnywhereVariable;
+  if (statement.ext().sqlAnywhereVariable) {
+    const auto &variable = *statement.ext().sqlAnywhereVariable;
     constexpr const char *actions[]{"create", "drop", "assign"};
     out << ",\"sqlAnywhereVariable\":{\"action\":" << json(actions[static_cast<std::size_t>(variable.action)])
         << ",\"name\":";
@@ -2014,8 +2014,8 @@ void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementTyp
     range(out, variable.origin);
     out << '}';
   }
-  if (statement.sqlAnywhereCursor) {
-    const auto &cursor = *statement.sqlAnywhereCursor;
+  if (statement.ext().sqlAnywhereCursor) {
+    const auto &cursor = *statement.ext().sqlAnywhereCursor;
     constexpr const char *modes[]{"read-only", "update", "lock", "values", "timestamp", "columns"};
     out << ",\"sqlAnywhereCursor\":{\"mode\":" << json(modes[static_cast<std::size_t>(cursor.mode)])
         << ",\"columns\":[";
@@ -2031,41 +2031,41 @@ void sqlAnywhereJson(std::ostream &out, const Compilation &c, const StatementTyp
   }
 }
 void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) {
-  if (m.couchbaseInsert) couchbaseInsertJson(out, *m.couchbaseInsert);
-  couchbaseUpdateJson(out, m.couchbaseUpdates);
-  couchbaseProjectionJson(out, m.couchbaseReturning, "couchbaseReturning");
-  if (m.firebirdUpsert) {
+  if (m.ext().couchbaseInsert) couchbaseInsertJson(out, *m.ext().couchbaseInsert);
+  couchbaseUpdateJson(out, m.ext().couchbaseUpdates);
+  couchbaseProjectionJson(out, m.ext().couchbaseReturning, "couchbaseReturning");
+  if (m.ext().firebirdUpsert) {
     out << ",\"firebirdUpsert\":{\"matching\":";
-    strings(out, m.firebirdUpsert->matching);
+    strings(out, m.ext().firebirdUpsert->matching);
     out << ",\"range\":";
-    range(out, m.firebirdUpsert->origin);
+    range(out, m.ext().firebirdUpsert->origin);
     out << '}';
   }
-  if (m.firebirdReturning) {
+  if (m.ext().firebirdReturning) {
     out << ",\"firebirdReturning\":";
-    range(out, *m.firebirdReturning);
+    range(out, *m.ext().firebirdReturning);
   }
-  if (m.h2Replace) { out << ",\"h2Replace\":"; range(out, *m.h2Replace); }
-  if (m.h2MergeKeys) {
+  if (m.ext().h2Replace) { out << ",\"h2Replace\":"; range(out, *m.ext().h2Replace); }
+  if (m.ext().h2MergeKeys) {
     out << ",\"h2MergeKeys\":";
-    strings(out, *m.h2MergeKeys);
+    strings(out, *m.ext().h2MergeKeys);
   } else if (m.kind == StatementKind::Merge)
-    mergeJson(out, m.mergeOn, m.sourceFrom, m.mergeClauses, m.db2MergeElseIgnore,
+    mergeJson(out, m.mergeOn, m.sourceFrom, m.mergeClauses, m.ext().db2MergeElseIgnore,
               [&](const auto &columns) { strings(out, columns); });
 
   out << ",\"routine\":";
   strings(out, m.routine);
-  oracleErrorLoggingJson(out, m.oracleErrorLogging, [&](const auto &table) { strings(out, table); });
-  damengCallJson(out, m.damengCall);
-  oracleDatabaseLinkReferenceJson(out, m.oracleRoutineLink);
-  if (const auto &invocation = m.oracleCollectionProcedure) {
+  oracleErrorLoggingJson(out, m.ext().oracleErrorLogging, [&](const auto &table) { strings(out, table); });
+  damengCallJson(out, m.ext().damengCall);
+  oracleDatabaseLinkReferenceJson(out, m.ext().oracleRoutineLink);
+  if (const auto &invocation = m.ext().oracleCollectionProcedure) {
     if (const auto *method = oracleCollectionMethodSpec(invocation->method))
       out << ",\"oracleCollectionProcedure\":{\"method\":" << json(method->name)
           << ",\"receiver\":" << invocation->receiver << '}';
   }
   out << ",\"arguments\":";
   numbers(out, m.arguments);
-  sqlServerExecuteJson(out, c, m.sqlServerExecute);
+  sqlServerExecuteJson(out, c, m.ext().sqlServerExecute);
   out << ",\"target\":";
   if (m.target) {
     out << "{\"name\":";
@@ -2107,15 +2107,15 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
       << ",\"source\":" << m.source;
   nativeUpsertJson(out, m.nativeUpsert);
   synapseCompatibilityJson(out, m.ext<SynapseCompatibility>());
-  drillCommandJson(out, m.drillCommand, [&](const auto &parts) { strings(out, parts); });
-  ydbDeclarationJson(out, c, m.ydbDeclaration);
-  if (m.cockroachUpsert) {
+  drillCommandJson(out, m.ext().drillCommand, [&](const auto &parts) { strings(out, parts); });
+  ydbDeclarationJson(out, c, m.ext().ydbDeclaration);
+  if (m.ext().cockroachUpsert) {
     out << ",\"cockroachUpsert\":";
-    range(out, *m.cockroachUpsert);
+    range(out, *m.ext().cockroachUpsert);
   }
-  if (m.cockroachReturningNothing) {
+  if (m.ext().cockroachReturningNothing) {
     out << ",\"cockroachReturningNothing\":";
-    range(out, *m.cockroachReturningNothing);
+    range(out, *m.ext().cockroachReturningNothing);
   }
   if (m.identityOverride != IdentityOverride::None)
     out << ",\"identityOverride\":" << json(m.identityOverride == IdentityOverride::System ? "system" : "user");
@@ -2134,14 +2134,14 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
   }
   out << "],\"returningInto\":";
   numbers(out, m.returningInto);
-  if (m.oracleBulkReturning) out << ",\"oracleBulkReturning\":true";
-  if (!m.oracleBulkSelectInto.empty()) {
+  if (m.ext().oracleBulkReturning) out << ",\"oracleBulkReturning\":true";
+  if (!m.ext().oracleBulkSelectInto.empty()) {
     out << ",\"oracleBulkSelectInto\":";
-    numbers(out, m.oracleBulkSelectInto);
+    numbers(out, m.ext().oracleBulkSelectInto);
   }
-  postgresReturningJson(out, m.postgresReturning, [&](const std::string &name) { out << json(name); });
-  if (m.outputInto) {
-    const auto &sink=*m.outputInto;
+  postgresReturningJson(out, m.ext().postgresReturning, [&](const std::string &name) { out << json(name); });
+  if (m.ext().outputInto) {
+    const auto &sink=*m.ext().outputInto;
     out << ",\"outputInto\":{\"table\":";
     strings(out,sink.table);
     out << ",\"tableVariable\":" << json(sink.tableVariable) << ",\"columns\":";
@@ -2156,7 +2156,7 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
   }
   out << ",\"modifiers\":";
   strings(out, m.modifiers);
-  if (m.mySqlDelayed) { out << ",\"mySqlDelayed\":"; range(out, *m.mySqlDelayed); }
+  if (m.ext().mySqlDelayed) { out << ",\"mySqlDelayed\":"; range(out, *m.ext().mySqlDelayed); }
   out << ",\"deleteTargets\":[";
   comma = false;
   for (const auto &target : m.deleteTargets) {
@@ -2199,11 +2199,11 @@ void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m) 
 }
 template<class Statement, class Name>
 void sqlServerScalarsJson(std::ostream &out, const Compilation &c, const Statement &statement, Name name) {
-  if (statement.sqlServerScalarDeclarations) {
+  if (statement.ext().sqlServerScalarDeclarations) {
     out << ",\"sqlServerScalarDeclarations\":[";
-    for (std::size_t i = 0; i < statement.sqlServerScalarDeclarations->size(); ++i) {
+    for (std::size_t i = 0; i < statement.ext().sqlServerScalarDeclarations->size(); ++i) {
       if (i) out << ',';
-      const auto &declaration = (*statement.sqlServerScalarDeclarations)[i];
+      const auto &declaration = (*statement.ext().sqlServerScalarDeclarations)[i];
       const auto &variable = name(declaration);
       out << "{\"name\":" << json(variable.name) << ",\"range\":";
       range(out, variable.origin);
@@ -2213,8 +2213,8 @@ void sqlServerScalarsJson(std::ostream &out, const Compilation &c, const Stateme
     }
     out << ']';
   }
-  if (statement.sqlServerScalarAssignment)
-    sqlServerAssignmentJson(out, *statement.sqlServerScalarAssignment, statement.arguments.front());
+  if (statement.ext().sqlServerScalarAssignment)
+    sqlServerAssignmentJson(out, *statement.ext().sqlServerScalarAssignment, statement.arguments.front());
 }
 template<class Name, class QName, class WriteName, class WriteQualified>
 void sqlServerCursorJson(std::ostream &out, const BasicSqlServerCursor<Name, QName> &cursor,
@@ -2542,14 +2542,14 @@ void tiDbRecoveryJson(std::ostream &out, const Opt &recovery,
   out << '}';
 }
 template<class Query> void cqlOptionsJson(std::ostream &out, const Query &query) {
-  if (query.cqlRead) {
-    const auto &read = *query.cqlRead;
+  if (query.ext().cqlRead) {
+    const auto &read = *query.ext().cqlRead;
     out << ",\"cqlRead\":{\"perPartitionLimit\":" << read.perPartitionLimit
         << ",\"allowFiltering\":" << (read.allowFiltering ? "true" : "false")
         << ",\"bypassCache\":" << (read.bypassCache ? "true" : "false") << '}';
   }
-  if (query.cqlWrite) {
-    const auto &write = *query.cqlWrite;
+  if (query.ext().cqlWrite) {
+    const auto &write = *query.ext().cqlWrite;
     out << ",\"cqlWrite\":{\"ttl\":" << write.ttl << ",\"timestamp\":" << write.timestamp
         << ",\"ifNotExists\":" << (write.ifNotExists ? "true" : "false") << '}';
   }
@@ -2585,100 +2585,100 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
         << ",\"origin\":";
     range(out, m.origin);
     modelDml(out, c, m);
-    tiDbRecoveryJson(out, m.tiDbRecovery, [&](const auto &n) { strings(out, n); },
+    tiDbRecoveryJson(out, m.ext().tiDbRecovery, [&](const auto &n) { strings(out, n); },
                     [&](const auto &n) { out << json(n); });
-    currentOfJson(out, m.currentOf, [&](const auto &n) { out << json(n); });
+    currentOfJson(out, m.ext().currentOf, [&](const auto &n) { out << json(n); });
     pinotOptionsJson(out, "pinotOptions", m.ext<PinotQueryOptions>());
-    clickHouseSettingsJson(out, m.clickHouseSettings);
-    clickHouseOutputJson(out, m.clickHouseOutput);
-    pinotOptionsJson(out, "pinotEffectiveOptions", m.pinotEffectiveOptions.get());
-    if (m.pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.pinotMultiStage ? "true" : "false");
+    clickHouseSettingsJson(out, m.ext().clickHouseSettings);
+    clickHouseOutputJson(out, m.ext().clickHouseOutput);
+    pinotOptionsJson(out, "pinotEffectiveOptions", m.ext().pinotEffectiveOptions.get());
+    if (m.ext().pinotMultiStage) out << ",\"pinotMultiStage\":" << (*m.ext().pinotMultiStage ? "true" : "false");
     netezzaMaintenanceJson(out, m.ext<BasicNetezzaMaintenance<std::vector<std::string>, std::string>>(), [&](const auto &n) { strings(out, n); },
                            [&](const auto &n) { strings(out, n); });
-    ksqlQueryJson(out, m.ksqlQuery);
+    ksqlQueryJson(out, m.ext().ksqlQuery);
     sqlAnywhereJson(out, c, m, [&](const auto &name) { strings(out, name); },
                     [&](const auto &column) { out << json(column); });
-    cubridIndexHintsJson(out, m.cubridIndexHints, [&](const auto &name) { strings(out, name); });
-    if (m.cubridOrderFilter) out << ",\"cubridOrderFilter\":" << m.cubridOrderFilter;
-    druidIngestionJson(out, m.druidIngestion);
-    multiInsertJson(out, m.oracleMultiInsert, m.source,
+    cubridIndexHintsJson(out, m.ext().cubridIndexHints, [&](const auto &name) { strings(out, name); });
+    if (m.ext().cubridOrderFilter) out << ",\"cubridOrderFilter\":" << m.ext().cubridOrderFilter;
+    druidIngestionJson(out, m.ext().druidIngestion);
+    multiInsertJson(out, m.ext().oracleMultiInsert, m.source,
         [&](const auto &n) { strings(out, n); }, [&](const auto &columns) { strings(out, columns); });
-    h2ExplainJson(out, m.h2Explain, m.source);
-    h2ModeJson(out, m.h2ActiveMode, m.h2SetMode, c.model.sourceExtension);
-    mysqlNdbDiskJson(out, m.mysqlNdbDisk, [&](const std::string &name) { out << json(name); });
-    db2ExplainJson(out, m.db2Explain, m.source);
-    mySqlExplainJson(out, m.mysqlExplain, m.source);
-    tiDbExplainJson(out, m.tiDbExplain, m.source);
-    oceanBaseExplainJson(out, m.oceanBaseExplain, m.source, [&](const auto &name) { strings(out, name); });
-    trinoExplainJson(out, m.trinoExplain, m.source);
-    damengExplainJson(out, m.damengExplain, m.source, [&](const auto &name) { out << json(name); });
-    if (m.damengReadOnly) {
+    h2ExplainJson(out, m.ext().h2Explain, m.source);
+    h2ModeJson(out, m.ext().h2ActiveMode, m.ext().h2SetMode, c.model.sourceExtension);
+    mysqlNdbDiskJson(out, m.ext().mysqlNdbDisk, [&](const std::string &name) { out << json(name); });
+    db2ExplainJson(out, m.ext().db2Explain, m.source);
+    mySqlExplainJson(out, m.ext().mysqlExplain, m.source);
+    tiDbExplainJson(out, m.ext().tiDbExplain, m.source);
+    oceanBaseExplainJson(out, m.ext().oceanBaseExplain, m.source, [&](const auto &name) { strings(out, name); });
+    trinoExplainJson(out, m.ext().trinoExplain, m.source);
+    damengExplainJson(out, m.ext().damengExplain, m.source, [&](const auto &name) { out << json(name); });
+    if (m.ext().damengReadOnly) {
       out << ",\"damengReadOnly\":";
-      range(out, *m.damengReadOnly);
+      range(out, *m.ext().damengReadOnly);
     }
-    cockroachExplainJson(out, m.cockroachExplain, m.source);
-    tiDbAdvisorJson(out, m.tiDbIndexAdvisor);
-    if (m.h2TableCall) out << ",\"h2TableCall\":true";
-    explainJson(out, m.postgresExplain, m.source);
-    postgresCursorJson(out, m.postgresCursor, m.source, [&](const auto &n) { out << json(n); });
-    if (m.sqlServerCursor)
+    cockroachExplainJson(out, m.ext().cockroachExplain, m.source);
+    tiDbAdvisorJson(out, m.ext().tiDbIndexAdvisor);
+    if (m.ext().h2TableCall) out << ",\"h2TableCall\":true";
+    explainJson(out, m.ext().postgresExplain, m.source);
+    postgresCursorJson(out, m.ext().postgresCursor, m.source, [&](const auto &n) { out << json(n); });
+    if (m.ext().sqlServerCursor)
       sqlServerCursorJson(out, static_cast<const BasicSqlServerCursor<std::string,
-                              std::vector<std::string>>&>(*m.sqlServerCursor),
+                              std::vector<std::string>>&>(*m.ext().sqlServerCursor),
                           m.source, [&](const auto &n) { out << json(n); },
                           [&](const auto &q) { strings(out, q); });
     sqlServerScalarsJson(out, c, m, [](const auto &item) -> const auto & { return item.binding.variable; });
     inspectionJson(out, c, m.inspection, [&](const auto &n) { out << json(n); },
                     [&](const auto &target) { strings(out, target); });
-    couchbaseProjectionJson(out, m.couchbaseProjection);
-    couchbaseBindingsJson(out, m.couchbaseBindings, [&](const auto &name) { out << json(name); });
+    couchbaseProjectionJson(out, m.ext().couchbaseProjection);
+    couchbaseBindingsJson(out, m.ext().couchbaseBindings, [&](const auto &name) { out << json(name); });
     dump_detail::dumpTransactionJson(out, c, m);
-    oracleSessionJson(out, m.oracleSession);
-    oracleDatabaseLinkReferenceJson(out, m.oracleCloseLink, "oracleCloseLink");
-    db2SchemaJson(out, m.db2Schema);
-    db2zStorageJson(out, m.db2zStorage);
-    if (m.mariaDbDual) {
+    oracleSessionJson(out, m.ext().oracleSession);
+    oracleDatabaseLinkReferenceJson(out, m.ext().oracleCloseLink, "oracleCloseLink");
+    db2SchemaJson(out, m.ext().db2Schema);
+    db2zStorageJson(out, m.ext().db2zStorage);
+    if (m.ext().mariaDbDual) {
       out << ",\"mariaDbDual\":";
-      range(out, *m.mariaDbDual);
+      range(out, *m.ext().mariaDbDual);
     }
-    if (m.db2iLabel)
-      db2iLabelJson(out, *m.db2iLabel, [&](const auto &q) { strings(out, q); },
+    if (m.ext().db2iLabel)
+      db2iLabelJson(out, *m.ext().db2iLabel, [&](const auto &q) { strings(out, q); },
                    [&](const auto &name) { out << json(name); });
-    trinoSessionJson(out, m.trinoSession, [&](const auto &q) { strings(out, q); });
+    trinoSessionJson(out, m.ext().trinoSession, [&](const auto &q) { strings(out, q); });
     if (const auto *unload = m.ext<BasicAthenaUnload<std::string>>())
       athenaUnloadJson(out, *unload, [&](const std::string &name) { out << json(name); });
-    damengIdentityInsertJson(out, m.damengIdentityInsert, [&](const auto &q) { strings(out, q); });
-    postgresSearchPathJson(out, m.postgresSearchPath.get());
-    informixDatabaseSessionJson(out, m.informixDatabaseSession);
-    if (m.dorisIndexPolicy)
-      dorisIndexPolicyJson(out, *m.dorisIndexPolicy, [&](const std::string &name) { out << json(name); },
-                           &m.dorisIndexPolicy->references);
-    if (m.dorisIndexBuild)
-      dorisIndexBuildJson(out, *m.dorisIndexBuild, [&](const auto &table) { strings(out, table); },
-                          [&](const auto &index) { out << json(index); }, &m.dorisIndexBuild->keyColumns);
-    if (m.olapRefresh) olapRefreshJson(out, *m.olapRefresh, [&](const auto &target) { strings(out, target); });
-    if (m.olapNamespace) olapNamespaceJson(out, *m.olapNamespace);
+    damengIdentityInsertJson(out, m.ext().damengIdentityInsert, [&](const auto &q) { strings(out, q); });
+    postgresSearchPathJson(out, m.ext().postgresSearchPath.get());
+    informixDatabaseSessionJson(out, m.ext().informixDatabaseSession);
+    if (m.ext().dorisIndexPolicy)
+      dorisIndexPolicyJson(out, *m.ext().dorisIndexPolicy, [&](const std::string &name) { out << json(name); },
+                           &m.ext().dorisIndexPolicy->references);
+    if (m.ext().dorisIndexBuild)
+      dorisIndexBuildJson(out, *m.ext().dorisIndexBuild, [&](const auto &table) { strings(out, table); },
+                          [&](const auto &index) { out << json(index); }, &m.ext().dorisIndexBuild->keyColumns);
+    if (m.ext().olapRefresh) olapRefreshJson(out, *m.ext().olapRefresh, [&](const auto &target) { strings(out, target); });
+    if (m.ext().olapNamespace) olapNamespaceJson(out, *m.ext().olapNamespace);
     if (m.useSchema) out << ",\"useSchema\":" << json(*m.useSchema);
-    if (m.vitessTarget) vitessTargetJson(out, *m.vitessTarget);
+    if (m.ext().vitessTarget) vitessTargetJson(out, *m.ext().vitessTarget);
     dump_detail::dumpStatementAdminObjects(out, c, m, [&]() {
-      postgresExtensionJson(out, c, m.postgresExtension, [&](const auto &n) { strings(out, n); });
-      postgresPrivilegeJson(out, c, m.postgresPrivilege, [&](const auto &n) { strings(out, n); });
+      postgresExtensionJson(out, c, m.ext().postgresExtension, [&](const auto &n) { strings(out, n); });
+      postgresPrivilegeJson(out, c, m.ext().postgresPrivilege, [&](const auto &n) { strings(out, n); });
     });
-    mysqlSignalJson(out, m.mysqlSignal, m.arguments);
-    mysqlSetVariablesJson(out, m.mysqlSetTargets, m.arguments);
-    mySqlLoadDataJson(out, m.mysqlLoadData);
-    mySqlFileOutputJson(out, m.mysqlFileOutput);
-    mySqlSelectIntoJson(out, m.mysqlSelectInto);
-    db2PathJson(out, m.db2SetPath);
-    oracleRoutineAlterJson(out, m.oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
-    sqlServerTriggerModeJson(out, m.sqlServerTriggerMode, [&](const auto &n) { strings(out, n); });
+    mysqlSignalJson(out, m.ext().mysqlSignal, m.arguments);
+    mysqlSetVariablesJson(out, m.ext().mysqlSetTargets, m.arguments);
+    mySqlLoadDataJson(out, m.ext().mysqlLoadData);
+    mySqlFileOutputJson(out, m.ext().mysqlFileOutput);
+    mySqlSelectIntoJson(out, m.ext().mysqlSelectInto);
+    db2PathJson(out, m.ext().db2SetPath);
+    oracleRoutineAlterJson(out, m.ext().oracleRoutineAlter, [&](const auto &n) { strings(out, n); });
+    sqlServerTriggerModeJson(out, m.ext().sqlServerTriggerMode, [&](const auto &n) { strings(out, n); });
     dump_detail::dumpStatementMiscObjects(out, c, m);
     if (m.prepared && m.prepared->parameterCount)
       out << ",\"preparedParameterCount\":" << *m.prepared->parameterCount;
     setJson(out, m.setOperation);
-    if (m.mySqlQueryGroup) {
+    if (m.ext().mySqlQueryGroup) {
       out << ",\"mySqlQueryGroup\":" << m.tables.front().query;
-      if (m.mySqlQueryGroup->trailingRowLocks)
-        out << ",\"mySqlGroupedTrailingRowLocks\":" << m.mySqlQueryGroup->trailingRowLocks;
+      if (m.ext().mySqlQueryGroup->trailingRowLocks)
+        out << ",\"mySqlGroupedTrailingRowLocks\":" << m.ext().mySqlQueryGroup->trailingRowLocks;
     }
     out << ",\"sourceFile\":" << json(m.sourceFile) << ",\"transactionEffect\":"
         << json(transactionEffectName(m.transactionEffect)) << ",\"ddl\":";
@@ -2879,7 +2879,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << '}';
     }
     out << ']';
-    clickHouseScalarsJson(out, m.clickHouseScalars, [&](const auto &name) { out << json(name); });
+    clickHouseScalarsJson(out, m.ext().clickHouseScalars, [&](const auto &name) { out << json(name); });
     out << ",\"tableQuery\":" << int(m.tableQuery)
         << ",\"valuesQuery\":" << (m.valuesQuery ? "true" : "false")
         << ",\"sqlServerValueConstructor\":" << (m.sqlServerValueConstructor ? "true" : "false")
@@ -3078,12 +3078,12 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out << "]},\"prewhere\":" << m.prewhere << ",\"where\":" << m.where
         << ",\"qualify\":" << m.qualify;
     if (m.systemTime) out << ",\"systemTime\":" << m.systemTime;
-    fabricWarehouseSnapshotJson(out, m.fabricWarehouseSnapshot);
-    if (m.fabricWarehouseFromFirst) out << ",\"fromFirst\":true";
-    if (m.fabricWarehouseOrderAll)
-      out << ",\"orderByAll\":\"" << (m.fabricWarehouseOrderAll->descending == true ? "DESC" : "ASC") << '"';
+    fabricWarehouseSnapshotJson(out, m.ext().fabricWarehouseSnapshot);
+    if (m.ext().fabricWarehouseFromFirst) out << ",\"fromFirst\":true";
+    if (m.ext().fabricWarehouseOrderAll)
+      out << ",\"orderByAll\":\"" << (m.ext().fabricWarehouseOrderAll->descending == true ? "DESC" : "ASC") << '"';
     if (m.groupByAll) out << ",\"groupByAll\":true";
-    if (m.oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
+    if (m.ext().oracleGroupingKeysResolved) out << ",\"oracleGroupingKeysResolved\":true";
     if (m.context.oracleGroupByPositionEnabled) out << ",\"oracleGroupByPositionEnabled\":true";
     if (const auto &super = m.context.redshiftSuperSettings) {
       out << ",\"redshiftSuperSettings\":{\"caseSensitiveAttributes\":" << (super->caseSensitiveAttributes ? "true" : "false")
@@ -3101,21 +3101,21 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       out << ",\"groupQuantifier\":" << json(m.groupQuantifier->value == GroupingQuantifier::All ? "all" : "distinct")
           << ",\"groupingSetMultiplicityResolved\":" << (m.groupingSetMultiplicityResolved ? "true" : "false");
     limitByJson(out, m.limitBy);
-    if (m.verticaProjectionSegmentation) out << ",\"verticaProjectionSegmentation\":" << m.verticaProjectionSegmentation;
+    if (m.ext().verticaProjectionSegmentation) out << ",\"verticaProjectionSegmentation\":" << m.ext().verticaProjectionSegmentation;
     cqlOptionsJson(out, m);
-    if (m.accessDistinctRow) out << ",\"accessDistinctRow\":true";
-    if (m.irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *m.irisDistinctBy); }
-    if (m.irisNoLock) { out << ",\"irisNoLock\":"; range(out, *m.irisNoLock); }
-    questDbQueryJson(out, m.questDbLatest, m.questDbSample);
-    tdengineWindowJson(out, m.tdengineWindow);
-    manticoreOptionsJson(out, m.manticoreOptions, [&](const auto &name) { out << json(name); });
-    iotDbTreeJson(out, m.iotDbRead, m.iotDbAlignedWrite, m.iotDbCommand,
+    if (m.ext().accessDistinctRow) out << ",\"accessDistinctRow\":true";
+    if (m.ext().irisDistinctBy) { out << ",\"irisDistinctBy\":"; range(out, *m.ext().irisDistinctBy); }
+    if (m.ext().irisNoLock) { out << ",\"irisNoLock\":"; range(out, *m.ext().irisNoLock); }
+    questDbQueryJson(out, m.ext().questDbLatest, m.ext().questDbSample);
+    tdengineWindowJson(out, m.ext().tdengineWindow);
+    manticoreOptionsJson(out, m.ext().manticoreOptions, [&](const auto &name) { out << json(name); });
+    iotDbTreeJson(out, m.ext().iotDbRead, m.ext().iotDbAlignedWrite, m.ext().iotDbCommand,
                   [&](const auto &path) { strings(out, path); });
     rowLocksJson(out, m.rowLocks, [&](const auto &target) { strings(out, target); });
-    if (m.spannerViewReferences) {
+    if (m.ext().spannerViewReferences) {
       out << ",\"spannerViewReferences\":[";
       bool comma = false;
-      for (const auto &ref : *m.spannerViewReferences) {
+      for (const auto &ref : *m.ext().spannerViewReferences) {
         if (comma) out << ',';
         comma = true;
         out << "{\"database\":" << json(ref.database) << ",\"schema\":" << json(ref.schema)
@@ -3129,13 +3129,13 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       }
       out << ']';
     }
-    db2ReadJson(out, m.db2Read);
-    db2BusinessPortionJson(out, m.db2BusinessPortion);
-    derbyCursorJson(out, m.derbyCursor, [&](const auto &columns) { strings(out, columns); });
-    sapAseIsolationJson(out, m.sapAseIsolation);
-    db2IsolationJson(out, "db2SetIsolation", m.db2SetIsolation);
-    db2LockTimeoutJson(out, m.db2SetLockTimeout);
-    firebirdSessionJson(out, m.firebirdSession);
+    db2ReadJson(out, m.ext().db2Read);
+    db2BusinessPortionJson(out, m.ext().db2BusinessPortion);
+    derbyCursorJson(out, m.ext().derbyCursor, [&](const auto &columns) { strings(out, columns); });
+    sapAseIsolationJson(out, m.ext().sapAseIsolation);
+    db2IsolationJson(out, "db2SetIsolation", m.ext().db2SetIsolation);
+    db2LockTimeoutJson(out, m.ext().db2SetLockTimeout);
+    firebirdSessionJson(out, m.ext().firebirdSession);
     if (m.context.firebirdDecFloat.rounding)
       out << ",\"firebirdDecFloatRounding\":" << json(firebirdDecFloatRoundingName(*m.context.firebirdDecFloat.rounding));
     if (m.context.firebirdDecFloat.traps) {
@@ -3144,7 +3144,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     }
     if (m.context.firebirdTimeZone)
       out << ",\"firebirdTimeZone\":" << json(*m.context.firebirdTimeZone);
-    db2IsolationJson(out, "db2WriteIsolation", m.db2WriteIsolation);
+    db2IsolationJson(out, "db2WriteIsolation", m.ext().db2WriteIsolation);
     if (m.context.db2SessionIsolation)
       out << ",\"db2SessionIsolation\":" << json(db2IsolationName(*m.context.db2SessionIsolation));
     if (m.context.db2LockTimeoutSeconds)
@@ -3163,11 +3163,11 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       }
       out << ']';
     }
-    queryHintsJson(out, m.sqlServerQueryHints);
-    sqlServerOutputJson(out, m.sqlServerOutput);
+    queryHintsJson(out, m.ext().sqlServerQueryHints);
+    sqlServerOutputJson(out, m.ext().sqlServerOutput);
     hierarchyJson(out, m.hierarchy);
-    exasolSkylineJson(out, m.exasolSkyline);
-    teradataSampleJson(out, m.teradataSample);
+    exasolSkylineJson(out, m.ext().exasolSkyline);
+    teradataSampleJson(out, m.ext().teradataSample);
     if (!m.distinctOn.empty()) {
       out << ",\"distinctOn\":";
       numbers(out, m.distinctOn);
@@ -3177,9 +3177,9 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
     out<<",\"groupingSets\":[";for(std::size_t i=0;i<m.groupingSets.size();++i){if(i)out<<',';numbers(out,m.groupingSets[i]);}out<<']';
     out << ",\"having\":" << m.having << ",\"orderBy\":";
     order(out, m.orderBy);
-    sparkPartitioning(out, m.sparkPartitioning);
-    if (m.googleSqlValueTable) {
-      const auto &value = *m.googleSqlValueTable;
+    sparkPartitioning(out, m.ext().sparkPartitioning);
+    if (m.ext().googleSqlValueTable) {
+      const auto &value = *m.ext().googleSqlValueTable;
       googleSqlValueTableBegin(out, value.syntax);
       out << ",\"arityKnown\":" << (value.arityKnown ? "true" : "false")
           << ",\"rowType\":" << value.rowType << ",\"fields\":[";
@@ -3196,7 +3196,7 @@ std::string dumpModel(const Compilation &c, std::size_t maxBytes) {
       }
       out << "]}";
     }
-    interpolationJson(out, m.clickHouseInterpolation);
+    interpolationJson(out, m.ext().clickHouseInterpolation);
     out << ",\"namedWindows\":[";
     bool namedComma = false;
     for (const auto &w : m.namedWindows) {

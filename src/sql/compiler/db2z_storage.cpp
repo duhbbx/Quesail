@@ -68,7 +68,7 @@ unsigned db2zBufferPoolPageSize(std::string_view name) {
 }
 
 std::optional<Diagnostic> Db2zScriptStorage::observe(const ModelStatement &statement) {
-  const auto &command = *statement.db2zStorage;
+  const auto &command = *statement.ext().db2zStorage;
   if (const auto *options = std::get_if<Db2zDatabaseOptions>(&command.options))
     return observeDatabase(statement.kind, command.name, *options);
   if (const auto *options = std::get_if<Db2zStorageGroupOptions>(&command.options))

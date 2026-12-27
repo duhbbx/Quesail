@@ -249,7 +249,7 @@ void validateDb2BusinessPortionTypes(Compilation &c) {
   };
   for (const auto &query : c.model.queries) {
     checkStop(c);
-    validate(query, query.db2BusinessPortion);
+    validate(query, query.ext().db2BusinessPortion);
     for (const auto &branch : query.mergeClauses) validate(query, branch.db2BusinessPortion);
   }
 }
@@ -301,7 +301,7 @@ ModelStatement Db2Parser::sessionStatement() {
     context_.report(DiagnosticCode::InvalidQueryShape, target->origin, "Db2 schema names must occupy 1 to 128 bytes");
   ModelStatement statement;
   statement.kind = StatementKind::Db2SetSchema;
-  statement.db2Schema = std::move(target);
+  statement.mutExt().db2Schema = std::move(target);
   return statement;
 }
 
@@ -350,7 +350,7 @@ ModelStatement Db2Parser::setPath() {
   setting->origin.end = previous().range.end;
   ModelStatement result;
   result.kind = StatementKind::Db2SetPath;
-  result.db2SetPath = std::move(setting);
+  result.mutExt().db2SetPath = std::move(setting);
   return result;
 }
 
@@ -400,7 +400,7 @@ ModelStatement Db2Parser::setIsolation() {
   }
   ModelStatement result;
   result.kind = StatementKind::Db2SetIsolation;
-  result.db2SetIsolation = Db2IsolationSetting{level, {begin, previous().range.end}};
+  result.mutExt().db2SetIsolation = Db2IsolationSetting{level, {begin, previous().range.end}};
   return result;
 }
 
@@ -442,7 +442,7 @@ ModelStatement Db2Parser::setLockTimeout() {
   setting.origin.end = previous().range.end;
   ModelStatement result;
   result.kind = StatementKind::Db2SetLockTimeout;
-  result.db2SetLockTimeout = std::move(setting);
+  result.mutExt().db2SetLockTimeout = std::move(setting);
   return result;
 }
 
@@ -522,7 +522,7 @@ ModelStatement Db2Parser::dialectExplain() {
   if (!db2ExplainStatementKind(child.kind)) fail("invalid Db2 EXPLAIN statement");
   ModelStatement result;
   result.kind = StatementKind::Explain;
-  result.db2Explain = std::move(explain);
+  result.mutExt().db2Explain = std::move(explain);
   result.source = storeQuery(std::move(child));
   return result;
 }
@@ -540,7 +540,7 @@ void Db2Parser::writeStatementTail(ModelStatement &statement) {
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"UR", "CS", "RS", "RR"};
   const auto level = isolationLevel();
   if (!level) fail("Db2 WITH isolation requires UR, CS, RS or RR");
-  statement.db2WriteIsolation = Db2IsolationSetting{level, {begin, previous().range.end}};
+  statement.mutExt().db2WriteIsolation = Db2IsolationSetting{level, {begin, previous().range.end}};
 }
 
 std::string_view Db2Parser::requiredFromMessage() const {
@@ -619,7 +619,7 @@ void Db2Parser::queryTail(ModelStatement &query) {
   }
   if (options.readOnly || options.optimizeForRows || options.isolation) {
     options.origin = {begin, previous().range.end};
-    query.db2Read = options;
+    query.mutExt().db2Read = options;
     if (cstRecorder_ && previous().range.end > begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::Db2QueryOptionClause, options.origin);
   }

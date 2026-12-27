@@ -66,7 +66,6 @@ std::optional<NamePart> CouchbaseSqlParser::namespaceName(bool systemAllowed) {
     if (system && !systemAllowed) fail("Couchbase scope and collection DDL uses the default namespace");
     const auto token = take();
     name = {system ? "system" : "default", false, token.range};
-    context_.identifierRanges.push_back(token.range);
   } else {
     name = namePart();
     const auto &spelling = name.text;
@@ -294,11 +293,11 @@ std::optional<CouchbaseProjectionMode> CouchbaseSqlParser::projectionMode() {
 }
 
 void CouchbaseSqlParser::selectPrefix(ModelStatement &query) {
-  query.couchbaseProjection = projectionMode();
+  query.mutExt().couchbaseProjection = projectionMode();
 }
 
 void CouchbaseSqlParser::selectAfterProjections(ModelStatement &query, bool) {
-  if (!query.couchbaseProjection) return;
+  if (!query.ext().couchbaseProjection) return;
   if (query.projections.size() != 1)
     fail("Couchbase SQL++ raw projection takes one expression");
   if (astExpr(query.projections.front().expression).kind == ExprKind::Star)
@@ -312,7 +311,7 @@ void CouchbaseSqlParser::bindings(ModelStatement &query, CouchbaseBindingKind ki
     const auto value = expression();
     requireScalar(value);
     syntaxNode();
-    query.couchbaseBindings.push_back({kind, canon(name), value, {name.range.begin, previous().range.end}});
+    query.mutExt().couchbaseBindings.push_back({kind, canon(name), value, {name.range.begin, previous().range.end}});
   } while (eat(","));
 }
 
@@ -331,7 +330,7 @@ bool CouchbaseSqlParser::dialectGroupingClause(ModelStatement &query) {
     query.groupBy.push_back(key);
     if (eat("AS")) {
       const auto name = namePart();
-      query.couchbaseBindings.push_back({CouchbaseBindingKind::GroupKey, canon(name), key,
+      query.mutExt().couchbaseBindings.push_back({CouchbaseBindingKind::GroupKey, canon(name), key,
                                         {astExpr(key).origin.begin, name.range.end}});
     }
   } while (eat(","));
@@ -340,7 +339,7 @@ bool CouchbaseSqlParser::dialectGroupingClause(ModelStatement &query) {
     expect("AS");
     const auto name = namePart();
     syntaxNode();
-    query.couchbaseBindings.push_back({CouchbaseBindingKind::GroupRows, canon(name), 0, {begin, name.range.end}});
+    query.mutExt().couchbaseBindings.push_back({CouchbaseBindingKind::GroupRows, canon(name), 0, {begin, name.range.end}});
   }
   return true;
 }
@@ -386,8 +385,8 @@ std::optional<ModelStatement> CouchbaseSqlParser::dialectStatement() {
 void CouchbaseSqlParser::returningDocuments(ModelStatement &statement) {
   if (!eat("RETURNING")) return;
   CstSpanGuard retGuard(*this, cst::SyntaxKind::ReturningClause, previous().range.begin);
-  statement.couchbaseReturning = projectionMode();
-  if (!statement.couchbaseReturning) {
+  statement.mutExt().couchbaseReturning = projectionMode();
+  if (!statement.ext().couchbaseReturning) {
     projections(statement.returning);
     return;
   }
@@ -403,7 +402,7 @@ ModelStatement CouchbaseSqlParser::insertDocuments() {
   CstSpanGuard stmtGuard(*this, at("UPSERT") ? cst::SyntaxKind::DialectDmlStatement : cst::SyntaxKind::InsertClause, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::Insert;
-  auto &insert = statement.couchbaseInsert.emplace();
+  auto &insert = statement.mutExt().couchbaseInsert.emplace();
   insert.upsert = eat("UPSERT");
   if (!insert.upsert) expect("INSERT");
   const auto begin = previous().range.begin;
@@ -510,14 +509,14 @@ void CouchbaseSqlParser::documentUpdateFor(ModelStatement &statement, CouchbaseU
       if (!within) expect("IN");
       const auto input = expression();
       requireScalar(input);
-      CouchbaseUpdateIterator iterator{statement.couchbaseBindings.size(), {}, input, within, startsGroup,
+      CouchbaseUpdateIterator iterator{statement.ext().couchbaseBindings.size(), {}, input, within, startsGroup,
                                        {first.range.begin, previous().range.end}};
       syntaxNode();
-      statement.couchbaseBindings.push_back({CouchbaseBindingKind::IterationItem, canon(item), input, item.range});
+      statement.mutExt().couchbaseBindings.push_back({CouchbaseBindingKind::IterationItem, canon(item), input, item.range});
       if (namedPosition) {
         syntaxNode();
-        iterator.position = statement.couchbaseBindings.size();
-        statement.couchbaseBindings.push_back({CouchbaseBindingKind::IterationPosition, canon(first), 0, first.range});
+        iterator.position = statement.ext().couchbaseBindings.size();
+        statement.mutExt().couchbaseBindings.push_back({CouchbaseBindingKind::IterationPosition, canon(first), 0, first.range});
       }
       term.iterators.push_back(std::move(iterator));
       startsGroup = false;
@@ -550,7 +549,7 @@ void CouchbaseSqlParser::documentUpdateTerms(ModelStatement &statement, bool set
     }
     term.origin = {begin, previous().range.end};
     syntaxNode();
-    statement.couchbaseUpdates.push_back(std::move(term));
+    statement.mutExt().couchbaseUpdates.push_back(std::move(term));
   } while (eat(","));
 }
 
@@ -569,7 +568,7 @@ ModelStatement CouchbaseSqlParser::modifyDocuments(bool update) {
   if (update) {
     if (eat("SET")) documentUpdateTerms(statement, true);
     if (eat("UNSET")) documentUpdateTerms(statement, false);
-    if (statement.couchbaseUpdates.empty()) fail("Couchbase SQL++ UPDATE requires SET or UNSET");
+    if (statement.ext().couchbaseUpdates.empty()) fail("Couchbase SQL++ UPDATE requires SET or UNSET");
     if (at("SET") || at("UNSET")) fail("Couchbase SQL++ UPDATE accepts SET followed by UNSET");
   }
   if (eat("WHERE")) {
@@ -789,7 +788,7 @@ ModelStatement CouchbaseSqlParser::indexDdl() {
 void CouchbaseSqlParser::validateDialectStatement(const ModelStatement &statement) {
   if (statement.ddl && (statement.ddl->couchbaseNamespace || statement.ddl->couchbaseIndex)) return;
   if (statement.target && statement.target->couchbaseSource &&
-      (statement.couchbaseInsert || !statement.couchbaseUpdates.empty() || statement.kind == StatementKind::Delete))
+      (statement.ext().couchbaseInsert || !statement.ext().couchbaseUpdates.empty() || statement.kind == StatementKind::Delete))
     return;
   if (statement.kind == StatementKind::Select && !statement.valuesQuery && statement.tableQuery == TableQuerySyntax::None) {
     for (const auto &relation : statement.relations)
@@ -942,8 +941,8 @@ void validateCouchbaseNamespace(Compilation &c, const ModelStatement &query) {
 void validateCouchbaseInserts(Compilation &c) {
   for (const auto &query : c.model.queries) {
     checkStop(c);
-    if (!query.couchbaseInsert) continue;
-    const auto &insert = *query.couchbaseInsert;
+    if (!query.ext().couchbaseInsert) continue;
+    const auto &insert = *query.ext().couchbaseInsert;
     if (query.target && query.target->couchbaseSource && query.target->couchbaseSource->nameSpace == "system")
       c.report(DiagnosticCode::InvalidQueryShape, query.target->sourceNameOrigin,
                "Couchbase SQL++ cannot write documents to the system namespace");

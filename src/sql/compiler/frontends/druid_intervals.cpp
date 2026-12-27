@@ -161,7 +161,7 @@ bool bucketBoundary(Millis time, std::string_view granularity) {
 } // namespace
 
 void validateDruidOverwrite(Compilation &c, ModelStatement &query) {
-  auto &load = *query.druidIngestion;
+  auto &load = *query.mutExt().druidIngestion;
   using Visit = std::pair<ExprId, bool>;
   std::vector<Visit> visits{{load.overwriteWhere, false}};
   std::vector<Intervals> values;

@@ -293,8 +293,8 @@ void planRelationalProbe(QuerySafetyFinding& finding, std::string_view source,
                          const sc::Compilation& parsed, const sc::ModelStatement& stmt) {
     if (!stmt.target || stmt.target->name.empty() || stmt.target->query ||
         !stmt.ctes.empty() || !stmt.deleteTargets.empty() || stmt.offset ||
-        stmt.limitWithTies || stmt.rowNumberRange || stmt.outputInto || stmt.db2BusinessPortion ||
-        stmt.exasolSkyline || stmt.tables.size() != 1) return;
+        stmt.limitWithTies || stmt.rowNumberRange || stmt.ext().outputInto || stmt.ext().db2BusinessPortion ||
+        stmt.ext().exasolSkyline || stmt.tables.size() != 1) return;
     const auto& target = *stmt.target;
     if (target.oracleDatabaseLink) {
         finding.impact.detail = "目标通过 Oracle 数据库链接访问，无法在当前数据库预查";
@@ -617,15 +617,15 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                 parsedExplain = parse(original, lexing);
                 if (parsedExplain->syntaxValid && parsedExplain->model.roots.size() == 1) {
                     const auto& explain = parsedExplain->model.front();
-                    if ((explain.postgresExplain || explain.h2Explain || explain.mysqlExplain ||
-                         explain.tiDbExplain || explain.cockroachExplain || explain.trinoExplain) &&
+                    if ((explain.ext().postgresExplain || explain.ext().h2Explain || explain.ext().mysqlExplain ||
+                         explain.ext().tiDbExplain || explain.ext().cockroachExplain || explain.ext().trinoExplain) &&
                         explain.source) {
-                        const bool analyze = (explain.postgresExplain && explain.postgresExplain->analyze()) ||
-                            explain.h2Explain == sc::H2ExplainMode::Analyze ||
-                            (explain.mysqlExplain && explain.mysqlExplain->analyze) ||
-                            (explain.tiDbExplain && explain.tiDbExplain->analyze) ||
-                            (explain.cockroachExplain && explain.cockroachExplain->analyze) ||
-                            (explain.trinoExplain && explain.trinoExplain->analyze);
+                        const bool analyze = (explain.ext().postgresExplain && explain.ext().postgresExplain->analyze()) ||
+                            explain.ext().h2Explain == sc::H2ExplainMode::Analyze ||
+                            (explain.ext().mysqlExplain && explain.ext().mysqlExplain->analyze) ||
+                            (explain.ext().tiDbExplain && explain.ext().tiDbExplain->analyze) ||
+                            (explain.ext().cockroachExplain && explain.ext().cockroachExplain->analyze) ||
+                            (explain.ext().trinoExplain && explain.ext().trinoExplain->analyze);
                         if (!analyze) continue;
                         explainedWrite = sc::findNestedModelQuery(parsedExplain->model, explain.source);
                         if (!explainedWrite) continue;
@@ -708,11 +708,11 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                                     : stmt.target->partitionSelectionRange.end;
                             if (origin.begin < end && end <= original.size())
                                 item.target = fromSql(original.substr(origin.begin, end - origin.begin)).left(240);
-                            if (const auto& explain = parsed->model.front().mysqlExplain;
+                            if (const auto& explain = parsed->model.front().ext().mysqlExplain;
                                 explain && explain->schema && stmt.target->name.size() == 1)
                                 item.target = QString::fromStdString(*explain->schema) + "." + item.target;
                         }
-                        if (stmt.currentOf) {
+                        if (stmt.ext().currentOf) {
                             item.risk = QueryRisk::None;
                             item.writeLimit = 1;
                             item.impact.detail = "游标定位单行，影响范围由当前会话中的游标决定";
@@ -721,14 +721,14 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                                 sc::evaluateConstantWhereTruth(stmt,
                                     isMySqlFamily(kind) || kind == DatabaseKind::SQLite,
                                     kind != DatabaseKind::SQLite) == true ? QueryRisk::AlwaysTrue : QueryRisk::None;
-                            const auto& explain = parsed->model.front().mysqlExplain;
+                            const auto& explain = parsed->model.front().ext().mysqlExplain;
                             if (explain && explain->schema)
                                 item.impact.detail = "FOR SCHEMA 指定了其他库，本次不在当前库预查";
                             else
                                 planRelationalProbe(item, original, *parsed, stmt);
                         }
-                    } else if (replicationOperation && stmt.mySqlReplication) {
-                        const auto &operation = *stmt.mySqlReplication;
+                    } else if (replicationOperation && stmt.ext().mySqlReplication) {
+                        const auto &operation = *stmt.ext().mySqlReplication;
                         if (operation.action == sc::MySqlReplicationAction::Reset) {
                             QStringList targets;
                             for (const auto &reset : operation.resets) {
@@ -738,8 +738,8 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                             }
                             item.target = targets.join("、").left(240);
                         } else if (operation.logFile) item.target = QString::fromStdString(*operation.logFile).left(240);
-                    } else if (oracleStorageOperation && stmt.oracleStorage) {
-                        const auto& operation = *stmt.oracleStorage;
+                    } else if (oracleStorageOperation && stmt.ext().oracleStorage) {
+                        const auto& operation = *stmt.ext().oracleStorage;
                         if (operation.name && operation.nameOrigin.begin < operation.nameOrigin.end && operation.nameOrigin.end <= original.size())
                             item.target = fromSql(original.substr(operation.nameOrigin.begin, operation.nameOrigin.end - operation.nameOrigin.begin)).left(240);
                         if (operation.reference) {
@@ -748,8 +748,8 @@ QVector<QuerySafetyFinding> inspectQuerySafety(DatabaseKind kind, const QString&
                                 QString::number(qulonglong(std::get<std::uint64_t>(*operation.reference)));
                             item.target = (item.target + " · " + description).left(240);
                         }
-                    } else if (stmt.oracleDatabaseLink && stmt.oracleDatabaseLink->action == sc::OracleDatabaseLinkAction::Drop) {
-                        item.target = QString::fromStdString(stmt.oracleDatabaseLink->name);
+                    } else if (stmt.ext().oracleDatabaseLink && stmt.ext().oracleDatabaseLink->action == sc::OracleDatabaseLinkAction::Drop) {
+                        item.target = QString::fromStdString(stmt.ext().oracleDatabaseLink->name);
                         item.impact.detail = "此操作删除 Oracle 数据库链接，无法按行数预查";
                     } else if (stmt.ddl && (stmt.kind == sc::StatementKind::Truncate ||
                                stmt.kind == sc::StatementKind::Drop ||

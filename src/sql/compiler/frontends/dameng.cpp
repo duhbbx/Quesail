@@ -15,20 +15,20 @@ ModelStatement DamengParser::callStatement() {
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::CallStatement, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::Call;
-  auto &syntax = statement.damengCall.emplace();
+  auto &syntax = statement.mutExt().damengCall.emplace();
   syntax.explicitCall = eat("CALL");
   const auto rawRoutine = referencedName(NameCompletionKind::Procedure);
   statement.routine = canon(rawRoutine);
   if (statement.routine.size() > 3)
     fail("Dameng module calls expect [schema.][package.]module");
-  if (at("@")) statement.oracleRoutineLink = damengModuleLink();
+  if (at("@")) statement.mutExt().oracleRoutineLink = damengModuleLink();
   syntax.parenthesized = eat("(");
   if (!syntax.parenthesized || eat(")")) return statement;
 
   std::unordered_set<std::string> used;
   do {
     const auto value = callArgument(rawRoutine, statement.arguments.size(), used,
-                                    true, bool(statement.oracleRoutineLink));
+                                    true, bool(statement.ext().oracleRoutineLink));
     requireScalar(value);
     statement.arguments.push_back(value);
   } while (eat(","));
@@ -59,7 +59,7 @@ ModelStatement DamengParser::sessionStatement() {
   expect("IDENTITY_INSERT");
   ModelStatement statement;
   statement.kind = StatementKind::DamengIdentityInsert;
-  auto &setting = statement.damengIdentityInsert.emplace();
+  auto &setting = statement.mutExt().damengIdentityInsert.emplace();
   const auto rawTable = referencedName(NameCompletionKind::Table);
   if (rawTable.size() > 2)
     fail("Dameng IDENTITY_INSERT expects [schema.]table");
@@ -144,7 +144,7 @@ bool DamengParser::damengStorageOption(ModelDdl &ddl) {
   if (ddl.damengStorage) fail("duplicate Dameng STORAGE clause");
   const auto begin = current().range.begin;
   CstSpanGuard storageGuard(*this, cst::SyntaxKind::StorageClause, begin);
-  context_.ddlOptionKeywords.push_back(take().range);
+  (void)take();
   expect("(");
   if (at(")")) fail("Dameng STORAGE clause cannot be empty");
 
@@ -187,27 +187,21 @@ bool DamengParser::damengStorageOption(ModelDdl &ddl) {
   do {
     offerOptions();
     if (eat("ON")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.tablespace) fail("duplicate ON in Dameng STORAGE clause");
       storage.tablespace = canon(namePart());
     } else if (eat("CLUSTERBTR")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.clusterBtr) fail("duplicate CLUSTERBTR in Dameng STORAGE clause");
       storage.clusterBtr = true;
     } else if (eat("INITIAL")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.initial) fail("duplicate INITIAL in Dameng STORAGE clause");
       storage.initial = positiveInteger("INITIAL");
     } else if (eat("NEXT")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.next) fail("duplicate NEXT in Dameng STORAGE clause");
       storage.next = positiveInteger("NEXT");
     } else if (eat("MINEXTENTS")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.minExtents) fail("duplicate MINEXTENTS in Dameng STORAGE clause");
       storage.minExtents = positiveInteger("MINEXTENTS");
     } else if (eat("FILLFACTOR")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.fillFactor) fail("duplicate FILLFACTOR in Dameng STORAGE clause");
       const auto value = ddlUnsignedInteger();
       if (value > 100)
@@ -215,7 +209,6 @@ bool DamengParser::damengStorageOption(ModelDdl &ddl) {
              DiagnosticCode::InvalidQueryShape);
       storage.fillFactor = value;
     } else if (eat("BRANCH")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.branch || storage.noBranch) fail("conflicting BRANCH option in Dameng STORAGE clause");
       expect("(");
       const auto first = positiveInteger("BRANCH");
@@ -224,70 +217,54 @@ bool DamengParser::damengStorageOption(ModelDdl &ddl) {
       expect(")");
       storage.branch = {first, second};
     } else if (eat("NOBRANCH")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.branch || storage.noBranch) fail("conflicting BRANCH option in Dameng STORAGE clause");
       storage.noBranch = true;
     } else if (eat("WITHOUT")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"COUNTER", "LONG ROW"};
       if (eat("COUNTER")) {
-        context_.ddlOptionKeywords.push_back(previous().range);
         if (storage.withCounter) fail("duplicate COUNTER option in Dameng STORAGE clause");
         storage.withCounter = false;
       } else if (eat("LONG")) {
-        context_.ddlOptionKeywords.push_back(previous().range);
         if (completionNameAhead()) nameCompletionProbe_->keywords = {"ROW"};
         expect("ROW");
-        context_.ddlOptionKeywords.push_back(previous().range);
         if (storage.usingLongRow) fail("duplicate LONG ROW option in Dameng STORAGE clause");
         storage.usingLongRow = false;
       } else {
         fail("expected COUNTER or LONG ROW after WITHOUT in Dameng STORAGE");
       }
     } else if (eat("WITH")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"COUNTER"};
       expect("COUNTER");
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.withCounter) fail("duplicate COUNTER option in Dameng STORAGE clause");
       storage.withCounter = true;
     } else if (eat("USING")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"LONG ROW"};
       expect("LONG");
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"ROW"};
       expect("ROW");
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.usingLongRow) fail("duplicate LONG ROW option in Dameng STORAGE clause");
       storage.usingLongRow = true;
     } else if (eat("SECTION")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.section) fail("duplicate SECTION in Dameng STORAGE clause");
       expect("(");
       storage.section = positiveInteger("SECTION");
       expect(")");
     } else if (eat("FILESIZE")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.fileSize) fail("duplicate FILESIZE in Dameng STORAGE clause");
       expect("(");
       storage.fileSize = positiveInteger("FILESIZE");
       expect(")");
     } else if (eat("HASHPARTMAP")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.hashPartMap) fail("duplicate HASHPARTMAP in Dameng STORAGE clause");
       expect("(");
       storage.hashPartMap = positiveInteger("HASHPARTMAP");
       expect(")");
     } else if (eat("CACHE")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.cache) fail("duplicate CACHE in Dameng STORAGE clause");
       storage.cache = ddlUnsignedInteger();
     } else if (eat("STAT")) {
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"NONE"};
       expect("NONE");
-      context_.ddlOptionKeywords.push_back(previous().range);
       if (storage.statNone) fail("duplicate STAT NONE in Dameng STORAGE clause");
       storage.statNone = true;
     } else {
@@ -372,7 +349,7 @@ void DamengParser::lockingRead(ModelStatement &query) {
   expect("READ");
   if (completionNameAhead()) nameCompletionProbe_->keywords = {"ONLY"};
   expect("ONLY");
-  query.damengReadOnly = SourceRange{begin, previous().range.end};
+  query.mutExt().damengReadOnly = SourceRange{begin, previous().range.end};
 }
 
 ModelStatement DamengParser::dialectExplain() {
@@ -380,7 +357,7 @@ ModelStatement DamengParser::dialectExplain() {
   expect("EXPLAIN");
   ModelStatement result;
   result.kind = StatementKind::Explain;
-  auto &explain = result.damengExplain.emplace();
+  auto &explain = result.mutExt().damengExplain.emplace();
   explain.origin.begin = previous().range.begin;
   if (completionNameAhead())
     nameCompletionProbe_->keywords = {"AS", "FOR", "SELECT", "WITH", "INSERT INTO", "UPDATE", "DELETE FROM", "MERGE INTO"};

@@ -110,7 +110,7 @@ ModelStatement Parser::oracleMultiInsert() {
   if (query.kind != StatementKind::Select || query.target)
     fail("multi-table INSERT requires a row-producing SELECT", DiagnosticCode::InvalidQueryShape);
   result.source = astAddQuery(std::move(query));
-  result.oracleMultiInsert = std::move(insert);
+  result.mutExt().oracleMultiInsert = std::move(insert);
   return result;
 }
 }

@@ -10,8 +10,8 @@ void drillQuoteModesFollowTheScript() {
     CHECK(change->model.roots.size() == 1);
     const auto root = change->model.roots.front();
     const auto &statement = change->model.at(root - 1);
-    CHECK(statement.drillCommand && statement.drillCommand->kind == DrillCommandKind::Quoting);
-    CHECK(statement.drillCommand->quoting && change->source.slice(statement.drillCommand->quoting->origin) == sql);
+    CHECK(statement.ext().drillCommand && statement.ext().drillCommand->kind == DrillCommandKind::Quoting);
+    CHECK(statement.ext().drillCommand->quoting && change->source.slice(statement.ext().drillCommand->quoting->origin) == sql);
     CHECK(!session.observe(change->model, root));
   };
   apply(R"sql(ALTER SYSTEM SET planner.parser.quoting_identifiers = '"')sql");
@@ -109,18 +109,18 @@ void clickHouseScalarScopes() {
     auto parsed = compile(dialect, text, options);
     success(*parsed);
     const auto &root = parsed->model.front();
-    CHECK(root.ctes.size() == 1 && root.clickHouseScalars.size() == 2);
-    CHECK(root.clickHouseScalars.at(0).name == "threshold");
-    CHECK(root.clickHouseScalars.at(1).name == "upper_bound");
+    CHECK(root.ctes.size() == 1 && root.ext().clickHouseScalars.size() == 2);
+    CHECK(root.ext().clickHouseScalars.at(0).name == "threshold");
+    CHECK(root.ext().clickHouseScalars.at(1).name == "upper_bound");
     for (unsigned i = 0; i < 2; ++i) {
       const auto &value = projection(*parsed, i);
       CHECK(!value.binding && value.clickHouseOrEmpty().scalar.scope == root.id);
-      CHECK(value.clickHouseOrEmpty().scalar.expression == root.clickHouseScalars.at(i).expression);
+      CHECK(value.clickHouseOrEmpty().scalar.expression == root.ext().clickHouseScalars.at(i).expression);
     }
     CHECK(parsed->model.types.get(projection(*parsed).sqlType).family == TypeFamily::Integer);
     const auto &nested = parsed->model.at(1);
     const auto &ref = nested.expressions.at(nested.projections.at(0).expression).clickHouseOrEmpty().scalar;
-    CHECK(ref.scope == root.id && ref.expression == root.clickHouseScalars.front().expression);
+    CHECK(ref.scope == root.id && ref.expression == root.ext().clickHouseScalars.front().expression);
     CHECK(dumpAST(*parsed).find("\"clickHouseScalars\":") != std::string::npos);
     const auto model = dumpModel(*parsed);
     CHECK(model.find("\"clickHouseScalars\":") != std::string::npos);
@@ -138,7 +138,7 @@ void clickHouseScalarScopes() {
   success(*shadow);
   for (const auto &query : shadow->model.queries) {
     const auto &ref = query.expressions.at(query.projections.front().expression).clickHouseOrEmpty().scalar;
-    CHECK(ref.scope == (query.clickHouseScalars.empty() ? shadow->model.front().id : query.id));
+    CHECK(ref.scope == (query.ext().clickHouseScalars.empty() ? shadow->model.front().id : query.id));
   }
   MemoryCatalog catalog;
   catalog.tables.push_back({"app", "app", "events", {{"id", ValueType::Integer}}});
@@ -158,12 +158,12 @@ void clickHouseScalarScopes() {
   auto linear = compile(dialect, chain + " SELECT x24", options);
   success(*linear);
   const auto &q = linear->model.front();
-  CHECK(q.expressions.size() < 100 && q.clickHouseScalars.size() == 25);
-  for (std::size_t i = 1; i < q.clickHouseScalars.size(); ++i) {
-    const auto &sum = q.expressions.at(q.clickHouseScalars[i].expression);
+  CHECK(q.expressions.size() < 100 && q.ext().clickHouseScalars.size() == 25);
+  for (std::size_t i = 1; i < q.ext().clickHouseScalars.size(); ++i) {
+    const auto &sum = q.expressions.at(q.ext().clickHouseScalars[i].expression);
     CHECK(sum.operands.size() == 2);
     for (const auto operand : sum.operands)
-      CHECK(q.expressions.at(operand).clickHouseOrEmpty().scalar.expression == q.clickHouseScalars[i - 1].expression);
+      CHECK(q.expressions.at(operand).clickHouseOrEmpty().scalar.expression == q.ext().clickHouseScalars[i - 1].expression);
   }
 }
 
@@ -308,7 +308,7 @@ void ydbTableAndParameterModel() {
       "PARTITION BY HASH(Id) WITH (STORE=COLUMN, AUTO_PARTITIONING_MIN_PARTITIONS_COUNT=8, "
       "TTL=Interval('PT2H5.5S') ON Created);");
   success(*result);
-  CHECK(result->model.at(0).ydbDeclaration->optional);
+  CHECK(result->model.at(0).ext().ydbDeclaration->optional);
   const auto &read = result->model.at(2);
   const auto &bound = read.expressions.at(read.projections.front().expression);
   const auto &type = result->model.types.get(bound.sqlType);
@@ -548,7 +548,7 @@ void ioTDbTreeFrontend() {
   const auto &tree = *compiled->model.at(1).ddl->iotDbTree;
   CHECK(tree.aligned && tree.measurements[0].name == "Temperature");
   CHECK(tree.measurements[0].alias == "celsius" && tree.measurements[0].encoding == "RLE");
-  CHECK(compiled->model.at(2).iotDbAlignedWrite);
+  CHECK(compiled->model.at(2).ext().iotDbAlignedWrite);
   const auto &before = compiled->model.at(3);
   CHECK(before.tables[0].name == (std::vector<std::string>{"root", "Forge", "floor", "device"}));
   CHECK(before.expressions.at(before.projections[0].expression).binding);
@@ -558,10 +558,10 @@ void ioTDbTreeFrontend() {
   CHECK(date.kind == ExprKind::TypedLiteral && date.value == "2026-12-05T12:00:00.123+08:00");
   const auto &wild = compiled->model.at(4);
   CHECK(wild.tables[0].iotDbWildcards == std::vector<std::size_t>{2});
-  CHECK(wild.iotDbRead->alignment == IoTDbTreeAlignment::Device);
-  CHECK(wild.iotDbRead->seriesLimit == 3 && wild.iotDbRead->seriesOffset == 0);
-  CHECK(compiled->model.at(5).iotDbCommand->kind == IoTDbTreeCommandKind::ShowDevices);
-  CHECK(compiled->model.at(5).iotDbCommand->withDatabase);
+  CHECK(wild.ext().iotDbRead->alignment == IoTDbTreeAlignment::Device);
+  CHECK(wild.ext().iotDbRead->seriesLimit == 3 && wild.ext().iotDbRead->seriesOffset == 0);
+  CHECK(compiled->model.at(5).ext().iotDbCommand->kind == IoTDbTreeCommandKind::ShowDevices);
+  CHECK(compiled->model.at(5).ext().iotDbCommand->withDatabase);
   const auto &after = compiled->model.at(7);
   CHECK(!after.expressions.at(after.projections[0].expression).binding);
   CHECK(after.expressions.at(after.projections[1].expression).binding);
@@ -638,8 +638,8 @@ void goldenDbAndManticoreFrontends() {
   CHECK(query.expressions.at(query.projections[0].expression).binding);
   CHECK(search->model.types.get(query.expressions.at(query.projections[1].expression).sqlType).bits == 64);
   CHECK(query.expressions.at(query.where).value == "MANTICORE_MATCH");
-  CHECK(query.manticoreOptions->size() == 3);
-  CHECK((query.manticoreOptions->at(2).weights ==
+  CHECK(query.ext().manticoreOptions->size() == 3);
+  CHECK((query.ext().manticoreOptions->at(2).weights ==
          std::vector<std::pair<std::string, std::uint64_t>>{{"title", 10}}));
   CHECK(search->model.at(2).inspection->kind == InspectionKind::ManticoreMeta);
   CHECK(dumpModel(*search).find("\"manticoreOptions\":") != std::string::npos);
@@ -741,7 +741,7 @@ void sunDbAndOscarFrontends() {
       "CREATE TABLESPACE archive DATAFILE '/data/archive.dbf' SIZE 100M AUTOEXTEND ON NEXT 10M; SELECT version();",
       options);
   success(*oscar);
-  const auto &storage = *oscar->model.at(0).oracleStorage;
+  const auto &storage = *oscar->model.at(0).ext().oracleStorage;
   CHECK(storage.action == OracleStorageAction::Create && storage.name == "ARCHIVE");
   CHECK(storage.files.at(0).name == "/data/archive.dbf");
   CHECK(storage.files.at(0).size->bytes() == 100 * 1024 * 1024);
@@ -894,7 +894,7 @@ void cubridSerialAndQueryModel() {
   const auto &value = query.expressions.at(query.projections.front().expression);
   CHECK(value.kind == ExprKind::SequenceValue && value.value == "NEXT");
   CHECK(result->model.types.get(value.sqlType).precision == 38);
-  CHECK(query.cubridIndexHints->mode == CubridIndexMode::None);
+  CHECK(query.ext().cubridIndexHints->mode == CubridIndexMode::None);
   CHECK(query.limitSyntax == LimitSyntax::CommaLimit && query.rowLocks.size() == 1);
   CHECK(dumpAST(*result).find("\"cubridSerial\":") != std::string::npos);
   CHECK(dumpModel(*result).find("\"cubridIndexHints\":") != std::string::npos);
@@ -912,9 +912,9 @@ void cubridSerialAndQueryModel() {
       "ORDER BY id FOR qty > 0 LIMIT (1 + 2*3);");
   success(*page);
   const auto &update = page->model.at(page->model.roots.back() - 1);
-  CHECK(update.orderBy.size() == 1 && update.cubridOrderFilter);
-  const auto &force = update.cubridIndexHints->indexes.front();
-  CHECK(update.cubridIndexHints->indexes.size() == 2);
+  CHECK(update.orderBy.size() == 1 && update.ext().cubridOrderFilter);
+  const auto &force = update.ext().cubridIndexHints->indexes.front();
+  CHECK(update.ext().cubridIndexHints->indexes.size() == 2);
   CHECK(force.disposition == CubridIndexDisposition::Force);
   CHECK(update.expressions.at(force.keyLimit.offset).value == "2");
   CHECK(update.expressions.at(force.keyLimit.count).value == "*");
@@ -972,17 +972,17 @@ void sqlAnywherePagingAndScopeModel() {
       "FROM SALES.Stock ORDER BY ID FOR UPDATE BY LOCK;");
   success(*result);
   const auto &declaration = result->model.at(result->model.roots.at(1) - 1);
-  CHECK(declaration.sqlAnywhereVariable->action == SqlAnywhereVariableAction::Create);
-  CHECK(declaration.sqlAnywhereVariable->type->name.front() == "INTEGER");
+  CHECK(declaration.ext().sqlAnywhereVariable->action == SqlAnywhereVariableAction::Create);
+  CHECK(declaration.ext().sqlAnywhereVariable->type->name.front() == "INTEGER");
   const auto &select = result->model.at(result->model.roots.back() - 1);
   const auto &count = select.expressions.at(select.limit);
   const auto &variable = select.expressions.at(count.operands.front());
   const auto &offset = select.expressions.at(select.offset);
   CHECK(select.limitSyntax == LimitSyntax::SqlAnywhereTop && count.value == "-");
   CHECK(variable.kind == ExprKind::Variable && variable.localSymbol && variable.type == ValueType::Integer);
-  CHECK(offset.kind == ExprKind::Binary && offset.operands.front() == select.sqlAnywhereStartAt);
+  CHECK(offset.kind == ExprKind::Binary && offset.operands.front() == select.ext().sqlAnywhereStartAt);
   CHECK(select.expressions.at(offset.operands.back()).value == "1");
-  CHECK(select.sqlAnywhereCursor->mode == SqlAnywhereCursorMode::Lock && select.rowLocks.empty());
+  CHECK(select.ext().sqlAnywhereCursor->mode == SqlAnywhereCursorMode::Lock && select.rowLocks.empty());
   CHECK(select.expressions.at(select.projections.back().expression).value == "AB");
   CHECK(dumpModel(*result).find("\"sqlAnywhereStartAt\":") != std::string::npos);
   CHECK(dumpAST(*result).find("\"sqlAnywhereSetting\":") != std::string::npos);
@@ -1002,8 +1002,8 @@ void ksqlStreamWindowModel() {
   CHECK(ddl.definitions.front().ksqlColumn->role == KsqlColumnRole::Key);
   CHECK(ddl.definitions.at(1).ksqlColumn->header == "Trace-ID");
   const auto &query = result->model.at(result->model.roots.back() - 1);
-  CHECK(query.ksqlQuery->emission == KsqlEmitMode::Final);
-  const auto &window = *query.ksqlQuery->window;
+  CHECK(query.ext().ksqlQuery->emission == KsqlEmitMode::Final);
+  const auto &window = *query.ext().ksqlQuery->window;
   CHECK(window.name == "W" && window.kind == KsqlWindowKind::Hopping);
   CHECK(window.size.value == 4 && window.size.unit == KsqlTimeUnit::Minute);
   CHECK(window.advance->value == 30 && window.advance->unit == KsqlTimeUnit::Second);
@@ -1045,11 +1045,11 @@ void pinotRequestOptionsModel() {
   const auto &next = result->model.at(result->model.roots.back() - 1);
   CHECK(setting.kind == StatementKind::PinotSetOption);
   CHECK(setting.ext<PinotQueryOptions>()->front().kind == PinotOptionValue::Boolean);
-  CHECK(explain.pinotMultiStage == true);
-  CHECK(explain.pinotEffectiveOptions->size() == 3);
-  CHECK(explain.pinotEffectiveOptions->at(1).value == "1000");
+  CHECK(explain.ext().pinotMultiStage == true);
+  CHECK(explain.ext().pinotEffectiveOptions->size() == 3);
+  CHECK(explain.ext().pinotEffectiveOptions->at(1).value == "1000");
   CHECK(result->model.at(explain.source - 1).ext<PinotQueryOptions>()->front().value == "false");
-  CHECK(!next.pinotMultiStage && !next.pinotEffectiveOptions);
+  CHECK(!next.ext().pinotMultiStage && !next.ext().pinotEffectiveOptions);
   CHECK(dumpAST(*result).find("\"pinotOptions\":[") != std::string::npos);
   CHECK(dumpModel(*result).find("\"pinotMultiStage\":true") != std::string::npos);
 }
@@ -1063,14 +1063,14 @@ void druidIngestionModel() {
       "PARTITIONED BY DAY CLUSTERED BY 2; SELECT n,item FROM events;");
   success(*result);
   const auto &first = result->model.front();
-  const auto &load = *first.druidIngestion;
+  const auto &load = *first.ext().druidIngestion;
   CHECK(load.overwrite == DruidOverwriteMode::Append && load.granularitySyntax == DruidGranularitySyntax::TimeFloor);
   CHECK(load.granularity == "P1D" && load.clusteredBy.size() == 1);
   CHECK(first.targetReference->name.front() == "events");
   const auto &replace = result->model.at(result->model.roots.at(1) - 1);
-  CHECK(replace.replaceExisting && replace.druidIngestion->overwrite == DruidOverwriteMode::Filter);
-  CHECK(replace.expressions.at(replace.druidIngestion->overwriteWhere).value == "AND");
-  const auto &interval = replace.druidIngestion->overwriteIntervals->front();
+  CHECK(replace.replaceExisting && replace.ext().druidIngestion->overwrite == DruidOverwriteMode::Filter);
+  CHECK(replace.expressions.at(replace.ext().druidIngestion->overwriteWhere).value == "AND");
+  const auto &interval = replace.ext().druidIngestion->overwriteIntervals->front();
   CHECK(interval.startMillis == 1796083200000LL && interval.endMillis == 1796169600000LL);
   CHECK(dumpModel(*result).find("\"overwriteIntervals\":[") != std::string::npos);
   CHECK(dumpModel(*result).find("\"granularity\":\"P1D\"") != std::string::npos);
@@ -1134,17 +1134,17 @@ void cqlFrontends() {
   CHECK(ddl.cqlLayout->clusteringOrder.at(0).name == "ts" && ddl.cqlLayout->clusteringOrder.at(0).descending);
   CHECK(ddl.cqlLayout->defaultTtl == 60);
   const auto &insert = model.at(1);
-  CHECK(insert.expressions.at(insert.cqlWrite->ttl).value == "12");
+  CHECK(insert.expressions.at(insert.ext().cqlWrite->ttl).value == "12");
   const auto &select = model.at(2);
-  CHECK(select.cqlRead->allowFiltering);
-  CHECK(select.expressions.at(select.cqlRead->perPartitionLimit).value == ":row_count");
+  CHECK(select.ext().cqlRead->allowFiltering);
+  CHECK(select.expressions.at(select.ext().cqlRead->perPartitionLimit).value == ":row_count");
   CHECK(dumpModel(*query).find("\"cqlPartitionCount\":2") != std::string::npos);
 
   LanguageOptions scylla;
   scylla.extension = SqlExtension::ScyllaDb;
   const auto read = compile(Dialect::Cassandra, "SELECT id FROM logs LIMIT 0 BYPASS CACHE;", scylla);
   success(*read);
-  CHECK(read->model.at(0).cqlRead->bypassCache);
+  CHECK(read->model.at(0).ext().cqlRead->bypassCache);
   CHECK(!compile(Dialect::Cassandra, "SELECT id FROM logs LIMIT 0;")->ok());
 }
 
@@ -1284,8 +1284,8 @@ void sqlServerXmlMutations() {
   const auto parsed = compile(dialect, sql);
   success(*parsed);
   const auto &variable = parsed->model.at(parsed->model.roots.at(1) - 1);
-  CHECK(variable.sqlServerScalarAssignment &&
-        variable.sqlServerScalarAssignment->operation == SqlServerScalarOperator::XmlModify);
+  CHECK(variable.ext().sqlServerScalarAssignment &&
+        variable.ext().sqlServerScalarAssignment->operation == SqlServerScalarOperator::XmlModify);
   CHECK(variable.expressions.at(variable.arguments.front()).kind == ExprKind::String);
   const auto &update = parsed->model.at(parsed->model.roots.back() - 1);
   CHECK(update.assignments.size() == 2 && update.assignments[0].sqlServerOperation == SqlServerScalarOperator::XmlModify &&

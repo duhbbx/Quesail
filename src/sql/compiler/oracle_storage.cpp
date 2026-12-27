@@ -289,7 +289,7 @@ ModelStatement Parser::oracleStorageStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::OracleStorage;
   auto value = std::make_shared<ModelOracleStorage>();
-  statement.oracleStorage = value;
+  statement.mutExt().oracleStorage = value;
   const auto create = eat("CREATE");
   const auto drop = !create && eat("DROP");
   if (!create && !drop) expect("ALTER");

@@ -680,10 +680,10 @@ bool lowerTarget(ModelProgram &model, Dialect target,
         change(Change::TableShorthand,q.origin,"TABLE relation","SELECT * FROM relation");
       q.tableQuery = TableQuerySyntax::None;
     }
-    if (q.oracleRoutineLink && (source != target || targetLanguage.extension != model.sourceExtension ||
+    if (q.ext().oracleRoutineLink && (source != target || targetLanguage.extension != model.sourceExtension ||
                                 !options.qualifiers.empty()))
-      issue(errors, q.oracleRoutineLink->origin, "remote modules require a database link and signature mapping");
-    else if (q.damengCall && (source != target || targetLanguage.extension != model.sourceExtension))
+      issue(errors, q.ext().oracleRoutineLink->origin, "remote modules require a database link and signature mapping");
+    else if (q.ext().damengCall && (source != target || targetLanguage.extension != model.sourceExtension))
       issue(errors, q.origin, "Dameng module invocation requires a target signature and return-value policy");
     else if (!family && q.kind == StatementKind::Call)
       issue(errors, q.origin,
@@ -713,57 +713,57 @@ bool lowerTarget(ModelProgram &model, Dialect target,
                           arm.actionRange, "atomic INSERT or SELECT requires a compatible PostgreSQL 19 target"});
       }
     }
-    if (q.mySqlDelayed && source == target && options.language.mySqlVersion && targetLanguage.mySqlVersion &&
+    if (q.ext().mySqlDelayed && source == target && options.language.mySqlVersion && targetLanguage.mySqlVersion &&
         options.language.mySqlAtLeast(5, 7) != targetLanguage.mySqlAtLeast(5, 7))
-      issue(errors, *q.mySqlDelayed, "the target MySQL version changes whether DELAYED actually queues rows");
-    if (q.mySqlDelayed && source != target) {
+      issue(errors, *q.ext().mySqlDelayed, "the target MySQL version changes whether DELAYED actually queues rows");
+    if (q.ext().mySqlDelayed && source != target) {
       if (q.replaceExisting || !q.modifiers.empty() || !q.conflicts.empty() ||
           q.insertSource == InsertSource::Assignments || !dialectConversionTraits(target).supportsMySqlDelayedTarget ||
           !options.language.mySqlVersion || !options.language.mySqlAtLeast(5, 7))
-        issue(errors, *q.mySqlDelayed, "DELAYED needs a verified synchronous source with portable INSERT semantics");
+        issue(errors, *q.ext().mySqlDelayed, "DELAYED needs a verified synchronous source with portable INSERT semantics");
       else {
-        change(Change::LegacyInsertDelayed, *q.mySqlDelayed, "INSERT DELAYED (legacy warning)", "INSERT");
-        q.mySqlDelayed.reset();
+        change(Change::LegacyInsertDelayed, *q.ext().mySqlDelayed, "INSERT DELAYED (legacy warning)", "INSERT");
+        q.mutExt().mySqlDelayed.reset();
       }
     }
     if (source != target && q.replaceExisting)
       issue(errors, q.origin, "REPLACE requires explicit mapping of unique keys, delete triggers and insert defaults");
-    if (q.cockroachUpsert && !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachUpsert))
-      issue(errors, *q.cockroachUpsert,
+    if (q.ext().cockroachUpsert && !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachUpsert))
+      issue(errors, *q.ext().cockroachUpsert,
             "CockroachDB UPSERT needs an explicit mapping for its primary key and omitted column defaults");
-    if (q.cockroachReturningNothing &&
+    if (q.ext().cockroachReturningNothing &&
         !hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachReturningNothing))
-      issue(errors, *q.cockroachReturningNothing, "RETURNING NOTHING needs native CockroachDB write output");
-    if (q.postgresExplain && (!usesCoreSqlGrammar(model.sourceExtension) ||
+      issue(errors, *q.ext().cockroachReturningNothing, "RETURNING NOTHING needs native CockroachDB write output");
+    if (q.ext().postgresExplain && (!usesCoreSqlGrammar(model.sourceExtension) ||
                              !usesCoreSqlGrammar(targetLanguage.extension))) {
       if (source != target || model.sourceExtension != targetLanguage.extension)
         issue(errors, q.origin, "EXPLAIN requires the original product's plan semantics");
       else if (model.sourceExtension == SqlExtension::YugabyteDb &&
                featureStatus(target, targetLanguage, SqlFeature::YugabyteExplainPlanIds) == FeatureStatus::RequiresNewerVersion &&
-               std::any_of(q.postgresExplain->options.begin(), q.postgresExplain->options.end(), [](const auto &option) {
+               std::any_of(q.ext().postgresExplain->options.begin(), q.ext().postgresExplain->options.end(), [](const auto &option) {
                  return option.kind == PgExplainOptionKind::QueryIdentifier || option.kind == PgExplainOptionKind::PlanIdentifier;
                }))
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "EXPLAIN QUERYID and PLANID require YugabyteDB 2025.2.3 or later"});
-      if (q.postgresExplain->sourceForIdentifiers && !options.qualifiers.empty())
+      if (q.ext().postgresExplain->sourceForIdentifiers && !options.qualifiers.empty())
         issue(errors, q.origin, "changing qualifiers would change the query and plan identifiers");
     }
-    if (q.oceanBaseExplain && (source != target || model.sourceExtension != targetLanguage.extension))
-      issue(errors, q.oceanBaseExplain->origin, "OceanBase EXPLAIN requires matching tenant mode and plan output");
-    if (q.trinoExplain && !dialectConversionTraits(target).requiresNativeTrinoExplainAndDdl)
-      issue(errors, q.trinoExplain->origin, "Trino EXPLAIN requires native distributed, validation and analysis modes");
-    if (q.damengExplain && targetLanguage.extension != SqlExtension::Dameng)
-      issue(errors, q.damengExplain->origin, "Dameng EXPLAIN requires native plan output and persistence");
-    if (q.damengReadOnly && targetLanguage.extension != SqlExtension::Dameng)
-      issue(errors, *q.damengReadOnly, "Dameng FOR READ ONLY requires a target cursor policy");
-    if (q.firebirdUpsert && !dialectSpecFor(target).isFamily(DialectFamily::Firebird))
-      issue(errors, q.firebirdUpsert->origin, "Firebird UPDATE OR INSERT can update multiple NULL-matching rows");
-    if (q.firebirdReturning && !dialectSpecFor(target).isFamily(DialectFamily::Firebird))
-      issue(errors, *q.firebirdReturning, "Firebird RETURNING requires native row versions and affected-row output");
-    if (q.cockroachExplain) {
+    if (q.ext().oceanBaseExplain && (source != target || model.sourceExtension != targetLanguage.extension))
+      issue(errors, q.ext().oceanBaseExplain->origin, "OceanBase EXPLAIN requires matching tenant mode and plan output");
+    if (q.ext().trinoExplain && !dialectConversionTraits(target).requiresNativeTrinoExplainAndDdl)
+      issue(errors, q.ext().trinoExplain->origin, "Trino EXPLAIN requires native distributed, validation and analysis modes");
+    if (q.ext().damengExplain && targetLanguage.extension != SqlExtension::Dameng)
+      issue(errors, q.ext().damengExplain->origin, "Dameng EXPLAIN requires native plan output and persistence");
+    if (q.ext().damengReadOnly && targetLanguage.extension != SqlExtension::Dameng)
+      issue(errors, *q.ext().damengReadOnly, "Dameng FOR READ ONLY requires a target cursor policy");
+    if (q.ext().firebirdUpsert && !dialectSpecFor(target).isFamily(DialectFamily::Firebird))
+      issue(errors, q.ext().firebirdUpsert->origin, "Firebird UPDATE OR INSERT can update multiple NULL-matching rows");
+    if (q.ext().firebirdReturning && !dialectSpecFor(target).isFamily(DialectFamily::Firebird))
+      issue(errors, *q.ext().firebirdReturning, "Firebird RETURNING requires native row versions and affected-row output");
+    if (q.ext().cockroachExplain) {
       if (!hasFeatureGrammar({target, targetLanguage.extension}, SqlFeature::CockroachExplain))
         issue(errors, q.origin, "CockroachDB EXPLAIN requires a target with equivalent plan semantics");
-      else if (q.cockroachExplain->mode == CockroachExplainMode::Fingerprint) {
+      else if (q.ext().cockroachExplain->mode == CockroachExplainMode::Fingerprint) {
         if (featureStatus(target, targetLanguage, SqlFeature::CockroachExplainFingerprint) == FeatureStatus::RequiresNewerVersion)
           errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                             "EXPLAIN (FINGERPRINT) requires CockroachDB 26.1 or later"});
@@ -803,8 +803,8 @@ bool lowerTarget(ModelProgram &model, Dialect target,
       issue(errors, q.origin,
             "RETURNING/OUTPUT result and trigger semantics need explicit "
             "mapping");
-    if (source!=target && q.outputInto)
-      issue(errors,q.outputInto->origin,"OUTPUT INTO requires explicit mapping of its additional write target");
+    if (source!=target && q.ext().outputInto)
+      issue(errors,q.ext().outputInto->origin,"OUTPUT INTO requires explicit mapping of its additional write target");
     const bool damengTarget = dialectSpecFor(target).isFamily(DialectFamily::Oracle) && targetLanguage.extension == SqlExtension::Dameng;
     if ((!family || dmSource != damengTarget) &&
         q.kind == StatementKind::Select && !q.setOperation) {
@@ -2302,7 +2302,7 @@ bool lowerTarget(ModelProgram &model, Dialect target,
     q.expressions.insert(q.expressions.end(),std::make_move_iterator(appended.begin()),std::make_move_iterator(appended.end()));
     bool expandedGroupByAll = false;
     if (oracleSource && q.groupByAll && !nativeOracleGroupingAll) {
-      if (!q.oracleGroupingKeysResolved) {
+      if (!q.ext().oracleGroupingKeysResolved) {
         issue(errors, q.origin, "GROUP BY ALL requires a proven SELECT expansion and routine kinds before conversion");
       } else if (q.expressions.size() + q.groupBy.size() > targetLanguage.limits.nodes) {
         errors.push_back({DiagnosticCode::ResourceLimit, q.origin, "GROUP BY ALL rewrite exceeds the expression budget"});
@@ -2888,8 +2888,8 @@ ConversionResult convertSql(Dialect source, Dialect target, std::string text,
             std::any_of(c->model.queries.begin(), c->model.queries.end(), [](const auto &query) {
               return query.kind != StatementKind::Select || query.ddl || query.hierarchy ||
                      !query.rowLocks.empty() || query.sqlServerAssignsFromSelect() ||
-                     query.selectInto || query.mysqlSelectInto || query.mysqlFileOutput ||
-                     !query.oracleBulkSelectInto.empty();
+                     query.selectInto || query.ext().mysqlSelectInto || query.ext().mysqlFileOutput ||
+                     !query.ext().oracleBulkSelectInto.empty();
             }))) {
           issue(activeDiags, {begin, end}, "Dameng migration query conversion needs one read-only SELECT");
           if (bestEffort && emitManualFallback(count, begin, end, std::move(stmtDiags), sourceBatch)) continue;

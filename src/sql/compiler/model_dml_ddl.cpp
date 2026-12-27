@@ -11,20 +11,20 @@ auto Lowering::queryOutput(QueryId id) -> std::shared_ptr<const TableDefinition>
       definition->columns.push_back({"job_id", ValueType::String});
       return definition;
     }
-    if (statement.sqlServerAssignsFromSelect() || statement.mysqlSelectInto || statement.mysqlFileOutput)
+    if (statement.sqlServerAssignsFromSelect() || statement.ext().mysqlSelectInto || statement.ext().mysqlFileOutput)
       return {};
-    if (statement.postgresSearchPath && statement.postgresSearchPath->action == PgSearchPathAction::Show) {
+    if (statement.ext().postgresSearchPath && statement.ext().postgresSearchPath->action == PgSearchPathAction::Show) {
       auto definition = std::make_shared<TableDefinition>();
       definition->columns.push_back({"search_path", ValueType::String});
       return definition;
     }
-    if (statement.postgresWalWait) {
+    if (statement.ext().postgresWalWait) {
       auto definition = std::make_shared<TableDefinition>();
       definition->columns.push_back({"status", ValueType::String});
       return definition;
     }
-    if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->action == PgSettingAction::Show) {
-      const auto &setting = *statement.postgresRuntimeSetting;
+    if (statement.ext().postgresRuntimeSetting && statement.ext().postgresRuntimeSetting->action == PgSettingAction::Show) {
+      const auto &setting = *statement.ext().postgresRuntimeSetting;
       auto definition = std::make_shared<TableDefinition>();
       if (setting.form == PgSettingForm::All) {
         definition->columns = {{"name", ValueType::String}, {"setting", ValueType::String}, {"description", ValueType::String}};
@@ -42,9 +42,9 @@ auto Lowering::queryOutput(QueryId id) -> std::shared_ptr<const TableDefinition>
       }
       return definition;
     }
-    if (statement.mysqlHandler && statement.mysqlHandler->action == MySqlHandlerAction::Read)
+    if (statement.ext().mysqlHandler && statement.ext().mysqlHandler->action == MySqlHandlerAction::Read)
       return statement.tables.empty() ? nullptr : statement.tables.front().definition;
-    if (!statement.h2Explain && !statement.postgresExplain && !statement.cockroachExplain &&
+    if (!statement.ext().h2Explain && !statement.ext().postgresExplain && !statement.ext().cockroachExplain &&
         (statement.kind == StatementKind::Select ? bool(statement.target) : statement.returning.empty()))
       return {};
     return std::make_shared<const TableDefinition>(output(statement));
@@ -57,8 +57,8 @@ auto Lowering::sqlServerBatchResults() -> std::shared_ptr<const SqlServerBatchAn
       checkStop(c);
       const auto &query = c.model.at(root - 1);
       const auto noResult = [&] {
-        if (query.sqlServerSet) {
-          const auto &options = query.sqlServerSet->options;
+        if (query.ext().sqlServerSet) {
+          const auto &options = query.ext().sqlServerSet->options;
           return std::none_of(options.begin(), options.end(), [](const auto option) {
             return option == SqlServerSetOption::FmtOnly || option == SqlServerSetOption::StatisticsXml ||
                    option == SqlServerSetOption::StatisticsProfile || option == SqlServerSetOption::BabelfishShowplanAll ||
@@ -575,14 +575,14 @@ void Lowering::bindCteTraversal(const ModelSelect::CTE &syntax, const ModelSelec
 
 auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> {
     std::vector<ExprId> work = s.distinctOn;
-    if (s.vitessRows) work.push_back(s.vitessRows);
-    if (s.sqlServerPartitionDdl)
-      work.insert(work.end(), s.sqlServerPartitionDdl->boundaries.begin(), s.sqlServerPartitionDdl->boundaries.end());
-    if (s.sqlServerCreateStatistics)
-      work.push_back(s.sqlServerCreateStatistics->filter);
-    if (s.postgresStatistics)
-      for (const auto &element : s.postgresStatistics->elements) work.push_back(element.expression);
-    for (const auto &item : s.clickHouseScalars) work.push_back(item.expression);
+    if (s.ext().vitessRows) work.push_back(s.ext().vitessRows);
+    if (s.ext().sqlServerPartitionDdl)
+      work.insert(work.end(), s.ext().sqlServerPartitionDdl->boundaries.begin(), s.ext().sqlServerPartitionDdl->boundaries.end());
+    if (s.ext().sqlServerCreateStatistics)
+      work.push_back(s.ext().sqlServerCreateStatistics->filter);
+    if (s.ext().postgresStatistics)
+      for (const auto &element : s.ext().postgresStatistics->elements) work.push_back(element.expression);
+    for (const auto &item : s.ext().clickHouseScalars) work.push_back(item.expression);
     for (const auto &cte : s.ctes)
       if (cte.cycle) {
         work.push_back(cte.cycle->markValue);
@@ -592,10 +592,10 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
       work.push_back(s.hierarchy->startWith);
       work.push_back(s.hierarchy->connectBy);
     }
-    if (s.sqlServerOutput) {
-      work.push_back(s.sqlServerOutput->rowName);
-      work.push_back(s.sqlServerOutput->rootName);
-      work.push_back(s.sqlServerOutput->schemaNamespace);
+    if (s.ext().sqlServerOutput) {
+      work.push_back(s.ext().sqlServerOutput->rowName);
+      work.push_back(s.ext().sqlServerOutput->rootName);
+      work.push_back(s.ext().sqlServerOutput->schemaNamespace);
     }
     for (const auto &window : s.namedWindows)
       work.insert(work.end(), window.keys.begin(), window.keys.end());
@@ -605,29 +605,29 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
       if (s.transaction->tiDbSnapshot) work.push_back(s.transaction->tiDbSnapshot->timestamp);
       work.push_back(s.transaction->cockroachTimestamp);
     }
-    if (s.sqlServerExecute) {
-      work.push_back(s.sqlServerExecute->returnStatus);
-      work.push_back(s.sqlServerExecute->moduleVariable);
-      if (const auto &dynamic = s.sqlServerExecute->dynamic) {
+    if (s.ext().sqlServerExecute) {
+      work.push_back(s.ext().sqlServerExecute->returnStatus);
+      work.push_back(s.ext().sqlServerExecute->moduleVariable);
+      if (const auto &dynamic = s.ext().sqlServerExecute->dynamic) {
         work.insert(work.end(), dynamic->command.begin(), dynamic->command.end());
         work.push_back(dynamic->principal);
       }
     }
-    if (s.tiDbIndexAdvisor)
-      work.push_back(s.tiDbIndexAdvisor->queryText);
+    if (s.ext().tiDbIndexAdvisor)
+      work.push_back(s.ext().tiDbIndexAdvisor->queryText);
     if (s.prepared) {
       work.push_back(s.prepared->source);
       work.insert(work.end(), s.prepared->arguments.begin(), s.prepared->arguments.end());
     }
-    for (const auto &binding : s.couchbaseBindings) work.push_back(binding.value);
-    if (s.couchbaseInsert) {
-      work.push_back(s.couchbaseInsert->key);
-      work.push_back(s.couchbaseInsert->value);
-      work.push_back(s.couchbaseInsert->options);
+    for (const auto &binding : s.ext().couchbaseBindings) work.push_back(binding.value);
+    if (s.ext().couchbaseInsert) {
+      work.push_back(s.ext().couchbaseInsert->key);
+      work.push_back(s.ext().couchbaseInsert->value);
+      work.push_back(s.ext().couchbaseInsert->options);
     }
     if (s.target && s.target->couchbaseSource)
       work.push_back(s.target->couchbaseSource->keys);
-    for (const auto &term : s.couchbaseUpdates) {
+    for (const auto &term : s.ext().couchbaseUpdates) {
       work.push_back(term.target);
       work.push_back(term.value);
       work.push_back(term.when);
@@ -715,22 +715,22 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
       if (t.unpivot) for (const auto &input:t.unpivot->inputs)
         work.insert(work.end(),input.labels.begin(),input.labels.end());
     }
-    if (s.manticoreOptions)
-      for (const auto &option : *s.manticoreOptions) work.push_back(option.value);
+    if (s.ext().manticoreOptions)
+      for (const auto &option : *s.ext().manticoreOptions) work.push_back(option.value);
     if (s.inspection) {
       work.push_back(s.inspection->pattern);
       work.push_back(s.inspection->escape);
       if (s.inspection->doltRevision) work.push_back(s.inspection->doltRevision->expression);
     }
-    if (s.vitessShow) {
-      work.push_back(s.vitessShow->pattern);
-      work.push_back(s.vitessShow->filter);
+    if (s.ext().vitessShow) {
+      work.push_back(s.ext().vitessShow->pattern);
+      work.push_back(s.ext().vitessShow->filter);
     }
-    if (s.trinoSession) work.push_back(s.trinoSession->value);
+    if (s.ext().trinoSession) work.push_back(s.ext().trinoSession->value);
     if (const auto *unload = s.ext<BasicAthenaUnload<NamePart>>())
       for (const auto &property : unload->properties) work.push_back(property.value);
     if (s.pragma) work.push_back(s.pragma->argument);
-    if (s.sqliteMaintenance) work.push_back(s.sqliteMaintenance->filename);
+    if (s.ext().sqliteMaintenance) work.push_back(s.ext().sqliteMaintenance->filename);
     if (s.trigger) work.push_back(s.trigger->when);
     if(s.package)for(const auto &declaration:s.package->declarations) {
       work.push_back(declaration.initializer);
@@ -739,33 +739,33 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
     }
     work.push_back(s.prewhere);
     work.push_back(s.qualify);
-    if (s.teradataSample)
-      for (const auto &group : s.teradataSample->groups) work.push_back(group.predicate);
-    if (s.exasolSkyline) {
-      for (const auto &term : s.exasolSkyline->terms) work.push_back(term.expression);
-      work.insert(work.end(), s.exasolSkyline->partitionBy.begin(), s.exasolSkyline->partitionBy.end());
+    if (s.ext().teradataSample)
+      for (const auto &group : s.ext().teradataSample->groups) work.push_back(group.predicate);
+    if (s.ext().exasolSkyline) {
+      for (const auto &term : s.ext().exasolSkyline->terms) work.push_back(term.expression);
+      work.insert(work.end(), s.ext().exasolSkyline->partitionBy.begin(), s.ext().exasolSkyline->partitionBy.end());
     }
-    if (s.tdengineWindow) {
-      work.insert(work.end(), s.tdengineWindow->keys.begin(), s.tdengineWindow->keys.end());
-      work.insert(work.end(), s.tdengineWindow->fillValues.begin(), s.tdengineWindow->fillValues.end());
+    if (s.ext().tdengineWindow) {
+      work.insert(work.end(), s.ext().tdengineWindow->keys.begin(), s.ext().tdengineWindow->keys.end());
+      work.insert(work.end(), s.ext().tdengineWindow->fillValues.begin(), s.ext().tdengineWindow->fillValues.end());
     }
-    if (s.questDbLatest) {
-      work.push_back(s.questDbLatest->timestamp);
-      work.insert(work.end(), s.questDbLatest->keys.begin(), s.questDbLatest->keys.end());
+    if (s.ext().questDbLatest) {
+      work.push_back(s.ext().questDbLatest->timestamp);
+      work.insert(work.end(), s.ext().questDbLatest->keys.begin(), s.ext().questDbLatest->keys.end());
     }
-    if (s.questDbSample)
-      for (const auto &fill : s.questDbSample->fill) work.push_back(fill.value);
+    if (s.ext().questDbSample)
+      for (const auto &fill : s.ext().questDbSample->fill) work.push_back(fill.value);
     work.push_back(s.systemTime);
-    if (s.druidIngestion) {
-      work.push_back(s.druidIngestion->overwriteWhere);
-      for (const auto &key : s.druidIngestion->clusteredBy) work.push_back(key.expression);
+    if (s.ext().druidIngestion) {
+      work.push_back(s.ext().druidIngestion->overwriteWhere);
+      for (const auto &key : s.ext().druidIngestion->clusteredBy) work.push_back(key.expression);
     }
-    if (s.cqlRead) work.push_back(s.cqlRead->perPartitionLimit);
-    if (s.cqlWrite) {
-      work.push_back(s.cqlWrite->ttl);
-      work.push_back(s.cqlWrite->timestamp);
+    if (s.ext().cqlRead) work.push_back(s.ext().cqlRead->perPartitionLimit);
+    if (s.ext().cqlWrite) {
+      work.push_back(s.ext().cqlWrite->ttl);
+      work.push_back(s.ext().cqlWrite->timestamp);
     }
-    work.push_back(s.verticaProjectionSegmentation);
+    work.push_back(s.ext().verticaProjectionSegmentation);
     if (s.limitBy) {
       work.push_back(s.limitBy->count);
       work.push_back(s.limitBy->offset);
@@ -777,14 +777,14 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
     work.push_back(s.having);
     work.push_back(s.limit);
     work.push_back(s.offset);
-    work.push_back(s.sqlAnywhereStartAt);
-    if (s.ksqlQuery && s.ksqlQuery->partition) {
-      const auto &keys = s.ksqlQuery->partition->keys;
+    work.push_back(s.ext().sqlAnywhereStartAt);
+    if (s.ext().ksqlQuery && s.ext().ksqlQuery->partition) {
+      const auto &keys = s.ext().ksqlQuery->partition->keys;
       work.insert(work.end(), keys.begin(), keys.end());
     }
-    work.push_back(s.cubridOrderFilter);
-    if (s.cubridIndexHints)
-      for (const auto &index : s.cubridIndexHints->indexes)
+    work.push_back(s.ext().cubridOrderFilter);
+    if (s.ext().cubridIndexHints)
+      for (const auto &index : s.ext().cubridIndexHints->indexes)
         work.insert(work.end(), {index.keyLimit.count, index.keyLimit.offset});
     if (s.rowNumberRange)
       work.insert(work.end(), {s.rowNumberRange->first, s.rowNumberRange->last});
@@ -795,12 +795,12 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
       if (const auto &fill = o.clickHouseFill)
         work.insert(work.end(), {fill->from, fill->to, fill->step, fill->staleness});
     }
-    if (s.sparkPartitioning) {
-      work.insert(work.end(), s.sparkPartitioning->keys.begin(), s.sparkPartitioning->keys.end());
-      for (const auto &key : s.sparkPartitioning->localOrder) work.push_back(key.expression);
+    if (s.ext().sparkPartitioning) {
+      work.insert(work.end(), s.ext().sparkPartitioning->keys.begin(), s.ext().sparkPartitioning->keys.end());
+      for (const auto &key : s.ext().sparkPartitioning->localOrder) work.push_back(key.expression);
     }
-    if (s.clickHouseInterpolation)
-      for (const auto &item : s.clickHouseInterpolation->items)
+    if (s.ext().clickHouseInterpolation)
+      for (const auto &item : s.ext().clickHouseInterpolation->items)
         work.insert(work.end(), {item.target, item.expression});
     for (const auto &row : s.rows)
       for (auto e : row)
@@ -822,8 +822,8 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
       work.push_back(arm.targetWhere);
       work.push_back(arm.where);
     }
-    if (s.oracleMultiInsert)
-      for (const auto &branch : s.oracleMultiInsert->branches) {
+    if (s.ext().oracleMultiInsert)
+      for (const auto &branch : s.ext().oracleMultiInsert->branches) {
         work.push_back(branch.condition);
         for (const auto &target : branch.targets)
           work.insert(work.end(), target.values.begin(), target.values.end());
@@ -833,8 +833,8 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
       work.push_back(portion->from);
       work.push_back(portion->to);
     };
-    collectPortion(s.db2BusinessPortion);
-    if (s.oracleErrorLogging) work.push_back(s.oracleErrorLogging->tag);
+    collectPortion(s.ext().db2BusinessPortion);
+    if (s.ext().oracleErrorLogging) work.push_back(s.ext().oracleErrorLogging->tag);
     work.push_back(s.mergeOn);
     for (const auto &clause : s.mergeClauses) {
       collectPortion(clause.db2BusinessPortion);
@@ -846,11 +846,11 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
     }
     for (const auto &p : s.returning)
       work.push_back(p.expression);
-    if (s.outputInto)
-      for (const auto &p:s.outputInto->projections) work.push_back(p.expression);
+    if (s.ext().outputInto)
+      for (const auto &p:s.ext().outputInto->projections) work.push_back(p.expression);
     for (auto e : s.returningInto)
       work.push_back(e);
-    work.insert(work.end(), s.oracleBulkSelectInto.begin(), s.oracleBulkSelectInto.end());
+    work.insert(work.end(), s.ext().oracleBulkSelectInto.begin(), s.ext().oracleBulkSelectInto.end());
     for (const auto &r : s.relations)
       if (!lowerLateralAsApply(s, r)) work.push_back(r.condition);
     if (s.ddl)
@@ -972,7 +972,7 @@ auto Lowering::earlyRowSourceType(const ModelStatement &query, ExprId id, std::s
     const bool google = dialectSemanticTraits(c.dialect).isGoogleSql;
     const bool spark = dialectSemanticTraits(c.dialect).isSparkSql;
     const bool redshift = c.options.extension == SqlExtension::Redshift;
-    if (google && value.query && c.model.queries.at(value.query - 1).googleSqlValueTable &&
+    if (google && value.query && c.model.queries.at(value.query - 1).ext().googleSqlValueTable &&
         (value.kind == ExprKind::Subquery || value.kind == ExprKind::ArrayConstructor)) {
       auto type = googleSqlEarlyValueType(c.model.queries.at(value.query - 1), depth + 1);
       if (value.kind == ExprKind::ArrayConstructor && !type.arrayDimensions) ++type.arrayDimensions;
@@ -1193,11 +1193,11 @@ auto Lowering::googleSqlValueFields(
   }
 
 auto Lowering::googleSqlEarlyValueType(const ModelStatement &query, std::size_t depth) -> SqlType {
-    if (!query.googleSqlValueTable || depth >= 32) return {};
+    if (!query.ext().googleSqlValueTable || depth >= 32) return {};
     checkStop(c);
     if (query.setOperation)
       return googleSqlEarlyValueType(c.model.queries.at(query.setOperation->left - 1), depth + 1);
-    const auto &table = *query.googleSqlValueTable;
+    const auto &table = *query.ext().googleSqlValueTable;
     if (!table.arityKnown) return {};
     const auto earlyType = [&](const ModelGoogleSqlValueTable::Field &field) {
       if (field.expression) return earlyRowSourceType(query, field.expression, depth + 1);

@@ -368,7 +368,7 @@ private:
     if (!method)
       c.report(DiagnosticCode::UnknownRoutine, query.origin, "unknown Oracle collection method: " + query.routine.back());
     else if (validOracleCollectionMethod(query, *local, *method, query.arguments, true, query.origin))
-      query.oracleCollectionProcedure = OracleCollectionProcedure{method->method, local->symbol};
+      query.mutExt().oracleCollectionProcedure = OracleCollectionProcedure{method->method, local->symbol};
     return true;
   }
   bool bindOracleCollectionMethod(const ModelSelect &query, ModelExpression &access,
@@ -582,7 +582,7 @@ private:
 
   std::vector<std::string_view> namedActuals(const ModelSelect &query,
                                              const std::vector<ExprId> &arguments) const {
-    if (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle && !query.sqlServerExecute) return {};
+    if (c.dialect != Dialect::PostgreSQL && c.dialect != Dialect::Oracle && !query.ext().sqlServerExecute) return {};
     std::vector<std::string_view> names;
     for (std::size_t i = 0; i < arguments.size(); ++i) {
       const auto &actual = query.expressions.at(arguments[i]);

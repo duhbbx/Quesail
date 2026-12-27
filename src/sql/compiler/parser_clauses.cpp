@@ -754,7 +754,7 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
     if (cstRecorder_ && previous().range.end > open) {
       cstRecorder_->recordSpan(cst::SyntaxKind::SubqueryExpression, {open, previous().range.end});
     }
-    const bool innerTailBoundary = s.mySqlQueryGroup && s.mySqlQueryGroup->layeredTail;
+    const bool innerTailBoundary = s.ext().mySqlQueryGroup && s.ext().mySqlQueryGroup->layeredTail;
     const bool layeredTail = (at("ORDER") && (!s.orderBy.empty() || s.limit || s.offset || innerTailBoundary)) ||
         (at("LIMIT") && (s.limit || s.offset || !s.rowLocks.empty() || innerTailBoundary));
     const bool outsideLock = at("FOR") || at("LOCK");
@@ -765,13 +765,13 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
         fail("defined semantics for layered query tails require MySQL 8.0.31", DiagnosticCode::UnsupportedVersion);
       if (nativeMysql && withBoundary && !context_.options.mySqlAtLeast(8, 0, 22))
         fail("nested WITH on a parenthesized query requires MySQL 8.0.22", DiagnosticCode::UnsupportedVersion);
-      const auto into = s.mysqlSelectInto;
-      const auto file = s.mysqlFileOutput;
+      const auto into = s.ext().mysqlSelectInto;
+      const auto file = s.ext().mysqlFileOutput;
       if ((into && into->placement != MySqlIntoPlacement::Projection) ||
           (file && file->placement != MySqlFileOutputPlacement::Projection))
         fail("a trailing INTO must follow the outermost query tail");
-      s.mysqlFileOutput.reset();
-      s.mysqlSelectInto.reset();
+      s.mutExt().mysqlFileOutput.reset();
+      s.mutExt().mysqlSelectInto.reset();
       auto queryCtes = withBoundary ? std::vector<ModelStatement::CTE>{} : std::move(s.ctes);
       const bool queryRecursive = !withBoundary && std::exchange(s.recursiveWith, false);
       const SourceRange group{open, previous().range.end};
@@ -784,9 +784,9 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
       input.query = storeInner();
       input.sourceRange = group;
       setTableAlias(input, context_.dialect, {"__quesail_query_result", false, {}});
-      s.mySqlQueryGroup = MySqlQueryGroup{group, 0, tailBoundary};
-      s.mysqlSelectInto = into;
-      s.mysqlFileOutput = file;
+      s.mutExt().mySqlQueryGroup = MySqlQueryGroup{group, 0, tailBoundary};
+      s.mutExt().mysqlSelectInto = into;
+      s.mutExt().mysqlFileOutput = file;
       s.ctes = std::move(queryCtes);
       s.recursiveWith = queryRecursive;
       s.tables.push_back(std::move(input));
@@ -831,7 +831,7 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
     const bool fromFirst = (extension == SqlExtension::DuckDb || fabric) && eat("FROM");
     const auto fromRange = previous().range;
     if (fromFirst) { CstSpanGuard fromFirstGuard(*this, cst::SyntaxKind::FromClause, fromRange.begin);
-      if (fabric) s.fabricWarehouseFromFirst = fromRange;
+      if (fabric) s.mutExt().fabricWarehouseFromFirst = fromRange;
       fromClause(s);
     }
     if (fromFirst && !at("SELECT")) {
@@ -870,7 +870,7 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
         if (nested || embedded || setOperand)
           fail("SELECT BULK COLLECT INTO requires the outer PL/SQL query", DiagnosticCode::InvalidQueryShape);
         expect("BULK");
-        oracleOutputTargets(s.oracleBulkSelectInto, true);
+        oracleOutputTargets(s.mutExt().oracleBulkSelectInto, true);
       }
       if (mySqlSelectIntoAhead()) mySqlSelectDestination(s, MySqlIntoPlacement::Projection);
       if (cstRecorder_ && previous().range.end > selectClauseBegin) {
@@ -1067,12 +1067,12 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
     setTail(s, 0, mysqlOuterResult, mySqlCteBase, allowDestination);
   }
   if (!outerCtes.empty() || !scalars.empty()) {
-    if (!s.ctes.empty() || !s.clickHouseScalars.empty())
+    if (!s.ctes.empty() || !s.ext().clickHouseScalars.empty())
       fail("nested WITH scopes on a parenthesized query require a separate "
            "wrapper",
            DiagnosticCode::UnsupportedSyntax);
     s.ctes = std::move(outerCtes);
-    s.clickHouseScalars = std::move(scalars);
+    s.mutExt().clickHouseScalars = std::move(scalars);
     s.recursiveWith = recursive;
   }
   if (setOperand) {
@@ -1080,7 +1080,7 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
     return s;
   }
   if (!nativeMysql && !mariaDbLayered && parenthesized && !compound &&
-      (!s.orderBy.empty() || s.fabricWarehouseOrderAll || s.limit || s.offset || s.rowNumberRange ||
+      (!s.orderBy.empty() || s.ext().fabricWarehouseOrderAll || s.limit || s.offset || s.rowNumberRange ||
        (dialectParserTraits(context_.dialect).supportsColonAssign && !s.rowLocks.empty())) &&
       (at("ORDER") || at("LIMIT") || at("OFFSET") || at("FETCH") ||
        (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Firebird) && at("ROWS"))))
@@ -1134,15 +1134,15 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
     lockingRead(*last);
     const auto newLocks = last->rowLocks.size() - previousLocks;
     if (s.setOperation) s.setOperation->mySqlTrailingRowLocks += newLocks;
-    if (s.mySqlQueryGroup) s.mySqlQueryGroup->trailingRowLocks += newLocks;
+    if (s.ext().mySqlQueryGroup) s.mutExt().mySqlQueryGroup->trailingRowLocks += newLocks;
     if (mySqlSelectIntoAhead()) {
       const auto trailingLocks = last == &s ? s.rowLocks.size() : mySqlRowLockSuffixCount(s);
       if (trailingLocks && !context_.options.mySqlAtLeast(8, 0, 20))
         fail("INTO after a row lock requires MySQL 8.0.20 or later", DiagnosticCode::UnsupportedVersion);
       mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);
     }
-    if ((s.mysqlFileOutput || s.mysqlSelectInto) && !mysqlOuterResult) {
-      const auto range = s.mysqlFileOutput ? s.mysqlFileOutput->origin : s.mysqlSelectInto->origin;
+    if ((s.ext().mysqlFileOutput || s.ext().mysqlSelectInto) && !mysqlOuterResult) {
+      const auto range = s.ext().mysqlFileOutput ? s.ext().mysqlFileOutput->origin : s.ext().mysqlSelectInto->origin;
       context_.report(DiagnosticCode::InvalidQueryShape, range,
                       "INTO belongs to the outer SELECT result");
       throw ParseFailure{};
@@ -1159,30 +1159,30 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
       previous().range.end > tailByteStart) {
     cstRecorder_->recordSpan(s.limitBy && !s.limit && !s.offset && !s.rowNumberRange ? cst::SyntaxKind::LimitByClause : cst::SyntaxKind::LimitClause, {tailByteStart, previous().range.end});
   }
-  if (s.fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
-    context_.report(DiagnosticCode::UnsupportedSyntax, s.fabricWarehouseSnapshot->origin,
+  if (s.ext().fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
+    context_.report(DiagnosticCode::UnsupportedSyntax, s.ext().fabricWarehouseSnapshot->origin,
                     "Fabric Warehouse time travel requires the outer query");
     throw ParseFailure{};
   }
-  if (s.derbyCursor && (nested || embedded || setPrecedence() != 0)) {
-    context_.report(DiagnosticCode::ExpectedToken, s.derbyCursor->origin,
+  if (s.ext().derbyCursor && (nested || embedded || setPrecedence() != 0)) {
+    context_.report(DiagnosticCode::ExpectedToken, s.ext().derbyCursor->origin,
                     "Derby cursor and isolation clauses require the outer query");
     throw ParseFailure{};
   }
-  if (s.db2Read && (nested || embedded || setPrecedence() != 0)) {
-    context_.report(DiagnosticCode::UnsupportedSyntax, s.db2Read->origin,
+  if (s.ext().db2Read && (nested || embedded || setPrecedence() != 0)) {
+    context_.report(DiagnosticCode::UnsupportedSyntax, s.ext().db2Read->origin,
                     "Db2 cursor and isolation clauses require the outer SELECT statement");
     throw ParseFailure{};
   }
   if (!s.rowLocks.empty() && setPrecedence() != 0)
     fail("parenthesize a locked SELECT when using it as a set operand");
-  if (s.sqlServerOutput && setPrecedence() != 0)
+  if (s.ext().sqlServerOutput && setPrecedence() != 0)
     fail("FOR output must follow the final SELECT in a set operation");
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && (nested || embedded) && !s.rowLocks.empty())
     fail("Oracle FOR UPDATE is allowed only on a top-level SELECT");
   if (s.setOperation && s.limitBy)
     fail("LIMIT BY on a set operation requires an outer SELECT", DiagnosticCode::UnsupportedSyntax);
-  if (s.limitWithTies && s.orderBy.empty() && !s.fabricWarehouseOrderAll && !dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && !dialectParserTraits(context_.dialect).hasTrinoParserRules)
+  if (s.limitWithTies && s.orderBy.empty() && !s.ext().fabricWarehouseOrderAll && !dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && !dialectParserTraits(context_.dialect).hasTrinoParserRules)
     fail("WITH TIES requires ORDER BY in this query");
   if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Sqlite) &&
       (!s.orderBy.empty() || s.limit || s.offset)) {
@@ -1350,7 +1350,7 @@ void Parser::limitOffset(ModelStatement &s, bool comma, bool all) {
 }
 void Parser::offsetFetch(ModelStatement &s, bool requireOrder) {
   if (eat("OFFSET")) {
-    if (requireOrder && s.orderBy.empty() && !s.fabricWarehouseOrderAll)
+    if (requireOrder && s.orderBy.empty() && !s.ext().fabricWarehouseOrderAll)
       fail("OFFSET requires ORDER BY in SQL Server");
     s.offset = limitValue();
     if (!eat("ROW"))

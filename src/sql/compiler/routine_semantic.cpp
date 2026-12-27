@@ -1843,14 +1843,13 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (routineScriptCatalog && node.kind == ProceduralKind::Sql && c && c->ok()) observeRoutineLocalTableDdl(*routineScriptCatalog, *c);
       if (sqlServerLeafResults && c->ok() && c->sqlServerBatch)
         sqlServerLeafResults->at(nodeIdx) = c->sqlServerBatch;
-      if (dialectSemanticTraits(out.model.dialect).isSqlServer && c->syntaxValid && !completionAt && !sqlServerLeafResults) {
+      if (dialectSemanticTraits(out.model.dialect).isSqlServer && c->syntaxValid && !completionAt && !sqlServerLeafResults && c->cstRoot) {
         const auto available = node.expression.end - node.expression.begin;
-        for (const auto range : c->identifierRanges) {
-          if (range.begin < prefix.size() || range.end > prefix.size() + available) continue;
-          if (!charge(sizeof(SourceRange), node.origin)) return;
-          out.sqlServerIdentifiers.push_back({node.expression.begin + range.begin - prefix.size(),
-                                               node.expression.begin + range.end - prefix.size()});
-        }
+        std::vector<SourceRange> cstIdents;
+        collectCstIdentifierRanges(*c->cstRoot, 0, false, false, cstIdents);
+        for (const auto range : cstIdents)
+          if (range.begin >= prefix.size() && range.end <= prefix.size() + available && charge(sizeof(SourceRange), node.origin))
+            out.sqlServerIdentifiers.push_back({node.expression.begin + range.begin - prefix.size(), node.expression.begin + range.end - prefix.size()});
       }
       if (dialectSemanticTraits(out.model.dialect).isOracle && !completionAt && c->ok() &&
           (node.kind == ProceduralKind::Declare || node.kind == ProceduralKind::Assign ||
@@ -1876,16 +1875,16 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (dialectSemanticTraits(out.model.dialect).isPostgres && c->ok()) {
         for (const auto id : c->model.roots) {
           const auto &statement = c->model.queries.at(id - 1);
-          if (statement.postgresWalWait)
+          if (statement.ext().postgresWalWait)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "WAIT FOR LSN must run as a top-level PostgreSQL command"});
-          if (statement.postgresRuntimeSetting && statement.postgresRuntimeSetting->system)
+          if (statement.ext().postgresRuntimeSetting && statement.ext().postgresRuntimeSetting->system)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "ALTER SYSTEM cannot run inside a PostgreSQL routine"});
-          if (statement.postgresReindex && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+          if (statement.ext().postgresReindex && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "this REINDEX form cannot run inside a PostgreSQL routine"});
-          if (statement.postgresRepack && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
+          if (statement.ext().postgresRepack && statement.transactionEffect == TransactionEffect::ForbiddenInTransaction)
             report({DiagnosticCode::InvalidQueryShape, node.expression,
                     "this REPACK form cannot run inside a PostgreSQL routine"});
         }
@@ -2256,7 +2255,7 @@ void lower(RoutineCompilation &out, const std::string &source,
         } else if (!root.orderBy.empty() && !root.limit && !root.offset) {
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   "ORDER BY in an inline table-valued function requires TOP or OFFSET"});
-        } else if (!root.sqlServerQueryHints.empty()) {
+        } else if (!root.ext().sqlServerQueryHints.empty()) {
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   "apply OPTION to the caller of an inline table-valued function"});
         } else if (std::any_of(c->model.queries.begin(), c->model.queries.end(), [](const auto &query) {
@@ -2290,8 +2289,8 @@ void lower(RoutineCompilation &out, const std::string &source,
         const bool postgres = dialectSemanticTraits(out.model.dialect).isPostgres;
         const bool rows = root.kind == StatementKind::Select ? !root.target && !root.selectInto &&
             std::none_of(c->model.queries.begin(), c->model.queries.end(),
-                         [](const auto &query) { return query.mysqlFileOutput || query.mysqlSelectInto; })
-                            : postgres && (root.postgresExplain || !root.returning.empty());
+                         [](const auto &query) { return query.ext().mysqlFileOutput || query.ext().mysqlSelectInto; })
+                            : postgres && (root.ext().postgresExplain || !root.returning.empty());
         if (c->model.roots.size() != 1 || !rows) {
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   postgres ? "a cursor query must return rows"
@@ -2336,7 +2335,7 @@ void lower(RoutineCompilation &out, const std::string &source,
           dialectSemanticTraits(out.model.dialect).isMySqlOrMariaDb) {
         const auto &root = c->model.at(c->model.roots.front() - 1);
         const bool redirectsRows = std::any_of(c->model.queries.begin(), c->model.queries.end(),
-            [](const auto &query) { return query.mysqlFileOutput || query.mysqlSelectInto; });
+            [](const auto &query) { return query.ext().mysqlFileOutput || query.ext().mysqlSelectInto; });
         const bool producesRows = (root.kind == StatementKind::Select && !root.target && !node.selectInto &&
                                    !redirectsRows) || root.kind == StatementKind::Inspect ||
             root.kind == StatementKind::Explain || !root.returning.empty();
@@ -2495,7 +2494,7 @@ void lower(RoutineCompilation &out, const std::string &source,
       if (!completionAt && dialectSemanticTraits(out.model.dialect).isSqlServer && out.model.decl.function &&
           !lowered.code.roots.empty()) {
         const auto &root = lowered.code.at(lowered.code.roots.front() - 1);
-        if (root.sqlServerExecute && root.sqlServerExecute->dynamic)
+        if (root.ext().sqlServerExecute && root.ext().sqlServerExecute->dynamic)
           report({DiagnosticCode::InvalidQueryShape, node.expression,
                   "T-SQL functions cannot execute dynamic batches"});
       }
@@ -2583,12 +2582,12 @@ void lower(RoutineCompilation &out, const std::string &source,
           };
           return SourceRange{absolute(range.begin), absolute(range.end)};
         };
-        if (!completionAt && q.context.oraclePlSql && (!q.returningInto.empty() || !q.oracleBulkSelectInto.empty())) {
-          const bool bulkSelect = !q.oracleBulkSelectInto.empty();
-          const auto &destinations = bulkSelect ? q.oracleBulkSelectInto : q.returningInto;
+        if (!completionAt && q.context.oraclePlSql && (!q.returningInto.empty() || !q.ext().oracleBulkSelectInto.empty())) {
+          const bool bulkSelect = !q.ext().oracleBulkSelectInto.empty();
+          const auto &destinations = bulkSelect ? q.ext().oracleBulkSelectInto : q.returningInto;
           const auto expected = bulkSelect ? c->selectArity : std::optional<std::size_t>{q.returning.size()};
           checkOracleOutput(node.scope, bulkSelect ? "SELECT BULK COLLECT INTO" : "RETURNING INTO",
-              bulkSelect || q.oracleBulkReturning, destinations.size(), expected, [&](std::size_t position) {
+              bulkSelect || q.ext().oracleBulkReturning, destinations.size(), expected, [&](std::size_t position) {
                 const auto &value = q.expressions.at(destinations[position]);
                 return OracleOutputBinding{&value, &lowered.code.types.get(value.sqlType), shiftRange(value.origin)};
               });
@@ -2596,8 +2595,8 @@ void lower(RoutineCompilation &out, const std::string &source,
         const auto declaredBatchScalar = [&](std::string_view name) {
           return out.model.decl.anonymousBlock && sqlServerScalarIndex(q.context, name).has_value();
         };
-        if (q.sqlServerScalarAssignment && !q.sqlServerScalarAssignment->localSymbol && !completionAt) {
-          const auto &target = q.sqlServerScalarAssignment->variable;
+        if (q.ext().sqlServerScalarAssignment && !q.ext().sqlServerScalarAssignment->localSymbol && !completionAt) {
+          const auto &target = q.ext().sqlServerScalarAssignment->variable;
           if (!declaredBatchScalar(target.name))
             report({DiagnosticCode::UnknownColumn, shiftRange(target.origin),
                     "undeclared procedural variable: " + target.name});
@@ -2619,21 +2618,21 @@ void lower(RoutineCompilation &out, const std::string &source,
           link = std::make_shared<const OracleDatabaseLinkReference>(
               OracleDatabaseLinkReference{link->name, shiftRange(link->origin)});
         };
-        if (auto &log = q.oracleErrorLogging) {
+        if (auto &log = q.mutExt().oracleErrorLogging) {
           log->origin = shiftRange(log->origin);
           if (!log->table.empty()) log->tableOrigin = shiftRange(log->tableOrigin);
         }
         for (auto &branch : q.mergeClauses) branch.origin = shiftRange(branch.origin);
-        shiftLink(q.oracleRoutineLink);
-        shiftLink(q.oracleCloseLink);
+        shiftLink(q.mutExt().oracleRoutineLink);
+        shiftLink(q.mutExt().oracleCloseLink);
         const auto shiftTableLink = [&](ModelTable &table) {
           if (auto &link = table.oracleDatabaseLink) link->origin = shiftRange(link->origin);
         };
         for (auto &table : q.tables) shiftTableLink(table);
         if (q.target) shiftTableLink(*q.target);
         if (q.targetReference) shiftTableLink(*q.targetReference);
-        if (q.sqlServerCursor && !completionAt) {
-          const auto &cursor = *q.sqlServerCursor;
+        if (q.ext().sqlServerCursor && !completionAt) {
+          const auto &cursor = *q.ext().sqlServerCursor;
           const auto check = [&](std::uint32_t id, SourceRange range, const std::string &name) {
             if (!id)
               report({DiagnosticCode::UnknownColumn, shiftRange(range),
@@ -2662,8 +2661,8 @@ void lower(RoutineCompilation &out, const std::string &source,
           for (std::size_t i = 0; i < cursor.destinations.size(); ++i)
             check(cursor.destinationSymbols.at(i), cursor.destinationOrigins.at(i), cursor.destinations[i]);
         }
-        if (q.currentOf) {
-          auto &reference = *q.currentOf;
+        if (q.ext().currentOf) {
+          auto &reference = *q.mutExt().currentOf;
           reference.origin = shiftRange(reference.origin);
           reference.nameOrigin = shiftRange(reference.nameOrigin);
           if (!completionAt && out.model.decl.isFirebirdModule) {

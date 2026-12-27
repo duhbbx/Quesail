@@ -70,7 +70,7 @@ ModelStatement OracleParser::privilegeStatement() {
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;
   auto grant = std::make_shared<Model>();
-  statement.oraclePrivilege = grant;
+  statement.mutExt().oraclePrivilege = grant;
   const auto connector = revoke ? "FROM" : "TO";
   const auto limit = [&](std::size_t count) {
     if (count >= std::min<std::size_t>(256, context_.options.limits.columnsPerQuery))
@@ -210,7 +210,7 @@ std::shared_ptr<const Model> lowerOraclePrivilege(const Compilation &, const Mod
 }
 
 void validateOraclePrivilege(Compilation &compilation, const ModelStatement &statement, const CatalogSnapshot *catalog) {
-  const auto &grant = *statement.oraclePrivilege;
+  const auto &grant = *statement.ext().oraclePrivilege;
   const auto issue = [&](SourceRange origin, std::string message) {
     compilation.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
   };

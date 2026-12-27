@@ -35,10 +35,6 @@ struct Compilation {
   std::vector<Token>
       tokens; // Includes comments for future source-preserving tooling.
   std::shared_ptr<const cst::GreenNode> cstRoot;
-  std::vector<SourceRange>
-      identifierRanges; // Source roles for non-destructive formatting.
-  std::vector<std::vector<SourceRange>> ddlOptionLists;
-  std::vector<SourceRange> ddlOptionKeywords;
   ModelProgram model;
   std::vector<Diagnostic> diagnostics;
   std::optional<std::size_t> selectArity;

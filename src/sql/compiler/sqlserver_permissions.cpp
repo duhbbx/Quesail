@@ -82,7 +82,7 @@ ModelStatement SQLServerParser::privilegeStatement() {
   const bool grant = statement.kind == StatementKind::Grant;
   if (revoke) expect("REVOKE");
   auto command = std::make_shared<ModelSqlServerPermission>();
-  statement.sqlServerPermission = command;
+  statement.mutExt().sqlServerPermission = command;
   const auto suggest = [&](std::initializer_list<const char *> words) {
     if (completionNameAhead()) nameCompletionProbe_->keywords.assign(words.begin(), words.end());
   };
@@ -215,7 +215,7 @@ std::shared_ptr<const ModelSqlServerPermission> lowerSqlServerPermissions(
 
 void validateSqlServerPermissions(Compilation &compilation, const ModelStatement &statement,
                                   const CatalogSnapshot *catalog) {
-  const auto &command = *statement.sqlServerPermission;
+  const auto &command = *statement.ext().sqlServerPermission;
   const auto object = command.securable == Securable::Object;
   const bool objectColumns = !command.targetColumns.empty() ||
       std::any_of(command.permissions.begin(), command.permissions.end(),

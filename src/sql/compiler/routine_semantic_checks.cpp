@@ -335,4 +335,33 @@ void syncRoutineModelMetadata(RoutineModel &model) {
   d.sqlServerTriggerSubjectTable = model.sqlServerTrigger ? model.sqlServerTrigger->subjectTable : std::shared_ptr<const TableDefinition>{};
   d.resultType = model.result;
 }
+void collectCstIdentifierRanges(const cst::GreenNode &node, std::size_t offset,
+                                bool inIdent, bool inAlias, std::vector<SourceRange> &out) {
+  const auto k = node.kind;
+  const bool nextIdent = inIdent || k == cst::SyntaxKind::QualifiedName ||
+                         k == cst::SyntaxKind::NameExpr || k == cst::SyntaxKind::TypeSpec ||
+                         k == cst::SyntaxKind::ParameterExpr;
+  const bool nextAlias = inAlias || k == cst::SyntaxKind::AliasClause ||
+                         k == cst::SyntaxKind::TableAliasClause;
+  std::size_t cur = offset;
+  for (const auto &ch : node.children) {
+    if (const auto *tkPtr = std::get_if<std::shared_ptr<const cst::GreenToken>>(&ch)) {
+      const auto &tk = *tkPtr;
+      if (tk && tk->kind != cst::SyntaxKind::EndOfFile && !tk->text.empty() &&
+          (tk->tokenKind == TokenKind::Word || tk->tokenKind == TokenKind::Identifier)) {
+        const bool isAs = nextAlias && asciiUpper(tk->text) == "AS";
+        if (nextIdent || (nextAlias && !isAs)) {
+          const std::size_t b = cur + tk->leadingWidthBytes();
+          out.push_back({b, b + tk->text.size()});
+        }
+      }
+      cur += tk ? tk->widthBytes() : 0;
+    } else if (const auto *ndPtr = std::get_if<std::shared_ptr<const cst::GreenNode>>(&ch)) {
+      if (*ndPtr) {
+        collectCstIdentifierRanges(**ndPtr, cur, nextIdent, nextAlias, out);
+        cur += (*ndPtr)->widthBytes;
+      }
+    }
+  }
+}
 } // namespace quesail::sql::compiler::routine_detail

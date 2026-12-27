@@ -626,10 +626,10 @@ void sqlServerPartitionDdlModel() {
   const auto source = compile(dialect, "CREATE PARTITION FUNCTION events_by_id (int) AS RANGE RIGHT FOR VALUES (10, 20); "
                                       "CREATE PARTITION SCHEME events_by_id_ps AS PARTITION events_by_id ALL TO ([PRIMARY]);");
   success(*source);
-  const auto &function = *source->model.front().sqlServerPartitionDdl;
+  const auto &function = *source->model.front().ext().sqlServerPartitionDdl;
   CHECK(function.name == "events_by_id" && function.rangeRight == true && function.boundaries.size() == 2);
   CHECK(function.parameterType && function.parameterType->name == std::vector<std::string>{"int"});
-  const auto &scheme = *source->model.at(source->model.roots.back() - 1).sqlServerPartitionDdl;
+  const auto &scheme = *source->model.at(source->model.roots.back() - 1).ext().sqlServerPartitionDdl;
   CHECK(scheme.function == function.name && scheme.allFilegroups && scheme.filegroups == std::vector<std::string>{"PRIMARY"});
   CHECK(dumpModel(*source).find("\"sqlServerPartitionDdl\"") != std::string::npos);
   const auto emitted = generateSql(source->model, dialect);
@@ -934,8 +934,8 @@ void cockroachNativeUpsert() {
   const auto parsed = compile(dialect, upsert, language, &catalog, names);
   success(*parsed);
   const auto &root = parsed->model.front();
-  CHECK(root.kind == StatementKind::Insert && root.cockroachUpsert && root.cockroachReturningNothing);
-  CHECK(parsed->source.slice(*root.cockroachUpsert) == "upsert");
+  CHECK(root.kind == StatementKind::Insert && root.ext().cockroachUpsert && root.ext().cockroachReturningNothing);
+  CHECK(parsed->source.slice(*root.ext().cockroachUpsert) == "upsert");
   CHECK(root.conflicts.empty() && root.returning.empty());
   CHECK(dumpAST(*parsed).find("\"cockroachUpsert\"") != std::string::npos);
   CHECK(dumpModel(*parsed).find("\"cockroachReturningNothing\"") != std::string::npos);
@@ -1095,7 +1095,7 @@ void cockroachExplainModes() {
        }) {
     const auto parsed = run(sql);
     success(*parsed);
-    CHECK(parsed->model.front().source && parsed->model.front().cockroachExplain);
+    CHECK(parsed->model.front().source && parsed->model.front().ext().cockroachExplain);
     const auto emitted = generateSql(parsed->model, profile);
     CHECK(emitted.ok());
     success(*run(emitted.sql));
@@ -1103,7 +1103,7 @@ void cockroachExplainModes() {
   }
   const auto executed = run("EXPLAIN (\"analyze\") DELETE FROM items");
   success(*executed);
-  CHECK(executed->model.front().cockroachExplain->analyze);
+  CHECK(executed->model.front().ext().cockroachExplain->analyze);
   const auto distributed = run("EXPLAIN (DISTSQL) SELECT id FROM items");
   success(*distributed);
   CHECK(distributed->queryOutput && !distributed->queryOutput->arityKnown);
@@ -1120,7 +1120,7 @@ void cockroachExplainModes() {
   current.nativeProductVersion = parseEngineVersion("26.1.0");
   const auto typed = compile(dialect, fingerprint, current);
   success(*typed);
-  CHECK(typed->model.front().cockroachExplain->mode == CockroachExplainMode::Fingerprint);
+  CHECK(typed->model.front().ext().cockroachExplain->mode == CockroachExplainMode::Fingerprint);
   const auto emittedFingerprint = generateSql(typed->model, profile);
   CHECK(emittedFingerprint.ok() && emittedFingerprint.sql == fingerprint + ";");
   const auto absent = compile(dialect, "EXPLAIN (FINGERPRINT) SELECT old_column FROM absent_table",

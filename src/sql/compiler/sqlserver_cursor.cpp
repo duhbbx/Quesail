@@ -69,7 +69,7 @@ ModelStatement Parser::sqlServerCursor() {
         eat("AS");
         expect("CURSOR");
         cursor.action = Action::DeclareVariable;
-        result.sqlServerCursor = std::make_shared<const ModelSqlServerCursor>(std::move(cursor));
+        result.mutExt().sqlServerCursor = std::make_shared<const ModelSqlServerCursor>(std::move(cursor));
         return result;
       }
       cursor.action = Action::Assign;
@@ -191,7 +191,7 @@ ModelStatement Parser::sqlServerCursor() {
       } while (eat(","));
     }
   }
-  result.sqlServerCursor = std::make_shared<const ModelSqlServerCursor>(std::move(cursor));
+  result.mutExt().sqlServerCursor = std::make_shared<const ModelSqlServerCursor>(std::move(cursor));
   return result;
 }
 } // namespace quesail::sql::compiler

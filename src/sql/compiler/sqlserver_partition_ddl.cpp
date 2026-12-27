@@ -149,7 +149,7 @@ ModelStatement Parser::sqlServerPartitionDdl() {
   spec->origin = {begin, previous().range.end};
   ModelStatement statement;
   statement.kind = create ? StatementKind::Create : alter ? StatementKind::Alter : StatementKind::Drop;
-  statement.sqlServerPartitionDdl = std::move(spec);
+  statement.mutExt().sqlServerPartitionDdl = std::move(spec);
   return statement;
 }
 
@@ -174,7 +174,7 @@ std::optional<Diagnostic> validateSqlServerPartitionExpression(Compilation &c, c
 }
 
 void validateSqlServerPartitionDdl(Compilation &c, const ModelStatement &query) {
-  const auto &spec = *query.sqlServerPartitionDdl;
+  const auto &spec = *query.ext().sqlServerPartitionDdl;
   if (spec.action == PartitionAction::CreateFunction && spec.parameterType) {
     const auto &type = *spec.parameterType;
     const auto name = asciiUpper(type.name.back());

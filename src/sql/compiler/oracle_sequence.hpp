@@ -10,7 +10,7 @@ inline bool oracleSequenceProfile(DialectProfile profile) {
 
 template <typename StatementType>
 bool oracleSequenceSource(const StatementType &statement) {
-  return (statement.kind == StatementKind::Insert && !statement.oracleMultiInsert) ||
+  return (statement.kind == StatementKind::Insert && !statement.ext().oracleMultiInsert) ||
          (statement.kind == StatementKind::Create && statement.ddl &&
           (statement.ddl->object == ObjectKind::Table || statement.ddl->object == ObjectKind::MaterializedView));
 }
@@ -36,8 +36,8 @@ std::vector<bool> oracleSequenceSlots(const ModelStatement &query, bool allowPro
   }
   if (query.kind == StatementKind::Insert)
     for (const auto &row : query.rows) roots.insert(roots.end(), row.begin(), row.end());
-  if (query.oracleMultiInsert)
-    for (const auto &branch : query.oracleMultiInsert->branches)
+  if (query.ext().oracleMultiInsert)
+    for (const auto &branch : query.ext().oracleMultiInsert->branches)
       for (const auto &target : branch.targets)
         roots.insert(roots.end(), target.values.begin(), target.values.end());
   if (query.kind == StatementKind::Update) assignments(query.assignments);

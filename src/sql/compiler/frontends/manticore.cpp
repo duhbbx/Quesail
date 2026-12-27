@@ -96,7 +96,7 @@ void ManticoreParser::queryTail(ModelStatement &query) {
     }
     option.origin = {begin, previous().range.end};
   } while (eat(","));
-  query.manticoreOptions = std::move(options);
+  query.mutExt().manticoreOptions = std::move(options);
 }
 
 ModelStatement ManticoreParser::inspectionStatement() {
@@ -128,8 +128,8 @@ void validateManticore(Compilation &c) {
           c.report(DiagnosticCode::InvalidQueryShape, field.origin, "Manticore stored text cannot also be an attribute");
       }
     }
-    if (query.manticoreOptions) {
-      const auto &options = *query.manticoreOptions;
+    if (query.ext().manticoreOptions) {
+      const auto &options = *query.ext().manticoreOptions;
       const auto matches = std::find_if(options.rbegin(), options.rend(), [](const auto &option) {
         return asciiUpper(option.name) == "MAX_MATCHES";
       });

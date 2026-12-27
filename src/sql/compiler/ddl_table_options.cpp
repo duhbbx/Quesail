@@ -512,8 +512,6 @@ bool Parser::mysqlStorageOption(ModelDdl &d) {
       value == "FIXED" || value == "PAGED" || (syn.isMariaDb && value == "PAGE"));
   if (!valid) fail("invalid value for table option " + option);
   take();
-  if (token.kind == TokenKind::Word && option != "COMPRESSION")
-    context_.ddlOptionKeywords.push_back(token.range);
   const bool duplicate = std::any_of(d.mysqlStorageOptions.begin(), d.mysqlStorageOptions.end(),
       [&](const auto &entry) { return entry.name == option; });
   if (duplicate) fail("duplicate table option " + option);
@@ -648,7 +646,6 @@ void Parser::tableOptions(ModelDdl &d) {
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, optRange);
     options.push_back(optRange);
   }
-  if (!options.empty()) context_.ddlOptionLists.push_back(std::move(options));
 }
 bool Parser::postgresCtasColumnListAhead() const {
   if (!at("(")) return false;
@@ -847,7 +844,6 @@ void Parser::defaultSequenceOptions(ModelDdl &d, bool alter) {
       cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, optRange);
     ranges.push_back(optRange);
   }
-  if (!ranges.empty()) context_.ddlOptionLists.push_back(std::move(ranges));
   if ((oceanBaseOracle || oceanBaseMySql) && alter && !completionNameAhead()) {
     if (d.sequenceOptions.empty()) fail("ALTER SEQUENCE requires an option");
     if (used(Option::Start) && !used(Option::Restart)) fail("ALTER SEQUENCE START WITH requires RESTART");
@@ -1006,8 +1002,6 @@ ConflictTarget<QualifiedName>::Option Parser::postgresIndexOption(bool storage) 
            kind != TokenKind::Word && kind != TokenKind::Identifier))
         fail("index option requires a numeric value, string, or name");
       argument = take();
-      if (kind == TokenKind::Word || kind == TokenKind::Identifier)
-        context_.identifierRanges.push_back(argument.range);
       argument.value = sign + argument.value;
     }
     return {std::move(name), std::move(argument)};

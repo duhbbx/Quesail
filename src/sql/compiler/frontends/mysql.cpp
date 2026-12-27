@@ -73,7 +73,6 @@ void Parser::mysqlArraySuffix(std::size_t begin, const BasicTypeSpec<std::vector
     throw ParseFailure{};
   }
   const auto keyword = take().range;
-  context_.ddlOptionKeywords.push_back(keyword);
   mysqlIndexCast_->key.mysqlArray =
       std::make_shared<const MySqlArrayIndexPart>(MySqlArrayIndexPart{keyword, explicitInteger});
 }
@@ -113,7 +112,7 @@ std::optional<ModelStatement> MySQLParser::olapNamespaceStatement() {
   statement.kind = StatementKind::UseSchema;
   auto command = std::make_shared<OlapNamespace>();
   command->origin.begin = current().range.begin;
-  const auto keyword = [&] { context_.ddlOptionKeywords.push_back(take().range); };
+  const auto keyword = [&] { take(); };
   keyword();
   if (set) keyword();
   const auto catalogIdentifier = [&] {
@@ -155,7 +154,7 @@ std::optional<ModelStatement> MySQLParser::olapNamespaceStatement() {
     fail("目录名称无效", DiagnosticCode::InvalidQueryShape);
   if (at(".")) fail("USE 只支持数据库名或目录名.数据库名");
   command->origin.end = previous().range.end;
-  statement.olapNamespace = std::move(command);
+  statement.mutExt().olapNamespace = std::move(command);
   return statement;
 }
 
@@ -167,7 +166,6 @@ ModelStatement MySQLParser::olapMetadataRefresh() { CstSpanGuard cstGuard(*this,
   refresh->origin.begin = current().range.begin;
   const auto keyword = [&](std::string_view word) {
     expect(word);
-    context_.ddlOptionKeywords.push_back(previous().range);
   };
   const bool star = context_.options.extension == SqlExtension::StarRocks;
   keyword("REFRESH");
@@ -216,7 +214,7 @@ ModelStatement MySQLParser::olapMetadataRefresh() { CstSpanGuard cstGuard(*this,
     refresh->invalidCache = value == "TRUE";
   }
   refresh->origin.end = previous().range.end;
-  result.olapRefresh = std::move(refresh);
+  result.mutExt().olapRefresh = std::move(refresh);
   return result;
 }
 
@@ -229,14 +227,12 @@ void OlapParser::viewWords(std::initializer_list<std::string_view> words) {
 
 bool OlapParser::viewKeyword(std::string_view word) {
   if (!eat(word)) return false;
-  context_.ddlOptionKeywords.push_back(previous().range);
   return true;
 }
 
 void OlapParser::requireViewKeyword(std::string_view word) {
   viewWords({word});
   expect(word);
-  context_.ddlOptionKeywords.push_back(previous().range);
 }
 
 std::string StarRocksParser::viewString(SourceRange &range) {
@@ -401,7 +397,7 @@ ModelStatement DorisParser::indexPolicy(bool drop) { CstSpanGuard cstGuard(*this
     change->propertiesRange.end = previous().range.end;
   }
   change->origin.end = previous().range.end;
-  result.dorisIndexPolicy = std::move(change);
+  result.mutExt().dorisIndexPolicy = std::move(change);
   return result;
 }
 
@@ -459,7 +455,7 @@ ModelStatement DorisParser::indexBuild(bool cancel) { CstSpanGuard cstGuard(*thi
     build->selectorRange.end = previous().range.end;
   }
   build->origin.end = previous().range.end;
-  result.dorisIndexBuild = std::move(build);
+  result.mutExt().dorisIndexBuild = std::move(build);
   return result;
 }
 
@@ -782,7 +778,6 @@ void StarRocksParser::materializedViewOptions(ModelDdl &d) {
     else if (!vendorTableOption(d)) break;
     options.push_back({begin, previous().range.end});
   }
-  if (!options.empty()) context_.ddlOptionLists.push_back(std::move(options));
   layout.view = std::move(view);
 }
 
@@ -964,7 +959,6 @@ bool Parser::mysqlTableMaintenance(BasicAlterAction<std::string, std::vector<std
     if (current().kind == TokenKind::String) { const auto t = take(); return NamePart{t.value, true, t.range}; }
     if (!at("BINARY") && !(context_.dialect == Dialect::MariaDB && at("DEFAULT"))) return namePart();
     const auto token = take();
-    context_.identifierRanges.push_back(token.range);
     return NamePart{token.value, false, token.range};
   };
   const auto collationName = [&]() {
@@ -1077,7 +1071,7 @@ ModelStatement Parser::mysqlSetVariables() { CstSpanGuard cstGuard(*this, cst::S
     targets->push_back(std::move(target));
     statement.arguments.push_back(value);
   } while (eat(","));
-  statement.mysqlSetTargets = std::move(targets);
+  statement.mutExt().mysqlSetTargets = std::move(targets);
   return statement;
 }
 

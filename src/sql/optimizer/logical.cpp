@@ -475,10 +475,10 @@ public:
       }
     } leave{depth, active, id};
     const auto &q = query(id);
-    if (q.cockroachUpsert)
-      context.fail(*q.cockroachUpsert, "CockroachDB UPSERT needs native primary-key conflict detection");
-    if (q.firebirdUpsert)
-      context.fail(q.firebirdUpsert->origin, "Firebird UPDATE OR INSERT uses native null-safe matching and writes");
+    if (q.ext().cockroachUpsert)
+      context.fail(*q.ext().cockroachUpsert, "CockroachDB UPSERT needs native primary-key conflict detection");
+    if (q.ext().firebirdUpsert)
+      context.fail(q.ext().firebirdUpsert->origin, "Firebird UPDATE OR INSERT uses native null-safe matching and writes");
     if (q.groupQuantifier && !q.groupingSetMultiplicityResolved)
       context.fail(q.groupQuantifier->origin, "GROUP BY DISTINCT needs server-resolved grouping expression identities");
     for (const auto &arm : q.conflicts) {
@@ -575,9 +575,9 @@ public:
     for (const auto &relation : q.relations)
       if (relation.clickHouseJoin)
         context.fail(relation.clickHouseJoin->origin, "ClickHouse join semantics require the native planner");
-    if (q.clickHouseSettings)
-      context.fail(q.clickHouseSettings->origin, "ClickHouse SETTINGS require the native planner");
-    if (!q.clickHouseScalars.empty())
+    if (q.ext().clickHouseSettings)
+      context.fail(q.ext().clickHouseSettings->origin, "ClickHouse SETTINGS require the native planner");
+    if (!q.ext().clickHouseScalars.empty())
       context.fail(q.origin, "ClickHouse scalar WITH aliases require native expression scope");
     if (analysisOnlyProfile(plan.program.sourceProfile()))
       context.fail(q.origin, "this SQL profile requires the database's native planner");
@@ -610,8 +610,8 @@ public:
           return table.sqliteJsonWalk.has_value();
         }))
       context.fail(q.origin, "SQLite JSON walkers require the native virtual-table planner");
-    if (q.oracleErrorLogging)
-      context.fail(q.oracleErrorLogging->origin, "the local plan cannot represent Oracle's error-table writes");
+    if (q.ext().oracleErrorLogging)
+      context.fail(q.ext().oracleErrorLogging->origin, "the local plan cannot represent Oracle's error-table writes");
     if (q.kind != StatementKind::Select && q.kind != StatementKind::Insert &&
         q.kind != StatementKind::Update && q.kind != StatementKind::Delete && q.kind!=StatementKind::Merge)
       context.fail(q.origin, "local relational planning requires SELECT or a supported row modification");

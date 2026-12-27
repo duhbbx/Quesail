@@ -26,8 +26,8 @@ ModelStatement Parser::h2MergeInto(bool replace) {
   expect("INTO");
   ModelStatement statement;
   statement.kind = StatementKind::Merge;
-  if (replace) statement.h2Replace = verb;
-  auto &keys = statement.h2MergeKeys.emplace();
+  if (replace) statement.mutExt().h2Replace = verb;
+  auto &keys = statement.mutExt().h2MergeKeys.emplace();
   auto &target = statement.target.emplace();
   target.sourceRange.begin = current().range.begin;
   setTableName(target, context_.dialect, referencedName(NameCompletionKind::Table));
@@ -465,8 +465,8 @@ ModelStatement Parser::merge() {
       const auto begin = previous().range.begin;
       offer({"IGNORE"});
       expect("IGNORE");
-      s.db2MergeElseIgnore = SourceRange{begin, previous().range.end};
-      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ElseClause, *s.db2MergeElseIgnore);
+      s.mutExt().db2MergeElseIgnore = SourceRange{begin, previous().range.end};
+      if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::ElseClause, *s.ext().db2MergeElseIgnore);
     }
     writeStatementTail(s);
   }

@@ -31,7 +31,7 @@ ModelStatement FirebirdParser::sessionStatement() {
     fail("Firebird session management requires Firebird 4 or later", DiagnosticCode::UnsupportedVersion);
   ModelStatement statement;
   statement.kind = StatementKind::FirebirdSession;
-  auto &setting = statement.firebirdSession.emplace();
+  auto &setting = statement.mutExt().firebirdSession.emplace();
   setting.origin.begin = current().range.begin;
   if (eat("ALTER")) {
     expect("SESSION");
@@ -474,7 +474,7 @@ ModelStatement FirebirdParser::update() {
   CstSpanGuard cstGuard(*this, cst::SyntaxKind::DialectDmlStatement, current().range.begin);
   ModelStatement statement;
   statement.kind = StatementKind::Insert;
-  auto &upsert = statement.firebirdUpsert.emplace();
+  auto &upsert = statement.mutExt().firebirdUpsert.emplace();
   upsert.origin.begin = current().range.begin;
   expect("UPDATE");
   expect("OR");

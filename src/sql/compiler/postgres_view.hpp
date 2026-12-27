@@ -69,8 +69,8 @@ inline std::string postgresOutputLabel(const ModelStatement &query, const ModelE
       if (!weak) weak = expr;
       break;
     case ExprKind::Subquery: {
-      const auto found = query.postgresScalarLabels.find(expr->query);
-      return found == query.postgresScalarLabels.end() ? std::string{} : found->second;
+      const auto found = query.ext().postgresScalarLabels.find(expr->query);
+      return found == query.ext().postgresScalarLabels.end() ? std::string{} : found->second;
     }
     case ExprKind::Exists: return "exists";
     case ExprKind::ArrayConstructor: return "array";

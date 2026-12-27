@@ -251,8 +251,8 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
             return unsupported;
         return package.name.size() == 2 && qualified(package.name) ? QString{} : scopeError;
     }
-    if (statement.oracleSynonym) {
-        const auto &synonym = *statement.oracleSynonym;
+    if (statement.ext().oracleSynonym) {
+        const auto &synonym = *statement.ext().oracleSynonym;
         using Action = sql::compiler::OracleSynonymAction;
         if (synonym.publicSynonym || !synonym.databaseLink.empty() ||
             (synonym.action != Action::Create && synonym.action != Action::Drop))
@@ -264,8 +264,8 @@ QString proposedStatementError(const ConnectionProfile &profile, const QString &
         return (action == sql::compiler::RowPolicyAction::Create || action == sql::compiler::RowPolicyAction::Drop) &&
             statement.target ? QString{} : unsupported;
     }
-    if (statement.postgresStatistics) {
-        const auto &statistics = *statement.postgresStatistics;
+    if (statement.ext().postgresStatistics) {
+        const auto &statistics = *statement.ext().postgresStatistics;
         using Action = sql::compiler::PostgresStatisticsAction;
         if (statistics.action != Action::Create && statistics.action != Action::Drop)
             return unsupported;

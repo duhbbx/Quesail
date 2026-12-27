@@ -93,7 +93,7 @@ ModelStatement Parser::oracleSessionStatement() {
       noteReferencedName(NameCompletionKind::OracleDatabaseLink);
       const auto begin = current().range.begin;
       auto link = oracleDatabaseLinkName();
-      statement.oracleCloseLink = std::make_shared<const OracleDatabaseLinkReference>(
+      statement.mutExt().oracleCloseLink = std::make_shared<const OracleDatabaseLinkReference>(
           OracleDatabaseLinkReference{std::move(link), {begin, previous().range.end}});
       if (!at(";") && current().kind != TokenKind::End)
         fail("unexpected clause after ALTER SESSION CLOSE DATABASE LINK");
@@ -158,7 +158,7 @@ ModelStatement Parser::oracleSessionStatement() {
     settings->push_back(std::move(setting));
   } while (current().kind == TokenKind::Word && !at("END"));
   if (at(",")) fail("Oracle session parameter assignments are separated by whitespace");
-  statement.oracleSession = std::move(settings);
+  statement.mutExt().oracleSession = std::move(settings);
   return statement;
 }
 } // namespace quesail::sql::compiler

@@ -1208,7 +1208,7 @@ void Parser::setTail(ModelStatement &left, int minimum, bool mysqlOuterResult, s
       context_.report(code, token.range, std::move(message));
       throw ParseFailure{};
     };
-    if (left.mysqlFileOutput || left.mysqlSelectInto)
+    if (left.ext().mysqlFileOutput || left.ext().mysqlSelectInto)
       indicate("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (syn.isFirebird && op != "UNION")
       indicate("Firebird set queries support UNION only", DiagnosticCode::ExpectedToken);
@@ -1286,9 +1286,9 @@ void Parser::setTail(ModelStatement &left, int minimum, bool mysqlOuterResult, s
              "direct parentheses",
              DiagnosticCode::UnsupportedSyntax);
       right = select(true, false, false, mysqlOuterResult, mySqlCteBase);
-      if ((right.mysqlSelectInto && right.mysqlSelectInto->placement != MySqlIntoPlacement::Projection) ||
-          (right.mysqlFileOutput && right.mysqlFileOutput->placement != MySqlIntoPlacement::Projection)) {
-        const auto origin = right.mysqlSelectInto ? right.mysqlSelectInto->origin : right.mysqlFileOutput->origin;
+      if ((right.ext().mysqlSelectInto && right.ext().mysqlSelectInto->placement != MySqlIntoPlacement::Projection) ||
+          (right.ext().mysqlFileOutput && right.ext().mysqlFileOutput->placement != MySqlIntoPlacement::Projection)) {
+        const auto origin = right.ext().mysqlSelectInto ? right.ext().mysqlSelectInto->origin : right.ext().mysqlFileOutput->origin;
         context_.report(DiagnosticCode::InvalidQueryShape, origin,
                         "a trailing INTO belongs outside the parenthesized set operand");
         throw ParseFailure{};
@@ -1299,15 +1299,15 @@ void Parser::setTail(ModelStatement &left, int minimum, bool mysqlOuterResult, s
         fail("expected query operand after set operator");
       right = select(false, true, true, false, mySqlCteBase, {}, setDestinationAllowed);
     }
-    if ((right.mysqlFileOutput || right.mysqlSelectInto) && setPrecedence())
+    if ((right.ext().mysqlFileOutput || right.ext().mysqlSelectInto) && setPrecedence())
       fail("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
     if (setPrecedence() > precedence)
       setTail(right, precedence + 1, mysqlOuterResult, mySqlCteBase, setDestinationAllowed);
     ModelStatement parent;
     parent.kind = StatementKind::Select;
     parent.origin = {left.origin.begin, right.origin.end};
-    parent.mysqlSelectInto = std::move(right.mysqlSelectInto);
-    parent.mysqlFileOutput = std::move(right.mysqlFileOutput);
+    parent.mutExt().mysqlSelectInto = std::move(right.mutExt().mysqlSelectInto);
+    parent.mutExt().mysqlFileOutput = std::move(right.mutExt().mysqlFileOutput);
     if (setDestinationAllowed) {
       const bool leftDestination = left.ddl && left.ddl->fabricWarehouseTable &&
                                    left.ddl->fabricWarehouseTable->selectInto;

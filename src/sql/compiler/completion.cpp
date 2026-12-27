@@ -335,9 +335,9 @@ auto Completer::plainPreludeRead(const std::vector<Token> &list, std::size_t beg
       for (const auto &query : analyzed->model) {
         stop();
         if (query.kind != StatementKind::Select || query.ddl || query.target || query.selectInto ||
-            query.outputInto || query.mysqlSelectInto || query.mysqlExpressionWrites ||
-            !query.oracleBulkSelectInto.empty() || query.sqlServerAssignsFromSelect() ||
-            !query.rowLocks.empty() || query.clickHouseOutput || query.clickHouseSettings) return false;
+            query.ext().outputInto || query.ext().mysqlSelectInto || query.ext().mysqlExpressionWrites ||
+            !query.ext().oracleBulkSelectInto.empty() || query.sqlServerAssignsFromSelect() ||
+            !query.rowLocks.empty() || query.ext().clickHouseOutput || query.ext().clickHouseSettings) return false;
         for (const auto &table : query.tables) {
           if (table.postgresTableFunction || table.sqlServerFunction || table.h2RowFunction ||
               table.postgresFunction != PostgresRowFunction::None || table.inferredFunctionAlias) return false;
@@ -1101,12 +1101,12 @@ void Completer::scopes() {
         const auto &q = parsed->model.queries.at(root - 1);
         if (q.origin.end > localBegin)
           continue;
-        if (q.ddl || q.package || q.transaction || q.role || q.mysqlHandler || q.mysqlSetTargets || q.mysqlLoadData ||
-            q.mysqlFileOutput || q.mysqlSelectInto || q.mysqlExpressionWrites || q.oracleSession || q.oracleDatabaseLink ||
-            q.sqlServerSet || q.postgresSearchPath || q.postgresRuntimeSetting || q.postgresNotification ||
-            q.postgresRepack || q.postgresReindex || q.postgresPublication || q.postgresSubscription || q.postgresWalWait ||
-            q.spannerChangeStream ||
-            q.db2Schema || q.db2SetPath || q.db2SetIsolation || q.db2SetLockTimeout || q.firebirdSession ||
+        if (q.ddl || q.package || q.transaction || q.role || q.ext().mysqlHandler || q.ext().mysqlSetTargets || q.ext().mysqlLoadData ||
+            q.ext().mysqlFileOutput || q.ext().mysqlSelectInto || q.ext().mysqlExpressionWrites || q.ext().oracleSession || q.ext().oracleDatabaseLink ||
+            q.ext().sqlServerSet || q.ext().postgresSearchPath || q.ext().postgresRuntimeSetting || q.ext().postgresNotification ||
+            q.ext().postgresRepack || q.ext().postgresReindex || q.ext().postgresPublication || q.ext().postgresSubscription || q.ext().postgresWalWait ||
+            q.ext().spannerChangeStream ||
+            q.ext().db2Schema || q.ext().db2SetPath || q.ext().db2SetIsolation || q.ext().db2SetLockTimeout || q.ext().firebirdSession ||
             q.kind == StatementKind::Call) {
           if (auto error = context->observe(parsed->model, root)) {
             result.diagnostics.push_back(*error);
@@ -1214,7 +1214,7 @@ void Completer::scopes() {
             chosen = &q;
           }
         }
-    if (chosen && nameSite.sqlServerCursorUpdateColumns && chosen->sqlServerCursor && chosen->source)
+    if (chosen && nameSite.sqlServerCursorUpdateColumns && chosen->ext().sqlServerCursor && chosen->source)
       chosen = &program->at(chosen->source - 1);
     cursorQuery = chosen;
     if (dialectMatches(dialect, DialectCompletionTag::Db2) && chosen && program &&
@@ -1353,8 +1353,8 @@ void Completer::scopes() {
         sqlServerInstanceMethod = sqlServerMethodOwner(program->types.get(expression.sqlType).opaqueName);
         if (sqlServerInstanceMethod) break;
       }
-    } else if (nameSite.sqlServerXmlWriteMethod && chosen && chosen->sqlServerScalarAssignment) {
-      const auto &assignment = *chosen->sqlServerScalarAssignment;
+    } else if (nameSite.sqlServerXmlWriteMethod && chosen && chosen->ext().sqlServerScalarAssignment) {
+      const auto &assignment = *chosen->ext().sqlServerScalarAssignment;
       const auto &context = chosen->context;
       const SqlType *type = nullptr;
       if (assignment.localSymbol) {
@@ -1379,8 +1379,8 @@ void Completer::scopes() {
         auto shape = input.oracleOrEmpty().subscriptReceiver ? input.oracleOrEmpty().subscriptReceiver->elementRecord
             : findProceduralRecordField(input.extraOrEmpty().localRecord, input.name.begin(), input.name.end()).nested;
         const auto at = program == ordinary ? localProbe : probeBegin;
-        const bool bulkSelect = !chosen->oracleBulkSelectInto.empty();
-        const auto &targets = bulkSelect ? chosen->oracleBulkSelectInto : chosen->returningInto;
+        const bool bulkSelect = !chosen->ext().oracleBulkSelectInto.empty();
+        const auto &targets = bulkSelect ? chosen->ext().oracleBulkSelectInto : chosen->returningInto;
         const bool bulkRoutineDestination = routineSite.variableTarget && routineSite.oracleBulkDestination;
         const bool returningDestination = bulkRoutineDestination || std::any_of(targets.begin(), targets.end(),
             [&](ExprId id) {
@@ -1398,7 +1398,7 @@ void Completer::scopes() {
           for (std::size_t i = 0; writable && i < std::min(shape->columns.size(), options.maxCatalogEntries); ++i) {
             const auto &column = shape->columns[i];
             if (column.hidden) continue;
-            if (returningDestination && (bulkRoutineDestination || bulkSelect || chosen->oracleBulkReturning) &&
+            if (returningDestination && (bulkRoutineDestination || bulkSelect || chosen->ext().oracleBulkReturning) &&
                 !bulkCollection(column.oracleCollection)) {
               if (!shape->nestedRecords) continue;
               const auto record = shape->nestedRecords->find(column.name);
@@ -1425,7 +1425,7 @@ void Completer::scopes() {
     if (chosen && program == ordinary && ordinary && dialectMatches(dialect, DialectCompletionTag::MySql) &&
         std::any_of(ordinary->roots.begin(), ordinary->roots.end(), [&](auto id) {
           const auto &root = ordinary->at(id - 1);
-          return root.mysqlExplain && root.mysqlExplain->schema && root.origin.begin < chosen->origin.begin &&
+          return root.ext().mysqlExplain && root.ext().mysqlExplain->schema && root.origin.begin < chosen->origin.begin &&
                  chosen->origin.end <= root.origin.end;
         })) {
       names.database = chosen->context.database;
@@ -1448,7 +1448,7 @@ void Completer::scopes() {
       for (const auto &query : program->queries) {
         stop();
         if (at < query.origin.begin || at >= query.origin.end) continue;
-        for (const auto &item : query.clickHouseScalars) {
+        for (const auto &item : query.ext().clickHouseScalars) {
           stop();
           if (item.origin.end > at) break;
           if (clickHouseAliases.size() >= options.maxCatalogEntries) {
@@ -1472,8 +1472,8 @@ void Completer::scopes() {
         return range.begin<=at && at<range.end;
       };
       sqlServerOutput=std::any_of(chosen->returning.begin(),chosen->returning.end(),covers);
-      if (!sqlServerOutput && chosen->outputInto) {
-        const auto &projections=chosen->outputInto->projections;
+      if (!sqlServerOutput && chosen->ext().outputInto) {
+        const auto &projections=chosen->ext().outputInto->projections;
         sqlServerOutput=std::any_of(projections.begin(),projections.end(),covers);
       }
     }
@@ -1486,8 +1486,8 @@ void Completer::scopes() {
     for (auto *q = chosen;
          q && ancestors++ < options.language.limits.nesting;) {
       result.parsedScope = true;
-      const bool insideReturning = q->postgresReturning && q->postgresReturning->origin.begin <= at &&
-                                   at <= q->postgresReturning->origin.end;
+      const bool insideReturning = q->ext().postgresReturning && q->ext().postgresReturning->origin.begin <= at &&
+                                   at <= q->ext().postgresReturning->origin.end;
       postgresMergeReturning |= insideReturning && q->kind == StatementKind::Merge;
       const bool oracleOutput = dialectMatches(dialect, DialectCompletionTag::Oracle) && options.language.extension == SqlExtension::None &&
           std::any_of(q->returning.begin(), q->returning.end(), [&](const auto &projection) {
@@ -1607,7 +1607,7 @@ void Completer::scopes() {
         if (!blockedPageAliases.empty() && blockedPageAliases.count(relationKey(alias))) continue;
         // Anonymous derived tables contribute their output columns. They
         // neither declare a qualifier nor shadow another anonymous source.
-        if (alias.empty() && ((t.query && t.definition) || (q == chosen && q->oracleMultiInsert && t.pseudo))) {
+        if (alias.empty() && ((t.query && t.definition) || (q == chosen && q->ext().oracleMultiInsert && t.pseudo))) {
           visible.push_back({{}, t, false, ancestors - 1});
           continue;
         }

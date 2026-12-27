@@ -289,7 +289,7 @@ std::optional<TrinoImmediateAnalysis> analyzeTrinoImmediate(
     return {};
   }
   result.preservesScope = root.kind == StatementKind::Select || root.kind == StatementKind::Inspect ||
-      (root.trinoExplain && !root.trinoExplain->analyze) ||
+      (root.ext().trinoExplain && !root.ext().trinoExplain->analyze) ||
       (root.prepared && (root.prepared->action == PreparedAction::DescribeInput ||
                          root.prepared->action == PreparedAction::DescribeOutput));
   return result;
@@ -331,7 +331,7 @@ ModelStatement TrinoParser::dialectPrepared() {
       ~PrepareBody() { active = false; }
     } guard(preparing_);
     auto body = statement();
-    if (body.trinoSession && body.trinoSession->action == TrinoSessionAction::Use)
+    if (body.ext().trinoSession && body.ext().trinoSession->action == TrinoSessionAction::Use)
       fail("Trino USE is unavailable as a prepared statement body", DiagnosticCode::InvalidQueryShape);
     std::size_t count = 0;
     for (auto index = first; index < cursor_; ++index) {
@@ -467,7 +467,7 @@ ModelStatement TrinoParser::sessionStatement() {
   using Action = TrinoSessionAction;
   ModelStatement s;
   s.kind = StatementKind::TrinoSession;
-  auto &command = s.trinoSession.emplace();
+  auto &command = s.mutExt().trinoSession.emplace();
   command.origin.begin = current().range.begin;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::TrinoSessionStatement, command.origin.begin);
   const auto offer = [&](std::initializer_list<const char *> words) {
@@ -560,7 +560,7 @@ ModelStatement TrinoParser::dialectExplain() {
   } nesting(depth_);
   ModelStatement result;
   result.kind = StatementKind::Explain;
-  auto &explain = result.trinoExplain.emplace();
+  auto &explain = result.mutExt().trinoExplain.emplace();
   explain.origin.begin = begin;
   const auto offer = [&](std::initializer_list<const char *> keywords) {
     if (!completionNameAhead()) return;

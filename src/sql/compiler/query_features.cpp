@@ -33,7 +33,7 @@ inspectQueryFeatures(const ModelStatement &q, Dialect dialect,
     work.push_back({key, false});
   if (q.having)
     work.push_back({q.having, false});
-  for (const auto &binding : q.couchbaseBindings)
+  for (const auto &binding : q.ext().couchbaseBindings)
     if (binding.kind == CouchbaseBindingKind::Letting)
       work.push_back({binding.value, false});
   for (const auto &window : q.namedWindows)

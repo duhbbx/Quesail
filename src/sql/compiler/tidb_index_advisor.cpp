@@ -91,7 +91,7 @@ ModelStatement Parser::tiDbIndexAdvisor() {
   ModelStatement result;
   result.kind = StatementKind::TiDbIndexAdvisor;
   auto advisor = std::make_shared<TiDbIndexAdvisor>();
-  result.tiDbIndexAdvisor = advisor;
+  result.mutExt().tiDbIndexAdvisor = advisor;
   if (eat("SHOW")) {
     advisor->action = TiDbAdvisorAction::Show;
     return result;

@@ -24,7 +24,7 @@ void visitAliasReferences(const ModelProgram &model, Visit visit, Stop stop) {
         headers[cte.query - 1] = &cte.columnOrigins;
     }
     if (!query.id || query.id > positional.size() || query.kind != StatementKind::Select ||
-        query.setOperation || query.valuesQuery || query.googleSqlValueTable || query.hasCompositeExpansion)
+        query.setOperation || query.valuesQuery || query.ext().googleSqlValueTable || query.hasCompositeExpansion)
       continue;
     bool direct = true;
     for (const auto &p : query.projections) {

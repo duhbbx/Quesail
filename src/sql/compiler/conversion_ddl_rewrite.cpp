@@ -71,17 +71,17 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
   const bool family = ctx.family;
   const bool explicitGrouping = ctx.explicitGrouping;
   const auto &mappedName = ctx.mappedName;
-    if (q.mysqlHandler && (source != target || !options.qualifiers.empty()))
+    if (q.ext().mysqlHandler && (source != target || !options.qualifiers.empty()))
       issue(errors, q.origin, "HANDLER requires native storage access and session state");
-    if (q.db2Schema && (source != target || !options.qualifiers.empty()))
+    if (q.ext().db2Schema && (source != target || !options.qualifiers.empty()))
       issue(errors, q.origin, "Db2 SET SCHEMA requires the original session namespace");
-    if (q.db2SetPath && (source != target || !options.qualifiers.empty()))
+    if (q.ext().db2SetPath && (source != target || !options.qualifiers.empty()))
       issue(errors, q.origin, "Db2 SET PATH requires the original routine namespace and lookup order");
-    if (q.sqlServerTriggerMode && (source != target || targetLanguage.extension != SqlExtension::None ||
+    if (q.ext().sqlServerTriggerMode && (source != target || targetLanguage.extension != SqlExtension::None ||
                                    !options.qualifiers.empty()))
       issue(errors, q.origin, "trigger control requires its original SQL Server scope");
-    if (q.oracleRoutineAlter) {
-      auto &alter = *q.oracleRoutineAlter;
+    if (q.ext().oracleRoutineAlter) {
+      auto &alter = *q.mutExt().oracleRoutineAlter;
       const bool dmTrigger = model.sourceExtension == SqlExtension::Dameng && alter.object == OracleRoutineObject::Trigger;
       if (source != target || model.sourceExtension != targetLanguage.extension ||
           (model.sourceExtension != SqlExtension::None && !dmTrigger)) {
@@ -96,26 +96,26 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
     }
     if (source != target && (q.tableLock || q.kind == StatementKind::UnlockTables))
       issue(errors, q.origin, "target cannot preserve the source dialect's table lock and transaction semantics");
-    if (q.db2Read && source != target)
-      issue(errors, q.db2Read->origin, "target has no proven equivalent for Db2 isolation, cursor or optimization semantics");
-    if (q.db2WriteIsolation && source != target)
-      issue(errors, q.db2WriteIsolation->origin, "target has no proven equivalent for Db2 write isolation");
-    if (q.db2SetIsolation && source != target)
-      issue(errors, q.db2SetIsolation->origin, "target has no proven equivalent for Db2 session isolation or RESET");
-    if (q.db2SetLockTimeout && source != target)
-      issue(errors, q.db2SetLockTimeout->origin, "Db2 lock timeouts require the native session and lock-wait semantics");
-    if (q.firebirdSession) {
+    if (q.ext().db2Read && source != target)
+      issue(errors, q.ext().db2Read->origin, "target has no proven equivalent for Db2 isolation, cursor or optimization semantics");
+    if (q.ext().db2WriteIsolation && source != target)
+      issue(errors, q.ext().db2WriteIsolation->origin, "target has no proven equivalent for Db2 write isolation");
+    if (q.ext().db2SetIsolation && source != target)
+      issue(errors, q.ext().db2SetIsolation->origin, "target has no proven equivalent for Db2 session isolation or RESET");
+    if (q.ext().db2SetLockTimeout && source != target)
+      issue(errors, q.ext().db2SetLockTimeout->origin, "Db2 lock timeouts require the native session and lock-wait semantics");
+    if (q.ext().firebirdSession) {
       if (!dialectSpecFor(target).isFamily(DialectFamily::Firebird))
-        issue(errors, q.firebirdSession->origin, "Firebird session management requires the native attachment semantics");
+        issue(errors, q.ext().firebirdSession->origin, "Firebird session management requires the native attachment semantics");
       else if (featureStatus(target, targetLanguage, SqlFeature::FirebirdSessionManagement) != FeatureStatus::Available)
-        errors.push_back({DiagnosticCode::UnsupportedVersion, q.firebirdSession->origin,
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.ext().firebirdSession->origin,
                           "Firebird session management requires Firebird 4 or later"});
     }
-    if (q.db2Explain && source != target)
-      issue(errors, q.db2Explain->origin, "Db2 EXPLAIN requires the native explain tables and planner semantics");
-    if (q.mysqlExplain && q.mysqlExplain->olap &&
+    if (q.ext().db2Explain && source != target)
+      issue(errors, q.ext().db2Explain->origin, "Db2 EXPLAIN requires the native explain tables and planner semantics");
+    if (q.ext().mysqlExplain && q.ext().mysqlExplain->olap &&
         (source != target || model.sourceExtension != targetLanguage.extension))
-      issue(errors, q.mysqlExplain->origin, "计划阶段、显示方式和执行语义需要保留源数据库方言");
+      issue(errors, q.ext().mysqlExplain->origin, "计划阶段、显示方式和执行语义需要保留源数据库方言");
     if (q.inspection && isDorisGrammar(model.sourceExtension) &&
         (q.inspection->dorisFunction || q.inspection->object == InspectionObject::Procedure) &&
         (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty()))
@@ -136,8 +136,8 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
         model.sourceExtension == targetLanguage.extension &&
         !detail::dorisPolicyAvailable(targetLanguage, q.inspection->kind))
       errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin, "目标版本不支持该倒排索引分析组件"});
-    if (q.dorisIndexPolicy) {
-      const auto &policy = *q.dorisIndexPolicy;
+    if (q.ext().dorisIndexPolicy) {
+      const auto &policy = *q.ext().dorisIndexPolicy;
       if (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty())
         issue(errors, policy.origin, "倒排索引组件位于服务器命名空间，不能自动转换或改写限定名");
       else if (!detail::dorisPolicyAvailable(targetLanguage, policy.listing))
@@ -149,22 +149,22 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
                               "目标版本不支持 Doris 4.1.5 的分词器选项"});
       }
     }
-    if ((q.dorisIndexBuild || (q.inspection && q.inspection->kind == InspectionKind::DorisIndexBuildJobs)) &&
+    if ((q.ext().dorisIndexBuild || (q.inspection && q.inspection->kind == InspectionKind::DorisIndexBuildJobs)) &&
         (source != target || model.sourceExtension != targetLanguage.extension || !options.qualifiers.empty()))
       issue(errors, q.origin, "索引构建任务需要保留原方言、数据库范围和任务编号");
-    if (q.olapRefresh && (source != target || model.sourceExtension != targetLanguage.extension ||
+    if (q.ext().olapRefresh && (source != target || model.sourceExtension != targetLanguage.extension ||
                           !options.qualifiers.empty()))
-      issue(errors, q.olapRefresh->origin, "外部元数据刷新必须保留原方言和目标对象，不能自动映射目录或分区");
-    if (q.olapNamespace && (source != target || model.sourceExtension != targetLanguage.extension ||
+      issue(errors, q.ext().olapRefresh->origin, "外部元数据刷新必须保留原方言和目标对象，不能自动映射目录或分区");
+    if (q.ext().olapNamespace && (source != target || model.sourceExtension != targetLanguage.extension ||
                             !options.qualifiers.empty()))
       issue(errors, q.origin, "目录或数据库切换需要保留源方言及其命名空间");
     if (q.useSchema && (dialectSpecFor(source).isFamily(DialectFamily::SqlServer) || dialectSpecFor(target).isFamily(DialectFamily::SqlServer)) &&
         (source != target || model.sourceExtension != targetLanguage.extension))
       issue(errors, q.origin, "database selection requires native SQL Server session semantics");
-    if (q.sqlServerSet && source != target)
+    if (q.ext().sqlServerSet && source != target)
       issue(errors, q.origin, "SQL Server SET options need native session semantics");
-    if (q.sqlServerExecute && q.sqlServerExecute->resultSets != SqlServerResultSets::Default) {
-      auto &execute = *q.sqlServerExecute;
+    if (q.ext().sqlServerExecute && q.ext().sqlServerExecute->resultSets != SqlServerResultSets::Default) {
+      auto &execute = *q.mutExt().sqlServerExecute;
       if (!dialectSpecFor(target).isFamily(DialectFamily::SqlServer))
         issue(errors, execute.resultSetsOrigin, "EXECUTE RESULT SETS requires SQL Server's runtime result contract");
       else if (!targetLanguage.sqlServerAtLeast(11))
@@ -191,7 +191,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
             std::make_shared<const std::vector<SqlServerResultDefinition>>(std::move(definitions));
       }
     }
-    if ((q.sqlServerScalarDeclarations || q.sqlServerScalarAssignment) && source != target)
+    if ((q.ext().sqlServerScalarDeclarations || q.ext().sqlServerScalarAssignment) && source != target)
       issue(errors, q.origin, "SQL Server scalar variables require a target batch or procedural scope");
     if (q.sqlServerAssignsFromSelect() && source != target)
       issue(errors, q.origin, "SQL Server SELECT assignments require the native variable and row-processing semantics");
@@ -205,23 +205,23 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
       requireNative(q.assignments);
       for (const auto &branch : q.mergeClauses) requireNative(branch.assignments);
     }
-    if (q.mysqlLoadData && source != target)
+    if (q.ext().mysqlLoadData && source != target)
       issue(errors, q.origin, "MySQL LOAD DATA requires explicit file, encoding and duplicate-row mappings");
-    if (q.mysqlFileOutput && source != target)
-      issue(errors, q.mysqlFileOutput->origin, "MySQL file output requires explicit target path, file and encoding semantics");
-    if (q.mysqlSelectInto && (source != target || targetLanguage.extension != SqlExtension::None))
-      issue(errors, q.mysqlSelectInto->origin,
+    if (q.ext().mysqlFileOutput && source != target)
+      issue(errors, q.ext().mysqlFileOutput->origin, "MySQL file output requires explicit target path, file and encoding semantics");
+    if (q.ext().mysqlSelectInto && (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.ext().mysqlSelectInto->origin,
             "MySQL SELECT INTO variables require preserving assignment scope and row-count behavior");
-    if (q.mysqlExpressionWrites && !q.mysqlExpressionWrites->empty() &&
+    if (q.ext().mysqlExpressionWrites && !q.ext().mysqlExpressionWrites->empty() &&
         (source != target || targetLanguage.extension != SqlExtension::None))
-      issue(errors, q.mysqlExpressionWrites->front().origin,
+      issue(errors, q.ext().mysqlExpressionWrites->front().origin,
             "MySQL expression assignments require preserving session state and evaluation order");
     if (q.ddl && q.ddl->sqlServerSelectInto && (!dialectSpecFor(target).isFamily(DialectFamily::SqlServer) || targetLanguage.extension != SqlExtension::None))
       issue(errors, *q.ddl->sqlServerSelectInto, "SQL Server SELECT INTO requires native table creation semantics");
-    if (q.postgresNotification && source != target)
+    if (q.ext().postgresNotification && source != target)
       issue(errors, q.origin, "PostgreSQL notifications require a native channel and transaction delivery model");
-    if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->system) {
-      const auto &options = *q.postgresRuntimeSetting->system;
+    if (q.ext().postgresRuntimeSetting && q.ext().postgresRuntimeSetting->system) {
+      const auto &options = *q.ext().postgresRuntimeSetting->system;
       if (source != target || model.sourceExtension != targetLanguage.extension)
         issue(errors, options.origin, "ALTER SYSTEM requires the same PostgreSQL product and configuration scope");
       else if (!targetLanguage.postgresAtLeast(9))
@@ -232,25 +232,25 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
         errors.push_back({DiagnosticCode::UnsupportedVersion, options.origin,
                           "ALTER SYSTEM options require PolarDB PostgreSQL 15 or later"});
     }
-    if (q.postgresRuntimeSetting && q.postgresRuntimeSetting->polarPartitionValidation) {
+    if (q.ext().postgresRuntimeSetting && q.ext().postgresRuntimeSetting->polarPartitionValidation) {
       const auto status = featureStatus(target, targetLanguage, SqlFeature::PolarDbSkipPartitionConstraintValidation);
       if (status != FeatureStatus::Available)
         errors.push_back({status == FeatureStatus::RequiresNewerVersion ? DiagnosticCode::UnsupportedVersion
                                                                        : DiagnosticCode::UnsupportedSyntax,
-            q.postgresRuntimeSetting->parameterOrigin, "this partition validation parameter requires a compatible PolarDB target"});
+            q.ext().postgresRuntimeSetting->parameterOrigin, "this partition validation parameter requires a compatible PolarDB target"});
     }
-    if (q.postgresRole && source != target)
+    if (q.ext().postgresRole && source != target)
       issue(errors, q.origin, "PostgreSQL roles require explicit target account, membership and authentication mappings");
-    if (q.oracleStorage) {
+    if (q.ext().oracleStorage) {
       if (source != target)
         issue(errors, q.origin, "Oracle storage commands need an explicit target tablespace, file and extent policy");
-      else if (q.oracleStorage->guarded &&
+      else if (q.ext().oracleStorage->guarded &&
                featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "guarded tablespace DDL requires an Oracle 19.28 or 23ai target"});
     }
-    if (q.postgresEventTrigger) {
-      const auto &trigger = *q.postgresEventTrigger;
+    if (q.ext().postgresEventTrigger) {
+      const auto &trigger = *q.ext().postgresEventTrigger;
       if (source != target)
         issue(errors, q.origin, "PostgreSQL event triggers require an explicit target event and callback mapping");
       else if (trigger.action == PgEventTriggerAction::Create) {
@@ -261,31 +261,31 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
           auto downgraded = std::make_shared<ModelPgEventTrigger>(trigger);
           downgraded->executeProcedure = true;
           change(Change::TriggerCallbackSyntax, q.origin, "EXECUTE FUNCTION", "EXECUTE PROCEDURE");
-          q.postgresEventTrigger = std::move(downgraded);
+          q.mutExt().postgresEventTrigger = std::move(downgraded);
         }
       }
     }
-    if (q.postgresForeignData) {
+    if (q.ext().postgresForeignData) {
       if (source != target)
         issue(errors, q.origin, "PostgreSQL foreign-data commands need explicit remote server, credential and wrapper mappings");
-      else if (q.postgresForeignData->connection && !targetLanguage.postgresAtLeast(19))
+      else if (q.ext().postgresForeignData->connection && !targetLanguage.postgresAtLeast(19))
         errors.push_back({DiagnosticCode::UnsupportedVersion, q.origin,
                           "foreign-data CONNECTION functions require a PostgreSQL 19 target"});
     }
     if (q.ddl && q.ddl->postgresForeignTable && source != target)
       issue(errors, q.origin, "PostgreSQL foreign tables require explicit remote connection and table mappings");
-    if (q.oracleCloseLink && (source != target || targetLanguage.extension != SqlExtension::None))
-      issue(errors, q.oracleCloseLink->origin, "closing a remote database link requires a native Oracle session");
-    if (q.oracleDatabaseLink) {
+    if (q.ext().oracleCloseLink && (source != target || targetLanguage.extension != SqlExtension::None))
+      issue(errors, q.ext().oracleCloseLink->origin, "closing a remote database link requires a native Oracle session");
+    if (q.ext().oracleDatabaseLink) {
       if (source != target)
         issue(errors, q.origin, "Oracle database links require explicit remote connection and credential mappings");
-      else if (q.oracleDatabaseLink->guarded &&
+      else if (q.ext().oracleDatabaseLink->guarded &&
                featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
-        errors.push_back({DiagnosticCode::UnsupportedVersion, q.oracleDatabaseLink->nameOrigin,
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.ext().oracleDatabaseLink->nameOrigin,
                           "guarded database link DDL requires an Oracle 19.28 or 23ai+ target"});
     }
-    if (q.oracleSynonym) {
-      const auto &synonym = *q.oracleSynonym;
+    if (q.ext().oracleSynonym) {
+      const auto &synonym = *q.ext().oracleSynonym;
       if (source != target)
         issue(errors, q.origin, "Oracle synonyms require an explicit target name-resolution and deployment mapping");
       else if (synonym.guarded && featureStatus(target, targetLanguage, SqlFeature::OracleExistenceGuard) != FeatureStatus::Available)
@@ -295,13 +295,13 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
         errors.push_back({DiagnosticCode::UnsupportedVersion, synonym.nameOrigin,
                           "Oracle synonym SHARING requires an Oracle Database 12c or later target"});
     }
-    if (q.mySqlAccount && !dialectConversionTraits(target).supportsMySqlAccountAndReplication)
+    if (q.ext().mySqlAccount && !dialectConversionTraits(target).supportsMySqlAccountAndReplication)
       issue(errors, q.origin, "MySQL accounts require an explicit target authentication and authorization policy");
-    if (q.mySqlReplication) {
+    if (q.ext().mySqlReplication) {
       if (!dialectConversionTraits(target).supportsMySqlAccountAndReplication) {
         issue(errors, q.origin, "MySQL replication controls have no verified target replication mapping");
       } else if (targetLanguage.mySqlVersion) {
-        const auto &original = *q.mySqlReplication;
+        const auto &original = *q.ext().mySqlReplication;
         auto mapped = std::make_shared<MySqlReplication>(original);
         selectMySqlReplicationTerminology(*mapped, targetLanguage);
         change(Change::ReplicationTerminology, q.origin,
@@ -313,7 +313,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
           change(Change::ReplicationTerminology, original.options[i].origin,
                  std::string(mySqlReplicationOptionSpelling(original.options[i])),
                  std::string(mySqlReplicationOptionSpelling(mapped->options[i])));
-        q.mySqlReplication = std::move(mapped);
+        q.mutExt().mySqlReplication = std::move(mapped);
       }
     }
     for (auto &lock : q.rowLocks) {
@@ -351,10 +351,10 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
         q.groupQuantifier.reset();
       }
     }
-    if (!q.sqlServerQueryHints.empty() && source != target)
-      issue(errors, q.sqlServerQueryHints.front().origin, "OPTION hints require SQL Server execution semantics");
-    if (q.sqlServerOutput && source != target)
-      issue(errors, q.sqlServerOutput->origin, "SQL Server FOR output requires equivalent serialization or cursor semantics");
+    if (!q.ext().sqlServerQueryHints.empty() && source != target)
+      issue(errors, q.ext().sqlServerQueryHints.front().origin, "OPTION hints require SQL Server execution semantics");
+    if (q.ext().sqlServerOutput && source != target)
+      issue(errors, q.ext().sqlServerOutput->origin, "SQL Server FOR output requires equivalent serialization or cursor semantics");
     if (q.hierarchy && source != target)
       issue(errors, q.hierarchy->connectByRange, "Oracle CONNECT BY requires a recursive rewrite preserving root selection, cycles, and sibling order");
     if (!family && q.having && q.groupBy.empty() && q.groupingSets.empty() &&
@@ -522,9 +522,9 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
           issue(errors, q.origin, "joined DELETE requires a supported single-table target and equivalent read sources");
       }
     }
-    if (q.oracleErrorLogging && (source != target || model.sourceExtension != targetLanguage.extension ||
+    if (q.ext().oracleErrorLogging && (source != target || model.sourceExtension != targetLanguage.extension ||
                                  !options.qualifiers.empty()))
-      issue(errors, q.oracleErrorLogging->origin,
+      issue(errors, q.ext().oracleErrorLogging->origin,
             "LOG ERRORS requires matching Oracle error-table ownership and reject-limit semantics");
     if (!family && q.kind == StatementKind::Merge)
       issue(errors, q.origin,
@@ -544,7 +544,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
       issue(errors,q.origin,"UNPIVOT requires explicit target NULL, label and output type semantics");
     if (q.pragma && source != target)
       issue(errors, q.origin, "SQLite PRAGMA settings and side effects require explicit target mapping");
-    if (q.sqliteMaintenance && source != target)
+    if (q.ext().sqliteMaintenance && source != target)
       issue(errors, q.origin, "SQLite maintenance requires equivalent file, index and statistics semantics");
     if (q.kind == StatementKind::DialectAdminDdl || q.kind == StatementKind::DialectGrant ||
         q.kind == StatementKind::DialectMaintenance || q.kind == StatementKind::DialectSession ||
@@ -554,7 +554,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
       issue(errors, q.origin,
             std::string(statementKindName(q.kind)) +
                 " requires explicit target dialect mapping and cannot be converted automatically");
-    if ((q.vacuum || q.postgresCluster || q.kind == StatementKind::PostgresCheckpoint) && source != target)
+    if ((q.vacuum || q.ext().postgresCluster || q.kind == StatementKind::PostgresCheckpoint) && source != target)
       issue(errors, q.origin, "PostgreSQL maintenance requires an explicit target policy for statistics, storage and transactions");
     if (q.copy) {
       const auto &copy = *q.copy;
@@ -580,13 +580,13 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
     if (q.ddl && q.ddl->mysqlSpecialIndex && source != target)
       issue(errors, q.ddl->mysqlSpecialIndex->origin,
             "FULLTEXT and SPATIAL indexes need an explicit target access method and parser mapping");
-    if (q.postgresExtension && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
-      issue(errors, q.postgresExtension->origin, "PostgreSQL extension changes require native installation and ownership semantics");
-    if (q.postgresExtension && q.postgresExtension->member && dialectSpecFor(target).isFamily(DialectFamily::Postgres) &&
+    if (q.ext().postgresExtension && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
+      issue(errors, q.ext().postgresExtension->origin, "PostgreSQL extension changes require native installation and ownership semantics");
+    if (q.ext().postgresExtension && q.ext().postgresExtension->member && dialectSpecFor(target).isFamily(DialectFamily::Postgres) &&
         !targetLanguage.postgresAtLeast(11) &&
-        (q.postgresExtension->member->kind == PgExtensionMemberKind::Procedure ||
-         q.postgresExtension->member->kind == PgExtensionMemberKind::Routine))
-      errors.push_back({DiagnosticCode::UnsupportedVersion, q.postgresExtension->member->origin,
+        (q.ext().postgresExtension->member->kind == PgExtensionMemberKind::Procedure ||
+         q.ext().postgresExtension->member->kind == PgExtensionMemberKind::Routine))
+      errors.push_back({DiagnosticCode::UnsupportedVersion, q.ext().postgresExtension->member->origin,
                         "extension procedure and routine members require PostgreSQL 11 or later"});
     if (q.ddl && q.ddl->object == ObjectKind::View && q.kind == StatementKind::Alter &&
         dialectSpecFor(source).isFamily(DialectFamily::Postgres) && !q.source &&
@@ -663,8 +663,8 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
       issue(errors, q.origin, "StarRocks materialized views require explicit refresh, layout and partition mappings");
     if (q.ddl && q.ddl->postgresRefresh && (source != target || !usesCoreSqlGrammar(targetLanguage.extension)))
       issue(errors, q.ddl->postgresRefresh->origin, "materialized view refresh requires matching concurrency and population semantics");
-    if (q.mysqlSignal && source != target)
-      issue(errors, q.mysqlSignal->origin, "SIGNAL requires an explicit target mapping for SQLSTATE severity and diagnostics");
+    if (q.ext().mysqlSignal && source != target)
+      issue(errors, q.ext().mysqlSignal->origin, "SIGNAL requires an explicit target mapping for SQLSTATE severity and diagnostics");
     if (q.ddl && q.ddl->oraclePartitionOperation && source != target)
       issue(errors, q.ddl->oraclePartitionOperation->origin,
             "Oracle partition maintenance needs a target mapping for row routing, locking and index maintenance");
@@ -726,17 +726,17 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
                mysqlReplicationInspectionName(inspection.kind, writtenLegacy),
                mysqlReplicationInspectionName(inspection.kind, inspection.legacyReplicationTerminology));
     }
-    if (q.mySqlQueryGroup) {
+    if (q.ext().mySqlQueryGroup) {
       if (source != target || targetLanguage.extension != SqlExtension::None)
-        issue(errors, q.mySqlQueryGroup->origin, q.mySqlQueryGroup->layeredTail
+        issue(errors, q.ext().mySqlQueryGroup->origin, q.ext().mySqlQueryGroup->layeredTail
             ? "parenthesized query tails require an exact target ordering and limit policy"
             : "nested MySQL WITH clauses require a target scope mapping");
-      else if (q.mySqlQueryGroup->layeredTail &&
+      else if (q.ext().mySqlQueryGroup->layeredTail &&
                featureStatus(target, targetLanguage, SqlFeature::MySqlLayeredQueryTail) != FeatureStatus::Available)
-        errors.push_back({DiagnosticCode::UnsupportedVersion, q.mySqlQueryGroup->origin,
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.ext().mySqlQueryGroup->origin,
                           "defined semantics for layered query tails require MySQL 8.0.31"});
-      else if (!q.mySqlQueryGroup->layeredTail && !targetLanguage.mySqlAtLeast(8, 0, 22))
-        errors.push_back({DiagnosticCode::UnsupportedVersion, q.mySqlQueryGroup->origin,
+      else if (!q.ext().mySqlQueryGroup->layeredTail && !targetLanguage.mySqlAtLeast(8, 0, 22))
+        errors.push_back({DiagnosticCode::UnsupportedVersion, q.ext().mySqlQueryGroup->origin,
                           "nested WITH on a parenthesized query requires MySQL 8.0.22"});
     }
     if (q.setOperation && q.setOperation->mySqlSharedCtes &&

@@ -105,7 +105,7 @@ ModelStatement PostgreSQLParser::privilegeStatement() {
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;
   auto change = std::make_shared<Model>();
-  statement.postgresPrivilege = change;
+  statement.mutExt().postgresPrivilege = change;
   const auto diagnose = [&](DiagnosticCode code, SourceRange range, std::string message) {
     if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
       analysisDiagnostics_.push_back({code, range, std::move(message)});
@@ -326,7 +326,7 @@ std::shared_ptr<const Model> lowerPostgresPrivilege(const Compilation &, const M
 }
 
 void validatePostgresPrivilege(Compilation &compilation, const ModelStatement &statement, const CatalogSnapshot *catalog) {
-  const auto &change = *statement.postgresPrivilege;
+  const auto &change = *statement.ext().postgresPrivilege;
   const auto issue = [&](SourceRange origin, std::string message) {
     compilation.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));
   };

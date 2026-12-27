@@ -169,8 +169,8 @@ void validatePinotRequest(Compilation &c, QueryId id) {
     if (const auto error = optionError(*option, key)) c.report(error->code, error->range, error->message);
     options.push_back(*option);
   }
-  if (!options.empty()) root.pinotEffectiveOptions = std::make_shared<const PinotQueryOptions>(std::move(options));
-  root.pinotMultiStage = effective;
+  if (!options.empty()) root.mutExt().pinotEffectiveOptions = std::make_shared<const PinotQueryOptions>(std::move(options));
+  root.mutExt().pinotMultiStage = effective;
 
   for (std::size_t i = id - 1; i < c.model.queries.size(); ++i) {
     checkStop(c);

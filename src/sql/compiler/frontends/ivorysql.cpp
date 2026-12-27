@@ -4,8 +4,8 @@ namespace quesail::sql::compiler {
 ModelStatement IvorySqlParser::sessionStatement() {
   const auto cstBegin = current().range.begin;
   auto statement = PostgreSQLParser::sessionStatement();
-  if (!statement.postgresRuntimeSetting) return statement;
-  const auto &original = *statement.postgresRuntimeSetting;
+  if (!statement.ext().postgresRuntimeSetting) return statement;
+  const auto &original = *statement.ext().postgresRuntimeSetting;
   const auto &parameter = original.parameter;
   const bool compatibilityMode = original.form == PgSettingForm::Parameter &&
       ((parameter.size() == 2 && parameter[0] == "ivorysql" && parameter[1] == "compatible_mode") ||
@@ -31,7 +31,7 @@ ModelStatement IvorySqlParser::sessionStatement() {
       analysisDiagnostics_.push_back({DiagnosticCode::InvalidQueryShape, original.parameterOrigin,
                                       "IvorySQL compatibility mode requires oracle, pg or DEFAULT"});
   }
-  statement.postgresRuntimeSetting = std::move(setting);
+  statement.mutExt().postgresRuntimeSetting = std::move(setting);
   return statement;
 }
 } // namespace quesail::sql::compiler

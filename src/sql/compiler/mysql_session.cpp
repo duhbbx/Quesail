@@ -79,7 +79,7 @@ ModelStatement MySQLParser::sessionStatement() {
     targets->push_back(std::move(next));
     statement.arguments.push_back(nextVal);
   }
-  statement.mysqlSetTargets = std::move(targets);
+  statement.mutExt().mysqlSetTargets = std::move(targets);
   return statement;
 }
 

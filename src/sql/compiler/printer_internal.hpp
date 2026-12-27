@@ -383,9 +383,9 @@ class Printer {
   void mySqlFileFormat(const MySqlFileFormat &format);
 
   void mySqlFileOutput(const ModelStatement &q, MySqlFileOutputPlacement placement) {
-    if (!q.mysqlFileOutput) return;
-    const auto &output = *q.mysqlFileOutput;
-    const auto destination = (q.setOperation || q.mySqlQueryGroup) && output.placement == MySqlFileOutputPlacement::Projection
+    if (!q.ext().mysqlFileOutput) return;
+    const auto &output = *q.ext().mysqlFileOutput;
+    const auto destination = (q.setOperation || q.ext().mySqlQueryGroup) && output.placement == MySqlFileOutputPlacement::Projection
         ? MySqlFileOutputPlacement::Trailing : output.placement;
     if (destination != placement) return;
     put(output.dumpFile ? " INTO DUMPFILE " : " INTO OUTFILE ");
@@ -408,7 +408,7 @@ class Printer {
   void sqlServerOutput(const ModelStatement &q);
 
   void lockingRead(const ModelStatement &q, std::size_t outerLocks = 0) {
-    if (q.damengReadOnly) {
+    if (q.ext().damengReadOnly) {
       if (targetExtension != SqlExtension::Dameng || program.sourceExtension != targetExtension ||
           q.kind != StatementKind::Select || !q.rowLocks.empty())
         fail("FOR READ ONLY requires Dameng cursor semantics");
@@ -501,8 +501,8 @@ class Printer {
                          const BasicOracleDomainIndex<std::string, std::vector<std::string>> &);
 
   void writeIsolation(const ModelStatement &q) {
-    if (!q.db2WriteIsolation) return;
-    const auto level = db2IsolationName(*q.db2WriteIsolation->level);
+    if (!q.ext().db2WriteIsolation) return;
+    const auto level = db2IsolationName(*q.ext().db2WriteIsolation->level);
     if (level.empty()) fail("invalid Db2 write isolation level", DiagnosticCode::InvalidQueryShape);
     put(" WITH ");
     put(level);

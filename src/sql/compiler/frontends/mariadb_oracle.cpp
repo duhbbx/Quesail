@@ -66,7 +66,7 @@ void MariaDbOracleParser::afterSelectFrom(ModelStatement &statement) {
                       "DUAL must be the sole FROM item and does not take an alias in MariaDB Oracle mode");
       throw ParseFailure{};
     }
-    statement.mariaDbDual = origin;
+    statement.mutExt().mariaDbDual = origin;
     statement.tables.clear();
     statement.relations.clear();
     statement.from = 0;

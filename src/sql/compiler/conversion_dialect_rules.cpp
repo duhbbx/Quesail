@@ -44,7 +44,7 @@ bool rewriteJoinedDeleteViaSpec(ModelStatement &query, Dialect source, Dialect t
       (dstSpec.isFamily(DialectFamily::Oracle) &&
        featureStatus(target, targetLanguage, SqlFeature::OracleDirectDelete) != FeatureStatus::Available) ||
       !query.targetTable || !query.targetReference || !query.from ||
-      !query.ctes.empty() || query.currentOf || !query.returning.empty() || !query.returningInto.empty() ||
+      !query.ctes.empty() || query.ext().currentOf || !query.returning.empty() || !query.returningInto.empty() ||
       std::any_of(query.expressions.begin(), query.expressions.end(), [](const auto &expression) {
         return expression.query != 0;
       })) {

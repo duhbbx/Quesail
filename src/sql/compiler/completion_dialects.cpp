@@ -920,8 +920,8 @@ void Completer::grammar() {
       sqlServerLocalWriteTarget = nameSite.sqlServerOutputIntoLocal;
       expect = Expect::WriteColumn;
       columnListTarget = nameSite.columnTable;
-      if (cursorQuery && cursorQuery->outputInto)
-        for (const auto &column : cursorQuery->outputInto->columns) {
+      if (cursorQuery && cursorQuery->ext().outputInto)
+        for (const auto &column : cursorQuery->ext().outputInto->columns) {
           stop();
           assignedColumns.insert(key(column));
         }
@@ -1477,7 +1477,7 @@ void Completer::grammar() {
         wordAt(before, before.size() - 1, "DISTINCT") &&
         wordAt(before, before.size() - 2, "SELECT"))
       add("ON", "ON ()", "select one row per key", CompletionKind::Keyword, 170, 4);
-    if (aliasClause == AliasClause::OrderBy && (cursorQuery->setOperation || cursorQuery->mySqlQueryGroup)) {
+    if (aliasClause == AliasClause::OrderBy && (cursorQuery->setOperation || cursorQuery->ext().mySqlQueryGroup)) {
       expect = Expect::OutputColumn;
       return;
     }
@@ -1524,7 +1524,7 @@ void Completer::grammar() {
       for (const auto &column : nameSite.oracleViewKeyColumns) assignedColumns.insert(key(column));
       for (const auto &column : nameSite.oracleMergeInsertColumns) assignedColumns.insert(key(column));
       if (nameSite.oracleAssignmentTarget && cursorQuery && cursorQuery->kind == StatementKind::Merge) {
-        for (const auto &column : cursorQuery->oracleMergeOnColumns) assignedColumns.insert(key(column));
+        for (const auto &column : cursorQuery->ext().oracleMergeOnColumns) assignedColumns.insert(key(column));
         for (const auto &clause : cursorQuery->mergeClauses) {
           for (const auto &assignment : clause.assignments) {
             stop();

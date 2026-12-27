@@ -127,7 +127,7 @@ ModelStatement PostgreSQLParser::sessionStatement() {
   auto setting = std::make_shared<PgRuntimeSetting>();
   setting->system = std::move(system);
   const bool persistent = setting->system.has_value();
-  statement.postgresRuntimeSetting = setting;
+  statement.mutExt().postgresRuntimeSetting = setting;
   if (eat("SHOW")) setting->action = PgSettingAction::Show;
   else if (eat("RESET")) setting->action = PgSettingAction::Reset;
   else {
@@ -302,7 +302,7 @@ ModelStatement PostgreSQLParser::notificationStatement() {
     notification->payloadOrigin = payload.range;
     notification->payload = std::move(payload.value);
   }
-  statement.postgresNotification = std::move(notification);
+  statement.mutExt().postgresNotification = std::move(notification);
   return statement;
 }
 PgSettingValue PostgreSQLParser::runtimeSettingValue(bool zone) {
@@ -353,7 +353,7 @@ ModelStatement PostgreSQLParser::searchPathStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::PostgresSearchPath;
   auto setting = std::make_shared<PgSearchPath>();
-  statement.postgresSearchPath = setting;
+  statement.mutExt().postgresSearchPath = setting;
   if (eat("SHOW")) setting->action = PgSearchPathAction::Show;
   else if (eat("RESET")) setting->action = PgSearchPathAction::Reset;
   else {

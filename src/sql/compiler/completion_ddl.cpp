@@ -223,7 +223,7 @@ void Completer::functions(Invocation site) {
       add("COLUMNS_UPDATED", opened ? "COLUMNS_UPDATED" : "COLUMNS_UPDATED()", "trigger change mask",
           CompletionKind::Function, 132);
     if (dialectMatches(dialect, DialectCompletionTag::Teradata) && site == Invocation::Expression && qualifier.empty() &&
-        !quotedPrefix && cursorQuery && cursorQuery->teradataSample)
+        !quotedPrefix && cursorQuery && cursorQuery->ext().teradataSample)
       add("SAMPLEID", "SAMPLEID", "Teradata sample number", CompletionKind::Keyword, 136);
     if (dialectMatches(dialect, DialectCompletionTag::Trino) && site == Invocation::Expression && qualifier.empty() && !quotedPrefix) {
       add("CURRENT_PATH", "CURRENT_PATH", "current SQL path", CompletionKind::Function, 90);
@@ -465,8 +465,8 @@ void Completer::functions(Invocation site) {
              priority, r.comment);
     };
     const bool handlerRead = nameSite.mysqlHandlerExpression ||
-        (cursorQuery && cursorQuery->mysqlHandler &&
-            cursorQuery->mysqlHandler->action == MySqlHandlerAction::Read);
+        (cursorQuery && cursorQuery->ext().mysqlHandler &&
+            cursorQuery->ext().mysqlHandler->action == MySqlHandlerAction::Read);
     const bool eventSchedule = isOffsetInsideMySqlEventSchedule(routine, result.replacement.begin);
     const bool oracleProceduralCall = dialectMatches(dialect, DialectCompletionTag::Oracle) && routineHeader &&
         (routineSite.oracleProcedureName || routineSite.oracleScalarInitializer ||

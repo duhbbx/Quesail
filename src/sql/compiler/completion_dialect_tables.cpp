@@ -85,7 +85,7 @@ void Completer::projectionSnippet() {
     std::string separator = ", ";
     std::string aliasPrefix;
     if (qualifier.empty() && options.qualifyColumnsWithAlias && !target->alias.empty() &&
-        !target->inferredFunctionAlias && !cursorQuery->mySqlQueryGroup)
+        !target->inferredFunctionAlias && !cursorQuery->ext().mySqlQueryGroup)
       aliasPrefix = spelling(target->alias) + ".";
     if (!qualifier.empty()) {
       // Copy only identifier tokens. Leave comments, including line breaks

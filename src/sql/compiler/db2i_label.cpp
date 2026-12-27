@@ -54,7 +54,7 @@ ModelStatement Db2iParser::labelStatement() {
   label->table = canon(rawTable);
   ModelStatement statement;
   statement.kind = StatementKind::Comment;
-  statement.db2iLabel = std::move(label);
+  statement.mutExt().db2iLabel = std::move(label);
   return statement;
 }
 

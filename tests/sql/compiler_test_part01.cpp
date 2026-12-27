@@ -174,7 +174,7 @@ void tableCommentAndHintRoundTrips() {
   CHECK(add->model.front().ddl->actions.size() == 2);
   const auto hinted = roundTrip(Dialect::SQLServer,
       "SELECT id FROM dbo.parcel OPTION (MAXDOP 2, RECOMPILE, USE HINT('DISABLE_OPTIMIZER_ROWGOAL'))");
-  const auto &hints = hinted->model.front().sqlServerQueryHints;
+  const auto &hints = hinted->model.front().ext().sqlServerQueryHints;
   CHECK(hints.size() == 3 && hints[0].argument == 2);
   CHECK(hints[1].kind == SqlServerQueryHintKind::Recompile);
   CHECK(hints[2].names.size() == 1 && hints[2].names.front() == "DISABLE_OPTIMIZER_ROWGOAL");
@@ -276,7 +276,7 @@ void spannerChangeStreamModel() {
       "WITH (retention_period = '36h', value_capture_type = 'NEW_VALUES', exclude_insert = true);";
   const auto compiled = compile(Dialect::PostgreSQL, source, language);
   success(*compiled);
-  const auto &model = *compiled->model.at(0).spannerChangeStream;
+  const auto &model = *compiled->model.at(0).ext().spannerChangeStream;
   CHECK(model.name.size() == 2 && model.name[0] == "public");
   CHECK(model.action == SpannerStreamAction::Create && model.tracking == SpannerStreamTracking::Tables);
   CHECK(model.targets.size() == 2 && model.targets[0].columns && model.targets[0].columns->empty());
@@ -315,7 +315,7 @@ void spannerChangeStreamModel() {
   const auto stream = compile(Dialect::GoogleSql, google, language, &catalog,
                               {"fixture", "", Dialect::GoogleSql});
   success(*stream);
-  const auto &typed = *stream->model.at(0).spannerChangeStream;
+  const auto &typed = *stream->model.at(0).ext().spannerChangeStream;
   CHECK(typed.name == std::vector<std::string>{"reporting"});
   CHECK(typed.targets[0].table == (std::vector<std::string>{"analytics", "demand"}));
   CHECK(typed.targets[0].columns == std::vector<std::string>{"units"});
@@ -359,8 +359,8 @@ void spannerViewDependencyModel() {
       "SELECT e.id FROM events e WHERE e.kind IS NOT NULL;", options, nullptr, names);
   success(*compiled);
   const auto &report = compiled->model.at(1);
-  CHECK(report.spannerViewReferences && report.spannerViewReferences->size() == 1);
-  const auto &reference = report.spannerViewReferences->front();
+  CHECK(report.ext().spannerViewReferences && report.ext().spannerViewReferences->size() == 1);
+  const auto &reference = report.ext().spannerViewReferences->front();
   CHECK(reference.relation == "events");
   CHECK(reference.columns == (std::vector<std::string>{"id", "kind"}));
   CHECK(reference.projectedColumns == std::vector<std::string>{"id"});
@@ -515,8 +515,8 @@ void warehouseSqlFrontends() {
       "SELECT t.id FROM (SELECT 3 AS id) t DISTRIBUTE BY t.id SORT BY t.id DESC NULLS LAST;");
   success(*spark);
   const auto &query = spark->model.at(spark->model.roots.front() - 1);
-  CHECK(query.sparkPartitioning && query.orderBy.empty());
-  const auto &partitioning = *query.sparkPartitioning;
+  CHECK(query.ext().sparkPartitioning && query.orderBy.empty());
+  const auto &partitioning = *query.ext().sparkPartitioning;
   CHECK(!partitioning.cluster && partitioning.keys.size() == 1 && partitioning.localOrder.size() == 1);
   CHECK(query.expressions.at(partitioning.keys.front()).binding);
   CHECK(partitioning.localOrder.front().descending && partitioning.localOrder.front().nulls == "LAST");
@@ -818,7 +818,7 @@ void couchbaseSqlJsonAndProjection() {
   )sql");
   success(*result);
   const auto &query = result->model.at(result->model.roots.front() - 1);
-  CHECK(query.couchbaseProjection == CouchbaseProjectionMode::Value && query.distinct);
+  CHECK(query.ext().couchbaseProjection == CouchbaseProjectionMode::Value && query.distinct);
   CHECK(query.limit && query.offset);
   const auto &object = query.expressions.at(query.projections.front().expression);
   CHECK(object.kind == ExprKind::CouchbaseObject && object.operands.size() == 8);
@@ -877,9 +877,9 @@ void couchbaseSqlGroupingScope() {
   )sql");
   success(*lexical);
   const auto &root = lexical->model.at(lexical->model.roots.front() - 1);
-  CHECK(root.couchbaseBindings.size() == 2);
-  CHECK(root.couchbaseBindings[0].kind == CouchbaseBindingKind::Let);
-  CHECK(lexical->source.slice(root.couchbaseBindings[0].origin) == "base=1");
+  CHECK(root.ext().couchbaseBindings.size() == 2);
+  CHECK(root.ext().couchbaseBindings[0].kind == CouchbaseBindingKind::Let);
+  CHECK(lexical->source.slice(root.ext().couchbaseBindings[0].origin) == "base=1");
   const auto &projection = root.expressions.at(root.projections.front().expression);
   CHECK(projection.query);
   CHECK(lexical->model.types.get(projection.sqlType).flavor == "json-array");
@@ -899,11 +899,11 @@ void couchbaseSqlGroupingScope() {
   )sql");
   success(*grouped);
   const auto &query = grouped->model.at(grouped->model.roots.front() - 1);
-  CHECK(query.couchbaseBindings.size() == 3);
-  CHECK(query.couchbaseBindings[0].kind == CouchbaseBindingKind::GroupKey);
-  CHECK(query.couchbaseBindings[0].value == query.groupBy.at(0));
-  CHECK(query.couchbaseBindings[1].kind == CouchbaseBindingKind::GroupRows);
-  CHECK(query.couchbaseBindings[2].kind == CouchbaseBindingKind::Letting);
+  CHECK(query.ext().couchbaseBindings.size() == 3);
+  CHECK(query.ext().couchbaseBindings[0].kind == CouchbaseBindingKind::GroupKey);
+  CHECK(query.ext().couchbaseBindings[0].value == query.groupBy.at(0));
+  CHECK(query.ext().couchbaseBindings[1].kind == CouchbaseBindingKind::GroupRows);
+  CHECK(query.ext().couchbaseBindings[2].kind == CouchbaseBindingKind::Letting);
   const auto &where = query.expressions.at(query.expressions.at(query.where).operands.front());
   CHECK(where.dialectOrEmpty().couchbaseName && where.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
   CHECK(where.dialectOrEmpty().couchbaseName->firstField == 0);
@@ -921,11 +921,11 @@ void couchbaseDocumentInserts() {
   success(*compiled);
   const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
   CHECK(query.kind == StatementKind::Insert && query.insertSource == InsertSource::Query);
-  CHECK(query.couchbaseInsert && query.couchbaseInsert->upsert && query.couchbaseInsert->primaryKeyword);
+  CHECK(query.ext().couchbaseInsert && query.ext().couchbaseInsert->upsert && query.ext().couchbaseInsert->primaryKeyword);
   CHECK(query.target && query.target->couchbaseSource &&
         query.target->couchbaseSource->nameSpace == "default");
-  CHECK(query.returning.size() == 1 && query.couchbaseReturning == CouchbaseProjectionMode::Raw);
-  const auto &command = *query.couchbaseInsert;
+  CHECK(query.returning.size() == 1 && query.ext().couchbaseReturning == CouchbaseProjectionMode::Raw);
+  const auto &command = *query.ext().couchbaseInsert;
   CHECK(command.key && command.value && command.options);
   const auto &key = query.expressions.at(command.key);
   CHECK(key.binding && key.binding->scope == query.id);
@@ -948,8 +948,8 @@ void couchbaseDocumentUpdates() {
   const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
   CHECK(query.kind == StatementKind::Update && query.target && query.target->couchbaseSource);
   CHECK(query.target->couchbaseSource->keys && query.target->couchbaseSource->primaryKeysKeyword);
-  CHECK(query.couchbaseUpdates.size() == 2);
-  const auto &set = query.couchbaseUpdates.front();
+  CHECK(query.ext().couchbaseUpdates.size() == 2);
+  const auto &set = query.ext().couchbaseUpdates.front();
   CHECK(set.kind == CouchbaseUpdateKind::Set && set.iterators.size() == 2 && set.when);
   CHECK(set.iterators[0].position && set.iterators[1].within && set.iterators[1].startsGroup);
   const auto &secondInput = query.expressions.at(set.iterators[1].input);
@@ -957,7 +957,7 @@ void couchbaseDocumentUpdates() {
   const auto &position = query.expressions.at(set.value);
   CHECK(position.dialectOrEmpty().couchbaseName && position.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
         position.dialectOrEmpty().couchbaseName->index == *set.iterators[0].position);
-  CHECK(query.couchbaseUpdates.back().kind == CouchbaseUpdateKind::Unset);
+  CHECK(query.ext().couchbaseUpdates.back().kind == CouchbaseUpdateKind::Unset);
   const auto &returned = query.expressions.at(query.returning.front().expression);
   CHECK(returned.dialectOrEmpty().couchbaseName && returned.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Document);
   CHECK(dumpAST(*compiled).find("\"iterationPosition\"") != std::string::npos);
@@ -1066,11 +1066,11 @@ void vitessRoutingAndBindParameters() {
   const auto compiled = compile(profile->dialect, source, options, &catalog);
   success(*compiled);
   const auto &route = compiled->model.at(compiled->model.roots.at(0) - 1);
-  CHECK(route.vitessTarget && route.vitessTarget->destination == VitessDestination::Shard);
-  CHECK(route.vitessTarget->shard == "80-" && route.vitessTarget->tablet == VitessTablet::Replica);
-  CHECK(route.vitessTarget->tabletCell == "west-az.1" && route.vitessTarget->tabletUid == 42);
+  CHECK(route.ext().vitessTarget && route.ext().vitessTarget->destination == VitessDestination::Shard);
+  CHECK(route.ext().vitessTarget->shard == "80-" && route.ext().vitessTarget->tablet == VitessTablet::Replica);
+  CHECK(route.ext().vitessTarget->tabletCell == "west-az.1" && route.ext().vitessTarget->tabletUid == 42);
   const auto &select = compiled->model.at(compiled->model.roots.at(1) - 1);
-  CHECK(select.context.vitessTarget == route.vitessTarget && select.context.database == "commerce");
+  CHECK(select.context.vitessTarget == route.ext().vitessTarget && select.context.database == "commerce");
   const auto &column = select.expressions.at(select.projections.at(0).expression);
   const auto &parameter = select.expressions.at(select.projections.at(1).expression);
   const auto &offset = select.expressions.at(select.projections.at(2).expression);
@@ -1079,8 +1079,8 @@ void vitessRoutingAndBindParameters() {
   const auto &predicate = select.expressions.at(select.where);
   CHECK(predicate.kind == ExprKind::In && select.expressions.at(predicate.operands.back()).value == "::ids");
   const auto &insert = compiled->model.at(compiled->model.roots.at(3) - 1);
-  CHECK(insert.vitessRows && insert.rows.empty() && insert.insertSource == InsertSource::Values);
-  CHECK(insert.expressions.at(insert.vitessRows).value == "::rows");
+  CHECK(insert.ext().vitessRows && insert.rows.empty() && insert.insertSource == InsertSource::Values);
+  CHECK(insert.expressions.at(insert.ext().vitessRows).value == "::rows");
   CHECK(insert.context.vitessTarget->destination == VitessDestination::KeyRange);
   CHECK(insert.context.vitessTarget->low == "ab" && insert.context.vitessTarget->high == "cd");
   CHECK(dumpAST(*compiled).find("\"vitessRows\":") != std::string::npos);
@@ -1117,17 +1117,17 @@ void vitessVSchemaLifecycle() {
   const auto compiled = compile(profile.dialect, source, options, &catalog);
   success(*compiled);
   const auto &index = compiled->model.at(compiled->model.roots.at(1) - 1);
-  CHECK(index.vitessVSchema && index.vitessVSchema->action == VitessVSchemaAction::CreateVindex);
+  CHECK(index.ext().vitessVSchema && index.ext().vitessVSchema->action == VitessVSchemaAction::CreateVindex);
   CHECK(index.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
-  CHECK(index.context.database == "commerce" && index.vitessVSchema->indexType == "xxhash");
-  CHECK(index.vitessVSchema->parameters.size() == 2);
-  CHECK(index.vitessVSchema->parameters.at(0).kind == VitessVindexValueKind::Integer);
-  const auto &identifier = index.vitessVSchema->parameters.at(1);
+  CHECK(index.context.database == "commerce" && index.ext().vitessVSchema->indexType == "xxhash");
+  CHECK(index.ext().vitessVSchema->parameters.size() == 2);
+  CHECK(index.ext().vitessVSchema->parameters.at(0).kind == VitessVindexValueKind::Integer);
+  const auto &identifier = index.ext().vitessVSchema->parameters.at(1);
   CHECK(identifier.kind == VitessVindexValueKind::Identifier);
   CHECK(identifier.identifier == (std::vector<std::string>{"product", "keys"}));
   CHECK(compiled->source.slice(identifier.origin) == "source=product.keys");
   const auto &mapping = compiled->model.at(compiled->model.roots.at(4) - 1);
-  CHECK(mapping.vitessVSchema->sequence == (std::vector<std::string>{"product", "id_seq"}));
+  CHECK(mapping.ext().vitessVSchema->sequence == (std::vector<std::string>{"product", "id_seq"}));
   CHECK(dumpAST(*compiled).find("\"vitessVSchema\":") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"action\":\"add-auto-increment\"") != std::string::npos);
 
@@ -1170,26 +1170,26 @@ void vitessInspectionAndExplain() {
     return compiled->model.at(compiled->model.roots.at(root) - 1);
   };
   const auto &vindexes = query(1);
-  CHECK(vindexes.vitessShow && vindexes.vitessShow->kind == VitessShowKind::VSchemaVindexes);
-  CHECK(vindexes.vitessShow->table == (std::vector<std::string>{"commerce", "orders"}));
+  CHECK(vindexes.ext().vitessShow && vindexes.ext().vitessShow->kind == VitessShowKind::VSchemaVindexes);
+  CHECK(vindexes.ext().vitessShow->table == (std::vector<std::string>{"commerce", "orders"}));
   CHECK(vindexes.tables.front().definition->columns.front().name == "Columns");
   const auto &tablets = query(2);
-  CHECK(tablets.vitessShow->filterIgnored && tablets.vitessShow->filter && !tablets.where);
+  CHECK(tablets.ext().vitessShow->filterIgnored && tablets.ext().vitessShow->filter && !tablets.where);
   const auto &migration = query(3);
-  CHECK(migration.vitessShow->route->keyspace == "commerce");
-  CHECK(migration.where && migration.vitessShow->filter == migration.where);
+  CHECK(migration.ext().vitessShow->route->keyspace == "commerce");
+  CHECK(migration.where && migration.ext().vitessShow->filter == migration.where);
   CHECK(std::count_if(migration.expressions.begin(), migration.expressions.end(),
       [](const auto &expression) { return expression.kind == ExprKind::Name && expression.binding; }) == 2);
   const auto &keys = query(4);
-  CHECK(keys.vitessExplain && keys.vitessExplain->mode == VitessExplainMode::Keys && !keys.vitessExplain->executes());
+  CHECK(keys.ext().vitessExplain && keys.ext().vitessExplain->mode == VitessExplainMode::Keys && !keys.ext().vitessExplain->executes());
   CHECK(keys.tables.front().definition->columns.front().name == "ColumnUsage");
   CHECK(compiled->model.at(keys.source - 1).kind == StatementKind::Delete);
   const auto &queries = query(5);
-  CHECK(queries.vitessExplain->allowDml && queries.vitessExplain->executes());
+  CHECK(queries.ext().vitessExplain->allowDml && queries.ext().vitessExplain->executes());
   CHECK(queries.transactionEffect == TransactionEffect::Dynamic);
   CHECK(queries.tables.front().definition->columns.size() == 4);
-  CHECK(compiled->source.slice(*queries.vitessExplain->executeDmlDirective) == "/*vt+ EXECUTE_DML_QUERIES */");
-  CHECK(query(6).vitessExplain->executes() && !query(6).vitessExplain->allowDml);
+  CHECK(compiled->source.slice(*queries.ext().vitessExplain->executeDmlDirective) == "/*vt+ EXECUTE_DML_QUERIES */");
+  CHECK(query(6).ext().vitessExplain->executes() && !query(6).ext().vitessExplain->allowDml);
   CHECK(dumpModel(*compiled).find("\"filterIgnored\":true") != std::string::npos);
   CHECK(dumpAST(*compiled).find("\"mode\":\"QUERIES\"") != std::string::npos);
   CHECK(!compile(Dialect::MySQL, "VEXPLAIN PLAN SELECT 1;")->ok());
@@ -1208,21 +1208,21 @@ void vitessSequenceAllocation() {
   const auto compiled = compile(profile.dialect, sql, options);
   success(*compiled);
   const auto &read = compiled->model.at(compiled->model.roots.at(1) - 1);
-  CHECK(read.vitessSequence && read.vitessSequence->cache == VitessSequenceCache::NoCache);
-  CHECK(read.vitessSequence->forSpelling && !read.vitessSequence->implicitCount);
+  CHECK(read.ext().vitessSequence && read.ext().vitessSequence->cache == VitessSequenceCache::NoCache);
+  CHECK(read.ext().vitessSequence->forSpelling && !read.ext().vitessSequence->implicitCount);
   CHECK(read.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
-  const auto &count = read.expressions.at(read.vitessSequence->count);
+  const auto &count = read.expressions.at(read.ext().vitessSequence->count);
   CHECK(count.kind == ExprKind::Parameter && count.value == ":batch.count");
   const auto &countType = compiled->model.types.get(count.sqlType);
   CHECK(countType.family == TypeFamily::Integer && countType.bits == 64 && countType.unsignedInteger == false);
   const auto &nextval = read.expressions.at(read.projections.front().expression);
-  CHECK(nextval.kind == ExprKind::VitessSequenceValue && nextval.operands.front() == read.vitessSequence->count);
+  CHECK(nextval.kind == ExprKind::VitessSequenceValue && nextval.operands.front() == read.ext().vitessSequence->count);
   CHECK(compiled->source.slice(nextval.origin) == "NEXT :batch.count VALUES");
   const auto &plan = compiled->model.at(compiled->model.roots.at(2) - 1);
-  CHECK(!plan.vitessExplain->executes() && plan.transactionEffect == TransactionEffect::PreservesTransaction);
-  CHECK(compiled->model.at(plan.source - 1).vitessSequence->implicitCount);
+  CHECK(!plan.ext().vitessExplain->executes() && plan.transactionEffect == TransactionEffect::PreservesTransaction);
+  CHECK(compiled->model.at(plan.source - 1).ext().vitessSequence->implicitCount);
   const auto &observed = compiled->model.at(compiled->model.roots.back() - 1);
-  CHECK(observed.vitessExplain->executes() && observed.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
+  CHECK(observed.ext().vitessExplain->executes() && observed.transactionEffect == TransactionEffect::NonTransactionalWithoutCommit);
   CHECK(dumpModel(*compiled).find("\"kind\":\"vitessSequenceValue\"") != std::string::npos);
   const auto wrongTable = compile(profile.dialect,
       "ALTER VSCHEMA ADD TABLE product.items; VEXPLAIN PLAN SELECT NEXT VALUE FROM product.items;", options);
@@ -1303,7 +1303,7 @@ void db2iRecordNumbersAndLibraryList() {
   CHECK(recordType.family == TypeFamily::Decimal && recordType.precision == 15 && recordType.scale == 0);
   CHECK(recordType.nullability == Nullability::Nullable);
   CHECK(!query(2).context.db2iLibraryLookup && query(2).tables.front().definition->schema == "EAST");
-  CHECK(query(3).db2Schema->kind == Db2SchemaValueKind::Default && query(3).db2Schema->value == "*LIBL");
+  CHECK(query(3).ext().db2Schema->kind == Db2SchemaValueKind::Default && query(3).ext().db2Schema->value == "*LIBL");
   CHECK(query(4).context.db2iLibraryLookup && query(4).tables.front().definition->schema == "WEST");
   CHECK(query(6).tables.front().definition->name == "ORDER_LINE_HISTORY");
   CHECK(query(6).tables.front().definition->schema == "EAST");
@@ -1343,8 +1343,8 @@ void db2iLabelMetadata() {
   const auto compiled = compile(profile.dialect, sql, options);
   success(*compiled);
   const auto &object = compiled->model.at(compiled->model.roots.at(1) - 1);
-  CHECK(object.db2iLabel && object.db2iLabel->entries.front().style == Db2iLabelStyle::ObjectText);
-  const auto &label = *compiled->model.at(compiled->model.roots.at(2) - 1).db2iLabel;
+  CHECK(object.ext().db2iLabel && object.ext().db2iLabel->entries.front().style == Db2iLabelStyle::ObjectText);
+  const auto &label = *compiled->model.at(compiled->model.roots.at(2) - 1).ext().db2iLabel;
   CHECK(label.table == (std::vector<std::string>{"APP", "ORDHIST"}));
   CHECK(label.entries.size() == 2);
   const auto &first = label.entries.front();
@@ -1379,14 +1379,14 @@ void db2zStorageProfile() {
   )sql";
   const auto compiled = compile(profile->dialect, sql, options);
   success(*compiled);
-  const auto &model = *compiled->model.at(compiled->model.roots.at(1) - 1).db2zStorage;
+  const auto &model = *compiled->model.at(compiled->model.roots.at(1) - 1).ext().db2zStorage;
   CHECK(model.name.name == "#WRK");
   CHECK(model.origin.end > model.origin.begin);
   const auto &workFile = std::get<Db2zDatabaseOptions>(model.options);
   CHECK(workFile.workFile && workFile.storageGroup->name == "STORAGE_GROUP");
   CHECK(compiled->source.slice(workFile.member->origin) == "DB2A");
   CHECK(workFile.bufferPool->name == "BP32K");
-  CHECK(std::get<Db2zDatabaseOptions>(compiled->model.at(2).db2zStorage->options).ccsid->number == 1140);
+  CHECK(std::get<Db2zDatabaseOptions>(compiled->model.at(2).ext().db2zStorage->options).ccsid->number == 1140);
   CHECK(dumpAST(*compiled).find("\"object\":\"stogroup\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"ccsid\":{\"number\":1140") != std::string::npos);
   CHECK(!compile(Dialect::Db2, "CREATE DATABASE WRK AS WORKFILE FOR DB2A;")->ok());
@@ -1404,7 +1404,7 @@ void db2zTableSpaceProfile() {
   )sql";
   const auto compiled = compile(Dialect::Db2, sql, options);
   success(*compiled);
-  const auto &first = *compiled->model.at(compiled->model.roots.at(0) - 1).db2zStorage;
+  const auto &first = *compiled->model.at(compiled->model.roots.at(0) - 1).ext().db2zStorage;
   const auto &space = std::get<Db2zTableSpaceOptions>(first.options);
   CHECK(first.name.name == "ORDERS" && space.database->name == "COMMERCE");
   CHECK(space.layout == Db2zSpaceLayout::Range && space.pageNumbering->value == Db2zPageNumbering::Relative);
@@ -1415,7 +1415,7 @@ void db2zTableSpaceProfile() {
   const auto &tuning = space.partitions.front().tuning;
   CHECK(compiled->source.slice(tuning.dataSetGigabytes->origin) == "6G");
   CHECK(tuning.compression->value == Db2zCompression::Huffman && !tuning.trackMod->value);
-  const auto &second = *compiled->model.at(compiled->model.roots.at(1) - 1).db2zStorage;
+  const auto &second = *compiled->model.at(compiled->model.roots.at(1) - 1).ext().db2zStorage;
   const auto &altered = std::get<Db2zTableSpaceOptions>(second.options).partitions.front().tuning;
   CHECK(compiled->source.slice(altered.dataSetGigabytes->origin) == "12 G");
   CHECK(dumpModel(*compiled).find("\"layout\":\"range\"") != std::string::npos);
@@ -1464,7 +1464,7 @@ void mariaDbOracleQueryProfile() {
       R"sql(SELECT 1||2-3 AS "answer", 'x'||NULL, NULL||NULL, '' IS NULL FROM DUAL;)sql", options);
   success(*compiled);
   const auto &query = compiled->model.at(compiled->model.roots.front() - 1);
-  CHECK(query.tables.empty() && query.mariaDbDual && compiled->source.slice(*query.mariaDbDual) == "DUAL");
+  CHECK(query.tables.empty() && query.ext().mariaDbDual && compiled->source.slice(*query.ext().mariaDbDual) == "DUAL");
   CHECK(query.projections.front().alias == "answer");
   const auto &difference = projection(*compiled);
   CHECK(difference.kind == ExprKind::Binary && difference.value == "-");
@@ -1537,7 +1537,7 @@ void babelfishQueryProfile() {
   success(*compiled);
   const auto &roots = compiled->model.roots;
   CHECK(roots.size() == 5);
-  const auto &estimated = *compiled->model.at(roots.at(1) - 1).sqlServerSet;
+  const auto &estimated = *compiled->model.at(roots.at(1) - 1).ext().sqlServerSet;
   CHECK(estimated.enabled && estimated.options == std::vector{SqlServerSetOption::BabelfishShowplanAll});
   const auto &top = compiled->model.at(roots.at(2) - 1);
   CHECK(top.limitSyntax == LimitSyntax::Top && top.limitUnit == RowLimitUnit::Percent);
@@ -1545,7 +1545,7 @@ void babelfishQueryProfile() {
   CHECK(bound.kind == ExprKind::Cast && compiled->model.types.get(bound.sqlType).precision == 4);
   CHECK(compiled->source.slice(bound.origin) == "CAST(12.5 AS DECIMAL(4,1))");
   CHECK(top.tables.front().definition && top.tables.front().definition->columns.size() == 2);
-  const auto &actual = *compiled->model.at(roots.back() - 1).sqlServerSet;
+  const auto &actual = *compiled->model.at(roots.back() - 1).ext().sqlServerSet;
   CHECK(actual.enabled && actual.options == std::vector{SqlServerSetOption::BabelfishStatisticsProfile});
   CHECK(dumpAST(*compiled).find("\"limitUnit\":\"percent\"") != std::string::npos);
   CHECK(dumpModel(*compiled).find("\"limitUnit\":\"percent\"") != std::string::npos);
@@ -1562,7 +1562,7 @@ void babelfishBatchContext() {
       options, &session);
   success(*configure);
   const auto root = configure->model.roots.front();
-  const auto &execution = configure->model.at(root - 1).sqlServerExecute;
+  const auto &execution = configure->model.at(root - 1).ext().sqlServerExecute;
   CHECK(execution && execution->babelfishRowversion);
   const auto &setting = *execution->babelfishRowversion;
   CHECK(setting.mode == BabelfishRowversionMode::Ignore && !setting.serverScope);
@@ -1613,7 +1613,7 @@ void sapIqTypesAndStorage() {
   CHECK(table.definitions.at(1).sapIqCardinality->distinctValues == 40000000);
   CHECK(compiled->source.slice(table.definitions.at(1).sapIqCardinality->origin) == "IQ UNIQUE (40000000)");
   const auto &query = compiled->model.at(compiled->model.roots.back() - 1);
-  CHECK(query.limitSyntax == LimitSyntax::SqlAnywhereTop && query.sqlAnywhereStartAt);
+  CHECK(query.limitSyntax == LimitSyntax::SqlAnywhereTop && query.ext().sqlAnywhereStartAt);
   const auto columnType = [&](std::size_t i) -> const SqlType & {
     return compiled->model.types.get(query.expressions.at(query.projections.at(i).expression).sqlType);
   };

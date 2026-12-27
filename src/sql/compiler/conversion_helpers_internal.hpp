@@ -142,7 +142,7 @@ struct ScriptLexicalHazards {
   bool postgresEscapes = false;
 
   void observe(const ModelStatement &statement, const LanguageOptions &options) {
-    if (const auto &targets = statement.mysqlSetTargets) {
+    if (const auto &targets = statement.ext().mysqlSetTargets) {
       for (std::size_t i = 0; i < targets->size(); ++i) {
         const auto &target = targets->at(i);
         if (target.kind == MySqlSetTargetKind::UserVariable || target.name.size() != 1 ||
@@ -154,7 +154,7 @@ struct ScriptLexicalHazards {
             ? mySqlLexicalModes(expression->value) ^ mySqlLexicalModes(options) : MySqlLexicalHazards;
       }
     }
-    if (const auto &setting = statement.postgresRuntimeSetting) {
+    if (const auto &setting = statement.ext().postgresRuntimeSetting) {
       if (setting->action == PgSettingAction::Show || (options.postgresMajor && options.postgresAtLeast(19))) return;
       if (setting->system) {
         // A reload can activate pending configuration from outside this script.

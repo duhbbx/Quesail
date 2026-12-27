@@ -152,15 +152,15 @@ void tiDbRecovery() {
     const auto parsed = compile(dialect, sql, {}, &catalog, names);
     success(*parsed);
     const auto &statement = parsed->model.front();
-    CHECK(statement.kind == StatementKind::TiDbRecovery && statement.tiDbRecovery->action == action);
+    CHECK(statement.kind == StatementKind::TiDbRecovery && statement.ext().tiDbRecovery->action == action);
     CHECK(statement.transactionEffect == TransactionEffect::ImplicitCommit);
     const auto generated = generateSql(parsed->model, dialect);
     CHECK(generated.ok() && !generateSql(parsed->model, Dialect::MySQL).ok());
     const auto regenerated = compile(dialect, generated.sql, {}, &catalog, names);
     success(*regenerated);
-    CHECK(regenerated->model.front().tiDbRecovery->historicalName == statement.tiDbRecovery->historicalName);
-    CHECK(regenerated->model.front().tiDbRecovery->job == statement.tiDbRecovery->job);
-    CHECK(regenerated->model.front().tiDbRecovery->newName == statement.tiDbRecovery->newName);
+    CHECK(regenerated->model.front().ext().tiDbRecovery->historicalName == statement.ext().tiDbRecovery->historicalName);
+    CHECK(regenerated->model.front().ext().tiDbRecovery->job == statement.ext().tiDbRecovery->job);
+    CHECK(regenerated->model.front().ext().tiDbRecovery->newName == statement.ext().tiDbRecovery->newName);
     const auto formatted = formatSql(dialect, sql);
     CHECK(formatted.ok() && formatted.syntaxSupported);
     CHECK(formatSql(dialect, formatted.sql).sql == formatted.sql);
@@ -1327,8 +1327,8 @@ void tiDbExplainQueries() {
   const auto checked = compile(ti, raw);
   success(*checked);
   const auto &plan = checked->model.front();
-  CHECK(plan.tiDbExplain && plan.tiDbExplain->analyze);
-  CHECK(plan.tiDbExplain->format == TiDbExplainFormat::TiDbJson);
+  CHECK(plan.ext().tiDbExplain && plan.ext().tiDbExplain->analyze);
+  CHECK(plan.ext().tiDbExplain->format == TiDbExplainFormat::TiDbJson);
   CHECK(checked->model.at(plan.source - 1).kind == StatementKind::Select);
   CHECK(dumpAST(*checked).find("\"format\":\"tidb_json\"") != std::string::npos);
   CHECK(dumpModel(*checked).find("\"analyze\":true") != std::string::npos);
@@ -1338,7 +1338,7 @@ void tiDbExplainQueries() {
   CHECK(!generateSql(checked->model, Dialect::MySQL).ok());
   const auto connection = compile(ti, "EXPLAIN FORMAT=BRIEF FOR CONNECTION 18446744073709551615;");
   success(*connection);
-  CHECK(connection->model.front().tiDbExplain->connection == UINT64_MAX);
+  CHECK(connection->model.front().ext().tiDbExplain->connection == UINT64_MAX);
   CHECK(!connection->model.front().source);
   CHECK(generateSql(connection->model, ti).ok());
   CHECK(!compile(ti, "EXPLAIN ANALYZE FOR CONNECTION 7")->syntaxValid);
@@ -1356,8 +1356,8 @@ void tiDbIndexAdvisorCommands() {
   const auto compiled = compile(ti, sql, language);
   success(*compiled);
   const auto &query = compiled->model.front();
-  CHECK(query.kind == StatementKind::TiDbIndexAdvisor && query.tiDbIndexAdvisor);
-  const auto &advisor = *query.tiDbIndexAdvisor;
+  CHECK(query.kind == StatementKind::TiDbIndexAdvisor && query.ext().tiDbIndexAdvisor);
+  const auto &advisor = *query.ext().tiDbIndexAdvisor;
   CHECK(advisor.action == TiDbAdvisorAction::Run && advisor.options.size() == 3);
   CHECK(query.expressions.at(advisor.queryText).value == "SELECT a FROM items WHERE name = 'a;b'");
   CHECK(std::get<std::uint64_t>(advisor.options.front().value) == 2);
@@ -1539,7 +1539,7 @@ void oracleGroupingAll() {
   const auto parsed = compileWith(raw, current);
   success(*parsed);
   const auto &query = parsed->model.front();
-  CHECK(query.groupByAll && query.oracleGroupingKeysResolved && query.groupBy.size() == 2);
+  CHECK(query.groupByAll && query.ext().oracleGroupingKeysResolved && query.groupBy.size() == 2);
   CHECK(query.groupBy.front() == query.projections.front().expression);
   CHECK(has(*compileWith(raw, old), DiagnosticCode::UnsupportedVersion));
   CHECK(!compileWith("SELECT x, COUNT(*) FROM sales GROUP BY ALL,x", current)->ok());
@@ -1552,7 +1552,7 @@ void oracleGroupingAll() {
       {"x, GROUPING(x), COUNT(*)", 1}, {"x, ROW_NUMBER() OVER(ORDER BY x), COUNT(*)", 1}}) {
     const auto statement = compileWith("SELECT " + projection + " FROM sales GROUP BY ALL", current);
     success(*statement);
-    CHECK(statement->model.front().oracleGroupingKeysResolved &&
+    CHECK(statement->model.front().ext().oracleGroupingKeysResolved &&
           statement->model.front().groupBy.size() == keyCount);
   }
 
@@ -1581,12 +1581,12 @@ void oracleGroupingAll() {
   const auto expanded = compileWith(wildcard, current);
   success(*expanded);
   CHECK(expanded->model.front().projections.size() == 3);
-  CHECK(expanded->model.front().oracleGroupingKeysResolved && expanded->model.front().groupBy.size() == 2);
+  CHECK(expanded->model.front().ext().oracleGroupingKeysResolved && expanded->model.front().groupBy.size() == 2);
   CHECK(convertSql(ora, Dialect::PostgreSQL, wildcard, options).ok());
   catalog.tables[0].complete = false;
   const auto unresolved = compileWith(wildcard, current);
   success(*unresolved);
-  CHECK(!unresolved->model.front().oracleGroupingKeysResolved && generateSql(unresolved->model, ora).ok());
+  CHECK(!unresolved->model.front().ext().oracleGroupingKeysResolved && generateSql(unresolved->model, ora).ok());
   CHECK(!convertSql(ora, Dialect::PostgreSQL, wildcard, options).ok());
 }
 
@@ -1615,7 +1615,7 @@ void oracleGroupedWildcards() {
   success(*compileWith(native.sql));
   const auto suspended = compileWith("SELECT * FROM sales JOIN returns USING (key) GROUP BY ALL");
   success(*suspended);
-  CHECK(!suspended->model.front().oracleGroupingKeysResolved);
+  CHECK(!suspended->model.front().ext().oracleGroupingKeysResolved);
   CHECK(!compileWith("SELECT *, COUNT(*) FROM sales GROUP BY ALL")->ok());
   const auto unqualified = compileWith("SELECT * FROM sales GROUP BY ALL");
   success(*unqualified);

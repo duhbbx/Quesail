@@ -248,7 +248,7 @@ std::optional<ModelStatement> ClickHouseParser::dialectStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::ClickHouseSet;
   CstSpanGuard stmtGuard(*this, cst::SyntaxKind::ClickHouseSetStatement, current().range.begin);
-  statement.clickHouseSettings = settingsClause(true);
+  statement.mutExt().clickHouseSettings = settingsClause(true);
   return statement;
 }
 
@@ -259,7 +259,7 @@ void ClickHouseParser::dialectInsertSourcePrefix(ModelStatement &statement) {
     if (!statement.modifiers.empty() ||
         (statement.target && !statement.target->alias.empty()))
       fail("ClickHouse SETTINGS requires a plain INSERT target");
-    statement.clickHouseSettings = settingsClause(false);
+    statement.mutExt().clickHouseSettings = settingsClause(false);
   }
   if (completionNameAhead()) {
     nameCompletionProbe_->clickHouseSourceSlot = true;
@@ -294,7 +294,7 @@ std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
   if (parsedOk) {
     const auto &query = parser->parsed().items.front();
     if (query.kind != StatementKind::Select || query.setOperation || query.valuesQuery ||
-        query.mySqlQueryGroup || query.mysqlSelectInto || !query.rowLocks.empty()) return {};
+        query.ext().mySqlQueryGroup || query.ext().mysqlSelectInto || !query.rowLocks.empty()) return {};
     ClickHouseSelectTail result;
     result.limited = query.limitSyntax != LimitSyntax::None || query.limitBy.has_value();
     auto boundary = sql.size();
@@ -303,13 +303,13 @@ std::optional<ClickHouseSelectTail> clickHouseSelectTail(std::string_view sql) {
       for (const auto &entry : settings.entries)
         if (asciiUpper(entry.name) == "JOIN_USE_NULLS") result.joinUseNulls = true;
     };
-    if (query.clickHouseOutput) {
-      boundary = query.clickHouseOutput->origin.begin;
-      if (query.clickHouseOutput->settings) recordSettings(*query.clickHouseOutput->settings);
+    if (query.ext().clickHouseOutput) {
+      boundary = query.ext().clickHouseOutput->origin.begin;
+      if (query.ext().clickHouseOutput->settings) recordSettings(*query.ext().clickHouseOutput->settings);
     }
-    if (query.clickHouseSettings) {
-      boundary = query.clickHouseSettings->origin.begin;
-      recordSettings(*query.clickHouseSettings);
+    if (query.ext().clickHouseSettings) {
+      boundary = query.ext().clickHouseSettings->origin.begin;
+      recordSettings(*query.ext().clickHouseSettings);
     }
     for (const auto &token : c->tokens) {
       if (token.range.begin >= boundary || token.kind == TokenKind::End) break;
@@ -439,15 +439,15 @@ void ClickHouseParser::queryTail(ModelStatement &query) {
   }
   pagination(query);
   if (at("SETTINGS")) {
-    if (query.clickHouseSettings) fail("duplicate ClickHouse SETTINGS clause");
-    query.clickHouseSettings = settingsClause(false);
+    if (query.ext().clickHouseSettings) fail("duplicate ClickHouse SETTINGS clause");
+    query.mutExt().clickHouseSettings = settingsClause(false);
   } else Parser::lockingRead(query);
 }
 
 void ClickHouseParser::queryOutputTail(ModelStatement &query) {
   // FORMAT operates on the final result, never on an embedded SELECT. The
   // outer output settings remain separate from a SELECT's own settings.
-  if (query.clickHouseSettings && completionNameAhead()) {
+  if (query.ext().clickHouseSettings && completionNameAhead()) {
     nameCompletionProbe_->clickHouseSourceSlot = true;
     nameCompletionProbe_->keywords = {"FORMAT"};
   }
@@ -478,7 +478,7 @@ void ClickHouseParser::queryOutputTail(ModelStatement &query) {
   if (at("SETTINGS")) output->settings = settingsClause(false);
   eatIntoOutfile();
   output->origin.end = previous().range.end;
-  query.clickHouseOutput = std::move(output);
+  query.mutExt().clickHouseOutput = std::move(output);
 }
 
 std::string ClickHouseParser::settingName(SourceRange &origin) {
@@ -510,7 +510,6 @@ ExprId ClickHouseParser::collectionExpression(ExprKind kind) {
   const bool arrayAccess = kind == ExprKind::Subscript || kind == ExprKind::ClickHouseArrayElementOrNull;
   const bool mapProjection = kind == ExprKind::ClickHouseMapProjection;
   const bool fromArrays = kind == ExprKind::ClickHouseMapFromArrays;
-  context_.identifierRanges.push_back(function.range);
   expect("(");
   std::vector<ExprId> arguments;
   if (!at(")")) {

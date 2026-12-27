@@ -26,7 +26,7 @@ ModelStatement Parser::postgresStatisticsStatement() {
     fail("extended statistics require PostgreSQL 10 or later", DiagnosticCode::UnsupportedVersion);
   ModelStatement statement;
   statement.kind = StatementKind::PostgresStatistics;
-  auto &statistics = statement.postgresStatistics.emplace();
+  auto &statistics = statement.mutExt().postgresStatistics.emplace();
   const auto offer = [&](std::initializer_list<std::string_view> choices) {
     if (!nameCompletionProbe_ || current().range.begin != nameCompletionProbe_->offset) return;
     for (auto candidate : choices) nameCompletionProbe_->keywords.emplace_back(candidate);
@@ -175,7 +175,7 @@ ModelStatement Parser::postgresStatisticsStatement() {
 }
 
 void validatePostgresStatistics(Compilation &compilation, const ModelStatement &statement) {
-  const auto &statistics = *statement.postgresStatistics;
+  const auto &statistics = *statement.ext().postgresStatistics;
   if (statistics.action == Action::Target && statistics.target && *statistics.target < -1) {
     compilation.report(DiagnosticCode::InvalidQueryShape, statistics.targetOrigin,
                        "a PostgreSQL statistics target cannot be below -1");

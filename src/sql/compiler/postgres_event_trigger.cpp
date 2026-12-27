@@ -76,7 +76,7 @@ ModelStatement Parser::postgresEventTriggerStatement() {
   ModelStatement statement;
   statement.kind = StatementKind::PostgresEventTrigger;
   auto trigger = std::make_shared<ModelPgEventTrigger>();
-  statement.postgresEventTrigger = trigger;
+  statement.mutExt().postgresEventTrigger = trigger;
   if (eat("CREATE")) trigger->action = Action::Create;
   else if (eat("DROP")) trigger->action = Action::Drop;
   else if (eat("COMMENT")) {

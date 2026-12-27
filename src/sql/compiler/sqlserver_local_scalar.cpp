@@ -95,7 +95,7 @@ ExprId Parser::sqlServerXmlModifyArgument(std::optional<SourceRange> receiver) {
   }
   if (!probe && (method.value != "modify" || (method.kind != TokenKind::Word && method.kind != TokenKind::Identifier)))
     fail("expected the case-sensitive SQL Server XML mutator modify", DiagnosticCode::UnknownRoutine);
-  context_.identifierRanges.push_back(take().range);
+  (void)take();
   expect("(");
   if (at(")")) fail("XML modify requires one argument", DiagnosticCode::RoutineArgumentCount);
   const auto argument = expression();
@@ -135,7 +135,7 @@ ModelStatement Parser::sqlServerScalarStatement() {
       declarations->push_back(std::move(declaration));
       statement.arguments.push_back(eat("=") ? value() : 0);
     } while (eat(","));
-    statement.sqlServerScalarDeclarations = std::move(declarations);
+    statement.mutExt().sqlServerScalarDeclarations = std::move(declarations);
   } else {
     expect("SET");
     statement.kind = StatementKind::SqlServerAssignScalar;
@@ -144,10 +144,10 @@ ModelStatement Parser::sqlServerScalarStatement() {
       ModelSqlServerScalarAssignment assignment;
       assignment.variable = std::move(variable);
       assignment.operation = SqlServerScalarOperator::XmlModify;
-      statement.sqlServerScalarAssignment = std::make_shared<const ModelSqlServerScalarAssignment>(std::move(assignment));
+      statement.mutExt().sqlServerScalarAssignment = std::make_shared<const ModelSqlServerScalarAssignment>(std::move(assignment));
       statement.arguments.push_back(sqlServerXmlModifyArgument());
     } else {
-      statement.sqlServerScalarAssignment = sqlServerScalarAssignment();
+      statement.mutExt().sqlServerScalarAssignment = sqlServerScalarAssignment();
       statement.arguments.push_back(value());
     }
   }

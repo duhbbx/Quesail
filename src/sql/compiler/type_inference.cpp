@@ -27,7 +27,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
     else if (e.dialectOrEmpty().couchbaseName && e.dialectOrEmpty().couchbaseName->kind == CouchbaseNameBinding::Kind::Variable &&
              e.name.size() == 1) {
       const auto &binding = *e.dialectOrEmpty().couchbaseName;
-      const auto &declaration = c.model.queries.at(binding.scope - 1).couchbaseBindings.at(binding.index);
+      const auto &declaration = c.model.queries.at(binding.scope - 1).ext().couchbaseBindings.at(binding.index);
       if (declaration.kind == CouchbaseBindingKind::GroupRows) {
         type.flavor = "json-array";
         type.arrayDimensions = 1;
@@ -148,7 +148,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       const auto &table = owner.tables.at(row.table);
       if (const auto &unnest = table.googleSqlUnnest) {
         type = googleSqlUnnestElement(owner, *unnest, depth);
-      } else if (table.query && c.model.queries.at(table.query - 1).googleSqlValueTable) {
+      } else if (table.query && c.model.queries.at(table.query - 1).ext().googleSqlValueTable) {
         type = googleSqlValueType(c.model.queries.at(table.query - 1), depth + 1);
         if (nullableTables.at(row.scope - 1).at(row.table)) type.nullability = Nullability::Nullable;
       } else {
@@ -162,7 +162,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       type=common(columns);type.nullability=Nullability::Unknown;
     } else switch(e.kind) {
     case ExprKind::Null:
-      type = q.h2ActiveMode == SqlExtension::H2Oracle
+      type = q.ext().h2ActiveMode == SqlExtension::H2Oracle
           ? categoryType(ValueType::Null, Nullability::Nullable) : categoryType(ValueType::Null);
       break;
     case ExprKind::MariaDbTriggerPredicate:
@@ -444,7 +444,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
                    "ClickHouse LIMIT and OFFSET require integer parameters");
         break;
       }
-      if (q.vitessSequence && q.vitessSequence->count == id) {
+      if (q.ext().vitessSequence && q.ext().vitessSequence->count == id) {
         type.family = TypeFamily::Integer;
         type.bits = 64;
         type.unsignedInteger = false;
@@ -452,7 +452,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       }
       if ((dialectTypeTraits(c.dialect).preservesTypedLiteralSqlType || dialectTypeTraits(DialectProfile{c.dialect, c.options.extension}).isTimesTenFamily) && e.sqlType)
         type = c.model.types.get(e.sqlType);
-      if (dialectTypeTraits(c.dialect).sqliteAffinityTyping && q.sqliteMaintenance && q.sqliteMaintenance->filename == id)
+      if (dialectTypeTraits(c.dialect).sqliteAffinityTyping && q.ext().sqliteMaintenance && q.ext().sqliteMaintenance->filename == id)
         type = categoryType(ValueType::String);
       if (e.sqlServerOrEmpty().scalar && q.context.sqlServerScalars &&
           *e.sqlServerOrEmpty().scalar < q.context.sqlServerScalars->size()) {
@@ -922,7 +922,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type.nullability = Nullability::NotNull;
         break;
       }
-      type = e.query && c.model.queries.at(e.query - 1).googleSqlValueTable
+      type = e.query && c.model.queries.at(e.query - 1).ext().googleSqlValueTable
           ? googleSqlValueType(c.model.queries.at(e.query - 1), depth + 1)
           : projected(e.query, 0, depth + 1);
       type.nullability = Nullability::Nullable;
@@ -1103,7 +1103,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           break;
         }
       }
-      if (q.h2ActiveMode == SqlExtension::H2Oracle && e.value == "CONCAT" &&
+      if (q.ext().h2ActiveMode == SqlExtension::H2Oracle && e.value == "CONCAT" &&
           !a.arrayDimensions && !b.arrayDimensions && a.family != TypeFamily::Unknown && b.family != TypeFamily::Unknown) {
         using Family = TypeFamily;
         const auto binary = [](const SqlType &value) {
@@ -1261,7 +1261,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
           break;
         }
       }
-      if (q.h2ActiveMode && supportsH2ModeFeature(*q.h2ActiveMode, H2ModeFeature::TextPlus) && e.value == "+" &&
+      if (q.ext().h2ActiveMode && supportsH2ModeFeature(*q.ext().h2ActiveMode, H2ModeFeature::TextPlus) && e.value == "+" &&
           !a.arrayDimensions && !b.arrayDimensions) {
         const auto text = [](const SqlType &value) {
           return value.family == TypeFamily::Character || value.family == TypeFamily::VarCharacter ||
@@ -1553,7 +1553,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
       }
       if (e.query) {
         const auto &nested = c.model.queries.at(e.query - 1);
-        type = nested.googleSqlValueTable ? googleSqlValueType(nested, depth + 1) :
+        type = nested.ext().googleSqlValueTable ? googleSqlValueType(nested, depth + 1) :
             commonResult({projected(e.query, 0, depth + 1)});
         if (dialectTypeTraits(c.dialect).hasGoogleSqlTypeSystem && type.arrayDimensions) {
           c.report(DiagnosticCode::InvalidQueryShape, e.origin, "GoogleSQL ARRAY subqueries cannot produce nested arrays");
@@ -1916,7 +1916,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
             for (auto id : {portion->from, portion->to})
               if (q.expressions.at(id).kind == ExprKind::Parameter) q.expressions.at(id).sqlType = intern(timestamp);
           };
-          seed(q.db2BusinessPortion);
+          seed(q.ext().db2BusinessPortion);
           for (const auto &clause : q.mergeClauses) seed(clause.db2BusinessPortion);
         }
       }
@@ -2040,7 +2040,7 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
       for (std::size_t idx = startBinding; idx < bindingOrder.size(); ++idx) {
         const auto query = bindingOrder[idx];
         const auto &q = c.model.queries.at(query - 1);
-        for (const auto &binding : q.couchbaseBindings)
+        for (const auto &binding : q.ext().couchbaseBindings)
           if (binding.value) expression(q.id, binding.value, 0);
         for (ExprId id = 1; id < q.expressions.size(); ++id) expression(q.id,id,0);
       }
@@ -2161,10 +2161,10 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
     if (dialectTypeTraits(c.dialect).hasGoogleSqlTypeSystem)
       for (std::size_t qi = startQuery; qi < c.model.queries.size(); ++qi) {
         auto &q = c.model.queries[qi];
-        if (q.googleSqlValueTable) {
-          auto output = std::make_shared<ModelGoogleSqlValueTable>(*q.googleSqlValueTable);
+        if (q.ext().googleSqlValueTable) {
+          auto output = std::make_shared<ModelGoogleSqlValueTable>(*q.ext().googleSqlValueTable);
           output->rowType = intern(googleSqlValueType(q, 0));
-          q.googleSqlValueTable = std::move(output);
+          q.mutExt().googleSqlValueTable = std::move(output);
         }
         for (std::size_t index = 0; index < q.tables.size(); ++index) {
           auto &table = q.tables[index];
@@ -2476,9 +2476,9 @@ void inferSqlTypes(Compilation &compilation, const std::vector<QueryId> &binding
   for (std::size_t qi = startQuery; qi < compilation.model.queries.size(); ++qi) {
     const auto &query = compilation.model.queries[qi];
     checkStop(compilation);
-    if (!query.trinoSession || query.trinoSession->action != TrinoSessionAction::SetTimeZone ||
-        !query.trinoSession->value) continue;
-    const auto &value = query.expressions.at(query.trinoSession->value);
+    if (!query.ext().trinoSession || query.ext().trinoSession->action != TrinoSessionAction::SetTimeZone ||
+        !query.ext().trinoSession->value) continue;
+    const auto &value = query.expressions.at(query.ext().trinoSession->value);
     const auto &type = compilation.model.types.get(value.sqlType);
     const bool dayTime = type.family == TypeFamily::Interval && type.intervalLeading != IntervalField::Year &&
                          type.intervalLeading != IntervalField::Month;

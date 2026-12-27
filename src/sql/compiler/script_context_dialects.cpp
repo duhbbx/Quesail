@@ -591,7 +591,7 @@ std::optional<Diagnostic> ScriptContext::Impl::observeCqlKeyspace(const ModelSta
 }
 
 std::optional<Diagnostic> ScriptContext::Impl::observeDb2zStorage(const ModelStatement &query) {
-  const auto &command = *query.db2zStorage;
+  const auto &command = *query.ext().db2zStorage;
   const auto *space = std::get_if<Db2zTableSpaceOptions>(&command.options);
   const bool dropDatabase = query.kind == StatementKind::Drop && std::holds_alternative<Db2zDatabaseOptions>(command.options);
   const bool dropSpace = query.kind == StatementKind::Drop && space;

@@ -377,7 +377,7 @@ ModelStatement Parser::statement(bool nested) {
     }
   };
   auto s = parseBody();
-  if (!ctes.empty() && s.vitessSequence)
+  if (!ctes.empty() && s.ext().vitessSequence)
     fail("Vitess SELECT NEXT cannot follow WITH");
   if (!ctes.empty() && s.kind == StatementKind::Insert && dmlGrammar().mysql)
     fail("MySQL INSERT places WITH before its source SELECT",
@@ -398,11 +398,11 @@ ModelStatement Parser::statement(bool nested) {
   if (recursive && s.kind == StatementKind::Merge && syn.isPostgres)
     fail("PostgreSQL MERGE does not allow WITH RECURSIVE", DiagnosticCode::InvalidQueryShape);
   if (!ctes.empty() || !scalars.empty()) {
-    if (!s.ctes.empty() || !s.clickHouseScalars.empty())
+    if (!s.ctes.empty() || !s.ext().clickHouseScalars.empty())
       fail("nested WITH scopes require a separate wrapper",
            DiagnosticCode::UnsupportedSyntax);
     s.ctes = std::move(ctes);
-    s.clickHouseScalars = std::move(scalars);
+    s.mutExt().clickHouseScalars = std::move(scalars);
     s.recursiveWith = recursive;
   }
   s.origin = {begin, previous().range.end};
@@ -424,7 +424,6 @@ RoleAccount Parser::mySqlRoleAccount(bool allowCurrentUser) {
     if (at("CURRENT_USER") || (!nameToken() && current().kind != TokenKind::String))
       fail("expected a MySQL account name or a quoted account part");
     auto token = take();
-    if (token.kind != TokenKind::String) context_.identifierRanges.push_back(token.range);
     return token.value;
   };
   if (allowCurrentUser && eat("CURRENT_USER")) {
@@ -480,7 +479,7 @@ ModelStatement Parser::defaultCallStatement() {
   CstSpanGuard callGuard(*this, cst::SyntaxKind::CallStatement, previous().range.begin);
   const auto routineName = referencedName(NameCompletionKind::Procedure); s.routine = canon(routineName);
   if (syn.isNativeOracle && at("@")) {
-    s.oracleRoutineLink = oracleRemoteInvocation(routineName, s.arguments, true);
+    s.mutExt().oracleRoutineLink = oracleRemoteInvocation(routineName, s.arguments, true);
     return s;
   }
   if (!(syn.isMySqlOrMariaDb || syn.isDb2) || at("(")) {
@@ -819,7 +818,7 @@ void Parser::returning(ModelStatement &s) {
   if (eat(g.output ? "OUTPUT" : "RETURNING") || (nativeOracle && eat("RETURN"))) {
     CstSpanGuard returningGuard(*this, cst::SyntaxKind::ReturningClause, previous().range.begin);
     if (g.returningNothing && at("NOTHING")) {
-      s.cockroachReturningNothing = SourceRange{previous().range.begin, take().range.end};
+      s.mutExt().cockroachReturningNothing = SourceRange{previous().range.begin, take().range.end};
       return;
     }
     struct RestoreOutputScope {
@@ -856,7 +855,7 @@ void Parser::returning(ModelStatement &s) {
     if (postgresReturning_ && !context_.options.postgresAtLeast(18) && at("WITH"))
       fail("RETURNING WITH requires PostgreSQL 18 or later", DiagnosticCode::UnsupportedVersion);
     if (postgresReturning_) {
-      auto &output = s.postgresReturning.emplace();
+      auto &output = s.mutExt().postgresReturning.emplace();
       output.origin.begin = start;
       if (eat("WITH")) {
         expect("(");
@@ -877,11 +876,11 @@ void Parser::returning(ModelStatement &s) {
     projections(s.returning);
     oracleReturning_ = restore.oldOracle;
     if (mariaDb && at("INTO")) fail("MariaDB RETURNING does not accept INTO");
-    if (s.postgresReturning) s.postgresReturning->origin.end = previous().range.end;
-    if (syn.isFirebird && (s.kind == StatementKind::Update || s.firebirdUpsert))
-      s.firebirdReturning = SourceRange{start, previous().range.end};
+    if (s.ext().postgresReturning) s.mutExt().postgresReturning->origin.end = previous().range.end;
+    if (syn.isFirebird && (s.kind == StatementKind::Update || s.ext().firebirdUpsert))
+      s.mutExt().firebirdReturning = SourceRange{start, previous().range.end};
     if (g.output && eat("INTO")) {
-      auto &sink=s.outputInto.emplace();
+      auto &sink=s.mutExt().outputInto.emplace();
       sink.origin.begin=start;
       sink.projections.swap(s.returning);
       sink.tableOrigin.begin=current().range.begin;
@@ -914,9 +913,9 @@ void Parser::returning(ModelStatement &s) {
       const bool plSql = nativeOracle && context_.names.oraclePlSql;
       if (plSql && completionNameAhead())
         nameCompletionProbe_->keywords = {"INTO", "BULK COLLECT INTO"};
-      s.oracleBulkReturning = plSql && eat("BULK");
+      s.mutExt().oracleBulkReturning = plSql && eat("BULK");
       if (plSql) {
-        oracleOutputTargets(s.returningInto, s.oracleBulkReturning);
+        oracleOutputTargets(s.returningInto, s.ext().oracleBulkReturning);
       } else {
         expect("INTO");
         do {
@@ -962,7 +961,7 @@ void Parser::orderBy(ModelStatement &s) {
     if ((context_.options.extension == SqlExtension::FabricWarehouse || context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::ClickHouse || dialectParserTraits(context_.dialect).hasSparkSqlSignedLiterals || syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer) && s.kind == StatementKind::Select) {
       if (!syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isSqlServer && completionNameAhead()) nameCompletionProbe_->expressionKeywords.push_back("ALL");
       if (eat("ALL")) {
-        auto &all = s.fabricWarehouseOrderAll.emplace();
+        auto &all = s.mutExt().fabricWarehouseOrderAll.emplace();
         if (eat("ASC")) all.descending = false; else if (eat("DESC")) all.descending = true;
         if (eat("NULLS")) { if (!eat("FIRST")) expect("LAST"); }
         all.origin = {begin, previous().range.end};
@@ -1022,7 +1021,7 @@ void Parser::dmlTail(ModelStatement &s, bool allowLimit) {
       if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset)
         nameCompletionProbe_->keywords = {"OF"};
       expect("OF");
-      auto &clause = s.currentOf.emplace();
+      auto &clause = s.mutExt().currentOf.emplace();
       using Kind = CursorReferenceKind;
       if (nameCompletionProbe_ && current().range.begin == nameCompletionProbe_->offset) {
         nameCompletionProbe_->cursorName = true;
@@ -1354,14 +1353,14 @@ ModelStatement Parser::insert(InsertVerb verb) {
   } else {
     expect(cockroachUpsert ? "UPSERT" : replaceExisting ? "REPLACE" : "INSERT");
   }
-  if (cockroachUpsert) s.cockroachUpsert = previous().range;
+  if (cockroachUpsert) s.mutExt().cockroachUpsert = previous().range;
   if (syn.isOracle && (at("ALL") || at("FIRST") || at("WHEN")))
     return oracleMultiInsert();
   const auto g = dmlGrammar();
   if (g.mysql) {
     if ((syn.isNativeMySql || syn.isMariaDb) &&
         eat("DELAYED"))
-      s.mySqlDelayed = previous().range;
+      s.mutExt().mySqlDelayed = previous().range;
     else if (eat("LOW_PRIORITY"))
       s.modifiers.push_back("LOW_PRIORITY");
     else if ((!replaceExisting || syn.isTiDb) && eat("HIGH_PRIORITY"))
@@ -1585,7 +1584,7 @@ ModelStatement Parser::defaultUpdate() {
   if (syn.isCorePostgres &&
       at("FOR") && at("PORTION", 1))
     fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
-  s.db2BusinessPortion = db2WritePortion();
+  s.mutExt().db2BusinessPortion = db2WritePortion();
   expect("SET");
   const bool oracle = syn.isOracle;
   {
@@ -1667,7 +1666,7 @@ ModelStatement Parser::deleteStatement() {
     if (syn.isCorePostgres &&
         at("FOR") && at("PORTION", 1))
       fail("PostgreSQL does not support FOR PORTION OF in released versions", DiagnosticCode::UnsupportedSyntax);
-    s.db2BusinessPortion = db2WritePortion();
+    s.mutExt().db2BusinessPortion = db2WritePortion();
     const auto oracleDirect = featureStatus(context_.dialect, context_.options, SqlFeature::OracleDirectDelete);
     if (oracleDirect == FeatureStatus::Available && nameCompletionProbe_ &&
         (completionNameAhead() || (!s.target->alias.empty() && s.target->aliasOrigin.begin == nameCompletionProbe_->offset))) {

@@ -257,8 +257,8 @@ class RoutineEmitter {
     if (node.code.empty() || target == ast().dialect) return;
     const bool sourceMySql = dialectRoutineTraits(ast().dialect).isMySqlFamilyEngine;
     auto &q = node.code.queries.at(node.code.roots.at(0) - 1);
-    if (q.mysqlSelectInto) {
-      const auto &into = *q.mysqlSelectInto;
+    if (q.ext().mysqlSelectInto) {
+      const auto &into = *q.ext().mysqlSelectInto;
       if (q.setOperation || q.valuesQuery || q.tableQuery != TableQuerySyntax::None ||
           !q.rowLocks.empty() || into.targets.size() != q.projections.size() ||
           std::any_of(into.targets.begin(), into.targets.end(),
@@ -270,7 +270,7 @@ class RoutineEmitter {
       for (const auto &destination : into.targets)
         assignment.targets.push_back(destination.localSymbol);
       q.selectInto = std::move(assignment);
-      q.mysqlSelectInto.reset();
+      q.mutExt().mysqlSelectInto.reset();
     }
     if (!q.selectInto || (sourceMySql && mysql())) return;
     if (q.selectInto->recordTarget || !q.selectInto->fields.empty())
@@ -595,7 +595,7 @@ class RoutineEmitter {
             // RETURNING INTO destinations also bind outside the row scope.
             proceduralScope.resize(q.expressions.size());
             auto pending = q.returningInto;
-            pending.insert(pending.end(), q.oracleBulkSelectInto.begin(), q.oracleBulkSelectInto.end());
+            pending.insert(pending.end(), q.ext().oracleBulkSelectInto.begin(), q.ext().oracleBulkSelectInto.end());
             if (q.kind == StatementKind::Insert && q.insertSource == InsertSource::Values)
               for (const auto &row : q.rows) pending.insert(pending.end(), row.begin(), row.end());
             while (!pending.empty()) {
@@ -624,7 +624,7 @@ class RoutineEmitter {
           !node.syntax.discardRows && !node.code.roots.empty() &&
           node.code.queries.at(node.code.roots.front() - 1).kind ==
               StatementKind::Select &&
-          !node.code.queries.at(node.code.roots.front() - 1).mysqlSelectInto &&
+          !node.code.queries.at(node.code.roots.front() - 1).ext().mysqlSelectInto &&
           !(ast().extension == SqlExtension::Dameng && targetProfile().extension == SqlExtension::Dameng) &&
           (pg() || oracle()))
         fail(node.syntax.origin,

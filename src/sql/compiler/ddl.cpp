@@ -1494,7 +1494,6 @@ void Parser::dropDdl(ModelDdl &d) {
         auto view = std::make_shared<OlapViewOptions<std::string>>();
         view->action = StarRocksViewAction::ForceDrop;
         view->actionOrigin = previous().range;
-        context_.ddlOptionKeywords.push_back(view->actionOrigin);
         d.olap.emplace().view = std::move(view);
       }
     }

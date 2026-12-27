@@ -78,8 +78,8 @@ PgRoleSetting Parser::postgresStoredSetting() {
   }
   if (!at("SET") && !at("RESET")) fail("expected SET or RESET for a PostgreSQL persisted default");
   auto setting = sessionStatement();
-  if (setting.postgresSearchPath) return *setting.postgresSearchPath;
-  if (setting.postgresRuntimeSetting) return *setting.postgresRuntimeSetting;
+  if (setting.ext().postgresSearchPath) return *setting.ext().postgresSearchPath;
+  if (setting.ext().postgresRuntimeSetting) return *setting.ext().postgresRuntimeSetting;
   fail("invalid PostgreSQL persisted default");
 }
 
@@ -308,7 +308,7 @@ void Parser::postgresSchemaElements(ModelPgNamespace &ns, const ModelDdl &ddl) {
     ModelStatement element;
     if (at("GRANT")) {
       element = privilegeStatement();
-      if (!element.postgresPrivilege || !element.postgresPrivilege->objectKind)
+      if (!element.ext().postgresPrivilege || !element.ext().postgresPrivilege->objectKind)
         fail("a PostgreSQL schema element can grant object privileges only");
     } else {
       std::size_t item = at("OR", 1) && at("REPLACE", 2) ? 3 : 1;

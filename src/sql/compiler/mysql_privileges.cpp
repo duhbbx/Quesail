@@ -47,7 +47,7 @@ ModelStatement MySQLParser::privilegeStatement() {
   if (!revoke) expect("GRANT");
   statement.kind = revoke ? StatementKind::Revoke : StatementKind::Grant;
   auto grant = std::make_shared<Model>();
-  statement.mySqlPrivilege = grant;
+  statement.mutExt().mySqlPrivilege = grant;
   const auto requireVersion = [&](int major, int minor, int patch, const char *message) {
     if (context_.options.mySqlAtLeast(major, minor, patch)) return;
     if (analysisDiagnostics_.size() < std::max<std::size_t>(1, context_.options.limits.diagnostics))
@@ -214,7 +214,7 @@ std::shared_ptr<const Model> lowerMySqlPrivilege(const Compilation &, const Mode
 }
 
 void validateMySqlPrivilege(Compilation &compilation, const ModelStatement &statement, const CatalogSnapshot *catalog) {
-  const auto &grant = *statement.mySqlPrivilege;
+  const auto &grant = *statement.ext().mySqlPrivilege;
   if (grant.form != Form::Objects) return;
   const auto issue = [&](SourceRange origin, std::string message) {
     compilation.report(DiagnosticCode::InvalidQueryShape, origin, std::move(message));

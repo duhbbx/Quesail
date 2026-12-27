@@ -79,7 +79,7 @@ void Parser::clickHouseInterpolate(ModelStatement &statement) {
   interpolation->origin.end = previous().range.end;
   if (cstRecorder_ && interpolation->origin.end > interpolation->origin.begin)
     cstRecorder_->recordSpan(cst::SyntaxKind::ClickHouseInterpolateClause, interpolation->origin);
-  statement.clickHouseInterpolation = std::move(interpolation);
+  statement.mutExt().clickHouseInterpolation = std::move(interpolation);
 }
 
 namespace {
@@ -142,7 +142,7 @@ void validateClickHouseFill(Compilation &compilation, const ModelStatement &quer
   std::set<std::tuple<QueryId, std::size_t, std::size_t>> filledBindings;
   for (const auto &order : query.orderBy) {
     if (!order.clickHouseFill) continue;
-    if (query.clickHouseInterpolation) {
+    if (query.ext().clickHouseInterpolation) {
       const auto id = aliasTarget(query, order.expression);
       const auto &key = query.expressions.at(id);
       filledExpressions.insert(id);
@@ -186,9 +186,9 @@ void validateClickHouseFill(Compilation &compilation, const ModelStatement &quer
         error(bound, "WITH FILL bounds require numeric or temporal expressions");
     }
   }
-  if (!query.clickHouseInterpolation) return;
+  if (!query.ext().clickHouseInterpolation) return;
   std::set<std::vector<std::string>> targets;
-  for (const auto &item : query.clickHouseInterpolation->items) {
+  for (const auto &item : query.ext().clickHouseInterpolation->items) {
     checkStop(compilation);
     if (!targets.insert(query.expressions.at(item.target).name).second)
       error(item.target, "INTERPOLATE target appears more than once");

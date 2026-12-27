@@ -118,7 +118,7 @@ void CubridParser::selectAfterBody(ModelStatement &query) { indexHints(query); }
 
 void CubridParser::indexHints(ModelStatement &query) {
   if (!eat("USING")) return;
-  auto &hints = query.cubridIndexHints.emplace();
+  auto &hints = query.mutExt().cubridIndexHints.emplace();
   hints.origin.begin = previous().range.begin;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::IndexHintClause, hints.origin.begin);
   expect("INDEX");
@@ -214,8 +214,8 @@ void CubridParser::orderFilter(ModelStatement &statement) {
   if (statement.orderBy.empty() || !at("FOR") || at("UPDATE", 1)) return;
   CstSpanGuard clauseGuard(*this, cst::SyntaxKind::DialectClause, current().range.begin);
   expect("FOR");
-  statement.cubridOrderFilter = expression();
-  requireScalar(statement.cubridOrderFilter);
+  statement.mutExt().cubridOrderFilter = expression();
+  requireScalar(statement.ext().cubridOrderFilter);
 }
 
 void CubridParser::queryTail(ModelStatement &query) {

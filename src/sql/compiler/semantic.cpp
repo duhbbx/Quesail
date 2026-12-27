@@ -706,8 +706,8 @@ class Semantics {
         value(p.expression);
     for (const auto &p : q.returning)
       value(p.expression);
-    if (q.outputInto)
-      for (const auto &p:q.outputInto->projections) value(p.expression);
+    if (q.ext().outputInto)
+      for (const auto &p:q.ext().outputInto->projections) value(p.expression);
     for (const auto &row : q.rows)
       for (auto id : row)
         value(id);
@@ -801,13 +801,13 @@ class Semantics {
       condition(q, clause.deleteWhere);
     }
     condition(q, q.where);
-    if (q.dorisIndexPolicy)
-      detail::validateDorisPolicy(c, *q.dorisIndexPolicy, q.kind == StatementKind::DorisDropIndexPolicy);
+    if (q.ext().dorisIndexPolicy)
+      detail::validateDorisPolicy(c, *q.ext().dorisIndexPolicy, q.kind == StatementKind::DorisDropIndexPolicy);
     if (q.inspection && q.inspection->kind == InspectionKind::DorisIndexBuildJobs)
       validateDorisBuildListing(q);
     if (q.rowPolicy) condition(q, q.rowPolicy->check);
-    if (q.oracleMultiInsert)
-      for (const auto &branch : q.oracleMultiInsert->branches)
+    if (q.ext().oracleMultiInsert)
+      for (const auto &branch : q.ext().oracleMultiInsert->branches)
         condition(q, branch.condition);
     if (q.hierarchy) {
       if (dialectSemanticTraits(c.dialect).isExasol) {
@@ -2088,14 +2088,14 @@ public:
     }
   }
   void sqlServerCursorColumns(const ModelSelect &command) {
-    if (!command.sqlServerCursor || !command.source ||
-        command.sqlServerCursor->updateColumns.empty()) return;
+    if (!command.ext().sqlServerCursor || !command.source ||
+        command.ext().sqlServerCursor->updateColumns.empty()) return;
     const auto &source = c.model.at(command.source - 1);
     if (source.tables.empty() || !source.catalogChecked ||
         std::any_of(source.tables.begin(), source.tables.end(), [](const auto &table) {
           return table.query || !table.definition || !table.definition->complete;
         })) return;
-    const auto &cursor = *command.sqlServerCursor;
+    const auto &cursor = *command.ext().sqlServerCursor;
     for (std::size_t i = 0; i < cursor.updateColumns.size(); ++i) {
       const auto &name = cursor.updateColumns[i];
       const auto matches = [&](const auto &table) {
@@ -2203,11 +2203,11 @@ public:
           for (const auto id : {fill->from, fill->to, fill->step, fill->staleness})
             walk(q, id, false, false);
       }
-      if (q.clickHouseInterpolation)
-        for (const auto &item : q.clickHouseInterpolation->items)
+      if (q.ext().clickHouseInterpolation)
+        for (const auto &item : q.ext().clickHouseInterpolation->items)
           walk(q, item.expression, false, false);
-      if (q.oracleErrorLogging && q.oracleErrorLogging->tag) {
-        const auto tag = q.oracleErrorLogging->tag;
+      if (q.ext().oracleErrorLogging && q.ext().oracleErrorLogging->tag) {
+        const auto tag = q.ext().oracleErrorLogging->tag;
         walk(q, tag, false, false);
         if (expr(q, tag).kind == ExprKind::Row)
           report(expr(q, tag), "LOG ERRORS requires a scalar statement tag");
@@ -2225,8 +2225,8 @@ public:
       walk(q, q.where, false, false);
       if (q.rowPolicy) walk(q, q.rowPolicy->check, false, false);
       walk(q, q.prewhere, false, false);
-      if (q.exasolSkyline) {
-        for (const auto &term : q.exasolSkyline->terms) {
+      if (q.ext().exasolSkyline) {
+        for (const auto &term : q.ext().exasolSkyline->terms) {
           if (!term.expression) continue;
           const auto &value = expr(q, term.expression);
           const bool boolean = value.type == ValueType::Boolean;
@@ -2240,15 +2240,15 @@ public:
                 : "Exasol HIGH and LOW require a numeric or Boolean expression");
           walk(q, term.expression, true, true);
         }
-        for (const auto key : q.exasolSkyline->partitionBy) {
+        for (const auto key : q.ext().exasolSkyline->partitionBy) {
           if (expr(q, key).kind == ExprKind::Row)
             report(expr(q, key), "Exasol preference partitions require scalar expressions");
           walk(q, key, true, true);
         }
       }
       walk(q, q.qualify, true, true);
-      if (q.sqliteMaintenance && q.sqliteMaintenance->filename) {
-        const auto id = q.sqliteMaintenance->filename;
+      if (q.ext().sqliteMaintenance && q.ext().sqliteMaintenance->filename) {
+        const auto id = q.ext().sqliteMaintenance->filename;
         const auto &filename = expr(q, id);
         const auto nonTextCast = [&] {
           if (filename.kind != ExprKind::Cast || !filename.castType) return false;
@@ -2293,7 +2293,7 @@ public:
         }
       }
       walk(q, q.having, false, true);
-      for (const auto &binding : q.couchbaseBindings) {
+      for (const auto &binding : q.ext().couchbaseBindings) {
         if (binding.kind == CouchbaseBindingKind::Let)
           walk(q, binding.value, false, false);
         else if (binding.kind == CouchbaseBindingKind::Letting)
@@ -2305,15 +2305,15 @@ public:
         walk(q, r.condition, false, false);
       if (q.target && q.target->couchbaseSource)
         walk(q, q.target->couchbaseSource->keys, false, false);
-      for (const auto &term : q.couchbaseUpdates) {
+      for (const auto &term : q.ext().couchbaseUpdates) {
         walk(q, term.target, false, false);
         walk(q, term.value, false, false);
         walk(q, term.when, false, false);
         for (const auto &iterator : term.iterators)
           walk(q, iterator.input, false, false);
       }
-      if (q.couchbaseInsert) {
-        const auto &insert = *q.couchbaseInsert;
+      if (q.ext().couchbaseInsert) {
+        const auto &insert = *q.ext().couchbaseInsert;
         for (const auto value : {insert.key, insert.value, insert.options})
           walk(q, value, false, false);
       }
@@ -2400,13 +2400,13 @@ public:
       else
         for (const auto &p : q.returning)
           walk(q,p.expression,false,false,dialectSemanticTraits(c.dialect).isSqlServer?"SQL Server OUTPUT":"");
-      if (q.outputInto)
-        for (const auto &p:q.outputInto->projections)
+      if (q.ext().outputInto)
+        for (const auto &p:q.ext().outputInto->projections)
           walk(q,p.expression,false,false,"SQL Server OUTPUT");
       schemaExpressions(q);
       if (c.options.extension == SqlExtension::YugabyteDb) validateYugabyteTableLayout(c, q);
-      if (q.sqlServerCreateStatistics && q.sqlServerCreateStatistics->filter) {
-        const auto filter = q.sqlServerCreateStatistics->filter;
+      if (q.ext().sqlServerCreateStatistics && q.ext().sqlServerCreateStatistics->filter) {
+        const auto filter = q.ext().sqlServerCreateStatistics->filter;
         walk(q, filter, false, false, "statistics filter");
         std::vector<ExprId> predicates{filter};
         while (!predicates.empty()) {
@@ -2421,8 +2421,8 @@ public:
             report(expr(q, term.operands[1]), "statistics filters use IS NULL or IS NOT NULL to compare to NULL");
         }
       }
-      if (q.postgresStatistics)
-        for (const auto &element : q.postgresStatistics->elements)
+      if (q.ext().postgresStatistics)
+        for (const auto &element : q.ext().postgresStatistics->elements)
           walk(q, element.expression, false, false, "statistics expressions");
       mysqlAutoIncrement(q);
       viewDefinition(q);

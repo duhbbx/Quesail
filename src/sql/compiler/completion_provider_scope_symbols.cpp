@@ -314,8 +314,8 @@ const std::vector<MySqlSetTarget> *Completer::mySqlSetAtCursor() {
     for (const auto rootId : parsed->model.roots) {
       stop();
       const auto &statement = parsed->model.at(rootId - 1);
-      if (statement.mysqlSetTargets && statement.origin.begin <= at && at < statement.origin.end)
-        return statement.mysqlSetTargets.get();
+      if (statement.ext().mysqlSetTargets && statement.origin.begin <= at && at < statement.origin.end)
+        return statement.ext().mysqlSetTargets.get();
     }
     return nullptr;
   }

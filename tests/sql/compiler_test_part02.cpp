@@ -70,8 +70,8 @@ void sapAseProfile() {
   const auto &top = compiled->model.at(roots.at(3) - 1);
   CHECK(top.context.sqlServerQuotedIdentifier.value_or(false));
   CHECK(top.limitSyntax == LimitSyntax::Top && top.expressions.at(top.limit).value == "4294967295");
-  CHECK(top.sapAseIsolation && top.sapAseIsolation->level == 2 && !top.sapAseIsolation->numeric);
-  CHECK(compiled->source.slice(top.sapAseIsolation->origin) == "AT ISOLATION REPEATABLE READ");
+  CHECK(top.ext().sapAseIsolation && top.ext().sapAseIsolation->level == 2 && !top.ext().sapAseIsolation->numeric);
+  CHECK(compiled->source.slice(top.ext().sapAseIsolation->origin) == "AT ISOLATION REPEATABLE READ");
   const auto &paged = compiled->model.at(roots.at(4) - 1);
   CHECK(paged.limitSyntax == LimitSyntax::SapAseRows);
   CHECK(paged.expressions.at(paged.limit).value == "5" && paged.expressions.at(paged.offset).value == "2");
@@ -350,7 +350,7 @@ void googleSqlValueSources() {
       "ARRAY(SELECT AS STRUCT 1 AS id UNION ALL SELECT AS STRUCT 2.5 AS renamed);", options);
   success(*values);
   const auto &array = projection(*values, 0);
-  const auto &schema = *values->model.at(array.query - 1).googleSqlValueTable;
+  const auto &schema = *values->model.at(array.query - 1).ext().googleSqlValueTable;
   CHECK(schema.syntax.mode == GoogleSqlSelectAs::Struct && schema.fields.size() == 3);
   CHECK(schema.fields[0].bindings.size() == 1 && schema.fields[2].expression);
   CHECK(values->source.slice(schema.syntax.origin) == "AS STRUCT");
@@ -721,7 +721,7 @@ void timeSeriesSqlFrontends() {
   const auto &storage = *quest->model.at(0).ddl->questDbTable;
   CHECK(storage.partition == QuestDbPartition::Day && storage.timestamp == "ts");
   const auto &query = quest->model.at(1);
-  const auto &sample = *query.questDbSample;
+  const auto &sample = *query.ext().questDbSample;
   CHECK(sample.amount == 5 && sample.unit == 'm' && sample.alignment == QuestDbSampleAlignment::Calendar);
   CHECK(sample.fill.size() == 1 && sample.fill.front().kind == QuestDbFillKind::Value);
   CHECK(query.expressions.at(sample.fill.front().value).value == "0");
@@ -729,7 +729,7 @@ void timeSeriesSqlFrontends() {
       "SELECT ts, MAX(v) AS maximum, MIN(v) AS minimum FROM ticks SAMPLE BY 1h FILL(PREV(minimum), 0);");
   success(*previous);
   const auto &previousQuery = previous->model.at(previous->model.roots.back() - 1);
-  const auto &fill = previousQuery.questDbSample->fill.front();
+  const auto &fill = previousQuery.ext().questDbSample->fill.front();
   CHECK(fill.kind == QuestDbFillKind::Previous && fill.value);
   CHECK(previousQuery.expressions.at(fill.value).name == std::vector<std::string>{"minimum"});
   CHECK(previous->source.slice(fill.origin) == "PREV(minimum)");
@@ -774,7 +774,7 @@ void telemetrySqlFrontends() {
   CHECK(child.ddl->tdengineSubtable->columns == std::vector<std::string>{"site"});
   CHECK(child.expressions.at(child.ddl->tdengineSubtable->values.front()).value == "east");
   const auto &query = tdengine->model.at(2);
-  const auto &window = *query.tdengineWindow;
+  const auto &window = *query.ext().tdengineWindow;
   CHECK(window.interval->amount == 1 && window.interval->unit == 'h');
   CHECK(window.offset->amount == 10 && window.sliding->amount == 30);
   CHECK(query.expressions.at(window.keys.front()).binding);
@@ -1065,14 +1065,14 @@ void accessAndInterSystemsFrontends() {
   const auto &date = q.expressions.at(q.expressions.at(q.where).operands.back());
   CHECK(date.kind == ExprKind::TypedLiteral && date.value == "2026-12-03");
   CHECK(access->model.types.get(date.sqlType).family == TypeFamily::Timestamp);
-  CHECK(access->model.at(2).accessDistinctRow);
+  CHECK(access->model.at(2).ext().accessDistinctRow);
 
   const auto iris = compile(Dialect::Iris,
       "CREATE TABLE SQLUser.Employees (Name VARCHAR(64), City VARCHAR(64)); "
       "SELECT %NOLOCK DISTINCT BY (City) Name FROM SQLUser.Employees WHERE Name %STARTSWITH 'Al';");
   success(*iris);
   const auto &read = iris->model.at(1);
-  CHECK(read.irisNoLock && read.irisDistinctBy && read.distinctOn.size() == 1);
+  CHECK(read.ext().irisNoLock && read.ext().irisDistinctBy && read.distinctOn.size() == 1);
   CHECK(read.expressions.at(read.distinctOn.front()).binding);
   const auto &predicate = read.expressions.at(read.where);
   CHECK(predicate.value == "%STARTSWITH" && iris->model.types.get(predicate.sqlType).family == TypeFamily::Boolean);
@@ -1335,9 +1335,9 @@ void fabricWarehouseQueryModel() {
   const auto parsed = compile(dialect, source, options);
   if (!parsed->ok()) throw std::runtime_error(parsed->diagnostics.front().message);
   const auto &model = parsed->model.front();
-  CHECK(model.fabricWarehouseFromFirst && parsed->source.slice(*model.fabricWarehouseFromFirst) == "FROM");
-  CHECK(model.fabricWarehouseOrderAll && model.fabricWarehouseOrderAll->descending == true);
-  CHECK(parsed->source.slice(model.fabricWarehouseOrderAll->origin) == "ORDER BY ALL DESC");
+  CHECK(model.ext().fabricWarehouseFromFirst && parsed->source.slice(*model.ext().fabricWarehouseFromFirst) == "FROM");
+  CHECK(model.ext().fabricWarehouseOrderAll && model.ext().fabricWarehouseOrderAll->descending == true);
+  CHECK(parsed->source.slice(model.ext().fabricWarehouseOrderAll->origin) == "ORDER BY ALL DESC");
   CHECK(model.offset && model.orderBy.empty());
   CHECK(model.expressions.at(model.expressions.at(model.qualify).operands.front()).outputColumn == 1);
   CHECK(model.expressions.at(model.projections[1].expression).extraOrEmpty().window.has_value());
@@ -1472,10 +1472,10 @@ void edbSynonymAndDatabaseLinkModel() {
   CHECK(query.tables.front().oracleSynonym == OracleSynonymResolution::Resolved);
   CHECK(query.tables.front().definition->name == "invoices");
   CHECK(query.expressions.at(query.projections.front().expression).binding->column == 1);
-  CHECK(at(6).oracleDatabaseLink->name == "Warehouse");
-  CHECK(at(6).oracleDatabaseLink->edbConnector == EdbDatabaseLinkConnector::PostgresFdw);
+  CHECK(at(6).ext().oracleDatabaseLink->name == "Warehouse");
+  CHECK(at(6).ext().oracleDatabaseLink->edbConnector == EdbDatabaseLinkConnector::PostgresFdw);
   CHECK(at(6).transactionEffect == TransactionEffect::TransactionalDdl);
-  CHECK(at(7).oracleDatabaseLink->edbOwner->kind == EdbDatabaseLinkOwnerKind::SessionUser);
+  CHECK(at(7).ext().oracleDatabaseLink->edbOwner->kind == EdbDatabaseLinkOwnerKind::SessionUser);
   const auto &remote = at(8).tables.front();
   CHECK(remote.oracleDatabaseLink && remote.oracleDatabaseLink->name == "Warehouse");
   CHECK(parsed->source.slice(remote.oracleDatabaseLink->origin) == "@\"Warehouse\"");
@@ -1714,7 +1714,7 @@ void drillWorkspaceAndFilesModel() {
       "USE DFS.TMP; CREATE TABLE `Folder/Outcome` (a) PARTITION BY (A) AS SELECT 1 AS x; "
       "SELECT a FROM `Folder/Outcome`; SHOW TABLES IN dfs.tmp WHERE table_name = 'outcome';");
   success(*result);
-  CHECK(result->model.front().drillCommand->workspace == (std::vector<std::string>{"dfs", "tmp"}));
+  CHECK(result->model.front().ext().drillCommand->workspace == (std::vector<std::string>{"dfs", "tmp"}));
   const auto &ddl = result->model.at(result->model.roots.at(1) - 1);
   CHECK(ddl.context.database == "dfs" && ddl.context.schema == "tmp");
   CHECK(ddl.ddl->name == std::vector<std::string>{"Folder/Outcome"});
@@ -1723,7 +1723,7 @@ void drillWorkspaceAndFilesModel() {
   CHECK(read.tables.at(0).definition && read.tables.at(0).definition->columns.at(0).name == "a");
   CHECK(read.expressions.at(read.projections.front().expression).binding);
   const auto &show = result->model.at(result->model.roots.at(3) - 1);
-  CHECK(show.drillCommand->kind == DrillCommandKind::ShowTables && show.where);
+  CHECK(show.ext().drillCommand->kind == DrillCommandKind::ShowTables && show.where);
   const auto &filter = show.expressions.at(show.where);
   CHECK(show.expressions.at(filter.operands.front()).binding);
   CHECK(dumpModel(*result).find("\"drillCommand\":") != std::string::npos);

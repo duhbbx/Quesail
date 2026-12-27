@@ -56,8 +56,8 @@ void collectCatalogTargets(DatabaseKind driver, sql::compiler::Dialect dialect,
     target(statement.trigger->target);
   }
   if (server) {
-    if (statement.sqlServerCreateStatistics) target(statement.sqlServerCreateStatistics->table);
-    for (const auto &statistics : statement.sqlServerDropStatistics) target(statistics.table);
+    if (statement.ext().sqlServerCreateStatistics) target(statement.ext().sqlServerCreateStatistics->table);
+    for (const auto &statistics : statement.ext().sqlServerDropStatistics) target(statistics.table);
   }
   if (!statement.ddl || statement.ddl->temporary) return;
   const auto &ddl = *statement.ddl;
@@ -322,16 +322,16 @@ analyzeQueryScript(const ConnectionProfile &profile, const QString &schema,
         const auto &statement = result->model[result->model.roots.front() - 1];
         if (result->model.roots.size() == 1)
           collectCatalogTargets(profile.driver, dialect, statement, item);
-        if (statement.source && ((statement.postgresExplain && statement.postgresExplain->analyze()) ||
-                                 (statement.cockroachExplain && statement.cockroachExplain->analyze))) {
+        if (statement.source && ((statement.ext().postgresExplain && statement.ext().postgresExplain->analyze()) ||
+                                 (statement.ext().cockroachExplain && statement.ext().cockroachExplain->analyze))) {
           const auto &planned = result->model.at(statement.source - 1);
           item.explainCreatesObject = planned.kind == sql::compiler::StatementKind::Create && bool(planned.ddl);
           item.explainCreatesTemporaryObject = item.explainCreatesObject && planned.ddl->temporary;
         }
-        item.kind = QString::fromLatin1(statement.sqliteMaintenance
-            ? sql::compiler::sqliteMaintenanceName(statement.sqliteMaintenance->action)
-            : statement.sqlServerExecute ? "EXEC" : statement.sqlServerBulkInsert ? "BULK INSERT" : statement.tiDbRecovery
-                ? sql::compiler::tiDbRecoveryName(statement.tiDbRecovery->action)
+        item.kind = QString::fromLatin1(statement.ext().sqliteMaintenance
+            ? sql::compiler::sqliteMaintenanceName(statement.ext().sqliteMaintenance->action)
+            : statement.ext().sqlServerExecute ? "EXEC" : statement.ext().sqlServerBulkInsert ? "BULK INSERT" : statement.ext().tiDbRecovery
+                ? sql::compiler::tiDbRecoveryName(statement.ext().tiDbRecovery->action)
                 : sql::compiler::statementKindName(statement.kind));
         try {
           const auto json =

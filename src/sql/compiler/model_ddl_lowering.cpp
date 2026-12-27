@@ -29,7 +29,7 @@ auto Lowering::shapeForTables(const ModelSelect &m,
 
 void Lowering::bindPostgresReturning(const PostgresReturning<NamePart> &syntax,
                              ModelStatement &m, Visible &visible) {
-    auto &output = m.postgresReturning.emplace();
+    auto &output = m.mutExt().postgresReturning.emplace();
     output.origin = syntax.origin;
     if (!c.options.postgresAtLeast(18)) return;
     std::set<std::string> names;
@@ -244,12 +244,12 @@ void Lowering::sqliteJoinColumns(const ModelSelect &m, const ModelRelation &rela
 
 void Lowering::validateFirebirdUpsert(const ModelStatement &model, const ModelStatement &statement,
                              const TableDefinition *definition) {
-    const auto &keys = model.firebirdUpsert->matching;
-    const auto &origins = statement.firebirdUpsert->matchingOrigins;
+    const auto &keys = model.ext().firebirdUpsert->matching;
+    const auto &origins = statement.ext().firebirdUpsert->matchingOrigins;
     std::vector<NamePart> keyParts;
     keyParts.reserve(keys.size());
     for (std::size_t i = 0; i < keys.size(); ++i)
-      keyParts.push_back({keys[i], false, i < origins.size() ? origins[i] : statement.firebirdUpsert->matchingOrigin});
+      keyParts.push_back({keys[i], false, i < origins.size() ? origins[i] : statement.ext().firebirdUpsert->matchingOrigin});
     validateTargetColumns(keys, keyParts, definition, "MATCHING");
     const auto *matching = keys.empty()
         ? (definition && definition->primaryKeyKnown ? &definition->primaryKey : nullptr) : &keys;
@@ -264,7 +264,7 @@ void Lowering::validateFirebirdUpsert(const ModelStatement &model, const ModelSt
       if (std::none_of(model.columns.begin(), model.columns.end(),
                        [&](const auto &column) { return columnEquals(column, (*matching)[i]); })) {
         const auto origin = keys.empty() ? statement.target->sourceRange
-            : (i < origins.size() ? origins[i] : statement.firebirdUpsert->matchingOrigin);
+            : (i < origins.size() ? origins[i] : statement.ext().firebirdUpsert->matchingOrigin);
         c.report(DiagnosticCode::InvalidQueryShape, origin,
                  "Firebird matching column requires a supplied value: " + (*matching)[i]);
       }
@@ -707,7 +707,7 @@ void Lowering::expandOracleGroupingWildcards(ModelSelect &m, const Visible &visi
   }
 
 void Lowering::validateJsonOutputNames(const ModelSelect &m) {
-    const bool path = m.sqlServerOutput->mode == SqlServerOutputMode::JsonPath;
+    const bool path = m.ext().sqlServerOutput->mode == SqlServerOutputMode::JsonPath;
     constexpr unsigned scalar = 1, nested = 2;
     std::map<std::pair<std::size_t, std::string>, std::size_t> edges;
     std::vector<unsigned> properties(1);
@@ -793,7 +793,7 @@ static SourceRange findTokenRangeIn(const std::vector<Token> &tokens,
 }
 
 void Lowering::validateDerbyUpdatableCursor(const ModelSelect &query) {
-    const auto &cursor = *query.derbyCursor;
+    const auto &cursor = *query.ext().derbyCursor;
     const auto features = inspectQueryFeatures(query, c.dialect, c.options.limits.nodes, c.options.shouldStop);
     const bool subquery = std::any_of(query.expressions.begin(), query.expressions.end(),
                                      [](const auto &expression) { return expression.query != 0; });
