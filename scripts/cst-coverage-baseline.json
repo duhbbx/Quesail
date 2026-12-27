@@ -1,0 +1,7 @@
+{
+  "valid_statements_min": 7647,
+  "max_lossless_mismatches": 0,
+  "max_statements_without_node": 0,
+  "max_root_bare_tokens": 0,
+  "min_fine_grained_coverage_pct": 96.85
+}

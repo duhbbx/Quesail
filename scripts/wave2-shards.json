@@ -20,7 +20,7 @@
       "tier": "A",
       "goal": "Emit fine-grained DialectClause/DialectStatement/OptionClause/TypeSpec CST events across frontends batch A",
       "file_count": 30,
-      "line_count": 13953,
+      "line_count": 13946,
       "verify_cmd": "./build-sql/src/sql/compiler/quesail-sql-syntax-tests tests/sql/syntax",
       "files": [
         "src/sql/compiler/frontends/alloydb.cpp",
@@ -171,7 +171,7 @@
       "tier": "A",
       "goal": "Upgrade core query/expression/JOIN/temporal parser paths to emit complete lossless CST spans",
       "file_count": 9,
-      "line_count": 7284,
+      "line_count": 7257,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
         "src/sql/compiler/joins.cpp",
@@ -275,5 +275,5 @@
       ]
     }
   ],
-  "total_lines": 96586
+  "total_lines": 96552
 }

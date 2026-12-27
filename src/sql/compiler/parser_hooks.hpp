@@ -13,9 +13,9 @@ namespace quesail::sql::compiler {
 
 class Parser;
 
-// RAII backtracking guard that snapshots Parser::cursor_ and any attached
-// ParserCstEventRecorder state. Rolls back automatically on scope exit unless
-// commit() is called, preventing stale speculative spans in the CST stream.
+// Transactional RAII backtracking guard that snapshots Parser cursor, depth,
+// CST recorder, diagnostics, formatting side-channels, and parsed arena counts.
+// Rolls back automatically on scope exit unless commit() is called.
 class ParserCheckpoint {
 public:
   explicit ParserCheckpoint(Parser &parser) noexcept;
@@ -26,15 +26,30 @@ public:
   ~ParserCheckpoint() noexcept;
 
   void restore() noexcept;
+  void restoreCursorAndCst() noexcept;
   void commit() noexcept { active_ = false; }
   std::size_t savedCursor() const noexcept { return cursor_; }
+  std::size_t savedDiagnosticsCount() const noexcept { return diagnosticsCount_; }
 
 private:
+  void restoreState(bool truncateParsed, bool keepDiagnostics) noexcept;
   Parser *parser_ = nullptr;
   std::size_t cursor_ = 0;
+  std::size_t depth_ = 0;
+  std::size_t syntaxNodes_ = 0;
+  std::size_t caseDepth_ = 0;
+  bool statementRecovered_ = false;
   std::size_t cstSpanCount_ = 0;
   std::size_t cstMissingCount_ = 0;
   std::size_t cstCompletedCount_ = 0;
+  std::size_t diagnosticsCount_ = 0;
+  std::size_t analysisDiagnosticsCount_ = 0;
+  std::size_t identifierRangesCount_ = 0;
+  std::size_t ddlOptionListsCount_ = 0;
+  std::size_t ddlOptionKeywordsCount_ = 0;
+  std::size_t parsedExprCount_ = 0;
+  std::size_t parsedQueryCount_ = 0;
+  int initialUncaught_ = 0;
   bool active_ = false;
 };
 

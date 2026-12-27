@@ -592,19 +592,17 @@ protected:
   cst::ParserCstEventRecorder *cstRecorder_ = nullptr;
   struct CstSpanGuard {
     const Parser &parser;
-    std::size_t handle = std::size_t(-1);
-    int initialUncaught = 0;
-    CstSpanGuard(const Parser &p, cst::SyntaxKind kind, std::size_t beginByte)
-        : parser(p), initialUncaught(std::uncaught_exceptions()) {
+    std::size_t handle = std::size_t(-1), beginByte = 0;
+    CstSpanGuard(const Parser &p, cst::SyntaxKind kind, std::size_t begin)
+        : parser(p), beginByte(begin) {
       if (parser.cstRecorder_) handle = parser.cstRecorder_->openSpan(kind, beginByte);
     }
     ~CstSpanGuard() {
       if (!parser.cstRecorder_ || handle == std::size_t(-1)) return;
-      if (std::uncaught_exceptions() == initialUncaught && parser.cursor_ > 0) {
+      if (parser.cursor_ > 0 && parser.previous().range.end > beginByte)
         parser.cstRecorder_->finishSpan(handle, parser.previous().range.end);
-      } else {
+      else
         parser.cstRecorder_->abandonSpan(handle);
-      }
     }
   };
   bool recoveryBudgetRemaining() const;

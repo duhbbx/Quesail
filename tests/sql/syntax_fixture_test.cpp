@@ -1,15 +1,19 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
+#include "quesail/sql/cst/syntax_tree.hpp"
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <iterator>
 #include <map>
 #include <sstream>
 #include <stdexcept>
+#include <variant>
+#include <vector>
 
 namespace fs = std::filesystem;
 namespace sql = quesail::sql::compiler;
@@ -268,8 +272,183 @@ sql::LanguageOptions fixtureLanguage(sql::DialectProfile profile, const std::str
   }
   return options;
 }
+struct DialectCoverage {
+  std::size_t validStatements = 0;
+  std::size_t statementsWithoutNode = 0;
+  std::size_t totalSignificantTokens = 0;
+  std::size_t rootBareTokens = 0;
+  std::size_t wrappedFineGrainedTokens = 0;
+  std::vector<std::string> bareSamples;
+};
+
+struct CstCoverageStats {
+  std::size_t validStatements = 0;
+  std::size_t losslessMismatches = 0;
+  std::size_t statementsWithoutNode = 0;
+  std::size_t totalSignificantTokens = 0;
+  std::size_t rootBareTokens = 0;
+  std::size_t wrappedFineGrainedTokens = 0;
+  std::map<std::string, DialectCoverage> byDialect;
+
+  double fineGrainedPct() const {
+    return totalSignificantTokens == 0
+               ? 100.0
+               : (100.0 * static_cast<double>(wrappedFineGrainedTokens)) /
+                     static_cast<double>(totalSignificantTokens);
+  }
+};
+
+struct CstCoverageBaseline {
+  std::size_t validStatementsMin = 0;
+  std::size_t maxLosslessMismatches = 0;
+  std::size_t maxStatementsWithoutNode = 0;
+  std::size_t maxRootBareTokens = 0;
+  double minFineGrainedCoveragePct = 0.0;
+};
+
+bool isSignificantCoverageToken(const quesail::sql::cst::GreenToken &tok) {
+  using quesail::sql::cst::SyntaxKind;
+  if (tok.kind == SyntaxKind::EndOfFile || tok.kind == SyntaxKind::Semicolon) return false;
+  if (tok.text == "," || tok.text == "(" || tok.text == ")") return false;
+  return true;
+}
+
+void walkCoverageNode(const quesail::sql::cst::GreenNode &node, std::size_t depth,
+                      CstCoverageStats &stats, DialectCoverage &dc, bool &sawBare) {
+  using quesail::sql::cst::GreenNode;
+  using quesail::sql::cst::GreenToken;
+  for (const auto &child : node.children) {
+    if (const auto *tokPtr = std::get_if<std::shared_ptr<const GreenToken>>(&child)) {
+      if (!*tokPtr || !isSignificantCoverageToken(**tokPtr)) continue;
+      ++stats.totalSignificantTokens;
+      ++dc.totalSignificantTokens;
+      if (depth == 1) {
+        ++stats.rootBareTokens;
+        ++dc.rootBareTokens;
+        sawBare = true;
+      }
+      if (depth >= 3) {
+        ++stats.wrappedFineGrainedTokens;
+        ++dc.wrappedFineGrainedTokens;
+      }
+    } else if (const auto *nodePtr = std::get_if<std::shared_ptr<const GreenNode>>(&child)) {
+      if (*nodePtr) walkCoverageNode(**nodePtr, depth + 1, stats, dc, sawBare);
+    }
+  }
+}
+
+void recordCstCoverage(const std::string &caseRef, const sql::Compilation &comp,
+                       CstCoverageStats &stats) {
+  using quesail::sql::cst::GreenNode;
+  ++stats.validStatements;
+  const std::string dialectKey = caseRef.substr(0, caseRef.find('/'));
+  auto &dc = stats.byDialect[dialectKey];
+  ++dc.validStatements;
+  if (!comp.cstRoot || comp.cstRoot->toText() != comp.source.text()) {
+    ++stats.losslessMismatches;
+    return;
+  }
+  bool hasSubNode = false;
+  for (const auto &child : comp.cstRoot->children) {
+    if (const auto *nodePtr = std::get_if<std::shared_ptr<const GreenNode>>(&child)) {
+      if (*nodePtr) {
+        hasSubNode = true;
+        break;
+      }
+    }
+  }
+  if (!hasSubNode) {
+    ++stats.statementsWithoutNode;
+    ++dc.statementsWithoutNode;
+  }
+  bool sawBare = false;
+  walkCoverageNode(*comp.cstRoot, 1, stats, dc, sawBare);
+  if (sawBare && dc.bareSamples.size() < 5) {
+    std::string snippet(comp.source.text().substr(0, 96));
+    std::replace(snippet.begin(), snippet.end(), '\n', ' ');
+    std::replace(snippet.begin(), snippet.end(), '\r', ' ');
+    dc.bareSamples.push_back(caseRef + " :: " + snippet);
+  }
+}
+
+double extractJsonNumber(const std::string &json, const std::string &key) {
+  const std::string needle = "\"" + key + "\"";
+  const auto kpos = json.find(needle);
+  if (kpos == std::string::npos)
+    throw std::runtime_error("missing baseline key: " + key);
+  auto pos = json.find(':', kpos + needle.size());
+  if (pos == std::string::npos)
+    throw std::runtime_error("invalid baseline JSON near key: " + key);
+  ++pos;
+  while (pos < json.size() && std::isspace(static_cast<unsigned char>(json[pos]))) ++pos;
+  std::size_t consumed = 0;
+  const double value = std::stod(json.substr(pos), &consumed);
+  if (consumed == 0)
+    throw std::runtime_error("non-numeric baseline value for key: " + key);
+  return value;
+}
+
+CstCoverageBaseline loadCoverageBaseline(const fs::path &path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("cannot open CST coverage baseline: " + path.string());
+  const std::string json{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  CstCoverageBaseline b;
+  b.validStatementsMin = static_cast<std::size_t>(extractJsonNumber(json, "valid_statements_min"));
+  b.maxLosslessMismatches = static_cast<std::size_t>(extractJsonNumber(json, "max_lossless_mismatches"));
+  b.maxStatementsWithoutNode = static_cast<std::size_t>(extractJsonNumber(json, "max_statements_without_node"));
+  b.maxRootBareTokens = static_cast<std::size_t>(extractJsonNumber(json, "max_root_bare_tokens"));
+  b.minFineGrainedCoveragePct = extractJsonNumber(json, "min_fine_grained_coverage_pct");
+  return b;
+}
+
+void printCoverageReport(const CstCoverageStats &stats, bool detailed) {
+  std::cout << std::fixed << std::setprecision(2)
+            << "CST coverage: valid_statements=" << stats.validStatements
+            << " lossless_mismatches=" << stats.losslessMismatches
+            << " statements_without_node=" << stats.statementsWithoutNode
+            << " total_significant_tokens=" << stats.totalSignificantTokens
+            << " root_bare_tokens=" << stats.rootBareTokens
+            << " wrapped_fine_grained_tokens=" << stats.wrappedFineGrainedTokens
+            << " fine_grained_coverage_pct=" << stats.fineGrainedPct() << "%\n";
+  if (!detailed) return;
+  std::vector<std::pair<std::string, const DialectCoverage *>> rows;
+  rows.reserve(stats.byDialect.size());
+  for (const auto &[name, dc] : stats.byDialect) rows.emplace_back(name, &dc);
+  std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) {
+    if (a.second->rootBareTokens != b.second->rootBareTokens)
+      return a.second->rootBareTokens > b.second->rootBareTokens;
+    const double pa = a.second->totalSignificantTokens
+                          ? 100.0 * static_cast<double>(a.second->wrappedFineGrainedTokens) /
+                                static_cast<double>(a.second->totalSignificantTokens)
+                          : 100.0;
+    const double pb = b.second->totalSignificantTokens
+                          ? 100.0 * static_cast<double>(b.second->wrappedFineGrainedTokens) /
+                                static_cast<double>(b.second->totalSignificantTokens)
+                          : 100.0;
+    return pa < pb;
+  });
+  std::cout << "--- Top 20 dialects by root_bare_tokens / lowest fine_grained_pct ---\n";
+  const std::size_t limit = std::min<std::size_t>(20, rows.size());
+  for (std::size_t i = 0; i < limit; ++i) {
+    const auto &[name, dc] = rows[i];
+    const double pct = dc->totalSignificantTokens
+                           ? 100.0 * static_cast<double>(dc->wrappedFineGrainedTokens) /
+                                 static_cast<double>(dc->totalSignificantTokens)
+                           : 100.0;
+    std::cout << "  " << std::left << std::setw(20) << name << std::right
+              << " stmts=" << std::setw(5) << dc->validStatements
+              << " no_node=" << std::setw(4) << dc->statementsWithoutNode
+              << " bare=" << std::setw(6) << dc->rootBareTokens
+              << " fg=" << std::setw(6) << std::fixed << std::setprecision(2) << pct << "%\n";
+    for (const auto &sample : dc->bareSamples)
+      std::cout << "      sample: " << sample << '\n';
+  }
+}
+
 void checkFixture(sql::DialectProfile profile, SqlBlock block, const Expectation &expected,
-                  const std::string &outcome, const SqlBlock *catalogFixture, const std::string &version) {
+                  const std::string &outcome, const SqlBlock *catalogFixture,
+                  const std::string &version, const std::string &caseRef = {},
+                  CstCoverageStats *coverage = nullptr) {
   const auto dialect = profile.dialect;
   const auto options = fixtureLanguage(profile, version);
   sql::MemoryCatalog emptyCatalog;
@@ -313,6 +492,8 @@ void checkFixture(sql::DialectProfile profile, SqlBlock block, const Expectation
         return;
       }
     }
+    if (coverage && expected.outcome == Outcome::Valid && statement->ok())
+      recordCstCoverage(caseRef, *statement, *coverage);
     requireMatch(expected, statement->source, statement->ok(), statement->syntaxValid,
                  statement->diagnostics, outcome, block.firstLine);
   }
@@ -320,7 +501,7 @@ void checkFixture(sql::DialectProfile profile, SqlBlock block, const Expectation
 
 struct Counts { std::size_t passed = 0, failed = 0; };
 
-void runSuite(const fs::path &path, Counts &counts) {
+void runSuite(const fs::path &path, Counts &counts, bool quiet, CstCoverageStats *coverage) {
   const auto directory = path.parent_path();
   const auto dialect = sql::parseDialectProfile(directory.filename().string());
   if (!dialect) throw std::runtime_error("unknown dialect directory: " + directory.string());
@@ -412,10 +593,13 @@ void runSuite(const fs::path &path, Counts &counts) {
       }
       const auto fixture = catalogs.find(catalog);
       if (!catalog.empty() && fixture == catalogs.end()) throw std::runtime_error("unknown catalog: " + catalog);
+      const std::string caseRef = label + ':' + std::to_string(headerLine) + " [" + name + "]";
       checkFixture(*dialect, std::move(block), *expected, outcome,
-                   fixture != catalogs.end() ? &fixture->second : nullptr, version);
+                   fixture != catalogs.end() ? &fixture->second : nullptr, version,
+                   caseRef, coverage);
       ++counts.passed;
-      std::cout << "PASS " << label << ':' << headerLine << " [" << name << "]\n";
+      if (!quiet)
+        std::cout << "PASS " << label << ':' << headerLine << " [" << name << "]\n";
     } catch (const std::exception &error) {
       ++counts.failed;
       std::cerr << "FAIL " << label << ':' << headerLine << " [" << name << "]: " << error.what() << '\n';
@@ -425,15 +609,34 @@ void runSuite(const fs::path &path, Counts &counts) {
 } // namespace
 
 int main(int argc, char **argv) {
-  if (argc != 2) {
-    std::cerr << "Usage: quesail-sql-syntax-tests <fixture-directory-or-sqltest-file>\n";
+  if (argc < 2) {
+    std::cerr << "Usage: quesail-sql-syntax-tests <fixture-directory-or-sqltest-file> "
+                 "[--quiet] [--cst-coverage-report] [--cst-coverage-gate <baseline.json>]\n";
     return 2;
+  }
+  bool quiet = false;
+  bool coverageReport = false;
+  std::optional<fs::path> gatePath;
+  for (int i = 2; i < argc; ++i) {
+    const std::string_view arg = argv[i];
+    if (arg == "--quiet") {
+      quiet = true;
+    } else if (arg == "--cst-coverage-report") {
+      coverageReport = true;
+    } else if (arg == "--cst-coverage-gate" && i + 1 < argc) {
+      gatePath = fs::path(argv[++i]);
+    } else {
+      std::cerr << "Unknown or incomplete option: " << arg << '\n';
+      return 2;
+    }
   }
   try {
     const fs::path input = argv[1];
     Counts counts;
+    CstCoverageStats coverage;
+    CstCoverageStats *coveragePtr = (coverageReport || gatePath.has_value()) ? &coverage : nullptr;
     if (fs::is_regular_file(input)) {
-      runSuite(input, counts);
+      runSuite(input, counts, quiet, coveragePtr);
     } else {
       std::vector<fs::path> suites;
       for (const auto &dialect : fs::directory_iterator(input)) {
@@ -443,12 +646,46 @@ int main(int argc, char **argv) {
             suites.push_back(entry.path());
       }
       std::sort(suites.begin(), suites.end());
-      for (const auto &suite : suites) runSuite(suite, counts);
+      for (const auto &suite : suites) runSuite(suite, counts, quiet, coveragePtr);
     }
     const auto total = counts.passed + counts.failed;
     if (!total) throw std::runtime_error("no SQL fixtures found in .sqltest files");
     std::cout << counts.passed << '/' << total << " SQL fixtures passed\n";
-    return counts.failed ? 1 : 0;
+    if (coveragePtr) printCoverageReport(coverage, coverageReport);
+    if (counts.failed) return 1;
+    if (gatePath) {
+      const auto baseline = loadCoverageBaseline(*gatePath);
+      bool ok = true;
+      if (coverage.validStatements < baseline.validStatementsMin) {
+        std::cerr << "CST coverage gate FAIL: valid_statements " << coverage.validStatements
+                  << " < min " << baseline.validStatementsMin << '\n';
+        ok = false;
+      }
+      if (coverage.losslessMismatches > baseline.maxLosslessMismatches) {
+        std::cerr << "CST coverage gate FAIL: lossless_mismatches " << coverage.losslessMismatches
+                  << " > max " << baseline.maxLosslessMismatches << '\n';
+        ok = false;
+      }
+      if (coverage.statementsWithoutNode > baseline.maxStatementsWithoutNode) {
+        std::cerr << "CST coverage gate FAIL: statements_without_node " << coverage.statementsWithoutNode
+                  << " > max " << baseline.maxStatementsWithoutNode << '\n';
+        ok = false;
+      }
+      if (coverage.rootBareTokens > baseline.maxRootBareTokens) {
+        std::cerr << "CST coverage gate FAIL: root_bare_tokens " << coverage.rootBareTokens
+                  << " > max " << baseline.maxRootBareTokens << '\n';
+        ok = false;
+      }
+      if (coverage.fineGrainedPct() + 1e-9 < baseline.minFineGrainedCoveragePct) {
+        std::cerr << std::fixed << std::setprecision(2)
+                  << "CST coverage gate FAIL: fine_grained_coverage_pct " << coverage.fineGrainedPct()
+                  << "% < min " << baseline.minFineGrainedCoveragePct << "%\n";
+        ok = false;
+      }
+      if (!ok) return 1;
+      std::cout << "CST coverage gate PASS\n";
+    }
+    return 0;
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';
     return 2;

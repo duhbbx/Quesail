@@ -1019,6 +1019,81 @@ int main() {
       }
       FG_REQUIRE(sawSpan);
     }
+    // 5. Transactional ParserCheckpoint keeps CST lossless & clean across speculative branches.
+    {
+      struct SpecCase {
+        Dialect dialect;
+        compiler::SqlExtension ext;
+        const char *sql;
+      };
+      const SpecCase cases[] = {
+          {Dialect::MySQL, compiler::SqlExtension::ClickHouse, "SELECT INTERVAL 5 DAYS;"},
+          {Dialect::MySQL, compiler::SqlExtension::ClickHouse, "SELECT interval_col FROM t;"},
+          {Dialect::Oracle, compiler::SqlExtension::None,
+           "SELECT EXTRACT(DAY FROM (b - a) DAY TO SECOND) FROM t"},
+          {Dialect::PostgreSQL, compiler::SqlExtension::None,
+           "DROP PROCEDURE billing.worker(IN amount integer);"},
+          {Dialect::Oracle, compiler::SqlExtension::Dameng,
+           "CREATE OR REPLACE PACKAGE demo_pkg AS PROCEDURE p(x INT); END demo_pkg;"},
+      };
+      for (const auto &sc : cases) {
+        compiler::LanguageOptions opts;
+        opts.extension = sc.ext;
+        ParserCstEventRecorder rec;
+        auto comp = compiler::parseSyntaxWithCstEvents(sc.dialect, sc.sql, opts, &rec);
+        FG_REQUIRE(comp != nullptr && comp->syntaxValid);
+        verifySpansValid(rec, std::string_view(sc.sql).size());
+        auto cst = buildGreenCstFromParserEvents(sc.dialect, sc.sql, *comp, rec);
+        FG_REQUIRE(cst.green != nullptr && cst.green->toText() == sc.sql);
+      }
+      // Invalid routine signature must preserve its ExpectedToken diagnostic across unwind.
+      const auto badDrop = compiler::compile(Dialect::PostgreSQL, "DROP PROCEDURE worker(IN);", {});
+      FG_REQUIRE(badDrop != nullptr && !badDrop->syntaxValid && !badDrop->diagnostics.empty());
+    }
+    // 6. Partial CST preservation on truncated SQL keeps prefix clauses intact.
+    {
+      const auto findKind = [](const auto &self, const GreenNode &n, SyntaxKind kind) -> bool {
+        if (n.kind == kind) return true;
+        for (const auto &child : n.children) {
+          if (const auto *sub = std::get_if<std::shared_ptr<const GreenNode>>(&child)) {
+            if (*sub && self(self, **sub, kind)) return true;
+          }
+        }
+        return false;
+      };
+      {
+        const std::string brokenSelect = "SELECT a, b FROM users WHERE x =";
+        ParserCstEventRecorder rec;
+        auto comp = compiler::parseSyntaxWithCstEvents(Dialect::PostgreSQL, brokenSelect, {}, &rec);
+        FG_REQUIRE(comp != nullptr && !comp->syntaxValid);
+        auto cst = buildGreenCstFromParserEvents(Dialect::PostgreSQL, brokenSelect, *comp, rec);
+        FG_REQUIRE(cst.green != nullptr && cst.green->toText() == brokenSelect);
+        FG_REQUIRE(cst.green->hasErrors);
+        FG_REQUIRE(findKind(findKind, *cst.green, SyntaxKind::WhereClause));
+        FG_REQUIRE(findKind(findKind, *cst.green, SyntaxKind::SelectClause));
+        FG_REQUIRE(findKind(findKind, *cst.green, SyntaxKind::FromClause));
+      }
+      {
+        const std::string brokenUpdate = "UPDATE users SET name =";
+        ParserCstEventRecorder rec;
+        auto comp = compiler::parseSyntaxWithCstEvents(Dialect::PostgreSQL, brokenUpdate, {}, &rec);
+        FG_REQUIRE(comp != nullptr && !comp->syntaxValid);
+        auto cst = buildGreenCstFromParserEvents(Dialect::PostgreSQL, brokenUpdate, *comp, rec);
+        FG_REQUIRE(cst.green != nullptr && cst.green->toText() == brokenUpdate);
+        FG_REQUIRE(cst.green->hasErrors);
+        FG_REQUIRE(findKind(findKind, *cst.green, SyntaxKind::UpdateClause));
+      }
+      {
+        const std::string brokenCreate = "CREATE TABLE broken (id INT,";
+        ParserCstEventRecorder rec;
+        auto comp = compiler::parseSyntaxWithCstEvents(Dialect::PostgreSQL, brokenCreate, {}, &rec);
+        FG_REQUIRE(comp != nullptr && !comp->syntaxValid);
+        auto cst = buildGreenCstFromParserEvents(Dialect::PostgreSQL, brokenCreate, *comp, rec);
+        FG_REQUIRE(cst.green != nullptr && cst.green->toText() == brokenCreate);
+        FG_REQUIRE(cst.green->hasErrors);
+        FG_REQUIRE(findKind(findKind, *cst.green, SyntaxKind::CreateTableClause));
+      }
+    }
   }
   std::cout << "cst_fine_grained_test passed\n";
   return 0;

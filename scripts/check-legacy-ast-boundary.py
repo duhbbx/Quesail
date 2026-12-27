@@ -127,7 +127,9 @@ OPT_FORBIDDEN_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
 
 OPT_ROUTINE_AST_RE = re.compile(r"\bRoutineAst\b|\b(?:rc|routine|batch|block)\.ast\b")
 OPT_EXPR_KIND_RE = re.compile(r"\bExprKind\b")
-NAKED_CURSOR_ASSIGN_RE = re.compile(r"\bcursor_\s*=(?!=)")
+NAKED_CURSOR_ASSIGN_RE = re.compile(
+    r"(?:\bcursor_\s*(?:=(?!=)|\+=|-=|\+\+|--)|(?:\+\+|--)\s*cursor_\b)"
+)
 MODEL_AST_RE = re.compile(r"\bASTContext\b|(?:->|\.)\s*ast\b")
 
 
@@ -218,9 +220,13 @@ def scan_naked_cursor_assignments() -> List[str]:
                     "cursor_=0;",
                     "cursor_=std::size_t(std::lower_bound(tokens_.begin(),tokens_.end(),byteOffset,",
                     "if(cursor_>=tokens_.size())cursor_=tokens_.size()-1;",
-                    "parser_->cursor_ = cursor_;",
                     "cursor_ = tokens_.empty() ? 0 : std::min(nextCursor, tokens_.size() - 1);",
+                    "++cursor_;",
                 }:
+                    continue
+            if rel == "src/sql/compiler/parser_checkpoint.cpp":
+                raw_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[lineno - 1].strip()
+                if raw_line == "parser_->cursor_ = cursor_;":
                     continue
             hits.append(f"{rel}:{lineno}: naked Parser::cursor_ assignment (use ParserCheckpoint or advanceCursorTo)")
     return hits
@@ -590,6 +596,7 @@ def main() -> int:
     print(
         f"Legacy SQL AST boundary OK: 0 forbidden raw AST refs; "
         f"0 forbidden internal ParseArena/legacy-syntax refs; "
+        f"0 forbidden raw cursor_ mutations; "
         f"{total} ratcheted RoutineCompilation::ast refs across {len(routine_counts)} file(s) "
         f"(baseline {max_total}); "
         f"{ide_total} ratcheted IDE legacy AST refs across {len(ide_counts)} file(s) "

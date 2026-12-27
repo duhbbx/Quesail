@@ -439,24 +439,17 @@ std::optional<ModelStatement> DamengParser::dialectStatement() {
       return DialectAstParser::parseRoutineBlock(*this, false);
     if (at("PACKAGE", off) && !at("BODY", off + 1)) {
       auto cp = makeCheckpoint();
-      auto stmt = DialectAstParser::parseRoutineBlock(*this, true);
-      const std::size_t endCursor = cursor_;
-      const std::size_t savedDiags = context_.diagnostics.size();
-      const std::size_t savedNodes = syntaxNodes_;
+      std::shared_ptr<const ModelPackage> parsedPackage;
       try {
-        cp.restore();
         auto pkgStmt = Parser::packageStatement();
-        if (context_.diagnostics.size() == savedDiags && pkgStmt.package) {
-          stmt.package = std::move(pkgStmt.package);
-        } else {
-          context_.diagnostics.resize(savedDiags);
-          syntaxNodes_ = savedNodes;
-        }
+        if (context_.diagnostics.size() == cp.savedDiagnosticsCount() && pkgStmt.package)
+          parsedPackage = std::move(pkgStmt.package);
       } catch (const ParseFailure &) {
-        context_.diagnostics.resize(savedDiags);
-        syntaxNodes_ = savedNodes;
       }
-      advanceCursorTo(endCursor);
+      if (parsedPackage) cp.restoreCursorAndCst();
+      else cp.restore();
+      auto stmt = DialectAstParser::parseRoutineBlock(*this, true);
+      if (parsedPackage) stmt.package = std::move(parsedPackage);
       cp.commit();
       return stmt;
     }
@@ -491,11 +484,11 @@ std::optional<ModelStatement> DamengParser::dialectStatement() {
         if (at("CREATE", j)) {
           const std::size_t next = (j + 1 < privEnd && at("ANY", j + 1)) ? j + 2 : j + 1;
           if (next < privEnd && at("FUNCTION", next)) {
-            cursor_ += j;
+            advanceCursorTo(cursor_ + j);
             fail("Dameng has no standalone CREATE FUNCTION system privilege; use CREATE PROCEDURE");
           }
           if (next < privEnd && at("TYPE", next)) {
-            cursor_ += j;
+            advanceCursorTo(cursor_ + j);
             fail("Dameng has no standalone CREATE TYPE system privilege; use CREATE PACKAGE");
           }
         }
