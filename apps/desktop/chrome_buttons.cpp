@@ -513,6 +513,34 @@ QIcon databaseIcon(quesail::DatabaseKind kind) {
         color = QColor("#0096c7"); // theme-allow: database brand icon fallback
         label = "QN";
         break;
+    case K::MinIo:
+        color = QColor("#c72e49"); // theme-allow: database brand icon fallback
+        label = "MinIO";
+        break;
+    case K::RustFs:
+        color = QColor("#b7410e"); // theme-allow: database brand icon fallback
+        label = "RFS";
+        break;
+    case K::CephRgw:
+        color = QColor("#ef5c55"); // theme-allow: database brand icon fallback
+        label = "CEPH";
+        break;
+    case K::HuaweiObs:
+        color = QColor("#cf0a2c"); // theme-allow: database brand icon fallback
+        label = "OBS";
+        break;
+    case K::CloudflareR2:
+        color = QColor("#f38020"); // theme-allow: database brand icon fallback
+        label = "R2";
+        break;
+    case K::CustomS3:
+        color = QColor("#4a6fa5"); // theme-allow: database brand icon fallback
+        label = "S3+";
+        break;
+    case K::WebDav:
+        color = QColor("#2d7d9a"); // theme-allow: database brand icon fallback
+        label = "DAV";
+        break;
     case K::Telnet:
         color = QColor("#5d7085"); // theme-allow: database brand icon fallback
         label = "TEL";

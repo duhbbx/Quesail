@@ -52,6 +52,13 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::TencentCos:
     case K::AmazonS3:
     case K::QiniuKodo:
+    case K::MinIo:
+    case K::RustFs:
+    case K::CephRgw:
+    case K::HuaweiObs:
+    case K::CloudflareR2:
+    case K::CustomS3:
+    case K::WebDav:
         return C::ObjectStorage;
     case K::Kubernetes:
     case K::Ldap:

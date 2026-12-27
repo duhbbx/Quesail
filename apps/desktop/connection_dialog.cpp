@@ -362,7 +362,7 @@ void ConnectionDialog::buildPicker() {
             K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql,
             K::Cassandra, K::ScyllaDb, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq,
             K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt, K::Nats, K::Ssh,
-            K::AliyunOss, K::TencentCos, K::AmazonS3, K::QiniuKodo,
+            K::AliyunOss, K::TencentCos, K::AmazonS3, K::QiniuKodo, K::MinIo, K::RustFs, K::CephRgw, K::HuaweiObs, K::CloudflareR2, K::CustomS3, K::WebDav,
             K::Telnet, K::SerialPort, K::TcpSocket,
             K::Kubernetes, K::Ldap
         };
@@ -958,21 +958,19 @@ void ConnectionDialog::buildSettings() {
 
     // Object Storage section (OSS / COS / S3 / Kodo)
     objectStorageForm_ = section(generalColumn, "对象存储参数", "database");
-    storageRegion_ = new TextInput;
-    storageRegion_->setObjectName("storageRegion");
+    storageRegion_ = new TextInput; storageRegion_->setObjectName("storageRegion");
     storageRegion_->setPlaceholderText("例如 cn-hangzhou / ap-guangzhou / us-east-1");
-    storageBucket_ = new TextInput;
-    storageBucket_->setObjectName("storageBucket");
+    storageBucket_ = new TextInput; storageBucket_->setObjectName("storageBucket");
     storageBucket_->setPlaceholderText("可选，留空列出所有 Bucket");
-    storageTls_ = new CheckBox("启用 HTTPS (TLS)");
-    storageTls_->setObjectName("storageUseTls");
-    storageTls_->setChecked(true);
-    storagePathStyle_ = new CheckBox("使用 Path-Style 请求格式");
-    storagePathStyle_->setObjectName("storagePathStyle");
+    storageCustomDomain_ = new TextInput; storageCustomDomain_->setObjectName("storageCustomDomain");
+    storageCustomDomain_->setPlaceholderText("可选 CDN 或外链域名，例如 cdn.example.com");
+    storageTls_ = new CheckBox("启用 HTTPS (TLS)"); storageTls_->setObjectName("storageUseTls"); storageTls_->setChecked(true);
+    storagePathStyle_ = new CheckBox("使用 Path-Style 请求格式"); storagePathStyle_->setObjectName("storagePathStyle");
+    storageIgnoreSsl_ = new CheckBox("允许自签名 HTTPS 证书"); storageIgnoreSsl_->setObjectName("storageIgnoreSsl");
     objectStorageForm_->addRow("Region 区域", storageRegion_);
     objectStorageForm_->addRow("默认存储桶", storageBucket_);
-    objectStorageForm_->addRow(storageTls_);
-    objectStorageForm_->addRow(storagePathStyle_);
+    objectStorageForm_->addRow("自定义域名", storageCustomDomain_);
+    objectStorageForm_->addRow(storageTls_); objectStorageForm_->addRow(storagePathStyle_); objectStorageForm_->addRow(storageIgnoreSsl_);
     objectStorageForm_->parentWidget()->hide();
 
     // Communication protocols section (Telnet / SerialPort / TcpSocket)
@@ -1455,9 +1453,9 @@ void ConnectionDialog::chooseDriver(K kind) {
             const auto provider = quesail::objectStorageProviderForKind(kind);
             p.objectStorage.region = quesail::objectStorageDefaultRegion(provider);
             p.host = quesail::objectStorageDefaultEndpointHint(provider);
-            p.port = 443;
-            p.tls = true;
-            p.objectStorage.pathStyle = (kind == K::AmazonS3 || kind == K::QiniuKodo);
+            p.port = quesail::objectStorageDefaultPort(provider);
+            p.tls = quesail::objectStorageDefaultTls(provider);
+            p.objectStorage.pathStyle = quesail::objectStorageDefaultPathStyle(provider);
         } else if (kind == K::Telnet) {
             p.host = QStringLiteral("127.0.0.1");
             p.port = 23;
@@ -1506,10 +1504,9 @@ void ConnectionDialog::chooseDriver(K kind) {
     updateCloudSecretSummary();
 
     // Populate infra widgets cleanly
-    storageRegion_->setText(p.objectStorage.region);
-    storageBucket_->setText(p.objectStorage.bucket);
-    storageTls_->setChecked(p.tls);
-    storagePathStyle_->setChecked(p.objectStorage.pathStyle);
+    storageRegion_->setText(p.objectStorage.region); storageBucket_->setText(p.objectStorage.bucket);
+    storageCustomDomain_->setText(p.objectStorage.customDomain);
+    storageTls_->setChecked(p.tls); storagePathStyle_->setChecked(p.objectStorage.pathStyle); storageIgnoreSsl_->setChecked(p.objectStorage.ignoreSslErrors);
 
     {
         const QSignalBlocker bMode(commMode_), bDev(serialDevice_), bBaud(commBaud_),
@@ -1888,11 +1885,10 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
         p.version = quesail::DatabaseVersion::Auto;
         if (quesail::isObjectStorage(kind_)) {
             p.tls = storageTls_->isChecked();
-            p.objectStorage.region = storageRegion_->text().trimmed();
-            p.objectStorage.bucket = storageBucket_->text().trimmed();
-            p.objectStorage.pathStyle = storagePathStyle_->isChecked();
-            p.credentialSource = p.savePassword
-                ? quesail::CredentialSource::LocalEncrypted : quesail::CredentialSource::Prompt;
+            p.objectStorage.region = storageRegion_->text().trimmed(); p.objectStorage.bucket = storageBucket_->text().trimmed();
+            p.objectStorage.customDomain = storageCustomDomain_->text().trimmed();
+            p.objectStorage.pathStyle = storagePathStyle_->isChecked(); p.objectStorage.ignoreSslErrors = storageIgnoreSsl_->isChecked();
+            p.credentialSource = p.savePassword ? quesail::CredentialSource::LocalEncrypted : quesail::CredentialSource::Prompt;
         } else if (quesail::isCommProtocol(kind_)) {
             p.tls = false;
             p.savePassword = false;

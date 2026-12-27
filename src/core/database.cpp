@@ -11,6 +11,7 @@
 #include "quesail/http_services.hpp"
 #include "quesail/questdb.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/object_storage.hpp"
 #include "quesail/native_wire_profiles.hpp"
 #include "quesail/manticore.hpp"
 #include "quesail/catalog.hpp"
@@ -1182,6 +1183,7 @@ QVector<DatabaseKind> availableDrivers() {
         DatabaseKind::ClickHouse, DatabaseKind::Tdengine, DatabaseKind::Nats
     };
     if (nebulaWorkerAvailable()) out << DatabaseKind::NebulaGraph;
+    for (const auto &info : objectStorageDriverInfos()) out << info.id;
     for (const auto &service : httpServiceInfos()) out << service.kind;
 #ifdef QUESAIL_HAS_ROCKETMQ
     out << DatabaseKind::RocketMq;
@@ -1397,10 +1399,6 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::ZooKeeper, "Apache ZooKeeper", "独立组件 · 节点与 ACL", {}, false, 2181},
         {DatabaseKind::RocketMq, "Apache RocketMQ", "NameServer / Broker Remoting", {}, false, 9876},
         {DatabaseKind::Ssh, "SSH", "libssh2 · 终端、SFTP、X11、端口转发与集群运维", {}, false, 22},
-        {DatabaseKind::AliyunOss, "阿里云 OSS", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
-        {DatabaseKind::TencentCos, "腾讯云 COS", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
-        {DatabaseKind::AmazonS3, "Amazon S3", "AWS S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
-        {DatabaseKind::QiniuKodo, "七牛云 Kodo", "S3 V4 · Bucket 与对象浏览、上传下载", {}, true, 443},
         {DatabaseKind::Telnet, "Telnet", "RFC 854 Telnet 终端与报文调试", {}, false, 23},
         {DatabaseKind::SerialPort, "串口通信", "RS-232 / USB-TTL 原生串口调试", {}, false, 0},
         {DatabaseKind::TcpSocket, "TCP 调试", "TCP Client / Server 原始报文收发", {}, false, 8080},
@@ -1465,6 +1463,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Db2, "IBM Db2", "IBM JCC Type 4 JDBC", {}, false, 50000},
         {DatabaseKind::PolarDbMySql, "PolarDB MySQL", "基于 MySQL 8.0 / 5.7 兼容内核 · 原生 libmysqlclient", {}, false, 3306},
         {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "基于 PostgreSQL 兼容内核（含 Oracle 兼容包）· 原生 libpq", {}, false, 5432}};
+    for (const auto &info : objectStorageDriverInfos()) drivers << info;
     for (const auto &service : httpServiceInfos())
         drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),usesTimeSeriesHttpQuery(service.kind) ? "原生 HTTP(S) · 时序查询" : "原生 HTTP(S) · 服务信息",{},false,service.port};
     for (const auto &preset:nativeWireProfiles()) {

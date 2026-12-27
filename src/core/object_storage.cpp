@@ -1,4 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #include "quesail/object_storage.hpp"
+#include "quesail/i18n.hpp"
 #include "quesail/types.hpp"
 
 #include <QCryptographicHash>
@@ -18,7 +21,7 @@ QByteArray hmacSha256(const QByteArray &key, const QByteArray &message) {
 QByteArray encodeS3Segment(const QString &text, bool keepSlash) {
     QByteArray out;
     const QByteArray utf8 = text.toUtf8();
-    out.reserve(utf8.size() * 3);
+    out.reserve(int(utf8.size()) * 3);
     for (unsigned char ch : utf8) {
         if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
             (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '~' ||
@@ -51,16 +54,98 @@ QString stripSchemeAndSlash(QString endpoint, bool *inferredTls, bool *hadScheme
     return endpoint;
 }
 
+QByteArray buildCanonicalQuery(const QMap<QString, QString> &queryParams) {
+    QVector<QPair<QByteArray, QByteArray>> encodedQuery;
+    encodedQuery.reserve(int(queryParams.size()));
+    for (auto it = queryParams.cbegin(); it != queryParams.cend(); ++it)
+        encodedQuery.append({encodeS3Segment(it.key(), false), encodeS3Segment(it.value(), false)});
+    std::sort(encodedQuery.begin(), encodedQuery.end(), [](const auto &a, const auto &b) {
+        return a.first == b.first ? a.second < b.second : a.first < b.first;
+    });
+    QByteArray canonicalQuery;
+    for (int i = 0; i < int(encodedQuery.size()); ++i) {
+        if (i > 0) canonicalQuery += '&';
+        canonicalQuery += encodedQuery.at(i).first + '=' + encodedQuery.at(i).second;
+    }
+    return canonicalQuery;
+}
+
+void resolveS3Target(const ObjectStorageProfile &profile,
+                     const QString &bucket,
+                     const QString &objectKey,
+                     QString *schemeOut,
+                     QString *authorityOut,
+                     QString *pathOut) {
+    bool inferredTls = profile.useTls;
+    bool hadScheme = false;
+    const QString cleanHost = stripSchemeAndSlash(profile.endpoint, &inferredTls, &hadScheme);
+    if (cleanHost.isEmpty() || cleanHost.contains('/'))
+        throw std::runtime_error("请输入有效的对象存储 Endpoint（例如 127.0.0.1:9000 或 oss-cn-hangzhou.aliyuncs.com）");
+
+    const bool useTls = hadScheme ? inferredTls : profile.useTls;
+    *schemeOut = useTls ? QStringLiteral("https") : QStringLiteral("http");
+
+    const QString cleanBucket = bucket.trimmed();
+    QString cleanKey = objectKey;
+    while (cleanKey.startsWith('/'))
+        cleanKey = cleanKey.mid(1);
+
+    const bool virtualHost = !profile.pathStyle && !cleanBucket.isEmpty();
+    *authorityOut = virtualHost ? (cleanBucket + QLatin1Char('.') + cleanHost) : cleanHost;
+
+    QString pathString = QStringLiteral("/");
+    if (!cleanBucket.isEmpty()) {
+        if (!virtualHost) {
+            pathString += QString::fromLatin1(encodeS3Segment(cleanBucket, false));
+            if (!cleanKey.isEmpty())
+                pathString += QLatin1Char('/') + QString::fromLatin1(encodeS3Segment(cleanKey, true));
+        } else if (!cleanKey.isEmpty()) {
+            pathString += QString::fromLatin1(encodeS3Segment(cleanKey, true));
+        }
+    }
+    *pathOut = pathString;
+}
+
+QByteArray deriveSigningKey(const QByteArray &secretKey,
+                            const QByteArray &dateStamp,
+                            const QByteArray &region) {
+    const QByteArray kDate = hmacSha256("AWS4" + secretKey, dateStamp);
+    const QByteArray kRegion = hmacSha256(kDate, region);
+    const QByteArray kService = hmacSha256(kRegion, "s3");
+    return hmacSha256(kService, "aws4_request");
+}
+
 } // namespace
+
+QVector<ObjectStorageProvider> allObjectStorageProviders() {
+    return QVector<ObjectStorageProvider>{
+        ObjectStorageProvider::AliyunOss,
+        ObjectStorageProvider::TencentCos,
+        ObjectStorageProvider::AmazonS3,
+        ObjectStorageProvider::QiniuKodo,
+        ObjectStorageProvider::MinIo,
+        ObjectStorageProvider::RustFs,
+        ObjectStorageProvider::CephRgw,
+        ObjectStorageProvider::HuaweiObs,
+        ObjectStorageProvider::CloudflareR2,
+        ObjectStorageProvider::CustomS3,
+        ObjectStorageProvider::WebDav
+    };
+}
 
 QString objectStorageProviderName(ObjectStorageProvider provider) {
     switch (provider) {
     case ObjectStorageProvider::AmazonS3: return QStringLiteral("Amazon S3");
     case ObjectStorageProvider::AliyunOss: return QStringLiteral("阿里云 OSS");
     case ObjectStorageProvider::TencentCos: return QStringLiteral("腾讯云 COS");
-    case ObjectStorageProvider::MinIo: return QStringLiteral("MinIO");
     case ObjectStorageProvider::QiniuKodo: return QStringLiteral("七牛云 Kodo");
+    case ObjectStorageProvider::MinIo: return QStringLiteral("MinIO");
+    case ObjectStorageProvider::RustFs: return QStringLiteral("RustFS");
+    case ObjectStorageProvider::CephRgw: return QStringLiteral("Ceph RGW");
+    case ObjectStorageProvider::HuaweiObs: return QStringLiteral("华为云 OBS");
+    case ObjectStorageProvider::CloudflareR2: return QStringLiteral("Cloudflare R2");
     case ObjectStorageProvider::CustomS3: return QStringLiteral("自定义 S3");
+    case ObjectStorageProvider::WebDav: return QStringLiteral("WebDAV");
     }
     return QStringLiteral("自定义 S3");
 }
@@ -70,20 +155,30 @@ QString objectStorageProviderKey(ObjectStorageProvider provider) {
     case ObjectStorageProvider::AmazonS3: return QStringLiteral("s3");
     case ObjectStorageProvider::AliyunOss: return QStringLiteral("oss");
     case ObjectStorageProvider::TencentCos: return QStringLiteral("cos");
-    case ObjectStorageProvider::MinIo: return QStringLiteral("minio");
     case ObjectStorageProvider::QiniuKodo: return QStringLiteral("qiniu");
+    case ObjectStorageProvider::MinIo: return QStringLiteral("minio");
+    case ObjectStorageProvider::RustFs: return QStringLiteral("rustfs");
+    case ObjectStorageProvider::CephRgw: return QStringLiteral("ceph");
+    case ObjectStorageProvider::HuaweiObs: return QStringLiteral("obs");
+    case ObjectStorageProvider::CloudflareR2: return QStringLiteral("r2");
     case ObjectStorageProvider::CustomS3: return QStringLiteral("custom-s3");
+    case ObjectStorageProvider::WebDav: return QStringLiteral("webdav");
     }
     return QStringLiteral("custom-s3");
 }
 
 ObjectStorageProvider objectStorageProviderFromKey(const QString &key) {
-    const auto normalized = key.trimmed().toLower();
-    if (normalized == QStringLiteral("s3")) return ObjectStorageProvider::AmazonS3;
-    if (normalized == QStringLiteral("oss")) return ObjectStorageProvider::AliyunOss;
-    if (normalized == QStringLiteral("cos")) return ObjectStorageProvider::TencentCos;
-    if (normalized == QStringLiteral("minio")) return ObjectStorageProvider::MinIo;
-    if (normalized == QStringLiteral("qiniu")) return ObjectStorageProvider::QiniuKodo;
+    const auto n = key.trimmed().toLower();
+    if (n == QLatin1String("s3") || n == QLatin1String("amazon_s3")) return ObjectStorageProvider::AmazonS3;
+    if (n == QLatin1String("oss") || n == QLatin1String("aliyun_oss")) return ObjectStorageProvider::AliyunOss;
+    if (n == QLatin1String("cos") || n == QLatin1String("tencent_cos")) return ObjectStorageProvider::TencentCos;
+    if (n == QLatin1String("qiniu") || n == QLatin1String("qiniu_kodo")) return ObjectStorageProvider::QiniuKodo;
+    if (n == QLatin1String("minio")) return ObjectStorageProvider::MinIo;
+    if (n == QLatin1String("rustfs")) return ObjectStorageProvider::RustFs;
+    if (n == QLatin1String("ceph") || n == QLatin1String("ceph_rgw")) return ObjectStorageProvider::CephRgw;
+    if (n == QLatin1String("obs") || n == QLatin1String("huawei_obs")) return ObjectStorageProvider::HuaweiObs;
+    if (n == QLatin1String("r2") || n == QLatin1String("cloudflare_r2")) return ObjectStorageProvider::CloudflareR2;
+    if (n == QLatin1String("webdav") || n == QLatin1String("dav")) return ObjectStorageProvider::WebDav;
     return ObjectStorageProvider::CustomS3;
 }
 
@@ -92,9 +187,14 @@ QString objectStorageDefaultEndpointHint(ObjectStorageProvider provider) {
     case ObjectStorageProvider::AmazonS3: return QStringLiteral("s3.us-east-1.amazonaws.com");
     case ObjectStorageProvider::AliyunOss: return QStringLiteral("oss-cn-hangzhou.aliyuncs.com");
     case ObjectStorageProvider::TencentCos: return QStringLiteral("cos.ap-guangzhou.myqcloud.com");
-    case ObjectStorageProvider::MinIo: return QStringLiteral("127.0.0.1:9000");
     case ObjectStorageProvider::QiniuKodo: return QStringLiteral("s3.cn-east-1.qiniucs.com");
+    case ObjectStorageProvider::MinIo: return QStringLiteral("127.0.0.1:9000");
+    case ObjectStorageProvider::RustFs: return QStringLiteral("127.0.0.1:9000");
+    case ObjectStorageProvider::CephRgw: return QStringLiteral("127.0.0.1:7480");
+    case ObjectStorageProvider::HuaweiObs: return QStringLiteral("obs.cn-north-4.myhuaweicloud.com");
+    case ObjectStorageProvider::CloudflareR2: return QStringLiteral("<account-id>.r2.cloudflarestorage.com");
     case ObjectStorageProvider::CustomS3: return QStringLiteral("s3.example.internal");
+    case ObjectStorageProvider::WebDav: return QStringLiteral("dav.example.com/dav");
     }
     return {};
 }
@@ -106,10 +206,37 @@ QString objectStorageDefaultRegion(ObjectStorageProvider provider) {
     case ObjectStorageProvider::TencentCos: return QStringLiteral("ap-guangzhou");
     case ObjectStorageProvider::QiniuKodo: return QStringLiteral("cn-east-1");
     case ObjectStorageProvider::MinIo:
+    case ObjectStorageProvider::RustFs:
     case ObjectStorageProvider::CustomS3:
         return QStringLiteral("us-east-1");
+    case ObjectStorageProvider::CephRgw: return QStringLiteral("default");
+    case ObjectStorageProvider::HuaweiObs: return QStringLiteral("cn-north-4");
+    case ObjectStorageProvider::CloudflareR2: return QStringLiteral("auto");
+    case ObjectStorageProvider::WebDav: return QStringLiteral("default");
     }
     return QStringLiteral("us-east-1");
+}
+
+bool objectStorageDefaultPathStyle(ObjectStorageProvider provider) {
+    return provider == ObjectStorageProvider::MinIo ||
+           provider == ObjectStorageProvider::RustFs ||
+           provider == ObjectStorageProvider::CephRgw ||
+           provider == ObjectStorageProvider::CustomS3 ||
+           provider == ObjectStorageProvider::WebDav;
+}
+
+bool objectStorageDefaultTls(ObjectStorageProvider provider) {
+    return provider != ObjectStorageProvider::MinIo &&
+           provider != ObjectStorageProvider::RustFs &&
+           provider != ObjectStorageProvider::CephRgw;
+}
+
+int objectStorageDefaultPort(ObjectStorageProvider provider) {
+    if (provider == ObjectStorageProvider::MinIo || provider == ObjectStorageProvider::RustFs)
+        return 9000;
+    if (provider == ObjectStorageProvider::CephRgw)
+        return 7480;
+    return 443;
 }
 
 ObjectStorageProvider objectStorageProviderForKind(DatabaseKind kind) {
@@ -117,6 +244,13 @@ ObjectStorageProvider objectStorageProviderForKind(DatabaseKind kind) {
     case DatabaseKind::AliyunOss: return ObjectStorageProvider::AliyunOss;
     case DatabaseKind::TencentCos: return ObjectStorageProvider::TencentCos;
     case DatabaseKind::QiniuKodo: return ObjectStorageProvider::QiniuKodo;
+    case DatabaseKind::MinIo: return ObjectStorageProvider::MinIo;
+    case DatabaseKind::RustFs: return ObjectStorageProvider::RustFs;
+    case DatabaseKind::CephRgw: return ObjectStorageProvider::CephRgw;
+    case DatabaseKind::HuaweiObs: return ObjectStorageProvider::HuaweiObs;
+    case DatabaseKind::CloudflareR2: return ObjectStorageProvider::CloudflareR2;
+    case DatabaseKind::CustomS3: return ObjectStorageProvider::CustomS3;
+    case DatabaseKind::WebDav: return ObjectStorageProvider::WebDav;
     case DatabaseKind::AmazonS3:
     default:
         return ObjectStorageProvider::AmazonS3;
@@ -136,14 +270,17 @@ ObjectStorageProfile objectStorageProfileFromConnection(const ConnectionProfile 
         ? objectStorageDefaultRegion(profile.provider)
         : conn.objectStorage.region.trimmed();
     profile.bucket = conn.objectStorage.bucket.trimmed();
+    profile.customDomain = conn.objectStorage.customDomain.trimmed();
     profile.accessKeyId = conn.user.trimmed();
     profile.secretAccessKey = conn.password;
     profile.pathStyle = conn.objectStorage.pathStyle;
     profile.useTls = conn.tls;
+    profile.ignoreSslErrors = conn.objectStorage.ignoreSslErrors;
     return profile;
 }
 
 QJsonObject objectStorageProfileJson(const ObjectStorageProfile &profile) {
+    // Secret Access Key and STS Session Token are session-only and never persisted.
     return QJsonObject{
         {QStringLiteral("id"), profile.id},
         {QStringLiteral("name"), profile.name},
@@ -151,9 +288,11 @@ QJsonObject objectStorageProfileJson(const ObjectStorageProfile &profile) {
         {QStringLiteral("endpoint"), profile.endpoint},
         {QStringLiteral("region"), profile.region},
         {QStringLiteral("bucket"), profile.bucket},
+        {QStringLiteral("customDomain"), profile.customDomain},
         {QStringLiteral("accessKeyId"), profile.accessKeyId},
         {QStringLiteral("pathStyle"), profile.pathStyle},
         {QStringLiteral("useTls"), profile.useTls},
+        {QStringLiteral("ignoreSslErrors"), profile.ignoreSslErrors},
     };
 }
 
@@ -165,11 +304,13 @@ ObjectStorageProfile readObjectStorageProfile(const QJsonObject &json) {
     p.name = json.value(QStringLiteral("name")).toString();
     p.provider = objectStorageProviderFromKey(json.value(QStringLiteral("provider")).toString());
     p.endpoint = json.value(QStringLiteral("endpoint")).toString().trimmed();
-    p.region = json.value(QStringLiteral("region")).toString(QStringLiteral("us-east-1")).trimmed();
+    p.region = json.value(QStringLiteral("region")).toString(objectStorageDefaultRegion(p.provider)).trimmed();
     p.bucket = json.value(QStringLiteral("bucket")).toString().trimmed();
+    p.customDomain = json.value(QStringLiteral("customDomain")).toString().trimmed();
     p.accessKeyId = json.value(QStringLiteral("accessKeyId")).toString().trimmed();
-    p.pathStyle = json.value(QStringLiteral("pathStyle")).toBool(p.provider == ObjectStorageProvider::MinIo);
-    p.useTls = json.value(QStringLiteral("useTls")).toBool(true);
+    p.pathStyle = json.value(QStringLiteral("pathStyle")).toBool(objectStorageDefaultPathStyle(p.provider));
+    p.useTls = json.value(QStringLiteral("useTls")).toBool(objectStorageDefaultTls(p.provider));
+    p.ignoreSslErrors = json.value(QStringLiteral("ignoreSslErrors")).toBool(false);
     return p;
 }
 
@@ -180,68 +321,50 @@ SignedS3Request signS3Request(const ObjectStorageProfile &profile,
                               const QMap<QString, QString> &queryParams,
                               const QByteArray &payload,
                               const QByteArray &contentType,
-                              const QDateTime &utcTimestamp) {
-    bool inferredTls = profile.useTls;
-    bool hadScheme = false;
-    const QString cleanHost = stripSchemeAndSlash(profile.endpoint, &inferredTls, &hadScheme);
-    if (cleanHost.isEmpty() || cleanHost.contains('/'))
-        throw std::runtime_error("请输入有效的对象存储 Endpoint（例如 127.0.0.1:9000 或 oss-cn-hangzhou.aliyuncs.com）");
-
+                              const QDateTime &utcTimestamp,
+                              const QMap<QByteArray, QByteArray> &extraHeaders,
+                              bool unsignedPayload) {
     const QString accessKey = profile.accessKeyId.trimmed();
     const QString secretKey = profile.secretAccessKey;
     if (accessKey.isEmpty() || secretKey.isEmpty())
         throw std::runtime_error("请先填写 Access Key ID 与 Secret Access Key");
 
+    QString scheme, authority, pathString;
+    resolveS3Target(profile, bucket, objectKey, &scheme, &authority, &pathString);
+
     const QString region = profile.region.trimmed().isEmpty()
-        ? QStringLiteral("us-east-1")
+        ? objectStorageDefaultRegion(profile.provider)
         : profile.region.trimmed();
-    const bool useTls = hadScheme ? inferredTls : profile.useTls;
-    const QString scheme = useTls ? QStringLiteral("https") : QStringLiteral("http");
-
-    QString cleanBucket = bucket.trimmed();
-    QString cleanKey = objectKey;
-    while (cleanKey.startsWith('/'))
-        cleanKey = cleanKey.mid(1);
-
-    const bool virtualHost = !profile.pathStyle && !cleanBucket.isEmpty();
-    const QString authority = virtualHost ? (cleanBucket + '.' + cleanHost) : cleanHost;
-
-    QString pathString = QStringLiteral("/");
-    if (!cleanBucket.isEmpty()) {
-        if (!virtualHost) {
-            pathString += QString::fromLatin1(encodeS3Segment(cleanBucket, false));
-            if (!cleanKey.isEmpty())
-                pathString += '/' + QString::fromLatin1(encodeS3Segment(cleanKey, true));
-        } else if (!cleanKey.isEmpty()) {
-            pathString += QString::fromLatin1(encodeS3Segment(cleanKey, true));
-        }
-    }
-
-    QVector<QPair<QByteArray, QByteArray>> encodedQuery;
-    encodedQuery.reserve(queryParams.size());
-    for (auto it = queryParams.cbegin(); it != queryParams.cend(); ++it)
-        encodedQuery.append({encodeS3Segment(it.key(), false), encodeS3Segment(it.value(), false)});
-    std::sort(encodedQuery.begin(), encodedQuery.end(), [](const auto &a, const auto &b) {
-        return a.first == b.first ? a.second < b.second : a.first < b.first;
-    });
-    QByteArray canonicalQuery;
-    for (qsizetype i = 0; i < encodedQuery.size(); ++i) {
-        if (i > 0) canonicalQuery += '&';
-        canonicalQuery += encodedQuery[i].first + '=' + encodedQuery[i].second;
-    }
-
+    const QByteArray canonicalQuery = buildCanonicalQuery(queryParams);
     const QDateTime now = (utcTimestamp.isValid() ? utcTimestamp : QDateTime::currentDateTimeUtc()).toUTC();
     const QByteArray amzDate = now.toString(QStringLiteral("yyyyMMdd'T'HHmmss'Z'")).toLatin1();
     const QByteArray dateStamp = now.toString(QStringLiteral("yyyyMMdd")).toLatin1();
-    const QByteArray payloadHash = QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex();
-    const QByteArray hostHeader = authority.toUtf8();
+    const QByteArray payloadHash = unsignedPayload
+        ? QByteArrayLiteral("UNSIGNED-PAYLOAD")
+        : QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex();
 
     QMap<QByteArray, QByteArray> headersToSign;
-    headersToSign.insert("host", hostHeader);
+    headersToSign.insert("host", authority.toUtf8());
     headersToSign.insert("x-amz-content-sha256", payloadHash);
     headersToSign.insert("x-amz-date", amzDate);
-    if (!contentType.isEmpty())
+    if (!contentType.trimmed().isEmpty())
         headersToSign.insert("content-type", contentType.trimmed());
+    if (!profile.sessionToken.trimmed().isEmpty())
+        headersToSign.insert("x-amz-security-token", profile.sessionToken.trimmed().toUtf8());
+
+    QMap<QByteArray, QByteArray> allHeaders;
+    for (auto it = extraHeaders.cbegin(); it != extraHeaders.cend(); ++it) {
+        const QByteArray lowerKey = it.key().trimmed().toLower();
+        const QByteArray val = it.value().trimmed();
+        if (lowerKey.isEmpty())
+            continue;
+        allHeaders.insert(lowerKey, val);
+        if (lowerKey.startsWith("x-amz-") || lowerKey == "content-md5" ||
+            lowerKey == "cache-control" || lowerKey == "content-disposition" ||
+            lowerKey == "content-encoding" || lowerKey == "content-type") {
+            headersToSign.insert(lowerKey, val);
+        }
+    }
 
     QByteArray canonicalHeaders;
     QByteArray signedHeaders;
@@ -266,12 +389,8 @@ SignedS3Request signS3Request(const ObjectStorageProfile &profile,
         scope + '\n' +
         QCryptographicHash::hash(canonicalRequest, QCryptographicHash::Sha256).toHex();
 
-    const QByteArray kDate = hmacSha256("AWS4" + secretKey.toUtf8(), dateStamp);
-    const QByteArray kRegion = hmacSha256(kDate, region.toUtf8());
-    const QByteArray kService = hmacSha256(kRegion, "s3");
-    const QByteArray kSigning = hmacSha256(kService, "aws4_request");
+    const QByteArray kSigning = deriveSigningKey(secretKey.toUtf8(), dateStamp, region.toUtf8());
     const QByteArray signature = hmacSha256(kSigning, stringToSign).toHex();
-
     const QByteArray authorization =
         "AWS4-HMAC-SHA256 Credential=" + accessKey.toUtf8() + '/' + scope +
         ", SignedHeaders=" + signedHeaders +
@@ -279,103 +398,112 @@ SignedS3Request signS3Request(const ObjectStorageProfile &profile,
 
     QString fullUrl = scheme + QStringLiteral("://") + authority + pathString;
     if (!canonicalQuery.isEmpty())
-        fullUrl += '?' + QString::fromLatin1(canonicalQuery);
+        fullUrl += QLatin1Char('?') + QString::fromLatin1(canonicalQuery);
 
     SignedS3Request result;
     result.url = QUrl(fullUrl, QUrl::StrictMode);
-    result.headers = headersToSign;
+    for (auto it = allHeaders.cbegin(); it != allHeaders.cend(); ++it)
+        result.headers.insert(it.key(), it.value());
+    for (auto it = headersToSign.cbegin(); it != headersToSign.cend(); ++it)
+        result.headers.insert(it.key(), it.value());
     result.headers.insert("authorization", authorization);
     return result;
 }
 
-QVector<ObjectStorageBucket> parseS3BucketsXml(const QByteArray &xml) {
-    QVector<ObjectStorageBucket> buckets;
-    QXmlStreamReader reader(xml);
-    while (!reader.atEnd()) {
-        reader.readNext();
-        if (reader.isStartElement() && reader.name() == QStringLiteral("Bucket")) {
-            ObjectStorageBucket b;
-            while (!reader.atEnd()) {
-                reader.readNext();
-                if (reader.isEndElement() && reader.name() == QStringLiteral("Bucket"))
-                    break;
-                if (!reader.isStartElement())
-                    continue;
-                if (reader.name() == QStringLiteral("Name"))
-                    b.name = reader.readElementText().trimmed();
-                else if (reader.name() == QStringLiteral("CreationDate"))
-                    b.createdAt = reader.readElementText().trimmed();
-            }
-            if (!b.name.isEmpty())
-                buckets.append(std::move(b));
-        }
-    }
-    return buckets;
+QUrl presignS3Url(const ObjectStorageProfile &profile,
+                  const QByteArray &method,
+                  const QString &bucket,
+                  const QString &objectKey,
+                  int expiresSeconds,
+                  const QMap<QString, QString> &extraQuery,
+                  const QDateTime &utcTimestamp) {
+    const QString accessKey = profile.accessKeyId.trimmed();
+    const QString secretKey = profile.secretAccessKey;
+    if (accessKey.isEmpty() || secretKey.isEmpty())
+        throw std::runtime_error("请先填写 Access Key ID 与 Secret Access Key");
+
+    QString scheme, authority, pathString;
+    resolveS3Target(profile, bucket, objectKey, &scheme, &authority, &pathString);
+
+    const int clampedExpires = std::clamp(expiresSeconds, 1, 604800);
+    const QString region = profile.region.trimmed().isEmpty()
+        ? objectStorageDefaultRegion(profile.provider)
+        : profile.region.trimmed();
+    const QDateTime now = (utcTimestamp.isValid() ? utcTimestamp : QDateTime::currentDateTimeUtc()).toUTC();
+    const QByteArray amzDate = now.toString(QStringLiteral("yyyyMMdd'T'HHmmss'Z'")).toLatin1();
+    const QByteArray dateStamp = now.toString(QStringLiteral("yyyyMMdd")).toLatin1();
+    const QByteArray scope = dateStamp + '/' + region.toUtf8() + "/s3/aws4_request";
+
+    QMap<QString, QString> query = extraQuery;
+    query.insert(QStringLiteral("X-Amz-Algorithm"), QStringLiteral("AWS4-HMAC-SHA256"));
+    query.insert(QStringLiteral("X-Amz-Credential"), accessKey + QLatin1Char('/') + QString::fromLatin1(scope));
+    query.insert(QStringLiteral("X-Amz-Date"), QString::fromLatin1(amzDate));
+    query.insert(QStringLiteral("X-Amz-Expires"), QString::number(clampedExpires));
+    query.insert(QStringLiteral("X-Amz-SignedHeaders"), QStringLiteral("host"));
+    if (!profile.sessionToken.trimmed().isEmpty())
+        query.insert(QStringLiteral("X-Amz-Security-Token"), profile.sessionToken.trimmed());
+
+    const QByteArray canonicalQuery = buildCanonicalQuery(query);
+    const QByteArray canonicalRequest =
+        method.toUpper() + '\n' +
+        pathString.toUtf8() + '\n' +
+        canonicalQuery + '\n' +
+        "host:" + authority.toUtf8() + '\n' +
+        '\n' +
+        "host\n" +
+        "UNSIGNED-PAYLOAD";
+
+    const QByteArray stringToSign =
+        "AWS4-HMAC-SHA256\n" +
+        amzDate + '\n' +
+        scope + '\n' +
+        QCryptographicHash::hash(canonicalRequest, QCryptographicHash::Sha256).toHex();
+
+    const QByteArray kSigning = deriveSigningKey(secretKey.toUtf8(), dateStamp, region.toUtf8());
+    const QByteArray signature = hmacSha256(kSigning, stringToSign).toHex();
+
+    QString fullUrl = scheme + QStringLiteral("://") + authority + pathString +
+                      QLatin1Char('?') + QString::fromLatin1(canonicalQuery) +
+                      QStringLiteral("&X-Amz-Signature=") + QString::fromLatin1(signature);
+    return QUrl(fullUrl, QUrl::StrictMode);
 }
 
-ObjectStorageListResult parseS3ListObjectsV2Xml(const QByteArray &xml, const QString &prefix) {
-    ObjectStorageListResult out;
-    const QString cleanPrefix = normalizeObjectStoragePrefix(prefix);
-    QXmlStreamReader reader(xml);
-    while (!reader.atEnd()) {
-        reader.readNext();
-        if (!reader.isStartElement())
-            continue;
-        const auto tag = reader.name();
-        if (tag == QStringLiteral("IsTruncated")) {
-            out.truncated = reader.readElementText().trimmed().compare(QStringLiteral("true"), Qt::CaseInsensitive) == 0;
-        } else if (tag == QStringLiteral("NextContinuationToken")) {
-            out.nextContinuationToken = reader.readElementText().trimmed();
-        } else if (tag == QStringLiteral("CommonPrefixes")) {
-            QString folderPrefix;
-            while (!reader.atEnd()) {
-                reader.readNext();
-                if (reader.isEndElement() && reader.name() == QStringLiteral("CommonPrefixes"))
-                    break;
-                if (reader.isStartElement() && reader.name() == QStringLiteral("Prefix"))
-                    folderPrefix = reader.readElementText();
-            }
-            if (!folderPrefix.isEmpty()) {
-                ObjectStorageEntry entry;
-                entry.key = folderPrefix;
-                entry.displayName = folderPrefix.startsWith(cleanPrefix)
-                    ? folderPrefix.mid(cleanPrefix.size())
-                    : folderPrefix;
-                while (entry.displayName.endsWith('/'))
-                    entry.displayName.chop(1);
-                entry.folder = true;
-                out.entries.append(std::move(entry));
-            }
-        } else if (tag == QStringLiteral("Contents")) {
-            ObjectStorageEntry entry;
-            while (!reader.atEnd()) {
-                reader.readNext();
-                if (reader.isEndElement() && reader.name() == QStringLiteral("Contents"))
-                    break;
-                if (!reader.isStartElement())
-                    continue;
-                const auto field = reader.name();
-                if (field == QStringLiteral("Key"))
-                    entry.key = reader.readElementText();
-                else if (field == QStringLiteral("Size"))
-                    entry.size = reader.readElementText().toLongLong();
-                else if (field == QStringLiteral("LastModified"))
-                    entry.lastModified = reader.readElementText().trimmed();
-                else if (field == QStringLiteral("ETag")) {
-                    entry.etag = reader.readElementText().trimmed();
-                    if (entry.etag.startsWith('"') && entry.etag.endsWith('"') && entry.etag.size() >= 2)
-                        entry.etag = entry.etag.mid(1, entry.etag.size() - 2);
-                }
-            }
-            if (!entry.key.isEmpty() && entry.key != cleanPrefix) {
-                entry.displayName = entry.key.startsWith(cleanPrefix)
-                    ? entry.key.mid(cleanPrefix.size())
-                    : entry.key;
-                out.entries.append(std::move(entry));
-            }
-        }
+QString buildObjectPublicUrl(const ObjectStorageProfile &profile,
+                             const QString &bucket,
+                             const QString &objectKey) {
+    QString cleanKey = objectKey;
+    while (cleanKey.startsWith('/'))
+        cleanKey = cleanKey.mid(1);
+    const QString custom = profile.customDomain.trimmed();
+    if (!custom.isEmpty()) {
+        bool inferredTls = profile.useTls;
+        bool hadScheme = false;
+        const QString host = stripSchemeAndSlash(custom, &inferredTls, &hadScheme);
+        const QString scheme = (hadScheme ? inferredTls : profile.useTls)
+            ? QStringLiteral("https") : QStringLiteral("http");
+        QString url = scheme + QStringLiteral("://") + host;
+        if (!cleanKey.isEmpty())
+            url += QLatin1Char('/') + QString::fromLatin1(encodeS3Segment(cleanKey, true));
+        return url;
     }
-    return out;
+    QString scheme, authority, pathString;
+    resolveS3Target(profile, bucket, cleanKey, &scheme, &authority, &pathString);
+    return scheme + QStringLiteral("://") + authority + pathString;
+}
+
+QString buildS3Uri(const QString &bucket, const QString &objectKey) {
+    QString cleanKey = objectKey;
+    while (cleanKey.startsWith('/'))
+        cleanKey = cleanKey.mid(1);
+    return QStringLiteral("s3://%1/%2").arg(bucket.trimmed(), cleanKey);
+}
+
+QByteArray buildS3CopySourceHeader(const QString &sourceBucket, const QString &sourceKey) {
+    QString cleanKey = sourceKey;
+    while (cleanKey.startsWith('/'))
+        cleanKey = cleanKey.mid(1);
+    return '/' + encodeS3Segment(sourceBucket.trimmed(), false) +
+           '/' + encodeS3Segment(cleanKey, true);
 }
 
 QString normalizeObjectStoragePrefix(const QString &prefix) {
@@ -392,7 +520,7 @@ QString parentObjectStoragePrefix(const QString &prefix) {
     if (clean.isEmpty())
         return {};
     clean.chop(1);
-    const auto slash = clean.lastIndexOf('/');
+    const int slash = clean.lastIndexOf('/');
     return slash < 0 ? QString{} : clean.left(slash + 1);
 }
 

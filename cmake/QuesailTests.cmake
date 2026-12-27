@@ -644,6 +644,16 @@ quesail_add_desktop_test(quesail-infra-connections-tests quesail-infra-connectio
     LIBS ${QUESAIL_QT}::Network
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-object-storage-tests quesail-object-storage
+    SOURCES tests/object_storage_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-object-storage-advanced-tests quesail-object-storage-advanced
+    SOURCES tests/object_storage_advanced_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
 quesail_add_desktop_test(quesail-mq-workbench-tests quesail-mq-workbench
     SOURCES tests/mq_workbench_test.cpp
     TIMEOUT 60)

@@ -17,7 +17,8 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     Cloudberry, OpenTenBase, GBase8c, KwDb, HighGo, Vastbase, QuestDb,
     Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
     Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby, SingleStore, Hologres,
-    AliyunOss, TencentCos, AmazonS3, QiniuKodo, Telnet, SerialPort, TcpSocket, Kubernetes, Ldap, Apollo };
+    AliyunOss, TencentCos, AmazonS3, QiniuKodo, Telnet, SerialPort, TcpSocket, Kubernetes, Ldap, Apollo,
+    MinIo, RustFs, CephRgw, HuaweiObs, CloudflareR2, CustomS3, WebDav };
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
@@ -26,7 +27,11 @@ inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
 #endif
 constexpr bool isObjectStorage(DatabaseKind kind) {
     return kind == DatabaseKind::AliyunOss || kind == DatabaseKind::TencentCos ||
-           kind == DatabaseKind::AmazonS3 || kind == DatabaseKind::QiniuKodo;
+           kind == DatabaseKind::AmazonS3 || kind == DatabaseKind::QiniuKodo ||
+           kind == DatabaseKind::MinIo || kind == DatabaseKind::RustFs ||
+           kind == DatabaseKind::CephRgw || kind == DatabaseKind::HuaweiObs ||
+           kind == DatabaseKind::CloudflareR2 || kind == DatabaseKind::CustomS3 ||
+           kind == DatabaseKind::WebDav;
 }
 constexpr bool isCommProtocol(DatabaseKind kind) {
     return kind == DatabaseKind::Telnet || kind == DatabaseKind::SerialPort || kind == DatabaseKind::TcpSocket;

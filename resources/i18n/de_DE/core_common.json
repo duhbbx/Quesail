@@ -3897,6 +3897,7 @@
     "区间格式为 起点..终点": "Das Bereichsformat lautet Start..Ende",
     "区间超出字段类型或 CHECK 的范围，或起点大于终点": "Der Bereich überschreitet die Grenzen des Spaltentyps oder von CHECK, oder der Startwert ist größer als der Endwert",
     "华为 GaussDB": "Huawei GaussDB",
+    "华为云 OBS": "Huawei Cloud OBS",
     "协议": "Protokoll",
     "协调节点目录": "Katalog des Koordinatorknotens",
     "协调读 P99": "Koordinator-Lese-P99",

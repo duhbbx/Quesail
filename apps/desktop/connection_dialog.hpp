@@ -75,8 +75,8 @@ private:
     std::function<bool(const QString &, const QString &)> trustSshHop_;
 
     QFormLayout *objectStorageForm_ = nullptr;
-    quesail::ui::TextInput *storageRegion_ = nullptr, *storageBucket_ = nullptr;
-    quesail::ui::CheckBox *storageTls_ = nullptr, *storagePathStyle_ = nullptr;
+    quesail::ui::TextInput *storageRegion_ = nullptr, *storageBucket_ = nullptr, *storageCustomDomain_ = nullptr;
+    quesail::ui::CheckBox *storageTls_ = nullptr, *storagePathStyle_ = nullptr, *storageIgnoreSsl_ = nullptr;
 
     QFormLayout *commForm_ = nullptr;
     quesail::ui::Select *commMode_ = nullptr, *serialDevice_ = nullptr,

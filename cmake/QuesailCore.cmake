@@ -421,6 +421,8 @@ set(quesail_core_sources
     src/core/migration_task.cpp
     src/core/navigation_display.cpp
     src/core/object_storage.cpp
+    src/core/object_storage_advanced.cpp
+    src/core/object_storage_ops.cpp
     src/core/olap_designer.cpp
     src/core/pii_masking.cpp
     src/core/plugin_sdk.cpp

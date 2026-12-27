@@ -111,7 +111,15 @@ set(quesail_desktop_infra_sources
     apps/desktop/custom_jdbc_dialog.cpp
     apps/desktop/infra_browser_pane.cpp
     apps/desktop/mq_ssh_tools_dialog.cpp
+    apps/desktop/object_storage_bookmarks.cpp
+    apps/desktop/object_storage_bucket_extra.cpp
+    apps/desktop/object_storage_dialogs.cpp
+    apps/desktop/object_storage_inspector.cpp
     apps/desktop/object_storage_pane.cpp
+    apps/desktop/object_storage_pane_ext.cpp
+    apps/desktop/object_storage_sync_dialog.cpp
+    apps/desktop/object_storage_tools_dialogs.cpp
+    apps/desktop/object_storage_transfer.cpp
     apps/desktop/redis_tools_dialog.cpp
     apps/desktop/redis_value_formats.cpp
     apps/desktop/server_ops_pane.cpp

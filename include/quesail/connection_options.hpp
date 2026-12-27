@@ -197,9 +197,12 @@ struct DuckDbConnectionOptions {
 struct ObjectStorageConnectionOptions {
     QString region;
     QString bucket;
+    QString customDomain;
     bool pathStyle = false;
+    bool ignoreSslErrors = false;
     bool operator==(const ObjectStorageConnectionOptions &o) const {
-        return std::tie(region, bucket, pathStyle) == std::tie(o.region, o.bucket, o.pathStyle);
+        return std::tie(region, bucket, customDomain, pathStyle, ignoreSslErrors) ==
+               std::tie(o.region, o.bucket, o.customDomain, o.pathStyle, o.ignoreSslErrors);
     }
 };
 struct CommConnectionOptions {

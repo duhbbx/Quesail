@@ -4,6 +4,7 @@
 #include "quesail/k8s_ldap_tools.hpp"
 #include "quesail/object_storage.hpp"
 
+#include <QBuffer>
 #include <QElapsedTimer>
 #include <QEventLoop>
 #include <QFile>
@@ -13,6 +14,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSslError>
 #include <QProcess>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -78,6 +80,10 @@ HttpCallResult runSignedS3Request(const ObjectStorageProfile &s3, const QByteArr
     QNetworkReply *reply = nullptr;
     if (method == QByteArrayLiteral("HEAD")) reply = nam.head(req);
     else reply = nam.get(req);
+    if (s3.ignoreSslErrors)
+        QObject::connect(reply, &QNetworkReply::sslErrors, reply, [reply](const QList<QSslError> &) {
+            reply->ignoreSslErrors();
+        });
 
     QEventLoop loop;
     QTimer cancelTimer;
@@ -99,10 +105,11 @@ HttpCallResult runSignedS3Request(const ObjectStorageProfile &s3, const QByteArr
     out.body = reply->readAll();
     if (!out.cancelled) {
         if (out.statusCode >= 400) {
-            const QString xmlErr = extractS3XmlError(out.body);
-            out.error = xmlErr.isEmpty()
+            const auto s3Err = parseS3ErrorXml(out.body);
+            const QString summary = s3Err.friendlySummary();
+            out.error = summary.isEmpty()
                 ? QStringLiteral("HTTP %1: %2").arg(out.statusCode).arg(reply->errorString())
-                : QStringLiteral("HTTP %1 (%2)").arg(out.statusCode).arg(xmlErr);
+                : QStringLiteral("HTTP %1 (%2)").arg(out.statusCode).arg(summary);
         } else if (reply->error() != QNetworkReply::NoError && out.statusCode == 0) {
             out.error = reply->errorString();
         }
@@ -307,6 +314,47 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
 
     if (isObjectStorage(profile.driver)) {
         const auto s3 = objectStorageProfileFromConnection(profile);
+        if (profile.driver == DatabaseKind::WebDav) {
+            QNetworkAccessManager nam;
+            const QUrl url = buildWebDavUrl(s3, profile.objectStorage.bucket.trimmed());
+            QNetworkRequest req(url);
+            req.setTransferTimeout(10000);
+            req.setRawHeader("Depth", "0");
+            req.setRawHeader("Content-Type", "application/xml; charset=utf-8");
+            const QByteArray auth = webDavAuthHeader(s3);
+            if (!auth.isEmpty()) req.setRawHeader("Authorization", auth);
+            const QByteArray body = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:prop><d:resourcetype/></d:prop></d:propfind>");
+            QBuffer buf;
+            buf.setData(body);
+            buf.open(QIODevice::ReadOnly);
+            QNetworkReply *reply = nam.sendCustomRequest(req, QByteArrayLiteral("PROPFIND"), &buf);
+            if (s3.ignoreSslErrors)
+                QObject::connect(reply, &QNetworkReply::sslErrors, reply, [reply](const QList<QSslError> &) { reply->ignoreSslErrors(); });
+            QEventLoop loop;
+            QTimer cancelTimer;
+            cancelTimer.setInterval(80);
+            QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            QObject::connect(&cancelTimer, &QTimer::timeout, &loop, [&] {
+                if (cancelled(cancel)) { outcome.result.cancelled = true; reply->abort(); loop.quit(); }
+            });
+            cancelTimer.start();
+            loop.exec();
+            cancelTimer.stop();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            const QString serverHeader = QString::fromUtf8(reply->rawHeader("Server")).trimmed();
+            if (!outcome.result.cancelled) {
+                if (status >= 400 || (reply->error() != QNetworkReply::NoError && status == 0))
+                    outcome.result.error = status > 0
+                        ? QStringLiteral("HTTP %1: %2").arg(status).arg(reply->errorString())
+                        : reply->errorString();
+                else
+                    outcome.serverVersion = QStringLiteral("WebDAV · HTTP %1%2")
+                        .arg(status)
+                        .arg(serverHeader.isEmpty() ? QString{} : QStringLiteral(" (%1)").arg(serverHeader));
+            }
+            reply->deleteLater();
+            return outcome;
+        }
         const QString bucket = profile.objectStorage.bucket.trimmed();
         QMap<QString, QString> params;
         if (!bucket.isEmpty()) {
@@ -463,6 +511,64 @@ CatalogResult loadInfraCatalog(const ConnectionProfile &profile, const CatalogNo
     if (isObjectStorage(profile.driver)) {
         if (node.kind == QLatin1String("connection")) {
             const auto s3 = objectStorageProfileFromConnection(profile);
+            if (profile.driver == DatabaseKind::WebDav) {
+                QNetworkAccessManager nam;
+                const QUrl url = buildWebDavUrl(s3, profile.objectStorage.bucket.trimmed());
+                QNetworkRequest req(url);
+                req.setTransferTimeout(10000);
+                req.setRawHeader("Depth", "1");
+                req.setRawHeader("Content-Type", "application/xml; charset=utf-8");
+                const QByteArray auth = webDavAuthHeader(s3);
+                if (!auth.isEmpty()) req.setRawHeader("Authorization", auth);
+                const QByteArray body = QByteArrayLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?><d:propfind xmlns:d=\"DAV:\"><d:allprop/></d:propfind>");
+                QBuffer buf;
+                buf.setData(body);
+                buf.open(QIODevice::ReadOnly);
+                QNetworkReply *reply = nam.sendCustomRequest(req, QByteArrayLiteral("PROPFIND"), &buf);
+                if (s3.ignoreSslErrors)
+                    QObject::connect(reply, &QNetworkReply::sslErrors, reply, [reply](const QList<QSslError> &) { reply->ignoreSslErrors(); });
+                QEventLoop loop;
+                QTimer cancelTimer;
+                cancelTimer.setInterval(80);
+                QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+                QObject::connect(&cancelTimer, &QTimer::timeout, &loop, [&] {
+                    if (cancelled(cancel)) { result.cancelled = true; reply->abort(); loop.quit(); }
+                });
+                cancelTimer.start();
+                loop.exec();
+                cancelTimer.stop();
+                const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const QByteArray respBody = reply->readAll();
+                if (!result.cancelled) {
+                    if (status >= 400 || (reply->error() != QNetworkReply::NoError && status == 0)) {
+                        result.error = status > 0
+                            ? QStringLiteral("HTTP %1: %2").arg(status).arg(reply->errorString())
+                            : reply->errorString();
+                    } else {
+                        const auto items = parseWebDavPropfindXml(respBody, url.path());
+                        for (const auto &it : items) {
+                            if (!it.folder) continue;
+                            CatalogNode child;
+                            child.kind = QStringLiteral("storage_bucket");
+                            child.name = it.displayName;
+                            child.database = it.key;
+                            child.detail = it.lastModified.left(10);
+                            child.expandable = false;
+                            result.nodes.append(child);
+                        }
+                        if (result.nodes.isEmpty()) {
+                            CatalogNode rootDir;
+                            rootDir.kind = QStringLiteral("storage_bucket");
+                            rootDir.name = QStringLiteral("/");
+                            rootDir.database = QStringLiteral("/");
+                            rootDir.expandable = false;
+                            result.nodes.append(rootDir);
+                        }
+                    }
+                }
+                reply->deleteLater();
+                return result;
+            }
             const auto res = runSignedS3Request(s3, QByteArrayLiteral("GET"), {}, {}, {}, cancel);
             if (res.cancelled) {
                 result.cancelled = true;

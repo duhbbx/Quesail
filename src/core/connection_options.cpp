@@ -73,7 +73,7 @@ QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.ad
     {"interSystemsAtelierPort",p.interSystemsAtelierPort},{"interSystemsAtelierTls",p.interSystemsAtelierTls},
     {"redis",QJsonObject{{"mode",int(p.redis.mode)},{"extraSeeds",QJsonArray::fromStringList(p.redis.extraSeeds)},{"sentinelMaster",p.redis.sentinelMaster},{"sentinelUser",p.redis.sentinelUser},{"sentinelAuthentication",p.redis.sentinelAuthentication}}},{"sqlite",sqliteConnectionOptionsToJson(p.sqlite)},{"duckdb",duckDbConnectionOptionsToJson(p.duckdb)},
     {"oracle",QJsonObject{{"addressKind",int(o.addressKind)},{"driverMode",int(o.driverMode)},{"role",int(o.role)},{"clientDirectory",o.clientDirectory},{"configDirectory",o.configDirectory},{"externalAuthentication",o.externalAuthentication}}},
-    {"objectStorage",QJsonObject{{"region",p.objectStorage.region},{"bucket",p.objectStorage.bucket},{"pathStyle",p.objectStorage.pathStyle}}},
+    {"objectStorage",QJsonObject{{"region",p.objectStorage.region},{"bucket",p.objectStorage.bucket},{"customDomain",p.objectStorage.customDomain},{"pathStyle",p.objectStorage.pathStyle},{"ignoreSslErrors",p.objectStorage.ignoreSslErrors}}},
     {"comm",QJsonObject{{"mode",p.comm.mode},{"baudRate",p.comm.baudRate},{"dataBits",p.comm.dataBits},{"stopBits",p.comm.stopBits},{"parity",p.comm.parity},{"lineEnding",p.comm.lineEnding},{"hexDisplay",p.comm.hexDisplay}}},
     {"kubernetes",QJsonObject{{"kubeconfigPath",p.kubernetes.kubeconfigPath},{"context",p.kubernetes.context},{"defaultNamespace",p.kubernetes.defaultNamespace},{"insecureSkipTlsVerify",p.kubernetes.insecureSkipTlsVerify}}},
     {"ldap",QJsonObject{{"baseDn",p.ldap.baseDn},{"defaultFilter",p.ldap.defaultFilter},{"startTls",p.ldap.startTls},{"maskSecrets",p.ldap.maskSecrets}}}};
@@ -144,11 +144,10 @@ void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a
             p.oracle.addressKind == OracleAddressKind::TNS || p.oracle.externalAuthentication;
         p.oracle.driverMode = legacyOci ? OracleDriverMode::Oci : OracleDriverMode::Thin;
     }
-    const auto osObj = value["objectStorage"].toObject();
-    p.objectStorage = {};
-    p.objectStorage.region = osObj["region"].toString();
-    p.objectStorage.bucket = osObj["bucket"].toString();
-    p.objectStorage.pathStyle = osObj["pathStyle"].toBool(false);
+    const auto osObj = value["objectStorage"].toObject(); p.objectStorage = {};
+    p.objectStorage.region = osObj["region"].toString(); p.objectStorage.bucket = osObj["bucket"].toString();
+    p.objectStorage.customDomain = osObj["customDomain"].toString();
+    p.objectStorage.pathStyle = osObj["pathStyle"].toBool(false); p.objectStorage.ignoreSslErrors = osObj["ignoreSslErrors"].toBool(false);
     const auto commObj = value["comm"].toObject();
     p.comm = {};
     p.comm.mode = commObj["mode"].toString(QStringLiteral("client"));

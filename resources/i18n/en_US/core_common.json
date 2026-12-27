@@ -3897,6 +3897,7 @@
     "区间格式为 起点..终点": "Range format is start..end",
     "区间超出字段类型或 CHECK 的范围，或起点大于终点": "The range exceeds the column type or CHECK bounds, or the start value is greater than the end value",
     "华为 GaussDB": "Huawei GaussDB",
+    "华为云 OBS": "Huawei Cloud OBS",
     "协议": "Protocol",
     "协调节点目录": "Coordinator Node Catalog",
     "协调读 P99": "Coordinator Read P99",
