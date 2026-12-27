@@ -561,6 +561,44 @@ DatabaseClonePlan planDatabaseClone(const DatabaseCloneRequest &request) {
         return plan;
     }
 
+    // Validate custom table rename mappings (no blank/NUL, no duplicate targets).
+    if (!request.scope.tableRenames.isEmpty()) {
+        QSet<QString> seenTargets;
+        for (auto it = request.scope.tableRenames.cbegin(); it != request.scope.tableRenames.cend(); ++it) {
+            const QString src = it.key().trimmed();
+            const QString dst = it.value().trimmed();
+            if (src.isEmpty())
+                continue;
+            if (!clone_internal::shouldIncludeTable(request.scope, src))
+                continue;
+            if (dst.isEmpty() || dst.contains(QChar::Null)) {
+                plan.error = trText("目标表名不能为空：%1").arg(src);
+                return plan;
+            }
+            const QString dstLower = dst.toLower();
+            if (seenTargets.contains(dstLower)) {
+                plan.error = trText("存在重复的目标表名：%1").arg(dst);
+                return plan;
+            }
+            seenTargets.insert(dstLower);
+        }
+        // Also detect collision between a renamed table and an unchanged selected table.
+        for (const QString &filterTbl : request.scope.tableFilter) {
+            const QString src = filterTbl.trimmed();
+            if (src.isEmpty())
+                continue;
+            const QString resolved = resolveTargetTableName(request.scope, src);
+            if (resolved.compare(src, Qt::CaseInsensitive) == 0) {
+                const QString dstLower = resolved.toLower();
+                if (seenTargets.contains(dstLower)) {
+                    plan.error = trText("存在重复的目标表名：%1").arg(resolved);
+                    return plan;
+                }
+                seenTargets.insert(dstLower);
+            }
+        }
+    }
+
     plan.sameConnection = (request.source.id == request.target.id);
     if (plan.sameConnection &&
         request.sourceDatabase.trimmed().compare(request.targetDatabase.trimmed(), Qt::CaseInsensitive) == 0 &&
@@ -726,6 +764,96 @@ QString rewriteObjectDdlScope(const QString &ddl,
     std::sort(edits.begin(), edits.end(), [](const Replacement &a, const Replacement &b) {
         return a.begin < b.begin;
     });
+    std::string out;
+    out.reserve(utf8.size() + 64);
+    std::size_t cursor = 0;
+    for (const auto &e : edits) {
+        if (e.begin < cursor)
+            continue;
+        out.append(utf8, cursor, e.begin - cursor);
+        out.append(e.text);
+        cursor = e.end;
+    }
+    out.append(utf8, cursor, utf8.size() - cursor);
+    return QString::fromUtf8(out.data(), int(out.size()));
+}
+
+QString resolveTargetTableName(const DatabaseCloneScope &scope,
+                               const QString &sourceTable) {
+    const QString src = sourceTable.trimmed();
+    if (src.isEmpty() || scope.tableRenames.isEmpty())
+        return src;
+    const auto exact = scope.tableRenames.constFind(src);
+    if (exact != scope.tableRenames.cend()) {
+        const QString dst = exact.value().trimmed();
+        if (!dst.isEmpty())
+            return dst;
+    }
+    for (auto it = scope.tableRenames.cbegin(); it != scope.tableRenames.cend(); ++it) {
+        if (it.key().trimmed().compare(src, Qt::CaseInsensitive) == 0) {
+            const QString dst = it.value().trimmed();
+            if (!dst.isEmpty())
+                return dst;
+        }
+    }
+    return src;
+}
+
+QString rewriteObjectDdlTableRenames(const QString &ddl,
+                                     DatabaseKind kind,
+                                     const QHash<QString, QString> &tableRenames) {
+    if (ddl.trimmed().isEmpty() || tableRenames.isEmpty())
+        return ddl;
+    QHash<QString, QString> renameLower;
+    for (auto it = tableRenames.cbegin(); it != tableRenames.cend(); ++it) {
+        const QString src = clone_internal::stripIdentifierQuotes(it.key()).trimmed();
+        const QString dst = clone_internal::stripIdentifierQuotes(it.value()).trimmed();
+        if (!src.isEmpty() && !dst.isEmpty() && src.compare(dst, Qt::CaseInsensitive) != 0)
+            renameLower.insert(src.toLower(), dst);
+    }
+    if (renameLower.isEmpty())
+        return ddl;
+
+    const auto dialect = clone_internal::lexicalDialectFor(kind);
+    const std::string utf8 = ddl.toUtf8().toStdString();
+    const auto lexed = sql::lex(utf8, dialect);
+    const auto sig = clone_internal::significantTokenIndices(lexed.tokens);
+
+    struct Replacement {
+        std::size_t begin;
+        std::size_t end;
+        std::string text;
+    };
+    std::vector<Replacement> edits;
+
+    for (int p = 0; p < int(sig.size()); ++p) {
+        const auto &tok = lexed.tokens[size_t(sig[p])];
+        if (!clone_internal::isIdentLikeToken(tok.kind))
+            continue;
+        // Skip identifiers followed by '.' (those are schema/db qualifiers, not table names).
+        if (p + 1 < int(sig.size())) {
+            const auto &next = lexed.tokens[size_t(sig[p + 1])];
+            if (next.kind == sql::TokenKind::Symbol &&
+                clone_internal::tokenSliceUtf8(utf8, next) == QLatin1String("."))
+                continue;
+        }
+        const QString rawSlice = clone_internal::tokenSliceUtf8(utf8, tok);
+        const QString clean = clone_internal::stripIdentifierQuotes(rawSlice);
+        const auto it = renameLower.constFind(clean.toLower());
+        if (it == renameLower.cend())
+            continue;
+        const bool wasQuoted = (rawSlice.size() >= 2 &&
+                                (rawSlice.front() == QLatin1Char('`') ||
+                                 rawSlice.front() == QLatin1Char('"') ||
+                                 rawSlice.front() == QLatin1Char('[')));
+        const QString replacement = wasQuoted
+            ? clone_internal::quoteIdent(it.value(), kind)
+            : it.value();
+        edits.push_back({tok.begin, tok.end, replacement.toUtf8().toStdString()});
+    }
+
+    if (edits.empty())
+        return ddl;
     std::string out;
     out.reserve(utf8.size() + 64);
     std::size_t cursor = 0;

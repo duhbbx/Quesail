@@ -5,8 +5,10 @@
 #include "task_origin_snapshots.hpp"
 
 #include <QApplication>
+#include <QFormLayout>
 #include <QJsonDocument>
 #include <QPushButton>
+#include <QTableWidget>
 #include <QtTest>
 
 using namespace quesail;
@@ -17,6 +19,7 @@ class DatabaseCloneUiTest final : public QObject {
 
 private slots:
     void copyDialogRoutingAndControls();
+    void copyDialogUxAlignmentStaticHeightAndTableRename();
     void detailDialogAndSnapshotSecurity();
 };
 
@@ -85,6 +88,75 @@ void DatabaseCloneUiTest::copyDialogRoutingAndControls() {
     QVERIFY(schemaOnlyBtn != nullptr);
     schemaOnlyBtn->click();
     QCOMPARE(dlg.selectedMode(), DatabaseCloneMode::SchemaOnly);
+}
+
+void DatabaseCloneUiTest::copyDialogUxAlignmentStaticHeightAndTableRename() {
+    ConnectionProfile m1;
+    m1.id = QStringLiteral("m1");
+    m1.name = QStringLiteral("MySQL Local");
+    m1.driver = DatabaseKind::MySQL;
+
+    CatalogNode node;
+    node.kind = QStringLiteral("database");
+    node.name = QStringLiteral("app_db");
+    node.database = QStringLiteral("app_db");
+
+    DatabaseCopyDialog dlg(QVector<ConnectionProfile>{m1}, QStringLiteral("m1"), node);
+    dlg.setTargetExistCheckEnabled(false);
+
+    // 1. Form must be left-aligned (not centered)
+    auto *form = dlg.findChild<QFormLayout *>(QStringLiteral("copyMainForm"));
+    QVERIFY(form != nullptr);
+    QCOMPARE(form->formAlignment(), Qt::AlignLeft | Qt::AlignTop);
+    QCOMPARE(form->labelAlignment(), Qt::AlignLeft | Qt::AlignVCenter);
+
+    // 2. Default mode is 结构与数据 and checked state persists when focus moves away
+    auto *sdBtn = dlg.findChild<QPushButton *>(QStringLiteral("copyModeSchemaAndData"));
+    auto *doBtn = dlg.findChild<QPushButton *>(QStringLiteral("copyModeDataOnly"));
+    auto *nameInput = dlg.findChild<QLineEdit *>(QStringLiteral("copyTargetDatabase"));
+    QVERIFY(sdBtn != nullptr && doBtn != nullptr && nameInput != nullptr);
+    QVERIFY(sdBtn->isChecked());
+    nameInput->setFocus();
+    QVERIFY(sdBtn->isChecked());
+
+    // 3. Conflict row stays visible & dialog height does NOT jump across modes
+    auto *conflictRow = dlg.findChild<QWidget *>(QStringLiteral("copyConflictRow"));
+    QVERIFY(conflictRow != nullptr);
+    QVERIFY(!conflictRow->isHidden());
+    dlg.show();
+    QTest::qWait(20);
+    const int baseHeight = dlg.height();
+    doBtn->click();
+    QTest::qWait(20);
+    QVERIFY(!conflictRow->isHidden());
+    QCOMPARE(dlg.height(), baseHeight);
+    sdBtn->click();
+    QTest::qWait(20);
+    QCOMPARE(dlg.height(), baseHeight);
+
+    // 4. Side-by-side table mapping supports renaming, catches duplicates, and resets cleanly
+    dlg.setTableEntries(QStringList{QStringLiteral("users"), QStringLiteral("orders")});
+    auto *table = dlg.findChild<QTableWidget *>(QStringLiteral("copyTableMapping"));
+    QVERIFY(table != nullptr);
+    QCOMPARE(table->rowCount(), 2);
+    QCOMPARE(table->columnCount(), 2);
+
+    table->item(0, 1)->setText(QStringLiteral("users_v2"));
+    QTest::qWait(10);
+    QVERIFY(dlg.currentPlan().valid);
+
+    // Duplicate target table name must invalidate plan
+    table->item(1, 1)->setText(QStringLiteral("USERS_V2"));
+    QTest::qWait(10);
+    QVERIFY(!dlg.currentPlan().valid);
+
+    // Reset restores original names and clears renames
+    auto *resetBtn = dlg.findChild<QAbstractButton *>(QStringLiteral("copyResetTableNames"));
+    QVERIFY(resetBtn != nullptr);
+    resetBtn->click();
+    QCOMPARE(table->item(0, 1)->text(), QStringLiteral("users"));
+    QCOMPARE(table->item(1, 1)->text(), QStringLiteral("orders"));
+    QVERIFY(dlg.currentPlan().valid);
 }
 
 void DatabaseCloneUiTest::detailDialogAndSnapshotSecurity() {

@@ -46,6 +46,7 @@ private slots:
     void sqliteCancellationAndConflictPolicies();
     void extendedRelationalFamiliesAndExhaustiveInvariant();
     void localFileCopyForAccessAndEmbeddedFirebird();
+    void tableRenamesValidationRewriteAndSqliteClone();
 };
 
 void DatabaseCloneTest::engineFamilyClassification() {
@@ -598,6 +599,91 @@ void DatabaseCloneTest::localFileCopyForAccessAndEmbeddedFirebird() {
 
     verifyCopy(DatabaseKind::Access, false, QStringLiteral("accdb"));
     verifyCopy(DatabaseKind::Firebird, true, QStringLiteral("fdb"));
+}
+
+void DatabaseCloneTest::tableRenamesValidationRewriteAndSqliteClone() {
+    // 1. Lexical table rename rewrite keeps strings/comments untouched
+    QHash<QString, QString> renames;
+    renames.insert(QStringLiteral("employees"), QStringLiteral("staff"));
+    renames.insert(QStringLiteral("departments"), QStringLiteral("org_units"));
+
+    const QString rawSql = QStringLiteral(
+        "CREATE TABLE `src_db`.`employees` (id INT, dept_id INT, "
+        "/* employees comment */ "
+        "note TEXT DEFAULT 'employees literal', "
+        "FOREIGN KEY (dept_id) REFERENCES `src_db`.`departments`(id))");
+    const QString rewritten = rewriteObjectDdlTableRenames(rawSql, DatabaseKind::MySQL, renames);
+    QVERIFY(rewritten.contains(QStringLiteral("`src_db`.`staff`")));
+    QVERIFY(rewritten.contains(QStringLiteral("`src_db`.`org_units`")));
+    QVERIFY(rewritten.contains(QStringLiteral("/* employees comment */")));
+    QVERIFY(rewritten.contains(QStringLiteral("'employees literal'")));
+
+    // 2. Duplicate target table names rejected by planDatabaseClone
+    ConnectionProfile p;
+    p.id = QStringLiteral("m1");
+    p.driver = DatabaseKind::MySQL;
+    DatabaseCloneRequest dupReq;
+    dupReq.source = p;
+    dupReq.target = p;
+    dupReq.sourceDatabase = QStringLiteral("app");
+    dupReq.targetDatabase = QStringLiteral("app_copy");
+    dupReq.scope.tableRenames.insert(QStringLiteral("orders"), QStringLiteral("same_tbl"));
+    dupReq.scope.tableRenames.insert(QStringLiteral("users"), QStringLiteral("SAME_TBL"));
+    const auto dupPlan = planDatabaseClone(dupReq);
+    QVERIFY(!dupPlan.valid);
+    QVERIFY(dupPlan.error.contains(QStringLiteral("重复")));
+
+    // 3. End-to-end SQLite logical clone with circular FK + view + trigger + table renames
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString srcPath = dir.filePath(QStringLiteral("rn_src.db"));
+    const QString dstPath = dir.filePath(QStringLiteral("rn_dst.db"));
+    createEmptyFile(srcPath);
+
+    ConnectionProfile sq;
+    sq.id = QStringLiteral("sqlite-rn");
+    sq.driver = DatabaseKind::SQLite;
+    sq.database = srcPath;
+    {
+        auto db = connectDatabase(sq);
+        QueryLimits lim;
+        db->execute(QStringLiteral("PRAGMA foreign_keys = OFF"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT, head_id INTEGER REFERENCES employees(id))"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT, dept_id INTEGER REFERENCES departments(id))"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE INDEX idx_emp_name ON employees(name)"), lim, cancellation());
+        db->execute(QStringLiteral("INSERT INTO departments VALUES (1, 'Eng', 10)"), lim, cancellation());
+        db->execute(QStringLiteral("INSERT INTO employees VALUES (10, 'Alice', 1)"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE VIEW v_emp AS SELECT id, name FROM employees"), lim, cancellation());
+        db->execute(QStringLiteral("CREATE TABLE audit_log (msg TEXT)"), lim, cancellation());
+        db->executeDefinition(QStringLiteral("CREATE TRIGGER trg_emp AFTER INSERT ON employees BEGIN INSERT INTO audit_log VALUES (NEW.name); END"), lim, cancellation());
+    }
+
+    DatabaseCloneRequest req;
+    req.source = sq;
+    req.target = sq;
+    req.sourceDatabase = srcPath;
+    req.targetDatabase = dstPath;
+    req.mode = DatabaseCloneMode::SchemaAndData;
+    req.scope.tableRenames = renames;
+
+    const auto plan = planDatabaseClone(req);
+    QVERIFY(plan.valid);
+    QVERIFY(!req.scope.isFullScope()); // Must use logical clone, not raw file backup!
+
+    TaskContext ctx;
+    ctx.cancel = cancellation();
+    const auto rep = executeDatabaseClone(req, ctx);
+    QVERIFY2(rep.succeeded, qPrintable(formatCloneFailures(rep)));
+
+    ConnectionProfile dstP = sq;
+    dstP.database = dstPath;
+    auto dst = connectDatabase(dstP);
+    QueryLimits lim;
+    QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM staff"), lim, cancellation()).rows[0][0].toInt(), 1);
+    QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM org_units"), lim, cancellation()).rows[0][0].toInt(), 1);
+    QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM v_emp"), lim, cancellation()).rows[0][0].toInt(), 1);
+    QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='employees'"), lim, cancellation()).rows[0][0].toInt(), 0);
+    QVERIFY(dst->execute(QStringLiteral("PRAGMA foreign_key_check"), lim, cancellation()).rows.isEmpty());
 }
 
 QTEST_MAIN(DatabaseCloneTest)

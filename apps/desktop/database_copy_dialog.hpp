@@ -13,7 +13,7 @@
 class QButtonGroup;
 class QFrame;
 class QLabel;
-class QListWidget;
+class QTableWidget;
 class QToolButton;
 
 namespace quesail::ui {
@@ -41,8 +41,9 @@ public:
     QString selectedTargetProfileId() const;
     QString selectedTargetName() const;
 
-    // Optional hook to supply authenticated profiles for live background checks (existence / tables).
+    // Optional hook to disable live background checks (existence / tables) in offline tests.
     void setTargetExistCheckEnabled(bool enabled) { existCheckEnabled_ = enabled; }
+    void setTableEntries(const QStringList &tables);
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -54,10 +55,13 @@ private:
     void updatePlanBanner();
     void scheduleTargetExistenceCheck();
     void runTargetExistenceCheck();
-    void updateConflictRowVisibility();
+    void updateConflictRowState();
     void toggleScopeSection(bool expanded);
     void toggleAdvancedSection(bool expanded);
     void loadSourceTablesIfNeeded();
+    void populateTableMapping(const QStringList &tables);
+    void refreshTableMappingStyles();
+    void resetTargetTableNames();
     void filterTableList(const QString &keyword);
     void onAcceptClicked();
     void onHandoffClicked();
@@ -83,6 +87,7 @@ private:
 
     bool tablesLoaded_ = false;
     bool tablesLoading_ = false;
+    bool updatingTableItems_ = false;
     Cancellation tablesCancel_;
     QStringList loadedTables_;
 
@@ -94,6 +99,7 @@ private:
     QWidget *conflictRow_ = nullptr;
     Select *conflictPolicySelect_ = nullptr;
 
+    QWidget *modeWrap_ = nullptr;
     QButtonGroup *modeGroup_ = nullptr;
     PushButton *modeSchemaDataBtn_ = nullptr;
     PushButton *modeSchemaOnlyBtn_ = nullptr;
@@ -116,7 +122,8 @@ private:
     TextInput *tableSearchInput_ = nullptr;
     Button *selectAllTablesBtn_ = nullptr;
     Button *clearAllTablesBtn_ = nullptr;
-    QListWidget *tableList_ = nullptr;
+    Button *resetTableNamesBtn_ = nullptr;
+    QTableWidget *tableMappingWidget_ = nullptr;
     QLabel *tableStatusLabel_ = nullptr;
 
     QToolButton *advToggleBtn_ = nullptr;

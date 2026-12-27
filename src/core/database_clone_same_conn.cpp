@@ -233,12 +233,18 @@ DatabaseCloneReport executeSqliteLogicalClone(const DatabaseCloneRequest &reques
                 const auto &tbl = bundle.tables[i];
                 if (!shouldIncludeObjectKey(request, DatabaseCloneObjectKind::Table, tbl.name))
                     continue;
+                const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+                const QString reportName = (dstTable == tbl.name)
+                    ? tbl.name
+                    : QStringLiteral("%1 -> %2").arg(tbl.name, dstTable);
                 QElapsedTimer t;
                 t.start();
                 progress.setStage(2, stageCount,
-                                  trText("创建表结构 · %1 (%2/%3)").arg(tbl.name).arg(i + 1).arg(qMax(1, totalTables)),
+                                  trText("创建表结构 · %1 (%2/%3)").arg(reportName).arg(i + 1).arg(qMax(1, totalTables)),
                                   i, qMax(1, totalTables), TaskUnit::Tables);
                 QString ddl = tbl.createDdl;
+                if (!request.scope.tableRenames.isEmpty())
+                    ddl = rewriteObjectDdlTableRenames(ddl, DatabaseKind::SQLite, request.scope.tableRenames);
                 if (request.conflictPolicy == DatabaseCloneConflictPolicy::Merge) {
                     ddl.replace(QRegularExpression(QStringLiteral("^(\\s*CREATE\\s+TABLE\\s+)(?!IF\\s+NOT\\s+EXISTS)"),
                                                    QRegularExpression::CaseInsensitiveOption),
@@ -246,16 +252,16 @@ DatabaseCloneReport executeSqliteLogicalClone(const DatabaseCloneRequest &reques
                 }
                 try {
                     dstDb->execute(ddl, execLimits(), task.cancel);
-                    recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                    recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                                DatabaseCloneItemStatus::Succeeded, 0, t.elapsed());
                 } catch (const std::exception &e) {
                     const QString msg = formatErrorMessage(e);
                     if (request.conflictPolicy == DatabaseCloneConflictPolicy::Merge &&
                         msg.contains(QStringLiteral("already exists"), Qt::CaseInsensitive)) {
-                        recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                        recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                                    DatabaseCloneItemStatus::Skipped, 0, t.elapsed(), trText("目标表已存在"));
                     } else {
-                        recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                        recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                                    request.options.continueOnError ? DatabaseCloneItemStatus::Warning : DatabaseCloneItemStatus::Failed,
                                    0, t.elapsed(), msg, ddl);
                         if (!request.options.continueOnError)
@@ -289,33 +295,38 @@ DatabaseCloneReport executeSqliteLogicalClone(const DatabaseCloneRequest &reques
                         quoted.push_back(quoteIdent(c, DatabaseKind::SQLite));
                     colList = QStringLiteral("(%1)").arg(quoted.join(QStringLiteral(", ")));
                 }
-                const QString qTable = quoteIdent(tbl.name, DatabaseKind::SQLite);
+                const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+                const QString reportName = (dstTable == tbl.name)
+                    ? tbl.name
+                    : QStringLiteral("%1 -> %2").arg(tbl.name, dstTable);
+                const QString qSrcTable = quoteIdent(tbl.name, DatabaseKind::SQLite);
+                const QString qDstTable = quoteIdent(dstTable, DatabaseKind::SQLite);
                 const QString insertSql = colList.isEmpty()
-                    ? QStringLiteral("INSERT INTO main.%1 SELECT * FROM %2.%1").arg(qTable, srcAlias)
-                    : QStringLiteral("INSERT INTO main.%1 %2 SELECT %3 FROM %4.%1")
-                          .arg(qTable, colList, colList.mid(1, colList.size() - 2), srcAlias);
+                    ? QStringLiteral("INSERT INTO main.%1 SELECT * FROM %2.%3").arg(qDstTable, srcAlias, qSrcTable)
+                    : QStringLiteral("INSERT INTO main.%1 %2 SELECT %3 FROM %4.%5")
+                          .arg(qDstTable, colList, colList.mid(1, colList.size() - 2), srcAlias, qSrcTable);
                 try {
                     dstDb->execute(insertSql, execLimits(), task.cancel);
                     qint64 actualRows = tbl.estimatedRows;
                     try {
                         const auto cnt = dstDb->execute(
-                            QStringLiteral("SELECT COUNT(*) FROM main.%1").arg(qTable),
+                            QStringLiteral("SELECT COUNT(*) FROM main.%1").arg(qDstTable),
                             execLimits(), task.cancel);
                         if (!cnt.rows.isEmpty() && !cnt.rows[0].isEmpty())
                             actualRows = cnt.rows[0][0].toLongLong();
                     } catch (...) {
                     }
                     copiedSoFar += tbl.estimatedRows;
-                    recordItem(report, DatabaseCloneObjectKind::Data, tbl.name,
+                    recordItem(report, DatabaseCloneObjectKind::Data, reportName,
                                DatabaseCloneItemStatus::Succeeded, actualRows, t.elapsed());
                     progress.reportFraction(dataStage, stageCount,
                                             std::clamp(double(copiedSoFar) / double(totalEst), 0.0, 1.0),
-                                            trText("拷贝数据 · %1 (%2/%3)").arg(tbl.name).arg(i + 1).arg(qMax(1, totalTables)),
+                                            trText("拷贝数据 · %1 (%2/%3)").arg(reportName).arg(i + 1).arg(qMax(1, totalTables)),
                                             i + 1, qMax(1, totalTables), TaskUnit::Tables,
                                             report.totalRowsCopied, TaskUnit::Rows, true);
                 } catch (const std::exception &e) {
                     const QString msg = formatErrorMessage(e);
-                    recordItem(report, DatabaseCloneObjectKind::Data, tbl.name,
+                    recordItem(report, DatabaseCloneObjectKind::Data, reportName,
                                request.options.continueOnError ? DatabaseCloneItemStatus::Warning : DatabaseCloneItemStatus::Failed,
                                0, t.elapsed(), msg, insertSql);
                     if (!request.options.continueOnError)
@@ -331,7 +342,9 @@ DatabaseCloneReport executeSqliteLogicalClone(const DatabaseCloneRequest &reques
             const int objStage = (request.mode == DatabaseCloneMode::SchemaOnly) ? 4 : 5;
             for (const QString &idxDdl : bundle.extraIndexes) {
                 throwIfCancelled(task.cancel);
-                QString ddl = idxDdl;
+                QString ddl = request.scope.tableRenames.isEmpty()
+                    ? idxDdl
+                    : rewriteObjectDdlTableRenames(idxDdl, DatabaseKind::SQLite, request.scope.tableRenames);
                 ddl.replace(QRegularExpression(QStringLiteral("^(\\s*CREATE\\s+(?:UNIQUE\\s+)?INDEX\\s+)(?!IF\\s+NOT\\s+EXISTS)"),
                                                QRegularExpression::CaseInsensitiveOption),
                             QStringLiteral("\\1IF NOT EXISTS "));
@@ -345,8 +358,11 @@ DatabaseCloneReport executeSqliteLogicalClone(const DatabaseCloneRequest &reques
             QVector<QPair<QString, QString>> viewPairs;
             QHash<QString, QString> viewSqlMap;
             for (const auto &v : bundle.views) {
-                viewPairs.push_back({v.name, v.ddl});
-                viewSqlMap.insert(v.name, v.ddl);
+                const QString vSql = request.scope.tableRenames.isEmpty()
+                    ? v.ddl
+                    : rewriteObjectDdlTableRenames(v.ddl, DatabaseKind::SQLite, request.scope.tableRenames);
+                viewPairs.push_back({v.name, vSql});
+                viewSqlMap.insert(v.name, vSql);
             }
             QStringList remainingViews = orderViewsByReference(viewPairs, DatabaseKind::SQLite);
             for (int pass = 0; pass < qMax(3, int(remainingViews.size()) + 1) && !remainingViews.isEmpty(); ++pass) {
@@ -376,14 +392,17 @@ DatabaseCloneReport executeSqliteLogicalClone(const DatabaseCloneRequest &reques
             // Triggers
             for (const auto &tg : bundle.triggers) {
                 throwIfCancelled(task.cancel);
+                const QString tgSql = request.scope.tableRenames.isEmpty()
+                    ? tg.ddl
+                    : rewriteObjectDdlTableRenames(tg.ddl, DatabaseKind::SQLite, request.scope.tableRenames);
                 try {
-                    dstDb->executeDefinition(tg.ddl, execLimits(), task.cancel);
+                    dstDb->executeDefinition(tgSql, execLimits(), task.cancel);
                     recordItem(report, DatabaseCloneObjectKind::Trigger, tg.name,
                                DatabaseCloneItemStatus::Succeeded, 0, 0);
                 } catch (const std::exception &e) {
                     recordItem(report, DatabaseCloneObjectKind::Trigger, tg.name,
                                request.options.continueOnError ? DatabaseCloneItemStatus::Warning : DatabaseCloneItemStatus::Failed,
-                               0, 0, formatErrorMessage(e), tg.ddl);
+                               0, 0, formatErrorMessage(e), tgSql);
                 }
             }
 
@@ -575,15 +594,19 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
             const auto &tbl = bundle.tables[i];
             if (!shouldIncludeObjectKey(request, DatabaseCloneObjectKind::Table, tbl.name))
                 continue;
+            const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+            const QString reportName = (dstTable == tbl.name)
+                ? tbl.name
+                : QStringLiteral("%1 -> %2").arg(tbl.name, dstTable);
             QElapsedTimer t;
             t.start();
             progress.setStage(2, stageCount,
-                              trText("创建表骨架 · %1 (%2/%3)").arg(tbl.name).arg(i + 1).arg(qMax(1, totalTables)),
+                              trText("创建表骨架 · %1 (%2/%3)").arg(reportName).arg(i + 1).arg(qMax(1, totalTables)),
                               i, qMax(1, totalTables), TaskUnit::Tables);
 
             if (request.conflictPolicy == DatabaseCloneConflictPolicy::Merge &&
-                isTableExistsInTarget(*db, kind, dstScope, tbl.name, task.cancel)) {
-                recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                isTableExistsInTarget(*db, kind, dstScope, dstTable, task.cancel)) {
+                recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            DatabaseCloneItemStatus::Skipped, 0, t.elapsed(), trText("目标表已存在"));
                 continue;
             }
@@ -593,15 +616,15 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                 // Fast fallback via CREATE TABLE ... LIKE on MySQL family
                 if (fam == CloneFamily::MySql || fam == CloneFamily::AnalyticalMySql) {
                     rawDdl = QStringLiteral("CREATE TABLE %1 LIKE %2")
-                                 .arg(qualifyObject(dstScope, tbl.name, kind),
+                                 .arg(qualifyObject(dstScope, dstTable, kind),
                                       qualifyObject(srcScope, tbl.name, kind));
                 } else {
-                    recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                    recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                                DatabaseCloneItemStatus::Warning, 0, t.elapsed(), trText("未能提取建表 DDL"));
                     continue;
                 }
             } else {
-                const auto split = splitTableForeignKeysFromDdl(rawDdl, kind, srcScope, dstScope, tbl.name);
+                const auto split = splitTableForeignKeysFromDdl(rawDdl, kind, srcScope, dstScope, dstTable);
                 rawDdl = rewriteObjectDdlScope(split.skeletonDdl, kind, srcScope, dstScope, request.options.stripDefiner);
                 // Ensure table header targets dstScope even if SHOW CREATE TABLE omitted schema qualifier
                 if (fam == CloneFamily::MySql || fam == CloneFamily::AnalyticalMySql || fam == CloneFamily::ClickHouse) {
@@ -609,22 +632,26 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                     QRegularExpression headerRe(QStringLiteral("^(CREATE\\s+(?:TEMPORARY\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?)%1(?=\\s*\\()").arg(unqualified),
                                                 QRegularExpression::CaseInsensitiveOption);
                     if (headerRe.match(rawDdl).hasMatch()) {
-                        rawDdl.replace(headerRe, QStringLiteral("\\1%1").arg(qualifyObject(dstScope, tbl.name, kind)));
+                        rawDdl.replace(headerRe, QStringLiteral("\\1%1").arg(qualifyObject(dstScope, dstTable, kind)));
                     }
                 }
+                if (!request.scope.tableRenames.isEmpty())
+                    rawDdl = rewriteObjectDdlTableRenames(rawDdl, kind, request.scope.tableRenames);
                 for (int fi = 0; fi < int(split.deferredForeignKeySqls.size()); ++fi) {
-                    deferredFks.push_back({QStringLiteral("%1#fk%2").arg(tbl.name).arg(fi + 1),
-                                           split.deferredForeignKeySqls[fi]});
+                    const QString fkSql = request.scope.tableRenames.isEmpty()
+                        ? split.deferredForeignKeySqls[fi]
+                        : rewriteObjectDdlTableRenames(split.deferredForeignKeySqls[fi], kind, request.scope.tableRenames);
+                    deferredFks.push_back({QStringLiteral("%1#fk%2").arg(dstTable).arg(fi + 1), fkSql});
                 }
             }
 
             try {
                 db->execute(rawDdl, execLimits(), task.cancel);
-                recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            DatabaseCloneItemStatus::Succeeded, 0, t.elapsed());
             } catch (const std::exception &e) {
                 const QString msg = formatErrorMessage(e);
-                recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            request.options.continueOnError ? DatabaseCloneItemStatus::Warning : DatabaseCloneItemStatus::Failed,
                            0, t.elapsed(), msg, rawDdl);
                 if (!request.options.continueOnError)
@@ -664,8 +691,12 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                                     i, qMax(1, totalTables), TaskUnit::Tables,
                                     report.totalRowsCopied, TaskUnit::Rows);
 
+            const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+            const QString reportName = (dstTable == tbl.name)
+                ? tbl.name
+                : QStringLiteral("%1 -> %2").arg(tbl.name, dstTable);
             const QString srcRef = qualifyObject(srcScope, tbl.name, kind);
-            const QString dstRef = qualifyObject(dstScope, tbl.name, kind);
+            const QString dstRef = qualifyObject(dstScope, dstTable, kind);
             QString colExpr;
             if (!tbl.insertColumns.isEmpty()) {
                 QStringList qcols;
@@ -687,11 +718,11 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                     db->execute(QStringLiteral("SET IDENTITY_INSERT %1 OFF").arg(dstRef), execLimits(), task.cancel);
                 const qint64 copied = res.affectedRows >= 0 ? res.affectedRows : tbl.estimatedRows;
                 estDone += qMax<qint64>(0, tbl.estimatedRows);
-                recordItem(report, DatabaseCloneObjectKind::Data, tbl.name,
+                recordItem(report, DatabaseCloneObjectKind::Data, reportName,
                            DatabaseCloneItemStatus::Succeeded, copied, t.elapsed());
                 progress.reportFraction(dataStage, stageCount,
                                         std::clamp(double(estDone) / double(totalEst), 0.0, 1.0),
-                                        trText("服务端直拷数据 · %1 (%2/%3)").arg(tbl.name).arg(i + 1).arg(qMax(1, totalTables)),
+                                        trText("服务端直拷数据 · %1 (%2/%3)").arg(reportName).arg(i + 1).arg(qMax(1, totalTables)),
                                         i + 1, qMax(1, totalTables), TaskUnit::Tables,
                                         report.totalRowsCopied, TaskUnit::Rows, true);
             } catch (const std::exception &e) {
@@ -702,7 +733,7 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                     }
                 }
                 const QString msg = formatErrorMessage(e);
-                recordItem(report, DatabaseCloneObjectKind::Data, tbl.name,
+                recordItem(report, DatabaseCloneObjectKind::Data, reportName,
                            request.options.continueOnError ? DatabaseCloneItemStatus::Warning : DatabaseCloneItemStatus::Failed,
                            0, t.elapsed(), msg, insertSql);
                 if (!request.options.continueOnError) {

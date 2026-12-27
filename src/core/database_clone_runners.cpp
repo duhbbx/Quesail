@@ -108,8 +108,10 @@ void executeViewsMultiPass(Database &targetDb,
     for (const auto &v : views) {
         if (!shouldIncludeObjectKey(request, DatabaseCloneObjectKind::View, v.name))
             continue;
-        const QString rewritten = rewriteObjectDdlScope(
+        QString rewritten = rewriteObjectDdlScope(
             v.ddl, kind, srcScope, dstScope, request.options.stripDefiner);
+        if (!request.scope.tableRenames.isEmpty())
+            rewritten = rewriteObjectDdlTableRenames(rewritten, kind, request.scope.tableRenames);
         nameAndDdl.push_back({v.name, rewritten});
         CloneObjectDdl copy = v;
         copy.ddl = rewritten;
@@ -212,8 +214,10 @@ void executeRoutinesAndTriggers(Database &targetDb,
             throwIfCancelled(cancel);
             if (!shouldIncludeObjectKey(request, item.kind, item.name))
                 continue;
-            const QString sql = rewriteObjectDdlScope(
+            QString sql = rewriteObjectDdlScope(
                 item.ddl, kind, srcScope, dstScope, request.options.stripDefiner);
+            if (!request.scope.tableRenames.isEmpty())
+                sql = rewriteObjectDdlTableRenames(sql, kind, request.scope.tableRenames);
             QElapsedTimer t;
             t.start();
             progress.setStage(stageIndex, stageCount,
@@ -294,9 +298,10 @@ void syncTargetSequences(Database &targetDb,
                 continue;
             throwIfCancelled(cancel);
             try {
+                const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
                 targetDb.execute(
                     QStringLiteral("ALTER TABLE %1 AUTO_INCREMENT = %2")
-                        .arg(qualifyObject(dstScope, tbl.name, kind))
+                        .arg(qualifyObject(dstScope, dstTable, kind))
                         .arg(tbl.autoIncrement),
                     ddlLimits(), cancel);
             } catch (...) {

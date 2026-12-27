@@ -415,6 +415,16 @@ std::optional<DataCompareSnapshot> dataCompareSnapshotFromJson(const QJsonObject
 }
 
 QJsonObject databaseCloneSnapshotToJson(const DatabaseCloneTaskSnapshot &s) {
+    QJsonObject renamesObj;
+    for (auto it = s.scope.tableRenames.cbegin(); it != s.scope.tableRenames.cend(); ++it) {
+        if (renamesObj.size() >= 512)
+            break;
+        const QString dst = it.value().trimmed();
+        if (!it.key().trimmed().isEmpty() && !dst.isEmpty() &&
+            it.key().trimmed().compare(dst, Qt::CaseInsensitive) != 0) {
+            renamesObj.insert(it.key().trimmed(), dst);
+        }
+    }
     QJsonObject scopeObj{
         {QStringLiteral("tables"), s.scope.includeTables},
         {QStringLiteral("views"), s.scope.includeViews},
@@ -423,7 +433,8 @@ QJsonObject databaseCloneSnapshotToJson(const DatabaseCloneTaskSnapshot &s) {
         {QStringLiteral("events"), s.scope.includeEvents},
         {QStringLiteral("sequences"), s.scope.includeSequences},
         {QStringLiteral("types"), s.scope.includeTypes},
-        {QStringLiteral("tableFilter"), cappedStringArray(s.scope.tableFilter, 512)}
+        {QStringLiteral("tableFilter"), cappedStringArray(s.scope.tableFilter, 512)},
+        {QStringLiteral("tableRenames"), renamesObj}
     };
     QJsonObject optsObj{
         {QStringLiteral("stripDefiner"), s.options.stripDefiner},
@@ -517,6 +528,14 @@ std::optional<DatabaseCloneTaskSnapshot> databaseCloneSnapshotFromJson(const QJs
         s.scope.includeSequences = scopeObj.value(QStringLiteral("sequences")).toBool(true);
         s.scope.includeTypes = scopeObj.value(QStringLiteral("types")).toBool(true);
         s.scope.tableFilter = readStringArray(scopeObj.value(QStringLiteral("tableFilter")), 512);
+        const QJsonObject renamesObj = scopeObj.value(QStringLiteral("tableRenames")).toObject();
+        for (auto it = renamesObj.constBegin(); it != renamesObj.constEnd(); ++it) {
+            if (s.scope.tableRenames.size() >= 512)
+                break;
+            const QString dst = it.value().toString().trimmed();
+            if (!it.key().trimmed().isEmpty() && !dst.isEmpty())
+                s.scope.tableRenames.insert(it.key().trimmed(), dst);
+        }
     }
 
     const QJsonObject optsObj = obj.value(QStringLiteral("options")).toObject();

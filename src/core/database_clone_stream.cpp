@@ -193,7 +193,8 @@ qint64 streamSingleTable(Database &sourceDb,
     const DatabaseKind dstKind = request.target.driver;
     const CloneFamily dstFam = classifyCloneFamily(dstKind);
     const QString srcRef = qualifyObject(request.sourceScopeName(), tbl.name, srcKind);
-    const QString dstRef = qualifyObject(request.targetScopeName(), tbl.name, dstKind);
+    const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+    const QString dstRef = qualifyObject(request.targetScopeName(), dstTable, dstKind);
 
     QString selectCols = QStringLiteral("*");
     QStringList cols = tbl.insertColumns;
@@ -400,44 +401,52 @@ DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest
             const auto &tbl = bundle.tables[i];
             if (!shouldIncludeObjectKey(request, DatabaseCloneObjectKind::Table, tbl.name))
                 continue;
+            const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+            const QString reportName = (dstTable == tbl.name)
+                ? tbl.name
+                : QStringLiteral("%1 -> %2").arg(tbl.name, dstTable);
             QElapsedTimer t;
             t.start();
             progress.setStage(2, stageCount,
-                              trText("创建表骨架 · %1 (%2/%3)").arg(tbl.name).arg(i + 1).arg(qMax(1, totalTables)),
+                              trText("创建表骨架 · %1 (%2/%3)").arg(reportName).arg(i + 1).arg(qMax(1, totalTables)),
                               i, qMax(1, totalTables), TaskUnit::Tables);
 
             if (request.conflictPolicy == DatabaseCloneConflictPolicy::Merge &&
-                isTableExistsInTarget(*targetDb, kind, dstScope, tbl.name, task.cancel)) {
-                recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                isTableExistsInTarget(*targetDb, kind, dstScope, dstTable, task.cancel)) {
+                recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            DatabaseCloneItemStatus::Skipped, 0, t.elapsed(), trText("目标表已存在"));
                 continue;
             }
             if (tbl.createDdl.trimmed().isEmpty()) {
-                recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            DatabaseCloneItemStatus::Warning, 0, t.elapsed(), trText("未能提取建表 DDL"));
                 continue;
             }
-            const auto split = splitTableForeignKeysFromDdl(tbl.createDdl, kind, srcScope, dstScope, tbl.name);
+            const auto split = splitTableForeignKeysFromDdl(tbl.createDdl, kind, srcScope, dstScope, dstTable);
             QString ddl = rewriteObjectDdlScope(split.skeletonDdl, kind, srcScope, dstScope, request.options.stripDefiner);
             if (fam == CloneFamily::MySql || fam == CloneFamily::AnalyticalMySql || fam == CloneFamily::ClickHouse) {
                 const QString unqualified = QRegularExpression::escape(quoteIdent(tbl.name, kind));
                 QRegularExpression headerRe(QStringLiteral("^(CREATE\\s+(?:TEMPORARY\\s+)?TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?)%1(?=\\s*\\()").arg(unqualified),
                                             QRegularExpression::CaseInsensitiveOption);
                 if (headerRe.match(ddl).hasMatch()) {
-                    ddl.replace(headerRe, QStringLiteral("\\1%1").arg(qualifyObject(dstScope, tbl.name, kind)));
+                    ddl.replace(headerRe, QStringLiteral("\\1%1").arg(qualifyObject(dstScope, dstTable, kind)));
                 }
             }
+            if (!request.scope.tableRenames.isEmpty())
+                ddl = rewriteObjectDdlTableRenames(ddl, kind, request.scope.tableRenames);
             for (int fi = 0; fi < int(split.deferredForeignKeySqls.size()); ++fi) {
-                deferredFks.push_back({QStringLiteral("%1#fk%2").arg(tbl.name).arg(fi + 1),
-                                       split.deferredForeignKeySqls[fi]});
+                const QString fkSql = request.scope.tableRenames.isEmpty()
+                    ? split.deferredForeignKeySqls[fi]
+                    : rewriteObjectDdlTableRenames(split.deferredForeignKeySqls[fi], kind, request.scope.tableRenames);
+                deferredFks.push_back({QStringLiteral("%1#fk%2").arg(dstTable).arg(fi + 1), fkSql});
             }
             try {
                 targetDb->execute(ddl, execLimits(), task.cancel);
-                recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            DatabaseCloneItemStatus::Succeeded, 0, t.elapsed());
             } catch (const std::exception &e) {
                 const QString msg = formatErrorMessage(e);
-                recordItem(report, DatabaseCloneObjectKind::Table, tbl.name,
+                recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            request.options.continueOnError ? DatabaseCloneItemStatus::Warning : DatabaseCloneItemStatus::Failed,
                            0, t.elapsed(), msg, ddl);
                 if (!request.options.continueOnError)
@@ -499,13 +508,17 @@ DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest
                                 totalLive, TaskUnit::Rows);
                         });
                     const int doneNow = tablesDone.fetch_add(1) + 1;
+                    const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+                    const QString reportName = (dstTable == tbl.name)
+                        ? tbl.name
+                        : QStringLiteral("%1 -> %2").arg(tbl.name, dstTable);
                     QMutexLocker locker(&reportMutex);
-                    recordItem(report, DatabaseCloneObjectKind::Data, tbl.name,
+                    recordItem(report, DatabaseCloneObjectKind::Data, reportName,
                                DatabaseCloneItemStatus::Succeeded, rows, t.elapsed());
                     progress.reportFraction(
                         dataStage, stageCount,
                         std::clamp(double(doneNow) / double(qMax(1, totalTables)), 0.0, 1.0),
-                        trText("流式拷贝完成 · %1 (%2/%3)").arg(tbl.name).arg(doneNow).arg(qMax(1, totalTables)),
+                        trText("流式拷贝完成 · %1 (%2/%3)").arg(reportName).arg(doneNow).arg(qMax(1, totalTables)),
                         doneNow, qMax(1, totalTables), TaskUnit::Tables,
                         totalRowsLive.load(), TaskUnit::Rows, true);
                 } catch (const std::exception &e) {

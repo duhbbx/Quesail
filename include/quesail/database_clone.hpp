@@ -6,6 +6,7 @@
 #include "database_types.hpp"
 #include "types.hpp"
 
+#include <QHash>
 #include <QMetaType>
 #include <QPair>
 #include <QString>
@@ -63,10 +64,12 @@ struct DatabaseCloneScope {
     bool includeSequences = true;
     bool includeTypes = true;
     QStringList tableFilter; // Empty means all tables.
+    QHash<QString, QString> tableRenames; // source table name -> target table name
 
     bool isFullScope() const {
         return includeTables && includeViews && includeRoutines && includeTriggers &&
-               includeEvents && includeSequences && includeTypes && tableFilter.isEmpty();
+               includeEvents && includeSequences && includeTypes &&
+               tableFilter.isEmpty() && tableRenames.isEmpty();
     }
 };
 
@@ -175,6 +178,15 @@ QString rewriteObjectDdlScope(
     const QString &sourceScope,
     const QString &targetScope,
     bool stripDefiner = true);
+
+QString resolveTargetTableName(
+    const DatabaseCloneScope &scope,
+    const QString &sourceTable);
+
+QString rewriteObjectDdlTableRenames(
+    const QString &ddl,
+    DatabaseKind kind,
+    const QHash<QString, QString> &tableRenames);
 
 QStringList orderViewsByReference(
     const QVector<QPair<QString, QString>> &viewNameAndDdl,
