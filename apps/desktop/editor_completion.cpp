@@ -917,7 +917,7 @@ void CompletionTask::runGuardedInner() {
       emit completed(result);
       return;
     }
-    if (cachedCst && cachedCstSource == *analysis) { options.cachedCst = cachedCst; options.cachedCstSource = cachedCstSource; }
+    if (cachedCst && cachedCstSource == *analysis) { options.cachedCst = cachedCst; options.cachedCstRoot = cachedCst; options.cachedCstSource = cachedCstSource; }
     auto completed = sc::completeSql(dialect, std::move(*analysis), std::size_t(byteCursor), hasMetadata ? &catalog : nullptr, context, options);
     std::unordered_map<std::size_t,int> positions{{0,0}};
     const auto documentPosition=[&](std::size_t offset) {

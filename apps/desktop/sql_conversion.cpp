@@ -190,7 +190,7 @@ public:
           result =
               sc::convertSql(source, target, text.toUtf8().toStdString(), options);
         }
-        if (result.ok()) {
+        if (result.ok() && !result.losslessPatched) {
           sc::FormatOptions format;
           format.language = *options.targetLanguage;
           format.language.limits.sourceBytes = options.generation.maxBytes;

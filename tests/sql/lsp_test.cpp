@@ -948,6 +948,15 @@ void testPhase51LspHighlightLinkedEditingAndCodeLens() {
     LSP_REQUIRE(msg.find("1 reference") != std::string::npos);
     LSP_REQUIRE(msg.find("\"active_users\"") != std::string::npos);
   }
+  // 5. P0: textDocument/completion uses doc.cstSession->greenRoot() cached CST fast path.
+  {
+    const auto rComp = server.handleMessage(
+        R"({"jsonrpc":"2.0","id":6,"method":"textDocument/completion","params":{"textDocument":{"uri":"file:///p51.sql"},"position":{"line":3,"character":9}}})");
+    LSP_REQUIRE(rComp.outgoingJsonMessages.size() == 1);
+    const std::string &msg = rComp.outgoingJsonMessages[0];
+    LSP_REQUIRE(msg.find("\"items\"") != std::string::npos);
+    LSP_REQUIRE(msg.find("\"id\"") != std::string::npos);
+  }
 }
 
 } // namespace

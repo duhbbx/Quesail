@@ -1475,8 +1475,8 @@ LspResponse SqlLspServer::handleMessage(std::string_view jsonRpcMessage) {
 
   if (method == "textDocument/completion") {
     const auto offset = extractPositionOffset(params, idx).value_or(0);
-    compiler::CompletionOptions copts;
-    copts.language = options_.language;
+    compiler::CompletionOptions copts; copts.language = options_.language;
+    if (doc.cstSession && doc.cstSession->greenRoot()) { copts.cachedCstRoot = doc.cstSession->greenRoot(); copts.cachedCst = copts.cachedCstRoot; copts.cachedCstSource = doc.text; }
     const auto compRes = compiler::completeSql(
         doc.dialect, doc.text, offset, &effectiveCatalog_, options_.names, copts);
     auto items = JsonValue::array();

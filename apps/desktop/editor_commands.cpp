@@ -550,6 +550,24 @@ bool SqlEditor::formatSelectionOrDocumentWithPreset(const QString &presetId) {
     opts.language.setServerVersions(serverVersions());
     opts.allowIncompleteParentheses = true;
     opts.bestEffortOnSyntaxError = true;
+    if (hasSel) {
+        const QString fullText = toPlainText();
+        const std::string fullUtf8 = fullText.toUtf8().toStdString();
+        const std::size_t byteBegin = static_cast<std::size_t>(fullText.left(begin).toUtf8().size());
+        const std::size_t byteEnd = static_cast<std::size_t>(fullText.left(end).toUtf8().size());
+        const auto formatted = quesail::sql::cst::formatSqlRangePreferred(
+            highlightDialect_, fullUtf8, {byteBegin, byteEnd}, style, opts);
+        if (!formatted.ok())
+            return false;
+        const QString outDoc = QString::fromStdString(formatted.sql);
+        if (outDoc == fullText)
+            return true;
+        cursor.beginEditBlock();
+        cursor.select(QTextCursor::Document);
+        cursor.insertText(outDoc);
+        cursor.endEditBlock();
+        return true;
+    }
     const auto formatted = quesail::sql::cst::formatSqlPreferred(
         highlightDialect_, raw.toStdString(), style, opts);
     if (!formatted.ok())
