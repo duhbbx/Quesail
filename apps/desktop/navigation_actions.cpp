@@ -108,7 +108,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::NewConnection: return Icon::Connection;
   case A::ViewConnection: return Icon::Info; case A::CopyConnectionInfo: return Icon::ConnectionLink;
   case A::Connect: return Icon::Plug;
-  case A::Disconnect: return Icon::Disconnect;
+  case A::Disconnect: case A::DisconnectGroup: case A::DisconnectAll: return Icon::Disconnect;
   case A::CloseDatabase: return Icon::Close;
   case A::ImportConnections:
   case A::ImportTable: return Icon::Import;
@@ -1097,7 +1097,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       if (meili) draft(Icon::Refresh,"查看异步任务",{{"operation","task"},{"taskUid",QJsonValue::Null}},false);
       break;
     }
-    case A::NewGroup:
+    case A::NewGroup: case A::DisconnectGroup: case A::DisconnectAll:
     case A::RenameGroup:
     case A::DeleteGroup:
     case A::MoveConnection:

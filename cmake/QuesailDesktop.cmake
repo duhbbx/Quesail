@@ -398,6 +398,7 @@ set(quesail_desktop_library_sources
     apps/desktop/kv_browser_pane.cpp
     apps/desktop/nacos_editor.cpp
     apps/desktop/navigation_actions.cpp
+    apps/desktop/navigation_inline_actions.cpp
     apps/desktop/navigation_pane.cpp
     apps/desktop/navigation_state.cpp
     apps/desktop/nosql_editor_completion.cpp

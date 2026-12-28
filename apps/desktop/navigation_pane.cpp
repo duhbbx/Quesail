@@ -55,6 +55,7 @@
 #include <tuple>
 
 #include "navigation_pane_roles.hpp"
+#include "navigation_inline_actions.hpp"
 namespace {
 
 bool expandedCatalogPath(const QTreeWidgetItem *item) {
@@ -652,7 +653,9 @@ class NavigationTree final : public quesail::ui::ObjectTree {
 };
 
 class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegate {
-  public: using EnlargedItemIconDelegate::EnlargedItemIconDelegate;
+  public:
+    explicit NavigationIconDelegate(QObject *parent = nullptr, quesail::ui::NavigationInlineCloseController *inlineClose = nullptr)
+        : quesail::ui::EnlargedItemIconDelegate(parent), inlineClose_(inlineClose) {}
   protected:
     QRect artworkRect(const QRect& decoration) const override { return decoration; }
     int targetIconTextGap() const override { return 6; }
@@ -664,48 +667,19 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
             return;
         const auto count = index.data(NavigationCountRole).toString();
         const auto comment = index.data(NavigationCommentRole).toString();
-        if (count.isEmpty() && comment.isEmpty()) {
-            EnlargedItemIconDelegate::paintItemContents(painter, style, option, index);
-            return;
-        }
-
+        const bool showCloseBtn = inlineClose_ && inlineClose_->shouldShowButton(option, index);
+        if (count.isEmpty() && comment.isEmpty() && !showCloseBtn) { EnlargedItemIconDelegate::paintItemContents(painter, style, option, index); return; }
+        const auto *view = qobject_cast<const QAbstractItemView *>(option.widget);
+        const QRect btnRect = showCloseBtn ? quesail::ui::inlineCloseButtonRect(view, option.rect, option.direction) : QRect{};
+        const QRect contentClip = showCloseBtn ? ((option.direction == Qt::RightToLeft) ? option.rect.adjusted(btnRect.width() + 8, 0, 0, 0) : option.rect.adjusted(0, 0, -(btnRect.width() + 8), 0)) : QRect{};
         auto name = option;
         const auto rawName = displayText(index.data(Qt::DisplayRole), option.locale);
         const auto node = index.data(CatalogRole).value<quesail::CatalogNode>();
-        const bool translate = quesail::currentUiLanguage() != quesail::UiLanguage::ZhCn &&
-                               isTranslatableNavigationLabel(node);
-        name.text = translate ? quesail::trText(rawName) : rawName;
+        name.text = (quesail::currentUiLanguage() != quesail::UiLanguage::ZhCn && isTranslatableNavigationLabel(node)) ? quesail::trText(rawName) : rawName;
+        if (showCloseBtn) { painter->save(); painter->setClipRect(contentClip, Qt::IntersectClip); }
         EnlargedItemIconDelegate::paintItemContents(painter, style, name, index);
-
-        const auto margin = style.pixelMetric(QStyle::PM_FocusFrameHMargin, &option, option.widget) + 1;
-        const auto textRect = style.subElementRect(QStyle::SE_ItemViewItemText, &option, option.widget)
-                                  .adjusted(margin, 0, -margin, 0);
-        if (textRect.isEmpty())
-            return;
-
-        const bool rtl = option.direction == Qt::RightToLeft;
-        const int direction = rtl ? -1 : 1;
-        const auto &metrics = option.fontMetrics;
-        const int gap = metrics.horizontalAdvance(QStringLiteral("  "));
-        int cursor = (rtl ? textRect.right() + 1 : textRect.left()) +
-                     direction * metrics.horizontalAdvance(name.text);
-        const int baseline = textRect.top() + (textRect.height() - metrics.height()) / 2 + metrics.ascent();
-        painter->save();
-        painter->setClipRect(textRect, Qt::IntersectClip);
-        painter->setFont(option.font);
-        const auto drawAnnotation = [&](const QString &text, const QColor &color) {
-            if (text.isEmpty())
-                return;
-            cursor += direction * gap;
-            const int width = metrics.horizontalAdvance(text);
-            painter->setPen(color);
-            painter->drawText(QPoint(rtl ? cursor - width : cursor, baseline), text);
-            cursor += direction * width;
-        };
-        const auto themeSpec = quesail::activeThemeSpec();
-        drawAnnotation(count, QColor(themeSpec.colors.accentText));
-        drawAnnotation(comment, QColor(themeSpec.colors.textMuted));
-        painter->restore();
+        quesail::ui::paintNavigationItemAnnotations(painter, style, option, index, name.text, count, comment, contentClip);
+        if (showCloseBtn) { painter->restore(); quesail::ui::paintInlineCloseButton(painter, option, index, inlineClose_->isButtonHovered(index), inlineClose_->isButtonPressed(index)); }
     }
 
     QIcon artworkForPainting(const QStyleOptionViewItem &option,
@@ -783,6 +757,7 @@ class NavigationIconDelegate final : public quesail::ui::EnlargedItemIconDelegat
   private:
     mutable QCache<qint64, QIcon> mutedIcons_;
     mutable QCache<QString, QIcon> databaseArtwork_;
+    quesail::ui::NavigationInlineCloseController *inlineClose_ = nullptr;
 };
 
 template <class Entry>
@@ -842,7 +817,10 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
 
     tree_->setObjectName("connectionTree");
     tree_->setHeaderHidden(true);
-    tree_->setItemDelegate(new NavigationIconDelegate(tree_));
+    inlineCloseController_ = new quesail::ui::NavigationInlineCloseController(tree_, this);
+    connect(inlineCloseController_, &quesail::ui::NavigationInlineCloseController::closeConnectionRequested, this, &NavigationPane::closeConnectionRequested);
+    connect(inlineCloseController_, &quesail::ui::NavigationInlineCloseController::closeGroupRequested, this, &NavigationPane::closeGroupConnectionsRequested);
+    tree_->setItemDelegate(new NavigationIconDelegate(tree_, inlineCloseController_));
     tree_->setIndentation(16);
     tree_->setUniformRowHeights(true);
     tree_->setExpandsOnDoubleClick(false);
@@ -1071,6 +1049,11 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     searchRow->addWidget(searchBar_, 1);
     auto *collapse = new quesail::ui::Button("收起", "collapseNavigation", quesail::ui::QuickActionIcon::Fold);
     collapse->setToolTip("折叠全部导航节点");
+    closeAllConnectionsBtn_ = new quesail::ui::Button({}, "closeAllConnectionsButton", quesail::ui::QuickActionIcon::Disconnect, this);
+    closeAllConnectionsBtn_->setToolTip("关闭全部连接");
+    closeAllConnectionsBtn_->setEnabled(false);
+    connect(closeAllConnectionsBtn_, &QToolButton::clicked, this, &NavigationPane::closeAllConnectionsRequested);
+    searchRow->addWidget(closeAllConnectionsBtn_);
     searchRow->addWidget(collapse);
     layout->addLayout(searchRow);
     updateSearchOptionsUi();
@@ -1336,13 +1319,14 @@ void NavigationPane::appendGroupAction(QMenu &menu, quesail::NodeAction action,
     using quesail::ui::addIconAction;
     using quesail::ui::addIconMenu;
     if (action == A::NewGroup) { menu.addAction("新建分组", this, &NavigationPane::addConnectionGroup)->setEnabled(enabled); menu.addAction("新建本地数据库", this, [this] { emit newLocalDatabaseRequested(); })->setEnabled(enabled); return; }
-    if (!item)
-        return;
+    if (action == A::DisconnectAll) { auto *act = menu.addAction("关闭全部连接", this, [this] { emit closeAllConnectionsRequested(); }); act->setObjectName("contextCloseAllConnections"); act->setEnabled(enabled && !openConnectionIds().isEmpty()); return; }
+    if (!item) return;
 
     const auto id = item->data(0, ProfileRole).toString();
     const auto groupId = item->data(0, GroupRole).toString();
     const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
     switch (action) {
+    case A::DisconnectGroup: { auto *act = menu.addAction("关闭组内连接", this, [this, groupId] { emit closeGroupConnectionsRequested(groupId); }); act->setObjectName("contextCloseGroupConnections"); act->setEnabled(enabled && !openConnectionIdsInGroup(groupId).isEmpty()); break; }
     case A::RenameGroup:
         menu.addAction("重命名分组", this,
                        [this, groupId] { renameConnectionGroup(groupId); })
@@ -1934,10 +1918,8 @@ void NavigationPane::clearConnectionCatalog(QTreeWidgetItem *item) {
         cancelFolderNavigation();
     item->setData(0, RequestRole, QUuid::createUuid().toString());
     for (auto it = openedDatabases_.begin(); it != openedDatabases_.end();)
-        if (it->startsWith(id + QChar(0x1f)))
-            it = openedDatabases_.erase(it);
-        else
-            ++it;
+        if (it->startsWith(id + QChar(0x1f))) it = openedDatabases_.erase(it); else ++it;
+    refreshGroupConnectionCounts();
 }
 int NavigationPane::refreshConnectionStates(
     const QString &disconnectingProfile) {
@@ -1978,6 +1960,7 @@ int NavigationPane::refreshConnectionStates(
                                                    : QString{}));
         }
     }
+    refreshGroupConnectionCounts();
     return opened;
 }
 void NavigationPane::openConnection(QTreeWidgetItem *item) {
@@ -2027,10 +2010,21 @@ void NavigationPane::openConnection(QTreeWidgetItem *item) {
 bool NavigationPane::connectionOpen(const QString &id) const {
     return openedSsh_.contains(id) || service_.isConnected(id);
 }
+QStringList NavigationPane::openConnectionIdsInGroup(const QString &groupId) const { return quesail::ui::collectOpenConnectionIdsInGroup(tree_, groupId, [this](const QString &id) { return connectionOpen(id); }); }
+QStringList NavigationPane::openConnectionIds() const { return quesail::ui::collectAllOpenConnectionIds(tree_, [this](const QString &id) { return connectionOpen(id); }); }
+QString NavigationPane::connectionGroupName(const QString &groupId) const { for (const auto &g : groups_) if (g.id == groupId) return g.name; return {}; }
+int NavigationPane::refreshGroupConnectionCounts() {
+    const int total = quesail::ui::refreshAllGroupConnectionCounts(tree_, [this](const QString &id) { return connectionOpen(id); });
+    if (closeAllConnectionsBtn_) {
+        closeAllConnectionsBtn_->setEnabled(total > 0);
+        closeAllConnectionsBtn_->setToolTip(total > 0 ? quesail::trText(QStringLiteral("关闭全部 %1 个已打开连接")).arg(total) : quesail::trText(QStringLiteral("关闭全部连接")));
+    }
+    return total;
+}
 
 void NavigationPane::setSshConnected(const QString &id, bool connected) {
-    if (connected) openedSsh_.insert(id);
-    else openedSsh_.remove(id);
+    if (connected) openedSsh_.insert(id); else openedSsh_.remove(id);
+    refreshGroupConnectionCounts();
 }
 
 QTreeWidgetItem *
@@ -3093,9 +3087,9 @@ void NavigationPane::updateTreePresentation() {
                     item->setToolTip(0, updatedTip);
             }
             const bool connectionGroup = item->data(0, GroupRole).isValid();
-            const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" &&
-                (connectionGroup || (node.kind != "connection" && item->data(0, LoadedRole).toBool()));
-            bool showChildCount = countChildren && (connectionGroup || isCatalogObjectCollection(node.kind));
+            if (connectionGroup) { for (int i = 0; i < item->childCount(); ++i) update(item->child(i)); return; }
+            const bool countChildren = objectNavigation_.showCounts && node.kind != "redisDatabase" && node.kind != "connection" && item->data(0, LoadedRole).toBool();
+            bool showChildCount = countChildren && isCatalogObjectCollection(node.kind);
             int count = 0;
             for (int i = 0; i < item->childCount(); ++i) {
                 auto *child = item->child(i);
@@ -3153,6 +3147,7 @@ void NavigationPane::updateTreePresentation() {
         };
     for (int i = 0; i < tree_->topLevelItemCount(); ++i)
         update(tree_->topLevelItem(i));
+    refreshGroupConnectionCounts();
 }
 
 namespace {

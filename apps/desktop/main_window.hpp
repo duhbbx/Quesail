@@ -237,7 +237,7 @@ class MainWindow final : public QMainWindow {
     QToolButton *removeConnectionButton_;
     QAction *newConnectionAction_ = nullptr, *newLocalDbAction_ = nullptr, *renameAction_ = nullptr,
             *removeAction_ = nullptr, *editConnectionAction_ = nullptr;
-    QAction *connectAction_ = nullptr, *disconnectAction_ = nullptr,
+    QAction *connectAction_ = nullptr, *disconnectAction_ = nullptr, *disconnectAllAction_ = nullptr,
             *refreshAction_ = nullptr;
     QAction *newTableAction_ = nullptr, *alterTableAction_ = nullptr,
             *runAction_ = nullptr, *formatAction_ = nullptr,
@@ -406,6 +406,12 @@ class MainWindow final : public QMainWindow {
     bool promptPassword(quesail::ConnectionProfile &);
     void syncConnections();
     void closeConnection(QTreeWidgetItem *);
+    void installNavigationConnectionCloseWiring();
+    void attachCloseAllConnectionsMenuAction(QMenu *connectionsMenu);
+    void updateCloseAllConnectionsMenuAction();
+    int closeConnections(const QStringList &profileIds, const QString &scopeLabel, bool confirm = true);
+    void closeGroupConnections(const QString &groupId);
+    void closeAllConnections();
     void openSshWorkspace(const QString &id);
     void openInfraNode(const QString &id, const quesail::CatalogNode &node);
     void openSchemaCompare();

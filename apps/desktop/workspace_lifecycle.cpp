@@ -29,6 +29,8 @@
 #include <QAbstractButton>
 #include <QApplication>
 #include "message_dialog.hpp"
+#include "components.hpp"
+#include "quick_action_icons.hpp"
 #include <QPushButton>
 #include <QScopeGuard>
 #include <QTabWidget>
@@ -395,4 +397,169 @@ int MainWindow::disconnectProfilesUsingDriverPackage(quesail::DriverPackage pack
         refreshWorkspaceActivity();
     }
     return disconnected;
+}
+
+void MainWindow::installNavigationConnectionCloseWiring() {
+    connect(navigation_, &NavigationPane::closeConnectionRequested, this, [this](const QString &profileId) {
+        QTimer::singleShot(0, this, [this, profileId] {
+            if (auto *item = navigation_->connectionItem(profileId))
+                closeConnection(item);
+        });
+    });
+    connect(navigation_, &NavigationPane::closeGroupConnectionsRequested, this, [this](const QString &groupId) {
+        QTimer::singleShot(0, this, [this, groupId] { closeGroupConnections(groupId); });
+    });
+    connect(navigation_, &NavigationPane::closeAllConnectionsRequested, this, [this] {
+        QTimer::singleShot(0, this, [this] { closeAllConnections(); });
+    });
+}
+
+void MainWindow::attachCloseAllConnectionsMenuAction(QMenu *connectionsMenu) {
+    if (!connectionsMenu)
+        return;
+    disconnectAllAction_ = quesail::ui::addIconAction(
+        *connectionsMenu, quesail::ui::QuickActionIcon::Disconnect,
+        QStringLiteral("关闭全部连接"), this, &MainWindow::closeAllConnections);
+    disconnectAllAction_->setObjectName(QStringLiteral("menuCloseAllConnections"));
+    disconnectAllAction_->setEnabled(false);
+}
+
+void MainWindow::updateCloseAllConnectionsMenuAction() {
+    if (!disconnectAllAction_ || !navigation_)
+        return;
+    const QStringList openIds = navigation_->openConnectionIds();
+    bool hasNonSsh = false;
+    for (const QString &id : openIds) {
+        const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                     [&](const auto &p) { return p.id == id; });
+        if (it == profiles_.cend() || it->driver != quesail::DatabaseKind::Ssh) {
+            hasNonSsh = true;
+            break;
+        }
+    }
+    disconnectAllAction_->setEnabled(!openIds.isEmpty() && (!service_.busy() || !hasNonSsh));
+}
+
+int MainWindow::closeConnections(const QStringList &profileIds,
+                                 const QString &scopeLabel,
+                                 bool confirm) {
+    if (!navigation_ || navigation_->dialogOpen())
+        return 0;
+    QStringList targets;
+    int dbCount = 0;
+    for (const QString &rawId : profileIds) {
+        const QString id = rawId.trimmed();
+        if (id.isEmpty() || targets.contains(id))
+            continue;
+        bool openSsh = false;
+        for (auto *pane : sshPanes()) {
+            if (pane->profileId == id) {
+                openSsh = true;
+                break;
+            }
+        }
+        bool openWorkbench = false;
+        if (tabs_) {
+            for (int tab = 0; tab < tabs_->count(); ++tab) {
+                auto *w = tabs_->widget(tab);
+                if (auto *mongo = dynamic_cast<MongoWorkbenchPane *>(w); mongo && mongo->profileId == id) openWorkbench = true;
+                else if (auto *mq = dynamic_cast<MqWorkbenchPane *>(w); mq && mq->profileId == id) openWorkbench = true;
+                else if (auto *graph = dynamic_cast<GraphWorkbenchPane *>(w); graph && graph->profileId == id) openWorkbench = true;
+                else if (auto *olap = dynamic_cast<OlapTsWorkbenchPane *>(w); olap && olap->profileId == id) openWorkbench = true;
+            }
+        }
+        const bool openDb = service_.isConnected(id) || navigation_->connectionOpen(id) || openWorkbench;
+        if (!openDb && !openSsh)
+            continue;
+        targets.push_back(id);
+        if (service_.isConnected(id) || openWorkbench || (!openSsh && navigation_->connectionOpen(id)))
+            ++dbCount;
+    }
+    if (targets.isEmpty())
+        return 0;
+    if (dbCount > 0 && service_.busy()) {
+        status_->setText(quesail::trText(QStringLiteral("当前有数据库操作正在执行，请稍后关闭连接")));
+        return 0;
+    }
+    if (confirm && dbCount > 0) {
+        navigation_->setDialogOpen(true);
+        const auto dialogClosed = qScopeGuard([this] { navigation_->setDialogOpen(false); });
+        const QString promptText = scopeLabel.trimmed().isEmpty()
+            ? quesail::trText(QStringLiteral("关闭全部 %1 个已打开连接？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。"))
+                  .arg(int(targets.size()))
+            : quesail::trText(QStringLiteral("关闭分组「%1」中的 %2 个已打开连接？未提交的 SQL 事务会回滚，查询文本和本地编辑草稿会保留。"))
+                  .arg(scopeLabel)
+                  .arg(int(targets.size()));
+        if (quesail::ui::MessageDialog::question(
+                this, quesail::trText(QStringLiteral("关闭连接")), promptText,
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes) {
+            return 0;
+        }
+        if (service_.busy()) {
+            status_->setText(quesail::trText(QStringLiteral("当前有数据库操作正在执行，请稍后关闭连接")));
+            return 0;
+        }
+    }
+
+    int closedCount = 0;
+    for (const QString &id : targets) {
+        bool touched = false;
+        for (auto *pane : sshPanes()) {
+            if (pane->profileId == id) {
+                pane->disconnectSession();
+                touched = true;
+            }
+        }
+        if (tabs_) {
+            for (int tab = 0; tab < tabs_->count(); ++tab) {
+                auto *w = tabs_->widget(tab);
+                if (auto *data = dynamic_cast<DataPane *>(w); data && data->profileId == id) {
+                    data->stopAutomaticRefresh();
+                    data->cancelLoad();
+                } else if (auto *mongo = dynamic_cast<MongoWorkbenchPane *>(w); mongo && mongo->profileId == id) {
+                    mongo->disconnect();
+                    touched = true;
+                } else if (auto *mq = dynamic_cast<MqWorkbenchPane *>(w); mq && mq->profileId == id) {
+                    mq->disconnect();
+                    touched = true;
+                } else if (auto *graph = dynamic_cast<GraphWorkbenchPane *>(w); graph && graph->profileId == id) {
+                    graph->disconnect();
+                    touched = true;
+                } else if (auto *olap = dynamic_cast<OlapTsWorkbenchPane *>(w); olap && olap->profileId == id) {
+                    olap->disconnect();
+                    touched = true;
+                }
+            }
+        }
+        if (service_.isConnected(id)) {
+            querySessions_->disconnectProfile(id);
+            touched = true;
+        }
+        if (auto *item = navigation_->connectionItem(id)) {
+            navigation_->clearConnectionCatalog(item);
+            touched = true;
+        }
+        if (touched)
+            ++closedCount;
+    }
+    if (closedCount > 0) {
+        refreshObjectsPanes();
+        navigation_->refreshGroupConnectionCounts();
+        refreshWorkspaceActivity();
+        status_->setText(quesail::trText(QStringLiteral("已关闭 %1 个连接")).arg(closedCount));
+    }
+    return closedCount;
+}
+
+void MainWindow::closeGroupConnections(const QString &groupId) {
+    if (!navigation_ || groupId.isEmpty())
+        return;
+    closeConnections(navigation_->openConnectionIdsInGroup(groupId),
+                     navigation_->connectionGroupName(groupId));
+}
+
+void MainWindow::closeAllConnections() {
+    if (!navigation_)
+        return;
+    closeConnections(navigation_->openConnectionIds(), {});
 }

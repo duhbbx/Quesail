@@ -31,6 +31,7 @@ namespace ui {
 class ObjectTree;
 class TextInput;
 class Button;
+class NavigationInlineCloseController;
 } // namespace ui
 } // namespace quesail
 
@@ -142,6 +143,10 @@ class NavigationPane final : public QWidget {
     void openConnection(QTreeWidgetItem *);
     void setSshConnected(const QString &id, bool connected);
     bool connectionOpen(const QString &id) const;
+    QStringList openConnectionIdsInGroup(const QString &groupId) const;
+    QStringList openConnectionIds() const;
+    QString connectionGroupName(const QString &groupId) const;
+    int refreshGroupConnectionCounts();
     void openDatabase(QTreeWidgetItem *, bool openQuery = true);
     void requestLoad(QTreeWidgetItem *);
     void expandCatalog(QTreeWidgetItem *, bool refresh = false,
@@ -195,6 +200,9 @@ class NavigationPane final : public QWidget {
     void databaseOpened(const QString &id, const quesail::CatalogNode &node);
     void statusChanged(const QString &message);
     void newLocalDatabaseRequested();
+    void closeConnectionRequested(const QString &profileId);
+    void closeGroupConnectionsRequested(const QString &groupId);
+    void closeAllConnectionsRequested();
     void errorOccurred(const QString &title, const QString &detail);
     void missingDriverDetected(const QString &profileId, quesail::DatabaseKind driver,
                                bool managedDownload, const QString &message);
@@ -207,6 +215,8 @@ class NavigationPane final : public QWidget {
     CredentialPrompt prompt_;
     CredentialPrompt silentCredentialLoader_;
     quesail::ui::ObjectTree *tree_;
+    quesail::ui::NavigationInlineCloseController *inlineCloseController_ = nullptr;
+    quesail::ui::Button *closeAllConnectionsBtn_ = nullptr;
     QFrame *searchBar_ = nullptr;
     quesail::ui::TextInput *search_;
     quesail::ui::Button *searchOptionsBtn_ = nullptr;

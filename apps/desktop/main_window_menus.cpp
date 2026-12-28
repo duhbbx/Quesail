@@ -1053,7 +1053,7 @@ void MainWindow::updateNodeActions() {
         disconnectAction_->setProperty("i18nKey", disconnectKey);
         disconnectAction_->setText(quesail::trText(disconnectKey));
         disconnectAction_->setEnabled((idle || ssh) && connection && connected);
-    }
+    } updateCloseAllConnectionsMenuAction();
     if (refreshAction_)
         refreshAction_->setEnabled(item && (group || (idle && node.expandable)));
     const bool create =
@@ -1355,7 +1355,7 @@ void MainWindow::setupMenus() {
     disconnectAction_ = addIconAction(*connections, Icon::Disconnect, "关闭连接", this, [this] {
         closeConnection(navigation_->currentItem());
     });
-    disconnectAction_->setObjectName("menuCloseConnection");
+    disconnectAction_->setObjectName("menuCloseConnection"); attachCloseAllConnectionsMenuAction(connections);
     connections->addSeparator();
     renameAction_ = addIconAction(*connections, Icon::Edit, "重命名", navigation_,
                                            &NavigationPane::renameSelection);

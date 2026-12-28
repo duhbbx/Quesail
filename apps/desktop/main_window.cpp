@@ -574,7 +574,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     mark("connection_tree");
     using QuickEntryBar = quesail::ui::QuickEntryBar;
     connect(quickEntries_, &QuickEntryBar::newConnectionRequested, this, &MainWindow::addConnection);
-    connect(navigation_, &NavigationPane::newLocalDatabaseRequested, this, &MainWindow::addLocalDatabase);
+    connect(navigation_, &NavigationPane::newLocalDatabaseRequested, this, &MainWindow::addLocalDatabase); installNavigationConnectionCloseWiring();
     connect(quickEntries_, &QuickEntryBar::newQueryRequested, this,
             [this] { newQuery(); });
     connect(quickEntries_, &QuickEntryBar::browseFolderRequested, navigation_,

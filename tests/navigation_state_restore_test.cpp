@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "application_settings.hpp"
+#include "navigation_inline_actions.hpp"
 #include "navigation_pane.hpp"
 #include "navigation_pane_roles.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_service.hpp"
 #include "select.hpp"
@@ -16,8 +18,11 @@
 #include <QDir>
 #include <QJsonArray>
 #include <QMainWindow>
+#include <QMenu>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QTabWidget>
+#include <QToolButton>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
@@ -656,6 +661,170 @@ private slots:
         QCOMPARE(titleAnnotation, QStringLiteral("TEXT"));
         QCOMPARE(titleItem->data(0, Qt::AccessibleDescriptionRole).toString(), QStringLiteral("TEXT"));
         QVERIFY(idItem->data(0, Qt::AccessibleDescriptionRole).toString().contains(QStringLiteral("PRIMARY KEY")));
+    }
+
+    void groupConnectionCountBadgeAndRefresh() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QueryService service;
+        QVector<ConnectionProfile> profiles;
+        const auto addProf = [&](const QString &id, const QString &name, const QString &groupId) {
+            ConnectionProfile p;
+            p.id = id;
+            p.name = name;
+            p.groupId = groupId;
+            p.driver = DatabaseKind::Ssh;
+            p.host = QStringLiteral("127.0.0.1");
+            profiles.push_back(p);
+        };
+        addProf(QStringLiteral("p1"), QStringLiteral("Prod A"), QStringLiteral("g-prod"));
+        addProf(QStringLiteral("p2"), QStringLiteral("Prod B"), QStringLiteral("g-prod"));
+        addProf(QStringLiteral("p3"), QStringLiteral("Prod C"), QStringLiteral("g-prod"));
+        addProf(QStringLiteral("d1"), QStringLiteral("Dev A"), QStringLiteral("g-dev"));
+        addProf(QStringLiteral("d2"), QStringLiteral("Dev B"), QStringLiteral("g-dev"));
+        addProf(QStringLiteral("u1"), QStringLiteral("Solo"), QString{});
+
+        ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QJsonObject tableSettings;
+        NavigationPane pane(service, profiles, store, dir.filePath(QStringLiteral("meta.db")),
+                            tableSettings, [](const QJsonObject &) { return true; },
+                            [](ConnectionProfile &) { return false; });
+        pane.setConnectionGroups({
+            {QStringLiteral("g-prod"), QStringLiteral("Prod")},
+            {QStringLiteral("g-dev"), QStringLiteral("Dev")},
+        });
+        pane.rebuild();
+
+        auto *tree = pane.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
+        auto *closeAllBtn = pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton"));
+        QVERIFY(tree != nullptr && closeAllBtn != nullptr);
+        auto *prodItem = tree->topLevelItem(0);
+        auto *devItem = tree->topLevelItem(1);
+        QVERIFY(prodItem != nullptr && devItem != nullptr);
+
+        QCOMPARE(prodItem->data(0, NavigationCountRole).toString(), QStringLiteral("(0/3)"));
+        QCOMPARE(prodItem->data(0, GroupOpenCountRole).toInt(), 0);
+        QCOMPARE(devItem->data(0, NavigationCountRole).toString(), QStringLiteral("(0/2)"));
+        QVERIFY(!closeAllBtn->isEnabled());
+
+        // Group badge must stay visible even when showCounts is turned off.
+        ObjectNavigationSettings navSettings;
+        navSettings.showCounts = false;
+        pane.setObjectNavigationSettings(navSettings);
+        QCOMPARE(prodItem->data(0, NavigationCountRole).toString(), QStringLiteral("(0/3)"));
+
+        pane.setSshConnected(QStringLiteral("p1"), true);
+        pane.refreshConnectionStates({});
+        QCOMPARE(prodItem->data(0, NavigationCountRole).toString(), QStringLiteral("(1/3)"));
+        QCOMPARE(prodItem->data(0, GroupOpenCountRole).toInt(), 1);
+        QVERIFY(prodItem->toolTip(0).contains(QStringLiteral("1")));
+        QVERIFY(prodItem->toolTip(0).contains(QStringLiteral("Prod A")));
+        QVERIFY(closeAllBtn->isEnabled());
+        QCOMPARE(pane.openConnectionIdsInGroup(QStringLiteral("g-prod")), QStringList{QStringLiteral("p1")});
+        QCOMPARE(pane.openConnectionIds(), QStringList{QStringLiteral("p1")});
+
+        pane.setSshConnected(QStringLiteral("p2"), true);
+        pane.refreshConnectionStates({});
+        QCOMPARE(prodItem->data(0, NavigationCountRole).toString(), QStringLiteral("(2/3)"));
+        QCOMPARE(prodItem->data(0, GroupOpenCountRole).toInt(), 2);
+
+        pane.setSshConnected(QStringLiteral("p1"), false);
+        pane.refreshConnectionStates({});
+        QCOMPARE(prodItem->data(0, NavigationCountRole).toString(), QStringLiteral("(1/3)"));
+    }
+
+    void inlineHoverCloseButtonAndContextMenuActions() {
+        // 1. Node action definitions
+        QVERIFY(nodeActions(QStringLiteral("group")).contains(NodeAction::DisconnectGroup));
+        QVERIFY(nodeActions(QStringLiteral("root")).contains(NodeAction::DisconnectAll));
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QueryService service;
+        QVector<ConnectionProfile> profiles;
+        ConnectionProfile p1;
+        p1.id = QStringLiteral("ssh-1");
+        p1.name = QStringLiteral("Bastion");
+        p1.groupId = QStringLiteral("g1");
+        p1.driver = DatabaseKind::Ssh;
+        p1.host = QStringLiteral("127.0.0.1");
+        profiles.push_back(p1);
+
+        ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QJsonObject tableSettings;
+        NavigationPane pane(service, profiles, store, dir.filePath(QStringLiteral("meta.db")),
+                            tableSettings, [](const QJsonObject &) { return true; },
+                            [](ConnectionProfile &) { return false; });
+        pane.setConnectionGroups({{QStringLiteral("g1"), QStringLiteral("Ops")}});
+        pane.rebuild();
+        pane.resize(320, 260);
+        pane.show();
+        QTest::qWait(20);
+
+        auto *tree = pane.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
+        auto *closeAllBtn = pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton"));
+        QVERIFY(tree != nullptr && closeAllBtn != nullptr);
+        auto *groupItem = tree->topLevelItem(0);
+        auto *connItem = groupItem->child(0);
+        QVERIFY(groupItem != nullptr && connItem != nullptr);
+
+        const QModelIndex groupIdx = tree->model()->index(0, 0);
+        const QModelIndex connIdx = tree->model()->index(0, 0, groupIdx);
+
+        // Closed state: inline close disabled, menu actions disabled.
+        QVERIFY(!ui::itemSupportsInlineClose(groupIdx));
+        QVERIFY(!ui::itemSupportsInlineClose(connIdx));
+        {
+            QMenu menu;
+            pane.appendGroupAction(menu, NodeAction::DisconnectGroup, groupItem);
+            pane.appendGroupAction(menu, NodeAction::DisconnectAll, nullptr);
+            auto *grpAct = menu.findChild<QAction *>(QStringLiteral("contextCloseGroupConnections"));
+            auto *allAct = menu.findChild<QAction *>(QStringLiteral("contextCloseAllConnections"));
+            QVERIFY(grpAct != nullptr && !grpAct->isEnabled());
+            QVERIFY(allAct != nullptr && !allAct->isEnabled());
+        }
+
+        // Open connection: inline close active, menu actions enabled.
+        pane.setSshConnected(QStringLiteral("ssh-1"), true);
+        pane.refreshConnectionStates({});
+        QTest::qWait(20);
+        QVERIFY(ui::itemSupportsInlineClose(groupIdx));
+        QVERIFY(ui::itemSupportsInlineClose(connIdx));
+        {
+            QMenu menu;
+            pane.appendGroupAction(menu, NodeAction::DisconnectGroup, groupItem);
+            pane.appendGroupAction(menu, NodeAction::DisconnectAll, nullptr);
+            auto *grpAct = menu.findChild<QAction *>(QStringLiteral("contextCloseGroupConnections"));
+            auto *allAct = menu.findChild<QAction *>(QStringLiteral("contextCloseAllConnections"));
+            QVERIFY(grpAct != nullptr && grpAct->isEnabled());
+            QVERIFY(allAct != nullptr && allAct->isEnabled());
+        }
+
+        // Click inline close button on connection row -> emits closeConnectionRequested without collapsing group.
+        QSignalSpy closeConnSpy(&pane, &NavigationPane::closeConnectionRequested);
+        QSignalSpy closeGrpSpy(&pane, &NavigationPane::closeGroupConnectionsRequested);
+        QSignalSpy closeAllSpy(&pane, &NavigationPane::closeAllConnectionsRequested);
+
+        const QRect connRow = tree->visualRect(connIdx);
+        const QRect connBtn = ui::inlineCloseButtonRect(tree, connRow, tree->layoutDirection());
+        QTest::mouseMove(tree->viewport(), connBtn.center());
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, connBtn.center());
+        QCOMPARE(closeConnSpy.count(), 1);
+        QCOMPARE(closeConnSpy.at(0).at(0).toString(), QStringLiteral("ssh-1"));
+        QVERIFY(groupItem->isExpanded());
+
+        // Click inline close button on group row -> emits closeGroupConnectionsRequested without toggling expansion.
+        const QRect groupRow = tree->visualRect(groupIdx);
+        const QRect groupBtn = ui::inlineCloseButtonRect(tree, groupRow, tree->layoutDirection());
+        QTest::mouseMove(tree->viewport(), groupBtn.center());
+        QTest::mouseClick(tree->viewport(), Qt::LeftButton, Qt::NoModifier, groupBtn.center());
+        QCOMPARE(closeGrpSpy.count(), 1);
+        QCOMPARE(closeGrpSpy.at(0).at(0).toString(), QStringLiteral("g1"));
+        QVERIFY(groupItem->isExpanded());
+
+        // Click toolbar close-all button -> emits closeAllConnectionsRequested.
+        closeAllBtn->click();
+        QCOMPARE(closeAllSpy.count(), 1);
     }
 };
 
