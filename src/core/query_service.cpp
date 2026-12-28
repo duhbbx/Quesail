@@ -445,7 +445,7 @@ public:
                         outcome.sessionContextChanged = true;
                     if(first=="SELECT")for(auto token:words)if(token.kind==sql::TokenKind::Word && text.toUtf8().mid(token.begin,token.end-token.begin).toUpper()=="SET_CONFIG")outcome.sessionContextChanged=true;
                     if(first=="CREATE")for(auto token:words)if(token.kind==sql::TokenKind::Word){auto raw=text.toUtf8().mid(token.begin,token.end-token.begin).toUpper();if(raw=="TEMP" || raw=="TEMPORARY")outcome.sessionContextChanged=true;}
-                    QueryLimits current=limits;current.maxBytes=remaining;QElapsedTimer statementTimer;statementTimer.start();++outcome.attemptedStatements;
+                    QueryLimits current=limits;current.maxBytes=remaining;current.collectServerOutput=true;QElapsedTimer statementTimer;statementTimer.start();++outcome.attemptedStatements;
                     const auto* bound = bindings.value(int(i)); int traceBegin = 0, traceEnd = 0;
                     if (options.traceStatements) {
                         const int begin = previousPosition + int(QString::fromUtf8(bytes.constData() + previousByte, int(span.begin - previousByte)).size());
@@ -465,7 +465,7 @@ public:
                         progress.completed = true; progress.succeeded = result.error.isEmpty() && !result.cancelled && !result.executionUnknown;
                         progress.cancelled = result.cancelled; progress.elapsedMs = result.elapsedMs;
                         progress.rowOrAffectedCount = result.rows.isEmpty() ? result.affectedRows : result.rows.size();
-                        progress.error = result.error.left(240); onProgress(progress);
+                        progress.error = result.error.left(240); progress.serverMessages = result.serverMessages; progress.serverMessagesTruncated = result.serverMessagesTruncated; onProgress(progress);
                     };
                     QueryResult result;
                     Database::ProgressGuard progressGuard(*active.db, [&](double pct, qint64 rows, qint64 total) { if (onProgress) onProgress({options.sessionId, int(i) + 1, int(statements.size()), {}, false, true, false, 0, 0, {}, int(span.begin), int(span.end), pct, rows, total}); });

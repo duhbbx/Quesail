@@ -37,9 +37,12 @@ namespace {
 
 constexpr int maxMessageEntries = 2500;
 constexpr int maxSearchMatches = 2000;
+constexpr int maxDisplayedOutputLines = 40;
 constexpr int rowPadX = 12;
 constexpr int rowPadY = 8;
 constexpr int rowLineGap = 3;
+constexpr int outputPadX = 8;
+constexpr int outputPadY = 6;
 
 QString cleanSqlDisplay(QString sql) {
     sql.replace(QStringLiteral("\r\n"), QStringLiteral("\n"))
@@ -194,11 +197,41 @@ QString QueryMessages::Entry::displayMeta() const {
         parts << QStringLiteral("%1 ms").arg(elapsedMs);
     if (rowOrAffectedCount >= 0)
         parts << quesail::trText(QString("影响/返回 %1")).arg(rowOrAffectedCount);
+    if (!serverMessages.isEmpty())
+        parts << quesail::trText(QStringLiteral("输出 %1 条")).arg(serverMessages.size());
     if (lineNumber > 0)
         parts << quesail::trText(QString("第 %1 行")).arg(lineNumber);
     if (!timestamp.isEmpty())
         parts << timestamp;
     return parts.join(QStringLiteral(" · "));
+}
+
+QString QueryMessages::Entry::outputText() const {
+    if (serverMessages.isEmpty() && !serverMessagesTruncated)
+        return {};
+    QString text = serverMessages.join(QLatin1Char('\n'));
+    if (serverMessagesTruncated) {
+        if (!text.isEmpty())
+            text += QLatin1Char('\n');
+        text += quesail::trText(QStringLiteral("…（服务端输出已达到上限，其余内容已省略）"));
+    }
+    return text;
+}
+
+QString QueryMessages::Entry::displayOutputText() const {
+    if (serverMessages.isEmpty() && !serverMessagesTruncated)
+        return {};
+    if (int(serverMessages.size()) <= maxDisplayedOutputLines)
+        return outputText();
+    QStringList head;
+    head.reserve(maxDisplayedOutputLines + 1);
+    for (int i = 0; i < maxDisplayedOutputLines; ++i)
+        head.append(serverMessages.at(i));
+    const int remaining = int(serverMessages.size()) - maxDisplayedOutputLines;
+    head.append(quesail::trText(QStringLiteral("…（还有 %1 行，右键可复制完整输出）")).arg(remaining));
+    if (serverMessagesTruncated)
+        head.append(quesail::trText(QStringLiteral("…（服务端输出已达到上限，其余内容已省略）")));
+    return head.join(QLatin1Char('\n'));
 }
 
 QString QueryMessages::Entry::previewSql() const {
@@ -230,6 +263,8 @@ QString QueryMessages::Entry::plainText() const {
     lines << header;
     if (!sql.isEmpty())
         lines << cleanSqlDisplay(sql);
+    if (const QString out = outputText(); !out.isEmpty())
+        lines << out;
     if (!error.isEmpty())
         lines << error;
     return lines.join(QLatin1Char('\n'));
@@ -259,6 +294,8 @@ public:
                 tip << meta;
             if (!e.sql.isEmpty())
                 tip << cleanSqlDisplay(e.sql).left(1200);
+            if (const QString out = e.outputText(); !out.isEmpty())
+                tip << out.left(1200);
             if (!e.error.isEmpty())
                 tip << e.error.left(1200);
             if (e.hasLink())
@@ -307,6 +344,14 @@ public:
         if (!e.sql.isEmpty()) {
             h += rowLineGap;
             h += qMax(monoFm.lineSpacing(), 16);
+        }
+        if (const QString out = e.displayOutputText(); !out.isEmpty()) {
+            h += rowLineGap;
+            const int outInnerW = qMax(120, contentW - outputPadX * 2 - 4);
+            const QRect br = monoFm.boundingRect(QRect(0, 0, outInnerW, 4000),
+                                                 Qt::TextWordWrap | Qt::AlignLeft, out);
+            const int maxOutH = monoFm.lineSpacing() * maxDisplayedOutputLines + 8;
+            h += qBound(monoFm.lineSpacing(), br.height() + 2, maxOutH) + outputPadY * 2;
         }
         if (!e.error.isEmpty()) {
             h += rowLineGap;
@@ -368,8 +413,8 @@ public:
         painter->fillRect(QRect(full.left(), full.top(), 3, full.height()), stripe);
 
         // Collect search match spans per field for this visibleRow
-        QVector<QPair<int, int>> hMatches, mMatches, sMatches, eMatches;
-        QVector<int> hAct, mAct, sAct, eAct;
+        QVector<QPair<int, int>> hMatches, mMatches, sMatches, eMatches, oMatches;
+        QVector<int> hAct, mAct, sAct, eAct, oAct;
         if (!owner_.searchMatches_.isEmpty()) {
             for (int i = 0; i < owner_.searchMatches_.size(); ++i) {
                 const auto &mr = owner_.searchMatches_[i];
@@ -388,6 +433,9 @@ public:
                 } else if (mr.field == 3) {
                     if (isAct) eAct.append(int(eMatches.size()));
                     eMatches.append({mr.start, mr.length});
+                } else if (mr.field == 4) {
+                    if (isAct) oAct.append(int(oMatches.size()));
+                    oMatches.append({mr.start, mr.length});
                 }
             }
         }
@@ -482,6 +530,35 @@ public:
             drawTextWithHighlights(painter, sqlRect, monoFont, QColor(c.textSecondary), preview,
                                    Qt::AlignLeft | Qt::AlignVCenter, sMatches, sAct, matchBg, activeBg);
             y += sqlRect.height();
+        }
+
+        // Server output block (DBMS_OUTPUT / RAISE NOTICE / PRINT / warnings)
+        if (const QString out = e.displayOutputText(); !out.isEmpty()) {
+            y += rowLineGap;
+            QFont monoFont = sqlTextFont();
+            monoFont.setPixelSize(qMax(11, uiFont.pixelSize() > 0 ? uiFont.pixelSize() - 1 : 12));
+            const QFontMetrics monoFm(monoFont);
+            const int contentW = qMax(180, right - left);
+            const int outInnerW = qMax(120, contentW - outputPadX * 2 - 4);
+            const QRect br = monoFm.boundingRect(QRect(0, 0, outInnerW, 4000),
+                                                 Qt::TextWordWrap | Qt::AlignLeft, out);
+            const int maxOutH = monoFm.lineSpacing() * maxDisplayedOutputLines + 8;
+            const int boxH = qBound(monoFm.lineSpacing(), br.height() + 2, maxOutH) + outputPadY * 2;
+            const QRect boxRect(left, y, right - left, boxH);
+            QPainterPath boxPath;
+            boxPath.addRoundedRect(QRectF(boxRect).adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0);
+            painter->fillPath(boxPath, QColor(c.bgSubtle));
+            painter->setPen(QColor(c.borderSubtle));
+            painter->drawPath(boxPath);
+            QColor accentBar(c.accent);
+            accentBar.setAlpha(spec.isDark ? 190 : 165);
+            painter->fillRect(QRect(boxRect.left() + 1, boxRect.top() + 3, 2, qMax(1, boxRect.height() - 6)), accentBar);
+            const QRect textRect(boxRect.left() + outputPadX + 3, boxRect.top() + outputPadY,
+                                 qMax(10, boxRect.width() - outputPadX * 2 - 3),
+                                 qMax(10, boxRect.height() - outputPadY * 2));
+            drawTextWithHighlights(painter, textRect, monoFont, QColor(c.textPrimary), out,
+                                   Qt::AlignLeft | Qt::AlignTop | Qt::TextWordWrap, oMatches, oAct, matchBg, activeBg);
+            y += boxH;
         }
 
         // Error detail text
@@ -691,9 +768,12 @@ void QueryMessages::appendSql(const QString &heading, const QString &displaySql,
     appendEntry(std::move(e));
 }
 
-void QueryMessages::appendOutcome(const QString &summary, bool failed, bool summaryOnly) {
+void QueryMessages::appendOutcome(const QString &summary, bool failed, bool summaryOnly,
+                                  const QStringList &serverMessages, bool serverMessagesTruncated) {
     Entry e;
     e.isSummary = summaryOnly;
+    e.serverMessages = serverMessages;
+    e.serverMessagesTruncated = serverMessagesTruncated;
     if (failed) {
         e.status = Status::Failed;
         e.heading = quesail::trText(QStringLiteral("执行失败"));
@@ -754,6 +834,10 @@ void QueryMessages::recordStatementProgress(const quesail::StatementExecutionPro
                 e.sql = progress.sqlPreview;
             if (!progress.error.isEmpty())
                 e.error = progress.error;
+            if (!progress.serverMessages.isEmpty() || progress.serverMessagesTruncated) {
+                e.serverMessages = progress.serverMessages;
+                e.serverMessagesTruncated = progress.serverMessagesTruncated;
+            }
             applyProgressLink(e);
             rebuildFilter();
             return;
@@ -768,6 +852,8 @@ void QueryMessages::recordStatementProgress(const quesail::StatementExecutionPro
     e.rowOrAffectedCount = progress.rowOrAffectedCount;
     e.sql = progress.sqlPreview;
     e.error = progress.error;
+    e.serverMessages = progress.serverMessages;
+    e.serverMessagesTruncated = progress.serverMessagesTruncated;
     applyProgressLink(e);
     appendEntry(std::move(e));
 }
@@ -797,12 +883,41 @@ bool QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
             break;
         --batchStart;
     }
+    bool hasExplicitStatementIndex = false;
+    for (const auto &r : results) {
+        if (r.statementIndex >= 0) {
+            hasExplicitStatementIndex = true;
+            break;
+        }
+    }
     for (const auto &trace : traces) {
         const int oneBased = trace.index + 1;
-        const quesail::QueryResult *res = (trace.index >= 0 && trace.index < results.size())
-                                              ? &results.at(trace.index)
-                                              : nullptr;
+        const quesail::QueryResult *res = nullptr;
+        QStringList mergedServerMessages;
+        bool mergedTruncated = false;
+        if (hasExplicitStatementIndex) {
+            for (const auto &r : results) {
+                if (r.statementIndex != trace.index)
+                    continue;
+                if (!res)
+                    res = &r;
+                if (!r.serverMessages.isEmpty())
+                    mergedServerMessages.append(r.serverMessages);
+                mergedTruncated |= r.serverMessagesTruncated;
+            }
+        } else if (trace.index >= 0 && trace.index < results.size()) {
+            res = &results.at(trace.index);
+            mergedServerMessages = res->serverMessages;
+            mergedTruncated = res->serverMessagesTruncated;
+        } else if (total == 1 && results.isEmpty()) {
+            mergedServerMessages = finalResult.serverMessages;
+            mergedTruncated = finalResult.serverMessagesTruncated;
+        }
         const bool matchesFinalFailure = (failedStatement == trace.index) || (total == 1 && failedStatement < 0);
+        if (matchesFinalFailure && !finalResult.serverMessages.isEmpty() && mergedServerMessages.isEmpty()) {
+            mergedServerMessages = finalResult.serverMessages;
+            mergedTruncated = finalResult.serverMessagesTruncated;
+        }
         bool updated = false;
         for (int i = batchStart; i < initialSize; ++i) {
             Entry &e = entries_[i];
@@ -815,6 +930,10 @@ bool QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
             e.traceAttached = true;
             e.sql = cleanSqlDisplay(trace.sql);
             applyEntryLink(e, source, trace.begin, trace.end);
+            if (!mergedServerMessages.isEmpty() || mergedTruncated) {
+                e.serverMessages = mergedServerMessages;
+                e.serverMessagesTruncated = mergedTruncated;
+            }
             if (res) {
                 if (!res->error.isEmpty()) {
                     e.status = res->cancelled ? Status::Cancelled : Status::Failed;
@@ -848,6 +967,10 @@ bool QueryMessages::attachStatementTraces(const QVector<quesail::QueryStatementT
             e.statementIndex = total > 1 ? oneBased : 0;
             e.totalStatements = total > 1 ? total : 0;
             e.sql = cleanSqlDisplay(trace.sql);
+            if (!mergedServerMessages.isEmpty() || mergedTruncated) {
+                e.serverMessages = mergedServerMessages;
+                e.serverMessagesTruncated = mergedTruncated;
+            }
             applyEntryLink(e, source, trace.begin, trace.end);
             const bool isFailed = (res && !res->error.isEmpty() && !res->cancelled) ||
                                   (matchesFinalFailure && !finalResult.error.isEmpty() && !finalResult.cancelled);
@@ -1043,6 +1166,7 @@ void QueryMessages::refreshSearchMatches(bool jumpToNearest) {
         scanField(vRow, 1, e.displayMeta());
         scanField(vRow, 2, e.previewSql());
         scanField(vRow, 3, e.error);
+        scanField(vRow, 4, e.outputText());
     }
 
     if (searchMatches_.isEmpty()) {
@@ -1172,6 +1296,15 @@ void QueryMessages::showContextMenu(const QPoint &pos) {
                 cb->setText(sql);
         });
     }
+    if (e && !e->serverMessages.isEmpty()) {
+        auto *copyOutAct = menu.addAction(quesail::trText(QStringLiteral("复制服务端输出")));
+        quesail::ui::setActionIcon(copyOutAct, quesail::ui::QuickActionIcon::Copy);
+        const QString out = e->outputText();
+        connect(copyOutAct, &QAction::triggered, this, [out] {
+            if (auto *cb = QGuiApplication::clipboard())
+                cb->setText(out);
+        });
+    }
     if (e && !e->error.isEmpty()) {
         auto *copyErrAct = menu.addAction(quesail::trText(QStringLiteral("复制错误信息")));
         quesail::ui::setActionIcon(copyErrAct, quesail::ui::QuickActionIcon::Copy);
@@ -1273,6 +1406,13 @@ int QueryMessages::visibleMessageCount() const {
 
 int QueryMessages::totalMessageCount() const {
     return int(entries_.size());
+}
+
+int QueryMessages::serverOutputCount() const {
+    int count = 0;
+    for (const auto &e : entries_)
+        count += int(e.serverMessages.size());
+    return count;
 }
 
 QString QueryMessages::toPlainText() const {

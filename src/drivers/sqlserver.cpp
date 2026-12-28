@@ -1,6 +1,7 @@
 #include "quesail/connection_options.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/server_output_helpers.hpp"
 #include "collector.hpp"
 #include "sqlserver_results.hpp"
 #include "cancel_watch.hpp"
@@ -16,11 +17,25 @@
 namespace quesail {
 QString microsoftOdbcDriver(SqlServerOdbcDriver);
 namespace {
-QString diagnostic(SQLSMALLINT type, SQLHANDLE handle) {
-    QStringList messages; SQLWCHAR state[6], message[2048]; SQLINTEGER code; SQLSMALLINT len;
-    for (SQLSMALLINT i=1; SQL_SUCCEEDED(SQLGetDiagRecW(type, handle, i, state, &code, message, 2048, &len)); ++i)
-        messages << QString::fromUtf16(reinterpret_cast<const char16_t*>(message), std::min<int>(len,2047));
+QString diagnostic(SQLSMALLINT type, SQLHANDLE handle, bool* connectionLost = nullptr) {
+    QStringList messages; SQLWCHAR state[6]{}, message[2048]{}; SQLINTEGER code = 0; SQLSMALLINT len = 0;
+    for (SQLSMALLINT i = 1; SQL_SUCCEEDED(SQLGetDiagRecW(type, handle, i, state, &code, message, 2048, &len)); ++i) {
+        const QString sqlState = QString::fromUtf16(reinterpret_cast<const char16_t*>(state), 5);
+        if (connectionLost && sqlState.startsWith(QLatin1String("08")))
+            *connectionLost = true;
+        messages << QString::fromUtf16(reinterpret_cast<const char16_t*>(message), std::min<int>(len, 2047));
+    }
     return messages.join('\n');
+}
+void collectOdbcInfoMessages(SQLHSTMT stmt, ServerMessageBuffer& buffer) {
+    SQLWCHAR state[6]{}, message[2048]{}; SQLINTEGER code = 0; SQLSMALLINT len = 0;
+    for (SQLSMALLINT i = 1; SQL_SUCCEEDED(SQLGetDiagRecW(SQL_HANDLE_STMT, stmt, i, state, &code, message, 2048, &len)); ++i) {
+        const QString sqlState = QString::fromUtf16(reinterpret_cast<const char16_t*>(state), 5);
+        if (sqlState == QLatin1String("01004"))
+            continue;
+        const QString raw = QString::fromUtf16(reinterpret_cast<const char16_t*>(message), std::min<int>(len, 2047));
+        buffer.append(stripSqlServerOdbcPrefix(raw));
+    }
 }
 struct Handles {
     SQLHENV env = SQL_NULL_HENV; SQLHDBC dbc = SQL_NULL_HDBC;
@@ -87,10 +102,37 @@ public:
         std::vector<Parameter> storage(static_cast<std::size_t>(parameters.size()));
         native::CancelWatch stop(cancel,[stmt]{SQLCancel(stmt);});
         QString text=sql;
-        const auto check = [stmt](SQLRETURN status) {
+        ServerMessageBuffer infoMessages;
+        const auto check = [stmt, &infoMessages, collect = limits.collectServerOutput](SQLRETURN status) {
+            if (status == SQL_SUCCESS_WITH_INFO && collect) {
+                collectOdbcInfoMessages(stmt, infoMessages);
+                return;
+            }
             if (!SQL_SUCCEEDED(status)) native::fail(diagnostic(SQL_HANDLE_STMT,stmt));
         };
-        if (parameters.isEmpty()) check(SQLExecDirectW(stmt,wide(text),SQL_NTS));
+        const auto handleExecStatus = [&](SQLRETURN status) -> std::optional<QueryResult> {
+            if (status == SQL_SUCCESS_WITH_INFO) {
+                if (limits.collectServerOutput)
+                    collectOdbcInfoMessages(stmt, infoMessages);
+                return std::nullopt;
+            }
+            if (!SQL_SUCCEEDED(status)) {
+                bool connLost = false;
+                const QString errMsg = diagnostic(SQL_HANDLE_STMT, stmt, &connLost);
+                if (limits.collectServerOutput && !connLost && !infoMessages.messages.isEmpty()) {
+                    QueryResult errResult;
+                    errResult.error = errMsg;
+                    infoMessages.applyTo(errResult);
+                    return errResult;
+                }
+                native::fail(errMsg);
+            }
+            return std::nullopt;
+        };
+        if (parameters.isEmpty()) {
+            if (auto errRes = handleExecStatus(SQLExecDirectW(stmt,wide(text),SQL_NTS)))
+                return *errRes;
+        }
         else {
             if (parameters.size() > 2100) native::fail("SQL Server 单条语句最多支持 2100 个参数");
             check(SQLPrepareW(stmt, wide(text), SQL_NTS));
@@ -149,7 +191,8 @@ public:
                                        scale, data, bufferLength, &saved.indicator));
             }
             if (cancel->load()) { QueryResult stopped; stopped.cancelled=true; return stopped; }
-            check(SQLExecute(stmt));
+            if (auto errRes = handleExecStatus(SQLExecute(stmt)))
+                return *errRes;
         }
         native::SqlServerResults results(limits);
         while (!cancel->load()) {
@@ -217,13 +260,21 @@ public:
             if (cancel->load()) break;
             const auto more=SQLMoreResults(stmt);
             if (more==SQL_NO_DATA) break;
-            check(more);
+            if (auto errRes = handleExecStatus(more)) {
+                auto out = results.take();
+                out.error = errRes->error;
+                infoMessages.applyTo(out);
+                SQLCloseCursor(stmt);
+                return out;
+            }
         }
         auto output = results.take();
         if (cancel->load()) {
             output.cancelled=true;
             output.rows.clear();
             output.moreResults.clear();
+        } else if (limits.collectServerOutput) {
+            infoMessages.applyTo(output);
         }
         SQLCloseCursor(stmt);
         return output;
@@ -244,4 +295,3 @@ QString microsoftOdbcDriver(SqlServerOdbcDriver preferred) {
     return fallback;
 }
 std::unique_ptr<Database> connectSqlServer(const ConnectionProfile& p) { return std::make_unique<SqlServerDatabase>(p); }
-}

@@ -2,6 +2,7 @@
 #include "quesail/cloud_auth.hpp"
 #include "quesail/i18n.hpp"
 #include "jdbc_bridge.hpp"
+#include "jdbc_output_helpers.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/namespace_design.hpp"
 #include <QCoreApplication>
@@ -32,7 +33,7 @@ namespace quesail {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch, ExecutePreparedBatch, FirebirdPreparedPlan, FirebirdService };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch, ExecutePreparedBatch, FirebirdPreparedPlan, FirebirdService, QueryWithOutput, RoutineCallWithOutput };
 
 std::mutex &sharedDirectoryMutex() {
     static std::mutex mutex;
@@ -897,7 +898,8 @@ public:
     }
     QueryResult executeBound(const QString& query, const QVector<QVariant>& parameters,
                              QueryLimits limits, const Cancellation& token) override {
-        return executeQuery(query, parameters, limits, token, Operation::Query);
+        return executeQuery(query, parameters, limits, token,
+                            limits.collectServerOutput ? Operation::QueryWithOutput : Operation::Query);
     }
     QueryResult executeJdbcPage(const QString& sql, const QVector<QVariant>& args, int offset,
                                 QueryLimits limits, const Cancellation& token) override {
@@ -933,10 +935,12 @@ public:
         }
         out << collectWarnings;
         QueryResult result;
-        result.cancelled = !exchange(Operation::RoutineCall, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
-            token, [&](QDataStream& in) {
-                if (collectWarnings) in >> result.error;
+        const bool wantOutput = limits.collectServerOutput;
+        result.cancelled = !exchange(wantOutput ? Operation::RoutineCallWithOutput : Operation::RoutineCall,
+            data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0, token, [&](QDataStream& in) {
+                if (collectWarnings || wantOutput) in >> result.error;
                 readResult(in, result, limits.maxRows);
+                if (wantOutput) detail::readJdbcServerMessages(in, result);
             });
         return result;
     }
@@ -1009,7 +1013,7 @@ private:
             fail(QString::fromStdString(error));
         if (accessReadOnly_ && !accessReadOnlyStatement(query))
             fail("Access 只读连接支持 SELECT 或 TRANSFORM 查询。");
-        if (operation == Operation::Query && dameng_) {
+        if ((operation == Operation::Query || operation == Operation::QueryWithOutput) && dameng_) {
             const auto firstByte = source.find_first_not_of(" \t\r\n");
             if (firstByte != std::string_view::npos) {
                 const auto leading = source.substr(firstByte);
@@ -1066,8 +1070,10 @@ private:
         QueryResult result;
         result.cancelled = !exchange(operation, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
             token, [&](QDataStream& in) {
-                if (operation==Operation::QueryWarnings) in >> result.error;
+                const bool hasOutput = operation == Operation::QueryWithOutput;
+                if (operation == Operation::QueryWarnings || hasOutput) in >> result.error;
                 readResult(in, result, limits.maxRows);
+                if (hasOutput) detail::readJdbcServerMessages(in, result);
             });
         if (genericJdbc_ && !result.cancelled) {
             result.jdbcProduct=product_;

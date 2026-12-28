@@ -7,6 +7,7 @@
 #include "result_grid.hpp"
 #include "result_model.hpp"
 #include "database_job.hpp"
+#include "routine_output_tab.hpp"
 #include "database_action_form.hpp"
 #include <QVersionNumber>
 #include <QRegularExpression>
@@ -973,31 +974,30 @@ void showRoutineCall(QWidget* parent, const quesail::ConnectionProfile& connecti
                 return;
             }
             if (!result || (!trace && !result->error.isEmpty())) {
+                if (result && (!result->serverMessages.isEmpty() || result->serverMessagesTruncated)) {
+                    ui::appendRoutineServerOutputTab(results, result->serverMessages, result->serverMessagesTruncated);
+                    results->setVisible(results->count() > 0);
+                }
                 status->setText(result ? result->error : error);
                 return;
             }
-            const auto callError=result->error;
-            bool clipped = false;
+            const auto callError = result->error;
+            const auto outMsgs = result->serverMessages;
+            const bool outTrunc = result->serverMessagesTruncated;
+            bool clipped = false, hasTraceTab = false;
             const auto append = [&](quesail::QueryResult part) {
                 clipped |= part.truncated || part.cellTruncated;
-                if (part.columns.isEmpty()) return;
                 const bool traceResult = trace && part.columns.value(0) == "会话跟踪";
-                auto* grid = new ui::ObjectGrid;
-                auto* model = new ResultModel(grid);
-                model->setResult(std::move(part));
-                grid->setModel(model);
-                ui::configureResultGrid(grid);
-                results->addTab(grid, traceResult ? quesail::trText(QStringLiteral("会话跟踪"))
-                                                    : quesail::trText(QStringLiteral("结果 %1")).arg(results->count() + 1));
+                hasTraceTab |= traceResult;
+                ui::appendRoutineResultTab(results, std::move(part), traceResult);
             };
             auto more = std::move(result->moreResults);
             append(std::move(*result));
             for (auto& part : more) append(std::move(part));
+            if (!hasTraceTab) ui::appendRoutineServerOutputTab(results, outMsgs, outTrunc);
             results->setVisible(results->count() > 0);
-            if (trace && postgres && results->count())
-                results->setTabText(results->count()-1, "会话跟踪");
-            status->setText(!callError.isEmpty() ? callError :
-                clipped ? "调用完成，部分结果超过缓存上限。" : "调用完成。");
+            if (trace && postgres && results->count()) results->setTabText(results->count() - 1, "会话跟踪");
+            status->setText(!callError.isEmpty() ? callError : clipped ? "调用完成，部分结果超过缓存上限。" : "调用完成。");
         });
     });
     update();

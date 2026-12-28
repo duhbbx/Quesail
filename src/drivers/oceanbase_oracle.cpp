@@ -1,5 +1,6 @@
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/server_output_helpers.hpp"
 #include "cancel_watch.hpp"
 #include "collector.hpp"
 #include <algorithm>
@@ -131,10 +132,90 @@ QByteArray preparedSql(const QString& statement, bool definitionMode) {
 }
 
 class OceanBaseOracleDatabase final : public Database {
+    enum class DbmsOutputState { Untried, Enabled, Unavailable };
     Client& api_;
     MYSQL* connection_ = nullptr;
     bool broken_ = false;
+    DbmsOutputState dbmsOutputState_ = DbmsOutputState::Untried;
     QString version_;
+
+    void discardPendingResults() {
+        if (auto* res = api_.mysql_use_result(connection_))
+            api_.mysql_free_result(res);
+        while (api_.mysql_next_result(connection_) == 0) {
+            if (auto* extra = api_.mysql_use_result(connection_))
+                api_.mysql_free_result(extra);
+        }
+    }
+
+    void ensureDbmsOutputEnabled() {
+        if (dbmsOutputState_ != DbmsOutputState::Untried || !healthy())
+            return;
+        static constexpr const char* kCandidates[] = {
+            "BEGIN DBMS_OUTPUT.ENABLE(1000000); END;",
+            "BEGIN DBMS_OUTPUT.ENABLE(20000); END;"
+        };
+        for (const char* sql : kCandidates) {
+            if (api_.mysql_real_query(connection_, sql, static_cast<unsigned long>(std::strlen(sql))) == 0) {
+                discardPendingResults();
+                dbmsOutputState_ = DbmsOutputState::Enabled;
+                return;
+            }
+            const auto code = api_.mysql_errno(connection_);
+            if (code == 2006 || code == 2013 || code == 2014 || code == 2055) {
+                broken_ = true;
+                return;
+            }
+        }
+        dbmsOutputState_ = DbmsOutputState::Unavailable;
+    }
+
+    void drainDbmsOutput(QueryResult& target, const Cancellation& cancel) {
+        if (dbmsOutputState_ != DbmsOutputState::Enabled || !healthy() || (cancel && cancel->load()))
+            return;
+        static constexpr const char* kDrainSql =
+            "DECLARE l_lines SYS.ODCIVARCHAR2LIST := SYS.ODCIVARCHAR2LIST();"
+            " l_line VARCHAR2(4000); l_status INTEGER := 0; l_rc SYS_REFCURSOR;"
+            "BEGIN FOR i IN 1..501 LOOP DBMS_OUTPUT.GET_LINE(l_line, l_status);"
+            " EXIT WHEN l_status != 0; l_lines.EXTEND; l_lines(l_lines.COUNT) := l_line; END LOOP;"
+            " OPEN l_rc FOR SELECT COLUMN_VALUE FROM TABLE(l_lines);"
+            " DBMS_SQL.RETURN_RESULT(l_rc); END;";
+        if (api_.mysql_real_query(connection_, kDrainSql, static_cast<unsigned long>(std::strlen(kDrainSql))) != 0) {
+            const auto code = api_.mysql_errno(connection_);
+            if (code == 2006 || code == 2013 || code == 2014 || code == 2055)
+                broken_ = true;
+            else
+                dbmsOutputState_ = DbmsOutputState::Unavailable;
+            return;
+        }
+        ServerMessageBuffer buffer;
+        bool hasAny = false;
+        int count = 0;
+        do {
+            std::unique_ptr<MYSQL_RES, decltype(&::mysql_free_result)>
+                res(api_.mysql_use_result(connection_), api_.mysql_free_result);
+            if (res && !hasAny && api_.mysql_num_fields(res.get()) >= 1) {
+                hasAny = true;
+                MYSQL_ROW row = nullptr;
+                while ((row = api_.mysql_fetch_row(res.get())) != nullptr) {
+                    if (cancel && cancel->load())
+                        break;
+                    if (count >= kMaxServerMessages) {
+                        buffer.truncated = true;
+                        break;
+                    }
+                    const auto lengths = api_.mysql_fetch_lengths(res.get());
+                    const QString line = (row[0] && lengths)
+                        ? QString::fromUtf8(row[0], int(lengths[0]))
+                        : QString{};
+                    if (!buffer.append(line, true))
+                        break;
+                    ++count;
+                }
+            }
+        } while (api_.mysql_next_result(connection_) == 0);
+        buffer.applyTo(target);
+    }
 
     [[noreturn]] void raiseError() {
         const auto code = api_.mysql_errno(connection_);
@@ -473,8 +554,19 @@ public:
 #endif
         });
         const auto abort = [&] { broken_ = true; return cancelled(); };
+        if (limits.collectServerOutput)
+            ensureDbmsOutputEnabled();
         if (api_.mysql_real_query(connection_, sql.constData(), static_cast<unsigned long>(sql.size()))) {
             if (cancel->load()) return abort();
+            const auto code = api_.mysql_errno(connection_);
+            broken_ |= code == 2006 || code == 2013 || code == 2014 || code == 2055;
+            if (limits.collectServerOutput && !broken_) {
+                QueryResult errResult;
+                const auto msg = QString::fromUtf8(api_.mysql_error(connection_));
+                errResult.error = msg.isEmpty() ? QStringLiteral("OceanBase Connector/C 未返回错误详情") : msg;
+                drainDbmsOutput(errResult, cancel);
+                return errResult;
+            }
             raiseError();
         }
         auto first = readResult(limits, cancel);
@@ -499,7 +591,10 @@ public:
             remaining -= result.cachedBytes;
             first.moreResults << std::move(result);
         }
-        return cancel->load() ? abort() : std::move(first);
+        if (cancel->load()) return abort();
+        if (limits.collectServerOutput)
+            drainDbmsOutput(first, cancel);
+        return std::move(first);
     }
 
     QueryResult executeBound(const QString& query, const QVector<QVariant>& values, QueryLimits limits,
@@ -560,6 +655,8 @@ public:
                 binding.buffer_length = saved.length;
                 binding.length = &saved.length;
             }
+            if (limits.collectServerOutput)
+                ensureDbmsOutputEnabled();
             check(api_.mysql_stmt_bind_param(statement.get(), bindings.data()));
             check(api_.mysql_stmt_execute(statement.get()));
             auto first = readPreparedResult(statement.get(), limits, cancel);
@@ -586,7 +683,11 @@ public:
                 resolveLobs(extra, limits, remaining, cancel);
                 first.result.moreResults << std::move(extra.result);
             }
-            if (!cancel->load()) return std::move(first.result);
+            if (!cancel->load()) {
+                if (limits.collectServerOutput)
+                    drainDbmsOutput(first.result, cancel);
+                return std::move(first.result);
+            }
         } catch (const std::exception&) {
             if (!cancel->load()) throw;
         }
@@ -612,4 +713,5 @@ std::unique_ptr<Database> connectOceanBaseOracle(const ConnectionProfile& profil
         native::fail("找不到 OceanBase Connector/C，请使用包含 Oracle 租户驱动的 Quesail 构建。");
     return std::make_unique<OceanBaseOracleDatabase>(profile);
 }
+
 } // namespace quesail

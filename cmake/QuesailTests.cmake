@@ -575,6 +575,9 @@ quesail_add_desktop_test(quesail-table-crud-multi-edit-tests quesail-table-crud-
 quesail_add_core_test(quesail-column-type-spec-tests quesail-column-type-spec
     SOURCES tests/column_type_spec_test.cpp)
 
+quesail_add_core_test(quesail-server-output-tests quesail-server-output
+    SOURCES tests/server_output_test.cpp)
+
 quesail_add_desktop_test(quesail-multi-query-tests quesail-multi-query
     SOURCES tests/multi_query_test.cpp
     TIMEOUT 60)

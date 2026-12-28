@@ -1168,6 +1168,94 @@ private slots:
         QVERIFY(pane.autoCommit->isEnabled());
         QVERIFY(pane.beginTransaction->isEnabled());
     }
+
+    void serverOutputAttachesByStatementIndexAndRenders() {
+        SqlEditor editor;
+        editor.setPlainText(QStringLiteral("SELECT 1;\nBEGIN DBMS_OUTPUT.PUT_LINE('[LOG] hi'); END;\n"));
+        QueryMessages messages(editor);
+        messages.resize(720, 420);
+        messages.show();
+        QCoreApplication::processEvents();
+
+        QueryMessageSource source;
+        source.document = editor.document();
+        source.revision = editor.document()->revision();
+        source.start = 0;
+        source.length = editor.document()->characterCount() - 1;
+
+        QVector<QueryStatementTrace> traces;
+        traces.append({0, 0, 9, QStringLiteral("SELECT 1")});
+        traces.append({1, 10, 52, QStringLiteral("BEGIN DBMS_OUTPUT.PUT_LINE('[LOG] hi'); END;")});
+
+        QueryResult r0;
+        r0.statementIndex = 0;
+        r0.columns = QStringList{QStringLiteral("1")};
+        r0.rows = {{1}};
+        QueryResult r0Extra;
+        r0Extra.statementIndex = 0;
+        r0Extra.columns = QStringList{QStringLiteral("2")};
+        r0Extra.rows = {{2}};
+        QueryResult r1;
+        r1.statementIndex = 1;
+        r1.serverMessages = QStringList{
+            QStringLiteral("[LOG] FUN_CALC_WITH_LOG 开始执行，参数 p_a=1, p_b=2"),
+            QStringLiteral("[LOG] 计算结果 v_result=3"),
+            QStringLiteral("[LOG] FUN_CALC_WITH_LOG 执行结束")
+        };
+        r1.serverMessagesTruncated = true;
+
+        QVERIFY(messages.attachStatementTraces(traces, source, {r0, r0Extra, r1}, r1, -1));
+        QCOMPARE(messages.serverOutputCount(), 3);
+        const QString plain = messages.toPlainText();
+        QVERIFY(plain.contains(QStringLiteral("计算结果 v_result=3")));
+        QVERIFY(plain.contains(QStringLiteral("FUN_CALC_WITH_LOG 执行结束")));
+
+        // Verify progress path also preserves server messages.
+        StatementExecutionProgress progress;
+        progress.completed = true;
+        progress.succeeded = true;
+        progress.statementIndex = 3;
+        progress.totalStatements = 3;
+        progress.sqlPreview = QStringLiteral("CALL demo()");
+        progress.serverMessages = QStringList{QStringLiteral("[LOG] progress line")};
+        messages.beginStatementBatch(source);
+        messages.recordStatementProgress(progress);
+        QCOMPARE(messages.serverOutputCount(), 4);
+        QVERIFY(messages.toPlainText().contains(QStringLiteral("[LOG] progress line")));
+
+        // Verify delegate height grows for server output and caps >40 lines while preserving full text.
+        auto *list = messages.findChild<QListView *>(QStringLiteral("queryMessagesList"));
+        QVERIFY(list != nullptr);
+        const auto *model = list->model();
+        const auto *delegate = list->itemDelegate();
+        QStyleOptionViewItem opt;
+        opt.rect = QRect(0, 0, 680, 400);
+        opt.font = list->font();
+        const int hPlain = delegate->sizeHint(opt, model->index(0, 0)).height();
+        const int hWithLog = delegate->sizeHint(opt, model->index(1, 0)).height();
+        QVERIFY(hWithLog > hPlain);
+
+        QStringList manyLines;
+        for (int i = 0; i < 60; ++i)
+            manyLines.append(QStringLiteral("[LOG] row %1").arg(i));
+        messages.appendOutcome(QStringLiteral("完成"), false, false, manyLines, false);
+        QCOMPARE(messages.serverOutputCount(), 64);
+        QVERIFY(messages.toPlainText().contains(QStringLiteral("[LOG] row 59")));
+        const int hMany = delegate->sizeHint(opt, model->index(model->rowCount() - 1, 0)).height();
+        QVERIFY(hMany > hWithLog);
+        QVERIFY(hMany < 1600);
+
+        // Verify inline find searches inside serverMessages.
+        messages.showFind();
+        auto *findBar = messages.findChild<QWidget *>(QStringLiteral("queryMessagesFindBar"));
+        QVERIFY(findBar != nullptr);
+        auto *findEdit = findBar->findChild<QLineEdit *>();
+        QVERIFY(findEdit != nullptr);
+        findEdit->setText(QStringLiteral("v_result=3"));
+        QCoreApplication::processEvents();
+        QVERIFY(messages.findNext(false));
+        QCOMPARE(list->currentIndex().row(), 1);
+    }
 };
 
 QTEST_MAIN(QueryMessagesTest)

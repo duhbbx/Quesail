@@ -39,6 +39,8 @@ struct StatementExecutionProgress {
     double progressPercent = -1.0;
     qint64 rowsProcessed = 0;
     qint64 totalRowsToProcess = 0;
+    QStringList serverMessages;
+    bool serverMessagesTruncated = false;
 };
 
 struct CqlIndexRequest;

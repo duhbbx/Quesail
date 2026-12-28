@@ -5467,6 +5467,7 @@
     "服务端版本：%1": "Version serveur : %1",
     "服务端目标 .fdb 路径或别名": "Server target .fdb path or alias",
     "服务端自动生成": "Génération serveur",
+    "服务端输出": "Sortie serveur",
     "服务通道持续繁忙，请稍后手动刷新": "Le canal de service reste occupé ; veuillez actualiser manuellement plus tard",
     "服务通道正忙，等待重试": "Le canal de service est occupé ; nouvelle tentative",
     "期望状态": "État attendu",

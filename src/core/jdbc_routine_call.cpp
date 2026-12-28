@@ -487,14 +487,16 @@ QueryResult executeJdbcRoutine(const ConnectionProfile& profile, const SourceDef
     }
     if (trace && redshift)
         return executeRedshiftRoutineTrace(*db, current, call, cancel);
+    QueryLimits limits{5000,16 * 1024 * 1024,1024 * 1024};
+    limits.collectServerOutput = true;
     if (trino || redshift || ((db2 || derby) && definition.node.kind == "function")) {
         QVector<QVariant> bound;
         for (const auto& parameter : call.parameters) bound << parameter.value;
-        return db->executeBound(call.sql,bound,{5000,16 * 1024 * 1024,1024 * 1024},cancel);
+        return db->executeBound(call.sql,bound,limits,cancel);
     }
     if (trace && profile.driver == DatabaseKind::SunDb)
         return executeSunDbRoutineTrace(*db, call, cancel);
-    return db->executeJdbcCall(call.sql, call.parameters, {5000,16 * 1024 * 1024,1024 * 1024}, cancel, trace);
+    return db->executeJdbcCall(call.sql, call.parameters, limits, cancel, trace);
 }
 
 bool supportsNativeMySqlRoutineCall(DatabaseKind kind) {
@@ -539,7 +541,8 @@ QueryResult executeMySqlRoutine(const ConnectionProfile& profile, const SourceDe
         const auto result = db->executeBound(call.setup[i], {call.values[i]}, {1,8192,1024}, cancel);
         if (result.cancelled || cancel->load() || !result.error.isEmpty()) return result;
     }
-    constexpr QueryLimits limits{5000, 15 * 1024 * 1024, 1024 * 1024};
+    QueryLimits limits{5000, 15 * 1024 * 1024, 1024 * 1024};
+    limits.collectServerOutput = true;
     auto result = db->execute(call.invoke, limits, cancel);
     if (!result.cancelled && !cancel->load() && result.error.isEmpty() && !call.readOutputs.isEmpty()) {
         auto outputs = db->execute(call.readOutputs, {1,1024 * 1024,1024 * 1024}, cancel);
@@ -713,6 +716,8 @@ QueryResult executeSqlServerRoutine(const ConnectionProfile& profile, const Sour
                 return a.name==b.name && a.detail==b.detail && a.tableProperties==b.tableProperties;
             }))
         fail("例程或参数定义已变化，请重新读取后调用。");
-    return database->executeBound(call.sql,call.arguments,{5000,15*1024*1024,1024*1024},cancel);
+    QueryLimits limits{5000,15*1024*1024,1024*1024};
+    limits.collectServerOutput = true;
+    return database->executeBound(call.sql,call.arguments,limits,cancel);
 }
 }

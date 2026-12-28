@@ -31,7 +31,8 @@ public final class Bridge {
     private static final int DB2_SCHEMA_DDL = 11, DB2_DROP_SCHEMA = 12, ROUTINE_CALL = 13, YASHAN_DEBUG = 14,
         DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18, QUERY_WARNINGS = 19,
         MEMORY_INFO = 20, TRIGGER_GC = 21, EXECUTE_BATCH = 22, EXECUTE_PREPARED_BATCH = 23,
-        FIREBIRD_PREPARED_PLAN = 24, FIREBIRD_SERVICE = 25;
+        FIREBIRD_PREPARED_PLAN = 24, FIREBIRD_SERVICE = 25,
+        QUERY_WITH_OUTPUT = 26, ROUTINE_CALL_WITH_OUTPUT = 27;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -44,8 +45,23 @@ public final class Bridge {
 
     private record DriverKey(Path jar, String name) {}
     private record LoadedDriver(Driver driver, URLClassLoader loader) {}
-    private record Session(Connection connection, ClassLoader loader, YashanDebug debug) {
-        Session(Connection connection, ClassLoader loader) { this(connection, loader, new YashanDebug()); }
+    private static final class Session {
+        private final Connection connection;
+        private final ClassLoader loader;
+        private final YashanDebug debug;
+        private final ServerOutputCollector.SessionState outputState;
+
+        Session(Connection connection, ClassLoader loader, String driverClass, String url, String product) {
+            this.connection = connection;
+            this.loader = loader;
+            this.debug = new YashanDebug();
+            this.outputState = new ServerOutputCollector.SessionState(driverClass, url, product);
+        }
+
+        Connection connection() { return connection; }
+        ClassLoader loader() { return loader; }
+        YashanDebug debug() { return debug; }
+        ServerOutputCollector.SessionState outputState() { return outputState; }
     }
     private static final class ConnectionIdentityException extends SQLException {
         ConnectionIdentityException(String message) { super(message); }
@@ -428,9 +444,9 @@ public final class Bridge {
                                 }
                                 lastIdleAtMs = System.currentTimeMillis();
                             }
-                            case QUERY, DAMENG_PLAN_TEXT, PAGE, QUERY_WARNINGS ->
-                                query(request, connection, data, response, operation == DAMENG_PLAN_TEXT,
-                                    operation == PAGE, operation == QUERY_WARNINGS);
+                            case QUERY, DAMENG_PLAN_TEXT, PAGE, QUERY_WARNINGS, QUERY_WITH_OUTPUT ->
+                                query(request, session, data, response, operation == DAMENG_PLAN_TEXT,
+                                    operation == PAGE, operation == QUERY_WARNINGS, operation == QUERY_WITH_OUTPUT);
                             case FIREBIRD_PREPARED_PLAN -> firebirdPreparedPlan(request, connection, data, response);
                             case EXECUTE_BATCH -> executeBatch(request, connection, data, response);
                             case EXECUTE_PREPARED_BATCH -> executePreparedBatch(request, connection, data, response);
@@ -452,7 +468,8 @@ public final class Bridge {
                             case DB2_SCHEMA_DDL, DB2_TABLE_DDL ->
                                 db2Ddl(request, connection, data, response, operation == DB2_TABLE_DDL);
                             case DB2_DROP_SCHEMA -> db2DropSchema(request, connection, data, response);
-                            case ROUTINE_CALL -> routineCall(request, connection, data, response);
+                            case ROUTINE_CALL, ROUTINE_CALL_WITH_OUTPUT ->
+                                routineCall(request, session, data, response, operation == ROUTINE_CALL_WITH_OUTPUT);
                             case YASHAN_DEBUG -> yashanDebug(request, session, data, response);
                             default -> throw new IOException("未知 JDBC 操作");
                         }
@@ -625,7 +642,7 @@ public final class Bridge {
             response.data.writeInt(id);
             writeText(response.data, version);
             writeText(response.data, cap(product, 128));
-            sessions.put(id, new Session(connection, loaded.loader()));
+            sessions.put(id, new Session(connection, loaded.loader(), driverClass, url, cap(product, 128)));
             return id;
         } catch (Exception | LinkageError error) {
             if (connection != null) try { connection.close(); } catch (SQLException ignored) {}
@@ -1255,9 +1272,10 @@ public final class Bridge {
         for (String name : names) writeText(response.data, name);
     }
 
-    private static void query(Request request, Connection connection, DataInputStream in,
-                              Bytes response, boolean explainText, boolean page, boolean warnings)
+    private static void query(Request request, Session session, DataInputStream in,
+                              Bytes response, boolean explainText, boolean page, boolean warnings, boolean collectOutput)
         throws SQLException, IOException {
+        Connection connection = session.connection();
         String sql = readText(in);
         int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
         int timeout = in.readInt(), parameterCount = in.readInt();
@@ -1269,6 +1287,10 @@ public final class Bridge {
         if (warnings && (!connection.getAutoCommit() ||
             !"PostgreSQL".equalsIgnoreCase(connection.getMetaData().getDatabaseProductName())))
             throw new SQLException("跟踪例程需要独立的 PostgreSQL JDBC 会话。");
+        ServerOutputCollector.OutputBuffer outputBuffer = collectOutput ? new ServerOutputCollector.OutputBuffer() : null;
+        if (collectOutput && !page && !explainText) {
+            ServerOutputCollector.ensureDbmsOutputEnabled(connection, session.outputState());
+        }
         try (Statement statement = parameterCount == 0 ? connection.createStatement() : connection.prepareStatement(sql)) {
             request.statement = statement;
             String statementClass = statement.getClass().getName();
@@ -1301,64 +1323,87 @@ public final class Bridge {
                 }
                 return;
             }
-            boolean hasRows;
+            boolean hasRows = false;
+            List<Bytes> results = new ArrayList<>();
             String command = sql.stripLeading().split("\\s+", 2)[0].toUpperCase(java.util.Locale.ROOT);
             boolean databricksWrite = statementClass.startsWith("com.databricks.") &&
                 !connection.getAutoCommit() &&
                 (command.equals("INSERT") || command.equals("UPDATE") || command.equals("DELETE") || command.equals("MERGE"));
-            if (databricksWrite) {
-                int affected = statement instanceof PreparedStatement prepared ? prepared.executeUpdate() : statement.executeUpdate(sql);
-                response.data.writeInt(1);
-                updateCount(Math.max(0, affected)).bytes().writeTo(response);
-                return;
-            }
             String executionError = "";
-            try {
-                hasRows = statement instanceof PreparedStatement prepared ? prepared.execute() : statement.execute(sql);
-            } catch (SQLException error) {
-                String state = error.getSQLState();
-                if (!warnings || (state != null && state.startsWith("08")) || "57014".equals(state)) throw error;
-                executionError = cap(error.getMessage() == null ? "" : error.getMessage(), 8192);
-                if (executionError.isEmpty()) executionError = "PostgreSQL 例程执行失败。";
-                hasRows = false;
-            }
-            if (explainText) {
-                request.checkCancelled();
-                writeDamengPlanText(statement, response, maxBytes, maxCell);
-                return;
-            }
-            List<Bytes> results = new ArrayList<>();
-            int remaining = maxBytes;
-            while (executionError.isEmpty() && results.size() < (warnings ? 63 : 64)) {
-                request.checkCancelled();
-                Part result;
-                if (hasRows) {
-                    try (ResultSet rows = statement.getResultSet()) {
-                        result = collect(request, rows, maxRows, remaining, maxCell);
-                    }
-                } else {
-                    long affected = statement.getUpdateCount();
-                    if (affected < 0 && !results.isEmpty()) break;
-                    result = updateCount(Math.max(0, affected));
-                }
-                remaining -= result.cachedBytes();
-                results.add(result.bytes());
-                if (singleResult || (!hasRows && statement.getUpdateCount() == -1)) break;
+            if (databricksWrite) {
                 try {
-                    hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
-                } catch (SQLFeatureNotSupportedException unsupported) {
-                    break;
+                    int affected = statement instanceof PreparedStatement prepared ? prepared.executeUpdate() : statement.executeUpdate(sql);
+                    results.add(updateCount(Math.max(0, affected)).bytes());
+                } catch (SQLException error) {
+                    String state = error.getSQLState();
+                    if (!collectOutput || (state != null && state.startsWith("08")) || "57014".equals(state)) throw error;
+                    executionError = cap(error.getMessage() == null ? "" : error.getMessage(), 8192);
+                }
+                if (!collectOutput) {
+                    response.data.writeInt(results.size());
+                    for (Bytes result : results) result.writeTo(response);
+                    return;
+                }
+            } else {
+                try {
+                    hasRows = statement instanceof PreparedStatement prepared ? prepared.execute() : statement.execute(sql);
+                } catch (SQLException error) {
+                    String state = error.getSQLState();
+                    if ((!warnings && !collectOutput) || (state != null && state.startsWith("08")) || "57014".equals(state)) throw error;
+                    executionError = cap(error.getMessage() == null ? "" : error.getMessage(), 8192);
+                    if (executionError.isEmpty()) executionError = warnings ? "PostgreSQL 例程执行失败。" : "SQL 执行失败。";
+                    hasRows = false;
+                }
+                if (explainText) {
+                    request.checkCancelled();
+                    writeDamengPlanText(statement, response, maxBytes, maxCell);
+                    return;
+                }
+                int remaining = maxBytes;
+                while (executionError.isEmpty() && results.size() < (warnings ? 63 : 64)) {
+                    request.checkCancelled();
+                    Part result;
+                    if (hasRows) {
+                        try (ResultSet rows = statement.getResultSet()) {
+                            result = collect(request, rows, maxRows, remaining, maxCell);
+                        }
+                    } else {
+                        long affected = statement.getUpdateCount();
+                        if (affected < 0 && !results.isEmpty()) break;
+                        result = updateCount(Math.max(0, affected));
+                    }
+                    remaining -= result.cachedBytes();
+                    results.add(result.bytes());
+                    if (collectOutput) ServerOutputCollector.collectWarnings(statement, outputBuffer);
+                    if (singleResult || (!hasRows && statement.getUpdateCount() == -1)) break;
+                    try {
+                        hasRows = statement.getMoreResults(Statement.CLOSE_CURRENT_RESULT);
+                    } catch (SQLFeatureNotSupportedException unsupported) {
+                        break;
+                    }
                 }
             }
-            if (warnings) {
+            if (collectOutput) {
+                ServerOutputCollector.collectWarnings(statement, outputBuffer);
+                ServerOutputCollector.collectConnectionWarnings(connection, outputBuffer);
+                if (!request.cancelled) {
+                    ServerOutputCollector.drainDbmsOutput(request::checkCancelled, connection, session.outputState(), outputBuffer);
+                }
+            }
+            if (warnings || collectOutput) {
                 writeText(response.data, executionError);
                 if (results.isEmpty()) results.add(updateCount(0).bytes());
+            }
+            if (warnings) {
                 final var messages = routineWarnings(request, statement, Math.min(maxRows, 256),
                     384 * 1024, maxCell);
                 results.add(messages.bytes());
             }
             response.data.writeInt(results.size());
             for (Bytes result : results) result.writeTo(response);
+            if (collectOutput) {
+                ServerOutputCollector.write(response.data, outputBuffer);
+            }
         } finally {
             request.statement = null;
         }
@@ -1366,14 +1411,19 @@ public final class Bridge {
 
     private record CallOutput(int index, String name, String typeName, int type) {}
 
-    private static void routineCall(Request request, Connection connection, DataInputStream in, Bytes response)
+    private static void routineCall(Request request, Session session, DataInputStream in, Bytes response, boolean collectOutput)
         throws SQLException, IOException {
+        Connection connection = session.connection();
         String sql = readText(in);
         int maxRows = in.readInt(), maxBytes = in.readInt(), maxCell = in.readInt();
         int timeout = in.readInt(), count = in.readInt();
         if (maxRows < 1 || maxRows > 100000 || maxBytes < 128 || maxBytes > 48 * 1024 * 1024 ||
             maxCell < 1 || maxCell > 1048576 || count < 0 || count > 256)
             throw new IOException("例程结果限制或参数数量无效");
+        ServerOutputCollector.OutputBuffer outputBuffer = collectOutput ? new ServerOutputCollector.OutputBuffer() : null;
+        if (collectOutput) {
+            ServerOutputCollector.ensureDbmsOutputEnabled(connection, session.outputState());
+        }
         try (CallableStatement statement = connection.prepareCall(sql)) {
             request.statement = statement;
             if (timeout > 0) statement.setQueryTimeout(timeout);
@@ -1410,18 +1460,30 @@ public final class Bridge {
             try {
                 affected = executeRoutine(request, statement, outputs, parts, maxRows, maxBytes - traceBudget, maxCell);
             } catch (SQLException error) {
-                if (!trace || (error.getSQLState() != null && error.getSQLState().startsWith("08"))) throw error;
+                if ((!trace && !collectOutput) || (error.getSQLState() != null && error.getSQLState().startsWith("08"))) throw error;
                 callError = error;
             }
             if (trace) {
                 request.checkCancelled();
                 parts.add(routineWarnings(request, statement, Math.min(500, maxRows), traceBudget, maxCell));
+            }
+            if (collectOutput) {
+                ServerOutputCollector.collectWarnings(statement, outputBuffer);
+                ServerOutputCollector.collectConnectionWarnings(connection, outputBuffer);
+                if (!request.cancelled) {
+                    ServerOutputCollector.drainDbmsOutput(request::checkCancelled, connection, session.outputState(), outputBuffer);
+                }
+            }
+            if (trace || collectOutput) {
                 writeText(response.data, callError == null ? "" :
                     cap(Objects.requireNonNullElse(callError.getMessage(), callError.getClass().getSimpleName()), 8192));
             }
             response.data.writeInt(Math.max(1, parts.size()));
             if (parts.isEmpty()) updateCount(affected).bytes().writeTo(response);
             else for (Part part : parts) part.bytes().writeTo(response);
+            if (collectOutput) {
+                ServerOutputCollector.write(response.data, outputBuffer);
+            }
         } finally {
             request.statement = null;
         }

@@ -3278,8 +3278,10 @@ void QueryPane::startExecution(bool analyzeOnly, quesail::TransactionAction acti
     if (!analyzeOnly) {
         quesail::ui::setStatusLabelTone(summary, {});
         summary->setText("正在执行…");
-        if (kind == quesail::WorkspaceTabKind::Query && messages)
+        if (kind == quesail::WorkspaceTabKind::Query && messages) {
             messages->clear();
+            resultTabs->setTabText(resultTabs->indexOf(messages), quesail::trText(QStringLiteral("消息")));
+        }
     }
     if (kind == quesail::WorkspaceTabKind::Query)
         analysis->setPlainText(quesail::trText(analyzeOnly ? QStringLiteral("正在本地解析 · SQL 未执行") : QStringLiteral("正在解析和执行…")));
@@ -3416,8 +3418,13 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
         }
         if (!outcomeTraced) {
             messages->appendOutcome(summaryText, !outcome.result.cancelled && !outcome.result.error.isEmpty(),
-                                    !outcome.statementTrace.isEmpty());
+                                    !outcome.statementTrace.isEmpty(), outcome.result.serverMessages,
+                                    outcome.result.serverMessagesTruncated);
         }
+        const int outCount = messages->serverOutputCount();
+        resultTabs->setTabText(resultTabs->indexOf(messages),
+            outCount > 0 ? quesail::trText(QStringLiteral("消息 (%1)")).arg(outCount)
+                         : quesail::trText(QStringLiteral("消息")));
     } else {
         quesail::ui::setStatusLabelTone(summary, !outcome.result.cancelled && !outcome.result.error.isEmpty() ? QStringLiteral("error") : QString{});
     }

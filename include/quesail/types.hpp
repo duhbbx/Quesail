@@ -177,6 +177,7 @@ struct QueryLimits {
     qint64 maxBytes = 16 * 1024 * 1024;
     int maxCellBytes = 64 * 1024;
     bool rejectInvalidTextEncoding = false;
+    bool collectServerOutput = false;
 };
 enum class CachedRecordKind { None, EtcdKey, EtcdV2Key, ZooKeeperNode, ConsulKey, NacosConfig, NacosHistory };
 
@@ -210,6 +211,8 @@ struct QueryResult {
     int statementIndex = -1;
     QByteArray nextPageCursor;
     QString nextPageCursorKind;
+    QStringList serverMessages;
+    bool serverMessagesTruncated = false;
 };
 struct EditableQuerySnapshot;
 struct QueryDataSource {

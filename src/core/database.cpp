@@ -21,6 +21,7 @@
 #include "quesail/http_tunnel.hpp"
 #include "quesail/sql.hpp"
 #include "client_codec.hpp"
+#include "database_server_output.hpp"
 #include "parameter_markers.hpp"
 #include "sqlite_runtime.hpp"
 #include "sqlcipher_driver.hpp"
@@ -412,8 +413,16 @@ class PostgresDatabase final : public Database {
     const bool streamingReadOnly_;
     PGconn* db_ = nullptr;
     ClientCodec codec_;
+    ServerMessageBuffer noticeBuffer_;
+    bool collectNotices_ = false;
     QString version_;
     int readTimeout_=0,writeTimeout_=0;
+    static void postgresNoticeReceiver(void* arg, const PGresult* res) {
+        auto* self = static_cast<PostgresDatabase*>(arg);
+        if (!self || !self->collectNotices_) return;
+        const QString formatted = detail::postgresNoticeFromResult(res, self->codec_);
+        if (!formatted.isEmpty()) self->noticeBuffer_.append(formatted);
+    }
     void requestCancel() {
         if (auto* request = PQgetCancel(db_)) { char error[256]; PQcancel(request, error, sizeof error); PQfreeCancel(request); }
     }
@@ -599,6 +608,7 @@ public:
                 PQclear(raw);
             }
         }
+        PQsetNoticeReceiver(db_, &PostgresDatabase::postgresNoticeReceiver, this);
         PQsetnonblocking(db_, 1);
     }
     bool healthy()const override{auto state=PQtransactionStatus(db_);return PQstatus(db_)==CONNECTION_OK && (state==PQTRANS_IDLE || state==PQTRANS_INTRANS || state==PQTRANS_INERROR);}
@@ -629,6 +639,8 @@ public:
             if (!(showCreate || catalog || scope)) fail("只读流式 SQL 连接仅允许读取和切换 Schema。");
         }
         Collector c(limits,&codec_); c.preview = &preview_; auto bytes = codec_.encode(query);
+        noticeBuffer_.clear(); collectNotices_ = limits.collectServerOutput;
+        const auto resetNoticeGuard = qScopeGuard([this] { collectNotices_ = false; });
         if(parameters.size()>32767)fail("绑定参数过多");
         QVector<QByteArray> storage;QVector<const char*> values;QVector<int> lengths,formats;QVector<Oid> types;
         storage.reserve(parameters.size());
@@ -676,6 +688,10 @@ public:
                     // Finish consuming the command so a caller can issue ROLLBACK on this session.
                     while(auto* remaining=PQgetResult(db_))PQclear(remaining);
                 }
+                if (limits.collectServerOutput && PQstatus(db_) == CONNECTION_OK && !noticeBuffer_.messages.isEmpty()) {
+                    c.result.error = message.isEmpty() ? QStringLiteral("当前版本不支持 COPY 或此类结果") : message;
+                    noticeBuffer_.applyTo(c.result); return c.result;
+                }
                 fail(message.isEmpty()?"当前版本不支持 COPY 或此类结果":message);
             }
             if (c.result.columns.isEmpty() && PQnfields(raw) > 0) {
@@ -705,6 +721,7 @@ public:
                 c.add(std::move(row));
             }
         }
+        if (limits.collectServerOutput) noticeBuffer_.applyTo(c.result);
         return c.result;
     }
     QStringList tables() override {
@@ -717,40 +734,8 @@ public:
 };
 #endif
 #ifdef QUESAIL_HAS_MYSQL
-QString mysqlResultType(const MYSQL_FIELD& field) {
-    QString type;bool integer=false;
-    switch(field.type){
-    case MYSQL_TYPE_TINY:type="TINYINT";integer=true;break;case MYSQL_TYPE_SHORT:type="SMALLINT";integer=true;break;
-    case MYSQL_TYPE_LONG:type="INT";integer=true;break;case MYSQL_TYPE_INT24:type="MEDIUMINT";integer=true;break;case MYSQL_TYPE_LONGLONG:type="BIGINT";integer=true;break;
-    case MYSQL_TYPE_DECIMAL:case MYSQL_TYPE_NEWDECIMAL:type="DECIMAL";break;case MYSQL_TYPE_FLOAT:type="FLOAT";break;case MYSQL_TYPE_DOUBLE:type="DOUBLE";break;
-    case MYSQL_TYPE_NULL:type="NULL";break;case MYSQL_TYPE_TIMESTAMP:case MYSQL_TYPE_TIMESTAMP2:type="TIMESTAMP";break;case MYSQL_TYPE_DATE:case MYSQL_TYPE_NEWDATE:type="DATE";break;case MYSQL_TYPE_TIME:case MYSQL_TYPE_TIME2:type="TIME";break;case MYSQL_TYPE_DATETIME:case MYSQL_TYPE_DATETIME2:type="DATETIME";break;case MYSQL_TYPE_YEAR:type="YEAR";break;
-    case MYSQL_TYPE_VARCHAR:case MYSQL_TYPE_VAR_STRING:type=field.charsetnr==63?"VARBINARY":"VARCHAR";break;case MYSQL_TYPE_STRING:type=field.flags&ENUM_FLAG?"ENUM":field.flags&SET_FLAG?"SET":field.charsetnr==63?"BINARY":"CHAR";break;
-    case MYSQL_TYPE_BIT:type=QString("BIT(%1)").arg(field.length);break;case MYSQL_TYPE_JSON:type="JSON";break;case MYSQL_TYPE_ENUM:type="ENUM";break;case MYSQL_TYPE_SET:type="SET";break;
-    case MYSQL_TYPE_TINY_BLOB:type=field.charsetnr==63?"TINYBLOB":"TINYTEXT";break;case MYSQL_TYPE_MEDIUM_BLOB:type=field.charsetnr==63?"MEDIUMBLOB":"MEDIUMTEXT";break;case MYSQL_TYPE_LONG_BLOB:type=field.charsetnr==63?"LONGBLOB":"LONGTEXT";break;case MYSQL_TYPE_BLOB:type=field.charsetnr==63?"BLOB":"TEXT";break;case MYSQL_TYPE_GEOMETRY:type="GEOMETRY";break;
-    default:type=QString("TYPE %1").arg(int(field.type));break;
-    }
-    if(integer && (field.flags&UNSIGNED_FLAG))type+=" UNSIGNED";
-    // MYSQL_FIELD.length is bytes, not character count: do not label UTF-8
-    // VARCHAR lengths as if they were declared character limits.
-    return type;
-}
-bool mysqlBinaryResult(const MYSQL_FIELD& field) {
-    if (field.charsetnr != 63) return false;
-    switch (field.type) {
-    case MYSQL_TYPE_STRING:
-    case MYSQL_TYPE_VAR_STRING:
-    case MYSQL_TYPE_VARCHAR:
-    case MYSQL_TYPE_BIT:
-    case MYSQL_TYPE_TINY_BLOB:
-    case MYSQL_TYPE_BLOB:
-    case MYSQL_TYPE_MEDIUM_BLOB:
-    case MYSQL_TYPE_LONG_BLOB:
-    case MYSQL_TYPE_GEOMETRY:
-        return true;
-    default:
-        return false;
-    }
-}
+using detail::mysqlResultType;
+using detail::mysqlBinaryResult;
 #if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
 extern "C" int quesailMySqlNativePasswordAuthClient(MYSQL_PLUGIN_VIO* vio, MYSQL* mysql) {
     if (!vio || !mysql)
@@ -995,7 +980,9 @@ public:
 #else
             auto next=mysql_next_result(db_);if(next>0)fail(codec_.decode(mysql_error(db_)));if(next<0)break;
 #endif
-        }return first;
+        }
+        if (limits.collectServerOutput) detail::collectMySqlServerOutput(db_, codec_, kind_, query, first, cancel);
+        return first;
     }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel)override{
         if (manticoreReadOnly_ && !manticoreReadOnlySql(query)) fail("Manticore 只读连接仅允许读取语句。");
@@ -1103,7 +1090,7 @@ public:
             first.cancelled = true;
             first.rows.clear();
             first.moreResults.clear();
-        }
+        } else if (limits.collectServerOutput) detail::collectMySqlServerOutput(db_, codec_, kind_, query, first, cancel);
         return first;
     }
     QStringList tables() override {

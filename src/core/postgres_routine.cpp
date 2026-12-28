@@ -268,14 +268,17 @@ QueryResult executePostgresRoutine(const ConnectionProfile& profile, const Sourc
         // Deparse in pg_catalog, then use the original default path for the
         // routine's own SQL unless the routine sets a path explicitly.
         read(*db,"RESET search_path",cancel);
-        const QueryLimits limits{5000,15*1024*1024,1024*1024};
+        QueryLimits limits{5000,15*1024*1024,1024*1024};
+        limits.collectServerOutput = true;
         if (!trace) return db->executeBound(call.boundSql,call.values,limits,cancel);
         read(*db,"SET client_min_messages = NOTICE",cancel);
         return db->executeJdbcWithWarnings(call.boundSql,call.values,limits,cancel);
     }
     if (trace && profile.driver!=DatabaseKind::CockroachDb) fail("此引擎不支持 CockroachDB 会话跟踪。");
     if (trace) read(*db,"SET tracing = on",cancel);
-    auto result=db->executeBound(call.boundSql,call.values,{5000,15*1024*1024,1024*1024},cancel);
+    QueryLimits limits{5000,15*1024*1024,1024*1024};
+    limits.collectServerOutput = true;
+    auto result=db->executeBound(call.boundSql,call.values,limits,cancel);
     if (trace && !result.cancelled && !cancel->load()) {
         auto ended=db->execute("SET tracing = off",{},cancel);
         if (ended.error.isEmpty() && !ended.cancelled) {

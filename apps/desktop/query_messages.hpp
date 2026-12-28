@@ -48,7 +48,8 @@ public:
     void appendPlainText(const QString &text);
     void appendSql(const QString &heading, const QString &displaySql,
                    const QueryMessageSource & = {}, int begin = 0, int end = 0);
-    void appendOutcome(const QString &summary, bool failed, bool summaryOnly = false);
+    void appendOutcome(const QString &summary, bool failed, bool summaryOnly = false,
+                       const QStringList &serverMessages = {}, bool serverMessagesTruncated = false);
     void beginStatementBatch(const QueryMessageSource &source = {});
     void recordStatementProgress(const quesail::StatementExecutionProgress &progress);
     bool attachStatementTraces(const QVector<quesail::QueryStatementTrace> &traces,
@@ -64,6 +65,7 @@ public:
     void copySelectedMessages() const;
     int visibleMessageCount() const;
     int totalMessageCount() const;
+    int serverOutputCount() const;
     QString toPlainText() const;
 
     std::function<void(const QString &)> statusChanged;
@@ -84,6 +86,8 @@ private:
         QString heading;
         QString sql;
         QString error;
+        QStringList serverMessages;
+        bool serverMessagesTruncated = false;
         int statementIndex = 0; // 1-based when from execution progress/trace
         int totalStatements = 0;
         qint64 elapsedMs = -1;
@@ -99,6 +103,8 @@ private:
         bool hasLink() const;
         QString displayMeta() const;
         QString previewSql() const;
+        QString outputText() const;
+        QString displayOutputText() const;
         QString plainText() const;
     };
 

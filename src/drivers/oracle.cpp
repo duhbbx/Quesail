@@ -1,10 +1,12 @@
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_export.hpp"
+#include "quesail/server_output_helpers.hpp"
 #include "quesail/sql.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
 #include <dpi.h>
+#include <cstring>
 #include <QStandardPaths>
 #include <QDir>
 namespace quesail {
@@ -89,10 +91,77 @@ QString oracleResultType(const dpiDataTypeInfo& info){
     }
 }
 class OracleDatabase final : public Database {
+    enum class DbmsOutputState { Untried, Enabled, Unavailable };
     bool autoCommit_=false;
     int versionMajor_=0;
     bool implicitAvailable_=false;
+    DbmsOutputState dbmsOutputState_ = DbmsOutputState::Untried;
     dpiContext* context_=nullptr; dpiConn* conn_=nullptr;
+    void ensureDbmsOutputEnabled() {
+        if (dbmsOutputState_ != DbmsOutputState::Untried || !healthy())
+            return;
+        static constexpr const char* kCandidates[] = {
+            "BEGIN DBMS_OUTPUT.ENABLE(1000000); END;",
+            "BEGIN DBMS_OUTPUT.ENABLE(20000); END;"
+        };
+        for (const char* sql : kCandidates) {
+            dpiStmt* stmt = nullptr;
+            if (dpiConn_prepareStmt(conn_, 0, sql, uint32_t(std::strlen(sql)), nullptr, 0, &stmt) != DPI_SUCCESS || !stmt)
+                continue;
+            const int rc = dpiStmt_execute(stmt, DPI_MODE_EXEC_DEFAULT, nullptr);
+            dpiStmt_release(stmt);
+            if (rc == DPI_SUCCESS) {
+                dbmsOutputState_ = DbmsOutputState::Enabled;
+                return;
+            }
+        }
+        dbmsOutputState_ = DbmsOutputState::Unavailable;
+    }
+    void drainDbmsOutput(QueryResult& result, const Cancellation& cancel) {
+        if (dbmsOutputState_ != DbmsOutputState::Enabled || !healthy() || (cancel && cancel->load()))
+            return;
+        static constexpr const char* kGetLineSql = "BEGIN DBMS_OUTPUT.GET_LINE(:1, :2); END;";
+        dpiStmt* stmt = nullptr;
+        if (dpiConn_prepareStmt(conn_, 0, kGetLineSql, uint32_t(std::strlen(kGetLineSql)), nullptr, 0, &stmt) != DPI_SUCCESS || !stmt)
+            return;
+        struct StmtGuard { dpiStmt* s; ~StmtGuard() { if (s) dpiStmt_release(s); } } stmtGuard{stmt};
+        dpiVar* lineVar = nullptr;
+        dpiData* lineData = nullptr;
+        dpiVar* statusVar = nullptr;
+        dpiData* statusData = nullptr;
+        if (dpiConn_newVar(conn_, DPI_ORACLE_TYPE_VARCHAR, DPI_NATIVE_TYPE_BYTES, 1, 32767, 1, 0, nullptr, &lineVar, &lineData) != DPI_SUCCESS)
+            return;
+        struct VarGuard { dpiVar* v; ~VarGuard() { if (v) dpiVar_release(v); } } lineGuard{lineVar};
+        if (dpiConn_newVar(conn_, DPI_ORACLE_TYPE_NUMBER, DPI_NATIVE_TYPE_INT64, 1, 0, 0, 0, nullptr, &statusVar, &statusData) != DPI_SUCCESS)
+            return;
+        VarGuard statusGuard{statusVar};
+        if (dpiStmt_bindByPos(stmt, 1, lineVar) != DPI_SUCCESS ||
+            dpiStmt_bindByPos(stmt, 2, statusVar) != DPI_SUCCESS)
+            return;
+        ServerMessageBuffer buffer;
+        for (int i = 0; i <= kMaxServerMessages; ++i) {
+            if (cancel && cancel->load())
+                break;
+            uint32_t cols = 0;
+            if (dpiStmt_execute(stmt, DPI_MODE_EXEC_DEFAULT, &cols) != DPI_SUCCESS)
+                break;
+            if (!statusData || statusData->isNull || dpiData_getInt64(statusData) != 0)
+                break;
+            if (i == kMaxServerMessages) {
+                buffer.truncated = true;
+                break;
+            }
+            QString text;
+            if (lineData && !lineData->isNull) {
+                const dpiBytes* b = dpiData_getBytes(lineData);
+                if (b && b->ptr && b->length > 0)
+                    text = QString::fromUtf8(b->ptr, int(b->length));
+            }
+            if (!buffer.append(std::move(text), true))
+                break;
+        }
+        buffer.applyTo(result);
+    }
     void check(int status, bool executingSql = false) const {
         if (status==DPI_SUCCESS) return;
         dpiErrorInfo error{}; dpiContext_getError(context_,&error);
@@ -501,11 +570,41 @@ public:
             }
         }
         if(cancel->load()) { c.result.cancelled=true; return c.result; }
+        if (limits.collectServerOutput)
+            ensureDbmsOutputEnabled();
         check(dpiStmt_setFetchArraySize(stmt,1)); check(dpiStmt_setPrefetchRows(stmt,0));
         dpiStmtInfo statementInfo{};check(dpiStmt_getInfo(stmt,&statementInfo));
-        uint32_t count=0; check(dpiStmt_execute(stmt,autoCommit_?DPI_MODE_EXEC_COMMIT_ON_SUCCESS:DPI_MODE_EXEC_DEFAULT,&count),true);
+        uint32_t count=0;
+        const int execStatus = dpiStmt_execute(stmt,autoCommit_?DPI_MODE_EXEC_COMMIT_ON_SUCCESS:DPI_MODE_EXEC_DEFAULT,&count);
+        if (execStatus != DPI_SUCCESS) {
+            dpiErrorInfo execErr{}; dpiContext_getError(context_, &execErr);
+            auto message = QString::fromUtf8(execErr.message, execErr.messageLength);
+            if (execErr.code >= 900 && execErr.code < 1000 && execErr.offset > 0)
+                message += QStringLiteral(" [OCI offset=%1]").arg(execErr.offset);
+            if (limits.collectServerOutput && healthy() && !cancel->load()) {
+                QueryResult errResult;
+                errResult.error = message;
+                drainDbmsOutput(errResult, cancel);
+                return errResult;
+            }
+            native::fail(message);
+        }
+        QString execWarning;
+        if (limits.collectServerOutput) {
+            dpiErrorInfo warnInfo{}; dpiContext_getError(context_, &warnInfo);
+            if (warnInfo.isWarning && warnInfo.code != 0 && warnInfo.messageLength > 0)
+                execWarning = QString::fromUtf8(warnInfo.message, warnInfo.messageLength);
+        }
         auto result=readStatement(stmt,count,limits,cancel);qint64 remaining=limits.maxBytes-result.cachedBytes;int sets=0;
         if(implicitAvailable_ && statementInfo.isPLSQL)for(;;){dpiStmt* cursor=nullptr;check(dpiStmt_getImplicitResult(stmt,&cursor));if(!cursor)break;struct Cursor{dpiStmt* value;~Cursor(){dpiStmt_release(value);}}owned{cursor};if(++sets>32 || remaining<128){result.truncated=true;continue;}uint32_t columns=0;check(dpiStmt_getNumQueryColumns(cursor,&columns));auto current=limits;current.maxBytes=remaining;auto extra=readStatement(cursor,columns,current,cancel);remaining-=extra.cachedBytes;result.moreResults<<std::move(extra);if(cancel->load()){result.cancelled=true;break;}}
+        if (limits.collectServerOutput && !result.cancelled && !cancel->load()) {
+            if (!execWarning.isEmpty()) {
+                ServerMessageBuffer warnBuf;
+                warnBuf.append(execWarning);
+                warnBuf.applyTo(result);
+            }
+            drainDbmsOutput(result, cancel);
+        }
         return result;
     }
     QStringList tables() override {
@@ -514,4 +613,3 @@ public:
 };
 }
 std::unique_ptr<Database> connectOracle(const ConnectionProfile& p) { return std::make_unique<OracleDatabase>(p); }
-}
