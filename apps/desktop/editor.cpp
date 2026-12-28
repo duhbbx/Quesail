@@ -16,6 +16,7 @@
 #include "editor_diagnostics_graph.hpp"
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
+#include "editor_live_template_session.hpp"
 #include "editor_hover_preview.hpp"
 #include "editor_offsets.hpp"
 #include "editor_perf_helpers.hpp"
@@ -1176,19 +1177,21 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
       [this, popup, model](const EditorCompletionResult &result) {
         if (!completionList_ || isReadOnly() || !isVisible() || !hasFocus() || textCursor().hasSelection())
           return;
-        const QString translatedStatus = quesail::trText(result.status);
+        EditorCompletionResult merged = result;
+        if (auto *lt = quesail::ui::SqlLiveTemplateController::forEditor(this)) lt->augmentCompletions(merged);
+        const QString translatedStatus = quesail::trText(merged.status);
         setProperty("sqlCompletionStatus", translatedStatus);
         popup->setStatusText(translatedStatus);
         popup->setSqlFont(font());
-        if (result.items.isEmpty()) {
+        if (merged.items.isEmpty()) {
           popup->hide();
           return;
         }
-        model->setRowCount(result.items.size());
+        model->setRowCount(merged.items.size());
         const QString docText = textSnapshot();
         const int caretPos = textCursor().position();
         int row = 0;
-        for (const auto &item : result.items) {
+        for (const auto &item : merged.items) {
           auto *name = new QStandardItem(item.label);
           name->setData(item.insertText, CompletionInsertRole);
           name->setData(item.expandSnippet, CompletionExpandSnippetRole);
@@ -1261,6 +1264,7 @@ bool SqlEditor::acceptCompletion(const QModelIndex &selected) {
       offset > insert.size() || selection < 0 || selection > insert.size() - offset)
     return false;
   auto cursor = textCursor();
+  if (auto *lt = quesail::ui::SqlLiveTemplateController::forEditor(this); lt && lt->tryAcceptCompletion(index)) return true;
   if (index.data(CompletionExpandSnippetRole).toBool()) {
     const int caret = cursor.position();
     const bool includeTerminator = end == caret + 1 && document()->characterAt(caret) == QLatin1Char(';');

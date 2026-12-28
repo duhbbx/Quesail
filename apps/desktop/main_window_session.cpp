@@ -9,6 +9,8 @@
 #include "table_ddl_pane.hpp"
 #include "database_job.hpp"
 #include "quesail/extended_objects.hpp"
+#include "quesail/sql_live_templates.hpp"
+#include <QDir>
 #include <QSet>
 #include <QTabBar>
 
@@ -250,6 +252,12 @@ void MainWindow::eraseConnection(const QString &id) {
 }
 
 void MainWindow::applyEditorSettings() {
+    quesail::setLiveTemplatesStoragePath(QDir(dataDirectory_).filePath(QStringLiteral("live_templates.json")));
+    const auto kc = preferences_.formatting.keywordCase;
+    quesail::setLiveTemplateKeywordCase(
+        kc == quesail::sql::compiler::KeywordCase::Lower ? quesail::LiveTemplateKeywordCase::Lower
+        : kc == quesail::sql::compiler::KeywordCase::Upper ? quesail::LiveTemplateKeywordCase::Upper
+        : quesail::LiveTemplateKeywordCase::Preserve);
     setSqlTextAppearance(*this, preferences_.editorFontFamily,
         preferences_.editorFontSize, preferences_.editorIndentWidth);
     for (auto *editor : findChildren<SqlEditor *>()) {
@@ -394,7 +402,8 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             prev.sqlStaticLintEnabled != preferences_.sqlStaticLintEnabled ||
             prev.sqlInlayHintsEnabled != preferences_.sqlInlayHintsEnabled ||
             prev.sqlLintDisabledRules != preferences_.sqlLintDisabledRules ||
-            prev.sqlLintRuleConfigJson != preferences_.sqlLintRuleConfigJson;
+            prev.sqlLintRuleConfigJson != preferences_.sqlLintRuleConfigJson ||
+            prev.formatting.keywordCase != preferences_.formatting.keywordCase;
         if (editorChanged)
             applyEditorSettings();
         if (prev.damengVarcharUnit != preferences_.damengVarcharUnit) {

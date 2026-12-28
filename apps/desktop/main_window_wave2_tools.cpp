@@ -4,6 +4,7 @@
 #include "components.hpp"
 #include "data_pane.hpp"
 #include "editor_live_template_session.hpp"
+#include "live_template_manager_dialog.hpp"
 #include "fulltext_data_search_dialog.hpp"
 #include "local_kv_browser_pane.hpp"
 #include "main_window.hpp"
@@ -49,7 +50,7 @@ void appendWave2ToolsMenuActions(QMenu *toolsMenu, MainWindow *window) {
                   window, [window] { openFullTextDataSearchDialog(window); })
         ->setObjectName(QStringLiteral("toolFullTextDataSearch"));
     addIconAction(*toolsMenu, QuickActionIcon::Outline,
-                  quesail::trText(QStringLiteral("SQL 实时模板与后缀补全")),
+                  quesail::trText(QStringLiteral("自动替换与实时模板")),
                   window, [window] { openLiveTemplateManagerDialog(window); })
         ->setObjectName(QStringLiteral("toolLiveTemplates"));
     toolsMenu->addSeparator();

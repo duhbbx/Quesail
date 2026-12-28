@@ -77,7 +77,10 @@ void QueryPane::setupResultPanelControls() {
     if (kind != quesail::WorkspaceTabKind::Query || !resultTabs)
         return;
     if (editor) {
-        quesail::ui::SqlLiveTemplateController::install(editor, [this] { return statementDriver_; });
+        quesail::ui::SqlLiveTemplateController::install(editor, [this] {
+            return quesail::ui::SqlLiveTemplateController::EditorContext{
+                statementDriver_, database, schema, {}};
+        });
         if (!editor->property("_quesailLocalHistoryWired").toBool()) {
             editor->setProperty("_quesailLocalHistoryWired", true);
             auto *histTimer = new QTimer(this);

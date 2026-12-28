@@ -2,30 +2,35 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "editor_live_template_session.hpp"
 #include "editor.hpp"
-#include "theme_style.hpp"
+#include "editor_completion.hpp"
+#include "editor_completion_popup.hpp"
 #include "quesail/i18n.hpp"
 
-#include <QAbstractItemView>
 #include <QApplication>
+#include <QClipboard>
 #include <QEvent>
-#include <QHBoxLayout>
-#include <QHeaderView>
 #include <QKeyEvent>
-#include <QLabel>
+#include <QModelIndex>
 #include <QPlainTextEdit>
-#include <QSplitter>
-#include <QTabWidget>
-#include <QTableWidget>
 #include <QTextCursor>
 #include <QTextDocument>
-#include <QTextEdit>
-#include <QTreeWidget>
-#include <QVBoxLayout>
+#include <QTimer>
+#include <algorithm>
 
 namespace quesail::ui {
 namespace {
 
 constexpr const char *kLiveTemplateCtrlProp = "quesailLiveTemplateController";
+constexpr int kMaxCompletionTemplates = 16;
+
+bool isWordChar(QChar ch) {
+    return ch.isLetterOrNumber() || ch == QLatin1Char('_');
+}
+
+bool isIdentBoundaryChar(QChar ch) {
+    return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$') ||
+           ch == QLatin1Char('`') || ch == QLatin1Char('"') || ch == QLatin1Char('[') || ch == QLatin1Char(']');
+}
 
 void shiftSpan(int &start, int &length, int editPos, int removed, int added) {
     const int delta = added - removed;
@@ -35,7 +40,6 @@ void shiftSpan(int &start, int &length, int editPos, int removed, int added) {
     } else if (editPos >= end) {
         // After span — unchanged.
     } else {
-        // Edit overlaps span.
         if (editPos <= start) {
             const int cutFromStart = qMin(length, (editPos + removed) - start);
             start = editPos + added;
@@ -47,16 +51,40 @@ void shiftSpan(int &start, int &length, int editPos, int removed, int added) {
     }
 }
 
+QString compactPreview(const QString &body, const quesail::LiveTemplateContext &ctx) {
+    QString preview = quesail::parseLiveTemplateBody(body, 0, 0, {}, ctx).expandedText;
+    preview.replace(QLatin1Char('\r'), QLatin1Char(' '));
+    preview.replace(QLatin1Char('\n'), QLatin1Char(' '));
+    preview = preview.simplified();
+    if (preview.size() > 96)
+        preview = preview.left(96);
+    return preview;
+}
+
 } // namespace
 
 SqlLiveTemplateController *SqlLiveTemplateController::install(
     QPlainTextEdit *editor,
     std::function<quesail::DatabaseKind()> dialectProvider) {
+    return install(editor, [dp = std::move(dialectProvider)] {
+        EditorContext ctx;
+        if (dp)
+            ctx.dialect = dp();
+        return ctx;
+    });
+}
+
+SqlLiveTemplateController *SqlLiveTemplateController::install(
+    QPlainTextEdit *editor,
+    std::function<EditorContext()> contextProvider) {
     if (!editor)
         return nullptr;
-    if (auto *existing = forEditor(editor))
+    if (auto *existing = forEditor(editor)) {
+        if (contextProvider)
+            existing->contextProvider_ = std::move(contextProvider);
         return existing;
-    return new SqlLiveTemplateController(editor, std::move(dialectProvider));
+    }
+    return new SqlLiveTemplateController(editor, std::move(contextProvider));
 }
 
 SqlLiveTemplateController *SqlLiveTemplateController::forEditor(const QPlainTextEdit *editor) {
@@ -68,8 +96,8 @@ SqlLiveTemplateController *SqlLiveTemplateController::forEditor(const QPlainText
 
 SqlLiveTemplateController::SqlLiveTemplateController(
     QPlainTextEdit *editor,
-    std::function<quesail::DatabaseKind()> dialectProvider)
-    : QObject(editor), editor_(editor), dialectProvider_(std::move(dialectProvider)) {
+    std::function<EditorContext()> contextProvider)
+    : QObject(editor), editor_(editor), contextProvider_(std::move(contextProvider)) {
     editor_->setProperty(kLiveTemplateCtrlProp, QVariant::fromValue(static_cast<QObject *>(this)));
     editor_->installEventFilter(this);
     if (editor_->document()) {
@@ -78,11 +106,29 @@ SqlLiveTemplateController::SqlLiveTemplateController(
     }
 }
 
+quesail::LiveTemplateContext SqlLiveTemplateController::buildExpansionContext() const {
+    quesail::LiveTemplateContext out;
+    if (contextProvider_) {
+        const EditorContext c = contextProvider_();
+        out.dialect = c.dialect;
+        out.database = c.database;
+        out.schema = c.schema;
+        out.user = c.user;
+    }
+    if (const QClipboard *cb = QApplication::clipboard())
+        out.clipboard = cb->text();
+    const auto settings = quesail::loadLiveTemplateSettings();
+    out.keywordCase = settings.followKeywordCase
+                          ? quesail::liveTemplateKeywordCase()
+                          : quesail::LiveTemplateKeywordCase::Preserve;
+    return out;
+}
+
 bool SqlLiveTemplateController::completionPopupVisible() const {
     if (!editor_)
         return false;
     const auto popups = editor_->findChildren<QWidget *>(QStringLiteral("sqlCompletionPopup"));
-    for (int i = 0; i < popups.size(); ++i) {
+    for (int i = 0; i < int(popups.size()); ++i) {
         if (popups.at(i) && popups.at(i)->isVisible())
             return true;
     }
@@ -92,10 +138,12 @@ bool SqlLiveTemplateController::completionPopupVisible() const {
 bool SqlLiveTemplateController::eventFilter(QObject *watched, QEvent *event) {
     if (watched == editor_ && event && event->type() == QEvent::KeyPress) {
         auto *key = static_cast<QKeyEvent *>(event);
+        if (editor_->isReadOnly())
+            return QObject::eventFilter(watched, event);
+
         if (active_) {
-            if (key->key() == Qt::Key_Tab && key->modifiers() == Qt::NoModifier) {
+            if (key->key() == Qt::Key_Tab && key->modifiers() == Qt::NoModifier)
                 return advanceTabStop(true);
-            }
             if (key->key() == Qt::Key_Backtab ||
                 (key->key() == Qt::Key_Tab && (key->modifiers() & Qt::ShiftModifier))) {
                 return advanceTabStop(false);
@@ -104,45 +152,84 @@ bool SqlLiveTemplateController::eventFilter(QObject *watched, QEvent *event) {
                 endSession(false);
                 return true;
             }
-        } else if (key->key() == Qt::Key_Tab && key->modifiers() == Qt::NoModifier &&
-                   !completionPopupVisible()) {
-            const QTextCursor tc = editor_->textCursor();
-            if (!tc.hasSelection() && tryExpandAtCursor())
+            return QObject::eventFilter(watched, event);
+        }
+
+        const QTextCursor tc = editor_->textCursor();
+        if (tc.hasSelection())
+            return QObject::eventFilter(watched, event);
+
+        if (key->key() == Qt::Key_Tab && key->modifiers() == Qt::NoModifier &&
+            !completionPopupVisible()) {
+            const auto settings = quesail::loadLiveTemplateSettings();
+            if (settings.liveTemplatesEnabled && tryExpandAtCursor(false))
+                return true;
+        } else if (key->key() == Qt::Key_Space && key->modifiers() == Qt::NoModifier &&
+                   key->text() == QLatin1String(" ")) {
+            const auto settings = quesail::loadLiveTemplateSettings();
+            if (settings.liveTemplatesEnabled && settings.autoReplaceOnSpace && tryExpandAtCursor(true))
                 return true;
         }
     }
     return QObject::eventFilter(watched, event);
 }
 
-bool SqlLiveTemplateController::tryExpandAtCursor() {
-    if (!editor_)
+bool SqlLiveTemplateController::tryExpandAtCursor(bool viaSpace) {
+    if (!editor_ || editor_->isReadOnly())
         return false;
     const QString sql = editor_->toPlainText();
     const int pos = editor_->textCursor().position();
-    const quesail::DatabaseKind dialect = dialectProvider_ ? dialectProvider_() : quesail::DatabaseKind::PostgreSQL;
+    const quesail::LiveTemplateContext ctx = buildExpansionContext();
 
-    quesail::TemplateExpansionResult res = quesail::tryExpandSqlPostfix(sql, pos, dialect);
+    quesail::TemplateExpansionResult res;
+    if (!viaSpace)
+        res = quesail::tryExpandSqlPostfix(sql, pos, ctx.dialect);
     if (!res.matched) {
-        res = quesail::tryExpandSqlLiveTemplate(sql, pos, quesail::mergedSqlLiveTemplates());
+        const auto activeTemplates = quesail::activeSqlLiveTemplatesForDialect(ctx.dialect);
+        res = quesail::tryExpandSqlLiveTemplate(sql, pos, activeTemplates, viaSpace, ctx);
     }
     if (!res.matched)
         return false;
 
+    if (auto *sqlEditor = qobject_cast<SqlEditor *>(editor_.data()))
+        sqlEditor->dismissCompletion();
+
+    return applyExpansion(res, viaSpace);
+}
+
+bool SqlLiveTemplateController::applyExpansion(const quesail::TemplateExpansionResult &res,
+                                               bool twoStepSpaceUndo) {
+    if (!editor_)
+        return false;
+
     mutating_ = true;
     QTextCursor tc = editor_->textCursor();
-    tc.beginEditBlock();
-    tc.setPosition(res.replaceStart);
-    tc.setPosition(res.replaceEnd, QTextCursor::KeepAnchor);
-    tc.insertText(res.expandedText);
-    tc.endEditBlock();
+    if (twoStepSpaceUndo) {
+        // Edit block 1: insert the raw space so first Undo restores "sf ".
+        tc.beginEditBlock();
+        tc.insertText(QStringLiteral(" "));
+        tc.endEditBlock();
+        // Edit block 2: replace "sf " with the expanded SQL snippet.
+        tc.beginEditBlock();
+        tc.setPosition(res.replaceStart);
+        tc.setPosition(res.replaceEnd + 1, QTextCursor::KeepAnchor);
+        tc.insertText(res.expandedText);
+        tc.endEditBlock();
+    } else {
+        tc.beginEditBlock();
+        tc.setPosition(res.replaceStart);
+        tc.setPosition(res.replaceEnd, QTextCursor::KeepAnchor);
+        tc.insertText(res.expandedText);
+        tc.endEditBlock();
+    }
     editor_->setTextCursor(tc);
     mutating_ = false;
 
     groups_.clear();
-    for (int i = 0; i < res.groups.size(); ++i) {
+    for (int i = 0; i < int(res.groups.size()); ++i) {
         LiveGroup g;
         g.index = res.groups.at(i).index;
-        for (int s = 0; s < res.groups.at(i).spans.size(); ++s) {
+        for (int s = 0; s < int(res.groups.at(i).spans.size()); ++s) {
             const auto &sp = res.groups.at(i).spans.at(s);
             g.spans.append({res.replaceStart + sp.offset, sp.length});
         }
@@ -154,11 +241,20 @@ bool SqlLiveTemplateController::tryExpandAtCursor() {
     if (groups_.isEmpty()) {
         mutating_ = true;
         QTextCursor endTc = editor_->textCursor();
-        endTc.setPosition(qBound(0, endOffset_, editor_->toPlainText().size()));
+        endTc.setPosition(qBound(0, endOffset_, int(editor_->toPlainText().size())));
         editor_->setTextCursor(endTc);
         mutating_ = false;
         active_ = false;
         activeGroupIdx_ = -1;
+        if (res.triggerCompletionAfter) {
+            if (auto *sqlEditor = qobject_cast<SqlEditor *>(editor_.data())) {
+                const QPointer<SqlEditor> guard(sqlEditor);
+                QTimer::singleShot(0, sqlEditor, [guard] {
+                    if (guard && !guard->isReadOnly() && guard->hasFocus())
+                        guard->showCompletion();
+                });
+            }
+        }
         return true;
     }
 
@@ -168,23 +264,135 @@ bool SqlLiveTemplateController::tryExpandAtCursor() {
     return true;
 }
 
+void SqlLiveTemplateController::augmentCompletions(EditorCompletionResult &result) {
+    pendingCompletionTemplates_.clear();
+    if (!editor_ || editor_->isReadOnly())
+        return;
+    const auto settings = quesail::loadLiveTemplateSettings();
+    if (!settings.liveTemplatesEnabled || !settings.showInCompletion)
+        return;
+
+    const QString sql = editor_->toPlainText();
+    const int pos = editor_->textCursor().position();
+    if (pos <= 0 || quesail::isSqlLiveTemplateCursorInCommentOrString(sql, pos))
+        return;
+
+    int start = pos;
+    while (start > 0 && isWordChar(sql.at(start - 1)))
+        --start;
+    if (start == pos)
+        return;
+    if (start > 0 && sql.at(start - 1) == QLatin1Char('.'))
+        return;
+    if (start > 0 && isIdentBoundaryChar(sql.at(start - 1)))
+        return;
+
+    const QString prefix = sql.mid(start, pos - start);
+    const bool atStmtStart = quesail::isSqlLiveTemplateAtStatementStart(sql, start);
+    const bool afterAs = quesail::isSqlLiveTemplateAfterAsKeyword(sql, start);
+    if (afterAs)
+        return;
+
+    const quesail::LiveTemplateContext ctx = buildExpansionContext();
+    const auto active = quesail::activeSqlLiveTemplatesForDialect(ctx.dialect);
+
+    QVector<EditorCompletionItem> exactItems;
+    QVector<EditorCompletionItem> prefixItems;
+    int added = 0;
+    for (int i = 0; i < int(active.size()) && added < kMaxCompletionTemplates; ++i) {
+        const auto &tpl = active.at(i);
+        if (!tpl.enabled)
+            continue;
+        if (tpl.statementStartOnly && !atStmtStart)
+            continue;
+        if (!tpl.trigger.startsWith(prefix, Qt::CaseInsensitive))
+            continue;
+
+        const bool exact = (tpl.trigger.compare(prefix, Qt::CaseInsensitive) == 0);
+        const QString triggerHint = tpl.triggerKey == quesail::TemplateTriggerKey::SpaceOrTab
+                                        ? quesail::trText(QStringLiteral("空格 / Tab"))
+                                        : quesail::trText(QStringLiteral("Tab"));
+        EditorCompletionItem item;
+        item.label = tpl.trigger;
+        item.insertText = tpl.body;
+        item.kind = QStringLiteral("snippet");
+        item.detail = tpl.description.isEmpty()
+                          ? triggerHint
+                          : quesail::trText(QStringLiteral("%1（%2）")).arg(tpl.description, triggerHint);
+        item.comment = compactPreview(tpl.body, ctx);
+        item.begin = start;
+        item.end = pos;
+        item.cursor = 0;
+        item.selection = 0;
+        item.expandSnippet = true;
+
+        pendingCompletionTemplates_.insert(tpl.trigger.toLower(), tpl);
+        if (exact)
+            exactItems.append(item);
+        else
+            prefixItems.append(item);
+        ++added;
+    }
+
+    if (exactItems.isEmpty() && prefixItems.isEmpty())
+        return;
+
+    QVector<EditorCompletionItem> merged;
+    merged.reserve(exactItems.size() + result.items.size() + prefixItems.size());
+    for (int i = 0; i < int(exactItems.size()); ++i)
+        merged.append(exactItems.at(i));
+    for (int i = 0; i < int(result.items.size()); ++i)
+        merged.append(result.items.at(i));
+    for (int i = 0; i < int(prefixItems.size()); ++i)
+        merged.append(prefixItems.at(i));
+    result.items = std::move(merged);
+}
+
+bool SqlLiveTemplateController::tryAcceptCompletion(const QModelIndex &index) {
+    if (!editor_ || editor_->isReadOnly() || !index.isValid())
+        return false;
+    const QModelIndex firstCol = index.sibling(index.row(), 0);
+    if (firstCol.data(CompletionKindRole).toString() != QLatin1String("snippet"))
+        return false;
+    const QString label = firstCol.data(Qt::DisplayRole).toString();
+    const auto it = pendingCompletionTemplates_.constFind(label.toLower());
+    if (it == pendingCompletionTemplates_.cend())
+        return false;
+
+    const int begin = firstCol.data(CompletionBeginRole).toInt();
+    const int end = firstCol.data(CompletionEndRole).toInt();
+    const int docLen = int(editor_->toPlainText().size());
+    if (begin < 0 || end < begin || end > docLen)
+        return false;
+
+    const quesail::SqlLiveTemplate tpl = it.value();
+    pendingCompletionTemplates_.clear();
+
+    const quesail::LiveTemplateContext ctx = buildExpansionContext();
+    quesail::TemplateExpansionResult res = quesail::parseLiveTemplateBody(tpl.body, begin, end, tpl.trigger, ctx);
+    res.triggerCompletionAfter = tpl.triggerCompletionAfter;
+    res.templateId = tpl.id;
+
+    if (auto *sqlEditor = qobject_cast<SqlEditor *>(editor_.data()))
+        sqlEditor->dismissCompletion();
+
+    return applyExpansion(res, false);
+}
+
 bool SqlLiveTemplateController::advanceTabStop(bool forward) {
     if (!active_ || groups_.isEmpty())
         return false;
     if (forward) {
-        if (activeGroupIdx_ + 1 < groups_.size()) {
+        if (activeGroupIdx_ + 1 < int(groups_.size())) {
             ++activeGroupIdx_;
             selectActiveGroup();
         } else {
             endSession(true);
         }
     } else {
-        if (activeGroupIdx_ > 0) {
+        if (activeGroupIdx_ > 0)
             --activeGroupIdx_;
-            selectActiveGroup();
-        } else {
-            selectActiveGroup();
-        }
+        selectActiveGroup();
     }
     return true;
 }
@@ -197,16 +405,16 @@ void SqlLiveTemplateController::endSession(bool jumpToEnd) {
     updateHighlights();
     if (jumpToEnd && editor_) {
         QTextCursor tc = editor_->textCursor();
-        tc.setPosition(qBound(0, target, editor_->toPlainText().size()));
+        tc.setPosition(qBound(0, target, int(editor_->toPlainText().size())));
         editor_->setTextCursor(tc);
     }
 }
 
 void SqlLiveTemplateController::selectActiveGroup() {
-    if (!editor_ || !active_ || activeGroupIdx_ < 0 || activeGroupIdx_ >= groups_.size())
+    if (!editor_ || !active_ || activeGroupIdx_ < 0 || activeGroupIdx_ >= int(groups_.size()))
         return;
     const auto &primary = groups_.at(activeGroupIdx_).spans.at(0);
-    const int maxPos = editor_->toPlainText().size();
+    const int maxPos = int(editor_->toPlainText().size());
     mutating_ = true;
     QTextCursor tc = editor_->textCursor();
     tc.setPosition(qBound(0, primary.start, maxPos));
@@ -218,7 +426,7 @@ void SqlLiveTemplateController::selectActiveGroup() {
 }
 
 void SqlLiveTemplateController::onContentsChange(int position, int charsRemoved, int charsAdded) {
-    if (!active_ || mutating_ || !editor_ || activeGroupIdx_ < 0 || activeGroupIdx_ >= groups_.size())
+    if (!active_ || mutating_ || !editor_ || activeGroupIdx_ < 0 || activeGroupIdx_ >= int(groups_.size()))
         return;
 
     const int delta = charsAdded - charsRemoved;
@@ -227,12 +435,10 @@ void SqlLiveTemplateController::onContentsChange(int position, int charsRemoved,
     const bool insidePrimary = position >= primary.start && position <= primary.start + primary.length;
 
     if (!insidePrimary) {
-        // User edited outside active placeholder — gracefully exit template mode.
         endSession(false);
         return;
     }
 
-    // Update primary span length and mirror exact text to linked placeholders of the same group.
     const int newPrimaryLen = qMax(0, primary.length + delta);
     const QString fullText = editor_->toPlainText();
     const QString replacement = fullText.mid(primary.start, newPrimaryLen);
@@ -241,9 +447,8 @@ void SqlLiveTemplateController::onContentsChange(int position, int charsRemoved,
     const int prevCursor = editor_->textCursor().position();
     activeGroup.spans[0].length = newPrimaryLen;
 
-    // Shift all other groups/endOffset relative to primary edit first.
-    for (int g = 0; g < groups_.size(); ++g) {
-        for (int s = 0; s < groups_.at(g).spans.size(); ++s) {
+    for (int g = 0; g < int(groups_.size()); ++g) {
+        for (int s = 0; s < int(groups_.at(g).spans.size()); ++s) {
             if (g == activeGroupIdx_ && s == 0)
                 continue;
             shiftSpan(groups_[g].spans[s].start, groups_[g].spans[s].length, position, charsRemoved, charsAdded);
@@ -252,9 +457,8 @@ void SqlLiveTemplateController::onContentsChange(int position, int charsRemoved,
     if (position <= endOffset_)
         endOffset_ = qMax(0, endOffset_ + delta);
 
-    // Mirror to secondary spans in reverse document order so earlier offsets stay valid.
     QVector<int> secondaryOrder;
-    for (int s = 1; s < activeGroup.spans.size(); ++s)
+    for (int s = 1; s < int(activeGroup.spans.size()); ++s)
         secondaryOrder.append(s);
     std::sort(secondaryOrder.begin(), secondaryOrder.end(), [&](int a, int b) {
         return activeGroup.spans.at(a).start > activeGroup.spans.at(b).start;
@@ -262,21 +466,21 @@ void SqlLiveTemplateController::onContentsChange(int position, int charsRemoved,
 
     QTextCursor tc(editor_->document());
     tc.beginEditBlock();
-    for (int i = 0; i < secondaryOrder.size(); ++i) {
+    for (int i = 0; i < int(secondaryOrder.size()); ++i) {
         const int sIdx = secondaryOrder.at(i);
         const int mStart = activeGroup.spans.at(sIdx).start;
         const int mOldLen = activeGroup.spans.at(sIdx).length;
-        const int docLen = editor_->toPlainText().size();
+        const int docLen = int(editor_->toPlainText().size());
         const int clampedStart = qBound(0, mStart, docLen);
         const int clampedEnd = qBound(clampedStart, mStart + mOldLen, docLen);
         tc.setPosition(clampedStart);
         tc.setPosition(clampedEnd, QTextCursor::KeepAnchor);
         tc.insertText(replacement);
-        const int mDelta = replacement.size() - mOldLen;
-        activeGroup.spans[sIdx].length = replacement.size();
+        const int mDelta = int(replacement.size()) - mOldLen;
+        activeGroup.spans[sIdx].length = int(replacement.size());
 
-        for (int g = 0; g < groups_.size(); ++g) {
-            for (int s = 0; s < groups_.at(g).spans.size(); ++s) {
+        for (int g = 0; g < int(groups_.size()); ++g) {
+            for (int s = 0; s < int(groups_.at(g).spans.size()); ++s) {
                 if (g == activeGroupIdx_ && s == sIdx)
                     continue;
                 if (groups_.at(g).spans.at(s).start > mStart)
@@ -289,206 +493,15 @@ void SqlLiveTemplateController::onContentsChange(int position, int charsRemoved,
     tc.endEditBlock();
 
     QTextCursor restore = editor_->textCursor();
-    restore.setPosition(qBound(0, prevCursor, editor_->toPlainText().size()));
+    restore.setPosition(qBound(0, prevCursor, int(editor_->toPlainText().size())));
     editor_->setTextCursor(restore);
     mutating_ = false;
     updateHighlights();
 }
 
 void SqlLiveTemplateController::updateHighlights() {
-    if (!editor_)
+    if (!editor_ || !active_)
         return;
-    // Keep selection-based visual focus clean without clobbering SQL diagnostics ExtraSelections.
-    if (!active_)
-        return;
-}
-
-LiveTemplateManagerDialog::LiveTemplateManagerDialog(QWidget *parent) : Dialog(parent) {
-    setObjectName(QStringLiteral("liveTemplateManagerDialog"));
-    setWindowTitle(quesail::trText(QStringLiteral("SQL 实时模板与后缀补全")));
-    resize(780, 500);
-
-    auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 12, 12, 12);
-    root->setSpacing(10);
-
-    tabs_ = new QTabWidget(this);
-
-    // Tab 1: Live Templates
-    auto *tplPage = new QWidget(tabs_);
-    auto *tplLay = new QVBoxLayout(tplPage);
-    auto *splitter = new QSplitter(Qt::Horizontal, tplPage);
-    splitter->setChildrenCollapsible(false);
-
-    auto *left = new QWidget(splitter);
-    auto *leftLay = new QVBoxLayout(left);
-    leftLay->setContentsMargins(0, 0, 0, 0);
-    tplList_ = new QTreeWidget(left);
-    tplList_->setRootIsDecorated(false);
-    tplList_->setAlternatingRowColors(true);
-    tplList_->setHeaderLabels(QStringList{
-        quesail::trText(QStringLiteral("触发词")),
-        quesail::trText(QStringLiteral("说明")),
-        quesail::trText(QStringLiteral("来源"))
-    });
-    tplList_->header()->resizeSection(0, 88);
-    tplList_->header()->setStretchLastSection(true);
-    leftLay->addWidget(tplList_, 1);
-
-    auto *leftBtns = new QHBoxLayout;
-    addBtn_ = new Button(quesail::trText(QStringLiteral("新建模板")),
-                         QStringLiteral("liveTplAdd"), QuickActionIcon::Add, left);
-    deleteBtn_ = new Button(quesail::trText(QStringLiteral("删除模板")),
-                            QStringLiteral("liveTplDelete"), QuickActionIcon::Remove, left);
-    leftBtns->addWidget(addBtn_);
-    leftBtns->addWidget(deleteBtn_);
-    leftBtns->addStretch(1);
-    leftLay->addLayout(leftBtns);
-    splitter->addWidget(left);
-
-    auto *right = new QWidget(splitter);
-    auto *rightLay = new QVBoxLayout(right);
-    rightLay->setContentsMargins(8, 0, 0, 0);
-    rightLay->setSpacing(6);
-    rightLay->addWidget(new QLabel(quesail::trText(QStringLiteral("触发词（输入后按 Tab 展开）")), right));
-    triggerInput_ = new TextInput(right);
-    rightLay->addWidget(triggerInput_);
-    rightLay->addWidget(new QLabel(quesail::trText(QStringLiteral("说明")), right));
-    descInput_ = new TextInput(right);
-    rightLay->addWidget(descInput_);
-    rightLay->addWidget(new QLabel(quesail::trText(QStringLiteral("模板内容（支持 ${1:默认}、$1 镜像联动与 $END$）")), right));
-    bodyInput_ = new MultiLineInput(right);
-    rightLay->addWidget(bodyInput_, 1);
-    saveBtn_ = new PushButton(quesail::trText(QStringLiteral("保存自定义模板")), right);
-    saveBtn_->setProperty("primary", true);
-    rightLay->addWidget(saveBtn_, 0, Qt::AlignRight);
-    splitter->addWidget(right);
-    splitter->setStretchFactor(0, 3);
-    splitter->setStretchFactor(1, 4);
-    tplLay->addWidget(splitter, 1);
-    tabs_->addTab(tplPage, quesail::trText(QStringLiteral("实时模板")));
-
-    // Tab 2: Postfix rules
-    auto *pfPage = new QWidget(tabs_);
-    auto *pfLay = new QVBoxLayout(pfPage);
-    auto *pfHint = new QLabel(quesail::trText(QStringLiteral("在表名或表达式后输入以下后缀并按 Tab 即可就地展开：")), pfPage);
-    pfHint->setObjectName(QStringLiteral("muted"));
-    pfLay->addWidget(pfHint);
-    postfixTable_ = new QTableWidget(pfPage);
-    postfixTable_->setColumnCount(2);
-    postfixTable_->setHorizontalHeaderLabels(QStringList{
-        quesail::trText(QStringLiteral("后缀")),
-        quesail::trText(QStringLiteral("展开规则"))
-    });
-    postfixTable_->horizontalHeader()->setStretchLastSection(true);
-    postfixTable_->horizontalHeader()->resizeSection(0, 100);
-    postfixTable_->verticalHeader()->hide();
-    postfixTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    postfixTable_->setAlternatingRowColors(true);
-    pfLay->addWidget(postfixTable_, 1);
-    tabs_->addTab(pfPage, quesail::trText(QStringLiteral("后缀补全")));
-
-    root->addWidget(tabs_, 1);
-
-    auto *footer = new QHBoxLayout;
-    footer->addStretch(1);
-    closeBtn_ = new PushButton(quesail::trText(QStringLiteral("关闭")), this);
-    footer->addWidget(closeBtn_);
-    root->addLayout(footer);
-
-    connect(tplList_, &QTreeWidget::currentItemChanged, this, [this] { loadSelectedIntoEditor(); });
-    connect(addBtn_, &QToolButton::clicked, this, [this] { addNewTemplate(); });
-    connect(deleteBtn_, &QToolButton::clicked, this, [this] { deleteCurrentTemplate(); });
-    connect(saveBtn_, &QPushButton::clicked, this, [this] { saveCurrentTemplate(); });
-    connect(closeBtn_, &QPushButton::clicked, this, &QDialog::accept);
-
-    populatePostfixTable();
-    reloadTemplateList();
-}
-
-void LiveTemplateManagerDialog::populatePostfixTable() {
-    const auto rules = quesail::builtInSqlPostfixRules();
-    postfixTable_->setRowCount(rules.size());
-    for (int i = 0; i < rules.size(); ++i) {
-        postfixTable_->setItem(i, 0, new QTableWidgetItem(rules.at(i).first));
-        postfixTable_->setItem(i, 1, new QTableWidgetItem(rules.at(i).second));
-    }
-}
-
-void LiveTemplateManagerDialog::reloadTemplateList() {
-    templates_ = quesail::mergedSqlLiveTemplates();
-    tplList_->clear();
-    for (int i = 0; i < templates_.size(); ++i) {
-        const auto &t = templates_.at(i);
-        auto *item = new QTreeWidgetItem(tplList_);
-        item->setData(0, Qt::UserRole, i);
-        item->setText(0, t.trigger);
-        item->setText(1, t.description);
-        item->setText(2, t.builtIn ? quesail::trText(QStringLiteral("内置"))
-                                   : quesail::trText(QStringLiteral("自定义")));
-    }
-    if (tplList_->topLevelItemCount() > 0)
-        tplList_->setCurrentItem(tplList_->topLevelItem(0));
-}
-
-void LiveTemplateManagerDialog::loadSelectedIntoEditor() {
-    auto *item = tplList_->currentItem();
-    if (!item) {
-        deleteBtn_->setEnabled(false);
-        return;
-    }
-    const int idx = item->data(0, Qt::UserRole).toInt();
-    if (idx < 0 || idx >= templates_.size())
-        return;
-    const auto &t = templates_.at(idx);
-    triggerInput_->setText(t.trigger);
-    descInput_->setText(t.description);
-    bodyInput_->setPlainText(t.body);
-    deleteBtn_->setEnabled(!t.builtIn);
-}
-
-void LiveTemplateManagerDialog::addNewTemplate() {
-    triggerInput_->clear();
-    descInput_->clear();
-    bodyInput_->setPlainText(QStringLiteral("SELECT ${1:*}\nFROM ${2:table_name};$END$"));
-    triggerInput_->setFocus();
-}
-
-void LiveTemplateManagerDialog::saveCurrentTemplate() {
-    const QString trig = triggerInput_->text().trimmed();
-    const QString body = bodyInput_->toPlainText();
-    if (trig.isEmpty() || body.isEmpty())
-        return;
-    QVector<quesail::SqlLiveTemplate> custom = quesail::loadCustomSqlLiveTemplates();
-    bool updated = false;
-    for (int i = 0; i < custom.size(); ++i) {
-        if (custom.at(i).trigger.compare(trig, Qt::CaseInsensitive) == 0) {
-            custom[i] = {trig, descInput_->text().trimmed(), body, false};
-            updated = true;
-            break;
-        }
-    }
-    if (!updated)
-        custom.append({trig, descInput_->text().trimmed(), body, false});
-    quesail::saveCustomSqlLiveTemplates(custom);
-    reloadTemplateList();
-}
-
-void LiveTemplateManagerDialog::deleteCurrentTemplate() {
-    auto *item = tplList_->currentItem();
-    if (!item)
-        return;
-    const int idx = item->data(0, Qt::UserRole).toInt();
-    if (idx < 0 || idx >= templates_.size() || templates_.at(idx).builtIn)
-        return;
-    const QString trig = templates_.at(idx).trigger;
-    QVector<quesail::SqlLiveTemplate> custom = quesail::loadCustomSqlLiveTemplates();
-    for (int i = custom.size() - 1; i >= 0; --i) {
-        if (custom.at(i).trigger.compare(trig, Qt::CaseInsensitive) == 0)
-            custom.removeAt(i);
-    }
-    quesail::saveCustomSqlLiveTemplates(custom);
-    reloadTemplateList();
 }
 
 } // namespace quesail::ui

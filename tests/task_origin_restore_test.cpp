@@ -2,6 +2,8 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "../apps/desktop/data_compare_pane.hpp"
 #include "../apps/desktop/editor.hpp"
+#include "../apps/desktop/editor_live_template_session.hpp"
+#include "../apps/desktop/live_template_manager_dialog.hpp"
 #include "../apps/desktop/query_history_pane.hpp"
 #include "quesail/database.hpp"
 #include "../apps/desktop/data_generator_pane.hpp"
@@ -601,6 +603,62 @@ private slots:
         QCOMPARE(sqlView->toPlainText(), invalidSql);
         QTRY_VERIFY_WITH_TIMEOUT(!sqlView->diagnostics().isEmpty(), 5000);
         QVERIFY(!diagStatus->text().trimmed().isEmpty());
+    }
+
+    void autoReplaceSpaceTwoStepUndoCompletionAndManagerDialog() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const auto restoreStorage = qScopeGuard([] { setLiveTemplatesStoragePath({}); });
+        const auto restoreCase = qScopeGuard([] { setLiveTemplateKeywordCase(LiveTemplateKeywordCase::Preserve); });
+        setLiveTemplatesStoragePath(dir.filePath(QStringLiteral("live_templates.json")));
+        resetAllCustomSqlLiveTemplates();
+        setLiveTemplateKeywordCase(LiveTemplateKeywordCase::Upper);
+
+        SqlEditor editor;
+        auto *ctrl = SqlLiveTemplateController::install(&editor, [] {
+            return SqlLiveTemplateController::EditorContext{
+                DatabaseKind::Dameng, QStringLiteral("dm_db"), QStringLiteral("SYSDBA"), QStringLiteral("SYSDBA")};
+        });
+        QVERIFY(ctrl != nullptr);
+
+        editor.setPlainText(QStringLiteral("sf"));
+        QTextCursor tc = editor.textCursor();
+        tc.movePosition(QTextCursor::End);
+        editor.setTextCursor(tc);
+
+        // Simulate Space key -> two-step undo expansion
+        QKeyEvent spacePress(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier, QStringLiteral(" "));
+        QCoreApplication::sendEvent(&editor, &spacePress);
+        QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT * FROM "));
+
+        // First undo reverts to "sf " instead of deleting "sf"
+        editor.undo();
+        QCOMPARE(editor.toPlainText(), QStringLiteral("sf "));
+
+        // Completion popup fusion
+        editor.setPlainText(QStringLiteral("d"));
+        tc = editor.textCursor();
+        tc.movePosition(QTextCursor::End);
+        editor.setTextCursor(tc);
+        EditorCompletionResult comp;
+        ctrl->augmentCompletions(comp);
+        bool sawDual = false;
+        bool sawDmSess = false;
+        for (const auto &item : comp.items) {
+            if (item.label == QLatin1String("dual")) sawDual = true;
+            if (item.label == QLatin1String("dm_sess")) sawDmSess = true;
+        }
+        QVERIFY(sawDual);
+        QVERIFY(sawDmSess);
+
+        // Manager dialog smoke
+        LiveTemplateManagerDialog dlg;
+        auto *tree = dlg.findChild<QTreeWidget *>(QStringLiteral("liveTplTree"));
+        auto *search = dlg.findChild<QLineEdit *>(QStringLiteral("liveTplSearch"));
+        auto *scope = dlg.findChild<QComboBox *>(QStringLiteral("liveTplScopeFilter"));
+        auto *bodyEd = dlg.findChild<SqlEditor *>(QStringLiteral("liveTplBodyEditor"));
+        QVERIFY(tree && search && scope && bodyEd);
+        QVERIFY(tree->topLevelItemCount() >= 30);
     }
 };
 

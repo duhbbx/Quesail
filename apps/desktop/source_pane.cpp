@@ -18,6 +18,7 @@
 #include "components.hpp"
 #include "database_job.hpp"
 #include "editor.hpp"
+#include "editor_live_template_session.hpp"
 #include "sql_outline.hpp"
 #include "editor_sql_tools.hpp"
 #include <QHBoxLayout>
@@ -161,6 +162,11 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     const auto syntaxProfile = effectiveSourceSyntaxProfile(p, n);
     editor->setDatabaseContext(syntaxProfile, n.database, n.schema);
     syntaxDriver_ = syntaxProfile.driver;
+    quesail::ui::SqlLiveTemplateController::install(editor, [this] {
+        return quesail::ui::SqlLiveTemplateController::EditorContext{
+            syntaxDriver_ != quesail::DatabaseKind::Unknown ? syntaxDriver_ : profile.driver,
+            baseline.node.database, baseline.node.schema, profile.user};
+    });
     editor->setObjectName("sourceEditor");editorArea_ = new SqlEditorArea(editor, outlineToggle, true);
     tabs->addTab(editorArea_, "定义");
     problemsPane_ = new SqlProblemsPane(tabs);

@@ -15,6 +15,7 @@
 #include "search_highlights.hpp"
 #include "preferences_widgets.hpp"
 #include "editor.hpp"
+#include "live_template_manager_dialog.hpp"
 #include "font_picker_helpers.hpp"
 #include "ui_i18n_filter.hpp"
 #include "message_dialog.hpp"
@@ -438,6 +439,31 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   hoverDdlPreview->setObjectName("settingsHoverDdlPreview");
   hoverDdlPreview->setChecked(settings.hoverDdlPreview);
   editor->addRow(hoverDdlPreview);
+  const auto tplSettings = quesail::loadLiveTemplateSettings();
+  editor->section("自动替换与实时模板");
+  auto *tplEnabled = new PreferenceSwitch("启用实时模板（Tab 展开）");
+  tplEnabled->setObjectName("settingsLiveTemplatesEnabled");
+  tplEnabled->setChecked(tplSettings.liveTemplatesEnabled);
+  editor->addRow(tplEnabled);
+  auto *tplSpaceReplace = new PreferenceSwitch("启用空格自动替换（如 sf + 空格）");
+  tplSpaceReplace->setObjectName("settingsAutoReplaceOnSpace");
+  tplSpaceReplace->setChecked(tplSettings.autoReplaceOnSpace);
+  editor->addRow(tplSpaceReplace, "短语缩写仅在安全位置生效；多行模板默认仅 Tab 展开。");
+  auto *tplFollowCase = new PreferenceSwitch("展开关键字跟随 SQL 格式化大小写");
+  tplFollowCase->setObjectName("settingsLiveTemplatesFollowCase");
+  tplFollowCase->setChecked(tplSettings.followKeywordCase);
+  editor->addRow(tplFollowCase);
+  auto *tplInCompletion = new PreferenceSwitch("在自动补全中显示模板与缩写");
+  tplInCompletion->setObjectName("settingsLiveTemplatesInCompletion");
+  tplInCompletion->setChecked(tplSettings.showInCompletion);
+  editor->addRow(tplInCompletion);
+  auto *manageTplBtn = new quesail::ui::PushButton("管理自动替换与模板");
+  manageTplBtn->setObjectName("settingsManageLiveTemplates");
+  QObject::connect(manageTplBtn, &QPushButton::clicked, &dialog, [&dialog] {
+    quesail::ui::LiveTemplateManagerDialog dlg(&dialog);
+    dlg.exec();
+  });
+  editor->addRow("模板库", manageTplBtn);
   editor->section("静态检查与内联提示");
   auto *sqlStaticLint = new PreferenceSwitch("启用 SQL 静态规则检查");
   sqlStaticLint->setObjectName("settingsSqlStaticLint");
@@ -1197,6 +1223,17 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.completionTriggerDelayMs = completionDelay->value();
       settings.editorLineSpacing = lineSpacing->value();
       settings.hoverDdlPreview = hoverDdlPreview->isChecked();
+      quesail::SqlLiveTemplateSettings nextTpl;
+      nextTpl.liveTemplatesEnabled = tplEnabled->isChecked();
+      nextTpl.autoReplaceOnSpace = tplSpaceReplace->isChecked();
+      nextTpl.followKeywordCase = tplFollowCase->isChecked();
+      nextTpl.showInCompletion = tplInCompletion->isChecked();
+      quesail::saveLiveTemplateSettings(nextTpl);
+      const auto kc = settings.formatting.keywordCase;
+      quesail::setLiveTemplateKeywordCase(
+          kc == quesail::sql::compiler::KeywordCase::Lower ? quesail::LiveTemplateKeywordCase::Lower
+          : kc == quesail::sql::compiler::KeywordCase::Upper ? quesail::LiveTemplateKeywordCase::Upper
+          : quesail::LiveTemplateKeywordCase::Preserve);
       settings.sqlStaticLintEnabled = sqlStaticLint->isChecked();
       settings.sqlInlayHintsEnabled = sqlInlayHints->isChecked();
       {

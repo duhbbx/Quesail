@@ -166,6 +166,7 @@ public:
     void showFind(bool replace=false);
     void centerRangeInViewport(int start, int end, bool skipLeadingComments = false);
     void showCompletion(){if(!isReadOnly() && !largeDocument_){setFocus();completionController_->request(SqlCompletionController::Activation::Manual);}}
+    void dismissCompletion();
     void showSignatureHelp();
     void dismissSignatureHelp();
     bool signatureHelpVisible() const;
@@ -465,7 +466,6 @@ private:
     void showCompletionList();
     QLabel *completionLoading_ = nullptr;
     void setCompletionWaiting(bool);
-    void dismissCompletion();
     quesail::ui::InlineFindBar *findBar_ = nullptr;
     QVector<QPair<int, int>> findMatches_;
     int activeFindMatch_ = -1;

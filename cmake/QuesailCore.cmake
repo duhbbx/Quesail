@@ -425,6 +425,7 @@ set(quesail_core_sources
     src/core/data_staging_sql.cpp
     src/core/local_history_store.cpp
     src/core/sql_live_templates.cpp
+    src/core/sql_live_templates_catalog.cpp
     src/core/fulltext_data_search.cpp
     src/core/health_inspection.cpp
     src/core/i18n.cpp
@@ -620,6 +621,7 @@ if(QUESAIL_ENABLE_PCH)
         src/core/data_staging_sql.cpp
         src/core/local_history_store.cpp
         src/core/sql_live_templates.cpp
+        src/core/sql_live_templates_catalog.cpp
         src/core/fulltext_data_search.cpp
         src/core/dump_executor.cpp
     src/core/dump_schema_rewrite.cpp

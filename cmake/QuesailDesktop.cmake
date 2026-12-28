@@ -79,6 +79,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor_commands.cpp
     apps/desktop/editor_completion.cpp
     apps/desktop/editor_completion_popup.cpp
+    apps/desktop/editor_live_template_session.cpp
     apps/desktop/editor_diagnostics.cpp
     apps/desktop/editor_diagnostics_graph.cpp
     apps/desktop/editor_hover_preview.cpp
@@ -283,7 +284,7 @@ set(quesail_desktop_library_sources
     apps/desktop/grid_selection_stats.cpp
     apps/desktop/workspace_split_controller.cpp
     apps/desktop/local_history_dialog.cpp
-    apps/desktop/editor_live_template_session.cpp
+    apps/desktop/live_template_manager_dialog.cpp
     apps/desktop/fulltext_data_search_dialog.cpp
     apps/desktop/main_window_wave2_tools.cpp
     apps/desktop/database_tools.cpp

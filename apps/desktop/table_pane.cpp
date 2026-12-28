@@ -16,6 +16,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "editor.hpp"
+#include "editor_live_template_session.hpp"
 #include "sql_outline.hpp"
 #include "components.hpp"
 #include "connection_form.hpp"
@@ -1052,6 +1053,10 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
             editor->setObjectName("tableTriggerSql");
             editor->setDiagnosticContext(p.driver, quesail::metadataDatabase(p, n.database), n.schema, false,
                 quesail::compilerServerVersions(p.driver, p.version, p.detectedVersion, p.serverVersion));
+            quesail::ui::SqlLiveTemplateController::install(editor, [this] {
+                return quesail::ui::SqlLiveTemplateController::EditorContext{
+                    profile.driver, baseline.node.database, baseline.node.schema, profile.user};
+            });
             editor->setPlaceholderText("选择触发器，在这里编辑完整 CREATE TRIGGER 定义");
             auto *outlineToggle = new quesail::ui::Button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);
             auto *triggerBar = new QHBoxLayout;
