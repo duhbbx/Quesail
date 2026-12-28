@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/connection_uri_format.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/secret_store.hpp"
 #include <QRegularExpression>
@@ -192,6 +193,44 @@ QString normalizedJdbcCustomUrl(const ConnectionProfile &p) {
         : (QStringLiteral("jdbc:") + raw);
 }
 
+QString appendQueryParam(QString url, const QString &key, const QString &value, bool encodeValue = true) {
+    if (url.isEmpty() || key.isEmpty() || value.isEmpty())
+        return url;
+    const QLatin1Char sep = url.contains(QLatin1Char('?')) ? QLatin1Char('&') : QLatin1Char('?');
+    return url + sep + key + QLatin1Char('=') + (encodeValue ? urlEncode(value) : value);
+}
+
+bool usesDatabasePathAsSchema(DatabaseKind k) {
+    return k == DatabaseKind::Hive || k == DatabaseKind::SparkSql ||
+           k == DatabaseKind::Kyuubi || k == DatabaseKind::Impala ||
+           k == DatabaseKind::DatabricksSql || usesTranswarpWarehouse(k);
+}
+
+ConnectionProfile applyCopyScope(const ConnectionProfile &profile,
+                                 const ConnectionCopyScope &scope,
+                                 QString *effectiveSchemaOut) {
+    ConnectionProfile scoped = profile;
+    const QString schema = scope.schema.trimmed();
+    if (effectiveSchemaOut)
+        *effectiveSchemaOut = schema;
+    if (isFileOnlyProfile(profile))
+        return scoped;
+    const QString scopedDb = scope.database.trimmed();
+    if (usesDatabasePathAsSchema(profile.driver) && !schema.isEmpty()) {
+        scoped.database = schema;
+    } else if (!scopedDb.isEmpty()) {
+        if (profile.driver == DatabaseKind::BigQuery && !schema.isEmpty() && !scopedDb.contains(QLatin1Char('.')))
+            scoped.database = scopedDb + QLatin1Char('.') + schema;
+        else
+            scoped.database = scopedDb;
+    } else if (profile.driver == DatabaseKind::BigQuery && !schema.isEmpty()) {
+        const QString project = profile.database.trimmed().section(QLatin1Char('.'), 0, 0);
+        if (!project.isEmpty())
+            scoped.database = project + QLatin1Char('.') + schema;
+    }
+    return scoped;
+}
+
 bool isPostgresFamilyUrl(DatabaseKind k) {
     return k == DatabaseKind::PostgreSQL || k == DatabaseKind::CustomPostgres ||
            k == DatabaseKind::PolarDbPostgres || k == DatabaseKind::CockroachDb ||
@@ -205,6 +244,27 @@ bool isPostgresFamilyUrl(DatabaseKind k) {
 }
 
 } // namespace
+
+ConnectionCopyScope connectionCopyScopeForNode(const ConnectionProfile &profile, const CatalogNode &node) {
+    if (node.kind == QLatin1String("connection"))
+        return {};
+    if (node.kind == QLatin1String("database") || node.kind == QLatin1String("redisDatabase")) {
+        QString db = node.database.trimmed().isEmpty() ? node.name.trimmed() : node.database.trimmed();
+        if (isRedisFamily(profile.driver)) {
+            const QRegularExpression rx(QStringLiteral("^db(\\d+)$"),
+                                        QRegularExpression::CaseInsensitiveOption);
+            const auto match = rx.match(db);
+            if (match.hasMatch())
+                db = match.captured(1);
+        }
+        return {db, {}};
+    }
+    if (node.kind == QLatin1String("schema")) {
+        const QString sch = node.schema.trimmed().isEmpty() ? node.name.trimmed() : node.schema.trimmed();
+        return {node.database.trimmed(), sch};
+    }
+    return {};
+}
 
 bool connectionSupportsJdbcUrl(const ConnectionProfile &profile) {
     if (!profile.jdbcConnectionUrl.trimmed().isEmpty())
@@ -264,7 +324,10 @@ QString formatConnectionHostPort(const ConnectionProfile &profile) {
     return hostPortOrDefault(profile);
 }
 
-QString formatConnectionUrl(const ConnectionProfile &profile, bool includePassword) {
+QString formatConnectionUrl(const ConnectionProfile &rawProfile, bool includePassword,
+                            const ConnectionCopyScope &scope) {
+    QString effectiveSchema;
+    const ConnectionProfile profile = applyCopyScope(rawProfile, scope, &effectiveSchema);
     const DatabaseKind k = profile.driver;
     const QString db = profile.database.trimmed();
 
@@ -346,14 +409,21 @@ QString formatConnectionUrl(const ConnectionProfile &profile, bool includePasswo
         const QString descriptor = endpoint.isEmpty() ? oracleConnectDescriptor(profile) : endpoint;
         if (descriptor.isEmpty())
             return {};
-        return QStringLiteral("oracle://")
+        QString url = QStringLiteral("oracle://")
             + buildAuthPrefix(profile.user, profile.password, includePassword)
             + descriptor;
+        if (!effectiveSchema.isEmpty() && effectiveSchema.compare(profile.user, Qt::CaseInsensitive) != 0)
+            url = appendQueryParam(url, QStringLiteral("currentSchema"), effectiveSchema);
+        return url;
     }
 
     // SQL Server
-    if (k == DatabaseKind::SQLServer)
-        return standardSchemeUrl(QStringLiteral("sqlserver"), profile, includePassword, true);
+    if (k == DatabaseKind::SQLServer) {
+        QString url = standardSchemeUrl(QStringLiteral("sqlserver"), profile, includePassword, true);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("currentSchema"), effectiveSchema);
+        return url;
+    }
 
     // MySQL family & analytical MySQL
     if (k == DatabaseKind::MariaDB)
@@ -363,31 +433,67 @@ QString formatConnectionUrl(const ConnectionProfile &profile, bool includePasswo
         return standardSchemeUrl(QStringLiteral("mysql"), profile, includePassword, true);
 
     // PostgreSQL family
-    if (isPostgresFamilyUrl(k))
-        return standardSchemeUrl(QStringLiteral("postgresql"), profile, includePassword, true);
+    if (isPostgresFamilyUrl(k)) {
+        QString url = standardSchemeUrl(QStringLiteral("postgresql"), profile, includePassword, true);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("currentSchema"), effectiveSchema);
+        return url;
+    }
 
     // Dedicated database & service schemes
-    if (k == DatabaseKind::Dameng)
-        return standardSchemeUrl(QStringLiteral("dm"), profile, includePassword, true);
-    if (k == DatabaseKind::OpenGauss || k == DatabaseKind::MogDb)
-        return standardSchemeUrl(QStringLiteral("opengauss"), profile, includePassword, true);
-    if (k == DatabaseKind::Kingbase)
-        return standardSchemeUrl(QStringLiteral("kingbase8"), profile, includePassword, true);
-    if (k == DatabaseKind::GaussDb)
-        return standardSchemeUrl(QStringLiteral("gaussdb"), profile, includePassword, true);
-    if (k == DatabaseKind::UxDb)
-        return standardSchemeUrl(QStringLiteral("uxdb"), profile, includePassword, true);
-    if (k == DatabaseKind::Db2)
-        return standardSchemeUrl(QStringLiteral("db2"), profile, includePassword, true);
+    if (k == DatabaseKind::Dameng) {
+        ConnectionProfile dmProfile = profile;
+        if (!effectiveSchema.isEmpty())
+            dmProfile.database = effectiveSchema;
+        return standardSchemeUrl(QStringLiteral("dm"), dmProfile, includePassword, true);
+    }
+    if (k == DatabaseKind::OpenGauss || k == DatabaseKind::MogDb) {
+        QString url = standardSchemeUrl(QStringLiteral("opengauss"), profile, includePassword, true);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("currentSchema"), effectiveSchema);
+        return url;
+    }
+    if (k == DatabaseKind::Kingbase) {
+        QString url = standardSchemeUrl(QStringLiteral("kingbase8"), profile, includePassword, true);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("currentSchema"), effectiveSchema);
+        return url;
+    }
+    if (k == DatabaseKind::GaussDb) {
+        QString url = standardSchemeUrl(QStringLiteral("gaussdb"), profile, includePassword, true);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("currentSchema"), effectiveSchema);
+        return url;
+    }
+    if (k == DatabaseKind::UxDb) {
+        QString url = standardSchemeUrl(QStringLiteral("uxdb"), profile, includePassword, true);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("currentSchema"), effectiveSchema);
+        return url;
+    }
+    if (k == DatabaseKind::Db2) {
+        QString url = standardSchemeUrl(QStringLiteral("db2"), profile, includePassword, true);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("currentSchema"), effectiveSchema);
+        return url;
+    }
     if (k == DatabaseKind::ClickHouse)
         return standardSchemeUrl(profile.tls ? QStringLiteral("clickhouses") : QStringLiteral("clickhouse"),
                                  profile, includePassword, true);
     if (k == DatabaseKind::Firebird)
         return standardSchemeUrl(QStringLiteral("firebird"), profile, includePassword, true);
-    if (k == DatabaseKind::Trino)
-        return standardSchemeUrl(QStringLiteral("trino"), profile, includePassword, true);
-    if (k == DatabaseKind::PrestoSql)
-        return standardSchemeUrl(QStringLiteral("presto"), profile, includePassword, true);
+    if (k == DatabaseKind::Trino) {
+        QString url = standardSchemeUrl(QStringLiteral("trino"), profile, includePassword, true);
+        if (!url.isEmpty() && !db.isEmpty() && !effectiveSchema.isEmpty())
+            url += QLatin1Char('/') + effectiveSchema;
+        return url;
+    }
+    if (k == DatabaseKind::PrestoSql) {
+        QString url = standardSchemeUrl(QStringLiteral("presto"), profile, includePassword, true);
+        if (!url.isEmpty() && !db.isEmpty() && !effectiveSchema.isEmpty())
+            url += QLatin1Char('/') + effectiveSchema;
+        return url;
+    }
     if (k == DatabaseKind::Hive || k == DatabaseKind::SparkSql ||
         k == DatabaseKind::Kyuubi || usesTranswarpWarehouse(k))
         return standardSchemeUrl(QStringLiteral("hive2"), profile, includePassword, true);
@@ -407,8 +513,12 @@ QString formatConnectionUrl(const ConnectionProfile &profile, bool includePasswo
                                  profile, includePassword, true);
     if (k == DatabaseKind::ZooKeeper)
         return standardSchemeUrl(QStringLiteral("zookeeper"), profile, includePassword, true);
-    if (k == DatabaseKind::Snowflake)
-        return standardSchemeUrl(QStringLiteral("snowflake"), profile, includePassword, true);
+    if (k == DatabaseKind::Snowflake) {
+        QString url = standardSchemeUrl(QStringLiteral("snowflake"), profile, includePassword, true);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("schema"), effectiveSchema);
+        return url;
+    }
     if (k == DatabaseKind::BigQuery)
         return standardSchemeUrl(QStringLiteral("bigquery"), profile, includePassword, true);
     if (isSpanner(k))
@@ -422,7 +532,10 @@ QString formatConnectionUrl(const ConnectionProfile &profile, bool includePasswo
     return standardSchemeUrl(databaseKindKey(k), profile, includePassword, true);
 }
 
-QString formatConnectionJdbcUrl(const ConnectionProfile &profile, bool includeCredentials) {
+QString formatConnectionJdbcUrl(const ConnectionProfile &rawProfile, bool includeCredentials,
+                                const ConnectionCopyScope &scope) {
+    QString effectiveSchema;
+    const ConnectionProfile profile = applyCopyScope(rawProfile, scope, &effectiveSchema);
     if (!connectionSupportsJdbcUrl(profile))
         return {};
     const DatabaseKind k = profile.driver;
@@ -476,7 +589,9 @@ QString formatConnectionJdbcUrl(const ConnectionProfile &profile, bool includeCr
     if (k == DatabaseKind::Db2) {
         if (hostPort.isEmpty())
             return {};
-        const QString url = QStringLiteral("jdbc:db2://") + hostPort + databaseSuffix(db);
+        QString url = QStringLiteral("jdbc:db2://") + hostPort + databaseSuffix(db);
+        if (!effectiveSchema.isEmpty())
+            url += QStringLiteral(":currentSchema=") + effectiveSchema + QLatin1Char(';');
         return appendSemicolonCredentials(url, profile.user, profile.password, includeCredentials, true);
     }
 
@@ -505,7 +620,13 @@ QString formatConnectionJdbcUrl(const ConnectionProfile &profile, bool includeCr
         const QString project = db.section(QLatin1Char('.'), 0, 0);
         if (project.isEmpty())
             return {};
-        return QStringLiteral("jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=") + project;
+        const QString dataset = !effectiveSchema.isEmpty()
+            ? effectiveSchema
+            : db.section(QLatin1Char('.'), 1, 1);
+        QString url = QStringLiteral("jdbc:bigquery://https://www.googleapis.com/bigquery/v2:443;ProjectId=") + project;
+        if (!dataset.isEmpty())
+            url += QStringLiteral(";DefaultDataset=") + dataset;
+        return url;
     }
     if (k == DatabaseKind::Snowflake) {
         const QString host = formatHost(profile.host);
@@ -515,7 +636,9 @@ QString formatConnectionJdbcUrl(const ConnectionProfile &profile, bool includeCr
             (profile.port > 0 ? (host + QLatin1Char(':') + QString::number(profile.port)) : host) +
             QLatin1Char('/');
         if (!db.isEmpty())
-            url += QStringLiteral("?db=") + urlEncode(db);
+            url = appendQueryParam(url, QStringLiteral("db"), db);
+        if (!effectiveSchema.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("schema"), effectiveSchema);
         return appendQueryCredentials(url, profile.user, profile.password, includeCredentials);
     }
     if (k == DatabaseKind::Teradata) {
@@ -604,32 +727,45 @@ QString formatConnectionJdbcUrl(const ConnectionProfile &profile, bool includeCr
     else if (k == DatabaseKind::Databend) scheme = QStringLiteral("databend");
     else return {};
 
-    const QString base = QStringLiteral("jdbc:") + scheme + QStringLiteral("://") +
+    QString base = QStringLiteral("jdbc:") + scheme + QStringLiteral("://") +
         hostPort + (withDb ? databaseSuffix(db) : QString{});
+    if (!effectiveSchema.isEmpty()) {
+        if ((k == DatabaseKind::Trino || k == DatabaseKind::PrestoSql) && !db.isEmpty()) {
+            base += QLatin1Char('/') + effectiveSchema;
+        } else if (k == DatabaseKind::Dameng) {
+            base = appendQueryParam(base, QStringLiteral("schema"), effectiveSchema);
+        } else if (isPostgresFamilyUrl(k) || k == DatabaseKind::Redshift ||
+                   k == DatabaseKind::OpenGauss || k == DatabaseKind::MogDb ||
+                   k == DatabaseKind::Kingbase || k == DatabaseKind::GaussDb ||
+                   k == DatabaseKind::UxDb) {
+            base = appendQueryParam(base, QStringLiteral("currentSchema"), effectiveSchema);
+        }
+    }
     return appendQueryCredentials(base, profile.user, profile.password, includeCredentials);
 }
 
-ConnectionCopyText formatConnectionCopyText(const ConnectionProfile &profile, ConnectionCopyKind kind) {
+ConnectionCopyText formatConnectionCopyText(const ConnectionProfile &profile, ConnectionCopyKind kind,
+                                            const ConnectionCopyScope &scope) {
     const bool mayLoadSecret = profile.credentialSource != CredentialSource::Passwordless &&
                                profile.password.isEmpty() &&
                                hasRememberedSecrets(profile);
     ConnectionCopyText out;
     switch (kind) {
     case ConnectionCopyKind::ConnectionUrl:
-        out.text = formatConnectionUrl(profile, false);
+        out.text = formatConnectionUrl(profile, false, scope);
         out.available = !out.text.isEmpty();
         return out;
     case ConnectionCopyKind::ConnectionUrlWithPassword:
-        out.text = formatConnectionUrl(profile, true);
+        out.text = formatConnectionUrl(profile, true, scope);
         out.available = !out.text.isEmpty();
         out.requiresSecret = mayLoadSecret;
         return out;
     case ConnectionCopyKind::JdbcUrl:
-        out.text = formatConnectionJdbcUrl(profile, false);
+        out.text = formatConnectionJdbcUrl(profile, false, scope);
         out.available = !out.text.isEmpty();
         return out;
     case ConnectionCopyKind::JdbcUrlWithCredentials:
-        out.text = formatConnectionJdbcUrl(profile, true);
+        out.text = formatConnectionJdbcUrl(profile, true, scope);
         out.available = !out.text.isEmpty();
         out.requiresSecret = mayLoadSecret;
         return out;

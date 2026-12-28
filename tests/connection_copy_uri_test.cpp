@@ -195,7 +195,7 @@ private slots:
         }
     }
 
-    void connectionNodeActionsOnlyExposeCopyInfoOnConnections() {
+    void connectionNodeActionsExposeCopyInfoOnConnectionsDatabasesAndSchemas() {
         using namespace quesail;
         QVERIFY(baseNodeActions(QStringLiteral("connection"), false, DatabaseKind::MySQL)
                     .contains(NodeAction::CopyConnectionInfo));
@@ -205,10 +205,173 @@ private slots:
                     .contains(NodeAction::CopyConnectionInfo));
         QVERIFY(baseNodeActions(QStringLiteral("connection"), false, DatabaseKind::AmazonS3)
                     .contains(NodeAction::CopyConnectionInfo));
-        QVERIFY(!baseNodeActions(QStringLiteral("database"), true, DatabaseKind::MySQL)
-                     .contains(NodeAction::CopyConnectionInfo));
-        QVERIFY(!baseNodeActions(QStringLiteral("table"), true, DatabaseKind::MySQL)
-                     .contains(NodeAction::CopyConnectionInfo));
+
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("shop");
+        const auto dbActions = nodeActions(dbNode, true, DatabaseKind::MySQL);
+        QVERIFY(dbActions.contains(NodeAction::CopyConnectionInfo));
+        QCOMPARE(dbActions.indexOf(NodeAction::CopyConnectionInfo),
+                 dbActions.indexOf(NodeAction::CopyName) + 1);
+
+        CatalogNode schemaNode;
+        schemaNode.kind = QStringLiteral("schema");
+        schemaNode.database = QStringLiteral("analytics");
+        schemaNode.schema = QStringLiteral("sales");
+        const auto schemaActions = nodeActions(schemaNode, true, DatabaseKind::PostgreSQL);
+        QVERIFY(schemaActions.contains(NodeAction::CopyConnectionInfo));
+        QCOMPARE(schemaActions.indexOf(NodeAction::CopyConnectionInfo),
+                 schemaActions.indexOf(NodeAction::CopyName) + 1);
+
+        CatalogNode redisDbNode;
+        redisDbNode.kind = QStringLiteral("redisDatabase");
+        redisDbNode.name = QStringLiteral("db3");
+        QVERIFY(nodeActions(redisDbNode, true, DatabaseKind::Redis).contains(NodeAction::CopyConnectionInfo));
+
+        CatalogNode tableNode;
+        tableNode.kind = QStringLiteral("table");
+        QVERIFY(!nodeActions(tableNode, true, DatabaseKind::MySQL).contains(NodeAction::CopyConnectionInfo));
+        CatalogNode viewNode;
+        viewNode.kind = QStringLiteral("view");
+        QVERIFY(!nodeActions(viewNode, true, DatabaseKind::PostgreSQL).contains(NodeAction::CopyConnectionInfo));
+        CatalogNode colNode;
+        colNode.kind = QStringLiteral("column");
+        QVERIFY(!nodeActions(colNode, true, DatabaseKind::MySQL).contains(NodeAction::CopyConnectionInfo));
+    }
+
+    void formatsDatabaseAndSchemaScopedUrls() {
+        using namespace quesail;
+
+        // MySQL database node overrides default database
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::MySQL;
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 3306;
+            p.database = QStringLiteral("default_db");
+            p.user = QStringLiteral("root");
+            CatalogNode node;
+            node.kind = QStringLiteral("database");
+            node.database = QStringLiteral("aaa");
+            const auto scope = connectionCopyScopeForNode(p, node);
+            QCOMPARE(formatConnectionUrl(p, false, scope), QStringLiteral("mysql://root@127.0.0.1:3306/aaa"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false, scope), QStringLiteral("jdbc:mysql://127.0.0.1:3306/aaa"));
+        }
+
+        // PostgreSQL schema node appends currentSchema
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::PostgreSQL;
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 5432;
+            p.database = QStringLiteral("postgres");
+            p.user = QStringLiteral("pg");
+            p.password = QStringLiteral("pw");
+            CatalogNode node;
+            node.kind = QStringLiteral("schema");
+            node.database = QStringLiteral("app");
+            node.schema = QStringLiteral("billing");
+            const auto scope = connectionCopyScopeForNode(p, node);
+            QCOMPARE(formatConnectionUrl(p, false, scope),
+                     QStringLiteral("postgresql://pg@127.0.0.1:5432/app?currentSchema=billing"));
+            QCOMPARE(formatConnectionJdbcUrl(p, true, scope),
+                     QStringLiteral("jdbc:postgresql://127.0.0.1:5432/app?currentSchema=billing&user=pg&password=pw"));
+        }
+
+        // Dameng schema node
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Dameng;
+            p.host = QStringLiteral("10.0.0.2");
+            p.port = 5236;
+            p.user = QStringLiteral("SYSDBA");
+            CatalogNode node;
+            node.kind = QStringLiteral("schema");
+            node.schema = QStringLiteral("testaaa");
+            const auto scope = connectionCopyScopeForNode(p, node);
+            QCOMPARE(formatConnectionUrl(p, false, scope), QStringLiteral("dm://SYSDBA@10.0.0.2:5236/testaaa"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false, scope), QStringLiteral("jdbc:dm://10.0.0.2:5236?schema=testaaa"));
+        }
+
+        // Trino catalog + schema
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Trino;
+            p.host = QStringLiteral("trino.local");
+            p.port = 8080;
+            p.user = QStringLiteral("bi");
+            CatalogNode node;
+            node.kind = QStringLiteral("schema");
+            node.database = QStringLiteral("hive");
+            node.schema = QStringLiteral("sales");
+            const auto scope = connectionCopyScopeForNode(p, node);
+            QCOMPARE(formatConnectionUrl(p, false, scope), QStringLiteral("trino://bi@trino.local:8080/hive/sales"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false, scope), QStringLiteral("jdbc:trino://trino.local:8080/hive/sales"));
+        }
+
+        // Snowflake database + schema
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Snowflake;
+            p.host = QStringLiteral("acct.snowflakecomputing.com");
+            p.port = 443;
+            p.user = QStringLiteral("u");
+            CatalogNode node;
+            node.kind = QStringLiteral("schema");
+            node.database = QStringLiteral("DW");
+            node.schema = QStringLiteral("PUBLIC");
+            const auto scope = connectionCopyScopeForNode(p, node);
+            QCOMPARE(formatConnectionUrl(p, false, scope),
+                     QStringLiteral("snowflake://u@acct.snowflakecomputing.com:443/DW?schema=PUBLIC"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false, scope),
+                     QStringLiteral("jdbc:snowflake://acct.snowflakecomputing.com:443/?db=DW&schema=PUBLIC"));
+        }
+
+        // Db2 database + schema
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Db2;
+            p.host = QStringLiteral("db2.local");
+            p.port = 50000;
+            p.user = QStringLiteral("db2inst1");
+            p.password = QStringLiteral("secret");
+            CatalogNode node;
+            node.kind = QStringLiteral("schema");
+            node.database = QStringLiteral("SAMPLE");
+            node.schema = QStringLiteral("APP");
+            const auto scope = connectionCopyScopeForNode(p, node);
+            QCOMPARE(formatConnectionJdbcUrl(p, true, scope),
+                     QStringLiteral("jdbc:db2://db2.local:50000/SAMPLE:currentSchema=APP;user=db2inst1;password=secret;"));
+        }
+
+        // Redis db3 strips "db" prefix
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Redis;
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 6379;
+            p.tls = false;
+            CatalogNode node;
+            node.kind = QStringLiteral("redisDatabase");
+            node.name = QStringLiteral("db3");
+            const auto scope = connectionCopyScopeForNode(p, node);
+            QCOMPARE(scope.database, QStringLiteral("3"));
+            QCOMPARE(formatConnectionUrl(p, false, scope), QStringLiteral("redis://127.0.0.1:6379/3"));
+        }
+
+        // DuckDB schema preserves local file path
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::DuckDb;
+            p.database = QStringLiteral("/tmp/local.duckdb");
+            CatalogNode node;
+            node.kind = QStringLiteral("schema");
+            node.database = QStringLiteral("local");
+            node.schema = QStringLiteral("main");
+            const auto scope = connectionCopyScopeForNode(p, node);
+            QCOMPARE(formatConnectionUrl(p, false, scope), QStringLiteral("duckdb:////tmp/local.duckdb"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false, scope), QStringLiteral("jdbc:duckdb:/tmp/local.duckdb"));
+        }
     }
 
     void submenuMatchesExpectedItemsIconsAndClipboardBehavior() {
@@ -225,7 +388,8 @@ private slots:
         QMenu root;
         QString lastStatus;
         auto *sub = quesail::ui::appendConnectionCopyMenu(
-            root, mysql, {}, &root, [&](const QString &msg) { lastStatus = msg; });
+            root, mysql, {}, &root, [&](const QString &msg) { lastStatus = msg; },
+            {}, [] { return true; });
         QVERIFY(sub != nullptr);
         QCOMPARE(sub->objectName(), QStringLiteral("contextCopyConnectionInfo"));
         QCOMPARE(sub->title(), QStringLiteral("复制连接信息"));
@@ -282,6 +446,62 @@ private slots:
         QVERIFY(sqliteSub->actions().at(0)->isEnabled());
         QVERIFY(sqliteSub->actions().at(2)->isEnabled());
         QVERIFY(!sqliteSub->actions().at(4)->isEnabled());
+    }
+
+    void passwordCopyRequiresConfirmationBeforeClipboardWrite() {
+        using namespace quesail;
+        ConnectionProfile mysql;
+        mysql.driver = DatabaseKind::MySQL;
+        mysql.host = QStringLiteral("127.0.0.1");
+        mysql.port = 3306;
+        mysql.database = QStringLiteral("shop");
+        mysql.user = QStringLiteral("root");
+        mysql.password = QStringLiteral("topsecret");
+        mysql.secretsLoaded = true;
+
+        int promptCount = 0;
+        bool allow = false;
+        QMenu root;
+        auto *sub = quesail::ui::appendConnectionCopyMenu(
+            root, mysql, {}, &root, {}, {},
+            [&] { ++promptCount; return allow; });
+        const auto actions = sub->actions();
+
+        QApplication::clipboard()->setText(QStringLiteral("sentinel"));
+        // Non-password items must copy without prompting.
+        actions.at(0)->trigger();
+        QCOMPARE(promptCount, 0);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("mysql://root@127.0.0.1:3306/shop"));
+        actions.at(2)->trigger();
+        QCOMPARE(promptCount, 0);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("jdbc:mysql://127.0.0.1:3306/shop"));
+        actions.at(4)->trigger();
+        QCOMPARE(promptCount, 0);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("127.0.0.1:3306"));
+
+        // Password items cancelled must NOT overwrite clipboard.
+        QApplication::clipboard()->setText(QStringLiteral("sentinel"));
+        actions.at(1)->trigger();
+        QCOMPARE(promptCount, 1);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("sentinel"));
+        actions.at(3)->trigger();
+        QCOMPARE(promptCount, 2);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("sentinel"));
+        actions.at(5)->trigger();
+        QCOMPARE(promptCount, 3);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("sentinel"));
+
+        // Password items confirmed copy credentials.
+        allow = true;
+        actions.at(1)->trigger();
+        QCOMPARE(promptCount, 4);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("mysql://root:topsecret@127.0.0.1:3306/shop"));
+        actions.at(3)->trigger();
+        QCOMPARE(promptCount, 5);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("jdbc:mysql://127.0.0.1:3306/shop?user=root&password=topsecret"));
+        actions.at(5)->trigger();
+        QCOMPARE(promptCount, 6);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("topsecret"));
     }
 };
 

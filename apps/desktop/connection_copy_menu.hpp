@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
+#include "quesail/connection_uri_format.hpp"
 #include "quesail/types.hpp"
 #include <functional>
 
@@ -14,6 +15,8 @@ QMenu *appendConnectionCopyMenu(QMenu &menu,
                                 const quesail::ConnectionProfile &profile,
                                 const QString &storePath,
                                 QObject *context,
-                                std::function<void(const QString &)> notifyStatus);
+                                std::function<void(const QString &)> notifyStatus,
+                                const quesail::ConnectionCopyScope &scope = {},
+                                std::function<bool()> confirmSecretCopy = {});
 
 } // namespace quesail::ui

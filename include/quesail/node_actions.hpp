@@ -1516,6 +1516,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         const auto refresh = actions.indexOf(A::Refresh);
         actions.insert(refresh < 0 ? actions.size() : refresh, A::BatchCompileInvalid);
     }
+    if ((n.kind == "database" || n.kind == "schema" || n.kind == "redisDatabase") && !actions.contains(A::CopyConnectionInfo)) { const auto copyAt = actions.indexOf(A::CopyName); actions.insert(copyAt >= 0 ? copyAt + 1 : actions.size(), A::CopyConnectionInfo); }
     return actions;
 }
 }

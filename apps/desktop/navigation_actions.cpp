@@ -974,7 +974,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       menu.addAction("导出连接", connectionController_,
                      [this, id] { connectionController_->exportConnections(id); });
       break;
-    case A::CopyConnectionInfo: if (profile != profiles_.cend()) quesail::ui::appendConnectionCopyMenu(menu, *profile, quesail::localStorePath(dataDirectory_), this, [this](const QString &msg) { status_->setText(msg); }); break;
+    case A::CopyConnectionInfo: if (profile != profiles_.cend()) quesail::ui::appendConnectionCopyMenu(menu, *profile, quesail::localStorePath(dataDirectory_), this, [this](const QString &msg) { status_->setText(msg); }, quesail::connectionCopyScopeForNode(*profile, actionNode)); break;
     case A::DuplicateConnection:
       menu.addAction("复制连接", this,
                      [this, id] { connectionController_->duplicate(id); })
