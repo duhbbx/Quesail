@@ -24,6 +24,7 @@ namespace quesail::ui {
 class Button;
 class CellInspectorSmartTabs;
 class HexViewerWidget;
+class SchemaPayloadPreviewWidget;
 class Select;
 class StructuredCodeEdit;
 class TextInput;
@@ -98,6 +99,7 @@ private:
     int htmlTabIndex_ = -1;
     bool hasHexPreview_ = false;
     int hexTabIndex_ = -1;
+    int schemaTabIndex_ = -1;
 
     QLabel *rowSummaryBadge_ = nullptr;
     Button *closeButton_ = nullptr;
@@ -126,6 +128,7 @@ private:
     Button *exportFileButton_ = nullptr;
     QTextBrowser *htmlPreview_ = nullptr;
     quesail::ui::HexViewerWidget *hexViewer_ = nullptr;
+    quesail::ui::SchemaPayloadPreviewWidget *schemaPreview_ = nullptr;
     CellInspectorSmartTabs *smartTabs_ = nullptr;
 
     QTreeWidget *jsonTree_ = nullptr;

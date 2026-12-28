@@ -254,6 +254,7 @@
     "SQLite 联邦源表仅支持 main Schema": "SQLite federated source tables only support the main schema",
     "SQLite 表 %1.%2 元数据不完整或超出列数限制": "SQLite table %1.%2 metadata is incomplete or exceeds the column limit",
     "SVG 矢量图 (*.svg)": "SVG Vector Image (*.svg)",
+    "Schema 解码": "Decode Schema",
     "Spanner 查询按连接的方言执行，访问其他 Schema 时使用限定名称": "Spanner queries run in the connection's dialect; use qualified names to access other schemas",
     "Spark Catalog，可展开读取或输入已配置的名称。": "Spark catalog; expand to load, or enter a configured name.",
     "TTL（秒）": "TTL (Seconds)",

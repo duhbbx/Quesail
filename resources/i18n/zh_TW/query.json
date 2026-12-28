@@ -254,6 +254,7 @@
     "SQLite 联邦源表仅支持 main Schema": "SQLite 聯邦源表僅支援 main Schema",
     "SQLite 表 %1.%2 元数据不完整或超出列数限制": "SQLite 表 %1.%2 後設資料不完整或超出列數限制",
     "SVG 矢量图 (*.svg)": "SVG 向量圖 (*.svg)",
+    "Schema 解码": "Schema 解碼",
     "Spanner 查询按连接的方言执行，访问其他 Schema 时使用限定名称": "Spanner 查詢按連線的方言執行，訪問其他 Schema 時使用限定名稱",
     "Spark Catalog，可展开读取或输入已配置的名称。": "Spark Catalog，可展開讀取或輸入已配置的名稱。",
     "TTL（秒）": "TTL（秒）",

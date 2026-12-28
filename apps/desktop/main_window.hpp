@@ -94,10 +94,16 @@ struct WorkspaceMemorySnapshot;
 class QEvent;
 namespace quesail::desktop { class SqlWorkspaceCoordinator; }
 class MainWindow;
-namespace quesail::ui { void openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &); }
+namespace quesail::ui {
+void openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &);
+void openWireProxyPane(MainWindow *);
+void openLocalKvBrowserPane(MainWindow *);
+}
 class MainWindow final : public QMainWindow {
     Q_OBJECT
     friend void quesail::ui::openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &);
+    friend void quesail::ui::openWireProxyPane(MainWindow *);
+    friend void quesail::ui::openLocalKvBrowserPane(MainWindow *);
     friend class UiTest;
     friend class DesktopTrack1SecurityTest;
     friend class ThemeSystemTest;

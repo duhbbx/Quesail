@@ -5,6 +5,7 @@
 #include "search_highlights.hpp"
 #include "export_paths.hpp"
 #include "hex_viewer.hpp"
+#include "schema_payload_preview_widget.hpp"
 #include "json_code_view.hpp"
 #include "structured_code_view.hpp"
 
@@ -470,6 +471,12 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     hexTabIndex_ = tabs_->addTab(hexViewer_, QStringLiteral("Hex 视图"));
     tabs_->setTabVisible(hexTabIndex_, false);
 
+    // Tab 5b: Schema 二进制载荷解码（Protobuf / Avro / CBOR / MsgPack）
+    schemaPreview_ = new quesail::ui::SchemaPayloadPreviewWidget(tabs_);
+    schemaPreview_->setObjectName(QStringLiteral("cellInspectorSchemaPreview"));
+    schemaTabIndex_ = tabs_->addTab(schemaPreview_, quesail::trText(QStringLiteral("Schema 解码")));
+    tabs_->setTabVisible(schemaTabIndex_, false);
+
     // Tab 6 & 7: 智能解析（时间戳 / JWT / Base64）与地理图形（GeoJSON / WKT）
     smartTabs_ = new CellInspectorSmartTabs(tabs_, this);
 
@@ -649,6 +656,10 @@ void CellInspectorDrawer::clear() {
         hexViewer_->clear();
     if (hexTabIndex_ >= 0)
         tabs_->setTabVisible(hexTabIndex_, false);
+    if (schemaPreview_)
+        schemaPreview_->clear();
+    if (schemaTabIndex_ >= 0)
+        tabs_->setTabVisible(schemaTabIndex_, false);
     if (smartTabs_)
         smartTabs_->clear();
 
@@ -790,15 +801,25 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
 
     if (val.userType() == QMetaType::QByteArray && hexViewer_) {
         hasHexPreview_ = true;
-        hexViewer_->setData(val.toByteArray());
+        const QByteArray bytes = val.toByteArray();
+        hexViewer_->setData(bytes);
         if (hexTabIndex_ >= 0)
             tabs_->setTabVisible(hexTabIndex_, true);
+        if (schemaPreview_) {
+            schemaPreview_->setData(bytes);
+            if (schemaTabIndex_ >= 0)
+                tabs_->setTabVisible(schemaTabIndex_, true);
+        }
     } else {
         hasHexPreview_ = false;
         if (hexViewer_)
             hexViewer_->clear();
         if (hexTabIndex_ >= 0)
             tabs_->setTabVisible(hexTabIndex_, false);
+        if (schemaPreview_)
+            schemaPreview_->clear();
+        if (schemaTabIndex_ >= 0)
+            tabs_->setTabVisible(schemaTabIndex_, false);
     }
 
     if (const auto html = extractHtmlPreview(val)) {

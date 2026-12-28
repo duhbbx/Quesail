@@ -15,6 +15,7 @@ set(quesail_core_sources
     include/quesail/ai_agent.hpp
     include/quesail/ai_local_cli.hpp
     include/quesail/ai_completion.hpp
+    include/quesail/local_wire_proxy.hpp
     src/core/background_tasks.cpp
     src/core/background_task_store.cpp
     src/core/catalog.cpp
@@ -448,6 +449,9 @@ set(quesail_core_sources
     src/core/migration_memory.cpp
     src/core/migration_task.cpp
     src/core/mq_payload_codec.cpp
+    src/core/schema_payload_codec.cpp
+    src/core/local_wire_proxy.cpp
+    src/core/local_kv_reader.cpp
     src/core/navigation_display.cpp
     src/core/nosql_specialized_ops.cpp
     src/core/object_storage.cpp
@@ -599,6 +603,8 @@ if(TARGET ZLIB::ZLIB)
     set_property(SOURCE src/core/xlsx_codec.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_XLSX_ZLIB)
     set_property(SOURCE src/core/grid_analytics.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_GRID_ZLIB)
     set_property(SOURCE src/core/dump_executor.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_DUMP_ZLIB)
+    set_property(SOURCE src/core/schema_payload_codec.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_SCHEMA_ZLIB)
+    set_property(SOURCE src/core/local_kv_reader.cpp APPEND PROPERTY COMPILE_DEFINITIONS QUESAIL_LOCALKV_ZLIB)
     target_link_libraries(quesail_core PRIVATE ZLIB::ZLIB)
 endif()
 

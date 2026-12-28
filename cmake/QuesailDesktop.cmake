@@ -10,6 +10,10 @@ set(quesail_desktop_ui_sources
     apps/desktop/export_paths.cpp
     apps/desktop/result_export_dialog.cpp
     apps/desktop/hex_viewer.cpp
+    apps/desktop/schema_payload_dialog.cpp
+    apps/desktop/schema_payload_preview_widget.cpp
+    apps/desktop/wire_proxy_pane.cpp
+    apps/desktop/local_kv_browser_pane.cpp
     apps/desktop/hover_details.cpp
     apps/desktop/item_view_delegates.cpp
     apps/desktop/json_code_view.cpp

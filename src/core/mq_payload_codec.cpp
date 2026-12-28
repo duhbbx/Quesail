@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/mq_payload_codec.hpp"
+#include "quesail/schema_payload_codec.hpp"
 #include "quesail/grid_analytics.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/mq_ssh_advanced.hpp"
@@ -589,7 +590,25 @@ QString autoDecodeMqPayload(const QByteArray &data,
     }
     if (mode == QLatin1String("protobuf")) {
         setMode(QStringLiteral("protobuf"));
+        const SchemaDecodeResult res = decodeBinaryPayloadWithSchema(data, SchemaDecodeRequest{});
+        if (res.ok && res.format != QLatin1String("protobuf-raw") && !res.jsonText.isEmpty()) {
+            setMode(res.format);
+            return res.jsonText;
+        }
         return decodeProtobufWirePreview(data);
+    }
+    if (mode == QLatin1String("cbor") || mode == QLatin1String("avro") ||
+        mode == QLatin1String("avro-ocf") || mode == QLatin1String("protobuf-schema")) {
+        SchemaDecodeRequest req;
+        req.format = mode == QLatin1String("cbor") ? SchemaPayloadFormat::Cbor
+                   : mode == QLatin1String("avro") ? SchemaPayloadFormat::AvroSchema
+                   : mode == QLatin1String("avro-ocf") ? SchemaPayloadFormat::AvroOcf
+                                                       : SchemaPayloadFormat::ProtobufSchema;
+        const SchemaDecodeResult res = decodeBinaryPayloadWithSchema(data, req);
+        setMode(res.ok ? res.format : (mode + QStringLiteral("-error")));
+        if (res.ok) return res.jsonText;
+        return trText(QStringLiteral("%1 解码失败：%2")).arg(mode.toUpper(), res.error)
+            + QStringLiteral("\n\n") + formatMqPayloadHex(data, 512);
     }
     if (mode == QLatin1String("msgpack")) {
         setMode(QStringLiteral("msgpack"));

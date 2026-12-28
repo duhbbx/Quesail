@@ -17,5 +17,8 @@ void openFullTextDataSearchDialog(MainWindow *window,
                                   const QString &database = {},
                                   const QString &schema = {});
 void openLiveTemplateManagerDialog(MainWindow *window);
+void openSchemaPayloadDialog(MainWindow *window);
+void openWireProxyPane(MainWindow *window);
+void openLocalKvBrowserPane(MainWindow *window);
 
 } // namespace quesail::ui

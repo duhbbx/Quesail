@@ -254,6 +254,7 @@
     "SQLite 联邦源表仅支持 main Schema": "Les tables sources fédérées SQLite ne prennent en charge que le schéma main",
     "SQLite 表 %1.%2 元数据不完整或超出列数限制": "Les métadonnées de la table SQLite %1.%2 sont incomplètes ou dépassent la limite de colonnes",
     "SVG 矢量图 (*.svg)": "Image vectorielle SVG (*.svg)",
+    "Schema 解码": "Décoder le schéma",
     "Spanner 查询按连接的方言执行，访问其他 Schema 时使用限定名称": "Les requêtes Spanner s'exécutent dans le dialecte de la connexion ; utilisez des noms qualifiés pour accéder aux autres schémas",
     "Spark Catalog，可展开读取或输入已配置的名称。": "Catalogue Spark ; développez pour charger ou saisissez un nom configuré.",
     "TTL（秒）": "TTL (secondes)",

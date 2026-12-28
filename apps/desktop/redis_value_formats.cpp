@@ -1,4 +1,5 @@
 #include "redis_value_formats.hpp"
+#include "quesail/schema_payload_codec.hpp"
 
 #include <QJsonArray>
 #include <QHash>
@@ -569,7 +570,17 @@ RedisValueText formatRedisValue(const QByteArray &raw, RedisDecoding decoding, R
             break;
         }
         case RedisDecoding::MessagePack: bytes = PackedValue(raw).messagePack(); break;
-        case RedisDecoding::Protobuf: bytes = PackedValue(raw).protobuf(); break;
+        case RedisDecoding::Protobuf: {
+            const quesail::SchemaDecodeResult schemaRes =
+                quesail::decodeBinaryPayloadWithSchema(raw, quesail::SchemaDecodeRequest{});
+            if (schemaRes.ok && schemaRes.format != QLatin1String("protobuf-raw") &&
+                !schemaRes.jsonText.isEmpty()) {
+                bytes = schemaRes.jsonText.toUtf8();
+            } else {
+                bytes = PackedValue(raw).protobuf();
+            }
+            break;
+        }
         case RedisDecoding::PhpSerialize: bytes = PackedValue(raw).php(); break;
         case RedisDecoding::Pickle: bytes = PackedValue(raw).pickle(); break;
         case RedisDecoding::JavaSerialized: bytes = PackedValue(raw).java(); break;
