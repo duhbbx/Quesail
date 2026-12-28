@@ -23,7 +23,7 @@ qtpaths_executable="${QUESAIL_QTPATHS:-qtpaths}"
 plugin_dir="$("$qtpaths_executable" --query QT_INSTALL_PLUGINS)"
 qt_lib_dir="$("$qtpaths_executable" --query QT_INSTALL_LIBS)"
 mkdir -p "$stage_dir/Contents/PlugIns/platforms" "$stage_dir/Contents/PlugIns/styles" "$stage_dir/Contents/PlugIns/iconengines" "$stage_dir/Contents/PlugIns/tls"
-for plugin in platforms/libqcocoa.dylib styles/libqmacstyle.dylib iconengines/libqsvgicon.dylib tls/libqsecuretransportbackend.dylib; do
+for plugin in platforms/libqcocoa.dylib platforms/libqoffscreen.dylib styles/libqmacstyle.dylib iconengines/libqsvgicon.dylib tls/libqsecuretransportbackend.dylib; do
   ditto "$plugin_dir/$plugin" "$stage_dir/Contents/PlugIns/$plugin"
 done
 deploy_args=("-libpath=$qt_lib_dir")
@@ -120,6 +120,7 @@ if [[ -f "$obclient" ]]; then
 fi
 macdeployqt "$stage_dir" -no-plugins -verbose=1 ${other_binaries[@]+"${other_binaries[@]}"} \
   "-executable=$stage_dir/Contents/PlugIns/platforms/libqcocoa.dylib" \
+  "-executable=$stage_dir/Contents/PlugIns/platforms/libqoffscreen.dylib" \
   "-executable=$stage_dir/Contents/PlugIns/styles/libqmacstyle.dylib" \
   "-executable=$stage_dir/Contents/PlugIns/iconengines/libqsvgicon.dylib" \
   "-executable=$stage_dir/Contents/PlugIns/tls/libqsecuretransportbackend.dylib" \
