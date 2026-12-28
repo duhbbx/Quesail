@@ -29,6 +29,7 @@
 #include "quesail/http_tunnel.hpp"
 #include "quesail/ui_theme.hpp"
 #include <QPalette>
+#include <QStyle>
 namespace {
 using K=quesail::DatabaseKind;
 using namespace quesail::ui;
@@ -39,12 +40,23 @@ void applyInlineTestLabel(QLabel *label, const QString &text, const QString &col
         return;
     label->setText(text);
     label->setToolTip(detail.isEmpty() ? text : detail);
+    const auto &c = quesail::activeThemeSpec().colors;
+    const QString tone = colorHex == c.success ? QStringLiteral("success")
+                       : colorHex == c.danger ? QStringLiteral("danger")
+                       : colorHex == c.warning ? QStringLiteral("warning")
+                       : QString{};
     QPalette pal = label->palette();
-    const QColor color = colorHex.isEmpty()
-                             ? QColor(quesail::activeThemeSpec().colors.textMuted)
-                             : QColor(colorHex);
+    const QColor color = colorHex.isEmpty() ? QColor(c.textMuted) : QColor(colorHex);
     pal.setColor(QPalette::WindowText, color);
     label->setPalette(pal);
+    if (label->property("resultTone").toString() != tone) {
+        label->setProperty("resultTone", tone);
+        if (auto *st = label->style()) {
+            st->unpolish(label);
+            st->polish(label);
+        }
+        label->update();
+    }
 }
 }
 bool ConnectionOptionsEditor::sshEnabled() const { return check_.value("useSsh")->isChecked(); }
@@ -337,8 +349,9 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     sslTestResult_->setTextFormat(Qt::PlainText);
     sslTestResult_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     sslTestResult_->setWordWrap(true);
-    sslTestLayout->addWidget(testSslBtn_, 0, Qt::AlignTop);
-    sslTestLayout->addWidget(sslTestResult_, 1, Qt::AlignVCenter);
+    sslTestResult_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    sslTestLayout->addWidget(testSslBtn_, 0, Qt::AlignVCenter);
+    sslTestLayout->addWidget(sslTestResult_, 1);
     ssl->addRow(QString{}, sslTestRow);
     connect(testSslBtn_, &QPushButton::clicked, this, [this] {
         if (testSslRequested) testSslRequested();
@@ -427,8 +440,9 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     sshTestResult_->setTextFormat(Qt::PlainText);
     sshTestResult_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     sshTestResult_->setWordWrap(true);
-    sshTestLayout->addWidget(testSshBtn_, 0, Qt::AlignTop);
-    sshTestLayout->addWidget(sshTestResult_, 1, Qt::AlignVCenter);
+    sshTestResult_->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    sshTestLayout->addWidget(testSshBtn_, 0, Qt::AlignVCenter);
+    sshTestLayout->addWidget(sshTestResult_, 1);
     auth->addRow(QString{}, sshTestRow);
     connect(testSshBtn_, &QPushButton::clicked, this, [this] {
         if (testSshRequested) testSshRequested();

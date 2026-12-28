@@ -4,6 +4,7 @@
 #include "quesail/connection_archive.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/transport_test.hpp"
+#include "quesail/ui_theme.hpp"
 #include "select.hpp"
 #include "ssh_jump_route_dialog.hpp"
 
@@ -641,6 +642,50 @@ private slots:
         const QString namedLabel = quesail::ui::formatSshInlineJumpLabel(named);
         QVERIFY(namedLabel.contains(QStringLiteral("跳板机")));
         QVERIFY(namedLabel.contains(QStringLiteral("ops@10.0.0.1:2222")));
+    }
+
+    void inlineTransportTestRowAlignmentAndTone() {
+        QWidget host;
+        ConnectionOptionsEditor editor(&host);
+        const auto &c = activeThemeSpec().colors;
+
+        editor.setSshTestResult(QStringLiteral("测试失败：请填写 SSH 主机"), c.danger);
+        editor.setSslTestResult(QStringLiteral("SSL 握手成功 · 12 ms"), c.success);
+
+        auto verifyRow = [](QWidget *page, const QString &btnName, const QString &labelName,
+                            const QString &expectedTone) {
+            QVERIFY(page != nullptr);
+            page->resize(640, 480);
+            page->show();
+            QCoreApplication::processEvents();
+            if (page->layout())
+                page->layout()->activate();
+            QCoreApplication::processEvents();
+
+            auto *btn = page->findChild<QPushButton *>(btnName);
+            auto *label = page->findChild<QLabel *>(labelName);
+            QVERIFY(btn != nullptr);
+            QVERIFY(label != nullptr);
+            QVERIFY(label->alignment().testFlag(Qt::AlignVCenter));
+            QVERIFY(label->alignment().testFlag(Qt::AlignLeft));
+            QVERIFY(qAbs(btn->geometry().center().y() - label->geometry().center().y()) <= 1);
+            QCOMPARE(label->property("resultTone").toString(), expectedTone);
+            page->hide();
+        };
+
+        verifyRow(editor.sshPage, QStringLiteral("testSshConnection"),
+                  QStringLiteral("sshTestResult"), QStringLiteral("danger"));
+        verifyRow(editor.sslPage, QStringLiteral("testSslConnection"),
+                  QStringLiteral("sslTestResult"), QStringLiteral("success"));
+
+        editor.setSshTestResult({}, {});
+        editor.setSslTestResult({}, {});
+        auto *sshLabel = editor.sshPage->findChild<QLabel *>(QStringLiteral("sshTestResult"));
+        auto *sslLabel = editor.sslPage->findChild<QLabel *>(QStringLiteral("sslTestResult"));
+        QVERIFY(sshLabel != nullptr);
+        QVERIFY(sslLabel != nullptr);
+        QCOMPARE(sshLabel->property("resultTone").toString(), QString{});
+        QCOMPARE(sslLabel->property("resultTone").toString(), QString{});
     }
 };
 
