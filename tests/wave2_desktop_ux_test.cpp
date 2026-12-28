@@ -5,6 +5,7 @@
 #include "grid_fk_peek.hpp"
 #include "local_history_dialog.hpp"
 #include "result_pivot_dialog.hpp"
+#include "theme_style.hpp"
 #include "ui_motion.hpp"
 #include "workspace_split_controller.hpp"
 #include "workspace_tabs.hpp"
@@ -17,6 +18,7 @@
 #include <QStandardItemModel>
 #include <QTableView>
 #include <QTemporaryDir>
+#include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtTest>
 
@@ -218,6 +220,42 @@ private slots:
         QVERIFY(target.has_value());
         QCOMPARE(target->targetTable, QStringLiteral("customers"));
         QCOMPARE(target->targetColumn, QStringLiteral("id"));
+    }
+
+    void treeBranchChevronRemainsVisibleWhenSelected() {
+        QApplication::setStyle(new quesail::ui::ChromeStyle);
+        QTreeWidget tree;
+        tree.setObjectName(QStringLiteral("connectionTree"));
+        tree.setHeaderHidden(true);
+        tree.setIndentation(16);
+        tree.resize(260, 120);
+        quesail::ui::applyTheme(&tree, quesail::ui::ThemeMode::Light);
+
+        auto *group = new QTreeWidgetItem(&tree, QStringList{QStringLiteral("OrbStack")});
+        new QTreeWidgetItem(group, QStringList{QStringLiteral("child")});
+        group->setSelected(true);
+        tree.setCurrentItem(group);
+        tree.show();
+        QTest::qWait(30);
+
+        QVERIFY(!qApp->styleSheet().contains(QStringLiteral("QTreeView::branch:")));
+        QVERIFY(!qApp->styleSheet().contains(QStringLiteral("QTreeWidget::branch:")));
+
+        const QRect itemRect = tree.visualItemRect(group);
+        const QRect branchRect(qMax(0, itemRect.left() - tree.indentation()), itemRect.top(),
+                               qMax(1, tree.indentation()), itemRect.height());
+        const QImage img = tree.viewport()->grab().toImage();
+        const QRgb bg = img.pixel(qBound(0, branchRect.left(), img.width() - 1),
+                                  qBound(0, branchRect.top(), img.height() - 1));
+        int distinctPixels = 0;
+        for (int y = branchRect.top(); y <= branchRect.bottom() && y < img.height(); ++y) {
+            for (int x = branchRect.left(); x <= branchRect.right() && x < img.width(); ++x) {
+                if (img.pixel(x, y) != bg)
+                    ++distinctPixels;
+            }
+        }
+        QVERIFY2(distinctPixels > 4,
+                 qPrintable(QStringLiteral("Expected visible expand chevron pixels in branch rect, got %1").arg(distinctPixels)));
     }
 };
 

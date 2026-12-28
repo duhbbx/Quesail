@@ -588,8 +588,6 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:4px 6px 4px 4px; border-radius:5px; }
         QTreeView::item:selected, QTreeView::item:selected:!active, QTreeWidget::item:selected, QTreeWidget::item:selected:!active, QListWidget::item:selected, QListWidget::item:selected:!active, QListView::item:selected, QListView::item:selected:!active { background:%13; color:%20; }
         QTreeView::item:hover:!selected, QTreeWidget::item:hover:!selected, QListWidget::item:hover:!selected, QListView::item:hover:!selected { background:%5; }
-        QTreeView::branch:selected, QTreeView::branch:selected:!active, QTreeWidget::branch:selected, QTreeWidget::branch:selected:!active { background:%13; }
-        QTreeView::branch:hover:!selected, QTreeWidget::branch:hover:!selected { background:%5; }
         QListWidget[categoryList="true"] { border:1px solid %6; background:%4; color:%7; }
         QListWidget[categoryList="true"]::item { padding:12px 10px; }
         QListWidget[categoryList="true"]::item:selected { background:%13; color:%20; }
