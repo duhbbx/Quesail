@@ -1,3 +1,4 @@
+#include <QStatusBar>
 #include <QVersionNumber>
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
@@ -27,6 +28,7 @@
 #include "source_pane.hpp"
 #include "data_pane.hpp"
 #include "redis_browser_pane.hpp"
+#include "redis_flush_action.hpp"
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -157,7 +159,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::DeleteTableChild:
   case A::MongoDropIndex:
   case A::MongoDropCollection:
-  case A::RemoveSnippetGroup: return Icon::Remove;
+  case A::FlushRedisDatabase: case A::FlushRedisAllDatabases: case A::RemoveSnippetGroup: return Icon::Remove;
   case A::MoveConnection:
   case A::ManageTableGroup: return Icon::Folder;
   case A::ToggleFavoriteTable: return Icon::Check;
@@ -1142,9 +1144,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DeleteConnection:
       menu.addAction(removeAction_);
       break;
-    case A::BrowseRedisKeys:
-      added = menu.addAction("浏览 Redis 键", this, [this, id, node] { openRedisBrowser(id, node.database); });
-      break;
+    case A::BrowseRedisKeys: added = menu.addAction("浏览 Redis 键", this, [this, id, node] { openRedisBrowser(id, node.database); }); break;
+    case A::FlushRedisDatabase: case A::FlushRedisAllDatabases: { const bool flushAll = action == A::FlushRedisAllDatabases; quesail::ui::addRedisFlushContextAction(menu, this, flushAll, id, node, idle && !readOnly, [this, id] { return connectionController_->authenticatedProfile(id); }, [this, id, flushAll](const QString &dbIdx) { navigation_->queueRefresh(id); for (int i = 0; i < tabs_->count(); ++i) if (auto *p = dynamic_cast<RedisBrowserPane *>(tabs_->widget(i)); p && p->profileId == id && (flushAll || p->database == dbIdx)) p->startScan(); }, [this](const QString &msg) { statusBar()->showMessage(msg, 5000); }); break; }
     case A::OpenSearchWorkbench: {
       QString section = QStringLiteral("overview");
       QString indexName;

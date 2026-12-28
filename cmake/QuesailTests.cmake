@@ -63,6 +63,7 @@ quesail_add_core_test(quesail-result-export-tests quesail-result-exports SOURCES
 quesail_add_core_test(quesail-schema-compare-tests quesail-schema-compare SOURCES tests/schema_compare_test.cpp)
 quesail_add_core_test(quesail-data-compare-tests quesail-data-compare SOURCES tests/data_compare_test.cpp)
 quesail_add_core_test(quesail-schema-data-compare-tests quesail-schema-data-compare SOURCES tests/schema_data_compare_test.cpp)
+quesail_add_desktop_test(quesail-redis-flush-action-tests quesail-redis-flush-action SOURCES tests/redis_flush_action_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
 quesail_add_core_test(quesail-third-party-import-tests quesail-third-party-import SOURCES tests/third_party_import_test.cpp)
