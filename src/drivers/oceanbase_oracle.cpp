@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/expired_password.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/server_output_helpers.hpp"
 #include "cancel_watch.hpp"
@@ -714,4 +715,58 @@ std::unique_ptr<Database> connectOceanBaseOracle(const ConnectionProfile& profil
     return std::make_unique<OceanBaseOracleDatabase>(profile);
 }
 
+void changeOceanBaseOracleExpiredPasswordNative(const ConnectionProfile& profile,
+                                                const QString& oldPassword,
+                                                const QString& newPassword) {
+    if (!oceanBaseOracleClientAvailable())
+        native::fail("找不到 OceanBase Connector/C，请使用包含 Oracle 租户驱动的 Quesail 构建。");
+    static Client api;
+    MYSQL* conn = api.mysql_init(nullptr);
+    if (!conn)
+        native::fail("无法初始化 OceanBase 连接");
+    struct Guard {
+        Client& c;
+        MYSQL* handle = nullptr;
+        ~Guard() { if (handle) c.mysql_close(handle); }
+    } guard{api, conn};
+    const auto failConn = [&] {
+        const auto msg = QString::fromUtf8(api.mysql_error(conn));
+        native::fail(msg.isEmpty() ? "OceanBase Connector/C 未返回错误详情" : msg);
+    };
+    const unsigned int connectTimeout = unsigned(profile.advanced.connectTimeout);
+    const unsigned int protocol = MYSQL_PROTOCOL_TCP;
+    api.mysql_options(conn, MYSQL_OPT_PROTOCOL, &protocol);
+    api.mysql_options(conn, MYSQL_OPT_CONNECT_TIMEOUT, &connectTimeout);
+    api.mysql_options(conn, MYSQL_SET_CHARSET_NAME, "utf8mb4");
+#ifdef MYSQL_OPT_CAN_HANDLE_EXPIRED_PASSWORDS
+    const my_bool canHandle = 1;
+    api.mysql_options(conn, MYSQL_OPT_CAN_HANDLE_EXPIRED_PASSWORDS, &canHandle);
+#endif
+    if (profile.tls) {
+        const my_bool on = 1;
+        api.mysql_options(conn, MYSQL_OPT_SSL_ENFORCE, &on);
+        if (profile.ssl.verification == SslVerification::Identity)
+            api.mysql_options(conn, MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &on);
+        if (!profile.ssl.caFile.isEmpty()) api.mysql_options(conn, MYSQL_OPT_SSL_CA, profile.ssl.caFile.toUtf8().constData());
+        if (!profile.ssl.certificateFile.isEmpty()) api.mysql_options(conn, MYSQL_OPT_SSL_CERT, profile.ssl.certificateFile.toUtf8().constData());
+        if (!profile.ssl.keyFile.isEmpty()) api.mysql_options(conn, MYSQL_OPT_SSL_KEY, profile.ssl.keyFile.toUtf8().constData());
+    }
+    const QByteArray host = (profile.transportHost.isEmpty() ? profile.host : profile.transportHost).toUtf8();
+    const QByteArray user = profile.user.toUtf8();
+    QByteArray oldPwd = oldPassword.toUtf8();
+    const QByteArray db = profile.database.toUtf8();
+    const unsigned int port = unsigned(profile.transportPort ? profile.transportPort : profile.port);
+    const MYSQL* connected = api.mysql_real_connect(
+        conn, host.constData(), user.constData(), oldPwd.constData(),
+        db.isEmpty() ? nullptr : db.constData(), port, nullptr, CLIENT_FOUND_ROWS);
+    oldPwd.fill('\0');
+    if (!connected)
+        failConn();
+    const QString sql = buildSandboxExpiredPasswordSql(DatabaseKind::OceanBaseOracle, profile.user, oldPassword, newPassword);
+    QByteArray sqlBytes = sql.toUtf8();
+    const int rc = api.mysql_real_query(conn, sqlBytes.constData(), static_cast<unsigned long>(sqlBytes.size()));
+    sqlBytes.fill('\0');
+    if (rc != 0)
+        failConn();
+}
 } // namespace quesail

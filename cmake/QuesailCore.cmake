@@ -23,6 +23,7 @@ set(quesail_core_sources
     src/core/connection_options.cpp
     src/core/connection_uri_format.cpp
     src/core/credentials.cpp
+    src/core/expired_password.cpp
     src/core/custom_jdbc_registry.cpp
     src/core/database.cpp
     src/core/database_search_commands.cpp

@@ -203,6 +203,7 @@ class NavigationPane final : public QWidget {
     void closeConnectionRequested(const QString &profileId);
     void closeGroupConnectionsRequested(const QString &groupId);
     void closeAllConnectionsRequested();
+    void passwordExpiredDetected(const QString &profileId, const QString &errorMessage);
     void errorOccurred(const QString &title, const QString &detail);
     void missingDriverDetected(const QString &profileId, quesail::DatabaseKind driver,
                                bool managedDownload, const QString &message);

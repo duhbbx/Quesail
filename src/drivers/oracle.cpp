@@ -613,3 +613,67 @@ public:
 };
 }
 std::unique_ptr<Database> connectOracle(const ConnectionProfile& p) { return std::make_unique<OracleDatabase>(p); }
+void changeOracleExpiredPasswordNative(const ConnectionProfile& p,
+                                       const QString& oldPassword,
+                                       const QString& newPassword) {
+    dpiErrorInfo error{};
+    dpiContextCreateParams contextParams{};
+    auto clientPath = p.oracle.clientDirectory.isEmpty() ? qEnvironmentVariable("QUESAIL_ORACLE_CLIENT_DIR") : p.oracle.clientDirectory;
+#ifdef Q_OS_MAC
+    if (clientPath.isEmpty()) {
+        const QDir data(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation));
+        for (const auto directory : {"Quesail/instantclient", "Harbor/instantclient"}) {
+            const auto candidate = data.filePath(directory);
+            if (QDir(candidate).exists()) { clientPath = candidate; break; }
+        }
+    }
+#endif
+    auto clientBytes = clientPath.toUtf8();
+    if (!clientBytes.isEmpty()) contextParams.oracleClientLibDir = clientBytes.constData();
+    auto configBytes = p.oracle.configDirectory.toUtf8();
+    if (!configBytes.isEmpty()) contextParams.oracleClientConfigDir = configBytes.constData();
+    dpiContext* context = nullptr;
+    if (dpiContext_createWithParams(DPI_MAJOR_VERSION, DPI_MINOR_VERSION, &contextParams, &context, &error) != DPI_SUCCESS) {
+        native::fail(quesail::trText(QStringLiteral("Oracle 客户端初始化失败：%1\n请安装与本机架构一致的 Oracle Instant Client，并配置系统动态库搜索路径。"))
+                         .arg(QString::fromUtf8(error.message, error.messageLength)));
+    }
+    dpiConn* conn = nullptr;
+    struct Guard {
+        dpiContext* ctx = nullptr;
+        dpiConn* c = nullptr;
+        ~Guard() { if (c) dpiConn_release(c); if (ctx) dpiContext_destroy(ctx); }
+    } guard{context, nullptr};
+    auto checkDpi = [&](int status) {
+        if (status == DPI_SUCCESS) return;
+        dpiErrorInfo err{};
+        dpiContext_getError(context, &err);
+        native::fail(QString::fromUtf8(err.message, err.messageLength));
+    };
+    auto address = oracleConnectDescriptor(p).toUtf8();
+    auto user = p.user.toUtf8();
+    auto oldPwdBytes = oldPassword.toUtf8();
+    auto newPwdBytes = newPassword.toUtf8();
+    dpiCommonCreateParams common{};
+    checkDpi(dpiContext_initCommonCreateParams(context, &common));
+    common.encoding = "UTF-8";
+    common.nencoding = "UTF-8";
+    common.createMode = DPI_MODE_CREATE_THREADED;
+    dpiConnCreateParams create{};
+    checkDpi(dpiContext_initConnCreateParams(context, &create));
+    create.externalAuth = p.oracle.externalAuthentication;
+    create.authMode = p.oracle.role == OracleRole::SysDBA ? DPI_MODE_AUTH_SYSDBA
+                    : p.oracle.role == OracleRole::SysOPER ? DPI_MODE_AUTH_SYSOPER
+                    : DPI_MODE_AUTH_DEFAULT;
+    create.newPassword = newPwdBytes.constData();
+    create.newPasswordLength = uint32_t(newPwdBytes.size());
+    const int status = dpiConn_create(context,
+                                      user.constData(), uint32_t(user.size()),
+                                      oldPwdBytes.constData(), uint32_t(oldPwdBytes.size()),
+                                      address.constData(), uint32_t(address.size()),
+                                      &common, &create, &conn);
+    guard.c = conn;
+    oldPwdBytes.fill('\0');
+    newPwdBytes.fill('\0');
+    checkDpi(status);
+}
+}

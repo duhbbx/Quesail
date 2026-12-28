@@ -264,6 +264,7 @@ set(quesail_desktop_library_sources
     apps/desktop/connection_copy_menu.cpp
     apps/desktop/connection_controller.cpp
     apps/desktop/connection_dialog.cpp
+    apps/desktop/expired_password_dialog.cpp
     apps/desktop/local_database_create_panel.cpp
     apps/desktop/new_local_database_dialog.cpp
     apps/desktop/redis_flush_action.cpp

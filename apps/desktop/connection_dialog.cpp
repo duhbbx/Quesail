@@ -6,6 +6,7 @@
 #include "connection_jdbc_fill.hpp"
 #include "quesail/jdbc_url_parser.hpp"
 #include "quesail/sql_dialect_override.hpp"
+#include "expired_password_dialog.hpp"
 #include "connection_transport_tester.hpp"
 #include "ssh_jump_route_dialog.hpp"
 #include "local_database_create_panel.hpp"
@@ -1365,6 +1366,14 @@ void ConnectionDialog::buildSettings() {
                 check.reason == quesail::MissingDriverReason::JavaRuntime ||
                 check.reason == quesail::MissingDriverReason::RedisLibrary) {
                 promptMissingDriverIfNeeded(*tested);
+                return;
+            }
+            QString newPwd, expReason;
+            const auto expFlow = quesail::ui::runExpiredPasswordFlow(*tested, outcome.result.error, this, &newPwd, &expReason);
+            if (expFlow == quesail::ui::ExpiredPasswordFlow::RetestWithNewPassword) { password_->setText(newPwd); test_->click(); return; }
+            if (expFlow == quesail::ui::ExpiredPasswordFlow::ShowReason) {
+                setResult(quesail::trText(QStringLiteral("连接失败：%1")).arg(outcome.result.error) + QLatin1Char('\n') + expReason,
+                          quesail::activeThemeSpec().colors.danger);
                 return;
             }
             setResult(quesail::trText(QStringLiteral("连接失败：%1")).arg(outcome.result.error),

@@ -748,6 +748,40 @@ bool ConnectionController::persistRememberedSecret(quesail::ConnectionProfile &p
     return true;
 }
 
+bool ConnectionController::updateSavedDatabasePassword(const QString &profileId,
+                                                       const QString &newPassword,
+                                                       bool *externalSourceNoticeOut) {
+    if (externalSourceNoticeOut)
+        *externalSourceNoticeOut = false;
+    auto live = std::find_if(profiles_.begin(), profiles_.end(),
+                             [&](const auto &entry) { return entry.id == profileId; });
+    if (live == profiles_.end())
+        return false;
+    live->password = newPassword;
+    live->secretsLoaded = true;
+    const bool isExternal = live->credentialSource == quesail::CredentialSource::LocalDocker ||
+                            live->credentialSource == quesail::CredentialSource::SystemStore;
+    if (isExternal) {
+        if (externalSourceNoticeOut)
+            *externalSourceNoticeOut = true;
+        return true;
+    }
+    if (live->savePassword || live->credentialSource == quesail::CredentialSource::LocalEncrypted) {
+        if (live->credentialStorePath.isEmpty())
+            live->credentialStorePath = storePath_;
+        try {
+            if (!store_.saveProfileCredentials(*live))
+                return false;
+        } catch (const std::exception &error) {
+            quesail::ui::MessageDialog::warning(
+                owner_, quesail::trText(QStringLiteral("无法保存密码")), QString::fromUtf8(error.what()));
+            return false;
+        }
+        emit credentialsPersisted(profileId);
+    }
+    return true;
+}
+
 bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
     quesail::useSessionCredentialsOnly(p);
     if (p.credentialStorePath.isEmpty())

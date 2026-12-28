@@ -94,6 +94,9 @@ public:
     bool prepareSilentCredentials(quesail::ConnectionProfile &);
     bool persistRememberedPassword(quesail::ConnectionProfile &);
     bool persistRememberedSecret(quesail::ConnectionProfile &, RememberedSecretKind kind);
+    bool updateSavedDatabasePassword(const QString &profileId,
+                                     const QString &newPassword,
+                                     bool *externalSourceNoticeOut = nullptr);
     std::optional<quesail::ConnectionProfile> authenticatedProfile(const QString &id);
     quesail::SshEnvironment sshEnvironment(const quesail::ConnectionProfile &) const;
     void setSshDefaults(const quesail::SshSessionOptions &defaults) { sshDefaults_ = defaults; }

@@ -7,6 +7,7 @@
 #include "query_pane_dialect_bar.hpp"
 #include "quesail/spark_catalog.hpp"
 #include "query_session_controller.hpp"
+#include "quesail/expired_password.hpp"
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
 #include "query_parameter_dialog.hpp"
@@ -691,6 +692,12 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
                     quesail::recordOperationTiming(quesail::TimedOperation::QueryFirstRows, request.submitted.elapsed());
                     break;
                 }
+        }
+    }
+    if (!result.cancelled && !result.error.isEmpty()) {
+        if (const auto *prof = profileFor(request.profileId);
+            prof && quesail::detectExpiredPasswordSupport(*prof, result.error).supported) {
+            emit passwordExpiredDetected(request.profileId, result.error);
         }
     }
     if (request.authorization) {

@@ -662,6 +662,10 @@ quesail_add_desktop_test(quesail-driver-error-action-tests quesail-driver-error-
     SOURCES tests/driver_error_action_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-expired-password-tests quesail-expired-password
+    SOURCES tests/expired_password_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-ui-tests quesail-ui
     SOURCES
         tests/ui_test.hpp

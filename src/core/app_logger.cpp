@@ -399,7 +399,7 @@ QString redactSecrets(const QString &text, const QStringList &extraSecrets) {
 
     // 3. Key=value or key:value credential tokens
     static const QRegularExpression kvSecretRe(
-        QStringLiteral("(?i)\\b(password|passwd|pwd|secret|api_key|apikey|token|private_key|access_key|secret_key)(\\s*[:=]\\s*)(['\"]?)[^'\"\\s;,}]+\\3"));
+        QStringLiteral("(?i)\\b(oracle\\.jdbc\\.newPassword|newPassword|oldPassword|oldpwd|password|passwd|pwd|secret|api_key|apikey|token|private_key|access_key|secret_key)(\\s*[:=]\\s*)(['\"]?)[^'\"\\s;,}]+\\3"));
     out.replace(kvSecretRe, QStringLiteral("\\1\\2[redacted]"));
 
     // 4. Bearer / Basic auth headers

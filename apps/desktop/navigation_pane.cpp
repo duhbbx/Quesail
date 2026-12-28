@@ -56,6 +56,7 @@
 
 #include "navigation_pane_roles.hpp"
 #include "navigation_inline_actions.hpp"
+#include "quesail/expired_password.hpp"
 namespace {
 
 bool expandedCatalogPath(const QTreeWidgetItem *item) {
@@ -2804,9 +2805,14 @@ void NavigationPane::applyCatalogResult(const QString &request,
             emit statusChanged(quesail::trText(result.cancelled ? QStringLiteral("对象加载已停止")
                                                               : QStringLiteral("对象加载失败")));
             updateTreePresentation();
-            if (!result.cancelled)
-                emit errorOccurred(quesail::trText(QStringLiteral("对象加载失败")),
-                                   quesail::ui::translateErrorText(result.error));
+            if (!result.cancelled) {
+                const QString pid = item->data(0, ProfileRole).toString();
+                const auto prof = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == pid; });
+                if (prof != profiles_.cend() && quesail::detectExpiredPasswordSupport(*prof, result.error).supported)
+                    emit passwordExpiredDetected(pid, result.error);
+                else
+                    emit errorOccurred(quesail::trText(QStringLiteral("对象加载失败")), quesail::ui::translateErrorText(result.error));
+            }
             return;
         }
         item->setData(0, LoadedRole, true);

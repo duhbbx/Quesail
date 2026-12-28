@@ -62,6 +62,7 @@ signals:
     void operationFinished();
     void statusChanged(const QString &);
     void errorOccurred(const QString &title, const QString &detail);
+    void passwordExpiredDetected(const QString &profileId, const QString &errorMessage);
     void queryErrorOccurred(const QString &title, const QString &detail,
                             const QVector<quesail::ui::DatabaseErrorJumpTarget> &targets);
     void serverInfoReceived(const QString &profileId, const QString &version,

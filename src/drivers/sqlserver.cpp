@@ -295,3 +295,42 @@ QString microsoftOdbcDriver(SqlServerOdbcDriver preferred) {
     return fallback;
 }
 std::unique_ptr<Database> connectSqlServer(const ConnectionProfile& p) { return std::make_unique<SqlServerDatabase>(p); }
+void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile& p,
+                                        const QString& oldPassword,
+                                        const QString& newPassword) {
+    const auto selected = p.advanced.sqlServerOdbcDriver;
+    const auto driver = microsoftOdbcDriver(selected);
+    if (driver.isEmpty()) {
+        const auto version = selected == SqlServerOdbcDriver::Driver18 ? QString("18")
+                           : selected == SqlServerOdbcDriver::Driver17 ? QString("17")
+                           : QString("18 / 17");
+        native::fail(quesail::trText(QStringLiteral("未安装 Microsoft ODBC Driver %1 for SQL Server")).arg(version));
+    }
+    Handles handles;
+    if (!SQL_SUCCEEDED(SQLAllocHandle(SQL_HANDLE_DBC, handles.env, &handles.dbc)))
+        native::fail("无法分配 ODBC 连接");
+    SQLSetConnectAttr(handles.dbc, SQL_LOGIN_TIMEOUT,
+                      reinterpret_cast<SQLPOINTER>(qintptr(p.advanced.connectTimeout)), 0);
+    // SQL_COPT_SS_OLDPWD (1226) triggers TDS 7.2+ CHANGEPASSWORD handshake.
+    constexpr SQLINTEGER kSqlCoptSsOldPwd = 1226;
+    QString oldBuf = oldPassword;
+    const SQLRETURN oldRc = SQLSetConnectAttrW(handles.dbc, kSqlCoptSsOldPwd,
+                                               wide(oldBuf), SQL_NTS);
+    if (!SQL_SUCCEEDED(oldRc)) {
+        const QString err = diagnostic(SQL_HANDLE_DBC, handles.dbc);
+        oldBuf.fill(QChar(0));
+        native::fail(err);
+    }
+    ConnectionProfile copy = p;
+    copy.password = newPassword;
+    copy.readOnly = false;
+    QString text = buildSqlServerOdbcConnectionString(copy, driver);
+    copy.password.fill(QChar(0));
+    const SQLRETURN rc = SQLDriverConnectW(handles.dbc, nullptr, wide(text), SQL_NTS,
+                                           nullptr, 0, nullptr, SQL_DRIVER_NOPROMPT);
+    text.fill(QChar(0));
+    oldBuf.fill(QChar(0));
+    if (!SQL_SUCCEEDED(rc))
+        native::fail(diagnostic(SQL_HANDLE_DBC, handles.dbc));
+}
+}

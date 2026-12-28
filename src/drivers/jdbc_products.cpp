@@ -100,7 +100,9 @@ void applyCloudKerberosProperties(JdbcConnectionSpec& spec, const ConnectionProf
         spec.properties.remove(QStringLiteral("password"));
 }
 
-std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool isolatedProcess) {
+static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile& p,
+                                                        bool isolatedProcess,
+                                                        const QMap<QString, QString>& extraProps) {
     if (isManualJdbc(p.driver)) {
         JdbcConnectionSpec spec;
         spec.isolatedProcess = true;
@@ -321,7 +323,21 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     if (p.driver != DatabaseKind::Access)
         applyJdbcProxyOptions(spec, p);
         applyCloudKerberosProperties(spec, p);
+    for (auto it = extraProps.cbegin(); it != extraProps.cend(); ++it)
+        spec.properties.insert(it.key(), it.value());
     return connectJdbc(spec);
+}
+
+std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p, bool isolatedProcess) {
+    return connectJdbcProductImpl(p, isolatedProcess, {});
+}
+
+std::unique_ptr<Database> connectDb2JdbcWithNewPassword(const ConnectionProfile& p,
+                                                        const QString& newPassword,
+                                                        bool isolatedProcess) {
+    QMap<QString, QString> extra;
+    extra.insert(QStringLiteral("newPassword"), newPassword);
+    return connectJdbcProductImpl(p, isolatedProcess, extra);
 }
 
 std::unique_ptr<Database> connectPostgresJdbc(const ConnectionProfile& p, bool isolatedProcess) {
@@ -377,8 +393,11 @@ std::unique_ptr<Database> connectPostgresJdbc(const ConnectionProfile& p, bool i
     return connectJdbc(spec);
 }
 
-std::unique_ptr<Database> connectOracleJdbc(const ConnectionProfile& p, bool isolatedProcess) {
-    if (p.readOnly)
+static std::unique_ptr<Database> connectOracleJdbcImpl(const ConnectionProfile& p,
+                                                       bool isolatedProcess,
+                                                       bool allowReadOnlyBypass,
+                                                       const QMap<QString, QString>& extraProps) {
+    if (p.readOnly && !allowReadOnlyBypass)
         throw std::runtime_error("Oracle 只读事务不会自动覆盖后续事务，请使用服务器只读账号并取消只读会话选项。");
     const auto jarPath = jdbcJarPath(DatabaseKind::Oracle, p.jdbcDriverJar);
     if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
@@ -422,7 +441,21 @@ std::unique_ptr<Database> connectOracleJdbc(const ConnectionProfile& p, bool iso
     }
     applyJdbcProxyOptions(spec, p);
     applyCloudKerberosProperties(spec, p);
+    for (auto it = extraProps.cbegin(); it != extraProps.cend(); ++it)
+        spec.properties.insert(it.key(), it.value());
     return connectJdbc(spec);
+}
+
+std::unique_ptr<Database> connectOracleJdbc(const ConnectionProfile& p, bool isolatedProcess) {
+    return connectOracleJdbcImpl(p, isolatedProcess, false, {});
+}
+
+std::unique_ptr<Database> connectOracleJdbcWithNewPassword(const ConnectionProfile& p,
+                                                           const QString& newPassword,
+                                                           bool isolatedProcess) {
+    QMap<QString, QString> extra;
+    extra.insert(QStringLiteral("oracle.jdbc.newPassword"), newPassword);
+    return connectOracleJdbcImpl(p, isolatedProcess, true, extra);
 }
 
 std::unique_ptr<Database> connectSqlServerJdbc(const ConnectionProfile& p, bool isolatedProcess) {

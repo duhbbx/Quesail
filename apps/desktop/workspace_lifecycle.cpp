@@ -30,6 +30,7 @@
 #include <QApplication>
 #include "message_dialog.hpp"
 #include "components.hpp"
+#include "expired_password_dialog.hpp"
 #include "quick_action_icons.hpp"
 #include <QPushButton>
 #include <QScopeGuard>
@@ -412,6 +413,18 @@ void MainWindow::installNavigationConnectionCloseWiring() {
     connect(navigation_, &NavigationPane::closeAllConnectionsRequested, this, [this] {
         QTimer::singleShot(0, this, [this] { closeAllConnections(); });
     });
+    connect(navigation_, &NavigationPane::passwordExpiredDetected, this,
+            [this](const QString &profileId, const QString &errorMessage) {
+                QTimer::singleShot(0, this, [this, profileId, errorMessage] {
+                    handleExpiredPasswordError(profileId, errorMessage, true);
+                });
+            });
+    connect(querySessions_, &QuerySessionController::passwordExpiredDetected, this,
+            [this](const QString &profileId, const QString &errorMessage) {
+                QTimer::singleShot(0, this, [this, profileId, errorMessage] {
+                    handleExpiredPasswordError(profileId, errorMessage, false);
+                });
+            });
 }
 
 void MainWindow::attachCloseAllConnectionsMenuAction(QMenu *connectionsMenu) {
@@ -562,4 +575,44 @@ void MainWindow::closeAllConnections() {
     if (!navigation_)
         return;
     closeConnections(navigation_->openConnectionIds(), {});
+}
+
+void MainWindow::handleExpiredPasswordError(const QString &profileId,
+                                            const QString &errorMessage,
+                                            bool retryOpenConnection) {
+    if (!navigation_ || navigation_->dialogOpen())
+        return;
+    const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                 [&](const auto &p) { return p.id == profileId; });
+    if (it == profiles_.cend())
+        return;
+    const auto support = quesail::detectExpiredPasswordSupport(*it, errorMessage);
+    if (!support.supported) {
+        const QString detail = support.reason.isEmpty()
+            ? errorMessage
+            : (errorMessage + QLatin1Char('\n') + support.reason);
+        showError(quesail::trText(QStringLiteral("密码已过期")), detail);
+        return;
+    }
+
+    navigation_->setDialogOpen(true);
+    const auto dialogClosed = qScopeGuard([this] { navigation_->setDialogOpen(false); });
+    quesail::ui::ExpiredPasswordDialog dialog(*it, it->password, errorMessage, this);
+    if (dialog.exec() != QDialog::Accepted)
+        return;
+
+    bool externalNotice = false;
+    connectionController_->updateSavedDatabasePassword(profileId, dialog.updatedPassword(), &externalNotice);
+    querySessions_->disconnectProfile(profileId);
+    if (externalNotice) {
+        status_->setText(quesail::trText(QStringLiteral("数据库密码已修改，请同步更新外部凭据源中的密码")));
+    } else {
+        status_->setText(quesail::trText(QStringLiteral("密码已修改，正在重新连接")));
+    }
+    if (retryOpenConnection) {
+        QTimer::singleShot(0, this, [this, profileId] {
+            if (auto *item = navigation_->connectionItem(profileId))
+                navigation_->openConnection(item);
+        });
+    }
 }

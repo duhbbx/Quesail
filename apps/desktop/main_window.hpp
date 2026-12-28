@@ -414,6 +414,9 @@ class MainWindow final : public QMainWindow {
     int closeConnections(const QStringList &profileIds, const QString &scopeLabel, bool confirm = true);
     void closeGroupConnections(const QString &groupId);
     void closeAllConnections();
+    void handleExpiredPasswordError(const QString &profileId,
+                                    const QString &errorMessage,
+                                    bool retryOpenConnection);
     void openSshWorkspace(const QString &id);
     void openInfraNode(const QString &id, const quesail::CatalogNode &node);
     void openSchemaCompare();
