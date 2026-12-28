@@ -79,6 +79,8 @@ std::optional<ModelStatement> OpenGaussParser::dialectStatement() {
     }
     if (create && at("TYPE", off)) return DialectAstParser::parseAdminDdl(*this);
     if (create) {
+      if (postgresOracleInlinePartitionAhead())
+        return DialectAstParser::parseAdminDdl(*this);
       std::size_t tOff = off;
       while (at("TEMP", tOff) || at("TEMPORARY", tOff) || at("LOCAL", tOff) || at("GLOBAL", tOff) || at("UNLOGGED", tOff)) ++tOff;
       if (at("TABLE", tOff)) {

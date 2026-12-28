@@ -1,4 +1,5 @@
 #include "frontends.hpp"
+#include "../dialect_ast_parser.hpp"
 #include "postgres_corpus_extensions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
@@ -15,6 +16,7 @@
 #include <set>
 namespace quesail::sql::compiler {
 std::optional<ModelStatement> PostgreSQLParser::dialectStatement() {
+  if (postgresOracleInlinePartitionAhead()) return DialectAstParser::parseAdminDdl(*this);
   if (auto ext = extendedDdlStatement()) return ext;
   const bool allowPackages = context_.options.extension == SqlExtension::HighGo ||
                              context_.options.extension == SqlExtension::OpenGauss ||

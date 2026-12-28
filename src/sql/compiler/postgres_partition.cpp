@@ -1,4 +1,5 @@
 #include "postgres_partition.hpp"
+#include "dialect_ast_parser.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
@@ -415,5 +416,87 @@ void validatePgPartitionLink(Compilation &compilation, const ModelStatement &que
   };
   checkValues(bounds.lower);
   checkValues(bounds.upper);
+}
+
+bool Parser::postgresPartitionSplitMerge(ModelStatement &s, ModelDdl &d) {
+  const bool isSplit = at("SPLIT") && at("PARTITION", 1);
+  const bool isMerge = at("MERGE") && at("PARTITIONS", 1);
+  if (!isSplit && !isMerge) return false;
+  if (!context_.options.postgresAtLeast(17))
+    fail("SPLIT PARTITION and MERGE PARTITIONS require PostgreSQL 17 or later", DiagnosticCode::UnsupportedVersion);
+  {
+    auto cp = makeCheckpoint();
+    if (isSplit) {
+      expect("SPLIT");
+      expect("PARTITION");
+      (void)referencedName(NameCompletionKind::Table);
+      expect("INTO");
+      expect("(");
+      std::size_t count = 0;
+      do {
+        expect("PARTITION");
+        (void)referencedName(NameCompletionKind::Table);
+        (void)postgresPartitionBounds();
+        ++count;
+      } while (eat(","));
+      expect(")");
+      if (count < 2)
+        fail("SPLIT PARTITION requires at least two target partitions", DiagnosticCode::InvalidQueryShape);
+    } else {
+      expect("MERGE");
+      expect("PARTITIONS");
+      expect("(");
+      std::size_t count = 0;
+      do {
+        (void)referencedName(NameCompletionKind::Table);
+        ++count;
+      } while (eat(","));
+      expect(")");
+      if (count < 2)
+        fail("MERGE PARTITIONS requires at least two source partitions", DiagnosticCode::InvalidQueryShape);
+      expect("INTO");
+      (void)referencedName(NameCompletionKind::Table);
+    }
+    cp.restore();
+  }
+  DialectAstParser::parseAlterDialectDdl(*this, s, d);
+  return true;
+}
+
+bool Parser::postgresOracleInlinePartitionAhead() const {
+  const auto ext = context_.options.extension;
+  if (ext != SqlExtension::OpenGauss && ext != SqlExtension::Vastbase &&
+      ext != SqlExtension::HighGo && ext != SqlExtension::IvorySql)
+    return false;
+  if (!at("CREATE")) return false;
+  std::size_t tOff = 1;
+  while (at("TEMP", tOff) || at("TEMPORARY", tOff) || at("LOCAL", tOff) ||
+         at("GLOBAL", tOff) || at("UNLOGGED", tOff))
+    ++tOff;
+  if (!at("TABLE", tOff)) return false;
+  int depth = 0;
+  bool sawCols = false;
+  for (std::size_t i = tOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+    if (at("(", i)) { ++depth; sawCols = true; continue; }
+    if (at(")", i)) { if (depth > 0) --depth; continue; }
+    if (sawCols && depth == 0 && at("PARTITION", i) && at("BY", i + 1)) {
+      std::size_t j = i + 2;
+      if (cursor_ + j >= tokens_.size()) return false;
+      if (!at("RANGE", j) && !at("LIST", j) && !at("HASH", j) && !at("SYSTEM", j)) return false;
+      ++j;
+      if (at("(", j)) {
+        int keyDepth = 1;
+        ++j;
+        while (keyDepth > 0 && cursor_ + j < tokens_.size() && !at(";", j)) {
+          if (at("(", j)) ++keyDepth;
+          else if (at(")", j)) --keyDepth;
+          ++j;
+        }
+      }
+      if (cursor_ + j >= tokens_.size() || at(";", j)) return false;
+      return at("INTERVAL", j) || at("PARTITIONS", j) || at("SUBPARTITION", j) || at("(", j);
+    }
+  }
+  return false;
 }
 } // namespace quesail::sql::compiler

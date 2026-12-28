@@ -677,7 +677,7 @@ bool rewriteStatementPreChecks(LowerStatementContext &ctx) {
           return key.method == OraclePartitionMethod::List && key.columns.size() > 1;
         };
         if ((!targetLanguage.oracleAtLeast(11) &&
-             (partition.key.method == OraclePartitionMethod::System || partition.interval)) ||
+             (partition.key.method == OraclePartitionMethod::System || partition.key.method == OraclePartitionMethod::Reference || partition.interval)) ||
             (!supportsOracleMultiColumnList(targetLanguage) &&
              (partition.automaticList || multiColumnList(partition.key) ||
               (partition.subpartitionKey && multiColumnList(*partition.subpartitionKey)))))

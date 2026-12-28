@@ -47,10 +47,23 @@ std::optional<ModelStatement> MariaDBParser::dialectStatement() {
         if (at("(", i)) { ++pDepth; sawCols = true; }
         else if (at(")", i) && pDepth > 0) --pDepth;
         else if ((sawCols && pDepth == 0 && (at("TRANSACTIONAL", i) || at("PAGE_CHECKSUM", i) ||
-                  (at("WITH", i) && at("SYSTEM", i + 1) && at("VERSIONING", i + 2)))) ||
+                  (at("WITH", i) && at("SYSTEM", i + 1) && at("VERSIONING", i + 2)) ||
+                  (at("PARTITION", i) && at("BY", i + 1) && at("SYSTEM_TIME", i + 2)))) ||
                  (sawCols && pDepth == 1 && ((at("PERIOD", i) && at("FOR", i + 1)) ||
                                              (at("VECTOR", i) && at("INDEX", i + 1)))))
           return DialectAstParser::parseAdminDdl(*this);
+        if (at("PARTITION", i) && cursor_ + i + 3 < tokens_.size() &&
+            (tokens_[cursor_ + i + 1].kind == TokenKind::Word || tokens_[cursor_ + i + 1].kind == TokenKind::Identifier) &&
+            at("DEFAULT", i + 2) && (at(")", i + 3) || at(",", i + 3)))
+          return DialectAstParser::parseAdminDdl(*this);
+        if (at("VALUES", i) && at("IN", i + 1) && at("(", i + 2)) {
+          int vDepth = 1;
+          for (std::size_t j = i + 3; vDepth > 0 && cursor_ + j < tokens_.size() && !at(";", j); ++j) {
+            if (at("(", j)) ++vDepth;
+            else if (at(")", j)) --vDepth;
+            else if (vDepth == 1 && at("DEFAULT", j)) return DialectAstParser::parseAdminDdl(*this);
+          }
+        }
       }
     }
   }

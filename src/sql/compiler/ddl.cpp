@@ -1194,6 +1194,10 @@ void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
     if (definitionList && syn.isNativeSqlServer) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"ON"};
       if (at("ON")) sqlServerTablePlacement(d);
+      if (eat("TEXTIMAGE_ON")) {
+        if (current().kind == TokenKind::String) take();
+        else (void)namePart();
+      }
     }
     const auto optsBegin = cursor_; tableOptions(d);
     if (syn.isOracle && (definitionList || (context_.options.extension == SqlExtension::Dameng && at("PARTITION")))) {
@@ -1385,6 +1389,8 @@ void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
           [&](ExprId id)->const ModelExpression & {return astExpr(id);}))
         fail("SQL Server filtered indexes require column predicates joined by AND and literal comparison values with at most one CAST/CONVERT");
     }
+    if (g.sqlserver && context_.options.extension == SqlExtension::None && at("ON"))
+      sqlServerTablePlacement(d);
     if (syn.isNativeMySql)
       mysqlIndexDirectives(d);
     if (g.postgres && (at("INCLUDE") || at("NULLS") || at("WITH") || at("TABLESPACE") || at("WHERE")))

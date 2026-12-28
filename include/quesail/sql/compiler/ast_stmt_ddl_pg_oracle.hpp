@@ -716,7 +716,7 @@ template <class Name, class Qualified> struct BasicOracleDomainIndex {
   bool local = false, online = false, unusable = false;
   SourceRange origin;
 };
-enum class OraclePartitionMethod { Range, List, Hash, System, Unpartitioned };
+enum class OraclePartitionMethod { Range, List, Hash, System, Reference, Unpartitioned };
 std::string_view oraclePartitionMethodName(OraclePartitionMethod);
 struct OraclePartitionBound {
   ExprId expression = 0;

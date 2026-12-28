@@ -510,11 +510,15 @@ void Parser::alterDdl(ModelStatement &s, ModelDdl &d) {
     postgresPartitionLink(d, false);
     return;
   }
+  if (scopedAlter && !foreignTable && ((at("SPLIT") && at("PARTITION", 1)) || (at("MERGE") && at("PARTITIONS", 1)))) {
+    if (postgresPartitionSplitMerge(s, d)) return;
+  }
   if (syn.isMariaDb) {
     if (eat("NOWAIT")) {}
     else if (eat("WAIT")) (void)ddlUnsignedInteger();
   }
   if (syn.isOracle && oraclePartitionAlter(d)) return;
+  if (syn.isOracle && oraclePartitionTableAlter(s, d)) return;
   if (distributionOption(d, true)) return;
   if (tiDbTtlOption(d, true)) {
     if (!d.tiDbTtl->remove) {

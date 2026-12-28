@@ -48,7 +48,7 @@ void Parser::mysqlPartition(ModelDdl &ddl) {
 BasicTablePartition<std::string> Parser::mysqlPartitionSpec(bool temporary) {
   constexpr std::uint32_t maximumPartitions = 8192;
   const auto syn = syntaxDialectTraits(context_.dialect);
-  const bool mysql = syn.isMySqlOrMariaDb || syn.isTiDb;
+  const bool mysql = syn.isMySqlOrMariaDb || syn.isTiDb || syn.isOceanBase;
   BasicTablePartition<std::string> partition;
   partition.origin.begin = current().range.begin;
   expect("PARTITION");
@@ -192,7 +192,7 @@ BasicTablePartition<std::string> Parser::mysqlPartitionSpec(bool temporary) {
 
 void Parser::mysqlPartitionSelection(ModelTable &table) {
   const auto syn = syntaxDialectTraits(context_.dialect);
-  if ((!syn.isMySqlOrMariaDb && !syn.isTiDb) ||
+  if ((!syn.isMySqlOrMariaDb && !syn.isTiDb && !syn.isOceanBase) ||
       (context_.options.extension != SqlExtension::None && context_.options.extension != SqlExtension::MySqlNdb) ||
       !at("PARTITION")) return;
   table.partitionSelectionRange.begin = take().range.begin;
@@ -211,7 +211,11 @@ void Parser::mysqlPartitionSelection(ModelTable &table) {
 }
 
 void Parser::oraclePartitionSelection(ModelTable &table) {
-  if ((context_.dialect != Dialect::Oracle || context_.options.extension != SqlExtension::None) && context_.options.extension != SqlExtension::OpenGauss) return;
+  const auto ext = context_.options.extension;
+  const bool oracleFamily = context_.dialect == Dialect::Oracle && ext != SqlExtension::XuguDb;
+  const bool pgOracleCompat = ext == SqlExtension::OpenGauss || ext == SqlExtension::Vastbase ||
+                              ext == SqlExtension::HighGo || ext == SqlExtension::IvorySql;
+  if (!oracleFamily && !pgOracleCompat) return;
   const bool subpartition = at("SUBPARTITION");
   if (!at("PARTITION") && !subpartition) return;
   const bool forClause = at("FOR", 1);
@@ -346,7 +350,7 @@ void Parser::mysqlPartitionDefinitions(std::vector<PartitionDefinition<NamePart>
 }
 
 bool Parser::mysqlPartitionAlter(ModelDdl &ddl, bool afterComma) {
-  if (context_.dialect != Dialect::MySQL) return false;
+  if (context_.dialect != Dialect::MySQL && context_.dialect != Dialect::OceanBase) return false;
   if (at("PARTITION") && at("BY", 1)) {
     if (afterComma) fail("PARTITION BY follows other ALTER TABLE actions without a comma");
     CstSpanGuard partGuard(*this, cst::SyntaxKind::PartitionClause, current().range.begin);

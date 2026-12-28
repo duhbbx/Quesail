@@ -495,6 +495,7 @@ protected:
   void queryOutputTail(ModelStatement & s) { if (hooks_.query.queryOutputTail) hooks_.query.queryOutputTail(*this, s); }
   virtual void queryTail(ModelStatement &s) { pagination(s); lockingRead(s); }
   bool tableAliasWithAS() const { return caps_.tableAliasWithAS; }
+  bool postgresOracleInlinePartitionAhead() const;
   virtual bool customAliasBoundary() const { return false; }
   void namedTableReference(ModelTable & t, bool allowWildcard, NameCompletionKind kind) { return hooks_.query.namedTableReference ? hooks_.query.namedTableReference(*this, t, allowWildcard, kind) : defaultNamedTableReference(t, allowWildcard, kind); }
   void defaultNamedTableReference(ModelTable & t, bool allowWildcard, NameCompletionKind kind);
@@ -617,6 +618,7 @@ private:
   std::optional<ModelOracleIndex::Option> oracleIndexOption(OracleIndexOperation, bool subpartition);
   void oraclePartitionSpec(ModelDdl &);
   bool oraclePartitionAlter(ModelDdl &);
+  bool oraclePartitionTableAlter(ModelStatement &, ModelDdl &);
   OraclePartitionBound oraclePartitionDatum(bool maximumAllowed);
   std::vector<OraclePartitionBound> oraclePartitionTuple(bool maximumAllowed);
   std::vector<std::vector<OraclePartitionBound>> oraclePartitionListValues(bool grouped, std::size_t keyWidth = 1);
@@ -650,6 +652,7 @@ private:
   ModelStatement defaultRefreshMaterializedView();
   ModelStatement postgresExtensionStatement();
   void postgresPartitionLink(ModelDdl &, bool creating);
+  bool postgresPartitionSplitMerge(ModelStatement &, ModelDdl &);
   PgPartitionBounds postgresPartitionBounds();
   bool postgresTableControl(const ModelDdl &, BasicAlterAction<std::string, std::vector<std::string>> &);
   void postgresMoveAllTables(ModelDdl &);

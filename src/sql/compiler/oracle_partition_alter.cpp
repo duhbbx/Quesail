@@ -1,4 +1,5 @@
 #include "oracle_partition.hpp"
+#include "dialect_ast_parser.hpp"
 #include "parser.hpp"
 #include <algorithm>
 #include <charconv>
@@ -331,5 +332,38 @@ void validateOraclePartitionOperation(Compilation &c, const ModelStatement &stat
     for (const auto &values : part.bounds) validateTuple(values, part.rangeUpperBound);
   for (const auto &values : operation.splitValues)
     validateTuple(values, operation.splitKind == OraclePartitionSplitKind::At);
+}
+
+bool Parser::oraclePartitionTableAlter(ModelStatement &s, ModelDdl &d) {
+  const bool rowMovement = (at("ENABLE") || at("DISABLE")) && at("ROW", 1) && at("MOVEMENT", 2);
+  const bool setInterval = at("SET") && at("INTERVAL", 1) && at("(", 2);
+  const bool setStoreIn = at("SET") && at("STORE", 1) && at("IN", 2) && at("(", 3);
+  if (!rowMovement && !setInterval && !setStoreIn) return false;
+  {
+    auto cp = makeCheckpoint();
+    if (rowMovement) {
+      take();
+      take();
+      take();
+      if (!at(";") && current().kind != TokenKind::End)
+        fail("unexpected trailing token after ROW MOVEMENT");
+    } else if (setInterval) {
+      take();
+      take();
+      expect("(");
+      if (!at(")")) {
+        const auto expr = expression();
+        requireScalar(expr);
+      }
+      expect(")");
+    } else {
+      take();
+      take();
+      (void)oraclePartitionTablespaces();
+    }
+    cp.restore();
+  }
+  DialectAstParser::parseAlterDialectDdl(*this, s, d);
+  return true;
 }
 } // namespace quesail::sql::compiler

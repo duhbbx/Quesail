@@ -16,6 +16,7 @@ std::string_view oraclePartitionMethodName(Method method) {
   case Method::List: return "LIST";
   case Method::Hash: return "HASH";
   case Method::System: return "SYSTEM";
+  case Method::Reference: return "REFERENCE";
   case Method::Unpartitioned: return {};
   }
   return {};
@@ -28,7 +29,10 @@ OraclePartitionKey<NamePart> Parser::oraclePartitionKey(const ModelDdl &ddl, boo
   expect("BY");
   if (completionNameAhead()) {
     nameCompletionProbe_->keywords = {"RANGE", "LIST", "HASH"};
-    if (!subpartition && context_.options.oracleAtLeast(11)) nameCompletionProbe_->keywords.emplace_back("SYSTEM");
+    if (!subpartition && context_.options.oracleAtLeast(11)) {
+      nameCompletionProbe_->keywords.emplace_back("SYSTEM");
+      nameCompletionProbe_->keywords.emplace_back("REFERENCE");
+    }
   }
   if (eat("RANGE")) key.method = Method::Range;
   else if (eat("LIST")) key.method = Method::List;
@@ -37,8 +41,15 @@ OraclePartitionKey<NamePart> Parser::oraclePartitionKey(const ModelDdl &ddl, boo
     if (!context_.options.oracleAtLeast(11))
       fail("system partitioning requires Oracle 11g or later", DiagnosticCode::UnsupportedVersion);
     key.method = Method::System;
+  } else if (!subpartition && eat("REFERENCE")) {
+    if (!context_.options.oracleAtLeast(11))
+      fail("reference partitioning requires Oracle 11g or later", DiagnosticCode::UnsupportedVersion);
+    key.method = Method::Reference;
+    expect("(");
+    key.columns.push_back(namePart());
+    expect(")");
   } else fail("expected an Oracle partition method");
-  if (key.method != Method::System) {
+  if (key.method != Method::System && key.method != Method::Reference) {
     expect("(");
     do {
       syntaxNode();
@@ -306,7 +317,7 @@ void Parser::oraclePartitionSpec(ModelDdl &ddl) {
       }
     } while (eat(","));
     expect(")");
-  } else if (method != Method::System)
+  } else if (method != Method::System && method != Method::Reference)
     fail("expected Oracle partition definitions or a partition count");
   if (at("ENABLE") || at("DISABLE")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
@@ -344,8 +355,8 @@ void validateOraclePartition(Compilation &c, const ModelStatement &statement) {
     c.report(DiagnosticCode::InvalidQueryShape, range, std::move(description));
   };
   if (ddl.temporary) report(partition.origin, "temporary Oracle tables cannot be partitioned");
-  if (statement.source && partition.key.method == Method::System)
-    report(partition.origin, "Oracle system partitioning cannot be used with CREATE TABLE AS SELECT");
+  if (statement.source && (partition.key.method == Method::System || partition.key.method == Method::Reference))
+    report(partition.origin, "Oracle system or reference partitioning cannot be used with CREATE TABLE AS SELECT");
   std::unordered_map<std::string_view, const decltype(ddl.definitions)::value_type *> columns;
   for (const auto &column : ddl.definitions) {
     columns.emplace(column.name, &column);
@@ -381,7 +392,7 @@ void validateOraclePartition(Compilation &c, const ModelStatement &statement) {
       }
     }
   };
-  checkKey(partition.key, partition.interval != 0);
+  if (partition.key.method != Method::Reference) checkKey(partition.key, partition.interval != 0);
   if (partition.subpartitionKey) checkKey(*partition.subpartitionKey, false);
   const auto checkBound = [&](const OraclePartitionBound &bound, bool range, bool interval) {
     if (bound.maximum) {

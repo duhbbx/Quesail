@@ -337,6 +337,164 @@ int main() {
     checkOraReject("oracle rejects bare temporary table", "CREATE TEMPORARY TABLE tmp_a (id INT);");
   }
 
+  // 16. Cross-dialect relational partitioning wave
+  {
+    const auto checkOk = [&](const char *label, sql::Dialect dialect, const std::string &sqlText,
+                             sql::LanguageOptions opts = {}) {
+      auto res = sql::compile(dialect, sqlText, opts);
+      if (!res->ok()) fail(label, "compile failed:" + formatDiagnostics(res->diagnostics));
+      return res;
+    };
+    const auto checkFail = [&](const char *label, sql::Dialect dialect, const std::string &sqlText,
+                               sql::LanguageOptions opts = {}) {
+      auto res = sql::compile(dialect, sqlText, opts);
+      if (res->ok()) fail(label, "expected failure but succeeded");
+    };
+
+    // 16a. OceanBase (MySQL mode) full MySQL-compatible partitioning
+    checkOk("oceanbase mysql range partition", sql::Dialect::OceanBase,
+            "CREATE TABLE ob_r (id INT, dt INT) PARTITION BY RANGE(dt) ("
+            "  PARTITION p0 VALUES LESS THAN (2024), "
+            "  PARTITION p1 VALUES LESS THAN (MAXVALUE));");
+    checkOk("oceanbase mysql range columns + subpartition", sql::Dialect::OceanBase,
+            "CREATE TABLE ob_rc (id INT, dt DATE) "
+            "PARTITION BY RANGE COLUMNS(dt) SUBPARTITION BY HASH(id) SUBPARTITIONS 4 ("
+            "  PARTITION p0 VALUES LESS THAN ('2024-01-01'), "
+            "  PARTITION p1 VALUES LESS THAN (MAXVALUE));");
+    checkOk("oceanbase mysql list columns", sql::Dialect::OceanBase,
+            "CREATE TABLE ob_lc (id INT, region VARCHAR(16)) "
+            "PARTITION BY LIST COLUMNS(region) ("
+            "  PARTITION p_a VALUES IN ('BJ', 'SH'), "
+            "  PARTITION p_b VALUES IN ('GZ'));");
+    checkOk("oceanbase mysql select partition", sql::Dialect::OceanBase,
+            "SELECT * FROM ob_r PARTITION (p1);");
+    checkOk("oceanbase mysql alter add partition", sql::Dialect::OceanBase,
+            "ALTER TABLE ob_r ADD PARTITION (PARTITION p2 VALUES LESS THAN (2026));");
+    checkOk("oceanbase mysql alter drop partition", sql::Dialect::OceanBase,
+            "ALTER TABLE ob_r DROP PARTITION p0;");
+    checkOk("oceanbase mysql alter truncate partition", sql::Dialect::OceanBase,
+            "ALTER TABLE ob_r TRUNCATE PARTITION p1;");
+    checkOk("oceanbase mysql alter reorganize partition", sql::Dialect::OceanBase,
+            "ALTER TABLE ob_r REORGANIZE PARTITION p1 INTO ("
+            "  PARTITION p1a VALUES LESS THAN (2025), "
+            "  PARTITION p1b VALUES LESS THAN (MAXVALUE));");
+    checkOk("oceanbase mysql alter coalesce partition", sql::Dialect::OceanBase,
+            "ALTER TABLE ob_r COALESCE PARTITION 2;");
+    checkOk("oceanbase mysql alter remove partitioning", sql::Dialect::OceanBase,
+            "ALTER TABLE ob_r REMOVE PARTITIONING;");
+
+    // 16b. PostgreSQL 17+ SPLIT PARTITION & MERGE PARTITIONS
+    sql::LanguageOptions pg17, pg16;
+    pg17.postgresMajor = 17;
+    pg16.postgresMajor = 16;
+    const std::string pgSplit =
+        "ALTER TABLE orders SPLIT PARTITION p_2024 INTO ("
+        "  PARTITION p_2024_h1 FOR VALUES FROM ('2024-01-01') TO ('2024-07-01'), "
+        "  PARTITION p_2024_h2 FOR VALUES FROM ('2024-07-01') TO ('2025-01-01'));";
+    const std::string pgMerge =
+        "ALTER TABLE orders MERGE PARTITIONS (p_2024_h1, p_2024_h2) INTO p_2024;";
+    checkOk("pg17 split partition", sql::Dialect::PostgreSQL, pgSplit, pg17);
+    checkOk("pg17 merge partitions", sql::Dialect::PostgreSQL, pgMerge, pg17);
+    checkFail("pg16 rejects split partition", sql::Dialect::PostgreSQL, pgSplit, pg16);
+    checkFail("pg16 rejects merge partitions", sql::Dialect::PostgreSQL, pgMerge, pg16);
+    checkFail("pg17 rejects single-target split", sql::Dialect::PostgreSQL,
+              "ALTER TABLE orders SPLIT PARTITION p_2024 INTO ("
+              "  PARTITION p_only FOR VALUES FROM ('2024-01-01') TO ('2025-01-01'));", pg17);
+    checkFail("pg17 rejects single-source merge", sql::Dialect::PostgreSQL,
+              "ALTER TABLE orders MERGE PARTITIONS (p_only) INTO p_2024;", pg17);
+
+    // 16c. PG-family domestic DBs: Oracle-style inline partition definitions & partition selection
+    const std::string pgInlineRange =
+        "CREATE TABLE t_pg_dom (id INT, dt DATE) "
+        "PARTITION BY RANGE(dt) ("
+        "  PARTITION p1 VALUES LESS THAN ('2024-01-01'), "
+        "  PARTITION p_max VALUES LESS THAN (MAXVALUE));";
+    const std::string pgInlineInterval =
+        "CREATE TABLE t_pg_dom_iv (id INT, dt DATE) "
+        "PARTITION BY RANGE(dt) INTERVAL('1 month') ("
+        "  PARTITION p1 VALUES LESS THAN ('2024-01-01'));";
+    for (const auto ext : {sql::SqlExtension::OpenGauss, sql::SqlExtension::Vastbase,
+                           sql::SqlExtension::HighGo, sql::SqlExtension::IvorySql}) {
+      sql::LanguageOptions domOpts;
+      domOpts.extension = ext;
+      checkOk("pg domestic inline range", sql::Dialect::PostgreSQL, pgInlineRange, domOpts);
+      checkOk("pg domestic inline interval", sql::Dialect::PostgreSQL, pgInlineInterval, domOpts);
+      checkOk("pg domestic select partition", sql::Dialect::PostgreSQL,
+              "SELECT * FROM t_pg_dom PARTITION (p1);", domOpts);
+      checkOk("pg domestic select partition for", sql::Dialect::PostgreSQL,
+              "SELECT * FROM t_pg_dom PARTITION FOR ('2024-02-01');", domOpts);
+    }
+    checkFail("plain pg rejects oracle-style inline VALUES LESS THAN",
+              sql::Dialect::PostgreSQL, pgInlineRange, pg17);
+
+    // 16d. Oracle family: PARTITION BY REFERENCE, ENABLE/DISABLE ROW MOVEMENT, SET INTERVAL/STORE IN, PARTITION selection
+    sql::LanguageOptions ora10, ora19;
+    ora10.oracleMajor = 10;
+    ora19.oracleMajor = 19;
+    const std::string refSql =
+        "CREATE TABLE child_t (id INT, parent_id INT NOT NULL, "
+        "CONSTRAINT fk_p FOREIGN KEY (parent_id) REFERENCES parent_t(id)) "
+        "PARTITION BY REFERENCE (fk_p);";
+    checkOk("oracle 19c partition by reference", sql::Dialect::Oracle, refSql, ora19);
+    checkOk("oracle 19c partition by reference explicit", sql::Dialect::Oracle,
+            "CREATE TABLE child_t2 (id INT, parent_id INT NOT NULL, "
+            "CONSTRAINT fk_p FOREIGN KEY (parent_id) REFERENCES parent_t(id)) "
+            "PARTITION BY REFERENCE (fk_p) (PARTITION p1 TABLESPACE ts1, PARTITION p2 TABLESPACE ts2);", ora19);
+    checkFail("oracle 10g rejects partition by reference", sql::Dialect::Oracle, refSql, ora10);
+    for (const auto ext : {sql::SqlExtension::None, sql::SqlExtension::Dameng,
+                           sql::SqlExtension::OceanBaseOracle}) {
+      sql::LanguageOptions oOpts;
+      oOpts.extension = ext;
+      if (ext == sql::SqlExtension::None) oOpts.oracleMajor = 19;
+      checkOk("oracle family enable row movement", sql::Dialect::Oracle,
+              "ALTER TABLE t ENABLE ROW MOVEMENT;", oOpts);
+      checkOk("oracle family disable row movement", sql::Dialect::Oracle,
+              "ALTER TABLE t DISABLE ROW MOVEMENT;", oOpts);
+      checkOk("oracle family set interval expr", sql::Dialect::Oracle,
+              "ALTER TABLE t SET INTERVAL (NUMTOYMINTERVAL(1, 'MONTH'));", oOpts);
+      checkOk("oracle family set interval off", sql::Dialect::Oracle,
+              "ALTER TABLE t SET INTERVAL ();", oOpts);
+      checkOk("oracle family set store in", sql::Dialect::Oracle,
+              "ALTER TABLE t SET STORE IN (ts1, ts2);", oOpts);
+    }
+    for (const auto ext : {sql::SqlExtension::Dameng, sql::SqlExtension::OceanBaseOracle,
+                           sql::SqlExtension::YashanDb, sql::SqlExtension::Oscar}) {
+      sql::LanguageOptions oOpts;
+      oOpts.extension = ext;
+      checkOk("oracle family select partition", sql::Dialect::Oracle,
+              "SELECT * FROM t PARTITION (p1);", oOpts);
+      checkOk("oracle family select subpartition", sql::Dialect::Oracle,
+              "SELECT * FROM t SUBPARTITION (sp1);", oOpts);
+    }
+
+    // 16e. SQL Server: CREATE INDEX ... ON partition_scheme(col) & TEXTIMAGE_ON
+    checkOk("sqlserver create clustered index on scheme", sql::Dialect::SQLServer,
+            "CREATE CLUSTERED INDEX CIX_Orders ON dbo.Orders (OrderID) ON PS_OrderID (OrderID);");
+    checkOk("sqlserver create filtered index on scheme", sql::Dialect::SQLServer,
+            "CREATE NONCLUSTERED INDEX IX_Orders ON dbo.Orders (OrderID) WHERE Amount > 0 ON PS_OrderID (OrderID);");
+    checkOk("sqlserver create table with textimage_on", sql::Dialect::SQLServer,
+            "CREATE TABLE dbo.Docs (id INT, body NVARCHAR(MAX)) ON PS_OrderID (id) TEXTIMAGE_ON [PRIMARY];");
+
+    // 16f. MariaDB: LIST DEFAULT & SYSTEM_TIME partitions
+    const std::string mariaListDef =
+        "CREATE TABLE t_m_list (id INT, region VARCHAR(16)) "
+        "PARTITION BY LIST COLUMNS(region) ("
+        "  PARTITION p_a VALUES IN ('a'), "
+        "  PARTITION p_def DEFAULT);";
+    const std::string mariaListValDef =
+        "CREATE TABLE t_m_list2 (id INT, region VARCHAR(16)) "
+        "PARTITION BY LIST COLUMNS(region) ("
+        "  PARTITION p_a VALUES IN ('a'), "
+        "  PARTITION p_def VALUES IN (DEFAULT));";
+    checkOk("mariadb list partition default", sql::Dialect::MariaDB, mariaListDef);
+    checkOk("mariadb list partition values in default", sql::Dialect::MariaDB, mariaListValDef);
+    checkOk("mariadb system_time partition", sql::Dialect::MariaDB,
+            "CREATE TABLE t_ver (id INT) WITH SYSTEM VERSIONING "
+            "PARTITION BY SYSTEM_TIME INTERVAL 1 MONTH ("
+            "  PARTITION p0 HISTORY, PARTITION p_cur CURRENT);");
+    checkFail("mysql rejects values in default", sql::Dialect::MySQL, mariaListValDef);
+  }
+
   if (failures > 0) {
     std::cerr << failures << " check(s) failed\n";
     return EXIT_FAILURE;
