@@ -266,8 +266,16 @@ public:
     }
     bool insertSnippetWithPlaceholders(const QString &rawSnippet);
     bool advanceSnippetTabStop();
-    // Multi-cursor editing (Cmd+D / Esc) & local symbol linked editing
+    // Multi-cursor editing (Cmd+D / Cmd+Shift+L / Alt+Click / Esc) & local symbol linked editing
     bool selectNextOccurrence();
+    bool selectAllOccurrences();
+    bool addCursorAbove();
+    bool addCursorBelow();
+    bool toggleCursorAtViewportPos(const QPoint &viewportPos);
+    bool handleMultiCursorMousePress(const QMouseEvent *event);
+    bool handleMultiCursorShortcut(QKeyEvent *event);
+    bool isMultiCursorShortcut(const QKeyEvent *event) const;
+    bool wrapMultiCursorSelections(QChar openChar, QChar closeChar);
     bool startLinkedEditingAtCursor();
     void clearMultiCursors();
     bool hasMultiCursors() const { return !multiCursors_.isEmpty(); }
@@ -292,6 +300,7 @@ signals:
     void sourceDocumentReplaced();
     void diagnosticsChanged();
     void diagnosticStatusChanged(const QString&);
+    void multiCursorCountChanged(int count);
     void insertPairHintChanged(const QString&);
     void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign,
                                    const QString& kind);

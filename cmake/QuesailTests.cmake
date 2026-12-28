@@ -89,6 +89,8 @@ quesail_add_core_test(quesail-data-staging-sql-tests quesail-data-staging-sql SO
 quesail_add_desktop_test(quesail-grid-enhancements-tests quesail-grid-enhancements SOURCES tests/grid_enhancements_test.cpp PCH)
 quesail_add_core_test(quesail-local-history-tests quesail-local-history SOURCES tests/local_history_store_test.cpp)
 quesail_add_core_test(quesail-sql-live-templates-tests quesail-sql-live-templates SOURCES tests/sql_live_templates_test.cpp)
+quesail_add_core_test(quesail-sql-param-template-tests quesail-sql-param-template SOURCES tests/sql_param_template_test.cpp)
+quesail_add_core_test(quesail-result-pivot-tests quesail-result-pivot SOURCES tests/result_pivot_test.cpp)
 quesail_add_desktop_test(quesail-wave2-desktop-ux-tests quesail-wave2-desktop-ux SOURCES tests/wave2_desktop_ux_test.cpp PCH)
 quesail_add_core_test(quesail-visual-query-builder-tests quesail-visual-query-builder SOURCES tests/visual_query_builder_test.cpp)
 quesail_add_core_test(quesail-sql-folding-dashboard-tests quesail-sql-folding-dashboard SOURCES tests/sql_folding_dashboard_test.cpp)

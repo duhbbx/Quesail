@@ -84,6 +84,7 @@ set(quesail_core_sources
     src/core/query_data_source.cpp
     src/core/query_history.cpp
     src/core/query_parameters.cpp
+    src/core/sql_param_template.cpp
     src/core/query_plan.cpp
     src/core/query_safety.cpp
     src/core/read_only_guard.cpp
@@ -91,6 +92,7 @@ set(quesail_core_sources
     src/core/query_snippets.cpp
     src/core/result_export.cpp
     src/core/result_filter.cpp
+    src/core/result_pivot.cpp
     src/core/script_document.cpp
     src/core/sql_editor_helpers.cpp
     src/core/sql_file_task.cpp

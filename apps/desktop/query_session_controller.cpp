@@ -8,6 +8,8 @@
 #include "connection_controller.hpp"
 #include "query_pane.hpp"
 #include "query_parameter_dialog.hpp"
+#include "grid_fk_peek.hpp"
+#include "quesail/sql_param_template.hpp"
 #include "quesail/operation_timing.hpp"
 #include "query_pane_cql_bar.hpp"
 #include "quesail/query_service.hpp"
@@ -219,9 +221,49 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
         source = {document, document->revision(), documentStart, int(sql.size())};
     }
     const auto* profile = profileFor(pane.profileId);
+    const QPointer<QueryPane> fkPane(&pane);
+    quesail::ui::installQueryPaneFkPeekBackend(&pane, {
+        [this, fkPane]() -> std::optional<quesail::ConnectionProfile> {
+            if (!fkPane) return std::nullopt;
+            if (const auto *p = profileFor(fkPane->profileId)) return *p;
+            return std::nullopt;
+        },
+        [this, fkPane](const quesail::FkJumpTarget &target, const QVariant &val,
+                       quesail::ui::FkInlinePreviewPopup::FetchDoneCallback done) {
+            if (!fkPane) { if (done) done({}, {}); return; }
+            const auto *p = profileFor(fkPane->profileId);
+            if (!p) { if (done) done({}, {}); return; }
+            quesail::CatalogNode dest;
+            dest.kind = QStringLiteral("table");
+            dest.database = fkPane->database;
+            dest.schema = target.targetSchema.isEmpty() ? fkPane->schema : target.targetSchema;
+            dest.name = dest.object = dest.key = target.targetTable;
+            quesail::DataPageRequest req;
+            req.node = dest;
+            req.pageSize = 1;
+            req.filters = {{target.targetColumn, quesail::DataFilter::Equal, val.toString()}};
+            const QString rid = QStringLiteral("qfk-peek-%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+            auto conn = std::make_shared<QMetaObject::Connection>();
+            *conn = connect(&service_, &quesail::QueryService::dataPageCompleted, fkPane,
+                            [rid, conn, done = std::move(done)](const QString &id, const quesail::DataPageResult &res) {
+                                if (id != rid) return;
+                                QObject::disconnect(*conn);
+                                if (done) done(res.result, res.error);
+                            });
+            if (!service_.dataPage(*p, req, rid)) {
+                QObject::disconnect(*conn);
+                if (done) done({}, {});
+            }
+        },
+        [fkPane](const quesail::FkJumpTarget &target, const QVariant &) {
+            if (fkPane && fkPane->editor)
+                emit fkPane->editor->objectNavigationRequested(target.targetSchema, target.targetTable, false, QStringLiteral("table"));
+        },
+    });
     const bool templates = profile && quesail::mayHaveQueryTemplates(profile->driver, sql);
+    const bool hasTplParams = profile && quesail::hasTemplateSqlParameters(sql);
     if (!profile || (mode == Mode::Analyze && !templates) || action != quesail::TransactionAction::None ||
-        (!templates && !quesail::mayHaveQueryParameters(profile->driver, sql)) || workspace_.closingTabs() ||
+        (!templates && !hasTplParams && !quesail::mayHaveQueryParameters(profile->driver, sql)) || workspace_.closingTabs() ||
         pane.property("closingWorkspace").toBool() || service_.operationBusy()) {
         dispatch(pane, sql, mode, action, source);
         return;
@@ -276,6 +318,8 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
                 return;
             }
             QVector<quesail::BoundQueryStatement> bindings;
+            QString finalSql = sql;
+            QueryMessageSource finalSource = source;
             if (!plan.parameters.isEmpty()) {
                 if (mode == Mode::Explain && plan.statements.size() != 1) {
                     emit errorOccurred("无法查看执行计划", "请选择一条语句再查看执行计划");
@@ -296,8 +340,23 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
                     emit errorOccurred("无法绑定 SQL 参数", QString::fromUtf8(failure.what()));
                     return;
                 }
+            } else if (quesail::hasTemplateSqlParameters(sql)) {
+                const auto tplParams = quesail::scanTemplateSqlParameters(sql);
+                if (!tplParams.isEmpty()) {
+                    const auto tplRes = quesail::ui::promptTemplateSqlParameters(owner_, kind, sql, tplParams);
+                    if (!tplRes) {
+                        emit statusChanged("已取消 SQL 执行");
+                        return;
+                    }
+                    if (!valid()) {
+                        emit statusChanged("查询上下文已变化，请重新运行");
+                        return;
+                    }
+                    finalSql = tplRes->renderedSql;
+                    finalSource = {};
+                }
             }
-            dispatch(*guarded, sql, mode, action, source, std::move(bindings));
+            dispatch(*guarded, finalSql, mode, action, finalSource, std::move(bindings));
         }, Qt::QueuedConnection);
     }));
 }

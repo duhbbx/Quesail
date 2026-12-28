@@ -1,7 +1,9 @@
 #include "query_pane.hpp"
 #include "data_pane.hpp"
 #include "grid_column_freeze.hpp"
+#include "grid_fk_peek.hpp"
 #include "grid_selection_stats.hpp"
+#include "result_pivot_dialog.hpp"
 #include "read_only_guard_dialog.hpp"
 #include "result_diff_dialog.hpp"
 #include "message_dialog.hpp"
@@ -889,8 +891,70 @@ void QueryPane::hookGridSelection(QTableView *grid) {
         return;
     quesail::ui::ensureGridColumnFreeze(grid);
     quesail::ui::installSmartCellHoverPreview(grid);
-    if (auto *page = pageForGrid(grid); page && page->selectionSummary)
-        quesail::ui::installSelectionStatsCopyMenu(grid, page->selectionSummary, 50000);
+    if (auto *page = pageForGrid(grid)) {
+        if (page->selectionSummary)
+            quesail::ui::installSelectionStatsCopyMenu(grid, page->selectionSummary, 50000);
+        if (page->header && page->header->layout() &&
+            !page->header->findChild<QToolButton *>(QStringLiteral("queryResultPivot"))) {
+            auto *pivotBtn = new quesail::ui::Button(
+                quesail::trText(QStringLiteral("透视聚合")),
+                QStringLiteral("queryResultPivot"),
+                quesail::ui::QuickActionIcon::Bi,
+                page->header);
+            pivotBtn->setToolTip(quesail::trText(QStringLiteral("对当前结果集进行一键透视/分组聚合与图表分析")));
+            page->header->layout()->addWidget(pivotBtn);
+            connect(pivotBtn, &QToolButton::clicked, this, [this, p = QPointer<QueryResultPage>(page)] {
+                if (!p || !p->model)
+                    return;
+                const quesail::QueryResult snapshot = p->model->result();
+                if (snapshot.columns.isEmpty())
+                    return;
+                quesail::ui::openResultPivotDialog(
+                    this,
+                    snapshot,
+                    p->titleLabel ? p->titleLabel->text() : QString(),
+                    p->dataSource.has_value() ? p->dataSource->object : QString());
+            });
+        }
+        quesail::ui::GridFkPeekController::attach(grid, {
+            [this, p = QPointer<QueryResultPage>(page)](int col, const QVariant &val) -> std::optional<quesail::FkJumpTarget> {
+                if (!p || !p->model || col < 0 || col >= p->model->columnCount() || !editor)
+                    return std::nullopt;
+                const QString colName = p->model->headerData(col, Qt::Horizontal, Qt::UserRole).toString();
+                const QString tableHint = p->dataSource.has_value() ? p->dataSource->object : QString();
+                return quesail::ui::resolveQueryResultForeignKey(
+                    editor->compilerMetadataSnapshot(),
+                    database,
+                    schema,
+                    tableHint,
+                    p->statementSql,
+                    colName,
+                    val,
+                    resultExportDriver);
+            },
+            [this]() -> std::optional<quesail::ConnectionProfile> {
+                if (const auto b = quesail::ui::queryPaneFkPeekBackend(this); b && b->profileProvider)
+                    return b->profileProvider();
+                return std::nullopt;
+            },
+            [this](const quesail::FkJumpTarget &target, const QVariant &val,
+                   quesail::ui::FkInlinePreviewPopup::FetchDoneCallback done) {
+                if (const auto b = quesail::ui::queryPaneFkPeekBackend(this); b && b->fetchRow) {
+                    b->fetchRow(target, val, std::move(done));
+                    return;
+                }
+                if (done) done({}, {});
+            },
+            [this](const quesail::FkJumpTarget &t, const QVariant &val) {
+                if (const auto b = quesail::ui::queryPaneFkPeekBackend(this); b && b->openInNewTab) {
+                    b->openInNewTab(t, val);
+                    return;
+                }
+                if (editor)
+                    emit editor->objectNavigationRequested(t.targetSchema, t.targetTable, false, QStringLiteral("table"));
+            },
+        });
+    }
     auto *sel = grid->selectionModel();
     if (!sel || sel->property("_quesailSelectionHooked").toBool())
         return;

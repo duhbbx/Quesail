@@ -1790,13 +1790,9 @@ void SqlEditor::keyPressEvent(QKeyEvent *event) {
     QPlainTextEdit::keyPressEvent(event);
     return;
   }
-  if (!emacsKeybindings_ &&
-      event->key() == Qt::Key_D &&
-      event->modifiers() == Qt::ControlModifier) {
-    if (selectNextOccurrence()) {
-      event->accept();
-      return;
-    }
+  if (handleMultiCursorShortcut(event)) {
+    event->accept();
+    return;
   }
   if ((event->key() == Qt::Key_F2 && event->modifiers() == Qt::NoModifier) ||
       (event->key() == Qt::Key_F6 && event->modifiers() == Qt::ShiftModifier)) {
@@ -2595,16 +2591,15 @@ bool SqlEditor::eventFilter(QObject *watched, QEvent *event) {
       return true;
     }
     if (isManualSignatureShortcut(keyEvent) || isManualCompletionShortcut(keyEvent) ||
-        (!emacsKeybindings_ && keyEvent->key() == Qt::Key_D &&
-         keyEvent->modifiers() == Qt::ControlModifier)) {
+        isMultiCursorShortcut(keyEvent)) {
       event->accept();
       return true;
     }
   }
   if (watched == viewport() && event->type() == QEvent::MouseButtonPress) {
     const auto *mouseEvent = static_cast<QMouseEvent *>(event);
-    if (mouseEvent->button() == Qt::LeftButton && !multiCursors_.isEmpty())
-      clearMultiCursors();
+    if (handleMultiCursorMousePress(mouseEvent))
+      return true;
   }
   if (watched == sqlGutter() && isJsonContext()) {
     if (event->type() == QEvent::MouseButtonPress) {

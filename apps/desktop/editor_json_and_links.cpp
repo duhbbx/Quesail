@@ -49,10 +49,11 @@ private:
 void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool includeInsertHint) {
   if (!editor || !statusLabel)
     return;
-  // INSERT hints and background diagnostics arrive independently. Render both
-  // from one state so the newest diagnostic survives a cursor move.
+  // INSERT hints, multi-cursor count, and background diagnostics render from
+  // one state so the newest diagnostic survives a cursor move.
   struct Status {
     QString diagnostic, hint, detail;
+    int cursorCount = 1;
   };
   auto state = std::make_shared<Status>();
   state->diagnostic = editor->diagnosticStatus().isEmpty() ? statusLabel->text() : editor->diagnosticStatus();
@@ -61,7 +62,11 @@ void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool in
   auto updateStatus = [statusLabel, state] {
     const QString baseTooltip = quesail::trText(QStringLiteral("在本地检查 SQL。红色波浪线表示语法或对象错误，琥珀色表示警告。悬停可查看详情。元数据不完整时无法判断对象是否存在。"));
     const auto status = quesail::trText(state->diagnostic);
-    const auto full = state->hint.isEmpty() ? status : quesail::trText(state->hint);
+    auto full = state->hint.isEmpty() ? status : quesail::trText(state->hint);
+    if (state->cursorCount > 1) {
+      const QString mcPill = quesail::trText(QStringLiteral("%1 个光标")).arg(state->cursorCount);
+      full = full.isEmpty() ? mcPill : QStringLiteral("%1 · %2").arg(mcPill, full);
+    }
     statusLabel->setProperty("_fullStatusText", full);
     statusLabel->setText(statusLabel->fontMetrics().elidedText(full, Qt::ElideRight, statusLabel->maximumWidth()));
     QStringList lines;
@@ -91,6 +96,11 @@ void bindLiveSqlDiagnosticStatus(SqlEditor *editor, QLabel *statusLabel, bool in
     }
   };
   QObject::connect(editor, &SqlEditor::diagnosticsChanged, statusLabel, updateDetail);
+  QObject::connect(editor, &SqlEditor::multiCursorCountChanged, statusLabel,
+                   [state, updateStatus](int count) {
+                     state->cursorCount = count;
+                     updateStatus();
+                   });
   QObject::connect(editor, &SqlEditor::diagnosticStatusChanged, statusLabel,
                    [state, updateStatus](const QString &status) {
                      state->diagnostic = status;
@@ -127,6 +137,7 @@ void SqlEditor::clearMultiCursors() {
   multiCursors_.clear();
   updateEditorSelections();
   viewport()->update();
+  emit multiCursorCountChanged(1);
 }
 
 void SqlEditor::normalizeMultiCursors() {
@@ -227,6 +238,7 @@ bool SqlEditor::selectNextOccurrence() {
   multiCursors_.append(match);
   updateEditorSelections();
   viewport()->update();
+  emit multiCursorCountChanged(multiCursorCount());
   return true;
 }
 
@@ -265,6 +277,7 @@ bool SqlEditor::startLinkedEditingAtCursor() {
   normalizeMultiCursors();
   updateEditorSelections();
   viewport()->update();
+  emit multiCursorCountChanged(multiCursorCount());
   return true;
 }
 
@@ -409,6 +422,18 @@ bool SqlEditor::handleMultiCursorKey(QKeyEvent *event) {
   const QString text = event->text();
   if (!text.isEmpty() && !(mods & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
     const QChar first = text.at(0);
+    if (text.size() == 1) {
+      QChar closeCh;
+      if (first == QLatin1Char('\'')) closeCh = QLatin1Char('\'');
+      else if (first == QLatin1Char('"')) closeCh = QLatin1Char('"');
+      else if (first == QLatin1Char('`')) closeCh = QLatin1Char('`');
+      else if (first == QLatin1Char('(')) closeCh = QLatin1Char(')');
+      else if (first == QLatin1Char('[')) closeCh = QLatin1Char(']');
+      if (!closeCh.isNull() && wrapMultiCursorSelections(first, closeCh)) {
+        event->accept();
+        return true;
+      }
+    }
     if (first.isPrint() || text == QLatin1String(" ")) {
       applyMultiCursorEdit([&text](QTextCursor &c) { c.insertText(text); });
       event->accept();

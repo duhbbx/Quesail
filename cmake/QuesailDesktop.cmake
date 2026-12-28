@@ -66,6 +66,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/geo_preview_widget.cpp
     apps/desktop/chart_view_widget.cpp
     apps/desktop/editor.cpp
+    apps/desktop/editor_multicursor.cpp
     apps/desktop/editor_refactoring_actions.cpp
     apps/desktop/editor_json_and_links.cpp
     apps/desktop/editor_statement_gutter.cpp
@@ -86,6 +87,8 @@ set(quesail_desktop_editor_sources
     apps/desktop/query_history_pane.cpp
     apps/desktop/query_messages.cpp
     apps/desktop/query_parameter_dialog.cpp
+    apps/desktop/grid_fk_peek.cpp
+    apps/desktop/result_pivot_dialog.cpp
     apps/desktop/result_model.cpp
     apps/desktop/sql_ast_view.cpp
     apps/desktop/sql_conversion.cpp

@@ -5,7 +5,9 @@
 #include "data_pane.hpp"
 #include "data_staging_drawer.hpp"
 #include "grid_column_freeze.hpp"
+#include "grid_fk_peek.hpp"
 #include "grid_selection_stats.hpp"
+#include "result_pivot_dialog.hpp"
 #include "ui_motion.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
@@ -51,6 +53,73 @@ DataPaneEnhancements::DataPaneEnhancements(DataPane *pane,
     // 1. Normal grid column freeze + smart cell hover preview (timestamps / JWT / Base64 / GeoJSON/WKT)
     quesail::ui::ensureGridColumnFreeze(pane_->grid);
     quesail::ui::installSmartCellHoverPreview(pane_->grid);
+
+    // 1b. FK hover card + Cmd/Ctrl+Click peek with 15s LRU cache
+    quesail::ui::GridFkPeekController::attach(pane_->grid, {
+        [this](int col, const QVariant &val) -> std::optional<quesail::FkJumpTarget> {
+            if (!pane_ || !pane_->model || col < 0 || col >= int(pane_->model->schema.columns.size()))
+                return std::nullopt;
+            const QString colName = pane_->model->schema.columns.at(col).name;
+            const auto jumps = quesail::findOutgoingFkJumps(pane_->model->schema, colName, val, pane_->driver_);
+            return jumps.isEmpty() ? std::nullopt : std::optional<quesail::FkJumpTarget>(jumps.first());
+        },
+        [this]() -> std::optional<quesail::ConnectionProfile> {
+            return pane_ ? pane_->targetProfile() : std::nullopt;
+        },
+        [this](const quesail::FkJumpTarget &target, const QVariant &val,
+               quesail::ui::FkInlinePreviewPopup::FetchDoneCallback done) {
+            if (!pane_) {
+                if (done) done({}, {});
+                return;
+            }
+            const auto prof = pane_->targetProfile();
+            if (!prof) {
+                if (done) done({}, {});
+                return;
+            }
+            quesail::CatalogNode dest = pane_->tableNode();
+            dest.kind = QStringLiteral("table");
+            dest.schema = target.targetSchema.isEmpty() ? pane_->tableNode().schema : target.targetSchema;
+            dest.name = dest.object = dest.key = target.targetTable;
+            quesail::DataPageRequest req;
+            req.node = dest;
+            req.pageSize = 1;
+            req.filters = {{target.targetColumn, quesail::DataFilter::Equal, val.toString()}};
+            const QString rid = QStringLiteral("fk-peek-%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+            auto conn = std::make_shared<QMetaObject::Connection>();
+            *conn = connect(&pane_->service_, &quesail::QueryService::dataPageCompleted, pane_,
+                            [rid, conn, done = std::move(done)](const QString &id, const quesail::DataPageResult &res) {
+                                if (id != rid) return;
+                                QObject::disconnect(*conn);
+                                if (done) done(res.result, res.error);
+                            });
+            if (!pane_->service_.dataPage(*prof, req, rid)) {
+                QObject::disconnect(*conn);
+                if (done) done({}, {});
+            }
+        },
+        [this](const quesail::FkJumpTarget &t, const QVariant &val) {
+            if (pane_) emit pane_->foreignKeyJumpRequested(t, val);
+        },
+    });
+
+    // 1c. Quick Pivot / Group By button in footer
+    auto *pivotBtn = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("透视聚合")),
+        QStringLiteral("dataQuickPivot"),
+        quesail::ui::QuickActionIcon::Bi,
+        pane_);
+    pivotBtn->setToolTip(quesail::trText(QStringLiteral("对当前缓存的数据行进行一键透视/分组聚合与图表分析")));
+    footerLayout->insertWidget(qMax(0, footerLayout->count() - 1), pivotBtn);
+    connect(pivotBtn, &QToolButton::clicked, this, [this] {
+        if (!pane_ || !pane_->model)
+            return;
+        quesail::ui::openResultPivotDialog(
+            pane_,
+            pane_->model->exportResult(),
+            pane_->tableNode().name,
+            pane_->tableNode().name);
+    });
 
     // 2. Selection stats label in footer with click-to-copy popup menu
     selectionStatsLabel_ = new QLabel(pane_);

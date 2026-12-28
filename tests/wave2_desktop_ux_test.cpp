@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "editor.hpp"
 #include "editor_live_template_session.hpp"
+#include "grid_fk_peek.hpp"
 #include "local_history_dialog.hpp"
+#include "result_pivot_dialog.hpp"
 #include "ui_motion.hpp"
 #include "workspace_split_controller.hpp"
 #include "workspace_tabs.hpp"
@@ -11,6 +14,8 @@
 #include <QLabel>
 #include <QPlainTextEdit>
 #include <QSplitter>
+#include <QStandardItemModel>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QtTest>
@@ -155,6 +160,64 @@ private slots:
         QTest::qWait(200);
         QVERIFY(left->isVisible());
         QVERIFY(left->width() >= 180);
+    }
+
+    void multiCursorSelectAllVerticalAndWrap() {
+        SqlEditor editor;
+        editor.setPlainText(QStringLiteral("SELECT id, name\nFROM users\nWHERE id = 1\nORDER BY id;"));
+        QTextCursor tc = editor.textCursor();
+        tc.setPosition(7);
+        tc.setPosition(9, QTextCursor::KeepAnchor); // "id"
+        editor.setTextCursor(tc);
+
+        QVERIFY(editor.selectAllOccurrences());
+        QCOMPARE(editor.multiCursorCount(), 3);
+        QVERIFY(editor.wrapMultiCursorSelections(QLatin1Char('"'), QLatin1Char('"')));
+        QCOMPARE(editor.toPlainText().count(QStringLiteral("\"id\"")), 3);
+
+        editor.clearMultiCursors();
+        QCOMPARE(editor.multiCursorCount(), 1);
+        QVERIFY(editor.addCursorBelow());
+        QCOMPARE(editor.multiCursorCount(), 2);
+        editor.clearMultiCursors();
+    }
+
+    void resultPivotDialogRendersAndExports() {
+        quesail::QueryResult qr;
+        qr.columns = QStringList{QStringLiteral("dept"), QStringLiteral("salary")};
+        qr.columnTypes = QStringList{QStringLiteral("TEXT"), QStringLiteral("DOUBLE")};
+        qr.rows = {
+            {QStringLiteral("eng"), 100.0},
+            {QStringLiteral("eng"), 150.0},
+            {QStringLiteral("sales"), 80.0},
+        };
+        quesail::ui::ResultPivotDialog dlg(qr, QStringLiteral("emp"), QStringLiteral("employees"));
+        const auto res = dlg.currentPivotResult();
+        QCOMPARE(res.groupCount, 2);
+        QVERIFY(res.equivalentSql.contains(QStringLiteral("GROUP BY dept")));
+    }
+
+    void gridFkPeekControllerResolvesAndCaches() {
+        auto meta = std::make_shared<quesail::MetadataSnapshot>();
+        meta->driver = quesail::DatabaseKind::SQLite;
+        quesail::MetadataObject obj;
+        obj.kind = QStringLiteral("table");
+        obj.name = QStringLiteral("orders");
+        quesail::MetadataForeignKey fk;
+        fk.name = QStringLiteral("fk_orders_customer");
+        fk.columns = QStringList{QStringLiteral("customer_id")};
+        fk.refTable = QStringLiteral("customers");
+        fk.refColumns = QStringList{QStringLiteral("id")};
+        obj.foreignKeys.append(fk);
+        meta->objects.append(obj);
+
+        const auto target = quesail::ui::resolveQueryResultForeignKey(
+            meta, QString(), QString(), QString(),
+            QStringLiteral("SELECT id, customer_id FROM orders"),
+            QStringLiteral("customer_id"), 42, quesail::DatabaseKind::SQLite);
+        QVERIFY(target.has_value());
+        QCOMPARE(target->targetTable, QStringLiteral("customers"));
+        QCOMPARE(target->targetColumn, QStringLiteral("id"));
     }
 };
 
