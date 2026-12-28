@@ -4330,6 +4330,7 @@
     "请选择可转换为文本的 Spanner 标量字段。": "Please select a Spanner scalar column that can be converted to text.",
     "请选择可重命名的用户对象并刷新目录。": "Please select a renamable user object and refresh the directory.",
     "请选择同一个分区内带有完整主键的不同记录。": "Please select distinct records with a complete primary key within the same partition.",
+    "请选择同一目录的 1–128 个对象": "Please select 1–128 objects from the same directory",
     "请选择同一目录的 2–128 个对象": "Please select 2–128 objects from the same directory",
     "请选择完整的例程身份": "Please select a complete routine identity",
     "请选择完整的表和导出文件。": "Please select a complete table and export file.",

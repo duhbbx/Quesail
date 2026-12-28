@@ -4330,6 +4330,7 @@
     "请选择可转换为文本的 Spanner 标量字段。": "Seleccione una columna escalar de Spanner que se pueda convertir a texto.",
     "请选择可重命名的用户对象并刷新目录。": "Seleccione un objeto de usuario renombrable y actualice el directorio.",
     "请选择同一个分区内带有完整主键的不同记录。": "Seleccione registros distintos con una clave primaria completa dentro de la misma partición.",
+    "请选择同一目录的 1–128 个对象": "Seleccione 1–128 objetos del mismo directorio",
     "请选择同一目录的 2–128 个对象": "Seleccione 2–128 objetos del mismo directorio",
     "请选择完整的例程身份": "Seleccione una identidad de rutina completa",
     "请选择完整的表和导出文件。": "Seleccione una tabla y un archivo de exportación completos.",

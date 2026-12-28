@@ -760,6 +760,9 @@ private slots:
         CatalogNode column{"column","id",profile.database,"main","batch_a"};
         const auto renamed=changeCatalogObject(profile,column,CatalogObjectChange::Rename,token,"entry_id");
         QVERIFY2(renamed.applied,qPrintable(renamed.error));
+        QBuffer singleOut; QVERIFY(singleOut.open(QIODevice::WriteOnly)); writeCatalogBatchSql(profile,{a},{},singleOut,{token,{}});
+        QVERIFY(singleOut.data().contains("CREATE TABLE") && !singleOut.data().contains("batch_b"));
+        QVERIFY_EXCEPTION_THROWN(catalogBatchDropSql(profile,{a},false),std::runtime_error);
         QBuffer output;
         QVERIFY(output.open(QIODevice::WriteOnly));
         writeCatalogBatchSql(profile,{a,b},StatementTemplate::Select,output,{token,{}});

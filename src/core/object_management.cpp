@@ -652,8 +652,8 @@ QString renameSql(const ConnectionProfile& original, const CatalogNode& node, co
     }
 }
 
-void checkBatch(const QVector<CatalogNode>& nodes) {
-    if (nodes.size()<2 || nodes.size()>128) fail("请选择同一目录的 2–128 个对象");
+void checkBatch(const QVector<CatalogNode>& nodes, int minCount = 2) {
+    if (nodes.size()<minCount || nodes.size()>128) fail(minCount<=1 ? "请选择同一目录的 1–128 个对象" : "请选择同一目录的 2–128 个对象");
     const auto& first = nodes.front();
     QSet<QPair<QString,QString>> objects;
     for (const auto& node : nodes) {
@@ -3964,7 +3964,7 @@ QString readCatalogDdl(Database& db, const ConnectionProfile& original, const Ca
 
 void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
                           std::optional<StatementTemplate> statement, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
-    checkBatch(nodes);
+    checkBatch(nodes, 1);
     if (!supportsObjectBatchSql(profile.driver,nodes.front().kind,statement)) fail("此对象不支持所选 SQL 模板");
     if (task.cancel->load()) fail("已停止");
     auto db = connectDatabase(profile);
