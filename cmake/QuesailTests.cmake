@@ -747,6 +747,10 @@ quesail_add_desktop_test(quesail-update-dialog-tests quesail-update-dialog
     LIBS ${QUESAIL_QT}::Network
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-connection-copy-uri-tests quesail-connection-copy-uri
+    SOURCES tests/connection_copy_uri_test.cpp
+    TIMEOUT 60)
+
 # Driver integration tests
 quesail_add_core_test(quesail-postgres-tests quesail-postgres
     SOURCES tests/postgres_test.cpp

@@ -9,6 +9,7 @@
 #include "data_transfer_pane.hpp"
 #include "quesail/data_transfer.hpp"
 #include "query_snippet_controller.hpp"
+#include "connection_copy_menu.hpp"
 #include "connection_controller.hpp"
 #include "database_job.hpp"
 #include "navigation_pane.hpp"
@@ -103,7 +104,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::GenerateSql:
   case A::MongoInsertDocument: return Icon::Query;
   case A::NewConnection: return Icon::Connection;
-  case A::ViewConnection: return Icon::Info;
+  case A::ViewConnection: return Icon::Info; case A::CopyConnectionInfo: return Icon::ConnectionLink;
   case A::Connect: return Icon::Plug;
   case A::Disconnect: return Icon::Disconnect;
   case A::CloseDatabase: return Icon::Close;
@@ -973,6 +974,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       menu.addAction("导出连接", connectionController_,
                      [this, id] { connectionController_->exportConnections(id); });
       break;
+    case A::CopyConnectionInfo: if (profile != profiles_.cend()) quesail::ui::appendConnectionCopyMenu(menu, *profile, quesail::localStorePath(dataDirectory_), this, [this](const QString &msg) { status_->setText(msg); }); break;
     case A::DuplicateConnection:
       menu.addAction("复制连接", this,
                      [this, id] { connectionController_->duplicate(id); })

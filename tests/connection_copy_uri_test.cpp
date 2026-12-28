@@ -1,0 +1,289 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "connection_copy_menu.hpp"
+#include "quesail/connection_uri_format.hpp"
+#include "quesail/node_actions.hpp"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QMenu>
+#include <QTest>
+
+class ConnectionCopyUriTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void formatsCommonDatabaseUrlsAndJdbcUrls() {
+        using namespace quesail;
+
+        // MySQL with special characters in password
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::MySQL;
+            p.host = QStringLiteral("db.example.com");
+            p.port = 3306;
+            p.database = QStringLiteral("app_db");
+            p.user = QStringLiteral("admin");
+            p.password = QStringLiteral("p@ss:w/rd#1%");
+            QCOMPARE(formatConnectionHostPort(p), QStringLiteral("db.example.com:3306"));
+            QCOMPARE(formatConnectionUrl(p, false), QStringLiteral("mysql://admin@db.example.com:3306/app_db"));
+            QCOMPARE(formatConnectionUrl(p, true), QStringLiteral("mysql://admin:p%40ss%3Aw%2Frd%231%25@db.example.com:3306/app_db"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false), QStringLiteral("jdbc:mysql://db.example.com:3306/app_db"));
+            QCOMPARE(formatConnectionJdbcUrl(p, true),
+                     QStringLiteral("jdbc:mysql://db.example.com:3306/app_db?user=admin&password=p%40ss%3Aw%2Frd%231%25"));
+        }
+
+        // MariaDB
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::MariaDB;
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 3307;
+            p.database = QStringLiteral("maria");
+            p.user = QStringLiteral("root");
+            QCOMPARE(formatConnectionUrl(p, false), QStringLiteral("mariadb://root@127.0.0.1:3307/maria"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false), QStringLiteral("jdbc:mariadb://127.0.0.1:3307/maria"));
+        }
+
+        // PostgreSQL with IPv6 host
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::PostgreSQL;
+            p.host = QStringLiteral("::1");
+            p.port = 5432;
+            p.database = QStringLiteral("postgres");
+            p.user = QStringLiteral("pg");
+            p.password = QStringLiteral("s3cr3t");
+            QCOMPARE(formatConnectionHostPort(p), QStringLiteral("[::1]:5432"));
+            QCOMPARE(formatConnectionUrl(p, false), QStringLiteral("postgresql://pg@[::1]:5432/postgres"));
+            QCOMPARE(formatConnectionUrl(p, true), QStringLiteral("postgresql://pg:s3cr3t@[::1]:5432/postgres"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false), QStringLiteral("jdbc:postgresql://[::1]:5432/postgres"));
+        }
+
+        // Apache Doris
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Doris;
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 9030;
+            p.database = QStringLiteral("demo_doris");
+            p.user = QStringLiteral("root");
+            QCOMPARE(formatConnectionUrl(p, false), QStringLiteral("mysql://root@127.0.0.1:9030/demo_doris"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false), QStringLiteral("jdbc:mysql://127.0.0.1:9030/demo_doris"));
+        }
+
+        // Oracle
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Oracle;
+            p.host = QStringLiteral("ora.local");
+            p.port = 1521;
+            p.database = QStringLiteral("ORCL");
+            p.user = QStringLiteral("hr");
+            p.password = QStringLiteral("pw");
+            p.tls = false;
+            QCOMPARE(formatConnectionUrl(p, false), QStringLiteral("oracle://hr@ora.local:1521/ORCL"));
+            QVERIFY(formatConnectionJdbcUrl(p, false).startsWith(QStringLiteral("jdbc:oracle:thin:@(DESCRIPTION=")));
+            QVERIFY(formatConnectionJdbcUrl(p, false).contains(QStringLiteral("(HOST=ora.local)(PORT=1521)")));
+            QVERIFY(formatConnectionJdbcUrl(p, false).contains(QStringLiteral("(SERVICE_NAME=ORCL)")));
+            QVERIFY(formatConnectionJdbcUrl(p, true).startsWith(QStringLiteral("jdbc:oracle:thin:hr/pw@(DESCRIPTION=")));
+        }
+
+        // SQL Server
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::SQLServer;
+            p.host = QStringLiteral("mssql.local");
+            p.port = 1433;
+            p.database = QStringLiteral("sales");
+            p.user = QStringLiteral("sa");
+            p.password = QStringLiteral("Strong!1");
+            QCOMPARE(formatConnectionUrl(p, false), QStringLiteral("sqlserver://sa@mssql.local:1433/sales"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false), QStringLiteral("jdbc:sqlserver://mssql.local:1433;databaseName=sales"));
+            QCOMPARE(formatConnectionJdbcUrl(p, true),
+                     QStringLiteral("jdbc:sqlserver://mssql.local:1433;databaseName=sales;user=sa;password=Strong!1"));
+        }
+
+        // Dameng, ClickHouse, Trino
+        {
+            ConnectionProfile dm;
+            dm.driver = DatabaseKind::Dameng;
+            dm.host = QStringLiteral("10.0.0.1");
+            dm.port = 5236;
+            dm.user = QStringLiteral("SYSDBA");
+            QCOMPARE(formatConnectionJdbcUrl(dm, false), QStringLiteral("jdbc:dm://10.0.0.1:5236"));
+
+            ConnectionProfile ch;
+            ch.driver = DatabaseKind::ClickHouse;
+            ch.host = QStringLiteral("ch.local");
+            ch.port = 8123;
+            ch.database = QStringLiteral("analytics");
+            ch.tls = false;
+            QCOMPARE(formatConnectionUrl(ch, false), QStringLiteral("clickhouse://ch.local:8123/analytics"));
+            QCOMPARE(formatConnectionJdbcUrl(ch, false), QStringLiteral("jdbc:clickhouse://ch.local:8123/analytics"));
+
+            ConnectionProfile trino;
+            trino.driver = DatabaseKind::Trino;
+            trino.host = QStringLiteral("trino.local");
+            trino.port = 8080;
+            trino.database = QStringLiteral("hive");
+            QCOMPARE(formatConnectionJdbcUrl(trino, false), QStringLiteral("jdbc:trino://trino.local:8080/hive"));
+        }
+
+        // SQLite & DuckDB (file-only: no host:port)
+        {
+            ConnectionProfile sq;
+            sq.driver = DatabaseKind::SQLite;
+            sq.database = QStringLiteral("/tmp/test.db");
+            QVERIFY(formatConnectionHostPort(sq).isEmpty());
+            QCOMPARE(formatConnectionUrl(sq, false), QStringLiteral("sqlite:////tmp/test.db"));
+            QCOMPARE(formatConnectionJdbcUrl(sq, false), QStringLiteral("jdbc:sqlite:/tmp/test.db"));
+
+            ConnectionProfile duck;
+            duck.driver = DatabaseKind::DuckDb;
+            duck.database = QStringLiteral(":memory:");
+            QVERIFY(formatConnectionHostPort(duck).isEmpty());
+            QCOMPARE(formatConnectionUrl(duck, false), QStringLiteral("duckdb:///:memory:"));
+            QCOMPARE(formatConnectionJdbcUrl(duck, false), QStringLiteral("jdbc:duckdb::memory:"));
+        }
+
+        // Redis, MongoDB, SSH (no JDBC)
+        {
+            ConnectionProfile redis;
+            redis.driver = DatabaseKind::Redis;
+            redis.host = QStringLiteral("127.0.0.1");
+            redis.port = 6379;
+            redis.database = QStringLiteral("2");
+            redis.password = QStringLiteral("pass");
+            redis.tls = false;
+            QVERIFY(!connectionSupportsJdbcUrl(redis));
+            QCOMPARE(formatConnectionUrl(redis, false), QStringLiteral("redis://127.0.0.1:6379/2"));
+            QCOMPARE(formatConnectionUrl(redis, true), QStringLiteral("redis://:pass@127.0.0.1:6379/2"));
+
+            ConnectionProfile mongo;
+            mongo.driver = DatabaseKind::MongoDb;
+            mongo.host = QStringLiteral("mongo.local");
+            mongo.port = 27017;
+            mongo.database = QStringLiteral("app");
+            mongo.mongoAuthDatabase = QStringLiteral("admin");
+            mongo.user = QStringLiteral("muser");
+            QVERIFY(!connectionSupportsJdbcUrl(mongo));
+            QCOMPARE(formatConnectionUrl(mongo, false),
+                     QStringLiteral("mongodb://muser@mongo.local:27017/app?authSource=admin"));
+
+            ConnectionProfile ssh;
+            ssh.driver = DatabaseKind::Ssh;
+            ssh.host = QStringLiteral("bastion.local");
+            ssh.port = 22;
+            ssh.user = QStringLiteral("ops");
+            QVERIFY(!connectionSupportsJdbcUrl(ssh));
+            QCOMPARE(formatConnectionUrl(ssh, false), QStringLiteral("ssh://ops@bastion.local:22"));
+        }
+
+        // Custom JDBC
+        {
+            ConnectionProfile custom;
+            custom.driver = DatabaseKind::CustomJdbc;
+            custom.host.clear();
+            custom.jdbcConnectionUrl = QStringLiteral("jdbc:customdb://srv:7777/main");
+            custom.user = QStringLiteral("u1");
+            custom.password = QStringLiteral("p1");
+            QCOMPARE(formatConnectionHostPort(custom), QStringLiteral("srv:7777"));
+            QCOMPARE(formatConnectionJdbcUrl(custom, false), QStringLiteral("jdbc:customdb://srv:7777/main"));
+            QCOMPARE(formatConnectionJdbcUrl(custom, true),
+                     QStringLiteral("jdbc:customdb://srv:7777/main?user=u1&password=p1"));
+        }
+    }
+
+    void connectionNodeActionsOnlyExposeCopyInfoOnConnections() {
+        using namespace quesail;
+        QVERIFY(baseNodeActions(QStringLiteral("connection"), false, DatabaseKind::MySQL)
+                    .contains(NodeAction::CopyConnectionInfo));
+        QVERIFY(baseNodeActions(QStringLiteral("connection"), true, DatabaseKind::Redis)
+                    .contains(NodeAction::CopyConnectionInfo));
+        QVERIFY(baseNodeActions(QStringLiteral("connection"), false, DatabaseKind::Ssh)
+                    .contains(NodeAction::CopyConnectionInfo));
+        QVERIFY(baseNodeActions(QStringLiteral("connection"), false, DatabaseKind::AmazonS3)
+                    .contains(NodeAction::CopyConnectionInfo));
+        QVERIFY(!baseNodeActions(QStringLiteral("database"), true, DatabaseKind::MySQL)
+                     .contains(NodeAction::CopyConnectionInfo));
+        QVERIFY(!baseNodeActions(QStringLiteral("table"), true, DatabaseKind::MySQL)
+                     .contains(NodeAction::CopyConnectionInfo));
+    }
+
+    void submenuMatchesExpectedItemsIconsAndClipboardBehavior() {
+        using namespace quesail;
+        ConnectionProfile mysql;
+        mysql.driver = DatabaseKind::MySQL;
+        mysql.host = QStringLiteral("127.0.0.1");
+        mysql.port = 3306;
+        mysql.database = QStringLiteral("shop");
+        mysql.user = QStringLiteral("root");
+        mysql.password = QStringLiteral("secret");
+        mysql.secretsLoaded = true;
+
+        QMenu root;
+        QString lastStatus;
+        auto *sub = quesail::ui::appendConnectionCopyMenu(
+            root, mysql, {}, &root, [&](const QString &msg) { lastStatus = msg; });
+        QVERIFY(sub != nullptr);
+        QCOMPARE(sub->objectName(), QStringLiteral("contextCopyConnectionInfo"));
+        QCOMPARE(sub->title(), QStringLiteral("复制连接信息"));
+        QVERIFY(!sub->icon().isNull());
+
+        const auto actions = sub->actions();
+        QCOMPARE(actions.size(), 6);
+        const QStringList expectedLabels{
+            QStringLiteral("连接 URL"),
+            QStringLiteral("连接 URL（含密码）"),
+            QStringLiteral("JDBC URL"),
+            QStringLiteral("JDBC URL（含账号密码）"),
+            QStringLiteral("主机:端口"),
+            QStringLiteral("密码（原文）"),
+        };
+        for (int i = 0; i < actions.size(); ++i) {
+            QCOMPARE(actions.at(i)->text(), expectedLabels.at(i));
+            QVERIFY(!actions.at(i)->icon().isNull());
+            QVERIFY(actions.at(i)->isEnabled());
+        }
+
+        actions.at(0)->trigger();
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("mysql://root@127.0.0.1:3306/shop"));
+        QCOMPARE(lastStatus, QStringLiteral("已复制连接 URL"));
+
+        actions.at(3)->trigger();
+        QCOMPARE(QApplication::clipboard()->text(),
+                 QStringLiteral("jdbc:mysql://127.0.0.1:3306/shop?user=root&password=secret"));
+
+        actions.at(4)->trigger();
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("127.0.0.1:3306"));
+
+        actions.at(5)->trigger();
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("secret"));
+
+        // Non-JDBC profile disables JDBC entries; file-only profile disables Host:Port.
+        ConnectionProfile redis;
+        redis.driver = DatabaseKind::Redis;
+        redis.host = QStringLiteral("127.0.0.1");
+        redis.port = 6379;
+        redis.credentialSource = CredentialSource::Passwordless;
+        QMenu redisRoot;
+        auto *redisSub = quesail::ui::appendConnectionCopyMenu(redisRoot, redis, {}, &redisRoot, {});
+        QVERIFY(!redisSub->actions().at(2)->isEnabled());
+        QVERIFY(!redisSub->actions().at(3)->isEnabled());
+        QVERIFY(redisSub->actions().at(4)->isEnabled());
+        QVERIFY(!redisSub->actions().at(5)->isEnabled());
+
+        ConnectionProfile sqlite;
+        sqlite.driver = DatabaseKind::SQLite;
+        sqlite.database = QStringLiteral("/tmp/demo.sqlite");
+        QMenu sqliteRoot;
+        auto *sqliteSub = quesail::ui::appendConnectionCopyMenu(sqliteRoot, sqlite, {}, &sqliteRoot, {});
+        QVERIFY(sqliteSub->actions().at(0)->isEnabled());
+        QVERIFY(sqliteSub->actions().at(2)->isEnabled());
+        QVERIFY(!sqliteSub->actions().at(4)->isEnabled());
+    }
+};
+
+QTEST_MAIN(ConnectionCopyUriTest)
+#include "connection_copy_uri_test.moc"

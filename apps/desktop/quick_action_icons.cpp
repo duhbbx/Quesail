@@ -98,7 +98,8 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::Dashboard, {"dashboard", Tone::Blue}},
     {Icon::MaximizePanel, {"scan", Tone::Slate}},
     {Icon::RestorePanel, {"restore-panel", Tone::Slate}},
-    {Icon::Type, {":/navigation-icons/type.png", Tone::Teal}}
+    {Icon::Type, {":/navigation-icons/type.png", Tone::Teal}},
+    {Icon::ConnectionLink, {"connection-link", Tone::Slate}}
 };
 
 struct Palette {
@@ -225,6 +226,38 @@ void drawRestorePanelArtwork(QPainter& painter, const QRectF& box, const QColor&
     corner(-1.0, 1.0);
     corner(1.0, 1.0);
 }
+
+void drawConnectionLinkArtwork(QPainter& painter, const QRectF& box, const QColor& stroke) {
+    const auto pt = [&box](qreal nx, qreal ny) {
+        return QPointF(box.left() + nx * box.width(), box.top() + ny * box.height());
+    };
+    const auto rc = [&box](qreal nx, qreal ny, qreal nw, qreal nh) {
+        return QRectF(box.left() + nx * box.width(), box.top() + ny * box.height(),
+                      nw * box.width(), nh * box.height());
+    };
+    const qreal penW = qMax<qreal>(1.8, qMin(box.width(), box.height()) * 0.085);
+    painter.setPen(QPen(stroke, penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.setBrush(Qt::NoBrush);
+
+    // Left open capsule: (9,17) -> (7,17) -> arc to (7,7) -> (9,7) in 24x24 space
+    QPainterPath left;
+    left.moveTo(pt(9.0 / 24.0, 17.0 / 24.0));
+    left.lineTo(pt(7.0 / 24.0, 17.0 / 24.0));
+    left.arcTo(rc(2.0 / 24.0, 7.0 / 24.0, 10.0 / 24.0, 10.0 / 24.0), 270.0, -180.0);
+    left.lineTo(pt(9.0 / 24.0, 7.0 / 24.0));
+    painter.drawPath(left);
+
+    // Right open capsule: (15,7) -> (17,7) -> arc to (17,17) -> (15,17) in 24x24 space
+    QPainterPath right;
+    right.moveTo(pt(15.0 / 24.0, 7.0 / 24.0));
+    right.lineTo(pt(17.0 / 24.0, 7.0 / 24.0));
+    right.arcTo(rc(12.0 / 24.0, 7.0 / 24.0, 10.0 / 24.0, 10.0 / 24.0), 90.0, -180.0);
+    right.lineTo(pt(15.0 / 24.0, 17.0 / 24.0));
+    painter.drawPath(right);
+
+    // Center horizontal bar connecting the two links
+    painter.drawLine(pt(8.0 / 24.0, 12.0 / 24.0), pt(16.0 / 24.0, 12.0 / 24.0));
+}
 } // namespace
 
 QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreground) {
@@ -244,7 +277,8 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
     const auto [path, tone] = glyph->second;
     const auto& palette = palettes[static_cast<int>(tone)];
     const QColor effectiveStroke = foreground.isValid() ? foreground : palette.stroke;
-    const bool customArtwork = (action == Icon::Transpose || action == Icon::Dashboard || action == Icon::RestorePanel);
+    const bool customArtwork = (action == Icon::Transpose || action == Icon::Dashboard ||
+                                action == Icon::RestorePanel || action == Icon::ConnectionLink);
     const auto symbol = customArtwork ? QPixmap{} : tintedGlyph(path, effectiveStroke);
     if (!customArtwork && symbol.isNull()) return {};
 
@@ -266,6 +300,8 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
             drawDashboardArtwork(painter, QRectF(area), effectiveStroke);
         else if (action == Icon::RestorePanel)
             drawRestorePanelArtwork(painter, QRectF(area), effectiveStroke);
+        else if (action == Icon::ConnectionLink)
+            drawConnectionLinkArtwork(painter, QRectF(area), effectiveStroke);
         else
             painter.drawPixmap(area, symbol);
         if (action == Icon::NewTable || action == Icon::EditTable) {

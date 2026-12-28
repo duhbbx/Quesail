@@ -247,6 +247,7 @@ set(quesail_desktop_library_sources
     apps/desktop/batch_object_controller.cpp
     apps/desktop/batch_rename_dialog.cpp
     apps/desktop/bulk_table_dialog.cpp
+    apps/desktop/connection_copy_menu.cpp
     apps/desktop/connection_controller.cpp
     apps/desktop/connection_dialog.cpp
     apps/desktop/local_database_create_panel.cpp

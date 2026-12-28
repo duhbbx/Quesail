@@ -20,6 +20,7 @@ set(quesail_core_sources
     src/core/catalog.cpp
     src/core/connection_archive.cpp
     src/core/connection_options.cpp
+    src/core/connection_uri_format.cpp
     src/core/credentials.cpp
     src/core/custom_jdbc_registry.cpp
     src/core/database.cpp
