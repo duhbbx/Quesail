@@ -120,6 +120,52 @@ if [[ -f "$universal_linux_arm" ]]; then
     --output "$stage/upload/Quesail-${BASE_VERSION}-Linux-aarch64-Full-OSS-Portable.tar.gz"
 fi
 
+glibc231_x64_portable="$stage/upload/Quesail-${BASE_VERSION}-Linux-glibc231-x86_64-Portable.tar.gz"
+if [[ -f "$glibc231_x64_portable" ]]; then
+  g231_x64_args=()
+  [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-x86_64.tar.gz" ]] && \
+    g231_x64_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-x86_64.tar.gz")
+  [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-glibc231-x86_64.tar.gz" ]] && \
+    g231_x64_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-glibc231-x86_64.tar.gz")
+  python3 scripts/bundle-offline-drivers.py assemble-full \
+    --platform linux \
+    --tier oss \
+    --portable "$glibc231_x64_portable" \
+    --drivers-dir "$stage/oss-drivers/components" \
+    "${g231_x64_args[@]}" \
+    --output "$stage/upload/Quesail-${BASE_VERSION}-Linux-glibc231-x86_64-Full-OSS-Portable.tar.gz"
+fi
+
+glibc231_arm_portable="$stage/upload/Quesail-${BASE_VERSION}-Linux-glibc231-aarch64-Portable.tar.gz"
+if [[ -f "$glibc231_arm_portable" ]]; then
+  g231_arm_args=()
+  [[ -f "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-arm64.tar.gz" ]] && \
+    g231_arm_args+=(--jre-tar "$stage/upload/Quesail-${BASE_VERSION}-JRE-linux-arm64.tar.gz")
+  [[ -f "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-glibc231-arm64.tar.gz" ]] && \
+    g231_arm_args+=(--redis-tar "$stage/upload/Quesail-${BASE_VERSION}-Driver-Redis-linux-glibc231-arm64.tar.gz")
+  python3 scripts/bundle-offline-drivers.py assemble-full \
+    --platform linux \
+    --tier oss \
+    --portable "$glibc231_arm_portable" \
+    --drivers-dir "$stage/oss-drivers/components" \
+    "${g231_arm_args[@]}" \
+    --output "$stage/upload/Quesail-${BASE_VERSION}-Linux-glibc231-aarch64-Full-OSS-Portable.tar.gz"
+fi
+
+for pair in \
+  "Linux-glibc231-amd64.deb:Kylin-V10-SP1-amd64.deb" \
+  "Linux-glibc231-arm64.deb:Kylin-V10-SP1-arm64.deb" \
+  "Linux-glibc231-x86_64-Portable.tar.gz:Kylin-V10-SP1-x86_64-Portable.tar.gz" \
+  "Linux-glibc231-aarch64-Portable.tar.gz:Kylin-V10-SP1-aarch64-Portable.tar.gz" \
+  "Linux-glibc231-x86_64-Full-OSS-Portable.tar.gz:Kylin-V10-SP1-x86_64-Full-OSS-Portable.tar.gz" \
+  "Linux-glibc231-aarch64-Full-OSS-Portable.tar.gz:Kylin-V10-SP1-aarch64-Full-OSS-Portable.tar.gz"; do
+  src_name="Quesail-${BASE_VERSION}-${pair%%:*}"
+  dst_name="Quesail-${BASE_VERSION}-${pair#*:}"
+  if [[ -f "$stage/upload/$src_name" && ! -e "$stage/upload/$dst_name" ]]; then
+    install -m 644 "$stage/upload/$src_name" "$stage/upload/$dst_name"
+  fi
+done
+
 python3 scripts/generate-release-manifest.py \
   --dir "$stage/upload" \
   --version "$VERSION" \

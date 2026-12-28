@@ -134,6 +134,7 @@ def build_download_matrix_markdown(
         ("**Debian 12 (Bookworm)**", ".deb", r"Quesail-{VER}-Debian-12-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-12-[^/]*-x86_64-Portable\.tar\.gz", "Native `.deb`"),
         ("**Debian 13 (Trixie)**", ".deb", r"Quesail-{VER}-Debian-13-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-13-[^/]*-x86_64-Portable\.tar\.gz", "Native `.deb`"),
         ("**RHEL / Rocky / AlmaLinux 9**", ".rpm", r"Quesail-{VER}-RockyLinux-9[^/]*-x86_64\.rpm", "Portable.tar.gz", r"Quesail-{VER}-rocky9-[^/]*-x86_64-Portable\.tar\.gz", "Low-glibc EL9 baseline (`sudo dnf install ./Quesail-*.rpm`)"),
+        ("**Kylin V10 SP1 / Ubuntu 20.04 / Debian 11** *(glibc >= 2.31)*", ".deb", r"Quesail-{VER}-Linux-glibc231-amd64\.deb", "Portable.tar.gz", r"Quesail-{VER}-Linux-glibc231-x86_64-Portable\.tar\.gz", "Self-contained Qt 5.15 (`glibc >= 2.31`); identical `Kylin-V10-SP1-amd64.deb` & `Kylin-V10-SP1-x86_64-Portable.tar.gz` assets also attached"),
         ("**Fedora**", ".rpm", r"Quesail-{VER}-Fedora-[^/]*-x86_64\.rpm", "Portable.tar.gz", r"Quesail-{VER}-fedora-[^/]*-x86_64-Portable\.tar\.gz", "Native `.rpm` (`sudo dnf install ./Quesail-*.rpm`)"),
         ("**Arch Linux / Manjaro**", ".pkg.tar.zst", r"quesail-{VER}-[^/]*-x86_64\.pkg\.tar\.zst", "Portable.tar.gz", r"Quesail-{VER}-archlinux-[^/]*-x86_64-Portable\.tar\.gz", "Native pacman package (`sudo pacman -U ./quesail-*.pkg.tar.zst`)"),
     ]
@@ -142,6 +143,7 @@ def build_download_matrix_markdown(
         ("**Ubuntu 24.04 LTS (ARM64)**", ".deb", r"Quesail-{VER}-Ubuntu-24\.04-arm64\.deb", "Portable.tar.gz", r"Quesail-{VER}-ubuntu-[^/]*-aarch64-Portable\.tar\.gz", "Native `arm64` `.deb` (`sudo apt install ./Quesail-*.deb`)"),
         ("**Debian 12 (Bookworm ARM64)**", ".deb", r"Quesail-{VER}-Debian-12-arm64\.deb", "Portable.tar.gz", r"Quesail-{VER}-debian-12-[^/]*-aarch64-Portable\.tar\.gz", "Native `arm64` `.deb`"),
         ("**RHEL / Rocky / AlmaLinux 9 (ARM64)**", ".rpm", r"Quesail-{VER}-RockyLinux-9[^/]*-aarch64\.rpm", "Portable.tar.gz", r"Quesail-{VER}-rocky9-[^/]*-aarch64-Portable\.tar\.gz", "Native `aarch64` `.rpm` (`sudo dnf install ./Quesail-*.rpm`)"),
+        ("**Kylin V10 SP1 / Ubuntu 20.04 / Debian 11 (ARM64)** *(glibc >= 2.31)*", ".deb", r"Quesail-{VER}-Linux-glibc231-arm64\.deb", "Portable.tar.gz", r"Quesail-{VER}-Linux-glibc231-aarch64-Portable\.tar\.gz", "Self-contained Qt 5.15 (`glibc >= 2.31`); identical `Kylin-V10-SP1-arm64.deb` & `Kylin-V10-SP1-aarch64-Portable.tar.gz` assets also attached"),
     ]
 
     lines = [
@@ -188,6 +190,8 @@ def build_download_matrix_markdown(
     win7_full_link = link("Win7-x64-Full-OSS-Portable.zip", r"Quesail-{VER}-Win7-x64-Full-OSS-Portable\.zip")
     linux_full_link = link("Linux-x86_64-Full-OSS-Portable.tar.gz", r"Quesail-{VER}-Linux-x86_64-Full-OSS-Portable\.tar\.gz")
     linux_arm64_full_link = link("Linux-aarch64-Full-OSS-Portable.tar.gz", r"Quesail-{VER}-Linux-aarch64-Full-OSS-Portable\.tar\.gz")
+    glibc231_x64_full_link = link("Linux-glibc231-x86_64-Full-OSS-Portable.tar.gz", r"Quesail-{VER}-Linux-glibc231-x86_64-Full-OSS-Portable\.tar\.gz")
+    glibc231_arm64_full_link = link("Linux-glibc231-aarch64-Full-OSS-Portable.tar.gz", r"Quesail-{VER}-Linux-glibc231-aarch64-Full-OSS-Portable\.tar\.gz")
     jre_links = " · ".join([
         link("macOS arm64", r"Quesail-{VER}-JRE-macos-arm64\.tar\.gz"),
         link("macOS x86_64", r"Quesail-{VER}-JRE-macos-x86_64\.tar\.gz"),
@@ -207,6 +211,8 @@ def build_download_matrix_markdown(
         f"| **Windows 7/8 (x64) Full-OSS Portable** | {win7_full_link} | Turnkey legacy Portable with bundled JRE 17 + Redis + all 10 OSS JDBC drivers |",
         f"| **Universal Linux (x86_64) Full-OSS Portable** | {linux_full_link} | Rocky 9 (`glibc >= 2.34`) turnkey Portable with bundled JRE + Redis + all 10 OSS JDBC drivers |",
         f"| **Universal Linux (aarch64) Full-OSS Portable** | {linux_arm64_full_link} | Rocky 9 ARM64 (`glibc >= 2.34`) turnkey Portable with bundled JRE + Redis + all 10 OSS JDBC drivers |",
+        f"| **Kylin V10 SP1 / Linux glibc 2.31 (x86_64) Full-OSS Portable** | {glibc231_x64_full_link} | Debian 11 Qt 5.15 (`glibc >= 2.31`) turnkey Portable with bundled JRE + Redis + all OSS JDBC drivers (also attached as `Kylin-V10-SP1-x86_64-Full-OSS-Portable.tar.gz`) |",
+        f"| **Kylin V10 SP1 / Linux glibc 2.31 (aarch64) Full-OSS Portable** | {glibc231_arm64_full_link} | Debian 11 ARM64 Qt 5.15 (`glibc >= 2.31`) turnkey Portable with bundled JRE + Redis + all OSS JDBC drivers (also attached as `Kylin-V10-SP1-aarch64-Full-OSS-Portable.tar.gz`) |",
         f"| **Standalone On-Demand JRE Runtimes** | {jre_links} | Optional Java runtime archives downloaded automatically by *Tools → Drivers & Runtime* for standard packages |",
         "",
         f"> Need vendor-licensed drivers (**Oracle**, **IBM DB2**, **Dameng**, **Kingbase**, **GaussDB**, **IRIS**) in air-gapped intranets? Run `python3 scripts/bundle-offline-drivers.py fetch --include-proprietary` on a networked machine (see [docs/offline-drivers.md](https://github.com/{repo}/blob/{tag}/docs/offline-drivers.md)).",

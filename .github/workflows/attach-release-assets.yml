@@ -93,6 +93,7 @@ jobs:
                 [[ "$artifact" == Quesail-fedora-x64 && "$filename" =~ ^Quesail-$vendor_version-Fedora-[0-9]+-x86_64[.]rpm$ ]] || exit 1 ;;
               "Quesail-$version-RockyLinux-"*.rpm)
                 [[ ( "$artifact" == Quesail-rocky9-x64 || "$artifact" == Quesail-rocky9-arm64 ) && "$filename" =~ ^Quesail-$vendor_version-RockyLinux-9([.][0-9]+)?-(x86_64|aarch64)[.]rpm$ ]] || exit 1 ;;
+              "Quesail-$version-Linux-glibc231-"*.deb|"Quesail-$version-Kylin-V10-SP1-"*.deb) ;;
               "Quesail-$version-"*.zip|"Quesail-$version-"*.pkg|"Quesail-$version-"*.exe|"Quesail-$version-"*.tar.gz|"Quesail-$version-"*.tar.gz.sha256|"quesail-$version-"*.pkg.tar.zst) ;;
               *) continue ;;
             esac

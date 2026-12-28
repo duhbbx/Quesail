@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
-target="${1:?Usage: build-linux.sh ubuntu|debian|debian12|archlinux|fedora|rocky9|uos|kylin}"
+target="${1:?Usage: build-linux.sh ubuntu|debian|debian12|archlinux|fedora|rocky9|glibc231|uos|kylin}"
 . /etc/os-release
 rpm_distro=""
 case "$target:$ID" in
   ubuntu:ubuntu|debian:debian|debian12:debian) generator=DEB ;;
+  glibc231:debian) generator=PORTABLE_DEB ;;
   archlinux:arch) generator=ARCH ;;
   fedora:fedora) generator=RPM; rpm_distro=Fedora ;;
   rocky9:rocky) generator=RPM; rpm_distro=RockyLinux ;;
@@ -77,6 +78,17 @@ elif [[ "$target" == ubuntu && "$arch" == aarch64 ]]; then
   python3 "$root/scripts/package-driver-components.py" "$build_dir" "$package_dir/components" linux-arm64
 fi
 label="$version-${target%12}-$version_tag-$arch"
+if [[ "$target" == glibc231 ]]; then
+  label="$version-Linux-glibc231-$arch"
+  if [[ -f "$build_dir/driver-runtime/redis/libquesail-hiredis.so" && -f "$build_dir/driver-runtime/redis/COPYING" ]]; then
+    mkdir -p "$package_dir/components"
+    comp_arch="$arch"
+    if [[ "$arch" == aarch64 ]]; then comp_arch=arm64; fi
+    redis_pkg="$package_dir/components/Quesail-$version-Driver-Redis-linux-glibc231-$comp_arch.tar.gz"
+    tar -czf "$redis_pkg" -C "$build_dir/driver-runtime/redis" libquesail-hiredis.so COPYING
+    (cd "$package_dir/components" && sha256sum "$(basename "$redis_pkg")" > "$(basename "$redis_pkg").sha256")
+  fi
+fi
 if [[ "${QUESAIL_RELEASE_BUILD:-false}" == true ]]; then
   case "$target" in
     uos) family=UOS ;;
@@ -101,6 +113,13 @@ if [[ "${QUESAIL_RELEASE_BUILD:-false}" == true ]]; then
   else
     [[ "$(rpm -qp --queryformat '%{VERSION}' "$package_dir/$installer")" == "$version" ]]
   fi
+elif [[ "$generator" == PORTABLE_DEB ]]; then
+  deb_arch="$arch"
+  if [[ "$arch" == aarch64 ]]; then deb_arch=arm64
+  elif [[ "$arch" == x86_64 ]]; then deb_arch=amd64
+  fi
+  python3 "$root/scripts/package-linux.py" portable-deb "$build_dir" "$package_dir" "$version" \
+    --deb-name "Quesail-$version-Linux-glibc231-$deb_arch.deb" --min-glibc 2.31
 elif [[ "$generator" == ARCH ]]; then
   python3 "$root/scripts/package-linux.py" arch "$build_dir" "$package_dir" "$version"
 elif [[ -n "$rpm_distro" ]]; then
