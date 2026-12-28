@@ -22,7 +22,8 @@ constexpr int kColName = 0;
 constexpr int kColLower = 1;
 constexpr int kColUpper = 2;
 constexpr int kColTablespace = 3;
-constexpr int kColStatus = 4;
+constexpr int kColComment = 4;
+constexpr int kColStatus = 5;
 
 constexpr int kRoleOrigName = Qt::UserRole + 1;
 constexpr int kRoleSchema = Qt::UserRole + 2;
@@ -30,7 +31,6 @@ constexpr int kRoleBoundKind = Qt::UserRole + 3;
 constexpr int kRoleModulus = Qt::UserRole + 4;
 constexpr int kRoleRemainder = Qt::UserRole + 5;
 constexpr int kRoleEstRows = Qt::UserRole + 6;
-constexpr int kRoleComment = Qt::UserRole + 7;
 constexpr int kRoleRawBound = Qt::UserRole + 8;
 
 } // namespace
@@ -288,12 +288,13 @@ void TablePartitionEditor::buildUi() {
     connect(removeRowBtn_, &QPushButton::clicked, this, &TablePartitionEditor::removeSelectedRow);
 
     // Editable partition table
-    tableModel_ = new QStandardItemModel(0, 5, this);
+    tableModel_ = new QStandardItemModel(0, 6, this);
     tableModel_->setHorizontalHeaderLabels(QStringList{
         quesail::trText(QStringLiteral("分区名")),
         quesail::trText(QStringLiteral("下界 (FROM)")),
         quesail::trText(QStringLiteral("上界 / 边界")),
         quesail::trText(QStringLiteral("表空间")),
+        quesail::trText(QStringLiteral("注释")),
         quesail::trText(QStringLiteral("状态 / 行数"))
     });
     tableView_ = new QTableView(bodyWidget_);
@@ -305,6 +306,7 @@ void TablePartitionEditor::buildUi() {
     tableView_->verticalHeader()->setVisible(false);
     tableView_->horizontalHeader()->setStretchLastSection(true);
     tableView_->setColumnHidden(kColLower, !caps_.usesChildTablePartitions);
+    tableView_->setColumnHidden(kColComment, !caps_.supportsPartitionComments);
     connect(tableModel_, &QStandardItemModel::itemChanged, this, [this] {
         if (loading_)
             return;
@@ -389,6 +391,7 @@ void TablePartitionEditor::updateControlStates() {
                               (st == quesail::PartitionStrategy::Range || st == quesail::PartitionStrategy::Interval));
     sqlServerWrap_->setVisible(profile_.driver == quesail::DatabaseKind::SQLServer);
     tableView_->setColumnHidden(kColLower, !caps_.usesChildTablePartitions);
+    tableView_->setColumnHidden(kColComment, !caps_.supportsPartitionComments);
 }
 
 void TablePartitionEditor::loadSpec(const quesail::TablePartitionSpec& spec, bool tableExists, bool readOnly) {
@@ -458,7 +461,6 @@ void TablePartitionEditor::populateTableFromSpec() {
         nameItem->setData(p.modulus, kRoleModulus);
         nameItem->setData(p.remainder, kRoleRemainder);
         nameItem->setData(p.estimatedRows, kRoleEstRows);
-        nameItem->setData(p.comment, kRoleComment);
         nameItem->setData(p.rawBoundExpr, kRoleRawBound);
 
         auto* lowerItem = new QStandardItem(p.lowerBound);
@@ -473,12 +475,13 @@ void TablePartitionEditor::populateTableFromSpec() {
             upperDisp = p.upperBound;
         auto* upperItem = new QStandardItem(upperDisp);
         auto* tsItem = new QStandardItem(p.tablespace);
+        auto* commentItem = new QStandardItem(p.comment);
         QString status = p.originalName.isEmpty()
             ? quesail::trText(QStringLiteral("新增"))
             : (p.estimatedRows >= 0 ? quesail::trText(QStringLiteral("%1 行")).arg(p.estimatedRows) : quesail::trText(QStringLiteral("已存在")));
         auto* statusItem = new QStandardItem(status);
         statusItem->setEditable(false);
-        tableModel_->appendRow(QList<QStandardItem*>{nameItem, lowerItem, upperItem, tsItem, statusItem});
+        tableModel_->appendRow(QList<QStandardItem*>{nameItem, lowerItem, upperItem, tsItem, commentItem, statusItem});
     }
     quesail::ui::autoFitGridColumns(tableView_, 280);
     loading_ = false;
@@ -498,7 +501,7 @@ void TablePartitionEditor::syncTableToItems() {
         item.modulus = nIt->data(kRoleModulus).toInt();
         item.remainder = nIt->data(kRoleRemainder).toInt();
         item.estimatedRows = nIt->data(kRoleEstRows).toLongLong();
-        item.comment = nIt->data(kRoleComment).toString();
+        item.comment = tableModel_->item(r, kColComment) ? tableModel_->item(r, kColComment)->text().trimmed() : QString{};
         item.ordinalPosition = r + 1;
 
         const QString lower = tableModel_->item(r, kColLower) ? tableModel_->item(r, kColLower)->text().trimmed() : QString{};
@@ -601,10 +604,10 @@ void TablePartitionEditor::showColumnPicker() {
             chosen.append(act->text());
     }
     spec_.keyColumns = chosen;
-    spec_.keyExpression = chosen.join(QStringLiteral(", "));
+    spec_.keyExpression.clear();
     {
         const QSignalBlocker blocker(keyExprInput_);
-        keyExprInput_->setText(spec_.keyExpression);
+        keyExprInput_->setText(chosen.join(QStringLiteral(", ")));
     }
     revalidate();
     emit specChanged();

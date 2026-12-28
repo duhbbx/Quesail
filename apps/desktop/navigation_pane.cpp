@@ -3153,10 +3153,10 @@ void NavigationPane::updateTreePresentation() {
                 if (comment.size() > 240)
                     comment = comment.left(240) + "…";
             }
-            if ((node.kind == "function" || node.kind == "procedure") && node.key.isEmpty()) {
-                const QString routineType = !node.detail.trimmed().isEmpty() ? node.detail.trimmed() : (node.kind == "function" ? QStringLiteral("FUNCTION") : QStringLiteral("PROCEDURE"));
-                comment = comment.isEmpty() ? routineType : routineType + QStringLiteral(" · ") + comment;
-            }
+            const QString inlineTag = ((node.kind == "function" || node.kind == "procedure") && node.key.isEmpty())
+                ? (!node.detail.trimmed().isEmpty() ? node.detail.trimmed() : (node.kind == "function" ? QStringLiteral("FUNCTION") : QStringLiteral("PROCEDURE")))
+                : ((node.kind == "partition" || node.kind == "subpartition") ? node.tableProperties.value(QStringLiteral("partitionSummary")).toString().trimmed() : QString{});
+            if (!inlineTag.isEmpty()) comment = comment.isEmpty() ? inlineTag : inlineTag + QStringLiteral(" · ") + comment;
             setNavigationAnnotations(item, countText, comment);
         };
     for (int i = 0; i < tree_->topLevelItemCount(); ++i)

@@ -104,6 +104,11 @@ QString formatOracleBoundClause(const PartitionOpRequest& req) {
     return QStringLiteral("VALUES LESS THAN (%1)").arg(upper);
 }
 
+QString escapeSingleQuoted(QString s) {
+    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+    return s;
+}
+
 QString updateGlobalSuffix(const PartitionOpRequest& req) {
     return req.updateGlobalIndexes ? QStringLiteral(" UPDATE GLOBAL INDEXES") : QString{};
 }
@@ -187,6 +192,7 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         caps.supportsPartitions = true;
         caps.supportsSubpartitions = true;
         caps.requiresPartitionKeyInUniqueIndexes = true;
+        caps.supportsPartitionComments = true;
         caps.supportedStrategies = QVector<PartitionStrategy>{
             PartitionStrategy::Range, PartitionStrategy::RangeColumns,
             PartitionStrategy::List, PartitionStrategy::ListColumns,
@@ -211,6 +217,7 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
         caps.supportsDetachConcurrently =
             (driver == DatabaseKind::PostgreSQL || driver == DatabaseKind::CustomPostgres ||
              driver == DatabaseKind::PolarDbPostgres || driver == DatabaseKind::IvorySql);
+        caps.supportsPartitionComments = true;
         caps.supportedStrategies = QVector<PartitionStrategy>{
             PartitionStrategy::Range, PartitionStrategy::List, PartitionStrategy::Hash
         };
@@ -367,7 +374,8 @@ QString partitionOpLabel(PartitionOpKind op) {
 }
 
 QString formatPartitionBoundDisplay(const TablePartitionItem& item) {
-    if (!item.rawBoundExpr.trimmed().isEmpty())
+    if ((item.boundKind == PartitionBoundKind::Raw || item.boundKind == PartitionBoundKind::None) &&
+        !item.rawBoundExpr.trimmed().isEmpty())
         return item.rawBoundExpr.trimmed();
     switch (item.boundKind) {
     case PartitionBoundKind::Default:
@@ -560,8 +568,11 @@ QStringList buildPartitionOpSql(DatabaseKind driver, const PartitionOpRequest& r
             QString ts;
             if (!req.tablespace.trimmed().isEmpty())
                 ts = QStringLiteral(" TABLESPACE = ") + quoteIdentifier(req.tablespace.trimmed(), driver);
-            return QStringList{QStringLiteral("ALTER TABLE %1 ADD PARTITION (PARTITION %2 %3%4);")
-                                   .arg(target, quoteIdentifier(req.partitionName.trimmed(), driver), bound, ts)};
+            QString cmt;
+            if (!req.comment.trimmed().isEmpty())
+                cmt = QStringLiteral(" COMMENT = '%1'").arg(escapeSingleQuoted(req.comment.trimmed()));
+            return QStringList{QStringLiteral("ALTER TABLE %1 ADD PARTITION (PARTITION %2 %3%4%5);")
+                                   .arg(target, quoteIdentifier(req.partitionName.trimmed(), driver), bound, ts, cmt)};
         }
         case PartitionOpKind::Drop:
             if (!isValidIdent(req.partitionName)) {
@@ -644,8 +655,12 @@ QStringList buildPartitionOpSql(DatabaseKind driver, const PartitionOpRequest& r
             QString ts;
             if (!req.tablespace.trimmed().isEmpty())
                 ts = QStringLiteral(" TABLESPACE ") + quoteIdentifier(req.tablespace.trimmed(), driver);
-            return QStringList{QStringLiteral("CREATE TABLE %1 PARTITION OF %2 %3%4;")
-                                   .arg(childQual, target, bound, ts)};
+            QStringList stmts{QStringLiteral("CREATE TABLE %1 PARTITION OF %2 %3%4;")
+                                  .arg(childQual, target, bound, ts)};
+            if (!req.comment.trimmed().isEmpty())
+                stmts.append(QStringLiteral("COMMENT ON TABLE %1 IS '%2';")
+                                 .arg(childQual, escapeSingleQuoted(req.comment.trimmed())));
+            return stmts;
         }
         case PartitionOpKind::Attach: {
             const QString srcName = req.targetTableName.trimmed().isEmpty() ? req.partitionName : req.targetTableName;

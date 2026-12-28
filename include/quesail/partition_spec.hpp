@@ -50,6 +50,7 @@ struct PartitionCapabilities {
     bool requiresPartitionKeyInUniqueIndexes = false;
     bool supportsUpdateGlobalIndexes = false;
     bool supportsDetachConcurrently = false;
+    bool supportsPartitionComments = false;
     QVector<PartitionStrategy> supportedStrategies;
     QVector<PartitionOpKind> supportedOps;
 };
@@ -70,6 +71,7 @@ struct PartitionOpRequest {
     int remainder = 0;
     int hashCount = 1;
     QString tablespace;
+    QString comment;
     QString sqlServerFunctionName;
     QString sqlServerSchemeName;
     QString sqlServerFilegroup;

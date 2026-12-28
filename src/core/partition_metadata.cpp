@@ -32,16 +32,97 @@ QString formatBytesCompact(qint64 bytes) {
     return QStringLiteral("%1 GB").arg(double(bytes) / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
 
-QString formatPartitionDetail(const TablePartitionItem& item) {
+QString stripSimpleIdentQuote(QString s) {
+    s = s.trimmed();
+    if (s.size() >= 2) {
+        if (s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"')))
+            return s.mid(1, int(s.size()) - 2).replace(QStringLiteral("\"\""), QStringLiteral("\""));
+        if (s.startsWith(QLatin1Char('`')) && s.endsWith(QLatin1Char('`')))
+            return s.mid(1, int(s.size()) - 2).replace(QStringLiteral("``"), QStringLiteral("`"));
+        if (s.startsWith(QLatin1Char('[')) && s.endsWith(QLatin1Char(']')))
+            return s.mid(1, int(s.size()) - 2).replace(QStringLiteral("]]"), QStringLiteral("]"));
+    }
+    return s;
+}
+
+QString formatPartitionMeaning(const TablePartitionSpec& spec,
+                               const TablePartitionItem& item,
+                               const QString& prevUpperBound,
+                               bool isSub) {
+    QString rawKey;
+    if (isSub) {
+        rawKey = !spec.subpartitionExpression.trimmed().isEmpty()
+            ? spec.subpartitionExpression.trimmed()
+            : spec.subpartitionColumns.join(QStringLiteral(", "));
+    } else {
+        rawKey = !spec.keyColumns.isEmpty()
+            ? spec.keyColumns.join(QStringLiteral(", "))
+            : spec.keyExpression.trimmed();
+    }
+    const bool multiKey = rawKey.contains(QLatin1Char(','));
+    const QString key = multiKey ? rawKey : stripSimpleIdentQuote(rawKey);
+    const QString prev = prevUpperBound.trimmed();
+
+    switch (item.boundKind) {
+    case PartitionBoundKind::Default:
+        return key.isEmpty() ? QStringLiteral("DEFAULT") : QStringLiteral("%1: DEFAULT").arg(key);
+    case PartitionBoundKind::RangeFromTo:
+        return key.isEmpty()
+            ? QStringLiteral("[%1, %2)").arg(item.lowerBound, item.upperBound)
+            : QStringLiteral("%1: [%2, %3)").arg(key, item.lowerBound, item.upperBound);
+    case PartitionBoundKind::LessThan: {
+        const QString upper = item.upperBound.trimmed();
+        const bool isMax = upper.compare(QStringLiteral("MAXVALUE"), Qt::CaseInsensitive) == 0;
+        if (!multiKey && !prev.isEmpty()) {
+            if (isMax) {
+                return key.isEmpty()
+                    ? QStringLiteral("≥ %1 (MAXVALUE)").arg(prev)
+                    : QStringLiteral("%1 ≥ %2 (MAXVALUE)").arg(key, prev);
+            }
+            return key.isEmpty()
+                ? QStringLiteral("[%1, %2)").arg(prev, upper)
+                : QStringLiteral("%1 ≤ %2 < %3").arg(prev, key, upper);
+        }
+        if (isMax)
+            return key.isEmpty() ? QStringLiteral("MAXVALUE") : QStringLiteral("%1: MAXVALUE").arg(key);
+        return key.isEmpty() ? QStringLiteral("< %1").arg(upper) : QStringLiteral("%1 < %2").arg(key, upper);
+    }
+    case PartitionBoundKind::ListValues:
+        return key.isEmpty()
+            ? QStringLiteral("IN (%1)").arg(item.listValues.trimmed())
+            : QStringLiteral("%1 IN (%2)").arg(key, item.listValues.trimmed());
+    case PartitionBoundKind::HashModulus:
+        return key.isEmpty()
+            ? QStringLiteral("MOD(%1) = %2").arg(item.modulus).arg(item.remainder)
+            : QStringLiteral("HASH(%1) MOD %2 = %3").arg(key).arg(item.modulus).arg(item.remainder);
+    case PartitionBoundKind::AutoHash: {
+        const PartitionStrategy strat = isSub ? spec.subpartitionStrategy : spec.strategy;
+        const QString tag = (strat == PartitionStrategy::Key || strat == PartitionStrategy::LinearKey)
+            ? QStringLiteral("KEY")
+            : QStringLiteral("HASH");
+        const QString base = key.isEmpty() ? tag : QStringLiteral("%1(%2)").arg(tag, key);
+        return item.ordinalPosition > 0 ? QStringLiteral("%1 #%2").arg(base).arg(item.ordinalPosition) : base;
+    }
+    default:
+        return formatPartitionBoundDisplay(item);
+    }
+}
+
+QString formatPartitionDetail(const TablePartitionItem& item, const QString& meaning) {
     QStringList parts;
-    const QString bound = formatPartitionBoundDisplay(item);
-    if (!bound.isEmpty())
-        parts.append(bound);
+    if (!meaning.isEmpty())
+        parts.append(meaning);
+    const QString cmt = item.comment.trimmed();
+    if (!cmt.isEmpty())
+        parts.append(cmt);
     if (item.estimatedRows >= 0)
         parts.append(quesail::trText(QStringLiteral("%1 行")).arg(item.estimatedRows));
     const QString sizeStr = formatBytesCompact(item.dataBytes);
     if (!sizeStr.isEmpty())
         parts.append(sizeStr);
+    const QString ts = item.tablespace.trimmed();
+    if (!ts.isEmpty())
+        parts.append(ts);
     return parts.join(QStringLiteral(" · "));
 }
 
@@ -265,7 +346,8 @@ TablePartitionSpec readPgSpec(Database& db, const CatalogNode& tableNode, const 
                                 "COALESCE(ts.spcname, ''), "
                                 "GREATEST(ch.reltuples::bigint, 0), "
                                 "pg_catalog.pg_relation_size(ch.oid), "
-                                "pg_catalog.pg_indexes_size(ch.oid) "
+                                "pg_catalog.pg_indexes_size(ch.oid), "
+                                "COALESCE(pg_catalog.obj_description(ch.oid, 'pg_class'), '') "
                                 "FROM pg_catalog.pg_inherits inh "
                                 "JOIN pg_catalog.pg_class ch ON ch.oid = inh.inhrelid "
                                 "JOIN pg_catalog.pg_namespace chn ON chn.oid = ch.relnamespace "
@@ -273,16 +355,19 @@ TablePartitionSpec readPgSpec(Database& db, const CatalogNode& tableNode, const 
                                 "WHERE inh.inhparent = %1 AND ch.relispartition "
                                 "ORDER BY chn.nspname, ch.relname")
                                 .arg(oid);
+    bool usedFallback = false;
     auto children = runMetaQuery(db, richSql, cancel, true);
     if (children.cancelled)
         return spec;
     if (!children.error.isEmpty()) {
+        usedFallback = true;
         const QString fallbackSql = QStringLiteral(
                                         "SELECT chn.nspname, ch.relname, "
                                         "pg_catalog.pg_get_expr(ch.relpartbound, ch.oid), "
                                         "(ch.relkind = 'p')::int, "
                                         "COALESCE(ts.spcname, ''), "
-                                        "GREATEST(ch.reltuples::bigint, 0) "
+                                        "GREATEST(ch.reltuples::bigint, 0), "
+                                        "COALESCE(pg_catalog.obj_description(ch.oid, 'pg_class'), '') "
                                         "FROM pg_catalog.pg_inherits inh "
                                         "JOIN pg_catalog.pg_class ch ON ch.oid = inh.inhrelid "
                                         "JOIN pg_catalog.pg_namespace chn ON chn.oid = ch.relnamespace "
@@ -305,10 +390,17 @@ TablePartitionSpec readPgSpec(Database& db, const CatalogNode& tableNode, const 
         item.isSubpartitioned = row.value(3).toInt() != 0;
         item.tablespace = row.value(4).toString();
         item.estimatedRows = toNonNegLong(row.value(5));
-        if (row.size() > 6)
-            item.dataBytes = toNonNegLong(row.value(6));
-        if (row.size() > 7)
-            item.indexBytes = toNonNegLong(row.value(7));
+        if (usedFallback) {
+            if (row.size() > 6)
+                item.comment = row.value(6).toString();
+        } else {
+            if (row.size() > 6)
+                item.dataBytes = toNonNegLong(row.value(6));
+            if (row.size() > 7)
+                item.indexBytes = toNonNegLong(row.value(7));
+            if (row.size() > 8)
+                item.comment = row.value(8).toString();
+        }
         spec.partitions.append(item);
     }
     if (spec.strategy == PartitionStrategy::Hash)
@@ -322,30 +414,60 @@ TablePartitionSpec readOracleOrDmSpec(Database& db, const CatalogNode& tableNode
     const QString owner = tableNode.schema.trimmed();
     const QString tbl = tableNode.object.trimmed();
     const QString headSql = QStringLiteral(
-                                "SELECT PARTITIONING_TYPE, SUBPARTITIONING_TYPE, PARTITION_COUNT, INTERVAL "
-                                "FROM ALL_PART_TABLES WHERE OWNER = %1 AND TABLE_NAME = %2")
+                                "SELECT t.PARTITIONING_TYPE, t.SUBPARTITIONING_TYPE, t.PARTITION_COUNT, t.\"INTERVAL\" "
+                                "FROM ALL_PART_TABLES t WHERE t.OWNER = %1 AND t.TABLE_NAME = %2")
                                 .arg(sqlSingleQuote(owner), sqlSingleQuote(tbl));
-    const auto head = runMetaQuery(db, headSql, cancel, true);
+    auto head = runMetaQuery(db, headSql, cancel, true);
     if (head.cancelled)
         return spec;
+    if (!head.error.isEmpty()) {
+        const QString headFallbackSql = QStringLiteral(
+                                            "SELECT t.PARTITIONING_TYPE, t.SUBPARTITIONING_TYPE, t.PARTITION_COUNT "
+                                            "FROM ALL_PART_TABLES t WHERE t.OWNER = %1 AND t.TABLE_NAME = %2")
+                                            .arg(sqlSingleQuote(owner), sqlSingleQuote(tbl));
+        head = runMetaQuery(db, headFallbackSql, cancel, true);
+        if (head.cancelled)
+            return spec;
+    }
     if (head.error.isEmpty() && !head.rows.isEmpty()) {
+        const auto& row0 = head.rows.at(0);
         spec.enabled = true;
-        spec.strategy = partitionStrategyFromKey(head.rows.at(0).value(0).toString());
-        const QString subType = head.rows.at(0).value(1).toString().trimmed();
+        spec.strategy = partitionStrategyFromKey(row0.value(0).toString());
+        const QString subType = row0.value(1).toString().trimmed();
         if (!subType.isEmpty() && subType.compare(QStringLiteral("NONE"), Qt::CaseInsensitive) != 0)
             spec.subpartitionStrategy = partitionStrategyFromKey(subType);
-        spec.intervalExpression = head.rows.at(0).value(3).toString().trimmed();
+        if (row0.size() > 3)
+            spec.intervalExpression = row0.value(3).toString().trimmed();
+        if (!spec.intervalExpression.isEmpty() && spec.strategy == PartitionStrategy::Range)
+            spec.strategy = PartitionStrategy::Interval;
     }
 
     const QString keySql = QStringLiteral(
-                               "SELECT COLUMN_NAME FROM ALL_PART_KEY_COLUMNS "
-                               "WHERE OWNER = %1 AND NAME = %2 ORDER BY COLUMN_POSITION")
+                               "SELECT k.COLUMN_NAME FROM ALL_PART_KEY_COLUMNS k "
+                               "WHERE k.OWNER = %1 AND k.NAME = %2 AND TRIM(k.OBJECT_TYPE) = 'TABLE' "
+                               "ORDER BY k.COLUMN_POSITION")
                                .arg(sqlSingleQuote(owner), sqlSingleQuote(tbl));
     const auto keys = runMetaQuery(db, keySql, cancel, true);
+    if (keys.cancelled)
+        return spec;
     if (keys.error.isEmpty()) {
         for (int i = 0; i < int(keys.rows.size()); ++i)
             spec.keyColumns.append(keys.rows.at(i).value(0).toString());
-        spec.keyExpression = spec.keyColumns.join(QStringLiteral(", "));
+    }
+
+    if (spec.subpartitionStrategy != PartitionStrategy::None) {
+        const QString subKeySql = QStringLiteral(
+                                      "SELECT k.COLUMN_NAME FROM ALL_SUBPART_KEY_COLUMNS k "
+                                      "WHERE k.OWNER = %1 AND k.NAME = %2 AND TRIM(k.OBJECT_TYPE) = 'TABLE' "
+                                      "ORDER BY k.COLUMN_POSITION")
+                                      .arg(sqlSingleQuote(owner), sqlSingleQuote(tbl));
+        const auto subKeys = runMetaQuery(db, subKeySql, cancel, true);
+        if (subKeys.cancelled)
+            return spec;
+        if (subKeys.error.isEmpty()) {
+            for (int i = 0; i < int(subKeys.rows.size()); ++i)
+                spec.subpartitionColumns.append(subKeys.rows.at(i).value(0).toString());
+        }
     }
 
     if (!parentPartFilter.isEmpty()) {
@@ -376,13 +498,24 @@ TablePartitionSpec readOracleOrDmSpec(Database& db, const CatalogNode& tableNode
     }
 
     const QString partSql = QStringLiteral(
-                                "SELECT PARTITION_NAME, PARTITION_POSITION, HIGH_VALUE, TABLESPACE_NAME, "
-                                "NUM_ROWS, SUBPARTITION_COUNT "
-                                "FROM ALL_TAB_PARTITIONS "
-                                "WHERE TABLE_OWNER = %1 AND TABLE_NAME = %2 "
-                                "ORDER BY PARTITION_POSITION, PARTITION_NAME")
+                                "SELECT p.PARTITION_NAME, p.PARTITION_POSITION, p.HIGH_VALUE, p.TABLESPACE_NAME, "
+                                "p.NUM_ROWS, p.SUBPARTITION_COUNT "
+                                "FROM ALL_TAB_PARTITIONS p "
+                                "WHERE p.TABLE_OWNER = %1 AND p.TABLE_NAME = %2 "
+                                "ORDER BY p.PARTITION_POSITION, p.PARTITION_NAME")
                                 .arg(sqlSingleQuote(owner), sqlSingleQuote(tbl));
-    const auto parts = runMetaQuery(db, partSql, cancel, true);
+    auto parts = runMetaQuery(db, partSql, cancel, true);
+    if (parts.cancelled)
+        return spec;
+    if (!parts.error.isEmpty()) {
+        const QString partFallbackSql = QStringLiteral(
+                                            "SELECT p.PARTITION_NAME, p.PARTITION_POSITION, p.HIGH_VALUE, p.TABLESPACE_NAME "
+                                            "FROM ALL_TAB_PARTITIONS p "
+                                            "WHERE p.TABLE_OWNER = %1 AND p.TABLE_NAME = %2 "
+                                            "ORDER BY p.PARTITION_POSITION, p.PARTITION_NAME")
+                                            .arg(sqlSingleQuote(owner), sqlSingleQuote(tbl));
+        parts = runMetaQuery(db, partFallbackSql, cancel, true);
+    }
     if (parts.cancelled || !parts.error.isEmpty())
         return spec;
     for (int i = 0; i < int(parts.rows.size()); ++i) {
@@ -401,8 +534,10 @@ TablePartitionSpec readOracleOrDmSpec(Database& db, const CatalogNode& tableNode
             item.boundKind = PartitionBoundKind::LessThan;
         }
         item.tablespace = row.value(3).toString().trimmed();
-        item.estimatedRows = toNonNegLong(row.value(4));
-        item.isSubpartitioned = row.value(5).toInt() > 1;
+        if (row.size() > 4)
+            item.estimatedRows = toNonNegLong(row.value(4));
+        const int subCnt = row.size() > 5 ? row.value(5).toInt() : 0;
+        item.isSubpartitioned = (spec.subpartitionStrategy != PartitionStrategy::None && subCnt > 0) || subCnt > 1;
         spec.enabled = true;
         spec.partitions.append(item);
     }
@@ -483,7 +618,9 @@ CatalogNode makePartitionNode(const CatalogNode& parent,
                               const QString& kind,
                               const QString& tableObject,
                               const TablePartitionItem& item,
-                              const TablePartitionSpec& spec) {
+                              const TablePartitionSpec& spec,
+                              const QString& prevUpperBound = {},
+                              bool isSub = false) {
     CatalogNode node;
     node.kind = kind;
     node.name = item.name;
@@ -491,11 +628,14 @@ CatalogNode makePartitionNode(const CatalogNode& parent,
     node.schema = parent.schema;
     node.object = tableObject;
     node.key = item.name;
-    node.detail = formatPartitionDetail(item);
+    node.comment = item.comment.trimmed();
+    const QString meaning = formatPartitionMeaning(spec, item, prevUpperBound, isSub);
+    node.detail = formatPartitionDetail(item, meaning);
     node.expandable = item.isSubpartitioned;
     node.tableProperties.insert(QStringLiteral("partitionName"), item.name);
     node.tableProperties.insert(QStringLiteral("partitionSchema"), item.schema.isEmpty() ? parent.schema : item.schema);
     node.tableProperties.insert(QStringLiteral("partitionBound"), formatPartitionBoundDisplay(item));
+    node.tableProperties.insert(QStringLiteral("partitionSummary"), meaning);
     node.tableProperties.insert(QStringLiteral("isSubpartitioned"), item.isSubpartitioned);
     node.tableProperties.insert(QStringLiteral("parentTable"), tableObject);
     node.tableProperties.insert(QStringLiteral("partitionStrategy"), partitionStrategyKey(spec.strategy));
@@ -556,15 +696,22 @@ CatalogResult loadRelationalTablePartitions(Database& db,
         if (isSub && isPgMeta(profile.driver)) {
             const TablePartitionSpec spec = readPgSpec(db, parent, cancel, partSchema, partName);
             for (const auto& item : spec.partitions)
-                out.nodes.append(makePartitionNode(parent, QStringLiteral("subpartition"), tableObj, item, spec));
+                out.nodes.append(makePartitionNode(parent, QStringLiteral("subpartition"), tableObj, item, spec, {}, true));
             return out;
         }
         if (isSub && isOracleOrDmMeta(profile.driver)) {
             CatalogNode tNode = parent;
             tNode.object = tableObj;
             const TablePartitionSpec spec = readOracleOrDmSpec(db, tNode, cancel, partName);
-            for (const auto& item : spec.partitions)
-                out.nodes.append(makePartitionNode(parent, QStringLiteral("subpartition"), tableObj, item, spec));
+            QString prevUpper;
+            for (const auto& item : spec.partitions) {
+                out.nodes.append(makePartitionNode(parent, QStringLiteral("subpartition"), tableObj, item, spec, prevUpper, true));
+                if (item.boundKind == PartitionBoundKind::LessThan &&
+                    !item.upperBound.trimmed().isEmpty() &&
+                    item.upperBound.trimmed().compare(QStringLiteral("MAXVALUE"), Qt::CaseInsensitive) != 0) {
+                    prevUpper = item.upperBound.trimmed();
+                }
+            }
             return out;
         }
         CatalogNode tNode = parent;
@@ -574,14 +721,21 @@ CatalogResult loadRelationalTablePartitions(Database& db,
             for (const auto& p : spec.partitions) {
                 if (p.name == partName) {
                     for (const auto& s : p.subpartitions)
-                        out.nodes.append(makePartitionNode(parent, QStringLiteral("subpartition"), tableObj, s, spec));
+                        out.nodes.append(makePartitionNode(parent, QStringLiteral("subpartition"), tableObj, s, spec, {}, true));
                     break;
                 }
             }
             return out;
         }
-        for (const auto& item : spec.partitions)
-            out.nodes.append(makePartitionNode(parent, QStringLiteral("partition"), tableObj, item, spec));
+        QString prevUpper;
+        for (const auto& item : spec.partitions) {
+            out.nodes.append(makePartitionNode(parent, QStringLiteral("partition"), tableObj, item, spec, prevUpper, false));
+            if (item.boundKind == PartitionBoundKind::LessThan &&
+                !item.upperBound.trimmed().isEmpty() &&
+                item.upperBound.trimmed().compare(QStringLiteral("MAXVALUE"), Qt::CaseInsensitive) != 0) {
+                prevUpper = item.upperBound.trimmed();
+            }
+        }
     } catch (const std::exception& ex) {
         out.error = QString::fromUtf8(ex.what());
     }

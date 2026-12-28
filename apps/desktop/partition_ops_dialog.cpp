@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "partition_ops_dialog.hpp"
+#include "editor.hpp"
 #include "message_dialog.hpp"
 #include "result_grid.hpp"
 #include "quesail/database.hpp"
@@ -19,6 +20,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <thread>
 
@@ -159,7 +161,8 @@ void PartitionOpsDialog::buildUi() {
         quesail::trText(QStringLiteral("表空间")),
         quesail::trText(QStringLiteral("估算行数")),
         quesail::trText(QStringLiteral("数据大小")),
-        quesail::trText(QStringLiteral("索引大小"))
+        quesail::trText(QStringLiteral("索引大小")),
+        quesail::trText(QStringLiteral("注释"))
     });
     tableView_ = new QTableView(splitter);
     tableView_->setObjectName(QStringLiteral("partitionListTable"));
@@ -171,6 +174,7 @@ void PartitionOpsDialog::buildUi() {
     tableView_->verticalHeader()->setVisible(false);
     tableView_->horizontalHeader()->setStretchLastSection(true);
     tableView_->setMinimumHeight(180);
+    tableView_->setColumnHidden(8, !caps_.supportsPartitionComments);
     connect(tableView_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
             [this](const QModelIndex& current, const QModelIndex&) {
                 if (!current.isValid())
@@ -305,6 +309,12 @@ void PartitionOpsDialog::buildUi() {
     tablespaceRow_ = wrapFormRow(quesail::trText(QStringLiteral("表空间")), tablespaceInput_, singleFormWidget_);
     sfLayout->addWidget(tablespaceRow_);
 
+    commentInput_ = new TextInput(singleFormWidget_);
+    commentInput_->setObjectName(QStringLiteral("partitionCommentInput"));
+    commentInput_->setPlaceholderText(quesail::trText(QStringLiteral("可选")));
+    commentRow_ = wrapFormRow(quesail::trText(QStringLiteral("注释")), commentInput_, singleFormWidget_);
+    sfLayout->addWidget(commentRow_);
+
     rawClauseInput_ = new TextInput(singleFormWidget_);
     rawClauseInput_->setObjectName(QStringLiteral("partitionRawClauseInput"));
     rawClauseInput_->setPlaceholderText(QStringLiteral("PARTITION p1 VALUES LESS THAN (...), PARTITION p2 ..."));
@@ -385,13 +395,16 @@ void PartitionOpsDialog::buildUi() {
     rightLayout->setSpacing(6);
     auto* sqlHeader = new QLabel(quesail::trText(QStringLiteral("待执行 SQL 预览")), rightPane);
     rightLayout->addWidget(sqlHeader);
-    sqlPreview_ = new QPlainTextEdit(rightPane);
+    sqlPreview_ = new ::SqlReadOnlyView(rightPane);
     sqlPreview_->setObjectName(QStringLiteral("partitionSqlPreview"));
-    sqlPreview_->setReadOnly(true);
-    QFont mono(QStringLiteral("Menlo"));
-    mono.setStyleHint(QFont::Monospace);
-    sqlPreview_->setFont(mono);
-    rightLayout->addWidget(sqlPreview_, 1);
+    sqlPreview_->setDatabaseKind(profile_.driver);
+    QWidget* previewPanel = sqlPreview_->withActions(true);
+    if (auto* copyBtn = previewPanel->findChild<QToolButton*>(QStringLiteral("copySqlPreview"))) {
+        connect(copyBtn, &QToolButton::clicked, this, [this] {
+            setFeedback(quesail::trText(QStringLiteral("已复制 SQL 到剪贴板")));
+        });
+    }
+    rightLayout->addWidget(previewPanel, 1);
     bottomSplit->addWidget(rightPane);
     bottomSplit->setStretchFactor(0, 1);
     bottomSplit->setStretchFactor(1, 1);
@@ -408,12 +421,6 @@ void PartitionOpsDialog::buildUi() {
 
     auto* footer = new QHBoxLayout;
     footer->setSpacing(8);
-    copySqlBtn_ = new PushButton(quesail::trText(QStringLiteral("复制 SQL")), this);
-    copySqlBtn_->setIcon(quickActionIcon(QuickActionIcon::Copy));
-    connect(copySqlBtn_, &QPushButton::clicked, this, [this] {
-        QApplication::clipboard()->setText(sqlPreview_->toPlainText());
-        setFeedback(quesail::trText(QStringLiteral("已复制 SQL 到剪贴板")));
-    });
     executeBtn_ = new PushButton(quesail::trText(QStringLiteral("执行操作")), this);
     executeBtn_->setObjectName(QStringLiteral("partitionExecuteBtn"));
     executeBtn_->setDefault(true);
@@ -422,7 +429,6 @@ void PartitionOpsDialog::buildUi() {
     closeBtn_ = new PushButton(quesail::trText(QStringLiteral("关闭")), this);
     connect(closeBtn_, &QPushButton::clicked, this, &QDialog::reject);
 
-    footer->addWidget(copySqlBtn_);
     footer->addStretch(1);
     footer->addWidget(closeBtn_);
     footer->addWidget(executeBtn_);
@@ -438,6 +444,7 @@ void PartitionOpsDialog::buildUi() {
     connectPreview(listValuesInput_);
     connectPreview(targetTableInput_);
     connectPreview(tablespaceInput_);
+    connectPreview(commentInput_);
     connectPreview(rawClauseInput_);
     connectPreview(batchPrefixInput_);
     connect(hashCountInput_, qOverload<int>(&QSpinBox::valueChanged), this, [this] { refreshSqlPreview(); });
@@ -465,11 +472,8 @@ void PartitionOpsDialog::applyThemePalette() {
         warningLabel_->setStyleSheet(
             QStringLiteral("color: %1; background-color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px 10px;")
                 .arg(spec.colors.warning, spec.colors.bgSubtle, spec.colors.warning));
-    if (sqlPreview_) {
-        sqlPreview_->setStyleSheet(
-            QStringLiteral("QPlainTextEdit { background-color: %1; color: %2; border: 1px solid %3; border-radius: 6px; }")
-                .arg(spec.editor.background, spec.editor.foreground, spec.colors.border));
-    }
+    if (sqlPreview_)
+        sqlPreview_->refreshTheme();
 }
 
 void PartitionOpsDialog::populateOperations() {
@@ -522,6 +526,9 @@ void PartitionOpsDialog::updateFormVisibility() {
                                 (op == quesail::PartitionOpKind::Detach && profile_.driver == quesail::DatabaseKind::Db2));
     tablespaceRow_->setVisible(op == quesail::PartitionOpKind::Add || op == quesail::PartitionOpKind::MoveTablespace ||
                                op == quesail::PartitionOpKind::BatchAddByTime);
+    commentRow_->setVisible(caps_.supportsPartitionComments &&
+                            op == quesail::PartitionOpKind::Add &&
+                            boundKind != quesail::PartitionBoundKind::AutoHash);
     rawClauseRow_->setVisible(op == quesail::PartitionOpKind::Reorganize);
 
     updateGlobalCheck_->setVisible(caps_.supportsUpdateGlobalIndexes &&
@@ -604,6 +611,7 @@ QStringList PartitionOpsDialog::buildCurrentSqlStatements(QString* errorOut) con
     req.remainder = remainderInput_->value();
     req.hashCount = hashCountInput_->value();
     req.tablespace = tablespaceInput_->text().trimmed();
+    req.comment = commentInput_->text().trimmed();
     req.rawClause = rawClauseInput_->text().trimmed();
     req.sqlServerFunctionName = spec_.sqlServerFunctionName;
     req.sqlServerSchemeName = spec_.sqlServerSchemeName;
@@ -617,11 +625,11 @@ void PartitionOpsDialog::refreshSqlPreview() {
     QString err;
     const QStringList stmts = buildCurrentSqlStatements(&err);
     if (!err.isEmpty()) {
-        sqlPreview_->setPlainText(QStringLiteral("-- ") + err);
+        sqlPreview_->setSourceSql(QStringLiteral("-- ") + err);
     } else if (stmts.isEmpty()) {
-        sqlPreview_->setPlainText(QStringLiteral("-- ") + quesail::trText(QStringLiteral("暂无可执行 SQL")));
+        sqlPreview_->setSourceSql(QStringLiteral("-- ") + quesail::trText(QStringLiteral("暂无可执行 SQL")));
     } else {
-        sqlPreview_->setPlainText(stmts.join(QStringLiteral("\n")));
+        sqlPreview_->setSourceSql(stmts.join(QStringLiteral("\n")));
     }
 }
 
@@ -640,7 +648,8 @@ void PartitionOpsDialog::populatePartitionTable() {
             new QStandardItem(p.tablespace.isEmpty() ? QStringLiteral("—") : p.tablespace),
             new QStandardItem(p.estimatedRows >= 0 ? QString::number(p.estimatedRows) : QStringLiteral("—")),
             new QStandardItem(formatBytesReadable(p.dataBytes)),
-            new QStandardItem(formatBytesReadable(p.indexBytes))
+            new QStandardItem(formatBytesReadable(p.indexBytes)),
+            new QStandardItem(p.comment.isEmpty() ? QStringLiteral("—") : p.comment)
         });
     }
     quesail::ui::autoFitGridColumns(tableView_, 360);

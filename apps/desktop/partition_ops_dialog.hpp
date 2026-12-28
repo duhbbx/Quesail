@@ -7,10 +7,11 @@
 
 #include <QDateEdit>
 #include <QLabel>
-#include <QPlainTextEdit>
 #include <QStandardItemModel>
 #include <QTableView>
 #include <functional>
+
+class SqlReadOnlyView;
 
 namespace quesail::ui {
 
@@ -75,7 +76,6 @@ class PartitionOpsDialog final : public Dialog {
     QLabel* updateGlobalNote_ = nullptr;
 
     PushButton* refreshBtn_ = nullptr;
-    PushButton* copySqlBtn_ = nullptr;
     PushButton* executeBtn_ = nullptr;
     PushButton* closeBtn_ = nullptr;
 
@@ -91,6 +91,7 @@ class PartitionOpsDialog final : public Dialog {
     TextInput* listValuesInput_ = nullptr;
     TextInput* targetTableInput_ = nullptr;
     TextInput* tablespaceInput_ = nullptr;
+    TextInput* commentInput_ = nullptr;
     TextInput* rawClauseInput_ = nullptr;
     NumberInput* hashCountInput_ = nullptr;
     NumberInput* modulusInput_ = nullptr;
@@ -115,13 +116,14 @@ class PartitionOpsDialog final : public Dialog {
     QWidget* modulusRow_ = nullptr;
     QWidget* targetTableRow_ = nullptr;
     QWidget* tablespaceRow_ = nullptr;
+    QWidget* commentRow_ = nullptr;
     QWidget* rawClauseRow_ = nullptr;
 
     CheckBox* updateGlobalCheck_ = nullptr;
     CheckBox* detachConcurrentCheck_ = nullptr;
     CheckBox* withoutValidationCheck_ = nullptr;
 
-    QPlainTextEdit* sqlPreview_ = nullptr;
+    ::SqlReadOnlyView* sqlPreview_ = nullptr;
 };
 
 } // namespace quesail::ui

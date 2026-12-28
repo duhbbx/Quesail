@@ -128,7 +128,7 @@ private slots:
 
             const QString ddl = createTableSql(p, draft);
             QVERIFY(ddl.contains(QStringLiteral("PARTITION BY RANGE COLUMNS (`created_at`)")));
-            QVERIFY(ddl.contains(QStringLiteral("SUBPARTITION BY HASH (id)")));
+            QVERIFY(ddl.contains(QStringLiteral("SUBPARTITION BY HASH (`id`)")));
             QVERIFY(ddl.contains(QStringLiteral("SUBPARTITIONS 4")));
             QVERIFY(ddl.contains(QStringLiteral("PARTITION `p202601` VALUES LESS THAN ('2026-02-01')")));
 
@@ -474,6 +474,187 @@ private slots:
         QVERIFY(tabs->count() >= 2);
         QCOMPARE(tabs->tabText(tabs->count() - 1), QStringLiteral("SQL 预览"));
         QVERIFY(tabs->tabText(tabs->count() - 2).contains(QStringLiteral("分区")));
+    }
+
+    void partitionKeyIdentifierQuotingAcrossEngines() {
+        // 1. Dameng DM8 exact user scenario: lowercase "id" with typed keyExpression "id", "ID", or keyColumns
+        {
+            ConnectionProfile dm;
+            dm.driver = DatabaseKind::Dameng;
+            TableDefinition draft;
+            draft.node.kind = QStringLiteral("table");
+            draft.node.schema = QStringLiteral("demo001");
+            draft.node.object = draft.node.name = QStringLiteral("p_table");
+            TableColumn idCol;
+            idCol.name = QStringLiteral("id");
+            idCol.type = QStringLiteral("INTEGER");
+            idCol.nullable = false;
+            idCol.primaryKey = 1;
+            draft.columns.append(idCol);
+            draft.partitionSpec.enabled = true;
+            draft.partitionSpec.strategy = PartitionStrategy::Range;
+            draft.partitionSpec.partitions = {
+                TablePartitionItem{{}, QStringLiteral("p1"), {}, PartitionBoundKind::LessThan, {}, QStringLiteral("30"), {}, 0, 0, {}, {}, {}, false, {}, 1, -1, -1, -1},
+                TablePartitionItem{{}, QStringLiteral("p_max"), {}, PartitionBoundKind::LessThan, {}, QStringLiteral("MAXVALUE"), {}, 0, 0, {}, {}, {}, false, {}, 2, -1, -1, -1},
+            };
+
+            draft.partitionSpec.keyExpression = QStringLiteral("id");
+            const QString ddlTyped = createTableSql(dm, draft);
+            QVERIFY(ddlTyped.contains(QStringLiteral("PARTITION BY RANGE (\"id\")")));
+            QVERIFY(!ddlTyped.contains(QStringLiteral("PARTITION BY RANGE (id)")));
+
+            draft.partitionSpec.keyExpression = QStringLiteral("ID");
+            const QString ddlUpper = createTableSql(dm, draft);
+            QVERIFY(ddlUpper.contains(QStringLiteral("PARTITION BY RANGE (\"id\")")));
+
+            draft.partitionSpec.keyExpression.clear();
+            draft.partitionSpec.keyColumns = QStringList{QStringLiteral("id")};
+            const QString ddlCols = createTableSql(dm, draft);
+            QVERIFY(ddlCols.contains(QStringLiteral("PARTITION BY RANGE (\"id\")")));
+
+            // sameStrategyAndKey round-trip: keyColumns={"id"} vs keyExpression="id" produces ADD PARTITION
+            auto before = draft;
+            before.exists = true;
+            before.detailsLoaded = true;
+            before.columns[0].originalName = before.columns[0].name;
+            before.partitionSpec.partitions[0].originalName = QStringLiteral("p1");
+            before.partitionSpec.partitions[1].originalName = QStringLiteral("p_max");
+            auto after = before;
+            after.partitionSpec.keyColumns.clear();
+            after.partitionSpec.keyExpression = QStringLiteral("id");
+            TablePartitionItem pExtra;
+            pExtra.name = QStringLiteral("p2");
+            pExtra.boundKind = PartitionBoundKind::LessThan;
+            pExtra.upperBound = QStringLiteral("60");
+            after.partitionSpec.partitions.insert(1, pExtra);
+            const auto diffStmts = tableChangeSql(dm, before, after);
+            QVERIFY(diffStmts.join(QLatin1Char('\n')).contains(QStringLiteral("ADD PARTITION")));
+        }
+
+        // 2. Oracle composite & subpartition plain keys
+        {
+            ConnectionProfile ora;
+            ora.driver = DatabaseKind::Oracle;
+            auto draft = makeOrdersDraft(DatabaseKind::Oracle, QStringLiteral("APP"));
+            draft.partitionSpec.enabled = true;
+            draft.partitionSpec.strategy = PartitionStrategy::Range;
+            draft.partitionSpec.keyExpression = QStringLiteral("id, created_at");
+            draft.partitionSpec.subpartitionStrategy = PartitionStrategy::Hash;
+            draft.partitionSpec.subpartitionExpression = QStringLiteral("id");
+            TablePartitionItem p1;
+            p1.name = QStringLiteral("P1");
+            p1.boundKind = PartitionBoundKind::LessThan;
+            p1.upperBound = QStringLiteral("100, DATE '2026-01-01'");
+            draft.partitionSpec.partitions = {p1};
+
+            const QString ddl = createTableSql(ora, draft);
+            QVERIFY(ddl.contains(QStringLiteral("PARTITION BY RANGE (\"id\", \"created_at\")")));
+            QVERIFY(ddl.contains(QStringLiteral("SUBPARTITION BY HASH (\"id\")")));
+        }
+
+        // 3. PostgreSQL mixed-case column casing recovery
+        {
+            ConnectionProfile pg;
+            pg.driver = DatabaseKind::PostgreSQL;
+            auto draft = makeOrdersDraft(DatabaseKind::PostgreSQL, QStringLiteral("public"));
+            draft.columns[0].name = QStringLiteral("OrderId");
+            draft.partitionSpec.enabled = true;
+            draft.partitionSpec.strategy = PartitionStrategy::Range;
+            draft.partitionSpec.keyExpression = QStringLiteral("orderid");
+
+            const QString ddl = createTableSql(pg, draft);
+            QVERIFY(ddl.contains(QStringLiteral("PARTITION BY RANGE (\"OrderId\")")));
+        }
+
+        // 4. MySQL plain column quoted vs real SQL expression verbatim
+        {
+            ConnectionProfile mysql;
+            mysql.driver = DatabaseKind::MySQL;
+            auto draft = makeOrdersDraft(DatabaseKind::MySQL, QStringLiteral("app"));
+            draft.partitionSpec.enabled = true;
+            draft.partitionSpec.strategy = PartitionStrategy::Range;
+            draft.partitionSpec.keyExpression = QStringLiteral("id");
+            QVERIFY(createTableSql(mysql, draft).contains(QStringLiteral("PARTITION BY RANGE (`id`)")));
+
+            draft.partitionSpec.keyExpression = QStringLiteral("YEAR(created_at)");
+            QVERIFY(createTableSql(mysql, draft).contains(QStringLiteral("PARTITION BY RANGE (YEAR(created_at))")));
+        }
+
+        // 5. SQL Server typed plain & already-quoted key without double-quoting
+        {
+            ConnectionProfile ss;
+            ss.driver = DatabaseKind::SQLServer;
+            auto draft = makeOrdersDraft(DatabaseKind::SQLServer, QStringLiteral("dbo"));
+            draft.partitionSpec.enabled = true;
+            draft.partitionSpec.strategy = PartitionStrategy::Range;
+            draft.partitionSpec.sqlServerFunctionName = QStringLiteral("pf_Id");
+            draft.partitionSpec.sqlServerSchemeName = QStringLiteral("ps_Id");
+            draft.partitionSpec.sqlServerBoundaryType = QStringLiteral("BIGINT");
+            draft.partitionSpec.sqlServerFilegroups = QStringList{QStringLiteral("PRIMARY")};
+
+            draft.partitionSpec.keyExpression = QStringLiteral("id");
+            QVERIFY(createTableSql(ss, draft).contains(QStringLiteral("ON [ps_Id]([id])")));
+
+            draft.partitionSpec.keyExpression = QStringLiteral("[id]");
+            const QString ddlQuoted = createTableSql(ss, draft);
+            QVERIFY(ddlQuoted.contains(QStringLiteral("ON [ps_Id]([id])")));
+            QVERIFY(!ddlQuoted.contains(QStringLiteral("[[id]]")));
+        }
+    }
+
+    void partitionCommentsDdlAndEditorColumnVisibility() {
+        // PG create & comment edit emit COMMENT ON TABLE
+        {
+            ConnectionProfile pg;
+            pg.driver = DatabaseKind::PostgreSQL;
+            auto draft = makeOrdersDraft(DatabaseKind::PostgreSQL, QStringLiteral("public"));
+            draft.columns[1].primaryKey = 2;
+            draft.partitionSpec.enabled = true;
+            draft.partitionSpec.strategy = PartitionStrategy::Range;
+            draft.partitionSpec.keyColumns = QStringList{QStringLiteral("created_at")};
+            TablePartitionItem p1;
+            p1.name = QStringLiteral("orders_202601");
+            p1.schema = QStringLiteral("public");
+            p1.boundKind = PartitionBoundKind::RangeFromTo;
+            p1.lowerBound = QStringLiteral("'2026-01-01'");
+            p1.upperBound = QStringLiteral("'2026-02-01'");
+            p1.comment = QStringLiteral("一月订单");
+            draft.partitionSpec.partitions = {p1};
+
+            const auto createStmts = tableChangeSql(pg, TableDefinition{}, draft);
+            QVERIFY(createStmts.join(QLatin1Char('\n')).contains(
+                QStringLiteral("COMMENT ON TABLE \"public\".\"orders_202601\" IS '一月订单'")));
+
+            auto before = draft;
+            before.exists = true;
+            before.detailsLoaded = true;
+            before.columns[0].originalName = before.columns[0].name;
+            before.columns[1].originalName = before.columns[1].name;
+            before.partitionSpec.partitions[0].originalName = QStringLiteral("orders_202601");
+
+            auto edited = before;
+            edited.partitionSpec.partitions[0].comment = QStringLiteral("更新备注");
+            const auto editStmts = tableChangeSql(pg, before, edited);
+            QVERIFY(editStmts.join(QLatin1Char('\n')).contains(
+                QStringLiteral("COMMENT ON TABLE \"public\".\"orders_202601\" IS '更新备注'")));
+        }
+
+        // Editor shows 注释 column for MySQL/PG and hides for Dameng/Oracle
+        {
+            ConnectionProfile my;
+            my.driver = DatabaseKind::MySQL;
+            TablePartitionEditor myEd(my);
+            auto* myView = myEd.findChild<QTableView*>(QStringLiteral("tablePartitionsGrid"));
+            QVERIFY(myView != nullptr);
+            QVERIFY(!myView->isColumnHidden(4));
+
+            ConnectionProfile dm;
+            dm.driver = DatabaseKind::Dameng;
+            TablePartitionEditor dmEd(dm);
+            auto* dmView = dmEd.findChild<QTableView*>(QStringLiteral("tablePartitionsGrid"));
+            QVERIFY(dmView != nullptr);
+            QVERIFY(dmView->isColumnHidden(4));
+        }
     }
 };
 

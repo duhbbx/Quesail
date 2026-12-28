@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "partition_ops_dialog.hpp"
+#include "editor.hpp"
 #include "navigation_partition_actions.hpp"
 #include "theme_style.hpp"
 #include "quesail/database.hpp"
@@ -14,6 +15,7 @@
 #include <QMenu>
 #include <QSet>
 #include <QTest>
+#include <QToolButton>
 
 using namespace quesail;
 using namespace quesail::ui;
@@ -316,6 +318,9 @@ private slots:
         tbl.object = QString{};
 
         PartitionOpsDialog dlg(pg, tbl, PartitionOpKind::Add, {}, {}, nullptr);
+        QVERIFY(dlg.findChild<::SqlReadOnlyView*>(QStringLiteral("partitionSqlPreview")) != nullptr);
+        QVERIFY(dlg.findChild<QToolButton*>(QStringLiteral("formatSqlPreview")) != nullptr);
+        QVERIFY(dlg.findChild<QToolButton*>(QStringLiteral("copySqlPreview")) != nullptr);
         for (const QString& themeId : {QStringLiteral("light"), QStringLiteral("dark"),
                                        QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
             ui::applyTheme(&dlg, quesail::themeSpecById(themeId));
@@ -388,6 +393,217 @@ private slots:
         for (QAction* act : pgMenu.actions()) {
             if (!act->isSeparator())
                 QVERIFY2(!act->icon().isNull(), qPrintable(act->text()));
+        }
+    }
+
+    void damengAndOraclePartitionMetadataQuotingAndFallback() {
+        struct MockDmDb final : Database {
+            bool rejectIntervalColumn = false;
+            QString intervalValue;
+            QStringList seenSqls;
+
+            QString serverVersion() override { return QStringLiteral("DM8"); }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                seenSqls.append(sql);
+                QueryResult r;
+                if (sql.contains(QStringLiteral(", INTERVAL FROM"), Qt::CaseInsensitive)) {
+                    r.error = QStringLiteral("第 1 行, 第 74 列[FROM]附近出现错误: 语法分析出错");
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("ALL_PART_TABLES"), Qt::CaseInsensitive)) {
+                    if (sql.contains(QStringLiteral("t.\"INTERVAL\""))) {
+                        if (rejectIntervalColumn) {
+                            r.error = QStringLiteral("无效的列名[INTERVAL]");
+                            return r;
+                        }
+                        r.rows = {{QStringLiteral("RANGE"), QStringLiteral("NONE"), 3, intervalValue}};
+                        return r;
+                    }
+                    r.rows = {{QStringLiteral("RANGE"), QStringLiteral("NONE"), 3}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("ALL_PART_KEY_COLUMNS"), Qt::CaseInsensitive)) {
+                    if (!sql.contains(QStringLiteral("OBJECT_TYPE"), Qt::CaseInsensitive)) {
+                        r.error = QStringLiteral("missing OBJECT_TYPE filter");
+                        return r;
+                    }
+                    r.rows = {{QStringLiteral("id")}};
+                    return r;
+                }
+                if (sql.contains(QStringLiteral("ALL_TAB_PARTITIONS"), Qt::CaseInsensitive)) {
+                    r.rows = {
+                        {QStringLiteral("p1"), 1, QStringLiteral("30"), QStringLiteral("MAIN"), 10, 0},
+                        {QStringLiteral("p2"), 2, QStringLiteral("60"), QStringLiteral("MAIN"), 20, 0},
+                        {QStringLiteral("p_max"), 3, QStringLiteral("MAXVALUE"), QStringLiteral("MAIN"), 0, 0},
+                    };
+                    return r;
+                }
+                return r;
+            }
+            QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits l, const Cancellation& c) override {
+                return execute(sql, l, c);
+            }
+        };
+
+        ConnectionProfile dm;
+        dm.driver = DatabaseKind::Dameng;
+        CatalogNode tbl;
+        tbl.kind = QStringLiteral("partitions");
+        tbl.schema = QStringLiteral("demo001");
+        tbl.object = QStringLiteral("p_table");
+
+        // 1. Standard DM8: quotes t."INTERVAL", filters OBJECT_TYPE='TABLE', loads 3 partitions
+        {
+            MockDmDb db;
+            const auto spec = readTablePartitionSpec(db, dm, tbl, cancellation());
+            QVERIFY(spec.enabled);
+            QCOMPARE(spec.strategy, PartitionStrategy::Range);
+            QCOMPARE(spec.keyColumns, QStringList{QStringLiteral("id")});
+            QVERIFY(spec.keyExpression.isEmpty());
+            QCOMPARE(int(spec.partitions.size()), 3);
+            QCOMPARE(spec.partitions.at(0).name, QStringLiteral("p1"));
+            QCOMPARE(spec.partitions.at(2).upperBound, QStringLiteral("MAXVALUE"));
+
+            const auto res = loadRelationalTablePartitions(db, dm, tbl, cancellation());
+            QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+            QCOMPARE(int(res.nodes.size()), 3);
+        }
+
+        // 2. Fallback mode: t."INTERVAL" missing on older view -> falls back to 3-column query
+        {
+            MockDmDb db;
+            db.rejectIntervalColumn = true;
+            const auto spec = readTablePartitionSpec(db, dm, tbl, cancellation());
+            QVERIFY(spec.enabled);
+            QCOMPARE(spec.strategy, PartitionStrategy::Range);
+            QCOMPARE(int(spec.partitions.size()), 3);
+        }
+
+        // 3. Interval partitioning detected when t."INTERVAL" is populated
+        {
+            MockDmDb db;
+            db.intervalValue = QStringLiteral("NUMTOYMINTERVAL(1,'MONTH')");
+            const auto spec = readTablePartitionSpec(db, dm, tbl, cancellation());
+            QVERIFY(spec.enabled);
+            QCOMPARE(spec.strategy, PartitionStrategy::Interval);
+            QCOMPARE(spec.intervalExpression, QStringLiteral("NUMTOYMINTERVAL(1,'MONTH')"));
+        }
+    }
+
+    void partitionMeaningAndCommentsSupport() {
+        QVERIFY(partitionCapabilitiesFor(DatabaseKind::MySQL).supportsPartitionComments);
+        QVERIFY(partitionCapabilitiesFor(DatabaseKind::PostgreSQL).supportsPartitionComments);
+        QVERIFY(!partitionCapabilitiesFor(DatabaseKind::Dameng).supportsPartitionComments);
+        QVERIFY(!partitionCapabilitiesFor(DatabaseKind::Oracle).supportsPartitionComments);
+        QVERIFY(!partitionCapabilitiesFor(DatabaseKind::SQLServer).supportsPartitionComments);
+
+        // MySQL & PG comment DDL
+        {
+            QString err;
+            PartitionOpRequest r;
+            r.op = PartitionOpKind::Add;
+            r.schema = QStringLiteral("shop");
+            r.tableName = QStringLiteral("orders");
+            r.partitionName = QStringLiteral("p202601");
+            r.boundKind = PartitionBoundKind::LessThan;
+            r.upperBound = QStringLiteral("'2026-02-01'");
+            r.comment = QStringLiteral("2026年1月订单");
+            const auto mySql = buildPartitionOpSql(DatabaseKind::MySQL, r, &err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QVERIFY(mySql.first().contains(QStringLiteral("COMMENT = '2026年1月订单'")));
+
+            r.schema = QStringLiteral("public");
+            r.boundKind = PartitionBoundKind::RangeFromTo;
+            r.lowerBound = QStringLiteral("'2026-01-01'");
+            r.comment = QStringLiteral("Jan's orders");
+            const auto pgSql = buildPartitionOpSql(DatabaseKind::PostgreSQL, r, &err);
+            QVERIFY2(err.isEmpty(), qPrintable(err));
+            QCOMPARE(int(pgSql.size()), 2);
+            QCOMPARE(pgSql.at(1), QStringLiteral("COMMENT ON TABLE \"public\".\"p202601\" IS 'Jan''s orders';"));
+        }
+
+        // Dameng sequential RANGE meaning
+        {
+            struct DmMeaningDb final : Database {
+                QString serverVersion() override { return QStringLiteral("DM8"); }
+                QStringList tables() override { return {}; }
+                QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                    QueryResult r;
+                    if (sql.contains(QStringLiteral("ALL_PART_TABLES")))
+                        r.rows = {{QStringLiteral("RANGE"), QStringLiteral("NONE"), 3, QString{}}};
+                    else if (sql.contains(QStringLiteral("ALL_PART_KEY_COLUMNS")))
+                        r.rows = {{QStringLiteral("id")}};
+                    else if (sql.contains(QStringLiteral("ALL_TAB_PARTITIONS")))
+                        r.rows = {
+                            {QStringLiteral("p1"), 1, QStringLiteral("30"), QStringLiteral("MAIN"), 10, 0},
+                            {QStringLiteral("p2"), 2, QStringLiteral("60"), QStringLiteral("MAIN"), 20, 0},
+                            {QStringLiteral("p_max"), 3, QStringLiteral("MAXVALUE"), QStringLiteral("MAIN"), 0, 0},
+                        };
+                    return r;
+                }
+                QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits l, const Cancellation& c) override {
+                    return execute(sql, l, c);
+                }
+            } db;
+            ConnectionProfile dm;
+            dm.driver = DatabaseKind::Dameng;
+            CatalogNode tbl;
+            tbl.kind = QStringLiteral("partitions");
+            tbl.schema = QStringLiteral("demo001");
+            tbl.object = QStringLiteral("p_table");
+            const auto res = loadRelationalTablePartitions(db, dm, tbl, cancellation());
+            QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+            QCOMPARE(int(res.nodes.size()), 3);
+            QCOMPARE(res.nodes.at(0).tableProperties.value(QStringLiteral("partitionSummary")).toString(), QStringLiteral("id < 30"));
+            QCOMPARE(res.nodes.at(1).tableProperties.value(QStringLiteral("partitionSummary")).toString(), QStringLiteral("30 ≤ id < 60"));
+            QCOMPARE(res.nodes.at(2).tableProperties.value(QStringLiteral("partitionSummary")).toString(), QStringLiteral("id ≥ 60 (MAXVALUE)"));
+        }
+
+        // MySQL & PG metadata comment + meaning
+        {
+            struct MetaCommentDb final : Database {
+                bool isPg = false;
+                QString serverVersion() override { return isPg ? QStringLiteral("16.2") : QStringLiteral("8.0.36"); }
+                QStringList tables() override { return {}; }
+                QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                    QueryResult r;
+                    if (sql.contains(QStringLiteral("information_schema.PARTITIONS"))) {
+                        r.rows = {{QStringLiteral("p1"), QString{}, 1, 0, QStringLiteral("RANGE"), QString{},
+                                   QStringLiteral("id"), QString{}, QStringLiteral("100"), 5, 1024, 512, QString{}, QStringLiteral("首段数据")}};
+                    } else if (sql.contains(QStringLiteral("pg_get_partkeydef"))) {
+                        r.rows = {{QStringLiteral("12345"), QStringLiteral("p"), QStringLiteral("RANGE (created_at)")}};
+                    } else if (sql.contains(QStringLiteral("pg_inherits"))) {
+                        r.rows = {{QStringLiteral("public"), QStringLiteral("orders_202601"),
+                                   QStringLiteral("FOR VALUES FROM ('2026-01-01') TO ('2026-02-01')"),
+                                   0, QString{}, 42, 8192, 4096, QStringLiteral("一月订单")}};
+                    }
+                    return r;
+                }
+                QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits l, const Cancellation& c) override {
+                    return execute(sql, l, c);
+                }
+            } db;
+
+            CatalogNode tbl;
+            tbl.kind = QStringLiteral("partitions");
+            tbl.database = tbl.schema = QStringLiteral("shop");
+            tbl.object = QStringLiteral("orders");
+            ConnectionProfile my;
+            my.driver = DatabaseKind::MySQL;
+            const auto myRes = loadRelationalTablePartitions(db, my, tbl, cancellation());
+            QCOMPARE(myRes.nodes.at(0).comment, QStringLiteral("首段数据"));
+            QVERIFY(myRes.nodes.at(0).detail.contains(QStringLiteral("首段数据")));
+            QCOMPARE(myRes.nodes.at(0).tableProperties.value(QStringLiteral("partitionSummary")).toString(), QStringLiteral("id < 100"));
+
+            db.isPg = true;
+            tbl.schema = QStringLiteral("public");
+            ConnectionProfile pg;
+            pg.driver = DatabaseKind::PostgreSQL;
+            const auto pgRes = loadRelationalTablePartitions(db, pg, tbl, cancellation());
+            QCOMPARE(pgRes.nodes.at(0).comment, QStringLiteral("一月订单"));
+            QCOMPARE(pgRes.nodes.at(0).tableProperties.value(QStringLiteral("partitionSummary")).toString(),
+                     QStringLiteral("created_at: ['2026-01-01', '2026-02-01')"));
         }
     }
 };

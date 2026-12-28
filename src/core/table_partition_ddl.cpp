@@ -42,19 +42,131 @@ QString canonCol(DatabaseKind d, const QString& col) {
     return tableColumnsCaseInsensitive(d) ? t.toCaseFolded() : t;
 }
 
-QString effectiveKeyExpression(DatabaseKind d, const TablePartitionSpec& spec) {
-    if (!spec.keyExpression.trimmed().isEmpty())
-        return spec.keyExpression.trimmed();
+sql::Dialect lexicalDialect(DatabaseKind d) {
+    if (isOracleOrDmDdlEngine(d))
+        return sql::Dialect::Oracle;
+    if (d == DatabaseKind::SQLServer)
+        return sql::Dialect::SQLServer;
+    if (isMySqlDdlEngine(d))
+        return sql::Dialect::MySQL;
+    return sql::Dialect::PostgreSQL;
+}
+
+QString unquoteIdent(QString s) {
+    s = s.trimmed();
+    if (s.size() >= 2) {
+        if (s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"'))) {
+            QString inner = s.mid(1, int(s.size()) - 2);
+            inner.replace(QStringLiteral("\"\""), QStringLiteral("\""));
+            return inner;
+        }
+        if (s.startsWith(QLatin1Char('`')) && s.endsWith(QLatin1Char('`'))) {
+            QString inner = s.mid(1, int(s.size()) - 2);
+            inner.replace(QStringLiteral("``"), QStringLiteral("`"));
+            return inner;
+        }
+        if (s.startsWith(QLatin1Char('[')) && s.endsWith(QLatin1Char(']'))) {
+            QString inner = s.mid(1, int(s.size()) - 2);
+            inner.replace(QStringLiteral("]]"), QStringLiteral("]"));
+            return inner;
+        }
+    }
+    return s;
+}
+
+bool parsePlainColumnList(DatabaseKind d, const QString& expr, QStringList* colsOut) {
+    const QString trimmed = expr.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    static const QSet<QString> kRejectedKeywords = {
+        QStringLiteral("NULL"), QStringLiteral("TRUE"), QStringLiteral("FALSE"),
+        QStringLiteral("DEFAULT"), QStringLiteral("CASE"), QStringLiteral("CAST"),
+        QStringLiteral("EXTRACT")
+    };
+    const QByteArray utf8 = trimmed.toUtf8();
+    const std::string_view sv(utf8.constData(), std::size_t(utf8.size()));
+    const auto lexed = sql::lex(sv, lexicalDialect(d));
+    if (lexed.tokens.empty() || (lexed.tokens.size() % 2) != 1)
+        return false;
+    QStringList cols;
+    for (std::size_t i = 0; i < lexed.tokens.size(); ++i) {
+        const auto& tok = lexed.tokens[i];
+        const QString slice = QString::fromUtf8(utf8.constData() + tok.begin, int(tok.end - tok.begin));
+        if ((i % 2) == 0) {
+            if (tok.kind != sql::TokenKind::Word && tok.kind != sql::TokenKind::Identifier)
+                return false;
+            if (tok.kind == sql::TokenKind::Word && kRejectedKeywords.contains(slice.toUpper()))
+                return false;
+            const QString ident = unquoteIdent(slice);
+            if (ident.isEmpty())
+                return false;
+            cols.append(ident);
+        } else {
+            if (tok.kind != sql::TokenKind::Symbol || slice != QLatin1String(","))
+                return false;
+        }
+    }
+    if (colsOut)
+        *colsOut = cols;
+    return !cols.isEmpty();
+}
+
+QString resolveColumnCasing(const QString& col, const QVector<TableColumn>& tableColumns) {
+    const QString trimmed = col.trimmed();
+    if (trimmed.isEmpty() || tableColumns.isEmpty())
+        return trimmed;
+    for (const auto& c : tableColumns) {
+        const QString name = c.name.trimmed();
+        if (name == trimmed)
+            return name;
+    }
+    for (const auto& c : tableColumns) {
+        const QString name = c.name.trimmed();
+        if (name.compare(trimmed, Qt::CaseInsensitive) == 0)
+            return name;
+    }
+    return trimmed;
+}
+
+QString formatResolvedColumnList(DatabaseKind d,
+                                 const QStringList& cols,
+                                 const QVector<TableColumn>& tableColumns) {
+    QStringList resolved;
+    for (const QString& col : cols) {
+        const QString t = col.trimmed();
+        if (!t.isEmpty())
+            resolved.append(resolveColumnCasing(t, tableColumns));
+    }
+    return resolved.isEmpty() ? QString{} : formatIdentifierList(resolved, d);
+}
+
+QString effectiveKeyExpression(DatabaseKind d,
+                               const TablePartitionSpec& spec,
+                               const QVector<TableColumn>& tableColumns = {}) {
+    const QString expr = spec.keyExpression.trimmed();
+    if (!expr.isEmpty()) {
+        QStringList plainCols;
+        if (parsePlainColumnList(d, expr, &plainCols))
+            return formatResolvedColumnList(d, plainCols, tableColumns);
+        return expr;
+    }
     if (!spec.keyColumns.isEmpty())
-        return formatIdentifierList(spec.keyColumns, d);
+        return formatResolvedColumnList(d, spec.keyColumns, tableColumns);
     return {};
 }
 
-QString effectiveSubKeyExpression(DatabaseKind d, const TablePartitionSpec& spec) {
-    if (!spec.subpartitionExpression.trimmed().isEmpty())
-        return spec.subpartitionExpression.trimmed();
+QString effectiveSubKeyExpression(DatabaseKind d,
+                                  const TablePartitionSpec& spec,
+                                  const QVector<TableColumn>& tableColumns = {}) {
+    const QString expr = spec.subpartitionExpression.trimmed();
+    if (!expr.isEmpty()) {
+        QStringList plainCols;
+        if (parsePlainColumnList(d, expr, &plainCols))
+            return formatResolvedColumnList(d, plainCols, tableColumns);
+        return expr;
+    }
     if (!spec.subpartitionColumns.isEmpty())
-        return formatIdentifierList(spec.subpartitionColumns, d);
+        return formatResolvedColumnList(d, spec.subpartitionColumns, tableColumns);
     return {};
 }
 
@@ -72,15 +184,19 @@ bool isCatchAllItem(const TablePartitionItem& item) {
            item.upperBound.trimmed().compare(QStringLiteral("MAXVALUE"), Qt::CaseInsensitive) == 0;
 }
 
-bool sameStrategyAndKey(DatabaseKind d, const TablePartitionSpec& a, const TablePartitionSpec& b) {
+bool sameStrategyAndKey(DatabaseKind d,
+                        const TablePartitionSpec& a,
+                        const TablePartitionSpec& b,
+                        const QVector<TableColumn>& beforeCols = {},
+                        const QVector<TableColumn>& afterCols = {}) {
     if (a.strategy != b.strategy)
         return false;
-    if (effectiveKeyExpression(d, a).compare(effectiveKeyExpression(d, b), Qt::CaseInsensitive) != 0)
+    if (effectiveKeyExpression(d, a, beforeCols).compare(effectiveKeyExpression(d, b, afterCols), Qt::CaseInsensitive) != 0)
         return false;
     if (a.subpartitionStrategy != b.subpartitionStrategy)
         return false;
     if (a.subpartitionStrategy != PartitionStrategy::None &&
-        effectiveSubKeyExpression(d, a).compare(effectiveSubKeyExpression(d, b), Qt::CaseInsensitive) != 0)
+        effectiveSubKeyExpression(d, a, beforeCols).compare(effectiveSubKeyExpression(d, b, afterCols), Qt::CaseInsensitive) != 0)
         return false;
     if (a.intervalExpression.trimmed().compare(b.intervalExpression.trimmed(), Qt::CaseInsensitive) != 0)
         return false;
@@ -98,16 +214,6 @@ bool sameBound(const TablePartitionItem& a, const TablePartitionItem& b) {
            a.rawBoundExpr.trimmed() == b.rawBoundExpr.trimmed();
 }
 
-sql::Dialect lexicalDialect(DatabaseKind d) {
-    if (isOracleOrDmDdlEngine(d))
-        return sql::Dialect::Oracle;
-    if (d == DatabaseKind::SQLServer)
-        return sql::Dialect::SQLServer;
-    if (isMySqlDdlEngine(d))
-        return sql::Dialect::MySQL;
-    return sql::Dialect::PostgreSQL;
-}
-
 bool isCommonFuncWord(const QString& upper) {
     static const QSet<QString> kFuncs = {
         QStringLiteral("YEAR"), QStringLiteral("MONTH"), QStringLiteral("DAY"),
@@ -121,16 +227,6 @@ bool isCommonFuncWord(const QString& upper) {
         QStringLiteral("BIGINT"), QStringLiteral("TEXT"), QStringLiteral("DATE_PART")
     };
     return kFuncs.contains(upper);
-}
-
-QString unquoteIdent(QString s) {
-    s = s.trimmed();
-    if (s.size() >= 2 && ((s.startsWith(QLatin1Char('"')) && s.endsWith(QLatin1Char('"'))) ||
-                          (s.startsWith(QLatin1Char('`')) && s.endsWith(QLatin1Char('`'))) ||
-                          (s.startsWith(QLatin1Char('[')) && s.endsWith(QLatin1Char(']'))))) {
-        return s.mid(1, int(s.size()) - 2);
-    }
-    return s;
 }
 
 QString buildMySqlPartitionDefLine(DatabaseKind d, PartitionStrategy strategy, const TablePartitionItem& item) {
@@ -411,7 +507,7 @@ QVector<PartitionValidationIssue> validateTablePartitionDesign(DatabaseKind driv
                            .arg(partitionStrategyLabel(spec.strategy)), {}});
     }
 
-    const QString keyExpr = effectiveKeyExpression(driver, spec);
+    const QString keyExpr = effectiveKeyExpression(driver, spec, draft.columns);
     if (spec.strategy != PartitionStrategy::CustomRaw && keyExpr.isEmpty()) {
         issues.append({PartitionValidationSeverity::Error,
                        quesail::trText(QStringLiteral("请指定分区键列或表达式。")), {}});
@@ -718,13 +814,23 @@ QString buildCreateTablePartitionClause(const ConnectionProfile& p, const TableD
     if (spec.strategy == PartitionStrategy::CustomRaw && !spec.rawPartitionClause.trimmed().isEmpty())
         return QLatin1Char(' ') + spec.rawPartitionClause.trimmed();
 
-    const QString keyExpr = effectiveKeyExpression(d, spec);
+    const QString keyExpr = effectiveKeyExpression(d, spec, after.columns);
     if (d == DatabaseKind::SQLServer) {
         if (spec.sqlServerSchemeName.trimmed().isEmpty() || keyExpr.isEmpty())
             return {};
-        const QString keyCol = !spec.keyColumns.isEmpty() ? spec.keyColumns.first() : keyExpr;
+        QString rawKeyCol;
+        if (!spec.keyColumns.isEmpty()) {
+            rawKeyCol = spec.keyColumns.first().trimmed();
+        } else {
+            QStringList plainCols;
+            if (parsePlainColumnList(d, spec.keyExpression, &plainCols) && !plainCols.isEmpty())
+                rawKeyCol = plainCols.first();
+            else
+                rawKeyCol = unquoteIdent(spec.keyExpression);
+        }
+        const QString resolvedCol = resolveColumnCasing(rawKeyCol, after.columns);
         return QStringLiteral(" ON %1(%2)")
-            .arg(quoteIdentifier(spec.sqlServerSchemeName.trimmed(), d), quoteIdentifier(keyCol, d));
+            .arg(quoteIdentifier(spec.sqlServerSchemeName.trimmed(), d), quoteIdentifier(resolvedCol, d));
     }
 
     if (keyExpr.isEmpty())
@@ -737,7 +843,7 @@ QString buildCreateTablePartitionClause(const ConnectionProfile& p, const TableD
     if (isMySqlDdlEngine(d)) {
         QString out = QStringLiteral("\nPARTITION BY %1 (%2)").arg(partitionStrategyKey(spec.strategy), keyExpr);
         if (spec.subpartitionStrategy != PartitionStrategy::None) {
-            const QString subKey = effectiveSubKeyExpression(d, spec);
+            const QString subKey = effectiveSubKeyExpression(d, spec, after.columns);
             if (!subKey.isEmpty()) {
                 out += QStringLiteral("\nSUBPARTITION BY %1 (%2)")
                            .arg(partitionStrategyKey(spec.subpartitionStrategy), subKey);
@@ -785,7 +891,7 @@ QString buildCreateTablePartitionClause(const ConnectionProfile& p, const TableD
         if (!spec.intervalExpression.trimmed().isEmpty())
             out += QStringLiteral("\nINTERVAL (%1)").arg(spec.intervalExpression.trimmed());
         if (spec.subpartitionStrategy != PartitionStrategy::None) {
-            const QString subKey = effectiveSubKeyExpression(d, spec);
+            const QString subKey = effectiveSubKeyExpression(d, spec, after.columns);
             if (!subKey.isEmpty()) {
                 out += QStringLiteral("\nSUBPARTITION BY %1 (%2)")
                            .arg(partitionStrategyKey(spec.subpartitionStrategy), subKey);
@@ -870,6 +976,7 @@ QStringList buildPostCreateTablePartitionSql(const ConnectionProfile& p, const T
         req.remainder = item.remainder;
         req.rawClause = item.rawBoundExpr;
         req.tablespace = item.tablespace;
+        req.comment = item.comment;
         QString err;
         const auto stmts = buildPartitionOpSql(p.driver, req, &err);
         if (!err.isEmpty())
@@ -908,7 +1015,7 @@ QStringList buildAlterTablePartitionSql(const ConnectionProfile& p,
             quesail::trText(QStringLiteral("当前数据库不支持在线移除表分区定义，请通过数据迁移或重建表完成。")).toStdString());
     }
 
-    if (!sameStrategyAndKey(d, b, a)) {
+    if (!sameStrategyAndKey(d, b, a, before.columns, after.columns)) {
         if (isMySqlDdlEngine(d))
             return QStringList{QStringLiteral("ALTER TABLE %1%2").arg(tbl, buildCreateTablePartitionClause(p, after))};
         throw std::runtime_error(
@@ -981,6 +1088,7 @@ QStringList buildAlterTablePartitionSql(const ConnectionProfile& p,
             req.remainder = item.remainder;
             req.rawClause = item.rawBoundExpr;
             req.tablespace = item.tablespace;
+            req.comment = item.comment;
             QString err;
             const auto s = buildPartitionOpSql(d, req, &err);
             if (!err.isEmpty())
@@ -991,7 +1099,8 @@ QStringList buildAlterTablePartitionSql(const ConnectionProfile& p,
         }
 
         const auto& old = beforeByName.value(item.originalName);
-        if (!sameBound(old, item)) {
+        const bool commentChanged = (old.comment.trimmed() != item.comment.trimmed());
+        if (!sameBound(old, item) || (isMySqlDdlEngine(d) && commentChanged)) {
             if (isMySqlDdlEngine(d)) {
                 PartitionOpRequest req;
                 req.op = PartitionOpKind::Reorganize;
@@ -1058,6 +1167,19 @@ QStringList buildAlterTablePartitionSql(const ConnectionProfile& p,
                 throw std::runtime_error(err.toStdString());
             for (const QString& line : s)
                 stmts.append(stripTrailingSemi(line));
+        }
+        if (isPgDdlEngine(d) && commentChanged) {
+            const QString childSchema = item.schema.isEmpty() ? schema : item.schema;
+            const QString childQual = childSchema.trimmed().isEmpty()
+                ? quoteIdentifier(item.name.trimmed(), d)
+                : quoteIdentifier(childSchema.trimmed(), d) + QLatin1Char('.') + quoteIdentifier(item.name.trimmed(), d);
+            QString cmt = item.comment.trimmed();
+            if (cmt.isEmpty()) {
+                stmts.append(QStringLiteral("COMMENT ON TABLE %1 IS NULL").arg(childQual));
+            } else {
+                cmt.replace(QLatin1Char('\''), QStringLiteral("''"));
+                stmts.append(QStringLiteral("COMMENT ON TABLE %1 IS '%2'").arg(childQual, cmt));
+            }
         }
     }
     return stmts;
