@@ -129,8 +129,77 @@ DumpProgram dumpProgram(Database& db,const ConnectionProfile& p,const TaskContex
         }
     }
 #ifdef Q_OS_MACOS
-    const auto installed=QString("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(rawVersion/10000);
-    if (!yugabyte && !polar && !ivory && !gsDump && !kingbase && !uxdb && !highgo && !vastbase && !coordinator && QFileInfo(installed).isExecutable()) executable=installed;
+    const bool standardPgDump = !yugabyte && !polar && !ivory && !gsDump && !kingbase && !uxdb &&
+                                !highgo && !vastbase && !coordinator;
+    if (standardPgDump) {
+        const int serverMajor = rawVersion / 10000;
+        const QStringList exactCandidates = {
+            QStringLiteral("/opt/homebrew/opt/postgresql@%1/bin/pg_dump").arg(serverMajor),
+            QStringLiteral("/usr/local/opt/postgresql@%1/bin/pg_dump").arg(serverMajor),
+        };
+        for (const QString& candidate : exactCandidates) {
+            if (QFileInfo(candidate).isExecutable()) {
+                executable = candidate;
+                break;
+            }
+        }
+        if (executable.isEmpty()) {
+            const auto pickBestVersioned = [&](const QStringList& baseDirs, const QString& prefix) -> QString {
+                int bestAtLeastMajor = -1;
+                QString bestAtLeastPath;
+                int bestAnyMajor = -1;
+                QString bestAnyPath;
+                for (const QString& baseDir : baseDirs) {
+                    const QDir dir(baseDir);
+                    if (!dir.exists())
+                        continue;
+                    const QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+                    for (const QString& entry : entries) {
+                        if (!prefix.isEmpty() && !entry.startsWith(prefix))
+                            continue;
+                        const QString verStr = prefix.isEmpty() ? entry : entry.mid(int(prefix.size()));
+                        bool ok = false;
+                        const int major = verStr.toInt(&ok);
+                        if (!ok || major <= 0)
+                            continue;
+                        const QString binPath = dir.filePath(entry + QStringLiteral("/bin/pg_dump"));
+                        if (!QFileInfo(binPath).isExecutable())
+                            continue;
+                        if (major >= serverMajor && (bestAtLeastMajor < 0 || major < bestAtLeastMajor)) {
+                            bestAtLeastMajor = major;
+                            bestAtLeastPath = binPath;
+                        }
+                        if (major > bestAnyMajor) {
+                            bestAnyMajor = major;
+                            bestAnyPath = binPath;
+                        }
+                    }
+                }
+                return !bestAtLeastPath.isEmpty() ? bestAtLeastPath : bestAnyPath;
+            };
+            executable = pickBestVersioned(
+                QStringList{QStringLiteral("/opt/homebrew/opt"), QStringLiteral("/usr/local/opt")},
+                QStringLiteral("postgresql@"));
+            if (executable.isEmpty()) {
+                const QStringList fixedCandidates = {
+                    QStringLiteral("/opt/homebrew/bin/pg_dump"),
+                    QStringLiteral("/usr/local/bin/pg_dump"),
+                    QStringLiteral("/opt/homebrew/opt/libpq/bin/pg_dump"),
+                    QStringLiteral("/usr/local/opt/libpq/bin/pg_dump"),
+                    QStringLiteral("/Applications/Postgres.app/Contents/Versions/latest/bin/pg_dump"),
+                };
+                for (const QString& candidate : fixedCandidates) {
+                    if (QFileInfo(candidate).isExecutable()) {
+                        executable = candidate;
+                        break;
+                    }
+                }
+            }
+            if (executable.isEmpty()) {
+                executable = pickBestVersioned(QStringList{QStringLiteral("/Library/PostgreSQL")}, QString{});
+            }
+        }
+    }
 #endif
     if (executable.isEmpty()) fail(quesail::trText(QStringLiteral("请在 PATH 中提供与服务器版本兼容的 %1。")).arg(tool));
     auto environment=QProcessEnvironment::systemEnvironment();
@@ -414,6 +483,7 @@ QStringList pgwireDumpArguments(DatabaseKind driver,const CatalogNode& scope,boo
 QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scope,const QString& destination,
                         const TaskContext& task,bool withData) {
     try {
+        const bool standardPg=profile.driver==DatabaseKind::PostgreSQL || profile.driver==DatabaseKind::CustomPostgres;
         const bool ysql=profile.driver==DatabaseKind::YugabyteDb;
         const bool ivory=profile.driver==DatabaseKind::IvorySql;
         const bool gsDump=usesGaussJdbc(profile.driver) || profile.driver==DatabaseKind::GBase8c;
@@ -421,7 +491,7 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
         const bool vastbase=profile.driver==DatabaseKind::Vastbase;
         const bool doltgres=profile.driver==DatabaseKind::Doltgres;
         const bool coordinator=usesPostgresCoordinator(profile.driver);
-        if ((!ysql && !ivory && !gsDump && !renamedCatalog && !vastbase && !doltgres && !coordinator && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
+        if ((!standardPg && !ysql && !ivory && !gsDump && !renamedCatalog && !vastbase && !doltgres && !coordinator && profile.driver!=DatabaseKind::HighGo && profile.driver!=DatabaseKind::PolarDbPostgres) ||
             destination.isEmpty() || QFileInfo::exists(destination))
             fail("请选择用户对象及尚未存在的输出文件。");
         auto args=pgwireDumpArguments(profile.driver,scope,withData);
@@ -471,6 +541,9 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
                 : ivory
                 ? "-- Quesail IvorySQL logical export. Restore with the matching IvorySQL psql client.\n"
                   "-- Review cross-schema dependencies and enable ON_ERROR_STOP before restoring.\n\n"
+                : standardPg
+                ? "-- Quesail PostgreSQL logical export. Review cross-schema dependencies before restoring.\n"
+                  "-- Restore using a compatible psql client with ON_ERROR_STOP enabled.\n\n"
                 : "-- Quesail PolarDB logical export. Review cross-schema dependencies before restoring.\n"
                   "-- Restore using a compatible psql client with ON_ERROR_STOP enabled.\n\n");
         }

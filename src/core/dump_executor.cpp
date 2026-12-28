@@ -592,7 +592,13 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
         err = exportTimescaleSql(scoped, node, tmpFile, task, withData);
     } else if (usesPostgresDatabaseCatalogJdbc(profile.driver) || usesTypedPgwireValues(profile.driver) ||
                profile.driver == DatabaseKind::PostgreSQL || profile.driver == DatabaseKind::CustomPostgres) {
-        err = exportPgwireSql(scoped, node, tmpFile, task, withData);
+        CatalogNode pgNode = node;
+        if (!target.table.isEmpty()) {
+            pgNode.kind = QStringLiteral("table");
+            pgNode.schema = target.schema.isEmpty() ? QStringLiteral("public") : target.schema;
+            pgNode.name = pgNode.object = target.table;
+        }
+        err = exportPgwireSql(scoped, pgNode, tmpFile, task, withData);
     } else if (profile.driver == DatabaseKind::DuckDb) {
         err = exportDuckDbSchemaSql(scoped, node, tmpFile, task);
     } else if (profile.driver == DatabaseKind::Firebird) {

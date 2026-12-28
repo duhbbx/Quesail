@@ -909,6 +909,8 @@ void DumpConfigDialog::populateObjectTree() {
     };
 
     for (const auto& ns : availableNamespaces_) {
+        if (isSystemCatalogNode(profile_.driver, ns))
+            continue;
         if (ns.kind == QLatin1String("database")) {
             ensureDb(ns.database.isEmpty() ? ns.name : ns.database);
         } else if (ns.kind == QLatin1String("schema")) {
@@ -931,6 +933,8 @@ void DumpConfigDialog::populateObjectTree() {
 
     // Ensure preselected nodes exist even if not yet cached in navigation tree.
     for (const auto& p : preselected_) {
+        if (isSystemCatalogNode(profile_.driver, p))
+            continue;
         const bool isTablesFolder = (p.kind == QLatin1String("tables"));
         const bool asDatabase = (p.kind == QLatin1String("database")) ||
                                 (isTablesFolder && (p.schema.isEmpty() || config_.level == DumpLevel::FullDatabase));

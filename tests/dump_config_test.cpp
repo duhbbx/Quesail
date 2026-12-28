@@ -8,6 +8,7 @@
 #include "quesail/dump_executor.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/node_actions.hpp"
+#include "quesail/pgwire_export.hpp"
 #include "quesail/sqlserver_schema_export.hpp"
 #include "quesail/ui_theme.hpp"
 
@@ -1373,6 +1374,111 @@ private slots:
         QVERIFY(!rewritten.contains("INSERT INTO"));
         QVERIFY(!rewritten.contains("demo.users"));
         QVERIFY(rewritten.contains("CREATE TABLE IF NOT EXISTS users"));
+    }
+
+    void postgresqlExportAllowsStandardDriverAndFiltersSystemDbs() {
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("navidog_probe");
+        dbNode.name = QStringLiteral("navidog_probe");
+
+        CatalogNode schemaNode;
+        schemaNode.kind = QStringLiteral("schema");
+        schemaNode.database = QStringLiteral("navidog_probe");
+        schemaNode.schema = QStringLiteral("public");
+        schemaNode.name = QStringLiteral("public");
+
+        CatalogNode tableNode;
+        tableNode.kind = QStringLiteral("table");
+        tableNode.database = QStringLiteral("navidog_probe");
+        tableNode.schema = QStringLiteral("public");
+        tableNode.object = tableNode.name = QStringLiteral("orders");
+
+        CatalogNode template1Node;
+        template1Node.kind = QStringLiteral("database");
+        template1Node.database = QStringLiteral("template1");
+        template1Node.name = QStringLiteral("template1");
+
+        QCOMPARE(pgwireDumpArguments(DatabaseKind::PostgreSQL, dbNode, true), QStringList{QStringLiteral("--create")});
+        QCOMPARE(pgwireDumpArguments(DatabaseKind::PostgreSQL, dbNode, false),
+                 (QStringList{QStringLiteral("--create"), QStringLiteral("--schema-only")}));
+        QCOMPARE(pgwireDumpArguments(DatabaseKind::PostgreSQL, schemaNode, true),
+                 (QStringList{QStringLiteral("--strict-names"), QStringLiteral("--schema"), QStringLiteral("\"public\"")}));
+        QCOMPARE(pgwireDumpArguments(DatabaseKind::PostgreSQL, tableNode, false),
+                 (QStringList{QStringLiteral("--strict-names"), QStringLiteral("--table"),
+                              QStringLiteral("\"public\".\"orders\""), QStringLiteral("--schema-only")}));
+
+        bool template1Rejected = false;
+        try {
+            (void)pgwireDumpArguments(DatabaseKind::PostgreSQL, template1Node, true);
+        } catch (const std::exception& ex) {
+            template1Rejected = QString::fromUtf8(ex.what()) == QStringLiteral("请选择用户对象。");
+        }
+        QVERIFY(template1Rejected);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString existingFile = dir.filePath(QStringLiteral("existing.sql"));
+        {
+            QFile f(existingFile);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write("-- exists\n");
+        }
+        const QString missingFile = dir.filePath(QStringLiteral("pg_dump_out.sql"));
+        const QString guardMsg = QStringLiteral("请选择用户对象及尚未存在的输出文件。");
+        const TaskContext task{cancellation(), {}};
+
+        for (DatabaseKind kind : {DatabaseKind::PostgreSQL, DatabaseKind::CustomPostgres}) {
+            ConnectionProfile p;
+            p.id = QStringLiteral("pg-reg");
+            p.name = QStringLiteral("pg-wire");
+            p.driver = kind;
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = 1;
+            p.user = QStringLiteral("navidog_probe");
+            p.database = QStringLiteral("navidog_probe");
+            p.tls = false;
+            p.advanced.connectTimeout = 1;
+
+            QCOMPARE(exportPgwireSql(p, dbNode, QString{}, task, true), guardMsg);
+            QCOMPARE(exportPgwireSql(p, dbNode, existingFile, task, true), guardMsg);
+
+            const QString connectErr = exportPgwireSql(p, dbNode, missingFile, task, true);
+            QVERIFY2(!connectErr.isEmpty(), "Expected connection failure against closed port 1");
+            QVERIFY2(connectErr != guardMsg, qPrintable(connectErr));
+        }
+
+        ConnectionProfile pgProfile;
+        pgProfile.id = QStringLiteral("pg-ui");
+        pgProfile.name = QStringLiteral("pg-wire");
+        pgProfile.driver = DatabaseKind::PostgreSQL;
+        pgProfile.host = QStringLiteral("127.0.0.1");
+        pgProfile.port = 5432;
+        pgProfile.user = QStringLiteral("navidog_probe");
+
+        CatalogNode postgresDb;
+        postgresDb.kind = QStringLiteral("database");
+        postgresDb.database = postgresDb.name = QStringLiteral("postgres");
+
+        CatalogNode template0Db;
+        template0Db.kind = QStringLiteral("database");
+        template0Db.database = template0Db.name = QStringLiteral("template0");
+
+        CatalogNode pgCatalogSchema;
+        pgCatalogSchema.kind = QStringLiteral("schema");
+        pgCatalogSchema.database = QStringLiteral("navidog_probe");
+        pgCatalogSchema.schema = pgCatalogSchema.name = QStringLiteral("pg_catalog");
+
+        DumpConfigDialog dlg(
+            pgProfile, {dbNode, postgresDb, template1Node, template0Db, pgCatalogSchema},
+            {dbNode, template1Node}, localStorePath(dir.path()), nullptr, nullptr, true);
+        auto* tree = dlg.findChild<QTreeWidget*>(QStringLiteral("dumpObjectTree"));
+        QVERIFY(tree != nullptr);
+        QStringList topNames;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            topNames << tree->topLevelItem(i)->text(0);
+        QCOMPARE(topNames, (QStringList{QStringLiteral("navidog_probe"), QStringLiteral("postgres")}));
+        QCOMPARE(tree->topLevelItem(0)->childCount(), 0);
     }
 };
 
