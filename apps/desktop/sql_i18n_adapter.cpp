@@ -215,6 +215,48 @@ QString localizeSqlLintMessage(const QString &ruleId, const QString &rawMessage)
        "CROSS JOIN 不应包含 ON 连接条件，请改用 INNER JOIN。"},
       {QStringLiteral("lint.fullwidth_punctuation"),
        "检测到字符串或注释之外存在全角标点符号，建议替换为英文半角标点。"},
+      {QStringLiteral("lint.missing_statement_semicolon"),
+       "与上一条语句之间缺少分号“;”，执行时将与上一条合并为同一批语句发送；建议补充“;”。"},
+      {QStringLiteral("lint.implicit_alias_missing_comma"),
+       "隐式别名与当前表中的真实字段名重名，可能漏写了逗号“,”。"},
+      {QStringLiteral("lint.ambiguous_and_or_precedence"),
+       "AND 与 OR 混用时缺少显式括号，易因优先级误判导致筛选条件偏差。"},
+      {QStringLiteral("lint.in_list_contains_null"),
+       "IN / NOT IN 常量列表包含 NULL，可能导致 NOT IN 恒无结果或 NULL 匹配失效。"},
+      {QStringLiteral("lint.between_trap"),
+       "BETWEEN 存在上下界反转或日期时间右边界漏尾数风险。"},
+      {QStringLiteral("lint.coalesce_constant_short_circuit"),
+       "COALESCE / IFNULL / NVL 前置非空常量会导致后续表达式永远不会生效。"},
+      {QStringLiteral("lint.like_without_wildcard"),
+       "LIKE 模式不包含 '%' 或 '_' 通配符，可改写为等值比较。"},
+      {QStringLiteral("lint.sqlserver_non_unicode_literal"),
+       "SQL Server 中与 NCHAR / NVARCHAR 字段交互的非 ASCII 字符串建议添加 N'...' 前缀，避免乱码或隐式转换。"},
+      {QStringLiteral("lint.sqlserver_top_without_order_by"),
+       "TOP 查询缺少 ORDER BY，返回行顺序不确定。"},
+      {QStringLiteral("lint.sqlserver_nolock_hint"),
+       "使用了 NOLOCK / READUNCOMMITTED 提示，可能读取到脏数据、重复行或漏行。"},
+      {QStringLiteral("lint.oracle_rownum_with_order_by"),
+       "ROWNUM 与 ORDER BY 同层混用会先截断行再排序，建议改用子查询或 FETCH FIRST。"},
+      {QStringLiteral("lint.oracle_to_date_without_format"),
+       "TO_DATE / TO_TIMESTAMP 缺少格式掩码，结果强依赖会话 NLS 设置。"},
+      {QStringLiteral("lint.mysql_utf8_charset"),
+       "MySQL 字符集 utf8 实际为 utf8mb3，不支持 Emoji 等四字节字符，建议改为 utf8mb4。"},
+      {QStringLiteral("lint.dml_limit_without_order_by"),
+       "带 LIMIT 的 UPDATE / DELETE 缺少 ORDER BY，修改/删除的行顺序不确定。"},
+      {QStringLiteral("lint.pg_create_index_without_concurrently"),
+       "PostgreSQL CREATE INDEX 未指定 CONCURRENTLY，大表建索引会阻塞写入。"},
+      {QStringLiteral("lint.order_by_random"),
+       "ORDER BY 随机函数会触发全表扫描与排序，大表查询性能风险高。"},
+      {QStringLiteral("lint.natural_join"),
+       "NATURAL JOIN 会按同名字段隐式关联，表结构变更后易产生静默错误。"},
+      {QStringLiteral("lint.float_equality_comparison"),
+       "浮点类型（FLOAT / DOUBLE）直接进行等值或不等值比较存在精度误差风险。"},
+      {QStringLiteral("lint.duplicate_case_when"),
+       "CASE 表达式中存在重复的 WHEN 条件，后续重复分支不可达。"},
+      {QStringLiteral("lint.alter_add_not_null_without_default"),
+       "ALTER TABLE 添加 NOT NULL 列时未指定默认值或自增/生成表达式，非空表执行可能失败。"},
+      {QStringLiteral("lint.select_without_where_or_limit"),
+       "顶层 SELECT 缺少 WHERE / HAVING 或行数量限制，可能返回全表数据。"},
   };
   if (const auto it = kRuleMessages.constFind(ruleId.trimmed()); it != kRuleMessages.constEnd())
     return quesail::trText(QString::fromUtf8(it.value()));
@@ -225,6 +267,28 @@ QString localizeSqlQuickFixTitle(const QString &fixId, const QString &rawTitle) 
   const QString id = fixId.trimmed();
   if (id == QLatin1String("fix.replace_fullwidth_punctuation"))
     return quesail::trText(QStringLiteral("替换为英文半角标点"));
+  if (id == QLatin1String("fix.insert_statement_semicolon"))
+    return quesail::trText(QStringLiteral("在上一条语句末尾补充分号“;”"));
+  if (id == QLatin1String("fix.insert_missing_comma"))
+    return quesail::trText(QStringLiteral("补充遗漏的逗号“,”"));
+  if (id == QLatin1String("fix.parenthesize_and_in_or"))
+    return quesail::trText(QStringLiteral("为 AND 条件补充括号"));
+  if (id == QLatin1String("fix.remove_null_from_in_list"))
+    return quesail::trText(QStringLiteral("从 IN 列表中移除 NULL"));
+  if (id == QLatin1String("fix.swap_between_bounds"))
+    return quesail::trText(QStringLiteral("交换 BETWEEN 上下界"));
+  if (id == QLatin1String("fix.rewrite_between_half_open"))
+    return quesail::trText(QStringLiteral("改写为左闭右开时间范围 (>= AND <)"));
+  if (id == QLatin1String("fix.swap_coalesce_args"))
+    return quesail::trText(QStringLiteral("交换参数顺序"));
+  if (id == QLatin1String("fix.like_to_equals"))
+    return quesail::trText(QStringLiteral("将 LIKE 改写为等值比较"));
+  if (id == QLatin1String("fix.prefix_unicode_n"))
+    return quesail::trText(QStringLiteral("补充 Unicode 字符串前缀 N"));
+  if (id == QLatin1String("fix.charset_utf8_to_utf8mb4"))
+    return quesail::trText(QStringLiteral("将字符集 utf8 替换为 utf8mb4"));
+  if (id == QLatin1String("fix.add_index_concurrently"))
+    return quesail::trText(QStringLiteral("补充 CONCURRENTLY 避免阻塞写入"));
   if (id == QLatin1String("fix.cross_join_to_inner_join"))
     return quesail::trText(QStringLiteral("将 CROSS JOIN 改为 INNER JOIN"));
   if (id == QLatin1String("fix.left_join_to_inner_join"))

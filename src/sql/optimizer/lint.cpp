@@ -30,7 +30,7 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
                                           const LintOptions &options) {
   std::vector<Diagnostic> out;
   if (!options.enabled || source.empty()) return out;
-  if (!compilation.syntaxValid) { std::vector<Diagnostic> traps; collectSemanticTrapDiagnostics(dialect, source, compilation, traps); for (auto &t : traps) if (options.disabledRules.count(t.ruleId) == 0 && out.size() < options.maxDiagnostics) out.push_back(std::move(t)); return out; }
+  if (!compilation.syntaxValid) { std::vector<Diagnostic> traps; collectSemanticTrapDiagnostics(dialect, source, compilation, traps); collectExtendedDdlTokenDiagnostics(dialect, source, compilation, traps); for (auto &t : traps) if (options.disabledRules.count(t.ruleId) == 0 && out.size() < options.maxDiagnostics) out.push_back(std::move(t)); return out; }
   const auto &registry = LintRuleRegistry::instance();
   std::unordered_map<std::string, LintSeverity> normalizedSeverities;
   for (const auto &[k, sev] : options.ruleSeverities) {
@@ -1249,6 +1249,49 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     }
   }
 
+  if (allow("lint.missing_statement_semicolon") && compilation.model.roots.size() >= 2) {
+    std::vector<const ModelStatement *> roots;
+    roots.reserve(compilation.model.roots.size());
+    for (const auto rId : compilation.model.roots) {
+      if (rId >= 1 && rId <= compilation.model.queries.size()) {
+        const auto &q = compilation.model.queries[rId - 1];
+        if (validRange(source, q.origin) && q.origin.begin < q.origin.end)
+          roots.push_back(&q);
+      }
+    }
+    std::sort(roots.begin(), roots.end(), [](const ModelStatement *a, const ModelStatement *b) {
+      if (a->origin.begin != b->origin.begin) return a->origin.begin < b->origin.begin;
+      return a->origin.end < b->origin.end;
+    });
+    for (std::size_t i = 0; i + 1 < roots.size(); ++i) {
+      const ModelStatement *prev = roots[i];
+      const ModelStatement *next = roots[i + 1];
+      if (prev->origin.end > next->origin.begin) continue;
+      if (source[prev->origin.end - 1] == ';') continue;
+      bool separated = false;
+      auto it = std::lower_bound(
+          compilation.tokens.begin(), compilation.tokens.end(), prev->origin.end,
+          [](const Token &tk, std::size_t off) { return tk.range.begin < off; });
+      for (; it != compilation.tokens.end() && it->range.begin < next->origin.begin; ++it) {
+        if (it->kind == TokenKind::Comment || it->kind == TokenKind::End) continue;
+        separated = true;
+        break;
+      }
+      if (separated) continue;
+      const SourceRange r = firstTokenRange(compilation.tokens, next->origin);
+      if (!validRange(source, r)) continue;
+      Diagnostic d{DiagnosticCode::InvalidQueryShape, r,
+                   "Missing ';' separator before this statement; it will execute in the same batch as the preceding statement",
+                   {}, {}, DiagnosticSeverity::Hint, "lint.missing_statement_semicolon"};
+      d.quickFixes.push_back(QuickFix{
+          "fix.insert_statement_semicolon",
+          "Insert ';' after preceding statement",
+          true,
+          {TextEdit{SourceRange{prev->origin.end, prev->origin.end}, ";"}}});
+      emit(std::move(d));
+    }
+  }
+
   if (allow("lint.truncate_table_statement")) {
     for (std::size_t ti = 0; ti + 1 < compilation.tokens.size(); ++ti) {
       const auto &tk = compilation.tokens[ti];
@@ -1308,7 +1351,8 @@ std::vector<compiler::Diagnostic> lintSql(compiler::Dialect dialect,
     if (!headTokens.empty() && compiler::isRoutineStart(dialect, headTokens, 0, compilation.options))
       for (auto &pd : analyzeProceduralSql(dialect, source, compilation.options, catalog, names, options)) emit(std::move(pd));
   }
-  {std::vector<Diagnostic> optDiags; collectOptimizerRewriteQuickFixes(dialect, source, compilation, catalog, names, optDiags); collectSemanticTrapDiagnostics(dialect, source, compilation, optDiags); collectDorisOptimizerDiagnostics(dialect, source, compilation, catalog, names, options, optDiags); for (auto &od : optDiags) emit(std::move(od));}
+  {std::vector<Diagnostic> optDiags; collectOptimizerRewriteQuickFixes(dialect, source, compilation, catalog, names, optDiags); collectSemanticTrapDiagnostics(dialect, source, compilation, optDiags); collectExtendedDdlTokenDiagnostics(dialect, source, compilation, optDiags); collectDorisOptimizerDiagnostics(dialect, source, compilation, catalog, names, options, optDiags); for (auto &od : optDiags) emit(std::move(od));}
+  collectExtendedLintDiagnostics(dialect, source, compilation, catalog, names, options, emit, allow);
   for (auto &cd : evaluateCustomLintRules(dialect, source, compilation, options)) emit(std::move(cd));
   return out;
 }

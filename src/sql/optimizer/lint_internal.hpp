@@ -5,6 +5,7 @@
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -108,5 +109,21 @@ void collectDorisOptimizerDiagnostics(
     const compiler::NameResolutionContext &names,
     const LintOptions &options,
     std::vector<compiler::Diagnostic> &out);
+
+void collectExtendedDdlTokenDiagnostics(
+    compiler::Dialect dialect,
+    const std::string &source,
+    const compiler::Compilation &compilation,
+    std::vector<compiler::Diagnostic> &out);
+
+void collectExtendedLintDiagnostics(
+    compiler::Dialect dialect,
+    const std::string &source,
+    const compiler::Compilation &compilation,
+    const compiler::CatalogSnapshot *catalog,
+    const compiler::NameResolutionContext &names,
+    const LintOptions &options,
+    const std::function<void(compiler::Diagnostic)> &emit,
+    const std::function<bool(const std::string &)> &allow);
 
 } // namespace quesail::sql::optimizer

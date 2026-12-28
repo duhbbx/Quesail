@@ -107,6 +107,7 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint_optimizer_fixes.cpp
     lint_semantic_traps.cpp
     lint_doris.cpp
+    lint_extended_rules.cpp
     lint_registry.cpp
     procedural_flow.cpp
     procedural_advanced_analysis.cpp
@@ -169,7 +170,9 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  add_test(NAME quesail-sql-rel-metadata COMMAND quesail-sql-rel-metadata-tests)
  set_tests_properties(quesail-sql-rel-metadata PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 
- add_executable(quesail-sql-lint-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/lint_test.cpp")
+ add_executable(quesail-sql-lint-tests
+     "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/lint_test.cpp"
+     "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/lint_extended_rules_test.cpp")
  target_link_libraries(quesail-sql-lint-tests PRIVATE quesail_sql_lint)
  set_target_properties(quesail-sql-lint-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-lint COMMAND quesail-sql-lint-tests)

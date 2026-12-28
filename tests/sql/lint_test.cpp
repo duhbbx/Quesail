@@ -541,9 +541,19 @@ int main() {
     {
       const auto &reg = o::LintRuleRegistry::instance();
       const auto allRules = reg.allRules();
-      check(allRules.size() == 63,
-            "LintRuleRegistry must register 63 rules (QSQL001-QSQL055, QSQL071-QSQL078), got: " +
+      check(allRules.size() == 84,
+            "LintRuleRegistry must register 84 rules (QSQL001-QSQL084), got: " +
                 std::to_string(allRules.size()));
+      check(reg.findRule("QSQL056") && reg.findRule("lint.missing_statement_semicolon"),
+            "Registry must expose QSQL056 / lint.missing_statement_semicolon");
+      for (int code = 57; code <= 70; ++code) {
+        const std::string qcode = "QSQL0" + std::to_string(code);
+        check(reg.findRule(qcode).has_value(), "Registry must expose " + qcode);
+      }
+      for (int code = 79; code <= 84; ++code) {
+        const std::string qcode = "QSQL0" + std::to_string(code);
+        check(reg.findRule(qcode).has_value(), "Registry must expose " + qcode);
+      }
       check(reg.findRule("QSQL020") && reg.findRule("QSQL040") &&
                 reg.findRule("QSQL041") && reg.findRule("QSQL044") &&
                 reg.findRule("QSQL045") && reg.findRule("QSQL046") &&
@@ -915,7 +925,80 @@ int main() {
             "subquery FOR UPDATE without WHERE/LIMIT must still warn even when outer query has LIMIT");
     }
 
-    std::cout << "PASS SQL static lint engine (47 rules + custom JSON/YAML DSL + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
+    // QSQL056: lint.missing_statement_semicolon on unseparated consecutive top-level statements
+    {
+      const std::string tsqlScript =
+          "CREATE TABLE dbo.demo (id INT, name NVARCHAR(20));\n"
+          "INSERT INTO dbo.demo VALUES (1, N'a'), (2, N'b'), (3, N'c');\n"
+          "\n"
+          "UPDATE dbo.demo SET name = N'x' WHERE id = 1\n"
+          "SELECT id, name FROM dbo.demo";
+      const auto tsqlDiags = runLint(c::Dialect::SQLServer, tsqlScript);
+      int qsql056Count = 0;
+      const c::Diagnostic *qsql056Diag = nullptr;
+      for (const auto &d : tsqlDiags) {
+        if (d.ruleId == "lint.missing_statement_semicolon") {
+          ++qsql056Count;
+          qsql056Diag = &d;
+        }
+      }
+      check(qsql056Count == 1 && qsql056Diag != nullptr,
+            "QSQL056 must fire once for unseparated UPDATE + SELECT in SQL Server");
+      check(qsql056Diag->severity == c::DiagnosticSeverity::Hint,
+            "QSQL056 default severity must be Hint");
+      const std::size_t selectPos = tsqlScript.find("SELECT id");
+      check(qsql056Diag->range.begin == selectPos &&
+                qsql056Diag->range.end == selectPos + 6,
+            "QSQL056 must highlight the SELECT keyword");
+      const c::QuickFix *insertSemiFix = nullptr;
+      for (const auto &qf : qsql056Diag->quickFixes) {
+        if (qf.id == "fix.insert_statement_semicolon") insertSemiFix = &qf;
+      }
+      check(insertSemiFix != nullptr,
+            "QSQL056 must provide fix.insert_statement_semicolon quick fix");
+      const std::string fixedSql = applyEdits(tsqlScript, insertSemiFix->edits);
+      check(fixedSql.find("WHERE id = 1;") != std::string::npos,
+            "Applying fix.insert_statement_semicolon must append ';' after preceding statement");
+      check(findRule(runLint(c::Dialect::SQLServer, fixedSql),
+                     "lint.missing_statement_semicolon") == nullptr,
+            "Re-linting after inserting ';' must not emit QSQL056");
+
+      const std::string goSeparated =
+          "UPDATE dbo.demo SET name = N'x' WHERE id = 1\n"
+          "GO\n"
+          "SELECT id, name FROM dbo.demo";
+      check(findRule(runLint(c::Dialect::SQLServer, goSeparated),
+                     "lint.missing_statement_semicolon") == nullptr,
+            "GO batch separator must not trigger QSQL056");
+
+      const std::string trailingComment =
+          "UPDATE dbo.demo SET name = N'x' WHERE id = 1 -- note\n"
+          "SELECT id, name FROM dbo.demo";
+      const auto commentDiags = runLint(c::Dialect::SQLServer, trailingComment);
+      const auto *commentDiag = findRule(commentDiags, "lint.missing_statement_semicolon");
+      check(commentDiag != nullptr,
+            "Trailing inline comment must not hide missing ';' before next statement");
+      const c::QuickFix *commentFix = nullptr;
+      for (const auto &qf : commentDiag->quickFixes) {
+        if (qf.id == "fix.insert_statement_semicolon") commentFix = &qf;
+      }
+      check(commentFix != nullptr &&
+                applyEdits(trailingComment, commentFix->edits)
+                        .find("WHERE id = 1; -- note") != std::string::npos,
+            "fix.insert_statement_semicolon must insert ';' before trailing inline comment");
+
+      const std::string suppressed =
+          "UPDATE dbo.demo SET name = N'x' WHERE id = 1\n"
+          "SELECT id, name FROM dbo.demo -- quesail-disable-line QSQL056";
+      check(findRule(runLint(c::Dialect::SQLServer, suppressed),
+                     "lint.missing_statement_semicolon") == nullptr,
+            "Inline quesail-disable-line QSQL056 must suppress missing semicolon hint");
+    }
+
+    extern void runExtendedLintRuleTests();
+    runExtendedLintRuleTests();
+
+    std::cout << "PASS SQL static lint engine (84 rules + custom JSON/YAML DSL + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "FAIL lint test: " << e.what() << '\n';
