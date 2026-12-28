@@ -1071,25 +1071,19 @@ void QueryService::disconnectProfile(const QString& id) {
     },Qt::QueuedConnection);
 }
 bool QueryService::tableDefinition(const ConnectionProfile &profile, const CatalogNode &node, QString id) {
+    auto target = isGenericJdbc(profile.driver) ? profile : scopeDatabase(profile, node);
+    if (target.driver==DatabaseKind::Snowflake || target.driver==DatabaseKind::DatabricksSql ||
+        isInterSystems(target.driver) || isGenericJdbc(target.driver))
+        target.advanced.initialSql.clear();
     Cancellation token;
-    auto *lane = beginRead(profile, id, token);
+    auto *lane = beginRead(target, id, token);
     if (!lane)
         return false;
-    QMetaObject::invokeMethod(lane->worker, [this, profile, node, id, token] {
+    QMetaObject::invokeMethod(lane->worker, [this, target, node, id, token] {
         const OperationTimer timing(TimedOperation::ReadTableDefinition);
         TableDesignResult result;
         if (!token->load()) {
             try {
-                auto target=profile;
-                if (target.driver==DatabaseKind::Snowflake || target.driver==DatabaseKind::DatabricksSql) {
-                    target.database=node.database;
-                    target.advanced.initialSql.clear();
-                } else if (isInterSystems(target.driver)) {
-                    target=scopeDatabase(target,node);
-                    target.advanced.initialSql.clear();
-                } else if (isGenericJdbc(target.driver)) {
-                    target.advanced.initialSql.clear();
-                }
                 auto db = connectDatabase(target);
                 result.definition = readTableDefinition(*db, target, node, token);
             } catch (const std::exception &error) {
@@ -1196,12 +1190,8 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
         const OperationTimer timing(TimedOperation::ReadSourceDefinition);
         CatalogObjectDetails result;
         try {
-            auto connection = profile.driver==DatabaseKind::Kylin ? scopeKylinProject(profile,node.database) : profile;
-            if (indexTablespace) connection.advanced.initialSql.clear();
-            if (isInterSystems(profile.driver)) {
-                connection=scopeDatabase(profile,node);
-                connection.advanced.initialSql.clear();
-            }
+            auto connection = isGenericJdbc(profile.driver) ? profile : scopeDatabase(profile, node);
+            if (indexTablespace || isInterSystems(profile.driver)) connection.advanced.initialSql.clear();
             if (profile.driver==DatabaseKind::Neo4j && node.kind=="database") {
                 connection.database="system";
                 connection.advanced.initialSql.clear();

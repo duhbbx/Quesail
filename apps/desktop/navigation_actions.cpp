@@ -920,7 +920,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextInnoDbTablespaceTransport");
       added->setEnabled(idle && sourceWritable);
       break;
-    case A::ManagePartitions: if (profile != profiles_.cend()) quesail::ui::appendPartitionContextActions(menu, this, *profile, node, readOnly, idle, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, target = QPersistentModelIndex(navigation_->indexFor(item))] { if (auto *cur = navigation_->itemFor(target)) navigation_->expandCatalog(cur, true); }); break;
+    case A::ManagePartitions: if (profile != profiles_.cend()) quesail::ui::appendPartitionContextActions(menu, this, *profile, node, readOnly, idle, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, id, node] { handleTableStructureSaved(id, node); }); break;
     case A::ManageTablespace:
       if (profile != profiles_.cend()) {
         const auto meta = quesail::tablespaceSurfaceMeta(profile->driver); const auto available = quesail::tablespaceActions(*profile, node);

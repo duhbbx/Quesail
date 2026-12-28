@@ -1791,21 +1791,23 @@ void NavigationPane::updateConnectionTooltip(
                         : profile.host + ":" + QString::number(profile.port)));
 }
 
-void NavigationPane::invalidateTable(const QString &id,
-                                     const quesail::CatalogNode &table) {
+void NavigationPane::invalidateTable(const QString &id, const quesail::CatalogNode &table, bool refreshExpanded) {
+    bool queued = false;
     for (QTreeWidgetItemIterator it(tree_); *it; ++it) {
-        auto *item = *it;
-        const auto node =
-            item->data(0, CatalogRole).value<quesail::CatalogNode>();
-        if (item->data(0, ProfileRole).toString() == id &&
-            node.database == table.database && node.schema == table.schema &&
-            (node.kind == "tables" || node.object == table.object))
-            item->setData(0, LoadedRole, false);
+        auto *item = *it; const auto node = item->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (item->data(0, ProfileRole).toString() != id || node.database != table.database ||
+            node.schema != table.schema || (node.kind != "tables" && node.object != table.object)) continue;
+        item->setData(0, LoadedRole, false);
+        item->setData(0, PrefetchedCountRole, QVariant{});
+        if (refreshExpanded && item->isExpanded() && node.expandable) {
+            const QPersistentModelIndex index(tree_->indexFromItem(item));
+            if (!refreshItems_.contains(index)) { refreshItems_ << index; queued = true; }
+        }
     }
+    if (refreshExpanded) { updateTreePresentation(); if (queued) scheduleRefresh(); }
 }
 
-void NavigationPane::refreshFolder(const QString &id,
-                                   const quesail::CatalogNode &context,
+void NavigationPane::refreshFolder(const QString &id, const quesail::CatalogNode &context,
                                    const QString &kind, bool onlyExpanded) {
     if(kind=="packages") {
         for(QTreeWidgetItemIterator it(tree_);*it;++it){
@@ -1819,26 +1821,23 @@ void NavigationPane::refreshFolder(const QString &id,
         scheduleRefresh();return;
     }
     if(kind=="triggers" && context.kind=="trigger") {
-        // A trigger is visible in both its database folder and its table folder.
-        // Queue both views through the existing catalog worker.
         for(QTreeWidgetItemIterator it(tree_);*it;++it){
             auto* item=*it;const auto node=item->data(0,CatalogRole).value<quesail::CatalogNode>();
-            if(item->data(0,ProfileRole).toString()!=id || node.kind!=kind ||
-               node.database!=context.database || node.schema!=context.schema ||
-               (!item->data(0,LoadedRole).toBool() && !item->isExpanded()) ||
-               (onlyExpanded && !item->isExpanded()))continue;
-            const QPersistentModelIndex index(tree_->indexFromItem(item));
-            if(!refreshItems_.contains(index))refreshItems_<<index;
+            if(item->data(0,ProfileRole).toString()!=id || node.kind!=kind || node.database!=context.database || node.schema!=context.schema || (!item->data(0,LoadedRole).toBool() && !item->isExpanded()) || (onlyExpanded && !item->isExpanded()))continue;
+            const QPersistentModelIndex index(tree_->indexFromItem(item)); if(!refreshItems_.contains(index))refreshItems_<<index;
         }
-        scheduleRefresh();
-        return;
+        scheduleRefresh(); return;
     }
+    const bool tableScoped = kind == "indexes" || kind == "columns" || kind == "foreignKeys" ||
+                             kind == "checks" || kind == "partitions" || kind == "subpartitions";
     auto *item = findCatalogItem(id, [&](const auto &node) {
         return node.kind == kind && node.database == context.database && node.schema == context.schema &&
-               ((kind != "indexes" && kind != "columns") || context.object.isEmpty() || node.object == context.object);
+               (!tableScoped || context.object.isEmpty() || node.object == context.object);
     });
     if (item && (!onlyExpanded || item->isExpanded())) {
-        if(kind=="views" || kind=="tablespaces" || kind=="filegroups") {
+        const bool queue = kind=="views" || kind=="tablespaces" || kind=="filegroups" ||
+                           kind=="partitions" || kind=="subpartitions" || !refreshItems_.isEmpty() || service_.catalogBusy();
+        if (queue) {
             const QPersistentModelIndex index(tree_->indexFromItem(item));
             if(!refreshItems_.contains(index))refreshItems_<<index;
             scheduleRefresh();
@@ -2053,7 +2052,7 @@ NavigationPane::addCatalogItem(QTreeWidgetItem *parent, const QString &id,
         !node.key.isEmpty())
         item->setText(0, quesail::catalogNodeLabel(node));
     if ((node.kind == "column" || node.kind == "parameter") && !node.detail.isEmpty())
-        item->setText(0, node.name + ' ' + node.detail);
+        setNavigationAnnotations(item, {}, node.detail.trimmed());
     item->setToolTip(0, catalogItemTooltip(node));
     if (node.expandable)
         item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
@@ -2233,23 +2232,15 @@ void NavigationPane::reconcileCatalogChildren(QTreeWidgetItem *parent, const QVe
         }
         auto *child = entry->second;
         previousItem = child;
-        const auto previous =
-            child->data(0, CatalogRole).value<quesail::CatalogNode>();
-        if (previous.comment != node.comment || previous.detail != node.detail ||
-            previous.tableProperties != node.tableProperties)
+        const auto previous = child->data(0, CatalogRole).value<quesail::CatalogNode>();
+        if (previous.comment != node.comment || previous.detail != node.detail || previous.tableProperties != node.tableProperties || previous.expandable != node.expandable)
             child->setData(0, CatalogRole, QVariant::fromValue(node));
+        if (previous.expandable != node.expandable) child->setChildIndicatorPolicy(node.expandable ? QTreeWidgetItem::ShowIndicator : QTreeWidgetItem::DontShowIndicatorWhenChildless);
         if (previous.detail != node.detail || previous.tableProperties != node.tableProperties) {
             child->setToolTip(0, catalogItemTooltip(node));
         }
-        if (previous.detail != node.detail) {
-            if (node.kind == "column" || node.kind == "parameter")
-                child->setText(0, node.name + (node.detail.isEmpty()
-                                                   ? QString{}
-                                                   : ' ' + node.detail));
-            else if ((node.kind == "function" || node.kind == "procedure") &&
-                     !node.key.isEmpty())
-                child->setText(0, quesail::catalogNodeLabel(node));
-        }
+        if (previous.detail != node.detail && (node.kind == "function" || node.kind == "procedure") && !node.key.isEmpty())
+            child->setText(0, quesail::catalogNodeLabel(node));
         current.erase(entry);
     }
     if (truncated)
@@ -3155,6 +3146,7 @@ void NavigationPane::updateTreePresentation() {
             }
             const QString inlineTag = ((node.kind == "function" || node.kind == "procedure") && node.key.isEmpty())
                 ? (!node.detail.trimmed().isEmpty() ? node.detail.trimmed() : (node.kind == "function" ? QStringLiteral("FUNCTION") : QStringLiteral("PROCEDURE")))
+                : (node.kind == "column" || node.kind == "parameter") ? node.detail.trimmed()
                 : ((node.kind == "partition" || node.kind == "subpartition") ? node.tableProperties.value(QStringLiteral("partitionSummary")).toString().trimmed() : QString{});
             if (!inlineTag.isEmpty()) comment = comment.isEmpty() ? inlineTag : inlineTag + QStringLiteral(" · ") + comment;
             setNavigationAnnotations(item, countText, comment);

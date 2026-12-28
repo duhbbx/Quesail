@@ -10,6 +10,8 @@
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QScrollArea>
+#include <QScrollBar>
 #include <QTextBrowser>
 #include <QToolButton>
 #include <QtTest>
@@ -42,6 +44,27 @@ private slots:
         QVERIFY(warningBanner->isHidden());
         QCOMPARE(safetyBadge->property("badgeKind").toString(), QStringLiteral("success"));
 
+        auto assertToggleFullyVisible = [&](UpdateDialog &dlg, const char *label) {
+            auto *btn = dlg.findChild<QPushButton *>(QStringLiteral("toggleAdvancedUpdateButton"));
+            QVERIFY2(btn != nullptr, label);
+            const QRect mapped(btn->mapTo(&dlg, QPoint(0, 0)), btn->size());
+            QVERIFY2(mapped.top() >= 0 && mapped.bottom() <= dlg.height(),
+                     qPrintable(QStringLiteral("%1 toggleBtn clipped vertically: top=%2 bottom=%3 dlgH=%4")
+                                    .arg(QString::fromLatin1(label)).arg(mapped.top()).arg(mapped.bottom()).arg(dlg.height())));
+            QVERIFY2(btn->height() >= btn->sizeHint().height(),
+                     qPrintable(QStringLiteral("%1 toggleBtn crushed: h=%2 hint=%3")
+                                    .arg(QString::fromLatin1(label)).arg(btn->height()).arg(btn->sizeHint().height())));
+        };
+        auto *cleanScroll = cleanDialog.findChild<QScrollArea *>(QStringLiteral("updateDialogScrollArea"));
+        QVERIFY(cleanScroll != nullptr);
+        QCOMPARE(cleanScroll->verticalScrollBar()->maximum(), 0);
+        assertToggleFullyVisible(cleanDialog, "clean 740x560");
+
+        cleanDialog.resize(680, 500);
+        QTest::qWait(20);
+        QApplication::processEvents();
+        assertToggleFullyVisible(cleanDialog, "clean 680x500");
+
         UpdateDialog dirtyDialog(QStringLiteral("0.62.0-dev"), 2, 1);
         dirtyDialog.resize(740, 560);
         dirtyDialog.show();
@@ -53,6 +76,7 @@ private slots:
         QVERIFY(dirtyBadge != nullptr);
         QVERIFY(!dirtyBanner->isHidden());
         QCOMPARE(dirtyBadge->property("badgeKind").toString(), QStringLiteral("danger"));
+        assertToggleFullyVisible(dirtyDialog, "dirty 740x560");
     }
 
     void advancedPanelExpandsWithoutClippingOrCollapse() {

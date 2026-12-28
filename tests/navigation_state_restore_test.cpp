@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "application_settings.hpp"
 #include "navigation_pane.hpp"
+#include "navigation_pane_roles.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
 #include "quesail/query_service.hpp"
@@ -22,6 +23,7 @@
 #include <QTimer>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QUuid>
 #include <sqlite3.h>
 
 using namespace quesail;
@@ -510,6 +512,150 @@ private slots:
                 actualViews.append(viewsItem->child(i)->text(0));
             QCOMPARE(actualViews, (QStringList{QStringLiteral("a_view"), QStringLiteral("m_view"), QStringLiteral("z_view")}));
         }
+    }
+
+    void invalidateTableClearsPartitionCacheAndRespectsSiblingTables() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString storePath = localStorePath(dir.path());
+        ProfileStore profileStore(storePath);
+
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("p-pg-part");
+        pg.name = QStringLiteral("PG Part");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.database = QStringLiteral("shop");
+
+        QueryService service;
+        service.setMetadataCachePath(storePath);
+        QVector<ConnectionProfile> profiles{pg};
+        QJsonObject tableSettings;
+        NavigationPane nav(
+            service, profiles, profileStore, storePath, tableSettings,
+            [](const QJsonObject &) { return true; },
+            [](ConnectionProfile &) { return true; });
+        nav.rebuild();
+
+        auto *tree = nav.findChild<QTreeWidget *>();
+        QVERIFY(tree != nullptr);
+        auto makeItem = [&](QTreeWidgetItem *parent, const QString &kind, const QString &name,
+                            const QString &tableObj, bool expandable, const QString &count) {
+            auto *it = parent ? new QTreeWidgetItem(parent, {name}) : new QTreeWidgetItem(tree, {name});
+            CatalogNode node;
+            node.kind = kind;
+            node.name = name;
+            node.database = QStringLiteral("shop");
+            node.schema = QStringLiteral("public");
+            node.object = tableObj;
+            node.expandable = expandable;
+            it->setData(0, ProfileRole, pg.id);
+            it->setData(0, CatalogRole, QVariant::fromValue(node));
+            it->setData(0, LoadedRole, true);
+            if (!count.isEmpty())
+                it->setData(0, PrefetchedCountRole, count);
+            it->setData(0, RequestRole, QUuid::createUuid().toString());
+            return it;
+        };
+
+        auto *tables = makeItem(nullptr, QStringLiteral("tables"), QStringLiteral("表"), {}, true, QStringLiteral("2"));
+        auto *orders = makeItem(tables, QStringLiteral("table"), QStringLiteral("orders"), QStringLiteral("orders"), true, {});
+        auto *ordersParts = makeItem(orders, QStringLiteral("partitions"), QStringLiteral("分区"), QStringLiteral("orders"), true, QStringLiteral("2"));
+        auto *ordersP1 = makeItem(ordersParts, QStringLiteral("partition"), QStringLiteral("p1"), QStringLiteral("orders"), true, {});
+        auto *ordersSub = makeItem(ordersP1, QStringLiteral("subpartitions"), QStringLiteral("子分区"), QStringLiteral("orders"), true, QStringLiteral("1"));
+        auto *users = makeItem(tables, QStringLiteral("table"), QStringLiteral("users"), QStringLiteral("users"), true, {});
+        auto *usersParts = makeItem(users, QStringLiteral("partitions"), QStringLiteral("分区"), QStringLiteral("users"), true, QStringLiteral("4"));
+        ordersParts->setExpanded(true);
+        orders->setExpanded(true);
+        tables->setExpanded(true);
+
+        const auto ordersNode = orders->data(0, CatalogRole).value<CatalogNode>();
+        nav.invalidateTable(pg.id, ordersNode, true);
+
+        QCOMPARE(tables->data(0, LoadedRole).toBool(), false);
+        QVERIFY(tables->data(0, PrefetchedCountRole).isNull());
+        QCOMPARE(orders->data(0, LoadedRole).toBool(), false);
+        QCOMPARE(ordersParts->data(0, LoadedRole).toBool(), false);
+        QVERIFY(ordersParts->data(0, PrefetchedCountRole).isNull());
+        QCOMPARE(ordersP1->data(0, LoadedRole).toBool(), false);
+        QCOMPARE(ordersSub->data(0, LoadedRole).toBool(), false);
+        QVERIFY(ordersSub->data(0, PrefetchedCountRole).isNull());
+
+        QCOMPARE(users->data(0, LoadedRole).toBool(), true);
+        QCOMPARE(usersParts->data(0, LoadedRole).toBool(), true);
+        QCOMPARE(usersParts->data(0, PrefetchedCountRole).toString(), QStringLiteral("4"));
+
+        // Verify table-scoped refreshFolder targets orders/partitions without clearing users/partitions.
+        nav.refreshFolder(pg.id, ordersNode, QStringLiteral("partitions"), true);
+        QCOMPARE(usersParts->data(0, LoadedRole).toBool(), true);
+        QCOMPARE(usersParts->data(0, PrefetchedCountRole).toString(), QStringLiteral("4"));
+    }
+
+    void columnTypeAndNullabilityUseMutedAnnotationRole() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString sqliteFile = dir.filePath(QStringLiteral("cols.sqlite"));
+        sqlite3 *db = nullptr;
+        QCOMPARE(sqlite3_open(sqliteFile.toUtf8().constData(), &db), SQLITE_OK);
+        char *err = nullptr;
+        const int rc = sqlite3_exec(db, "CREATE TABLE items (id INTEGER PRIMARY KEY, title TEXT NOT NULL);", nullptr, nullptr, &err);
+        if (err) sqlite3_free(err);
+        sqlite3_close(db);
+        QCOMPARE(rc, SQLITE_OK);
+
+        const QString storePath = localStorePath(dir.path());
+        ProfileStore profileStore(storePath);
+        ConnectionProfile sqlite;
+        sqlite.id = QStringLiteral("p-sqlite-cols");
+        sqlite.name = QStringLiteral("SQLite Cols");
+        sqlite.driver = DatabaseKind::SQLite;
+        sqlite.database = sqliteFile;
+
+        QueryService service;
+        service.setMetadataCachePath(storePath);
+        QVector<ConnectionProfile> profiles{sqlite};
+        QJsonObject tableSettings;
+        NavigationPane nav(
+            service, profiles, profileStore, storePath, tableSettings,
+            [](const QJsonObject &) { return true; },
+            [](ConnectionProfile &) { return true; });
+        nav.rebuild();
+
+        auto *connItem = nav.connectionItem(sqlite.id);
+        QVERIFY(connItem != nullptr);
+        connItem->setExpanded(true);
+        QTRY_VERIFY_WITH_TIMEOUT(findDbChild(connItem, QStringLiteral("main")) != nullptr, 5000);
+        auto *dbItem = findDbChild(connItem, QStringLiteral("main"));
+        dbItem->setExpanded(true);
+        QTRY_VERIFY_WITH_TIMEOUT(findChildByKind(dbItem, QStringLiteral("tables")) != nullptr, 5000);
+        auto *tablesItem = findChildByKind(dbItem, QStringLiteral("tables"));
+        tablesItem->setExpanded(true);
+        QTRY_VERIFY_WITH_TIMEOUT(tablesItem->childCount() == 1, 5000);
+        auto *tableItem = tablesItem->child(0);
+        tableItem->setExpanded(true);
+        QTRY_VERIFY_WITH_TIMEOUT(findChildByKind(tableItem, QStringLiteral("columns")) != nullptr, 5000);
+        auto *columnsItem = findChildByKind(tableItem, QStringLiteral("columns"));
+        columnsItem->setExpanded(true);
+        QTRY_VERIFY_WITH_TIMEOUT(columnsItem->childCount() == 2, 5000);
+
+        QTreeWidgetItem *idItem = nullptr;
+        QTreeWidgetItem *titleItem = nullptr;
+        for (int i = 0; i < columnsItem->childCount(); ++i) {
+            auto *child = columnsItem->child(i);
+            const auto name = child->data(0, CatalogRole).value<CatalogNode>().name;
+            if (name == QStringLiteral("id")) idItem = child;
+            if (name == QStringLiteral("title")) titleItem = child;
+        }
+        QVERIFY(idItem != nullptr);
+        QVERIFY(titleItem != nullptr);
+        QCOMPARE(idItem->text(0), QStringLiteral("id"));
+        QCOMPARE(titleItem->text(0), QStringLiteral("title"));
+        const QString idAnnotation = idItem->data(0, NavigationCommentRole).toString();
+        QVERIFY2(idAnnotation.contains(QStringLiteral("INTEGER")) && idAnnotation.contains(QStringLiteral("PRIMARY KEY")),
+                 qPrintable(idAnnotation));
+        const QString titleAnnotation = titleItem->data(0, NavigationCommentRole).toString();
+        QCOMPARE(titleAnnotation, QStringLiteral("TEXT"));
+        QCOMPARE(titleItem->data(0, Qt::AccessibleDescriptionRole).toString(), QStringLiteral("TEXT"));
+        QVERIFY(idItem->data(0, Qt::AccessibleDescriptionRole).toString().contains(QStringLiteral("PRIMARY KEY")));
     }
 };
 

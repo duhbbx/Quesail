@@ -1394,7 +1394,7 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
                 showObjectProperties(id,node);return;
             }
             if (node.kind == "tablespace") { showObjectProperties(id, node); return; }
-            if (quesail::ui::isPartitionCatalogObjectKind(node.kind)) { if (definition) { quesail::ui::openPartitionOpsDialog(this, p, node, quesail::PartitionOpKind::Add, {}, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }); return; } if (node.kind == "partitionFunction" || node.kind == "partitionScheme") { showObjectProperties(id, node); return; } node = quesail::ui::buildPartitionPreviewTableNode(p.driver, node); }
+            if (quesail::ui::isPartitionCatalogObjectKind(node.kind)) { if (definition) { quesail::ui::openPartitionOpsDialog(this, p, node, quesail::PartitionOpKind::Add, {}, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, id, node] { handleTableStructureSaved(id, node); }); return; } if (node.kind == "partitionFunction" || node.kind == "partitionScheme") { showObjectProperties(id, node); return; } node = quesail::ui::buildPartitionPreviewTableNode(p.driver, node); }
             if (p.driver==quesail::DatabaseKind::Materialize && (node.kind=="streamSource" || node.kind=="streamSink")) {
                 if (node.kind=="streamSink" || definition) openSource(item,true);
                 else if (!service_.operationBusy()) createDataPane(p,node)->requestRefresh();
@@ -1620,15 +1620,15 @@ bool MainWindow::hasTableDataDraft(const QString &id, const quesail::CatalogNode
 }
 
 void MainWindow::handleTableStructureSaved(const QString &id, const quesail::CatalogNode &node) {
+    auto target = node;
+    if (target.kind == "partition" || target.kind == "subpartition" || target.kind == "subpartitions") {
+        target.object = target.tableProperties.value(QStringLiteral("parentTable"), target.object).toString();
+        target.kind = QStringLiteral("table");
+    }
     for (int i = 0; i < tabs_->count(); ++i)
-        if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i));
-            pane && pane->matchesTable(id, node))
+        if (auto *pane = dynamic_cast<DataPane *>(tabs_->widget(i)); pane && pane->matchesTable(id, target))
             pane->preventEditingAfterSchemaChange();
-    navigation_->invalidateTable(id, node);
-    QTimer::singleShot(0, this, [this, id, node] {
-        if (!service_.busy())
-            navigation_->refreshFolder(id, node, "tables", true);
-    });
+    navigation_->invalidateTable(id, target, true);
 }
 
 void MainWindow::openTableDesigner(QTreeWidgetItem *item, bool existing) {

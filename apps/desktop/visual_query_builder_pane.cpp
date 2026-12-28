@@ -1,6 +1,6 @@
 #include "visual_query_builder_pane.hpp"
 #include "quesail/i18n.hpp"
-
+#include "quesail/database_tools.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "object_list_filter.hpp"
@@ -1553,10 +1553,10 @@ void VisualQueryBuilderPane::requestAddPaletteTable(const QString &tableName, co
         quesail::TableDefinition def;
         QString error;
         try {
-            auto db = quesail::connectDatabase(profile);
-            if (!db)
-                throw std::runtime_error("无法建立数据库连接");
-            def = quesail::readTableDefinition(*db, profile, targetNode, cancel, true);
+            const auto scoped = quesail::scopeDatabase(profile, targetNode);
+            auto db = quesail::connectDatabase(scoped);
+            if (!db) throw std::runtime_error("无法建立数据库连接");
+            def = quesail::readTableDefinition(*db, scoped, targetNode, cancel, true);
         } catch (const std::exception &e) {
             if (!cancel->load())
                 error = QString::fromUtf8(e.what());

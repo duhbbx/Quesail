@@ -9,6 +9,7 @@
 #include "report_export.hpp"
 #include "task_center.hpp"
 #include "table_pane.hpp"
+#include "quesail/database_tools.hpp"
 #include "quesail/source_design.hpp"
 #include "quesail/er_svg_export.hpp"
 #include "quesail/sql/compiler/worker_stack.hpp"
@@ -977,14 +978,15 @@ void ErPane::loadDetails(int index,quesail::ConnectionProfile profile) {
         return;
     }
     start("正在读取完整对象结构…",[profile=std::move(profile),node=entity.baseline->node](const auto& cancel,const Progress&) {
-        auto db = quesail::connectDatabase(profile);
+        const auto scoped = quesail::scopeDatabase(profile, node);
+        auto db = quesail::connectDatabase(scoped);
         if (node.kind=="view") {
-            auto source = quesail::readSourceDefinition(*db,profile,node,cancel);
-            auto t = quesail::readTableDefinition(*db,profile,node,cancel,false);
+            auto source = quesail::readSourceDefinition(*db,scoped,node,cancel);
+            auto t = quesail::readTableDefinition(*db,scoped,node,cancel,false);
             t.rawSql = source.sql;
             return t;
         }
-        return quesail::readTableDefinition(*db,profile,node,cancel);
+        return quesail::readTableDefinition(*db,scoped,node,cancel);
     },[this,id=entity.id](quesail::TableDefinition table) {
         const int index = graph_.byId.value(id,-1);
         if (index < 0) return;

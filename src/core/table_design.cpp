@@ -636,7 +636,11 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
         if (target.schema.isEmpty()) fail("无法读取当前 Schema");
         return readTableDefinition(db, p, target, cancel, details);
     }
-    if ((isDistributedPostgres(p.driver) || p.driver==K::Doltgres) && node.schema.isEmpty()) {
+    if (usesNativePostgres(p.driver) && (node.kind == "partition" || node.kind == "subpartition")) {
+        const auto partName = node.tableProperties.value("partitionName").toString();
+        if (!partName.isEmpty()) { auto t = node; t.kind = "table"; t.object = t.name = partName; if (const auto ps = node.tableProperties.value("partitionSchema").toString(); !ps.isEmpty()) t.schema = ps; return readTableDefinition(db, p, t, cancel, details); }
+    }
+    if ((usesNativePostgres(p.driver) || isDistributedPostgres(p.driver) || p.driver==K::Doltgres) && node.schema.isEmpty()) {
         auto target=node;
         target.schema=checked(db,"SELECT current_schema()",cancel).rows.value(0).value(0).toString();
         if (target.schema.isEmpty()) fail("无法读取当前 Schema");
@@ -766,9 +770,9 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
                                             : "a.attidentity::text,")+
             QString(oldGenerated ? "'' " : k==K::HighGo || k==K::PolarDbPostgres || k==K::YugabyteDb || k==K::OpenTenBase || usesGaussWireCatalog(k) ?
                 "COALESCE(pg_catalog.to_jsonb(a)->>'attgenerated','') " : "a.attgenerated::text ")+
-            "FROM pg_attribute a JOIN pg_class t ON t.oid=a.attrelid JOIN pg_namespace s ON s.oid=t.relnamespace "
-            "LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum "
-            "LEFT JOIN pg_index i ON i.indrelid=t.oid AND i.indisprimary WHERE s.nspname="+lit(node.schema)+
+            "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t ON t.oid=a.attrelid JOIN pg_catalog.pg_namespace s ON s.oid=t.relnamespace "
+            "LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum "
+            "LEFT JOIN pg_catalog.pg_index i ON i.indrelid=t.oid AND i.indisprimary WHERE s.nspname="+lit(node.schema)+
             " AND t.relname="+lit(node.object)+" AND a.attnum>0 AND NOT a.attisdropped"+excludeHidden+
             " ORDER BY a.attnum",cancel);
         for(auto row:r.rows) {TableColumn c;c.originalName=c.name=row[0].toString();c.type=row[1].toString();c.nullable=!row[2].toBool();c.defaultExpression=row[3].toString();c.primaryKey=row[4].toInt();if(!row[5].toString().isEmpty()){c.autoIncrement=true;c.generation=row[5].toString()=="a"?"ALWAYS":"BY DEFAULT";if(!details)c.protectedReason="标识字段使用数据库默认值";}if(!row[6].toString().isEmpty()){c.generatedExpression=c.defaultExpression;c.defaultExpression.clear();c.generation="STORED";c.protectedReason="已有生成表达式请使用引擎支持的 SQL 修改";}out.columns<<c;}

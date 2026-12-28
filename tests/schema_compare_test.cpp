@@ -1,6 +1,8 @@
 #include "quesail/schema_compare.hpp"
 #include "quesail/migration_ir.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_tools.hpp"
+#include "quesail/object_management.hpp"
 
 #include <QFile>
 #include <QTemporaryDir>
@@ -86,10 +88,24 @@ public:
     QString version;
     QString indexDdl;
     QString partitionKey;
+    bool emitPartitionSpec = false;
     QStringList requests;
     quesail::QueryResult execute(const QString &sql, quesail::QueryLimits, const quesail::Cancellation &) override {
         requests.append(sql);
         quesail::QueryResult r;
+        if (sql == QLatin1String("SELECT current_schema()")) {
+            r.rows = {{"public"}};
+            return r;
+        }
+        if (emitPartitionSpec && !partitionKey.isEmpty() && sql.startsWith("SELECT c.oid::text, c.relkind::text")) {
+            r.rows = {{"42", "p", partitionKey}};
+            return r;
+        }
+        if (emitPartitionSpec && sql.startsWith("SELECT chn.nspname, ch.relname, pg_catalog.pg_get_expr(ch.relpartbound, ch.oid), (ch.relkind = 'p')::int")) {
+            r.rows = {{"archive", "orders.1", "FOR VALUES FROM (1) TO (20)", 1, "fast", 12, 0, 0, ""},
+                      {"public", "other", "DEFAULT", 0, "", -1, 0, 0, ""}};
+            return r;
+        }
         if (sql.startsWith("SELECT c.oid,COALESCE(d.description")) {
             r.rows = {{"42", "", "fast"}};
             if (sql.contains("pg_catalog.pg_get_partkeydef(c.oid)"))
@@ -107,7 +123,10 @@ public:
                       {"orders","ix",true,false,"id",0,true,"",0,"btree"}};
         if (!indexDdl.isEmpty() && sql.contains("indexdef(i.indexrelid)"))
             r.rows = {{"ix",indexDdl,false,"",true,"55","","fast","i"}};
-        if(sql.startsWith("SELECT a.attname,format_type"))r.rows={{"id","int",1,QVariant(),1,"",""}};
+        if(sql.startsWith("SELECT a.attname,format_type")) {
+            r.rows={{"id","int",1,QVariant(),1,"",""}};
+            if (emitPartitionSpec) r.rows.append({"note","text",0,QVariant(),0,"",""});
+        }
         return r;
     }
     QStringList tables() override{return {};}
@@ -348,6 +367,43 @@ private slots:
         db.requests.clear();
         read();
         QVERIFY(!db.requests.join(" ").contains("pg_get_partkeydef"));
+    }
+
+    void postgresPartitionedTableSqlGenerationAndScoping() {
+        using namespace quesail;
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.database = QStringLiteral("postgres");
+        auto node = makeTable(QStringLiteral("orders"), {{QStringLiteral("id"), QStringLiteral("integer")}}).node;
+        node.database = QStringLiteral("analytics");
+        node.schema.clear();
+        node.tableProperties.insert(QStringLiteral("partitionedTable"), true);
+
+        const auto scoped = scopeDatabase(profile, node);
+        QCOMPARE(scoped.database, QStringLiteral("analytics"));
+
+        PgCatalogFixture db;
+        db.version = QStringLiteral("PostgreSQL 16.2");
+        db.partitionKey = QStringLiteral("RANGE (id)");
+        db.emitPartitionSpec = true;
+
+        const auto table = readTableDefinition(db, scoped, node, cancellation(), true);
+        QCOMPARE(table.node.schema, QStringLiteral("public"));
+        QVERIFY(!table.columns.isEmpty());
+        QVERIFY(table.partitionSpec.enabled);
+        QVERIFY(db.requests.contains(QStringLiteral("SELECT current_schema()")));
+        QVERIFY(db.requests.join(QLatin1Char(' ')).contains(QStringLiteral("FROM pg_catalog.pg_attribute")));
+
+        for (auto tmpl : {StatementTemplate::Select, StatementTemplate::Insert,
+                          StatementTemplate::Update, StatementTemplate::Delete}) {
+            const QString stmt = statementTemplate(scoped, table, tmpl);
+            QVERIFY2(!stmt.trimmed().isEmpty(), qPrintable(stmt));
+        }
+
+        const QString createDdl = readCatalogDdl(db, scoped, table.node, CatalogDdl::Create, cancellation());
+        QVERIFY2(createDdl.contains(QStringLiteral("CREATE TABLE \"public\".\"orders\"")), qPrintable(createDdl));
+        QVERIFY2(createDdl.contains(QStringLiteral("PARTITION BY RANGE (\"id\")")), qPrintable(createDdl));
+        QVERIFY2(createDdl.contains(QStringLiteral("PARTITION OF \"public\".\"orders\"")), qPrintable(createDdl));
     }
 
     void postgresViewCommentsRoundTrip() {

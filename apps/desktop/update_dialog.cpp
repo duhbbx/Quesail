@@ -131,7 +131,7 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     setObjectName(QStringLiteral("updateDialog"));
     setWindowTitle(QStringLiteral("应用更新"));
     setMinimumSize(680, 500);
-    resize(740, 560);
+    resize(760, 580);
 
     quesail::ui::applyTheme(this, quesail::ui::currentThemeMode());
     const auto palette = quesail::ui::themePalette(quesail::ui::currentThemeMode());
@@ -149,7 +149,7 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
 
     scrollContent_ = new QWidget(scrollArea_);
     auto *contentLayout = new QVBoxLayout(scrollContent_);
-    contentLayout->setContentsMargins(0, 0, 4, 0);
+    contentLayout->setContentsMargins(0, 0, 4, 2);
     contentLayout->setSpacing(12);
     scrollArea_->setWidget(scrollContent_);
     root->addWidget(scrollArea_, 1);
@@ -239,7 +239,7 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     // 2. Release notes & direct download/install action card
     auto *notesCard = new QFrame(scrollContent_);
     quesail::ui::styleCardPanel(notesCard);
-    notesCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::MinimumExpanding);
+    notesCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Expanding);
     auto *notesLayout = new QVBoxLayout(notesCard);
     notesLayout->setContentsMargins(16, 14, 16, 14);
     notesLayout->setSpacing(10);
@@ -314,14 +314,6 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     contentLayout->addWidget(notesCard, 1);
 
     // 3. Collapsible offline & advanced verification section
-    auto *toggleRow = new QHBoxLayout;
-    toggleRow->setContentsMargins(0, 0, 0, 0);
-    advancedToggleBtn_ = new quesail::ui::PushButton(QStringLiteral("展开离线更新与高级校验"), scrollContent_);
-    advancedToggleBtn_->setObjectName(QStringLiteral("toggleAdvancedUpdateButton"));
-    toggleRow->addWidget(advancedToggleBtn_);
-    toggleRow->addStretch();
-    contentLayout->addLayout(toggleRow);
-
     advancedPanel_ = new QFrame(scrollContent_);
     advancedPanel_->setObjectName(QStringLiteral("updateAdvancedPanel"));
     quesail::ui::styleCardPanel(advancedPanel_);
@@ -426,6 +418,9 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
 
     // Footer
     auto *footer = new QHBoxLayout;
+    advancedToggleBtn_ = new quesail::ui::PushButton(QStringLiteral("展开离线更新与高级校验"), this);
+    advancedToggleBtn_->setObjectName(QStringLiteral("toggleAdvancedUpdateButton"));
+    footer->addWidget(advancedToggleBtn_);
     footer->addStretch();
     closeBtn_ = new quesail::ui::PushButton(QStringLiteral("关闭"), this);
     closeBtn_->setObjectName(QStringLiteral("closeUpdateDialogButton"));
@@ -589,6 +584,10 @@ void UpdateDialog::toggleAdvancedPanel() {
         QScreen *scr = screen() ? screen() : QGuiApplication::primaryScreen();
         const int maxH = scr ? static_cast<int>(scr->availableGeometry().height() * 0.88) : 840;
         resize(width(), qMin(targetH, maxH));
+        QTimer::singleShot(0, this, [this] {
+            if (scrollArea_ && advancedPanel_ && advancedPanel_->isVisible())
+                scrollArea_->ensureWidgetVisible(advancedPanel_, 0, 12);
+        });
     } else {
         advancedPanel_->setVisible(false);
         advancedToggleBtn_->setText(QStringLiteral("展开离线更新与高级校验"));

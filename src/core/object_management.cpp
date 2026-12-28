@@ -1,3 +1,4 @@
+#include "quesail/table_partition_ddl.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/oracle_schema_export.hpp"
 #include "quesail/i18n.hpp"
@@ -823,6 +824,8 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
             }
             try {
                 details.sql = composeTableStructureDdl(profile, definition, !details.incompleteDefinition);
+                if (usesNativePostgres(profile.driver) && definition.partitionSpec.enabled && !definition.partitionSpec.partitions.isEmpty())
+                    try { const auto childDdl = buildPostCreateTablePartitionSql(profile, definition); if (!childDdl.isEmpty()) details.sql += QStringLiteral("\n\n") + childDdl.join(QStringLiteral(";\n\n")) + QLatin1Char(';'); } catch (const std::exception&) { if (cancel->load()) throw; }
                 add(fields, "SQL 来源", quesail::trText(QStringLiteral("根据目录中的表结构生成")));
             } catch (const std::exception& error) {
                 if (profile.driver != K::Firebird || cancel->load()) throw;

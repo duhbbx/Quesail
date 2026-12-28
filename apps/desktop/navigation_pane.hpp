@@ -148,7 +148,7 @@ class NavigationPane final : public QWidget {
                        bool isolated = false);
     void queueRefresh(const QString &profileId);
     void scheduleRefresh();
-    void invalidateTable(const QString &id, const quesail::CatalogNode &table);
+    void invalidateTable(const QString &id, const quesail::CatalogNode &table, bool refreshExpanded = false);
     void refreshFolder(const QString &id, const quesail::CatalogNode &context,
                        const QString &kind, bool onlyExpanded = false);
 
