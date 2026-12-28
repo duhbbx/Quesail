@@ -223,6 +223,94 @@ private slots:
         QCOMPARE(saveRes.definition.node.object, QStringLiteral("t1_renamed"));
         QCOMPARE(saveRes.definition.columns.size(), 3);
     }
+
+    void mysqlNonCycleBatchCoalescesIntoSingleRenameTable() {
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::MySQL;
+        profile.database = QStringLiteral("shop");
+
+        const QVector<CatalogNode> nodes = {
+            tableNode(QStringLiteral("shop"), {}, QStringLiteral("a")),
+            tableNode(QStringLiteral("shop"), {}, QStringLiteral("b")),
+            tableNode(QStringLiteral("shop"), {}, QStringLiteral("d")),
+        };
+        const auto plan = planBatchObjectRename(
+            profile, nodes,
+            QStringList{QStringLiteral("b"), QStringLiteral("c"), QStringLiteral("e")},
+            QStringList{QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("d")});
+        QVERIFY(!plan.hasBlockingErrors);
+        QVERIFY(plan.hasChainReordering);
+        QVERIFY(!plan.hasCycles);
+        QVERIFY(!plan.usesAtomicMysqlSwap);
+        QCOMPARE(int(plan.steps.size()), 1);
+        QVERIFY(plan.steps[0].isAtomicMysqlTableSwap);
+        QCOMPARE(int(plan.steps[0].atomicPairs.size()), 3);
+        const QString sql = plan.steps[0].sql;
+        const int posB = sql.indexOf(QStringLiteral("`shop`.`b` TO `shop`.`c`"));
+        const int posA = sql.indexOf(QStringLiteral("`shop`.`a` TO `shop`.`b`"));
+        const int posD = sql.indexOf(QStringLiteral("`shop`.`d` TO `shop`.`e`"));
+        QVERIFY2(posB >= 0 && posA > posB && posD >= 0, qPrintable(sql));
+    }
+
+    void nonTransactionalBatchReusesSingleConnection() {
+        struct MockRenameDb final : Database {
+            QStringList executed;
+            QString serverVersion() override { return QStringLiteral("8.0"); }
+            QStringList tables() override { return {}; }
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                executed.push_back(sql);
+                return {};
+            }
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &,
+                                     QueryLimits lim, const Cancellation &cancel) override {
+                return execute(sql, lim, cancel);
+            }
+            QueryResult jdbcMetadata(JdbcMetadata, const QString &, const QString &,
+                                     QueryLimits, const Cancellation &) override {
+                return {};
+            }
+        };
+
+        // Dameng: 4 tables execute on the single injected connection.
+        ConnectionProfile dm;
+        dm.driver = DatabaseKind::Dameng;
+        const QVector<CatalogNode> dmNodes = {
+            tableNode({}, QStringLiteral("APP"), QStringLiteral("T1")),
+            tableNode({}, QStringLiteral("APP"), QStringLiteral("T2")),
+            tableNode({}, QStringLiteral("APP"), QStringLiteral("T3")),
+            tableNode({}, QStringLiteral("APP"), QStringLiteral("T4")),
+        };
+        const auto dmPlan = planBatchObjectRename(
+            dm, dmNodes,
+            QStringList{QStringLiteral("N1"), QStringLiteral("N2"), QStringLiteral("N3"), QStringLiteral("N4")},
+            QStringList{QStringLiteral("T1"), QStringLiteral("T2"), QStringLiteral("T3"), QStringLiteral("T4")});
+        MockRenameDb dmDb;
+        const auto dmRes = executeBatchObjectRename(dmDb, dm, dmPlan, cancellation());
+        QVERIFY2(dmRes.error.isEmpty() && !dmRes.cancelled, qPrintable(dmRes.error));
+        QCOMPARE(dmRes.succeeded, 4);
+        QCOMPARE(int(dmDb.executed.size()), 4);
+        QCOMPARE(int(dmRes.appliedRenames.size()), 4);
+
+        // MySQL: 3 non-cycle tables coalesce into 1 RENAME TABLE statement.
+        ConnectionProfile my;
+        my.driver = DatabaseKind::MySQL;
+        my.database = QStringLiteral("shop");
+        const QVector<CatalogNode> myNodes = {
+            tableNode(QStringLiteral("shop"), {}, QStringLiteral("a")),
+            tableNode(QStringLiteral("shop"), {}, QStringLiteral("b")),
+            tableNode(QStringLiteral("shop"), {}, QStringLiteral("d")),
+        };
+        const auto myPlan = planBatchObjectRename(
+            my, myNodes,
+            QStringList{QStringLiteral("b"), QStringLiteral("c"), QStringLiteral("e")},
+            QStringList{QStringLiteral("a"), QStringLiteral("b"), QStringLiteral("d")});
+        MockRenameDb myDb;
+        const auto myRes = executeBatchObjectRename(myDb, my, myPlan, cancellation());
+        QVERIFY2(myRes.error.isEmpty() && !myRes.cancelled, qPrintable(myRes.error));
+        QCOMPARE(myRes.succeeded, 1);
+        QCOMPARE(int(myDb.executed.size()), 1);
+        QCOMPARE(int(myRes.appliedRenames.size()), 3);
+    }
 };
 
 QTEST_MAIN(BatchObjectRenameTest)

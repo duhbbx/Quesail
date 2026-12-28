@@ -153,6 +153,17 @@ quesail_add_core_test(quesail-table-child-batch-tests quesail-table-child-batch
 quesail_add_core_test(quesail-table-ddl-comments-tests quesail-table-ddl-comments
     SOURCES tests/table_ddl_comments_test.cpp
     TIMEOUT 30)
+quesail_add_core_test(quesail-catalog-batch-sql-fast-tests quesail-catalog-batch-sql-fast
+    SOURCES tests/catalog_batch_sql_fast_test.cpp
+    TIMEOUT 30)
+quesail_add_core_test(quesail-er-reverse-dameng-batch-tests quesail-er-reverse-dameng-batch
+    SOURCES tests/er_reverse_dameng_batch_test.cpp
+    INCLUDES src/core
+    TIMEOUT 30)
+quesail_add_core_test(quesail-batch-metadata-groups-tests quesail-batch-metadata-groups
+    SOURCES tests/batch_metadata_groups_test.cpp
+    INCLUDES src/core
+    TIMEOUT 30)
 quesail_add_core_test(quesail-batch-object-rename-tests quesail-batch-object-rename
     SOURCES tests/batch_object_rename_test.cpp
     TIMEOUT 30)

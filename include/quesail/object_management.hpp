@@ -62,10 +62,16 @@ struct CatalogBatchDropResult {
 };
 CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile&, const QVector<CatalogNode>&, bool cascade,
                                         const TaskContext&);
-void writeCatalogBatchSql(const ConnectionProfile&, const QVector<CatalogNode>&,
+void writeCatalogBatchSql(Database&, const ConnectionProfile&, const QVector<CatalogNode>&,
                           std::optional<StatementTemplate>, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
 void writeCatalogBatchSql(const ConnectionProfile&, const QVector<CatalogNode>&,
+                          std::optional<StatementTemplate>, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
+void writeCatalogBatchSql(Database&, const ConnectionProfile&, const QVector<CatalogNode>&,
                           ObjectBatchSqlKind, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
+void writeCatalogBatchSql(const ConnectionProfile&, const QVector<CatalogNode>&,
+                          ObjectBatchSqlKind, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
+void writeCatalogBatchDdl(Database&, const ConnectionProfile&, const QVector<CatalogNode>&,
+                          CatalogDdl, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
 void writeCatalogBatchDdl(const ConnectionProfile&, const QVector<CatalogNode>&,
                           CatalogDdl, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
 }

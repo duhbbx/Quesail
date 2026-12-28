@@ -67,7 +67,9 @@ DataCompareResult compareTableDataWithConnections(
     const DataCompareOptions &options = {},
     const Cancellation &cancel = cancellation(),
     TableDefinition *targetDefOut = nullptr,
-    bool allowMissingPrimaryKeyResult = false);
+    bool allowMissingPrimaryKeyResult = false,
+    const TableDefinition *prefetchedSource = nullptr,
+    const TableDefinition *prefetchedTarget = nullptr);
 
 DataCompareResult compareTableData(const ConnectionProfile &source, const CatalogNode &sourceTable,
                                    const ConnectionProfile &target, const CatalogNode &targetTable,

@@ -86,6 +86,12 @@ BatchRenamePlan planBatchObjectRename(const ConnectionProfile &profile,
                                       const QStringList &targetNames,
                                       const QStringList &existingSiblingNames = {});
 
+BatchRenameResult executeBatchObjectRename(Database &db,
+                                           const ConnectionProfile &profile,
+                                           const BatchRenamePlan &plan,
+                                           const Cancellation &cancel = cancellation(),
+                                           const TaskProgressCallback &progress = {});
+
 BatchRenameResult executeBatchObjectRename(const ConnectionProfile &profile,
                                            const BatchRenamePlan &plan,
                                            const Cancellation &cancel,

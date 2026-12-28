@@ -12,6 +12,7 @@
 #include "quesail/database.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/document_commands.hpp"
+#include "quesail/er_model.hpp"
 #include "quesail/generation_configuration.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
@@ -2844,18 +2845,16 @@ void DataGeneratorPane::sortMultiTablesByForeignKeysAsync(bool authenticateIfNee
         defs.reserve(nodes.size());
         QString error;
         try {
-            std::unique_ptr<quesail::Database> db;
-            QString openDbKey;
+            QHash<QString, QVector<quesail::CatalogNode>> byScope; QHash<QString, quesail::ConnectionProfile> scopeProf; QHash<QString, QString> scopeSchema;
             for (const auto &node : nodes) {
-                if (token && token->load())
-                    break;
-                const auto scoped = quesail::scopeDatabase(profile, node);
-                const QString dbKey = scoped.database;
-                if (!db || dbKey != openDbKey) {
-                    db = quesail::connectDatabase(scoped);
-                    openDbKey = dbKey;
-                }
-                defs.push_back(quesail::readTableDefinition(*db, scoped, node, token, true));
+                const auto scoped = quesail::scopeDatabase(profile, node); const QString sk = node.schema.isEmpty() ? scoped.database : node.schema; const QString key = scoped.database + QLatin1Char('|') + sk;
+                byScope[key].push_back(node); if (!scopeProf.contains(key)) { scopeProf.insert(key, scoped); scopeSchema.insert(key, sk); }
+            }
+            for (auto it = byScope.cbegin(); it != byScope.cend(); ++it) {
+                if (token && token->load()) break;
+                auto db = quesail::connectDatabase(scopeProf.value(it.key()));
+                const auto batch = quesail::er::readBatchTableDefinitions(*db, scopeProf.value(it.key()), scopeSchema.value(it.key()), it.value(), token);
+                for (const auto &d : batch) defs.push_back(d);
             }
         } catch (const std::exception &e) {
             error = QString::fromUtf8(e.what());
@@ -3172,21 +3171,17 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
         try {
             QVector<quesail::TableDefinition> defs;
             defs.reserve(selected.size());
-            std::unique_ptr<quesail::Database> metaDb;
-            QString openDbKey;
+            QHash<QString, QVector<quesail::CatalogNode>> byScope; QHash<QString, quesail::ConnectionProfile> scopeProf; QHash<QString, QString> scopeSchema;
             for (const auto &item : selected) {
-                if (token && token->load()) {
-                    cancelled = true;
-                    break;
-                }
-                const auto scoped = quesail::scopeDatabase(profile, item.node);
-                if (!metaDb || scoped.database != openDbKey) {
-                    metaDb = quesail::connectDatabase(scoped);
-                    openDbKey = scoped.database;
-                }
-                defs.push_back(quesail::readTableDefinition(*metaDb, scoped, item.node, token, true));
+                const auto scoped = quesail::scopeDatabase(profile, item.node); const QString sk = item.node.schema.isEmpty() ? scoped.database : item.node.schema; const QString key = scoped.database + QLatin1Char('|') + sk;
+                byScope[key].push_back(item.node); if (!scopeProf.contains(key)) { scopeProf.insert(key, scoped); scopeSchema.insert(key, sk); }
             }
-            metaDb.reset();
+            for (auto it = byScope.cbegin(); it != byScope.cend(); ++it) {
+                if (token && token->load()) { cancelled = true; break; }
+                auto metaDb = quesail::connectDatabase(scopeProf.value(it.key()));
+                const auto batch = quesail::er::readBatchTableDefinitions(*metaDb, scopeProf.value(it.key()), scopeSchema.value(it.key()), it.value(), token);
+                for (const auto &d : batch) defs.push_back(d);
+            }
 
             if (!cancelled) {
                 const bool caseSensitive = quesail::isCaseSensitiveTableIdentifierDriver(profile.driver);

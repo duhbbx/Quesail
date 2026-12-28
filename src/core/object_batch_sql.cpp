@@ -144,10 +144,15 @@ QString catalogObjectBatchTruncateSql(const ConnectionProfile& profile, const Ca
     return terminateStatement(sql, profile.driver);
 }
 
-void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
-                          ObjectBatchSqlKind statement, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
+namespace {
+void writeCatalogBatchSqlWithOptionalDb(Database* existingDb, const ConnectionProfile& profile,
+                                        const QVector<CatalogNode>& nodes, ObjectBatchSqlKind statement,
+                                        QIODevice& output, const TaskContext& task, qint64 byteLimit) {
     if (statement != ObjectBatchSqlKind::Truncate && statement != ObjectBatchSqlKind::Drop) {
-        writeCatalogBatchSql(profile, nodes, toStatementTemplate(statement), output, task, byteLimit);
+        if (existingDb)
+            writeCatalogBatchSql(*existingDb, profile, nodes, toStatementTemplate(statement), output, task, byteLimit);
+        else
+            writeCatalogBatchSql(profile, nodes, toStatementTemplate(statement), output, task, byteLimit);
         return;
     }
     validateBatchSqlNodes(nodes);
@@ -157,13 +162,16 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
     if (task.cancel && task.cancel->load())
         failBatch(QStringLiteral("已停止"));
 
-    std::unique_ptr<Database> db;
+    std::unique_ptr<Database> ownedDb;
+    Database* activeDb = existingDb;
     const bool needsDb = statement == ObjectBatchSqlKind::Drop &&
                          (first.kind == QLatin1String("function") ||
                           first.kind == QLatin1String("procedure") ||
                           profile.driver == K::RisingWave);
-    if (needsDb)
-        db = connectDatabase(profile);
+    if (needsDb && !activeDb) {
+        ownedDb = connectDatabase(profile);
+        activeDb = ownedDb.get();
+    }
 
     ConnectionProfile syntax = profile;
     syntax.readOnly = false;
@@ -178,7 +186,7 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
         if (statement == ObjectBatchSqlKind::Truncate) {
             sql = catalogObjectBatchTruncateSql(profile, node);
         } else if (needsDb) {
-            sql = readCatalogDdl(*db, profile, node, CatalogDdl::Drop, task.cancel);
+            sql = readCatalogDdl(*activeDb, profile, node, CatalogDdl::Drop, task.cancel);
         } else {
             if (isSystemCatalogNode(profile.driver, node))
                 failBatch(QStringLiteral("此对象暂无可生成的 SQL 定义。"));
@@ -193,6 +201,17 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
         if (task.report)
             task.report({i + 1, int(nodes.size()), TaskUnit::Items, QStringLiteral("正在读取并生成 SQL")});
     }
+}
+} // namespace
+
+void writeCatalogBatchSql(Database& db, const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
+                          ObjectBatchSqlKind statement, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
+    writeCatalogBatchSqlWithOptionalDb(&db, profile, nodes, statement, output, task, byteLimit);
+}
+
+void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
+                          ObjectBatchSqlKind statement, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
+    writeCatalogBatchSqlWithOptionalDb(nullptr, profile, nodes, statement, output, task, byteLimit);
 }
 
 } // namespace quesail

@@ -4,6 +4,7 @@
 #include "quesail/database.hpp"
 #include "quesail/database_scope.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/er_model.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/sql_policy_guard.hpp"
 #include "quesail/table_design.hpp"
@@ -546,6 +547,31 @@ SchemaDataCompareResult compareSchemaData(
 
     QStringList matchedNames;
     QHash<QString, QStringList> fkMap;
+    QHash<QString, TableDefinition> prefetchedSrcDefs;
+    QHash<QString, TableDefinition> prefetchedDstDefs;
+    {
+        QHash<QString, QVector<CatalogNode>> srcBySchema, dstBySchema;
+        for (const auto &pair : pairs) {
+            if (pair.sourceTable.object.isEmpty() || pair.targetTable.object.isEmpty())
+                continue;
+            const QString sKey = pair.sourceTable.schema.isEmpty() ? pair.sourceTable.database : pair.sourceTable.schema;
+            const QString dKey = pair.targetTable.schema.isEmpty() ? pair.targetTable.database : pair.targetTable.schema;
+            srcBySchema[sKey].append(pair.sourceTable);
+            dstBySchema[dKey].append(pair.targetTable);
+        }
+        for (auto it = srcBySchema.cbegin(); it != srcBySchema.cend(); ++it) {
+            if (int(it.value().size()) < 2) continue;
+            const auto batch = er::prefetchTableDefinitionsByName(*srcDb, scopedSource, it.key(), it.value(), cancel);
+            for (auto bi = batch.cbegin(); bi != batch.cend(); ++bi)
+                prefetchedSrcDefs.insert(it.key() + QLatin1Char('|') + bi.key(), bi.value());
+        }
+        for (auto it = dstBySchema.cbegin(); it != dstBySchema.cend(); ++it) {
+            if (int(it.value().size()) < 2) continue;
+            const auto batch = er::prefetchTableDefinitionsByName(*dstDb, scopedTarget, it.key(), it.value(), cancel);
+            for (auto bi = batch.cbegin(); bi != batch.cend(); ++bi)
+                prefetchedDstDefs.insert(it.key() + QLatin1Char('|') + bi.key(), bi.value());
+        }
+    }
 
     for (int i = 0; i < totalTables; ++i) {
         if (cancel && cancel->load()) {
@@ -599,10 +625,18 @@ SchemaDataCompareResult compareSchemaData(
 
         try {
             TableDefinition targetDef;
+            const QString sKey = (pair.sourceTable.schema.isEmpty() ? pair.sourceTable.database : pair.sourceTable.schema) +
+                                 QLatin1Char('|') + pair.sourceTable.object;
+            const QString dKey = (pair.targetTable.schema.isEmpty() ? pair.targetTable.database : pair.targetTable.schema) +
+                                 QLatin1Char('|') + pair.targetTable.object;
+            const auto sIt = prefetchedSrcDefs.constFind(sKey);
+            const auto dIt = prefetchedDstDefs.constFind(dKey);
             DataCompareResult detail = compareTableDataWithConnections(
                 *srcDb, scopedSource, pair.sourceTable,
                 *dstDb, scopedTarget, pair.targetTable,
-                tableOpts, cancel, &targetDef, options.skipTablesWithoutPrimaryKey);
+                tableOpts, cancel, &targetDef, options.skipTablesWithoutPrimaryKey,
+                sIt != prefetchedSrcDefs.cend() ? &sIt.value() : nullptr,
+                dIt != prefetchedDstDefs.cend() ? &dIt.value() : nullptr);
 
             tableRes.elapsedMs = tableTimer.elapsed();
             if (detail.cancelled || (cancel && cancel->load())) {

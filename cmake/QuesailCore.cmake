@@ -117,6 +117,8 @@ set(quesail_core_sources
     src/core/drop_impact.cpp
     src/core/object_management.cpp
     src/core/object_batch_sql.cpp
+    src/core/catalog_batch_sql_fast.cpp
+    src/core/catalog_batch_sql_fast_ext.cpp
     src/core/batch_object_rename.cpp
     src/core/table_child_batch.cpp
     src/core/scheduled_jobs.cpp
@@ -172,6 +174,7 @@ set(quesail_core_sources
     src/core/sequence_design.cpp
     src/core/sequence_value_sql.cpp
     src/core/source_design.cpp
+    src/core/batch_compile_fast.cpp
     src/core/duckdb_analytics.cpp
     src/core/duckdb_catalog.cpp
     src/core/duckdb_connection_options.cpp
@@ -413,16 +416,19 @@ set(quesail_core_sources
     src/core/database_clone_postgres.cpp
     src/core/database_clone_partitions.cpp
     src/core/database_clone_metadata.cpp
+    src/core/database_clone_metadata_batch.cpp
     src/core/database_clone_runners.cpp
     src/core/database_clone_same_conn.cpp
     src/core/database_clone_stream.cpp
     src/core/data_transfer.cpp
+    src/core/data_transfer_batch_meta.cpp
     src/core/db_monitor.cpp
     src/core/server_dashboard.cpp
     src/core/er_compare.cpp
     src/core/er_layout.cpp
     src/core/er_model.cpp
     src/core/er_reverse.cpp
+    src/core/er_reverse_ext_queries.cpp
     src/core/er_routing.cpp
     src/core/er_svg_export.cpp
     src/core/fk_navigation.cpp

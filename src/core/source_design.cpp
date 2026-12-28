@@ -42,6 +42,7 @@
 #include "quesail/routine_design.hpp"
 #include "quesail/sequence_design.hpp"
 #include "quesail/trigger_design.hpp"
+#include "batch_compile_fast.hpp"
 #include "quesail/source_design.hpp"
 #include "dameng_utils.hpp"
 #include "quesail/object_management.hpp"
@@ -3238,167 +3239,65 @@ BatchCompileObjectsResult compileCatalogObjects(
                 item.sql = quesail::trText(QStringLiteral("-- 从目录源码重新应用达梦包体 %1")).arg(item.node.object);
                 const auto single = changeCatalogObject(scoped, item.node, CatalogObjectChange::Compile, cancel);
                 item.elapsedMs = timer.elapsed();
-                if (single.cancelled || (cancel && cancel->load())) {
-                    out.cancelled = true;
-                    return;
-                }
-                item.diagnostics = single.diagnostics;
-                item.error = single.error;
+                if (single.cancelled || (cancel && cancel->load())) { out.cancelled = true; return; }
+                item.diagnostics = single.diagnostics; item.error = single.error;
                 item.succeeded = single.applied && single.error.isEmpty();
                 item.statusAfter = item.succeeded ? QStringLiteral("VALID") : QStringLiteral("INVALID");
                 return;
             }
-
             item.sql = catalogObjectChangeSql(scoped, item.node, CatalogObjectChange::Compile);
-            if (nativeOracleBatch && !(driver == K::Dameng && item.node.kind == QLatin1String("materializedView"))) {
-                if (!sharedDb || !sharedDb->healthy() || sharedDbName != scoped.database) {
-                    sharedDb = connectDatabase(scoped);
-                    sharedDbName = scoped.database;
-                }
-                const auto execRes = sharedDb->execute(item.sql, {}, cancel);
-                if (execRes.cancelled || (cancel && cancel->load())) {
-                    out.cancelled = true;
-                    item.elapsedMs = timer.elapsed();
-                    return;
-                }
-                QString objType = nodeKindToOracleObjectType(item.node.kind);
-                if (objType == QLatin1String("PACKAGE") && item.node.kind == QLatin1String("packageBody"))
-                    objType = QStringLiteral("PACKAGE BODY");
-                const QString allObjectsTable = driver == K::YashanDb ? QStringLiteral("SYS.ALL_OBJECTS")
-                                                                      : QStringLiteral("all_objects");
-                const QString owner = (driver == K::GoldenDb && item.node.schema.isEmpty())
-                    ? item.node.database
-                    : item.node.schema;
-                if (item.node.kind == QLatin1String("package")) {
-                    QStringList diag;
-                    for (const QString& partKind : {QStringLiteral("PACKAGE"), QStringLiteral("PACKAGE BODY")}) {
-                        const auto errs = readOracleCompileErrors(*sharedDb, driver, owner, item.node.object, partKind);
-                        if (!errs.isEmpty())
-                            diag << formatCompileErrors(errs);
-                    }
-                    item.diagnostics = diag.join(QLatin1Char('\n')).trimmed();
-                    const auto st = sharedDb->execute(
-                        QStringLiteral("SELECT object_type, status FROM %1 WHERE owner=%2 AND object_name=%3 "
-                                       "AND object_type IN ('PACKAGE','PACKAGE BODY')")
-                            .arg(allObjectsTable, literal(owner, driver), literal(item.node.object, driver)),
-                        {4, 16384, 1024}, cancel);
-                    QString specStatus = QStringLiteral("VALID");
-                    bool anyBodyInvalid = false;
-                    for (const auto& r : st.rows) {
-                        const QString t = r.value(0).toString().trimmed().toUpper();
-                        const QString s = r.value(1).toString().trimmed().toUpper();
-                        if (t == QLatin1String("PACKAGE"))
-                            specStatus = s;
-                        else if (t == QLatin1String("PACKAGE BODY") && s != QLatin1String("VALID"))
-                            anyBodyInvalid = true;
-                    }
-                    if (!execRes.error.isEmpty()) {
-                        item.error = execRes.error;
-                        item.succeeded = false;
-                        item.statusAfter = specStatus != QLatin1String("VALID")
-                            ? specStatus
-                            : anyBodyInvalid ? QStringLiteral("BODY_INVALID") : QStringLiteral("INVALID");
-                    } else if (specStatus != QLatin1String("VALID")) {
-                        item.error = QStringLiteral("服务器编译后包头仍处于无效状态");
-                        item.succeeded = false;
-                        item.statusAfter = specStatus;
-                    } else if (anyBodyInvalid) {
-                        item.error = QStringLiteral("服务器编译后包体仍处于无效状态");
-                        item.succeeded = false;
-                        item.statusAfter = QStringLiteral("BODY_INVALID");
-                    } else {
-                        item.succeeded = true;
-                        item.statusAfter = QStringLiteral("VALID");
-                    }
-                } else {
-                    if (supportsOracleCompileErrors(driver) && !objType.isEmpty()) {
-                        const auto errs = readOracleCompileErrors(*sharedDb, driver, owner, item.node.object, objType);
-                        if (!errs.isEmpty())
-                            item.diagnostics = formatCompileErrors(errs);
-                    }
-                    const QString extraSub = driver == K::Dameng ? QString{} : QStringLiteral(" AND subobject_name IS NULL");
-                    const auto st = sharedDb->execute(
-                        QStringLiteral("SELECT status FROM %1 WHERE owner=%2 AND object_name=%3 AND object_type=%4%5")
-                            .arg(allObjectsTable, literal(owner, driver), literal(item.node.object, driver),
-                                 literal(objType, driver), extraSub),
-                        {2, 8192, 1024}, cancel);
-                    const QString verifiedStatus = st.rows.isEmpty()
-                        ? QString{}
-                        : st.rows.front().value(0).toString().trimmed().toUpper();
-                    if (!execRes.error.isEmpty()) {
-                        item.error = execRes.error;
-                        item.succeeded = false;
-                        item.statusAfter = verifiedStatus.isEmpty() ? QStringLiteral("INVALID") : verifiedStatus;
-                    } else if (verifiedStatus != QLatin1String("VALID") && !verifiedStatus.isEmpty()) {
-                        item.error = QStringLiteral("服务器编译后对象仍处于无效状态");
-                        item.succeeded = false;
-                        item.statusAfter = verifiedStatus;
-                    } else {
-                        item.succeeded = true;
-                        item.statusAfter = QStringLiteral("VALID");
-                    }
-                }
-                item.elapsedMs = timer.elapsed();
-                return;
-            }
-
             const auto single = changeCatalogObject(scoped, item.node, CatalogObjectChange::Compile, cancel);
             item.elapsedMs = timer.elapsed();
-            if (single.cancelled || (cancel && cancel->load())) {
-                out.cancelled = true;
-                return;
-            }
-            item.diagnostics = single.diagnostics;
-            item.error = single.error;
+            if (single.cancelled || (cancel && cancel->load())) { out.cancelled = true; return; }
+            item.diagnostics = single.diagnostics; item.error = single.error;
             item.succeeded = single.applied && single.error.isEmpty();
             item.statusAfter = item.succeeded ? QStringLiteral("VALID") : QStringLiteral("INVALID");
         } catch (const std::exception& exc) {
             item.elapsedMs = timer.elapsed();
-            if (cancel && cancel->load()) {
-                out.cancelled = true;
-                return;
-            }
-            item.error = QString::fromUtf8(exc.what());
-            item.succeeded = false;
-            item.statusAfter = QStringLiteral("INVALID");
+            if (cancel && cancel->load()) { out.cancelled = true; return; }
+            item.error = QString::fromUtf8(exc.what()); item.succeeded = false; item.statusAfter = QStringLiteral("INVALID");
         }
     };
 
     const int total = out.items.size();
-    for (int i = 0; i < total; ++i) {
-        if (cancel && cancel->load()) {
-            out.cancelled = true;
-            break;
-        }
-        compileSingle(out.items[i]);
-        if (out.cancelled)
-            break;
-        if (onProgress)
-            onProgress(i + 1, total, out.items[i]);
-    }
-
-    if (!out.cancelled && retryFailedPass) {
-        bool anySucceeded = false;
-        bool anyFailed = false;
-        for (const auto& item : out.items) {
-            anySucceeded |= item.succeeded;
-            anyFailed |= (item.attempted && !item.succeeded);
-        }
-        if (anySucceeded && anyFailed) {
-            for (int i = 0; i < total; ++i) {
-                if (cancel && cancel->load()) {
-                    out.cancelled = true;
-                    break;
-                }
-                if (!out.items[i].attempted || out.items[i].succeeded)
-                    continue;
-                compileSingle(out.items[i]);
-                if (out.cancelled)
-                    break;
-                if (onProgress)
-                    onProgress(total, total, out.items[i]);
+    const auto runPass = [&](const QVector<int>& passIndices, bool retryPass) {
+        if (nativeOracleBatch) {
+            QVector<int> batchIdx, singleIdx;
+            for (int i : passIndices) {
+                if (driver == K::Dameng && out.items[i].node.kind == QLatin1String("materializedView")) singleIdx.push_back(i);
+                else batchIdx.push_back(i);
             }
+            if (!batchIdx.isEmpty()) {
+                auto scoped0 = scopeDatabase(profile, out.items[batchIdx.front()].node);
+                if (!sharedDb || !sharedDb->healthy() || sharedDbName != scoped0.database) {
+                    sharedDb = connectDatabase(scoped0); sharedDbName = scoped0.database;
+                }
+                compileNativeOracleBatchPass(*sharedDb, profile, out.items, batchIdx, cancel, onProgress, total, retryPass, out.cancelled);
+            }
+            for (int k = 0; k < int(singleIdx.size()) && !out.cancelled; ++k) {
+                compileSingle(out.items[singleIdx[k]]);
+                if (!out.cancelled && onProgress) onProgress(retryPass ? total : int(batchIdx.size()) + k + 1, total, out.items[singleIdx[k]]);
+            }
+            return;
         }
+        for (int k = 0; k < int(passIndices.size()); ++k) {
+            if (cancel && cancel->load()) { out.cancelled = true; return; }
+            compileSingle(out.items[passIndices[k]]);
+            if (out.cancelled) return;
+            if (onProgress) onProgress(retryPass ? total : (k + 1), total, out.items[passIndices[k]]);
+        }
+    };
+    QVector<int> allIdx; allIdx.reserve(total);
+    for (int i = 0; i < total; ++i) allIdx.push_back(i);
+    runPass(allIdx, false);
+    if (!out.cancelled && retryFailedPass) {
+        bool anyOk = false, anyFail = false;
+        QVector<int> retryIdx;
+        for (int i = 0; i < total; ++i) {
+            anyOk |= out.items[i].succeeded;
+            if (out.items[i].attempted && !out.items[i].succeeded) { anyFail = true; retryIdx.push_back(i); }
+        }
+        if (anyOk && anyFail) runPass(retryIdx, true);
     }
 
     for (const auto& item : out.items) {

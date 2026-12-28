@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "database_clone_internal.hpp"
+#include "database_clone_metadata_batch.hpp"
 
 #include "quesail/i18n.hpp"
 #include "quesail/sql_file_task.hpp"
@@ -446,6 +447,15 @@ void inspectPostgresSchemaBundle(Database &db,
             metaLimits(), cancel);
     }
     const int totalTables = int(tr.rows.size());
+    QStringList includedTables;
+    for (int i = 0; i < totalTables; ++i) {
+        const QString tname = firstCellText(tr, i, 0);
+        if (!req.isSchemaScope ? matchPgDatabaseTableFilter(req.scope, srcSchema, tname) : shouldIncludeTable(req.scope, tname))
+            includedTables.push_back(tname);
+    }
+    const PgCloneBatchMeta pgBatch = int(includedTables.size()) >= 2
+        ? prefetchPostgresCloneTables(db, escSchema, includedTables, cancel)
+        : PgCloneBatchMeta{};
     for (int i = 0; i < totalTables; ++i) {
         throwIfCancelled(cancel);
         const QString tname = firstCellText(tr, i, 0);
@@ -457,8 +467,12 @@ void inspectPostgresSchemaBundle(Database &db,
         CloneTableInfo ti;
         ti.name = tname;
         ti.estimatedRows = firstCellInt(tr, i, 1, 0);
+        const bool hasBatch = pgBatch.loadedTables.contains(tname);
 
         QueryResult cr;
+        if (hasBatch) {
+            cr.rows = pgBatch.columnsByTable.value(tname);
+        } else {
         try {
             cr = db.execute(
                 QStringLiteral("SELECT a.attname, format_type(a.atttypid, a.atttypmod), "
@@ -484,6 +498,7 @@ void inspectPostgresSchemaBundle(Database &db,
                                "AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum")
                     .arg(escSchema, escapeSqlLiteral(tname)),
                 metaLimits(), cancel);
+        }
         }
         QStringList colDefs;
         for (int r = 0; r < int(cr.rows.size()); ++r) {
@@ -513,15 +528,20 @@ void inspectPostgresSchemaBundle(Database &db,
 
         // Primary key & unique / check / FK constraints
         try {
-            const auto pkr = db.execute(
-                QStringLiteral("SELECT con.conname, con.contype, pg_get_constraintdef(con.oid) "
-                               "FROM pg_constraint con "
-                               "JOIN pg_class c ON c.oid = con.conrelid "
-                               "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                               "WHERE n.nspname = '%1' AND c.relname = '%2' "
-                               "ORDER BY CASE con.contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'c' THEN 2 ELSE 3 END, con.conname")
-                    .arg(escSchema, escapeSqlLiteral(tname)),
-                metaLimits(), cancel);
+            QueryResult pkr;
+            if (hasBatch) {
+                pkr.rows = pgBatch.constraintsByTable.value(tname);
+            } else {
+                pkr = db.execute(
+                    QStringLiteral("SELECT con.conname, con.contype, pg_get_constraintdef(con.oid) "
+                                   "FROM pg_constraint con "
+                                   "JOIN pg_class c ON c.oid = con.conrelid "
+                                   "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                                   "WHERE n.nspname = '%1' AND c.relname = '%2' "
+                                   "ORDER BY CASE con.contype WHEN 'p' THEN 0 WHEN 'u' THEN 1 WHEN 'c' THEN 2 ELSE 3 END, con.conname")
+                        .arg(escSchema, escapeSqlLiteral(tname)),
+                    metaLimits(), cancel);
+            }
             for (int r = 0; r < int(pkr.rows.size()); ++r) {
                 const QString conName = firstCellText(pkr, r, 0);
                 const QString conType = firstCellText(pkr, r, 1);
@@ -544,7 +564,9 @@ void inspectPostgresSchemaBundle(Database &db,
         }
 
         // Secondary non-constraint indexes
-        try {
+        if (hasBatch) {
+            bundle.extraIndexes.append(pgBatch.extraIndexesByTable.value(tname));
+        } else try {
             const auto ir = db.execute(
                 QStringLiteral("SELECT pg_get_indexdef(i.indexrelid) "
                                "FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid "
@@ -684,6 +706,31 @@ void inspectOracleOrDamengBundle(Database &db, const DatabaseCloneRequest &req, 
             .arg(escScope),
         metaLimits(), cancel);
     const int total = int(tr.rows.size());
+    QStringList includedTables, routineNames, triggerNames;
+    for (int i = 0; i < total; ++i) {
+        const QString tname = firstCellText(tr, i, 0);
+        if (shouldIncludeTable(req.scope, tname)) includedTables.push_back(tname);
+    }
+    QueryResult rr, tgr;
+    if (req.scope.includeRoutines) try {
+        rr = db.execute(QStringLiteral("SELECT OBJECT_NAME, OBJECT_TYPE FROM ALL_OBJECTS "
+            "WHERE OWNER = '%1' AND OBJECT_TYPE IN ('PACKAGE','PACKAGE BODY','FUNCTION','PROCEDURE') "
+            "ORDER BY CASE OBJECT_TYPE WHEN 'PACKAGE' THEN 0 WHEN 'FUNCTION' THEN 1 WHEN 'PROCEDURE' THEN 2 ELSE 3 END, OBJECT_NAME")
+            .arg(escScope), metaLimits(), cancel);
+        for (int i = 0; i < int(rr.rows.size()); ++i) routineNames.push_back(firstCellText(rr, i, 0));
+    } catch (...) {}
+    if (req.scope.includeTriggers) try {
+        tgr = db.execute(QStringLiteral("SELECT TRIGGER_NAME FROM ALL_TRIGGERS WHERE OWNER = '%1' ORDER BY TRIGGER_NAME")
+            .arg(escScope), metaLimits(), cancel);
+        for (int i = 0; i < int(tgr.rows.size()); ++i) triggerNames.push_back(firstCellText(tgr, i, 0));
+    } catch (...) {}
+    const bool useOraBatch = int(includedTables.size()) >= 2 || int(routineNames.size()) >= 2 || int(triggerNames.size()) >= 2;
+    const OracleDamengCloneBatchMeta oraBatch = useOraBatch
+        ? prefetchOracleOrDamengCloneMeta(db, escScope,
+            int(includedTables.size()) >= 2 ? includedTables : QStringList{},
+            int(routineNames.size()) >= 2 ? routineNames : QStringList{},
+            int(triggerNames.size()) >= 2 ? triggerNames : QStringList{}, cancel)
+        : OracleDamengCloneBatchMeta{};
     for (int i = 0; i < total; ++i) {
         throwIfCancelled(cancel);
         const QString tname = firstCellText(tr, i, 0);
@@ -692,15 +739,18 @@ void inspectOracleOrDamengBundle(Database &db, const DatabaseCloneRequest &req, 
         CloneTableInfo ti;
         ti.name = tname;
         ti.estimatedRows = firstCellInt(tr, i, 1, 0);
-        try {
+        const auto ddlIt = oraBatch.tableDdl.constFind(tname);
+        if (ddlIt != oraBatch.tableDdl.cend()) ti.createDdl = ddlIt.value();
+        else try {
             const auto dr = db.execute(
                 QStringLiteral("SELECT DBMS_METADATA.GET_DDL('TABLE', '%1', '%2') FROM DUAL")
                     .arg(escapeSqlLiteral(tname), escScope),
                 ddlLimits(), cancel);
             ti.createDdl = firstCellText(dr, 0, 0).trimmed();
-        } catch (...) {
-        }
-        try {
+        } catch (...) {}
+        const auto colIt = oraBatch.tableColumns.constFind(tname);
+        if (colIt != oraBatch.tableColumns.cend()) ti.insertColumns = colIt.value();
+        else try {
             const auto cr = db.execute(
                 QStringLiteral("SELECT COLUMN_NAME FROM ALL_TAB_COLUMNS "
                                "WHERE OWNER = '%1' AND TABLE_NAME = '%2' ORDER BY COLUMN_ID")
@@ -708,8 +758,7 @@ void inspectOracleOrDamengBundle(Database &db, const DatabaseCloneRequest &req, 
                 metaLimits(), cancel);
             for (int r = 0; r < int(cr.rows.size()); ++r)
                 ti.insertColumns.push_back(firstCellText(cr, r, 0));
-        } catch (...) {
-        }
+        } catch (...) {}
         bundle.tables.push_back(ti);
         if (onProgress)
             onProgress(tname, i + 1, qMax(1, total));
@@ -734,66 +783,42 @@ void inspectOracleOrDamengBundle(Database &db, const DatabaseCloneRequest &req, 
     }
 
     if (req.scope.includeRoutines) {
-        try {
-            const auto rr = db.execute(
-                QStringLiteral("SELECT OBJECT_NAME, OBJECT_TYPE FROM ALL_OBJECTS "
-                               "WHERE OWNER = '%1' AND OBJECT_TYPE IN ('PACKAGE','PACKAGE BODY','FUNCTION','PROCEDURE') "
-                               "ORDER BY CASE OBJECT_TYPE WHEN 'PACKAGE' THEN 0 WHEN 'FUNCTION' THEN 1 WHEN 'PROCEDURE' THEN 2 ELSE 3 END, OBJECT_NAME")
-                    .arg(escScope),
-                metaLimits(), cancel);
-            for (int i = 0; i < int(rr.rows.size()); ++i) {
-                throwIfCancelled(cancel);
-                const QString name = firstCellText(rr, i, 0);
-                const QString type = firstCellText(rr, i, 1).toUpper();
-                const QString metaType = (type == QLatin1String("PACKAGE BODY"))
-                    ? QStringLiteral("PACKAGE_BODY")
-                    : type;
-                try {
-                    const auto dr = db.execute(
-                        QStringLiteral("SELECT DBMS_METADATA.GET_DDL('%1', '%2', '%3') FROM DUAL")
-                            .arg(metaType, escapeSqlLiteral(name), escScope),
-                        ddlLimits(), cancel);
-                    const QString ddl = firstCellText(dr, 0, 0).trimmed();
-                    if (!ddl.isEmpty()) {
-                        CloneObjectDdl obj;
-                        obj.kind = DatabaseCloneObjectKind::Routine;
-                        obj.name = name;
-                        obj.ddl = ddl;
-                        obj.isPackageBody = (type == QLatin1String("PACKAGE BODY"));
-                        bundle.routines.push_back(obj);
-                    }
-                } catch (...) {
-                }
+        for (int i = 0; i < int(rr.rows.size()); ++i) {
+            throwIfCancelled(cancel);
+            const QString name = firstCellText(rr, i, 0);
+            const QString type = firstCellText(rr, i, 1).toUpper();
+            QString ddl = oraBatch.routineDdl.value(type + QLatin1Char('|') + name);
+            if (ddl.isEmpty()) try {
+                const QString metaType = (type == QLatin1String("PACKAGE BODY")) ? QStringLiteral("PACKAGE_BODY") : type;
+                const auto dr = db.execute(QStringLiteral("SELECT DBMS_METADATA.GET_DDL('%1', '%2', '%3') FROM DUAL")
+                    .arg(metaType, escapeSqlLiteral(name), escScope), ddlLimits(), cancel);
+                ddl = firstCellText(dr, 0, 0).trimmed();
+            } catch (...) {}
+            if (!ddl.isEmpty()) {
+                CloneObjectDdl obj;
+                obj.kind = DatabaseCloneObjectKind::Routine;
+                obj.name = name; obj.ddl = ddl;
+                obj.isPackageBody = (type == QLatin1String("PACKAGE BODY"));
+                bundle.routines.push_back(obj);
             }
-        } catch (...) {
         }
     }
 
     if (req.scope.includeTriggers) {
-        try {
-            const auto tgr = db.execute(
-                QStringLiteral("SELECT TRIGGER_NAME FROM ALL_TRIGGERS WHERE OWNER = '%1' ORDER BY TRIGGER_NAME")
-                    .arg(escScope),
-                metaLimits(), cancel);
-            for (int i = 0; i < int(tgr.rows.size()); ++i) {
-                const QString name = firstCellText(tgr, i, 0);
-                try {
-                    const auto dr = db.execute(
-                        QStringLiteral("SELECT DBMS_METADATA.GET_DDL('TRIGGER', '%1', '%2') FROM DUAL")
-                            .arg(escapeSqlLiteral(name), escScope),
-                        ddlLimits(), cancel);
-                    const QString ddl = firstCellText(dr, 0, 0).trimmed();
-                    if (!ddl.isEmpty()) {
-                        CloneObjectDdl obj;
-                        obj.kind = DatabaseCloneObjectKind::Trigger;
-                        obj.name = name;
-                        obj.ddl = ddl;
-                        bundle.triggers.push_back(obj);
-                    }
-                } catch (...) {
-                }
+        for (int i = 0; i < int(tgr.rows.size()); ++i) {
+            const QString name = firstCellText(tgr, i, 0);
+            QString ddl = oraBatch.triggerDdl.value(name);
+            if (ddl.isEmpty()) try {
+                const auto dr = db.execute(QStringLiteral("SELECT DBMS_METADATA.GET_DDL('TRIGGER', '%1', '%2') FROM DUAL")
+                    .arg(escapeSqlLiteral(name), escScope), ddlLimits(), cancel);
+                ddl = firstCellText(dr, 0, 0).trimmed();
+            } catch (...) {}
+            if (!ddl.isEmpty()) {
+                CloneObjectDdl obj;
+                obj.kind = DatabaseCloneObjectKind::Trigger;
+                obj.name = name; obj.ddl = ddl;
+                bundle.triggers.push_back(obj);
             }
-        } catch (...) {
         }
     }
 }
@@ -817,19 +842,24 @@ void inspectSqlServerBundle(Database &db, const DatabaseCloneRequest &req, Clone
             .arg(escSchema),
         metaLimits(), cancel);
     const int total = int(tr.rows.size());
+    QStringList ssNames;
+    for (int i = 0; i < total; ++i) {
+        const QString tn = firstCellText(tr, i, 0);
+        if (shouldIncludeTable(req.scope, tn)) ssNames.push_back(tn);
+    }
+    const auto ssBatch = int(ssNames.size()) >= 2 ? prefetchSqlServerCloneTables(db, kind, srcSchema, escSchema, ssNames, cancel) : SqlServerCloneBatchMeta{};
     for (int i = 0; i < total; ++i) {
         throwIfCancelled(cancel);
         const QString tname = firstCellText(tr, i, 0);
-        if (!shouldIncludeTable(req.scope, tname))
-            continue;
-        CloneTableInfo ti;
+        if (!shouldIncludeTable(req.scope, tname)) continue;
+        const auto pf = ssBatch.tables.constFind(tname);
+        CloneTableInfo ti = pf != ssBatch.tables.cend() ? pf.value() : CloneTableInfo{};
         ti.name = tname;
         ti.estimatedRows = firstCellInt(tr, i, 1, 0);
-        ti.createDdl = buildCreateTableFromColumnsFallback(
-            db, kind, srcSchema, tname, cancel, nullptr, &ti.insertColumns, &ti.hasIdentityColumn);
+        if (ti.createDdl.isEmpty())
+            ti.createDdl = buildCreateTableFromColumnsFallback(db, kind, srcSchema, tname, cancel, nullptr, &ti.insertColumns, &ti.hasIdentityColumn);
         bundle.tables.push_back(ti);
-        if (onProgress)
-            onProgress(tname, i + 1, qMax(1, total));
+        if (onProgress) onProgress(tname, i + 1, qMax(1, total));
     }
 
     if (req.scope.includeViews) {

@@ -1,5 +1,6 @@
 #include "migration_engine_internal.hpp"
 #include "migration_procedural_lower.hpp"
+#include "quesail/er_model.hpp"
 
 namespace quesail {
 namespace migration_detail {
@@ -901,6 +902,14 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
         }
 
         const ConnectionProfile scopedDst = scopedProfileForSchema(target, plan.targetSchema);
+        QHash<QString, TableDefinition> prefetchedSrcTables;
+        if (!isSqliteFamily(source.driver) && int(dtPlan.tables.size()) >= 2) {
+            QVector<CatalogNode> srcNodes;
+            srcNodes.reserve(int(dtPlan.tables.size()));
+            for (const auto &tp : dtPlan.tables)
+                srcNodes.push_back(tp.sourceTable);
+            prefetchedSrcTables = er::prefetchTableDefinitionsByName(*srcDb, scopedSrc, effSrcSchema, srcNodes, cancel);
+        }
 
         for (auto &tp : dtPlan.tables) {
             if (cancel && cancel->load()) {
@@ -951,7 +960,13 @@ MigrationTaskPlan planMigrationTask(const ConnectionProfile &source, const QStri
                     if (r.error.isEmpty() && !r.rows.isEmpty())
                         obj.sourceDdl = r.rows.front().value(0).toString().trimmed();
                 } else {
-                    srcDefStorage = readTableDefinition(*srcDb, scopedSrc, tp.sourceTable, cancel, true);
+                    const auto pfIt = prefetchedSrcTables.constFind(tp.sourceTable.object);
+                    if (pfIt != prefetchedSrcTables.cend()) {
+                        srcDefStorage = pfIt.value();
+                        srcDefStorage.node = tp.sourceTable;
+                    } else {
+                        srcDefStorage = readTableDefinition(*srcDb, scopedSrc, tp.sourceTable, cancel, true);
+                    }
                     srcDefPtr = &srcDefStorage;
                     if (!srcDefStorage.rawSql.trimmed().isEmpty())
                         obj.sourceDdl = srcDefStorage.rawSql.trimmed();

@@ -6,6 +6,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/types.hpp"
 
+#include <QHash>
 #include <QSet>
 #include <QUuid>
 #include <algorithm>
@@ -236,15 +237,82 @@ FullTextDataSearchResult runFullTextDataSearch(
             return result;
         }
 
-        QStringList targets = options.tables;
-        if (targets.isEmpty())
-            targets = db->tables();
+        const QStringList targets = options.tables.isEmpty() ? db->tables() : options.tables;
         const int total = targets.size();
         const int totalCap = qBound(1, options.maxTotalMatches, 5000);
         QueryLimits limits;
         limits.maxRows = qBound(1, options.maxMatchesPerTable, 500);
         limits.maxCellBytes = 65536;
         limits.maxBytes = 8 * 1024 * 1024;
+
+        QHash<QString, QVector<TableColumn>> prefetchedCols;
+        if (total >= 2) {
+            const auto k = effectiveProfile.driver;
+            const bool canBatch = isMySqlFamily(k) || usesNativePostgres(k) ||
+                                  usesOracleSql(k) || k == DatabaseKind::Dameng || k == DatabaseKind::SQLServer;
+            const QString schema = options.schema.trimmed();
+            const QString scopeVal = isMySqlFamily(k)
+                ? effectiveProfile.database
+                : (schema.isEmpty() && k == DatabaseKind::SQLServer ? QStringLiteral("dbo")
+                   : schema.isEmpty() && usesNativePostgres(k) ? QStringLiteral("public") : schema);
+            if (canBatch && !scopeVal.isEmpty()) {
+                auto litVal = [k](QString s) {
+                    if (isMySqlFamily(k))
+                        return s.isEmpty() ? QStringLiteral("''")
+                            : QStringLiteral("CONVERT(X'") + QString::fromLatin1(s.toUtf8().toHex()) + QStringLiteral("' USING utf8mb4)");
+                    if (usesNativePostgres(k)) s.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
+                    s.replace(QLatin1Char('\''), QStringLiteral("''"));
+                    return (usesNativePostgres(k) ? QStringLiteral("E'") : k == DatabaseKind::SQLServer ? QStringLiteral("N'") : QStringLiteral("'")) + s + QLatin1Char('\'');
+                };
+                const QString scopeLit = litVal(scopeVal);
+                for (int off = 0; off < total; off += 64) {
+                    if (cancel && cancel->load()) break;
+                    QStringList chunk;
+                    const int end = std::min(off + 64, total);
+                    for (int i = off; i < end; ++i) {
+                        const QString nm = targets.at(i).trimmed();
+                        if (!nm.isEmpty()) chunk.append(litVal(nm));
+                    }
+                    if (chunk.isEmpty()) continue;
+                    const QString inList = chunk.join(QStringLiteral(", "));
+                    QString sql;
+                    if (isMySqlFamily(k)) {
+                        sql = QStringLiteral("SELECT table_name, column_name, column_type FROM information_schema.columns "
+                                             "WHERE table_schema = %1 AND table_name IN (%2) ORDER BY table_name, ordinal_position").arg(scopeLit, inList);
+                    } else if (usesNativePostgres(k)) {
+                        sql = QStringLiteral("SELECT t.relname, a.attname, format_type(a.atttypid, a.atttypmod) "
+                                             "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t ON t.oid = a.attrelid "
+                                             "JOIN pg_catalog.pg_namespace s ON s.oid = t.relnamespace "
+                                             "WHERE s.nspname = %1 AND t.relname IN (%2) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY t.relname, a.attnum").arg(scopeLit, inList);
+                    } else if (k == DatabaseKind::SQLServer) {
+                        sql = QStringLiteral("SELECT t.name, c.name, TYPE_NAME(c.user_type_id) FROM sys.tables t "
+                                             "JOIN sys.schemas s ON s.schema_id = t.schema_id JOIN sys.columns c ON c.object_id = t.object_id "
+                                             "WHERE s.name = %1 AND t.name IN (%2) ORDER BY t.name, c.column_id").arg(scopeLit, inList);
+                    } else if (k == DatabaseKind::Dameng) {
+                        sql = QStringLiteral("SELECT table_name, column_name, data_type FROM SYS.ALL_TAB_COLUMNS "
+                                             "WHERE owner = %1 AND table_name IN (%2) ORDER BY table_name, column_id").arg(scopeLit, inList);
+                    } else {
+                        sql = QStringLiteral("SELECT table_name, column_name, data_type FROM all_tab_cols "
+                                             "WHERE owner = %1 AND table_name IN (%2) AND hidden_column = 'NO' ORDER BY table_name, column_id").arg(scopeLit, inList);
+                    }
+                    try {
+                        const auto qr = db->execute(sql, {16384, 4 * 1024 * 1024, 16 * 1024 * 1024}, cancel);
+                        if (!qr.cancelled && qr.error.isEmpty() && !qr.truncated && !qr.cellTruncated) {
+                            for (const auto &row : qr.rows) {
+                                const QString tbl = row.value(0).toString();
+                                if (tbl.isEmpty()) continue;
+                                TableColumn col;
+                                col.name = col.originalName = row.value(1).toString();
+                                col.type = row.value(2).toString();
+                                prefetchedCols[tbl].append(col);
+                            }
+                        }
+                    } catch (const std::exception &) {
+                        if (cancel && cancel->load()) break;
+                    }
+                }
+            }
+        }
 
         for (int t = 0; t < total; ++t) {
             if (cancel && cancel->load()) {
@@ -269,7 +337,10 @@ FullTextDataSearchResult runFullTextDataSearch(
             node.name = tableName;
 
             QStringList columns;
-            try {
+            const auto pfIt = prefetchedCols.constFind(tableName);
+            if (pfIt != prefetchedCols.cend() && !pfIt.value().isEmpty()) {
+                columns = filterSearchableColumns(pfIt.value(), options.columnScope, options.maxColumnsPerTable);
+            } else try {
                 const TableDefinition def = readTableDefinition(*db, effectiveProfile, node, cancel, false);
                 columns = filterSearchableColumns(def.columns, options.columnScope, options.maxColumnsPerTable);
             } catch (const std::exception &ex) {

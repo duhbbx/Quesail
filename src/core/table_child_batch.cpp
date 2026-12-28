@@ -263,33 +263,32 @@ bool supportsObjectBatchDdl(DatabaseKind driver, const QString& kind, CatalogDdl
     return isBatchableTableChildKind(kind) && supportsTableChildDdl(driver, kind, action);
 }
 
-void writeCatalogBatchDdl(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
+void writeCatalogBatchDdl(Database& db, const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
                           CatalogDdl action, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
     validateTableChildBatch(nodes, 1);
     if (!supportsObjectBatchDdl(profile.driver, nodes.front().kind, action))
         fail("此对象不支持所选 SQL 模板");
-    if (task.cancel->load()) fail("已停止");
+    if (task.cancel && task.cancel->load()) fail("已停止");
     ConnectionProfile target = profile;
     if (profile.driver == K::PolarDbPostgres || profile.driver == K::IvorySql || profile.driver == K::Doltgres ||
         usesPostgresCoordinator(profile.driver)) {
         target.advanced.initialSql.clear();
         target.database = scopeDatabase(profile, nodes.front()).database;
     }
-    auto db = connectDatabase(target);
     const auto tableNode = parentTableNode(nodes.front());
-    const auto definition = readTableDefinition(*db, target, tableNode, task.cancel);
+    const auto definition = readTableDefinition(db, target, tableNode, task.cancel);
     ConnectionProfile syntax = target;
     syntax.readOnly = false;
     syntax.http.enabled = false;
     qint64 written = 0;
     for (int i = 0; i < nodes.size(); ++i) {
         const auto& node = nodes.at(i);
-        if (task.cancel->load()) fail("已停止");
+        if (task.cancel && task.cancel->load()) fail("已停止");
         const auto item = std::find_if(definition.objects.cbegin(), definition.objects.cend(),
             [&](const auto& entry) { return tableObjectKindKey(entry.kind) == node.kind && entry.name == node.name; });
         if (item == definition.objects.cend())
             fail(quesail::trText(QStringLiteral("%1 · 表对象已变化，请刷新导航树。")).arg(node.name));
-        QString sql = singleTableChildSql(*db, target, syntax, definition, tableNode, node, *item, action, task.cancel);
+        QString sql = singleTableChildSql(db, target, syntax, definition, tableNode, node, *item, action, task.cancel);
         if (sql.trimmed().isEmpty())
             fail(quesail::trText(QStringLiteral("%1 · 此对象暂无完整的 SQL 定义。")).arg(node.name));
         sql = terminateTableChildSql(sql, profile.driver);
@@ -301,6 +300,22 @@ void writeCatalogBatchDdl(const ConnectionProfile& profile, const QVector<Catalo
         written += bytes.size();
         if (task.report) task.report({i + 1, nodes.size(), TaskUnit::Items, "正在读取并生成 SQL"});
     }
+}
+
+void writeCatalogBatchDdl(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
+                          CatalogDdl action, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
+    validateTableChildBatch(nodes, 1);
+    if (!supportsObjectBatchDdl(profile.driver, nodes.front().kind, action))
+        fail("此对象不支持所选 SQL 模板");
+    if (task.cancel && task.cancel->load()) fail("已停止");
+    ConnectionProfile target = profile;
+    if (profile.driver == K::PolarDbPostgres || profile.driver == K::IvorySql || profile.driver == K::Doltgres ||
+        usesPostgresCoordinator(profile.driver)) {
+        target.advanced.initialSql.clear();
+        target.database = scopeDatabase(profile, nodes.front()).database;
+    }
+    auto db = connectDatabase(target);
+    writeCatalogBatchDdl(*db, target, nodes, action, output, task, byteLimit);
 }
 
 } // namespace quesail

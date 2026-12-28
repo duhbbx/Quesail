@@ -50,6 +50,7 @@ private slots:
     void tableRenamesValidationRewriteAndSqliteClone();
     void cqlKeyspaceClonePlanningAndDdlRewrite();
     void postgresDatabaseClonePlanningAndHelpers();
+    void postgresAndOracleDamengCloneInspectUseBatchedQueries();
 };
 
 void DatabaseCloneTest::engineFamilyClassification() {
@@ -970,6 +971,145 @@ void DatabaseCloneTest::postgresDatabaseClonePlanningAndHelpers() {
     const auto billingRenames = clone_internal::pgSchemaTableRenames(msScope, QStringLiteral("billing"));
     QCOMPARE(billingRenames.value(QStringLiteral("invoices")), QStringLiteral("inv_archive"));
     QVERIFY(!billingRenames.contains(QStringLiteral("users")));
+}
+
+void DatabaseCloneTest::postgresAndOracleDamengCloneInspectUseBatchedQueries() {
+    struct MockCloneDb final : Database {
+        QString version;
+        QStringList queries;
+        std::function<QueryResult(const QString &)> handler;
+        QString serverVersion() override { return version; }
+        QStringList tables() override { return {}; }
+        QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+            queries.push_back(sql);
+            return handler ? handler(sql) : QueryResult{};
+        }
+        QueryResult executeBound(const QString &sql, const QVector<QVariant> &,
+                                 QueryLimits lim, const Cancellation &cancel) override {
+            return execute(sql, lim, cancel);
+        }
+        QueryResult jdbcMetadata(JdbcMetadata, const QString &, const QString &,
+                                 QueryLimits, const Cancellation &) override {
+            return {};
+        }
+    };
+
+    // 1. PostgreSQL: 10 tables -> <= 6 queries total (1 table list + 3 batched queries)
+    {
+        MockCloneDb pgDb;
+        pgDb.version = QStringLiteral("PostgreSQL 16.2");
+        pgDb.handler = [](const QString &sql) {
+            QueryResult r;
+            if (sql.contains(QStringLiteral("FROM pg_class c JOIN pg_namespace n")) &&
+                sql.contains(QStringLiteral("relkind IN ('r','p')"))) {
+                for (int i = 0; i < 10; ++i)
+                    r.rows.push_back({QStringLiteral("t_%1").arg(i), 100 + i, QStringLiteral("r")});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("FROM pg_attribute a")) && sql.contains(QStringLiteral("IN ("))) {
+                for (int i = 0; i < 10; ++i) {
+                    const QString t = QStringLiteral("t_%1").arg(i);
+                    r.rows.push_back({t, QStringLiteral("id"), QStringLiteral("bigint"), true, QString{}, QString{}, i == 0 ? QStringLiteral("d") : QString{}});
+                    r.rows.push_back({t, QStringLiteral("name"), QStringLiteral("text"), false, QString{}, QString{}, QString{}});
+                }
+                return r;
+            }
+            if (sql.contains(QStringLiteral("FROM pg_constraint con")) && sql.contains(QStringLiteral("IN ("))) {
+                for (int i = 0; i < 10; ++i)
+                    r.rows.push_back({QStringLiteral("t_%1").arg(i), QStringLiteral("pk_%1").arg(i), QStringLiteral("p"), QStringLiteral("PRIMARY KEY (id)")});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("FROM pg_index i")) && sql.contains(QStringLiteral("IN ("))) {
+                for (int i = 0; i < 10; ++i)
+                    r.rows.push_back({QStringLiteral("t_%1").arg(i), QStringLiteral("CREATE INDEX idx_%1 ON public.t_%1 (name)").arg(i)});
+                return r;
+            }
+            return r;
+        };
+        DatabaseCloneRequest req;
+        req.source.driver = DatabaseKind::PostgreSQL;
+        req.target = req.source;
+        req.sourceSchema = QStringLiteral("public");
+        req.targetSchema = QStringLiteral("public_copy");
+        req.scope.includeTypes = false;
+        req.scope.includeSequences = false;
+        req.scope.includeViews = false;
+        req.scope.includeRoutines = false;
+        req.scope.includeTriggers = false;
+        const auto bundle = clone_internal::inspectSourceBundle(pgDb, req, cancellation());
+        QCOMPARE(int(bundle.tables.size()), 10);
+        QCOMPARE(int(bundle.extraIndexes.size()), 10);
+        QVERIFY(bundle.tables[0].hasIdentityColumn);
+        QCOMPARE(int(bundle.tables[0].insertColumns.size()), 2);
+        QVERIFY(bundle.tables[0].createDdl.contains(QStringLiteral("PRIMARY KEY (id)")));
+        QCOMPARE(int(pgDb.queries.size()), 4);
+    }
+
+    // 2. Dameng/Oracle: 10 tables + 3 routines + 2 triggers, with 1 table missing from batch GET_DDL (partial fallback)
+    {
+        MockCloneDb oraDb;
+        oraDb.handler = [](const QString &sql) {
+            QueryResult r;
+            if (sql.contains(QStringLiteral("FROM ALL_TABLES")) && !sql.contains(QStringLiteral("GET_DDL"))) {
+                for (int i = 0; i < 10; ++i)
+                    r.rows.push_back({QStringLiteral("T_%1").arg(i), 10 + i});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("FROM ALL_OBJECTS")) && !sql.contains(QStringLiteral("GET_DDL"))) {
+                r.rows.push_back({QStringLiteral("FN_A"), QStringLiteral("FUNCTION")});
+                r.rows.push_back({QStringLiteral("PR_B"), QStringLiteral("PROCEDURE")});
+                r.rows.push_back({QStringLiteral("PKG_C"), QStringLiteral("PACKAGE")});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("FROM ALL_TRIGGERS")) && !sql.contains(QStringLiteral("GET_DDL"))) {
+                r.rows.push_back({QStringLiteral("TRG_1")});
+                r.rows.push_back({QStringLiteral("TRG_2")});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("GET_DDL('TABLE'")) && sql.contains(QStringLiteral("IN ("))) {
+                for (int i = 0; i < 9; ++i) // Intentionally omit T_9 to verify partial fallback
+                    r.rows.push_back({QStringLiteral("T_%1").arg(i), QStringLiteral("CREATE TABLE \"S\".\"T_%1\" (\"ID\" INT)").arg(i)});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("GET_DDL('TABLE', 'T_9'")) && sql.contains(QStringLiteral("FROM DUAL"))) {
+                r.rows.push_back({QStringLiteral("CREATE TABLE \"S\".\"T_9\" (\"ID\" INT)")});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("FROM ALL_TAB_COLUMNS")) && sql.contains(QStringLiteral("IN ("))) {
+                for (int i = 0; i < 10; ++i)
+                    r.rows.push_back({QStringLiteral("T_%1").arg(i), QStringLiteral("ID")});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("FROM ALL_OBJECTS")) && sql.contains(QStringLiteral("GET_DDL("))) {
+                r.rows.push_back({QStringLiteral("FN_A"), QStringLiteral("FUNCTION"), QStringLiteral("CREATE FUNCTION FN_A RETURN INT AS BEGIN RETURN 1; END;")});
+                r.rows.push_back({QStringLiteral("PR_B"), QStringLiteral("PROCEDURE"), QStringLiteral("CREATE PROCEDURE PR_B AS BEGIN NULL; END;")});
+                r.rows.push_back({QStringLiteral("PKG_C"), QStringLiteral("PACKAGE"), QStringLiteral("CREATE PACKAGE PKG_C AS END;")});
+                return r;
+            }
+            if (sql.contains(QStringLiteral("FROM ALL_TRIGGERS")) && sql.contains(QStringLiteral("GET_DDL('TRIGGER'"))) {
+                r.rows.push_back({QStringLiteral("TRG_1"), QStringLiteral("CREATE TRIGGER TRG_1")});
+                r.rows.push_back({QStringLiteral("TRG_2"), QStringLiteral("CREATE TRIGGER TRG_2")});
+                return r;
+            }
+            return r;
+        };
+        DatabaseCloneRequest req;
+        req.source.driver = DatabaseKind::Dameng;
+        req.target = req.source;
+        req.sourceSchema = QStringLiteral("S");
+        req.targetSchema = QStringLiteral("S_COPY");
+        req.scope.includeSequences = false;
+        req.scope.includeViews = false;
+        req.scope.includeRoutines = true;
+        req.scope.includeTriggers = true;
+        const auto bundle = clone_internal::inspectSourceBundle(oraDb, req, cancellation());
+        QCOMPARE(int(bundle.tables.size()), 10);
+        QCOMPARE(int(bundle.routines.size()), 3);
+        QCOMPARE(int(bundle.triggers.size()), 2);
+        QVERIFY(bundle.tables[9].createDdl.contains(QStringLiteral("T_9")));
+        // 3 list queries + 4 batch queries + 1 partial fallback for T_9 = 8 queries total
+        QCOMPARE(int(oraDb.queries.size()), 8);
+    }
 }
 
 QTEST_MAIN(DatabaseCloneTest)

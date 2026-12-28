@@ -51,6 +51,45 @@ bool supportsAtomicMysqlTableSwap(K driver, const QString &kind) {
     return isMySqlFamily(driver) && kind == QLatin1String("table");
 }
 
+bool canDirectExecuteRenameStep(K driver, const BatchRenameStep &step) {
+    if (step.isAtomicMysqlTableSwap)
+        return true;
+    const QString &kind = step.fromNode.kind;
+    if (usesRebuildSimulationForRename(driver, kind) || driver == K::Db2 || step.sql.trimmed().isEmpty())
+        return false;
+    if (kind == QLatin1String("table")) {
+        if (isMySqlFamily(driver) || usesOracleSql(driver))
+            return true;
+        if (usesPostgresCompatibleSql(driver) && driver != K::RisingWave && driver != K::Materialize)
+            return true;
+        switch (driver) {
+        case K::Dameng:
+        case K::DuckDb:
+        case K::Firebird:
+        case K::YashanDb:
+        case K::Oscar:
+        case K::XuguDb:
+        case K::SunDb:
+        case K::GBase8a:
+        case K::GBase8s:
+            return true;
+        default:
+            return false;
+        }
+    }
+    if (usesOracleSql(driver)) {
+        return kind == QLatin1String("index") || kind == QLatin1String("trigger") ||
+               kind == QLatin1String("constraint");
+    }
+    if (driver == K::Dameng || isMySqlFamily(driver)) {
+        return kind == QLatin1String("view") || kind == QLatin1String("sequence") ||
+               kind == QLatin1String("index") || kind == QLatin1String("trigger") ||
+               kind == QLatin1String("foreignKey") || kind == QLatin1String("constraint") ||
+               kind == QLatin1String("materializedView");
+    }
+    return false;
+}
+
 bool supportsTransactionalBatchRename(K driver, const QVector<BatchRenameStep> &steps) {
     for (const auto &step : steps) {
         if (step.isAtomicMysqlTableSwap)
@@ -436,6 +475,7 @@ BatchRenamePlan planBatchObjectRename(const ConnectionProfile &profile,
     }
 
     // 5. Peel acyclic chains (nodes whose target is free or already emitted) in reverse dep order.
+    const int acyclicStart = int(plan.steps.size());
     bool progressed = true;
     while (progressed) {
         progressed = false;
@@ -460,6 +500,51 @@ BatchRenamePlan planBatchObjectRename(const ConnectionProfile &profile,
             emitted.insert(u);
             progressed = true;
         }
+    }
+    if (!nodes.isEmpty() && supportsAtomicMysqlTableSwap(profile.driver, nodes.front().kind)) {
+        constexpr int kMysqlRenameBatchSize = 64;
+        QVector<BatchRenameStep> coalesced;
+        int pos = acyclicStart;
+        const int end = int(plan.steps.size());
+        while (pos < end) {
+            const BatchRenameStep &first = plan.steps[pos];
+            if (first.isTempHop || !supportsAtomicMysqlTableSwap(profile.driver, first.fromNode.kind)) {
+                coalesced.push_back(first);
+                ++pos;
+                continue;
+            }
+            int chunkEnd = pos + 1;
+            while (chunkEnd < end && chunkEnd - pos < kMysqlRenameBatchSize) {
+                const BatchRenameStep &cand = plan.steps[chunkEnd];
+                if (cand.isTempHop || !supportsAtomicMysqlTableSwap(profile.driver, cand.fromNode.kind) ||
+                    cand.fromNode.database != first.fromNode.database) {
+                    break;
+                }
+                ++chunkEnd;
+            }
+            if (chunkEnd - pos >= 2) {
+                QVector<QPair<CatalogNode, QString>> moves;
+                moves.reserve(chunkEnd - pos);
+                BatchRenameStep merged;
+                merged.fromNode = first.fromNode;
+                merged.fromName = first.fromName;
+                merged.toName = plan.steps[chunkEnd - 1].toName;
+                merged.isAtomicMysqlTableSwap = true;
+                for (int k = pos; k < chunkEnd; ++k) {
+                    const BatchRenameStep &s = plan.steps[k];
+                    moves.push_back({s.fromNode, s.toName});
+                    merged.atomicPairs.push_back({s.fromName, s.toName});
+                }
+                merged.sql = buildAtomicMysqlRenameTableSql(scopeDatabase(profile, first.fromNode), moves);
+                coalesced.push_back(std::move(merged));
+            } else {
+                coalesced.push_back(first);
+            }
+            pos = chunkEnd;
+        }
+        plan.steps.resize(acyclicStart);
+        for (auto &step : coalesced)
+            plan.steps.push_back(std::move(step));
     }
 
     // 6. Remaining nodes form one or more cycles (each node has out-degree 1 into remaining nodes).
@@ -578,10 +663,11 @@ BatchRenamePlan planBatchObjectRename(const ConnectionProfile &profile,
     return plan;
 }
 
-BatchRenameResult executeBatchObjectRename(const ConnectionProfile &profile,
-                                           const BatchRenamePlan &plan,
-                                           const Cancellation &cancel,
-                                           const TaskProgressCallback &progress) {
+BatchRenameResult executeBatchObjectRenameImpl(Database *injectedDb,
+                                               const ConnectionProfile &profile,
+                                               const BatchRenamePlan &plan,
+                                               const Cancellation &cancel,
+                                               const TaskProgressCallback &progress) {
     BatchRenameResult result;
     if (plan.hasBlockingErrors) {
         result.error = plan.errors.join(QLatin1Char('\n'));
@@ -614,9 +700,14 @@ BatchRenameResult executeBatchObjectRename(const ConnectionProfile &profile,
 
     if (useTransaction) {
         try {
-            auto target = scopeDatabase(profile, plan.steps.front().fromNode);
-            target.advanced.initialSql.clear();
-            auto db = connectDatabase(target);
+            std::unique_ptr<Database> ownedDb;
+            Database *db = injectedDb;
+            if (!db) {
+                auto target = scopeDatabase(profile, plan.steps.front().fromNode);
+                target.advanced.initialSql.clear();
+                ownedDb = connectDatabase(target);
+                db = ownedDb.get();
+            }
             const QString beginSql = profile.driver == K::SQLServer
                                          ? QStringLiteral("BEGIN TRANSACTION")
                                          : (profile.driver == K::SQLite
@@ -672,6 +763,8 @@ BatchRenameResult executeBatchObjectRename(const ConnectionProfile &profile,
             return result;
         }
     } else {
+        std::unique_ptr<Database> ownedDb;
+        QString sharedDbKey;
         for (int i = 0; i < totalSteps; ++i) {
             if (cancel && cancel->load()) {
                 result.cancelled = true;
@@ -686,12 +779,20 @@ BatchRenameResult executeBatchObjectRename(const ConnectionProfile &profile,
                               : quesail::trText(QStringLiteral("正在重命名 %1 -> %2"))
                                     .arg(step.fromName, step.toName)});
             }
-            if (step.isAtomicMysqlTableSwap) {
+            if (canDirectExecuteRenameStep(profile.driver, step)) {
                 try {
-                    auto target = scopeDatabase(profile, step.fromNode);
-                    target.advanced.initialSql.clear();
-                    auto db = connectDatabase(target);
-                    const auto exec = db->execute(step.sql, {}, cancel);
+                    Database *activeDb = injectedDb;
+                    if (!activeDb) {
+                        auto target = scopeDatabase(profile, step.fromNode);
+                        target.advanced.initialSql.clear();
+                        const QString key = target.database + QLatin1Char('|') + step.fromNode.schema;
+                        if (!ownedDb || !ownedDb->healthy() || sharedDbKey != key) {
+                            ownedDb = connectDatabase(target);
+                            sharedDbKey = key;
+                        }
+                        activeDb = ownedDb.get();
+                    }
+                    const auto exec = activeDb->execute(step.sql, {}, cancel);
                     if (exec.cancelled) {
                         result.cancelled = true;
                         collectDanglingTemps();
@@ -699,14 +800,22 @@ BatchRenameResult executeBatchObjectRename(const ConnectionProfile &profile,
                     }
                     if (!exec.error.isEmpty()) {
                         result.failed = 1;
-                        result.error = exec.error;
+                        result.error = step.isAtomicMysqlTableSwap
+                            ? exec.error
+                            : quesail::trText(QStringLiteral("%1 -> %2 失败：%3"))
+                                  .arg(step.fromName, step.toName, exec.error);
                         collectDanglingTemps();
                         return result;
                     }
+                    if (!step.isAtomicMysqlTableSwap)
+                        recordTempStep(step);
                     ++result.succeeded;
                 } catch (const std::exception &err) {
                     result.failed = 1;
-                    result.error = QString::fromUtf8(err.what());
+                    result.error = step.isAtomicMysqlTableSwap
+                        ? QString::fromUtf8(err.what())
+                        : quesail::trText(QStringLiteral("%1 -> %2 失败：%3"))
+                              .arg(step.fromName, step.toName, QString::fromUtf8(err.what()));
                     collectDanglingTemps();
                     return result;
                 }
@@ -779,6 +888,21 @@ BatchRenameResult executeBatchObjectRename(const ConnectionProfile &profile,
         }
     }
     return result;
+}
+
+BatchRenameResult executeBatchObjectRename(Database &db,
+                                           const ConnectionProfile &profile,
+                                           const BatchRenamePlan &plan,
+                                           const Cancellation &cancel,
+                                           const TaskProgressCallback &progress) {
+    return executeBatchObjectRenameImpl(&db, profile, plan, cancel, progress);
+}
+
+BatchRenameResult executeBatchObjectRename(const ConnectionProfile &profile,
+                                           const BatchRenamePlan &plan,
+                                           const Cancellation &cancel,
+                                           const TaskProgressCallback &progress) {
+    return executeBatchObjectRenameImpl(nullptr, profile, plan, cancel, progress);
 }
 
 } // namespace quesail

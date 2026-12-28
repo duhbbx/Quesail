@@ -460,14 +460,14 @@ void MainWindow::submitFolderBatchSql(const QString& id, const quesail::CatalogN
             if (!path.isEmpty()) {
                 QSaveFile file(path);
                 if (!file.open(QIODevice::WriteOnly)) throw std::runtime_error(file.errorString().toStdString());
-                quesail::writeCatalogBatchSql(profile, targets, statement, file, task);
+                quesail::writeCatalogBatchSql(*db, profile, targets, statement, file, task);
                 if (task.cancel->load()) { result.cancelled = true; return result; }
                 if (!file.commit()) throw std::runtime_error(file.errorString().toStdString());
                 result.artifacts << QFileInfo(path).absoluteFilePath();
             } else {
                 QBuffer temporary;
                 temporary.open(QIODevice::WriteOnly);
-                quesail::writeCatalogBatchSql(profile, targets, statement, temporary, task, 4 * 1024 * 1024);
+                quesail::writeCatalogBatchSql(*db, profile, targets, statement, temporary, task, 4 * 1024 * 1024);
                 if (task.cancel->load()) { result.cancelled = true; return result; }
                 result.payload = temporary.data();
             }
@@ -582,14 +582,14 @@ void MainWindow::submitFolderBatchDdl(const QString& id, const quesail::CatalogN
             if (!path.isEmpty()) {
                 QSaveFile file(path);
                 if (!file.open(QIODevice::WriteOnly)) throw std::runtime_error(file.errorString().toStdString());
-                quesail::writeCatalogBatchDdl(profile, targets, ddl, file, task);
+                quesail::writeCatalogBatchDdl(*db, profile, targets, ddl, file, task);
                 if (task.cancel->load()) { result.cancelled = true; return result; }
                 if (!file.commit()) throw std::runtime_error(file.errorString().toStdString());
                 result.artifacts << QFileInfo(path).absoluteFilePath();
             } else {
                 QBuffer temporary;
                 temporary.open(QIODevice::WriteOnly);
-                quesail::writeCatalogBatchDdl(profile, targets, ddl, temporary, task, 4 * 1024 * 1024);
+                quesail::writeCatalogBatchDdl(*db, profile, targets, ddl, temporary, task, 4 * 1024 * 1024);
                 if (task.cancel->load()) { result.cancelled = true; return result; }
                 result.payload = temporary.data();
             }

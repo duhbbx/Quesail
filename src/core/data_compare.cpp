@@ -375,7 +375,9 @@ DataCompareResult compareTableDataWithConnections(
     const DataCompareOptions &options,
     const Cancellation &cancel,
     TableDefinition *targetDefOut,
-    bool allowMissingPrimaryKeyResult) {
+    bool allowMissingPrimaryKeyResult,
+    const TableDefinition *prefetchedSource,
+    const TableDefinition *prefetchedTarget) {
     DataCompareResult result;
     if (cancel && cancel->load()) {
         result.cancelled = true;
@@ -389,12 +391,14 @@ DataCompareResult compareTableDataWithConnections(
     if (dstNode.object.isEmpty())
         fail(QStringLiteral("请先选择目标表。"));
 
-    const TableDefinition srcDef = readTableDefinition(srcDb, scopedSource, srcNode, cancel, false);
+    const TableDefinition srcDef = prefetchedSource ? *prefetchedSource
+        : readTableDefinition(srcDb, scopedSource, srcNode, cancel, false);
     if (cancel && cancel->load()) {
         result.cancelled = true;
         return result;
     }
-    const TableDefinition dstDef = readTableDefinition(dstDb, scopedTarget, dstNode, cancel, targetDefOut != nullptr);
+    const TableDefinition dstDef = prefetchedTarget ? *prefetchedTarget
+        : readTableDefinition(dstDb, scopedTarget, dstNode, cancel, targetDefOut != nullptr);
     if (cancel && cancel->load()) {
         result.cancelled = true;
         return result;

@@ -105,6 +105,19 @@ struct ImportResult {
 bool supportsReverse(DatabaseKind);
 ImportResult reverse(Database&, const ConnectionProfile&, const ImportOptions&,
                      const Cancellation&, const std::function<void(int)>& progress = {});
+QHash<QString, TableDefinition> prefetchTableDefinitionsByName(
+    Database& db,
+    const ConnectionProfile& scopedProfile,
+    const QString& schema,
+    const QVector<CatalogNode>& targets,
+    const Cancellation& cancel);
+QVector<TableDefinition> readBatchTableDefinitions(
+    Database& db,
+    const ConnectionProfile& scopedProfile,
+    const QString& schema,
+    const QVector<CatalogNode>& targets,
+    const Cancellation& cancel,
+    QStringList* warnings = nullptr);
 
 using LayoutSnapshot = QHash<EntityId, QPointF>;
 LayoutSnapshot captureLayoutSnapshot(const Project& project);

@@ -3,6 +3,7 @@
 
 #include "quesail/catalog.hpp"
 #include "quesail/data_transfer.hpp"
+#include "quesail/er_model.hpp"
 #include "quesail/database.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/tablespaces.hpp"
@@ -1891,20 +1892,16 @@ SourceDatabasePortrait collectSourcePortrait(const ConnectionProfile &source, co
         portrait.objectCounts[MigrationObjectKind::Trigger] += schemaTriggerCount;
         schemaSummary.objectCount += schemaTriggerCount;
 
-        // Inspect each table thoroughly.
+        // Inspect each table thoroughly (prefetch via batched er::reverse when available).
+        const auto prefetchedDefs = er::prefetchTableDefinitionsByName(*activeDb, schemaProfile, schemaName, tableNodes, cancel);
         for (const auto &tblNode : tableNodes) {
-            if (isCancelled(cancel))
-                break;
-
+            if (isCancelled(cancel)) break;
             TableDefinition def;
-            try {
-                def = readTableDefinition(*activeDb, schemaProfile, tblNode, cancel, true);
-            } catch (const std::exception &e) {
-                portrait.warnings << quesail::trText(QStringLiteral("读取表 %1.%2 定义失败：%3"))
-                                         .arg(schemaName, tblNode.object, QString::fromUtf8(e.what()));
-            }
-            if (def.node.object.isEmpty())
-                def.node = tblNode;
+            const auto pfIt = prefetchedDefs.constFind(tblNode.object);
+            if (pfIt != prefetchedDefs.cend()) { def = pfIt.value(); def.node = tblNode; }
+            else try { def = readTableDefinition(*activeDb, schemaProfile, tblNode, cancel, true); }
+            catch (const std::exception &e) { portrait.warnings << quesail::trText(QStringLiteral("读取表 %1.%2 定义失败：%3")).arg(schemaName, tblNode.object, QString::fromUtf8(e.what())); }
+            if (def.node.object.isEmpty()) def.node = tblNode;
             inspectedDefs.push_back(def);
 
             SourceTablePortrait tp;

@@ -347,9 +347,79 @@ void writeOracleSchemaSql(Database& db, const QString& owner, QIODevice& output,
 
     const int total = order.size() + foreignKeys.size();
     int completed = 0;
+    QHash<QString, QString> prefetchedDdl;
+    {
+        auto oraLit = [](QString s) {
+            s.replace(QLatin1Char('\''), QStringLiteral("''"));
+            return QLatin1Char('\'') + s + QLatin1Char('\'');
+        };
+        const QString ownerLit = oraLit(owner);
+        QHash<QString, QStringList> byType;
+        for (const auto i : order)
+            byType[objects[i].type].append(objects[i].name);
+        for (auto it = byType.cbegin(); it != byType.cend(); ++it) {
+            const QString metaType = metadataTypes.value(it.key());
+            if (metaType.isEmpty() || int(it.value().size()) < 2)
+                continue;
+            const QString typeLit = oraLit(it.key());
+            const QString metaLit = oraLit(metaType);
+            for (int off = 0; off < int(it.value().size()); off += 64) {
+                if (task.cancel && task.cancel->load()) fail("操作已停止");
+                QStringList chunk;
+                const int end = std::min(off + 64, int(it.value().size()));
+                for (int k = off; k < end; ++k) chunk.append(oraLit(it.value().at(k)));
+                try {
+                    const auto res = db.execute(
+                        QStringLiteral("SELECT object_name, DBMS_METADATA.GET_DDL(%1, object_name, owner) "
+                                       "FROM all_objects WHERE owner = %2 AND object_type = %3 AND object_name IN (%4)")
+                            .arg(metaLit, ownerLit, typeLit, chunk.join(QStringLiteral(", "))),
+                        {128, 4 * 1024 * 1024, 64 * 1024 * 1024}, task.cancel);
+                    if (res.cancelled) fail("操作已停止");
+                    if (res.error.isEmpty() && !res.truncated && !res.cellTruncated) {
+                        for (const auto& row : res.rows) {
+                            const QString nm = row.value(0).toString();
+                            const QString ddl = row.value(1).toString().trimmed();
+                            if (!nm.isEmpty() && !ddl.isEmpty())
+                                prefetchedDdl.insert(metaType + QLatin1Char('|') + nm, ddl);
+                        }
+                    }
+                } catch (const std::exception&) {
+                    if (task.cancel && task.cancel->load()) throw;
+                }
+            }
+        }
+        if (int(foreignKeys.size()) >= 2) {
+            for (int off = 0; off < int(foreignKeys.size()); off += 64) {
+                if (task.cancel && task.cancel->load()) fail("操作已停止");
+                QStringList chunk;
+                const int end = std::min(off + 64, int(foreignKeys.size()));
+                for (int k = off; k < end; ++k) chunk.append(oraLit(foreignKeys[k][0].toString()));
+                try {
+                    const auto res = db.execute(
+                        QStringLiteral("SELECT constraint_name, DBMS_METADATA.GET_DDL('REF_CONSTRAINT', constraint_name, owner) "
+                                       "FROM all_constraints WHERE owner = %1 AND constraint_type = 'R' AND constraint_name IN (%2)")
+                            .arg(ownerLit, chunk.join(QStringLiteral(", "))),
+                        {128, 4 * 1024 * 1024, 64 * 1024 * 1024}, task.cancel);
+                    if (res.cancelled) fail("操作已停止");
+                    if (res.error.isEmpty() && !res.truncated && !res.cellTruncated) {
+                        for (const auto& row : res.rows) {
+                            const QString nm = row.value(0).toString();
+                            const QString ddl = row.value(1).toString().trimmed();
+                            if (!nm.isEmpty() && !ddl.isEmpty())
+                                prefetchedDdl.insert(QStringLiteral("REF_CONSTRAINT|") + nm, ddl);
+                        }
+                    }
+                } catch (const std::exception&) {
+                    if (task.cancel && task.cancel->load()) throw;
+                }
+            }
+        }
+    }
     const auto exportObject = [&](const QString& name, const QString& type) {
         if (task.report) task.report({completed, total, TaskUnit::Items, quesail::trText(QStringLiteral("正在导出 %1")).arg(name)});
-        write(objectDdl(db, owner, name, type, task.cancel) + "\n\n");
+        const auto it = prefetchedDdl.constFind(type + QLatin1Char('|') + name);
+        const QString ddl = (it != prefetchedDdl.cend()) ? it.value() : objectDdl(db, owner, name, type, task.cancel);
+        write(ddl + "\n\n");
         ++completed;
     };
     for (const auto i : order) {

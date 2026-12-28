@@ -1,3 +1,4 @@
+#include "data_transfer_batch_meta.hpp"
 #include "quesail/data_transfer.hpp"
 #include "quesail/i18n.hpp"
 
@@ -1290,28 +1291,12 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
             filterSet.insert(trimmed.toCaseFolded());
     }
 
-    QVector<TableDefinition> sourceDefs;
-    for (const auto &node : catalog.nodes) {
-        if (cancel && cancel->load()) {
-            plan.cancelled = true;
-            return plan;
-        }
-        if (node.kind != QLatin1String("table"))
-            continue;
-        if (!filterSet.isEmpty() && !filterSet.contains(node.object.toCaseFolded()))
-            continue;
-
-        TableDefinition def = readTableDefinition(*srcDb, scopedSrc, node, cancel, true);
-        if (cancel && cancel->load()) {
-            plan.cancelled = true;
-            return plan;
-        }
-        if (def.columns.isEmpty()) {
-            plan.warnings << quesail::trText(QStringLiteral("表 %1 未读取到有效字段，已跳过")).arg(node.object);
-            continue;
-        }
-        sourceDefs.push_back(std::move(def));
-    }
+    QVector<CatalogNode> targetNodes;
+    for (const auto &node : catalog.nodes)
+        if (node.kind == QLatin1String("table") && (filterSet.isEmpty() || filterSet.contains(node.object.toCaseFolded())))
+            targetNodes.push_back(node);
+    QVector<TableDefinition> sourceDefs = readTransferSourceTables(*srcDb, scopedSrc, plan.sourceSchema, targetNodes, cancel, plan.warnings);
+    if (cancel && cancel->load()) { plan.cancelled = true; return plan; }
 
     if (isSqliteFamily(source.driver))
         resolveMissingSqliteFkReferenceColumns(sourceDefs);

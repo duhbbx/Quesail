@@ -1,3 +1,4 @@
+#include "catalog_batch_sql_fast.hpp"
 #include "quesail/table_partition_ddl.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/oracle_schema_export.hpp"
@@ -3955,25 +3956,23 @@ QString readCatalogDdl(Database& db, const ConnectionProfile& original, const Ca
     return terminateCatalogSql(sql,original.driver,node,!drop);
 }
 
-void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
+void writeCatalogBatchSql(Database& db, const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
                           std::optional<StatementTemplate> statement, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
     checkBatch(nodes, 1);
     if (!supportsObjectBatchSql(profile.driver,nodes.front().kind,statement)) fail("此对象不支持所选 SQL 模板");
-    if (task.cancel->load()) fail("已停止");
-    auto db = connectDatabase(profile);
+    if (task.cancel && task.cancel->load()) fail("已停止");
+    const auto prefetched = tryPrefetchCatalogBatchSql(db, profile, nodes, statement, task);
     qint64 written = 0;
     for (int i=0; i<nodes.size(); ++i) {
         const auto& node=nodes[i];
-        if (task.cancel->load()) fail("已停止");
-        QString sql;
-        if (statement) {
-            sql = node.kind=="table" ? statementTemplate(profile,readTableDefinition(*db,profile,node,task.cancel,false),*statement)
-                                     : previewSql(profile,node);
-        } else {
-            const auto details = readCatalogObjectDetails(*db,profile,node,task.cancel);
+        if (task.cancel && task.cancel->load()) fail("已停止");
+        QString sql = prefetched.value(i).trimmed();
+        if (sql.isEmpty() && statement)
+            sql = node.kind=="table" ? statementTemplate(profile,readTableDefinition(db,profile,node,task.cancel,false),*statement) : previewSql(profile,node);
+        else if (sql.isEmpty()) {
+            const auto details = readCatalogObjectDetails(db,profile,node,task.cancel);
             if(details.incompleteDefinition)fail(node.name+" · "+details.warning);
-            if (details.sql.isEmpty()) fail(node.name + " · " +
-                (details.warning.isEmpty() ? QString("无法读取 SQL 定义") : details.warning));
+            if (details.sql.isEmpty()) fail(node.name + " · " + (details.warning.isEmpty() ? QString("无法读取 SQL 定义") : details.warning));
             sql = details.sql.trimmed();
         }
         sql = terminateCatalogSql(sql,profile.driver,node,!statement);
@@ -3983,6 +3982,10 @@ void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<Catalo
         written += bytes.size();
         if (task.report) task.report({i+1,nodes.size(),TaskUnit::Items,"正在读取并生成 SQL"});
     }
+}
+void writeCatalogBatchSql(const ConnectionProfile& profile, const QVector<CatalogNode>& nodes,
+                          std::optional<StatementTemplate> statement, QIODevice& output, const TaskContext& task, qint64 byteLimit) {
+    auto db = connectDatabase(profile); writeCatalogBatchSql(*db, profile, nodes, statement, output, task, byteLimit);
 }
 
 bool objectTableMetadataSupported(DatabaseKind kind) { return tableMetadataSupported(kind); }

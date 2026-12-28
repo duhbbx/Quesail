@@ -18,6 +18,7 @@
 #include "mysql_column_default.hpp"
 #include "postgres_catalog_version.hpp"
 #include "postgres_catalog_names.hpp"
+#include "er_reverse_ext_queries.hpp"
 #include <QRegularExpression>
 #include <QVersionNumber>
 #include <algorithm>
@@ -240,6 +241,51 @@ Queries oracleQueries(const QString& scope,bool views,bool oceanBase) {
     return q;
 }
 
+Queries damengQueries(const QString& scope, bool views) {
+    Queries q;
+    q.name = "t.object_name";
+    q.fetchFirst = false;
+    q.objects = "SELECT t.OBJECT_NAME,CASE WHEN t.OBJECT_TYPE='VIEW' THEN 1 ELSE 0 END,NULL,c.COMMENTS"
+                " FROM SYS.ALL_OBJECTS t LEFT JOIN SYS.ALL_TAB_COMMENTS c ON c.OWNER=t.OWNER AND c.TABLE_NAME=t.OBJECT_NAME"
+                " WHERE t.OWNER=" + scope + (views ? " AND t.OBJECT_TYPE IN ('TABLE','VIEW')" : " AND t.OBJECT_TYPE='TABLE'");
+    q.columns = "SELECT a.TABLE_NAME,a.COLUMN_NAME,"
+                "CASE WHEN a.DATA_TYPE IN ('NUMBER','NUMERIC','DECIMAL','DEC') AND a.DATA_PRECISION IS NOT NULL"
+                " THEN a.DATA_TYPE||'('||a.DATA_PRECISION||','||COALESCE(a.DATA_SCALE,0)||')'"
+                " WHEN a.DATA_TYPE IN ('CHAR','VARCHAR','VARCHAR2','NCHAR','NVARCHAR','NVARCHAR2')"
+                " THEN a.DATA_TYPE||'('||COALESCE(NULLIF(a.CHAR_LENGTH,0),a.DATA_LENGTH)||')'"
+                " ELSE a.DATA_TYPE END,"
+                "CASE WHEN a.NULLABLE='Y' THEN 1 ELSE 0 END,a.DATA_DEFAULT,p.POSITION,'','',0,b.COMMENTS,'',p.CONSTRAINT_NAME"
+                " FROM SYS.ALL_TAB_COLUMNS a LEFT JOIN SYS.ALL_COL_COMMENTS b ON b.OWNER=a.OWNER"
+                " AND b.TABLE_NAME=a.TABLE_NAME AND b.COLUMN_NAME=a.COLUMN_NAME"
+                " LEFT JOIN (SELECT k.OWNER,k.TABLE_NAME,k.COLUMN_NAME,k.POSITION,k.CONSTRAINT_NAME"
+                " FROM SYS.ALL_CONSTRAINTS c JOIN SYS.ALL_CONS_COLUMNS k ON c.OWNER=k.OWNER"
+                " AND c.CONSTRAINT_NAME=k.CONSTRAINT_NAME WHERE c.CONSTRAINT_TYPE='P' AND c.OWNER=" + scope +
+                ") p ON p.OWNER=a.OWNER AND p.TABLE_NAME=a.TABLE_NAME AND p.COLUMN_NAME=a.COLUMN_NAME"
+                " WHERE a.OWNER=" + scope + " AND a.TABLE_NAME IN ($names)"
+                " ORDER BY a.TABLE_NAME,a.COLUMN_ID";
+    q.foreignKeys = "SELECT c.TABLE_NAME,c.CONSTRAINT_NAME,k.COLUMN_NAME,r.OWNER,r.TABLE_NAME,b.COLUMN_NAME,"
+                    "c.DELETE_RULE,'NO ACTION',CASE WHEN c.STATUS='ENABLED' THEN 1 ELSE 0 END,"
+                    "CASE WHEN c.DEFERRABLE='DEFERRABLE' THEN 1 ELSE 0 END,CASE WHEN c.DEFERRED='DEFERRED' THEN 1 ELSE 0 END"
+                    " FROM SYS.ALL_CONSTRAINTS c JOIN SYS.ALL_CONS_COLUMNS k ON k.OWNER=c.OWNER AND k.CONSTRAINT_NAME=c.CONSTRAINT_NAME"
+                    " JOIN SYS.ALL_CONSTRAINTS r ON r.OWNER=c.R_OWNER AND r.CONSTRAINT_NAME=c.R_CONSTRAINT_NAME"
+                    " JOIN SYS.ALL_CONS_COLUMNS b ON b.OWNER=r.OWNER AND b.CONSTRAINT_NAME=r.CONSTRAINT_NAME AND b.POSITION=k.POSITION"
+                    " WHERE c.OWNER=" + scope + " AND c.TABLE_NAME IN ($names) AND c.CONSTRAINT_TYPE='R'"
+                    " ORDER BY c.TABLE_NAME,c.CONSTRAINT_NAME,k.POSITION";
+    q.indexes = "SELECT i.TABLE_NAME,COALESCE(c.CONSTRAINT_NAME,i.INDEX_NAME),CASE WHEN i.UNIQUENESS='UNIQUE' THEN 1 ELSE 0 END,"
+                "CASE WHEN c.CONSTRAINT_TYPE='U' THEN 1 ELSE 0 END,k.COLUMN_NAME,CASE WHEN k.DESCEND='DESC' THEN 1 ELSE 0 END,0,''"
+                " FROM SYS.ALL_INDEXES i JOIN SYS.ALL_IND_COLUMNS k ON k.INDEX_OWNER=i.OWNER AND k.INDEX_NAME=i.INDEX_NAME"
+                " LEFT JOIN SYS.ALL_CONSTRAINTS c ON c.INDEX_OWNER=i.OWNER AND c.INDEX_NAME=i.INDEX_NAME AND c.CONSTRAINT_TYPE IN ('P','U')"
+                " WHERE i.TABLE_OWNER=" + scope + " AND i.TABLE_NAME IN ($names) AND i.GENERATED='N'"
+                " AND (c.CONSTRAINT_TYPE IS NULL OR c.CONSTRAINT_TYPE<>'P')"
+                " ORDER BY i.TABLE_NAME,i.INDEX_NAME,k.COLUMN_POSITION";
+    if (views)
+        q.viewBodies = "SELECT VIEW_NAME,TEXT FROM SYS.ALL_VIEWS WHERE OWNER=" + scope + " AND VIEW_NAME IN ($names)";
+    q.checks = "SELECT TABLE_NAME,CONSTRAINT_NAME,SEARCH_CONDITION,"
+               "CASE WHEN STATUS='ENABLED' THEN 1 ELSE 0 END,GENERATED"
+               " FROM SYS.ALL_CONSTRAINTS WHERE OWNER=" + scope + " AND TABLE_NAME IN ($names) AND CONSTRAINT_TYPE='C'";
+    return q;
+}
+
 Queries sqlServerQueries(const QString& scope,bool views) {
     Queries q;
     q.name = "t.name";
@@ -375,7 +421,7 @@ void addObjects(Project& project,const Rows& rows,const QHash<QString,int>& ids,
         const auto name = row[1].toString();
         // Oracle reports NOT NULL both on the column and as a generated CHECK.
         // The generated name differs across databases. Keep user-named and disabled checks.
-        if (kind == TableObjectKind::Check && project.driver == K::Oracle &&
+        if (kind == TableObjectKind::Check && (project.driver == K::Oracle || project.driver == K::Dameng) &&
             row.value(4).toString() == "GENERATED NAME" && truth(row[3])) {
             if (!implicitChecks.contains(index)) {
                 auto &checks = implicitChecks[index];
@@ -489,6 +535,123 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     project.database = profile.database;
     const auto kind = project.driver;
     if (!supportsReverse(kind)) design::fail("当前数据库没有 ER 逆向读取器");
+    const auto runExtBatch = [&]() -> std::optional<ImportResult> {
+        if (!supportsExtendedBatchReverse(kind))
+            return std::nullopt;
+        QString extSchema;
+        if (kind == K::ClickHouse || hasOlapWorkbench(kind) || kind == K::SelectDb)
+            extSchema = options.schema.isEmpty() ? profile.database : options.schema;
+        else if (kind == K::DuckDb)
+            extSchema = options.schema.isEmpty() ? QStringLiteral("main") : options.schema;
+        else if (kind == K::Firebird)
+            extSchema.clear();
+        else
+            extSchema = resolveSchema(db, profile, options, cancel);
+        const auto extQ = extendedBatchReverseQueries(kind, QStringLiteral("%1"), options.includeViews);
+        if (!extQ || (extSchema.isEmpty() && kind != K::Firebird))
+            return std::nullopt;
+        ImportResult extRes;
+        auto &ep = extRes.project;
+        ep.driver = kind;
+        ep.version = project.version;
+        ep.profileId = profile.id;
+        ep.database = (kind == K::ClickHouse || hasOlapWorkbench(kind) || kind == K::SelectDb) ? extSchema : profile.database;
+        ep.schema = (kind == K::ClickHouse || hasOlapWorkbench(kind) || kind == K::SelectDb) ? QString{} : extSchema;
+        ep.title = quesail::trText(QStringLiteral("%1 · ER 图")).arg(!extSchema.isEmpty() ? extSchema : profile.name);
+        const auto extLit = [&](const QString &s) { return design::lit(s, kind); };
+        const QString extScopeLit = extLit(extSchema);
+        const QSet<QString> extFilter(options.exactNames.cbegin(), options.exactNames.cend());
+        QString extAfter;
+        int extTotalCols = 0;
+        while (!cancel->load()) {
+            QString sql = extQ->objects;
+            if (sql.contains(QStringLiteral("%1")))
+                sql = sql.arg(extScopeLit);
+            if (!extFilter.isEmpty() && extFilter.size() <= pageSize) {
+                QStringList req;
+                for (const auto &n : extFilter) req << extLit(n);
+                sql += QStringLiteral(" AND ") + extQ->name + QStringLiteral(" IN (") + req.join(QLatin1Char(',')) + QLatin1Char(')');
+            }
+            if (!extAfter.isEmpty())
+                sql += QStringLiteral(" AND ") + extQ->name + QLatin1Char('>') + extLit(extAfter);
+            sql += QStringLiteral(" ORDER BY ") + extQ->name;
+            if (extQ->fetchFirst) sql += QStringLiteral(" FETCH FIRST ") + QString::number(pageSize) + QStringLiteral(" ROWS ONLY");
+            else sql += QStringLiteral(" LIMIT ") + QString::number(pageSize);
+            const auto rows = read(db, sql, cancel, pageSize);
+            if (rows.isEmpty()) break;
+            QHash<QString, int> page;
+            QStringList names;
+            for (const auto &row : rows) {
+                const QString name = row[0].toString();
+                if (!extFilter.isEmpty() && !extFilter.contains(name)) continue;
+                if (!name.contains(options.nameContains, Qt::CaseInsensitive)) continue;
+                TableDefinition table;
+                table.node.name = table.node.object = name;
+                table.node.schema = ep.schema;
+                table.node.database = ep.database;
+                const bool isView = truth(row[1]);
+                table.node.kind = isView ? QStringLiteral("view") : QStringLiteral("table");
+                if (isView || kind == K::ClickHouse || kind == K::DuckDb)
+                    table.rawSql = row.value(2).toString();
+                table.comment = row.value(3).toString();
+                page.insert(name, int(ep.entities.size()));
+                names << extLit(name);
+                ep.add(std::move(table));
+            }
+            if (!names.isEmpty()) {
+                const auto loadExt = [&](const auto &self, const QStringList &cands) -> void {
+                    const QString list = cands.join(QLatin1Char(','));
+                    const auto qRun = [&](QString text) {
+                        if (text.isEmpty()) return Rows{};
+                        const bool scoped = text.contains(QStringLiteral("%1"));
+                        text.replace(QStringLiteral("$names"), scoped ? QStringLiteral("%2") : QStringLiteral("%1"));
+                        return read(db, scoped ? text.arg(extScopeLit, list) : text.arg(list), cancel);
+                    };
+                    Rows cols, keys, idxs, chks;
+                    try {
+                        cols = qRun(extQ->columns);
+                        keys = qRun(extQ->foreignKeys);
+                        idxs = qRun(extQ->indexes);
+                        chks = qRun(extQ->checks);
+                    } catch (const BatchLimit &) {
+                        if (cands.size() <= 1) throw;
+                        const int half = int(cands.size()) / 2;
+                        self(self, cands.mid(0, half));
+                        self(self, cands.mid(half));
+                        return;
+                    }
+                    extTotalCols += int(cols.size());
+                    if (extTotalCols > 2000000) design::fail("字段总量超出单模型上限，请分范围导入");
+                    addColumns(ep, cols, page);
+                    addObjects(ep, keys, page, TableObjectKind::ForeignKey);
+                    addObjects(ep, idxs, page, TableObjectKind::Index);
+                    addObjects(ep, chks, page, TableObjectKind::Check);
+                };
+                loadExt(loadExt, names);
+                for (int idx : page) {
+                    ep.entities[idx].table.exists = true;
+                    ep.entities[idx].baseline = ep.entities[idx].table;
+                }
+            }
+            if (progress) progress(int(ep.entities.size()));
+            const QString next = rows.back()[0].toString();
+            if (next == extAfter) design::fail("目录分页未前进，请缩小导入范围");
+            extAfter = next;
+            if (rows.size() < pageSize) break;
+        }
+        if (cancel->load()) design::fail("逆向导入已停止");
+        extRes.notices << "批量目录用于浏览和设计，复杂对象修改前可读取完整表定义";
+        return extRes;
+    };
+    if (supportsExtendedBatchReverse(kind)) {
+        try {
+            if (auto ext = runExtBatch())
+                return *ext;
+        } catch (const std::exception &) {
+            if (cancel && cancel->load())
+                throw;
+        }
+    }
     if (kind==K::ClickHouse || kind==K::Databend || kind==K::DuckDb || hasOlapWorkbench(kind)) {
         const bool duckdb=kind==K::DuckDb;
         const auto context=duckdb ? design::read(db,"SELECT current_database(), current_schema()",cancel).rows.value(0)
@@ -645,7 +808,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
         return result;
     }
     const bool usesBatchSql = isMySqlFamily(kind) || postgresReverseCatalog(kind) ||
-                              usesOracleSql(kind) || kind == K::SQLServer ||
+                              usesOracleSql(kind) || kind == K::Dameng || kind == K::SQLServer ||
                               kind == K::SQLite || usesRemoteSqliteDialect(kind);
     if (!usesBatchSql) {
         const QSet<QString> filter(options.exactNames.cbegin(), options.exactNames.cend());
@@ -686,6 +849,7 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
     const auto q = isMySqlFamily(kind) ? mysqlQueries(kind,scope,options.includeViews,version)
         : postgresReverseCatalog(kind) ? postgresQueries(kind,scope,options.includeViews,version)
         : usesOracleSql(kind) ? oracleQueries(scope,options.includeViews,kind == K::OceanBaseOracle)
+        : kind == K::Dameng ? damengQueries(scope,options.includeViews)
         : kind == K::SQLServer ? sqlServerQueries(scope,options.includeViews)
         : sqliteQueries(options.includeViews);
     if (q.checksPartial) result.notices << "此服务器的目录未提供 CHECK 表达式";
@@ -768,6 +932,52 @@ ImportResult reverse(Database& db,const ConnectionProfile& profile,const ImportO
                         project.entities[index].table.rawSql = row.value(1).toString();
                 }
                 addColumns(project,columns,page);
+                if (kind == K::Dameng) {
+                    try {
+                        const auto vcol = read(
+                            db,
+                            QStringLiteral("SELECT TVNAME,COLNAME,COMMENT$ FROM SYS.VSYSCOLUMNCOMMENTS "
+                                           "WHERE SCHNAME=%1 AND TVNAME IN (%2)")
+                                .arg(schemaLiteral, list),
+                            cancel);
+                        for (const auto& r : vcol) {
+                            const int idx = page.value(r.value(0).toString(), -1);
+                            if (idx < 0) continue;
+                            const QString colName = r.value(1).toString();
+                            const QString comment = r.value(2).toString();
+                            if (comment.isEmpty()) continue;
+                            for (auto& col : project.entities[idx].table.columns) {
+                                if (col.name == colName && col.comment.isEmpty())
+                                    col.comment = comment;
+                            }
+                        }
+                    } catch (const std::exception&) {
+                        if (cancel && cancel->load()) throw;
+                    }
+                    try {
+                        const auto idRows = read(
+                            db,
+                            QStringLiteral("SELECT t.NAME,c.NAME FROM SYS.SYSCOLUMNS c "
+                                           "JOIN SYS.SYSOBJECTS t ON t.ID=c.ID "
+                                           "JOIN SYS.SYSOBJECTS s ON s.ID=t.SCHID "
+                                           "WHERE s.TYPE$='SCH' AND s.NAME=%1 "
+                                           "AND t.TYPE$='SCHOBJ' AND t.SUBTYPE$='UTAB' "
+                                           "AND t.NAME IN (%2) AND BITAND(c.INFO2,1)=1")
+                                .arg(schemaLiteral, list),
+                            cancel);
+                        for (const auto& r : idRows) {
+                            const int idx = page.value(r.value(0).toString(), -1);
+                            if (idx < 0) continue;
+                            const QString colName = r.value(1).toString();
+                            for (auto& col : project.entities[idx].table.columns) {
+                                if (col.name == colName)
+                                    col.autoIncrement = true;
+                            }
+                        }
+                    } catch (const std::exception&) {
+                        if (cancel && cancel->load()) throw;
+                    }
+                }
                 addObjects(project,keys,page,TableObjectKind::ForeignKey);
                 addObjects(project,indexes,page,TableObjectKind::Index);
                 addObjects(project,checks,page,TableObjectKind::Check);
