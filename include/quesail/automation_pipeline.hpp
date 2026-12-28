@@ -6,6 +6,7 @@
 #include "types.hpp"
 
 #include <QJsonObject>
+#include <QMap>
 #include <QMetaType>
 #include <QString>
 #include <QVector>
@@ -18,7 +19,14 @@ enum class AutomationStepKind {
     SchemaCompareCheck,
     DataCompareCheck,
     DataTransfer,
-    ExportQueryResult
+    ExportQueryResult,
+    WebhookNotify
+};
+
+enum class AutomationStepCondition {
+    OnSuccess,
+    OnFailure,
+    Always
 };
 
 struct AutomationStep {
@@ -36,6 +44,10 @@ struct AutomationStep {
     bool failOnDrift = false;
     int maxRetries = 0;
     bool enabled = true;
+    AutomationStepCondition runCondition = AutomationStepCondition::OnSuccess;
+    QString dependsOnStepId;
+    int retryDelayMs = 1000;
+    QString webhookUrl;
 
     bool operator==(const AutomationStep &other) const;
     bool operator!=(const AutomationStep &other) const { return !(*this == other); }
@@ -46,9 +58,22 @@ struct AutomationPipeline {
     QString name;
     bool stopOnError = true;
     QVector<AutomationStep> steps;
+    QMap<QString, QString> variables;
+    QString scheduleCron;
 
     bool operator==(const AutomationPipeline &other) const;
     bool operator!=(const AutomationPipeline &other) const { return !(*this == other); }
+};
+
+struct AutomationValidationIssue {
+    bool isError = true;
+    QString stepId;
+    QString message;
+};
+
+struct AutomationValidationResult {
+    bool valid = true;
+    QVector<AutomationValidationIssue> issues;
 };
 
 struct AutomationStepReport {
@@ -78,8 +103,21 @@ QString automationStepKindKey(AutomationStepKind kind);
 AutomationStepKind automationStepKindFromKey(const QString &key);
 QString automationStepKindLabel(AutomationStepKind kind);
 
+QString automationStepConditionKey(AutomationStepCondition cond);
+AutomationStepCondition automationStepConditionFromKey(const QString &key);
+QString automationStepConditionLabel(AutomationStepCondition cond);
+
 QString resultExportFormatKey(ResultExportFormat format);
 ResultExportFormat resultExportFormatFromKey(const QString &key);
+
+QString substitutePipelineVariables(const QString &input, const QMap<QString, QString> &vars);
+AutomationValidationResult validateAutomationPipeline(const AutomationPipeline &pipeline,
+                                                      const ProfileResolver &resolver = {});
+QString buildAutomationCliCommand(const QString &pipelineFilePath,
+                                  const AutomationPipeline &pipeline,
+                                  bool markdownOutput = false);
+QString buildAutomationGithubActionsYaml(const QString &pipelineFilePath,
+                                         const AutomationPipeline &pipeline);
 
 QJsonObject serializeAutomationPipeline(const AutomationPipeline &pipeline);
 AutomationPipeline parseAutomationPipeline(const QJsonObject &obj);
@@ -90,6 +128,14 @@ bool saveAutomationPipelineFile(const QString &path, const AutomationPipeline &p
 QJsonObject exportAutomationPipelinesBundle(const QVector<AutomationPipeline> &pipelines);
 QVector<AutomationPipeline> importAutomationPipelinesBundle(const QJsonObject &bundle,
                                                             QStringList *warnings = nullptr);
+
+AutomationRunReport runAutomationPipelineWithOptions(
+    const AutomationPipeline &pipeline,
+    const ProfileResolver &resolver,
+    const QMap<QString, QString> &varOverrides,
+    bool dryRun = false,
+    const Cancellation &cancel = cancellation(),
+    const std::function<void(int, int, const QString &)> &progress = {});
 
 AutomationRunReport runAutomationPipeline(
     const AutomationPipeline &pipeline,
@@ -102,6 +148,7 @@ QString formatAutomationReportMarkdown(const AutomationRunReport &report);
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::AutomationStepKind)
+Q_DECLARE_METATYPE(quesail::AutomationStepCondition)
 Q_DECLARE_METATYPE(quesail::AutomationStep)
 Q_DECLARE_METATYPE(quesail::AutomationPipeline)
 Q_DECLARE_METATYPE(quesail::AutomationStepReport)

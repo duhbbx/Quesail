@@ -387,6 +387,7 @@ set(quesail_core_sources
     src/core/app_logger.cpp
     src/core/auto_updater.cpp
     src/core/automation_pipeline.cpp
+    src/core/automation_pipeline_orchestration.cpp
     src/core/bi_dashboard.cpp
     src/core/chart_model.cpp
     src/core/cloud_auth.cpp
@@ -416,6 +417,11 @@ set(quesail_core_sources
     src/core/file_open_routing.cpp
     src/core/git_workspace.cpp
     src/core/grid_analytics.cpp
+    src/core/cell_smart_decode.cpp
+    src/core/data_staging_sql.cpp
+    src/core/local_history_store.cpp
+    src/core/sql_live_templates.cpp
+    src/core/fulltext_data_search.cpp
     src/core/health_inspection.cpp
     src/core/i18n.cpp
     src/core/keymap_presets.cpp
@@ -601,6 +607,11 @@ if(QUESAIL_ENABLE_PCH)
         src/core/chart_model.cpp
         src/core/xlsx_codec.cpp
         src/core/grid_analytics.cpp
+        src/core/cell_smart_decode.cpp
+        src/core/data_staging_sql.cpp
+        src/core/local_history_store.cpp
+        src/core/sql_live_templates.cpp
+        src/core/fulltext_data_search.cpp
         src/core/dump_executor.cpp
     src/core/dump_schema_rewrite.cpp
     src/core/mysql_fast_dump.cpp

@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "workspace_split_controller.hpp"
 #include "navigation_partition_actions.hpp"
 #include "search_highlights.hpp"
 #include "editor_workspace_sync.hpp"
@@ -148,7 +149,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     metadata_ = std::make_unique<MetadataController>(
         service_, *tabs_, profiles_, quesail::localStorePath(dataDirectory_),
         preferences_.autoMetadata);
-    work->addWidget(tabs_);
+    work->addWidget(tabs_); quesail::ui::WorkspaceSplitController::attach(workspace, tabs_);
     using HoverDetails = quesail::ui::HoverDetails;
     auto* tabBar = tabs_->tabBar();
     auto* tabDetails = new HoverDetails(*tabBar, HoverDetails::Placement::Below,
@@ -234,7 +235,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         };
         addBatch("关闭其他标签页", "closeOtherWorkspaceTabs", others);
         addBatch("关闭右侧标签页", "closeRightWorkspaceTabs", toRight);
-        addBatch("关闭全部未固定标签页", "closeAllWorkspaceTabs", all);
+        addBatch("关闭全部未固定标签页", "closeAllWorkspaceTabs", all); if (auto* sc = quesail::ui::WorkspaceSplitController::forTabs(tabs_)) sc->appendTabContextMenuActions(menu, target, false);
         menu.exec(tabBar->mapToGlobal(point));
     });
 

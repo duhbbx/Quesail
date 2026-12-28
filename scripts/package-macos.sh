@@ -300,15 +300,24 @@ if [[ "${QUESAIL_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then
 fi
 
 case "$(lipo -archs "$stage_dir/Contents/MacOS/quesail")" in
-  arm64) edition=Arm ;;
-  x86_64) edition=Intel ;;
-  *) edition=Universal ;;
+  arm64) edition=Arm; cli_arch=arm64 ;;
+  x86_64) edition=Intel; cli_arch=x86_64 ;;
+  *) edition=Universal; cli_arch=universal ;;
 esac
+pkg_profile="${QUESAIL_PACKAGE_PROFILE:-full}"
+artifact="$package_dir/Quesail-$version-macOS-$edition"
+if [[ "$pkg_profile" == "core" ]]; then
+  ditto -c -k --keepParent "$stage_dir" "$artifact-Core.zip"
+  shasum -a 256 "$artifact-Core.zip" | awk '{print $1 "  " $2}' > "$artifact-Core.zip.sha256"
+  python3 scripts/package-cli-standalone.py --build-dir "$build_dir" --output-dir "$package_dir" --version "$version" --os macos --arch "$cli_arch"
+  core_mb="$(du -sm "$artifact-Core.zip" | awk '{print $1}')"
+  echo "[CORE PROFILE] Built $artifact-Core.zip (~${core_mb} MB); skipped optional driver components and .pkg installer."
+  exit 0
+fi
 case "$edition" in
   Arm) python3 scripts/package-driver-components.py "$build_dir" "$package_dir/components" macos-arm64 ;;
   Intel) python3 scripts/package-driver-components.py "$build_dir" "$package_dir/components" macos-x86_64 ;;
 esac
-artifact="$package_dir/Quesail-$version-macOS-$edition"
 ditto -c -k --keepParent "$stage_dir" "$artifact-Portable.zip"
 sign_args=()
 if [[ -n "${QUESAIL_PKG_SIGN_IDENTITY:-}" ]]; then

@@ -18,6 +18,10 @@
 #include <tuple>
 
 namespace quesail {
+bool postAutomationWebhook(const QString &webhookUrl,
+                           const QJsonObject &payload,
+                           QString &summaryOut,
+                           QString &errorOut);
 namespace {
 
 constexpr qint64 kMaxPipelineFileBytes = 8 * 1024 * 1024;
@@ -379,6 +383,16 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
         out.summary = quesail::trText(QStringLiteral("已导出 %1 行到 %2")).arg(qr.rows.size()).arg(outPath);
         return out;
     }
+
+    case AutomationStepKind::WebhookNotify: {
+        QJsonObject payload;
+        payload.insert(QStringLiteral("stepId"), step.id);
+        payload.insert(QStringLiteral("stepName"), step.name);
+        payload.insert(QStringLiteral("message"), step.sqlOrPath.trimmed());
+        if (postAutomationWebhook(step.webhookUrl, payload, out.summary, out.error))
+            out.success = true;
+        return out;
+    }
     }
 
     out.error = QStringLiteral("未知的自动化步骤类型");
@@ -389,15 +403,17 @@ StepOutcome executeSingleAttempt(const AutomationStep &step,
 
 bool AutomationStep::operator==(const AutomationStep &other) const {
     return std::tie(id, name, kind, connectionId, targetConnectionId, sourceSchema, targetSchema,
-                    tableName, sqlOrPath, exportPath, exportFormat, failOnDrift, maxRetries, enabled) ==
+                    tableName, sqlOrPath, exportPath, exportFormat, failOnDrift, maxRetries, enabled,
+                    runCondition, dependsOnStepId, retryDelayMs, webhookUrl) ==
            std::tie(other.id, other.name, other.kind, other.connectionId, other.targetConnectionId,
                     other.sourceSchema, other.targetSchema, other.tableName, other.sqlOrPath,
-                    other.exportPath, other.exportFormat, other.failOnDrift, other.maxRetries, other.enabled);
+                    other.exportPath, other.exportFormat, other.failOnDrift, other.maxRetries, other.enabled,
+                    other.runCondition, other.dependsOnStepId, other.retryDelayMs, other.webhookUrl);
 }
 
 bool AutomationPipeline::operator==(const AutomationPipeline &other) const {
-    return std::tie(id, name, stopOnError, steps) ==
-           std::tie(other.id, other.name, other.stopOnError, other.steps);
+    return std::tie(id, name, stopOnError, steps, variables, scheduleCron) ==
+           std::tie(other.id, other.name, other.stopOnError, other.steps, other.variables, other.scheduleCron);
 }
 
 QString automationStepKindKey(AutomationStepKind kind) {
@@ -412,6 +428,8 @@ QString automationStepKindKey(AutomationStepKind kind) {
         return QStringLiteral("dataTransfer");
     case AutomationStepKind::ExportQueryResult:
         return QStringLiteral("exportQueryResult");
+    case AutomationStepKind::WebhookNotify:
+        return QStringLiteral("webhookNotify");
     }
     return QStringLiteral("runSqlScript");
 }
@@ -426,6 +444,8 @@ AutomationStepKind automationStepKindFromKey(const QString &key) {
         return AutomationStepKind::DataTransfer;
     if (trimmed == QLatin1String("exportQueryResult"))
         return AutomationStepKind::ExportQueryResult;
+    if (trimmed == QLatin1String("webhookNotify"))
+        return AutomationStepKind::WebhookNotify;
     return AutomationStepKind::RunSqlScript;
 }
 
@@ -441,6 +461,8 @@ QString automationStepKindLabel(AutomationStepKind kind) {
         return QStringLiteral("跨库数据迁移");
     case AutomationStepKind::ExportQueryResult:
         return QStringLiteral("导出查询结果");
+    case AutomationStepKind::WebhookNotify:
+        return QStringLiteral("Webhook 通知");
     }
     return QStringLiteral("执行 SQL 脚本");
 }
@@ -500,6 +522,13 @@ QJsonObject serializeAutomationPipeline(const AutomationPipeline &pipeline) {
         sObj.insert(QStringLiteral("failOnDrift"), step.failOnDrift);
         sObj.insert(QStringLiteral("maxRetries"), qMax(0, step.maxRetries));
         sObj.insert(QStringLiteral("enabled"), step.enabled);
+        sObj.insert(QStringLiteral("runCondition"), automationStepConditionKey(step.runCondition));
+        if (!step.dependsOnStepId.trimmed().isEmpty())
+            sObj.insert(QStringLiteral("dependsOnStepId"), step.dependsOnStepId.trimmed());
+        if (step.retryDelayMs != 1000)
+            sObj.insert(QStringLiteral("retryDelayMs"), qMax(0, step.retryDelayMs));
+        if (!step.webhookUrl.trimmed().isEmpty())
+            sObj.insert(QStringLiteral("webhookUrl"), step.webhookUrl.trimmed());
         stepsArr.append(sObj);
     }
 
@@ -508,6 +537,14 @@ QJsonObject serializeAutomationPipeline(const AutomationPipeline &pipeline) {
     root.insert(QStringLiteral("id"), pipeline.id);
     root.insert(QStringLiteral("name"), pipeline.name);
     root.insert(QStringLiteral("stopOnError"), pipeline.stopOnError);
+    if (!pipeline.scheduleCron.trimmed().isEmpty())
+        root.insert(QStringLiteral("scheduleCron"), pipeline.scheduleCron.trimmed());
+    if (!pipeline.variables.isEmpty()) {
+        QJsonObject varsObj;
+        for (auto it = pipeline.variables.constBegin(); it != pipeline.variables.constEnd(); ++it)
+            varsObj.insert(it.key(), it.value());
+        root.insert(QStringLiteral("variables"), varsObj);
+    }
     root.insert(QStringLiteral("steps"), stepsArr);
     return root;
 }
@@ -517,6 +554,10 @@ AutomationPipeline parseAutomationPipeline(const QJsonObject &obj) {
     pipeline.id = obj.value(QStringLiteral("id")).toString();
     pipeline.name = obj.value(QStringLiteral("name")).toString();
     pipeline.stopOnError = obj.value(QStringLiteral("stopOnError")).toBool(true);
+    pipeline.scheduleCron = obj.value(QStringLiteral("scheduleCron")).toString();
+    const QJsonObject varsObj = obj.value(QStringLiteral("variables")).toObject();
+    for (auto it = varsObj.constBegin(); it != varsObj.constEnd(); ++it)
+        pipeline.variables.insert(it.key(), it.value().toString());
 
     const QJsonArray stepsArr = obj.value(QStringLiteral("steps")).toArray();
     pipeline.steps.reserve(stepsArr.size());
@@ -539,6 +580,10 @@ AutomationPipeline parseAutomationPipeline(const QJsonObject &obj) {
         step.failOnDrift = sObj.value(QStringLiteral("failOnDrift")).toBool(false);
         step.maxRetries = qMax(0, sObj.value(QStringLiteral("maxRetries")).toInt(0));
         step.enabled = sObj.value(QStringLiteral("enabled")).toBool(true);
+        step.runCondition = automationStepConditionFromKey(sObj.value(QStringLiteral("runCondition")).toString());
+        step.dependsOnStepId = sObj.value(QStringLiteral("dependsOnStepId")).toString();
+        step.retryDelayMs = qMax(0, sObj.value(QStringLiteral("retryDelayMs")).toInt(1000));
+        step.webhookUrl = sObj.value(QStringLiteral("webhookUrl")).toString();
         pipeline.steps.append(std::move(step));
     }
     return pipeline;
@@ -592,6 +637,16 @@ AutomationRunReport runAutomationPipeline(
     const ProfileResolver &resolver,
     const Cancellation &cancel,
     const std::function<void(int, int, const QString &)> &progress) {
+    return runAutomationPipelineWithOptions(pipeline, resolver, {}, false, cancel, progress);
+}
+
+AutomationRunReport runAutomationPipelineWithOptions(
+    const AutomationPipeline &pipeline,
+    const ProfileResolver &resolver,
+    const QMap<QString, QString> &varOverrides,
+    bool dryRun,
+    const Cancellation &cancel,
+    const std::function<void(int, int, const QString &)> &progress) {
     AutomationRunReport report;
     report.pipelineName = pipeline.name;
 
@@ -605,8 +660,14 @@ AutomationRunReport runAutomationPipeline(
         return report;
     }
 
+    QMap<QString, QString> runtimeVars = pipeline.variables;
+    for (auto it = varOverrides.constBegin(); it != varOverrides.constEnd(); ++it)
+        runtimeVars.insert(it.key(), it.value());
+    QHash<QString, bool> stepSucceededById;
+
     const int totalSteps = pipeline.steps.size();
     bool allSucceeded = true;
+    bool prevFailed = false;
 
     for (int i = 0; i < totalSteps; ++i) {
         if (isCancelled(cancel)) {
@@ -615,7 +676,14 @@ AutomationRunReport runAutomationPipeline(
             break;
         }
 
-        const AutomationStep &step = pipeline.steps[i];
+        AutomationStep step = pipeline.steps[i];
+        step.sqlOrPath = substitutePipelineVariables(step.sqlOrPath, runtimeVars);
+        step.exportPath = substitutePipelineVariables(step.exportPath, runtimeVars);
+        step.sourceSchema = substitutePipelineVariables(step.sourceSchema, runtimeVars);
+        step.targetSchema = substitutePipelineVariables(step.targetSchema, runtimeVars);
+        step.tableName = substitutePipelineVariables(step.tableName, runtimeVars);
+        step.webhookUrl = substitutePipelineVariables(step.webhookUrl, runtimeVars);
+
         const QString displayName = step.name.trimmed().isEmpty()
                                         ? automationStepKindLabel(step.kind)
                                         : step.name.trimmed();
@@ -633,6 +701,41 @@ AutomationRunReport runAutomationPipeline(
             stepReport.skipped = true;
             stepReport.attempts = 0;
             stepReport.summary = QStringLiteral("已跳过（步骤未启用）");
+            report.stepReports.append(std::move(stepReport));
+            if (progress)
+                progress(i + 1, totalSteps, displayName);
+            continue;
+        }
+
+        // Evaluate dependency + runCondition.
+        bool upstreamFailed = prevFailed;
+        if (!step.dependsOnStepId.trimmed().isEmpty() && stepSucceededById.contains(step.dependsOnStepId.trimmed()))
+            upstreamFailed = !stepSucceededById.value(step.dependsOnStepId.trimmed());
+        bool conditionMet = true;
+        if (step.runCondition == AutomationStepCondition::OnSuccess && upstreamFailed)
+            conditionMet = false;
+        else if (step.runCondition == AutomationStepCondition::OnFailure && !upstreamFailed)
+            conditionMet = false;
+        if (!conditionMet) {
+            stepReport.success = true;
+            stepReport.skipped = true;
+            stepReport.summary = quesail::trText(QStringLiteral("已跳过（不满足条件：%1）"))
+                                     .arg(automationStepConditionLabel(step.runCondition));
+            report.stepReports.append(std::move(stepReport));
+            if (progress)
+                progress(i + 1, totalSteps, displayName);
+            continue;
+        }
+
+        if (dryRun) {
+            stepReport.success = true;
+            stepReport.attempts = 0;
+            stepReport.summary = quesail::trText(QStringLiteral("[预演] 将执行 %1")).arg(automationStepKindLabel(step.kind));
+            if (!step.id.trimmed().isEmpty()) {
+                stepSucceededById.insert(step.id.trimmed(), true);
+                runtimeVars.insert(QStringLiteral("step.%1.status").arg(step.id.trimmed()), QStringLiteral("success"));
+                runtimeVars.insert(QStringLiteral("step.%1.summary").arg(step.id.trimmed()), stepReport.summary);
+            }
             report.stepReports.append(std::move(stepReport));
             if (progress)
                 progress(i + 1, totalSteps, displayName);
@@ -688,6 +791,12 @@ AutomationRunReport runAutomationPipeline(
         }
 
         stepReport.elapsedMs = stepTimer.elapsed();
+        if (!step.id.trimmed().isEmpty()) {
+            stepSucceededById.insert(step.id.trimmed(), stepReport.success);
+            runtimeVars.insert(QStringLiteral("step.%1.status").arg(step.id.trimmed()),
+                               stepReport.success ? QStringLiteral("success") : QStringLiteral("failed"));
+            runtimeVars.insert(QStringLiteral("step.%1.summary").arg(step.id.trimmed()), stepReport.summary);
+        }
         report.stepReports.append(stepReport);
 
         if (progress)
@@ -701,10 +810,22 @@ AutomationRunReport runAutomationPipeline(
 
         if (!stepReport.success) {
             allSucceeded = false;
+            prevFailed = true;
             if (report.error.isEmpty())
                 report.error = quesail::trText(QStringLiteral("步骤「%1」失败：%2")).arg(displayName, stepReport.error);
-            if (pipeline.stopOnError)
-                break;
+            if (pipeline.stopOnError) {
+                bool hasFailureHandler = false;
+                for (int j = i + 1; j < totalSteps; ++j) {
+                    if (pipeline.steps.at(j).enabled &&
+                        (pipeline.steps.at(j).runCondition == AutomationStepCondition::OnFailure ||
+                         pipeline.steps.at(j).runCondition == AutomationStepCondition::Always)) {
+                        hasFailureHandler = true;
+                        break;
+                    }
+                }
+                if (!hasFailureHandler)
+                    break;
+            }
         }
     }
 

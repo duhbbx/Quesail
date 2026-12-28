@@ -62,6 +62,8 @@ private:
     void stopRun();
     void copyReport();
     void exportReport();
+    void validatePipeline();
+    void showCliOrchestrationDialog();
     void joinWorkerIfNeeded();
     void updateActionStates();
 
@@ -78,6 +80,8 @@ private:
     quesail::ui::Button *newButton_ = nullptr;
     quesail::ui::Button *loadButton_ = nullptr;
     quesail::ui::Button *saveButton_ = nullptr;
+    quesail::ui::Button *validateButton_ = nullptr;
+    quesail::ui::Button *cliButton_ = nullptr;
     quesail::ui::PushButton *runButton_ = nullptr;
     quesail::ui::Button *stopButton_ = nullptr;
 
@@ -105,6 +109,9 @@ private:
     quesail::ui::TextInput *exportPathInput_ = nullptr;
     quesail::ui::Button *browseExportButton_ = nullptr;
     quesail::ui::Select *exportFormatSelect_ = nullptr;
+    quesail::ui::Select *runConditionSelect_ = nullptr;
+    quesail::ui::Select *dependsOnSelect_ = nullptr;
+    quesail::ui::TextInput *webhookUrlInput_ = nullptr;
     quesail::ui::CheckBox *failOnDriftCheck_ = nullptr;
     quesail::ui::NumberInput *maxRetriesInput_ = nullptr;
 
@@ -114,6 +121,7 @@ private:
     QLabel *sqlLabel_ = nullptr;
     QLabel *exportPathLabel_ = nullptr;
     QLabel *exportFormatLabel_ = nullptr;
+    QLabel *webhookUrlLabel_ = nullptr;
 
     QFrame *reportCard_ = nullptr;
     QLabel *statusBadge_ = nullptr;

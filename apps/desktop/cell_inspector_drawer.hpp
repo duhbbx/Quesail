@@ -22,6 +22,7 @@ class QTreeWidgetItem;
 namespace quesail::ui {
 
 class Button;
+class CellInspectorSmartTabs;
 class HexViewerWidget;
 class Select;
 class StructuredCodeEdit;
@@ -61,6 +62,8 @@ public:
                                                           int maxWrapLineChars = 4096);
     bool hasHtmlPreview() const;
     bool hasHexPreview() const;
+    bool hasSmartDecode() const;
+    bool hasGeoPreview() const;
     bool exportCurrentValueToFile(const QString &path = {});
 
 signals:
@@ -123,6 +126,7 @@ private:
     Button *exportFileButton_ = nullptr;
     QTextBrowser *htmlPreview_ = nullptr;
     quesail::ui::HexViewerWidget *hexViewer_ = nullptr;
+    CellInspectorSmartTabs *smartTabs_ = nullptr;
 
     QTreeWidget *jsonTree_ = nullptr;
     QLabel *jsonMetaLabel_ = nullptr;

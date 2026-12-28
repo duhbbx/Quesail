@@ -1,4 +1,8 @@
 #include "query_pane.hpp"
+#include "editor_live_template_session.hpp"
+#include "local_history_dialog.hpp"
+#include "result_diff_dialog.hpp"
+#include <QTimer>
 #include "data_pane.hpp"
 #include "quesail/ui_theme.hpp"
 #include <QClipboard>
@@ -72,6 +76,52 @@ void QueryPane::setMaxGridColumnWidth(int px) {
 void QueryPane::setupResultPanelControls() {
     if (kind != quesail::WorkspaceTabKind::Query || !resultTabs)
         return;
+    if (editor) {
+        quesail::ui::SqlLiveTemplateController::install(editor, [this] { return statementDriver_; });
+        if (!editor->property("_quesailLocalHistoryWired").toBool()) {
+            editor->setProperty("_quesailLocalHistoryWired", true);
+            auto *histTimer = new QTimer(this);
+            histTimer->setSingleShot(true);
+            histTimer->setInterval(10000);
+            const auto docKey = [this] {
+                if (!script.path.trimmed().isEmpty())
+                    return QStringLiteral("file:") + script.path.trimmed();
+                return QStringLiteral("tab:%1:%2").arg(profileId, property("tabSessionId").toString());
+            };
+            connect(editor, &QPlainTextEdit::textChanged, histTimer, [histTimer] { histTimer->start(); });
+            connect(histTimer, &QTimer::timeout, this, [this, docKey] {
+                if (editor && !editor->largeDocument() && !editor->toPlainText().trimmed().isEmpty())
+                    quesail::globalLocalHistoryStore().recordSnapshot(
+                        docKey(), editor->toPlainText(), quesail::LocalHistoryTrigger::AutoEdit);
+            });
+            if (auto *toolbar = findChild<QWidget *>(QStringLiteral("queryViewToolbar"))) {
+                if (auto *hl = qobject_cast<QHBoxLayout *>(toolbar->layout())) {
+                    auto *histBtn = new quesail::ui::Button(
+                        quesail::trText(QStringLiteral("本地历史")),
+                        QStringLiteral("queryLocalHistory"),
+                        quesail::ui::QuickActionIcon::Events,
+                        toolbar);
+                    histBtn->setToolTip(quesail::trText(QStringLiteral("查看当前 SQL 的本地历史快照并对比恢复")));
+                    hl->addWidget(histBtn);
+                    connect(histBtn, &QToolButton::clicked, this, [this, docKey] {
+                        if (!editor) return;
+                        const QString key = docKey();
+                        quesail::globalLocalHistoryStore().recordSnapshot(
+                            key, editor->toPlainText(), quesail::LocalHistoryTrigger::ManualSave);
+                        quesail::ui::LocalHistoryDialog dlg(
+                            key, windowTitle(), editor->toPlainText(), nullptr, this);
+                        if (dlg.exec() == QDialog::Accepted && dlg.restoredContent().has_value()) {
+                            QTextCursor tc = editor->textCursor();
+                            tc.beginEditBlock();
+                            tc.select(QTextCursor::Document);
+                            tc.insertText(*dlg.restoredContent());
+                            tc.endEditBlock();
+                        }
+                    });
+                }
+            }
+        }
+    }
     if (resultTabs->cornerWidget(Qt::TopRightCorner)) {
         refreshResultPanelControls();
         return;
@@ -144,6 +194,71 @@ void QueryPane::setupResultPanelControls() {
                 quesail::ui::addIconAction(menu, Icon::Save, "固定结果", &menu, [this, page] {
                     pinPageResult(page);
                 });
+            }
+            // Quick result comparison submenu against any other non-empty result tab.
+            QVector<int> otherIndices;
+            QVector<quesail::ui::ResultDiffSource> diffSources;
+            int leftSourceIdx = -1;
+            for (int i = 0; i < resultTabs->count(); ++i) {
+                auto *rp = qobject_cast<QueryResultPage *>(resultTabs->widget(i));
+                if (!rp)
+                    continue;
+                quesail::QueryResult snap;
+                if (!rp->initialized) {
+                    if (rp->pendingResult) snap = *rp->pendingResult;
+                } else if (rp->editor && rp->editor->model()) {
+                    snap = rp->editor->model()->exportResult();
+                } else if (rp->model) {
+                    snap = rp->model->displayedResult();
+                }
+                if (snap.columns.isEmpty())
+                    continue;
+                if (rp == page)
+                    leftSourceIdx = diffSources.size();
+                else
+                    otherIndices.append(diffSources.size());
+                QString title = resultTabs->tabText(i).trimmed();
+                if (title.isEmpty())
+                    title = quesail::trText(QStringLiteral("结果 %1")).arg(diffSources.size() + 1);
+                diffSources.append({title, std::move(snap)});
+            }
+            if (leftSourceIdx >= 0 && !otherIndices.isEmpty()) {
+                QMenu *cmpMenu = menu.addMenu(quesail::ui::quickActionIcon(Icon::Compare, false,
+                    QColor(quesail::activeThemeSpec().colors.textSecondary)),
+                    quesail::trText(QStringLiteral("对比结果")));
+                for (int k = 0; k < otherIndices.size(); ++k) {
+                    const int rIdx = otherIndices.at(k);
+                    const QString targetTitle = diffSources.at(rIdx).title;
+                    quesail::ui::addIconAction(*cmpMenu, Icon::Compare,
+                        quesail::trText(QStringLiteral("与「%1」对比")).arg(targetTitle),
+                        cmpMenu, [this, diffSources, leftSourceIdx, rIdx] {
+                            quesail::ui::ResultDiffDialog dialog(diffSources, leftSourceIdx, rIdx, this);
+                            dialog.exec();
+                        });
+                }
+            }
+            if (page->isPinned) {
+                menu.addSeparator();
+                quesail::ui::addIconAction(menu, Icon::Close, "关闭固定结果", &menu, [this, page] {
+                    pinnedResultTabs_.removeAll(page);
+                    const int rmIdx = resultTabs->indexOf(page);
+                    if (rmIdx >= 0) resultTabs->removeTab(rmIdx);
+                    page->deleteLater();
+                    QTimer::singleShot(0, this, [this] { updateResultColumnActions(); });
+                });
+                if (pinnedResultTabs_.size() >= 2) {
+                    quesail::ui::addIconAction(menu, Icon::Erase, "关闭其他固定结果", &menu, [this, page] {
+                        const auto copy = pinnedResultTabs_;
+                        for (auto *other : copy) {
+                            if (other == page) continue;
+                            pinnedResultTabs_.removeAll(other);
+                            const int rmIdx = resultTabs->indexOf(other);
+                            if (rmIdx >= 0) resultTabs->removeTab(rmIdx);
+                            other->deleteLater();
+                        }
+                        QTimer::singleShot(0, this, [this] { updateResultColumnActions(); });
+                    });
+                }
             }
             menu.exec(bar->mapToGlobal(pos));
         });

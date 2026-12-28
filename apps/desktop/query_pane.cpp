@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "grid_column_freeze.hpp"
 #include "query_result_surface.hpp"
 #include "query_surface_spec.hpp"
 #include "query_toolbar_extensions.hpp"
@@ -934,19 +935,6 @@ void QueryPane::setPiiMaskingConfig(const quesail::PiiMaskingConfig &config) {
                                    : page->unmaskedResult);
         updateSelectionInspector(page->grid);
     }
-}
-
-void QueryPane::hookGridSelection(QTableView *grid) {
-    if (!grid || !grid->selectionModel())
-        return;
-    auto *sel = grid->selectionModel();
-    if (!sel || sel->property("_quesailSelectionHooked").toBool()) return;
-    sel->setProperty("_quesailSelectionHooked", true);
-    quesail::ui::bindReadOnlyGridGuardForQueryPane(grid, this);
-    connect(sel, &QItemSelectionModel::selectionChanged, this,
-            [this, g = QPointer<QTableView>(grid)](const QItemSelection &, const QItemSelection &) { if (g) updateSelectionInspector(g); });
-    connect(sel, &QItemSelectionModel::currentChanged, this,
-            [this, g = QPointer<QTableView>(grid)](const QModelIndex &, const QModelIndex &) { if (g) updateSelectionInspector(g); });
 }
 
 void QueryPane::updateSelectionInspector(QTableView *grid) {
@@ -2611,6 +2599,7 @@ void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& s
     if (blockedByEdits) {
         auto* notice = menu.addAction(QStringLiteral("请先提交或放弃未保存修改后再排序"));
         notice->setEnabled(false);
+        quesail::ui::appendGridColumnFreezeMenuActions(menu, &grid, column);
         menu.execAt(screenPosition, &grid);
         return;
     }
@@ -2643,6 +2632,7 @@ void QueryPane::showResultSortMenu(QTableView& grid, int column, const QPoint& s
             applySort(-1, Qt::AscendingOrder, false);
         })->setObjectName("resultSortReset");
     }
+    quesail::ui::appendGridColumnFreezeMenuActions(menu, &grid, column);
     menu.execAt(screenPosition, &grid);
 }
 

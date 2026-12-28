@@ -62,6 +62,8 @@ endif()
 set(quesail_desktop_editor_sources
     apps/desktop/bi_dashboard_pane.cpp
     apps/desktop/cell_inspector_drawer.cpp
+    apps/desktop/cell_inspector_smart_tabs.cpp
+    apps/desktop/geo_preview_widget.cpp
     apps/desktop/chart_view_widget.cpp
     apps/desktop/editor.cpp
     apps/desktop/editor_refactoring_actions.cpp
@@ -267,6 +269,15 @@ set(quesail_desktop_library_sources
     apps/desktop/data_generator_pane.cpp
     apps/desktop/data_grid_model.cpp
     apps/desktop/data_pane.cpp
+    apps/desktop/data_pane_enhancements.cpp
+    apps/desktop/data_staging_drawer.cpp
+    apps/desktop/grid_column_freeze.cpp
+    apps/desktop/grid_selection_stats.cpp
+    apps/desktop/workspace_split_controller.cpp
+    apps/desktop/local_history_dialog.cpp
+    apps/desktop/editor_live_template_session.cpp
+    apps/desktop/fulltext_data_search_dialog.cpp
+    apps/desktop/main_window_wave2_tools.cpp
     apps/desktop/database_tools.cpp
     apps/desktop/db2_mqt_dialog.cpp
     apps/desktop/debug_controller.cpp

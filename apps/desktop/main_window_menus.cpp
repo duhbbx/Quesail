@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "main_window_wave2_tools.hpp"
 #include "ui_motion.hpp"
 using quesail::desktop::main_window_detail::connectionsDigest;
 
@@ -1476,10 +1477,9 @@ void MainWindow::setupMenus() {
         ->setObjectName("menuModernDbWorkbench");
     addIconAction(*tools, Icon::Key, "SSH 网络配置与隧道", this, [this] { openSshNetworkProfiles(); })
         ->setObjectName("menuSshNetworkProfiles");
-    addIconAction(*tools, Icon::Plug, "自定义 JDBC 与离线源", this, [this] { openCustomJdbcRegistry(); })
-        ->setObjectName("menuCustomJdbcRegistry");
-    addIconAction(*tools, Icon::Plug, "插件与扩展管理", this, [this] { openPluginManager(); })
-        ->setObjectName("menuPluginManager");
+    addIconAction(*tools, Icon::Plug, "自定义 JDBC 与离线源", this, [this] { openCustomJdbcRegistry(); })->setObjectName("menuCustomJdbcRegistry");
+    addIconAction(*tools, Icon::Plug, "插件与扩展管理", this, [this] { openPluginManager(); })->setObjectName("menuPluginManager");
+    quesail::ui::appendWave2ToolsMenuActions(tools, this);
     updateNodeActions();
     auto *modeling = addTopMenu("建模");
     auto *newModel = addIconAction(*modeling, Icon::NewQuery, "新建 ER 模型", this, &MainWindow::newErProject);

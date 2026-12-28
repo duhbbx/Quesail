@@ -1,0 +1,122 @@
+name: Sync Package Manager Manifests
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to sync (e.g. v0.66.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate and render manifests without uploading or pushing"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  render-and-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release tag and version
+        id: meta
+        env:
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${INPUT_TAG:-$EVENT_TAG}"
+          if [[ -z "$TAG" ]]; then
+            echo "Missing release tag" >&2
+            exit 1
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Download release checksums and source tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p artifacts
+          gh release download "$TAG" --pattern "SHA256SUMS.txt" --dir artifacts || true
+          gh release download "$TAG" --pattern "quesail-release-manifest.json" --dir artifacts || true
+          curl -fsSL "https://github.com/${{ github.repository }}/archive/refs/tags/${TAG}.tar.gz" -o "artifacts/${TAG}.tar.gz"
+
+      - name: Render and verify all package manager manifests
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          EXTRA_ARGS=()
+          if [[ "$DRY_RUN" == "true" ]]; then
+            EXTRA_ARGS+=(--dry-run)
+          fi
+          python3 scripts/generate-package-manifests.py \
+            --version "$VERSION" \
+            --tag "$TAG" \
+            --repo "${{ github.repository }}" \
+            --dir artifacts \
+            --source-tarball "artifacts/${TAG}.tar.gz" \
+            --targets all \
+            --output-dir dist/package-manifests \
+            --json-summary \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Attach manifests bundle to GitHub Release
+        if: ${{ inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          tar -czf "quesail-package-manifests-${TAG}.tar.gz" -C dist package-manifests
+          gh release upload "$TAG" "quesail-package-manifests-${TAG}.tar.gz" --clobber
+          echo "### Package Manager Manifests (${TAG})" >> "$GITHUB_STEP_SUMMARY"
+          echo "Generated and verified Homebrew Cask, Homebrew CLI Formula, Winget, Scoop, and Flatpak manifests." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Sync Homebrew Tap (when HOMEBREW_TAP_TOKEN is configured)
+        if: ${{ inputs.dry_run != true && env.HOMEBREW_TAP_TOKEN != '' }}
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'duhbbx/homebrew-tap' }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" tap-repo
+          mkdir -p tap-repo/Casks tap-repo/Formula
+          cp dist/package-manifests/homebrew/quesail.rb tap-repo/Casks/quesail.rb
+          cp dist/package-manifests/homebrew/quesail-cli.rb tap-repo/Formula/quesail-cli.rb
+          cd tap-repo
+          git config user.name "quesail-release-bot"
+          git config user.email "release-bot@quesail.app"
+          git add Casks/quesail.rb Formula/quesail-cli.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update quesail and quesail-cli to ${TAG}"
+            git push origin HEAD
+          fi
+
+      - name: Sync Scoop Bucket (when SCOOP_BUCKET_TOKEN is configured)
+        if: ${{ inputs.dry_run != true && env.SCOOP_BUCKET_TOKEN != '' }}
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+          SCOOP_BUCKET_REPO: ${{ vars.SCOOP_BUCKET_REPO || 'duhbbx/scoop-bucket' }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          git clone "https://x-access-token:${SCOOP_BUCKET_TOKEN}@github.com/${SCOOP_BUCKET_REPO}.git" scoop-repo
+          mkdir -p scoop-repo/bucket
+          cp dist/package-manifests/scoop/quesail.json scoop-repo/bucket/quesail.json
+          cd scoop-repo
+          git config user.name "quesail-release-bot"
+          git config user.email "release-bot@quesail.app"
+          git add bucket/quesail.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update quesail to ${TAG}"
+            git push origin HEAD
+          fi

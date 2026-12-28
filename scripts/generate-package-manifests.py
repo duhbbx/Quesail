@@ -14,10 +14,11 @@ from typing import Any
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 SEMVER_RE = re.compile(r"^(\d+\.\d+\.\d+)(?:-((?:beta|rc)\.\d+))?$")
 PLACEHOLDER_RE = re.compile(r"\{\{[A-Z0-9_]+\}\}")
-ALL_TARGETS = ("homebrew", "winget", "scoop", "flatpak")
+ALL_TARGETS = ("homebrew", "homebrew-cli", "winget", "scoop", "flatpak")
 
 TEMPLATE_REL_PATHS = {
     "homebrew": pathlib.Path("homebrew/quesail.rb.tmpl"),
+    "homebrew-cli": pathlib.Path("homebrew/quesail-cli.rb.tmpl"),
     "winget": pathlib.Path("winget/quesail.yaml.tmpl"),
     "scoop": pathlib.Path("scoop/quesail.json.tmpl"),
     "flatpak": pathlib.Path("flatpak/io.quesail.Quesail.yml.tmpl"),
@@ -25,6 +26,7 @@ TEMPLATE_REL_PATHS = {
 
 OUTPUT_REL_PATHS = {
     "homebrew": pathlib.Path("homebrew/quesail.rb"),
+    "homebrew-cli": pathlib.Path("homebrew/quesail-cli.rb"),
     "winget": pathlib.Path("winget/Quesail.Quesail.yaml"),
     "scoop": pathlib.Path("scoop/quesail.json"),
     "flatpak": pathlib.Path("flatpak/io.quesail.Quesail.yml"),
@@ -144,6 +146,14 @@ def validate_rendered_manifest(target: str, content: str) -> None:
             raise ManifestError("homebrew: missing 64-char sha256 digests for arm/intel")
         if 'app "Quesail.app"' not in content:
             raise ManifestError("homebrew: missing app stanza")
+    elif target == "homebrew-cli":
+        if "class QuesailCli < Formula" not in content:
+            raise ManifestError("homebrew-cli: missing Formula header")
+        sha_m = re.search(r'sha256\s+"([0-9a-f]{64})"', content)
+        if not sha_m:
+            raise ManifestError("homebrew-cli: missing 64-char lowercase sha256")
+        if 'bin.install "build/quesail-cli"' not in content:
+            raise ManifestError("homebrew-cli: missing quesail-cli install step")
     elif target == "winget":
         for key in (
             "PackageIdentifier: Quesail.Quesail",
@@ -250,7 +260,7 @@ def build_variables(
             "WIN_PORTABLE_EXTRACT_DIR": extract_dir,
         })
 
-    if "flatpak" in targets:
+    if "flatpak" in targets or "homebrew-cli" in targets:
         resolved_url = source_tarball_url or f"https://github.com/{repo}/archive/refs/tags/{variables['TAG']}.tar.gz"
         resolved_sha = source_sha256.lower().strip()
         if not resolved_sha:
@@ -264,7 +274,7 @@ def build_variables(
                     break
         if not SHA256_RE.fullmatch(resolved_sha):
             raise ManifestError(
-                "Flatpak manifest requires a valid 64-char --source-sha256 (or source archive checksum in SHA256SUMS.txt)"
+                "Flatpak / Homebrew-CLI manifest requires a valid 64-char --source-sha256 (or source archive checksum in SHA256SUMS.txt)"
             )
         variables.update({
             "SOURCE_TARBALL_URL": resolved_url,
@@ -368,8 +378,9 @@ def main() -> int:
     parser.add_argument("--source-sha256", default="", help="Source archive SHA-256 hex for Flatpak")
     parser.add_argument("--templates-dir", type=pathlib.Path, default=root / "deploy" / "packaging")
     parser.add_argument("--output-dir", type=pathlib.Path, default=root / "dist" / "package-manifests")
-    parser.add_argument("--targets", default="all", help="Comma-separated targets: homebrew,winget,scoop,flatpak or all")
+    parser.add_argument("--targets", default="all", help="Comma-separated targets: homebrew,homebrew-cli,winget,scoop,flatpak or all")
     parser.add_argument("--dry-run", action="store_true", help="Validate and render in memory without writing output files")
+    parser.add_argument("--sync-repo-packaging", action="store_true", help="Mirror generated manifests into packaging/ directory")
     parser.add_argument("--json-summary", action="store_true", help="Print machine-readable JSON summary")
     args = parser.parse_args()
 
@@ -393,6 +404,21 @@ def main() -> int:
     except ManifestError as exc:
         sys.stderr.write(f"Error: {exc}\n")
         return 1
+
+    if args.sync_repo_packaging and not args.dry_run:
+        pkg_dir = root / "packaging"
+        for target, meta in summary["targets"].items():
+            src = pathlib.Path(meta["output"])
+            rel = OUTPUT_REL_PATHS[target]
+            if target == "winget":
+                dst = pkg_dir / "winget" / "quesail.yaml"
+            elif target == "flatpak":
+                dst = pkg_dir / "flatpak" / "app.quesail.Database.yml"
+            else:
+                dst = pkg_dir / rel
+            if src.is_file():
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
 
     if args.json_summary:
         print(json.dumps(summary, indent=2, ensure_ascii=False))

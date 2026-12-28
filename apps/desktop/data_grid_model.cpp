@@ -94,3 +94,85 @@ void DataGridModel::setTypeColorCodingEnabled(bool enabled) {
 void DataPane::setTypeColorCodingEnabled(bool enabled) {
     model->setTypeColorCodingEnabled(enabled);
 }
+
+QVector<quesail::DataRowChange> DataGridModel::changesForRows(const QSet<int>& modelRows) const {
+    QVector<quesail::DataRowChange> out;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (modelRows.contains(i) && rows.at(i).state != quesail::DataRowState::Clean)
+            out.append(rows.at(i));
+    }
+    return out;
+}
+
+int DataGridModel::discardRows(const QSet<int>& modelRows) {
+    if (modelRows.isEmpty())
+        return 0;
+    QVector<int> insertedToRemove;
+    int reverted = 0;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (!modelRows.contains(i))
+            continue;
+        auto& row = rows[i];
+        if (row.state == quesail::DataRowState::Inserted) {
+            insertedToRemove.append(i);
+            ++reverted;
+        } else if (row.state == quesail::DataRowState::Modified || row.state == quesail::DataRowState::Deleted) {
+            row.state = quesail::DataRowState::Clean;
+            row.values = row.original;
+            row.touched.clear();
+            row.defaulted.clear();
+            emit dataChanged(index(i, 0), index(i, qMax(0, columnCount() - 1)));
+            ++reverted;
+        }
+    }
+    if (!insertedToRemove.isEmpty()) {
+        std::sort(insertedToRemove.begin(), insertedToRemove.end(), std::greater<int>());
+        for (int r : insertedToRemove) {
+            beginRemoveRows({}, r, r);
+            rows.removeAt(r);
+            endRemoveRows();
+        }
+    }
+    if (reverted > 0) {
+        if (!searchHighlightQuery_.isEmpty())
+            rebuildSearchMatches();
+        emit pendingChanged();
+    }
+    return reverted;
+}
+
+void DataGridModel::acceptCommittedSubset(const QSet<int>& committedModelRows) {
+    if (committedModelRows.isEmpty())
+        return;
+    QVector<int> deletedToRemove;
+    bool changed = false;
+    for (int i = 0; i < rows.size(); ++i) {
+        if (!committedModelRows.contains(i))
+            continue;
+        auto& row = rows[i];
+        if (row.state == quesail::DataRowState::Deleted) {
+            deletedToRemove.append(i);
+            changed = true;
+        } else if (row.state == quesail::DataRowState::Inserted || row.state == quesail::DataRowState::Modified) {
+            row.state = quesail::DataRowState::Clean;
+            row.original = row.values;
+            row.touched.clear();
+            row.defaulted.clear();
+            emit dataChanged(index(i, 0), index(i, qMax(0, columnCount() - 1)));
+            changed = true;
+        }
+    }
+    if (!deletedToRemove.isEmpty()) {
+        std::sort(deletedToRemove.begin(), deletedToRemove.end(), std::greater<int>());
+        for (int r : deletedToRemove) {
+            beginRemoveRows({}, r, r);
+            rows.removeAt(r);
+            endRemoveRows();
+        }
+    }
+    if (changed) {
+        if (!searchHighlightQuery_.isEmpty())
+            rebuildSearchMatches();
+        emit pendingChanged();
+    }
+}

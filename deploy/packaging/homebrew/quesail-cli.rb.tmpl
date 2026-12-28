@@ -1,0 +1,30 @@
+class QuesailCli < Formula
+  desc "Quesail standalone Agent CLI, MCP server, automation runner, and multi-dialect SQL compiler"
+  homepage "https://github.com/{{REPO}}"
+  url "{{SOURCE_TARBALL_URL}}"
+  sha256 "{{SOURCE_TARBALL_SHA256}}"
+  version "{{VERSION}}"
+  license "Apache-2.0"
+  head "https://github.com/{{REPO}}.git", branch: "main"
+
+  depends_on "cmake" => :build
+  depends_on "ninja" => :build
+  depends_on "qt"
+  depends_on "sqlite"
+
+  def install
+    system "cmake", "-S", ".", "-B", "build", "-G", "Ninja",
+           "-DBUILD_TESTING=OFF",
+           "-DQUESAIL_BUILD_TESTS=OFF",
+           "-DQUESAIL_WITH_JDBC=OFF",
+           *std_cmake_args
+    system "cmake", "--build", "build", "--target", "quesail-cli", "quesail-sql"
+    bin.install "build/quesail-cli"
+    bin.install "build/bin/quesail-sql" if File.exist?("build/bin/quesail-sql")
+    doc.install "LICENSE", "NOTICE"
+  end
+
+  test do
+    assert_match version.to_s, shell_output("#{bin}/quesail-cli --version")
+  end
+end

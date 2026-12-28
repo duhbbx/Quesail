@@ -1,10 +1,14 @@
 #include "query_pane.hpp"
 #include "data_pane.hpp"
+#include "grid_column_freeze.hpp"
+#include "grid_selection_stats.hpp"
+#include "read_only_guard_dialog.hpp"
 #include "result_diff_dialog.hpp"
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/result_filter.hpp"
 #include "theme_style.hpp"
+#include <QDateTime>
 #include <QAbstractButton>
 #include <QClipboard>
 #include <QEvent>
@@ -448,9 +452,10 @@ void QueryPane::pinPageResult(QueryResultPage *page) {
     const int sourceIdx = resultTabs->indexOf(page);
     const QString sourceTitle = sourceIdx >= 0 ? resultTabs->tabText(sourceIdx) : resultTabs->tabText(resultTabs->currentIndex());
     const int insertAt = resultTabs->indexOf(messages);
+    const QString stamp = QDateTime::currentDateTime().toString(QStringLiteral("HH:mm:ss"));
     const int tabIndex = resultTabs->insertTab(insertAt >= 0 ? insertAt : resultTabs->count(),
                                              pinnedPage,
-                                             quesail::trText(QStringLiteral("固定 · %1")).arg(sourceTitle));
+                                             quesail::trText(QStringLiteral("固定 · %1 (%2)")).arg(sourceTitle, stamp));
     pinnedResultTabs_.append(pinnedPage);
     updateResultSqlOriginBar(pinnedPage);
     updateResultTabToolTip(pinnedPage);
@@ -877,5 +882,27 @@ void QueryPane::stepResultSearchMatch(int delta, QueryResultPage *page) {
         grid->setCurrentIndex(idx);
         grid->scrollTo(idx, QAbstractItemView::PositionAtCenter);
     }
+}
+
+void QueryPane::hookGridSelection(QTableView *grid) {
+    if (!grid || !grid->selectionModel())
+        return;
+    quesail::ui::ensureGridColumnFreeze(grid);
+    quesail::ui::installSmartCellHoverPreview(grid);
+    if (auto *page = pageForGrid(grid); page && page->selectionSummary)
+        quesail::ui::installSelectionStatsCopyMenu(grid, page->selectionSummary, 50000);
+    auto *sel = grid->selectionModel();
+    if (!sel || sel->property("_quesailSelectionHooked").toBool())
+        return;
+    sel->setProperty("_quesailSelectionHooked", true);
+    quesail::ui::bindReadOnlyGridGuardForQueryPane(grid, this);
+    connect(sel, &QItemSelectionModel::selectionChanged, this,
+            [this, g = QPointer<QTableView>(grid)](const QItemSelection &, const QItemSelection &) {
+                if (g) updateSelectionInspector(g);
+            });
+    connect(sel, &QItemSelectionModel::currentChanged, this,
+            [this, g = QPointer<QTableView>(grid)](const QModelIndex &, const QModelIndex &) {
+                if (g) updateSelectionInspector(g);
+            });
 }
 

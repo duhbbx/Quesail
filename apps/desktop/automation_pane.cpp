@@ -213,6 +213,12 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     headerLayout->addWidget(newButton_);
     headerLayout->addWidget(loadButton_);
     headerLayout->addWidget(saveButton_);
+    validateButton_ = new quesail::ui::Button(QStringLiteral("预检验证"), QStringLiteral("automationValidate"),
+                                              quesail::ui::QuickActionIcon::Check, headerCard_);
+    cliButton_ = new quesail::ui::Button(QStringLiteral("CLI / CI 编排"), QStringLiteral("automationCliGuide"),
+                                         quesail::ui::QuickActionIcon::Terminal, headerCard_);
+    headerLayout->addWidget(validateButton_);
+    headerLayout->addWidget(cliButton_);
     headerLayout->addWidget(runButton_);
     headerLayout->addWidget(stopButton_);
     rootLayout->addWidget(headerCard_);
@@ -301,6 +307,8 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
                              static_cast<int>(quesail::AutomationStepKind::DataTransfer));
     stepKindSelect_->addItem(quesail::automationStepKindLabel(quesail::AutomationStepKind::ExportQueryResult),
                              static_cast<int>(quesail::AutomationStepKind::ExportQueryResult));
+    stepKindSelect_->addItem(quesail::automationStepKindLabel(quesail::AutomationStepKind::WebhookNotify),
+                             static_cast<int>(quesail::AutomationStepKind::WebhookNotify));
 
     sourceConnSelect_ = new quesail::ui::Select(editorCard_);
     targetConnSelect_ = new quesail::ui::Select(editorCard_);
@@ -345,6 +353,23 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     sqlLabel_ = new QLabel(QStringLiteral("SQL / 路径"), editorCard_);
     exportPathLabel_ = new QLabel(QStringLiteral("输出文件"), editorCard_);
     exportFormatLabel_ = new QLabel(QStringLiteral("导出格式"), editorCard_);
+    webhookUrlLabel_ = new QLabel(QStringLiteral("Webhook URL"), editorCard_);
+
+    runConditionSelect_ = new quesail::ui::Select(editorCard_);
+    runConditionSelect_->setObjectName(QStringLiteral("automationStepCondition"));
+    runConditionSelect_->addItem(quesail::automationStepConditionLabel(quesail::AutomationStepCondition::OnSuccess),
+                                 static_cast<int>(quesail::AutomationStepCondition::OnSuccess));
+    runConditionSelect_->addItem(quesail::automationStepConditionLabel(quesail::AutomationStepCondition::OnFailure),
+                                 static_cast<int>(quesail::AutomationStepCondition::OnFailure));
+    runConditionSelect_->addItem(quesail::automationStepConditionLabel(quesail::AutomationStepCondition::Always),
+                                 static_cast<int>(quesail::AutomationStepCondition::Always));
+
+    dependsOnSelect_ = new quesail::ui::Select(editorCard_);
+    dependsOnSelect_->setObjectName(QStringLiteral("automationStepDependsOn"));
+
+    webhookUrlInput_ = new quesail::ui::TextInput(editorCard_);
+    webhookUrlInput_->setObjectName(QStringLiteral("automationWebhookUrl"));
+    webhookUrlInput_->setPlaceholderText(QStringLiteral("https://example.com/hook"));
 
     grid->addWidget(new QLabel(QStringLiteral("步骤名称"), editorCard_), 0, 0);
     grid->addWidget(stepNameInput_, 0, 1);
@@ -365,6 +390,12 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     grid->addWidget(tableNameInput_, 3, 1);
     grid->addWidget(new QLabel(QStringLiteral("失败重试次数"), editorCard_), 3, 2);
     grid->addWidget(maxRetriesInput_, 3, 3);
+    grid->addWidget(new QLabel(QStringLiteral("执行条件"), editorCard_), 7, 0);
+    grid->addWidget(runConditionSelect_, 7, 1);
+    grid->addWidget(new QLabel(QStringLiteral("依赖步骤"), editorCard_), 7, 2);
+    grid->addWidget(dependsOnSelect_, 7, 3);
+    grid->addWidget(webhookUrlLabel_, 8, 0);
+    grid->addWidget(webhookUrlInput_, 8, 1, 1, 3);
 
     auto *sqlHeaderCol = new QVBoxLayout();
     sqlHeaderCol->setSpacing(4);
@@ -446,6 +477,8 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     connect(saveButton_, &QToolButton::clicked, this, &AutomationPane::savePipelineToFile);
     connect(runButton_, &QPushButton::clicked, this, &AutomationPane::startRun);
     connect(stopButton_, &QToolButton::clicked, this, &AutomationPane::stopRun);
+    connect(validateButton_, &QToolButton::clicked, this, &AutomationPane::validatePipeline);
+    connect(cliButton_, &QToolButton::clicked, this, &AutomationPane::showCliOrchestrationDialog);
 
     connect(addStepButton_, &QToolButton::clicked, this, &AutomationPane::addStep);
     connect(removeStepButton_, &QToolButton::clicked, this, &AutomationPane::removeSelectedStep);
@@ -478,6 +511,9 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     connect(exportFormatSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindEditorUpdate);
     connect(failOnDriftCheck_, &QCheckBox::toggled, this, bindEditorUpdate);
     connect(maxRetriesInput_, QOverload<int>::of(&QSpinBox::valueChanged), this, bindEditorUpdate);
+    connect(runConditionSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindEditorUpdate);
+    connect(dependsOnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, bindEditorUpdate);
+    connect(webhookUrlInput_, &QLineEdit::textChanged, this, bindEditorUpdate);
 
     connect(browseSqlButton_, &QToolButton::clicked, this, &AutomationPane::chooseSqlFile);
     connect(browseExportButton_, &QToolButton::clicked, this, &AutomationPane::chooseExportFile);
@@ -717,6 +753,19 @@ void AutomationPane::loadStepIntoEditor(int row) {
     QSignalBlocker b11(exportFormatSelect_);
     QSignalBlocker b12(failOnDriftCheck_);
     QSignalBlocker b13(maxRetriesInput_);
+    QSignalBlocker b14(runConditionSelect_);
+    QSignalBlocker b15(dependsOnSelect_);
+    QSignalBlocker b16(webhookUrlInput_);
+
+    dependsOnSelect_->clear();
+    dependsOnSelect_->addItem(quesail::trText(QStringLiteral("无（按顺序）")), QString{});
+    for (int i = 0; i < activeRow_; ++i) {
+        const auto &prev = pipeline_.steps.at(i);
+        if (!prev.id.trimmed().isEmpty()) {
+            const QString label = prev.name.trimmed().isEmpty() ? prev.id : prev.name.trimmed();
+            dependsOnSelect_->addItem(label, prev.id);
+        }
+    }
 
     if (!hasRow) {
         stepEnabledCheck_->setChecked(false);
@@ -726,6 +775,7 @@ void AutomationPane::loadStepIntoEditor(int row) {
         tableNameInput_->clear();
         sqlInput_->clear();
         exportPathInput_->clear();
+        webhookUrlInput_->clear();
         failOnDriftCheck_->setChecked(false);
         maxRetriesInput_->setValue(0);
         loadingEditor_ = false;
@@ -749,6 +799,12 @@ void AutomationPane::loadStepIntoEditor(int row) {
     tableNameInput_->setText(step.tableName);
     sqlInput_->setPlainText(step.sqlOrPath);
     exportPathInput_->setText(step.exportPath);
+    webhookUrlInput_->setText(step.webhookUrl);
+    const int condIdx = runConditionSelect_->findData(static_cast<int>(step.runCondition));
+    if (condIdx >= 0)
+        runConditionSelect_->setCurrentIndex(condIdx);
+    const int depIdx = dependsOnSelect_->findData(step.dependsOnStepId);
+    dependsOnSelect_->setCurrentIndex(depIdx >= 0 ? depIdx : 0);
 
     const int fmtIdx = exportFormatSelect_->findData(static_cast<int>(step.exportFormat));
     if (fmtIdx >= 0)
@@ -781,6 +837,9 @@ void AutomationPane::saveEditorToStep() {
     step.exportFormat = static_cast<quesail::ResultExportFormat>(exportFormatSelect_->currentData().toInt());
     step.failOnDrift = failOnDriftCheck_->isChecked();
     step.maxRetries = maxRetriesInput_->value();
+    step.runCondition = static_cast<quesail::AutomationStepCondition>(runConditionSelect_->currentData().toInt());
+    step.dependsOnStepId = dependsOnSelect_->currentData().toString();
+    step.webhookUrl = webhookUrlInput_->text().trimmed();
 
     stepModel_->notifyRowUpdated(activeRow_);
 }
@@ -797,10 +856,14 @@ void AutomationPane::updateEditorVisibilityForKind() {
                              kindVal == quesail::AutomationStepKind::DataTransfer ||
                              kindVal == quesail::AutomationStepKind::ExportQueryResult);
     const bool needsSql = (kindVal == quesail::AutomationStepKind::RunSqlScript ||
-                           kindVal == quesail::AutomationStepKind::ExportQueryResult);
+                           kindVal == quesail::AutomationStepKind::ExportQueryResult ||
+                           kindVal == quesail::AutomationStepKind::WebhookNotify);
     const bool needsExport = (kindVal == quesail::AutomationStepKind::ExportQueryResult);
+    const bool needsWebhook = (kindVal == quesail::AutomationStepKind::WebhookNotify);
     const bool needsDrift = (kindVal == quesail::AutomationStepKind::SchemaCompareCheck ||
                              kindVal == quesail::AutomationStepKind::DataCompareCheck);
+    if (webhookUrlLabel_) webhookUrlLabel_->setVisible(needsWebhook);
+    if (webhookUrlInput_) webhookUrlInput_->setVisible(needsWebhook);
 
     targetConnLabel_->setVisible(needsTarget);
     targetConnSelect_->setVisible(needsTarget);
@@ -948,6 +1011,84 @@ void AutomationPane::stopRun() {
     statusBadge_->setText(QStringLiteral("停止中"));
     statusLabel_->setText(QStringLiteral("正在停止当前步骤"));
     stopButton_->setEnabled(false);
+}
+
+void AutomationPane::validatePipeline() {
+    saveEditorToStep();
+    const auto conns = fetchConnections();
+    auto resolver = [&conns](const QString &id, quesail::ConnectionProfile &out) -> bool {
+        for (int i = 0; i < conns.size(); ++i) {
+            if (conns.at(i).id == id || conns.at(i).name == id) { out = conns.at(i); return true; }
+        }
+        return false;
+    };
+    const auto val = quesail::validateAutomationPipeline(pipeline_, resolver);
+    QStringList lines;
+    if (val.valid) {
+        lines << quesail::trText(QStringLiteral("# 流水线预检通过"));
+        const auto dry = quesail::runAutomationPipelineWithOptions(pipeline_, resolver, {}, true);
+        lines << QString() << quesail::formatAutomationReportMarkdown(dry);
+        statusLabel_->setText(quesail::trText(QStringLiteral("预检通过（%1 个问题/提示）")).arg(val.issues.size()));
+    } else {
+        lines << quesail::trText(QStringLiteral("# 流水线预检失败"));
+        statusLabel_->setText(quesail::trText(QStringLiteral("预检发现 %1 项问题")).arg(val.issues.size()));
+    }
+    for (int i = 0; i < val.issues.size(); ++i) {
+        const auto &iss = val.issues.at(i);
+        lines << quesail::trText(QStringLiteral("- [%1] %2: %3"))
+                     .arg(iss.isError ? QStringLiteral("ERROR") : QStringLiteral("WARN"),
+                          iss.stepId, iss.message);
+    }
+    reportPreview_->setPlainText(lines.join(QLatin1Char('\n')));
+}
+
+void AutomationPane::showCliOrchestrationDialog() {
+    saveEditorToStep();
+    quesail::ui::Dialog dlg(this);
+    dlg.setWindowTitle(quesail::trText(QStringLiteral("CLI / CI 统一编排")));
+    dlg.resize(720, 480);
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setContentsMargins(12, 12, 12, 12);
+    lay->setSpacing(8);
+
+    const QString cliCmd = quesail::buildAutomationCliCommand(QStringLiteral("pipeline.json"), pipeline_, true);
+    const QString ghaYaml = quesail::buildAutomationGithubActionsYaml(QStringLiteral("pipeline.json"), pipeline_);
+
+    lay->addWidget(new QLabel(quesail::trText(QStringLiteral("quesail-cli 命令行（先保存流水线 JSON 后直接运行）：")), &dlg));
+    auto *cliEdit = new QPlainTextEdit(cliCmd, &dlg);
+    cliEdit->setReadOnly(true);
+    cliEdit->setMaximumHeight(68);
+    cliEdit->setProperty("i18nSkip", true);
+    lay->addWidget(cliEdit);
+    auto *copyCliBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("复制 CLI 命令")),
+                                               QStringLiteral("copyAutomationCli"),
+                                               quesail::ui::QuickActionIcon::Copy, &dlg);
+    lay->addWidget(copyCliBtn, 0, Qt::AlignLeft);
+
+    lay->addWidget(new QLabel(quesail::trText(QStringLiteral("GitHub Actions 工作流 YAML（支持定时 Cron 与 Step Summary）：")), &dlg));
+    auto *yamlEdit = new QPlainTextEdit(ghaYaml, &dlg);
+    yamlEdit->setReadOnly(true);
+    yamlEdit->setProperty("i18nSkip", true);
+    lay->addWidget(yamlEdit, 1);
+
+    auto *footer = new QHBoxLayout;
+    auto *copyYamlBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("复制 YAML")),
+                                                QStringLiteral("copyAutomationYaml"),
+                                                quesail::ui::QuickActionIcon::Copy, &dlg);
+    auto *closeBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("关闭")), &dlg);
+    footer->addWidget(copyYamlBtn);
+    footer->addStretch(1);
+    footer->addWidget(closeBtn);
+    lay->addLayout(footer);
+
+    connect(copyCliBtn, &QToolButton::clicked, &dlg, [cliCmd] {
+        if (auto *cb = QGuiApplication::clipboard()) cb->setText(cliCmd);
+    });
+    connect(copyYamlBtn, &QToolButton::clicked, &dlg, [ghaYaml] {
+        if (auto *cb = QGuiApplication::clipboard()) cb->setText(ghaYaml);
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    dlg.exec();
 }
 
 void AutomationPane::copyReport() {

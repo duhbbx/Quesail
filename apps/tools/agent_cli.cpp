@@ -19,6 +19,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
+#include <QSaveFile>
 #include <algorithm>
 #include <stdexcept>
 
@@ -176,6 +177,11 @@ int runAgentCliMain(int argc, char **argv) {
     parser.addOption({"provider", "Provider for ask (api, codex, claude).", "provider", "api"});
     parser.addOption({"executable", "Override the local Codex or Claude Code executable.", "path"});
     parser.addOption({"file", "Read SQL, structured select JSON, or a prompt from this file.", "path"});
+    parser.addOption({"var", "Variable override (key=value) for pipeline execution (repeatable).", "kv"});
+    parser.addOption({"validate", "Validate a pipeline definition without executing it."});
+    parser.addOption({"dry-run", "Simulate a pipeline run without database writes or webhooks."});
+    parser.addOption({"report-out", "Write pipeline execution report (markdown/json) to this file.", "path"});
+    parser.addOption({"export-gha", "Print a GitHub Actions YAML workflow for the pipeline."});
     parser.addOption({"dialect", "SQL dialect to include with ask.", "name"});
     parser.addOption({"port", "Loopback HTTP MCP port (0 chooses a free port).", "port", "5225"});
     parser.addOption({"transport", "MCP configuration transport (stdio or http).", "transport", "stdio"});
@@ -250,6 +256,20 @@ int runAgentCliMain(int argc, char **argv) {
             QString err;
             if (!loadAutomationPipelineFile(pipelinePath, pipeline, &err))
                 return fail("PIPELINE_LOAD_FAILED", err);
+            QMap<QString, QString> varOverrides;
+            const QStringList rawVars = parser.values("var");
+            for (int vi = 0; vi < rawVars.size(); ++vi) {
+                const QString &entry = rawVars.at(vi);
+                const int eq = entry.indexOf(QLatin1Char('='));
+                if (eq > 0)
+                    varOverrides.insert(entry.left(eq).trimmed(), entry.mid(eq + 1));
+            }
+            if (parser.isSet("export-gha")) {
+                const QByteArray yaml = buildAutomationGithubActionsYaml(pipelinePath, pipeline).toUtf8();
+                std::fwrite(yaml.constData(), 1, size_t(yaml.size()), stdout);
+                std::fflush(stdout);
+                return 0;
+            }
             QVector<ConnectionProfile> storedProfiles;
             try {
                 storedProfiles = ProfileStore(workspace).loadWorkspace().connections;
@@ -265,10 +285,29 @@ int runAgentCliMain(int argc, char **argv) {
                 }
                 return false;
             };
-            const auto report = runAutomationPipeline(pipeline, resolver);
+            if (parser.isSet("validate")) {
+                const auto val = validateAutomationPipeline(pipeline, resolver);
+                QJsonArray issuesJson;
+                for (int ii = 0; ii < val.issues.size(); ++ii) {
+                    const auto &iss = val.issues.at(ii);
+                    issuesJson.append(QJsonObject{
+                        {"severity", iss.isError ? QStringLiteral("error") : QStringLiteral("warning")},
+                        {"stepId", iss.stepId},
+                        {"message", iss.message}
+                    });
+                }
+                writeAgentJson(val.valid ? stdout : stderr, QJsonObject{
+                    {"valid", val.valid},
+                    {"issues", issuesJson}
+                });
+                return val.valid ? 0 : 1;
+            }
+            const bool dryRun = parser.isSet("dry-run");
+            const auto report = runAutomationPipelineWithOptions(pipeline, resolver, varOverrides, dryRun);
+            QByteArray renderedBytes;
             if (parser.value("format") == "markdown") {
-                const auto md = formatAutomationReportMarkdown(report).toUtf8();
-                std::fwrite(md.constData(), 1, size_t(md.size()), stdout);
+                renderedBytes = formatAutomationReportMarkdown(report).toUtf8();
+                std::fwrite(renderedBytes.constData(), 1, size_t(renderedBytes.size()), stdout);
                 std::fflush(stdout);
             } else {
                 QJsonArray stepsJson;
@@ -280,14 +319,25 @@ int runAgentCliMain(int argc, char **argv) {
                         {"summary", sr.summary}, {"error", sr.error}
                     });
                 }
-                writeAgentJson(report.success ? stdout : stderr, QJsonObject{
+                const QJsonObject outObj{
                     {"pipelineName", report.pipelineName},
+                    {"dryRun", dryRun},
                     {"success", report.success},
                     {"cancelled", report.cancelled},
                     {"totalElapsedMs", report.totalElapsedMs},
                     {"error", report.error},
                     {"steps", stepsJson}
-                });
+                };
+                renderedBytes = QJsonDocument(outObj).toJson(QJsonDocument::Indented);
+                writeAgentJson(report.success ? stdout : stderr, outObj);
+            }
+            const QString reportOut = parser.value("report-out").trimmed();
+            if (!reportOut.isEmpty()) {
+                QSaveFile rf(reportOut);
+                if (rf.open(QIODevice::WriteOnly)) {
+                    rf.write(renderedBytes);
+                    rf.commit();
+                }
             }
             return report.success ? 0 : 1;
         }

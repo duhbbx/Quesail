@@ -59,6 +59,9 @@ public:
     void discard();
     int pendingCount()const;
     QVector<quesail::DataRowChange> changes()const;
+    QVector<quesail::DataRowChange> changesForRows(const QSet<int>& modelRows) const;
+    int discardRows(const QSet<int>& modelRows);
+    void acceptCommittedSubset(const QSet<int>& committedModelRows);
     bool requiresServerRefreshAfterCommit() const;
     void acceptCommittedChanges(QVector<int>& sourceRows, int baseRowCountBeforeApply);
     void applyCommittedChangesToResult(quesail::QueryResult& base, const QVector<int>& sourceRows) const;
@@ -160,6 +163,7 @@ private:
 class DataPane final : public WorkspacePane {
     Q_OBJECT
     friend class WorkbenchRegressionTest;
+    friend class DataPaneEnhancements;
 public:
     struct FilterHistoryEntry {
         QString column;

@@ -6,6 +6,7 @@
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/olap_workbench.hpp"
 #include "data_pane.hpp"
+#include "data_pane_enhancements.hpp"
 #include "data_pane_partition_bar.hpp"
 #include "partition_ops_dialog.hpp"
 #include "data_pane_json_view.hpp"
@@ -1916,6 +1917,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     if (resultTools) nav->insertWidget(nav->count() - 1, resultTools);
     connect(columns_, &QToolButton::clicked, this, [this] { quesail::ui::editResultColumns(*grid); });
     connect(columnJump_, &QToolButton::clicked, this, [this] { quesail::ui::jumpToResultColumn(*grid); });
+    DataPaneEnhancements::attach(this, static_cast<QVBoxLayout*>(layout), nav, surfaceSpec.hideWriteButtons);
     connect(model,&DataGridModel::pendingChanged,this,[this]{updateActions();emit tabTitleChanged(tabTitle());});
     connect(grid->selectionModel(),&QItemSelectionModel::currentChanged,this,[this](const QModelIndex& current, const QModelIndex&){
         const auto [r0, r1] = quesail::ui::visibleRowBounds(grid);
@@ -2455,12 +2457,10 @@ void DataPane::refreshAutomatically() {
 }
 
 void DataPane::commitChanges() {
-    if (service_.busy() || blocked)
-        return;
-    finishCellEditing();
-    QApplication::sendPostedEvents();
-    if (!dirty())
-        return;
+    if (service_.busy() || blocked) return;
+    finishCellEditing(); QApplication::sendPostedEvents();
+    if (!dirty()) return;
+    if (auto* enh = DataPaneEnhancements::forPane(this); enh && enh->interceptCommitClick()) return;
     const auto profile = targetProfile();
     const auto id = QUuid::createUuid().toString(QUuid::Id128);
     if (profile && service_.commitData(*profile, model->schema, model->changes(), id))
@@ -2581,10 +2581,8 @@ QString DataPane::applyCommitResult(const quesail::DataCommitResult &result) {
         return detail;
     }
 
-    model->discard();
-    blocked = true;
-    updateActions();
-    prepareFirstPage();
+    if (auto* enh = DataPaneEnhancements::forPane(this); enh && enh->handleCommitSucceeded()) { updateActions(); return quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3")).arg(result.inserted).arg(result.updated).arg(result.deleted); }
+    model->discard(); blocked = true; updateActions(); prepareFirstPage();
     return quesail::trText(QString("已提交：新增 %1、修改 %2、删除 %3"))
         .arg(result.inserted).arg(result.updated).arg(result.deleted);
 }
@@ -2746,6 +2744,7 @@ void DataPane::showColumnSortMenu(const QPoint& pos) {
         });
         resetColAct->setEnabled(!quesail::ui::loadSavedGridColumnOrder(colOrderKey).isEmpty());
     }
+    if (auto* enh = DataPaneEnhancements::forPane(this)) enh->appendHeaderMenuActions(menu, column);
     menu.execAt(header->viewport()->mapToGlobal(pos), header);
 }
 

@@ -1,4 +1,5 @@
 #include "cell_inspector_drawer.hpp"
+#include "cell_inspector_smart_tabs.hpp"
 #include "quesail/i18n.hpp"
 #include "components.hpp"
 #include "search_highlights.hpp"
@@ -469,6 +470,9 @@ CellInspectorDrawer::CellInspectorDrawer(QWidget *parent) : QWidget(parent) {
     hexTabIndex_ = tabs_->addTab(hexViewer_, QStringLiteral("Hex 视图"));
     tabs_->setTabVisible(hexTabIndex_, false);
 
+    // Tab 6 & 7: 智能解析（时间戳 / JWT / Base64）与地理图形（GeoJSON / WKT）
+    smartTabs_ = new CellInspectorSmartTabs(tabs_, this);
+
     // Connections
     connect(filterInput_, &QLineEdit::textChanged, this, [this](const QString &text) {
         filterModel_->setFilterFixedString(text);
@@ -645,6 +649,8 @@ void CellInspectorDrawer::clear() {
         hexViewer_->clear();
     if (hexTabIndex_ >= 0)
         tabs_->setTabVisible(hexTabIndex_, false);
+    if (smartTabs_)
+        smartTabs_->clear();
 
     copyFieldButton_->setEnabled(false);
     copyValueButton_->setEnabled(false);
@@ -810,6 +816,8 @@ void CellInspectorDrawer::showColumnInspection(int columnIndex) {
     }
 
     updateJsonTree(val, duckDbNestedBadge);
+    if (smartTabs_)
+        smartTabs_->updateForValue(val, hint);
     if (hasJsonTree_ && !duckDbNestedBadge.isEmpty() && !hasHexPreview_ && !hasHtmlPreview_ && jsonTabIndex_ >= 0)
         tabs_->setCurrentIndex(jsonTabIndex_);
 }
@@ -870,6 +878,14 @@ bool CellInspectorDrawer::hasHtmlPreview() const {
 
 bool CellInspectorDrawer::hasHexPreview() const {
     return hasHexPreview_;
+}
+
+bool CellInspectorDrawer::hasSmartDecode() const {
+    return smartTabs_ && smartTabs_->hasSmartDecode();
+}
+
+bool CellInspectorDrawer::hasGeoPreview() const {
+    return smartTabs_ && smartTabs_->hasGeoPreview();
 }
 
 void CellInspectorDrawer::applyStructuredFormatSelection(StructuredCodeFormat format, bool reformatText) {

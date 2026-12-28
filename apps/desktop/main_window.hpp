@@ -93,8 +93,11 @@ class MemoryMonitorDialog;
 struct WorkspaceMemorySnapshot;
 class QEvent;
 namespace quesail::desktop { class SqlWorkspaceCoordinator; }
+class MainWindow;
+namespace quesail::ui { void openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &); }
 class MainWindow final : public QMainWindow {
     Q_OBJECT
+    friend void quesail::ui::openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &);
     friend class UiTest;
     friend class DesktopTrack1SecurityTest;
     friend class ThemeSystemTest;
