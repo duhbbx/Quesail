@@ -8,6 +8,8 @@
 #include "grid_fk_peek.hpp"
 #include "grid_selection_stats.hpp"
 #include "result_pivot_dialog.hpp"
+#include "result_profile_host.hpp"
+#include "result_profile_widget.hpp"
 #include "ui_motion.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
@@ -119,6 +121,141 @@ DataPaneEnhancements::DataPaneEnhancements(DataPane *pane,
             pane_->model->exportResult(),
             pane_->tableNode().name,
             pane_->tableNode().name);
+    });
+
+    // 1d. Generic Data Profiling button in footer
+    profileBtn_ = new quesail::ui::Button(
+        quesail::trText(QStringLiteral("数据剖析")),
+        QStringLiteral("dataProfileBtn"),
+        quesail::ui::QuickActionIcon::Dashboard,
+        pane_);
+    profileBtn_->setCheckable(true);
+    profileBtn_->setToolTip(quesail::trText(QStringLiteral("分析当前表数据各字段的填充率、基数、值分布、异常值与服务端精确统计")));
+    footerLayout->insertWidget(qMax(0, footerLayout->count() - 1), profileBtn_);
+    connect(profileBtn_, &QToolButton::toggled, this, [this](bool checked) {
+        if (!pane_ || !pane_->bodySplitter_)
+            return;
+        if (checked) {
+            if (!profileWidget_) {
+                quesail::ui::ResultProfileWidget::Config cfg;
+                cfg.title = pane_->tableNode().name;
+                cfg.supportsFullCacheScope = false;
+                cfg.allowHeaderMiniBarToggle = true;
+                cfg.showLayoutToggle = true;
+                cfg.showCloseButton = true;
+                cfg.dataProvider = [this](quesail::ui::ResultProfileWidget::ScopeMode) {
+                    return pane_ && pane_->model ? pane_->model->exportResult() : quesail::QueryResult{};
+                };
+                cfg.serverTargetProvider = [this]() -> std::optional<quesail::ServerProfileTarget> {
+                    if (!pane_ || !pane_->model || !quesail::supportsServerSideDatasetProfiling(pane_->driver_))
+                        return std::nullopt;
+                    const auto node = pane_->tableNode();
+                    if (node.name.isEmpty())
+                        return std::nullopt;
+                    quesail::ServerProfileTarget t;
+                    t.driver = pane_->driver_;
+                    t.database = node.database.isEmpty() ? pane_->database : node.database;
+                    t.schema = node.schema;
+                    t.tableName = node.name;
+                    for (const auto &col : pane_->model->schema.columns) {
+                        t.columns.push_back(col.name);
+                        t.columnTypes.push_back(col.type);
+                    }
+                    const QString previewSql = pane_->buildPreviewSelectSql();
+                    const int whereIdx = previewSql.indexOf(QStringLiteral(" WHERE "), 0, Qt::CaseInsensitive);
+                    if (whereIdx >= 0) {
+                        QString w = previewSql.mid(whereIdx + 7);
+                        const int cutOrder = w.indexOf(QStringLiteral(" ORDER BY "), 0, Qt::CaseInsensitive);
+                        if (cutOrder >= 0) w = w.left(cutOrder);
+                        const int cutLimit = w.indexOf(QStringLiteral(" LIMIT "), 0, Qt::CaseInsensitive);
+                        if (cutLimit >= 0) w = w.left(cutLimit);
+                        const int cutFetch = w.indexOf(QStringLiteral(" FETCH "), 0, Qt::CaseInsensitive);
+                        if (cutFetch >= 0) w = w.left(cutFetch);
+                        while (w.endsWith(QLatin1Char(';')) || w.endsWith(QLatin1Char(' '))) w.chop(1);
+                        t.whereClause = w.trimmed();
+                    }
+                    return t.columns.isEmpty() ? std::nullopt : std::optional<quesail::ServerProfileTarget>(t);
+                };
+                cfg.profileProvider = [this]() -> std::optional<quesail::ConnectionProfile> {
+                    return pane_ ? pane_->targetProfile() : std::nullopt;
+                };
+                cfg.onFilterColumn = [this](int col, ResultModel::FilterOperator op, const QString &val) {
+                    if (!pane_ || !pane_->model || col < 0 || col >= int(pane_->model->schema.columns.size()))
+                        return;
+                    if (op == ResultModel::FilterOperator::IsNull) {
+                        pane_->applyInitialFilter(pane_->model->schema.columns.at(col).name, quesail::DataFilter::IsNull, {});
+                        pane_->requestRefresh();
+                    } else {
+                        pane_->linkColumnToFilterBar(col, val);
+                    }
+                };
+                cfg.onLocateColumn = [this](int col) {
+                    if (!pane_ || !pane_->grid || !pane_->model || col < 0 || col >= pane_->model->columnCount())
+                        return;
+                    pane_->grid->setVisible(true);
+                    const QModelIndex idx = pane_->model->index(qMax(0, pane_->grid->currentIndex().row()), col);
+                    if (idx.isValid()) {
+                        pane_->grid->setCurrentIndex(idx);
+                        pane_->grid->scrollTo(idx, QAbstractItemView::PositionAtCenter);
+                    }
+                };
+                cfg.onOpenSql = [this](const QString &sql) {
+                    if (pane_) emit pane_->newTableQueryRequested(sql);
+                };
+                cfg.onReportReady = [this](const quesail::DatasetProfileReport &rep) {
+                    if (!pane_ || !pane_->grid)
+                        return;
+                    if (profileWidget_ && profileWidget_->isHeaderMiniBarEnabled())
+                        quesail::ui::setGridHeaderMiniProfiles(pane_->grid, quesail::ui::buildHeaderMiniProfiles(rep));
+                    else
+                        quesail::ui::clearGridHeaderMiniProfiles(pane_->grid);
+                };
+                cfg.onHeaderMiniBarToggled = [this](bool enabled) {
+                    if (!pane_ || !pane_->grid)
+                        return;
+                    if (!enabled)
+                        quesail::ui::clearGridHeaderMiniProfiles(pane_->grid);
+                    else if (profileWidget_ && !profileWidget_->currentReport().columns.isEmpty())
+                        quesail::ui::setGridHeaderMiniProfiles(pane_->grid, quesail::ui::buildHeaderMiniProfiles(profileWidget_->currentReport()));
+                };
+                profileWidget_ = new quesail::ui::ResultProfileWidget(std::move(cfg), pane_->bodySplitter_);
+                profileWidget_->setObjectName(QStringLiteral("dataPaneProfileWidget"));
+                profileWidget_->hide();
+                pane_->bodySplitter_->addWidget(profileWidget_);
+                pane_->bodySplitter_->setStretchFactor(pane_->bodySplitter_->indexOf(profileWidget_), 1);
+                connect(profileWidget_, &quesail::ui::ResultProfileWidget::splitModeToggled, this, [this](bool sideBySide) {
+                    if (pane_ && pane_->grid)
+                        pane_->grid->setVisible(sideBySide);
+                });
+                connect(profileWidget_, &quesail::ui::ResultProfileWidget::closeRequested, this, [this] {
+                    if (profileBtn_)
+                        profileBtn_->setChecked(false);
+                });
+                connect(pane_->model, &QAbstractItemModel::modelReset, this, [this] {
+                    if (profileWidget_)
+                        profileWidget_->markStale();
+                });
+            }
+            profileWidget_->show();
+            const int totalW = qMax(400, pane_->bodySplitter_->width());
+            const int idx = pane_->bodySplitter_->indexOf(profileWidget_);
+            if (idx > 0) {
+                QList<int> sizes = pane_->bodySplitter_->sizes();
+                if (sizes.size() > idx) {
+                    sizes[0] = totalW / 2;
+                    sizes[idx] = totalW / 2;
+                    pane_->bodySplitter_->setSizes(sizes);
+                }
+            }
+            profileWidget_->refreshNow();
+        } else {
+            if (pane_->grid)
+                pane_->grid->show();
+            if (profileWidget_) {
+                profileWidget_->cancelRunning();
+                profileWidget_->hide();
+            }
+        }
     });
 
     // 2. Selection stats label in footer with click-to-copy popup menu

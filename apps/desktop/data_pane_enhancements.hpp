@@ -16,6 +16,7 @@ class QVBoxLayout;
 
 namespace quesail::ui {
 class DataStagingDrawer;
+class ResultProfileWidget;
 }
 
 class DataPaneEnhancements final : public QObject {
@@ -46,6 +47,8 @@ private:
     QPointer<DataPane> pane_;
     QSplitter *verticalSplitter_ = nullptr;
     quesail::ui::DataStagingDrawer *stagingDrawer_ = nullptr;
+    quesail::ui::ResultProfileWidget *profileWidget_ = nullptr;
+    QToolButton *profileBtn_ = nullptr;
     QToolButton *reviewBtn_ = nullptr;
     QLabel *selectionStatsLabel_ = nullptr;
     QSet<int> pendingSubset_;

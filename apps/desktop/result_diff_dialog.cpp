@@ -17,6 +17,7 @@
 #include <QSaveFile>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QTabWidget>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -286,6 +287,79 @@ private:
     bool onlyDiffs_ = false;
 };
 
+class ResultDiffDialog::ProfileDiffModel final : public QAbstractTableModel {
+public:
+    explicit ProfileDiffModel(QObject *parent = nullptr) : QAbstractTableModel(parent) {}
+
+    void setDiff(const quesail::DatasetProfileDiffReport &diff) {
+        beginResetModel();
+        rows_ = diff.columns;
+        endResetModel();
+    }
+
+    int rowCount(const QModelIndex &parent = {}) const override {
+        return parent.isValid() ? 0 : int(rows_.size());
+    }
+
+    int columnCount(const QModelIndex &parent = {}) const override {
+        return parent.isValid() ? 0 : 7;
+    }
+
+    QVariant headerData(int section, Qt::Orientation orientation, int role) const override {
+        if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
+            return {};
+        switch (section) {
+        case 0: return quesail::trText(QStringLiteral("字段"));
+        case 1: return quesail::trText(QStringLiteral("填充率 Δ"));
+        case 2: return quesail::trText(QStringLiteral("基数 Δ"));
+        case 3: return quesail::trText(QStringLiteral("均值 Δ%"));
+        case 4: return quesail::trText(QStringLiteral("左侧 Top-1"));
+        case 5: return quesail::trText(QStringLiteral("右侧 Top-1"));
+        case 6: return quesail::trText(QStringLiteral("结论"));
+        default: return {};
+        }
+    }
+
+    QVariant data(const QModelIndex &index, int role) const override {
+        if (!index.isValid() || index.row() < 0 || index.row() >= int(rows_.size()))
+            return {};
+        const auto &d = rows_.at(index.row());
+        const int col = index.column();
+        if (role == Qt::TextAlignmentRole && (col == 1 || col == 2 || col == 3))
+            return int(Qt::AlignRight | Qt::AlignVCenter);
+        if (role == Qt::ForegroundRole && col == 6) {
+            const auto &colors = quesail::activeThemeSpec().colors;
+            if (d.driftKind == quesail::ColumnDriftKind::Added) return QColor(colors.success);
+            if (d.driftKind == quesail::ColumnDriftKind::Removed) return QColor(colors.danger);
+            if (d.significantDrift) return QColor(colors.warning);
+            return QColor(colors.textMuted);
+        }
+        if (role == Qt::DisplayRole) {
+            auto signedPct = [](double v) {
+                return (v >= 0.0 ? QStringLiteral("+") : QString()) + QString::number(v, 'f', 1) + QLatin1Char('%');
+            };
+            switch (col) {
+            case 0: return d.columnName;
+            case 1: return QStringLiteral("%1 → %2 (%3)")
+                               .arg(QString::number(d.leftFillRate, 'f', 1) + QLatin1Char('%'),
+                                    QString::number(d.rightFillRate, 'f', 1) + QLatin1Char('%'),
+                                    signedPct(d.fillRateDelta));
+            case 2: return QStringLiteral("%1 → %2 (%3)")
+                               .arg(d.leftDistinct).arg(d.rightDistinct).arg(signedPct(d.cardinalityDelta));
+            case 3: return d.hasNumericMean ? signedPct(d.meanDeltaPercent) : QStringLiteral("—");
+            case 4: return d.leftTop1.left(32);
+            case 5: return d.rightTop1.left(32);
+            case 6: return d.summary;
+            default: return {};
+            }
+        }
+        return {};
+    }
+
+private:
+    QVector<quesail::ColumnProfileDrift> rows_;
+};
+
 ResultDiffDialog::ResultDiffDialog(const QVector<ResultDiffSource> &sources,
                                    int initialLeftIndex,
                                    int initialRightIndex,
@@ -375,9 +449,11 @@ ResultDiffDialog::ResultDiffDialog(const QVector<ResultDiffSource> &sources,
     summaryRow->addWidget(summaryLabel_, 1);
     root->addLayout(summaryRow);
 
-    // Diff grid
+    // Diff tabs: row-level diff + distribution profile drift diff
+    viewTabs_ = new QTabWidget(this);
+    viewTabs_->setObjectName(QStringLiteral("resultDiffViewTabs"));
     model_ = new DiffTableModel(this);
-    table_ = new ObjectGrid(this);
+    table_ = new ObjectGrid(viewTabs_);
     table_->setObjectName(QStringLiteral("resultDiffTable"));
     table_->setModel(model_);
     table_->setEditTriggers(QAbstractItemView::NoEditTriggers);
@@ -385,7 +461,22 @@ ResultDiffDialog::ResultDiffDialog(const QVector<ResultDiffSource> &sources,
     table_->setAlternatingRowColors(false);
     table_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
     table_->horizontalHeader()->setStretchLastSection(true);
-    root->addWidget(table_, 1);
+    viewTabs_->addTab(table_, quesail::trText(QStringLiteral("行级对比")));
+
+    profileDiffModel_ = new ProfileDiffModel(this);
+    profileDiffTable_ = new ObjectGrid(viewTabs_);
+    profileDiffTable_->setObjectName(QStringLiteral("resultDiffProfileTable"));
+    profileDiffTable_->setModel(profileDiffModel_);
+    profileDiffTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    profileDiffTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    profileDiffTable_->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+    profileDiffTable_->horizontalHeader()->setStretchLastSection(true);
+    viewTabs_->addTab(profileDiffTable_, quesail::trText(QStringLiteral("分布对比")));
+    connect(viewTabs_, &QTabWidget::currentChanged, this, [this](int idx) {
+        if (idx == 1 && profileDiffDirty_)
+            recomputeProfileDiff();
+    });
+    root->addWidget(viewTabs_, 1);
 
     // Footer buttons
     auto *footerRow = new QHBoxLayout;
@@ -503,9 +594,45 @@ void ResultDiffDialog::recomputeDiff() {
     const QString keyCol = keySelect_->currentData().toString();
     report_ = computeResultDiff(sources_.at(leftIdx), sources_.at(rightIdx), keyCol);
     model_->setReport(report_, onlyDiffsCheck_->isChecked());
+    profileDiffDirty_ = true;
+    if (viewTabs_ && viewTabs_->currentIndex() == 1)
+        recomputeProfileDiff();
     updateSummaryBadges();
     table_->resizeColumnToContents(0);
     table_->resizeColumnToContents(1);
+}
+
+void ResultDiffDialog::showDistributionDiffTab() {
+    if (viewTabs_)
+        viewTabs_->setCurrentIndex(1);
+    if (profileDiffDirty_)
+        recomputeProfileDiff();
+}
+
+void ResultDiffDialog::recomputeProfileDiff() {
+    profileDiffDirty_ = false;
+    const int leftIdx = leftSelect_->currentIndex();
+    const int rightIdx = rightSelect_->currentIndex();
+    if (leftIdx < 0 || leftIdx >= sources_.size() ||
+        rightIdx < 0 || rightIdx >= sources_.size()) {
+        profileDiff_ = {};
+        if (profileDiffModel_)
+            profileDiffModel_->setDiff(profileDiff_);
+        return;
+    }
+    const auto &ls = sources_.at(leftIdx);
+    const auto &rs = sources_.at(rightIdx);
+    auto lp = quesail::computeDatasetProfile(ls.result);
+    lp.title = ls.title;
+    auto rp = quesail::computeDatasetProfile(rs.result);
+    rp.title = rs.title;
+    profileDiff_ = quesail::compareDatasetProfiles(lp, rp);
+    if (profileDiffModel_)
+        profileDiffModel_->setDiff(profileDiff_);
+    if (profileDiffTable_) {
+        profileDiffTable_->resizeColumnToContents(0);
+        profileDiffTable_->resizeColumnToContents(1);
+    }
 }
 
 void ResultDiffDialog::updateSummaryBadges() {
@@ -546,9 +673,10 @@ void ResultDiffDialog::exportReport(bool markdown) {
     if (path.isEmpty())
         return;
 
-    const QString text = markdown
-        ? exportResultDiffMarkdown(report_)
-        : exportResultDiffCsv(report_);
+    const bool isProfileTab = (viewTabs_ && viewTabs_->currentIndex() == 1 && markdown);
+    const QString text = isProfileTab
+        ? quesail::exportDatasetProfileDiffMarkdown(profileDiff_)
+        : (markdown ? exportResultDiffMarkdown(report_) : exportResultDiffCsv(report_));
     QByteArray bytes = text.toUtf8();
     if (bytes.size() > kMaxExportBytes) {
         MessageDialog::warning(

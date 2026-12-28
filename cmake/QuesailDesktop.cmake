@@ -94,6 +94,11 @@ set(quesail_desktop_editor_sources
     apps/desktop/query_parameter_dialog.cpp
     apps/desktop/grid_fk_peek.cpp
     apps/desktop/result_pivot_dialog.cpp
+    apps/desktop/result_profile_host.cpp
+    apps/desktop/result_profile_charts.cpp
+    apps/desktop/result_profile_widget.cpp
+    apps/desktop/result_profile_dialog.cpp
+    apps/desktop/query_result_profile_controller.cpp
     apps/desktop/result_model.cpp
     apps/desktop/sql_ast_view.cpp
     apps/desktop/sql_conversion.cpp

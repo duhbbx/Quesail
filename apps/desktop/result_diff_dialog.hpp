@@ -1,6 +1,7 @@
 #pragma once
 
 #include "components.hpp"
+#include "quesail/result_profiler.hpp"
 #include "quesail/types.hpp"
 
 #include <QAbstractTableModel>
@@ -9,6 +10,7 @@
 #include <QVector>
 
 class QLabel;
+class QTabWidget;
 
 namespace quesail::ui {
 
@@ -71,20 +73,26 @@ public:
     static QString exportResultDiffCsv(const ResultDiffReport &report, int maxRows = 50000);
 
     const ResultDiffReport &currentReport() const { return report_; }
+    const quesail::DatasetProfileDiffReport &currentProfileDiff() const { return profileDiff_; }
     void setKeyColumnForTest(const QString &columnName);
     void setOnlyDifferencesForTest(bool onlyDiffs);
+    void showDistributionDiffTab();
 
 private:
     class DiffTableModel;
+    class ProfileDiffModel;
 
     void rebuildKeyOptions();
     void recomputeDiff();
+    void recomputeProfileDiff();
     void updateSummaryBadges();
     void exportReport(bool markdown);
     void refreshThemeStyles();
 
     QVector<ResultDiffSource> sources_;
     ResultDiffReport report_;
+    quesail::DatasetProfileDiffReport profileDiff_;
+    bool profileDiffDirty_ = true;
 
     Select *leftSelect_ = nullptr;
     Select *rightSelect_ = nullptr;
@@ -98,8 +106,11 @@ private:
     QLabel *unchangedBadge_ = nullptr;
     QLabel *summaryLabel_ = nullptr;
 
+    QTabWidget *viewTabs_ = nullptr;
     ObjectGrid *table_ = nullptr;
     DiffTableModel *model_ = nullptr;
+    ObjectGrid *profileDiffTable_ = nullptr;
+    ProfileDiffModel *profileDiffModel_ = nullptr;
 
     Button *exportMdBtn_ = nullptr;
     Button *exportCsvBtn_ = nullptr;

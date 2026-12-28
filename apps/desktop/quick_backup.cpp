@@ -18,6 +18,9 @@
 #include "dump_config_dialog.hpp"
 #include "task_center.hpp"
 #include "task_origin_snapshots.hpp"
+#include "result_profile_host.hpp"
+#include "ai_assistant.hpp"
+#include "connection_controller.hpp"
 #include "navigation_pane.hpp"
 #include "export_paths.hpp"
 #include "components.hpp"
@@ -437,6 +440,63 @@ void MainWindow::registerTaskOriginRestorers() {
         return restoreNamespaceRenameDialog(task);
     });
     installNamespaceRenameShortcut();
+    quesail::ui::installResultProfileWindowHost(this, {
+        [this](const QString &profileId) -> std::optional<quesail::ConnectionProfile> {
+            return connectionController_ ? connectionController_->authenticatedProfile(profileId) : std::nullopt;
+        },
+        [this](const quesail::ConnectionProfile &profile,
+               const QString &database,
+               const QString &schema,
+               const QString &sql,
+               quesail::ui::ProfileSqlDoneCallback done) -> quesail::ui::ProfileSqlCancelCallback {
+            const QString sid = QStringLiteral("local-result:profile:%1").arg(QUuid::createUuid().toString(QUuid::Id128));
+            quesail::ConnectionProfile target = profile;
+            if (!database.isEmpty())
+                target.database = database;
+            auto conn = std::make_shared<QMetaObject::Connection>();
+            auto alive = std::make_shared<std::atomic<bool>>(true);
+            *conn = connect(&service_, &quesail::QueryService::completed, this,
+                            [this, sid, conn, alive, done = std::move(done)](const quesail::QueryOutcome &outcome) {
+                                if (outcome.sessionId != sid)
+                                    return;
+                                QObject::disconnect(*conn);
+                                service_.disconnectSession(outcome.profileId, outcome.database, sid);
+                                if (!alive->load())
+                                    return;
+                                if (done)
+                                    done(outcome.result, outcome.result.error);
+                            });
+            quesail::QueryLimits limits;
+            limits.maxRows = 200;
+            quesail::QueryExecutionOptions opts;
+            opts.sessionId = sid;
+            opts.schema = schema;
+            opts.autoCommit = true;
+            if (!service_.run(target, sql, limits, opts)) {
+                QObject::disconnect(*conn);
+                if (done)
+                    done({}, quesail::trText(QStringLiteral("查询通道繁忙，请稍后重试")));
+                return {};
+            }
+            const QString pid = target.id;
+            const QString db = target.database;
+            return [this, pid, db, sid, alive] {
+                alive->store(false);
+                service_.cancelQuery(pid, db, sid);
+            };
+        },
+        [this](const QString &sql,
+               const QString &profileId,
+               const QString &database,
+               const QString &schema) {
+            newQuery(sql, profileId, database, quesail::WorkspaceTabKind::Query, schema, true, false);
+        },
+        [this](const QString &prompt) {
+            openAiAssistant();
+            if (aiAssistant_)
+                aiAssistant_->setPromptDraft(prompt);
+        }
+    });
 }
 
 bool MainWindow::restoreDumpTaskDialog(const quesail::TaskInfo& task) {

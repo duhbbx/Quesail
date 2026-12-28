@@ -986,6 +986,7 @@
     "查看待修复队列 (%1)": "Korrekturwarteschlange anzeigen (%1)",
     "查看执行日志": "Ausführungsprotokoll anzeigen",
     "查看详细报告": "Detaillierten Bericht anzeigen",
+    "查询通道繁忙，请稍后重试": "Abfragekanal ist ausgelastet, bitte kurz warten",
     "标记已解决": "Als gelöst markieren",
     "标识命名策略": "Bezeichner-Benennungsstrategie",
     "校验结果": "Validierungsergebnisse",

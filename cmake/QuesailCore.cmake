@@ -95,6 +95,8 @@ set(quesail_core_sources
     src/core/result_export.cpp
     src/core/result_filter.cpp
     src/core/result_pivot.cpp
+    src/core/result_profiler.cpp
+    src/core/result_profiler_sql.cpp
     src/core/script_document.cpp
     src/core/sql_editor_helpers.cpp
     src/core/sql_file_task.cpp
@@ -631,6 +633,8 @@ if(QUESAIL_ENABLE_PCH)
         src/core/chart_model.cpp
         src/core/xlsx_codec.cpp
         src/core/grid_analytics.cpp
+        src/core/result_profiler.cpp
+        src/core/result_profiler_sql.cpp
         src/core/cell_smart_decode.cpp
         src/core/data_staging_sql.cpp
         src/core/local_history_store.cpp

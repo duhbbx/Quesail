@@ -4,6 +4,7 @@
 #include "grid_fk_peek.hpp"
 #include "grid_selection_stats.hpp"
 #include "result_pivot_dialog.hpp"
+#include "query_result_profile_controller.hpp"
 #include "read_only_guard_dialog.hpp"
 #include "result_diff_dialog.hpp"
 #include "message_dialog.hpp"
@@ -916,6 +917,7 @@ void QueryPane::hookGridSelection(QTableView *grid) {
                     p->dataSource.has_value() ? p->dataSource->object : QString());
             });
         }
+        quesail::ui::attachQueryResultPageProfiler(this, page);
         quesail::ui::GridFkPeekController::attach(grid, {
             [this, p = QPointer<QueryResultPage>(page)](int col, const QVariant &val) -> std::optional<quesail::FkJumpTarget> {
                 if (!p || !p->model || col < 0 || col >= p->model->columnCount() || !editor)

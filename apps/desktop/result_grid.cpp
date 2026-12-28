@@ -1,4 +1,5 @@
 #include "result_grid.hpp"
+#include "result_profile_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "cell_inspector_drawer.hpp"
 #include "components.hpp"
@@ -1291,15 +1292,9 @@ void configureResultGrid(ObjectGrid* grid, std::function<void(QMenu&, const QMod
                 const bool isNullVal = !val.isValid() || val.isNull();
                 const QString valText = val.userType() == QMetaType::QByteArray
                     ? QString::fromLatin1(val.toByteArray().toHex()) : val.toString();
-                auto* freqAct = addIconAction(menu, Icon::Bi, "列值分布与排序", grid, [grid, resultModel, col] {
-                    showColumnValueFrequencyDialog(grid, col, [resultModel, col](const QString& value, bool isNull) {
-                        resultModel->setFilter(ResultModel::Filter{
-                            col,
-                            isNull ? ResultModel::FilterOperator::IsNull : ResultModel::FilterOperator::Equals,
-                            isNull ? QString{} : value});
-                    });
-                });
+                auto* freqAct = addIconAction(menu, Icon::Bi, "列值分布与排序", grid, [grid, resultModel, col] { showColumnValueFrequencyDialog(grid, col, [resultModel, col](const QString& value, bool isNull) { resultModel->setFilter(ResultModel::Filter{col, isNull ? ResultModel::FilterOperator::IsNull : ResultModel::FilterOperator::Equals, isNull ? QString{} : value}); }); });
                 freqAct->setObjectName(QStringLiteral("gridColumnValueFrequency"));
+                appendResultProfileMenuActions(menu, grid, index);
                 auto* filterMenu = addIconMenu(menu, Icon::Filter, "按当前值筛选结果");
                 if (!isNullVal) {
                     addIconAction(*filterMenu, Icon::Filter, "等于当前值", grid, [resultModel, col, valText] {

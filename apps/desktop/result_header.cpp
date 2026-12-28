@@ -1,4 +1,5 @@
 #include "result_grid.hpp"
+#include "result_profile_host.hpp"
 
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
@@ -81,6 +82,7 @@ public:
         const int h = lines.size() <= 1
             ? qMax(24, line0H + 6)
             : 2 + line0H + int(lines.size() - 1) * subH + 3;
+        const int extraMiniH = hasMiniProfileAt(logicalIndex) ? 5 : 0;
         int textW = lines.isEmpty() ? 0 : measureHeaderTextWidth(pf, this, lines[0]);
         for (qsizetype i = 1; i < lines.size(); ++i)
             textW = qMax(textW, measureHeaderTextWidth(sf, this, lines[i]));
@@ -107,7 +109,7 @@ public:
                 guard += 2;
             }
         }
-        return QSize(targetWidth, h);
+        return QSize(targetWidth, h + extraMiniH);
     }
 
     QSize sizeHint() const override {
@@ -199,7 +201,9 @@ protected:
         const QString raw = m ? m->headerData(logicalIndex, Qt::Horizontal, Qt::DisplayRole).toString() : QString{};
         const QStringList lines = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
         const bool showSort = isSortIndicatorShown() && sortIndicatorSection() == logicalIndex;
-        const QRect textRect = rect.adjusted(7, 2, -(showSort ? 20 : 7), -2);
+        const QVariantMap miniProfile = miniProfileAt(logicalIndex);
+        const bool showMiniBar = !miniProfile.isEmpty();
+        const QRect textRect = rect.adjusted(7, 2, -(showSort ? 20 : 7), showMiniBar ? -7 : -2);
 
         if (!lines.isEmpty() && textRect.width() > 2 && textRect.height() > 2) {
             const QFont pf = primaryFont();
@@ -251,6 +255,40 @@ protected:
                 tri << QPointF(cx - 3.5, cy - 2.0) << QPointF(cx + 3.5, cy - 2.0) << QPointF(cx, cy + 2.5);
             painter->drawPolygon(tri);
         }
+        if (showMiniBar && rect.width() > 14 && rect.height() > 12) {
+            const double validR = qBound(0.0, miniProfile.value(QStringLiteral("v")).toDouble(), 1.0);
+            const double emptyR = qBound(0.0, miniProfile.value(QStringLiteral("e")).toDouble(), 1.0);
+            const bool hasWarn = miniProfile.value(QStringLiteral("w")).toBool();
+            const bool hasCrit = miniProfile.value(QStringLiteral("c")).toBool();
+            const qreal barX = rect.left() + 5.0;
+            const qreal barW = qMax<qreal>(4.0, rect.width() - (hasWarn || hasCrit ? 16.0 : 10.0));
+            const qreal barY = rect.bottom() - 4.0;
+            const qreal barH = 2.5;
+            painter->setPen(Qt::NoPen);
+            QColor nullBg(colors.danger);
+            nullBg.setAlphaF(0.32);
+            painter->setBrush(nullBg);
+            painter->drawRect(QRectF(barX, barY, barW, barH));
+            qreal cx = barX;
+            if (validR > 0.0) {
+                const qreal vw = barW * validR;
+                painter->setBrush(QColor(colors.success));
+                painter->drawRect(QRectF(cx, barY, vw, barH));
+                cx += vw;
+            }
+            if (emptyR > 0.0) {
+                const qreal ew = qMin(barW - (cx - barX), barW * emptyR);
+                if (ew > 0.2) {
+                    painter->setBrush(QColor(colors.warning));
+                    painter->drawRect(QRectF(cx, barY, ew, barH));
+                }
+            }
+            if (hasWarn || hasCrit) {
+                painter->setRenderHint(QPainter::Antialiasing, true);
+                painter->setBrush(QColor(hasCrit ? colors.danger : colors.warning));
+                painter->drawEllipse(QPointF(rect.right() - 6.0, barY + barH / 2.0), 2.2, 2.2);
+            }
+        }
         painter->restore();
     }
 
@@ -284,6 +322,20 @@ public:
     }
 
 private:
+    QVariantMap miniProfileAt(int logicalIndex) const {
+        auto* table = qobject_cast<QTableView*>(parentWidget());
+        if (!table || logicalIndex < 0)
+            return {};
+        const QVariantList list = table->property(kHeaderMiniProfilesProp).toList();
+        if (logicalIndex >= int(list.size()))
+            return {};
+        return list.at(logicalIndex).toMap();
+    }
+
+    bool hasMiniProfileAt(int logicalIndex) const {
+        return !miniProfileAt(logicalIndex).isEmpty();
+    }
+
     QVector<QMetaObject::Connection> modelConnections_;
     bool adjustingWidths_ = false;
     bool pendingEnsureWidthsOnShow_ = false;
