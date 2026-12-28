@@ -567,7 +567,9 @@ class RoutineParser {
   void completionKeywords(std::initializer_list<const char *> words) {
     if (atCompletionSite()) completionSite->keywords.assign(words.begin(), words.end());
   }
-  bool sqlRoutineLanguage();
+  enum class PostgresParsedLanguage { Sql, PlPgSql, External };
+  PostgresParsedLanguage postgresRoutineLanguage(std::string *externalName = nullptr,
+                                                 SourceRange *externalOrigin = nullptr);
 
   ProceduralWriteTarget dynamicDestination(std::string_view action) {
     const auto begin = token().range.begin;

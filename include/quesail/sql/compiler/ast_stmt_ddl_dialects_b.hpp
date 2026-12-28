@@ -308,7 +308,10 @@ struct CqlReadOptions {
 };
 struct CqlWriteOptions {
   ExprId ttl = 0, timestamp = 0;
+  ExprId ifCondition = 0;
+  std::vector<ExprId> deleteTargets;
   bool ifNotExists = false;
+  bool ifExists = false;
 };
 enum class VoltExportEvent { Insert, Delete, UpdateOld, UpdateNew };
 template <class Name> struct BasicVoltRoute {

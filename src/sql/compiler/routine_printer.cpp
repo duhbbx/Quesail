@@ -2504,21 +2504,21 @@ public:
       line(header);
       if (pg()) {
         const auto body = ast().postgresBody;
-        line(body == PostgresRoutineBody::PlPgSql ? "LANGUAGE plpgsql" : "LANGUAGE SQL");
+        const bool ext = body == PostgresRoutineBody::External && ast().postgresExternal;
+        line(ext ? routine_detail::formatPostgresExternalLanguage(*ast().postgresExternal)
+                 : (body == PostgresRoutineBody::PlPgSql ? "LANGUAGE plpgsql" : "LANGUAGE SQL"));
         line(ast().securityDefiner ? "SECURITY DEFINER" : "SECURITY INVOKER");
         if (ast().function) line(ast().volatility);
         if (ast().postgresStrict) line(*ast().postgresStrict ? "STRICT" : "CALLED ON NULL INPUT");
-        if (body == PostgresRoutineBody::SqlReturn) {
+        if (ext) {
+          line(routine_detail::formatPostgresExternalAsClause(*ast().postgresExternal) + ";");
+        } else if (body == PostgresRoutineBody::SqlReturn) {
           emit(ast().rootBody);
         } else if (body == PostgresRoutineBody::SqlAtomic) {
-          line("BEGIN ATOMIC");
-          ++indent;
+          line("BEGIN ATOMIC"); ++indent;
           children(ast().nodes.at(ast().rootBody).syntax.children);
-          --indent;
-          line("END;");
-        } else {
-          postgresQuotedBody("AS", body == PostgresRoutineBody::SqlString);
-        }
+          --indent; line("END;");
+        } else postgresQuotedBody("AS", body == PostgresRoutineBody::SqlString);
       } else if (oracle()) {
         if (const auto &macro = ast().oracleSqlMacro) {
           line(std::string(oracleMacroSpelling(*macro)));

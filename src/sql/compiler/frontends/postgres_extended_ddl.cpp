@@ -2,10 +2,24 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "frontends_postgres.hpp"
 #include "../dialect_ast_parser.hpp"
+#include "quesail/sql/compiler/dialect_routine_traits.hpp"
 
 namespace quesail::sql::compiler {
 
 std::optional<ModelStatement> PostgreSQLParser::extendedDdlStatement() {
+  if (!nameCompletionProbe_ && at("CREATE") &&
+      dialectRoutineTraits({context_.dialect, context_.options.extension}).supportsPostgresExternalRoutine) {
+    const std::size_t rOff = (at("OR", 1) && at("REPLACE", 2)) ? 3 : 1;
+    if (at("FUNCTION", rOff) || at("PROCEDURE", rOff)) {
+      for (std::size_t i = rOff + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
+        if ((cursor_ + i + 2 < tokens_.size() && at("TRANSFORM", i) && at("FOR", i + 1) && at("TYPE", i + 2)) ||
+            (cursor_ + i + 1 < tokens_.size() && at("BEGIN", i) && at("ATOMIC", i + 1)) ||
+            (at("LANGUAGE", i) && cursor_ + i + 1 < tokens_.size()) ||
+            (at("AS", i) && cursor_ + i + 1 < tokens_.size() && tokens_[cursor_ + i + 1].kind == TokenKind::String))
+          return DialectAstParser::parseRoutineBlock(*this, false);
+      }
+    }
+  }
   if (!nameCompletionProbe_ && context_.options.extension != SqlExtension::AuroraDsql &&
       at("CREATE") && at("TYPE", 1)) {
     std::size_t tOff = 2;
@@ -196,15 +210,6 @@ std::optional<ModelStatement> PostgreSQLParser::extendedDdlStatement() {
     if (w1 == "PROCEDURAL") {
       ++off;
       w1 = wordAt(off);
-    }
-  }
-  if (!nameCompletionProbe_ && create && (w1 == "FUNCTION" || w1 == "PROCEDURE")) {
-    for (std::size_t i = off + 1; cursor_ + i < tokens_.size() && !at(";", i); ++i) {
-      if ((cursor_ + i + 2 < tokens_.size() && at("TRANSFORM", i) && at("FOR", i + 1) && at("TYPE", i + 2)) ||
-          (cursor_ + i + 1 < tokens_.size() && at("BEGIN", i) && at("ATOMIC", i + 1)) ||
-          (at("LANGUAGE", i) && cursor_ + i + 1 < tokens_.size()) ||
-          (at("AS", i) && cursor_ + i + 1 < tokens_.size() && tokens_[cursor_ + i + 1].kind == TokenKind::String))
-        return DialectAstParser::parseRoutineBlock(*this, false);
     }
   }
   if (!nameCompletionProbe_ && create && w1 == "TYPE") {

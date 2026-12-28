@@ -761,9 +761,9 @@ auto Lowering::expressionInputs(const ModelStatement &s) -> std::vector<ExprId> 
       for (const auto &key : s.ext().druidIngestion->clusteredBy) work.push_back(key.expression);
     }
     if (s.ext().cqlRead) work.push_back(s.ext().cqlRead->perPartitionLimit);
-    if (s.ext().cqlWrite) {
-      work.push_back(s.ext().cqlWrite->ttl);
-      work.push_back(s.ext().cqlWrite->timestamp);
+    if (const auto &w = s.ext().cqlWrite) {
+      work.push_back(w->ttl); work.push_back(w->timestamp); work.push_back(w->ifCondition);
+      work.insert(work.end(), w->deleteTargets.begin(), w->deleteTargets.end());
     }
     work.push_back(s.ext().verticaProjectionSegmentation);
     if (s.limitBy) {

@@ -314,7 +314,9 @@ void syncRoutineModelMetadata(RoutineModel &model) {
       model.mysqlEvent || model.mySqlTrigger || model.damengTrigger || model.sqlServerTrigger ||
       (model.firebirdModule && model.firebirdModule->trigger);
   d.isPlPgSqlBody = (model.postgresBody == PostgresRoutineBody::PlPgSql);
-  d.isSqlBody = (model.postgresBody != PostgresRoutineBody::PlPgSql);
+  d.isSqlBody = (model.postgresBody == PostgresRoutineBody::SqlString ||
+                 model.postgresBody == PostgresRoutineBody::SqlAtomic ||
+                 model.postgresBody == PostgresRoutineBody::SqlReturn);
   d.hasSqlServerTrigger = model.sqlServerTrigger.has_value();
   d.hasDamengEncryption = model.damengEncryption.has_value();
   d.hasDamengCalculate = model.damengCalculate.has_value();

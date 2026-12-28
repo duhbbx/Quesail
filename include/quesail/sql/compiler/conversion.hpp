@@ -426,7 +426,15 @@ struct ProceduralAstNode {
   std::optional<PostgresArrayFor> arrayFor;
   ProceduralScopeId loopBodyScope = 0;
 };
-enum class PostgresRoutineBody { PlPgSql, SqlString, SqlAtomic, SqlReturn };
+enum class PostgresRoutineBody { PlPgSql, SqlString, SqlAtomic, SqlReturn, External };
+struct PostgresExternalRoutine {
+  std::string language;
+  SourceRange languageOrigin{};
+  std::string definition;
+  SourceRange definitionOrigin{};
+  std::optional<std::string> linkSymbol;
+  std::optional<SourceRange> linkSymbolOrigin;
+};
 enum class RoutineDataAccess { Unspecified, ContainsSql, NoSql, ReadsSqlData, ModifiesSqlData };
 struct RoutineOutputColumn {
   std::string name;
@@ -593,6 +601,7 @@ struct RoutineModel {
   SqlExtension extension = SqlExtension::None;
   bool function = false, anonymousBlock = false, postgresTrigger = false, postgresEventTrigger = false, edbSpl = false;
   PostgresRoutineBody postgresBody = PostgresRoutineBody::PlPgSql;
+  std::optional<PostgresExternalRoutine> postgresExternal;
   std::vector<PgRoutineDirective> postgresDirectives;
   RoutineDefinitionAction action = RoutineDefinitionAction::Create;
   RoutineDataAccess dataAccess = RoutineDataAccess::Unspecified;
@@ -643,8 +652,9 @@ struct RoutineCompilation {
   std::vector<Diagnostic> diagnostics;
   std::vector<Diagnostic> runtimeDiagnostics;
   bool ok() const {
-    const bool headerOnly = model.mysqlEvent || (model.firebirdModule && model.firebirdModule->trigger &&
-        model.action == RoutineDefinitionAction::Alter);
+    const bool headerOnly = model.mysqlEvent || model.postgresExternal.has_value() ||
+        (model.firebirdModule && model.firebirdModule->trigger &&
+         model.action == RoutineDefinitionAction::Alter);
     return diagnostics.empty() && (model.rootBody != 0 || (headerOnly && model.origin.end));
   }
 };

@@ -2434,7 +2434,7 @@ bool isRoutineStart(Dialect dialect, const std::vector<Token> &tokens, std::size
 }
 bool isRoutineStart(DialectProfile profile, const std::vector<Token> &tokens, std::size_t index,
                     bool postgresPackages) {
-  if (hasFeatureGrammar(profile, SqlFeature::DuckDbMacros)) return false;
+  if (hasFeatureGrammar(profile, SqlFeature::DuckDbMacros) || dialectRoutineTraits(profile).usesDialectDdlFunctions) return false;
   const auto dialect = profile.dialect;
   const auto keyword = [&](std::size_t i, std::string_view word) {
     return i < tokens.size() && tokens[i].kind == TokenKind::Word &&

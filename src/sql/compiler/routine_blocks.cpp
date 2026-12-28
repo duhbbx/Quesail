@@ -662,29 +662,43 @@ void RoutineParser::parameters(std::vector<ProceduralSymbolId> &parameters, bool
       need(")");
   }
 
-auto RoutineParser::sqlRoutineLanguage() -> bool {
+auto RoutineParser::postgresRoutineLanguage(std::string *externalName, SourceRange *externalOrigin) -> PostgresParsedLanguage {
     if (out.model.anonymousBlock && !edbProfile())
       completionKeywords({"plpgsql"});
     else if (edbProfile())
-      completionKeywords({"SQL", "plpgsql", "edbspl"});
+      completionKeywords({"SQL", "plpgsql", "edbspl", "c", "internal"});
     else
-      completionKeywords({"SQL", "plpgsql"});
+      completionKeywords({"SQL", "plpgsql", "c", "internal"});
     postgresLanguageWritten = true;
     if (edbProfile() && (is("EDBSPL") ||
         ((token().kind == TokenKind::Identifier || token().kind == TokenKind::String) &&
          asciiUpper(token().value) == "EDBSPL"))) {
       take();
       out.model.edbSpl = true;
-      return false;
+      return PostgresParsedLanguage::PlPgSql;
     }
-    if (eat("SQL")) return true;
-    if (eat("PLPGSQL")) return false;
+    if (eat("SQL")) return PostgresParsedLanguage::Sql;
+    if (eat("PLPGSQL")) return PostgresParsedLanguage::PlPgSql;
     if (token().kind == TokenKind::String || token().kind == TokenKind::Identifier) {
       const auto language = asciiUpper(token().value);
       if (language == "SQL" || language == "PLPGSQL") {
         take();
-        return language == "SQL";
+        return language == "SQL" ? PostgresParsedLanguage::Sql : PostgresParsedLanguage::PlPgSql;
       }
+    }
+    if (!out.model.anonymousBlock &&
+        dialectRoutineTraits({lexed.dialect, lexed.options.extension}).supportsPostgresExternalRoutine &&
+        (token().kind == TokenKind::Word || token().kind == TokenKind::Identifier ||
+         token().kind == TokenKind::String) &&
+        !token().value.empty()) {
+      const auto tok = take();
+      std::string lower = tok.value;
+      for (char &ch : lower) {
+        if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+      }
+      if (externalName) *externalName = std::move(lower);
+      if (externalOrigin) *externalOrigin = tok.range;
+      return PostgresParsedLanguage::External;
     }
     fail("this routine compiler supports LANGUAGE SQL and LANGUAGE plpgsql",
          DiagnosticCode::UnsupportedSyntax);
@@ -748,6 +762,7 @@ bool tryParsePostgresCorpusAttribute(const std::vector<Token> &, std::size_t &, 
 bool tryParseOracleResultCacheAttribute(const std::vector<Token> &, std::size_t &, std::optional<Diagnostic> &, bool &);
 void RoutineParser::attributes(bool offerDamengEncryption) {
     const bool nativePg = dialectRoutineTraits({lexed.dialect, lexed.options.extension}).isExactPostgresProfile;
+    const bool pgCorpusAttrs = dialectRoutineTraits({lexed.dialect, lexed.options.extension}).supportsPostgresCorpusAttributes;
     unsigned pgCorpusAttrMask = 0;
     bool oracleResultCacheWritten = false;
     std::optional<SourceRange> incompatibleOracleAttribute;
@@ -821,7 +836,7 @@ void RoutineParser::attributes(bool offerDamengEncryption) {
         }
         continue;
       }
-      if (nativePg) {
+      if (pgCorpusAttrs) {
         std::optional<Diagnostic> extError;
         if (tryParsePostgresCorpusAttribute(tokens, at, out.model.function, extError, pgCorpusAttrMask)) {
           if (extError) failAt(extError->range, extError->message, extError->code);

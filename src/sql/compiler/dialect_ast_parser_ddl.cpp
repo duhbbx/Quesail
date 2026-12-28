@@ -328,6 +328,7 @@ std::string_view dialectDmlKindName(DialectDmlKind kind) {
   case DialectDmlKind::InsertPartition: return "INSERT_PARTITION";
   case DialectDmlKind::UpdateRemoteSource: return "UPDATE_REMOTE_SOURCE";
   case DialectDmlKind::DeleteOnCluster: return "DELETE_ON_CLUSTER";
+  case DialectDmlKind::CqlBatch: return "CQL_BATCH";
   }
   return "INSERT_OVERWRITE";
 }

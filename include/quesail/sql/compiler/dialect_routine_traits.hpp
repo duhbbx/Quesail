@@ -40,6 +40,9 @@ struct DialectRoutineTraits {
   bool supportsMySqlDefaultInSet = false;        // MariaDB
   bool supportsFirebirdExecuteBlock = false;     // Firebird
   bool supportsPostgresBareReturn = false;       // PostgreSQL
+  bool supportsPostgresExternalRoutine = false;  // PostgreSQL family: LANGUAGE c/internal/external + AS 'obj_file' [, 'link_symbol']
+  bool supportsPostgresCorpusAttributes = false; // PostgreSQL family: LEAKPROOF/PARALLEL/COST/ROWS/SUPPORT/SET
+  bool usesDialectDdlFunctions = false;          // Cassandra CQL: CREATE FUNCTION handled by frontend DDL
   bool isExactMySqlProfile = false;
   bool isExactPostgresProfile = false;
   bool isExactOracleProfile = false;

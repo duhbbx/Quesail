@@ -2550,8 +2550,8 @@ template<class Query> void cqlOptionsJson(std::ostream &out, const Query &query)
   }
   if (query.ext().cqlWrite) {
     const auto &write = *query.ext().cqlWrite;
-    out << ",\"cqlWrite\":{\"ttl\":" << write.ttl << ",\"timestamp\":" << write.timestamp
-        << ",\"ifNotExists\":" << (write.ifNotExists ? "true" : "false") << '}';
+    out << ",\"cqlWrite\":{\"ttl\":" << write.ttl << ",\"timestamp\":" << write.timestamp << ",\"ifCondition\":" << write.ifCondition
+        << ",\"ifNotExists\":" << (write.ifNotExists ? "true" : "false") << ",\"ifExists\":" << (write.ifExists ? "true" : "false") << '}';
   }
 }
 

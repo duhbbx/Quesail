@@ -46,6 +46,9 @@ DialectRoutineTraits dialectRoutineTraits(DialectProfile profile) noexcept {
   t.supportsMySqlDefaultInSet = t.isMariaDbEngine;
   t.supportsFirebirdExecuteBlock = t.isFirebirdEngine;
   t.supportsPostgresBareReturn = t.isPostgresEngine;
+  t.supportsPostgresExternalRoutine = t.isPostgresEngine;
+  t.supportsPostgresCorpusAttributes = t.isPostgresEngine;
+  t.usesDialectDdlFunctions = (d == Dialect::Cassandra);
   const bool noExt = (ext == SqlExtension::None);
   t.isExactMySqlProfile = t.isMySqlEngine && noExt;
   t.isExactPostgresProfile = t.isPostgresEngine && noExt;

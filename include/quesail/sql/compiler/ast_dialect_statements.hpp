@@ -312,7 +312,8 @@ enum class DialectDmlKind {
   InsertOverwrite,
   InsertPartition,
   UpdateRemoteSource,
-  DeleteOnCluster
+  DeleteOnCluster,
+  CqlBatch
 };
 
 template <class Qualified>

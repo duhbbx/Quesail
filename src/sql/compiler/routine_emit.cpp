@@ -337,7 +337,19 @@ std::string dumpRoutineModel(const RoutineCompilation &c, std::size_t maxBytes,
   if (c.model.postgresBody != PostgresRoutineBody::PlPgSql) {
     out << ",\"postgresBody\":";
     quoted(c.model.postgresBody == PostgresRoutineBody::SqlAtomic ? "sqlAtomic"
-        : c.model.postgresBody == PostgresRoutineBody::SqlReturn ? "sqlReturn" : "sqlString");
+        : c.model.postgresBody == PostgresRoutineBody::SqlReturn ? "sqlReturn"
+        : c.model.postgresBody == PostgresRoutineBody::External ? "external" : "sqlString");
+  }
+  if (const auto &ext = c.model.postgresExternal) {
+    out << ",\"postgresExternal\":{\"language\":";
+    quoted(ext->language);
+    out << ",\"definition\":";
+    quoted(ext->definition);
+    if (ext->linkSymbol) {
+      out << ",\"linkSymbol\":";
+      quoted(*ext->linkSymbol);
+    }
+    out << '}';
   }
   if (!c.model.postgresDirectives.empty()) {
     out << ",\"postgresDirectives\":[";

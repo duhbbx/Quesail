@@ -10,7 +10,7 @@ std::optional<ModelStatement> EdbAdvancedServerParser::dialectStatement() {
   if (at("PUBLIC", offset)) ++offset;
   if (at("SYNONYM", offset)) return synonymStatement();
   if (!replace && at("DATABASE", offset) && at("LINK", offset + 1)) return databaseLinkStatement();
-  return std::nullopt;
+  return extendedDdlStatement();
 }
 
 ModelStatement EdbAdvancedServerParser::synonymStatement() {

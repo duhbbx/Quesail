@@ -1128,9 +1128,9 @@ auto Lowering::run(const ModelStatement &s, const Ctes &parentCtes, Frames outer
     if (s.ext().cqlRead) {
       m.mutExt().cqlRead->perPartitionLimit = ids.at(s.ext().cqlRead->perPartitionLimit);
     }
-    if (s.ext().cqlWrite) {
-      m.mutExt().cqlWrite->ttl = ids.at(s.ext().cqlWrite->ttl);
-      m.mutExt().cqlWrite->timestamp = ids.at(s.ext().cqlWrite->timestamp);
+    if (const auto &w = s.ext().cqlWrite) {
+      auto &mw = *m.mutExt().cqlWrite; mw.ttl = ids.at(w->ttl); mw.timestamp = ids.at(w->timestamp); mw.ifCondition = ids.at(w->ifCondition);
+      for (auto &t : mw.deleteTargets) t = ids.at(t);
     }
     if (s.limitBy) {
       m.limitBy = *s.limitBy;
@@ -2503,9 +2503,9 @@ auto Lowering::run(const ModelStatement &s, const Ctes &parentCtes, Frames outer
         bind(m, key, visible, false, ctes, outer, pendingQueries, visibleShape);
     bind(m, m.prewhere, visible, false, ctes, outer, pendingQueries, visibleShape);
     const bool sqlAnywhereAliases = dialectSemanticTraits(c.dialect).isSqlAnywhere && m.kind == StatementKind::Select;
-    if (!couchbaseQuery)
-      bind(m, m.where, visible, sqlAnywhereAliases, ctes, outer, pendingQueries,
-           visibleShape, 1, false, sqlAnywhereAliases);
+    if (!couchbaseQuery) bind(m, m.where, visible, sqlAnywhereAliases, ctes, outer, pendingQueries, visibleShape, 1, false, sqlAnywhereAliases);
+    if (const auto &w = m.ext().cqlWrite; w && w->ifCondition) { ExprId cond = w->ifCondition; bind(m, cond, visible, false, ctes, outer, pendingQueries, visibleShape); m.mutExt().cqlWrite->ifCondition = cond; }
+    if (const auto &w = m.ext().cqlWrite; w && !w->deleteTargets.empty()) for (std::size_t ti = 0; ti < w->deleteTargets.size(); ++ti) { ExprId t = w->deleteTargets[ti]; bind(m, t, visible, false, ctes, outer, pendingQueries, visibleShape); m.mutExt().cqlWrite->deleteTargets[ti] = t; }
     if (m.ext().teradataSample)
       for (const auto &group : m.ext().teradataSample->groups)
         bind(m, group.predicate, visible, false, ctes, outer, pendingQueries, visibleShape);

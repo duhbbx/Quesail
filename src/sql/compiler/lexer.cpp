@@ -30,6 +30,7 @@ bool cqlHex(char ch);
 bool space(unsigned char c);
 std::size_t ioTDbDateTimeLength(std::string_view value);
 bool cqlUuid(std::string_view text);
+std::size_t cqlDurationLength(std::string_view input);
 std::size_t utf8CharacterBytes(std::string_view input, bool allowNul);
 bool validUTF8(Compilation &c);
 bool scanCouchbaseToken(Compilation &c, const std::string &s, std::size_t &i,
@@ -815,6 +816,13 @@ public:
             while (i < s.size() && word(s[i])) ++i;
             emit(TokenKind::Duration, start);
             continue;
+          }
+          if (cql && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) {
+            if (const auto durLen = lexer_scanners::cqlDurationLength(std::string_view(s).substr(start))) {
+              i = start + durLen;
+              emit(TokenKind::Duration, start);
+              continue;
+            }
           }
           if (oracle && (s[i] == 'f' || s[i] == 'F' || s[i] == 'd' || s[i] == 'D') && (i + 1 == s.size() || !word(s[i + 1]))) { ++i; emit(TokenKind::Number, start); continue; } if (mssql && i + 2 <= s.size() && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos && (i + 2 == s.size() || !word(s[i + 2]))) { const auto u = asciiUpper(s.substr(i, 2)); if (u == "KB" || u == "MB" || u == "GB" || u == "TB") { emit(TokenKind::Number, start); continue; } } if (h2 && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos && (i + 1 == s.size() || !word(s[i + 1]))) { const char ch = s[i]; if (ch == 'l' || ch == 'L') { const auto v = s.substr(start, i - start); ++i; emit(TokenKind::Number, start, v); continue; } if (std::string_view("kKmMgGtTpP").find(ch) != std::string_view::npos) { ++i; emit(TokenKind::Number, start); continue; } } if (isDorisGrammar(c.options.extension) && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) { const std::size_t uLen = (i + 1 < s.size() && word(s[i + 1])) ? 2 : 1; if (i + uLen == s.size() || !word(s[i + uLen])) { const auto u = asciiUpper(s.substr(i, uLen)); if (u == "B" || u == "K" || u == "M" || u == "G" || u == "T" || u == "P" || u == "KB" || u == "MB" || u == "GB" || u == "TB" || u == "PB") { i += uLen; emit(TokenKind::Number, start); continue; } } } if (c.options.extension == SqlExtension::BigQuery && s[start] == '.' && i > start + 1 && s.substr(start + 1, i - start - 1).find_first_not_of("0123456789") == std::string_view::npos) { i = start + 1; emit(TokenKind::Symbol, start); continue; } if (c.options.extension == SqlExtension::BigQuery && start > 0 && (s[start - 1] == '.' || s[start - 1] == '-')) { while (i < s.size() && word(s[i])) ++i; emit(TokenKind::Word, start); continue; } if (lex.isNativeMySql && s[start] == '.' && i > start + 1 && s.substr(start + 1, i - start - 1).find_first_not_of("0123456789") == std::string_view::npos) { i = start + 1; emit(TokenKind::Symbol, start); continue; } if (lex.isNativeMySql && s.substr(start, i - start).find_first_not_of("0123456789") == std::string_view::npos) { while (i < s.size() && (word(s[i]) || s[i] == '$')) ++i; emit(TokenKind::Word, start); continue; } error(start, "unsupported numeric literal suffix");
           continue;

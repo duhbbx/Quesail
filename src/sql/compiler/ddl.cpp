@@ -47,7 +47,8 @@ ObjectKind Parser::objectKind() {
   if (eat("MATERIALIZED")) {
     expect("VIEW");
     if (!ddlGrammar().postgres && !ddlGrammar().oracle && !dialectParserTraits(context_.dialect).hasSnowflakeParserRules &&
-        !hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews) && !isOlapExtension(context_.options.extension) && !dialectParserTraits(context_.dialect).hasGoogleSqlParserRules)
+        !hasFeatureGrammar(context_.model.sourceProfile(), SqlFeature::TrinoMaterializedViews) && !isOlapExtension(context_.options.extension) && !dialectParserTraits(context_.dialect).hasGoogleSqlParserRules &&
+        !syntaxDialectTraits(DialectProfile{context_.dialect, context_.options.extension}).isCassandra)
       fail("materialized views are unavailable in this dialect",DiagnosticCode::UnsupportedSyntax);
     return ObjectKind::MaterializedView;
   }

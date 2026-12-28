@@ -72,6 +72,14 @@ NamePart CqlParser::keyspaceName(NameCompletionKind completion) {
 }
 
 std::optional<ModelStatement> CqlParser::dialectStatement() {
+  if (at("DELETE")) return cqlDelete();
+  if (at("BEGIN") && (at("BATCH", 1) || ((at("UNLOGGED", 1) || at("COUNTER", 1)) && at("BATCH", 2))))
+    return batchStatement();
+  if ((at("CREATE") && (at("FUNCTION", 1) || (at("OR", 1) && at("REPLACE", 2) && at("FUNCTION", 3)))) ||
+      (at("DROP") && at("FUNCTION", 1))) return functionStatement();
+  if ((at("CREATE") && (at("AGGREGATE", 1) || (at("OR", 1) && at("REPLACE", 2) && at("AGGREGATE", 3)))) ||
+      (at("DROP") && at("AGGREGATE", 1))) return aggregateStatement();
+  if ((at("CREATE") || at("ALTER") || at("DROP")) && at("TYPE", 1)) return typeStatement();
   if ((at("CREATE") && (at("INDEX", 1) || (at("CUSTOM", 1) && at("INDEX", 2)))) ||
       (at("DROP") && at("INDEX", 1))) return indexStatement();
   if (eat("USE")) {

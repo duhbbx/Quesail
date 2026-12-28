@@ -262,4 +262,41 @@ bool tryParseOracleResultCacheAttribute(const std::vector<Token> &tokens,
   return true;
 }
 
+std::string formatPostgresExternalLanguage(const PostgresExternalRoutine &external) {
+  bool simpleIdent = !external.language.empty();
+  for (std::size_t i = 0; i < external.language.size() && simpleIdent; ++i) {
+    const unsigned char ch = static_cast<unsigned char>(external.language[i]);
+    const bool alpha = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_';
+    const bool digit = ch >= '0' && ch <= '9';
+    if (i == 0 ? !alpha : (!alpha && !digit)) simpleIdent = false;
+  }
+  if (simpleIdent) return "LANGUAGE " + external.language;
+  std::string quoted;
+  quoted.reserve(external.language.size() + 2);
+  quoted.push_back('"');
+  for (char ch : external.language) {
+    if (ch == '"') quoted.push_back('"');
+    quoted.push_back(ch);
+  }
+  quoted.push_back('"');
+  return "LANGUAGE " + quoted;
+}
+
+std::string formatPostgresExternalAsClause(const PostgresExternalRoutine &external) {
+  const auto quoteSingle = [](std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 2);
+    out.push_back('\'');
+    for (char ch : text) {
+      if (ch == '\'') out.push_back('\'');
+      out.push_back(ch);
+    }
+    out.push_back('\'');
+    return out;
+  };
+  std::string result = "AS " + quoteSingle(external.definition);
+  if (external.linkSymbol) result += ", " + quoteSingle(*external.linkSymbol);
+  return result;
+}
+
 } // namespace quesail::sql::compiler::routine_detail

@@ -199,7 +199,7 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
             if (result.size() >= limits.statements)
                 throw std::runtime_error("每次最多运行 " + std::to_string(limits.statements) + " 条 SQL");
             const auto statement = source.substr(start, end - start);
-            const bool compound = cqlBatchStatement || (!simpleDml && (controlBatch() || lb::isCompoundDefinition(statement, profile) ||
+            const bool compound = cqlBatchStatement || (!lexT.isCassandra && !simpleDml && (controlBatch() || lb::isCompoundDefinition(statement, profile) ||
                 (plsqlUseSlash && lb::isCompoundDefinition(statement, oracleProfile))));
             const auto h2BracketIdentifiers = lexT.isH2 && firstToken(start)->h2BracketIdentifiers;
             result.push_back({start, end, compound, h2BracketIdentifiers});

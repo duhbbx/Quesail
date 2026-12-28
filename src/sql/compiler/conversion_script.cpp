@@ -122,6 +122,9 @@ std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &
   bool trigger = dialectConversionTraits(dialect).supportsSqliteMaintenance && word(start, "CREATE") &&
       (word(start+1, "TRIGGER") || ((word(start+1, "TEMP") || word(start+1, "TEMPORARY")) && word(start+2, "TRIGGER")));
   bool package=false;
+  const bool cqlBatch = dialectScriptTraits(dialect).isCassandra && word(start, "BEGIN") &&
+      (word(start + 1, "BATCH") ||
+       ((word(start + 1, "UNLOGGED") || word(start + 1, "COUNTER")) && word(start + 2, "BATCH")));
   const bool oracleCompatPackage =
       dialectConversionTraits(dialect).supportsOracleCompatPackageDdl ||
       profile.extension == SqlExtension::EdbAdvancedServer ||
@@ -169,6 +172,10 @@ std::size_t statementEndIndex(DialectProfile profile, const std::vector<Token> &
   for (auto i = start; i < tokens.size(); ++i) {
     if (tokens[i].kind == TokenKind::End) return i;
     if(!statementSeparator(tokens[i]))continue;
+    if (cqlBatch) {
+      if (i >= start + 2 && word(i - 2, "APPLY") && word(i - 1, "BATCH")) return i;
+      continue;
+    }
     if(package) {
       auto end=i-1;
       if(!word(end,"END") && end>start &&

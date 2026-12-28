@@ -48,7 +48,7 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     frontends/monetdb.cpp frontends/ydb.cpp frontends/gbase.cpp frontends/iotdb_tree.cpp frontends/gbase8c.cpp frontends/xugu.cpp
     frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp
     frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp frontends/cql_keyspace.cpp
-    frontends/cql_index.cpp frontends/mysql_ndb.cpp mysql_ndb.cpp sqlserver_table_switch.cpp sqlserver_partition_ddl.cpp mysql_tablespace.cpp
+    frontends/cql_index.cpp frontends/cql_ddl.cpp frontends/mysql_ndb.cpp mysql_ndb.cpp sqlserver_table_switch.cpp sqlserver_partition_ddl.cpp mysql_tablespace.cpp
     sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp frontends/sqlserver_corpus_extensions.cpp
     postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_publication.cpp postgres_subscription.cpp
     postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp postgres_inheritance.cpp postgres_temporal_constraints.cpp sqlserver_permissions.cpp
@@ -861,6 +861,18 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-lab-wave95 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-lab-wave95 COMMAND quesail-sql-lab-wave95)
     set_tests_properties(quesail-sql-lab-wave95 PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-postgres-external-routine "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/postgres_external_routine_test.cpp")
+    target_link_libraries(quesail-sql-postgres-external-routine PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-postgres-external-routine PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-postgres-external-routine COMMAND quesail-sql-postgres-external-routine)
+    set_tests_properties(quesail-sql-postgres-external-routine PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-cassandra-cql "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/cassandra_cql_syntax_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../src/sql/script.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../src/sql/lexer.cpp")
+    target_link_libraries(quesail-sql-cassandra-cql PRIVATE quesail_sql_frontend quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-cassandra-cql PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-cassandra-cql COMMAND quesail-sql-cassandra-cql)
+    set_tests_properties(quesail-sql-cassandra-cql PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-lab-mariadb-deep "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_lab_mariadb_deep_test.cpp")
     target_link_libraries(quesail-sql-lab-mariadb-deep PRIVATE quesail_sql_ide Threads::Threads)
     set_target_properties(quesail-sql-lab-mariadb-deep PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

@@ -611,7 +611,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     return result;
   }
   if (dialectTypeTraits(dialect).hasCassandraTypeRules) {
-    if (name == "UUID" || name == "TIMEUUID" || name == "INET") {
+    if (name == "UUID" || name == "TIMEUUID" || name == "INET" || name == "DURATION") {
       count(0);
       type.opaqueName = syntax.name;
       return result;

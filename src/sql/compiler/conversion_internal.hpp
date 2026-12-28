@@ -311,4 +311,8 @@ std::optional<ConversionResult> tryConvertDorisCrossDialect(
     const ConversionOptions &options,
     const LanguageOptions &targetLanguage);
 } // namespace detail
+namespace routine_detail {
+std::string formatPostgresExternalLanguage(const PostgresExternalRoutine &external);
+std::string formatPostgresExternalAsClause(const PostgresExternalRoutine &external);
+} // namespace routine_detail
 } // namespace quesail::sql::compiler

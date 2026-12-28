@@ -721,7 +721,7 @@ void Parser::assignments(std::vector<Assignment> &out, bool qualified, const Mod
         fail("assignment target must be an unqualified column");
       const auto base=node(ExprKind::Name,{begin,previous().range.end},{},std::move(name),{});
       auto target=base;
-      if (syn.isPostgres && at("[")) {
+      if ((syn.isPostgres || syn.isCassandra) && at("[")) {
         target=postfix(target);
         const auto &subscript=astExpr(target);
         if (subscript.kind!=ExprKind::Subscript || subscript.operands.front()!=base)

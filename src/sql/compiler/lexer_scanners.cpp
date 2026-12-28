@@ -92,6 +92,58 @@ bool cqlUuid(std::string_view text) {
   return true;
 }
 
+std::size_t cqlDurationLength(std::string_view input) {
+  // Matches CQL quantity-unit duration literals such as 1y2mo3d4h5m6s, 10ms, 500us, 500µs, 100ns, 2w.
+  const auto asciiLower = [](char ch) -> char {
+    return (ch >= 'A' && ch <= 'Z') ? static_cast<char>(ch + ('a' - 'A')) : ch;
+  };
+  const auto matchUnit = [&](std::size_t pos, std::size_t &unitLen) -> int {
+    if (pos >= input.size()) return -1;
+    // Check UTF-8 micro sign + 's': 0xC2 0xB5 's'
+    if (pos + 3 <= input.size() &&
+        static_cast<unsigned char>(input[pos]) == 0xc2 &&
+        static_cast<unsigned char>(input[pos + 1]) == 0xb5 &&
+        asciiLower(input[pos + 2]) == 's') {
+      unitLen = 3;
+      return 1; // us
+    }
+    const char c0 = asciiLower(input[pos]);
+    const char c1 = (pos + 1 < input.size()) ? asciiLower(input[pos + 1]) : '\0';
+    if (c0 == 'm' && c1 == 'o') { unitLen = 2; return 8; } // mo
+    if (c0 == 'm' && c1 == 's') { unitLen = 2; return 2; } // ms
+    if (c0 == 'u' && c1 == 's') { unitLen = 2; return 1; } // us
+    if (c0 == 'n' && c1 == 's') { unitLen = 2; return 0; } // ns
+    unitLen = 1;
+    switch (c0) {
+    case 'y': return 9;
+    case 'w': return 7;
+    case 'd': return 6;
+    case 'h': return 5;
+    case 'm': return 4;
+    case 's': return 3;
+    default: return -1;
+    }
+  };
+  std::size_t pos = 0;
+  int lastRank = 100;
+  bool seenAny = false;
+  while (pos < input.size() && digit(static_cast<unsigned char>(input[pos]))) {
+    const std::size_t numStart = pos;
+    while (pos < input.size() && digit(static_cast<unsigned char>(input[pos]))) ++pos;
+    if (pos == numStart) break;
+    std::size_t unitLen = 0;
+    const int rank = matchUnit(pos, unitLen);
+    if (rank < 0 || rank >= lastRank) return 0;
+    pos += unitLen;
+    lastRank = rank;
+    seenAny = true;
+  }
+  if (!seenAny) return 0;
+  // Trailing identifier/word characters invalidate the duration literal (e.g. 1yfoo, 123abc).
+  if (pos < input.size() && word(static_cast<unsigned char>(input[pos]))) return 0;
+  return pos;
+}
+
 std::size_t utf8CharacterBytes(std::string_view input, bool allowNul) {
   const auto first = static_cast<unsigned char>(input.front());
   if (first < 128) return first || allowNul ? 1 : 0;

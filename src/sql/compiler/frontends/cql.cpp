@@ -35,11 +35,97 @@ ExprId CqlParser::specializedValue() {
     const auto token = take();
     return node(ExprKind::BinaryLiteral, token.range, asciiUpper(token.value.substr(2)), {}, {});
   }
+  if (current().kind == TokenKind::Duration) {
+    const auto token = take();
+    ModelExpression value;
+    value.kind = ExprKind::TypedLiteral;
+    value.origin = token.range;
+    value.value = token.value;
+    BasicTypeSpec<std::vector<std::string>> type;
+    pushTypeName(type, context_.dialect, "duration", false);
+    type.origin = token.range;
+    value.castType = std::make_shared<const BasicTypeSpec<std::vector<std::string>>>(std::move(type));
+    if (cstRecorder_) cstRecorder_->recordSpan(cst::SyntaxKind::TypedLiteralExpr, token.range);
+    return node(std::move(value));
+  }
+  if (at("[")) {
+    const auto begin = take().range.begin;
+    std::vector<ExprId> elements;
+    if (!at("]")) {
+      do { elements.push_back(expression()); } while (eat(","));
+    }
+    expect("]");
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::ArrayConstructorExpr, {begin, previous().range.end});
+    return node(ExprKind::ArrayConstructor, {begin, previous().range.end}, "[]", {}, std::move(elements));
+  }
+  if (at("{")) {
+    const auto begin = take().range.begin;
+    std::vector<ExprId> elements;
+    bool isMapOrUdt = false;
+    if (!at("}")) {
+      // Distinguish UDT literal {field: expr, ...} from map {'k': v} and set {'a', 'b'}.
+      if (nameToken() && at(":", 1)) {
+        isMapOrUdt = true;
+        do {
+          const auto field = namePart();
+          expect(":");
+          elements.push_back(node(ExprKind::String, field.range, field.text, {}, {}));
+          elements.push_back(expression());
+        } while (eat(","));
+      } else {
+        const auto first = expression();
+        elements.push_back(first);
+        if (eat(":")) {
+          isMapOrUdt = true;
+          elements.push_back(expression());
+          while (eat(",")) {
+            elements.push_back(expression());
+            expect(":");
+            elements.push_back(expression());
+          }
+        } else {
+          while (eat(",")) elements.push_back(expression());
+        }
+      }
+    }
+    expect("}");
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::ArrayConstructorExpr, {begin, previous().range.end});
+    return node(ExprKind::ArrayConstructor, {begin, previous().range.end},
+                isMapOrUdt ? "{:}" : "{}", {}, std::move(elements));
+  }
   if (eat(":")) {
     const auto begin = previous().range.begin;
     const auto marker = namePart();
     return node(ExprKind::Parameter, {begin, marker.range.end},
-                 ":" + canonicalIdentifier(Dialect::Cassandra, marker.text, marker.quoted), {}, {});
+                 ":" + canonicalIdentifier(context_.dialect, marker.text, marker.quoted), {}, {});
+  }
+  return 0;
+}
+
+ExprId CqlParser::postfix(ExprId base) {
+  const auto begin = astExpr(base).origin.begin;
+  while (eat("[")) {
+    const auto key = expression();
+    expect("]");
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::SubscriptExpr, {begin, previous().range.end});
+    base = node(ExprKind::Subscript, {begin, previous().range.end}, "[]", {}, {base, key});
+  }
+  return base;
+}
+
+ExprId CqlParser::dialectPredicate(ExprId left, int minimum) {
+  const auto prec = precedence("IN");
+  if (minimum <= prec && eat("CONTAINS")) {
+    const auto begin = astExpr(left).origin.begin;
+    const bool key = eat("KEY");
+    const auto rhs = expression(prec + 1);
+    if (cstRecorder_ && previous().range.end > begin)
+      cstRecorder_->recordSpan(cst::SyntaxKind::BinaryExpression, {begin, previous().range.end});
+    return node(ExprKind::Binary, {begin, previous().range.end},
+                key ? "CONTAINS KEY" : "CONTAINS", {}, {left, rhs});
   }
   return 0;
 }
@@ -202,29 +288,56 @@ void CqlParser::pagination(ModelStatement &query) {
     cstRecorder_->recordSpan(cst::SyntaxKind::CqlOptionClause, {cstBegin, previous().range.end});
 }
 
+void CqlParser::parseCqlUsingOptions(CqlWriteOptions &options) {
+  expect("USING");
+  do {
+    if (eat("TTL")) {
+      if (options.ttl) fail("duplicate CQL USING TTL");
+      options.ttl = integerOperand(true);
+    } else {
+      expect("TIMESTAMP");
+      if (options.timestamp) fail("duplicate CQL USING TIMESTAMP");
+      options.timestamp = integerOperand(true);
+    }
+  } while (eat("AND"));
+}
+
 void CqlParser::writeStatementTail(ModelStatement &statement) {
-  if (statement.kind != StatementKind::Insert) return;
+  if (statement.kind != StatementKind::Insert &&
+      statement.kind != StatementKind::Update &&
+      statement.kind != StatementKind::Delete) return;
   const auto cstBegin = current().range.begin;
   CqlWriteOptions options;
-  if (eat("IF")) {
-    expect("NOT");
-    expect("EXISTS");
-    options.ifNotExists = true;
+  if (statement.ext().cqlWrite) options = *statement.ext().cqlWrite;
+  bool changed = false;
+  if (statement.kind == StatementKind::Insert) {
+    if (eat("IF")) {
+      expect("NOT");
+      expect("EXISTS");
+      options.ifNotExists = true;
+      changed = true;
+    }
+    if (at("USING")) {
+      parseCqlUsingOptions(options);
+      changed = true;
+    }
+    if (!options.ifNotExists && eat("IF")) {
+      expect("NOT");
+      expect("EXISTS");
+      options.ifNotExists = true;
+      changed = true;
+    }
+  } else if (eat("IF")) {
+    if (eat("EXISTS")) {
+      options.ifExists = true;
+    } else {
+      options.ifCondition = expression();
+      requireScalar(options.ifCondition);
+    }
+    changed = true;
   }
-  if (eat("USING")) {
-    do {
-      if (eat("TTL")) {
-        if (options.ttl) fail("duplicate CQL USING TTL");
-        options.ttl = integerOperand(true);
-      } else {
-        expect("TIMESTAMP");
-        if (options.timestamp) fail("duplicate CQL USING TIMESTAMP");
-        options.timestamp = integerOperand(true);
-      }
-    } while (eat("AND"));
-  }
-  if (options.ifNotExists || options.ttl || options.timestamp) statement.mutExt().cqlWrite = options;
-  if (cstRecorder_ && previous().range.end > cstBegin)
+  if (changed) statement.mutExt().cqlWrite = options;
+  if (cstRecorder_ && changed && previous().range.end > cstBegin)
     cstRecorder_->recordSpan(cst::SyntaxKind::CqlOptionClause, {cstBegin, previous().range.end});
 }
 
@@ -313,9 +426,13 @@ void validateCqlSemantics(Compilation &c) {
     if (query.kind == StatementKind::Insert && query.insertSource != InsertSource::Values)
       c.report(DiagnosticCode::InvalidQueryShape, query.origin, "this CQL INSERT requires a single VALUES row");
     if (query.ext().cqlWrite) {
-      validateNonnegative(c, query, query.ext().cqlWrite->ttl, false, "CQL TTL");
-      if (query.ext().cqlWrite->ifNotExists && query.ext().cqlWrite->timestamp)
-        c.report(DiagnosticCode::InvalidQueryShape, query.origin, "conditional CQL INSERT cannot supply a client timestamp");
+      const auto &w = *query.ext().cqlWrite;
+      validateNonnegative(c, query, w.ttl, false, "CQL TTL");
+      if ((w.ifNotExists || w.ifExists || w.ifCondition) && w.timestamp)
+        c.report(DiagnosticCode::InvalidQueryShape, query.origin,
+                 query.kind == StatementKind::Insert
+                     ? "conditional CQL INSERT cannot supply a client timestamp"
+                     : "conditional CQL write cannot supply a client timestamp");
     }
   }
 }

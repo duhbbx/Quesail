@@ -390,34 +390,30 @@ protected:
 class CqlParser final : public Parser {
 public:
   explicit CqlParser(Compilation &c) : Parser(c) {
-    hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) -> bool { return static_cast<CqlParser &>(p).customConstraintColumns(a0); };
-    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> & a0) { static_cast<CqlParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.customConstraintColumns = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> &a0) -> bool { return static_cast<CqlParser &>(p).customConstraintColumns(a0); };
+    hooks_.ddl.customConstraintTail = +[](Parser &p, BasicConstraint<std::string, std::vector<std::string>> &a0) { static_cast<CqlParser &>(p).customConstraintTail(a0); };
+    hooks_.ddl.materializedViewQueryTail = +[](Parser &p, ModelDdl &a0) { static_cast<CqlParser &>(p).materializedViewQueryTail(a0); };
     hooks_.query.requiredFromMessage = +[](const Parser &p) -> std::string_view { return static_cast<const CqlParser &>(p).requiredFromMessage(); };
-    hooks_.stmt.writeStatementTail = +[](Parser &p, ModelStatement & a0) { static_cast<CqlParser &>(p).writeStatementTail(a0); };
+    hooks_.expr.dialectPredicate = +[](Parser &p, ExprId a0, int a1) -> ExprId { return static_cast<CqlParser &>(p).dialectPredicate(a0, a1); };
+    hooks_.stmt.update = +[](Parser &p) -> ModelStatement { return static_cast<CqlParser &>(p).cqlUpdate(); };
+    hooks_.stmt.writeStatementTail = +[](Parser &p, ModelStatement &a0) { static_cast<CqlParser &>(p).writeStatementTail(a0); };
   }
-
 private:
   bool nameToken() const override { return at("VALUE") || Parser::nameToken(); }
   std::optional<ModelStatement> dialectStatement() override;
   void validateDialectStatement(const ModelStatement &) override;
-  ModelStatement indexStatement();
-  NamePart keyspaceName(NameCompletionKind);
-  CqlKeyspaceSpec keyspaceOptions(bool create);
-  std::vector<CqlOptionEntry> keyspaceProperties();
-  Token keyspaceScalar();
-  DmlGrammar dmlGrammar() const override;
-  DdlGrammar ddlGrammar() const override { return {}; }
-  bool customAliasBoundary() const override;
-  bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
-  bool customTableOption(ModelDdl &) override;
-  bool customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &);
-  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &);
-  void pagination(ModelStatement &) override;
-  ExprId specializedValue() override;
-  bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
+  ModelStatement indexStatement(); ModelStatement functionStatement(); ModelStatement aggregateStatement();
+  ModelStatement typeStatement(); ModelStatement batchStatement(); ModelStatement cqlUpdate(); ModelStatement cqlDelete();
+  NamePart keyspaceName(NameCompletionKind); CqlKeyspaceSpec keyspaceOptions(bool create);
+  std::vector<CqlOptionEntry> keyspaceProperties(); Token keyspaceScalar();
+  DmlGrammar dmlGrammar() const override; DdlGrammar ddlGrammar() const override { return {}; }
+  bool customAliasBoundary() const override; bool customColumnOption(BasicColumnSpec<std::string, std::vector<std::string>> &) override;
+  bool customTableOption(ModelDdl &) override; bool customConstraintColumns(BasicConstraint<std::string, std::vector<std::string>> &);
+  void customConstraintTail(BasicConstraint<std::string, std::vector<std::string>> &); void materializedViewQueryTail(ModelDdl &);
+  void pagination(ModelStatement &) override; ExprId specializedValue() override; ExprId postfix(ExprId) override;
+  ExprId dialectPredicate(ExprId, int); bool specializedTypeArguments(BasicTypeSpec<std::vector<std::string>> &) override;
   std::string_view requiredFromMessage() const { return "CQL SELECT requires one table"; }
-  void writeStatementTail(ModelStatement &);
-  ExprId integerOperand(bool signedValue);
+  void parseCqlUsingOptions(CqlWriteOptions &); void writeStatementTail(ModelStatement &); ExprId integerOperand(bool signedValue);
 };
 class FlinkParser final : public WarehouseSqlParser {
 public:

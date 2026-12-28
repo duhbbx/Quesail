@@ -126,13 +126,18 @@ void RoutineParser::postgresRoutine() {
       out.model.rootBody = block(!is("BEGIN") && !hasLabel(), out.model.name.back());
       return;
     }
-    std::optional<bool> sqlLanguage;
+    std::optional<PostgresParsedLanguage> parsedLanguage;
+    std::string externalLanguage;
+    SourceRange externalLanguageOrigin{};
     if (eat("LANGUAGE")) {
-      sqlLanguage = sqlRoutineLanguage();
+      {
+        CstSpanGuard langGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
+        parsedLanguage = postgresRoutineLanguage(&externalLanguage, &externalLanguageOrigin);
+      }
       attributes();
     }
     if (edbProfile() && (is("IS") || (is("AS") && token(1).kind != TokenKind::String))) {
-      if (sqlLanguage && !out.model.edbSpl)
+      if (parsedLanguage && !out.model.edbSpl)
         fail("an unquoted EDB procedure body requires SPL", DiagnosticCode::InvalidQueryShape);
       take();
       out.model.edbSpl = true;
@@ -147,7 +152,7 @@ void RoutineParser::postgresRoutine() {
         fail("expected AS, RETURN, or BEGIN ATOMIC for the PostgreSQL routine body");
       if (!lexed.options.postgresAtLeast(14))
         fail("SQL standard routines require PostgreSQL 14 or later", DiagnosticCode::UnsupportedVersion);
-      if (sqlLanguage == false)
+      if (parsedLanguage && *parsedLanguage != PostgresParsedLanguage::Sql)
         fail("a SQL standard routine body requires LANGUAGE SQL", DiagnosticCode::InvalidQueryShape);
       if (eat("RETURN")) {
         if (!out.model.function) fail("SQL procedures require a BEGIN ATOMIC body");
@@ -170,21 +175,57 @@ void RoutineParser::postgresRoutine() {
         fail("SQL-language functions cannot return trigger or event_trigger", DiagnosticCode::InvalidQueryShape);
       return;
     }
-    auto body = take();
-    if (body.kind != TokenKind::String ||
-        (lexed.source.text()[body.range.begin] != '$' &&
-         lexed.options.extension != SqlExtension::OpenGauss))
-      failAt(body.range, "quoted PostgreSQL routine bodies require a dollar delimiter",
-             DiagnosticCode::UnsupportedSyntax);
+    Token body;
+    std::optional<Token> linkSymbol;
+    {
+      CstSpanGuard bodyGuard(*this, cst::SyntaxKind::DialectClause, tokens[at - 1].range.begin);
+      body = take();
+      if (body.kind != TokenKind::String)
+        failAt(body.range, "expected a string literal after AS", DiagnosticCode::ExpectedToken);
+      if (eat(",")) {
+        auto sym = take();
+        if (sym.kind != TokenKind::String)
+          failAt(sym.range, "expected a string literal for the C link symbol after ','",
+                 DiagnosticCode::ExpectedToken);
+        linkSymbol = std::move(sym);
+      }
+    }
     postgresBodyWritten = true;
     attributes();
     if (eat("LANGUAGE")) {
-      if (sqlLanguage) fail("LANGUAGE was specified twice");
-      sqlLanguage = sqlRoutineLanguage();
+      if (parsedLanguage) fail("LANGUAGE was specified twice");
+      {
+        CstSpanGuard langGuard(*this, cst::SyntaxKind::OptionClause, tokens[at - 1].range.begin);
+        parsedLanguage = postgresRoutineLanguage(&externalLanguage, &externalLanguageOrigin);
+      }
       attributes();
     }
-    if (!sqlLanguage && !completionRecovery) fail("quoted routines require LANGUAGE");
-    if (sqlLanguage.value_or(false)) {
+    if (!parsedLanguage && !completionRecovery) fail("quoted routines require LANGUAGE");
+    if (parsedLanguage == PostgresParsedLanguage::External) {
+      if (linkSymbol && externalLanguage != "c")
+        failAt(linkSymbol->range, "two-argument AS 'obj_file', 'link_symbol' requires LANGUAGE c",
+               DiagnosticCode::InvalidQueryShape);
+      out.model.postgresBody = PostgresRoutineBody::External;
+      PostgresExternalRoutine ext;
+      ext.language = std::move(externalLanguage);
+      ext.languageOrigin = externalLanguageOrigin;
+      ext.definition = body.value;
+      ext.definitionOrigin = body.range;
+      if (linkSymbol) {
+        ext.linkSymbol = linkSymbol->value;
+        ext.linkSymbolOrigin = linkSymbol->range;
+      }
+      out.model.postgresExternal = std::move(ext);
+      return;
+    }
+    if (linkSymbol)
+      failAt(linkSymbol->range, "two-argument AS 'obj_file', 'link_symbol' requires LANGUAGE c",
+             DiagnosticCode::InvalidQueryShape);
+    if (lexed.source.text()[body.range.begin] != '$' &&
+        lexed.options.extension != SqlExtension::OpenGauss)
+      failAt(body.range, "quoted PostgreSQL routine bodies require a dollar delimiter",
+             DiagnosticCode::UnsupportedSyntax);
+    if (parsedLanguage == PostgresParsedLanguage::Sql) {
       if (out.model.postgresTrigger || out.model.postgresEventTrigger)
         failAt(body.range, "SQL-language functions cannot return trigger or event_trigger", DiagnosticCode::InvalidQueryShape);
       out.model.postgresBody = PostgresRoutineBody::SqlString;
@@ -288,7 +329,7 @@ void RoutineParser::postgresDo() {
     const auto begin = take().range.begin;
     out.model.anonymousBlock = true;
     const auto language = [&] {
-      if (sqlRoutineLanguage())
+      if (postgresRoutineLanguage() != PostgresParsedLanguage::PlPgSql)
         fail("LANGUAGE SQL does not support an anonymous DO block", DiagnosticCode::UnsupportedSyntax);
     };
     completionKeywords({"LANGUAGE plpgsql"});

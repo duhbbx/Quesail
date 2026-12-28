@@ -403,3 +403,47 @@ SQL
 case cql-secondary-index-cass5-text-option-requires-text semantic-error InvalidQueryShape version=5.0.9 catalog=cql_secondary <<SQL
 CREATE INDEX idx ON warehouse.orders(seq) USING 'sai' WITH OPTIONS={'normalize':'true'};
 SQL
+case cql-duration-literal valid <<CQL
+CREATE TABLE d (id int PRIMARY KEY, v duration);
+INSERT INTO d (id, v) VALUES (1, 1y2mo3d4h5m6s);
+CQL
+case cql-invalid-duration-suffix syntax-error LexicalError <<CQL
+CREATE TABLE d (id int PRIMARY KEY, v duration);
+INSERT INTO d (id, v) VALUES (1, 123abc);
+CQL
+case cql-invalid-duration-order syntax-error LexicalError <<CQL
+CREATE TABLE d (id int PRIMARY KEY, v duration);
+INSERT INTO d (id, v) VALUES (1, 1s2y);
+CQL
+case cql-collections-udt-and-batch valid <<CQL
+CREATE TYPE IF NOT EXISTS contact_info (phone text, address text);
+CREATE TABLE IF NOT EXISTS contacts (id uuid PRIMARY KEY, info frozen<contact_info>, tags set<text>, items list<text>, meta map<text, int>, bal int);
+INSERT INTO contacts (id, info, tags, items, meta, bal) VALUES (uuid(), {phone: '13800000000', address: 'Beijing'}, {'a', 'b'}, ['x', 'y'], {'k': 1}, 10) IF NOT EXISTS;
+UPDATE contacts SET meta['k'] = 2, items[0] = 'z', tags = tags + {'c'} WHERE id = 550e8400-e29b-41d4-a716-446655440000 IF bal >= 10;
+SELECT * FROM contacts WHERE meta CONTAINS KEY 'k';
+DELETE items FROM contacts WHERE id = 550e8400-e29b-41d4-a716-446655440000 IF bal = 10;
+BEGIN BATCH
+  INSERT INTO contacts (id, bal) VALUES (uuid(), 1);
+  UPDATE contacts SET bal = 2 WHERE id = 550e8400-e29b-41d4-a716-446655440000;
+  DELETE tags FROM contacts WHERE id = 550e8400-e29b-41d4-a716-446655440000;
+APPLY BATCH;
+CQL
+case cql-materialized-view-and-udf-uda valid <<CQL
+CREATE TABLE base_t (id uuid PRIMARY KEY, name text);
+CREATE MATERIALIZED VIEW IF NOT EXISTS mv_t AS SELECT * FROM base_t WHERE name IS NOT NULL AND id IS NOT NULL PRIMARY KEY (name, id);
+SELECT * FROM mv_t WHERE name = 'alice';
+CREATE OR REPLACE FUNCTION add_one (val int) CALLED ON NULL INPUT RETURNS int LANGUAGE java AS 'return val + 1;';
+CREATE OR REPLACE AGGREGATE my_avg (int) SFUNC avg_state STYPE tuple<int, bigint> FINALFUNC avg_final INITCOND (0, 0);
+CQL
+case cql-update-if-unknown-column semantic-error UnknownColumn <<CQL
+CREATE TABLE accounts (id text PRIMARY KEY, balance int);
+UPDATE accounts SET balance = 5 WHERE id = 'a' IF missing_col >= 10;
+CQL
+case cql-delete-unknown-column semantic-error UnknownColumn <<CQL
+CREATE TABLE accounts (id text PRIMARY KEY, balance int);
+DELETE missing_col FROM accounts WHERE id = 'a';
+CQL
+case cql-conditional-update-with-timestamp semantic-error InvalidQueryShape <<CQL
+CREATE TABLE accounts (id text PRIMARY KEY, balance int);
+UPDATE accounts USING TIMESTAMP 1 SET balance = 5 WHERE id = 'a' IF balance >= 10;
+CQL
