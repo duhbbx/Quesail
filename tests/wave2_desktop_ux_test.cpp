@@ -229,33 +229,58 @@ private slots:
         tree.setHeaderHidden(true);
         tree.setIndentation(16);
         tree.resize(260, 120);
-        quesail::ui::applyTheme(&tree, quesail::ui::ThemeMode::Light);
 
         auto *group = new QTreeWidgetItem(&tree, QStringList{QStringLiteral("OrbStack")});
         new QTreeWidgetItem(group, QStringList{QStringLiteral("child")});
         group->setSelected(true);
         tree.setCurrentItem(group);
         tree.show();
-        QTest::qWait(30);
 
-        QVERIFY(!qApp->styleSheet().contains(QStringLiteral("QTreeView::branch:")));
-        QVERIFY(!qApp->styleSheet().contains(QStringLiteral("QTreeWidget::branch:")));
-
-        const QRect itemRect = tree.visualItemRect(group);
-        const QRect branchRect(qMax(0, itemRect.left() - tree.indentation()), itemRect.top(),
-                               qMax(1, tree.indentation()), itemRect.height());
-        const QImage img = tree.viewport()->grab().toImage();
-        const QRgb bg = img.pixel(qBound(0, branchRect.left(), img.width() - 1),
-                                  qBound(0, branchRect.top(), img.height() - 1));
-        int distinctPixels = 0;
-        for (int y = branchRect.top(); y <= branchRect.bottom() && y < img.height(); ++y) {
-            for (int x = branchRect.left(); x <= branchRect.right() && x < img.width(); ++x) {
-                if (img.pixel(x, y) != bg)
-                    ++distinctPixels;
+        const auto countDistinctBranchPixels = [&]() -> int {
+            tree.repaint();
+            QTest::qWait(30);
+            const QRect itemRect = tree.visualItemRect(group);
+            const QRect branchRect(qMax(0, itemRect.left() - tree.indentation()), itemRect.top(),
+                                   qMax(1, tree.indentation()), itemRect.height());
+            const QImage img = tree.viewport()->grab().toImage();
+            const QRgb bg = img.pixel(qBound(0, branchRect.left(), img.width() - 1),
+                                      qBound(0, branchRect.top(), img.height() - 1));
+            int distinctPixels = 0;
+            for (int y = branchRect.top(); y <= branchRect.bottom() && y < img.height(); ++y) {
+                for (int x = branchRect.left(); x <= branchRect.right() && x < img.width(); ++x) {
+                    if (img.pixel(x, y) != bg)
+                        ++distinctPixels;
+                }
             }
+            return distinctPixels;
+        };
+
+        const quesail::ui::ThemeMode modes[] = {
+            quesail::ui::ThemeMode::Light,
+            quesail::ui::ThemeMode::Dark,
+        };
+        for (const auto mode : modes) {
+            quesail::ui::applyTheme(&tree, mode);
+            const QString css = qApp->styleSheet();
+            QVERIFY(!css.contains(QStringLiteral("QTreeView::branch:")));
+            QVERIFY(!css.contains(QStringLiteral("QTreeWidget::branch:")));
+            QVERIFY(!css.contains(QStringLiteral("QScrollBar:vertical { width:8px; background:transparent;")));
+            QVERIFY(css.contains(QStringLiteral("QWidget#globalToolbar QToolButton[categorySelected=\"true\"]:hover")));
+
+            group->setExpanded(false);
+            const int collapsedPixels = countDistinctBranchPixels();
+            QVERIFY2(collapsedPixels > 4,
+                     qPrintable(QStringLiteral("Expected visible collapsed chevron pixels (mode=%1), got %2")
+                                    .arg(static_cast<int>(mode))
+                                    .arg(collapsedPixels)));
+
+            group->setExpanded(true);
+            const int expandedPixels = countDistinctBranchPixels();
+            QVERIFY2(expandedPixels > 4,
+                     qPrintable(QStringLiteral("Expected visible expanded chevron pixels (mode=%1), got %2")
+                                    .arg(static_cast<int>(mode))
+                                    .arg(expandedPixels)));
         }
-        QVERIFY2(distinctPixels > 4,
-                 qPrintable(QStringLiteral("Expected visible expand chevron pixels in branch rect, got %1").arg(distinctPixels)));
     }
 };
 

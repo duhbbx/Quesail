@@ -597,8 +597,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget#globalToolbar { background:%14; border-bottom:1px solid %28; }
         QWidget[compactToolbar="true"] QToolButton, QWidget[compactToolbar="true"] QPushButton { padding:3px 5px; }
         QWidget#globalToolbar QToolButton { border-radius:6px; min-width:36px; padding:4px 6px; }
-        QWidget#globalToolbar QToolButton[categorySelected="true"] { background:%13; border-color:transparent; color:%20; }
         QWidget#globalToolbar QToolButton:hover { background:%5; border-color:transparent; }
+        QWidget#globalToolbar QToolButton[categorySelected="true"], QWidget#globalToolbar QToolButton[categorySelected="true"]:hover { background:%13; border-color:transparent; color:%20; }
         QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:8px; padding-right:20px; }
         QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
         QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
@@ -718,11 +718,11 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QLabel#objectInspectorName { font-size:%40px; font-weight:650; color:%7; }
         QLabel#objectInspectorScope, QLabel#objectDefinitionStatus, QLabel#objectPropertyKey { color:%8; }
         QLabel#objectPropertySection { font-weight:650; color:%26; padding-top:6px; }
-        QScrollBar:vertical { width:8px; background:transparent; margin:0px; }
+        QScrollBar:vertical { width:8px; background:%36; margin:0px; }
         QScrollBar::handle:vertical { background:%37; min-height:28px; border-radius:3px; margin:2px; }
         QScrollBar::handle:vertical:hover { background:%9; }
         QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-        QScrollBar:horizontal { height:8px; background:transparent; margin:0px; }
+        QScrollBar:horizontal { height:8px; background:%36; margin:0px; }
         QScrollBar::handle:horizontal { background:%37; min-width:28px; border-radius:3px; margin:2px; }
         QScrollBar::handle:horizontal:hover { background:%9; }
         QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width:0; }
