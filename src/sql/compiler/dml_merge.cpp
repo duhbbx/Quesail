@@ -88,7 +88,8 @@ void Parser::conflict(ModelStatement &s) {
   }
   const auto grammar = dmlGrammar();
   const bool openGauss = grammar.openGaussDuplicateKey && at("DUPLICATE", 1);
-  if (grammar.mysql || openGauss) {
+  const bool damengDup = context_.options.extension == SqlExtension::Dameng && at("DUPLICATE", 1);
+  if (grammar.mysql || openGauss || damengDup) {
     if (s.conflicts.empty()) s.conflicts.emplace_back();
     auto &arm = s.conflicts.back();
     arm.origin.begin = take().range.begin;
@@ -107,9 +108,12 @@ void Parser::conflict(ModelStatement &s) {
       struct RestoreConflictScope {
         OpenGaussConflictScope *&active;
         OpenGaussConflictScope *previous;
-        ~RestoreConflictScope() { active = previous; }
-      } scope{openGaussConflict_, openGaussConflict_};
+        bool &damengActive;
+        bool damengPrevious;
+        ~RestoreConflictScope() { active = previous; damengActive = damengPrevious; }
+      } scope{openGaussConflict_, openGaussConflict_, damengDuplicateKey_, damengDuplicateKey_};
       if (openGauss) openGaussConflict_ = &incoming;
+      if (damengDup) damengDuplicateKey_ = true;
       assignments(arm.assignments, true);
       if (openGauss && eat("WHERE")) {
         const auto wb = previous().range.begin;
@@ -298,7 +302,7 @@ ModelStatement Parser::defaultUpdate() {
   if (g.output)
     returning(s);
   if (g.updateFrom && at("FROM")) {
-    if (oracle && !context_.options.oracleAtLeast(23))
+    if (oracle && context_.options.extension != SqlExtension::Dameng && !context_.options.oracleAtLeast(23))
       fail("UPDATE FROM requires Oracle Database 23ai or later", DiagnosticCode::UnsupportedVersion);
     {
       CstSpanGuard fromGuard(*this, cst::SyntaxKind::FromClause, current().range.begin);

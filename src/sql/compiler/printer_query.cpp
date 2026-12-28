@@ -2598,7 +2598,7 @@ void Printer::insert(const ModelStatement &q) {
         q.insertSource != InsertSource::Values || q.rows.size() != 1 || !q.conflicts.empty() ||
         q.replaceExisting || q.ext().cockroachUpsert))
       fail("UPDATE OR INSERT requires Firebird matching and write semantics");
-    if (q.replaceExisting && (!mysql() || !q.conflicts.empty()))
+    if (q.replaceExisting && ((!mysql() && !dameng()) || !q.conflicts.empty()))
       fail("REPLACE requires native delete/insert and unique-key semantics");
     if (q.ext().cockroachUpsert && (!hasFeatureGrammar({dialect, targetExtension}, SqlFeature::CockroachUpsert) ||
         program.sourceExtension != targetExtension || q.replaceExisting || !q.conflicts.empty() ||
@@ -2687,7 +2687,7 @@ void Printer::conflictArm(const ModelStatement &q, const ModelConflict &conflict
     }
     if (isDuplicateKeyAction(conflict.action)) {
       const bool openGauss = targetExtension == SqlExtension::OpenGauss && program.sourceExtension == targetExtension;
-      if (!mysql() && !openGauss) fail("ON DUPLICATE KEY UPDATE requires a compatible native target");
+      if (!mysql() && !openGauss && !(dameng() && program.sourceExtension == targetExtension)) fail("ON DUPLICATE KEY UPDATE requires a compatible native target");
       put(" ON DUPLICATE KEY UPDATE ");
       if (conflict.action == ConflictAction::DuplicateKeyNothing) {
         if (!openGauss) fail("ON DUPLICATE KEY UPDATE NOTHING requires openGauss");

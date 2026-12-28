@@ -134,6 +134,209 @@ int main() {
     }
   }
 
+  // 6. Dameng: RANGE partition with VALUES EQU OR LESS THAN, INTERVAL, and unquoted `time` column
+  {
+    sql::LanguageOptions dmOpts;
+    dmOpts.extension = sql::SqlExtension::Dameng;
+    const std::string callinfoSql =
+        "CREATE TABLE callinfo (\n"
+        "    caller   CHAR(15),\n"
+        "    callee   CHAR(15),\n"
+        "    time     DATETIME,\n"
+        "    duration INT\n"
+        ")\n"
+        "PARTITION BY RANGE(time) (\n"
+        "    PARTITION p1 VALUES LESS THAN ('2023-04-01'),\n"
+        "    PARTITION p2 VALUES LESS THAN ('2023-07-01'),\n"
+        "    PARTITION p3 VALUES LESS THAN ('2023-10-01'),\n"
+        "    PARTITION p4 VALUES EQU OR LESS THAN ('2023-12-31')\n"
+        ");";
+    const auto callinfo = sql::compile(sql::Dialect::Oracle, callinfoSql, dmOpts);
+    if (!callinfo->ok()) {
+      fail("dameng callinfo range partition", "compile failed:" + formatDiagnostics(callinfo->diagnostics));
+    } else if (callinfo->model.roots.size() != 1) {
+      fail("dameng callinfo range partition", "expected 1 root statement");
+    } else {
+      const auto &stmt = callinfo->model.at(callinfo->model.roots.front() - 1);
+      const auto &part = stmt.ddl->oraclePartition;
+      if (!part || part->partitions.size() != 4 ||
+          part->partitions[0].rangeUpperInclusive ||
+          part->partitions[1].rangeUpperInclusive ||
+          part->partitions[2].rangeUpperInclusive ||
+          !part->partitions[3].rangeUpperInclusive) {
+        fail("dameng callinfo rangeUpperInclusive flags", "unexpected inclusive flags on p1..p4");
+      }
+    }
+
+    const std::string agesSql =
+        "CREATE TABLE ages (\n"
+        "    name VARCHAR(20),\n"
+        "    age  INT\n"
+        ")\n"
+        "PARTITION BY RANGE(age) INTERVAL(10) (\n"
+        "    PARTITION p1 VALUES EQU OR LESS THAN (18),\n"
+        "    PARTITION p2 VALUES EQU OR LESS THAN (35),\n"
+        "    PARTITION p3 VALUES EQU OR LESS THAN (60),\n"
+        "    PARTITION p4 VALUES EQU OR LESS THAN (100)\n"
+        ");";
+    const auto ages = sql::compile(sql::Dialect::Oracle, agesSql, dmOpts);
+    if (!ages->ok()) {
+      fail("dameng ages interval partition", "compile failed:" + formatDiagnostics(ages->diagnostics));
+    } else if (ages->model.roots.size() != 1) {
+      fail("dameng ages interval partition", "expected 1 root statement");
+    } else {
+      const auto &stmt = ages->model.at(ages->model.roots.front() - 1);
+      const auto &part = stmt.ddl->oraclePartition;
+      if (!part || !part->interval || part->partitions.size() != 4 ||
+          !part->partitions[0].rangeUpperInclusive ||
+          !part->partitions[1].rangeUpperInclusive ||
+          !part->partitions[2].rangeUpperInclusive ||
+          !part->partitions[3].rangeUpperInclusive) {
+        fail("dameng ages interval/inclusive flags", "expected interval and inclusive bounds on p1..p4");
+      }
+    }
+
+    const auto oraReject = sql::compile(
+        sql::Dialect::Oracle,
+        "CREATE TABLE t_ora (id INT) PARTITION BY RANGE(id) (PARTITION p1 VALUES EQU OR LESS THAN (10));");
+    if (oraReject->ok()) {
+      fail("oracle must reject VALUES EQU OR LESS THAN", "expected plain Oracle to reject DM8 syntax");
+    }
+
+    const auto dmTimeLit = sql::compile(
+        sql::Dialect::Oracle, "SELECT TIME '12:00:00' FROM dual;", dmOpts);
+    if (!dmTimeLit->ok()) {
+      fail("dameng TIME literal", "compile failed:" + formatDiagnostics(dmTimeLit->diagnostics));
+    }
+
+    // 7. Dameng: LIST partition VALUES DEFAULT (unparenthesized & parenthesized) + partition STORAGE(...)
+    const auto checkDmOk = [&](const char *label, const std::string &sqlText) {
+      auto res = sql::compile(sql::Dialect::Oracle, sqlText, dmOpts);
+      if (!res->ok()) {
+        fail(label, "compile failed:" + formatDiagnostics(res->diagnostics));
+      }
+      return res;
+    };
+    const auto checkOraReject = [&](const char *label, const std::string &sqlText,
+                                    int oraMajor = 19) {
+      sql::LanguageOptions oraOpts;
+      oraOpts.oracleMajor = oraMajor;
+      const auto res = sql::compile(sql::Dialect::Oracle, sqlText, oraOpts);
+      if (res->ok()) {
+        fail(label, "expected plain Oracle to reject DM8 syntax");
+      }
+    };
+
+    const auto listDef = checkDmOk(
+        "dameng list partition VALUES DEFAULT",
+        "CREATE TABLE t_list (id INT, region VARCHAR(20)) "
+        "PARTITION BY LIST(region) ("
+        "  PARTITION p_east VALUES ('BJ', 'SH'), "
+        "  PARTITION p_def VALUES DEFAULT"
+        ");");
+    if (listDef->ok() && listDef->model.roots.size() == 1) {
+      const auto &part = listDef->model.at(listDef->model.roots.front() - 1).ddl->oraclePartition;
+      if (!part || part->partitions.size() != 2 || !part->partitions[1].defaultPartition) {
+        fail("dameng list partition default flag", "expected p_def.defaultPartition");
+      }
+    }
+    checkDmOk(
+        "dameng list partition VALUES (DEFAULT)",
+        "CREATE TABLE t_list2 (id INT, region VARCHAR(20)) "
+        "PARTITION BY LIST(region) (PARTITION p_def VALUES (DEFAULT));");
+    checkDmOk(
+        "dameng hash partitions with STORAGE",
+        "CREATE TABLE t_hash (id INT, name VARCHAR(20)) "
+        "PARTITION BY HASH(id) PARTITIONS 4 STORAGE(ON ts1);");
+    checkDmOk(
+        "dameng range interval with STORAGE",
+        "CREATE TABLE t_int_st (id INT, age INT) "
+        "PARTITION BY RANGE(age) INTERVAL(10) STORAGE(ON ts1) ("
+        "  PARTITION p1 VALUES EQU OR LESS THAN (18) STORAGE(ON ts1) TABLESPACE ts2"
+        ");");
+    checkDmOk(
+        "dameng alter table add list default partition",
+        "ALTER TABLE t_list ADD PARTITION p_other VALUES DEFAULT;");
+
+    // 8. Dameng: UPDATE ... SET ... FROM ... WHERE ...
+    checkDmOk(
+        "dameng update from",
+        "UPDATE t1 SET t1.v = t2.v FROM t2 WHERE t1.id = t2.id;");
+    checkOraReject(
+        "oracle 19c rejects update from",
+        "UPDATE t1 SET t1.v = t2.v FROM t2 WHERE t1.id = t2.id;", 19);
+
+    // 9. Dameng: CREATE TABLE ... LIKE ...
+    checkDmOk("dameng create table like", "CREATE TABLE t2 LIKE t1;");
+    checkDmOk("dameng create table like with storage", "CREATE TABLE t2 LIKE t1 STORAGE(ON ts1);");
+    checkOraReject("oracle rejects create table like", "CREATE TABLE t2 LIKE t1;");
+
+    // 10. Dameng: Oracle-style (+) outer join
+    checkDmOk(
+        "dameng (+) outer join",
+        "SELECT a.id, b.name FROM t1 a, t2 b WHERE a.id = b.id(+);");
+
+    // 11. Dameng: unquoted common non-reserved keywords & alias boundaries
+    checkDmOk(
+        "dameng unquoted non-reserved columns",
+        "CREATE TABLE demo_kw ("
+        "  comment VARCHAR(200) COMMENT 'remark', "
+        "  offset INT, start DATETIME, cache INT, percent INT, "
+        "  row INT, rows INT, skip INT, option VARCHAR(32), "
+        "  output VARCHAR(32), first INT, filter INT, nulls INT, over INT"
+        ");");
+    checkDmOk(
+        "dameng query non-reserved cols with offset limit nulls",
+        "SELECT comment, offset, start, over FROM demo_kw ORDER BY offset NULLS FIRST OFFSET 5 LIMIT 10;");
+    checkDmOk(
+        "dameng query offset fetch",
+        "SELECT a FROM demo_kw OFFSET 5 ROWS FETCH NEXT 10 ROWS ONLY;");
+    checkDmOk(
+        "dameng query top percent with ties",
+        "SELECT TOP 10 PERCENT WITH TIES a FROM demo_kw;");
+    checkDmOk(
+        "dameng window over after bare alias",
+        "SELECT ROW_NUMBER() OVER (ORDER BY start) FROM demo_kw;");
+    checkDmOk(
+        "dameng start with connect by after bare alias",
+        "SELECT * FROM demo_kw START WITH id = 1 CONNECT BY PRIOR id = parent_id;");
+    checkDmOk(
+        "dameng for update skip locked",
+        "SELECT * FROM demo_kw FOR UPDATE SKIP LOCKED;");
+
+    // 12. Dameng: INSERT DEFAULT VALUES, REPLACE INTO, ON DUPLICATE KEY UPDATE
+    checkDmOk("dameng insert default values", "INSERT INTO t DEFAULT VALUES;");
+    checkDmOk("dameng replace into", "REPLACE INTO t(id, name) VALUES (1, 'a');");
+    checkDmOk(
+        "dameng insert on duplicate key update",
+        "INSERT INTO t(id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = VALUES(name);");
+    checkOraReject("oracle rejects replace into", "REPLACE INTO t(id, name) VALUES (1, 'a');");
+    checkOraReject(
+        "oracle rejects on duplicate key update",
+        "INSERT INTO t(id, name) VALUES (1, 'a') ON DUPLICATE KEY UPDATE name = VALUES(name);");
+
+    // 13. Dameng: column-level & table-level ENCRYPT
+    checkDmOk(
+        "dameng column and table encrypt",
+        "CREATE TABLE sec_t ("
+        "  id INT, "
+        "  phone VARCHAR(50) ENCRYPT WITH AES128_CBC BY 'k1' MANUAL HASH SALT, "
+        "  note VARCHAR(50) ENCRYPT WITH SM4_CBC"
+        ") ENCRYPT WITH AES128_CBC;");
+
+    // 14. Dameng: CREATE TABLE ... PARTITION BY ... AS SELECT ...
+    checkDmOk(
+        "dameng ctas with partition by",
+        "CREATE TABLE t_part PARTITION BY RANGE(id) (PARTITION p1 VALUES LESS THAN (100)) AS SELECT 1 AS id FROM dual;");
+
+    // 15. Dameng: CREATE TEMPORARY / LOCAL TEMPORARY TABLE
+    checkDmOk("dameng create temporary table", "CREATE TEMPORARY TABLE tmp_a (id INT);");
+    checkDmOk(
+        "dameng create local temporary table",
+        "CREATE LOCAL TEMPORARY TABLE tmp_b (id INT) ON COMMIT PRESERVE ROWS;");
+    checkOraReject("oracle rejects bare temporary table", "CREATE TEMPORARY TABLE tmp_a (id INT);");
+  }
+
   if (failures > 0) {
     std::cerr << failures << " check(s) failed\n";
     return EXIT_FAILURE;

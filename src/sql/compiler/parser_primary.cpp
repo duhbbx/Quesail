@@ -528,7 +528,7 @@ ExprId Parser::primary() {
     return node(ExprKind::Boolean, token.range, asciiUpper(token.value), {}, {});
   }
   const bool openGaussValues = openGaussConflict_ && at("VALUES");
-  if ((openGaussValues || (dmlGrammar().mysql && (at("VALUES") || at("DEFAULT")))) && at("(", 1)) {
+  if ((openGaussValues || (damengDuplicateKey_ && at("VALUES")) || (dmlGrammar().mysql && (at("VALUES") || at("DEFAULT")))) && at("(", 1)) {
     auto part = take();
     expect("(");
     if (openGaussValues) noteTableColumn(openGaussConflict_->target);
@@ -716,7 +716,7 @@ ExprId Parser::primary() {
                    asciiUpper(attribute.value), std::move(name), {});
     }
     if (eat("(")) {
-      if ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::MariaDbOracle) && at("+") && at(")", 1)) { take(); take(); return node(ExprKind::Name, {token.range.begin, previous().range.end}, {}, std::move(name), {}); }
+      if ((dialectParserTraits(context_.dialect).hasSnowflakeParserRules || context_.options.extension == SqlExtension::MariaDbOracle || context_.options.extension == SqlExtension::Dameng) && at("+") && at(")", 1)) { take(); take(); return node(ExprKind::Name, {token.range.begin, previous().range.end}, {}, std::move(name), {}); }
       const auto argsBegin = previous().range.begin;
       if (const auto *type = oracleAssociativeType(name))
         return oracleAssociativeExpression(std::move(name), token.range.begin, *type);

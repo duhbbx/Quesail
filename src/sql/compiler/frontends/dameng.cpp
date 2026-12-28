@@ -115,6 +115,24 @@ bool DamengParser::customTableOption(ModelDdl &ddl) {
       return true;
     }
   }
+  if (at("ENCRYPT")) {
+    CstSpanGuard encGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
+    take();
+    if (eat("WITH")) {
+      const auto kind = current().kind;
+      if (kind != TokenKind::Word && kind != TokenKind::Identifier && kind != TokenKind::String)
+        fail("Dameng ENCRYPT WITH requires an algorithm name");
+      take();
+    }
+    if (eat("BY")) {
+      const auto kind = current().kind;
+      if (kind != TokenKind::String && kind != TokenKind::Word && kind != TokenKind::Identifier)
+        fail("Dameng ENCRYPT BY requires a key identifier or string literal");
+      // Do not retain credentials in AST or diagnostics.
+      take();
+    }
+    return true;
+  }
   return OracleParser::customTableOption(ddl);
 }
 
@@ -283,10 +301,41 @@ bool DamengParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   return damengAutoIncrementOption(ddl);
 }
 
+bool DamengParser::contextualIdentifier(std::string_view word) const {
+  const auto u = asciiUpper(word);
+  return u == "COMMENT" || u == "CACHE" || u == "OFFSET" || u == "START" ||
+         u == "PERCENT" || u == "ROW" || u == "ROWS" || u == "SKIP" ||
+         u == "OPTION" || u == "OUTPUT" || u == "FIRST" || u == "FILTER" ||
+         u == "NULLS" || u == "MODEL" || u == "ENGINE" || u == "CHARSET" ||
+         u == "OPERATOR" || u == "AT";
+}
+
+bool DamengParser::nameToken() const {
+  return OracleParser::nameToken() || (at("OVER") && !at("(", 1));
+}
+
+bool DamengParser::customAliasBoundary() const {
+  return (at("START") && at("WITH", 1)) ||
+         (at("OFFSET") && cursor_ + 1 < tokens_.size() && !at(",", 1) && !at(";", 1) && !at(")", 1) &&
+          !at("FROM", 1) && !at("WHERE", 1) && !at("GROUP", 1) && !at("HAVING", 1) && !at("ORDER", 1) &&
+          !at("UNION", 1) && !at("INTERSECT", 1) && !at("EXCEPT", 1) && !at("MINUS", 1) &&
+          !at("LIMIT", 1) && !at("FETCH", 1) && !at("FOR", 1) && tokens_[cursor_ + 1].kind != TokenKind::End) ||
+         (at("OVER") && at("(", 1)) ||
+         (at("FILTER") && at("(", 1)) ||
+         (at("AT") && (at("TIME", 1) || at("LOCAL", 1))) ||
+         (at("SKIP") && at("LOCKED", 1)) ||
+         (at("NULLS") && (at("FIRST", 1) || at("LAST", 1))) ||
+         (at("ROW") && (at("ONLY", 1) || at("WITH", 1))) ||
+         (at("ROWS") && (at("ONLY", 1) || at("WITH", 1) || at("FETCH", 1) ||
+                         at("BETWEEN", 1) || at("UNBOUNDED", 1) || at("CURRENT", 1))) ||
+         (at("PERCENT") && (at("ROW", 1) || at("ROWS", 1) || at("WITH", 1)));
+}
+
 Parser::DmlGrammar DamengParser::dmlGrammar() const {
   auto grammar = OracleParser::dmlGrammar();
   grammar.multiValues = true;
-  grammar.updateFrom = false;
+  grammar.updateFrom = true;
+  grammar.defaultValues = true;
   return grammar;
 }
 

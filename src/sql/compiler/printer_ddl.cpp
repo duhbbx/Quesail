@@ -929,7 +929,7 @@ void Printer::oraclePartitionDescriptor(const ModelStatement &q, const OraclePar
   }
   if (part.defaultPartition) put(" VALUES (DEFAULT)");
   else if (!part.bounds.empty()) {
-    put(part.rangeUpperBound ? " VALUES LESS THAN " : " VALUES ");
+    put(part.rangeUpperInclusive ? " VALUES EQU OR LESS THAN " : part.rangeUpperBound ? " VALUES LESS THAN " : " VALUES ");
     oraclePartitionValues(q, part.bounds, grouped);
   }
   if (part.tablespace) {

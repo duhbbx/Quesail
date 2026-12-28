@@ -756,6 +756,8 @@ Parser::DmlGrammar OracleParser::dmlGrammar() const {
 bool OracleParser::nameToken() const {
   if (context_.names.oraclePlSql && (context_.options.extension == SqlExtension::None || context_.options.extension == SqlExtension::Dameng) &&
       (at("STORED") || at("ROWS"))) return true;
+  if (context_.options.extension == SqlExtension::Dameng && at("TIME") && !at("ZONE", 1) &&
+      !(cursor_ + 1 < tokens_.size() && tokens_[cursor_ + 1].kind == TokenKind::String)) return true;
   return at("VALUE") || at("KEY") || at("SEQUENCE") ||
          (context_.options.extension == SqlExtension::None &&
           (at("TOP") || at("MODEL") || at("NULLS") || at("LINK") || (at("OVER") && !at("(", 1)))) ||

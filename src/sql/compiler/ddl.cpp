@@ -1005,7 +1005,7 @@ void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
     d.temporary = d.globalTemporary = true;
     if (!g.oracle && !g.postgres && !g.h2 && !allowsGlobalTemporaryTables() && !lexerDialectTraits(context_.dialect).isSparkSql)
       fail("GLOBAL TEMPORARY is unavailable in this dialect");
-  } else if ((eat("TEMPORARY") || eat("TEMP")) || (g.postgres && eat("LOCAL") && (eat("TEMPORARY") || eat("TEMP")))) { d.temporary = true; if (g.sqlserver || g.oracle) fail("temporary object keyword is unavailable in this dialect baseline");
+  } else if ((eat("TEMPORARY") || eat("TEMP")) || ((g.postgres || context_.options.extension == SqlExtension::Dameng) && eat("LOCAL") && (eat("TEMPORARY") || eat("TEMP")))) { d.temporary = true; if (g.sqlserver || (g.oracle && context_.options.extension != SqlExtension::Dameng)) fail("temporary object keyword is unavailable in this dialect baseline");
   } else if (eat("UNLOGGED")) {
     if (!g.postgres)
       fail("UNLOGGED is PostgreSQL-specific");
@@ -1148,9 +1148,10 @@ void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
     bool definitionList = false;
     if (!partitionChild && eat("LIKE")) { CstSpanGuard likeGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       const bool sparkLike = lexerDialectTraits(context_.dialect).isSparkSql;
-      if (!g.mysql && !sparkLike) fail("CREATE TABLE LIKE is MySQL-specific in this grammar");
+      const bool damengLike = context_.options.extension == SqlExtension::Dameng;
+      if (!g.mysql && !sparkLike && !damengLike) fail("CREATE TABLE LIKE is MySQL-specific in this grammar");
       d.likeTable = canon(referencedName(NameCompletionKind::Table));
-      if (sparkLike) while (customTableOption(d)) {}
+      if (sparkLike || damengLike) while (customTableOption(d)) {}
       return; }
     if (nativePg && !partitionChild && postgresCtasColumnListAhead()) { std::vector<NamePart> cols; columnList(cols); for (const auto &p : cols) { d.columns.push_back(canon(p)); d.parseOrigins.ensure().columns.push_back(p.range); } }
     else if (!partitionChild && !(syn.isMySqlOrMariaDb && at("(") && queryAhead(1)) && eat("(")) {
@@ -1195,7 +1196,7 @@ void Parser::createDdl(ModelStatement &s, ModelDdl &d) {
       if (at("ON")) sqlServerTablePlacement(d);
     }
     const auto optsBegin = cursor_; tableOptions(d);
-    if (syn.isOracle && definitionList) {
+    if (syn.isOracle && (definitionList || (context_.options.extension == SqlExtension::Dameng && at("PARTITION")))) {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"PARTITION BY"};
       if (completionNameAhead() && context_.options.extension == SqlExtension::OceanBaseOracle &&
           d.distribution.empty())

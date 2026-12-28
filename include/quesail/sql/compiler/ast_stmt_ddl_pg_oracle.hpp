@@ -730,7 +730,7 @@ template<class Name> struct OraclePartitionQuantity {
 template<class Name> struct OraclePartitionDescriptor {
   std::optional<Name> name, tablespace;
   std::vector<std::vector<OraclePartitionBound>> bounds;
-  bool defaultPartition = false, groupedValues = false, rangeUpperBound = false;
+  bool defaultPartition = false, groupedValues = false, rangeUpperBound = false, rangeUpperInclusive = false;
   SourceRange origin;
 };
 

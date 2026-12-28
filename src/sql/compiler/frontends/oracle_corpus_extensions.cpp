@@ -205,6 +205,30 @@ bool OracleCorpusExtensions::columnOption(Parser &p, BasicColumnSpec<std::string
     if (p.cstRecorder_) p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {stateBegin, p.previous().range.end});
     return true;
   }
+  if (p.context_.options.extension == SqlExtension::Dameng) {
+    if (!p.eat("ENCRYPT")) return false;
+    Parser::CstSpanGuard cst(p, cst::SyntaxKind::OptionClause, p.previous().range.begin);
+    if (p.eat("WITH")) {
+      const auto kind = p.current().kind;
+      if (kind != TokenKind::Word && kind != TokenKind::Identifier && kind != TokenKind::String)
+        p.fail("Dameng ENCRYPT WITH requires an algorithm name");
+      p.take();
+    }
+    if (p.eat("BY")) {
+      const auto kind = p.current().kind;
+      if (kind != TokenKind::String && kind != TokenKind::Word && kind != TokenKind::Identifier)
+        p.fail("Dameng ENCRYPT BY requires a key identifier or string literal");
+      // Do not retain credentials in AST or diagnostics.
+      p.take();
+    }
+    while (p.eat("MANUAL") || p.eat("AUTO") || p.eat("HASH") || p.eat("SALT") || p.at("NO")) {
+      if (p.at("NO")) {
+        p.take();
+        if (!p.eat("HASH")) p.expect("SALT");
+      }
+    }
+    return true;
+  }
   if (p.context_.options.extension != SqlExtension::None) return false;
   if (p.eat("DECRYPT")) {
     if (p.cstRecorder_) p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, p.previous().range);

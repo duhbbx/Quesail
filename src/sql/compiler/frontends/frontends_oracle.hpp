@@ -137,6 +137,7 @@ public:
     hooks_.stmt.dialectExplain = +[](Parser &p) -> ModelStatement { return static_cast<DamengParser &>(p).dialectExplain(); };
     hooks_.query.limitValue = +[](Parser &p) -> ExprId { return static_cast<DamengParser &>(p).limitValue(); };
     hooks_.ddl.customIndexTail = +[](Parser &p, ModelDdl &a0) { static_cast<DamengParser &>(p).customIndexTail(a0); };
+    hooks_.expr.contextualIdentifier = +[](const Parser &p, std::string_view a0) -> bool { return static_cast<const DamengParser &>(p).contextualIdentifier(a0); };
   }
 
 private:
@@ -144,6 +145,9 @@ private:
   ModelStatement callStatement();
   bool sessionStatementAhead() const;
   ModelStatement sessionStatement();
+  bool contextualIdentifier(std::string_view word) const;
+  bool nameToken() const override;
+  bool customAliasBoundary() const override;
   bool customTableOption(ModelDdl &) override;
   void customIndexTail(ModelDdl &);
   bool damengStorageOption(ModelDdl &);

@@ -329,7 +329,7 @@ ModelStatement Parser::statement(bool nested) {
       if (!dmlGrammar().cockroachUpsert)
         fail("UPSERT is unavailable in this dialect profile", DiagnosticCode::UnsupportedSyntax);
       return insert(InsertVerb::CockroachUpsert);
-    } else if ((dmlGrammar().mysql || syn.isSqlite) && at("REPLACE"))
+    } else if ((dmlGrammar().mysql || syn.isSqlite || context_.options.extension == SqlExtension::Dameng) && at("REPLACE"))
       return insert(InsertVerb::Replace);
     else if (at("UPDATE"))
       return update();
@@ -1133,7 +1133,7 @@ ModelStatement Parser::insert(InsertVerb verb) {
   if (cockroachUpsert && completionNameAhead())
     nameCompletionProbe_->keywords = {"INTO"};
   if (!s.nativeUpsert || s.nativeUpsert->mode != NativeUpsertMode::Hana) {
-    if (!g.mysql && !g.output)
+    if (!g.mysql && !g.output && !replaceExisting)
       expect("INTO");
     else
       eat("INTO"); if (lexerDialectTraits(context_.dialect).isSparkSql) eat("TABLE");

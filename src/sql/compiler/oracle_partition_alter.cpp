@@ -89,21 +89,31 @@ bool Parser::oraclePartitionAlter(ModelDdl &ddl) {
       part.name = canon(namePart());
     std::optional<Method> method;
     if (boundsAllowed && eat("VALUES")) {
-      if (eat("LESS")) {
+      if (context_.options.extension == SqlExtension::Dameng && eat("EQU")) {
+        expect("OR");
+        expect("LESS");
+        expect("THAN");
+        method = Method::Range;
+        part.rangeUpperInclusive = true;
+      } else if (eat("LESS")) {
         expect("THAN");
         method = Method::Range;
       } else method = Method::List;
-      expect("(");
-      if (*method == Method::Range) {
-        part.rangeUpperBound = true;
-        part.bounds.push_back(oraclePartitionTuple(true));
+      if (*method == Method::List && context_.options.extension == SqlExtension::Dameng && eat("DEFAULT")) {
+        part.defaultPartition = true;
+      } else {
+        expect("(");
+        if (*method == Method::Range) {
+          part.rangeUpperBound = true;
+          part.bounds.push_back(oraclePartitionTuple(true));
+        }
+        else if (eat("DEFAULT")) part.defaultPartition = true;
+        else {
+          part.groupedValues = at("(");
+          part.bounds = oraclePartitionListValues(part.groupedValues);
+        }
+        expect(")");
       }
-      else if (eat("DEFAULT")) part.defaultPartition = true;
-      else {
-        part.groupedValues = at("(");
-        part.bounds = oraclePartitionListValues(part.groupedValues);
-      }
-      expect(")");
     }
     if (kind == Action::Add) {
       if (!operation->definitions.empty() && method != operation->addMethod)

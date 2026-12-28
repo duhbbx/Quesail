@@ -76,6 +76,20 @@ std::vector<NamePart> Parser::oraclePartitionTablespaces() {
   return names;
 }
 
+void Parser::consumeDamengPartitionStorage() {
+  if (context_.options.extension != SqlExtension::Dameng || !at("STORAGE") || !at("(", 1)) return;
+  CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
+  take();
+  expect("(");
+  int depth = 1;
+  while (depth > 0 && current().kind != TokenKind::End) {
+    if (at("(")) ++depth;
+    else if (at(")")) { if (--depth == 0) break; }
+    take();
+  }
+  expect(")");
+}
+
 OraclePartitionQuantity<NamePart> Parser::oraclePartitionQuantity() {
   const auto &token = current();
   if (token.kind != TokenKind::Number) fail("expected a positive Oracle partition count");
@@ -86,6 +100,7 @@ OraclePartitionQuantity<NamePart> Parser::oraclePartitionQuantity() {
     fail("Oracle partition count must be an integer from 1 to 1048575", DiagnosticCode::InvalidQueryShape);
   take();
   if (eat("STORE")) quantity.tablespaces = oraclePartitionTablespaces();
+  consumeDamengPartitionStorage();
   return quantity;
 }
 
@@ -138,40 +153,49 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
                 !at("(") && !at(")") && !at(",")))
     part.name = namePart();
   if (key.method == Method::Range || key.method == Method::List) {
-    if (completionNameAhead()) nameCompletionProbe_->keywords = {key.method == Method::Range ? "VALUES LESS THAN" : "VALUES"};
+    if (completionNameAhead()) {
+      nameCompletionProbe_->keywords = {key.method == Method::Range ? "VALUES LESS THAN" : "VALUES"};
+      if (key.method == Method::Range && context_.options.extension == SqlExtension::Dameng)
+        nameCompletionProbe_->keywords.emplace_back("VALUES EQU OR LESS THAN");
+    }
     expect("VALUES");
     if (key.method == Method::Range) {
-      expect("LESS");
-      expect("THAN");
+      if (context_.options.extension == SqlExtension::Dameng && eat("EQU")) {
+        expect("OR");
+        expect("LESS");
+        expect("THAN");
+        part.rangeUpperInclusive = true;
+      } else {
+        expect("LESS");
+        expect("THAN");
+      }
     }
-    expect("(");
-    if (key.method == Method::Range) {
-      part.rangeUpperBound = true;
-      part.bounds.push_back(oraclePartitionTuple(true));
+    if (key.method == Method::List && context_.options.extension == SqlExtension::Dameng && eat("DEFAULT")) {
+      part.defaultPartition = true;
+    } else {
+      expect("(");
+      if (key.method == Method::Range) {
+        part.rangeUpperBound = true;
+        part.bounds.push_back(oraclePartitionTuple(true));
+      }
+      else if (eat("DEFAULT")) part.defaultPartition = true;
+      else {
+        if (completionNameAhead()) nameCompletionProbe_->keywords = {"DEFAULT", "NULL"};
+        part.groupedValues = key.columns.size() > 1 && at("(");
+        part.bounds = oraclePartitionListValues(part.groupedValues, key.columns.size());
+      }
+      expect(")");
     }
-    else if (eat("DEFAULT")) part.defaultPartition = true;
-    else {
-      if (completionNameAhead()) nameCompletionProbe_->keywords = {"DEFAULT", "NULL"};
-      part.groupedValues = key.columns.size() > 1 && at("(");
-      part.bounds = oraclePartitionListValues(part.groupedValues, key.columns.size());
-    }
-    expect(")");
   }
-  if (eat("TABLESPACE")) {
-    CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
-    part.tablespace = namePart();
-  }
-  if (context_.options.extension == SqlExtension::Dameng && at("STORAGE") && at("(", 1)) {
-    CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
-    take();
-    expect("(");
-    int depth = 1;
-    while (depth > 0 && current().kind != TokenKind::End) {
-      if (at("(")) ++depth;
-      else if (at(")")) { if (--depth == 0) break; }
-      take();
+  for (;;) {
+    if (eat("TABLESPACE")) {
+      CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
+      part.tablespace = namePart();
+    } else if (context_.options.extension == SqlExtension::Dameng && at("STORAGE") && at("(", 1)) {
+      consumeDamengPartitionStorage();
+    } else {
+      break;
     }
-    expect(")");
   }
   part.origin.end = previous().range.end;
   if (cstRecorder_ && part.origin.end > part.origin.begin)
@@ -207,6 +231,7 @@ void Parser::oraclePartitionSpec(ModelDdl &ddl) {
     dst.defaultPartition = src.defaultPartition;
     dst.groupedValues = src.groupedValues;
     dst.rangeUpperBound = src.rangeUpperBound;
+    dst.rangeUpperInclusive = src.rangeUpperInclusive;
     dst.origin = src.origin;
     return dst;
   };
@@ -233,12 +258,14 @@ void Parser::oraclePartitionSpec(ModelDdl &ddl) {
     requireScalar(partition->interval);
     expect(")");
     if (eat("STORE")) partition->tablespaces = canonList(oraclePartitionTablespaces());
+    consumeDamengPartitionStorage();
   } else if (method == Method::List && eat("AUTOMATIC")) {
     CstSpanGuard optGuard(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
     if (!supportsOracleMultiColumnList(context_.options))
       fail("automatic list partitioning requires Oracle 12.2 or later", DiagnosticCode::UnsupportedVersion);
     partition->automaticList = true;
     if (eat("STORE")) partition->tablespaces = canonList(oraclePartitionTablespaces());
+    consumeDamengPartitionStorage();
   }
   std::optional<OraclePartitionKey<NamePart>> rawSubKey;
   const auto subparts = [&](auto &output, bool named) {

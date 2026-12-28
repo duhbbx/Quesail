@@ -624,6 +624,7 @@ private:
   OraclePartitionDescriptor<NamePart> oraclePartitionDescriptor(const OraclePartitionKey<NamePart> &,
                                                                  bool subpartition, bool named);
   OraclePartitionQuantity<NamePart> oraclePartitionQuantity();
+  void consumeDamengPartitionStorage();
   std::vector<NamePart> oraclePartitionTablespaces();
   IndexElement mysqlIndexKey(const ModelDdl & owner, bool special, bool alter, bool alreadyMultiValued) { return hooks_.ddl.mysqlIndexKey ? hooks_.ddl.mysqlIndexKey(*this, owner, special, alter, alreadyMultiValued) : defaultMysqlIndexKey(owner, special, alter, alreadyMultiValued); }
   IndexElement defaultMysqlIndexKey(const ModelDdl & owner, bool special, bool alter, bool alreadyMultiValued);
@@ -723,6 +724,7 @@ private:
     std::vector<ExprId> values;
   };
   OpenGaussConflictScope *openGaussConflict_ = nullptr;
+  bool damengDuplicateKey_ = false;
   void conflictArm(ModelConflict &);
   void dmlTail(ModelStatement &, bool allowLimit);
   void clickHouseOrderFill(OrderItem &);
