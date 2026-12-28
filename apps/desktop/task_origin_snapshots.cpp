@@ -348,8 +348,10 @@ QJsonObject schemaCompareSnapshotToJson(const SchemaCompareSnapshot &s) {
     return QJsonObject{
         {QStringLiteral("version"), kTaskOriginSnapshotVersion},
         {QStringLiteral("sourceProfileId"), s.sourceProfileId},
+        {QStringLiteral("sourceDatabase"), s.sourceDatabase},
         {QStringLiteral("sourceSchema"), s.sourceSchema},
         {QStringLiteral("targetProfileId"), s.targetProfileId},
+        {QStringLiteral("targetDatabase"), s.targetDatabase},
         {QStringLiteral("targetSchema"), s.targetSchema},
         {QStringLiteral("ignoreComments"), s.ignoreComments},
         {QStringLiteral("ignoreTableOptions"), s.ignoreTableOptions},
@@ -366,7 +368,9 @@ std::optional<SchemaCompareSnapshot> schemaCompareSnapshotFromJson(const QJsonOb
     s.targetProfileId = obj.value(QStringLiteral("targetProfileId")).toString();
     if (s.sourceProfileId.isEmpty() || s.targetProfileId.isEmpty())
         return std::nullopt;
+    s.sourceDatabase = obj.value(QStringLiteral("sourceDatabase")).toString();
     s.sourceSchema = obj.value(QStringLiteral("sourceSchema")).toString();
+    s.targetDatabase = obj.value(QStringLiteral("targetDatabase")).toString();
     s.targetSchema = obj.value(QStringLiteral("targetSchema")).toString();
     s.ignoreComments = obj.value(QStringLiteral("ignoreComments")).toBool(false);
     s.ignoreTableOptions = obj.value(QStringLiteral("ignoreTableOptions")).toBool(false);
@@ -727,9 +731,11 @@ quesail::TaskSpec SchemaComparePane::buildBackgroundTaskSpec(const QString &titl
     spec.scope = scope;
     quesail::ui::SchemaCompareSnapshot snap;
     snap.sourceProfileId = currentProfileId(Side::Source);
-    snap.sourceSchema = sourceSchemaInput_ ? sourceSchemaInput_->text().trimmed() : QString{};
+    snap.sourceDatabase = currentDatabase(Side::Source);
+    snap.sourceSchema = currentSchema(Side::Source);
     snap.targetProfileId = currentProfileId(Side::Target);
-    snap.targetSchema = targetSchemaInput_ ? targetSchemaInput_->text().trimmed() : QString{};
+    snap.targetDatabase = currentDatabase(Side::Target);
+    snap.targetSchema = currentSchema(Side::Target);
     snap.ignoreComments = ignoreCommentsCheck_ && ignoreCommentsCheck_->isChecked();
     snap.ignoreTableOptions = ignoreTableOptionsCheck_ && ignoreTableOptionsCheck_->isChecked();
     snap.caseInsensitive = caseInsensitiveCheck_ && caseInsensitiveCheck_->isChecked();
@@ -747,8 +753,8 @@ bool SchemaComparePane::restoreFromTaskSnapshot(const QJsonObject &snapshot) {
         !quesail::ui::hasProfile(*profiles_, snap->targetProfileId))
         return false;
     refreshConnections();
-    setSourceSelection(snap->sourceProfileId, snap->sourceSchema);
-    setTargetSelection(snap->targetProfileId, snap->targetSchema);
+    setSourceSelection(snap->sourceProfileId, snap->sourceSchema, snap->sourceDatabase);
+    setTargetSelection(snap->targetProfileId, snap->targetSchema, snap->targetDatabase);
     if (ignoreCommentsCheck_) ignoreCommentsCheck_->setChecked(snap->ignoreComments);
     if (ignoreTableOptionsCheck_) ignoreTableOptionsCheck_->setChecked(snap->ignoreTableOptions);
     if (caseInsensitiveCheck_) caseInsensitiveCheck_->setChecked(snap->caseInsensitive);

@@ -21,7 +21,6 @@ class Button;
 class CheckBox;
 class PushButton;
 class Select;
-class TextInput;
 }
 
 class SchemaComparePane final : public WorkspacePane {
@@ -30,14 +29,15 @@ class SchemaComparePane final : public WorkspacePane {
 public:
     SchemaComparePane(const QVector<quesail::ConnectionProfile> *profiles,
                       std::function<std::optional<quesail::ConnectionProfile>(const QString &)> authenticate,
+                      std::function<QVector<quesail::CatalogNode>(const QString &)> namespacesProvider = {},
                       QWidget *parent = nullptr);
     ~SchemaComparePane() override;
 
     QJsonObject sessionState() const override { return {}; }
     void setBusy(bool busy) override;
     void refreshConnections();
-    void setSourceSelection(const QString &profileId, const QString &schema = {});
-    void setTargetSelection(const QString &profileId, const QString &schema = {});
+    void setSourceSelection(const QString &profileId, const QString &schema = {}, const QString &database = {});
+    void setTargetSelection(const QString &profileId, const QString &schema = {}, const QString &database = {});
     quesail::TaskSpec buildBackgroundTaskSpec(const QString &title, const QString &scope) const;
     bool restoreFromTaskSnapshot(const QJsonObject &snapshot);
     static bool defaultCheckedForDiff(quesail::SchemaDiffKind kind);
@@ -88,6 +88,11 @@ private:
 
     void populateConnections();
     void onConnectionChanged(Side side);
+    void onDatabaseCommitted(Side side);
+    void refreshEndpointNamespaces(Side side, bool allowPrompt = false);
+    void applyEndpointNamespaceChoices(Side side, const QStringList &databases, const QStringList &schemas,
+                                       bool updateDatabases, bool updateSchemas);
+    void updateEndpointFieldStates(Side side);
     void swapSides();
     void startCompare();
     void stopOperation();
@@ -109,18 +114,27 @@ private:
     std::optional<quesail::ConnectionProfile> findProfile(const QString &profileId) const;
     std::optional<quesail::ConnectionProfile> authenticateProfile(const QString &profileId);
     QString currentProfileId(Side side) const;
+    QString currentDatabase(Side side) const;
+    QString currentSchema(Side side) const;
+    QString effectiveSchemaForCompare(Side side) const;
+    quesail::ConnectionProfile scopedProfileForCompare(Side side, const quesail::ConnectionProfile &base) const;
     QString defaultSchemaForProfile(const quesail::ConnectionProfile &profile) const;
     quesail::SchemaCompareOptions currentOptions() const;
 
     const QVector<quesail::ConnectionProfile> *profiles_ = nullptr;
     std::function<std::optional<quesail::ConnectionProfile>(const QString &)> authenticate_;
+    std::function<QVector<quesail::CatalogNode>(const QString &)> namespacesProvider_;
 
     QFrame *topCard_ = nullptr;
     quesail::ui::Select *sourceConnSelect_ = nullptr;
-    quesail::ui::TextInput *sourceSchemaInput_ = nullptr;
+    quesail::ui::Select *sourceDbSelect_ = nullptr;
+    quesail::ui::Select *sourceSchemaSelect_ = nullptr;
+    quesail::ui::Button *sourceRefreshNsButton_ = nullptr;
     quesail::ui::Button *swapButton_ = nullptr;
     quesail::ui::Select *targetConnSelect_ = nullptr;
-    quesail::ui::TextInput *targetSchemaInput_ = nullptr;
+    quesail::ui::Select *targetDbSelect_ = nullptr;
+    quesail::ui::Select *targetSchemaSelect_ = nullptr;
+    quesail::ui::Button *targetRefreshNsButton_ = nullptr;
 
     quesail::ui::CheckBox *ignoreCommentsCheck_ = nullptr;
     quesail::ui::CheckBox *ignoreTableOptionsCheck_ = nullptr;
@@ -169,8 +183,14 @@ private:
     bool previewCollapsed_ = false;
     bool busy_ = false;
     bool externalBusy_ = false;
+    QString lastAutoSourceDb_;
+    QString lastAutoTargetDb_;
     QString lastAutoSourceSchema_;
     QString lastAutoTargetSchema_;
+    quesail::Cancellation sourceNsCancel_;
+    quesail::Cancellation targetNsCancel_;
+    quint64 sourceNsSeq_ = 0;
+    quint64 targetNsSeq_ = 0;
 
     quesail::Cancellation activeCancel_;
     QPointer<QThread> activeThread_;

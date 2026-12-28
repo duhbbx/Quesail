@@ -16,6 +16,7 @@
 #include <QPushButton>
 #include <QStatusBar>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QtTest>
 
 using namespace quesail;
@@ -302,8 +303,8 @@ private slots:
         // SchemaComparePane round-trip
         {
             SchemaComparePane src(&profiles, auth);
-            src.setSourceSelection(QStringLiteral("p1"), QStringLiteral("public"));
-            src.setTargetSelection(QStringLiteral("p2"), QStringLiteral("analytics"));
+            src.setSourceSelection(QStringLiteral("p1"), QStringLiteral("public"), QStringLiteral("appdb"));
+            src.setTargetSelection(QStringLiteral("p2"), QStringLiteral("analytics"), QStringLiteral("dwh"));
             if (auto *cb = src.findChild<QCheckBox *>(QStringLiteral("schemaCompareIgnoreComments")))
                 cb->setChecked(true);
             const auto spec = src.buildBackgroundTaskSpec(QStringLiteral("结构比对"), QStringLiteral("public ↔ analytics"));
@@ -319,8 +320,60 @@ private slots:
             QVERIFY(dstSnap.has_value());
             QCOMPARE(dstSnap->sourceProfileId, QStringLiteral("p1"));
             QCOMPARE(dstSnap->targetProfileId, QStringLiteral("p2"));
+            QCOMPARE(dstSnap->sourceDatabase, QStringLiteral("appdb"));
+            QCOMPARE(dstSnap->targetDatabase, QStringLiteral("dwh"));
             QCOMPARE(dstSnap->sourceSchema, QStringLiteral("public"));
             QCOMPARE(dstSnap->targetSchema, QStringLiteral("analytics"));
+
+            // Editable database & schema dropdowns populated from cached namespaces + manual input + swap
+            quesail::ConnectionProfile pgProf;
+            pgProf.id = QStringLiteral("pg-cmp");
+            pgProf.name = QStringLiteral("PG Compare");
+            pgProf.driver = quesail::DatabaseKind::PostgreSQL;
+            pgProf.database = QStringLiteral("appdb");
+            quesail::ConnectionProfile myProf;
+            myProf.id = QStringLiteral("my-cmp");
+            myProf.name = QStringLiteral("My Compare");
+            myProf.driver = quesail::DatabaseKind::MySQL;
+            myProf.database = QStringLiteral("shop");
+            QVector<quesail::ConnectionProfile> nsProfiles{pgProf, myProf};
+
+            auto nsProvider = [](const QString &id) -> QVector<quesail::CatalogNode> {
+                if (id == QLatin1String("pg-cmp")) {
+                    return {
+                        quesail::CatalogNode{QStringLiteral("database"), QStringLiteral("appdb"), QStringLiteral("appdb"), {}, {}},
+                        quesail::CatalogNode{QStringLiteral("database"), QStringLiteral("analytics"), QStringLiteral("analytics"), {}, {}},
+                        quesail::CatalogNode{QStringLiteral("schema"), QStringLiteral("public"), QStringLiteral("appdb"), QStringLiteral("public"), {}},
+                        quesail::CatalogNode{QStringLiteral("schema"), QStringLiteral("billing"), QStringLiteral("appdb"), QStringLiteral("billing"), {}},
+                    };
+                }
+                return {
+                    quesail::CatalogNode{QStringLiteral("database"), QStringLiteral("shop"), QStringLiteral("shop"), {}, {}},
+                    quesail::CatalogNode{QStringLiteral("database"), QStringLiteral("archive"), QStringLiteral("archive"), {}, {}},
+                };
+            };
+
+            SchemaComparePane nsPane(&nsProfiles, {}, nsProvider);
+            auto *srcDb = nsPane.findChild<QComboBox *>(QStringLiteral("schemaSourceDatabase"));
+            auto *srcSchema = nsPane.findChild<QComboBox *>(QStringLiteral("schemaSourceSchema"));
+            auto *dstDb = nsPane.findChild<QComboBox *>(QStringLiteral("schemaTargetDatabase"));
+            auto *dstSchema = nsPane.findChild<QComboBox *>(QStringLiteral("schemaTargetSchema"));
+            auto *swapBtn = nsPane.findChild<QToolButton *>(QStringLiteral("swapSchemaSides"));
+            QVERIFY(srcDb && srcSchema && dstDb && dstSchema && swapBtn);
+            QVERIFY(srcDb->isEditable() && srcSchema->isEditable() && dstDb->isEditable() && dstSchema->isEditable());
+            QVERIFY(srcDb->findText(QStringLiteral("analytics")) >= 0);
+            QVERIFY(srcSchema->findText(QStringLiteral("billing")) >= 0);
+            QVERIFY(srcSchema->isEnabled());
+            QVERIFY(dstDb->isEnabled());
+            QVERIFY(!dstSchema->isEnabled());
+
+            srcDb->setCurrentText(QStringLiteral("custom_db"));
+            srcSchema->setCurrentText(QStringLiteral("custom_schema"));
+            dstDb->setCurrentText(QStringLiteral("archive"));
+            swapBtn->click();
+            QCOMPARE(srcDb->currentText(), QStringLiteral("archive"));
+            QCOMPARE(dstDb->currentText(), QStringLiteral("custom_db"));
+            QCOMPARE(dstSchema->currentText(), QStringLiteral("custom_schema"));
         }
 
         // DataComparePane round-trip (options + profiles)

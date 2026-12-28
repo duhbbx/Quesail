@@ -22,11 +22,13 @@
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QSaveFile>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QSplitter>
+#include <QStringListModel>
 #include <QTabWidget>
 #include <QTableView>
 #include <QThread>
@@ -441,8 +443,12 @@ private:
 SchemaComparePane::SchemaComparePane(
     const QVector<quesail::ConnectionProfile> *profiles,
     std::function<std::optional<quesail::ConnectionProfile>(const QString &)> authenticate,
+    std::function<QVector<quesail::CatalogNode>(const QString &)> namespacesProvider,
     QWidget *parent)
-    : WorkspacePane(parent), profiles_(profiles), authenticate_(std::move(authenticate)) {
+    : WorkspacePane(parent),
+      profiles_(profiles),
+      authenticate_(std::move(authenticate)),
+      namespacesProvider_(std::move(namespacesProvider)) {
     kind = quesail::WorkspaceTabKind::Definition;
     setObjectName(QStringLiteral("schemaComparePane"));
 
@@ -458,8 +464,23 @@ SchemaComparePane::SchemaComparePane(
     cardLayout->setContentsMargins(12, 10, 12, 10);
     cardLayout->setSpacing(8);
 
-    auto *endpointRow = new QHBoxLayout;
-    endpointRow->setSpacing(8);
+    auto makeEditableNsSelect = [&](const QString &objectName, const QString &placeholder) {
+        auto *sel = new quesail::ui::Select(topCard_);
+        sel->setObjectName(objectName);
+        sel->setEditable(true);
+        sel->setModel(new QStringListModel(sel));
+        sel->setInsertPolicy(QComboBox::NoInsert);
+        sel->setSearchMode(quesail::ui::Select::SearchMode::Always);
+        sel->setPopupOnFocus(true);
+        sel->setMinimumWidth(140);
+        if (auto *le = sel->lineEdit())
+            le->setPlaceholderText(placeholder);
+        return sel;
+    };
+
+    auto *endpointGrid = new QGridLayout;
+    endpointGrid->setHorizontalSpacing(8);
+    endpointGrid->setVerticalSpacing(6);
 
     auto *srcLabel = new QLabel(QStringLiteral("源端"), topCard_);
     srcLabel->setStyleSheet(QStringLiteral("font-weight:600;"));
@@ -470,11 +491,15 @@ SchemaComparePane::SchemaComparePane(
     sourceConnSelect_->enableTextFilter();
     sourceConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
-    sourceSchemaInput_ = new quesail::ui::TextInput(topCard_);
-    sourceSchemaInput_->setObjectName(QStringLiteral("schemaSourceInput"));
-    sourceSchemaInput_->setPlaceholderText(QStringLiteral("源 Schema / 数据库"));
-    sourceSchemaInput_->setMinimumWidth(130);
-    sourceSchemaInput_->setMaximumWidth(210);
+    sourceDbSelect_ = makeEditableNsSelect(QStringLiteral("schemaSourceDatabase"),
+                                           quesail::trText(QStringLiteral("数据库")));
+    sourceSchemaSelect_ = makeEditableNsSelect(QStringLiteral("schemaSourceSchema"),
+                                               QStringLiteral("Schema"));
+    sourceRefreshNsButton_ = new quesail::ui::Button(QStringLiteral("刷新"),
+                                                     QStringLiteral("refreshSchemaSourceNamespaces"),
+                                                     quesail::ui::QuickActionIcon::Refresh,
+                                                     topCard_);
+    sourceRefreshNsButton_->setToolTip(quesail::trText(QStringLiteral("刷新")));
 
     swapButton_ = new quesail::ui::Button(QStringLiteral("交换"), QStringLiteral("swapSchemaSides"),
                                           quesail::ui::QuickActionIcon::Compare, topCard_);
@@ -488,20 +513,31 @@ SchemaComparePane::SchemaComparePane(
     targetConnSelect_->enableTextFilter();
     targetConnSelect_->setSearchMode(quesail::ui::Select::SearchMode::Always);
 
-    targetSchemaInput_ = new quesail::ui::TextInput(topCard_);
-    targetSchemaInput_->setObjectName(QStringLiteral("schemaTargetInput"));
-    targetSchemaInput_->setPlaceholderText(QStringLiteral("目标 Schema / 数据库"));
-    targetSchemaInput_->setMinimumWidth(130);
-    targetSchemaInput_->setMaximumWidth(210);
+    targetDbSelect_ = makeEditableNsSelect(QStringLiteral("schemaTargetDatabase"),
+                                           quesail::trText(QStringLiteral("数据库")));
+    targetSchemaSelect_ = makeEditableNsSelect(QStringLiteral("schemaTargetSchema"),
+                                               QStringLiteral("Schema"));
+    targetRefreshNsButton_ = new quesail::ui::Button(QStringLiteral("刷新"),
+                                                     QStringLiteral("refreshSchemaTargetNamespaces"),
+                                                     quesail::ui::QuickActionIcon::Refresh,
+                                                     topCard_);
+    targetRefreshNsButton_->setToolTip(quesail::trText(QStringLiteral("刷新")));
 
-    endpointRow->addWidget(srcLabel);
-    endpointRow->addWidget(sourceConnSelect_, 1);
-    endpointRow->addWidget(sourceSchemaInput_);
-    endpointRow->addWidget(swapButton_);
-    endpointRow->addWidget(dstLabel);
-    endpointRow->addWidget(targetConnSelect_, 1);
-    endpointRow->addWidget(targetSchemaInput_);
-    cardLayout->addLayout(endpointRow);
+    endpointGrid->addWidget(srcLabel, 0, 0);
+    endpointGrid->addWidget(sourceConnSelect_, 0, 1);
+    endpointGrid->addWidget(sourceDbSelect_, 0, 2);
+    endpointGrid->addWidget(sourceSchemaSelect_, 0, 3);
+    endpointGrid->addWidget(sourceRefreshNsButton_, 0, 4);
+    endpointGrid->addWidget(dstLabel, 1, 0);
+    endpointGrid->addWidget(targetConnSelect_, 1, 1);
+    endpointGrid->addWidget(targetDbSelect_, 1, 2);
+    endpointGrid->addWidget(targetSchemaSelect_, 1, 3);
+    endpointGrid->addWidget(targetRefreshNsButton_, 1, 4);
+    endpointGrid->addWidget(swapButton_, 0, 5, 2, 1, Qt::AlignVCenter);
+    endpointGrid->setColumnStretch(1, 3);
+    endpointGrid->setColumnStretch(2, 2);
+    endpointGrid->setColumnStretch(3, 2);
+    cardLayout->addLayout(endpointGrid);
 
     auto *optionRow = new QHBoxLayout;
     optionRow->setSpacing(12);
@@ -709,6 +745,20 @@ SchemaComparePane::SchemaComparePane(
             [this](int) { onConnectionChanged(Side::Source); });
     connect(targetConnSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
             [this](int) { onConnectionChanged(Side::Target); });
+    connect(sourceDbSelect_, QOverload<int>::of(&QComboBox::activated), this,
+            [this](int) { onDatabaseCommitted(Side::Source); });
+    connect(targetDbSelect_, QOverload<int>::of(&QComboBox::activated), this,
+            [this](int) { onDatabaseCommitted(Side::Target); });
+    if (auto *le = sourceDbSelect_->lineEdit()) {
+        connect(le, &QLineEdit::editingFinished, this, [this] { onDatabaseCommitted(Side::Source); });
+    }
+    if (auto *le = targetDbSelect_->lineEdit()) {
+        connect(le, &QLineEdit::editingFinished, this, [this] { onDatabaseCommitted(Side::Target); });
+    }
+    connect(sourceRefreshNsButton_, &QToolButton::clicked, this,
+            [this] { refreshEndpointNamespaces(Side::Source, true); });
+    connect(targetRefreshNsButton_, &QToolButton::clicked, this,
+            [this] { refreshEndpointNamespaces(Side::Target, true); });
     connect(swapButton_, &QToolButton::clicked, this, &SchemaComparePane::swapSides);
     connect(compareButton_, &QPushButton::clicked, this, &SchemaComparePane::startCompare);
     connect(stopButton_, &QToolButton::clicked, this, &SchemaComparePane::stopOperation);
@@ -751,6 +801,10 @@ SchemaComparePane::SchemaComparePane(
 }
 
 SchemaComparePane::~SchemaComparePane() {
+    if (sourceNsCancel_)
+        sourceNsCancel_->store(true);
+    if (targetNsCancel_)
+        targetNsCancel_->store(true);
     if (activeCancel_)
         activeCancel_->store(true);
     if (activeThread_) {
@@ -767,138 +821,6 @@ void SchemaComparePane::setBusy(bool busy) {
 void SchemaComparePane::refreshConnections() {
     populateConnections();
     updateActionStates();
-}
-
-void SchemaComparePane::setSourceSelection(const QString &profileId, const QString &schema) {
-    const int idx = sourceConnSelect_->findData(profileId);
-    if (idx >= 0)
-        sourceConnSelect_->setCurrentIndex(idx);
-    if (!schema.isEmpty())
-        sourceSchemaInput_->setText(schema);
-    updateActionStates();
-}
-
-void SchemaComparePane::setTargetSelection(const QString &profileId, const QString &schema) {
-    const int idx = targetConnSelect_->findData(profileId);
-    if (idx >= 0)
-        targetConnSelect_->setCurrentIndex(idx);
-    if (!schema.isEmpty())
-        targetSchemaInput_->setText(schema);
-    updateActionStates();
-}
-
-void SchemaComparePane::populateConnections() {
-    const QString prevSrc = currentProfileId(Side::Source);
-    const QString prevDst = currentProfileId(Side::Target);
-
-    QSignalBlocker srcBlock(sourceConnSelect_);
-    QSignalBlocker dstBlock(targetConnSelect_);
-    sourceConnSelect_->clear();
-    targetConnSelect_->clear();
-
-    if (profiles_) {
-        for (const auto &profile : *profiles_) {
-            if (quesail::isCommandDatabase(profile.driver) || quesail::isNonDatabaseConnection(profile.driver))
-                continue;
-            const QIcon icon = quesail::ui::connectionListIcon(profile.driver);
-            const QString label = profile.name.isEmpty() ? profile.database : profile.name;
-            sourceConnSelect_->addItem(icon, label, profile.id);
-            targetConnSelect_->addItem(icon, label, profile.id);
-        }
-    }
-
-    if (!prevSrc.isEmpty()) {
-        const int idx = sourceConnSelect_->findData(prevSrc);
-        if (idx >= 0)
-            sourceConnSelect_->setCurrentIndex(idx);
-    }
-    if (!prevDst.isEmpty()) {
-        const int idx = targetConnSelect_->findData(prevDst);
-        if (idx >= 0)
-            targetConnSelect_->setCurrentIndex(idx);
-    } else if (targetConnSelect_->count() > 1 && sourceConnSelect_->currentIndex() == 0) {
-        targetConnSelect_->setCurrentIndex(1);
-    }
-
-    onConnectionChanged(Side::Source);
-    onConnectionChanged(Side::Target);
-}
-
-void SchemaComparePane::onConnectionChanged(Side side) {
-    const auto profileOpt = findProfile(currentProfileId(side));
-    auto *input = (side == Side::Source) ? sourceSchemaInput_ : targetSchemaInput_;
-    QString &lastAuto = (side == Side::Source) ? lastAutoSourceSchema_ : lastAutoTargetSchema_;
-
-    if (!profileOpt) {
-        if (input->text() == lastAuto)
-            input->clear();
-        lastAuto.clear();
-        updateActionStates();
-        return;
-    }
-
-    const QString suggested = defaultSchemaForProfile(*profileOpt);
-    if (input->text().trimmed().isEmpty() || input->text() == lastAuto) {
-        input->setText(suggested);
-    }
-    lastAuto = suggested;
-    updateActionStates();
-}
-
-void SchemaComparePane::swapSides() {
-    if (busy_ || externalBusy_)
-        return;
-    const QString srcId = currentProfileId(Side::Source);
-    const QString dstId = currentProfileId(Side::Target);
-    const QString srcSchema = sourceSchemaInput_->text();
-    const QString dstSchema = targetSchemaInput_->text();
-
-    {
-        QSignalBlocker b1(sourceConnSelect_);
-        QSignalBlocker b2(targetConnSelect_);
-        const int sIdx = sourceConnSelect_->findData(dstId);
-        const int tIdx = targetConnSelect_->findData(srcId);
-        if (sIdx >= 0)
-            sourceConnSelect_->setCurrentIndex(sIdx);
-        if (tIdx >= 0)
-            targetConnSelect_->setCurrentIndex(tIdx);
-    }
-    sourceSchemaInput_->setText(dstSchema);
-    targetSchemaInput_->setText(srcSchema);
-    std::swap(lastAutoSourceSchema_, lastAutoTargetSchema_);
-    updateActionStates();
-}
-
-std::optional<quesail::ConnectionProfile> SchemaComparePane::findProfile(const QString &profileId) const {
-    if (!profiles_ || profileId.isEmpty())
-        return std::nullopt;
-    for (const auto &p : *profiles_) {
-        if (p.id == profileId)
-            return p;
-    }
-    return std::nullopt;
-}
-
-std::optional<quesail::ConnectionProfile> SchemaComparePane::authenticateProfile(const QString &profileId) {
-    if (authenticate_) {
-        if (auto auth = authenticate_(profileId))
-            return auth;
-        return std::nullopt;
-    }
-    return findProfile(profileId);
-}
-
-QString SchemaComparePane::currentProfileId(Side side) const {
-    auto *combo = (side == Side::Source) ? sourceConnSelect_ : targetConnSelect_;
-    return combo->currentData().toString();
-}
-
-QString SchemaComparePane::defaultSchemaForProfile(const quesail::ConnectionProfile &profile) const {
-    if (profile.driver == quesail::DatabaseKind::SQLite)
-        return QStringLiteral("main");
-    if (quesail::isMySqlFamily(profile.driver))
-        return profile.database;
-    return {};
 }
 
 quesail::SchemaCompareOptions SchemaComparePane::currentOptions() const {
@@ -933,8 +855,10 @@ void SchemaComparePane::startCompare() {
         return;
     }
 
-    const QString srcSchema = sourceSchemaInput_->text().trimmed();
-    const QString dstSchema = targetSchemaInput_->text().trimmed();
+    const auto scopedSrc = scopedProfileForCompare(Side::Source, *srcProfile);
+    const auto scopedDst = scopedProfileForCompare(Side::Target, *dstProfile);
+    const QString srcSchema = effectiveSchemaForCompare(Side::Source);
+    const QString dstSchema = effectiveSchemaForCompare(Side::Target);
     const auto options = currentOptions();
 
     busy_ = true;
@@ -953,14 +877,17 @@ void SchemaComparePane::startCompare() {
         QString error;
     };
     auto outcome = std::make_shared<CompareOutcome>();
-    const auto tracked = quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("结构比对"), srcSchema + QStringLiteral(" ↔ ") + dstSchema), cancel);
-    auto *thread = QThread::create([src = *srcProfile, srcSchema, dst = *dstProfile, dstSchema, options, cancel, outcome] {
+    const QString scopeLabel = (scopedSrc.database.isEmpty() ? srcSchema : scopedSrc.database + (srcSchema.isEmpty() ? QString{} : QLatin1Char('.') + srcSchema)) +
+                               QStringLiteral(" ↔ ") +
+                               (scopedDst.database.isEmpty() ? dstSchema : scopedDst.database + (dstSchema.isEmpty() ? QString{} : QLatin1Char('.') + dstSchema));
+    const auto tracked = quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("结构比对"), scopeLabel), cancel);
+    auto *thread = QThread::create([src = scopedSrc, srcSchema, dst = scopedDst, dstSchema, options, cancel, outcome] {
         try { outcome->result = quesail::compareSchemas(src, srcSchema, dst, dstSchema, options, cancel); }
         catch (const std::exception &e) { outcome->error = QString::fromUtf8(e.what()); }
         catch (...) { outcome->error = quesail::trText(QStringLiteral("未知内部异常")); }
     });
     activeThread_ = thread;
-    connect(thread, &QThread::finished, this, [this, outcome, tracked, srcProfile = *srcProfile, dstProfile = *dstProfile, srcSchema, dstSchema] {
+    connect(thread, &QThread::finished, this, [this, outcome, tracked, srcProfile = scopedSrc, dstProfile = scopedDst, srcSchema, dstSchema] {
         busy_ = false; activeCancel_.reset(); activeThread_.clear();
         if (!outcome->error.isEmpty()) {
             tracked->finish({{}, outcome->error, {}, {}, false, {}});
@@ -1387,10 +1314,10 @@ void SchemaComparePane::updateActionStates() {
     const bool hasVisibleDiffs = objectModel_->rowCount() > 0 && currentFilter_ != DiffFilter::Identical;
 
     sourceConnSelect_->setEnabled(!locked);
-    sourceSchemaInput_->setEnabled(!locked);
     swapButton_->setEnabled(!locked && hasEndpoints);
     targetConnSelect_->setEnabled(!locked);
-    targetSchemaInput_->setEnabled(!locked);
+    updateEndpointFieldStates(Side::Source);
+    updateEndpointFieldStates(Side::Target);
     ignoreCommentsCheck_->setEnabled(!locked);
     ignoreTableOptionsCheck_->setEnabled(!locked);
     caseInsensitiveCheck_->setEnabled(!locked);

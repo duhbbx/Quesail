@@ -168,6 +168,7 @@ set(quesail_desktop_transfer_sources
     apps/desktop/migration_report_dashboard.cpp
     apps/desktop/migration_report_pdf.cpp
     apps/desktop/pii_masking_dialog.cpp
+    apps/desktop/schema_compare_endpoints.cpp
     apps/desktop/schema_compare_pane.cpp
     apps/desktop/third_party_import_dialog.cpp
 )

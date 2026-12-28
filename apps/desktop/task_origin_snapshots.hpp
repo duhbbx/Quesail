@@ -104,8 +104,10 @@ std::optional<DataTransferSnapshot> dataTransferSnapshotFromJson(const QJsonObje
 
 struct SchemaCompareSnapshot {
     QString sourceProfileId;
+    QString sourceDatabase;
     QString sourceSchema;
     QString targetProfileId;
+    QString targetDatabase;
     QString targetSchema;
     bool ignoreComments = false;
     bool ignoreTableOptions = false;
