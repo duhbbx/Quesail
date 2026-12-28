@@ -126,6 +126,7 @@ private:
 };
 
 QString formatErColumnTypeForDiagram(const QString& rawType, int maxChars = 32);
+QString formatErPartitionBadge(const TablePartitionSpec& spec);
 QStringList extractSqliteTableLevelPrimaryKeys(const QString& createTableSql);
 
 struct ErFkArrowStyle {

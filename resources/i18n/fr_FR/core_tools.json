@@ -26,6 +26,7 @@
     "%1 (团队)": "%1 (Équipe)",
     "%1 -- 建议追加 %2": "%1 -- recommandé d'ajouter %2",
     "%1 · %2 · %3 · 可转授": "%1 · %2 · %3 · Transférable",
+    "%1 · %2 分区": "%1 · %2 partitions",
     "%1 · ER 图": "%1 · Diagramme ER",
     "%1 · 本地监听端口 %2:%3 可用": "%1 · Port d'écoute local %2:%3 disponible",
     "%1 · 直接成员": "%1 · Membres directs",

@@ -480,6 +480,33 @@ QStringList pgwireDumpArguments(DatabaseKind driver,const CatalogNode& scope,boo
     return options;
 }
 
+void appendPostgresDescendantPartitionArgs(Database& db, const CatalogNode& scope, const TaskContext& task, QStringList& args) {
+    if (scope.kind != QLatin1String("table") || scope.schema.isEmpty() || scope.object.isEmpty()) return;
+    try {
+        const QString sql = QStringLiteral(
+            "WITH RECURSIVE parts AS ("
+            "SELECT c.oid, n.nspname, c.relname, 0 AS depth FROM pg_catalog.pg_class c "
+            "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+            "WHERE n.nspname=%1 AND c.relname=%2 AND c.relkind='p' "
+            "UNION ALL "
+            "SELECT ch.oid, cn.nspname, ch.relname, p.depth+1 FROM parts p "
+            "JOIN pg_catalog.pg_inherits inh ON inh.inhparent=p.oid "
+            "JOIN pg_catalog.pg_class ch ON ch.oid=inh.inhrelid "
+            "JOIN pg_catalog.pg_namespace cn ON cn.oid=ch.relnamespace) "
+            "SELECT nspname, relname FROM parts WHERE depth>0 ORDER BY depth, nspname, relname")
+            .arg(literal(scope.schema), literal(scope.object));
+        const auto res = db.execute(sql, {4096, 4LL * 1024 * 1024, 65536}, task.cancel);
+        if (res.cancelled || !res.error.isEmpty()) return;
+        for (const auto& row : res.rows) {
+            const QString s = row.value(0).toString(), t = row.value(1).toString();
+            if (s.isEmpty() || t.isEmpty()) continue;
+            const QString q = quoteIdentifier(s, DatabaseKind::PostgreSQL) + QLatin1Char('.') + quoteIdentifier(t, DatabaseKind::PostgreSQL);
+            if (!args.contains(q)) args << QStringLiteral("--table") << q;
+        }
+    } catch (...) {
+    }
+}
+
 QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scope,const QString& destination,
                         const TaskContext& task,bool withData) {
     try {
@@ -507,10 +534,12 @@ QString exportPgwireSql(const ConnectionProfile& profile,const CatalogNode& scop
             const auto found=scope.kind=="schema" ?
                 read(*db,"SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname="+schemaFilter,task,{scope.schema},2) :
                 read(*db,"SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n "
-                    "ON n.oid=c.relnamespace WHERE n.nspname="+schemaFilter+" AND c.relname="+tableFilter+" AND c.relkind='r'",
+                    "ON n.oid=c.relnamespace WHERE n.nspname="+schemaFilter+" AND c.relname="+tableFilter+" AND c.relkind IN ('r','p')",
                     task,{scope.schema,scope.object},2);
             if (found.rows.size()!=1) fail("转储对象已变化，请刷新目录。");
         }
+        if (scope.kind=="table" && !usesGaussCatalog(profile.driver))
+            appendPostgresDescendantPartitionArgs(*db,scope,task,args);
         const auto program=dumpProgram(*db,target,task);
         db.reset();
         QTemporaryFile file(QFileInfo(destination).absolutePath()+"/.quesail-pgwire-export-XXXXXX");

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/dump_executor.hpp"
+#include "dump_partition_helpers.hpp"
 #include "quesail/clickhouse_database_export.hpp"
 #include "quesail/cockroach_schema_export.hpp"
 #include "quesail/cql_schema_export.hpp"
@@ -136,6 +137,8 @@ QString extractTargetTableName(const QByteArray& stmtBytes, const QStringList& t
 DumpStatementBucket classifyStatement(const QStringList& toks, sql::Dialect dialect) {
     if (toks.isEmpty())
         return DumpStatementBucket::Other;
+    if (isPreTablePartitionDdl(toks, dialect))
+        return DumpStatementBucket::PreTables;
     const QString& t0 = toks[0];
     if (t0 == QLatin1String("INSERT") || t0 == QLatin1String("COPY") ||
         t0 == QLatin1String("SET") || t0 == QLatin1String("COMMIT")) {
@@ -472,6 +475,7 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
             opts.includeViews = config.content.includeViews && target.table.isEmpty();
             opts.includeRoutines = config.content.includeRoutines && target.table.isEmpty();
             opts.includeEvents = config.content.includeRoutines && target.table.isEmpty();
+            opts.includePartitions = config.content.includePartitions;
             opts.cycleFreeOrder = config.content.cycleFreeOrder;
             opts.addDropStatements = config.content.addDropStatements;
             opts.omitSchemaQualifier = config.content.omitSchemaQualifier &&
@@ -658,6 +662,7 @@ QByteArray DumpSplitBuckets::combinedSql(bool cycleFreeOrder) const {
     const QList<DumpStatementBucket> order = cycleFreeOrder
         ? QList<DumpStatementBucket>{
               DumpStatementBucket::Other,
+              DumpStatementBucket::PreTables,
               DumpStatementBucket::Tables,
               DumpStatementBucket::Views,
               DumpStatementBucket::Routines,
@@ -668,6 +673,7 @@ QByteArray DumpSplitBuckets::combinedSql(bool cycleFreeOrder) const {
               DumpStatementBucket::Grants}
         : QList<DumpStatementBucket>{
               DumpStatementBucket::Other,
+              DumpStatementBucket::PreTables,
               DumpStatementBucket::Tables,
               DumpStatementBucket::Constraints,
               DumpStatementBucket::Indexes,
@@ -721,6 +727,17 @@ DumpSplitBuckets filterAndOrderDumpSql(
         return result;
     }
 
+    struct ParsedDumpStmt {
+        QByteArray stmt;
+        QStringList toks;
+        DumpStatementBucket bucket = DumpStatementBucket::Other;
+        QString targetTable;
+        DumpPartitionRelation partRel;
+    };
+    std::vector<ParsedDumpStmt> parsed;
+    parsed.reserve(spans.size());
+    QHash<QString, QString> childToParent;
+
     for (const auto& span : spans) {
         const auto sv = sql::statementSource(source, span, dialect);
         const QByteArray stmt(sv.data(), int(sv.size()));
@@ -729,8 +746,22 @@ DumpSplitBuckets filterAndOrderDumpSql(
         const QStringList toks = nonCommentUpperTokens(stmt, dialect);
         if (toks.isEmpty())
             continue;
-        const DumpStatementBucket bucket = classifyStatement(toks, dialect);
+        ParsedDumpStmt entry;
+        entry.bucket = classifyStatement(toks, dialect);
+        entry.partRel = inspectDumpPartitionStatement(stmt, dialect);
+        entry.targetTable = extractTargetTableName(stmt, toks, dialect);
+        if (entry.partRel.isPartitionChildCreate || entry.partRel.isAttachPartition) {
+            if (!entry.partRel.childTable.isEmpty() && !entry.partRel.parentTable.isEmpty())
+                childToParent.insert(entry.partRel.childTable.toLower(), entry.partRel.parentTable.toLower());
+        }
+        entry.stmt = stmt;
+        entry.toks = toks;
+        parsed.push_back(std::move(entry));
+    }
 
+    QVector<DumpTableBucketEntry> tableEntries;
+    for (const auto& p : parsed) {
+        const DumpStatementBucket bucket = p.bucket;
         if (bucket == DumpStatementBucket::Data && !options.includeData) continue;
         if (bucket != DumpStatementBucket::Data && !options.includeStructure) continue;
         if (bucket == DumpStatementBucket::Indexes && !options.includeIndexes) continue;
@@ -739,26 +770,48 @@ DumpSplitBuckets filterAndOrderDumpSql(
         if (bucket == DumpStatementBucket::Views && !options.includeViews) continue;
         if (bucket == DumpStatementBucket::Routines && !options.includeRoutines) continue;
         if (bucket == DumpStatementBucket::Grants && !options.includeGrants) continue;
+        if (!options.includePartitions) {
+            if (bucket == DumpStatementBucket::PreTables) continue;
+            if (p.partRel.isPartitionChildCreate || p.partRel.isAttachPartition) continue;
+        }
 
         if (!excludeTablePatterns.isEmpty() || !includeTablePatterns.isEmpty()) {
-            const QString tbl = extractTargetTableName(stmt, toks, dialect);
+            const QString& tbl = p.targetTable;
             if (!tbl.isEmpty()) {
-                if (!excludeTablePatterns.isEmpty() && matchesAny(excludeTablePatterns, tbl))
-                    continue;
-                if (!includeTablePatterns.isEmpty() && !matchesAny(includeTablePatterns, tbl))
-                    continue;
+                const QString rootParent = resolvePartitionRootParent(tbl, childToParent);
+                const bool excluded = !excludeTablePatterns.isEmpty() &&
+                    (matchesAny(excludeTablePatterns, tbl) ||
+                     (!rootParent.isEmpty() && matchesAny(excludeTablePatterns, rootParent)));
+                if (excluded) continue;
+                const bool included = includeTablePatterns.isEmpty() ||
+                    matchesAny(includeTablePatterns, tbl) ||
+                    (!rootParent.isEmpty() && matchesAny(includeTablePatterns, rootParent));
+                if (!included) continue;
             }
         }
+
+        QByteArray workStmt = p.stmt;
+        if (!options.includePartitions && bucket == DumpStatementBucket::Tables)
+            workStmt = stripPartitionClauseFromCreateTable(workStmt, dialect);
+
         if (options.omitSchemaQualifier && !sourceQualifier.trimmed().isEmpty()) {
             bool dropStmt = false;
-            const QByteArray rewritten = rewriteDumpStatementOmitQualifier(stmt, dialect, sourceQualifier, &dropStmt);
+            const QByteArray rewritten = rewriteDumpStatementOmitQualifier(workStmt, dialect, sourceQualifier, &dropStmt);
             if (dropStmt || rewritten.trimmed().isEmpty())
                 continue;
-            result.sections[bucket] += formatStatementTerminated(rewritten, dialect);
-            continue;
+            workStmt = rewritten;
         }
-        result.sections[bucket] += formatStatementTerminated(stmt, dialect);
+
+        const QByteArray formatted = formatStatementTerminated(workStmt, dialect);
+        if (bucket == DumpStatementBucket::Tables)
+            tableEntries.append(DumpTableBucketEntry{formatted, p.targetTable, p.partRel});
+        else
+            result.sections[bucket] += formatted;
     }
+
+    const QVector<QByteArray> orderedTables = orderTableBucketForPartitions(tableEntries);
+    for (const QByteArray& chunk : orderedTables)
+        result.sections[DumpStatementBucket::Tables] += chunk;
     return result;
 }
 
@@ -928,6 +981,7 @@ QStringList writeSplitObjectDirectory(
 
     QDir dir(resolvedDir);
     const QVector<QPair<DumpStatementBucket, QString>> files = {
+        {DumpStatementBucket::PreTables, QStringLiteral("00b_partition_objects.sql")},
         {DumpStatementBucket::Tables, QStringLiteral("01_tables.sql")},
         {DumpStatementBucket::Views, QStringLiteral("02_views.sql")},
         {DumpStatementBucket::Routines, QStringLiteral("03_routines.sql")},
@@ -1109,6 +1163,7 @@ DumpExecutionResult executeConfigurableDump(
                 opts.includeViews = false;
                 opts.includeRoutines = false;
                 opts.includeEvents = false;
+                opts.includePartitions = config.content.includePartitions;
                 opts.cycleFreeOrder = config.content.cycleFreeOrder;
                 opts.addDropStatements = config.content.addDropStatements;
                 opts.omitSchemaQualifier = false;

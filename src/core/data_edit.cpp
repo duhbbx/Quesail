@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/partition_spec.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
 #include "h2_objects.hpp"
@@ -1097,13 +1098,11 @@ DataPageResult DataPageReader::read(const ConnectionProfile& p,const DataPageReq
             for (const auto& column : columns) order<<"CAST("+column+" AS TEXT) ASC";
         if (oracleRowId && order.isEmpty())
             order << (request.descending ? QStringLiteral("ROWID DESC") : QStringLiteral("ROWID ASC"));
-        auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k)
-                                           : tableQualifiedName(p, out.schema.node));
-        if (!predicates.isEmpty())
-            from += " WHERE " + predicates.join(" AND ");
+        auto from = " FROM " + (analytical ? analyticalDataName(out.schema.node, k) : tableQualifiedName(p, out.schema.node));
+        applyPartitionScopeToDataPage(p, out.schema.node, request.partitionName, request.partitionSchema, request.sqlServerPartitionFunction, request.sqlServerPartitionKey, request.partitionNumber, from, predicates);
+        if (!predicates.isEmpty()) from += " WHERE " + predicates.join(" AND ");
         auto sql = "SELECT " + select.join(", ") + from;
-        if (!order.isEmpty())
-            sql += " ORDER BY " + order.join(", ");
+        if (!order.isEmpty()) sql += " ORDER BY " + order.join(", ");
         bool oracleOffset=false;
         if (isInterSystems(k)) {
             sql=interSystemsPageSql(columns,from,order,out.keyset?0:request.offset,request.pageSize+1,interSystemsIdAlias);

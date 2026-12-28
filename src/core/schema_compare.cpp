@@ -435,11 +435,9 @@ void compareTableProperties(const TableDefinition &src, const TableDefinition &d
 
     for (const auto &do_ : dst.objects) {
         const QString key = objectKey(do_);
-        if (!matchedDstObjs.contains(key)) {
-            const QString labelPrefix = tableObjectKindName(do_.kind) + QLatin1Char(' ') + do_.name;
-            out.push_back({labelPrefix, QStringLiteral("(不存在)"), formatObjectSummary(do_)});
-        }
+        if (!matchedDstObjs.contains(key)) out.push_back({tableObjectKindName(do_.kind) + QLatin1Char(' ') + do_.name, QStringLiteral("(不存在)"), formatObjectSummary(do_)});
     }
+    appendTablePartitionDiffs(src, dst, srcDialect, dstDialect, options, out);
 }
 
 void fillSqliteMissingReferenceColumns(er::Project &project) {
@@ -586,8 +584,8 @@ void alignTableForModify(const TableDefinition &before, TableDefinition &desired
     }
     desired.node = before.node;
     desired.exists = before.exists;
-    if (!before.node.tableProperties.isEmpty() && desired.node.tableProperties.isEmpty())
-        desired.node.tableProperties = before.node.tableProperties;
+    if (!options.comparePartitions) desired.partitionSpec = before.partitionSpec;
+    if (!before.node.tableProperties.isEmpty() && desired.node.tableProperties.isEmpty()) desired.node.tableProperties = before.node.tableProperties;
 
     // A case-only MySQL column edit is a rename. Treating it as a
     // deletion plus an addition would destroy the column's data.
@@ -1170,9 +1168,10 @@ QStringList generateSchemaSyncSql(const ConnectionProfile &target, const SchemaC
             continue;
         TableDefinition tbl = *srcOpt;
         prepareTableForCreate(tbl, target, destSchema, originSchemaRaw);
+        statements << generateTablePartitionCreateExtras(target, tbl, true, result.options);
         statements << createTableSql(target, tbl);
-        statements << tableObjectCreates(target, {}, tbl);
-        statements << tablePropertySql(target, {}, tbl);
+        statements << generateTablePartitionCreateExtras(target, tbl, false, result.options);
+        statements << tableObjectCreates(target, {}, tbl) << tablePropertySql(target, {}, tbl);
     }
 
     // 4. Modify tables via tableChangeSql(target, beforeTable, desiredTable).

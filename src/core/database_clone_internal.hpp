@@ -117,6 +117,8 @@ struct CloneTableInfo {
     QString createDdl;
     QStringList insertColumns;
     bool hasIdentityColumn = false;
+    bool isPartitioned = false;
+    QStringList postCreatePartitionDdls;
 };
 
 struct CloneObjectDdl {
@@ -137,6 +139,7 @@ struct CloneSequenceInfo {
 struct CloneSourceBundle {
     QString charset;
     QString collation;
+    QVector<CloneObjectDdl> preTableDdls;
     QVector<CloneObjectDdl> types;
     QVector<CloneSequenceInfo> sequences;
     QVector<CloneTableInfo> tables;
@@ -320,5 +323,42 @@ QHash<QString, QString> pgSchemaTableRenames(const DatabaseCloneScope &scope,
 DatabaseCloneReport executePostgresDatabaseClone(const DatabaseCloneRequest &request,
                                                  const DatabaseClonePlan &plan,
                                                  const TaskContext &task);
+
+// Partitioned table clone helpers (PostgreSQL 10+ & SQL Server PF/PS).
+QString buildPostgresPartitionBySuffix(Database &db,
+                                       const QString &schema,
+                                       const QString &tableName,
+                                       const Cancellation &cancel);
+QStringList collectPostgresChildPartitionDdls(Database &db,
+                                              DatabaseKind kind,
+                                              const QString &srcSchema,
+                                              const QString &parentTable,
+                                              const Cancellation &cancel);
+QString rewritePostgresPartitionChildDdl(const QString &ddl,
+                                         DatabaseKind kind,
+                                         const QString &srcSchema,
+                                         const QString &dstSchema,
+                                         const QString &oldParent,
+                                         const QString &newParent,
+                                         bool ifNotExists);
+void collectSqlServerPartitionObjects(Database &db,
+                                      const QString &srcSchema,
+                                      CloneSourceBundle &bundle,
+                                      const Cancellation &cancel);
+void executeClonePreTableDdls(Database &targetDb,
+                              const DatabaseCloneRequest &request,
+                              const QVector<CloneObjectDdl> &preTableDdls,
+                              DatabaseCloneReport &report,
+                              const Cancellation &cancel);
+void executeClonePostCreatePartitions(Database &targetDb,
+                                      DatabaseKind kind,
+                                      const DatabaseCloneRequest &request,
+                                      const QString &srcSchema,
+                                      const QString &dstSchema,
+                                      const QString &srcTable,
+                                      const QString &dstTable,
+                                      const QStringList &childDdls,
+                                      DatabaseCloneReport &report,
+                                      const Cancellation &cancel);
 
 } // namespace quesail::clone_internal

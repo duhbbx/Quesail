@@ -229,6 +229,10 @@ set(quesail_quick_entry_sources
     apps/desktop/database_copy_dialog.cpp
     apps/desktop/database_clone_detail_dialog.cpp
     apps/desktop/database_clone_launcher.cpp
+    apps/desktop/partition_ops_dialog.cpp
+    apps/desktop/table_partition_editor.cpp
+    apps/desktop/navigation_partition_actions.cpp
+    apps/desktop/data_pane_partition_bar.cpp
     apps/desktop/quick_backup.cpp
     apps/desktop/task_origin_snapshots.cpp
     apps/desktop/quick_entries.cpp

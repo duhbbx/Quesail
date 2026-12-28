@@ -711,6 +711,11 @@ DatabaseCloneReport executePostgresDatabaseClone(const DatabaseCloneRequest &req
                 }
                 try {
                     targetDb->execute(ddl, execLimits(), task.cancel);
+                    if (!tbl.postCreatePartitionDdls.isEmpty()) {
+                        executeClonePostCreatePartitions(
+                            *targetDb, dstKind, request, sp.schema, sp.schema, tbl.name, dstTable,
+                            tbl.postCreatePartitionDdls, report, task.cancel);
+                    }
                     recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                                DatabaseCloneItemStatus::Succeeded, 0, t.elapsed());
                 } catch (const std::exception &e) {

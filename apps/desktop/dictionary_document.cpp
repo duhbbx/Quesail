@@ -1,5 +1,6 @@
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/partition_spec.hpp"
 #include "dictionary_document.hpp"
 #include <QBuffer>
 #include <QDateTime>
@@ -327,6 +328,35 @@ QString dictionaryHtml(const DatabaseDictionary& dictionary, const DictionaryLay
                     renderRow(cells,false);
                 }
                 if (any) html += "</tbody></table>";
+            }
+            if (layout.details && table.partitionSpec.enabled) {
+                const auto& ps = table.partitionSpec;
+                QStringList meta;
+                meta << quesail::trText(QStringLiteral("策略：%1")).arg(partitionStrategyLabel(ps.strategy));
+                const QString keyText = !ps.keyExpression.trimmed().isEmpty()
+                    ? ps.keyExpression.trimmed()
+                    : ps.keyColumns.join(QStringLiteral(", "));
+                if (!keyText.isEmpty())
+                    meta << quesail::trText(QStringLiteral("分区键：%1")).arg(keyText);
+                if (!ps.intervalExpression.trimmed().isEmpty())
+                    meta << quesail::trText(QStringLiteral("间隔：%1")).arg(ps.intervalExpression.trimmed());
+                if (ps.subpartitionStrategy != PartitionStrategy::None)
+                    meta << quesail::trText(QStringLiteral("子分区：%1")).arg(partitionStrategyLabel(ps.subpartitionStrategy));
+                html += "<h4>" + quesail::trText(QStringLiteral("分区定义")).toHtmlEscaped() + "</h4>";
+                html += paragraph("p", meta.join(QStringLiteral(" · ")), layout.bodyFont, "color:" + textMuted + ";");
+                if (!ps.partitions.isEmpty()) {
+                    html += "<table cellspacing='0' cellpadding='5'><thead>";
+                    renderRow({quesail::trText(QStringLiteral("分区名称")),
+                               quesail::trText(QStringLiteral("边界定义")),
+                               quesail::trText(QStringLiteral("表空间")),
+                               quesail::trText(QStringLiteral("注释"))}, true);
+                    html += "</thead><tbody>";
+                    for (const auto& part : ps.partitions) {
+                        renderRow({part.name, formatPartitionBoundDisplay(part), part.tablespace,
+                                   layout.comments ? part.comment : QString{}}, false);
+                    }
+                    html += "</tbody></table>";
+                }
             }
             if (html.size() > 16 * 1024 * 1024) throw std::runtime_error("数据字典预览过大，请缩小范围");
         }

@@ -1,6 +1,7 @@
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/er_model.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/partition_spec.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "table_design_internal.hpp"
@@ -1207,5 +1208,22 @@ bool validateErDiagramBuildInputs(const QStringList &tableNames,
         }
     }
     return true;
+}
+
+QString formatErPartitionBadge(const TablePartitionSpec &spec) {
+    if (!spec.enabled)
+        return {};
+    const QString key = !spec.keyExpression.trimmed().isEmpty()
+        ? spec.keyExpression.trimmed()
+        : spec.keyColumns.join(QStringLiteral(", "));
+    QString head = partitionStrategyLabel(spec.strategy);
+    if (!key.isEmpty())
+        head += QStringLiteral(" (%1)").arg(key);
+    const int count = int(spec.partitions.size()) > 0
+        ? int(spec.partitions.size())
+        : spec.hashPartitionCount;
+    if (count > 0)
+        return quesail::trText(QStringLiteral("%1 · %2 分区")).arg(head).arg(count);
+    return head;
 }
 }

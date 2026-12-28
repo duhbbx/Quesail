@@ -16,6 +16,7 @@ struct DatabaseDictionaryTable {
     QVector<TableColumn> columns;
     QString kind, object;
     QVector<TableObject> objects;
+    TablePartitionSpec partitionSpec;
 };
 
 struct DatabaseDictionarySection {

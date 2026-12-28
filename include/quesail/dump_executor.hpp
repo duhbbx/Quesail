@@ -11,6 +11,7 @@
 namespace quesail {
 
 enum class DumpStatementBucket {
+    PreTables,
     Tables,
     Data,
     Indexes,

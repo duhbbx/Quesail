@@ -71,6 +71,8 @@ struct DataPageRequest {
     QVector<DataSortTerm> order;
     bool matchAny = false;
     QByteArray cqlCursor;
+    QString partitionName, partitionSchema, sqlServerPartitionFunction, sqlServerPartitionKey;
+    int partitionNumber = 0;
 };
 struct DataRowChange {
     DataRowState state=DataRowState::Clean;

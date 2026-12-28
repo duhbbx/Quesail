@@ -67,7 +67,7 @@ bool expandedCatalogPath(const QTreeWidgetItem *item) {
 bool isCountableCatalogFolder(const QString &kind) {
     static const QSet<QString> folders{
         "tables", "views", "materializedViews", "functions", "procedures", "columns",
-        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences", "packages",
+        "indexes", "foreignKeys", "checks", "constraints", "triggers", "parameters", "sequences", "packages", "partitions", "subpartitions", "partitionFunctions", "partitionSchemes",
         "searchIndexes", "searchAliases", "searchTemplates", "placementPolicies", "resourceGroups",
         "tdStables", "tdChildren", "cnosStreams", "iotdbDevices", "iotdbMeasurements", "hivePartitions", "impalaPartitions",
         "timescaleHypertables", "timescaleAggregates", "streamTables", "streamViews",
@@ -287,11 +287,11 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
             for (const auto* value : kinds) result.insert(QString::fromLatin1(value), icon);
         };
         add("database", {"database", "redisDatabase", "vectorDatabase", "vectorDatabases", "externalCatalogDb"});
-        add("folder", {"tablespaces", "redisQuery", "connectionGroup", "tableGroup", "favoriteTables", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups", "externalCatalogs", "externalCatalog"});
+        add("folder", {"tablespaces", "partitionFunctions", "partitionSchemes", "redisQuery", "connectionGroup", "tableGroup", "favoriteTables", "queryLibrary", "querySnippets", "snippetGroup", "etcdDirectory", "consulPrefix", "placementPolicies", "resourceGroups", "externalCatalogs", "externalCatalog"});
         add("database-inactive", {"inactiveDatabase"});
         add("schema", {"schema"});
         add("type", {"type", "types"});
-        add("table", {"table", "tables", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables", "cnosStreams", "cnosStream", "vectorCollection", "vectorCollections", "externalCatalogTable"});
+        add("table", {"table", "tables", "partitions", "subpartitions", "partition", "subpartition", "dynamoTable", "dynamoTables", "hbaseTable", "hbaseTables", "couchdbDatabase", "mongoCollection", "mongoCollections", "tdChildren", "tdStables", "cnosStreams", "cnosStream", "vectorCollection", "vectorCollections", "externalCatalogTable"});
         add("view", {"view", "views", "kylinLogicalViews", "kylinLogicalView"});
         add("materialized-view", {"materializedView", "materializedViews", "kylinInternalTables", "kylinInternalTable"});
         add("procedure", {"procedure", "procedures"});
@@ -302,7 +302,7 @@ QIcon navigationObjectIcon(const QString& kind, bool expandable = false) {
             "kylinProjectAccess", "kylinAccess", "kylinUser", "kylinUsers", "kylinGroup", "kylinGroups"});
         add("column", {"column", "parameter", "parameters", "vectorField"});
         add("columns", {"columns", "vectorFields"});
-        add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints",
+        add("key", {"index", "indexes", "keys", "primaryKey", "uniqueKey", "constraints", "partitionFunction", "partitionScheme",
                     "redisKey", "redisKeys", "neoIndex", "neoIndexes", "neoConstraint", "neoConstraints", "vectorIndex", "vectorIndexes",
                     "vectorPropertyIndex", "vectorPropertyIndexes"});
         add("folder", {"vectorPartitions", "vectorPartition"});

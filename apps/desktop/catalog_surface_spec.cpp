@@ -290,6 +290,8 @@ CatalogActivationAction resolveCatalogActivation(const CatalogNode &node,
         QStringLiteral("vectorIndex"), QStringLiteral("vectorField"),
         QStringLiteral("vectorAlias"), QStringLiteral("vectorTenant"),
         QStringLiteral("vectorPropertyIndex"),
+        QStringLiteral("partition"), QStringLiteral("subpartition"),
+        QStringLiteral("partitionFunction"), QStringLiteral("partitionScheme"),
     };
     if (k == QLatin1String("table") || isSourceRelation(k) ||
         k == QLatin1String("redisKey") || k == QLatin1String("mongoCollection") ||

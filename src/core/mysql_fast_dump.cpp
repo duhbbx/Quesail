@@ -189,6 +189,29 @@ QString lookupTableWhereClause(const QString& dbName,
     return options.globalWhereClause.trimmed();
 }
 
+QStringList lookupTablePartitions(const QString& dbName,
+                                  const QString& tableName,
+                                  const MysqlFastDumpOptions& options) {
+    if (options.tablePartitions.isEmpty())
+        return {};
+    const QString qualified = dbName.isEmpty() ? tableName : (dbName + QLatin1Char('.') + tableName);
+    auto exactQualified = options.tablePartitions.constFind(qualified);
+    if (exactQualified != options.tablePartitions.constEnd() && !exactQualified.value().isEmpty())
+        return exactQualified.value();
+    auto exactTable = options.tablePartitions.constFind(tableName);
+    if (exactTable != options.tablePartitions.constEnd() && !exactTable.value().isEmpty())
+        return exactTable.value();
+    for (auto it = options.tablePartitions.constBegin(); it != options.tablePartitions.constEnd(); ++it) {
+        const QString key = it.key().trimmed();
+        if (!it.value().isEmpty() &&
+            (key.compare(qualified, Qt::CaseInsensitive) == 0 ||
+             key.compare(tableName, Qt::CaseInsensitive) == 0)) {
+            return it.value();
+        }
+    }
+    return {};
+}
+
 int columnIndexByName(const QueryResult& res, const QString& name, int fallback) {
     for (int i = 0; i < int(res.columns.size()); ++i) {
         if (res.columns.at(i).compare(name, Qt::CaseInsensitive) == 0)
@@ -437,7 +460,19 @@ QByteArray exportTableData(Database& db,
             whereParts << (QLatin1Char('(') + whereClause + QLatin1Char(')'));
         if (useKeyset && hasLastPk)
             whereParts << (pkColQuoted + QStringLiteral(" > ") + lastPkLiteral);
-        sql = QStringLiteral("SELECT %1 FROM %2.%3").arg(selectList, qDb, qTable);
+        QString partitionClause;
+        const QStringList selectedParts = lookupTablePartitions(databaseName, tableName, options);
+        if (!selectedParts.isEmpty()) {
+            QStringList quotedParts;
+            for (const QString& p : selectedParts) {
+                const QString trimmed = p.trimmed();
+                if (!trimmed.isEmpty())
+                    quotedParts << mysqlQuoteIdentifier(trimmed);
+            }
+            if (!quotedParts.isEmpty())
+                partitionClause = QStringLiteral(" PARTITION (%1)").arg(quotedParts.join(QStringLiteral(", ")));
+        }
+        sql = QStringLiteral("SELECT %1 FROM %2.%3%4").arg(selectList, qDb, qTable, partitionClause);
         if (!whereParts.isEmpty())
             sql += QStringLiteral(" WHERE ") + whereParts.join(QStringLiteral(" AND "));
         if (useKeyset) {
@@ -644,6 +679,28 @@ bool isMysqlGeneratedColumnExtra(const QString& extra) {
            extra.contains(QStringLiteral("ROW START"), Qt::CaseInsensitive) ||
            extra.contains(QStringLiteral("ROW END"), Qt::CaseInsensitive) ||
            extra.contains(QStringLiteral("SYSTEM_TIME"), Qt::CaseInsensitive);
+}
+
+QByteArray stripMysqlCreateTablePartitionClause(const QByteArray& createTableSql) {
+    if (createTableSql.isEmpty())
+        return createTableSql;
+    const QString text = QString::fromUtf8(createTableSql);
+    static const QRegularExpression kCondPartRe(
+        QStringLiteral(R"(\s*/\*!\d+\s+PARTITION\s+BY\b[\s\S]*?\*/)"),
+        QRegularExpression::CaseInsensitiveOption);
+    QString stripped = text;
+    if (kCondPartRe.match(stripped).hasMatch()) {
+        stripped.replace(kCondPartRe, QString());
+        return stripped.toUtf8();
+    }
+    static const QRegularExpression kBarePartRe(
+        QStringLiteral(R"(\s+PARTITION\s+BY\b[\s\S]*?(?=;\s*$|$))"),
+        QRegularExpression::CaseInsensitiveOption);
+    if (kBarePartRe.match(stripped).hasMatch()) {
+        stripped.replace(kBarePartRe, QString());
+        return stripped.toUtf8();
+    }
+    return createTableSql;
 }
 
 QByteArray formatMysqlSqlLiteral(const QVariant& value,
@@ -926,6 +983,8 @@ void writeMysqlFastDumpSql(Database& metadataDb,
                 if (!ddlRes.rows.isEmpty()) {
                     const int colIdx = columnIndexByName(ddlRes, QStringLiteral("Create Table"), 1);
                     QByteArray ddl = ddlRes.rows.at(0).value(colIdx).toString().toUtf8();
+                    if (!options.includePartitions)
+                        ddl = stripMysqlCreateTablePartitionClause(ddl);
                     ensureSemicolonNewline(ddl);
                     ddl = applyOptionalOmitQualifier(ddl, databaseName, options.omitSchemaQualifier);
                     QByteArray block;

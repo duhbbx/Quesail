@@ -22,6 +22,7 @@ struct SchemaCompareOptions {
     bool detectRenames = true;
     bool includeTables = true;
     bool includeViews = true;
+    bool comparePartitions = true;
     QString nameFilter;
 };
 
@@ -171,6 +172,14 @@ QString normalizePostgresSerialEquivalentType(const QString &typeName,
 QStringList buildPostgresSchemaEnsureAndOwnerDdl(const QString &schemaName,
                                                  const QString &ownerName = {});
 bool isSchemaCompareCancellationRequested(const Cancellation &cancel);
+void appendTablePartitionDiffs(const TableDefinition &src, const TableDefinition &dst,
+                               DatabaseKind srcDialect, DatabaseKind dstDialect,
+                               const SchemaCompareOptions &options,
+                               QVector<SchemaPropertyDiff> &out);
+QStringList generateTablePartitionCreateExtras(const ConnectionProfile &target,
+                                               const TableDefinition &tbl,
+                                               bool preTable,
+                                               const SchemaCompareOptions &options);
 enum class DdlDiffLineKind { Equal = 0, Added, Removed };
 struct DdlDiffHunkLine {
     DdlDiffLineKind kind = DdlDiffLineKind::Equal;

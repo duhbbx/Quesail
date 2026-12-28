@@ -552,8 +552,9 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
         }
     }
 
-    // Create custom types & sequences first
+    // Create pre-table partition objects (SQL Server PF/PS), custom types & sequences first
     if (request.mode != DatabaseCloneMode::DataOnly) {
+        executeClonePreTableDdls(*db, request, bundle.preTableDdls, report, task.cancel);
         for (const auto &tp : bundle.types) {
             throwIfCancelled(task.cancel);
             try {
@@ -638,6 +639,11 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
 
             try {
                 db->execute(rawDdl, execLimits(), task.cancel);
+                if (!tbl.postCreatePartitionDdls.isEmpty()) {
+                    executeClonePostCreatePartitions(
+                        *db, kind, request, srcScope, dstScope, tbl.name, dstTable,
+                        tbl.postCreatePartitionDdls, report, task.cancel);
+                }
                 recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            DatabaseCloneItemStatus::Succeeded, 0, t.elapsed());
             } catch (const std::exception &e) {

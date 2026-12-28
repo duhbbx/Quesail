@@ -396,9 +396,10 @@ DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest
     const auto dstProf = scopedProfile(request.target, request.targetDatabase, request.targetSchema, request.isSchemaScope);
     auto targetDb = connectDatabase(dstProf);
 
-    // Stage 2: types, sequences, table skeletons
+    // Stage 2: pre-table partition objects, types, sequences, table skeletons
     QVector<QPair<QString, QString>> deferredFks;
     if (request.mode != DatabaseCloneMode::DataOnly) {
+        executeClonePreTableDdls(*targetDb, request, bundle.preTableDdls, report, task.cancel);
         for (const auto &tp : bundle.types) {
             throwIfCancelled(task.cancel);
             try {
@@ -467,6 +468,11 @@ DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest
             }
             try {
                 targetDb->execute(ddl, execLimits(), task.cancel);
+                if (!tbl.postCreatePartitionDdls.isEmpty()) {
+                    executeClonePostCreatePartitions(
+                        *targetDb, kind, request, srcScope, dstScope, tbl.name, dstTable,
+                        tbl.postCreatePartitionDdls, report, task.cancel);
+                }
                 recordItem(report, DatabaseCloneObjectKind::Table, reportName,
                            DatabaseCloneItemStatus::Succeeded, 0, t.elapsed());
             } catch (const std::exception &e) {

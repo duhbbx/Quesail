@@ -170,6 +170,94 @@ QJsonObject suggestedGenerationRules(const TableDefinition& table, K kind) {
         }
         result.insert(column.name, QJsonObject{{"kind", rule}, {"value", value}});
     }
+    // Constrain generated values for single-column RANGE/LIST partition keys so inserts hit defined partitions.
+    if (table.partitionSpec.enabled && int(table.partitionSpec.keyColumns.size()) == 1 &&
+        !table.partitionSpec.partitions.isEmpty()) {
+        const QString partKey = table.partitionSpec.keyColumns.at(0).trimmed();
+        const PartitionStrategy strat = table.partitionSpec.strategy;
+        for (const auto& column : table.columns) {
+            const bool isPartKey = caseInsensitive
+                ? (column.name.compare(partKey, Qt::CaseInsensitive) == 0)
+                : (column.name == partKey);
+            if (!isPartKey || generation::readOnlyColumn(column))
+                continue;
+            const auto type = fieldType(column, kind);
+            auto unquoteLit = [](QString s) {
+                s = s.trimmed();
+                if (s.size() >= 2 && s.startsWith(QLatin1Char('\'')) && s.endsWith(QLatin1Char('\'')))
+                    return s.mid(1, int(s.size()) - 2);
+                return s;
+            };
+            if (strat == PartitionStrategy::List || strat == PartitionStrategy::ListColumns) {
+                QStringList choices;
+                for (const auto& p : table.partitionSpec.partitions) {
+                    if (p.boundKind == PartitionBoundKind::Default || p.listValues.trimmed().isEmpty())
+                        continue;
+                    for (const QString& raw : p.listValues.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+                        const QString lit = unquoteLit(raw);
+                        if (!lit.isEmpty() && !choices.contains(lit))
+                            choices.append(lit);
+                    }
+                }
+                if (!choices.isEmpty()) {
+                    const int weight = std::max(1, 100 / int(choices.size()));
+                    QStringList weighted;
+                    for (const QString& c : choices)
+                        weighted.append(c + QLatin1Char('@') + QString::number(weight));
+                    result.insert(column.name, QJsonObject{{"kind", "choice"}, {"value", weighted.join(QLatin1Char(';'))}});
+                }
+            } else if (strat == PartitionStrategy::Range || strat == PartitionStrategy::RangeColumns) {
+                auto isSentinel = [](const QString& s) {
+                    const QString u = s.trimmed().toUpper();
+                    return u.isEmpty() || u == QLatin1String("MAXVALUE") || u == QLatin1String("MINVALUE");
+                };
+                if (type.family == Family::Integer) {
+                    QVector<qint64> nums;
+                    for (const auto& p : table.partitionSpec.partitions) {
+                        if (p.boundKind == PartitionBoundKind::Default) continue;
+                        for (const QString& raw : QStringList{p.lowerBound, p.upperBound}) {
+                            if (isSentinel(raw)) continue;
+                            bool ok = false;
+                            const qint64 v = unquoteLit(raw).toLongLong(&ok);
+                            if (ok) nums.append(v);
+                        }
+                    }
+                    if (!nums.isEmpty()) {
+                        std::sort(nums.begin(), nums.end());
+                        const qint64 minV = nums.first();
+                        const qint64 maxV = nums.last();
+                        const qint64 lo = (int(nums.size()) == 1) ? std::max<qint64>(0, minV - 10) : minV;
+                        const qint64 hi = (maxV > lo) ? (maxV - 1) : lo;
+                        result.insert(column.name, QJsonObject{{"kind", "number"}, {"value", integerRange(lo, hi)}});
+                    }
+                } else if (type.family == Family::Date || type.family == Family::DateTime) {
+                    QVector<QDate> dates;
+                    static const QRegularExpression kIsoDateRe(QStringLiteral(R"((\d{4}-\d{2}-\d{2}))"));
+                    for (const auto& p : table.partitionSpec.partitions) {
+                        if (p.boundKind == PartitionBoundKind::Default) continue;
+                        for (const QString& raw : QStringList{p.lowerBound, p.upperBound}) {
+                            if (isSentinel(raw)) continue;
+                            const auto m = kIsoDateRe.match(raw);
+                            if (m.hasMatch()) {
+                                const QDate d = QDate::fromString(m.captured(1), Qt::ISODate);
+                                if (d.isValid()) dates.append(d);
+                            }
+                        }
+                    }
+                    if (!dates.isEmpty()) {
+                        std::sort(dates.begin(), dates.end());
+                        const QDate lo = (int(dates.size()) == 1) ? dates.first().addDays(-30) : dates.first();
+                        const QDate hi = (dates.last() > lo) ? dates.last().addDays(-1) : lo;
+                        result.insert(column.name, QJsonObject{
+                            {"kind", "temporal"},
+                            {"value", lo.toString(Qt::ISODate) + QStringLiteral("..") + hi.toString(Qt::ISODate)}
+                        });
+                    }
+                }
+            }
+            break;
+        }
+    }
     return result;
 }
 

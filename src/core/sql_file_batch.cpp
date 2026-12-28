@@ -843,9 +843,53 @@ bool SqlFileBatchExecutor::runSingle(const SqlFilePendingDml& item, bool compoun
     }
 }
 
+bool requiresNonTransactionalSqlFileDdl(std::string_view statement, sql::Dialect dialect) {
+    if (statement.empty())
+        return false;
+    const auto lexed = sql::lex(statement, dialect);
+    QStringList toks;
+    toks.reserve(16);
+    for (const auto& t : lexed.tokens) {
+        if (t.kind == sql::TokenKind::Comment)
+            continue;
+        toks.append(QString::fromUtf8(statement.data() + t.begin, int(t.end - t.begin)).toUpper());
+        if (int(toks.size()) >= 16)
+            break;
+    }
+    if (toks.size() < 3)
+        return false;
+    const QString& t0 = toks.at(0);
+    if (dialect == sql::Dialect::SQLServer) {
+        if ((t0 == QLatin1String("CREATE") || t0 == QLatin1String("ALTER") || t0 == QLatin1String("DROP")) &&
+            toks.at(1) == QLatin1String("PARTITION") &&
+            (toks.at(2) == QLatin1String("FUNCTION") || toks.at(2) == QLatin1String("SCHEME"))) {
+            return true;
+        }
+        if (t0 == QLatin1String("ALTER") && toks.at(1) == QLatin1String("DATABASE") &&
+            toks.contains(QStringLiteral("ADD")) &&
+            (toks.contains(QStringLiteral("FILEGROUP")) || toks.contains(QStringLiteral("FILE")))) {
+            return true;
+        }
+    }
+    if (dialect == sql::Dialect::PostgreSQL) {
+        if (t0 == QLatin1String("ALTER") && toks.at(1) == QLatin1String("TABLE") &&
+            toks.contains(QStringLiteral("DETACH")) &&
+            toks.contains(QStringLiteral("PARTITION")) &&
+            toks.contains(QStringLiteral("CONCURRENTLY"))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void SqlFileBatchExecutor::executeNonDmlStatement(const SqlFilePendingDml& item, bool compound) {
     if (stopped())
         return;
+    const QByteArray utf8 = item.sql.toUtf8();
+    if (batchTxOpen_ &&
+        requiresNonTransactionalSqlFileDdl(std::string_view(utf8.constData(), std::size_t(utf8.size())), dialect_)) {
+        commitBatchTx(false, false);
+    }
     reportProgress(item.beginOffset, false);
     runSingle(item, compound);
 }

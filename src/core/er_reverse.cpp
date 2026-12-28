@@ -133,7 +133,8 @@ Queries postgresQueries(K kind,const QString& scope,bool views,const QVersionNum
     const auto inSchema = schema+" AND t.relname IN ($names)";
     q.objects = "SELECT t.relname,t.relkind='v',CASE WHEN t.relkind='v' THEN pg_get_viewdef(t.oid,false) ELSE '' END,"
                 "COALESCE(obj_description(t.oid,$relation),'')" + tables + schema +
-                (views ? " AND t.relkind IN ('r','p','v')" : " AND t.relkind IN ('r','p')");
+                (views ? " AND t.relkind IN ('r','p','v')" : " AND t.relkind IN ('r','p')") +
+                ((version.isNull() || version.majorVersion() >= 10) ? " AND NOT t.relispartition" : "");
     const QString identity = version.majorVersion() >= 10 ? "a.attidentity::text" : "''";
     const QString generated = version.majorVersion() >= 12 ? "a.attgenerated::text" : "''";
     q.columns = "SELECT t.relname,a.attname,format_type(a.atttypid,a.atttypmod),NOT a.attnotnull,"

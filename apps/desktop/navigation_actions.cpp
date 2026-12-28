@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
 #include "dba_tools_launcher.hpp"
+#include "navigation_partition_actions.hpp"
 #include "duckdb_navigation_helpers.hpp"
 #include "quesail/trigger_design.hpp"
 #include "main_window.hpp"
@@ -129,7 +130,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::EditConnection:
   case A::EditDatabase:
   case A::EditTableChild:
-  case A::ManageTablespace:
+  case A::ManageTablespace: case A::ManagePartitions:
   case A::SetDatabaseTablespace:
   case A::MoveDb2Table:
   case A::EditCqlTableOptions:
@@ -916,16 +917,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setObjectName("contextInnoDbTablespaceTransport");
       added->setEnabled(idle && sourceWritable);
       break;
+    case A::ManagePartitions: if (profile != profiles_.cend()) quesail::ui::appendPartitionContextActions(menu, this, *profile, node, readOnly, idle, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }, [this, target = QPersistentModelIndex(navigation_->indexFor(item))] { if (auto *cur = navigation_->itemFor(target)) navigation_->expandCatalog(cur, true); }); break;
     case A::ManageTablespace:
       if (profile != profiles_.cend()) {
-        const auto meta = quesail::tablespaceSurfaceMeta(profile->driver);
-        const auto available = quesail::tablespaceActions(*profile, node);
-        const bool hasManageable = meta.readOnlySurface || std::any_of(available.cbegin(), available.cend(),
-            [](quesail::TablespaceAction task) { return task != quesail::TablespaceAction::Create; });
+        const auto meta = quesail::tablespaceSurfaceMeta(profile->driver); const auto available = quesail::tablespaceActions(*profile, node);
+        const bool hasManageable = meta.readOnlySurface || std::any_of(available.cbegin(), available.cend(), [](quesail::TablespaceAction task) { return task != quesail::TablespaceAction::Create; });
         if (!hasManageable) break;
-        added = addIconAction(menu, Icon::Settings, meta.manageActionLabel, this, [this, id, node] { openTablespacePane(id, node); });
-        added->setObjectName(QStringLiteral("contextManageTablespace"));
-        added->setEnabled(idle);
+        added = addIconAction(menu, Icon::Settings, meta.manageActionLabel, this, [this, id, node] { openTablespacePane(id, node); }); added->setObjectName(QStringLiteral("contextManageTablespace")); added->setEnabled(idle);
       }
       break;
     case A::OpenQueryLibrary:

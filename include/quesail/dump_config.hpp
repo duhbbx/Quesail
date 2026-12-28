@@ -54,6 +54,7 @@ struct DumpContentOptions {
     bool includeViews = true;
     bool includeRoutines = true;
     bool includeGrants = false;
+    bool includePartitions = true;
     bool cycleFreeOrder = true;
     bool addDropStatements = false;
     bool omitSchemaQualifier = true;

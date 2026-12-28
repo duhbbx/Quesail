@@ -35,10 +35,11 @@ struct TableObject {
     // PostgreSQL non-key columns are not part of uniqueness or key order.
     QStringList includedColumns;
     QString indexStorageParameters;
+    QString indexPartitionScope;
     bool nullsNotDistinct = false;
     bool systemGenerated = false;
     bool operator==(const TableObject& o)const {
-        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable,migrationIssue,includedColumns,indexStorageParameters,nullsNotDistinct,systemGenerated)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable,o.migrationIssue,o.includedColumns,o.indexStorageParameters,o.nullsNotDistinct,o.systemGenerated);
+        return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable,migrationIssue,includedColumns,indexStorageParameters,indexPartitionScope,nullsNotDistinct,systemGenerated)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable,o.migrationIssue,o.includedColumns,o.indexStorageParameters,o.indexPartitionScope,o.nullsNotDistinct,o.systemGenerated);
     }
     bool operator!=(const TableObject& o)const{return !(*this==o);}
 };
@@ -56,11 +57,102 @@ struct TablePartitionInfo {
     }
     bool operator!=(const TablePartitionInfo& p) const { return !(*this == p); }
 };
+enum class PartitionStrategy {
+    None,
+    Range,
+    RangeColumns,
+    List,
+    ListColumns,
+    Hash,
+    LinearHash,
+    Key,
+    LinearKey,
+    Interval,
+    System,
+    Reference,
+    CustomRaw
+};
+enum class PartitionBoundKind {
+    None,
+    LessThan,
+    RangeFromTo,
+    ListValues,
+    HashModulus,
+    Default,
+    AutoHash,
+    Raw
+};
+enum class SqlServerRangeSide {
+    Left,
+    Right
+};
+struct TablePartitionItem {
+    QString originalName;
+    QString name;
+    QString schema;
+    PartitionBoundKind boundKind = PartitionBoundKind::None;
+    QString lowerBound;
+    QString upperBound;
+    QString listValues;
+    int modulus = 0;
+    int remainder = 0;
+    QString rawBoundExpr;
+    QString tablespace;
+    QString comment;
+    bool isSubpartitioned = false;
+    QVector<TablePartitionItem> subpartitions;
+    int ordinalPosition = 0;
+    qint64 estimatedRows = -1;
+    qint64 dataBytes = -1;
+    qint64 indexBytes = -1;
+    bool operator==(const TablePartitionItem& o) const {
+        return std::tie(originalName, name, schema, boundKind, lowerBound, upperBound, listValues,
+                        modulus, remainder, rawBoundExpr, tablespace, comment, isSubpartitioned,
+                        subpartitions, ordinalPosition, estimatedRows, dataBytes, indexBytes) ==
+               std::tie(o.originalName, o.name, o.schema, o.boundKind, o.lowerBound, o.upperBound, o.listValues,
+                        o.modulus, o.remainder, o.rawBoundExpr, o.tablespace, o.comment, o.isSubpartitioned,
+                        o.subpartitions, o.ordinalPosition, o.estimatedRows, o.dataBytes, o.indexBytes);
+    }
+    bool operator!=(const TablePartitionItem& o) const { return !(*this == o); }
+};
+struct TablePartitionSpec {
+    bool enabled = false;
+    PartitionStrategy strategy = PartitionStrategy::None;
+    QStringList keyColumns;
+    QString keyExpression;
+    int hashPartitionCount = 0;
+    QString intervalExpression;
+    PartitionStrategy subpartitionStrategy = PartitionStrategy::None;
+    QStringList subpartitionColumns;
+    QString subpartitionExpression;
+    int subpartitionCount = 0;
+    QString sqlServerFunctionName;
+    QString sqlServerSchemeName;
+    SqlServerRangeSide sqlServerRangeSide = SqlServerRangeSide::Right;
+    QString sqlServerBoundaryType;
+    QStringList sqlServerFilegroups;
+    QString rawPartitionClause;
+    QVector<TablePartitionItem> partitions;
+    bool operator==(const TablePartitionSpec& o) const {
+        return std::tie(enabled, strategy, keyColumns, keyExpression, hashPartitionCount,
+                        intervalExpression, subpartitionStrategy, subpartitionColumns,
+                        subpartitionExpression, subpartitionCount, sqlServerFunctionName,
+                        sqlServerSchemeName, sqlServerRangeSide, sqlServerBoundaryType,
+                        sqlServerFilegroups, rawPartitionClause, partitions) ==
+               std::tie(o.enabled, o.strategy, o.keyColumns, o.keyExpression, o.hashPartitionCount,
+                        o.intervalExpression, o.subpartitionStrategy, o.subpartitionColumns,
+                        o.subpartitionExpression, o.subpartitionCount, o.sqlServerFunctionName,
+                        o.sqlServerSchemeName, o.sqlServerRangeSide, o.sqlServerBoundaryType,
+                        o.sqlServerFilegroups, o.rawPartitionClause, o.partitions);
+    }
+    bool operator!=(const TablePartitionSpec& o) const { return !(*this == o); }
+};
 struct TableDefinition {
     CatalogNode node;
     QVector<TableColumn> columns;
     QVector<TableObject> objects;
     QVector<TablePartitionInfo> partitions;
+    TablePartitionSpec partitionSpec;
     QString comment,primaryKeyName,engine,charset,collation,rowFormat,tablespace,rawSql,sqlMode;
     QString tdSqlLayout, tdSqlShardKey;
     QString goldenDbPlacement, timescaleTimeColumn, timescaleChunkInterval;

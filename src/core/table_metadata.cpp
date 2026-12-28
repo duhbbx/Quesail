@@ -1,4 +1,5 @@
 #include "quesail/kwdb.hpp"
+#include "quesail/partition_spec.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
@@ -1318,6 +1319,8 @@ void readTableDetails(Database& db,const ConnectionProfile& p,TableDefinition& d
             r=q("SELECT trigger_name,status FROM all_triggers WHERE table_owner="+l(d.node.schema)+" AND table_name="+l(d.node.object)+" ORDER BY trigger_name");for(auto row:r.rows){TableObject o;o.kind=TableObjectKind::Trigger;o.name=o.originalName=row[0].toString();o.enabled=row[1].toString()=="ENABLED";auto ddl=q("SELECT DBMS_METADATA.GET_DDL('TRIGGER',"+l(o.name)+","+l(d.node.schema)+") FROM dual");if(ddl.rows.isEmpty())fail("触发器定义不可见");o.sql=ddl.rows[0][0].toString();d.objects<<o;}
         }
     }
+    const bool skipPgPart = (p.driver == K::PostgreSQL && !d.node.tableProperties.value(QStringLiteral("partitionedTable")).toBool());
+    if (!skipPgPart && supportsRelationalTablePartitions(p.driver)) { try { d.partitionSpec = readTablePartitionSpec(db, p, d.node, cancel); } catch (const std::exception&) { if (cancel && cancel->load()) throw; } }
     d.detailsLoaded=true;
 }
 
@@ -1335,14 +1338,7 @@ QString oracleIndexMetadataSql(const QString& ownerLiteral, const QString& table
 }
 
 QString oceanBaseOraclePartitionMetadataSql(const QString& ownerLiteral, const QString& tableLiteral) {
-    return QStringLiteral(
-               "SELECT p.PARTITION_NAME,p.PARTITION_POSITION,t.PARTITIONING_TYPE,"
-               "t.SUBPARTITIONING_TYPE,p.HIGH_VALUE,p.TABLESPACE_NAME,p.NUM_ROWS "
-               "FROM ALL_TAB_PARTITIONS p "
-               "LEFT JOIN ALL_PART_TABLES t ON t.OWNER=p.TABLE_OWNER AND t.TABLE_NAME=p.TABLE_NAME "
-               "WHERE p.TABLE_OWNER=%1 AND p.TABLE_NAME=%2 "
-               "ORDER BY p.PARTITION_POSITION,p.PARTITION_NAME")
-        .arg(ownerLiteral, tableLiteral);
+    return QStringLiteral("SELECT p.PARTITION_NAME,p.PARTITION_POSITION,t.PARTITIONING_TYPE,t.SUBPARTITIONING_TYPE,p.HIGH_VALUE,p.TABLESPACE_NAME,p.NUM_ROWS FROM ALL_TAB_PARTITIONS p LEFT JOIN ALL_PART_TABLES t ON t.OWNER=p.TABLE_OWNER AND t.TABLE_NAME=p.TABLE_NAME WHERE p.TABLE_OWNER=%1 AND p.TABLE_NAME=%2 ORDER BY p.PARTITION_POSITION,p.PARTITION_NAME").arg(ownerLiteral, tableLiteral);
 }
 
 void readOraclePartitionDetails(Database& db, const ConnectionProfile& profile,

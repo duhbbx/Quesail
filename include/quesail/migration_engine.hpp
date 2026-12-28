@@ -56,7 +56,9 @@ struct ColumnLengthPolicy {
 };
 
 struct TableSplitDdl {
+    QStringList preTableSqls;    // S4-pre: SQL Server PARTITION FUNCTION / SCHEME
     QString baseTableSql;        // S4-a: columns + types + defaults (inline PK on SQLite)
+    QStringList postTableSqls;   // S4-post: PostgreSQL child PARTITION OF tables
     QString primaryKeySql;       // S4-b: ALTER TABLE ADD PRIMARY KEY (before S5, empty when inline)
     QStringList uniqueIndexSqls; // S6: UNIQUE indexes
     QStringList normalIndexSqls; // S6: non-unique indexes
@@ -188,6 +190,7 @@ struct MigrationExecutionOptions {
     bool notifyOnPause = false;
     bool enableAiAssist = false;
     bool emulateSequencesWithTable = false;
+    PartitionMigrationPolicy partitionPolicy = PartitionMigrationPolicy::PreserveEquivalent;
 
     /** Optional hook invoked right before S4 executes a ManualRequired object, allowing background AI conversion to run concurrently with Stages 1-5 and join just-in-time. */
     std::function<void(MigrationObjectPlan &)> prepareObjectBeforeExecute;

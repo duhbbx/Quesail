@@ -507,6 +507,7 @@ QJsonObject dumpConfigToJson(const DumpConfig& config) {
     content.insert(QStringLiteral("includeViews"), config.content.includeViews);
     content.insert(QStringLiteral("includeRoutines"), config.content.includeRoutines);
     content.insert(QStringLiteral("includeGrants"), config.content.includeGrants);
+    content.insert(QStringLiteral("includePartitions"), config.content.includePartitions);
     content.insert(QStringLiteral("cycleFreeOrder"), config.content.cycleFreeOrder);
     content.insert(QStringLiteral("addDropStatements"), config.content.addDropStatements);
     content.insert(QStringLiteral("omitSchemaQualifier"), config.content.omitSchemaQualifier);
@@ -560,6 +561,7 @@ DumpConfig dumpConfigFromJson(const QJsonObject& json) {
         cfg.content.includeViews = c.value(QStringLiteral("includeViews")).toBool(true);
         cfg.content.includeRoutines = c.value(QStringLiteral("includeRoutines")).toBool(true);
         cfg.content.includeGrants = c.value(QStringLiteral("includeGrants")).toBool(false);
+        cfg.content.includePartitions = c.value(QStringLiteral("includePartitions")).toBool(true);
         cfg.content.cycleFreeOrder = c.value(QStringLiteral("cycleFreeOrder")).toBool(true);
         cfg.content.addDropStatements = c.value(QStringLiteral("addDropStatements")).toBool(false);
         cfg.content.omitSchemaQualifier = c.value(QStringLiteral("omitSchemaQualifier")).toBool(true);

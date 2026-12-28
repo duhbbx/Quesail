@@ -8,6 +8,8 @@
 #include "quesail/tablespaces.hpp"
 #include "table_pane.hpp"
 #include "table_reference_delegate.hpp"
+#include "table_partition_editor.hpp"
+#include "partition_ops_dialog.hpp"
 #include "table_design_rename_impact.hpp"
 #include "quesail/column_type_spec.hpp"
 #include "quesail/table_design.hpp"
@@ -1473,22 +1475,12 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     sql->setObjectName("tableSqlPreview");
     sections->addTab(sql->withActions(), formStyle::icon("file-code"), "SQL 预览");
 
-    partitionsPage_ = new QWidget(this);
-    partitionsPage_->setObjectName("tablePartitionsPage");
-    auto* partLayout = new QVBoxLayout(partitionsPage_);
-    partLayout->setContentsMargins(0, 0, 0, 0);
-    partLayout->setSpacing(0);
-    auto* partView = new quesail::ui::ObjectGrid;
-    partView->setObjectName("tablePartitionsGrid");
-    partView->setEditTriggers(QAbstractItemView::NoEditTriggers);
-    partView->setSelectionBehavior(QAbstractItemView::SelectRows);
-    partitionsModel_ = new QStandardItemModel(0, 7, partView);
-    partitionsModel_->setHorizontalHeaderLabels(
-        {"分区名", "顺序", "分区策略", "子分区策略", "边界值 (HIGH_VALUE)", "表空间", "估计行数"});
-    partView->setModel(partitionsModel_);
-    partLayout->addWidget(partView, 1);
-    const int partTab = sections->addTab(partitionsPage_, quickActionIcon(Icon::Model, false), "分区");
-    sections->setTabVisible(partTab, false);
+    partitionEditor_ = new quesail::ui::TablePartitionEditor(p, this);
+    const int partTab = sections->addTab(partitionEditor_, quickActionIcon(Icon::Model, false), "分区");
+    sections->setTabVisible(partTab, quesail::supportsRelationalTablePartitions(p.driver));
+    connect(partitionEditor_, &quesail::ui::TablePartitionEditor::specChanged, this, [this] { const int idx = sections->indexOf(partitionEditor_); const int nParts = partitionEditor_->partitionCount(); if (idx >= 0) sections->setTabText(idx, nParts > 0 ? quesail::trText(QStringLiteral("分区 (%1)")).arg(nParts) : quesail::trText(QStringLiteral("分区"))); updateSql(); emit draftChanged(); });
+    connect(partitionEditor_, &quesail::ui::TablePartitionEditor::addColumnsToPrimaryKeyRequested, this, [this](const QStringList& cols) { for (const QString& colName : cols) { for (int r = 0; r < model->rowCount(); ++r) { if (model->columns[r].name.compare(colName, Qt::CaseInsensitive) == 0 && model->columns[r].primaryKey <= 0) { model->setData(model->index(r, 3), Qt::Checked, Qt::CheckStateRole); } } } updateSql(); });
+    connect(partitionEditor_, &quesail::ui::TablePartitionEditor::managePartitionsRequested, this, [this] { if (!baseline.exists) return; auto* dlg = new quesail::ui::PartitionOpsDialog(profile, baseline.node, quesail::PartitionOpKind::Add, {}, [this] { return std::optional<quesail::ConnectionProfile>{profile}; }, this); dlg->setAttribute(Qt::WA_DeleteOnClose); connect(dlg, &quesail::ui::PartitionOpsDialog::partitionsChanged, this, [this](const QString&, const quesail::CatalogNode&) { emit reloadRequested(); }); dlg->show(); });
 
     auto* footer = new QVBoxLayout;
     footer->setContentsMargins(12, 8, 12, 9);
@@ -1627,7 +1619,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     updateTools();
     updateSql();
 }
-quesail::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
+quesail::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;if(partitionEditor_)d.partitionSpec=partitionEditor_->spec();d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (profile.driver == K::Dameng)
         d.damengVarcharUnit = damengVarcharUnit_;
     if (profile.driver==K::Ignite3 && !d.exists && options.contains("ignite3Zone")) {
@@ -1850,8 +1842,10 @@ void TablePane::setDamengVarcharUnit(const QString &unit) {
 
 void TablePane::updateSql() {
     try {
-        updateDraftTriggerContext(definition());
-        const auto changes = quesail::tableChangeSql(profile, baseline, definition());
+        const auto draftDef = definition();
+        if (partitionEditor_) partitionEditor_->setTableContext(draftDef.node, draftDef.columns, draftDef.objects);
+        updateDraftTriggerContext(draftDef);
+        const auto changes = quesail::tableChangeSql(profile, baseline, draftDef);
         const auto jdbcDialect = quesail::isGenericJdbc(profile.driver) ?
             quesail::genericJdbcTableDesignDialect(baseline.node) : K::Unknown;
         if (jdbcDialect!=K::Unknown) sql->setDatabaseKind(jdbcDialect);
@@ -1982,24 +1976,7 @@ QString TablePane::applyDesignResult(const quesail::TableDesignResult &result, b
     return detail;
 }
 void TablePane::acceptDefinition(const quesail::TableDefinition& d){baseline=d;if(createSchema_){const QSignalBlocker blocker(createSchema_);createSchema_->setEditText(d.node.schema);createSchema_->refreshDisplay();}loaded=true;needsReload=d.exists && !d.detailsLoaded;kind=quesail::WorkspaceTabKind::AlterTable;name->setText(d.node.object);name->setReadOnly(profile.readOnly || !quesail::supportsTableDesignRename(profile.driver,d.node));model->resetColumns(d.columns);if(model->rowCount())fields->setCurrentIndex(model->index(0,0));for(auto* m:objectModels)m->resetObjects(d.objects);
-    if (partitionsModel_ && partitionsPage_) {
-        partitionsModel_->removeRows(0, partitionsModel_->rowCount());
-        for (const auto& part : d.partitions) {
-            QList<QStandardItem*> row{
-                new QStandardItem(part.name),
-                new QStandardItem(part.position > 0 ? QString::number(part.position) : QString{}),
-                new QStandardItem(part.partitioningType),
-                new QStandardItem(part.subpartitioningType),
-                new QStandardItem(part.highValue),
-                new QStandardItem(part.tablespace),
-                new QStandardItem(part.numRows >= 0 ? QString::number(part.numRows) : QStringLiteral("—"))
-            };
-            partitionsModel_->appendRow(row);
-        }
-        const int partIdx = sections->indexOf(partitionsPage_);
-        if (partIdx >= 0)
-            sections->setTabVisible(partIdx, !d.partitions.isEmpty());
-    }{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);if(auto* picker=dynamic_cast<quesail::ui::ContextSelect*>(options[key]->parentWidget())){const QSignalBlocker comboBlock(picker);picker->setProperty("loadingTableChoices",false);picker->setToolTip(QString{});picker->setEnabled(!profile.readOnly);picker->lineEdit()->setReadOnly(true);picker->refreshDisplay();}}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
+    if (partitionEditor_) { partitionEditor_->loadSpec(d.partitionSpec, d.exists, profile.readOnly); partitionEditor_->setTableContext(d.node, d.columns, d.objects); const int partIdx = sections->indexOf(partitionEditor_); const int nParts = partitionEditor_->partitionCount(); if (partIdx >= 0) { sections->setTabVisible(partIdx, quesail::supportsRelationalTablePartitions(profile.driver) || !d.partitions.isEmpty()); sections->setTabText(partIdx, nParts > 0 ? quesail::trText(QStringLiteral("分区 (%1)")).arg(nParts) : quesail::trText(QStringLiteral("分区"))); } }{QSignalBlocker block(comment);comment->setPlainText(d.comment);}auto values=QMap<QString,QString>{{"engine",d.engine},{"charset",d.charset},{"collation",d.collation},{"rowFormat",d.rowFormat},{"tablespace",d.tablespace}};for(auto key:options.keys()){QSignalBlocker block(options[key]);options[key]->setText(values[key]);if(auto* picker=dynamic_cast<quesail::ui::ContextSelect*>(options[key]->parentWidget())){const QSignalBlocker comboBlock(picker);picker->setProperty("loadingTableChoices",false);picker->setToolTip(QString{});picker->setEnabled(!profile.readOnly);picker->lineEdit()->setReadOnly(true);picker->refreshDisplay();}}{QSignalBlocker block(withoutRowid);withoutRowid->setChecked(d.withoutRowid);}{QSignalBlocker block(strict);strict->setChecked(d.strict);}
     if (profile.driver==K::Ignite3 && options.contains("ignite3Zone")) {
         for (const auto& key:QStringList{"ignite3Zone","ignite3StorageProfile","ignite3Colocate"}) {
             auto* input=options.value(key);

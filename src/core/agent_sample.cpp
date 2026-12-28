@@ -40,7 +40,7 @@ QStringList postgresColumns(Database &db, const QString &schema, const QString &
         "JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid "
         "JOIN pg_catalog.pg_type t ON t.oid=a.atttypid "
         "JOIN pg_catalog.pg_namespace tn ON tn.oid=t.typnamespace "
-        "WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind='r' AND NOT c.relhasrules "
+        "WHERE n.nspname=$1 AND c.relname=$2 AND c.relkind IN ('r','p') AND NOT c.relhasrules "
         "AND NOT c.relrowsecurity AND a.attnum>0 AND NOT a.attisdropped "
         "AND (pg_catalog.to_jsonb(a)->>'attgenerated' IS DISTINCT FROM 'v') "
         "AND tn.nspname='pg_catalog' AND t.typtype='b' "

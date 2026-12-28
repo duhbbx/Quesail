@@ -258,6 +258,23 @@ quesail_add_desktop_test(quesail-dump-config-tests quesail-dump-config
     SOURCES tests/dump_config_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-partition-phase1-tests quesail-partition-phase1
+    SOURCES tests/partition_phase1_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-partition-phase2-tests quesail-partition-phase2
+    SOURCES tests/partition_phase2_test.cpp
+    TIMEOUT 60)
+
+quesail_add_core_test(quesail-partition-phase3-tests quesail-partition-phase3
+    SOURCES tests/partition_phase3_test.cpp
+    INCLUDES src/core
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-partition-phase4-tests quesail-partition-phase4
+    SOURCES tests/partition_phase4_test.cpp
+    TIMEOUT 60)
+
 quesail_add_core_test(quesail-dump-schema-rewrite-tests quesail-dump-schema-rewrite
     SOURCES tests/dump_schema_rewrite_test.cpp
     TIMEOUT 30)

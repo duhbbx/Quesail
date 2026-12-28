@@ -12,7 +12,7 @@
 class QTableView;
 class QLineEdit;
 class QPlainTextEdit;
-namespace quesail::ui { class ContextSelect; }
+namespace quesail::ui { class ContextSelect; class TablePartitionEditor; }
 class SqlReadOnlyView;
 class SqlEditor;
 class QLabel;
@@ -133,8 +133,7 @@ private:
     int pendingOperation = 0;
     void updateSql();
     QWidget* fieldPage_;
-    QWidget* partitionsPage_ = nullptr;
-    QStandardItemModel* partitionsModel_ = nullptr;
+    quesail::ui::TablePartitionEditor* partitionEditor_ = nullptr;
     QToolButton *copyColumns_ = nullptr, *pasteColumns_ = nullptr, *inlineColumnComments_ = nullptr;
     void addItem(bool insertAtCurrent=false);
     void removeItem();

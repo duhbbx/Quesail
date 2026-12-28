@@ -20,6 +20,12 @@ enum class DdlConversionStatus {
     ManuallyEdited  // 已人工编辑
 };
 
+enum class PartitionMigrationPolicy {
+    PreserveEquivalent,
+    DowngradeToPlainTable,
+    ManualReview
+};
+
 // ---------------------------------------------------------------------------
 // Unified M + N Migration Intermediate Representations (IR)
 // Every source dialect (M) lowers into a canonical IR; every target dialect (N)

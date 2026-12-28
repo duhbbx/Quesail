@@ -1,4 +1,5 @@
 #include "quesail/batch_object_rename.hpp"
+#include "quesail/table_partition_ddl.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
@@ -863,6 +864,7 @@ QString createTableSql(const ConnectionProfile& p,const TableDefinition& rawAfte
     QString partitionClause, accessMethod;
     if (p.driver==K::TdSql) suffix=tdSqlTableSuffix(after);
     else if (p.driver==K::GoldenDb) suffix=goldenDbTableSuffix(after);
+    else if (after.partitionSpec.enabled) partitionClause = buildCreateTablePartitionClause(p, after);
     else if (p.driver == K::PostgreSQL && after.node.tableProperties.value("partitionedTable").toBool()) {
         const auto key = after.node.tableProperties.value("postgresPartitionKey").toString();
         const auto parts = design::tokens(key, p.driver);
@@ -1388,11 +1390,9 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
     if((usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) && !hasJdbcTableObjects(k) && (before.objects!=after.objects || before.comment!=after.comment))
         fail("此 JDBC 驱动的表设计支持字段和主键。其他表对象请用 SQL 修改。");
     if (!before.exists) {
-        TableDefinition empty;
-        QStringList creation{createTableSql(p,after)};
-        if (p.driver == K::TimescaleDb && after.node.tableProperties.value("timescaleHypertableDraft").toBool())
-            creation << timescaleNewHypertableSql(after,after.node.tableProperties.value("timescaleExtensionSchema").toString());
-        return creation + tableObjectCreates(p,empty,after) + tablePropertySql(p,empty,after);
+        TableDefinition empty; QStringList creation = buildPreCreateTablePartitionSql(p, after); creation << createTableSql(p, after) << buildPostCreateTablePartitionSql(p, after);
+        if (p.driver == K::TimescaleDb && after.node.tableProperties.value("timescaleHypertableDraft").toBool()) creation << timescaleNewHypertableSql(after, after.node.tableProperties.value("timescaleExtensionSchema").toString());
+        return creation + tableObjectCreates(p, empty, after) + tablePropertySql(p, empty, after);
     }
     if(k==K::SQLite && requiresSqliteRebuild(before,after))return sqliteRebuildSql(p,before,after);
     statements=tableObjectDrops(p,before,after);
@@ -1912,7 +1912,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
     }
     for (const auto &index : tiDbPrimaryGuards)
         afterPrimaryChange << "DROP INDEX " + index + " ON " + table;
-    statements << afterPrimaryChange << tableObjectCreates(p,before,after) << tablePropertySql(p,before,after);
+    statements << afterPrimaryChange << tableObjectCreates(p,before,after) << tablePropertySql(p,before,after) << buildAlterTablePartitionSql(p,before,after);
     if(mysql(k)){
         QStringList combined,remaining;int anchor=-1;auto prefix="ALTER TABLE "+table+" ";auto suffix=" ON "+table;
         auto flushCombined=[&]{if(!combined.isEmpty()){remaining.insert(qMax(0,anchor),prefix+combined.join(",\n    "));combined.clear();anchor=-1;}};
@@ -1922,20 +1922,9 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
             const auto& statement=statements.at(si);
             const bool indexCreate = createIndex.match(statement).hasMatch() && statement.contains(" ON "+table+" ");
             const bool indexDrop = statement.startsWith("DROP INDEX ") && statement.endsWith(suffix);
-            // TiDB validates a multi-action ALTER against the pre-change schema.
-            if ((k == K::OceanBase && statement.startsWith(prefix+"TABLESPACE ")) ||
-                ((k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) && statement.startsWith(prefix+"TABLESPACE="))) {
-                remaining << statement;
-                continue;
-            }
-            if (k == K::TiDB && (indexCreate || indexDrop || statement.startsWith(prefix+"RENAME INDEX ") ||
-                                 statement.startsWith(prefix+"DROP CONSTRAINT ") ||
-                                 statement.startsWith(prefix+"ALTER CONSTRAINT ") ||
-                                 (tiDbReplacePrimary && (statement.startsWith(prefix+"DROP PRIMARY KEY") ||
-                                                         statement.startsWith(prefix+"ADD PRIMARY KEY"))))) {
-                remaining << statement;
-                continue;
-            }
+            if ((k == K::OceanBase && statement.startsWith(prefix+"TABLESPACE ")) || ((k == K::PolarDbMySql || k == K::PolarDbXStandard || k == K::GreatSql) && statement.startsWith(prefix+"TABLESPACE="))) { remaining << statement; continue; }
+            if (statement.startsWith(prefix) && (statement.contains("PARTITION BY ") || statement.contains("ADD PARTITION") || statement.contains("DROP PARTITION") || statement.contains("REORGANIZE PARTITION") || statement.contains("COALESCE PARTITION") || statement.contains("REMOVE PARTITIONING"))) { flushCombined(); remaining << statement; continue; }
+            if (k == K::TiDB && (indexCreate || indexDrop || statement.startsWith(prefix+"RENAME INDEX ") || statement.startsWith(prefix+"DROP CONSTRAINT ") || statement.startsWith(prefix+"ALTER CONSTRAINT ") || (tiDbReplacePrimary && (statement.startsWith(prefix+"DROP PRIMARY KEY") || statement.startsWith(prefix+"ADD PRIMARY KEY"))))) { remaining << statement; continue; }
             QString clause;if(statement.startsWith(prefix) && !statement.mid(prefix.size()).startsWith("DROP FOREIGN KEY ") && !statement.mid(prefix.size()).startsWith("DROP CHECK ") && !statement.mid(prefix.size()).startsWith("ADD CONSTRAINT "))clause=statement.mid(prefix.size());else if(indexDrop)clause="DROP INDEX "+statement.mid(11,statement.size()-11-suffix.size());
             else if(indexCreate){auto pos=statement.indexOf(" ON "+table+" ");clause="ADD "+statement.mid(7,pos-7)+statement.mid(pos+4+table.size());}
             if(clause.isEmpty())remaining<<statement;else{if(anchor<0)anchor=remaining.size();combined<<clause;}

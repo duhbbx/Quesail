@@ -119,6 +119,46 @@ QString clipDisplayLine(const QString& expanded, int caretCol, int* clippedCaret
 
 } // namespace
 
+QString diagnosePartitionSqlError(const QString& error) {
+    if (error.trimmed().isEmpty())
+        return {};
+    const QString lower = error.toLower();
+    if (lower.contains(QLatin1String("detach partition concurrently")) &&
+        lower.contains(QLatin1String("transaction block"))) {
+        return quesail::trText(
+            QStringLiteral("分区提示：PostgreSQL 的 DETACH PARTITION CONCURRENTLY 不能在事务块内执行，请关闭外层事务后重试。"));
+    }
+    if (lower.contains(QLatin1String("no partition of relation")) ||
+        (lower.contains(QLatin1String("found for row")) && lower.contains(QLatin1String("partition")))) {
+        return quesail::trText(
+            QStringLiteral("分区提示：待写入行的分区键值未命中任何现有分区，请先创建对应边界分区或 DEFAULT 分区。"));
+    }
+    if (lower.contains(QLatin1String("table has no partition for value")) ||
+        (lower.contains(QLatin1String("1526")) && lower.contains(QLatin1String("partition")))) {
+        return quesail::trText(
+            QStringLiteral("分区提示：待写入数据的分区键值超出当前分区定义范围，请先执行 ADD PARTITION 或新增 MAXVALUE 分区。"));
+    }
+    if (lower.contains(QLatin1String("ora-14400")) ||
+        lower.contains(QLatin1String("inserted partition key does not map to any partition"))) {
+        return quesail::trText(
+            QStringLiteral("分区提示：插入的分区键值未映射到任何分区（ORA-14400），请检查分区边界或启用自动扩展/间隔分区。"));
+    }
+    if (lower.contains(QLatin1String("a primary key must include all columns in the table's partitioning function")) ||
+        lower.contains(QLatin1String("a unique index must include all columns in the table's partitioning function")) ||
+        lower.contains(QLatin1String("unique constraint on partitioned table must include all partitioning columns")) ||
+        lower.contains(QLatin1String("insufficient columns in primary key constraint definition"))) {
+        return quesail::trText(
+            QStringLiteral("分区提示：分区表的主键或唯一索引必须包含全部分区键列。"));
+    }
+    if (lower.contains(QLatin1String("invalid partition scheme")) ||
+        lower.contains(QLatin1String("invalid partition function")) ||
+        lower.contains(QLatin1String("is not a valid partition scheme"))) {
+        return quesail::trText(
+            QStringLiteral("分区提示：目标库中缺少对应的分区函数（PARTITION FUNCTION）或分区方案（PARTITION SCHEME），请确保先于建表语句执行。"));
+    }
+    return {};
+}
+
 QString formatSqlFileErrorEntry(const QString& file, const QString& error,
                                 int statementLine, const QString& failedSql,
                                 int spanStartLine) {
@@ -157,6 +197,9 @@ QString formatSqlFileErrorEntry(const QString& file, const QString& error,
     }
 
     QString out = header + QLatin1Char('\n') + error.left(500);
+    const QString partHint = diagnosePartitionSqlError(error);
+    if (!partHint.isEmpty())
+        out += QLatin1Char('\n') + partHint;
     if (firstNonEmpty < 0)
         return out;
 

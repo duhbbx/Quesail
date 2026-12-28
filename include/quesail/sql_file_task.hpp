@@ -46,6 +46,8 @@ QString formatFailedSqlExport(const QVector<FailedSqlStatement>& failures,
 QString formatSqlFileErrorEntry(const QString& file, const QString& error,
                                 int statementLine = 0, const QString& failedSql = {},
                                 int spanStartLine = 0);
+QString diagnosePartitionSqlError(const QString& error);
+bool requiresNonTransactionalSqlFileDdl(std::string_view statement, sql::Dialect dialect);
 QString stripOracleSqlPlusDirectives(const QString& script, QStringList* promptMessages = nullptr,
                                       sql::Dialect dialect = sql::Dialect::Oracle);
 

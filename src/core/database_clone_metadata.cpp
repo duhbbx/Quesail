@@ -428,13 +428,23 @@ void inspectPostgresSchemaBundle(Database &db,
         }
     }
 
-    // Tables
-    const auto tr = db.execute(
-        QStringLiteral("SELECT c.relname, GREATEST(0, COALESCE(c.reltuples::bigint, 0)) "
-                       "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                       "WHERE n.nspname = '%1' AND c.relkind IN ('r','p') ORDER BY c.relname")
-            .arg(escSchema),
-        metaLimits(), cancel);
+    // Tables (exclude PG child partitions so parent+children clone once with no duplicate copy)
+    QueryResult tr;
+    try {
+        tr = db.execute(
+            QStringLiteral("SELECT c.relname, GREATEST(0, COALESCE(c.reltuples::bigint, 0)), c.relkind::text "
+                           "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                           "WHERE n.nspname = '%1' AND c.relkind IN ('r','p') AND NOT c.relispartition ORDER BY c.relname")
+                .arg(escSchema),
+            metaLimits(), cancel);
+    } catch (...) {
+        tr = db.execute(
+            QStringLiteral("SELECT c.relname, GREATEST(0, COALESCE(c.reltuples::bigint, 0)), c.relkind::text "
+                           "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                           "WHERE n.nspname = '%1' AND c.relkind IN ('r','p') ORDER BY c.relname")
+                .arg(escSchema),
+            metaLimits(), cancel);
+    }
     const int totalTables = int(tr.rows.size());
     for (int i = 0; i < totalTables; ++i) {
         throwIfCancelled(cancel);
@@ -527,6 +537,11 @@ void inspectPostgresSchemaBundle(Database &db,
         ti.createDdl = QStringLiteral("CREATE TABLE %1 (\n  %2\n)")
                            .arg(qualifyObject(srcSchema, tname, kind),
                                 colDefs.join(QStringLiteral(",\n  ")));
+        if (firstCellText(tr, i, 2) == QLatin1String("p")) {
+            ti.isPartitioned = true;
+            ti.createDdl += buildPostgresPartitionBySuffix(db, srcSchema, tname, cancel);
+            ti.postCreatePartitionDdls = collectPostgresChildPartitionDdls(db, kind, srcSchema, tname, cancel);
+        }
 
         // Secondary non-constraint indexes
         try {
@@ -792,6 +807,7 @@ void inspectSqlServerBundle(Database &db, const DatabaseCloneRequest &req, Clone
     const QString escSchema = escapeSqlLiteral(srcSchema);
     const DatabaseKind kind = req.source.driver;
 
+    collectSqlServerPartitionObjects(db, srcSchema, bundle, cancel);
     const auto tr = db.execute(
         QStringLiteral("SELECT t.name, COALESCE(SUM(p.rows), 0) "
                        "FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id "
@@ -1183,27 +1199,41 @@ QStringList queryTablesOnDb(Database &db,
             metaLimits(), cancel);
     } else if (fam == CloneFamily::Postgres) {
         if (!isSchemaScope && schema.trimmed().isEmpty()) {
-            r = db.execute(
-                QStringLiteral("SELECT n.nspname, c.relname "
-                               "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                               "WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema' "
-                               "AND c.relkind IN ('r','p') "
-                               "ORDER BY CASE WHEN n.nspname = 'public' THEN 0 ELSE 1 END, n.nspname, c.relname"),
-                metaLimits(), cancel);
+            try {
+                r = db.execute(
+                    QStringLiteral("SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                                   "WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema' "
+                                   "AND c.relkind IN ('r','p') AND NOT c.relispartition "
+                                   "ORDER BY CASE WHEN n.nspname = 'public' THEN 0 ELSE 1 END, n.nspname, c.relname"),
+                    metaLimits(), cancel);
+            } catch (...) {
+                r = db.execute(
+                    QStringLiteral("SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                                   "WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema' "
+                                   "AND c.relkind IN ('r','p') "
+                                   "ORDER BY CASE WHEN n.nspname = 'public' THEN 0 ELSE 1 END, n.nspname, c.relname"),
+                    metaLimits(), cancel);
+            }
             QStringList qualified;
             qualified.reserve(int(r.rows.size()));
-            for (int i = 0; i < int(r.rows.size()); ++i) {
-                qualified.push_back(QStringLiteral("%1.%2")
-                                        .arg(firstCellText(r, i, 0), firstCellText(r, i, 1)));
-            }
+            for (int i = 0; i < int(r.rows.size()); ++i)
+                qualified.push_back(QStringLiteral("%1.%2").arg(firstCellText(r, i, 0), firstCellText(r, i, 1)));
             return qualified;
         }
         const QString s = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
-        r = db.execute(
-            QStringLiteral("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
-                           "WHERE n.nspname = '%1' AND c.relkind IN ('r','p') ORDER BY c.relname")
-                .arg(escapeSqlLiteral(s)),
-            metaLimits(), cancel);
+        try {
+            r = db.execute(
+                QStringLiteral("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                               "WHERE n.nspname = '%1' AND c.relkind IN ('r','p') AND NOT c.relispartition ORDER BY c.relname")
+                    .arg(escapeSqlLiteral(s)),
+                metaLimits(), cancel);
+        } catch (...) {
+            r = db.execute(
+                QStringLiteral("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                               "WHERE n.nspname = '%1' AND c.relkind IN ('r','p') ORDER BY c.relname")
+                    .arg(escapeSqlLiteral(s)),
+                metaLimits(), cancel);
+        }
     } else if (fam == CloneFamily::SQLite) {
         r = db.execute(
             QStringLiteral("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"),

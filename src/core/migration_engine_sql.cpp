@@ -5,6 +5,7 @@
 #include "migration_procedural_lower.hpp"
 #include "migration_query_rewrite.hpp"
 #include "migration_sequence_emulation.hpp"
+#include "quesail/migration_partition.hpp"
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 
 namespace quesail {
@@ -12,8 +13,6 @@ namespace migration_detail {
 
 bool isSqlIdentStart(QChar ch) { return ch.isLetter() || ch == QLatin1Char('_'); }
 bool isSqlIdentChar(QChar ch) { return ch.isLetterOrNumber() || ch == QLatin1Char('_') || ch == QLatin1Char('$') || ch == QLatin1Char('#'); }
-
-
 bool parseSqlIdentAt(const QString &sql, int pos, int &endPos, SqlIdentToken &out) {
     const int len = sql.size();
     if (pos < 0 || pos >= len)
@@ -3253,9 +3252,9 @@ TableSplitDdl buildSplitTableDdl(const ConnectionProfile &target, const TableDef
     TableDefinition workDef = def;
     if (workDef.node.object.isEmpty() && !workDef.node.name.isEmpty())
         workDef.node.object = workDef.node.name;
-    if (workDef.node.name.isEmpty() && !workDef.node.object.isEmpty())
-        workDef.node.name = workDef.node.object;
+    if (workDef.node.name.isEmpty() && !workDef.node.object.isEmpty()) workDef.node.name = workDef.node.object;
     workDef.node.kind = QStringLiteral("table");
+    populateSplitTablePartitionDdl(target, workDef, split);
 
     const K k = target.driver;
     const auto caps = migration_caps::capabilitiesFor(k);

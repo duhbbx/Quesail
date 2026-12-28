@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "navigation_partition_actions.hpp"
 #include "search_highlights.hpp"
 #include "editor_workspace_sync.hpp"
 #include "sql_workspace_usages_dialog.hpp"
@@ -1391,10 +1392,8 @@ void MainWindow::openObject(QTreeWidgetItem *item, bool definition) {
             if(((p.driver==quesail::DatabaseKind::SQLite || p.driver==quesail::DatabaseKind::PrestoSql) && node.kind=="builtin") || (quesail::isRoutineObject(node.kind) && !quesail::supportsSourceDesign(p.driver,node) && quesail::supportsObjectProperties(p.driver,node.kind))) {
                 showObjectProperties(id,node);return;
             }
-            if (node.kind == "tablespace") {
-                showObjectProperties(id, node);
-                return;
-            }
+            if (node.kind == "tablespace") { showObjectProperties(id, node); return; }
+            if (quesail::ui::isPartitionCatalogObjectKind(node.kind)) { if (definition) { quesail::ui::openPartitionOpsDialog(this, p, node, quesail::PartitionOpKind::Add, {}, [this, id] { auto f = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &e) { return e.id == id; }); return f == profiles_.cend() ? std::optional<quesail::ConnectionProfile>{} : std::optional<quesail::ConnectionProfile>{*f}; }); return; } if (node.kind == "partitionFunction" || node.kind == "partitionScheme") { showObjectProperties(id, node); return; } node = quesail::ui::buildPartitionPreviewTableNode(p.driver, node); }
             if (p.driver==quesail::DatabaseKind::Materialize && (node.kind=="streamSource" || node.kind=="streamSink")) {
                 if (node.kind=="streamSink" || definition) openSource(item,true);
                 else if (!service_.operationBusy()) createDataPane(p,node)->requestRefresh();

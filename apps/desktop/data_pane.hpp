@@ -28,6 +28,7 @@ class QTimer;
 class QLabel;
 class QMenu;
 class DataJsonSurfaceWidget;
+namespace quesail::ui { class DataPanePartitionBar; }
 class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
 public:
@@ -257,6 +258,7 @@ private:
     QToolButton *autoRefreshButton_, *columns_, *columnJump_, *advancedCriteria_;
     QToolButton *filterHistory_ = nullptr;
     QToolButton *viewSqlButton_ = nullptr;
+    quesail::ui::DataPanePartitionBar *partitionBar_ = nullptr;
     QToolButton *fkPreviewButton_ = nullptr, *fkJumpButton_ = nullptr;
     QPersistentModelIndex fkPressIndex_;
     QVector<QToolButton*> objectButtons_;

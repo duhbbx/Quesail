@@ -247,6 +247,9 @@ set(quesail_core_sources
     src/core/table_design_rename.cpp
     src/core/table_metadata.cpp
     src/core/table_metadata_vendors.cpp
+    src/core/partition_spec.cpp
+    src/core/partition_metadata.cpp
+    src/core/table_partition_ddl.cpp
     src/core/table_objects.cpp
     src/core/tablespaces.cpp
     src/core/tablespaces_extended.cpp
@@ -275,6 +278,7 @@ set(quesail_core_sources
     src/core/dameng_schema_export.cpp
     src/core/dump_config.cpp
     src/core/dump_executor.cpp
+    src/core/dump_partition_helpers.cpp
     src/core/dump_schema_rewrite.cpp
     src/core/mysql_fast_dump.cpp
     src/core/local_database_create.cpp
@@ -392,6 +396,7 @@ set(quesail_core_sources
     src/core/database_clone_extended_meta.cpp
     src/core/database_clone_cql.cpp
     src/core/database_clone_postgres.cpp
+    src/core/database_clone_partitions.cpp
     src/core/database_clone_metadata.cpp
     src/core/database_clone_runners.cpp
     src/core/database_clone_same_conn.cpp
@@ -429,6 +434,7 @@ set(quesail_core_sources
     src/core/migration_engine_sql.cpp
     src/core/migration_engine_verify.cpp
     src/core/migration_ir.cpp
+    src/core/migration_partition.cpp
     src/core/migration_memory.cpp
     src/core/migration_task.cpp
     src/core/mq_payload_codec.cpp
@@ -442,6 +448,7 @@ set(quesail_core_sources
     src/core/plugin_sdk.cpp
     src/core/recovery_wizard.cpp
     src/core/schema_compare.cpp
+    src/core/schema_compare_partitions.cpp
     src/core/server_tools.cpp
     src/core/sftp_sync_ops.cpp
     src/core/sql_folding.cpp

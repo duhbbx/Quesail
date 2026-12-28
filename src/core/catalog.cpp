@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/partition_spec.hpp"
 #include "sqlite_catalog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/extended_objects.hpp"
@@ -1738,10 +1739,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
     return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;
+  if (tryLoadPartitionCatalogNode(db, p, n, cancel, out)) return out;
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };
-  auto folder = [&](QString kind, QString name) {
-    out.nodes.push_back(child(n, kind, name));
-  };
+  auto folder = [&](QString kind, QString name) { out.nodes.push_back(child(n, kind, name)); };
   auto query = [&](QString sql, QString kind, bool expandable = true) {
     QueryLimits limits;
     limits.maxRows = objectLimit;
@@ -1874,8 +1874,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       query("SELECT schema_name FROM information_schema.schemata ORDER BY "
             "schema_name",
             "schema");
-    else if (p.driver == quesail::DatabaseKind::SQLServer)
-      query("SELECT name FROM sys.schemas ORDER BY name", "schema");
+    else if (p.driver == quesail::DatabaseKind::SQLServer) { query("SELECT name FROM sys.schemas ORDER BY name", "schema"); folder("partitionFunctions", "分区函数"); folder("partitionSchemes", "分区方案"); }
   } else if (n.kind == "schema") {
     if (p.driver == DatabaseKind::TimescaleDb && !isSystemCatalogNode(p.driver,n) &&
         !timescaleExtensionSchema(db,cancel,false).isEmpty()) {
@@ -1894,11 +1893,11 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
     folder("columns", "字段");
     if(n.kind=="view" && p.driver!=DatabaseKind::Cloudberry && supportsCrossDatabaseTriggers(p.driver))folder("triggers","触发器");
     if (n.kind == "table") {
-      folder("indexes", "索引");
-      if (p.driver != DatabaseKind::TdSql) folder("foreignKeys", "外键");
-      if(supportsSourceDesign(p.driver,"trigger"))folder("triggers", "触发器");
-      folder("checks", "检查");
+      folder("indexes", "索引"); if (p.driver != DatabaseKind::TdSql) folder("foreignKeys", "外键");
+      if (supportsSourceDesign(p.driver,"trigger")) folder("triggers", "触发器"); folder("checks", "检查");
+      if (supportsRelationalTablePartitions(p.driver)) folder("partitions", "分区");
     }
+  } else if (n.kind == "partition" && n.tableProperties.value("isSubpartitioned").toBool()) { folder("subpartitions", "子分区");
   } else if (n.kind=="triggers" && supportsSourceDesign(p.driver,"trigger")) {
     const auto result=db.execute("SELECT TRIGGER_NAME,EVENT_OBJECT_TABLE,ACTION_TIMING,EVENT_MANIPULATION "
         "FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA="+database+
@@ -2202,19 +2201,9 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
               "WHERE a.view_schema=t.table_schema AND a.view_name=t.table_name)" : "";
       // HighGo's information_schema.tables can return one row per column comment.
       const QString select = p.driver == DatabaseKind::HighGo ? "SELECT DISTINCT " : "SELECT ";
-      query(select + "t.table_name, t.table_type, " + hypertable + ", obj_description(c.oid, 'pg_class') AS quesail_comment "
-            "FROM information_schema.tables t "
-            "JOIN pg_namespace s ON s.nspname=t.table_schema "
-            "JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name "
-            "WHERE t.table_schema = " +
-                sch + " AND table_type = " +
-                literal(n.kind == "tables" ? "BASE TABLE" : "VIEW") + excludeAggregates +
-                " ORDER BY table_name",
-            n.kind == "tables" ? "table" : "view");
-      if (extension && n.kind=="tables") for (auto& table:out.nodes) {
-        if (table.key=="1") table.tableProperties["timescaleHypertable"]=true;
-        table.key.clear();
-      }
+      const QString pgChildFilter = (n.kind == "tables" && !n.tableProperties.value("showPgPartitionChildren").toBool() && (p.driver == DatabaseKind::PostgreSQL || p.driver == DatabaseKind::CustomPostgres || p.driver == DatabaseKind::PolarDbPostgres || p.driver == DatabaseKind::IvorySql)) ? " AND NOT COALESCE((pg_catalog.to_jsonb(c)->>'relispartition')::bool, false)" : "";
+      query(select + "t.table_name, CASE WHEN c.relkind='p' THEN 'PARTITIONED TABLE' ELSE t.table_type END, " + hypertable + ", obj_description(c.oid, 'pg_class') AS quesail_comment FROM information_schema.tables t JOIN pg_namespace s ON s.nspname=t.table_schema JOIN pg_class c ON c.relnamespace=s.oid AND c.relname=t.table_name WHERE t.table_schema = " + sch + " AND table_type = " + literal(n.kind == "tables" ? "BASE TABLE" : "VIEW") + pgChildFilter + excludeAggregates + " ORDER BY table_name", n.kind == "tables" ? "table" : "view");
+      if (n.kind == "tables") for (auto& table : out.nodes) { if (table.detail == "PARTITIONED TABLE") table.tableProperties["partitionedTable"] = true; if (extension && table.key == "1") table.tableProperties["timescaleHypertable"] = true; table.key.clear(); }
     } else if (n.kind == "columns")
       query("SELECT a.attname, format_type(a.atttypid,a.atttypmod) || "
             "CASE WHEN a.attnotnull THEN ' · NOT NULL' ELSE '' END, NULL, "

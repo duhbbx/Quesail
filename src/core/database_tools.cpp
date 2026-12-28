@@ -1470,7 +1470,7 @@ DatabaseDictionary loadDatabaseDictionary(const ConnectionProfile& profile, cons
         require(!cancel->load(), "操作已停止");
         dictionary.tables.push_back({qualified(table.node, target.driver), std::move(table.comment),
                                      std::move(table.columns), table.node.kind, table.node.object,
-                                     std::move(table.objects)});
+                                     std::move(table.objects), std::move(table.partitionSpec)});
     }
     return dictionary;
 }

@@ -1,4 +1,5 @@
 #include "quesail/table_design_impact.hpp"
+#include "quesail/table_partition_ddl.hpp"
 #include "table_design_rename.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
@@ -486,7 +487,8 @@ TableColumnImpactReport analyzeTableColumnChangeImpacts(DatabaseKind kind,
                                                         const TableDefinition &after) {
     TableColumnImpactReport report;
     const auto changes = detectTableColumnChanges(kind, before, after);
-    if (changes.isEmpty()) return report;
+    if (changes.isEmpty() && !before.partitionSpec.enabled) return report;
+    if (!changes.isEmpty()) {
 
     const auto lookup = buildChangeLookup(kind, changes);
     const QString tableName = before.node.object;
@@ -723,6 +725,65 @@ TableColumnImpactReport analyzeTableColumnChangeImpacts(DatabaseKind kind,
             imp.summary = quesail::trText(QStringLiteral("生成列表达式将自动更新为 %1")).arg(scan.rewritten);
         }
         report.impacts.push_back(std::move(imp));
+    }
+    }
+
+    // 3. Check partition / subpartition key columns for drop, rename, or type change
+    if (before.partitionSpec.enabled) {
+        QStringList pKeys = extractPartitionKeyColumns(kind, before.partitionSpec);
+        if (before.partitionSpec.subpartitionStrategy != PartitionStrategy::None) {
+            TablePartitionSpec sub;
+            sub.keyColumns = before.partitionSpec.subpartitionColumns;
+            sub.keyExpression = before.partitionSpec.subpartitionExpression;
+            for (const QString& sk : extractPartitionKeyColumns(kind, sub)) {
+                if (!pKeys.contains(sk, tableColumnsCaseInsensitive(kind) ? Qt::CaseInsensitive : Qt::CaseSensitive))
+                    pKeys.append(sk);
+            }
+        }
+        QSet<QString> pKeySet;
+        for (const QString& pk : pKeys)
+            pKeySet.insert(canonicalColKey(kind, pk));
+        for (const auto& ch : changes) {
+            const QString k = canonicalColKey(kind, ch.oldName);
+            if (!pKeySet.contains(k))
+                continue;
+            ColumnChangeImpact imp;
+            imp.kind = ColumnChangeImpactKind::PartitionKey;
+            imp.action = ColumnChangeImpactAction::ManualReviewRequired;
+            imp.ownerSchema = before.node.schema;
+            imp.ownerTable = before.node.object;
+            imp.objectName = ch.oldName;
+            imp.oldColumn = ch.oldName;
+            imp.newColumn = ch.newName;
+            imp.isDrop = ch.dropped;
+            imp.summary = ch.dropped
+                ? quesail::trText(QStringLiteral("分区键列 %1 被删除，可能导致分区定义失效，请先迁移或重建分区表")).arg(ch.oldName)
+                : quesail::trText(QStringLiteral("分区键列 %1 被重命名为 %2，需同步检查或重建分区定义")).arg(ch.oldName, ch.newName);
+            report.impacts.push_back(std::move(imp));
+        }
+        for (const auto& bCol : before.columns) {
+            const QString k = canonicalColKey(kind, bCol.name);
+            if (!pKeySet.contains(k))
+                continue;
+            auto it = std::find_if(after.columns.cbegin(), after.columns.cend(), [&](const TableColumn& ac) {
+                return sameIdentifier(kind, ac.originalName.isEmpty() ? ac.name : ac.originalName, bCol.name);
+            });
+            if (it != after.columns.cend() && it->type.trimmed().compare(bCol.type.trimmed(), Qt::CaseInsensitive) != 0) {
+                ColumnChangeImpact imp;
+                imp.kind = ColumnChangeImpactKind::PartitionKey;
+                imp.action = ColumnChangeImpactAction::ManualReviewRequired;
+                imp.ownerSchema = before.node.schema;
+                imp.ownerTable = before.node.object;
+                imp.objectName = bCol.name;
+                imp.oldColumn = bCol.name;
+                imp.newColumn = it->name;
+                imp.beforeSnippet = bCol.type;
+                imp.afterSnippet = it->type;
+                imp.summary = quesail::trText(QStringLiteral("分区键列 %1 的数据类型从 %2 变更为 %3，可能影响分区路由与边界比较"))
+                                  .arg(bCol.name, bCol.type, it->type);
+                report.impacts.push_back(std::move(imp));
+            }
+        }
     }
 
     return report;
