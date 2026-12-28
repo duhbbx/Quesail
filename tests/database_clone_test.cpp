@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/database.hpp"
 #include "quesail/database_clone.hpp"
+#include "../src/core/database_clone_internal.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -47,6 +48,8 @@ private slots:
     void extendedRelationalFamiliesAndExhaustiveInvariant();
     void localFileCopyForAccessAndEmbeddedFirebird();
     void tableRenamesValidationRewriteAndSqliteClone();
+    void cqlKeyspaceClonePlanningAndDdlRewrite();
+    void postgresDatabaseClonePlanningAndHelpers();
 };
 
 void DatabaseCloneTest::engineFamilyClassification() {
@@ -684,6 +687,289 @@ void DatabaseCloneTest::tableRenamesValidationRewriteAndSqliteClone() {
     QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM v_emp"), lim, cancellation()).rows[0][0].toInt(), 1);
     QCOMPARE(dst->execute(QStringLiteral("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='employees'"), lim, cancellation()).rows[0][0].toInt(), 0);
     QVERIFY(dst->execute(QStringLiteral("PRAGMA foreign_key_check"), lim, cancellation()).rows.isEmpty());
+}
+
+void DatabaseCloneTest::cqlKeyspaceClonePlanningAndDdlRewrite() {
+    // 1. Engine family compatibility
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::Cassandra, DatabaseKind::Cassandra));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::ScyllaDb, DatabaseKind::ScyllaDb));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::Cassandra, DatabaseKind::ScyllaDb));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::Cassandra, DatabaseKind::MySQL));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::Cassandra, DatabaseKind::PostgreSQL));
+
+    // 2. Plan routing & validation
+    ConnectionProfile c1;
+    c1.id = QStringLiteral("c1");
+    c1.name = QStringLiteral("Cass Local");
+    c1.driver = DatabaseKind::Cassandra;
+
+    ConnectionProfile c2 = c1;
+    c2.id = QStringLiteral("c2");
+    c2.name = QStringLiteral("Scylla Remote");
+    c2.driver = DatabaseKind::ScyllaDb;
+
+    DatabaseCloneRequest req;
+    req.source = c1;
+    req.target = c1;
+    req.sourceSchema = QStringLiteral("demo_ks");
+    req.targetSchema = QStringLiteral("demo_ks_copy");
+    req.isSchemaScope = true;
+    req.mode = DatabaseCloneMode::SchemaAndData;
+
+    const auto samePlan = planDatabaseClone(req);
+    QVERIFY(samePlan.valid);
+    QVERIFY(samePlan.canRunDirectClone);
+    QCOMPARE(samePlan.strategy, DatabaseCloneStrategy::SameConnectionNative);
+
+    req.target = c2;
+    const auto crossPlan = planDatabaseClone(req);
+    QVERIFY(crossPlan.valid);
+    QVERIFY(crossPlan.canRunDirectClone);
+    QCOMPARE(crossPlan.strategy, DatabaseCloneStrategy::CrossConnectionNativeStream);
+
+    // Reject system source & target keyspaces
+    auto sysSrc = req;
+    sysSrc.sourceSchema = QStringLiteral("system");
+    QVERIFY(!planDatabaseClone(sysSrc).valid);
+
+    auto sysDst = req;
+    sysDst.targetSchema = QStringLiteral("system_schema");
+    QVERIFY(!planDatabaseClone(sysDst).valid);
+
+    // Reject invalid keyspace name
+    auto badName = req;
+    badName.targetSchema = QStringLiteral("bad-name!");
+    QVERIFY(!planDatabaseClone(badName).valid);
+
+    // Reject Cassandra target name > 48 chars
+    auto tooLong = req;
+    tooLong.target = c1;
+    tooLong.targetSchema = QString(49, QLatin1Char('a'));
+    QVERIFY(!planDatabaseClone(tooLong).valid);
+
+    // ScyllaDB allows > 48 chars
+    auto scyllaLong = req;
+    scyllaLong.source = c2;
+    scyllaLong.target = c2;
+    scyllaLong.targetSchema = QString(60, QLatin1Char('a'));
+    QVERIFY(planDatabaseClone(scyllaLong).valid);
+
+    // Reject HTTP mode
+    auto httpReq = req;
+    httpReq.source.http.enabled = true;
+    QVERIFY(!planDatabaseClone(httpReq).valid);
+
+    // Reject DataOnly + DropAndRecreate
+    auto badPolicy = req;
+    badPolicy.mode = DatabaseCloneMode::DataOnly;
+    badPolicy.conflictPolicy = DatabaseCloneConflictPolicy::DropAndRecreate;
+    QVERIFY(!planDatabaseClone(badPolicy).valid);
+
+    // 3. stripCqlTableIdOption (3 forms)
+    const QString formStandalone = QStringLiteral(
+        "CREATE TABLE demo.t (id uuid PRIMARY KEY) WITH id = 550e8400-e29b-41d4-a716-446655440000;");
+    QVERIFY(!stripCqlTableIdOption(formStandalone).contains(QStringLiteral("550e8400")));
+    QVERIFY(!stripCqlTableIdOption(formStandalone).contains(QStringLiteral("WITH"), Qt::CaseInsensitive));
+
+    const QString formTrailing = QStringLiteral(
+        "CREATE TABLE demo.t (id uuid PRIMARY KEY) WITH comment = 'hi' AND id = 550e8400-e29b-41d4-a716-446655440000;");
+    const QString strippedTrailing = stripCqlTableIdOption(formTrailing);
+    QVERIFY(!strippedTrailing.contains(QStringLiteral("550e8400")));
+    QVERIFY(strippedTrailing.contains(QStringLiteral("comment = 'hi'")));
+
+    const QString formLeading = QStringLiteral(
+        "CREATE TABLE demo.t (id uuid PRIMARY KEY) WITH id = 550e8400-e29b-41d4-a716-446655440000 AND comment = 'hi';");
+    const QString strippedLeading = stripCqlTableIdOption(formLeading);
+    QVERIFY(!strippedLeading.contains(QStringLiteral("550e8400")));
+    QVERIFY(strippedLeading.contains(QStringLiteral("WITH comment = 'hi'")));
+
+    // 4. rewriteCqlKeyspaceCreateDdl
+    const QString ksDdl = QStringLiteral(
+        "CREATE KEYSPACE demo_ks WITH replication = {'class': 'SimpleStrategy', 'replication_factor': '1'} AND durable_writes = true;");
+    const QString ksRewritten = rewriteCqlKeyspaceCreateDdl(ksDdl, DatabaseKind::Cassandra,
+                                                            QStringLiteral("demo_ks"), QStringLiteral("demo_ks_copy"));
+    QVERIFY(ksRewritten.startsWith(QStringLiteral("CREATE KEYSPACE IF NOT EXISTS \"demo_ks_copy\" WITH")));
+    QVERIFY(ksRewritten.contains(QStringLiteral("SimpleStrategy")));
+    QVERIFY(ksRewritten.contains(QStringLiteral("durable_writes = true")));
+
+    // ScyllaDB tablets option preserved
+    const QString scKsDdl = QStringLiteral(
+        "CREATE KEYSPACE sc_src WITH replication = {'class': 'NetworkTopologyStrategy', 'dc1': '3'} AND tablets = {'enabled': true};");
+    const QString scRewritten = rewriteCqlKeyspaceCreateDdl(scKsDdl, DatabaseKind::ScyllaDb,
+                                                            QStringLiteral("sc_src"), QStringLiteral("sc_dst"));
+    QVERIFY(scRewritten.contains(QStringLiteral("tablets = {'enabled': true}")));
+
+    // 5. Scope & table rename rewriting on CQL objects
+    const QString tblDdl = QStringLiteral(
+        "CREATE TABLE demo_ks.contacts (id uuid PRIMARY KEY, info frozen<demo_ks.contact_info>) "
+        "WITH id = 550e8400-e29b-41d4-a716-446655440000 AND comment = 'c';");
+    const QString tblScoped = rewriteObjectDdlScope(
+        stripCqlTableIdOption(tblDdl), DatabaseKind::Cassandra,
+        QStringLiteral("demo_ks"), QStringLiteral("demo_ks_copy"), false);
+    QVERIFY(tblScoped.contains(QStringLiteral("\"demo_ks_copy\".contacts")));
+    QVERIFY(tblScoped.contains(QStringLiteral("frozen<\"demo_ks_copy\".contact_info>")));
+    QVERIFY(!tblScoped.contains(QStringLiteral("550e8400")));
+
+    const QHash<QString, QString> renames{{QStringLiteral("contacts"), QStringLiteral("contacts_v2")}};
+    const QString tblRenamed = rewriteObjectDdlTableRenames(tblScoped, DatabaseKind::Cassandra, renames);
+    QVERIFY(tblRenamed.contains(QStringLiteral("contacts_v2")));
+
+    const QString idxDdl = QStringLiteral("CREATE INDEX demo_ks.p_idx ON demo_ks.products (KEYS(attributes));");
+    const QString idxScoped = rewriteObjectDdlScope(idxDdl, DatabaseKind::Cassandra,
+                                                    QStringLiteral("demo_ks"), QStringLiteral("demo_ks_copy"), false);
+    QVERIFY(idxScoped.contains(QStringLiteral("ON \"demo_ks_copy\".products")));
+
+    const QString mvDdl = QStringLiteral(
+        "CREATE MATERIALIZED VIEW demo_ks.users_by_name AS SELECT * FROM demo_ks.users "
+        "WHERE name IS NOT NULL AND id IS NOT NULL PRIMARY KEY (name, id);");
+    const QString mvScoped = rewriteObjectDdlScope(mvDdl, DatabaseKind::Cassandra,
+                                                   QStringLiteral("demo_ks"), QStringLiteral("demo_ks_copy"), false);
+    QVERIFY(mvScoped.contains(QStringLiteral("VIEW \"demo_ks_copy\".users_by_name")));
+    QVERIFY(mvScoped.contains(QStringLiteral("FROM \"demo_ks_copy\".users")));
+}
+
+void DatabaseCloneTest::postgresDatabaseClonePlanningAndHelpers() {
+    // 1. Engine family compatibility
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::PostgreSQL));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::TimescaleDb));
+    QVERIFY(areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::OpenGauss));
+    QVERIFY(!areSameCloneEngineFamily(DatabaseKind::PostgreSQL, DatabaseKind::MySQL));
+
+    // 2. Template clone capability gating
+    QVERIFY(supportsPostgresTemplateClone(DatabaseKind::PostgreSQL));
+    QVERIFY(supportsPostgresTemplateClone(DatabaseKind::TimescaleDb));
+    QVERIFY(supportsPostgresTemplateClone(DatabaseKind::OpenGauss));
+    QVERIFY(supportsPostgresTemplateClone(DatabaseKind::Kingbase));
+    QVERIFY(supportsPostgresTemplateClone(DatabaseKind::HighGo));
+    QVERIFY(!supportsPostgresTemplateClone(DatabaseKind::CockroachDb));
+    QVERIFY(!supportsPostgresTemplateClone(DatabaseKind::Redshift));
+    QVERIFY(!supportsPostgresTemplateClone(DatabaseKind::SpannerPostgres));
+    QVERIFY(!supportsPostgresTemplateClone(DatabaseKind::Hologres));
+    QVERIFY(!supportsPostgresTemplateClone(DatabaseKind::KwDb));
+    QVERIFY(!supportsPostgresTemplateClone(DatabaseKind::MySQL));
+
+    // 3. Maintenance DB selection (avoiding src/dst databases and template0)
+    QCOMPARE(selectPostgresAdminDatabase(QStringLiteral("postgres"), QStringList{QStringLiteral("app_db"), QStringLiteral("app_db_copy")}),
+             QStringLiteral("postgres"));
+    QCOMPARE(selectPostgresAdminDatabase(QStringLiteral("postgres"), QStringList{QStringLiteral("postgres"), QStringLiteral("postgres_copy")}),
+             QStringLiteral("template1"));
+    QCOMPARE(selectPostgresAdminDatabase(QStringLiteral("app_db"), QStringList{QStringLiteral("app_db"), QStringLiteral("app_db_copy")}),
+             QStringLiteral("postgres"));
+    QCOMPARE(selectPostgresAdminDatabase(QStringLiteral("dst_db"), QStringList{QStringLiteral("app_db"), QStringLiteral("dst_db")}),
+             QStringLiteral("postgres"));
+    QCOMPARE(selectPostgresAdminDatabase(QStringLiteral("admin_db"), QStringList{QStringLiteral("app_db"), QStringLiteral("app_db_copy")}),
+             QStringLiteral("admin_db"));
+    QCOMPARE(selectPostgresAdminDatabase(QStringLiteral("template0"), QStringList{QStringLiteral("app_db")}),
+             QStringLiteral("postgres"));
+
+    // 4. Plan routing for PostgreSQL database-level clones
+    ConnectionProfile pg1;
+    pg1.id = QStringLiteral("pg1");
+    pg1.name = QStringLiteral("PG Primary");
+    pg1.driver = DatabaseKind::PostgreSQL;
+    pg1.database = QStringLiteral("postgres");
+
+    ConnectionProfile pg2 = pg1;
+    pg2.id = QStringLiteral("pg2");
+    pg2.name = QStringLiteral("Timescale Replica");
+    pg2.driver = DatabaseKind::TimescaleDb;
+
+    DatabaseCloneRequest req;
+    req.source = pg1;
+    req.target = pg1;
+    req.sourceDatabase = QStringLiteral("app_db");
+    req.targetDatabase = QStringLiteral("app_db_copy");
+    req.isSchemaScope = false;
+    req.mode = DatabaseCloneMode::SchemaAndData;
+
+    const auto tplPlan = planDatabaseClone(req);
+    QVERIFY(tplPlan.valid);
+    QVERIFY(tplPlan.canRunDirectClone);
+    QCOMPARE(tplPlan.strategy, DatabaseCloneStrategy::SameConnectionPgTemplate);
+
+    // SchemaOnly / Merge / disabled template / partial table filter -> SameConnectionNative (multi-schema logical)
+    auto schemaOnly = req;
+    schemaOnly.mode = DatabaseCloneMode::SchemaOnly;
+    QCOMPARE(planDatabaseClone(schemaOnly).strategy, DatabaseCloneStrategy::SameConnectionNative);
+
+    auto mergeReq = req;
+    mergeReq.conflictPolicy = DatabaseCloneConflictPolicy::Merge;
+    QCOMPARE(planDatabaseClone(mergeReq).strategy, DatabaseCloneStrategy::SameConnectionNative);
+
+    auto noTpl = req;
+    noTpl.options.tryPgTemplateFirst = false;
+    QCOMPARE(planDatabaseClone(noTpl).strategy, DatabaseCloneStrategy::SameConnectionNative);
+
+    auto filtered = req;
+    filtered.scope.tableFilter = QStringList{QStringLiteral("public.users")};
+    QCOMPARE(planDatabaseClone(filtered).strategy, DatabaseCloneStrategy::SameConnectionNative);
+
+    // Non-template PG-compatible engines -> SameConnectionNative
+    auto crdb = req;
+    crdb.source.driver = DatabaseKind::CockroachDb;
+    crdb.target.driver = DatabaseKind::CockroachDb;
+    QCOMPARE(planDatabaseClone(crdb).strategy, DatabaseCloneStrategy::SameConnectionNative);
+
+    auto rs = req;
+    rs.source.driver = DatabaseKind::Redshift;
+    rs.target.driver = DatabaseKind::Redshift;
+    QCOMPARE(planDatabaseClone(rs).strategy, DatabaseCloneStrategy::SameConnectionNative);
+
+    // Cross-connection PG -> TimescaleDB -> CrossConnectionNativeStream
+    auto cross = req;
+    cross.target = pg2;
+    const auto crossPlan = planDatabaseClone(cross);
+    QVERIFY(crossPlan.valid);
+    QVERIFY(crossPlan.canRunDirectClone);
+    QCOMPARE(crossPlan.strategy, DatabaseCloneStrategy::CrossConnectionNativeStream);
+
+    // Template database guards: reject template0 source and template0/template1 target; allow postgres source
+    auto tpl0Src = req;
+    tpl0Src.sourceDatabase = QStringLiteral("template0");
+    QVERIFY(!planDatabaseClone(tpl0Src).valid);
+
+    auto tpl0Dst = req;
+    tpl0Dst.targetDatabase = QStringLiteral("template0");
+    QVERIFY(!planDatabaseClone(tpl0Dst).valid);
+
+    auto tpl1Dst = req;
+    tpl1Dst.targetDatabase = QStringLiteral("template1");
+    QVERIFY(!planDatabaseClone(tpl1Dst).valid);
+
+    auto pgSrc = req;
+    pgSrc.sourceDatabase = QStringLiteral("postgres");
+    pgSrc.targetDatabase = QStringLiteral("postgres_copy");
+    QVERIFY(planDatabaseClone(pgSrc).valid);
+
+    // 5. Multi-schema table filter & rename helpers
+    DatabaseCloneScope msScope;
+    msScope.tableFilter = QStringList{QStringLiteral("public.users"), QStringLiteral("billing.invoices"), QStringLiteral("orders")};
+    QVERIFY(clone_internal::matchPgDatabaseTableFilter(msScope, QStringLiteral("public"), QStringLiteral("users")));
+    QVERIFY(clone_internal::matchPgDatabaseTableFilter(msScope, QStringLiteral("public"), QStringLiteral("orders")));
+    QVERIFY(clone_internal::matchPgDatabaseTableFilter(msScope, QStringLiteral("billing"), QStringLiteral("invoices")));
+    QVERIFY(!clone_internal::matchPgDatabaseTableFilter(msScope, QStringLiteral("billing"), QStringLiteral("orders")));
+    QVERIFY(!clone_internal::matchPgDatabaseTableFilter(msScope, QStringLiteral("public"), QStringLiteral("audit")));
+
+    msScope.tableRenames.insert(QStringLiteral("public.users"), QStringLiteral("users_v2"));
+    msScope.tableRenames.insert(QStringLiteral("billing.invoices"), QStringLiteral("billing.inv_archive"));
+    msScope.tableRenames.insert(QStringLiteral("orders"), QStringLiteral("orders_bak"));
+    QCOMPARE(clone_internal::resolvePgDatabaseTargetTable(msScope, QStringLiteral("public"), QStringLiteral("users")),
+             QStringLiteral("users_v2"));
+    QCOMPARE(clone_internal::resolvePgDatabaseTargetTable(msScope, QStringLiteral("billing"), QStringLiteral("invoices")),
+             QStringLiteral("inv_archive"));
+    QCOMPARE(clone_internal::resolvePgDatabaseTargetTable(msScope, QStringLiteral("public"), QStringLiteral("orders")),
+             QStringLiteral("orders_bak"));
+    QCOMPARE(clone_internal::resolvePgDatabaseTargetTable(msScope, QStringLiteral("auth"), QStringLiteral("orders")),
+             QStringLiteral("orders"));
+
+    const auto pubRenames = clone_internal::pgSchemaTableRenames(msScope, QStringLiteral("public"));
+    QCOMPARE(pubRenames.value(QStringLiteral("users")), QStringLiteral("users_v2"));
+    QCOMPARE(pubRenames.value(QStringLiteral("orders")), QStringLiteral("orders_bak"));
+    QVERIFY(!pubRenames.contains(QStringLiteral("invoices")));
+
+    const auto billingRenames = clone_internal::pgSchemaTableRenames(msScope, QStringLiteral("billing"));
+    QCOMPARE(billingRenames.value(QStringLiteral("invoices")), QStringLiteral("inv_archive"));
+    QVERIFY(!billingRenames.contains(QStringLiteral("users")));
 }
 
 QTEST_MAIN(DatabaseCloneTest)

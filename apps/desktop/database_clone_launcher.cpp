@@ -63,9 +63,11 @@ static QString submitDatabaseCloneTask(MainWindow *owner,
     const QString dstScope = req.targetScopeName();
 
     quesail::TaskSpec spec;
-    spec.title = req.isSchemaScope
-        ? quesail::trText("拷贝 Schema：%1 → %2").arg(srcScope, dstScope)
-        : quesail::trText("拷贝数据库：%1 → %2").arg(srcScope, dstScope);
+    spec.title = quesail::isCqlFamily(req.source.driver)
+        ? quesail::trText("拷贝键空间：%1 → %2").arg(srcScope, dstScope)
+        : (req.isSchemaScope
+            ? quesail::trText("拷贝 Schema：%1 → %2").arg(srcScope, dstScope)
+            : quesail::trText("拷贝数据库：%1 → %2").arg(srcScope, dstScope));
     spec.scope = QStringLiteral("%1 → %2").arg(req.target.name, dstScope);
     spec.resource = QStringLiteral("db-clone:%1:%2").arg(req.target.id, dstScope.toLower());
     spec.originKind = QString::fromLatin1(quesail::ui::kOriginDatabaseClone);

@@ -1008,7 +1008,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     }
     if ((kind == "database" || kind == "schema") && !isCommandDatabase(driver) &&
         !isMongoFamily(driver) && !isRedisFamily(driver) && !isGraphDatabase(driver) &&
-        !isCqlFamily(driver) && driver != DatabaseKind::Unknown) {
+        driver != DatabaseKind::Unknown) {
         const auto afterDump = actions.indexOf(A::DumpDatabaseSql);
         const auto afterQuery = actions.indexOf(A::NewQuery);
         const int insertPos = afterDump >= 0 ? afterDump + 1 : (afterQuery >= 0 ? afterQuery + 1 : actions.size());
@@ -1342,7 +1342,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
             actions.removeAll(NodeAction::TruncateTable);
             actions.removeAll(NodeAction::TablePermissions);
             actions.removeAll(NodeAction::Dictionary);
-            actions.removeAll(NodeAction::DumpDatabaseSql);
+            actions.removeAll(NodeAction::DumpDatabaseSql); actions.removeAll(NodeAction::CopyDatabase);
             actions.removeAll(NodeAction::NewCqlIndex);
             actions.removeAll(NodeAction::DropCqlIndex);
             actions.removeAll(NodeAction::NewCqlView);

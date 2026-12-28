@@ -118,7 +118,8 @@ qint64 writeBatchRows(Database &targetDb,
                       const QString &dstRef,
                       const QStringList &columns,
                       const QVector<QVector<QVariant>> &rows,
-                      const Cancellation &cancel) {
+                      const Cancellation &cancel,
+                      bool overridingSystemValue = false) {
     if (rows.isEmpty())
         return 0;
     const int colCount = int(columns.size());
@@ -130,11 +131,14 @@ qint64 writeBatchRows(Database &targetDb,
             quoted.push_back(quoteIdent(c, kind));
         colExpr = QStringLiteral("(%1)").arg(quoted.join(QStringLiteral(", ")));
     }
+    const QString overrideClause = (overridingSystemValue && classifyCloneFamily(kind) == CloneFamily::Postgres)
+        ? QStringLiteral(" OVERRIDING SYSTEM VALUE")
+        : QString{};
 
     // Prefer native prepared batch insert when driver supports it.
     if (colCount > 0) {
-        const QString preparedSql = QStringLiteral("INSERT INTO %1 %2 VALUES (%3)")
-                                        .arg(dstRef, colExpr, buildPlaceholderList(colCount, kind));
+        const QString preparedSql = QStringLiteral("INSERT INTO %1 %2%3 VALUES (%4)")
+                                        .arg(dstRef, colExpr, overrideClause, buildPlaceholderList(colCount, kind));
         const auto batchRes = targetDb.executePreparedBatch(preparedSql, rows, cancel);
         if (batchRes.supported) {
             if (batchRes.cancelled)
@@ -161,8 +165,8 @@ qint64 writeBatchRows(Database &targetDb,
                 tuples.push_back(QStringLiteral("(%1)").arg(vals.join(QStringLiteral(", "))));
             }
             const QString sql = colExpr.isEmpty()
-                ? QStringLiteral("INSERT INTO %1 VALUES %2").arg(dstRef, tuples.join(QStringLiteral(", ")))
-                : QStringLiteral("INSERT INTO %1 %2 VALUES %3").arg(dstRef, colExpr, tuples.join(QStringLiteral(", ")));
+                ? QStringLiteral("INSERT INTO %1%2 VALUES %3").arg(dstRef, overrideClause, tuples.join(QStringLiteral(", ")))
+                : QStringLiteral("INSERT INTO %1 %2%3 VALUES %4").arg(dstRef, colExpr, overrideClause, tuples.join(QStringLiteral(", ")));
             targetDb.execute(sql, execLimits(), cancel);
         }
         return qint64(rows.size());
@@ -175,26 +179,26 @@ qint64 writeBatchRows(Database &targetDb,
         for (const auto &v : row)
             vals.push_back(formatSqlValueLiteral(v, kind));
         const QString sql = colExpr.isEmpty()
-            ? QStringLiteral("INSERT INTO %1 VALUES (%2)").arg(dstRef, vals.join(QStringLiteral(", ")))
-            : QStringLiteral("INSERT INTO %1 %2 VALUES (%3)").arg(dstRef, colExpr, vals.join(QStringLiteral(", ")));
+            ? QStringLiteral("INSERT INTO %1%2 VALUES (%3)").arg(dstRef, overrideClause, vals.join(QStringLiteral(", ")))
+            : QStringLiteral("INSERT INTO %1 %2%3 VALUES (%4)").arg(dstRef, colExpr, overrideClause, vals.join(QStringLiteral(", ")));
         targetDb.execute(sql, execLimits(), cancel);
     }
     return qint64(rows.size());
 }
 
-qint64 streamSingleTable(Database &sourceDb,
-                         Database &targetDb,
-                         const DatabaseCloneRequest &request,
-                         const CloneTableInfo &tbl,
-                         int batchSize,
-                         const Cancellation &cancel,
-                         const std::function<void(qint64)> &onRowsChunk) {
-    const DatabaseKind srcKind = request.source.driver;
-    const DatabaseKind dstKind = request.target.driver;
+} // namespace
+
+qint64 streamQualifiedTableRows(Database &sourceDb,
+                                Database &targetDb,
+                                DatabaseKind srcKind,
+                                DatabaseKind dstKind,
+                                const QString &srcRef,
+                                const QString &dstRef,
+                                const CloneTableInfo &tbl,
+                                int batchSize,
+                                const Cancellation &cancel,
+                                const std::function<void(qint64)> &onRowsChunk) {
     const CloneFamily dstFam = classifyCloneFamily(dstKind);
-    const QString srcRef = qualifyObject(request.sourceScopeName(), tbl.name, srcKind);
-    const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
-    const QString dstRef = qualifyObject(request.targetScopeName(), dstTable, dstKind);
 
     QString selectCols = QStringLiteral("*");
     QStringList cols = tbl.insertColumns;
@@ -244,7 +248,7 @@ qint64 streamSingleTable(Database &sourceDb,
                 } catch (...) {
                 }
             }
-            const qint64 wrote = writeBatchRows(targetDb, dstKind, dstRef, cols, page.rows, cancel);
+            const qint64 wrote = writeBatchRows(targetDb, dstKind, dstRef, cols, page.rows, cancel, tbl.hasIdentityColumn);
             totalRows += wrote;
             uncommitted += wrote;
             offset += qint64(page.rows.size());
@@ -277,6 +281,24 @@ qint64 streamSingleTable(Database &sourceDb,
     return totalRows;
 }
 
+namespace {
+
+qint64 streamSingleTable(Database &sourceDb,
+                         Database &targetDb,
+                         const DatabaseCloneRequest &request,
+                         const CloneTableInfo &tbl,
+                         int batchSize,
+                         const Cancellation &cancel,
+                         const std::function<void(qint64)> &onRowsChunk) {
+    const DatabaseKind srcKind = request.source.driver;
+    const DatabaseKind dstKind = request.target.driver;
+    const QString srcRef = qualifyObject(request.sourceScopeName(), tbl.name, srcKind);
+    const QString dstTable = resolveTargetTableName(request.scope, tbl.name);
+    const QString dstRef = qualifyObject(request.targetScopeName(), dstTable, dstKind);
+    return streamQualifiedTableRows(sourceDb, targetDb, srcKind, dstKind, srcRef, dstRef,
+                                    tbl, batchSize, cancel, onRowsChunk);
+}
+
 } // namespace
 
 DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest &request,
@@ -288,6 +310,9 @@ DatabaseCloneReport executeCrossConnectionStreamClone(const DatabaseCloneRequest
 
     const DatabaseKind kind = request.target.driver;
     const CloneFamily fam = classifyCloneFamily(kind);
+    if (fam == CloneFamily::Postgres && !request.isSchemaScope) {
+        return executePostgresDatabaseClone(request, plan, task);
+    }
     const QString srcScope = request.sourceScopeName();
     const QString dstScope = request.targetScopeName();
 

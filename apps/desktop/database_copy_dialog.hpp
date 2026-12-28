@@ -72,6 +72,7 @@ private:
     QString sourceProfileId_;
     CatalogNode sourceNode_;
     bool isSchemaScope_ = false;
+    bool isCqlKeyspace_ = false;
     QString sourceScopeName_;
 
     ResultAction resultAction_ = ResultAction::Cancelled;

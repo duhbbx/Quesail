@@ -12,6 +12,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <memory>
 
 namespace quesail::clone_internal {
 
@@ -32,7 +33,8 @@ enum class CloneFamily {
     H2Family,
     AnsiSql,
     RemoteSqlite,
-    AccessFile
+    AccessFile,
+    Cql
 };
 
 CloneFamily classifyCloneFamily(DatabaseKind kind);
@@ -171,6 +173,25 @@ CloneSourceBundle inspectSourceBundle(Database &sourceDb,
                                       const Cancellation &cancel,
                                       const std::function<void(const QString &, int, int)> &onProgress = {});
 
+void inspectPostgresSchemaBundle(Database &db,
+                                 const DatabaseCloneRequest &req,
+                                 const QString &srcSchema,
+                                 const QString &dstSchema,
+                                 CloneSourceBundle &bundle,
+                                 const Cancellation &cancel,
+                                 const std::function<void(const QString &, int, int)> &onProgress = {});
+
+qint64 streamQualifiedTableRows(Database &sourceDb,
+                                Database &targetDb,
+                                DatabaseKind srcKind,
+                                DatabaseKind dstKind,
+                                const QString &srcRef,
+                                const QString &dstRef,
+                                const CloneTableInfo &tbl,
+                                int batchSize,
+                                const Cancellation &cancel,
+                                const std::function<void(qint64)> &onRowsChunk);
+
 QString createTargetScopeSql(const DatabaseCloneRequest &request,
                              const CloneSourceBundle &bundle,
                              bool dropFirst);
@@ -263,5 +284,41 @@ void inspectExtendedSourceBundle(Database &db,
 
 QString createExtendedTargetScopeSql(const DatabaseCloneRequest &request,
                                      const CloneSourceBundle &bundle);
+
+// Cassandra / ScyllaDB keyspace clone metadata & executor helpers.
+bool queryCqlScopeExists(Database &db,
+                         const QString &keyspace,
+                         const Cancellation &cancel);
+QStringList queryCqlTables(Database &db,
+                           const QString &keyspace,
+                           const Cancellation &cancel);
+bool isCqlTableExistsInTarget(Database &db,
+                              const QString &keyspace,
+                              const QString &tableName,
+                              const Cancellation &cancel);
+DatabaseCloneReport executeCqlKeyspaceClone(const DatabaseCloneRequest &request,
+                                            const DatabaseClonePlan &plan,
+                                            const TaskContext &task);
+
+// PostgreSQL multi-schema database clone & maintenance-DB helpers.
+ConnectionProfile pgAdminProfile(const ConnectionProfile &base,
+                                   const QStringList &avoidDatabases);
+std::unique_ptr<Database> connectPgAdminDatabase(const ConnectionProfile &base,
+                                                 const QStringList &avoidDatabases);
+void dropPostgresDatabaseIfExists(Database &adminDb,
+                                  DatabaseKind kind,
+                                  const QString &dstDatabase,
+                                  const Cancellation &cancel);
+bool matchPgDatabaseTableFilter(const DatabaseCloneScope &scope,
+                                const QString &schema,
+                                const QString &table);
+QString resolvePgDatabaseTargetTable(const DatabaseCloneScope &scope,
+                                     const QString &schema,
+                                     const QString &table);
+QHash<QString, QString> pgSchemaTableRenames(const DatabaseCloneScope &scope,
+                                             const QString &schema);
+DatabaseCloneReport executePostgresDatabaseClone(const DatabaseCloneRequest &request,
+                                                 const DatabaseClonePlan &plan,
+                                                 const TaskContext &task);
 
 } // namespace quesail::clone_internal

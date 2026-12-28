@@ -389,6 +389,8 @@ set(quesail_core_sources
     src/core/data_compare.cpp
     src/core/database_clone.cpp
     src/core/database_clone_extended_meta.cpp
+    src/core/database_clone_cql.cpp
+    src/core/database_clone_postgres.cpp
     src/core/database_clone_metadata.cpp
     src/core/database_clone_runners.cpp
     src/core/database_clone_same_conn.cpp

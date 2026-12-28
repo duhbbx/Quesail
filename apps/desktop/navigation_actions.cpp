@@ -1321,9 +1321,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::CopyDatabase: {
-      const QString copyLabel = node.kind == QLatin1String("schema")
-          ? QStringLiteral("拷贝 Schema")
-          : QStringLiteral("拷贝数据库");
+      const QString copyLabel = quesail::isCqlFamily(driver) ? QStringLiteral("拷贝键空间")
+          : (node.kind == QLatin1String("schema") ? QStringLiteral("拷贝 Schema") : QStringLiteral("拷贝数据库"));
       added = menu.addAction(copyLabel, this, [this, id, node] {
         QTimer::singleShot(0, this, [this, id, node] {
           openDatabaseCopyDialog(id, node);

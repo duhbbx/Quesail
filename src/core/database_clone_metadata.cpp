@@ -266,19 +266,25 @@ void inspectMySqlBundle(Database &db, const DatabaseCloneRequest &req, CloneSour
     }
 }
 
-void inspectPostgresBundle(Database &db, const DatabaseCloneRequest &req, CloneSourceBundle &bundle,
-                           const Cancellation &cancel,
-                           const std::function<void(const QString &, int, int)> &onProgress) {
-    const QString srcSchema = req.sourceSchema.trimmed().isEmpty()
+} // namespace
+
+void inspectPostgresSchemaBundle(Database &db,
+                                 const DatabaseCloneRequest &req,
+                                 const QString &srcSchemaArg,
+                                 const QString &dstSchemaArg,
+                                 CloneSourceBundle &bundle,
+                                 const Cancellation &cancel,
+                                 const std::function<void(const QString &, int, int)> &onProgress) {
+    const QString srcSchema = srcSchemaArg.trimmed().isEmpty()
         ? QStringLiteral("public")
-        : req.sourceSchema.trimmed();
-    const QString dstSchema = req.targetSchema.trimmed().isEmpty()
+        : srcSchemaArg.trimmed();
+    const QString dstSchema = dstSchemaArg.trimmed().isEmpty()
         ? srcSchema
-        : req.targetSchema.trimmed();
+        : dstSchemaArg.trimmed();
     const QString escSchema = escapeSqlLiteral(srcSchema);
     const DatabaseKind kind = req.source.driver;
 
-    // Enum types
+    // Enum, domain, and composite types
     if (req.scope.includeTypes) {
         try {
             const auto er = db.execute(
@@ -298,10 +304,99 @@ void inspectPostgresBundle(Database &db, const DatabaseCloneRequest &req, CloneS
             }
         } catch (...) {
         }
+
+        // Domain types
+        try {
+            const auto dr = db.execute(
+                QStringLiteral("SELECT t.typname, format_type(t.typbasetype, t.typtypmod), t.typdefault, t.typnotnull, "
+                               "(SELECT string_agg(pg_get_constraintdef(con.oid), ' ' ORDER BY con.conname) "
+                               " FROM pg_constraint con WHERE con.contypid = t.oid) "
+                               "FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace "
+                               "WHERE n.nspname = '%1' AND t.typtype = 'd' ORDER BY t.typname")
+                    .arg(escSchema),
+                metaLimits(), cancel);
+            for (int i = 0; i < int(dr.rows.size()); ++i) {
+                CloneObjectDdl obj;
+                obj.kind = DatabaseCloneObjectKind::Type;
+                obj.name = firstCellText(dr, i, 0);
+                QString ddl = QStringLiteral("CREATE DOMAIN %1 AS %2")
+                                  .arg(qualifyObject(dstSchema, obj.name, kind), firstCellText(dr, i, 1));
+                const QString def = firstCellText(dr, i, 2);
+                if (!def.isEmpty())
+                    ddl += QStringLiteral(" DEFAULT %1").arg(def);
+                if (dr.rows[i].size() > 3 && dr.rows[i][3].toBool())
+                    ddl += QStringLiteral(" NOT NULL");
+                const QString checks = firstCellText(dr, i, 4);
+                if (!checks.isEmpty())
+                    ddl += QLatin1Char(' ') + checks;
+                ddl += QLatin1Char(';');
+                obj.ddl = ddl;
+                bundle.types.push_back(obj);
+            }
+        } catch (...) {
+        }
+
+        // Composite types
+        try {
+            const auto cr = db.execute(
+                QStringLiteral("SELECT t.typname, "
+                               "string_agg(quote_ident(a.attname) || ' ' || format_type(a.atttypid, a.atttypmod), ', ' ORDER BY a.attnum) "
+                               "FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace "
+                               "JOIN pg_class c ON c.oid = t.typrelid AND c.relkind = 'c' "
+                               "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped "
+                               "WHERE n.nspname = '%1' AND t.typtype = 'c' GROUP BY t.typname ORDER BY t.typname")
+                    .arg(escSchema),
+                metaLimits(), cancel);
+            for (int i = 0; i < int(cr.rows.size()); ++i) {
+                const QString fields = firstCellText(cr, i, 1);
+                if (fields.isEmpty())
+                    continue;
+                CloneObjectDdl obj;
+                obj.kind = DatabaseCloneObjectKind::Type;
+                obj.name = firstCellText(cr, i, 0);
+                obj.ddl = QStringLiteral("CREATE TYPE %1 AS (%2);")
+                              .arg(qualifyObject(dstSchema, obj.name, kind), fields);
+                bundle.types.push_back(obj);
+            }
+        } catch (...) {
+        }
     }
 
-    // Sequences
+    // Sequences (preserve options from pg_sequences on PG 10+ with fallback)
     if (req.scope.includeSequences) {
+        QHash<QString, QString> seqDdlMap;
+        try {
+            const auto sdr = db.execute(
+                QStringLiteral("SELECT sequencename, increment_by, min_value, max_value, start_value, cache_size, cycle "
+                               "FROM pg_sequences WHERE schemaname = '%1' ORDER BY sequencename")
+                    .arg(escSchema),
+                metaLimits(), cancel);
+            for (int i = 0; i < int(sdr.rows.size()); ++i) {
+                const QString sname = firstCellText(sdr, i, 0);
+                const QString inc = firstCellText(sdr, i, 1);
+                const QString minV = firstCellText(sdr, i, 2);
+                const QString maxV = firstCellText(sdr, i, 3);
+                const QString startV = firstCellText(sdr, i, 4);
+                const QString cacheV = firstCellText(sdr, i, 5);
+                const bool cycle = sdr.rows[i].size() > 6 && sdr.rows[i][6].toBool();
+                QString ddl = QStringLiteral("CREATE SEQUENCE IF NOT EXISTS %1")
+                                  .arg(qualifyObject(dstSchema, sname, kind));
+                if (!inc.isEmpty())
+                    ddl += QStringLiteral(" INCREMENT BY %1").arg(inc);
+                if (!minV.isEmpty())
+                    ddl += QStringLiteral(" MINVALUE %1").arg(minV);
+                if (!maxV.isEmpty())
+                    ddl += QStringLiteral(" MAXVALUE %1").arg(maxV);
+                if (!startV.isEmpty())
+                    ddl += QStringLiteral(" START WITH %1").arg(startV);
+                if (!cacheV.isEmpty())
+                    ddl += QStringLiteral(" CACHE %1").arg(cacheV);
+                ddl += cycle ? QStringLiteral(" CYCLE;") : QStringLiteral(" NO CYCLE;");
+                seqDdlMap.insert(sname, ddl);
+            }
+        } catch (...) {
+        }
+
         try {
             const auto sr = db.execute(
                 QStringLiteral("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -312,8 +407,10 @@ void inspectPostgresBundle(Database &db, const DatabaseCloneRequest &req, CloneS
                 throwIfCancelled(cancel);
                 CloneSequenceInfo seq;
                 seq.name = firstCellText(sr, i, 0);
-                seq.createDdl = QStringLiteral("CREATE SEQUENCE IF NOT EXISTS %1;")
-                                    .arg(qualifyObject(dstSchema, seq.name, kind));
+                seq.createDdl = seqDdlMap.contains(seq.name)
+                    ? seqDdlMap.value(seq.name)
+                    : QStringLiteral("CREATE SEQUENCE IF NOT EXISTS %1;")
+                          .arg(qualifyObject(dstSchema, seq.name, kind));
                 try {
                     const auto vr = db.execute(
                         QStringLiteral("SELECT last_value, is_called FROM %1")
@@ -342,23 +439,42 @@ void inspectPostgresBundle(Database &db, const DatabaseCloneRequest &req, CloneS
     for (int i = 0; i < totalTables; ++i) {
         throwIfCancelled(cancel);
         const QString tname = firstCellText(tr, i, 0);
-        if (!shouldIncludeTable(req.scope, tname))
+        const bool included = !req.isSchemaScope
+            ? matchPgDatabaseTableFilter(req.scope, srcSchema, tname)
+            : shouldIncludeTable(req.scope, tname);
+        if (!included)
             continue;
         CloneTableInfo ti;
         ti.name = tname;
         ti.estimatedRows = firstCellInt(tr, i, 1, 0);
 
-        const auto cr = db.execute(
-            QStringLiteral("SELECT a.attname, format_type(a.atttypid, a.atttypmod), "
-                           "a.attnotnull, pg_get_expr(ad.adbin, ad.adrelid), a.attgenerated, a.attidentity "
-                           "FROM pg_attribute a "
-                           "JOIN pg_class c ON c.oid = a.attrelid "
-                           "JOIN pg_namespace n ON n.oid = c.relnamespace "
-                           "LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum "
-                           "WHERE n.nspname = '%1' AND c.relname = '%2' "
-                           "AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum")
-                .arg(escSchema, escapeSqlLiteral(tname)),
-            metaLimits(), cancel);
+        QueryResult cr;
+        try {
+            cr = db.execute(
+                QStringLiteral("SELECT a.attname, format_type(a.atttypid, a.atttypmod), "
+                               "a.attnotnull, pg_get_expr(ad.adbin, ad.adrelid), a.attgenerated, a.attidentity "
+                               "FROM pg_attribute a "
+                               "JOIN pg_class c ON c.oid = a.attrelid "
+                               "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                               "LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum "
+                               "WHERE n.nspname = '%1' AND c.relname = '%2' "
+                               "AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum")
+                    .arg(escSchema, escapeSqlLiteral(tname)),
+                metaLimits(), cancel);
+        } catch (...) {
+            // Fallback for PostgreSQL < 12 / OpenGauss / Redshift without attgenerated/attidentity.
+            cr = db.execute(
+                QStringLiteral("SELECT a.attname, format_type(a.atttypid, a.atttypmod), "
+                               "a.attnotnull, pg_get_expr(ad.adbin, ad.adrelid), ''::text, ''::text "
+                               "FROM pg_attribute a "
+                               "JOIN pg_class c ON c.oid = a.attrelid "
+                               "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                               "LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum "
+                               "WHERE n.nspname = '%1' AND c.relname = '%2' "
+                               "AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum")
+                    .arg(escSchema, escapeSqlLiteral(tname)),
+                metaLimits(), cancel);
+        }
         QStringList colDefs;
         for (int r = 0; r < int(cr.rows.size()); ++r) {
             const QString col = firstCellText(cr, r, 0);
@@ -385,7 +501,7 @@ void inspectPostgresBundle(Database &db, const DatabaseCloneRequest &req, CloneS
             colDefs.push_back(line);
         }
 
-        // Primary key & unique / check constraints (non-FK)
+        // Primary key & unique / check / FK constraints
         try {
             const auto pkr = db.execute(
                 QStringLiteral("SELECT con.conname, con.contype, pg_get_constraintdef(con.oid) "
@@ -400,10 +516,8 @@ void inspectPostgresBundle(Database &db, const DatabaseCloneRequest &req, CloneS
                 const QString conName = firstCellText(pkr, r, 0);
                 const QString conType = firstCellText(pkr, r, 1);
                 const QString conDef = firstCellText(pkr, r, 2);
-                if (conType == QLatin1String("f")) {
-                    colDefs.push_back(QStringLiteral("CONSTRAINT %1 %2").arg(quoteIdent(conName, kind), conDef));
-                } else if (conType == QLatin1String("p") || conType == QLatin1String("u") ||
-                           conType == QLatin1String("c")) {
+                if (conType == QLatin1String("f") || conType == QLatin1String("p") ||
+                    conType == QLatin1String("u") || conType == QLatin1String("c")) {
                     colDefs.push_back(QStringLiteral("CONSTRAINT %1 %2").arg(quoteIdent(conName, kind), conDef));
                 }
             }
@@ -502,6 +616,20 @@ void inspectPostgresBundle(Database &db, const DatabaseCloneRequest &req, CloneS
         }
     }
     Q_UNUSED(extractPgConstraintFkSql);
+}
+
+namespace {
+
+void inspectPostgresBundle(Database &db, const DatabaseCloneRequest &req, CloneSourceBundle &bundle,
+                           const Cancellation &cancel,
+                           const std::function<void(const QString &, int, int)> &onProgress) {
+    const QString srcSchema = req.sourceSchema.trimmed().isEmpty()
+        ? QStringLiteral("public")
+        : req.sourceSchema.trimmed();
+    const QString dstSchema = req.targetSchema.trimmed().isEmpty()
+        ? srcSchema
+        : req.targetSchema.trimmed();
+    inspectPostgresSchemaBundle(db, req, srcSchema, dstSchema, bundle, cancel, onProgress);
 }
 
 void inspectOracleOrDamengBundle(Database &db, const DatabaseCloneRequest &req, CloneSourceBundle &bundle,
@@ -965,6 +1093,8 @@ bool isTableExistsInTarget(Database &db,
                    fam == CloneFamily::SapHana || fam == CloneFamily::H2Family ||
                    fam == CloneFamily::AnsiSql || fam == CloneFamily::RemoteSqlite) {
             return isExtendedTableExistsInTarget(db, kind, scope, tableName, cancel);
+        } else if (fam == CloneFamily::Cql) {
+            return isCqlTableExistsInTarget(db, scope, tableName, cancel);
         } else {
             return false;
         }
@@ -1022,6 +1152,8 @@ bool queryScopeExistsOnDb(Database &db,
         r = db.execute(
             QStringLiteral("SELECT 1 FROM information_schema.schemata WHERE schema_name = '%1' LIMIT 1").arg(esc),
             ddlLimits(), cancel);
+    } else if (fam == CloneFamily::Cql) {
+        return queryCqlScopeExists(db, name, cancel);
     } else if (fam == CloneFamily::Db2 || fam == CloneFamily::SapHana ||
                fam == CloneFamily::H2Family || fam == CloneFamily::AnsiSql) {
         return queryExtendedScopeExists(db, kind, database, schema, isSchemaScope, cancel);
@@ -1050,6 +1182,22 @@ QStringList queryTablesOnDb(Database &db,
                 .arg(esc),
             metaLimits(), cancel);
     } else if (fam == CloneFamily::Postgres) {
+        if (!isSchemaScope && schema.trimmed().isEmpty()) {
+            r = db.execute(
+                QStringLiteral("SELECT n.nspname, c.relname "
+                               "FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+                               "WHERE n.nspname NOT LIKE 'pg_%' AND n.nspname <> 'information_schema' "
+                               "AND c.relkind IN ('r','p') "
+                               "ORDER BY CASE WHEN n.nspname = 'public' THEN 0 ELSE 1 END, n.nspname, c.relname"),
+                metaLimits(), cancel);
+            QStringList qualified;
+            qualified.reserve(int(r.rows.size()));
+            for (int i = 0; i < int(r.rows.size()); ++i) {
+                qualified.push_back(QStringLiteral("%1.%2")
+                                        .arg(firstCellText(r, i, 0), firstCellText(r, i, 1)));
+            }
+            return qualified;
+        }
         const QString s = schema.trimmed().isEmpty() ? QStringLiteral("public") : schema.trimmed();
         r = db.execute(
             QStringLiteral("SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
@@ -1088,6 +1236,8 @@ QStringList queryTablesOnDb(Database &db,
                fam == CloneFamily::SapHana || fam == CloneFamily::H2Family ||
                fam == CloneFamily::AnsiSql || fam == CloneFamily::RemoteSqlite) {
         return queryExtendedTables(db, kind, database, schema, isSchemaScope, cancel);
+    } else if (fam == CloneFamily::Cql) {
+        return queryCqlTables(db, scope, cancel);
     } else {
         return db.tables();
     }

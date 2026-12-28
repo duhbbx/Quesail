@@ -445,12 +445,8 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
     if (plan.strategy == DatabaseCloneStrategy::SameConnectionPgTemplate) {
         progress.setStage(1, 2, trText("尝试 PostgreSQL 物理模板克隆 %1").arg(dstScope),
                           0, 2, TaskUnit::Items, 0, TaskUnit::Rows, true);
-        ConnectionProfile adminProfile = request.source;
-        if (adminProfile.database.compare(srcScope, Qt::CaseInsensitive) == 0)
-            adminProfile.database = QStringLiteral("postgres");
-        adminProfile.advanced.initialSql.clear();
         try {
-            auto adminDb = connectDatabase(adminProfile);
+            auto adminDb = connectPgAdminDatabase(request.source, QStringList{srcScope, dstScope});
             const bool exists = queryScopeExistsOnDb(*adminDb, kind, dstScope, {}, false, task.cancel);
             if (exists && request.conflictPolicy == DatabaseCloneConflictPolicy::Abort) {
                 recordItem(report, DatabaseCloneObjectKind::DatabaseOrSchema, dstScope,
@@ -459,8 +455,7 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
                 return report;
             }
             if (exists && request.conflictPolicy == DatabaseCloneConflictPolicy::DropAndRecreate) {
-                adminDb->execute(QStringLiteral("DROP DATABASE IF EXISTS %1").arg(quoteIdent(dstScope, kind)),
-                                 execLimits(), task.cancel);
+                dropPostgresDatabaseIfExists(*adminDb, kind, dstScope, task.cancel);
             }
             QElapsedTimer t;
             t.start();
@@ -477,30 +472,26 @@ DatabaseCloneReport executeSameConnectionSqlClone(const DatabaseCloneRequest &re
             if (!isPgActiveSessionError(msg))
                 throw;
             report.fellBackFromPgTemplate = true;
-            report.fallbackNote = trText("源库存在活跃会话，已自动降级为逻辑直拷。");
+            report.fallbackNote = trText("源库存在活跃会话，已自动降级为多 Schema 逻辑直拷。");
             progress.setStage(1, 5, report.fallbackNote, 0, 1, TaskUnit::Items, 0, TaskUnit::Rows, true);
-            // Cross-database PG logical clone requires separate sessions on src and dst DBs.
+            // Fall back to full multi-schema logical clone across separate src/dst sessions.
             DatabaseCloneRequest fallbackReq = request;
             fallbackReq.sourceDatabase = srcScope;
             fallbackReq.targetDatabase = dstScope;
-            fallbackReq.sourceSchema = request.sourceSchema.trimmed().isEmpty() ? QStringLiteral("public") : request.sourceSchema;
-            fallbackReq.targetSchema = request.targetSchema.trimmed().isEmpty() ? QStringLiteral("public") : request.targetSchema;
-            fallbackReq.isSchemaScope = true;
+            fallbackReq.sourceSchema.clear();
+            fallbackReq.targetSchema.clear();
+            fallbackReq.isSchemaScope = false;
             fallbackReq.options.tryPgTemplateFirst = false;
-            DatabaseCloneReport sub = executeCrossConnectionStreamClone(fallbackReq, plan, task);
+            DatabaseCloneReport sub = executePostgresDatabaseClone(fallbackReq, plan, task);
             sub.fellBackFromPgTemplate = true;
             sub.fallbackNote = report.fallbackNote;
             return sub;
         }
     }
 
-    // For PG database-level without template, delegate to dual-session logical stream.
+    // For PG database-level without template, run full multi-schema logical clone.
     if (fam == CloneFamily::Postgres && !request.isSchemaScope) {
-        DatabaseCloneRequest dbStreamReq = request;
-        dbStreamReq.sourceSchema = request.sourceSchema.trimmed().isEmpty() ? QStringLiteral("public") : request.sourceSchema;
-        dbStreamReq.targetSchema = request.targetSchema.trimmed().isEmpty() ? QStringLiteral("public") : request.targetSchema;
-        dbStreamReq.isSchemaScope = true;
-        return executeCrossConnectionStreamClone(dbStreamReq, plan, task);
+        return executePostgresDatabaseClone(request, plan, task);
     }
 
     const int stageCount = (request.mode == DatabaseCloneMode::SchemaAndData) ? 5

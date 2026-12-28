@@ -2,9 +2,11 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "database_clone_detail_dialog.hpp"
 #include "database_copy_dialog.hpp"
+#include "quesail/node_actions.hpp"
 #include "task_origin_snapshots.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QFormLayout>
 #include <QJsonDocument>
 #include <QPushButton>
@@ -21,6 +23,8 @@ private slots:
     void copyDialogRoutingAndControls();
     void copyDialogUxAlignmentStaticHeightAndTableRename();
     void detailDialogAndSnapshotSecurity();
+    void copyDialogCqlKeyspaceUx();
+    void copyDialogPostgresDatabaseUx();
 };
 
 void DatabaseCloneUiTest::copyDialogRoutingAndControls() {
@@ -196,6 +200,164 @@ void DatabaseCloneUiTest::detailDialogAndSnapshotSecurity() {
 
     DatabaseCloneDetailDialog dlg(*roundTrip);
     QCOMPARE(dlg.objectName(), QStringLiteral("databaseCloneDetailDialog"));
+}
+
+void DatabaseCloneUiTest::copyDialogCqlKeyspaceUx() {
+    ConnectionProfile c1;
+    c1.id = QStringLiteral("c1");
+    c1.name = QStringLiteral("Cassandra Local");
+    c1.driver = DatabaseKind::Cassandra;
+
+    ConnectionProfile c2 = c1;
+    c2.id = QStringLiteral("c2");
+    c2.name = QStringLiteral("Scylla Cluster");
+    c2.driver = DatabaseKind::ScyllaDb;
+
+    ConnectionProfile m1;
+    m1.id = QStringLiteral("m1");
+    m1.name = QStringLiteral("MySQL");
+    m1.driver = DatabaseKind::MySQL;
+
+    CatalogNode node;
+    node.kind = QStringLiteral("schema");
+    node.name = QStringLiteral("demo_ks");
+    node.schema = QStringLiteral("demo_ks");
+
+    DatabaseCopyDialog dlg(QVector<ConnectionProfile>{c1, c2, m1}, QStringLiteral("c1"), node);
+    dlg.setTargetExistCheckEnabled(false);
+
+    QCOMPARE(dlg.windowTitle(), QStringLiteral("拷贝键空间"));
+    QCOMPARE(dlg.selectedTargetName(), QStringLiteral("demo_ks_copy"));
+    QCOMPARE(dlg.currentPlan().strategy, DatabaseCloneStrategy::SameConnectionNative);
+
+    auto *combo = dlg.findChild<QComboBox *>(QStringLiteral("copyTargetConnection"));
+    QVERIFY(combo != nullptr);
+    combo->setCurrentIndex(combo->findData(QStringLiteral("c2")));
+    QCOMPARE(dlg.currentPlan().strategy, DatabaseCloneStrategy::CrossConnectionNativeStream);
+    QVERIFY(dlg.currentPlan().canRunDirectClone);
+
+    combo->setCurrentIndex(combo->findData(QStringLiteral("m1")));
+    QCOMPARE(dlg.currentPlan().strategy, DatabaseCloneStrategy::FallbackCrossDialectMigration);
+    QVERIFY(!dlg.currentPlan().canRunDirectClone);
+
+    auto *form = dlg.findChild<QFormLayout *>(QStringLiteral("copyMainForm"));
+    QVERIFY(form != nullptr);
+    bool hasSrcLabel = false;
+    bool hasDstLabel = false;
+    for (int i = 0; i < form->rowCount(); ++i) {
+        if (auto *lbl = qobject_cast<QLabel *>(form->itemAt(i, QFormLayout::LabelRole)->widget())) {
+            if (lbl->text() == QStringLiteral("源键空间")) hasSrcLabel = true;
+            if (lbl->text() == QStringLiteral("目标键空间")) hasDstLabel = true;
+        }
+    }
+    QVERIFY(hasSrcLabel);
+    QVERIFY(hasDstLabel);
+
+    // Context-menu action exposure: user keyspaces include CopyDatabase; system keyspaces exclude it.
+    QVERIFY(nodeActions(QStringLiteral("schema"), true, DatabaseKind::Cassandra).contains(NodeAction::CopyDatabase));
+    QVERIFY(nodeActions(QStringLiteral("schema"), true, DatabaseKind::ScyllaDb).contains(NodeAction::CopyDatabase));
+    QVERIFY(scopedNodeActions(node, true, DatabaseKind::Cassandra).contains(NodeAction::CopyDatabase));
+    CatalogNode sysKs;
+    sysKs.kind = QStringLiteral("schema");
+    sysKs.schema = QStringLiteral("system");
+    sysKs.name = QStringLiteral("system");
+    QVERIFY(!scopedNodeActions(sysKs, true, DatabaseKind::Cassandra).contains(NodeAction::CopyDatabase));
+    sysKs.schema = QStringLiteral("system_schema");
+    sysKs.name = QStringLiteral("system_schema");
+    QVERIFY(!scopedNodeActions(sysKs, true, DatabaseKind::ScyllaDb).contains(NodeAction::CopyDatabase));
+}
+
+void DatabaseCloneUiTest::copyDialogPostgresDatabaseUx() {
+    // 1. Context menu exposure for PostgreSQL database nodes
+    CatalogNode appDb;
+    appDb.kind = QStringLiteral("database");
+    appDb.name = QStringLiteral("app_db");
+    appDb.database = QStringLiteral("app_db");
+    QVERIFY(nodeActions(appDb, false, DatabaseKind::PostgreSQL).contains(NodeAction::CopyDatabase));
+    QVERIFY(nodeActions(appDb, true, DatabaseKind::PostgreSQL).contains(NodeAction::CopyDatabase));
+
+    CatalogNode pgSysDb = appDb;
+    pgSysDb.name = QStringLiteral("postgres");
+    pgSysDb.database = QStringLiteral("postgres");
+    QVERIFY(nodeActions(pgSysDb, false, DatabaseKind::PostgreSQL).contains(NodeAction::CopyDatabase));
+
+    CatalogNode tpl0 = appDb;
+    tpl0.name = QStringLiteral("template0");
+    tpl0.database = QStringLiteral("template0");
+    QVERIFY(!nodeActions(tpl0, false, DatabaseKind::PostgreSQL).contains(NodeAction::CopyDatabase));
+
+    CatalogNode tpl1 = appDb;
+    tpl1.name = QStringLiteral("template1");
+    tpl1.database = QStringLiteral("template1");
+    QVERIFY(!nodeActions(tpl1, false, DatabaseKind::PostgreSQL).contains(NodeAction::CopyDatabase));
+
+    // 2. Dialog routing & labels for PostgreSQL database copy
+    ConnectionProfile pg1;
+    pg1.id = QStringLiteral("pg1");
+    pg1.name = QStringLiteral("PG Local");
+    pg1.driver = DatabaseKind::PostgreSQL;
+    pg1.database = QStringLiteral("postgres");
+
+    ConnectionProfile pg2 = pg1;
+    pg2.id = QStringLiteral("pg2");
+    pg2.name = QStringLiteral("PG Remote");
+
+    DatabaseCopyDialog dlg(QVector<ConnectionProfile>{pg1, pg2}, QStringLiteral("pg1"), appDb);
+    dlg.setTargetExistCheckEnabled(false);
+
+    QCOMPARE(dlg.windowTitle(), QStringLiteral("拷贝数据库"));
+    QCOMPARE(dlg.selectedTargetName(), QStringLiteral("app_db_copy"));
+    QCOMPARE(dlg.currentPlan().strategy, DatabaseCloneStrategy::SameConnectionPgTemplate);
+
+    auto *form = dlg.findChild<QFormLayout *>(QStringLiteral("copyMainForm"));
+    QVERIFY(form != nullptr);
+    bool hasSrcLabel = false;
+    bool hasDstLabel = false;
+    for (int i = 0; i < form->rowCount(); ++i) {
+        if (auto *lbl = qobject_cast<QLabel *>(form->itemAt(i, QFormLayout::LabelRole)->widget())) {
+            if (lbl->text() == QStringLiteral("源数据库")) hasSrcLabel = true;
+            if (lbl->text() == QStringLiteral("目标数据库")) hasDstLabel = true;
+        }
+    }
+    QVERIFY(hasSrcLabel);
+    QVERIFY(hasDstLabel);
+
+    auto *tplChk = dlg.findChild<QCheckBox *>(QStringLiteral("copyTryPgTemplate"));
+    QVERIFY(tplChk != nullptr);
+    QVERIFY(!tplChk->isHidden());
+    tplChk->setChecked(false);
+    QCOMPARE(dlg.currentPlan().strategy, DatabaseCloneStrategy::SameConnectionNative);
+    tplChk->setChecked(true);
+    QCOMPARE(dlg.currentPlan().strategy, DatabaseCloneStrategy::SameConnectionPgTemplate);
+
+    auto *combo = dlg.findChild<QComboBox *>(QStringLiteral("copyTargetConnection"));
+    QVERIFY(combo != nullptr);
+    combo->setCurrentIndex(combo->findData(QStringLiteral("pg2")));
+    QCOMPARE(dlg.currentPlan().strategy, DatabaseCloneStrategy::CrossConnectionNativeStream);
+    QVERIFY(tplChk->isHidden());
+
+    // 3. Multi-schema table entries populate cleanly and detect duplicate target names
+    dlg.setTableEntries(QStringList{QStringLiteral("public.users"), QStringLiteral("billing.invoices")});
+    auto *table = dlg.findChild<QTableWidget *>(QStringLiteral("copyTableMapping"));
+    QVERIFY(table != nullptr);
+    QCOMPARE(table->rowCount(), 2);
+    QCOMPARE(table->item(0, 0)->text(), QStringLiteral("public.users"));
+    QCOMPARE(table->item(1, 0)->text(), QStringLiteral("billing.invoices"));
+    table->item(1, 1)->setText(QStringLiteral("public.users"));
+    QTest::qWait(10);
+    QVERIFY(!dlg.currentPlan().valid);
+
+    // 4. CockroachDB database copy hides WITH TEMPLATE checkbox & uses SameConnectionNative
+    ConnectionProfile crdb;
+    crdb.id = QStringLiteral("crdb1");
+    crdb.name = QStringLiteral("Cockroach");
+    crdb.driver = DatabaseKind::CockroachDb;
+    DatabaseCopyDialog crdbDlg(QVector<ConnectionProfile>{crdb}, QStringLiteral("crdb1"), appDb);
+    crdbDlg.setTargetExistCheckEnabled(false);
+    QCOMPARE(crdbDlg.currentPlan().strategy, DatabaseCloneStrategy::SameConnectionNative);
+    auto *crdbTplChk = crdbDlg.findChild<QCheckBox *>(QStringLiteral("copyTryPgTemplate"));
+    QVERIFY(crdbTplChk != nullptr);
+    QVERIFY(crdbTplChk->isHidden());
 }
 
 QTEST_MAIN(DatabaseCloneUiTest)

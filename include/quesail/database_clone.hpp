@@ -159,6 +159,9 @@ struct SplitTableForeignKeysResult {
 };
 
 bool areSameCloneEngineFamily(DatabaseKind source, DatabaseKind target);
+bool supportsPostgresTemplateClone(DatabaseKind kind);
+QString selectPostgresAdminDatabase(const QString &configuredDatabase,
+                                    const QStringList &avoidDatabases);
 QString databaseCloneStrategyLabel(DatabaseCloneStrategy strategy);
 QString databaseCloneObjectKindLabel(DatabaseCloneObjectKind kind);
 QString databaseCloneItemStatusLabel(DatabaseCloneItemStatus status);
@@ -187,6 +190,14 @@ QString rewriteObjectDdlTableRenames(
     const QString &ddl,
     DatabaseKind kind,
     const QHash<QString, QString> &tableRenames);
+
+QString stripCqlTableIdOption(const QString &ddl);
+
+QString rewriteCqlKeyspaceCreateDdl(
+    const QString &ddl,
+    DatabaseKind kind,
+    const QString &sourceKeyspace,
+    const QString &targetKeyspace);
 
 QStringList orderViewsByReference(
     const QVector<QPair<QString, QString>> &viewNameAndDdl,

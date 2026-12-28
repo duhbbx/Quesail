@@ -4,6 +4,7 @@
 
 #include "quesail/catalog.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/namespace_design.hpp"
 #include "quesail/sql.hpp"
 
 #include <QElapsedTimer>
@@ -43,6 +44,8 @@ CloneFamily classifyCloneFamily(DatabaseKind kind) {
         return CloneFamily::DuckDb;
     if (kind == DatabaseKind::Access)
         return CloneFamily::AccessFile;
+    if (isCqlFamily(kind))
+        return CloneFamily::Cql;
     if (usesOracleSql(kind) || kind == DatabaseKind::YashanDb)
         return CloneFamily::Oracle;
     if (kind == DatabaseKind::Dameng)
@@ -120,6 +123,8 @@ sql::Dialect lexicalDialectFor(DatabaseKind kind) {
         return sql::Dialect::SapHana;
     case CloneFamily::H2Family:
         return sql::Dialect::H2;
+    case CloneFamily::Cql:
+        return sql::Dialect::Cassandra;
     case CloneFamily::AnsiSql:
         if (isTrinoFamily(kind))
             return sql::Dialect::Trino;
@@ -241,6 +246,8 @@ ConnectionProfile scopedProfile(const ConnectionProfile &base,
             p.database = database.trimmed();
         else if (isSchemaScope && !database.trimmed().isEmpty())
             p.database = database.trimmed();
+    } else if (fam == CloneFamily::Cql) {
+        p.database.clear();
     }
     Q_UNUSED(schema);
     p.advanced.initialSql.clear();
@@ -561,6 +568,42 @@ DatabaseClonePlan planDatabaseClone(const DatabaseCloneRequest &request) {
         return plan;
     }
 
+    const auto srcFam = clone_internal::classifyCloneFamily(request.source.driver);
+    if (srcFam == clone_internal::CloneFamily::Cql) {
+        if (request.source.http.enabled || request.target.http.enabled) {
+            plan.error = trText("HTTP 模式下暂不支持 CQL 键空间直拷。");
+            return plan;
+        }
+        if (isSystemKeyspace(srcScope)) {
+            plan.error = trText("不支持拷贝系统键空间。");
+            return plan;
+        }
+        if (isSystemKeyspace(dstScope)) {
+            plan.error = trText("不能将目标设为系统键空间。");
+            return plan;
+        }
+        const int maxLen = (request.target.driver == DatabaseKind::ScyllaDb ||
+                            request.source.driver == DatabaseKind::ScyllaDb) ? 192 : 48;
+        static const QRegularExpression kCqlIdent(QStringLiteral("\\A[A-Za-z0-9_]+\\z"));
+        if (dstScope.contains(QChar::Null) || dstScope.toUtf8().size() > maxLen ||
+            !kCqlIdent.match(dstScope).hasMatch()) {
+            plan.error = trText("目标键空间名称无效（仅支持字母、数字与下划线，且不超过长度限制）。");
+            return plan;
+        }
+    }
+
+    if (srcFam == clone_internal::CloneFamily::Postgres && !request.isSchemaScope) {
+        if (srcScope.compare(QStringLiteral("template0"), Qt::CaseInsensitive) == 0) {
+            plan.error = trText("不支持拷贝 PostgreSQL 系统模板库 template0。");
+            return plan;
+        }
+        if (dstScope.compare(QStringLiteral("template0"), Qt::CaseInsensitive) == 0 ||
+            dstScope.compare(QStringLiteral("template1"), Qt::CaseInsensitive) == 0) {
+            plan.error = trText("不能将目标设为 PostgreSQL 系统模板库。");
+            return plan;
+        }
+    }
+
     // Validate custom table rename mappings (no blank/NUL, no duplicate targets).
     if (!request.scope.tableRenames.isEmpty()) {
         QSet<QString> seenTargets;
@@ -638,14 +681,23 @@ DatabaseClonePlan planDatabaseClone(const DatabaseCloneRequest &request) {
     }
 
     if (plan.sameConnection) {
-        if (fam == clone_internal::CloneFamily::Postgres && !request.isSchemaScope &&
+        if (fam == clone_internal::CloneFamily::Cql) {
+            plan.strategy = DatabaseCloneStrategy::SameConnectionNative;
+            plan.strategyLabel = databaseCloneStrategyLabel(plan.strategy);
+            plan.strategyDetail = trText("在同一集群内通过 CQL 原生 DDL 与分页 JSON 流拷贝键空间结构与数据。");
+        } else if (fam == clone_internal::CloneFamily::Postgres && !request.isSchemaScope &&
+            supportsPostgresTemplateClone(request.source.driver) &&
             request.options.tryPgTemplateFirst &&
             request.mode == DatabaseCloneMode::SchemaAndData &&
             request.conflictPolicy != DatabaseCloneConflictPolicy::Merge &&
             request.scope.isFullScope()) {
             plan.strategy = DatabaseCloneStrategy::SameConnectionPgTemplate;
             plan.strategyLabel = databaseCloneStrategyLabel(plan.strategy);
-            plan.strategyDetail = trText("优先尝试 CREATE DATABASE ... WITH TEMPLATE 物理克隆；若源库有活跃会话，将自动无缝降级为逻辑直拷。");
+            plan.strategyDetail = trText("优先尝试 CREATE DATABASE ... WITH TEMPLATE 物理克隆；若源库有活跃会话，将自动无缝降级为多 Schema 逻辑直拷。");
+        } else if (fam == clone_internal::CloneFamily::Postgres && !request.isSchemaScope) {
+            plan.strategy = DatabaseCloneStrategy::SameConnectionNative;
+            plan.strategyLabel = databaseCloneStrategyLabel(plan.strategy);
+            plan.strategyDetail = trText("在同一 PostgreSQL 实例内执行多 Schema 原生逻辑拷贝（包含类型、序列、表、数据、外键、视图、函数与触发器）。");
         } else {
             plan.strategy = DatabaseCloneStrategy::SameConnectionNative;
             plan.strategyLabel = databaseCloneStrategyLabel(plan.strategy);
@@ -656,7 +708,11 @@ DatabaseClonePlan planDatabaseClone(const DatabaseCloneRequest &request) {
 
     plan.strategy = DatabaseCloneStrategy::CrossConnectionNativeStream;
     plan.strategyLabel = databaseCloneStrategyLabel(plan.strategy);
-    plan.strategyDetail = trText("跳过跨库 IR 转换，使用有界内存管道流式传输原生 DDL 与批量数据（支持 SSH 隧道）。");
+    plan.strategyDetail = (fam == clone_internal::CloneFamily::Cql)
+        ? trText("跨集群原生 CQL 流式拷贝：复制键空间、UDT、表、索引、物化视图、函数/聚合与分页数据（支持 SSH 隧道）。")
+        : (fam == clone_internal::CloneFamily::Postgres && !request.isSchemaScope)
+            ? trText("跨连接多 Schema 流式拷贝：自动在维护库创建目标数据库，并完整复制全部用户 Schema 的对象与数据（支持 SSH 隧道）。")
+            : trText("跳过跨库 IR 转换，使用有界内存管道流式传输原生 DDL 与批量数据（支持 SSH 隧道）。");
     return plan;
 }
 
@@ -1142,6 +1198,11 @@ bool checkTargetScopeExists(const ConnectionProfile &target,
             !isSchemaScope) {
             return QFileInfo::exists(database.trimmed());
         }
+        if (clone_internal::classifyCloneFamily(target.driver) == clone_internal::CloneFamily::Postgres &&
+            !isSchemaScope) {
+            auto db = clone_internal::connectPgAdminDatabase(target, QStringList{database.trimmed()});
+            return clone_internal::queryScopeExistsOnDb(*db, target.driver, database, schema, false, cancel);
+        }
         const auto scoped = clone_internal::scopedProfile(target, database, schema, isSchemaScope);
         auto db = connectDatabase(scoped);
         return clone_internal::queryScopeExistsOnDb(*db, target.driver, database, schema, isSchemaScope, cancel);
@@ -1196,7 +1257,9 @@ DatabaseCloneReport executeDatabaseClone(const DatabaseCloneRequest &request,
 
     report.strategyUsed = plan.strategy;
     try {
-        if (plan.sameConnection || plan.strategy == DatabaseCloneStrategy::LocalFileBackup) {
+        if (clone_internal::classifyCloneFamily(request.source.driver) == clone_internal::CloneFamily::Cql) {
+            report = clone_internal::executeCqlKeyspaceClone(request, plan, task);
+        } else if (plan.sameConnection || plan.strategy == DatabaseCloneStrategy::LocalFileBackup) {
             report = clone_internal::executeSameConnectionClone(request, plan, task);
         } else {
             report = clone_internal::executeCrossConnectionStreamClone(request, plan, task);

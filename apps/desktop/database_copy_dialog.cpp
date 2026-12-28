@@ -51,9 +51,17 @@ DatabaseCopyDialog::DatabaseCopyDialog(const QVector<ConnectionProfile> &profile
       sourceProfileId_(sourceProfileId),
       sourceNode_(sourceNode),
       isSchemaScope_(sourceNode.kind == QLatin1String("schema")),
-      sourceScopeName_(sourceNode.schema.trimmed().isEmpty() ? sourceNode.database.trimmed() : sourceNode.schema.trimmed()) {
+      isCqlKeyspace_(isSchemaScope_ && [&] {
+          for (const auto &p : profiles) {
+              if (p.id == sourceProfileId) return isCqlFamily(p.driver);
+          }
+          return false;
+      }()),
+      sourceScopeName_(isSchemaScope_
+          ? (sourceNode.schema.trimmed().isEmpty() ? sourceNode.database.trimmed() : sourceNode.schema.trimmed())
+          : (sourceNode.database.trimmed().isEmpty() ? sourceNode.schema.trimmed() : sourceNode.database.trimmed())) {
     setObjectName(QStringLiteral("databaseCopyDialog"));
-    setWindowTitle(isSchemaScope_ ? trText("拷贝 Schema") : trText("拷贝数据库"));
+    setWindowTitle(isCqlKeyspace_ ? trText("拷贝键空间") : (isSchemaScope_ ? trText("拷贝 Schema") : trText("拷贝数据库")));
     resize(620, 560);
 
     existDebounce_.setSingleShot(true);
@@ -133,7 +141,7 @@ void DatabaseCopyDialog::buildUi() {
     applyRelativeFont(sourceLabel_, 0, true);
     srcRowLayout->addWidget(srcIcon);
     srcRowLayout->addWidget(sourceLabel_, 1);
-    form->addRow(isSchemaScope_ ? trText("源 Schema") : trText("源数据库"), srcRowWidget);
+    form->addRow(isCqlKeyspace_ ? trText("源键空间") : (isSchemaScope_ ? trText("源 Schema") : trText("源数据库")), srcRowWidget);
 
     targetConnSelect_ = new Select(this);
     targetConnSelect_->setObjectName(QStringLiteral("copyTargetConnection"));
@@ -163,7 +171,7 @@ void DatabaseCopyDialog::buildUi() {
     applyRelativeFont(targetStatusLabel_, -1, false);
     nameLayout->addWidget(targetNameInput_);
     nameLayout->addWidget(targetStatusLabel_);
-    form->addRow(isSchemaScope_ ? trText("目标 Schema") : trText("目标数据库"), nameWrap);
+    form->addRow(isCqlKeyspace_ ? trText("目标键空间") : (isSchemaScope_ ? trText("目标 Schema") : trText("目标数据库")), nameWrap);
 
     // Keep conflict policy row always visible so toggling modes never causes layout height jumps.
     conflictRow_ = new QWidget(this);
@@ -265,15 +273,15 @@ void DatabaseCopyDialog::buildUi() {
     auto *checksRow = new QHBoxLayout;
     chkTables_ = new CheckBox(trText("表"), scopePanel_);
     chkTables_->setChecked(true);
-    chkViews_ = new CheckBox(trText("视图"), scopePanel_);
+    chkViews_ = new CheckBox(isCqlKeyspace_ ? trText("物化视图") : trText("视图"), scopePanel_);
     chkViews_->setChecked(true);
-    chkRoutines_ = new CheckBox(trText("函数/过程"), scopePanel_);
+    chkRoutines_ = new CheckBox(isCqlKeyspace_ ? trText("函数 / 聚合") : trText("函数/过程"), scopePanel_);
     chkRoutines_->setChecked(true);
     chkTriggers_ = new CheckBox(trText("触发器"), scopePanel_);
     chkTriggers_->setChecked(true);
     chkEvents_ = new CheckBox(trText("事件"), scopePanel_);
     chkEvents_->setChecked(true);
-    chkSequences_ = new CheckBox(trText("序列/类型"), scopePanel_);
+    chkSequences_ = new CheckBox(isCqlKeyspace_ ? trText("自定义类型") : trText("序列/类型"), scopePanel_);
     chkSequences_->setChecked(true);
     checksRow->addWidget(chkTables_);
     checksRow->addWidget(chkViews_);
@@ -282,6 +290,8 @@ void DatabaseCopyDialog::buildUi() {
     checksRow->addWidget(chkEvents_);
     checksRow->addWidget(chkSequences_);
     checksRow->addStretch();
+    if (isCqlKeyspace_)
+        chkEvents_->setVisible(false);
     scopeLayout->addLayout(checksRow);
 
     for (auto *cb : {chkTables_, chkViews_, chkRoutines_, chkTriggers_, chkEvents_, chkSequences_}) {
@@ -373,6 +383,7 @@ void DatabaseCopyDialog::buildUi() {
     chkContinueOnError_ = new CheckBox(trText("遇错继续执行并记录失败明细"), advPanel_);
     chkContinueOnError_->setChecked(false);
     chkTryPgTemplate_ = new CheckBox(trText("PostgreSQL 优先尝试 WITH TEMPLATE 物理克隆"), advPanel_);
+    chkTryPgTemplate_->setObjectName(QStringLiteral("copyTryPgTemplate"));
     chkTryPgTemplate_->setChecked(true);
     connect(chkTryPgTemplate_, &QCheckBox::toggled, this, [this] { updatePlanBanner(); });
 
@@ -541,7 +552,7 @@ DatabaseCloneRequest DatabaseCopyDialog::buildCurrentRequest() const {
             if (dstTbl.isEmpty() || dstTbl.compare(srcName, Qt::CaseInsensitive) != 0)
                 req.scope.tableRenames.insert(srcName, dstTbl);
         }
-        if (int(selected.size()) < tableMappingWidget_->rowCount())
+        if (int(selected.size()) < tableMappingWidget_->rowCount() || !req.scope.tableRenames.isEmpty())
             req.scope.tableFilter = selected;
     }
 
@@ -601,11 +612,15 @@ void DatabaseCopyDialog::updatePlanBanner() {
     const bool isProd = (req.target.environment == ConnectionEnvironment::Production);
     prodWarningCard_->setVisible(isProd && currentPlan_.canRunDirectClone);
 
-    const bool isPg = usesPostgresCompatibleSql(req.source.driver) || isDistributedPostgres(req.source.driver);
+    const bool supportsPgTpl = supportsPostgresTemplateClone(req.source.driver);
+    if (chkStripDefiner_)
+        chkStripDefiner_->setVisible(!isCqlKeyspace_);
+    if (chkSyncSequences_)
+        chkSyncSequences_->setVisible(!isCqlKeyspace_);
     if (chkTryPgTemplate_)
-        chkTryPgTemplate_->setVisible(isPg && !isSchemaScope_ && currentPlan_.sameConnection);
+        chkTryPgTemplate_->setVisible(supportsPgTpl && !isSchemaScope_ && currentPlan_.sameConnection);
     if (concurrencyLabel_ && concurrencySpin_) {
-        const bool showConc = !currentPlan_.sameConnection && currentPlan_.canRunDirectClone;
+        const bool showConc = !isCqlKeyspace_ && !currentPlan_.sameConnection && currentPlan_.canRunDirectClone;
         concurrencyLabel_->setVisible(showConc);
         concurrencySpin_->setVisible(showConc);
     }
