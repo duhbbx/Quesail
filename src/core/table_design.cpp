@@ -1,5 +1,6 @@
 #include "quesail/batch_object_rename.hpp"
 #include "quesail/table_partition_ddl.hpp"
+#include "quesail/table_ddl_comments.hpp"
 #include "quesail/intersystems.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/materialize.hpp"
@@ -677,6 +678,7 @@ TableDefinition readTableDefinition(Database& db,const ConnectionProfile& p,cons
     }
     if (usesVerifiedJdbcBaseTables(p.driver)) {
         auto table=readJdbcTable(db,node,cancel,node.kind=="table",true);
+        enrichVerifiedJdbcTableComments(db,p.driver,table,cancel);
         if (node.kind=="table") {
             table.node.key=verifiedJdbcTableIdentity(db,p.driver,node,cancel);
             table.node.tableProperties["verifiedJdbcWritable"]=!table.node.key.isEmpty();
@@ -1387,7 +1389,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
                 fail("Spark 表设计支持 Delta 的 CHECK 约束。");
         }
     }
-    if((usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) && !hasJdbcTableObjects(k) && (before.objects!=after.objects || before.comment!=after.comment))
+    if((usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) && !hasJdbcTableObjects(k) && (before.objects!=after.objects || (k!=K::Oscar && before.comment!=after.comment)))
         fail("此 JDBC 驱动的表设计支持字段和主键。其他表对象请用 SQL 修改。");
     if (!before.exists) {
         TableDefinition empty; QStringList creation = buildPreCreateTablePartitionSql(p, after); creation << createTableSql(p, after) << buildPostCreateTablePartitionSql(p, after);
@@ -1713,7 +1715,7 @@ QStringList tableChangeSql(const ConnectionProfile& p,const TableDefinition& raw
         const bool changed = !sameProperties(old, properties);
         if(!renamed && !changed)continue;
         auto withoutComment=properties;withoutComment.comment=old.comment;
-        if((usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) && !hasJdbcTableObjects(k) && old.comment!=now->comment)fail("请通过 SQL 修改字段注释");
+        if((usesJdbcCatalog(k) || usesVerifiedJdbcBaseTables(k)) && !hasJdbcTableObjects(k) && k!=K::Oscar && old.comment!=now->comment)fail("请通过 SQL 修改字段注释");
         if(!renamed && sameProperties(old,withoutComment) && !mysql(k) && k!=K::Snowflake && k!=K::DatabricksSql && !usesHiveFieldDdl(k))continue;
         if(!old.protectedReason.isEmpty())fail(old.protectedReason);
         auto column=tableDdlIdentifier(now->name,k);

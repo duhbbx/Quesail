@@ -240,6 +240,23 @@ void readDb2TableDetails(Database& db, TableDefinition& table, const Cancellatio
     if (properties.rows.size() != 1) fail("未读取到 Db2 表属性");
     table.comment = properties.rows[0][0].toString();
     table.tablespace = properties.rows[0][1].toString();
+    if (std::any_of(table.columns.cbegin(), table.columns.cend(),
+                    [](const auto& col) { return col.comment.isEmpty(); })) {
+        try {
+            const auto colComments = read(db, "SELECT COLNAME,REMARKS FROM SYSCAT.COLUMNS" + where +
+                " AND REMARKS IS NOT NULL", cancel);
+            QHash<QString, QString> byCol;
+            for (const auto& row : colComments.rows) {
+                const QString colName = row.value(0).toString();
+                const QString value = row.value(1).toString();
+                if (!colName.isEmpty() && !value.isEmpty()) byCol.insert(colName, value);
+            }
+            for (auto& col : table.columns)
+                if (col.comment.isEmpty() && byCol.contains(col.name)) col.comment = byCol.value(col.name);
+        } catch (const std::exception&) {
+            if (cancel && cancel->load()) throw;
+        }
+    }
     const auto& storage = properties.rows.front();
     table.node.tableProperties["db2PartitionedTable"] = storage.value(3).toString()=="T" && table.tablespace.isEmpty();
     const auto compression = storage.value(5).toString().trimmed();

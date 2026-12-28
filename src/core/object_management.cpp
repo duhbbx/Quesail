@@ -66,6 +66,7 @@
 #include "quesail/impala_catalog.hpp"
 #include "dolt_catalog.hpp"
 #include "quesail/source_design.hpp"
+#include "quesail/table_ddl_comments.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/manticore.hpp"
 #include "quesail/access.hpp"
@@ -813,35 +814,24 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
                 details.warning = quesail::trText(QStringLiteral("未能读取服务器原始 DDL：%1")).arg(QString::fromUtf8(error.what()));
             }
         }
-        if (details.sql.isEmpty()) details.sql = definition.rawSql;
+        if (details.sql.isEmpty()) details.sql = appendMissingTableCommentDdl(definition.rawSql, profile, definition);
         if (details.sql.isEmpty()) {
             if (profile.driver == K::Firebird &&
                 definition.node.tableProperties.value("firebirdRelationType", -1).toInt() != 0) {
                 details.warning = "此表使用特殊存储，完整定义可使用 Firebird 原生工具读取。";
-                if (!timescalePartition.isEmpty() && !details.sql.isEmpty()) {
-                    if (!details.sql.trimmed().endsWith(';')) details.sql += ';';
-                    details.sql += "\n\n" + timescalePartition.join(";\n") + ';';
-                }
                 return;
             }
             try {
-                if (profile.driver == K::Dameng) {
-                    auto syntax = profile;
-                    syntax.readOnly = false;
-                    QStringList parts{createTableSql(syntax, definition)};
-                    for (const auto& stmt : tableObjectCreates(syntax, {}, definition))
-                        if (!stmt.trimmed().isEmpty()) parts << stmt.trimmed();
-                    for (const auto& stmt : tablePropertySql(syntax, {}, definition))
-                        if (!stmt.trimmed().isEmpty()) parts << stmt.trimmed();
-                    details.sql = parts.join(QStringLiteral(";\n\n"));
-                } else {
-                    details.sql = createTableSql(profile, definition);
-                }
+                details.sql = composeTableStructureDdl(profile, definition, !details.incompleteDefinition);
                 add(fields, "SQL 来源", quesail::trText(QStringLiteral("根据目录中的表结构生成")));
             } catch (const std::exception& error) {
                 if (profile.driver != K::Firebird || cancel->load()) throw;
                 details.warning = quesail::trText(QStringLiteral("此表包含需由 Firebird 原生工具导出的定义。%1")).arg(QString::fromUtf8(error.what()));
             }
+        }
+        if (!timescalePartition.isEmpty() && !details.sql.isEmpty()) {
+            if (!details.sql.trimmed().endsWith(';')) details.sql += ';';
+            details.sql += "\n\n" + timescalePartition.join(";\n") + ';';
         }
         return;
     }

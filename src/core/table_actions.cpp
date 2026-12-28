@@ -31,6 +31,7 @@
 #include "postgres_catalog_names.hpp"
 #include "quesail/view_design.hpp"
 #include "quesail/table_actions.hpp"
+#include "quesail/table_ddl_comments.hpp"
 #include "quesail/table_copy_diagnostics.hpp"
 #include "quesail/sqlserver_dependency_drop.hpp"
 #include "quesail/object_management.hpp"
@@ -577,20 +578,16 @@ QStringList definition(Database& db,const ConnectionProfile& p,const CatalogNode
             syntax.readOnly = false;
             statements << tableObjectCreates(syntax, {}, base);
         }
-        if (!base.comment.isEmpty()) statements << "COMMENT ON TABLE " + tableQualifiedName(p, base.node) +
-            " IS " + literal(base.comment, p.driver);
-        for (const auto& column : base.columns) {
-            if (!column.comment.isEmpty())
-                statements << "COMMENT ON COLUMN " + tableQualifiedName(p, base.node) + "." +
-                    quoteIdentifier(column.name, p.driver) + " IS " + literal(column.comment, p.driver);
-        }
+        statements << tableCommentStatements(p, base);
         return statements;
     }
     if(usesOracleSql(p.driver) && destination.isEmpty()){
         QueryLimits limits;limits.maxCellBytes=1024*1024;
         auto r=checked(db,"SELECT DBMS_METADATA.GET_DDL('TABLE',"+literal(node.object,p.driver)+", "+literal(node.schema,p.driver)+") FROM dual",cancel,limits);if(r.rows.isEmpty())fail("未读取到 Oracle 建表定义");QStringList statements{r.rows[0][0].toString().trimmed()};
-        r=checked(db,"SELECT DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) FROM all_indexes i WHERE i.table_owner="+literal(node.schema,p.driver)+" AND i.table_name="+literal(node.object,p.driver)+" AND NOT EXISTS (SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner AND c.index_name=i.index_name)",cancel,limits);for(auto row:r.rows)statements<<row[0].toString().trimmed();return statements;
+        r=checked(db,"SELECT DBMS_METADATA.GET_DDL('INDEX',i.index_name,i.owner) FROM all_indexes i WHERE i.table_owner="+literal(node.schema,p.driver)+" AND i.table_name="+literal(node.object,p.driver)+" AND NOT EXISTS (SELECT 1 FROM all_constraints c WHERE c.index_owner=i.owner AND c.index_name=i.index_name)",cancel,limits);for(auto row:r.rows)statements<<row[0].toString().trimmed();appendOracleTableCommentStatements(db,p,node,statements,cancel);return statements;
     }
+    if ((usesVerifiedJdbcBaseTables(p.driver) || p.driver == K::Firebird) && destination.isEmpty())
+        return composeTableStructureStatements(p, readTableDefinition(db, p, node, cancel, true));
     // A field-only reconstruction could silently omit constraints, defaults or
     // indexes. Until a complete serializer exists, do not export such a script.
     fail("此引擎的完整结构脚本尚未接通；可使用设计表和数据 CSV 导出。");
@@ -909,7 +906,7 @@ bool supportsTableAction(K k,A a) {
         a==A::CopyStructure || a==A::CopyData || a==A::Analyze || a==A::TablePrivileges || a==A::GrantPrivileges ||
         a==A::GenerateData || a==A::ReverseModel;
     if (usesVerifiedJdbcBaseTables(k)) return a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv ||
-        a==A::CountRows || a==A::Dictionary;
+        a==A::CountRows || a==A::Dictionary || a==A::ExportSql;
     if (usesInformixObjectCatalog(k)) return a==A::DeleteRows || a==A::ExportCsv || a==A::ImportCsv ||
         a==A::CountRows || a==A::Dictionary;
     if(k==K::KwDb) return a!=A::Check && a!=A::Repair && a!=A::Optimize && a!=A::BuildBI && a!=A::Truncate;

@@ -3,8 +3,10 @@
 #include "quesail/database_tools.hpp"
 #include "quesail/view_design.hpp"
 #include "jdbc_catalog.hpp"
+#include <QHash>
 #include <QJsonArray>
 #include <QRegularExpression>
+#include <algorithm>
 #include <stdexcept>
 
 namespace quesail {
@@ -226,6 +228,74 @@ QString oscarMaterializedViewRefreshSql(const ConnectionProfile& profile, const 
         fail("请选择可刷新的神通物化视图。");
     auto name=viewQualifiedName(profile,node);
     return R"(CALL "PUBLIC"."DBMS_MVIEW"."REFRESH"(')"+name.replace("'","''")+"', 'C')";
+}
+
+void enrichOscarTableComments(Database& db, TableDefinition& table, const Cancellation& cancel) {
+    if (table.node.schema.isEmpty() || table.node.object.isEmpty())
+        return;
+    const QVector<QVariant> args{table.node.schema, table.node.object};
+    const auto needsColumnComments = [&] {
+        return std::any_of(table.columns.cbegin(), table.columns.cend(),
+                           [](const auto& col) { return col.comment.isEmpty(); });
+    };
+    const auto readTableComment = [&](const QString& sql) {
+        if (!table.comment.isEmpty())
+            return;
+        try {
+            const auto res = db.executeBound(sql, args, {2, 262144, 65536}, cancel);
+            if (cancel && cancel->load())
+                fail("操作已停止");
+            if (complete(res) && !res.rows.isEmpty()) {
+                const QString value = res.rows.front().value(0).toString();
+                if (!value.isEmpty())
+                    table.comment = value;
+            }
+        } catch (const std::exception&) {
+            if (cancel && cancel->load())
+                throw;
+        }
+    };
+    const auto readColumnComments = [&](const QString& sql) {
+        if (!needsColumnComments())
+            return;
+        try {
+            const auto res = db.executeBound(sql, args, {2048, 4 * 1024 * 1024, 65536}, cancel);
+            if (cancel && cancel->load())
+                fail("操作已停止");
+            if (complete(res)) {
+                QHash<QString, QString> byColumn;
+                for (const auto& row : res.rows) {
+                    const QString colName = row.value(0).toString();
+                    const QString value = row.value(1).toString();
+                    if (!colName.isEmpty() && !value.isEmpty())
+                        byColumn.insert(colName, value);
+                }
+                for (auto& col : table.columns) {
+                    if (col.comment.isEmpty() && byColumn.contains(col.name))
+                        col.comment = byColumn.value(col.name);
+                }
+            }
+        } catch (const std::exception&) {
+            if (cancel && cancel->load())
+                throw;
+        }
+    };
+
+    readTableComment(
+        QStringLiteral("SELECT D.DESCRIPTION FROM INFO_SCHEM.V_SYS_CLASS C "
+                       "JOIN INFO_SCHEM.V_SYS_NAMESPACE N ON N.OID=C.RELNAMESPACE "
+                       "JOIN INFO_SCHEM.V_SYS_DESCRIPTION D ON D.OBJOID=C.OID AND D.CLASSOID=1259 AND D.OBJSUBID=0 "
+                       "WHERE N.NSPNAME=? AND C.RELNAME=?"));
+    readColumnComments(
+        QStringLiteral("SELECT A.ATTNAME, D.DESCRIPTION FROM INFO_SCHEM.V_SYS_CLASS C "
+                       "JOIN INFO_SCHEM.V_SYS_NAMESPACE N ON N.OID=C.RELNAMESPACE "
+                       "JOIN INFO_SCHEM.V_SYS_ATTRIBUTE A ON A.ATTRELID=C.OID AND A.ATTNUM>0 AND NOT A.ATTISDROPPED "
+                       "JOIN INFO_SCHEM.V_SYS_DESCRIPTION D ON D.OBJOID=C.OID AND D.CLASSOID=1259 AND D.OBJSUBID=A.ATTNUM "
+                       "WHERE N.NSPNAME=? AND C.RELNAME=?"));
+
+    // Fallback to Oracle-compatible dictionary views when V_SYS_DESCRIPTION is unavailable or empty.
+    readTableComment(QStringLiteral("SELECT COMMENTS FROM ALL_TAB_COMMENTS WHERE OWNER=? AND TABLE_NAME=?"));
+    readColumnComments(QStringLiteral("SELECT COLUMN_NAME, COMMENTS FROM ALL_COL_COMMENTS WHERE OWNER=? AND TABLE_NAME=?"));
 }
 
 }

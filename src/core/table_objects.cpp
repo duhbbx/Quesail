@@ -1,4 +1,5 @@
 #include "table_design_internal.hpp"
+#include "quesail/table_ddl_comments.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/partition_spec.hpp"
 #include "quesail/i18n.hpp"
@@ -1094,7 +1095,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
     if (k==K::DatabricksSql && before.exists && before.comment!=after.comment)
         out<<"COMMENT ON TABLE "+table+" IS "+databricksLiteral(after.comment);
     if (k==K::Snowflake && before.exists && before.comment!=after.comment) out<<"COMMENT ON TABLE "+table+" IS "+snowflakeLiteral(after.comment);
-    if((quesail::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || k==K::SapHana || hasJdbcTableObjects(k)) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
+    if(supportsStandaloneCommentOnDdl(k) && before.comment!=after.comment)out<<"COMMENT ON TABLE "+table+" IS "+lit(after.comment,k);
     if (before.exists && before.tablespace != after.tablespace) {
         if (k==K::TimescaleDb && before.node.tableProperties.value("timescaleAttachedSpaces").toStringList().size()>1)
             fail("该超表关联多个表空间，请先调整附加表空间或按分块迁移。");
@@ -1114,7 +1115,7 @@ QStringList tablePropertySql(const ConnectionProfile& p,const TableDefinition& b
                  isOceanBase(k) ? " TABLESPACE " : " SET TABLESPACE ") + space;
         }
     }
-    for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(quesail::usesNativePostgres(k) || usesOracleSql(k) || usesSchemaOnlyJdbc(k) || k==K::DuckDb || k==K::Firebird || k==K::SapHana || hasJdbcTableObjects(k))out<<"COMMENT ON COLUMN "+table+"."+tableDdlIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
+    for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});auto comment=old==before.columns.end()?QString{}:old->comment;if(comment==c.comment)continue;if(supportsStandaloneCommentOnDdl(k))out<<"COMMENT ON COLUMN "+table+"."+tableDdlIdentifier(c.name,k)+" IS "+lit(c.comment,k);}
     if(k==K::SQLServer){auto property=[&](QString old,QString value,QString column){if(old==value)return;auto prefix="EXEC sys."+QString(old.isEmpty()?"sp_addextendedproperty":"sp_updateextendedproperty")+" @name=N'MS_Description', @value="+lit(value,k)+", @level0type=N'SCHEMA', @level0name="+lit(after.node.schema,k)+", @level1type=N'TABLE', @level1name="+lit(after.node.object,k);if(!column.isEmpty())prefix+=", @level2type=N'COLUMN', @level2name="+lit(column,k);out<<prefix;};property(before.comment,after.comment,{});for(const auto& c:after.columns){auto old=std::find_if(before.columns.begin(),before.columns.end(),[&](const auto& a){return a.name==c.originalName;});property(old==before.columns.end()?QString{}:old->comment,c.comment,c.name);}}
     return out;
 }

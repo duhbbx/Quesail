@@ -102,6 +102,23 @@ TableDefinition readHanaTable(Database& db,const ConnectionProfile& profile,cons
     const auto info=read(db,"SELECT TABLE_TYPE,COMMENTS FROM SYS.TABLES WHERE SCHEMA_NAME=? AND TABLE_NAME=?",bindings,cancel);
     table.engine=info.rows.value(0).value(0).toString();
     table.comment=info.rows.value(0).value(1).toString();
+    if (std::any_of(table.columns.cbegin(), table.columns.cend(),
+                    [](const auto& col) { return col.comment.isEmpty(); })) {
+        try {
+            const auto colComments = read(db, "SELECT COLUMN_NAME,COMMENTS FROM SYS.TABLE_COLUMNS "
+                "WHERE SCHEMA_NAME=? AND TABLE_NAME=? AND COMMENTS IS NOT NULL", bindings, cancel);
+            QHash<QString, QString> byCol;
+            for (const auto& row : colComments.rows) {
+                const QString colName = row.value(0).toString();
+                const QString value = row.value(1).toString();
+                if (!colName.isEmpty() && !value.isEmpty()) byCol.insert(colName, value);
+            }
+            for (auto& col : table.columns)
+                if (col.comment.isEmpty() && byCol.contains(col.name)) col.comment = byCol.value(col.name);
+        } catch (const std::exception&) {
+            if (cancel && cancel->load()) throw;
+        }
+    }
     const auto constraints=read(db,"SELECT CONSTRAINT_NAME,COLUMN_NAME,IS_PRIMARY_KEY,IS_UNIQUE_KEY,CHECK_CONDITION "
                                    "FROM SYS.CONSTRAINTS WHERE SCHEMA_NAME=? AND TABLE_NAME=? ORDER BY CONSTRAINT_NAME,POSITION",
                                    bindings,cancel);

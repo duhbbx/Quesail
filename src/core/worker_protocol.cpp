@@ -3,7 +3,6 @@
 #include "worker_protocol_ext.hpp"
 #include "worker_sql_outline.hpp"
 #include "worker_table_child_batch_rpc.hpp"
-
 #include "quesail/cancellation.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
@@ -34,6 +33,7 @@
 #include "quesail/statement_templates.hpp"
 #include "quesail/table_actions.hpp"
 #include "quesail/table_design.hpp"
+#include "quesail/table_ddl_comments.hpp"
 #include "quesail/version.hpp"
 
 #include <QCryptographicHash>
@@ -3837,7 +3837,7 @@ QJsonObject WorkerRpcServer::Impl::handleTableDetail(const QJsonValue &id,
                                       QStringLiteral("request cancelled"));
         }
         if (def.exists)
-            ddl = createTableSql(profile, def);
+            ddl = composeTableStructureDdl(profile, def);
     } catch (const std::exception &ex) {
         if (cancel && cancel->load()) {
             lease.invalidate();
@@ -4187,7 +4187,7 @@ QJsonObject WorkerRpcServer::Impl::handleObjectSource(const QJsonValue &id,
                                           static_cast<int>(WorkerRpcErrorCode::Cancelled),
                                           QStringLiteral("request cancelled"));
             }
-            const QString ddl = def.exists ? createTableSql(profile, def) : QString{};
+            const QString ddl = def.exists ? composeTableStructureDdl(profile, def) : QString{};
             return makeRpcSuccessObject(
                 id,
                 QJsonObject{
