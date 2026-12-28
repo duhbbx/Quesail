@@ -301,6 +301,9 @@ LintRuleRegistry::LintRuleRegistry() {
       {"lint.select_without_where_or_limit", "QSQL084", "SELECT without WHERE or row limit",
        "Opt-in hint for top-level SELECT queries reading tables without WHERE, HAVING, or LIMIT/TOP/FETCH.",
        LintCategory::Performance, LintSeverity::Off, false},
+      {"lint.unused_cte_or_subquery_column", "QSQL085", "Unused CTE or subquery output column",
+       "Highlight output columns defined in a CTE or derived subquery that are never referenced by outer queries.",
+       LintCategory::Maintainability, LintSeverity::Hint, true},
   };
 }
 

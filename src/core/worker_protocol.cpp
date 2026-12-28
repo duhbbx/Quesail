@@ -3,6 +3,7 @@
 #include "worker_protocol_ext.hpp"
 #include "worker_sql_outline.hpp"
 #include "worker_table_child_batch_rpc.hpp"
+#include "worker_diagnose_unused.hpp"
 #include "quesail/cancellation.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
@@ -35,7 +36,6 @@
 #include "quesail/table_design.hpp"
 #include "quesail/table_ddl_comments.hpp"
 #include "quesail/version.hpp"
-
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
@@ -2420,7 +2420,6 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
         return *mig;
     return makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::MethodNotFound), QStringLiteral("method not found: %1").arg(method));
 }
-
 QJsonObject WorkerRpcServer::Impl::handlePing(const QJsonValue &id) {
     return makeRpcSuccessObject(
         id,
@@ -4449,7 +4448,7 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id,
             options.limits.tokens = 40000;
             options.limits.nodes = 20000;
             options.limits.nesting = 64;
-            options.limits.diagnostics = 20;
+            options.limits.diagnostics = 20; options.unreferencedOutputLimit = 256;
             options.shouldStop = [deadline] {
                 return std::chrono::steady_clock::now() >= deadline;
             };
@@ -4586,6 +4585,7 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id,
                         appendDiagnostic(diag, span.begin);
                     }
                 }
+                if (result && result->syntaxValid) detail::appendWorkerUnreferencedOutputs(*result, span.begin, lineIndex, diagnosticsJson);
             }
         } catch (const std::exception &ex) {
             stmtState = QStringLiteral("not_covered");

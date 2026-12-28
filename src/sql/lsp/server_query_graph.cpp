@@ -85,4 +85,13 @@ compiler::SqlOutline resolveLspDocumentOutline(
   return outline;
 }
 
+compiler::LanguageOptions withLspUnreferencedLimit(compiler::LanguageOptions opts) {
+  if (opts.unreferencedOutputLimit == 0) opts.unreferencedOutputLimit = 256;
+  return opts;
+}
+
+bool isLspUnnecessaryDiagnostic(const compiler::Diagnostic &d) {
+  return d.ruleId == "lint.unused_cte_or_subquery_column" || d.ruleId == "lint.unused_cte";
+}
+
 } // namespace quesail::sql::lsp::detail

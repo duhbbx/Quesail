@@ -270,6 +270,13 @@ body,
   border-radius: 2px;
 }
 
+.qs-cm-diag-unnecessary-mark {
+  color: var(--qs-textMuted, #8c959f) !important;
+  opacity: 0.65;
+  text-decoration: dotted underline var(--qs-textMuted, #8c959f);
+  text-underline-offset: 3px;
+}
+
 /* Workbench SplitPane resizers (1px hairline inside 5px hit target) */
 .qs-split-resizer {
   flex-shrink: 0;

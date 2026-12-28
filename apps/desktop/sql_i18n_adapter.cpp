@@ -257,6 +257,8 @@ QString localizeSqlLintMessage(const QString &ruleId, const QString &rawMessage)
        "ALTER TABLE 添加 NOT NULL 列时未指定默认值或自增/生成表达式，非空表执行可能失败。"},
       {QStringLiteral("lint.select_without_where_or_limit"),
        "顶层 SELECT 缺少 WHERE / HAVING 或行数量限制，可能返回全表数据。"},
+      {QStringLiteral("lint.unused_cte_or_subquery_column"),
+       "CTE 或子查询中定义的该字段未在外部查询中使用，可移除以简化查询。"},
   };
   if (const auto it = kRuleMessages.constFind(ruleId.trimmed()); it != kRuleMessages.constEnd())
     return quesail::trText(QString::fromUtf8(it.value()));
@@ -289,6 +291,8 @@ QString localizeSqlQuickFixTitle(const QString &fixId, const QString &rawTitle) 
     return quesail::trText(QStringLiteral("将字符集 utf8 替换为 utf8mb4"));
   if (id == QLatin1String("fix.add_index_concurrently"))
     return quesail::trText(QStringLiteral("补充 CONCURRENTLY 避免阻塞写入"));
+  if (id == QLatin1String("fix.remove_unused_output_column"))
+    return quesail::trText(QStringLiteral("移除未使用的输出字段"));
   if (id == QLatin1String("fix.cross_join_to_inner_join"))
     return quesail::trText(QStringLiteral("将 CROSS JOIN 改为 INNER JOIN"));
   if (id == QLatin1String("fix.left_join_to_inner_join"))

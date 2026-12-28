@@ -71,6 +71,12 @@ int main() {
   CAPI_CHECK(fwResp.find("lint.fullwidth_punctuation") != std::string::npos);
   CAPI_CHECK(fwResp.find("fix.replace_fullwidth_punctuation") != std::string::npos);
 
+  const std::string unusedResp = takeString(quesail_sql_lint(
+      R"({"dialect":"postgresql","sql":"WITH c AS (SELECT id, unused_col FROM users) SELECT id FROM c"})"));
+  CAPI_CHECK(unusedResp.find("lint.unused_cte_or_subquery_column") != std::string::npos);
+  CAPI_CHECK(unusedResp.find("\"unnecessary\":true") != std::string::npos);
+  CAPI_CHECK(unusedResp.find("\"tags\":[1]") != std::string::npos);
+
   // 4. complete
   const std::string cmpResp = takeString(quesail_sql_complete(
       R"({"dialect":"postgresql","sql":"SELECT o. FROM orders o","offset":9,"catalog":{"tables":[{"name":"orders","columns":[{"name":"order_id","type":"int"},{"name":"total_amt","type":"decimal"}]}]}})"));

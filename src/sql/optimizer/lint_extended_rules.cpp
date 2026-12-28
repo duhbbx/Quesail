@@ -418,6 +418,147 @@ void checkRandomOrderByExpr(const ModelStatement &stmt,
   }
 }
 
+bool hasCommentBetween(const std::vector<Token> &tokens, std::size_t a, std::size_t b) {
+  for (const auto &tk : tokens) {
+    if (tk.range.begin >= b) break;
+    if (tk.kind == TokenKind::Comment && tk.range.begin >= a) return true;
+  }
+  return false;
+}
+
+SourceRange projectionFullRange(const ModelStatement &q, std::size_t idx) {
+  if (idx >= q.projections.size()) return {};
+  const auto &p = q.projections[idx];
+  if (p.expression >= q.expressions.size()) return {};
+  SourceRange r = q.expressions[p.expression].origin;
+  if (p.aliasOrigin.begin < p.aliasOrigin.end) {
+    r.begin = std::min(r.begin, p.aliasOrigin.begin);
+    r.end = std::max(r.end, p.aliasOrigin.end);
+  }
+  return r;
+}
+
+std::optional<TextEdit> computeCommaRemovalEdit(const std::vector<Token> &tokens,
+                                                SourceRange prevRange,
+                                                SourceRange curRange,
+                                                SourceRange nextRange,
+                                                bool hasPrev,
+                                                bool hasNext) {
+  if (hasNext && nextRange.begin >= curRange.end) {
+    std::optional<SourceRange> comma;
+    for (const auto &tk : tokens) {
+      if (tk.kind == TokenKind::Comment || tk.kind == TokenKind::End) continue;
+      if (tk.range.begin < curRange.end) continue;
+      if (tk.range.begin >= nextRange.begin) break;
+      if (symIs(tk, ",")) {
+        comma = tk.range;
+        break;
+      }
+    }
+    if (!comma) return std::nullopt;
+    if (!hasCommentBetween(tokens, curRange.end, nextRange.begin)) {
+      return TextEdit{SourceRange{curRange.begin, nextRange.begin}, ""};
+    }
+    return TextEdit{SourceRange{curRange.begin, comma->end}, ""};
+  }
+  if (hasPrev && curRange.begin >= prevRange.end) {
+    std::optional<SourceRange> comma;
+    for (const auto &tk : tokens) {
+      if (tk.kind == TokenKind::Comment || tk.kind == TokenKind::End) continue;
+      if (tk.range.begin < prevRange.end) continue;
+      if (tk.range.begin >= curRange.begin) break;
+      if (symIs(tk, ",")) comma = tk.range;
+    }
+    if (!comma) return std::nullopt;
+    if (!hasCommentBetween(tokens, prevRange.end, curRange.begin)) {
+      return TextEdit{SourceRange{prevRange.end, curRange.end}, ""};
+    }
+    return TextEdit{SourceRange{comma->begin, curRange.end}, ""};
+  }
+  return std::nullopt;
+}
+
+std::optional<TextEdit> computeCteHeaderRemovalEdit(const std::vector<Token> &tokens,
+                                                    SourceRange headerRange) {
+  std::vector<Token> code;
+  code.reserve(tokens.size());
+  std::size_t hit = tokens.size();
+  for (const auto &tk : tokens) {
+    if (tk.kind == TokenKind::Comment || tk.kind == TokenKind::End) continue;
+    if (tk.range.begin == headerRange.begin && tk.range.end == headerRange.end) {
+      hit = code.size();
+    }
+    code.push_back(tk);
+  }
+  if (hit >= code.size()) return std::nullopt;
+  if (hit + 2 < code.size() && symIs(code[hit + 1], ",")) {
+    const auto &nextTok = code[hit + 2];
+    if (nextTok.kind == TokenKind::Word || nextTok.kind == TokenKind::Identifier) {
+      if (!hasCommentBetween(tokens, headerRange.end, nextTok.range.begin)) {
+        return TextEdit{SourceRange{headerRange.begin, nextTok.range.begin}, ""};
+      }
+      return TextEdit{SourceRange{headerRange.begin, code[hit + 1].range.end}, ""};
+    }
+  }
+  if (hit >= 2 && symIs(code[hit - 1], ",")) {
+    const auto &prevTok = code[hit - 2];
+    if (prevTok.kind == TokenKind::Word || prevTok.kind == TokenKind::Identifier) {
+      if (!hasCommentBetween(tokens, prevTok.range.end, headerRange.begin)) {
+        return TextEdit{SourceRange{prevTok.range.end, headerRange.end}, ""};
+      }
+      return TextEdit{SourceRange{code[hit - 1].range.begin, headerRange.end}, ""};
+    }
+  }
+  return std::nullopt;
+}
+
+void collectUnusedOutputLintDiagnostics(const std::string &source,
+                                        const Compilation &compilation,
+                                        const std::function<void(compiler::Diagnostic)> &emit,
+                                        const std::function<bool(const std::string &)> &allow) {
+  if (!allow("lint.unused_cte_or_subquery_column") || compilation.unreferencedOutputs.empty()) {
+    return;
+  }
+  for (const auto &entry : compilation.unreferencedOutputs) {
+    if (!validRange(source, entry.range)) continue;
+    Diagnostic d{DiagnosticCode::InvalidQueryShape, entry.range,
+                 "CTE or subquery output column is never referenced by the outer query",
+                 {}, {}, DiagnosticSeverity::Hint, "lint.unused_cte_or_subquery_column"};
+    if (entry.producer >= 1 && entry.producer <= compilation.model.queries.size()) {
+      const auto &q = compilation.model.queries[entry.producer - 1];
+      if (q.projections.size() >= 2 && entry.ordinal < q.projections.size()) {
+        const bool hasPrev = entry.ordinal > 0;
+        const bool hasNext = entry.ordinal + 1 < q.projections.size();
+        const SourceRange prevR = hasPrev ? projectionFullRange(q, entry.ordinal - 1) : SourceRange{};
+        const SourceRange nextR = hasNext ? projectionFullRange(q, entry.ordinal + 1) : SourceRange{};
+        const auto bodyEdit = computeCommaRemovalEdit(
+            compilation.tokens, prevR, entry.range, nextR, hasPrev, hasNext);
+        if (bodyEdit) {
+          std::vector<TextEdit> edits;
+          bool headerOk = true;
+          const bool hasHeader = validRange(source, entry.declaredName) &&
+                                 (entry.declaredName.end <= entry.range.begin ||
+                                  entry.range.end <= entry.declaredName.begin);
+          if (hasHeader) {
+            const auto hdrEdit = computeCteHeaderRemovalEdit(compilation.tokens, entry.declaredName);
+            if (hdrEdit) edits.push_back(*hdrEdit);
+            else headerOk = false;
+          }
+          if (headerOk) {
+            edits.push_back(*bodyEdit);
+            d.quickFixes.push_back(QuickFix{
+                "fix.remove_unused_output_column",
+                "Remove unused output column",
+                true,
+                std::move(edits)});
+          }
+        }
+      }
+    }
+    emit(std::move(d));
+  }
+}
+
 } // namespace
 
 void collectExtendedDdlTokenDiagnostics(
@@ -463,6 +604,8 @@ void collectExtendedLintDiagnostics(
   const bool isOracleOrDameng = spec.isFamily(compiler::DialectFamily::Oracle);
   const bool checkQsql084 = allow("lint.select_without_where_or_limit") &&
                             isRuleExplicitlyEnabled(options, "lint.select_without_where_or_limit", "QSQL084");
+
+  collectUnusedOutputLintDiagnostics(source, compilation, emit, allow);
 
   for (const auto &stmt : compilation.model.queries) {
     // QSQL057: lint.implicit_alias_missing_comma

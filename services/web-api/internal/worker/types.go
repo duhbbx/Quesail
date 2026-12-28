@@ -744,13 +744,14 @@ type DiagnoseSQLParams struct {
 
 // SQLDiagnostic describes one lexical/syntax diagnostic item.
 type SQLDiagnostic struct {
-	Severity  string `json:"severity"`
-	Line      int    `json:"line"`
-	Column    int    `json:"column"`
-	EndLine   int    `json:"endLine"`
-	EndColumn int    `json:"endColumn"`
-	Message   string `json:"message"`
-	Code      string `json:"code"`
+	Severity    string `json:"severity"`
+	Line        int    `json:"line"`
+	Column      int    `json:"column"`
+	EndLine     int    `json:"endLine"`
+	EndColumn   int    `json:"endColumn"`
+	Message     string `json:"message"`
+	Code        string `json:"code"`
+	Unnecessary bool   `json:"unnecessary,omitempty"`
 }
 
 // SQLStatementSummary summarizes one parsed SQL statement.

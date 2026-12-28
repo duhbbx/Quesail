@@ -541,8 +541,8 @@ int main() {
     {
       const auto &reg = o::LintRuleRegistry::instance();
       const auto allRules = reg.allRules();
-      check(allRules.size() == 84,
-            "LintRuleRegistry must register 84 rules (QSQL001-QSQL084), got: " +
+      check(allRules.size() == 85,
+            "LintRuleRegistry must register 85 rules (QSQL001-QSQL085), got: " +
                 std::to_string(allRules.size()));
       check(reg.findRule("QSQL056") && reg.findRule("lint.missing_statement_semicolon"),
             "Registry must expose QSQL056 / lint.missing_statement_semicolon");
@@ -550,7 +550,7 @@ int main() {
         const std::string qcode = "QSQL0" + std::to_string(code);
         check(reg.findRule(qcode).has_value(), "Registry must expose " + qcode);
       }
-      for (int code = 79; code <= 84; ++code) {
+      for (int code = 79; code <= 85; ++code) {
         const std::string qcode = "QSQL0" + std::to_string(code);
         check(reg.findRule(qcode).has_value(), "Registry must expose " + qcode);
       }
@@ -998,7 +998,7 @@ int main() {
     extern void runExtendedLintRuleTests();
     runExtendedLintRuleTests();
 
-    std::cout << "PASS SQL static lint engine (84 rules + custom JSON/YAML DSL + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
+    std::cout << "PASS SQL static lint engine (85 rules + custom JSON/YAML DSL + procedural CFG, RexSimplify Quick-Fixes, lineage, suppression)\n";
     return 0;
   } catch (const std::exception &e) {
     std::cerr << "FAIL lint test: " << e.what() << '\n';

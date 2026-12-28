@@ -181,6 +181,12 @@ json::Value serializeDiagnostic(const compiler::SourceBuffer &src,
   rng.set("begin", d.range.begin);
   rng.set("end", d.range.end);
   obj.set("range", std::move(rng));
+  if (d.ruleId == "lint.unused_cte_or_subquery_column" || d.ruleId == "lint.unused_cte") {
+    obj.set("unnecessary", true);
+    json::Value tags = json::Value::array();
+    tags.push(1);
+    obj.set("tags", std::move(tags));
+  }
   json::Value fixes = json::Value::array();
   for (const auto &qf : d.quickFixes) {
     json::Value fo = json::Value::object();
@@ -238,6 +244,7 @@ std::string handleParseCst(const json::Value &req) {
   std::string err;
   if (!loadCommonContext(req, ctx, err)) return makeErrorJson(err);
 
+  if (ctx.lang.unreferencedOutputLimit == 0) ctx.lang.unreferencedOutputLimit = 256;
   const auto comp = compiler::compile(
       ctx.dialect, ctx.sql, ctx.lang, ctx.hasCatalog ? &ctx.catalog : nullptr, ctx.names, "<capi>");
   const auto cstRes = cst::parseSqlCst(ctx.dialect, ctx.sql, ctx.lang);
@@ -446,6 +453,7 @@ std::string handleLint(const json::Value &req) {
     }
   }
 
+  if (ctx.lang.unreferencedOutputLimit == 0) ctx.lang.unreferencedOutputLimit = 256;
   const auto comp = compiler::compile(
       ctx.dialect, ctx.sql, ctx.lang, ctx.hasCatalog ? &ctx.catalog : nullptr, ctx.names, "<capi>");
   std::vector<compiler::Diagnostic> allDiags;
@@ -834,6 +842,7 @@ std::string handleOptimize(const json::Value &req) {
   std::string err;
   if (!loadCommonContext(req, ctx, err)) return makeErrorJson(err);
 
+  if (ctx.lang.unreferencedOutputLimit == 0) ctx.lang.unreferencedOutputLimit = 256;
   const auto comp = compiler::compile(
       ctx.dialect, ctx.sql, ctx.lang, ctx.hasCatalog ? &ctx.catalog : nullptr, ctx.names, "<capi>");
   if (!comp || !comp->ok()) {
@@ -906,7 +915,8 @@ std::string handleExplainFeedback(const json::Value &req) {
 
   std::optional<optimizer::OptimizationResult> beforeRes;
   if (!ctx.sql.empty()) {
-    const auto comp = compiler::compile(
+    if (ctx.lang.unreferencedOutputLimit == 0) ctx.lang.unreferencedOutputLimit = 256;
+  const auto comp = compiler::compile(
         ctx.dialect, ctx.sql, ctx.lang, ctx.hasCatalog ? &ctx.catalog : nullptr, ctx.names, "<capi>");
     if (comp && comp->ok()) {
       beforeRes = optimizer::optimize(comp->model, ctx.hasStats ? &ctx.stats : nullptr, {});

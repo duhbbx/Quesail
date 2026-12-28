@@ -1609,7 +1609,7 @@ export interface SqlDiagnosticItem {
   endColumn?: number;
   severity: 'error' | 'warning' | 'info';
   code?: string;
-  message: string;
+  message: string; unnecessary?: boolean;
 }
 
 export interface DiagnoseSqlResponse {

@@ -47,6 +47,16 @@ const SEVERITY_RANK: Record<SqlDiagnosticItem['severity'], number> = {
   info: 1
 };
 
+function isUnnecessaryDiagnostic(item: SqlDiagnosticItem): boolean {
+  return Boolean(
+    item.unnecessary ||
+      item.code === 'QSQL085' ||
+      item.code === 'lint.unused_cte_or_subquery_column' ||
+      item.code === 'QSQL013' ||
+      item.code === 'lint.unused_cte'
+  );
+}
+
 export function buildDiagnosticsDecorations(doc: EditorState['doc'], items: SqlDiagnosticItem[]): DecorationSet {
   if (!items || items.length === 0 || doc.lines === 0) return Decoration.none;
   const perLine = new Map<number, SqlDiagnosticItem['severity']>();
@@ -55,11 +65,14 @@ export function buildDiagnosticsDecorations(doc: EditorState['doc'], items: SqlD
   for (const item of items) {
     const startLineNum = Math.max(1, Math.min(item.line || 1, doc.lines));
     const endLineNum = Math.max(startLineNum, Math.min(item.endLine || startLineNum, doc.lines));
-    const existing = perLine.get(startLineNum);
-    if (!existing || SEVERITY_RANK[item.severity] > SEVERITY_RANK[existing]) {
-      perLine.set(startLineNum, item.severity);
+    const unnecessary = isUnnecessaryDiagnostic(item);
+    if (!unnecessary) {
+      const existing = perLine.get(startLineNum);
+      if (!existing || SEVERITY_RANK[item.severity] > SEVERITY_RANK[existing]) {
+        perLine.set(startLineNum, item.severity);
+      }
     }
-    if (item.column && item.column >= 1 && (item.severity === 'error' || item.severity === 'warning')) {
+    if (item.column && item.column >= 1 && (unnecessary || item.severity === 'error' || item.severity === 'warning')) {
       const startLine = doc.line(startLineNum);
       const endLine = doc.line(endLineNum);
       const startPos = Math.min(startLine.from + item.column - 1, startLine.to);
@@ -69,7 +82,11 @@ export function buildDiagnosticsDecorations(doc: EditorState['doc'], items: SqlD
         endPos = Math.min(startLine.to, startPos + 1);
       }
       if (endPos > startPos) {
-        const cls = item.severity === 'error' ? 'qs-cm-diag-error-mark' : 'qs-cm-diag-warning-mark';
+        const cls = unnecessary
+          ? 'qs-cm-diag-unnecessary-mark'
+          : item.severity === 'error'
+          ? 'qs-cm-diag-error-mark'
+          : 'qs-cm-diag-warning-mark';
         decoEntries.push({
           from: startPos,
           to: endPos,

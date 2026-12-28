@@ -392,4 +392,78 @@ void runExtendedLintRuleTests() {
                    "lint.select_without_where_or_limit") == nullptr,
           "QSQL084 must not fire when LIMIT is present");
   }
+
+  // QSQL085: lint.unused_cte_or_subquery_column + fix.remove_unused_output_column
+  {
+    auto runUnusedLint = [&](c::Dialect d, const std::string &sql, bool withCatalog = true) {
+      const c::CatalogSnapshot *snapshot = withCatalog ? &cat : nullptr;
+      c::LanguageOptions lo;
+      lo.unreferencedOutputLimit = 64;
+      c::NameResolutionContext dCtx{"app", "public", d};
+      const auto comp = c::compile(d, sql, lo, snapshot, dCtx);
+      check(comp && comp->syntaxValid, "QSQL085 query failed to parse: " + sql);
+      return o::lintSql(d, sql, *comp, snapshot, dCtx, {});
+    };
+
+    // 1. CTE unused trailing column
+    {
+      const std::string sql = "WITH c AS (SELECT id, name FROM users) SELECT id FROM c";
+      const auto diags = runUnusedLint(c::Dialect::PostgreSQL, sql);
+      const auto *d = findRule(diags, "lint.unused_cte_or_subquery_column");
+      check(d != nullptr && d->severity == c::DiagnosticSeverity::Hint,
+            "QSQL085 must emit Hint for unused CTE output column");
+      const auto *qf = findFix(*d, "fix.remove_unused_output_column");
+      check(qf != nullptr, "QSQL085 must offer fix.remove_unused_output_column");
+      const std::string fixed = applyEdits(sql, qf->edits);
+      check(fixed == "WITH c AS (SELECT id FROM users) SELECT id FROM c",
+            "QSQL085 CTE fix mismatch: " + fixed);
+      check(findRule(runUnusedLint(c::Dialect::PostgreSQL, fixed),
+                     "lint.unused_cte_or_subquery_column") == nullptr,
+            "QSQL085 must clear after removing unused CTE column");
+    }
+
+    // 2. Derived subquery unused leading column
+    {
+      const std::string sql = "SELECT sub.name FROM (SELECT id, name FROM users) sub";
+      const auto diags = runUnusedLint(c::Dialect::PostgreSQL, sql);
+      const auto *d = findRule(diags, "lint.unused_cte_or_subquery_column");
+      check(d != nullptr, "QSQL085 must flag unused derived subquery column");
+      const auto *qf = findFix(*d, "fix.remove_unused_output_column");
+      check(qf != nullptr, "QSQL085 subquery must offer fix.remove_unused_output_column");
+      const std::string fixed = applyEdits(sql, qf->edits);
+      check(fixed == "SELECT sub.name FROM (SELECT name FROM users) sub",
+            "QSQL085 subquery fix mismatch: " + fixed);
+    }
+
+    // 3. CTE with explicit header column list removes BOTH header and body column
+    {
+      const std::string sql = "WITH c(uid, uname) AS (SELECT id, name FROM users) SELECT uid FROM c";
+      const auto diags = runUnusedLint(c::Dialect::PostgreSQL, sql);
+      const auto *d = findRule(diags, "lint.unused_cte_or_subquery_column");
+      check(d != nullptr, "QSQL085 must flag unused column in CTE with explicit header");
+      const auto *qf = findFix(*d, "fix.remove_unused_output_column");
+      check(qf != nullptr, "QSQL085 CTE header must offer fix.remove_unused_output_column");
+      const std::string fixed = applyEdits(sql, qf->edits);
+      check(fixed == "WITH c(uid) AS (SELECT id FROM users) SELECT uid FROM c",
+            "QSQL085 CTE header fix mismatch: " + fixed);
+    }
+
+    // 4. Works with missing table / no catalog when syntaxValid
+    {
+      const std::string sql = "WITH c AS (SELECT id, unused_col FROM missing_tbl) SELECT id FROM c";
+      const auto diags = runUnusedLint(c::Dialect::PostgreSQL, sql, false);
+      check(findRule(diags, "lint.unused_cte_or_subquery_column") != nullptr,
+            "QSQL085 must fire without catalog when syntaxValid");
+    }
+
+    // 5. Never offers removal QuickFix when only 1 output column exists
+    {
+      const std::string sql = "WITH c AS (SELECT id FROM users) SELECT COUNT(*) FROM c";
+      const auto diags = runUnusedLint(c::Dialect::PostgreSQL, sql);
+      const auto *d = findRule(diags, "lint.unused_cte_or_subquery_column");
+      check(d != nullptr, "QSQL085 should still highlight single unused output column");
+      check(findFix(*d, "fix.remove_unused_output_column") == nullptr,
+            "QSQL085 must not offer removal QuickFix for the only output column");
+    }
+  }
 }

@@ -111,7 +111,9 @@ quesail::sql::optimizer::CachedScriptContextAnalysis analyzeEditorScriptWithGrap
     active->setCatalogSnapshot(catalogVersion, catalog, names);
   }
   if (!cancel && !uri.empty()) cancel = active->beginEpoch(uri);
-  return active->analyzeScriptContext(uri, source, dialect, options, catalog,
+  auto effectiveOpts = options;
+  if (effectiveOpts.unreferencedOutputLimit == 0) effectiveOpts.unreferencedOutputLimit = 256;
+  return active->analyzeScriptContext(uri, source, dialect, effectiveOpts, catalog,
                                       catalogVersion, names, lintOpts, procedural,
                                       runScriptContext, computeQuickFixes, std::move(cancel));
 }

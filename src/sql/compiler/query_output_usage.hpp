@@ -77,7 +77,8 @@ class QueryOutputUsage {
     if (set.kind != SetKind::Union || !set.all || set.recursive || query.limitBy ||
         query.ext().fabricWarehouseOrderAll || query.ext().googleSqlValueTable) return;
     for (const auto &order : query.orderBy)
-      if (!query.expressions.at(order.expression).outputColumn) return;
+      if (!order.expression || order.expression >= query.expressions.size() ||
+          !query.expressions.at(order.expression).outputColumn) return;
     for (auto child : {set.left, set.right}) {
       if (child <= query.id || child > c.model.queries.size()) continue;
       const auto &arm = c.model.queries[child - 1];
@@ -146,8 +147,24 @@ public:
     }
   }
 
+  bool canAnalyzeOutputs() const {
+    if (!enabled() || !c.syntaxValid) return false;
+    for (const auto &d : c.diagnostics) {
+      if (d.code != DiagnosticCode::UnknownTable &&
+          d.code != DiagnosticCode::UnknownColumn &&
+          d.code != DiagnosticCode::AmbiguousColumn &&
+          d.code != DiagnosticCode::UnknownRoutine &&
+          d.code != DiagnosticCode::UnknownParameter &&
+          d.code != DiagnosticCode::RoutineArgumentCount &&
+          d.code != DiagnosticCode::RoutineArgumentName) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   void finish() {
-    if (!enabled() || !c.ok()) return;
+    if (!canAnalyzeOutputs()) return;
     // Ordinary scripts with unrelated top-level statements need no second
     // walk of their expression arenas.
     if (reads.empty() && std::none_of(c.model.queries.begin(), c.model.queries.end(), [](const auto &q) {
@@ -160,6 +177,7 @@ public:
       bool all = q.kind != StatementKind::Select;
       for (const auto &p : q.projections) {
         if (!step()) return;
+        if (p.expression >= q.expressions.size()) { all = true; break; }
         const auto &item = q.expressions.at(p.expression);
         // COUNT(*) reads cardinality, not every projected value. Qualified
         // stars are recorded in bindName at the frame where they resolved.
@@ -231,12 +249,14 @@ public:
       // don't prove a stable correspondence (renames, exclusions, etc.).
       if (std::any_of(query.projections.begin(), query.projections.end(), [&](const auto &p) {
             return p.compositeFields || p.sqlServerAssignment ||
+                p.expression >= query.expressions.size() ||
                 query.expressions.at(p.expression).kind == ExprKind::Star;
           })) continue;
       for (std::size_t i = 0; i < used.size(); ++i) {
         if (!step()) return;
         if (used[i]) continue;
         const auto &projection = query.projections[i];
+        if (projection.expression >= query.expressions.size()) continue;
         const auto &expr = query.expressions.at(projection.expression);
         auto range = expr.origin;
         if (range.begin >= range.end) continue;

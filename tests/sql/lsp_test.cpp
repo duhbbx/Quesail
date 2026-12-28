@@ -966,6 +966,14 @@ void testPhase51LspHighlightLinkedEditingAndCodeLens() {
     LSP_REQUIRE(rAct.outgoingJsonMessages.size() == 1);
     LSP_REQUIRE(rAct.outgoingJsonMessages[0].find("IS NULL") != std::string::npos);
   }
+  // 7. Unused CTE output column emits DiagnosticTag::Unnecessary (tags: [1])
+  {
+    const auto rOpen = server.handleMessage(
+        R"({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///unused.sql","languageId":"postgresql","version":1,"text":"WITH c AS (SELECT id, email FROM users) SELECT id FROM c;\n"}}})");
+    LSP_REQUIRE(rOpen.outgoingJsonMessages.size() == 1);
+    LSP_REQUIRE(rOpen.outgoingJsonMessages[0].find("QSQL085") != std::string::npos);
+    LSP_REQUIRE(rOpen.outgoingJsonMessages[0].find("\"tags\":[1]") != std::string::npos);
+  }
 }
 
 } // namespace

@@ -439,7 +439,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
         rawFixes.emplace_back(spanBegin, std::move(f));
     };
     const auto collectUnused = [&](const Compilation &checked, std::size_t base) {
-      if (!checked.ok() || base > std::size_t(bytes.size())) return;
+      if (!checked.syntaxValid || base > std::size_t(bytes.size())) return;
       for (const auto &entry : checked.unreferencedOutputs) {
         if (unused.size() >= maxUnused) break;
         for (const auto &range : {entry.range, entry.declaredName}) {

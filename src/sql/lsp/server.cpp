@@ -28,7 +28,7 @@ cst::BlockCstReuseStats applyLspIncrementalEdit(optimizer::SqlQueryGraph &, cons
 cst::BlockCstReuseStats applyLspFullTextEdit(optimizer::SqlQueryGraph &, const std::string &, compiler::Dialect, const compiler::LanguageOptions &, std::string_view, std::string_view);
 void removeLspDocumentFromGraph(optimizer::SqlQueryGraph &, const std::string &);
 std::shared_ptr<compiler::Compilation> ensureLspDocumentCompilation(const optimizer::SqlQueryGraph &, const std::string &, compiler::Dialect, const std::string &, const compiler::LanguageOptions &, const compiler::CatalogSnapshot *, const compiler::NameResolutionContext &);
-compiler::SqlOutline resolveLspDocumentOutline(optimizer::SqlQueryGraph &, const std::string &, compiler::Dialect, const std::string &, const compiler::LanguageOptions &);
+compiler::SqlOutline resolveLspDocumentOutline(optimizer::SqlQueryGraph &, const std::string &, compiler::Dialect, const std::string &, const compiler::LanguageOptions &); compiler::LanguageOptions withLspUnreferencedLimit(compiler::LanguageOptions); bool isLspUnnecessaryDiagnostic(const compiler::Diagnostic &);
 } // namespace detail
 std::vector<std::string> buildRefactoringCodeActionJsons(const std::string &, compiler::Dialect, const std::string &, const compiler::Compilation &, compiler::SourceRange, const compiler::LanguageOptions &, const compiler::CatalogSnapshot *, const compiler::SqlWorkspaceStubIndex *, const compiler::NameResolutionContext &);
 std::string buildExecuteRefactoringCommandJson(std::string_view, std::string_view, const std::string &, compiler::Dialect, const std::string &, const compiler::LanguageOptions &, const compiler::CatalogSnapshot *, const compiler::SqlWorkspaceStubIndex *, const compiler::NameResolutionContext &);
@@ -868,7 +868,7 @@ void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) 
   doc.compilation.reset();
 
   auto analysis = queryGraph_.analyzeWithExternalCst(
-      doc.uri, doc.cstSession->greenRoot(), doc.text, doc.dialect, options_.language,
+      doc.uri, doc.cstSession->greenRoot(), doc.text, doc.dialect, detail::withLspUnreferencedLimit(options_.language),
       &effectiveCatalog_, catalogVersion_, options_.names, options_.lintOptions);
   doc.diagnostics = std::move(analysis.diagnostics);
   doc.inlayHints = std::move(analysis.inlayHints);
@@ -889,7 +889,7 @@ SqlLspServer::buildPublishDiagnosticsNotification(const OpenDocument &doc) const
     item.set("severity", toLspDiagnosticSeverity(d.severity));
     item.set("code", diagnosticRuleId(d));
     item.set("source", "quesail-sql");
-    item.set("message", d.message);
+    item.set("message", d.message); if (detail::isLspUnnecessaryDiagnostic(d)) { auto tags = JsonValue::array(); tags.push(1); item.set("tags", std::move(tags)); }
     diagArr.push(std::move(item));
   }
   auto params = JsonValue::object();
