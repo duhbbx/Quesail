@@ -70,4 +70,6 @@ private:
     quint64 generation_ = 0, shownGeneration_ = 0;
     bool running_ = false;
     bool breadcrumbsEnabled_ = false;
+    bool outlineOpen_ = false;
+    int lastOutlineWidth_ = 220;
 };

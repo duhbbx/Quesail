@@ -18,6 +18,11 @@ QHash<QPair<QObject *, int>, QPointer<QVariantAnimation>> &activeAnimations() {
     return map;
 }
 
+QHash<QObject *, QPointer<QVariantAnimation>> &activeHeightAnimations() {
+    static QHash<QObject *, QPointer<QVariantAnimation>> map;
+    return map;
+}
+
 int balanceSiblingIndex(QSplitter *splitter, int paneIndex) {
     if (!splitter)
         return -1;
@@ -114,10 +119,10 @@ void animateSplitterPane(QSplitter *splitter, int paneIndex, bool show, int targ
         pane->show();
 
     auto *anim = new QVariantAnimation(splitter);
-    anim->setDuration(130);
+    anim->setDuration(115);
     anim->setStartValue(startPaneSize);
     anim->setEndValue(endPaneSize);
-    anim->setEasingCurve(QEasingCurve::OutCubic);
+    anim->setEasingCurve(QEasingCurve::OutQuint);
     const QPointer<QSplitter> splitterGuard(splitter);
     const QList<int> baseSizes = startSizes;
     const int combined = std::max(0, baseSizes[paneIndex] + baseSizes[sibling]);
@@ -143,6 +148,75 @@ void animateSplitterPane(QSplitter *splitter, int paneIndex, bool show, int targ
                              onFinished();
                      });
     map.insert(key, anim);
+    anim->start(QAbstractAnimation::DeleteWhenStopped);
+}
+
+void animateCollapsibleWidget(QWidget *widget, bool show, int durationMs,
+                              std::function<void()> onFinished, bool forceAnimate) {
+    if (!widget) {
+        if (onFinished)
+            onFinished();
+        return;
+    }
+
+    auto &map = activeHeightAnimations();
+    if (auto existing = map.take(widget); existing && existing->state() == QAbstractAnimation::Running) {
+        existing->stop();
+        existing->deleteLater();
+    }
+
+    const QWidget *parent = widget->parentWidget();
+    if ((prefersReducedMotion() && !forceAnimate) || !parent || !parent->isVisible()) {
+        widget->setMaximumHeight(QWIDGETSIZE_MAX);
+        widget->setVisible(show);
+        if (onFinished)
+            onFinished();
+        return;
+    }
+
+    if (!show && !widget->isVisible()) {
+        widget->setMaximumHeight(QWIDGETSIZE_MAX);
+        if (onFinished)
+            onFinished();
+        return;
+    }
+
+    int startH = 0;
+    int endH = 0;
+    if (show) {
+        widget->setMaximumHeight(QWIDGETSIZE_MAX);
+        endH = std::max(1, widget->sizeHint().height());
+        startH = widget->isVisible() ? std::max(0, widget->height()) : 0;
+        widget->setMaximumHeight(startH);
+        widget->show();
+    } else {
+        startH = std::max(0, widget->height());
+        endH = 0;
+    }
+
+    auto *anim = new QVariantAnimation(widget);
+    anim->setDuration(std::max(40, durationMs));
+    anim->setStartValue(startH);
+    anim->setEndValue(endH);
+    anim->setEasingCurve(QEasingCurve::OutQuint);
+    const QPointer<QWidget> guard(widget);
+    QObject::connect(anim, &QVariantAnimation::valueChanged, widget, [guard](const QVariant &v) {
+        if (guard.isNull())
+            return;
+        guard->setMaximumHeight(std::max(0, v.toInt()));
+    });
+    QObject::connect(anim, &QVariantAnimation::finished, widget,
+                     [guard, show, onFinished = std::move(onFinished)]() mutable {
+                         if (!guard.isNull()) {
+                             activeHeightAnimations().remove(guard.data());
+                             if (!show)
+                                 guard->hide();
+                             guard->setMaximumHeight(QWIDGETSIZE_MAX);
+                         }
+                         if (onFinished)
+                             onFinished();
+                     });
+    map.insert(widget, anim);
     anim->start(QAbstractAnimation::DeleteWhenStopped);
 }
 

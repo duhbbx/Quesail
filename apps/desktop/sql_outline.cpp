@@ -5,6 +5,7 @@
 #include "editor.hpp"
 #include "editor_offsets.hpp"
 #include "theme_style.hpp"
+#include "ui_motion.hpp"
 #include "quesail/sql/compiler/outline.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 
@@ -273,11 +274,18 @@ SqlEditorArea::~SqlEditorArea() {
     if (editor_) editor_->clearHoverHighlightRange();
 }
 
-bool SqlEditorArea::outlineOpen() const { return !outline_->isHidden(); }
+bool SqlEditorArea::outlineOpen() const { return outlineOpen_; }
 
 void SqlEditorArea::setOutlineOpen(bool open) {
-    const bool changed = outlineOpen() != open;
-    outline_->setVisible(open);
+    const bool changed = outlineOpen_ != open;
+    outlineOpen_ = open;
+    if (!open && outline_ && outline_->isVisible() && outline_->width() >= 120)
+        lastOutlineWidth_ = outline_->width();
+    if (isVisible() && outline_ && indexOf(outline_) >= 0) {
+        quesail::ui::animateSplitterPane(this, indexOf(outline_), open, lastOutlineWidth_);
+    } else if (outline_) {
+        outline_->setVisible(open);
+    }
     if (toggle_->isChecked() != open) {
         const QSignalBlocker block(toggle_);
         toggle_->setChecked(open);

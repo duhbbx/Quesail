@@ -1737,10 +1737,10 @@ void QueryPane::syncResultFilterBar(QueryResultPage *page) {
     const bool hasCols = !jsonActive && page->grid && page->grid->model() && page->grid->model()->columnCount() > 0 &&
         (dynamic_cast<const ResultModel*>(page->grid->model()) != nullptr || page->editor != nullptr);
     if (!hasCols || !src || src->columnCount() == 0) {
-        page->filterBar->hide();
+        quesail::ui::animateCollapsibleWidget(page->filterBar, false);
         return;
     }
-    page->filterBar->show();
+    quesail::ui::animateCollapsibleWidget(page->filterBar, true);
     const bool blockedByEdits = pageHasResultEdits(page) || pageCommittingResultEdits(page);
     const bool interactive = !executing && !previewing_ && !blockedByEdits;
     const bool multiOrWhere = !src->whereFilter().isEmpty() || src->filters().size() > 1;

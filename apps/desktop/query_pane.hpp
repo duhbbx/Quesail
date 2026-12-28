@@ -147,7 +147,7 @@ public:
         header->setObjectName(QStringLiteral("resultHeader"));
         header->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         auto *headerLayout = new QHBoxLayout(header);
-        headerLayout->setContentsMargins(10, 4, 10, 4);
+        headerLayout->setContentsMargins(8, 2, 8, 2);
         const QString titleKey = isPinned ? QStringLiteral("固定结果")
             : (queryTab ? QStringLiteral("查询结果")
                         : definitionTab ? QStringLiteral("对象定义 / 结构")

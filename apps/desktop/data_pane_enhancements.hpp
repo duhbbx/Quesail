@@ -50,4 +50,5 @@ private:
     QLabel *selectionStatsLabel_ = nullptr;
     QSet<int> pendingSubset_;
     bool committingSubset_ = false;
+    bool stagingOpen_ = false;
 };

@@ -6,6 +6,7 @@
 #include "data_staging_drawer.hpp"
 #include "grid_column_freeze.hpp"
 #include "grid_selection_stats.hpp"
+#include "ui_motion.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/query_service.hpp"
 
@@ -146,21 +147,23 @@ void DataPaneEnhancements::refreshStagingPreview() {
 void DataPaneEnhancements::setStagingDrawerVisible(bool visible) {
     if (!stagingDrawer_)
         return;
+    stagingOpen_ = visible;
     if (visible && pane_ && pane_->model) {
         stagingDrawer_->setReadOnly(pane_->busy_ || pane_->blocked || pane_->connectionReadOnly_);
         stagingDrawer_->updatePreview(pane_->driver_, pane_->model->schema, pane_->model->rows);
     }
-    stagingDrawer_->setVisible(visible);
     if (reviewBtn_ && reviewBtn_->isChecked() != visible)
         reviewBtn_->setChecked(visible);
-    if (visible && verticalSplitter_) {
-        const int totalH = qMax(360, verticalSplitter_->height());
-        verticalSplitter_->setSizes(QList<int>{totalH * 3 / 5, totalH * 2 / 5});
+    if (verticalSplitter_ && verticalSplitter_->indexOf(stagingDrawer_) >= 0) {
+        const int targetH = qBound(180, verticalSplitter_->height() * 2 / 5, 320);
+        quesail::ui::animateSplitterPane(verticalSplitter_, verticalSplitter_->indexOf(stagingDrawer_), visible, targetH);
+    } else {
+        stagingDrawer_->setVisible(visible);
     }
 }
 
 bool DataPaneEnhancements::isStagingDrawerVisible() const {
-    return stagingDrawer_ && stagingDrawer_->isVisible();
+    return stagingDrawer_ && stagingOpen_;
 }
 
 bool DataPaneEnhancements::interceptCommitClick() {

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "editor_live_template_session.hpp"
 #include "local_history_dialog.hpp"
+#include "ui_motion.hpp"
 #include "workspace_split_controller.hpp"
 #include "workspace_tabs.hpp"
 #include "quesail/database.hpp"
@@ -9,6 +10,7 @@
 
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QSplitter>
 #include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QtTest>
@@ -109,6 +111,50 @@ private slots:
         quesail::ui::LocalHistoryDialog dlg(
             QStringLiteral("doc1"), QStringLiteral("demo.sql"), QStringLiteral("SELECT 2;"), &store);
         QCOMPARE(dlg.snapshotCount(), 1);
+    }
+
+    void testCollapsibleAndSplitterMotion() {
+        QWidget host;
+        host.resize(640, 360);
+        auto *layout = new QVBoxLayout(&host);
+        auto *bar = new QWidget(&host);
+        bar->setMinimumHeight(28);
+        layout->addWidget(bar);
+        auto *splitter = new QSplitter(Qt::Horizontal, &host);
+        auto *left = new QWidget(splitter);
+        auto *right = new QWidget(splitter);
+        splitter->addWidget(left);
+        splitter->addWidget(right);
+        splitter->setSizes(QList<int>{200, 440});
+        layout->addWidget(splitter, 1);
+        host.show();
+        QTest::qWait(20);
+
+        // Synchronous path (reduced motion / offscreen)
+        quesail::ui::animateCollapsibleWidget(bar, false);
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(bar->maximumHeight(), QWIDGETSIZE_MAX);
+        quesail::ui::animateCollapsibleWidget(bar, true);
+        QVERIFY(bar->isVisible());
+        QCOMPARE(bar->maximumHeight(), QWIDGETSIZE_MAX);
+
+        // Animated rapid-toggle path (must settle cleanly with no height lock)
+        quesail::ui::animateCollapsibleWidget(bar, false, 60, {}, true);
+        quesail::ui::animateCollapsibleWidget(bar, true, 60, {}, true);
+        QTest::qWait(180);
+        QVERIFY(bar->isVisible());
+        QCOMPARE(bar->maximumHeight(), QWIDGETSIZE_MAX);
+
+        quesail::ui::animateCollapsibleWidget(bar, false, 60, {}, true);
+        QTest::qWait(180);
+        QVERIFY(!bar->isVisible());
+        QCOMPARE(bar->maximumHeight(), QWIDGETSIZE_MAX);
+
+        quesail::ui::animateSplitterPane(splitter, 0, false, 200, {}, true);
+        quesail::ui::animateSplitterPane(splitter, 0, true, 220, {}, true);
+        QTest::qWait(200);
+        QVERIFY(left->isVisible());
+        QVERIFY(left->width() >= 180);
     }
 };
 
