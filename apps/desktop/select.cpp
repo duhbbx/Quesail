@@ -737,25 +737,65 @@ void Select::hidePopup() {
 void Select::paintEvent(QPaintEvent *event) {
     QStyleOptionComboBox option;
     initStyleOption(&option);
-    if (property("elideCurrentText").toBool() && !isEditable()) {
+    const auto arrowRect =
+        style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, this);
+    const auto spec = activeThemeSpec();
+    if (isEditable()) {
+        QComboBox::paintEvent(event);
+    } else {
         QPainter painter(this);
         style()->drawComplexControl(QStyle::CC_ComboBox, &option, &painter, this);
-        const auto label =
+        const auto editField =
             style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxEditField, this);
-        const int iconWidth = option.currentIcon.isNull() ? 0 : option.iconSize.width() + 4;
-        option.currentText =
-            fontMetrics().elidedText(option.currentText, Qt::ElideRight, qMax(0, label.width() - iconWidth - 2));
-        style()->drawControl(QStyle::CE_ComboBoxLabel, &option, &painter, this);
-    } else {
-        QComboBox::paintEvent(event);
+        const int leftPad = (editField.isValid() && editField.left() > 0) ? editField.left() : 8;
+        const bool rtl = layoutDirection() == Qt::RightToLeft;
+        const int contentLeft = rtl
+            ? (arrowRect.isValid() ? arrowRect.right() + 3 : 24)
+            : leftPad;
+        const int contentRight = rtl
+            ? (width() - leftPad)
+            : (arrowRect.isValid() ? arrowRect.left() - 2 : width() - 24);
+        const QRect contentRect(contentLeft, 0, qMax(0, contentRight - contentLeft), height());
+        int textOffset = 0;
+        if (!option.currentIcon.isNull()) {
+            const QSize iconSz = option.iconSize.isValid() ? option.iconSize : QSize(16, 16);
+            const QRect iconLocal(contentRect.left(),
+                                  contentRect.top() + (contentRect.height() - iconSz.height()) / 2,
+                                  iconSz.width(), iconSz.height());
+            option.currentIcon.paint(
+                &painter,
+                QStyle::visualRect(layoutDirection(), contentRect, iconLocal),
+                Qt::AlignCenter,
+                isEnabled() ? QIcon::Normal : QIcon::Disabled);
+            textOffset = iconSz.width() + 5;
+        }
+        const QRect textLocal = rtl
+            ? contentRect.adjusted(0, 0, -textOffset, 0)
+            : contentRect.adjusted(textOffset, 0, 0, 0);
+        const bool isPlaceholder = option.currentText.isEmpty() && !placeholderText().isEmpty();
+        const QString displayText = isPlaceholder ? placeholderText() : option.currentText;
+        QColor textColor;
+        if (!isEnabled()) {
+            textColor = QColor(spec.colors.textDisabled);
+        } else if (isPlaceholder) {
+            textColor = QColor(spec.colors.textMuted);
+        } else {
+            textColor = option.palette.color(QPalette::Active, QPalette::Text);
+            if (!textColor.isValid())
+                textColor = QColor(spec.colors.textPrimary);
+        }
+        painter.setFont(font());
+        painter.setPen(textColor);
+        const QString elided =
+            fontMetrics().elidedText(displayText, Qt::ElideRight, qMax(0, textLocal.width()));
+        painter.drawText(
+            textLocal,
+            QStyle::visualAlignment(layoutDirection(), Qt::AlignLeft | Qt::AlignVCenter) |
+                Qt::TextSingleLine,
+            elided);
     }
-    const auto rect = style()->subControlRect(QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, this);
-    QStyleOption arrowOpt;
-    arrowOpt.rect = rect;
-    arrowOpt.state = isEnabled() ? QStyle::State_Enabled : QStyle::State_None;
     QPainter painter(this);
-    const auto spec = activeThemeSpec();
-    drawChevron(painter, rect, isEnabled()
+    drawChevron(painter, arrowRect, isEnabled()
                     ? QColor(spec.isDark ? spec.colors.textMuted : spec.colors.textSecondary)
                     : QColor(spec.colors.textDisabled),
                 Qt::DownArrow, 3.5, 1.75);

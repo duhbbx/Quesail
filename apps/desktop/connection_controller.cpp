@@ -516,6 +516,9 @@ bool ConnectionController::resolveSshRoute(quesail::ConnectionProfile &target, b
     QSet<QString> visitingIds;
     QSet<QString> addedIds;
     if (!target.id.isEmpty()) visitingIds.insert(target.id);
+    QHash<QString, quesail::SshInlineJumpHop> inlineMap;
+    for (const auto &hop : target.ssh.inlineJumps)
+        inlineMap.insert(hop.id, hop);
     QVector<quesail::ConnectionProfile> hops;
 
     std::function<bool(const QString &)> expand = [&](const QString &id) -> bool {
@@ -523,6 +526,39 @@ bool ConnectionController::resolveSshRoute(quesail::ConnectionProfile &target, b
         if (visitingIds.contains(id)) {
             showError(QStringLiteral("检测到 SSH 跳板链路循环引用，请调整跳板顺序。"));
             return false;
+        }
+        if (const auto inlineIt = inlineMap.constFind(id); inlineIt != inlineMap.cend()) {
+            const auto &hop = inlineIt.value();
+            const QString ep = endpoint(hop);
+            const QString label = hop.name.trimmed().isEmpty()
+                ? QStringLiteral("%1@%2:%3").arg(hop.user, hop.host).arg(hop.port)
+                : hop.name.trimmed();
+            if (seenEndpoints.contains(ep)) {
+                showError(quesail::trText(QStringLiteral("第 %1 跳 %2 与链路中的主机重复。")).arg(hops.size() + 1).arg(label));
+                return false;
+            }
+            if (hops.size() >= quesail::maxSshJumpHosts) {
+                showError(quesail::trText(QStringLiteral("SSH 跳板链路最多支持 %1 跳。")).arg(quesail::maxSshJumpHosts));
+                return false;
+            }
+            quesail::ConnectionProfile hopProfile;
+            hopProfile.id = hop.id;
+            hopProfile.name = label;
+            hopProfile.driver = quesail::DatabaseKind::Ssh;
+            hopProfile.host = hopProfile.ssh.host = hop.host;
+            hopProfile.port = hopProfile.ssh.port = hop.port;
+            hopProfile.user = hopProfile.ssh.user = hop.user;
+            hopProfile.ssh.enabled = true;
+            hopProfile.ssh.authentication = hop.authentication;
+            hopProfile.ssh.keyFile = hop.keyFile;
+            hopProfile.ssh.knownHostsFile = hop.knownHostsFile;
+            hopProfile.ssh.hostKey = hop.hostKey;
+            hopProfile.ssh.password = hop.password;
+            hopProfile.ssh.passphrase = hop.passphrase;
+            seenEndpoints.insert(ep);
+            addedIds.insert(id);
+            hops.append(std::move(hopProfile));
+            return true;
         }
         const auto entry = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) {
             return p.id == id && p.driver == quesail::DatabaseKind::Ssh;
@@ -577,8 +613,23 @@ bool ConnectionController::trustSshHop(const QString &id, const QString &key) {
     const auto entry = std::find_if(updated.connections.begin(), updated.connections.end(), [&](const auto &p) {
         return p.id == id && p.driver == quesail::DatabaseKind::Ssh;
     });
-    if (entry == updated.connections.end()) return false;
-    entry->ssh.hostKey = key;
+    if (entry == updated.connections.end()) {
+        if (!quesail::isSshInlineJumpId(id))
+            return false;
+        bool updatedInline = false;
+        for (auto &conn : updated.connections) {
+            for (auto &hop : conn.ssh.inlineJumps) {
+                if (hop.id == id) {
+                    hop.hostKey = key;
+                    updatedInline = true;
+                }
+            }
+        }
+        if (!updatedInline)
+            return false;
+    } else {
+        entry->ssh.hostKey = key;
+    }
     try {
         store_.saveWorkspace(updated);
     } catch (const std::exception &error) {

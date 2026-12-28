@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "connection_options_editor.hpp"
+#include "quesail/connection_archive.hpp"
 #include "quesail/ssh_tunnel.hpp"
 #include "quesail/transport_test.hpp"
+#include "select.hpp"
+#include "ssh_jump_route_dialog.hpp"
 
 #include <QCheckBox>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonDocument>
 #include <QLabel>
+#include <QPixmap>
 #include <QProcess>
 #include <QPushButton>
 #include <QSslCertificate>
@@ -517,6 +522,125 @@ private slots:
         editor.setTransportTesting(true);
         QVERIFY(!sslBtn->isEnabled());
         QVERIFY(!sshBtn->isEnabled());
+    }
+
+    void inlineSshJumpSerializationAndValidation() {
+        ConnectionProfile p;
+        p.id = QStringLiteral("db-profile-1");
+        p.driver = DatabaseKind::MySQL;
+        p.host = QStringLiteral("127.0.0.1");
+        p.port = 3306;
+        p.user = QStringLiteral("app");
+        p.ssh.enabled = true;
+        p.ssh.host = QStringLiteral("10.0.0.10");
+        p.ssh.port = 22;
+        p.ssh.user = QStringLiteral("ops");
+
+        SshInlineJumpHop hop;
+        hop.id = sshInlineJumpIdPrefix() + QStringLiteral("jump-temp-1");
+        hop.name = QStringLiteral("临时跳板 A");
+        hop.host = QStringLiteral("bastion.example.com");
+        hop.port = 2222;
+        hop.user = QStringLiteral("jumpuser");
+        hop.authentication = SshAuthentication::Password;
+        hop.hostKey = QStringLiteral("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample");
+        hop.password = QStringLiteral("super-secret-session-only");
+        hop.passphrase = QStringLiteral("super-secret-passphrase");
+
+        p.ssh.jumpIds = QStringList{QStringLiteral("saved-ssh-1"), hop.id};
+        p.ssh.inlineJumps.push_back(hop);
+
+        validateConnectionOptions(p);
+
+        const QJsonObject json = connectionOptionsJson(p);
+        const QByteArray raw = QJsonDocument(json).toJson(QJsonDocument::Compact);
+        QVERIFY(!raw.contains("super-secret-session-only"));
+        QVERIFY(!raw.contains("super-secret-passphrase"));
+
+        ConnectionProfile restored;
+        restored.driver = DatabaseKind::MySQL;
+        readConnectionOptions(restored, json);
+        QCOMPARE(restored.ssh.jumpIds, p.ssh.jumpIds);
+        QCOMPARE(int(restored.ssh.inlineJumps.size()), 1);
+        QCOMPARE(restored.ssh.inlineJumps.at(0).id, hop.id);
+        QCOMPARE(restored.ssh.inlineJumps.at(0).name, hop.name);
+        QCOMPARE(restored.ssh.inlineJumps.at(0).host, hop.host);
+        QCOMPARE(restored.ssh.inlineJumps.at(0).port, 2222);
+        QCOMPARE(restored.ssh.inlineJumps.at(0).user, hop.user);
+        QCOMPARE(restored.ssh.inlineJumps.at(0).hostKey, hop.hostKey);
+        QVERIFY(restored.ssh.inlineJumps.at(0).password.isEmpty());
+        QVERIFY(restored.ssh.inlineJumps.at(0).passphrase.isEmpty());
+
+        auto expectInvalid = [](const ConnectionProfile &prof) {
+            bool threw = false;
+            try {
+                validateConnectionOptions(prof);
+            } catch (const std::runtime_error &) {
+                threw = true;
+            }
+            return threw;
+        };
+
+        auto bad = p;
+        bad.ssh.inlineJumps[0].host.clear();
+        QVERIFY(expectInvalid(bad));
+
+        bad = p;
+        bad.ssh.inlineJumps[0].user.clear();
+        QVERIFY(expectInvalid(bad));
+
+        bad = p;
+        bad.ssh.inlineJumps[0].port = 0;
+        QVERIFY(expectInvalid(bad));
+
+        bad = p;
+        bad.ssh.inlineJumps.clear();
+        QVERIFY(expectInvalid(bad));
+
+        ConnectionProfile savedJump;
+        savedJump.id = QStringLiteral("saved-ssh-1");
+        savedJump.name = QStringLiteral("Saved SSH");
+        savedJump.driver = DatabaseKind::Ssh;
+        savedJump.host = savedJump.ssh.host = QStringLiteral("edge.example.com");
+        savedJump.port = savedJump.ssh.port = 22;
+        savedJump.user = savedJump.ssh.user = QStringLiteral("edge");
+        savedJump.ssh.enabled = true;
+
+        WorkspaceProfiles imported;
+        imported.connections = {savedJump, p};
+        const WorkspaceProfiles merged =
+            mergeConnectionArchive(WorkspaceProfiles{}, imported, QStringLiteral("/tmp/test.sqlite"));
+        QCOMPARE(int(merged.connections.size()), 2);
+        const QString remappedSaved = merged.connections.at(0).id;
+        QVERIFY(remappedSaved != savedJump.id);
+        const QStringList expectedJumpIds{remappedSaved, hop.id};
+        QCOMPARE(merged.connections.at(1).ssh.jumpIds, expectedJumpIds);
+        QCOMPARE(int(merged.connections.at(1).ssh.inlineJumps.size()), 1);
+        QCOMPARE(merged.connections.at(1).ssh.inlineJumps.at(0).id, hop.id);
+    }
+
+    void selectPaintAndInlineJumpLabels() {
+        quesail::ui::Select combo;
+        combo.setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo.setMinimumContentsLength(16);
+        combo.addItem(QStringLiteral("本机 SSH 演示  (user@127.0.0.1:22)"));
+        combo.resize(160, 30);
+        const QPixmap pix = combo.grab();
+        QVERIFY(!pix.isNull());
+        QCOMPARE(pix.width(), 160);
+
+        SshInlineJumpHop unnamed;
+        unnamed.user = QStringLiteral("ops");
+        unnamed.host = QStringLiteral("10.0.0.1");
+        unnamed.port = 2222;
+        const QString unnamedLabel = quesail::ui::formatSshInlineJumpLabel(unnamed);
+        QVERIFY(unnamedLabel.contains(QStringLiteral("ops@10.0.0.1:2222")));
+
+        SshInlineJumpHop named = unnamed;
+        named.name = QStringLiteral("跳板机");
+        const QString namedLabel = quesail::ui::formatSshInlineJumpLabel(named);
+        QVERIFY(namedLabel.contains(QStringLiteral("跳板机")));
+        QVERIFY(namedLabel.contains(QStringLiteral("ops@10.0.0.1:2222")));
     }
 };
 

@@ -4,6 +4,7 @@
 #include "quesail/search_index.hpp"
 #include "connection_dialog.hpp"
 #include "connection_transport_tester.hpp"
+#include "ssh_jump_route_dialog.hpp"
 #include "local_database_create_panel.hpp"
 #include "quesail/driver_packages.hpp"
 #include "connection_search.hpp"
@@ -1326,7 +1327,7 @@ void ConnectionDialog::buildSettings() {
                                        !tested->sshJumps.at(hop).hopProfileId.isEmpty())
                     ? tested->sshJumps.at(hop).hopProfileId
                     : tested->ssh.jumpIds.value(hop);
-                if (hop < 0 || (trustSshHop_ && trustSshHop_(hopId, outcome.sshHostKey))) {
+                if (hop < 0 || trustJumpHopHostKey(hopId, outcome.sshHostKey)) {
                     test_->click();
                     return;
                 }
@@ -1497,6 +1498,7 @@ void ConnectionDialog::chooseDriver(K kind) {
     redisSentinelUser_->setText(p.redis.sentinelUser);
     redisSentinelPassword_->setText(p.redis.sentinelPassword);
     sshJumpIds_ = p.ssh.jumpIds;
+    sshInlineJumps_ = p.ssh.inlineJumps;
     sshPortForwards_ = p.ssh.portForwards;
     refreshSshForwardTable();
     sshEnvironment_->setCurrentIndex(int(p.ssh.environment));
@@ -1846,6 +1848,7 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
         p.driver = K::Ssh;
         extra_->apply(p);
         p.ssh.jumpIds = sshJumpIds_;
+        p.ssh.inlineJumps = sshInlineJumps_;
         p.ssh.portForwards = sshPortForwards_;
         p.ssh.environment = quesail::SshEnvironment(sshEnvironment_->currentIndex());
         p.id = original_.id;
@@ -1944,8 +1947,8 @@ quesail::ConnectionProfile ConnectionDialog::profile() const {
         }
     }
     extra_->apply(p);
-    if (p.ssh.enabled) p.ssh.jumpIds = sshJumpIds_;
-    else p.ssh.jumpIds.clear();
+    if (p.ssh.enabled) { p.ssh.jumpIds = sshJumpIds_; p.ssh.inlineJumps = sshInlineJumps_; }
+    else { p.ssh.jumpIds.clear(); p.ssh.inlineJumps.clear(); }
     p.name=name_->text().trimmed();p.groupId=group_->currentData().toString();if(environment_)p.environment=static_cast<quesail::ConnectionEnvironment>(environment_->currentData().toInt());p.driver=kind_;p.h2File=kind_==K::H2 && h2Mode_->currentIndex()==1;p.firebirdEmbedded=kind_==K::Firebird && h2Mode_->currentIndex()==1;p.version=version_->currentData().value<quesail::DatabaseVersion>();p.host=host_->text().trimmed();p.port=port_->value();p.database=(quesail::isMySqlFamily(kind_) || quesail::isAnalyticalMySql(kind_) || kind_==K::SQLServer?initialDatabase_:database_)->text().trimmed();p.mongoAuthDatabase=quesail::isMongoFamily(kind_)?mongoAuthDatabase_->text().trimmed():QString{};p.user=user_->text().trimmed();p.password=password_->text();p.cloudAuth=cloudAuth_;p.secretReference=secretRef_;p.tls=tls_->isChecked();p.readOnly=readOnlySupported_ && readOnly_->isChecked();const bool snowflakeSso=p.driver==K::Snowflake && p.advanced.snowflakeAuthMode==quesail::SnowflakeAuthMode::ExternalBrowserSso;if(snowflakeSso || quesail::usesDynamicCredentials(p))p.password.clear();p.savePassword=p.savePassword && !passwordless_->isChecked() && !(p.driver==K::Oracle && p.oracle.externalAuthentication) && !quesail::sqlServerUsesExternalAuth(p) && !snowflakeSso && !quesail::usesDynamicCredentials(p);p.credentialSource=passwordless_->isChecked()?quesail::CredentialSource::Passwordless:(p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.proxy.savePassword || p.ssl.saveDamengKeystorePassword)?quesail::CredentialSource::LocalEncrypted:quesail::usesExternalDatabaseAuth(p)?quesail::CredentialSource::Passwordless:quesail::CredentialSource::Prompt;p.secretsLoaded=original_.secretsLoaded || password_->isModified() || p.password!=original_.password || p.ssh.password!=original_.ssh.password || p.ssh.passphrase!=original_.ssh.passphrase || p.http.password!=original_.http.password || p.proxy.password!=original_.proxy.password || p.ssl.damengKeystorePassword!=original_.ssl.damengKeystorePassword;p.credentialContainer.clear();p.credentialVariable.clear();if(p.driver==K::OceanBaseOracle || p.driver==K::Dameng || p.driver==K::ManticoreSearch || quesail::isManualJdbc(p.driver))p.database.clear();if(p.driver!=original_.driver){p.detectedVersion=quesail::DatabaseVersion::Unknown;p.serverVersion.clear();}if(quesail::usesNativePostgres(p.driver) && p.database.isEmpty())p.database="postgres";if(p.h2File || p.firebirdEmbedded){p.ssh.enabled=false;if(!p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();}if((quesail::usesJdbcCatalog(p.driver) && !quesail::isSpanner(p.driver)) || p.driver==K::Firebird)p.tls=false;if(quesail::isFileDatabase(p.driver) && !p.http.enabled && !p.ssh.enabled && !p.database.isEmpty())p.database=QFileInfo(p.database).absoluteFilePath();if(localCreated_)localCreate_->applyCreatedProfileDefaults(p);return p;
 }
 
@@ -2005,7 +2008,17 @@ void ConnectionDialog::setSshDefaults(const quesail::SshSessionOptions &options)
 void ConnectionDialog::updateSshRouteLabel() {
     if (!editSshRoute_) return;
     QStringList chain{quesail::trText(QStringLiteral("本机"))};
-    for (const auto &id : sshJumpIds_) chain << sshRouteChoices_.value(id, quesail::trText(QStringLiteral("连接已移除")));
+    for (const auto &id : sshJumpIds_) {
+        if (sshRouteChoices_.contains(id)) {
+            chain << sshRouteChoices_.value(id);
+        } else {
+            const auto found = std::find_if(sshInlineJumps_.cbegin(), sshInlineJumps_.cend(),
+                                            [&](const auto &hop) { return hop.id == id; });
+            chain << (found != sshInlineJumps_.cend()
+                          ? quesail::ui::formatSshInlineJumpLabel(*found)
+                          : quesail::trText(QStringLiteral("连接已移除")));
+        }
+    }
     chain << quesail::trText(QStringLiteral("目标主机"));
     const auto route = chain.join("  →  ");
     editSshRoute_->setText(sshJumpIds_.isEmpty() ? quesail::trText(QStringLiteral("直连 · 配置跳板"))
@@ -2014,82 +2027,19 @@ void ConnectionDialog::updateSshRouteLabel() {
     editSshRoute_->setAccessibleDescription(route);
 }
 
+bool ConnectionDialog::trustJumpHopHostKey(const QString &hopId, const QString &key) {
+    for (auto &hop : sshInlineJumps_) {
+        if (hop.id == hopId) {
+            hop.hostKey = key;
+            return true;
+        }
+    }
+    return trustSshHop_ && trustSshHop_(hopId, key);
+}
+
 void ConnectionDialog::editSshRoute() {
-    using namespace quesail::ui;
-    Dialog dialog(this);
-    dialog.setWindowTitle("SSH 跳板链路");
-    dialog.resize(520, 380);
-    auto *layout = new QVBoxLayout(&dialog);
-    layout->addWidget(new QLabel("本机 → 按下列顺序连接跳板 → 目标主机", &dialog));
-    auto *route = new QListWidget(&dialog);
-    route->setObjectName("sshJumpRoute");
-    route->setDragDropMode(QAbstractItemView::InternalMove);
-    layout->addWidget(route, 1);
-    auto *row = new QHBoxLayout;
-    auto *choices = new Select(&dialog);
-    for (auto entry = sshRouteChoices_.cbegin(); entry != sshRouteChoices_.cend(); ++entry)
-        choices->addItem(entry.value(), entry.key());
-    row->addWidget(choices, 1);
-    auto *add = new PushButton("添加跳板", &dialog);
-    auto *moveUp = new PushButton("上移", &dialog);
-    auto *moveDown = new PushButton("下移", &dialog);
-    auto *remove = new PushButton("移除", &dialog);
-    auto *clearAll = new PushButton("清空", &dialog);
-    row->addWidget(add);
-    row->addWidget(moveUp);
-    row->addWidget(moveDown);
-    row->addWidget(remove);
-    row->addWidget(clearAll);
-    layout->addLayout(row);
-    auto append = [&](const QString &id) {
-        auto *item = new QListWidgetItem(sshRouteChoices_.value(id, QStringLiteral("连接已移除")), route);
-        item->setData(Qt::UserRole, id);
-        route->setCurrentItem(item);
-    };
-    for (const auto &id : sshJumpIds_) append(id);
-    auto update = [&] {
-        bool available = choices->currentIndex() >= 0 && route->count() < quesail::maxSshJumpHosts;
-        for (int index = 0; index < route->count() && available; ++index)
-            if (route->item(index)->data(Qt::UserRole) == choices->currentData()) available = false;
-        const int cur = route->currentRow();
-        add->setEnabled(available);
-        moveUp->setEnabled(cur > 0);
-        moveDown->setEnabled(cur >= 0 && cur + 1 < route->count());
-        remove->setEnabled(cur >= 0);
-        clearAll->setEnabled(route->count() > 0);
-    };
-    connect(choices, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, update);
-    connect(route, &QListWidget::currentRowChanged, &dialog, update);
-    connect(add, &QPushButton::clicked, &dialog, [&] { append(choices->currentData().toString()); update(); });
-    connect(moveUp, &QPushButton::clicked, &dialog, [&] {
-        const int r = route->currentRow();
-        if (r > 0) {
-            auto *item = route->takeItem(r);
-            route->insertItem(r - 1, item);
-            route->setCurrentRow(r - 1);
-        }
-        update();
-    });
-    connect(moveDown, &QPushButton::clicked, &dialog, [&] {
-        const int r = route->currentRow();
-        if (r >= 0 && r + 1 < route->count()) {
-            auto *item = route->takeItem(r);
-            route->insertItem(r + 1, item);
-            route->setCurrentRow(r + 1);
-        }
-        update();
-    });
-    connect(remove, &QPushButton::clicked, &dialog, [&] { delete route->takeItem(route->currentRow()); update(); });
-    connect(clearAll, &QPushButton::clicked, &dialog, [&] { route->clear(); update(); });
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, &dialog);
-    buttons->button(QDialogButtonBox::Save)->setText("保存链路");
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &Dialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &Dialog::reject);
-    layout->addWidget(buttons);
-    update();
-    if (dialog.exec() != QDialog::Accepted) return;
-    sshJumpIds_.clear();
-    for (int index = 0; index < route->count(); ++index) sshJumpIds_ << route->item(index)->data(Qt::UserRole).toString();
+    if (!quesail::ui::editSshJumpRouteDialog(this, sshRouteChoices_, sshJumpIds_, sshInlineJumps_, readOnlyView_))
+        return;
     updateSshRouteLabel();
     setResult({});
 }
@@ -2414,7 +2364,7 @@ void ConnectionDialog::reject(){if(createCancel_)createCancel_->store(true);if(t
 void ConnectionDialog::runTransportTest(bool sslMode) {
     if (testing_ || !transportTester_) return;
     auto c = profile(); if ((c.driver == K::Ssh || c.ssh.enabled) && !c.ssh.jumpIds.isEmpty() && resolveSshRoute_ && !resolveSshRoute_(c, true)) return;
-    transportTester_->executeForDialog(this, sslMode, c, extra_->hostKey, trustSshHop_, [this](bool b) { setTesting(b); }, [this, sslMode](const QString &m, const QString &hex, const QString &det) { if (sslMode) extra_->setSslTestResult(m, hex, det); else extra_->setSshTestResult(m, hex, det); setResult(m, hex); }, [this, sslMode] { runTransportTest(sslMode); });
+    transportTester_->executeForDialog(this, sslMode, c, extra_->hostKey, [this](const QString &hopId, const QString &key) { return trustJumpHopHostKey(hopId, key); }, [this](bool b) { setTesting(b); }, [this, sslMode](const QString &m, const QString &hex, const QString &det) { if (sslMode) extra_->setSslTestResult(m, hex, det); else extra_->setSshTestResult(m, hex, det); setResult(m, hex); }, [this, sslMode] { runTransportTest(sslMode); });
 }
 
 namespace { constexpr auto kFavoriteDriversKey = "connectionDialog/favoriteDrivers"; }

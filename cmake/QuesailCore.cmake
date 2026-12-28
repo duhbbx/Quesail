@@ -39,6 +39,7 @@ set(quesail_core_sources
     src/core/profile_store.cpp
     src/core/secret_crypto.cpp
     src/core/secret_store.cpp
+    src/core/ssh_inline_jumps.cpp
     src/core/ssh_network_profiles.cpp
     src/core/ssh_tunnel.cpp
     src/core/transport_test.cpp

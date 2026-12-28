@@ -232,7 +232,7 @@ WorkspaceProfiles mergeConnectionArchive(WorkspaceProfiles current, WorkspacePro
             connection.name = base + " (" + QString::number(suffix++) + ")";
         names.insert(connection.name.toCaseFolded());
         connection.id = importedIds.value(connection.id);
-        for (auto &jumpId : connection.ssh.jumpIds) jumpId = importedIds.value(jumpId);
+        for (auto &jumpId : connection.ssh.jumpIds) if (!isSshInlineJumpId(jumpId)) jumpId = importedIds.value(jumpId);
         connection.groupId = groupIds.value(connection.groupId);
         connection.credentialStorePath = storePath;
         connection.advanced.autoConnect = false;

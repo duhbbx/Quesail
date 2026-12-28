@@ -7,6 +7,7 @@
 #include <QString>
 #include <QStringList>
 #include <QJsonObject>
+class QJsonArray;
 #include <QVector>
 #include <optional>
 #include <tuple>
@@ -118,12 +119,41 @@ struct SshPortForwardRule {
                         other.targetHost, other.targetPort, other.autoStart);
     }
 };
+inline const QString &sshInlineJumpIdPrefix() {
+    static const QString prefix = QStringLiteral("inline:");
+    return prefix;
+}
+inline bool isSshInlineJumpId(const QString &id) {
+    const auto &prefix = sshInlineJumpIdPrefix();
+    return id.startsWith(prefix) && id.size() > prefix.size();
+}
+struct SshInlineJumpHop {
+    QString id;
+    QString name;
+    QString host;
+    int port = 22;
+    QString user;
+    SshAuthentication authentication = SshAuthentication::Password;
+    QString keyFile;
+    QString knownHostsFile;
+    QString hostKey;
+    QString password;   // Session-only, never persisted to JSON.
+    QString passphrase; // Session-only, never persisted to JSON.
+    bool operator==(const SshInlineJumpHop &other) const {
+        return std::tie(id, name, host, port, user, authentication, keyFile, knownHostsFile,
+                        hostKey, password, passphrase) ==
+               std::tie(other.id, other.name, other.host, other.port, other.user,
+                        other.authentication, other.keyFile, other.knownHostsFile, other.hostKey,
+                        other.password, other.passphrase);
+    }
+};
 struct SshConnectionOptions {
     bool enabled=false,savePassword=false,savePassphrase=false;
     QString host,user,password,keyFile,passphrase,knownHostsFile,hostKey;
     int port=22;
     SshAuthentication authentication=SshAuthentication::Password;
     QStringList jumpIds;
+    QVector<SshInlineJumpHop> inlineJumps;
     SshEnvironment environment=SshEnvironment::Inherit;
     std::optional<SshSessionOptions> sessionOptions;
     QString startupCommand;
@@ -134,7 +164,7 @@ struct SshConnectionOptions {
     bool x11SingleConnection = false;
     QVector<SshPortForwardRule> portForwards;
     QString hopProfileId; // Runtime-only jump hop profile id; omitted from JSON and ==.
-    bool operator==(const SshConnectionOptions& p)const{return std::tie(enabled,savePassword,savePassphrase,host,user,password,keyFile,passphrase,knownHostsFile,hostKey,port,authentication,jumpIds,environment,sessionOptions,startupCommand,runStartupCommand,x11Forwarding,x11Screen,x11Display,x11SingleConnection,portForwards)==std::tie(p.enabled,p.savePassword,p.savePassphrase,p.host,p.user,p.password,p.keyFile,p.passphrase,p.knownHostsFile,p.hostKey,p.port,p.authentication,p.jumpIds,p.environment,p.sessionOptions,p.startupCommand,p.runStartupCommand,p.x11Forwarding,p.x11Screen,p.x11Display,p.x11SingleConnection,p.portForwards);}
+    bool operator==(const SshConnectionOptions& p)const{return std::tie(enabled,savePassword,savePassphrase,host,user,password,keyFile,passphrase,knownHostsFile,hostKey,port,authentication,jumpIds,inlineJumps,environment,sessionOptions,startupCommand,runStartupCommand,x11Forwarding,x11Screen,x11Display,x11SingleConnection,portForwards)==std::tie(p.enabled,p.savePassword,p.savePassphrase,p.host,p.user,p.password,p.keyFile,p.passphrase,p.knownHostsFile,p.hostKey,p.port,p.authentication,p.jumpIds,p.inlineJumps,p.environment,p.sessionOptions,p.startupCommand,p.runStartupCommand,p.x11Forwarding,p.x11Screen,p.x11Display,p.x11SingleConnection,p.portForwards);}
 };
 struct HttpConnectionOptions {
     bool enabled=false,authentication=false,savePassword=false,base64=false,proxyEnabled=false;
@@ -635,5 +665,8 @@ QString formatCopyableRedactedConnectionUrl(DatabaseKind kind,
                                             const QString &database,
                                             const QString &username);
 QString formatMissingDriverLibraryHint(DatabaseKind kind);
+QJsonArray sshInlineJumpsToJson(const QVector<SshInlineJumpHop> &hops);
+QVector<SshInlineJumpHop> readSshInlineJumps(const QJsonArray &array);
+void validateSshInlineJumps(const SshConnectionOptions &ssh, const QString &profileId);
 QString expandLocalPath(const QString &path);
 }

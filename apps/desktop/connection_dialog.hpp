@@ -71,6 +71,7 @@ private:
     quesail::CloudAuthSpec cloudAuth_;
     quesail::SecretReference secretRef_;
     QStringList sshJumpIds_;
+    QVector<quesail::SshInlineJumpHop> sshInlineJumps_;
     QMap<QString, QString> sshRouteChoices_;
     QVector<quesail::SshPortForwardRule> sshPortForwards_;
     std::function<bool(quesail::ConnectionProfile &, bool)> resolveSshRoute_;
@@ -108,6 +109,7 @@ private:
     void refreshSshForwardTable();
     void editSshForwardRule(int index);
     void editSshRoute();
+    bool trustJumpHopHostKey(const QString &hopId, const QString &key);
     void updateSshRouteLabel();
     void updateEnvironmentPolicyHint();
     void selectEnvironmentTier(quesail::ConnectionEnvironment env);
