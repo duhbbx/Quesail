@@ -3115,7 +3115,7 @@ void WorkbenchRegressionTest::testSprintRFeatures() {
         tblNode.schema = QStringLiteral("SALES");
         tblNode.object = QStringLiteral("ORDERS_PART");
         TablePane pane(obProfile, tblNode, true);
-        auto *partPage = pane.findChild<QWidget *>(QStringLiteral("tablePartitionsPage"));
+        auto *partPage = pane.findChild<QWidget *>(QStringLiteral("tablePartitionEditor"));
         auto *sections = pane.findChild<QTabWidget *>(QStringLiteral("tableDesignSections"));
         QVERIFY(partPage);
         QVERIFY(sections);
@@ -3141,7 +3141,7 @@ void WorkbenchRegressionTest::testSprintRFeatures() {
 
         def.partitions.clear();
         pane.acceptDefinition(def);
-        QVERIFY(!sections->isTabVisible(partTabIdx));
+        QVERIFY(sections->isTabVisible(partTabIdx)); QCOMPARE(partGrid->model()->rowCount(), 0);
     }
 
     // R6 (#9232): OpenAI Responses API emits prompt_cache_key when provided
@@ -3599,7 +3599,7 @@ void WorkbenchRegressionTest::testSprintSFeatures() {
         node.database = QStringLiteral("sales");
         node.object = QStringLiteral("orders");
         TablePane pane(tdsqlProfile, node, true);
-        auto *partPage = pane.findChild<QWidget *>(QStringLiteral("tablePartitionsPage"));
+        auto *partPage = pane.findChild<QWidget *>(QStringLiteral("tablePartitionEditor"));
         auto *sections = pane.findChild<QTabWidget *>(QStringLiteral("tableDesignSections"));
         QVERIFY(partPage);
         QVERIFY(sections);

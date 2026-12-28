@@ -893,8 +893,13 @@ jobs:
               dnf -y "${repo_args[@]}" --setopt=install_weak_deps=False install ccache gcc-c++ cmake ninja-build python3 pkgconf-pkg-config ca-certificates qt6-qtbase-devel qt6-qt5compat-devel qt6-qtwebsockets-devel sqlite-devel openssl-devel libpq-devel mariadb-connector-c-devel hiredis-devel libssh2-devel unixODBC-devel rpm-build file tar gzip dejavu-sans-mono-fonts
             elif [[ "$EDITION" == glibc231 ]]; then
               export DEBIAN_FRONTEND=noninteractive
-              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
-              apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends ccache build-essential ninja-build python3 pkg-config ca-certificates curl unzip qtbase5-dev qtbase5-dev-tools libqt5svg5-dev libqt5svg5 qt5-image-formats-plugins qttranslations5-l10n libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
+              cat >/etc/apt/sources.list <<'EOF'
+              deb http://archive.debian.org/debian bullseye main
+              deb http://archive.debian.org/debian-security bullseye-security main
+              EOF
+              rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+              apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
+              apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends ccache build-essential ninja-build python3 pkg-config ca-certificates curl unzip qtbase5-dev qtbase5-dev-tools libqt5svg5-dev libqt5svg5 qt5-image-formats-plugins qttranslations5-l10n libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
               arch_name="$(uname -m)"
               if [[ "$arch_name" == "x86_64" ]]; then
                 cmake_sha="5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf"

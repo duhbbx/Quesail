@@ -19,7 +19,8 @@ class TablePartitionEditor final : public QWidget {
     explicit TablePartitionEditor(const quesail::ConnectionProfile& profile,
                                   QWidget* parent = nullptr);
 
-    void loadSpec(const quesail::TablePartitionSpec& spec, bool tableExists, bool readOnly);
+    void loadSpec(const quesail::TablePartitionSpec& spec, bool tableExists, bool readOnly,
+                  const QVector<quesail::TablePartitionInfo>& legacyPartitions = {});
     void setTableContext(const quesail::CatalogNode& tableNode,
                          const QVector<quesail::TableColumn>& columns,
                          const QVector<quesail::TableObject>& objects);

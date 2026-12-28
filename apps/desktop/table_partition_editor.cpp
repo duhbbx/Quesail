@@ -394,9 +394,40 @@ void TablePartitionEditor::updateControlStates() {
     tableView_->setColumnHidden(kColComment, !caps_.supportsPartitionComments);
 }
 
-void TablePartitionEditor::loadSpec(const quesail::TablePartitionSpec& spec, bool tableExists, bool readOnly) {
+void TablePartitionEditor::loadSpec(const quesail::TablePartitionSpec& spec, bool tableExists, bool readOnly,
+                                    const QVector<quesail::TablePartitionInfo>& legacyPartitions) {
     loading_ = true;
     spec_ = spec;
+    if (!spec_.enabled && !legacyPartitions.isEmpty()) {
+        spec_.enabled = true;
+        spec_.strategy = quesail::partitionStrategyFromKey(legacyPartitions.first().partitioningType);
+        if (spec_.strategy == quesail::PartitionStrategy::None)
+            spec_.strategy = quesail::PartitionStrategy::Range;
+        spec_.partitions.clear();
+        for (int i = 0; i < int(legacyPartitions.size()); ++i) {
+            const auto& part = legacyPartitions.at(i);
+            quesail::TablePartitionItem item;
+            item.originalName = part.name;
+            item.name = part.name;
+            item.tablespace = part.tablespace;
+            item.estimatedRows = part.numRows;
+            item.ordinalPosition = part.position;
+            if (spec_.strategy == quesail::PartitionStrategy::List ||
+                spec_.strategy == quesail::PartitionStrategy::ListColumns) {
+                item.boundKind = quesail::PartitionBoundKind::ListValues;
+                item.listValues = part.highValue;
+            } else if (spec_.strategy == quesail::PartitionStrategy::Hash ||
+                       spec_.strategy == quesail::PartitionStrategy::LinearHash ||
+                       spec_.strategy == quesail::PartitionStrategy::Key ||
+                       spec_.strategy == quesail::PartitionStrategy::LinearKey) {
+                item.boundKind = quesail::PartitionBoundKind::AutoHash;
+            } else {
+                item.boundKind = quesail::PartitionBoundKind::LessThan;
+                item.upperBound = part.highValue;
+            }
+            spec_.partitions.append(item);
+        }
+    }
     tableExists_ = tableExists;
     readOnly_ = readOnly;
     enabledCheck_->setChecked(spec_.enabled);

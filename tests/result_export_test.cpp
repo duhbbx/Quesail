@@ -8817,7 +8817,7 @@ private slots:
                     continue;
                 }
                 QVERIFY2(!extendedObjectCreateTemplate(p, folder).isEmpty(), qPrintable(folder.kind));
-                QVERIFY2(acts.contains(NodeAction::NewSource), qPrintable(folder.kind));
+                QVERIFY2(acts.contains((folder.kind == "partitionFunctions" || folder.kind == "partitionSchemes") ? NodeAction::ManagePartitions : NodeAction::NewSource), qPrintable(folder.kind));
             }
         }
         ConnectionProfile pg;
