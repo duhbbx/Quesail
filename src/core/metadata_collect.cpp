@@ -25,6 +25,7 @@
 #include "quesail/query_context.hpp"
 #include "quesail/view_design.hpp"
 #include "metadata_constraints.hpp"
+#include "metadata_collect_comments.hpp"
 #include "metadata_relation_proofs.hpp"
 #include "system_metadata.hpp"
 #include "database_search_internal.hpp"
@@ -309,7 +310,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         ",CASE WHEN a.attnotnull AND "+ordinaryColumn+" THEN 1 ELSE 0 END,"
         "CASE WHEN "+generated+"='s' THEN 'stored' WHEN "+generated+"='v' THEN 'virtual' "
         "WHEN "+ordinaryColumn+" THEN 'ordinary' END,"
-        "pg_catalog.col_description(c.oid,a.attnum) "
+        "pg_catalog.col_description(c.oid,a.attnum),CASE WHEN a.attnotnull THEN 1 ELSE 0 END "
         "FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid "
         "JOIN pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
         "WHERE a.attnum>0 AND NOT "
@@ -380,13 +381,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.searchPath = QStringList{active};
     out.caseSensitive = true;
     const auto scope = schema.isEmpty() && searchOnly ? QString{} : " AND o.owner=" + literal(active,p);
-    tables = "SELECT o.owner,o.object_name,CASE WHEN o.object_type='MATERIALIZED VIEW' THEN 'materializedView' "
-             "ELSE LOWER(o.object_type) END,TO_CHAR(o.object_id) FROM SYS.ALL_OBJECTS o "
-             "WHERE o.object_type IN('TABLE','VIEW','MATERIALIZED VIEW') AND o.subobject_name IS NULL" + scope +
-             " AND (o.object_type<>'TABLE' OR NOT EXISTS (SELECT 1 FROM SYS.ALL_MVIEWS m "
-             "WHERE m.owner=o.owner AND m.mview_name=o.object_name)) ORDER BY o.owner,o.object_name";
-    columns = "SELECT o.owner,o.table_name,o.column_id,o.column_name,o.data_type FROM SYS.ALL_TAB_COLUMNS o "
-              "WHERE 1=1" + scope + " ORDER BY o.owner,o.table_name,o.column_id";
+    tables = metadata_detail::yashanTablesSql(scope);
+    columns = metadata_detail::yashanColumnsSql(scope);
     const QString routineKind = "CASE WHEN o.object_type='PROCEDURE' THEN 'procedure' ELSE 'function' END";
     const auto routineFilter = " WHERE o.object_type IN('UDF','FUNCTION','PROCEDURE') AND o.subobject_name IS NULL" + scope;
     routines = "SELECT o.owner,o.object_name," + routineKind +
@@ -406,15 +402,10 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     out.searchPath = QStringList{schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
     sch = literal(out.searchPath.front(), p);
     const auto scope = searchOnly ? QString{} : " AND owner=" + sch;
-    tables = "SELECT DISTINCT o.owner,o.object_name,"
-             "CASE WHEN o.object_type='VIEW' AND BITAND(s.info1,512)>0 THEN 'materializedView' ELSE LOWER(o.object_type) END,"
-             "o.object_name,cm.comments FROM all_objects o LEFT JOIN sys.vsysobjects s ON s.id=o.object_id "
-             "LEFT JOIN all_tab_comments cm ON cm.owner=o.owner AND cm.table_name=o.object_name "
-             "WHERE o.object_type IN('TABLE','VIEW') AND SUBSTR(o.object_name,1,6) NOT IN ('MTAB$_','MLOG$_')" +
-             QString(searchOnly ? QString{} : " AND o.owner=" + sch) + " ORDER BY o.owner,o.object_name";
-    columns = "SELECT c.owner,c.table_name,c.column_id,c.column_name,c.data_type,0,0,cc.comments FROM all_tab_columns c "
-              "LEFT JOIN all_col_comments cc ON cc.owner=c.owner AND cc.table_name=c.table_name AND cc.column_name=c.column_name "
-              "WHERE 1=1" + QString(searchOnly ? QString{} : " AND c.owner=" + sch) + " ORDER BY c.owner,c.table_name,c.column_id";
+    const auto scopedOwner = searchOnly ? QString{} : " AND o.owner=" + sch;
+    const auto scopedCol = searchOnly ? QString{} : " AND c.owner=" + sch;
+    tables = metadata_detail::damengTablesSql(scopedOwner);
+    columns = metadata_detail::damengColumnsSql(scopedCol);
     routines = "SELECT owner,object_name,LOWER(object_type),'',TO_CHAR(object_id),0,2147483647,1 "
                "FROM all_objects WHERE object_type IN('FUNCTION','PROCEDURE')" + scope +
                " ORDER BY owner,object_name";
@@ -425,30 +416,15 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
     sch = literal(out.searchPath[0], p);
     const bool oceanBase = p.driver == DatabaseKind::OceanBaseOracle;
-    tables = oceanBase
-        ? "SELECT o.owner,o.object_name,CASE WHEN o.object_type='MATERIALIZED VIEW' THEN 'materializedView' "
-          "ELSE LOWER(o.object_type) END,TO_CHAR(o.object_id) FROM sys.all_objects o WHERE o.owner=" +
-          sch + " AND o.object_type IN('TABLE','VIEW','MATERIALIZED VIEW') AND o.subobject_name IS NULL "
-          "AND (o.object_type<>'TABLE' OR NOT EXISTS (SELECT 1 FROM sys.all_objects m WHERE "
-          "m.owner=o.owner AND m.object_name=o.object_name AND m.object_type='MATERIALIZED VIEW')) ORDER BY o.object_name"
-        : "SELECT owner,object_name,LOWER(object_type),TO_CHAR(object_id) FROM all_objects WHERE owner=" +
-          sch + " AND object_type IN('TABLE','VIEW') ORDER BY object_name";
-    columns = "SELECT owner,table_name,column_id,column_name,data_type FROM "
-              "all_tab_columns WHERE owner=" +
-              sch + " ORDER BY table_name,column_id";
     const auto versions = compilerServerVersions(p.driver, p.version, p.detectedVersion, out.serverVersion);
     const bool hasDefaulted = !versions.oracleMajor || *versions.oracleMajor >= 11;
+    const bool oracle12Plus = p.driver == DatabaseKind::Oracle && (!versions.oracleMajor || *versions.oracleMajor >= 12);
+    tables = metadata_detail::oracleTablesSql(sch, oceanBase);
+    columns = metadata_detail::oracleColumnsSql(sch, oceanBase, oracle12Plus);
     if (!searchOnly && p.driver == DatabaseKind::Oracle && versions.oracleMajor.value_or(0) >= 21)
       oracleMacros = "SELECT owner,procedure_name,TO_CHAR(object_id)||':'||subprogram_id,sql_macro "
                      "FROM all_procedures WHERE owner=" + sch +
                      " AND sql_macro IN('SCALAR','TABLE') ORDER BY object_id,subprogram_id";
-    if (p.driver == DatabaseKind::Oracle && (!versions.oracleMajor || *versions.oracleMajor >= 12))
-      columns = "SELECT owner,table_name,ROW_NUMBER() OVER(PARTITION BY owner,table_name "
-                "ORDER BY column_id NULLS LAST,internal_column_id),column_name,data_type,"
-                "CASE WHEN nullable='N' AND virtual_column='NO' THEN 1 ELSE 0 END,"
-                "CASE WHEN hidden_column='YES' THEN 1 ELSE 0 END "
-                "FROM all_tab_cols WHERE user_generated='YES' AND owner=" +
-                sch + " ORDER BY table_name,3";
     const QString standalone = oceanBase ? " AND p.object_name IS NULL" : " AND p.procedure_name IS NULL";
     const QString routineName = oceanBase ? "o.object_name" : "p.object_name";
     routines = oracleRoutineMetadataSql(sch, oceanBase, hasDefaulted);
@@ -508,22 +484,8 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
         schema.isEmpty() ? current.rows.value(0).value(0).toString() : schema};
     if (!out.searchPath.contains("dbo"))
       out.searchPath << "dbo";
-    tables = "SELECT s.name,o.name,CASE WHEN o.type='V' THEN 'view' ELSE "
-             "'table' END,CONVERT(varchar(20),o.object_id) FROM sys.objects o "
-             "JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.type "
-             "IN('U','V') AND o.is_ms_shipped=0 ORDER BY s.name,o.name";
-    columns =
-        "SELECT s.name,o.name,c.column_id,c.name,CASE WHEN x.name IS NOT NULL AND xs.name IS NOT NULL "
-        "THEN N'xml('+CASE WHEN c.is_xml_document=1 THEN N'DOCUMENT ' ELSE N'CONTENT ' END"
-        "+QUOTENAME(xs.name)+N'.'+QUOTENAME(x.name)+N')' ELSE TYPE_NAME(c.user_type_id) END,"
-        "CASE WHEN c.is_nullable=0 AND c.is_computed=0 THEN 1 ELSE 0 END,"
-        "CASE cc.is_persisted WHEN 1 THEN 'stored' WHEN 0 THEN 'virtual' END "
-        "FROM sys.columns c JOIN sys.objects o ON o.object_id=c.object_id JOIN "
-        "sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.computed_columns cc "
-        "ON cc.object_id=c.object_id AND cc.column_id=c.column_id LEFT JOIN sys.xml_schema_collections x "
-        "ON x.xml_collection_id=c.xml_collection_id LEFT JOIN sys.schemas xs ON xs.schema_id=x.schema_id "
-        "WHERE o.type IN('U','V') AND "
-        "o.is_ms_shipped=0 ORDER BY s.name,o.name,c.column_id";
+    tables = metadata_detail::sqlServerTablesSql();
+    columns = metadata_detail::sqlServerColumnsSql();
     routines =
         "SELECT s.name,o.name,CASE WHEN o.type IN('P','PC') THEN 'procedure' "
         "ELSE 'function' END,'',CONVERT(varchar(20),o.object_id),"
@@ -549,9 +511,9 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
   } else
     throw std::runtime_error("metadata collection unavailable for this driver");
   const bool mysqlComments = isMySqlFamily(p.driver);
-  const bool postgresComments = usesNativePostgres(p.driver);
-  const bool damengComments = p.driver == DatabaseKind::Dameng;
-  out.commentsRead = mysqlComments || postgresComments || damengComments;
+  out.commentsRead = mysqlComments || usesNativePostgres(p.driver) || p.driver == DatabaseKind::Dameng ||
+      usesOracleSql(p.driver) || p.driver == DatabaseKind::SQLServer || p.driver == DatabaseKind::YashanDb;
+  const int tableCommentCol = metadata_detail::metadataTableCommentIndex(p.driver);
   QMap<QPair<QString, QString>, int> relations;
   QHash<QString, int> routineIds;
   auto tableRows = query(tables, 20000);
@@ -563,7 +525,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     o.name = row[1].toString();
     o.kind = row[2].toString();
     o.database = p.database;
-    if (out.commentsRead) o.comments = row.value(mysqlComments ? 3 : damengComments ? 4 : 8).toString();
+    if (out.commentsRead) o.comments = row.value(tableCommentCol).toString();
     if (heatWave && o.kind == "view" && !cancel->load() && elapsed.elapsed() < 5000) {
       CatalogNode view;
       view.kind = "view";
@@ -593,7 +555,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     if (found != relations.cend()) {
       MetadataColumn column{row[3].toString(),row[4].toString(),{},row[2].toInt()};
       if (out.commentsRead) column.comments = row.value(7).toString();
-      column.nonNullKnown=row.size()>5 && row[5].toInt()==1 && out.objects[*found].kind=="table";
+      metadata_detail::applyCollectedColumnNullability(column, p.driver, out.objects[*found].kind, row);
       if (p.driver == DatabaseKind::SQLite && row.size() > 6 && out.objects[*found].kind == "table") {
         const int pkPos = row[6].toInt();
         if (pkPos > 0) sqlitePks[*found].push_back({pkPos, column.name});
@@ -662,7 +624,7 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
     o.minArgs = row[5].toInt();
     o.maxArgs = row[6].toInt();
     o.variadic = row[7].toBool();
-    if (out.commentsRead && !damengComments) o.comments = row.value(mysqlComments ? 8 : 11).toString();
+    if (mysqlComments || usesNativePostgres(p.driver)) o.comments = row.value(mysqlComments ? 8 : 11).toString();
     using RK=sql::compiler::RoutineKind;using FV=sql::compiler::FunctionVolatility;
     if(o.kind=="procedure")o.routineKind=RK::Procedure;
     else if(isMySqlFamily(p.driver))o.routineKind=RK::Scalar;
@@ -809,11 +771,15 @@ MetadataSnapshot collectMetadata(Database &db, const ConnectionProfile &p,
                     scope + " ORDER BY owner,view_name", false);
     readDefinitions("SELECT owner,name,LOWER(type),name,text FROM all_source "
                     "WHERE type IN('FUNCTION','PROCEDURE')" + scope + " ORDER BY owner,name,type,line", true, true);
+  } else if (p.driver == DatabaseKind::YashanDb) {
+    const auto scope = searchOnly ? QString{} : " AND owner=" + literal(out.searchPath.value(0), p);
+    readDefinitions("SELECT owner,view_name,'view',view_name,text FROM SYS.ALL_VIEWS WHERE 1=1" + scope + " ORDER BY owner,view_name", false);
   } else if (usesOracleSql(p.driver)) {
-    readDefinitions("SELECT owner,view_name,'view',view_name,text FROM all_views WHERE owner=" + sch +
-                    " ORDER BY view_name", false);
-    readDefinitions("SELECT owner,name,LOWER(type),name,text FROM all_source WHERE owner=" + sch +
-                    " AND type IN('FUNCTION','PROCEDURE') ORDER BY name,type,line", true, true);
+    const bool ob = p.driver == DatabaseKind::OceanBaseOracle;
+    readDefinitions(QString(ob ? "SELECT owner,view_name,'view',view_name,text FROM sys.all_views WHERE owner="
+                               : "SELECT owner,view_name,'view',view_name,text FROM all_views WHERE owner=") + sch + " ORDER BY view_name", false);
+    if (ob) readDefinitions("SELECT owner,mview_name,'view',mview_name,query FROM sys.all_mviews WHERE owner=" + sch + " ORDER BY mview_name", false);
+    readDefinitions("SELECT owner,name,LOWER(type),name,text FROM all_source WHERE owner=" + sch + " AND type IN('FUNCTION','PROCEDURE') ORDER BY name,type,line", true, true);
   } else if (p.driver == DatabaseKind::SQLServer) {
     const QString modules = "CONVERT(varchar(20),o.object_id),m.definition FROM sys.sql_modules m "
                             "JOIN sys.objects o ON o.object_id=m.object_id JOIN sys.schemas s ON s.schema_id=o.schema_id "

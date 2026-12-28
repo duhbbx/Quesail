@@ -224,7 +224,10 @@ void DiagnosticCard::presentObject(const ObjectPreview &preview, const QRect &ca
     }
     subtitle_->setText(preview.comment);
     subtitle_->setVisible(!preview.comment.isEmpty());
-    if (!preview.primaryKey.isEmpty()) {
+    if (!preview.metaLine.isEmpty()) {
+        meta_->setText(preview.metaLine);
+        meta_->show();
+    } else if (!preview.primaryKey.isEmpty()) {
         meta_->setText(quesail::trText(QStringLiteral("主键")) + QStringLiteral("：") +
                        preview.primaryKey.join(QStringLiteral(", ")));
         meta_->show();

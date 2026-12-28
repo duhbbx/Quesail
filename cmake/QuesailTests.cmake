@@ -864,3 +864,7 @@ endif()
 quesail_add_core_test(quesail-firebird-extended-objects-tests quesail-firebird-extended-objects
     SOURCES tests/firebird_extended_objects_test.cpp
     TIMEOUT 120)
+
+quesail_add_desktop_test(quesail-column-hover-view-trace-tests quesail-column-hover-view-trace
+    SOURCES tests/column_hover_view_trace_test.cpp
+    PCH)

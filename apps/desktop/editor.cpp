@@ -3414,14 +3414,11 @@ struct LocalSymbolResolution {
   int defEnd = 0;
 };
 
-LocalSymbolResolution resolveLocalSymbol(const QString &sourceText,
-                                           int utf16Pos,
-                                           quesail::DatabaseKind kind,
-                                           const QString &database,
-                                           const QString &schema,
-                                           bool calciteExtensions,
+LocalSymbolResolution resolveLocalSymbol(const QString &sourceText, int utf16Pos, quesail::DatabaseKind kind,
+                                           const QString &database, const QString &schema, bool calciteExtensions,
                                            const quesail::sql::compiler::ServerVersionOptions &versions,
-                                           const quesail::MetadataSnapshotPtr &metadata) {
+                                           const quesail::MetadataSnapshotPtr &metadata,
+                                           const QVector<quesail::MetadataSnapshotPtr> &related = {}) {
   LocalSymbolResolution out;
   if (utf16Pos < 0 || utf16Pos > sourceText.size() || sourceText.size() > 65536) return out;
   const auto known = quesail::compilerProfileFor(kind, versions);
@@ -3432,7 +3429,7 @@ LocalSymbolResolution resolveLocalSymbol(const QString &sourceText,
   lang.setServerVersions(versions);
   const auto bytes = sourceText.toUtf8();
   const auto byteOffset = std::size_t(sourceText.left(utf16Pos).toUtf8().size());
-  quesail::MetadataCatalog cat(metadata);
+  quesail::MetadataCatalog cat(metadata, related);
   quesail::sql::compiler::NameResolutionContext ctx{database.toStdString(), schema.toStdString(), profile.dialect};
   const auto utf8 = bytes.toStdString();
   out.info = quesail::sql::compiler::inspectSqlSymbolInScript(
@@ -3748,10 +3745,12 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       using SK = quesail::sql::compiler::SqlSymbolKind;
       const auto anchor = QRect(viewport()->mapToGlobal(rect.topLeft()), rect.size());
       const bool canLocal = !largeDocument_ && document()->characterCount() <= 65536;
-      const auto sym = canLocal ? resolveLocalSymbol(textSnapshot(), pos, diagnosticKind_, diagnosticDatabase_, diagnosticSchema_, false, serverVersions_, compilerMetadata_) : LocalSymbolResolution{};
+      const auto sym = canLocal ? resolveLocalSymbol(textSnapshot(), pos, diagnosticKind_, diagnosticDatabase_, diagnosticSchema_, false, serverVersions_, compilerMetadata_, compilerRelatedMetadata_) : LocalSymbolResolution{};
       const bool isRel = sym.info.kind == SK::None || sym.info.kind == SK::Table || sym.info.kind == SK::View;
       if (isRel && metadataObjectAt(pos)) {
         diagnosticCard_->presentObject(quesail::ui::buildMetadataObjectHoverPreview(*metadataObjectAt(pos)), anchor);
+      } else if (sym.info.kind == SK::Column) {
+        diagnosticCard_->presentObject(quesail::ui::buildColumnHoverPreview(sym.info, compilerMetadata_, compilerRelatedMetadata_, cursor.blockNumber() + 1, cursor.positionInBlock() + 1), anchor);
       } else if (sym.info.kind != SK::None) {
         if (!sym.info.columns.empty() && (sym.info.kind == SK::Table || sym.info.kind == SK::View || sym.info.kind == SK::Cte)) {
           diagnosticCard_->presentObject(quesail::ui::buildLocalSymbolObjectHoverPreview(sym.info), anchor);

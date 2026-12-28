@@ -530,7 +530,8 @@ void collectSqliteMetadataColumns(Database &db,
         const auto found = relations.constFind({row.value(0).toString(), row.value(1).toString()});
         if (found == relations.cend()) continue;
         MetadataColumn col{row.value(3).toString(), row.value(4).toString(), {}, row.value(2).toInt()};
-        col.nonNullKnown = row.size() > 5 && row.value(5).toInt() == 1 && objects[*found].kind == QLatin1String("table");
+        if (row.size() > 5 && !row.value(5).isNull())
+            setMetadataColumnNullability(col, row.value(5).toInt() == 1, objects[*found].kind == QLatin1String("table"));
         if (row.size() > 6 && objects[*found].kind == QLatin1String("table")) {
             const int pkPos = row.value(6).toInt();
             if (pkPos > 0) sqlitePks[*found].push_back({pkPos, col.name});

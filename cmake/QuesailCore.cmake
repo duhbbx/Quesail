@@ -105,6 +105,7 @@ set(quesail_core_sources
     src/core/sql_file_error_context.cpp
     src/core/sql_policy_guard.cpp
     src/core/statement_templates.cpp
+    src/core/view_column_trace.cpp
     src/core/workspace_index_store.cpp
     src/sql/lexer.cpp
     src/sql/script.cpp

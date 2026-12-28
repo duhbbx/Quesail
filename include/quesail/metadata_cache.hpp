@@ -12,11 +12,13 @@
 #include <map>
 namespace quesail {
 enum class DerbyColumnGeneration { Unknown = 0, Expression = 1, IdentityAlways = 2, IdentityByDefault = 3 };
+enum class ColumnNullability : quint8 { Unknown = 0, Nullable = 1, NotNull = 2 };
 struct MetadataColumn {
   QString name, type, mode;
   int ordinal = 0;
   bool input = true, hasDefault = false, variadic = false;
   bool nonNullKnown=false; // Verified immediate constraint on an ordinary table column.
+  ColumnNullability nullability = ColumnNullability::Unknown;
   sql::compiler::PostgresGeneratedStorage postgresGenerated = sql::compiler::PostgresGeneratedStorage::Unknown;
   bool hidden = false;
   QString comments{};
@@ -26,6 +28,10 @@ struct MetadataColumn {
   // Present only for a computed SQL Server column. False means non-persisted.
   std::optional<bool> sqlServerComputedPersisted = {};
 };
+inline void setMetadataColumnNullability(MetadataColumn &column, bool isNotNull, bool isBaseTable) {
+  column.nullability = isNotNull ? ColumnNullability::NotNull : ColumnNullability::Nullable;
+  column.nonNullKnown = isBaseTable && isNotNull;
+}
 struct MetadataOracleSynonym {
   QString schema, name;
   bool remote = false;

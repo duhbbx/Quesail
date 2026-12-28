@@ -909,15 +909,107 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
     const bool firebird = kind == DatabaseKind::Firebird;
     out.searchPath = QStringList{firebird ? QString{} : scope};
     out.caseSensitive = kind != DatabaseKind::DuckDb;
-    const auto tables = checked(db,tableListSql(kind,scope,false,firebird && !searchOnly),15000,cancel);
-    const auto columns = checked(db, kind == DatabaseKind::YugabyteDb ?
-        QStringLiteral("SELECT c.relname,a.attname,") + metadata_detail::postgresAttributeTypeSql + ",a.attnum "
-        "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
-        "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
-        "WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN('r','p','v','m','f') "
-        "AND pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES') "
-        "AND n.nspname=" + literal(scope,kind) + " ORDER BY c.relname,a.attnum" :
-        columnsSql(kind,scope,{},false,firebird && !searchOnly), 50000, cancel);
+    const bool wantsComments = kind == DatabaseKind::ClickHouse || kind == DatabaseKind::DuckDb ||
+        kind == DatabaseKind::YugabyteDb || kind == DatabaseKind::CockroachDb ||
+        isAnalyticalMySql(kind) || firebird;
+    QueryResult tables;
+    bool gotComments = false;
+    if (firebird) {
+        tables = checked(db, tableListSql(kind, scope, !searchOnly, false), 15000, cancel);
+        gotComments = !searchOnly;
+    } else if (wantsComments && !searchOnly) {
+        try {
+            if (isAnalyticalMySql(kind))
+                tables = checked(db, "SELECT table_name, table_type, NULL, table_comment FROM information_schema.tables "
+                                     "WHERE table_schema=" + literal(scope, kind) + " ORDER BY table_name", 15000, cancel);
+            else
+                tables = checked(db, tableListSql(kind, scope, true, false), 15000, cancel);
+            gotComments = true;
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            tables = checked(db, tableListSql(kind, scope, false, false), 15000, cancel);
+        }
+    } else {
+        tables = checked(db, tableListSql(kind, scope, false, false), 15000, cancel);
+    }
+    QueryResult columns;
+    bool gotColComments = false;
+    bool hasNullabilityCol = false;
+    int colCommentIdx = -1;
+    int colNullIdx = -1;
+    if (kind == DatabaseKind::YugabyteDb) {
+        try {
+            columns = checked(db,
+                QStringLiteral("SELECT c.relname,a.attname,") + metadata_detail::postgresAttributeTypeSql +
+                ",a.attnum,CASE WHEN a.attnotnull THEN 1 ELSE 0 END,pg_catalog.col_description(c.oid,a.attnum) "
+                "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
+                "WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN('r','p','v','m','f') "
+                "AND pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES') "
+                "AND n.nspname=" + literal(scope, kind) + " ORDER BY c.relname,a.attnum", 50000, cancel);
+            hasNullabilityCol = true;
+            colNullIdx = 4;
+            colCommentIdx = 5;
+            gotColComments = true;
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            columns = checked(db,
+                QStringLiteral("SELECT c.relname,a.attname,") + metadata_detail::postgresAttributeTypeSql + ",a.attnum "
+                "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace " + metadata_detail::postgresAttributeTypeJoins +
+                "WHERE a.attnum>0 AND NOT a.attisdropped AND c.relkind IN('r','p','v','m','f') "
+                "AND pg_catalog.has_column_privilege(c.oid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES') "
+                "AND n.nspname=" + literal(scope, kind) + " ORDER BY c.relname,a.attnum", 50000, cancel);
+        }
+    } else if (firebird) {
+        columns = checked(db, columnsSql(kind, scope, {}, !searchOnly, false), 50000, cancel);
+        hasNullabilityCol = true;
+        colNullIdx = 4;
+        if (!searchOnly) { gotColComments = true; colCommentIdx = 5; }
+    } else if (kind == DatabaseKind::ClickHouse && !searchOnly) {
+        try {
+            columns = checked(db, columnsSql(kind, scope, {}, true, false), 50000, cancel);
+            gotColComments = true;
+            colCommentIdx = 4;
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            columns = checked(db, columnsSql(kind, scope, {}, false, false), 50000, cancel);
+        }
+    } else if (kind == DatabaseKind::DuckDb && !searchOnly) {
+        try {
+            columns = checked(db,
+                "SELECT table_name, column_name, data_type, column_index, "
+                "CASE WHEN is_nullable=false THEN 1 ELSE 0 END, comment FROM duckdb_columns() "
+                "WHERE database_name=" + duckDbCatalogExpr(p.database) + " AND schema_name=" + literal(scope, kind) +
+                " ORDER BY table_name, column_index", 50000, cancel);
+            hasNullabilityCol = true;
+            colNullIdx = 4;
+            colCommentIdx = 5;
+            gotColComments = true;
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            columns = checked(db, columnsSql(kind, scope, {}, false, false), 50000, cancel);
+        }
+    } else if ((isAnalyticalMySql(kind) || kind == DatabaseKind::CockroachDb) && !searchOnly) {
+        try {
+            const QString commentExpr = isAnalyticalMySql(kind) ? QStringLiteral(", column_comment")
+                                                                : QStringLiteral(", NULL");
+            columns = checked(db,
+                "SELECT table_name, column_name, data_type, ordinal_position, "
+                "CASE WHEN UPPER(is_nullable)='NO' THEN 1 WHEN UPPER(is_nullable)='YES' THEN 0 ELSE -1 END" +
+                commentExpr + " FROM information_schema.columns WHERE table_schema=" + literal(scope, kind) +
+                " ORDER BY table_name, ordinal_position", 50000, cancel);
+            hasNullabilityCol = true;
+            colNullIdx = 4;
+            if (isAnalyticalMySql(kind)) { gotColComments = true; colCommentIdx = 5; }
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+            columns = checked(db, columnsSql(kind, scope, {}, false, false), 50000, cancel);
+        }
+    } else {
+        columns = checked(db, columnsSql(kind, scope, {}, false, false), 50000, cancel);
+    }
+    out.commentsRead = gotComments || gotColComments;
     QHash<QString,int> indexes;
     for (const auto& row : tables.rows) {
         MetadataObject object;
@@ -929,6 +1021,7 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
             (hasOlapWorkbench(kind) && type.compare("MATERIALIZED VIEW", Qt::CaseInsensitive) == 0);
         object.kind = materialized ? "materializedView" : type.contains("VIEW", Qt::CaseInsensitive) ? "view" : "table";
         object.name = row.value(0).toString();
+        if (gotComments && row.size() > 3) object.comments = row.value(3).toString();
         object.key = scope + ':' + object.kind + ':' + object.name;
         indexes.insert(object.name,out.objects.size());
         out.objects << std::move(object);
@@ -953,11 +1046,74 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
         const auto it = indexes.constFind(row.value(0).toString());
         if (it != indexes.cend()) {
             MetadataColumn column{row.value(1).toString(),row.value(2).toString(),{},row.value(3).toInt()};
-            if (firebird) column.nonNullKnown = row.value(4).toInt() == 1;
+            if (gotColComments && colCommentIdx >= 0 && row.size() > colCommentIdx)
+                column.comments = row.value(colCommentIdx).toString();
+            const bool isBaseTable = out.objects[*it].kind == QLatin1String("table");
+            if (firebird) {
+                const int flag = row.value(4).toInt();
+                column.nonNullKnown = flag == 1;
+                column.nullability = flag == 1 ? ColumnNullability::NotNull : ColumnNullability::Nullable;
+            } else if (hasNullabilityCol && colNullIdx >= 0 && row.size() > colNullIdx && !row.value(colNullIdx).isNull()) {
+                const int flag = row.value(colNullIdx).toInt();
+                if (flag == 0 || flag == 1)
+                    column.nullability = flag == 1 ? ColumnNullability::NotNull : ColumnNullability::Nullable;
+            } else if (kind == DatabaseKind::ClickHouse && !column.type.isEmpty()) {
+                const bool isNullable = column.type.startsWith(QLatin1String("Nullable(")) ||
+                                        column.type.startsWith(QLatin1String("LowCardinality(Nullable("));
+                column.nullability = isNullable ? ColumnNullability::Nullable : ColumnNullability::NotNull;
+            }
+            (void)isBaseTable;
             out.objects[*it].columns << std::move(column);
         }
     }
     out.columnsComplete = !columns.truncated && !columns.cellTruncated && !columns.cancelled;
+    out.commentsComplete = out.commentsRead && out.tablesComplete && out.columnsComplete;
+    if (!searchOnly && !cancel->load() && elapsed.elapsed() < 12000 &&
+        std::any_of(out.objects.cbegin(), out.objects.cend(), [](const MetadataObject &o) {
+            return o.kind == QLatin1String("view") || o.kind == QLatin1String("materializedView");
+        })) {
+        try {
+            QString viewDefSql;
+            if (kind == DatabaseKind::ClickHouse)
+                viewDefSql = "SELECT name, as_select FROM system.tables WHERE database=" + literal(scope, kind) +
+                             " AND positionCaseInsensitive(CAST(engine AS String),'view')>0";
+            else if (kind == DatabaseKind::DuckDb)
+                viewDefSql = "SELECT view_name, sql FROM duckdb_views() WHERE database_name=" +
+                             duckDbCatalogExpr(p.database) + " AND schema_name=" + literal(scope, kind);
+            else if (kind == DatabaseKind::YugabyteDb)
+                viewDefSql = "SELECT c.relname, pg_catalog.pg_get_viewdef(c.oid,true) FROM pg_catalog.pg_class c "
+                             "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
+                             "WHERE c.relkind IN('v','m') AND n.nspname=" + literal(scope, kind);
+            else if (firebird)
+                viewDefSql = "SELECT TRIM(TRAILING FROM RDB$RELATION_NAME), RDB$VIEW_SOURCE FROM RDB$RELATIONS "
+                             "WHERE RDB$VIEW_BLR IS NOT NULL AND COALESCE(RDB$SYSTEM_FLAG,0)=0";
+            else if (isAnalyticalMySql(kind) || kind == DatabaseKind::CockroachDb)
+                viewDefSql = "SELECT table_name, view_definition FROM information_schema.views WHERE table_schema=" +
+                             literal(scope, kind);
+            if (!viewDefSql.isEmpty()) {
+                QueryLimits vlim{5000, 2 * 1024 * 1024, 64 * 1024};
+                const auto vres = db.execute(viewDefSql, vlim, cancel);
+                if (vres.error.isEmpty() && !vres.cancelled) {
+                    bool any = false;
+                    for (const auto &vrow : vres.rows) {
+                        const auto vname = vrow.value(0).toString();
+                        const auto vdef = vrow.value(1).toString();
+                        const auto vit = indexes.constFind(vname);
+                        if (vit != indexes.cend() && !vdef.trimmed().isEmpty() && vdef.toUtf8().size() < vlim.maxCellBytes) {
+                            out.objects[*vit].definition = vdef;
+                            any = true;
+                        }
+                    }
+                    if (any) {
+                        out.definitionsRead = true;
+                        out.definitionsComplete = !vres.truncated && !vres.cellTruncated;
+                    }
+                }
+            }
+        } catch (const std::exception &) {
+            if (cancel->load()) throw;
+        }
+    }
     if (firebird && !searchOnly && out.columnsComplete && !cancel->load() && elapsed.elapsed() < 12000) {
         try {
             const auto keys = checked(db,

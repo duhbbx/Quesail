@@ -692,6 +692,84 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
       info.qualifiedName = joinParts(bestExpr->name);
       info.symbolRange = tok->range;
       info.typeName = formatSqlType(model.types.get(bestExpr->sqlType), bestExpr->type);
+      const auto classifyRelationKind = [&](const ModelTable &t) -> std::string {
+        if (t.query > 0) {
+          if (!t.name.empty() && findVisibleCte(compilation, tok->range.begin, t.name.back()))
+            return "cte";
+          return "subquery";
+        }
+        if (t.definition) {
+          if (t.definition->kind == ObjectKind::MaterializedView) return "materialized_view";
+          if (t.definition->kind == ObjectKind::View) return "view";
+          if (catalog && !t.definition->name.empty()) {
+            const auto views = catalog->matchingObjects(
+                names, CatalogObjectKind::View, 16,
+                [&](const std::string &, const std::string &s, const std::string &n, const std::string &) {
+                  return sameName(dialect, n, t.definition->name) &&
+                         (t.definition->schema.empty() || s.empty() || sameName(dialect, s, t.definition->schema));
+                });
+            if (!views.empty()) {
+              for (const auto &v : views) {
+                if (v.detail.find("materialized") != std::string::npos ||
+                    v.detail.find("MATERIALIZED") != std::string::npos)
+                  return "materialized_view";
+              }
+              return "view";
+            }
+          }
+          if (t.definition->kind == ObjectKind::Table) return "table";
+        }
+        return {};
+      };
+      const auto traceInternalColumnOrigin = [&](const ModelTable &startTbl, std::size_t startCol) {
+        const ModelTable *curTbl = &startTbl;
+        std::size_t curCol = startCol;
+        std::set<std::pair<QueryId, std::size_t>> visited;
+        for (int depth = 0; depth < 6; ++depth) {
+          if (curTbl->query == 0) {
+            if (curTbl->definition && curCol < curTbl->definition->columns.size()) {
+              const auto &srcCol = curTbl->definition->columns[curCol];
+              info.ownerDatabase = curTbl->definition->database;
+              info.ownerSchema = curTbl->definition->schema;
+              info.ownerRelation = curTbl->definition->name;
+              info.ownerKind = classifyRelationKind(*curTbl);
+              if (info.documentation.empty() && !srcCol.comment.empty())
+                info.documentation = srcCol.comment;
+              if (info.typeName.empty()) {
+                info.typeName = srcCol.sqlType
+                    ? formatSqlType(*srcCol.sqlType, srcCol.type)
+                    : valueCategoryLabel(srcCol.type);
+              }
+              if (!info.nullabilityKnown && srcCol.nonNullKnown) {
+                info.nullabilityKnown = true;
+                info.isNotNull = true;
+              }
+              if (!info.isPrimaryKey && curTbl->definition->primaryKeyKnown &&
+                  std::any_of(curTbl->definition->primaryKey.begin(), curTbl->definition->primaryKey.end(),
+                              [&](const std::string &pk) { return sameName(dialect, pk, srcCol.name); })) {
+                info.isPrimaryKey = true;
+              }
+            }
+            break;
+          }
+          if (curTbl->query > model.size()) break;
+          if (!visited.insert({curTbl->query, curCol}).second) break;
+          const auto &sub = model.at(curTbl->query - 1);
+          if (curCol >= sub.projections.size()) break;
+          const auto &proj = sub.projections[curCol];
+          if (!proj.expression || proj.expression >= sub.expressions.size()) break;
+          const auto &pe = sub.expressions[proj.expression];
+          if (!isModelNameExpr(pe) || !pe.binding) {
+            if (info.ownerKind.empty()) info.ownerKind = classifyRelationKind(*curTbl);
+            break;
+          }
+          if (pe.binding->scope < 1 || pe.binding->scope > model.size()) break;
+          const auto &nextScope = model.at(pe.binding->scope - 1);
+          if (pe.binding->table >= nextScope.tables.size()) break;
+          curTbl = &nextScope.tables[pe.binding->table];
+          curCol = pe.binding->column;
+        }
+      };
       if (bestExpr->binding && bestExpr->binding->scope >= 1 && bestExpr->binding->scope <= model.size()) {
         const auto &scopeStmt = model.at(bestExpr->binding->scope - 1);
         if (bestExpr->binding->table < scopeStmt.tables.size()) {
@@ -707,6 +785,8 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
                   : valueCategoryLabel(colDef.type);
             }
             info.documentation = colDef.comment;
+            info.nullabilityKnown = colDef.nonNullKnown;
+            info.isNotNull = colDef.nonNullKnown;
             std::string det = ownerLabel.empty() ? "column" : ("from " + ownerLabel);
             if (!info.typeName.empty()) det += " · " + info.typeName;
             if (colDef.nonNullKnown) det += " · NOT NULL";
@@ -714,14 +794,18 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
                      bestExpr->binding->scope <= model.size()) {
               const auto flowNull = analyzeFlowNullability(model, bestExpr->binding->scope - 1);
               if (flowNull.isProvenNonNull(bestExpr->binding->table, bestExpr->binding->column)) {
+                info.flowNonNull = true;
                 det += " · NOT NULL [WHERE/JOIN]";
               }
             }
             if (tbl.definition->primaryKeyKnown &&
                 std::any_of(tbl.definition->primaryKey.begin(), tbl.definition->primaryKey.end(),
-                            [&](const std::string &pk) { return sameName(dialect, pk, colDef.name); }))
+                            [&](const std::string &pk) { return sameName(dialect, pk, colDef.name); })) {
+              info.isPrimaryKey = true;
               det += " · PK";
+            }
             info.detail = det;
+            traceInternalColumnOrigin(tbl, bestExpr->binding->column);
           }
           // Jump to derived projection in CTE or subquery if available.
           if (tbl.query >= 1 && tbl.query <= model.size()) {
@@ -824,6 +908,41 @@ SymbolInfo inspectSqlSymbol(Dialect dialect,
       }
     }
     // Check DML target table (INSERT/REPLACE/UPDATE/DELETE) and CALL/USE/DDL targets.
+    if (stmt.target && stmt.target->definition && stmt.parseOrigins &&
+        stmt.parseOrigins->columns.size() == stmt.columns.size()) {
+      for (std::size_t ci = 0; ci < stmt.parseOrigins->columns.size(); ++ci) {
+        if (!rangeContains(stmt.parseOrigins->columns[ci], tok->range)) continue;
+        const auto &targetDef = *stmt.target->definition;
+        for (const auto &colDef : targetDef.columns) {
+          if (!sameName(dialect, colDef.name, stmt.columns[ci])) continue;
+          SymbolInfo info;
+          info.kind = SqlSymbolKind::Column;
+          info.name = colDef.name;
+          const std::string ownerLabel = !stmt.target->name.empty() ? joinParts(stmt.target->name) : targetDef.name;
+          info.qualifiedName = ownerLabel.empty() ? colDef.name : (ownerLabel + "." + colDef.name);
+          info.symbolRange = tok->range;
+          info.typeName = colDef.sqlType ? formatSqlType(*colDef.sqlType, colDef.type) : valueCategoryLabel(colDef.type);
+          info.documentation = colDef.comment;
+          info.ownerDatabase = targetDef.database;
+          info.ownerSchema = targetDef.schema;
+          info.ownerRelation = targetDef.name;
+          info.ownerKind = targetDef.kind == ObjectKind::MaterializedView ? "materialized_view"
+              : (targetDef.kind == ObjectKind::View ? "view" : "table");
+          info.nullabilityKnown = colDef.nonNullKnown;
+          info.isNotNull = colDef.nonNullKnown;
+          info.isPrimaryKey = targetDef.primaryKeyKnown &&
+              std::any_of(targetDef.primaryKey.begin(), targetDef.primaryKey.end(),
+                          [&](const std::string &pk) { return sameName(dialect, pk, colDef.name); });
+          std::string det = ownerLabel.empty() ? "column" : ("from " + ownerLabel);
+          if (!info.typeName.empty()) det += " · " + info.typeName;
+          if (info.isNotNull) det += " · NOT NULL";
+          if (info.isPrimaryKey) det += " · PK";
+          info.detail = det;
+          return info;
+        }
+        break;
+      }
+    }
     if (stmt.target && rangeContains(stmt.target->sourceNameOrigin, tok->range) && !stmt.target->name.empty()) {
       SymbolInfo info;
       if (stmt.target->name.size() >= 2 &&

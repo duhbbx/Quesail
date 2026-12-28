@@ -178,12 +178,12 @@ MetadataStore::MetadataStore(const QString &path)
         "'scopes','objects','members','planner_stat_scopes','planner_stat_tables',"
         "'routine_properties','routine_package_names','oracle_sql_macros',"
         "'dameng_generated_columns','hsqldb_periods','oracle_synonym_targets',"
-        "'routine_result_columns','member_constraints','member_generation',"
+        "'routine_result_columns','member_constraints','member_nullability','member_generation',"
         "'derby_member_generation','mysql_member_generation','invisible_members','table_proofs',"
         "'row_security_disabled','sqlserver_scope_properties','opengauss_scope_properties',"
         "'definition_scopes','object_definitions','search_comment_scopes',"
         "'search_comments','search_member_comments','metadata_generations')");
-    hasSchema = schemaCheck.row() && schemaCheck.number(0) == 27;
+    hasSchema = schemaCheck.row() && schemaCheck.number(0) == 28;
   }
   int pageSize = 4096;
   {
@@ -272,6 +272,9 @@ MetadataStore::MetadataStore(const QString &path)
               "FOREIGN KEY(scope,object_key) REFERENCES objects(scope,object_key) ON DELETE CASCADE) WITHOUT ROWID;"
               "CREATE TABLE IF NOT EXISTS member_constraints(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
               "not_null_known INTEGER NOT NULL CHECK(not_null_known IN(0,1)),PRIMARY KEY(scope,object_key,ordinal),"
+              "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
+              "CREATE TABLE IF NOT EXISTS member_nullability(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
+              "state INTEGER NOT NULL CHECK(state IN(1,2)),PRIMARY KEY(scope,object_key,ordinal),"
               "FOREIGN KEY(scope,object_key,ordinal) REFERENCES members(scope,object_key,ordinal) ON DELETE CASCADE) WITHOUT ROWID;"
               "CREATE TABLE IF NOT EXISTS member_generation(scope TEXT NOT NULL,object_key TEXT NOT NULL,ordinal INTEGER NOT NULL,"
               "storage TEXT NOT NULL CHECK(storage IN('stored','virtual')),PRIMARY KEY(scope,object_key,ordinal),"
@@ -475,8 +478,9 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
   }
   Stmt members(
       d->db,
-      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL,s.content,dg.kind,mg.kind "
+      "SELECT m.object_key,m.ordinal,m.name,m.type,m.mode,m.is_input,m.has_default,m.variadic,COALESCE(c.not_null_known,0),g.storage,i.ordinal IS NOT NULL,s.content,dg.kind,mg.kind,COALESCE(n.state,0) "
       "FROM members m LEFT JOIN member_constraints c ON c.scope=m.scope AND c.object_key=m.object_key AND c.ordinal=m.ordinal "
+      "LEFT JOIN member_nullability n ON n.scope=m.scope AND n.object_key=m.object_key AND n.ordinal=m.ordinal "
       "LEFT JOIN member_generation g ON g.scope=m.scope AND g.object_key=m.object_key AND g.ordinal=m.ordinal "
       "LEFT JOIN invisible_members i ON i.scope=m.scope AND i.object_key=m.object_key AND i.ordinal=m.ordinal "
       "LEFT JOIN mysql_member_generation mg ON mg.scope=m.scope AND mg.object_key=m.object_key AND mg.ordinal=m.ordinal "
@@ -500,6 +504,11 @@ MetadataSnapshotPtr MetadataStore::load(const QString &key, bool pendingInvalida
     c.hasDefault = members.number(6);
     c.variadic = members.number(7);
     c.nonNullKnown=members.number(8)==1;
+    const auto nullabilityState = members.number(14);
+    if (nullabilityState == 1)
+      c.nullability = ColumnNullability::Nullable;
+    else if (nullabilityState == 2 || c.nonNullKnown)
+      c.nullability = ColumnNullability::NotNull;
     const auto storage = members.text(9);
     if (out->driver == DatabaseKind::SQLServer) {
       if (storage == "stored" || storage == "virtual") c.sqlServerComputedPersisted = storage == "stored";
@@ -786,6 +795,7 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
         hsqldbPeriod(d->db, "INSERT INTO hsqldb_periods VALUES(?,?,?,?,?)"),
         property(d->db,"INSERT INTO routine_properties VALUES(?,?,?,?)"),
         constraint(d->db,"INSERT INTO member_constraints VALUES(?,?,?,1)"),
+        memberNullability(d->db,"INSERT INTO member_nullability VALUES(?,?,?,?)"),
         generation(d->db, "INSERT INTO member_generation VALUES(?,?,?,?)"),
         mysqlGeneration(d->db, "INSERT INTO mysql_member_generation VALUES(?,?,?,?)"),
         derbyGeneration(d->db, "INSERT INTO derby_member_generation VALUES(?,?,?,?)"),
@@ -926,6 +936,13 @@ void MetadataStore::replace(const MetadataSnapshot &s, qint64 expectedGeneration
           invisibleMember.done();
         }
         if(c.nonNullKnown && o.kind=="table") {constraint.bind(1,s.key);constraint.bind(2,o.key);constraint.bind(3,c.ordinal);constraint.done();}
+        if (c.nullability != ColumnNullability::Unknown) {
+          memberNullability.bind(1, s.key);
+          memberNullability.bind(2, o.key);
+          memberNullability.bind(3, c.ordinal);
+          memberNullability.bind(4, c.nullability == ColumnNullability::NotNull ? 2 : 1);
+          memberNullability.done();
+        }
         const bool sqlServerComputed = s.driver == DatabaseKind::SQLServer && c.sqlServerComputedPersisted.has_value();
         if (o.kind == "table" && (sqlServerComputed || sql::compiler::postgresGeneratedColumn(c.postgresGenerated))) {
           const bool stored = sqlServerComputed ? *c.sqlServerComputedPersisted :

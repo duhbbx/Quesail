@@ -357,7 +357,7 @@ MetadataSnapshot collectSnowflakeMetadata(Database& db,const ConnectionProfile& 
         relations[{object.schema,object.name}]=snapshot.objects.size()-1;
     }
     snapshot.tablesComplete=complete(tables) && complete(schemas);
-    const auto columns=query("SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,DATA_TYPE,ORDINAL_POSITION,COMMENT "
+    const auto columns=query("SELECT TABLE_SCHEMA,TABLE_NAME,COLUMN_NAME,DATA_TYPE,ORDINAL_POSITION,COMMENT,IS_NULLABLE "
         "FROM "+prefix+"COLUMNS WHERE 1=1"+scope("TABLE_SCHEMA")+" ORDER BY 1,2,5",100000);
     for (const auto& row:columns.rows) {
         const auto index=relations.value({row.value(0).toString(),row.value(1).toString()},-1);
@@ -367,9 +367,23 @@ MetadataSnapshot collectSnowflakeMetadata(Database& db,const ConnectionProfile& 
         field.type=row.value(3).toString();
         field.ordinal=row.value(4).toInt();
         field.comments=row.value(5).toString();
+        const auto nullableText=row.value(6).toString().trimmed().toUpper();
+        if (nullableText==QLatin1String("NO")) field.nullability=ColumnNullability::NotNull;
+        else if (nullableText==QLatin1String("YES")) field.nullability=ColumnNullability::Nullable;
         snapshot.objects[index].columns<<std::move(field);
     }
     snapshot.columnsComplete=complete(columns);
+    if (readDefinitions) {
+        const auto viewDefs=query("SELECT TABLE_SCHEMA,TABLE_NAME,VIEW_DEFINITION FROM "+prefix+
+            "VIEWS WHERE 1=1"+scope("TABLE_SCHEMA")+" ORDER BY 1,2");
+        if (complete(viewDefs)) {
+            for (const auto& row:viewDefs.rows) {
+                const auto index=relations.value({row.value(0).toString(),row.value(1).toString()},-1);
+                if (index>=0 && !row.value(2).toString().trimmed().isEmpty())
+                    snapshot.objects[index].definition=row.value(2).toString();
+            }
+        }
+    }
     snapshot.routinesComplete=true;
     for (const bool procedure:{false,true}) {
         const auto type=QString(procedure ? "PROCEDURE" : "FUNCTION");

@@ -49,6 +49,7 @@ public:
     struct ObjectPreview {
         QString title;
         QString comment;
+        QString metaLine;
         QStringList primaryKey;
         QVector<ColumnPreview> columns;
         QString body;

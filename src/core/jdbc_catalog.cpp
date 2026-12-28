@@ -13,9 +13,8 @@
 #include "quesail/source_design.hpp"
 #include "jdbc_catalog.hpp"
 #include "quesail/postgres_routine.hpp"
-#include "quesail/source_design.hpp"
-#include "quesail/trigger_design.hpp"
 #include "postgres_catalog_names.hpp"
+#include "jdbc_catalog_views.hpp"
 #include <QHash>
 #include <QRegularExpression>
 #include <QSet>
@@ -1521,6 +1520,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         Rows{QueryResult{}};
     out.tablesComplete = !tables.result.truncated && !tables.result.cancelled && !tables.result.cellTruncated;
     out.columnsComplete = !columns.result.truncated && !columns.result.cancelled && !columns.result.cellTruncated;
+    out.commentsRead = true; out.commentsComplete = out.tablesComplete && out.columnsComplete;
     QHash<QPair<QString, QString>, int> relations;
     for (const auto& row : tables.result.rows) {
         MetadataObject object;
@@ -1577,17 +1577,15 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             auto &object = out.objects[*location];
             MetadataColumn field{columns.get(row, "COLUMN_NAME").toString(),
                 columnType(columns, row), {}, columns.get(row, "ORDINAL_POSITION").toInt()};
+            metadata_detail::applyJdbcColumnNullability(field, p.driver, object.kind,
+                columns.get(row, "IS_NULLABLE").toString(), columns.get(row, "NULLABLE"));
             if (p.driver == DatabaseKind::Derby && object.kind == "table") {
-                field.nonNullKnown = columns.get(row, "IS_NULLABLE").toString() == "NO";
                 if (columns.get(row, "IS_GENERATEDCOLUMN").toString() == "YES") {
                     field.derbyGeneration = DerbyColumnGeneration::Expression;
                 } else if (columns.get(row, "IS_AUTOINCREMENT").toString() == "YES") {
                     const auto defaultValue = columns.get(row, "COLUMN_DEF").toString();
-                    // Derby's JDBC driver reports a descriptor only for identity columns.
-                    if (defaultValue.startsWith("AUTOINCREMENT:"))
-                        field.derbyGeneration = DerbyColumnGeneration::IdentityAlways;
-                    else if (defaultValue == "GENERATED_BY_DEFAULT")
-                        field.derbyGeneration = DerbyColumnGeneration::IdentityByDefault;
+                    if (defaultValue.startsWith("AUTOINCREMENT:")) field.derbyGeneration = DerbyColumnGeneration::IdentityAlways;
+                    else if (defaultValue == "GENERATED_BY_DEFAULT") field.derbyGeneration = DerbyColumnGeneration::IdentityByDefault;
                 }
             }
             field.comments=columns.get(row,"REMARKS").toString();
@@ -1612,6 +1610,8 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
             }
         }
     }
+    if (!allSchemas && !cancel->load())
+        metadata_detail::populateJdbcViewDefinitions(db, p.driver, scopedPostgres, names, scope, relations, out, cancel);
     if (p.driver == DatabaseKind::HsqlDb && !cancel->load()) {
         try {
             appendHsqlDbTemporalMetadata(db, out, scope, relations, cancel);

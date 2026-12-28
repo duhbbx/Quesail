@@ -35,6 +35,14 @@ struct SymbolInfo {
   SourceRange definitionRange = {};
   bool canJumpToDefinition = false;
   bool temporary = false;
+  std::string ownerDatabase;
+  std::string ownerSchema;
+  std::string ownerRelation;
+  std::string ownerKind;
+  bool isPrimaryKey = false;
+  bool nullabilityKnown = false;
+  bool isNotNull = false;
+  bool flowNonNull = false;
   std::vector<SymbolColumnInfo> columns;
 };
 

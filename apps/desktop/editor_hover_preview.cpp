@@ -3,6 +3,7 @@
 #include "editor_hover_preview.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/view_column_trace.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include <QSet>
 #include <QStringList>
@@ -238,6 +239,240 @@ DiagnosticCard::ObjectPreview buildLocalSymbolObjectHoverPreview(const quesail::
     }
     if (!preview.body.isEmpty())
         copyLines << preview.body;
+    preview.copyText = copyLines.join(QLatin1Char('\n'));
+    return preview;
+}
+
+DiagnosticCard::ObjectPreview buildColumnHoverPreview(const quesail::sql::compiler::SymbolInfo &info,
+                                                      const quesail::MetadataSnapshotPtr &primary,
+                                                      const QVector<quesail::MetadataSnapshotPtr> &related,
+                                                      int line,
+                                                      int column) {
+    DiagnosticCard::ObjectPreview preview;
+    preview.title = formatLocalSymbolHoverHeading(info);
+
+    const QString ownerDb = QString::fromStdString(info.ownerDatabase);
+    const QString ownerSchema = QString::fromStdString(info.ownerSchema);
+    const QString ownerRelation = QString::fromStdString(info.ownerRelation);
+    const QString colName = QString::fromStdString(info.name);
+
+    // Resolve owning metadata object from primary/related snapshots.
+    std::optional<quesail::MetadataObject> ownerObj;
+    if (primary && !ownerRelation.isEmpty()) {
+        QStringList owners;
+        if (!ownerSchema.isEmpty()) owners << ownerSchema;
+        if (!ownerDb.isEmpty() && !owners.contains(ownerDb)) owners << ownerDb;
+        if (owners.isEmpty()) {
+            for (const auto &sp : primary->searchPath)
+                if (!sp.isEmpty() && !owners.contains(sp)) owners << sp;
+            if (!primary->schema.isEmpty() && !owners.contains(primary->schema)) owners << primary->schema;
+            if (!primary->database.isEmpty() && !owners.contains(primary->database)) owners << primary->database;
+        }
+        ownerObj = quesail::MetadataCatalog::exactCachedRelation(*primary, related, owners, ownerRelation, !ownerSchema.isEmpty());
+        if (!ownerObj) {
+            const auto scan = [&](const quesail::MetadataSnapshotPtr &snap) -> std::optional<quesail::MetadataObject> {
+                if (!snap) return std::nullopt;
+                std::optional<quesail::MetadataObject> fallback;
+                for (const auto &o : snap->objects) {
+                    if (o.kind != QLatin1String("table") && o.kind != QLatin1String("view") &&
+                        o.kind != QLatin1String("materializedView"))
+                        continue;
+                    if (o.name.compare(ownerRelation, Qt::CaseInsensitive) != 0) continue;
+                    if (!ownerSchema.isEmpty() && !o.schema.isEmpty() &&
+                        o.schema.compare(ownerSchema, Qt::CaseInsensitive) == 0)
+                        return o;
+                    if (!fallback) fallback = o;
+                }
+                return fallback;
+            };
+            ownerObj = scan(primary);
+            if (!ownerObj) {
+                for (const auto &peer : related) {
+                    ownerObj = scan(peer);
+                    if (ownerObj) break;
+                }
+            }
+        }
+    }
+
+    const quesail::MetadataColumn *ownerCol = nullptr;
+    if (ownerObj) {
+        for (const auto &c : ownerObj->columns) {
+            if (c.name.compare(colName, Qt::CaseInsensitive) == 0) {
+                ownerCol = &c;
+                break;
+            }
+        }
+    }
+
+    const bool ownerIsView = ownerObj &&
+        (ownerObj->kind == QLatin1String("view") || ownerObj->kind == QLatin1String("materializedView"));
+    quesail::ViewColumnTraceResult traced;
+    if (ownerIsView && primary) {
+        traced = quesail::traceViewColumn(primary, related, ownerObj->database,
+                                          ownerObj->schema, ownerObj->name, colName);
+    }
+
+    // Separate optional "Lineage: ..." suffix from column comment documentation.
+    QString rawDoc = QString::fromStdString(info.documentation);
+    QString lineageLine;
+    QStringList docLines;
+    for (const QString &ln : rawDoc.split(QLatin1Char('\n'))) {
+        if (ln.startsWith(QLatin1String("Lineage: ")))
+            lineageLine = ln.mid(9).trimmed();
+        else if (!ln.trimmed().isEmpty())
+            docLines << ln;
+    }
+    const QString docComment = docLines.join(QLatin1Char('\n')).trimmed();
+
+    // 1. Metadata line: type · nullability · PK · FK · attributes
+    QStringList metaParts;
+    QString typeText = ownerCol && !ownerCol->type.trimmed().isEmpty()
+        ? ownerCol->type.trimmed()
+        : QString::fromStdString(info.typeName).trimmed();
+    if (typeText.isEmpty() && traced.status == quesail::ViewTraceStatus::Direct)
+        typeText = traced.directBase.type.trimmed();
+    if (!typeText.isEmpty())
+        metaParts << typeText;
+
+    // 3-state nullability
+    using CN = quesail::ColumnNullability;
+    if ((ownerCol && ownerCol->nullability == CN::NotNull) || info.isNotNull) {
+        metaParts << QStringLiteral("NOT NULL");
+    } else if (ownerCol && ownerCol->nullability == CN::Nullable) {
+        metaParts << QStringLiteral("NULL");
+    } else if (traced.status == quesail::ViewTraceStatus::Direct && traced.directBase.nullability == CN::NotNull) {
+        metaParts << quesail::trText(QStringLiteral("NOT NULL（追溯）"));
+    } else if (traced.status == quesail::ViewTraceStatus::Direct && traced.directBase.nullability == CN::Nullable) {
+        metaParts << quesail::trText(QStringLiteral("NULL（追溯）"));
+    } else if (info.flowNonNull) {
+        metaParts << quesail::trText(QStringLiteral("NOT NULL（WHERE/JOIN 推断）"));
+    } else {
+        metaParts << quesail::trText(QStringLiteral("可空性未知"));
+    }
+
+    // Primary key badge
+    bool isPk = info.isPrimaryKey ||
+        (traced.status == quesail::ViewTraceStatus::Direct && traced.directBase.isPrimaryKey);
+    if (!isPk && ownerObj) {
+        for (const auto &pk : ownerObj->primaryKey) {
+            if (pk.compare(colName, Qt::CaseInsensitive) == 0) {
+                isPk = true;
+                break;
+            }
+        }
+    }
+    if (isPk)
+        metaParts << QStringLiteral("PK");
+
+    // Foreign key badge
+    if (ownerObj) {
+        for (const auto &fk : ownerObj->foreignKeys) {
+            for (int fi = 0; fi < int(fk.columns.size()); ++fi) {
+                if (fk.columns.at(fi).compare(colName, Qt::CaseInsensitive) != 0)
+                    continue;
+                const QString refCol = fi < int(fk.refColumns.size()) ? fk.refColumns.at(fi) : QString{};
+                const QString target = refCol.isEmpty() ? fk.refTable : (fk.refTable + QLatin1Char('.') + refCol);
+                if (!target.isEmpty())
+                    metaParts << (QStringLiteral("FK → ") + target);
+                break;
+            }
+        }
+    }
+
+    // Column generation / auto-increment attributes
+    if (ownerCol) {
+        if (ownerCol->mysqlAutoIncrement ||
+            ownerCol->derbyGeneration == quesail::DerbyColumnGeneration::IdentityAlways ||
+            ownerCol->derbyGeneration == quesail::DerbyColumnGeneration::IdentityByDefault) {
+            metaParts << QStringLiteral("AUTO_INCREMENT");
+        }
+        if (ownerCol->mysqlGenerated != quesail::sql::compiler::MySqlGeneratedStorage::Ordinary ||
+            quesail::sql::compiler::postgresGeneratedColumn(ownerCol->postgresGenerated) ||
+            ownerCol->sqlServerComputedPersisted.has_value() ||
+            ownerCol->derbyGeneration == quesail::DerbyColumnGeneration::Expression) {
+            metaParts << QStringLiteral("GENERATED");
+        }
+    }
+    preview.metaLine = metaParts.join(QStringLiteral(" · "));
+
+    // 2. Comment (subtitle)
+    QString ownComment = (ownerCol && !ownerCol->comments.trimmed().isEmpty())
+        ? ownerCol->comments.trimmed()
+        : docComment;
+    if (!ownComment.isEmpty()) {
+        preview.comment = truncateText(ownComment, 240);
+    } else if (traced.status == quesail::ViewTraceStatus::Direct && !traced.directBase.comment.trimmed().isEmpty()) {
+        const QString baseLabel = traced.directBase.table.isEmpty()
+            ? traced.directBase.column
+            : (traced.directBase.table + QLatin1Char('.') + traced.directBase.column);
+        preview.comment = truncateText(traced.directBase.comment.trimmed(), 200) + QLatin1Char(' ') +
+            quesail::trText(QString("（追溯自 %1）")).arg(baseLabel);
+    }
+
+    // 3. Body: owning table/view + view trace chain / expression + query lineage
+    QStringList bodyLines;
+    if (ownerObj) {
+        const QString ownerQual = ownerObj->schema.isEmpty()
+            ? ownerObj->name
+            : (ownerObj->schema + QLatin1Char('.') + ownerObj->name);
+        QString ownerLine;
+        if (ownerObj->kind == QLatin1String("materializedView"))
+            ownerLine = quesail::trText(QString("所属物化视图：%1")).arg(ownerQual);
+        else if (ownerObj->kind == QLatin1String("view"))
+            ownerLine = quesail::trText(QString("所属视图：%1")).arg(ownerQual);
+        else
+            ownerLine = quesail::trText(QString("所属表：%1")).arg(ownerQual);
+        const QString ownerCmt = truncateText(ownerObj->comments.simplified(), 80);
+        if (!ownerCmt.isEmpty())
+            ownerLine += QStringLiteral(" — ") + ownerCmt;
+        bodyLines << ownerLine;
+    } else if (!ownerRelation.isEmpty()) {
+        const QString ownerQual = ownerSchema.isEmpty() ? ownerRelation : (ownerSchema + QLatin1Char('.') + ownerRelation);
+        bodyLines << quesail::trText(QString("所属对象：%1")).arg(ownerQual);
+    }
+
+    if (traced.status == quesail::ViewTraceStatus::Direct && traced.hopChain.size() >= 2) {
+        bodyLines << quesail::trText(QString("视图溯源：%1")).arg(traced.hopChain.join(QStringLiteral(" → ")));
+        const QString baseCmt = traced.directBase.comment.trimmed();
+        if (!ownComment.isEmpty() && !baseCmt.isEmpty() && baseCmt != ownComment)
+            bodyLines << quesail::trText(QString("基表注释：%1")).arg(truncateText(baseCmt, 160));
+    } else if (traced.status == quesail::ViewTraceStatus::Expression) {
+        if (!traced.expressionSql.isEmpty())
+            bodyLines << quesail::trText(QString("视图表达式：%1")).arg(traced.expressionSql);
+        for (const auto &src : traced.sources) {
+            const QString srcName = src.table.isEmpty() ? src.column : (src.table + QLatin1Char('.') + src.column);
+            QString srcLine = quesail::trText(QString("来源：%1")).arg(srcName);
+            if (!src.type.isEmpty())
+                srcLine += QStringLiteral("  ") + src.type;
+            if (!src.comment.trimmed().isEmpty())
+                srcLine += QStringLiteral("  -- ") + truncateText(src.comment.simplified(), 80);
+            bodyLines << srcLine;
+        }
+    } else if (traced.status == quesail::ViewTraceStatus::Unresolved && !traced.truncatedReason.isEmpty()) {
+        const QString reason = traced.truncatedReason == QLatin1String("cycle")
+            ? quesail::trText(QStringLiteral("检测到循环引用"))
+            : quesail::trText(QStringLiteral("已达追溯深度上限"));
+        bodyLines << quesail::trText(QString("视图溯源：%1")).arg(reason);
+    }
+
+    if (!lineageLine.isEmpty())
+        bodyLines << quesail::trText(QString("查询溯源：%1")).arg(lineageLine);
+
+    preview.body = bodyLines.join(QLatin1Char('\n'));
+
+    // 4. Footer
+    if (info.canJumpToDefinition)
+        preview.footer = quesail::trText(QStringLiteral("按 F12 跳转到定义"));
+    else if (line > 0)
+        preview.footer = quesail::trText(QString("第 %1 行 · 第 %2 列")).arg(line).arg(column);
+
+    // 5. Copy text
+    QStringList copyLines;
+    copyLines << preview.title;
+    if (!preview.metaLine.isEmpty()) copyLines << preview.metaLine;
+    if (!preview.comment.isEmpty()) copyLines << preview.comment;
+    if (!preview.body.isEmpty()) copyLines << preview.body;
     preview.copyText = copyLines.join(QLatin1Char('\n'));
     return preview;
 }
