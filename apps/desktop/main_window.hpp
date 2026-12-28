@@ -381,11 +381,11 @@ class MainWindow final : public QMainWindow {
     void appendCatalogDdlActions(QMenu &, const QString &, const quesail::CatalogNode &, quesail::DatabaseKind);
     QTimer *startMaterializedViewRefreshProgress(const QString &name, const std::shared_ptr<QElapsedTimer> &timer);
     void submitBatchObjectSql(const QString &, const QVector<quesail::CatalogNode> &,
-                              std::optional<quesail::StatementTemplate>, bool saveFile);
+                              quesail::ObjectBatchSqlKind, bool saveFile);
     void submitBatchObjectDdl(const QString &, const QVector<quesail::CatalogNode> &,
                               quesail::CatalogDdl, bool saveFile);
     void submitFolderBatchSql(const QString &, const quesail::CatalogNode &, const QString &,
-                               std::optional<quesail::StatementTemplate>, bool saveFile);
+                               quesail::ObjectBatchSqlKind, bool saveFile);
     void submitFolderBatchDdl(const QString &, const quesail::CatalogNode &, const QString &,
                               quesail::CatalogDdl, bool saveFile);
     void compileSelectedObjects(const QString &, const QVector<quesail::CatalogNode> &,

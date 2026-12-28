@@ -527,7 +527,7 @@ void Printer::statement(QueryId id, std::size_t outerLocks, const ModelDdl *into
            q.kind == StatementKind::Transaction || q.kind == StatementKind::Call || q.ext().damengIdentityInsert ||
            (q.ext().oracleRoutineAlter && q.ext().oracleRoutineAlter->object == OracleRoutineObject::Trigger) ||
            (q.ddl && (q.ddl->object == ObjectKind::Table || q.ddl->object == ObjectKind::View ||
-                      q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
+                      q.ddl->object == ObjectKind::MaterializedView || q.ddl->object == ObjectKind::Index || q.ddl->object == ObjectKind::Sequence)));
       const bool dorisIndex = isDorisGrammar(targetExtension) && q.ddl && !q.source &&
           q.ddl->object == ObjectKind::Index && !q.ddl->indexedTable.empty() &&
           ((q.kind == StatementKind::Create && q.ddl->dorisIndex && q.ddl->keys.size() == 1 && !q.ddl->unique) ||

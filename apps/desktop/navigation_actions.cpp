@@ -811,7 +811,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
   using A = quesail::NodeAction;
   auto decoratedCount = menu.actions().size();
   const auto relationKind = [](QTreeWidgetItem *it) -> QString { for (auto *p = it; p; p = p->parent()) { const auto k = p->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind; if (k == "table" || quesail::isSourceRelation(k)) return k; } return {}; };
-  auto actionNode = node; actionNode.kind = kind;
+  auto actionNode = node; actionNode.kind = kind; for (auto *anc = item; anc && (actionNode.database.isEmpty() || actionNode.schema.isEmpty()); anc = anc->parent()) { const auto a = anc->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>(); if (actionNode.database.isEmpty()) actionNode.database = !a.database.isEmpty() ? a.database : (a.kind == QLatin1String("database") ? a.name : QString{}); if (actionNode.schema.isEmpty()) actionNode.schema = !a.schema.isEmpty() ? a.schema : (a.kind == QLatin1String("schema") ? a.name : QString{}); }
   if ((kind == "column" || kind == "columns") && !actionNode.tableProperties.contains("parentKind")) { const auto pk = relationKind(item); if (!pk.isEmpty()) actionNode.tableProperties["parentKind"] = pk; }
   if (driver==quesail::DatabaseKind::Kylin)
       appendKylinActions(menu,id,actionNode,idle && sourceWritable,refreshSearch);
@@ -984,7 +984,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       auto* commands=addIconMenu(menu,Icon::Settings,"Manticore 操作");
       commands->setEnabled(idle);
       const auto draft=[&](Icon icon,const QString& title,const QString& sql,bool writes) {
-        addIconAction(*commands,icon,title,this,[this,id,sql] { newQuery(sql,id,{}); })->setEnabled(!writes || sourceWritable);
+        addIconAction(*commands,icon,title,this,[this,id,sql,actionNode] { newQuery(sql,id,actionNode.database,quesail::WorkspaceTabKind::Query,actionNode.schema); })->setEnabled(!writes || sourceWritable);
       };
       try {
         if (kind=="tables") {
@@ -1372,8 +1372,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
           ? "SELECT * FROM "+quesail::tableQualifiedName(*profile,node)+";"
           : quesail::isMongoFamily(driver) && node.kind=="mongoCollection"
               ? quesail::mongoCatalogCommand("find",node.object) : QString{};
-      added = menu.addAction("新建查询", this, [this,id,node,draft] {
-        newQuery(draft,id,node.database,quesail::WorkspaceTabKind::Query,node.schema);
+      added = menu.addAction("新建查询", this, [this,id,actionNode,draft] {
+        newQuery(draft,id,actionNode.database,quesail::WorkspaceTabKind::Query,actionNode.schema);
       });
       added->setObjectName("contextNewQuery");
       added->setShortcut(QKeySequence("Ctrl+Y"));
@@ -2461,8 +2461,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
     case A::DebugSource:
     case A::CallSource: {
       if (driver==quesail::DatabaseKind::PrestoSql && kind=="builtin") {
-        added=menu.addAction("生成调用 SQL",this,[this,id,node] {
-          newQuery(node.tableProperties.value("invocationSql").toString(),id,node.database);
+        added=menu.addAction("生成调用 SQL",this,[this,id,node,actionNode] {
+          newQuery(node.tableProperties.value("invocationSql").toString(),id,actionNode.database,quesail::WorkspaceTabKind::Query,actionNode.schema);
         });
         added->setEnabled(idle);
         break;
@@ -2534,8 +2534,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         if (node.tableProperties.value("mongoIndexHidden").toBool()) options["hidden"]=true;
       }
       const auto draft = quesail::mongoCommandDraft(command, create ? QString("new_collection") : node.object, node.name, options);
-      auto *entry = menu.addAction(text, this, [this, draft, id, node, editIndex] {
-        newQuery(draft, id, node.database);
+      auto *entry = menu.addAction(text, this, [this, draft, id, actionNode, editIndex] {
+        newQuery(draft, id, actionNode.database, quesail::WorkspaceTabKind::Query, actionNode.schema);
         status_->setText(editIndex ? "可在 index 中修改 hidden 或 expireAfterSeconds，支持范围取决于服务端版本"
                                   : "已打开 MongoDB 命令草稿，可编辑后执行");
       });

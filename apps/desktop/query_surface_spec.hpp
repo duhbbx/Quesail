@@ -66,6 +66,7 @@ struct QuerySurfaceSpec {
     bool supportsPagingCursor = false;
     bool supportsFlatTableProjection = false;
     bool supportsGraphCanvasTab = false;
+    bool supportsDialectSelector = false;
     QString explainedResultTabTitleKey;
 };
 

@@ -7,7 +7,9 @@
 #include "query_surface_spec.hpp"
 #include "query_toolbar_extensions.hpp"
 #include "query_pane_cql_bar.hpp"
+#include "query_pane_dialect_bar.hpp"
 #include "query_pane_ts_bar.hpp"
+#include "quesail/sql_dialect_override.hpp"
 #include "result_diff_dialog.hpp"
 #include "query_error_location.hpp"
 #include "quesail/sql/statement_cursor.hpp"
@@ -1015,24 +1017,21 @@ void QueryPane::updateSelectionInspector(QTableView *grid) {
 }
 
 void QueryPane::updateEditorContext(const quesail::ConnectionProfile &profile) {
-    statementDialect_ = quesail::connectionScriptDialect(profile);
+    const auto eff = quesail::profileWithSqlDialectOverride(profile, quesail::currentQueryDialectOverride(this));
+    statementDialect_ = quesail::connectionScriptDialect(eff);
     updateEnvironmentBadge(profile.environment);
-    if (!watermarkOverlay_)
-        watermarkOverlay_ = new quesail::ui::EnvWatermarkOverlay(this);
+    if (!watermarkOverlay_) watermarkOverlay_ = new quesail::ui::EnvWatermarkOverlay(this);
     setProperty("quesailReadOnlyConn", profile.readOnly); setProperty("quesailConnName", profile.name); setProperty("quesailConnDriver", int(profile.driver));
     setProperty("quesailConnEnv", int(profile.environment)); setProperty("quesailConnDb", database); setProperty("quesailConnSchema", schema);
     watermarkOverlay_->configure(profile.environment, profile.name, profile.user);
-    if (table)
-        table->setProperty("quesailDialect", int(profile.driver));
+    if (table) table->setProperty("quesailDialect", int(profile.driver));
     if (scriptReady()) {
         const auto spec = quesail::querySurfaceSpec(profile.driver, profile.http.enabled, transactionsSupported_,
                                                     quesail::hasQuerySurfaceCompiler(profile.driver));
         editor->setPlaceholderText(quesail::trText(spec.editorPlaceholder));
     }
-    if (kind == quesail::WorkspaceTabKind::Query)
-        editor->setDatabaseContext(profile, database, schema);
-    else
-        editor->setDiagnosticContext(quesail::DatabaseKind::Unknown, quesail::metadataDatabase(profile, database),
+    if (kind == quesail::WorkspaceTabKind::Query) editor->setDatabaseContext(eff, database, schema);
+    else editor->setDiagnosticContext(quesail::DatabaseKind::Unknown, quesail::metadataDatabase(profile, database),
             schema, false, quesail::compilerServerVersions(quesail::DatabaseKind::Unknown, profile.version,
                                                            profile.detectedVersion, profile.serverVersion));
 }

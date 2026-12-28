@@ -64,8 +64,8 @@ QString formatSessionSchemaSwitchSql(DatabaseKind driver, const QString& schema,
         usesPostgresCatalogDdl(driver) || driver == DatabaseKind::Doltgres || driver == DatabaseKind::Redshift)
         return postgresSchemaSearchPathSql(driver, s);
     if (usesJdbcCatalog(driver) || driver == DatabaseKind::Dameng || driver == DatabaseKind::SunDb ||
-        driver == DatabaseKind::XuguDb || driver == DatabaseKind::Db2 || driver == DatabaseKind::Derby ||
-        isH2Family(driver) || driver == DatabaseKind::HsqlDb)
+        driver == DatabaseKind::XuguDb || driver == DatabaseKind::SapHana || driver == DatabaseKind::Db2 ||
+        driver == DatabaseKind::Derby || isH2Family(driver) || driver == DatabaseKind::HsqlDb)
         return QStringLiteral("SET SCHEMA ") + quoteIdentifier(s, driver);
     if (usesOracleSql(driver) || driver == DatabaseKind::YashanDb)
         return QStringLiteral("ALTER SESSION SET CURRENT_SCHEMA = ") + quoteIdentifier(s, driver);
@@ -168,7 +168,7 @@ void applyQuerySchema(Database& db,const ConnectionProfile& profile,const QStrin
         // OSCAR maintenance DDL resolves DBMS_JOB through the current search path.
         if (schema!="PUBLIC") sql+=", \"PUBLIC\"";
     }else if(usesPostgresCompatibleSql(profile.driver) || profile.driver==DatabaseKind::Redshift)sql=postgresSchemaSearchPathSql(profile.driver,schema);
-    else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng || profile.driver==DatabaseKind::SunDb || profile.driver==DatabaseKind::XuguDb)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
+    else if(usesJdbcCatalog(profile.driver) || profile.driver==DatabaseKind::Dameng || profile.driver==DatabaseKind::SunDb || profile.driver==DatabaseKind::XuguDb || profile.driver==DatabaseKind::SapHana)sql="SET SCHEMA "+quoteIdentifier(schema,profile.driver);
     else if(usesOracleSql(profile.driver) || profile.driver==DatabaseKind::YashanDb)sql="ALTER SESSION SET CURRENT_SCHEMA = "+quoteIdentifier(schema,profile.driver);
     else throw std::runtime_error("此数据库不支持独立的会话 Schema 切换");
     auto result=db.execute(sql,{},token);

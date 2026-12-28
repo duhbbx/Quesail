@@ -115,6 +115,7 @@ set(quesail_core_sources
     src/core/object_dependencies.cpp
     src/core/drop_impact.cpp
     src/core/object_management.cpp
+    src/core/object_batch_sql.cpp
     src/core/batch_object_rename.cpp
     src/core/table_child_batch.cpp
     src/core/scheduled_jobs.cpp
@@ -321,10 +322,12 @@ set(quesail_core_sources
     src/core/iris_sources.cpp
     src/core/jdbc_catalog.cpp
     src/core/jdbc_routine_call.cpp
+    src/core/jdbc_url_parser.cpp
     src/core/kwdb.cpp
     src/core/kylin_actions.cpp
     src/core/kylin_catalog.cpp
     src/core/kyuubi_backend.cpp
+    src/core/sql_dialect_override.cpp
     src/core/manticore.cpp
     src/core/materialize.cpp
     src/core/milvus.cpp

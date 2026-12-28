@@ -33,9 +33,56 @@
 
 namespace {
 using namespace quesail;
-struct TemplateChoice { const char* title; std::optional<StatementTemplate> type; };
-const TemplateChoice choices[] = {{"CREATE", {}}, {"SELECT", StatementTemplate::Select},
-    {"INSERT", StatementTemplate::Insert}, {"UPDATE", StatementTemplate::Update}, {"DELETE", StatementTemplate::Delete}};
+const ObjectBatchSqlKind batchSqlKinds[] = {
+    ObjectBatchSqlKind::Create,
+    ObjectBatchSqlKind::Select,
+    ObjectBatchSqlKind::Insert,
+    ObjectBatchSqlKind::Update,
+    ObjectBatchSqlKind::Delete,
+    ObjectBatchSqlKind::Truncate,
+    ObjectBatchSqlKind::Drop
+};
+
+bool isDestructiveBatchSql(ObjectBatchSqlKind kind) {
+    return kind == ObjectBatchSqlKind::Truncate || kind == ObjectBatchSqlKind::Drop;
+}
+
+quesail::ui::QuickActionIcon batchSqlIcon(ObjectBatchSqlKind kind) {
+    using Icon = quesail::ui::QuickActionIcon;
+    switch (kind) {
+    case ObjectBatchSqlKind::Create: return Icon::NewQuery;
+    case ObjectBatchSqlKind::Select: return Icon::Search;
+    case ObjectBatchSqlKind::Insert: return Icon::Add;
+    case ObjectBatchSqlKind::Update: return Icon::Edit;
+    case ObjectBatchSqlKind::Delete:
+    case ObjectBatchSqlKind::Truncate:
+    case ObjectBatchSqlKind::Drop:
+        return Icon::Remove;
+    }
+    return Icon::Query;
+}
+
+template <typename GenFn, typename ExpFn>
+void appendBatchSqlMenuActions(QMenu& generate, QMenu& exportMenu, QObject* receiver,
+                               DatabaseKind driver, const QString& kind,
+                               GenFn&& onGenerate, ExpFn&& onExport) {
+    bool addedDestructiveSeparator = false;
+    for (const auto stmt : batchSqlKinds) {
+        if (!quesail::supportsObjectBatchSql(driver, kind, stmt))
+            continue;
+        if (!addedDestructiveSeparator && isDestructiveBatchSql(stmt) && !generate.isEmpty()) {
+            generate.addSeparator();
+            exportMenu.addSeparator();
+            addedDestructiveSeparator = true;
+        }
+        const QString title = quesail::objectBatchSqlMenuTitle(driver, kind, stmt);
+        quesail::ui::addIconAction(generate, batchSqlIcon(stmt), title, receiver,
+                                   [onGenerate, stmt] { onGenerate(stmt); });
+        quesail::ui::addIconAction(exportMenu, quesail::ui::QuickActionIcon::Export, title, receiver,
+                                   [onExport, stmt] { onExport(stmt); });
+    }
+}
+
 struct DdlChoice { const char* title; CatalogDdl ddl; };
 const DdlChoice ddlChoices[] = {{"CREATE", CatalogDdl::Create}, {"ALTER", CatalogDdl::Alter}, {"DROP", CatalogDdl::Drop}};
 
@@ -170,15 +217,10 @@ void MainWindow::populateBatchObjectMenu(QMenu* menu, const QString& id, const Q
                                            [this, id, nodes, ddl] { submitBatchObjectDdl(id, nodes, ddl, true); });
             }
         } else {
-            for (const auto& choice : choices) {
-                if (!quesail::supportsObjectBatchSql(driver, kind, choice.type))
-                    continue;
-                const auto type = choice.type;
-                quesail::ui::addIconAction(*generate, quesail::ui::QuickActionIcon::Query, choice.title, this,
-                                           [this, id, nodes, type] { submitBatchObjectSql(id, nodes, type, false); });
-                quesail::ui::addIconAction(*exportMenu, quesail::ui::QuickActionIcon::Export, choice.title, this,
-                                           [this, id, nodes, type] { submitBatchObjectSql(id, nodes, type, true); });
-            }
+            appendBatchSqlMenuActions(
+                *generate, *exportMenu, this, driver, kind,
+                [this, id, nodes](ObjectBatchSqlKind type) { submitBatchObjectSql(id, nodes, type, false); },
+                [this, id, nodes](ObjectBatchSqlKind type) { submitBatchObjectSql(id, nodes, type, true); });
         }
         generate->setEnabled(!service_.busy() && !generate->isEmpty());
         exportMenu->setEnabled(!service_.busy() && !exportMenu->isEmpty());
@@ -264,7 +306,7 @@ void MainWindow::appendCatalogDdlActions(QMenu& generate, const QString& id,
                 try {
                     const QString sql = next ? quesail::sequenceNextValueSql(profileCopy, actionNode)
                                              : quesail::sequenceCurrentValueSql(profileCopy, actionNode);
-                    newQuery(sql, profileCopy.id, actionNode.database);
+                    newQuery(sql, profileCopy.id, actionNode.database, quesail::WorkspaceTabKind::Query, actionNode.schema);
                     status_->setText(quesail::trText(QStringLiteral("已生成 SQL 草稿，尚未执行")));
                 } catch (const std::exception& e) {
                     showError(quesail::trText(QStringLiteral("生成 SQL 失败")), QString::fromUtf8(e.what()));
@@ -320,14 +362,10 @@ void MainWindow::appendFolderBatchSqlMenu(QMenu& menu, const QString& id, const 
                 [this, id, folder, childKind, ddl] { submitFolderBatchDdl(id, folder, childKind, ddl, true); });
         }
     } else {
-        for (const auto& choice : choices) {
-            if (!quesail::supportsObjectBatchSql(driver, childKind, choice.type)) continue;
-            const auto type = choice.type;
-            quesail::ui::addIconAction(*generate, quesail::ui::QuickActionIcon::Query, choice.title, this,
-                [this, id, folder, childKind, type] { submitFolderBatchSql(id, folder, childKind, type, false); });
-            quesail::ui::addIconAction(*exportMenu, quesail::ui::QuickActionIcon::Export, choice.title, this,
-                [this, id, folder, childKind, type] { submitFolderBatchSql(id, folder, childKind, type, true); });
-        }
+        appendBatchSqlMenuActions(
+            *generate, *exportMenu, this, driver, childKind,
+            [this, id, folder, childKind](ObjectBatchSqlKind type) { submitFolderBatchSql(id, folder, childKind, type, false); },
+            [this, id, folder, childKind](ObjectBatchSqlKind type) { submitFolderBatchSql(id, folder, childKind, type, true); });
     }
     if (generate->isEmpty()) {
         menu.removeAction(generate->menuAction());
@@ -340,7 +378,7 @@ void MainWindow::appendFolderBatchSqlMenu(QMenu& menu, const QString& id, const 
 }
 
 void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::CatalogNode>& nodes,
-                                      std::optional<quesail::StatementTemplate> statement, bool saveFile) {
+                                      quesail::ObjectBatchSqlKind statement, bool saveFile) {
     if (nodes.isEmpty() || service_.busy() || workspaceCloseFlow_) return;
     if (nodes.size()>128) { showError("选中对象过多","单批最多处理 128 个对象"); return; }
     const auto& context=nodes.front();
@@ -394,7 +432,7 @@ void MainWindow::submitBatchObjectSql(const QString& id, const QVector<quesail::
 }
 
 void MainWindow::submitFolderBatchSql(const QString& id, const quesail::CatalogNode& folder, const QString& childKind,
-                                      std::optional<quesail::StatementTemplate> statement, bool saveFile) {
+                                      quesail::ObjectBatchSqlKind statement, bool saveFile) {
     if (service_.busy() || workspaceCloseFlow_) return;
     const auto profile = databaseToolProfile(id, folder);
     if (!profile || !quesail::supportsObjectBatchSql(profile->driver, childKind, statement)) return;

@@ -1,5 +1,6 @@
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/sql/compiler/dialect_kind.hpp"
+#include "quesail/sql_dialect_override.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/types.hpp"
 
@@ -33,7 +34,7 @@ const QVector<ManualJdbcProfile> presets{
     {K::Redshift,"redshift","Amazon Redshift","com.amazon.redshift.jdbc.Driver",
      "jdbc:redshift://host:5439/database?sslmode=verify-full",5439},
     {K::Kylin,"kylin","Apache Kylin","org.apache.kylin.jdbc.Driver","jdbc:kylin://host:7070/project",7070},
-    {K::Kyuubi,"kyuubi","Apache Kyuubi","org.apache.kyuubi.jdbc.KyuubiHiveDriver","jdbc:hive2://host:10009/default",10009},
+    {K::Kyuubi,"kyuubi","Apache Kyuubi","org.apache.kyuubi.jdbc.KyuubiHiveDriver","jdbc:kyuubi://host:10009/default",10009},
     {K::Impala,"impala","Apache Impala","com.cloudera.impala.jdbc.Driver","jdbc:impala://host:21050/default",21050},
     {K::Dremio,"dremio","Dremio","org.apache.arrow.driver.jdbc.ArrowFlightJdbcDriver",
      "jdbc:arrow-flight-sql://host:32010?useEncryption=true",32010},
@@ -63,32 +64,51 @@ const ManualJdbcProfile *manualJdbcProfile(DatabaseKind kind) {
 std::optional<sql::compiler::DialectProfile> kyuubiQueryProfile(const QString &jdbcUrl) {
     using sql::compiler::parseDialectProfile;
     const auto url = QStringView(jdbcUrl).trimmed();
-    if (url.size() > 4096 || (!url.startsWith(u"jdbc:hive2://") && !url.startsWith(u"jdbc:kyuubi://")))
+    if (url.size() > 4096 ||
+        (!url.startsWith(u"jdbc:hive2://", Qt::CaseInsensitive) &&
+         !url.startsWith(u"jdbc:kyuubi://", Qt::CaseInsensitive)))
         return {};
-    const auto fragment = url.indexOf(u'#');
-    const auto optionsEnd = fragment < 0 ? url.size() : fragment;
-    const auto first = url.indexOf(u'?');
-    if (first < 0 || first >= optionsEnd) return {};
-    const auto options = url.mid(first + 1, optionsEnd - first - 1);
-    QString engine, jdbcType;
-    for (const auto option : options.split(u';', Qt::SkipEmptyParts)) {
-        const auto equals = option.indexOf(u'=');
-        if (equals < 0) continue;
-        const auto key = option.left(equals);
-        if (key == u"kyuubi.engine.type")
-            engine = QUrl::fromPercentEncoding(option.mid(equals + 1).toUtf8()).trimmed().toUpper();
-        else if (key == u"kyuubi.engine.jdbc.type")
-            jdbcType = QUrl::fromPercentEncoding(option.mid(equals + 1).toUtf8()).trimmed().toLower();
+    const auto schemeEnd = url.indexOf(u"://") + 3;
+    const auto fragment = url.indexOf(u'#', schemeEnd);
+    const auto beforeFragment = fragment < 0 ? url.mid(schemeEnd) : url.mid(schemeEnd, fragment - schemeEnd);
+    int optStart = -1;
+    for (int i = 0; i < int(beforeFragment.size()); ++i) {
+        const QChar ch = beforeFragment[i];
+        if (ch == u';' || ch == u'?') {
+            optStart = i + 1;
+            break;
+        }
     }
-    if (engine == "SPARK_SQL") return parseDialectProfile("sparksql");
-    if (engine == "FLINK_SQL") return parseDialectProfile("flink");
-    if (engine == "HIVE_SQL") return parseDialectProfile("hive");
-    if (engine == "TRINO") return parseDialectProfile("trino");
-    if (engine == "JDBC" && (jdbcType == "doris" || jdbcType == "mysql" || jdbcType == "postgresql" ||
-                            jdbcType == "phoenix" || jdbcType == "starrocks" || jdbcType == "impala" ||
-                            jdbcType == "clickhouse" || jdbcType == "oracle"))
-        return parseDialectProfile(jdbcType.toStdString());
-    return {};
+    if (optStart < 0 || optStart >= int(beforeFragment.size()))
+        return {};
+    static const QRegularExpression engineRe(
+        R"((?:^|[;?&])kyuubi\.engine\.type=([^;?&]*))", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression jdbcTypeRe(
+        R"((?:^|[;?&])kyuubi\.engine\.jdbc\.type=([^;?&]*))", QRegularExpression::CaseInsensitiveOption);
+    const QString options = beforeFragment.mid(optStart).toString();
+    QString engine, jdbcType;
+    bool foundEngine = false;
+    auto matches = engineRe.globalMatch(options);
+    while (matches.hasNext()) {
+        const auto current = QUrl::fromPercentEncoding(matches.next().captured(1).toUtf8()).trimmed().toUpper();
+        if (current.isEmpty() || (foundEngine && engine != current))
+            return {};
+        foundEngine = true;
+        engine = current;
+    }
+    bool foundJdbc = false;
+    auto jdbcMatches = jdbcTypeRe.globalMatch(options);
+    while (jdbcMatches.hasNext()) {
+        const auto current = QUrl::fromPercentEncoding(jdbcMatches.next().captured(1).toUtf8()).trimmed().toLower();
+        if (current.isEmpty() || (foundJdbc && jdbcType != current))
+            return {};
+        foundJdbc = true;
+        jdbcType = current;
+    }
+    const QString key = kyuubiDialectKeyFromEngine(engine, jdbcType);
+    if (key.isEmpty())
+        return {};
+    return parseDialectProfile(key.toStdString());
 }
 
 namespace {
@@ -126,10 +146,14 @@ sql::compiler::ServerVersionOptions compilerServerVersions(const ConnectionProfi
     auto versions = compilerServerVersions(profile.driver, profile.version, profile.detectedVersion,
                                           profile.serverVersion);
     versions.iotdbTable = profile.iotdbTable;
-    if (profile.driver == K::Kyuubi)
+    if (supportsUserDialectSelection(profile.driver) && !profile.sqlDialectOverride.trimmed().isEmpty()) {
+        if (const auto overridden = sql::compiler::parseDialectProfile(profile.sqlDialectOverride.trimmed().toStdString()))
+            versions.queryEngine = overridden;
+    } else if (profile.driver == K::Kyuubi) {
         versions.queryEngine = kyuubiQueryProfile(profile.jdbcConnectionUrl);
-    else if (profile.driver == K::H2Legacy)
+    } else if (profile.driver == K::H2Legacy) {
         versions.queryEngine = h2QueryProfile(QStringView(profile.jdbcConnectionUrl).trimmed());
+    }
     return versions;
 }
 
@@ -164,6 +188,25 @@ void validateManualJdbc(const ConnectionProfile &profile) {
 
 sql::Dialect connectionScriptDialect(const ConnectionProfile &profile) {
     const auto kind = profile.driver;
+    if (supportsUserDialectSelection(kind)) {
+        if (const auto qe = compilerServerVersions(profile).queryEngine) {
+            using D = sql::compiler::Dialect;
+            using E = sql::compiler::SqlExtension;
+            if (qe->extension == E::ClickHouse) return sql::Dialect::ClickHouse;
+            if (qe->extension == E::Hive) return sql::Dialect::SparkSql;
+            switch (qe->dialect) {
+            case D::MySQL: return sql::Dialect::MySQL;
+            case D::PostgreSQL: return sql::Dialect::PostgreSQL;
+            case D::Oracle: return sql::Dialect::Oracle;
+            case D::SQLServer: return sql::Dialect::SQLServer;
+            case D::SparkSql: return sql::Dialect::SparkSql;
+            case D::Trino: return sql::Dialect::Trino;
+            case D::Impala: return sql::Dialect::Impala;
+            case D::Phoenix: return sql::Dialect::Phoenix;
+            default: break;
+            }
+        }
+    }
     if (kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy)
         return scriptDialect(kind, compilerServerVersions(profile));
     if (isGenericJdbc(kind)) {

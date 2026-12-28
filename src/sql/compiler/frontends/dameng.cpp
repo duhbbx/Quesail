@@ -138,10 +138,14 @@ bool DamengParser::customTableOption(ModelDdl &ddl) {
 
 void DamengParser::customIndexTail(ModelDdl &ddl) {
   const auto cstBegin = current().range.begin;
-  damengStorageOption(ddl);
-  while (at("LEXER") || at("SYNC")) {
-    if (eat("LEXER")) { (void)namePart(); }
-    else if (eat("SYNC")) {
+  bool consumed = false;
+  for (;;) {
+    if (damengStorageOption(ddl)) {
+      consumed = true;
+    } else if (eat("LEXER")) {
+      (void)namePart();
+      consumed = true;
+    } else if (eat("SYNC")) {
       if (eat("(")) {
         int depth = 1;
         while (depth > 0 && current().kind != TokenKind::End) {
@@ -151,9 +155,26 @@ void DamengParser::customIndexTail(ModelDdl &ddl) {
         }
         expect(")");
       }
+      consumed = true;
+    } else if (eat("GLOBAL") || eat("LOCAL") || eat("ONLINE") || eat("NOSORT") ||
+               eat("SORT") || eat("REVERSE") || eat("INVISIBLE") || eat("VISIBLE") ||
+               eat("UNUSABLE") || eat("LOGGING") || eat("NOLOGGING") ||
+               eat("NOCOMPRESS") || eat("NOPARALLEL")) {
+      consumed = true;
+    } else if (eat("TABLESPACE")) {
+      (void)namePart();
+      consumed = true;
+    } else if (eat("PARALLEL") || eat("COMPRESS")) {
+      if (current().kind == TokenKind::Number) (void)ddlUnsignedInteger();
+      consumed = true;
+    } else if (eat("PCTFREE") || eat("INITRANS") || eat("MAXTRANS")) {
+      (void)ddlUnsignedInteger();
+      consumed = true;
+    } else {
+      break;
     }
   }
-  if (cstRecorder_ && previous().range.end > cstBegin)
+  if (consumed && cstRecorder_ && previous().range.end > cstBegin)
     cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {cstBegin, previous().range.end});
 }
 
@@ -297,7 +318,11 @@ bool DamengParser::damengStorageOption(ModelDdl &ddl) {
 
 bool DamengParser::alterDialectDdl(ModelStatement &, ModelDdl &ddl) {
   if (ddl.object != ObjectKind::Table) return false;
-  if (completionNameAhead()) nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
+  if (completionNameAhead()) {
+    nameCompletionProbe_->keywords.push_back("AUTO_INCREMENT");
+    nameCompletionProbe_->keywords.push_back("STORAGE");
+  }
+  if (damengStorageOption(ddl)) return true;
   return damengAutoIncrementOption(ddl);
 }
 

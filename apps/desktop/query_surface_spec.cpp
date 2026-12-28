@@ -9,6 +9,7 @@
 #include "quesail/olap_ts_workbench.hpp"
 #include "quesail/query_cursor_paging.hpp"
 #include "quesail/search_index.hpp"
+#include "quesail/sql_dialect_override.hpp"
 #include "quesail/vector_service.hpp"
 
 #include <QCheckBox>
@@ -196,6 +197,7 @@ QuerySurfaceSpec querySurfaceSpec(DatabaseKind driver,
         driver == DatabaseKind::Consul ||
         driver == DatabaseKind::VictoriaMetrics ||
         isHttpMessageBrowser(driver);
+    spec.supportsDialectSelector = supportsUserDialectSelection(driver);
 
     // Session & transaction bar
     if (cql) {

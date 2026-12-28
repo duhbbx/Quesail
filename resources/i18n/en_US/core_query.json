@@ -3869,6 +3869,7 @@
     "脚本语句超过 32 条，仅分析前 32 条语句的字段血缘。": "The script exceeds 32 statements; only column lineage for the first 32 statements will be analyzed.",
     "自动刷新间隔（秒）": "Auto-Refresh Interval (Seconds)",
     "自动提交（显式事务进行中）": "Auto-Commit (Explicit Transaction in Progress)",
+    "自动识别（从 URL）": "Auto-detect (from URL)",
     "自增": "Auto-increment",
     "自增 / 标识字段不能同时设置默认值": "Auto-increment / identity columns cannot have a default value set at the same time",
     "自定义 JDBC 表结构每次保存一项修改，请先保存当前修改。": "Custom JDBC table structure saves one change at a time; please save the current change first.",

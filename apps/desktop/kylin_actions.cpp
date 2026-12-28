@@ -219,7 +219,7 @@ void MainWindow::appendKylinActions(QMenu& menu,const QString& id,const CatalogN
         if (!relation.schema.isEmpty() && !relation.object.isEmpty())
             menu.addAction("打开查询草稿",this,[this,id,relation] {
                 newQuery("SELECT * FROM "+quesail::kylinQualifiedName(relation)+" LIMIT 100;",
-                    id,relation.database,quesail::WorkspaceTabKind::Query);
+                    id,relation.database,quesail::WorkspaceTabKind::Query,relation.schema);
             });
     }
     if (node.kind=="kylinInternalTables") {

@@ -1442,8 +1442,8 @@ void Printer::ddl(const ModelStatement &q) {
   }
   if (oracle() && (d.ifExists || d.ifNotExists) && !oracleExistenceGuardObject(d.object))
     fail("Oracle has no existence guard for this object");
-  if (d.oracleView && (!oracle() || targetExtension != SqlExtension::None || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Oracle) ||
-                       program.sourceExtension != SqlExtension::None))
+  if (d.oracleView && (!oracle() || (targetExtension != SqlExtension::None && !dameng()) ||
+                       program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Oracle) || program.sourceExtension != targetExtension))
     fail("Oracle view definition or maintenance requires its native target");
   if (d.oracleIndex) {
     if (!oracle() || program.sourceDialect != referenceEngineDialect(CoreReferenceEngine::Oracle) || program.sourceExtension != SqlExtension::None)
@@ -2038,11 +2038,11 @@ void Printer::ddl(const ModelStatement &q) {
         put(" WITH ");
         separated(d.sqlServerViewAttributes, [&](auto attribute) { put(sqlServerViewAttributeName(attribute)); });
       }
-      if (d.oracleView) {
-        if (d.object == ObjectKind::MaterializedView) oracleMaterializedOptions(*d.oracleView);
-        else if (d.oracleView->bequeathCurrentUser)
-          put(*d.oracleView->bequeathCurrentUser ? " BEQUEATH CURRENT_USER" : " BEQUEATH DEFINER");
-      }
+      if (d.object == ObjectKind::MaterializedView && (d.damengStorage || d.oracleView)) {
+        if (d.damengStorage) damengStorage(*d.damengStorage);
+        if (d.oracleView) oracleMaterializedOptions(*d.oracleView);
+      } else if (d.oracleView && d.oracleView->bequeathCurrentUser)
+        put(*d.oracleView->bequeathCurrentUser ? " BEQUEATH CURRENT_USER" : " BEQUEATH DEFINER");
       put(" AS ");
       statement(q.source);
       if (d.object == ObjectKind::MaterializedView && d.withNoData) {
@@ -2260,11 +2260,11 @@ void Printer::ddl(const ModelStatement &q) {
     if (d.postgresAlterScope == PgAlterTableScope::Only) put("ONLY ");
     name(d.name);
     if (d.damengAutoIncrementStart) {
-      if (!dameng() || program.sourceExtension != SqlExtension::Dameng)
-        fail("the target cannot preserve the Dameng AUTO_INCREMENT boundary");
+      if (!dameng() || program.sourceExtension != SqlExtension::Dameng) fail("the target cannot preserve the Dameng AUTO_INCREMENT boundary");
       put(" AUTO_INCREMENT=" + std::to_string(*d.damengAutoIncrementStart));
       return;
     }
+    if (d.damengStorage) { damengStorage(*d.damengStorage); return; }
     if (d.postgresTypeAlter) {
       put(" ");
       std::visit([&](const auto &change) {

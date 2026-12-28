@@ -15,6 +15,9 @@ struct OracleCorpusExtensions {
   static ExprId isJsonPredicate(Parser &p, ExprId left, int minimum);
   static ExprId parseCheckExpression(Parser &p);
   static bool alterDatabase(Parser &p, ModelStatement &s, ModelDdl &d);
+private:
+  static void skipBalancedStorage(Parser &p);
+  static bool consumeConstraintStorage(Parser &p);
 };
 
 } // namespace quesail::sql::compiler

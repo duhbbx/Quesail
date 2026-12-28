@@ -3,6 +3,8 @@
 #include "quesail/agent_access.hpp"
 #include "quesail/kylin_catalog.hpp"
 #include "quesail/kyuubi_backend.hpp"
+#include "quesail/sql_dialect_override.hpp"
+#include "query_pane_dialect_bar.hpp"
 #include "quesail/spark_catalog.hpp"
 #include "query_session_controller.hpp"
 #include "connection_controller.hpp"
@@ -274,8 +276,10 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
     const auto schema = pane.schema;
     const auto kind = profile->driver;
     const auto catalogDatabase = database.isEmpty() ? profile->database : database;
-    const auto lexicalDialect = quesail::connectionScriptDialect(*profile);
-    const auto versions = quesail::compilerServerVersions(*profile);
+    const auto effectiveProfile = quesail::profileWithSqlDialectOverride(
+        *profile, quesail::currentQueryDialectOverride(&pane));
+    const auto lexicalDialect = quesail::connectionScriptDialect(effectiveProfile);
+    const auto versions = quesail::compilerServerVersions(effectiveProfile);
     auto metadata = workspace_.metadata ? workspace_.metadata(*profile, pane) : quesail::MetadataSnapshotPtr{};
     const QPointer<QueryPane> guarded(&pane);
     pane.setProperty("bindingQueryParameters", true);

@@ -1,4 +1,5 @@
 #include "quesail/kyuubi_backend.hpp"
+#include "quesail/sql_dialect_override.hpp"
 #include <QRegularExpression>
 #include <QUrl>
 
@@ -6,6 +7,8 @@ namespace quesail {
 
 QString configuredKyuubiEngine(const ConnectionProfile& profile) {
     if (profile.driver!=DatabaseKind::Kyuubi) return {};
+    if (const auto over = kyuubiEngineForDialectOverride(profile.sqlDialectOverride); !over.isEmpty())
+        return over;
     static const QRegularExpression engine(
         R"((?:^|[;?&#])kyuubi\.engine\.type=([^;?&#]*))",QRegularExpression::CaseInsensitiveOption);
     QString value;

@@ -41,6 +41,12 @@ public:
     void apply(quesail::ConnectionProfile&)const;
     void updateKind(quesail::DatabaseKind);
     void resetHostKey();
+    QLineEdit *hiveHttpPathEdit() const { return text_.value(QStringLiteral("hiveHttpPath")); }
+    QLineEdit *hivePrincipalEdit() const { return text_.value(QStringLiteral("hivePrincipal")); }
+    QSpinBox *connectTimeoutSpin() const { return number_.value(QStringLiteral("connectTimeout")); }
+    QComboBox *charsetSelect() const { return select_.value(QStringLiteral("charset")); }
+    QPlainTextEdit *extraOptionsEdit() const { return extraOptions_; }
+    QLineEdit *jdbcConnectionUrlEdit() const { return text_.value(QStringLiteral("jdbcConnectionUrl")); }
 private:
     quesail::DatabaseKind kind_=quesail::DatabaseKind::SQLite;
     QMap<QString,quesail::ui::TextInput*> text_;

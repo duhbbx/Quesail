@@ -17,6 +17,7 @@
 #include "metadata_controller.hpp"
 #include "navigation_pane.hpp"
 #include "query_pane.hpp"
+#include "query_pane_dialect_bar.hpp"
 #include "query_surface_spec.hpp"
 #include <QFileInfo>
 #include <QHBoxLayout>
@@ -133,6 +134,18 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
     pane->schema.clear();
   const auto database = scopeSpec.schemaOnly ? QString{} : pane->database.isEmpty() ? p.database : pane->database;
   pane->selectedExportContext = quesail::ui::exportContext(p, database, pane->schema);
+  const auto surfaceSpec = quesail::querySurfaceSpec(p.driver, p.http.enabled, transactionsSupported,
+                                                     quesail::hasQuerySurfaceCompiler(p.driver));
+  quesail::syncQueryDialectControl(
+      pane, p, pane->kind == quesail::WorkspaceTabKind::Query && surfaceSpec.supportsDialectSelector,
+      [this, pane, id = p.id] {
+        const auto found = std::find_if(profiles_.begin(), profiles_.end(),
+                                        [&](const auto &item) { return item.id == id; });
+        if (found != profiles_.end() && pane) {
+          pane->updateEditorContext(*found);
+          metadata_->updateContext(*pane);
+        }
+      });
   pane->updateEditorContext(p);
   metadata_->updateContext(*pane);
   auto databases = queryDatabases_.value(p.id),
@@ -156,8 +169,6 @@ void MainWindow::configureQueryContext(QueryPane *pane, bool preserveInput) {
                                  [&](const auto &name) { return !showDatabase(name); }), databases.end());
   schemas.erase(std::remove_if(schemas.begin(), schemas.end(),
                                [&](const auto &name) { return !showSchema(name); }), schemas.end());
-  const auto surfaceSpec = quesail::querySurfaceSpec(p.driver, p.http.enabled, transactionsSupported,
-                                                     quesail::hasQuerySurfaceCompiler(p.driver));
   pane->setContextEditable(scopeSpec.primarySelectable, scopeSpec.secondarySelectable);
   pane->databaseContext->setVisible(scopeSpec.primaryVisible);
   if (quesail::isFileDatabase(p.driver)) {
@@ -235,6 +246,7 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
   }
   pane->closeCleanResultEditor();
   if (part == QueryContextPart::Connection) {
+    quesail::resetQueryDialectOverride(pane);
     pane->profileId = id;
     pane->database = quesail::defaultPrimaryDatabaseForConnection(*profile);
     pane->schema.clear();
@@ -388,11 +400,12 @@ void MainWindow::openQueryForOpenedNamespace(const QString &profileId,
     return;
   QString database;
   QString schema;
+  const auto scopeSpec = quesail::queryScopeSpec(*it, true);
   if (node.kind == "database") {
     database = !node.database.isEmpty() ? node.database : node.name;
   } else {
     schema = !node.schema.isEmpty() ? node.schema : node.name;
-    database = !node.database.isEmpty() ? node.database : it->database;
+    database = scopeSpec.schemaOnly ? QString{} : (!node.database.isEmpty() ? node.database : it->database);
   }
   for (int i = 0; i < tabs_->count(); ++i) {
     if (auto *pane = dynamic_cast<QueryPane *>(tabs_->widget(i));

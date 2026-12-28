@@ -39,13 +39,12 @@ QString buildSequenceValueSql(const ConnectionProfile &profile,
     const QString escapedObj = escapeSingleQuoted(node.object);
 
     switch (profile.driver) {
-    // PostgreSQL family & DuckDB
+    // PostgreSQL family (fresh-session safe via direct sequence row read)
     case K::PostgreSQL:
     case K::CustomPostgres:
     case K::PolarDbPostgres:
     case K::IvorySql:
     case K::TimescaleDb:
-    case K::CockroachDb:
     case K::YugabyteDb:
     case K::Cloudberry:
     case K::OpenTenBase:
@@ -55,21 +54,48 @@ QString buildSequenceValueSql(const ConnectionProfile &profile,
     case K::OpenGauss:
     case K::MogDb:
     case K::GBase8c:
-    case K::KwDb:
     case K::HighGo:
     case K::Vastbase:
     case K::Doltgres:
-    case K::DuckDb:
+        return next ? QStringLiteral("SELECT nextval('") + escapedQName + QStringLiteral("');")
+                    : QStringLiteral("SELECT last_value, is_called FROM ") + qname + QLatin1Char(';');
+
+    // CockroachDB & KWDB (currval only; direct SELECT from sequence is disallowed)
+    case K::CockroachDb:
+    case K::KwDb:
         return (next ? QStringLiteral("SELECT nextval('")
                      : QStringLiteral("SELECT currval('")) +
                escapedQName + QStringLiteral("');");
 
-    // Oracle family, OceanBase MySQL & XuguDB
+    // DuckDB (fresh-session safe via duckdb_sequences())
+    case K::DuckDb:
+        if (next)
+            return QStringLiteral("SELECT nextval('") + escapedQName + QStringLiteral("');");
+        return QStringLiteral("SELECT last_value FROM duckdb_sequences() WHERE sequence_name = '") +
+               escapedObj + QLatin1Char('\'') +
+               (node.schema.isEmpty()
+                    ? QString{}
+                    : QStringLiteral(" AND schema_name = '") +
+                          escapeSingleQuoted(node.schema) + QLatin1Char('\'')) +
+               QLatin1Char(';');
+
+    // Oracle family (fresh-session safe via ALL_SEQUENCES.LAST_NUMBER)
     case K::Oracle:
     case K::OceanBaseOracle:
     case K::Dameng:
     case K::YashanDb:
     case K::SunDb:
+        if (next)
+            return QStringLiteral("SELECT ") + qname + QStringLiteral(".NEXTVAL FROM DUAL;");
+        return QStringLiteral("SELECT LAST_NUMBER FROM ALL_SEQUENCES WHERE SEQUENCE_NAME = '") +
+               escapedObj + QLatin1Char('\'') +
+               (node.schema.isEmpty()
+                    ? QString{}
+                    : QStringLiteral(" AND SEQUENCE_OWNER = '") +
+                          escapeSingleQuoted(node.schema) + QLatin1Char('\'')) +
+               QLatin1Char(';');
+
+    // OceanBase MySQL & XuguDB
     case K::OceanBase:
     case K::XuguDb:
         return QStringLiteral("SELECT ") + qname +

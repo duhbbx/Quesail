@@ -78,3 +78,59 @@ SQL
 case dm-reject-zero-initial syntax-error InvalidQueryShape <<SQL
 CREATE TABLE bad_initial (id INT) STORAGE(INITIAL 0);
 SQL
+
+case dm-materialized-view-with-storage valid <<SQL
+CREATE MATERIALIZED VIEW TEST.NEW_MATERIALIZED_VIEW STORAGE(ON "MAIN", CLUSTERBTR)
+REFRESH FORCE ON DEMAND WITH PRIMARY KEY DISABLE QUERY REWRITE
+AS
+ SELECT 1 AS  "ID" FROM DUAL;
+SQL
+
+case dm-materialized-view-storage-after-refresh-and-using-index valid <<SQL
+CREATE MATERIALIZED VIEW mv_orders
+BUILD IMMEDIATE
+USING INDEX STORAGE(ON "MAIN")
+REFRESH COMPLETE ON DEMAND
+STORAGE(ON "MAIN", CLUSTERBTR)
+AS SELECT 1 AS id FROM DUAL;
+SQL
+
+case dm-constraint-and-inline-storage valid <<SQL
+CREATE TABLE t_constraints (
+  id INT PRIMARY KEY STORAGE(ON "MAIN"),
+  code VARCHAR2(20),
+  CONSTRAINT uk_code UNIQUE (code) USING INDEX STORAGE(ON "MAIN", CLUSTERBTR)
+);
+ALTER TABLE t_constraints ADD CONSTRAINT pk_extra PRIMARY KEY (id) STORAGE(ON "MAIN");
+ALTER TABLE t_constraints STORAGE(STAT NONE);
+SQL
+
+case dm-index-storage-with-options valid <<SQL
+CREATE INDEX ix_global ON "testaaa"."AAA" ("NAME") GLOBAL STORAGE(ON "MAIN", CLUSTERBTR);
+CREATE INDEX ix_online ON "testaaa"."AAA" ("NAME") ONLINE STORAGE(ON "MAIN");
+CREATE INDEX ix_lexer ON "testaaa"."AAA" ("NAME") LEXER DEFAULT_LEXER SYNC(TRANSACTION) STORAGE(ON "MAIN");
+SQL
+
+case dm-partition-with-storage valid <<SQL
+CREATE TABLE orders_part_storage (
+  id INT PRIMARY KEY,
+  region VARCHAR2(20)
+) PARTITION BY RANGE (id) (
+  PARTITION p1 VALUES LESS THAN (100) STORAGE(ON "MAIN"),
+  PARTITION p2 VALUES LESS THAN (MAXVALUE) TABLESPACE "MAIN" STORAGE(ON "MAIN")
+);
+SQL
+
+case dm-reject-mv-duplicate-storage syntax-error <<SQL
+CREATE MATERIALIZED VIEW mv_dup STORAGE(ON "MAIN") STORAGE(CLUSTERBTR)
+REFRESH FORCE ON DEMAND AS SELECT 1 AS id FROM DUAL;
+SQL
+
+case dm-reject-mv-unknown-storage-option syntax-error <<SQL
+CREATE MATERIALIZED VIEW mv_bad STORAGE(UNKNOWN_OPT 1)
+REFRESH FORCE ON DEMAND AS SELECT 1 AS id FROM DUAL;
+SQL
+
+case dm-reject-constraint-unknown-storage-option syntax-error <<SQL
+CREATE TABLE t_bad_pk (id INT, PRIMARY KEY(id) STORAGE(UNKNOWN_OPT 1));
+SQL

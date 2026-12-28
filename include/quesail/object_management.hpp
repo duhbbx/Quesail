@@ -37,12 +37,16 @@ bool supportsObjectRename(DatabaseKind, const QString& kind);
 bool supportsObjectRename(DatabaseKind, const CatalogNode&);
 bool supportsObjectBatchDrop(DatabaseKind, const QString& kind);
 enum class CatalogDdl { Create, Alter, Drop };
+enum class ObjectBatchSqlKind { Create, Select, Insert, Update, Delete, Truncate, Drop };
 bool supportsCatalogDdl(DatabaseKind, const CatalogNode&, CatalogDdl);
 QString readCatalogDdl(Database&, const ConnectionProfile&, const CatalogNode&, CatalogDdl, const Cancellation&);
 QVector<CatalogObjectChange> materializedViewSettings(DatabaseKind, const CatalogNode& = {});
 QString materializedViewSettingName(CatalogObjectChange);
 QString materializedViewSettingKey(CatalogObjectChange);
 bool supportsObjectBatchSql(DatabaseKind, const QString& kind, std::optional<StatementTemplate>);
+bool supportsObjectBatchSql(DatabaseKind, const QString& kind, ObjectBatchSqlKind);
+QString objectBatchSqlMenuTitle(DatabaseKind, const QString& kind, ObjectBatchSqlKind);
+QString catalogObjectBatchTruncateSql(const ConnectionProfile&, const CatalogNode&);
 bool supportsObjectBatchDdl(DatabaseKind, const QString& kind, CatalogDdl);
 QString catalogObjectChangeSql(const ConnectionProfile&, const CatalogNode&, CatalogObjectChange, const QString& newName = {});
 CatalogObjectDetails readCatalogObjectDetails(Database&, const ConnectionProfile&, const CatalogNode&, const Cancellation&);
@@ -60,6 +64,8 @@ CatalogBatchDropResult dropCatalogBatch(const ConnectionProfile&, const QVector<
                                         const TaskContext&);
 void writeCatalogBatchSql(const ConnectionProfile&, const QVector<CatalogNode>&,
                           std::optional<StatementTemplate>, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
+void writeCatalogBatchSql(const ConnectionProfile&, const QVector<CatalogNode>&,
+                          ObjectBatchSqlKind, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
 void writeCatalogBatchDdl(const ConnectionProfile&, const QVector<CatalogNode>&,
                           CatalogDdl, QIODevice&, const TaskContext&, qint64 byteLimit = 0);
 }

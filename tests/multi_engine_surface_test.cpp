@@ -6,20 +6,31 @@
 #include "data_pane.hpp"
 #include "data_pane_json_view.hpp"
 #include "data_surface_spec.hpp"
+#include "editor.hpp"
 #include "kv_browser_export.hpp"
 #include "kv_browser_pane.hpp"
+#include "main_window.hpp"
+#include "navigation_pane.hpp"
 #include "nosql_syntax_highlighter.hpp"
+#include "query_pane.hpp"
 #include "quesail/database_types.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/query_context.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/ui_theme.hpp"
 
 #include <QApplication>
+#include <QComboBox>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLabel>
 #include <QMenu>
 #include <QPlainTextEdit>
 #include <QStackedWidget>
+#include <QTabWidget>
+#include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 
@@ -33,6 +44,7 @@ private slots:
     void queryScopeAndCatalogActivationSpec();
     void nonSqlSyntaxHighlightingAllLanguages();
     void kvBrowserExportAndDiff();
+    void allDatabaseKindsPreserveNavigationScopeAndSchema();
 };
 
 void MultiEngineSurfaceTest::exhaustiveDataSurfaceSpecInvariants() {
@@ -347,6 +359,187 @@ void MultiEngineSurfaceTest::kvBrowserExportAndDiff() {
     pane.applyFilter(QStringLiteral("port"));
     QCOMPARE(pane.visibleEntries().size(), 1);
     QVERIFY(pane.exportVisibleEntries(KvExportFormat::Properties).contains(QStringLiteral("app/port=8080")));
+}
+
+void MultiEngineSurfaceTest::allDatabaseKindsPreserveNavigationScopeAndSchema() {
+    using K = DatabaseKind;
+    for (const K kind : allDatabaseKinds()) {
+        ConnectionProfile p;
+        p.driver = kind;
+        p.database = QStringLiteral("app");
+        const auto spec = queryScopeSpec(p, true);
+        if (spec.schemaOnly) {
+            QVERIFY2(!spec.primaryVisible, qPrintable(databaseKindKey(kind)));
+            QVERIFY2(!spec.clearSchema, qPrintable(databaseKindKey(kind)));
+            QVERIFY2(spec.secondarySelectable, qPrintable(databaseKindKey(kind)));
+        }
+        if ((spec.schemaOnDatabase || spec.usesSchemaCatalogAtConnection) &&
+            kind != K::Cache && !isSpanner(kind)) {
+            QVERIFY2(!spec.clearSchema, qPrintable(databaseKindKey(kind)));
+            QVERIFY2(spec.secondarySelectable, qPrintable(databaseKindKey(kind)));
+        }
+    }
+
+    const QVector<K> schemaPreservingKinds{
+        K::Dameng, K::YashanDb, K::SunDb, K::Oscar, K::Oracle, K::OceanBaseOracle,
+        K::PostgreSQL, K::Kingbase, K::UxDb, K::OpenGauss, K::GaussDb, K::Db2,
+        K::Snowflake, K::DatabricksSql, K::SapHana, K::Vertica, K::Exasol,
+        K::Trino, K::DuckDb, K::Hive, K::SparkSql, K::Inceptor, K::ArgoDb,
+        K::CustomJdbc, K::H2, K::Derby, K::HsqlDb
+    };
+    for (int i = 0; i < int(schemaPreservingKinds.size()); ++i) {
+        const K kind = schemaPreservingKinds.at(i);
+        ConnectionProfile p;
+        p.driver = kind;
+        p.database = QStringLiteral("app");
+        const auto spec = queryScopeSpec(p, true);
+        QVERIFY2(!spec.clearSchema, qPrintable(databaseKindKey(kind)));
+        QVERIFY2(spec.secondarySelectable, qPrintable(databaseKindKey(kind)));
+    }
+
+    QCOMPARE(formatSessionSchemaSwitchSql(K::SapHana, QStringLiteral("TEST")),
+             QStringLiteral("SET SCHEMA \"TEST\""));
+
+    auto makeProf = [](const QString &id, K kind, const QString &db) {
+        ConnectionProfile p;
+        p.id = id;
+        p.name = id;
+        p.driver = kind;
+        p.database = db;
+        return p;
+    };
+    QCOMPARE(queryTabNamespaceName(makeProf(QStringLiteral("dm"), K::Dameng, {}), QStringLiteral("ignored"), QStringLiteral("TEST")),
+             QStringLiteral("TEST"));
+    QCOMPARE(queryTabNamespaceName(makeProf(QStringLiteral("sun"), K::SunDb, {}), QStringLiteral("ignored"), QStringLiteral("TEST")),
+             QStringLiteral("TEST"));
+    QCOMPARE(queryTabNamespaceName(makeProf(QStringLiteral("osc"), K::Oscar, {}), QStringLiteral("ignored"), QStringLiteral("TEST")),
+             QStringLiteral("TEST"));
+    QCOMPARE(queryTabNamespaceName(makeProf(QStringLiteral("pg"), K::PostgreSQL, QStringLiteral("app")), QStringLiteral("app"), QStringLiteral("public")),
+             QStringLiteral("app.public"));
+    QCOMPARE(queryTabNamespaceName(makeProf(QStringLiteral("ora"), K::Oracle, QStringLiteral("ORCL")), QString{}, QStringLiteral("HR")),
+             QStringLiteral("HR"));
+    QCOMPARE(queryTabNamespaceName(makeProf(QStringLiteral("my"), K::MySQL, QStringLiteral("app")), QStringLiteral("app"), QString{}),
+             QStringLiteral("app"));
+
+    // Verify MainWindow query panes keep exact database/schema from navigation actions
+    QTemporaryDir dir;
+    const auto dm = makeProf(QStringLiteral("dm-test"), K::Dameng, {});
+    const auto pg = makeProf(QStringLiteral("pg-test"), K::PostgreSQL, QStringLiteral("postgres"));
+    const auto sf = makeProf(QStringLiteral("sf-test"), K::Snowflake, QStringLiteral("ANALYTICS"));
+    const auto my = makeProf(QStringLiteral("my-test"), K::MySQL, QStringLiteral("mysql"));
+    ProfileStore(localStorePath(dir.path())).save({dm, pg, sf, my});
+
+    MainWindow window(dir.path());
+    window.resize(1100, 760);
+    window.show();
+    auto *tree = window.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+    auto *navigation = window.findChild<NavigationPane *>();
+    QVERIFY(tree && tabs && navigation);
+
+    auto *dmConn = navigation->connectionItem(dm.id);
+    QVERIFY(dmConn);
+    CatalogNode schemaNode;
+    schemaNode.kind = QStringLiteral("schema");
+    schemaNode.schema = QStringLiteral("TEST");
+    schemaNode.name = QStringLiteral("TEST");
+    schemaNode.expandable = true;
+    auto *schemaItem = new QTreeWidgetItem(dmConn, {QStringLiteral("TEST")});
+    schemaItem->setData(0, Qt::UserRole, dm.id);
+    schemaItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(schemaNode));
+
+    CatalogNode seqFolder;
+    seqFolder.kind = QStringLiteral("sequences");
+    seqFolder.schema = QStringLiteral("TEST");
+    seqFolder.name = QStringLiteral("sequences");
+    seqFolder.expandable = true;
+    auto *seqFolderItem = new QTreeWidgetItem(schemaItem, {QStringLiteral("sequences")});
+    seqFolderItem->setData(0, Qt::UserRole, dm.id);
+    seqFolderItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(seqFolder));
+
+    CatalogNode seqNode;
+    seqNode.kind = QStringLiteral("sequence");
+    seqNode.schema = QStringLiteral("TEST");
+    seqNode.name = QStringLiteral("NEW_SEQUENCE");
+    seqNode.object = QStringLiteral("NEW_SEQUENCE");
+    auto *seqItem = new QTreeWidgetItem(seqFolderItem, {QStringLiteral("NEW_SEQUENCE")});
+    seqItem->setData(0, Qt::UserRole, dm.id);
+    seqItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(seqNode));
+    dmConn->setExpanded(true);
+    schemaItem->setExpanded(true);
+    seqFolderItem->setExpanded(true);
+
+    bool triggeredCurr = false;
+    QTimer::singleShot(30, &window, [&] {
+        auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+        if (!menu)
+            return;
+        if (auto *act = menu->findChild<QAction *>(QStringLiteral("contextGenerateSequenceCurrentValueSql"))) {
+            triggeredCurr = true;
+            act->trigger();
+        }
+        menu->close();
+    });
+    tree->scrollToItem(seqItem);
+    QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                              Q_ARG(QPoint, tree->visualItemRect(seqItem).center()));
+    QVERIFY(triggeredCurr);
+    auto *dmPane = qobject_cast<QueryPane *>(tabs->currentWidget());
+    QVERIFY(dmPane != nullptr);
+    QCOMPARE(dmPane->schema, QStringLiteral("TEST"));
+    QCOMPARE(dmPane->schemaContext->currentText(), QStringLiteral("TEST"));
+    QVERIFY(tabs->tabText(tabs->currentIndex()).contains(QStringLiteral("TEST")));
+    QCOMPARE(dmPane->editor->toPlainText().trimmed(),
+             QStringLiteral("SELECT LAST_NUMBER FROM ALL_SEQUENCES WHERE SEQUENCE_NAME = 'NEW_SEQUENCE' AND SEQUENCE_OWNER = 'TEST';"));
+
+    auto openQueryFromNode = [&](const ConnectionProfile &prof, const QString &kind,
+                                 const QString &db, const QString &schema, const QString &name) -> QueryPane * {
+        auto *connItem = navigation->connectionItem(prof.id);
+        if (!connItem) return nullptr;
+        CatalogNode node;
+        node.kind = kind;
+        node.database = db;
+        node.schema = schema;
+        node.name = name;
+        node.object = name;
+        auto *nodeItem = new QTreeWidgetItem(connItem, {name});
+        nodeItem->setData(0, Qt::UserRole, prof.id);
+        nodeItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(node));
+        connItem->setExpanded(true);
+        bool triggered = false;
+        QTimer::singleShot(30, &window, [&] {
+            auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget());
+            if (!menu) return;
+            if (auto *act = menu->findChild<QAction *>(QStringLiteral("contextNewQuery"))) {
+                triggered = true;
+                act->trigger();
+            }
+            menu->close();
+        });
+        tree->scrollToItem(nodeItem);
+        QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                                  Q_ARG(QPoint, tree->visualItemRect(nodeItem).center()));
+        return triggered ? qobject_cast<QueryPane *>(tabs->currentWidget()) : nullptr;
+    };
+
+    auto *pgPane = openQueryFromNode(pg, QStringLiteral("schema"), QStringLiteral("app"), QStringLiteral("sales"), QStringLiteral("sales"));
+    QVERIFY(pgPane != nullptr);
+    QCOMPARE(pgPane->database, QStringLiteral("app"));
+    QCOMPARE(pgPane->schema, QStringLiteral("sales"));
+    QCOMPARE(pgPane->databaseContext->currentText(), QStringLiteral("app"));
+    QCOMPARE(pgPane->schemaContext->currentText(), QStringLiteral("sales"));
+
+    auto *sfPane = openQueryFromNode(sf, QStringLiteral("schema"), QStringLiteral("ANALYTICS"), QStringLiteral("PUBLIC"), QStringLiteral("PUBLIC"));
+    QVERIFY(sfPane != nullptr);
+    QCOMPARE(sfPane->database, QStringLiteral("ANALYTICS"));
+    QCOMPARE(sfPane->schema, QStringLiteral("PUBLIC"));
+    QCOMPARE(sfPane->databaseContext->currentText(), QStringLiteral("ANALYTICS"));
+    QCOMPARE(sfPane->schemaContext->currentText(), QStringLiteral("PUBLIC"));
+
+    auto *myPane = openQueryFromNode(my, QStringLiteral("database"), QStringLiteral("shop"), QString{}, QStringLiteral("shop"));
+    QVERIFY(myPane != nullptr);
+    QCOMPARE(myPane->database, QStringLiteral("shop"));
+    QCOMPARE(myPane->databaseContext->currentText(), QStringLiteral("shop"));
 }
 
 QTEST_MAIN(MultiEngineSurfaceTest)

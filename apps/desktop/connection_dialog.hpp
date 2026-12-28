@@ -45,7 +45,10 @@ private:
     quesail::ui::Select *version_,*group_,*environment_=nullptr,*oceanBaseMode_,*h2Mode_;
     quesail::ui::NumberInput* port_;
     quesail::ui::CheckBox *tls_,*readOnly_,*passwordless_;
-    quesail::ui::Button *redisUri_, *generalDatabases_, *initialDatabases_;
+    quesail::ui::Button *redisUri_, *generalDatabases_, *initialDatabases_, *jdbcUriFillBtn_ = nullptr, *parseJdbcUrlBtn_ = nullptr;
+    quesail::ui::Select *jdbcMode_ = nullptr, *sqlDialect_ = nullptr;
+    QWidget *jdbcUrlRow_ = nullptr;
+    quesail::ui::MultiLineInput *jdbcUrl_ = nullptr;
     quesail::ui::Select *redisMode_;
     quesail::ui::TextInput *redisMaster_, *redisSeeds_, *redisSentinelUser_, *redisSentinelPassword_;
     quesail::ui::CheckBox *redisSentinelAuth_;
@@ -129,6 +132,7 @@ private:
     void setTesting(bool);
     void runTransportTest(bool sslMode);
     void setResult(const QString&, const QString& color = {});
+    void applyJdbcUrlFill(const QString &rawUrl);
 protected:
     void changeEvent(QEvent *event) override;
 };

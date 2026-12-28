@@ -83,3 +83,13 @@ SQL
 case oracle-materialized-view-invalid-refresh-method syntax-error InvalidQueryShape <<SQL
 CREATE MATERIALIZED VIEW event_summary REFRESH COMPLETE ON STATEMENT AS SELECT id FROM event_source;
 SQL
+
+case oracle-materialized-view-with-storage-and-using-index valid catalog=reporting <<SQL
+CREATE MATERIALIZED VIEW event_summary_storage
+  PCTFREE 10 TABLESPACE users STORAGE(INITIAL 64K NEXT 64K)
+  BUILD IMMEDIATE
+  USING INDEX TABLESPACE idx_ts STORAGE(INITIAL 32K)
+  REFRESH COMPLETE ON DEMAND
+  AS SELECT id FROM event_source;
+ALTER MATERIALIZED VIEW event_summary_storage STORAGE(NEXT 128K);
+SQL

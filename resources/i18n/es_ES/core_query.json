@@ -3869,6 +3869,7 @@
     "脚本语句超过 32 条，仅分析前 32 条语句的字段血缘。": "El script supera las 32 sentencias; solo se analizará el linaje de columnas de las primeras 32 sentencias.",
     "自动刷新间隔（秒）": "Intervalo de actualización automática (segundos)",
     "自动提交（显式事务进行中）": "Confirmación automática (transacción explícita en curso)",
+    "自动识别（从 URL）": "Detección automática (desde URL)",
     "自增": "Autoincremental",
     "自增 / 标识字段不能同时设置默认值": "Las columnas de autoincremento / identidad no pueden tener un valor predeterminado establecido al mismo tiempo",
     "自定义 JDBC 表结构每次保存一项修改，请先保存当前修改。": "La estructura de tabla JDBC personalizada guarda un cambio a la vez; guarde primero el cambio actual.",

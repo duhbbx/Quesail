@@ -5,6 +5,7 @@
 #include "quesail/firebird_embedded.hpp"
 #include "quesail/http_services.hpp"
 #include "quesail/k8s_ldap_tools.hpp"
+#include "quesail/jdbc_url_parser.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/native_wire_profiles.hpp"
 #include "quesail/types.hpp"
@@ -63,7 +64,7 @@ QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.ad
             {QStringLiteral("targetPort"), rule.targetPort},
             {QStringLiteral("autoStart"), rule.autoStart}});
     }
-    QJsonObject out{{"notes",p.notes},{"jdbcDriverJar",p.jdbcDriverJar},{"jdbcDriverClass",p.jdbcDriverClass},{"jdbcConnectionUrl",p.jdbcConnectionUrl},{"cacheJava",p.cacheJava},{"bigQueryLocation",p.bigQueryLocation},{"bigQueryMaxBilled",p.bigQueryMaxBilled},{"mongoAuthDatabase",p.mongoAuthDatabase},{"databendWarehouse",p.databendWarehouse},{"kafkaSasl",p.kafkaSasl},{"cnosTenant",p.cnosTenant},{"tdWsLibrary",p.tdWsLibrary},{"hiveHttpPath",p.hiveHttpPath},{"hivePrincipal",p.hivePrincipal},{"hiveJava",p.hiveJava},{"hiveKrb5Config",p.hiveKrb5Config},{"cassandraConsistency",p.cassandraConsistency},{"h2File",p.h2File},{"firebirdEmbedded",p.firebirdEmbedded},{"firebirdEmbeddedRoot",p.firebirdEmbeddedRoot},{"iotdbTable",p.iotdbTable},{"savePassword",p.savePassword},{"advanced",QJsonObject{{"connectTimeout",a.connectTimeout},{"readTimeout",a.readTimeout},{"writeTimeout",a.writeTimeout},{"keepAlive",a.keepAlive},{"keepAliveSeconds",a.keepAliveSeconds},{"maxSessions",a.maxSessions},{"compression",a.compression},{"autoConnect",a.autoConnect},{"charset",a.charset},{"socketFile",a.socketFile},{"initialSql",a.initialSql},{"applicationName",a.applicationName},{"extraOptions",a.extraOptions},{"sqlServerDriverMode",int(a.sqlServerDriverMode)},{"sqlServerOdbcDriver",int(a.sqlServerOdbcDriver)},{"sqlServerAuthMode",int(a.sqlServerAuthMode)},{"snowflakeAuthMode",int(a.snowflakeAuthMode)},{"snowflakePrivateKeyFile",a.snowflakePrivateKeyFile},{"clientTextEncoding",a.clientTextEncoding},{"restrictDdl",a.restrictDdl},{"catalogObjectLimit",a.catalogObjectLimit}}},
+    QJsonObject out{{"notes",p.notes},{"jdbcDriverJar",p.jdbcDriverJar},{"jdbcDriverClass",p.jdbcDriverClass},{"jdbcConnectionUrl",p.jdbcConnectionUrl},{"sqlDialectOverride",p.sqlDialectOverride},{"cacheJava",p.cacheJava},{"bigQueryLocation",p.bigQueryLocation},{"bigQueryMaxBilled",p.bigQueryMaxBilled},{"mongoAuthDatabase",p.mongoAuthDatabase},{"databendWarehouse",p.databendWarehouse},{"kafkaSasl",p.kafkaSasl},{"cnosTenant",p.cnosTenant},{"tdWsLibrary",p.tdWsLibrary},{"hiveHttpPath",p.hiveHttpPath},{"hivePrincipal",p.hivePrincipal},{"hiveJava",p.hiveJava},{"hiveKrb5Config",p.hiveKrb5Config},{"cassandraConsistency",p.cassandraConsistency},{"h2File",p.h2File},{"firebirdEmbedded",p.firebirdEmbedded},{"firebirdEmbeddedRoot",p.firebirdEmbeddedRoot},{"iotdbTable",p.iotdbTable},{"savePassword",p.savePassword},{"advanced",QJsonObject{{"connectTimeout",a.connectTimeout},{"readTimeout",a.readTimeout},{"writeTimeout",a.writeTimeout},{"keepAlive",a.keepAlive},{"keepAliveSeconds",a.keepAliveSeconds},{"maxSessions",a.maxSessions},{"compression",a.compression},{"autoConnect",a.autoConnect},{"charset",a.charset},{"socketFile",a.socketFile},{"initialSql",a.initialSql},{"applicationName",a.applicationName},{"extraOptions",a.extraOptions},{"sqlServerDriverMode",int(a.sqlServerDriverMode)},{"sqlServerOdbcDriver",int(a.sqlServerOdbcDriver)},{"sqlServerAuthMode",int(a.sqlServerAuthMode)},{"snowflakeAuthMode",int(a.snowflakeAuthMode)},{"snowflakePrivateKeyFile",a.snowflakePrivateKeyFile},{"clientTextEncoding",a.clientTextEncoding},{"restrictDdl",a.restrictDdl},{"catalogObjectLimit",a.catalogObjectLimit}}},
     {"ssl",QJsonObject{{"verification",int(s.verification)},{"caFile",s.caFile},{"certificateFile",s.certificateFile},{"keyFile",s.keyFile},{"ciphers",s.ciphers},{"tlsVersions",s.tlsVersions},{"serverName",s.serverName},{"walletDirectory",s.walletDirectory},{"serverDN",s.serverDN},{"damengKeystoreDirectory",s.damengKeystoreDirectory},{"saveDamengKeystorePassword",s.saveDamengKeystorePassword}}},
     {"ssh",QJsonObject{{"enabled",t.enabled},{"host",t.host},{"port",t.port},{"user",t.user},{"authentication",int(t.authentication)},{"keyFile",t.keyFile},{"knownHostsFile",t.knownHostsFile},{"hostKey",t.hostKey},{"savePassword",t.savePassword},{"savePassphrase",t.savePassphrase},{"jumpIds",QJsonArray::fromStringList(t.jumpIds)},{"inlineJumps",sshInlineJumpsToJson(t.inlineJumps)},{"environment",int(t.environment)},{"sessionOptions",t.sessionOptions ? QJsonValue(sshSessionOptionsJson(*t.sessionOptions)) : QJsonValue(QJsonValue::Null)},{"startupCommand",t.startupCommand},{"runStartupCommand",t.runStartupCommand},{"x11Forwarding",t.x11Forwarding},{"x11Screen",t.x11Screen},{"x11Display",t.x11Display},{"x11SingleConnection",t.x11SingleConnection},{"portForwards",forwardArray}}},
     {"http",QJsonObject{{"enabled",h.enabled},{"url",h.url},{"authentication",h.authentication},{"user",h.user},{"savePassword",h.savePassword},{"base64",h.base64},{"proxyEnabled",h.proxyEnabled},{"proxyHost",h.proxyHost},{"proxyPort",h.proxyPort},{"proxyUser",h.proxyUser}}},
@@ -80,7 +81,7 @@ QJsonObject connectionOptionsJson(const ConnectionProfile& p){const auto& a=p.ad
     writeCassandraConnectionOptions(p, out);
     return out;
 }
-void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a=value["advanced"].toObject(),s=value["ssl"].toObject(),t=value["ssh"].toObject(),h=value["http"].toObject(),o=value["oracle"].toObject();p.notes=value["notes"].toString();p.jdbcDriverJar=value["jdbcDriverJar"].toString();p.jdbcDriverClass=value["jdbcDriverClass"].toString();p.jdbcConnectionUrl=value["jdbcConnectionUrl"].toString();p.cacheJava=value["cacheJava"].toString();p.bigQueryLocation=value["bigQueryLocation"].toString();p.bigQueryMaxBilled=value["bigQueryMaxBilled"].toString();p.mongoAuthDatabase=value["mongoAuthDatabase"].toString();p.databendWarehouse=value["databendWarehouse"].toString();p.kafkaSasl=value["kafkaSasl"].toString();p.cnosTenant=value["cnosTenant"].toString();p.tdWsLibrary=value["tdWsLibrary"].toString();p.hiveHttpPath=value["hiveHttpPath"].toString();p.hivePrincipal=value["hivePrincipal"].toString();p.hiveJava=value["hiveJava"].toString();p.hiveKrb5Config=value["hiveKrb5Config"].toString();p.cassandraConsistency=value["cassandraConsistency"].toString();p.h2File=value["h2File"].toBool();
+void readConnectionOptions(ConnectionProfile& p,const QJsonObject& value){auto a=value["advanced"].toObject(),s=value["ssl"].toObject(),t=value["ssh"].toObject(),h=value["http"].toObject(),o=value["oracle"].toObject();p.notes=value["notes"].toString();p.jdbcDriverJar=value["jdbcDriverJar"].toString();p.jdbcDriverClass=value["jdbcDriverClass"].toString();p.jdbcConnectionUrl=value["jdbcConnectionUrl"].toString();p.sqlDialectOverride=value["sqlDialectOverride"].toString().trimmed().toLower();p.cacheJava=value["cacheJava"].toString();p.bigQueryLocation=value["bigQueryLocation"].toString();p.bigQueryMaxBilled=value["bigQueryMaxBilled"].toString();p.mongoAuthDatabase=value["mongoAuthDatabase"].toString();p.databendWarehouse=value["databendWarehouse"].toString();p.kafkaSasl=value["kafkaSasl"].toString();p.cnosTenant=value["cnosTenant"].toString();p.tdWsLibrary=value["tdWsLibrary"].toString();p.hiveHttpPath=value["hiveHttpPath"].toString();p.hivePrincipal=value["hivePrincipal"].toString();p.hiveJava=value["hiveJava"].toString();p.hiveKrb5Config=value["hiveKrb5Config"].toString();p.cassandraConsistency=value["cassandraConsistency"].toString();p.h2File=value["h2File"].toBool();
     readCassandraConnectionOptions(p, value);p.firebirdEmbedded=value["firebirdEmbedded"].toBool();p.firebirdEmbeddedRoot=value["firebirdEmbeddedRoot"].toString();p.iotdbTable=value["iotdbTable"].toBool();p.savePassword=value["savePassword"].toBool();
     p.interSystemsAtelierPort=isInterSystems(p.driver)?qBound(0,value["interSystemsAtelierPort"].toInt(0),65535):0;
     p.interSystemsAtelierTls=!isInterSystems(p.driver) || value["interSystemsAtelierTls"].toBool(true);
@@ -500,6 +501,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("请使用服务端授权的只读账号");
     }
     if(isManualJdbc(p.driver)) validateManualJdbc(p);
+    else if(supportsDirectJdbcUrlMode(p.driver) && !p.jdbcConnectionUrl.trimmed().isEmpty()) { if(const auto err=validateDirectJdbcUrl(p.jdbcConnectionUrl); !err.isEmpty()) fail(err); }
     if (p.driver == DatabaseKind::Snowflake && p.advanced.snowflakeAuthMode == SnowflakeAuthMode::KeyPair) {
         const QString resolvedKey = expandLocalPath(p.advanced.snowflakePrivateKeyFile);
         const QFileInfo keyFile(resolvedKey);
@@ -513,7 +515,8 @@ void validateConnectionOptions(const ConnectionProfile& p){
             fail("请选择数据库官方 JDBC JAR 文件");
     }
     if (isTrinoFamily(p.driver)) {
-        if (p.host.isEmpty() || p.port < 1 || p.port > 65535 || p.user.isEmpty()) fail("请填写协调器主机、端口和用户名");
+        if (p.jdbcConnectionUrl.trimmed().isEmpty() && (p.host.isEmpty() || p.port < 1 || p.port > 65535)) fail("请填写协调器主机、端口和用户名");
+        if (p.user.isEmpty()) fail("请填写协调器主机、端口和用户名");
         if (!p.tls && !p.password.isEmpty()) fail("Trino 和 PrestoSQL 的密码认证需要 HTTPS");
         if (p.tls && (p.ssh.enabled || !p.ssl.serverName.isEmpty() || !p.ssl.certificateFile.isEmpty() ||
                       !p.ssl.keyFile.isEmpty() || !p.ssl.ciphers.isEmpty() || !p.ssl.tlsVersions.isEmpty()))
@@ -573,7 +576,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
         static const QRegularExpression schema("^[A-Za-z0-9_]+$");
         static const QRegularExpression httpPath("^[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$");
         static const QRegularExpression principal("^[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+$");
-        if (p.host.isEmpty() || p.port < 1 || p.port > 65535) fail("请填写 Thrift Server 主机和端口");
+        if (p.jdbcConnectionUrl.trimmed().isEmpty() && (p.host.isEmpty() || p.port < 1 || p.port > 65535)) fail("请填写 Thrift Server 主机和端口");
         const auto jdbcSchema=p.driver==DatabaseKind::SparkSql && !p.sparkJdbcSchema.isNull() ? p.sparkJdbcSchema : p.database;
         if (!jdbcSchema.isEmpty() && !schema.match(jdbcSchema).hasMatch()) fail("初始 Schema 仅支持字母、数字和下划线");
         if (!p.hiveHttpPath.isEmpty() && !httpPath.match(p.hiveHttpPath).hasMatch()) fail("请输入有效的 Thrift HTTP 路径，如 cliservice");
@@ -623,13 +626,13 @@ void validateConnectionOptions(const ConnectionProfile& p){
             if(!file.isFile() || !file.fileName().endsWith(".mv.db",Qt::CaseInsensitive))
                 fail("请选择已存在的 H2 .mv.db 文件");
         } else {
-            if(p.host.isEmpty() || p.port<1 || p.port>65535)fail("主机或端口无效");
-            if(p.database.isEmpty())fail("请填写数据库名称");
+            if(p.jdbcConnectionUrl.trimmed().isEmpty() && (p.host.isEmpty() || p.port<1 || p.port>65535))fail("主机或端口无效");
+            if(p.jdbcConnectionUrl.trimmed().isEmpty() && p.database.isEmpty())fail("请填写数据库名称");
         }
         if(p.readOnly)fail("请使用服务器授权的只读账号");
     }
     if(p.driver==DatabaseKind::Dameng) {
-        if(p.host.isEmpty() || p.port<1 || p.port>65535)fail("达梦主机或端口无效");
+        if(p.jdbcConnectionUrl.trimmed().isEmpty() && (p.host.isEmpty() || p.port<1 || p.port>65535))fail("达梦主机或端口无效");
         if(p.user.isEmpty())fail("请填写达梦用户名");
         if(p.tls) {
             const QFileInfo directory(p.ssl.damengKeystoreDirectory);

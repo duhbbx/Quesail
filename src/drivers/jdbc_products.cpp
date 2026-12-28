@@ -2,6 +2,7 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/catalog.hpp"
+#include "quesail/jdbc_url_parser.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "jdbc_bridge.hpp"
 #include <QDir>
@@ -208,7 +209,25 @@ std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile& p,bool iso
     if (p.driver == DatabaseKind::UxDb)
         spec.properties.insert("preferQueryMode", "simple");
 
-    if (isSpanner(p.driver)) {
+    const QString directUrl = supportsDirectJdbcUrlMode(p.driver) ? p.jdbcConnectionUrl.trimmed() : QString{};
+    if (!directUrl.isEmpty()) {
+        spec.isolatedProcess = true;
+        spec.url = directUrl;
+        spec.supportsTransactions = !isHiveThrift(p.driver) && !isTrinoFamily(p.driver) && p.driver != DatabaseKind::Neo4j;
+        if (isHiveThrift(p.driver)) {
+            spec.cancelGraceMs = 8000;
+            spec.expectedProduct = p.driver == DatabaseKind::Hive ? "Apache Hive" : "Spark SQL";
+            if (!p.hivePrincipal.isEmpty()) {
+                spec.javaExecutable = p.hiveJava;
+                spec.vmOptions = QStringList{QStringLiteral("-Djavax.security.auth.useSubjectCredsOnly=false")};
+                if (!p.hiveKrb5Config.isEmpty())
+                    spec.vmOptions << "-Djava.security.krb5.conf=" + QFileInfo(p.hiveKrb5Config).absoluteFilePath();
+            }
+        } else if (isTrinoFamily(p.driver)) {
+            if (p.password.isEmpty()) spec.properties.remove("password");
+            spec.properties.insert("source", "Quesail");
+        }
+    } else if (isSpanner(p.driver)) {
         spec.isolatedProcess = true;
         spec.url = "jdbc:cloudspanner://" + serverEndpoint(p) + '/' + p.database;
         spec.properties = {{"usePlainText",p.tls ? "false" : "true"},{"autoConfigEmulator","false"}};

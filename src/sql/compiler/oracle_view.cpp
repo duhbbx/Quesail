@@ -103,55 +103,33 @@ void Parser::oracleViewHeader(ModelDdl &ddl) {
   ddl.oracleView = std::move(view);
 }
 
-void Parser::oracleMaterializedOptions(ModelOracleView &view, bool altering) {
+bool Parser::oracleMaterializedOptions(ModelDdl &ddl, ModelOracleView &view, bool altering) {
   CstSpanGuard mvOptGuard(*this, cst::SyntaxKind::OptionClause, current().range.begin);
   using Build = OracleMaterializedBuild;
   using Refresh = OracleMaterializedRefresh;
   using Timing = OracleRefreshTiming;
   const bool statementRefresh = !altering && context_.options.oracleAtLeast(12) &&
       !(context_.options.oracleMajor == 12 && context_.options.oracleReleaseUpdate == 1);
-  if (!altering) {
-    offerOracleViewKeywords({"ON PREBUILT TABLE", "TABLESPACE", "BUILD IMMEDIATE", "BUILD DEFERRED", "AS"});
-    if (eat("ON")) {
-      offerOracleViewKeywords({"PREBUILT TABLE"});
-      expect("PREBUILT");
-      expect("TABLE");
-      view.build = Build::Prebuilt;
-      offerOracleViewKeywords({"WITH REDUCED PRECISION", "WITHOUT REDUCED PRECISION"});
-      if (at("WITH") || at("WITHOUT")) {
-        view.reducedPrecision = eat("WITH");
-        if (!*view.reducedPrecision) expect("WITHOUT");
-        expect("REDUCED");
-        expect("PRECISION");
-      }
-    } else {
+  bool sawPhysicalOption = false;
+  const auto consumeUsingIndexOptions = [&] {
+    ModelDdl scratch;
+    scratch.object = ObjectKind::Index;
+    for (;;) {
       if (eat("TABLESPACE")) {
         CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
-        view.tablespace = canon(namePart());
-      }
-      offerOracleViewKeywords({"BUILD IMMEDIATE", "BUILD DEFERRED"});
-      if (eat("BUILD")) {
-        offerOracleViewKeywords({"IMMEDIATE", "DEFERRED"});
-        if (eat("IMMEDIATE")) view.build = Build::Immediate;
-        else {
-          expect("DEFERRED");
-          view.build = Build::Deferred;
-        }
-      }
+        (void)namePart();
+      } else if (customTableOption(scratch)) {
+      } else break;
     }
-    offerOracleViewKeywords({"USING INDEX", "USING NO INDEX"});
-    if (eat("USING")) {
-      offerOracleViewKeywords({"INDEX", "NO INDEX"});
-      view.usingIndex = !eat("NO");
-      expect("INDEX");
+  };
+  const auto consumeRefresh = [&] {
+    if (eat("NEVER")) {
+      expect("REFRESH");
+      view.refresh = Refresh::Never;
+      view.refreshClause = true;
+      return true;
     }
-  }
-  offerOracleViewKeywords({"REFRESH", "NEVER REFRESH"});
-  if (eat("NEVER")) {
-    expect("REFRESH");
-    view.refresh = Refresh::Never;
-    view.refreshClause = true;
-  } else if (eat("REFRESH")) {
+    if (!eat("REFRESH")) return false;
     const auto begin = current().range.begin;
     view.refreshClause = true;
     offerOracleViewKeywords({"FAST", "COMPLETE", "FORCE", "ON COMMIT", "ON DEMAND"});
@@ -187,15 +165,76 @@ void Parser::oracleMaterializedOptions(ModelOracleView &view, bool altering) {
     }
     if (begin == current().range.begin)
       fail("REFRESH requires a method, timing or refresh identity");
-  }
-  offerOracleViewKeywords({"ENABLE QUERY REWRITE", "DISABLE QUERY REWRITE"});
-  if (at("ENABLE") || at("DISABLE")) {
+    return true;
+  };
+  const auto consumeQueryRewrite = [&] {
+    if (!at("ENABLE") && !at("DISABLE")) return false;
     view.queryRewrite = eat("ENABLE");
     if (!*view.queryRewrite) expect("DISABLE");
     offerOracleViewKeywords({"QUERY REWRITE"});
     expect("QUERY");
     expect("REWRITE");
+    return true;
+  };
+  if (!altering) {
+    offerOracleViewKeywords({"ON PREBUILT TABLE", "TABLESPACE", "BUILD IMMEDIATE", "BUILD DEFERRED",
+                             "STORAGE", "USING INDEX", "USING NO INDEX", "REFRESH", "NEVER REFRESH",
+                             "ENABLE QUERY REWRITE", "DISABLE QUERY REWRITE", "AS"});
+    for (;;) {
+      if (!view.build && !view.tablespace && at("ON")) {
+        take();
+        offerOracleViewKeywords({"PREBUILT TABLE"});
+        expect("PREBUILT");
+        expect("TABLE");
+        view.build = Build::Prebuilt;
+        offerOracleViewKeywords({"WITH REDUCED PRECISION", "WITHOUT REDUCED PRECISION"});
+        if (at("WITH") || at("WITHOUT")) {
+          view.reducedPrecision = eat("WITH");
+          if (!*view.reducedPrecision) expect("WITHOUT");
+          expect("REDUCED");
+          expect("PRECISION");
+        }
+      } else if (!view.tablespace && view.build != Build::Prebuilt && eat("TABLESPACE")) {
+        CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
+        view.tablespace = canon(namePart());
+      } else if (!view.build && view.build != Build::Prebuilt && eat("BUILD")) {
+        offerOracleViewKeywords({"IMMEDIATE", "DEFERRED"});
+        if (eat("IMMEDIATE")) view.build = Build::Immediate;
+        else {
+          expect("DEFERRED");
+          view.build = Build::Deferred;
+        }
+      } else if (!view.usingIndex && eat("USING")) {
+        offerOracleViewKeywords({"INDEX", "NO INDEX"});
+        view.usingIndex = !eat("NO");
+        expect("INDEX");
+        if (*view.usingIndex) consumeUsingIndexOptions();
+      } else if (!view.refreshClause && (at("NEVER") || at("REFRESH"))) {
+        consumeRefresh();
+      } else if (!view.queryRewrite && (at("ENABLE") || at("DISABLE"))) {
+        consumeQueryRewrite();
+      } else if (customTableOption(ddl)) {
+        sawPhysicalOption = true;
+      } else {
+        break;
+      }
+    }
+    return sawPhysicalOption;
   }
+  offerOracleViewKeywords({"REFRESH", "NEVER REFRESH", "ENABLE QUERY REWRITE",
+                           "DISABLE QUERY REWRITE", "STORAGE"});
+  for (;;) {
+    if (!view.refreshClause && (at("NEVER") || at("REFRESH"))) {
+      consumeRefresh();
+    } else if (!view.queryRewrite && (at("ENABLE") || at("DISABLE"))) {
+      consumeQueryRewrite();
+    } else if (customTableOption(ddl)) {
+      sawPhysicalOption = true;
+    } else {
+      break;
+    }
+  }
+  return sawPhysicalOption;
 }
 
 void Parser::oracleViewFields(const ModelDdl &ddl, std::vector<NamePart> &columns, const QualifiedName *parent) {
@@ -346,7 +385,7 @@ void Parser::oracleViewDefinition(ModelStatement &statement, ModelDdl &ddl) {
     } else oracleViewColumns(ddl, *view);
   }
   if (materialized) {
-    oracleMaterializedOptions(*view, false);
+    (void)oracleMaterializedOptions(ddl, *view, false);
   } else if (!view->editioning) {
     if (context_.options.oracleAtLeast(12)) offerOracleViewKeywords({"BEQUEATH"});
     if (eat("BEQUEATH")) {
@@ -493,8 +532,8 @@ void Parser::oracleAlterView(ModelDdl &ddl) {
       view->action = OracleViewAction::ConsiderFresh;
     } else {
       view->action = OracleViewAction::ModifyMaterialized;
-      oracleMaterializedOptions(*view, true);
-      if (!view->refreshClause && !view->queryRewrite)
+      const bool sawPhysicalOption = oracleMaterializedOptions(ddl, *view, true);
+      if (!view->refreshClause && !view->queryRewrite && !sawPhysicalOption)
         fail("expected Oracle materialized view maintenance options", DiagnosticCode::UnsupportedSyntax);
     }
   } else fail("expected an Oracle view maintenance operation", DiagnosticCode::UnsupportedSyntax);

@@ -22,47 +22,96 @@ bool isOracleConstraintStopWord(std::string_view upper) {
 
 } // namespace
 
+void OracleCorpusExtensions::skipBalancedStorage(Parser &p) {
+  Parser::CstSpanGuard stCst(p, cst::SyntaxKind::StorageClause, p.current().range.begin);
+  p.expect("STORAGE");
+  p.expect("(");
+  int depth = 1;
+  while (depth > 0 && p.current().kind != TokenKind::End) {
+    if (p.at("(")) ++depth;
+    else if (p.at(")")) { if (--depth == 0) break; }
+    p.take();
+  }
+  p.expect(")");
+}
+
+bool OracleCorpusExtensions::consumeConstraintStorage(Parser &p) {
+  if (!p.at("STORAGE") || !p.at("(", 1)) return false;
+  if (p.context_.options.extension == SqlExtension::Dameng) {
+    ModelDdl scratch;
+    scratch.object = ObjectKind::Index;
+    return p.customTableOption(scratch);
+  }
+  skipBalancedStorage(p);
+  return true;
+}
+
 bool OracleCorpusExtensions::constraintTail(Parser &p, BasicConstraint<std::string, std::vector<std::string>> &constraint) {
   if (p.context_.dialect != Dialect::Oracle ||
       (p.context_.options.extension != SqlExtension::None &&
        p.context_.options.extension != SqlExtension::Dameng)) return false;
   if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique &&
       constraint.kind != ConstraintKind::Check && constraint.kind != ConstraintKind::ForeignKey) return false;
-  if (!p.eat("USING")) {
+  const auto consumeStates = [&] {
     const auto begin = p.current().range.begin;
-    bool consumed = false;
+    bool any = false;
     while (p.eat("ENABLE") || p.eat("DISABLE") || p.eat("VALIDATE") ||
            p.eat("NOVALIDATE") || p.eat("RELY") || p.eat("NORELY")) {
+      any = true;
+    }
+    if (any && p.cstRecorder_)
+      p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {begin, p.previous().range.end});
+    return any;
+  };
+  bool consumed = consumeStates();
+  if (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::Unique) {
+    if (p.eat("USING")) {
+      Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.previous().range.begin);
+      p.expect("INDEX");
+      if (p.at("(")) {
+        p.syntaxNode();
+        p.take();
+        p.expect("CREATE");
+        ModelStatement nested;
+        nested.kind = StatementKind::Create;
+        ModelDdl nestedDdl;
+        p.createDdl(nested, nestedDdl);
+        if (nestedDdl.object != ObjectKind::Index)
+          p.fail("USING INDEX subquery must be a CREATE INDEX statement", DiagnosticCode::InvalidQueryShape);
+        p.expect(")");
+      } else if (p.current().kind == TokenKind::Identifier ||
+                 (p.nameToken() && !isOracleConstraintStopWord(asciiUpper(p.current().value)))) {
+        const auto indexName = p.qualifiedName();
+        if (indexName.size() > 2)
+          p.fail("Oracle USING INDEX name allows at most a schema qualifier");
+      }
+      for (;;) {
+        if (p.eat("TABLESPACE")) {
+          Parser::CstSpanGuard tsCst(p, cst::SyntaxKind::StorageClause, p.previous().range.begin);
+          (void)p.namePart();
+        } else if (consumeConstraintStorage(p)) {
+        } else if (p.eat("PCTFREE") || p.eat("PCTUSED") || p.eat("INITRANS") || p.eat("MAXTRANS")) {
+          (void)p.ddlUnsignedInteger();
+        } else if (p.eat("LOGGING") || p.eat("NOLOGGING") || p.eat("NOCOMPRESS") ||
+                   p.eat("NOPARALLEL") || p.eat("SORT") || p.eat("NOSORT") ||
+                   p.eat("REVERSE") || p.eat("NOREVERSE") || p.eat("LOCAL") ||
+                   p.eat("GLOBAL") || p.eat("ONLINE")) {
+        } else if (p.eat("PARALLEL") || p.eat("COMPRESS")) {
+          if (p.current().kind == TokenKind::Number) (void)p.ddlUnsignedInteger();
+        } else break;
+      }
+      consumed = true;
+    } else if (p.context_.options.extension == SqlExtension::Dameng && consumeConstraintStorage(p)) {
       consumed = true;
     }
-    if (consumed && p.cstRecorder_)
-      p.cstRecorder_->recordSpan(cst::SyntaxKind::OptionClause, {begin, p.previous().range.end});
-    return consumed;
   }
-  if (constraint.kind != ConstraintKind::PrimaryKey && constraint.kind != ConstraintKind::Unique) return false;
-  Parser::CstSpanGuard cst(p, cst::SyntaxKind::DialectClause, p.previous().range.begin);
-  p.expect("INDEX");
-  if (p.at("(")) {
-    p.syntaxNode();
-    p.take();
-    p.expect("CREATE");
-    ModelStatement nested;
-    nested.kind = StatementKind::Create;
-    ModelDdl nestedDdl;
-    p.createDdl(nested, nestedDdl);
-    if (nestedDdl.object != ObjectKind::Index)
-      p.fail("USING INDEX subquery must be a CREATE INDEX statement", DiagnosticCode::InvalidQueryShape);
-    p.expect(")");
-  } else if (p.current().kind == TokenKind::Identifier ||
-             (p.nameToken() && !isOracleConstraintStopWord(asciiUpper(p.current().value)))) {
-    const auto indexName = p.qualifiedName();
-    if (indexName.size() > 2)
-      p.fail("Oracle USING INDEX name allows at most a schema qualifier");
+  if (consumeStates()) consumed = true;
+  if (p.context_.options.extension == SqlExtension::Dameng &&
+      (constraint.kind == ConstraintKind::PrimaryKey || constraint.kind == ConstraintKind::Unique) &&
+      consumeConstraintStorage(p)) {
+    consumed = true;
   }
-  if (p.eat("TABLESPACE")) (void)p.namePart();
-  if (!p.eat("ENABLE")) (void)p.eat("DISABLE");
-  if (!p.eat("VALIDATE")) (void)p.eat("NOVALIDATE");
-  return true;
+  return consumed;
 }
 
 bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, ModelStatement &s, ModelDdl &d) {
@@ -84,6 +133,8 @@ bool OracleCorpusExtensions::createMaterializedViewLog(Parser &p, ModelStatement
     p.fail("Oracle materialized view log target allows at most a schema qualifier");
   for (;;) {
     if (p.eat("TABLESPACE")) (void)p.namePart();
+    else if (p.eat("PCTFREE") || p.eat("PCTUSED") || p.eat("INITRANS") || p.eat("MAXTRANS")) (void)p.ddlUnsignedInteger();
+    else if (p.at("STORAGE") && p.at("(", 1)) skipBalancedStorage(p);
     else if (p.eat("LOGGING") || p.eat("NOLOGGING") || p.eat("CACHE") || p.eat("NOCACHE") || p.eat("NOPARALLEL")) {}
     else if (p.eat("PARALLEL")) {
       if (p.current().kind == TokenKind::Number) (void)p.ddlUnsignedInteger();

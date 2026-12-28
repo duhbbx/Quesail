@@ -160,7 +160,7 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
   OraclePartitionDescriptor<NamePart> part;
   part.origin.begin = current().range.begin;
   expect(subpartition ? "SUBPARTITION" : "PARTITION");
-  if (named || (!at("VALUES") && !at("TABLESPACE") && !at("SUBPARTITIONS") &&
+  if (named || (!at("VALUES") && !at("TABLESPACE") && !at("STORAGE") && !at("SUBPARTITIONS") &&
                 !at("(") && !at(")") && !at(",")))
     part.name = namePart();
   if (key.method == Method::Range || key.method == Method::List) {
@@ -202,8 +202,23 @@ OraclePartitionDescriptor<NamePart> Parser::oraclePartitionDescriptor(const Orac
     if (eat("TABLESPACE")) {
       CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
       part.tablespace = namePart();
-    } else if (context_.options.extension == SqlExtension::Dameng && at("STORAGE") && at("(", 1)) {
-      consumeDamengPartitionStorage();
+    } else if (at("STORAGE") && at("(", 1) &&
+               (context_.options.extension == SqlExtension::Dameng ||
+                context_.options.extension == SqlExtension::None)) {
+      if (context_.options.extension == SqlExtension::Dameng) {
+        consumeDamengPartitionStorage();
+      } else {
+        CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
+        take();
+        expect("(");
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) { if (--depth == 0) break; }
+          take();
+        }
+        expect(")");
+      }
     } else {
       break;
     }

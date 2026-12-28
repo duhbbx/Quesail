@@ -591,6 +591,10 @@ quesail_add_desktop_test(quesail-query-surface-spec-tests quesail-query-surface-
     SOURCES tests/query_surface_spec_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-jdbc-url-parser-tests quesail-jdbc-url-parser
+    SOURCES tests/jdbc_url_parser_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-nosql-enhancements-tests quesail-nosql-enhancements
     SOURCES tests/nosql_workbench_enhancements_test.cpp
     TIMEOUT 60)
@@ -601,6 +605,10 @@ quesail_add_desktop_test(quesail-multi-engine-surface-tests quesail-multi-engine
 
 quesail_add_desktop_test(quesail-account-surface-tests quesail-account-surface
     SOURCES tests/account_surface_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-object-batch-sql-tests quesail-object-batch-sql
+    SOURCES tests/object_batch_sql_test.cpp
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-transport-tests quesail-transport

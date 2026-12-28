@@ -1,3 +1,4 @@
+#include "catalog_surface_spec.hpp"
 #include "main_window_internal.hpp"
 #include "workspace_split_controller.hpp"
 #include "navigation_partition_actions.hpp"
@@ -915,9 +916,9 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                 auto n = ancestor->data(0, Qt::UserRole + 2)
                              .value<quesail::CatalogNode>();
                 if (database.isEmpty())
-                    database = n.database;
+                    database = !n.database.isEmpty() ? n.database : (n.kind == QLatin1String("database") ? n.name : QString{});
                 if (schema.isEmpty())
-                    schema = n.schema;
+                    schema = !n.schema.isEmpty() ? n.schema : (n.kind == QLatin1String("schema") ? n.name : QString{});
             }
         } else if (auto *pane = currentPane()) {
             id = pane->profileId;
@@ -1159,12 +1160,8 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
                                 [&](const auto &p) { return p.id == id; });
     pane->editor->setPlainText(sql);
     const auto namespaceName =
-        profile != profiles_.end() &&
-                (quesail::usesSchemaOnlyJdbc(profile->driver) || profile->driver == quesail::DatabaseKind::Dameng)
-            ? pane->schema
-            : (!pane->schema.isEmpty() && !database.isEmpty()
-                   ? database + QStringLiteral(".") + pane->schema
-                   : (!pane->schema.isEmpty() ? pane->schema : database));
+        profile != profiles_.end() ? quesail::queryTabNamespaceName(*profile, database, pane->schema)
+                                   : (!pane->schema.isEmpty() && !database.isEmpty() ? database + QStringLiteral(".") + pane->schema : (!pane->schema.isEmpty() ? pane->schema : database));
     const int autoQueryTabIndex = namespaceName.isEmpty() ? (tabs_->count() + 1) : 0;
     auto label = namespaceName.isEmpty() ? quesail::trText(QString("查询 %1")).arg(autoQueryTabIndex)
                                         : namespaceName + QStringLiteral(" · ") + quesail::trText(QStringLiteral("查询"));

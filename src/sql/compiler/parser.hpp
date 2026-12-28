@@ -663,7 +663,7 @@ private:
   void oracleViewKey(const ModelDdl &, ModelOracleView &, std::optional<NamePart> inlineAlias = {});
   void oracleViewDefinition(ModelStatement &, ModelDdl &);
   void oracleAlterView(ModelDdl &);
-  void oracleMaterializedOptions(ModelOracleView &, bool altering);
+  bool oracleMaterializedOptions(ModelDdl &, ModelOracleView &, bool altering);
   void offerOracleViewKeywords(std::initializer_list<std::string_view>);
   void postgresCreateNamespace(ModelDdl &);
   void postgresSchemaElements(ModelPgNamespace &, const ModelDdl &);

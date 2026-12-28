@@ -6,6 +6,9 @@
 #include "query_pane.hpp"
 #include "query_result_surface.hpp"
 #include "query_surface_spec.hpp"
+#include "query_pane_dialect_bar.hpp"
+#include <QComboBox>
+#include <QHBoxLayout>
 #include "query_toolbar_extensions.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/node_actions.hpp"
@@ -439,6 +442,44 @@ private slots:
             QVERIFY(quesail::baseNodeActions(QStringLiteral("connection"), true, kvKind).contains(quesail::NodeAction::OpenKvBrowser));
         for (const K nonKv : {K::PostgreSQL, K::MySQL, K::Redis})
             QVERIFY(!quesail::baseNodeActions(QStringLiteral("connection"), true, nonKv).contains(quesail::NodeAction::OpenKvBrowser));
+    }
+
+    void queryDialectSelectorIsScopedToMultiDialectDrivers() {
+        using K = quesail::DatabaseKind;
+        QVERIFY(quesail::querySurfaceSpec(K::Kyuubi, false, false, true).supportsDialectSelector);
+        for (const K single : {K::MySQL, K::PostgreSQL, K::Oracle, K::SQLServer, K::Hive, K::SparkSql, K::Dameng})
+            QVERIFY(!quesail::querySurfaceSpec(single, false, true, true).supportsDialectSelector);
+
+        QWidget pane;
+        QWidget toolbar(&pane);
+        auto *layout = new QHBoxLayout(&toolbar);
+        quesail::attachQueryDialectControl(&pane, &toolbar, layout);
+        auto *selector = pane.findChild<QComboBox *>(QStringLiteral("queryDialectSelector"));
+        QVERIFY(selector != nullptr);
+
+        quesail::ConnectionProfile kyuubi;
+        kyuubi.id = QStringLiteral("k1");
+        kyuubi.driver = K::Kyuubi;
+        kyuubi.jdbcConnectionUrl = QStringLiteral("jdbc:kyuubi://zk1:2181/iceberg;serviceDiscoveryMode=zooKeeper");
+        quesail::syncQueryDialectControl(&pane, kyuubi, true);
+        QVERIFY(!selector->isHidden());
+        QVERIFY(selector->findData(QStringLiteral("sparksql")) > 0);
+        selector->setCurrentIndex(selector->findData(QStringLiteral("sparksql")));
+        pane.setProperty("queryDialectOverride", QStringLiteral("sparksql"));
+        QCOMPARE(quesail::currentQueryDialectOverride(&pane), QStringLiteral("sparksql"));
+
+        // Switching to another connection resets the temporary override.
+        quesail::ConnectionProfile kyuubi2 = kyuubi;
+        kyuubi2.id = QStringLiteral("k2");
+        quesail::syncQueryDialectControl(&pane, kyuubi2, true);
+        QCOMPARE(quesail::currentQueryDialectOverride(&pane), QString{});
+
+        // Non-multi-dialect drivers hide the selector.
+        quesail::ConnectionProfile pg;
+        pg.id = QStringLiteral("pg1");
+        pg.driver = K::PostgreSQL;
+        quesail::syncQueryDialectControl(&pane, pg, true);
+        QVERIFY(selector->isHidden());
     }
 };
 

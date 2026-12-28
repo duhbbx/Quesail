@@ -4,6 +4,7 @@
 
 #include "components.hpp"
 #include "query_pane_cql_bar.hpp"
+#include "query_pane_dialect_bar.hpp"
 #include "query_pane_ts_bar.hpp"
 #include "quesail/graph_workbench.hpp"
 #include "quesail/i18n.hpp"
@@ -358,6 +359,8 @@ void applyQueryToolbarSurface(QWidget *pane,
 
     syncCqlConsistencyControl(pane, driver, cqlProfileDefault);
     syncTimeSeriesToolbarControl(pane, driver, isQueryTab && spec.supportsTimeSeriesBar);
+    if (!isQueryTab || !spec.supportsDialectSelector)
+        hideQueryDialectControl(pane);
 }
 
 } // namespace quesail

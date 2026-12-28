@@ -7,6 +7,7 @@
 #include "duckdb_connection_panel.hpp"
 #include "connection_form.hpp"
 #include "export_paths.hpp"
+#include "quesail/jdbc_url_parser.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/native_wire_profiles.hpp"
 #include "quesail/ssh_tunnel.hpp"
@@ -645,7 +646,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
         (kind_ == K::SQLServer && select_["sqlServerDriverMode"]->currentIndex() != int(quesail::SqlServerDriverMode::Odbc));
     p.jdbcDriverJar=supportsJdbc?text_["jdbcDriverJar"]->text().trimmed():QString{};
     p.jdbcDriverClass=quesail::isManualJdbc(kind_)?text_["jdbcDriverClass"]->text().trimmed():QString{};
-    p.jdbcConnectionUrl=quesail::isManualJdbc(kind_)?text_["jdbcConnectionUrl"]->text().trimmed():QString{};
+    p.jdbcConnectionUrl=quesail::supportsDirectJdbcUrlMode(kind_)?text_["jdbcConnectionUrl"]->text().trimmed():QString{};
     p.cacheJava=kind_==K::Cache?text_["cacheJava"]->text().trimmed():QString{};
     p.interSystemsAtelierPort=quesail::isInterSystems(kind_)?number_["atelierPort"]->value():0;
     p.interSystemsAtelierTls=!quesail::isInterSystems(kind_) || check_["atelierTls"]->isChecked();
@@ -804,7 +805,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     check_["saveServiceBusToken"]->setEnabled(quesail::localSecretStoreAvailable());
     const auto manual=quesail::manualJdbcProfile(kind);
     showRow(advancedForm,text_["jdbcDriverClass"],manual);
-    showRow(advancedForm,text_["jdbcConnectionUrl"],manual);
+    showRow(advancedForm,text_["jdbcConnectionUrl"],false);
     if (manual) {
         text_["jdbcConnectionUrl"]->setPlaceholderText(QString::fromLatin1(manual->exampleUrl));
         if (text_["jdbcDriverClass"]->text().isEmpty())

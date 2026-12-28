@@ -80,11 +80,25 @@ bool Parser::oraclePartitionAlter(ModelDdl &ddl) {
     CstSpanGuard tsGuard(*this, cst::SyntaxKind::StorageClause, previous().range.begin);
     return canon(namePart());
   };
+  const auto skipStorage = [&] {
+    if (!at("STORAGE") || !at("(", 1)) return false;
+    CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
+    take();
+    expect("(");
+    int depth = 1;
+    while (depth > 0 && current().kind != TokenKind::End) {
+      if (at("(")) ++depth;
+      else if (at(")")) { if (--depth == 0) break; }
+      take();
+    }
+    expect(")");
+    return true;
+  };
   const auto definition = [&](bool boundsAllowed, bool nameRequired) {
     syntaxNode();
     OraclePartitionDescriptor<std::string> part;
     part.origin.begin = previous().range.end;
-    if (nameRequired || (!at("VALUES") && !at("TABLESPACE") && !at("UPDATE") &&
+    if (nameRequired || (!at("VALUES") && !at("TABLESPACE") && !at("STORAGE") && !at("UPDATE") &&
         !at("PARALLEL") && !at("NOPARALLEL") && !at("ONLINE") && !at(",") &&
         !at(")") && !at(";") && current().kind != TokenKind::End))
       part.name = canon(namePart());
@@ -121,7 +135,10 @@ bool Parser::oraclePartitionAlter(ModelDdl &ddl) {
         fail("mixed Oracle partition definitions in one ADD operation");
       operation->addMethod = method;
     }
-    part.tablespace = tablespace();
+    for (;;) {
+      if (auto ts = tablespace()) part.tablespace = std::move(ts);
+      else if (!skipStorage()) break;
+    }
     part.origin.end = previous().range.end;
     if (cstRecorder_ && part.origin.end > part.origin.begin)
       cstRecorder_->recordSpan(cst::SyntaxKind::PartitionClause, part.origin);
@@ -175,7 +192,10 @@ bool Parser::oraclePartitionAlter(ModelDdl &ddl) {
   case Action::Move:
     target();
     suggest({"TABLESPACE", "UPDATE INDEXES", "ONLINE"});
-    operation->tablespace = tablespace();
+    for (;;) {
+      if (auto ts = tablespace()) operation->tablespace = std::move(ts);
+      else if (!skipStorage()) break;
+    }
     break;
   case Action::Split:
     target();

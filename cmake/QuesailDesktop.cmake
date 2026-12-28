@@ -395,6 +395,7 @@ set(quesail_desktop_library_sources
     apps/desktop/kv_browser_export.cpp
     apps/desktop/config_governance_dialogs.cpp
     apps/desktop/config_watch_panel.cpp
+    apps/desktop/connection_jdbc_fill.cpp
     apps/desktop/kv_browser_pane.cpp
     apps/desktop/nacos_editor.cpp
     apps/desktop/navigation_actions.cpp
@@ -409,6 +410,7 @@ set(quesail_desktop_library_sources
     apps/desktop/query_context_controller.cpp
     apps/desktop/query_pane.cpp
     apps/desktop/query_pane_cql_bar.cpp
+    apps/desktop/query_pane_dialect_bar.cpp
     apps/desktop/query_pane_result_tools.cpp
     apps/desktop/query_pane_script_io.cpp
     apps/desktop/query_pane_settings.cpp

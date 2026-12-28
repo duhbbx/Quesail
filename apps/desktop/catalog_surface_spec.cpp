@@ -71,6 +71,10 @@ QueryScopeSpec queryScopeSpec(const ConnectionProfile &p, bool isQueryTab) {
                             isInterSystems(d) ||
                             d == DatabaseKind::XuguDb ||
                             d == DatabaseKind::Redshift ||
+                            d == DatabaseKind::Snowflake ||
+                            d == DatabaseKind::DatabricksSql ||
+                            usesTranswarpWarehouse(d) ||
+                            isGenericJdbc(d) ||
                             usesNativePostgres(d) ||
                             usesPostgresDatabaseCatalogJdbc(d) ||
                             analyticalNoDbScope ||
@@ -91,6 +95,8 @@ QueryScopeSpec queryScopeSpec(const ConnectionProfile &p, bool isQueryTab) {
                              (spark ||
                               d == DatabaseKind::Impala ||
                               d == DatabaseKind::Kylin ||
+                              d == DatabaseKind::Snowflake ||
+                              d == DatabaseKind::DatabricksSql ||
                               analyticalJdbcDatabaseScope(d) ||
                               !isManualJdbc(d)) &&
                              !isFileDatabase(d) &&
@@ -197,7 +203,11 @@ bool opensQueryOnNamespaceExpand(DatabaseKind driver) {
 QString queryTabNamespaceName(const ConnectionProfile &p,
                               const QString &database,
                               const QString &schema) {
-    return usesSchemaOnlyJdbc(p.driver) ? schema : database;
+    if (usesSchemaOnlyJdbc(p.driver) || p.driver == DatabaseKind::SunDb || p.driver == DatabaseKind::Oscar)
+        return schema;
+    if (!database.isEmpty() && !schema.isEmpty())
+        return database + QLatin1Char('.') + schema;
+    return !schema.isEmpty() ? schema : database;
 }
 
 CatalogActivationAction resolveCatalogActivation(const CatalogNode &node,

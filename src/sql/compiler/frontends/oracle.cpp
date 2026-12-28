@@ -965,7 +965,7 @@ std::pair<std::string, int> OracleParser::binaryOperator() const {
     return {"LIKE", Parser::precedence("LIKE")};
   return Parser::binaryOperator();
 }
-bool OracleParser::customTableOption(ModelDdl &) {
+bool OracleParser::customTableOption(ModelDdl &ddl) {
   CstSpanGuard cst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
   bool consumed = false;
   auto skipBalanced = [&] {
@@ -996,7 +996,7 @@ bool OracleParser::customTableOption(ModelDdl &) {
         else if (eat("DIRECT_LOAD") || eat("ALL")) { expect("OPERATIONS"); }
       }
       consumed = true;
-    } else if (eat("TABLESPACE")) {
+    } else if (ddl.object != ObjectKind::MaterializedView && eat("TABLESPACE")) {
       (void)namePart();
       consumed = true;
     } else if (eat("SEGMENT")) {
@@ -1043,6 +1043,17 @@ void OracleParser::customIndexTail(ModelDdl &d) {
     } else if (eat("PARALLEL") || eat("COMPRESS")) {
       CstSpanGuard optCst(*this, cst::SyntaxKind::OptionClause, previous().range.begin);
       if (current().kind == TokenKind::Number) (void)ddlUnsignedInteger();
+    } else if (at("STORAGE") && at("(", 1)) {
+      CstSpanGuard stCst(*this, cst::SyntaxKind::StorageClause, current().range.begin);
+      take();
+      expect("(");
+      int depth = 1;
+      while (depth > 0 && current().kind != TokenKind::End) {
+        if (at("(")) ++depth;
+        else if (at(")")) { if (--depth == 0) break; }
+        take();
+      }
+      expect(")");
     } else {
       break;
     }

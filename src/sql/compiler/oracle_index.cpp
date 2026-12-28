@@ -217,6 +217,7 @@ void Parser::oracleIndexDdl(ModelDdl &ddl, OracleIndexOperation operation) {
     if (completionNameAhead() && !option(*index, kind) &&
         optionAvailable(kind, index->operation, index->subpartition)) add(words);
   };
+  bool sawStorage = false;
   for (;;) {
     choices(Kind::Tablespace, {"TABLESPACE"});
     if (!index->bitmap && !index->partition) {
@@ -239,7 +240,25 @@ void Parser::oracleIndexDdl(ModelDdl &ddl, OracleIndexOperation operation) {
     choices(Kind::ComputeStatistics, {"COMPUTE STATISTICS"});
     choices(Kind::Force, {"FORCE"});
     auto parsed = oracleIndexOption(index->operation, index->subpartition);
-    if (!parsed) break;
+    if (!parsed) {
+      if ((index->operation == Operation::Create || index->operation == Operation::Rebuild ||
+           index->operation == Operation::Attributes) &&
+          at("STORAGE") && at("(", 1)) {
+        CstSpanGuard stGuard(*this, cst::SyntaxKind::StorageClause, current().range.begin);
+        take();
+        expect("(");
+        int depth = 1;
+        while (depth > 0 && current().kind != TokenKind::End) {
+          if (at("(")) ++depth;
+          else if (at(")")) { if (--depth == 0) break; }
+          take();
+        }
+        expect(")");
+        sawStorage = true;
+        continue;
+      }
+      break;
+    }
     checkStop(context_);
     if (option(*index, parsed->kind)) {
       context_.report(DiagnosticCode::InvalidQueryShape, parsed->origin,
@@ -248,7 +267,7 @@ void Parser::oracleIndexDdl(ModelDdl &ddl, OracleIndexOperation operation) {
     }
     index->options.push_back(std::move(*parsed));
   }
-  if (index->operation == Operation::Attributes && index->options.empty())
+  if (index->operation == Operation::Attributes && index->options.empty() && !sawStorage)
     fail("expected an Oracle index maintenance operation", DiagnosticCode::UnsupportedSyntax);
   index->origin.end = previous().range.end;
   if (index->bitmap || !index->options.empty() || operation == Operation::Attributes)

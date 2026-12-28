@@ -1267,13 +1267,15 @@ class SequenceTest final : public QObject {
             QCOMPARE(sequenceCurrentValueSql(p, n), expectedCurr);
         };
         checkPair(K::Oracle, "SELECT \"app_schema\".\"seq_orders\".NEXTVAL FROM DUAL;",
-                  "SELECT \"app_schema\".\"seq_orders\".CURRVAL FROM DUAL;");
+                  "SELECT LAST_NUMBER FROM ALL_SEQUENCES WHERE SEQUENCE_NAME = 'seq_orders' AND SEQUENCE_OWNER = 'app_schema';");
         checkPair(K::Dameng, "SELECT \"app_schema\".\"seq_orders\".NEXTVAL FROM DUAL;",
-                  "SELECT \"app_schema\".\"seq_orders\".CURRVAL FROM DUAL;");
+                  "SELECT LAST_NUMBER FROM ALL_SEQUENCES WHERE SEQUENCE_NAME = 'seq_orders' AND SEQUENCE_OWNER = 'app_schema';");
         checkPair(K::PostgreSQL, "SELECT nextval('\"app_schema\".\"seq_orders\"');",
-                  "SELECT currval('\"app_schema\".\"seq_orders\"');");
+                  "SELECT last_value, is_called FROM \"app_schema\".\"seq_orders\";");
         checkPair(K::OpenGauss, "SELECT nextval('\"app_schema\".\"seq_orders\"');",
-                  "SELECT currval('\"app_schema\".\"seq_orders\"');");
+                  "SELECT last_value, is_called FROM \"app_schema\".\"seq_orders\";");
+        checkPair(K::DuckDb, "SELECT nextval('\"app_schema\".\"seq_orders\"');",
+                  "SELECT last_value FROM duckdb_sequences() WHERE sequence_name = 'seq_orders' AND schema_name = 'app_schema';");
         checkPair(K::CockroachDb, "SELECT nextval('\"app_schema\".\"seq_orders\"');",
                   "SELECT currval('\"app_schema\".\"seq_orders\"');");
         checkPair(K::SQLServer, "SELECT NEXT VALUE FOR [app_schema].[seq_orders];",

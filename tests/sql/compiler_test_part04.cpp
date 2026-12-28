@@ -401,6 +401,47 @@ NOT CLUSTER PRIMARY KEY("ID")) STORAGE(ON "MAIN", CLUSTERBTR) ;
   const auto indexGenerated = generateSql(indexParsed->model, DialectProfile{Dialect::Oracle, SqlExtension::Dameng});
   CHECK(indexGenerated.ok() && indexGenerated.sql.find("STORAGE(ON \"MAIN\", CLUSTERBTR)") != std::string::npos);
   success(*compile(Dialect::Oracle, indexGenerated.sql, language));
+
+  const std::string mvSql =
+      "CREATE MATERIALIZED VIEW TEST.NEW_MATERIALIZED_VIEW STORAGE(ON \"MAIN\", CLUSTERBTR)\n"
+      "REFRESH FORCE ON DEMAND WITH PRIMARY KEY DISABLE QUERY REWRITE\n"
+      "AS\n"
+      " SELECT 1 AS  \"ID\" FROM DUAL;";
+  const auto mvParsed = compile(Dialect::Oracle, mvSql, language);
+  success(*mvParsed);
+  const auto &mvDdl = *mvParsed->model.front().ddl;
+  CHECK(mvDdl.damengStorage && mvDdl.damengStorage->tablespace == std::optional<std::string>("MAIN") &&
+        mvDdl.damengStorage->clusterBtr);
+  CHECK(mvDdl.oracleView &&
+        mvDdl.oracleView->refresh == OracleMaterializedRefresh::Force &&
+        mvDdl.oracleView->timing == OracleRefreshTiming::Demand &&
+        mvDdl.oracleView->refreshIdentity == OracleMaterializedIdentity::PrimaryKey &&
+        mvDdl.oracleView->queryRewrite == false);
+  const auto mvGenerated = generateSql(mvParsed->model, DialectProfile{Dialect::Oracle, SqlExtension::Dameng});
+  CHECK(mvGenerated.ok() && mvGenerated.sql.find("STORAGE(ON \"MAIN\", CLUSTERBTR)") != std::string::npos);
+  success(*compile(Dialect::Oracle, mvGenerated.sql, language));
+  const auto mvFormatted = formatSql(Dialect::Oracle, mvSql, FormatStyle{}, FormatOptions{language});
+  CHECK(mvFormatted.ok() && mvFormatted.sql.find("STORAGE") != std::string::npos);
+
+  const auto alterParsed = compile(Dialect::Oracle, "ALTER TABLE t_full STORAGE(STAT NONE);", language);
+  success(*alterParsed);
+  CHECK(alterParsed->model.front().ddl->damengStorage &&
+        alterParsed->model.front().ddl->damengStorage->statNone);
+  const auto alterGenerated = generateSql(alterParsed->model, DialectProfile{Dialect::Oracle, SqlExtension::Dameng});
+  CHECK(alterGenerated.ok() && alterGenerated.sql.find("STORAGE(STAT NONE)") != std::string::npos);
+  success(*compile(Dialect::Oracle, alterGenerated.sql, language));
+
+  const std::string oracleStorageCases[] = {
+      "CREATE INDEX idx_o ON emp (dept_id) TABLESPACE users STORAGE(INITIAL 64K);",
+      "ALTER INDEX idx_o REBUILD STORAGE(INITIAL 64K);",
+      "CREATE TABLE emp_pk (id NUMBER, CONSTRAINT pk_emp PRIMARY KEY (id) USING INDEX TABLESPACE users STORAGE(INITIAL 64K));",
+      "CREATE TABLE emp_part (id NUMBER) PARTITION BY RANGE (id) (PARTITION p1 VALUES LESS THAN (100) STORAGE(INITIAL 64K));",
+      "ALTER TABLE emp_part ADD PARTITION p2 VALUES LESS THAN (200) STORAGE(INITIAL 64K);",
+      "CREATE MATERIALIZED VIEW LOG ON emp TABLESPACE users STORAGE(INITIAL 64K) WITH PRIMARY KEY;",
+  };
+  for (const auto &sql : oracleStorageCases) {
+    success(*compile(Dialect::Oracle, sql));
+  }
 }
 
 void alterTableMaintenanceModel() {
