@@ -221,6 +221,13 @@ if(QUESAIL_DUCKDB_EMBED AND QUESAIL_DUCKDB_ROOT AND NOT QUESAIL_WIN7 AND NOT QUE
     target_link_libraries(quesail-priority-datasources-tests PRIVATE "${QUESAIL_DUCKDB_LIBRARY}")
 endif()
 
+quesail_add_core_test(quesail-tier1-live-golden-tests quesail-tier1-live-golden
+    SOURCES tests/tier1_live_golden_test.cpp
+    TIMEOUT 120)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-tier1-live-golden-tests quesail-jdbc)
+endif()
+
 # Desktop UI tests
 quesail_add_desktop_test(quesail-migration-v2-tests quesail-migration-v2
     SOURCES tests/migration_v2_test.cpp)

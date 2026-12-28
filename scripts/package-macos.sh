@@ -280,8 +280,6 @@ done
 codesign --force --deep --sign - "$stage_dir"
 codesign --verify --deep --strict "$stage_dir"
 if [[ "${QUESAIL_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then
-  "$stage_dir/Contents/MacOS/quesail" --version
-  "$stage_dir/Contents/MacOS/quesail" --verify-app-icon
   verify_drivers="sqlite:native,jdbc"
   cache_flag() {
     grep -E "^$1:(BOOL|INTERNAL)=(ON|TRUE|1)$" "$build_dir/CMakeCache.txt" >/dev/null 2>&1
@@ -290,8 +288,11 @@ if [[ "${QUESAIL_PACKAGE_SMOKE_TEST:-1}" == 1 ]]; then
   if cache_flag QUESAIL_MYSQL_ENABLED; then verify_drivers="$verify_drivers,mysql:native"; fi
   if cache_flag QUESAIL_POSTGRES_ENABLED; then verify_drivers="$verify_drivers,postgresql:native"; fi
   if cache_flag QUESAIL_WITH_ORACLE; then verify_drivers="$verify_drivers,oracle:native"; fi
-  "$stage_dir/Contents/MacOS/quesail" --verify-drivers "$verify_drivers"
-  "$quesail_cli" --version
+  python3 "$project_dir/scripts/check-package-startup.py" \
+    "$stage_dir/Contents/MacOS/quesail" \
+    --cli "$quesail_cli" \
+    --platform offscreen \
+    --verify-drivers "$verify_drivers"
   if [[ -x "$build_dir/jdbc/runtime/bin/java" ]]; then
     "$build_dir/jdbc/runtime/bin/java" -version
   fi

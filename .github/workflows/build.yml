@@ -944,10 +944,20 @@ jobs:
             fi
             if [[ "$EDITION" == fedora || "$EDITION" == rocky9 ]]; then
               dnf -y "${repo_args[@]}" install /src/dist/"$EDITION"/*.rpm
-              QT_QPA_PLATFORM=offscreen /usr/bin/quesail --version
-              QT_QPA_PLATFORM=offscreen /usr/bin/quesail --verify-app-icon
-              QT_QPA_PLATFORM=offscreen /usr/bin/quesail --verify-drivers sqlite:native,ssh,mysql:native,postgresql:native,oracle:native,jdbc
-              /usr/bin/quesail-cli --version
+              python3 /src/scripts/check-package-startup.py /usr/bin/quesail --cli /usr/bin/quesail-cli --platform offscreen --check-ldd --verify-drivers sqlite:native,ssh,mysql:native,postgresql:native,oracle:native,jdbc
+            fi
+            smoke_tar=$(ls -1 /src/dist/"$EDITION"/*-Portable.tar.gz 2>/dev/null | head -n 1 || true)
+            if [[ -n "$smoke_tar" ]]; then
+              smoke_work=$(mktemp -d)
+              tar -xzf "$smoke_tar" -C "$smoke_work"
+              if [[ -x "$smoke_work/Quesail/Quesail" ]]; then
+                smoke_args=(--cli "$smoke_work/Quesail/quesail-cli" --platform offscreen --check-ldd --verify-drivers sqlite:native,jdbc)
+                if [[ "$EDITION" == glibc231 ]]; then
+                  smoke_args+=(--max-glibc 2.31)
+                fi
+                python3 /src/scripts/check-package-startup.py "$smoke_work/Quesail/Quesail" "${smoke_args[@]}"
+              fi
+              rm -rf "$smoke_work"
             fi
           '
       - name: Check the Rocky Linux portable package on Ubuntu 22.04
@@ -958,6 +968,10 @@ jobs:
               work=$(mktemp -d)
               tar -xzf /packages/*-Portable.tar.gz -C "$work"
               "$work/Quesail/Quesail" --version
+              "$work/Quesail/Quesail" --verify-app-icon
+              "$work/Quesail/Quesail" --verify-drivers sqlite:native,jdbc
+              "$work/Quesail/Quesail" --data-dir "$work/profile" --no-auto-connect --screenshot "$work/startup.png"
+              test -s "$work/startup.png" && [[ "$(head -c 8 "$work/startup.png" | od -An -tx1 | tr -d " \n")" == "89504e470d0a1a0a" ]]
               "$work/Quesail/quesail-cli" --version
             '
       - name: Check the glibc 2.31 portable and deb packages on Ubuntu 20.04
@@ -971,11 +985,17 @@ jobs:
               tar -xzf /packages/*-Linux-glibc231-*-Portable.tar.gz -C "$work"
               "$work/Quesail/Quesail" --version
               "$work/Quesail/Quesail" --verify-app-icon
+              "$work/Quesail/Quesail" --verify-drivers sqlite:native,jdbc
+              "$work/Quesail/Quesail" --data-dir "$work/profile-portable" --no-auto-connect --screenshot "$work/portable.png"
+              test -s "$work/portable.png" && [[ "$(head -c 8 "$work/portable.png" | od -An -tx1 | tr -d " \n")" == "89504e470d0a1a0a" ]]
               "$work/Quesail/quesail-cli" --version
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
               apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends /packages/Quesail-*-Linux-glibc231-*.deb
               /usr/bin/quesail --version
               /usr/bin/quesail --verify-app-icon
+              /usr/bin/quesail --verify-drivers sqlite:native,jdbc
+              /usr/bin/quesail --data-dir "$work/profile-deb" --no-auto-connect --screenshot "$work/deb.png"
+              test -s "$work/deb.png" && [[ "$(head -c 8 "$work/deb.png" | od -An -tx1 | tr -d " \n")" == "89504e470d0a1a0a" ]]
               /usr/bin/quesail-cli --version
             '
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
