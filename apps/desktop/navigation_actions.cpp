@@ -130,7 +130,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::EditConnection:
   case A::EditDatabase:
   case A::EditTableChild:
-  case A::ManageTablespace: case A::ManagePartitions:
+  case A::ManageTablespace:
   case A::SetDatabaseTablespace:
   case A::MoveDb2Table:
   case A::EditCqlTableOptions:
@@ -160,7 +160,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::MoveConnection:
   case A::ManageTableGroup: return Icon::Folder;
   case A::ToggleFavoriteTable: return Icon::Check;
-  case A::InnoDbTablespaceTransport: return Icon::Settings;
+  case A::InnoDbTablespaceTransport: case A::ManagePartitions: return Icon::Settings;
   case A::BrowseRedisKeys: return Icon::Search;
   case A::OpenDatabase:
   case A::OpenSnippet: return Icon::Open;
@@ -2808,7 +2808,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added->setEnabled(idle);
     const auto entries = menu.actions();
     for (; decoratedCount < entries.size(); ++decoratedCount)
-      if (!entries[decoratedCount]->isSeparator())
+      if (!entries[decoratedCount]->isSeparator() && entries[decoratedCount]->icon().isNull())
         quesail::ui::setActionIcon(entries[decoratedCount], nodeActionIcon(action, node.kind));
   }
   if (driver == quesail::DatabaseKind::DuckDb && profile != profiles_.cend()) appendDuckDbContextMenuActions(menu, this, *profile, actionNode, idle, readOnly, navigation_->connectionOpen(id), [this, id](const QString &sql, const QString &db, const QString &schema) { newQuery(sql, id, db, quesail::WorkspaceTabKind::Query, schema); if (auto *p = qobject_cast<QueryPane *>(tabs_->currentWidget())) QTimer::singleShot(0, p, [p] { emit p->runRequested(); }); }, [this, id, refreshSearch] { if (refreshSearch) refreshSearch(); navigation_->queueRefresh(id); }); if (profile != profiles_.cend()) quesail::ui::attachExtendedDbaNodeActions(&menu, *profile, actionNode.kind, actionNode.object.isEmpty() ? actionNode.name : actionNode.object, actionNode.schema, this, [this, id, actionNode](const QString &, const QString &sql) { newQuery(sql, id, actionNode.database, quesail::WorkspaceTabKind::Query, actionNode.schema); });

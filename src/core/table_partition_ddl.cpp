@@ -4,7 +4,10 @@
 #include "quesail/i18n.hpp"
 #include "quesail/sql.hpp"
 
+#include <QDate>
+#include <QDateTime>
 #include <QMap>
+#include <QRegularExpression>
 #include <QSet>
 #include <stdexcept>
 
@@ -172,6 +175,179 @@ QString buildOraclePartitionDefLine(DatabaseKind d, PartitionStrategy strategy, 
     return line;
 }
 
+enum class BoundValueKind {
+    Empty,
+    MinValue,
+    MaxValue,
+    Number,
+    DateTime,
+    QuotedString,
+    Expression
+};
+
+struct ComparableBound {
+    BoundValueKind kind = BoundValueKind::Empty;
+    double numberVal = 0.0;
+    qlonglong dateMs = 0;
+    QString textVal;
+    QString rawNorm;
+};
+
+enum class ColTypeFamily {
+    Unknown,
+    Integer,
+    Decimal,
+    Temporal,
+    String
+};
+
+ColTypeFamily classifyColTypeFamily(const QString& colType) {
+    const QString u = colType.trimmed().toUpper();
+    if (u.isEmpty())
+        return ColTypeFamily::Unknown;
+    if (u.contains(QLatin1String("BOOL")))
+        return ColTypeFamily::Integer;
+    if (u.contains(QLatin1String("INT")) || u.contains(QLatin1String("SERIAL")) || u == QLatin1String("YEAR"))
+        return ColTypeFamily::Integer;
+    if (u.contains(QLatin1String("DEC")) || u.contains(QLatin1String("NUM")) ||
+        u.contains(QLatin1String("FLOAT")) || u.contains(QLatin1String("DOUBLE")) ||
+        u.contains(QLatin1String("REAL")))
+        return ColTypeFamily::Decimal;
+    if (u.contains(QLatin1String("DATE")) || u.contains(QLatin1String("TIME")))
+        return ColTypeFamily::Temporal;
+    if (u.contains(QLatin1String("CHAR")) || u.contains(QLatin1String("TEXT")) ||
+        u.contains(QLatin1String("CLOB")) || u.contains(QLatin1String("ENUM")))
+        return ColTypeFamily::String;
+    return ColTypeFamily::Unknown;
+}
+
+bool isPlainSingleColumnKey(DatabaseKind driver, const TablePartitionSpec& spec, QString* colNameOut) {
+    const QStringList cols = extractPartitionKeyColumns(driver, spec);
+    if (int(cols.size()) != 1)
+        return false;
+    const QString rawExpr = spec.keyExpression.trimmed();
+    if (!rawExpr.isEmpty()) {
+        if (rawExpr.contains(QLatin1Char('(')) || rawExpr.contains(QLatin1Char(',')) ||
+            rawExpr.contains(QLatin1Char('+')) || rawExpr.contains(QLatin1Char('-')) ||
+            rawExpr.contains(QLatin1Char('*')) || rawExpr.contains(QLatin1Char('/'))) {
+            return false;
+        }
+    }
+    if (colNameOut)
+        *colNameOut = cols.at(0);
+    return true;
+}
+
+ComparableBound parseComparableBound(const QString& raw) {
+    ComparableBound b;
+    const QString t = raw.trimmed();
+    b.rawNorm = t.simplified().toCaseFolded();
+    if (t.isEmpty())
+        return b;
+    const QString u = t.toUpper();
+    if (u == QLatin1String("MINVALUE")) {
+        b.kind = BoundValueKind::MinValue;
+        return b;
+    }
+    if (u == QLatin1String("MAXVALUE")) {
+        b.kind = BoundValueKind::MaxValue;
+        return b;
+    }
+    static const QRegularExpression kNumberRe(QStringLiteral(R"(^[+-]?\d+(?:\.\d+)?$)"));
+    if (kNumberRe.match(t).hasMatch()) {
+        bool ok = false;
+        const double v = t.toDouble(&ok);
+        if (ok) {
+            b.kind = BoundValueKind::Number;
+            b.numberVal = v;
+            return b;
+        }
+    }
+    static const QRegularExpression kDateLitRe(
+        QStringLiteral(R"(^(?:DATE|TIMESTAMP)?\s*'(\d{4}-\d{2}-\d{2})(?:[T\s](\d{2}:\d{2}(?::\d{2})?))?'$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const auto md = kDateLitRe.match(t);
+    if (md.hasMatch()) {
+        const QDate d = QDate::fromString(md.captured(1), Qt::ISODate);
+        if (d.isValid()) {
+            const QString timeStr = md.captured(2);
+            QTime tm(0, 0, 0);
+            if (!timeStr.isEmpty()) {
+                tm = QTime::fromString(timeStr, timeStr.size() == 5 ? QStringLiteral("HH:mm") : QStringLiteral("HH:mm:ss"));
+                if (!tm.isValid())
+                    tm = QTime(0, 0, 0);
+            }
+            const QDateTime dt(d, tm, Qt::UTC);
+            b.kind = BoundValueKind::DateTime;
+            b.dateMs = dt.toMSecsSinceEpoch();
+            b.textVal = md.captured(1) + (timeStr.isEmpty() ? QString{} : (QLatin1Char(' ') + timeStr));
+            return b;
+        }
+    }
+    if (t.size() >= 2 && t.startsWith(QLatin1Char('\'')) && t.endsWith(QLatin1Char('\''))) {
+        b.kind = BoundValueKind::QuotedString;
+        b.textVal = t.mid(1, int(t.size()) - 2);
+        return b;
+    }
+    b.kind = BoundValueKind::Expression;
+    return b;
+}
+
+// Returns -1 (a < b), 0 (a == b), 1 (a > b), or nullopt if incomparable.
+std::optional<int> compareBounds(const ComparableBound& a, const ComparableBound& b) {
+    if (a.kind == BoundValueKind::Empty || b.kind == BoundValueKind::Empty)
+        return std::nullopt;
+    if (a.kind == BoundValueKind::MinValue && b.kind == BoundValueKind::MinValue) return 0;
+    if (a.kind == BoundValueKind::MinValue) return -1;
+    if (b.kind == BoundValueKind::MinValue) return 1;
+    if (a.kind == BoundValueKind::MaxValue && b.kind == BoundValueKind::MaxValue) return 0;
+    if (a.kind == BoundValueKind::MaxValue) return 1;
+    if (b.kind == BoundValueKind::MaxValue) return -1;
+    if (a.kind == BoundValueKind::Number && b.kind == BoundValueKind::Number) {
+        if (a.numberVal < b.numberVal) return -1;
+        if (a.numberVal > b.numberVal) return 1;
+        return 0;
+    }
+    if (a.kind == BoundValueKind::DateTime && b.kind == BoundValueKind::DateTime) {
+        if (a.dateMs < b.dateMs) return -1;
+        if (a.dateMs > b.dateMs) return 1;
+        return 0;
+    }
+    if (a.kind == BoundValueKind::QuotedString && b.kind == BoundValueKind::QuotedString) {
+        const int c = QString::compare(a.textVal, b.textVal, Qt::CaseSensitive);
+        return c < 0 ? -1 : (c > 0 ? 1 : 0);
+    }
+    if (a.rawNorm == b.rawNorm)
+        return 0;
+    return std::nullopt;
+}
+
+bool isBareIntegerLiteral(const QString& raw) {
+    static const QRegularExpression kIntRe(QStringLiteral(R"(^[+-]?\d+$)"));
+    return kIntRe.match(raw.trimmed()).hasMatch();
+}
+
+QStringList splitListValuesCsv(const QString& raw) {
+    QStringList out;
+    bool inSingle = false;
+    int start = 0;
+    for (int i = 0; i < int(raw.size()); ++i) {
+        const QChar c = raw.at(i);
+        if (c == QLatin1Char('\'')) {
+            inSingle = !inSingle;
+        } else if (c == QLatin1Char(',') && !inSingle) {
+            const QString part = raw.mid(start, i - start).trimmed();
+            if (!part.isEmpty())
+                out.append(part);
+            start = i + 1;
+        }
+    }
+    const QString tail = raw.mid(start).trimmed();
+    if (!tail.isEmpty())
+        out.append(tail);
+    return out;
+}
+
 } // namespace
 
 QStringList extractPartitionKeyColumns(DatabaseKind driver, const TablePartitionSpec& spec) {
@@ -248,14 +424,18 @@ QVector<PartitionValidationIssue> validateTablePartitionDesign(DatabaseKind driv
         }
     }
 
+    QMap<QString, QString> colTypesByKey;
     QSet<QString> colKeys;
     for (const auto& c : draft.columns) {
-        if (!c.name.trimmed().isEmpty())
-            colKeys.insert(canonCol(driver, c.name));
+        if (!c.name.trimmed().isEmpty()) {
+            const QString k = canonCol(driver, c.name);
+            colKeys.insert(k);
+            colTypesByKey.insert(k, c.type);
+        }
     }
     const QStringList partCols = extractPartitionKeyColumns(driver, spec);
-    if (!draft.columns.isEmpty() && !spec.keyColumns.isEmpty()) {
-        for (const QString& kc : spec.keyColumns) {
+    if (!draft.columns.isEmpty() && spec.strategy != PartitionStrategy::CustomRaw && !partCols.isEmpty()) {
+        for (const QString& kc : partCols) {
             if (!colKeys.contains(canonCol(driver, kc))) {
                 issues.append({PartitionValidationSeverity::Error,
                                quesail::trText(QStringLiteral("分区键字段不存在于表字段中：%1")).arg(kc), {}});
@@ -263,10 +443,56 @@ QVector<PartitionValidationIssue> validateTablePartitionDesign(DatabaseKind driv
         }
     }
 
-    QSet<QString> seenNames;
-    bool seenCatchAll = false;
+    QString singleKeyCol;
+    const bool isSinglePlainKey = isPlainSingleColumnKey(driver, spec, &singleKeyCol);
+    const QString singleKeyType = isSinglePlainKey ? colTypesByKey.value(canonCol(driver, singleKeyCol)) : QString{};
+    const ColTypeFamily singleKeyFamily = classifyColTypeFamily(singleKeyType);
+
     const bool isRange = (spec.strategy == PartitionStrategy::Range || spec.strategy == PartitionStrategy::RangeColumns ||
                           spec.strategy == PartitionStrategy::Interval);
+    const bool isList = (spec.strategy == PartitionStrategy::List || spec.strategy == PartitionStrategy::ListColumns);
+
+    if (!caps.usesChildTablePartitions && (isRange || isList) &&
+        spec.strategy != PartitionStrategy::CustomRaw && spec.partitions.isEmpty()) {
+        issues.append({PartitionValidationSeverity::Error,
+                       quesail::trText(QStringLiteral("当前分区策略（%1）至少需要定义一个分区。"))
+                           .arg(partitionStrategyLabel(spec.strategy)), {}});
+    }
+
+    if (isMySqlDdlEngine(driver) && isSinglePlainKey && singleKeyFamily != ColTypeFamily::Unknown &&
+        singleKeyFamily != ColTypeFamily::Integer) {
+        if (spec.strategy == PartitionStrategy::Range) {
+            issues.append({PartitionValidationSeverity::Error,
+                           quesail::trText(QStringLiteral("MySQL 的 RANGE 分区仅支持整型表达式；字段 %1（%2）请改用 RANGE COLUMNS 或整型函数（如 YEAR()/TO_DAYS()）。"))
+                               .arg(singleKeyCol, singleKeyType), {}});
+        } else if (spec.strategy == PartitionStrategy::List) {
+            issues.append({PartitionValidationSeverity::Error,
+                           quesail::trText(QStringLiteral("MySQL 的 LIST 分区仅支持整型表达式；字段 %1（%2）请改用 LIST COLUMNS。"))
+                               .arg(singleKeyCol, singleKeyType), {}});
+        }
+    }
+
+    QSet<QString> seenNames;
+    bool seenCatchAll = false;
+    QString firstCatchAllName;
+    bool reportedMysqlRangeNonInt = false;
+    bool reportedMysqlListNonInt = false;
+    bool reportedTypeMismatch = false;
+
+    bool hasPrevRangeUpper = false;
+    QString prevRangeName;
+    QString prevRangeRaw;
+    ComparableBound prevRangeUpper;
+
+    struct ParsedInterval {
+        QString name;
+        ComparableBound lower;
+        ComparableBound upper;
+    };
+    QVector<ParsedInterval> pgIntervals;
+    QHash<QString, QString> seenListValues;
+    QHash<QPair<int, int>, QString> seenHashPairs;
+
     for (int i = 0; i < int(spec.partitions.size()); ++i) {
         const auto& p = spec.partitions.at(i);
         const QString nm = p.name.trimmed();
@@ -282,27 +508,159 @@ QVector<PartitionValidationIssue> validateTablePartitionDesign(DatabaseKind driv
         }
         seenNames.insert(key);
 
-        if (isRange && seenCatchAll && !isCatchAllItem(p)) {
+        const bool catchAll = isCatchAllItem(p);
+        if (isRange && seenCatchAll && !catchAll) {
             issues.append({PartitionValidationSeverity::Error,
                            quesail::trText(QStringLiteral("MAXVALUE / DEFAULT 兜底分区必须位于分区列表末尾（问题分区：%1）。")).arg(nm), {}});
         }
-        if (isCatchAllItem(p))
+        if (catchAll) {
+            if (seenCatchAll) {
+                issues.append({PartitionValidationSeverity::Error,
+                               quesail::trText(QStringLiteral("存在多个 MAXVALUE / DEFAULT 兜底分区：%1、%2。"))
+                                   .arg(firstCatchAllName, nm), {}});
+            } else {
+                firstCatchAllName = nm;
+            }
             seenCatchAll = true;
+        }
 
         if (caps.usesChildTablePartitions && p.boundKind == PartitionBoundKind::RangeFromTo &&
             (p.lowerBound.trimmed().isEmpty() || p.upperBound.trimmed().isEmpty())) {
             issues.append({PartitionValidationSeverity::Error,
                            quesail::trText(QStringLiteral("PostgreSQL 范围分区 %1 需要同时填写下界 FROM 和上界 TO。")).arg(nm), {}});
         }
-        if ((spec.strategy == PartitionStrategy::List || spec.strategy == PartitionStrategy::ListColumns) &&
-            p.boundKind != PartitionBoundKind::Default && p.listValues.trimmed().isEmpty() && p.rawBoundExpr.trimmed().isEmpty()) {
+        if (isList && !catchAll && p.listValues.trimmed().isEmpty() && p.rawBoundExpr.trimmed().isEmpty()) {
             issues.append({PartitionValidationSeverity::Error,
                            quesail::trText(QStringLiteral("列表分区 %1 需要填写枚举值列表。")).arg(nm), {}});
         }
-        if (caps.usesChildTablePartitions && p.boundKind == PartitionBoundKind::HashModulus &&
-            (p.modulus < 1 || p.remainder < 0 || p.remainder >= p.modulus)) {
-            issues.append({PartitionValidationSeverity::Error,
-                           quesail::trText(QStringLiteral("哈希分区 %1 的 MODULUS / REMAINDER 取值无效。")).arg(nm), {}});
+        if (caps.usesChildTablePartitions && p.boundKind == PartitionBoundKind::HashModulus) {
+            if (p.modulus < 1 || p.remainder < 0 || p.remainder >= p.modulus) {
+                issues.append({PartitionValidationSeverity::Error,
+                               quesail::trText(QStringLiteral("哈希分区 %1 的 MODULUS / REMAINDER 取值无效。")).arg(nm), {}});
+            } else {
+                const QPair<int, int> pairKey{p.modulus, p.remainder};
+                const auto hit = seenHashPairs.constFind(pairKey);
+                if (hit != seenHashPairs.cend()) {
+                    issues.append({PartitionValidationSeverity::Error,
+                                   quesail::trText(QStringLiteral("哈希分区 %1 与 %2 的 MODULUS/REMAINDER（%3/%4）重复。"))
+                                       .arg(hit.value(), nm).arg(p.modulus).arg(p.remainder), {}});
+                } else {
+                    seenHashPairs.insert(pairKey, nm);
+                }
+            }
+        }
+
+        if (isRange && !catchAll) {
+            if (caps.usesChildTablePartitions && p.boundKind == PartitionBoundKind::RangeFromTo) {
+                const ComparableBound lb = parseComparableBound(p.lowerBound);
+                const ComparableBound ub = parseComparableBound(p.upperBound);
+                const auto cmp = compareBounds(lb, ub);
+                if (cmp && *cmp >= 0) {
+                    issues.append({PartitionValidationSeverity::Error,
+                                   quesail::trText(QStringLiteral("范围分区 %1 的下界（%2）必须严格小于上界（%3）。"))
+                                       .arg(nm, p.lowerBound.trimmed(), p.upperBound.trimmed()), {}});
+                } else if (lb.kind != BoundValueKind::Empty && ub.kind != BoundValueKind::Empty) {
+                    for (const auto& prevIv : pgIntervals) {
+                        const auto c1 = compareBounds(lb, prevIv.upper);
+                        const auto c2 = compareBounds(prevIv.lower, ub);
+                        if (c1 && c2 && *c1 < 0 && *c2 < 0) {
+                            issues.append({PartitionValidationSeverity::Error,
+                                           quesail::trText(QStringLiteral("范围分区 %1 与 %2 的取值区间存在重叠。"))
+                                               .arg(prevIv.name, nm), {}});
+                            break;
+                        }
+                    }
+                    pgIntervals.append({nm, lb, ub});
+                }
+                if (!reportedTypeMismatch && isSinglePlainKey) {
+                    for (const QString& rawB : QStringList{p.lowerBound, p.upperBound}) {
+                        const ComparableBound cb = parseComparableBound(rawB);
+                        if ((singleKeyFamily == ColTypeFamily::Integer || singleKeyFamily == ColTypeFamily::Decimal) &&
+                            (cb.kind == BoundValueKind::DateTime || cb.kind == BoundValueKind::QuotedString)) {
+                            issues.append({PartitionValidationSeverity::Error,
+                                           quesail::trText(QStringLiteral("分区 %1 的边界值（%2）为字符串/日期，与分区键字段 %3（%4）的数值类型不匹配。"))
+                                               .arg(nm, rawB.trimmed(), singleKeyCol, singleKeyType), {}});
+                            reportedTypeMismatch = true;
+                            break;
+                        }
+                        if (singleKeyFamily == ColTypeFamily::Temporal && cb.kind == BoundValueKind::Number) {
+                            issues.append({PartitionValidationSeverity::Error,
+                                           quesail::trText(QStringLiteral("分区 %1 的边界值（%2）为纯数字，与分区键字段 %3（%4）的日期/时间类型不匹配。"))
+                                               .arg(nm, rawB.trimmed(), singleKeyCol, singleKeyType), {}});
+                            reportedTypeMismatch = true;
+                            break;
+                        }
+                    }
+                }
+            } else if (p.boundKind == PartitionBoundKind::LessThan || !p.upperBound.trimmed().isEmpty()) {
+                const QString rawUpper = p.upperBound.trimmed();
+                if (rawUpper.isEmpty() && p.rawBoundExpr.trimmed().isEmpty()) {
+                    issues.append({PartitionValidationSeverity::Error,
+                                   quesail::trText(QStringLiteral("范围分区 %1 缺少上界定义。")).arg(nm), {}});
+                } else if (!rawUpper.isEmpty()) {
+                    const ComparableBound currUpper = parseComparableBound(rawUpper);
+                    if (isMySqlDdlEngine(driver) && spec.strategy == PartitionStrategy::Range &&
+                        !reportedMysqlRangeNonInt &&
+                        (currUpper.kind == BoundValueKind::DateTime || currUpper.kind == BoundValueKind::QuotedString)) {
+                        issues.append({PartitionValidationSeverity::Error,
+                                       quesail::trText(QStringLiteral("MySQL 的 RANGE 分区上界必须为整数；分区 %1 的上界（%2）为字符串/日期，请改用 RANGE COLUMNS 或整数边界。"))
+                                           .arg(nm, rawUpper), {}});
+                        reportedMysqlRangeNonInt = true;
+                    } else if (!reportedTypeMismatch && isSinglePlainKey) {
+                        if ((singleKeyFamily == ColTypeFamily::Integer || singleKeyFamily == ColTypeFamily::Decimal) &&
+                            (currUpper.kind == BoundValueKind::DateTime || currUpper.kind == BoundValueKind::QuotedString)) {
+                            issues.append({PartitionValidationSeverity::Error,
+                                           quesail::trText(QStringLiteral("分区 %1 的边界值（%2）为字符串/日期，与分区键字段 %3（%4）的数值类型不匹配。"))
+                                               .arg(nm, rawUpper, singleKeyCol, singleKeyType), {}});
+                            reportedTypeMismatch = true;
+                        } else if (singleKeyFamily == ColTypeFamily::Temporal && currUpper.kind == BoundValueKind::Number) {
+                            issues.append({PartitionValidationSeverity::Error,
+                                           quesail::trText(QStringLiteral("分区 %1 的边界值（%2）为纯数字，与分区键字段 %3（%4）的日期/时间类型不匹配。"))
+                                               .arg(nm, rawUpper, singleKeyCol, singleKeyType), {}});
+                            reportedTypeMismatch = true;
+                        }
+                    }
+
+                    if (hasPrevRangeUpper) {
+                        const auto cmp = compareBounds(currUpper, prevRangeUpper);
+                        if (cmp && *cmp == 0) {
+                            issues.append({PartitionValidationSeverity::Error,
+                                           quesail::trText(QStringLiteral("范围分区 %1 与前一个分区 %2 的上界重复（%3），RANGE 分区上界必须严格递增。"))
+                                               .arg(nm, prevRangeName, rawUpper), {}});
+                        } else if (cmp && *cmp < 0) {
+                            issues.append({PartitionValidationSeverity::Error,
+                                           quesail::trText(QStringLiteral("范围分区 %1 的上界（%2）不大于前一个分区 %3 的上界（%4），RANGE 分区上界必须严格递增。"))
+                                               .arg(nm, rawUpper, prevRangeName, prevRangeRaw), {}});
+                        }
+                    }
+                    hasPrevRangeUpper = true;
+                    prevRangeName = nm;
+                    prevRangeRaw = rawUpper;
+                    prevRangeUpper = currUpper;
+                }
+            }
+        }
+
+        if (isList && !catchAll && !p.listValues.trimmed().isEmpty()) {
+            const QStringList vals = splitListValuesCsv(p.listValues);
+            for (const QString& rawV : vals) {
+                const QString normV = rawV.simplified().toCaseFolded();
+                const auto hit = seenListValues.constFind(normV);
+                if (hit != seenListValues.cend()) {
+                    issues.append({PartitionValidationSeverity::Error,
+                                   quesail::trText(QStringLiteral("列表分区 %1 与 %2 包含重复取值：%3。"))
+                                       .arg(hit.value(), nm, rawV), {}});
+                } else {
+                    seenListValues.insert(normV, nm);
+                }
+                if (isMySqlDdlEngine(driver) && spec.strategy == PartitionStrategy::List &&
+                    !reportedMysqlListNonInt && !isBareIntegerLiteral(rawV)) {
+                    issues.append({PartitionValidationSeverity::Error,
+                                   quesail::trText(QStringLiteral("MySQL 的 LIST 分区取值必须为整数；分区 %1 包含非整数值（%2），请改用 LIST COLUMNS。"))
+                                       .arg(nm, rawV), {}});
+                    reportedMysqlListNonInt = true;
+                }
+            }
         }
     }
 

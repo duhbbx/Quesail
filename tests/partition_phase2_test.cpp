@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "table_partition_editor.hpp"
+#include "table_pane.hpp"
 #include "theme_style.hpp"
 #include "quesail/table_design.hpp"
 #include "quesail/table_design_impact.hpp"
@@ -330,6 +331,149 @@ private slots:
         batch.includeCatchAll = true;
         editor.applyBatchTimeForTest(batch);
         QCOMPARE(editor.partitionCount(), 4);
+    }
+
+    void contradictionValidationAndSmartDefaultsAndIcons() {
+        // 1. User's exact contradictory case: MySQL RANGE (id) with duplicate date string bounds
+        ConnectionProfile mysql;
+        mysql.driver = DatabaseKind::MySQL;
+        TableDefinition bad = makeOrdersDraft(DatabaseKind::MySQL, QStringLiteral("app"));
+        bad.partitionSpec.enabled = true;
+        bad.partitionSpec.strategy = PartitionStrategy::Range;
+        bad.partitionSpec.keyExpression = QStringLiteral("id");
+        for (int i = 1; i <= 4; ++i) {
+            TablePartitionItem p;
+            p.name = QStringLiteral("p%1").arg(i);
+            p.boundKind = PartitionBoundKind::LessThan;
+            p.upperBound = QStringLiteral("'2026-02-01'");
+            bad.partitionSpec.partitions.append(p);
+        }
+        const auto badIssues = validateTablePartitionDesign(DatabaseKind::MySQL, bad);
+        QVERIFY(badIssues.size() >= 4); // non-int bound + 3 duplicate upper bounds
+        bool sawDup = false;
+        bool sawNonInt = false;
+        for (const auto& is : badIssues) {
+            if (is.message.contains(QStringLiteral("上界重复")))
+                sawDup = true;
+            if (is.message.contains(QStringLiteral("RANGE 分区上界必须为整数")))
+                sawNonInt = true;
+        }
+        QVERIFY(sawDup);
+        QVERIFY(sawNonInt);
+
+        // 2. Decreasing RANGE bounds & duplicate MAXVALUE
+        TableDefinition dec = makeOrdersDraft(DatabaseKind::MySQL, QStringLiteral("app"));
+        dec.partitionSpec.enabled = true;
+        dec.partitionSpec.strategy = PartitionStrategy::Range;
+        dec.partitionSpec.keyColumns = QStringList{QStringLiteral("id")};
+        dec.partitionSpec.partitions = {
+            TablePartitionItem{{}, QStringLiteral("p1"), {}, PartitionBoundKind::LessThan, {}, QStringLiteral("200"), {}, 0, 0, {}, {}, {}, false, {}, 1, -1, -1, -1},
+            TablePartitionItem{{}, QStringLiteral("p2"), {}, PartitionBoundKind::LessThan, {}, QStringLiteral("100"), {}, 0, 0, {}, {}, {}, false, {}, 2, -1, -1, -1},
+            TablePartitionItem{{}, QStringLiteral("pm1"), {}, PartitionBoundKind::LessThan, {}, QStringLiteral("MAXVALUE"), {}, 0, 0, {}, {}, {}, false, {}, 3, -1, -1, -1},
+            TablePartitionItem{{}, QStringLiteral("pm2"), {}, PartitionBoundKind::LessThan, {}, QStringLiteral("MAXVALUE"), {}, 0, 0, {}, {}, {}, false, {}, 4, -1, -1, -1},
+        };
+        const auto decIssues = validateTablePartitionDesign(DatabaseKind::MySQL, dec);
+        bool sawDec = false;
+        bool sawMultiCatchAll = false;
+        for (const auto& is : decIssues) {
+            if (is.message.contains(QStringLiteral("不大于前一个分区")))
+                sawDec = true;
+            if (is.message.contains(QStringLiteral("多个 MAXVALUE")))
+                sawMultiCatchAll = true;
+        }
+        QVERIFY(sawDec);
+        QVERIFY(sawMultiCatchAll);
+
+        // 3. PG RANGE inverted & overlapping + HASH duplicate MODULUS/REMAINDER
+        TableDefinition pgBad = makeOrdersDraft(DatabaseKind::PostgreSQL, QStringLiteral("public"));
+        pgBad.columns[1].primaryKey = 2;
+        pgBad.partitionSpec.enabled = true;
+        pgBad.partitionSpec.strategy = PartitionStrategy::Range;
+        pgBad.partitionSpec.keyColumns = QStringList{QStringLiteral("created_at")};
+        pgBad.partitionSpec.partitions = {
+            TablePartitionItem{{}, QStringLiteral("p1"), {}, PartitionBoundKind::RangeFromTo, QStringLiteral("'2026-03-01'"), QStringLiteral("'2026-02-01'"), {}, 0, 0, {}, {}, {}, false, {}, 1, -1, -1, -1},
+            TablePartitionItem{{}, QStringLiteral("p2"), {}, PartitionBoundKind::RangeFromTo, QStringLiteral("'2026-01-01'"), QStringLiteral("'2026-04-01'"), {}, 0, 0, {}, {}, {}, false, {}, 2, -1, -1, -1},
+            TablePartitionItem{{}, QStringLiteral("p3"), {}, PartitionBoundKind::RangeFromTo, QStringLiteral("'2026-02-01'"), QStringLiteral("'2026-05-01'"), {}, 0, 0, {}, {}, {}, false, {}, 3, -1, -1, -1},
+        };
+        const auto pgIssues = validateTablePartitionDesign(DatabaseKind::PostgreSQL, pgBad);
+        bool sawInv = false;
+        bool sawOverlap = false;
+        for (const auto& is : pgIssues) {
+            if (is.message.contains(QStringLiteral("必须严格小于上界")))
+                sawInv = true;
+            if (is.message.contains(QStringLiteral("存在重叠")))
+                sawOverlap = true;
+        }
+        QVERIFY(sawInv);
+        QVERIFY(sawOverlap);
+
+        // 4. LIST duplicate value
+        TableDefinition listBad = makeOrdersDraft(DatabaseKind::MySQL, QStringLiteral("app"));
+        listBad.columns[1].name = QStringLiteral("region");
+        listBad.columns[1].type = QStringLiteral("varchar(16)");
+        listBad.columns[1].primaryKey = 2;
+        listBad.partitionSpec.enabled = true;
+        listBad.partitionSpec.strategy = PartitionStrategy::ListColumns;
+        listBad.partitionSpec.keyColumns = QStringList{QStringLiteral("region")};
+        listBad.partitionSpec.partitions = {
+            TablePartitionItem{{}, QStringLiteral("p1"), {}, PartitionBoundKind::ListValues, {}, {}, QStringLiteral("'CN','SG'"), 0, 0, {}, {}, {}, false, {}, 1, -1, -1, -1},
+            TablePartitionItem{{}, QStringLiteral("p2"), {}, PartitionBoundKind::ListValues, {}, {}, QStringLiteral("'SG','US'"), 0, 0, {}, {}, {}, false, {}, 2, -1, -1, -1},
+        };
+        const auto listIssues = validateTablePartitionDesign(DatabaseKind::MySQL, listBad);
+        bool sawListDup = false;
+        for (const auto& is : listIssues) {
+            if (is.message.contains(QStringLiteral("重复取值")))
+                sawListDup = true;
+        }
+        QVERIFY(sawListDup);
+
+        // 5. Typed keyExpression nonexistent column
+        TableDefinition badKey = makeOrdersDraft(DatabaseKind::MySQL, QStringLiteral("app"));
+        badKey.partitionSpec.enabled = true;
+        badKey.partitionSpec.strategy = PartitionStrategy::Range;
+        badKey.partitionSpec.keyExpression = QStringLiteral("no_such_col");
+        const auto keyIssues = validateTablePartitionDesign(DatabaseKind::MySQL, badKey);
+        bool sawMissingCol = false;
+        for (const auto& is : keyIssues) {
+            if (is.message.contains(QStringLiteral("不存在于表字段中")))
+                sawMissingCol = true;
+        }
+        QVERIFY(sawMissingCol);
+
+        // 6. Editor icons + smart non-conflicting default rows + TablePane tab order
+        TablePartitionEditor editor(mysql);
+        editor.setTableContext(bad.node, bad.columns, bad.objects);
+        editor.setEnabledForTest(true);
+        editor.setStrategyForTest(PartitionStrategy::Range);
+        editor.setKeyExpressionForTest(QStringLiteral("id"));
+        const auto btns = editor.findChildren<QAbstractButton*>();
+        bool hasUpIcon = false;
+        bool hasDownIcon = false;
+        for (auto* b : btns) {
+            if (b->text() == QStringLiteral("上移"))
+                hasUpIcon = !b->icon().isNull();
+            if (b->text() == QStringLiteral("下移"))
+                hasDownIcon = !b->icon().isNull();
+            if (b->objectName() == QStringLiteral("tablePartitionAddRowBtn")) {
+                b->click();
+                b->click();
+                b->click();
+            }
+        }
+        QVERIFY(hasUpIcon);
+        QVERIFY(hasDownIcon);
+        QCOMPARE(editor.partitionCount(), 3);
+        TableDefinition generated = bad;
+        generated.partitionSpec = editor.spec();
+        QVERIFY(validateTablePartitionDesign(DatabaseKind::MySQL, generated).isEmpty());
+
+        // 7. TablePane tab order: SQL 预览 MUST be the last tab
+        ::TablePane pane(mysql, bad.node, false);
+        auto* tabs = pane.findChild<QTabWidget*>();
+        QVERIFY(tabs != nullptr);
+        QVERIFY(tabs->count() >= 2);
+        QCOMPARE(tabs->tabText(tabs->count() - 1), QStringLiteral("SQL 预览"));
+        QVERIFY(tabs->tabText(tabs->count() - 2).contains(QStringLiteral("分区")));
     }
 };
 

@@ -263,8 +263,11 @@ void TablePartitionEditor::buildUi() {
         caps_.usesChildTablePartitions ? quesail::trText(QStringLiteral("添加 DEFAULT 分区"))
                                        : quesail::trText(QStringLiteral("添加 MAXVALUE 分区")),
         bodyWidget_);
+    addCatchAllBtn_->setIcon(quickActionIcon(QuickActionIcon::Add));
     moveUpBtn_ = new PushButton(quesail::trText(QStringLiteral("上移")), bodyWidget_);
+    moveUpBtn_->setIcon(quickActionIcon(QuickActionIcon::Up));
     moveDownBtn_ = new PushButton(quesail::trText(QStringLiteral("下移")), bodyWidget_);
+    moveDownBtn_->setIcon(quickActionIcon(QuickActionIcon::Down));
     removeRowBtn_ = new PushButton(quesail::trText(QStringLiteral("移除")), bodyWidget_);
     removeRowBtn_->setIcon(quickActionIcon(QuickActionIcon::Remove));
     bar->addWidget(addRowBtn_);
@@ -608,22 +611,131 @@ void TablePartitionEditor::showColumnPicker() {
 }
 
 void TablePartitionEditor::addDefaultRow() {
+    auto isCatchAll = [](const quesail::TablePartitionItem& it) {
+        return it.boundKind == quesail::PartitionBoundKind::Default ||
+               it.upperBound.trimmed().compare(QLatin1String("MAXVALUE"), Qt::CaseInsensitive) == 0;
+    };
+    QSet<QString> usedNames;
+    for (const auto& existing : spec_.partitions)
+        usedNames.insert(existing.name.trimmed().toCaseFolded());
+    int seq = int(spec_.partitions.size()) + 1;
+    QString nextName;
+    do {
+        nextName = QStringLiteral("p%1").arg(seq++);
+    } while (usedNames.contains(nextName.toCaseFolded()));
+
+    // Detect single plain column type to choose sensible integer vs date default bounds.
+    bool preferInteger = (spec_.strategy == quesail::PartitionStrategy::Range &&
+                          (quesail::isMySqlFamily(profile_.driver) ||
+                           profile_.driver == quesail::DatabaseKind::MariaDB ||
+                           profile_.driver == quesail::DatabaseKind::TiDB ||
+                           profile_.driver == quesail::DatabaseKind::OceanBase)) ||
+                         (spec_.strategy == quesail::PartitionStrategy::List &&
+                          quesail::isMySqlFamily(profile_.driver));
+    const QStringList keyCols = quesail::extractPartitionKeyColumns(profile_.driver, spec_);
+    if (int(keyCols.size()) == 1) {
+        const QString kc = keyCols.at(0);
+        for (const auto& col : columns_) {
+            if (col.name.compare(kc, Qt::CaseInsensitive) == 0) {
+                const QString tu = col.type.trimmed().toUpper();
+                if (tu.contains(QLatin1String("INT")) || tu.contains(QLatin1String("SERIAL")) ||
+                    tu.contains(QLatin1String("NUMBER")) || tu.contains(QLatin1String("NUMERIC")) ||
+                    tu.contains(QLatin1String("DECIMAL"))) {
+                    preferInteger = true;
+                } else if (tu.contains(QLatin1String("DATE")) || tu.contains(QLatin1String("TIME"))) {
+                    preferInteger = false;
+                }
+                break;
+            }
+        }
+    }
+
     quesail::TablePartitionItem item;
-    item.name = QStringLiteral("p%1").arg(int(spec_.partitions.size()) + 1);
+    item.name = nextName;
     item.boundKind = defaultBoundKindForCurrentStrategy();
-    if (item.boundKind == quesail::PartitionBoundKind::RangeFromTo) {
-        item.lowerBound = QStringLiteral("'2026-01-01'");
-        item.upperBound = QStringLiteral("'2026-02-01'");
-    } else if (item.boundKind == quesail::PartitionBoundKind::LessThan) {
-        item.upperBound = QStringLiteral("'2026-02-01'");
-    } else if (item.boundKind == quesail::PartitionBoundKind::ListValues) {
-        item.listValues = QStringLiteral("'A'");
+
+    int insertPos = int(spec_.partitions.size());
+    if (item.boundKind == quesail::PartitionBoundKind::RangeFromTo ||
+        item.boundKind == quesail::PartitionBoundKind::LessThan) {
+        while (insertPos > 0 && isCatchAll(spec_.partitions.at(insertPos - 1)))
+            --insertPos;
+        int prevIdx = insertPos - 1;
+        bool filled = false;
+        static const QRegularExpression kIsoDateRe(QStringLiteral(R"((\d{4}-\d{2}-\d{2}))"));
+        if (prevIdx >= 0) {
+            const QString prevUpper = spec_.partitions.at(prevIdx).upperBound.trimmed();
+            bool okNum = false;
+            const qlonglong prevNum = prevUpper.toLongLong(&okNum);
+            if (okNum) {
+                qlonglong step = 100;
+                if (prevIdx >= 1) {
+                    bool okPrev2 = false;
+                    const qlonglong prev2 = spec_.partitions.at(prevIdx - 1).upperBound.trimmed().toLongLong(&okPrev2);
+                    if (okPrev2 && prevNum > prev2)
+                        step = prevNum - prev2;
+                }
+                if (item.boundKind == quesail::PartitionBoundKind::RangeFromTo)
+                    item.lowerBound = QString::number(prevNum);
+                item.upperBound = QString::number(prevNum + step);
+                filled = true;
+            } else {
+                const auto mDate = kIsoDateRe.match(prevUpper);
+                if (mDate.hasMatch()) {
+                    const QDate d = QDate::fromString(mDate.captured(1), Qt::ISODate);
+                    if (d.isValid()) {
+                        const QDate nextD = d.addMonths(1);
+                        if (item.boundKind == quesail::PartitionBoundKind::RangeFromTo)
+                            item.lowerBound = QStringLiteral("'%1'").arg(d.toString(Qt::ISODate));
+                        item.upperBound = QStringLiteral("'%1'").arg(nextD.toString(Qt::ISODate));
+                        filled = true;
+                    }
+                }
+            }
+        }
+        if (!filled) {
+            if (preferInteger) {
+                if (item.boundKind == quesail::PartitionBoundKind::RangeFromTo)
+                    item.lowerBound = QStringLiteral("0");
+                item.upperBound = QStringLiteral("100");
+            } else {
+                const QDate base = QDate::currentDate();
+                const QDate monthStart(base.year(), base.month(), 1);
+                const QDate nextMonth = monthStart.addMonths(1);
+                if (item.boundKind == quesail::PartitionBoundKind::RangeFromTo)
+                    item.lowerBound = QStringLiteral("'%1'").arg(monthStart.toString(Qt::ISODate));
+                item.upperBound = QStringLiteral("'%1'").arg(nextMonth.toString(Qt::ISODate));
+            }
+        }
+        spec_.partitions.insert(insertPos, item);
+        populateTableFromSpec();
+        tableView_->selectRow(insertPos);
+        revalidate();
+        emit specChanged();
+        return;
+    }
+
+    if (item.boundKind == quesail::PartitionBoundKind::ListValues) {
+        int valSeq = int(spec_.partitions.size()) + 1;
+        QSet<QString> usedVals;
+        for (const auto& existing : spec_.partitions) {
+            for (const QString& v : existing.listValues.split(QLatin1Char(','), Qt::SkipEmptyParts))
+                usedVals.insert(v.trimmed().toCaseFolded());
+        }
+        QString candidate;
+        do {
+            candidate = preferInteger
+                ? QString::number(valSeq++)
+                : QStringLiteral("'v%1'").arg(valSeq++);
+        } while (usedVals.contains(candidate.toCaseFolded()));
+        item.listValues = candidate;
     } else if (item.boundKind == quesail::PartitionBoundKind::HashModulus) {
-        item.modulus = qMax(1, int(spec_.partitions.size()) + 1);
-        item.remainder = int(spec_.partitions.size());
+        const int newCount = int(spec_.partitions.size()) + 1;
+        item.modulus = newCount;
+        item.remainder = newCount - 1;
     }
     spec_.partitions.append(item);
     populateTableFromSpec();
+    tableView_->selectRow(int(spec_.partitions.size()) - 1);
     revalidate();
     emit specChanged();
 }

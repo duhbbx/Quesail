@@ -1470,17 +1470,17 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     } else {
         comment->hide();
     }
-    sql = new SqlReadOnlyView(this);
-    sql->setDatabaseKind(p.driver);
-    sql->setObjectName("tableSqlPreview");
-    sections->addTab(sql->withActions(), formStyle::icon("file-code"), "SQL 预览");
-
     partitionEditor_ = new quesail::ui::TablePartitionEditor(p, this);
     const int partTab = sections->addTab(partitionEditor_, quickActionIcon(Icon::Model, false), "分区");
     sections->setTabVisible(partTab, quesail::supportsRelationalTablePartitions(p.driver));
     connect(partitionEditor_, &quesail::ui::TablePartitionEditor::specChanged, this, [this] { const int idx = sections->indexOf(partitionEditor_); const int nParts = partitionEditor_->partitionCount(); if (idx >= 0) sections->setTabText(idx, nParts > 0 ? quesail::trText(QStringLiteral("分区 (%1)")).arg(nParts) : quesail::trText(QStringLiteral("分区"))); updateSql(); emit draftChanged(); });
     connect(partitionEditor_, &quesail::ui::TablePartitionEditor::addColumnsToPrimaryKeyRequested, this, [this](const QStringList& cols) { for (const QString& colName : cols) { for (int r = 0; r < model->rowCount(); ++r) { if (model->columns[r].name.compare(colName, Qt::CaseInsensitive) == 0 && model->columns[r].primaryKey <= 0) { model->setData(model->index(r, 3), Qt::Checked, Qt::CheckStateRole); } } } updateSql(); });
     connect(partitionEditor_, &quesail::ui::TablePartitionEditor::managePartitionsRequested, this, [this] { if (!baseline.exists) return; auto* dlg = new quesail::ui::PartitionOpsDialog(profile, baseline.node, quesail::PartitionOpKind::Add, {}, [this] { return std::optional<quesail::ConnectionProfile>{profile}; }, this); dlg->setAttribute(Qt::WA_DeleteOnClose); connect(dlg, &quesail::ui::PartitionOpsDialog::partitionsChanged, this, [this](const QString&, const quesail::CatalogNode&) { emit reloadRequested(); }); dlg->show(); });
+
+    sql = new SqlReadOnlyView(this);
+    sql->setDatabaseKind(p.driver);
+    sql->setObjectName("tableSqlPreview");
+    sections->addTab(sql->withActions(), formStyle::icon("file-code"), "SQL 预览");
 
     auto* footer = new QVBoxLayout;
     footer->setContentsMargins(12, 8, 12, 9);
@@ -1850,6 +1850,17 @@ void TablePane::updateSql() {
             quesail::genericJdbcTableDesignDialect(baseline.node) : K::Unknown;
         if (jdbcDialect!=K::Unknown) sql->setDatabaseKind(jdbcDialect);
         sql->setSourceSql(changes.join(";\n\n") + (changes.isEmpty() ? "" : ";"));
+        QString firstPartError;
+        int partErrorCount = 0;
+        if (draftDef.partitionSpec.enabled) {
+            const auto partIssues = quesail::validateTablePartitionDesign(profile.driver, draftDef);
+            for (const auto &pi : partIssues) {
+                if (pi.severity == quesail::PartitionValidationSeverity::Error) {
+                    if (firstPartError.isEmpty()) firstPartError = pi.message;
+                    ++partErrorCount;
+                }
+            }
+        }
         if (!designInProgress_) {
             const bool autoCommit = quesail::isMySqlFamily(profile.driver) || quesail::isDistributedPostgres(profile.driver) ||
                 profile.driver==K::Snowflake || profile.driver==K::DatabricksSql || profile.driver==K::ClickHouse || profile.driver==K::Databend || profile.driver==K::Ignite3 || profile.driver==K::Ignite2 ||
@@ -1857,6 +1868,11 @@ void TablePane::updateSql() {
                                     jdbcDialect==K::H2 || jdbcDialect==K::HsqlDb;
             if (needsReload)
                 setFeedback("需要重新读取完整表结构；重新读取前可复制 SQL 保留当前草稿。", Feedback::Warning);
+            else if (partErrorCount > 0)
+                setFeedback(partErrorCount > 1
+                                ? quesail::trText(QStringLiteral("%1（共 %2 项分区配置冲突）")).arg(firstPartError).arg(partErrorCount)
+                                : firstPartError,
+                            Feedback::Error);
             else if (changes.isEmpty())
                 setFeedback("没有待保存的修改");
             else
@@ -1866,7 +1882,7 @@ void TablePane::updateSql() {
         }
         save->setEnabled(!workspaceBusy_ && !designInProgress_ && loaded &&
                          !needsReload && !profile.readOnly && !profile.http.enabled &&
-                         !changes.isEmpty());
+                         partErrorCount == 0 && !changes.isEmpty());
     } catch (const std::exception &error) {
         sql->setSourceSql({});
         if (!designInProgress_)

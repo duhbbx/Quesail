@@ -6,6 +6,31 @@
 #include "quesail/i18n.hpp"
 
 namespace quesail::ui {
+namespace {
+
+QuickActionIcon partitionOpIcon(quesail::PartitionOpKind op) {
+    using Op = quesail::PartitionOpKind;
+    switch (op) {
+    case Op::Add: return QuickActionIcon::Add;
+    case Op::BatchAddByTime: return QuickActionIcon::Automation;
+    case Op::Split: return QuickActionIcon::LayoutBeside;
+    case Op::Merge:
+    case Op::Coalesce: return QuickActionIcon::Fold;
+    case Op::Reorganize: return QuickActionIcon::Transpose;
+    case Op::Attach: return QuickActionIcon::Link;
+    case Op::Detach: return QuickActionIcon::Disconnect;
+    case Op::Exchange: return QuickActionIcon::Compare;
+    case Op::MoveTablespace: return QuickActionIcon::Database;
+    case Op::Analyze: return QuickActionIcon::Search;
+    case Op::Rebuild: return QuickActionIcon::Refresh;
+    case Op::Optimize: return QuickActionIcon::Repair;
+    case Op::Truncate: return QuickActionIcon::Erase;
+    case Op::Drop: return QuickActionIcon::Remove;
+    }
+    return QuickActionIcon::Settings;
+}
+
+} // namespace
 
 void openPartitionOpsDialog(QWidget* parent,
                             const quesail::ConnectionProfile& profile,
@@ -73,11 +98,11 @@ void appendPartitionContextActions(QMenu& menu,
             if (!caps.supportedOps.contains(op))
                 continue;
             const bool mutating = (op != quesail::PartitionOpKind::Analyze);
-            addOp(QuickActionIcon::Edit, quesail::partitionOpLabel(op), op, mutating);
+            addOp(partitionOpIcon(op), quesail::partitionOpLabel(op), op, mutating);
         }
         menu.addSeparator();
         if (caps.supportedOps.contains(quesail::PartitionOpKind::Truncate))
-            addOp(QuickActionIcon::Stop, quesail::trText(QStringLiteral("清空分区数据")), quesail::PartitionOpKind::Truncate, true);
+            addOp(QuickActionIcon::Erase, quesail::trText(QStringLiteral("清空分区数据")), quesail::PartitionOpKind::Truncate, true);
         if (caps.supportedOps.contains(quesail::PartitionOpKind::Drop))
             addOp(QuickActionIcon::Remove, quesail::trText(QStringLiteral("删除分区")), quesail::PartitionOpKind::Drop, true);
         return;
@@ -86,9 +111,9 @@ void appendPartitionContextActions(QMenu& menu,
     if (node.kind == QLatin1String("partitionFunction") || node.kind == QLatin1String("partitionScheme") ||
         node.kind == QLatin1String("partitionFunctions") || node.kind == QLatin1String("partitionSchemes")) {
         if (caps.supportedOps.contains(quesail::PartitionOpKind::Split))
-            addOp(QuickActionIcon::Add, quesail::trText(QStringLiteral("拆分分区边界")), quesail::PartitionOpKind::Split, true);
+            addOp(QuickActionIcon::LayoutBeside, quesail::trText(QStringLiteral("拆分分区边界")), quesail::PartitionOpKind::Split, true);
         if (caps.supportedOps.contains(quesail::PartitionOpKind::Merge))
-            addOp(QuickActionIcon::Remove, quesail::trText(QStringLiteral("合并分区边界")), quesail::PartitionOpKind::Merge, true);
+            addOp(QuickActionIcon::Fold, quesail::trText(QStringLiteral("合并分区边界")), quesail::PartitionOpKind::Merge, true);
     }
 }
 

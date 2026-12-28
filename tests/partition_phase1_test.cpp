@@ -9,7 +9,10 @@
 #include "quesail/ui_theme.hpp"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QDate>
+#include <QMenu>
+#include <QSet>
 #include <QTest>
 
 using namespace quesail;
@@ -344,6 +347,48 @@ private slots:
         PartitionOpsDialog oraDlg(ora, realTbl, PartitionOpKind::Drop, QStringLiteral("P1"), {}, nullptr);
         QVERIFY(oraDlg.isUpdateGlobalIndexesChecked());
         QVERIFY(oraDlg.sqlPreviewText().contains(QStringLiteral("UPDATE GLOBAL INDEXES")));
+    }
+
+    void partitionContextMenuHasDistinctSemanticIcons() {
+        ConnectionProfile mysql;
+        mysql.driver = DatabaseKind::MySQL;
+        CatalogNode partNode;
+        partNode.kind = QStringLiteral("partition");
+        partNode.database = QStringLiteral("app");
+        partNode.object = QStringLiteral("orders");
+        partNode.name = QStringLiteral("p1");
+        partNode.tableProperties.insert(QStringLiteral("parentTable"), QStringLiteral("orders"));
+        partNode.tableProperties.insert(QStringLiteral("partitionName"), QStringLiteral("p1"));
+
+        QMenu menu;
+        appendPartitionContextActions(menu, nullptr, mysql, partNode, false, true, {}, {});
+        int nonSepCount = 0;
+        QSet<QByteArray> renderedPngs;
+        for (QAction* act : menu.actions()) {
+            if (act->isSeparator())
+                continue;
+            ++nonSepCount;
+            QVERIFY2(!act->icon().isNull(), qPrintable(act->text()));
+            const QPixmap pm = act->icon().pixmap(16, 16);
+            QByteArray bytes;
+            QBuffer buf(&bytes);
+            buf.open(QIODevice::WriteOnly);
+            pm.save(&buf, "PNG");
+            renderedPngs.insert(bytes);
+        }
+        QVERIFY(nonSepCount >= 8);
+        QCOMPARE(renderedPngs.size(), nonSepCount);
+
+        ConnectionProfile pg;
+        pg.driver = DatabaseKind::PostgreSQL;
+        CatalogNode pgNode = partNode;
+        pgNode.schema = QStringLiteral("public");
+        QMenu pgMenu;
+        appendPartitionContextActions(pgMenu, nullptr, pg, pgNode, false, true, {}, {});
+        for (QAction* act : pgMenu.actions()) {
+            if (!act->isSeparator())
+                QVERIFY2(!act->icon().isNull(), qPrintable(act->text()));
+        }
     }
 };
 

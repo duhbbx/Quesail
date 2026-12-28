@@ -70,6 +70,7 @@
     "%1 项 · 已选 %2 · %3": "%1 éléments · %2 sélectionnés · %3",
     "%1名称": "Nom %1",
     "%1未完成": "%1 inachevé",
+    "%1（共 %2 项分区配置冲突）": "%1 (%2 conflits de configuration de partition au total)",
     "%1（当前）": "%1 (Actuel)",
     "%1（等宽）": "%1 (Chasse fixe)",
     "(无)": "(Aucun)",
