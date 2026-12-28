@@ -151,23 +151,30 @@ bool isCompoundScriptPrefix(const std::vector<std::string> &words,
         (words[5] == "BEGIN" || words[5] == "DECLARE"))
       return true;
   }
+  if (d == compiler::Dialect::SQLServer) {
+    if (operation != "CREATE" && operation != "ALTER") return false;
+    const std::size_t object =
+        operation == "CREATE" && words.size() > 2 && words[1] == "OR" && words[2] == "ALTER" ? 3u : 1u;
+    return object < words.size() &&
+           (words[object] == "PROC" || words[object] == "PROCEDURE" ||
+            words[object] == "FUNCTION" || words[object] == "TRIGGER");
+  }
   const bool alterMySqlEvent = isNativeMySql && operation == "ALTER";
   if (operation != "CREATE" &&
-      !(d == compiler::Dialect::SQLServer && operation == "ALTER") &&
       !(d == compiler::Dialect::Teradata && operation == "REPLACE") &&
       !alterMySqlEvent)
     return false;
   for (std::size_t i = 1; i < words.size(); ++i) {
     const auto &kind = words[i];
     if (isNativeMySql && kind == "EVENT") return true;
-    if (kind == "PROCEDURE" || (d == compiler::Dialect::SQLServer && kind == "PROC") ||
+    if (kind == "PROCEDURE" ||
         kind == "FUNCTION" || kind == "TRIGGER" ||
         (d == compiler::Dialect::Teradata && kind == "MACRO") ||
         ((d == compiler::Dialect::Oracle || isNativeMySql || pgFamily) && kind == "PACKAGE") ||
         (d == compiler::Dialect::Oracle && kind == "TYPE"))
       return !alterMySqlEvent;
     if (kind == "TABLE" || kind == "VIEW" || kind == "INDEX" ||
-        kind == "DATABASE" || kind == "SCHEMA")
+        kind == "DATABASE" || kind == "SCHEMA" || kind == "PARTITION")
       return false;
   }
   return false;

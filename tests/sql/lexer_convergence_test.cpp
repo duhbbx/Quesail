@@ -302,6 +302,31 @@ void testSqliteTriggerAndCompoundDefinitions() {
   check(lb::isCompoundDefinition("ALTER EVENT e ENABLE", my), "mysql ALTER EVENT compound");
   check(!lb::isCompoundDefinition("ALTER PROCEDURE p COMMENT 'x'", my), "mysql ALTER PROCEDURE not compound");
   check(lb::isCompoundDefinition("CREATE OR ALTER PROC dbo.p AS SELECT 1", ms), "mssql PROC compound");
+  check(lb::isCompoundDefinition("CREATE FUNCTION dbo.f(@x INT) RETURNS INT AS BEGIN RETURN @x; END", ms),
+        "mssql CREATE FUNCTION compound");
+  check(lb::isCompoundDefinition("ALTER FUNCTION dbo.f(@x INT) RETURNS INT AS BEGIN RETURN @x; END", ms),
+        "mssql ALTER FUNCTION compound");
+  check(lb::isCompoundDefinition("CREATE OR ALTER TRIGGER dbo.trg ON dbo.t AFTER INSERT AS SELECT 1", ms),
+        "mssql CREATE OR ALTER TRIGGER compound");
+  check(!lb::isCompoundDefinition("CREATE PARTITION FUNCTION PF_OrderID (INT) AS RANGE LEFT FOR VALUES (1000, 2000, 3000);", ms),
+        "mssql CREATE PARTITION FUNCTION not compound");
+  check(!lb::isCompoundDefinition("ALTER PARTITION FUNCTION PF_OrderID () SPLIT RANGE (1500);", ms),
+        "mssql ALTER PARTITION FUNCTION not compound");
+  check(!lb::isCompoundDefinition("CREATE PARTITION SCHEME PS_OrderID AS PARTITION PF_OrderID ALL TO ([PRIMARY]);", ms),
+        "mssql CREATE PARTITION SCHEME not compound");
+  const std::string msPartScript =
+      "CREATE PARTITION FUNCTION PF_OrderID (INT) AS RANGE LEFT FOR VALUES (1000, 2000, 3000);\n"
+      "CREATE PARTITION SCHEME PS_OrderID AS PARTITION PF_OrderID ALL TO ([PRIMARY]);\n"
+      "CREATE TABLE dbo.Orders (OrderID INT NOT NULL) ON PS_OrderID (OrderID);\n"
+      "ALTER PARTITION FUNCTION PF_OrderID () SPLIT RANGE (1500);\n"
+      "ALTER PARTITION FUNCTION PF_OrderID () MERGE RANGE (1500);\n"
+      "ALTER PARTITION SCHEME PS_OrderID NEXT USED [PRIMARY];\n"
+      "ALTER TABLE dbo.Orders SWITCH PARTITION 1 TO dbo.Orders_Archive PARTITION 1;\n"
+      "SELECT name FROM sys.partition_functions;\n";
+  const auto msSpans = quesail::sql::splitStatements(msPartScript, Dialect::SQLServer);
+  check(msSpans.size() == 8, "mssql partition script splits into 8 separate statements");
+  for (const auto &sp : msSpans)
+    check(!sp.compound, "mssql partition DDL spans are not marked compound");
   check(lb::isCompoundDefinition("CREATE PACKAGE p AS END p;", ora), "oracle PACKAGE compound");
   check(lb::isCompoundDefinition("<<lbl>> BEGIN NULL; END;", ora), "oracle labeled BEGIN compound");
   check(lb::isCompoundDefinition("EXECUTE BLOCK AS BEGIN END", fb), "firebird EXECUTE BLOCK compound");
