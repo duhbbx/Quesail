@@ -408,6 +408,18 @@ void ContextSelect::setGroupedPopupFooter(QWidget* footer) {
     connect(tree_, &QTreeView::collapsed, this, resizeGroups);
 }
 
+void ContextSelect::setPopupBoundsWidget(QWidget* boundsWidget) {
+    popupBounds_ = boundsWidget;
+}
+
+void ContextSelect::setPopupMaxRows(int maxRows) {
+    maxPopupRows_ = qMax(1, maxRows);
+}
+
+void ContextSelect::setPreferPopupAbove(bool preferAbove) {
+    preferPopupAbove_ = preferAbove;
+}
+
 void ContextSelect::setSearchPlaceholder(const QString& text) {
     search_->setPlaceholderText(text);
     search_->setAccessibleName(text);
@@ -488,6 +500,7 @@ void ContextSelect::showPopup() {
 }
 
 void ContextSelect::hidePopup() {
+    openedListHeight_ = 0;
     popup_->hide();
     Select::hidePopup();
 }
@@ -562,14 +575,22 @@ void ContextSelect::layoutPopup(bool fitWidth) {
     if (!display) display = screen();
     if (!display) return;
     const auto available = display->availableGeometry().adjusted(5, 5, -5, -5);
+    QRect horizontalBounds = available;
+    if (popupBounds_ && popupBounds_->isVisible()) {
+        const QRect widgetBounds(popupBounds_->mapToGlobal(QPoint(0, 0)), popupBounds_->size());
+        const QRect clipped = widgetBounds.intersected(available);
+        if (clipped.width() >= 180)
+            horizontalBounds = clipped;
+    }
     const auto below = mapToGlobal(QPoint(0, height() + 4));
     const int aboveY = mapToGlobal(QPoint(0, -4)).y();
     const int belowSpace = available.bottom() - below.y() + 1;
     const int aboveSpace = aboveY - available.top();
+    const int rowLimit = qMax(1, maxPopupRows_);
     int rows = filter_->rowCount(options_->rootIndex());
-    if (tree_ && rows < maximumRows) {
+    if (tree_ && rows < rowLimit) {
         const auto countChildren = [&](auto&& self, const QModelIndex& parent) -> void {
-            for (int row = 0; row < filter_->rowCount(parent) && rows < maximumRows; ++row) {
+            for (int row = 0; row < filter_->rowCount(parent) && rows < rowLimit; ++row) {
                 const auto index = filter_->index(row, 0, parent);
                 if (!tree_->isExpanded(index)) continue;
                 rows += filter_->rowCount(index);
@@ -585,33 +606,52 @@ void ContextSelect::layoutPopup(bool fitWidth) {
         if (rowHint > 0)
             itemHeight = qMax(itemHeight, rowHint);
     }
-    const int contentHeight = itemHeight * qBound(1, rows, maximumRows);
+    const int contentHeight = itemHeight * qBound(1, rows, rowLimit);
     const int chromeHeight = search_->sizeHint().height() + 23 +
                              (footer_ ? footer_->sizeHint().height() + 5 : 0);
-    const bool placeAbove = footer_ ? aboveSpace >= chromeHeight + rowHeight || aboveSpace > belowSpace :
-                            belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
-    const int listHeight = qBound(0, (placeAbove ? aboveSpace : belowSpace) - chromeHeight, contentHeight);
+    if (fitWidth) {
+        const bool preferAbove = preferPopupAbove_ || footer_ != nullptr;
+        placedAbove_ = preferAbove
+                           ? (aboveSpace >= chromeHeight + rowHeight || aboveSpace > belowSpace)
+                           : (belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace);
+    }
+    const int maxAvailableList = qMax(0, (placedAbove_ ? aboveSpace : belowSpace) - chromeHeight);
+    const int naturalListHeight = qBound(0, maxAvailableList, contentHeight);
+    const int emptyMinHeight = qMin(qMax(rowHeight, 48), qMax(rowHeight, maxAvailableList));
+    if (fitWidth)
+        openedListHeight_ = hasRows ? naturalListHeight : emptyMinHeight;
+    const int desiredBody = hasRows ? naturalListHeight : emptyMinHeight;
+    const int bodyHeight = (placedAbove_ && openedListHeight_ > 0)
+                               ? qMin(qMax(desiredBody, openedListHeight_), qMax(emptyMinHeight, maxAvailableList))
+                               : desiredBody;
     options_->setVisible(hasRows);
     empty_->setVisible(!hasRows);
-    options_->setFixedHeight(listHeight);
+    options_->setFixedHeight(hasRows ? bodyHeight : 0);
+    empty_->setFixedHeight(hasRows ? 0 : bodyHeight);
     int popupWidth = popup_->width();
     if (fitWidth) {
-        popupWidth = qMax(width(), footer_ ? 332 : 250);
+        const int minWidth = qMin(qMax(width(), footer_ ? 300 : 220), horizontalBounds.width());
+        const int maxWidth = popupBounds_
+                                 ? qMin(qMax(width(), qMin(horizontalBounds.width(), 420)), horizontalBounds.width())
+                                 : (footer_ ? qMin(460, available.width()) : available.width());
+        popupWidth = minWidth;
         QFont labelFont = options_->font();
         labelFont.setWeight(QFont::DemiBold);
         const QFontMetrics metrics(labelFont);
         const int chromeWidth = 95 + (tree_ ? tree_->indentation() : 0) +
                                 (property("copyContextNames").toBool() ? copyWidth : 0);
-        for (int row = 0; row < count() && popupWidth < available.width(); ++row)
+        for (int row = 0; row < count() && popupWidth < maxWidth; ++row)
             popupWidth = qMax(popupWidth, metrics.horizontalAdvance(itemText(row)) + chromeWidth);
+        popupWidth = qMin(popupWidth, maxWidth);
     }
-    popupWidth = qMin(popupWidth, footer_ ? qMin(460, available.width()) : available.width());
+    popupWidth = qMin(popupWidth, horizontalBounds.width());
     const int anchor = footer_ ? below.x() + width() - popupWidth : below.x();
-    const int x = qBound(available.left(), anchor, available.right() - popupWidth + 1);
+    const int x = qBound(horizontalBounds.left(), anchor,
+                         qMax(horizontalBounds.left(), horizontalBounds.right() - popupWidth + 1));
     popup_->setMinimumSize(0, 0);
     if (auto* lay = popup_->layout())
         lay->activate();
-    popup_->resize(popupWidth, chromeHeight + (hasRows ? listHeight : rowHeight));
-    popup_->move(x, placeAbove ? aboveY - popup_->height() : below.y());
+    popup_->resize(popupWidth, chromeHeight + bodyHeight);
+    popup_->move(x, placedAbove_ ? aboveY - popup_->height() : below.y());
 }
 } // namespace quesail::ui

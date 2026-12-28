@@ -84,6 +84,8 @@ private:
     QListView *searchList_ = nullptr;
     QLabel *searchEmpty_ = nullptr;
     QSortFilterProxyModel *searchFilter_ = nullptr;
+    bool searchPlacedAbove_ = false;
+    int searchOpenedListHeight_ = 0;
     QFrame *inlineFilterPopup_ = nullptr;
     QListView *inlineFilterList_ = nullptr;
     QLabel *inlineFilterEmpty_ = nullptr;
@@ -101,6 +103,9 @@ public:
     void addTreeItem(const QIcon &, const QString &label, const QString &path, const QString &id,
                      const QString &parentId, const QString &detail = {}, bool showIcon = true);
     void setGroupedPopupFooter(QWidget *footer);
+    void setPopupBoundsWidget(QWidget *boundsWidget);
+    void setPopupMaxRows(int maxRows);
+    void setPreferPopupAbove(bool preferAbove);
     QSize sizeHint() const override;
     void refreshDisplay();
     void showPopup() override;
@@ -124,6 +129,11 @@ private:
     class OptionFilter;
     OptionFilter *filter_;
     QWidget *footer_ = nullptr;
+    QPointer<QWidget> popupBounds_;
+    int maxPopupRows_ = 10;
+    bool preferPopupAbove_ = false;
+    bool placedAbove_ = false;
+    int openedListHeight_ = 0;
 };
 
 } // namespace quesail::ui

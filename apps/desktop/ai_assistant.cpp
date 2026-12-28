@@ -2506,8 +2506,8 @@ QWidget *AiAssistant::createQuestionPage() {
         picker->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
         picker->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
         picker->setMinimumContentsLength(2);
-        picker->setCursor(Qt::PointingHandCursor);
-        picker->setIconSize({14, 14});
+        picker->setCursor(Qt::PointingHandCursor); picker->setIconSize({14, 14});
+        picker->setPopupBoundsWidget(composer); picker->setPopupMaxRows(7); picker->setPreferPopupAbove(true);
         styleAiPicker(*picker);
         scopeRow->addWidget(picker);
     }
@@ -2782,7 +2782,7 @@ QWidget *AiAssistant::createQuestionPage() {
     modelPicker_->setMinimumWidth(82);
     modelPicker_->setMaximumWidth(190);
     modelPicker_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    modelPicker_->setMinimumContentsLength(12);
+    modelPicker_->setMinimumContentsLength(12); modelPicker_->setPopupBoundsWidget(composer); modelPicker_->setPopupMaxRows(7);
     styleComposerPicker(*modelPicker_);
     modelPicker_->setPlaceholderText("选择模型");
     modelPicker_->setSearchPlaceholder("搜索模型或提供商");

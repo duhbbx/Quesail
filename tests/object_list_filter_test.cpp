@@ -315,6 +315,86 @@ private slots:
         for (int i = 0; i < 5; ++i)
             QVERIFY(!root->child(i)->data(0, searchMatchMutedRole).toBool());
     }
+
+    void contextSelectPopupStaysBoundedAndStableBetweenMatchesAndEmpty() {
+        QWidget host;
+        host.setGeometry(40, 40, 960, 760);
+        auto *composer = new QFrame(&host);
+        composer->setGeometry(560, 620, 360, 110);
+        auto *picker = new ContextSelect(composer);
+        picker->setGeometry(8, 8, 170, 24);
+        picker->setPopupBoundsWidget(composer);
+        picker->setPopupMaxRows(7);
+        picker->setPreferPopupAbove(true);
+        picker->addItems(QStringList{
+            QStringLiteral("本地 Redis"),
+            QStringLiteral("mysql-wire"),
+            QStringLiteral("pg-wire"),
+            QStringLiteral("navidog-dec04-ob-plan-tmpfs-navidog-dec04-ob-read-plan.jjywqv"),
+            QStringLiteral("navidog-owned-influx3-starter"),
+            QStringLiteral("navidog-owned-influx2-starter"),
+            QStringLiteral("navidog-owned-mqtt-starter"),
+            QStringLiteral("navidog-owned-nacos-starter"),
+            QStringLiteral("alpha"),
+            QStringLiteral("beta"),
+            QStringLiteral("gamma"),
+            QStringLiteral("delta"),
+        });
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+        picker->showPopup();
+        auto *popup = picker->findChild<QFrame *>(QStringLiteral("contextPickerPopup"));
+        auto *search = picker->findChild<QLineEdit *>(QStringLiteral("contextPickerSearch"));
+        auto *list = picker->findChild<QListView *>(QStringLiteral("contextPickerList"));
+        auto *empty = picker->findChild<QLabel *>(QStringLiteral("contextPickerEmpty"));
+        QVERIFY(popup && search && list && empty);
+        QTRY_VERIFY(popup->isVisible());
+
+        const int composerLeft = composer->mapToGlobal(QPoint(0, 0)).x();
+        const int composerRight = composerLeft + composer->width() - 1;
+        const int pickerTop = picker->mapToGlobal(QPoint(0, 0)).y();
+        QVERIFY(popup->width() <= composer->width());
+        QVERIFY(popup->x() >= composerLeft);
+        QVERIFY(popup->x() + popup->width() - 1 <= composerRight);
+        QVERIFY(popup->y() + popup->height() <= pickerTop);
+
+        search->setText(QStringLiteral("re"));
+        QTRY_VERIFY(list->isVisible());
+        const QRect matchRect = popup->geometry();
+        QVERIFY(matchRect.y() + matchRect.height() <= pickerTop);
+
+        search->setText(QStringLiteral("rrrr"));
+        QTRY_VERIFY(empty->isVisible());
+        QVERIFY(!list->isVisible());
+        QVERIFY(popup->y() + popup->height() <= pickerTop);
+        QCOMPARE(popup->geometry(), matchRect);
+        picker->hidePopup();
+
+        // Also verify Select(SearchMode::Always) opened above stays locked in geometry on empty match.
+        Select sel(composer);
+        sel.setGeometry(8, 40, 170, 24);
+        sel.setSearchMode(Select::SearchMode::Always);
+        sel.addItems(QStringList{QStringLiteral("one"), QStringLiteral("two"), QStringLiteral("three"),
+                                 QStringLiteral("four"), QStringLiteral("five"), QStringLiteral("six"),
+                                 QStringLiteral("seven"), QStringLiteral("eight")});
+        sel.show();
+        sel.showPopup();
+        auto *selPopup = sel.findChild<QFrame *>(QStringLiteral("selectSearchPopup"));
+        auto *selSearch = sel.findChild<QLineEdit *>(QStringLiteral("selectPopupSearch"));
+        auto *selEmpty = sel.findChild<QLabel *>(QStringLiteral("selectPopupEmpty"));
+        QVERIFY(selPopup && selSearch && selEmpty);
+        QTRY_VERIFY(selPopup->isVisible());
+        const int selTop = sel.mapToGlobal(QPoint(0, 0)).y();
+        if (selPopup->y() + selPopup->height() <= selTop) {
+            const QRect selRect = selPopup->geometry();
+            selSearch->setText(QStringLiteral("zzzzzz"));
+            QTRY_VERIFY(selEmpty->isVisible());
+            QVERIFY(selPopup->y() + selPopup->height() <= selTop);
+            QCOMPARE(selPopup->geometry(), selRect);
+        }
+        sel.hidePopup();
+    }
 };
 
 QTEST_MAIN(ObjectListFilterTest)

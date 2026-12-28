@@ -693,11 +693,21 @@ void Select::layoutSearchPopup(bool fitWidth) {
     }
     const int contentHeight = itemHeight * qBound(1, rows, maxSearchRows);
     const int chromeHeight = searchInput_->sizeHint().height() + 23;
-    const bool placeAbove = belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
-    const int listHeight = qBound(0, (placeAbove ? aboveSpace : belowSpace) - chromeHeight, contentHeight);
+    if (fitWidth)
+        searchPlacedAbove_ = belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
+    const int maxAvailableList = qMax(0, (searchPlacedAbove_ ? aboveSpace : belowSpace) - chromeHeight);
+    const int naturalListHeight = qBound(0, maxAvailableList, contentHeight);
+    const int emptyMinHeight = qMin(qMax(searchRowHeight, 48), qMax(searchRowHeight, maxAvailableList));
+    if (fitWidth)
+        searchOpenedListHeight_ = hasRows ? naturalListHeight : emptyMinHeight;
+    const int desiredBody = hasRows ? naturalListHeight : emptyMinHeight;
+    const int bodyHeight = (searchPlacedAbove_ && searchOpenedListHeight_ > 0)
+                               ? qMin(qMax(desiredBody, searchOpenedListHeight_), qMax(emptyMinHeight, maxAvailableList))
+                               : desiredBody;
     searchList_->setVisible(hasRows);
     searchEmpty_->setVisible(!hasRows);
-    searchList_->setFixedHeight(listHeight);
+    searchList_->setFixedHeight(hasRows ? bodyHeight : 0);
+    searchEmpty_->setFixedHeight(hasRows ? 0 : bodyHeight);
     int popupWidth = searchPopup_->width();
     if (fitWidth) {
         popupWidth = qMax(width(), 240);
@@ -715,8 +725,8 @@ void Select::layoutSearchPopup(bool fitWidth) {
     searchPopup_->setMinimumSize(0, 0);
     if (auto *lay = searchPopup_->layout())
         lay->activate();
-    searchPopup_->resize(popupWidth, chromeHeight + (hasRows ? listHeight : searchRowHeight));
-    searchPopup_->move(x, placeAbove ? aboveY - searchPopup_->height() : below.y());
+    searchPopup_->resize(popupWidth, chromeHeight + bodyHeight);
+    searchPopup_->move(x, searchPlacedAbove_ ? aboveY - searchPopup_->height() : below.y());
 }
 
 void Select::selectSearchRow(const QModelIndex &index) {
@@ -1014,6 +1024,7 @@ bool Select::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void Select::hidePopup() {
+    searchOpenedListHeight_ = 0;
     hideInlineFilterPopup();
     const bool hadSearchFocus =
         searchPopup_ && searchPopup_->isAncestorOf(QApplication::focusWidget());
