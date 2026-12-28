@@ -7,6 +7,7 @@
 #include "quesail/olap_workbench.hpp"
 #include "quesail/tablespaces.hpp"
 #include "table_pane.hpp"
+#include "table_reference_delegate.hpp"
 #include "table_design_rename_impact.hpp"
 #include "quesail/column_type_spec.hpp"
 #include "quesail/table_design.hpp"
@@ -93,7 +94,12 @@ public:
                   std::function<QComboBox*(QWidget*)> collationPicker)
         : quesail::ui::SearchHighlightDelegate(parent), collationPicker_(std::move(collationPicker)), kind(k) {}
     QWidget* createEditor(QWidget* p,const QStyleOptionViewItem&,const QModelIndex& index)const override {
-        if (index.column()==9 && collationPicker_) return collationPicker_(p);
+        if (index.column()==9 && collationPicker_) {
+            auto* picker = collationPicker_(p);
+            if (auto* sel = dynamic_cast<quesail::ui::Select*>(picker); sel && sel->isEditable())
+                sel->enableInlineFilter(true);
+            return picker;
+        }
         if (index.column()==5 && kind==quesail::DatabaseKind::ManticoreSearch) {
             auto* properties=new quesail::ui::Select(p);
             properties->addItem("默认",QString{});
@@ -107,28 +113,34 @@ public:
                 properties->addItem("开启二级索引","secondary_index='1'");
             }
             if (type!="UUID") properties->addItem("列式存储","engine='columnar'");
+            properties->setPopupOnFocus(true);
             return properties;
         }
         if (index.column()==5 && kind==quesail::DatabaseKind::CnosDb) {
             auto* category=new quesail::ui::Select(p);
             category->addItems({"FIELD","TAG"});
+            category->setPopupOnFocus(true);
             return category;
         }
         if (index.column()==9 && kind==quesail::DatabaseKind::CnosDb) {
             auto* codecs=new quesail::ui::Select(p);
             codecs->setEditable(true);
             codecs->addItems({"DEFAULT","NULL","DELTA","GORILLA","QUANTILE","BITPACK","RLE","GZIP","LZ4","SNAPPY","ZSTD"});
+            codecs->enableInlineFilter(true);
             return codecs;
         }
         if (index.column()==5 && kind==quesail::DatabaseKind::IoTDb) {
             auto* category=new quesail::ui::Select(p);
             category->addItems({"FIELD","TAG","ATTRIBUTE","TIME"});
+            category->setPopupOnFocus(true);
             return category;
         }
-        if(index.column()==10){auto* modes=new quesail::ui::Select(p);modes->setEditable(true);modes->addItems({"","VIRTUAL","STORED","ALWAYS","BY DEFAULT"});return modes;}
+        if(index.column()==10){auto* modes=new quesail::ui::Select(p);modes->setEditable(true);modes->addItems({"","VIRTUAL","STORED","ALWAYS","BY DEFAULT"});modes->enableInlineFilter(true);return modes;}
         if(index.column()!=1)return new quesail::ui::TextInput(p);
         auto* types=new quesail::ui::Select(p);types->setEditable(true);
-        types->addItems(quesail::commonColumnTypes(kind));return types;
+        types->addItems(quesail::commonColumnTypes(kind));
+        types->enableInlineFilter(true);
+        return types;
     }
     void setEditorData(QWidget* editor,const QModelIndex& index)const override {
         if(auto* combo=qobject_cast<QComboBox*>(editor)) {
@@ -458,214 +470,8 @@ void TableColumnModel::movePrimaryKey(int row, int offset) {
 
 namespace {
 using O=quesail::TableObjectKind;using K=quesail::DatabaseKind;
-class ReferenceSelect final : public quesail::ui::Select {
-public:
-    enum Mode { Single, Fields, IndexTerms, Expression };
-
-    ReferenceSelect(Mode mode, K driver, QWidget* parent) : Select(parent), mode_(mode), driver_(driver) {
-        setObjectName("tableReferenceSelect"); setSearchMode(SearchMode::Never);
-        setEditable(true);
-        setInsertPolicy(QComboBox::NoInsert);
-        if (mode_ == Single) enableTextFilter();
-        if (mode_ == Fields || mode_ == IndexTerms)
-            setToolTip("按顺序选择多个字段。再次选择同一字段可移除。");
-        if (mode_ == Expression)
-            setToolTip("可从下拉列表插入字段，并继续编辑表达式。");
-        connect(lineEdit(), &QLineEdit::textEdited, this, [this](const QString& text) { value_ = text; });
-        connect(this, QOverload<int>::of(&QComboBox::activated), this, [this](int index) {
-            ignoredLastActivation_ = false;
-            const auto choice = itemData(index).toString();
-            if (mode_ == Single) {
-                setValue(choice);
-                return;
-            }
-            // Ignore QComboBoxPrivate::editingFinished() activations triggered on focusOut / openPopup;
-            // multi-column toggling and expression insertion only apply when an item is chosen from the popup.
-            const bool fromPopup = allowActivatedFromPopup_;
-            allowActivatedFromPopup_ = false;
-            if (!fromPopup) {
-                ignoredLastActivation_ = true;
-                return;
-            }
-            if (mode_ == Fields || mode_ == IndexTerms) {
-                if (mode_==IndexTerms && driver_==K::ArgoDb) {
-                    setValue(quesail::quoteIdentifier(choice,driver_));
-                    return;
-                }
-                const auto columnMatches = [this](const QString& a, const QString& b) {
-                    return a.compare(b, quesail::tableColumnsCaseInsensitive(driver_)
-                                            ? Qt::CaseInsensitive
-                                            : Qt::CaseSensitive) == 0;
-                };
-                QString cleaned = value_.trimmed();
-                while (!cleaned.isEmpty() && (cleaned.back().isSpace() || cleaned.back() == QLatin1Char(',')))
-                    cleaned.chop(1);
-                cleaned = cleaned.trimmed();
-                try {
-                    auto fields = quesail::parseIdentifierList(cleaned, driver_);
-                    QStringList deduped;
-                    deduped.reserve(fields.size() + 1);
-                    bool removed = false;
-                    for (const auto& f : std::as_const(fields)) {
-                        if (columnMatches(f, choice)) {
-                            removed = true;
-                            continue;
-                        }
-                        if (std::none_of(deduped.cbegin(), deduped.cend(),
-                                         [&](const QString& present) { return columnMatches(present, f); })) {
-                            deduped << f;
-                        }
-                    }
-                    if (!removed)
-                        deduped << choice;
-                    setValue(mode_ == Fields ? tableFieldListText(deduped, driver_)
-                                             : quesail::formatIdentifierList(deduped, driver_));
-                    return;
-                } catch (const std::exception&) {
-                    if (mode_ == Fields) {
-                        setValue(value_);
-                        return;
-                    }
-                    const QByteArray bytes = cleaned.toUtf8();
-                    const auto lexed = quesail::sql::lex(
-                        std::string_view(bytes.constData(), bytes.size()), quesail::scriptDialect(driver_));
-                    if (lexed.diagnostics.empty()) {
-                        QStringList segments;
-                        int depth = 0;
-                        int segStart = 0;
-                        for (const auto& t : lexed.tokens) {
-                            const QString tokText = QString::fromUtf8(bytes.mid(int(t.begin), int(t.end - t.begin)));
-                            if (t.kind == quesail::sql::TokenKind::Symbol) {
-                                if (tokText == QLatin1String("(") || tokText == QLatin1String("[")) {
-                                    ++depth;
-                                } else if ((tokText == QLatin1String(")") || tokText == QLatin1String("]")) && depth > 0) {
-                                    --depth;
-                                } else if (tokText == QLatin1String(",") && depth == 0) {
-                                    const QString seg = QString::fromUtf8(bytes.mid(segStart, int(t.begin) - segStart)).trimmed();
-                                    if (!seg.isEmpty())
-                                        segments << seg;
-                                    segStart = int(t.end);
-                                }
-                            }
-                        }
-                        const QString tail = QString::fromUtf8(bytes.mid(segStart)).trimmed();
-                        if (!tail.isEmpty())
-                            segments << tail;
-                        bool removed = false;
-                        QStringList updated;
-                        updated.reserve(segments.size() + 1);
-                        for (const auto& seg : std::as_const(segments)) {
-                            const QStringList cols = quesail::extractIndexKeyColumnNames(seg, driver_);
-                            if (cols.size() == 1 && columnMatches(cols.front(), choice)) {
-                                removed = true;
-                                continue;
-                            }
-                            updated << seg;
-                        }
-                        if (!removed)
-                            updated << quesail::quoteIdentifier(choice, driver_);
-                        setValue(updated.join(QStringLiteral(", ")));
-                        return;
-                    }
-                }
-            }
-            const auto separator = mode_ == IndexTerms ? ", " : " ";
-            setValue(value_.isEmpty() ? quesail::quoteIdentifier(choice, driver_)
-                                     : value_ + separator + quesail::quoteIdentifier(choice, driver_));
-        });
-    }
-
-    void addChoices(QStringList choices, bool offerDefault = false) {
-        choices.removeAll(QString{});
-        choices.removeDuplicates();
-        if (offerDefault && findData(QString{}) < 0) addItem("（默认）", QString{});
-        for (const auto& choice : choices) {
-            if (findData(choice) < 0) addItem(choice, choice);
-        }
-        setEditText(value_);
-    }
-
-    void showPopup() override {
-        Select::showPopup();
-        popupShown_ = isPopupCurrentlyOpen();
-    }
-    void hidePopup() override {
-        Select::hidePopup();
-        const bool wasShown = popupShown_;
-        popupShown_ = false;
-        if (wasShown && mode_ != Single) {
-            // QComboBoxPrivate::itemSelected() closes the popup just before emitting activated().
-            allowActivatedFromPopup_ = true;
-            QTimer::singleShot(0, this, [this] { allowActivatedFromPopup_ = false; });
-        }
-    }
-    void setValue(const QString& value) {
-        value_ = value;
-        setEditText(value_);
-    }
-    const QString& value() const { return value_; }
-    bool ignoredLastActivation() const { return ignoredLastActivation_; }
-
-private:
-    Mode mode_;
-    K driver_;
-    QString value_;
-    bool popupShown_ = false;
-    bool allowActivatedFromPopup_ = false;
-    bool ignoredLastActivation_ = false;
-};
-
-class ObjectDelegate final : public QStyledItemDelegate {
-public:
-    using Populate = std::function<void(ReferenceSelect*, const QModelIndex&)>;
-    ObjectDelegate(Populate populate, QObject* parent)
-        : QStyledItemDelegate(parent), populate_(std::move(populate)) {}
-
-    QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem&, const QModelIndex& index) const override {
-        const auto* model = static_cast<const TableObjectModel*>(index.model());
-        const auto column = index.column();
-        if ((model->kind == O::ForeignKey && ((column >= 1 && column <= 4) ||
-             ((model->driver==K::Snowflake || model->driver==K::DatabricksSql) && column==10))) ||
-            (model->kind == O::Index && (column == 1 || (column == 4 && model->driver!=K::ClickHouse))) ||
-            model->isTablespaceColumn(column) ||
-            (model->kind == O::Check && column == 1)) {
-            const auto mode = model->isTablespaceColumn(column) ? ReferenceSelect::Single
-                : model->kind == O::ForeignKey
-                    ? (column == 1 || column == 4 ? ReferenceSelect::Fields : ReferenceSelect::Single)
-                    : model->kind == O::Index && model->driver==K::Snowflake ? ReferenceSelect::Fields
-                    : model->kind == O::Index && column == 1 && model->driver!=K::ClickHouse ? ReferenceSelect::IndexTerms : ReferenceSelect::Expression;
-            auto* editor = new ReferenceSelect(mode, model->driver, parent);
-            populate_(editor, index);
-            connect(editor, QOverload<int>::of(&QComboBox::activated), this, [this, editor] {
-                if (!editor->ignoredLastActivation())
-                    emit const_cast<ObjectDelegate*>(this)->commitData(editor);
-            });
-            return editor;
-        }
-        const auto choices = model->choices(column);
-        if (choices.isEmpty()) return new quesail::ui::TextInput(parent);
-        auto* combo = new quesail::ui::Select(parent);
-        combo->setEditable(true);
-        combo->addItems(choices);
-        return combo;
-    }
-    void setEditorData(QWidget* editor, const QModelIndex& index) const override {
-        if (auto* reference = dynamic_cast<ReferenceSelect*>(editor))
-            reference->setValue(index.data(Qt::EditRole).toString());
-        else if (auto* combo = qobject_cast<QComboBox*>(editor))
-            combo->setCurrentText(index.data(Qt::EditRole).toString());
-        else QStyledItemDelegate::setEditorData(editor, index);
-    }
-    void setModelData(QWidget* editor, QAbstractItemModel* model, const QModelIndex& index) const override {
-        if (auto* reference = dynamic_cast<ReferenceSelect*>(editor))
-            model->setData(index, reference->value());
-        else if (auto* combo = qobject_cast<QComboBox*>(editor))
-            model->setData(index, combo->currentText());
-        else QStyledItemDelegate::setModelData(editor, model, index);
-    }
-private:
-    Populate populate_;
-};
+using quesail::ui::ReferenceSelect;
+using ObjectDelegate = quesail::ui::TableObjectDelegate;
 
 constexpr auto kTableColumnsMimeType = "application/x-quesail-table-columns";
 
@@ -1089,23 +895,23 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
 
         const auto& object = objectModel->objects[index.row()];
         auto request = baseline.node;
-        const bool mysql = quesail::isMySqlFamily(profile.driver) || quesail::hasOlapWorkbench(profile.driver);
-        const bool sqlite = profile.driver == K::SQLite;
-        const bool databaseScope=mysql || profile.driver==K::Teradata;
+        const auto fkCaps = quesail::foreignKeyReferenceCapabilities(profile.driver);
+        const bool sameScopeOnly = fkCaps.scope == quesail::ForeignKeyReferenceScope::SameScopeOnly;
+        const bool databaseScope = fkCaps.scope == quesail::ForeignKeyReferenceScope::CrossDatabase;
         const auto localScope = databaseScope ? request.database : request.schema;
-        const bool catalogScoped=profile.driver==K::Snowflake || profile.driver==K::DatabricksSql;
+        const bool catalogScoped = fkCaps.scope == quesail::ForeignKeyReferenceScope::CrossCatalogAndSchema;
         const auto database=request.database;
         if (catalogScoped && !object.referenceDatabase.isEmpty()) request.database=object.referenceDatabase;
         const bool sameDatabase=request.database==database;
         const auto targetScope = object.referenceSchema.isEmpty() && sameDatabase ? localScope : object.referenceSchema;
         const auto tableName = name->text().trimmed();
-        const bool sameScope = (sameDatabase && targetScope == localScope) || sqlite;
+        const bool sameScope = (sameDatabase && targetScope == localScope) || sameScopeOnly;
         QStringList draftChoices;
         if (column==10 && catalogScoped) {
             request.kind="connection";
             draftChoices<<database;
         } else if (column == 2) {
-            if (sqlite) {
+            if (sameScopeOnly) {
                 editor->addChoices({}, true);
                 return;
             }
@@ -1224,7 +1030,8 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
                 pageLayout->insertWidget(0,hint);
             }
             if (quesail::usesOracleSql(p.driver)) view->setColumnHidden(6, true);
-            if (p.driver == K::Firebird || p.driver==K::Access) view->setColumnHidden(2, true);
+            if (quesail::foreignKeyReferenceCapabilities(p.driver).scope == quesail::ForeignKeyReferenceScope::SameScopeOnly)
+                view->setColumnHidden(2, true);
             if (p.driver==K::Access) for (const auto column : {7,8,9}) view->setColumnHidden(column,true);
             if (p.driver == K::Firebird || p.driver == K::Db2) {
                 view->setColumnHidden(7, true);
@@ -2627,9 +2434,13 @@ void TablePane::pasteTableColumns() {
 }
 void TablePane::addItem(bool insertAtCurrent){
     if (!add->isEnabled()) return;
-    if(sections->currentWidget()==fieldPage_){int r=insertAtCurrent?qMax(0,fields->currentIndex().row()):model->rowCount();model->insertColumn(r,profile.driver);fields->setCurrentIndex(model->index(r,0));fields->edit(model->index(r,0));return;}auto v=sections->currentWidget()->property("objectKind");if(!v.isValid())return;auto type=O(v.toInt());auto* m=objectModels[int(type)];quesail::TableObject o;o.kind=type;auto base=quesail::tableObjectKindKey(type)+"_";int n=m->rowCount()+1;do{o.name=base+QString::number(n++);}while(std::any_of(m->objects.begin(),m->objects.end(),[&](auto a){return a.name==o.name;}));if (type == O::ForeignKey && profile.driver != K::SQLite)
-    o.referenceSchema = (quesail::isMySqlFamily(profile.driver) || quesail::hasOlapWorkbench(profile.driver) || profile.driver==K::Teradata)
-        ? baseline.node.database : baseline.node.schema;
+    if(sections->currentWidget()==fieldPage_){int r=insertAtCurrent?qMax(0,fields->currentIndex().row()):model->rowCount();model->insertColumn(r,profile.driver);fields->setCurrentIndex(model->index(r,0));fields->edit(model->index(r,0));return;}auto v=sections->currentWidget()->property("objectKind");if(!v.isValid())return;auto type=O(v.toInt());auto* m=objectModels[int(type)];quesail::TableObject o;o.kind=type;auto base=quesail::tableObjectKindKey(type)+"_";int n=m->rowCount()+1;do{o.name=base+QString::number(n++);}while(std::any_of(m->objects.begin(),m->objects.end(),[&](auto a){return a.name==o.name;}));if (type == O::ForeignKey) {
+    const auto fkCaps = quesail::foreignKeyReferenceCapabilities(profile.driver);
+    if (fkCaps.scope == quesail::ForeignKeyReferenceScope::CrossDatabase)
+        o.referenceSchema = baseline.node.database;
+    else if (fkCaps.scope != quesail::ForeignKeyReferenceScope::SameScopeOnly)
+        o.referenceSchema = baseline.node.schema;
+}
     if (type==O::Index && profile.driver==K::BigQuery) o.method="SEARCH";
     if (type==O::Index && profile.driver==K::GBase8a) o.method="HASH";
     if (type==O::Index && profile.driver==K::QuestDb) o.method="BITMAP";

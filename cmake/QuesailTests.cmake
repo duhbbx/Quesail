@@ -563,6 +563,10 @@ quesail_add_desktop_test(quesail-transport-tests quesail-transport
     SOURCES tests/transport_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-table-reference-select-tests quesail-table-reference-select
+    SOURCES tests/table_reference_select_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-editor-statement-gutter-tests quesail-editor-statement-gutter
     SOURCES tests/editor_statement_gutter_test.cpp
     TIMEOUT 60)

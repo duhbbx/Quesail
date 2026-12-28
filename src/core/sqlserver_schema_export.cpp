@@ -79,15 +79,59 @@ QString unsupported(const Object& object, const QString& property) {
         .arg(object.sqlName(), property);
 }
 
-QString tableStatement(Database& db, const Object& table, const Cancellation& cancel,
-                       QMap<QString, QString>* userDefinedTypes = nullptr,
-                       QSet<QString>* udtSchemas = nullptr) {
+struct TableExportInfo {
+    QString createDdl;
+    int temporalType = 0;       // 0=normal, 1=history, 2=system-versioned temporal
+    bool memoryOptimized = false;
+    bool fileTable = false;
+    QString historySchema;
+    QString historyName;
+};
+
+TableExportInfo tableStatement(Database& db, const Object& table, const Cancellation& cancel,
+                               QMap<QString, QString>* userDefinedTypes = nullptr,
+                               QSet<QString>* udtSchemas = nullptr) {
+    TableExportInfo info;
     const auto properties = checked(db,
-        "SELECT temporal_type,is_memory_optimized,is_filetable FROM sys.tables WHERE object_id=?", cancel, {table.id}, 2);
+        "SELECT temporal_type,is_memory_optimized,is_filetable,"
+        "OBJECT_SCHEMA_NAME(history_table_id),OBJECT_NAME(history_table_id),durability_desc "
+        "FROM sys.tables WHERE object_id=?", cancel, {table.id}, 2);
     if (properties.rows.size() != 1) fail(quesail::trText(QStringLiteral("未能确认表 %1")).arg(table.sqlName()));
     const auto& options = properties.rows.front();
-    if (options.value(0).toInt() || options.value(1).toBool() || options.value(2).toBool())
-        fail(unsupported(table, "时态表、内存优化表或 FileTable 属性"));
+    const int temporalType = options.value(0).toInt();
+    const bool isMemoryOptimized = options.value(1).toBool();
+    const bool isFileTable = options.value(2).toBool();
+    const QString historySchema = options.value(3).toString().trimmed();
+    const QString historyName = options.value(4).toString().trimmed();
+    const QString durabilityDesc = options.value(5).toString().trimmed().toUpper();
+    info.temporalType = temporalType;
+    info.memoryOptimized = isMemoryOptimized;
+    info.fileTable = isFileTable;
+    info.historySchema = historySchema;
+    info.historyName = historyName;
+
+    if (isFileTable) {
+        const auto ft = checked(db,
+            "SELECT directory_name,filename_collation_name FROM sys.filetables WHERE object_id=?",
+            cancel, {table.id}, 2);
+        QStringList ftOptions;
+        if (!ft.rows.isEmpty()) {
+            const QString dirName = ft.rows.front().value(0).toString().trimmed();
+            const QString fileCollation = ft.rows.front().value(1).toString().trimmed();
+            if (!dirName.isEmpty())
+                ftOptions << QStringLiteral("FILETABLE_DIRECTORY = ") + textLiteral(dirName);
+            static const QRegularExpression collationRe(QStringLiteral("^[A-Za-z0-9_]+$"));
+            if (!fileCollation.isEmpty() && collationRe.match(fileCollation).hasMatch())
+                ftOptions << QStringLiteral("FILETABLE_COLLATE_FILENAME = ") + fileCollation;
+        }
+        QString ddl = QStringLiteral("CREATE TABLE ") + table.sqlName() + QStringLiteral(" AS FILETABLE");
+        if (!ftOptions.isEmpty())
+            ddl += QStringLiteral(" WITH (") + ftOptions.join(QStringLiteral(", ")) + QLatin1Char(')');
+        ddl += QLatin1Char(';');
+        info.createDdl = std::move(ddl);
+        return info;
+    }
+
     const auto fields = checked(db,
         "SELECT c.name,t.name,c.max_length,c.precision,c.scale,c.is_nullable,c.collation_name,c.is_computed,"
         "cc.definition,cc.is_persisted,dc.name,dc.definition,CONVERT(varchar(80),id.seed_value),"
@@ -108,9 +152,13 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
         "WHERE c.object_id=? ORDER BY c.column_id", cancel, {table.id});
     if (fields.rows.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取表 %1 的字段。")).arg(table.sqlName()));
     QStringList definitions;
+    QString rowStartCol, rowEndCol;
     for (const auto& field : fields.rows) {
         const auto name = ident(field.value(0).toString());
-        if (field.value(18).toBool() || field.value(19).toInt() != 0)
+        const bool isHidden = field.value(18).toBool();
+        const int generatedAlways = field.value(19).toInt();
+        if ((generatedAlways != 0 && generatedAlways != 1 && generatedAlways != 2) ||
+            (isHidden && generatedAlways == 0))
             fail(unsupported(table, quesail::trText(QStringLiteral("系统生成或隐藏字段 %1")).arg(name)));
         if (field.value(24).toInt() != 0)
             fail(unsupported(table, quesail::trText(QStringLiteral("绑定了传统规则的字段 %1")).arg(name)));
@@ -209,6 +257,15 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
                     QStringLiteral(", ENCRYPTION_TYPE = ") + encDesc +
                     QStringLiteral(", ALGORITHM = '") + encAlg + QStringLiteral("')");
             }
+            if (generatedAlways == 1) {
+                definition += QStringLiteral(" GENERATED ALWAYS AS ROW START");
+                rowStartCol = name;
+            } else if (generatedAlways == 2) {
+                definition += QStringLiteral(" GENERATED ALWAYS AS ROW END");
+                rowEndCol = name;
+            }
+            if (isHidden)
+                definition += QStringLiteral(" HIDDEN");
             definition += field.value(5).toBool() ? " NULL" : " NOT NULL";
             if (!field.value(11).isNull())
                 definition += " CONSTRAINT " + table.constraintName(field.value(10).toString()) + " DEFAULT " + field.value(11).toString();
@@ -217,7 +274,77 @@ QString tableStatement(Database& db, const Object& table, const Cancellation& ca
         }
         definitions << definition;
     }
-    return "CREATE TABLE " + table.sqlName() + " (\n" + definitions.join(",\n") + "\n);";
+    if (!rowStartCol.isEmpty() && !rowEndCol.isEmpty())
+        definitions << QStringLiteral("    PERIOD FOR SYSTEM_TIME (") + rowStartCol + QStringLiteral(", ") + rowEndCol + QLatin1Char(')');
+
+    if (isMemoryOptimized) {
+        const auto memIdxRows = checked(db,
+            "SELECT i.index_id,i.name,i.type,i.is_unique,i.is_primary_key,i.is_unique_constraint,"
+            "hi.bucket_count,ic.key_ordinal,ic.is_descending_key,c.name "
+            "FROM sys.indexes i "
+            "LEFT JOIN sys.hash_indexes hi ON hi.object_id=i.object_id AND hi.index_id=i.index_id "
+            "LEFT JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id "
+            "LEFT JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id "
+            "WHERE i.object_id=? AND i.index_id>0 AND i.is_hypothetical=0 "
+            "ORDER BY i.index_id,ic.key_ordinal,ic.index_column_id",
+            cancel, {table.id}, 12000);
+        int idxOffset = 0;
+        while (idxOffset < memIdxRows.rows.size()) {
+            const auto& row = memIdxRows.rows.at(idxOffset);
+            const int idxId = row.value(0).toInt();
+            const int idxType = row.value(2).toInt();
+            const bool unique = row.value(3).toBool();
+            const bool primary = row.value(4).toBool();
+            const bool uniqueConstraint = row.value(5).toBool();
+            const qint64 bucketCount = row.value(6).toLongLong();
+            const QString idxName = (primary || uniqueConstraint)
+                ? table.constraintName(row.value(1).toString())
+                : ident(row.value(1).toString());
+            QStringList idxCols;
+            while (idxOffset < memIdxRows.rows.size() && memIdxRows.rows.at(idxOffset).value(0).toInt() == idxId) {
+                const auto& part = memIdxRows.rows.at(idxOffset++);
+                const QString colName = part.value(9).toString();
+                if (colName.isEmpty() || part.value(7).toInt() <= 0)
+                    continue;
+                if (idxType == 7 || idxType == 5 || idxType == 6)
+                    idxCols << ident(colName);
+                else
+                    idxCols << ident(colName) + (part.value(8).toBool() ? QStringLiteral(" DESC") : QStringLiteral(" ASC"));
+            }
+            if (idxType == 5) {
+                definitions << QStringLiteral("    INDEX ") + idxName + QStringLiteral(" CLUSTERED COLUMNSTORE");
+            } else if (primary || uniqueConstraint) {
+                QString clause = QStringLiteral("    CONSTRAINT ") + idxName +
+                    (primary ? QStringLiteral(" PRIMARY KEY ") : QStringLiteral(" UNIQUE ")) +
+                    QStringLiteral("NONCLUSTERED") +
+                    (idxType == 7 ? QStringLiteral(" HASH") : QStringLiteral("")) +
+                    QStringLiteral(" (") + idxCols.join(QStringLiteral(", ")) + QLatin1Char(')');
+                if (idxType == 7 && bucketCount > 0)
+                    clause += QStringLiteral(" WITH (BUCKET_COUNT = %1)").arg(bucketCount);
+                definitions << clause;
+            } else {
+                QString clause = QStringLiteral("    INDEX ") + idxName +
+                    (unique ? QStringLiteral(" UNIQUE") : QStringLiteral("")) +
+                    QStringLiteral(" NONCLUSTERED") +
+                    (idxType == 7 ? QStringLiteral(" HASH") : QStringLiteral(""));
+                if (!idxCols.isEmpty())
+                    clause += QStringLiteral(" (") + idxCols.join(QStringLiteral(", ")) + QLatin1Char(')');
+                if (idxType == 7 && bucketCount > 0)
+                    clause += QStringLiteral(" WITH (BUCKET_COUNT = %1)").arg(bucketCount);
+                definitions << clause;
+            }
+        }
+        const QString durability = durabilityDesc == QLatin1String("SCHEMA_ONLY")
+            ? QStringLiteral("SCHEMA_ONLY")
+            : QStringLiteral("SCHEMA_AND_DATA");
+        info.createDdl = QStringLiteral("CREATE TABLE ") + table.sqlName() + QStringLiteral(" (\n") +
+            definitions.join(QStringLiteral(",\n")) +
+            QStringLiteral("\n) WITH (MEMORY_OPTIMIZED = ON, DURABILITY = ") + durability + QStringLiteral(");");
+        return info;
+    }
+
+    info.createDdl = "CREATE TABLE " + table.sqlName() + " (\n" + definitions.join(",\n") + "\n);";
+    return info;
 }
 
 struct PostDdl {
@@ -240,7 +367,7 @@ PostDdl indexes(Database& db, const Object& target, const Cancellation& cancel, 
             const auto id=row.value(0).toInt();
             const auto compression=row.value(3).toString();
             if (id<=0 || storage.contains(id) || row.value(2).toString().trimmed()!="FG" ||
-                row.value(6).toInt()!=0 || !QStringList{"NONE","ROW","PAGE"}.contains(compression))
+                row.value(6).toInt()!=0 || !QStringList{"NONE","ROW","PAGE","COLUMNSTORE","COLUMNSTORE_ARCHIVE"}.contains(compression))
                 fail("分区索引或特殊压缩索引需要专用脚本保存。");
             QStringList options;
             if (compression!="NONE") options << "DATA_COMPRESSION = " + compression;
@@ -264,35 +391,55 @@ PostDdl indexes(Database& db, const Object& target, const Cancellation& cancel, 
         const auto type = row.value(2).toInt();
         const bool unique = row.value(3).toBool(), primary = row.value(4).toBool(), constraint = row.value(5).toBool();
         const auto name = primary || constraint ? target.constraintName(row.value(1).toString()) : ident(row.value(1).toString());
-        if (type != 1 && type != 2) fail(unsupported(target, quesail::trText(QStringLiteral("高级索引 %1")).arg(name)));
-        const auto direction = type == 1 ? QString("CLUSTERED") : QString("NONCLUSTERED");
+        if (type != 1 && type != 2 && type != 5 && type != 6)
+            fail(unsupported(target, quesail::trText(QStringLiteral("高级索引 %1")).arg(name)));
         const auto filter = row.value(7).toString();
         if (row.value(6).toBool() && filter.isEmpty())
             fail(quesail::trText(QStringLiteral("未能读取筛选索引 %1 的条件。")).arg(name));
-        QStringList includes, keys;
+        QStringList includes, keys, rawCols;
         while (offset < rows.rows.size() && rows.rows.at(offset).value(0) == row.value(0)) {
             const auto& part = rows.rows.at(offset++);
-            if (part.value(13).toBool()) includes << ident(part.value(14).toString());
-            else if (part.value(11).toInt())
-                keys << ident(part.value(14).toString()) + (part.value(12).toBool() ? " DESC" : " ASC");
+            const QString colRaw = part.value(14).toString();
+            if (part.value(13).toBool()) {
+                if (!colRaw.isEmpty()) {
+                    includes << ident(colRaw);
+                    rawCols << ident(colRaw);
+                }
+            } else if (part.value(11).toInt()) {
+                keys << ident(colRaw) + (part.value(12).toBool() ? " DESC" : " ASC");
+                rawCols << ident(colRaw);
+            } else if ((type == 5 || type == 6) && !colRaw.isEmpty()) {
+                rawCols << ident(colRaw);
+            }
         }
-        if (keys.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取索引 %1 的键。")).arg(name));
         QString ddl;
-        if (primary || constraint) {
-            ddl = "ALTER TABLE " + target.sqlName() + " ADD CONSTRAINT " + name +
-                (primary ? " PRIMARY KEY " : " UNIQUE ") + direction;
-        } else {
-            ddl = QString(unique ? "CREATE UNIQUE " : "CREATE ") + direction + " INDEX " + name + " ON " + target.sqlName();
-        }
-        ddl += " (" + keys.join(", ") + ")";
-        if (!includes.isEmpty()) ddl += " INCLUDE (" + includes.join(", ") + ")";
-        if (!filter.isEmpty()) ddl += " WHERE " + filter;
         QStringList options;
-        if (row.value(9).toBool()) options << "IGNORE_DUP_KEY = ON";
-        if (row.value(10).toInt()) options << "FILLFACTOR = " + row.value(10).toString();
-        if (row.value(15).toBool()) options << "PAD_INDEX = ON";
-        if (!row.value(16).toBool()) options << "ALLOW_ROW_LOCKS = OFF";
-        if (!row.value(17).toBool()) options << "ALLOW_PAGE_LOCKS = OFF";
+        if (type == 5) {
+            ddl = QStringLiteral("CREATE CLUSTERED COLUMNSTORE INDEX ") + name + QStringLiteral(" ON ") + target.sqlName();
+        } else if (type == 6) {
+            ddl = QStringLiteral("CREATE NONCLUSTERED COLUMNSTORE INDEX ") + name + QStringLiteral(" ON ") + target.sqlName();
+            if (!rawCols.isEmpty())
+                ddl += QStringLiteral(" (") + rawCols.join(QStringLiteral(", ")) + QLatin1Char(')');
+            if (!filter.isEmpty())
+                ddl += QStringLiteral(" WHERE ") + filter;
+        } else {
+            const auto direction = type == 1 ? QString("CLUSTERED") : QString("NONCLUSTERED");
+            if (keys.isEmpty()) fail(quesail::trText(QStringLiteral("未能读取索引 %1 的键。")).arg(name));
+            if (primary || constraint) {
+                ddl = "ALTER TABLE " + target.sqlName() + " ADD CONSTRAINT " + name +
+                    (primary ? " PRIMARY KEY " : " UNIQUE ") + direction;
+            } else {
+                ddl = QString(unique ? "CREATE UNIQUE " : "CREATE ") + direction + " INDEX " + name + " ON " + target.sqlName();
+            }
+            ddl += " (" + keys.join(", ") + ")";
+            if (!includes.isEmpty()) ddl += " INCLUDE (" + includes.join(", ") + ")";
+            if (!filter.isEmpty()) ddl += " WHERE " + filter;
+            if (row.value(9).toBool()) options << "IGNORE_DUP_KEY = ON";
+            if (row.value(10).toInt()) options << "FILLFACTOR = " + row.value(10).toString();
+            if (row.value(15).toBool()) options << "PAD_INDEX = ON";
+            if (!row.value(16).toBool()) options << "ALLOW_ROW_LOCKS = OFF";
+            if (!row.value(17).toBool()) options << "ALLOW_PAGE_LOCKS = OFF";
+        }
         const auto placement=storage.value(row.value(0).toInt());
         if (preservePlacement && placement.first.isEmpty()) fail("无法读取索引的原始文件组。");
         options << placement.second;
@@ -519,13 +666,16 @@ DataProjection dataProjection(Database& db, const Object& table, const Cancellat
 }
 
 void writeTableData(Database& db, const Object& table, const TaskContext& task,
-                    const std::function<void(const QString&)>& batch) {
+                    const std::function<void(const QString&)>& batch, bool memoryOptimized = false) {
     requireUnfilteredTable(db, table, task.cancel);
     const auto [names, columns, types, keys, identity] = dataProjection(db, table, task.cancel);
+    const QString sourceRef = memoryOptimized
+        ? (table.sqlName() + QStringLiteral(" WITH (SNAPSHOT)"))
+        : table.sqlName();
     constexpr int keylessLimit = 50000;
     if (columns.isEmpty()) {
         const auto count = checked(db, QString("SELECT COUNT_BIG(*) FROM (SELECT TOP (%1) 1 AS n FROM %2) AS existing")
-            .arg(keylessLimit + 1).arg(table.sqlName()), task.cancel, {}, 1);
+            .arg(keylessLimit + 1).arg(sourceRef), task.cancel, {}, 1);
         if (count.rows.size() != 1) fail(quesail::trText(QStringLiteral("未能确认表 %1 的行数。")).arg(table.sqlName()));
         const auto rows = count.rows.front().value(0).toLongLong();
         if (rows > keylessLimit) fail(unsupported(table, "超过 50,000 行的自动生成字段数据"));
@@ -536,7 +686,7 @@ void writeTableData(Database& db, const Object& table, const TaskContext& task,
     }
 
     if (identity) batch("SET IDENTITY_INSERT " + table.sqlName() + " ON;");
-    const auto select = "SELECT " + columns.join(", ") + " FROM " + table.sqlName();
+    const auto select = "SELECT " + columns.join(", ") + " FROM " + sourceRef;
     if (keys.isEmpty()) {
         auto data = checked(db, select, task.cancel, {}, keylessLimit);
         if (data.columns != names) fail("导出期间字段发生变化，请重新导出。");
@@ -688,6 +838,7 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
     };
     QMap<QString, QString> udtDdls;
     QSet<QString> udtSchemas;
+    QHash<int, TableExportInfo> tableInfos;
     struct PendingObjectBatch {
         bool isTable = false;
         QStringList statements;
@@ -699,7 +850,9 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
         PendingObjectBatch entry;
         if (object.type == "U") {
             entry.isTable = true;
-            entry.statements << tableStatement(db, object, task.cancel, &udtDdls, &udtSchemas);
+            auto tableInfo = tableStatement(db, object, task.cancel, &udtDdls, &udtSchemas);
+            entry.statements << tableInfo.createDdl;
+            tableInfos.insert(object.id, std::move(tableInfo));
         } else if (withData && object.type == "TR") continue;
         else if (object.type == "SO") entry.statements << sequenceStatement(db, profile, object, task.cancel);
         else if (object.type == "SN") entry.statements << synonymStatement(db, object, task.cancel);
@@ -719,6 +872,11 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
         const auto statement = "CREATE SCHEMA " + ident(typeSchema) + " AUTHORIZATION [dbo]";
         batch("IF SCHEMA_ID(" + textLiteral(typeSchema) + ") IS NULL EXEC(" + textLiteral(statement) + ");");
     }
+    QSet<QString> createdSchemas;
+    for (const QString& s : std::as_const(schemas))
+        createdSchemas.insert(s);
+    for (const QString& s : std::as_const(missingUdtSchemas))
+        createdSchemas.insert(s);
     setIndexOptions();
     for (auto it = udtDdls.cbegin(); it != udtDdls.cend(); ++it)
         batch(it.value());
@@ -738,7 +896,13 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
             if (task.report)
                 task.report({done, total, TaskUnit::Items,
                              quesail::trText(QStringLiteral("正在导出表数据 %1")).arg(object.sqlName())});
-            writeTableData(db, object, task, batch);
+            const auto info = tableInfos.value(object.id);
+            if (info.fileTable) {
+                write(quesail::trText(QStringLiteral("-- FileTable %1 的文件流内容需通过文件系统或原生备份另行迁移\n"))
+                          .arg(object.sqlName()));
+            } else {
+                writeTableData(db, object, task, batch, info.memoryOptimized);
+            }
             ++done;
         }
     }
@@ -746,15 +910,22 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
     QStringList disableIndexes, disableConstraints;
     for (const auto& object : ordered) {
         if (object.type != "U" && object.type != "V") continue;
+        if (object.type == "U") {
+            const auto info = tableInfos.value(object.id);
+            if (info.fileTable || info.memoryOptimized) continue;
+        }
         const auto ddl = indexes(db, object, task.cancel);
         for (const auto& sql : ddl.create) batch(sql);
         disableIndexes << ddl.disable;
     }
     for (const auto& object : ordered) {
         if (object.type != "U") continue;
-        const auto ddl = constraints(db, object, task.cancel);
-        for (const auto& sql : ddl.create) batch(sql);
-        disableConstraints << ddl.disable;
+        const auto info = tableInfos.value(object.id);
+        if (!info.fileTable) {
+            const auto ddl = constraints(db, object, task.cancel);
+            for (const auto& sql : ddl.create) batch(sql);
+            disableConstraints << ddl.disable;
+        }
         const auto comments = checked(db,
             "SELECT c.name,CONVERT(nvarchar(4000),ep.value) FROM sys.extended_properties ep "
             "LEFT JOIN sys.columns c ON c.object_id=ep.major_id AND c.column_id=ep.minor_id "
@@ -775,6 +946,33 @@ void writeSqlServerSchemaSql(Database& db, const ConnectionProfile& profile, con
                 for (const auto& sql : moduleStatements(db, profile, object, task.cancel)) batch(sql);
     for (const auto& sql : disableConstraints) batch(sql);
     for (const auto& sql : disableIndexes) batch(sql);
+
+    QSet<QString> exportedTables;
+    for (const auto& object : ordered) {
+        if (object.type == "U")
+            exportedTables.insert(object.schema.toLower() + QLatin1Char('\n') + object.name.toLower());
+    }
+    for (const auto& object : ordered) {
+        if (object.type != "U") continue;
+        const auto info = tableInfos.value(object.id);
+        if (info.temporalType != 2) continue;
+        if (!info.historySchema.isEmpty() && !info.historyName.isEmpty()) {
+            if (info.historySchema != QLatin1String("dbo") && !createdSchemas.contains(info.historySchema)) {
+                const auto statement = "CREATE SCHEMA " + ident(info.historySchema) + " AUTHORIZATION [dbo]";
+                batch("IF SCHEMA_ID(" + textLiteral(info.historySchema) + ") IS NULL EXEC(" + textLiteral(statement) + ");");
+                createdSchemas.insert(info.historySchema);
+            }
+            const QString historyTarget = qualified(info.historySchema, info.historyName);
+            const bool historyExported = exportedTables.contains(
+                info.historySchema.toLower() + QLatin1Char('\n') + info.historyName.toLower());
+            batch(QStringLiteral("ALTER TABLE ") + object.sqlName() +
+                  QStringLiteral(" SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = ") + historyTarget +
+                  (historyExported ? QStringLiteral(", DATA_CONSISTENCY_CHECK = OFF") : QStringLiteral("")) +
+                  QStringLiteral("));"));
+        } else {
+            batch(QStringLiteral("ALTER TABLE ") + object.sqlName() + QStringLiteral(" SET (SYSTEM_VERSIONING = ON);"));
+        }
+    }
     const auto latest = inventory(db, schema, task.cancel, table);
     if (latest.skipped != selected.skipped || latest.objects.size() != selected.objects.size() ||
         !std::equal(latest.objects.cbegin(), latest.objects.cend(), selected.objects.cbegin(),
@@ -829,14 +1027,20 @@ qint64 copySqlServerTable(Database& db, const ConnectionProfile& profile, const 
     auto copy = *table;
     copy.copyName = targetName;
     if (task.report) task.report({0, 3, TaskUnit::Items, "正在创建目标表"});
-    apply(tableStatement(db, copy, task.cancel));
+    const auto tableInfo = tableStatement(db, copy, task.cancel);
+    if (tableInfo.fileTable)
+        fail("FileTable 不支持直接复制表，请使用数据库转储导出结构。");
+    apply(tableInfo.createDdl);
     qint64 rows = 0;
     if (withData) {
         if (task.report) task.report({1, 3, TaskUnit::Items, "正在复制表数据"});
         requireUnfilteredTable(db, copy, task.cancel);
         const auto projection = dataProjection(db, copy, task.cancel);
+        const QString sourceRef = tableInfo.memoryOptimized
+            ? (origin + QStringLiteral(" WITH (SNAPSHOT)"))
+            : origin;
         if (projection.columns.isEmpty()) {
-            const auto count = apply("SELECT COUNT_BIG(*) FROM " + origin);
+            const auto count = apply("SELECT COUNT_BIG(*) FROM " + sourceRef);
             if (count.rows.size() != 1) fail("未能确认源表行数。");
             rows = count.rows.front().value(0).toLongLong();
             if (rows > 1000) fail(unsupported(copy, "超过 1000 行的自动生成字段数据"));
@@ -844,12 +1048,12 @@ qint64 copySqlServerTable(Database& db, const ConnectionProfile& profile, const 
         } else {
             const auto columns = projection.columns.join(", ");
             if (projection.identity) apply("SET IDENTITY_INSERT " + destination + " ON;");
-            rows = apply("INSERT INTO " + destination + " (" + columns + ") SELECT " + columns + " FROM " + origin).affectedRows;
+            rows = apply("INSERT INTO " + destination + " (" + columns + ") SELECT " + columns + " FROM " + sourceRef).affectedRows;
             if (projection.identity) apply("SET IDENTITY_INSERT " + destination + " OFF;");
         }
     }
     if (task.report) task.report({2, 3, TaskUnit::Items, "正在创建索引和约束"});
-    const auto tableIndexes = indexes(db, copy, task.cancel, true);
+    const auto tableIndexes = tableInfo.memoryOptimized ? PostDdl{} : indexes(db, copy, task.cancel, true);
     const auto tableConstraints = constraints(db, copy, task.cancel);
     for (const auto& sql : tableIndexes.create + tableConstraints.create + tableConstraints.disable + tableIndexes.disable)
         apply(sql);

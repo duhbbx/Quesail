@@ -133,8 +133,11 @@ QString hintForAction(Family family, quesail::DatabaseKind kind, Action action, 
         return quesail::trText(QStringLiteral("缩小文件时，服务器会检查新大小能否容纳已分配的数据页。"));
     if (action == Action::Offline)
         return quesail::trText(QStringLiteral("脱机后，位于此表空间中的对象暂时不可用。"));
-    if (action == Action::ReadOnly)
-        return quesail::trText(QStringLiteral("此表空间中的现有对象仍可读取，写入会被数据库拒绝。"));
+    if (action == Action::ReadOnly) {
+        return family == Family::SqlServer
+            ? quesail::trText(QStringLiteral("此文件组中的现有对象仍可读取，写入会被数据库拒绝。"))
+            : quesail::trText(QStringLiteral("此表空间中的现有对象仍可读取，写入会被数据库拒绝。"));
+    }
     if (action == Action::Encrypt || action == Action::Decrypt)
         return quesail::trText(QStringLiteral("数据库会重写表空间中的数据，耗时取决于数据量及服务器加密配置。"));
     if (action == Action::SetAutoExtendSize)
@@ -170,9 +173,7 @@ TablespaceActionDialog::TablespaceActionDialog(quesail::ConnectionProfile profil
       dataFiles_(dataFiles),
       profileResolver_(std::move(profileResolver)) {
     setObjectName(QStringLiteral("tablespaceActionDialog"));
-    setWindowTitle(action_ == Action::Create
-                       ? (meta_.newActionLabel.isEmpty() ? quesail::tablespaceActionName(action_) : meta_.newActionLabel)
-                       : quesail::tablespaceActionName(action_));
+    setWindowTitle(quesail::tablespaceActionName(action_, profile_.driver));
     setModal(true);
     setMinimumWidth(580);
     resize(600, action_ == Action::Create ? 420 : 370);
@@ -629,7 +630,7 @@ void TablespaceActionDialog::buildUi() {
     stopBtn_ = new PushButton(quesail::trText(QStringLiteral("停止")), this);
     stopBtn_->setVisible(false);
     cancelBtn_ = new PushButton(quesail::trText(QStringLiteral("取消")), this);
-    executeBtn_ = new PushButton(quesail::tablespaceActionName(action_), this);
+    executeBtn_ = new PushButton(quesail::tablespaceActionName(action_, profile_.driver), this);
     executeBtn_->setObjectName(QStringLiteral("tablespaceActionExecuteBtn"));
     if (isDestructive(action_))
         executeBtn_->setProperty("destructive", true);
@@ -1063,7 +1064,7 @@ void TablespaceActionDialog::submitAction() {
 
     cancel_ = quesail::cancellation();
     const auto taskCancel = cancel_;
-    setWorking(true, quesail::trText(QStringLiteral("正在执行：%1")).arg(quesail::tablespaceActionName(req.action)));
+    setWorking(true, quesail::trText(QStringLiteral("正在执行：%1")).arg(quesail::tablespaceActionName(req.action, profile_.driver)));
 
     QPointer<TablespaceActionDialog> self(this);
     auto *th = QThread::create([self, prof = *resolved, nodeCopy, req, resultName, taskCancel] {

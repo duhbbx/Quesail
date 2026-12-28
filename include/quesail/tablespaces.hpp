@@ -92,6 +92,7 @@ TablespaceFamily tablespaceFamily(DatabaseKind);
 bool oceanBaseTablespaceDdlLimited(const ConnectionProfile&, const CatalogNode&);
 QVector<TablespaceAction> tablespaceActions(const ConnectionProfile&, const CatalogNode&);
 QString tablespaceActionName(TablespaceAction);
+QString tablespaceActionName(TablespaceAction, DatabaseKind);
 QStringList tablespacePlannerOptions(DatabaseKind);
 QString tablespaceSql(const ConnectionProfile&, const CatalogNode&, const TablespaceRequest&);
 CatalogResult loadTablespaces(Database&, const ConnectionProfile&, const Cancellation&);

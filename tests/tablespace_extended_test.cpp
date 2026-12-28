@@ -413,6 +413,31 @@ private slots:
             QVERIFY(newBtn->isHidden());
             QVERIFY(dropBtn->isHidden());
         }
+
+        // Database-kind-aware action labels
+        QCOMPARE(tablespaceActionName(TablespaceAction::Create, DatabaseKind::SQLServer),
+                 QStringLiteral("新建文件组"));
+        QCOMPARE(tablespaceActionName(TablespaceAction::Rename, DatabaseKind::SQLServer),
+                 QStringLiteral("重命名文件组"));
+        QCOMPARE(tablespaceActionName(TablespaceAction::Drop, DatabaseKind::SQLServer),
+                 QStringLiteral("删除文件组"));
+        QCOMPARE(tablespaceActionName(TablespaceAction::SetDatabaseDefault, DatabaseKind::SQLServer),
+                 QStringLiteral("设为默认文件组"));
+        QCOMPARE(tablespaceActionName(TablespaceAction::Create, DatabaseKind::Informix),
+                 QStringLiteral("新建 Dbspace"));
+        QCOMPARE(tablespaceActionName(TablespaceAction::Drop, DatabaseKind::Informix),
+                 QStringLiteral("删除 Dbspace"));
+        {
+            auto p = makeProfile(DatabaseKind::SQLServer, QStringLiteral("ms"));
+            CatalogNode folder;
+            folder.kind = QStringLiteral("filegroups");
+            folder.database = QStringLiteral("hrdb");
+            quesail::ui::TablespaceActionDialog dlg(p, folder, TablespaceAction::Create);
+            auto *execBtn = dlg.findChild<QPushButton *>(QStringLiteral("tablespaceActionExecuteBtn"));
+            QVERIFY(execBtn);
+            QCOMPARE(dlg.windowTitle(), QStringLiteral("新建文件组"));
+            QCOMPARE(execBtn->text(), QStringLiteral("新建文件组"));
+        }
     }
 };
 

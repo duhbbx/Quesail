@@ -322,6 +322,20 @@ QString buildMysql8CreateIndexSql(const QString &schema,
 bool isMariaDbVectorColumnType(const QString &typeName, int *outDimensions = nullptr);
 bool isTableOrViewLikeObjectKind(const QString &objectKindOrRelkind);
 
+enum class ForeignKeyReferenceScope {
+    SameScopeOnly,        // Current database/schema only (SQLite, DuckDB, Firebird, Access)
+    CrossSchema,          // Cross-schema within current database (PostgreSQL, SQL Server, Oracle, Dameng, Db2, etc.)
+    CrossDatabase,        // Cross-database where database is the schema container (MySQL/MariaDB/TiDB/OceanBase MySQL, Teradata, Hive/Transwarp, BigQuery)
+    CrossCatalogAndSchema // 3-level catalog/database + schema (Snowflake, Databricks SQL)
+};
+struct ForeignKeyReferenceCapabilities {
+    ForeignKeyReferenceScope scope = ForeignKeyReferenceScope::CrossSchema;
+    bool allowCrossDatabase = false;
+    bool allowCrossSchema = false;
+    QString databaseColumnLabel; // Non-empty for CrossCatalogAndSchema
+    QString schemaColumnLabel;   // Non-empty when column 2 is shown
+};
+ForeignKeyReferenceCapabilities foreignKeyReferenceCapabilities(DatabaseKind kind);
 QString normalizeOracleTriggerQualifiedName(const QString &schema, const QString &rawTriggerName);
 QString formatCrossDatabaseForeignKeyTarget(DatabaseKind kind,
                                             const QString &refDatabase,

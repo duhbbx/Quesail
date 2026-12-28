@@ -22,6 +22,52 @@ static QString unquoteTableIdentifier(const QString& token, K kind) {
         return decodeIvorySqlIdentifier(token);
     return unquote(token);
 }
+ForeignKeyReferenceCapabilities foreignKeyReferenceCapabilities(DatabaseKind kind) {
+    ForeignKeyReferenceCapabilities caps;
+    if (kind == K::SQLite || kind == K::DuckDb || kind == K::Firebird || kind == K::Access) {
+        caps.scope = ForeignKeyReferenceScope::SameScopeOnly;
+        caps.allowCrossDatabase = false;
+        caps.allowCrossSchema = false;
+        return caps;
+    }
+    if (kind == K::Snowflake) {
+        caps.scope = ForeignKeyReferenceScope::CrossCatalogAndSchema;
+        caps.allowCrossDatabase = true;
+        caps.allowCrossSchema = true;
+        caps.databaseColumnLabel = quesail::trText(QStringLiteral("引用数据库"));
+        caps.schemaColumnLabel = quesail::trText(QStringLiteral("引用 Schema"));
+        return caps;
+    }
+    if (kind == K::DatabricksSql) {
+        caps.scope = ForeignKeyReferenceScope::CrossCatalogAndSchema;
+        caps.allowCrossDatabase = true;
+        caps.allowCrossSchema = true;
+        caps.databaseColumnLabel = quesail::trText(QStringLiteral("引用 Catalog"));
+        caps.schemaColumnLabel = quesail::trText(QStringLiteral("引用 Schema"));
+        return caps;
+    }
+    if (kind == K::BigQuery) {
+        caps.scope = ForeignKeyReferenceScope::CrossDatabase;
+        caps.allowCrossDatabase = true;
+        caps.allowCrossSchema = false;
+        caps.schemaColumnLabel = quesail::trText(QStringLiteral("引用数据集"));
+        return caps;
+    }
+    if (isMySqlFamily(kind) || hasOlapWorkbench(kind) || kind == K::Teradata ||
+        kind == K::Hive || usesTranswarpWarehouse(kind)) {
+        caps.scope = ForeignKeyReferenceScope::CrossDatabase;
+        caps.allowCrossDatabase = true;
+        caps.allowCrossSchema = false;
+        caps.schemaColumnLabel = quesail::trText(QStringLiteral("引用数据库"));
+        return caps;
+    }
+    caps.scope = ForeignKeyReferenceScope::CrossSchema;
+    caps.allowCrossDatabase = false;
+    caps.allowCrossSchema = true;
+    caps.schemaColumnLabel = quesail::trText(QStringLiteral("引用 Schema"));
+    return caps;
+}
+
 QString formatIdentifierList(const QStringList& values,DatabaseKind k){QStringList out;for(auto s:values)out<<tableDdlIdentifier(s,k);return out.join(", ");}
 QStringList parseIdentifierList(const QString& source,DatabaseKind kind){auto ts=tokens(source,kind);QStringList out;bool expect=true;for(const auto& t:ts){if(t.kind==sql::TokenKind::Comment)fail("字段列表不能包含注释");if(expect){if(t.kind!=sql::TokenKind::Word && t.kind!=sql::TokenKind::Identifier)fail("字段列表请使用名称，多个字段用逗号分隔");out<<unquoteTableIdentifier(t.text,kind);expect=false;}else{if(t.text!=",")fail("字段列表请用逗号分隔");expect=true;}}if(expect && !out.isEmpty())fail("字段列表末尾不能是逗号");return out;}
 bool tableColumnsCaseInsensitive(DatabaseKind kind) {
@@ -215,7 +261,22 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
         return out+"FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableDdlName(p,target)+
             " ("+formatIdentifierList(o.referenceColumns,k)+")";
     }
-    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");validateForeignKeyColumns(o, k);name(o.referenceTable);auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(k!=K::SQLite && k!=K::Firebird)n.schema=o.referenceSchema;
+    if(o.kind==TableObjectKind::ForeignKey){if(o.columns.isEmpty() || o.columns.size()!=o.referenceColumns.size())fail("外键本地字段与引用字段数量必须相同");validateForeignKeyColumns(o, k);name(o.referenceTable);
+        const auto fkCaps = foreignKeyReferenceCapabilities(k);
+        if (fkCaps.scope == ForeignKeyReferenceScope::SameScopeOnly) {
+            const QString refDb = o.referenceDatabase.trimmed();
+            const QString refSch = o.referenceSchema.trimmed();
+            if (!refDb.isEmpty() && !table.database.isEmpty() &&
+                refDb.compare(table.database, Qt::CaseInsensitive) != 0)
+                fail(quesail::trText(QStringLiteral("%1 外键不支持跨数据库引用")).arg(databaseKindName(k)));
+            if (k == K::DuckDb && !refSch.isEmpty() &&
+                refSch.compare(table.schema, Qt::CaseInsensitive) != 0)
+                fail("DuckDB 外键必须引用同一 Schema 中的表");
+            if (k != K::DuckDb && !refSch.isEmpty() && !table.schema.isEmpty() &&
+                refSch.compare(table.schema, Qt::CaseInsensitive) != 0)
+                fail(quesail::trText(QStringLiteral("%1 外键不支持跨 Schema 引用")).arg(databaseKindName(k)));
+        }
+        auto n=CatalogNode{};n.object=o.referenceTable;if(mysql(k))n.database=o.referenceSchema.isEmpty() ? table.database : o.referenceSchema;else if(fkCaps.scope != ForeignKeyReferenceScope::SameScopeOnly || k == K::DuckDb)n.schema=o.referenceSchema;
         if (k==K::DatabricksSql) n.database=o.referenceDatabase.isEmpty() ? table.database : o.referenceDatabase;
         if (k==K::Snowflake) {
             n.database=o.referenceDatabase.isEmpty() ? table.database : o.referenceDatabase;
@@ -226,11 +287,9 @@ QString constraintSql(const ConnectionProfile& p,const CatalogNode& table,const 
         }
         if (n.schema.isEmpty() && (usesPostgresTableDesignJdbc(k) || k==K::Db2 || k==K::OceanBaseOracle || k==K::Snowflake || k==K::DatabricksSql || usesHiveFieldDdl(k)))
             n.schema=table.schema;
-        if (k==K::DuckDb) {
-            if (!n.schema.isEmpty() && n.schema.compare(table.schema, Qt::CaseInsensitive)!=0)
-                fail("DuckDB 外键必须引用同一 Schema 中的表");
+        if (k==K::DuckDb)
             n.schema=table.schema;
-        }out+="FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableDdlName(p,n)+" ("+formatIdentifierList(o.referenceColumns,k)+")";
+        out+="FOREIGN KEY ("+formatIdentifierList(o.columns,k)+") REFERENCES "+tableDdlName(p,n)+" ("+formatIdentifierList(o.referenceColumns,k)+")";
         auto del=action(o.onDelete),upd=action(o.onUpdate);
         if (usesHiveFieldDdl(k)) {
             if (del!="NO ACTION" || upd!="NO ACTION" || o.deferrable)

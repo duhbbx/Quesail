@@ -1480,6 +1480,201 @@ private slots:
         QCOMPARE(topNames, (QStringList{QStringLiteral("navidog_probe"), QStringLiteral("postgres")}));
         QCOMPARE(tree->topLevelItem(0)->childCount(), 0);
     }
+
+    void sqlServerSpecialTablesExport() {
+        using namespace quesail;
+        struct SpecialCatalog final : Database {
+            bool singleTableMode = false;
+            bool sawSnapshotRead = false;
+
+            QueryResult execute(const QString& sql, QueryLimits limits, const Cancellation& cancel) override {
+                return executeBound(sql, {}, limits, cancel);
+            }
+            QueryResult executeBound(const QString& sql, const QVector<QVariant>& params, QueryLimits,
+                                     const Cancellation&) override {
+                auto rows = [](std::initializer_list<QVector<QVariant>> list) {
+                    QueryResult r;
+                    for (const auto& row : list) r.rows.push_back(row);
+                    return r;
+                };
+                if (sql.startsWith(QStringLiteral("SELECT DB_NAME(),CONVERT(int,SERVERPROPERTY")))
+                    return rows({{QStringLiteral("hrdb"), 16, 3, 1}});
+                if (sql.contains(QStringLiteral("snapshot_isolation_state")))
+                    return rows({{1}});
+                if (sql.startsWith(QStringLiteral("SET ")) || sql == QLatin1String("BEGIN TRANSACTION;") ||
+                    sql == QLatin1String("ROLLBACK TRANSACTION;") ||
+                    sql == QLatin1String("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;"))
+                    return {};
+                if (sql.startsWith(QStringLiteral("SELECT name FROM sys.schemas")))
+                    return rows({{QStringLiteral("hr")}});
+                if (sql.startsWith(QStringLiteral("SELECT o.object_id,o.parent_object_id"))) {
+                    if (singleTableMode)
+                        return rows({{10, 0, QStringLiteral("hr"), QStringLiteral("employee_salaries"), QStringLiteral("U"), QStringLiteral("2026-01-01")}});
+                    return rows({
+                        {10, 0, QStringLiteral("hr"), QStringLiteral("employee_salaries"), QStringLiteral("U"), QStringLiteral("2026-01-01")},
+                        {11, 0, QStringLiteral("hr"), QStringLiteral("employee_salaries_history"), QStringLiteral("U"), QStringLiteral("2026-01-01")},
+                        {12, 0, QStringLiteral("hr"), QStringLiteral("session_cache"), QStringLiteral("U"), QStringLiteral("2026-01-01")},
+                        {13, 0, QStringLiteral("hr"), QStringLiteral("hr_docs"), QStringLiteral("U"), QStringLiteral("2026-01-01")}
+                    });
+                }
+                if (sql.startsWith(QStringLiteral("SELECT DISTINCT CASE WHEN o.type='D'")))
+                    return {};
+                if (sql.startsWith(QStringLiteral("SELECT temporal_type,is_memory_optimized"))) {
+                    const int oid = params.value(0).toInt();
+                    if (oid == 10)
+                        return rows({{2, 0, 0, singleTableMode ? QStringLiteral("audit") : QStringLiteral("hr"), QStringLiteral("employee_salaries_history"), QStringLiteral("SCHEMA_AND_DATA")}});
+                    if (oid == 11)
+                        return rows({{1, 0, 0, QVariant{}, QVariant{}, QStringLiteral("SCHEMA_AND_DATA")}});
+                    if (oid == 12)
+                        return rows({{0, 1, 0, QVariant{}, QVariant{}, QStringLiteral("SCHEMA_AND_DATA")}});
+                    if (oid == 13)
+                        return rows({{0, 0, 1, QVariant{}, QVariant{}, QStringLiteral("SCHEMA_AND_DATA")}});
+                }
+                if (sql.startsWith(QStringLiteral("SELECT directory_name,filename_collation_name FROM sys.filetables")))
+                    return rows({{QStringLiteral("hr_docs_dir"), QStringLiteral("SQL_Latin1_General_CP1_CI_AS")}});
+                auto mkCol = [](const QString& name, const QString& typeName, int maxLen, int prec, int scale,
+                                int nullable, int isHidden, int genType) {
+                    return QVector<QVariant>{
+                        name, typeName, maxLen, prec, scale, nullable, QVariant{}, 0, QVariant{}, 0,
+                        QVariant{}, QVariant{}, QVariant{}, QVariant{}, 0, 0, 0,
+                        0, isHidden, genType, 0, 0, 0, 0, 0, 0, 0,
+                        QStringLiteral("sys"), 0, 0, typeName, maxLen, prec, scale, nullable,
+                        QVariant{}, QVariant{}, QVariant{}, QVariant{}, QVariant{}, QVariant{}, 0
+                    };
+                };
+                if (sql.startsWith(QStringLiteral("SELECT c.name,t.name,c.max_length"))) {
+                    const int oid = params.value(0).toInt();
+                    QueryResult r;
+                    if (oid == 10) {
+                        r.rows.push_back(mkCol(QStringLiteral("emp_id"), QStringLiteral("int"), 4, 10, 0, 0, 0, 0));
+                        r.rows.push_back(mkCol(QStringLiteral("salary"), QStringLiteral("decimal"), 9, 12, 2, 0, 0, 0));
+                        r.rows.push_back(mkCol(QStringLiteral("valid_from"), QStringLiteral("datetime2"), 8, 27, 7, 0, 0, 1));
+                        r.rows.push_back(mkCol(QStringLiteral("valid_to"), QStringLiteral("datetime2"), 8, 27, 7, 0, 1, 2));
+                    } else if (oid == 11) {
+                        r.rows.push_back(mkCol(QStringLiteral("emp_id"), QStringLiteral("int"), 4, 10, 0, 0, 0, 0));
+                        r.rows.push_back(mkCol(QStringLiteral("salary"), QStringLiteral("decimal"), 9, 12, 2, 0, 0, 0));
+                        r.rows.push_back(mkCol(QStringLiteral("valid_from"), QStringLiteral("datetime2"), 8, 27, 7, 0, 0, 0));
+                        r.rows.push_back(mkCol(QStringLiteral("valid_to"), QStringLiteral("datetime2"), 8, 27, 7, 0, 0, 0));
+                    } else if (oid == 12) {
+                        r.rows.push_back(mkCol(QStringLiteral("k"), QStringLiteral("int"), 4, 10, 0, 0, 0, 0));
+                        r.rows.push_back(mkCol(QStringLiteral("v"), QStringLiteral("nvarchar"), 100, 0, 0, 1, 0, 0));
+                    }
+                    return r;
+                }
+                if (sql.startsWith(QStringLiteral("SELECT i.index_id,i.name,i.type,i.is_unique,i.is_primary_key,i.is_unique_constraint,hi.bucket_count"))) {
+                    if (params.value(0).toInt() == 12)
+                        return rows({{1, QStringLiteral("PK_session_cache"), 7, 1, 1, 0, 1024, 1, 0, QStringLiteral("k")}});
+                    return {};
+                }
+                if (sql.startsWith(QStringLiteral("SELECT i.index_id,i.name,i.type,i.is_unique,i.is_primary_key,i.is_unique_constraint,i.has_filter"))) {
+                    const int oid = params.value(0).toInt();
+                    if (oid == 10)
+                        return rows({
+                            {1, QStringLiteral("PK_emp_sal"), 1, 1, 1, 0, 0, QVariant{}, 0, 0, 0, 1, 0, 0, QStringLiteral("emp_id"), 0, 1, 1},
+                            {2, QStringLiteral("NCCI_emp_sal"), 6, 0, 0, 0, 0, QVariant{}, 0, 0, 0, 0, 0, 1, QStringLiteral("salary"), 0, 1, 1}
+                        });
+                    if (oid == 11)
+                        return rows({{1, QStringLiteral("IX_emp_sal_hist"), 5, 0, 0, 0, 0, QVariant{}, 0, 0, 0, 0, 0, 0, QVariant{}, 0, 1, 1}});
+                    return {};
+                }
+                if (sql.startsWith(QStringLiteral("SELECT c.name,t.name,c.is_identity"))) {
+                    const int oid = params.value(0).toInt();
+                    if (oid == 10)
+                        return rows({
+                            {QStringLiteral("emp_id"), QStringLiteral("int"), 0, 0, 0, 0, 1, QStringLiteral("int"), 0, 0},
+                            {QStringLiteral("salary"), QStringLiteral("decimal"), 0, 0, 0, 0, 0, QStringLiteral("decimal"), 0, 0},
+                            {QStringLiteral("valid_from"), QStringLiteral("datetime2"), 0, 0, 1, 0, 0, QStringLiteral("datetime2"), 0, 0},
+                            {QStringLiteral("valid_to"), QStringLiteral("datetime2"), 0, 0, 2, 1, 0, QStringLiteral("datetime2"), 0, 0}
+                        });
+                    if (oid == 11)
+                        return rows({
+                            {QStringLiteral("emp_id"), QStringLiteral("int"), 0, 0, 0, 0, 0, QStringLiteral("int"), 0, 0},
+                            {QStringLiteral("salary"), QStringLiteral("decimal"), 0, 0, 0, 0, 0, QStringLiteral("decimal"), 0, 0},
+                            {QStringLiteral("valid_from"), QStringLiteral("datetime2"), 0, 0, 0, 0, 0, QStringLiteral("datetime2"), 0, 0},
+                            {QStringLiteral("valid_to"), QStringLiteral("datetime2"), 0, 0, 0, 0, 0, QStringLiteral("datetime2"), 0, 0}
+                        });
+                    if (oid == 12)
+                        return rows({
+                            {QStringLiteral("k"), QStringLiteral("int"), 0, 0, 0, 0, 1, QStringLiteral("int"), 0, 0},
+                            {QStringLiteral("v"), QStringLiteral("nvarchar"), 0, 0, 0, 0, 0, QStringLiteral("nvarchar"), 0, 0}
+                        });
+                    return {};
+                }
+                if (sql.contains(QStringLiteral("FROM sys.security_predicates")) ||
+                    sql.startsWith(QStringLiteral("SELECT name,definition,is_disabled")) ||
+                    sql.startsWith(QStringLiteral("SELECT f.object_id,f.name,OBJECT_SCHEMA_NAME")) ||
+                    sql.startsWith(QStringLiteral("SELECT c.name,CONVERT(nvarchar(4000),ep.value)")))
+                    return {};
+                if (sql.startsWith(QStringLiteral("SELECT [emp_id], [salary] FROM [hr].[employee_salaries]"))) {
+                    QueryResult r;
+                    r.columns = QStringList{QStringLiteral("emp_id"), QStringLiteral("salary")};
+                    r.rows = {{1, QStringLiteral("1000.00")}};
+                    return r;
+                }
+                if (sql.startsWith(QStringLiteral("SELECT [emp_id], [salary], [valid_from], [valid_to] FROM [hr].[employee_salaries_history]"))) {
+                    QueryResult r;
+                    r.columns = QStringList{QStringLiteral("emp_id"), QStringLiteral("salary"), QStringLiteral("valid_from"), QStringLiteral("valid_to")};
+                    r.rows = {{1, QStringLiteral("900.00"), QStringLiteral("2025-01-01 00:00:00.0000000"), QStringLiteral("2026-01-01 00:00:00.0000000")}};
+                    return r;
+                }
+                if (sql.startsWith(QStringLiteral("SELECT [k], [v] FROM [hr].[session_cache] WITH (SNAPSHOT)"))) {
+                    sawSnapshotRead = true;
+                    QueryResult r;
+                    r.columns = QStringList{QStringLiteral("k"), QStringLiteral("v")};
+                    r.rows = {{42, QStringLiteral("abc")}};
+                    return r;
+                }
+                throw std::runtime_error(("Unexpected SQL in SpecialCatalog: " + sql).toStdString());
+            }
+            QueryResult transaction(TransactionAction, const Cancellation&) override { return {}; }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("16.00.1000"); }
+        };
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLServer;
+        profile.database = QStringLiteral("hrdb");
+
+        // 1) Schema export with temporal + history + memory-optimized + FileTable + columnstore indexes
+        {
+            SpecialCatalog db;
+            CatalogNode scope{QStringLiteral("schema"), QStringLiteral("hr"), QStringLiteral("hrdb"), QStringLiteral("hr")};
+            QBuffer buf;
+            QVERIFY(buf.open(QIODevice::WriteOnly));
+            writeSqlServerSchemaSql(db, profile, scope, buf, {cancellation(), {}}, true);
+            const QString sql = QString::fromUtf8(buf.data());
+
+            QVERIFY(sql.contains(QStringLiteral("GENERATED ALWAYS AS ROW START")));
+            QVERIFY(sql.contains(QStringLiteral("GENERATED ALWAYS AS ROW END HIDDEN")));
+            QVERIFY(sql.contains(QStringLiteral("PERIOD FOR SYSTEM_TIME ([valid_from], [valid_to])")));
+            QVERIFY(sql.contains(QStringLiteral("CREATE CLUSTERED COLUMNSTORE INDEX [IX_emp_sal_hist] ON [hr].[employee_salaries_history];")));
+            QVERIFY(sql.contains(QStringLiteral("CREATE NONCLUSTERED COLUMNSTORE INDEX [NCCI_emp_sal] ON [hr].[employee_salaries] ([salary]);")));
+            QVERIFY(sql.contains(QStringLiteral("CONSTRAINT [PK_session_cache] PRIMARY KEY NONCLUSTERED HASH ([k]) WITH (BUCKET_COUNT = 1024)")));
+            QVERIFY(sql.contains(QStringLiteral("WITH (MEMORY_OPTIMIZED = ON, DURABILITY = SCHEMA_AND_DATA);")));
+            QVERIFY(db.sawSnapshotRead);
+            QVERIFY(sql.contains(QStringLiteral("CREATE TABLE [hr].[hr_docs] AS FILETABLE WITH (FILETABLE_DIRECTORY = N'hr_docs_dir', FILETABLE_COLLATE_FILENAME = SQL_Latin1_General_CP1_CI_AS);")));
+            QVERIFY(sql.contains(QStringLiteral("-- FileTable [hr].[hr_docs]")));
+            const QString sysVer = QStringLiteral(
+                "ALTER TABLE [hr].[employee_salaries] SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [hr].[employee_salaries_history], DATA_CONSISTENCY_CHECK = OFF));");
+            QVERIFY2(sql.contains(sysVer), qPrintable(sql));
+            QVERIFY(sql.indexOf(QStringLiteral("CREATE NONCLUSTERED COLUMNSTORE INDEX [NCCI_emp_sal]")) < sql.indexOf(sysVer));
+            QVERIFY(sql.indexOf(QStringLiteral("INSERT INTO [hr].[employee_salaries_history]")) < sql.indexOf(sysVer));
+        }
+
+        // 2) Single-table temporal export creates missing history schema and omits DATA_CONSISTENCY_CHECK = OFF
+        {
+            SpecialCatalog db;
+            db.singleTableMode = true;
+            CatalogNode scope{QStringLiteral("table"), QStringLiteral("employee_salaries"), QStringLiteral("hrdb"), QStringLiteral("hr"), QStringLiteral("employee_salaries")};
+            QBuffer buf;
+            QVERIFY(buf.open(QIODevice::WriteOnly));
+            writeSqlServerSchemaSql(db, profile, scope, buf, {cancellation(), {}}, false);
+            const QString sql = QString::fromUtf8(buf.data());
+            QVERIFY(sql.contains(QStringLiteral("CREATE SCHEMA [audit] AUTHORIZATION [dbo]")));
+            QVERIFY(sql.contains(QStringLiteral(
+                "ALTER TABLE [hr].[employee_salaries] SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = [audit].[employee_salaries_history]));")));
+        }
+    }
 };
 
 QTEST_MAIN(DumpConfigTest)

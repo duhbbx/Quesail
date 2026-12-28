@@ -37,6 +37,12 @@ public:
     enum class SearchMode { Auto, Always, Never };
     explicit Select(QWidget *parent = nullptr);
     void enableTextFilter();
+    void enableInlineFilter(bool openOnFocus = true);
+    void setInlineFilterQueryExtractor(std::function<QString(const QString &)> extractor);
+    void setInlineFilterItemActivated(std::function<bool(int sourceRow)> handler);
+    void refreshInlineFilterPopup(bool openIfFocused = false);
+    bool isInlineFilterPopupVisible() const;
+    void hideInlineFilterPopup();
     void setSearchMode(SearchMode mode);
     SearchMode searchMode() const { return searchMode_; }
     void setPopupOnFocus(bool enabled);
@@ -57,17 +63,31 @@ private:
     void ensureSearchPopup();
     void layoutSearchPopup(bool fitWidth = true);
     void selectSearchRow(const QModelIndex &index);
+    void ensureInlineFilterPopup();
+    void layoutInlineFilterPopup();
+    void updateInlineFilter(const QString &rawText, bool forceShow);
+    void selectInlineFilterRow(const QModelIndex &index);
 
     SearchMode searchMode_ = SearchMode::Auto;
     bool popupOnFocus_ = false;
+    bool inlineFilterEnabled_ = false;
+    bool inlineFilterOpenOnFocus_ = false;
+    bool inlineFilterNavigated_ = false;
     QString searchPlaceholder_;
     QPointer<QLineEdit> focusPopupEditor_;
+    QPointer<QLineEdit> inlineFilterEditor_;
+    std::function<QString(const QString &)> inlineFilterQueryExtractor_;
+    std::function<bool(int)> inlineFilterItemActivated_;
     QElapsedTimer popupClosedTimer_;
     QFrame *searchPopup_ = nullptr;
     QLineEdit *searchInput_ = nullptr;
     QListView *searchList_ = nullptr;
     QLabel *searchEmpty_ = nullptr;
     QSortFilterProxyModel *searchFilter_ = nullptr;
+    QFrame *inlineFilterPopup_ = nullptr;
+    QListView *inlineFilterList_ = nullptr;
+    QLabel *inlineFilterEmpty_ = nullptr;
+    QSortFilterProxyModel *inlineFilter_ = nullptr;
 };
 
 class ContextSelect : public Select {

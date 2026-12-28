@@ -1144,4 +1144,24 @@ CatalogObjectChangeResult applyExtendedTablespace(const ConnectionProfile &profi
 }
 
 } // namespace detail
+
+QString tablespaceActionName(TablespaceAction action, DatabaseKind kind) {
+    if (kind == DatabaseKind::SQLServer) {
+        switch (action) {
+        case TablespaceAction::Create: return quesail::trText(QStringLiteral("新建文件组"));
+        case TablespaceAction::Rename: return quesail::trText(QStringLiteral("重命名文件组"));
+        case TablespaceAction::Drop: return quesail::trText(QStringLiteral("删除文件组"));
+        case TablespaceAction::SetDatabaseDefault: return quesail::trText(QStringLiteral("设为默认文件组"));
+        default: break;
+        }
+    } else if (kind == DatabaseKind::Informix || kind == DatabaseKind::GBase8s) {
+        switch (action) {
+        case TablespaceAction::Create: return quesail::trText(QStringLiteral("新建 Dbspace"));
+        case TablespaceAction::Drop: return quesail::trText(QStringLiteral("删除 Dbspace"));
+        default: break;
+        }
+    }
+    return tablespaceActionName(action);
+}
+
 } // namespace quesail

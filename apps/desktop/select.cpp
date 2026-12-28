@@ -395,8 +395,192 @@ bool Select::hasPopupCandidates() const {
     return n == 1 && !itemText(0).isEmpty();
 }
 
+bool Select::isInlineFilterPopupVisible() const {
+    return inlineFilterPopup_ && inlineFilterPopup_->isVisible();
+}
+
+void Select::hideInlineFilterPopup() {
+    inlineFilterNavigated_ = false;
+    if (inlineFilterPopup_ && inlineFilterPopup_->isVisible()) {
+        popupClosedTimer_.restart();
+        inlineFilterPopup_->hide();
+    }
+}
+
+void Select::enableInlineFilter(bool openOnFocus) {
+    inlineFilterEnabled_ = true;
+    inlineFilterOpenOnFocus_ = openOnFocus;
+    if (!isEditable())
+        setEditable(true);
+    installEventFilter(this);
+    if (auto *editor = lineEdit(); editor && editor != inlineFilterEditor_) {
+        if (inlineFilterEditor_)
+            inlineFilterEditor_->removeEventFilter(this);
+        inlineFilterEditor_ = editor;
+        editor->installEventFilter(this);
+        connect(editor, &QLineEdit::textEdited, this, [this](const QString &text) {
+            if (!inlineFilterEnabled_)
+                return;
+            if (isPopupCurrentlyOpen() && !isInlineFilterPopupVisible())
+                QComboBox::hidePopup();
+            inlineFilterNavigated_ = false;
+            updateInlineFilter(text, true);
+        });
+    }
+}
+
+void Select::setInlineFilterQueryExtractor(std::function<QString(const QString &)> extractor) {
+    inlineFilterQueryExtractor_ = std::move(extractor);
+}
+
+void Select::setInlineFilterItemActivated(std::function<bool(int sourceRow)> handler) {
+    inlineFilterItemActivated_ = std::move(handler);
+}
+
+void Select::ensureInlineFilterPopup() {
+    if (inlineFilterPopup_)
+        return;
+    inlineFilterPopup_ = new PopupSurface(this, Qt::ToolTip);
+    inlineFilterPopup_->setObjectName(QStringLiteral("selectInlineFilterPopup"));
+    inlineFilterPopup_->setAttribute(Qt::WA_ShowWithoutActivating);
+    inlineFilterPopup_->setFocusPolicy(Qt::NoFocus);
+    inlineFilterPopup_->installEventFilter(this);
+    applySelectSearchPopupTheme(inlineFilterPopup_);
+
+    auto *layout = new QVBoxLayout(inlineFilterPopup_);
+    layout->setContentsMargins(6, 6, 6, 6);
+    layout->setSpacing(0);
+    layout->setAlignment(Qt::AlignTop);
+
+    inlineFilter_ = new SelectSearchFilter(inlineFilterPopup_);
+    inlineFilter_->setFilterCaseSensitivity(Qt::CaseInsensitive);
+
+    inlineFilterList_ = new QListView(inlineFilterPopup_);
+    inlineFilterList_->setObjectName(QStringLiteral("selectPopupList"));
+    inlineFilterList_->setFocusPolicy(Qt::NoFocus);
+    inlineFilterList_->setUniformItemSizes(true);
+    inlineFilterList_->setFrameShape(QFrame::NoFrame);
+    inlineFilterList_->setModel(inlineFilter_);
+    inlineFilterList_->setItemDelegate(new SelectRowDelegate(this, inlineFilterList_));
+    inlineFilterList_->setMouseTracking(true);
+    inlineFilterList_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    inlineFilterList_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    inlineFilterList_->setVerticalScrollMode(QAbstractItemView::ScrollPerItem);
+    inlineFilterList_->viewport()->installEventFilter(this);
+    layout->addWidget(inlineFilterList_);
+
+    inlineFilterEmpty_ = new QLabel(quesail::trText(QStringLiteral("没有匹配的选项")), inlineFilterPopup_);
+    inlineFilterEmpty_->setObjectName(QStringLiteral("selectPopupEmpty"));
+    inlineFilterEmpty_->setAlignment(Qt::AlignCenter);
+    inlineFilterEmpty_->setMinimumHeight(searchRowHeight);
+    layout->addWidget(inlineFilterEmpty_);
+
+    connect(inlineFilterList_, &QAbstractItemView::clicked, this, &Select::selectInlineFilterRow);
+}
+
+void Select::layoutInlineFilterPopup() {
+    if (!inlineFilterPopup_ || !inlineFilterList_ || !inlineFilterEmpty_ || !inlineFilter_)
+        return;
+    const auto *display = QGuiApplication::screenAt(mapToGlobal(rect().center()));
+    if (!display)
+        display = screen();
+    if (!display)
+        return;
+    const auto available = display->availableGeometry().adjusted(5, 5, -5, -5);
+    const auto below = mapToGlobal(QPoint(0, height() + popupGap));
+    const int aboveY = mapToGlobal(QPoint(0, -popupGap)).y();
+    const int belowSpace = available.bottom() - below.y() + 1;
+    const int aboveSpace = aboveY - available.top();
+    const int rows = inlineFilter_->rowCount(inlineFilterList_->rootIndex());
+    const bool hasRows = rows > 0;
+    int itemHeight = qMax(searchRowHeight, inlineFilterList_->fontMetrics().height() + 10);
+    if (hasRows) {
+        const int rowHint = inlineFilterList_->sizeHintForRow(0);
+        if (rowHint > 0)
+            itemHeight = qMax(itemHeight, rowHint);
+    }
+    const int contentHeight = itemHeight * qBound(1, rows, maxSearchRows);
+    const int chromeHeight = 14;
+    const bool placeAbove = belowSpace < contentHeight + chromeHeight && aboveSpace > belowSpace;
+    const int listHeight = qBound(0, (placeAbove ? aboveSpace : belowSpace) - chromeHeight, contentHeight);
+    inlineFilterList_->setVisible(hasRows);
+    inlineFilterEmpty_->setVisible(!hasRows);
+    inlineFilterList_->setFixedHeight(listHeight);
+    int popupWidth = qMax(width(), 220);
+    QFont labelFont = inlineFilterList_->font();
+    labelFont.setWeight(QFont::DemiBold);
+    const QFontMetrics metrics(labelFont);
+    const int chromeWidth = rowPadding + trailingSpace + 36;
+    const int sampleLimit = qMin(count(), 256);
+    for (int row = 0; row < sampleLimit && popupWidth < available.width(); ++row)
+        popupWidth = qMax(popupWidth, metrics.horizontalAdvance(itemText(row)) + chromeWidth);
+    popupWidth = qMin(popupWidth, available.width());
+    const int alignment = layoutDirection() == Qt::RightToLeft ? below.x() + width() - popupWidth : below.x();
+    const int x = qBound(available.left(), alignment, qMax(available.left(), available.right() + 1 - popupWidth));
+    inlineFilterPopup_->setMinimumSize(0, 0);
+    if (auto *lay = inlineFilterPopup_->layout())
+        lay->activate();
+    inlineFilterPopup_->resize(popupWidth, chromeHeight + (hasRows ? listHeight : searchRowHeight));
+    inlineFilterPopup_->move(x, placeAbove ? aboveY - inlineFilterPopup_->height() : below.y());
+}
+
+void Select::updateInlineFilter(const QString &rawText, bool forceShow) {
+    if (!inlineFilterEnabled_ || !isEnabled())
+        return;
+    if (!forceShow && !isInlineFilterPopupVisible())
+        return;
+    if (!count()) {
+        hideInlineFilterPopup();
+        return;
+    }
+    ensureInlineFilterPopup();
+    applySelectSearchPopupTheme(inlineFilterPopup_);
+    if (inlineFilter_->sourceModel() != model())
+        inlineFilter_->setSourceModel(model());
+    inlineFilter_->setFilterKeyColumn(modelColumn());
+    inlineFilterList_->setModelColumn(modelColumn());
+    inlineFilterList_->setRootIndex(inlineFilter_->mapFromSource(rootModelIndex()));
+    const QString needle = inlineFilterQueryExtractor_
+        ? inlineFilterQueryExtractor_(rawText)
+        : rawText.trimmed();
+    static_cast<SelectSearchFilter *>(inlineFilter_)->setNeedle(needle);
+    layoutInlineFilterPopup();
+    const auto next = static_cast<SelectSearchFilter *>(inlineFilter_)
+        ->preferred(inlineFilterList_->rootIndex(), modelColumn());
+    inlineFilterList_->setCurrentIndex(next);
+    if (next.isValid())
+        inlineFilterList_->scrollTo(next);
+    if (!inlineFilterPopup_->isVisible())
+        inlineFilterPopup_->show();
+}
+
+void Select::refreshInlineFilterPopup(bool openIfFocused) {
+    if (!inlineFilterEnabled_ || !isVisible() || !isEnabled())
+        return;
+    const bool editorFocused = hasFocus() || (inlineFilterEditor_ && inlineFilterEditor_->hasFocus());
+    if (!isInlineFilterPopupVisible() && !(openIfFocused && editorFocused))
+        return;
+    const QString text = inlineFilterEditor_ ? inlineFilterEditor_->text() : currentText();
+    updateInlineFilter(text, openIfFocused && editorFocused);
+}
+
+void Select::selectInlineFilterRow(const QModelIndex &index) {
+    if (!isRowSelectableAndEnabled(index) || !inlineFilter_)
+        return;
+    const int srcRow = inlineFilter_->mapToSource(index).row();
+    if (inlineFilterItemActivated_ && inlineFilterItemActivated_(srcRow))
+        return;
+    hideInlineFilterPopup();
+    if (srcRow == currentIndex() && isEditable())
+        setEditText(itemText(srcRow));
+    setCurrentIndex(srcRow);
+    emit activated(srcRow);
+}
+
 bool Select::isPopupCurrentlyOpen() const {
     if (searchPopup_ && searchPopup_->isVisible())
+        return true;
+    if (inlineFilterPopup_ && inlineFilterPopup_->isVisible())
         return true;
     const auto *v = view();
     return v && v->window() != window() && v->window()->isVisible();
@@ -563,6 +747,7 @@ void Select::enableTextFilter() {
 void Select::showPopup() {
     if (!count() || !isEnabled())
         return;
+    hideInlineFilterPopup();
     if (usesSearchablePopup()) {
         if (searchPopup_ && searchPopup_->isVisible())
             return;
@@ -684,6 +869,118 @@ bool Select::eventFilter(QObject* watched, QEvent* event) {
         ((searchPopup_ && watched == searchPopup_) || watched->objectName() == QLatin1String("selectPopup"))) {
         popupClosedTimer_.restart();
     }
+    if (inlineFilterEnabled_ && watched == inlineFilterEditor_) {
+        if (event->type() == QEvent::KeyPress) {
+            const auto *key = static_cast<QKeyEvent *>(event);
+            switch (key->key()) {
+            case Qt::Key_Escape:
+                if (isInlineFilterPopupVisible()) {
+                    hideInlineFilterPopup();
+                    return true;
+                }
+                break;
+            case Qt::Key_Up:
+            case Qt::Key_Down:
+                if (!isInlineFilterPopupVisible()) {
+                    if (key->key() == Qt::Key_Down && count() > 0) {
+                        updateInlineFilter(inlineFilterEditor_->text(), true);
+                        return true;
+                    }
+                    break;
+                }
+                if (inlineFilter_) {
+                    const int rows = inlineFilter_->rowCount(inlineFilterList_->rootIndex());
+                    if (rows > 0) {
+                        const int step = key->key() == Qt::Key_Down ? 1 : -1;
+                        int row = inlineFilterList_->currentIndex().isValid()
+                            ? inlineFilterList_->currentIndex().row()
+                            : -1;
+                        for (int tries = 0; tries < rows; ++tries) {
+                            row = row < 0 ? (step > 0 ? 0 : rows - 1) : qBound(0, row + step, rows - 1);
+                            const auto next = inlineFilter_->index(row, modelColumn(), inlineFilterList_->rootIndex());
+                            if (isRowSelectableAndEnabled(next)) {
+                                inlineFilterList_->setCurrentIndex(next);
+                                inlineFilterList_->scrollTo(next);
+                                inlineFilterNavigated_ = true;
+                                break;
+                            }
+                            if ((step < 0 && row == 0) || (step > 0 && row == rows - 1))
+                                break;
+                        }
+                        return true;
+                    }
+                }
+                break;
+            case Qt::Key_Return:
+            case Qt::Key_Enter:
+                if (isInlineFilterPopupVisible() && inlineFilter_) {
+                    const bool hasNeedle =
+                        !static_cast<SelectSearchFilter *>(inlineFilter_)->needle().isEmpty();
+                    if ((inlineFilterNavigated_ || hasNeedle) && inlineFilterList_->currentIndex().isValid()) {
+                        selectInlineFilterRow(inlineFilterList_->currentIndex());
+                        return true;
+                    }
+                    hideInlineFilterPopup();
+                }
+                break;
+            default:
+                break;
+            }
+        } else if (event->type() == QEvent::FocusIn) {
+            const auto reason = static_cast<QFocusEvent *>(event)->reason();
+            if (inlineFilterOpenOnFocus_ && reason != Qt::PopupFocusReason &&
+                reason != Qt::ActiveWindowFocusReason) {
+                const QPointer<Select> self(this);
+                QTimer::singleShot(0, this, [self] {
+                    if (!self || !self->inlineFilterEnabled_ || !self->isVisible() ||
+                        !self->isEnabled() || !self->count() || self->isPopupCurrentlyOpen())
+                        return;
+                    if (!self->hasFocus() && !(self->inlineFilterEditor_ && self->inlineFilterEditor_->hasFocus()))
+                        return;
+                    const QString txt = self->inlineFilterEditor_ ? self->inlineFilterEditor_->text() : QString{};
+                    self->updateInlineFilter(txt, true);
+                });
+            }
+        } else if (event->type() == QEvent::MouseButtonDblClick) {
+            if (inlineFilterOpenOnFocus_ && count() > 0) {
+                const QPointer<Select> self(this);
+                QTimer::singleShot(0, this, [self] {
+                    if (self && self->isVisible() && self->isEnabled() && self->count())
+                        self->updateInlineFilter(self->inlineFilterEditor_ ? self->inlineFilterEditor_->text() : QString{}, true);
+                });
+            }
+        } else if (event->type() == QEvent::MouseButtonRelease) {
+            const auto *mouse = static_cast<QMouseEvent *>(event);
+            if (inlineFilterOpenOnFocus_ && mouse->button() == Qt::LeftButton &&
+                inlineFilterEditor_->rect().contains(mouse->pos()) &&
+                !inlineFilterEditor_->hasSelectedText() && !isPopupCurrentlyOpen() && count() > 0) {
+                updateInlineFilter(inlineFilterEditor_->text(), true);
+            }
+        } else if (event->type() == QEvent::FocusOut) {
+            QWidget *nextFocus = QApplication::focusWidget();
+            if (!inlineFilterPopup_ || !nextFocus || !inlineFilterPopup_->isAncestorOf(nextFocus))
+                hideInlineFilterPopup();
+        } else if (event->type() == QEvent::Hide) {
+            hideInlineFilterPopup();
+        }
+    }
+    if (inlineFilterEnabled_ && event->type() == QEvent::KeyPress &&
+        watched->objectName() == QLatin1String("selectPopup")) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const bool hasMod = key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+        if (!hasMod && inlineFilterEditor_ &&
+            (key->key() == Qt::Key_Backspace ||
+             (!key->text().isEmpty() && key->text().at(0).isPrint()))) {
+            QComboBox::hidePopup();
+            inlineFilterEditor_->setFocus(Qt::PopupFocusReason);
+            if (key->key() == Qt::Key_Backspace)
+                inlineFilterEditor_->backspace();
+            else
+                inlineFilterEditor_->insert(key->text());
+            updateInlineFilter(inlineFilterEditor_->text(), true);
+            return true;
+        }
+    }
     if (popupOnFocus_ && (watched == this || watched == focusPopupEditor_)) {
         if (event->type() == QEvent::FocusIn && watched == this) {
             const auto reason = static_cast<QFocusEvent *>(event)->reason();
@@ -717,6 +1014,7 @@ bool Select::eventFilter(QObject* watched, QEvent* event) {
 }
 
 void Select::hidePopup() {
+    hideInlineFilterPopup();
     const bool hadSearchFocus =
         searchPopup_ && searchPopup_->isAncestorOf(QApplication::focusWidget());
     if (searchPopup_ && searchPopup_->isVisible()) {

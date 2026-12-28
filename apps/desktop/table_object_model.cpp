@@ -23,7 +23,7 @@ bool hasUniqueConstraintControl(K driver) {
            driver == K::Dameng || driver == K::DuckDb || driver == K::Firebird || quesail::hasJdbcTableObjects(driver) || quesail::usesNativePostgres(driver);
 }
 }
-int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird || isTablespaceColumn(8)?9:(driver==K::TiDB || driver==K::Phoenix || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?((driver==K::Snowflake || driver==K::DatabricksSql) ? 11 : 10):3;}
+int TableObjectModel::columnCount(const QModelIndex& p)const {if(p.isValid())return 0;return kind==O::Index?(driver==K::Firebird || isTablespaceColumn(8)?9:(driver==K::TiDB || driver==K::Phoenix || hasUniqueConstraintControl(driver)?8:7)):kind==O::ForeignKey?(quesail::foreignKeyReferenceCapabilities(driver).scope==quesail::ForeignKeyReferenceScope::CrossCatalogAndSchema ? 11 : 10):3;}
 QVariant TableObjectModel::headerData(int n,Qt::Orientation orientation,int role)const{if(role!=Qt::DisplayRole)return {};if(orientation==Qt::Vertical)return n+1;
     QString raw;
     if(isTablespaceColumn(n))raw=QStringLiteral("表空间");
@@ -31,12 +31,16 @@ QVariant TableObjectModel::headerData(int n,Qt::Orientation orientation,int role
     else if (kind==O::Index && driver==K::Phoenix && n==7) raw=QStringLiteral("查询可用");
     else if (kind==O::Index && driver==K::ClickHouse && n==4) raw=QStringLiteral("粒度");
     else if (kind==O::Index && driver==K::Snowflake && n==4) raw=QStringLiteral("INCLUDE 列");
-    else if (kind==O::ForeignKey && (driver==K::Snowflake || driver==K::DatabricksSql) && n==10)
-        raw=driver==K::DatabricksSql ? QStringLiteral("引用 Catalog") : QStringLiteral("引用数据库");
-    else if (kind==O::ForeignKey && (driver==K::Snowflake || driver==K::DatabricksSql) && n==2)
-        raw=QStringLiteral("引用 Schema");
+    else if (kind==O::ForeignKey && n==10) {
+        const auto fkCaps = quesail::foreignKeyReferenceCapabilities(driver);
+        raw = fkCaps.databaseColumnLabel;
+    }
+    else if (kind==O::ForeignKey && n==2) {
+        const auto fkCaps = quesail::foreignKeyReferenceCapabilities(driver);
+        raw = fkCaps.schemaColumnLabel.isEmpty() ? QStringLiteral("引用 Schema") : fkCaps.schemaColumnLabel;
+    }
     else if(kind==O::Index)raw=QStringList{"名称","字段 / 表达式","唯一",driver==K::Firebird?"索引方向":"索引方法","筛选条件","注释","完整定义（高级）",hasUniqueConstraintControl(driver)?"唯一约束":"可见","启用"}.value(n);
-    else if(kind==O::ForeignKey)raw=QStringList{"名称","字段",driver==K::Dameng?"引用 Schema":"引用数据库 / Schema","引用表","引用字段","删除时","更新时","可延迟","初始延迟","启用 / 验证"}.value(n);
+    else if(kind==O::ForeignKey)raw=QStringList{"名称","字段","引用 Schema","引用表","引用字段","删除时","更新时","可延迟","初始延迟","启用 / 验证"}.value(n);
     else if(kind==O::Check)raw=QStringList{"名称","表达式","启用 / 验证"}.value(n);
     else raw=QStringList{"名称","定义摘要","启用"}.value(n);
     return raw.isEmpty()?QVariant{}:QVariant(quesail::trText(raw));
@@ -89,7 +93,12 @@ Qt::ItemFlags TableObjectModel::flags(const QModelIndex& i)const {auto f=QAbstra
     }
     if(kind==O::Index){if(c==8)return o.constraint?f:f|Qt::ItemIsUserCheckable;if(!o.sql.isEmpty() && c!=0 && c!=6)return f;if(c==7 && hasUniqueConstraintControl(driver))return !allowConstraintEdits || o.method=="FULLTEXT" || nonUniqueDamengIndex(driver, o.method)?f:f|Qt::ItemIsUserCheckable;if(c==2 || c==7)return (o.constraint || (nonUniqueDamengIndex(driver, o.method)))?f:f|Qt::ItemIsUserCheckable;if(c==3 && (o.constraint || driver==K::Db2 || driver==K::OceanBaseOracle))return f;if(c==4 && driver!=K::SQLite && driver!=K::PostgreSQL && driver!=K::OpenGauss && driver!=K::SQLServer && driver!=K::TiDB && driver!=K::Firebird && !quesail::usesPostgresTableDesignJdbc(driver) && !quesail::isDistributedPostgres(driver))return f;if(c==5 && !quesail::isMySqlFamily(driver) && driver!=K::PostgreSQL && driver!=K::Firebird && !quesail::hasJdbcTableObjects(driver) && !quesail::isDistributedPostgres(driver))return f;}
     if(kind==O::ForeignKey && c>=7){if(c<9 && driver!=K::SQLite && driver!=K::PostgreSQL && driver!=K::YugabyteDb && !quesail::usesOracleSql(driver) && !quesail::usesPostgresTableDesignJdbc(driver))return f;if(c==9 && (driver==K::SQLite || quesail::hasJdbcTableObjects(driver) || driver==K::Firebird || quesail::isMySqlFamily(driver)))return f;return f|Qt::ItemIsUserCheckable;}
-    if(kind==O::ForeignKey && ((c==6 && quesail::usesOracleSql(driver)) || (c==2 && driver==K::Firebird)))return f;
+    if(kind==O::ForeignKey) {
+        const auto fkCaps = quesail::foreignKeyReferenceCapabilities(driver);
+        if (c==2 && fkCaps.scope==quesail::ForeignKeyReferenceScope::SameScopeOnly) return f;
+        if (c==10 && fkCaps.scope!=quesail::ForeignKeyReferenceScope::CrossCatalogAndSchema) return f;
+    }
+    if(kind==O::ForeignKey && c==6 && quesail::usesOracleSql(driver))return f;
     if((kind==O::Check || kind==O::Trigger) && c==2){if(driver==K::SQLite || quesail::hasJdbcTableObjects(driver) || (kind==O::Check && driver==K::Firebird) || (kind==O::Trigger && (quesail::isMySqlFamily(driver))))return f;return f|Qt::ItemIsUserCheckable;}
     if(kind==O::Trigger && c==1)return f;
     return f|Qt::ItemIsEditable;

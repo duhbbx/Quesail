@@ -144,7 +144,7 @@ void MainWindow::tablespaceDialog(const QString& id, const quesail::CatalogNode&
     const bool yugabyteDefault = moveDatabase && family==Family::Yugabyte;
     const bool moveIndex = action == Action::MoveIndex;
     const auto title = oceanBaseDefault || yugabyteDefault || (moveDatabase && family==Family::GBase8a) ? QString("设置数据库默认表空间") :
-        moveDatabase ? QString("迁移数据库表空间") : quesail::tablespaceActionName(action);
+        moveDatabase ? QString("迁移数据库表空间") : quesail::tablespaceActionName(action, target->driver);
     const auto targetName = moveDatabase ? node.database : moveIndex ? node.name : node.object;
     const auto context = targetName.isEmpty() ? target->name : target->name + " / " + targetName;
     const bool create = action == Action::Create;

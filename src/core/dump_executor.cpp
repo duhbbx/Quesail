@@ -585,7 +585,13 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
 
     QString err;
     if (profile.driver == DatabaseKind::SQLServer) {
-        err = exportSqlServerSchemaSql(scoped, node, tmpFile, task, withData);
+        CatalogNode msNode = node;
+        if (!target.table.isEmpty()) {
+            msNode.kind = QStringLiteral("table");
+            msNode.schema = target.schema.isEmpty() ? QStringLiteral("dbo") : target.schema;
+            msNode.name = msNode.object = target.table;
+        }
+        err = exportSqlServerSchemaSql(scoped, msNode, tmpFile, task, withData);
     } else if (profile.driver == DatabaseKind::CockroachDb) {
         err = exportCockroachSchemaSql(scoped, node, tmpFile, task, withData);
     } else if (profile.driver == DatabaseKind::TimescaleDb) {

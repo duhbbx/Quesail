@@ -1184,7 +1184,7 @@ void TablespacePane::syncToolbarAndSelectionHeader() {
 
     if (!chosenDirect.isEmpty()) {
         primaryAction1_ = chosenDirect.at(0);
-        primaryBtn1_->setText(quesail::tablespaceActionName(*primaryAction1_));
+        primaryBtn1_->setText(quesail::tablespaceActionName(*primaryAction1_, profile_.driver));
         primaryBtn1_->setIcon(quesail::ui::quickActionIcon(iconForAction(*primaryAction1_), false));
         primaryBtn1_->setVisible(true);
         primaryBtn1_->setEnabled(!working_.load());
@@ -1194,7 +1194,7 @@ void TablespacePane::syncToolbarAndSelectionHeader() {
 
     if (chosenDirect.size() >= 2) {
         primaryAction2_ = chosenDirect.at(1);
-        primaryBtn2_->setText(quesail::tablespaceActionName(*primaryAction2_));
+        primaryBtn2_->setText(quesail::tablespaceActionName(*primaryAction2_, profile_.driver));
         primaryBtn2_->setIcon(quesail::ui::quickActionIcon(iconForAction(*primaryAction2_), false));
         primaryBtn2_->setVisible(true);
         primaryBtn2_->setEnabled(!working_.load());
@@ -1210,7 +1210,7 @@ void TablespacePane::syncToolbarAndSelectionHeader() {
     dropBtn_->setVisible(true);
     dropBtn_->setEnabled(dropAction_.has_value() && !working_.load());
     if (dropAction_)
-        dropBtn_->setToolTip(quesail::tablespaceActionName(*dropAction_));
+        dropBtn_->setToolTip(quesail::tablespaceActionName(*dropAction_, profile_.driver));
     else
         dropBtn_->setToolTip(quesail::trText(QStringLiteral("系统对象或当前状态不可删除")));
 
@@ -1219,11 +1219,11 @@ void TablespacePane::syncToolbarAndSelectionHeader() {
             continue;
         if (isStatusMenuAction(a)) {
             QAction *act = statusMenu_->addAction(quesail::ui::quickActionIcon(iconForAction(a), false),
-                                                  quesail::tablespaceActionName(a));
+                                                  quesail::tablespaceActionName(a, profile_.driver));
             connect(act, &QAction::triggered, this, [this, a] { openActionDialog(a); });
         } else {
             QAction *act = moreMenu_->addAction(quesail::ui::quickActionIcon(iconForAction(a), false),
-                                                quesail::tablespaceActionName(a));
+                                                quesail::tablespaceActionName(a, profile_.driver));
             connect(act, &QAction::triggered, this, [this, a] { openActionDialog(a); });
         }
     }
@@ -1326,7 +1326,7 @@ void TablespacePane::showListContextMenu(const QPoint &pos) {
                 if (isDropAction(a))
                     continue;
                 QAction *act = menu.addAction(quesail::ui::quickActionIcon(iconForAction(a), false),
-                                              quesail::tablespaceActionName(a));
+                                              quesail::tablespaceActionName(a, profile_.driver));
                 connect(act, &QAction::triggered, this, [this, a] { openActionDialog(a); });
             }
             for (Action a : actions) {
@@ -1334,7 +1334,7 @@ void TablespacePane::showListContextMenu(const QPoint &pos) {
                     continue;
                 menu.addSeparator();
                 QAction *act = menu.addAction(quesail::ui::quickActionIcon(Icon::Remove, false),
-                                              quesail::tablespaceActionName(a));
+                                              quesail::tablespaceActionName(a, profile_.driver));
                 connect(act, &QAction::triggered, this, [this, a] { openActionDialog(a); });
             }
         }

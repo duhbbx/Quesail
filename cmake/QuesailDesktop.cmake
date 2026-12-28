@@ -202,6 +202,7 @@ set(quesail_desktop_design_sources
     apps/desktop/table_ddl_pane.cpp
     apps/desktop/table_object_model.cpp
     apps/desktop/table_pane.cpp
+    apps/desktop/table_reference_delegate.cpp
     apps/desktop/table_report_dialog.cpp
 )
 add_library(quesail_desktop_design STATIC ${quesail_desktop_design_sources})
