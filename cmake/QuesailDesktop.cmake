@@ -222,7 +222,9 @@ set(quesail_er_sources
 )
 set(quesail_quick_entry_sources
     apps/desktop/automation_pane.cpp
+    apps/desktop/data_compare_endpoints.cpp
     apps/desktop/data_compare_pane.cpp
+    apps/desktop/data_compare_schema_mode.cpp
     apps/desktop/git_workspace_pane.cpp
     apps/desktop/import_wizard_dialog.cpp
     apps/desktop/dump_config_dialog.cpp

@@ -25,8 +25,8 @@ void MainWindow::openDataCompare() {
         }
     }
     auto *pane = new DataComparePane(
-        &profiles_,
-        [this](const QString &id) { return connectionController_->authenticatedProfile(id); });
+        &profiles_, [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
+        [this](const QString &id) { return navigation_ ? navigation_->namespaces(id) : QVector<quesail::CatalogNode>{}; });
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("数据比对"));
     tabs_->setCurrentIndex(index);
 }

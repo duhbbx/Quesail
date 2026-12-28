@@ -393,7 +393,11 @@ QJsonObject dataCompareSnapshotToJson(const DataCompareSnapshot &s) {
         {QStringLiteral("keyColumns"), s.keyColumns},
         {QStringLiteral("caseInsensitive"), s.caseInsensitive},
         {QStringLiteral("nullEqualsEmpty"), s.nullEqualsEmpty},
-        {QStringLiteral("trimStrings"), s.trimStrings}
+        {QStringLiteral("trimStrings"), s.trimStrings},
+        {QStringLiteral("wholeScope"), s.wholeScope},
+        {QStringLiteral("tableFilter"), s.tableFilter},
+        {QStringLiteral("maxRowsPerTable"), s.maxRowsPerTable},
+        {QStringLiteral("skipNoPk"), s.skipNoPk}
     };
 }
 
@@ -415,6 +419,10 @@ std::optional<DataCompareSnapshot> dataCompareSnapshotFromJson(const QJsonObject
     s.caseInsensitive = obj.value(QStringLiteral("caseInsensitive")).toBool(false);
     s.nullEqualsEmpty = obj.value(QStringLiteral("nullEqualsEmpty")).toBool(false);
     s.trimStrings = obj.value(QStringLiteral("trimStrings")).toBool(false);
+    s.wholeScope = obj.value(QStringLiteral("wholeScope")).toBool(false);
+    s.tableFilter = obj.value(QStringLiteral("tableFilter")).toString();
+    s.maxRowsPerTable = obj.value(QStringLiteral("maxRowsPerTable")).toInt(10000);
+    s.skipNoPk = obj.value(QStringLiteral("skipNoPk")).toBool(true);
     return s;
 }
 
@@ -770,17 +778,21 @@ quesail::TaskSpec DataComparePane::buildBackgroundTaskSpec(const QString &title,
     const auto dstNode = currentTableNode(Side::Target);
     quesail::ui::DataCompareSnapshot snap;
     snap.sourceProfileId = currentProfileId(Side::Source);
-    snap.sourceDatabase = srcNode.database;
-    snap.sourceSchema = srcNode.schema;
+    snap.sourceDatabase = currentDatabase(Side::Source);
+    snap.sourceSchema = currentSchema(Side::Source);
     snap.sourceTable = srcNode.object;
     snap.targetProfileId = currentProfileId(Side::Target);
-    snap.targetDatabase = dstNode.database;
-    snap.targetSchema = dstNode.schema;
+    snap.targetDatabase = currentDatabase(Side::Target);
+    snap.targetSchema = currentSchema(Side::Target);
     snap.targetTable = dstNode.object;
     snap.keyColumns = keyColumnsInput_ ? keyColumnsInput_->text().trimmed() : QString{};
     snap.caseInsensitive = caseInsensitiveCheck_ && caseInsensitiveCheck_->isChecked();
     snap.nullEqualsEmpty = nullEqualsEmptyCheck_ && nullEqualsEmptyCheck_->isChecked();
     snap.trimStrings = trimStringsCheck_ && trimStringsCheck_->isChecked();
+    snap.wholeScope = (mode_ == CompareMode::WholeScope);
+    snap.tableFilter = tableFilterInput_ ? tableFilterInput_->text().trimmed() : QString{};
+    snap.maxRowsPerTable = maxRowsSpin_ ? maxRowsSpin_->value() : 10000;
+    snap.skipNoPk = !skipNoPkCheck_ || skipNoPkCheck_->isChecked();
     spec.originKind = QString::fromLatin1(quesail::ui::kOriginDataCompare);
     spec.originPayloadJson = quesail::ui::serializeOriginPayload(quesail::ui::dataCompareSnapshotToJson(snap));
     return spec;
@@ -798,22 +810,21 @@ bool DataComparePane::restoreFromTaskSnapshot(const QJsonObject &snapshot) {
     if (caseInsensitiveCheck_) caseInsensitiveCheck_->setChecked(snap->caseInsensitive);
     if (nullEqualsEmptyCheck_) nullEqualsEmptyCheck_->setChecked(snap->nullEqualsEmpty);
     if (trimStringsCheck_) trimStringsCheck_->setChecked(snap->trimStrings);
-    quesail::ui::selectComboByData(sourceConnection_, snap->sourceProfileId);
-    quesail::ui::selectComboByData(targetConnection_, snap->targetProfileId);
+    if (tableFilterInput_) tableFilterInput_->setText(snap->tableFilter);
+    if (maxRowsSpin_ && snap->maxRowsPerTable > 0) maxRowsSpin_->setValue(snap->maxRowsPerTable);
+    if (skipNoPkCheck_) skipNoPkCheck_->setChecked(snap->skipNoPk);
+    setCompareMode(snap->wholeScope ? CompareMode::WholeScope : CompareMode::SingleTable);
+    setSourceSelection(snap->sourceProfileId, snap->sourceDatabase, snap->sourceSchema);
+    setTargetSelection(snap->targetProfileId, snap->targetDatabase, snap->targetSchema);
 
-    // Apply scope and table selections once async loaders populate the combos.
-    if (!snap->sourceSchema.isEmpty() || !snap->sourceDatabase.isEmpty() || !snap->sourceTable.isEmpty() ||
-        !snap->targetSchema.isEmpty() || !snap->targetDatabase.isEmpty() || !snap->targetTable.isEmpty()) {
+    // Apply table selections once async loaders populate the combos in single-table mode.
+    if (!snap->wholeScope && (!snap->sourceTable.isEmpty() || !snap->targetTable.isEmpty())) {
         struct PendingState {
-            bool srcScopeDone = false;
-            bool dstScopeDone = false;
             bool srcTableDone = false;
             bool dstTableDone = false;
             int ticks = 0;
         };
         auto state = std::make_shared<PendingState>();
-        state->srcScopeDone = snap->sourceDatabase.isEmpty() && snap->sourceSchema.isEmpty();
-        state->dstScopeDone = snap->targetDatabase.isEmpty() && snap->targetSchema.isEmpty();
         state->srcTableDone = snap->sourceTable.isEmpty();
         state->dstTableDone = snap->targetTable.isEmpty();
         auto *timer = new QTimer(this);
@@ -825,15 +836,11 @@ bool DataComparePane::restoreFromTaskSnapshot(const QJsonObject &snapshot) {
                 timer->deleteLater();
                 return;
             }
-            if (!state->srcScopeDone && quesail::ui::matchScopeCombo(self->sourceScope_, s.sourceDatabase, s.sourceSchema))
-                state->srcScopeDone = true;
-            if (!state->dstScopeDone && quesail::ui::matchScopeCombo(self->targetScope_, s.targetDatabase, s.targetSchema))
-                state->dstScopeDone = true;
-            if (state->srcScopeDone && !state->srcTableDone && quesail::ui::matchTableCombo(self->sourceTable_, s.sourceTable))
+            if (!state->srcTableDone && quesail::ui::matchTableCombo(self->sourceTable_, s.sourceTable))
                 state->srcTableDone = true;
-            if (state->dstScopeDone && !state->dstTableDone && quesail::ui::matchTableCombo(self->targetTable_, s.targetTable))
+            if (!state->dstTableDone && quesail::ui::matchTableCombo(self->targetTable_, s.targetTable))
                 state->dstTableDone = true;
-            if (state->srcScopeDone && state->dstScopeDone && state->srcTableDone && state->dstTableDone) {
+            if (state->srcTableDone && state->dstTableDone) {
                 timer->stop();
                 timer->deleteLater();
             }

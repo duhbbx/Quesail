@@ -130,6 +130,10 @@ struct DataCompareSnapshot {
     bool caseInsensitive = false;
     bool nullEqualsEmpty = false;
     bool trimStrings = false;
+    bool wholeScope = false;
+    QString tableFilter;
+    int maxRowsPerTable = 10000;
+    bool skipNoPk = true;
 };
 QJsonObject dataCompareSnapshotToJson(const DataCompareSnapshot &snapshot);
 std::optional<DataCompareSnapshot> dataCompareSnapshotFromJson(const QJsonObject &obj);

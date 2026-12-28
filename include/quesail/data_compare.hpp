@@ -11,6 +11,9 @@
 
 namespace quesail {
 
+class Database;
+struct TableDefinition;
+
 struct DataCompareOptions {
     QStringList keyColumns; // If empty, auto-detect from primary key
     int maxRows = 50000;
@@ -46,6 +49,7 @@ struct DataCompareResult {
     int differentCount = 0;
     bool truncated = false;
     bool cancelled = false;
+    bool missingPrimaryKey = false;
 };
 
 struct DataSyncApplyResult {
@@ -54,6 +58,16 @@ struct DataSyncApplyResult {
     bool cancelled = false;
     bool rolledBack = false;
 };
+
+bool tableHasPrimaryKey(const TableDefinition &def);
+
+DataCompareResult compareTableDataWithConnections(
+    Database &srcDb, const ConnectionProfile &scopedSource, const CatalogNode &sourceTable,
+    Database &dstDb, const ConnectionProfile &scopedTarget, const CatalogNode &targetTable,
+    const DataCompareOptions &options = {},
+    const Cancellation &cancel = cancellation(),
+    TableDefinition *targetDefOut = nullptr,
+    bool allowMissingPrimaryKeyResult = false);
 
 DataCompareResult compareTableData(const ConnectionProfile &source, const CatalogNode &sourceTable,
                                    const ConnectionProfile &target, const CatalogNode &targetTable,

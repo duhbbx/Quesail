@@ -365,10 +365,17 @@ QString stripTrailingSemicolon(QString sql) {
 
 } // namespace
 
-DataCompareResult compareTableData(const ConnectionProfile &source, const CatalogNode &sourceTable,
-                                   const ConnectionProfile &target, const CatalogNode &targetTable,
-                                   const DataCompareOptions &options,
-                                   const Cancellation &cancel) {
+bool tableHasPrimaryKey(const TableDefinition &def) {
+    return !primaryKeyNames(def).isEmpty();
+}
+
+DataCompareResult compareTableDataWithConnections(
+    Database &srcDb, const ConnectionProfile &scopedSource, const CatalogNode &sourceTable,
+    Database &dstDb, const ConnectionProfile &scopedTarget, const CatalogNode &targetTable,
+    const DataCompareOptions &options,
+    const Cancellation &cancel,
+    TableDefinition *targetDefOut,
+    bool allowMissingPrimaryKeyResult) {
     DataCompareResult result;
     if (cancel && cancel->load()) {
         result.cancelled = true;
@@ -382,30 +389,18 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
     if (dstNode.object.isEmpty())
         fail(QStringLiteral("请先选择目标表。"));
 
-    ConnectionProfile scopedSource = scopeDatabase(source, srcNode);
-    ConnectionProfile scopedTarget = scopeDatabase(target, dstNode);
-
-    auto srcDb = connectDatabase(scopedSource);
+    const TableDefinition srcDef = readTableDefinition(srcDb, scopedSource, srcNode, cancel, false);
     if (cancel && cancel->load()) {
         result.cancelled = true;
         return result;
     }
-    auto dstDb = connectDatabase(scopedTarget);
+    const TableDefinition dstDef = readTableDefinition(dstDb, scopedTarget, dstNode, cancel, targetDefOut != nullptr);
     if (cancel && cancel->load()) {
         result.cancelled = true;
         return result;
     }
-
-    const TableDefinition srcDef = readTableDefinition(*srcDb, scopedSource, srcNode, cancel, false);
-    if (cancel && cancel->load()) {
-        result.cancelled = true;
-        return result;
-    }
-    const TableDefinition dstDef = readTableDefinition(*dstDb, scopedTarget, dstNode, cancel, false);
-    if (cancel && cancel->load()) {
-        result.cancelled = true;
-        return result;
-    }
+    if (targetDefOut)
+        *targetDefOut = dstDef;
 
     if (srcDef.columns.isEmpty())
         fail(quesail::trText(QStringLiteral("未能读取源表列定义：%1")).arg(srcNode.object));
@@ -456,8 +451,13 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
         rawKeys = primaryKeyNames(srcDef);
         if (rawKeys.isEmpty())
             rawKeys = primaryKeyNames(dstDef);
-        if (rawKeys.isEmpty())
+        if (rawKeys.isEmpty()) {
+            if (allowMissingPrimaryKeyResult) {
+                result.missingPrimaryKey = true;
+                return result;
+            }
             fail(QStringLiteral("源表与目标表均未定义主键，请手动指定比对键列。"));
+        }
     }
 
     QVector<int> keyIndexes;
@@ -494,7 +494,7 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
 
     const QueryLimits limits{qMax(1, options.maxRows), 16 * 1024 * 1024, 64 * 1024};
 
-    const QueryResult srcData = srcDb->execute(buildSelectSql(scopedSource, srcNode, srcSelectCols), limits, cancel);
+    const QueryResult srcData = srcDb.execute(buildSelectSql(scopedSource, srcNode, srcSelectCols), limits, cancel);
     if (srcData.cancelled || (cancel && cancel->load())) {
         result.cancelled = true;
         return result;
@@ -502,7 +502,7 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
     if (!srcData.error.isEmpty())
         fail(quesail::trText(QStringLiteral("读取源表数据失败：%1")).arg(srcData.error));
 
-    const QueryResult dstData = dstDb->execute(buildSelectSql(scopedTarget, dstNode, dstSelectCols), limits, cancel);
+    const QueryResult dstData = dstDb.execute(buildSelectSql(scopedTarget, dstNode, dstSelectCols), limits, cancel);
     if (dstData.cancelled || (cancel && cancel->load())) {
         result.cancelled = true;
         return result;
@@ -594,6 +594,39 @@ DataCompareResult compareTableData(const ConnectionProfile &source, const Catalo
     }
 
     return result;
+}
+
+DataCompareResult compareTableData(const ConnectionProfile &source, const CatalogNode &sourceTable,
+                                   const ConnectionProfile &target, const CatalogNode &targetTable,
+                                   const DataCompareOptions &options,
+                                   const Cancellation &cancel) {
+    DataCompareResult result;
+    if (cancel && cancel->load()) {
+        result.cancelled = true;
+        return result;
+    }
+    const CatalogNode srcNode = normalizeTableNode(sourceTable);
+    const CatalogNode dstNode = normalizeTableNode(targetTable);
+    if (srcNode.object.isEmpty())
+        fail(QStringLiteral("请先选择源表。"));
+    if (dstNode.object.isEmpty())
+        fail(QStringLiteral("请先选择目标表。"));
+
+    ConnectionProfile scopedSource = scopeDatabase(source, srcNode);
+    ConnectionProfile scopedTarget = scopeDatabase(target, dstNode);
+    auto srcDb = connectDatabase(scopedSource);
+    if (cancel && cancel->load()) {
+        result.cancelled = true;
+        return result;
+    }
+    auto dstDb = connectDatabase(scopedTarget);
+    if (cancel && cancel->load()) {
+        result.cancelled = true;
+        return result;
+    }
+    return compareTableDataWithConnections(*srcDb, scopedSource, srcNode,
+                                           *dstDb, scopedTarget, dstNode,
+                                           options, cancel, nullptr, false);
 }
 
 QStringList generateDataSyncSql(const ConnectionProfile &target, const CatalogNode &targetTable,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "../apps/desktop/data_compare_pane.hpp"
+#include "quesail/database.hpp"
 #include "../apps/desktop/data_generator_pane.hpp"
 #include "../apps/desktop/schema_compare_pane.hpp"
 #include "../apps/desktop/task_center.hpp"
@@ -10,11 +11,14 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
+#include <QFile>
 #include <QJsonDocument>
 #include <QLineEdit>
 #include <QMainWindow>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QStatusBar>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QtTest>
@@ -376,7 +380,7 @@ private slots:
             QCOMPARE(dstSchema->currentText(), QStringLiteral("custom_schema"));
         }
 
-        // DataComparePane round-trip (options + profiles)
+        // DataComparePane round-trip (options + profiles + whole-scope fields)
         {
             DataComparePane src(&profiles, auth);
             const auto spec = src.buildBackgroundTaskSpec(QStringLiteral("数据比对"), QStringLiteral("a ↔ b"));
@@ -384,11 +388,19 @@ private slots:
             QVERIFY(!spec.originPayloadJson.contains(QStringLiteral("super-secret")));
             DataCompareSnapshot snap;
             snap.sourceProfileId = QStringLiteral("p1");
+            snap.sourceDatabase = QStringLiteral("appdb");
+            snap.sourceSchema = QStringLiteral("public");
             snap.targetProfileId = QStringLiteral("p2");
+            snap.targetDatabase = QStringLiteral("dwh");
+            snap.targetSchema = QStringLiteral("analytics");
             snap.keyColumns = QStringLiteral("id,code");
             snap.caseInsensitive = true;
             snap.nullEqualsEmpty = true;
             snap.trimStrings = true;
+            snap.wholeScope = true;
+            snap.tableFilter = QStringLiteral("ord*,usr*");
+            snap.maxRowsPerTable = 2500;
+            snap.skipNoPk = false;
             DataComparePane dst(&profiles, auth);
             QVERIFY(dst.restoreFromTaskSnapshot(dataCompareSnapshotToJson(snap)));
             const auto dstSpec = dst.buildBackgroundTaskSpec(QStringLiteral("数据比对"), QStringLiteral("a ↔ b"));
@@ -396,8 +408,100 @@ private slots:
             QVERIFY(restored.has_value());
             QCOMPARE(restored->sourceProfileId, QStringLiteral("p1"));
             QCOMPARE(restored->targetProfileId, QStringLiteral("p2"));
+            QCOMPARE(restored->sourceDatabase, QStringLiteral("appdb"));
+            QCOMPARE(restored->sourceSchema, QStringLiteral("public"));
+            QCOMPARE(restored->targetDatabase, QStringLiteral("dwh"));
+            QCOMPARE(restored->targetSchema, QStringLiteral("analytics"));
             QCOMPARE(restored->keyColumns, QStringLiteral("id,code"));
             QVERIFY(restored->caseInsensitive && restored->nullEqualsEmpty && restored->trimStrings);
+            QVERIFY(restored->wholeScope);
+            QCOMPARE(restored->tableFilter, QStringLiteral("ord*,usr*"));
+            QCOMPARE(restored->maxRowsPerTable, 2500);
+            QVERIFY(!restored->skipNoPk);
+
+            // Editable dropdowns + MySQL schema disabled + whole-scope UI compare & drill-down
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            auto execInit = [](const QString &path, const QStringList &sqls) {
+                QFile f(path);
+                if (!f.exists()) {
+                    QVERIFY(f.open(QIODevice::WriteOnly));
+                    f.close();
+                }
+                ConnectionProfile p;
+                p.driver = DatabaseKind::SQLite;
+                p.database = path;
+                auto db = connectDatabase(p);
+                for (const QString &s : sqls) {
+                    const auto r = db->execute(s, {}, cancellation());
+                    QVERIFY2(r.error.isEmpty(), qPrintable(r.error));
+                }
+            };
+            const QString srcPath = QDir(dir.path()).filePath(QStringLiteral("ui_src.db"));
+            const QString dstPath = QDir(dir.path()).filePath(QStringLiteral("ui_dst.db"));
+            execInit(srcPath, {
+                QStringLiteral("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"),
+                QStringLiteral("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, FOREIGN KEY (user_id) REFERENCES users(id))"),
+                QStringLiteral("INSERT INTO users VALUES (1, 'Alice'), (2, 'Bob')"),
+                QStringLiteral("INSERT INTO orders VALUES (10, 1), (20, 2)")
+            });
+            execInit(dstPath, {
+                QStringLiteral("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)"),
+                QStringLiteral("CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER, FOREIGN KEY (user_id) REFERENCES users(id))"),
+                QStringLiteral("INSERT INTO users VALUES (1, 'Alice-Old')"),
+                QStringLiteral("INSERT INTO orders VALUES (10, 1)")
+            });
+
+            ConnectionProfile sProf;
+            sProf.id = QStringLiteral("s-ui");
+            sProf.name = QStringLiteral("Src UI");
+            sProf.driver = DatabaseKind::SQLite;
+            sProf.database = srcPath;
+            ConnectionProfile dProf;
+            dProf.id = QStringLiteral("d-ui");
+            dProf.name = QStringLiteral("Dst UI");
+            dProf.driver = DatabaseKind::SQLite;
+            dProf.database = dstPath;
+            ConnectionProfile myProf;
+            myProf.id = QStringLiteral("my-dc");
+            myProf.name = QStringLiteral("My DC");
+            myProf.driver = DatabaseKind::MySQL;
+            myProf.database = QStringLiteral("shop");
+            QVector<ConnectionProfile> dcProfiles{sProf, dProf, myProf};
+            auto dcAuth = [&](const QString &id) -> std::optional<ConnectionProfile> {
+                for (const auto &p : dcProfiles) {
+                    if (p.id == id) return p;
+                }
+                return std::nullopt;
+            };
+            auto dcNs = [](const QString &id) -> QVector<CatalogNode> {
+                if (id == QLatin1String("my-dc"))
+                    return {CatalogNode{QStringLiteral("database"), QStringLiteral("shop"), QStringLiteral("shop"), {}, {}}};
+                return {CatalogNode{QStringLiteral("schema"), QStringLiteral("main"), {}, QStringLiteral("main"), {}}};
+            };
+
+            DataComparePane dcPane(&dcProfiles, dcAuth, dcNs);
+            dcPane.setTargetSelection(QStringLiteral("my-dc"), QStringLiteral("shop"));
+            auto *dstSchema = dcPane.findChild<QComboBox *>(QStringLiteral("dataTargetSchema"));
+            QVERIFY(dstSchema && dstSchema->isEditable() && !dstSchema->isEnabled());
+
+            dcPane.setSourceSelection(QStringLiteral("s-ui"), {}, QStringLiteral("main"));
+            dcPane.setTargetSelection(QStringLiteral("d-ui"), {}, QStringLiteral("main"));
+            auto *wholeBtn = dcPane.findChild<QToolButton *>(QStringLiteral("dataCompareModeScope"));
+            auto *startBtn = dcPane.findChild<QToolButton *>(QStringLiteral("startDataCompare"));
+            auto *summaryTbl = dcPane.findChild<QTableView *>(QStringLiteral("dataCompareSchemaSummaryTable"));
+            auto *genBtn = dcPane.findChild<QToolButton *>(QStringLiteral("generateSyncSql"));
+            auto *sqlPreview = dcPane.findChild<QPlainTextEdit *>(QStringLiteral("dataSyncSqlPreview"));
+            auto *rbPreview = dcPane.findChild<QPlainTextEdit *>(QStringLiteral("dataRollbackSqlPreview"));
+            QVERIFY(wholeBtn && startBtn && summaryTbl && genBtn && sqlPreview && rbPreview);
+            wholeBtn->click();
+            startBtn->click();
+            QTRY_VERIFY(summaryTbl->model() && summaryTbl->model()->rowCount() == 2);
+            QTRY_VERIFY(genBtn->isEnabled());
+            genBtn->click();
+            QVERIFY(sqlPreview->toPlainText().contains(QStringLiteral("INSERT INTO")));
+            QVERIFY(sqlPreview->toPlainText().contains(QStringLiteral("users")));
+            QVERIFY(rbPreview->toPlainText().contains(QStringLiteral("DELETE FROM")));
         }
 
         // DataGeneratorPane snapshot capture

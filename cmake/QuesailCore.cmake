@@ -393,6 +393,7 @@ set(quesail_core_sources
     src/core/column_lineage.cpp
     src/core/comm_tools.cpp
     src/core/data_compare.cpp
+    src/core/schema_data_compare.cpp
     src/core/database_clone.cpp
     src/core/database_clone_extended_meta.cpp
     src/core/database_clone_cql.cpp
