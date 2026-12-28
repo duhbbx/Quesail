@@ -17,7 +17,7 @@ struct SearchIndexChange {
 
 struct SearchHttpRequest {
     QByteArray method, path, contentType, body;
-    QString target;
+    QString target, expectedUuid;
     bool writes = false;
     bool refreshesCatalog = false;
 };
@@ -25,6 +25,7 @@ struct SearchHttpRequest {
 QByteArray searchServiceAuthorization(const QString& user, const QString& password);
 bool isSearchIndexChange(const QString& operation);
 bool isSearchCatalogChange(const QString& operation);
+bool isSearchManagementOperation(const QString& operation);
 SearchIndexChange searchIndexChange(DatabaseKind, bool readOnly, const QJsonObject&);
 SearchHttpRequest searchManagementRequest(DatabaseKind, bool readOnly, const QJsonObject&);
 QString searchIndexUuid(const QString& name, const QJsonObject& settings);

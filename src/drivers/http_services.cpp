@@ -2019,6 +2019,8 @@ class HttpServiceDatabase final : public Database {
     void searchManagementOperation(const QJsonObject &command, native::Collector &out, const Cancellation &cancel) {
         const auto operation = command.value("operation").toString();
         const auto request = searchManagementRequest(info_.kind, profile_.readOnly, command);
+        if (!request.expectedUuid.isEmpty() && searchIndexUuid(request.target, readJson('/' + QUrl::toPercentEncoding(request.target) + "/_settings/index.uuid?flat_settings=true", cancel, {}, searchRequestTimeoutMs()).object()) != request.expectedUuid)
+            fail("索引身份已变化，请刷新目录后重新选择。");
         if (request.writes) out.result.executionUnknown = true;
         QElapsedTimer elapsed;
         elapsed.start();
@@ -2206,6 +2208,13 @@ class HttpServiceDatabase final : public Database {
             return;
         }
 
+        if (operation == "clearIndex") {
+            const auto obj = doc.object();
+            out.result.columns = QStringList{"索引", "已删除文档", "总计", "耗时(ms)", "失败数", "详情"};
+            out.result.columnTypes = QStringList{"TEXT", "INT", "INT", "INT", "INT", "JSON"};
+            out.add({request.target, obj.value("deleted").toInt(), obj.value("total").toInt(), obj.value("took").toInt(), int(obj.value("failures").toArray().size()), documentText(out, obj)});
+            return;
+        }
         const auto obj = doc.object();
         out.result.columns = QStringList{"目标", "结果", "详情"};
         out.result.columnTypes = QStringList{"TEXT", "TEXT", "JSON"};
@@ -2234,17 +2243,7 @@ class HttpServiceDatabase final : public Database {
             }
             return;
         }
-        if (operation == "clusterHealth" || operation == "clusterStats" || operation == "nodes" ||
-            operation == "shards" || operation == "indexSettings" || operation == "indexStats" ||
-            operation == "indexTemplates" || operation == "openIndex" || operation == "closeIndex" ||
-            operation == "refreshIndex" || operation == "flushIndex" || operation == "forcemergeIndex" ||
-            operation == "reindex" || operation == "updateAliases" || operation == "putIndexTemplate" ||
-            operation == "deleteIndexTemplate" || operation == "getDocument" || operation == "indexDocument" ||
-            operation == "updateDocument" || operation == "deleteDocument" || operation == "bulk" ||
-            operation == "rest") {
-            searchManagementOperation(command, out, cancel);
-            return;
-        }
+        if (isSearchManagementOperation(operation)) { searchManagementOperation(command, out, cancel); return; }
 
         const auto name = command.value("index").toString();
         static const QRegularExpression indexName(R"(^[\p{L}\p{N}_.-]{1,255}$)");

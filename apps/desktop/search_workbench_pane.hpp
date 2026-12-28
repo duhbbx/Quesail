@@ -51,6 +51,7 @@ public:
     void restoreView(const QJsonObject &state);
     void openSection(const QString &section, const QString &indexName = {});
     void openRestRequest(const QString &method, const QString &path, const QString &bodyText);
+    void refreshIndices();
     void disconnect();
 
 signals:
@@ -140,6 +141,7 @@ private:
     void editSelectedIndexSettings();
     void editSelectedIndexMapping();
     void runIndexLifecycle(const QString &operation, const QJsonObject &extra = {});
+    void clearSelectedIndex();
     void deleteSelectedIndex();
     void runReindex();
     void showIndicesContextMenu(const QPoint &pos);
@@ -221,6 +223,7 @@ private:
     quesail::ui::Button *forcemergeIndexBtn_ = nullptr;
     quesail::ui::Button *editSettingsBtn_ = nullptr;
     quesail::ui::Button *editMappingBtn_ = nullptr;
+    quesail::ui::Button *clearIndexBtn_ = nullptr;
     quesail::ui::Button *deleteIndexBtn_ = nullptr;
     QTableWidget *indicesTable_ = nullptr;
     QTabWidget *indexInspectorTabs_ = nullptr;

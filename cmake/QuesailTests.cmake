@@ -67,6 +67,7 @@ quesail_add_core_test(quesail-schema-payload-codec-tests quesail-schema-payload-
 quesail_add_core_test(quesail-local-wire-proxy-tests quesail-local-wire-proxy SOURCES tests/local_wire_proxy_test.cpp)
 quesail_add_core_test(quesail-local-kv-reader-tests quesail-local-kv-reader SOURCES tests/local_kv_reader_test.cpp)
 quesail_add_desktop_test(quesail-redis-flush-action-tests quesail-redis-flush-action SOURCES tests/redis_flush_action_test.cpp PCH)
+quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
 quesail_add_core_test(quesail-third-party-import-tests quesail-third-party-import SOURCES tests/third_party_import_test.cpp)

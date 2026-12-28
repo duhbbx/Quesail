@@ -429,6 +429,9 @@ set(quesail_desktop_library_sources
     apps/desktop/result_grid.cpp
     apps/desktop/result_header.cpp
     apps/desktop/search_dialogs.cpp
+    apps/desktop/search_index_mapping_builder.cpp
+    apps/desktop/search_tree_actions.cpp
+    apps/desktop/search_workbench_indices.cpp
     apps/desktop/search_workbench_pane.cpp
     apps/desktop/source_controller.cpp
     apps/desktop/source_pane.cpp

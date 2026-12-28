@@ -549,7 +549,7 @@ void CompletionTask::runGuardedInner() {
             {"shards", "keyword", "查看分片分布"}, {"indexSettings", "keyword", "查看索引设置"},
             {"indexStats", "keyword", "查看索引统计"}, {"indexTemplates", "keyword", "列出索引模板"},
             {"createIndex", "keyword", "新建索引"}, {"updateIndexSettings", "keyword", "更新索引设置"},
-            {"updateIndexMapping", "keyword", "更新字段映射"}, {"deleteIndex", "keyword", "删除索引"},
+            {"updateIndexMapping", "keyword", "更新字段映射"}, {"deleteIndex", "keyword", "删除索引"}, {"clearIndex", "keyword", "清空索引数据"},
             {"openIndex", "keyword", "打开索引"}, {"closeIndex", "keyword", "关闭索引"},
             {"refreshIndex", "keyword", "刷新索引"}, {"flushIndex", "keyword", "Flush 索引"},
             {"forcemergeIndex", "keyword", "Forcemerge 段合并"}, {"reindex", "keyword", "数据迁移 Reindex"},

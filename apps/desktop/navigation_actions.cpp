@@ -29,6 +29,8 @@
 #include "data_pane.hpp"
 #include "redis_browser_pane.hpp"
 #include "redis_flush_action.hpp"
+#include "search_tree_actions.hpp"
+#include "search_workbench_pane.hpp"
 #include "redis_tools_dialog.hpp"
 #include "components.hpp"
 #include "message_dialog.hpp"
@@ -1060,6 +1062,15 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::ManageSearchIndex: {
+      if (quesail::isSearchService(driver)) {
+        quesail::ui::SearchTreeActionCallbacks cbs{
+          [this, id] { return connectionController_->authenticatedProfile(id); },
+          [this, id](const QString &draft) { newQuery(draft, id, {}); },
+          [this, id] { navigation_->queueRefresh(id); for (int i = 0; i < tabs_->count(); ++i) if (auto *p = dynamic_cast<SearchWorkbenchPane *>(tabs_->widget(i)); p && p->profileId == id) p->refreshIndices(); },
+          [this](const QString &msg) { statusBar()->showMessage(msg, 5000); }};
+        quesail::ui::appendSearchIndexTreeActions(menu, this, driver, node, idle && !readOnly, cbs);
+        break;
+      }
       const bool solr=driver==quesail::DatabaseKind::Solr;
       const bool meili=driver==quesail::DatabaseKind::Meilisearch;
       const bool cloud=solr && node.detail=="solrcloud";
@@ -1074,25 +1085,13 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         });
         if (needsIdentity) entry->setEnabled(!node.key.isEmpty() && !node.object.startsWith('.'));
       };
-      QJsonObject initial{{"settings",QJsonObject{{"number_of_shards",1}}},
-                          {"mappings",QJsonObject{{"properties",QJsonObject{}}}}};
-      if (solr) initial=cloud ? QJsonObject{{"configSet","_default"},{"numShards",1},{"replicationFactor",1}}
-                              : QJsonObject{{"configSet",""}};
-      if (meili) initial=QJsonObject{{"primaryKey","id"}};
+      QJsonObject initial = solr ? (cloud ? QJsonObject{{"configSet","_default"},{"numShards",1},{"replicationFactor",1}} : QJsonObject{{"configSet",""}}) : QJsonObject{{"primaryKey","id"}};
       draft(Icon::Add,quesail::trText(QStringLiteral("新建%1")).arg(objectLabel),{{"operation","createIndex"},{"index",""},{"body",initial}},false);
       if (kind=="searchIndex") {
-        auto settings=solr ? (cloud ? QJsonObject{{"readOnly",false}} : QJsonObject{{"name",""}})
-                           : QJsonObject{{"index",QJsonObject{{"refresh_interval","1s"}}}};
-        if (meili) settings=QJsonObject{};
-        draft(Icon::Settings,solr && !cloud ? quesail::trText(QStringLiteral("重命名核心")) : quesail::trText(QStringLiteral("编辑%1设置")).arg(objectLabel),
-              {{"operation","updateIndexSettings"},{"index",node.object},{"uuid",node.key},{"body",settings}},true);
-        if (!solr) {
-          const auto definition=meili ? QJsonObject{} : QJsonObject{{"properties",QJsonObject{}}};
-          draft(Icon::Edit,meili ? "编辑索引 UID 或主键" : "更新字段映射",
-                {{"operation","updateIndexMapping"},{"index",node.object},{"uuid",node.key},{"body",definition}},true);
-        }
-        draft(Icon::Remove,quesail::trText(QStringLiteral("删除%1")).arg(objectLabel),{{"operation","deleteIndex"},{"index",node.object},
-            {"uuid",node.key},{"confirm",""}},true);
+        auto settings = solr ? (cloud ? QJsonObject{{"readOnly",false}} : QJsonObject{{"name",""}}) : QJsonObject{};
+        draft(Icon::Settings,solr && !cloud ? quesail::trText(QStringLiteral("重命名核心")) : quesail::trText(QStringLiteral("编辑%1设置")).arg(objectLabel),{{"operation","updateIndexSettings"},{"index",node.object},{"uuid",node.key},{"body",settings}},true);
+        if (!solr) draft(Icon::Edit, "编辑索引 UID 或主键", {{"operation","updateIndexMapping"},{"index",node.object},{"uuid",node.key},{"body",QJsonObject{}}}, true);
+        draft(Icon::Remove,quesail::trText(QStringLiteral("删除%1")).arg(objectLabel),{{"operation","deleteIndex"},{"index",node.object},{"uuid",node.key},{"confirm",""}},true);
       }
       if (meili) draft(Icon::Refresh,"查看异步任务",{{"operation","task"},{"taskUid",QJsonValue::Null}},false);
       break;

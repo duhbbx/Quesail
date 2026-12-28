@@ -79,6 +79,17 @@ bool isSearchCatalogChange(const QString& operation) {
            operation == "deleteIndexTemplate" || operation == "reindex";
 }
 
+bool isSearchManagementOperation(const QString& operation) {
+    return operation == "clusterHealth" || operation == "clusterStats" || operation == "nodes" ||
+           operation == "shards" || operation == "indexSettings" || operation == "indexStats" ||
+           operation == "indexTemplates" || operation == "openIndex" || operation == "closeIndex" ||
+           operation == "refreshIndex" || operation == "flushIndex" || operation == "forcemergeIndex" ||
+           operation == "clearIndex" || operation == "reindex" || operation == "updateAliases" ||
+           operation == "putIndexTemplate" || operation == "deleteIndexTemplate" ||
+           operation == "getDocument" || operation == "indexDocument" || operation == "updateDocument" ||
+           operation == "deleteDocument" || operation == "bulk" || operation == "rest";
+}
+
 SearchIndexChange searchIndexChange(DatabaseKind driver, bool readOnly, const QJsonObject& command) {
     if (!isSearchService(driver) || readOnly) fail("请选择可管理索引的可写连接。");
     const auto operation = command.value("operation").toString();
@@ -251,6 +262,23 @@ SearchHttpRequest searchManagementRequest(DatabaseKind driver, bool readOnly, co
             const int maxSegments = qBound(1, command.value("maxSegments").toInt(1), 100);
             request.path = '/' + encoded + "/_forcemerge?max_num_segments=" + QByteArray::number(maxSegments);
         }
+        return request;
+    }
+
+    if (operation == "clearIndex") {
+        const auto index = command.value("index").toString();
+        if (!concreteIndex(index)) fail("请输入具体的用户索引名称，最长 255 字节。");
+        const auto uuid = command.value("uuid").toString();
+        if (!validUuid(uuid)) fail("请刷新目录并选择具有 UUID 的索引。");
+        if (command.value("confirm").toString() != index)
+            fail("请在 confirm 中输入完整索引名称确认清空。");
+        request.method = "POST";
+        request.path = '/' + QUrl::toPercentEncoding(index) + "/_delete_by_query?conflicts=proceed&refresh=true";
+        request.contentType = "application/json";
+        request.body = R"({"query":{"match_all":{}}})";
+        request.target = index;
+        request.expectedUuid = uuid;
+        request.writes = true;
         return request;
     }
 

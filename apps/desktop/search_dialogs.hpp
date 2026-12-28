@@ -24,6 +24,7 @@ std::optional<QJsonObject> promptSearchTemplate(QWidget *parent, const QString &
 std::optional<QJsonObject> promptSearchReindex(QWidget *parent, const QStringList &indices,
                                              const QString &initialSource = {});
 bool confirmSearchTargetName(QWidget *parent, const QString &title,
-                             const QString &description, const QString &targetName);
+                             const QString &description, const QString &targetName,
+                             const QString &confirmButtonText = QStringLiteral("确认删除"));
 
 } // namespace quesail::searchui
