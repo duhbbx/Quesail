@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QMetaObject>
 #include <QProgressBar>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -94,6 +95,10 @@ void RenameNamespaceDialog::setCancelHandler(std::function<void()> handler) {
     cancelHandler_ = std::move(handler);
 }
 
+void RenameNamespaceDialog::setOpenSqlInEditorHandler(std::function<void(const QString &)> handler) {
+    openSqlInEditorHandler_ = std::move(handler);
+}
+
 void RenameNamespaceDialog::buildUi() {
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(16, 14, 16, 14);
@@ -141,6 +146,9 @@ void RenameNamespaceDialog::buildUi() {
     form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
 
+    auto *newNameRow = new QHBoxLayout();
+    newNameRow->setContentsMargins(0, 0, 0, 0);
+    newNameRow->setSpacing(6);
     newNameInput_ = new TextInput(configPage);
     newNameInput_->setObjectName(QStringLiteral("renameNamespaceNewName"));
     newNameInput_->setText(oldName_);
@@ -149,7 +157,26 @@ void RenameNamespaceDialog::buildUi() {
                 (profile_.driver == DatabaseKind::SQLite || profile_.driver == DatabaseKind::DuckDb)
             ? trText("输入新的绝对文件路径")
             : trText("输入新的名称"));
-    form->addRow(trText("新名称"), newNameInput_);
+    newNameRow->addWidget(newNameInput_, 1);
+    browsePathBtn_ = new PushButton(trText("浏览"), configPage);
+    browsePathBtn_->setObjectName(QStringLiteral("renameBrowsePathBtn"));
+    newNameRow->addWidget(browsePathBtn_);
+    form->addRow(trText("新名称"), newNameRow);
+
+    oracleUserRow_ = new QWidget(configPage);
+    auto *oracleLay = new QHBoxLayout(oracleUserRow_);
+    oracleLay->setContentsMargins(0, 0, 0, 0);
+    oracleLay->setSpacing(6);
+    targetPasswordInput_ = new TextInput(oracleUserRow_);
+    targetPasswordInput_->setObjectName(QStringLiteral("renameTargetPassword"));
+    targetPasswordInput_->setEchoMode(QLineEdit::Password);
+    targetPasswordInput_->setPlaceholderText(trText("新用户密码（选填，留空则假设目标用户已存在）"));
+    oracleLay->addWidget(targetPasswordInput_, 1);
+    targetTablespaceInput_ = new TextInput(oracleUserRow_);
+    targetTablespaceInput_->setObjectName(QStringLiteral("renameTargetTablespace"));
+    targetTablespaceInput_->setPlaceholderText(trText("默认表空间（选填）"));
+    oracleLay->addWidget(targetTablespaceInput_, 1);
+    form->addRow(trText("目标用户配置"), oracleUserRow_);
 
     strategyRow_ = new QWidget(configPage);
     auto *strategyLay = new QVBoxLayout(strategyRow_);
@@ -162,6 +189,18 @@ void RenameNamespaceDialog::buildUi() {
     strategyDescLabel_->setWordWrap(true);
     strategyLay->addWidget(strategyDescLabel_);
     form->addRow(trText("执行策略"), strategyRow_);
+
+    lockWaitRow_ = new QWidget(configPage);
+    auto *lockLay = new QHBoxLayout(lockWaitRow_);
+    lockLay->setContentsMargins(0, 0, 0, 0);
+    lockWaitSpin_ = new QSpinBox(lockWaitRow_);
+    lockWaitSpin_->setObjectName(QStringLiteral("renameLockWaitTimeout"));
+    lockWaitSpin_->setRange(5, 300);
+    lockWaitSpin_->setValue(15);
+    lockWaitSpin_->setSuffix(QStringLiteral(" s"));
+    lockLay->addWidget(lockWaitSpin_);
+    lockLay->addStretch(1);
+    form->addRow(trText("锁等待超时"), lockWaitRow_);
     cfgLayout->addLayout(form);
 
     // Preflight banner
@@ -247,6 +286,9 @@ void RenameNamespaceDialog::buildUi() {
     auto *cfgBtns = new QHBoxLayout();
     recheckBtn_ = new PushButton(trText("重新预检"), configPage);
     cfgBtns->addWidget(recheckBtn_);
+    exportPlanBtn_ = new PushButton(trText("导出变更单"), configPage);
+    exportPlanBtn_->setObjectName(QStringLiteral("renameExportPlanBtn"));
+    cfgBtns->addWidget(exportPlanBtn_);
     cfgBtns->addStretch(1);
     cancelConfigBtn_ = new PushButton(trText("取消"), configPage);
     cfgBtns->addWidget(cancelConfigBtn_);
@@ -288,6 +330,14 @@ void RenameNamespaceDialog::buildUi() {
     execLayout->addWidget(reportTable_, 1);
 
     auto *execBtns = new QHBoxLayout();
+    copyRollbackBtn_ = new PushButton(trText("复制 SQL"), execPage);
+    copyRollbackBtn_->setObjectName(QStringLiteral("renameCopyRollbackBtn"));
+    copyRollbackBtn_->setEnabled(false);
+    execBtns->addWidget(copyRollbackBtn_);
+    openRollbackInEditorBtn_ = new PushButton(trText("在查询编辑器打开"), execPage);
+    openRollbackInEditorBtn_->setObjectName(QStringLiteral("renameOpenRollbackBtn"));
+    openRollbackInEditorBtn_->setEnabled(false);
+    execBtns->addWidget(openRollbackInEditorBtn_);
     exportRollbackBtn_ = new PushButton(trText("导出回滚或失败 SQL"), execPage);
     exportRollbackBtn_->setEnabled(false);
     execBtns->addWidget(exportRollbackBtn_);
@@ -304,7 +354,7 @@ void RenameNamespaceDialog::buildUi() {
     // Wire signals
     connect(newNameInput_, &QLineEdit::textChanged, this, [this] {
         updatePreviewSqlLocal();
-        updateActionAvailability();
+    updateActionAvailability();
         schedulePreflight();
     });
     connect(strategySelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
@@ -321,11 +371,12 @@ void RenameNamespaceDialog::buildUi() {
         });
     }
     connect(prodConfirmInput_, &QLineEdit::textChanged, this, [this] {
-        updateActionAvailability();
+    updateActionAvailability();
     });
     connect(recheckBtn_, &QPushButton::clicked, this, [this] {
         runPreflight();
     });
+    connect(exportPlanBtn_, &QPushButton::clicked, this, &RenameNamespaceDialog::onExportChangePlanClicked);
     connect(cancelConfigBtn_, &QPushButton::clicked, this, &QDialog::reject);
     connect(startBtn_, &QPushButton::clicked, this, &RenameNamespaceDialog::onStartClicked);
     connect(stopBtn_, &QPushButton::clicked, this, [this] {
@@ -333,6 +384,9 @@ void RenameNamespaceDialog::buildUi() {
             cancelHandler_();
         stopBtn_->setEnabled(false);
     });
+    connect(browsePathBtn_, &QPushButton::clicked, this, &RenameNamespaceDialog::onBrowseLocalFileClicked);
+    connect(copyRollbackBtn_, &QPushButton::clicked, this, &RenameNamespaceDialog::onCopyRollbackClicked);
+    connect(openRollbackInEditorBtn_, &QPushButton::clicked, this, &RenameNamespaceDialog::onOpenRollbackInEditorClicked);
     connect(exportRollbackBtn_, &QPushButton::clicked, this, &RenameNamespaceDialog::onExportRollbackClicked);
     connect(closeBtn_, &QPushButton::clicked, this, &QDialog::accept);
 }
@@ -369,6 +423,17 @@ void RenameNamespaceDialog::updateContextualOptions() {
     const bool isSqlServerDb = (nsKind_ == NamespaceKind::Database &&
                                 profile_.driver == DatabaseKind::SQLServer);
     const bool isMysqlDb = (nsKind_ == NamespaceKind::Database && isMySqlFamily(profile_.driver));
+    const bool isLocalFile = (st == NamespaceRenameStrategy::LocalFileRename);
+    const bool isOracleUserSchema = (nsKind_ == NamespaceKind::Schema &&
+                                     (usesOracleSql(profile_.driver) || profile_.driver == DatabaseKind::Dameng));
+    const bool isSqlServerSchema = (nsKind_ == NamespaceKind::Schema && profile_.driver == DatabaseKind::SQLServer);
+
+    if (browsePathBtn_)
+        browsePathBtn_->setVisible(isLocalFile);
+    if (oracleUserRow_)
+        oracleUserRow_->setVisible(isOracleUserSchema && st == NamespaceRenameStrategy::CloneVerifyDrop);
+    if (lockWaitRow_)
+        lockWaitRow_->setVisible(st == NamespaceRenameStrategy::MysqlFastMove);
 
     chkTerminateSessions_->setVisible(st == NamespaceRenameStrategy::NativeDdl && (isPgDb || isSqlServerDb));
     chkRewriteRefs_->setVisible(st == NamespaceRenameStrategy::MysqlFastMove ||
@@ -376,9 +441,10 @@ void RenameNamespaceDialog::updateContextualOptions() {
     chkStripDefiner_->setVisible(isMysqlDb &&
                                  (st == NamespaceRenameStrategy::MysqlFastMove ||
                                   st == NamespaceRenameStrategy::CloneVerifyDrop));
-    chkMigrateGrants_->setVisible(isMysqlDb &&
-                                  (st == NamespaceRenameStrategy::MysqlFastMove ||
-                                   st == NamespaceRenameStrategy::CloneVerifyDrop));
+    chkMigrateGrants_->setVisible((isMysqlDb &&
+                                   (st == NamespaceRenameStrategy::MysqlFastMove ||
+                                    st == NamespaceRenameStrategy::CloneVerifyDrop)) ||
+                                  (isSqlServerSchema && st == NamespaceRenameStrategy::SqlServerSchemaTransfer));
     chkDropOld_->setVisible(st == NamespaceRenameStrategy::MysqlFastMove ||
                             st == NamespaceRenameStrategy::SqlServerSchemaTransfer ||
                             st == NamespaceRenameStrategy::CloneVerifyDrop);
@@ -386,7 +452,7 @@ void RenameNamespaceDialog::updateContextualOptions() {
 
     previewTabs_->setTabVisible(1, st == NamespaceRenameStrategy::MysqlFastMove ||
                                        st == NamespaceRenameStrategy::SqlServerSchemaTransfer);
-    previewTabs_->setTabVisible(2, isMysqlDb);
+    previewTabs_->setTabVisible(2, isMysqlDb || isSqlServerSchema);
 }
 
 void RenameNamespaceDialog::updatePreviewSqlLocal() {
@@ -453,6 +519,12 @@ NamespaceRenameRequest RenameNamespaceDialog::renameRequest() const {
     req.migrateGrants = chkMigrateGrants_->isChecked();
     req.dropOldAfterVerify = chkDropOld_->isChecked();
     req.updateProfileReference = chkUpdateProfile_->isChecked();
+    if (lockWaitSpin_)
+        req.lockWaitTimeoutSeconds = lockWaitSpin_->value();
+    if (targetPasswordInput_ && oracleUserRow_ && !oracleUserRow_->isHidden())
+        req.targetUserPassword = targetPasswordInput_->text();
+    if (targetTablespaceInput_ && oracleUserRow_ && !oracleUserRow_->isHidden())
+        req.targetDefaultTablespace = targetTablespaceInput_->text().trimmed();
     return req;
 }
 
@@ -464,7 +536,7 @@ void RenameNamespaceDialog::schedulePreflight() {
         lastPreflightBlocked_ = false;
         preflightTitle_->setText(trText("请输入不同于原名称的新名称"));
         preflightDetail_->clear();
-        updateActionAvailability();
+    updateActionAvailability();
         return;
     }
     preflightDebounce_.start();
@@ -551,21 +623,44 @@ void RenameNamespaceDialog::applyPreflightResult(const NamespaceRenamePreflight 
 
     if (!result.rewrites.isEmpty()) {
         QStringList rwText;
-        for (const auto &rw : result.rewrites) {
-            rwText.push_back(trText("-- [%1] %2（重写 %3 处）\n%4")
-                                 .arg(rw.objectKind, rw.objectName)
-                                 .arg(rw.replacements)
-                                 .arg(rw.afterSql));
-        }
+        for (const auto &rw : result.rewrites)
+            rwText.push_back(formatNamespaceRewriteDiff(rw));
         rewritePreview_->setSourceSql(rwText.join(QStringLiteral("\n\n")));
+        previewTabs_->setTabVisible(1, true);
     } else {
         rewritePreview_->setSourceSql(trText("-- 未检测到需要重写的跨命名空间引用。"));
     }
 
-    if (!result.grantSqls.isEmpty())
-        grantPreview_->setSourceSql(result.grantSqls.join(QLatin1Char('\n')));
-    else
-        grantPreview_->setSourceSql(trText("-- 未检测到待迁移的库级授权。"));
+    QStringList grantSections;
+    if (!result.grantSqls.isEmpty()) {
+        grantSections.push_back(result.grantSqls.join(QLatin1Char('\n')));
+    } else {
+        grantSections.push_back(trText("-- 未检测到待迁移的库级授权。"));
+    }
+    if (!result.revokeSqls.isEmpty()) {
+        QStringList revLines;
+        revLines.push_back(trText("-- 可选：观察期结束后回收原库授权（默认注释不执行）"));
+        for (const QString &rv : result.revokeSqls)
+            revLines.push_back(QStringLiteral("-- ") + rv);
+        grantSections.push_back(revLines.join(QLatin1Char('\n')));
+    }
+    if (!result.crossDbFkRepairSqls.isEmpty()) {
+        grantSections.push_back(trText("-- 跨库外键修复参考 SQL") + QLatin1Char('\n') +
+                                result.crossDbFkRepairSqls.join(QLatin1Char('\n')));
+    }
+    if (!result.postRenameHints.isEmpty()) {
+        grantSections.push_back(result.postRenameHints.join(QStringLiteral("\n\n")));
+    }
+    grantPreview_->setSourceSql(grantSections.join(QStringLiteral("\n\n")));
+    if (!result.crossDbFkRepairSqls.isEmpty() || !result.postRenameHints.isEmpty())
+        previewTabs_->setTabVisible(2, true);
+
+    if (result.isDefaultUserSchema) {
+        chkDropOld_->setChecked(false);
+        chkDropOld_->setEnabled(false);
+    } else {
+        chkDropOld_->setEnabled(true);
+    }
 
     updateActionAvailability();
 }
@@ -605,7 +700,12 @@ void RenameNamespaceDialog::applyRenameReport(const NamespaceRenameReport &repor
     execStatusLabel_->setText(report.summary);
     stopBtn_->setEnabled(false);
     closeBtn_->setEnabled(true);
-    exportRollbackBtn_->setEnabled(!report.failedSqlExport.trimmed().isEmpty());
+    const bool hasExport = !report.failedSqlExport.trimmed().isEmpty();
+    exportRollbackBtn_->setEnabled(hasExport);
+    if (copyRollbackBtn_)
+        copyRollbackBtn_->setEnabled(hasExport);
+    if (openRollbackInEditorBtn_)
+        openRollbackInEditorBtn_->setEnabled(hasExport && bool(openSqlInEditorHandler_));
 
     reportTable_->setRowCount(int(report.steps.size()));
     const auto &c = activeThemeSpec().colors;
@@ -628,6 +728,54 @@ void RenameNamespaceDialog::resetToConfigPage() {
     executionRunning_ = false;
     stack_->setCurrentIndex(0);
     updateActionAvailability();
+}
+
+void RenameNamespaceDialog::showRestoredReport(const NamespaceRenameReport &report) {
+    stack_->setCurrentIndex(1);
+    applyRenameReport(report);
+}
+
+void RenameNamespaceDialog::onCopyRollbackClicked() {
+    if (lastReport_.failedSqlExport.trimmed().isEmpty())
+        return;
+    QApplication::clipboard()->setText(lastReport_.failedSqlExport);
+    execStatusLabel_->setText(trText("已复制回滚或失败 SQL 至剪贴板。"));
+}
+
+void RenameNamespaceDialog::onOpenRollbackInEditorClicked() {
+    if (lastReport_.failedSqlExport.trimmed().isEmpty() || !openSqlInEditorHandler_)
+        return;
+    openSqlInEditorHandler_(lastReport_.failedSqlExport);
+}
+
+void RenameNamespaceDialog::onBrowseLocalFileClicked() {
+    const QString filter = (profile_.driver == DatabaseKind::DuckDb)
+        ? trText("DuckDB 数据库 (*.duckdb *.db);;所有文件 (*)")
+        : trText("SQLite 数据库 (*.db *.sqlite *.sqlite3);;所有文件 (*)");
+    const QString path = QFileDialog::getSaveFileName(
+        this, trText("选择新的数据库文件路径"), newNameInput_->text().trimmed(), filter,
+        nullptr, QFileDialog::DontConfirmOverwrite);
+    if (!path.isEmpty())
+        newNameInput_->setText(path);
+}
+
+void RenameNamespaceDialog::onExportChangePlanClicked() {
+    const auto req = renameRequest();
+    if (req.newName.isEmpty() || req.newName == req.oldName)
+        return;
+    const QString planSql = buildNamespaceRenameChangePlanSql(req, lastPreflight_);
+    const QString suggested = QStringLiteral("rename-plan-%1-to-%2.sql").arg(oldName_, req.newName);
+    const QString path = QFileDialog::getSaveFileName(
+        this, trText("导出变更单"), suggested, trText("SQL 文件 (*.sql);;所有文件 (*)"));
+    if (path.isEmpty())
+        return;
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
+        MessageDialog::warning(this, trText("导出失败"), file.errorString());
+        return;
+    }
+    QTextStream out(&file);
+    out << planSql;
 }
 
 void RenameNamespaceDialog::onExportRollbackClicked() {
@@ -673,6 +821,47 @@ void RenameNamespaceDialog::changeEvent(QEvent *event) {
     QDialog::changeEvent(event);
     if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)
         applyThemeColors();
+}
+
+bool migrateTableSettingsNamespaceKeys(QJsonObject &tableSettings,
+                                       const QString &profileId,
+                                       NamespaceKind kind,
+                                       const QString &oldName,
+                                       const QString &newName) {
+    if (profileId.isEmpty() || oldName.isEmpty() || newName.isEmpty() || oldName == newName)
+        return false;
+    const QString prefix = profileId + QChar(0x1f);
+    QVector<QPair<QString, QString>> renames;
+    for (auto it = tableSettings.constBegin(); it != tableSettings.constEnd(); ++it) {
+        const QString key = it.key();
+        if (!key.startsWith(prefix))
+            continue;
+        const QStringList parts = key.split(QChar(0x1f));
+        if (parts.size() != 3)
+            continue;
+        QString db = parts[1];
+        QString schema = parts[2];
+        bool changed = false;
+        if (kind == NamespaceKind::Database && db.compare(oldName, Qt::CaseInsensitive) == 0) {
+            db = newName;
+            changed = true;
+        } else if (kind == NamespaceKind::Schema && schema.compare(oldName, Qt::CaseInsensitive) == 0) {
+            schema = newName;
+            changed = true;
+        }
+        if (changed) {
+            const QString newKey = parts[0] + QChar(0x1f) + db + QChar(0x1f) + schema;
+            renames.push_back({key, newKey});
+        }
+    }
+    if (renames.isEmpty())
+        return false;
+    for (const auto &pair : renames) {
+        if (!tableSettings.contains(pair.second))
+            tableSettings.insert(pair.second, tableSettings.value(pair.first));
+        tableSettings.remove(pair.first);
+    }
+    return true;
 }
 
 } // namespace quesail::ui

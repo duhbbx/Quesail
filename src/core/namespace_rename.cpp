@@ -12,7 +12,9 @@
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QSet>
+#include <QThread>
 #include <algorithm>
+#include <sqlite3.h>
 #include <stdexcept>
 
 namespace quesail::ns_rename_internal {
@@ -78,6 +80,12 @@ QString escapeLiteral(const QString &raw) {
     QString esc = raw;
     esc.replace(QStringLiteral("'"), QStringLiteral("''"));
     return QLatin1Char('\'') + esc + QLatin1Char('\'');
+}
+
+QString redactSecret(QString text, const QString &secret) {
+    if (!secret.isEmpty())
+        text.replace(secret, QStringLiteral("[redacted]"));
+    return text;
 }
 
 QString stripDefinerClause(const QString &ddl) {
@@ -273,8 +281,6 @@ void finalizeRenameReport(NamespaceRenameReport &report,
     }
 }
 
-namespace {
-
 bool isProtectedDbName(DatabaseKind kind, const QString &lower) {
     if (isMySqlFamily(kind) || isAnalyticalMySql(kind)) {
         return QStringList{
@@ -357,6 +363,8 @@ bool isProtectedSchemaName(DatabaseKind kind, const QString &name) {
     return false;
 }
 
+namespace {
+
 void reportTaskProgress(const TaskContext &task,
                         const QString &phase,
                         int done,
@@ -432,6 +440,8 @@ NamespaceRenameReport executeNativeDdlRename(const NamespaceRenameRequest &reque
 
     const bool isSqlServerDb = (request.profile.driver == DatabaseKind::SQLServer &&
                                 request.kind == NamespaceKind::Database);
+    const bool isPgDb = (isPgFamily(request.profile.driver) &&
+                         request.kind == NamespaceKind::Database);
     bool switchedSingleUser = false;
 
     for (int i = 0; i < int(preview.statements.size()); ++i) {
@@ -442,8 +452,32 @@ NamespaceRenameReport executeNativeDdlRename(const NamespaceRenameRequest &reque
         const QString stmt = preview.statements[i];
         reportTaskProgress(task, trText("执行原生 DDL"), i, int(preview.statements.size()),
                            25 + (i * 65) / std::max(1, int(preview.statements.size())));
-        const auto res = db->execute(stmt, renameMetaLimits(), task.cancel);
-        if (res.cancelled) {
+        auto res = db->execute(stmt, renameMetaLimits(), task.cancel);
+
+        // PG active-session retry backoff when terminateSessions is enabled.
+        if (isPgDb && request.terminateSessions && !res.error.isEmpty() && !res.cancelled &&
+            stmt.contains(QLatin1String("ALTER DATABASE"), Qt::CaseInsensitive)) {
+            const QString termSql = QStringLiteral(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                "WHERE datname = %1 AND pid <> pg_backend_pid();").arg(escapeLiteral(report.oldName));
+            for (int attempt = 0; attempt < 3; ++attempt) {
+                const QString lowerErr = res.error.toLower();
+                if (!lowerErr.contains(QLatin1String("55006")) &&
+                    !lowerErr.contains(QLatin1String("being accessed by other users")))
+                    break;
+                if (task.cancel && task.cancel->load()) {
+                    report.cancelled = true;
+                    break;
+                }
+                QThread::msleep(static_cast<unsigned long>(200 * (attempt + 1)));
+                db->execute(termSql, renameMetaLimits(), task.cancel);
+                res = db->execute(stmt, renameMetaLimits(), task.cancel);
+                if (res.error.isEmpty() || res.cancelled)
+                    break;
+            }
+        }
+
+        if (res.cancelled || report.cancelled) {
             report.cancelled = true;
             break;
         }
@@ -524,6 +558,51 @@ NamespaceRenameReport executeLocalFileRename(const NamespaceRenameRequest &reque
         return report;
     }
 
+    // Flush WAL before renaming local database files so no uncommitted frames are lost or locked.
+    if (request.profile.driver == DatabaseKind::SQLite) {
+        sqlite3 *raw = nullptr;
+        const QByteArray encoded = QFile::encodeName(report.oldName);
+        if (sqlite3_open_v2(encoded.constData(), &raw, SQLITE_OPEN_READWRITE, nullptr) == SQLITE_OK && raw) {
+            sqlite3_busy_timeout(raw, 1500);
+            int logFrames = 0;
+            int ckptFrames = 0;
+            const int rc = sqlite3_wal_checkpoint_v2(raw, "main", SQLITE_CHECKPOINT_TRUNCATE, &logFrames, &ckptFrames);
+            const QString errMsg = (rc != SQLITE_OK) ? QString::fromUtf8(sqlite3_errmsg(raw)) : QString();
+            sqlite3_close(raw);
+            if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
+                recordStep(report, trText("WAL 检查点"), report.oldName, false, false, 0,
+                           trText("文件被其他进程占用，无法完成 WAL 检查点刷盘：%1").arg(errMsg));
+                return report;
+            }
+            if (rc == SQLITE_OK) {
+                recordStep(report, trText("WAL 检查点"), report.oldName, true, false, ckptFrames,
+                           trText("已完成检查点刷盘"));
+            } else {
+                recordStep(report, trText("WAL 检查点"), report.oldName, true, true, 0,
+                           trText("检查点提示：%1").arg(errMsg));
+            }
+        } else if (raw) {
+            const QString errMsg = QString::fromUtf8(sqlite3_errmsg(raw));
+            sqlite3_close(raw);
+            recordStep(report, trText("WAL 检查点"), report.oldName, true, true, 0,
+                       trText("检查点提示：%1").arg(errMsg));
+        }
+    } else if (request.profile.driver == DatabaseKind::DuckDb) {
+        try {
+            auto duckDb = connectDatabase(request.profile);
+            const auto ckpt = duckDb->execute(QStringLiteral("CHECKPOINT;"), renameMetaLimits(), task.cancel);
+            if (ckpt.error.isEmpty()) {
+                recordStep(report, trText("检查点"), report.oldName, true, false, 0, trText("已完成检查点刷盘"));
+            } else {
+                recordStep(report, trText("检查点"), report.oldName, true, true, 0,
+                           trText("检查点提示：%1").arg(ckpt.error));
+            }
+        } catch (const std::exception &e) {
+            recordStep(report, trText("检查点"), report.oldName, true, true, 0,
+                       trText("检查点提示：%1").arg(QString::fromUtf8(e.what())));
+        }
+    }
+
     QVector<QPair<QString, QString>> moves;
     moves.push_back({report.oldName, report.newName});
     const QStringList suffixes = QStringList{
@@ -580,6 +659,30 @@ NamespaceRenameReport executeCloneVerifyDropRename(const NamespaceRenameRequest 
     report.newName = request.newName.trimmed();
 
     const bool isSchema = (request.kind == NamespaceKind::Schema);
+
+    // Optional Oracle / OceanBaseOracle / Dameng target user-schema creation before cloning.
+    if (isSchema && !request.targetUserPassword.isEmpty() &&
+        (usesOracleSql(request.profile.driver) || request.profile.driver == DatabaseKind::Dameng)) {
+        NamespaceDraft draft;
+        draft.kind = NamespaceKind::Schema;
+        draft.name = report.newName;
+        draft.password = request.targetUserPassword;
+        draft.defaultTablespace = request.targetDefaultTablespace;
+        draft.grantSession = true;
+        const auto createRes = createNamespace(request.profile, draft, task.cancel);
+        if (createRes.cancelled) {
+            report.cancelled = true;
+            return report;
+        }
+        if (!createRes.applied) {
+            recordStep(report, trText("创建目标用户"), report.newName, false, false, 0,
+                       redactSecret(createRes.error, request.targetUserPassword));
+            return report;
+        }
+        recordStep(report, trText("创建目标用户"), report.newName, true, false, 0,
+                   trText("已创建目标用户 / Schema"));
+    }
+
     DatabaseCloneRequest cloneReq;
     cloneReq.source = request.profile;
     cloneReq.target = request.profile;
@@ -650,30 +753,169 @@ NamespaceRenameReport executeCloneVerifyDropRename(const NamespaceRenameRequest 
                 isSchema,
                 task.cancel,
                 nullptr);
+            const auto targetTables = listCloneableSourceTables(
+                request.profile,
+                isSchema ? request.profile.database : report.newName,
+                isSchema ? report.newName : QString(),
+                isSchema,
+                task.cancel,
+                nullptr);
+            if (!tables.isEmpty() && !targetTables.isEmpty()) {
+                QSet<QString> targetSet;
+                for (const QString &t : targetTables)
+                    targetSet.insert(t.toLower());
+                QStringList missing;
+                for (const QString &t : tables) {
+                    if (!targetSet.contains(t.toLower()))
+                        missing.push_back(t);
+                }
+                if (!missing.isEmpty() || targetTables.size() != tables.size()) {
+                    verifyOk = false;
+                    recordStep(report, trText("表数量校验"), report.newName, false, false,
+                               int(targetTables.size()),
+                               trText("源表 %1 张与目标表 %2 张不一致，已阻止删除原命名空间。")
+                                   .arg(tables.size())
+                                   .arg(targetTables.size()));
+                } else {
+                    recordStep(report, trText("表数量校验"), report.newName, true, false,
+                               int(targetTables.size()),
+                               trText("表数量一致（%1 张）").arg(targetTables.size()));
+                }
+            }
             if (!tables.isEmpty()) {
                 auto srcDb = connectDatabase(srcProfile);
                 auto dstDb = connectDatabase(dstProfile);
-                for (const QString &tbl : tables) {
+                const DatabaseKind k = request.profile.driver;
+                auto findSinglePkColumn = [&](Database &conn, const QString &scope, const QString &tbl) -> QString {
+                    QString q;
+                    if (isMySqlFamily(k)) {
+                        q = QStringLiteral("SELECT COLUMN_NAME FROM information_schema.KEY_COLUMN_USAGE "
+                                           "WHERE TABLE_SCHEMA = %1 AND TABLE_NAME = %2 AND CONSTRAINT_NAME = 'PRIMARY'")
+                                .arg(escapeLiteral(scope), escapeLiteral(tbl));
+                    } else if (isPgFamily(k) && isSchema) {
+                        q = QStringLiteral("SELECT a.attname FROM pg_index i "
+                                           "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
+                                           "JOIN pg_class c ON c.oid = i.indrelid "
+                                           "JOIN pg_namespace n ON n.oid = c.relnamespace "
+                                           "WHERE i.indisprimary AND n.nspname = %1 AND c.relname = %2")
+                                .arg(escapeLiteral(scope), escapeLiteral(tbl));
+                    } else if (k == DatabaseKind::SQLServer && isSchema) {
+                        q = QStringLiteral("SELECT c.name FROM sys.indexes i "
+                                           "JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id "
+                                           "JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id "
+                                           "JOIN sys.tables t ON i.object_id = t.object_id "
+                                           "JOIN sys.schemas s ON t.schema_id = s.schema_id "
+                                           "WHERE i.is_primary_key = 1 AND s.name = %1 AND t.name = %2")
+                                .arg(escapeLiteral(scope), escapeLiteral(tbl));
+                    } else {
+                        return {};
+                    }
+                    const auto r = conn.execute(q, {4, 4096, 1024}, task.cancel);
+                    if (r.error.isEmpty() && r.rows.size() == 1)
+                        return r.rows.front().value(0).toString();
+                    return {};
+                };
+
+                auto queryTableStats = [&](Database &conn, const QString &scope, const QString &tbl, const QString &pkCol) -> QStringList {
+                    const QString qual = scope.isEmpty()
+                        ? quoteIdent(tbl, k)
+                        : quoteIdent(scope, k) + QLatin1Char('.') + quoteIdent(tbl, k);
+                    if (!pkCol.isEmpty()) {
+                        const QString qPk = quoteIdent(pkCol, k);
+                        const auto r = conn.execute(
+                            QStringLiteral("SELECT COUNT(*), MIN(%1), MAX(%1) FROM %2").arg(qPk, qual),
+                            {2, 8192, 1024}, task.cancel);
+                        if (r.error.isEmpty() && !r.rows.isEmpty() && r.rows.front().size() >= 3) {
+                            return QStringList{
+                                r.rows.front().value(0).toString(),
+                                r.rows.front().value(1).toString(),
+                                r.rows.front().value(2).toString()
+                            };
+                        }
+                    }
+                    const qint64 cnt = queryTableRowCount(conn, k, scope, tbl, isSchema, task.cancel);
+                    return cnt >= 0 ? QStringList{QString::number(cnt)} : QStringList{};
+                };
+
+                const int totalTbls = int(tables.size());
+                for (int i = 0; i < totalTbls; ++i) {
                     if (task.cancel && task.cancel->load()) {
                         report.cancelled = true;
                         verifyOk = false;
                         break;
                     }
-                    const qint64 srcCnt = queryTableRowCount(
-                        *srcDb, request.profile.driver,
-                        isSchema ? report.oldName : QString(), tbl, isSchema, task.cancel);
-                    const qint64 dstCnt = queryTableRowCount(
-                        *dstDb, request.profile.driver,
-                        isSchema ? report.newName : QString(), tbl, isSchema, task.cancel);
-                    if (srcCnt >= 0 && dstCnt >= 0 && srcCnt != dstCnt) {
-                        verifyOk = false;
-                        recordStep(report, trText("行数校验"), tbl, false, false, dstCnt,
-                                   trText("源表 %1 行与目标表 %2 行不一致，已阻止删除原命名空间。")
-                                       .arg(srcCnt)
-                                       .arg(dstCnt));
-                    } else if (srcCnt >= 0 && dstCnt == srcCnt) {
-                        recordStep(report, trText("行数校验"), tbl, true, false, dstCnt,
-                                   trText("校验一致（%1 行）").arg(dstCnt));
+                    const QString &tbl = tables[i];
+                    reportTaskProgress(task, trText("校验数据表：%1 (%2/%3)").arg(tbl).arg(i + 1).arg(totalTbls),
+                                       i, totalTbls, 75 + (i * 20) / std::max(1, totalTbls));
+                    const QString srcScope = isSchema ? report.oldName : QString();
+                    const QString dstScope = isSchema ? report.newName : QString();
+                    const QString pkCol = findSinglePkColumn(*srcDb, report.oldName, tbl);
+                    const QStringList srcStats = queryTableStats(*srcDb, srcScope, tbl, pkCol);
+                    const QStringList dstStats = queryTableStats(*dstDb, dstScope, tbl, pkCol);
+                    if (!srcStats.isEmpty() && !dstStats.isEmpty() && srcStats.size() == dstStats.size()) {
+                        const qint64 dstCnt = dstStats[0].toLongLong();
+                        if (srcStats[0] != dstStats[0]) {
+                            verifyOk = false;
+                            recordStep(report, trText("行数校验"), tbl, false, false, dstCnt,
+                                       trText("源表 %1 行与目标表 %2 行不一致，已阻止删除原命名空间。")
+                                           .arg(srcStats[0], dstStats[0]));
+                        } else if (srcStats.size() == 3 && (srcStats[1] != dstStats[1] || srcStats[2] != dstStats[2])) {
+                            verifyOk = false;
+                            recordStep(report, trText("主键边界校验"), tbl, false, false, dstCnt,
+                                       trText("行数相同但主键边界不一致（源 %1..%2 vs 目标 %3..%4）。")
+                                           .arg(srcStats[1], srcStats[2], dstStats[1], dstStats[2]));
+                        } else {
+                            recordStep(report, trText("行数校验"), tbl, true, false, dstCnt,
+                                       srcStats.size() == 3
+                                           ? trText("校验一致（%1 行，主键 %2..%3）").arg(dstStats[0], dstStats[1], dstStats[2])
+                                           : trText("校验一致（%1 行）").arg(dstCnt));
+                        }
+                    }
+                }
+
+                // View count parity check
+                QString viewCountSql;
+                if (isMySqlFamily(k))
+                    viewCountSql = QStringLiteral("SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = %1");
+                else if (isPgFamily(k) && isSchema)
+                    viewCountSql = QStringLiteral("SELECT COUNT(*) FROM information_schema.views WHERE table_schema = %1");
+                else if (k == DatabaseKind::SQLServer && isSchema)
+                    viewCountSql = QStringLiteral("SELECT COUNT(*) FROM sys.views v JOIN sys.schemas s ON v.schema_id = s.schema_id WHERE s.name = %1");
+                if (!viewCountSql.isEmpty()) {
+                    const auto sv = srcDb->execute(viewCountSql.arg(escapeLiteral(report.oldName)), {2, 4096, 512}, task.cancel);
+                    const auto dv = dstDb->execute(viewCountSql.arg(escapeLiteral(report.newName)), {2, 4096, 512}, task.cancel);
+                    if (sv.error.isEmpty() && dv.error.isEmpty() && !sv.rows.isEmpty() && !dv.rows.isEmpty()) {
+                        const int sc = sv.rows.front().value(0).toInt();
+                        const int dc = dv.rows.front().value(0).toInt();
+                        recordStep(report, trText("视图数量校验"), report.newName, sc == dc, sc != dc, dc,
+                                   sc == dc ? trText("视图数量一致（%1）").arg(dc)
+                                            : trText("源视图 %1 个与目标视图 %2 个不一致。").arg(sc).arg(dc));
+                    }
+                }
+
+                // PostgreSQL sequence last_value parity check
+                if (isPgFamily(k) && isSchema && !report.cancelled) {
+                    const auto seqRes = srcDb->execute(
+                        QStringLiteral("SELECT sequencename, last_value FROM pg_sequences WHERE schemaname = %1")
+                            .arg(escapeLiteral(report.oldName)), {256, 32768, 4096}, task.cancel);
+                    if (seqRes.error.isEmpty()) {
+                        for (const auto &row : seqRes.rows) {
+                            const QString seqName = row.value(0).toString();
+                            const QString srcVal = row.value(1).toString();
+                            const auto dSeq = dstDb->execute(
+                                QStringLiteral("SELECT last_value FROM pg_sequences WHERE schemaname = %1 AND sequencename = %2")
+                                    .arg(escapeLiteral(report.newName), escapeLiteral(seqName)), {2, 4096, 512}, task.cancel);
+                            if (dSeq.error.isEmpty() && !dSeq.rows.isEmpty()) {
+                                const QString dstVal = dSeq.rows.front().value(0).toString();
+                                if (srcVal != dstVal) {
+                                    recordStep(report, trText("序列校验"), seqName, true, true, 0,
+                                               trText("序列当前值不一致（源 %1 vs 目标 %2），建议切换前核对。").arg(srcVal, dstVal));
+                                } else {
+                                    recordStep(report, trText("序列校验"), seqName, true, false, dstVal.toLongLong(),
+                                               trText("序列值一致（%1）").arg(dstVal));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -711,22 +953,39 @@ NamespaceRenameReport executeCloneVerifyDropRename(const NamespaceRenameRequest 
                 recordStep(report, trText("清理原库"), report.oldName, true, true, 0, trText("无法删除原 SQLite 文件"));
             }
         } else {
-            QString expectedId;
-            if (isPgFamily(request.profile.driver) && !isSchema) {
+            bool blockDamengUserDrop = false;
+            if (request.profile.driver == DatabaseKind::Dameng && isSchema) {
                 try {
                     auto adminDb = connectDatabase(adminProfileForNamespace(request.profile, request.kind, report.oldName));
-                    expectedId = queryPgDatabaseOid(*adminDb, request.profile.driver, report.oldName, task.cancel);
+                    const auto ownerRes = adminDb->execute(
+                        QStringLiteral("SELECT USERNAME FROM SYS.ALL_USERS WHERE USERNAME = %1")
+                            .arg(escapeLiteral(report.oldName)), renameMetaLimits(), task.cancel);
+                    if (ownerRes.error.isEmpty() && !ownerRes.rows.isEmpty()) {
+                        blockDamengUserDrop = true;
+                        recordStep(report, trText("安全保护"), report.oldName, true, true, 0,
+                                   trText("该 Schema 与达梦用户同名，克隆后请勿勾选自动删除原 Schema。"));
+                    }
                 } catch (...) {
                 }
             }
-            const auto dropRes = dropNamespace(request.profile, request.kind, report.oldName, task.cancel, true, expectedId);
-            if (dropRes.applied) {
-                report.oldNamespaceDropped = true;
-                recordStep(report, trText("清理原命名空间"), report.oldName, true, false, 0,
-                           trText("已安全删除原命名空间"));
-            } else {
-                recordStep(report, trText("清理原命名空间"), report.oldName, true, true, 0,
-                           trText("新命名空间已就绪，但原命名空间删除未完成：%1").arg(dropRes.error));
+            if (!blockDamengUserDrop) {
+                QString expectedId;
+                if (isPgFamily(request.profile.driver) && !isSchema) {
+                    try {
+                        auto adminDb = connectDatabase(adminProfileForNamespace(request.profile, request.kind, report.oldName));
+                        expectedId = queryPgDatabaseOid(*adminDb, request.profile.driver, report.oldName, task.cancel);
+                    } catch (...) {
+                    }
+                }
+                const auto dropRes = dropNamespace(request.profile, request.kind, report.oldName, task.cancel, true, expectedId);
+                if (dropRes.applied) {
+                    report.oldNamespaceDropped = true;
+                    recordStep(report, trText("清理原命名空间"), report.oldName, true, false, 0,
+                               trText("已安全删除原命名空间"));
+                } else {
+                    recordStep(report, trText("清理原命名空间"), report.oldName, true, true, 0,
+                               trText("新命名空间已就绪，但原命名空间删除未完成：%1").arg(dropRes.error));
+                }
             }
         }
     }
@@ -923,271 +1182,6 @@ NamespaceRenameSqlPreview buildNativeNamespaceRenameSql(
     }
     preview.error = trText("当前数据库方言不支持原生数据库重命名 DDL。");
     return preview;
-}
-
-NamespaceRenamePreflight inspectNamespaceRenamePreflight(
-    const NamespaceRenameRequest &request,
-    const Cancellation &cancel) {
-    NamespaceRenamePreflight pre;
-    const DatabaseKind kind = request.profile.driver;
-    const QString oldName = request.oldName.trimmed();
-    const QString newName = request.newName.trimmed();
-
-    if (request.profile.readOnly) {
-        pre.blocked = true;
-        pre.isReadOnly = true;
-        pre.blockers.push_back(trText("只读连接不允许执行重命名操作。"));
-        return pre;
-    }
-
-    const auto strategies = supportedNamespaceRenameStrategies(kind, request.kind);
-    if (strategies.isEmpty()) {
-        pre.blocked = true;
-        pre.blockers.push_back(trText("当前数据库类型不支持该命名空间的重命名。"));
-        return pre;
-    }
-
-    const NamespaceRenameStrategy strategy =
-        strategies.contains(request.strategy) ? request.strategy : strategies.front();
-
-    if (isProtectedNamespaceForRename(kind, request.kind, oldName)) {
-        pre.blocked = true;
-        pre.isProtected = true;
-        pre.blockers.push_back(trText("系统内置或受保护命名空间（%1）不允许重命名。").arg(oldName));
-        return pre;
-    }
-
-    const QString validation = ns_rename_internal::validateTargetNamespaceName(kind, request.kind, oldName, newName);
-    if (!validation.isEmpty()) {
-        pre.blocked = true;
-        pre.blockers.push_back(validation);
-        return pre;
-    }
-
-    if (strategy == NamespaceRenameStrategy::LocalFileRename) {
-        if (!QFileInfo(oldName).isFile()) {
-            pre.blocked = true;
-            pre.blockers.push_back(trText("源数据库文件不存在：%1").arg(oldName));
-            return pre;
-        }
-        if (QFileInfo::exists(newName)) {
-            pre.blocked = true;
-            pre.targetExists = true;
-            pre.blockers.push_back(trText("目标文件已存在：%1").arg(newName));
-            return pre;
-        }
-        pre.canProceed = true;
-        pre.previewSqls.push_back(trText("-- 文件移动：%1 → %2").arg(oldName, newName));
-        return pre;
-    }
-
-    if (strategy == NamespaceRenameStrategy::NativeDdl) {
-        const auto nativePreview = buildNativeNamespaceRenameSql(
-            kind, request.kind, oldName, newName, request.terminateSessions);
-        if (!nativePreview.supported) {
-            pre.blocked = true;
-            pre.blockers.push_back(nativePreview.error);
-            return pre;
-        }
-        pre.previewSqls = nativePreview.statements;
-        if (!nativePreview.warning.isEmpty())
-            pre.warnings.push_back(nativePreview.warning);
-    }
-
-    try {
-        auto adminDb = connectDatabase(ns_rename_internal::adminProfileForNamespace(request.profile, request.kind, oldName));
-        const auto lim = ns_rename_internal::renameMetaLimits();
-        if (cancel && cancel->load()) {
-            pre.error = trText("预检已取消。");
-            return pre;
-        }
-
-        // Check active sessions & target existence on PG / MySQL / SQL Server
-        if (ns_rename_internal::isPgFamily(kind) && request.kind == NamespaceKind::Database) {
-            const auto sessRes = adminDb->execute(
-                QStringLiteral("SELECT COUNT(*) FROM pg_stat_activity WHERE datname = %1 AND pid <> pg_backend_pid()")
-                    .arg(ns_rename_internal::escapeLiteral(oldName)), lim, cancel);
-            if (sessRes.error.isEmpty() && !sessRes.rows.isEmpty())
-                pre.activeSessions = sessRes.rows.front().value(0).toInt();
-            const auto existsRes = adminDb->execute(
-                QStringLiteral("SELECT 1 FROM pg_database WHERE datname = %1")
-                    .arg(ns_rename_internal::escapeLiteral(newName)), lim, cancel);
-            if (existsRes.error.isEmpty() && !existsRes.rows.isEmpty()) {
-                pre.targetExists = true;
-                pre.blocked = true;
-                pre.blockers.push_back(trText("目标数据库已存在：%1").arg(newName));
-            }
-            if (pre.activeSessions > 0 && !request.terminateSessions) {
-                pre.warnings.push_back(trText("检测到 %1 个活跃会话，建议勾选强制断开会话。").arg(pre.activeSessions));
-            }
-        } else if (kind == DatabaseKind::Dameng && request.kind == NamespaceKind::Schema) {
-            const auto ownerRes = adminDb->execute(
-                QStringLiteral("SELECT USERNAME FROM SYS.ALL_USERS WHERE USERNAME = %1")
-                    .arg(ns_rename_internal::escapeLiteral(oldName)), lim, cancel);
-            if (ownerRes.error.isEmpty() && !ownerRes.rows.isEmpty()) {
-                pre.isDefaultUserSchema = true;
-                pre.warnings.push_back(trText("该 Schema 与达梦用户同名，克隆后请勿勾选自动删除原 Schema。"));
-            }
-        } else if (isMySqlFamily(kind) && request.kind == NamespaceKind::Database) {
-            const QString oldEsc = ns_rename_internal::escapeLiteral(oldName);
-            const QString newEsc = ns_rename_internal::escapeLiteral(newName);
-            const auto existsRes = adminDb->execute(
-                QStringLiteral("SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = %1").arg(newEsc),
-                lim, cancel);
-            if (existsRes.error.isEmpty() && !existsRes.rows.isEmpty()) {
-                pre.targetExists = true;
-                pre.blocked = true;
-                pre.blockers.push_back(trText("目标数据库已存在：%1").arg(newName));
-            }
-            const auto tblRes = adminDb->execute(
-                QStringLiteral("SELECT TABLE_TYPE, COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = %1 GROUP BY TABLE_TYPE").arg(oldEsc),
-                lim, cancel);
-            if (tblRes.error.isEmpty()) {
-                for (const auto &row : tblRes.rows) {
-                    const QString type = row.value(0).toString().toUpper();
-                    const int cnt = row.value(1).toInt();
-                    if (type.contains(QLatin1String("VIEW")))
-                        pre.viewCount += cnt;
-                    else
-                        pre.tableCount += cnt;
-                }
-            }
-            const auto routRes = adminDb->execute(
-                QStringLiteral("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = %1").arg(oldEsc),
-                lim, cancel);
-            if (routRes.error.isEmpty() && !routRes.rows.isEmpty())
-                pre.routineCount = routRes.rows.front().value(0).toInt();
-            const auto trgRes = adminDb->execute(
-                QStringLiteral("SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = %1").arg(oldEsc),
-                lim, cancel);
-            if (trgRes.error.isEmpty() && !trgRes.rows.isEmpty())
-                pre.triggerCount = trgRes.rows.front().value(0).toInt();
-            const auto evtRes = adminDb->execute(
-                QStringLiteral("SELECT COUNT(*) FROM information_schema.EVENTS WHERE EVENT_SCHEMA = %1").arg(oldEsc),
-                lim, cancel);
-            if (evtRes.error.isEmpty() && !evtRes.rows.isEmpty())
-                pre.eventCount = evtRes.rows.front().value(0).toInt();
-            const auto fkRes = adminDb->execute(
-                QStringLiteral("SELECT COUNT(*) FROM information_schema.REFERENTIAL_CONSTRAINTS "
-                               "WHERE (CONSTRAINT_SCHEMA = %1 AND UNIQUE_CONSTRAINT_SCHEMA <> %1) "
-                               "OR (UNIQUE_CONSTRAINT_SCHEMA = %1 AND CONSTRAINT_SCHEMA <> %1)").arg(oldEsc),
-                lim, cancel);
-            if (fkRes.error.isEmpty() && !fkRes.rows.isEmpty()) {
-                pre.crossDbFkCount = fkRes.rows.front().value(0).toInt();
-                if (pre.crossDbFkCount > 0) {
-                    pre.warnings.push_back(trText("检测到 %1 条跨库外键约束，RENAME TABLE 后请核验相关引用。")
-                                               .arg(pre.crossDbFkCount));
-                }
-            }
-
-            if (request.migrateGrants) {
-                pre.grantSqls = ns_rename_internal::collectMysqlDatabaseGrants(*adminDb, oldName, newName, cancel);
-            }
-
-            if (strategy == NamespaceRenameStrategy::MysqlFastMove) {
-                pre.previewSqls.push_back(
-                    QStringLiteral("CREATE DATABASE %1;").arg(ns_rename_internal::quoteIdent(newName, kind)));
-                pre.previewSqls.push_back(
-                    trText("-- 原子转移 %1 张表：RENAME TABLE %2.* TO %3.*;")
-                        .arg(pre.tableCount)
-                        .arg(ns_rename_internal::quoteIdent(oldName, kind),
-                             ns_rename_internal::quoteIdent(newName, kind)));
-                if (request.dropOldAfterVerify) {
-                    pre.previewSqls.push_back(
-                        QStringLiteral("DROP DATABASE %1;").arg(ns_rename_internal::quoteIdent(oldName, kind)));
-                }
-            }
-
-            if (request.rewriteReferences && pre.viewCount > 0) {
-                const auto vList = adminDb->execute(
-                    QStringLiteral("SELECT TABLE_NAME FROM information_schema.VIEWS WHERE TABLE_SCHEMA = %1 LIMIT 20").arg(oldEsc),
-                    lim, cancel);
-                if (vList.error.isEmpty()) {
-                    for (const auto &row : vList.rows) {
-                        const QString vName = row.value(0).toString();
-                        const auto ddlRes = adminDb->execute(
-                            QStringLiteral("SHOW CREATE VIEW %1.%2")
-                                .arg(ns_rename_internal::quoteIdent(oldName, kind),
-                                     ns_rename_internal::quoteIdent(vName, kind)), lim, cancel);
-                        if (ddlRes.error.isEmpty() && !ddlRes.rows.isEmpty()) {
-                            const QString before = ddlRes.rows.front().value(1).toString();
-                            int hits = 0;
-                            const QString after = rewriteNamespaceQualifierInSql(before, kind, oldName, newName, &hits);
-                            if (hits > 0) {
-                                NamespaceQualifierRewrite rw;
-                                rw.objectKind = QStringLiteral("VIEW");
-                                rw.objectName = vName;
-                                rw.replacements = hits;
-                                rw.beforeSql = before;
-                                rw.afterSql = after;
-                                pre.rewrites.push_back(rw);
-                            }
-                        }
-                    }
-                }
-            }
-        } else if (kind == DatabaseKind::SQLServer && request.kind == NamespaceKind::Schema) {
-            const auto existsRes = adminDb->execute(
-                QStringLiteral("SELECT 1 FROM sys.schemas WHERE name = %1")
-                    .arg(ns_rename_internal::escapeLiteral(newName)), lim, cancel);
-            if (existsRes.error.isEmpty() && !existsRes.rows.isEmpty()) {
-                pre.targetExists = true;
-                pre.blocked = true;
-                pre.blockers.push_back(trText("目标 Schema 已存在：%1").arg(newName));
-            }
-            const auto cntRes = adminDb->execute(
-                QStringLiteral("SELECT COUNT(*) FROM sys.objects o JOIN sys.schemas s ON o.schema_id = s.schema_id "
-                               "WHERE s.name = %1 AND o.type IN ('U','V','P','FN','IF','TF')")
-                    .arg(ns_rename_internal::escapeLiteral(oldName)), lim, cancel);
-            if (cntRes.error.isEmpty() && !cntRes.rows.isEmpty())
-                pre.tableCount = cntRes.rows.front().value(0).toInt();
-            pre.previewSqls.push_back(
-                QStringLiteral("CREATE SCHEMA %1;").arg(ns_rename_internal::quoteIdent(newName, kind)));
-            pre.previewSqls.push_back(
-                trText("-- 转移 %1 个对象：ALTER SCHEMA %2 TRANSFER %3.<object>;")
-                    .arg(pre.tableCount)
-                    .arg(ns_rename_internal::quoteIdent(newName, kind),
-                         ns_rename_internal::quoteIdent(oldName, kind)));
-        } else if (kind == DatabaseKind::SQLServer && request.kind == NamespaceKind::Database) {
-            const auto existsRes = adminDb->execute(
-                QStringLiteral("SELECT 1 FROM sys.databases WHERE name = %1")
-                    .arg(ns_rename_internal::escapeLiteral(newName)), lim, cancel);
-            if (existsRes.error.isEmpty() && !existsRes.rows.isEmpty()) {
-                pre.targetExists = true;
-                pre.blocked = true;
-                pre.blockers.push_back(trText("目标数据库已存在：%1").arg(newName));
-            }
-            const auto sessRes = adminDb->execute(
-                QStringLiteral("SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE database_id = DB_ID(%1) AND session_id <> @@SPID")
-                    .arg(ns_rename_internal::escapeLiteral(oldName)), lim, cancel);
-            if (sessRes.error.isEmpty() && !sessRes.rows.isEmpty())
-                pre.activeSessions = sessRes.rows.front().value(0).toInt();
-        }
-    } catch (const std::exception &e) {
-        pre.warnings.push_back(trText("远端预检未能完成（仍可检查 SQL 后执行）：%1")
-                                   .arg(QString::fromUtf8(e.what())));
-    }
-
-    if (strategy == NamespaceRenameStrategy::CloneVerifyDrop && pre.previewSqls.isEmpty()) {
-        pre.previewSqls.push_back(
-            trText("-- 克隆 %1 → %2（完整结构 + 数据 + 行数校验）").arg(oldName, newName));
-        if (request.dropOldAfterVerify) {
-            if (supportsNamespaceDrop(request.profile.driver, request.kind)) {
-                try {
-                    pre.previewSqls.push_back(
-                        dropNamespaceSql(request.profile, request.kind, oldName, true));
-                } catch (const std::exception &) {
-                }
-            } else if (request.kind == NamespaceKind::Database &&
-                       ns_rename_internal::isLocalFileDatabase(request.profile.driver)) {
-                pre.previewSqls.push_back(
-                    QStringLiteral("-- %1: %2").arg(trText("清理原库"), oldName));
-            }
-        }
-    }
-
-    pre.canProceed = !pre.blocked;
-    return pre;
 }
 
 NamespaceRenameReport executeNamespaceRename(

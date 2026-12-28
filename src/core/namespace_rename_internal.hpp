@@ -13,10 +13,13 @@ namespace quesail::ns_rename_internal {
 bool isPgFamily(DatabaseKind kind);
 bool isLocalFileDatabase(DatabaseKind kind);
 bool isCaseSensitiveIdent(DatabaseKind kind);
+bool isProtectedDbName(DatabaseKind kind, const QString &lower);
+bool isProtectedSchemaName(DatabaseKind kind, const QString &name);
 sql::Dialect lexicalDialectForRename(DatabaseKind kind);
 QString quoteIdent(const QString &name, DatabaseKind kind);
 QString escapeLiteral(const QString &raw);
 QString stripDefinerClause(const QString &ddl);
+QString redactSecret(QString text, const QString &secret);
 QString validateTargetNamespaceName(DatabaseKind kind,
                                     NamespaceKind nsKind,
                                     const QString &oldName,
@@ -50,5 +53,11 @@ QStringList collectMysqlDatabaseGrants(Database &db,
                                        const QString &oldDb,
                                        const QString &newDb,
                                        const Cancellation &cancel);
+
+QStringList collectMysqlCrossDbFkRepairSqls(Database &db,
+                                            const QString &oldDb,
+                                            const QString &newDb,
+                                            DatabaseKind kind,
+                                            const Cancellation &cancel);
 
 } // namespace quesail::ns_rename_internal

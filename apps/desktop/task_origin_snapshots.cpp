@@ -1027,3 +1027,111 @@ bool MainWindow::restoreDataComparePane(const quesail::TaskInfo &task) {
     }
     return false;
 }
+
+namespace quesail::ui {
+
+QJsonObject namespaceRenameSnapshotToJson(const NamespaceRenameTaskSnapshot &s) {
+    QJsonObject out{
+        {QStringLiteral("version"), kTaskOriginSnapshotVersion},
+        {QStringLiteral("profileId"), s.profileId},
+        {QStringLiteral("profileName"), s.profileName},
+        {QStringLiteral("kind"), s.kind},
+        {QStringLiteral("oldName"), s.oldName},
+        {QStringLiteral("newName"), s.newName},
+        {QStringLiteral("strategy"), s.strategy},
+        {QStringLiteral("terminateSessions"), s.terminateSessions},
+        {QStringLiteral("rewriteReferences"), s.rewriteReferences},
+        {QStringLiteral("stripDefiner"), s.stripDefiner},
+        {QStringLiteral("migrateGrants"), s.migrateGrants},
+        {QStringLiteral("dropOldAfterVerify"), s.dropOldAfterVerify},
+        {QStringLiteral("updateProfileReference"), s.updateProfileReference},
+        {QStringLiteral("hasReport"), s.hasReport}
+    };
+    if (s.hasReport) {
+        QJsonArray steps;
+        const int maxSteps = std::min(int(s.report.steps.size()), 128);
+        for (int i = 0; i < maxSteps; ++i) {
+            const auto &st = s.report.steps[i];
+            steps.push_back(QJsonObject{
+                {QStringLiteral("stage"), st.stage},
+                {QStringLiteral("objectName"), st.objectName},
+                {QStringLiteral("succeeded"), st.succeeded},
+                {QStringLiteral("warning"), st.warning},
+                {QStringLiteral("rowsVerified"), double(st.rowsVerified)},
+                {QStringLiteral("message"), st.message}
+            });
+        }
+        out.insert(QStringLiteral("report"), QJsonObject{
+            {QStringLiteral("succeeded"), s.report.succeeded},
+            {QStringLiteral("partial"), s.report.partial},
+            {QStringLiteral("cancelled"), s.report.cancelled},
+            {QStringLiteral("oldNamespaceDropped"), s.report.oldNamespaceDropped},
+            {QStringLiteral("strategyUsed"), int(s.report.strategyUsed)},
+            {QStringLiteral("oldName"), s.report.oldName},
+            {QStringLiteral("newName"), s.report.newName},
+            {QStringLiteral("tablesVerified"), s.report.tablesVerified},
+            {QStringLiteral("objectsMigrated"), s.report.objectsMigrated},
+            {QStringLiteral("referencesRewritten"), s.report.referencesRewritten},
+            {QStringLiteral("grantsApplied"), s.report.grantsApplied},
+            {QStringLiteral("failedSteps"), s.report.failedSteps},
+            {QStringLiteral("elapsedMs"), double(s.report.elapsedMs)},
+            {QStringLiteral("failedSqlExport"), s.report.failedSqlExport.left(8192)},
+            {QStringLiteral("summary"), s.report.summary},
+            {QStringLiteral("steps"), steps}
+        });
+    }
+    return out;
+}
+
+std::optional<NamespaceRenameTaskSnapshot> namespaceRenameSnapshotFromJson(const QJsonObject &obj) {
+    if (obj.value(QStringLiteral("version")).toInt(0) != kTaskOriginSnapshotVersion)
+        return std::nullopt;
+    NamespaceRenameTaskSnapshot s;
+    s.profileId = obj.value(QStringLiteral("profileId")).toString();
+    s.oldName = obj.value(QStringLiteral("oldName")).toString();
+    s.newName = obj.value(QStringLiteral("newName")).toString();
+    if (s.profileId.isEmpty() || s.oldName.isEmpty() || s.newName.isEmpty())
+        return std::nullopt;
+    s.profileName = obj.value(QStringLiteral("profileName")).toString();
+    s.kind = obj.value(QStringLiteral("kind")).toInt(int(quesail::NamespaceKind::Database));
+    s.strategy = obj.value(QStringLiteral("strategy")).toInt(int(quesail::NamespaceRenameStrategy::Unsupported));
+    s.terminateSessions = obj.value(QStringLiteral("terminateSessions")).toBool(false);
+    s.rewriteReferences = obj.value(QStringLiteral("rewriteReferences")).toBool(true);
+    s.stripDefiner = obj.value(QStringLiteral("stripDefiner")).toBool(true);
+    s.migrateGrants = obj.value(QStringLiteral("migrateGrants")).toBool(true);
+    s.dropOldAfterVerify = obj.value(QStringLiteral("dropOldAfterVerify")).toBool(false);
+    s.updateProfileReference = obj.value(QStringLiteral("updateProfileReference")).toBool(true);
+    s.hasReport = obj.value(QStringLiteral("hasReport")).toBool(false);
+    if (s.hasReport && obj.value(QStringLiteral("report")).isObject()) {
+        const auto ro = obj.value(QStringLiteral("report")).toObject();
+        s.report.succeeded = ro.value(QStringLiteral("succeeded")).toBool(false);
+        s.report.partial = ro.value(QStringLiteral("partial")).toBool(false);
+        s.report.cancelled = ro.value(QStringLiteral("cancelled")).toBool(false);
+        s.report.oldNamespaceDropped = ro.value(QStringLiteral("oldNamespaceDropped")).toBool(false);
+        s.report.strategyUsed = static_cast<quesail::NamespaceRenameStrategy>(ro.value(QStringLiteral("strategyUsed")).toInt(0));
+        s.report.oldName = ro.value(QStringLiteral("oldName")).toString();
+        s.report.newName = ro.value(QStringLiteral("newName")).toString();
+        s.report.tablesVerified = ro.value(QStringLiteral("tablesVerified")).toInt(0);
+        s.report.objectsMigrated = ro.value(QStringLiteral("objectsMigrated")).toInt(0);
+        s.report.referencesRewritten = ro.value(QStringLiteral("referencesRewritten")).toInt(0);
+        s.report.grantsApplied = ro.value(QStringLiteral("grantsApplied")).toInt(0);
+        s.report.failedSteps = ro.value(QStringLiteral("failedSteps")).toInt(0);
+        s.report.elapsedMs = qint64(ro.value(QStringLiteral("elapsedMs")).toDouble(0));
+        s.report.failedSqlExport = ro.value(QStringLiteral("failedSqlExport")).toString();
+        s.report.summary = ro.value(QStringLiteral("summary")).toString();
+        for (const auto &v : ro.value(QStringLiteral("steps")).toArray()) {
+            const auto so = v.toObject();
+            quesail::NamespaceRenameStepResult st;
+            st.stage = so.value(QStringLiteral("stage")).toString();
+            st.objectName = so.value(QStringLiteral("objectName")).toString();
+            st.succeeded = so.value(QStringLiteral("succeeded")).toBool(false);
+            st.warning = so.value(QStringLiteral("warning")).toBool(false);
+            st.rowsVerified = qint64(so.value(QStringLiteral("rowsVerified")).toDouble(0));
+            st.message = so.value(QStringLiteral("message")).toString();
+            s.report.steps.push_back(st);
+        }
+    }
+    return s;
+}
+
+} // namespace quesail::ui

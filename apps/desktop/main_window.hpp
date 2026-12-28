@@ -212,6 +212,8 @@ class MainWindow final : public QMainWindow {
     void presentTaskCenterPane(WorkspacePane *pane);
     bool restoreDumpTaskDialog(const quesail::TaskInfo &task);
     bool restoreDatabaseCloneDialog(const quesail::TaskInfo &task);
+    bool restoreNamespaceRenameDialog(const quesail::TaskInfo &task);
+    void installNamespaceRenameShortcut();
     bool restoreSqlFileTaskDialog(const quesail::TaskInfo &task);
     bool restoreTableTaskDialog(const quesail::TaskInfo &task);
     bool restoreImportWizardDialog(const quesail::TaskInfo &task);

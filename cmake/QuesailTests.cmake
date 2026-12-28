@@ -77,6 +77,10 @@ quesail_add_core_test(quesail-database-clone-tests quesail-database-clone
 quesail_add_core_test(quesail-namespace-rename-tests quesail-namespace-rename
     SOURCES tests/namespace_rename_test.cpp
     LIBS SQLite::SQLite3)
+quesail_add_core_test(quesail-namespace-rename-live-tests quesail-namespace-rename-live
+    SOURCES tests/namespace_rename_live_test.cpp
+    LABELS live-db
+    TIMEOUT 120)
 quesail_add_desktop_test(quesail-database-clone-ui-tests quesail-database-clone-ui
     SOURCES tests/database_clone_ui_test.cpp
     PCH)

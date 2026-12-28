@@ -6,6 +6,7 @@
 #include "quesail/namespace_rename.hpp"
 
 #include <QDialog>
+#include <QJsonObject>
 #include <QPointer>
 #include <QTimer>
 #include <functional>
@@ -13,6 +14,7 @@
 class QFrame;
 class QLabel;
 class QProgressBar;
+class QSpinBox;
 class QStackedWidget;
 class QTableWidget;
 class QTabWidget;
@@ -35,9 +37,12 @@ public:
     void setLivePreflightEnabled(bool enabled) { livePreflightEnabled_ = enabled; }
     void setExecuteHandler(std::function<void(const NamespaceRenameRequest &)> handler);
     void setCancelHandler(std::function<void()> handler);
+    void setOpenSqlInEditorHandler(std::function<void(const QString &)> handler);
 
     void applyTaskProgress(const TaskProgress &progress);
     void applyRenameReport(const NamespaceRenameReport &report);
+    void showRestoredReport(const NamespaceRenameReport &report);
+    void applyPreflightForTest(const NamespaceRenamePreflight &result) { applyPreflightResult(result); }
     void resetToConfigPage();
 
 protected:
@@ -55,6 +60,10 @@ private:
     void applyPreflightResult(const NamespaceRenamePreflight &result);
     void onStartClicked();
     void onExportRollbackClicked();
+    void onExportChangePlanClicked();
+    void onCopyRollbackClicked();
+    void onOpenRollbackInEditorClicked();
+    void onBrowseLocalFileClicked();
 
     ConnectionProfile profile_;
     CatalogNode node_;
@@ -74,6 +83,7 @@ private:
 
     std::function<void(const NamespaceRenameRequest &)> executeHandler_;
     std::function<void()> cancelHandler_;
+    std::function<void(const QString &)> openSqlInEditorHandler_;
 
     QStackedWidget *stack_ = nullptr;
 
@@ -82,9 +92,16 @@ private:
     QLabel *envBadge_ = nullptr;
     QLabel *oldNameLabel_ = nullptr;
     TextInput *newNameInput_ = nullptr;
+    PushButton *browsePathBtn_ = nullptr;
     Select *strategySelect_ = nullptr;
     QWidget *strategyRow_ = nullptr;
     QLabel *strategyDescLabel_ = nullptr;
+
+    QWidget *oracleUserRow_ = nullptr;
+    TextInput *targetPasswordInput_ = nullptr;
+    TextInput *targetTablespaceInput_ = nullptr;
+    QWidget *lockWaitRow_ = nullptr;
+    QSpinBox *lockWaitSpin_ = nullptr;
 
     QFrame *preflightBanner_ = nullptr;
     QLabel *preflightTitle_ = nullptr;
@@ -107,6 +124,7 @@ private:
     SqlReadOnlyView *grantPreview_ = nullptr;
 
     PushButton *recheckBtn_ = nullptr;
+    PushButton *exportPlanBtn_ = nullptr;
     PushButton *startBtn_ = nullptr;
     PushButton *cancelConfigBtn_ = nullptr;
 
@@ -115,8 +133,16 @@ private:
     QProgressBar *execProgress_ = nullptr;
     QTableWidget *reportTable_ = nullptr;
     PushButton *stopBtn_ = nullptr;
+    PushButton *copyRollbackBtn_ = nullptr;
+    PushButton *openRollbackInEditorBtn_ = nullptr;
     PushButton *exportRollbackBtn_ = nullptr;
     PushButton *closeBtn_ = nullptr;
 };
+
+bool migrateTableSettingsNamespaceKeys(QJsonObject &tableSettings,
+                                       const QString &profileId,
+                                       NamespaceKind kind,
+                                       const QString &oldName,
+                                       const QString &newName);
 
 } // namespace quesail::ui

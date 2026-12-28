@@ -159,6 +159,7 @@ set(quesail_core_sources
     src/core/namespace_design.cpp
     src/core/namespace_qualifier_rewrite.cpp
     src/core/namespace_rename.cpp
+    src/core/namespace_rename_preflight.cpp
     src/core/namespace_rename_fastmove.cpp
     src/core/olap_routines.cpp
     src/core/package_design.cpp
@@ -630,6 +631,7 @@ if(QUESAIL_ENABLE_PCH)
         src/core/sql_live_templates_catalog.cpp
         src/core/namespace_qualifier_rewrite.cpp
         src/core/namespace_rename.cpp
+        src/core/namespace_rename_preflight.cpp
         src/core/namespace_rename_fastmove.cpp
         src/core/fulltext_data_search.cpp
         src/core/dump_executor.cpp

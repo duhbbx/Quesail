@@ -4211,6 +4211,7 @@
     "已通过自包含 Rel/Rex IR 管线完成跨库查询降低与验证": "Consulta entre dialectos reducida y verificada mediante pipeline IR Rel/Rex autónomo",
     "已采集 %1 项参数": "Se recopilaron %1 parámetros",
     "已释放": "Liberado",
+    "已重命名：%1 → %2（已同步 %3 个标签，建议刷新 %4 个已打开视图）": "Renombrado: %1 → %2 (%3 pestaña(s) sincronizada(s); se recomienda actualizar %4 vista(s))",
     "已重置方言覆盖": "Sobrescritura de dialecto restablecida",
     "已阻断高危 SSH 命令": "Comando SSH de alto riesgo bloqueado",
     "已预览发布 curl 脚本": "Vista previa del script curl de publicación lista",

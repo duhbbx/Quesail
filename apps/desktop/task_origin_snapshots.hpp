@@ -4,6 +4,7 @@
 
 #include "quesail/background_tasks.hpp"
 #include "quesail/database_clone.hpp"
+#include "quesail/namespace_rename.hpp"
 #include "quesail/table_actions.hpp"
 #include <QJsonObject>
 #include <QString>
@@ -24,6 +25,7 @@ inline constexpr const char *kOriginDataTransfer = "data_transfer";
 inline constexpr const char *kOriginSchemaCompare = "schema_compare";
 inline constexpr const char *kOriginDataCompare = "data_compare";
 inline constexpr const char *kOriginDatabaseClone = "database_clone";
+inline constexpr const char *kOriginNamespaceRename = "namespace_rename";
 
 QString serializeOriginPayload(const QJsonObject &obj);
 std::optional<QJsonObject> parseOriginPayload(const QString &json);
@@ -158,5 +160,24 @@ struct DatabaseCloneTaskSnapshot {
 };
 QJsonObject databaseCloneSnapshotToJson(const DatabaseCloneTaskSnapshot &snapshot);
 std::optional<DatabaseCloneTaskSnapshot> databaseCloneSnapshotFromJson(const QJsonObject &obj);
+
+struct NamespaceRenameTaskSnapshot {
+    QString profileId;
+    QString profileName;
+    int kind = int(quesail::NamespaceKind::Database);
+    QString oldName;
+    QString newName;
+    int strategy = int(quesail::NamespaceRenameStrategy::Unsupported);
+    bool terminateSessions = false;
+    bool rewriteReferences = true;
+    bool stripDefiner = true;
+    bool migrateGrants = true;
+    bool dropOldAfterVerify = false;
+    bool updateProfileReference = true;
+    bool hasReport = false;
+    quesail::NamespaceRenameReport report;
+};
+QJsonObject namespaceRenameSnapshotToJson(const NamespaceRenameTaskSnapshot &snapshot);
+std::optional<NamespaceRenameTaskSnapshot> namespaceRenameSnapshotFromJson(const QJsonObject &obj);
 
 } // namespace quesail::ui

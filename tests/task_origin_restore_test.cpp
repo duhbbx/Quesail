@@ -23,6 +23,7 @@
 #include <QMainWindow>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QStatusBar>
 #include <QTableView>
 #include <QTemporaryDir>
@@ -716,6 +717,91 @@ private slots:
         QVERIFY(!myDef->isHidden());
         QVERIFY(!myGr->isHidden());
         QVERIFY(!myDrop->isChecked());
+
+        // Snapshot JSON round-trip (must NEVER persist password)
+        NamespaceRenameTaskSnapshot snap;
+        snap.profileId = QStringLiteral("my-ren");
+        snap.profileName = QStringLiteral("MySQL Rename");
+        snap.kind = int(NamespaceKind::Database);
+        snap.oldName = QStringLiteral("shop");
+        snap.newName = QStringLiteral("shop_v2");
+        snap.strategy = int(NamespaceRenameStrategy::MysqlFastMove);
+        snap.hasReport = true;
+        snap.report.succeeded = true;
+        snap.report.oldName = snap.oldName;
+        snap.report.newName = snap.newName;
+        snap.report.summary = QStringLiteral("done");
+        snap.report.failedSqlExport = QStringLiteral("RENAME TABLE `shop_v2`.`t` TO `shop`.`t`;");
+        const QJsonObject snapJson = namespaceRenameSnapshotToJson(snap);
+        QVERIFY(!containsSecretKey(snapJson));
+        const auto restored = namespaceRenameSnapshotFromJson(snapJson);
+        QVERIFY(restored.has_value());
+        QCOMPARE(restored->oldName, snap.oldName);
+        QCOMPARE(restored->newName, snap.newName);
+        QVERIFY(restored->hasReport && restored->report.succeeded);
+        QCOMPARE(restored->report.failedSqlExport, snap.report.failedSqlExport);
+
+        // SQLite browse button visible; Dameng default user schema disables chkDropOld_
+        ConnectionProfile sqProf;
+        sqProf.id = QStringLiteral("sq-ren");
+        sqProf.driver = DatabaseKind::SQLite;
+        sqProf.database = QStringLiteral("/tmp/demo.db");
+        CatalogNode sqNode{QStringLiteral("database"), QStringLiteral("/tmp/demo.db"), QStringLiteral("/tmp/demo.db"), {}, {}};
+        RenameNamespaceDialog sqDlg(sqProf, sqNode);
+        sqDlg.setLivePreflightEnabled(false);
+        auto *browseBtn = sqDlg.findChild<QPushButton *>(QStringLiteral("renameBrowsePathBtn"));
+        QVERIFY(browseBtn && !browseBtn->isHidden());
+
+        ConnectionProfile dmProf;
+        dmProf.id = QStringLiteral("dm-ren");
+        dmProf.driver = DatabaseKind::Dameng;
+        CatalogNode dmNode{QStringLiteral("schema"), QStringLiteral("APPUSER"), {}, QStringLiteral("APPUSER"), {}};
+        RenameNamespaceDialog dmDlg(dmProf, dmNode);
+        dmDlg.setLivePreflightEnabled(false);
+        QVERIFY(dmDlg.findChild<QLineEdit *>(QStringLiteral("renameTargetPassword")) != nullptr);
+        NamespaceRenamePreflight dmPre;
+        dmPre.canProceed = true;
+        dmPre.isDefaultUserSchema = true;
+        dmDlg.applyPreflightForTest(dmPre);
+        auto *dmDrop = dmDlg.findChild<QCheckBox *>(QStringLiteral("renameDropOld"));
+        QVERIFY(dmDrop && !dmDrop->isChecked() && !dmDrop->isEnabled());
+
+        // Restored report view enables copy/export/open buttons
+        dmDlg.setOpenSqlInEditorHandler([](const QString &) {});
+        dmDlg.showRestoredReport(snap.report);
+        auto *copyBtn = dmDlg.findChild<QPushButton *>(QStringLiteral("renameCopyRollbackBtn"));
+        auto *openBtn = dmDlg.findChild<QPushButton *>(QStringLiteral("renameOpenRollbackBtn"));
+        QVERIFY(copyBtn && copyBtn->isEnabled());
+        QVERIFY(openBtn && openBtn->isEnabled());
+
+        // Export change plan button & MySQL lock_wait_timeout spinbox
+        QVERIFY(myDlg.findChild<QPushButton *>(QStringLiteral("renameExportPlanBtn")) != nullptr);
+        auto *lockSpin = myDlg.findChild<QSpinBox *>(QStringLiteral("renameLockWaitTimeout"));
+        QVERIFY(lockSpin && !lockSpin->isHidden());
+        QCOMPARE(lockSpin->value(), 15);
+        QVERIFY(pgDlg.findChild<QSpinBox *>(QStringLiteral("renameLockWaitTimeout"))->isHidden());
+
+        // Favorites / tableGroups key migration on database & schema rename
+        QJsonObject ts;
+        const QString sep = QString(QChar(0x1f));
+        const QString oldDbKey = QStringLiteral("p1") + sep + QStringLiteral("shop") + sep;
+        const QString oldSchemaKey = QStringLiteral("p2") + sep + QStringLiteral("app") + sep + QStringLiteral("billing");
+        const QString otherKey = QStringLiteral("p3") + sep + QStringLiteral("shop") + sep;
+        QJsonObject favObj{{QStringLiteral("favorites"), QJsonArray{QStringLiteral("orders")}}};
+        ts.insert(oldDbKey, favObj);
+        ts.insert(oldSchemaKey, favObj);
+        ts.insert(otherKey, favObj);
+
+        QVERIFY(migrateTableSettingsNamespaceKeys(ts, QStringLiteral("p1"), NamespaceKind::Database,
+                                                  QStringLiteral("shop"), QStringLiteral("shop_v2")));
+        QVERIFY(!ts.contains(oldDbKey));
+        QVERIFY(ts.contains(QStringLiteral("p1") + sep + QStringLiteral("shop_v2") + sep));
+        QVERIFY(ts.contains(otherKey)); // untouched
+
+        QVERIFY(migrateTableSettingsNamespaceKeys(ts, QStringLiteral("p2"), NamespaceKind::Schema,
+                                                  QStringLiteral("billing"), QStringLiteral("finance")));
+        QVERIFY(!ts.contains(oldSchemaKey));
+        QVERIFY(ts.contains(QStringLiteral("p2") + sep + QStringLiteral("app") + sep + QStringLiteral("finance")));
     }
 };
 

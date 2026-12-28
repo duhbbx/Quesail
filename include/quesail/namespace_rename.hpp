@@ -47,8 +47,12 @@ struct NamespaceRenamePreflight {
     int crossDbFkCount = 0;
     QStringList warnings;
     QStringList blockers;
+    QStringList schemaBoundObjects;
     QStringList previewSqls;
     QStringList grantSqls;
+    QStringList revokeSqls;
+    QStringList crossDbFkRepairSqls;
+    QStringList postRenameHints;
     QVector<NamespaceQualifierRewrite> rewrites;
     QString error;
 };
@@ -65,6 +69,10 @@ struct NamespaceRenameRequest {
     bool migrateGrants = true;
     bool dropOldAfterVerify = false;
     bool updateProfileReference = true;
+    int lockWaitTimeoutSeconds = 15;
+    // Runtime-only (never serialized): optional target user settings for Oracle/Dameng S4 schema clone.
+    QString targetUserPassword;
+    QString targetDefaultTablespace;
 };
 
 struct NamespaceRenameSqlPreview {
@@ -129,6 +137,15 @@ QString rewriteNamespaceQualifierInSql(const QString &sql,
                                        const QString &oldNamespace,
                                        const QString &newNamespace,
                                        int *replacementCountOut = nullptr);
+
+QString rewriteSqlServerCreateToAlter(const QString &ddl);
+
+QString formatNamespaceRewriteDiff(const NamespaceQualifierRewrite &rw);
+
+QString buildMysqlRevokeFromGrant(const QString &grantSql);
+
+QString buildNamespaceRenameChangePlanSql(const NamespaceRenameRequest &request,
+                                          const NamespaceRenamePreflight &preflight);
 
 NamespaceRenamePreflight inspectNamespaceRenamePreflight(
     const NamespaceRenameRequest &request,

@@ -433,6 +433,10 @@ void MainWindow::registerTaskOriginRestorers() {
     taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginDatabaseClone), [this](const quesail::TaskInfo& task) {
         return restoreDatabaseCloneDialog(task);
     });
+    taskCenter_->registerOriginRestorer(QString::fromLatin1(quesail::ui::kOriginNamespaceRename), [this](const quesail::TaskInfo& task) {
+        return restoreNamespaceRenameDialog(task);
+    });
+    installNamespaceRenameShortcut();
 }
 
 bool MainWindow::restoreDumpTaskDialog(const quesail::TaskInfo& task) {
