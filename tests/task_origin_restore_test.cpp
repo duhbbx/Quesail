@@ -5,6 +5,8 @@
 #include "../apps/desktop/editor_live_template_session.hpp"
 #include "../apps/desktop/live_template_manager_dialog.hpp"
 #include "../apps/desktop/query_history_pane.hpp"
+#include "../apps/desktop/rename_namespace_dialog.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/database.hpp"
 #include "../apps/desktop/data_generator_pane.hpp"
 #include "../apps/desktop/schema_compare_pane.hpp"
@@ -659,6 +661,61 @@ private slots:
         auto *bodyEd = dlg.findChild<SqlEditor *>(QStringLiteral("liveTplBodyEditor"));
         QVERIFY(tree && search && scope && bodyEd);
         QVERIFY(tree->topLevelItemCount() >= 30);
+    }
+
+    void namespaceRenameMenuAndDialogSmoke() {
+        // User nodes expose RenameNamespace
+        CatalogNode pgDb{QStringLiteral("database"), QStringLiteral("app_db"), QStringLiteral("app_db"), {}, {}};
+        QVERIFY(scopedNodeActions(pgDb, true, DatabaseKind::PostgreSQL).contains(NodeAction::RenameNamespace));
+        CatalogNode pgSchema{QStringLiteral("schema"), QStringLiteral("billing"), QStringLiteral("app_db"), QStringLiteral("billing"), {}};
+        QVERIFY(scopedNodeActions(pgSchema, true, DatabaseKind::PostgreSQL).contains(NodeAction::RenameNamespace));
+        CatalogNode mysqlDb{QStringLiteral("database"), QStringLiteral("shop"), QStringLiteral("shop"), {}, {}};
+        QVERIFY(scopedNodeActions(mysqlDb, true, DatabaseKind::MySQL).contains(NodeAction::RenameNamespace));
+
+        // Protected nodes hide RenameNamespace
+        CatalogNode pgPublic{QStringLiteral("schema"), QStringLiteral("public"), QStringLiteral("app_db"), QStringLiteral("public"), {}};
+        QVERIFY(!scopedNodeActions(pgPublic, true, DatabaseKind::PostgreSQL).contains(NodeAction::RenameNamespace));
+        CatalogNode pgCatalog{QStringLiteral("schema"), QStringLiteral("pg_catalog"), QStringLiteral("app_db"), QStringLiteral("pg_catalog"), {}};
+        QVERIFY(!scopedNodeActions(pgCatalog, true, DatabaseKind::PostgreSQL).contains(NodeAction::RenameNamespace));
+        CatalogNode pgSysDb{QStringLiteral("database"), QStringLiteral("postgres"), QStringLiteral("postgres"), {}, {}};
+        QVERIFY(!scopedNodeActions(pgSysDb, true, DatabaseKind::PostgreSQL).contains(NodeAction::RenameNamespace));
+        CatalogNode ssDbo{QStringLiteral("schema"), QStringLiteral("dbo"), QStringLiteral("app_db"), QStringLiteral("dbo"), {}};
+        QVERIFY(!scopedNodeActions(ssDbo, true, DatabaseKind::SQLServer).contains(NodeAction::RenameNamespace));
+
+        // PG NativeDdl dialog smoke
+        ConnectionProfile pgProf;
+        pgProf.id = QStringLiteral("pg-ren");
+        pgProf.name = QStringLiteral("PG Rename");
+        pgProf.driver = DatabaseKind::PostgreSQL;
+        pgProf.database = QStringLiteral("app_db");
+        RenameNamespaceDialog pgDlg(pgProf, pgDb);
+        pgDlg.setLivePreflightEnabled(false);
+        QCOMPARE(pgDlg.selectedStrategy(), NamespaceRenameStrategy::NativeDdl);
+        auto *pgNew = pgDlg.findChild<QLineEdit *>(QStringLiteral("renameNamespaceNewName"));
+        auto *pgTerm = pgDlg.findChild<QCheckBox *>(QStringLiteral("renameTerminateSessions"));
+        QVERIFY(pgNew && pgTerm);
+        QVERIFY(!pgTerm->isHidden());
+
+        // MySQL FastMove + CloneVerifyDrop dialog smoke
+        ConnectionProfile myProf;
+        myProf.id = QStringLiteral("my-ren");
+        myProf.name = QStringLiteral("MySQL Rename");
+        myProf.driver = DatabaseKind::MySQL;
+        myProf.database = QStringLiteral("shop");
+        RenameNamespaceDialog myDlg(myProf, mysqlDb);
+        myDlg.setLivePreflightEnabled(false);
+        QCOMPARE(myDlg.selectedStrategy(), NamespaceRenameStrategy::MysqlFastMove);
+        auto *myStrat = myDlg.findChild<QComboBox *>(QStringLiteral("renameNamespaceStrategy"));
+        auto *myRw = myDlg.findChild<QCheckBox *>(QStringLiteral("renameRewriteRefs"));
+        auto *myDef = myDlg.findChild<QCheckBox *>(QStringLiteral("renameStripDefiner"));
+        auto *myGr = myDlg.findChild<QCheckBox *>(QStringLiteral("renameMigrateGrants"));
+        auto *myDrop = myDlg.findChild<QCheckBox *>(QStringLiteral("renameDropOld"));
+        QVERIFY(myStrat && myRw && myDef && myGr && myDrop);
+        QVERIFY(myStrat->count() == 2);
+        QVERIFY(!myRw->isHidden());
+        QVERIFY(!myDef->isHidden());
+        QVERIFY(!myGr->isHidden());
+        QVERIFY(!myDrop->isChecked());
     }
 };
 

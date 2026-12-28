@@ -74,6 +74,9 @@ quesail_add_core_test(quesail-data-transfer-tests quesail-data-transfer SOURCES 
 quesail_add_core_test(quesail-database-clone-tests quesail-database-clone
     SOURCES tests/database_clone_test.cpp
     LIBS SQLite::SQLite3)
+quesail_add_core_test(quesail-namespace-rename-tests quesail-namespace-rename
+    SOURCES tests/namespace_rename_test.cpp
+    LIBS SQLite::SQLite3)
 quesail_add_desktop_test(quesail-database-clone-ui-tests quesail-database-clone-ui
     SOURCES tests/database_clone_ui_test.cpp
     PCH)

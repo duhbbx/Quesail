@@ -47,6 +47,7 @@ bool supportsDb2SchemaCascade(const QString& name);
 KeyspaceSettings readKeyspaceSettings(Database&, const QString& name, const Cancellation&);
 std::optional<QString> editableKeyspaceReplication(const KeyspaceSettings&);
 bool supportsNamespaceDrop(DatabaseKind,NamespaceKind);
+bool supportsNamespaceRename(DatabaseKind,NamespaceKind);
 // SQL preview only; credentials are always redacted.
 QString namespaceSql(const ConnectionProfile&,const NamespaceDraft&);
 QString dropNamespaceSql(const ConnectionProfile&,NamespaceKind,const QString& name,bool cascade=false);

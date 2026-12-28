@@ -156,6 +156,9 @@ set(quesail_core_sources
     src/core/mysql_event_design.cpp
     src/core/mysql_trigger_design.cpp
     src/core/namespace_design.cpp
+    src/core/namespace_qualifier_rewrite.cpp
+    src/core/namespace_rename.cpp
+    src/core/namespace_rename_fastmove.cpp
     src/core/olap_routines.cpp
     src/core/package_design.cpp
     src/core/package_members.cpp
@@ -622,6 +625,9 @@ if(QUESAIL_ENABLE_PCH)
         src/core/local_history_store.cpp
         src/core/sql_live_templates.cpp
         src/core/sql_live_templates_catalog.cpp
+        src/core/namespace_qualifier_rewrite.cpp
+        src/core/namespace_rename.cpp
+        src/core/namespace_rename_fastmove.cpp
         src/core/fulltext_data_search.cpp
         src/core/dump_executor.cpp
     src/core/dump_schema_rewrite.cpp

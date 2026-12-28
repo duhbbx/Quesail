@@ -268,6 +268,8 @@ set(quesail_desktop_library_sources
     apps/desktop/new_local_database_dialog.cpp
     apps/desktop/redis_flush_action.cpp
     apps/desktop/rename_connection_dialog.cpp
+    apps/desktop/rename_namespace_dialog.cpp
+    apps/desktop/rename_namespace_launcher.cpp
     apps/desktop/connection_options_editor.cpp
     apps/desktop/connection_transport_tester.cpp
     apps/desktop/ssh_jump_route_dialog.cpp

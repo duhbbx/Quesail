@@ -207,6 +207,7 @@ class MainWindow final : public QMainWindow {
                               const QVector<quesail::CatalogNode> &preselected = {},
                               bool defaultWithData = true);
     void openDatabaseCopyDialog(const QString &profileId, const quesail::CatalogNode &node);
+    void openRenameNamespaceDialog(const QString &profileId, const quesail::CatalogNode &node);
     void registerTaskOriginRestorers();
     void presentTaskCenterPane(WorkspacePane *pane);
     bool restoreDumpTaskDialog(const quesail::TaskInfo &task);

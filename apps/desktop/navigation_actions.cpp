@@ -129,10 +129,8 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::RenameTable:
   case A::RenameTableGroup:
   case A::RenameObject:
-  case A::RenameSnippetGroup:
-  case A::EditConnection:
-  case A::EditDatabase:
-  case A::EditTableChild:
+  case A::RenameNamespace:
+  case A::RenameSnippetGroup: case A::EditConnection: case A::EditDatabase: case A::EditTableChild:
   case A::ManageTablespace:
   case A::SetDatabaseTablespace:
   case A::MoveDb2Table:
@@ -1321,16 +1319,14 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         added->setEnabled(idle && !readOnly);
       break;
     }
+    case A::RenameNamespace: {
+      added = menu.addAction(node.kind == QLatin1String("schema") ? QStringLiteral("重命名 Schema") : QStringLiteral("重命名数据库"), this, [this, id, node] { QTimer::singleShot(0, this, [this, id, node] { openRenameNamespaceDialog(id, node); }); });
+      added->setObjectName(QStringLiteral("contextRenameNamespace")); added->setEnabled(!readOnly && idle); break;
+    }
     case A::CopyDatabase: {
-      const QString copyLabel = quesail::isCqlFamily(driver) ? QStringLiteral("拷贝键空间")
-          : (node.kind == QLatin1String("schema") ? QStringLiteral("拷贝 Schema") : QStringLiteral("拷贝数据库"));
-      added = menu.addAction(copyLabel, this, [this, id, node] {
-        QTimer::singleShot(0, this, [this, id, node] {
-          openDatabaseCopyDialog(id, node);
-        });
-      });
-      added->setObjectName(QStringLiteral("contextCopyDatabase"));
-      break;
+      const QString copyLabel = quesail::isCqlFamily(driver) ? QStringLiteral("拷贝键空间") : (node.kind == QLatin1String("schema") ? QStringLiteral("拷贝 Schema") : QStringLiteral("拷贝数据库"));
+      added = menu.addAction(copyLabel, this, [this, id, node] { QTimer::singleShot(0, this, [this, id, node] { openDatabaseCopyDialog(id, node); }); });
+      added->setObjectName(QStringLiteral("contextCopyDatabase")); break;
     }
     case A::DumpDatabaseSql: {
       if (quesail::isRedisFamily(driver)) {
