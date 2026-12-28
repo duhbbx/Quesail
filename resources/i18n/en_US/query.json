@@ -469,6 +469,7 @@
     "分页起始偏移": "Pagination Offset (from)",
     "切换 Namespace 后使用独立 SQL 会话": "Use a separate SQL session after switching Namespace",
     "切换到此标签后加载 SQL 文件": "Load SQL file after switching to this tab",
+    "切换原始与格式化 SQL 显示": "Toggle between raw and formatted SQL display",
     "切换当前行断点": "Toggle Breakpoint on Current Line",
     "切换自动提交": "Toggle Auto-Commit",
     "列值分布与排序": "Column Value Distribution and Sorting",

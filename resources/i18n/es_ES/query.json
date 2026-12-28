@@ -469,6 +469,7 @@
     "分页起始偏移": "Desplazamiento (from)",
     "切换 Namespace 后使用独立 SQL 会话": "Usar una sesión SQL independiente tras cambiar de Namespace",
     "切换到此标签后加载 SQL 文件": "Cargar el archivo SQL al cambiar a esta pestaña",
+    "切换原始与格式化 SQL 显示": "Alternar entre visualización SQL sin formato y formateada",
     "切换当前行断点": "Alternar punto de interrupción en la línea actual",
     "切换自动提交": "Alternar confirmación automática",
     "列值分布与排序": "Distribución y orden de valores de columna",

@@ -16,6 +16,7 @@ class QSpinBox;
 class QTabWidget;
 class QTableView;
 class QTableWidget;
+class SqlReadOnlyView;
 
 namespace quesail::ui {
 class Button;
@@ -216,8 +217,8 @@ private:
 
     QWidget *filterBar_ = nullptr;
     QTabWidget *previewTabs_ = nullptr;
-    QPlainTextEdit *sqlPreview_ = nullptr;
-    QPlainTextEdit *rollbackPreview_ = nullptr;
+    SqlReadOnlyView *sqlPreview_ = nullptr;
+    SqlReadOnlyView *rollbackPreview_ = nullptr;
     quesail::ui::Button *generateSqlButton_ = nullptr;
     quesail::ui::Button *copySqlButton_ = nullptr;
     quesail::ui::Button *exportSqlButton_ = nullptr;

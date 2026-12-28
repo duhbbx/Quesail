@@ -15,6 +15,7 @@ class QSplitter;
 class QTabWidget;
 class QTableView;
 class QThread;
+class SqlReadOnlyView;
 
 namespace quesail::ui {
 class Button;
@@ -69,6 +70,8 @@ public:
         QStringList forwardStatements;
         SyncRollbackPlan rollbackPlan;
         QString generatedAtIso;
+        QVector<quesail::SchemaObjectDiff> objectDiffs;
+        QStringList selectedObjectNames;
     };
 
     static SyncRollbackPlan buildRollbackPlan(const quesail::ConnectionProfile &destProfile,
@@ -79,6 +82,9 @@ public:
                                               const QString &destSchemaOverride = {});
     static QString formatChangeReviewMarkdown(const ChangeReviewReportInput &input);
     static QString formatChangeReviewHtml(const ChangeReviewReportInput &input);
+    static bool exportChangeReviewDocx(const ChangeReviewReportInput &input,
+                                       const QString &filePath,
+                                       QString *errorOut = nullptr);
 
 private:
     class ObjectDiffModel;
@@ -176,8 +182,8 @@ private:
     quesail::ui::PushButton *applySyncButton_ = nullptr;
     quesail::ui::Button *togglePreviewButton_ = nullptr;
     QTabWidget *previewTabs_ = nullptr;
-    QPlainTextEdit *sqlPreview_ = nullptr;
-    QPlainTextEdit *rollbackPreview_ = nullptr;
+    SqlReadOnlyView *sqlPreview_ = nullptr;
+    SqlReadOnlyView *rollbackPreview_ = nullptr;
     QLabel *statusLabel_ = nullptr;
 
     bool previewCollapsed_ = false;

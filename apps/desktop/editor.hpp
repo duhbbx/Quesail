@@ -81,6 +81,8 @@ public:
     QWidget *withActions(bool showCopy = true);
     void formatSql();
     void copySql();
+    void foldAll() { foldAllBlocks(); }
+    void unfoldAll() { unfoldAllBlocks(); }
     void refreshTheme();
 signals:
     void formatStatusChanged(const QString &);
@@ -277,6 +279,8 @@ public:
     bool minifyJsonSelectionOrDocument(QString *error = nullptr);
     void foldAllJsonBlocks();
     void unfoldAllJsonBlocks();
+    void foldAll() { if (isJsonContext()) foldAllJsonBlocks(); else foldAllBlocks(); }
+    void unfoldAll() { if (isJsonContext()) unfoldAllJsonBlocks(); else unfoldAllBlocks(); }
     bool toggleJsonFoldAtLine(int line);
     int jsonFoldableBlockCount() const { return jsonFolds_.size(); }
     int jsonCollapsedBlockCount() const { return jsonCollapsed_.size(); }

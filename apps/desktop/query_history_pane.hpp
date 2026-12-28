@@ -13,6 +13,7 @@ class QPlainTextEdit;
 class QSplitter;
 class QTableView;
 class QTimer;
+class SqlEditor;
 
 namespace quesail::ui {
 class Button;
@@ -49,6 +50,8 @@ private:
     void scheduleReload();
     void applyLoadedEntries(quint64 generation, QVector<quesail::QueryHistoryEntry> entries, const QString &error);
     void updateInspector();
+    void toggleFormatSql(bool checked);
+    void applyThemeStyles();
     void clearHistory();
     void deleteSelectedEntry();
     void copySelectedSql();
@@ -86,8 +89,14 @@ private:
     QLabel *databaseValue_ = nullptr;
     QLabel *durationValue_ = nullptr;
     QLabel *rowsValue_ = nullptr;
-    QPlainTextEdit *sqlView_ = nullptr;
+    QLabel *diagnosticStatusLabel_ = nullptr;
+    quesail::ui::Button *formatSqlBtn_ = nullptr;
+    quesail::ui::Button *foldAllBtn_ = nullptr;
+    quesail::ui::Button *unfoldAllBtn_ = nullptr;
+    quesail::ui::Button *findSqlBtn_ = nullptr;
+    SqlEditor *sqlView_ = nullptr;
     QFrame *errorBox_ = nullptr;
+    QLabel *errorTitle_ = nullptr;
     QPlainTextEdit *errorView_ = nullptr;
     quesail::ui::Button *openInQueryBtn_ = nullptr;
     quesail::ui::Button *copySqlBtn_ = nullptr;
@@ -95,5 +104,10 @@ private:
 
     QTimer *searchDebounce_ = nullptr;
     quint64 loadGeneration_ = 0;
+    quint64 formatGeneration_ = 0;
     qint64 selectedEntryId_ = 0;
+    qint64 currentInspectorEntryId_ = 0;
+    QString currentInspectorRawSql_;
+    qint64 formattedEntryId_ = 0;
+    QString formattedSqlCache_;
 };

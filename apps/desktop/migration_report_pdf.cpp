@@ -246,6 +246,7 @@ QString prepareReportHtmlForPrint(const QString &rawHtml) {
         "table table td{border:0;padding:0;margin:0;}"
         "tr.alt td{background:#F8FAFC;}" // theme-allow: print document palette
         "tr.alt table td{background:transparent;}"
+        "pre{background:#F5F9FD;border:1px solid #C5D7E8;border-left:3px solid #1D4E89;padding:8px 10px;margin:6px 0 12px 0;font-family:'%3',monospace;font-size:8.5pt;color:#0F172A;white-space:pre-wrap;}" // theme-allow: print document palette
         "code{background:#F1F5F9;padding:1px 4px;font-family:'%3',monospace;font-size:8.5pt;color:#0F172A;}" // theme-allow: print document palette
         "ul,ol{margin:4px 0 10px 18px;padding:0;}"
         "li{margin-bottom:3px;}"
@@ -427,7 +428,8 @@ void appendParagraphXml(QString &xml,
         if (isCode) {
             rPr += QStringLiteral("<w:rFonts w:ascii=\"%1\" w:hAnsi=\"%1\" w:eastAsia=\"%2\"/>")
                        .arg(QString::fromLatin1(kPrintMonoFont), QString::fromLatin1(kPrintEastAsiaFont));
-            rPr += QStringLiteral("<w:shd w:val=\"clear\" w:fill=\"F1F5F9\"/>"); // theme-allow: print document palette
+            if (!hasShading)
+                rPr += QStringLiteral("<w:shd w:val=\"clear\" w:fill=\"F1F5F9\"/>"); // theme-allow: print document palette
         }
         if (isBold)
             rPr += QStringLiteral("<w:b/>");

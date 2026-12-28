@@ -15,6 +15,7 @@
 #include "migration_sequence_emulation_checks.hpp"
 #include "migration_step3_semantic_checks.hpp"
 #include "migration_realworld_dm_mysql_checks.hpp"
+#include "schema_compare_report_checks.hpp"
 
 #include <QComboBox>
 #include <QPlainTextEdit>
@@ -538,18 +539,9 @@ private slots:
         reportIn.forwardStatements = forward;
         reportIn.rollbackPlan = rollback;
         reportIn.generatedAtIso = QStringLiteral("2026-12-16T12:00:00Z");
-
-        const QString md = SchemaComparePane::formatChangeReviewMarkdown(reportIn);
-        QVERIFY(md.contains(QStringLiteral("# 结构变更审查报告")));
-        QVERIFY(md.contains(QStringLiteral("StagingPG")));
-        QVERIFY(md.contains(QStringLiteral("legacy_log_bak_prechange")));
-        QVERIFY(md.contains(QStringLiteral("DROP TABLE \"prod\".\"new_orders\"")));
-
-        const QString html = SchemaComparePane::formatChangeReviewHtml(reportIn);
-        QVERIFY(html.contains(QStringLiteral("<!DOCTYPE html>")));
-        QVERIFY(html.contains(QStringLiteral("ProdPG &lt;Primary&gt;")));
-        QVERIFY(html.contains(QStringLiteral("结构变更审查报告")));
-        QVERIFY(html.contains(QStringLiteral("legacy_log_bak_prechange")));
+        reportIn.objectDiffs = cmp.diffs;
+        reportIn.selectedObjectNames = selected;
+        verifySchemaCompareReviewReportExports(reportIn);
     }
 
     void dataCompareRollbackAndReviewReport() {

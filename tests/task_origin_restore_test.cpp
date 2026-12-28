@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "../apps/desktop/data_compare_pane.hpp"
+#include "../apps/desktop/editor.hpp"
+#include "../apps/desktop/query_history_pane.hpp"
 #include "quesail/database.hpp"
 #include "../apps/desktop/data_generator_pane.hpp"
 #include "../apps/desktop/schema_compare_pane.hpp"
@@ -358,6 +360,13 @@ private slots:
             };
 
             SchemaComparePane nsPane(&nsProfiles, {}, nsProvider);
+            auto *scSql = nsPane.findChild<SqlReadOnlyView *>(QStringLiteral("schemaSyncSqlPreview"));
+            auto *scRb = nsPane.findChild<SqlReadOnlyView *>(QStringLiteral("schemaRollbackSqlPreview"));
+            QVERIFY(scSql && scRb);
+            QVERIFY(nsPane.findChild<QToolButton *>(QStringLiteral("formatSqlPreview")) != nullptr);
+            QVERIFY(nsPane.findChild<QToolButton *>(QStringLiteral("sqlPreviewFoldAll")) != nullptr);
+            QVERIFY(nsPane.findChild<QToolButton *>(QStringLiteral("sqlPreviewUnfoldAll")) != nullptr);
+            QVERIFY(nsPane.findChild<QToolButton *>(QStringLiteral("copySqlPreview")) != nullptr);
             auto *srcDb = nsPane.findChild<QComboBox *>(QStringLiteral("schemaSourceDatabase"));
             auto *srcSchema = nsPane.findChild<QComboBox *>(QStringLiteral("schemaSourceSchema"));
             auto *dstDb = nsPane.findChild<QComboBox *>(QStringLiteral("schemaTargetDatabase"));
@@ -491,9 +500,11 @@ private slots:
             auto *startBtn = dcPane.findChild<QToolButton *>(QStringLiteral("startDataCompare"));
             auto *summaryTbl = dcPane.findChild<QTableView *>(QStringLiteral("dataCompareSchemaSummaryTable"));
             auto *genBtn = dcPane.findChild<QToolButton *>(QStringLiteral("generateSyncSql"));
-            auto *sqlPreview = dcPane.findChild<QPlainTextEdit *>(QStringLiteral("dataSyncSqlPreview"));
-            auto *rbPreview = dcPane.findChild<QPlainTextEdit *>(QStringLiteral("dataRollbackSqlPreview"));
+            auto *sqlPreview = dcPane.findChild<SqlReadOnlyView *>(QStringLiteral("dataSyncSqlPreview"));
+            auto *rbPreview = dcPane.findChild<SqlReadOnlyView *>(QStringLiteral("dataRollbackSqlPreview"));
             QVERIFY(wholeBtn && startBtn && summaryTbl && genBtn && sqlPreview && rbPreview);
+            QVERIFY(dcPane.findChild<QToolButton *>(QStringLiteral("sqlPreviewFoldAll")) != nullptr);
+            QVERIFY(dcPane.findChild<QToolButton *>(QStringLiteral("sqlPreviewUnfoldAll")) != nullptr);
             wholeBtn->click();
             startBtn->click();
             QTRY_VERIFY(summaryTbl->model() && summaryTbl->model()->rowCount() == 2);
@@ -515,6 +526,81 @@ private slots:
             QVERIFY(!spec.originPayloadJson.contains(QStringLiteral("super-secret")));
             QVERIFY(dataGeneratorSnapshotFromJson(*parseOriginPayload(spec.originPayloadJson)).has_value());
         }
+    }
+
+    void queryHistorySqlInspectorFeatures() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QueryHistoryStore store(queryHistoryPath(dir.path()));
+
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        const QString multiLineSql = QStringLiteral("select id,name from departments where active=1 order by id;");
+        const QString invalidSql = QStringLiteral("SELECT FROM WHERE");
+
+        QueryHistoryEntry okEntry;
+        okEntry.executedAtUtcMs = now + 1000;
+        okEntry.profileId = QStringLiteral("sqlite-test");
+        okEntry.connectionName = QStringLiteral("LocalSQLite");
+        okEntry.driver = DatabaseKind::SQLite;
+        okEntry.database = QStringLiteral("main");
+        okEntry.sql = multiLineSql;
+        okEntry.status = QueryHistoryStatus::Succeeded;
+        store.record(okEntry);
+
+        QueryHistoryEntry badEntry;
+        badEntry.executedAtUtcMs = now;
+        badEntry.profileId = QStringLiteral("sqlite-test");
+        badEntry.connectionName = QStringLiteral("LocalSQLite");
+        badEntry.driver = DatabaseKind::SQLite;
+        badEntry.database = QStringLiteral("main");
+        badEntry.sql = invalidSql;
+        badEntry.status = QueryHistoryStatus::Failed;
+        badEntry.errorSummary = QStringLiteral("near \"FROM\": syntax error");
+        store.record(badEntry);
+
+        ConnectionProfile sqliteProfile;
+        sqliteProfile.id = QStringLiteral("sqlite-test");
+        sqliteProfile.name = QStringLiteral("LocalSQLite");
+        sqliteProfile.driver = DatabaseKind::SQLite;
+        sqliteProfile.database = QStringLiteral(":memory:");
+        QVector<ConnectionProfile> profiles{sqliteProfile};
+        bool recording = true;
+
+        QueryHistoryPane pane(dir.path(), &profiles, &recording);
+        auto *table = pane.findChild<QTableView *>(QStringLiteral("historyTableView"));
+        auto *sqlView = pane.findChild<SqlEditor *>(QStringLiteral("historySqlView"));
+        auto *formatBtn = pane.findChild<QToolButton *>(QStringLiteral("historyFormatSql"));
+        auto *foldBtn = pane.findChild<QToolButton *>(QStringLiteral("historyFoldAll"));
+        auto *unfoldBtn = pane.findChild<QToolButton *>(QStringLiteral("historyUnfoldAll"));
+        auto *findBtn = pane.findChild<QToolButton *>(QStringLiteral("historyFindSql"));
+        auto *diagStatus = pane.findChild<QLabel *>(QStringLiteral("historyDiagnosticStatus"));
+
+        QVERIFY(table && sqlView && formatBtn && foldBtn && unfoldBtn && findBtn && diagStatus);
+        QVERIFY(sqlView->isReadOnly());
+
+        QTRY_VERIFY_WITH_TIMEOUT(table->model() && table->model()->rowCount() == 2, 3000);
+        QVERIFY(formatBtn->isEnabled());
+        QVERIFY(foldBtn->isEnabled());
+        QVERIFY(unfoldBtn->isEnabled());
+        QVERIFY(findBtn->isEnabled());
+        QCOMPARE(sqlView->toPlainText(), multiLineSql);
+
+        // Async format toggle and restore raw SQL
+        formatBtn->setChecked(true);
+        QTRY_VERIFY_WITH_TIMEOUT(sqlView->toPlainText() != multiLineSql, 5000);
+        QVERIFY(sqlView->toPlainText().contains(QLatin1Char('\n')));
+        formatBtn->setChecked(false);
+        QCOMPARE(sqlView->toPlainText(), multiLineSql);
+
+        // Fold / unfold actions work safely in read-only mode
+        foldBtn->click();
+        unfoldBtn->click();
+
+        // Select invalid SQL entry and verify live syntax diagnostics
+        table->selectRow(1);
+        QCOMPARE(sqlView->toPlainText(), invalidSql);
+        QTRY_VERIFY_WITH_TIMEOUT(!sqlView->diagnostics().isEmpty(), 5000);
+        QVERIFY(!diagStatus->text().trimmed().isEmpty());
     }
 };
 

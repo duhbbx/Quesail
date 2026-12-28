@@ -283,6 +283,20 @@ QWidget *SqlReadOnlyView::withActions(bool showCopy) {
   setDefaultBtn->setToolTip("将当前 DDL 显示方式设为新标签页的默认值");
   toolbar->addWidget(setDefaultBtn);
 
+  auto *foldAllBtn = new quesail::ui::Button("全部折叠", "sqlPreviewFoldAll");
+  auto *unfoldAllBtn = new quesail::ui::Button("全部展开", "sqlPreviewUnfoldAll");
+  toolbar->addWidget(foldAllBtn);
+  toolbar->addWidget(unfoldAllBtn);
+  connect(foldAllBtn, &QToolButton::clicked, this, &SqlReadOnlyView::foldAll);
+  connect(unfoldAllBtn, &QToolButton::clicked, this, &SqlReadOnlyView::unfoldAll);
+  const auto updateFoldButtons = [this, foldAllBtn, unfoldAllBtn] {
+    const bool hasText = !document()->isEmpty();
+    foldAllBtn->setEnabled(hasText);
+    unfoldAllBtn->setEnabled(hasText);
+  };
+  connect(this, &QPlainTextEdit::textChanged, foldAllBtn, updateFoldButtons);
+  updateFoldButtons();
+
   if (showCopy) {
     auto *copy = new quesail::ui::Button("复制 SQL", "copySqlPreview", Icon::Copy);
     toolbar->addWidget(copy);

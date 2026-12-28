@@ -172,6 +172,7 @@ set(quesail_desktop_transfer_sources
     apps/desktop/pii_masking_dialog.cpp
     apps/desktop/schema_compare_endpoints.cpp
     apps/desktop/schema_compare_pane.cpp
+    apps/desktop/schema_compare_report.cpp
     apps/desktop/third_party_import_dialog.cpp
 )
 add_library(quesail_desktop_transfer STATIC ${quesail_desktop_transfer_sources})

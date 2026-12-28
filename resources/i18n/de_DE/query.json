@@ -469,6 +469,7 @@
     "分页起始偏移": "Seitenversatz (from)",
     "切换 Namespace 后使用独立 SQL 会话": "Nach Wechsel des Namespace separate SQL-Sitzung verwenden",
     "切换到此标签后加载 SQL 文件": "SQL-Datei nach Wechsel zu diesem Tab laden",
+    "切换原始与格式化 SQL 显示": "Zwischen unformatierter und formatierter SQL-Anzeige wechseln",
     "切换当前行断点": "Haltepunkt in aktueller Zeile umschalten",
     "切换自动提交": "Auto-Commit umschalten",
     "列值分布与排序": "Spaltenwertverteilung und Sortierung",

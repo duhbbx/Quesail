@@ -469,6 +469,7 @@
     "分页起始偏移": "Décalage de pagination",
     "切换 Namespace 后使用独立 SQL 会话": "Utiliser une session SQL distincte après le changement de Namespace",
     "切换到此标签后加载 SQL 文件": "Charger le fichier SQL après le passage à cet onglet",
+    "切换原始与格式化 SQL 显示": "Basculer entre l'affichage SQL brut et formaté",
     "切换当前行断点": "Basculer le point d'arrêt sur la ligne actuelle",
     "切换自动提交": "Basculer la validation automatique",
     "列值分布与排序": "Distribution et tri des valeurs de colonne",

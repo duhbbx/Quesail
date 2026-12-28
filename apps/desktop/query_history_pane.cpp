@@ -1,6 +1,9 @@
 #include "query_history_pane.hpp"
+#include "application_settings.hpp"
 #include "background_job.hpp"
+#include "editor.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/sql/cst/formatter.hpp"
 
 #include "components.hpp"
 #include "search_highlights.hpp"
@@ -12,23 +15,29 @@
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
 #include <QFontDatabase>
 #include <QFrame>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QMenu>
 #include <QMetaObject>
 #include <QPlainTextEdit>
 #include <QPointer>
 #include <QRunnable>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QTableView>
 #include <QThreadPool>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <atomic>
+#include <chrono>
 #include <type_traits>
 #include <utility>
 
@@ -426,42 +435,62 @@ QueryHistoryPane::QueryHistoryPane(const QString &dataDirectory,
     addMetaRow(4, QStringLiteral("行数统计"), rowsValue_);
     contentLayout->addLayout(metaGrid);
 
-    // SQL box
+    // SQL section header and toolbar
+    auto *sqlHeaderRow = new QHBoxLayout;
+    quesail::ui::compactToolbarRow(sqlHeaderRow, 0, 0, 0);
     auto *sqlLabel = new QLabel(QStringLiteral("SQL 语句"), inspectorContent_);
     sqlLabel->setObjectName(QStringLiteral("sectionTitle"));
-    contentLayout->addWidget(sqlLabel);
+    sqlHeaderRow->addWidget(sqlLabel);
+    sqlHeaderRow->addStretch(1);
 
-    sqlView_ = new QPlainTextEdit(inspectorContent_);
+    formatSqlBtn_ = new quesail::ui::Button(QStringLiteral("格式化"), QStringLiteral("historyFormatSql"),
+                                            quesail::ui::QuickActionIcon::Format, inspectorContent_);
+    formatSqlBtn_->setCheckable(true);
+    formatSqlBtn_->setToolTip(QStringLiteral("切换原始与格式化 SQL 显示"));
+    sqlHeaderRow->addWidget(formatSqlBtn_);
+
+    foldAllBtn_ = new quesail::ui::Button(QStringLiteral("全部折叠"), QStringLiteral("historyFoldAll"),
+                                          quesail::ui::QuickActionIcon::Fold, inspectorContent_);
+    sqlHeaderRow->addWidget(foldAllBtn_);
+
+    unfoldAllBtn_ = new quesail::ui::Button(QStringLiteral("全部展开"), QStringLiteral("historyUnfoldAll"),
+                                            quesail::ui::QuickActionIcon::Unfold, inspectorContent_);
+    sqlHeaderRow->addWidget(unfoldAllBtn_);
+
+    findSqlBtn_ = new quesail::ui::Button(QStringLiteral("查找"), QStringLiteral("historyFindSql"),
+                                          quesail::ui::QuickActionIcon::Search, inspectorContent_);
+    sqlHeaderRow->addWidget(findSqlBtn_);
+    contentLayout->addLayout(sqlHeaderRow);
+
+    sqlView_ = new SqlEditor(inspectorContent_);
     sqlView_->setObjectName(QStringLiteral("historySqlView"));
     sqlView_->setReadOnly(true);
+    sqlView_->setStatementGutterEnabled(false);
     sqlView_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
-    sqlView_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    sqlView_->setStyleSheet(QStringLiteral("QPlainTextEdit#historySqlView { background:%1; border:1px solid %2; "
-                                           "border-radius:6px; padding:8px; color:%3; }")
-                                .arg(palette.bgCanvas, palette.border, palette.textPrimary));
     contentLayout->addWidget(sqlView_, 2);
+
+    diagnosticStatusLabel_ = new QLabel(inspectorContent_);
+    diagnosticStatusLabel_->setObjectName(QStringLiteral("historyDiagnosticStatus"));
+    diagnosticStatusLabel_->setMaximumWidth(420);
+    diagnosticStatusLabel_->setTextFormat(Qt::PlainText);
+    contentLayout->addWidget(diagnosticStatusLabel_);
+    bindLiveSqlDiagnosticStatus(sqlView_, diagnosticStatusLabel_, false);
 
     // Error box
     errorBox_ = new QFrame(inspectorContent_);
     errorBox_->setObjectName(QStringLiteral("historyErrorBox"));
-    errorBox_->setStyleSheet(QStringLiteral("QFrame#historyErrorBox { background:%1; border:1px solid %2; "
-                                            "border-radius:6px; }")
-                                 .arg(palette.badgeProdBg, palette.danger));
     auto *errorLayout = new QVBoxLayout(errorBox_);
     errorLayout->setContentsMargins(8, 6, 8, 8);
     errorLayout->setSpacing(4);
-    auto *errorTitle = new QLabel(QStringLiteral("错误信息"), errorBox_);
-    errorTitle->setStyleSheet(QStringLiteral("QLabel { color:%1; font-weight:600; background:transparent; border:0; }")
-                                  .arg(palette.badgeProdFg));
-    errorLayout->addWidget(errorTitle);
+    errorTitle_ = new QLabel(QStringLiteral("错误信息"), errorBox_);
+    errorLayout->addWidget(errorTitle_);
     errorView_ = new QPlainTextEdit(errorBox_);
     errorView_->setReadOnly(true);
     errorView_->setLineWrapMode(QPlainTextEdit::WidgetWidth);
     errorView_->setMaximumHeight(110);
-    errorView_->setStyleSheet(QStringLiteral("QPlainTextEdit { background:transparent; color:%1; border:0; padding:0; }")
-                                  .arg(palette.badgeProdFg));
     errorLayout->addWidget(errorView_);
     contentLayout->addWidget(errorBox_);
+    Q_UNUSED(palette);
 
     // Action buttons
     auto *actionsRow = new QHBoxLayout;
@@ -523,7 +552,22 @@ QueryHistoryPane::QueryHistoryPane(const QString &dataDirectory,
     connect(openInQueryBtn_, &QToolButton::clicked, this, &QueryHistoryPane::openSelectedSql);
     connect(copySqlBtn_, &QToolButton::clicked, this, &QueryHistoryPane::copySelectedSql);
     connect(deleteBtn_, &QToolButton::clicked, this, &QueryHistoryPane::deleteSelectedEntry);
+    connect(formatSqlBtn_, &QToolButton::toggled, this, &QueryHistoryPane::toggleFormatSql);
+    connect(foldAllBtn_, &QToolButton::clicked, this, [this] {
+        if (sqlView_)
+            sqlView_->foldAll();
+    });
+    connect(unfoldAllBtn_, &QToolButton::clicked, this, [this] {
+        if (sqlView_)
+            sqlView_->unfoldAll();
+    });
+    connect(findSqlBtn_, &QToolButton::clicked, this, [this] {
+        if (sqlView_)
+            sqlView_->showFind(false);
+    });
 
+    quesail::ui::bindThemeRefresh(this, [this] { applyThemeStyles(); });
+    applyThemeStyles();
     rebuildConnectionFilter();
     updateInspector();
     reload();
@@ -653,8 +697,14 @@ void QueryHistoryPane::updateInspector() {
     const bool hasSelection = entry != nullptr;
     inspectorEmptyLabel_->setVisible(!hasSelection);
     inspectorContent_->setVisible(hasSelection);
-    if (!hasSelection)
+    if (!hasSelection) {
+        currentInspectorEntryId_ = 0;
+        currentInspectorRawSql_.clear();
+        formattedEntryId_ = 0;
+        formattedSqlCache_.clear();
+        ++formatGeneration_;
         return;
+    }
 
     applyBadgeStyle(statusBadge_, statusLabel(entry->status), statusBadgeKind(entry->status));
 
@@ -686,13 +736,191 @@ void QueryHistoryPane::updateInspector() {
     durationValue_->setText(QStringLiteral("%1 ms").arg(entry->durationMs));
     rowsValue_->setText(quesail::trText(QStringLiteral("返回 %1 行 / 影响 %2 行")).arg(entry->returnedRows).arg(entry->affectedRows));
 
-    sqlView_->setPlainText(entry->sql);
-    openInQueryBtn_->setEnabled(!entry->sql.isEmpty());
-    copySqlBtn_->setEnabled(!entry->sql.isEmpty());
+    const quesail::ConnectionProfile *matchedProfile = nullptr;
+    if (profiles_ && !entry->profileId.isEmpty()) {
+        for (const auto &profile : *profiles_) {
+            if (profile.id == entry->profileId) {
+                matchedProfile = &profile;
+                break;
+            }
+        }
+    }
+    if (matchedProfile)
+        sqlView_->setDatabaseContext(*matchedProfile, entry->database, entry->schema);
+    else
+        sqlView_->setDiagnosticContext(entry->driver, entry->database, entry->schema);
+
+    const bool entryChanged = (currentInspectorEntryId_ != entry->id || currentInspectorRawSql_ != entry->sql);
+    if (entryChanged) {
+        currentInspectorEntryId_ = entry->id;
+        currentInspectorRawSql_ = entry->sql;
+        formattedEntryId_ = 0;
+        formattedSqlCache_.clear();
+        ++formatGeneration_;
+        if (formatSqlBtn_) {
+            const QSignalBlocker blocker(formatSqlBtn_);
+            formatSqlBtn_->setChecked(false);
+        }
+        sqlView_->setPlainText(entry->sql);
+    }
+
+    const bool hasSql = !entry->sql.isEmpty();
+    if (formatSqlBtn_)
+        formatSqlBtn_->setEnabled(hasSql);
+    if (foldAllBtn_)
+        foldAllBtn_->setEnabled(hasSql);
+    if (unfoldAllBtn_)
+        unfoldAllBtn_->setEnabled(hasSql);
+    if (findSqlBtn_)
+        findSqlBtn_->setEnabled(hasSql);
+    openInQueryBtn_->setEnabled(hasSql);
+    copySqlBtn_->setEnabled(hasSql);
 
     const bool hasError = !entry->errorSummary.trimmed().isEmpty();
     errorBox_->setVisible(hasError);
     errorView_->setPlainText(hasError ? entry->errorSummary : QString());
+}
+
+void QueryHistoryPane::toggleFormatSql(bool checked) {
+    const auto *entry = selectedEntry();
+    if (!entry || !sqlView_)
+        return;
+
+    if (!checked) {
+        ++formatGeneration_;
+        if (sqlView_->toPlainText() != entry->sql)
+            sqlView_->setPlainText(entry->sql);
+        return;
+    }
+
+    if (entry->sql.isEmpty()) {
+        if (formatSqlBtn_) {
+            const QSignalBlocker blocker(formatSqlBtn_);
+            formatSqlBtn_->setChecked(false);
+        }
+        return;
+    }
+
+    if (formattedEntryId_ == entry->id && !formattedSqlCache_.isEmpty()) {
+        if (sqlView_->toPlainText() != formattedSqlCache_)
+            sqlView_->setPlainText(formattedSqlCache_);
+        return;
+    }
+
+    if (sqlView_->isJsonContext()) {
+        QJsonParseError parseError{};
+        const QJsonDocument doc = QJsonDocument::fromJson(entry->sql.toUtf8(), &parseError);
+        if (parseError.error == QJsonParseError::NoError && !doc.isNull()) {
+            const QString pretty = QString::fromUtf8(doc.toJson(QJsonDocument::Indented));
+            formattedEntryId_ = entry->id;
+            formattedSqlCache_ = pretty;
+            if (sqlView_->toPlainText() != pretty)
+                sqlView_->setPlainText(pretty);
+            return;
+        }
+        if (formatSqlBtn_) {
+            const QSignalBlocker blocker(formatSqlBtn_);
+            formatSqlBtn_->setChecked(false);
+        }
+        return;
+    }
+
+    const qint64 entryId = entry->id;
+    const quint64 generation = ++formatGeneration_;
+    const QString rawSql = entry->sql;
+    const QString settingsPath = QDir(dataDirectory_).filePath(QStringLiteral("settings.json"));
+    const auto dialect = sqlView_->highlightDialect();
+    const auto extension = sqlView_->sqlExtension();
+    const auto versions = sqlView_->serverVersions();
+    const QPointer<QueryHistoryPane> guard(this);
+
+    runInPool([guard, entryId, generation, rawSql, settingsPath, dialect, extension, versions] {
+        namespace sc = quesail::sql::compiler;
+        sc::FormatStyle style;
+        if (QFileInfo::exists(settingsPath)) {
+            try {
+                style = loadApplicationSettings(settingsPath).formatting;
+            } catch (...) {
+                style = sc::FormatStyle{};
+            }
+        }
+        sc::FormatOptions opts;
+        opts.allowIncompleteParentheses = true;
+        opts.bestEffortOnSyntaxError = true;
+        opts.language.extension = extension;
+        opts.language.setServerVersions(versions);
+        opts.language.limits.sourceBytes = 1024 * 1024;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        opts.shouldStop = [deadline] {
+            return std::chrono::steady_clock::now() > deadline;
+        };
+
+        QString formattedOut;
+        bool ok = false;
+        QString errorText;
+        try {
+            const auto result = quesail::sql::cst::formatSqlPreferred(
+                dialect, rawSql.toUtf8().toStdString(), style, opts);
+            if (result.ok()) {
+                formattedOut = QString::fromStdString(result.sql);
+                ok = true;
+            } else if (!result.diagnostics.empty()) {
+                errorText = QString::fromStdString(result.diagnostics.front().message).left(512);
+            }
+        } catch (const std::exception &ex) {
+            errorText = QString::fromUtf8(ex.what());
+        }
+
+        if (QCoreApplication *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(
+                app,
+                [guard, entryId, generation, ok, formattedOut, errorText]() {
+                    if (!guard || generation != guard->formatGeneration_ ||
+                        guard->selectedEntryId_ != entryId || !guard->formatSqlBtn_ ||
+                        !guard->formatSqlBtn_->isChecked()) {
+                        return;
+                    }
+                    if (!ok) {
+                        const QSignalBlocker blocker(guard->formatSqlBtn_);
+                        guard->formatSqlBtn_->setChecked(false);
+                        if (guard->diagnosticStatusLabel_ && !errorText.isEmpty()) {
+                            const QString msg = quesail::trText(QStringLiteral("格式化失败：%1")).arg(errorText);
+                            guard->diagnosticStatusLabel_->setText(
+                                guard->diagnosticStatusLabel_->fontMetrics().elidedText(
+                                    msg, Qt::ElideRight, guard->diagnosticStatusLabel_->maximumWidth()));
+                            guard->diagnosticStatusLabel_->setToolTip(msg);
+                        }
+                        return;
+                    }
+                    guard->formattedEntryId_ = entryId;
+                    guard->formattedSqlCache_ = formattedOut;
+                    if (guard->sqlView_ && guard->sqlView_->toPlainText() != formattedOut)
+                        guard->sqlView_->setPlainText(formattedOut);
+                },
+                Qt::QueuedConnection);
+        }
+    });
+}
+
+void QueryHistoryPane::applyThemeStyles() {
+    const auto pal = quesail::ui::themePalette(quesail::ui::currentThemeMode());
+    if (sqlView_)
+        sqlView_->refreshTheme();
+    if (errorBox_) {
+        errorBox_->setStyleSheet(QStringLiteral("QFrame#historyErrorBox { background:%1; border:1px solid %2; "
+                                                "border-radius:6px; }")
+                                     .arg(pal.badgeProdBg, pal.danger));
+    }
+    if (errorTitle_) {
+        errorTitle_->setStyleSheet(QStringLiteral("QLabel { color:%1; font-weight:600; background:transparent; border:0; }")
+                                       .arg(pal.badgeProdFg));
+    }
+    if (errorView_) {
+        errorView_->setStyleSheet(QStringLiteral("QPlainTextEdit { background:transparent; color:%1; border:0; padding:0; }")
+                                      .arg(pal.badgeProdFg));
+    }
+    if (selectedEntry())
+        updateInspector();
 }
 
 void QueryHistoryPane::clearHistory() {
@@ -772,10 +1000,14 @@ void QueryHistoryPane::deleteSelectedEntry() {
 
 void QueryHistoryPane::copySelectedSql() {
     const auto *entry = selectedEntry();
-    if (!entry || entry->sql.isEmpty())
+    if (!entry)
+        return;
+    const QString visible = sqlView_ ? sqlView_->toPlainText() : QString();
+    const QString text = visible.isEmpty() ? entry->sql : visible;
+    if (text.isEmpty())
         return;
     if (QClipboard *clipboard = QApplication::clipboard())
-        clipboard->setText(entry->sql);
+        clipboard->setText(text);
 }
 
 void QueryHistoryPane::openSelectedSql() {

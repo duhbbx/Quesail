@@ -3,6 +3,7 @@
 #include "data_compare_pane.hpp"
 #include "background_job.hpp"
 #include "components.hpp"
+#include "editor.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/database_tools.hpp"
@@ -468,8 +469,8 @@ QWidget *DataComparePane::buildSchemaSummaryPanel(QWidget *parent) {
         generatedStatements_.clear();
         generatedRollback_ = {};
         schemaSyncBundle_ = {};
-        sqlPreview_->clear();
-        rollbackPreview_->clear();
+        sqlPreview_->setSourceSql({});
+        rollbackPreview_->setSourceSql({});
         updateActionStates();
     });
 
@@ -503,8 +504,8 @@ void DataComparePane::setCompareMode(CompareMode mode) {
     generatedStatements_.clear();
     generatedRollback_ = {};
     schemaSyncBundle_ = {};
-    sqlPreview_->clear();
-    rollbackPreview_->clear();
+    sqlPreview_->setSourceSql({});
+    rollbackPreview_->setSourceSql({});
 
     updateEndpointFieldStates(Side::Source);
     updateEndpointFieldStates(Side::Target);
@@ -634,8 +635,8 @@ void DataComparePane::startSchemaCompare() {
     generatedRollback_ = {};
     schemaSyncBundle_ = {};
     activeSchemaTableIndex_ = -1;
-    sqlPreview_->clear();
-    rollbackPreview_->clear();
+    sqlPreview_->setSourceSql({});
+    rollbackPreview_->setSourceSql({});
     schemaProgressBar_->setRange(0, 0);
     schemaProgressBar_->setValue(0);
     schemaProgressBar_->setFormat(quesail::trText(QStringLiteral("正在扫描表列表")));
@@ -816,8 +817,10 @@ void DataComparePane::generateSchemaSyncSql() {
                        .arg(kMaxPreviewStatements)
                        .arg(generatedStatements_.size());
     }
-    sqlPreview_->setPlainText(preview);
-    rollbackPreview_->setPlainText(generatedRollback_.rollbackScript);
+    sqlPreview_->setDatabaseKind(lastTargetProfile_->driver);
+    rollbackPreview_->setDatabaseKind(lastTargetProfile_->driver);
+    sqlPreview_->setSourceSql(preview);
+    rollbackPreview_->setSourceSql(generatedRollback_.rollbackScript);
     statusLabel_->setText(
         quesail::trText(QStringLiteral("已按外键顺序生成 %1 张表的 %2 条同步 SQL 与 %3 条回滚语句"))
             .arg(schemaSyncBundle_.syncedTableCount)

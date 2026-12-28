@@ -5,6 +5,7 @@
 #include "quesail/sql_policy_guard.hpp"
 #include "quesail/table_design.hpp"
 #include "components.hpp"
+#include "editor.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/database_tools.hpp"
@@ -716,22 +717,18 @@ DataComparePane::DataComparePane(
     previewTabs_ = new QTabWidget(bottomCard);
     previewTabs_->setObjectName(QStringLiteral("dataComparePreviewTabs"));
 
-    sqlPreview_ = new QPlainTextEdit(previewTabs_);
+    sqlPreview_ = new SqlReadOnlyView(previewTabs_);
     sqlPreview_->setObjectName(QStringLiteral("dataSyncSqlPreview"));
-    sqlPreview_->setReadOnly(true);
     sqlPreview_->setLineWrapMode(QPlainTextEdit::NoWrap);
-    sqlPreview_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     sqlPreview_->setPlaceholderText(QStringLiteral("勾选需要同步的行后，点击“生成同步 SQL”预览脚本"));
 
-    rollbackPreview_ = new QPlainTextEdit(previewTabs_);
+    rollbackPreview_ = new SqlReadOnlyView(previewTabs_);
     rollbackPreview_->setObjectName(QStringLiteral("dataRollbackSqlPreview"));
-    rollbackPreview_->setReadOnly(true);
     rollbackPreview_->setLineWrapMode(QPlainTextEdit::NoWrap);
-    rollbackPreview_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     rollbackPreview_->setPlaceholderText(QStringLiteral("生成同步 SQL 时将同步生成变更前快照备份与逆向回滚脚本"));
 
-    previewTabs_->addTab(sqlPreview_, QStringLiteral("正向同步 SQL"));
-    previewTabs_->addTab(rollbackPreview_, QStringLiteral("逆向回滚 SQL"));
+    previewTabs_->addTab(sqlPreview_->withActions(true), QStringLiteral("正向同步 SQL"));
+    previewTabs_->addTab(rollbackPreview_->withActions(true), QStringLiteral("逆向回滚 SQL"));
     bottomLayout->addWidget(previewTabs_, 1);
 
     splitter->addWidget(bottomCard);
@@ -794,8 +791,8 @@ DataComparePane::DataComparePane(
         generatedStatements_.clear();
         generatedRollback_ = {};
         schemaSyncBundle_ = {};
-        sqlPreview_->clear();
-        rollbackPreview_->clear();
+        sqlPreview_->setSourceSql({});
+        rollbackPreview_->setSourceSql({});
         updateActionStates();
     });
     connect(diffModel_, &QAbstractItemModel::modelReset, this, [this] {
@@ -885,8 +882,8 @@ void DataComparePane::startCompare() {
     lastTargetTable_ = dstTable;
     generatedStatements_.clear();
     generatedRollback_ = {};
-    sqlPreview_->clear();
-    rollbackPreview_->clear();
+    sqlPreview_->setSourceSql({});
+    rollbackPreview_->setSourceSql({});
     statusLabel_->setText(QStringLiteral("正在比对表数据"));
     updateActionStates();
 
@@ -942,8 +939,8 @@ void DataComparePane::selectVisibleRows(bool checked) {
     diffModel_->setVisibleChecked(checked);
     generatedStatements_.clear();
     generatedRollback_ = {};
-    sqlPreview_->clear();
-    rollbackPreview_->clear();
+    sqlPreview_->setSourceSql({});
+    rollbackPreview_->setSourceSql({});
     updateActionStates();
 }
 
@@ -974,8 +971,8 @@ void DataComparePane::generateSyncSql() {
 
     if (generatedStatements_.isEmpty()) {
         generatedRollback_ = {};
-        sqlPreview_->clear();
-        rollbackPreview_->clear();
+        sqlPreview_->setSourceSql({});
+        rollbackPreview_->setSourceSql({});
         statusLabel_->setText(QStringLiteral("没有需要生成的同步语句"));
         updateActionStates();
         return;
@@ -990,8 +987,10 @@ void DataComparePane::generateSyncSql() {
                        .arg(kMaxPreviewStatements)
                        .arg(generatedStatements_.size());
     }
-    sqlPreview_->setPlainText(preview);
-    rollbackPreview_->setPlainText(generatedRollback_.rollbackScript);
+    sqlPreview_->setDatabaseKind(lastTargetProfile_->driver);
+    rollbackPreview_->setDatabaseKind(lastTargetProfile_->driver);
+    sqlPreview_->setSourceSql(preview);
+    rollbackPreview_->setSourceSql(generatedRollback_.rollbackScript);
     statusLabel_->setText(quesail::trText(QStringLiteral("已生成 %1 条同步 SQL 语句与 %2 条逆向回滚语句"))
                               .arg(generatedStatements_.size())
                               .arg(generatedRollback_.rollbackStatements.size()));
@@ -1273,6 +1272,10 @@ void DataComparePane::applyThemeStyles() {
         modeBar_->setStyleSheet(QStringLiteral("QWidget#dataCompareModeBar %1").arg(checkedCss));
     if (schemaFilterBar_)
         schemaFilterBar_->setStyleSheet(QStringLiteral("QWidget#dataCompareSchemaFilterBar %1").arg(checkedCss));
+    if (sqlPreview_)
+        sqlPreview_->refreshTheme();
+    if (rollbackPreview_)
+        rollbackPreview_->refreshTheme();
 }
 
 void DataComparePane::updateActionStates() {
