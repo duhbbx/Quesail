@@ -872,6 +872,84 @@ private slots:
         QCOMPARE(mvQueries, 1);
         QCOMPARE(tableQueries, 1);
     }
+
+    void postgresCollectMetadataExcludesTableRowTypes() {
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("pg-row-type-test");
+        profile.driver = quesail::DatabaseKind::PostgreSQL;
+        profile.database = QStringLiteral("app");
+
+        bool sawRelkindFilter = false;
+        MockDatabase db(QStringLiteral("16.4"), [&](const QString &sql) {
+            quesail::QueryResult result;
+            if (sql.contains(QLatin1String("pg_type t"), Qt::CaseInsensitive) &&
+                sql.contains(QLatin1String("'type'"), Qt::CaseInsensitive)) {
+                sawRelkindFilter = sql.contains(QLatin1String("LEFT JOIN pg_class rc ON rc.oid=t.typrelid"), Qt::CaseInsensitive) &&
+                                   sql.contains(QLatin1String("(t.typtype IN('d','e','r','m') OR (t.typtype='c' AND rc.relkind='c'))"), Qt::CaseInsensitive);
+                result.rows = {
+                    {QStringLiteral("public"), QStringLiteral("status_enum"), QStringLiteral("type"), QString{}, QStringLiteral("1001")},
+                };
+            }
+            return result;
+        });
+
+        const auto snap = quesail::collectMetadata(db, profile, QStringLiteral("public"), quesail::cancellation(), false);
+        QVERIFY(sawRelkindFilter);
+        const bool hasTableRowType = std::any_of(snap.objects.cbegin(), snap.objects.cend(), [](const auto &obj) {
+            return obj.kind == QLatin1String("type") && obj.name == QLatin1String("aaaa");
+        });
+        QVERIFY(!hasTableRowType);
+    }
+
+    void postgresDropTypeCompletionPrunesStaleTableRowTypes() {
+        auto snapshot = std::make_shared<quesail::MetadataSnapshot>();
+        snapshot->profileId = QStringLiteral("pg-stale-cache");
+        snapshot->driver = quesail::DatabaseKind::PostgreSQL;
+        snapshot->database = QStringLiteral("app");
+        snapshot->schema = QStringLiteral("public");
+        snapshot->searchPath = QStringList{QStringLiteral("public")};
+        snapshot->verified = true;
+        snapshot->tablesComplete = true;
+        snapshot->columnsComplete = true;
+
+        snapshot->objects.push_back(makeRelation(QStringLiteral("app"), QStringLiteral("public"),
+                                                 QStringLiteral("aaaa"), {{QStringLiteral("id"), QStringLiteral("int4")}},
+                                                 QStringLiteral("table")));
+        quesail::MetadataObject leakedType;
+        leakedType.kind = QStringLiteral("type");
+        leakedType.database = QStringLiteral("app");
+        leakedType.schema = QStringLiteral("public");
+        leakedType.name = QStringLiteral("aaaa");
+        leakedType.key = quesail::metadataObjectFingerprint(leakedType.kind, leakedType.schema, leakedType.name);
+        snapshot->objects.push_back(leakedType);
+
+        quesail::MetadataObject realEnum;
+        realEnum.kind = QStringLiteral("type");
+        realEnum.database = QStringLiteral("app");
+        realEnum.schema = QStringLiteral("public");
+        realEnum.name = QStringLiteral("status_enum");
+        realEnum.type = QStringLiteral("postgres-enum");
+        realEnum.key = quesail::metadataObjectFingerprint(realEnum.kind, realEnum.schema, realEnum.name);
+        snapshot->objects.push_back(realEnum);
+
+        quesail::MetadataCatalog catalog(snapshot);
+        NameResolutionContext ctx;
+        ctx.dialect = Dialect::PostgreSQL;
+        ctx.database = "app";
+        ctx.schema = "public";
+        CompletionOptions opts;
+        const std::string sql = "DROP TYPE ";
+        const auto res = completeSql(Dialect::PostgreSQL, sql, sql.size(), &catalog, ctx, opts);
+
+        bool foundAaaa = false;
+        bool foundStatusEnum = false;
+        for (const auto &item : res.items) {
+            if (item.label == "aaaa" || item.insertText == "aaaa") foundAaaa = true;
+            if (item.label == "status_enum" || item.insertText == "status_enum") foundStatusEnum = true;
+        }
+        QVERIFY(!foundAaaa);
+        QVERIFY(foundStatusEnum);
+    }
 };
 
 QTEST_MAIN(SystemMetadataCacheTest)

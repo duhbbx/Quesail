@@ -355,7 +355,7 @@ bool targetObjectExists(Database &dstDb, const ConnectionProfile &scopedDst, Mig
                 q = QStringLiteral("SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE %1 AND %2 AND c.relkind='S'")
                         .arg(nspCond, objCond(QStringLiteral("c.relname")));
             } else if (kind == MigrationObjectKind::Type) {
-                q = QStringLiteral("SELECT t.typname FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace WHERE %1 AND %2")
+                q = QStringLiteral("SELECT t.typname FROM pg_catalog.pg_type t JOIN pg_catalog.pg_namespace n ON n.oid=t.typnamespace LEFT JOIN pg_catalog.pg_class c ON c.oid=t.typrelid WHERE %1 AND %2 AND (t.typtype IN ('d','e','r','m') OR (t.typtype='c' AND c.relkind='c'))")
                         .arg(nspCond, objCond(QStringLiteral("t.typname")));
             } else if (kind == MigrationObjectKind::Function || kind == MigrationObjectKind::Procedure) {
                 q = QStringLiteral("SELECT p.proname FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE %1 AND %2")

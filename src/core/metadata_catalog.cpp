@@ -428,6 +428,26 @@ MetadataCatalog::MetadataCatalog(MetadataSnapshotPtr snapshot, QVector<MetadataS
       lookup->postgresTypes.emplace(i, std::move(type));
     }
   }
+  if (usesNativePostgres(snapshot_->driver)) {
+    if (auto it = lookup->objectRows.find("type"); it != lookup->objectRows.end()) {
+      std::unordered_set<std::size_t> pruned;
+      for (int rowIdx : it->second) {
+        const auto &o = snapshot_->objects.at(rowIdx);
+        if (!o.type.isEmpty()) continue;
+        const auto sc = normalized(o.schema.toStdString()), nm = normalized(o.name.toStdString());
+        if (lookup->names.count(indexKey("table", sc, nm)) || lookup->names.count(indexKey("sequence", sc, nm)))
+          pruned.insert(std::size_t(rowIdx));
+      }
+      if (!pruned.empty()) {
+        auto drop = [&](auto &ids) { ids.erase(std::remove_if(ids.begin(), ids.end(), [&](auto id) { return pruned.count(std::size_t(id)) > 0; }), ids.end()); };
+        drop(it->second);
+        for (auto nit = lookup->names.begin(); nit != lookup->names.end(); ) {
+          if (nit->first.compare(0, 4, "type") == 0) drop(nit->second);
+          nit = nit->second.empty() ? lookup->names.erase(nit) : std::next(nit);
+        }
+      }
+    }
+  }
   // Publish the entire immutable index together. Concurrent workers use
   // the one that wins publication and never observe partially built names.
   std::shared_ptr<const MetadataLookupIndex> built=std::move(lookup);
