@@ -176,5 +176,12 @@
         <file alias="lmdb.png">png/lmdb.png</file>
         <file alias="rdp.png">png/rdp.png</file>
         <file alias="vnc.png">png/vnc.png</file>
+        <file alias="minio.png">png/minio.png</file>
+        <file alias="rustfs.png">png/rustfs.png</file>
+        <file alias="ceph_rgw.png">png/ceph_rgw.png</file>
+        <file alias="huawei_obs.png">png/huawei_obs.png</file>
+        <file alias="cloudflare_r2.png">png/cloudflare_r2.png</file>
+        <file alias="custom_s3.png">png/custom_s3.png</file>
+        <file alias="webdav.png">png/webdav.png</file>
     </qresource>
 </RCC>

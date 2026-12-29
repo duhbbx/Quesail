@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="ftpBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </linearGradient>
+  </defs>
+  <rect x="10" y="14" width="108" height="100" rx="22" fill="url(#ftpBg)"/>
+  <path d="M26 48 H88 M74 34 L90 48 L74 62" fill="none" stroke="#FFFFFF" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M102 80 H40 M54 66 L38 80 L54 94" fill="none" stroke="#BAE6FD" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

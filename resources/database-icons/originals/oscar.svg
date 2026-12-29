@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="oscarBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="oscarAccent" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#60A5FA"/>
+      <stop offset="100%" stop-color="#1E40AF"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="54" r="44" fill="none" stroke="url(#oscarBg)" stroke-width="7"/>
+  <circle cx="64" cy="54" r="33" fill="none" stroke="#38BDF8" stroke-width="2.5" stroke-dasharray="10 5"/>
+  <path d="M64 16 L88 76 L64 62 L40 76 Z" fill="url(#oscarBg)"/>
+  <path d="M64 16 L88 76 L64 62 Z" fill="url(#oscarAccent)" opacity="0.55"/>
+  <rect x="20" y="90" width="88" height="26" rx="8" fill="#0F4C81"/>
+  <text x="64" y="108.5" font-family="Arial,Helvetica,sans-serif" font-size="16" font-weight="800" fill="#FFFFFF" text-anchor="middle" letter-spacing="1.8">OSCAR</text>
+</svg>

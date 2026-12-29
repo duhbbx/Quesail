@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="s3Bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3B82F6"/>
+      <stop offset="100%" stop-color="#1D4ED8"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#s3Bg)"/>
+  <path d="M36 36 C36 28 92 28 92 36 L85 88 C85 96 43 96 43 88 Z" fill="#FFFFFF" opacity="0.95"/>
+  <ellipse cx="64" cy="36" rx="28" ry="8" fill="#DBEAFE"/>
+  <path d="M40 54 C52 60 76 60 88 54" fill="none" stroke="#2563EB" stroke-width="4" stroke-linecap="round" opacity="0.45"/>
+  <text x="64" y="82" font-family="Arial,Helvetica,sans-serif" font-size="24" font-weight="800" fill="#1D4ED8" text-anchor="middle">S3</text>
+</svg>
