@@ -2,6 +2,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_kind.hpp"
 #include "quesail/sql/optimizer/colored_egraph.hpp"
+#include "quesail/sql/optimizer/dialect_progressive_ir.hpp"
 #include "quesail/sql/optimizer/egglog_lattice.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
@@ -55,13 +56,21 @@ IrQueryConversionResult convertQueryViaIr(compiler::DialectProfile source,
   if (options.conversion.mode == compiler::ConversionMode::BestEffortAnnotated)
     return fallbackWith("best-effort annotated mode uses AST converter");
 
+  const ProgressiveConversionResult progressive =
+      applyProgressiveLoweringAndLifting(source, target, sql);
+  const bool useProgressive = progressive.changed && progressive.validated;
+  const compiler::DialectProfile compileProfile = useProgressive ? target : source;
+  const std::string_view effectiveSql = useProgressive ? std::string_view(progressive.sql) : sql;
+
   compiler::LanguageOptions srcLang = options.conversion.language;
-  srcLang.extension = source.extension;
+  srcLang.extension = compileProfile.extension;
   compiler::NameResolutionContext srcNames = options.conversion.names;
-  srcNames.dialect = source.dialect;
+  srcNames.dialect = compileProfile.dialect;
+  const compiler::CatalogSnapshot *srcCatalog =
+      (useProgressive && source.dialect != target.dialect) ? nullptr : options.conversion.catalog;
 
   const auto compiled = compiler::compile(
-      source.dialect, std::string(sql), srcLang, options.conversion.catalog, srcNames);
+      compileProfile.dialect, std::string(effectiveSql), srcLang, srcCatalog, srcNames);
   if (!compiled || !compiled->ok() || compiled->model.roots.size() != 1 ||
       compiled->model.queries.empty()) {
     return fallbackWith("source SQL did not compile to a single query model");

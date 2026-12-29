@@ -60,6 +60,7 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     optimizer.cpp
     cst_to_rel.cpp
     logical.cpp
+    dialect_progressive_ir.cpp
     ir_conversion.cpp
     memo.cpp
     memo_rules.cpp
@@ -355,4 +356,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-refinement-and-bidirectional-type PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-refinement-and-bidirectional-type COMMAND quesail-sql-refinement-and-bidirectional-type)
  set_tests_properties(quesail-sql-refinement-and-bidirectional-type PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-dialect-progressive-ir-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/dialect_progressive_ir_test.cpp")
+ target_link_libraries(quesail-sql-dialect-progressive-ir-tests PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-dialect-progressive-ir-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-dialect-progressive-ir COMMAND quesail-sql-dialect-progressive-ir-tests)
+ set_tests_properties(quesail-sql-dialect-progressive-ir PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()
