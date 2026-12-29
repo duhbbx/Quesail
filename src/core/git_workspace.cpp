@@ -1,4 +1,5 @@
 #include "quesail/git_workspace.hpp"
+#include "git_workspace_internal.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QDir>
@@ -12,27 +13,13 @@
 #include <algorithm>
 
 namespace quesail {
-namespace {
-
-constexpr int kDefaultGitTimeoutMs = 15000;
-constexpr int kMaxStderrBytes = 64 * 1024;
-
-struct GitCommandResult {
-    bool normalExit = false;
-    bool failedToStart = false;
-    bool cancelled = false;
-    bool truncated = false;
-    int exitCode = -1;
-    QByteArray stdoutData;
-    QByteArray stderrData;
-    QString error;
-};
+namespace git_internal {
 
 bool isCancelled(const Cancellation &cancel) {
     return cancel && cancel->load();
 }
 
-void appendBounded(QByteArray &target, const QByteArray &chunk, qsizetype maxBytes, bool *truncated = nullptr) {
+static void appendBounded(QByteArray &target, const QByteArray &chunk, qsizetype maxBytes, bool *truncated = nullptr) {
     if (chunk.isEmpty())
         return;
     if (target.size() >= maxBytes) {
@@ -51,7 +38,7 @@ void appendBounded(QByteArray &target, const QByteArray &chunk, qsizetype maxByt
 }
 
 GitCommandResult runGitCommand(const QString &workingDir, const QStringList &args, const Cancellation &cancel,
-                               qsizetype maxStdoutBytes = 4 * 1024 * 1024, int timeoutMs = kDefaultGitTimeoutMs) {
+                               qsizetype maxStdoutBytes, int timeoutMs, const QByteArray &stdinData) {
     GitCommandResult result;
     if (isCancelled(cancel)) {
         result.cancelled = true;
@@ -67,13 +54,14 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
 
     QProcess process;
     process.setWorkingDirectory(dirInfo.absoluteFilePath());
-    process.setStandardInputFile(QProcess::nullDevice());
+    if (stdinData.isEmpty())
+        process.setStandardInputFile(QProcess::nullDevice());
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("GIT_TERMINAL_PROMPT"), QStringLiteral("0"));
     process.setProcessEnvironment(env);
 
     QStringList fullArgs;
-    fullArgs.reserve(args.size() + 2);
+    fullArgs.reserve(int(args.size()) + 2);
     fullArgs << QStringLiteral("-c") << QStringLiteral("core.quotePath=false");
     fullArgs.append(args);
 
@@ -87,6 +75,11 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
                            ? QStringLiteral("无法启动 git 命令，请确认已安装 Git")
                            : process.errorString();
         return result;
+    }
+
+    if (!stdinData.isEmpty()) {
+        process.write(stdinData);
+        process.closeWriteChannel();
     }
 
     while (process.state() != QProcess::NotRunning) {
@@ -118,7 +111,7 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
     return result;
 }
 
-bool isSqlExtension(const QString &path) {
+bool isSqlFileExtension(const QString &path) {
     const QString ext = QFileInfo(path).suffix().toLower();
     static const QStringList kSqlExtensions = {
         QStringLiteral("sql"),   QStringLiteral("ddl"),   QStringLiteral("dml"),
@@ -129,6 +122,36 @@ bool isSqlExtension(const QString &path) {
     };
     return kSqlExtensions.contains(ext);
 }
+
+bool isSafePathInsideRoot(const QString &repoRoot, const QString &relativePath, QString *resolvedPath) {
+    if (repoRoot.trimmed().isEmpty() || relativePath.trimmed().isEmpty())
+        return false;
+    if (QDir::isAbsolutePath(relativePath) || relativePath.contains(QLatin1Char('\0')))
+        return false;
+    const QString cleanRoot = QDir::cleanPath(QFileInfo(repoRoot).absoluteFilePath());
+    const QString candidate = QDir::cleanPath(QDir(cleanRoot).filePath(relativePath));
+    if (candidate == cleanRoot)
+        return false;
+    if (!candidate.startsWith(cleanRoot + QLatin1Char('/')))
+        return false;
+    const QString rootCanon = QFileInfo(cleanRoot).canonicalFilePath();
+    const QFileInfo candInfo(candidate);
+    if (candInfo.exists() && !rootCanon.isEmpty()) {
+        const QString candCanon = candInfo.canonicalFilePath();
+        if (!candCanon.isEmpty() && !candCanon.startsWith(rootCanon + QLatin1Char('/')))
+            return false;
+    }
+    if (resolvedPath)
+        *resolvedPath = candidate;
+    return true;
+}
+
+} // namespace git_internal
+
+namespace {
+using git_internal::isCancelled;
+using git_internal::runGitCommand;
+inline bool isSqlExtension(const QString &path) { return git_internal::isSqlFileExtension(path); }
 
 QString extractFieldTail(const QString &line, int spaceSeparatedPrefixFields) {
     int spaces = 0;

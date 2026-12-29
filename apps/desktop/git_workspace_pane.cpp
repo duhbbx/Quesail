@@ -1,255 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #include "git_workspace_pane.hpp"
-#include "quesail/i18n.hpp"
 
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "git_file_history_dialog.hpp"
+#include "git_repo_registry.hpp"
+#include "git_workspace_actions.hpp"
 #include "message_dialog.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/ui_theme.hpp"
+#include "sql_diff_view.hpp"
 
-#include <QAbstractTableModel>
 #include <QCheckBox>
-#include <QColor>
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFontDatabase>
-#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QItemSelectionModel>
 #include <QLabel>
+#include <QListWidget>
+#include <QMenu>
 #include <QMetaObject>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QRunnable>
 #include <QSignalBlocker>
 #include <QSplitter>
-#include <QSyntaxHighlighter>
-#include <QTableView>
-#include <QTextCharFormat>
-#include <QTextDocument>
+#include <QTabWidget>
+#include <QTableWidget>
+#include <QThreadPool>
 #include <QVBoxLayout>
-#include <exception>
-#include <utility>
 
 namespace {
+constexpr int kRoleRelPath = Qt::UserRole;
+constexpr int kRoleStatus = Qt::UserRole + 1;
+constexpr int kRoleIsSql = Qt::UserRole + 2;
 
-constexpr int kMaxDiffPreviewBytes = 524288;
-constexpr int kMaxCommitHistory = 50;
+quesail::DatabaseKind guessDialectForFile(const quesail::GitRepoScriptConfig &cfg, const QString &relPath) {
+    if (const auto rule = quesail::matchGitScriptRule(cfg, relPath)) {
+        const auto kind = quesail::databaseKindFromKey(rule->dialectKey);
+        if (kind != quesail::DatabaseKind::Unknown)
+            return kind;
+    }
+    return quesail::DatabaseKind::PostgreSQL;
+}
 
-bool isScriptExtension(const QString &path) {
+bool isScriptExt(const QString &path) {
     const QString ext = QFileInfo(path).suffix().toLower();
-    static const QStringList kScriptExts = {
-        QStringLiteral("sh"),  QStringLiteral("bash"), QStringLiteral("zsh"),
-        QStringLiteral("ps1"), QStringLiteral("bat"),  QStringLiteral("cmd"),
-        QStringLiteral("py"),
+    static const QStringList kExts{
+        QStringLiteral("sh"), QStringLiteral("bash"), QStringLiteral("zsh"),
+        QStringLiteral("ps1"), QStringLiteral("bat"), QStringLiteral("cmd"), QStringLiteral("py")
     };
-    return kScriptExts.contains(ext);
+    return kExts.contains(ext);
 }
-
-bool matchesSqlOrScript(const quesail::GitFileStatus &file) {
-    return file.isSql || isScriptExtension(file.path);
-}
-
-QString stageStateLabel(const quesail::GitFileStatus &file) {
-    if (file.staged && file.unstaged)
-        return QStringLiteral("已暂存 + 未暂存");
-    if (file.staged)
-        return QStringLiteral("已暂存");
-    if (file.statusCode == QLatin1String("??"))
-        return QStringLiteral("未跟踪");
-    if (file.unstaged)
-        return QStringLiteral("未暂存");
-    return QStringLiteral("-");
-}
-
-void applyBadgeStyle(QLabel *badge, const QString &text, const QString &kind) {
-    if (!badge)
-        return;
-    const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-    QString bg = p.bgSubtle;
-    QString fg = p.textSecondary;
-    QString border = p.border;
-    if (kind == QLatin1String("prod") || kind == QLatin1String("danger")) {
-        bg = p.badgeProdBg;
-        fg = p.badgeProdFg;
-        border = fg;
-    } else if (kind == QLatin1String("staging")) {
-        bg = p.badgeStagingBg;
-        fg = p.badgeStagingFg;
-        border = fg;
-    } else if (kind == QLatin1String("test") || kind == QLatin1String("warning")) {
-        bg = p.badgeTestBg;
-        fg = p.badgeTestFg;
-        border = fg;
-    } else if (kind == QLatin1String("dev") || kind == QLatin1String("success")) {
-        bg = p.badgeDevBg;
-        fg = p.badgeDevFg;
-        border = fg;
-    }
-    badge->setText(text);
-    badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
-                             .arg(bg, fg, border));
-}
-
-class DiffSyntaxHighlighter final : public QSyntaxHighlighter {
-public:
-    explicit DiffSyntaxHighlighter(QTextDocument *doc) : QSyntaxHighlighter(doc) {}
-
-protected:
-    void highlightBlock(const QString &text) override {
-        const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-        const bool dark = (quesail::ui::currentThemeMode() == quesail::ui::ThemeMode::Dark);
-        QTextCharFormat fmt;
-        if (text.startsWith(QLatin1String("+++")) || text.startsWith(QLatin1String("---")) ||
-            text.startsWith(QLatin1String("diff ")) || text.startsWith(QLatin1String("index "))) {
-            fmt.setForeground(QColor(p.textMuted));
-            fmt.setFontWeight(QFont::Bold);
-            setFormat(0, text.size(), fmt);
-        } else if (text.startsWith(QLatin1String("@@"))) {
-            fmt.setForeground(QColor(p.accent));
-            fmt.setFontWeight(QFont::DemiBold);
-            setFormat(0, text.size(), fmt);
-        } else if (text.startsWith(QLatin1Char('+'))) {
-            fmt.setForeground(QColor(p.success));
-            fmt.setBackground(QColor(dark ? QStringLiteral("#122b20") : QStringLiteral("#ecfdf3")));
-            setFormat(0, text.size(), fmt);
-        } else if (text.startsWith(QLatin1Char('-'))) {
-            fmt.setForeground(QColor(p.danger));
-            fmt.setBackground(QColor(dark ? QStringLiteral("#33181b") : QStringLiteral("#fef2f2")));
-            setFormat(0, text.size(), fmt);
-        }
-    }
-};
-
 } // namespace
-
-class GitWorkspacePane::FileStatusModel final : public QAbstractTableModel {
-public:
-    explicit FileStatusModel(QObject *parent = nullptr) : QAbstractTableModel(parent) {}
-
-    void setFiles(const QVector<quesail::GitFileStatus> &allFiles, bool sqlOnly) {
-        beginResetModel();
-        rows_.clear();
-        for (const auto &file : allFiles) {
-            if (!sqlOnly || matchesSqlOrScript(file))
-                rows_.append(file);
-        }
-        endResetModel();
-    }
-
-    const quesail::GitFileStatus *fileAt(int row) const {
-        if (row < 0 || row >= rows_.size())
-            return nullptr;
-        return &rows_.at(row);
-    }
-
-    int rowCount(const QModelIndex &parent = QModelIndex()) const override {
-        return parent.isValid() ? 0 : rows_.size();
-    }
-
-    int columnCount(const QModelIndex &parent = QModelIndex()) const override {
-        return parent.isValid() ? 0 : 4;
-    }
-
-    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
-        if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
-            return {};
-        switch (section) {
-        case 0: return quesail::trText(QStringLiteral("状态"));
-        case 1: return quesail::trText(QStringLiteral("工作区位置"));
-        case 2: return quesail::trText(QStringLiteral("类型"));
-        case 3: return quesail::trText(QStringLiteral("文件路径"));
-        default: return {};
-        }
-    }
-
-    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {
-        if (!index.isValid() || index.row() < 0 || index.row() >= rows_.size())
-            return {};
-        const auto &file = rows_.at(index.row());
-        const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-
-        if (role == Qt::DisplayRole) {
-            switch (index.column()) {
-            case 0: return file.statusCode;
-            case 1: return stageStateLabel(file);
-            case 2: return file.isSql ? QStringLiteral("SQL") : (isScriptExtension(file.path) ? QStringLiteral("脚本") : QStringLiteral("文件"));
-            case 3: return file.path;
-            default: return {};
-            }
-        }
-        if (role == Qt::TextAlignmentRole && index.column() == 0)
-            return int(Qt::AlignCenter);
-        if (role == Qt::ForegroundRole && index.column() == 0) {
-            if (file.statusCode.contains(QLatin1Char('D')))
-                return QColor(p.danger);
-            if (file.statusCode == QLatin1String("??") || file.statusCode.contains(QLatin1Char('A')))
-                return QColor(p.success);
-            return QColor(p.warning);
-        }
-        if (role == Qt::ToolTipRole)
-            return file.path;
-        return {};
-    }
-
-private:
-    QVector<quesail::GitFileStatus> rows_;
-};
-
-class GitWorkspacePane::CommitHistoryModel final : public QAbstractTableModel {
-public:
-    explicit CommitHistoryModel(QObject *parent = nullptr) : QAbstractTableModel(parent) {}
-
-    void setCommits(QVector<quesail::GitCommitEntry> commits) {
-        beginResetModel();
-        commits_ = std::move(commits);
-        endResetModel();
-    }
-
-    int rowCount(const QModelIndex &parent = QModelIndex()) const override {
-        return parent.isValid() ? 0 : commits_.size();
-    }
-
-    int columnCount(const QModelIndex &parent = QModelIndex()) const override {
-        return parent.isValid() ? 0 : 4;
-    }
-
-    QVariant headerData(int section, Qt::Orientation orientation, int role = Qt::DisplayRole) const override {
-        if (orientation != Qt::Horizontal || role != Qt::DisplayRole)
-            return {};
-        switch (section) {
-        case 0: return quesail::trText(QStringLiteral("提交"));
-        case 1: return quesail::trText(QStringLiteral("作者"));
-        case 2: return quesail::trText(QStringLiteral("时间"));
-        case 3: return quesail::trText(QStringLiteral("提交说明"));
-        default: return {};
-        }
-    }
-
-    QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override {
-        if (!index.isValid() || index.row() < 0 || index.row() >= commits_.size())
-            return {};
-        const auto &c = commits_.at(index.row());
-        if (role == Qt::DisplayRole) {
-            switch (index.column()) {
-            case 0: return c.shortHash;
-            case 1: return c.author;
-            case 2: return c.dateIso;
-            case 3: return c.subject;
-            default: return {};
-            }
-        }
-        if (role == Qt::FontRole && index.column() == 0)
-            return QFontDatabase::systemFont(QFontDatabase::FixedFont);
-        if (role == Qt::ToolTipRole)
-            return QStringLiteral("%1\n%2 (%3)\n%4").arg(c.hash, c.author, c.dateIso, c.subject);
-        return {};
-    }
-
-private:
-    QVector<quesail::GitCommitEntry> commits_;
-};
 
 GitWorkspacePane::GitWorkspacePane(QWidget *parent) : WorkspacePane(parent) {
     kind = quesail::WorkspaceTabKind::Definition;
@@ -259,451 +67,897 @@ GitWorkspacePane::GitWorkspacePane(QWidget *parent) : WorkspacePane(parent) {
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // Top toolbar
+    // Toolbar
     auto *toolbar = new QWidget(this);
     toolbar->setObjectName(QStringLiteral("queryToolbar"));
-    toolbar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    auto *barLayout = new QHBoxLayout(toolbar);
-    quesail::ui::compactToolbarRow(barLayout, 6, 6, 10);
-    barLayout->setSpacing(6);
+    auto *bar = new QHBoxLayout(toolbar);
+    quesail::ui::compactToolbarRow(bar, 6, 6, 10);
+    bar->setSpacing(6);
 
-    auto *repoLabel = new QLabel(QStringLiteral("Git 仓库"), toolbar);
-    repoPathInput_ = new quesail::ui::TextInput(toolbar);
-    repoPathInput_->setPlaceholderText(QStringLiteral("输入或选择包含 SQL 脚本的 Git 仓库目录"));
-    repoPathInput_->setMinimumWidth(260);
-
-    browseButton_ = new quesail::ui::Button(QStringLiteral("选择目录"), QStringLiteral("gitChooseDir"), toolbar);
-    refreshButton_ = new quesail::ui::Button(QStringLiteral("刷新状态"), QStringLiteral("gitRefresh"),
-                                             quesail::ui::QuickActionIcon::Refresh, toolbar);
-    branchBadge_ = quesail::ui::makeBadgeLabel(QStringLiteral("未加载仓库"), QStringLiteral("default"), toolbar);
-
-    sqlOnlyCheck_ = new quesail::ui::CheckBox(QStringLiteral("仅显示 SQL 与脚本"), toolbar);
+    repoSelect_ = new quesail::ui::Select(toolbar);
+    repoSelect_->setMinimumWidth(200);
+    chooseDirBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("选择目录")), QStringLiteral("gitChooseDir"), toolbar);
+    initBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("初始化")), QStringLiteral("gitInitRepo"), toolbar);
+    cloneBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("克隆")), QStringLiteral("gitCloneRepo"), toolbar);
+    branchSelect_ = new quesail::ui::Select(toolbar);
+    branchSelect_->setMinimumWidth(140);
+    branchBadge_ = quesail::ui::makeBadgeLabel(quesail::trText(QStringLiteral("未加载仓库")), QStringLiteral("default"), toolbar);
+    fetchBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("获取")), QStringLiteral("gitFetch"), toolbar);
+    pullBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("拉取")), QStringLiteral("gitPull"), toolbar);
+    pushBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("推送")), QStringLiteral("gitPush"), toolbar);
+    refreshBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("刷新")), QStringLiteral("gitRefresh"),
+                                          quesail::ui::QuickActionIcon::Refresh, toolbar);
+    sqlOnlyCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("仅 SQL 与脚本")), toolbar);
     sqlOnlyCheck_->setChecked(true);
 
-    openEditorButton_ = new quesail::ui::Button(QStringLiteral("在编辑器打开"), QStringLiteral("gitOpenInEditor"),
-                                                quesail::ui::QuickActionIcon::Query, toolbar);
-    openEditorButton_->setProperty("primary", true);
-
-    barLayout->addWidget(repoLabel);
-    barLayout->addWidget(repoPathInput_, 1);
-    barLayout->addWidget(browseButton_);
-    barLayout->addWidget(refreshButton_);
-    barLayout->addWidget(branchBadge_);
-    barLayout->addSpacing(6);
-    barLayout->addWidget(sqlOnlyCheck_);
-    barLayout->addWidget(openEditorButton_);
+    bar->addWidget(repoSelect_);
+    bar->addWidget(chooseDirBtn_);
+    bar->addWidget(initBtn_);
+    bar->addWidget(cloneBtn_);
+    bar->addSpacing(6);
+    bar->addWidget(branchSelect_);
+    bar->addWidget(branchBadge_);
+    bar->addWidget(fetchBtn_);
+    bar->addWidget(pullBtn_);
+    bar->addWidget(pushBtn_);
+    bar->addWidget(refreshBtn_);
+    bar->addStretch(1);
+    bar->addWidget(sqlOnlyCheck_);
     root->addWidget(toolbar);
 
-    // Main splitters: top (left changed files | right diff preview), bottom (recent commits)
-    verticalSplitter_ = new QSplitter(Qt::Vertical, this);
-    topSplitter_ = new QSplitter(Qt::Horizontal, verticalSplitter_);
+    // Main splitters
+    auto *vSplit = new QSplitter(Qt::Vertical, this);
+    auto *topSplit = new QSplitter(Qt::Horizontal, vSplit);
 
-    // Left panel: file status table
-    auto *leftPanel = new QWidget(topSplitter_);
-    auto *leftLayout = new QVBoxLayout(leftPanel);
-    leftLayout->setContentsMargins(8, 8, 4, 4);
+    // Left: staged + unstaged + commit composer
+    auto *left = new QWidget(topSplit);
+    auto *leftLayout = new QVBoxLayout(left);
+    leftLayout->setContentsMargins(8, 6, 4, 4);
     leftLayout->setSpacing(6);
 
-    auto *filesHeader = new QLabel(QStringLiteral("工作区变更文件"), leftPanel);
-    filesHeader->setObjectName(QStringLiteral("sectionTitle"));
-    leftLayout->addWidget(filesHeader);
+    auto *stagedRow = new QHBoxLayout;
+    stagedRow->addWidget(new QLabel(quesail::trText(QStringLiteral("已暂存的更改")), left), 1);
+    unstageBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("取消暂存")), QStringLiteral("gitUnstageSel"), left);
+    unstageAllBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("全部取消")), QStringLiteral("gitUnstageAll"), left);
+    stagedRow->addWidget(unstageBtn_);
+    stagedRow->addWidget(unstageAllBtn_);
+    leftLayout->addLayout(stagedRow);
 
-    fileModel_ = new FileStatusModel(this);
-    fileTable_ = new QTableView(leftPanel);
-    fileTable_->setModel(fileModel_);
-    fileTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
-    fileTable_->setSelectionMode(QAbstractItemView::SingleSelection);
-    fileTable_->setAlternatingRowColors(true);
-    fileTable_->verticalHeader()->hide();
-    fileTable_->verticalHeader()->setDefaultSectionSize(24);
-    fileTable_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    fileTable_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-    fileTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
-    fileTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
-    fileTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
-    fileTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    fileTable_->setColumnWidth(0, 70);
-    fileTable_->setColumnWidth(1, 70);
-    fileTable_->setColumnWidth(2, 72);
-    leftLayout->addWidget(fileTable_, 1);
+    stagedList_ = new QListWidget(left);
+    stagedList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    leftLayout->addWidget(stagedList_, 1);
 
-    // Right panel: diff preview
-    auto *rightPanel = new QWidget(topSplitter_);
-    auto *rightLayout = new QVBoxLayout(rightPanel);
-    rightLayout->setContentsMargins(4, 8, 8, 4);
-    rightLayout->setSpacing(6);
+    auto *unstagedRow = new QHBoxLayout;
+    unstagedRow->addWidget(new QLabel(quesail::trText(QStringLiteral("未暂存的更改")), left), 1);
+    stageBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("暂存")), QStringLiteral("gitStageSel"), left);
+    stageAllBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("全部暂存")), QStringLiteral("gitStageAll"), left);
+    discardBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("放弃更改")), QStringLiteral("gitDiscardSel"), left);
+    unstagedRow->addWidget(stageBtn_);
+    unstagedRow->addWidget(stageAllBtn_);
+    unstagedRow->addWidget(discardBtn_);
+    leftLayout->addLayout(unstagedRow);
 
-    auto *diffHeaderRow = new QHBoxLayout;
-    diffHeaderRow->setContentsMargins(0, 0, 0, 0);
-    diffHeaderRow->setSpacing(8);
-    diffHeaderLabel_ = new QLabel(QStringLiteral("差异预览"), rightPanel);
-    diffHeaderLabel_->setObjectName(QStringLiteral("sectionTitle"));
-    stagedDiffCheck_ = new quesail::ui::CheckBox(QStringLiteral("查看已暂存差异"), rightPanel);
-    stagedDiffCheck_->setEnabled(false);
-    diffHeaderRow->addWidget(diffHeaderLabel_, 1);
-    diffHeaderRow->addWidget(stagedDiffCheck_);
-    rightLayout->addLayout(diffHeaderRow);
+    unstagedList_ = new QListWidget(left);
+    unstagedList_->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    leftLayout->addWidget(unstagedList_, 1);
 
-    diffPreview_ = new QPlainTextEdit(rightPanel);
-    diffPreview_->setReadOnly(true);
-    diffPreview_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-    diffPreview_->setLineWrapMode(QPlainTextEdit::NoWrap);
-    diffPreview_->setPlaceholderText(QStringLiteral("选择左侧变更文件以查看 SQL 或脚本差异"));
-    new DiffSyntaxHighlighter(diffPreview_->document());
-    rightLayout->addWidget(diffPreview_, 1);
+    auto *quickRow = new QHBoxLayout;
+    openEditorBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("在编辑器打开")), QStringLiteral("gitOpenInEditor"),
+                                             quesail::ui::QuickActionIcon::Query, left);
+    historyBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("文件历史")), QStringLiteral("gitFileHistory"), left);
+    quickRow->addWidget(openEditorBtn_);
+    quickRow->addWidget(historyBtn_);
+    quickRow->addStretch(1);
+    leftLayout->addLayout(quickRow);
 
-    topSplitter_->addWidget(leftPanel);
-    topSplitter_->addWidget(rightPanel);
-    topSplitter_->setStretchFactor(0, 2);
-    topSplitter_->setStretchFactor(1, 3);
+    safetyBanner_ = new QLabel(left);
+    safetyBanner_->setWordWrap(true);
+    safetyBanner_->setVisible(false);
+    leftLayout->addWidget(safetyBanner_);
 
-    // Bottom panel: recent commits
-    auto *bottomPanel = new QWidget(verticalSplitter_);
-    auto *bottomLayout = new QVBoxLayout(bottomPanel);
-    bottomLayout->setContentsMargins(8, 4, 8, 6);
-    bottomLayout->setSpacing(6);
+    commitMsgEdit_ = new QPlainTextEdit(left);
+    commitMsgEdit_->setPlaceholderText(quesail::trText(QStringLiteral("输入提交说明")));
+    commitMsgEdit_->setMaximumHeight(82);
+    leftLayout->addWidget(commitMsgEdit_);
 
-    auto *commitsHeader = new QLabel(QStringLiteral("最近提交记录"), bottomPanel);
-    commitsHeader->setObjectName(QStringLiteral("sectionTitle"));
-    bottomLayout->addWidget(commitsHeader);
+    auto *commitOptRow = new QHBoxLayout;
+    amendCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("Amend 上次提交")), left);
+    lintCheck_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("提交前检查 SQL 语法")), left);
+    lintCheck_->setChecked(true);
+    commitBtn_ = new quesail::ui::Button(quesail::trText(QStringLiteral("提交")), QStringLiteral("gitCommitBtn"), left);
+    commitBtn_->setProperty("primary", true);
+    commitOptRow->addWidget(amendCheck_);
+    commitOptRow->addWidget(lintCheck_);
+    commitOptRow->addStretch(1);
+    commitOptRow->addWidget(commitBtn_);
+    leftLayout->addLayout(commitOptRow);
 
-    commitModel_ = new CommitHistoryModel(this);
-    commitTable_ = new QTableView(bottomPanel);
-    commitTable_->setModel(commitModel_);
+    // Right: reusable Side-by-Side / Unified SQL diff view
+    auto *right = new QWidget(topSplit);
+    auto *rightLayout = new QVBoxLayout(right);
+    rightLayout->setContentsMargins(4, 6, 8, 4);
+    diffView_ = new SqlDiffView(right);
+    rightLayout->addWidget(diffView_, 1);
+
+    topSplit->addWidget(left);
+    topSplit->addWidget(right);
+    topSplit->setStretchFactor(0, 2);
+    topSplit->setStretchFactor(1, 3);
+
+    // Bottom tabs
+    bottomTabs_ = new QTabWidget(vSplit);
+
+    // Tab 0: History
+    auto *historyPage = new QSplitter(Qt::Horizontal, bottomTabs_);
+    commitTable_ = new QTableWidget(0, 4, historyPage);
+    commitTable_->setHorizontalHeaderLabels(QStringList{
+        quesail::trText(QStringLiteral("提交")), quesail::trText(QStringLiteral("作者")),
+        quesail::trText(QStringLiteral("时间")), quesail::trText(QStringLiteral("提交说明"))
+    });
     commitTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
     commitTable_->setSelectionMode(QAbstractItemView::SingleSelection);
-    commitTable_->setAlternatingRowColors(true);
+    commitTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     commitTable_->verticalHeader()->hide();
-    commitTable_->verticalHeader()->setDefaultSectionSize(24);
-    commitTable_->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
-    commitTable_->setHorizontalScrollMode(QAbstractItemView::ScrollPerPixel);
-    commitTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Interactive);
-    commitTable_->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Interactive);
-    commitTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Interactive);
+    commitTable_->verticalHeader()->setDefaultSectionSize(23);
     commitTable_->horizontalHeader()->setSectionResizeMode(3, QHeaderView::Stretch);
-    commitTable_->setColumnWidth(0, 84);
-    commitTable_->setColumnWidth(1, 120);
-    commitTable_->setColumnWidth(2, 142);
-    bottomLayout->addWidget(commitTable_, 1);
+    commitFilesList_ = new QListWidget(historyPage);
+    historyPage->addWidget(commitTable_);
+    historyPage->addWidget(commitFilesList_);
+    historyPage->setStretchFactor(0, 3);
+    historyPage->setStretchFactor(1, 1);
+    bottomTabs_->addTab(historyPage, quesail::trText(QStringLiteral("提交历史")));
 
-    verticalSplitter_->addWidget(topSplitter_);
-    verticalSplitter_->addWidget(bottomPanel);
-    verticalSplitter_->setStretchFactor(0, 3);
-    verticalSplitter_->setStretchFactor(1, 1);
-    root->addWidget(verticalSplitter_, 1);
+    // Tab 1: Stash
+    auto *stashPage = new QWidget(bottomTabs_);
+    auto *stashLayout = new QVBoxLayout(stashPage);
+    auto *stashBtns = new QHBoxLayout;
+    auto *stashPushBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("保存当前改动")), QStringLiteral("gitStashPush"), stashPage);
+    auto *stashApplyBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("应用")), QStringLiteral("gitStashApply"), stashPage);
+    auto *stashPopBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("弹出")), QStringLiteral("gitStashPop"), stashPage);
+    auto *stashDropBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("删除")), QStringLiteral("gitStashDrop"), stashPage);
+    stashBtns->addWidget(stashPushBtn);
+    stashBtns->addWidget(stashApplyBtn);
+    stashBtns->addWidget(stashPopBtn);
+    stashBtns->addWidget(stashDropBtn);
+    stashBtns->addStretch(1);
+    stashLayout->addLayout(stashBtns);
+    stashTable_ = new QTableWidget(0, 3, stashPage);
+    stashTable_->setHorizontalHeaderLabels(QStringList{
+        quesail::trText(QStringLiteral("引用")), quesail::trText(QStringLiteral("分支")), quesail::trText(QStringLiteral("说明"))
+    });
+    stashTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    stashTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    stashTable_->verticalHeader()->hide();
+    stashTable_->horizontalHeader()->setSectionResizeMode(2, QHeaderView::Stretch);
+    stashLayout->addWidget(stashTable_, 1);
+    bottomTabs_->addTab(stashPage, quesail::trText(QStringLiteral("暂存栈")));
 
-    // Bottom status bar
+    // Tab 2: .quesail-scripts.json rules
+    auto *rulesPage = new QWidget(bottomTabs_);
+    auto *rulesLayout = new QVBoxLayout(rulesPage);
+    auto *rulesBtns = new QHBoxLayout;
+    auto *addRuleBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("添加规则")), QStringLiteral("gitRuleAdd"), rulesPage);
+    auto *delRuleBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("删除规则")), QStringLiteral("gitRuleDel"), rulesPage);
+    auto *saveRulesBtn = new quesail::ui::Button(quesail::trText(QStringLiteral("保存规则文件")), QStringLiteral("gitRuleSave"), rulesPage);
+    rulesBtns->addWidget(addRuleBtn);
+    rulesBtns->addWidget(delRuleBtn);
+    rulesBtns->addWidget(saveRulesBtn);
+    rulesBtns->addStretch(1);
+    rulesLayout->addLayout(rulesBtns);
+    rulesTable_ = new QTableWidget(0, 4, rulesPage);
+    rulesTable_->setHorizontalHeaderLabels(QStringList{
+        quesail::trText(QStringLiteral("路径通配符")), quesail::trText(QStringLiteral("SQL 方言键")),
+        quesail::trText(QStringLiteral("默认数据库")), quesail::trText(QStringLiteral("默认 Schema"))
+    });
+    rulesTable_->verticalHeader()->hide();
+    rulesTable_->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    rulesLayout->addWidget(rulesTable_, 1);
+    bottomTabs_->addTab(rulesPage, quesail::trText(QStringLiteral("方言规则")));
+
+    vSplit->addWidget(topSplit);
+    vSplit->addWidget(bottomTabs_);
+    vSplit->setStretchFactor(0, 3);
+    vSplit->setStretchFactor(1, 1);
+    root->addWidget(vSplit, 1);
+
     auto *statusBar = new QWidget(this);
     statusBar->setObjectName(QStringLiteral("resultHeader"));
-    statusBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    auto *statusLayout = new QHBoxLayout(statusBar);
-    statusLayout->setContentsMargins(10, 4, 10, 4);
-    statusLabel_ = new QLabel(QStringLiteral("请选择或输入 Git 仓库目录并刷新状态"), statusBar);
+    auto *sLayout = new QHBoxLayout(statusBar);
+    sLayout->setContentsMargins(10, 4, 10, 4);
+    statusLabel_ = new QLabel(quesail::trText(QStringLiteral("请选择或初始化 Git SQL 脚本仓库")), statusBar);
     statusLabel_->setObjectName(QStringLiteral("muted"));
-    statusLayout->addWidget(statusLabel_, 1);
+    sLayout->addWidget(statusLabel_, 1);
     root->addWidget(statusBar);
 
-    // Connections
-    connect(browseButton_, &QToolButton::clicked, this, &GitWorkspacePane::chooseDirectory);
-    connect(refreshButton_, &QToolButton::clicked, this, &GitWorkspacePane::refreshStatus);
-    connect(repoPathInput_, &QLineEdit::returnPressed, this, &GitWorkspacePane::refreshStatus);
-    connect(sqlOnlyCheck_, &QCheckBox::toggled, this, &GitWorkspacePane::applyFilter);
-    connect(stagedDiffCheck_, &QCheckBox::toggled, this, &GitWorkspacePane::loadSelectedFileDiff);
-    connect(openEditorButton_, &QToolButton::clicked, this, &GitWorkspacePane::openSelectedFileInEditor);
-
-    connect(fileTable_->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
-            [this](const QModelIndex &current, const QModelIndex &) {
-                const auto *file = fileModel_->fileAt(current.row());
-                if (file) {
-                    const QSignalBlocker blocker(stagedDiffCheck_);
-                    stagedDiffCheck_->setEnabled(file->staged && file->unstaged);
-                    stagedDiffCheck_->setChecked(file->staged && !file->unstaged);
-                } else {
-                    const QSignalBlocker blocker(stagedDiffCheck_);
-                    stagedDiffCheck_->setEnabled(false);
-                    stagedDiffCheck_->setChecked(false);
-                }
-                updateActionStates();
-                loadSelectedFileDiff();
-            });
-
-    connect(fileTable_, &QTableView::doubleClicked, this, [this](const QModelIndex &) {
-        openSelectedFileInEditor();
+    // Wiring
+    connect(repoSelect_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
+        const QString p = repoSelect_->itemData(idx).toString();
+        if (!p.isEmpty() && p != currentRepoPath_)
+            setRepositoryPath(p);
     });
+    connect(chooseDirBtn_, &QToolButton::clicked, this, &GitWorkspacePane::chooseDirectory);
+    connect(initBtn_, &QToolButton::clicked, this, &GitWorkspacePane::initRepo);
+    connect(cloneBtn_, &QToolButton::clicked, this, &GitWorkspacePane::cloneRepo);
+    connect(branchSelect_, qOverload<int>(&QComboBox::activated), this, &GitWorkspacePane::switchBranch);
+    connect(fetchBtn_, &QToolButton::clicked, this, [this] {
+        if (summary_.isGitRepo)
+            runAsyncOp(quesail::trText(QStringLiteral("正在获取远程更新")),
+                       [r = summary_.repoRoot] { return quesail::fetchGitRemote(r); });
+    });
+    connect(pullBtn_, &QToolButton::clicked, this, [this] {
+        if (summary_.isGitRepo)
+            runAsyncOp(quesail::trText(QStringLiteral("正在拉取")),
+                       [r = summary_.repoRoot] { return quesail::pullGitRemote(r, false); });
+    });
+    connect(pushBtn_, &QToolButton::clicked, this, [this] {
+        if (summary_.isGitRepo)
+            runAsyncOp(quesail::trText(QStringLiteral("正在推送")),
+                       [r = summary_.repoRoot] { return quesail::pushGitRemote(r, false); });
+    });
+    connect(refreshBtn_, &QToolButton::clicked, this, &GitWorkspacePane::refreshStatus);
+    connect(sqlOnlyCheck_, &QCheckBox::toggled, this, &GitWorkspacePane::rebuildFileLists);
+
+    connect(stagedList_, &QListWidget::itemSelectionChanged, this, [this] {
+        if (!stagedList_->selectedItems().isEmpty()) {
+            const QSignalBlocker b(unstagedList_);
+            unstagedList_->clearSelection();
+            loadSelectedFileDiff(true);
+        }
+        updateActionStates();
+    });
+    connect(unstagedList_, &QListWidget::itemSelectionChanged, this, [this] {
+        if (!unstagedList_->selectedItems().isEmpty()) {
+            const QSignalBlocker b(stagedList_);
+            stagedList_->clearSelection();
+            loadSelectedFileDiff(false);
+        }
+        updateActionStates();
+    });
+    connect(stagedList_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (item && openSqlFileRequested && summary_.isGitRepo)
+            openSqlFileRequested(QDir(summary_.repoRoot).filePath(item->data(kRoleRelPath).toString()));
+    });
+    connect(unstagedList_, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (item && openSqlFileRequested && summary_.isGitRepo)
+            openSqlFileRequested(QDir(summary_.repoRoot).filePath(item->data(kRoleRelPath).toString()));
+    });
+
+    connect(stageBtn_, &QToolButton::clicked, this, &GitWorkspacePane::stageSelected);
+    connect(unstageBtn_, &QToolButton::clicked, this, &GitWorkspacePane::unstageSelected);
+    connect(stageAllBtn_, &QToolButton::clicked, this, &GitWorkspacePane::stageAll);
+    connect(unstageAllBtn_, &QToolButton::clicked, this, &GitWorkspacePane::unstageAll);
+    connect(discardBtn_, &QToolButton::clicked, this, &GitWorkspacePane::discardSelected);
+    connect(commitBtn_, &QToolButton::clicked, this, &GitWorkspacePane::performCommit);
+    connect(openEditorBtn_, &QToolButton::clicked, this, [this] {
+        if (!activeDiffRelPath_.isEmpty() && openSqlFileRequested && summary_.isGitRepo)
+            openSqlFileRequested(QDir(summary_.repoRoot).filePath(activeDiffRelPath_));
+    });
+    connect(historyBtn_, &QToolButton::clicked, this, [this] {
+        if (!summary_.isGitRepo || activeDiffRelPath_.isEmpty())
+            return;
+        GitFileHistoryDialog dlg(summary_.repoRoot, activeDiffRelPath_,
+                                 guessDialectForFile(scriptConfig_, activeDiffRelPath_), this);
+        dlg.openRevisionRequested = openRevisionRequested;
+        dlg.fileRestored = [this] { refreshStatus(); };
+        dlg.exec();
+    });
+
+    // Hunk actions on SqlDiffView
+    connect(diffView_, &SqlDiffView::stageHunkRequested, this, [this](const quesail::TextDiffHunk &hunk) {
+        if (!summary_.isGitRepo || activeDiffRelPath_.isEmpty())
+            return;
+        const QString patch = quesail::buildHunkUnifiedPatch(activeDiffRelPath_, hunk);
+        runAsyncOp(quesail::trText(QStringLiteral("正在暂存当前块")),
+                   [r = summary_.repoRoot, patch] { return quesail::stageGitHunkPatch(r, patch, false); });
+    });
+    connect(diffView_, &SqlDiffView::unstageHunkRequested, this, [this](const quesail::TextDiffHunk &hunk) {
+        if (!summary_.isGitRepo || activeDiffRelPath_.isEmpty())
+            return;
+        const QString patch = quesail::buildHunkUnifiedPatch(activeDiffRelPath_, hunk);
+        runAsyncOp(quesail::trText(QStringLiteral("正在取消暂存当前块")),
+                   [r = summary_.repoRoot, patch] { return quesail::stageGitHunkPatch(r, patch, true); });
+    });
+    connect(diffView_, &SqlDiffView::revertHunkRequested, this, [this](const quesail::TextDiffHunk &hunk) {
+        if (!summary_.isGitRepo || activeDiffRelPath_.isEmpty())
+            return;
+        const QString fullPath = QDir(summary_.repoRoot).filePath(activeDiffRelPath_);
+        QFile rf(fullPath);
+        if (!rf.open(QIODevice::ReadOnly))
+            return;
+        const QString cur = QString::fromUtf8(rf.readAll());
+        rf.close();
+        const QString next = quesail::revertHunkInText(cur, hunk);
+        QFile wf(fullPath);
+        if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            wf.write(next.toUtf8());
+            wf.close();
+            refreshStatus();
+        }
+    });
+
+    connect(commitTable_, &QTableWidget::itemSelectionChanged, this, &GitWorkspacePane::loadSelectedCommitFiles);
+    connect(commitFilesList_, &QListWidget::itemSelectionChanged, this, &GitWorkspacePane::loadSelectedCommitFileDiff);
+
+    connect(stashPushBtn, &QToolButton::clicked, this, [this] {
+        if (!summary_.isGitRepo)
+            return;
+        if (const auto req = promptGitStashDialog(this))
+            runAsyncOp(quesail::trText(QStringLiteral("正在保存到暂存栈")),
+                       [r = summary_.repoRoot, req = *req] {
+                           return quesail::pushGitStash(r, req.message, req.includeUntracked);
+                       });
+    });
+    connect(stashApplyBtn, &QToolButton::clicked, this, [this] {
+        const int row = stashTable_->currentRow();
+        if (summary_.isGitRepo && row >= 0 && row < int(stashes_.size()))
+            runAsyncOp(quesail::trText(QStringLiteral("正在应用暂存栈")),
+                       [r = summary_.repoRoot, ref = stashes_.at(row).ref] {
+                           return quesail::applyOrPopGitStash(r, ref, false);
+                       });
+    });
+    connect(stashPopBtn, &QToolButton::clicked, this, [this] {
+        const int row = stashTable_->currentRow();
+        if (summary_.isGitRepo && row >= 0 && row < int(stashes_.size()))
+            runAsyncOp(quesail::trText(QStringLiteral("正在弹出暂存栈")),
+                       [r = summary_.repoRoot, ref = stashes_.at(row).ref] {
+                           return quesail::applyOrPopGitStash(r, ref, true);
+                       });
+    });
+    connect(stashDropBtn, &QToolButton::clicked, this, [this] {
+        const int row = stashTable_->currentRow();
+        if (summary_.isGitRepo && row >= 0 && row < int(stashes_.size()))
+            runAsyncOp(quesail::trText(QStringLiteral("正在删除暂存栈")),
+                       [r = summary_.repoRoot, ref = stashes_.at(row).ref] {
+                           return quesail::dropGitStash(r, ref);
+                       });
+    });
+
+    connect(addRuleBtn, &QToolButton::clicked, this, [this] {
+        const int row = rulesTable_->rowCount();
+        rulesTable_->insertRow(row);
+        rulesTable_->setItem(row, 0, new QTableWidgetItem(QStringLiteral("mysql/**")));
+        rulesTable_->setItem(row, 1, new QTableWidgetItem(quesail::databaseKindKey(quesail::DatabaseKind::MySQL)));
+        rulesTable_->setItem(row, 2, new QTableWidgetItem(QString()));
+        rulesTable_->setItem(row, 3, new QTableWidgetItem(QString()));
+    });
+    connect(delRuleBtn, &QToolButton::clicked, this, [this] {
+        const int row = rulesTable_->currentRow();
+        if (row >= 0)
+            rulesTable_->removeRow(row);
+    });
+    connect(saveRulesBtn, &QToolButton::clicked, this, &GitWorkspacePane::saveRulesFile);
 
     updateActionStates();
 }
 
 GitWorkspacePane::~GitWorkspacePane() {
-    if (refreshCancel_)
-        refreshCancel_->store(true);
-    if (diffCancel_)
-        diffCancel_->store(true);
-    for (auto &w : workers_) {
-        if (w.cancel)
-            w.cancel->store(true);
-        if (w.thread.joinable())
-            w.thread.join();
-    }
-    workers_.clear();
+    if (cancel_)
+        cancel_->store(true);
+}
+
+void GitWorkspacePane::setDataDirectory(const QString &dataDirectory) {
+    dataDirectory_ = dataDirectory;
+    refreshRepoCombo();
 }
 
 void GitWorkspacePane::setRepositoryPath(const QString &directory) {
-    repoPathInput_->setText(directory.trimmed());
+    currentRepoPath_ = directory.trimmed();
+    if (!dataDirectory_.isEmpty() && !currentRepoPath_.isEmpty()) {
+        const QString root = quesail::findGitRepoRoot(currentRepoPath_);
+        if (!root.isEmpty())
+            addMountedGitRepo(dataDirectory_, root);
+        refreshRepoCombo();
+    }
     refreshStatus();
+}
+
+void GitWorkspacePane::selectFileDiff(const QString &relativePath, bool staged) {
+    activeDiffRelPath_ = relativePath;
+    activeDiffStaged_ = staged;
+    activeDiffIsCommit_ = false;
+    QListWidget *list = staged ? stagedList_ : unstagedList_;
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->data(kRoleRelPath).toString() == relativePath) {
+            list->setCurrentRow(i);
+            return;
+        }
+    }
+    loadSelectedFileDiff(staged);
 }
 
 void GitWorkspacePane::restoreSessionState(const QJsonObject &state) {
     const QString path = state.value(QStringLiteral("repoPath")).toString().trimmed();
-    if (state.contains(QStringLiteral("sqlOnly"))) {
-        const QSignalBlocker blocker(sqlOnlyCheck_);
+    if (state.contains(QStringLiteral("sqlOnly")))
         sqlOnlyCheck_->setChecked(state.value(QStringLiteral("sqlOnly")).toBool(true));
-    }
     if (!path.isEmpty())
         setRepositoryPath(path);
 }
 
 QJsonObject GitWorkspacePane::sessionState() const {
     QJsonObject obj;
-    const QString path = repoPathInput_->text().trimmed();
-    if (!path.isEmpty())
-        obj.insert(QStringLiteral("repoPath"), path);
+    if (!currentRepoPath_.isEmpty())
+        obj.insert(QStringLiteral("repoPath"), currentRepoPath_);
     obj.insert(QStringLiteral("sqlOnly"), sqlOnlyCheck_->isChecked());
     return obj;
 }
 
 void GitWorkspacePane::chooseDirectory() {
-    const QString selected = QFileDialog::getExistingDirectory(
-        this, QStringLiteral("选择 Git 仓库目录"),
-        quesail::ui::defaultOpenDirectory(this, repoPathInput_->text().trimmed()));
-    if (selected.isEmpty())
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, quesail::trText(QStringLiteral("选择 Git 仓库目录")),
+        quesail::ui::defaultOpenDirectory(this, currentRepoPath_));
+    if (!dir.isEmpty())
+        setRepositoryPath(dir);
+}
+
+void GitWorkspacePane::initRepo() {
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, quesail::trText(QStringLiteral("选择要初始化为 Git 仓库的目录")),
+        quesail::ui::defaultOpenDirectory(this, currentRepoPath_));
+    if (dir.isEmpty())
         return;
-    repoPathInput_->setText(selected);
-    refreshStatus();
+    const auto res = quesail::initGitRepository(dir, true);
+    if (!res.ok) {
+        quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("初始化失败")), res.error);
+        return;
+    }
+    setRepositoryPath(dir);
+}
+
+void GitWorkspacePane::cloneRepo() {
+    const auto req = promptGitCloneDialog(this);
+    if (!req)
+        return;
+    runAsyncOp(quesail::trText(QStringLiteral("正在克隆仓库")), [this, req = *req] {
+        const auto res = quesail::cloneGitRepository(req.remoteUrl, req.targetDirectory);
+        if (res.ok) {
+            QPointer<GitWorkspacePane> self(this);
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [self, target = req.targetDirectory] {
+                    if (self)
+                        self->setRepositoryPath(target);
+                }, Qt::QueuedConnection);
+            }
+        }
+        return res;
+    });
+}
+
+void GitWorkspacePane::refreshRepoCombo() {
+    if (dataDirectory_.isEmpty())
+        return;
+    const auto repos = loadMountedGitRepos(dataDirectory_);
+    const QSignalBlocker b(repoSelect_);
+    repoSelect_->clear();
+    int cur = -1;
+    for (int i = 0; i < int(repos.size()); ++i) {
+        repoSelect_->addItem(repos.at(i).label, repos.at(i).path);
+        if (repos.at(i).path == currentRepoPath_)
+            cur = i;
+    }
+    if (cur >= 0)
+        repoSelect_->setCurrentIndex(cur);
 }
 
 void GitWorkspacePane::refreshStatus() {
-    const QString dirPath = repoPathInput_->text().trimmed();
-    if (dirPath.isEmpty()) {
-        statusLabel_->setText(QStringLiteral("请先输入或选择 Git 仓库目录"));
-        return;
-    }
-
-    if (refreshCancel_)
-        refreshCancel_->store(true);
-    if (diffCancel_)
-        diffCancel_->store(true);
-    reapFinishedWorkers();
-
-    const auto cancel = quesail::cancellation();
-    refreshCancel_ = cancel;
-    const quint64 generation = ++refreshGeneration_;
-    refreshing_ = true;
-    statusLabel_->setText(QStringLiteral("正在扫描 Git 仓库状态..."));
-    updateActionStates();
-
-    QPointer<GitWorkspacePane> guard(this);
-    QObject *dispatchTarget = QCoreApplication::instance();
-    auto finished = std::make_shared<std::atomic_bool>(false);
-
-    std::thread worker([guard, dispatchTarget, generation, dirPath, cancel, finished]() {
-        quesail::GitWorkspaceSummary summary;
-        QVector<quesail::GitCommitEntry> commits;
-        try {
-            summary = quesail::inspectGitWorkspace(dirPath, cancel);
-            if (summary.isGitRepo && !(cancel && cancel->load()))
-                commits = quesail::listGitHistory(summary.repoRoot, {}, kMaxCommitHistory, cancel);
-        } catch (const std::exception &ex) {
-            summary.isGitRepo = false;
-            summary.error = QString::fromUtf8(ex.what());
-        } catch (...) {
-            summary.isGitRepo = false;
-            summary.error = QStringLiteral("扫描 Git 仓库时发生未知错误");
-        }
-        finished->store(true);
-        if (dispatchTarget) {
-            QMetaObject::invokeMethod(
-                dispatchTarget,
-                [guard, generation, summary = std::move(summary), commits = std::move(commits)]() mutable {
-                    if (!guard)
-                        return;
-                    guard->onRefreshFinished(generation, summary, commits);
-                },
-                Qt::QueuedConnection);
-        }
-    });
-
-    workers_.push_back(WorkerHandle{cancel, finished, std::move(worker)});
-}
-
-void GitWorkspacePane::onRefreshFinished(quint64 generation, const quesail::GitWorkspaceSummary &summary,
-                                         const QVector<quesail::GitCommitEntry> &commits) {
-    if (generation != refreshGeneration_)
-        return;
-    refreshing_ = false;
-    reapFinishedWorkers();
-
-    summary_ = summary;
-    commits_ = commits;
-
-    if (summary_.isGitRepo && !summary_.repoRoot.isEmpty())
-        repoPathInput_->setText(summary_.repoRoot);
-
-    updateBranchBadge();
-    commitModel_->setCommits(commits_);
-    applyFilter();
-
-    if (!summary_.isGitRepo) {
-        statusLabel_->setText(summary_.error.isEmpty() ? QStringLiteral("当前目录不是 Git 仓库") : summary_.error);
-    } else if (!summary_.error.isEmpty()) {
-        statusLabel_->setText(summary_.error);
-    } else {
-        int sqlCount = 0;
-        for (const auto &f : summary_.files) {
-            if (matchesSqlOrScript(f))
-                ++sqlCount;
-        }
-        statusLabel_->setText(quesail::trText(QStringLiteral("仓库 %1 · 共 %2 个变更文件（其中 SQL 与脚本 %3 个），最近提交 %4 条"))
-                                  .arg(summary_.repoRoot)
-                                  .arg(summary_.files.size())
-                                  .arg(sqlCount)
-                                  .arg(commits_.size()));
-    }
-    updateActionStates();
-}
-
-void GitWorkspacePane::applyFilter() {
-    fileModel_->setFiles(summary_.files, sqlOnlyCheck_->isChecked());
-    diffPreview_->clear();
-    diffHeaderLabel_->setText(QStringLiteral("差异预览"));
-    if (fileModel_->rowCount() > 0) {
-        fileTable_->selectRow(0);
-    } else {
-        const QSignalBlocker blocker(stagedDiffCheck_);
-        stagedDiffCheck_->setEnabled(false);
-        stagedDiffCheck_->setChecked(false);
+    if (currentRepoPath_.isEmpty()) {
         updateActionStates();
-    }
-}
-
-void GitWorkspacePane::loadSelectedFileDiff() {
-    const QModelIndex current = fileTable_->currentIndex();
-    const auto *file = fileModel_->fileAt(current.row());
-    if (!file || !summary_.isGitRepo || summary_.repoRoot.isEmpty()) {
-        diffPreview_->clear();
-        diffHeaderLabel_->setText(QStringLiteral("差异预览"));
         return;
     }
-
-    if (diffCancel_)
-        diffCancel_->store(true);
-    reapFinishedWorkers();
-
-    const bool staged = stagedDiffCheck_->isChecked() || (file->staged && !file->unstaged);
-    const QString repoRoot = summary_.repoRoot;
-    const QString relPath = file->path;
+    if (cancel_)
+        cancel_->store(true);
     const auto cancel = quesail::cancellation();
-    diffCancel_ = cancel;
-    const quint64 generation = ++diffGeneration_;
-    loadingDiff_ = true;
-    diffHeaderLabel_->setText(quesail::trText(QStringLiteral("差异预览 · %1%2"))
-                                  .arg(relPath, staged ? QStringLiteral("（已暂存）") : QString()));
-    diffPreview_->setPlainText(QStringLiteral("正在读取差异..."));
+    cancel_ = cancel;
+    const quint64 gen = ++generation_;
+    const QString path = currentRepoPath_;
+    statusLabel_->setText(quesail::trText(QStringLiteral("正在扫描 Git 仓库状态")));
 
-    QPointer<GitWorkspacePane> guard(this);
-    QObject *dispatchTarget = QCoreApplication::instance();
-    auto finished = std::make_shared<std::atomic_bool>(false);
-
-    std::thread worker([guard, dispatchTarget, generation, repoRoot, relPath, staged, cancel, finished]() {
-        QString diffText;
-        try {
-            diffText = quesail::readGitFileDiff(repoRoot, relPath, staged, kMaxDiffPreviewBytes, cancel);
-        } catch (const std::exception &ex) {
-            diffText = quesail::trText(QStringLiteral("读取差异失败：%1")).arg(QString::fromUtf8(ex.what()));
-        } catch (...) {
-            diffText = QStringLiteral("读取差异时发生未知错误");
+    QPointer<GitWorkspacePane> self(this);
+    QThreadPool::globalInstance()->start(QRunnable::create([self, gen, path, cancel] {
+        const auto summary = quesail::inspectGitWorkspace(path, cancel);
+        QVector<quesail::GitBranchInfo> branches;
+        QVector<quesail::GitCommitEntry> commits;
+        QVector<quesail::GitStashEntry> stashes;
+        quesail::GitRepoScriptConfig cfg;
+        if (summary.isGitRepo && !(cancel && cancel->load())) {
+            branches = quesail::listGitBranches(summary.repoRoot, cancel);
+            commits = quesail::listGitHistory(summary.repoRoot, {}, 60, cancel);
+            stashes = quesail::listGitStashes(summary.repoRoot, cancel);
+            cfg = quesail::loadGitRepoScriptConfig(summary.repoRoot);
         }
-        finished->store(true);
-        if (dispatchTarget) {
-            QMetaObject::invokeMethod(
-                dispatchTarget,
-                [guard, generation, relPath, staged, diffText = std::move(diffText)]() mutable {
-                    if (!guard)
-                        return;
-                    guard->onDiffFinished(generation, relPath, staged, diffText);
-                },
-                Qt::QueuedConnection);
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [self, gen, summary, branches, commits, stashes, cfg] {
+                if (!self || gen != self->generation_)
+                    return;
+                self->summary_ = summary;
+                self->branches_ = branches;
+                self->commits_ = commits;
+                self->stashes_ = stashes;
+                self->scriptConfig_ = cfg;
+                self->refreshBranchCombo();
+                self->rebuildFileLists();
+                self->rebuildHistoryTab();
+                self->rebuildStashTab();
+                self->rebuildRulesTab();
+                if (!summary.isGitRepo) {
+                    self->branchBadge_->setText(quesail::trText(QStringLiteral("非 Git 仓库")));
+                    self->statusLabel_->setText(summary.error);
+                } else {
+                    const QString ab = (summary.ahead > 0 || summary.behind > 0)
+                                           ? QStringLiteral("  ↑%1 ↓%2").arg(summary.ahead).arg(summary.behind)
+                                           : QString();
+                    self->branchBadge_->setText((summary.branch.isEmpty() ? QStringLiteral("HEAD") : summary.branch) + ab);
+                    self->statusLabel_->setText(quesail::trText(QStringLiteral("仓库 %1 · %2 项变更"))
+                                                    .arg(summary.repoRoot)
+                                                    .arg(int(summary.files.size())));
+                }
+                self->updateActionStates();
+                if (self->repoStateChanged && summary.isGitRepo)
+                    self->repoStateChanged(summary.repoRoot);
+            }, Qt::QueuedConnection);
         }
-    });
-
-    workers_.push_back(WorkerHandle{cancel, finished, std::move(worker)});
+    }));
 }
 
-void GitWorkspacePane::onDiffFinished(quint64 generation, const QString &path, bool staged, const QString &diffText) {
-    if (generation != diffGeneration_)
-        return;
-    loadingDiff_ = false;
-    reapFinishedWorkers();
+void GitWorkspacePane::refreshBranchCombo() {
+    const QSignalBlocker b(branchSelect_);
+    branchSelect_->clear();
+    int curIdx = -1;
+    for (const auto &br : branches_) {
+        if (br.isRemote)
+            continue;
+        const int idx = branchSelect_->count();
+        branchSelect_->addItem(br.name, br.name);
+        if (br.isCurrent)
+            curIdx = idx;
+    }
+    branchSelect_->addItem(quesail::trText(QStringLiteral("新建分支")), QStringLiteral("__new__"));
+    if (curIdx >= 0)
+        branchSelect_->setCurrentIndex(curIdx);
+}
 
-    diffHeaderLabel_->setText(quesail::trText(QStringLiteral("差异预览 · %1%2"))
-                                  .arg(path, staged ? QStringLiteral("（已暂存）") : QString()));
-    if (diffText.trimmed().isEmpty()) {
-        diffPreview_->setPlainText(QStringLiteral("该文件当前没有文本差异输出"));
+void GitWorkspacePane::switchBranch(int index) {
+    if (!summary_.isGitRepo)
+        return;
+    const QString target = branchSelect_->itemData(index).toString();
+    if (target == QLatin1String("__new__")) {
+        if (const auto req = promptGitNewBranchDialog(this, summary_.branch))
+            runAsyncOp(quesail::trText(QStringLiteral("正在创建分支")),
+                       [r = summary_.repoRoot, req = *req] {
+                           return quesail::createGitBranch(r, req.branchName, req.startPoint, req.checkout);
+                       });
+        else
+            refreshBranchCombo();
+        return;
+    }
+    if (!target.isEmpty() && target != summary_.branch)
+        runAsyncOp(quesail::trText(QStringLiteral("正在切换分支")),
+                   [r = summary_.repoRoot, target] { return quesail::checkoutGitBranch(r, target); });
+}
+
+void GitWorkspacePane::rebuildFileLists() {
+    stagedList_->clear();
+    unstagedList_->clear();
+    const bool sqlOnly = sqlOnlyCheck_->isChecked();
+    const auto &c = quesail::activeThemeSpec().colors;
+    QStringList stagedPaths;
+    for (const auto &f : summary_.files) {
+        if (sqlOnly && !f.isSql && !isScriptExt(f.path))
+            continue;
+        const QColor color = f.statusCode.contains(QLatin1Char('D'))
+                                 ? QColor(c.danger)
+                                 : (f.statusCode == QLatin1String("??") || f.statusCode.contains(QLatin1Char('A')))
+                                       ? QColor(c.success)
+                                       : QColor(c.warning);
+        if (f.staged) {
+            auto *item = new QListWidgetItem(QStringLiteral("[%1]  %2").arg(f.statusCode, f.path), stagedList_);
+            item->setData(kRoleRelPath, f.path);
+            item->setData(kRoleStatus, f.statusCode);
+            item->setData(kRoleIsSql, f.isSql);
+            item->setForeground(color);
+            stagedPaths << f.path;
+        }
+        if (f.unstaged) {
+            auto *item = new QListWidgetItem(QStringLiteral("[%1]  %2").arg(f.statusCode, f.path), unstagedList_);
+            item->setData(kRoleRelPath, f.path);
+            item->setData(kRoleStatus, f.statusCode);
+            item->setData(kRoleIsSql, f.isSql);
+            item->setForeground(color);
+        }
+    }
+    const auto warnings = summary_.isGitRepo ? quesail::checkGitCommitSafety(summary_.repoRoot, stagedPaths)
+                                             : QVector<quesail::GitCommitSafetyWarning>{};
+    if (!warnings.isEmpty()) {
+        QStringList lines;
+        for (const auto &w : warnings)
+            lines << QStringLiteral("• %1: %2").arg(w.path, w.reason);
+        safetyBanner_->setText(quesail::trText(QStringLiteral("提交安全提示：\n%1")).arg(lines.join(QLatin1Char('\n'))));
+        safetyBanner_->setVisible(true);
     } else {
-        diffPreview_->setPlainText(diffText);
+        safetyBanner_->setVisible(false);
+    }
+    updateActionStates();
+}
+
+void GitWorkspacePane::rebuildHistoryTab() {
+    commitTable_->setRowCount(int(commits_.size()));
+    for (int i = 0; i < int(commits_.size()); ++i) {
+        const auto &c = commits_.at(i);
+        commitTable_->setItem(i, 0, new QTableWidgetItem(c.shortHash));
+        commitTable_->setItem(i, 1, new QTableWidgetItem(c.author));
+        commitTable_->setItem(i, 2, new QTableWidgetItem(c.dateIso));
+        commitTable_->setItem(i, 3, new QTableWidgetItem(c.subject));
+    }
+    commitFilesList_->clear();
+}
+
+void GitWorkspacePane::rebuildStashTab() {
+    stashTable_->setRowCount(int(stashes_.size()));
+    for (int i = 0; i < int(stashes_.size()); ++i) {
+        stashTable_->setItem(i, 0, new QTableWidgetItem(stashes_.at(i).ref));
+        stashTable_->setItem(i, 1, new QTableWidgetItem(stashes_.at(i).branch));
+        stashTable_->setItem(i, 2, new QTableWidgetItem(stashes_.at(i).message));
     }
 }
 
-void GitWorkspacePane::openSelectedFileInEditor() {
-    const QModelIndex current = fileTable_->currentIndex();
-    const auto *file = fileModel_->fileAt(current.row());
-    if (!file || !summary_.isGitRepo || summary_.repoRoot.isEmpty())
-        return;
-
-    const QString fullPath = QDir(summary_.repoRoot).filePath(file->path);
-    const QFileInfo info(fullPath);
-    if (!info.exists() || !info.isFile()) {
-        quesail::ui::MessageDialog::warning(this, QStringLiteral("无法打开文件"),
-                                            quesail::trText(QStringLiteral("工作区中不存在该文件（可能已被删除）：\n%1")).arg(fullPath));
-        return;
+void GitWorkspacePane::rebuildRulesTab() {
+    rulesTable_->setRowCount(int(scriptConfig_.rules.size()));
+    for (int i = 0; i < int(scriptConfig_.rules.size()); ++i) {
+        const auto &r = scriptConfig_.rules.at(i);
+        rulesTable_->setItem(i, 0, new QTableWidgetItem(r.pattern));
+        rulesTable_->setItem(i, 1, new QTableWidgetItem(r.dialectKey));
+        rulesTable_->setItem(i, 2, new QTableWidgetItem(r.database));
+        rulesTable_->setItem(i, 3, new QTableWidgetItem(r.schema));
     }
-
-    if (openSqlFileRequested)
-        openSqlFileRequested(info.absoluteFilePath());
 }
 
-void GitWorkspacePane::updateBranchBadge() {
-    if (!summary_.isGitRepo) {
-        applyBadgeStyle(branchBadge_, QStringLiteral("非 Git 仓库"), QStringLiteral("danger"));
+void GitWorkspacePane::loadSelectedFileDiff(bool stagedList) {
+    QListWidget *list = stagedList ? stagedList_ : unstagedList_;
+    const auto selected = list->selectedItems();
+    if (selected.isEmpty() || !summary_.isGitRepo) {
+        diffView_->clearView(quesail::trText(QStringLiteral("选择变更文件以查看 SQL 差异")));
         return;
     }
-    const QString branchName = summary_.branch.isEmpty() ? QStringLiteral("HEAD") : summary_.branch;
-    QString text = quesail::trText(QStringLiteral("分支: %1")).arg(branchName);
-    if (summary_.ahead > 0 || summary_.behind > 0)
-        text += QStringLiteral("  ↑%1 ↓%2").arg(summary_.ahead).arg(summary_.behind);
-    const QString kind = summary_.files.isEmpty() ? QStringLiteral("success") : QStringLiteral("staging");
-    applyBadgeStyle(branchBadge_, text, kind);
+    const QString rel = selected.first()->data(kRoleRelPath).toString();
+    const QString status = selected.first()->data(kRoleStatus).toString();
+    activeDiffRelPath_ = rel;
+    activeDiffStaged_ = stagedList;
+    activeDiffIsCommit_ = false;
+    const auto dialect = guessDialectForFile(scriptConfig_, rel);
+    const quint64 gen = ++diffGeneration_;
+    const QString root = summary_.repoRoot;
+    QPointer<GitWorkspacePane> self(this);
+    QThreadPool::globalInstance()->start(QRunnable::create([self, gen, root, rel, status, stagedList, dialect] {
+        QString leftTitle;
+        QString leftText;
+        QString rightTitle;
+        QString rightText;
+        if (stagedList) {
+            leftTitle = QStringLiteral("HEAD");
+            leftText = quesail::readGitFileAtRevision(root, rel, QStringLiteral("HEAD"));
+            rightTitle = quesail::trText(QStringLiteral("暂存区"));
+            rightText = quesail::readGitFileAtRevision(root, rel, QStringLiteral(":0"));
+        } else {
+            leftTitle = (status == QLatin1String("??")) ? quesail::trText(QStringLiteral("（未跟踪）")) : quesail::trText(QStringLiteral("暂存区 / HEAD"));
+            bool existsInIndex = false;
+            leftText = quesail::readGitFileAtRevision(root, rel, QStringLiteral(":0"), 1048576, quesail::cancellation(), &existsInIndex);
+            if (!existsInIndex)
+                leftText = quesail::readGitFileAtRevision(root, rel, QStringLiteral("HEAD"));
+            rightTitle = quesail::trText(QStringLiteral("工作区"));
+            QFile f(QDir(root).filePath(rel));
+            if (f.open(QIODevice::ReadOnly))
+                rightText = QString::fromUtf8(f.read(1048576));
+        }
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [self, gen, leftTitle, leftText, rightTitle, rightText, dialect, rel, stagedList, status] {
+                if (!self || gen != self->diffGeneration_)
+                    return;
+                self->diffView_->setHunkActions(!stagedList && status != QLatin1String("??"),
+                                                stagedList,
+                                                !stagedList && status != QLatin1String("??"));
+                self->diffView_->setDiffTexts(leftTitle, leftText, rightTitle, rightText, dialect, rel);
+            }, Qt::QueuedConnection);
+        }
+    }));
+}
+
+void GitWorkspacePane::loadSelectedCommitFiles() {
+    const int row = commitTable_->currentRow();
+    commitFilesList_->clear();
+    commitFiles_.clear();
+    if (!summary_.isGitRepo || row < 0 || row >= int(commits_.size()))
+        return;
+    const QString hash = commits_.at(row).hash;
+    activeDiffCommitHash_ = hash;
+    QPointer<GitWorkspacePane> self(this);
+    QThreadPool::globalInstance()->start(QRunnable::create([self, root = summary_.repoRoot, hash] {
+        const auto files = quesail::listGitCommitFiles(root, hash);
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [self, hash, files] {
+                if (!self || self->activeDiffCommitHash_ != hash)
+                    return;
+                self->commitFiles_ = files;
+                for (const auto &f : files) {
+                    auto *item = new QListWidgetItem(QStringLiteral("[%1]  %2").arg(f.statusCode, f.path), self->commitFilesList_);
+                    item->setData(kRoleRelPath, f.path);
+                }
+            }, Qt::QueuedConnection);
+        }
+    }));
+}
+
+void GitWorkspacePane::loadSelectedCommitFileDiff() {
+    const int row = commitFilesList_->currentRow();
+    if (!summary_.isGitRepo || activeDiffCommitHash_.isEmpty() || row < 0 || row >= int(commitFiles_.size()))
+        return;
+    const QString rel = commitFiles_.at(row).path;
+    const QString hash = activeDiffCommitHash_;
+    activeDiffRelPath_ = rel;
+    activeDiffIsCommit_ = true;
+    const auto dialect = guessDialectForFile(scriptConfig_, rel);
+    const quint64 gen = ++diffGeneration_;
+    QPointer<GitWorkspacePane> self(this);
+    QThreadPool::globalInstance()->start(QRunnable::create([self, gen, root = summary_.repoRoot, hash, rel, dialect] {
+        const QString left = quesail::readGitFileAtRevision(root, rel, hash + QStringLiteral("~1"));
+        const QString right = quesail::readGitFileAtRevision(root, rel, hash);
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [self, gen, hash, left, right, dialect, rel] {
+                if (!self || gen != self->diffGeneration_)
+                    return;
+                self->diffView_->setHunkActions(false, false, false);
+                self->diffView_->setDiffTexts(hash.left(7) + QStringLiteral("~1"), left, hash.left(7), right, dialect, rel);
+            }, Qt::QueuedConnection);
+        }
+    }));
+}
+
+void GitWorkspacePane::stageSelected() {
+    QStringList paths;
+    for (auto *item : unstagedList_->selectedItems())
+        paths << item->data(kRoleRelPath).toString();
+    if (!paths.isEmpty() && summary_.isGitRepo)
+        runAsyncOp(quesail::trText(QStringLiteral("正在暂存选中文件")),
+                   [r = summary_.repoRoot, paths] { return quesail::stageGitFiles(r, paths); });
+}
+
+void GitWorkspacePane::unstageSelected() {
+    QStringList paths;
+    for (auto *item : stagedList_->selectedItems())
+        paths << item->data(kRoleRelPath).toString();
+    if (!paths.isEmpty() && summary_.isGitRepo)
+        runAsyncOp(quesail::trText(QStringLiteral("正在取消暂存选中文件")),
+                   [r = summary_.repoRoot, paths] { return quesail::unstageGitFiles(r, paths); });
+}
+
+void GitWorkspacePane::stageAll() {
+    QStringList paths;
+    for (int i = 0; i < unstagedList_->count(); ++i)
+        paths << unstagedList_->item(i)->data(kRoleRelPath).toString();
+    if (!paths.isEmpty() && summary_.isGitRepo)
+        runAsyncOp(quesail::trText(QStringLiteral("正在暂存全部文件")),
+                   [r = summary_.repoRoot, paths] { return quesail::stageGitFiles(r, paths); });
+}
+
+void GitWorkspacePane::unstageAll() {
+    QStringList paths;
+    for (int i = 0; i < stagedList_->count(); ++i)
+        paths << stagedList_->item(i)->data(kRoleRelPath).toString();
+    if (!paths.isEmpty() && summary_.isGitRepo)
+        runAsyncOp(quesail::trText(QStringLiteral("正在取消暂存全部文件")),
+                   [r = summary_.repoRoot, paths] { return quesail::unstageGitFiles(r, paths); });
+}
+
+void GitWorkspacePane::discardSelected() {
+    QStringList paths;
+    for (auto *item : unstagedList_->selectedItems())
+        paths << item->data(kRoleRelPath).toString();
+    if (paths.isEmpty() || !summary_.isGitRepo)
+        return;
+    const auto ans = quesail::ui::MessageDialog::question(
+        this, quesail::trText(QStringLiteral("放弃更改")),
+        quesail::trText(QStringLiteral("确定放弃选中的 %1 个文件的未提交修改？（未跟踪文件会被删除）")).arg(int(paths.size())),
+        QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    if (ans != QMessageBox::Yes)
+        return;
+    runAsyncOp(quesail::trText(QStringLiteral("正在放弃更改")),
+               [r = summary_.repoRoot, paths] { return quesail::discardGitFileChanges(r, paths, true); });
+}
+
+void GitWorkspacePane::performCommit() {
+    if (!summary_.isGitRepo)
+        return;
+    const QString msg = commitMsgEdit_->toPlainText().trimmed();
+    const bool amend = amendCheck_->isChecked();
+    if (!amend && msg.isEmpty()) {
+        quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("提示")), quesail::trText(QStringLiteral("请输入提交说明")));
+        return;
+    }
+    QStringList stagedPaths;
+    for (int i = 0; i < stagedList_->count(); ++i)
+        stagedPaths << stagedList_->item(i)->data(kRoleRelPath).toString();
+    if (!amend && stagedPaths.isEmpty()) {
+        quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("提示")), quesail::trText(QStringLiteral("请先暂存要提交的文件")));
+        return;
+    }
+    if (lintCheck_->isChecked() && !stagedPaths.isEmpty()) {
+        const QStringList issues = checkStagedSqlSyntaxIssues(summary_.repoRoot, stagedPaths);
+        if (!issues.isEmpty()) {
+            const auto ans = quesail::ui::MessageDialog::question(
+                this, quesail::trText(QStringLiteral("SQL 语法检查警告")),
+                quesail::trText(QStringLiteral("检测到以下 SQL 语法问题：\n%1\n\n仍要继续提交？")).arg(issues.join(QLatin1Char('\n'))),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+            if (ans != QMessageBox::Yes)
+                return;
+        }
+    }
+    runAsyncOp(quesail::trText(QStringLiteral("正在提交")), [this, r = summary_.repoRoot, msg, amend] {
+        const auto res = quesail::commitGitChanges(r, msg, amend);
+        if (res.ok) {
+            QPointer<GitWorkspacePane> self(this);
+            if (auto *app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, [self] {
+                    if (self) {
+                        self->commitMsgEdit_->clear();
+                        self->amendCheck_->setChecked(false);
+                    }
+                }, Qt::QueuedConnection);
+            }
+        }
+        return res;
+    });
+}
+
+void GitWorkspacePane::saveRulesFile() {
+    if (!summary_.isGitRepo)
+        return;
+    quesail::GitRepoScriptConfig cfg;
+    for (int i = 0; i < rulesTable_->rowCount(); ++i) {
+        quesail::GitScriptDialectRule rule;
+        if (auto *it = rulesTable_->item(i, 0)) rule.pattern = it->text().trimmed();
+        if (auto *it = rulesTable_->item(i, 1)) rule.dialectKey = it->text().trimmed().toLower();
+        if (auto *it = rulesTable_->item(i, 2)) rule.database = it->text().trimmed();
+        if (auto *it = rulesTable_->item(i, 3)) rule.schema = it->text().trimmed();
+        if (!rule.pattern.isEmpty())
+            cfg.rules.append(rule);
+    }
+    QString err;
+    if (!quesail::saveGitRepoScriptConfig(summary_.repoRoot, cfg, &err)) {
+        quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("保存规则失败")), err);
+        return;
+    }
+    scriptConfig_ = cfg;
+    statusLabel_->setText(quesail::trText(QStringLiteral("已保存 .quesail-scripts.json 方言规则")));
+    refreshStatus();
+}
+
+void GitWorkspacePane::runAsyncOp(const QString &busyText, std::function<quesail::GitOperationResult()> op) {
+    statusLabel_->setText(busyText);
+    QPointer<GitWorkspacePane> self(this);
+    QThreadPool::globalInstance()->start(QRunnable::create([self, op = std::move(op)] {
+        const auto res = op();
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [self, res] {
+                if (!self)
+                    return;
+                if (!res.ok)
+                    quesail::ui::MessageDialog::warning(self, quesail::trText(QStringLiteral("Git 操作失败")), res.error);
+                self->refreshStatus();
+            }, Qt::QueuedConnection);
+        }
+    }));
 }
 
 void GitWorkspacePane::updateActionStates() {
-    refreshButton_->setEnabled(!refreshing_);
-    const auto *file = fileModel_->fileAt(fileTable_->currentIndex().row());
-    bool canOpen = false;
-    if (file && summary_.isGitRepo && !summary_.repoRoot.isEmpty()) {
-        const QFileInfo info(QDir(summary_.repoRoot).filePath(file->path));
-        canOpen = info.exists() && info.isFile();
-    }
-    openEditorButton_->setEnabled(canOpen);
-}
-
-void GitWorkspacePane::reapFinishedWorkers() {
-    for (auto it = workers_.begin(); it != workers_.end();) {
-        if (it->finished && it->finished->load()) {
-            if (it->thread.joinable())
-                it->thread.join();
-            it = workers_.erase(it);
-        } else {
-            ++it;
-        }
-    }
+    const bool ready = summary_.isGitRepo;
+    branchSelect_->setEnabled(ready);
+    fetchBtn_->setEnabled(ready);
+    pullBtn_->setEnabled(ready);
+    pushBtn_->setEnabled(ready);
+    stageBtn_->setEnabled(ready && !unstagedList_->selectedItems().isEmpty());
+    unstageBtn_->setEnabled(ready && !stagedList_->selectedItems().isEmpty());
+    stageAllBtn_->setEnabled(ready && unstagedList_->count() > 0);
+    unstageAllBtn_->setEnabled(ready && stagedList_->count() > 0);
+    discardBtn_->setEnabled(ready && !unstagedList_->selectedItems().isEmpty());
+    commitBtn_->setEnabled(ready);
+    openEditorBtn_->setEnabled(ready && !activeDiffRelPath_.isEmpty());
+    historyBtn_->setEnabled(ready && !activeDiffRelPath_.isEmpty());
 }

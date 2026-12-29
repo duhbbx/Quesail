@@ -1,26 +1,29 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
 #pragma once
 
+#include "quesail/git_diff_engine.hpp"
 #include "quesail/git_workspace.hpp"
 #include "workspace_pane.hpp"
 
 #include <QJsonObject>
 #include <QVector>
-#include <atomic>
 #include <functional>
-#include <memory>
-#include <thread>
-#include <vector>
 
 class QCheckBox;
 class QLabel;
+class QListWidget;
 class QPlainTextEdit;
 class QSplitter;
-class QTableView;
+class QTabWidget;
+class QTableWidget;
+class SqlDiffView;
 
 namespace quesail::ui {
 class Button;
+class Select;
 class TextInput;
-} // namespace quesail::ui
+}
 
 class GitWorkspacePane final : public WorkspacePane {
     Q_OBJECT
@@ -30,61 +33,91 @@ public:
     ~GitWorkspacePane() override;
 
     std::function<void(const QString &filePath)> openSqlFileRequested;
+    std::function<void(const QString &sqlText, const QString &title)> openRevisionRequested;
+    std::function<void(const QString &repoRoot)> repoStateChanged;
 
+    void setDataDirectory(const QString &dataDirectory);
     void setRepositoryPath(const QString &directory);
+    void selectFileDiff(const QString &relativePath, bool staged);
     void refreshStatus();
     void restoreSessionState(const QJsonObject &state);
     QJsonObject sessionState() const override;
 
 private:
-    class FileStatusModel;
-    class CommitHistoryModel;
-
-    struct WorkerHandle {
-        quesail::Cancellation cancel;
-        std::shared_ptr<std::atomic_bool> finished;
-        std::thread thread;
-    };
-
     void chooseDirectory();
-    void applyFilter();
-    void loadSelectedFileDiff();
-    void openSelectedFileInEditor();
-    void updateBranchBadge();
+    void initRepo();
+    void cloneRepo();
+    void refreshRepoCombo();
+    void refreshBranchCombo();
+    void switchBranch(int index);
+    void rebuildFileLists();
+    void rebuildHistoryTab();
+    void rebuildStashTab();
+    void rebuildRulesTab();
+    void loadSelectedFileDiff(bool stagedList);
+    void loadSelectedCommitFiles();
+    void loadSelectedCommitFileDiff();
+    void stageSelected();
+    void unstageSelected();
+    void stageAll();
+    void unstageAll();
+    void discardSelected();
+    void performCommit();
+    void saveRulesFile();
+    void runAsyncOp(const QString &busyText, std::function<quesail::GitOperationResult()> op);
     void updateActionStates();
-    void reapFinishedWorkers();
 
-    void onRefreshFinished(quint64 generation, const quesail::GitWorkspaceSummary &summary,
-                           const QVector<quesail::GitCommitEntry> &commits);
-    void onDiffFinished(quint64 generation, const QString &path, bool staged, const QString &diffText);
-
-    quesail::ui::TextInput *repoPathInput_ = nullptr;
-    quesail::ui::Button *browseButton_ = nullptr;
-    quesail::ui::Button *refreshButton_ = nullptr;
+    QString dataDirectory_;
+    quesail::ui::Select *repoSelect_ = nullptr;
+    quesail::ui::Button *chooseDirBtn_ = nullptr;
+    quesail::ui::Button *initBtn_ = nullptr;
+    quesail::ui::Button *cloneBtn_ = nullptr;
+    quesail::ui::Select *branchSelect_ = nullptr;
     QLabel *branchBadge_ = nullptr;
+    quesail::ui::Button *fetchBtn_ = nullptr;
+    quesail::ui::Button *pullBtn_ = nullptr;
+    quesail::ui::Button *pushBtn_ = nullptr;
+    quesail::ui::Button *refreshBtn_ = nullptr;
     QCheckBox *sqlOnlyCheck_ = nullptr;
-    QCheckBox *stagedDiffCheck_ = nullptr;
-    quesail::ui::Button *openEditorButton_ = nullptr;
 
-    QTableView *fileTable_ = nullptr;
-    FileStatusModel *fileModel_ = nullptr;
-    QPlainTextEdit *diffPreview_ = nullptr;
-    QLabel *diffHeaderLabel_ = nullptr;
-    QTableView *commitTable_ = nullptr;
-    CommitHistoryModel *commitModel_ = nullptr;
+    QListWidget *stagedList_ = nullptr;
+    QListWidget *unstagedList_ = nullptr;
+    quesail::ui::Button *stageBtn_ = nullptr;
+    quesail::ui::Button *unstageBtn_ = nullptr;
+    quesail::ui::Button *stageAllBtn_ = nullptr;
+    quesail::ui::Button *unstageAllBtn_ = nullptr;
+    quesail::ui::Button *discardBtn_ = nullptr;
+    quesail::ui::Button *openEditorBtn_ = nullptr;
+    quesail::ui::Button *historyBtn_ = nullptr;
+
+    QLabel *safetyBanner_ = nullptr;
+    QPlainTextEdit *commitMsgEdit_ = nullptr;
+    QCheckBox *amendCheck_ = nullptr;
+    QCheckBox *lintCheck_ = nullptr;
+    quesail::ui::Button *commitBtn_ = nullptr;
+
+    SqlDiffView *diffView_ = nullptr;
+
+    QTabWidget *bottomTabs_ = nullptr;
+    QTableWidget *commitTable_ = nullptr;
+    QListWidget *commitFilesList_ = nullptr;
+    QTableWidget *stashTable_ = nullptr;
+    QTableWidget *rulesTable_ = nullptr;
     QLabel *statusLabel_ = nullptr;
 
-    QSplitter *verticalSplitter_ = nullptr;
-    QSplitter *topSplitter_ = nullptr;
-
+    QString currentRepoPath_;
+    QString activeDiffRelPath_;
+    bool activeDiffStaged_ = false;
+    bool activeDiffIsCommit_ = false;
+    QString activeDiffCommitHash_;
     quesail::GitWorkspaceSummary summary_;
+    QVector<quesail::GitBranchInfo> branches_;
     QVector<quesail::GitCommitEntry> commits_;
+    QVector<quesail::GitCommitFile> commitFiles_;
+    QVector<quesail::GitStashEntry> stashes_;
+    quesail::GitRepoScriptConfig scriptConfig_;
 
-    quesail::Cancellation refreshCancel_;
-    quesail::Cancellation diffCancel_;
-    quint64 refreshGeneration_ = 0;
+    quesail::Cancellation cancel_;
+    quint64 generation_ = 0;
     quint64 diffGeneration_ = 0;
-    bool refreshing_ = false;
-    bool loadingDiff_ = false;
-    std::vector<WorkerHandle> workers_;
 };

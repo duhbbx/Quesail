@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#pragma once
+
+#include "quesail/git_workspace.hpp"
+
+#include <QFileSystemWatcher>
+#include <QTimer>
+#include <QWidget>
+
+class QLabel;
+class QToolButton;
+class QTreeWidget;
+class QTreeWidgetItem;
+
+namespace quesail::ui {
+class Button;
+class Select;
+class TextInput;
+}
+
+class ScriptRepoSidebar final : public QWidget {
+    Q_OBJECT
+
+public:
+    explicit ScriptRepoSidebar(const QString &dataDirectory, QWidget *parent = nullptr);
+    ~ScriptRepoSidebar() override;
+
+    void reloadMountedRepos();
+    void mountAndActivateRepo(const QString &repoPath, const QString &label = {});
+    void refreshCurrentRepo();
+    QString activeRepoPath() const { return activeRepoRoot_; }
+
+signals:
+    void openScriptRequested(const QString &repoRoot, const QString &absolutePath, const QString &relativePath);
+    void openDiffRequested(const QString &repoRoot, const QString &relativePath, bool staged);
+    void openHistoryRequested(const QString &repoRoot, const QString &relativePath);
+    void openGitWorkspaceRequested(const QString &repoRoot);
+    void initQueryLibraryRequested();
+
+private:
+    void rebuildRepoCombo();
+    void rebuildTree();
+    void updateWatcher();
+    void switchBranch(int comboIndex);
+    void showRepoActionsMenu();
+    void showTreeContextMenu(const QPoint &pos);
+    void addExistingRepo();
+    void initNewRepo();
+    void cloneRemoteRepo();
+    void removeCurrentRepo();
+    void createNewSqlFile(const QString &parentDir);
+    void createNewSubFolder(const QString &parentDir);
+    void renameTreeEntry(const QString &absPath);
+    void deleteTreeEntry(const QString &absPath, const QString &relPath);
+    void runGitAndRefresh(const QString &busyText, std::function<quesail::GitOperationResult()> op);
+
+    QString dataDirectory_;
+    QString activeRepoRoot_;
+
+    quesail::ui::Select *repoSelect_ = nullptr;
+    QToolButton *repoMenuBtn_ = nullptr;
+    quesail::ui::Select *branchSelect_ = nullptr;
+    QLabel *aheadBehindBadge_ = nullptr;
+    QToolButton *pullBtn_ = nullptr;
+    QToolButton *pushBtn_ = nullptr;
+    QToolButton *refreshBtn_ = nullptr;
+    QToolButton *openPanelBtn_ = nullptr;
+    quesail::ui::TextInput *searchInput_ = nullptr;
+    quesail::ui::Select *filterMode_ = nullptr;
+    QTreeWidget *tree_ = nullptr;
+    QLabel *statusLabel_ = nullptr;
+
+    quesail::GitWorkspaceSummary summary_;
+    QVector<quesail::GitBranchInfo> branches_;
+    QVector<quesail::GitRepoTreeEntry> entries_;
+
+    QFileSystemWatcher watcher_;
+    QTimer watchDebounce_;
+    quesail::Cancellation cancel_;
+    quint64 generation_ = 0;
+};
