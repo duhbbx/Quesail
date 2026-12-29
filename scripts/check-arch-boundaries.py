@@ -213,6 +213,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "ide_routine_bridge",
         "procedural_cfg",
         "procedural_flow_view",
+        "procedural_rvsdg",
     )
     if norm.startswith("src/sql/compiler/") or norm.startswith("include/quesail/sql/compiler/"):
         if name in ide_sources or name in ide_headers:
@@ -225,7 +226,7 @@ def sql_sublayer(rel_path: str) -> str | None:
             "conversion_helpers_internal.hpp", "conversion_dialect_rules.hpp", "model_internal.hpp", "printer_internal.hpp", "printer_ddl_internal.hpp",
             "dump_internal.hpp", "dump_ddl_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
             "script_context_internal.hpp", "script_context_observe_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
-            "procedural_portable_converter.hpp", "query_inspection.hpp",
+            "procedural_portable_converter.hpp", "procedural_rvsdg.hpp", "query_inspection.hpp",
             "formatter_ast_hints.hpp",
             "ide_outline_bridge.hpp",
             "ide_routine_bridge.hpp",
@@ -455,6 +456,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 "dump_internal.hpp", "dump_ddl_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
                 "script_context_internal.hpp", "script_context_observe_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
             "procedural_portable_converter.hpp",
+            "procedural_rvsdg.hpp",
             }:
                 violations.append(
                     f"  {rel_path}:{lineno}: SQL syntax layer must not depend on Sema header ({header})"

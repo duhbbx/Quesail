@@ -106,7 +106,7 @@ endif()
 add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     sema/type_inference.cpp sema/type_inference_rules.cpp sema/type_inference_calls.cpp sema/type_inference_helpers.cpp sema/flow_type_analysis.cpp sema/refinement_type_analysis.cpp sema/script_context.cpp sema/script_context_cache.cpp sema/script_context_observe.cpp sema/script_context_observe_queries.cpp sema/script_context_observe_sessions.cpp sema/script_context_observe_ddl.cpp sema/script_context_dialects.cpp
     sema/semantic.cpp sema/semantic_checks.cpp parser/grouping.cpp conversion/conversion.cpp conversion/conversion_expr_rewrite.cpp conversion/conversion_cst_patch.cpp conversion/conversion_doris_map.cpp conversion/conversion_ddl_rewrite.cpp conversion/conversion_dialect_rules.cpp conversion/conversion_script.cpp conversion/conversion_helpers.cpp conversion/conversion_matrix.cpp
-    parser/schema_migration_pipeline.cpp routine/procedural_portable_converter.cpp routine/procedural_portable_transforms.cpp routine/procedural_advanced_transforms.cpp routine/routine.cpp routine/routine_blocks.cpp routine/routine_blocks_control.cpp routine/routine_mysql.cpp routine/routine_plpgsql.cpp routine/routine_plsql.cpp routine/routine_tsql.cpp routine/routine_firebird.cpp routine/routine_corpus_extensions.cpp sema/routine_semantic.cpp sema/routine_semantic_checks.cpp routine/routine_emit.cpp routine/routine_printer.cpp
+    parser/schema_migration_pipeline.cpp routine/procedural_portable_converter.cpp routine/procedural_portable_transforms.cpp routine/procedural_advanced_transforms.cpp routine/procedural_rvsdg.cpp routine/procedural_rvsdg_emit.cpp routine/routine.cpp routine/routine_blocks.cpp routine/routine_blocks_control.cpp routine/routine_mysql.cpp routine/routine_plpgsql.cpp routine/routine_plsql.cpp routine/routine_tsql.cpp routine/routine_firebird.cpp routine/routine_corpus_extensions.cpp sema/routine_semantic.cpp sema/routine_semantic_checks.cpp routine/routine_emit.cpp routine/routine_printer.cpp
     model/model.cpp model/model_select.cpp model/model_select_joins.cpp model/model_select_setops.cpp model/model_select_clauses.cpp model/model_select_commands.cpp model/model_dialect_statements.cpp model/model_dml_ddl.cpp model/model_ddl_lowering.cpp model/model_expr.cpp model/model_ddl.cpp
     model/query_inspection.cpp
     formatter/formatter_ast_hints.cpp
@@ -1027,6 +1027,11 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-persistent-lineage-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-persistent-lineage COMMAND quesail-sql-persistent-lineage-tests)
     set_tests_properties(quesail-sql-persistent-lineage PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-procedural-rvsdg-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/procedural_rvsdg_test.cpp")
+    target_link_libraries(quesail-sql-procedural-rvsdg-tests PRIVATE quesail_sql_sema Threads::Threads)
+    set_target_properties(quesail-sql-procedural-rvsdg-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-procedural-rvsdg COMMAND quesail-sql-procedural-rvsdg-tests)
+    set_tests_properties(quesail-sql-procedural-rvsdg PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     if(QUESAIL_ENABLE_FUZZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         add_executable(quesail-sql-fuzzer "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_fuzzer.cpp")
         target_link_libraries(quesail-sql-fuzzer PRIVATE quesail_sql_ide Threads::Threads)

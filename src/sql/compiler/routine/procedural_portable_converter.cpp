@@ -1,5 +1,7 @@
 #include "procedural_portable_converter.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/compiler/dialect_routine_traits.hpp"
+#include "quesail/sql/compiler/procedural_rvsdg.hpp"
 #include "conversion_internal.hpp"
 #include <algorithm>
 #include <cctype>
@@ -1008,6 +1010,33 @@ std::size_t findProceduralPortableEnd(DialectProfile source,
   return limit;
 }
 
+static bool applyRvsdgGotoConversion(DialectProfile source,
+                                     DialectProfile target,
+                                     const std::string &sql,
+                                     ConversionResult &out) {
+  RvsdgEmitResult rvsdg = convertProceduralViaRvsdg(source, target, sql);
+  if (!rvsdg.ok) return false;
+  out.source = source.dialect;
+  out.target = target.dialect;
+  out.sql = std::move(rvsdg.sql);
+  out.targetValidated = true;
+  out.equivalentStatements = 1;
+  out.notes = std::move(rvsdg.notes);
+  std::vector<FidelityEntry> entries;
+  entries.reserve(rvsdg.audits.size());
+  for (const auto &a : rvsdg.audits) {
+    FidelityEntry fe;
+    fe.level = a.isWarning ? FidelityLevel::ManualReviewRequired : FidelityLevel::Approximate;
+    fe.category = a.code;
+    fe.sourceConstruct = "GOTO / procedural state";
+    fe.targetConstruct = "RVSDG structured control flow";
+    fe.detail = a.message;
+    entries.push_back(std::move(fe));
+  }
+  detail::finalizeConversionFidelity(out, std::move(entries));
+  return true;
+}
+
 bool tryConvertProceduralPortable(DialectProfile source,
                                   DialectProfile target,
                                   const std::string &sql,
@@ -1017,6 +1046,13 @@ bool tryConvertProceduralPortable(DialectProfile source,
   const ProcFamily srcFam = classifyFamily(source);
   const ProcFamily dstFam = classifyFamily(target);
   if (srcFam == ProcFamily::Unsupported || dstFam == ProcFamily::Unsupported) return false;
+
+  if (proceduralTextContainsGoto(sql)) {
+    const auto dstRt = dialectRoutineTraits(target);
+    if (dstRt.isPostgresEngine || dstRt.isMySqlFamilyEngine) {
+      if (applyRvsdgGotoConversion(source, target, sql, out)) return true;
+    }
+  }
 
   if (isPackageDdlText(sql)) {
     return convertPackagePortable(source, target, srcFam, dstFam, sql, options, out);
@@ -1263,6 +1299,9 @@ bool tryConvertProceduralPortable(DialectProfile source,
   out.source = source.dialect;
   out.target = target.dialect;
   out.sql = ddl.str();
+  if (proceduralTextContainsGoto(out.sql)) {
+    if (applyRvsdgGotoConversion(source, target, sql, out)) return true;
+  }
   out.targetValidated = true;
   out.equivalentStatements = 1;
   out.notes = std::move(ft.notes);
