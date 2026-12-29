@@ -176,7 +176,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.advanceCursorOnLineComment = flag("advanceCursorOnLineComment", false);
     s.showResultTabTooltips = flag("showResultTabTooltips", true);
     s.showIndentGuides = flag("showIndentGuides", true); s.rainbowBrackets = flag("rainbowBrackets", true); s.showBracketPairGuides = flag("showBracketPairGuides", true);
-    s.highlightCurrentStatement = flag("highlightCurrentStatement", true); s.statementFrameRiskHighlight = flag("statementFrameRiskHighlight", true); s.statementFrameStyle = parseStatementFrameStyle(root.value("statementFrameStyle").toString(QStringLiteral("full")));
+    s.highlightCurrentStatement = flag("highlightCurrentStatement", true); s.statementFrameRiskHighlight = flag("statementFrameRiskHighlight", true); s.statementFrameStyle = parseStatementFrameStyle(root.value("statementFrameStyle").toString(QStringLiteral("compact")));
     s.editorStringFontBold = flag("editorStringFontBold", false);
     s.autoDetectUniqueKey = flag("autoDetectUniqueKey", true);
     s.prettyPrintJsonByDefault = flag("prettyPrintJsonByDefault", true);

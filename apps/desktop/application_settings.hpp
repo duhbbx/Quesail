@@ -24,9 +24,9 @@ inline QString statementFrameStyleKey(StatementFrameStyle style) {
     return style == StatementFrameStyle::Compact ? QStringLiteral("compact") : QStringLiteral("full");
 }
 inline StatementFrameStyle parseStatementFrameStyle(const QString &raw) {
-    return raw.trimmed().compare(QStringLiteral("compact"), Qt::CaseInsensitive) == 0
-        ? StatementFrameStyle::Compact
-        : StatementFrameStyle::FullWidth;
+    return raw.trimmed().compare(QStringLiteral("full"), Qt::CaseInsensitive) == 0
+        ? StatementFrameStyle::FullWidth
+        : StatementFrameStyle::Compact;
 }
 struct DatabaseConsoleSettings {
     static constexpr int minFontSize = 8, maxFontSize = 24;
@@ -220,7 +220,7 @@ struct ApplicationSettings {
     WorkspaceTabSettings workspaceTabs;
     quesail::SshSessionOptions sshDefaults;
     SshCursorStyle sshCursorStyle = SshCursorStyle::Remote;
-    StatementFrameStyle statementFrameStyle = StatementFrameStyle::FullWidth;
+    StatementFrameStyle statementFrameStyle = StatementFrameStyle::Compact;
     bool sshCursorBlink = true;
 
     int optimizerAssumedRows = 10000, optimizerMemoryMiB = 64, optimizerTimeMs = 2000, optimizerGroups = 2048,

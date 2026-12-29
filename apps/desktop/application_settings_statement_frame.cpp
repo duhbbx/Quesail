@@ -173,7 +173,7 @@ bool StatementFrameSettingsHandle::enabled() const {
 }
 
 StatementFrameStyle StatementFrameSettingsHandle::style() const {
-    return stylePicker ? stylePicker->selectedStyle() : StatementFrameStyle::FullWidth;
+    return stylePicker ? stylePicker->selectedStyle() : StatementFrameStyle::Compact;
 }
 
 bool StatementFrameSettingsHandle::riskHighlight() const {

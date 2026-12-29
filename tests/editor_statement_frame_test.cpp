@@ -203,27 +203,29 @@ private slots:
         const QString path = dir.filePath(QStringLiteral("settings.json"));
 
         ApplicationSettings s;
+        QCOMPARE(s.statementFrameStyle, StatementFrameStyle::Compact);
         s.highlightCurrentStatement = false;
-        s.statementFrameStyle = StatementFrameStyle::Compact;
+        s.statementFrameStyle = StatementFrameStyle::FullWidth;
         s.statementFrameRiskHighlight = false;
         saveApplicationSettings(path, s);
 
         const ApplicationSettings loaded = loadApplicationSettings(path);
         QCOMPARE(loaded.highlightCurrentStatement, false);
-        QCOMPARE(loaded.statementFrameStyle, StatementFrameStyle::Compact);
+        QCOMPARE(loaded.statementFrameStyle, StatementFrameStyle::FullWidth);
         QCOMPARE(loaded.statementFrameRiskHighlight, false);
 
         const QByteArray bundle = exportSanitizedSettingsBundle(s);
         ApplicationSettings imported;
         QVERIFY(importSanitizedSettingsBundle(bundle, imported));
         QCOMPARE(imported.highlightCurrentStatement, false);
-        QCOMPARE(imported.statementFrameStyle, StatementFrameStyle::Compact);
+        QCOMPARE(imported.statementFrameStyle, StatementFrameStyle::FullWidth);
         QCOMPARE(imported.statementFrameRiskHighlight, false);
 
         QCOMPARE(statementFrameStyleKey(StatementFrameStyle::FullWidth), QStringLiteral("full"));
         QCOMPARE(statementFrameStyleKey(StatementFrameStyle::Compact), QStringLiteral("compact"));
+        QCOMPARE(parseStatementFrameStyle(QStringLiteral("full")), StatementFrameStyle::FullWidth);
         QCOMPARE(parseStatementFrameStyle(QStringLiteral("compact")), StatementFrameStyle::Compact);
-        QCOMPARE(parseStatementFrameStyle(QStringLiteral("unknown")), StatementFrameStyle::FullWidth);
+        QCOMPARE(parseStatementFrameStyle(QStringLiteral("unknown")), StatementFrameStyle::Compact);
     }
 
     void editorAndComparisonPickerPaintAcrossThemes() {
@@ -248,15 +250,17 @@ private slots:
         picker.setFrameEnabled(true);
         picker.setRiskHighlightEnabled(true);
 
-        // Click right card -> Compact
-        const QPoint compactCenter =
-            picker.cardRectForStyle(StatementFrameStyle::Compact).center().toPoint();
-        QTest::mouseClick(&picker, Qt::LeftButton, Qt::NoModifier, compactCenter);
         QCOMPARE(picker.selectedStyle(), StatementFrameStyle::Compact);
 
-        // Left arrow -> FullWidth
-        QTest::keyClick(&picker, Qt::Key_Left);
+        // Click left card -> FullWidth
+        const QPoint fullCenter =
+            picker.cardRectForStyle(StatementFrameStyle::FullWidth).center().toPoint();
+        QTest::mouseClick(&picker, Qt::LeftButton, Qt::NoModifier, fullCenter);
         QCOMPARE(picker.selectedStyle(), StatementFrameStyle::FullWidth);
+
+        // Right arrow -> Compact
+        QTest::keyClick(&picker, Qt::Key_Right);
+        QCOMPARE(picker.selectedStyle(), StatementFrameStyle::Compact);
 
         for (const QString &themeId : themes) {
             setCurrentThemeId(themeId);

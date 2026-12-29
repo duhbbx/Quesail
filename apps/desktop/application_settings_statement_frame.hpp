@@ -42,7 +42,7 @@ protected:
     void changeEvent(QEvent *event) override;
 
 private:
-    StatementFrameStyle style_ = StatementFrameStyle::FullWidth;
+    StatementFrameStyle style_ = StatementFrameStyle::Compact;
     bool frameEnabled_ = true;
     bool riskHighlight_ = true;
     int hoveredCard_ = -1;

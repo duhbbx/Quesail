@@ -376,7 +376,7 @@ private:
     bool rainbowBracketsEnabled_ = true;
     bool bracketPairGuidesEnabled_ = true;
     bool statementFrameEnabled_ = true;
-    StatementFrameStyle statementFrameStyle_ = static_cast<StatementFrameStyle>(0);
+    StatementFrameStyle statementFrameStyle_ = static_cast<StatementFrameStyle>(1);
     bool statementFrameRiskHighlight_ = true;
     mutable std::unique_ptr<ActiveStatementFrame> statementFrameCache_;
     QPair<int, int> lastStatementFrameBlocks_{-1, -1};

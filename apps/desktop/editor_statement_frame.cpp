@@ -26,12 +26,12 @@
 
 namespace {
 
-constexpr qreal kFrameLeftInset = 2.0;
+constexpr qreal kFrameLeftInset = 1.0;
 constexpr qreal kFrameRightInset = 4.0;
-constexpr qreal kFrameCompactPadRight = 14.0;
+constexpr qreal kFrameCompactPadLeft = 3.5;
+constexpr qreal kFrameCompactPadRight = 8.0;
 constexpr qreal kFrameMinWidth = 84.0;
 constexpr qreal kFrameRadius = 4.0;
-constexpr qreal kAccentBarWidth = 2.5;
 
 QVector<int> buildUtf16Map(const QByteArray &utf8) {
     QVector<int> map;
@@ -138,16 +138,27 @@ void drawOpenOrClosedFrame(QPainter &painter,
         }
         painter.drawPath(borderPath);
     }
+}
 
-    // Crisp left accent bar inside the frame.
-    const qreal barTop = topOpen ? t : (t + qMin<qreal>(rad * 0.45, 2.0));
-    const qreal barBottom = bottomOpen ? b : (b - qMin<qreal>(rad * 0.45, 2.0));
-    if (barBottom > barTop + 1.0) {
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(pal.accentBar);
-        painter.drawRoundedRect(QRectF(l + 0.5, barTop, kAccentBarWidth, barBottom - barTop),
-                                1.2, 1.2);
-    }
+QString riskBadgeLabel(StatementFrameRisk risk) {
+    if (risk == StatementFrameRisk::Danger)
+        return quesail::trText(QStringLiteral("高危 SQL"));
+    if (risk == StatementFrameRisk::Warning)
+        return quesail::trText(QStringLiteral("DDL 变更"));
+    return {};
+}
+
+QFont makeRiskBadgeFont(const QFont &baseFont) {
+    QFont badgeFont = quesail::ui::adjustedFont(baseFont, -2.0, 8.0);
+    badgeFont.setBold(true);
+    return badgeFont;
+}
+
+qreal riskBadgeWidth(StatementFrameRisk risk, const QFont &baseFont) {
+    if (risk == StatementFrameRisk::Normal)
+        return 0.0;
+    const QFontMetricsF fm(makeRiskBadgeFont(baseFont));
+    return fm.horizontalAdvance(riskBadgeLabel(risk)) + 10.0;
 }
 
 void drawRiskBadge(QPainter &painter,
@@ -160,14 +171,9 @@ void drawRiskBadge(QPainter &painter,
                    const QFont &baseFont) {
     if (risk == StatementFrameRisk::Normal)
         return;
-    const QString label = risk == StatementFrameRisk::Danger
-                              ? quesail::trText(QStringLiteral("高危 SQL"))
-                              : quesail::trText(QStringLiteral("DDL 变更"));
-    QFont badgeFont = quesail::ui::adjustedFont(baseFont, -2.0, 8.0);
-    badgeFont.setBold(true);
-    const QFontMetricsF fm(badgeFont);
-    const qreal textW = fm.horizontalAdvance(label);
-    const qreal badgeW = textW + 10.0;
+    const QString label = riskBadgeLabel(risk);
+    const QFont badgeFont = makeRiskBadgeFont(baseFont);
+    const qreal badgeW = riskBadgeWidth(risk, baseFont);
     const qreal lineH = qMax(14.0, firstLineBottom - firstLineTop);
     const qreal badgeH = qMin(16.0, qMax(12.0, lineH - 2.0));
     const qreal badgeRight = frameRect.right() - 6.0;
@@ -461,8 +467,10 @@ void paintStatementFrameMockup(QPainter &painter,
         const StatementFrameRisk dmlRisk =
             riskHighlight ? StatementFrameRisk::Danger : StatementFrameRisk::Normal;
         const StatementFramePalette dmlPal = resolveStatementFramePalette(dmlRisk, spec);
+        const qreal mockBadgePad =
+            riskHighlight ? (riskBadgeWidth(StatementFrameRisk::Danger, codeFont) + 18.0) : 10.0;
         const qreal dmlRight = style == StatementFrameStyle::Compact
-                                   ? qMin(fullRight, l4Right + 10.0)
+                                   ? qMin(fullRight, l4Right + qMax<qreal>(10.0, mockBadgePad))
                                    : fullRight;
         const QRectF dmlRect(codeLeft - 4.0, lineY(4) - 1.5,
                              qMax(40.0, dmlRight - (codeLeft - 4.0)), lineH + 3.0);
@@ -624,8 +632,10 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
 
     FrameGeometry geom;
     bool foundAny = false;
+    bool hasNonBlankLine = false;
     qreal minTop = 0.0;
     qreal maxBottom = 0.0;
+    qreal minLineLeft = 0.0;
     qreal maxLineRight = 0.0;
     int firstVisibleNum = -1;
     int lastVisibleNum = -1;
@@ -649,18 +659,46 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
             firstVisibleNum = num;
             geom.firstLineTop = bounds.top();
             geom.firstLineBottom = bounds.bottom();
+            geom.firstLineRight = offset.x() + docMargin;
         }
         maxBottom = qMax(maxBottom, bounds.bottom());
         lastVisibleNum = num;
 
         if (const QTextLayout *layout = block.layout()) {
+            const QString blockText = block.text();
+            const int textLen = int(blockText.size());
             const int lineCount = layout->lineCount();
             for (int i = 0; i < lineCount; ++i) {
                 const QTextLine line = layout->lineAt(i);
-                const qreal rightEdge = offset.x() + docMargin + line.naturalTextWidth();
-                maxLineRight = qMax(maxLineRight, rightEdge);
+                const int segStart = qBound(0, line.textStart(), textLen);
+                const int segEnd = qBound(segStart, segStart + line.textLength(), textLen);
+                int firstNonSpace = segStart;
+                while (firstNonSpace < segEnd && blockText.at(firstNonSpace).isSpace())
+                    ++firstNonSpace;
+                int trimmedEnd = segEnd;
+                while (trimmedEnd > firstNonSpace && blockText.at(trimmedEnd - 1).isSpace())
+                    --trimmedEnd;
+
+                if (trimmedEnd > firstNonSpace) {
+                    const qreal leftEdge = offset.x() + docMargin + line.cursorToX(firstNonSpace);
+                    const qreal rightEdge = offset.x() + docMargin + line.cursorToX(trimmedEnd);
+                    const qreal lineLo = qMin(leftEdge, rightEdge);
+                    const qreal lineHi = qMax(leftEdge, rightEdge);
+                    if (!hasNonBlankLine) {
+                        hasNonBlankLine = true;
+                        minLineLeft = lineLo;
+                        maxLineRight = lineHi;
+                    } else {
+                        minLineLeft = qMin(minLineLeft, lineLo);
+                        maxLineRight = qMax(maxLineRight, lineHi);
+                    }
+                    if (num == firstVisibleNum && i == 0)
+                        geom.firstLineRight = lineHi;
+                } else if (num == firstVisibleNum && i == 0) {
+                    geom.firstLineRight = offset.x() + docMargin;
+                }
+
                 if (num == firstVisibleNum && i == 0) {
-                    geom.firstLineRight = rightEdge;
                     geom.firstLineTop = bounds.top() + line.y();
                     geom.firstLineBottom = geom.firstLineTop + line.height();
                 }
@@ -670,6 +708,10 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
 
     if (!foundAny)
         return;
+    if (!hasNonBlankLine) {
+        minLineLeft = offset.x() + docMargin;
+        maxLineRight = minLineLeft;
+    }
 
     const QTextBlock startBlk = doc->findBlockByNumber(frame.startBlock);
     const QTextBlock endBlk = doc->findBlockByNumber(frame.endBlock);
@@ -686,17 +728,26 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
         return;
 
     const qreal maxRight = qMax(kFrameLeftInset + kFrameMinWidth, vpWidth - kFrameRightInset);
+    qreal left = kFrameLeftInset;
     qreal right = maxRight;
     if (editor.statementFrameStyle() == StatementFrameStyle::Compact) {
-        right = qBound(kFrameLeftInset + kFrameMinWidth,
-                       maxLineRight + kFrameCompactPadRight,
-                       maxRight);
+        left = qBound(kFrameLeftInset,
+                      minLineLeft - kFrameCompactPadLeft,
+                      qMax(kFrameLeftInset, vpWidth - kFrameRightInset - 12.0));
+        qreal contentRight = maxLineRight + kFrameCompactPadRight;
+        if (editor.statementFrameRiskHighlight_ &&
+            frame.risk != StatementFrameRisk::Normal &&
+            !geom.topClipped) {
+            contentRight = qMax(contentRight,
+                                geom.firstLineRight + riskBadgeWidth(frame.risk, editor.font()) + 20.0);
+        }
+        right = qBound(left + kFrameMinWidth, contentRight, maxRight);
     }
 
     geom.visible = true;
-    geom.rect = QRectF(kFrameLeftInset + 0.5,
+    geom.rect = QRectF(left + 0.5,
                        top + 0.5,
-                       qMax(12.0, right - kFrameLeftInset - 1.0),
+                       qMax(12.0, right - left - 1.0),
                        qMax(6.0, bottom - top - 1.0));
 
     const quesail::ThemeSpec spec = quesail::activeThemeSpec();
