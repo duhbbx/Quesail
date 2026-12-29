@@ -48,7 +48,20 @@ const QVector<ManualJdbcProfile> presets{
     {K::Oscar,"oscar","神通 OSCAR","com.oscar.Driver","jdbc:oscar://host:2003/OSRDB",2003},
     {K::XuguDb,"xugudb","虚谷 XuguDB","com.xugu.cloudjdbc.Driver","jdbc:xugu://host:5138/SYSTEM",5138},
     {K::Inceptor,"inceptor","星环 Inceptor","","",0},
-    {K::ArgoDb,"argodb","星环 ArgoDB","","",0}
+    {K::ArgoDb,"argodb","星环 ArgoDB","","",0},
+    {K::Athena,"athena","Amazon Athena","com.amazon.athena.jdbc.AthenaDriver","jdbc:awsathena://AwsRegion=us-east-1;S3OutputLocation=s3://bucket/out/",443},
+    {K::Synapse,"synapse","Azure Synapse","com.microsoft.sqlserver.jdbc.SQLServerDriver","jdbc:sqlserver://workspace.sql.azuresynapse.net:1433;database=db;encrypt=true",1433},
+    {K::FabricWarehouse,"fabric-warehouse","Microsoft Fabric","com.microsoft.sqlserver.jdbc.SQLServerDriver","jdbc:sqlserver://endpoint.datawarehouse.fabric.microsoft.com:1433;database=db;encrypt=true",1433},
+    {K::Druid,"druid","Apache Druid","org.apache.calcite.avatica.remote.Driver","jdbc:avatica:remote:url=http://host:8888/druid/v2/sql/avatica/",8888},
+    {K::Pinot,"pinot","Apache Pinot","org.apache.pinot.client.PinotDriver","jdbc:pinot://host:9000?brokers=host:8099",9000},
+    {K::SapAse,"sap-ase","SAP Sybase ASE","com.sybase.jdbc4.jdbc.SybDriver","jdbc:sybase:Tds:host:5000/database",5000},
+    {K::SapIq,"sap-iq","SAP IQ","com.sybase.jdbc4.jdbc.SybDriver","jdbc:sybase:Tds:host:2638/database",2638},
+    {K::TimesTen,"timesten","Oracle TimesTen","com.timesten.jdbc.TimesTenClientDriver","jdbc:timesten:client:dsn=sampledb",53397},
+    {K::Netezza,"netezza","IBM Netezza","org.netezza.Driver","jdbc:netezza://host:5480/database",5480},
+    {K::MonetDb,"monetdb","MonetDB","org.monetdb.jdbc.MonetDriver","jdbc:monetdb://host:50000/database",50000},
+    {K::Firebolt,"firebolt","Firebolt","com.firebolt.FireboltDriver","jdbc:firebolt://api.app.firebolt.io/database",443},
+    {K::MaxCompute,"maxcompute","阿里云 MaxCompute","com.aliyun.odps.jdbc.OdpsDriver","jdbc:odps:https://service.cn-hangzhou.maxcompute.aliyun.com/api?project=proj",443},
+    {K::DolphinDb,"dolphindb","DolphinDB","com.dolphindb.jdbc.Driver","jdbc:dolphindb://host:8848",8848}
 };
 }
 

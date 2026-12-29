@@ -47,6 +47,11 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::Telnet:
     case K::SerialPort:
     case K::TcpSocket:
+    case K::HttpApi:
+    case K::WebSocket:
+    case K::Grpc:
+    case K::Rdp:
+    case K::Vnc:
         return C::Remote;
     case K::AliyunOss:
     case K::TencentCos:
@@ -59,9 +64,14 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::CloudflareR2:
     case K::CustomS3:
     case K::WebDav:
+    case K::AzureBlob:
+    case K::GoogleCloudStorage:
+    case K::WebHdfs:
+    case K::Ftp:
         return C::ObjectStorage;
     case K::Kubernetes:
     case K::Ldap:
+    case K::Docker:
         return C::Infrastructure;
     case K::RisingWave:
     case K::Materialize:
@@ -92,6 +102,21 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::Ignite3:
     case K::Salesforce:
     case K::Phoenix:
+    case K::Athena:
+    case K::Synapse:
+    case K::FabricWarehouse:
+    case K::Druid:
+    case K::Pinot:
+    case K::SapAse:
+    case K::SapIq:
+    case K::TimesTen:
+    case K::Netezza:
+    case K::CrateDb:
+    case K::MonetDb:
+    case K::Firebolt:
+    case K::FlinkSql:
+    case K::KsqlDb:
+    case K::IcebergRest:
         return C::Analytics;
     case K::OpenTenBase:
     case K::TiDB:
@@ -122,18 +147,28 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::SunDb:
     case K::Oscar:
     case K::XuguDb:
+    case K::MaxCompute:
+    case K::ByteHouse:
         return C::Domestic;
     case K::SQLite:
     case K::Rqlite:
     case K::Turso:
     case K::CloudflareD1:
     case K::DuckDb:
+    case K::DataFiles:
     case K::Access:
     case K::H2:
     case K::H2Legacy:
+    case K::RocksDb:
+    case K::LevelDb:
+    case K::BoltDb:
+    case K::BadgerDb:
+    case K::Lmdb:
         return C::Lightweight;
     case K::Redis:
     case K::Valkey:
+    case K::AliyunTair:
+    case K::Memcached:
     case K::DocumentDb:
     case K::MongoDb:
     case K::DynamoDb:
@@ -151,6 +186,9 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::ManticoreSearch:
     case K::ScyllaDb:
     case K::Cassandra:
+    case K::SurrealDb:
+    case K::ArangoDb:
+    case K::Typesense:
         return C::Document;
     case K::Qdrant:
     case K::Milvus:
@@ -158,6 +196,8 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::ChromaDb:
     case K::Neo4j:
     case K::NebulaGraph:
+    case K::Pinecone:
+    case K::HugeGraph:
         return C::Graph;
     case K::TimescaleDb:
     case K::QuestDb:
@@ -167,6 +207,10 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::InfluxDb:
     case K::InfluxDb3:
     case K::VictoriaMetrics:
+    case K::Prometheus:
+    case K::GrafanaLoki:
+    case K::VictoriaLogs:
+    case K::DolphinDb:
         return C::TimeSeries;
     case K::Pulsar:
     case K::Kafka:
@@ -185,6 +229,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::Nacos:
     case K::Consul:
     case K::Apollo:
+    case K::HashiCorpVault:
         return C::Configuration;
     case K::CustomJdbc:
     case K::JdbcX:

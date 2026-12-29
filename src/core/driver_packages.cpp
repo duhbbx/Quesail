@@ -430,6 +430,7 @@ std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     switch (kind) {
     case DatabaseKind::Redis:
     case DatabaseKind::Valkey:
+    case DatabaseKind::AliyunTair:
         return managedRedisSupported() ? std::optional<DriverPackage>(DriverPackage::Redis) : std::nullopt;
     case DatabaseKind::H2: return DriverPackage::H2;
     case DatabaseKind::Dameng: return DriverPackage::Dameng;

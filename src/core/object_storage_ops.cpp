@@ -32,7 +32,11 @@ QVector<DriverInfo> objectStorageDriverInfos() {
         {DatabaseKind::HuaweiObs, QStringLiteral("华为云 OBS"), QStringLiteral("S3 V4 · 华为云对象存储与版本管理"), {}, true, 443},
         {DatabaseKind::CloudflareR2, QStringLiteral("Cloudflare R2"), QStringLiteral("S3 V4 · 零出口费 R2 存储桶管理"), {}, true, 443},
         {DatabaseKind::CustomS3, QStringLiteral("自定义 S3"), QStringLiteral("S3 V4 · 任意 S3 兼容对象存储服务"), {}, true, 443},
-        {DatabaseKind::WebDav, QStringLiteral("WebDAV"), QStringLiteral("WebDAV · NAS / Nextcloud / AList 文件管理"), {}, true, 443}
+        {DatabaseKind::WebDav, QStringLiteral("WebDAV"), QStringLiteral("WebDAV · NAS / Nextcloud / AList 文件管理"), {}, true, 443},
+        {DatabaseKind::AzureBlob, QStringLiteral("Azure Blob"), QStringLiteral("Azure Blob REST · SharedKey / SAS 容器与对象管理"), {}, true, 443},
+        {DatabaseKind::GoogleCloudStorage, QStringLiteral("Google Cloud Storage"), QStringLiteral("GCS S3 兼容 API · 存储桶与对象管理"), {}, true, 443},
+        {DatabaseKind::WebHdfs, QStringLiteral("Apache WebHDFS"), QStringLiteral("WebHDFS REST · HDFS 目录、文件上传下载"), {}, true, 9870},
+        {DatabaseKind::Ftp, QStringLiteral("FTP / FTPS"), QStringLiteral("RFC 959/4217 · 远程文件浏览与传输"), {}, true, 21}
     };
 }
 
@@ -108,6 +112,24 @@ QVector<ObjectStorageRegionPreset> objectStorageRegionPresets(ObjectStorageProvi
         return {
             {QStringLiteral("default"), QStringLiteral("HTTPS WebDAV (:443)"), QStringLiteral("dav.example.com/dav")},
             {QStringLiteral("default"), QStringLiteral("AList / 本地 WebDAV (:5244)"), QStringLiteral("127.0.0.1:5244/dav")}
+        };
+    case ObjectStorageProvider::AzureBlob:
+        return {
+            {QStringLiteral("default"), QStringLiteral("Azure Global"), QStringLiteral("<account>.blob.core.windows.net")},
+            {QStringLiteral("default"), QStringLiteral("Azure 中国区 (21Vianet)"), QStringLiteral("<account>.blob.core.chinacloudapi.cn")}
+        };
+    case ObjectStorageProvider::GoogleCloudStorage:
+        return {
+            {QStringLiteral("auto"), QStringLiteral("GCS S3 Endpoint"), QStringLiteral("storage.googleapis.com")}
+        };
+    case ObjectStorageProvider::WebHdfs:
+        return {
+            {QStringLiteral("default"), QStringLiteral("Hadoop 3 NameNode (:9870)"), QStringLiteral("127.0.0.1:9870")},
+            {QStringLiteral("default"), QStringLiteral("Hadoop 2 NameNode (:50070)"), QStringLiteral("127.0.0.1:50070")}
+        };
+    case ObjectStorageProvider::Ftp:
+        return {
+            {QStringLiteral("default"), QStringLiteral("FTP (:21)"), QStringLiteral("127.0.0.1:21")}
         };
     }
     return {};

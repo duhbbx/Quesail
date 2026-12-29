@@ -129,8 +129,9 @@ QueryResult checked(Database &db, const QString &sql, const Cancellation &cancel
 MysqlEventDefinition readGaussEvent(Database &db, const ConnectionProfile &profile, const QString &name,
                                    const QString &schema, const Cancellation &cancel) {
     const auto compatibility = checked(db, "SHOW sql_compatibility", cancel);
-    if (compatibility.rows.value(0).value(0).toString().compare("B", Qt::CaseInsensitive))
-        fail("事件需要在 B 兼容模式数据库中管理。");
+    const auto mode = compatibility.rows.value(0).value(0).toString().trimmed();
+    if (mode.compare("B", Qt::CaseInsensitive) != 0 && mode.compare("M", Qt::CaseInsensitive) != 0)
+        fail("事件需要在 B 或 M 兼容模式数据库中管理。");
     const auto settings = checked(db, "SELECT current_schema(), current_setting('TimeZone')", cancel);
     MysqlEventDefinition definition;
     definition.database = profile.database;

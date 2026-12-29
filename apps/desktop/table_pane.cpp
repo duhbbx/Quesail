@@ -342,7 +342,7 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
             return true;
         }
         if (role != Qt::EditRole || !(allowed & Qt::ItemIsEditable)) return false;
-        if (i.column()==0) field.name = value.toString().trimmed();
+        if (i.column()==0) field.name = value.toString();
         else {
             field.type = value.toString().trimmed();
             if (field.type.compare("TIMESTAMP", Qt::CaseInsensitive)!=0 &&
@@ -371,7 +371,7 @@ bool TableColumnModel::setData(const QModelIndex& i,const QVariant& value,int ro
             emit dataChanged(index(0, 3), index(columns.size() - 1, 3));
         }
     }else if(i.column()==7){c.autoIncrement=yes;if(yes)c.nullable=false;}else return false;}
-    else if(role==Qt::EditRole){if(i.column()==0)c.name=value.toString().trimmed();else if(i.column()==1){
+    else if(role==Qt::EditRole){if(i.column()==0)c.name=value.toString();else if(i.column()==1){
         const auto type=value.toString().trimmed();
         if (driver_==quesail::DatabaseKind::ManticoreSearch && c.originalName.isEmpty() && c.type!=type) c.attributes.clear();
         c.type = quesail::normalizeColumnTypeDimensions(driver_, type);
@@ -1624,7 +1624,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
     updateTools();
     updateSql();
 }
-quesail::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text().trimmed();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;if(partitionEditor_)d.partitionSpec=partitionEditor_->spec();d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
+quesail::TableDefinition TablePane::definition()const {auto d=baseline;d.node.object=d.node.name=name->text();d.columns=model->columns;d.objects.clear();for(auto key:objectModels.keys())d.objects<<objectModels[key]->objects;if(partitionEditor_)d.partitionSpec=partitionEditor_->spec();d.comment=comment->toPlainText();if(options.contains("engine"))d.engine=options["engine"]->text().trimmed();if(options.contains("charset"))d.charset=options["charset"]->text().trimmed();if(options.contains("collation"))d.collation=options["collation"]->text().trimmed();if(options.contains("rowFormat"))d.rowFormat=options["rowFormat"]->text().trimmed();if(options.contains("tablespace"))d.tablespace=options["tablespace"]->text().trimmed();d.withoutRowid=withoutRowid->isChecked();d.strict=strict->isChecked();
     if (profile.driver == K::Dameng)
         d.damengVarcharUnit = damengVarcharUnit_;
     if (profile.driver==K::Ignite3 && !d.exists && options.contains("ignite3Zone")) {

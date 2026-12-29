@@ -1,4 +1,5 @@
 #include "redis_browser_pane.hpp"
+#include "tair_browser_helpers.hpp"
 #include "quesail/i18n.hpp"
 #include "json_code_view.hpp"
 #include "redis_tools_dialog.hpp"
@@ -8,6 +9,7 @@
 #include "components.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/redis_commands.hpp"
+#include "quesail/tair_support.hpp"
 #include "query_session_controller.hpp"
 #include "result_model.hpp"
 
@@ -195,9 +197,7 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
                              (profile.readOnly ? quesail::trText(QStringLiteral("  ·  只读")) : QString{}));
     if (profile.ssh.environment == quesail::SshEnvironment::Production)
         title->setStyleSheet(title->palette().window().color().lightness() < 128 ? "color:#ff9b91" : "color:#9c3028");
-    auto font = title->font();
-    font.setBold(true);
-    title->setFont(font);
+    auto font = title->font(); font.setBold(true); title->setFont(font);
     bar->addWidget(title, 1);
     auto *console = new Button("命令台", "redisOpenConsole", Icon::Terminal);
     connect(console, &Button::clicked, this, [this] { workspaceTools_->openConsole(); });
@@ -261,8 +261,8 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     keyType_->setObjectName("redisKeyTypeFilter");
     keyType_->setAccessibleName("键类型");
     keyType_->addItem("全部类型");
-    for (const auto &type : QStringList{"string", "hash", "list", "set", "zset", "stream"})
-        keyType_->addItem(type.toUpper(), type);
+    for (const auto &type : QStringList{"string", "hash", "list", "set", "zset", "stream"}) keyType_->addItem(type.toUpper(), type);
+    if (profile.driver == quesail::DatabaseKind::AliyunTair) for (const auto &t : quesail::tairModuleTypes()) keyType_->addItem(t.displayName, QString::fromLatin1(t.rawType));
     fuzzy_ = new quesail::ui::CheckBox("模糊");
     fuzzy_->setObjectName("redisFuzzyFilter");
     fuzzy_->setToolTip("按包含的文字匹配键名");
@@ -374,7 +374,7 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
         if (selected_) QApplication::clipboard()->setText(keyLabel(*selected_));
     });
     connect(copyValue, &Button::clicked, this, [this] {
-        if (selectedType_ == "string") {
+        if (selectedType_ == "string" || quesail::isTairTextPreviewType(selectedType_)) {
             QApplication::clipboard()->setText(formatted_->toPlainText().isEmpty()
                 ? model_->result().rows.value(0).value(0).toString() : formatted_->toPlainText());
             return;
@@ -473,9 +473,7 @@ RedisBrowserPane::RedisBrowserPane(const quesail::ConnectionProfile &profile,
     connect(findMember, &Button::clicked, this, [this] { readKey(memberPage()); });
     connect(memberSearch_, &QLineEdit::returnPressed, findMember, &Button::click);
     connect(memberAdd_, &Button::clicked, this, [this] {
-        bool validScore = false;
-        scoreEntry_->text().toDouble(&validScore);
-        if (!validScore || memberEntryValue_->text().isEmpty()) {
+        if (!quesail::ui::tair::validateScoreForType(selectedType_, scoreEntry_->text()) || memberEntryValue_->text().isEmpty()) {
             detailStatus_->setText("请输入有效分数和成员");
             return;
         }
@@ -1094,7 +1092,7 @@ void RedisBrowserPane::showDetails(quesail::QueryResult result) {
     if (item && item->data(0, keyRole).isValid() && item->data(0, keyRole).toByteArray() == *selected_)
         showKeyMetadata(item, metadata.first, metadata.second);
     keyInfo_->setText(keyLabel(*selected_));
-    QStringList facts{result.redisType.toUpper()};
+    QStringList facts{quesail::tairModuleDisplayName(result.redisType).toUpper()};
     if (result.redisValueLength)
         facts << QString(result.redisType == "string" ? "%1 字节" : "%1 项").arg(*result.redisValueLength);
     selectedFactsPrefix_ = facts.join("   ·   ") + QStringLiteral("   ·   ");
@@ -1115,20 +1113,19 @@ void RedisBrowserPane::showDetails(quesail::QueryResult result) {
     scoreFilters_->setVisible(result.redisType == "zset");
     groupsButton_->setVisible(result.redisType == "stream");
     groupsButton_->setText(valuePage_.streamGroups ? "查看消息" : "消费者组");
-    const bool inspectMembers = result.redisType == "zset" || result.redisType == "hash" ||
-                                result.redisType == "set" || result.redisType == "list";
+    const bool inspectMembers = quesail::ui::tair::isMemberInspectableType(result.redisType);
     memberTools_->setVisible(inspectMembers);
-    memberEntry_->setVisible(result.redisType == "zset" && !readOnly_);
+    memberEntry_->setVisible(quesail::ui::tair::isScoreAddableType(result.redisType) && !readOnly_);
     memberCount_->setText(quesail::trText(QString("本页 %1 项")).arg(result.rows.size()) +
                           (result.redisValueLength ? quesail::trText(QString(" / 总计 %1 项")).arg(*result.redisValueLength) : QString{}));
-    valueTools_->setVisible(result.redisType == "string");
+    valueTools_->setVisible(result.redisType == "string" || quesail::isTairTextPreviewType(result.redisType));
     model_->setResult(std::move(result));
     renderValue();
 }
 
 void RedisBrowserPane::renderValue() {
     const auto &result = model_->result();
-    if (result.redisType != "string") {
+    if (result.redisType != "string" && !quesail::isTairTextPreviewType(result.redisType)) {
         details_->setCurrentIndex(0);
         detailStatus_->setText(result.rows.isEmpty() && !valuePage_.memberContains.isEmpty() ?
             QStringLiteral("本页无匹配成员") : result.cellTruncated ? QStringLiteral("有内容超出单元格预览上限") : QString{});
@@ -1239,52 +1236,11 @@ void RedisBrowserPane::configureGrouping() {
 
 void RedisBrowserPane::createKey() {
     if (readOnly_ || pending_ != Request::None) return;
-    quesail::ui::Dialog dialog(this);
-    dialog.setWindowTitle("新建 Redis 键");
-    dialog.resize(480, 320);
-    auto *form = new QFormLayout(&dialog);
-    auto *key = new quesail::ui::TextInput;
-    key->setObjectName("redisCreateKeyName");
-    key->setMaxLength(1024);
-    auto *type = new quesail::ui::Select;
-    type->addItems({"String", "Hash", "List", "Set", "ZSet", "Stream"});
-    auto *field = new quesail::ui::TextInput;
-    auto *score = new quesail::ui::TextInput;
-    auto *value = new quesail::ui::JsonCodeEdit;
-    value->setJsonFeaturesEnabled(true);
-    form->addRow("键名", key);
-    form->addRow("类型", type);
-    form->addRow("字段", field);
-    form->addRow("分数", score);
-    form->addRow("初始值", value);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-    form->addRow(buttons);
-    const auto refresh = [=] {
-        const int kind = type->currentIndex();
-        const bool needsField = kind == 1 || kind == 5;
-        form->labelForField(field)->setVisible(needsField);
-        field->setVisible(needsField);
-        form->labelForField(score)->setVisible(kind == 4);
-        score->setVisible(kind == 4);
-        bool validScore = false;
-        score->text().toDouble(&validScore);
-        buttons->button(QDialogButtonBox::Save)->setEnabled(!key->text().isEmpty() &&
-            (!needsField || !field->text().isEmpty()) && (kind != 4 || validScore));
-    };
-    connect(type, qOverload<int>(&QComboBox::currentIndexChanged), &dialog, refresh);
-    for (auto *input : {key, field, score}) connect(input, &QLineEdit::textChanged, &dialog, refresh);
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    refresh();
-    if (dialog.exec() != QDialog::Accepted) return;
+    const auto profile = resolveProfile_ ? resolveProfile_() : std::nullopt;
+    const bool isTair = profile && profile->driver == quesail::DatabaseKind::AliyunTair;
     quesail::QueryExecutionOptions options;
     auto &request = options.redisOperation.emplace();
-    request.operation = quesail::RedisOperation::Create;
-    request.editKind = quesail::RedisEditKind(type->currentIndex());
-    request.keys = {key->text().toUtf8()};
-    request.field = field->text().toUtf8();
-    request.value = value->toPlainText().toUtf8();
-    request.score = score->text().trimmed().toUtf8();
+    if (!quesail::ui::tair::promptCreateRedisOrTairKey(this, isTair, &request)) return;
     run(std::move(options), Request::Apply);
 }
 
@@ -1294,8 +1250,9 @@ void RedisBrowserPane::showMemberMenu(const QPoint &point) {
     const auto &result = model_->result();
     const auto member = result.redisMembers.value(index.row());
     const auto cell = index.data(Qt::UserRole).toString();
-    const bool zset = selectedType_ == "zset";
-    const bool removable = zset || selectedType_ == "set" || selectedType_ == "hash";
+    const bool zset = quesail::ui::tair::isScoreAddableType(selectedType_);
+    const bool removable = zset || selectedType_ == "set" || selectedType_ == "hash" ||
+                           quesail::ui::tair::isTairRemovableType(selectedType_);
     const auto score = zset ? result.rows.value(index.row()).value(1).toString() : QString{};
     QMenu menu(this);
     menu.addAction("查看完整预览", this, [this, cell] {
@@ -1328,9 +1285,8 @@ void RedisBrowserPane::showMemberMenu(const QPoint &point) {
             connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
             connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
             if (dialog.exec() == QDialog::Accepted) {
-                bool ok = false;
-                input->text().toDouble(&ok);
-                if (ok) submitMember(false, *member, input->text().trimmed().toUtf8());
+                if (quesail::ui::tair::validateScoreForType(selectedType_, input->text()))
+                    submitMember(false, *member, input->text().trimmed().toUtf8());
                 else detailStatus_->setText("请输入有效分数");
             }
         });
@@ -1353,8 +1309,7 @@ void RedisBrowserPane::submitMember(bool remove, QByteArray member, QByteArray s
     previewChange(remove ? Op::RemoveMember : Op::Edit, {*selected_});
     if (pending_ != Request::ChangePreview) return;
     preparedChange_ = true;
-    change_.editKind = selectedType_ == "hash" ? Kind::HashField :
-                       selectedType_ == "set" ? Kind::SetMember : Kind::SortedMember;
+    change_.editKind = quesail::ui::tair::editKindForMemberType(selectedType_);
     if (remove) change_.field = std::move(member);
     else {
         change_.value = std::move(member);
@@ -1382,7 +1337,8 @@ void RedisBrowserPane::showMaintenance() {
     const auto selected = selected_ && active.isValid() && active.toByteArray() == *selected_
         ? QVector<QByteArray>{*selected_} : QVector<QByteArray>{};
     auto *edit = menu.addAction("编辑所选键", this, [this, selected] { previewChange(Op::Edit, selected); });
-    edit->setEnabled(!selected.isEmpty() && QStringList{"string", "hash", "list", "set", "zset", "stream"}.contains(selectedType_));
+    edit->setEnabled(!selected.isEmpty() && (QStringList{"string", "hash", "list", "set", "zset", "stream"}.contains(selectedType_) ||
+                                             quesail::isTairEditableType(selectedType_)));
     menu.addAction("修改所选键 TTL", this, [this, selected] { previewChange(Op::Expire, selected); })
         ->setEnabled(!selected.isEmpty());
     menu.addAction("删除所选键", this, [this, selected] { previewChange(Op::Remove, selected); })
@@ -1461,20 +1417,26 @@ void RedisBrowserPane::confirmChange(const quesail::QueryResult &result) {
     auto *value = new quesail::ui::JsonCodeEdit;
     value->setJsonFeaturesEnabled(true);
     auto *ttl = new quesail::ui::NumberInput;
+    auto *extraTtl = new quesail::ui::NumberInput(&dialog);
+    auto *extraVer = new quesail::ui::NumberInput(&dialog);
     field->hide();
     score->hide();
     value->hide();
     ttl->hide();
+    extraTtl->hide();
+    extraVer->hide();
     if (change_.operation == Op::Edit) {
-        if (selectedType_ == "hash") { change_.editKind = Kind::HashField; form->addRow("字段", field); field->show(); }
-        else if (selectedType_ == "list") { change_.editKind = Kind::ListItem; form->addRow("元素索引", field); field->show(); }
-        else if (selectedType_ == "set") change_.editKind = Kind::SetMember;
-        else if (selectedType_ == "zset") { change_.editKind = Kind::SortedMember; form->addRow("Score", score); score->show(); }
-        else if (selectedType_ == "stream") { change_.editKind = Kind::StreamEntry; form->addRow("消息字段", field); field->show(); }
-        value->setPlaceholderText("输入要保存的新值");
-        form->addRow(selectedType_ == "set" || selectedType_ == "zset" ? "添加成员" :
-                     selectedType_ == "stream" ? "追加消息值" : "新值", value);
-        value->show();
+        if (!quesail::ui::tair::configureTairEditForm(selectedType_, form, &change_, field, score, value, extraTtl, extraVer)) {
+            if (selectedType_ == "hash") { change_.editKind = Kind::HashField; form->addRow("字段", field); field->show(); }
+            else if (selectedType_ == "list") { change_.editKind = Kind::ListItem; form->addRow("元素索引", field); field->show(); }
+            else if (selectedType_ == "set") change_.editKind = Kind::SetMember;
+            else if (selectedType_ == "zset") { change_.editKind = Kind::SortedMember; form->addRow("Score", score); score->show(); }
+            else if (selectedType_ == "stream") { change_.editKind = Kind::StreamEntry; form->addRow("消息字段", field); field->show(); }
+            value->setPlaceholderText("输入要保存的新值");
+            form->addRow(selectedType_ == "set" || selectedType_ == "zset" ? "添加成员" :
+                         selectedType_ == "stream" ? "追加消息值" : "新值", value);
+            value->show();
+        }
     } else if (change_.operation == Op::Expire) {
         ttl->setRange(0, 365 * 24 * 60 * 60);
         ttl->setSpecialValueText("永久");
@@ -1500,7 +1462,8 @@ void RedisBrowserPane::confirmChange(const quesail::QueryResult &result) {
     layout->addWidget(buttons);
     // Controls are parented even when their corresponding form row is unused.
     for (QWidget *control : {static_cast<QWidget *>(field), static_cast<QWidget *>(score),
-                             static_cast<QWidget *>(value), static_cast<QWidget *>(ttl)})
+                             static_cast<QWidget *>(value), static_cast<QWidget *>(ttl),
+                             static_cast<QWidget *>(extraTtl), static_cast<QWidget *>(extraVer)})
         if (!control->parent()) control->setParent(&dialog);
 
     if (dialog.exec() != QDialog::Accepted) return;
@@ -1509,6 +1472,8 @@ void RedisBrowserPane::confirmChange(const quesail::QueryResult &result) {
     change_.value = value->toPlainText().toUtf8();
     change_.score = score->text().trimmed().toUtf8();
     change_.number = ttl->value() == 0 ? -1 : qint64(ttl->value()) * 1000;
+    change_.fieldTtlSeconds = qint64(extraTtl->value());
+    change_.version = qint64(extraVer->value());
     quesail::QueryExecutionOptions options;
     options.redisOperation = std::exchange(change_, {});
     if (rowScope.isEmpty()) {

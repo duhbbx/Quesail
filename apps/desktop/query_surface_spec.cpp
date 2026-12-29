@@ -20,7 +20,9 @@ namespace quesail {
 namespace {
 
 bool isTimeSeriesNoSql(DatabaseKind driver) {
-    return driver == DatabaseKind::InfluxDb || driver == DatabaseKind::VictoriaMetrics;
+    return driver == DatabaseKind::InfluxDb || driver == DatabaseKind::VictoriaMetrics ||
+           driver == DatabaseKind::Prometheus || driver == DatabaseKind::GrafanaLoki ||
+           driver == DatabaseKind::VictoriaLogs;
 }
 
 bool isTimeSeriesFamily(DatabaseKind driver) {
@@ -38,6 +40,9 @@ bool isJsonCommandLike(DatabaseKind driver) {
            driver == DatabaseKind::Consul ||
            driver == DatabaseKind::Nacos ||
            driver == DatabaseKind::Apollo ||
+           driver == DatabaseKind::HashiCorpVault ||
+           driver == DatabaseKind::Memcached ||
+           isLocalKvDatabase(driver) ||
            driver == DatabaseKind::Mqtt ||
            driver == DatabaseKind::Nats ||
            (isHttpMetadataService(driver) &&
@@ -95,6 +100,76 @@ QuerySurfaceSpec querySurfaceSpec(DatabaseKind driver,
         spec.formatActionKey = QStringLiteral("格式化 SQL");
         spec.optimizeActionKey = QStringLiteral("本地优化");
         spec.editorPlaceholder = QStringLiteral("输入 Cypher 查询");
+    } else if (driver == DatabaseKind::HugeGraph) {
+        spec.languageName = QStringLiteral("Gremlin");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 Gremlin 查询，例如 graph.traversal().V().limit(20)");
+    } else if (driver == DatabaseKind::Prometheus) {
+        spec.languageName = QStringLiteral("PromQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 PromQL 查询，例如 up");
+    } else if (driver == DatabaseKind::GrafanaLoki) {
+        spec.languageName = QStringLiteral("LogQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 LogQL 查询，例如 {job=\"varlogs\"}");
+    } else if (driver == DatabaseKind::VictoriaLogs) {
+        spec.languageName = QStringLiteral("LogsQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 LogsQL 查询，例如 error");
+    } else if (driver == DatabaseKind::SurrealDb) {
+        spec.languageName = QStringLiteral("SurrealQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 SurrealQL 查询，例如 INFO FOR DB;");
+    } else if (driver == DatabaseKind::ArangoDb) {
+        spec.languageName = QStringLiteral("AQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 AQL 查询，例如 FOR d IN _queues LIMIT 20 RETURN d");
+    } else if (driver == DatabaseKind::FlinkSql || driver == DatabaseKind::KsqlDb) {
+        spec.languageName = QStringLiteral("Streaming SQL");
+        spec.openScriptActionKey = QStringLiteral("打开 SQL");
+        spec.saveScriptActionKey = QStringLiteral("保存 SQL");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入流式 SQL 查询");
+    } else if (driver == DatabaseKind::IcebergRest) {
+        spec.languageName = QStringLiteral("Iceberg Catalog");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 SHOW NAMESPACES / TABLES <ns> / DESCRIBE <ns>.<table>");
+    } else if (isLocalKvDatabase(driver)) {
+        spec.languageName = databaseKindName(driver);
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 STATS / BUCKETS / KEYS <prefix>");
+    } else if (driver == DatabaseKind::Memcached) {
+        spec.languageName = QStringLiteral("Memcached");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 Memcached 命令，例如 STATS / KEYS / GET mykey");
     } else if (driver == DatabaseKind::NebulaGraph) {
         spec.languageName = QStringLiteral("nGQL");
         spec.openScriptActionKey = QStringLiteral("打开脚本");
@@ -167,6 +242,76 @@ QuerySurfaceSpec querySurfaceSpec(DatabaseKind driver,
         spec.primaryScopePlaceholder = QStringLiteral("默认命名空间");
     } else if (driver == DatabaseKind::Apollo) {
         spec.primaryScopePlaceholder = QStringLiteral("默认 AppId");
+    } else if (driver == DatabaseKind::HugeGraph) {
+        spec.languageName = QStringLiteral("Gremlin");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 Gremlin 查询，例如 graph.traversal().V().limit(20)");
+    } else if (driver == DatabaseKind::Prometheus) {
+        spec.languageName = QStringLiteral("PromQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 PromQL 查询，例如 up");
+    } else if (driver == DatabaseKind::GrafanaLoki) {
+        spec.languageName = QStringLiteral("LogQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 LogQL 查询，例如 {job=\"varlogs\"}");
+    } else if (driver == DatabaseKind::VictoriaLogs) {
+        spec.languageName = QStringLiteral("LogsQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 LogsQL 查询，例如 error");
+    } else if (driver == DatabaseKind::SurrealDb) {
+        spec.languageName = QStringLiteral("SurrealQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 SurrealQL 查询，例如 INFO FOR DB;");
+    } else if (driver == DatabaseKind::ArangoDb) {
+        spec.languageName = QStringLiteral("AQL");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 AQL 查询，例如 FOR d IN _queues LIMIT 20 RETURN d");
+    } else if (driver == DatabaseKind::FlinkSql || driver == DatabaseKind::KsqlDb) {
+        spec.languageName = QStringLiteral("Streaming SQL");
+        spec.openScriptActionKey = QStringLiteral("打开 SQL");
+        spec.saveScriptActionKey = QStringLiteral("保存 SQL");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入流式 SQL 查询");
+    } else if (driver == DatabaseKind::IcebergRest) {
+        spec.languageName = QStringLiteral("Iceberg Catalog");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 SHOW NAMESPACES / TABLES <ns> / DESCRIBE <ns>.<table>");
+    } else if (isLocalKvDatabase(driver)) {
+        spec.languageName = databaseKindName(driver);
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 STATS / BUCKETS / KEYS <prefix>");
+    } else if (driver == DatabaseKind::Memcached) {
+        spec.languageName = QStringLiteral("Memcached");
+        spec.openScriptActionKey = QStringLiteral("打开脚本");
+        spec.saveScriptActionKey = QStringLiteral("保存脚本");
+        spec.formatActionKey = QStringLiteral("格式化 SQL");
+        spec.optimizeActionKey = QStringLiteral("本地优化");
+        spec.editorPlaceholder = QStringLiteral("输入 Memcached 命令，例如 STATS / KEYS / GET mykey");
     } else if (driver == DatabaseKind::NebulaGraph) {
         spec.primaryScopePlaceholder = QStringLiteral("默认图空间");
     } else {
@@ -320,7 +465,8 @@ QuerySurfaceSpec querySurfaceSpec(DatabaseKind driver,
         spec.workbenchObjectName = QStringLiteral("openOlapTsWorkbench");
     } else if (isEtcd(driver) || driver == DatabaseKind::ZooKeeper ||
                driver == DatabaseKind::Consul || driver == DatabaseKind::Nacos ||
-               driver == DatabaseKind::Apollo) {
+               driver == DatabaseKind::Apollo || driver == DatabaseKind::HashiCorpVault ||
+               driver == DatabaseKind::Memcached || isLocalKvDatabase(driver)) {
         spec.workbenchKind = QueryWorkbenchKind::Kv;
         spec.workbenchActionKey = QStringLiteral("KV 浏览器");
         spec.workbenchObjectName = QStringLiteral("openKvBrowser");

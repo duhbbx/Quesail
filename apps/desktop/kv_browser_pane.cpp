@@ -54,7 +54,10 @@ bool supportsKvBrowser(DatabaseKind kind) {
            kind == DatabaseKind::ZooKeeper ||
            kind == DatabaseKind::Consul ||
            kind == DatabaseKind::Nacos ||
-           kind == DatabaseKind::Apollo;
+           kind == DatabaseKind::Apollo ||
+           kind == DatabaseKind::HashiCorpVault ||
+           kind == DatabaseKind::Memcached ||
+           isLocalKvDatabase(kind);
 }
 
 QString kvListCommandJson(DatabaseKind kind, const QString &prefix, const QString &namespaceId) {

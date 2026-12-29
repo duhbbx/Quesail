@@ -105,6 +105,8 @@ struct ThemeEditorTokens {
     QString foldBadgeBg;
     QString foldBadgeFg;
     QString prefixColumn;
+    QString statementFrameBorder;
+    QString statementFrameBg;
 };
 
 /**

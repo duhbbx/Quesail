@@ -107,7 +107,7 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
   collation_ = select("namespaceCollation", "默认 · 输入以筛选排序规则");
   const bool owner = teradata ||
       (schema && !oracle && !cql && p.driver!=quesail::DatabaseKind::BigQuery && !quesail::isSpanner(p.driver) && !quesail::isStreamingSql(p.driver) && p.driver != quesail::DatabaseKind::DuckDb && p.driver!=quesail::DatabaseKind::Snowflake && p.driver!=quesail::DatabaseKind::DatabricksSql && p.driver!=quesail::DatabaseKind::Hive && !usesTranswarpWarehouse(p.driver) && !quesail::usesSparkObjectDialect(p.driver)) ||
-      (!schema && (quesail::usesNativePostgres(p.driver) || quesail::usesPostgresDatabaseCatalogJdbc(p.driver)));
+      (!schema && (quesail::usesNativePostgres(p.driver) || quesail::usesPostgresDatabaseCatalogJdbc(p.driver) || quesail::usesGaussCatalog(p.driver)));
   const bool mysql = quesail::isMySqlFamily(p.driver);
   if (owner)
     fields->addRow("所有者", owner_);
@@ -125,16 +125,18 @@ NamespaceDialog::NamespaceDialog(const quesail::ConnectionProfile &p,
     fields->addRow("排序规则", collation_);
   else
     collation_->hide();
-  if (!schema && (p.driver==quesail::DatabaseKind::OpenTenBase || p.driver==quesail::DatabaseKind::GBase8c)) {
+  if (!schema && (p.driver==quesail::DatabaseKind::OpenTenBase || quesail::usesGaussCatalog(p.driver))) {
     sqlCompatibility_=new quesail::ui::Select(form_);
     sqlCompatibility_->setObjectName("namespaceSqlCompatibility");
     sqlCompatibility_->addItem("服务器默认",QString{});
-    const bool gbase = p.driver==quesail::DatabaseKind::GBase8c;
-    sqlCompatibility_->addItem("PostgreSQL",gbase ? "PG" : "postgresql");
-    sqlCompatibility_->addItem("Oracle 兼容",gbase ? "A" : "opentenbase_ora");
-    if (gbase) {
+    const bool gauss = quesail::usesGaussCatalog(p.driver);
+    sqlCompatibility_->addItem("PostgreSQL",gauss ? "PG" : "postgresql");
+    sqlCompatibility_->addItem("Oracle 兼容",gauss ? "A" : "opentenbase_ora");
+    if (gauss) {
       sqlCompatibility_->addItem("MySQL 兼容","B");
       sqlCompatibility_->addItem("Teradata 兼容","C");
+      if (p.driver==quesail::DatabaseKind::GaussDb)
+        sqlCompatibility_->addItem("MySQL 兼容（M 模式）","M");
     }
     fields->addRow("SQL 兼容模式",sqlCompatibility_);
     connect(sqlCompatibility_,qOverload<int>(&QComboBox::currentIndexChanged),this,[this] { updatePreview(); });

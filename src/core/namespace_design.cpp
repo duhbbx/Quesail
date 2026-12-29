@@ -267,7 +267,7 @@ bool supportsNamespace(DatabaseKind driver,NamespaceKind kind) {
         driver==DatabaseKind::DuckDb || driver==DatabaseKind::SQLServer || usesOracleSql(driver) ||
         supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver);
     return driver==DatabaseKind::SQLite || driver==DatabaseKind::Impala || isMySqlFamily(driver) || isAnalyticalMySql(driver) ||
-        usesNativePostgres(driver) || usesPostgresDatabaseCatalogJdbc(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
+        usesNativePostgres(driver) || usesPostgresDatabaseCatalogJdbc(driver) || usesGaussCatalog(driver) || driver==DatabaseKind::ClickHouse || driver==DatabaseKind::SQLServer ||
         isMongoFamily(driver) || driver==DatabaseKind::Firebird;
 }
 bool supportsDb2SchemaCascade(const QString& name) {
@@ -912,7 +912,7 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
         return "CREATE SCHEMA "+q(d.name)+(d.owner.isEmpty()?QString{}:" AUTHORIZATION "+q(d.owner))+";";
     }
     QString sql="CREATE DATABASE "+q(d.name);
-    if(quesail::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver)) {
+    if(quesail::usesNativePostgres(p.driver) || usesPostgresDatabaseCatalogJdbc(p.driver) || usesGaussCatalog(p.driver)) {
         if (usesPostgresDatabaseCatalogJdbc(p.driver) || p.driver==DatabaseKind::Doltgres) {
             const auto name=d.name.toCaseFolded();
             const auto maintenance=p.driver==DatabaseKind::UxDb ? "uxdb" : "postgres";
@@ -925,9 +925,16 @@ QString namespaceSql(const ConnectionProfile& p,const NamespaceDraft& d) {
             require(QStringList{"postgresql","opentenbase_ora"}.contains(d.sqlCompatibility),
                     "请选择 PostgreSQL 或 Oracle 兼容模式。");
             sql+=" SQL MODE "+d.sqlCompatibility;
-        } else if (p.driver==DatabaseKind::GBase8c && !d.sqlCompatibility.isEmpty()) {
-            require(QStringList{"A","B","C","PG"}.contains(d.sqlCompatibility), "请选择 GBase 8c 的库级兼容模式。");
-            sql+=" DBCOMPATIBILITY '"+d.sqlCompatibility+"'";
+        } else if (usesGaussCatalog(p.driver) && !d.sqlCompatibility.isEmpty()) {
+            const QString mode = d.sqlCompatibility.trimmed().toUpper();
+            const bool isGaussDb = p.driver == DatabaseKind::GaussDb;
+            const QStringList allowed = isGaussDb
+                ? QStringList{"A", "B", "C", "PG", "M"}
+                : QStringList{"A", "B", "C", "PG"};
+            require(allowed.contains(mode),
+                    isGaussDb ? QStringLiteral("请选择 GaussDB 的库级兼容模式（A、B、C、PG 或 M）。")
+                              : QStringLiteral("请选择库级兼容模式（A、B、C 或 PG）。"));
+            sql += " DBCOMPATIBILITY '" + mode + "'";
         }
     }else if(quesail::isMySqlFamily(p.driver)) {
         require(!d.name.contains('/') && !d.name.contains('\\') && !d.name.contains('.') && !d.name.endsWith(' '),"数据库名称不能包含 /、\\、. 或以空格结尾。");

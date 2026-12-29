@@ -40,7 +40,7 @@ bool oracle(K k) { return usesOracleSql(k) || k == K::Dameng; }
 bool jdbc(K k) { return usesJdbcCatalog(k) || isManualJdbc(k) || k == K::Access; }
 bool noForeignKeys(K k) {
     return isTrinoFamily(k) || isCqlFamily(k) || k==K::Phoenix || isStreamingSql(k) || k == K::ClickHouse || k == K::Ignite3 || k==K::Ignite2 || k == K::Tdengine || k==K::IoTDb ||
-           k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || k == K::Redis || k == K::Valkey || isMongoFamily(k);
+           k == K::Databend || k == K::CnosDb || k == K::BigQuery || k==K::Impala || (isHiveThrift(k) && k!=K::Hive) || isRedisFamily(k) || isMongoFamily(k);
 }
 bool sqlTableEngine(K k) {
     return k == K::SQLite || mysql(k) || usesPostgresCompatibleSql(k) || oracle(k) || jdbc(k) ||

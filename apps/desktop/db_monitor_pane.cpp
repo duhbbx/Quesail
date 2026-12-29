@@ -896,6 +896,8 @@ std::optional<quesail::ConnectionProfile> DbMonitorPane::resolveProfile(const QS
 void DbMonitorPane::onConnectionChanged() {
     if (cancel_)
         cancel_->store(true);
+    consecutiveErrors_ = 0;
+    autoPausedByErrors_ = false;
     const QString id = selectedProfileId();
     profileId = id;
     activeDriver_ = quesail::DatabaseKind::Unknown;
@@ -917,6 +919,8 @@ void DbMonitorPane::onConnectionChanged() {
 
 void DbMonitorPane::onIntervalChanged() {
     const int ms = intervalSelect_->currentData().toInt();
+    consecutiveErrors_ = 0;
+    autoPausedByErrors_ = false;
     if (ms <= 0) {
         autoTimer_->stop();
     } else {
@@ -950,6 +954,10 @@ void DbMonitorPane::stopMonitoring() {
 void DbMonitorPane::startRefresh(bool fromTimer) {
     if (refreshInFlight_ || terminateInFlight_)
         return;
+    if (!fromTimer) {
+        consecutiveErrors_ = 0;
+        autoPausedByErrors_ = false;
+    }
 
     const QString id = selectedProfileId();
     if (id.isEmpty()) {
@@ -1003,13 +1011,29 @@ void DbMonitorPane::startRefresh(bool fromTimer) {
 
         if (!result->error.isEmpty()) {
             self->cachedAuthProfiles_.remove(id);
-            self->statusLabel_->setText(quesail::trText(QStringLiteral("采样失败: %1")).arg(elideText(result->error, 80)));
-            self->warningLabel_->setText(result->error);
+            ++self->consecutiveErrors_;
+            QString msg = result->error;
+            if (self->autoTimer_->isActive() &&
+                quesail::shouldPauseMonitorAutoRefresh(true, result->error, self->consecutiveErrors_, 3)) {
+                self->autoTimer_->stop();
+                {
+                    const QSignalBlocker blocker(self->intervalSelect_);
+                    self->intervalSelect_->setCurrentIndex(0);
+                }
+                self->autoPausedByErrors_ = true;
+                msg = quesail::isAuthenticationFailureError(result->error)
+                    ? quesail::trText(QStringLiteral("认证失败，已自动暂停刷新以避免触发安全风控：%1")).arg(result->error)
+                    : quesail::trText(QStringLiteral("连续采样失败 3 次，已自动暂停刷新：%1")).arg(result->error);
+            }
+            self->statusLabel_->setText(quesail::trText(QStringLiteral("采样失败: %1")).arg(elideText(msg, 80)));
+            self->warningLabel_->setText(msg);
             self->warningBar_->show();
         } else if (result->snapshot) {
             if (result->snapshot->cancelled) {
                 self->statusLabel_->setText(QStringLiteral("已取消采样"));
             } else {
+                self->consecutiveErrors_ = 0;
+                self->autoPausedByErrors_ = false;
                 self->applySnapshot(*result->snapshot);
             }
         }

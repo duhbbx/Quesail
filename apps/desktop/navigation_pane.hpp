@@ -198,6 +198,7 @@ class NavigationPane final : public QWidget {
     void catalogLoaded(const QString &id, const quesail::CatalogNode &node,
                        const quesail::CatalogResult &result);
     void databaseOpened(const QString &id, const quesail::CatalogNode &node);
+    void sqlFilesDropped(const QString &profileId, const quesail::CatalogNode &node, const QStringList &files);
     void statusChanged(const QString &message);
     void newLocalDatabaseRequested();
     void closeConnectionRequested(const QString &profileId);

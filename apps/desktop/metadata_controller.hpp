@@ -3,6 +3,7 @@
 #include "quesail/metadata_cache.hpp"
 #include <QHash>
 #include <QObject>
+#include <QSet>
 #include <QTimer>
 
 class QTabWidget;
@@ -72,6 +73,9 @@ private:
   QTimer refreshDelay_, refreshTimer_;
   QHash<QString, Request> requests_;
   QHash<QString, CacheEntry> cache_;
+  QSet<QString> authBlockedProfiles_;
+  QHash<QString, qint64> profileRetryAt_;
+  QHash<QString, int> profileFailures_;
   QStringList snapshotOrder_;
 
   Context contextFor(const WorkspacePane &) const;

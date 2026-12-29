@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 
 #include "navigation_file_drop.hpp"
+#include "quesail/file_open_routing.hpp"
 #include "quesail/relational_quick_ops.hpp"
 #include "quesail/ui_theme.hpp"
 #include "save_result_as_table_dialog.hpp"
@@ -10,6 +11,8 @@
 #include <QApplication>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QPlainTextEdit>
@@ -17,6 +20,10 @@
 #include <QTemporaryFile>
 #include <QUrl>
 #include <QtTest>
+
+#ifdef Q_OS_MACOS
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 using namespace quesail;
 
@@ -121,7 +128,119 @@ private slots:
         QStringList extracted;
         QVERIFY(ui::extractSupportedNavDropFiles(&mime, &extracted));
         QCOMPARE(int(extracted.size()), 1);
-        QCOMPARE(extracted.at(0), sqlFile.fileName());
+        QCOMPARE(extracted.at(0), QDir::cleanPath(QFileInfo(sqlFile.fileName()).absoluteFilePath()));
+
+        // Deduplication, missing file skip, and text/plain fallback (rejecting arbitrary SQL text)
+        QMimeData mimeWithDupAndMissing;
+        mimeWithDupAndMissing.setUrls(QList<QUrl>{
+            QUrl::fromLocalFile(sqlFile.fileName()),
+            QUrl::fromLocalFile(sqlFile.fileName()),
+            QUrl::fromLocalFile(QStringLiteral("/nonexistent/quesail_missing_file.sql")),
+        });
+        const QStringList deduped = ui::extractDroppedLocalFiles(&mimeWithDupAndMissing);
+        QCOMPARE(int(deduped.size()), 1);
+        QCOMPARE(deduped.at(0), QDir::cleanPath(QFileInfo(sqlFile.fileName()).absoluteFilePath()));
+
+        const QString absSqlPath = QDir::cleanPath(QFileInfo(sqlFile.fileName()).absoluteFilePath());
+        QMimeData textPathMime;
+        textPathMime.setText(absSqlPath + QStringLiteral("\nSELECT 1;"));
+        const QStringList fromText = ui::extractDroppedLocalFiles(&textPathMime);
+        QCOMPARE(int(fromText.size()), 1);
+        QCOMPARE(fromText.at(0), absSqlPath);
+
+        QMimeData plainSqlMime;
+        plainSqlMime.setText(QStringLiteral("SELECT * FROM users;"));
+        QVERIFY(ui::extractDroppedLocalFiles(&plainSqlMime).isEmpty());
+
+#ifdef Q_OS_MACOS
+        // macOS WeChat / WeCom file:///.file/id=... reference URL resolution
+        const QByteArray posixUtf8 = QFileInfo(sqlFile.fileName()).absoluteFilePath().toUtf8();
+        CFURLRef pathUrl = CFURLCreateFromFileSystemRepresentation(
+            kCFAllocatorDefault,
+            reinterpret_cast<const UInt8 *>(posixUtf8.constData()),
+            posixUtf8.size(),
+            false);
+        QVERIFY(pathUrl != nullptr);
+        CFURLRef fileRefUrl = CFURLCreateFileReferenceURL(kCFAllocatorDefault, pathUrl, nullptr);
+        CFRelease(pathUrl);
+        QVERIFY(fileRefUrl != nullptr);
+        CFStringRef cfRefStr = CFURLGetString(fileRefUrl);
+        const QUrl qtRefUrl(QString::fromCFString(cfRefStr));
+        CFRelease(fileRefUrl);
+        QVERIFY(qtRefUrl.isLocalFile());
+        QVERIFY(qtRefUrl.toLocalFile().startsWith(QLatin1String("/.file/id=")));
+        const QString resolvedRef = resolveDroppedLocalFileUrl(qtRefUrl);
+        QCOMPARE(QFileInfo(resolvedRef).canonicalFilePath(),
+                 QFileInfo(sqlFile.fileName()).canonicalFilePath());
+
+        QMimeData refMime;
+        refMime.setUrls(QList<QUrl>{qtRefUrl});
+        QStringList refExtracted;
+        QVERIFY(ui::extractSupportedNavDropFiles(&refMime, &refExtracted));
+        QCOMPARE(int(refExtracted.size()), 1);
+        QCOMPARE(QFileInfo(refExtracted.at(0)).canonicalFilePath(),
+                 QFileInfo(sqlFile.fileName()).canonicalFilePath());
+#endif
+    }
+
+    void navTreeSqlDropRoutesToSqlFileDialog() {
+        ConnectionProfile mysql;
+        mysql.id = QStringLiteral("my1");
+        mysql.driver = DatabaseKind::MySQL;
+        ConnectionProfile roMysql = mysql;
+        roMysql.id = QStringLiteral("my-ro");
+        roMysql.readOnly = true;
+        ConnectionProfile dm;
+        dm.id = QStringLiteral("dm1");
+        dm.driver = DatabaseKind::Dameng;
+        ConnectionProfile duck;
+        duck.id = QStringLiteral("dk1");
+        duck.driver = DatabaseKind::DuckDb;
+        const QVector<ConnectionProfile> profiles{mysql, roMysql, dm, duck};
+
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("app");
+        CatalogNode schemaNode;
+        schemaNode.kind = QStringLiteral("schema");
+        schemaNode.schema = QStringLiteral("TEST");
+        CatalogNode keyNode;
+        keyNode.kind = QStringLiteral("redis_key");
+
+        int sqlCalls = 0;
+        int duckCalls = 0;
+        QStringList lastSqlFiles;
+        const auto onSql = [&](const QString &, const CatalogNode &, const QStringList &files) {
+            ++sqlCalls;
+            lastSqlFiles = files;
+        };
+        const auto onDuck = [&](const ConnectionProfile &, const CatalogNode &, const QStringList &) {
+            ++duckCalls;
+        };
+
+        const QStringList sqlOnly{QStringLiteral("/tmp/batch.sql")};
+        const QStringList parquetOnly{QStringLiteral("/tmp/data.parquet")};
+
+        // Hover check (execute=false) accepts without invoking handler
+        QVERIFY(ui::handleNavTreeFileDrop(nullptr, profiles, mysql.id, dbNode, sqlOnly, false, onSql, onDuck));
+        QCOMPARE(sqlCalls, 0);
+
+        // Execute routes SQL-only drops on MySQL & Dameng directly to SQL file dialog callback
+        QVERIFY(ui::handleNavTreeFileDrop(nullptr, profiles, mysql.id, dbNode, sqlOnly, true, onSql, onDuck));
+        QCOMPARE(sqlCalls, 1);
+        QCOMPARE(lastSqlFiles, sqlOnly);
+
+        QVERIFY(ui::handleNavTreeFileDrop(nullptr, profiles, dm.id, schemaNode, sqlOnly, true, onSql, onDuck));
+        QCOMPARE(sqlCalls, 2);
+
+        // Rejects read-only profile and unsupported node kinds
+        QVERIFY(!ui::handleNavTreeFileDrop(nullptr, profiles, roMysql.id, dbNode, sqlOnly, true, onSql, onDuck));
+        QVERIFY(!ui::handleNavTreeFileDrop(nullptr, profiles, mysql.id, keyNode, sqlOnly, true, onSql, onDuck));
+        QCOMPARE(sqlCalls, 2);
+
+        // DuckDB parquet drop keeps existing DuckDB callback
+        QVERIFY(ui::handleNavTreeFileDrop(nullptr, profiles, duck.id, dbNode, parquetOnly, true, onSql, onDuck));
+        QCOMPARE(duckCalls, 1);
     }
 
     void dialectTypeInferenceAcrossEngines() {

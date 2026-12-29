@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "object_storage_pane_ext.hpp"
+#include "../src/drivers/data_files_catalog.hpp"
+#include <QApplication>
+#include <QClipboard>
 
 #include "object_storage_bookmarks.hpp"
 #include "object_storage_sync_dialog.hpp"
@@ -178,6 +181,14 @@ void openObjectStorageToolsMenu(QWidget *parent,
         dlg->open();
     });
     batchAct->setEnabled(hasBucket && !selKeys.isEmpty() && prof.provider != quesail::ObjectStorageProvider::WebDav);
+
+    const bool canQueryFile = hasBucket && selKeys.size() == 1 && quesail::isQueryableObjectStorageFile(selKeys.first());
+    auto *sqlAct = menu.addAction(quesail::trText(QStringLiteral("复制 DuckDB SQL 查询")), parent, [prof, bucket, selKeys] {
+        if (selKeys.isEmpty()) return;
+        const QString uri = quesail::buildS3Uri(bucket, selKeys.first());
+        QApplication::clipboard()->setText(quesail::buildDuckDbQueryForObjectPath(uri, bucket, selKeys.first()));
+    });
+    sqlAct->setEnabled(canQueryFile);
 
     menu.addSeparator();
     const QString dataDir = callbacks.dataDirectory ? callbacks.dataDirectory() : QString{};

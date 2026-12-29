@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "application_settings.hpp"
+#include "application_settings_statement_frame.hpp"
+#include "editor.hpp"
+#include "editor_statement_frame.hpp"
+#include "quesail/ui_theme.hpp"
+#include "theme_style.hpp"
+
+#include <QApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPainter>
+#include <QPixmap>
+#include <QTemporaryDir>
+#include <QTest>
+#include <QTextCursor>
+
+using namespace quesail;
+
+class EditorStatementFrameTest : public QObject {
+    Q_OBJECT
+
+private slots:
+    void multiStatementBoundariesAndTrimming() {
+        const QString sql = QStringLiteral(
+            "\n"
+            "SELECT id,\n"
+            "       name\n"
+            "FROM users;\n"
+            "\n"
+            "SELECT count(*)\n"
+            "FROM orders;\n");
+
+        const int firstPos = sql.indexOf(QStringLiteral("name"));
+        const ActiveStatementFrame first =
+            resolveStatementFrame(sql, DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                  firstPos, false);
+        QVERIFY(first.valid);
+        QCOMPARE(first.startBlock, 1);
+        QCOMPARE(first.endBlock, 3);
+        QCOMPARE(first.risk, StatementFrameRisk::Normal);
+
+        const int secondPos = sql.indexOf(QStringLiteral("orders"));
+        const ActiveStatementFrame second =
+            resolveStatementFrame(sql, DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                  secondPos, false);
+        QVERIFY(second.valid);
+        QCOMPARE(second.startBlock, 5);
+        QCOMPARE(second.endBlock, 6);
+    }
+
+    void dialectSpecialBoundaries() {
+        // String and comment containing semicolons must stay one statement.
+        {
+            const QString sql = QStringLiteral(
+                "SELECT 'a;b' -- comment; here\n"
+                "FROM t;\n"
+                "SELECT 2;");
+            const ActiveStatementFrame frame =
+                resolveStatementFrame(sql, DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                      sql.indexOf(QStringLiteral("FROM")), false);
+            QVERIFY(frame.valid);
+            QCOMPARE(frame.startBlock, 0);
+            QCOMPARE(frame.endBlock, 1);
+        }
+
+        // PostgreSQL dollar-quoted function body.
+        {
+            const QString sql = QStringLiteral(
+                "CREATE FUNCTION f() RETURNS void AS $$\n"
+                "BEGIN\n"
+                "  PERFORM 1;\n"
+                "END;\n"
+                "$$ LANGUAGE plpgsql;\n"
+                "SELECT 42;");
+            const ActiveStatementFrame frame =
+                resolveStatementFrame(sql, DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                      sql.indexOf(QStringLiteral("PERFORM")), false);
+            QVERIFY(frame.valid);
+            QCOMPARE(frame.startBlock, 0);
+            QCOMPARE(frame.endBlock, 4);
+        }
+
+        // Oracle PL/SQL BEGIN ... END; block.
+        {
+            const QString sql = QStringLiteral(
+                "BEGIN\n"
+                "  NULL;\n"
+                "  NULL;\n"
+                "END;\n"
+                "/\n"
+                "SELECT 1 FROM dual;");
+            const ActiveStatementFrame frame =
+                resolveStatementFrame(sql, DatabaseKind::Oracle, sql::Dialect::Oracle,
+                                      sql.indexOf(QStringLiteral("NULL")), false);
+            QVERIFY(frame.valid);
+            QCOMPARE(frame.startBlock, 0);
+            QCOMPARE(frame.endBlock, 3);
+        }
+
+        // SQL Server GO batch separator.
+        {
+            const QString sql = QStringLiteral(
+                "SELECT 1\n"
+                "GO\n"
+                "SELECT 2\n");
+            const ActiveStatementFrame frame =
+                resolveStatementFrame(sql, DatabaseKind::SQLServer, sql::Dialect::SQLServer,
+                                      sql.indexOf(QStringLiteral("SELECT 2")), false);
+            QVERIFY(frame.valid);
+            QCOMPARE(frame.startBlock, 2);
+            QCOMPARE(frame.endBlock, 2);
+        }
+
+        // MySQL DELIMITER.
+        {
+            const QString sql = QStringLiteral(
+                "DELIMITER $$\n"
+                "CREATE PROCEDURE p()\n"
+                "BEGIN\n"
+                "  SELECT 1;\n"
+                "END$$\n"
+                "DELIMITER ;\n"
+                "SELECT 9;");
+            const ActiveStatementFrame frame =
+                resolveStatementFrame(sql, DatabaseKind::MySQL, sql::Dialect::MySQL,
+                                      sql.indexOf(QStringLiteral("SELECT 1")), false);
+            QVERIFY(frame.valid);
+            QCOMPARE(frame.startBlock, 1);
+            QCOMPARE(frame.endBlock, 4);
+        }
+    }
+
+    void riskClassification() {
+        QString reason;
+        QCOMPARE(classifyStatementFrameRisk(DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                            QStringLiteral("SELECT * FROM users"), &reason),
+                 StatementFrameRisk::Normal);
+        QCOMPARE(classifyStatementFrameRisk(DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                            QStringLiteral("DELETE FROM users WHERE id = 1"), &reason),
+                 StatementFrameRisk::Normal);
+
+        QCOMPARE(classifyStatementFrameRisk(DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                            QStringLiteral("DELETE FROM users"), &reason),
+                 StatementFrameRisk::Danger);
+        QVERIFY(!reason.isEmpty());
+
+        QCOMPARE(classifyStatementFrameRisk(DatabaseKind::MySQL, sql::Dialect::MySQL,
+                                            QStringLiteral("UPDATE users SET active = 0 WHERE 1 = 1"), &reason),
+                 StatementFrameRisk::Danger);
+        QCOMPARE(classifyStatementFrameRisk(DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                            QStringLiteral("DROP TABLE users"), &reason),
+                 StatementFrameRisk::Danger);
+        QCOMPARE(classifyStatementFrameRisk(DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                            QStringLiteral("TRUNCATE TABLE users"), &reason),
+                 StatementFrameRisk::Danger);
+        QCOMPARE(classifyStatementFrameRisk(DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL,
+                                            QStringLiteral("ALTER TABLE users ADD COLUMN note text"), &reason),
+                 StatementFrameRisk::Warning);
+
+        // When risk evaluation is turned off, destructive SQL resolves as Normal.
+        const ActiveStatementFrame disabledRisk =
+            resolveStatementFrame(QStringLiteral("DELETE FROM users;"),
+                                  DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL, 3, false);
+        QVERIFY(disabledRisk.valid);
+        QCOMPARE(disabledRisk.risk, StatementFrameRisk::Normal);
+    }
+
+    void largeDocAndSelectionBypass() {
+        const QString huge = QStringLiteral("SELECT 1;\n").repeated(60000);
+        const ActiveStatementFrame skipped =
+            resolveStatementFrame(huge, DatabaseKind::PostgreSQL, sql::Dialect::PostgreSQL, 2, true);
+        QVERIFY(!skipped.valid);
+
+        ConnectionProfile pgProfile;
+        pgProfile.driver = DatabaseKind::PostgreSQL;
+        SqlEditor editor;
+        editor.setDatabaseContext(pgProfile, {}, {});
+        editor.setPlainText(QStringLiteral("SELECT 1;\nDELETE FROM users;"));
+        editor.setStatementFrameEnabled(true);
+        editor.setStatementFrameRiskHighlightEnabled(true);
+        editor.resize(640, 240);
+
+        QTextCursor c = editor.textCursor();
+        c.setPosition(12);
+        editor.setTextCursor(c);
+        const ActiveStatementFrame active = ensureEditorStatementFrame(editor);
+        QVERIFY(active.valid);
+        QCOMPARE(active.risk, StatementFrameRisk::Danger);
+
+        // Non-empty selection hides the statement frame.
+        c.setPosition(10);
+        c.setPosition(16, QTextCursor::KeepAnchor);
+        editor.setTextCursor(c);
+        const ActiveStatementFrame withSel = ensureEditorStatementFrame(editor);
+        QVERIFY(!withSel.valid);
+    }
+
+    void settingsPersistenceRoundTrip() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString path = dir.filePath(QStringLiteral("settings.json"));
+
+        ApplicationSettings s;
+        s.highlightCurrentStatement = false;
+        s.statementFrameStyle = StatementFrameStyle::Compact;
+        s.statementFrameRiskHighlight = false;
+        saveApplicationSettings(path, s);
+
+        const ApplicationSettings loaded = loadApplicationSettings(path);
+        QCOMPARE(loaded.highlightCurrentStatement, false);
+        QCOMPARE(loaded.statementFrameStyle, StatementFrameStyle::Compact);
+        QCOMPARE(loaded.statementFrameRiskHighlight, false);
+
+        const QByteArray bundle = exportSanitizedSettingsBundle(s);
+        ApplicationSettings imported;
+        QVERIFY(importSanitizedSettingsBundle(bundle, imported));
+        QCOMPARE(imported.highlightCurrentStatement, false);
+        QCOMPARE(imported.statementFrameStyle, StatementFrameStyle::Compact);
+        QCOMPARE(imported.statementFrameRiskHighlight, false);
+
+        QCOMPARE(statementFrameStyleKey(StatementFrameStyle::FullWidth), QStringLiteral("full"));
+        QCOMPARE(statementFrameStyleKey(StatementFrameStyle::Compact), QStringLiteral("compact"));
+        QCOMPARE(parseStatementFrameStyle(QStringLiteral("compact")), StatementFrameStyle::Compact);
+        QCOMPARE(parseStatementFrameStyle(QStringLiteral("unknown")), StatementFrameStyle::FullWidth);
+    }
+
+    void editorAndComparisonPickerPaintAcrossThemes() {
+        const QStringList themes = {
+            QStringLiteral("light"),
+            QStringLiteral("dark"),
+            QStringLiteral("light-yellow"),
+            QStringLiteral("light-green"),
+        };
+
+        ConnectionProfile pgProfile;
+        pgProfile.driver = DatabaseKind::PostgreSQL;
+        SqlEditor editor;
+        editor.setDatabaseContext(pgProfile, {}, {});
+        editor.setPlainText(QStringLiteral("SELECT id, name\nFROM orders;\n\nDELETE FROM orders;"));
+        editor.setStatementFrameEnabled(true);
+        editor.setStatementFrameRiskHighlightEnabled(true);
+        editor.resize(620, 220);
+
+        StatementFrameStyleComparisonWidget picker;
+        picker.resize(580, 174);
+        picker.setFrameEnabled(true);
+        picker.setRiskHighlightEnabled(true);
+
+        // Click right card -> Compact
+        const QPoint compactCenter =
+            picker.cardRectForStyle(StatementFrameStyle::Compact).center().toPoint();
+        QTest::mouseClick(&picker, Qt::LeftButton, Qt::NoModifier, compactCenter);
+        QCOMPARE(picker.selectedStyle(), StatementFrameStyle::Compact);
+
+        // Left arrow -> FullWidth
+        QTest::keyClick(&picker, Qt::Key_Left);
+        QCOMPARE(picker.selectedStyle(), StatementFrameStyle::FullWidth);
+
+        for (const QString &themeId : themes) {
+            setCurrentThemeId(themeId);
+            const ThemeSpec &spec = activeThemeSpec();
+            QVERIFY(!spec.editor.statementFrameBorder.isEmpty());
+            QVERIFY(!spec.editor.statementFrameBg.isEmpty());
+
+            QPixmap pickerPix(picker.size());
+            picker.render(&pickerPix);
+            QVERIFY(!pickerPix.isNull());
+
+            editor.setStatementFrameStyle(StatementFrameStyle::FullWidth);
+            QPixmap fullPix(editor.size());
+            editor.render(&fullPix);
+            QVERIFY(!fullPix.isNull());
+
+            editor.setStatementFrameStyle(StatementFrameStyle::Compact);
+            QPixmap compactPix(editor.size());
+            editor.render(&compactPix);
+            QVERIFY(!compactPix.isNull());
+        }
+        setCurrentThemeId(QStringLiteral("light"));
+    }
+};
+
+QTEST_MAIN(EditorStatementFrameTest)
+#include "editor_statement_frame_test.moc"

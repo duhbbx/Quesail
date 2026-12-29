@@ -376,15 +376,14 @@ class NavigationOrderItem final : public QTreeWidgetItem {
 };
 
 QString catalogItemTooltip(const quesail::CatalogNode &node) {
+    const QString quoted = quesail::hasEdgeWhitespace(node.name)
+        ? quesail::trText(QStringLiteral("原始名称：%1（含首尾空格）")).arg(quesail::formatEdgeWhitespaceIdentifierLabel(node.name)) : QString{};
     const auto health = quesail::catalogObjectHealth(node);
-    if (health == quesail::CatalogObjectHealth::Normal)
-        return node.detail;
-    const QString summary = health == quesail::CatalogObjectHealth::Invalid
-        ? (node.tableProperties.contains(QStringLiteral("invalidReason")) ? quesail::trText(QStringLiteral("对象状态无效")) : quesail::trText(QStringLiteral("对象状态无效，建议重新编译")))
+    const QString summary = health == quesail::CatalogObjectHealth::Normal ? QString{}
+        : health == quesail::CatalogObjectHealth::Invalid ? (node.tableProperties.contains(QStringLiteral("invalidReason")) ? quesail::trText(QStringLiteral("对象状态无效")) : quesail::trText(QStringLiteral("对象状态无效，建议重新编译")))
         : quesail::trText(QStringLiteral("对象状态存在告警，建议检查或重新编译"));
-    return node.detail.trimmed().isEmpty()
-        ? summary
-        : quesail::trText(QStringLiteral("%1\n%2")).arg(summary, node.detail);
+    QStringList parts; if (!quoted.isEmpty()) parts << quoted; if (!summary.isEmpty()) parts << summary; if (!node.detail.trimmed().isEmpty()) parts << node.detail;
+    return parts.join(QLatin1Char('\n'));
 }
 
 bool batchSelectable(const QModelIndex& index) {
@@ -799,10 +798,9 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
               if (!target) return false;
               const auto node = target->data(0, CatalogRole).value<quesail::CatalogNode>();
               const QString id = target->data(0, ProfileRole).toString();
-              const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == id; });
-              if (it == profiles_.cend() || it->readOnly || !quesail::canAcceptNavFileDrop(it->driver, node, files)) return false;
-              if (exec) { const auto p = *it; QTimer::singleShot(0, this, [this, p, node, files, id] { if (p.driver == quesail::DatabaseKind::DuckDb) openDuckDbDropFileDialog(this, p, node, files, [this, id] { queueRefresh(id); }); else quesail::ui::openRelationalDropFileDialog(this, p, node, files); }); }
-              return true;
+              return quesail::ui::handleNavTreeFileDrop(this, profiles_, id, node, files, exec,
+                  [this](const QString &pid, const quesail::CatalogNode &n, const QStringList &sqls) { QTimer::singleShot(0, this, [this, pid, n, sqls] { emit sqlFilesDropped(pid, n, sqls); }); },
+                  [this](const quesail::ConnectionProfile &p, const quesail::CatalogNode &n, const QStringList &fs) { QTimer::singleShot(0, this, [this, p, n, fs, pid = p.id] { openDuckDbDropFileDialog(this, p, n, fs, [this, pid] { queueRefresh(pid); }); }); });
           })),
       search_(new quesail::ui::TextInput(this)),
       metadataPath_(std::move(metadataPath)), cachedResults_(new QWidget(this)),
@@ -2783,11 +2781,13 @@ void NavigationPane::applyCatalogResult(const QString &request,
                 handleNavigationRestoreFailure(item);
                 return;
             }
-            if (background) {
-                item->setToolTip(0, result.cancelled ? "自动刷新已停止"
-                                                     : result.error);
-                break;
+            if (!result.cancelled) {
+                const QString pid = item->data(0, ProfileRole).toString();
+                auto dropPid = [&](QList<QPersistentModelIndex> &q) { q.erase(std::remove_if(q.begin(), q.end(), [&](const auto &idx) { return !idx.isValid() || idx.data(ProfileRole).toString() == pid; }), q.end()); };
+                dropPid(refreshItems_); dropPid(pendingLoads_); dropPid(countParents_);
+                if (countPrefetch_ && (!countPrefetch_->parent.isValid() || countPrefetch_->parent.data(ProfileRole).toString() == pid)) { if (countPrefetch_->stop) countPrefetch_->stop->store(true); countPrefetch_.reset(); }
             }
+            if (background) { item->setToolTip(0, result.cancelled ? "自动刷新已停止" : result.error); break; }
             reconcileCatalogChildren(item, {}, false);
             item->setData(0, LoadedRole, false);
             item->setChildIndicatorPolicy(QTreeWidgetItem::ShowIndicator);
@@ -2808,10 +2808,8 @@ void NavigationPane::applyCatalogResult(const QString &request,
             if (!result.cancelled) {
                 const QString pid = item->data(0, ProfileRole).toString();
                 const auto prof = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == pid; });
-                if (prof != profiles_.cend() && quesail::detectExpiredPasswordSupport(*prof, result.error).supported)
-                    emit passwordExpiredDetected(pid, result.error);
-                else
-                    emit errorOccurred(quesail::trText(QStringLiteral("对象加载失败")), quesail::ui::translateErrorText(result.error));
+                if (prof != profiles_.cend() && quesail::detectExpiredPasswordSupport(*prof, result.error).supported) emit passwordExpiredDetected(pid, result.error);
+                else emit errorOccurred(quesail::trText(QStringLiteral("对象加载失败")), quesail::ui::translateErrorText(result.error));
             }
             return;
         }

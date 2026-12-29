@@ -701,11 +701,11 @@ QString fallbackRelationalInsertSql(DatabaseKind driver,
                                     const CatalogNode &table,
                                     const QueryResult &rows) {
     QStringList tableParts;
-    if (!table.schema.trimmed().isEmpty())
-        tableParts << quoteIdentifier(table.schema.trimmed(), driver);
-    else if (isMySqlFamily(driver) && !table.database.trimmed().isEmpty())
-        tableParts << quoteIdentifier(table.database.trimmed(), driver);
-    const QString targetName = table.object.trimmed().isEmpty() ? QStringLiteral("sample_table") : table.object.trimmed();
+    if (!table.schema.isEmpty())
+        tableParts << quoteIdentifier(table.schema, driver);
+    else if (isMySqlFamily(driver) && !table.database.isEmpty())
+        tableParts << quoteIdentifier(table.database, driver);
+    const QString targetName = table.object.isEmpty() ? QStringLiteral("sample_table") : table.object;
     tableParts << quoteIdentifier(targetName, driver);
     const QString qualifiedTable = tableParts.join(QLatin1Char('.'));
 

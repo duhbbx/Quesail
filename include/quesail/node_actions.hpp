@@ -38,7 +38,7 @@
 #include "table_design.hpp"
 #include <QUuid>
 namespace quesail {
-enum class NodeAction { GenerateSql, Separator, NewConnection, ViewConnection, DuplicateConnection, NewGroup, ServerAccounts, ServerDashboard, OpenScheduledJobs, Connect, Disconnect, DisconnectGroup, DisconnectAll, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, RenameNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, CopyDatabase, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, ToggleFavoriteTable, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, BatchCompileInvalid, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, CopyConnectionInfo, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, FlushRedisDatabase, FlushRedisAllDatabases, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, ManagePartitions, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, OpenSearchWorkbench, OpenMongoWorkbench, OpenMqWorkbench, OpenGraphWorkbench, OpenOlapTsWorkbench, OpenKvBrowser, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands, KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands, ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands, SalesforceQuery, ViewDependencies, ViewDependents };
+enum class NodeAction { GenerateSql, Separator, NewConnection, ViewConnection, DuplicateConnection, NewGroup, ServerAccounts, ServerDashboard, OpenScheduledJobs, Connect, Disconnect, DisconnectGroup, DisconnectAll, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, RenameNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, CopyDatabase, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, RefreshIndexStatistics, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, ToggleFavoriteTable, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, BatchCompileInvalid, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, CopyConnectionInfo, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, FlushRedisDatabase, FlushRedisAllDatabases, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, ManagePartitions, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, OpenSearchWorkbench, OpenMongoWorkbench, OpenMqWorkbench, OpenGraphWorkbench, OpenOlapTsWorkbench, OpenKvBrowser, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands, KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands, ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands, SalesforceQuery, ViewDependencies, ViewDependents };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -67,6 +67,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if (kind == "partitions" || kind == "subpartitions" || kind == "partitionFunctions" || kind == "partitionSchemes") return {A::ManagePartitions, A::Separator, A::Refresh, A::CopyName};
     if (kind == "partition" || kind == "subpartition") return {A::Preview, A::ManagePartitions, A::Separator, A::Definition, A::Refresh, A::CopyName};
     if (kind == "partitionFunction" || kind == "partitionScheme") return {A::ManagePartitions, A::Definition, A::Refresh, A::CopyName};
+    if (kind == "characterSets") return {A::Refresh, A::CopyName};
+    if (kind == "characterSet") return {A::Definition, A::ObjectProperties, A::Refresh, A::CopyName};
     if (isExtendedObjectFolderKind(kind)) return {A::NewSource, A::Separator, A::Refresh, A::CopyName};
     if (isExtendedObjectKind(kind) && (kind != "tableGroup" || driver == DatabaseKind::PolarDbX)) {
         QVector<A> actions;
@@ -728,7 +730,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         }
         if(kind=="table" || kind=="view") {
             QVector<A> actions{A::Preview,A::Definition,A::NewQuery};
-            if(kind=="table" && tableDesigner)
+            if(kind=="table" && (tableDesigner || hasOlapNativeTableDesigner(driver)))
                 actions << A::AlterTable;
             if (driver==DatabaseKind::ClickHouse && kind=="table")
                 actions << A::GenerateSql << A::RenameTable << A::DropTable << A::TruncateTable
@@ -760,7 +762,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (tableDesigner && kind=="indexes")
             return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
         if (tableDesigner && kind=="index")
-            return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Separator,A::Refresh,A::CopyName});
+            return details(driver==DatabaseKind::Firebird ? QVector<A>{A::EditTableChild,A::DeleteTableChild,A::Definition,A::RefreshIndexStatistics,A::Separator,A::Refresh,A::CopyName} : QVector<A>{A::EditTableChild,A::DeleteTableChild,A::Definition,A::Separator,A::Refresh,A::CopyName});
         if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || driver==DatabaseKind::DuckDb || isDistributedPostgres(driver)) && QStringList{"columns","foreignKeys","checks"}.contains(kind))
             return {A::NewTableChild,A::Separator,A::Refresh,A::CopyName};
         if ((driver==DatabaseKind::OpenGauss || driver==DatabaseKind::Firebird || driver==DatabaseKind::DuckDb || isDistributedPostgres(driver)) && QStringList{"column","foreignKey","check","primaryKey"}.contains(kind))
@@ -1481,13 +1483,10 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
     if (!supportsObjectRename(driver, n)) actions.removeAll(NodeAction::RenameObject);
     if (n.kind == "column" && actions.contains(NodeAction::EditTableChild) && !actions.contains(NodeAction::RenameObject))
         actions.insert(actions.indexOf(NodeAction::EditTableChild) + 1, NodeAction::RenameObject);
+    if (driver == DatabaseKind::Firebird && isSystemCatalogNode(driver, n)) { if (n.kind == "collation") actions.removeAll(NodeAction::DropSource); if (n.kind == "index") actions.removeAll(NodeAction::RefreshIndexStatistics); }
     if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || usesPostgresJdbcBindings(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
-        ConnectionProfile profile;
-        profile.driver = driver;
-        if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) {
-            const auto refresh = actions.indexOf(NodeAction::Refresh);
-            actions.insert(refresh < 0 ? actions.size() : refresh, NodeAction::ManageTablespace);
-        }
+        ConnectionProfile profile; profile.driver = driver;
+        if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) { const auto refresh = actions.indexOf(NodeAction::Refresh); actions.insert(refresh < 0 ? actions.size() : refresh, NodeAction::ManageTablespace); }
     }
     return actions;
 }

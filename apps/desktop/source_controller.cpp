@@ -708,7 +708,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
         }
         return false;
     };
-    if (change != Change::Compile && change != Change::RefreshMaterializedView && hasDirtyDraft()) {
+    if (change != Change::Compile && change != Change::RefreshMaterializedView && change != Change::RefreshIndexStatistics && hasDirtyDraft()) {
         showError("还有未保存的定义", "请先处理此对象的定义草稿。");
         return;
     }
@@ -722,7 +722,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
         const auto submit = [&](quesail::ui::ObjectDropFinished finished) -> bool {
             const auto target = databaseToolProfile(id, node);
             if (!target || service_.busy() || workspaceCloseFlow_ || target->driver != previewProfile.driver ||
-                (change != Change::Compile && change != Change::RefreshMaterializedView && hasDirtyDraft()))
+                (change != Change::Compile && change != Change::RefreshMaterializedView && change != Change::RefreshIndexStatistics && hasDirtyDraft()))
                 return false;
             const auto request = QUuid::createUuid().toString(QUuid::Id128);
             if (!service_.changeObject(*target, node, change, request, newName)) return false;
@@ -735,16 +735,16 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                     disconnect(*completion);
                     if (progressTimer) { progressTimer->stop(); progressTimer->deleteLater(); }
                     if (result.applied || result.cancelled || change == Change::Compile) {
-                        if (change == Change::Compile || change == Change::RefreshMaterializedView)
+                        if (change == Change::Compile || change == Change::RefreshMaterializedView || change == Change::RefreshIndexStatistics)
                             navigation_->refreshFolder(id, node,
-                                quesail::isPackageObject(node.kind) ? QString("packages") : node.kind == "materializedView" ? QString("materializedViews") : node.kind + "s");
+                                change == Change::RefreshIndexStatistics ? QString("indexes") : quesail::isPackageObject(node.kind) ? QString("packages") : node.kind == "materializedView" ? QString("materializedViews") : node.kind + "s");
                         else navigation_->queueRefresh(id);
                     }
                     if(change==Change::RefreshMaterializedView && (result.applied || result.cancelled))
                         for(int i=0;i<tabs_->count();++i)if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(id,node))data->invalidateTable();
                     if (result.cancelled) status_->setText("操作已停止，正在刷新目录核对");
                     else if (!result.error.isEmpty()) {
-                        status_->setText(change==Change::RefreshMaterializedView ? "刷新数据失败" : change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败");
+                        status_->setText(change==Change::RefreshIndexStatistics ? "刷新索引统计信息失败" : change==Change::RefreshMaterializedView ? "刷新数据失败" : change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败");
                         if (!finished) showError(status_->text(), result.error +
                                   (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
                     } else if (change == Change::Compile) {
@@ -758,7 +758,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                                 !quesail::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
                         if (!result.diagnostics.isEmpty()) showError("服务器编译信息", result.diagnostics);
                     } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
-                    } else if(result.applied && change==Change::RefreshMaterializedView){
+                    } else if(result.applied && change==Change::RefreshIndexStatistics){ status_->setText("索引统计信息已刷新"); } else if(result.applied && change==Change::RefreshMaterializedView){
                         status_->setText(quesail::trText(QStringLiteral("物化视图 %1 数据已刷新（耗时 %2 秒），数据页请重新读取")).arg(node.name).arg(QString::number(refreshTimer ? refreshTimer->elapsed() / 1000.0 : 0.0, 'f', 1)));
                     } else if (result.applied) {
                         for (int i = tabs_->count() - 1; i >= 0; --i) {
@@ -792,7 +792,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                     emit queryFinished();
                 });
             refreshWorkspaceActivity();
-            status_->setText(change==Change::RefreshMaterializedView ? "正在刷新物化视图数据…" : change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
+            status_->setText(change==Change::RefreshIndexStatistics ? "正在刷新索引统计信息…" : change==Change::RefreshMaterializedView ? "正在刷新物化视图数据…" : change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
             return true;
         };
         if (change == Change::Drop || change == Change::DropCascade) { auto depProfile = previewProfile; const bool canCheckDeps = connectionController_->prepareSilentCredentials(depProfile); quesail::ui::confirmObjectDrop(this, depProfile, node, change, quesail::catalogObjectChangeSql(previewProfile, node, change), submit, preferences_.requireNameConfirmOnDrop, canCheckDeps); }

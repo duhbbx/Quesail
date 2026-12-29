@@ -22,7 +22,15 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, bool iotdbTable = false) {
     if (kind == DatabaseKind::Teradata) return sql::Dialect::Teradata;
     if (kind == DatabaseKind::Exasol) return sql::Dialect::Exasol;
     if (kind == DatabaseKind::QuestDb) return sql::Dialect::QuestDb;
-    if (kind == DatabaseKind::ClickHouse) return sql::Dialect::ClickHouse;
+    if (kind == DatabaseKind::ClickHouse || kind == DatabaseKind::ByteHouse) return sql::Dialect::ClickHouse;
+    if (kind == DatabaseKind::Athena) return sql::Dialect::Trino;
+    if (kind == DatabaseKind::Synapse || kind == DatabaseKind::FabricWarehouse || kind == DatabaseKind::SapAse)
+        return sql::Dialect::SQLServer;
+    if (kind == DatabaseKind::MaxCompute) return sql::Dialect::SparkSql;
+    if (kind == DatabaseKind::CrateDb || kind == DatabaseKind::Netezza || kind == DatabaseKind::MonetDb ||
+        kind == DatabaseKind::Druid || kind == DatabaseKind::Pinot || kind == DatabaseKind::Firebolt ||
+        kind == DatabaseKind::TimesTen || kind == DatabaseKind::SapIq || kind == DatabaseKind::DolphinDb)
+        return sql::Dialect::PostgreSQL;
     if (kind == DatabaseKind::CockroachDb) return sql::Dialect::CockroachDb;
     if (kind == DatabaseKind::KwDb) return sql::Dialect::PostgreSQL;
     if (kind == DatabaseKind::InfluxDb3) return sql::Dialect::InfluxDb3;

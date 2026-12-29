@@ -1439,7 +1439,7 @@ QString definitionSql(const ConnectionProfile &p, const CatalogNode &n) {
              names.object("encoding_to_char") + "(encoding) AS encoding, datcollate, datctype, "
              "datconnlimit" + QString(p.driver==DatabaseKind::OpenTenBase
                  ? ", CASE datsqlmode WHEN 'o' THEN 'Oracle' WHEN 'p' THEN 'PostgreSQL' END AS \"SQL 模式\""
-                 : p.driver==DatabaseKind::GBase8c ? ", pg_catalog.to_jsonb(d)->>'datcompatibility' AS \"SQL 兼容模式\"" : "") +
+                 : usesGaussCatalog(p.driver) ? ", pg_catalog.to_jsonb(d)->>'datcompatibility' AS \"SQL 兼容模式\"" : "") +
              " FROM " + names.object("database") + " d WHERE datname = " + name + ";";
     }
     if (p.driver == DatabaseKind::SQLServer)

@@ -54,9 +54,28 @@ quesail_apply_host_qt_tools(quesail_desktop_ui)
 target_include_directories(quesail_desktop_ui PUBLIC apps/desktop)
 target_link_libraries(quesail_desktop_ui PUBLIC quesail_core ${QUESAIL_QT}::Widgets)
 if(APPLE)
-    target_sources(quesail_desktop_ui PRIVATE apps/desktop/context_menu_mac.mm)
-    set_source_files_properties(apps/desktop/context_menu_mac.mm PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-    target_link_libraries(quesail_desktop_ui PUBLIC "-framework AppKit" "-framework QuartzCore")
+    target_sources(quesail_desktop_ui PRIVATE
+        apps/desktop/app_lock_monitor.hpp
+        apps/desktop/context_menu_mac.mm
+        apps/desktop/system_auth_mac.mm
+        apps/desktop/app_lock_monitor_mac.mm)
+    set_source_files_properties(
+        apps/desktop/context_menu_mac.mm
+        apps/desktop/system_auth_mac.mm
+        apps/desktop/app_lock_monitor_mac.mm
+        PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_link_libraries(quesail_desktop_ui PUBLIC "-framework AppKit" "-framework QuartzCore" "-framework LocalAuthentication")
+elseif(WIN32)
+    target_sources(quesail_desktop_ui PRIVATE
+        apps/desktop/app_lock_monitor.hpp
+        apps/desktop/system_auth_win.cpp
+        apps/desktop/app_lock_monitor_win.cpp)
+    target_link_libraries(quesail_desktop_ui PUBLIC credui wtsapi32)
+else()
+    target_sources(quesail_desktop_ui PRIVATE
+        apps/desktop/app_lock_monitor.hpp
+        apps/desktop/system_auth_linux.cpp
+        apps/desktop/app_lock_monitor_linux.cpp)
 endif()
 if(QUESAIL_ENABLE_PCH)
     target_precompile_headers(quesail_desktop_ui PRIVATE
@@ -79,9 +98,12 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor_refactoring_actions.cpp
     apps/desktop/editor_json_and_links.cpp
     apps/desktop/editor_statement_gutter.cpp
+    apps/desktop/editor_statement_frame.cpp
     apps/desktop/editor_indent_guides.cpp
+    apps/desktop/editor_bracket_pairs.cpp
     apps/desktop/editor_smart_indent.cpp
     apps/desktop/editor_commands.cpp
+    apps/desktop/editor_vim_mode.cpp
     apps/desktop/editor_completion.cpp
     apps/desktop/editor_lsp_completion_bridge.cpp
     apps/desktop/editor_lsp_session.cpp
@@ -129,11 +151,15 @@ if(QUESAIL_ENABLE_PCH)
 endif()
 
 set(quesail_desktop_infra_sources
+    apps/desktop/api_client_pane.cpp
     apps/desktop/cloud_secret_dialog.cpp
     apps/desktop/comm_advanced_widgets.cpp
     apps/desktop/comm_pane.cpp
     apps/desktop/custom_jdbc_dialog.cpp
+    apps/desktop/docker_browser_pane.cpp
+    apps/desktop/extended_panes_launcher.cpp
     apps/desktop/infra_browser_pane.cpp
+    apps/desktop/remote_desktop_pane.cpp
     apps/desktop/k8s_ops_dialogs.cpp
     apps/desktop/ldap_edit_dialog.cpp
     apps/desktop/mq_ssh_tools_dialog.cpp
@@ -158,6 +184,7 @@ set(quesail_desktop_infra_sources
     apps/desktop/ssh_terminal.cpp
     apps/desktop/ssh_terminal_extras.cpp
     apps/desktop/ssh_terminal_themes.cpp
+    apps/desktop/ssh_pane_advanced_ops.cpp
 )
 add_library(quesail_desktop_infra STATIC ${quesail_desktop_infra_sources})
 quesail_apply_host_qt_tools(quesail_desktop_infra)
@@ -250,6 +277,7 @@ set(quesail_quick_entry_sources
     apps/desktop/automation_pane.cpp
     apps/desktop/data_compare_endpoints.cpp
     apps/desktop/data_compare_pane.cpp
+    apps/desktop/referential_subset_pane.cpp
     apps/desktop/data_compare_schema_mode.cpp
     apps/desktop/git_workspace_pane.cpp
     apps/desktop/import_wizard_dialog.cpp
@@ -356,6 +384,8 @@ set(quesail_desktop_library_sources
     apps/desktop/newsql_tools_dialog.cpp
     apps/desktop/dba_live_monitor_dialog.cpp
     apps/desktop/dba_health_report_dialog.cpp
+    apps/desktop/storage_waste_pane.cpp
+    apps/desktop/pii_compliance_pane.cpp
     apps/desktop/snowflake_tools_dialog.cpp
     apps/desktop/lakehouse_tools_dialog.cpp
     apps/desktop/trino_tools_dialog.cpp
@@ -394,7 +424,11 @@ set(quesail_desktop_library_sources
     apps/desktop/graph_workbench_pane.cpp
     apps/desktop/java_launch_dialog.cpp
     apps/desktop/kylin_actions.cpp
+    apps/desktop/application_settings_applock.cpp
+    apps/desktop/app_lock_overlay.cpp
+    apps/desktop/app_lock_controller.cpp
     apps/desktop/main_window.cpp
+    apps/desktop/main_window_app_lock.cpp
     apps/desktop/main_window_agent.cpp
     apps/desktop/main_window_menus.cpp
     apps/desktop/main_window_session.cpp
@@ -403,6 +437,7 @@ set(quesail_desktop_library_sources
     apps/desktop/mq_mqtt_live_pane.cpp
     apps/desktop/mq_topology_dlq_dialog.cpp
     apps/desktop/mq_workbench_pane.cpp
+    apps/desktop/mq_workbench_deep_ops.cpp
     apps/desktop/multi_query_pane.cpp
     apps/desktop/multi_query_views.cpp
     apps/desktop/account_paradigm_views.cpp
@@ -442,6 +477,7 @@ set(quesail_desktop_library_sources
     apps/desktop/query_surface_spec.cpp
     apps/desktop/query_toolbar_extensions.cpp
     apps/desktop/redis_browser_pane.cpp
+    apps/desktop/tair_browser_helpers.cpp
     apps/desktop/redis_workspace_tools.cpp
     apps/desktop/result_diff_dialog.cpp
     apps/desktop/result_grid.cpp
@@ -454,6 +490,7 @@ set(quesail_desktop_library_sources
     apps/desktop/source_controller.cpp
     apps/desktop/source_pane.cpp
     apps/desktop/application_settings_editor.cpp
+    apps/desktop/application_settings_statement_frame.cpp
     apps/desktop/application_settings_safety.cpp
     apps/desktop/about_settings_page.cpp
     apps/desktop/sql_file_dialog.cpp

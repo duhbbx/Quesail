@@ -28,7 +28,8 @@ const QVector<NativeWireProfile> profiles{
     {K::QuestDb,K::PostgreSQL,"questdb","QuestDB",8812,"admin","qdb"},
     {K::TimescaleDb,K::PostgreSQL,"timescaledb","TimescaleDB",5432,"postgres","postgres"},
     {K::RisingWave,K::PostgreSQL,"risingwave","RisingWave",4566,"root","dev"},
-    {K::Materialize,K::PostgreSQL,"materialize","Materialize",6875,"materialize","materialize"}
+    {K::Materialize,K::PostgreSQL,"materialize","Materialize",6875,"materialize","materialize"},
+    {K::CrateDb,K::PostgreSQL,"cratedb","CrateDB",5432,"crate","doc"}
 };
 }
 

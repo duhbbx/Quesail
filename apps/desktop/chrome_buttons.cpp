@@ -504,6 +504,10 @@ QIcon databaseIcon(quesail::DatabaseKind kind) {
         color = QColor("#e67e22"); // theme-allow: database brand icon fallback
         label = "OSS";
         break;
+    case K::AliyunTair:
+        color = QColor("#ff6a00"); // theme-allow: database brand icon fallback
+        label = "Tair";
+        break;
     case K::TencentCos:
         color = QColor("#1f80d8"); // theme-allow: database brand icon fallback
         label = "COS";

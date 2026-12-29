@@ -3,6 +3,10 @@
 #include "quesail/comm_tools.hpp"
 #include "quesail/k8s_ldap_tools.hpp"
 #include "quesail/object_storage.hpp"
+#include "object_storage_extended.hpp"
+#include "docker_tools.hpp"
+#include "api_client_tools.hpp"
+#include "remote_desktop_tools.hpp"
 
 #include <QBuffer>
 #include <QElapsedTimer>
@@ -314,6 +318,48 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
 
     if (isObjectStorage(profile.driver)) {
         const auto s3 = objectStorageProfileFromConnection(profile);
+        if (profile.driver == DatabaseKind::Ftp) {
+            QString banner, err;
+            if (!testFtpConnection(s3, &banner, &err)) outcome.result.error = err;
+            else outcome.serverVersion = QStringLiteral("FTP · %1").arg(banner.section(QLatin1Char('\n'), 0, 0));
+            return outcome;
+        }
+        if (profile.driver == DatabaseKind::AzureBlob) {
+            const auto signedReq = signAzureBlobRequest(s3, "GET", {}, {}, QMap<QString, QString>{{QStringLiteral("comp"), QStringLiteral("list")}});
+            QNetworkAccessManager nam;
+            QNetworkRequest req(signedReq.url);
+            req.setTransferTimeout(8000);
+            for (auto it = signedReq.headers.cbegin(); it != signedReq.headers.cend(); ++it) req.setRawHeader(it.key(), it.value());
+            QNetworkReply *reply = nam.get(req);
+            QEventLoop loop;
+            QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (status >= 400 || (reply->error() != QNetworkReply::NoError && status == 0))
+                outcome.result.error = status > 0 ? QStringLiteral("HTTP %1: %2").arg(status).arg(reply->errorString()) : reply->errorString();
+            else
+                outcome.serverVersion = QStringLiteral("Azure Blob · HTTP %1").arg(status);
+            reply->deleteLater();
+            return outcome;
+        }
+        if (profile.driver == DatabaseKind::WebHdfs) {
+            const QUrl url = buildWebHdfsUrl(s3, profile.objectStorage.bucket.isEmpty() ? QStringLiteral("/") : profile.objectStorage.bucket, QStringLiteral("LISTSTATUS"));
+            QNetworkAccessManager nam;
+            QNetworkRequest req(url);
+            req.setTransferTimeout(8000);
+            if (!s3.secretAccessKey.isEmpty()) req.setRawHeader("Authorization", "Bearer " + s3.secretAccessKey.toUtf8());
+            QNetworkReply *reply = nam.get(req);
+            QEventLoop loop;
+            QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+            loop.exec();
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (status >= 400 || (reply->error() != QNetworkReply::NoError && status == 0))
+                outcome.result.error = status > 0 ? QStringLiteral("HTTP %1: %2").arg(status).arg(reply->errorString()) : reply->errorString();
+            else
+                outcome.serverVersion = QStringLiteral("WebHDFS · HTTP %1").arg(status);
+            reply->deleteLater();
+            return outcome;
+        }
         if (profile.driver == DatabaseKind::WebDav) {
             QNetworkAccessManager nam;
             const QUrl url = buildWebDavUrl(s3, profile.objectStorage.bucket.trimmed());
@@ -380,6 +426,52 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
         return outcome;
     }
 
+    if (profile.driver == DatabaseKind::Docker) {
+        const auto ep = parseDockerEndpoint(profile.host, profile.port, profile.tls);
+        QString ver, err;
+        if (!pingDockerEngine(ep, &ver, &err)) outcome.result.error = err;
+        else outcome.serverVersion = ver;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::HttpApi) {
+        ApiHttpRequest req;
+        req.method = QStringLiteral("HEAD");
+        req.url = QStringLiteral("%1://%2:%3/").arg(profile.tls ? QStringLiteral("https") : QStringLiteral("http"),
+                                                    profile.host.trimmed()).arg(profile.port > 0 ? profile.port : (profile.tls ? 443 : 80));
+        req.timeoutMs = 5000;
+        const auto resp = executeApiHttpRequest(req);
+        if (!resp.error.isEmpty()) outcome.result.error = resp.error;
+        else outcome.serverVersion = QStringLiteral("HTTP %1 · %2 ms").arg(resp.statusCode).arg(resp.elapsedMs);
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::WebSocket) {
+        const QString url = QStringLiteral("%1://%2:%3/").arg(profile.tls ? QStringLiteral("wss") : QStringLiteral("ws"),
+                                                              profile.host.trimmed()).arg(profile.port > 0 ? profile.port : (profile.tls ? 443 : 80));
+        QString st, err;
+        if (!probeWebSocketEndpoint(url, &st, &err)) outcome.result.error = err;
+        else outcome.serverVersion = st;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::Grpc) {
+        QString err;
+        const auto svcs = listGrpcServices(QStringLiteral("%1:%2").arg(profile.host.trimmed()).arg(profile.port > 0 ? profile.port : 50051),
+                                           !profile.tls, {}, &err);
+        if (!err.isEmpty()) outcome.result.error = err;
+        else outcome.serverVersion = quesail::trText(QStringLiteral("gRPC (%1 个服务)")).arg(int(svcs.size()));
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::Rdp) {
+        QString info, err;
+        if (!probeRdpServer(profile.host, profile.port > 0 ? profile.port : 3389, &info, &err)) outcome.result.error = err;
+        else outcome.serverVersion = info;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::Vnc) {
+        QString banner, err;
+        if (!probeVncServer(profile.host, profile.port > 0 ? profile.port : 5900, &banner, &err)) outcome.result.error = err;
+        else outcome.serverVersion = banner;
+        return outcome;
+    }
     if (profile.driver == DatabaseKind::Telnet) {
         return testTcpEndpoint(profile.host, profile.port > 0 ? profile.port : 23,
                                false, true, cancel, QStringLiteral("Telnet"));

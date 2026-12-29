@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="tairTop" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FF9E2C"/>
+      <stop offset="50%" stop-color="#FF6A00"/>
+      <stop offset="100%" stop-color="#F04800"/>
+    </linearGradient>
+    <linearGradient id="tairEdgeTop" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#D94500"/>
+      <stop offset="50%" stop-color="#EE5608"/>
+      <stop offset="100%" stop-color="#B83000"/>
+    </linearGradient>
+    <linearGradient id="tairMid" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F46610"/>
+      <stop offset="100%" stop-color="#C83500"/>
+    </linearGradient>
+    <linearGradient id="tairEdgeMid" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#B83200"/>
+      <stop offset="50%" stop-color="#D64300"/>
+      <stop offset="100%" stop-color="#9A2400"/>
+    </linearGradient>
+    <linearGradient id="tairBot" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#D64505"/>
+      <stop offset="100%" stop-color="#A62500"/>
+    </linearGradient>
+    <linearGradient id="tairEdgeBot" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#9A2300"/>
+      <stop offset="50%" stop-color="#BA3000"/>
+      <stop offset="100%" stop-color="#7D1A00"/>
+    </linearGradient>
+    <linearGradient id="emblemFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#FFF0E0"/>
+    </linearGradient>
+    <linearGradient id="topHighlight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFE0B2" stop-opacity="0.72"/>
+      <stop offset="60%" stop-color="#FFA040" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#FF6A00" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Bottom slab -->
+  <path d="M15 84 L15 92 C15 94.8 16.7 97.3 19.3 98.4 L59.4 115.6 C62.3 116.8 65.7 116.8 68.6 115.6 L108.7 98.4 C111.3 97.3 113 94.8 113 92 L113 84 Z" fill="url(#tairEdgeBot)"/>
+  <path d="M59.4 64.4 C62.3 63.2 65.7 63.2 68.6 64.4 L108.7 81.6 C113.1 83.5 113.1 89.7 108.7 91.6 L68.6 108.8 C65.7 110 62.3 110 59.4 108.8 L19.3 91.6 C14.9 89.7 14.9 83.5 19.3 81.6 Z" fill="url(#tairBot)"/>
+  <path d="M18.8 81.9 L59.4 64.5 C62.3 63.3 65.7 63.3 68.6 64.5 L109.2 81.9" fill="none" stroke="#FFBC75" stroke-opacity="0.32" stroke-width="1.4"/>
+
+  <!-- Middle slab -->
+  <path d="M15 62 L15 70 C15 72.8 16.7 75.3 19.3 76.4 L59.4 93.6 C62.3 94.8 65.7 94.8 68.6 93.6 L108.7 76.4 C111.3 75.3 113 72.8 113 70 L113 62 Z" fill="url(#tairEdgeMid)"/>
+  <path d="M59.4 42.4 C62.3 41.2 65.7 41.2 68.6 42.4 L108.7 59.6 C113.1 61.5 113.1 67.7 108.7 69.6 L68.6 86.8 C65.7 88 62.3 88 59.4 86.8 L19.3 69.6 C14.9 67.7 14.9 61.5 19.3 59.6 Z" fill="url(#tairMid)"/>
+  <path d="M18.8 59.9 L59.4 42.5 C62.3 41.3 65.7 41.3 68.6 42.5 L109.2 59.9" fill="none" stroke="#FFCE8A" stroke-opacity="0.38" stroke-width="1.4"/>
+
+  <!-- Top slab -->
+  <path d="M15 39.5 L15 47.5 C15 50.3 16.7 52.8 19.3 53.9 L59.4 71.1 C62.3 72.3 65.7 72.3 68.6 71.1 L108.7 53.9 C111.3 52.8 113 50.3 113 47.5 L113 39.5 Z" fill="url(#tairEdgeTop)"/>
+  <path d="M59.4 19.9 C62.3 18.7 65.7 18.7 68.6 19.9 L108.7 37.1 C113.1 39 113.1 45.2 108.7 47.1 L68.6 64.3 C65.7 65.5 62.3 65.5 59.4 64.3 L19.3 47.1 C14.9 45.2 14.9 39 19.3 37.1 Z" fill="url(#tairTop)"/>
+  <path d="M60.2 21.6 C62.6 20.6 65.4 20.6 67.8 21.6 L106.2 38.1 C109.2 39.4 109.2 43.8 106.2 45.1 L67.8 61.6 C65.4 62.6 62.6 62.6 60.2 61.6 L21.8 45.1 C18.8 43.8 18.8 39.4 21.8 38.1 Z" fill="none" stroke="url(#topHighlight)" stroke-width="1.8"/>
+
+  <!-- Single crisp symmetric isometric T emblem (exact iso projection on top face) -->
+  <polygon points="63,29.6 93,42.4 85.3,45.7 74.5,41.1 54.2,49.8 45.8,46.2 66.1,37.5 55.3,32.9" fill="#B83200" fill-opacity="0.28" transform="translate(0, 1.5)"/>
+  <polygon points="63,29.6 93,42.4 85.3,45.7 74.5,41.1 54.2,49.8 45.8,46.2 66.1,37.5 55.3,32.9" fill="url(#emblemFill)"/>
+
+  <!-- Subtle module dots flanking the T stem (suggesting multi-module Tair) -->
+  <polygon points="41.5,38.4 47.2,40.8 41.5,43.2 35.8,40.8" fill="#FFFFFF" fill-opacity="0.80"/>
+  <polygon points="73.5,50.8 79.2,53.2 73.5,55.6 67.8,53.2" fill="#FFFFFF" fill-opacity="0.80"/>
+</svg>

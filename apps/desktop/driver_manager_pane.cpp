@@ -116,7 +116,7 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::ZooKeeper:
     case DatabaseKind::Etcd:
     case DatabaseKind::EtcdV2:
-    case DatabaseKind::Valkey:
+    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair:
     case DatabaseKind::Redis:
     case DatabaseKind::Qdrant:
     case DatabaseKind::Weaviate:
@@ -564,7 +564,7 @@ QVector<DriverManagerPane::DriverEntry> DriverManagerPane::buildDriverEntries() 
         case DatabaseKind::Kylin:
             entry.docsUrl = QUrl(QStringLiteral("https://kylin.apache.org/download/"));
             break;
-        case DatabaseKind::Valkey:
+        case DatabaseKind::Valkey: case DatabaseKind::AliyunTair:
         case DatabaseKind::Redis:
             if (quesail::managedRedisSupported()) {
                 entry.package = DriverPackage::Redis;

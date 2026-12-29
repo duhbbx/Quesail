@@ -1,5 +1,6 @@
 #include "quesail/worker_protocol.hpp"
 #include "worker_migration_rpc.hpp"
+#include "worker_web_sync_rpc.hpp"
 #include "worker_protocol_ext.hpp"
 #include "worker_sql_outline.hpp"
 #include "worker_table_child_batch_rpc.hpp"
@@ -286,7 +287,7 @@ bool isFastLaneMethod(const QString &method) {
            method == QLatin1String("worker.rollback_plan") || method == QLatin1String("worker.format_sql") ||
            method == QLatin1String("worker.outline_sql") ||
            method == QLatin1String("worker.export_result") || method == QLatin1String("worker.server_ops_parse") ||
-           method == QLatin1String("worker.cancel") || isMigrationFastLaneMethod(method);
+           method == QLatin1String("worker.cancel") || isMigrationFastLaneMethod(method) || isWebSyncFastLaneMethod(method);
 }
 
 bool isQueryLaneMethod(const QString &method) {
@@ -295,7 +296,7 @@ bool isQueryLaneMethod(const QString &method) {
            method == QLatin1String("worker.schema_compare") || method == QLatin1String("worker.data_compare") ||
            method == QLatin1String("worker.object_dependencies") || method == QLatin1String("worker.health_inspect") ||
            method == QLatin1String("worker.slow_sql") || method == QLatin1String("worker.db_monitor") ||
-           method == QLatin1String("worker.kill_session") || method == QLatin1String("worker.table_child_batch") || isMigrationQueryLaneMethod(method);
+           method == QLatin1String("worker.kill_session") || method == QLatin1String("worker.table_child_batch") || isMigrationQueryLaneMethod(method) || isWebSyncQueryLaneMethod(method);
 }
 
 QString catalogObjectHealthKey(CatalogObjectHealth health) {
@@ -2418,6 +2419,11 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
             {&parseWorkerDriverKind, &parseWorkerConnectionProfile, &makeRpcSuccessObject,
              [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); }}))
         return *mig;
+    if (auto ws = dispatchWebSyncWorkerRpc(method, id, params, cancel,
+            {&parseWorkerDriverKind, &parseWorkerConnectionProfile,
+             [this](const QString &t, const QString &cid, const QString &db, const QString &sc) { return lookupCachedMetadata(t, cid, db, sc); },
+             &makeRpcSuccessObject, [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); }}))
+        return *ws;
     return makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::MethodNotFound), QStringLiteral("method not found: %1").arg(method));
 }
 QJsonObject WorkerRpcServer::Impl::handlePing(const QJsonValue &id) {
@@ -2463,6 +2469,7 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
     limits.maxRows = 1000;
     limits.maxBytes = 4 * 1024 * 1024;
     limits.maxCellBytes = 65536;
+    limits.collectServerOutput = true;
     if (params.contains(QStringLiteral("limits"))) {
         if (!params.value(QStringLiteral("limits")).isObject()) {
             return makeRpcErrorObject(id,
@@ -2687,17 +2694,9 @@ QJsonObject WorkerRpcServer::Impl::handleQuery(const QJsonValue &id,
     const QueryResult &primary = (scriptErrors.failedStatements > 0 && hasGoodResult) ? lastGoodResult : (scriptErrors.failedStatements > 0 ? QueryResult{} : lastResult);
     QStringList alignedTypes; QJsonArray jsonRows;
     serializeQueryRowsAndTypes(primary, alignedTypes, jsonRows);
-    return makeRpcSuccessObject(id, QJsonObject{
-            {QStringLiteral("columns"), QJsonArray::fromStringList(primary.columns)},
-            {QStringLiteral("columnTypes"), QJsonArray::fromStringList(alignedTypes)},
-            {QStringLiteral("rows"), jsonRows},
-            {QStringLiteral("resultSets"), resultSetsJson},
-            {QStringLiteral("affectedRows"), static_cast<qint64>(totalAffectedRows)},
-            {QStringLiteral("elapsedMs"), static_cast<qint64>(timer.elapsed())},
-            {QStringLiteral("truncated"), primary.truncated},
-            {QStringLiteral("cellTruncated"), primary.cellTruncated},
-            {QStringLiteral("failedStatements"), scriptErrors.failedStatements},
-            {QStringLiteral("error"), scriptErrors.summary()}});
+    QJsonObject qOut{{QStringLiteral("columns"), QJsonArray::fromStringList(primary.columns)}, {QStringLiteral("columnTypes"), QJsonArray::fromStringList(alignedTypes)}, {QStringLiteral("rows"), jsonRows}, {QStringLiteral("resultSets"), resultSetsJson}, {QStringLiteral("affectedRows"), static_cast<qint64>(totalAffectedRows)}, {QStringLiteral("elapsedMs"), static_cast<qint64>(timer.elapsed())}, {QStringLiteral("truncated"), primary.truncated}, {QStringLiteral("cellTruncated"), primary.cellTruncated}, {QStringLiteral("failedStatements"), scriptErrors.failedStatements}, {QStringLiteral("error"), scriptErrors.summary()}};
+    appendQueryServerOutputJson(primary, qOut);
+    return makeRpcSuccessObject(id, qOut);
 }
 
 QJsonObject WorkerRpcServer::Impl::handleSchema(const QJsonValue &id,
@@ -3092,21 +3091,15 @@ QJsonObject WorkerRpcServer::Impl::handleFormatSql(const QJsonValue &id, const Q
 
     DatabaseKind kind = DatabaseKind::SQLite;
     const QString driverStr = params.value(QStringLiteral("driver")).toString().trimmed();
-    if (!driverStr.isEmpty()) {
-        kind = parseWorkerDriverKind(driverStr);
-        if (kind == DatabaseKind::Unknown) {
-            return makeRpcErrorObject(id,
-                                      static_cast<int>(WorkerRpcErrorCode::InvalidParams),
-                                      QStringLiteral("unsupported driver"));
-        }
-    }
+    if (!driverStr.isEmpty()) { kind = parseWorkerDriverKind(driverStr); if (kind == DatabaseKind::Unknown) return makeRpcErrorObject(id, static_cast<int>(WorkerRpcErrorCode::InvalidParams), QStringLiteral("unsupported driver")); }
+    kind = resolveWorkerDialectOverride(params, kind, parseWorkerDriverKind);
 
     const QByteArray utf8 = sql.toUtf8();
     const auto frontend = compilerProfileFor(kind, {});
     if (frontend) {
         sql::compiler::FormatStyle style;
         style.blankLinesBetweenStatements = 1;
-        style.maxEmptyLines = 1;
+        style.maxEmptyLines = 1; applyWorkerFormatStyleOptions(params, style);
         sql::compiler::FormatOptions options;
         options.allowIncompleteParentheses = true;
         options.language.extension = frontend->extension;
@@ -4263,9 +4256,8 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id,
         }
     }
 
-    DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
-    if (kind == DatabaseKind::Unknown && hasParsedProfile)
-        kind = profile.driver;
+    DatabaseKind kind = resolveWorkerDialectOverride(params, parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString()), parseWorkerDriverKind);
+    if (kind == DatabaseKind::Unknown && hasParsedProfile) kind = profile.driver;
     if (kind == DatabaseKind::Unknown) {
         return makeRpcErrorObject(id,
                                   static_cast<int>(WorkerRpcErrorCode::InvalidParams),
@@ -4387,19 +4379,12 @@ QJsonObject WorkerRpcServer::Impl::handleDiagnoseSql(const QJsonValue &id,
     QJsonArray statementsJson;
 
     const auto appendDiagnostic = [&](const sql::compiler::Diagnostic &diag, std::size_t baseOffset) {
-        const std::size_t startOff = baseOffset + diag.range.begin;
-        const std::size_t endOff = baseOffset + std::max(diag.range.begin, diag.range.end);
+        const std::size_t startOff = baseOffset + diag.range.begin, endOff = baseOffset + std::max(diag.range.begin, diag.range.end);
         const auto [startLine, startCol] = lineIndex.lineAndColumn(startOff);
         const auto [endLine, endCol] = lineIndex.lineAndColumn(endOff);
-        diagnosticsJson.append(QJsonObject{
-            {QStringLiteral("severity"), compilerDiagnosticSeverityKey(diag.code)},
-            {QStringLiteral("line"), startLine},
-            {QStringLiteral("column"), startCol},
-            {QStringLiteral("endLine"), endLine},
-            {QStringLiteral("endColumn"), endCol},
-            {QStringLiteral("message"), QString::fromStdString(diag.message)},
-            {QStringLiteral("code"), compilerDiagnosticCodeKey(diag.code)},
-        });
+        QJsonObject obj{{QStringLiteral("severity"), compilerDiagnosticSeverityKey(diag.code)}, {QStringLiteral("line"), startLine}, {QStringLiteral("column"), startCol}, {QStringLiteral("endLine"), endLine}, {QStringLiteral("endColumn"), endCol}, {QStringLiteral("message"), QString::fromStdString(diag.message)}, {QStringLiteral("code"), compilerDiagnosticCodeKey(diag.code)}};
+        appendDiagnosticQuickFixesJson(diag, baseOffset, obj);
+        diagnosticsJson.append(obj);
     };
 
     for (std::size_t i = 0; i < spans.size(); ++i) {
@@ -4718,9 +4703,8 @@ QJsonObject WorkerRpcServer::Impl::handleCompleteSql(const QJsonValue &id,
         }
     }
 
-    DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
-    if (kind == DatabaseKind::Unknown && hasParsedProfile)
-        kind = profile.driver;
+    DatabaseKind kind = resolveWorkerDialectOverride(params, parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString()), parseWorkerDriverKind);
+    if (kind == DatabaseKind::Unknown && hasParsedProfile) kind = profile.driver;
     if (kind == DatabaseKind::Unknown) {
         return makeRpcErrorObject(id,
                                   static_cast<int>(WorkerRpcErrorCode::InvalidParams),
@@ -5215,9 +5199,8 @@ QJsonObject WorkerRpcServer::Impl::handleOptimizeSql(const QJsonValue &id,
         }
     }
 
-    DatabaseKind kind = parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString());
-    if (kind == DatabaseKind::Unknown && hasParsedProfile)
-        kind = profile.driver;
+    DatabaseKind kind = resolveWorkerDialectOverride(params, parseWorkerDriverKind(params.value(QStringLiteral("driver")).toString()), parseWorkerDriverKind);
+    if (kind == DatabaseKind::Unknown && hasParsedProfile) kind = profile.driver;
     if (!params.value(QStringLiteral("sql")).isString()) {
         return makeRpcErrorObject(id,
                                   static_cast<int>(WorkerRpcErrorCode::InvalidParams),

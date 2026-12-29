@@ -352,9 +352,16 @@ bool parseThemeObject(const QByteArray &jsonBytes,
         !applyEditor(QStringLiteral("debugLineBg"), spec.editor.debugLineBg) ||
         !applyEditor(QStringLiteral("foldBadgeBg"), spec.editor.foldBadgeBg) ||
         !applyEditor(QStringLiteral("foldBadgeFg"), spec.editor.foldBadgeFg) ||
-        !applyEditor(QStringLiteral("prefixColumn"), spec.editor.prefixColumn)) {
+        !applyEditor(QStringLiteral("prefixColumn"), spec.editor.prefixColumn) ||
+        !applyEditor(QStringLiteral("statementFrameBorder"), spec.editor.statementFrameBorder) ||
+        !applyEditor(QStringLiteral("statementFrameBg"), spec.editor.statementFrameBg)) {
         return false;
     }
+
+    if (spec.editor.statementFrameBorder.isEmpty())
+        spec.editor.statementFrameBorder = spec.colors.accentBorder;
+    if (spec.editor.statementFrameBg.isEmpty())
+        spec.editor.statementFrameBg = spec.colors.accentSoft;
 
     outSpec = std::move(spec);
     if (error)
@@ -628,6 +635,8 @@ QByteArray exportThemeSpecJson(const ThemeSpec &spec) {
     editor.insert(QStringLiteral("foldBadgeBg"), spec.editor.foldBadgeBg);
     editor.insert(QStringLiteral("foldBadgeFg"), spec.editor.foldBadgeFg);
     editor.insert(QStringLiteral("prefixColumn"), spec.editor.prefixColumn);
+    editor.insert(QStringLiteral("statementFrameBorder"), spec.editor.statementFrameBorder);
+    editor.insert(QStringLiteral("statementFrameBg"), spec.editor.statementFrameBg);
 
     QJsonObject root;
     root.insert(QStringLiteral("id"), spec.id);

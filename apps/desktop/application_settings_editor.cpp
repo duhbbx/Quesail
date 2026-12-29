@@ -5,6 +5,7 @@
 #include "sql_formatting_internal.hpp"
 #include "sql_format_profiles_ui.hpp"
 #include "application_settings.hpp"
+#include "application_settings_statement_frame.hpp"
 #include "application_settings_safety.hpp"
 #include "about_settings_page.hpp"
 #include "quesail/app_logger.hpp"
@@ -15,6 +16,7 @@
 #include "search_highlights.hpp"
 #include "preferences_widgets.hpp"
 #include "editor.hpp"
+#include "editor_vim_mode.hpp"
 #include "live_template_manager_dialog.hpp"
 #include "font_picker_helpers.hpp"
 #include "ui_i18n_filter.hpp"
@@ -354,6 +356,15 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   indentGuides->setObjectName("settingsEditorIndentGuides");
   indentGuides->setChecked(settings.showIndentGuides);
   editor->addRow(indentGuides);
+  auto *rainbowBrackets = new PreferenceSwitch("彩虹括号着色");
+  rainbowBrackets->setObjectName("settingsEditorRainbowBrackets"); rainbowBrackets->setChecked(settings.rainbowBrackets); editor->addRow(rainbowBrackets);
+  auto *bracketPairGuides = new PreferenceSwitch("显示括号配对参考线");
+  bracketPairGuides->setObjectName("settingsEditorBracketPairGuides"); bracketPairGuides->setChecked(settings.showBracketPairGuides); editor->addRow(bracketPairGuides);
+  const auto statementFrameHandle = addStatementFrameSettingsSection(editor, settings, &dialog);
+  auto *vimMode = new PreferenceSwitch("启用 Vim 编辑模式");
+  vimMode->setObjectName("settingsEditorVimMode");
+  vimMode->setChecked(settings.vimModeEnabled);
+  editor->addRow(vimMode);
   auto *completion = new PreferenceSwitch("输入时自动显示上下文补全");
   completion->setObjectName("settingsEditorCompletion");
   completion->setChecked(settings.editorCompletion);
@@ -1211,7 +1222,11 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.editorIndentWidth = indent->value();
       settings.editorWordWrap = wrap->isChecked();
       settings.showIndentGuides = indentGuides->isChecked();
+      settings.rainbowBrackets = rainbowBrackets->isChecked();
+      settings.showBracketPairGuides = bracketPairGuides->isChecked();
+      statementFrameHandle.applyTo(settings);
       settings.editorCompletion = completion->isChecked();
+      settings.vimModeEnabled = vimMode->isChecked();
       settings.completionAcceptOnEnter = acceptOnEnter->isChecked();
       settings.uppercaseKeywordsOnSpace = uppercaseOnSpace->isChecked();
       settings.smartFullwidthPunctuation = smartFullwidthPunctuation->isChecked();
@@ -1302,6 +1317,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
         return false;
       }
       saveApplicationSettings(state.path, settings);
+      quesail::ui::EditorVimController::applyVimModeToAllEditors(settings.vimModeEnabled);
       state.settings = settings;
       state.committedThemeMode = settings.themeMode;
       state.committedUiLanguage = settings.uiLanguage;

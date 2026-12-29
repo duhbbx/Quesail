@@ -1,4 +1,5 @@
 #include "cassandra_tracing.hpp"
+#include "extended_drivers.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/firebird_embedded.hpp"
 #include "quesail/kyuubi_backend.hpp"
@@ -1170,7 +1171,7 @@ QVector<DatabaseKind> availableDrivers() {
         DatabaseKind::ClickHouse, DatabaseKind::Tdengine, DatabaseKind::Nats
     };
     if (nebulaWorkerAvailable()) out << DatabaseKind::NebulaGraph;
-    for (const auto &info : objectStorageDriverInfos()) out << info.id;
+    for (const auto &info : objectStorageDriverInfos()) out << info.id; for (const auto k : extendedAvailableDriverKinds()) out << k;
     for (const auto &service : httpServiceInfos()) out << service.kind;
 #ifdef QUESAIL_HAS_ROCKETMQ
     out << DatabaseKind::RocketMq;
@@ -1214,7 +1215,7 @@ QVector<DatabaseKind> availableDrivers() {
     if (!out.contains(DatabaseKind::Firebird) && probeFirebirdEmbeddedRuntime().available)
         out << DatabaseKind::Firebird;
 #ifdef QUESAIL_HAS_REDIS
-    if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey;
+    if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey << DatabaseKind::AliyunTair;
 #endif
 #ifdef QUESAIL_HAS_POSTGRES
     out << DatabaseKind::PostgreSQL << DatabaseKind::PolarDbPostgres << DatabaseKind::CockroachDb << DatabaseKind::YugabyteDb;
@@ -1334,7 +1335,7 @@ bool hasNativeDriverCompiled(DatabaseKind kind) {
         return false;
 #endif
     case DatabaseKind::Redis:
-    case DatabaseKind::Valkey:
+    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair:
 #ifdef QUESAIL_HAS_REDIS
         return redisDriverAvailable();
 #else
@@ -1443,6 +1444,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Dameng, "达梦 DM8", "达梦官方 JDBC · 内置 OpenJDK 25", {}, false, 5236},
         {DatabaseKind::Redis, "Redis", "Redis 官方 hiredis C API", {}, false, 6379},
         {DatabaseKind::Valkey, "Valkey", "hiredis · RESP", {}, false, 6379},
+        {DatabaseKind::AliyunTair, "阿里云 Tair", "hiredis · RESP", {}, false, 6379},
         {DatabaseKind::H2, "H2", "H2 官方 JDBC", {}, false, 9092},
         {DatabaseKind::Kingbase, "金仓 KingbaseES", "基于 PostgreSQL 兼容内核（支持 Oracle/PG 模式）· 金仓官方 JDBC", {}, false, 54321},
         {DatabaseKind::UxDb, "优炫 UXDB", "基于 PostgreSQL 兼容内核 · 优炫官方 JDBC", {}, false, 5432},
@@ -1450,7 +1452,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Db2, "IBM Db2", "IBM JCC Type 4 JDBC", {}, false, 50000},
         {DatabaseKind::PolarDbMySql, "PolarDB MySQL", "基于 MySQL 8.0 / 5.7 兼容内核 · 原生 libmysqlclient", {}, false, 3306},
         {DatabaseKind::PolarDbPostgres, "PolarDB PostgreSQL", "基于 PostgreSQL 兼容内核（含 Oracle 兼容包）· 原生 libpq", {}, false, 5432}};
-    for (const auto &info : objectStorageDriverInfos()) drivers << info;
+    for (const auto &info : objectStorageDriverInfos()) drivers << info; for (const auto &info : extendedDriverInfos()) drivers << info;
     for (const auto &service : httpServiceInfos())
         drivers << DriverInfo{service.kind,QString::fromLatin1(service.name),usesTimeSeriesHttpQuery(service.kind) ? "原生 HTTP(S) · 时序查询" : "原生 HTTP(S) · 服务信息",{},false,service.port};
     for (const auto &preset:nativeWireProfiles()) {
@@ -1688,11 +1690,8 @@ QVector<DriverInfo> driverRegistry() {
 }
 namespace {
 std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolatedProcess=false) {
-    if (p.driver == DatabaseKind::SQLite) {
-        if (p.ssh.enabled) return connectSqliteSsh(p);
-        if (!p.http.enabled && p.sqlite.sqlCipherEnabled) return openSqlCipherDatabase(p);
-        return std::make_unique<SQLiteDatabase>(p);
-    }
+    if (auto ext = tryConnectExtendedDatabase(p)) return ext;
+    if (p.driver == DatabaseKind::SQLite) { if (p.ssh.enabled) return connectSqliteSsh(p); if (!p.http.enabled && p.sqlite.sqlCipherEnabled) return openSqlCipherDatabase(p); return std::make_unique<SQLiteDatabase>(p); }
     if (p.driver == DatabaseKind::RabbitMq) return connectRabbitMq(p);
     if (isEtcd(p.driver)) return connectEtcd(p);
     if (p.driver == DatabaseKind::Databend) return connectDatabend(p);

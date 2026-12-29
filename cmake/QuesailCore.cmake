@@ -32,7 +32,11 @@ set(quesail_core_sources
     src/core/database_types.cpp
     src/core/component_manifest.cpp
     src/core/driver_isolation.cpp
+    src/core/api_client_tools.cpp
+    src/core/docker_tools.cpp
     src/core/driver_packages.cpp
+    src/core/extended_drivers.cpp
+    src/core/remote_desktop_tools.cpp
     src/core/extended_catalog.cpp
     src/core/http_tunnel.cpp
     src/core/infra_connection.cpp
@@ -45,15 +49,19 @@ set(quesail_core_sources
     src/core/ssh_inline_jumps.cpp
     src/core/ssh_network_profiles.cpp
     src/core/ssh_tunnel.cpp
+    src/core/sqlite_ssh_python_fallback.cpp
+    src/core/ssh_zmodem.cpp
     src/core/transport_test.cpp
     src/core/version.cpp
     resources/tunnel/tunnel.qrc
 
     # AI Agent & MCP runtime
+    src/core/app_lock.cpp
     src/core/agent_access.cpp
     src/core/agent_commands.cpp
     src/core/agent_desktop.cpp
     src/core/agent_documents.cpp
+    src/core/agent_governance.cpp
     src/core/agent_management.cpp
     src/core/agent_review.cpp
     src/core/agent_sample.cpp
@@ -215,6 +223,7 @@ set(quesail_core_sources
     src/core/newsql_dba.cpp
     src/core/dba_live_monitor.cpp
     src/core/dba_health_report.cpp
+    src/core/storage_waste_advisor.cpp
     src/core/snowflake_dba.cpp
     src/core/lakehouse_dba.cpp
     src/core/trino_dba.cpp
@@ -389,6 +398,7 @@ set(quesail_core_sources
     src/core/pulsar_commands.cpp
     src/core/rabbitmq_commands.cpp
     src/core/redis_commands.cpp
+    src/core/tair_support.cpp
     src/core/redis_ops_tools.cpp
     src/core/salesforce_commands.cpp
     src/core/service_bus_commands.cpp
@@ -396,6 +406,8 @@ set(quesail_core_sources
     src/core/web_workbench.cpp
     src/core/worker_migration_rpc.hpp
     src/core/worker_migration_rpc.cpp
+    src/core/worker_web_sync_rpc.hpp
+    src/core/worker_web_sync_rpc.cpp
     src/core/worker_sql_outline.hpp
     src/core/worker_sql_outline.cpp
     src/core/worker_table_child_batch_rpc.hpp
@@ -481,9 +493,13 @@ set(quesail_core_sources
     src/core/nosql_specialized_ops.cpp
     src/core/object_storage.cpp
     src/core/object_storage_advanced.cpp
+    src/core/object_storage_extended.cpp
     src/core/object_storage_ops.cpp
     src/core/olap_designer.cpp
+    src/core/olap_designer_alter.cpp
     src/core/pii_masking.cpp
+    src/core/pii_compliance_scanner.cpp
+    src/core/referential_subset.cpp
     src/core/plugin_sdk.cpp
     src/core/recovery_wizard.cpp
     src/core/schema_compare.cpp
@@ -507,13 +523,19 @@ set(quesail_core_sources
     src/drivers/clickhouse_http.cpp
     src/drivers/cloudflare_d1.cpp
     src/drivers/cnosdb.cpp
+    src/drivers/data_files_catalog.cpp
     src/drivers/databend.cpp
     src/drivers/duckdb_worker_client.cpp
     src/drivers/etcd.cpp
     src/drivers/http_json.cpp
     src/drivers/http_services.cpp
+    src/drivers/http_services_extended.cpp
+    src/drivers/http_services_modern.cpp
+    src/drivers/http_services_observability.cpp
+    src/drivers/local_kv.cpp
     src/drivers/kafka_worker_client.cpp
     src/drivers/meilisearch.cpp
+    src/drivers/memcached.cpp
     src/drivers/mongo_worker_client.cpp
     src/drivers/mqtt.cpp
     src/drivers/nats_wire.cpp

@@ -11,7 +11,9 @@
 #include "editor.hpp"
 #include "editor_internal.hpp"
 #include "editor_statement_gutter.hpp"
+#include "editor_statement_frame.hpp"
 #include "editor_indent_guides.hpp"
+#include "editor_bracket_pairs.hpp"
 #include "editor_smart_indent.hpp"
 #include "editor_diagnostics_graph.hpp"
 #include "application_settings.hpp"
@@ -121,58 +123,6 @@ quesail::sql::Dialect displayScriptDialect(quesail::DatabaseKind kind) {
   if (const auto profile = quesail::compilerProfileFor(kind))
     return displayDialect(profile->dialect, profile->extension);
   return quesail::sql::Dialect::PostgreSQL;
-}
-
-QPair<int, int> findJsonMatchingBracket(const QString &text, int cursorPos) {
-  constexpr int kMaxBracketScanChars = 256 * 1024;
-  const int n = text.size();
-  if (n == 0 || n > kMaxBracketScanChars)
-    return {-1, -1};
-  auto scanAt = [&](int pos) -> QPair<int, int> {
-    if (pos < 0 || pos >= n)
-      return {-1, -1};
-    const QChar ch = text.at(pos);
-    if (ch != QLatin1Char('{') && ch != QLatin1Char('[') &&
-        ch != QLatin1Char('}') && ch != QLatin1Char(']'))
-      return {-1, -1};
-    struct Frame { int pos; QChar ch; };
-    std::vector<Frame> stack;
-    bool inString = false;
-    bool escaped = false;
-    for (int i = 0; i < n; ++i) {
-      const QChar cur = text.at(i);
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (cur == QLatin1Char('\\')) escaped = true;
-        else if (cur == QLatin1Char('"')) inString = false;
-        if (i == pos) return {-1, -1};
-        continue;
-      }
-      if (cur == QLatin1Char('"')) {
-        inString = true;
-        if (i == pos) return {-1, -1};
-        continue;
-      }
-      if (cur == QLatin1Char('{') || cur == QLatin1Char('[')) {
-        stack.push_back({i, cur});
-      } else if (cur == QLatin1Char('}') || cur == QLatin1Char(']')) {
-        const QChar want = (cur == QLatin1Char('}')) ? QLatin1Char('{') : QLatin1Char('[');
-        if (stack.empty() || stack.back().ch != want) {
-          if (i == pos) return {-1, -1};
-          continue;
-        }
-        const Frame open = stack.back();
-        stack.pop_back();
-        if (open.pos == pos || i == pos)
-          return {open.pos, i};
-      }
-    }
-    return {-1, -1};
-  };
-  QPair<int, int> match = scanAt(cursorPos);
-  if (match.first < 0 && cursorPos > 0)
-    match = scanAt(cursorPos - 1);
-  return match;
 }
 constexpr auto sqlScopeFont = "quesailSqlScopeFont";
 constexpr auto sqlScopeIndent = "quesailSqlScopeIndent";
@@ -1091,6 +1041,8 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
     if (isJsonContext() && !updatingJsonVisibility_) revealJsonLine(textCursor().block());
     if (indentGuidesEnabled_) onEditorIndentGuideCursorMoved(*this);
+    if (bracketPairGuidesEnabled_) onEditorBracketPairCursorMoved(*this);
+    if (statementFrameEnabled_) onEditorStatementFrameCursorMoved(*this);
   });
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, &SqlEditor::scheduleEditorSelections);
   diagnosticCard_ = new quesail::ui::DiagnosticCard(this);
@@ -1115,7 +1067,10 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   connect(this, &QPlainTextEdit::textChanged, this, [this] {
     setLiveSafetyMarks({});
     astSelectionStack_.clear();
+    onEditorStatementFrameDocumentChanged(*this);
   });
+  connect(this, &SqlEditor::highlightDialectChanged, this, [this] { onEditorStatementFrameDocumentChanged(*this); });
+  connect(this, &SqlEditor::sourceDocumentReplaced, this, [this] { onEditorStatementFrameDocumentChanged(*this); });
   completionController_ = new SqlCompletionController(
       [this] {
         return std::pair<QString, int>{document()->characterCount() > sqlSelectionLimit + 1
@@ -1138,6 +1093,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
     if (!applyingAstSelection_)
       astSelectionStack_.clear();
     if (!aliasReferences_.isEmpty()) scheduleEditorSelections();
+    if (statementFrameEnabled_) onEditorStatementFrameCursorMoved(*this);
     if (textCursor().hasSelection())
       dismissCompletion();
   });
@@ -1164,6 +1120,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
             positionSignaturePopup();
           });
   connect(verticalScrollBar(), &QScrollBar::valueChanged, this, &SqlEditor::dismissSignatureHelp);
+  connect(verticalScrollBar(), &QScrollBar::valueChanged, this, [this] { onEditorBracketPairViewportScrolled(*this); });
   connect(horizontalScrollBar(), &QScrollBar::valueChanged, this, &SqlEditor::dismissSignatureHelp);
   // The list is a child of the editor or its container. It can receive clicks without
   // opening a Qt::Popup, which grabs mouse events for the entire window.
@@ -1558,6 +1515,8 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
     highlightVisibleSql();
   SqlTextView::paintEvent(event);
   if (indentGuidesEnabled_) paintEditorIndentGuides(*this, event->rect());
+  if (bracketPairGuidesEnabled_) paintEditorBracketPairGuides(*this, event->rect());
+  if (statementFrameEnabled_) paintEditorStatementFrame(*this, event->rect());
   const auto spec = quesail::activeThemeSpec();
   const auto &c = spec.colors;
   const auto &ed = spec.editor;
@@ -3017,6 +2976,9 @@ void SqlEditor::scheduleEditorSelections() {
 void SqlEditor::setDiffLineHighlights(QVector<QPair<int, QColor>> highlights) {
   diffLineHighlights_ = std::move(highlights); scheduleEditorSelections();
 }
+quesail::sql::Dialect SqlEditor::bracketLexicalDialect() const {
+  return displayDialect(highlightDialect_, extension_);
+}
 void SqlEditor::refreshTheme() {
   highlightInvalidated_ = true; highlightedBlocks_.clear();
   if (!largeDocument_ && highlighter_ && highlighter_->document()) {
@@ -3126,22 +3088,9 @@ void SqlEditor::updateEditorSelections() {
       selections << unused;
     }
   }
+  appendEditorBracketPairSelections(*this, selections);
   if (!largeDocument_ && document()->characterCount() <= 65536) {
-    if (isJsonContext()) {
-      const QPair<int, int> jsonPair = findJsonMatchingBracket(textSnapshot(), textCursor().position());
-      if (jsonPair.first >= 0 && jsonPair.second > jsonPair.first &&
-          jsonPair.second < document()->characterCount()) {
-        const QColor pairBg(ed.pairBg);
-        for (const int pos : {jsonPair.first, jsonPair.second}) {
-          QTextEdit::ExtraSelection bracket;
-          bracket.cursor = QTextCursor(document());
-          bracket.cursor.setPosition(pos);
-          bracket.cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
-          bracket.format.setBackground(pairBg);
-          selections << bracket;
-        }
-      }
-    } else {
+    if (!isJsonContext()) {
       highlightSqlBlockPair(textSnapshot(), textCursor(), displayDialect(highlightDialect_, extension_), selections);
       highlightAliasReferences(aliasReferences_, textCursor(), maxDocPos, QColor(ed.diffHighlightBg), selections);
       if (!textCursor().hasSelection() && document()->characterCount() <= 32768) {
@@ -3795,6 +3744,8 @@ void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSi
   diagnosticController_->setDisabledLintRules(settings.sqlLintDisabledRules);
   diagnosticController_->setLintRuleConfigJson(settings.sqlLintRuleConfigJson);
   setInlayHintsEnabled(settings.sqlInlayHintsEnabled); setIndentGuidesEnabled(settings.showIndentGuides);
+  setRainbowBracketsEnabled(settings.rainbowBrackets); setBracketPairGuidesEnabled(settings.showBracketPairGuides);
+  setStatementFrameEnabled(settings.highlightCurrentStatement); setStatementFrameStyle(settings.statementFrameStyle); setStatementFrameRiskHighlightEnabled(settings.statementFrameRiskHighlight);
   applyPreferences(fontSizeOverride > 0 ? fontSizeOverride : settings.editorFontSize,
                    settings.editorIndentWidth, settings.editorWordWrap, settings.editorCompletion,
                    settings.completionMinPrefix, settings.completionTriggerDelayMs, settings.editorLineSpacing);

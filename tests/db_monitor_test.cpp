@@ -1,5 +1,8 @@
 #include "quesail/database.hpp"
 #include "quesail/db_monitor.hpp"
+#include "quesail/firebird_schema_export.hpp"
+#include "quesail/navigation_display.hpp"
+#include "quesail/table_design.hpp"
 
 #include <QDir>
 #include <QFile>
@@ -223,6 +226,60 @@ private slots:
         cancelledToken->store(true);
         const DbMonitorSnapshot cancelledSnap = collectDbMonitorSnapshot(profile, cancelledToken);
         QVERIFY(cancelledSnap.cancelled);
+    }
+
+    void authCircuitBreakerAndMonitorPauseRules() {
+        QVERIFY(isAuthenticationFailureError(QStringLiteral("Access denied for user 'root'@'10.0.0.1' (using password: YES)")));
+        QVERIFY(isAuthenticationFailureError(QStringLiteral("ERROR 1045 (28000): bad password")));
+        QVERIFY(isAuthenticationFailureError(QStringLiteral("FATAL: password authentication failed for user \"app\" (28P01)")));
+        QVERIFY(isAuthenticationFailureError(QStringLiteral("ORA-01017: invalid username/password; logon denied")));
+        QVERIFY(isAuthenticationFailureError(QStringLiteral("Login failed for user 'sa'. (18456)")));
+        QVERIFY(isAuthenticationFailureError(QStringLiteral("数据库认证失败：密码错误")));
+        QVERIFY(!isAuthenticationFailureError(QStringLiteral("Query execution timeout")));
+        QVERIFY(!isAuthenticationFailureError(QStringLiteral("syntax error at or near 'SELECT'")));
+        QVERIFY(!isAuthenticationFailureError(QString()));
+
+        // Auth error pauses immediately on 1st failure.
+        QVERIFY(shouldPauseMonitorAutoRefresh(true, QStringLiteral("Access denied for user 'u' (1045)"), 1, 3));
+        // Disconnect pauses immediately.
+        QVERIFY(shouldPauseMonitorAutoRefresh(true, QStringLiteral("MySQL server has gone away"), 1, 3));
+        // Generic transient error waits until maxConsecutiveErrors.
+        QVERIFY(!shouldPauseMonitorAutoRefresh(true, QStringLiteral("Lock wait timeout exceeded"), 1, 3));
+        QVERIFY(!shouldPauseMonitorAutoRefresh(true, QStringLiteral("Lock wait timeout exceeded"), 2, 3));
+        QVERIFY(shouldPauseMonitorAutoRefresh(true, QStringLiteral("Lock wait timeout exceeded"), 3, 3));
+    }
+
+    void dorisAndOlapDropIndexIncludesOnTable() {
+        for (const DatabaseKind kind : {DatabaseKind::Doris, DatabaseKind::SelectDb,
+                                        DatabaseKind::StarRocks, DatabaseKind::GBase8a}) {
+            ConnectionProfile profile;
+            profile.driver = kind;
+            CatalogNode idx;
+            idx.kind = QStringLiteral("index");
+            idx.database = QStringLiteral("repro41446");
+            idx.object = QStringLiteral("orders_check");
+            idx.name = QStringLiteral("orders_check_order_id_IDX");
+            const QString sql = tableObjectDropPreviewSql(profile, idx);
+            QVERIFY2(sql.contains(QStringLiteral(" ON ")), qPrintable(sql));
+            QVERIFY2(sql.contains(QStringLiteral("orders_check_order_id_IDX")), qPrintable(sql));
+            QVERIFY2(sql.contains(QStringLiteral("orders_check")), qPrintable(sql));
+        }
+    }
+
+    void edgeWhitespaceIdentifierHelpersAndFirebirdViewSql() {
+        QVERIFY(hasEdgeWhitespace(QStringLiteral(" TEST_DGR")));
+        QVERIFY(hasEdgeWhitespace(QStringLiteral("TEST_DGR ")));
+        QVERIFY(!hasEdgeWhitespace(QStringLiteral("TEST_DGR")));
+        QVERIFY(!hasEdgeWhitespace(QString()));
+        QCOMPARE(formatEdgeWhitespaceIdentifierLabel(QStringLiteral(" TEST_DGR")),
+                 QStringLiteral("\" TEST_DGR\""));
+        QCOMPARE(formatEdgeWhitespaceIdentifierLabel(QStringLiteral(" \"A\"")),
+                 QStringLiteral("\" \"\"A\"\"\""));
+        QVERIFY(formatEdgeWhitespaceIdentifierLabel(QStringLiteral("TEST_DGR")).isEmpty());
+
+        const QString fbViewsSql = buildFirebirdViewsCatalogSql(false);
+        QVERIFY(fbViewsSql.contains(QStringLiteral("TRIM(TRAILING FROM RDB$RELATION_NAME)")));
+        QVERIFY(!fbViewsSql.contains(QStringLiteral("TRIM(RDB$RELATION_NAME)")));
     }
 };
 

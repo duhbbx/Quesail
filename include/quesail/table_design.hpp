@@ -38,6 +38,9 @@ struct TableObject {
     QString indexPartitionScope;
     bool nullsNotDistinct = false;
     bool systemGenerated = false;
+    // Read-only catalog metadata (excluded from DDL diff equality).
+    std::optional<double> indexStatistics;
+    QString matchOption;
     bool operator==(const TableObject& o)const {
         return std::tie(kind,originalName,name,expression,method,predicate,comment,columns,referenceColumns,referenceDatabase,referenceSchema,referenceTable,onDelete,onUpdate,sql,sqlMode,protectedReason,unique,constraint,deferrable,initiallyDeferred,enabled,tablespace,tablespaceMovable,migrationIssue,includedColumns,indexStorageParameters,indexPartitionScope,nullsNotDistinct,systemGenerated)==std::tie(o.kind,o.originalName,o.name,o.expression,o.method,o.predicate,o.comment,o.columns,o.referenceColumns,o.referenceDatabase,o.referenceSchema,o.referenceTable,o.onDelete,o.onUpdate,o.sql,o.sqlMode,o.protectedReason,o.unique,o.constraint,o.deferrable,o.initiallyDeferred,o.enabled,o.tablespace,o.tablespaceMovable,o.migrationIssue,o.includedColumns,o.indexStorageParameters,o.indexPartitionScope,o.nullsNotDistinct,o.systemGenerated);
     }

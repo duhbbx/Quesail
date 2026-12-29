@@ -590,7 +590,7 @@ QString dropObject(const ConnectionProfile& p,const TableDefinition& d,const Tab
         if (k == K::Dameng && o.method == "FULLTEXT")
             return "DROP CONTEXT INDEX " + qualifiedObject(p,d.node,o.name) + " ON " + table;
         if(k==K::CockroachDb || k==K::KwDb)return "DROP INDEX "+table+"@"+n;
-        if(mysql(k) || k==K::SQLServer)return "DROP INDEX "+n+" ON "+table;return "DROP INDEX "+qualifiedObject(p,d.node,o.name);}
+        if(mysql(k) || hasOlapWorkbench(k) || k==K::GBase8a || k==K::SQLServer)return "DROP INDEX "+n+" ON "+table;return "DROP INDEX "+qualifiedObject(p,d.node,o.name);}
     if((k==K::CockroachDb || k==K::KwDb) && o.kind==TableObjectKind::Index && o.constraint)
         return "DROP INDEX "+table+"@"+n+" CASCADE";
     if(o.kind==TableObjectKind::Trigger){if(quesail::usesNativePostgres(k))return "DROP TRIGGER "+n+" ON "+table;return "DROP TRIGGER "+qualifiedObject(p,d.node,o.name);}

@@ -6,13 +6,25 @@
 
 #include <QString>
 #include <QStringList>
+#include <QVector>
+#include <functional>
 
 class QMimeData;
 class QWidget;
 
 namespace quesail::ui {
 
+QStringList extractDroppedLocalFiles(const QMimeData *mimeData);
 bool extractSupportedNavDropFiles(const QMimeData *mimeData, QStringList *outFiles = nullptr);
+bool handleNavTreeFileDrop(
+    QWidget *parent,
+    const QVector<ConnectionProfile> &profiles,
+    const QString &profileId,
+    const CatalogNode &node,
+    const QStringList &files,
+    bool execute,
+    const std::function<void(const QString &, const CatalogNode &, const QStringList &)> &onRunSqlFiles,
+    const std::function<void(const ConnectionProfile &, const CatalogNode &, const QStringList &)> &onDuckDbDrop);
 QString formatNavDropHint(const quesail::ClassifiedNavDropFiles &classified);
 void openRelationalDropFileDialog(QWidget *parent,
                                   const ConnectionProfile &profile,

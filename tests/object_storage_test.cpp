@@ -416,10 +416,10 @@ private slots:
 
 void ObjectStorageTest::allTenProvidersMetadataAndDefaults() {
     const auto providers = quesail::allObjectStorageProviders();
-    QCOMPARE(int(providers.size()), 11);
+    QCOMPARE(int(providers.size()), 15);
 
     const auto drivers = quesail::objectStorageDriverInfos();
-    QCOMPARE(int(drivers.size()), 11);
+    QCOMPARE(int(drivers.size()), 15);
 
     for (const auto p : providers) {
         const QString key = quesail::objectStorageProviderKey(p);
@@ -451,6 +451,10 @@ void ObjectStorageTest::allTenProvidersMetadataAndDefaults() {
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::HuaweiObs));
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::CloudflareR2));
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::CustomS3));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::AzureBlob));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::GoogleCloudStorage));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::WebHdfs));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::Ftp));
 }
 
 void ObjectStorageTest::profileJsonNeverPersistsSecrets() {

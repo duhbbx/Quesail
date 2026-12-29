@@ -1,5 +1,6 @@
 #include "metadata_controller.hpp"
 #include "quesail/database_sql.hpp"
+#include "quesail/db_monitor.hpp"
 #include "quesail/query_service.hpp"
 #include "quesail/sql.hpp"
 #include "query_pane.hpp"
@@ -193,10 +194,15 @@ bool MetadataController::requestAssistantObjects(const quesail::ConnectionProfil
     return false;
   if (std::any_of(requests_.cbegin(), requests_.cend(), [&](const auto &pending) { return pending.key == context.key; }))
     return true;
+  if (authBlockedProfiles_.contains(profile.id))
+    return false;
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (profileRetryAt_.value(profile.id) > now)
+    return false;
   const auto entry = cache_.constFind(context.key);
   if (entry == cache_.cend())
     return request(context, false);
-  if (entry->retryAt > QDateTime::currentMSecsSinceEpoch() || (entry->snapshot && entry->snapshot->usable()))
+  if (entry->retryAt > now || (entry->snapshot && entry->snapshot->usable()))
     return false;
   if (!hasRequiredMetadataScope(profile, context.database, context.schema))
     return false;
@@ -241,6 +247,9 @@ void MetadataController::removeProfile(const QString &id) {
       editor->setMetadataSyncState({});
     }
   }
+  authBlockedProfiles_.remove(id);
+  profileRetryAt_.remove(id);
+  profileFailures_.remove(id);
   service_.removeMetadata(id);
 }
 
@@ -382,14 +391,24 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
   } else if (result.snapshot && result.snapshot->usable()) {
     entry.failures = 0;
     entry.retryAt = 0;
+    authBlockedProfiles_.remove(request.profileId);
+    profileFailures_.remove(request.profileId);
+    profileRetryAt_.remove(request.profileId);
     scheduleRefresh();
   } else {
     // Back off on errors, cancellations, or live refreshes that still yield
     // an unusable snapshot (e.g. no active default database scope) so
     // automatic refresh can never enter a tight retry loop.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
     entry.failures = std::min(5, entry.failures + 1);
-    entry.retryAt = QDateTime::currentMSecsSinceEpoch() +
-                    std::min(300, 15 * (1 << entry.failures)) * 1000LL;
+    entry.retryAt = now + std::min(300, 15 * (1 << entry.failures)) * 1000LL;
+    if (quesail::isAuthenticationFailureError(result.error)) {
+      authBlockedProfiles_.insert(request.profileId);
+    } else {
+      const int pf = std::min(5, profileFailures_.value(request.profileId) + 1);
+      profileFailures_.insert(request.profileId, pf);
+      profileRetryAt_.insert(request.profileId, now + std::min(300, 15 * (1 << pf)) * 1000LL);
+    }
   }
 
   if (result.snapshot)
@@ -398,6 +417,9 @@ void MetadataController::complete(const QString &requestId, const quesail::Metad
 }
 
 void MetadataController::invalidate(const QString &id, const QString &database) {
+  authBlockedProfiles_.remove(id);
+  profileRetryAt_.remove(id);
+  profileFailures_.remove(id);
   for (auto it = cache_.begin(); it != cache_.end(); ++it) {
     const auto &snapshot = it->snapshot;
     if (!snapshot || snapshot->profileId != id || snapshot->invalidated ||
@@ -690,6 +712,9 @@ void MetadataController::ensureRelatedSnapshots(
     }
   }
   const auto now = QDateTime::currentMSecsSinceEpoch();
+  if (authBlockedProfiles_.contains(context.profile->id) ||
+      profileRetryAt_.value(context.profile->id) > now)
+    return;
   for (const auto &scope : candidates) {
     const QString targetDb = scope.database.isEmpty() ? context.database : scope.database;
     const bool isSys = quesail::isSystemMetadataScope(context.profile->driver, targetDb, scope.schema);
@@ -728,9 +753,17 @@ void MetadataController::refreshCurrent() {
   }
   if (transactionOpen(context.profile->id, context.database, true))
     return;
+  if (authBlockedProfiles_.contains(context.profile->id)) {
+    for (auto *editor : context.editors)
+      editor->setMetadataSyncState(QStringLiteral("认证失败，已暂停后台刷新"));
+    return;
+  }
+  const qint64 now = QDateTime::currentMSecsSinceEpoch();
+  if (profileRetryAt_.value(context.profile->id) > now)
+    return;
   const auto entry = cache_.constFind(context.key);
   if (entry != cache_.cend()) {
-    if (entry->retryAt > QDateTime::currentMSecsSinceEpoch())
+    if (entry->retryAt > now)
       return;
     if (entry->snapshot && entry->snapshot->usable()) {
       updateEditorSnapshots(context);

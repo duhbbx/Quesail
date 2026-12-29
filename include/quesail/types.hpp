@@ -138,7 +138,11 @@ enum class RedisOperation {
     SlowLog, PubSubOpen, PubSubSubscribe, PubSubRead, PubSubPublish, Create, RemoveMember,
     FlushDatabase, FlushInstance, DatabaseProperties
 };
-enum class RedisEditKind { String, HashField, ListItem, SetMember, SortedMember, StreamEntry };
+enum class RedisEditKind {
+    String, HashField, ListItem, SetMember, SortedMember, StreamEntry,
+    TairString, TairHashField, TairZsetMember, TairDoc, TairGisField,
+    TairBloomItem, TairRoaringBit, TairCpcItem
+};
 struct RedisKeySnapshot {
     QByteArray key, dump;
     qint64 expiresAtMs = -1;
@@ -150,6 +154,8 @@ struct RedisOperationRequest {
     QVector<RedisKeySnapshot> entries;
     QByteArray field, value, score, pattern;
     qint64 number = 0;
+    qint64 fieldTtlSeconds = 0;
+    qint64 version = -1;
 };
 struct QueryExecutionOptions {
     QString sessionId;

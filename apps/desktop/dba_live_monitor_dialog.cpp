@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "dba_live_monitor_dialog.hpp"
 
+#include "quesail/db_monitor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "select.hpp"
@@ -987,6 +988,7 @@ void DbaLiveMonitorDialog::rebuildAlertTable() {
 
 void DbaLiveMonitorDialog::onStartMonitoring() {
     monitoring_ = true;
+    consecutiveErrors_ = 0;
     demoMode_ = !supportsDbaTelemetry(profile_.driver);
     pollTimer_->setInterval(selectedIntervalMs());
     pollTimer_->start();
@@ -1031,21 +1033,27 @@ void DbaLiveMonitorDialog::onSampleNow() {
     QThread *worker = QThread::create([self, profileCopy, countersCopy, cancel]() {
         DbaTelemetrySample sample;
         DbaTelemetryCounters nextCounters = countersCopy;
+        bool failed = false;
+        QString errorText;
         try {
             sample = sampleDbaTelemetry(profileCopy, nextCounters, cancel);
         } catch (const std::exception &e) {
+            failed = true;
+            errorText = QString::fromUtf8(e.what());
             sample.timestampMs = QDateTime::currentMSecsSinceEpoch();
-            sample.note = QString::fromUtf8(e.what());
+            sample.note = errorText;
         } catch (...) {
+            failed = true;
+            errorText = trText(QStringLiteral("后台采样出现未知异常"));
             sample.timestampMs = QDateTime::currentMSecsSinceEpoch();
-            sample.note = trText(QStringLiteral("后台采样出现未知异常"));
+            sample.note = errorText;
         }
 
         if (!self)
             return;
         QMetaObject::invokeMethod(
             self.data(),
-            [self, sample, nextCounters, cancel]() {
+            [self, sample, nextCounters, cancel, failed, errorText]() {
                 if (!self)
                     return;
                 if (self->activeCancel_ == cancel) {
@@ -1057,6 +1065,18 @@ void DbaLiveMonitorDialog::onSampleNow() {
                     return;
                 }
                 self->ingestSample(sample, false);
+                if (!failed) {
+                    self->consecutiveErrors_ = 0;
+                } else {
+                    ++self->consecutiveErrors_;
+                    if (self->monitoring_ &&
+                        shouldPauseMonitorAutoRefresh(true, errorText, self->consecutiveErrors_, 3)) {
+                        self->onPauseMonitoring();
+                        self->setStatusMessage(isAuthenticationFailureError(errorText)
+                            ? trText(QStringLiteral("认证失败，已自动暂停采样：%1")).arg(errorText)
+                            : trText(QStringLiteral("连续采样失败 3 次，已自动暂停采样：%1")).arg(errorText));
+                    }
+                }
             },
             Qt::QueuedConnection);
     });

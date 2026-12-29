@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "application_settings.hpp"
+#include "editor.hpp"
+#include "editor_bracket_pairs.hpp"
+#include "quesail/ui_theme.hpp"
+#include "theme_style.hpp"
+
+#include <QApplication>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPixmap>
+#include <QSignalSpy>
+#include <QTest>
+#include <QTextCursor>
+
+using namespace quesail;
+
+namespace {
+
+int countExtraSelectionColors(const SqlEditor &editor, const QColor &fg) {
+    int count = 0;
+    const auto sels = editor.extraSelections();
+    for (const auto &sel : sels) {
+        if (sel.format.foreground().color() == fg &&
+            sel.cursor.selectionEnd() - sel.cursor.selectionStart() == 1) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+int countExtraSelectionBg(const SqlEditor &editor, const QColor &bg) {
+    int count = 0;
+    const auto sels = editor.extraSelections();
+    for (const auto &sel : sels) {
+        if (sel.format.background().color() == bg &&
+            sel.cursor.selectionEnd() - sel.cursor.selectionStart() == 1) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+} // namespace
+
+class EditorBracketPairsTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void sqlSkipsStringsCommentsIdentifiersDollarQuotesAndHandlesUtf16() {
+        const QString sql = QStringLiteral(
+            "SELECT '中文(字符串' AS \"标识)符\", -- 注释(\n"
+            "       /* 块注释 ) */ $$美元(引用)$$,\n"
+            "       COALESCE(LOWER(TRIM(COALESCE(col, 'x'))), 'y') AS v\n"
+            "FROM t;\n");
+        const BracketAnalysis analysis =
+            analyzeEditorBrackets(sql, false, quesail::sql::Dialect::PostgreSQL, 4);
+        QVERIFY(!analysis.skipped);
+        // Only the 4 nested paren pairs inside COALESCE(...) should be tokenized: 8 tokens, 4 pairs.
+        QCOMPARE(int(analysis.tokens.size()), 8);
+        QCOMPARE(int(analysis.pairs.size()), 4);
+
+        const int firstOpen = sql.indexOf(QStringLiteral("COALESCE(LOWER")) + 8;
+        QCOMPARE(analysis.tokens[0].pos, firstOpen);
+        QVERIFY(analysis.tokens[0].isOpen);
+        QVERIFY(analysis.tokens[0].matched);
+        QCOMPARE(analysis.tokens[0].depth, 0);
+
+        // Innermost pair depth == 3
+        QCOMPARE(analysis.tokens[3].depth, 3);
+        QCOMPARE(analysis.tokens[4].depth, 3);
+        QCOMPARE(analysis.tokens[3].partnerIndex, 4);
+        QCOMPARE(analysis.tokens[4].partnerIndex, 3);
+
+        // Verify UTF-16 positions match actual QString '(' and ')'
+        for (const BracketToken &tok : analysis.tokens) {
+            QCOMPARE(sql.at(tok.pos), tok.ch);
+            QVERIFY(tok.matched);
+        }
+    }
+
+    void unmatchedBracketsFlaggedWithoutBreakingValidPairs() {
+        const QString sql1 = QStringLiteral("SELECT ((a + b)");
+        const BracketAnalysis a1 =
+            analyzeEditorBrackets(sql1, false, quesail::sql::Dialect::PostgreSQL, 4);
+        QCOMPARE(int(a1.tokens.size()), 3);
+        QVERIFY(!a1.tokens[0].matched);
+        QVERIFY(a1.tokens[1].matched);
+        QVERIFY(a1.tokens[2].matched);
+        QCOMPARE(a1.tokens[1].depth, 1);
+        QCOMPARE(a1.tokens[2].depth, 1);
+
+        const QString sql2 = QStringLiteral("SELECT (a + b])");
+        const BracketAnalysis a2 =
+            analyzeEditorBrackets(sql2, false, quesail::sql::Dialect::PostgreSQL, 4);
+        QCOMPARE(int(a2.tokens.size()), 3);
+        QVERIFY(a2.tokens[0].matched);
+        QVERIFY(!a2.tokens[1].matched);
+        QVERIFY(a2.tokens[2].matched);
+        QCOMPARE(a2.tokens[0].partnerIndex, 2);
+        QCOMPARE(a2.tokens[2].partnerIndex, 0);
+    }
+
+    void jsonSkipsEscapedStringsAndMatchesContainers() {
+        const QString json = QStringLiteral(
+            "{\n"
+            "  \"text\": \"\\\"{\\\" [not bracket] ]\",\n"
+            "  \"items\": [1, {\"k\": 2}]\n"
+            "}");
+        const BracketAnalysis analysis =
+            analyzeEditorBrackets(json, true, quesail::sql::Dialect::PostgreSQL, 2);
+        QCOMPARE(int(analysis.tokens.size()), 6);
+        QCOMPARE(int(analysis.pairs.size()), 3);
+        for (const BracketToken &tok : analysis.tokens) {
+            QVERIFY(tok.matched);
+            QCOMPARE(json.at(tok.pos), tok.ch);
+        }
+        // Outer { } spans lines 0..3
+        QCOMPARE(analysis.pairs[2].openLine, 0);
+        QCOMPARE(analysis.pairs[2].closeLine, 3);
+        QVERIFY(int(analysis.multilinePairIndices.size()) >= 1);
+    }
+
+    void caretLookupAndActiveEnclosingPair() {
+        const QString sql = QStringLiteral(
+            "SELECT (\n"
+            "    COALESCE(\n"
+            "        a,\n"
+            "        b\n"
+            "    )\n"
+            ")\n");
+        const BracketAnalysis analysis =
+            analyzeEditorBrackets(sql, false, quesail::sql::Dialect::PostgreSQL, 4);
+        const int outerOpen = sql.indexOf(QLatin1Char('('));
+        const int innerOpen = sql.indexOf(QLatin1Char('('), outerOpen + 1);
+        const int innerClose = sql.indexOf(QLatin1Char(')'));
+        const int posA = sql.indexOf(QLatin1Char('a'));
+
+        // Right before opener selects opener.
+        QCOMPARE(analysis.tokens[findBracketTokenAtCaret(analysis, outerOpen)].pos, outerOpen);
+        // Right after closer selects closer.
+        QCOMPARE(analysis.tokens[findBracketTokenAtCaret(analysis, innerClose + 1)].pos, innerClose);
+        // Inside inner pair selects inner multiline pair.
+        const int activeInner = findActiveEnclosingBracketPair(analysis, posA);
+        QVERIFY(activeInner >= 0);
+        QCOMPARE(analysis.pairs[activeInner].openPos, innerOpen);
+        QCOMPARE(analysis.pairs[activeInner].closePos, innerClose);
+        // Right after inner closer selects inner pair via caret token.
+        const int activeAfterClose = findActiveEnclosingBracketPair(analysis, innerClose + 1);
+        QCOMPARE(activeAfterClose, activeInner);
+        // Right after outer open selects outer pair.
+        const int activeOuter = findActiveEnclosingBracketPair(analysis, outerOpen + 1);
+        QVERIFY(activeOuter >= 0);
+        QCOMPARE(analysis.pairs[activeOuter].openPos, outerOpen);
+    }
+
+    void rainbowColorsAndFourThemeRendering() {
+        const QString themes[4] = {
+            QStringLiteral("light"),
+            QStringLiteral("dark"),
+            QStringLiteral("light-yellow"),
+            QStringLiteral("light-green")
+        };
+        const QString sql = QStringLiteral(
+            "SELECT (\n"
+            "    CASE\n"
+            "        WHEN COALESCE(LOWER(TRIM(col)), '') <> '' THEN 1\n"
+            "        ELSE 0\n"
+            "    END\n"
+            ") AS flag\n"
+            "FROM demo;\n");
+
+        for (int t = 0; t < 4; ++t) {
+            quesail::setCurrentThemeId(themes[t]);
+            const auto spec = quesail::activeThemeSpec();
+            for (int depth = 0; depth < 8; ++depth) {
+                const QColor c = rainbowBracketColor(depth, spec);
+                QVERIFY(c.isValid());
+            }
+            QCOMPARE(rainbowBracketColor(0, spec), rainbowBracketColor(6, spec));
+
+            for (const bool ro : {false, true}) {
+                SqlEditor editor;
+                editor.resize(640, 260);
+                editor.setReadOnly(ro);
+                editor.setPlainText(sql);
+                QTextCursor cur = editor.textCursor();
+                cur.setPosition(sql.indexOf(QLatin1Char('(')));
+                editor.setTextCursor(cur);
+                editor.show();
+                QApplication::processEvents();
+                QTest::qWait(40);
+
+                // Matching bracket pair background appears in both editable & read-only modes.
+                QVERIFY(countExtraSelectionBg(editor, QColor(spec.editor.pairBg)) >= 2);
+                // Rainbow bracket foreground colors appear.
+                QVERIFY(countExtraSelectionColors(editor, rainbowBracketColor(0, spec)) >= 2);
+
+                const QPixmap pm = editor.grab();
+                QVERIFY(!pm.isNull());
+            }
+        }
+    }
+
+    void toggleRainbowBracketsKeepsMatchingPairHighlight() {
+        quesail::setCurrentThemeId(QStringLiteral("dark"));
+        const auto spec = quesail::activeThemeSpec();
+        SqlEditor editor;
+        editor.resize(600, 220);
+        const QString sql = QStringLiteral("SELECT ((a + b))");
+        editor.setPlainText(sql);
+        QTextCursor cur = editor.textCursor();
+        cur.setPosition(sql.indexOf(QLatin1Char('(')));
+        editor.setTextCursor(cur);
+        editor.show();
+        QTest::qWait(40);
+
+        QVERIFY(countExtraSelectionColors(editor, rainbowBracketColor(1, spec)) >= 2);
+        QVERIFY(countExtraSelectionBg(editor, QColor(spec.editor.pairBg)) >= 2);
+
+        editor.setRainbowBracketsEnabled(false);
+        QTest::qWait(40);
+        // Depth-1 rainbow color should no longer be applied.
+        QCOMPARE(countExtraSelectionColors(editor, rainbowBracketColor(1, spec)), 0);
+        // Matching bracket highlight must remain active.
+        QVERIFY(countExtraSelectionBg(editor, QColor(spec.editor.pairBg)) >= 2);
+    }
+
+    void applicationSettingsJsonRoundTrip() {
+        ApplicationSettings src;
+        src.rainbowBrackets = false;
+        src.showBracketPairGuides = false;
+
+        const QByteArray bundle = exportSanitizedSettingsBundle(src);
+        const QJsonObject exported = QJsonDocument::fromJson(bundle).object();
+        QVERIFY(exported.contains(QStringLiteral("rainbowBrackets")));
+        QVERIFY(exported.contains(QStringLiteral("showBracketPairGuides")));
+        QCOMPARE(exported.value(QStringLiteral("rainbowBrackets")).toBool(true), false);
+        QCOMPARE(exported.value(QStringLiteral("showBracketPairGuides")).toBool(true), false);
+
+        ApplicationSettings dst;
+        QVERIFY(dst.rainbowBrackets);
+        QVERIFY(dst.showBracketPairGuides);
+        QString error;
+        QVERIFY(importSanitizedSettingsBundle(bundle, dst, &error));
+        QVERIFY(!dst.rainbowBrackets);
+        QVERIFY(!dst.showBracketPairGuides);
+    }
+};
+
+QTEST_MAIN(EditorBracketPairsTest)
+#include "editor_bracket_pairs_test.moc"

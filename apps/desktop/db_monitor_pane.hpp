@@ -82,6 +82,8 @@ private:
     bool refreshInFlight_ = false;
     bool terminateInFlight_ = false;
     bool externalBusy_ = false;
+    int consecutiveErrors_ = 0;
+    bool autoPausedByErrors_ = false;
 
     quesail::DbMonitorSnapshot currentSnapshot_;
     quesail::DatabaseKind activeDriver_ = quesail::DatabaseKind::Unknown;

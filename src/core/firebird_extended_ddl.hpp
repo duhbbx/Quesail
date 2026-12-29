@@ -13,5 +13,6 @@ bool populateFirebirdExtendedObjectDetails(Database &db,
                                            CatalogObjectDetails &details);
 
 QString decodeFirebirdTriggerEvent(int type);
+QString buildFirebirdSetStatisticsIndexSql(const QString &indexName);
 
 } // namespace quesail

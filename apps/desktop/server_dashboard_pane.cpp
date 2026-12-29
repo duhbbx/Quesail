@@ -940,7 +940,9 @@ void ServerDashboardPane::applySnapshot(const quesail::ServerDashboardSnapshot &
         if (quesail::shouldPauseMonitorAutoRefresh(true, snapshot.error, consecutiveErrors_, 3)) {
             autoPausedByErrors_ = true;
             refreshTimer_->stop();
-            msg = quesail::trText(QStringLiteral("连续采样失败 3 次，已自动暂停刷新：%1")).arg(snapshot.error);
+            msg = quesail::isAuthenticationFailureError(snapshot.error)
+                ? quesail::trText(QStringLiteral("认证失败，已自动暂停刷新以避免触发安全风控：%1")).arg(snapshot.error)
+                : quesail::trText(QStringLiteral("连续采样失败 3 次，已自动暂停刷新：%1")).arg(snapshot.error);
         }
         setWarningBanner(msg, true);
         return;

@@ -1,5 +1,6 @@
 #include "quesail/salesforce_commands.hpp"
 #include "http_services_apollo.hpp"
+#include "http_services_extended.hpp"
 #include "quesail/pubsub_commands.hpp"
 #include "quesail/sqs_commands.hpp"
 #include "quesail/service_bus_commands.hpp"
@@ -2965,19 +2966,17 @@ public:
 }
 
 const HttpServiceInfo *httpServiceInfo(DatabaseKind kind) {
-    const auto found = std::find_if(std::begin(services),std::end(services),[kind](const auto &service) {
-        return service.kind == kind;
-    });
+    if (const auto *ext = extendedHttpServiceInfo(kind)) return ext;
+    const auto found = std::find_if(std::begin(services),std::end(services),[kind](const auto &service) { return service.kind == kind; });
     return found != std::end(services) ? &*found : nullptr;
 }
-
-const QVector<HttpServiceInfo> &httpServiceInfos() { return services; }
-
-bool usesTimeSeriesHttpQuery(DatabaseKind kind) {
-    return kind == K::InfluxDb || kind == K::InfluxDb3 || kind == K::VictoriaMetrics;
+const QVector<HttpServiceInfo> &httpServiceInfos() {
+    static const QVector<HttpServiceInfo> merged = [] { QVector<HttpServiceInfo> out = services; out += extendedHttpServiceInfos(); return out; }();
+    return merged;
 }
-
+bool usesTimeSeriesHttpQuery(DatabaseKind kind) { return kind == K::InfluxDb || kind == K::InfluxDb3 || kind == K::VictoriaMetrics || usesExtendedTimeSeriesHttpQuery(kind); }
 void validateHttpService(const ConnectionProfile &profile) {
+    if (validateExtendedHttpService(profile)) return;
     const auto info = httpServiceInfo(profile.driver);
     if (!info) return;
     if (profile.host.isEmpty() || profile.port < 1 || profile.port > 65535)
@@ -3029,9 +3028,7 @@ void validateHttpService(const ConnectionProfile &profile) {
         fail("此 HTTPS 连接使用服务器名称及 CA 验证");
 }
 
-std::unique_ptr<Database> connectHttpService(const ConnectionProfile &profile) {
-    return std::make_unique<HttpServiceDatabase>(profile);
-}
+std::unique_ptr<Database> connectHttpService(const ConnectionProfile &profile) { if (auto ext = tryConnectExtendedHttpService(profile)) return ext; return std::make_unique<HttpServiceDatabase>(profile); }
 
 int detectInfluxDbMajorVersion(const QString &versionHeaderOrBanner) {
     const QString v = versionHeaderOrBanner.trimmed();

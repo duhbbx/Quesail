@@ -747,7 +747,7 @@ DatabaseSearchResult commands(const ConnectionProfile& profile,const QString& se
             for(const auto& row:query(*discovery,mongoCatalogCommand("listDatabases")).rows)
                 databases<<QJsonDocument::fromJson(row.value(0).toString().toUtf8()).object()["name"].toString();
         } catch(const std::exception& e) { warn(QString::fromUtf8(e.what())); }
-    } else if (profile.driver==DatabaseKind::Valkey) {
+    } else if (profile.driver==DatabaseKind::Valkey || profile.driver==DatabaseKind::AliyunTair) {
         const auto catalog=discovery->nativeCatalog({},cancel);
         if (!catalog.error.isEmpty()) warn(catalog.error);
         if (catalog.truncated) warn("Valkey 逻辑库目录达到读取上限。");

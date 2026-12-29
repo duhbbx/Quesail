@@ -15,7 +15,7 @@ class RedisFlushActionTest final : public QObject {
 
 private slots:
     void nodeActionsExposeFlushOnlyOnRedisNodes() {
-        for (const auto engine : {DatabaseKind::Redis, DatabaseKind::Valkey}) {
+        for (const auto engine : {DatabaseKind::Redis, DatabaseKind::Valkey, DatabaseKind::AliyunTair}) {
             const auto connActions = nodeActions(QStringLiteral("connection"), true, engine);
             QVERIFY(connActions.contains(NodeAction::FlushRedisAllDatabases));
             QVERIFY(!connActions.contains(NodeAction::FlushRedisDatabase));

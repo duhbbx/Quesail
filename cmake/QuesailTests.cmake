@@ -71,6 +71,7 @@ quesail_add_core_test(quesail-schema-payload-codec-tests quesail-schema-payload-
 quesail_add_core_test(quesail-local-wire-proxy-tests quesail-local-wire-proxy SOURCES tests/local_wire_proxy_test.cpp)
 quesail_add_core_test(quesail-local-kv-reader-tests quesail-local-kv-reader SOURCES tests/local_kv_reader_test.cpp)
 quesail_add_desktop_test(quesail-redis-flush-action-tests quesail-redis-flush-action SOURCES tests/redis_flush_action_test.cpp PCH)
+quesail_add_core_test(quesail-aliyun-tair-tests quesail-aliyun-tair SOURCES tests/aliyun_tair_test.cpp)
 quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
@@ -98,6 +99,9 @@ quesail_add_core_test(quesail-chart-federated-tests quesail-chart-federated
     SOURCES tests/chart_federated_test.cpp
     LIBS quesail_sql_frontend quesail_sql_lsp)
 quesail_add_core_test(quesail-pii-masking-tests quesail-pii-masking SOURCES tests/pii_masking_test.cpp)
+quesail_add_core_test(quesail-pii-compliance-scanner-tests quesail-pii-compliance-scanner SOURCES tests/pii_compliance_scanner_test.cpp)
+quesail_add_core_test(quesail-storage-waste-advisor-tests quesail-storage-waste-advisor SOURCES tests/storage_waste_advisor_test.cpp)
+quesail_add_core_test(quesail-referential-subset-tests quesail-referential-subset SOURCES tests/referential_subset_test.cpp)
 quesail_add_core_test(quesail-grid-analytics-tests quesail-grid-analytics SOURCES tests/grid_analytics_test.cpp)
 quesail_add_core_test(quesail-cell-smart-decode-tests quesail-cell-smart-decode SOURCES tests/cell_smart_decode_test.cpp)
 quesail_add_core_test(quesail-data-staging-sql-tests quesail-data-staging-sql SOURCES tests/data_staging_sql_test.cpp)
@@ -112,14 +116,23 @@ quesail_add_core_test(quesail-ops-script-routine-profiler-tests quesail-ops-scri
     LIBS SQLite::SQLite3
     TIMEOUT 60)
 quesail_add_core_test(quesail-cli-ci-commands-tests quesail-cli-ci-commands
-    SOURCES tests/cli_ci_commands_test.cpp apps/tools/cli_ci_commands.cpp
+    SOURCES tests/cli_ci_commands_test.cpp apps/tools/cli_ci_commands.cpp apps/tools/cli_governance_commands.cpp
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools"
     LIBS quesail_sql_lint
     TIMEOUT 60)
 quesail_add_core_test(quesail-repo-lineage-impact-tests quesail-repo-lineage-impact
-    SOURCES tests/repo_lineage_and_impact_test.cpp apps/tools/cli_ci_commands.cpp
+    SOURCES tests/repo_lineage_and_impact_test.cpp apps/tools/cli_ci_commands.cpp apps/tools/cli_governance_commands.cpp
     INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools"
     LIBS quesail_sql_lint
+    TIMEOUT 60)
+quesail_add_core_test(quesail-governance-cli-mcp-tests quesail-governance-cli-mcp
+    SOURCES tests/governance_cli_mcp_test.cpp apps/tools/cli_ci_commands.cpp apps/tools/cli_governance_commands.cpp
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools"
+    LIBS quesail_sql_lint
+    TIMEOUT 60)
+quesail_add_core_test(quesail-data-edit-coverage-tests quesail-data-edit-coverage
+    SOURCES tests/data_edit_coverage_test.cpp
+    INCLUDES src/core
     TIMEOUT 60)
 quesail_add_core_test(quesail-top20-live-regression-tests quesail-top20-live-regression
     SOURCES tests/top20_live_regression_test.cpp
@@ -146,6 +159,14 @@ quesail_add_core_test(quesail-packaging-manifest-tests quesail-packaging-manifes
 quesail_add_core_test(quesail-cloud-auth-tests quesail-cloud-auth SOURCES tests/cloud_auth_test.cpp)
 quesail_add_core_test(quesail-auto-updater-tests quesail-auto-updater SOURCES tests/auto_updater_test.cpp)
 quesail_add_core_test(quesail-olap-designer-tests quesail-olap-designer SOURCES tests/olap_designer_test.cpp)
+quesail_add_core_test(quesail-olap-designer-alter-tests quesail-olap-designer-alter SOURCES tests/olap_designer_alter_test.cpp)
+quesail_add_core_test(quesail-gaussdb-m-mode-tests quesail-gaussdb-m-mode SOURCES tests/gaussdb_m_mode_test.cpp)
+quesail_add_core_test(quesail-sqlite-ssh-fallback-tests quesail-sqlite-ssh-fallback SOURCES tests/sqlite_ssh_fallback_test.cpp INCLUDES src/core src/drivers)
+quesail_add_core_test(quesail-extended-live-regression-tests quesail-extended-live-regression
+    SOURCES tests/extended_live_regression_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    LABELS live-db
+    TIMEOUT 180)
 quesail_add_core_test(quesail-web-workbench-tests quesail-web-workbench
     SOURCES tests/web_workbench_test.cpp
     LIBS ${QUESAIL_QT}::Network)
@@ -672,6 +693,14 @@ quesail_add_desktop_test(quesail-editor-statement-gutter-tests quesail-editor-st
     SOURCES tests/editor_statement_gutter_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-editor-statement-frame-tests quesail-editor-statement-frame
+    SOURCES tests/editor_statement_frame_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-editor-bracket-pairs-tests quesail-editor-bracket-pairs
+    SOURCES tests/editor_bracket_pairs_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-editor-smart-indent-tests quesail-editor-smart-indent
     SOURCES tests/editor_smart_indent_test.cpp
     TIMEOUT 60)
@@ -787,8 +816,36 @@ quesail_add_desktop_test(quesail-object-storage-advanced-tests quesail-object-st
     LIBS ${QUESAIL_QT}::Network
     TIMEOUT 90)
 
+quesail_add_desktop_test(quesail-wave1-tests quesail-wave1
+    SOURCES tests/wave1_storage_datafiles_memcached_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-wave2-tests quesail-wave2
+    SOURCES tests/wave2_engines_observability_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-wave3-tests quesail-wave3
+    SOURCES tests/wave3_modern_docker_api_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-wave4-tests quesail-wave4
+    SOURCES tests/wave4_localkv_rdp_vnc_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-mq-workbench-tests quesail-mq-workbench
     SOURCES tests/mq_workbench_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-mq-deep-ops-tests quesail-mq-deep-ops
+    SOURCES tests/mq_deep_ops_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-editor-vim-zmodem-tests quesail-editor-vim-zmodem
+    SOURCES tests/editor_vim_and_zmodem_test.cpp
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-other-connect-deep-tests quesail-other-connect-deep
@@ -899,6 +956,10 @@ quesail_add_core_test(quesail-firebird-extended-objects-tests quesail-firebird-e
 
 quesail_add_desktop_test(quesail-column-hover-view-trace-tests quesail-column-hover-view-trace
     SOURCES tests/column_hover_view_trace_test.cpp
+    PCH)
+
+quesail_add_desktop_test(quesail-app-lock-tests quesail-app-lock
+    SOURCES tests/app_lock_test.cpp
     PCH)
 
 quesail_add_desktop_test(quesail-update-center-tests quesail-update-center

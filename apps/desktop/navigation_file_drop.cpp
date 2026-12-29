@@ -4,33 +4,79 @@
 
 #include "components.hpp"
 #include "import_wizard_dialog.hpp"
+#include "quesail/file_open_routing.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/sql_file_task.hpp"
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontDatabase>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMimeData>
+#include <QSet>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <algorithm>
 
 namespace quesail::ui {
 
-bool extractSupportedNavDropFiles(const QMimeData *mimeData, QStringList *outFiles) {
-    if (!mimeData || !mimeData->hasUrls())
-        return false;
+QStringList extractDroppedLocalFiles(const QMimeData *mimeData) {
+    if (!mimeData)
+        return {};
 
+    QStringList out;
+    QSet<QString> seen;
+    const auto appendIfRegularFile = [&](const QString &rawPath) {
+        const QString cleaned = rawPath.trimmed();
+        if (cleaned.isEmpty() || cleaned.contains(QChar::Null))
+            return;
+        const QFileInfo info(cleaned);
+        if (!info.exists() || !info.isFile())
+            return;
+        const QString normalized = QDir::cleanPath(info.absoluteFilePath());
+        if (!seen.contains(normalized)) {
+            seen.insert(normalized);
+            out.append(normalized);
+        }
+    };
+
+    if (mimeData->hasUrls()) {
+        const auto urls = mimeData->urls();
+        for (int i = 0; i < int(urls.size()); ++i) {
+            const QString resolved = quesail::resolveDroppedLocalFileUrl(urls.at(i));
+            if (!resolved.isEmpty())
+                appendIfRegularFile(resolved);
+        }
+    }
+
+    if (out.isEmpty() && mimeData->hasText()) {
+        const QStringList lines = mimeData->text().split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        for (int i = 0; i < int(lines.size()); ++i) {
+            const QString line = lines.at(i).trimmed();
+            if (line.isEmpty())
+                continue;
+            if (line.startsWith(QLatin1String("file://"), Qt::CaseInsensitive)) {
+                const QString resolved = quesail::resolveDroppedLocalFileUrl(QUrl(line));
+                if (!resolved.isEmpty())
+                    appendIfRegularFile(resolved);
+            } else if (QFileInfo(line).isAbsolute()) {
+                appendIfRegularFile(line);
+            }
+        }
+    }
+
+    return out;
+}
+
+bool extractSupportedNavDropFiles(const QMimeData *mimeData, QStringList *outFiles) {
+    const QStringList localFiles = extractDroppedLocalFiles(mimeData);
     QStringList supported;
-    const auto urls = mimeData->urls();
-    for (int i = 0; i < int(urls.size()); ++i) {
-        if (!urls.at(i).isLocalFile())
-            continue;
-        const QString path = urls.at(i).toLocalFile();
-        if (!QFileInfo(path).isFile())
-            continue;
+    for (int i = 0; i < int(localFiles.size()); ++i) {
+        const QString &path = localFiles.at(i);
         if (quesail::classifyNavDropFileKind(path) != quesail::NavDropFileKind::Unknown)
             supported.append(path);
     }
@@ -39,6 +85,42 @@ bool extractSupportedNavDropFiles(const QMimeData *mimeData, QStringList *outFil
         return false;
     if (outFiles)
         *outFiles = supported;
+    return true;
+}
+
+bool handleNavTreeFileDrop(
+    QWidget *parent,
+    const QVector<ConnectionProfile> &profiles,
+    const QString &profileId,
+    const CatalogNode &node,
+    const QStringList &files,
+    bool execute,
+    const std::function<void(const QString &, const CatalogNode &, const QStringList &)> &onRunSqlFiles,
+    const std::function<void(const ConnectionProfile &, const CatalogNode &, const QStringList &)> &onDuckDbDrop) {
+    if (profileId.isEmpty() || files.isEmpty())
+        return false;
+    const auto it = std::find_if(profiles.cbegin(), profiles.cend(),
+                                 [&](const ConnectionProfile &p) { return p.id == profileId; });
+    if (it == profiles.cend() || it->readOnly)
+        return false;
+
+    const ClassifiedNavDropFiles classified = quesail::classifyNavDroppedFiles(files);
+    if (!classified.sqlFiles.isEmpty() && classified.tabularFiles.isEmpty()) {
+        if (!quesail::supportsSqlFileTasks(it->driver) || !quesail::isRelationalDropTargetNodeKind(node.kind))
+            return false;
+        if (execute && onRunSqlFiles)
+            onRunSqlFiles(profileId, node, classified.sqlFiles);
+        return true;
+    }
+
+    if (!quesail::canAcceptNavFileDrop(it->driver, node, files))
+        return false;
+    if (execute) {
+        if (it->driver == DatabaseKind::DuckDb && onDuckDbDrop)
+            onDuckDbDrop(*it, node, files);
+        else
+            openRelationalDropFileDialog(parent, *it, node, files);
+    }
     return true;
 }
 

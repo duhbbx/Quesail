@@ -24,6 +24,16 @@ struct FuzzyMatchResult {
 
 QStringList parseHiddenTablePrefixes(const QString &raw);
 QString formatTableDisplayName(const QString &tableName, const QStringList &hiddenPrefixes);
+inline bool hasEdgeWhitespace(const QString &name) {
+    return !name.isEmpty() && (name.front().isSpace() || name.back().isSpace());
+}
+inline QString formatEdgeWhitespaceIdentifierLabel(const QString &name) {
+    if (!hasEdgeWhitespace(name))
+        return {};
+    QString escaped = name;
+    escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+    return QLatin1Char('"') + escaped + QLatin1Char('"');
+}
 QString formatCompactRowCount(qint64 count);
 std::optional<qint64> extractTableRowCount(const QVariantMap &tableProperties);
 QString defaultCloneTableName(const QString &tableName);

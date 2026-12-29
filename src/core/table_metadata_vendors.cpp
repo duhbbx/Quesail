@@ -130,7 +130,7 @@ void readFirebirdTableDetails(Database& db, TableDefinition& table, const Cancel
     const auto where = " WHERE c.RDB$RELATION_NAME=" + name;
     QHash<QString, int> positions;
     auto rows = read(db, "SELECT TRIM(TRAILING FROM c.RDB$CONSTRAINT_NAME), "
-        "TRIM(TRAILING FROM s.RDB$FIELD_NAME), COALESCE(i.RDB$INDEX_TYPE,0) "
+        "TRIM(TRAILING FROM s.RDB$FIELD_NAME), COALESCE(i.RDB$INDEX_TYPE,0), i.RDB$STATISTICS "
         "FROM RDB$RELATION_CONSTRAINTS c JOIN RDB$INDICES i ON i.RDB$INDEX_NAME=c.RDB$INDEX_NAME "
         "JOIN RDB$INDEX_SEGMENTS s ON s.RDB$INDEX_NAME=c.RDB$INDEX_NAME" + where +
         " AND c.RDB$CONSTRAINT_TYPE='UNIQUE' ORDER BY 1,s.RDB$FIELD_POSITION", cancel);
@@ -141,11 +141,13 @@ void readFirebirdTableDetails(Database& db, TableDefinition& table, const Cancel
         object.systemGenerated = isSystemGeneratedConstraintName(K::Firebird, name);
         object.columns << row[1].toString();
         addTerm(object, quoteIdentifier(row[1].toString(), K::Firebird));
+        if (!row[3].isNull()) object.indexStatistics = row[3].toDouble();
         if (row[2].toInt() != 0) object.protectedReason = "请通过 SQL 修改使用降序索引的唯一约束";
     }
     rows = read(db, "SELECT TRIM(TRAILING FROM c.RDB$CONSTRAINT_NAME), "
         "TRIM(TRAILING FROM local_key.RDB$FIELD_NAME), TRIM(TRAILING FROM target.RDB$RELATION_NAME), "
-        "TRIM(TRAILING FROM target_key.RDB$FIELD_NAME), TRIM(f.RDB$DELETE_RULE), TRIM(f.RDB$UPDATE_RULE) "
+        "TRIM(TRAILING FROM target_key.RDB$FIELD_NAME), TRIM(f.RDB$DELETE_RULE), TRIM(f.RDB$UPDATE_RULE), "
+        "TRIM(f.RDB$MATCH_OPTION) "
         "FROM RDB$RELATION_CONSTRAINTS c "
         "JOIN RDB$REF_CONSTRAINTS f ON f.RDB$CONSTRAINT_NAME=c.RDB$CONSTRAINT_NAME "
         "JOIN RDB$RELATION_CONSTRAINTS target ON target.RDB$CONSTRAINT_NAME=f.RDB$CONST_NAME_UQ "
@@ -162,6 +164,7 @@ void readFirebirdTableDetails(Database& db, TableDefinition& table, const Cancel
         object.referenceColumns << row[3].toString();
         object.onDelete = row[4].toString();
         object.onUpdate = row[5].toString();
+        object.matchOption = row[6].toString().trimmed();
     }
     rows = read(db, "SELECT TRIM(TRAILING FROM c.RDB$CONSTRAINT_NAME), t.RDB$TRIGGER_SOURCE "
         "FROM RDB$RELATION_CONSTRAINTS c LEFT JOIN RDB$CHECK_CONSTRAINTS x ON x.RDB$CONSTRAINT_NAME=c.RDB$CONSTRAINT_NAME "
@@ -180,7 +183,7 @@ void readFirebirdTableDetails(Database& db, TableDefinition& table, const Cancel
     const auto condition = firebirdAtLeast(db, 5) ? QString("i.RDB$CONDITION_SOURCE") : QString("NULL");
     rows = read(db, "SELECT TRIM(TRAILING FROM i.RDB$INDEX_NAME), COALESCE(i.RDB$UNIQUE_FLAG,0), "
         "COALESCE(i.RDB$INDEX_TYPE,0), COALESCE(i.RDB$INDEX_INACTIVE,0), "
-        "i.RDB$EXPRESSION_SOURCE, TRIM(TRAILING FROM s.RDB$FIELD_NAME), i.RDB$DESCRIPTION, " + condition +
+        "i.RDB$EXPRESSION_SOURCE, TRIM(TRAILING FROM s.RDB$FIELD_NAME), i.RDB$DESCRIPTION, " + condition + ", i.RDB$STATISTICS"
         " FROM RDB$INDICES i LEFT JOIN RDB$INDEX_SEGMENTS s ON s.RDB$INDEX_NAME=i.RDB$INDEX_NAME "
         "WHERE i.RDB$RELATION_NAME=" + name + " AND COALESCE(i.RDB$SYSTEM_FLAG,0)=0 "
         "AND NOT EXISTS(SELECT 1 FROM RDB$RELATION_CONSTRAINTS c WHERE c.RDB$INDEX_NAME=i.RDB$INDEX_NAME) "
@@ -194,6 +197,7 @@ void readFirebirdTableDetails(Database& db, TableDefinition& table, const Cancel
         object.enabled = row[3].toInt() == 0;
         object.comment = row[6].toString();
         object.predicate = row[7].toString().remove(wherePrefix).trimmed();
+        if (!row[8].isNull()) object.indexStatistics = row[8].toDouble();
         if (!row[4].toString().isEmpty()) {
             const auto source = row[4].toString().trimmed();
             object.sql = QString("CREATE ") + (object.unique ? "UNIQUE " : "") + object.method +

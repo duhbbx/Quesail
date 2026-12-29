@@ -222,6 +222,7 @@
     "展开 SQL": "Expand SQL",
     "展开对话区域": "Expand Conversation Area",
     "巡检远程系统、进程、Systemd、Docker 与磁盘网络": "Inspect remote systems, processes, Systemd, Docker, disk, and network",
+    "工作区已锁定，AI 请求已暂停。": "Workspace is locked; AI requests are paused.",
     "工具与覆盖范围": "Tools and Coverage",
     "工具能力": "Tool Capabilities",
     "工具需要在「工具能力」开启。能否执行还取决于目标库的生效权限和调用方式。": "Tools must be enabled in \"Tool Capabilities\". Whether execution succeeds also depends on the effective permissions of the target database and the invocation method.",

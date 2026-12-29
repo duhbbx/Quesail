@@ -310,20 +310,20 @@ QString buildFirebirdDomainsCatalogSql(bool includeSystemDomains) {
 
 QString buildFirebirdViewsCatalogSql(bool includeSystemViews) {
     QString sql = QStringLiteral(
-        "SELECT TRIM(RDB$RELATION_NAME) AS VIEW_NAME, "
+        "SELECT TRIM(TRAILING FROM RDB$RELATION_NAME) AS VIEW_NAME, "
         "RDB$VIEW_SOURCE, TRIM(RDB$OWNER_NAME) AS OWNER_NAME "
         "FROM RDB$RELATIONS "
         "WHERE RDB$VIEW_BLR IS NOT NULL ");
     if (!includeSystemViews)
         sql += QStringLiteral("AND COALESCE(RDB$SYSTEM_FLAG, 0) = 0 ");
-    sql += QStringLiteral("ORDER BY TRIM(RDB$RELATION_NAME)");
+    sql += QStringLiteral("ORDER BY TRIM(TRAILING FROM RDB$RELATION_NAME)");
     return sql;
 }
 
 QString buildFirebirdTriggersCatalogSql(bool includeSystemTriggers) {
     QString sql = QStringLiteral(
         "SELECT TRIM(RDB$TRIGGER_NAME) AS TRIGGER_NAME, "
-        "TRIM(RDB$RELATION_NAME) AS TABLE_NAME, "
+        "TRIM(TRAILING FROM RDB$RELATION_NAME) AS TABLE_NAME, "
         "RDB$TRIGGER_SEQUENCE, RDB$TRIGGER_TYPE, RDB$TRIGGER_INACTIVE "
         "FROM RDB$TRIGGERS ");
     if (!includeSystemTriggers)

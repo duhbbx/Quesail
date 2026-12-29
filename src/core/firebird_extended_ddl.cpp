@@ -188,7 +188,8 @@ bool populateFirebirdExtendedObjectDetails(Database &db,
                            "TRIM(TRAILING FROM base_co.RDB$COLLATION_NAME), "
                            "COALESCE(co.RDB$COLLATION_ATTRIBUTES, 0), "
                            "co.RDB$SPECIFIC_ATTRIBUTES, "
-                           "co.RDB$DESCRIPTION "
+                           "co.RDB$DESCRIPTION, "
+                           "COALESCE(co.RDB$SYSTEM_FLAG, 0) "
                            "FROM RDB$COLLATIONS co "
                            "LEFT JOIN RDB$CHARACTER_SETS cs ON cs.RDB$CHARACTER_SET_ID = co.RDB$CHARACTER_SET_ID "
                            "LEFT JOIN RDB$COLLATIONS base_co ON base_co.RDB$CHARACTER_SET_ID = co.RDB$CHARACTER_SET_ID "
@@ -208,7 +209,11 @@ bool populateFirebirdExtendedObjectDetails(Database &db,
             const int attrs = row.value(3).toInt();
             const QString specific = row.value(4).toString().trimmed();
             const QString comment = row.value(5).toString().trimmed();
+            const bool isSystem = row.value(6).toInt() != 0;
 
+            details.properties << QPair<QString, QString>{quesail::trText(QStringLiteral("来源")),
+                                                          isSystem ? quesail::trText(QStringLiteral("系统内置"))
+                                                                   : quesail::trText(QStringLiteral("用户自定义"))};
             if (!charset.isEmpty())
                 details.properties << QPair<QString, QString>{quesail::trText(QStringLiteral("字符集")), charset};
             if (!baseCollation.isEmpty())
@@ -231,8 +236,62 @@ bool populateFirebirdExtendedObjectDetails(Database &db,
             if (!specific.isEmpty())
                 ddl += QStringLiteral(" '%1'").arg(specific);
             ddl += QLatin1Char(';');
-            QStringList lines{ddl};
+            QStringList lines;
+            if (isSystem)
+                lines << quesail::trText(QStringLiteral("-- Firebird 内置排序规则（只读）"));
+            lines << ddl;
             appendCommentIfPresent(lines, QStringLiteral("COLLATION"), qName, comment);
+            details.sql = lines.join(QLatin1Char('\n'));
+            return true;
+        } catch (const std::exception &e) {
+            details.warning = QString::fromUtf8(e.what());
+            return false;
+        }
+    }
+
+    if (node.kind == QLatin1String("characterSet")) {
+        const QString sql =
+            QStringLiteral("SELECT TRIM(TRAILING FROM cs.RDB$CHARACTER_SET_NAME), "
+                           "cs.RDB$CHARACTER_SET_ID, "
+                           "TRIM(TRAILING FROM cs.RDB$DEFAULT_COLLATE_NAME), "
+                           "cs.RDB$BYTES_PER_CHARACTER, "
+                           "TRIM(TRAILING FROM CAST(SUBSTRING(cs.RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))), "
+                           "(SELECT COUNT(*) FROM RDB$COLLATIONS c WHERE c.RDB$CHARACTER_SET_ID = cs.RDB$CHARACTER_SET_ID) "
+                           "FROM RDB$CHARACTER_SETS cs "
+                           "WHERE TRIM(TRAILING FROM cs.RDB$CHARACTER_SET_NAME) = ") + nameLit;
+        try {
+            const auto res = runFbQuery(db, sql, cancel);
+            if (!res.error.isEmpty()) {
+                details.warning = res.error;
+                return false;
+            }
+            if (res.rows.isEmpty())
+                return false;
+            const auto &row = res.rows.front();
+            const QString charsetId = row.value(1).toString().trimmed();
+            const QString defaultCollation = row.value(2).toString().trimmed();
+            const QString bytesPerChar = row.value(3).toString().trimmed();
+            const QString comment = row.value(4).toString().trimmed();
+            const QString collationCount = row.value(5).toString().trimmed();
+
+            if (!charsetId.isEmpty())
+                details.properties << QPair<QString, QString>{quesail::trText(QStringLiteral("字符集编号")), charsetId};
+            if (!defaultCollation.isEmpty())
+                details.properties << QPair<QString, QString>{quesail::trText(QStringLiteral("默认排序规则")), defaultCollation};
+            if (!bytesPerChar.isEmpty())
+                details.properties << QPair<QString, QString>{quesail::trText(QStringLiteral("每字符最大字节数")), bytesPerChar};
+            if (!collationCount.isEmpty())
+                details.properties << QPair<QString, QString>{quesail::trText(QStringLiteral("排序规则数")), collationCount};
+            if (!comment.isEmpty())
+                details.properties << QPair<QString, QString>{quesail::trText(QStringLiteral("注释")), comment};
+
+            QStringList lines;
+            lines << quesail::trText(QStringLiteral("-- Firebird 内置字符集（只读）"));
+            if (!defaultCollation.isEmpty())
+                lines << quesail::trText(QStringLiteral("-- 默认排序规则：%1")).arg(defaultCollation);
+            if (!bytesPerChar.isEmpty())
+                lines << quesail::trText(QStringLiteral("-- 每字符最大字节数：%1")).arg(bytesPerChar);
+            lines << quesail::trText(QStringLiteral("-- 示例：CHARACTER SET %1")).arg(name);
             details.sql = lines.join(QLatin1Char('\n'));
             return true;
         } catch (const std::exception &e) {
@@ -268,6 +327,10 @@ QString decodeFirebirdTriggerEvent(int type) {
     addSlot((t >> 3) & 3);
     addSlot((t >> 5) & 3);
     return events.isEmpty() ? timing : (timing + QLatin1Char(' ') + events.join(QStringLiteral(" OR ")));
+}
+
+QString buildFirebirdSetStatisticsIndexSql(const QString &indexName) {
+    return QStringLiteral("SET STATISTICS INDEX %1").arg(fbQuote(indexName));
 }
 
 } // namespace quesail

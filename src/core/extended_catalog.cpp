@@ -445,7 +445,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         const QString listSql = buildDorisCatalogTablesSql(cat, dbName);
         if (!listSql.isEmpty()) {
             for (const auto &row : rows(listSql)) {
-                const QString tblName = row.value(0).toString().trimmed();
+                const QString tblName = row.value(0).toString();
                 if (tblName.isEmpty()) continue;
                 add("externalCatalogTable", tblName, cat, true);
                 result.nodes.last().database = dbName;
@@ -1117,7 +1117,7 @@ MetadataSnapshot collectExtendedMetadata(Database& db, const ConnectionProfile& 
     if (firebird && !searchOnly && out.columnsComplete && !cancel->load() && elapsed.elapsed() < 12000) {
         try {
             const auto keys = checked(db,
-                "SELECT TRIM(c.RDB$RELATION_NAME), TRIM(s.RDB$FIELD_NAME) "
+                "SELECT TRIM(TRAILING FROM c.RDB$RELATION_NAME), TRIM(TRAILING FROM s.RDB$FIELD_NAME) "
                 "FROM RDB$RELATION_CONSTRAINTS c JOIN RDB$INDEX_SEGMENTS s "
                 "ON s.RDB$INDEX_NAME=c.RDB$INDEX_NAME WHERE c.RDB$CONSTRAINT_TYPE='PRIMARY KEY' "
                 "ORDER BY c.RDB$RELATION_NAME, s.RDB$FIELD_POSITION", 50000, cancel);

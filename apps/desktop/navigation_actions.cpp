@@ -230,7 +230,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::NewSnippet: return Icon::NewQuery;
   case A::NewTable: return Icon::NewTable;
   case A::AlterTable: return Icon::EditTable;
-  case A::Refresh: return Icon::Refresh;
+  case A::Refresh: case A::RefreshIndexStatistics: return Icon::Refresh;
   case A::Preview: return Icon::Views;
   case A::FastOpen: return Icon::Tables;
   case A::ClearAllTables:
@@ -2283,9 +2283,9 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       added = nullptr;
       break;
     case A::RefreshMaterializedView:
-      added=menu.addAction("刷新物化视图数据",this,[this,id,node]{changeObject(id,node,quesail::CatalogObjectChange::RefreshMaterializedView);});
-      added->setObjectName("contextRefreshMaterializedView");
-      added->setEnabled(idle && sourceWritable);added=nullptr;break;
+      added=menu.addAction("刷新物化视图数据",this,[this,id,node]{changeObject(id,node,quesail::CatalogObjectChange::RefreshMaterializedView);}); added->setObjectName("contextRefreshMaterializedView"); added->setEnabled(idle && sourceWritable); added=nullptr; break;
+    case A::RefreshIndexStatistics:
+      added=menu.addAction("刷新索引统计信息",this,[this,id,node]{changeObject(id,node,quesail::CatalogObjectChange::RefreshIndexStatistics);}); added->setObjectName("contextRefreshIndexStatistics"); added->setEnabled(idle && sourceWritable); added=nullptr; break;
     case A::CompileObject: {
       const auto label=driver==quesail::DatabaseKind::SQLServer ? quesail::trText(QStringLiteral("下次运行时重新编译")) :
         driver==quesail::DatabaseKind::Db2 ? (kind=="packageBody" ? quesail::trText(QStringLiteral("重新编译包体")) :

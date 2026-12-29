@@ -1,5 +1,6 @@
 #include "quesail/redis_commands.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/tair_support.hpp"
 #include "quesail/types.hpp"
 #include <QHostAddress>
 #include <QJsonArray>
@@ -116,7 +117,7 @@ bool isRedisReadCommand(const QVector<QByteArray>& arguments) {
                                  subcommand == "IDLETIME" || subcommand == "REFCOUNT";
     if (verb == "XINFO") return subcommand == "STREAM" || subcommand == "GROUPS" ||
                                 subcommand == "CONSUMERS";
-    return false;
+    return isTairReadCommand(arguments);
 }
 
 bool supportsClusterLogicalDatabases(DatabaseKind kind,const QString& version) {
@@ -124,13 +125,15 @@ bool supportsClusterLogicalDatabases(DatabaseKind kind,const QString& version) {
 }
 
 QStringList redisCommandNames() {
-    return {"APPEND", "DBSIZE", "DECR", "DEL", "EXISTS", "EXPIRE", "GET", "GETDEL",
+    QStringList names{"APPEND", "DBSIZE", "DECR", "DEL", "EXISTS", "EXPIRE", "GET", "GETDEL",
             "HDEL", "HEXISTS", "HGET", "HGETALL", "HKEYS", "HLEN", "HSCAN", "HSET",
             "INCR", "INFO", "LINDEX", "LLEN", "LPOP", "LPUSH", "LRANGE", "MGET",
             "MSET", "PERSIST", "PING", "PTTL", "PUBLISH", "RENAME", "RPOP", "RPUSH", "SADD",
             "SCAN", "SCARD", "SELECT", "SET", "SISMEMBER", "SMEMBERS", "SLOWLOG", "SREM", "SSCAN", "STRLEN",
             "TTL", "TYPE", "UNLINK", "XADD", "XLEN", "XRANGE", "ZADD", "ZCARD", "ZRANGE",
             "ZREM", "ZSCAN", "ZSCORE"};
+    names.append(tairCommandNames());
+    return names;
 }
 
 QString quoteRedisArgument(const QByteArray& value) {

@@ -52,6 +52,10 @@
         "number",
         "comment"
       ],
+      "properties": {
+        "statementFrameBorder": { "type": "string" },
+        "statementFrameBg": { "type": "string" }
+      },
       "additionalProperties": { "type": "string" }
     }
   }

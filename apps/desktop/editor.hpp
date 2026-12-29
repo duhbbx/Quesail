@@ -17,9 +17,13 @@
 #include <optional>
 namespace quesail { struct ObjectIdentifierAtCursor; }
 namespace quesail::ui { class InlineFindBar; }
+namespace quesail::sql { enum class Dialect; }
 namespace quesail::sql::compiler { enum class RefactoringKind; }
 namespace quesail::sql::optimizer { class SqlQueryGraph; }
 struct ApplicationSettings;
+struct BracketAnalysis;
+struct ActiveStatementFrame;
+enum class StatementFrameStyle : int;
 class EditorStatementGutter;
 // Appearance follows the nearest settings scope, including windows and dialogs.
 QFont sqlTextFont(const QString &family = {}, int size = 12);
@@ -154,6 +158,16 @@ public:
     void refreshStatementGutterNow();
     void setIndentGuidesEnabled(bool enabled);
     bool indentGuidesEnabled() const { return indentGuidesEnabled_; }
+    void setStatementFrameEnabled(bool enabled);
+    bool statementFrameEnabled() const { return statementFrameEnabled_; }
+    void setStatementFrameStyle(StatementFrameStyle style);
+    StatementFrameStyle statementFrameStyle() const { return statementFrameStyle_; }
+    void setStatementFrameRiskHighlightEnabled(bool enabled);
+    bool statementFrameRiskHighlightEnabled() const { return statementFrameRiskHighlight_; }
+    void setRainbowBracketsEnabled(bool enabled);
+    bool rainbowBracketsEnabled() const { return rainbowBracketsEnabled_; }
+    void setBracketPairGuidesEnabled(bool enabled);
+    bool bracketPairGuidesEnabled() const { return bracketPairGuidesEnabled_; }
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
     void setDebugExecutionLine(int,const QString& error={});
     void setDebugAssistanceEnabled(bool enabled, bool splTrace = false, bool jdbcTrace = false){
@@ -341,9 +355,31 @@ private:
     friend class EditorStatementGutter;
     friend void paintEditorIndentGuides(const SqlEditor &, const QRect &);
     friend void onEditorIndentGuideCursorMoved(SqlEditor &);
+    friend const BracketAnalysis &ensureEditorBracketAnalysis(const SqlEditor &);
+    friend void appendEditorBracketPairSelections(const SqlEditor &, QList<QTextEdit::ExtraSelection> &);
+    friend void paintEditorBracketPairGuides(const SqlEditor &, const QRect &);
+    friend void onEditorBracketPairCursorMoved(SqlEditor &);
+    friend void onEditorBracketPairViewportScrolled(SqlEditor &);
+    friend const ActiveStatementFrame &ensureEditorStatementFrame(const SqlEditor &);
+    friend void paintEditorStatementFrame(const SqlEditor &, const QRect &);
+    friend void onEditorStatementFrameCursorMoved(SqlEditor &);
+    friend void onEditorStatementFrameDocumentChanged(SqlEditor &);
+    quesail::sql::Dialect bracketLexicalDialect() const;
     std::unique_ptr<EditorStatementGutter> statementGutter_;
     bool indentGuidesEnabled_ = true;
+    bool rainbowBracketsEnabled_ = true;
+    bool bracketPairGuidesEnabled_ = true;
+    bool statementFrameEnabled_ = true;
+    StatementFrameStyle statementFrameStyle_ = static_cast<StatementFrameStyle>(0);
+    bool statementFrameRiskHighlight_ = true;
+    mutable std::unique_ptr<ActiveStatementFrame> statementFrameCache_;
+    QPair<int, int> lastStatementFrameBlocks_{-1, -1};
+    int lastStatementFrameRisk_ = 0;
+    bool lastStatementFrameHadSelection_ = false;
     int lastIndentGuideBlock_ = -1;
+    mutable std::unique_ptr<BracketAnalysis> bracketCache_;
+    QPair<int, int> lastActiveBracketPair_{-1, -1};
+    int lastBracketScrollBlock_ = -1;
     bool debugGutter_=false,debugAssistance_=false,splTraceAssistance_=false,jdbcTraceAssistance_=false;
     int debugLine_=0;
     QString debugError_;

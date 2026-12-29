@@ -8,6 +8,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QUrl>
+
+#ifdef Q_OS_MACOS
+#include <CoreFoundation/CoreFoundation.h>
+#endif
 
 namespace quesail {
 namespace {
@@ -214,6 +219,37 @@ OpenFileRoute classifyOpenFilePath(const QString &filePath) {
     }
 
     return route;
+}
+
+QString resolveDroppedLocalFileUrl(const QUrl &url) {
+    if (!url.isLocalFile())
+        return {};
+    QString path = url.toLocalFile();
+#ifdef Q_OS_MACOS
+    if (path.startsWith(QLatin1String("/.file/id="))) {
+        const QString encoded = url.toString(QUrl::FullyEncoded);
+        CFStringRef cfUrlStr = encoded.toCFString();
+        if (cfUrlStr) {
+            CFURLRef refUrl = CFURLCreateWithString(kCFAllocatorDefault, cfUrlStr, nullptr);
+            CFRelease(cfUrlStr);
+            if (refUrl) {
+                CFURLRef filePathUrl = CFURLCreateFilePathURL(kCFAllocatorDefault, refUrl, nullptr);
+                CFRelease(refUrl);
+                if (filePathUrl) {
+                    CFStringRef cfPosix = CFURLCopyFileSystemPath(filePathUrl, kCFURLPOSIXPathStyle);
+                    CFRelease(filePathUrl);
+                    if (cfPosix) {
+                        const QString resolved = QString::fromCFString(cfPosix);
+                        CFRelease(cfPosix);
+                        if (!resolved.isEmpty())
+                            path = resolved;
+                    }
+                }
+            }
+        }
+    }
+#endif
+    return path.isEmpty() ? QString{} : QDir::cleanPath(path);
 }
 
 QString suggestFileDatabaseConnectionName(const QString &filePath,

@@ -222,6 +222,7 @@
     "展开 SQL": "Développer le SQL",
     "展开对话区域": "Développer la zone de conversation",
     "巡检远程系统、进程、Systemd、Docker 与磁盘网络": "Inspecter les systèmes distants, processus, Systemd, Docker, disques et réseau",
+    "工作区已锁定，AI 请求已暂停。": "L’espace de travail est verrouillé ; les requêtes IA sont suspendues.",
     "工具与覆盖范围": "Outils et couverture",
     "工具能力": "Capacités des outils",
     "工具需要在「工具能力」开启。能否执行还取决于目标库的生效权限和调用方式。": "Les outils doivent être activés dans « Capacités des outils ». Leur exécution dépend également des autorisations effectives de la base de données cible et de la méthode d'appel.",

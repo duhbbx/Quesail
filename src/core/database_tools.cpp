@@ -341,9 +341,8 @@ bool isSystemCatalogNode(DatabaseKind driver, const CatalogNode &node) {
     if (driver==K::PrestoSql && !node.object.isEmpty() && isPrestoSqlMaterializedStorage(node.object))
         return true;
     if (driver==K::Firebird) {
-        const auto name=(node.object.isEmpty() ? node.name : node.object).toUpper();
-        if (name.startsWith("RDB$") || name.startsWith("MON$") || name.startsWith("SEC$")) return true;
-    }
+        if (node.kind=="characterSet" || (node.kind=="collation" && node.key.startsWith(QLatin1String("system:")))) return true;
+        for (const auto &s : {node.object, node.name}) { const auto u = s.toUpper(); if (u.startsWith("RDB$") || u.startsWith("MON$") || u.startsWith("SEC$")) return true; } }
     if ((driver==K::Informix || driver==K::GBase8s) && node.tableProperties.value("informixSystemObject").toBool()) return true;
     if (driver==K::XuguDb && node.tableProperties.value("xuguSystemObject").toBool()) return true;
     if (isInterSystems(driver) && (node.database.compare("%SYS",Qt::CaseInsensitive)==0 ||

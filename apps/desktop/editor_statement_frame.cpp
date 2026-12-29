@@ -1,0 +1,759 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "editor_statement_frame.hpp"
+
+#include "editor.hpp"
+#include "theme_style.hpp"
+#include "quesail/database_sql.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/query_safety.hpp"
+#include "quesail/sql/statement_cursor.hpp"
+#include "quesail/ui_theme.hpp"
+
+#include <QFont>
+#include <QFontMetricsF>
+#include <QPainter>
+#include <QPainterPath>
+#include <QRect>
+#include <QRectF>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextLayout>
+#include <QVector>
+#include <QWidget>
+#include <algorithm>
+#include <exception>
+
+namespace {
+
+constexpr qreal kFrameLeftInset = 2.0;
+constexpr qreal kFrameRightInset = 4.0;
+constexpr qreal kFrameCompactPadRight = 14.0;
+constexpr qreal kFrameMinWidth = 84.0;
+constexpr qreal kFrameRadius = 4.0;
+constexpr qreal kAccentBarWidth = 2.5;
+
+QVector<int> buildUtf16Map(const QByteArray &utf8) {
+    QVector<int> map;
+    map.resize(utf8.size() + 1);
+    int utf16 = 0;
+    for (int i = 0; i < utf8.size(); ++i) {
+        const auto lead = static_cast<unsigned char>(utf8.at(i));
+        map[i] = utf16;
+        if ((lead & 0xc0) != 0x80)
+            utf16 += lead >= 0xf0 ? 2 : 1;
+    }
+    map[utf8.size()] = utf16;
+    return map;
+}
+
+int utf16AtByte(const QVector<int> &map, std::size_t bytePos) {
+    if (map.isEmpty())
+        return 0;
+    const int idx = int(std::min<std::size_t>(bytePos, std::size_t(map.size() - 1)));
+    return map.at(idx);
+}
+
+int countNewlinesInRange(const QString &text, int begin, int end) {
+    const int hi = qBound(0, end, int(text.size()));
+    const int lo = qBound(0, begin, hi);
+    int lines = 0;
+    for (int i = lo; i < hi; ++i) {
+        if (text.at(i) == QLatin1Char('\n'))
+            ++lines;
+    }
+    return lines;
+}
+
+quesail::sql::Dialect resolveEditorScriptDialect(const SqlEditor &editor) {
+    const auto kind = editor.databaseKind();
+    if (kind == quesail::DatabaseKind::Unknown)
+        return quesail::sql::Dialect::PostgreSQL;
+    return quesail::scriptDialect(kind, editor.serverVersions());
+}
+
+QColor pickValidColor(const QString &primary, const QString &fallback) {
+    QColor color(primary);
+    if (!color.isValid())
+        color = QColor(fallback);
+    return color;
+}
+
+struct FrameGeometry {
+    bool visible = false;
+    bool topClipped = false;
+    bool bottomClipped = false;
+    QRectF rect;
+    qreal firstLineRight = 0.0;
+    qreal firstLineTop = 0.0;
+    qreal firstLineBottom = 0.0;
+};
+
+void drawOpenOrClosedFrame(QPainter &painter,
+                           const QRectF &rect,
+                           qreal radius,
+                           bool topOpen,
+                           bool bottomOpen,
+                           const StatementFramePalette &pal) {
+    QPainterPath path;
+    const qreal l = rect.left();
+    const qreal t = rect.top();
+    const qreal r = rect.right();
+    const qreal b = rect.bottom();
+    const qreal rad = qMin(radius, qMin(rect.width(), rect.height()) * 0.5);
+
+    if (!topOpen && !bottomOpen) {
+        path.addRoundedRect(rect, rad, rad);
+        painter.fillPath(path, pal.fill);
+        QPen pen(pal.border, 1.0);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(path);
+    } else {
+        // Fill the clipped interior cleanly.
+        painter.fillRect(rect, pal.fill);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen(pal.border, 1.0));
+
+        QPainterPath borderPath;
+        if (topOpen && bottomOpen) {
+            borderPath.moveTo(l, t);
+            borderPath.lineTo(l, b);
+            borderPath.moveTo(r, t);
+            borderPath.lineTo(r, b);
+        } else if (topOpen) {
+            borderPath.moveTo(l, t);
+            borderPath.lineTo(l, b - rad);
+            borderPath.quadTo(l, b, l + rad, b);
+            borderPath.lineTo(r - rad, b);
+            borderPath.quadTo(r, b, r, b - rad);
+            borderPath.lineTo(r, t);
+        } else {
+            borderPath.moveTo(l, b);
+            borderPath.lineTo(l, t + rad);
+            borderPath.quadTo(l, t, l + rad, t);
+            borderPath.lineTo(r - rad, t);
+            borderPath.quadTo(r, t, r, t + rad);
+            borderPath.lineTo(r, b);
+        }
+        painter.drawPath(borderPath);
+    }
+
+    // Crisp left accent bar inside the frame.
+    const qreal barTop = topOpen ? t : (t + qMin<qreal>(rad * 0.45, 2.0));
+    const qreal barBottom = bottomOpen ? b : (b - qMin<qreal>(rad * 0.45, 2.0));
+    if (barBottom > barTop + 1.0) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(pal.accentBar);
+        painter.drawRoundedRect(QRectF(l + 0.5, barTop, kAccentBarWidth, barBottom - barTop),
+                                1.2, 1.2);
+    }
+}
+
+void drawRiskBadge(QPainter &painter,
+                   const QRectF &frameRect,
+                   qreal firstLineRight,
+                   qreal firstLineTop,
+                   qreal firstLineBottom,
+                   StatementFrameRisk risk,
+                   const StatementFramePalette &pal,
+                   const QFont &baseFont) {
+    if (risk == StatementFrameRisk::Normal)
+        return;
+    const QString label = risk == StatementFrameRisk::Danger
+                              ? quesail::trText(QStringLiteral("高危 SQL"))
+                              : quesail::trText(QStringLiteral("DDL 变更"));
+    QFont badgeFont = quesail::ui::adjustedFont(baseFont, -2.0, 8.0);
+    badgeFont.setBold(true);
+    const QFontMetricsF fm(badgeFont);
+    const qreal textW = fm.horizontalAdvance(label);
+    const qreal badgeW = textW + 10.0;
+    const qreal lineH = qMax(14.0, firstLineBottom - firstLineTop);
+    const qreal badgeH = qMin(16.0, qMax(12.0, lineH - 2.0));
+    const qreal badgeRight = frameRect.right() - 6.0;
+    const qreal badgeLeft = badgeRight - badgeW;
+    if (badgeLeft <= firstLineRight + 14.0)
+        return;
+    const qreal badgeTop = firstLineTop + (lineH - badgeH) * 0.5;
+    const QRectF badgeRect(badgeLeft, badgeTop, badgeW, badgeH);
+
+    painter.save();
+    painter.setPen(QPen(pal.border, 0.8));
+    painter.setBrush(pal.badgeBg);
+    painter.drawRoundedRect(badgeRect, 3.0, 3.0);
+    painter.setFont(badgeFont);
+    painter.setPen(pal.badgeFg);
+    painter.drawText(badgeRect, Qt::AlignCenter, label);
+    painter.restore();
+}
+
+} // namespace
+
+StatementFramePalette resolveStatementFramePalette(StatementFrameRisk risk,
+                                                   const quesail::ThemeSpec &spec) {
+    StatementFramePalette pal;
+    const auto &c = spec.colors;
+    const auto &ed = spec.editor;
+
+    if (risk == StatementFrameRisk::Danger) {
+        pal.border = pickValidColor(c.danger, ed.errorUnderline);
+        pal.border.setAlpha(spec.isDark ? 215 : 205);
+        pal.accentBar = pickValidColor(c.danger, ed.errorUnderline);
+        pal.fill = pickValidColor(ed.errorBg, c.bgSubtle);
+        pal.fill.setAlpha(spec.isDark ? 42 : 34);
+        pal.badgeBg = pickValidColor(ed.errorBg, c.bgSubtle);
+        pal.badgeFg = pickValidColor(ed.errorText, c.danger);
+        return pal;
+    }
+
+    if (risk == StatementFrameRisk::Warning) {
+        pal.border = pickValidColor(c.warning, ed.warningUnderline);
+        pal.border.setAlpha(spec.isDark ? 210 : 200);
+        pal.accentBar = pickValidColor(c.warning, ed.warningUnderline);
+        pal.fill = pickValidColor(ed.warningBg, c.bgSubtle);
+        pal.fill.setAlpha(spec.isDark ? 40 : 32);
+        pal.badgeBg = pickValidColor(ed.warningBg, c.bgSubtle);
+        pal.badgeFg = pickValidColor(ed.warningUnderline, c.warning);
+        return pal;
+    }
+
+    pal.border = pickValidColor(ed.statementFrameBorder, c.accentBorder);
+    pal.border.setAlpha(spec.isDark ? 195 : 185);
+    pal.accentBar = pickValidColor(c.accent, ed.statementFrameBorder);
+    pal.accentBar.setAlpha(spec.isDark ? 215 : 190);
+    pal.fill = pickValidColor(ed.statementFrameBg, c.accentSoft);
+    pal.fill.setAlpha(spec.isDark ? 28 : 22);
+    pal.badgeBg = pickValidColor(c.accentSoft, ed.statementFrameBg);
+    pal.badgeFg = pickValidColor(c.accentText, c.textPrimary);
+    return pal;
+}
+
+StatementFrameRisk classifyStatementFrameRisk(quesail::DatabaseKind kind,
+                                              quesail::sql::Dialect dialect,
+                                              const QString &statementSql,
+                                              QString *reasonOut) {
+    if (reasonOut)
+        reasonOut->clear();
+    if (statementSql.trimmed().isEmpty())
+        return StatementFrameRisk::Normal;
+    if (quesail::isCommandDatabase(kind) && !quesail::isRedisFamily(kind))
+        return StatementFrameRisk::Normal;
+
+    const quesail::DatabaseKind safetyKind =
+        kind == quesail::DatabaseKind::Unknown ? quesail::DatabaseKind::PostgreSQL : kind;
+    if (!quesail::mightNeedQuerySafety(safetyKind, statementSql))
+        return StatementFrameRisk::Normal;
+
+    quesail::QuerySafetyPolicy policy;
+    policy.enabled = true;
+    policy.confirm = true;
+    policy.warnings = true;
+    policy.ddlGuard = quesail::DdlGuardMode::Confirm;
+
+    QVector<quesail::QuerySafetyFinding> findings;
+    try {
+        findings = quesail::inspectQuerySafety(safetyKind, statementSql, policy, {}, dialect);
+    } catch (const std::exception &) {
+        return StatementFrameRisk::Normal;
+    }
+
+    StatementFrameRisk worst = StatementFrameRisk::Normal;
+    quesail::QueryRisk worstQueryRisk = quesail::QueryRisk::None;
+    for (const auto &finding : findings) {
+        StatementFrameRisk current = StatementFrameRisk::Normal;
+        switch (finding.risk) {
+        case quesail::QueryRisk::Destructive:
+        case quesail::QueryRisk::NoFilter:
+        case quesail::QueryRisk::AlwaysTrue:
+            current = StatementFrameRisk::Danger;
+            break;
+        case quesail::QueryRisk::DdlRestricted: {
+            const QString opUpper = finding.operation.trimmed().toUpper();
+            if (opUpper.startsWith(QStringLiteral("DROP")) ||
+                opUpper.startsWith(QStringLiteral("TRUNCATE"))) {
+                current = StatementFrameRisk::Danger;
+            } else {
+                current = StatementFrameRisk::Warning;
+            }
+            break;
+        }
+        case quesail::QueryRisk::Unverified:
+            current = StatementFrameRisk::Warning;
+            break;
+        case quesail::QueryRisk::None:
+            break;
+        }
+        if (int(current) > int(worst)) {
+            worst = current;
+            worstQueryRisk = finding.risk;
+        }
+    }
+    if (reasonOut && worst != StatementFrameRisk::Normal)
+        *reasonOut = quesail::queryRiskMessage(worstQueryRisk);
+    return worst;
+}
+
+ActiveStatementFrame resolveStatementFrame(const QString &source,
+                                           quesail::DatabaseKind kind,
+                                           quesail::sql::Dialect dialect,
+                                           int cursorUtf16,
+                                           bool evaluateRisk) {
+    ActiveStatementFrame frame;
+    if (source.isEmpty())
+        return frame;
+    if (quesail::isCommandDatabase(kind) && !quesail::isRedisFamily(kind))
+        return frame;
+
+    const QByteArray bytes = source.toUtf8();
+    if (bytes.isEmpty() || bytes.size() > kMaxStatementFrameBytes)
+        return frame;
+
+    const int clampedCursor = qBound(0, cursorUtf16, int(source.size()));
+    const QByteArray prefixBytes = source.left(clampedCursor).toUtf8();
+    const std::string_view view(bytes.constData(), std::size_t(bytes.size()));
+    const std::size_t cursorByte = std::size_t(prefixBytes.size());
+
+    quesail::sql::StatementTarget target;
+    try {
+        target = quesail::sql::statementAtOffset(
+            view, dialect, cursorByte,
+            {quesail::sql::ScriptLimits{}.bytes, quesail::sql::maxQueryStatements});
+    } catch (const std::exception &) {
+        return frame;
+    }
+
+    if (!target.span)
+        return frame;
+
+    const auto &span = *target.span;
+    if (span.begin >= span.end || span.end > view.size())
+        return frame;
+
+    const QVector<int> map = buildUtf16Map(bytes);
+    const int spanBegin = utf16AtByte(map, span.begin);
+    const int spanEnd = utf16AtByte(map, span.end);
+
+    int visBegin = spanBegin;
+    int visEnd = spanEnd;
+    while (visBegin < visEnd && source.at(visBegin).isSpace())
+        ++visBegin;
+    while (visEnd > visBegin && source.at(visEnd - 1).isSpace())
+        --visEnd;
+    if (visEnd <= visBegin)
+        return frame;
+
+    const int startLine = countNewlinesInRange(source, 0, visBegin);
+    const int endLine = startLine + countNewlinesInRange(source, visBegin, qMax(visBegin, visEnd - 1));
+    if (endLine - startLine > kMaxStatementFrameBlocks)
+        return frame;
+
+    frame.valid = true;
+    frame.dialectValue = int(dialect);
+    frame.databaseKindValue = int(kind);
+    frame.riskEvaluated = evaluateRisk;
+    frame.spanBeginUtf16 = spanBegin;
+    frame.spanEndUtf16 = spanEnd;
+    frame.visualBeginUtf16 = visBegin;
+    frame.visualEndUtf16 = visEnd;
+    frame.startBlock = startLine;
+    frame.endBlock = endLine;
+
+    if (evaluateRisk) {
+        const auto stmtDialect = quesail::sql::statementLexicalDialect(dialect, span);
+        const QString stmtText = source.mid(visBegin, visEnd - visBegin);
+        frame.risk = classifyStatementFrameRisk(kind, stmtDialect, stmtText, &frame.riskReason);
+    }
+    return frame;
+}
+
+void paintStatementFrameMockup(QPainter &painter,
+                               const QRectF &cardRect,
+                               StatementFrameStyle style,
+                               bool enabled,
+                               bool riskHighlight,
+                               bool selected,
+                               const quesail::ThemeSpec &spec) {
+    const auto &c = spec.colors;
+    const auto &ed = spec.editor;
+
+    painter.save();
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    // Card shell
+    QColor cardBg(selected ? c.accentSoft : c.bgSurface);
+    if (selected)
+        cardBg.setAlpha(spec.isDark ? 95 : 105);
+    const QColor cardBorder(selected ? c.accent : c.borderSubtle);
+    painter.setPen(QPen(cardBorder, selected ? 1.6 : 1.0));
+    painter.setBrush(cardBg);
+    painter.drawRoundedRect(cardRect.adjusted(0.8, 0.8, -0.8, -0.8), 8.0, 8.0);
+
+    // Inner miniature SQL editor surface
+    const QRectF editorRect = cardRect.adjusted(10.0, 10.0, -10.0, -52.0);
+    painter.setPen(QPen(QColor(c.borderSubtle), 0.9));
+    painter.setBrush(QColor(ed.background));
+    painter.drawRoundedRect(editorRect, 5.0, 5.0);
+
+    // Gutter strip
+    const qreal gutterW = 24.0;
+    const QRectF gutterRect(editorRect.left() + 0.5, editorRect.top() + 0.5,
+                            gutterW, editorRect.height() - 1.0);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(QColor(ed.gutterBg));
+    painter.drawRect(gutterRect);
+    painter.setPen(QPen(QColor(c.borderSubtle), 0.8));
+    painter.drawLine(QPointF(gutterRect.right(), editorRect.top() + 1.0),
+                     QPointF(gutterRect.right(), editorRect.bottom() - 1.0));
+
+    // Typography metrics for mock SQL code
+    QFont codeFont = sqlTextFont({}, 9);
+    const QFontMetricsF cfm(codeFont);
+    const qreal lineH = 15.5;
+    const qreal codeLeft = gutterRect.right() + 8.0;
+    const qreal contentTop = editorRect.top() + 8.0;
+    const qreal fullRight = editorRect.right() - 6.0;
+
+    auto lineY = [&](int idx) { return contentTop + idx * lineH; };
+    auto drawLineNum = [&](int idx) {
+        painter.setFont(codeFont);
+        painter.setPen(QColor(ed.gutterText));
+        painter.drawText(QRectF(editorRect.left() + 2.0, lineY(idx), gutterW - 5.0, lineH),
+                         Qt::AlignRight | Qt::AlignVCenter, QString::number(idx + 1));
+    };
+
+    struct Span {
+        QString text;
+        QColor color;
+    };
+    auto drawTokenLine = [&](int idx, const QVector<Span> &spans) -> qreal {
+        qreal x = codeLeft;
+        painter.setFont(codeFont);
+        for (const Span &s : spans) {
+            painter.setPen(s.color);
+            painter.drawText(QRectF(x, lineY(idx), 400.0, lineH),
+                             Qt::AlignLeft | Qt::AlignVCenter, s.text);
+            x += cfm.horizontalAdvance(s.text);
+        }
+        return x;
+    };
+
+    const QColor kwColor(ed.keyword);
+    const QColor fgColor(ed.foreground);
+    const QColor strColor(ed.stringLiteral);
+    const QColor opColor(ed.operatorSymbol);
+
+    const qreal l0Right = cfm.horizontalAdvance(QStringLiteral("SELECT id, name")) + codeLeft;
+    const qreal l1Right = cfm.horizontalAdvance(QStringLiteral("FROM orders")) + codeLeft;
+    const qreal l2Right = cfm.horizontalAdvance(QStringLiteral("WHERE status = 'paid';")) + codeLeft;
+    const qreal l4Right = cfm.horizontalAdvance(QStringLiteral("DELETE FROM orders;")) + codeLeft;
+    const qreal selectMaxRight = qMax(l0Right, qMax(l1Right, l2Right));
+
+    if (enabled) {
+        const StatementFramePalette normalPal =
+            resolveStatementFramePalette(StatementFrameRisk::Normal, spec);
+        const qreal selRight = style == StatementFrameStyle::Compact
+                                   ? qMin(fullRight, selectMaxRight + 10.0)
+                                   : fullRight;
+        const QRectF selRect(codeLeft - 4.0, lineY(0) - 1.5,
+                             qMax(40.0, selRight - (codeLeft - 4.0)), lineH * 3.0 + 3.0);
+        drawOpenOrClosedFrame(painter, selRect, 3.5, false, false, normalPal);
+
+        const StatementFrameRisk dmlRisk =
+            riskHighlight ? StatementFrameRisk::Danger : StatementFrameRisk::Normal;
+        const StatementFramePalette dmlPal = resolveStatementFramePalette(dmlRisk, spec);
+        const qreal dmlRight = style == StatementFrameStyle::Compact
+                                   ? qMin(fullRight, l4Right + 10.0)
+                                   : fullRight;
+        const QRectF dmlRect(codeLeft - 4.0, lineY(4) - 1.5,
+                             qMax(40.0, dmlRight - (codeLeft - 4.0)), lineH + 3.0);
+        drawOpenOrClosedFrame(painter, dmlRect, 3.5, false, false, dmlPal);
+        if (riskHighlight) {
+            drawRiskBadge(painter, dmlRect, l4Right, lineY(4), lineY(4) + lineH,
+                          StatementFrameRisk::Danger, dmlPal, codeFont);
+        }
+    }
+
+    // Draw mock SQL text above the frames
+    for (int i = 0; i < 5; ++i)
+        drawLineNum(i);
+    drawTokenLine(0, {{QStringLiteral("SELECT "), kwColor}, {QStringLiteral("id, name"), fgColor}});
+    drawTokenLine(1, {{QStringLiteral("FROM "), kwColor}, {QStringLiteral("orders"), fgColor}});
+    drawTokenLine(2, {{QStringLiteral("WHERE "), kwColor},
+                      {QStringLiteral("status "), fgColor},
+                      {QStringLiteral("= "), opColor},
+                      {QStringLiteral("'paid'"), strColor},
+                      {QStringLiteral(";"), opColor}});
+    drawTokenLine(4, {{QStringLiteral("DELETE FROM "), kwColor},
+                      {QStringLiteral("orders"), fgColor},
+                      {QStringLiteral(";"), opColor}});
+
+    // Dim preview if feature is globally disabled
+    if (!enabled) {
+        QColor veil(ed.background);
+        veil.setAlpha(spec.isDark ? 125 : 135);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(veil);
+        painter.drawRoundedRect(editorRect, 5.0, 5.0);
+    }
+
+    // Footer title, subtitle & selected checkmark
+    const QString title = style == StatementFrameStyle::FullWidth
+                              ? quesail::trText(QStringLiteral("整行等宽（DataGrip 风格）"))
+                              : quesail::trText(QStringLiteral("紧凑贴合（按语句宽度）"));
+    const QString subtitle = style == StatementFrameStyle::FullWidth
+                                 ? quesail::trText(QStringLiteral("边框贯穿编辑区全宽，多行 SQL 视觉规整"))
+                                 : quesail::trText(QStringLiteral("边框紧贴语句最长行，更聚焦当前内容"));
+
+    const qreal textLeft = cardRect.left() + 12.0;
+    const qreal textWidth = cardRect.width() - 40.0;
+    QFont titleFont = quesail::ui::adjustedFont(painter.font(), 0.0, 10.0);
+    titleFont.setBold(true);
+    painter.setFont(titleFont);
+    painter.setPen(QColor(selected ? c.accentText : c.textPrimary));
+    painter.drawText(QRectF(textLeft, cardRect.bottom() - 44.0, textWidth, 18.0),
+                     Qt::AlignLeft | Qt::AlignVCenter, title);
+
+    QFont subFont = quesail::ui::adjustedFont(painter.font(), -1.5, 8.5);
+    subFont.setBold(false);
+    painter.setFont(subFont);
+    painter.setPen(QColor(c.textSecondary));
+    painter.drawText(QRectF(textLeft, cardRect.bottom() - 25.0, textWidth + 16.0, 16.0),
+                     Qt::AlignLeft | Qt::AlignVCenter, subtitle);
+
+    // Radio indicator circle on bottom-right corner
+    const QPointF radioCenter(cardRect.right() - 20.0, cardRect.bottom() - 34.0);
+    painter.setPen(QPen(QColor(selected ? c.accent : c.border), 1.5));
+    painter.setBrush(selected ? QColor(c.accent) : Qt::NoBrush);
+    painter.drawEllipse(radioCenter, 7.0, 7.0);
+    if (selected) {
+        const QColor checkColor = spec.isDark ? QColor(ed.background) : QColor(c.bgSurface);
+        painter.setPen(QPen(checkColor, 1.8, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        QPainterPath check;
+        check.moveTo(radioCenter + QPointF(-3.0, 0.2));
+        check.lineTo(radioCenter + QPointF(-0.8, 2.5));
+        check.lineTo(radioCenter + QPointF(3.3, -2.3));
+        painter.drawPath(check);
+    }
+
+    painter.restore();
+}
+
+void SqlEditor::setStatementFrameEnabled(bool enabled) {
+    if (statementFrameEnabled_ == enabled)
+        return;
+    statementFrameEnabled_ = enabled;
+    statementFrameCache_.reset();
+    lastStatementFrameBlocks_ = {-1, -1};
+    lastStatementFrameRisk_ = 0;
+    lastStatementFrameHadSelection_ = false;
+    if (auto *vp = viewport())
+        vp->update();
+}
+
+void SqlEditor::setStatementFrameStyle(StatementFrameStyle style) {
+    if (statementFrameStyle_ == style)
+        return;
+    statementFrameStyle_ = style;
+    if (auto *vp = viewport())
+        vp->update();
+}
+
+void SqlEditor::setStatementFrameRiskHighlightEnabled(bool enabled) {
+    if (statementFrameRiskHighlight_ == enabled)
+        return;
+    statementFrameRiskHighlight_ = enabled;
+    statementFrameCache_.reset();
+    if (auto *vp = viewport())
+        vp->update();
+}
+
+const ActiveStatementFrame &ensureEditorStatementFrame(const SqlEditor &editor) {
+    if (!editor.statementFrameCache_)
+        editor.statementFrameCache_ = std::make_unique<ActiveStatementFrame>();
+    ActiveStatementFrame &cache = *editor.statementFrameCache_;
+
+    const QTextDocument *doc = editor.document();
+    if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext() ||
+        !doc || editor.textCursor().hasSelection()) {
+        cache = {};
+        return cache;
+    }
+
+    const int rev = doc->revision();
+    const quesail::DatabaseKind kind = editor.databaseKind();
+    const quesail::sql::Dialect dialect = resolveEditorScriptDialect(editor);
+    const int cursorPos = editor.textCursor().position();
+    const bool evalRisk = editor.statementFrameRiskHighlight_;
+
+    if (cache.revision == rev && cache.dialectValue == int(dialect) &&
+        cache.databaseKindValue == int(kind) && cache.riskEvaluated == evalRisk &&
+        cache.valid && cursorPos >= cache.spanBeginUtf16 && cursorPos <= cache.spanEndUtf16) {
+        return cache;
+    }
+
+    const QString source = editor.textSnapshot();
+    ActiveStatementFrame next = resolveStatementFrame(source, kind, dialect, cursorPos, evalRisk);
+    next.revision = rev;
+    if (next.valid) {
+        next.startBlock = doc->findBlock(next.visualBeginUtf16).blockNumber();
+        next.endBlock = doc->findBlock(qMax(next.visualBeginUtf16, next.visualEndUtf16 - 1)).blockNumber();
+    }
+    cache = std::move(next);
+    return cache;
+}
+
+void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
+    if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext() ||
+        !editor.document() || !editor.viewport() || clipRect.isEmpty() ||
+        editor.textCursor().hasSelection()) {
+        return;
+    }
+
+    const ActiveStatementFrame &frame = ensureEditorStatementFrame(editor);
+    if (!frame.valid)
+        return;
+
+    const QTextDocument *doc = editor.document();
+    const QWidget *vp = editor.viewport();
+    const QPointF offset = editor.contentOffset();
+    const qreal vpHeight = qreal(vp->height());
+    const qreal vpWidth = qreal(vp->width());
+    const qreal docMargin = doc->documentMargin();
+    const qreal clipTop = qreal(clipRect.top()) - 2.0;
+    const qreal clipBottom = qreal(clipRect.bottom()) + 2.0;
+
+    FrameGeometry geom;
+    bool foundAny = false;
+    qreal minTop = 0.0;
+    qreal maxBottom = 0.0;
+    qreal maxLineRight = 0.0;
+    int firstVisibleNum = -1;
+    int lastVisibleNum = -1;
+
+    QTextBlock block = editor.firstVisibleBlock();
+    for (; block.isValid(); block = editor.nextVisibleBlock(block)) {
+        const int num = block.blockNumber();
+        if (num > frame.endBlock)
+            break;
+        const QRectF bounds = editor.blockBoundingGeometry(block).translated(offset);
+        if (bounds.top() > vpHeight + 2.0)
+            break;
+        if (num < frame.startBlock || !block.isVisible())
+            continue;
+        if (bounds.bottom() < -2.0)
+            continue;
+
+        if (!foundAny) {
+            foundAny = true;
+            minTop = bounds.top();
+            firstVisibleNum = num;
+            geom.firstLineTop = bounds.top();
+            geom.firstLineBottom = bounds.bottom();
+        }
+        maxBottom = qMax(maxBottom, bounds.bottom());
+        lastVisibleNum = num;
+
+        if (const QTextLayout *layout = block.layout()) {
+            const int lineCount = layout->lineCount();
+            for (int i = 0; i < lineCount; ++i) {
+                const QTextLine line = layout->lineAt(i);
+                const qreal rightEdge = offset.x() + docMargin + line.naturalTextWidth();
+                maxLineRight = qMax(maxLineRight, rightEdge);
+                if (num == firstVisibleNum && i == 0) {
+                    geom.firstLineRight = rightEdge;
+                    geom.firstLineTop = bounds.top() + line.y();
+                    geom.firstLineBottom = geom.firstLineTop + line.height();
+                }
+            }
+        }
+    }
+
+    if (!foundAny)
+        return;
+
+    const QTextBlock startBlk = doc->findBlockByNumber(frame.startBlock);
+    const QTextBlock endBlk = doc->findBlockByNumber(frame.endBlock);
+    geom.topClipped = firstVisibleNum > frame.startBlock ||
+                      (startBlk.isValid() &&
+                       editor.blockBoundingGeometry(startBlk).translated(offset).top() < -1.0);
+    geom.bottomClipped = lastVisibleNum < frame.endBlock ||
+                         (endBlk.isValid() &&
+                          editor.blockBoundingGeometry(endBlk).translated(offset).bottom() > vpHeight + 1.0);
+
+    const qreal top = geom.topClipped ? -2.0 : qMax(0.0, minTop - 1.0);
+    const qreal bottom = geom.bottomClipped ? (vpHeight + 2.0) : qMin(vpHeight, maxBottom + 1.0);
+    if (bottom <= top || bottom < clipTop || top > clipBottom)
+        return;
+
+    const qreal maxRight = qMax(kFrameLeftInset + kFrameMinWidth, vpWidth - kFrameRightInset);
+    qreal right = maxRight;
+    if (editor.statementFrameStyle() == StatementFrameStyle::Compact) {
+        right = qBound(kFrameLeftInset + kFrameMinWidth,
+                       maxLineRight + kFrameCompactPadRight,
+                       maxRight);
+    }
+
+    geom.visible = true;
+    geom.rect = QRectF(kFrameLeftInset + 0.5,
+                       top + 0.5,
+                       qMax(12.0, right - kFrameLeftInset - 1.0),
+                       qMax(6.0, bottom - top - 1.0));
+
+    const quesail::ThemeSpec spec = quesail::activeThemeSpec();
+    const StatementFramePalette pal = resolveStatementFramePalette(frame.risk, spec);
+
+    QPainter painter(editor.viewport());
+    painter.setClipRect(clipRect);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    drawOpenOrClosedFrame(painter, geom.rect, kFrameRadius,
+                          geom.topClipped, geom.bottomClipped, pal);
+
+    if (editor.statementFrameRiskHighlight_ && frame.risk != StatementFrameRisk::Normal &&
+        !geom.topClipped) {
+        drawRiskBadge(painter, geom.rect, geom.firstLineRight, geom.firstLineTop,
+                      geom.firstLineBottom, frame.risk, pal, editor.font());
+    }
+}
+
+void onEditorStatementFrameCursorMoved(SqlEditor &editor) {
+    if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext())
+        return;
+    const bool hasSelection = editor.textCursor().hasSelection();
+    if (hasSelection) {
+        if (!editor.lastStatementFrameHadSelection_ || editor.lastStatementFrameBlocks_.first >= 0) {
+            editor.lastStatementFrameHadSelection_ = true;
+            editor.lastStatementFrameBlocks_ = {-1, -1};
+            editor.lastStatementFrameRisk_ = 0;
+            if (auto *vp = editor.viewport())
+                vp->update();
+        }
+        return;
+    }
+
+    const ActiveStatementFrame &frame = ensureEditorStatementFrame(editor);
+    const QPair<int, int> nextBlocks = frame.valid
+                                           ? QPair<int, int>{frame.startBlock, frame.endBlock}
+                                           : QPair<int, int>{-1, -1};
+    const int nextRisk = frame.valid ? int(frame.risk) : 0;
+    if (!editor.lastStatementFrameHadSelection_ &&
+        nextBlocks == editor.lastStatementFrameBlocks_ &&
+        nextRisk == editor.lastStatementFrameRisk_) {
+        return;
+    }
+    editor.lastStatementFrameHadSelection_ = false;
+    editor.lastStatementFrameBlocks_ = nextBlocks;
+    editor.lastStatementFrameRisk_ = nextRisk;
+    if (auto *vp = editor.viewport())
+        vp->update();
+}
+
+void onEditorStatementFrameDocumentChanged(SqlEditor &editor) {
+    editor.statementFrameCache_.reset();
+    editor.lastStatementFrameBlocks_ = {-1, -1};
+    editor.lastStatementFrameRisk_ = 0;
+    if (editor.statementFrameEnabled_ && !editor.largeDocument_) {
+        if (auto *vp = editor.viewport())
+            vp->update();
+    }
+}

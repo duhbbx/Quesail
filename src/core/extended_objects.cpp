@@ -54,7 +54,7 @@ constexpr std::array<ExtendedObjectSpec, 21> kSpecs{{
     {"doltTags", "doltTag", "标签", "标签", "parameter", false, false},
 }};
 
-constexpr std::array<ExtendedObjectSpec, 11> kExtraSpecs{{
+constexpr std::array<ExtendedObjectSpec, 12> kExtraSpecs{{
     {"doltRemotes", "doltRemote", "远程库", "远程库", "synonym", false, false},
     {"timescaleJobs", "timescaleJob", "策略与后台任务", "策略与后台任务", "events", false, false},
     {"dynamicTables", "dynamicTable", "动态表", "动态表", "materializedView", true, false},
@@ -62,6 +62,7 @@ constexpr std::array<ExtendedObjectSpec, 11> kExtraSpecs{{
     {"ttlJobs", "ttlJob", "定时任务 / TTL", "定时任务 / TTL", "events", false, false},
     {"crdbSchedules", "crdbSchedule", "定时任务", "定时任务", "events", false, false},
     {"exceptions", "exception", "异常", "异常", "trigger", false, false},
+    {"characterSets", "characterSet", "字符集", "字符集", "parameter", false, false},
     {"linkedServers", "linkedServer", "链接服务器", "链接服务器", "connectionGroup", false, false},
     {"dbLinks", "dbLink", "数据库链接", "数据库链接", "synonym", false, false},
     {"directories", "directory", "目录对象", "目录对象", "connectionGroup", false, false},
@@ -345,6 +346,7 @@ QVector<CatalogNode> extendedObjectFolders(const ConnectionProfile &profile, con
             appendFolder(out, parent, "domains", "域");
             appendFolder(out, parent, "exceptions", "异常");
             appendFolder(out, parent, "collations", "排序规则");
+            appendFolder(out, parent, "characterSets", "字符集");
         }
         if (d == K::SQLServer) {
             appendFolder(out, parent, "filegroups", "文件组");
@@ -590,12 +592,14 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
         if (d == K::Firebird) {
             return runListQuery(db, parent,
                 "SELECT TRIM(TRAILING FROM co.RDB$COLLATION_NAME), "
-                "COALESCE(TRIM(TRAILING FROM cs.RDB$CHARACTER_SET_NAME), ''), "
-                "TRIM(TRAILING FROM co.RDB$COLLATION_NAME) "
+                "COALESCE(TRIM(TRAILING FROM cs.RDB$CHARACTER_SET_NAME), '') || "
+                "CASE WHEN COALESCE(co.RDB$SYSTEM_FLAG, 0) <> 0 THEN ' · 内置' ELSE '' END, "
+                "CASE WHEN COALESCE(co.RDB$SYSTEM_FLAG, 0) <> 0 THEN 'system:' ELSE 'user:' END || "
+                "TRIM(TRAILING FROM co.RDB$COLLATION_NAME), "
+                "TRIM(TRAILING FROM CAST(SUBSTRING(co.RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))) "
                 "FROM RDB$COLLATIONS co "
                 "LEFT JOIN RDB$CHARACTER_SETS cs ON cs.RDB$CHARACTER_SET_ID = co.RDB$CHARACTER_SET_ID "
-                "WHERE COALESCE(co.RDB$SYSTEM_FLAG, 0) = 0 "
-                "ORDER BY 1",
+                "ORDER BY COALESCE(co.RDB$SYSTEM_FLAG, 0), 1",
                 "collation", cancel);
         }
         return runListQuery(db, parent,
@@ -745,6 +749,17 @@ std::optional<CatalogResult> loadExtendedObjectCatalog(Database &db, const Conne
             "exception", cancel);
     }
 
+    if (k == "characterSets" && d == K::Firebird) {
+        return runListQuery(db, parent,
+            "SELECT TRIM(TRAILING FROM RDB$CHARACTER_SET_NAME), "
+            "COALESCE(TRIM(TRAILING FROM RDB$DEFAULT_COLLATE_NAME), ''), "
+            "TRIM(TRAILING FROM RDB$CHARACTER_SET_NAME), "
+            "TRIM(TRAILING FROM CAST(SUBSTRING(RDB$DESCRIPTION FROM 1 FOR 2000) AS VARCHAR(2000))) "
+            "FROM RDB$CHARACTER_SETS "
+            "ORDER BY 1",
+            "characterSet", cancel);
+    }
+
     return std::nullopt;
 }
 
@@ -857,6 +872,10 @@ QString extendedObjectDefinitionSql(const ConnectionProfile &profile, const Cata
     if (k == "exception" && d == K::Firebird)
         return "SELECT TRIM(TRAILING FROM RDB$EXCEPTION_NAME) AS EXCEPTION_NAME, TRIM(TRAILING FROM RDB$MESSAGE) AS MESSAGE "
                "FROM RDB$EXCEPTIONS WHERE TRIM(TRAILING FROM RDB$EXCEPTION_NAME)=" + sqlLit(node.object, d);
+    if (k == "characterSet" && d == K::Firebird)
+        return "SELECT TRIM(TRAILING FROM RDB$CHARACTER_SET_NAME) AS CHARACTER_SET_NAME, RDB$CHARACTER_SET_ID, "
+               "TRIM(TRAILING FROM RDB$DEFAULT_COLLATE_NAME) AS DEFAULT_COLLATION, RDB$BYTES_PER_CHARACTER "
+               "FROM RDB$CHARACTER_SETS WHERE TRIM(TRAILING FROM RDB$CHARACTER_SET_NAME)=" + sqlLit(node.object, d);
     return {};
 }
 
@@ -1102,7 +1121,13 @@ QString extendedObjectDropSql(const ConnectionProfile &profile, const CatalogNod
     if (k == "publication") return "DROP PUBLICATION " + qName + suffix;
     if (k == "subscription") return "DROP SUBSCRIPTION " + qName + suffix;
     if (k == "eventTrigger") return "DROP EVENT TRIGGER " + qName + suffix;
-    if (k == "collation") return "DROP COLLATION " + (d == K::Firebird ? qName : qualified + suffix);
+    if (k == "collation") {
+        if (d == K::Firebird && node.key.startsWith(QLatin1String("system:")))
+            throw std::runtime_error("不能删除 Firebird 内置排序规则");
+        return "DROP COLLATION " + (d == K::Firebird ? qName : qualified + suffix);
+    }
+    if (k == "characterSet")
+        throw std::runtime_error("字符集为数据库内置只读对象，不支持删除");
     if (k == "rule") {
         const auto rel = node.tableProperties.value("table").toString().isEmpty()
             ? QString("target_table") : node.tableProperties.value("table").toString();

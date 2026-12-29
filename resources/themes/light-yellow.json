@@ -88,6 +88,8 @@
     "debugLineBg": "#fde68a",
     "foldBadgeBg": "#f2e2b6",
     "foldBadgeFg": "#854d0e",
-    "prefixColumn": "#78623d"
+    "prefixColumn": "#78623d",
+    "statementFrameBorder": "#cfa54e",
+    "statementFrameBg": "#f5e3b3"
   }
 }

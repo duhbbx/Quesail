@@ -1028,11 +1028,46 @@ QString buildCancelQuerySql(DatabaseKind kind, const QString &sessionId, bool qu
     return {};
 }
 
+bool isAuthenticationFailureError(const QString &error) {
+    const QString text = error.trimmed();
+    if (text.isEmpty())
+        return false;
+    static const QStringList kPatterns{
+        QStringLiteral("access denied"),
+        QStringLiteral("authentication failed"),
+        QStringLiteral("password authentication failed"),
+        QStringLiteral("login failed"),
+        QStringLiteral("invalid credentials"),
+        QStringLiteral("invalid username/password"),
+        QStringLiteral("account is locked"),
+        QStringLiteral("account locked"),
+        QStringLiteral("28p01"),
+        QStringLiteral("28000"),
+        QStringLiteral("ora-01017"),
+        QStringLiteral("ora-28000"),
+        QStringLiteral("ora-28001"),
+        QStringLiteral("18456"),
+        QStringLiteral("认证失败"),
+        QStringLiteral("身份验证失败"),
+        QStringLiteral("密码错误"),
+        QStringLiteral("账号已锁定"),
+        QStringLiteral("密码已过期"),
+    };
+    for (const QString &pattern : kPatterns) {
+        if (text.contains(pattern, Qt::CaseInsensitive))
+            return true;
+    }
+    static const QRegularExpression kMysqlAuthCode(QStringLiteral(R"(\b(?:1044|1045|1698|1820)\b)"));
+    return kMysqlAuthCode.match(text).hasMatch();
+}
+
 bool shouldPauseMonitorAutoRefresh(bool connectionOpen,
                                    const QString &lastError,
                                    int consecutiveErrors,
                                    int maxConsecutiveErrors) {
     if (!connectionOpen)
+        return true;
+    if (isAuthenticationFailureError(lastError))
         return true;
     const int errCap = std::max(1, maxConsecutiveErrors);
     if (consecutiveErrors >= errCap)

@@ -5,13 +5,18 @@
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "metadata_controller.hpp"
+#include "navigation_file_drop.hpp"
 #include "navigation_pane.hpp"
 #include "query_snippet_controller.hpp"
+#include "quesail/ui_theme.hpp"
 #include "result_grid.hpp"
 #include "task_center.hpp"
 #include "task_origin_snapshots.hpp"
 #include "quesail/sql_file_task.hpp"
 
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QFile>
 #include <QFileDialog>
@@ -19,6 +24,8 @@
 #include <QFontDatabase>
 #include <QHeaderView>
 #include <QLocale>
+#include <QPainter>
+#include <QPen>
 #include <QProgressBar>
 #include <QRegularExpression>
 #include <QSaveFile>
@@ -30,6 +37,7 @@
 
 #include <algorithm>
 #include <array>
+#include <functional>
 
 namespace {
 using namespace quesail;
@@ -206,7 +214,7 @@ public:
         setAcceptDrops(true);
         setDropIndicatorShown(true);
         setDragDropOverwriteMode(false);
-        setDragDropMode(QAbstractItemView::InternalMove);
+        setDragDropMode(QAbstractItemView::DragDrop);
         setDefaultDropAction(Qt::MoveAction);
         verticalHeader()->hide();
         verticalHeader()->setDefaultSectionSize(28);
@@ -217,10 +225,62 @@ public:
         setMinimumHeight(110);
     }
 
+    std::function<void(const QStringList&)> onExternalFilesDropped;
+
 protected:
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (event->source() != this) {
+            if (!quesail::ui::extractDroppedLocalFiles(event->mimeData()).isEmpty()) {
+                externalDropActive_ = true;
+                viewport()->update();
+                event->setDropAction(Qt::CopyAction);
+                event->accept();
+                return;
+            }
+            event->ignore();
+            return;
+        }
+        QTableWidget::dragEnterEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (event->source() != this) {
+            if (!quesail::ui::extractDroppedLocalFiles(event->mimeData()).isEmpty()) {
+                if (!externalDropActive_) {
+                    externalDropActive_ = true;
+                    viewport()->update();
+                }
+                event->setDropAction(Qt::CopyAction);
+                event->accept();
+                return;
+            }
+            event->ignore();
+            return;
+        }
+        QTableWidget::dragMoveEvent(event);
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent* event) override {
+        if (externalDropActive_) {
+            externalDropActive_ = false;
+            viewport()->update();
+        }
+        QTableWidget::dragLeaveEvent(event);
+    }
+
     void dropEvent(QDropEvent* event) override {
         if (event->source() != this) {
-            event->ignore();
+            externalDropActive_ = false;
+            viewport()->update();
+            const QStringList dropped = quesail::ui::extractDroppedLocalFiles(event->mimeData());
+            if (dropped.isEmpty()) {
+                event->ignore();
+                return;
+            }
+            if (onExternalFilesDropped)
+                onExternalFilesDropped(dropped);
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
             return;
         }
         auto* sel = selectionModel();
@@ -273,6 +333,61 @@ protected:
         for (int i = 0; i < moved.size(); ++i)
             sel->select(model()->index(destRow + i, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
         event->accept();
+    }
+
+    void paintEvent(QPaintEvent* event) override {
+        QTableWidget::paintEvent(event);
+        if (!externalDropActive_)
+            return;
+        QPainter painter(viewport());
+        QColor accent(quesail::activeThemeSpec().colors.accent);
+        painter.setPen(QPen(accent, 2));
+        accent.setAlpha(30);
+        painter.setBrush(accent);
+        painter.drawRect(viewport()->rect().adjusted(1, 1, -2, -2));
+    }
+
+private:
+    bool externalDropActive_ = false;
+};
+
+class SqlFileDropDialog final : public Dialog {
+public:
+    explicit SqlFileDropDialog(QWidget* parent = nullptr) : Dialog(parent) {
+        setAcceptDrops(true);
+    }
+
+    std::function<void(const QStringList&)> onExternalFilesDropped;
+
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override {
+        if (!quesail::ui::extractDroppedLocalFiles(event->mimeData()).isEmpty()) {
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+            return;
+        }
+        Dialog::dragEnterEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent* event) override {
+        if (!quesail::ui::extractDroppedLocalFiles(event->mimeData()).isEmpty()) {
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+            return;
+        }
+        Dialog::dragMoveEvent(event);
+    }
+
+    void dropEvent(QDropEvent* event) override {
+        const QStringList dropped = quesail::ui::extractDroppedLocalFiles(event->mimeData());
+        if (!dropped.isEmpty()) {
+            if (onExternalFilesDropped)
+                onExternalFilesDropped(dropped);
+            event->setDropAction(Qt::CopyAction);
+            event->accept();
+            return;
+        }
+        Dialog::dropEvent(event);
     }
 };
 
@@ -452,7 +567,7 @@ void MainWindow::runDatabaseSqlFile(const QString& id, const quesail::CatalogNod
 void MainWindow::runDatabaseSqlFileWithSnapshot(const QString& id, const quesail::CatalogNode& node, const void* rawSnapshot) {
     const auto* restoreSnapshot = static_cast<const quesail::ui::SqlFileTaskSnapshot*>(rawSnapshot);
     namespace appearance = quesail::ui::databaseActionForm;
-    auto* dialog = new Dialog(this);
+    auto* dialog = new SqlFileDropDialog(this);
     dialog->setObjectName("sqlFileTaskDialog");
     dialog->setProperty("databaseAction", true);
     dialog->setWindowTitle("执行 SQL 文件");
@@ -690,6 +805,13 @@ void MainWindow::runDatabaseSqlFileWithSnapshot(const QString& id, const quesail
         }
         fitFileColumns();
     };
+    const auto handleDroppedFiles = [dialog, appendFilePaths](const QStringList& dropped) {
+        appendFilePaths(dropped);
+        dialog->raise();
+        dialog->activateWindow();
+    };
+    dialog->onExternalFilesDropped = handleDroppedFiles;
+    files->onExternalFilesDropped = handleDroppedFiles;
     connect(browse, &QPushButton::clicked, dialog, [=] {
         auto* picker = new QFileDialog(dialog, "选择 SQL 文件", quesail::ui::defaultOpenDirectory(dialog));
         picker->setObjectName("sqlTaskFilePicker");
@@ -846,5 +968,7 @@ void MainWindow::runDatabaseSqlFileWithSnapshot(const QString& id, const quesail
         progress->show();
     });
     dialog->show();
+    dialog->raise();
+    dialog->activateWindow();
     browse->setFocus();
 }

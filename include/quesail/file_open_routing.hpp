@@ -7,6 +7,8 @@
 #include <QString>
 #include <QStringList>
 
+class QUrl;
+
 namespace quesail {
 
 enum class OpenFileAction {
@@ -27,6 +29,7 @@ struct OpenFileRoute {
 bool isQuesailErModelFile(const QString &filePath);
 DatabaseKind detectFileDatabaseKindForOpen(const QString &filePath);
 OpenFileRoute classifyOpenFilePath(const QString &filePath);
+QString resolveDroppedLocalFileUrl(const QUrl &url);
 QString suggestFileDatabaseConnectionName(const QString &filePath,
                                           const QStringList &existingNames);
 

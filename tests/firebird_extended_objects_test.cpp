@@ -136,8 +136,25 @@ void testOfflineContracts() {
     catch (const std::invalid_argument &) { badRejected = true; }
     FB_REQUIRE(badRejected);
 
-    // Verify Phase 5 offline contracts: collations, table designer ext, DB triggers, schema compare.
+    // Verify Phase 5 offline contracts: collations, character sets, table designer ext, DB triggers, schema compare.
     FB_REQUIRE(hasFolderKind(folders, QStringLiteral("collations")));
+    FB_REQUIRE(hasFolderKind(folders, QStringLiteral("characterSets")));
+    FB_REQUIRE(isExtendedObjectFolderKind(QStringLiteral("characterSets")));
+    FB_REQUIRE(isExtendedObjectKind(QStringLiteral("characterSet")));
+    FB_REQUIRE(extendedObjectTypeName(QStringLiteral("characterSet")) == QStringLiteral("字符集"));
+    CatalogNode csNode = dbNode;
+    csNode.kind = QStringLiteral("characterSet");
+    csNode.name = csNode.object = QStringLiteral("UTF8");
+    FB_REQUIRE(isSystemCatalogNode(DatabaseKind::Firebird, csNode));
+    const auto csActions = nodeActions(csNode, false, profile.driver);
+    FB_REQUIRE(csActions.contains(NodeAction::ObjectProperties));
+    FB_REQUIRE(!csActions.contains(NodeAction::NewSource));
+    FB_REQUIRE(!csActions.contains(NodeAction::DropSource));
+    bool csDropRejected = false;
+    try { (void)extendedObjectDropSql(profile, csNode, false); }
+    catch (const std::runtime_error &) { csDropRejected = true; }
+    FB_REQUIRE(csDropRejected);
+
     CatalogNode colFolder = dbNode;
     colFolder.kind = QStringLiteral("collations");
     const auto colTpl = extendedObjectCreateTemplate(profile, colFolder);
@@ -145,7 +162,37 @@ void testOfflineContracts() {
     CatalogNode colNode = dbNode;
     colNode.kind = QStringLiteral("collation");
     colNode.name = colNode.object = QStringLiteral("UNICODE_CI_AI");
+    colNode.key = QStringLiteral("user:UNICODE_CI_AI");
+    FB_REQUIRE(!isSystemCatalogNode(DatabaseKind::Firebird, colNode));
     FB_REQUIRE(extendedObjectDropSql(profile, colNode, false) == QStringLiteral("DROP COLLATION \"UNICODE_CI_AI\""));
+    CatalogNode sysColNode = colNode;
+    sysColNode.name = sysColNode.object = QStringLiteral("UTF8");
+    sysColNode.key = QStringLiteral("system:UTF8");
+    FB_REQUIRE(isSystemCatalogNode(DatabaseKind::Firebird, sysColNode));
+    FB_REQUIRE(!nodeActions(sysColNode, false, profile.driver).contains(NodeAction::DropSource));
+    bool sysColDropRejected = false;
+    try { (void)extendedObjectDropSql(profile, sysColNode, false); }
+    catch (const std::runtime_error &) { sysColDropRejected = true; }
+    FB_REQUIRE(sysColDropRejected);
+
+    // Verify Firebird index statistics action and read-only metadata equality exclusion.
+    CatalogNode userIdxNode = dbNode;
+    userIdxNode.kind = QStringLiteral("index");
+    userIdxNode.name = QStringLiteral("IDX_ORD_DT");
+    userIdxNode.object = QStringLiteral("T_ORD");
+    FB_REQUIRE(nodeActions(userIdxNode, false, profile.driver).contains(NodeAction::RefreshIndexStatistics));
+    FB_REQUIRE(catalogObjectChangeSql(profile, userIdxNode, CatalogObjectChange::RefreshIndexStatistics) ==
+               QStringLiteral("SET STATISTICS INDEX \"IDX_ORD_DT\""));
+    CatalogNode sysIdxNode = userIdxNode;
+    sysIdxNode.name = QStringLiteral("RDB$PRIMARY1");
+    FB_REQUIRE(!nodeActions(sysIdxNode, false, profile.driver).contains(NodeAction::RefreshIndexStatistics));
+    TableObject idxA;
+    idxA.kind = TableObjectKind::Index;
+    idxA.name = QStringLiteral("IDX_ORD_DT");
+    TableObject idxB = idxA;
+    idxB.indexStatistics = 0.025;
+    idxB.matchOption = QStringLiteral("FULL");
+    FB_REQUIRE(idxA == idxB);
 
     const auto stdTypes = firebirdStandardColumnTypes();
     FB_REQUIRE(stdTypes.contains(QStringLiteral("BLOB SUB_TYPE TEXT")));

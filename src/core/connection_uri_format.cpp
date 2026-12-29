@@ -386,8 +386,8 @@ QString formatConnectionUrl(const ConnectionProfile &rawProfile, bool includePas
         return injectCredentialsIntoUrl(stripped, profile.user, profile.password, includePassword);
     }
 
-    // Redis / Valkey (supports password-only URI auth)
-    if (k == DatabaseKind::Redis)
+    // Redis / Valkey / Aliyun Tair (supports password-only URI auth)
+    if (k == DatabaseKind::Redis || k == DatabaseKind::AliyunTair)
         return standardSchemeUrl(profile.tls ? QStringLiteral("rediss") : QStringLiteral("redis"),
                                  profile, includePassword, true, true);
     if (k == DatabaseKind::Valkey)

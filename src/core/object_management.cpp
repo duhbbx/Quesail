@@ -55,6 +55,7 @@
 #include "quesail/object_management.hpp"
 #include "table_child_batch_internal.hpp"
 #include "dameng_utils.hpp"
+#include "firebird_extended_ddl.hpp"
 #include "ignite3_objects.hpp"
 #include "ignite2_objects.hpp"
 #include "jdbc_catalog.hpp"
@@ -877,17 +878,17 @@ void describeTable(Database& db, const ConnectionProfile& profile, const Catalog
         add(fields, "唯一", quesail::trText(object->unique ? QStringLiteral("是") : QStringLiteral("否")));
         add(fields, "表空间", object->tablespace);
         if (object->constraint) add(fields, "类型", quesail::trText(QStringLiteral("唯一约束")));
+        if (profile.driver == K::Firebird) add(fields, "启用", quesail::trText(object->enabled ? QStringLiteral("是") : QStringLiteral("否")));
+        if (object->indexStatistics.has_value()) add(fields, "选择度", QString::number(*object->indexStatistics, 'g', 8));
     }
     if (object->kind == TableObjectKind::Trigger || object->kind == TableObjectKind::Check ||
         object->kind == TableObjectKind::ForeignKey)
         add(fields, "启用", quesail::trText(object->enabled ? QStringLiteral("是") : QStringLiteral("否")));
     if (object->kind == TableObjectKind::ForeignKey) {
         if (profile.driver==K::Cloudberry) add(fields,"约束执行",quesail::trText(QStringLiteral("仅作为目录声明")));
-        add(fields, "引用表", object->referenceSchema.isEmpty() ? object->referenceTable :
-            object->referenceSchema + "." + object->referenceTable);
+        add(fields, "引用表", object->referenceSchema.isEmpty() ? object->referenceTable : object->referenceSchema + "." + object->referenceTable);
         add(fields, "引用字段", formatIdentifierList(object->referenceColumns, profile.driver));
-        add(fields, "删除规则", object->onDelete);
-        add(fields, "更新规则", object->onUpdate);
+        add(fields, "删除规则", object->onDelete); add(fields, "更新规则", object->onUpdate); add(fields, "匹配方式", object->matchOption);
     }
     details.sql = object->sql;
     if (details.sql.isEmpty()) {
@@ -1251,6 +1252,7 @@ QString catalogObjectChangeSql(const ConnectionProfile& original, const CatalogN
     }
     if(node.kind=="view" && original.driver==K::ClickHouse && !node.detail.isEmpty() && node.detail!="View")fail("此对象不是普通视图，请使用专用 SQL 管理");
     if(change==Change::RefreshMaterializedView)return materializedViewRefreshSql(profile,node);
+    if(change==Change::RefreshIndexStatistics){if(original.driver!=K::Firebird||node.kind!="index"||isSystemCatalogNode(K::Firebird,node)||original.readOnly||original.http.enabled||node.name.trimmed().isEmpty()||node.name.contains(QChar(0)))fail("请选择可写连接中的 Firebird 用户索引。");return buildFirebirdSetStatisticsIndexSql(node.name);}
     const auto kind = profile.driver;
     const auto name = tableChild(node.kind) ? node.name : node.object;
     if (name.isEmpty() || name.contains(QChar(0))) fail("请选择有效的数据库对象");
@@ -3039,25 +3041,15 @@ CatalogObjectChangeResult changeCatalogObject(const ConnectionProfile& profile, 
             result.cancelled=removed.cancelled;
             return result;
         }
+        if (profile.driver==K::Firebird && node.kind=="index" && change==Change::RefreshIndexStatistics) { const auto sql=catalogObjectChangeSql(profile,node,change); auto target=profile; target.advanced.initialSql.clear(); auto db=connectDatabase(target); read(*db,sql,cancel); result.applied=true; return result; }
         if (profile.driver==K::Firebird && change==Change::Compile) {
             catalogObjectChangeSql(profile,node,change);
-            auto target=profile;
-            target.advanced.initialSql.clear();
-            auto db=connectDatabase(target);
-            if (isPackageMember(node) || isPackageObject(node.kind)) {
-                const auto package=isPackageMember(node) ? packageMemberBody(node) : node;
-                recompileFirebirdPackage(*db,target,package,cancel);
-                result.applied=true;
-                return result;
-            }
-            const auto before=readSourceDefinition(*db,target,node,cancel);
-            db.reset();
+            auto target=profile; target.advanced.initialSql.clear(); auto db=connectDatabase(target);
+            if (isPackageMember(node) || isPackageObject(node.kind)) { recompileFirebirdPackage(*db,target,isPackageMember(node)?packageMemberBody(node):node,cancel); result.applied=true; return result; }
+            const auto before=readSourceDefinition(*db,target,node,cancel); db.reset();
             const auto compiled=applySourceChanges(target,before,before.node,before.sql,false,cancel);
-            result.applied=compiled.applied;
-            result.cancelled=compiled.cancelled;
-            result.error=compiled.error;
-            result.diagnostics=QStringList{compiled.refreshError,compiled.warning}.join('\n').trimmed();
-            return result;
+            result.applied=compiled.applied; result.cancelled=compiled.cancelled; result.error=compiled.error;
+            result.diagnostics=QStringList{compiled.refreshError,compiled.warning}.join('\n').trimmed(); return result;
         }
         if (profile.driver == K::Db2 && change == Change::Compile) {
             catalogObjectChangeSql(profile,node,change);

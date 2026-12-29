@@ -421,6 +421,8 @@ private slots:
         ApplicationSettings settings;
         settings.editorIndentWidth = 4;
         settings.showIndentGuides = true;
+        settings.showBracketPairGuides = false;
+        settings.highlightCurrentStatement = false;
         editor.applyPreferences(settings);
         QVERIFY(editor.indentGuidesEnabled());
 

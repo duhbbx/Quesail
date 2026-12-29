@@ -11,7 +11,7 @@ class QIODevice;
 
 namespace quesail {
 enum class CatalogObjectChange {
-    Drop, DropCascade, Compile, Rename, EnableTrigger, DisableTrigger, RefreshMaterializedView,
+    Drop, DropCascade, Compile, Rename, EnableTrigger, DisableTrigger, RefreshMaterializedView, RefreshIndexStatistics,
     SetMaterializedViewOwner, SetMaterializedViewTablespace, SetMaterializedViewComment,
     SetMaterializedViewRefreshMethod, SetMaterializedViewRefreshMode, SetMaterializedViewRewrite,
     SetMaterializedViewLogging, SetMaterializedViewParallel, SetMaterializedViewNestedRefresh,

@@ -88,6 +88,7 @@ private:
     QVector<DbaTelemetrySample> samples_;
     QVector<DbaAlertEvent> alerts_;
     int demoTick_ = 0;
+    int consecutiveErrors_ = 0;
     bool monitoring_ = false;
     bool sampling_ = false;
     bool demoMode_ = false;

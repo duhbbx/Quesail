@@ -31,7 +31,11 @@ enum class ObjectStorageProvider {
     HuaweiObs,
     CloudflareR2,
     CustomS3,
-    WebDav
+    WebDav,
+    AzureBlob,
+    GoogleCloudStorage,
+    WebHdfs,
+    Ftp
 };
 
 struct ObjectStorageRegionPreset {

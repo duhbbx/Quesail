@@ -1,8 +1,10 @@
 #include "main_window_internal.hpp"
 #include "connection_dialog.hpp"
 #include "export_paths.hpp"
+#include "navigation_file_drop.hpp"
 #include "quesail/file_open_routing.hpp"
 #include "quesail/local_store.hpp"
+#include "task_origin_snapshots.hpp"
 
 #include <QDir>
 #include <QDragEnterEvent>
@@ -45,6 +47,18 @@ FileAnalyticsPane *MainWindow::openFileAnalyticsPane() {
 }
 
 void MainWindow::appendLocalFileOpenActions(QMenu &fileMenu) {
+    if (navigation_ && !navigation_->property("_sqlDropConnected").toBool()) {
+        navigation_->setProperty("_sqlDropConnected", true);
+        connect(navigation_, &NavigationPane::sqlFilesDropped, this,
+                [this](const QString &profileId, const quesail::CatalogNode &node, const QStringList &files) {
+                    quesail::ui::SqlFileTaskSnapshot snap;
+                    snap.profileId = profileId;
+                    snap.database = node.database;
+                    snap.schema = node.schema;
+                    snap.files = files;
+                    runDatabaseSqlFileWithSnapshot(profileId, node, &snap);
+                });
+    }
     using Icon = quesail::ui::QuickActionIcon;
     using quesail::ui::addIconAction;
     auto *openSql =
@@ -233,35 +247,22 @@ bool MainWindow::openExternalFiles(const QStringList &paths) {
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent *event) {
-    if (event->mimeData() && event->mimeData()->hasUrls()) {
-        const auto urls = event->mimeData()->urls();
-        const bool hasSupported = std::any_of(urls.cbegin(), urls.cend(), [](const QUrl &url) {
-            if (!url.isLocalFile())
-                return false;
-            const QString local = url.toLocalFile();
-            const QFileInfo info(local);
-            return info.exists() && info.isFile() &&
-                   quesail::classifyOpenFilePath(local).action != quesail::OpenFileAction::Unsupported;
-        });
-        if (hasSupported) {
-            event->acceptProposedAction();
-            return;
-        }
+    const QStringList localFiles = quesail::ui::extractDroppedLocalFiles(event->mimeData());
+    const bool hasSupported = std::any_of(localFiles.cbegin(), localFiles.cend(), [](const QString &local) {
+        return quesail::classifyOpenFilePath(local).action != quesail::OpenFileAction::Unsupported;
+    });
+    if (hasSupported) {
+        event->acceptProposedAction();
+        return;
     }
     QMainWindow::dragEnterEvent(event);
 }
 
 void MainWindow::dropEvent(QDropEvent *event) {
-    if (event->mimeData() && event->mimeData()->hasUrls()) {
-        QStringList localPaths;
-        for (const QUrl &url : event->mimeData()->urls()) {
-            if (url.isLocalFile())
-                localPaths.append(url.toLocalFile());
-        }
-        if (openExternalFiles(localPaths)) {
-            event->acceptProposedAction();
-            return;
-        }
+    const QStringList localPaths = quesail::ui::extractDroppedLocalFiles(event->mimeData());
+    if (!localPaths.isEmpty() && openExternalFiles(localPaths)) {
+        event->acceptProposedAction();
+        return;
     }
     QMainWindow::dropEvent(event);
 }

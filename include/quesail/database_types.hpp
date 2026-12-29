@@ -18,7 +18,15 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     Elasticsearch, Easysearch, Solr, HBase, Milvus, Pulsar, Consul, VictoriaMetrics, Nacos, InfluxDb, InfluxDb3,
     Turso, CloudflareD1, DynamoDb, Salesforce, Mqtt, Valkey, OpenSearch, Nats, Couchbase, Firestore, DocumentDb, ScyllaDb, CosmosDb, RavenDb, TimescaleDb, RisingWave, Materialize, Artemis, Sqs, ServiceBus, PubSub, Ssh, PolarDbX, Doltgres, IvorySql, MogDb, PolarDbXStandard, HsqlDb, Derby, SingleStore, Hologres,
     AliyunOss, TencentCos, AmazonS3, QiniuKodo, Telnet, SerialPort, TcpSocket, Kubernetes, Ldap, Apollo,
-    MinIo, RustFs, CephRgw, HuaweiObs, CloudflareR2, CustomS3, WebDav };
+    MinIo, RustFs, CephRgw, HuaweiObs, CloudflareR2, CustomS3, WebDav,
+    DataFiles, AzureBlob, GoogleCloudStorage, WebHdfs, Ftp, Memcached,
+    Athena, Synapse, FabricWarehouse, Druid, Pinot, SapAse, SapIq, TimesTen, Netezza,
+    CrateDb, MonetDb, Firebolt, MaxCompute, ByteHouse, DolphinDb,
+    Prometheus, GrafanaLoki, VictoriaLogs, FlinkSql, KsqlDb, IcebergRest,
+    SurrealDb, Pinecone, Typesense, ArangoDb, HugeGraph, HashiCorpVault,
+    Docker, HttpApi, WebSocket, Grpc,
+    RocksDb, LevelDb, BoltDb, BadgerDb, Lmdb,
+    Rdp, Vnc, AliyunTair };
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
@@ -31,16 +39,30 @@ constexpr bool isObjectStorage(DatabaseKind kind) {
            kind == DatabaseKind::MinIo || kind == DatabaseKind::RustFs ||
            kind == DatabaseKind::CephRgw || kind == DatabaseKind::HuaweiObs ||
            kind == DatabaseKind::CloudflareR2 || kind == DatabaseKind::CustomS3 ||
-           kind == DatabaseKind::WebDav;
+           kind == DatabaseKind::WebDav || kind == DatabaseKind::AzureBlob ||
+           kind == DatabaseKind::GoogleCloudStorage || kind == DatabaseKind::WebHdfs ||
+           kind == DatabaseKind::Ftp;
 }
 constexpr bool isCommProtocol(DatabaseKind kind) {
     return kind == DatabaseKind::Telnet || kind == DatabaseKind::SerialPort || kind == DatabaseKind::TcpSocket;
 }
+constexpr bool isApiDebugProtocol(DatabaseKind kind) {
+    return kind == DatabaseKind::HttpApi || kind == DatabaseKind::WebSocket || kind == DatabaseKind::Grpc;
+}
+constexpr bool isRemoteDesktop(DatabaseKind kind) {
+    return kind == DatabaseKind::Rdp || kind == DatabaseKind::Vnc;
+}
+constexpr bool isLocalKvDatabase(DatabaseKind kind) {
+    return kind == DatabaseKind::RocksDb || kind == DatabaseKind::LevelDb ||
+           kind == DatabaseKind::BoltDb || kind == DatabaseKind::BadgerDb ||
+           kind == DatabaseKind::Lmdb;
+}
 constexpr bool isInfraService(DatabaseKind kind) {
-    return kind == DatabaseKind::Kubernetes || kind == DatabaseKind::Ldap;
+    return kind == DatabaseKind::Kubernetes || kind == DatabaseKind::Ldap || kind == DatabaseKind::Docker;
 }
 constexpr bool isNonDatabaseConnection(DatabaseKind kind) {
-    return kind == DatabaseKind::Ssh || isObjectStorage(kind) || isCommProtocol(kind) || isInfraService(kind);
+    return kind == DatabaseKind::Ssh || isObjectStorage(kind) || isCommProtocol(kind) ||
+           isInfraService(kind) || isApiDebugProtocol(kind) || isRemoteDesktop(kind);
 }
 constexpr bool usesStandardMySqlDialect(DatabaseKind kind) {
     return kind == DatabaseKind::MySQL || kind == DatabaseKind::CustomMySql;
@@ -59,13 +81,14 @@ constexpr bool isDistributedPostgres(DatabaseKind kind) {
     return kind == DatabaseKind::CockroachDb || kind == DatabaseKind::YugabyteDb;
 }
 constexpr bool isFileDatabase(DatabaseKind kind) {
-    return kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb || kind == DatabaseKind::Access;
+    return kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb || kind == DatabaseKind::Access ||
+           kind == DatabaseKind::DataFiles || isLocalKvDatabase(kind);
 }
 constexpr bool isEtcd(DatabaseKind kind) {
     return kind == DatabaseKind::Etcd || kind == DatabaseKind::EtcdV2;
 }
 constexpr bool isGraphDatabase(DatabaseKind kind) {
-    return kind == DatabaseKind::Neo4j || kind == DatabaseKind::NebulaGraph;
+    return kind == DatabaseKind::Neo4j || kind == DatabaseKind::NebulaGraph || kind == DatabaseKind::HugeGraph;
 }
 constexpr bool isSearchService(DatabaseKind kind) {
     return kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Easysearch || kind == DatabaseKind::OpenSearch;
@@ -83,10 +106,14 @@ constexpr bool isHttpMetadataService(DatabaseKind kind) {
         kind == DatabaseKind::Consul || kind == DatabaseKind::VictoriaMetrics || kind == DatabaseKind::Nacos ||
         kind == DatabaseKind::InfluxDb || kind == DatabaseKind::InfluxDb3 || kind == DatabaseKind::Turso ||
         kind == DatabaseKind::CloudflareD1 || kind == DatabaseKind::DynamoDb || kind == DatabaseKind::Salesforce ||
-        kind == DatabaseKind::Apollo;
+        kind == DatabaseKind::Apollo || kind == DatabaseKind::Prometheus || kind == DatabaseKind::GrafanaLoki ||
+        kind == DatabaseKind::VictoriaLogs || kind == DatabaseKind::FlinkSql || kind == DatabaseKind::KsqlDb ||
+        kind == DatabaseKind::IcebergRest || kind == DatabaseKind::SurrealDb || kind == DatabaseKind::Pinecone ||
+        kind == DatabaseKind::Typesense || kind == DatabaseKind::ArangoDb || kind == DatabaseKind::HugeGraph ||
+        kind == DatabaseKind::HashiCorpVault;
 }
 constexpr bool isRedisFamily(DatabaseKind kind) {
-    return kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey;
+    return kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey || kind == DatabaseKind::AliyunTair;
 }
 constexpr bool isMongoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::MongoDb || kind == DatabaseKind::DocumentDb;
@@ -99,7 +126,7 @@ constexpr bool usesRemoteSqliteDialect(DatabaseKind kind) {
 }
 constexpr bool isCommandDatabase(DatabaseKind kind) {
     return isRedisFamily(kind) || isMongoFamily(kind) || kind == DatabaseKind::RabbitMq || kind == DatabaseKind::Kafka || kind == DatabaseKind::Nats ||
-        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || (isHttpMetadataService(kind) && !usesRemoteSqliteDialect(kind)) || kind == DatabaseKind::Mqtt;
+        kind == DatabaseKind::ZooKeeper || kind == DatabaseKind::RocketMq || isGraphDatabase(kind) || isEtcd(kind) || (isHttpMetadataService(kind) && !usesRemoteSqliteDialect(kind)) || kind == DatabaseKind::Mqtt || kind == DatabaseKind::Memcached || isLocalKvDatabase(kind);
 }
 constexpr bool usesExtendedCatalog(DatabaseKind kind) {
     return isAnalyticalMySql(kind) || isDistributedPostgres(kind) ||
@@ -229,6 +256,19 @@ constexpr bool isManualJdbc(DatabaseKind kind) {
     case DatabaseKind::XuguDb:
     case DatabaseKind::Inceptor:
     case DatabaseKind::ArgoDb:
+    case DatabaseKind::Athena:
+    case DatabaseKind::Synapse:
+    case DatabaseKind::FabricWarehouse:
+    case DatabaseKind::Druid:
+    case DatabaseKind::Pinot:
+    case DatabaseKind::SapAse:
+    case DatabaseKind::SapIq:
+    case DatabaseKind::TimesTen:
+    case DatabaseKind::Netezza:
+    case DatabaseKind::MonetDb:
+    case DatabaseKind::Firebolt:
+    case DatabaseKind::MaxCompute:
+    case DatabaseKind::DolphinDb:
         return true;
     default:
         return false;
@@ -254,7 +294,7 @@ enum class DatabaseVersion {
     OceanBase3, OceanBase4,
     SQLServer2008, SQLServer2012, SQLServer2014, SQLServer2016, SQLServer2017, SQLServer2019, SQLServer2022, SQLServer2025,
     MariaDB10_6, MariaDB10_11, MariaDB11_4, MariaDB11_8, MariaDB12,
-    TiDB6, TiDB7, TiDB8, TiDB9, OceanBase5, Dameng8, H2_2, Kingbase8, Kingbase9, UxDb2, Redis6, Redis7, Redis8,
+    TiDB6, TiDB7, TiDB8, TiDB9, OceanBase5, Dameng8, H2_2, Kingbase8, Kingbase9, UxDb2, Redis5, Redis6, Redis7, Redis8,
     PolarMySql5, PolarMySql8, PolarPostgres11, PolarPostgres14, PolarPostgres15, PolarPostgres16, PolarPostgres17,
     GaussDb2, Db2_11, Db2_12, DuckDb1, DuckDb2, ClickHouse25, ClickHouse26, OpenGauss5, OpenGauss6, OpenGauss7,
     MongoDb7, MongoDb8, Doris2, Doris3, Doris4, StarRocks3, StarRocks4, Cockroach24, Cockroach25, Cockroach26, Yugabyte2, YugabyteCalendar, MariaDB13, PostgreSQL19, Firebird5, RabbitMq4, Etcd3, Etcd2, TrinoModern, PrestoSql350, Databend1, CnosDb2, AccessMdb, AccessAccdb, Tdengine3, Ignite2_17, Ignite3_1, Hive4, Spark3_5, Cassandra4, Cassandra5, IoTDb2, Neo4j5, Iris2026, Cache2018, RocketMq5, NebulaGraph3_8
