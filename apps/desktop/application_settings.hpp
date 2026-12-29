@@ -4,6 +4,7 @@
 #include "quesail/query_safety.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql_file_task.hpp"
+namespace quesail { struct AppLockPolicyConfig; }
 namespace quesail::sql::optimizer { struct PlannerOptions; }
 #include "workspace_tab_settings.hpp"
 #include <QHash>
@@ -18,6 +19,15 @@ class QJsonObject;
 class QWidget;
 class AgentMcpRuntime;
 enum class SshCursorStyle { Remote, Block, Bar, Underline };
+enum class StatementFrameStyle : int { FullWidth = 0, Compact = 1 };
+inline QString statementFrameStyleKey(StatementFrameStyle style) {
+    return style == StatementFrameStyle::Compact ? QStringLiteral("compact") : QStringLiteral("full");
+}
+inline StatementFrameStyle parseStatementFrameStyle(const QString &raw) {
+    return raw.trimmed().compare(QStringLiteral("compact"), Qt::CaseInsensitive) == 0
+        ? StatementFrameStyle::Compact
+        : StatementFrameStyle::FullWidth;
+}
 struct DatabaseConsoleSettings {
     static constexpr int minFontSize = 8, maxFontSize = 24;
     static constexpr int maxInputLines = 10000, maxResultRows = 5000, maxRetainedLines = 20000;
@@ -74,7 +84,7 @@ struct ApplicationSettings {
     QString restoreNavigationState = QStringLiteral("groups");
 
     bool restoreWorkspace = true, editorWordWrap = false, resultsBeside = false, autoMetadata = true,
-         editorCompletion = true, automaticUpdateCheck = true, debugLogEnabled = false,
+         editorCompletion = true, vimModeEnabled = false, automaticUpdateCheck = true, debugLogEnabled = false,
          recordQueryHistory = true,
          piiMaskingEnabled = false, prodDefaultReadOnly = true,
          defaultTablePkSortDescending = false, hoverDdlPreview = true,
@@ -87,9 +97,12 @@ struct ApplicationSettings {
          defaultQueryRunCurrent = false, confirmBeforeExit = false,
          formatSqlOnSave = false, autoReloadExternalScripts = false,
          advanceCursorOnLineComment = false, showResultTabTooltips = true,
-         showIndentGuides = true, editorStringFontBold = false,
+         showIndentGuides = true, rainbowBrackets = true, showBracketPairGuides = true, editorStringFontBold = false,
+         highlightCurrentStatement = true, statementFrameRiskHighlight = true,
          autoDetectUniqueKey = true,
          appLockEnabled = false, appLockOnColdStart = false,
+         appLockBiometricEnabled = true, appLockOnSystemSleep = true,
+         appLockOnScreenLock = true, appLockPauseMcp = true,
          prettyPrintJsonByDefault = true, preservePostgresSearchPath = false,
          caseInsensitiveTableSort = true,
          promptOnProductionDml = true, preserveLocalhostSocketHostname = true,
@@ -178,6 +191,7 @@ struct ApplicationSettings {
     WorkspaceTabSettings workspaceTabs;
     quesail::SshSessionOptions sshDefaults;
     SshCursorStyle sshCursorStyle = SshCursorStyle::Remote;
+    StatementFrameStyle statementFrameStyle = StatementFrameStyle::FullWidth;
     bool sshCursorBlink = true;
 
     int optimizerAssumedRows = 10000, optimizerMemoryMiB = 64, optimizerTimeMs = 2000, optimizerGroups = 2048,
@@ -263,10 +277,17 @@ QStringList parseEditorFontFamilyChain(const QString &rawFontFamily);
 struct AppLockConfig {
     bool enabled = false;
     bool lockOnColdStart = false;
+    bool biometricEnabled = true;
+    bool lockOnSystemSleep = true;
+    bool lockOnScreenLock = true;
+    bool pauseMcp = true;
     int idleMinutes = 15;
     QString passcodeSaltHex;
     QString passcodeHashHex;
 };
+
+quesail::AppLockPolicyConfig toAppLockPolicyConfig(const ApplicationSettings &settings);
+void applyAppLockPolicyConfig(ApplicationSettings &settings, const quesail::AppLockPolicyConfig &config);
 
 AppLockConfig configureAppLockPasscode(const QString &passcode,
                                        bool enabled,

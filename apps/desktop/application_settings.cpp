@@ -1,4 +1,5 @@
 #include "application_settings.hpp"
+#include "quesail/app_lock.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/ui_theme.hpp"
@@ -173,7 +174,8 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.autoReloadExternalScripts = flag("autoReloadExternalScripts", false);
     s.advanceCursorOnLineComment = flag("advanceCursorOnLineComment", false);
     s.showResultTabTooltips = flag("showResultTabTooltips", true);
-    s.showIndentGuides = flag("showIndentGuides", true);
+    s.showIndentGuides = flag("showIndentGuides", true); s.rainbowBrackets = flag("rainbowBrackets", true); s.showBracketPairGuides = flag("showBracketPairGuides", true);
+    s.highlightCurrentStatement = flag("highlightCurrentStatement", true); s.statementFrameRiskHighlight = flag("statementFrameRiskHighlight", true); s.statementFrameStyle = parseStatementFrameStyle(root.value("statementFrameStyle").toString(QStringLiteral("full")));
     s.editorStringFontBold = flag("editorStringFontBold", false);
     s.autoDetectUniqueKey = flag("autoDetectUniqueKey", true);
     s.prettyPrintJsonByDefault = flag("prettyPrintJsonByDefault", true);
@@ -292,6 +294,10 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     }
     s.appLockEnabled = flag("appLockEnabled", false);
     s.appLockOnColdStart = flag("appLockOnColdStart", false);
+    s.appLockBiometricEnabled = flag("appLockBiometricEnabled", true);
+    s.appLockOnSystemSleep = flag("appLockOnSystemSleep", true);
+    s.appLockOnScreenLock = flag("appLockOnScreenLock", true);
+    s.appLockPauseMcp = flag("appLockPauseMcp", true);
     s.appLockIdleMinutes = number("appLockIdleMinutes", 15, 1, 1440);
     {
         const auto saltVal = root.value(QStringLiteral("appLockSaltHex"));
@@ -306,6 +312,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.resultsBeside = flag("resultsBeside", false);
     s.autoMetadata = flag("autoMetadata", true);
     s.editorCompletion = flag("editorCompletion", true);
+    s.vimModeEnabled = flag("vimModeEnabled", false);
     s.completionAcceptOnEnter = flag("completionAcceptOnEnter", true);
     s.sqlStaticLintEnabled = flag("sqlStaticLintEnabled", true);
     s.sqlInlayHintsEnabled = flag("sqlInlayHintsEnabled", true);
@@ -569,7 +576,8 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"autoReloadExternalScripts", s.autoReloadExternalScripts},
                      {"advanceCursorOnLineComment", s.advanceCursorOnLineComment},
                      {"showResultTabTooltips", s.showResultTabTooltips},
-                     {"showIndentGuides", s.showIndentGuides},
+                     {"showIndentGuides", s.showIndentGuides}, {"rainbowBrackets", s.rainbowBrackets}, {"showBracketPairGuides", s.showBracketPairGuides},
+                     {"highlightCurrentStatement", s.highlightCurrentStatement}, {"statementFrameRiskHighlight", s.statementFrameRiskHighlight}, {"statementFrameStyle", statementFrameStyleKey(s.statementFrameStyle)},
                      {"editorStringFontBold", s.editorStringFontBold},
                      {"autoDetectUniqueKey", s.autoDetectUniqueKey},
                      {"prettyPrintJsonByDefault", s.prettyPrintJsonByDefault},
@@ -646,12 +654,17 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"lastExportFormat", s.lastExportFormat},
                      {"appLockEnabled", s.appLockEnabled},
                      {"appLockOnColdStart", s.appLockOnColdStart},
+                     {"appLockBiometricEnabled", s.appLockBiometricEnabled},
+                     {"appLockOnSystemSleep", s.appLockOnSystemSleep},
+                     {"appLockOnScreenLock", s.appLockOnScreenLock},
+                     {"appLockPauseMcp", s.appLockPauseMcp},
                      {"appLockIdleMinutes", s.appLockIdleMinutes},
                      {"appLockSaltHex", s.appLockSaltHex},
                      {"appLockHashHex", s.appLockHashHex},
                      {"resultsBeside", s.resultsBeside},
                      {"autoMetadata", s.autoMetadata},
                      {"editorCompletion", s.editorCompletion},
+                     {"vimModeEnabled", s.vimModeEnabled},
                      {"completionAcceptOnEnter", s.completionAcceptOnEnter},
                      {"sqlStaticLintEnabled", s.sqlStaticLintEnabled},
                      {"sqlInlayHintsEnabled", s.sqlInlayHintsEnabled},
@@ -799,6 +812,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("editorFontFamily"), settings.editorFontFamily);
     obj.insert(QStringLiteral("editorWordWrap"), settings.editorWordWrap);
     obj.insert(QStringLiteral("editorCompletion"), settings.editorCompletion);
+    obj.insert(QStringLiteral("vimModeEnabled"), settings.vimModeEnabled);
     obj.insert(QStringLiteral("autoMetadata"), settings.autoMetadata);
     obj.insert(QStringLiteral("resultsBeside"), settings.resultsBeside);
     obj.insert(QStringLiteral("editorFontSize"), settings.editorFontSize);
@@ -843,7 +857,8 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("autoReloadExternalScripts"), settings.autoReloadExternalScripts);
     obj.insert(QStringLiteral("advanceCursorOnLineComment"), settings.advanceCursorOnLineComment);
     obj.insert(QStringLiteral("showResultTabTooltips"), settings.showResultTabTooltips);
-    obj.insert(QStringLiteral("showIndentGuides"), settings.showIndentGuides);
+    obj.insert(QStringLiteral("showIndentGuides"), settings.showIndentGuides); obj.insert(QStringLiteral("rainbowBrackets"), settings.rainbowBrackets); obj.insert(QStringLiteral("showBracketPairGuides"), settings.showBracketPairGuides);
+    obj.insert(QStringLiteral("highlightCurrentStatement"), settings.highlightCurrentStatement); obj.insert(QStringLiteral("statementFrameRiskHighlight"), settings.statementFrameRiskHighlight); obj.insert(QStringLiteral("statementFrameStyle"), statementFrameStyleKey(settings.statementFrameStyle));
     obj.insert(QStringLiteral("editorStringFontBold"), settings.editorStringFontBold);
     obj.insert(QStringLiteral("autoDetectUniqueKey"), settings.autoDetectUniqueKey);
     obj.insert(QStringLiteral("prettyPrintJsonByDefault"), settings.prettyPrintJsonByDefault);
@@ -922,6 +937,10 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("lastExportFormat"), settings.lastExportFormat);
     obj.insert(QStringLiteral("appLockEnabled"), settings.appLockEnabled);
     obj.insert(QStringLiteral("appLockOnColdStart"), settings.appLockOnColdStart);
+    obj.insert(QStringLiteral("appLockBiometricEnabled"), settings.appLockBiometricEnabled);
+    obj.insert(QStringLiteral("appLockOnSystemSleep"), settings.appLockOnSystemSleep);
+    obj.insert(QStringLiteral("appLockOnScreenLock"), settings.appLockOnScreenLock);
+    obj.insert(QStringLiteral("appLockPauseMcp"), settings.appLockPauseMcp);
     obj.insert(QStringLiteral("appLockIdleMinutes"), settings.appLockIdleMinutes);
     obj.insert(QStringLiteral("sqlStaticLintEnabled"), settings.sqlStaticLintEnabled);
     obj.insert(QStringLiteral("sqlInlayHintsEnabled"), settings.sqlInlayHintsEnabled);
@@ -985,6 +1004,8 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.editorWordWrap = obj.value(QStringLiteral("editorWordWrap")).toBool(target.editorWordWrap);
     if (obj.contains(QStringLiteral("editorCompletion")))
         target.editorCompletion = obj.value(QStringLiteral("editorCompletion")).toBool(target.editorCompletion);
+    if (obj.contains(QStringLiteral("vimModeEnabled")))
+        target.vimModeEnabled = obj.value(QStringLiteral("vimModeEnabled")).toBool(target.vimModeEnabled);
     if (obj.contains(QStringLiteral("autoMetadata")))
         target.autoMetadata = obj.value(QStringLiteral("autoMetadata")).toBool(target.autoMetadata);
     if (obj.contains(QStringLiteral("resultsBeside")))
@@ -1074,6 +1095,10 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.showResultTabTooltips = obj.value(QStringLiteral("showResultTabTooltips")).toBool(target.showResultTabTooltips);
     if (obj.contains(QStringLiteral("showIndentGuides")))
         target.showIndentGuides = obj.value(QStringLiteral("showIndentGuides")).toBool(target.showIndentGuides);
+    if (obj.contains(QStringLiteral("rainbowBrackets"))) target.rainbowBrackets = obj.value(QStringLiteral("rainbowBrackets")).toBool(target.rainbowBrackets);
+    if (obj.contains(QStringLiteral("showBracketPairGuides"))) target.showBracketPairGuides = obj.value(QStringLiteral("showBracketPairGuides")).toBool(target.showBracketPairGuides);
+    if (obj.contains(QStringLiteral("highlightCurrentStatement"))) target.highlightCurrentStatement = obj.value(QStringLiteral("highlightCurrentStatement")).toBool(target.highlightCurrentStatement);
+    if (obj.contains(QStringLiteral("statementFrameRiskHighlight"))) target.statementFrameRiskHighlight = obj.value(QStringLiteral("statementFrameRiskHighlight")).toBool(target.statementFrameRiskHighlight); if (obj.contains(QStringLiteral("statementFrameStyle"))) target.statementFrameStyle = parseStatementFrameStyle(obj.value(QStringLiteral("statementFrameStyle")).toString());
     if (obj.contains(QStringLiteral("editorStringFontBold")))
         target.editorStringFontBold = obj.value(QStringLiteral("editorStringFontBold")).toBool(target.editorStringFontBold);
     if (obj.contains(QStringLiteral("autoDetectUniqueKey")))
@@ -1264,6 +1289,14 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         target.appLockEnabled = obj.value(QStringLiteral("appLockEnabled")).toBool(target.appLockEnabled);
     if (obj.contains(QStringLiteral("appLockOnColdStart")))
         target.appLockOnColdStart = obj.value(QStringLiteral("appLockOnColdStart")).toBool(target.appLockOnColdStart);
+    if (obj.contains(QStringLiteral("appLockBiometricEnabled")))
+        target.appLockBiometricEnabled = obj.value(QStringLiteral("appLockBiometricEnabled")).toBool(target.appLockBiometricEnabled);
+    if (obj.contains(QStringLiteral("appLockOnSystemSleep")))
+        target.appLockOnSystemSleep = obj.value(QStringLiteral("appLockOnSystemSleep")).toBool(target.appLockOnSystemSleep);
+    if (obj.contains(QStringLiteral("appLockOnScreenLock")))
+        target.appLockOnScreenLock = obj.value(QStringLiteral("appLockOnScreenLock")).toBool(target.appLockOnScreenLock);
+    if (obj.contains(QStringLiteral("appLockPauseMcp")))
+        target.appLockPauseMcp = obj.value(QStringLiteral("appLockPauseMcp")).toBool(target.appLockPauseMcp);
     if (obj.contains(QStringLiteral("appLockIdleMinutes")))
         target.appLockIdleMinutes = qBound(1, obj.value(QStringLiteral("appLockIdleMinutes")).toInt(target.appLockIdleMinutes), 1440);
     if (obj.contains(QStringLiteral("sqlStaticLintEnabled")))
@@ -1347,69 +1380,38 @@ QStringList parseEditorFontFamilyChain(const QString &rawFontFamily) {
     return out;
 }
 
-namespace {
-QByteArray deriveAppLockDigest(const QByteArray &saltBytes, const QString &passcode) {
-    QByteArray current = saltBytes + QByteArrayLiteral(":") + passcode.toUtf8();
-    for (int iter = 0; iter < 10000; ++iter) {
-        current = QCryptographicHash::hash(current + QByteArrayLiteral(":") + passcode.toUtf8(),
-                                         QCryptographicHash::Sha256);
-    }
-    return current;
-}
-} // namespace
-
-AppLockConfig configureAppLockPasscode(const QString &passcode,
-                                       bool enabled,
-                                       bool lockOnColdStart,
-                                       int idleMinutes) {
-    AppLockConfig cfg;
-    cfg.idleMinutes = qBound(1, idleMinutes, 1440);
-    if (!enabled || passcode.trimmed().isEmpty()) {
-        cfg.enabled = false;
-        cfg.lockOnColdStart = false;
-        return cfg;
-    }
-
-    QByteArray salt(16, Qt::Uninitialized);
-    for (int i = 0; i < 4; ++i) {
-        const quint32 r = QRandomGenerator::global()->generate();
-        salt[i * 4 + 0] = char((r >> 24) & 0xFF);
-        salt[i * 4 + 1] = char((r >> 16) & 0xFF);
-        salt[i * 4 + 2] = char((r >> 8) & 0xFF);
-        salt[i * 4 + 3] = char(r & 0xFF);
-    }
-
-    const QByteArray digest = deriveAppLockDigest(salt, passcode);
-    cfg.enabled = true;
-    cfg.lockOnColdStart = lockOnColdStart;
-    cfg.passcodeSaltHex = QString::fromLatin1(salt.toHex());
-    cfg.passcodeHashHex = QString::fromLatin1(digest.toHex());
+quesail::AppLockPolicyConfig toAppLockPolicyConfig(const ApplicationSettings &settings) {
+    quesail::AppLockPolicyConfig cfg;
+    cfg.enabled = settings.appLockEnabled; cfg.lockOnColdStart = settings.appLockOnColdStart;
+    cfg.biometricEnabled = settings.appLockBiometricEnabled; cfg.lockOnSystemSleep = settings.appLockOnSystemSleep;
+    cfg.lockOnScreenLock = settings.appLockOnScreenLock; cfg.pauseMcp = settings.appLockPauseMcp;
+    cfg.idleMinutes = qBound(1, settings.appLockIdleMinutes, 1440);
+    cfg.passcodeSaltHex = settings.appLockSaltHex; cfg.passcodeHashHex = settings.appLockHashHex;
     return cfg;
 }
-
-bool verifyAppLockPasscode(const AppLockConfig &config, const QString &candidatePasscode) {
-    if (config.passcodeSaltHex.isEmpty() || config.passcodeHashHex.isEmpty())
-        return false;
-    const QByteArray salt = QByteArray::fromHex(config.passcodeSaltHex.toLatin1());
-    const QByteArray expected = QByteArray::fromHex(config.passcodeHashHex.toLatin1());
-    if (salt.isEmpty() || expected.size() != 32)
-        return false;
-    const QByteArray actual = deriveAppLockDigest(salt, candidatePasscode);
-    if (actual.size() != expected.size())
-        return false;
-    unsigned char diff = 0;
-    for (int i = 0; i < expected.size(); ++i)
-        diff |= static_cast<unsigned char>(actual.at(i) ^ expected.at(i));
-    return diff == 0;
+void applyAppLockPolicyConfig(ApplicationSettings &settings, const quesail::AppLockPolicyConfig &cfg) {
+    settings.appLockEnabled = cfg.enabled; settings.appLockOnColdStart = cfg.lockOnColdStart;
+    settings.appLockBiometricEnabled = cfg.biometricEnabled; settings.appLockOnSystemSleep = cfg.lockOnSystemSleep;
+    settings.appLockOnScreenLock = cfg.lockOnScreenLock; settings.appLockPauseMcp = cfg.pauseMcp;
+    settings.appLockIdleMinutes = qBound(1, cfg.idleMinutes, 1440);
+    settings.appLockSaltHex = cfg.passcodeSaltHex; settings.appLockHashHex = cfg.passcodeHashHex;
 }
-
-bool shouldTriggerIdleScreenLock(const AppLockConfig &config,
-                                 qint64 idleSeconds,
-                                 bool isLockedAlready) {
-    if (!config.enabled || isLockedAlready || config.passcodeHashHex.isEmpty())
-        return false;
-    const qint64 thresholdSeconds = qint64(qBound(1, config.idleMinutes, 1440)) * 60;
-    return idleSeconds >= thresholdSeconds;
+AppLockConfig configureAppLockPasscode(const QString &passcode, bool enabled, bool lockOnColdStart, int idleMinutes) {
+    quesail::AppLockPolicyConfig base;
+    base.enabled = enabled; base.lockOnColdStart = lockOnColdStart; base.idleMinutes = idleMinutes;
+    const auto derived = quesail::configureMasterPasscode(passcode, base);
+    return {derived.enabled, derived.lockOnColdStart, derived.biometricEnabled, derived.lockOnSystemSleep,
+            derived.lockOnScreenLock, derived.pauseMcp, derived.idleMinutes, derived.passcodeSaltHex, derived.passcodeHashHex};
+}
+bool verifyAppLockPasscode(const AppLockConfig &c, const QString &candidatePasscode) {
+    return quesail::verifyMasterPasscode({c.enabled, c.lockOnColdStart, c.biometricEnabled, c.lockOnSystemSleep,
+                                          c.lockOnScreenLock, c.pauseMcp, c.idleMinutes, c.passcodeSaltHex, c.passcodeHashHex},
+                                         candidatePasscode);
+}
+bool shouldTriggerIdleScreenLock(const AppLockConfig &c, qint64 idleSeconds, bool isLockedAlready) {
+    return quesail::shouldTriggerAppIdleLock({c.enabled, c.lockOnColdStart, c.biometricEnabled, c.lockOnSystemSleep,
+                                              c.lockOnScreenLock, c.pauseMcp, c.idleMinutes, c.passcodeSaltHex, c.passcodeHashHex},
+                                             idleSeconds, isLockedAlready);
 }
 
 QSize clampDialogSizeToMonitor(const QSize &requestedSize,

@@ -1,5 +1,7 @@
 #include "catalog_surface_spec.hpp"
 #include "main_window_internal.hpp"
+#include "main_window_app_lock.hpp"
+#include "app_lock_controller.hpp"
 #include "workspace_split_controller.hpp"
 #include "navigation_partition_actions.hpp"
 #include "search_highlights.hpp"
@@ -11,6 +13,7 @@
 #include "mq_workbench_pane.hpp"
 #include "graph_workbench_pane.hpp"
 #include "olap_ts_workbench_pane.hpp"
+#include "extended_panes_launcher.hpp"
 #include "quesail/mq_workbench.hpp"
 #include "quesail/graph_workbench.hpp"
 #include "quesail/olap_ts_workbench.hpp"
@@ -28,10 +31,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
       autoConnectOnStartup_(autoConnectOnStartup), primaryInstance_(primaryInstance) {
 
     // 记录启动的时候时间消耗
-    const auto mark = [startup](const char *stage) {
-        if (startup)
-            startup->mark(stage);
-    };
+    const auto mark = [startup](const char *stage) { if (startup) startup->mark(stage); };
 
     mark("window_and_workers");
 
@@ -248,6 +248,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     setCentralWidget(aiWorkspaceSplitter_);
     status_ = new quesail::ui::SingleLineStatusLabel("就绪");
     statusBar()->addWidget(status_, 1);
+    appLock_ = quesail::ui::installMainWindowAppLock(this);
     auto* connectionsStatus = new QWidget; connectionsStatus->setObjectName(QStringLiteral("statusConnections"));
     auto* connectionsLayout = new QHBoxLayout(connectionsStatus); connectionsLayout->setContentsMargins(0, 0, 0, 0); connectionsLayout->setSpacing(5);
     auto* connectionsIcon = new QLabel;
@@ -1644,7 +1645,7 @@ void MainWindow::openTableDesigner(const QString &id, quesail::CatalogNode n, bo
     auto it = std::find_if(profiles_.begin(), profiles_.end(),
                            [&](auto p) { return p.id == id; });
     if (it == profiles_.end() || quesail::isCommandDatabase(it->driver) || (it->driver==quesail::DatabaseKind::IoTDb && !it->iotdbTable)) return;
-    if (!existing && quesail::hasOlapNativeTableDesigner(it->driver)) { openOlapTableDesignPane(*it, n); return; } else if (quesail::usesExtendedCatalog(it->driver) && !quesail::hasExtendedTableDesigner(it->driver)) return;
+    if (quesail::hasOlapNativeTableDesigner(it->driver)) { openOlapTableDesignPane(*it, n, existing); return; } else if (quesail::usesExtendedCatalog(it->driver) && !quesail::hasExtendedTableDesigner(it->driver)) return;
     if (quesail::isGenericJdbc(it->driver) &&
         (!existing || it->readOnly || it->http.enabled ||
          quesail::genericJdbcTableDesignDialect(n)==quesail::DatabaseKind::Unknown))
@@ -2117,6 +2118,7 @@ void MainWindow::openInfraNode(const QString &id, const quesail::CatalogNode &no
         return;
     }
 
+    if (quesail::ui::tryOpenExtendedClientPane(*entry, tabs_, [this](WorkspacePane *w, const QString &t) { return addWorkspaceTab(w, t); })) return;
     if (driver == quesail::DatabaseKind::Kubernetes) {
         const QString ns = (node.kind == QLatin1String("k8s_namespace"))
             ? node.name
@@ -2676,20 +2678,13 @@ void MainWindow::applyActiveLanguage(quesail::UiLanguage lang, bool persist) {
 }
 
 void MainWindow::updateWindowTitle() {
+    if (appLock_ && appLock_->isLocked()) { setWindowTitle(quesail::trText(QStringLiteral("Quesail — 已锁定"))); return; }
     QString version = QCoreApplication::applicationVersion().trimmed();
-    if (version.isEmpty())
-        version = quesail::versionString();
+    if (version.isEmpty()) version = quesail::versionString();
     const QString title = version.isEmpty()
-        ? quesail::trText(primaryInstance_
-              ? QStringLiteral("Quesail — 数据库工作台")
-              : QStringLiteral("Quesail — 数据库工作台（新实例）"))
-        : quesail::trText(primaryInstance_
-              ? QStringLiteral("Quesail v%1 — 数据库工作台")
-              : QStringLiteral("Quesail v%1 — 数据库工作台（新实例）"))
-              .arg(version);
-    setProperty("_qI18nTitleKey", QVariant());
-    setProperty("_qI18nTitleOut", QVariant());
-    setWindowTitle(title);
+        ? quesail::trText(primaryInstance_ ? QStringLiteral("Quesail — 数据库工作台") : QStringLiteral("Quesail — 数据库工作台（新实例）"))
+        : quesail::trText(primaryInstance_ ? QStringLiteral("Quesail v%1 — 数据库工作台") : QStringLiteral("Quesail v%1 — 数据库工作台（新实例）")).arg(version);
+    setProperty("_qI18nTitleKey", QVariant()); setProperty("_qI18nTitleOut", QVariant()); setWindowTitle(title);
 }
 
 void MainWindow::refreshDynamicLanguageLabels() {

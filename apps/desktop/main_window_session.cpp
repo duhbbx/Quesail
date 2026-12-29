@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "main_window_app_lock.hpp"
 #include "driver_error_action.hpp"
 #include "lazy_workspace_pane.hpp"
 #include "sql_formatting.hpp"
@@ -340,6 +341,7 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             refreshObjectsPanes();
         }
         connectionController_->setSshDefaults(preferences_.sshDefaults);
+        quesail::ui::syncMainWindowAppLock(this);
         if (prev.productionWatermark != preferences_.productionWatermark)
             applyProductionWatermarkSettings(preferences_.productionWatermark);
         if (prev.sshCursorStyle != preferences_.sshCursorStyle || prev.sshCursorBlink != preferences_.sshCursorBlink) {
@@ -387,6 +389,9 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             prev.editorIndentWidth != preferences_.editorIndentWidth ||
             prev.editorWordWrap != preferences_.editorWordWrap ||
             prev.showIndentGuides != preferences_.showIndentGuides ||
+            prev.highlightCurrentStatement != preferences_.highlightCurrentStatement ||
+            prev.statementFrameStyle != preferences_.statementFrameStyle ||
+            prev.statementFrameRiskHighlight != preferences_.statementFrameRiskHighlight ||
             prev.editorCompletion != preferences_.editorCompletion ||
             prev.completionAcceptOnEnter != preferences_.completionAcceptOnEnter ||
             prev.uppercaseKeywordsOnSpace != preferences_.uppercaseKeywordsOnSpace ||
@@ -587,6 +592,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             return;
         }
     }
+    quesail::ui::handleMainWindowAppLockShutdown(this);
     flushWorkspaceWrites();
     event->accept();
 }

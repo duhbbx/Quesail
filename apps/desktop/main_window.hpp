@@ -17,7 +17,7 @@
 #include <optional>
 #include <utility>
 
-namespace quesail::ui { class TaskCenter; class MainWindowUpdatesController; }
+namespace quesail::ui { class TaskCenter; class MainWindowUpdatesController; class AppLockController; }
 namespace quesail {
 enum class Db2MqtAction;
 enum class CqlTableAction;
@@ -98,12 +98,26 @@ namespace quesail::ui {
 void openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &);
 void openWireProxyPane(MainWindow *);
 void openLocalKvBrowserPane(MainWindow *);
+void openReferentialSubsetPane(MainWindow *);
+void openStorageWastePane(MainWindow *);
+void openPiiCompliancePane(MainWindow *);
+AppLockController *installMainWindowAppLock(MainWindow *);
+void syncMainWindowAppLock(MainWindow *);
+void appendAppLockMenuActions(QMenu *, MainWindow *);
+void handleMainWindowAppLockShutdown(MainWindow *);
 }
 class MainWindow final : public QMainWindow {
     Q_OBJECT
     friend void quesail::ui::openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &);
     friend void quesail::ui::openWireProxyPane(MainWindow *);
     friend void quesail::ui::openLocalKvBrowserPane(MainWindow *);
+    friend void quesail::ui::openReferentialSubsetPane(MainWindow *);
+    friend void quesail::ui::openStorageWastePane(MainWindow *);
+    friend void quesail::ui::openPiiCompliancePane(MainWindow *);
+    friend quesail::ui::AppLockController *quesail::ui::installMainWindowAppLock(MainWindow *);
+    friend void quesail::ui::syncMainWindowAppLock(MainWindow *);
+    friend void quesail::ui::appendAppLockMenuActions(QMenu *, MainWindow *);
+    friend void quesail::ui::handleMainWindowAppLockShutdown(MainWindow *);
     friend class UiTest;
     friend class DesktopTrack1SecurityTest;
     friend class ThemeSystemTest;
@@ -135,6 +149,7 @@ class MainWindow final : public QMainWindow {
     quesail::ui::TaskCenter* taskCenter_;
     std::unique_ptr<MetadataController> metadata_;
     AiAssistant *aiAssistant_ = nullptr;
+    quesail::ui::AppLockController *appLock_ = nullptr;
     QSplitter *aiWorkspaceSplitter_ = nullptr;
     QList<int> aiWorkspaceSizes_;
     AgentMcpRuntime *mcpRuntime_ = nullptr;
@@ -447,7 +462,8 @@ class MainWindow final : public QMainWindow {
     void openKeymapDialog();
     void openCloudSecretDialog();
     void openOlapTableDesignPane(const quesail::ConnectionProfile &profile,
-                                 const quesail::CatalogNode &node);
+                                 const quesail::CatalogNode &node,
+                                 bool existing = false);
     void openPluginManager();
     void openMqSshTools();
     void openHealthRecoveryPane();

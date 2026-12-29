@@ -1,10 +1,12 @@
 #include "quesail/agent_access.hpp"
+#include "quesail/app_lock.hpp"
 #include "quesail/agent_management.hpp"
 #include "quesail/ai_profiles.hpp"
 #include "quesail/database_sql.hpp"
 #include "agent_commands.hpp"
 #include "agent_sample.hpp"
 #include "agent_documents.hpp"
+#include "agent_governance.hpp"
 #include "agent_ssh.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/catalog.hpp"
@@ -230,17 +232,9 @@ QJsonArray agentSessionTools() {
     };
 }
 
-bool agentIsSshDriver(DatabaseKind kind) {
-    return kind == DatabaseKind::Ssh;
-}
-
-bool agentIsCommandDriver(DatabaseKind kind) {
-    return isCommandDatabase(kind);
-}
-
-bool agentIsSqlDriver(DatabaseKind kind) {
-    return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !agentIsCommandDriver(kind);
-}
+bool agentIsSshDriver(DatabaseKind kind) { return kind == DatabaseKind::Ssh; }
+bool agentIsCommandDriver(DatabaseKind kind) { return isCommandDatabase(kind); }
+bool agentIsSqlDriver(DatabaseKind kind) { return kind != DatabaseKind::Unknown && !isNonDatabaseConnection(kind) && !agentIsCommandDriver(kind); }
 
 bool agentSupportsDriverReadOnlyFlag(DatabaseKind kind) {
     if (kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb || kind == DatabaseKind::Access ||
@@ -701,7 +695,7 @@ QJsonObject AgentToolResult::json() const {
 
 bool isAgentWriteTool(const QString &name) {
     return isAgentDocumentWriteTool(name) || isAgentCommandWriteTool(name) ||
-           isAgentSshWriteTool(name) || name == "quesail_execute";
+           isAgentSshWriteTool(name) || isAgentGovernanceWriteTool(name) || name == "quesail_execute";
 }
 
 namespace {
@@ -896,12 +890,10 @@ QJsonArray agentToolDefinitions() {
              {"confirmed", QJsonObject{{"type", "boolean"}, {"description", "Explicit user confirmation for high-risk writes when write confirmation policy is enabled"}}},
              {"limit", integerProperty(maxQueryRows, 50)}}, {"connection", "sql"})
     };
-    for (const auto &entry : agentDocumentTools())
-        tools.append(entry);
-    for (const auto &entry : agentCommandTools())
-        tools.append(entry);
-    for (const auto &entry : agentSshTools())
-        tools.append(entry);
+    for (const auto &entry : agentDocumentTools()) tools.append(entry);
+    for (const auto &entry : agentCommandTools()) tools.append(entry);
+    for (const auto &entry : agentSshTools()) tools.append(entry);
+    for (const auto &entry : agentGovernanceTools()) tools.append(entry);
     return tools;
 }
 
@@ -951,7 +943,7 @@ AgentToolResult runScopedAgentTool(const QString &workspace, const AgentScope &s
     arguments.insert("connection", scope.connection);
     if (!scope.schema.isEmpty() && !isAgentDocumentTool(name) && !isAgentCommandTool(name) &&
         !isAgentSshTool(name) && name != "quesail_server_info")
-        arguments.insert("schema", scope.schema);
+        arguments.insert(isAgentGovernanceTool(name) && name == "quesail_subset_plan" ? "seedSchema" : "schema", scope.schema);
     if (!scope.database.isEmpty() && !isAgentSshTool(name))
         arguments.insert("database", scope.database);
     return runAgentTool(workspace, name, arguments, cancellation, session, runtime);
@@ -1024,6 +1016,8 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
                              const AgentScope *discoveryScope) {
     if (cancellation && cancellation->load())
         return failure("CANCELLED", "The client cancelled the tool request.");
+    if (isWorkspaceAppLockedForAgent(workspace))
+        return failure("APP_LOCKED", "Quesail is currently locked. Unlock the desktop application to resume MCP and AI access.");
     AgentPreferences preferences;
     try {
         preferences = loadAgentPreferences(workspace);
@@ -1043,6 +1037,11 @@ AgentToolResult runAgentTool(const QString &workspace, const QString &name, cons
             return failure("SESSION_UNSUPPORTED", "This command tool requires an independent connection.");
         Deadline deadline(cancellation, preferences.queryTimeoutSeconds);
         return runAgentCommandTool(workspace, name, args, deadline.token, runtime, preferences.queryTimeoutSeconds);
+    }
+    if (isAgentGovernanceTool(name)) {
+        if (session) return failure("SESSION_UNSUPPORTED", "Governance tools require an independent connection.");
+        Deadline deadline(cancellation, preferences.queryTimeoutSeconds);
+        return runAgentGovernanceTool(workspace, name, args, deadline.token, runtime, preferences.queryTimeoutSeconds);
     }
     if (isAgentSshTool(name)) {
         if (session)

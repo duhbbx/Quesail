@@ -4402,9 +4402,14 @@ void AiAssistant::showRequestPreview() {
     dialog.exec();
 }
 
+void AiAssistant::setAppLocked(bool locked) {
+    appLocked_ = locked;
+    if (locked && isBusy()) { client_->cancel(); agent_->cancel(); local_->cancel(); if (auto c = std::exchange(cancelStructuredSql_, {})) c(); finishTurn("工作区已锁定，AI 请求已暂停。"); }
+    if (question_) question_->setEnabled(!locked);
+    refreshSendButton();
+}
 void AiAssistant::send() {
-    if (isBusy())
-        return;
+    if (appLocked_ || isBusy()) return;
     refreshContext();
     const auto *selected = activeAiProfile(models_);
     if (!selected) {
@@ -4711,7 +4716,7 @@ void AiAssistant::setStatus(const QString &message, const AiQueryContext *author
 }
 
 void AiAssistant::refreshSendButton() {
-    const auto available = !isBusy() && !question_->toPlainText().trimmed().isEmpty();
+    const auto available = !appLocked_ && !isBusy() && !question_->toPlainText().trimmed().isEmpty();
     send_->setEnabled(available);
 }
 
@@ -4729,16 +4734,10 @@ void AiAssistant::updateAttachmentSummary() {
     markSelection(templatePicker_, !templates.isEmpty(), templates.isEmpty() ? "选择场景 Prompt 模板" : templates.join("、"));
     markSelection(skillPicker_, !skillName_.isEmpty(), skillName_.isEmpty() ? "选择 Skill" : skillName_);
     QStringList attached;
-    if (!fileName_.isEmpty())
-        attached.append(fileName_);
-    const QVector<QPair<QCheckBox *, QString>> options{{includeSelection_, "SQL 选区"}, {includeCurrentSql_, "当前 SQL"},
-        {includeError_, "查询错误"}, {includeResult_, "结果预览"}};
-    for (const auto &option : options) {
-        if (option.first->isChecked())
-            attached.append(option.second);
-    }
-    if (!includeHistory_->isChecked())
-        attached.append("本轮不带前文");
+    if (!fileName_.isEmpty()) attached.append(fileName_);
+    const QVector<QPair<QCheckBox *, QString>> options{{includeSelection_, "SQL 选区"}, {includeCurrentSql_, "当前 SQL"}, {includeError_, "查询错误"}, {includeResult_, "结果预览"}};
+    for (const auto &option : options) { if (option.first->isChecked()) attached.append(option.second); }
+    if (!includeHistory_->isChecked()) attached.append("本轮不带前文");
     attachmentsLabel_->setText(attached.join(" · "));
     attachmentsLabel_->setVisible(!attached.isEmpty());
 }

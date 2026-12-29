@@ -598,12 +598,12 @@ void MainWindow::openCloudSecretDialog() {
     dialog.exec();
 }
 
-void MainWindow::openOlapTableDesignPane(const quesail::ConnectionProfile &profile, const quesail::CatalogNode &node) {
-    auto *pane = new OlapTableDesignPane(profile, node);
-    addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::databaseIcon(profile.driver));
-    pane->focusTableName();
-    QPointer<MainWindow> self(this);
-    pane->bindExecution(
+void MainWindow::openOlapTableDesignPane(const quesail::ConnectionProfile &profile, const quesail::CatalogNode &node, bool existing) {
+    if (existing) for (int i = 0; i < tabs_->count(); ++i)
+        if (auto *p = dynamic_cast<OlapTableDesignPane *>(tabs_->widget(i)); p && p->isExisting() && p->matchesTable(profile.id, node)) { tabs_->setCurrentIndex(i); return; }
+    auto *pane = new OlapTableDesignPane(profile, node, existing);
+    addWorkspaceTab(pane, pane->tabTitle(), quesail::ui::databaseIcon(profile.driver)); if (!existing) pane->focusTableName();
+    QPointer<MainWindow> self(this); pane->bindExecution(
         [self](const QString &id) { return self ? self->connectionController_->authenticatedProfile(id) : std::nullopt; },
         [self, id = profile.id, node] { if (self) self->navigation_->refreshFolder(id, node, QStringLiteral("tables")); },
         [self, id = profile.id](const QString &db, const QString &sql) { if (self) self->newQuery(sql, id, db); });

@@ -61,6 +61,7 @@ public:
     void includeEditorSelection(bool fixError = false);
     void setPromptDraft(const QString &prompt);
     void setExpanded(bool expanded);
+    void setAppLocked(bool locked);
 
 signals:
     void expansionChanged(bool expanded);
@@ -225,4 +226,5 @@ private:
     QPushButton *preview_, *send_, *stop_, *clear_, *newChat_, *attach_, *export_;
     std::function<bool(const AiQueryContext &, const QString &)> executeReplySql_;
     std::function<bool()> showSystemObjects_ = [] { return true; };
+    bool appLocked_ = false;
 };

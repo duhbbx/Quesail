@@ -1,10 +1,12 @@
 #include "application_settings_safety.hpp"
+#include "application_settings_applock.hpp"
 
 #include "components.hpp"
 #include "env_watermark_overlay.hpp"
 #include "preferences_widgets.hpp"
 #include "quesail/i18n.hpp"
 
+#include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
@@ -214,6 +216,17 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
 
     refreshPreview();
 
+    auto appLockSection = buildAppLockSettingsSection(
+        safety, dialog, settings, [dialog] {
+            QWidget *owner = dialog ? dialog->parentWidget() : nullptr;
+            if (dialog)
+                dialog->accept();
+            if (owner) {
+                if (auto *act = owner->findChild<QAction *>(QStringLiteral("actionLockWorkspace")))
+                    act->trigger();
+            }
+        });
+
     SqlSafetySettingsSectionHandle handle;
     handle.load = [=](const ApplicationSettings &next) {
         const auto &r = next.querySafety;
@@ -245,6 +258,8 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
         }
         updateSafety();
         applyWatermarkToControls(next.productionWatermark);
+        if (appLockSection.load)
+            appLockSection.load(next);
     };
     handle.commit = [=](ApplicationSettings &target) {
         target.querySafety = {
@@ -262,6 +277,8 @@ SqlSafetySettingsSectionHandle buildSqlSafetySettingsSection(
         target.requireNameConfirmOnDrop = dropNameConfirm->isChecked();
         target.checkExternalDepsOnTableSave = checkExtDepsOnSave->isChecked();
         target.productionWatermark = readDraft();
+        if (appLockSection.commit)
+            appLockSection.commit(target);
     };
     return handle;
 }

@@ -1,4 +1,6 @@
 #include "main_window_internal.hpp"
+#include "app_lock_controller.hpp"
+#include "quesail/app_lock.hpp"
 #include "ui_motion.hpp"
 
 QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJsonObject &arguments) {
@@ -7,6 +9,8 @@ QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJso
         return AgentToolResult{{}, code, message}.json();
     };
     const auto workspace = localStorePath(dataDirectory_);
+    if (isWorkspaceAppLockedForAgent(workspace))
+        return fail("APP_LOCKED", "Quesail is currently locked. Unlock the desktop application to resume MCP and AI access.");
     const auto minimum = agentConnectionToolPermission(name);
     if (!validAgentConnectionArguments(name, arguments))
         return fail("INVALID_ARGUMENTS", "Supply valid connection action fields.");
@@ -340,6 +344,7 @@ void MainWindow::openAiAssistant() {
             [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
             aiSessionSecrets_, [this] { showSettings(aiSettingsCategory); },
             [this] { showSettings(mcpSettingsCategory); }, this);
+        aiAssistant_->setAppLocked(appLock_ && appLock_->isLocked());
         aiAssistant_->setSystemObjectVisibility([this] { return preferences_.objectNavigation.showSystemObjects; });
         aiAssistant_->setReplySqlExecutor([this, context, boundContext](const AiQueryContext &original, const QString &sql) {
             const auto target = original.profileId.isEmpty() ? context(false) :
