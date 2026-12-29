@@ -31,7 +31,7 @@ constexpr qreal kFrameRightInset = 4.0;
 constexpr qreal kFrameCompactPadLeft = 3.5;
 constexpr qreal kFrameCompactPadRight = 8.0;
 constexpr qreal kFrameMinWidth = 84.0;
-constexpr qreal kFrameRadius = 4.0;
+constexpr qreal kFrameRadius = 2.0;
 
 QVector<int> buildUtf16Map(const QByteArray &utf8) {
     QVector<int> map;
@@ -462,7 +462,7 @@ void paintStatementFrameMockup(QPainter &painter,
                                    : fullRight;
         const QRectF selRect(codeLeft - 4.0, lineY(0) - 1.5,
                              qMax(40.0, selRight - (codeLeft - 4.0)), lineH * 3.0 + 3.0);
-        drawOpenOrClosedFrame(painter, selRect, 3.5, false, false, normalPal);
+        drawOpenOrClosedFrame(painter, selRect, 2.0, false, false, normalPal);
 
         const StatementFrameRisk dmlRisk =
             riskHighlight ? StatementFrameRisk::Danger : StatementFrameRisk::Normal;
@@ -474,7 +474,7 @@ void paintStatementFrameMockup(QPainter &painter,
                                    : fullRight;
         const QRectF dmlRect(codeLeft - 4.0, lineY(4) - 1.5,
                              qMax(40.0, dmlRight - (codeLeft - 4.0)), lineH + 3.0);
-        drawOpenOrClosedFrame(painter, dmlRect, 3.5, false, false, dmlPal);
+        drawOpenOrClosedFrame(painter, dmlRect, 2.0, false, false, dmlPal);
         if (riskHighlight) {
             drawRiskBadge(painter, dmlRect, l4Right, lineY(4), lineY(4) + lineH,
                           StatementFrameRisk::Danger, dmlPal, codeFont);

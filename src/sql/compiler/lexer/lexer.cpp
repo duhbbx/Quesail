@@ -590,9 +590,12 @@ public:
         ++i;
         while (i < s.size() && (word(s[i]) || (dameng && s[i] == '#')))
           ++i;
-        if (i == start + 1)
-          error(start, "expected parameter name");
-        else if (c.options.extension == SqlExtension::CloudflareD1)
+        if (i == start + 1) {
+          if ((oracle || dameng) && s[start] == ':' && i < s.size() && space(s[i]))
+            emit(TokenKind::Symbol, start);
+          else
+            error(start, "expected parameter name");
+        } else if (c.options.extension == SqlExtension::CloudflareD1)
           c.report(DiagnosticCode::UnsupportedSyntax, {start, i},
                    "Cloudflare D1 bindings require ? or ?NNN parameters");
         else

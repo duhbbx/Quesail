@@ -99,6 +99,34 @@ private slots:
             QCOMPARE(frame.endBlock, 3);
         }
 
+        // Oracle PL/SQL trigger with spaced ': new.col' followed by SELECT must split cleanly.
+        {
+            const QString sql = QStringLiteral(
+                "CREATE OR REPLACE TRIGGER \"MONDATA\".\"TRI_AA_AEST\" before INSERT OR UPDATE ON AA_AEST FOR EACH ROW\n"
+                "BEGIN\n"
+                "    IF inserting THEN\n"
+                "        : new.update_time := sysdate;\n"
+                "    ELSIF updating THEN\n"
+                "        : new.update_time := sysdate;\n"
+                "    END IF;\n"
+                "END;\n"
+                "\n"
+                "SELECT * FROM AA_AEST;\n");
+            const ActiveStatementFrame trigFrame =
+                resolveStatementFrame(sql, DatabaseKind::Oracle, sql::Dialect::Oracle,
+                                      sql.indexOf(QStringLiteral("update_time")), false);
+            QVERIFY(trigFrame.valid);
+            QCOMPARE(trigFrame.startBlock, 0);
+            QCOMPARE(trigFrame.endBlock, 7);
+
+            const ActiveStatementFrame selectFrame =
+                resolveStatementFrame(sql, DatabaseKind::Oracle, sql::Dialect::Oracle,
+                                      sql.indexOf(QStringLiteral("SELECT * FROM")), false);
+            QVERIFY(selectFrame.valid);
+            QCOMPARE(selectFrame.startBlock, 9);
+            QCOMPARE(selectFrame.endBlock, 9);
+        }
+
         // SQL Server GO batch separator.
         {
             const QString sql = QStringLiteral(

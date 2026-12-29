@@ -272,11 +272,15 @@ void Completer::add(std::string label, std::string insert, std::string detail,
   }
 
 auto Completer::triggerKeyword(const std::vector<Token> &list,std::size_t start) const -> std::optional<std::size_t> {
-    if ((!dialectMatches(dialect, DialectCompletionTag::Sqlite) && (!mysql(dialect) || dialectMatches(dialect, DialectCompletionTag::TiDb))) ||
+    if ((!dialectMatches(dialect, DialectCompletionTag::Sqlite) &&
+         !dialectMatches(dialect, DialectCompletionTag::Db2) &&
+         !mysql(dialect)) ||
         !wordAt(list,start,"CREATE")) return {};
     auto i=start+1;
     if (dialectMatches(dialect, DialectCompletionTag::Sqlite) && (wordAt(list,i,"TEMP") || wordAt(list,i,"TEMPORARY"))) ++i;
-    if (dialectMatches(dialect, DialectCompletionTag::MariaDb) && wordAt(list,i,"OR") && wordAt(list,i+1,"REPLACE")) i+=2;
+    if ((dialectMatches(dialect, DialectCompletionTag::MariaDb) ||
+         dialectMatches(dialect, DialectCompletionTag::Db2)) &&
+        wordAt(list,i,"OR") && wordAt(list,i+1,"REPLACE")) i+=2;
     if (mysql(dialect) && wordAt(list,i,"DEFINER")) {
       // The ordinary parser validates the account specification. Here we
       // only locate the trigger introducer inside its bounded header.
@@ -455,6 +459,60 @@ auto Completer::replacementWordByte(std::size_t pos) const -> bool {
     return tail[2] != '\x98' && tail[2] != '\x99' && tail[2] != '\x9c' && tail[2] != '\x9d';
   }
 
+static std::size_t fallbackRoutineBlockEnd(const std::vector<Token> &significant,
+                                           std::size_t startIndex,
+                                           std::size_t cursor) {
+  using State = CompleterDialectState;
+  bool sawBegin = false;
+  std::size_t beginDepth = 0;
+  std::size_t caseDepth = 0;
+  for (std::size_t j = startIndex; j < significant.size() && significant[j].range.begin < cursor; ++j) {
+    if (significant[j].kind == TokenKind::End) break;
+    if (State::wordAt(significant, j, "BEGIN")) {
+      sawBegin = true;
+      ++beginDepth;
+      continue;
+    }
+    if (sawBegin && State::wordAt(significant, j, "CASE")) {
+      ++caseDepth;
+      continue;
+    }
+    if (sawBegin && State::wordAt(significant, j, "END")) {
+      if (j + 1 < significant.size() &&
+          (State::wordAt(significant, j + 1, "IF") || State::wordAt(significant, j + 1, "LOOP"))) {
+        ++j;
+        continue;
+      }
+      if (j + 1 < significant.size() && State::wordAt(significant, j + 1, "CASE")) {
+        if (caseDepth > 0) --caseDepth;
+        ++j;
+        continue;
+      }
+      const bool closesBlock = j > startIndex &&
+          (State::isSymbol(significant[j - 1], ";") || State::wordAt(significant, j - 1, "BEGIN"));
+      if (!closesBlock && caseDepth > 0) {
+        --caseDepth;
+        continue;
+      }
+      if (beginDepth > 0) {
+        --beginDepth;
+        if (beginDepth == 0) {
+          std::size_t semi = j + 1;
+          if (semi + 1 < significant.size() && ident(significant[semi]) &&
+              State::isSymbol(significant[semi + 1], ";"))
+            ++semi;
+          if (semi < significant.size() && State::isSymbol(significant[semi], ";") &&
+              significant[semi].range.end <= cursor) {
+            return significant[semi].range.end;
+          }
+          return 0;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
 void Completer::scriptPrelude() {
     // Keep byte coordinates unchanged: hide complete neighbouring statements
     // in this private analysis copy, and retain their declarations in an
@@ -590,8 +648,29 @@ void Completer::scriptPrelude() {
         const auto length = dialectMatches(dialect, DialectCompletionTag::SqlServer) ? scannedBatch - begin : std::string::npos;
         auto previous = parseRoutineForCompletion(dialect, normalized.substr(begin, length), preludeLanguage);
         const auto prevMeta = inspectIdeRoutineHeader(previous);
-        if (prevMeta.originEnd == 0)
+        if (prevMeta.originEnd == 0) {
+          std::size_t fallbackEnd = 0;
+          if (!dialectMatches(dialect, DialectCompletionTag::SqlServer))
+            fallbackEnd = fallbackRoutineBlockEnd(significant, i, cursor);
+          if (fallbackEnd > begin) {
+            end = fallbackEnd;
+            if (dialectMatches(dialect, DialectCompletionTag::Oracle)) {
+              std::size_t nextTok = i;
+              while (nextTok < significant.size() && significant[nextTok].range.begin < end) ++nextTok;
+              if (nextTok < significant.size() && isSymbol(significant[nextTok], "/") &&
+                  significant[nextTok].range.end <= cursor) {
+                end = significant[nextTok].range.end;
+              }
+            }
+            // Isolate the broken preceding routine block without invalidating
+            // catalog freshness so subsequent statements (e.g. SELECT * FROM)
+            // still suggest tables and columns.
+            keepBegin = end;
+            while (i < significant.size() && significant[i].range.begin < end) ++i;
+            continue;
+          }
           break;
+        }
         end = begin + prevMeta.originEnd;
         // A parsed dollar-quoted body can still take LANGUAGE and other
         // attributes. A partial suffix is not a new statement.
@@ -658,7 +737,7 @@ void Completer::scriptPrelude() {
           // statement's mode. RESET must not retain an earlier override.
           preludeLanguage = options.language;
           context->applyLanguageOptions(preludeLanguage);
-        } else if (useEnd || !plainPreludeRead(significant, i, next, previous.get())) {
+        } else if (useEnd || (!trigger && !plainPreludeRead(significant, i, next, previous.get()))) {
           // An unrecognized command may change schemas/session state. Do not
           // expose stale catalog suggestions past that uncertainty.
           context->invalidate();

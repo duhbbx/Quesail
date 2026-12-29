@@ -1350,6 +1350,96 @@ void runCompletionSuitePart09() {
       expectNoTerm(Dialect::MySQL, "SHOW CREATE TABLE unknown_tbl|",
                    "must not overwrite an identifier with ;");
     }
+    {
+      // Oracle/Dameng trigger with spaced ': new.col' / ': old.col' followed by SELECT * FROM
+      MemoryCatalog trigCatalog;
+      trigCatalog.tables.push_back({"", "MONDATA", "AA_AEST", {{"UPDATE_TIME", ValueType::String}, {"ID", ValueType::Integer}}});
+      trigCatalog.tables.push_back({"", "MONDATA", "ORDERS", {{"ID", ValueType::Integer}}});
+      NameResolutionContext trigNames;
+      trigNames.schema = "MONDATA";
+      const std::string triggerRepro =
+          "CREATE OR REPLACE TRIGGER \"MONDATA\".\"TRI_AA_AEST\" before INSERT OR UPDATE ON AA_AEST FOR EACH ROW\n"
+          "BEGIN\n"
+          "    IF inserting THEN\n"
+          "        : new.update_time := sysdate;\n"
+          "    ELSIF updating THEN\n"
+          "        : new.update_time := sysdate;\n"
+          "    END IF;\n"
+          "END;\n"
+          "\n"
+          "SELECT * FROM ";
+      for (const SqlExtension ext : {SqlExtension::None, SqlExtension::Dameng}) {
+        CompletionOptions trigOpts;
+        trigOpts.language.extension = ext;
+        const auto res = completeSql(Dialect::Oracle, triggerRepro, triggerRepro.size(), &trigCatalog, trigNames, trigOpts);
+        const bool hasAaAest = std::any_of(res.items.begin(), res.items.end(), [](const CompletionItem &item) {
+          return item.kind == CompletionKind::Table && item.label == "AA_AEST";
+        });
+        const bool hasOrders = std::any_of(res.items.begin(), res.items.end(), [](const CompletionItem &item) {
+          return item.kind == CompletionKind::Table && item.label == "ORDERS";
+        });
+        check(hasAaAest && hasOrders, "SELECT * FROM after Oracle/Dameng trigger with ': new.col' must suggest catalog tables");
+
+        // Verify spaced ': new.col' and ': old.col' parse cleanly in LHS and RHS.
+        const std::string rhsTrigger =
+            "CREATE OR REPLACE TRIGGER \"MONDATA\".\"TRI_AA_AEST\" BEFORE INSERT OR UPDATE ON AA_AEST FOR EACH ROW\n"
+            "BEGIN\n"
+            "    IF 1 = 1 THEN\n"
+            "        : new.update_time := : old.update_time;\n"
+            "    END IF;\n"
+            "END;\n";
+        LanguageOptions lang;
+        lang.extension = ext;
+        const auto parsed = compileRoutine(Dialect::Oracle, rhsTrigger, lang, &trigCatalog, trigNames);
+        check(parsed.diagnostics.empty(), "Oracle/Dameng trigger with spaced ': new.col' and ': old.col' must parse without diagnostics");
+      }
+
+      // Completion recovery after a genuinely broken preceding PL/SQL block.
+      const std::string brokenTriggerScript =
+          "CREATE OR REPLACE TRIGGER \"MONDATA\".\"TRI_BROKEN\" BEFORE INSERT ON AA_AEST FOR EACH ROW\n"
+          "BEGIN\n"
+          "    broken_syntax 123 456 ;\n"
+          "END;\n"
+          "\n"
+          "SELECT * FROM ";
+      const auto brokenRes = completeSql(Dialect::Oracle, brokenTriggerScript, brokenTriggerScript.size(), &trigCatalog, trigNames);
+      const bool hasTableAfterBroken = std::any_of(brokenRes.items.begin(), brokenRes.items.end(), [](const CompletionItem &item) {
+        return item.kind == CompletionKind::Table && item.label == "ORDERS";
+      });
+      check(hasTableAfterBroken, "SELECT * FROM after broken PL/SQL trigger block must still suggest catalog tables");
+
+      // Cross-relational recovery: SQLite, DB2, OceanBase-MySQL, and TiDB broken preceding triggers.
+      MemoryCatalog relCat;
+      relCat.tables.push_back({"app", "", "orders", {{"id", ValueType::Integer}}});
+      relCat.tables.push_back({"", "MONDATA", "ORDERS", {{"ID", ValueType::Integer}}});
+      struct RelCase { Dialect d; const char *db; const char *schema; const char *tbl; const char *sql; const char *msg; };
+      const RelCase relCases[] = {
+          {Dialect::SQLite, "app", "", "orders",
+           "CREATE TRIGGER tr1 AFTER INSERT ON orders\nBEGIN\n  broken_x 1 2;\nEND;\n\nSELECT * FROM ",
+           "SQLite broken trigger recovery"},
+          {Dialect::Db2, "", "MONDATA", "ORDERS",
+           "CREATE TRIGGER tr1 BEFORE INSERT ON ORDERS FOR EACH ROW\nBEGIN ATOMIC\n  broken_x 1 2;\nEND;\n\nSELECT * FROM ",
+           "DB2 broken trigger recovery"},
+          {Dialect::OceanBase, "app", "", "orders",
+           "CREATE TRIGGER tr1 BEFORE INSERT ON orders FOR EACH ROW\nBEGIN\n  broken_x 1 2;\nEND;\n\nSELECT * FROM ",
+           "OceanBase-MySQL broken trigger recovery"},
+          {Dialect::TiDB, "app", "", "orders",
+           "CREATE TRIGGER tr1 BEFORE INSERT ON orders FOR EACH ROW\nBEGIN\n  broken_x 1 2;\nEND;\n\nSELECT * FROM ",
+           "TiDB broken trigger recovery"},
+      };
+      for (const auto &rc : relCases) {
+        NameResolutionContext rn;
+        rn.database = rc.db;
+        rn.schema = rc.schema;
+        rn.dialect = rc.d;
+        const std::string s = rc.sql;
+        const auto rr = completeSql(rc.d, s, s.size(), &relCat, rn);
+        const bool ok = std::any_of(rr.items.begin(), rr.items.end(), [&](const CompletionItem &item) {
+          return item.kind == CompletionKind::Table && item.label == rc.tbl;
+        });
+        check(ok, rc.msg);
+      }
+    }
     CompletionOptions o;
     o.language.shouldStop = [] { return true; };
     auto r = completeSql(pg, "SELECT x", 8, &c, {}, o);

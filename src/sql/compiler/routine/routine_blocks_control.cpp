@@ -275,9 +275,16 @@ auto RoutineParser::scalarTarget(std::string_view action, ProceduralAstNode *ass
     ProceduralSymbolId id = 0;
     const bool positionalParameter = dialectRoutineTraits(lexed.dialect).isPostgresEngine &&
         token().kind == TokenKind::Parameter && !token().value.empty() && token().value.front() == '$';
-    const bool triggerField = out.model.damengTrigger && token().kind == TokenKind::Parameter &&
+    const bool triggerParam = out.model.damengTrigger && token().kind == TokenKind::Parameter &&
         !token().value.empty() && token().value.front() == ':';
-    auto spelling = positionalParameter ? take().value : triggerField ? asciiUpper(take().value) : name();
+    const bool triggerSpaced = out.model.damengTrigger && is(":") &&
+        (token(1).kind == TokenKind::Word || token(1).kind == TokenKind::Identifier) && is(".", 2);
+    const bool triggerField = triggerParam || triggerSpaced;
+    std::string spelling;
+    if (positionalParameter) spelling = take().value;
+    else if (triggerParam) spelling = asciiUpper(take().value);
+    else if (triggerSpaced) { take(); spelling = ":" + asciiUpper(take().value); }
+    else spelling = name();
     const auto *mySqlTrigger = out.model.mySqlTrigger ? &*out.model.mySqlTrigger : nullptr;
     if (mySqlTrigger && is(".") && (spelling == "old" || spelling == "new")) {
       const auto receiver = SourceRange{start, tokens[at - 1].range.end};

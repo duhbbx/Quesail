@@ -379,10 +379,11 @@ class Layout {
     }
     if (b.symbol("[") || b.symbol("]") || a.symbol("["))
       return false;
-    if (pt.isPostgresEngine && (a.symbol(":") || b.symbol(":")))
-      return false;
+    if (pt.isPostgresEngine && (a.symbol(":") || b.symbol(":"))) return false;
     if (pt.isFirebirdEngine && a.symbol(":")) return false;
     if (pt.isSparkSqlEngine && a.symbol(":") && b.kind == TokenKind::Word) return gap;
+    if (a.symbol(":") && !gap && (b.kind == TokenKind::Word || b.kind == TokenKind::Identifier) &&
+        !(i >= 2 && tokens[i - 2].range.end == a.range.begin && (tokens[i - 2].kind == TokenKind::Word || tokens[i - 2].kind == TokenKind::Identifier))) return false;
     if (a.symbol(","))
       return style.spaceAfterComma;
     if (b.wildcardModifier || a.clickHouseInterpolation) return true;

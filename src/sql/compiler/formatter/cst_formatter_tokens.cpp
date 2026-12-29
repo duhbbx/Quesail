@@ -377,8 +377,8 @@ bool needsSpaceBetweenAtoms(const TokenAtom &prev,
       (prev.kind == AtomKind::Word || prev.kind == AtomKind::QuotedIdent)) {
     return false;
   }
-  if (prev.text == ":" && cur.kind == AtomKind::Word && originallyAdjacent &&
-      prev.upper.empty()) {
+  if (prev.text == ":" && (cur.kind == AtomKind::Word || cur.kind == AtomKind::QuotedIdent) &&
+      originallyAdjacent && prev.upper.empty()) {
     return false;
   }
   if (isPrefixedStringLiteral(prev.upper, prev.kind == AtomKind::Word,

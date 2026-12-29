@@ -487,6 +487,21 @@ ExprId Parser::primary() {
     const auto end = rowField.back().range.end;
     return node(ExprKind::Parameter, {token.range.begin, end}, token.value, std::move(rowField), {});
   }
+  if (dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) &&
+      context_.names.damengTrigger != DamengTriggerContext::None &&
+      token.kind == TokenKind::Symbol && token.value == ":" &&
+      cursor_ + 2 < tokens_.size() &&
+      (tokens_[cursor_ + 1].kind == TokenKind::Word || tokens_[cursor_ + 1].kind == TokenKind::Identifier) &&
+      at(".", 2)) {
+    const auto colonBegin = token.range.begin;
+    take();
+    const Token aliasTok = take();
+    expect(".");
+    const std::string aliasName = ":" + aliasTok.value;
+    QualifiedName rowField{{aliasName, false, {colonBegin, aliasTok.range.end}}, namePart(true)};
+    const auto end = rowField.back().range.end;
+    return node(ExprKind::Parameter, {colonBegin, end}, aliasName, std::move(rowField), {});
+  }
   if (token.kind == TokenKind::Number || token.kind == TokenKind::String ||
       token.kind == TokenKind::Parameter || token.kind == TokenKind::Variable) {
     take();

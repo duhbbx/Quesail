@@ -1941,6 +1941,23 @@ void checkTriggerAndUpdateCaseAlignment() {
   }
 }
 
+void checkPrefixColonSpacing() {
+  const std::string trig =
+      "CREATE OR REPLACE TRIGGER \"MONDATA\".\"TRI_AA_AEST\" before INSERT OR UPDATE ON AA_AEST FOR EACH ROW\n"
+      "BEGIN\n    IF inserting THEN\n        :new.update_time := sysdate;\n    ELSIF updating THEN\n        :new.update_time := sysdate;\n    END IF;\nEND;\n";
+  FormatStyle st; st.indentWidth = 4;
+  FormatOptions opts; opts.bestEffortOnSyntaxError = true; opts.allowIncompleteParentheses = true;
+  for (Dialect d : {Dialect::Oracle, Dialect::PostgreSQL, Dialect::MySQL, Dialect::SQLServer}) {
+    const auto res = cst::formatSqlPreferred(d, trig, st, opts);
+    assert(res.sql.find(":new.update_time") != std::string::npos && res.sql.find(": new.update_time") == std::string::npos);
+  }
+  FormatOptions dm = opts; dm.language.extension = SqlExtension::Dameng;
+  assert(cst::formatSqlPreferred(Dialect::Oracle, trig, st, dm).sql.find(":new.update_time") != std::string::npos);
+  const std::string lbl = "CREATE PROCEDURE p() BEGIN lbl:BEGIN SELECT 1; END; END;";
+  const auto lblRes = cst::formatSqlPreferred(Dialect::MySQL, lbl, st, opts);
+  assert(lblRes.sql.find("lbl:BEGIN") == std::string::npos);
+}
+
 } // namespace
 
 void checkNestedCaseSubqueryAndAnalyticsFormatting();
@@ -1971,6 +1988,7 @@ int main() {
   checkFmtOffOnDirectives();
   checkTriggerAndUpdateCaseAlignment();
   checkNestedCaseSubqueryAndAnalyticsFormatting();
+  checkPrefixColonSpacing();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }
