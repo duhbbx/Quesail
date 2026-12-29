@@ -1,5 +1,7 @@
 #include "quick_entry_bar.hpp"
 #include "quick_action_icons.hpp"
+#include "top_utility_toolbar.hpp"
+#include <QFrame>
 #include <QHBoxLayout>
 
 namespace quesail::ui {
@@ -66,12 +68,21 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
     connect(addAction("BI", "openBi", Icon::Bi), &QToolButton::clicked,
             this, &QuickEntryBar::biRequested);
 
-    aiButton_ = addAction("AI 助手", "openAiAssistant", Icon::Message);
-    aiButton_->setCheckable(true);
-    connect(aiButton_, &QToolButton::clicked, this, &QuickEntryBar::aiRequested);
-
     complete(actions);
     row()->addStretch();
+
+    auto *divider = new QFrame(this);
+    divider->setObjectName(QStringLiteral("globalToolbarDivider"));
+    divider->setFixedSize(1, 24);
+    row()->addWidget(divider, 0, Qt::AlignVCenter);
+
+    utilityBar_ = new TopUtilityToolbar(this);
+    row()->addWidget(utilityBar_, 0, Qt::AlignVCenter);
+    connect(utilityBar_, &TopUtilityToolbar::aiRequested, this, &QuickEntryBar::aiRequested);
+    connect(utilityBar_, &TopUtilityToolbar::layoutChanged, this, [this] {
+        updateGeometry();
+        relayout();
+    });
 }
 
 void QuickEntryBar::setNewConnectionEnabled(bool enabled) {
@@ -80,8 +91,8 @@ void QuickEntryBar::setNewConnectionEnabled(bool enabled) {
 
 
 void QuickEntryBar::setAiAssistantVisible(bool visible) {
-    aiButton_->setChecked(visible);
-    aiButton_->setToolTip(visible ? QStringLiteral("隐藏 AI 助手") : QStringLiteral("显示 AI 助手"));
+    if (utilityBar_)
+        utilityBar_->setAiActive(visible);
 }
 
 void QuickEntryBar::setSelectedCategory(const QString &kind) {

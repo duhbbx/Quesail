@@ -4,20 +4,28 @@
 #include "editor_live_template_session.hpp"
 #include "grid_fk_peek.hpp"
 #include "local_history_dialog.hpp"
+#include "main_window.hpp"
+#include "navigation_pane.hpp"
+#include "quick_entry_bar.hpp"
 #include "result_pivot_dialog.hpp"
+#include "script_repo_dock.hpp"
 #include "theme_style.hpp"
+#include "top_utility_toolbar.hpp"
 #include "ui_motion.hpp"
 #include "workspace_split_controller.hpp"
 #include "workspace_tabs.hpp"
 #include "quesail/database.hpp"
 #include "quesail/fulltext_data_search.hpp"
 
+#include <QDir>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QSettings>
 #include <QSplitter>
 #include <QStandardItemModel>
 #include <QTableView>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
 #include <QtTest>
@@ -280,6 +288,103 @@ private slots:
                      qPrintable(QStringLiteral("Expected visible expanded chevron pixels (mode=%1), got %2")
                                     .arg(static_cast<int>(mode))
                                     .arg(expandedPixels)));
+        }
+    }
+
+    void rightScriptRepoDockAndTopUtilityToolbar() {
+        QSettings settings;
+        const bool hadExpandedKey = settings.contains(QStringLiteral("ui/topUtilityToolbarExpanded"));
+        const QVariant prevExpanded = settings.value(QStringLiteral("ui/topUtilityToolbarExpanded"));
+        settings.remove(QStringLiteral("ui/topUtilityToolbarExpanded"));
+        const auto restoreSettings = qScopeGuard([&] {
+            if (hadExpandedKey)
+                settings.setValue(QStringLiteral("ui/topUtilityToolbarExpanded"), prevExpanded);
+            else
+                settings.remove(QStringLiteral("ui/topUtilityToolbarExpanded"));
+        });
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        MainWindow window(dir.path(), nullptr, nullptr, false, false);
+        window.resize(1380, 860);
+        quesail::ui::setCurrentThemeId(QStringLiteral("light"));
+        quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        QCoreApplication::processEvents();
+
+        // Left sidebar must contain NavigationPane directly with no ScriptRepo tab switcher.
+        auto *wsSplit = window.findChild<QSplitter *>(QStringLiteral("workspaceSplitter"));
+        QVERIFY(wsSplit);
+        QCOMPARE(wsSplit->count(), 3);
+        QVERIFY(qobject_cast<NavigationPane *>(wsSplit->widget(0)) != nullptr);
+        QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("sidebarTabConnections")), nullptr);
+        QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("sidebarTabScriptRepos")), nullptr);
+
+        // Right ScriptRepoDock starts hidden at workspaceSplitter index 2.
+        auto *dock = qobject_cast<ScriptRepoDock *>(wsSplit->widget(2));
+        QVERIFY(dock != nullptr);
+        QVERIFY(dock->isHidden());
+
+        // Top-right utility toolbar is present inside globalToolbar and starts compact.
+        auto *globalBar = window.findChild<quesail::ui::QuickEntryBar *>(QStringLiteral("globalToolbar"));
+        auto *utilityBar = window.findChild<quesail::ui::TopUtilityToolbar *>(QStringLiteral("topUtilityToolbar"));
+        QVERIFY(globalBar && utilityBar);
+        QVERIFY(globalBar->isAncestorOf(utilityBar));
+        QVERIFY(!utilityBar->isExpanded());
+        auto *updateBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityUpdateButton"));
+        auto *repoBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityScriptRepoButton"));
+        auto *aiBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("openAiAssistant"));
+        auto *expandBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityExpandToggle"));
+        auto *closeDockBtn = dock->findChild<QToolButton *>(QStringLiteral("scriptRepoDockClose"));
+        QVERIFY(updateBtn && repoBtn && aiBtn && expandBtn && closeDockBtn);
+        QCOMPARE(repoBtn->property("utilityActive").toBool(), false);
+        QCOMPARE(repoBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+        QCOMPARE(updateBtn->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+
+        const QString captureDir = qEnvironmentVariable("QUESAIL_UTILITY_BAR_CAPTURE");
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            QTest::qWait(80);
+            window.grab().save(QDir(captureDir).filePath(QStringLiteral("light_compact.png")));
+        }
+
+        // Toggle expand -> icon+text mode.
+        expandBtn->click();
+        QTRY_VERIFY(utilityBar->isExpanded());
+        QCOMPARE(repoBtn->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
+        QTest::qWait(80);
+
+        // Open right ScriptRepoDock via top-right utility toolbar button.
+        repoBtn->click();
+        QTRY_VERIFY(!dock->isHidden());
+        QTRY_COMPARE(repoBtn->property("utilityActive").toBool(), true);
+        if (!captureDir.isEmpty()) {
+            QTest::qWait(320);
+            window.grab().save(QDir(captureDir).filePath(QStringLiteral("light_expanded_dock.png")));
+            quesail::ui::setCurrentThemeId(QStringLiteral("dark"));
+            quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
+            QTest::qWait(120);
+            window.grab().save(QDir(captureDir).filePath(QStringLiteral("dark_expanded_dock.png")));
+            utilityBar->setExpanded(false, false);
+            QTest::qWait(120);
+            window.grab().save(QDir(captureDir).filePath(QStringLiteral("dark_compact_dock.png")));
+            quesail::ui::setCurrentThemeId(QStringLiteral("light"));
+            quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
+        }
+
+        // Close right dock via its header close button.
+        closeDockBtn->click();
+        QTRY_VERIFY(dock->isHidden());
+        QTRY_COMPARE(repoBtn->property("utilityActive").toBool(), false);
+
+        // Ensure all 4 built-in themes apply cleanly.
+        for (const auto &themeId : QStringList{QStringLiteral("light"), QStringLiteral("dark"),
+                                               QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+            quesail::ui::setCurrentThemeId(themeId);
+            quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
+            QCoreApplication::processEvents();
+            QVERIFY(!utilityBar->grab().isNull());
         }
     }
 };

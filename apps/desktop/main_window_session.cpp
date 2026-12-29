@@ -616,7 +616,7 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             workspaceCloseFlow_ = true;
             const auto resetCloseFlow = qScopeGuard([this] { workspaceCloseFlow_ = false; });
             WorkspaceSessionStore(dataDirectory_)
-                .save(*this, *tabs_, sidebar_ ? !sidebar_->isHidden() : !navigation_->isHidden(), runningInstanceCount() <= 1,
+                .save(*this, *tabs_, !navigation_->isHidden(), runningInstanceCount() <= 1,
                       navigation_->captureNavigationState(), dropUnsavedSqlDrafts);
         } catch (const std::exception &e) {
             status_->setText(quesail::trText(QStringLiteral("查询标签保存失败：%1")).arg(QString::fromUtf8(e.what())));
@@ -1304,7 +1304,7 @@ void MainWindow::applyGridPreferences(QueryPane *pane) {
     attachQueryPaneGitBar(pane, {
         [this](const QString &repoRoot) { openGitWorkspace(); if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget())) gp->setRepositoryPath(repoRoot); },
         [this](const QString &sqlText, const QString &title) { newQuery(sqlText, connection_->currentData().toString(), {}, quesail::WorkspaceTabKind::Query, {}, true); status_->setText(quesail::trText(QStringLiteral("已打开历史版本：%1")).arg(title)); },
-        [this](const QString &) { if (sidebar_ && sidebar_->scriptRepos()) sidebar_->scriptRepos()->refreshCurrentRepo(); }
+        [this](const QString &) { if (scriptRepoDock_ && scriptRepoDock_->scriptRepos()) scriptRepoDock_->scriptRepos()->refreshCurrentRepo(); }
     });
 }
 

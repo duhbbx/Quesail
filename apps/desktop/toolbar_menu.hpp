@@ -53,6 +53,7 @@ public:
     void complete(QList<QToolButton *> buttons, QWidget *status = nullptr);
     void setButtonExcluded(QToolButton *button, bool excluded);
     void setStatusExcluded(bool excluded);
+    void relayout() { schedule(); }
     QSize minimumSizeHint() const override;
 };
 

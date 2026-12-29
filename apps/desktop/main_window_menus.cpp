@@ -561,7 +561,7 @@ void MainWindow::openGitWorkspace() {
     auto *pane = new GitWorkspacePane; pane->setDataDirectory(dataDirectory_);
     pane->openSqlFileRequested = [this](const QString &filePath) { const QString repo = quesail::findGitRepoRoot(filePath); const QString rel = repo.isEmpty() ? QString() : QDir::fromNativeSeparators(QDir(repo).relativeFilePath(filePath)); const auto t = resolveRepoScriptTarget(dataDirectory_, repo, filePath, rel, profiles_, connection_->currentData().toString(), {}, {}); newQuery({}, t.profileId, t.database, quesail::WorkspaceTabKind::Query, t.schema, true); if (auto *qp = currentPane()) qp->openScriptFile(filePath); };
     pane->openRevisionRequested = [this](const QString &sql, const QString &title) { newQuery(sql, connection_->currentData().toString(), {}, quesail::WorkspaceTabKind::Query, {}, true); status_->setText(quesail::trText(QStringLiteral("已打开历史版本：%1")).arg(title)); };
-    pane->repoStateChanged = [this](const QString &) { if (sidebar_ && sidebar_->scriptRepos()) sidebar_->scriptRepos()->refreshCurrentRepo(); };
+    pane->repoStateChanged = [this](const QString &) { if (scriptRepoDock_ && scriptRepoDock_->scriptRepos()) scriptRepoDock_->scriptRepos()->refreshCurrentRepo(); };
     tabs_->setCurrentIndex(addTranslatedWorkspaceTab(pane, QStringLiteral("Git SQL 工作区")));
 }
 
@@ -1239,7 +1239,7 @@ void MainWindow::setupMenus() {
     auto *view = addTopMenu("视图");
     auto *sidebar = addIconAction(*view, Icon::Sidebar, "连接资源");
     sidebar->setObjectName("menuConnectionResources"); sidebar->setCheckable(true); sidebar->setChecked(true);
-    connect(sidebar, &QAction::toggled, this, [this](bool visible) { QWidget *target = sidebar_ ? static_cast<QWidget *>(sidebar_) : static_cast<QWidget *>(navigation_); if (auto *s = findChild<QSplitter *>(QStringLiteral("workspaceSplitter"))) quesail::ui::animateSplitterPane(s, s->indexOf(target), visible, 260); else target->setVisible(visible); });
+    connect(sidebar, &QAction::toggled, this, [this](bool visible) { if (auto *s = findChild<QSplitter *>(QStringLiteral("workspaceSplitter"))) quesail::ui::animateSplitterPane(s, s->indexOf(navigation_), visible, 260); else navigation_->setVisible(visible); });
     refreshAction_ = addIconAction(*view, Icon::Refresh, "刷新选中对象", this, [this] {
         navigation_->expandCatalog(navigation_->currentItem(), true);
     });

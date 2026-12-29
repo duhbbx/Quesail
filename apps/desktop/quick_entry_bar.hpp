@@ -5,6 +5,8 @@
 
 namespace quesail::ui {
 
+class TopUtilityToolbar;
+
 class QuickEntryBar final : public OverflowStrip {
     Q_OBJECT
 
@@ -15,6 +17,7 @@ public:
     void setAiAssistantVisible(bool visible);
     void setSelectedCategory(const QString &kind);
     void setModelActions(const QList<QAction *> &actions);
+    TopUtilityToolbar *utilityBar() const { return utilityBar_; }
 
 signals:
     void newConnectionRequested();
@@ -29,8 +32,9 @@ signals:
     void aiRequested();
 
 private:
-    QToolButton *connectionButton_, *aiButton_;
-    QMenu *modelMenu_;
+    QToolButton *connectionButton_ = nullptr;
+    TopUtilityToolbar *utilityBar_ = nullptr;
+    QMenu *modelMenu_ = nullptr;
     QHash<QString, QToolButton *> categoryButtons_;
 };
 

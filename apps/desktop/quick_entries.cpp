@@ -18,7 +18,7 @@
 #include "scheduled_jobs_dialog.hpp"
 #include "tablespace_pane.hpp"
 #include "git_workspace_controller.hpp"
-#include "sidebar_workspace.hpp"
+#include "script_repo_dock.hpp"
 #include "script_repo_sidebar.hpp"
 #include "application_settings_editor_prefs.hpp"
 #include "saved_sql_target_store.hpp"
@@ -696,7 +696,7 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     auto* renameGroup = new quesail::ui::Button("重命名分组", "renameLibraryGroup", Icon::Edit);
     auto* removeGroup = new quesail::ui::Button("删除空分组", "removeLibraryGroup", Icon::Remove);
     auto* archived = new quesail::ui::Button("已归档片段", "archivedLibrarySnippets", Icon::Backup); auto* gitManage = new quesail::ui::Button("Git 托管", "queryLibraryGitInit", Icon::Folder);
-    connect(gitManage, &QToolButton::clicked, this, [this] { QString r; if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && sidebar_) { sidebar_->scriptRepos()->mountAndActivateRepo(r); sidebar_->showScriptRepos(); } });
+    connect(gitManage, &QToolButton::clicked, this, [this] { QString r; if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && scriptRepoDock_) { scriptRepoDock_->scriptRepos()->mountAndActivateRepo(r); setScriptRepoDockVisible(true); } });
     for (auto* snippetAction : {createSnippet, archived}) snippetAction->setProperty("overflowExcluded", !supportsSnippets);
     const QList<QToolButton*> actions{open, create, createSnippet, import, rename, move, remove, createGroup, renameGroup, removeGroup, archived, gitManage};
     for (auto* button : actions) row->addWidget(button);

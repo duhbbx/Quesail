@@ -3,6 +3,8 @@
 #include "quesail/app_lock.hpp"
 #include "application_settings_editor_prefs.hpp"
 #include "ui_motion.hpp"
+#include <QDesktopServices>
+#include <QUrl>
 
 QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJsonObject &arguments) {
     using namespace quesail;
@@ -483,6 +485,7 @@ void MainWindow::openAiAssistant() {
     quickEntries_->setAiAssistantVisible(true);
     if (auto *entry = findChild<QAction *>("menuAiAssistant"))
         entry->setChecked(true);
+    syncTopUtilityBarState();
     aiAssistant_->refreshContext();
 }
 
@@ -493,8 +496,166 @@ void MainWindow::toggleAiAssistant() {
         quickEntries_->setAiAssistantVisible(false);
         if (auto *entry = findChild<QAction *>("menuAiAssistant"))
             entry->setChecked(false);
+        syncTopUtilityBarState();
     } else {
         openAiAssistant();
+    }
+}
+
+void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
+    if (workspaceSplit && !scriptRepoDock_) {
+        scriptRepoDock_ = new ScriptRepoDock(dataDirectory_, workspaceSplit);
+        workspaceSplit->addWidget(scriptRepoDock_);
+        workspaceSplit->setStretchFactor(0, 0);
+        workspaceSplit->setStretchFactor(1, 1);
+        workspaceSplit->setStretchFactor(2, 0);
+        scriptRepoDock_->hide();
+        connect(scriptRepoDock_, &ScriptRepoDock::closeRequested, this, [this] {
+            setScriptRepoDockVisible(false);
+        });
+        auto *repos = scriptRepoDock_->scriptRepos();
+        connect(repos, &ScriptRepoSidebar::openScriptRequested, this,
+                [this](const QString &repo, const QString &abs, const QString &rel) {
+                    for (int i = 0; i < tabs_->count(); ++i) {
+                        if (auto *q = qobject_cast<QueryPane *>(tabs_->widget(i));
+                            q && QDir::cleanPath(q->script.path) == QDir::cleanPath(abs)) {
+                            tabs_->setCurrentIndex(i);
+                            return;
+                        }
+                    }
+                    const auto t = resolveRepoScriptTarget(
+                        dataDirectory_, repo, abs, rel, profiles_,
+                        connection_->currentData().toString(), {}, {});
+                    newQuery({}, t.profileId, t.database, quesail::WorkspaceTabKind::Query, t.schema, true);
+                    if (auto *qp = currentPane())
+                        qp->openScriptFile(abs);
+                });
+        connect(repos, &ScriptRepoSidebar::openGitWorkspaceRequested, this, [this](const QString &repo) {
+            openGitWorkspace();
+            if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget()))
+                gp->setRepositoryPath(repo);
+        });
+        connect(repos, &ScriptRepoSidebar::openDiffRequested, this,
+                [this](const QString &repo, const QString &rel, bool staged) {
+                    openGitWorkspace();
+                    if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget())) {
+                        gp->setRepositoryPath(repo);
+                        gp->selectFileDiff(rel, staged);
+                    }
+                });
+        connect(repos, &ScriptRepoSidebar::initQueryLibraryRequested, this, [this] {
+            QString r;
+            if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && scriptRepoDock_) {
+                scriptRepoDock_->scriptRepos()->mountAndActivateRepo(r);
+                setScriptRepoDockVisible(true);
+            }
+        });
+    }
+
+    auto *bar = quickEntries_ ? quickEntries_->utilityBar() : nullptr;
+    if (!bar)
+        return;
+
+    connect(bar, &quesail::ui::TopUtilityToolbar::updateRequested, this, [this] {
+        openUpdateCenter(0);
+    });
+    connect(bar, &quesail::ui::TopUtilityToolbar::tasksRequested, this, [this] {
+        if (taskCenter_)
+            taskCenter_->show();
+    });
+    connect(bar, &quesail::ui::TopUtilityToolbar::queryLibraryRequested, this, [this] {
+        openQueryLibrary();
+    });
+    connect(bar, &quesail::ui::TopUtilityToolbar::scriptRepoRequested, this, [this] {
+        toggleScriptRepoDock();
+    });
+    connect(bar, &quesail::ui::TopUtilityToolbar::historyRequested, this, [this] {
+        openQueryHistory();
+    });
+    connect(bar, &quesail::ui::TopUtilityToolbar::themeMenuRequested, this, [this](QToolButton *anchor) {
+        if (!themeMenu_ || !anchor)
+            return;
+        const QSize sz = themeMenu_->sizeHint();
+        const QPoint bottomRight = anchor->mapToGlobal(QPoint(anchor->width(), anchor->height() + 4));
+        QPoint pos(bottomRight.x() - sz.width(), bottomRight.y());
+        if (const auto *screen = anchor->screen()) {
+            const QRect avail = screen->availableGeometry().adjusted(4, 4, -4, -4);
+            pos.setX(qBound(avail.left(), pos.x(), qMax(avail.left(), avail.right() - sz.width())));
+            pos.setY(qBound(avail.top(), pos.y(), qMax(avail.top(), avail.bottom() - sz.height())));
+        }
+        themeMenu_->popup(pos);
+    });
+    connect(bar, &quesail::ui::TopUtilityToolbar::githubRequested, this, [] {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/duhbbx/Quesail")));
+    });
+    connect(bar, &quesail::ui::TopUtilityToolbar::settingsRequested, this, [this] {
+        showSettings();
+    });
+
+    if (tabs_) {
+        connect(tabs_, &QTabWidget::currentChanged, this, [this](int) {
+            syncTopUtilityBarState();
+        });
+    }
+    if (tasks_) {
+        connect(tasks_, &quesail::BackgroundTasks::changed, this, [this](const QString &) {
+            syncTopUtilityBarState();
+        });
+        connect(tasks_, &quesail::BackgroundTasks::finished, this,
+                [this](const QString &, const quesail::TaskResult &) {
+                    syncTopUtilityBarState();
+                });
+    }
+    if (updatesController_ && updatesController_->service()) {
+        auto *svc = updatesController_->service();
+        connect(svc, &quesail::UpdateService::stateChanged, this, [this] {
+            syncTopUtilityBarState();
+        });
+        connect(svc, &quesail::UpdateService::appUpdateReadyToRestart, this,
+                [this](const QString &, const QString &) {
+                    syncTopUtilityBarState();
+                });
+    }
+    syncTopUtilityBarState();
+}
+
+void MainWindow::setScriptRepoDockVisible(bool visible) {
+    if (!scriptRepoDock_)
+        return;
+    if (auto *s = findChild<QSplitter *>(QStringLiteral("workspaceSplitter"))) {
+        quesail::ui::animateSplitterPane(s, s->indexOf(scriptRepoDock_), visible, 300);
+    } else {
+        scriptRepoDock_->setVisible(visible);
+    }
+    if (visible && scriptRepoDock_->scriptRepos())
+        scriptRepoDock_->scriptRepos()->refreshCurrentRepo();
+    if (quickEntries_ && quickEntries_->utilityBar())
+        quickEntries_->utilityBar()->setScriptRepoActive(visible);
+}
+
+void MainWindow::toggleScriptRepoDock() {
+    setScriptRepoDockVisible(!scriptRepoDock_ || scriptRepoDock_->isHidden());
+}
+
+void MainWindow::syncTopUtilityBarState() {
+    auto *bar = quickEntries_ ? quickEntries_->utilityBar() : nullptr;
+    if (!bar)
+        return;
+    QWidget *current = tabs_ ? tabs_->currentWidget() : nullptr;
+    const bool isLibrary = current && current->objectName() == QLatin1String("queryLibrary");
+    const bool isHistory = qobject_cast<QueryHistoryPane *>(current) != nullptr;
+    const bool isScriptRepoOpen = scriptRepoDock_ && !scriptRepoDock_->isHidden();
+    const bool isAiOpen = aiAssistant_ && !aiAssistant_->isHidden();
+    const int activeTasks = tasks_ ? tasks_->activeCount() : 0;
+
+    bar->setQueryLibraryActive(isLibrary);
+    bar->setHistoryActive(isHistory);
+    bar->setScriptRepoActive(isScriptRepoOpen);
+    bar->setAiActive(isAiOpen);
+    bar->setTasksActive(activeTasks > 0, activeTasks);
+    if (updatesController_ && updatesController_->service()) {
+        auto *svc = updatesController_->service();
+        bar->setUpdateBadge(svc->readyCount(), svc->totalAvailableCount());
     }
 }
 

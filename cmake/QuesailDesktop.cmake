@@ -290,7 +290,8 @@ set(quesail_quick_entry_sources
     apps/desktop/git_file_history_dialog.cpp
     apps/desktop/query_pane_git_bar.cpp
     apps/desktop/script_repo_sidebar.cpp
-    apps/desktop/sidebar_workspace.cpp
+    apps/desktop/script_repo_dock.cpp
+    apps/desktop/top_utility_toolbar.cpp
     apps/desktop/import_wizard_dialog.cpp
     apps/desktop/dump_config_dialog.cpp
     apps/desktop/dump_progress_page.cpp
