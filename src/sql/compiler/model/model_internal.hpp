@@ -670,6 +670,30 @@ private:
                         const std::shared_ptr<const Shape> &visibleShape,
                         const Ctes &ctes, const Frames &outer,
                         PendingExpressions &pendingQueries);
+  OrderItem lowerOrderItem(const std::unordered_map<ExprId, ExprId> &ids, OrderItem order) const;
+  void bindClickHouseFill(ModelSelect &m, const Visible &scope, const Ctes &ctes, const Frames &frames,
+                          PendingExpressions &pendingQueries, const std::shared_ptr<const Shape> &shape);
+  bool lowerCtesAndSetOp(const ModelStatement &s, ModelSelect &m,
+                         const std::unordered_map<ExprId, ExprId> &ids, Ctes &ctes, const Frames &outer,
+                         Ctes *mySqlQueryCtes, const ModelStatement::CTE *recursiveCte, bool commandBody,
+                         PendingExpressions &pendingQueries);
+  void lowerRelationsBlock(const ModelStatement &s, ModelSelect &m, std::size_t tableOffset,
+                           std::unordered_map<ExprId, ExprId> &ids);
+  void lowerCommandsAndInspections(const ModelStatement &s, ModelSelect &m, std::size_t tableOffset,
+                                   const std::unordered_map<ExprId, ExprId> &ids, const Ctes &ctes,
+                                   const Frames &outer, PendingExpressions &pendingQueries);
+  void lowerDmlClausesBlock(const ModelStatement &s, ModelSelect &m, std::unordered_map<ExprId, ExprId> &ids);
+  std::optional<std::size_t> lowerQuerySourceAndInserts(const ModelStatement &s, ModelSelect &m,
+                                                        const std::unordered_map<ExprId, ExprId> &ids,
+                                                        const Ctes &ctes, const Frames &outer, bool commandBody,
+                                                        PendingExpressions &pendingQueries);
+  void bindSelectAndDmlBlock(const ModelStatement &s, ModelSelect &m, const Visible &visible,
+                             const std::shared_ptr<const Shape> &visibleShape,
+                             const std::vector<std::shared_ptr<const Shape>> &shapes,
+                             const std::optional<std::size_t> &insertSourceWidth,
+                             const std::unordered_map<ExprId, ExprId> &ids, const Ctes &ctes,
+                             const Frames &outer, bool commandBody, bool oracleSequenceProjection,
+                             PendingExpressions &pendingQueries);
 };
 
 void lowerDialectStatement(Compilation &c, const ModelStatement &s, ModelSelect &m);

@@ -32,9 +32,9 @@ DIALECT_NAME_RE = re.compile(
 )
 
 EXCLUDED_EXACT = {
-    "src/sql/compiler/operator_catalog.cpp",
+    "src/sql/compiler/parser/operator_catalog.cpp",
     "src/sql/compiler/lexer/lexical_rules.cpp",
-    "src/sql/compiler/function_signatures.cpp",
+    "src/sql/compiler/parser/function_signatures.cpp",
     "src/sql/optimizer/dialect_policy.cpp",
 }
 

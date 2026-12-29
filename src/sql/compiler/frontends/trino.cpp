@@ -1,8 +1,8 @@
 #include "frontends.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
-#include "../sql_literal.hpp"
-#include "../trino_prepared.hpp"
+#include "../parser/sql_literal.hpp"
+#include "../parser/trino_prepared.hpp"
 #include <algorithm>
 
 namespace quesail::sql::compiler {

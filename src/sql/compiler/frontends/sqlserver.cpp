@@ -1,10 +1,10 @@
-#include "../sqlserver_query_hints.hpp"
+#include "../dialects/ext/sqlserver_query_hints.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include "frontends.hpp"
-#include "../sqlserver_keywords.hpp"
-#include "../sqlserver_type_methods.hpp"
-#include "../sqlserver_session.hpp"
-#include "../sql_literal.hpp"
+#include "../dialects/ext/sqlserver_keywords.hpp"
+#include "../dialects/ext/sqlserver_type_methods.hpp"
+#include "../dialects/ext/sqlserver_session.hpp"
+#include "../parser/sql_literal.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <set>

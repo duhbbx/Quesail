@@ -1,6 +1,6 @@
 #include "routine_internal.hpp"
 #include "quesail/sql/compiler/dialect_routine_traits.hpp"
-#include "../oracle_script.hpp"
+#include "../../oracle_script.hpp"
 #include "postgres_block.hpp"
 #include "quesail/sql/client_line.hpp"
 

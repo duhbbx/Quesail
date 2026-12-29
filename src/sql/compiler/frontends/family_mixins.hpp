@@ -1,7 +1,7 @@
 #pragma once
 
 #include "quesail/sql/compiler/dialect_registry.hpp"
-#include "../parser.hpp"
+#include "../parser/parser.hpp"
 #include <optional>
 
 namespace quesail::sql::compiler {

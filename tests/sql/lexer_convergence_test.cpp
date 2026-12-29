@@ -404,6 +404,88 @@ void testMiscUtilities() {
         "Firebird SET TERM parsed");
 }
 
+void testLegacyDialectBridgeParity() {
+  using CD = quesail::sql::compiler::Dialect;
+  struct Entry {
+    Dialect legacy;
+    std::size_t ordinal;
+    DialectProfile profile;
+    bool usesCompoundBlock;
+    bool usesMultiStatementSplitter;
+    bool rejectsExecutableBangComment;
+  };
+  const Entry expected[] = {
+      {Dialect::SQLite, 0, {CD::SQLite, SqlExtension::None}, false, false, false},
+      {Dialect::MySQL, 1, {CD::MySQL, SqlExtension::None}, false, false, true},
+      {Dialect::PostgreSQL, 2, {CD::PostgreSQL, SqlExtension::None}, false, false, false},
+      {Dialect::Oracle, 3, {CD::Oracle, SqlExtension::None}, false, false, false},
+      {Dialect::SQLServer, 4, {CD::SQLServer, SqlExtension::None}, false, false, false},
+      {Dialect::Firebird, 5, {CD::Firebird, SqlExtension::None}, true, false, false},
+      {Dialect::Trino, 6, {CD::Trino, SqlExtension::None}, false, false, false},
+      {Dialect::SparkSql, 7, {CD::SparkSql, SqlExtension::None}, true, false, false},
+      {Dialect::GoogleSql, 8, {CD::GoogleSql, SqlExtension::None}, false, false, false},
+      {Dialect::Databend, 9, {CD::Databend, SqlExtension::None}, false, false, false},
+      {Dialect::Snowflake, 10, {CD::Snowflake, SqlExtension::None}, false, false, false},
+      {Dialect::Impala, 11, {CD::Impala, SqlExtension::None}, false, false, false},
+      {Dialect::Dremio, 12, {CD::Dremio, SqlExtension::None}, false, false, false},
+      {Dialect::Kylin, 13, {CD::Kylin, SqlExtension::None}, false, false, false},
+      {Dialect::SapHana, 14, {CD::SapHana, SqlExtension::None}, false, false, false},
+      {Dialect::Phoenix, 15, {CD::Phoenix, SqlExtension::None}, false, false, false},
+      {Dialect::Informix, 16, {CD::Informix, SqlExtension::None}, false, false, false},
+      {Dialect::Vertica, 17, {CD::Vertica, SqlExtension::None}, false, false, false},
+      {Dialect::Teradata, 18, {CD::Teradata, SqlExtension::None}, false, false, false},
+      {Dialect::Exasol, 19, {CD::Exasol, SqlExtension::None}, false, false, false},
+      {Dialect::QuestDb, 20, {CD::QuestDb, SqlExtension::None}, false, false, false},
+      {Dialect::InfluxDb3, 21, {CD::InfluxDb3, SqlExtension::None}, false, false, false},
+      {Dialect::CnosDb, 22, {CD::CnosDb, SqlExtension::None}, false, false, false},
+      {Dialect::Tdengine, 23, {CD::Tdengine, SqlExtension::None}, false, false, false},
+      {Dialect::IoTDbTable, 24, {CD::IoTDbTable, SqlExtension::None}, false, false, false},
+      {Dialect::Access, 25, {CD::Access, SqlExtension::None}, false, false, false},
+      {Dialect::InterSystems, 26, {CD::Iris, SqlExtension::None}, false, false, false},
+      {Dialect::IoTDbTree, 27, {CD::IoTDbTree, SqlExtension::None}, false, false, false},
+      {Dialect::H2, 28, {CD::H2, SqlExtension::None}, false, false, false},
+      {Dialect::H2MsSqlServer, 29, {CD::H2, SqlExtension::H2MsSqlServer}, false, false, false},
+      {Dialect::HsqlDb, 30, {CD::HsqlDb, SqlExtension::None}, false, false, false},
+      {Dialect::CockroachDb, 31, {CD::PostgreSQL, SqlExtension::CockroachDb}, false, false, false},
+      {Dialect::ClickHouse, 32, {CD::MySQL, SqlExtension::ClickHouse}, false, false, false},
+      {Dialect::Cassandra, 33, {CD::Cassandra, SqlExtension::None}, false, true, false},
+  };
+  constexpr std::size_t kCount = sizeof(expected) / sizeof(expected[0]);
+  check(kCount == 34, "legacy dialect bridge table covers 34 enumerators");
+  check(static_cast<std::size_t>(Dialect::Cassandra) + 1 == kCount,
+        "quesail::sql::Dialect count matches bridge table");
+  for (std::size_t i = 0; i < kCount; ++i) {
+    const auto &e = expected[i];
+    const std::string tag = "legacy dialect ordinal " + std::to_string(i);
+    check(static_cast<std::size_t>(e.legacy) == e.ordinal, tag + " enum value");
+    const auto actual = lb::profileForLegacyDialectOrdinal(static_cast<std::size_t>(e.legacy));
+    check(actual == e.profile, tag + " profile parity");
+    const auto policy = lb::singleStatementLexPolicy(actual);
+    check(policy.usesCompoundBlock == e.usesCompoundBlock, tag + " usesCompoundBlock");
+    check(policy.usesMultiStatementSplitter == e.usesMultiStatementSplitter,
+          tag + " usesMultiStatementSplitter");
+    check(policy.rejectsExecutableBangComment == e.rejectsExecutableBangComment,
+          tag + " rejectsExecutableBangComment");
+  }
+  const DialectProfile fallback{CD::PostgreSQL, SqlExtension::None};
+  check(lb::profileForLegacyDialectOrdinal(kCount) == fallback,
+        "out-of-range ordinal 34 falls back to PostgreSQL");
+  check(lb::profileForLegacyDialectOrdinal(999) == fallback,
+        "out-of-range ordinal 999 falls back to PostgreSQL");
+
+  // Exercise isSingleStatement policy branches via public API.
+  std::string err;
+  check(!quesail::sql::isSingleStatement("SELECT /*!50000 1 */;", Dialect::MySQL, err),
+        "MySQL rejects executable bang comment in isSingleStatement");
+  err.clear();
+  check(quesail::sql::isSingleStatement(
+            "EXECUTE BLOCK AS BEGIN END", Dialect::Firebird, err),
+        "Firebird compound block accepted by isSingleStatement");
+  err.clear();
+  check(!quesail::sql::isSingleStatement("SELECT 1; SELECT 2;", Dialect::Cassandra, err),
+        "Cassandra multi-statement rejected by isSingleStatement");
+}
+
 } // namespace
 
 int main() {
@@ -414,6 +496,7 @@ int main() {
   testSqliteTriggerAndCompoundDefinitions();
   testUtf8IdentifiersAndUnclosedLiterals();
   testMiscUtilities();
+  testLegacyDialectBridgeParity();
 
   if (gFailures != 0) {
     std::cerr << gFailures << " check(s) failed.\n";

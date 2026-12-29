@@ -13,6 +13,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace quesail::editor_bridge {
@@ -132,6 +133,14 @@ QString normalizeCteColumnInsertText(const QString &sql,
                                      int cursorOffset,
                                      const QString &insertText,
                                      const QString &itemKind);
+
+// Queries the shared background LSP session when the document is synchronized.
+// Returns std::nullopt when absent, cancelled, or empty without a parsed scope
+// so callers can gracefully fall back to the direct compiler completion path.
+std::optional<sc::CompletionResult> tryCompleteViaLspSession(
+    const std::string &uri,
+    std::size_t byteOffset,
+    const sc::CompletionOptions &options);
 
 // Redis command/key completion helper used by desktop editor completion.
 void fillRedisCompletions(const QString &text,

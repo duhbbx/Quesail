@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "editor_hover_preview.hpp"
+#include "editor_lsp_session.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "quesail/view_column_trace.hpp"
@@ -475,6 +476,53 @@ DiagnosticCard::ObjectPreview buildColumnHoverPreview(const quesail::sql::compil
     if (!preview.body.isEmpty()) copyLines << preview.body;
     preview.copyText = copyLines.join(QLatin1Char('\n'));
     return preview;
+}
+
+bool enrichHoverPreviewFromLspSession(DiagnosticCard::ObjectPreview &preview,
+                                      const std::string &uri,
+                                      std::size_t byteOffset) {
+    if (uri.empty())
+        return false;
+    auto &session = quesail::desktop::EditorLspSession::shared();
+    if (!session.hasDocument(uri))
+        return false;
+    const quesail::sql::lsp::LspHoverInfo hover = session.hoverAt(uri, byteOffset);
+    if (!hover.found)
+        return false;
+
+    bool changed = false;
+    if (preview.title.isEmpty() && !hover.symbolName.empty()) {
+        preview.title = QString::fromStdString(hover.symbolName);
+        changed = true;
+    }
+    const QString inferred = QString::fromStdString(hover.inferredType).trimmed();
+    if (!inferred.isEmpty()) {
+        const QString inferredLabel =
+            quesail::trText(QStringLiteral("推断类型：%1")).arg(inferred);
+        if (preview.metaLine.isEmpty()) {
+            preview.metaLine = inferredLabel;
+            changed = true;
+        } else if (!preview.metaLine.contains(inferred, Qt::CaseInsensitive)) {
+            preview.metaLine += QStringLiteral(" · ") + inferredLabel;
+            changed = true;
+        }
+    }
+    if (preview.body.isEmpty() && !hover.markdown.empty()) {
+        const QString markdownText = QString::fromStdString(hover.markdown).trimmed();
+        if (!markdownText.isEmpty()) {
+            preview.body = truncateText(markdownText, 600);
+            changed = true;
+        }
+    }
+    if (changed) {
+        QStringList copyLines;
+        if (!preview.title.isEmpty()) copyLines << preview.title;
+        if (!preview.metaLine.isEmpty()) copyLines << preview.metaLine;
+        if (!preview.comment.isEmpty()) copyLines << preview.comment;
+        if (!preview.body.isEmpty()) copyLines << preview.body;
+        preview.copyText = copyLines.join(QLatin1Char('\n'));
+    }
+    return changed;
 }
 
 } // namespace quesail::ui

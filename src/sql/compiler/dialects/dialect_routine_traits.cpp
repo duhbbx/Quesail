@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dialect_manifest_builders.hpp"
+#include "quesail/sql/compiler/dialect_builtin_manifest.hpp"
 #include "quesail/sql/compiler/dialect_routine_traits.hpp"
 
 namespace quesail::sql::compiler {
@@ -8,8 +10,9 @@ Dialect firebirdRoutineDialect() noexcept {
   return Dialect::Firebird;
 }
 
-DialectRoutineTraits dialectRoutineTraits(DialectProfile profile) noexcept {
-  const DialectSpec &spec = dialectSpecFor(profile);
+namespace detail {
+
+DialectRoutineTraits computeRoutineTraitsFromSpec(const DialectSpec &spec) noexcept {
   const Dialect d = spec.profile.dialect;
   const SqlExtension ext = spec.profile.extension;
 
@@ -55,6 +58,12 @@ DialectRoutineTraits dialectRoutineTraits(DialectProfile profile) noexcept {
   t.isExactOracleProfile = t.isOracleEngine && noExt;
 
   return t;
+}
+
+} // namespace detail
+
+DialectRoutineTraits dialectRoutineTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).capabilities.routine;
 }
 
 DialectRoutineTraits dialectRoutineTraits(Dialect dialect) noexcept {

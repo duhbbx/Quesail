@@ -1,5 +1,5 @@
 #include "frontends.hpp"
-#include "../sql_literal.hpp"
+#include "../parser/sql_literal.hpp"
 
 #include <algorithm>
 #include <array>

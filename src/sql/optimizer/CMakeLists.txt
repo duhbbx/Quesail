@@ -82,6 +82,8 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     hep_union.cpp
     interpreter.cpp
     interpreter_eval.cpp
+    interpreter_eval_expr.cpp
+    interpreter_functions.cpp
     interpreter_rex.cpp
     local_numeric.cpp
     materialized_view.cpp
@@ -115,12 +117,15 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     query_graph.cpp
     query_graph_catalog.cpp
     rewrite_rule_dsl.cpp
+    rewrite_rule_packs.cpp
+    smart_advisor.cpp
 )
 target_link_libraries(quesail_sql_lint PUBLIC quesail_sql_optimizer quesail_sql_ide)
 quesail_configure_sql_lib(quesail_sql_lint)
 
 add_library(quesail_sql_lsp ${_quesail_sql_optimizer_type}
     ../lsp/server.cpp
+    ../lsp/server_inprocess.cpp
     ../lsp/server_query_graph.cpp
     ../lsp/server_refactoring.cpp
 )
@@ -189,6 +194,12 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-lsp-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
  add_test(NAME quesail-sql-lsp COMMAND quesail-sql-lsp-tests)
  set_tests_properties(quesail-sql-lsp PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-lsp-inprocess-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/lsp_inprocess_pipeline_test.cpp")
+ target_link_libraries(quesail-sql-lsp-inprocess-tests PRIVATE quesail_sql_lsp)
+ set_target_properties(quesail-sql-lsp-inprocess-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON AUTOMOC OFF)
+ add_test(NAME quesail-sql-lsp-inprocess COMMAND quesail-sql-lsp-inprocess-tests)
+ set_tests_properties(quesail-sql-lsp-inprocess PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 
  add_executable(quesail-sql-rex-ir-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/rex_ir_test.cpp")
  target_link_libraries(quesail-sql-rex-ir-tests PRIVATE quesail_sql_lint)
@@ -323,4 +334,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-salsa-graph-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-salsa-graph COMMAND quesail-sql-salsa-graph-tests)
  set_tests_properties(quesail-sql-salsa-graph PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-smart-advisor-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/smart_advisor_test.cpp")
+ target_link_libraries(quesail-sql-smart-advisor-tests PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-smart-advisor-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-smart-advisor COMMAND quesail-sql-smart-advisor-tests)
+ set_tests_properties(quesail-sql-smart-advisor PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

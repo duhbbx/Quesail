@@ -1,6 +1,6 @@
 #include "frontends.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
-#include "../sql_literal.hpp"
+#include "../parser/sql_literal.hpp"
 
 #include <set>
 

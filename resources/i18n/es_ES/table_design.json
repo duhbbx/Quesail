@@ -1316,6 +1316,7 @@
     "探针脚本与日志清理 (nc / zkCli.sh / zkCleanup.sh)": "Scripts sonda y limpieza de registros (nc / zkCli.sh / zkCleanup.sh)",
     "推断列结构": "Estructura de columnas inferida",
     "推断类型": "Tipo inferido",
+    "推断类型：%1": "Tipo inferido: %1",
     "推荐模板": "Plantilla recomendada",
     "提交时（ON COMMIT）": "Al confirmar (ON COMMIT)",
     "提供程序 / 数据源": "Proveedor / Origen de datos",

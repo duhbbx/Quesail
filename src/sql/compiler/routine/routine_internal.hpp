@@ -1,7 +1,7 @@
 #pragma once
 
 #include "bounded_output.hpp"
-#include "../mysql_script.hpp"
+#include "../../mysql_script.hpp"
 #include "conversion_internal.hpp"
 #include "firebird_context.hpp"
 #include "local_scope.hpp"

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "editor_lsp_completion_bridge.hpp"
+#include "editor_lsp_session.hpp"
 #include "editor_offsets.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/database_sql.hpp"
@@ -550,6 +551,26 @@ QString normalizeCteColumnInsertText(const QString &sql,
   const int dot = int(insertText.lastIndexOf(QLatin1Char('.')));
   if (dot <= 0 || dot + 1 >= int(insertText.size())) return insertText;
   return insertText.mid(dot + 1);
+}
+
+std::optional<sc::CompletionResult> tryCompleteViaLspSession(
+    const std::string &uri,
+    std::size_t byteOffset,
+    const sc::CompletionOptions &options) {
+  if (uri.empty()) return std::nullopt;
+  if (options.language.shouldStop && options.language.shouldStop()) {
+    return std::nullopt;
+  }
+  auto &session = quesail::desktop::EditorLspSession::shared();
+  if (!session.hasDocument(uri)) return std::nullopt;
+  sc::CompletionResult result = session.completeAt(uri, byteOffset, options);
+  if (options.language.shouldStop && options.language.shouldStop()) {
+    return std::nullopt;
+  }
+  if (result.items.empty() && !result.suppressed && !result.parsedScope) {
+    return std::nullopt;
+  }
+  return result;
 }
 
 void fillRedisCompletions(const QString &text,

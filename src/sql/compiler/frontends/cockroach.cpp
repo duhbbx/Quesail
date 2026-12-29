@@ -1,5 +1,5 @@
-#include "../cockroach_hints.hpp"
-#include "../cockroach_index.hpp"
+#include "../dialects/ext/cockroach_hints.hpp"
+#include "../dialects/ext/cockroach_index.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include <algorithm>
 #include <charconv>

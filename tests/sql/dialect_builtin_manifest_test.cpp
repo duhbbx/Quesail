@@ -46,8 +46,11 @@ void testAllBuiltinManifestsPresentAndUnique() {
   std::unordered_set<std::string> seenIds;
   for (std::size_t i = 0; i < expectedCount; ++i) {
     const Dialect d = static_cast<Dialect>(static_cast<int>(i));
+    const DialectProfile profile{d, SqlExtension::None};
     const BuiltinDialectManifest &m = builtinDialectManifest(d);
+    const BuiltinDialectManifest &mProfile = builtinDialectManifest(profile);
     const std::string label = dialectName(d);
+    check(&mProfile == &m, "builtinDialectManifest(profile) must reuse built-in table for " + label);
     check(m.dialect == d, "manifest dialect slot mismatch for " + label);
     check(!m.id.empty(), "empty manifest id for " + label);
     check(m.id == dialectName(d), "manifest id != dialectName for " + label);
@@ -107,6 +110,232 @@ void testFamilyClassificationsAndSpotChecks() {
         "Db2 family base");
   check(builtinDialectManifest(Dialect::H2).family == DialectFamilyBase::AnsiSql,
         "H2 family base");
+}
+
+void checkProfileAccessorsMatchManifest(DialectProfile profile, const std::string &label) {
+  const BuiltinDialectManifest &m = builtinDialectManifest(profile);
+  const BuiltinDialectManifest &mAgain = builtinDialectManifest(profile);
+  check(&m == &mAgain, label + ": builtinDialectManifest(profile) must return stable cached ref");
+
+  const auto ty = dialectTypeTraits(profile);
+  const auto cv = dialectConversionTraits(profile);
+  const auto pa = dialectParserTraits(profile);
+  const auto lx = lexerDialectTraits(profile);
+  const auto sx = syntaxDialectTraits(profile);
+  const auto rt = dialectRoutineTraits(profile);
+  const auto tx = dialectTransactionTraits(profile);
+  const auto tm = dialectTemporalTraits(profile);
+  const auto pr = dialectPrinterTraits(profile);
+  const auto sc = dialectScriptTraits(profile);
+  const auto sm = dialectSemanticTraits(profile);
+
+  check(ty.strictBooleanType == m.capabilities.type.strictBooleanType &&
+            ty.emptyStringIsNull == m.capabilities.type.emptyStringIsNull &&
+            ty.supportsMoneyType == m.capabilities.type.supportsMoneyType &&
+            ty.supportsTinyIntAsBool == m.capabilities.type.supportsTinyIntAsBool &&
+            ty.supportsOracleNumber == m.capabilities.type.supportsOracleNumber &&
+            ty.preservesFixedLengthOnCast == m.capabilities.type.preservesFixedLengthOnCast &&
+            ty.hasH2TypeSystem == m.capabilities.type.hasH2TypeSystem &&
+            ty.hasTiDbTypeRules == m.capabilities.type.hasTiDbTypeRules &&
+            ty.maxDecimalPrecision == m.capabilities.type.maxDecimalPrecision,
+        label + ": dialectTypeTraits mismatch");
+  check(cv.supportsLimitOffset == m.capabilities.conversion.supportsLimitOffset &&
+            cv.supportsFetchFirst == m.capabilities.conversion.supportsFetchFirst &&
+            cv.supportsIfNull == m.capabilities.conversion.supportsIfNull &&
+            cv.supportsNvl == m.capabilities.conversion.supportsNvl &&
+            cv.supportsQualify == m.capabilities.conversion.supportsQualify &&
+            cv.supportsReturning == m.capabilities.conversion.supportsReturning &&
+            cv.supportsAutoIncrement == m.capabilities.conversion.supportsAutoIncrement &&
+            cv.supportsOnDuplicateKey == m.capabilities.conversion.supportsOnDuplicateKey &&
+            cv.supportsNullSafeEqualOp == m.capabilities.conversion.supportsNullSafeEqualOp &&
+            cv.isClickHouseAnalytics == m.capabilities.conversion.isClickHouseAnalytics &&
+            cv.isDuckDbAnalytics == m.capabilities.conversion.isDuckDbAnalytics &&
+            cv.quoteStyle == m.capabilities.conversion.quoteStyle &&
+            cv.concatOperator == m.capabilities.conversion.concatOperator &&
+            cv.boolTrueLiteral == m.capabilities.conversion.boolTrueLiteral &&
+            cv.sequenceNoCacheSpelling == m.capabilities.conversion.sequenceNoCacheSpelling,
+        label + ": dialectConversionTraits mismatch");
+  check(pa.supportsPrewhere == m.capabilities.parser.supportsPrewhere &&
+            pa.supportsSettingsClause == m.capabilities.parser.supportsSettingsClause &&
+            pa.supportsDoubleColonCast == m.capabilities.parser.supportsDoubleColonCast &&
+            pa.supportsConnectBy == m.capabilities.parser.supportsConnectBy &&
+            pa.supportsOracleOuterJoinPlus == m.capabilities.parser.supportsOracleOuterJoinPlus &&
+            pa.supportsNullSafeEqualOp == m.capabilities.parser.supportsNullSafeEqualOp &&
+            pa.supportsReturningInto == m.capabilities.parser.supportsReturningInto,
+        label + ": dialectParserTraits mismatch");
+  check(lx.supportsQuestionParam == m.capabilities.lexer.supportsQuestionParam &&
+            lx.supportsBracketOperatorTokens == m.capabilities.lexer.supportsBracketOperatorTokens &&
+            lx.supportsBacktickIdentifier == m.capabilities.lexer.supportsBacktickIdentifier,
+        label + ": lexerDialectTraits mismatch");
+  check(sx.isOracleNonDameng == m.capabilities.syntax.isOracleNonDameng &&
+            sx.supportsCteMaterialized == m.capabilities.syntax.supportsCteMaterialized &&
+            sx.supportsPostgresDropDatabase == m.capabilities.syntax.supportsPostgresDropDatabase &&
+            sx.allowsMinusOperator == m.capabilities.syntax.allowsMinusOperator,
+        label + ": syntaxDialectTraits mismatch");
+  check(rt.allowsMySqlRoutineScope == m.capabilities.routine.allowsMySqlRoutineScope &&
+            rt.rejectsStoredRoutines == m.capabilities.routine.rejectsStoredRoutines &&
+            rt.supportsOracleCompatPackage == m.capabilities.routine.supportsOracleCompatPackage &&
+            rt.supportsPostgresAnonymousBlock == m.capabilities.routine.supportsPostgresAnonymousBlock &&
+            rt.supportsOracleExistenceGuard == m.capabilities.routine.supportsOracleExistenceGuard &&
+            rt.isExactOracleProfile == m.capabilities.routine.isExactOracleProfile &&
+            rt.isExactPostgresProfile == m.capabilities.routine.isExactPostgresProfile,
+        label + ": dialectRoutineTraits mismatch");
+  check(tx.supportsTiDbSetTransactionProbe == m.capabilities.transaction.supportsTiDbSetTransactionProbe &&
+            tx.supportsOracleSetTransaction == m.capabilities.transaction.supportsOracleSetTransaction &&
+            tx.supportsH2Transactions == m.capabilities.transaction.supportsH2Transactions,
+        label + ": dialectTransactionTraits mismatch");
+  check(tm.supportsStandardIntervalSpec == m.capabilities.temporal.supportsStandardIntervalSpec &&
+            tm.requiresIntervalLeadingField == m.capabilities.temporal.requiresIntervalLeadingField,
+        label + ": dialectTemporalTraits mismatch");
+  check(pr.isExactOracleProfile == m.printer.isExactOracleProfile &&
+            pr.isExactPostgresProfile == m.printer.isExactPostgresProfile &&
+            pr.isExactMySqlProfile == m.printer.isExactMySqlProfile &&
+            pr.supportsNativeMinusSetOp == m.printer.supportsNativeMinusSetOp &&
+            pr.isTiDbEngine == m.printer.isTiDbEngine &&
+            pr.supportsTiDbAutoRandom == m.printer.supportsTiDbAutoRandom,
+        label + ": dialectPrinterTraits mismatch");
+  check(sc.recordsOracleReturningModifiers == m.script.recordsOracleReturningModifiers &&
+            sc.usesOracleSlashSeparator == m.script.usesOracleSlashSeparator &&
+            sc.supportsPostgresPackageScript == m.script.supportsPostgresPackageScript,
+        label + ": dialectScriptTraits mismatch");
+  check(sm.isNativePostgres == m.semantic.isNativePostgres &&
+            sm.isNativeOracle == m.semantic.isNativeOracle &&
+            sm.isNativeMySql == m.semantic.isNativeMySql &&
+            sm.isPostgresFamily == m.semantic.isPostgresFamily &&
+            sm.isTiDb == m.semantic.isTiDb,
+        label + ": dialectSemanticTraits mismatch");
+}
+
+void testExtensionOverlays() {
+  // Dameng (Oracle + Dameng)
+  {
+    const DialectProfile p{Dialect::Oracle, SqlExtension::Dameng};
+    const auto &m = builtinDialectManifest(p);
+    check(m.dialect == Dialect::Oracle, "Dameng base dialect");
+    check(&m != &builtinDialectManifest(Dialect::Oracle), "Dameng uses overlay entry");
+    check(m.capabilities.type.supportsOracleNumber && m.capabilities.type.emptyStringIsNull,
+          "Dameng Oracle type rules");
+    check(m.capabilities.conversion.supportsLimitOffset && m.capabilities.conversion.supportsIfNull,
+          "Dameng conversion LIMIT/IFNULL");
+    check(m.capabilities.lexer.supportsQuestionParam, "Dameng ? param");
+    check(!m.capabilities.syntax.isOracleNonDameng, "Dameng !isOracleNonDameng");
+    check(!m.capabilities.routine.supportsOracleExistenceGuard, "Dameng !supportsOracleExistenceGuard");
+    check(!m.printer.supportsNativeMinusSetOp && !m.printer.isExactOracleProfile,
+          "Dameng printer overrides");
+    check(!m.script.recordsOracleReturningModifiers, "Dameng script recordsOracleReturningModifiers");
+    checkProfileAccessorsMatchManifest(p, "Dameng");
+  }
+
+  // CockroachDb (PostgreSQL + CockroachDb)
+  {
+    const DialectProfile p{Dialect::PostgreSQL, SqlExtension::CockroachDb};
+    const auto &m = builtinDialectManifest(p);
+    check(m.capabilities.type.strictBooleanType && !m.capabilities.type.supportsMoneyType,
+          "CockroachDb type overrides");
+    check(!m.printer.isExactPostgresProfile && !m.semantic.isNativePostgres,
+          "CockroachDb non-exact PG");
+    checkProfileAccessorsMatchManifest(p, "CockroachDb");
+  }
+
+  // ClickHouse (MySQL + ClickHouse)
+  {
+    const DialectProfile p{Dialect::MySQL, SqlExtension::ClickHouse};
+    const auto &m = builtinDialectManifest(p);
+    check(m.capabilities.type.strictBooleanType && !m.capabilities.type.supportsTinyIntAsBool &&
+              m.capabilities.type.preservesFixedLengthOnCast,
+          "ClickHouse type overrides");
+    check(m.capabilities.conversion.isClickHouseAnalytics &&
+              m.capabilities.conversion.supportsQualify &&
+              !m.capabilities.conversion.supportsAutoIncrement &&
+              !m.capabilities.conversion.supportsOnDuplicateKey &&
+              !m.capabilities.conversion.supportsNullSafeEqualOp,
+          "ClickHouse conversion overrides");
+    check(m.capabilities.parser.supportsPrewhere &&
+              m.capabilities.parser.supportsSettingsClause &&
+              m.capabilities.parser.supportsDoubleColonCast,
+          "ClickHouse parser overrides");
+    check(m.capabilities.syntax.supportsCteMaterialized, "ClickHouse CTE materialized");
+    check(m.capabilities.lexer.supportsBracketOperatorTokens, "ClickHouse bracket operators");
+    checkProfileAccessorsMatchManifest(p, "ClickHouse");
+  }
+
+  // OceanBaseOracle (Oracle + OceanBaseOracle)
+  {
+    const DialectProfile p{Dialect::Oracle, SqlExtension::OceanBaseOracle};
+    const auto &m = builtinDialectManifest(p);
+    check(m.capabilities.type.supportsOracleNumber && m.capabilities.type.emptyStringIsNull,
+          "OceanBaseOracle type rules");
+    check(m.capabilities.conversion.supportsFetchFirst &&
+              m.capabilities.conversion.supportsDualFrom &&
+              m.capabilities.conversion.supportsNvl &&
+              m.capabilities.conversion.supportsSysdate &&
+              m.capabilities.conversion.supportsSequenceNextval,
+          "OceanBaseOracle conversion flags");
+    check(!m.capabilities.routine.isExactOracleProfile && !m.printer.isExactOracleProfile,
+          "OceanBaseOracle non-exact Oracle");
+    checkProfileAccessorsMatchManifest(p, "OceanBaseOracle");
+  }
+
+  // OpenGauss (PostgreSQL + OpenGauss)
+  {
+    const DialectProfile p{Dialect::PostgreSQL, SqlExtension::OpenGauss};
+    const auto &m = builtinDialectManifest(p);
+    check(m.capabilities.type.strictBooleanType, "OpenGauss strictBooleanType");
+    check(m.capabilities.routine.supportsOracleCompatPackage &&
+              m.capabilities.routine.supportsPostgresAnonymousBlock,
+          "OpenGauss routine compat flags");
+    check(m.capabilities.syntax.supportsPostgresDropDatabase &&
+              m.capabilities.syntax.allowsMinusOperator,
+          "OpenGauss syntax flags");
+    check(!m.semantic.isNativePostgres, "OpenGauss non-native PG");
+    checkProfileAccessorsMatchManifest(p, "OpenGauss");
+  }
+
+  // H2MsSqlServer (H2 + H2MsSqlServer)
+  {
+    const DialectProfile p{Dialect::H2, SqlExtension::H2MsSqlServer};
+    const auto &m = builtinDialectManifest(p);
+    check(m.dialect == Dialect::H2, "H2MsSqlServer base dialect");
+    check(m.capabilities.type.hasH2TypeSystem && m.capabilities.type.usesUtf16CharLength,
+          "H2MsSqlServer H2 type system");
+    check(m.capabilities.transaction.supportsH2Transactions, "H2MsSqlServer H2 tx");
+    checkProfileAccessorsMatchManifest(p, "H2MsSqlServer");
+  }
+
+  // HighGo (PostgreSQL + HighGo)
+  {
+    const DialectProfile p{Dialect::PostgreSQL, SqlExtension::HighGo};
+    const auto &m = builtinDialectManifest(p);
+    check(m.capabilities.type.strictBooleanType, "HighGo strictBooleanType");
+    check(m.capabilities.routine.supportsOracleCompatPackage,
+          "HighGo supportsOracleCompatPackage");
+    check(!m.capabilities.routine.isExactPostgresProfile, "HighGo non-exact PG");
+    checkProfileAccessorsMatchManifest(p, "HighGo");
+  }
+
+  // Vastbase (PostgreSQL + Vastbase)
+  {
+    const DialectProfile p{Dialect::PostgreSQL, SqlExtension::Vastbase};
+    const auto &m = builtinDialectManifest(p);
+    check(m.capabilities.type.strictBooleanType, "Vastbase strictBooleanType");
+    check(!m.capabilities.routine.isExactPostgresProfile && !m.semantic.isNativePostgres,
+          "Vastbase non-exact PG");
+    checkProfileAccessorsMatchManifest(p, "Vastbase");
+  }
+
+  // TiDB (built-in Dialect::TiDB)
+  {
+    const DialectProfile p{Dialect::TiDB, SqlExtension::None};
+    const auto &m = builtinDialectManifest(p);
+    check(&m == &builtinDialectManifest(Dialect::TiDB), "TiDB uses built-in table entry");
+    check(m.capabilities.type.hasTiDbTypeRules, "TiDB type rules");
+    check(m.capabilities.routine.rejectsStoredRoutines &&
+              !m.capabilities.routine.allowsMySqlRoutineScope,
+          "TiDB routine rules");
+    check(m.capabilities.transaction.supportsTiDbSetTransactionProbe, "TiDB tx probe");
+    check(m.printer.isTiDbEngine && m.printer.supportsTiDbAutoRandom, "TiDB printer flags");
+    checkProfileAccessorsMatchManifest(p, "TiDB");
+  }
 }
 
 void testAuditZeroMismatches() {
@@ -253,9 +482,19 @@ void testFamilyInheritanceDeltaAndDerivedRegistration() {
           "derived plugin completionPack must reflect backtick quote override");
   }
 
-  // Live trait functions dynamically reflect the registered derived plugin overrides.
+  // Live trait functions and profile manifest reflect the registered derived plugin overrides,
+  // while the immutable Dialect enum manifest entry stays intact.
+  check(findBuiltinDialectManifest("voltdb") == &builtinDialectManifest(targetDialect),
+        "immutable built-in VoltDb manifest unchanged during derived plugin registration");
+  const auto &liveManifest = builtinDialectManifest(targetProfile);
   const auto liveConv = dialectConversionTraits(targetProfile);
   const auto liveParser = dialectParserTraits(targetProfile);
+  check(liveManifest.capabilities.conversion.supportsReturning,
+        "live profile manifest reflects supportsReturning override");
+  check(!liveManifest.capabilities.conversion.supportsRecursiveWith,
+        "live profile manifest reflects supportsCtes=false override");
+  check(liveManifest.quoteStyle == IdentifierQuoteStyle::Backtick,
+        "live profile manifest reflects backtick quoteStyle override");
   check(liveConv.supportsReturning, "live conversion traits reflect supportsReturning override");
   check(!liveConv.supportsRecursiveWith,
         "live conversion traits reflect supportsCtes=false override");
@@ -267,6 +506,8 @@ void testFamilyInheritanceDeltaAndDerivedRegistration() {
 
   check(unregisterDerivedDialectManifest("pg_derived_analytics"),
         "unregisterDerivedDialectManifest must succeed");
+  check(&builtinDialectManifest(targetProfile) == &builtinDialectManifest(targetDialect),
+        "profile manifest must return to built-in table entry after unregister");
   check(findBuiltinDialectManifest("pg_derived_analytics") == nullptr,
         "derived manifest must be gone after unregister");
   check(!reg.findPluginById("pg_derived_analytics").has_value(),
@@ -284,6 +525,7 @@ void testFamilyInheritanceDeltaAndDerivedRegistration() {
 int main() {
   testAllBuiltinManifestsPresentAndUnique();
   testFamilyClassificationsAndSpotChecks();
+  testExtensionOverlays();
   testAuditZeroMismatches();
   testFamilyInheritanceDeltaAndDerivedRegistration();
   if (gFailures != 0) {

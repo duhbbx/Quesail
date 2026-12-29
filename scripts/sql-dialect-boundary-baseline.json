@@ -1,6 +1,4 @@
 {
   "description": "Ratchet baseline for raw Dialect:: and isXxxDialect/Engine/Family/Profile() references in core non-registry SQL files. Counts must only decrease; new non-registry files must use DialectSpec / DialectManifest / FunctionSignatureTable.",
-  "max_dialect_refs": {
-    "src/sql/lexer.cpp": 38
-  }
+  "max_dialect_refs": {}
 }

@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
 #include "sql_optimization.hpp"
+#include "sql_smart_advisor_panel.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "components.hpp"
 #include "editor.hpp"
@@ -43,6 +44,7 @@
 #include <cmath>
 Q_DECLARE_METATYPE(quesail::sql::optimizer::OptimizationResult)
 Q_DECLARE_METATYPE(quesail::sql::optimizer::MemoryStatistics)
+Q_DECLARE_METATYPE(quesail::sql::optimizer::SmartAdvisorReport)
 Q_DECLARE_METATYPE(quesail::LiveExplainResponse)
 namespace {
 namespace sc = quesail::sql::compiler;
@@ -115,6 +117,7 @@ struct Request {
   quesail::DatabaseKind kind = quesail::DatabaseKind::Unknown;
   sc::ServerVersionOptions versions;
   std::optional<quesail::ConnectionProfile> liveProfile;
+  std::optional<opt::LiveExplainPlan> liveExplain;
   bool load = false, save = false, calciteSyntax = false;
 };
 class LiveExplainTask final : public QObject, public QRunnable {
@@ -151,6 +154,7 @@ public:
     QStringList indexAdviceItems, indexAdviceDdls;
     int planEquivStatus = -1;
     QString planEquivSummary;
+    opt::SmartAdvisorReport smartReport;
     try {
       if (request.load && !request.save)
         stats = readManual(request.storePath, request.cacheKey);
@@ -286,6 +290,20 @@ public:
           }
         }
       }
+      const sc::DialectProfile advisorProfile{request.dialect, quesail::compilerExtensionFor(request.kind)};
+      if (!cancel->load()) {
+        opt::SmartAdvisorRequest advisorReq;
+        advisorReq.profile = advisorProfile;
+        advisorReq.sql = request.sql.toUtf8().toStdString();
+        advisorReq.catalog = request.metadata ? &catalog : nullptr;
+        advisorReq.names = request.context;
+        advisorReq.liveExplain = request.liveExplain;
+        advisorReq.localPlan = result.best.root ? &result.best : nullptr;
+        advisorReq.indexBudget.maxIndexes = 5;
+        advisorReq.plannerOptions = request.options;
+        advisorReq.verifyEquivalence = true;
+        smartReport = opt::analyzeSqlWithAdvisor(advisorReq);
+      }
     } catch (const std::exception &e) {
       result.diagnostics.push_back(
           {sc::DiagnosticCode::InvalidQueryShape, {}, e.what()});
@@ -294,7 +312,7 @@ public:
           {sc::DiagnosticCode::InvalidQueryShape, {}, quesail::trText(QStringLiteral("未知内部异常")).toStdString()});
     }
     emit completed(result, stats, planSql, planSqlError, indexAdviceItems,
-                   indexAdviceDdls, planEquivStatus, planEquivSummary);
+                   indexAdviceDdls, planEquivStatus, planEquivSummary, smartReport);
     optimizationSlots.release();
   }
 signals:
@@ -304,7 +322,8 @@ signals:
                  const QStringList &indexAdviceItems,
                  const QStringList &indexAdviceDdls,
                  int planEquivStatus,
-                 const QString &planEquivSummary);
+                 const QString &planEquivSummary,
+                 const opt::SmartAdvisorReport &smartReport);
 };
 class Dialog final : public quesail::ui::Dialog {
   Request base;
@@ -332,6 +351,7 @@ class Dialog final : public quesail::ui::Dialog {
   quesail::ui::Button *clearLiveFeedbackBtn = nullptr;
   QLabel *liveCompareStatus = nullptr;
   QListWidget *liveCompareFindings = nullptr;
+  SqlSmartAdvisorPanel *smartAdvisorPanel = nullptr;
   std::optional<opt::LiveExplainPlan> lastLiveExplain_;
   opt::PhysicalPlan lastBestPlan;
   bool hasLastBestPlan = false;
@@ -394,6 +414,8 @@ class Dialog final : public quesail::ui::Dialog {
       copyVirtualIndexDdl->setEnabled(false);
     if (planEquivBadge)
       planEquivBadge->clear();
+    if (smartAdvisorPanel)
+      smartAdvisorPanel->clearReport();
     reportBytes.clear();
     status->setText(
         "更改后请重新分析。成本为通用相对单位，缺少统计时使用假设值。");
@@ -672,10 +694,13 @@ class Dialog final : public quesail::ui::Dialog {
                   const QStringList &indexAdviceItems = {},
                   const QStringList &indexAdviceDdls = {},
                   int planEquivStatus = -1,
-                  const QString &planEquivSummary = {}) {
+                  const QString &planEquivSummary = {},
+                  const opt::SmartAdvisorReport &smartReport = {}) {
     active.reset();
     analyze->setEnabled(true);
     cancel->setEnabled(false);
+    if (smartAdvisorPanel)
+      smartAdvisorPanel->setReport(smartReport);
     if (!result.ok()) {
       status->setText("无法完成本地优化；点击诊断可定位源 SQL。");
       sc::SourceBuffer buffer(source->toPlainText().toUtf8().toStdString());
@@ -865,11 +890,15 @@ class Dialog final : public quesail::ui::Dialog {
     request.options.joinAssociation = associate->isChecked();
     request.options.heuristic.enabled=heuristic->isChecked();
     request.calciteSyntax=calciteSyntax && calciteSyntax->isChecked();
+    request.liveExplain = lastLiveExplain_;
     static const int registered = qRegisterMetaType<opt::OptimizationResult>();
     static const int registeredStats =
         qRegisterMetaType<opt::MemoryStatistics>();
+    static const int registeredSmart =
+        qRegisterMetaType<opt::SmartAdvisorReport>();
     Q_UNUSED(registered);
     Q_UNUSED(registeredStats);
+    Q_UNUSED(registeredSmart);
     auto *task = new Task;
     task->request = std::move(request);
     active = task->cancel;
@@ -884,11 +913,12 @@ class Dialog final : public quesail::ui::Dialog {
                       const QStringList &indexAdviceItems,
                       const QStringList &indexAdviceDdls,
                       int planEquivStatus,
-                      const QString &planEquivSummary) {
+                      const QString &planEquivSummary,
+                      const opt::SmartAdvisorReport &smartReport) {
           if (stamp == revision) {
             base.manual = stats;
             showResult(r, preview, previewError, indexAdviceItems,
-                       indexAdviceDdls, planEquivStatus, planEquivSummary);
+                       indexAdviceDdls, planEquivStatus, planEquivSummary, smartReport);
           }
         },
         Qt::QueuedConnection);
@@ -1092,6 +1122,20 @@ public:
     liveLayout->addWidget(calibrationDiffView, 1);
     calibrationDiffView->hide();
     tabs->addTab(liveComparePane, "实库 EXPLAIN 对比");
+    smartAdvisorPanel = new SqlSmartAdvisorPanel;
+    const int advisorTab = tabs->addTab(
+        smartAdvisorPanel, quesail::trText(QStringLiteral("智能顾问")));
+    tabs->setTabToolTip(
+        advisorTab,
+        quesail::trText(QStringLiteral("展示等价改写建议、虚拟索引 DDL 及 EXPLAIN 基数校准反馈。")));
+    connect(smartAdvisorPanel, &SqlSmartAdvisorPanel::applyRewriteRequested, this,
+            [this](const QString &rewrittenSql) {
+              if (rewrittenSql.trimmed().isEmpty())
+                return;
+              source->setPlainText(rewrittenSql);
+              status->setText(quesail::trText(
+                  QStringLiteral("已将智能顾问改写应用到源编辑器，可点击「分析 SQL」复核。")));
+            });
     splitter->addWidget(tabs);
     splitter->setStretchFactor(0, 1);
     splitter->setStretchFactor(1, 1);

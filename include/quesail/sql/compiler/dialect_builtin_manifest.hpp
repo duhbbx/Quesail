@@ -137,6 +137,15 @@ BuiltinDialectManifest applyManifestDelta(BuiltinDialectManifest base,
 const BuiltinDialectManifest &builtinDialectManifest(Dialect dialect);
 
 /**
+ * Returns the canonical manifest for a (Dialect, SqlExtension) profile.
+ * When profile.extension == SqlExtension::None and no runtime plugin overrides
+ * the profile, returns an O(1) reference into the immutable built-in table.
+ * Otherwise returns a stable reference into a lazily materialized, thread-safe
+ * overlay cache.
+ */
+const BuiltinDialectManifest &builtinDialectManifest(DialectProfile profile);
+
+/**
  * Returns all canonical built-in manifests in Dialect enum order
  * (size == static_cast<std::size_t>(Dialect::Count)).
  */

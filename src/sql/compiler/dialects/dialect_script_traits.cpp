@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dialect_manifest_builders.hpp"
+#include "quesail/sql/compiler/dialect_builtin_manifest.hpp"
 #include "quesail/sql/compiler/dialect_script_traits.hpp"
 
 namespace quesail::sql::compiler {
@@ -19,7 +21,9 @@ DialectProfile scriptReferenceProfile(ScriptRefEngine engine,
   return DialectProfile{scriptReferenceDialect(engine), ext};
 }
 
-DialectTransactionTraits dialectTransactionTraits(DialectProfile profile) noexcept {
+namespace detail {
+
+DialectTransactionTraits computeTransactionTraits(DialectProfile profile) noexcept {
   const Dialect d = profile.dialect;
   DialectTransactionTraits t;
   t.usesSimplifiedBeginCommitRollback = d == Dialect::Snowflake;
@@ -45,12 +49,8 @@ DialectTransactionTraits dialectTransactionTraits(DialectProfile profile) noexce
   return t;
 }
 
-DialectTransactionTraits dialectTransactionTraits(Dialect dialect) noexcept {
-  return dialectTransactionTraits(DialectProfile{dialect, SqlExtension::None});
-}
-
-DialectTemporalTraits dialectTemporalTraits(DialectProfile profile) noexcept {
-  const Dialect d = profile.dialect;
+DialectTemporalTraits computeTemporalTraitsFromSpec(const DialectSpec &spec) noexcept {
+  const Dialect d = spec.profile.dialect;
   DialectTemporalTraits t;
   t.isPostgres = d == Dialect::PostgreSQL;
   t.isOracle = d == Dialect::Oracle;
@@ -62,7 +62,7 @@ DialectTemporalTraits dialectTemporalTraits(DialectProfile profile) noexcept {
   t.isNetezza = d == Dialect::Netezza;
   t.isMonetDb = d == Dialect::MonetDb;
   t.isFirebird = d == Dialect::Firebird;
-  const bool mysqlFamily = dialectSpecFor(profile).family == DialectFamily::MySql;
+  const bool mysqlFamily = spec.family == DialectFamily::MySql;
   t.supportsStandardIntervalSpec = mysqlFamily || t.isPostgres || t.isOracle || t.isH2 ||
       t.isTrino || t.isFlink || t.isHsqlDb || t.isVertica || t.isNetezza;
   t.requiresIntervalLeadingField = t.isOracle || t.isH2 || t.isTrino || t.isHsqlDb || t.isFlink;
@@ -70,11 +70,8 @@ DialectTemporalTraits dialectTemporalTraits(DialectProfile profile) noexcept {
   return t;
 }
 
-DialectTemporalTraits dialectTemporalTraits(Dialect dialect) noexcept {
-  return dialectTemporalTraits(DialectProfile{dialect, SqlExtension::None});
-}
-
-DialectScriptTraits dialectScriptTraits(DialectProfile profile) noexcept {
+DialectScriptTraits computeScriptTraitsFromSpec(const DialectSpec &spec) noexcept {
+  const DialectProfile profile = spec.profile;
   const Dialect d = profile.dialect;
   DialectScriptTraits t;
   t.isPostgres = d == Dialect::PostgreSQL;
@@ -123,7 +120,7 @@ DialectScriptTraits dialectScriptTraits(DialectProfile profile) noexcept {
   t.usesMySqlRollbackDeclarationClear = t.isMySql;
   t.foldsSavepointNames = t.isSqlite;
   t.keepsH2StateOnMissingSavepoint = t.isH2;
-  const DialectFamily fam = dialectSpecFor(profile).family;
+  const DialectFamily fam = spec.family;
   t.usesGoBatchSeparator = (fam == DialectFamily::SqlServer);
   t.usesOracleSlashSeparator = (fam == DialectFamily::Oracle);
   t.usesFirebirdSetTerm = (fam == DialectFamily::Firebird);
@@ -135,6 +132,28 @@ DialectScriptTraits dialectScriptTraits(DialectProfile profile) noexcept {
   t.recordsOracleReturningModifiers =
       (fam == DialectFamily::Oracle && profile.extension == SqlExtension::None);
   return t;
+}
+
+} // namespace detail
+
+DialectTransactionTraits dialectTransactionTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).capabilities.transaction;
+}
+
+DialectTransactionTraits dialectTransactionTraits(Dialect dialect) noexcept {
+  return dialectTransactionTraits(DialectProfile{dialect, SqlExtension::None});
+}
+
+DialectTemporalTraits dialectTemporalTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).capabilities.temporal;
+}
+
+DialectTemporalTraits dialectTemporalTraits(Dialect dialect) noexcept {
+  return dialectTemporalTraits(DialectProfile{dialect, SqlExtension::None});
+}
+
+DialectScriptTraits dialectScriptTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).script;
 }
 
 DialectScriptTraits dialectScriptTraits(Dialect dialect) noexcept {

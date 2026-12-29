@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
-#include "../parser.hpp"
+#include "../parser/parser.hpp"
 #include <cstddef>
 #include <optional>
 #include <vector>

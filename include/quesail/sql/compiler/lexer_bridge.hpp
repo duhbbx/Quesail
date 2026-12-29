@@ -60,6 +60,16 @@ std::string_view trimAsciiSpace(std::string_view text) noexcept;
 std::size_t skipUtf8Bom(std::string_view source) noexcept;
 std::size_t lineEnd(std::string_view source, std::size_t begin) noexcept;
 
+// --- Legacy dialect ordinal & single-statement policy bridge ---
+struct SingleStatementLexPolicy {
+  bool usesCompoundBlock = false;
+  bool usesMultiStatementSplitter = false;
+  bool rejectsExecutableBangComment = false;
+};
+
+DialectProfile profileForLegacyDialectOrdinal(std::size_t ordinal) noexcept;
+SingleStatementLexPolicy singleStatementLexPolicy(DialectProfile profile) noexcept;
+
 // --- Shared lexical primitives (wrapping lexical_rules + dialect helpers) ---
 LexicalFlags flagsForProfile(DialectProfile profile);
 

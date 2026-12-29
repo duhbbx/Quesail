@@ -21,21 +21,21 @@ if(Python3_Interpreter_FOUND)
     add_custom_target(quesail_sql_schema_gen DEPENDS "${_quesail_sql_schema_header}")
 endif()
 add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
-    time_zone_expression.cpp temporal.cpp qualified_interval.cpp dameng_temporal.cpp mysql_temporal.cpp oracle_calendar.cpp
-    postgres_calendar.cpp sqlserver_constructors.cpp sqlserver_temporal.cpp firebird_temporal.cpp types.cpp inspection.cpp
-    table_lock.cpp oracle_flashback.cpp oracle_session.cpp mysql_session.cpp dialects/dialect_ast_parser_ddl.cpp dialects/dialect_ast_parser_cmds.cpp oracle_routine_alter.cpp oracle_constraint_alter.cpp oracle_synonym.cpp
-    oracle_database_link.cpp tidb_snapshot.cpp tidb_explain.cpp mysql_handler.cpp row_policy.cpp postgres_explain.cpp
-    postgres_cursor.cpp sqlserver_cursor.cpp sqlserver_bulk_insert.cpp sqlserver_local_table.cpp sqlserver_alter_index.cpp oracle_multi_insert.cpp
-    transaction.cpp prepared.cpp postgres_prepared.cpp sql_literal.cpp json_table.cpp sqlite_json_rows.cpp
-    postgres_json.cpp postgres_json_table.cpp operator_catalog.cpp function_signatures.cpp merge.cpp query_features.cpp context.cpp
-    dialects/dialect_ext.cpp dialects/dialect_registry.cpp dialects/dialect_keyword_table.cpp dialects/dialect_capability_traits.cpp dialects/dialect_capability_traits_syntax.cpp dialects/dialect_routine_traits.cpp dialects/dialect_printer_traits.cpp dialects/dialect_render_spec.cpp dialects/dialect_semantic_traits.cpp dialects/dialect_script_traits.cpp dialects/dialect_manifest.cpp dialects/dialect_builtin_manifests.cpp dialects/dialect_spec.cpp dialects/dialect_spec_table.cpp dialects/dialect_completion_packs.cpp dialects/dialect_features.cpp lexer/lexical_rules.cpp lexer/lexer.cpp lexer/lexer_scanners.cpp lexer/lexer_incremental.cpp lexer/lexer_bridge.cpp
-    parser.cpp parser_primary.cpp parser_checkpoint.cpp pratt_precedence.cpp recovery_set.cpp parser_clauses.cpp parser_recovery.cpp parser_dialect_bridge.cpp stack_budget.cpp dml.cpp dml_merge.cpp ddl.cpp ddl_actions.cpp ddl_table_options.cpp ddl_alter_index.cpp mysql_partition.cpp
-    index_hints.cpp postgres_cte.cpp joins.cpp query_extensions.cpp spark_literals.cpp postgres_generated.cpp
-    db2_path.cpp sql_trim.cpp mariadb_sequences.cpp trivia.cpp simd_scanner.cpp cst/cst_syntax_tree.cpp cst/cst_green_cache.cpp
+    dialects/ext/time_zone_expression.cpp dialects/ext/temporal.cpp dialects/ext/qualified_interval.cpp dialects/ext/dameng_temporal.cpp dialects/ext/mysql_temporal.cpp dialects/ext/oracle_calendar.cpp
+    dialects/ext/postgres_calendar.cpp dialects/ext/sqlserver_constructors.cpp dialects/ext/sqlserver_temporal.cpp dialects/ext/firebird_temporal.cpp parser/types.cpp parser/inspection.cpp
+    parser/table_lock.cpp dialects/ext/oracle_flashback.cpp dialects/ext/oracle_session.cpp dialects/ext/mysql_session.cpp dialects/dialect_ast_parser_ddl.cpp dialects/dialect_ast_parser_cmds.cpp dialects/ext/oracle_routine_alter.cpp dialects/ext/oracle_constraint_alter.cpp dialects/ext/oracle_synonym.cpp
+    dialects/ext/oracle_database_link.cpp dialects/ext/tidb_snapshot.cpp dialects/ext/tidb_explain.cpp dialects/ext/mysql_handler.cpp parser/row_policy.cpp dialects/ext/postgres_explain.cpp
+    dialects/ext/postgres_cursor.cpp dialects/ext/sqlserver_cursor.cpp dialects/ext/sqlserver_bulk_insert.cpp dialects/ext/sqlserver_local_table.cpp dialects/ext/sqlserver_alter_index.cpp dialects/ext/oracle_multi_insert.cpp
+    parser/transaction.cpp parser/prepared.cpp dialects/ext/postgres_prepared.cpp parser/sql_literal.cpp parser/json_table.cpp dialects/ext/sqlite_json_rows.cpp
+    dialects/ext/postgres_json.cpp dialects/ext/postgres_json_table.cpp parser/operator_catalog.cpp parser/function_signatures.cpp parser/merge.cpp parser/query_features.cpp parser/context.cpp
+    dialects/dialect_ext.cpp dialects/dialect_registry.cpp dialects/dialect_keyword_table.cpp dialects/dialect_capability_traits.cpp dialects/dialect_capability_traits_syntax.cpp dialects/dialect_routine_traits.cpp dialects/dialect_printer_traits.cpp dialects/dialect_render_spec.cpp dialects/dialect_semantic_traits.cpp dialects/dialect_script_traits.cpp dialects/dialect_manifest.cpp dialects/dialect_builtin_manifests.cpp dialects/dialect_legacy_bridge.cpp dialects/dialect_spec.cpp dialects/dialect_spec_table.cpp dialects/dialect_completion_packs.cpp dialects/dialect_features.cpp lexer/lexical_rules.cpp lexer/lexer.cpp lexer/lexer_scanners.cpp lexer/lexer_incremental.cpp lexer/lexer_bridge.cpp
+    parser/parser.cpp parser/parser_primary.cpp parser/parser_checkpoint.cpp parser/pratt_precedence.cpp parser/recovery_set.cpp parser/parser_clauses.cpp parser/parser_recovery.cpp parser/parser_dialect_bridge.cpp parser/stack_budget.cpp parser/dml.cpp parser/dml_merge.cpp parser/ddl.cpp parser/ddl_actions.cpp parser/ddl_table_options.cpp parser/ddl_alter_index.cpp dialects/ext/mysql_partition.cpp
+    parser/index_hints.cpp dialects/ext/postgres_cte.cpp parser/joins.cpp parser/query_extensions.cpp dialects/ext/spark_literals.cpp dialects/ext/postgres_generated.cpp
+    dialects/ext/db2_path.cpp parser/sql_trim.cpp dialects/ext/mariadb_sequences.cpp parser/trivia.cpp parser/simd_scanner.cpp cst/cst_syntax_tree.cpp cst/cst_green_cache.cpp
     cst/cst_typed_nodes.cpp cst/cst_zero_copy_ast.cpp cst/cst_pure_views.cpp cst/cst_syntax_map.cpp cst/cst_parser_events.cpp cst/cst_event_builder.cpp cst/cst_incremental_block.cpp cst/cst_incremental_clause.cpp cst/cst_incremental_subtree.cpp cst/cst_green_arena.cpp frontends/registry.cpp frontends/mysql.cpp frontends/doris_starrocks_ext.cpp frontends/mysql_corpus_extensions.cpp frontends/clickhouse.cpp frontends/clickhouse_ext.cpp
     frontends/postgresql.cpp frontends/postgres_extended_ddl.cpp frontends/postgres_corpus_extensions.cpp frontends/postgres_graph_table.cpp frontends/oracle.cpp frontends/oracle_corpus_extensions.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp
-    frontends/db2i.cpp db2i_semantic.cpp db2i_label.cpp frontends/db2z.cpp frontends/db2z_tablespace.cpp frontends/db2z_table.cpp
-    db2z_storage.cpp db2z_tablespace.cpp frontends/firebird.cpp frontends/firebird_ddl.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp
+    frontends/db2i.cpp dialects/ext/db2i_semantic.cpp dialects/ext/db2i_label.cpp frontends/db2z.cpp frontends/db2z_tablespace.cpp frontends/db2z_table.cpp
+    dialects/ext/db2z_storage.cpp dialects/ext/db2z_tablespace.cpp frontends/firebird.cpp frontends/firebird_ddl.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp
     frontends/warehouse.cpp frontends/spark_generators.cpp frontends/cloud.cpp frontends/snowflake_dynamic.cpp frontends/spanner.cpp frontends/lakehouse.cpp
     frontends/enterprise.cpp frontends/mpp.cpp frontends/vertica_projection.cpp frontends/teradata_sample.cpp frontends/timeseries.cpp frontends/telemetry.cpp
     frontends/streaming.cpp frontends/greenplum.cpp frontends/ignite.cpp frontends/office.cpp frontends/embedded_java.cpp frontends/domestic.cpp
@@ -44,21 +44,21 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     frontends/pinot.cpp frontends/pinot_ddl.cpp frontends/cubrid.cpp frontends/sqlanywhere.cpp frontends/ksqldb.cpp frontends/alloydb.cpp
     frontends/netezza.cpp frontends/voltdb.cpp frontends/timesten.cpp frontends/synapse.cpp frontends/fabric_warehouse.cpp frontends/fabric_copy.cpp
     frontends/edb.cpp frontends/sap_ase.cpp frontends/babelfish.cpp frontends/sap_iq.cpp frontends/sap_iq_indexes.cpp frontends/aurora_dsql.cpp
-    frontends/couchbase_sql.cpp frontends/vitess.cpp vitess_vschema.cpp vitess_inspection.cpp vitess_sequence.cpp frontends/firebolt.cpp
+    frontends/couchbase_sql.cpp frontends/vitess.cpp dialects/ext/vitess_vschema.cpp dialects/ext/vitess_inspection.cpp dialects/ext/vitess_sequence.cpp frontends/firebolt.cpp
     frontends/monetdb.cpp frontends/ydb.cpp frontends/gbase.cpp frontends/iotdb_tree.cpp frontends/gbase8c.cpp frontends/xugu.cpp
     frontends/golden.cpp frontends/manticore.cpp frontends/transwarp.cpp frontends/doltgres.cpp frontends/ivorysql.cpp frontends/sundb.cpp
     frontends/oscar.cpp frontends/vastbase.cpp frontends/highgo.cpp frontends/flink.cpp frontends/cql.cpp frontends/cql_keyspace.cpp
-    frontends/cql_index.cpp frontends/cql_ddl.cpp frontends/mysql_ndb.cpp mysql_ndb.cpp sqlserver_table_switch.cpp sqlserver_partition_ddl.cpp mysql_tablespace.cpp
-    sqlserver_statistics.cpp sqlserver_fulltext.cpp sqlserver_local_scalar.cpp oracle_qualified_iterator.cpp sqlserver_type_methods.cpp frontends/sqlserver_json.cpp frontends/sqlserver_corpus_extensions.cpp
-    postgres_statistics.cpp postgres_privileges.cpp postgres_role.cpp postgres_maintenance.cpp postgres_publication.cpp postgres_subscription.cpp
-    postgres_extension.cpp postgres_partition.cpp postgres_table_controls.cpp postgres_inheritance.cpp postgres_temporal_constraints.cpp sqlserver_permissions.cpp
-    oracle_grouping.cpp oracle_partition.cpp oracle_partition_alter.cpp oracle_domain_index.cpp oracle_index.cpp oracle_view.cpp
-    oracle_privileges.cpp oracle_storage.cpp postgres_namespace.cpp postgres_types.cpp postgres_foreign_data.cpp postgres_event_trigger.cpp
-    mysql_privileges.cpp mysql_account.cpp mysql_replication.cpp mysql_signal.cpp clickhouse_fill.cpp
-    duckdb_wildcard.cpp duckdb_lambda.cpp duckdb_macro.cpp yugabyte_layout.cpp frontends/yugabyte.cpp mysql_online_ddl.cpp
-    mysql_file_transfer.cpp tidb_index.cpp tidb_index_advisor.cpp tidb_ttl.cpp frontends/mariadb.cpp frontends/mariadb_oracle.cpp
-    frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp frontends/timescale.cpp cockroach_explain.cpp
-    cockroach_snapshot.cpp frontends/cockroach.cpp syntax_helpers.cpp)
+    frontends/cql_index.cpp frontends/cql_ddl.cpp frontends/mysql_ndb.cpp dialects/ext/mysql_ndb.cpp dialects/ext/sqlserver_table_switch.cpp dialects/ext/sqlserver_partition_ddl.cpp dialects/ext/mysql_tablespace.cpp
+    dialects/ext/sqlserver_statistics.cpp dialects/ext/sqlserver_fulltext.cpp dialects/ext/sqlserver_local_scalar.cpp dialects/ext/oracle_qualified_iterator.cpp dialects/ext/sqlserver_type_methods.cpp frontends/sqlserver_json.cpp frontends/sqlserver_corpus_extensions.cpp
+    dialects/ext/postgres_statistics.cpp dialects/ext/postgres_privileges.cpp dialects/ext/postgres_role.cpp dialects/ext/postgres_maintenance.cpp dialects/ext/postgres_publication.cpp dialects/ext/postgres_subscription.cpp
+    dialects/ext/postgres_extension.cpp dialects/ext/postgres_partition.cpp dialects/ext/postgres_table_controls.cpp dialects/ext/postgres_inheritance.cpp dialects/ext/postgres_temporal_constraints.cpp dialects/ext/sqlserver_permissions.cpp
+    dialects/ext/oracle_grouping.cpp dialects/ext/oracle_partition.cpp dialects/ext/oracle_partition_alter.cpp dialects/ext/oracle_domain_index.cpp dialects/ext/oracle_index.cpp dialects/ext/oracle_view.cpp
+    dialects/ext/oracle_privileges.cpp dialects/ext/oracle_storage.cpp dialects/ext/postgres_namespace.cpp dialects/ext/postgres_types.cpp dialects/ext/postgres_foreign_data.cpp dialects/ext/postgres_event_trigger.cpp
+    dialects/ext/mysql_privileges.cpp dialects/ext/mysql_account.cpp dialects/ext/mysql_replication.cpp dialects/ext/mysql_signal.cpp dialects/ext/clickhouse_fill.cpp
+    dialects/ext/duckdb_wildcard.cpp dialects/ext/duckdb_lambda.cpp dialects/ext/duckdb_macro.cpp dialects/ext/yugabyte_layout.cpp frontends/yugabyte.cpp dialects/ext/mysql_online_ddl.cpp
+    dialects/ext/mysql_file_transfer.cpp dialects/ext/tidb_index.cpp dialects/ext/tidb_index_advisor.cpp dialects/ext/tidb_ttl.cpp frontends/mariadb.cpp frontends/mariadb_oracle.cpp
+    frontends/oceanbase.cpp frontends/tidb.cpp frontends/duckdb.cpp frontends/opengauss.cpp frontends/timescale.cpp dialects/ext/cockroach_explain.cpp
+    dialects/ext/cockroach_snapshot.cpp frontends/cockroach.cpp parser/syntax_helpers.cpp)
 if(Python3_Interpreter_FOUND)
     target_sources(quesail_sql_syntax PRIVATE dialects/dialect_ast_schema_dump.cpp "${_quesail_sql_schema_header}")
     add_dependencies(quesail_sql_syntax quesail_sql_schema_gen)
@@ -75,7 +75,13 @@ target_include_directories(quesail_sql_syntax PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/completion"
     "${CMAKE_CURRENT_SOURCE_DIR}/conversion"
     "${CMAKE_CURRENT_SOURCE_DIR}/dialects"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dialects/ext"
     "${CMAKE_CURRENT_SOURCE_DIR}/sema"
+    "${CMAKE_CURRENT_SOURCE_DIR}/parser"
+    "${CMAKE_CURRENT_SOURCE_DIR}/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/printer"
+    "${CMAKE_CURRENT_SOURCE_DIR}/routine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ide"
 )
 target_link_libraries(quesail_sql_syntax PRIVATE Threads::Threads)
 target_compile_features(quesail_sql_syntax PUBLIC cxx_std_17)
@@ -98,20 +104,20 @@ else()
 endif()
 
 add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
-    sema/type_inference.cpp sema/type_inference_rules.cpp sema/type_inference_calls.cpp sema/type_inference_helpers.cpp sema/flow_type_analysis.cpp sema/script_context.cpp sema/script_context_cache.cpp sema/script_context_observe.cpp sema/script_context_observe_ddl.cpp sema/script_context_dialects.cpp
-    sema/semantic.cpp sema/semantic_checks.cpp grouping.cpp conversion/conversion.cpp conversion/conversion_expr_rewrite.cpp conversion/conversion_cst_patch.cpp conversion/conversion_doris_map.cpp conversion/conversion_ddl_rewrite.cpp conversion/conversion_dialect_rules.cpp conversion/conversion_script.cpp conversion/conversion_helpers.cpp conversion/conversion_matrix.cpp
-    schema_migration_pipeline.cpp procedural_portable_converter.cpp procedural_portable_transforms.cpp procedural_advanced_transforms.cpp routine.cpp routine_blocks.cpp routine_blocks_control.cpp routine_mysql.cpp routine_plpgsql.cpp routine_plsql.cpp routine_tsql.cpp routine_firebird.cpp routine_corpus_extensions.cpp sema/routine_semantic.cpp sema/routine_semantic_checks.cpp routine_emit.cpp routine_printer.cpp
-    model.cpp model_select.cpp model_select_clauses.cpp model_select_commands.cpp model_dialect_statements.cpp model_dml_ddl.cpp model_ddl_lowering.cpp model_expr.cpp model_ddl.cpp
-    query_inspection.cpp
+    sema/type_inference.cpp sema/type_inference_rules.cpp sema/type_inference_calls.cpp sema/type_inference_helpers.cpp sema/flow_type_analysis.cpp sema/script_context.cpp sema/script_context_cache.cpp sema/script_context_observe.cpp sema/script_context_observe_queries.cpp sema/script_context_observe_sessions.cpp sema/script_context_observe_ddl.cpp sema/script_context_dialects.cpp
+    sema/semantic.cpp sema/semantic_checks.cpp parser/grouping.cpp conversion/conversion.cpp conversion/conversion_expr_rewrite.cpp conversion/conversion_cst_patch.cpp conversion/conversion_doris_map.cpp conversion/conversion_ddl_rewrite.cpp conversion/conversion_dialect_rules.cpp conversion/conversion_script.cpp conversion/conversion_helpers.cpp conversion/conversion_matrix.cpp
+    parser/schema_migration_pipeline.cpp routine/procedural_portable_converter.cpp routine/procedural_portable_transforms.cpp routine/procedural_advanced_transforms.cpp routine/routine.cpp routine/routine_blocks.cpp routine/routine_blocks_control.cpp routine/routine_mysql.cpp routine/routine_plpgsql.cpp routine/routine_plsql.cpp routine/routine_tsql.cpp routine/routine_firebird.cpp routine/routine_corpus_extensions.cpp sema/routine_semantic.cpp sema/routine_semantic_checks.cpp routine/routine_emit.cpp routine/routine_printer.cpp
+    model/model.cpp model/model_select.cpp model/model_select_joins.cpp model/model_select_setops.cpp model/model_select_clauses.cpp model/model_select_commands.cpp model/model_dialect_statements.cpp model/model_dml_ddl.cpp model/model_ddl_lowering.cpp model/model_expr.cpp model/model_ddl.cpp
+    model/query_inspection.cpp
     formatter/formatter_ast_hints.cpp
-    ide_outline_bridge.cpp
-    ide_routine_bridge.cpp
-    procedural_cfg_builder.cpp
-    procedural_cfg_cst_builder.cpp
-    procedural_flow_view.cpp
-    dump.cpp dump_query.cpp dump_dialects.cpp dump_dialect_ast.cpp dump_ddl.cpp dump_ddl_objects.cpp printer.cpp printer_dialect_ast.cpp printer_expr.cpp printer_query.cpp
-    printer_ddl.cpp printer_ddl_objects.cpp incremental.cpp sqlserver_dynamic.cpp sqlserver_control_flow.cpp compile_driver.cpp embedded_sql_literal_check.cpp
-    sema_dialect_checks.cpp postgres_distinct_on.cpp)
+    ide/ide_outline_bridge.cpp
+    ide/ide_routine_bridge.cpp
+    routine/procedural_cfg_builder.cpp
+    routine/procedural_cfg_cst_builder.cpp
+    routine/procedural_flow_view.cpp
+    printer/dump.cpp printer/dump_expr.cpp printer/dump_stmt.cpp printer/dump_query.cpp printer/dump_dialects.cpp printer/dump_dialect_ast.cpp printer/dump_ddl.cpp printer/dump_ddl_table.cpp printer/dump_ddl_alter.cpp printer/dump_ddl_objects.cpp printer/printer.cpp printer/printer_dialect_ast.cpp printer/printer_expr.cpp printer/printer_query.cpp
+    printer/printer_ddl.cpp printer/printer_ddl_table.cpp printer/printer_ddl_alter.cpp printer/printer_ddl_objects.cpp parser/incremental.cpp dialects/ext/sqlserver_dynamic.cpp dialects/ext/sqlserver_control_flow.cpp parser/compile_driver.cpp parser/embedded_sql_literal_check.cpp
+    parser/sema_dialect_checks.cpp dialects/ext/postgres_distinct_on.cpp)
 target_include_directories(quesail_sql_sema PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
 )
@@ -123,7 +129,13 @@ target_include_directories(quesail_sql_sema PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/completion"
     "${CMAKE_CURRENT_SOURCE_DIR}/conversion"
     "${CMAKE_CURRENT_SOURCE_DIR}/dialects"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dialects/ext"
     "${CMAKE_CURRENT_SOURCE_DIR}/sema"
+    "${CMAKE_CURRENT_SOURCE_DIR}/parser"
+    "${CMAKE_CURRENT_SOURCE_DIR}/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/printer"
+    "${CMAKE_CURRENT_SOURCE_DIR}/routine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ide"
 )
 target_link_libraries(quesail_sql_sema PUBLIC quesail_sql_syntax PRIVATE Threads::Threads)
 target_compile_features(quesail_sql_sema PUBLIC cxx_std_17)
@@ -152,13 +164,13 @@ target_link_libraries(quesail_sql_frontend INTERFACE quesail_sql_sema)
 # IDE tooling layer placed strictly above quesail_sql_ir so completion, quick-fix,
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.
 add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
-    completion/completion.cpp completion/completion_contributors.cpp completion/completion_driver.cpp completion/completion_recovery_scopes.cpp completion/completion_terminator.cpp completion/completion_clauses.cpp completion/completion_dialects.cpp completion/completion_ddl.cpp completion/completion_cst_providers.cpp completion/completion_cst_context.cpp completion/completion_scoring.cpp
+    completion/completion.cpp completion/completion_contributors.cpp completion/completion_builtin_contributors.cpp completion/completion_driver.cpp completion/completion_recovery_scopes.cpp completion/completion_terminator.cpp completion/completion_clauses.cpp completion/completion_dialects.cpp completion/completion_ddl.cpp completion/completion_cst_providers.cpp completion/completion_cst_context.cpp completion/completion_scoring.cpp
     completion/completion_dialect_tables.cpp completion/completion_provider_columns.cpp completion/completion_provider_scope_symbols.cpp
     completion/completion_provider_olap_dialects.cpp completion/completion_provider_query_grammar.cpp completion/completion_provider_enterprise_dialects.cpp
     completion/completion_provider_ddl_table.cpp completion/completion_provider_ddl_admin.cpp
     completion/completion_provider_registry.cpp completion/completion_builtin_providers.cpp completion/completion_provider_expected_type.cpp
-    sema/scope_resolver.cpp sema/scope_resolver_cst_recovery.cpp outline.cpp outline_procedural.cpp signature_help.cpp sema/symbol_info.cpp sema/symbol_info_routine.cpp sema/symbol_info_rename.cpp sema/symbol_graph.cpp
-    quick_fix.cpp cpct_repair.cpp workspace_index.cpp workspace_index_parallel.cpp refactoring_migration.cpp refactoring_engine.cpp refactoring_query_transforms.cpp
+    sema/scope_resolver.cpp sema/scope_resolver_cst_recovery.cpp ide/outline.cpp ide/outline_procedural.cpp ide/signature_help.cpp sema/symbol_info.cpp sema/symbol_info_routine.cpp sema/symbol_info_rename.cpp sema/symbol_graph.cpp
+    ide/quick_fix.cpp ide/cpct_repair.cpp ide/workspace_index.cpp ide/workspace_index_parallel.cpp ide/refactoring_migration.cpp ide/refactoring_engine.cpp ide/refactoring_query_transforms.cpp
     formatter/format_style.cpp formatter/format_style_config.cpp formatter/doc_printer.cpp formatter/cst_formatter_tokens.cpp formatter/cst_formatter_doc.cpp formatter/cst_formatter_tree.cpp formatter/cst_formatter.cpp formatter/cst_formatter_postprocess.cpp formatter/cst_formatter_recovery.cpp formatter/cst_formatter_layout.cpp formatter/cst_formatter_driver.cpp formatter/cst_formatter_range.cpp cst/cst_editor.cpp
 )
 target_include_directories(quesail_sql_ide PUBLIC
@@ -172,7 +184,13 @@ target_include_directories(quesail_sql_ide PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/completion"
     "${CMAKE_CURRENT_SOURCE_DIR}/conversion"
     "${CMAKE_CURRENT_SOURCE_DIR}/dialects"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dialects/ext"
     "${CMAKE_CURRENT_SOURCE_DIR}/sema"
+    "${CMAKE_CURRENT_SOURCE_DIR}/parser"
+    "${CMAKE_CURRENT_SOURCE_DIR}/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/printer"
+    "${CMAKE_CURRENT_SOURCE_DIR}/routine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ide"
 )
 target_link_libraries(quesail_sql_ide PUBLIC quesail_sql_ir PRIVATE Threads::Threads)
 target_compile_features(quesail_sql_ide PUBLIC cxx_std_17)

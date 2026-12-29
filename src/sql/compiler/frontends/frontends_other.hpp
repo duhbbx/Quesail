@@ -1,5 +1,5 @@
 #pragma once
-#include "../parser.hpp"
+#include "../parser/parser.hpp"
 #include "family_mixins.hpp"
 namespace quesail::sql::compiler {
 class CouchbaseSqlParser final : public Parser {

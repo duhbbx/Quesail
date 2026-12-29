@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dialect_manifest_builders.hpp"
+#include "quesail/sql/compiler/dialect_builtin_manifest.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 
 namespace quesail::sql::compiler {
 
-DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
+namespace detail {
+
+DialectLexerTraits computeLexerTraits(DialectProfile profile) noexcept {
   const Dialect d = profile.dialect;
   const SqlExtension ext = profile.extension;
   DialectLexerTraits t;
@@ -88,11 +92,7 @@ DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
   return t;
 }
 
-DialectLexerTraits lexerDialectTraits(Dialect dialect) noexcept {
-  return lexerDialectTraits(DialectProfile{dialect, SqlExtension::None});
-}
-
-DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
+DialectParserSyntaxTraits computeSyntaxTraits(DialectProfile profile) noexcept {
   const Dialect d = profile.dialect;
   const SqlExtension ext = profile.extension;
   DialectParserSyntaxTraits t;
@@ -158,6 +158,20 @@ DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
       ext == SqlExtension::OpenGauss || (d == Dialect::SparkSql && ext == SqlExtension::None) || d == Dialect::Teradata;
   t.supportsSetOperandParens = !t.isSqlite;
   return t;
+}
+
+} // namespace detail
+
+DialectLexerTraits lexerDialectTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).capabilities.lexer;
+}
+
+DialectLexerTraits lexerDialectTraits(Dialect dialect) noexcept {
+  return lexerDialectTraits(DialectProfile{dialect, SqlExtension::None});
+}
+
+DialectParserSyntaxTraits syntaxDialectTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).capabilities.syntax;
 }
 
 DialectParserSyntaxTraits syntaxDialectTraits(Dialect dialect) noexcept {

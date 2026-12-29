@@ -1,5 +1,5 @@
 #include "frontends_mysql.hpp"
-#include "../stack_budget.hpp"
+#include "../parser/stack_budget.hpp"
 #include <charconv>
 
 namespace quesail::sql::compiler {

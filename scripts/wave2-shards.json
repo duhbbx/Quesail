@@ -8,7 +8,7 @@
     "include/quesail/sql/compiler/conversion.hpp",
     "include/quesail/sql/compiler/routine_decl_meta.hpp",
     "include/quesail/sql/compiler/conversion_report.hpp",
-    "src/sql/compiler/parser.hpp",
+    "src/sql/compiler/parser/parser.hpp",
     "src/sql/compiler/cst/cst_syntax_tree.cpp",
     "src/sql/compiler/cst/cst_parser_events.cpp",
     "src/sql/compiler/cst/cst_zero_copy_ast.cpp"
@@ -174,16 +174,16 @@
       "line_count": 7302,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
-        "src/sql/compiler/joins.cpp",
-        "src/sql/compiler/oracle_calendar.cpp",
-        "src/sql/compiler/parser.cpp",
-        "src/sql/compiler/parser_clauses.cpp",
-        "src/sql/compiler/parser_primary.cpp",
-        "src/sql/compiler/postgres_calendar.cpp",
-        "src/sql/compiler/qualified_interval.cpp",
-        "src/sql/compiler/query_extensions.cpp",
-        "src/sql/compiler/temporal.cpp",
-        "src/sql/compiler/time_zone_expression.cpp"
+        "src/sql/compiler/parser/joins.cpp",
+        "src/sql/compiler/dialects/ext/oracle_calendar.cpp",
+        "src/sql/compiler/parser/parser.cpp",
+        "src/sql/compiler/parser/parser_clauses.cpp",
+        "src/sql/compiler/parser/parser_primary.cpp",
+        "src/sql/compiler/dialects/ext/postgres_calendar.cpp",
+        "src/sql/compiler/dialects/ext/qualified_interval.cpp",
+        "src/sql/compiler/parser/query_extensions.cpp",
+        "src/sql/compiler/dialects/ext/temporal.cpp",
+        "src/sql/compiler/dialects/ext/time_zone_expression.cpp"
       ]
     },
     {
@@ -195,13 +195,13 @@
       "line_count": 6592,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(syntax|cst-fine-grained|cst-to-rel)$' --output-on-failure",
       "files": [
-        "src/sql/compiler/ddl.cpp",
-        "src/sql/compiler/ddl_actions.cpp",
-        "src/sql/compiler/ddl_alter_index.cpp",
-        "src/sql/compiler/ddl_table_options.cpp",
-        "src/sql/compiler/dml.cpp",
-        "src/sql/compiler/dml_merge.cpp",
-        "src/sql/compiler/merge.cpp"
+        "src/sql/compiler/parser/ddl.cpp",
+        "src/sql/compiler/parser/ddl_actions.cpp",
+        "src/sql/compiler/parser/ddl_alter_index.cpp",
+        "src/sql/compiler/parser/ddl_table_options.cpp",
+        "src/sql/compiler/parser/dml.cpp",
+        "src/sql/compiler/parser/dml_merge.cpp",
+        "src/sql/compiler/parser/merge.cpp"
       ]
     },
     {
@@ -213,12 +213,12 @@
       "line_count": 12374,
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
-        "src/sql/compiler/model_dml_ddl.cpp",
-        "src/sql/compiler/model_expr.cpp",
-        "src/sql/compiler/model_internal.hpp",
-        "src/sql/compiler/model_select.cpp",
-        "src/sql/compiler/model_select_clauses.cpp",
-        "src/sql/compiler/model_select_commands.cpp"
+        "src/sql/compiler/model/model_dml_ddl.cpp",
+        "src/sql/compiler/model/model_expr.cpp",
+        "src/sql/compiler/model/model_internal.hpp",
+        "src/sql/compiler/model/model_select.cpp",
+        "src/sql/compiler/model/model_select_clauses.cpp",
+        "src/sql/compiler/model/model_select_commands.cpp"
       ]
     },
     {
@@ -230,12 +230,12 @@
       "line_count": 6957,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(foundation|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
-        "src/sql/compiler/dump.cpp",
-        "src/sql/compiler/ide_outline_bridge.cpp",
-        "src/sql/compiler/model.cpp",
-        "src/sql/compiler/model_ddl.cpp",
-        "src/sql/compiler/model_ddl_lowering.cpp",
-        "src/sql/compiler/model_dialect_statements.cpp"
+        "src/sql/compiler/printer/dump.cpp",
+        "src/sql/compiler/ide/ide_outline_bridge.cpp",
+        "src/sql/compiler/model/model.cpp",
+        "src/sql/compiler/model/model_ddl.cpp",
+        "src/sql/compiler/model/model_ddl_lowering.cpp",
+        "src/sql/compiler/model/model_dialect_statements.cpp"
       ]
     },
     {
@@ -247,15 +247,15 @@
       "line_count": 6782,
       "verify_cmd": "ctest --test-dir build-sql -R '^quesail-sql-(conversion|completion-provider|outline|cst-fine-grained)$' --output-on-failure",
       "files": [
-        "src/sql/compiler/routine.cpp",
-        "src/sql/compiler/routine_blocks.cpp",
-        "src/sql/compiler/routine_blocks_control.cpp",
-        "src/sql/compiler/routine_corpus_extensions.cpp",
-        "src/sql/compiler/routine_firebird.cpp",
-        "src/sql/compiler/routine_mysql.cpp",
-        "src/sql/compiler/routine_plpgsql.cpp",
-        "src/sql/compiler/routine_plsql.cpp",
-        "src/sql/compiler/routine_tsql.cpp"
+        "src/sql/compiler/routine/routine.cpp",
+        "src/sql/compiler/routine/routine_blocks.cpp",
+        "src/sql/compiler/routine/routine_blocks_control.cpp",
+        "src/sql/compiler/routine/routine_corpus_extensions.cpp",
+        "src/sql/compiler/routine/routine_firebird.cpp",
+        "src/sql/compiler/routine/routine_mysql.cpp",
+        "src/sql/compiler/routine/routine_plpgsql.cpp",
+        "src/sql/compiler/routine/routine_plsql.cpp",
+        "src/sql/compiler/routine/routine_tsql.cpp"
       ]
     },
     {
@@ -268,11 +268,11 @@
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
         "src/sql/compiler/conversion/conversion_internal.hpp",
-        "src/sql/compiler/ide_routine_bridge.cpp",
-        "src/sql/compiler/query_inspection.cpp",
-        "src/sql/compiler/routine_emit.cpp",
-        "src/sql/compiler/routine_internal.hpp",
-        "src/sql/compiler/routine_printer.cpp",
+        "src/sql/compiler/ide/ide_routine_bridge.cpp",
+        "src/sql/compiler/model/query_inspection.cpp",
+        "src/sql/compiler/routine/routine_emit.cpp",
+        "src/sql/compiler/routine/routine_internal.hpp",
+        "src/sql/compiler/routine/routine_printer.cpp",
         "src/sql/compiler/sema/routine_semantic.cpp",
         "src/sql/compiler/sema/routine_semantic_checks.cpp"
       ]

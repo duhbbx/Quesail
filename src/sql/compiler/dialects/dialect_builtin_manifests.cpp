@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dialect_manifest_builders.hpp"
 #include "quesail/sql/compiler/dialect_builtin_manifest.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/lexical_rules.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -124,34 +126,34 @@ static_assert(sizeof(kBuiltinIdentities) / sizeof(kBuiltinIdentities[0]) ==
                   static_cast<std::size_t>(Dialect::Count),
               "kBuiltinIdentities must cover every Dialect enum entry");
 
-DialectCapabilityTraits captureCapabilityTraits(DialectProfile profile) noexcept {
+DialectCapabilityTraits captureCapabilityTraitsFromSpec(DialectProfile profile,
+                                                       const DialectSpec &spec) noexcept {
   DialectCapabilityTraits caps;
-  caps.type = dialectTypeTraits(profile);
-  caps.conversion = dialectConversionTraits(profile);
-  caps.parser = dialectParserTraits(profile);
-  caps.lexer = lexerDialectTraits(profile);
-  caps.syntax = syntaxDialectTraits(profile);
-  caps.routine = dialectRoutineTraits(profile);
-  caps.transaction = dialectTransactionTraits(profile);
-  caps.temporal = dialectTemporalTraits(profile);
+  caps.type = detail::computeTypeTraitsFromSpec(spec);
+  caps.conversion = detail::computeConversionTraitsFromSpec(spec);
+  caps.parser = detail::computeParserTraitsFromSpec(spec);
+  caps.lexer = detail::computeLexerTraits(profile);
+  caps.syntax = detail::computeSyntaxTraits(profile);
+  caps.routine = detail::computeRoutineTraitsFromSpec(spec);
+  caps.transaction = detail::computeTransactionTraits(profile);
+  caps.temporal = detail::computeTemporalTraitsFromSpec(spec);
   return caps;
 }
 
-void populateFromAuthoritativeSources(BuiltinDialectManifest &m, Dialect d) {
-  const DialectProfile profile{d, SqlExtension::None};
-  const DialectSpec spec = buildBuiltinDialectSpec(profile);
+void populateFromSpec(BuiltinDialectManifest &m, DialectProfile profile,
+                      const DialectSpec &spec) {
   const lexical::DialectLexicalFlags lex = lexical::flagsForProfile(profile);
 
-  m.dialect = d;
+  m.dialect = profile.dialect;
   m.quoteStyle = spec.quoteStyle;
   m.dollarQuoting = lex.dollarQuoting;
   m.nestedComments = lex.nestedComments;
   m.hashComments = lex.hashLineComment;
   m.backslashEscapes = lex.backslashEscapesInSingle;
-  m.capabilities = captureCapabilityTraits(profile);
-  m.printer = dialectPrinterTraits(profile);
-  m.script = dialectScriptTraits(profile);
-  m.semantic = dialectSemanticTraits(profile);
+  m.capabilities = captureCapabilityTraitsFromSpec(profile, spec);
+  m.printer = detail::computePrinterTraits(profile);
+  m.script = detail::computeScriptTraitsFromSpec(spec);
+  m.semantic = detail::computeSemanticTraitsFromSpec(spec);
 }
 
 BuiltinDialectManifest buildBuiltinEntry(const BuiltinIdentityEntry &entry) {
@@ -161,8 +163,41 @@ BuiltinDialectManifest buildBuiltinEntry(const BuiltinIdentityEntry &entry) {
   m.displayName = entry.displayName;
   m.family = entry.family;
   m.completionPackKey = name;
-  populateFromAuthoritativeSources(m, entry.dialect);
+  const DialectProfile profile{entry.dialect, SqlExtension::None};
+  populateFromSpec(m, profile, buildBuiltinDialectSpec(profile));
   return m;
+}
+
+struct OverlayManifestKey {
+  Dialect dialect;
+  SqlExtension extension;
+  std::uintptr_t pluginSpecAddr;
+
+  bool operator==(const OverlayManifestKey &o) const noexcept {
+    return dialect == o.dialect && extension == o.extension &&
+           pluginSpecAddr == o.pluginSpecAddr;
+  }
+};
+
+struct OverlayManifestKeyHash {
+  std::size_t operator()(const OverlayManifestKey &k) const noexcept {
+    std::size_t h = static_cast<std::size_t>(k.dialect) * 1315423911u;
+    h ^= static_cast<std::size_t>(k.extension) * 2654435761u;
+    h ^= static_cast<std::size_t>(k.pluginSpecAddr) + 0x9e3779b9u + (h << 6) + (h >> 2);
+    return h;
+  }
+};
+
+struct OverlayManifestStore {
+  std::mutex mutex;
+  std::unordered_map<OverlayManifestKey, std::unique_ptr<const BuiltinDialectManifest>,
+                     OverlayManifestKeyHash>
+      byKey;
+};
+
+OverlayManifestStore &overlayStore() {
+  static OverlayManifestStore store;
+  return store;
 }
 
 struct DerivedManifestStore {
@@ -484,11 +519,12 @@ const char *dialectFamilyBaseName(DialectFamilyBase family) noexcept {
 BuiltinDialectManifest familyBaseDefaults(DialectFamilyBase family) {
   BuiltinDialectManifest m;
   const Dialect ref = referenceDialectForFamily(family);
+  const DialectProfile profile{ref, SqlExtension::None};
   m.family = family;
   m.id = dialectFamilyBaseName(family);
   m.displayName = dialectFamilyBaseName(family);
   m.completionPackKey = dialectName(ref);
-  populateFromAuthoritativeSources(m, ref);
+  populateFromSpec(m, profile, buildBuiltinDialectSpec(profile));
   return m;
 }
 
@@ -563,6 +599,41 @@ const BuiltinDialectManifest &builtinDialectManifest(Dialect dialect) {
     if (m.dialect == dialect) return m;
   }
   return all[static_cast<std::size_t>(Dialect::PostgreSQL)];
+}
+
+const BuiltinDialectManifest &builtinDialectManifest(DialectProfile profile) {
+  const DialectSpec *pluginSpec = DialectRegistry::instance().findRegisteredSpec(profile);
+  if (pluginSpec == nullptr && profile.extension == SqlExtension::None) {
+    return builtinDialectManifest(profile.dialect);
+  }
+
+  const OverlayManifestKey key{
+      profile.dialect,
+      profile.extension,
+      reinterpret_cast<std::uintptr_t>(pluginSpec),
+  };
+
+  auto &store = overlayStore();
+  {
+    std::lock_guard<std::mutex> lock(store.mutex);
+    const auto it = store.byKey.find(key);
+    if (it != store.byKey.end()) {
+      return *it->second;
+    }
+  }
+
+  const BuiltinDialectManifest &base = builtinDialectManifest(profile.dialect);
+  auto built = std::make_unique<BuiltinDialectManifest>(base);
+  if (pluginSpec != nullptr) {
+    populateFromSpec(*built, profile, *pluginSpec);
+  } else {
+    populateFromSpec(*built, profile, buildBuiltinDialectSpec(profile));
+  }
+
+  std::lock_guard<std::mutex> lock(store.mutex);
+  auto [it, inserted] = store.byKey.emplace(key, std::move(built));
+  (void)inserted;
+  return *it->second;
 }
 
 const BuiltinDialectManifest *findBuiltinDialectManifest(std::string_view id) {
@@ -703,17 +774,33 @@ std::vector<ManifestAuditMismatch> auditBuiltinManifestConsistency() {
     checkBool(d, "hashComments", lex.hashLineComment, m.hashComments, mismatches);
     checkBool(d, "backslashEscapes", lex.backslashEscapesInSingle, m.backslashEscapes, mismatches);
 
-    auditTypeTraits(d, dialectTypeTraits(profile), m.capabilities.type, mismatches);
-    auditConversionTraits(d, dialectConversionTraits(profile), m.capabilities.conversion, mismatches);
-    auditParserTraits(d, dialectParserTraits(profile), m.capabilities.parser, mismatches);
-    auditLexerTraits(d, lexerDialectTraits(profile), m.capabilities.lexer, mismatches);
-    auditSyntaxTraits(d, syntaxDialectTraits(profile), m.capabilities.syntax, mismatches);
-    auditRoutineTraits(d, dialectRoutineTraits(profile), m.capabilities.routine, mismatches);
-    auditTransactionTraits(d, dialectTransactionTraits(profile), m.capabilities.transaction, mismatches);
-    auditTemporalTraits(d, dialectTemporalTraits(profile), m.capabilities.temporal, mismatches);
-    auditPrinterTraits(d, dialectPrinterTraits(profile), m.printer, mismatches);
-    auditScriptTraits(d, dialectScriptTraits(profile), m.script, mismatches);
-    auditSemanticTraits(d, dialectSemanticTraits(profile), m.semantic, mismatches);
+    auditTypeTraits(d, detail::computeBaseTypeTraits(d), m.capabilities.type, mismatches);
+    auditConversionTraits(d, detail::computeBaseConversionTraits(d), m.capabilities.conversion, mismatches);
+    auditParserTraits(d, detail::computeBaseParserTraits(d), m.capabilities.parser, mismatches);
+    auditLexerTraits(d, detail::computeBaseLexerTraits(d), m.capabilities.lexer, mismatches);
+    auditSyntaxTraits(d, detail::computeBaseSyntaxTraits(d), m.capabilities.syntax, mismatches);
+    auditRoutineTraits(d, detail::computeBaseRoutineTraits(d), m.capabilities.routine, mismatches);
+    auditTransactionTraits(d, detail::computeBaseTransactionTraits(d), m.capabilities.transaction, mismatches);
+    auditTemporalTraits(d, detail::computeBaseTemporalTraits(d), m.capabilities.temporal, mismatches);
+    auditPrinterTraits(d, detail::computeBasePrinterTraits(d), m.printer, mismatches);
+    auditScriptTraits(d, detail::computeBaseScriptTraits(d), m.script, mismatches);
+    auditSemanticTraits(d, detail::computeBaseSemanticTraits(d), m.semantic, mismatches);
+
+    if (DialectRegistry::instance().findRegisteredSpec(profile) == nullptr) {
+      checkBool(d, "profile.fastPathSameAddress", true,
+                &builtinDialectManifest(profile) == &m, mismatches);
+      auditTypeTraits(d, dialectTypeTraits(d), m.capabilities.type, mismatches);
+      auditConversionTraits(d, dialectConversionTraits(d), m.capabilities.conversion, mismatches);
+      auditParserTraits(d, dialectParserTraits(d), m.capabilities.parser, mismatches);
+      auditLexerTraits(d, lexerDialectTraits(d), m.capabilities.lexer, mismatches);
+      auditSyntaxTraits(d, syntaxDialectTraits(d), m.capabilities.syntax, mismatches);
+      auditRoutineTraits(d, dialectRoutineTraits(d), m.capabilities.routine, mismatches);
+      auditTransactionTraits(d, dialectTransactionTraits(d), m.capabilities.transaction, mismatches);
+      auditTemporalTraits(d, dialectTemporalTraits(d), m.capabilities.temporal, mismatches);
+      auditPrinterTraits(d, dialectPrinterTraits(d), m.printer, mismatches);
+      auditScriptTraits(d, dialectScriptTraits(d), m.script, mismatches);
+      auditSemanticTraits(d, dialectSemanticTraits(d), m.semantic, mismatches);
+    }
   }
   return mismatches;
 }

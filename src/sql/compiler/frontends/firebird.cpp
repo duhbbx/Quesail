@@ -1,8 +1,8 @@
 #include "frontends.hpp"
-#include "../firebird_context.hpp"
-#include "../firebird_session.hpp"
-#include "../firebird_temporal.hpp"
-#include "../sql_literal.hpp"
+#include "../dialects/ext/firebird_context.hpp"
+#include "../dialects/ext/firebird_session.hpp"
+#include "../dialects/ext/firebird_temporal.hpp"
+#include "../parser/sql_literal.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <charconv>

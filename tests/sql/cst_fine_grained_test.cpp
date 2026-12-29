@@ -7,7 +7,7 @@
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include "quesail/sql/cst/zero_copy_ast.hpp"
 #include "quesail/sql/compiler/outline.hpp"
-#include "../../src/sql/compiler/routine_internal.hpp"
+#include "../../src/sql/compiler/routine/routine_internal.hpp"
 #include <cstdlib>
 #include <iostream>
 #include <set>

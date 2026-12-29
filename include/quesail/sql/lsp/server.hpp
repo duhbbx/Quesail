@@ -4,6 +4,7 @@
 
 #include "quesail/sql/compiler/catalog.hpp"
 #include "quesail/sql/compiler/compilation.hpp"
+#include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
@@ -37,6 +38,27 @@ struct LspResponse {
   std::vector<std::string> outgoingJsonMessages;
   bool shouldExit = false;
   int exitCode = 0;
+};
+
+struct LspHoverInfo {
+  bool found = false;
+  compiler::SourceRange range{};
+  std::string markdown;
+  std::string symbolName;
+  std::string inferredType;
+};
+
+struct LspLocation {
+  std::string uri;
+  compiler::SourceRange range{};
+  std::string symbolName;
+  bool fromWorkspaceIndex = false;
+};
+
+struct LspDiagnosticsBundle {
+  std::vector<compiler::Diagnostic> diagnostics;
+  std::vector<compiler::QuickFix> quickFixes;
+  std::vector<compiler::SqlInlayHint> inlayHints;
 };
 
 class SqlLspServer {
@@ -74,6 +96,29 @@ public:
 
   // Handle a single unframed JSON-RPC 2.0 request/notification payload.
   LspResponse handleMessage(std::string_view jsonRpcMessage);
+
+  // Direct in-process editor pipeline (zero JSON-RPC framing overhead).
+  // Callers sharing a SqlLspServer across threads must synchronize externally.
+  void openOrUpdateDocument(std::string uri,
+                            compiler::Dialect dialect,
+                            int version,
+                            std::string text);
+  bool applyIncrementalEdit(std::string_view uri,
+                            std::size_t byteBegin,
+                            std::size_t byteEnd,
+                            std::string_view replacement,
+                            int version);
+  void closeDocument(std::string_view uri);
+
+  compiler::CompletionResult completeAt(std::string_view uri,
+                                         std::size_t byteOffset,
+                                         const compiler::CompletionOptions &opts = {}) const;
+  LspHoverInfo hoverAt(std::string_view uri, std::size_t byteOffset) const;
+  std::optional<LspLocation> definitionAt(std::string_view uri, std::size_t byteOffset) const;
+  LspDiagnosticsBundle diagnosticsAndFixes(std::string_view uri,
+                                           bool includeAdvisorAntiPatterns = true) const;
+  std::string formatDocument(std::string_view uri,
+                             std::optional<compiler::SourceRange> range = std::nullopt) const;
 
   // Blocking stdio transport loop using standard `Content-Length` framing.
   int runStdioLoop(std::istream &in, std::ostream &out);

@@ -4,6 +4,8 @@
 
 #include "chrome_buttons.hpp"
 #include "quesail/metadata_cache.hpp"
+#include <cstddef>
+#include <string>
 
 namespace quesail::sql::compiler {
 struct SymbolInfo;
@@ -19,5 +21,8 @@ DiagnosticCard::ObjectPreview buildColumnHoverPreview(const quesail::sql::compil
                                                       int line = 0,
                                                       int column = 0);
 QString formatLocalSymbolHoverHeading(const quesail::sql::compiler::SymbolInfo &info);
+bool enrichHoverPreviewFromLspSession(DiagnosticCard::ObjectPreview &preview,
+                                      const std::string &uri,
+                                      std::size_t byteOffset);
 
 } // namespace quesail::ui

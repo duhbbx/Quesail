@@ -75,7 +75,7 @@ IDE_FILES = (
     "completion_provider_olap_dialects.cpp", "completion_provider_query_grammar.cpp",
     "completion_provider_enterprise_dialects.cpp", "completion_provider_ddl_table.cpp",
     "completion_provider_ddl_admin.cpp", "completion_provider_registry.cpp",
-    "completion_builtin_providers.cpp", "completion_provider_expected_type.cpp",
+    "completion_builtin_providers.cpp", "completion_builtin_contributors.cpp", "completion_provider_expected_type.cpp",
     "scope_resolver.cpp", "outline.cpp", "outline_procedural.cpp",
     "signature_help.cpp", "symbol_info.cpp", "symbol_info_routine.cpp",
     "symbol_info_rename.cpp", "symbol_graph.cpp", "quick_fix.cpp",
@@ -139,8 +139,8 @@ def scan_model_files() -> List[str]:
     base = ROOT / "src" / "sql" / "compiler"
     if not base.exists():
         return hits
-    candidates = sorted(base.glob("model*.cpp"))
-    internal_hdr = base / "model_internal.hpp"
+    candidates = sorted(base.rglob("model*.cpp"))
+    internal_hdr = base / "model" / "model_internal.hpp"
     if internal_hdr.is_file():
         candidates.append(internal_hdr)
     for path in candidates:
@@ -211,11 +211,11 @@ def scan_naked_cursor_assignments() -> List[str]:
         for match in NAKED_CURSOR_ASSIGN_RE.finditer(masked):
             lineno = masked.count("\n", 0, match.start()) + 1
             # Allow Parser core cursor primitives and Parser::cursor_ member initializer.
-            if rel in {"src/sql/compiler/parser.hpp", "src/sql/compiler/parser_hooks.hpp"}:
+            if rel in {"src/sql/compiler/parser/parser.hpp", "src/sql/compiler/parser/parser_hooks.hpp"}:
                 raw_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[lineno - 1]
                 if "std::size_t cursor_ = 0" in raw_line:
                     continue
-            if rel == "src/sql/compiler/parser.cpp":
+            if rel == "src/sql/compiler/parser/parser.cpp":
                 raw_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[lineno - 1].strip()
                 if raw_line in {
                     "cursor_=0;",
@@ -225,7 +225,7 @@ def scan_naked_cursor_assignments() -> List[str]:
                     "++cursor_;",
                 }:
                     continue
-            if rel == "src/sql/compiler/parser_checkpoint.cpp":
+            if rel == "src/sql/compiler/parser/parser_checkpoint.cpp":
                 raw_line = path.read_text(encoding="utf-8", errors="replace").splitlines()[lineno - 1].strip()
                 if raw_line == "parser_->cursor_ = cursor_;":
                     continue
@@ -379,10 +379,10 @@ INTERNAL_COMPILER_AST_RE = re.compile(
 )
 
 INTERNAL_COMPILER_EXCLUDED_FILES = {
-    "src/sql/compiler/parser.cpp",
-    "src/sql/compiler/parser.hpp",
-    "src/sql/compiler/context.cpp",
-    "src/sql/compiler/postgres_namespace.cpp",
+    "src/sql/compiler/parser/parser.cpp",
+    "src/sql/compiler/parser/parser.hpp",
+    "src/sql/compiler/parser/context.cpp",
+    "src/sql/compiler/dialects/ext/postgres_namespace.cpp",
 }
 
 

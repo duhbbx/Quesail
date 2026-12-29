@@ -1,3 +1,5 @@
+#include "dialect_manifest_builders.hpp"
+#include "quesail/sql/compiler/dialect_builtin_manifest.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 
 namespace quesail::sql::compiler {
@@ -764,12 +766,33 @@ bool isExactReferenceEngine(DialectProfile profile, CoreReferenceEngine engine) 
   return profile == DialectProfile{referenceEngineDialect(engine), SqlExtension::None};
 }
 
-DialectTypeTraits dialectTypeTraits(DialectProfile profile) noexcept {
-  const DialectSpec &spec = dialectSpecFor(profile);
+namespace detail {
+
+DialectTypeTraits computeTypeTraitsFromSpec(const DialectSpec &spec) noexcept {
   DialectTypeTraits traits;
   applyTypeFamilyDefaults(traits, spec);
   applyTypeOverrides(traits, spec);
   return traits;
+}
+
+DialectConversionTraits computeConversionTraitsFromSpec(const DialectSpec &spec) noexcept {
+  DialectConversionTraits traits;
+  applyConversionFamilyDefaults(traits, spec);
+  applyConversionOverrides(traits, spec);
+  return traits;
+}
+
+DialectParserTraits computeParserTraitsFromSpec(const DialectSpec &spec) noexcept {
+  DialectParserTraits traits;
+  applyParserFamilyDefaults(traits, spec);
+  applyParserOverrides(traits, spec);
+  return traits;
+}
+
+} // namespace detail
+
+DialectTypeTraits dialectTypeTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).capabilities.type;
 }
 
 DialectTypeTraits dialectTypeTraits(Dialect dialect) noexcept {
@@ -777,11 +800,7 @@ DialectTypeTraits dialectTypeTraits(Dialect dialect) noexcept {
 }
 
 DialectConversionTraits dialectConversionTraits(DialectProfile profile) noexcept {
-  const DialectSpec &spec = dialectSpecFor(profile);
-  DialectConversionTraits traits;
-  applyConversionFamilyDefaults(traits, spec);
-  applyConversionOverrides(traits, spec);
-  return traits;
+  return builtinDialectManifest(profile).capabilities.conversion;
 }
 
 DialectConversionTraits dialectConversionTraits(Dialect dialect) noexcept {
@@ -789,11 +808,7 @@ DialectConversionTraits dialectConversionTraits(Dialect dialect) noexcept {
 }
 
 DialectParserTraits dialectParserTraits(DialectProfile profile) noexcept {
-  const DialectSpec &spec = dialectSpecFor(profile);
-  DialectParserTraits traits;
-  applyParserFamilyDefaults(traits, spec);
-  applyParserOverrides(traits, spec);
-  return traits;
+  return builtinDialectManifest(profile).capabilities.parser;
 }
 
 DialectParserTraits dialectParserTraits(Dialect dialect) noexcept {

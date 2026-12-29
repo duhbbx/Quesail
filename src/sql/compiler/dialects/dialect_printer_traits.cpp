@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dialect_manifest_builders.hpp"
+#include "quesail/sql/compiler/dialect_builtin_manifest.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
 
 namespace quesail::sql::compiler {
 
-DialectPrinterTraits dialectPrinterTraits(Dialect dialect) noexcept {
+namespace detail {
+
+DialectPrinterTraits computePrinterTraits(DialectProfile profile) noexcept {
+  const Dialect dialect = profile.dialect;
   DialectPrinterTraits t;
 
   switch (dialect) {
@@ -191,28 +196,28 @@ DialectPrinterTraits dialectPrinterTraits(Dialect dialect) noexcept {
     break;
   }
 
-  t.isExactPostgresProfile = t.isPostgresEngine;
-  t.isExactMySqlProfile = t.isMySqlEngine;
-  t.isExactMariaDbProfile = t.isMariaDbEngine;
-  t.isExactOracleProfile = t.isOracleEngine;
-  t.isExactSqlServerProfile = t.isSqlServerEngine;
-  t.isMySqlOrMariaDbEngine = t.isMySqlEngine || t.isMariaDbEngine;
-  t.isMySqlFamilyEngine = isMySqlDialect(dialect);
-  return t;
-}
-
-DialectPrinterTraits dialectPrinterTraits(DialectProfile profile) noexcept {
-  auto t = dialectPrinterTraits(profile.dialect);
   const bool noExt = (profile.extension == SqlExtension::None);
   t.isExactPostgresProfile = t.isPostgresEngine && noExt;
   t.isExactMySqlProfile = t.isMySqlEngine && noExt;
   t.isExactMariaDbProfile = t.isMariaDbEngine && noExt;
   t.isExactOracleProfile = t.isOracleEngine && noExt;
   t.isExactSqlServerProfile = t.isSqlServerEngine && noExt;
+  t.isMySqlOrMariaDbEngine = t.isMySqlEngine || t.isMariaDbEngine;
+  t.isMySqlFamilyEngine = isMySqlDialect(dialect);
   if (profile.extension == SqlExtension::Dameng && t.isOracleEngine) {
     t.supportsNativeMinusSetOp = false;
   }
   return t;
+}
+
+} // namespace detail
+
+DialectPrinterTraits dialectPrinterTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).printer;
+}
+
+DialectPrinterTraits dialectPrinterTraits(Dialect dialect) noexcept {
+  return dialectPrinterTraits(DialectProfile{dialect, SqlExtension::None});
 }
 
 } // namespace quesail::sql::compiler

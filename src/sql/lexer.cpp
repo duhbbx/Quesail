@@ -7,45 +7,7 @@
 namespace quesail::sql {
 namespace detail {
 compiler::DialectProfile toCompilerProfile(Dialect dialect) noexcept {
-    using D = compiler::Dialect;
-    using E = compiler::SqlExtension;
-    switch (dialect) {
-    case Dialect::SQLite: return {D::SQLite, E::None};
-    case Dialect::MySQL: return {D::MySQL, E::None};
-    case Dialect::PostgreSQL: return {D::PostgreSQL, E::None};
-    case Dialect::Oracle: return {D::Oracle, E::None};
-    case Dialect::SQLServer: return {D::SQLServer, E::None};
-    case Dialect::Firebird: return {D::Firebird, E::None};
-    case Dialect::Trino: return {D::Trino, E::None};
-    case Dialect::SparkSql: return {D::SparkSql, E::None};
-    case Dialect::GoogleSql: return {D::GoogleSql, E::None};
-    case Dialect::Databend: return {D::Databend, E::None};
-    case Dialect::Snowflake: return {D::Snowflake, E::None};
-    case Dialect::Impala: return {D::Impala, E::None};
-    case Dialect::Dremio: return {D::Dremio, E::None};
-    case Dialect::Kylin: return {D::Kylin, E::None};
-    case Dialect::SapHana: return {D::SapHana, E::None};
-    case Dialect::Phoenix: return {D::Phoenix, E::None};
-    case Dialect::Informix: return {D::Informix, E::None};
-    case Dialect::Vertica: return {D::Vertica, E::None};
-    case Dialect::Teradata: return {D::Teradata, E::None};
-    case Dialect::Exasol: return {D::Exasol, E::None};
-    case Dialect::QuestDb: return {D::QuestDb, E::None};
-    case Dialect::InfluxDb3: return {D::InfluxDb3, E::None};
-    case Dialect::CnosDb: return {D::CnosDb, E::None};
-    case Dialect::Tdengine: return {D::Tdengine, E::None};
-    case Dialect::IoTDbTable: return {D::IoTDbTable, E::None};
-    case Dialect::Access: return {D::Access, E::None};
-    case Dialect::InterSystems: return {D::Iris, E::None};
-    case Dialect::IoTDbTree: return {D::IoTDbTree, E::None};
-    case Dialect::H2: return {D::H2, E::None};
-    case Dialect::H2MsSqlServer: return {D::H2, E::H2MsSqlServer};
-    case Dialect::HsqlDb: return {D::HsqlDb, E::None};
-    case Dialect::CockroachDb: return {D::PostgreSQL, E::CockroachDb};
-    case Dialect::ClickHouse: return {D::MySQL, E::ClickHouse};
-    case Dialect::Cassandra: return {D::Cassandra, E::None};
-    }
-    return {D::PostgreSQL, E::None};
+    return compiler::lexer_bridge::profileForLegacyDialectOrdinal(static_cast<std::size_t>(dialect));
 }
 } // namespace detail
 namespace {
@@ -102,8 +64,9 @@ bool isCreateTrigger(std::string_view source, Dialect dialect) {
 }
 
 bool isSingleStatement(std::string_view s, Dialect d, std::string &error) {
-    if (((d == Dialect::SparkSql || d == Dialect::Firebird) && isCompoundDefinition(s, d)) ||
-        d == Dialect::Cassandra) {
+    const auto policy = lb::singleStatementLexPolicy(toCompilerProfile(d));
+    if ((policy.usesCompoundBlock && isCompoundDefinition(s, d)) ||
+        policy.usesMultiStatementSplitter) {
         try {
             if (splitStatements(s, d).size() == 1) return true;
             error = "每次运行一个 SQL 脚本块。";
@@ -118,7 +81,7 @@ bool isSingleStatement(std::string_view s, Dialect d, std::string &error) {
     for (auto t : result.tokens) {
         if (t.kind == TokenKind::Comment) {
             // Executable MySQL comments need semantic parsing before statement counting.
-            if (d == Dialect::MySQL && s.substr(t.begin, 3) == "/*!") { error = "当前版本不执行 MySQL 可执行注释，请展开后运行"; return false; }
+            if (policy.rejectsExecutableBangComment && s.substr(t.begin, 3) == "/*!") { error = "当前版本不执行 MySQL 可执行注释，请展开后运行"; return false; }
             continue;
         }
         if (t.kind == TokenKind::Symbol && s[t.begin] == ';') { ended = true; continue; }

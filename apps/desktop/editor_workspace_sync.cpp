@@ -2,7 +2,13 @@
 #include "editor.hpp"
 #include "editor_completion.hpp"
 #include "editor_diagnostics.hpp"
+#include "editor_lsp_session.hpp"
+#include "quesail/sql/compiler/worker_stack.hpp"
 #include "quesail/sql/optimizer/query_graph.hpp"
+#include <QRunnable>
+#include <QThreadPool>
+#include <functional>
+#include <utility>
 
 namespace quesail::desktop {
 namespace {
@@ -28,6 +34,52 @@ std::uint64_t hashDeclarationBlocks(const std::string &sql,
   return h == 0 ? 1ULL : h;
 }
 
+class LspSyncRunnable final : public QRunnable {
+public:
+  explicit LspSyncRunnable(std::function<void()> fn) : fn_(std::move(fn)) {
+    setAutoDelete(true);
+  }
+  void run() override {
+    try {
+      if (fn_) fn_();
+    } catch (...) {
+    }
+  }
+
+private:
+  std::function<void()> fn_;
+};
+
+void enqueueLspSync(std::function<void()> task) {
+  // Ensure EditorLspSession::shared() outlives the serialized sync pool.
+  (void)EditorLspSession::shared();
+  static QThreadPool syncPool;
+  static bool initialized = [] {
+    syncPool.setMaxThreadCount(1);
+    syncPool.setStackSize(quesail::sql::compiler::workerStackBytes);
+    syncPool.setExpiryTimeout(10000);
+    return true;
+  }();
+  Q_UNUSED(initialized);
+  syncPool.start(new LspSyncRunnable(std::move(task)));
+}
+
+void mirrorDocumentToLspAsync(std::string uri,
+                              quesail::sql::compiler::Dialect dialect,
+                              std::string sql) {
+  if (uri.empty()) return;
+  enqueueLspSync([uri = std::move(uri), dialect, sql = std::move(sql)]() {
+    EditorLspSession::shared().syncDocument(uri, dialect, sql);
+  });
+}
+
+void mirrorCloseToLspAsync(std::string uri) {
+  if (uri.empty()) return;
+  enqueueLspSync([uri = std::move(uri)]() {
+    EditorLspSession::shared().closeDocument(uri);
+  });
+}
+
 } // namespace
 
 SqlWorkspaceCoordinator::SqlWorkspaceCoordinator(QObject *parent) : QObject(parent) {
@@ -40,8 +92,10 @@ void SqlWorkspaceCoordinator::registerEditor(
     SqlEditor *editor, QString uri, quesail::sql::compiler::WorkspaceDocKind kind) {
   if (!editor || uri.isEmpty()) return;
   if (const auto existing = editors_.find(editor); existing != editors_.end()) {
+    const std::string oldUri = existing->uri.toStdString();
     uriToEditor_.remove(existing->uri);
-    index_.removeDocument(existing->uri.toStdString());
+    index_.removeDocument(oldUri);
+    mirrorCloseToLspAsync(oldUri);
   }
   TrackedEditor entry;
   entry.editor = editor;
@@ -63,8 +117,10 @@ void SqlWorkspaceCoordinator::unregisterEditor(SqlEditor *editor) {
   dirty_.remove(editor);
   const auto it = editors_.find(editor);
   if (it == editors_.end()) return;
+  const std::string uriUtf8 = it->uri.toStdString();
   uriToEditor_.remove(it->uri);
-  index_.removeDocument(it->uri.toStdString());
+  index_.removeDocument(uriUtf8);
+  mirrorCloseToLspAsync(uriUtf8);
   editors_.erase(it);
 }
 
@@ -90,6 +146,7 @@ void SqlWorkspaceCoordinator::flushDirtyEditors() {
     const std::string uriUtf8 = it->uri.toStdString();
     const auto prevDeclared = index_.declaredObjectNames(uriUtf8);
     index_.upsertDocument(uriUtf8, it->kind, dialect, sql, lang);
+    mirrorDocumentToLspAsync(uriUtf8, dialect, sql);
     const auto currDeclared = index_.declaredObjectNames(uriUtf8);
     const std::uint64_t newSig = hashDeclarationBlocks(sql, currDeclared);
     const bool declChanged = (prevDeclared != currDeclared) || (newSig != it->lastDdlSig);

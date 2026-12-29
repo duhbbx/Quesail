@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "mysql_corpus_extensions.hpp"
 #include "frontends_mysql.hpp"
-#include "../mysql_variables.hpp"
+#include "../dialects/ext/mysql_variables.hpp"
 #include <cctype>
 #include <cstdint>
 #include <string>

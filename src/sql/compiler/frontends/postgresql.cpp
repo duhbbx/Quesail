@@ -3,13 +3,13 @@
 #include "postgres_corpus_extensions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
-#include "../postgres_vector.hpp"
+#include "../dialects/ext/postgres_vector.hpp"
 #include <cmath>
 #include <locale>
 #include <sstream>
-#include "../postgres_maintenance.hpp"
-#include "../postgresql_keywords.hpp"
-#include "../polardb_postgres.hpp"
+#include "../dialects/ext/postgres_maintenance.hpp"
+#include "../parser/postgresql_keywords.hpp"
+#include "../parser/polardb_postgres.hpp"
 #include <algorithm>
 #include <array>
 #include <charconv>

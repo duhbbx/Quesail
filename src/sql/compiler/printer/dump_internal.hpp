@@ -194,5 +194,19 @@ void explainJson(std::ostream &out, const std::shared_ptr<const PostgresExplain>
 void pinotOptionsJson(std::ostream &out, std::string_view name,
                       const PinotQueryOptions *options);
 void dumpDialectAstStatements(std::ostream &out, const Compilation &c, const ModelStatement &m);
+void cockroachHintsJson(std::ostream &out, const BasicCockroachTableHints<std::string> *hints);
+void indexHintsJson(std::ostream &out, const std::vector<BasicIndexHint<std::string>> &hints);
+void sqlServerHintsJson(std::ostream &out, const std::vector<BasicSqlServerTableHint<std::string>> &hints);
+void couchbaseSourceJson(std::ostream &out, const BasicCouchbaseSource<std::string> *source);
+void oracleDatabaseLinkReferenceJson(std::ostream &out, const OracleDatabaseLinkReference *link,
+                                     const char *key = "oracleDatabaseLink");
+void informixLocationJson(std::ostream &out, const BasicInformixRelationLocation<std::string> *location);
+void doltRevisionJson(std::ostream &out, const DoltTableRevision *revision);
+void windowSourceJson(std::ostream &out, const WindowSource *source);
+void db2BusinessPortionJson(std::ostream &out, const Db2BusinessPortion *portion);
+void dumpModelExpressionsJson(std::ostream &out, const Compilation &c, const ModelStatement &m);
+void dumpModelTablesJson(std::ostream &out, const Compilation &c, const ModelStatement &m);
+void modelDml(std::ostream &out, const Compilation &c, const ModelStatement &m);
+void dumpModelStatementExtras(std::ostream &out, const Compilation &c, const ModelStatement &m);
 
 } // namespace quesail::sql::compiler::dump_detail

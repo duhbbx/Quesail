@@ -1,5 +1,5 @@
 #include "frontends.hpp"
-#include "../mysql_ndb.hpp"
+#include "../dialects/ext/mysql_ndb.hpp"
 
 #include <algorithm>
 #include <array>

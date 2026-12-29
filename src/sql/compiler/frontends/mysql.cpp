@@ -1,12 +1,12 @@
-#include "../mysql_array_index.hpp"
-#include "../doris_signature.hpp"
+#include "../dialects/ext/mysql_array_index.hpp"
+#include "../parser/doris_signature.hpp"
 #include "frontends.hpp"
 #include "quesail/sql/compiler/mysql_numeric.hpp"
 #include <algorithm>
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <limits>
 #include <unordered_set>
-#include "../mysql_variables.hpp"
+#include "../dialects/ext/mysql_variables.hpp"
 #include "mysql_corpus_extensions.hpp"
 namespace quesail::sql::compiler {
 void MySQLParser::columnTypeOptions(BasicColumnSpec<std::string, std::vector<std::string>> &column) {

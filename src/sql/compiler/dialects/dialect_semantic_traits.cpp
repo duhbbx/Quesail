@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dialect_manifest_builders.hpp"
+#include "quesail/sql/compiler/dialect_builtin_manifest.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
 
 namespace quesail::sql::compiler {
@@ -8,7 +10,10 @@ Dialect derbySemanticDialect() noexcept {
   return Dialect::Derby;
 }
 
-DialectSemanticTraits dialectSemanticTraits(DialectProfile profile) noexcept {
+namespace detail {
+
+DialectSemanticTraits computeSemanticTraitsFromSpec(const DialectSpec &spec) noexcept {
+  const DialectProfile profile = spec.profile;
   const Dialect d = profile.dialect;
   const SqlExtension ext = profile.extension;
 
@@ -69,8 +74,8 @@ DialectSemanticTraits dialectSemanticTraits(DialectProfile profile) noexcept {
   t.isNativeTrino = (t.isTrino && ext == SqlExtension::None);
   t.isMySqlOrMariaDb = (t.isMySql || t.isMariaDb);
   t.isMySqlFamily = isMySqlDialect(d);
-  t.isPostgresFamily = dialectSpecFor(profile).isFamily(DialectFamily::Postgres);
-  t.isSqlServerFamily = dialectSpecFor(profile).isFamily(DialectFamily::SqlServer);
+  t.isPostgresFamily = spec.isFamily(DialectFamily::Postgres);
+  t.isSqlServerFamily = spec.isFamily(DialectFamily::SqlServer);
   t.isGreenplumExt = isGreenplumFamily(ext);
   t.isFireboltExt = isFireboltFamily(ext);
   t.isTimesTenExt = isTimesTenFamily(ext);
@@ -120,6 +125,12 @@ DialectSemanticTraits dialectSemanticTraits(DialectProfile profile) noexcept {
       isDorisGrammar(ext);
   t.usesPostgresOrderAliasRules = t.isPostgres;
   return t;
+}
+
+} // namespace detail
+
+DialectSemanticTraits dialectSemanticTraits(DialectProfile profile) noexcept {
+  return builtinDialectManifest(profile).semantic;
 }
 
 DialectSemanticTraits dialectSemanticTraits(Dialect dialect) noexcept {
