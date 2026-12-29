@@ -39,6 +39,11 @@ set(quesail_desktop_ui_sources
     apps/desktop/ui_perf_monitor.cpp
     apps/desktop/ui_preferences_cache.cpp
     apps/desktop/update_dialog.cpp
+    apps/desktop/update_center_app_tab.cpp
+    apps/desktop/update_center_components_tab.cpp
+    apps/desktop/update_center_changelog_tab.cpp
+    apps/desktop/update_center_dialog.cpp
+    apps/desktop/main_window_updates.cpp
     apps/desktop/window_appearance.cpp
     apps/desktop/font_picker_helpers.cpp
     resources/fonts/fonts.qrc

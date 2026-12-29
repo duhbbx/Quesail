@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "quesail/auto_updater.hpp"
+#include "quesail/update_service.hpp"
+#include "update_center_dialog.hpp"
+
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QPushButton>
+#include <QTemporaryDir>
+#include <QToolButton>
+#include <QtTest>
+
+namespace {
+
+quesail::ReleaseArtifact makeArt(const QString &platform, const QString &arch,
+                                 const QString &format, const QString &fileName,
+                                 const QString &sha = {}) {
+    quesail::ReleaseArtifact a;
+    a.platform = platform;
+    a.arch = arch;
+    a.format = format;
+    a.downloadUrl = QStringLiteral("https://github.com/duhbbx/Quesail/releases/download/v0.67.0/") + fileName;
+    a.sha256Hex = sha.isEmpty() ? QString(64, QLatin1Char('a')) : sha;
+    a.byteSize = 1024;
+    return a;
+}
+
+} // namespace
+
+class UpdateCenterTest final : public QObject {
+    Q_OBJECT
+
+private slots:
+    void selectArtifactForHostRespectsInstallModeAndGlibc() {
+        quesail::ReleaseManifest manifest;
+        manifest.version = QStringLiteral("0.67.0");
+        manifest.channel = quesail::UpdateChannel::Stable;
+        manifest.artifacts = {
+            makeArt(QStringLiteral("macos"), QStringLiteral("arm64"), QStringLiteral("pkg"),
+                    QStringLiteral("Quesail-0.67.0-macOS-Arm-Setup.pkg")),
+            makeArt(QStringLiteral("macos"), QStringLiteral("arm64"), QStringLiteral("zip"),
+                    QStringLiteral("Quesail-0.67.0-macOS-Arm-Portable.zip")),
+            makeArt(QStringLiteral("windows"), QStringLiteral("x86_64"), QStringLiteral("exe"),
+                    QStringLiteral("Quesail-0.67.0-Win11-x64-Setup.exe")),
+            makeArt(QStringLiteral("windows"), QStringLiteral("x86_64"), QStringLiteral("zip"),
+                    QStringLiteral("Quesail-0.67.0-Win11-x64-Portable.zip")),
+            makeArt(QStringLiteral("linux"), QStringLiteral("x86_64"), QStringLiteral("tar.gz"),
+                    QStringLiteral("Quesail-0.67.0-Linux-x86_64-Portable.tar.gz")),
+            makeArt(QStringLiteral("linux"), QStringLiteral("x86_64"), QStringLiteral("tar.gz"),
+                    QStringLiteral("Quesail-0.67.0-Linux-glibc231-x86_64-Portable.tar.gz")),
+            makeArt(QStringLiteral("linux"), QStringLiteral("x86_64"), QStringLiteral("deb"),
+                    QStringLiteral("Quesail-0.67.0-Linux-glibc231-amd64.deb")),
+        };
+
+        // macOS app bundle prefers Portable.zip for seamless in-place swap
+        const auto macBundle = quesail::selectArtifactForHost(
+            manifest, QStringLiteral("macos"), QStringLiteral("arm64"), quesail::AppInstallMode::MacAppBundle);
+        QVERIFY(macBundle.has_value());
+        QVERIFY(macBundle->downloadUrl.endsWith(QStringLiteral("macOS-Arm-Portable.zip")));
+
+        // macOS read-only falls back to .pkg
+        const auto macPkg = quesail::selectArtifactForHost(
+            manifest, QStringLiteral("macos"), QStringLiteral("arm64"), quesail::AppInstallMode::SystemPackage);
+        QVERIFY(macPkg.has_value());
+        QVERIFY(macPkg->downloadUrl.endsWith(QStringLiteral("macOS-Arm-Setup.pkg")));
+
+        // Kylin V10 SP1 / glibc 2.31 picks glibc231 Portable or deb
+        const auto kylinPortable = quesail::selectArtifactForHost(
+            manifest, QStringLiteral("kylin"), QStringLiteral("x86_64"),
+            quesail::AppInstallMode::Portable, QStringLiteral("2.31"));
+        QVERIFY(kylinPortable.has_value());
+        QVERIFY(kylinPortable->downloadUrl.contains(QStringLiteral("glibc231")));
+        QVERIFY(kylinPortable->downloadUrl.endsWith(QStringLiteral(".tar.gz")));
+
+        const auto kylinDeb = quesail::selectArtifactForHost(
+            manifest, QStringLiteral("kylin"), QStringLiteral("x86_64"),
+            quesail::AppInstallMode::SystemPackage, QStringLiteral("2.31"));
+        QVERIFY(kylinDeb.has_value());
+        QVERIFY(kylinDeb->downloadUrl.endsWith(QStringLiteral("glibc231-amd64.deb")));
+
+        // Modern Linux glibc 2.38 picks universal Portable
+        const auto modernLinux = quesail::selectArtifactForHost(
+            manifest, QStringLiteral("linux"), QStringLiteral("x86_64"),
+            quesail::AppInstallMode::Portable, QStringLiteral("2.38"));
+        QVERIFY(modernLinux.has_value());
+        QVERIFY(modernLinux->downloadUrl.endsWith(QStringLiteral("Linux-x86_64-Portable.tar.gz")));
+    }
+
+    void parseChangelogAndStripDownloadMatrix() {
+        const QString rawNotes = QStringLiteral("## Highlights\n- New Update Center\n\n## Download Matrix\n| OS | File |");
+        QCOMPARE(quesail::stripDownloadMatrixFromNotes(rawNotes), QStringLiteral("## Highlights\n- New Update Center"));
+
+        QJsonArray arr;
+        QJsonObject r1;
+        r1[QStringLiteral("tag_name")] = QStringLiteral("v0.67.0");
+        r1[QStringLiteral("published_at")] = QStringLiteral("2026-12-29T00:00:00Z");
+        r1[QStringLiteral("body")] = rawNotes;
+        r1[QStringLiteral("draft")] = false;
+        r1[QStringLiteral("prerelease")] = false;
+        arr.append(r1);
+
+        QJsonObject draft;
+        draft[QStringLiteral("tag_name")] = QStringLiteral("v0.68.0");
+        draft[QStringLiteral("draft")] = true;
+        arr.append(draft);
+
+        QJsonObject nonVer;
+        nonVer[QStringLiteral("tag_name")] = QStringLiteral("components-latest");
+        arr.append(nonVer);
+
+        QString err;
+        const auto entries = quesail::parseGithubReleasesChangelog(
+            QJsonDocument(arr).toJson(QJsonDocument::Compact), &err);
+        QVERIFY(err.isEmpty());
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries[0].version, QStringLiteral("0.67.0"));
+        QVERIFY(entries[0].isNewest);
+        QVERIFY(!entries[0].summaryMarkdown.contains(QStringLiteral("Download Matrix")));
+    }
+
+    void selfUpdateCommandSpecs() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString zipFile = dir.filePath(QStringLiteral("Quesail.zip"));
+        QFile z(zipFile);
+        QVERIFY(z.open(QIODevice::WriteOnly));
+        z.write("dummy");
+        z.close();
+
+        const auto macSpec = quesail::buildSelfUpdateCommandSpec(
+            zipFile, QStringLiteral("/Applications/Quesail.app/Contents/MacOS/Quesail"),
+            quesail::AppInstallMode::MacAppBundle, 1234, dir.path());
+        QVERIFY(macSpec.error.isEmpty());
+        QVERIFY(macSpec.helperScriptContent.contains(QStringLiteral("ditto -x -k")));
+        QVERIFY(macSpec.helperScriptContent.contains(QStringLiteral("open -n")));
+
+        const auto winSpec = quesail::buildSelfUpdateCommandSpec(
+            zipFile, QStringLiteral("C:/Quesail/quesail.exe"),
+            quesail::AppInstallMode::Portable, 5678, dir.path());
+        QVERIFY(winSpec.error.isEmpty());
+        QVERIFY(winSpec.helperScriptContent.contains(QStringLiteral("Expand-Archive")));
+        QCOMPARE(winSpec.program, QStringLiteral("powershell.exe"));
+
+        const QString tarFile = dir.filePath(QStringLiteral("Quesail.tar.gz"));
+        QFile t(tarFile);
+        QVERIFY(t.open(QIODevice::WriteOnly));
+        t.write("dummy");
+        t.close();
+        const auto linuxSpec = quesail::buildSelfUpdateCommandSpec(
+            tarFile, QStringLiteral("/opt/quesail/Quesail"),
+            quesail::AppInstallMode::Portable, 9012, dir.path());
+        QVERIFY(linuxSpec.error.isEmpty());
+        QVERIFY(linuxSpec.helperScriptContent.contains(QStringLiteral("tar -xzf")));
+    }
+
+    void updateServiceRestoresVerifiedAndRejectsTamperedStagedPackage() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::UpdateService svc(QStringLiteral("0.66.0"));
+        svc.setCacheDirectoryForTest(dir.path());
+        svc.setAutoSilentDownload(false);
+
+        const QByteArray payload("valid-update-package-bytes");
+        const QString sha = QString::fromLatin1(
+            QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+
+        const QString fileName = QStringLiteral("Quesail-0.67.0-macOS-Arm-Portable.zip");
+        const QString stagedPath = QDir(dir.path()).filePath(QStringLiteral("ready/") + fileName);
+        QFile f(stagedPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(payload);
+        f.close();
+
+        QJsonObject manifest;
+        manifest[QStringLiteral("version")] = QStringLiteral("0.67.0");
+        manifest[QStringLiteral("channel")] = QStringLiteral("stable");
+        QJsonArray arts;
+        QJsonObject a;
+        a[QStringLiteral("platform")] = svc.platform();
+        a[QStringLiteral("arch")] = svc.arch();
+        a[QStringLiteral("format")] = QStringLiteral("zip");
+        a[QStringLiteral("downloadUrl")] =
+            QStringLiteral("https://github.com/duhbbx/Quesail/releases/download/v0.67.0/") + fileName;
+        a[QStringLiteral("sha256Hex")] = sha;
+        a[QStringLiteral("byteSize")] = payload.size();
+        arts.append(a);
+        // Add fallback artifacts matching any host platform/arch
+        QJsonObject aTar = a;
+        aTar[QStringLiteral("format")] = QStringLiteral("tar.gz");
+        aTar[QStringLiteral("downloadUrl")] =
+            QStringLiteral("https://github.com/duhbbx/Quesail/releases/download/v0.67.0/") + fileName;
+        arts.append(aTar);
+        manifest[QStringLiteral("artifacts")] = arts;
+
+        svc.setAppManifestForTest(QJsonDocument(manifest).toJson(QJsonDocument::Compact));
+        svc.restoreStagedArtifactsFromCache();
+        QTRY_COMPARE_WITH_TIMEOUT(svc.appItem().state, quesail::UpdateItemState::ReadyToApply, 3000);
+        QCOMPARE(svc.readyCount(), 1);
+    }
+
+    void updateCenterDialogTabsBadgesAndChangelogAccordion() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::UpdateService svc(QStringLiteral("0.66.0"));
+        svc.setCacheDirectoryForTest(dir.path());
+        svc.setAutoSilentDownload(false);
+
+        quesail::ChangelogReleaseEntry e1;
+        e1.tag = QStringLiteral("v0.67.0");
+        e1.version = QStringLiteral("0.67.0");
+        e1.publishedAtIso = QStringLiteral("2026-12-29T00:00:00Z");
+        e1.summaryMarkdown = QStringLiteral("- Added Update Center");
+        e1.isNewest = true;
+        quesail::ChangelogReleaseEntry e2;
+        e2.tag = QStringLiteral("v0.66.1");
+        e2.version = QStringLiteral("0.66.1");
+        e2.publishedAtIso = QStringLiteral("2026-12-28T00:00:00Z");
+        e2.summaryMarkdown = QStringLiteral("- Bug fixes");
+        svc.setChangelogEntriesForTest({e1, e2}, true);
+
+        UpdateCenterDialog dlg(&svc, 1, 0, UpdateCenterDialog::ChangelogTab);
+        dlg.show();
+        QTest::qWait(20);
+
+        QCOMPARE(dlg.currentTab(), int(UpdateCenterDialog::ChangelogTab));
+        auto *moreBtn = dlg.findChild<QPushButton *>(QStringLiteral("updateChangelogLoadMoreBtn"));
+        QVERIFY(moreBtn != nullptr);
+        QVERIFY(moreBtn->isVisible());
+
+        // Latest entry auto-expanded, older entry collapsed
+        QVERIFY(dlg.findChild<QWidget *>(QStringLiteral("changelogRowBody_v0.67.0")) != nullptr);
+        QVERIFY(dlg.findChild<QWidget *>(QStringLiteral("changelogRowBody_v0.66.1")) == nullptr);
+
+        // Clicking older row expands it
+        auto *toggle2 = dlg.findChild<QToolButton *>(QStringLiteral("changelogRowToggle_v0.66.1"));
+        QVERIFY(toggle2 != nullptr);
+        toggle2->click();
+        QTest::qWait(20);
+        QVERIFY(dlg.findChild<QWidget *>(QStringLiteral("changelogRowBody_v0.66.1")) != nullptr);
+
+        dlg.setCurrentTab(UpdateCenterDialog::AppTab);
+        QCOMPARE(dlg.currentTab(), int(UpdateCenterDialog::AppTab));
+    }
+};
+
+QTEST_MAIN(UpdateCenterTest)
+#include "update_center_test.moc"

@@ -260,6 +260,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     statusBar()->addPermanentWidget(connectionsStatus);
     tasks_ = new quesail::BackgroundTasks(this, quesail::backgroundTaskStorePath(dataDirectory_));
     taskCenter_ = new quesail::ui::TaskCenter(*tasks_, *statusBar(), *this); registerTaskOriginRestorers();
+    updatesController_ = quesail::ui::createMainWindowUpdatesController(this, statusBar(), [this] { return dirtyWorkspaceTabCount(); }, [this] { return tasks_ ? tasks_->activeCount() : 0; }, [this] { return saveWorkspace(); }, [this] { openDriverManager(); });
     statusBar()->setContentsMargins(6, 0, 6, 0);
     statusBar()->setSizeGripEnabled(false);
     connectionController_ = new ConnectionController(

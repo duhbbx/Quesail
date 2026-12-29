@@ -8,6 +8,7 @@
 #include <QMetaType>
 #include <QString>
 #include <QStringList>
+#include <QUrl>
 #include <QVector>
 #include <optional>
 
@@ -168,6 +169,67 @@ QString currentUpdatePlatform();
  * @brief Detects the normalized CPU architecture key for the current host.
  */
 QString currentUpdateArch();
+
+enum class AppInstallMode { Portable, SystemPackage, MacAppBundle, WindowsInstaller };
+
+struct ChangelogReleaseEntry {
+    QString version;
+    QString tag;
+    QString publishedAtIso;
+    QString summaryMarkdown;
+    QUrl htmlUrl;
+    bool isPrerelease = false;
+    bool isNewest = false;
+};
+
+struct SelfUpdateCommandSpec {
+    QString program;
+    QStringList arguments;
+    QString helperScriptPath;
+    QString helperScriptContent;
+    bool requiresElevation = false;
+    QString error;
+};
+
+/**
+ * @brief Detects whether the running application is a portable folder, macOS app bundle,
+ *        Windows installer installation, or read-only Linux system package.
+ */
+AppInstallMode detectCurrentInstallMode(const QString &appDirPath = {});
+
+/**
+ * @brief Detects the host Linux glibc version (e.g. "2.31", "2.34"), or empty on non-glibc platforms.
+ */
+QString detectLinuxGlibcVersion();
+
+/**
+ * @brief Selects the best release artifact for the host OS, arch, install mode, and Linux glibc baseline.
+ */
+std::optional<ReleaseArtifact> selectArtifactForHost(const ReleaseManifest &manifest,
+                                                     const QString &platform,
+                                                     const QString &arch,
+                                                     AppInstallMode installMode,
+                                                     const QString &linuxGlibcVersion = {});
+
+/**
+ * @brief Strips the trailing "## Download Matrix" section from GitHub release notes markdown.
+ */
+QString stripDownloadMatrixFromNotes(const QString &markdown);
+
+/**
+ * @brief Parses GitHub Releases API JSON array into changelog accordion entries.
+ */
+QVector<ChangelogReleaseEntry> parseGithubReleasesChangelog(const QByteArray &jsonBytes,
+                                                            QString *error = nullptr);
+
+/**
+ * @brief Builds a detached self-update command specification and helper script for one-click apply.
+ */
+SelfUpdateCommandSpec buildSelfUpdateCommandSpec(const QString &stagedPackagePath,
+                                                 const QString &currentAppPath,
+                                                 AppInstallMode mode,
+                                                 qint64 currentPid,
+                                                 const QString &workDir);
 
 /**
  * @brief Selects the highest-version manifest matching the requested release channel.

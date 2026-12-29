@@ -369,7 +369,12 @@ ApplicationHelp::ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dat
       checker_(QCoreApplication::applicationVersion(), QUrl(latestReleaseUrl), quesail::localStorePath(dataDirectory_),
                ReleaseChecker::Source::PublicPage) {
     checkAction_ = quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Refresh, "检查更新", this,
-                                              [this] { checkForUpdates(true); });
+                                              [this] {
+                                                  if (openUpdateCenterCallback_)
+                                                      openUpdateCenterCallback_();
+                                                  else
+                                                      checkForUpdates(true);
+                                              });
     checkAction_->setObjectName("menuCheckForUpdates");
     connect(&checker_, &ReleaseChecker::finished, this, &ApplicationHelp::showUpdateResult);
     quesail::ui::addIconAction(*menu, quesail::ui::QuickActionIcon::Document, "查看启动日志", this, [this] {
@@ -495,6 +500,10 @@ void ApplicationHelp::showAbout() {
     });
     connect(close, &QPushButton::clicked, &dialog, &QDialog::accept);
     dialog.exec();
+}
+
+void ApplicationHelp::setOpenUpdateCenterCallback(std::function<void()> callback) {
+    openUpdateCenterCallback_ = std::move(callback);
 }
 
 void ApplicationHelp::checkForUpdates(bool manual) {

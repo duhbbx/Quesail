@@ -5,6 +5,7 @@
 #include <QString>
 #include <QThreadPool>
 #include <QUrl>
+#include <functional>
 
 class QAction;
 class QDialog;
@@ -50,6 +51,7 @@ class ApplicationHelp final : public QObject {
 public:
     ApplicationHelp(QMenu *menu, QWidget *owner, const QString &dataDirectory, const StartupTiming *startupTiming);
     void checkForUpdates(bool manual);
+    void setOpenUpdateCenterCallback(std::function<void()> callback);
 
 private:
     void showAbout();
@@ -64,4 +66,5 @@ private:
     QPointer<QDialog> logDialog_, operationLogDialog_, updateDialog_;
     bool manualCheck_ = false;
     QUrl lastOfferedRelease_;
+    std::function<void()> openUpdateCenterCallback_;
 };

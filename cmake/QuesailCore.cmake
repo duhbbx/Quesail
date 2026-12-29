@@ -404,6 +404,8 @@ set(quesail_core_sources
     # Migration, compare, BI, ER, collaboration & app infrastructure
     src/core/app_logger.cpp
     src/core/auto_updater.cpp
+    include/quesail/update_service.hpp
+    src/core/update_service.cpp
     src/core/automation_pipeline.cpp
     src/core/automation_pipeline_orchestration.cpp
     src/core/bi_dashboard.cpp

@@ -868,3 +868,7 @@ quesail_add_core_test(quesail-firebird-extended-objects-tests quesail-firebird-e
 quesail_add_desktop_test(quesail-column-hover-view-trace-tests quesail-column-hover-view-trace
     SOURCES tests/column_hover_view_trace_test.cpp
     PCH)
+
+quesail_add_desktop_test(quesail-update-center-tests quesail-update-center
+    SOURCES tests/update_center_test.cpp
+    PCH)

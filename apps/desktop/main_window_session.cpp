@@ -475,6 +475,10 @@ void MainWindow::closeDatabase(QTreeWidgetItem *item) {
 void MainWindow::scheduleUpdateCheck() {
     if (!preferences_.automaticUpdateCheck)
         return;
+    if (updatesController_) {
+        updatesController_->scheduleStartupCheck();
+        return;
+    }
     QTimer::singleShot(5000, this, [this] {
         if (preferences_.automaticUpdateCheck && isVisible())
             applicationHelp_->checkForUpdates(false);

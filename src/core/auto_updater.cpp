@@ -13,9 +13,13 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QRegularExpression>
+#include <QCoreApplication>
 #include <QSysInfo>
 #include <algorithm>
 #include <tuple>
+#if defined(Q_OS_LINUX) && defined(__GLIBC__)
+#include <gnu/libc-version.h>
+#endif
 
 namespace quesail {
 namespace {
@@ -1022,6 +1026,430 @@ QString formatManualUpdateCheckStatus(bool checkSucceeded,
 
 bool shouldPresentUpdateNoticeNonModally(bool userInActiveEditor) {
     return userInActiveEditor;
+}
+
+AppInstallMode detectCurrentInstallMode(const QString &appDirPath) {
+    const QString dirPath = appDirPath.isEmpty() ? QCoreApplication::applicationDirPath() : appDirPath;
+    if (dirPath.isEmpty())
+        return AppInstallMode::Portable;
+#if defined(Q_OS_MACOS)
+    const int appIdx = dirPath.indexOf(QLatin1String(".app/Contents/MacOS"), 0, Qt::CaseInsensitive);
+    if (appIdx >= 0) {
+        const QString bundleRoot = dirPath.left(appIdx + 4);
+        const QFileInfo bundleInfo(bundleRoot);
+        const QFileInfo parentInfo(bundleInfo.absolutePath());
+        if (bundleInfo.exists() && (bundleInfo.isWritable() || parentInfo.isWritable()))
+            return AppInstallMode::MacAppBundle;
+        return AppInstallMode::SystemPackage;
+    }
+    return AppInstallMode::Portable;
+#elif defined(Q_OS_WIN)
+    const QDir dir(dirPath);
+    if (dir.exists(QStringLiteral("unins000.exe")) || dir.exists(QStringLiteral("uninstall.exe")))
+        return AppInstallMode::WindowsInstaller;
+    return AppInstallMode::Portable;
+#else
+    if (dirPath.startsWith(QLatin1String("/usr/bin")) ||
+        dirPath.startsWith(QLatin1String("/usr/local/bin")) ||
+        dirPath.startsWith(QLatin1String("/opt/"))) {
+        const QFileInfo info(dirPath);
+        if (!info.isWritable())
+            return AppInstallMode::SystemPackage;
+    }
+    return AppInstallMode::Portable;
+#endif
+}
+
+QString detectLinuxGlibcVersion() {
+#if defined(Q_OS_LINUX) && defined(__GLIBC__)
+    const char *ver = gnu_get_libc_version();
+    return ver ? QString::fromLatin1(ver).trimmed() : QString();
+#else
+    return QString();
+#endif
+}
+
+static bool glibcVersionLessThan(const QString &actual, int majorReq, int minorReq) {
+    const QStringList parts = actual.trimmed().split(QLatin1Char('.'));
+    if (parts.isEmpty())
+        return false;
+    bool okMaj = false;
+    const int maj = parts.at(0).toInt(&okMaj);
+    if (!okMaj)
+        return false;
+    int min = 0;
+    if (parts.size() > 1)
+        min = parts.at(1).toInt();
+    if (maj != majorReq)
+        return maj < majorReq;
+    return min < minorReq;
+}
+
+static int scoreHostArtifact(const ReleaseArtifact &artifact,
+                             const QString &platform,
+                             const QString &arch,
+                             AppInstallMode installMode,
+                             const QString &linuxGlibcVersion) {
+    const QString artPlat = normalizePlatformKey(artifact.platform);
+    const QString artArch = normalizeArchKey(artifact.arch);
+    const QString fmt = artifact.format.trimmed().toLower();
+    const QString fileLower = QUrl(artifact.downloadUrl).fileName().toLower();
+    const QString normPlat = normalizePlatformKey(platform);
+    const QString normArch = normalizeArchKey(arch);
+
+    if (fileLower.contains(QLatin1String("drivers-offline")) ||
+        fileLower.contains(QLatin1String("-jre-")) ||
+        fileLower.contains(QLatin1String("-driver-")) ||
+        fileLower.contains(QLatin1String("-worker-")) ||
+        fileLower.contains(QLatin1String("full-oss"))) {
+        return -1;
+    }
+
+    const bool isLinuxFamily = (normPlat == QLatin1String("linux") ||
+                                normPlat == QLatin1String("kylin") ||
+                                normPlat == QLatin1String("uos"));
+    const bool artLinuxFamily = (artPlat == QLatin1String("linux") ||
+                                 artPlat == QLatin1String("kylin") ||
+                                 artPlat == QLatin1String("uos"));
+    if (isLinuxFamily) {
+        if (!artLinuxFamily)
+            return -1;
+    } else if (artPlat != normPlat) {
+        return -1;
+    }
+
+    if (artArch != normArch && artArch != QLatin1String("universal"))
+        return -1;
+
+    int score = (artArch == normArch) ? 500 : 200;
+
+    if (normPlat == QLatin1String("macos")) {
+        if (installMode == AppInstallMode::MacAppBundle) {
+            if (fmt == QLatin1String("zip")) score += 400;
+            else if (fmt == QLatin1String("pkg")) score += 250;
+            else if (fmt == QLatin1String("dmg")) score += 150;
+        } else {
+            if (fmt == QLatin1String("pkg")) score += 400;
+            else if (fmt == QLatin1String("zip")) score += 250;
+            else if (fmt == QLatin1String("dmg")) score += 150;
+        }
+        return score;
+    }
+
+    if (normPlat == QLatin1String("windows")) {
+        const bool isWin78File = fileLower.contains(QLatin1String("win7")) ||
+                                 fileLower.contains(QLatin1String("win8"));
+#if defined(QUESAIL_WIN7)
+        score += isWin78File ? 300 : -200;
+#else
+        score += isWin78File ? -200 : 300;
+#endif
+        if (installMode == AppInstallMode::WindowsInstaller) {
+            if (fmt == QLatin1String("exe") || fmt == QLatin1String("msi")) score += 200;
+            else if (fmt == QLatin1String("zip")) score += 100;
+        } else {
+            if (fmt == QLatin1String("zip")) score += 200;
+            else if (fmt == QLatin1String("exe") || fmt == QLatin1String("msi")) score += 100;
+        }
+        return score;
+    }
+
+    if (isLinuxFamily) {
+        const bool isGlibc231Art = fileLower.contains(QLatin1String("glibc231")) ||
+                                   fileLower.contains(QLatin1String("kylin-v10-sp1"));
+        const bool isUniversal = fileLower.contains(QLatin1String("linux-x86_64-portable")) ||
+                                 fileLower.contains(QLatin1String("linux-aarch64-portable"));
+        const bool needsGlibc231 = !linuxGlibcVersion.isEmpty() &&
+                                   !glibcVersionLessThan(linuxGlibcVersion, 2, 31) &&
+                                   glibcVersionLessThan(linuxGlibcVersion, 2, 34);
+
+        if (needsGlibc231) {
+            if (isGlibc231Art) score += 400;
+            else score -= 300;
+        } else {
+            if (isGlibc231Art) score -= 150;
+            else if (isUniversal) score += 250;
+        }
+
+        if (installMode == AppInstallMode::SystemPackage) {
+            if (fmt == QLatin1String("deb") || fmt == QLatin1String("rpm") || fmt == QLatin1String("pkg.tar.zst"))
+                score += 180;
+            else if (fmt == QLatin1String("tar.gz"))
+                score += 80;
+        } else {
+            if (fmt == QLatin1String("tar.gz") || fmt == QLatin1String("appimage"))
+                score += 180;
+            else if (fmt == QLatin1String("deb") || fmt == QLatin1String("rpm"))
+                score += 80;
+        }
+        return score;
+    }
+
+    return score;
+}
+
+std::optional<ReleaseArtifact> selectArtifactForHost(const ReleaseManifest &manifest,
+                                                     const QString &platform,
+                                                     const QString &arch,
+                                                     AppInstallMode installMode,
+                                                     const QString &linuxGlibcVersion) {
+    int bestScore = -1;
+    std::optional<ReleaseArtifact> best;
+    for (const ReleaseArtifact &artifact : manifest.artifacts) {
+        const int s = scoreHostArtifact(artifact, platform, arch, installMode, linuxGlibcVersion);
+        if (s > bestScore) {
+            bestScore = s;
+            best = artifact;
+        }
+    }
+    if (best.has_value())
+        return best;
+    return selectArtifactForPlatform(manifest, platform, arch);
+}
+
+QString stripDownloadMatrixFromNotes(const QString &markdown) {
+    if (markdown.isEmpty())
+        return {};
+    static const QRegularExpression kMatrixHeading(
+        QStringLiteral("(?m)^##\\s+(?:Download Matrix|下载矩阵)\\b.*$"));
+    const auto m = kMatrixHeading.match(markdown);
+    if (m.hasMatch())
+        return markdown.left(int(m.capturedStart())).trimmed();
+    return markdown.trimmed();
+}
+
+QVector<ChangelogReleaseEntry> parseGithubReleasesChangelog(const QByteArray &jsonBytes,
+                                                            QString *error) {
+    QVector<ChangelogReleaseEntry> entries;
+    if (error)
+        error->clear();
+    if (jsonBytes.trimmed().isEmpty()) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("更新日志响应为空。"));
+        return entries;
+    }
+    QJsonParseError parseErr;
+    const QJsonDocument doc = QJsonDocument::fromJson(jsonBytes, &parseErr);
+    if (parseErr.error != QJsonParseError::NoError || !doc.isArray()) {
+        if (error)
+            *error = quesail::trText(QStringLiteral("更新日志 JSON 格式无效。"));
+        return entries;
+    }
+    const QJsonArray arr = doc.array();
+    for (const QJsonValue &val : arr) {
+        if (!val.isObject())
+            continue;
+        const QJsonObject obj = val.toObject();
+        if (obj.value(QStringLiteral("draft")).toBool(false))
+            continue;
+        const QString tag = obj.value(QStringLiteral("tag_name")).toString().trimmed();
+        if (tag.isEmpty() || !tag.startsWith(QLatin1Char('v')))
+            continue;
+        QString version = tag.mid(1);
+        if (version.isEmpty() || !version.at(0).isDigit())
+            continue;
+        ChangelogReleaseEntry entry;
+        entry.tag = tag;
+        entry.version = version;
+        entry.publishedAtIso = obj.value(QStringLiteral("published_at")).toString().trimmed();
+        entry.summaryMarkdown = stripDownloadMatrixFromNotes(
+            obj.value(QStringLiteral("body")).toString());
+        entry.htmlUrl = QUrl(obj.value(QStringLiteral("html_url")).toString().trimmed());
+        entry.isPrerelease = obj.value(QStringLiteral("prerelease")).toBool(false);
+        entries.push_back(std::move(entry));
+    }
+    if (!entries.isEmpty())
+        entries[0].isNewest = true;
+    return entries;
+}
+
+SelfUpdateCommandSpec buildSelfUpdateCommandSpec(const QString &stagedPackagePath,
+                                                 const QString &currentAppPath,
+                                                 AppInstallMode mode,
+                                                 qint64 currentPid,
+                                                 const QString &workDir) {
+    SelfUpdateCommandSpec spec;
+    const QFileInfo pkgInfo(stagedPackagePath);
+    if (!pkgInfo.exists() || !pkgInfo.isFile()) {
+        spec.error = quesail::trText(QStringLiteral("更新包文件不存在：%1")).arg(stagedPackagePath);
+        return spec;
+    }
+    const QString fmt = pkgInfo.fileName().toLower();
+    const QString cleanWork = workDir.isEmpty() ? pkgInfo.absolutePath() : workDir;
+    const QString pidStr = QString::number(qMax<qint64>(1, currentPid));
+
+    auto shQuote = [](QString s) -> QString {
+        s.replace(QLatin1Char('\''), QStringLiteral("'\\''"));
+        return QLatin1Char('\'') + s + QLatin1Char('\'');
+    };
+
+    if (mode == AppInstallMode::WindowsInstaller && fmt.endsWith(QLatin1String(".exe"))) {
+        spec.program = pkgInfo.absoluteFilePath();
+        spec.arguments = QStringList{
+            QStringLiteral("/SILENT"),
+            QStringLiteral("/CLOSEAPPLICATIONS"),
+            QStringLiteral("/RESTARTAPPLICATIONS"),
+            QStringLiteral("/NORESTART")
+        };
+        return spec;
+    }
+
+    if (mode == AppInstallMode::Portable && fmt.endsWith(QLatin1String(".zip"))) {
+        // Windows portable self-update via detached PowerShell script
+        const QString psPath = QDir(cleanWork).filePath(QStringLiteral("apply-update.ps1"));
+        const QString appDir = QFileInfo(currentAppPath).isDir()
+            ? QFileInfo(currentAppPath).absoluteFilePath()
+            : QFileInfo(currentAppPath).absolutePath();
+        const QString exePath = QFileInfo(currentAppPath).isFile()
+            ? QFileInfo(currentAppPath).absoluteFilePath()
+            : QDir(appDir).filePath(QStringLiteral("quesail.exe"));
+        auto psQuote = [](QString s) -> QString {
+            s.replace(QLatin1Char('\''), QStringLiteral("''"));
+            return QLatin1Char('\'') + s + QLatin1Char('\'');
+        };
+        spec.helperScriptPath = psPath;
+        spec.helperScriptContent = QStringLiteral(
+            "$pidToWait = %1\n"
+            "$zipPath = %2\n"
+            "$appDir = %3\n"
+            "$exePath = %4\n"
+            "$stage = Join-Path $env:TEMP ('quesail-stage-' + [guid]::NewGuid().ToString('N'))\n"
+            "$backup = $appDir + '.update-bak'\n"
+            "for ($i = 0; $i -lt 120; $i++) {\n"
+            "  if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }\n"
+            "  Start-Sleep -Milliseconds 250\n"
+            "}\n"
+            "Expand-Archive -LiteralPath $zipPath -DestinationPath $stage -Force\n"
+            "$src = $stage\n"
+            "$sub = Get-ChildItem -LiteralPath $stage -Directory | Select-Object -First 1\n"
+            "if ($sub -and (Test-Path (Join-Path $sub.FullName 'quesail.exe'))) { $src = $sub.FullName }\n"
+            "if (Test-Path $backup) { Remove-Item -LiteralPath $backup -Recurse -Force }\n"
+            "try {\n"
+            "  Copy-Item -LiteralPath $appDir -Destination $backup -Recurse -Force\n"
+            "  Copy-Item -Path (Join-Path $src '*') -Destination $appDir -Recurse -Force\n"
+            "} catch {\n"
+            "  if (Test-Path $backup) { Copy-Item -Path (Join-Path $backup '*') -Destination $appDir -Recurse -Force }\n"
+            "  exit 1\n"
+            "} finally {\n"
+            "  if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }\n"
+            "}\n"
+            "if (Test-Path $exePath) { Start-Process -FilePath $exePath }\n")
+            .arg(pidStr, psQuote(pkgInfo.absoluteFilePath()), psQuote(appDir), psQuote(exePath));
+        spec.program = QStringLiteral("powershell.exe");
+        spec.arguments = QStringList{
+            QStringLiteral("-NoProfile"),
+            QStringLiteral("-ExecutionPolicy"),
+            QStringLiteral("Bypass"),
+            QStringLiteral("-File"),
+            psPath
+        };
+        return spec;
+    }
+
+    if (mode == AppInstallMode::MacAppBundle && fmt.endsWith(QLatin1String(".zip"))) {
+        QString bundlePath = currentAppPath;
+        const int idx = bundlePath.indexOf(QLatin1String(".app/Contents/MacOS"), 0, Qt::CaseInsensitive);
+        if (idx >= 0)
+            bundlePath = bundlePath.left(idx + 4);
+        const QString shPath = QDir(cleanWork).filePath(QStringLiteral("apply-update.sh"));
+        spec.helperScriptPath = shPath;
+        spec.helperScriptContent = QStringLiteral(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "PID=%1\n"
+            "PKG=%2\n"
+            "TARGET=%3\n"
+            "WORK=%4\n"
+            "BACKUP=\"${TARGET}.update-bak\"\n"
+            "STAGE=\"${WORK}/stage-${PID}\"\n"
+            "for _ in $(seq 1 120); do\n"
+            "  kill -0 \"$PID\" 2>/dev/null || break\n"
+            "  sleep 0.25\n"
+            "done\n"
+            "rm -rf \"$STAGE\" \"$BACKUP\"\n"
+            "mkdir -p \"$STAGE\"\n"
+            "ditto -x -k \"$PKG\" \"$STAGE\"\n"
+            "NEW_APP=$(find \"$STAGE\" -maxdepth 3 -name 'Quesail.app' -type d | head -n 1)\n"
+            "if [[ -z \"$NEW_APP\" ]]; then rm -rf \"$STAGE\"; exit 1; fi\n"
+            "mv \"$TARGET\" \"$BACKUP\"\n"
+            "if ! mv \"$NEW_APP\" \"$TARGET\"; then\n"
+            "  mv \"$BACKUP\" \"$TARGET\"\n"
+            "  rm -rf \"$STAGE\"\n"
+            "  exit 1\n"
+            "fi\n"
+            "rm -rf \"$BACKUP\" \"$STAGE\"\n"
+            "open -n \"$TARGET\"\n")
+            .arg(pidStr, shQuote(pkgInfo.absoluteFilePath()), shQuote(bundlePath), shQuote(cleanWork));
+        spec.program = QStringLiteral("/bin/bash");
+        spec.arguments = QStringList{shPath};
+        return spec;
+    }
+
+    if (fmt.endsWith(QLatin1String(".tar.gz"))) {
+        const QString appDir = QFileInfo(currentAppPath).isDir()
+            ? QFileInfo(currentAppPath).absoluteFilePath()
+            : QFileInfo(currentAppPath).absolutePath();
+        const QString exePath = QFileInfo(currentAppPath).isFile()
+            ? QFileInfo(currentAppPath).absoluteFilePath()
+            : QDir(appDir).filePath(QStringLiteral("Quesail"));
+        const QString shPath = QDir(cleanWork).filePath(QStringLiteral("apply-update.sh"));
+        spec.helperScriptPath = shPath;
+        spec.helperScriptContent = QStringLiteral(
+            "#!/usr/bin/env bash\n"
+            "set -euo pipefail\n"
+            "PID=%1\n"
+            "PKG=%2\n"
+            "TARGET_DIR=%3\n"
+            "EXE=%4\n"
+            "WORK=%5\n"
+            "BACKUP=\"${TARGET_DIR}.update-bak\"\n"
+            "STAGE=\"${WORK}/stage-${PID}\"\n"
+            "for _ in $(seq 1 120); do\n"
+            "  kill -0 \"$PID\" 2>/dev/null || break\n"
+            "  sleep 0.25\n"
+            "done\n"
+            "rm -rf \"$STAGE\" \"$BACKUP\"\n"
+            "mkdir -p \"$STAGE\"\n"
+            "tar -xzf \"$PKG\" -C \"$STAGE\"\n"
+            "NEW_DIR=\"$STAGE\"\n"
+            "if [[ -d \"$STAGE/Quesail\" ]]; then NEW_DIR=\"$STAGE/Quesail\"; fi\n"
+            "mv \"$TARGET_DIR\" \"$BACKUP\"\n"
+            "if ! mv \"$NEW_DIR\" \"$TARGET_DIR\"; then\n"
+            "  mv \"$BACKUP\" \"$TARGET_DIR\"\n"
+            "  rm -rf \"$STAGE\"\n"
+            "  exit 1\n"
+            "fi\n"
+            "rm -rf \"$BACKUP\" \"$STAGE\"\n"
+            "nohup \"$EXE\" >/dev/null 2>&1 &\n")
+            .arg(pidStr, shQuote(pkgInfo.absoluteFilePath()), shQuote(appDir), shQuote(exePath), shQuote(cleanWork));
+        spec.program = QStringLiteral("/bin/bash");
+        spec.arguments = QStringList{shPath};
+        return spec;
+    }
+
+    if (fmt.endsWith(QLatin1String(".deb"))) {
+        spec.requiresElevation = true;
+        spec.program = QStringLiteral("pkexec");
+        spec.arguments = QStringList{QStringLiteral("apt-get"), QStringLiteral("install"),
+                                     QStringLiteral("-y"), pkgInfo.absoluteFilePath()};
+        return spec;
+    }
+    if (fmt.endsWith(QLatin1String(".rpm"))) {
+        spec.requiresElevation = true;
+        spec.program = QStringLiteral("pkexec");
+        spec.arguments = QStringList{QStringLiteral("dnf"), QStringLiteral("install"),
+                                     QStringLiteral("-y"), pkgInfo.absoluteFilePath()};
+        return spec;
+    }
+    if (fmt.endsWith(QLatin1String(".pkg"))) {
+        spec.requiresElevation = true;
+        spec.program = QStringLiteral("/usr/bin/open");
+        spec.arguments = QStringList{pkgInfo.absoluteFilePath()};
+        return spec;
+    }
+
+    spec.error = quesail::trText(QStringLiteral("不支持直接应用的更新包格式：%1")).arg(pkgInfo.fileName());
+    return spec;
 }
 
 } // namespace quesail

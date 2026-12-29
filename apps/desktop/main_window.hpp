@@ -17,7 +17,7 @@
 #include <optional>
 #include <utility>
 
-namespace quesail::ui { class TaskCenter; }
+namespace quesail::ui { class TaskCenter; class MainWindowUpdatesController; }
 namespace quesail {
 enum class Db2MqtAction;
 enum class CqlTableAction;
@@ -146,6 +146,7 @@ class MainWindow final : public QMainWindow {
     void openAiAssistant();
     void toggleAiAssistant();
     std::unique_ptr<EditorSqlTools> editorSqlTools_;
+    std::unique_ptr<quesail::ui::MainWindowUpdatesController> updatesController_;
     quesail::desktop::SqlWorkspaceCoordinator *workspaceCoordinator_ = nullptr;
     ConnectionController *connectionController_;
     QuerySessionController *querySessions_;
@@ -454,6 +455,8 @@ class MainWindow final : public QMainWindow {
     void openSshNetworkProfiles();
     void openCustomJdbcRegistry();
     void openInAppUpdater();
+    void openUpdateCenter(int initialTab = 0);
+    int dirtyWorkspaceTabCount() const;
     RedisBrowserPane *openRedisBrowser(const QString &id, const QString &database = {}, bool scan = true);
     void openRedisKey(const QString&, const quesail::CatalogNode&);
     RedisConsolePane *openRedisConsole(const QString &id, const QString &database, const QString &draft = {});

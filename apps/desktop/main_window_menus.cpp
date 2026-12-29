@@ -674,18 +674,17 @@ void MainWindow::openCustomJdbcRegistry() {
     dialog.exec();
 }
 
-void MainWindow::openInAppUpdater() {
-    int dirtyCount = 0;
-    for (int i = 0; i < tabs_->count(); ++i) {
-        if (auto *qp = qobject_cast<QueryPane *>(tabs_->widget(i))) {
-            if (qp->dirty() || qp->hasResultEdits())
-                ++dirtyCount;
-        } else if (auto *ep = qobject_cast<ErPane *>(tabs_->widget(i))) {
-            if (ep->dirty())
-                ++dirtyCount;
-        }
-    }
-    UpdateDialog dialog(quesail::versionString(), dirtyCount, tasks_ ? tasks_->activeCount() : 0, this);
+int MainWindow::dirtyWorkspaceTabCount() const {
+    int n = 0;
+    for (int i = 0; i < tabs_->count(); ++i)
+        if (auto *q = qobject_cast<QueryPane *>(tabs_->widget(i)); q && (q->dirty() || q->hasResultEdits())) ++n;
+        else if (auto *e = qobject_cast<ErPane *>(tabs_->widget(i)); e && e->dirty()) ++n;
+    return n;
+}
+void MainWindow::openInAppUpdater() { openUpdateCenter(0); }
+void MainWindow::openUpdateCenter(int initialTab) {
+    if (updatesController_) { updatesController_->openUpdateCenter(initialTab); return; }
+    UpdateDialog dialog(quesail::versionString(), dirtyWorkspaceTabCount(), tasks_ ? tasks_->activeCount() : 0, this);
     dialog.exec();
 }
 
@@ -1493,6 +1492,7 @@ void MainWindow::setupMenus() {
     auto *help = addTopMenu("帮助");
     applicationHelp_ =
         new ApplicationHelp(help, this, dataDirectory_, startupTiming_);
+    applicationHelp_->setOpenUpdateCenterCallback([this] { openUpdateCenter(0); });
     addIconAction(*help, Icon::Refresh, "应用内更新检查", this, [this] { openInAppUpdater(); })
         ->setObjectName("menuInAppUpdater");
     retranslateUi();
