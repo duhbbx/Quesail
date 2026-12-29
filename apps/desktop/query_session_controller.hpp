@@ -97,6 +97,9 @@ private:
     bool authorized(const Authorization &, const QueryPane &, const QString &) const;
     void cancelSafety(QueryPane *);
     void checkLiveSafety();
+    void enqueueQueryPreview(const QString &sessionId, const quesail::QueryResult &batch);
+    void flushBufferedPreview(const QString &sessionId);
+    void discardBufferedPreview(const QString &sessionId);
     void complete(const quesail::QueryOutcome &);
     void resetScope(const QString &id, const QString *database);
 
@@ -116,6 +119,10 @@ private:
     QHash<QueryPane*, quesail::Cancellation> safetyReviews_;
     QHash<QueryPane*, Authorization> safetySql_;
     QHash<QString, Request> pending_;
+    quint64 executionSequence_ = 0;
+    QHash<QString, quint64> latestExecutionId_;
+    QHash<QString, quesail::QueryResult> bufferedPreviews_;
+    QHash<QString, QPointer<QTimer>> previewTimers_;
     QSet<QString> inlineErrorSessions_;
     QThreadPool parameterChecks_;
 };

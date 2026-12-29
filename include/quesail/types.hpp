@@ -165,6 +165,8 @@ struct QueryExecutionOptions {
     bool trackSessionDatabase = false;
     bool confirmedRedisFlush = false;
     bool trackResultSource = false;
+    bool deferResultSource = false;
+    quint64 executionId = 0;
     bool allowExplicitColumnResultEditing = true;
     int statementLimit = sql::defaultQueryStatements;
     bool atomicScript = false;
@@ -221,6 +223,7 @@ struct QueryDataSource {
 };
 struct QueryOutcome {
     QString profileId,database,sessionId;
+    quint64 executionId = 0;
     bool explained=false,analyzedOnly=false,metadataChanged=false,sessionContextChanged=false;
     bool catalogChanged=false; // Successful DDL visible to a separate session.
     QString sessionDatabase; // Actual database after a tracked USE on the query session.

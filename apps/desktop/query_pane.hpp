@@ -580,9 +580,8 @@ public:
     bool dirty() const;
     bool defaultQueryRunCurrent_ = false;
     bool savingScript() const { return savingScript_; }
-    bool hasQueryPreview() const { return previewing_; }
-    void compareResults();
-    void showQueryPreview(const quesail::QueryResult &);
+    bool hasQueryPreview() const { return previewing_; } void compareResults(); void showQueryPreview(const quesail::QueryResult &);
+    void applyDeferredResultSources(const QVector<std::optional<quesail::QueryDataSource>> &sources, const std::optional<quesail::QueryDataSource> &primarySource);
     void discardCachedResults();
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config, bool enabledByDefault);
     void setPiiMaskingConfig(const quesail::PiiMaskingConfig &config);

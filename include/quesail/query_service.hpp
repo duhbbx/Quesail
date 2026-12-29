@@ -43,6 +43,13 @@ struct StatementExecutionProgress {
     bool serverMessagesTruncated = false;
 };
 
+struct QueryResultSourcesUpdate {
+    QString sessionId;
+    quint64 executionId = 0;
+    QVector<std::optional<QueryDataSource>> resultDataSources;
+    std::optional<QueryDataSource> dataSource;
+};
+
 struct CqlIndexRequest;
 struct CqlViewRequest;
 struct CqlTableRequest;
@@ -145,6 +152,7 @@ public:
     bool catalogBusy() const { return catalogBusy_; }
 signals:
     void completed(quesail::QueryOutcome outcome);
+    void resultSourcesReady(quesail::QueryResultSourcesUpdate update);
     void previewReady(QString sessionId, quesail::QueryResult batch);
     void statementProgress(quesail::StatementExecutionProgress progress);
     void metadataCompleted(QString requestId,quesail::MetadataResult result);
@@ -219,3 +227,4 @@ private:
 };
 }
 Q_DECLARE_METATYPE(quesail::StatementExecutionProgress)
+Q_DECLARE_METATYPE(quesail::QueryResultSourcesUpdate)

@@ -57,13 +57,7 @@ QuerySessionController::QuerySessionController(
     connect(&tabs_, &QTabWidget::currentChanged, this, &QuerySessionController::refreshLiveSafety);
     connect(&service_, &quesail::QueryService::previewReady, this,
             [this](const QString &sessionId, const quesail::QueryResult &batch) {
-        const auto request = pending_.constFind(sessionId);
-        if (request == pending_.cend() || !request->pane || request->pane->sessionId != sessionId)
-            return;
-        const bool first = !request->pane->hasQueryPreview();
-        request->pane->showQueryPreview(batch);
-        if (first)
-            quesail::recordOperationTiming(quesail::TimedOperation::QueryFirstRows, request->submitted.elapsed());
+        enqueueQueryPreview(sessionId, batch);
     });
     connect(&service_, &quesail::QueryService::statementProgress, this,
             [this](const quesail::StatementExecutionProgress &progress) {
@@ -85,11 +79,88 @@ QuerySessionController::QuerySessionController(
     });
     connect(&service_, &quesail::QueryService::completed,
             this, &QuerySessionController::complete);
+    connect(&service_, &quesail::QueryService::resultSourcesReady, this,
+            [this](const quesail::QueryResultSourcesUpdate &update) {
+        if (update.sessionId.isEmpty() || latestExecutionId_.value(update.sessionId) != update.executionId)
+            return;
+        for (int i = 0; i < tabs_.count(); ++i) {
+            if (auto *pane = qobject_cast<QueryPane *>(tabs_.widget(i));
+                pane && pane->sessionId == update.sessionId && !pane->executing) {
+                pane->applyDeferredResultSources(update.resultDataSources, update.dataSource);
+                break;
+            }
+        }
+    });
 }
 
 QuerySessionController::~QuerySessionController() {
     if (liveSafetyCancel_) liveSafetyCancel_->store(true);
     for (const auto& stop : safetyReviews_) stop->store(true);
+    for (const auto& timer : previewTimers_) {
+        if (timer) {
+            timer->stop();
+            timer->deleteLater();
+        }
+    }
+    previewTimers_.clear();
+    bufferedPreviews_.clear();
+}
+
+void QuerySessionController::enqueueQueryPreview(const QString &sessionId, const quesail::QueryResult &batch) {
+    const auto request = pending_.constFind(sessionId);
+    if (request == pending_.cend() || !request->pane || request->pane->sessionId != sessionId) {
+        discardBufferedPreview(sessionId);
+        return;
+    }
+    if (request->pane->hasQueryPreview()) {
+        request->pane->showQueryPreview(batch);
+        return;
+    }
+    auto &buf = bufferedPreviews_[sessionId];
+    if (buf.rows.isEmpty() || buf.columns != batch.columns) {
+        buf = batch;
+    } else {
+        buf.rows += batch.rows;
+        buf.cachedBytes += batch.cachedBytes;
+    }
+    if (buf.rows.size() >= 128) {
+        flushBufferedPreview(sessionId);
+        return;
+    }
+    if (!previewTimers_.contains(sessionId)) {
+        auto *timer = new QTimer(this);
+        timer->setSingleShot(true);
+        connect(timer, &QTimer::timeout, this, [this, sessionId] {
+            flushBufferedPreview(sessionId);
+        });
+        previewTimers_.insert(sessionId, timer);
+        timer->start(50);
+    }
+}
+
+void QuerySessionController::flushBufferedPreview(const QString &sessionId) {
+    if (auto timer = previewTimers_.take(sessionId)) {
+        timer->stop();
+        timer->deleteLater();
+    }
+    const quesail::QueryResult batch = bufferedPreviews_.take(sessionId);
+    if (batch.rows.isEmpty())
+        return;
+    const auto request = pending_.constFind(sessionId);
+    if (request == pending_.cend() || !request->pane || request->pane->sessionId != sessionId)
+        return;
+    const bool first = !request->pane->hasQueryPreview();
+    request->pane->showQueryPreview(batch);
+    if (first)
+        quesail::recordOperationTiming(quesail::TimedOperation::QueryFirstRows, request->submitted.elapsed());
+}
+
+void QuerySessionController::discardBufferedPreview(const QString &sessionId) {
+    if (auto timer = previewTimers_.take(sessionId)) {
+        timer->stop();
+        timer->deleteLater();
+    }
+    bufferedPreviews_.remove(sessionId);
 }
 
 const quesail::ConnectionProfile *QuerySessionController::profileFor(const QString &id) const {
@@ -464,6 +535,9 @@ void QuerySessionController::dispatch(QueryPane &pane, const QString &sql, Mode 
     options.traceStatements = mode == Mode::Run;
     options.trackResultSource = pane.kind == quesail::WorkspaceTabKind::Query &&
         !pane.sessionContextChanged && !target.readOnly;
+    options.deferResultSource = options.trackResultSource;
+    options.executionId = ++executionSequence_;
+    latestExecutionId_.insert(pane.sessionId, options.executionId);
     options.allowExplicitColumnResultEditing = allowExplicitColumnQueryEditing_;
     if (const auto redisKey = pane.property("redisPreviewKey"); redisKey.isValid())
         options.redisKey = QByteArray::fromBase64(redisKey.toString().toLatin1());
@@ -649,6 +723,7 @@ void QuerySessionController::complete(const quesail::QueryOutcome &outcome) {
     }
     const quesail::OperationTimer timing(quesail::TimedOperation::ApplyQueryResults);
     const auto request = pending_.take(outcome.sessionId);
+    discardBufferedPreview(outcome.sessionId);
     const bool inlineError = inlineErrorSessions_.remove(outcome.sessionId);
     const auto &result = outcome.result;
     const auto message = outcome.analyzedOnly ? QString{} : QueryPane::resultSummary(result);
@@ -868,8 +943,11 @@ void QuerySessionController::cancel(QueryPane &pane) {
         return;
     }
     const auto request = pending_.constFind(pane.sessionId);
-    if (request != pending_.cend())
+    if (request != pending_.cend()) {
+        latestExecutionId_.remove(pane.sessionId);
+        discardBufferedPreview(pane.sessionId);
         service_.cancelQuery(request->profileId, request->database, pane.sessionId);
+    }
 }
 
 bool QuerySessionController::release(QueryPane &pane, bool confirm) {
@@ -885,6 +963,8 @@ bool QuerySessionController::release(QueryPane &pane, bool confirm) {
         pane.setSafetyReviewPending(false);
     }
     if (liveSafetyPane_ == &pane) refreshLiveSafety();
+    latestExecutionId_.remove(pane.sessionId);
+    discardBufferedPreview(pane.sessionId);
     service_.disconnectSession(pane.profileId, pane.sessionDatabase, pane.sessionId);
     pane.resetSession();
     return true;
@@ -917,6 +997,8 @@ void QuerySessionController::resetScope(const QString &id, const QString *databa
                 cancelSafety(pane);
                 pane->setSafetyReviewPending(false);
             }
+            latestExecutionId_.remove(pane->sessionId);
+            discardBufferedPreview(pane->sessionId);
             pane->resetSession();
         }
     refreshLiveSafety();

@@ -23,6 +23,7 @@
 #include <QLabel>
 #include <QPainter>
 #include <QPushButton>
+#include <QScrollBar>
 #include <QScopeGuard>
 #include <QScopedValueRollback>
 #include <QSignalBlocker>
@@ -970,5 +971,65 @@ void QueryPane::hookGridSelection(QTableView *grid) {
             [this, g = QPointer<QTableView>(grid)](const QModelIndex &, const QModelIndex &) {
                 if (g) updateSelectionInspector(g);
             });
+}
+
+void QueryPane::applyDeferredResultSources(const QVector<std::optional<quesail::QueryDataSource>> &sources,
+                                           const std::optional<quesail::QueryDataSource> &primarySource) {
+    if (executing || kind != quesail::WorkspaceTabKind::Query || sessionContextChanged ||
+        hasResultEdits() || committingResultEdits()) {
+        return;
+    }
+    const auto pages = resultPages();
+    for (int idx = 0; idx < int(pages.size()); ++idx) {
+        auto *page = pages.at(idx);
+        if (!page)
+            continue;
+        std::optional<quesail::QueryDataSource> ds;
+        if (idx < int(sources.size()))
+            ds = sources.at(idx);
+        else if (idx == 0 && sources.isEmpty())
+            ds = primarySource;
+        if (!ds && !page->statementSql.trimmed().isEmpty()) {
+            for (const auto &cand : sources) {
+                if (cand && cand->sourceSql == page->statementSql) {
+                    ds = cand;
+                    break;
+                }
+            }
+        }
+        if (!ds)
+            continue;
+        if (!page->initialized) {
+            page->pendingDataSource = ds;
+            continue;
+        }
+        if (page->editor || page->refreshingAfterCommit)
+            continue;
+        page->dataSource = ds;
+        const bool masked = page->piiMaskBtn && page->piiMaskBtn->isChecked() &&
+            piiMaskConfig_.enabled && !analysisOutcome_.explained;
+        if (ds->editableSnapshot && resultTabs->currentWidget() == page && !masked) {
+            const QPointer<QWidget> guardedPage(page);
+            const bool prevUpdates = page->updatesEnabled();
+            const QModelIndex savedCur = page->grid ? page->grid->currentIndex() : QModelIndex{};
+            const int savedV = page->grid && page->grid->verticalScrollBar() ? page->grid->verticalScrollBar()->value() : 0;
+            const int savedH = page->grid && page->grid->horizontalScrollBar() ? page->grid->horizontalScrollBar()->value() : 0;
+            page->setUpdatesEnabled(false);
+            const auto restore = qScopeGuard([guardedPage, prevUpdates] {
+                if (guardedPage) guardedPage->setUpdatesEnabled(prevUpdates);
+            });
+            emit autoEditResultRequested(*page->dataSource, page);
+            if (page->grid) {
+                if (savedCur.isValid() && page->grid->model() &&
+                    savedCur.row() < page->grid->model()->rowCount() &&
+                    savedCur.column() < page->grid->model()->columnCount()) {
+                    page->grid->setCurrentIndex(page->grid->model()->index(savedCur.row(), savedCur.column()));
+                }
+                if (auto *vb = page->grid->verticalScrollBar()) vb->setValue(savedV);
+                if (auto *hb = page->grid->horizontalScrollBar()) hb->setValue(savedH);
+            }
+        }
+    }
+    updateResultColumnActions();
 }
 

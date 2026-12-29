@@ -15,6 +15,8 @@
 #include "quesail/operation_timing.hpp"
 #include "quesail/query_cursor_paging.hpp"
 #include "quesail/query_service.hpp"
+#include "query_preview_dispatcher.hpp"
+#include "query_source_cache.hpp"
 #include "query_service_helpers.hpp"
 #include "quesail/source_preview.hpp"
 #include "quesail/remote_sqlite.hpp"
@@ -57,11 +59,8 @@ public:
         // a live session based on a parsed USE statement.
         QString catalogDatabase;
         CatalogDatabaseSet pendingCatalogDatabases;
-        void resetCatalogContext() {
-            catalogChangesPending = false;
-            catalogDatabase.clear();
-            pendingCatalogDatabases = {};
-        }
+        QuerySourceCache sourceCache;
+        void resetCatalogContext() { catalogChangesPending = false; catalogDatabase.clear(); pendingCatalogDatabases = {}; sourceCache.clear(); }
         bool autoCommit=true,protectedSessionContext=false;
     };
     std::map<QString, Session> sessions;
@@ -130,10 +129,11 @@ public:
     }
     QueryOutcome execute(const ConnectionProfile& profile,const QString& script,QueryLimits limits,const Cancellation& cancel,const QueryExecutionOptions& options,const std::function<void()>& connected={},const std::function<void()>& structureChanged={},
                          const std::function<void(const QueryResult &)> &preview={},
-                         const std::function<void(const StatementExecutionProgress &)> &onProgress={}) {
-        const OperationTimer timing(options.analyzeOnly ? TimedOperation::SqlAnalyze
-            : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
-        QElapsedTimer timer;timer.start();QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
+                         const std::function<void(const StatementExecutionProgress &)> &onProgress={},
+                         const std::function<void(const QueryResult &)> &flushPreview={},
+                         DeferredResultSourceTask *deferredSources = nullptr) {
+        const OperationTimer timing(options.analyzeOnly ? TimedOperation::SqlAnalyze : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
+        QElapsedTimer timer;timer.start();qint64 sqlElapsedMs=0;QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.executionId=options.executionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
         auto cancelledBeforeExecution=[&]{outcome.result.cancelled=true;outcome.result.elapsedMs=timer.elapsed();auto existing=sessions.find(key);if(existing!=sessions.end() && existing->second.db)outcome.transactionState=existing->second.db->transactionState();return outcome;};
         if (((isCommandDatabase(profile.driver) && !isRedisFamily(profile.driver)) ||
              (usesRemoteSqliteDialect(profile.driver) && isSqliteHttpInfoCommand(script))) &&
@@ -165,6 +165,7 @@ public:
                     outcome.statementTrace << QueryStatementTrace{0, 0, int(script.size()), queryTraceText(script)};
                 outcome.result=preview ? active.db->executeWithPreview(script,nullptr,limits,cancel,preview)
                                        : active.db->execute(script,limits,cancel);
+                if (flushPreview && outcome.result.error.isEmpty() && !outcome.result.cancelled) flushPreview(outcome.result);
                 const auto moreResults = std::move(outcome.result.moreResults);
                 outcome.result.moreResults.clear();
                 outcome.results << outcome.result;
@@ -473,6 +474,7 @@ public:
                         if (preview && i == 0 && !span.compound && (first == "SELECT" || first == "WITH")) {
                             result = active.db->executeWithPreview(bound ? bound->sql : text,
                                 bound ? &bound->values : nullptr, current, cancel, preview);
+                            if (flushPreview && result.error.isEmpty() && !result.cancelled) flushPreview(result);
                         } else if (!span.compound && (bound || true) && (!options.pageCursor.isEmpty() || quesail::supportsQueryCursorPaging(profile.driver))) { result = quesail::executeWithCursorPaging(*active.db, profile, bound ? bound->sql : text, bound ? bound->values : QVector<QVariant>{}, current, options.pageCursor, cancel); } else if (bound) { result = span.compound ? active.db->executeDefinition(bound->sql, current, cancel, bound->values) : active.db->executeBound(bound->sql, bound->values, current, cancel); } else result = span.compound ? active.db->executeDefinition(text, current, cancel) : active.db->execute(text, current, cancel);
                     } catch (const std::exception &error) {
                         result.error = QString::fromUtf8(error.what()); result.cancelled = cancel->load(); result.elapsedMs = statementTimer.elapsed();
@@ -573,41 +575,33 @@ public:
                 if (!outcome.explained && outcome.result.error.isEmpty() && !outcome.result.cancelled && nonEmptyResultCount == 1 && inlineExplainIdx >= 0 && inlineExplainIdx < outcome.results.size()) { if (auto p = decodeInlineExplainStatement(profile.driver, outcome.results[inlineExplainIdx], inlineExplainSql, profile.name, profile.database, options.schema, active.db->serverVersion())) { outcome.estimatedPlan = std::move(*p); outcome.explained = true; } }
             }
             outcome.transactionState=active.db->transactionState();
+            sqlElapsedMs = timer.elapsed();
+            if (outcome.metadataChanged || outcome.sessionContextChanged || lastMutationResultIndex >= 0 || outcome.transactionState != TransactionState::Idle) active.sourceCache.clear();
             const bool bigquery=profile.driver==DatabaseKind::BigQuery;
-            const bool autocommitOnly=(profile.driver==DatabaseKind::CnosDb || profile.driver==DatabaseKind::IoTDb ||
-                profile.driver==DatabaseKind::Tdengine) && outcome.transactionState==TransactionState::Unavailable;
+            const bool autocommitOnly=(profile.driver==DatabaseKind::CnosDb || profile.driver==DatabaseKind::IoTDb || profile.driver==DatabaseKind::Tdengine) && outcome.transactionState==TransactionState::Unavailable;
             outcome.resultDataSources.resize(outcome.results.size());
-            if (options.trackResultSource && (options.autoCommit || bigquery || autocommitOnly) && options.bindings.isEmpty() &&
-                (outcome.transactionState == TransactionState::Idle || bigquery || autocommitOnly) && !outcome.sessionContextChanged &&
-                !outcome.explained && !outcome.analyzedOnly && outcome.result.error.isEmpty() &&
-                !outcome.result.cancelled && !outcome.results.isEmpty()) {
-                auto sourceProfile=profile;
-                if (bigquery && !options.schema.isEmpty())
-                    sourceProfile.database=profile.database.section('.',0,0)+"."+options.schema;
-                bool assignedPrimarySource = false;
-                int resolvedCount = 0;
+            if (options.trackResultSource && (options.autoCommit || bigquery || autocommitOnly) && options.bindings.isEmpty() && (outcome.transactionState == TransactionState::Idle || bigquery || autocommitOnly) && !outcome.sessionContextChanged && !outcome.explained && !outcome.analyzedOnly && outcome.result.error.isEmpty() && !outcome.result.cancelled && !outcome.results.isEmpty()) {
+                auto sourceProfile=profile; if (bigquery && !options.schema.isEmpty()) sourceProfile.database=profile.database.section('.',0,0)+"."+options.schema;
+                bool assignedPrimarySource = false; int resolvedCount = 0;
                 for (qsizetype r = 0; r < outcome.results.size() && resolvedCount < 32 && !cancel->load(); ++r) {
-                    if (outcome.results[r].columns.isEmpty())
-                        continue;
+                    if (outcome.results[r].columns.isEmpty()) continue;
                     if (r > lastMutationResultIndex && !resultSourceStatements.value(r).isEmpty()) {
-                        auto source = queryDataSource(*active.db, sourceProfile, resultSourceStatements[r], cancel,
-                                                      &outcome.results[r], options.allowExplicitColumnResultEditing);
-                        if (source)
-                            source->sourceSql = resultSourceStatements[r];
-                        outcome.resultDataSources[r] = std::move(source);
+                        const QString &srcSql = resultSourceStatements[r];
+                        auto cached = active.sourceCache.lookup(sourceProfile.database, options.schema, srcSql, options.allowExplicitColumnResultEditing, outcome.results[r], profile.driver);
+                        if (cached) outcome.resultDataSources[r] = std::move(cached);
+                        else if (options.deferResultSource && deferredSources) deferredSources->items.push_back({int(r), srcSql, outcome.results[r]});
+                        else { auto source = queryDataSource(*active.db, sourceProfile, srcSql, cancel, &outcome.results[r], options.allowExplicitColumnResultEditing); if (source) { source->sourceSql = srcSql; active.sourceCache.store(sourceProfile.database, options.schema, srcSql, options.allowExplicitColumnResultEditing, *source); } outcome.resultDataSources[r] = std::move(source); }
                         ++resolvedCount;
                     }
-                    if (!assignedPrimarySource) {
-                        outcome.dataSource = outcome.resultDataSources[r];
-                        assignedPrimarySource = true;
-                    }
+                    if (!assignedPrimarySource && outcome.resultDataSources[r]) { outcome.dataSource = outcome.resultDataSources[r]; assignedPrimarySource = true; }
                 }
+                if (deferredSources && !deferredSources->items.isEmpty()) { deferredSources->sessionKey = key; deferredSources->sourceProfile = sourceProfile; deferredSources->schema = options.schema; deferredSources->sessionId = options.sessionId; deferredSources->executionId = options.executionId; deferredSources->allowExplicitColumns = options.allowExplicitColumnResultEditing; deferredSources->totalResults = int(outcome.results.size()); deferredSources->preResolved = outcome.resultDataSources; }
             }
             if(outcome.result.cancelled && profile.driver!=DatabaseKind::SQLite && !(profile.driver==DatabaseKind::DuckDb && active.db->healthy())){sessions.erase(key);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}
         }catch(const std::exception& e){outcome.result.error=QString::fromUtf8(e.what());auto it=sessions.find(key);if(it!=sessions.end() && !it->second.db){sessions.erase(it);}else if(it!=sessions.end() && it->second.db){outcome.transactionState=it->second.db->transactionState();if(!it->second.db->healthy()){sessions.erase(it);outcome.sessionClosed=true;outcome.transactionState=TransactionState::Unknown;}}}
         if(cancel->load() && !outcome.scriptCommitted){outcome.result.cancelled=true;if(profile.driver!=DatabaseKind::SQLite && !(profile.driver==DatabaseKind::DuckDb && sessions.count(key) && sessions.at(key).db && sessions.at(key).db->healthy()) && sessions.erase(key)){outcome.sessionClosed=true;outcome.transactionState=TransactionState::Idle;}}
         if(!outcome.result.error.isEmpty() && outcome.failedStatement>=0 && outcome.failedStatements==0)outcome.result.error=quesail::trText(QString("第 %1 条语句失败：\n")).arg(outcome.failedStatement+1)+outcome.result.error;
-        outcome.result.elapsedMs=timer.elapsed();return outcome;
+        outcome.result.elapsedMs = sqlElapsedMs > 0 ? sqlElapsedMs : timer.elapsed();return outcome;
     }
 };
 namespace {
@@ -618,7 +612,7 @@ QString queryKey(const QString& profile,const QString& database,const QString& s
 struct QueryLane {
     QThread thread;
     QueryWorker* worker=new QueryWorker;
-    Cancellation token;
+    Cancellation token, sourceToken;
     QString profileId,database,sessionId;
     int count=0;
     bool busy=false,closing=false;
@@ -723,75 +717,58 @@ bool QueryService::runQuery(const ConnectionProfile& profile,const QString& sql,
     if(found==queryLanes_.end()){
         if(queryLanes_.size()>=16)return false;auto lane=std::make_unique<QueryLane>();lane->profileId=profile.id;lane->database=profile.database;lane->sessionId=options.sessionId;found=queryLanes_.emplace(key,std::move(lane)).first;
     }
-    auto* lane=found->second.get();if(lane->busy || lane->closing)return false;lane->busy=true;lane->token=cancellation();auto token=lane->token;
-    QMetaObject::invokeMethod(lane->worker,[this,lane,key,profile,sql,limits,options,token]{
-        // The GUI gets at most two pending deliveries per query. Once it
-        // consumes a delivery, the next one resumes at the last sent row.
-        auto deliverySlots = std::make_shared<QSemaphore>(2);
-        qsizetype sentRows = 0;
-        QElapsedTimer delivery;
-        auto preview = [&](const QueryResult &partial) {
-            if (token->load() ||
-                (sentRows && partial.rows.size() - sentRows < 128 &&
-                 delivery.elapsed() < 30) ||
-                !deliverySlots->tryAcquire())
-                return;
-            const auto count = std::min<qsizetype>(128, partial.rows.size() - sentRows);
-            QueryResult batch;
-            batch.columns = partial.columns;
-            batch.columnTypes = partial.columnTypes;
-            batch.rows.reserve(int(count));
-            for (qsizetype i = 0; i < count; ++i)
-                batch.rows.push_back(partial.rows.at(sentRows + i));
-            sentRows += count;
-            delivery.start();
-            QMetaObject::invokeMethod(this, [this, id = options.sessionId, token, deliverySlots,
-                                           batch = std::move(batch)]() mutable {
-                if (!token->load())
-                    emit previewReady(id, std::move(batch));
-                deliverySlots->release();
-            }, Qt::QueuedConnection);
-        };
+    auto* lane=found->second.get();if(lane->busy || lane->closing)return false;if(lane->sourceToken)lane->sourceToken->store(true);lane->busy=true;lane->token=cancellation();auto token=lane->token;auto srcToken=cancellation();lane->sourceToken=srcToken;
+    QMetaObject::invokeMethod(lane->worker,[this,lane,key,profile,sql,limits,options,token,srcToken]{
+        auto dispatcher = std::make_shared<QueryPreviewDispatcher>(token,
+            [this, id = options.sessionId, token](QueryResult &&batch, std::shared_ptr<QSemaphore> deliverySlots) mutable {
+                QMetaObject::invokeMethod(this, [this, id, token, deliverySlots, b = std::move(batch)]() mutable {
+                    if (!token->load()) emit previewReady(id, std::move(b));
+                    deliverySlots->release();
+                }, Qt::QueuedConnection);
+            });
+        auto preview = [dispatcher](const QueryResult &partial) { dispatcher->onRow(partial); };
+        auto flushPreview = [dispatcher](const QueryResult &finalResult) { dispatcher->flush(finalResult); };
         auto onProgress = [this](const StatementExecutionProgress &progress) {
-            QMetaObject::invokeMethod(this, [this, progress] {
-                emit statementProgress(progress);
-            }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(this, [this, progress] { emit statementProgress(progress); }, Qt::QueuedConnection);
         };
+        DeferredResultSourceTask deferredTask;
         auto outcome = lane->worker->execute(profile, sql, limits, token, options,
             [this, lane, options] {
                 const int count = lane->worker->sessions.size() + (options.explain ? 1 : 0);
-                QMetaObject::invokeMethod(this, [this, lane, count] {
-                    lane->count = count;
-                    publishSessions();
-                }, Qt::QueuedConnection);
+                QMetaObject::invokeMethod(this, [this, lane, count] { lane->count = count; publishSessions(); }, Qt::QueuedConnection);
             },
             [this, profile] {
-                QMetaObject::invokeMethod(this, [this, profile] {
-                    invalidateMetadata(profile.id, supportsVectorService(profile.driver) ? QString{} : profile.database);
-                }, Qt::QueuedConnection);
-            }, preview, onProgress);
+                QMetaObject::invokeMethod(this, [this, profile] { invalidateMetadata(profile.id, supportsVectorService(profile.driver) ? QString{} : profile.database); }, Qt::QueuedConnection);
+            }, preview, onProgress, flushPreview, &deferredTask);
         const int count = lane->worker->sessions.size();
         QMetaObject::invokeMethod(this,[this,lane,key,count,outcome=std::move(outcome)]()mutable{
             lane->count=count;lane->busy=false;if(!count && !lane->closing)queryLanes_.erase(key);
-            publishCatalogChanges(outcome);
-            publishSessions();emit completed(std::move(outcome));
+            publishCatalogChanges(outcome);publishSessions();emit completed(std::move(outcome));
         },Qt::QueuedConnection);
+        if (!deferredTask.items.isEmpty() && !token->load() && !srcToken->load()) {
+            QMetaObject::invokeMethod(lane->worker, [this, lane, srcToken, deferredTask = std::move(deferredTask)]() mutable {
+                if (srcToken->load()) return;
+                auto it = lane->worker->sessions.find(deferredTask.sessionKey);
+                if (it == lane->worker->sessions.end() || !it->second.db || !it->second.db->healthy() || it->second.db->transactionState() == TransactionState::Active) return;
+                auto update = resolveDeferredResultSources(*it->second.db, it->second.sourceCache, deferredTask, srcToken);
+                if (!srcToken->load()) QMetaObject::invokeMethod(this, [this, update = std::move(update)]() mutable { emit resultSourcesReady(std::move(update)); }, Qt::QueuedConnection);
+            }, Qt::QueuedConnection);
+        }
     },Qt::QueuedConnection);return true;
 }
 void QueryService::closeQueryLanes(const QString& profileId,const QString* database,const QString* sessionId){
     for(auto& entry:queryLanes_){auto* lane=entry.second.get();if(lane->profileId!=profileId || (database && lane->database!=*database) || (sessionId && lane->sessionId!=*sessionId) || lane->closing)continue;
-        lane->closing=true;if(lane->token)lane->token->store(true);const auto key=entry.first;
+        lane->closing=true;if(lane->token)lane->token->store(true);if(lane->sourceToken)lane->sourceToken->store(true);const auto key=entry.first;
         QMetaObject::invokeMethod(lane->worker,[this,lane,key]{lane->worker->sessions.clear();QMetaObject::invokeMethod(this,[this,key]{queryLanes_.erase(key);publishSessions();},Qt::QueuedConnection);},Qt::QueuedConnection);
     }
 }
-void QueryService::cancelQuery(const QString& profileId,const QString& database,const QString& sessionId){auto it=queryLanes_.find(queryKey(profileId,database,sessionId));if(it!=queryLanes_.end() && it->second->token)it->second->token->store(true);}
+void QueryService::cancelQuery(const QString& profileId,const QString& database,const QString& sessionId){auto it=queryLanes_.find(queryKey(profileId,database,sessionId));if(it!=queryLanes_.end()){if(it->second->token)it->second->token->store(true);if(it->second->sourceToken)it->second->sourceToken->store(true);}}
 void QueryService::publishSessions(){
     int count=metadataCount_;auto ids=metadataProfiles_;for(const auto& entry:queryLanes_)if(entry.second->count){count+=entry.second->count;if(!ids.contains(entry.second->profileId))ids<<entry.second->profileId;}
     const bool cc=sessionCount_!=count,ic=connectedProfiles_!=ids;sessionCount_=count;connectedProfiles_=ids;if(cc)emit sessionCountChanged(count);if(cc||ic)emit connectionStatesChanged(ids);
 }
 QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new QueryWorker), metadataWorker_(new QObject), metadataDiskWorker_(new QObject) {
-    qRegisterMetaType<MetadataResult>();qRegisterMetaType<MetadataSnapshotPtr>();
-    qRegisterMetaType<StatementExecutionProgress>();
+    qRegisterMetaType<MetadataResult>();qRegisterMetaType<MetadataSnapshotPtr>();qRegisterMetaType<StatementExecutionProgress>();qRegisterMetaType<QueryResultSourcesUpdate>();
     qRegisterMetaType<QVector<CatalogChildCount>>();
     qRegisterMetaType<MysqlEventResult>();
     qRegisterMetaType<ScheduledJobResult>();

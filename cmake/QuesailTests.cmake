@@ -57,6 +57,10 @@ endfunction()
 
 # Core & service unit tests
 quesail_add_core_test(quesail-server-account-tests quesail-server-accounts SOURCES tests/server_accounts_test.cpp)
+quesail_add_core_test(quesail-query-preview-stream-tests quesail-query-preview-stream
+    SOURCES tests/query_preview_stream_test.cpp
+    INCLUDES src/core
+    TIMEOUT 30)
 quesail_add_core_test(quesail-debugger-tests quesail-debugger SOURCES tests/debugger_test.cpp)
 quesail_add_core_test(quesail-plan-tests quesail-estimated-plan SOURCES tests/plan_test.cpp)
 quesail_add_core_test(quesail-result-export-tests quesail-result-exports SOURCES tests/result_export_test.cpp)
