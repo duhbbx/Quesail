@@ -503,6 +503,9 @@ void ScriptRepoSidebar::showTreeContextMenu(const QPoint &pos) {
         menu.addAction(quesail::trText(QStringLiteral("在查询页打开")), this, [this, abs, rel] {
             emit openScriptRequested(summary_.repoRoot, abs, rel);
         });
+        menu.addAction(quesail::trText(QStringLiteral("在当前查询中插入引用")), this, [this, abs, rel] {
+            emit insertScriptReferenceRequested(summary_.repoRoot, abs, rel);
+        });
         menu.addAction(quesail::trText(QStringLiteral("查看 Diff")), this, [this, rel, staged, unstaged] {
             emit openDiffRequested(summary_.repoRoot, rel, staged && !unstaged);
         });

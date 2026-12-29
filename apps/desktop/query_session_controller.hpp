@@ -32,6 +32,7 @@ public:
         std::function<bool(QueryPane &)> prepareContext;
         std::function<quesail::MetadataSnapshotPtr(const quesail::ConnectionProfile&, const QueryPane&)> metadata;
         std::function<QString(const QString &, const QString &, const QString &)> expandSnippets;
+        std::function<QStringList()> scriptSearchRoots;
         std::function<SqlParamSubstitutionSettings()> paramSubstitution;
     };
 

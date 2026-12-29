@@ -292,6 +292,7 @@ set(quesail_quick_entry_sources
     apps/desktop/script_repo_sidebar.cpp
     apps/desktop/script_repo_dock.cpp
     apps/desktop/top_utility_toolbar.cpp
+    apps/desktop/editor_script_includes.cpp
     apps/desktop/import_wizard_dialog.cpp
     apps/desktop/dump_config_dialog.cpp
     apps/desktop/dump_progress_page.cpp

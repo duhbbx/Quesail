@@ -1,5 +1,7 @@
 #include "main_window_internal.hpp"
 #include "app_lock_controller.hpp"
+#include "editor_script_includes.hpp"
+#include "git_repo_registry.hpp"
 #include "quesail/app_lock.hpp"
 #include "application_settings_editor_prefs.hpp"
 #include "ui_motion.hpp"
@@ -530,6 +532,24 @@ void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
                     if (auto *qp = currentPane())
                         qp->openScriptFile(abs);
                 });
+        connect(repos, &ScriptRepoSidebar::insertScriptReferenceRequested, this,
+                [this](const QString &repo, const QString &abs, const QString &) {
+                    auto *qp = currentPane();
+                    if (!qp) {
+                        newQuery();
+                        qp = currentPane();
+                    }
+                    if (!qp || !qp->editor)
+                        return;
+                    const QString directive = quesail::ui::formatScriptIncludeReference(abs, repo, qp->script.path);
+                    auto cursor = qp->editor->textCursor();
+                    if (cursor.positionInBlock() > 0)
+                        cursor.insertText(QStringLiteral("\n"));
+                    cursor.insertText(directive + QStringLiteral("\n"));
+                    qp->editor->setTextCursor(cursor);
+                    qp->editor->setFocus();
+                    status_->setText(quesail::trText(QStringLiteral("已插入脚本引用：%1")).arg(directive));
+                });
         connect(repos, &ScriptRepoSidebar::openGitWorkspaceRequested, this, [this](const QString &repo) {
             openGitWorkspace();
             if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget()))
@@ -657,6 +677,86 @@ void MainWindow::syncTopUtilityBarState() {
         auto *svc = updatesController_->service();
         bar->setUpdateBadge(svc->readyCount(), svc->totalAvailableCount());
     }
+}
+
+QStringList MainWindow::activeScriptSearchRoots() const {
+    QStringList roots;
+    if (scriptRepoDock_ && scriptRepoDock_->scriptRepos()) {
+        const QString active = scriptRepoDock_->scriptRepos()->activeRepoPath();
+        if (!active.isEmpty())
+            roots.append(active);
+    }
+    const auto mounted = loadMountedGitRepos(dataDirectory_);
+    for (const auto &repo : mounted) {
+        if (!repo.path.isEmpty() && !roots.contains(repo.path))
+            roots.append(repo.path);
+    }
+    return roots;
+}
+
+void MainWindow::bindQueryPaneScriptIncludes(QueryPane *pane) {
+    if (!pane || !pane->editor)
+        return;
+    QPointer<QueryPane> guarded(pane);
+    pane->editor->setScriptIncludeProvider([this, guarded] {
+        const QString curPath = guarded ? guarded->script.path : QString();
+        return quesail::listAvailableScriptIncludePaths(curPath, activeScriptSearchRoots());
+    });
+    const auto openAbsScript = [this](const QString &absPath) {
+        if (absPath.isEmpty())
+            return;
+        for (int i = 0; i < tabs_->count(); ++i) {
+            if (auto *q = qobject_cast<QueryPane *>(tabs_->widget(i));
+                q && QDir::cleanPath(q->script.path) == QDir::cleanPath(absPath)) {
+                tabs_->setCurrentIndex(i);
+                return;
+            }
+        }
+        const QString repo = quesail::findGitRepoRoot(absPath);
+        const QString rel = repo.isEmpty() ? QString() : QDir::fromNativeSeparators(QDir(repo).relativeFilePath(absPath));
+        const auto t = resolveRepoScriptTarget(
+            dataDirectory_, repo, absPath, rel, profiles_,
+            connection_->currentData().toString(), {}, {});
+        newQuery({}, t.profileId, t.database, quesail::WorkspaceTabKind::Query, t.schema, true);
+        if (auto *qp = currentPane())
+            qp->openScriptFile(absPath);
+    };
+    connect(pane->editor, &SqlEditor::scriptIncludeOpenRequested, this,
+            [this, guarded, openAbsScript](const QString &target, bool preferCurrentDir) {
+                const QString curPath = guarded ? guarded->script.path : QString();
+                const QString resolved = quesail::resolveEditorScriptIncludePath(
+                    target, curPath, activeScriptSearchRoots(), preferCurrentDir);
+                if (resolved.isEmpty()) {
+                    showError(quesail::trText(QStringLiteral("无法定位引用脚本")),
+                              quesail::trText(QStringLiteral("未找到脚本文件：%1")).arg(target));
+                    return;
+                }
+                openAbsScript(resolved);
+            });
+    connect(pane->editor, &SqlEditor::previewExpandedScriptRequested, this,
+            [this, guarded, openAbsScript] {
+                if (!guarded || !guarded->editor)
+                    return;
+                quesail::EditorScriptIncludeOptions opts;
+                opts.currentScriptPath = guarded->script.path;
+                opts.searchRoots = activeScriptSearchRoots();
+                const auto prof = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                    [pid = guarded->profileId](const auto &p) { return p.id == pid; });
+                if (prof != profiles_.cend())
+                    opts.dialect = quesail::connectionScriptDialect(*prof);
+                const QString profileId = guarded->profileId;
+                const QString dbName = guarded->database;
+                const QString storePath = quesail::localStorePath(dataDirectory_);
+                const auto snippetFn = [storePath, profileId, dbName](const QString &s) {
+                    return expandStoredQuerySnippets(storePath, profileId, dbName, s);
+                };
+                const auto openNewTabFn = [this, profileId, dbName](const QString &expandedSql) {
+                    newQuery(expandedSql, profileId, dbName, quesail::WorkspaceTabKind::Query, {}, true);
+                };
+                quesail::ui::showExpandedScriptPreviewDialog(
+                    this, guarded->editor->toPlainText(), opts, guarded->editor->highlightDialect(),
+                    snippetFn, openAbsScript, openNewTabFn);
+            });
 }
 
 

@@ -109,6 +109,7 @@ set(quesail_core_sources
     src/core/routine_test_profiler.cpp
     src/core/script_document.cpp
     src/core/sql_editor_helpers.cpp
+    src/core/sql_script_includes.cpp
     src/core/sql_file_task.cpp
     src/core/sql_file_batch.cpp
     src/core/sql_file_stream.cpp

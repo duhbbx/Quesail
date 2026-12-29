@@ -809,6 +809,7 @@ void SqlTextView::paintGutter(QPaintEvent *event) {
         }
         top += height;
     }
+    paintGutterOverlay(painter, event->rect());
 }
 
 #include "sql_text_view.moc"

@@ -8,6 +8,7 @@
 #include "theme_style.hpp"
 
 #include <QApplication>
+#include <QDir>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPainter>
@@ -309,6 +310,33 @@ private slots:
             QPixmap compactPix(editor.size());
             editor.render(&compactPix);
             QVERIFY(!compactPix.isNull());
+        }
+
+        const QString captureDir = qEnvironmentVariable("QUESAIL_STATEMENT_FRAME_CAPTURE");
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            editor.setPlainText(QStringLiteral("\nselect ID, NAME, AGE from AAA where id > 3;\n\nSELECT id,\n       name\nFROM orders;\n\nDELETE FROM orders;"));
+            editor.setStatementFrameStyle(StatementFrameStyle::Compact);
+            QTextCursor c = editor.textCursor();
+            c.setPosition(10);
+            editor.setTextCursor(c);
+            for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark")}) {
+                setCurrentThemeId(themeId);
+                SqlEditor snapEditor;
+                snapEditor.setDatabaseContext(pgProfile, {}, {});
+                snapEditor.setStatementFrameEnabled(true);
+                snapEditor.setStatementFrameRiskHighlightEnabled(true);
+                snapEditor.setStatementFrameStyle(StatementFrameStyle::Compact);
+                snapEditor.resize(620, 220);
+                snapEditor.setPlainText(QStringLiteral("\nselect ID, NAME, AGE from AAA where id > 3;\n\nSELECT id,\n       name\nFROM orders;\n\nDELETE FROM orders;"));
+                QTextCursor sc = snapEditor.textCursor();
+                sc.setPosition(10);
+                snapEditor.setTextCursor(sc);
+                quesail::ui::applyTheme(&snapEditor, activeThemeSpec());
+                snapEditor.show();
+                QTest::qWait(80);
+                snapEditor.grab().save(QDir(captureDir).filePath(QStringLiteral("single_line_%1.png").arg(themeId)));
+            }
         }
         setCurrentThemeId(QStringLiteral("light"));
     }

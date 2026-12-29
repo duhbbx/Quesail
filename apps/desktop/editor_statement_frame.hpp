@@ -75,5 +75,6 @@ void paintStatementFrameMockup(QPainter &painter,
 
 const ActiveStatementFrame &ensureEditorStatementFrame(const SqlEditor &editor);
 void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect);
+void paintEditorStatementFrameGutterCap(const SqlEditor &editor, QPainter &painter, const QRect &clipRect);
 void onEditorStatementFrameCursorMoved(SqlEditor &editor);
 void onEditorStatementFrameDocumentChanged(SqlEditor &editor);

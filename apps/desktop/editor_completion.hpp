@@ -94,6 +94,9 @@ public:
     abbreviations_ = std::move(abbreviations);
     invalidate();
   }
+  void setScriptIncludeProvider(std::function<QStringList()> provider) {
+    scriptIncludeProvider_ = std::move(provider);
+  }
   void setAutoTriggerDelayMs(int ms);
   void setQualifyColumnsWithAlias(bool enabled);
   void setSuggestSequenceNames(bool enabled);
@@ -118,6 +121,7 @@ private:
   Read read_;
   std::function<SqlDocumentSnapshotPtr()> snapshotProvider_;
   CachedCstProvider cachedCstProvider_;
+  std::function<QStringList()> scriptIncludeProvider_;
   QVector<QPair<QString,QString>> snippets_;
   QHash<QString, QString> abbreviations_;
   QTimer timer_, metadataDelay_, signatureTimer_;

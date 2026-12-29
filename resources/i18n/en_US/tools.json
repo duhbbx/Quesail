@@ -2748,6 +2748,7 @@
     "在副本上停用": "Disable on Replica",
     "在左侧新增或扩展字段属性（Elasticsearch 不允许直接修改已有字段类型），或在 JSON 标签页直接编辑 mappings 变更。": "Add new fields in the table (Elasticsearch disallows changing existing field types), or edit the mappings JSON directly.",
     "在当前数据库中新增用户文件组，创建后可继续添加数据文件。": "Adds a user filegroup to the current database. You can add data files after creation.",
+    "在当前查询中插入引用": "Insert Reference in Current Query",
     "在循环体内执行 COMMIT，可能破坏事务原子性或引发快照过旧/游标失效。": "COMMIT inside a procedural loop may break atomicity or invalidate active cursors.",
     "在数据库之外比较通用物理方案，不连接或执行 SQL。成本使用独立模型；不能与数据库 EXPLAIN 的 COST 或耗时直接比较。统计不足时会明确标记。": "Compares generic physical plans offline without connecting or executing SQL. Cost uses an independent model and cannot be compared directly to database EXPLAIN COST or runtime. Missing statistics are clearly flagged.",
     "在数据库或 Schema 中查找": "Find in Database or Schema",

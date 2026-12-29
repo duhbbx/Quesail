@@ -2748,6 +2748,7 @@
     "在副本上停用": "Deshabilitar en réplica",
     "在左侧新增或扩展字段属性（Elasticsearch 不允许直接修改已有字段类型），或在 JSON 标签页直接编辑 mappings 变更。": "Agregue nuevos campos en la tabla (Elasticsearch no permite cambiar tipos existentes) o edite el JSON de mappings.",
     "在当前数据库中新增用户文件组，创建后可继续添加数据文件。": "Agrega un grupo de archivos de usuario a la base actual. Después puede agregar archivos de datos.",
+    "在当前查询中插入引用": "Insertar referencia en la consulta actual",
     "在循环体内执行 COMMIT，可能破坏事务原子性或引发快照过旧/游标失效。": "COMMIT dentro de un bucle puede romper la atomicidad o invalidar cursores activos.",
     "在数据库之外比较通用物理方案，不连接或执行 SQL。成本使用独立模型；不能与数据库 EXPLAIN 的 COST 或耗时直接比较。统计不足时会明确标记。": "Compara planes físicos genéricos fuera de la base de datos sin conectar ni ejecutar SQL. El costo usa un modelo independiente y no puede compararse directamente con el COST o tiempo de EXPLAIN de la base de datos. Cuando faltan estadísticas se indica claramente.",
     "在数据库或 Schema 中查找": "Buscar en base de datos o esquema",

@@ -8,6 +8,7 @@
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/database_sql.hpp"
+#include "editor_script_includes.hpp"
 #include "editor.hpp"
 #include "editor_internal.hpp"
 #include "editor_statement_gutter.hpp"
@@ -1510,9 +1511,9 @@ QString SqlEditor::markerTooltip(const QTextBlock &block) const {
   return marker.value().second.isEmpty() ? state : QStringLiteral("%1\n%2").arg(state, marker.value().second);
 }
 
+void SqlEditor::paintGutterOverlay(QPainter &p, const QRect &r) { if (statementFrameEnabled_) paintEditorStatementFrameGutterCap(*this, p, r); }
 void SqlEditor::paintEvent(QPaintEvent *event) {
-  if (largeDocument_)
-    highlightVisibleSql();
+  if (largeDocument_) highlightVisibleSql();
   SqlTextView::paintEvent(event);
   if (indentGuidesEnabled_) paintEditorIndentGuides(*this, event->rect());
   if (bracketPairGuidesEnabled_) paintEditorBracketPairGuides(*this, event->rect());
@@ -2608,7 +2609,7 @@ void SqlEditor::contextMenuEvent(QContextMenuEvent *event) {
   std::unique_ptr<QMenu> standard(createStandardContextMenu());
   quesail::ui::setTextMenuIcons(*standard);
   menu.addActions(standard->actions());
-  addFoldActions(menu, *event); addSqlFormatContextMenu(menu);
+  addFoldActions(menu, *event); addSqlFormatContextMenu(menu); quesail::ui::appendScriptIncludeContextMenuActions(this, menu, event->reason() == QContextMenuEvent::Mouse ? cursorForPosition(event->pos()).position() : textCursor().position());
   if (isJsonContext()) {
     if (!jsonFolds_.isEmpty() || !jsonCollapsed_.isEmpty()) {
       menu.addSeparator();
@@ -3616,23 +3617,20 @@ QString SqlEditor::diagnosticAtPosition(int position) const {
 bool SqlEditor::viewportEvent(QEvent *event) {
   if (filterViewportMouseSelection(event)) return true;
   if (event->type() == QEvent::MouseMove) {
-    const auto *mouse = static_cast<QMouseEvent *>(event);
-    bool wantHand = false;
+    const auto *mouse = static_cast<QMouseEvent *>(event); bool wantHand = false;
     if (mouse->modifiers().testFlag(Qt::ControlModifier) && !largeDocument_) {
-      auto cursor = cursorForPosition(mouse->pos());
-      QString s, o;
-      wantHand = resolveNavigationTarget(cursor.position(), s, o);
+      auto cursor = cursorForPosition(mouse->pos()); QString s, o;
+      wantHand = quesail::parseScriptIncludeAtPosition(textSnapshot(), cursor.position()).has_value() || resolveNavigationTarget(cursor.position(), s, o);
     }
-    if (handCursorActive_ != wantHand) {
-      handCursorActive_ = wantHand;
-      viewport()->setCursor(wantHand ? Qt::PointingHandCursor : Qt::IBeamCursor);
-    }
+    if (handCursorActive_ != wantHand) { handCursorActive_ = wantHand; viewport()->setCursor(wantHand ? Qt::PointingHandCursor : Qt::IBeamCursor); }
   }
   if (event->type() == QEvent::MouseButtonPress) {
     const auto *mouse = static_cast<QMouseEvent *>(event);
-    if (mouse->button() == Qt::LeftButton &&
-        mouse->modifiers().testFlag(Qt::ControlModifier) && !largeDocument_) {
+    if (mouse->button() == Qt::LeftButton && mouse->modifiers().testFlag(Qt::ControlModifier) && !largeDocument_) {
       const auto cursor = cursorForPosition(mouse->pos());
+      if (const auto inc = quesail::parseScriptIncludeAtPosition(textSnapshot(), cursor.position())) {
+        diagnosticCard_->hide(); QToolTip::hideText(); emit scriptIncludeOpenRequested(inc->target, inc->preferCurrentDir); event->accept(); return true;
+      }
       if (document()->characterCount() <= 65536) {
         const auto sym = resolveLocalSymbol(textSnapshot(), cursor.position(), diagnosticKind_,
                                             diagnosticDatabase_, diagnosticSchema_, false,

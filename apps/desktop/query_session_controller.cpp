@@ -12,6 +12,7 @@
 #include "query_pane.hpp"
 #include "query_parameter_dialog.hpp"
 #include "grid_fk_peek.hpp"
+#include "quesail/sql_script_includes.hpp"
 #include "quesail/sql_param_template.hpp"
 #include "application_settings_editor_prefs.hpp"
 #include "quesail/operation_timing.hpp"
@@ -336,9 +337,10 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
         },
     });
     const bool templates = profile && quesail::mayHaveQueryTemplates(profile->driver, sql);
+    const bool hasIncludes = profile && quesail::mayHaveEditorScriptIncludes(sql);
     const bool hasTplParams = profile && quesail::hasTemplateSqlParameters(sql);
-    if (!profile || (mode == Mode::Analyze && !templates) || action != quesail::TransactionAction::None ||
-        (!templates && !hasTplParams && !quesail::mayHaveQueryParameters(profile->driver, sql)) || workspace_.closingTabs() ||
+    if (!profile || (mode == Mode::Analyze && !templates && !hasIncludes) || action != quesail::TransactionAction::None ||
+        (!templates && !hasIncludes && !hasTplParams && !quesail::mayHaveQueryParameters(profile->driver, sql)) || workspace_.closingTabs() ||
         pane.property("closingWorkspace").toBool() || service_.operationBusy()) {
         dispatch(pane, sql, mode, action, source);
         return;
@@ -356,12 +358,17 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
     auto metadata = workspace_.metadata ? workspace_.metadata(*profile, pane) : quesail::MetadataSnapshotPtr{};
     const QPointer<QueryPane> guarded(&pane);
     pane.setProperty("bindingQueryParameters", true);
-    emit statusChanged(templates ? "正在展开片段并检查 SQL 参数…" : "正在检查 SQL 参数…");
+    emit statusChanged(hasIncludes ? "正在展开引用脚本并检查 SQL 参数"
+                       : templates ? "正在展开片段并检查 SQL 参数…"
+                                   : "正在检查 SQL 参数…");
     const auto expand = workspace_.expandSnippets;
+    const auto currentScriptPath = pane.script.path;
+    const auto searchRoots = workspace_.scriptSearchRoots ? workspace_.scriptSearchRoots() : QStringList{};
     const auto paramSettings = workspace_.paramSubstitution ? workspace_.paramSubstitution() : SqlParamSubstitutionSettings{};
     const auto paramPolicy = effectiveSqlParamPolicy(paramSettings, kind);
     const quesail::SqlTemplateScanOptions tplScanOpts{paramPolicy.colon, paramPolicy.mustache, paramPolicy.dollarBrace};
-    parameterChecks_.start(QRunnable::create([this, guarded, inputSql = sql, expand, templates, id, session, database, schema,
+    parameterChecks_.start(QRunnable::create([this, guarded, inputSql = sql, expand, templates, hasIncludes,
+                                              currentScriptPath, searchRoots, id, session, database, schema,
                                               kind, catalogDatabase, metadata, lexicalDialect, versions, mode, action, source,
                                               paramSettings, paramPolicy, tplScanOpts] {
         quesail::QueryParameterPlan plan;
@@ -369,7 +376,16 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
         auto resolvedSource = source;
         QString error;
         try {
-            if (templates && expand && quesail::isMySqlFamily(kind)) sql = expand(id,catalogDatabase,inputSql);
+            if (hasIncludes) {
+                quesail::EditorScriptIncludeOptions includeOpts;
+                includeOpts.currentScriptPath = currentScriptPath;
+                includeOpts.searchRoots = searchRoots;
+                includeOpts.dialect = lexicalDialect;
+                sql = quesail::expandEditorScriptIncludes(sql, includeOpts).sql;
+            }
+            const bool hasTemplatesNow = templates || quesail::mayHaveQueryTemplates(kind, sql);
+            if (hasTemplatesNow && expand && quesail::isMySqlFamily(kind))
+                sql = expand(id, catalogDatabase, sql);
             if (paramSettings.enabled && (paramPolicy.positional || paramPolicy.colon || paramPolicy.mustache || paramPolicy.dollarBrace)) {
                 auto candidatePlan = quesail::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect, versions);
                 bool anyBlocked = false;
@@ -387,7 +403,7 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
                 }
                 if (!anyBlocked) {
                     plan = std::move(candidatePlan);
-                    if (templates) sql = quesail::nativeQueryParameterSql(kind,sql,plan);
+                    if (hasTemplatesNow) sql = quesail::nativeQueryParameterSql(kind,sql,plan);
                 }
             }
             if (sql != inputSql) resolvedSource = {}; // Expanded offsets do not map directly to the editor.

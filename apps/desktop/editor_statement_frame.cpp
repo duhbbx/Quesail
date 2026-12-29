@@ -16,22 +16,32 @@
 #include <QPainterPath>
 #include <QRect>
 #include <QRectF>
+#include <QScrollBar>
 #include <QTextBlock>
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QVector>
 #include <QWidget>
 #include <algorithm>
+#include <cmath>
 #include <exception>
 
 namespace {
 
 constexpr qreal kFrameLeftInset = 1.0;
 constexpr qreal kFrameRightInset = 4.0;
-constexpr qreal kFrameCompactPadLeft = 3.5;
-constexpr qreal kFrameCompactPadRight = 8.0;
-constexpr qreal kFrameMinWidth = 84.0;
-constexpr qreal kFrameRadius = 2.0;
+constexpr qreal kFrameCompactPadLeft = 5.0;
+constexpr qreal kFrameCompactPadRight = 5.0;
+constexpr qreal kFrameMinWidth = 48.0;
+constexpr qreal kFrameRadius = 3.0;
+
+QColor blendColor(const QColor &a, const QColor &b, qreal t) {
+    const qreal k = qBound(0.0, t, 1.0);
+    return QColor::fromRgbF(
+        a.redF() * (1.0 - k) + b.redF() * k,
+        a.greenF() * (1.0 - k) + b.greenF() * k,
+        a.blueF() * (1.0 - k) + b.blueF() * k);
+}
 
 QVector<int> buildUtf16Map(const QByteArray &utf8) {
     QVector<int> map;
@@ -203,10 +213,10 @@ StatementFramePalette resolveStatementFramePalette(StatementFrameRisk risk,
 
     if (risk == StatementFrameRisk::Danger) {
         pal.border = pickValidColor(c.danger, ed.errorUnderline);
-        pal.border.setAlpha(spec.isDark ? 215 : 205);
+        pal.border.setAlpha(spec.isDark ? 195 : 180);
         pal.accentBar = pickValidColor(c.danger, ed.errorUnderline);
         pal.fill = pickValidColor(ed.errorBg, c.bgSubtle);
-        pal.fill.setAlpha(spec.isDark ? 42 : 34);
+        pal.fill.setAlpha(spec.isDark ? 30 : 22);
         pal.badgeBg = pickValidColor(ed.errorBg, c.bgSubtle);
         pal.badgeFg = pickValidColor(ed.errorText, c.danger);
         return pal;
@@ -214,21 +224,23 @@ StatementFramePalette resolveStatementFramePalette(StatementFrameRisk risk,
 
     if (risk == StatementFrameRisk::Warning) {
         pal.border = pickValidColor(c.warning, ed.warningUnderline);
-        pal.border.setAlpha(spec.isDark ? 210 : 200);
+        pal.border.setAlpha(spec.isDark ? 185 : 170);
         pal.accentBar = pickValidColor(c.warning, ed.warningUnderline);
         pal.fill = pickValidColor(ed.warningBg, c.bgSubtle);
-        pal.fill.setAlpha(spec.isDark ? 40 : 32);
+        pal.fill.setAlpha(spec.isDark ? 26 : 18);
         pal.badgeBg = pickValidColor(ed.warningBg, c.bgSubtle);
         pal.badgeFg = pickValidColor(ed.warningUnderline, c.warning);
         return pal;
     }
 
-    pal.border = pickValidColor(ed.statementFrameBorder, c.accentBorder);
-    pal.border.setAlpha(spec.isDark ? 195 : 185);
+    const QColor neutralBorder = pickValidColor(c.border, ed.statementFrameBorder);
+    const QColor accentBorder = pickValidColor(ed.statementFrameBorder, c.accentBorder);
+    pal.border = blendColor(neutralBorder, accentBorder, 0.35);
+    pal.border.setAlpha(spec.isDark ? 155 : 140);
     pal.accentBar = pickValidColor(c.accent, ed.statementFrameBorder);
-    pal.accentBar.setAlpha(spec.isDark ? 215 : 190);
+    pal.accentBar.setAlpha(spec.isDark ? 175 : 150);
     pal.fill = pickValidColor(ed.statementFrameBg, c.accentSoft);
-    pal.fill.setAlpha(spec.isDark ? 28 : 22);
+    pal.fill.setAlpha(spec.isDark ? 14 : 9);
     pal.badgeBg = pickValidColor(c.accentSoft, ed.statementFrameBg);
     pal.badgeFg = pickValidColor(c.accentText, c.textPrimary);
     return pal;
@@ -610,27 +622,22 @@ const ActiveStatementFrame &ensureEditorStatementFrame(const SqlEditor &editor) 
     return cache;
 }
 
-void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
-    if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext() ||
-        !editor.document() || !editor.viewport() || clipRect.isEmpty() ||
-        editor.textCursor().hasSelection()) {
-        return;
-    }
+struct StatementFrameHelper {
+    static FrameGeometry compute(const SqlEditor &editor, const ActiveStatementFrame &frame);
+};
 
-    const ActiveStatementFrame &frame = ensureEditorStatementFrame(editor);
-    if (!frame.valid)
-        return;
-
+FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const ActiveStatementFrame &frame) {
+    FrameGeometry geom;
     const QTextDocument *doc = editor.document();
     const QWidget *vp = editor.viewport();
+    if (!doc || !vp || !frame.valid)
+        return geom;
+
     const QPointF offset = editor.contentOffset();
     const qreal vpHeight = qreal(vp->height());
     const qreal vpWidth = qreal(vp->width());
     const qreal docMargin = doc->documentMargin();
-    const qreal clipTop = qreal(clipRect.top()) - 2.0;
-    const qreal clipBottom = qreal(clipRect.bottom()) + 2.0;
 
-    FrameGeometry geom;
     bool foundAny = false;
     bool hasNonBlankLine = false;
     qreal minTop = 0.0;
@@ -707,7 +714,7 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
     }
 
     if (!foundAny)
-        return;
+        return geom;
     if (!hasNonBlankLine) {
         minLineLeft = offset.x() + docMargin;
         maxLineRight = minLineLeft;
@@ -722,18 +729,24 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
                          (endBlk.isValid() &&
                           editor.blockBoundingGeometry(endBlk).translated(offset).bottom() > vpHeight + 1.0);
 
-    const qreal top = geom.topClipped ? -2.0 : qMax(0.0, minTop - 1.0);
-    const qreal bottom = geom.bottomClipped ? (vpHeight + 2.0) : qMin(vpHeight, maxBottom + 1.0);
-    if (bottom <= top || bottom < clipTop || top > clipBottom)
-        return;
+    const qreal top = geom.topClipped ? -2.0 : qMax(0.0, std::floor(minTop - 1.0));
+    const qreal bottom = geom.bottomClipped ? (vpHeight + 2.0) : qMin(vpHeight, std::ceil(maxBottom - 0.5));
+    if (bottom <= top)
+        return geom;
 
     const qreal maxRight = qMax(kFrameLeftInset + kFrameMinWidth, vpWidth - kFrameRightInset);
     qreal left = kFrameLeftInset;
     qreal right = maxRight;
     if (editor.statementFrameStyle() == StatementFrameStyle::Compact) {
-        left = qBound(kFrameLeftInset,
-                      minLineLeft - kFrameCompactPadLeft,
-                      qMax(kFrameLeftInset, vpWidth - kFrameRightInset - 12.0));
+        const qreal desiredLeft = minLineLeft - kFrameCompactPadLeft;
+        const bool atOriginX = (!editor.horizontalScrollBar() || editor.horizontalScrollBar()->value() == 0) &&
+                               minLineLeft >= 0.0;
+        if (atOriginX && desiredLeft < 0.0) {
+            // Allow symmetric left cap to sit cleanly inside the right edge of the gutter margin.
+            left = qMax(-kFrameCompactPadLeft, desiredLeft);
+        } else {
+            left = qBound(0.0, desiredLeft, qMax(0.0, vpWidth - kFrameRightInset - 12.0));
+        }
         qreal contentRight = maxLineRight + kFrameCompactPadRight;
         if (editor.statementFrameRiskHighlight_ &&
             frame.risk != StatementFrameRisk::Normal &&
@@ -744,11 +757,37 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
         right = qBound(left + kFrameMinWidth, contentRight, maxRight);
     }
 
+    const qreal snappedLeft = std::floor(left) + 0.5;
+    const qreal snappedTop = std::floor(top) + 0.5;
+    const qreal snappedRight = std::ceil(right) - 0.5;
+    const qreal snappedBottom = std::ceil(bottom) - 0.5;
+
     geom.visible = true;
-    geom.rect = QRectF(left + 0.5,
-                       top + 0.5,
-                       qMax(12.0, right - left - 1.0),
-                       qMax(6.0, bottom - top - 1.0));
+    geom.rect = QRectF(snappedLeft,
+                       snappedTop,
+                       qMax(12.0, snappedRight - snappedLeft),
+                       qMax(6.0, snappedBottom - snappedTop));
+    return geom;
+}
+
+void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
+    if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext() ||
+        !editor.document() || !editor.viewport() || clipRect.isEmpty() ||
+        editor.textCursor().hasSelection()) {
+        return;
+    }
+
+    const ActiveStatementFrame &frame = ensureEditorStatementFrame(editor);
+    if (!frame.valid)
+        return;
+
+    const FrameGeometry geom = StatementFrameHelper::compute(editor, frame);
+    if (!geom.visible)
+        return;
+    const qreal clipTop = qreal(clipRect.top()) - 2.0;
+    const qreal clipBottom = qreal(clipRect.bottom()) + 2.0;
+    if (geom.rect.bottom() < clipTop || geom.rect.top() > clipBottom)
+        return;
 
     const quesail::ThemeSpec spec = quesail::activeThemeSpec();
     const StatementFramePalette pal = resolveStatementFramePalette(frame.risk, spec);
@@ -767,6 +806,40 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
     }
 }
 
+void paintEditorStatementFrameGutterCap(const SqlEditor &editor, QPainter &painter, const QRect &clipRect) {
+    if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext() ||
+        !editor.document() || !editor.viewport() || !editor.sqlGutter() || clipRect.isEmpty() ||
+        editor.textCursor().hasSelection()) {
+        return;
+    }
+    const ActiveStatementFrame &frame = ensureEditorStatementFrame(editor);
+    if (!frame.valid)
+        return;
+    const FrameGeometry geom = StatementFrameHelper::compute(editor, frame);
+    if (!geom.visible || geom.rect.left() >= 0.0)
+        return;
+
+    const qreal gutterW = qreal(editor.sqlGutter()->width());
+    const QRectF shifted = geom.rect.translated(gutterW, 0.0);
+    if (shifted.right() < qreal(clipRect.left()) - 1.0 ||
+        shifted.bottom() < qreal(clipRect.top()) - 2.0 ||
+        shifted.top() > qreal(clipRect.bottom()) + 2.0) {
+        return;
+    }
+
+    const quesail::ThemeSpec spec = quesail::activeThemeSpec();
+    const StatementFramePalette pal = resolveStatementFramePalette(frame.risk, spec);
+    painter.save();
+    painter.setClipRect(QRectF(qMax(0.0, gutterW - kFrameCompactPadLeft - 2.0),
+                               qreal(clipRect.top()),
+                               kFrameCompactPadLeft + 2.0,
+                               qreal(clipRect.height())));
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    drawOpenOrClosedFrame(painter, shifted, kFrameRadius,
+                          geom.topClipped, geom.bottomClipped, pal);
+    painter.restore();
+}
+
 void onEditorStatementFrameCursorMoved(SqlEditor &editor) {
     if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext())
         return;
@@ -778,6 +851,8 @@ void onEditorStatementFrameCursorMoved(SqlEditor &editor) {
             editor.lastStatementFrameRisk_ = 0;
             if (auto *vp = editor.viewport())
                 vp->update();
+            if (auto *g = editor.sqlGutter())
+                g->update();
         }
         return;
     }
@@ -797,6 +872,8 @@ void onEditorStatementFrameCursorMoved(SqlEditor &editor) {
     editor.lastStatementFrameRisk_ = nextRisk;
     if (auto *vp = editor.viewport())
         vp->update();
+    if (auto *g = editor.sqlGutter())
+        g->update();
 }
 
 void onEditorStatementFrameDocumentChanged(SqlEditor &editor) {
@@ -806,5 +883,7 @@ void onEditorStatementFrameDocumentChanged(SqlEditor &editor) {
     if (editor.statementFrameEnabled_ && !editor.largeDocument_) {
         if (auto *vp = editor.viewport())
             vp->update();
+        if (auto *g = editor.sqlGutter())
+            g->update();
     }
 }

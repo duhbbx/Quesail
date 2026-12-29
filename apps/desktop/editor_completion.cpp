@@ -1112,6 +1112,55 @@ void SqlCompletionController::start() {
     emit cleared();
     return;
   }
+  if (scriptIncludeProvider_) {
+    static const QRegularExpression incRe(
+        QStringLiteral(R"((?:(?:^|\n)[ \t]*(?:@include|SOURCE|\\\.|\\ir?|@@?)[ \t]+|\{\{\s*file\s*:\s*)([^\n{}";]*)$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    const QString before = snapshot.first.left(snapshot.second);
+    const auto incMatch = incRe.match(before);
+    if (incMatch.hasMatch()) {
+      const QString prefixRaw = incMatch.captured(1);
+      const bool inlineTpl = incMatch.captured(0).contains(QStringLiteral("{{"));
+      const QString trimmedPrefix = prefixRaw.trimmed();
+      const QString lineStart = incMatch.captured(0).trimmed();
+      const bool isBareAt = lineStart.startsWith(QLatin1Char('@')) &&
+                            !lineStart.startsWith(QStringLiteral("@include"), Qt::CaseInsensitive) &&
+                            !lineStart.startsWith(QStringLiteral("@@"));
+      if (!isBareAt || activation_ == Activation::Manual || trimmedPrefix.contains(QLatin1Char('/')) ||
+          trimmedPrefix.contains(QLatin1Char('.'))) {
+        EditorCompletionResult result;
+        result.status = quesail::trText(QStringLiteral("脚本引用补全"));
+        result.explicitRequest = activation_ == Activation::Manual;
+        const int targetBegin = int(incMatch.capturedStart(1));
+        const int targetEnd = snapshot.second;
+        const QString needle = trimmedPrefix.toLower();
+        const QStringList files = scriptIncludeProvider_();
+        for (const QString &rel : files) {
+          if (!needle.isEmpty() && !rel.toLower().contains(needle)) continue;
+          EditorCompletionItem item;
+          item.label = rel;
+          item.kind = QStringLiteral("file");
+          item.detail = quesail::trText(QStringLiteral("SQL 脚本"));
+          QString ins = (rel.contains(QLatin1Char(' ')) && !inlineTpl)
+              ? QStringLiteral("\"%1\"").arg(rel) : rel;
+          if (inlineTpl && !snapshot.first.mid(snapshot.second, 2).startsWith(QStringLiteral("}}")))
+            ins += QStringLiteral("}}");
+          item.insertText = ins;
+          item.begin = targetBegin;
+          item.end = targetEnd;
+          item.cursor = int(ins.size());
+          result.items << item;
+          if (result.items.size() >= 128) break;
+        }
+        if (!result.items.isEmpty() || activation_ == Activation::Manual || inlineTpl ||
+            lineStart.startsWith(QStringLiteral("@include"), Qt::CaseInsensitive) ||
+            lineStart.startsWith(QStringLiteral("\\i")) || lineStart.startsWith(QStringLiteral("\\.")) ||
+            lineStart.startsWith(QStringLiteral("SOURCE"), Qt::CaseInsensitive)) {
+          completionSlots.release(); requested_ = false; emit ready(result); return;
+        }
+      }
+    }
+  }
   if (quesail::isMySqlFamily(kind_)) {
     static const QRegularExpression reference(QStringLiteral("\\{\\{\\s*snippet\\s*:\\s*([^{}\\n]*)$"));
     const auto match = reference.match(snapshot.first.left(snapshot.second));

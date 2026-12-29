@@ -33,6 +33,7 @@ public:
 
 signals:
     void openScriptRequested(const QString &repoRoot, const QString &absolutePath, const QString &relativePath);
+    void insertScriptReferenceRequested(const QString &repoRoot, const QString &absolutePath, const QString &relativePath);
     void openDiffRequested(const QString &repoRoot, const QString &relativePath, bool staged);
     void openHistoryRequested(const QString &repoRoot, const QString &relativePath);
     void openGitWorkspaceRequested(const QString &repoRoot);

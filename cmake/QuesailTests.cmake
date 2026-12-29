@@ -148,6 +148,7 @@ quesail_add_desktop_test(quesail-result-profile-ui-tests quesail-result-profile-
 quesail_add_desktop_test(quesail-wave2-desktop-ux-tests quesail-wave2-desktop-ux SOURCES tests/wave2_desktop_ux_test.cpp PCH)
 quesail_add_core_test(quesail-visual-query-builder-tests quesail-visual-query-builder SOURCES tests/visual_query_builder_test.cpp)
 quesail_add_core_test(quesail-sql-folding-dashboard-tests quesail-sql-folding-dashboard SOURCES tests/sql_folding_dashboard_test.cpp)
+quesail_add_core_test(quesail-sql-script-includes-tests quesail-sql-script-includes SOURCES tests/sql_script_includes_test.cpp)
 quesail_add_core_test(quesail-automation-team-sync-tests quesail-automation-team-sync SOURCES tests/automation_team_sync_test.cpp)
 quesail_add_core_test(quesail-automation-orchestration-tests quesail-automation-orchestration SOURCES tests/automation_orchestration_test.cpp)
 quesail_add_core_test(quesail-i18n-fk-tests quesail-i18n-fk SOURCES tests/i18n_fk_test.cpp)

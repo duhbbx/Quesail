@@ -60,6 +60,7 @@ protected:
         Q_UNUSED(x);
     }
     virtual void markerHoverLeft() {}
+    virtual void paintGutterOverlay(QPainter &, const QRect &) {}
 
 private:
     friend class SqlLineGutter;

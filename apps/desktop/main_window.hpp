@@ -165,6 +165,8 @@ class MainWindow final : public QMainWindow {
     void setScriptRepoDockVisible(bool visible);
     void toggleScriptRepoDock();
     void syncTopUtilityBarState();
+    QStringList activeScriptSearchRoots() const;
+    void bindQueryPaneScriptIncludes(QueryPane *pane);
     std::unique_ptr<EditorSqlTools> editorSqlTools_;
     std::unique_ptr<quesail::ui::MainWindowUpdatesController> updatesController_;
     quesail::desktop::SqlWorkspaceCoordinator *workspaceCoordinator_ = nullptr;

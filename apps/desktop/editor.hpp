@@ -230,6 +230,7 @@ public:
                               bool calciteExtensions=false, quesail::sql::compiler::ServerVersionOptions versions = {});
     void setMetadataSyncState(const QString&);
     void setCompletionMetadataPending(bool pending) { completionController_->setMetadataPending(pending); }
+    void setScriptIncludeProvider(std::function<QStringList()> provider) { completionController_->setScriptIncludeProvider(std::move(provider)); }
     void setRedisKeys(QVector<QByteArray>);
     void setSearchCompletionContext(SearchCompletionContext);
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
@@ -334,6 +335,8 @@ signals:
     void debugAssistRequested(int action);
     void workspaceUsagesRequested(const QString &objectName, const QString &columnName);
     void statementRunRequested(int documentOffset);
+    void scriptIncludeOpenRequested(const QString &target, bool preferCurrentDir);
+    void previewExpandedScriptRequested();
 
 protected:
     bool eventFilter(QObject*,QEvent*) override;
@@ -354,6 +357,7 @@ protected:
     QString markerTooltipAt(const QTextBlock &, int) const override;
     void markerHovered(const QTextBlock &, int) override;
     void markerHoverLeft() override;
+    void paintGutterOverlay(QPainter &painter, const QRect &clipRect) override;
     void contextMenuEvent(QContextMenuEvent*) override;
 private:
     friend class EditorStatementGutter;
@@ -367,6 +371,8 @@ private:
     friend void onEditorBracketPairViewportScrolled(SqlEditor &);
     friend const ActiveStatementFrame &ensureEditorStatementFrame(const SqlEditor &);
     friend void paintEditorStatementFrame(const SqlEditor &, const QRect &);
+    friend void paintEditorStatementFrameGutterCap(const SqlEditor &, QPainter &, const QRect &);
+    friend struct StatementFrameHelper;
     friend void onEditorStatementFrameCursorMoved(SqlEditor &);
     friend void onEditorStatementFrameDocumentChanged(SqlEditor &);
     quesail::sql::Dialect bracketLexicalDialect() const;
