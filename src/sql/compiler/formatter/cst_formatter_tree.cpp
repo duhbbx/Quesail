@@ -15,6 +15,10 @@ using compiler::FormatStyle;
 using compiler::ListLayout;
 using compiler::TokenKind;
 using fmt_doc::DocArena;
+using fmt_doc::NodeMetrics;
+using fmt_doc::hasCommentTrivia;
+using fmt_doc::measureNode;
+using fmt_doc::nodeContainsKind;
 using fmt_tokens::AtomKind;
 using fmt_tokens::TokenAtom;
 using fmt_tokens::isAfterTableTargetKeyword;
@@ -22,86 +26,6 @@ using fmt_tokens::isDdlOptionLeadWord;
 using fmt_tokens::isJoinStartWord;
 using fmt_tokens::isProceduralBlockStartWord;
 using fmt_tokens::isSetOpWord;
-
-bool hasCommentTrivia(const GreenToken &tok) {
-  for (const auto &tr : tok.leadingTrivia) {
-    if (tr.kind == SyntaxKind::LineCommentTrivia ||
-        tr.kind == SyntaxKind::BlockCommentTrivia)
-      return true;
-  }
-  for (const auto &tr : tok.trailingTrivia) {
-    if (tr.kind == SyntaxKind::LineCommentTrivia ||
-        tr.kind == SyntaxKind::BlockCommentTrivia)
-      return true;
-  }
-  return false;
-}
-
-bool nodeContainsKind(const GreenNode &node, SyntaxKind target) {
-  if (node.kind == target) return true;
-  for (const auto &ch : node.children) {
-    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
-      if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
-        if (nodeContainsKind(*sub, target)) return true;
-      }
-    }
-  }
-  return false;
-}
-
-struct NodeMetrics {
-  unsigned flatWidth = 0;
-  bool hasComment = false;
-  bool hasSubquery = false;
-  bool hasCase = false;
-  bool hasOverClause = false;
-  bool hasMultiValueRows = false;
-  unsigned tokenCount = 0;
-};
-
-NodeMetrics measureNode(const GreenNode &node) {
-  NodeMetrics m;
-  std::vector<const GreenNode *> stack{&node};
-  int parenDepth = 0;
-  bool sawCommaAtZero = false;
-  while (!stack.empty()) {
-    const GreenNode *cur = stack.back();
-    stack.pop_back();
-    if (cur->kind == SyntaxKind::SubqueryExpression) m.hasSubquery = true;
-    if (cur->kind == SyntaxKind::CaseExpression) m.hasCase = true;
-    if (cur->kind == SyntaxKind::OverClause) m.hasOverClause = true;
-    for (auto it = cur->children.rbegin(); it != cur->children.rend(); ++it) {
-      if (std::holds_alternative<std::shared_ptr<const GreenNode>>(*it)) {
-        if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(*it)) {
-          stack.push_back(sub.get());
-        }
-      } else if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(*it)) {
-        if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
-        if (hasCommentTrivia(*tk)) m.hasComment = true;
-        if (m.tokenCount > 0) m.flatWidth += 1;
-        m.flatWidth += static_cast<unsigned>(tk->text.size());
-        ++m.tokenCount;
-        if (tk->tokenKind == TokenKind::Word) {
-          const std::string up = fmt_tokens::upperAscii(tk->text);
-          if (up == "CASE") m.hasCase = true;
-          if (up == "SELECT" || up == "WITH") {
-            if (cur != &node || m.tokenCount > 1) m.hasSubquery = true;
-          }
-        }
-        if (node.kind == SyntaxKind::ValuesClause) {
-          if (fmt_tokens::isCloseParen(tk->text)) ++parenDepth;
-          else if (fmt_tokens::isOpenParen(tk->text)) {
-            if (parenDepth > 0) --parenDepth;
-            if (parenDepth == 0 && sawCommaAtZero) m.hasMultiValueRows = true;
-          } else if (parenDepth == 0 && tk->text == ",") {
-            sawCommaAtZero = true;
-          }
-        }
-      }
-    }
-  }
-  return m;
-}
 
 TokenAtom tokenToAtom(const GreenToken *tk, std::string &upperBuf) {
   if (!tk) return {};
@@ -508,19 +432,23 @@ private:
     updateBetweenState(up);
 
     // Handle trailing boolean operators (e.g. WHERE a = 1 AND\n    b = 2)
+    const ActiveParenWrap *activeWrap =
+        (!parenWrapStack_.empty() && parenWrapStack_.back().parenDepth == parenDepth_)
+            ? &parenWrapStack_.back()
+            : nullptr;
     if (style_.breakBeforeBooleanOperators &&
         style_.booleanOperatorPosition == BooleanOperatorPosition::Trailing &&
         !betweenPending_ &&
         (up == "AND" || (up == "OR" && !fmt_tokens::isNonPredicateOr(
             prevWordUpper(idx), nextWordUpper(idx), isTriggerStmt_ && !sawTriggerBody_ && parenDepth_ == 0))) &&
-        (parenDepth_ == 0 || style_.breakBooleanGroups)) {
+        (relParenDepth() == 0 || style_.breakBooleanGroups || (activeWrap && activeWrap->wrapBool))) {
       pendingBreak_ = true;
-      pendingBreakIndent_ = targetIndent + ciw_;
+      pendingBreakIndent_ = (activeWrap && activeWrap->wrapBool) ? activeWrap->indent : (targetIndent + ciw_);
     }
 
     // Handle ClauseBodyStyle::NewLineIndented
     if (style_.clauseBodyStyle == ClauseBodyStyle::NewLineIndented &&
-        parenDepth_ == 0 && idx + 1 < tokens_.size() &&
+        relParenDepth() == 0 && idx + 1 < tokens_.size() &&
         (up == "SELECT" || up == "FROM" || up == "WHERE" || up == "HAVING" ||
          up == "SET" || up == "VALUES" ||
          (up == "BY" && idx > 0 &&
@@ -601,7 +529,7 @@ private:
     const std::string nextUp = nextWordUpper(idx);
     if (scope.insideOverWindow || inOverWindow_) return false;
     if (up == "SELECT") {
-      return !(tokens_[idx - 1]->text == "(" && parenDepth_ <= 1);
+      return tokens_[idx - 1]->text != "(";
     }
     if (up == "FROM") return prevUp != "DELETE";
     if (up == "WHERE" || up == "HAVING" || up == "WINDOW" || up == "RETURNING" ||
@@ -753,9 +681,18 @@ private:
                  !betweenPending_ && prevUp != "WHEN" &&
                  (up == "AND" || (up == "OR" && !fmt_tokens::isNonPredicateOr(
                      prevUp, nextUp, isTriggerStmt_ && !sawTriggerBody_ && parenDepth_ == 0))) &&
-                 (parenDepth_ == 0 || style_.breakBooleanGroups)) {
+                 (relParenDepth() == 0 || style_.breakBooleanGroups ||
+                  (!parenWrapStack_.empty() && parenWrapStack_.back().wrapBool &&
+                   parenWrapStack_.back().parenDepth == parenDepth_))) {
         doBreak = true;
-        ind = baseInd + ciw_;
+        ind = (!parenWrapStack_.empty() && parenWrapStack_.back().wrapBool &&
+               parenWrapStack_.back().parenDepth == parenDepth_)
+                  ? parenWrapStack_.back().indent
+                  : baseInd + ciw_;
+      } else if (!parenWrapStack_.empty() && parenWrapStack_.back().wrapConcat &&
+                 parenWrapStack_.back().parenDepth == parenDepth_ && tok->text == "||") {
+        doSoftBreak = true;
+        ind = parenWrapStack_.back().indent;
       } else if ((scope.insideOverWindow || inOverWindow_) && style_.breakWindowClauses &&
                  (((up == "PARTITION" || up == "ORDER") && nextUp == "BY") ||
                   up == "ROWS" || up == "RANGE" || up == "GROUPS")) {
@@ -864,8 +801,8 @@ private:
       }
     }
     if (up == "CASE") {
-      const bool fnParen = idx >= 2 && fmt_tokens::isFuncCallOpenParenBefore(tokens_[idx - 2]->text, tokens_[idx - 2]->tokenKind == TokenKind::Word, prevWordUpper(idx - 1));
-      const bool blocked = idx == 0 || fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[idx - 1]->text, fnParen, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
+      const bool fnArg = isFuncCallCaseArg(idx);
+      const bool blocked = idx == 0 || fnArg || fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[idx - 1]->text, false, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
       unwrappedCaseBases_.push_back((!caseWasAtStart && !doBreak && !blocked && currentLineCol_ >= 4) ? currentLineCol_ - 4 : std::max(scope.indent, proceduralBaseIndent()));
     } else if (up == "END" && !unwrappedCaseBases_.empty()) unwrappedCaseBases_.pop_back();
   }
@@ -886,19 +823,26 @@ private:
     // Discard an outer '(' break (e.g. COUNT(CASE ... END)) so WHEN doesn't break after itself,
     // while keeping comma/list breaks (e.g. SELECT ..., CASE ... END).
     const bool afterOpenParen = cursor_ > 0 && fmt_tokens::isOpenParen(tokens_[cursor_ - 1]->text);
+    const bool funcCallArg = isFuncCallCaseArg(cursor_);
     const bool hadOuterBreak = pendingBreak_;
     const bool breakBeforeCase = hadOuterBreak && !afterOpenParen;
     const int breakCaseIndent = pendingBreakIndent_;
     pendingBreak_ = false;
     pendingBreakIndent_ = 0;
-    const bool prevFnParen = cursor_ >= 2 && fmt_tokens::isFuncCallOpenParenBefore(tokens_[cursor_ - 2]->text, tokens_[cursor_ - 2]->tokenKind == TokenKind::Word, prevWordUpper(cursor_ - 1));
-    const bool alignToCaseCol = !atLineStart_ && !breakBeforeCase && !afterOpenParen && cursor_ > 0 &&
-        !fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[cursor_ - 1]->text, prevFnParen, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
-    int caseBase = (atLineStart_ || hadOuterBreak) ? enclosingIndent : currentLineIndent_;
+    const bool alignToCaseCol = !atLineStart_ && !breakBeforeCase && !afterOpenParen && !funcCallArg && cursor_ > 0 &&
+        !fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[cursor_ - 1]->text, false, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
+    int caseBase = breakBeforeCase
+                       ? breakCaseIndent
+                       : (atLineStart_ ? enclosingIndent : std::max(currentLineIndent_, enclosingIndent));
     const bool indentBranches = style_.indentCaseBranches;
     bool seenFirstWhenOrElse = false;
     Scope hdrScope; hdrScope.indent = caseBase;
     Scope branchScope; branchScope.indent = indentBranches ? caseBase + iw_ : caseBase;
+    int branchExprIndent = indentBranches ? branchScope.indent + iw_ : branchScope.indent;
+    auto syncBranchIndents = [&] {
+      branchScope.indent = indentBranches ? caseBase + iw_ : caseBase;
+      branchExprIndent = indentBranches ? branchScope.indent + iw_ : branchScope.indent;
+    };
     auto handleCaseTok = [&](const GreenToken *tk) {
       if (!tk || tk->kind == SyntaxKind::EndOfFile) return;
       const std::string up = tk->tokenKind == TokenKind::Word ? fmt_tokens::upperAscii(tk->text) : std::string{};
@@ -906,18 +850,21 @@ private:
       else if (up == "END") emitRawToken(tk, caseBase, indentBranches);
       else if (!seenFirstWhenOrElse) {
         emitRawToken(tk, breakBeforeCase && up == "CASE" ? breakCaseIndent : hdrScope.indent, breakBeforeCase && up == "CASE");
-        if (up == "CASE" && alignToCaseCol && currentLineCol_ >= 4) { caseBase = currentLineCol_ - 4; hdrScope.indent = caseBase; branchScope.indent = indentBranches ? caseBase + iw_ : caseBase; }
+        if (up == "CASE" && alignToCaseCol && currentLineCol_ >= 4) { caseBase = currentLineCol_ - 4; hdrScope.indent = caseBase; syncBranchIndents(); }
       } else formatTokenInScope(tk, branchScope);
     };
     for (const auto &ch : node.children) {
       if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) handleCaseTok(std::get<std::shared_ptr<const GreenToken>>(ch).get());
       else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
         if (sub && (sub->kind == SyntaxKind::WhenClause || sub->kind == SyntaxKind::ElseClause)) {
+          const int prevQpb = queryParenBase_;
+          queryParenBase_ = parenDepth_;
           for (const auto &wc : sub->children) {
             if (std::holds_alternative<std::shared_ptr<const GreenToken>>(wc)) handleCaseTok(std::get<std::shared_ptr<const GreenToken>>(wc).get());
-            else if (const auto &ws = std::get<std::shared_ptr<const GreenNode>>(wc)) if (ws) formatNode(*ws, branchScope.indent);
+            else if (const auto &ws = std::get<std::shared_ptr<const GreenNode>>(wc)) if (ws) formatNode(*ws, branchExprIndent);
           }
-        } else if (sub) formatNode(*sub, seenFirstWhenOrElse ? branchScope.indent : hdrScope.indent);
+          queryParenBase_ = prevQpb;
+        } else if (sub) formatNode(*sub, seenFirstWhenOrElse ? branchExprIndent : hdrScope.indent);
       }
     }
   }
@@ -978,17 +925,14 @@ private:
       const bool mustBreak = m.hasComment || m.hasSubquery || m.hasCase || m.flatWidth > budget;
       eff = mustBreak ? ListLayout::Vertical : ListLayout::Inline;
     }
-    bool hasTopLevelComma = false;
-    for (const auto &ch : node.children) {
-      if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
-        if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch)) {
-          if (tk->text == ",") { hasTopLevelComma = true; break; }
-        }
-      }
+    const bool hasTopLevelComma = fmt_doc::hasDirectTopLevelComma(node);
+    if (node.kind == SyntaxKind::ArgumentList && eff == ListLayout::Fit &&
+        !hasTopLevelComma && !m.hasComment) {
+      eff = ListLayout::Inline;
     }
     const bool singleArgCase =
         node.kind == SyntaxKind::ArgumentList && m.hasCase && !hasTopLevelComma &&
-        !m.hasComment && !m.hasSubquery;
+        !m.hasComment;
     const bool breakOpen =
         !isTypeMod && !singleArgCase && m.tokenCount > 2 &&
         (eff == ListLayout::Vertical || style_.breakAfterOpeningParen);
@@ -1104,12 +1048,20 @@ private:
 
   void formatSubquery(const GreenNode &node, int baseIndent) {
     const NodeMetrics m = measureNode(node);
+    const bool hasMultiClause =
+        nodeContainsKind(node, SyntaxKind::FromClause) ||
+        nodeContainsKind(node, SyntaxKind::WhereClause) ||
+        nodeContainsKind(node, SyntaxKind::SetOperationClause) ||
+        nodeContainsKind(node, SyntaxKind::WithClause);
     const bool wrap = style_.breakBeforeClauses && style_.indentSubqueries &&
-                      (m.flatWidth > 40 || isWithCteStmt_ || m.hasComment);
-    const int innerIndent = wrap ? baseIndent + iw_ : baseIndent;
+                      (hasMultiClause || m.flatWidth > 40 || isWithCteStmt_ || m.hasComment);
+    int effectiveBase = baseIndent;
+    int innerIndent = wrap ? effectiveBase + iw_ : effectiveBase;
     Scope sc;
     sc.indent = innerIndent;
     sc.insideSubquery = true;
+    const int prevQueryParenBase = queryParenBase_;
+    bool pushedQpb = false;
     for (const auto &ch : node.children) {
       if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
         const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
@@ -1119,10 +1071,23 @@ private:
           const int openIndent = openBreak ? pendingBreakIndent_ : baseIndent;
           pendingBreak_ = false;
           pendingBreakIndent_ = 0;
+          if (openBreak) {
+            effectiveBase = openIndent;
+            innerIndent = wrap ? effectiveBase + iw_ : effectiveBase;
+            sc.indent = innerIndent;
+          }
           emitRawToken(tk.get(), openIndent, openBreak);
+          if (!pushedQpb) {
+            queryParenBase_ = parenDepth_;
+            pushedQpb = true;
+          }
           if (wrap) { pendingBreak_ = true; pendingBreakIndent_ = innerIndent; }
         } else if (fmt_tokens::isCloseParen(tk->text)) {
-          emitRawToken(tk.get(), baseIndent, wrap);
+          if (pushedQpb && parenDepth_ == queryParenBase_) {
+            queryParenBase_ = prevQueryParenBase;
+            pushedQpb = false;
+          }
+          emitRawToken(tk.get(), effectiveBase, wrap);
         } else {
           formatTokenInScope(tk.get(), sc);
         }
@@ -1130,6 +1095,7 @@ private:
         if (sub) formatNode(*sub, innerIndent);
       }
     }
+    queryParenBase_ = prevQueryParenBase;
   }
 
   void formatValuesClause(const GreenNode &node, int baseIndent) {
@@ -1261,7 +1227,7 @@ private:
       return;
     }
     case SyntaxKind::ParenthesizedGroup: {
-      if (nodeContainsKind(node, SyntaxKind::SelectClause)) {
+      if (fmt_doc::isDirectSubqueryParen(node)) {
         formatSubquery(node, baseIndent);
         return;
       }
@@ -1283,70 +1249,53 @@ private:
         }
       }
       if (!sc.insideInList) {
+        bool hasTopBool = false, hasTopConcat = false;
+        fmt_doc::scanParenTopOps(node, hasTopBool, hasTopConcat);
         const NodeMetrics m = measureNode(node);
-        bool hasTopBool = false;
-        int depth = 0;
-        bool localBetween = false;
-        for (const auto &ch : node.children) {
-          if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
-            const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
-            if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
-            if (fmt_tokens::isOpenParen(tk->text)) ++depth;
-            else if (fmt_tokens::isCloseParen(tk->text) && depth > 0) --depth;
-            else if (depth == 1 && tk->tokenKind == TokenKind::Word) {
-              const std::string w = fmt_tokens::upperAscii(tk->text);
-              if (w == "BETWEEN") localBetween = true;
-              else if (w == "AND" && localBetween) localBetween = false;
-              else if (w == "AND" || w == "OR") { hasTopBool = true; break; }
-            }
-          }
-        }
         const bool shouldWrapBool =
-            hasTopBool &&
+            hasTopBool && style_.breakBeforeBooleanOperators &&
             (style_.breakBooleanGroups ||
-             (style_.columnLimit > 0 && m.flatWidth > style_.columnLimit / 2 && m.tokenCount >= 9));
-        if (shouldWrapBool && style_.breakBeforeBooleanOperators) {
-          Scope boolScope;
-          boolScope.indent = baseIndent + iw_;
-          boolScope.suppressOuterBreak = false;
+             (style_.columnLimit > 0 &&
+              m.flatWidth + static_cast<unsigned>(baseIndent) > style_.columnLimit &&
+              m.tokenCount >= 9));
+        const bool shouldWrapConcat =
+            !shouldWrapBool && hasTopConcat && style_.breakBeforeClauses &&
+            style_.columnLimit > 0 &&
+            m.flatWidth + static_cast<unsigned>(baseIndent) > style_.columnLimit;
+        if (shouldWrapBool || shouldWrapConcat) {
+          const int innerIndent = baseIndent + iw_;
+          parenWrapStack_.push_back(
+              ActiveParenWrap{parenDepth_ + 1, innerIndent, shouldWrapBool, shouldWrapConcat});
+          Scope innerScope;
+          innerScope.indent = innerIndent;
           int d = 0;
-          bool bPending = false;
           for (const auto &ch : node.children) {
             if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
               const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
               if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
               if (fmt_tokens::isOpenParen(tk->text)) {
                 ++d;
-                emitRawToken(tk.get(), baseIndent, false);
-                if (d == 1) pushSoftBreak(boolScope.indent);
-              } else if (fmt_tokens::isCloseParen(tk->text)) {
-                if (d == 1) pushSoftBreak(baseIndent);
-                if (d > 0) --d;
-                emitRawToken(tk.get(), baseIndent, false);
-              } else if (d == 1 && tk->tokenKind == TokenKind::Word) {
-                const std::string w = fmt_tokens::upperAscii(tk->text);
-                if (w == "BETWEEN") bPending = true;
-                else if (w == "AND" && bPending) {
-                  bPending = false;
-                  emitRawToken(tk.get(), boolScope.indent, false);
-                  continue;
-                } else if (w == "AND" || w == "OR") {
-                  if (style_.booleanOperatorPosition == BooleanOperatorPosition::Leading) {
-                    emitRawToken(tk.get(), boolScope.indent, false, /*forceSoftBreakBefore=*/true);
-                  } else {
-                    emitRawToken(tk.get(), boolScope.indent, false);
-                    pushSoftBreak(boolScope.indent);
-                  }
+                if (d == 1) {
+                  bool br = false;
+                  int ind = baseIndent;
+                  consumePendingBreak(br, ind);
+                  emitRawToken(tk.get(), ind, br);
                   continue;
                 }
-                emitRawToken(tk.get(), boolScope.indent, false);
-              } else {
-                formatTokenInScope(tk.get(), boolScope);
+              } else if (fmt_tokens::isCloseParen(tk->text)) {
+                if (d == 1) {
+                  --d;
+                  emitRawToken(tk.get(), baseIndent, false);
+                  continue;
+                }
+                if (d > 0) --d;
               }
+              formatTokenInScope(tk.get(), innerScope);
             } else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
-              if (sub) formatNode(*sub, boolScope.indent);
+              if (sub) formatNode(*sub, innerIndent);
             }
           }
+          parenWrapStack_.pop_back();
           return;
         }
       }
@@ -1475,11 +1424,38 @@ private:
   bool pendingBreak_ = false;
   int pendingBreakIndent_ = 0;
   int currentLineIndent_ = 0, currentLineCol_ = 0;
+  int relParenDepth() const { return std::max(0, parenDepth_ - queryParenBase_); }
+  bool isFuncCallCaseArg(std::size_t caseIdx) const {
+    if (caseIdx >= 2 && fmt_tokens::isOpenParen(tokens_[caseIdx - 1]->text) &&
+        fmt_tokens::isFuncCallOpenParenBefore(tokens_[caseIdx - 2]->text,
+                                              tokens_[caseIdx - 2]->tokenKind == TokenKind::Word,
+                                              prevWordUpper(caseIdx - 1))) {
+      return true;
+    }
+    if (caseIdx >= 3 && fmt_tokens::isOpenParen(tokens_[caseIdx - 2]->text)) {
+      const std::string p = prevWordUpper(caseIdx);
+      if ((p == "DISTINCT" || p == "ALL") &&
+          fmt_tokens::isFuncCallOpenParenBefore(tokens_[caseIdx - 3]->text,
+                                                tokens_[caseIdx - 3]->tokenKind == TokenKind::Word,
+                                                prevWordUpper(caseIdx - 2))) {
+        return true;
+      }
+    }
+    return false;
+  }
+  struct ActiveParenWrap {
+    int parenDepth = 0;
+    int indent = 0;
+    bool wrapBool = false;
+    bool wrapConcat = false;
+  };
   int parenDepth_ = 0;
+  int queryParenBase_ = 0;
   int blockDepth_ = 0;
   bool inDeclare_ = false;
   bool inOverWindow_ = false;
   std::vector<int> unwrappedCaseBases_;
+  std::vector<ActiveParenWrap> parenWrapStack_;
 };
 
 } // namespace

@@ -27,6 +27,23 @@ inline std::string renderDoc(const DocArena &arena,
 bool triviaHasNewlineBefore(const std::vector<GreenTrivia> &trivia, std::size_t idx);
 bool triviaHasNewlineAfter(const std::vector<GreenTrivia> &trivia, std::size_t idx);
 
+struct NodeMetrics {
+  unsigned flatWidth = 0;
+  bool hasComment = false;
+  bool hasSubquery = false;
+  bool hasCase = false;
+  bool hasOverClause = false;
+  bool hasMultiValueRows = false;
+  unsigned tokenCount = 0;
+};
+
+bool hasCommentTrivia(const GreenToken &tok);
+bool nodeContainsKind(const GreenNode &node, SyntaxKind target);
+NodeMetrics measureNode(const GreenNode &node);
+bool isDirectSubqueryParen(const GreenNode &node);
+bool hasDirectTopLevelComma(const GreenNode &node);
+void scanParenTopOps(const GreenNode &parenNode, bool &hasTopBool, bool &hasTopConcat);
+
 bool isNonSqlRoutineLanguage(std::string_view lowerLang);
 bool isDollarQuotedToken(std::string_view text, std::string_view &delimOut, std::string_view &bodyOut);
 bool containsErrorNodeOrFlag(const GreenNode &node);

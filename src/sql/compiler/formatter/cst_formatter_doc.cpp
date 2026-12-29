@@ -1,4 +1,5 @@
 #include "cst_formatter_doc.hpp"
+#include "cst_formatter_tokens.hpp"
 #include <algorithm>
 #include <cctype>
 #include <limits>
@@ -497,6 +498,199 @@ std::string trimOuterWhitespacePreservingComments(std::string_view text) {
     --end;
   }
   return std::string(text.substr(begin, end - begin));
+}
+
+bool hasCommentTrivia(const GreenToken &tok) {
+  for (const auto &tr : tok.leadingTrivia) {
+    if (tr.kind == SyntaxKind::LineCommentTrivia ||
+        tr.kind == SyntaxKind::BlockCommentTrivia)
+      return true;
+  }
+  for (const auto &tr : tok.trailingTrivia) {
+    if (tr.kind == SyntaxKind::LineCommentTrivia ||
+        tr.kind == SyntaxKind::BlockCommentTrivia)
+      return true;
+  }
+  return false;
+}
+
+bool nodeContainsKind(const GreenNode &node, SyntaxKind target) {
+  if (node.kind == target) return true;
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+      if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+        if (nodeContainsKind(*sub, target)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+NodeMetrics measureNode(const GreenNode &node) {
+  NodeMetrics m;
+  std::vector<const GreenNode *> stack{&node};
+  int parenDepth = 0;
+  bool sawCommaAtZero = false;
+  while (!stack.empty()) {
+    const GreenNode *cur = stack.back();
+    stack.pop_back();
+    if (cur->kind == SyntaxKind::SubqueryExpression) m.hasSubquery = true;
+    if (cur->kind == SyntaxKind::CaseExpression) m.hasCase = true;
+    if (cur->kind == SyntaxKind::OverClause) m.hasOverClause = true;
+    for (auto it = cur->children.rbegin(); it != cur->children.rend(); ++it) {
+      if (std::holds_alternative<std::shared_ptr<const GreenNode>>(*it)) {
+        if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(*it)) {
+          stack.push_back(sub.get());
+        }
+      } else if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(*it)) {
+        if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
+        if (hasCommentTrivia(*tk)) m.hasComment = true;
+        if (m.tokenCount > 0) m.flatWidth += 1;
+        m.flatWidth += static_cast<unsigned>(tk->text.size());
+        ++m.tokenCount;
+        if (tk->tokenKind == compiler::TokenKind::Word) {
+          const std::string up = fmt_tokens::upperAscii(tk->text);
+          if (up == "CASE") m.hasCase = true;
+          if (up == "SELECT" || up == "WITH") {
+            if (cur != &node || m.tokenCount > 1) m.hasSubquery = true;
+          }
+        }
+        if (node.kind == SyntaxKind::ValuesClause) {
+          if (fmt_tokens::isCloseParen(tk->text)) ++parenDepth;
+          else if (fmt_tokens::isOpenParen(tk->text)) {
+            if (parenDepth > 0) --parenDepth;
+            if (parenDepth == 0 && sawCommaAtZero) m.hasMultiValueRows = true;
+          } else if (parenDepth == 0 && tk->text == ",") {
+            sawCommaAtZero = true;
+          }
+        }
+      }
+    }
+  }
+  return m;
+}
+
+namespace {
+bool isQuerySpan(const std::vector<const GreenToken *> &tokens,
+                 std::size_t openIdx,
+                 std::size_t closeIdx) {
+  if (openIdx + 1 >= closeIdx) return false;
+  const GreenToken *t1 = tokens[openIdx + 1];
+  if (t1->tokenKind == compiler::TokenKind::Word) {
+    const std::string up = fmt_tokens::upperAscii(t1->text);
+    return up == "SELECT" || up == "WITH" || up == "VALUES";
+  }
+  if (fmt_tokens::isOpenParen(t1->text)) {
+    int depth = 1;
+    std::size_t innerClose = closeIdx;
+    for (std::size_t i = openIdx + 2; i < closeIdx; ++i) {
+      if (fmt_tokens::isOpenParen(tokens[i]->text)) ++depth;
+      else if (fmt_tokens::isCloseParen(tokens[i]->text)) {
+        --depth;
+        if (depth == 0) {
+          innerClose = i;
+          break;
+        }
+      }
+    }
+    if (innerClose >= closeIdx) return false;
+    if (innerClose == closeIdx - 1) {
+      return isQuerySpan(tokens, openIdx + 1, innerClose);
+    }
+    if (innerClose + 1 < closeIdx &&
+        tokens[innerClose + 1]->tokenKind == compiler::TokenKind::Word) {
+      const std::string up = fmt_tokens::upperAscii(tokens[innerClose + 1]->text);
+      return fmt_tokens::isSetOpWord(up);
+    }
+  }
+  return false;
+}
+} // namespace
+
+bool isDirectSubqueryParen(const GreenNode &node) {
+  std::vector<const GreenToken *> tokens;
+  std::vector<const GreenNode *> stack{&node};
+  while (!stack.empty()) {
+    const GreenNode *cur = stack.back();
+    stack.pop_back();
+    for (auto it = cur->children.rbegin(); it != cur->children.rend(); ++it) {
+      if (std::holds_alternative<std::shared_ptr<const GreenNode>>(*it)) {
+        if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(*it)) {
+          stack.push_back(sub.get());
+        }
+      } else if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(*it)) {
+        if (tk && tk->kind != SyntaxKind::EndOfFile) tokens.push_back(tk.get());
+      }
+    }
+  }
+  if (tokens.size() < 3 || !fmt_tokens::isOpenParen(tokens.front()->text)) return false;
+  int depth = 1;
+  std::size_t closeIdx = tokens.size();
+  for (std::size_t i = 1; i < tokens.size(); ++i) {
+    if (fmt_tokens::isOpenParen(tokens[i]->text)) ++depth;
+    else if (fmt_tokens::isCloseParen(tokens[i]->text)) {
+      --depth;
+      if (depth == 0) {
+        closeIdx = i;
+        break;
+      }
+    }
+  }
+  if (closeIdx >= tokens.size()) return false;
+  return isQuerySpan(tokens, 0, closeIdx);
+}
+
+bool hasDirectTopLevelComma(const GreenNode &node) {
+  for (const auto &ch : node.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
+      if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch)) {
+        if (tk->text == ",") return true;
+      }
+    }
+  }
+  return false;
+}
+
+void scanParenTopOps(const GreenNode &parenNode, bool &hasTopBool, bool &hasTopConcat) {
+  hasTopBool = false;
+  hasTopConcat = false;
+  int d = 0;
+  bool localBetween = false;
+  std::vector<const GreenNode *> stack{&parenNode};
+  while (!stack.empty()) {
+    const GreenNode *cur = stack.back();
+    stack.pop_back();
+    if (cur != &parenNode &&
+        (cur->kind == SyntaxKind::CaseExpression ||
+         cur->kind == SyntaxKind::SubqueryExpression ||
+         cur->kind == SyntaxKind::FunctionCall ||
+         cur->kind == SyntaxKind::ArgumentList ||
+         cur->kind == SyntaxKind::OverClause)) {
+      continue;
+    }
+    for (auto it = cur->children.rbegin(); it != cur->children.rend(); ++it) {
+      if (std::holds_alternative<std::shared_ptr<const GreenNode>>(*it)) {
+        if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(*it)) {
+          stack.push_back(sub.get());
+        }
+      } else if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(*it)) {
+        if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
+        if (fmt_tokens::isOpenParen(tk->text)) ++d;
+        else if (fmt_tokens::isCloseParen(tk->text)) {
+          if (d > 0) --d;
+        } else if (d == 1) {
+          if (tk->tokenKind == compiler::TokenKind::Word) {
+            const std::string up = fmt_tokens::upperAscii(tk->text);
+            if (up == "BETWEEN") localBetween = true;
+            else if (up == "AND" && localBetween) localBetween = false;
+            else if (up == "AND" || up == "OR") hasTopBool = true;
+          } else if (tk->text == "||") {
+            hasTopConcat = true;
+          }
+        }
+      }
+    }
+  }
 }
 
 } // namespace quesail::sql::cst::fmt_doc

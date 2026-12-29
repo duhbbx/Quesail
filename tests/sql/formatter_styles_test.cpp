@@ -1920,6 +1920,8 @@ void checkTriggerAndUpdateCaseAlignment() {
 
 } // namespace
 
+void checkNestedCaseSubqueryAndAnalyticsFormatting();
+
 int main() {
   checkPresetMatrixAndIdempotency();
   checkPreviouslyUnwiredOptions();
@@ -1945,6 +1947,7 @@ int main() {
   checkCstFormatSqlRange();
   checkFmtOffOnDirectives();
   checkTriggerAndUpdateCaseAlignment();
+  checkNestedCaseSubqueryAndAnalyticsFormatting();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }

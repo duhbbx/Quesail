@@ -991,7 +991,9 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-outline-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-outline COMMAND quesail-sql-outline-tests)
     set_tests_properties(quesail-sql-outline PROPERTIES TIMEOUT 30 LABELS "sql;unit")
-    add_executable(quesail-sql-formatter-styles "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/formatter_styles_test.cpp")
+    add_executable(quesail-sql-formatter-styles
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/formatter_styles_test.cpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/formatter_nested_expr_test.cpp")
     target_link_libraries(quesail-sql-formatter-styles PRIVATE quesail_sql_ide Threads::Threads)
     set_target_properties(quesail-sql-formatter-styles PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-formatter-styles COMMAND quesail-sql-formatter-styles)
