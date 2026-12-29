@@ -19,4 +19,8 @@ export interface SqlFormatPrefPayload {
   blankLinesBetweenStatements?: number;
   routineMaxEmptyLines?: number;
   formatOnSave?: boolean;
+  indentCaseBranches?: boolean;
+  alignCaseWhen?: boolean;
+  caseWhenIndent?: 'Indented' | 'SameColumn';
+  caseThenStyle?: 'Auto' | 'SameLine' | 'NewLine' | 'NewLineIndented';
 }

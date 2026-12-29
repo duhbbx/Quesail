@@ -144,8 +144,10 @@ type QueryResult struct {
 	ElapsedMs     int64            `json:"elapsedMs"`
 	Truncated     bool             `json:"truncated"`
 	CellTruncated    bool             `json:"cellTruncated"`
-	FailedStatements int              `json:"failedStatements,omitempty"`
-	Error            string           `json:"error,omitempty"`
+	FailedStatements int                `json:"failedStatements,omitempty"`
+	ServerOutput     []ServerOutputLine `json:"serverOutput,omitempty"`
+	ServerMsgTrunc   bool               `json:"serverMessagesTruncated,omitempty"`
+	Error            string             `json:"error,omitempty"`
 }
 
 // SchemaParams configures worker.schema.
@@ -230,8 +232,13 @@ type RollbackPlanResult struct {
 
 // FormatSQLParams configures worker.format_sql.
 type FormatSQLParams struct {
-	Driver string `json:"driver"`
-	SQL    string `json:"sql"`
+	Driver             string `json:"driver"`
+	SQL                string `json:"sql"`
+	DialectOverride    string `json:"dialectOverride,omitempty"`
+	IndentCaseBranches *bool  `json:"indentCaseBranches,omitempty"`
+	AlignCaseWhen      *bool  `json:"alignCaseWhen,omitempty"`
+	CaseWhenIndent     string `json:"caseWhenIndent,omitempty"`
+	CaseThenStyle      string `json:"caseThenStyle,omitempty"`
 }
 
 // FormatSQLResult is returned by worker.format_sql.
@@ -740,6 +747,7 @@ type DiagnoseSQLParams struct {
 	ConnectionID     string   `json:"connectionId,omitempty"`
 	Profile          *Profile `json:"profile,omitempty"`
 	CollectIfMissing bool     `json:"collectIfMissing,omitempty"`
+	DialectOverride  string   `json:"dialectOverride,omitempty"`
 }
 
 // SQLDiagnostic describes one lexical/syntax diagnostic item.
@@ -749,9 +757,10 @@ type SQLDiagnostic struct {
 	Column      int    `json:"column"`
 	EndLine     int    `json:"endLine"`
 	EndColumn   int    `json:"endColumn"`
-	Message     string `json:"message"`
-	Code        string `json:"code"`
-	Unnecessary bool   `json:"unnecessary,omitempty"`
+	Message     string        `json:"message"`
+	Code        string        `json:"code"`
+	Unnecessary bool          `json:"unnecessary,omitempty"`
+	QuickFixes  []SQLQuickFix `json:"quickFixes,omitempty"`
 }
 
 // SQLStatementSummary summarizes one parsed SQL statement.
@@ -784,6 +793,7 @@ type CompleteSQLParams struct {
 	ConnectionID     string   `json:"connectionId,omitempty"`
 	Profile          *Profile `json:"profile,omitempty"`
 	CollectIfMissing bool     `json:"collectIfMissing,omitempty"`
+	DialectOverride  string   `json:"dialectOverride,omitempty"`
 }
 
 // CompletionItem represents a single compiler-backed SQL completion candidate.
@@ -858,6 +868,7 @@ type SymbolInfoParams struct {
 	ConnectionID     string   `json:"connectionId,omitempty"`
 	Profile          *Profile `json:"profile,omitempty"`
 	CollectIfMissing bool     `json:"collectIfMissing,omitempty"`
+	DialectOverride  string   `json:"dialectOverride,omitempty"`
 }
 
 // SymbolColumn describes a column returned in SymbolInfoResult.
@@ -911,6 +922,7 @@ type OptimizeSQLResult struct {
 	RulesApplied []string         `json:"rulesApplied"`
 	Advice       []OptimizeAdvice `json:"advice"`
 	PlanReport   string           `json:"planReport"`
+	RewrittenSQL string           `json:"rewrittenSql,omitempty"`
 	Diagnostics  []SQLDiagnostic  `json:"diagnostics"`
 }
 

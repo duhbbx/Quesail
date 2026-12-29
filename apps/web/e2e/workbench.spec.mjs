@@ -39,4 +39,9 @@ test('authenticated workbench flows and 4-theme visual check', async ({ page }) 
   // Navigate to Preferences -> Keymap preset switcher
   await page.goto('/preferences');
   await expect(page.getByText('SQL 编辑器快捷键方案')).toBeVisible();
+
+  // Verify workbench new Combo A/B launchers & split controls exist
+  await page.goto('/');
+  await expect(page.getByTitle('左右分屏')).toBeVisible();
+  await expect(page.getByTitle('上下分屏')).toBeVisible();
 });

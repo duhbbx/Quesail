@@ -12,17 +12,33 @@ import {
   BarChartOutlined,
   CloseOutlined,
   CopyOutlined,
+  LockOutlined,
   PushpinOutlined,
-  SafetyCertificateOutlined
+  SafetyCertificateOutlined,
+  TableOutlined,
+  UnlockOutlined
 } from '@ant-design/icons';
 import { Button, Empty, Space, Tag, Tooltip, Typography, message } from 'antd';
-import type { QueryResultResponse } from '../types/api';
+import type { AssetItem, QueryResultResponse, TableForeignKeyDef } from '../types/api';
 import { computeAutoColumnWidth } from '../utils/tableColumnSizing';
 import { ColumnProfileBar } from './ColumnProfileBar';
 import { DatasetProfileDrawer } from './DatasetProfileDrawer';
+import { FkPreviewPopover } from './workbench/FkPreviewPopover';
+import { QuickPivotModal } from './workbench/QuickPivotModal';
+import { computeHeaderMiniStats, computeStickyLeftOffsets } from './workbench/ResultGridToolbarExtras';
+
+export interface ResultGridFkEntry {
+  asset: AssetItem;
+  database?: string;
+  schema: string;
+  fk: TableForeignKeyDef;
+  refCol: string;
+  onJump: () => void;
+}
 
 interface VirtualResultGridProps {
   result: QueryResultResponse | null;
+  fkMap?: Record<string, ResultGridFkEntry>;
   onInspectCell?: (payload: { column: string; columnType: string; value: string; rowIndex: number }) => void;
   onFilterByValue?: (columnName: string, value: string) => void;
 }
@@ -40,18 +56,22 @@ function formatStatNum(n: number): string {
   return Number.isInteger(n) ? n.toLocaleString() : Number(n.toFixed(4)).toLocaleString();
 }
 
-export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, onInspectCell, onFilterByValue }) => {
+export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, fkMap, onInspectCell, onFilterByValue }) => {
   const parentRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
   const [sorting, setSorting] = useState<SortingState>([]);
   const [selectedColName, setSelectedColName] = useState<string | null>(null);
   const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
+  const [pivotOpen, setPivotOpen] = useState(false);
+  const [frozenCols, setFrozenCols] = useState<string[]>([]);
+  const [showMiniBars, setShowMiniBars] = useState(false);
   const [pinnedRowIndices, setPinnedRowIndices] = useState<number[]>([]);
   const [selAnchor, setSelAnchor] = useState<CellCoord | null>(null);
   const [selFocus, setSelFocus] = useState<CellCoord | null>(null);
 
   useEffect(() => {
     setPinnedRowIndices([]);
+    setFrozenCols((prev) => (result ? prev.filter((c) => result.columns.includes(c)) : []));
     setSelAnchor(null);
     setSelFocus(null);
     if (!result || !selectedColName || !result.columns.includes(selectedColName)) {
@@ -128,37 +148,80 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
     [result?.maskedColumns]
   );
 
+  const miniStatsMap = useMemo(
+    () => (showMiniBars ? computeHeaderMiniStats(result) : new Map()),
+    [showMiniBars, result]
+  );
+
+  const toggleFreezeCol = (col: string) => {
+    setFrozenCols((prev) => {
+      if (prev.includes(col)) return prev.filter((c) => c !== col);
+      if (prev.length >= 4) {
+        message.info('最多同时冻结 4 列');
+        return prev;
+      }
+      return [...prev, col];
+    });
+  };
+
   const columns = useMemo<ColumnDef<RowObj>[]>(() => {
     if (!result) return [];
     return result.columns.map((col, idx) => {
       const colType = result.columnTypes[idx] || 'TEXT';
       const isMaskedCol = maskedColSet.has(col.toLowerCase());
+      const isFrozen = frozenCols.includes(col);
+      const mini = miniStatsMap.get(col);
       return {
         accessorKey: col,
         header: () => (
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
-              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{col}</span>
-              {isMaskedCol && (
-                <Tooltip title="该字段已命中敏感数据策略并执行动态脱敏">
-                  <SafetyCertificateOutlined style={{ fontSize: 12, color: 'var(--qs-accent)', flexShrink: 0 }} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, width: '100%' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, overflow: 'hidden' }}>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{col}</span>
+                {isMaskedCol && (
+                  <Tooltip title="该字段已命中敏感数据策略并执行动态脱敏">
+                    <SafetyCertificateOutlined style={{ fontSize: 12, color: 'var(--qs-accent)', flexShrink: 0 }} />
+                  </Tooltip>
+                )}
+                <span style={{ fontSize: 10, color: 'var(--qs-textMuted)', fontWeight: 400 }}>{colType}</span>
+              </div>
+              <Space size={4}>
+                <Tooltip title={isFrozen ? '取消冻结该列' : '冻结该列到左侧 (最多 4 列)'}>
+                  {isFrozen ? (
+                    <LockOutlined
+                      style={{ fontSize: 11, color: 'var(--qs-accent)', cursor: 'pointer' }}
+                      onClick={(e) => { e.stopPropagation(); toggleFreezeCol(col); }}
+                    />
+                  ) : (
+                    <UnlockOutlined
+                      style={{ fontSize: 11, color: 'var(--qs-textMuted)', opacity: 0.6, cursor: 'pointer' }}
+                      onClick={(e) => { e.stopPropagation(); toggleFreezeCol(col); }}
+                    />
+                  )}
                 </Tooltip>
-              )}
-              <span style={{ fontSize: 10, color: 'var(--qs-textMuted)', fontWeight: 400 }}>{colType}</span>
+                <Tooltip title="查看该列分布与聚合统计">
+                  <BarChartOutlined
+                    style={{
+                      fontSize: 12,
+                      color: selectedColName === col ? 'var(--qs-accent)' : 'var(--qs-textMuted)',
+                      flexShrink: 0
+                    }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedColName((prev) => (prev === col ? null : col));
+                    }}
+                  />
+                </Tooltip>
+              </Space>
             </div>
-            <Tooltip title="查看该列分布与聚合统计">
-              <BarChartOutlined
-                style={{
-                  fontSize: 12,
-                  color: selectedColName === col ? 'var(--qs-accent)' : 'var(--qs-textMuted)',
-                  flexShrink: 0
-                }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setSelectedColName((prev) => (prev === col ? null : col));
-                }}
-              />
-            </Tooltip>
+            {mini && (
+              <Tooltip title={`填充率 ${mini.fillPct}% · 空值 ${mini.nullPct}% · 唯一率 ${mini.distinctRatio}%`}>
+                <div style={{ display: 'flex', height: 3, borderRadius: 2, overflow: 'hidden', background: 'var(--qs-borderSubtle)' }}>
+                  <div style={{ width: `${mini.fillPct}%`, background: 'var(--qs-accent)' }} />
+                  <div style={{ width: `${mini.nullPct}%`, background: 'var(--qs-danger)' }} />
+                </div>
+              </Tooltip>
+            )}
           </div>
         ),
         size: computeAutoColumnWidth(
@@ -186,7 +249,7 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
         }
       };
     });
-  }, [result, selectedColName, maskedColSet]);
+  }, [result, selectedColName, maskedColSet, frozenCols, miniStatsMap]);
 
   const table = useReactTable({
     data,
@@ -354,16 +417,42 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
             </Typography.Text>
           )}
         </div>
-        <Button
-          size="small"
-          type="text"
-          icon={<BarChartOutlined />}
-          onClick={() => setProfileDrawerOpen(true)}
-          style={{ marginRight: selectedColName ? 6 : 0, fontSize: 12 }}
-        >
-          数据画像
-        </Button>
+        <Space size={4} style={{ marginRight: selectedColName ? 6 : 0 }}>
+          {frozenCols.length > 0 && (
+            <Button size="small" type="text" onClick={() => setFrozenCols([])} style={{ fontSize: 11.5 }}>
+              解冻 ({frozenCols.length})
+            </Button>
+          )}
+          <Button
+            size="small"
+            type={showMiniBars ? 'primary' : 'text'}
+            ghost={showMiniBars}
+            onClick={() => setShowMiniBars((v) => !v)}
+            style={{ fontSize: 12 }}
+          >
+            列分布条
+          </Button>
+          <Button
+            size="small"
+            type="text"
+            icon={<TableOutlined />}
+            onClick={() => setPivotOpen(true)}
+            style={{ fontSize: 12 }}
+          >
+            即时透视
+          </Button>
+          <Button
+            size="small"
+            type="text"
+            icon={<BarChartOutlined />}
+            onClick={() => setProfileDrawerOpen(true)}
+            style={{ fontSize: 12 }}
+          >
+            数据画像
+          </Button>
+        </Space>
       </div>
+      <QuickPivotModal open={pivotOpen} result={result} onClose={() => setPivotOpen(false)} />
       <DatasetProfileDrawer
         open={profileDrawerOpen}
         result={result}
@@ -384,18 +473,25 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
       >
         <table className="qs-vgrid-table">
           <thead style={{ position: 'sticky', top: 0, zIndex: 2 }}>
-            {table.getHeaderGroups().map((hg) => (
+            {table.getHeaderGroups().map((hg) => {
+              const stickyMap = computeStickyLeftOffsets(frozenCols, hg.headers);
+              return (
               <tr key={hg.id}>
-                <th className="qs-vgrid-th" style={{ width: 54, textAlign: 'center' }} title="点击行号可固定/取消固定该行">
+                <th className="qs-vgrid-th" style={{ width: 54, textAlign: 'center', position: 'sticky', left: 0, zIndex: 4, background: 'var(--qs-bgPanelHeader)' }} title="点击行号可固定/取消固定该行">
                   #
                 </th>
-                {hg.headers.map((header) => (
+                {hg.headers.map((header) => {
+                  const stickyLeft = stickyMap.get(header.column.id);
+                  return (
                   <th
                     key={header.id}
                     className="qs-vgrid-th"
                     style={{
                       width: header.getSize(),
-                      background: header.column.id === selectedColName ? 'var(--qs-accentSoft)' : undefined
+                      position: stickyLeft !== undefined ? 'sticky' : undefined,
+                      left: stickyLeft,
+                      zIndex: stickyLeft !== undefined ? 3 : undefined,
+                      background: header.column.id === selectedColName ? 'var(--qs-accentSoft)' : stickyLeft !== undefined ? 'var(--qs-bgPanelHeader)' : undefined
                     }}
                     onClick={header.column.getToggleSortingHandler()}
                   >
@@ -416,9 +512,11 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
                       className="qs-vgrid-resizer"
                     />
                   </th>
-                ))}
+                  );
+                })}
               </tr>
-            ))}
+              );
+            })}
           </thead>
           <tbody style={{ position: 'relative', height: totalHeight }}>
             {virtualRows.length > 0 && virtualRows[0].start > 0 && (
@@ -437,6 +535,9 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
                       width: 54,
                       textAlign: 'center',
                       cursor: 'pointer',
+                      position: 'sticky',
+                      left: 0,
+                      zIndex: 2,
                       color: isPinned ? 'var(--qs-accent)' : 'var(--qs-textMuted)',
                       background: isPinned ? 'var(--qs-accentSoft)' : 'var(--qs-bgSubtle)',
                       fontWeight: isPinned ? 600 : 400
@@ -454,10 +555,16 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
                     {isPinned ? <PushpinOutlined style={{ fontSize: 10, marginRight: 2 }} /> : null}
                     {row.original.__srcIdx + 1}
                   </td>
-                  {row.getVisibleCells().map((cell, colIdx) => {
+                  {(() => {
+                    const rowSticky = computeStickyLeftOffsets(
+                      frozenCols,
+                      table.getFlatHeaders().map((h) => ({ id: h.column.id, getSize: () => h.getSize() }))
+                    );
+                    return row.getVisibleCells().map((cell, colIdx) => {
                     const raw = cell.getValue();
                     const colName = result.columns[colIdx] || cell.column.id;
                     const colType = result.columnTypes[colIdx] || 'TEXT';
+                    const stickyLeft = rowSticky.get(cell.column.id);
                     const inSel =
                       selBounds !== null &&
                       vRow.index >= selBounds.r1 &&
@@ -471,7 +578,10 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
                         style={{
                           maxWidth: cell.column.getSize(),
                           width: cell.column.getSize(),
-                          background: inSel ? 'var(--qs-accentSoft)' : isPinned ? 'var(--qs-bgSubtle)' : undefined,
+                          position: stickyLeft !== undefined ? 'sticky' : undefined,
+                          left: stickyLeft,
+                          zIndex: stickyLeft !== undefined ? 1 : undefined,
+                          background: inSel ? 'var(--qs-accentSoft)' : isPinned || stickyLeft !== undefined ? 'var(--qs-bgSubtle)' : undefined,
                           boxShadow: inSel ? 'inset 0 0 0 1px var(--qs-accentBorder)' : undefined
                         }}
                         title={raw === null ? 'NULL' : String(raw)}
@@ -490,7 +600,12 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
                             setSelFocus({ row: vRow.index, col: colIdx });
                           }
                         }}
-                        onClick={() => {
+                        onClick={(e) => {
+                          const fkEntry = fkMap?.[colName];
+                          if ((e.metaKey || e.ctrlKey) && fkEntry && raw !== null && raw !== undefined) {
+                            fkEntry.onJump();
+                            return;
+                          }
                           if (!selStats) {
                             onInspectCell?.({
                               column: colName,
@@ -501,10 +616,24 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
                           }
                         }}
                       >
-                        {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, maxWidth: '100%' }}>
+                          {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                          {fkMap?.[colName] && raw !== null && raw !== undefined && (
+                            <FkPreviewPopover
+                              asset={fkMap[colName].asset}
+                              database={fkMap[colName].database}
+                              schema={fkMap[colName].schema}
+                              fk={fkMap[colName].fk}
+                              refCol={fkMap[colName].refCol}
+                              value={String(raw)}
+                              onJumpFullTable={fkMap[colName].onJump}
+                            />
+                          )}
+                        </div>
                       </td>
                     );
-                  })}
+                  });
+                  })()}
                 </tr>
               );
             })}

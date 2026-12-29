@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { Button, Divider, Dropdown, Segmented, Tooltip } from 'antd';
+import { Button, Checkbox, Divider, Dropdown, Popover, Segmented, Select, Space, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import {
   ApartmentOutlined,
@@ -25,6 +25,8 @@ import {
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import { SQL_FORMAT_PRESETS } from './sqlFormatPresets';
+import { DialectOverrideSelect } from './QueryTabExtraPanels';
+import type { CaseFormatOptions } from '../../types/webSyncTypes';
 
 export type ResultLayoutMode = 'vertical' | 'horizontal' | 'editor_only';
 
@@ -52,6 +54,11 @@ interface QueryEditorToolbarProps {
   continueOnError?: boolean;
   onToggleContinueOnError?: () => void;
   onOpenHistory: () => void;
+  onOpenLocalHistory?: () => void;
+  dialectOverride?: string;
+  onChangeDialectOverride?: (d: string) => void;
+  caseFormatOpts?: CaseFormatOptions;
+  onChangeCaseFormatOpts?: (opts: CaseFormatOptions) => void;
   onSubmitTicket: () => void;
 }
 
@@ -79,6 +86,11 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
   continueOnError,
   onToggleContinueOnError,
   onOpenHistory,
+  onOpenLocalHistory,
+  dialectOverride,
+  onChangeDialectOverride,
+  caseFormatOpts,
+  onChangeCaseFormatOpts,
   onSubmitTicket
 }) => {
   const { themeSpec } = useApp();
@@ -189,6 +201,45 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
             >
               {t('workbench.formatSql')}
             </Dropdown.Button>
+            {onChangeCaseFormatOpts && (
+              <Popover
+                trigger="click"
+                title="CASE 格式化选项"
+                content={
+                  <Space direction="vertical" size={6} style={{ width: 210 }}>
+                    <Checkbox
+                      checked={Boolean(caseFormatOpts?.indentCaseBranches)}
+                      onChange={(e) => onChangeCaseFormatOpts({ ...caseFormatOpts, indentCaseBranches: e.target.checked })}
+                    >
+                      CASE 分支缩进
+                    </Checkbox>
+                    <Checkbox
+                      checked={Boolean(caseFormatOpts?.alignCaseWhen)}
+                      onChange={(e) => onChangeCaseFormatOpts({ ...caseFormatOpts, alignCaseWhen: e.target.checked })}
+                    >
+                      WHEN / THEN 对齐
+                    </Checkbox>
+                    <Select
+                      size="small"
+                      style={{ width: '100%' }}
+                      value={caseFormatOpts?.caseThenStyle || 'Auto'}
+                      onChange={(v) => onChangeCaseFormatOpts({ ...caseFormatOpts, caseThenStyle: v as CaseFormatOptions['caseThenStyle'] })}
+                      options={[
+                        { value: 'Auto', label: 'THEN: 自动' },
+                        { value: 'SameLine', label: 'THEN: 同行' },
+                        { value: 'NewLine', label: 'THEN: 换行' },
+                        { value: 'NewLineIndented', label: 'THEN: 换行缩进' }
+                      ]}
+                    />
+                  </Space>
+                }
+              >
+                <Button size="small" style={{ flexShrink: 0 }}>CASE</Button>
+              </Popover>
+            )}
+            {onChangeDialectOverride && (
+              <DialectOverrideSelect value={dialectOverride || ''} onChange={onChangeDialectOverride} />
+            )}
             <Dropdown.Button
               size="small"
               style={{ width: 'auto', flexShrink: 0 }}
@@ -229,6 +280,13 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
               style={{ flexShrink: 0 }}
             >
               {t('toolbar.continueOnError')}
+            </Button>
+          </Tooltip>
+        )}
+        {onOpenLocalHistory && (
+          <Tooltip title="SQL 本地历史快照与恢复">
+            <Button size="small" icon={<HistoryOutlined />} onClick={onOpenLocalHistory} style={{ flexShrink: 0 }}>
+              本地历史
             </Button>
           </Tooltip>
         )}

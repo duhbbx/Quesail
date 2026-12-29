@@ -7,6 +7,7 @@ import type { AssetItem, CatalogNode, GlobalSearchItem } from '../../types/api';
 import { AssetSelect } from '../AssetSelect';
 import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
+import { FullTextDataSearchPane } from './FullTextDataSearchPane';
 
 type SearchScope = 'all' | 'table' | 'column' | 'object';
 
@@ -33,6 +34,7 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
   const [selectedAssetId, setSelectedAssetId] = useState<string>('__ALL__');
   const [keyword, setKeyword] = useState('');
   const [scope, setScope] = useState<SearchScope>('all');
+  const [searchMode, setSearchMode] = useState<'objects' | 'fulltext'>('objects');
   const [loading, setLoading] = useState(false);
   const [serverItems, setServerItems] = useState<GlobalSearchItem[]>([]);
   const [scannedAssets, setScannedAssets] = useState(0);
@@ -180,15 +182,26 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
           />
           <Segmented
             size="small"
-            value={scope}
-            onChange={(v) => setScope(v as SearchScope)}
+            value={searchMode}
+            onChange={(v) => setSearchMode(v as 'objects' | 'fulltext')}
             options={[
-              { value: 'all', label: `全部 (${mergedItems.length})` },
-              { value: 'table', label: '表' },
-              { value: 'column', label: '字段' },
-              { value: 'object', label: '视图/例程' }
+              { value: 'objects', label: '对象搜索' },
+              { value: 'fulltext', label: '全库数据全文搜索' }
             ]}
           />
+          {searchMode === 'objects' && (
+            <Segmented
+              size="small"
+              value={scope}
+              onChange={(v) => setScope(v as SearchScope)}
+              options={[
+                { value: 'all', label: `全部 (${mergedItems.length})` },
+                { value: 'table', label: '表' },
+                { value: 'column', label: '字段' },
+                { value: 'object', label: '视图/例程' }
+              ]}
+            />
+          )}
         </Space>
 
         <Space size={8}>
@@ -202,7 +215,16 @@ export const ObjectSearchTabView: React.FC<ObjectSearchTabViewProps> = ({
       </div>
 
       <div style={{ flex: 1, minHeight: 0, overflow: 'auto', padding: 8 }}>
-        {loading && mergedItems.length === 0 ? (
+        {searchMode === 'fulltext' ? (
+          (selectedAssetId !== '__ALL__' ? selectedAssetId : asset?.id || dbAssets[0]?.id) ? (
+            <FullTextDataSearchPane
+              assetId={selectedAssetId !== '__ALL__' ? selectedAssetId : asset?.id || dbAssets[0]!.id}
+              database={asset?.dbName}
+            />
+          ) : (
+            <Empty description="请先选择目标数据源以执行全库数据全文搜索" />
+          )
+        ) : loading && mergedItems.length === 0 ? (
           <div style={{ padding: 48, textAlign: 'center' }}>
             <Spin />
           </div>

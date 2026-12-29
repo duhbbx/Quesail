@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Empty, Segmented, Select, Space, Table, Tag, Typography, message } from 'antd';
-import { CodeOutlined, DiffOutlined, PlayCircleOutlined, SendOutlined } from '@ant-design/icons';
+import { CodeOutlined, DiffOutlined, DownloadOutlined, PlayCircleOutlined, SendOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, TableDetailResponse } from '../../types/api';
+import { downloadTocCompareReportHtml, escapeHtmlForReport } from '../../utils/compareReportHtml';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
 import { discoverAssetTableDetails } from './tableMetadataHelper';
@@ -268,6 +269,32 @@ export const DataCompareTabView: React.FC<DataCompareTabViewProps> = ({
         </Space>
 
         <Space size={6}>
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            disabled={diffRows.length === 0}
+            onClick={() =>
+              downloadTocCompareReportHtml({
+                filename: `data-compare-${tgtTableName || 'report'}.html`,
+                title: `数据对比报告: ${srcTableName} → ${tgtTableName}`,
+                summaryItems: [
+                  { label: '全部行', value: String(diffRows.length) },
+                  { label: '新增', value: String(counts.only_source) },
+                  { label: '修改', value: String(counts.modified) },
+                  { label: '多出', value: String(counts.only_target) },
+                  { label: '一致', value: String(counts.identical) }
+                ],
+                sections: diffRows.slice(0, 200).map((r, i) => ({
+                  id: `row-${i}`,
+                  title: `主键 ${keyColumn} = ${r.keyDisplay}`,
+                  badge: r.status,
+                  bodyHtml: `<pre>${escapeHtmlForReport(r.syncSql || '-- 无需变更')}</pre>`
+                }))
+              })
+            }
+          >
+            导出 HTML 报告
+          </Button>
           <Button
             size="small"
             icon={<CodeOutlined />}

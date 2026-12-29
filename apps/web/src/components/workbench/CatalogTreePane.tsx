@@ -1,33 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  ApartmentOutlined,
-  ApiOutlined,
-  ArrowDownOutlined,
-  ArrowUpOutlined,
-  CheckOutlined,
-  ClusterOutlined,
-  CodeOutlined,
-  CopyOutlined,
-  DatabaseOutlined,
-  DeleteOutlined,
-  DeploymentUnitOutlined,
-  EditOutlined,
-  ExclamationCircleOutlined,
-  EyeOutlined,
-  FieldNumberOutlined,
-  FileSearchOutlined,
-  FileTextOutlined,
-  FolderAddOutlined,
-  FolderOutlined,
-  FolderOpenOutlined,
-  FunctionOutlined,
-  ImportOutlined,
-  KeyOutlined,
-  LineChartOutlined,
-  MinusSquareOutlined,
-  NumberOutlined,
-  PlayCircleOutlined,
-  PlusOutlined,
+import { ApartmentOutlined, ApiOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckOutlined, ClusterOutlined, CodeOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, DeploymentUnitOutlined, EditOutlined, ExclamationCircleOutlined, EyeOutlined, FieldNumberOutlined, FileSearchOutlined, FileTextOutlined, FolderAddOutlined, FolderOutlined, FolderOpenOutlined, FunctionOutlined, ImportOutlined, KeyOutlined, LineChartOutlined, MinusSquareOutlined, NumberOutlined, PlayCircleOutlined, PlusOutlined,
   PushpinFilled,
   PushpinOutlined,
   ReloadOutlined,
@@ -102,6 +74,8 @@ import { EnvBadge } from '../EnvBadge';
 import { showErrorModal } from '../ErrorDialog';
 import { canDdlAssetDirectly, canWriteAssetDirectly, resolveEngineFamily } from '../../utils/engineProfiles';
 import { formatQualifiedSqlName } from '../../utils/sqlIdentifiers';
+import { RenameNamespaceModal } from './RenameNamespaceModal';
+import { buildPasswordlessCopyMenuItem, buildRenameNamespaceMenuItem, type RenameNamespaceTarget } from './catalogTreeSyncHelpers';
 
 export interface CatalogTreeActions {
   onOpenTableData: (node: CatalogNode, asset?: AssetItem) => void;
@@ -269,6 +243,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
     schema?: string;
     database?: string;
   } | null>(null);
+  const [renameNsTarget, setRenameNsTarget] = useState<RenameNamespaceTarget | null>(null);
 
   useEffect(() => {
     if (!tableOpModal) {
@@ -1270,6 +1245,7 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
             }
           });
         }
+        items.push(buildPasswordlessCopyMenuItem(asset));
       }
 
       if (isNoSqlDriver(asset.driverKey) && family !== 'mongo' && family !== 'mq' && family !== 'config') {
@@ -1659,6 +1635,11 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
               actions.onNewQuery(tpl, '新建表 DDL', asset.id, targetDb, node.schema);
             }
           });
+          if (node.kind === 'database' || node.kind === 'schema') {
+            items.push(buildPasswordlessCopyMenuItem(asset, { database: targetDb, schema: node.schema }));
+            const renameItem = buildRenameNamespaceMenuItem(asset, node, setRenameNsTarget);
+            if (renameItem) items.push(renameItem);
+          }
           if (actions.onOpenErDiagram) {
             items.push({
               key: 'open_er_diagram',
@@ -3081,6 +3062,9 @@ export const CatalogTreePane: React.FC<CatalogTreePaneProps> = ({
           schema={findUsagesTarget.schema}
           database={findUsagesTarget.database}
         />
+      )}
+      {renameNsTarget && (
+        <RenameNamespaceModal open assetId={renameNsTarget.asset.id} envTier={renameNsTarget.asset.envTier} kind={renameNsTarget.kind} oldName={renameNsTarget.name} onClose={() => setRenameNsTarget(null)} onRenamed={() => void loadConnectionCatalog(renameNsTarget.asset, true)} />
       )}
     </div>
   );

@@ -17,12 +17,14 @@ import {
   BookOutlined,
   CodeOutlined,
   DeleteOutlined,
+  DownloadOutlined,
   EditOutlined,
   PlusOutlined,
   SearchOutlined,
   WarningOutlined
 } from '@ant-design/icons';
 import { catalogQualityApi, type CatalogWikiEntry } from '../../api/catalogQualityClient';
+import { webSyncApi } from '../../api/webSyncClient';
 import { useI18n } from '../../i18n';
 import type { AssetItem } from '../../types/api';
 import { AssetSelect } from '../AssetSelect';
@@ -47,7 +49,32 @@ export const DataCatalogWikiTabView: React.FC<DataCatalogWikiTabViewProps> = ({ 
   const [editOpen, setEditOpen] = useState(false);
   const [draft, setDraft] = useState<Partial<CatalogWikiEntry>>({ sensitivity: 'P2', tags: [] });
   const [saving, setSaving] = useState(false);
+  const [exportingDict, setExportingDict] = useState(false);
   const [lineageTarget, setLineageTarget] = useState<CatalogWikiEntry | null>(null);
+
+  const handleExportHtmlDict = async () => {
+    const targetAssetId = assetFilter || dbAssets[0]?.id;
+    if (!targetAssetId) {
+      message.warning('请先选择数据源');
+      return;
+    }
+    setExportingDict(true);
+    try {
+      const res = await webSyncApi.exportDictionary(targetAssetId, {});
+      const blob = new Blob([res.html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${res.scope || 'database'}-dictionary.html`;
+      a.click();
+      URL.revokeObjectURL(url);
+      message.success(`已导出离线数据字典（${res.tableCount} 张表）`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '导出数据字典失败');
+    } finally {
+      setExportingDict(false);
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -132,6 +159,14 @@ export const DataCatalogWikiTabView: React.FC<DataCatalogWikiTabViewProps> = ({ 
               onChange={(v) => setSensFilter(v || '')}
               options={['P4', 'P3', 'P2', 'P1'].map((s) => ({ value: s, label: s }))}
             />
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              loading={exportingDict}
+              onClick={() => void handleExportHtmlDict()}
+            >
+              导出离线 HTML 字典
+            </Button>
             <Button
               size="small"
               type="primary"

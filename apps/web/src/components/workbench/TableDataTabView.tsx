@@ -3,26 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Select, Space, Table, Tag, Tooltip, Typography, message } from 'antd';
 import { computeAutoColumnWidth } from '../../utils/tableColumnSizing';
 import type { MenuProps } from 'antd';
-import {
-  CheckOutlined,
-  CodeOutlined,
-  CopyOutlined,
-  DeleteOutlined,
-  DownloadOutlined,
-  FileSearchOutlined,
-  FilterOutlined,
-  LeftOutlined,
-  LinkOutlined,
-  PlusOutlined,
-  ReloadOutlined,
-  RightOutlined,
-  SendOutlined,
-  SortAscendingOutlined,
-  SortDescendingOutlined,
-  SwapOutlined,
-  UndoOutlined,
-  UploadOutlined
-} from '@ant-design/icons';
+import { CheckOutlined, CodeOutlined, CopyOutlined, DeleteOutlined, DownloadOutlined, FileSearchOutlined, FilterOutlined, LeftOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, RightOutlined, SendOutlined, SortAscendingOutlined, SortDescendingOutlined, SwapOutlined, UndoOutlined, UploadOutlined } from '@ant-design/icons';
+import { StagedChangesBar, type StagedSqlStatement } from './StagedChangesBar';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type {
@@ -1309,6 +1291,13 @@ export const TableDataTabView: React.FC<TableDataTabViewProps> = ({
         )}
       </Drawer>
 
+      <StagedChangesBar
+        statements={useMemo<StagedSqlStatement[]>(() => changes.map((ch, idx) => ({ id: `${ch.op}-${idx}`, op: (ch.op === 'insert' ? 'INSERT' : ch.op === 'delete' ? 'DELETE' : 'UPDATE'), label: `${table} #${idx + 1}`, sql: `${ch.op.toUpperCase()} ${table} /* ${JSON.stringify(ch.values || ch.primaryKey || {}).slice(0, 120)} */` })), [changes, table])}
+        readOnlyOrTicketRequired={isWriteRestricted}
+        onCommitSelected={() => void handleCommit()}
+        onDiscardAll={handleDiscard}
+        onSubmitTicket={(combinedSql) => openTicketModal({ sql: combinedSql, assetId: asset?.id, database: database || asset?.dbName, schema, kind: 'dml_change', title: `变更 ${table} (${changes.length} 项)` })}
+      />
       <TableImportWizardModal
         open={importModalOpen}
         asset={asset}

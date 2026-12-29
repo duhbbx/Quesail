@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Button, Empty, Input, Space, Spin, Table, Tag, Typography } from 'antd';
 import { ApartmentOutlined, SearchOutlined } from '@ant-design/icons';
 import { enterpriseApi, type ColumnLineageResponse } from '../../api/enterpriseSuiteClient';
+import { webSyncApi } from '../../api/webSyncClient';
+import type { ColumnImpactResponse } from '../../types/webSyncTypes';
 import { showErrorModal } from '../ErrorDialog';
 
 interface ColumnLineageTabProps {
@@ -31,6 +33,29 @@ export const ColumnLineageTab: React.FC<ColumnLineageTabProps> = ({
   const [columnName, setColumnName] = useState(initialColumn || '');
   const [loading, setLoading] = useState(false);
   const [resp, setResp] = useState<ColumnLineageResponse | null>(null);
+  const [repoPath, setRepoPath] = useState('');
+  const [impactLoading, setImpactLoading] = useState(false);
+  const [impact, setImpact] = useState<ColumnImpactResponse | null>(null);
+
+  const runImpact = async () => {
+    const col = (columnName || initialColumn || '').trim();
+    if (!assetId || !tableName || !col) return;
+    setImpactLoading(true);
+    try {
+      const res = await webSyncApi.columnImpact(assetId, {
+        database,
+        schema: schema || '',
+        table: tableName,
+        column: col,
+        repoPath: repoPath.trim() || undefined
+      });
+      setImpact(res);
+    } catch (err) {
+      showErrorModal({ key: 'col-impact-err', title: '跨仓列影响分析失败', error: err });
+    } finally {
+      setImpactLoading(false);
+    }
+  };
 
   const run = async (col?: string) => {
     if (!assetId || !tableName) return;
@@ -130,6 +155,46 @@ export const ColumnLineageTab: React.FC<ColumnLineageTabProps> = ({
           </Space>
         )}
       </Spin>
+
+      <div style={{ borderTop: '1px solid var(--qs-borderSubtle)', paddingTop: 12 }}>
+        <Space direction="vertical" size={8} style={{ width: '100%' }}>
+          <Typography.Text strong style={{ fontSize: 12.5 }}>DB + Git 跨仓列影响分析</Typography.Text>
+          <Space.Compact style={{ width: '100%' }}>
+            <Input
+              placeholder="可选：服务端 Git 仓库路径（留空仅分析数据库元数据）"
+              value={repoPath}
+              onChange={(e) => setRepoPath(e.target.value)}
+            />
+            <Button loading={impactLoading} disabled={!(columnName || initialColumn || '').trim()} onClick={() => void runImpact()}>
+              影响分析
+            </Button>
+          </Space.Compact>
+          {impact && (
+            <>
+              <Alert
+                type={impact.directCount > 0 ? 'warning' : 'success'}
+                showIcon
+                message={`直接引用 ${impact.directCount} 处${impact.indirectCount ? ` · 间接 ${impact.indirectCount} 处` : ''}`}
+                description={impact.summary}
+              />
+              {(impact.items?.length || 0) > 0 && (
+                <Table
+                  size="small"
+                  rowKey={(r, i) => `${r.source}-${r.location}-${i}`}
+                  pagination={{ pageSize: 6, hideOnSinglePage: true }}
+                  dataSource={impact.items}
+                  columns={[
+                    { title: '来源', dataIndex: 'source', width: 90, render: (v: string) => <Tag>{v}</Tag> },
+                    { title: '类型', dataIndex: 'kind', width: 100 },
+                    { title: '位置', dataIndex: 'location', ellipsis: true, render: (v: string) => <span className="qs-mono">{v}</span> },
+                    { title: '摘录', dataIndex: 'excerpt', ellipsis: true }
+                  ]}
+                />
+              )}
+            </>
+          )}
+        </Space>
+      </div>
     </Space>
   );
 };

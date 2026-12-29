@@ -88,6 +88,12 @@ export function renderWorkbenchTabIcon(kind: WorkspaceTabKind): React.ReactNode 
       return <LineChartOutlined />;
     case 'online_ddl':
       return <RocketOutlined />;
+    case 'visual_query_builder':
+      return <BranchesOutlined />;
+    case 'object_storage_workbench':
+      return <CloudServerOutlined />;
+    case 'vector_workbench':
+      return <RadarChartOutlined />;
     default:
       return <CodeOutlined />;
   }

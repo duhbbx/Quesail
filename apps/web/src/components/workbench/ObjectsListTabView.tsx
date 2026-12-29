@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Button, Input, Select, Space, Table, Tag, Typography } from 'antd';
+import { Button, Input, Select, Space, Table, Tag, Typography, message } from 'antd';
 import {
   CodeOutlined,
   SearchOutlined,
@@ -8,9 +8,11 @@ import {
   ToolOutlined
 } from '@ant-design/icons';
 import { useApp } from '../../contexts/AppContext';
+import { webSyncApi } from '../../api/webSyncClient';
 import type { CatalogNode } from '../../types/api';
 
 interface ObjectsListTabViewProps {
+  assetId?: string;
   title: string;
   objects: CatalogNode[];
   onOpenTableData: (node: CatalogNode) => void;
@@ -20,6 +22,7 @@ interface ObjectsListTabViewProps {
 }
 
 export const ObjectsListTabView: React.FC<ObjectsListTabViewProps> = ({
+  assetId,
   title,
   objects,
   onOpenTableData,
@@ -30,6 +33,36 @@ export const ObjectsListTabView: React.FC<ObjectsListTabViewProps> = ({
   const { themeSpec } = useApp();
   const [keyword, setKeyword] = useState('');
   const [kindFilter, setKindFilter] = useState<string>('all');
+  const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
+
+  const runBatchSql = async (action: 'truncate' | 'drop') => {
+    const picked = filtered.filter((o) => selectedRowKeys.includes(o.id));
+    if (picked.length === 0) return;
+    const names = picked.map((o) => o.name);
+    const schema = picked[0].schema;
+    const objectKind = picked[0].kind || 'table';
+    setBatchBusy(true);
+    try {
+      let sql = '';
+      if (assetId) {
+        const res = await webSyncApi.batchObjectSql(assetId, { schema, objectKind, action, names });
+        sql = res.combinedSql;
+      } else {
+        sql = picked
+          .map((o) => {
+            const fq = o.schema ? `${o.schema}.${o.name}` : o.name;
+            return action === 'truncate' ? `TRUNCATE TABLE ${fq};` : `DROP ${o.kind.toUpperCase()} ${fq};`;
+          })
+          .join('\n');
+      }
+      onSubmitTicket(sql, `批量 ${action.toUpperCase()} (${picked.length} 个对象)`);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '生成批量 SQL 失败');
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const kinds = useMemo(() => {
     const s = new Set<string>();
@@ -62,6 +95,16 @@ export const ObjectsListTabView: React.FC<ObjectsListTabViewProps> = ({
         <Space>
           <Typography.Text strong>{title}</Typography.Text>
           <Tag>{filtered.length} 个对象</Tag>
+          {selectedRowKeys.length > 0 && (
+            <>
+              <Button size="small" loading={batchBusy} onClick={() => void runBatchSql('truncate')}>
+                批量 TRUNCATE SQL ({selectedRowKeys.length})
+              </Button>
+              <Button size="small" danger loading={batchBusy} onClick={() => void runBatchSql('drop')}>
+                批量 DROP SQL ({selectedRowKeys.length})
+              </Button>
+            </>
+          )}
         </Space>
 
         <Space size={6}>
@@ -92,6 +135,7 @@ export const ObjectsListTabView: React.FC<ObjectsListTabViewProps> = ({
           size="small"
           rowKey="id"
           dataSource={filtered}
+          rowSelection={{ selectedRowKeys, onChange: setSelectedRowKeys }}
           pagination={{ pageSize: 20, showSizeChanger: false }}
           columns={[
             {

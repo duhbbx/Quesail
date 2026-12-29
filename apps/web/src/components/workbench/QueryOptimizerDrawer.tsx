@@ -10,6 +10,7 @@ interface QueryOptimizerDrawerProps {
   optimizing: boolean;
   optimizeResult: OptimizeSqlResponse | null;
   onJumpToLine: (line: number) => void;
+  onApplySql?: (sql: string) => void;
 }
 
 export const QueryOptimizerDrawer: React.FC<QueryOptimizerDrawerProps> = ({
@@ -17,7 +18,8 @@ export const QueryOptimizerDrawer: React.FC<QueryOptimizerDrawerProps> = ({
   onClose,
   optimizing,
   optimizeResult,
-  onJumpToLine
+  onJumpToLine,
+  onApplySql
 }) => {
   const { themeSpec } = useApp();
 
@@ -121,6 +123,26 @@ export const QueryOptimizerDrawer: React.FC<QueryOptimizerDrawerProps> = ({
               </div>
             </div>
           )}
+
+          {(() => {
+            const rewritten = (optimizeResult as OptimizeSqlResponse & { rewrittenSql?: string }).rewrittenSql;
+            if (!rewritten) return null;
+            return (
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                  <Typography.Text strong>E-Graph 候选改写 SQL：</Typography.Text>
+                  {onApplySql && (
+                    <Button size="small" type="primary" onClick={() => { onApplySql(rewritten); onClose(); }}>
+                      应用改写 SQL
+                    </Button>
+                  )}
+                </div>
+                <div style={{ height: 180, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                  <CodeMirrorEditor value={rewritten} language="sql" readOnly />
+                </div>
+              </div>
+            );
+          })()}
 
           {optimizeResult.diagnostics && optimizeResult.diagnostics.length > 0 && (
             <div>

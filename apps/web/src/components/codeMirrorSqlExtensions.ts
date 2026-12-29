@@ -1,8 +1,10 @@
 import { EditorState, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state';
 import { Decoration, type DecorationSet } from '@codemirror/view';
 import { foldService } from '@codemirror/language';
+import type { CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import type { SqlDiagnosticItem } from '../types/api';
 import type { SqlFoldRegion } from '../api/sqlOutlineClient';
+import { matchLiveTemplates } from '../utils/sqlLiveTemplates';
 
 export const setSqlFoldsEffect = StateEffect.define<SqlFoldRegion[]>();
 
@@ -19,6 +21,26 @@ export const sqlFoldsField = StateField.define<SqlFoldRegion[]>({
     return folds;
   }
 });
+
+export function createLiveTemplateCompletions(getDialect: () => string | undefined) {
+  return (context: CompletionContext): CompletionResult | null => {
+    const word = context.matchBefore(/[a-zA-Z_][a-zA-Z0-9_]*/);
+    if (!word || (word.from === word.to && !context.explicit)) return null;
+    const templates = matchLiveTemplates(getDialect(), word.text);
+    if (templates.length === 0) return null;
+    return {
+      from: word.from,
+      options: templates.map((tpl) => ({
+        label: tpl.trigger,
+        detail: tpl.label,
+        info: tpl.description,
+        type: 'snippet',
+        apply: tpl.body,
+        boost: 5
+      }))
+    };
+  };
+}
 
 export function createCppSqlFoldExtension() {
   return foldService.of((state, lineStart) => {
@@ -178,4 +200,40 @@ export function findDiagnosticsAtPos(
     from,
     to
   };
+}
+
+export function appendQuickFixButtonsToCard(
+  card: HTMLElement,
+  diag: SqlDiagnosticItem,
+  view: { state: EditorState; dispatch: (spec: { changes: Array<{ from: number; to: number; insert: string }> }) => void; focus: () => void }
+): void {
+  const fixes = (diag as SqlDiagnosticItem & { quickFixes?: Array<{ title: string; edits?: Array<{ begin: number; end: number; replacement: string }> }> }).quickFixes;
+  if (!fixes || fixes.length === 0) return;
+  for (const fix of fixes.slice(0, 3)) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'qs-cm-hover-hint qs-cm-hover-goto-btn';
+    btn.textContent = `⚡ 修复: ${fix.title}`;
+    btn.addEventListener('mousedown', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+    });
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const docLen = view.state.doc.length;
+      const changes = (fix.edits || [])
+        .map((ed) => ({
+          from: Math.max(0, Math.min(docLen, ed.begin)),
+          to: Math.max(0, Math.min(docLen, Math.max(ed.begin, ed.end))),
+          insert: ed.replacement
+        }))
+        .sort((a, b) => b.from - a.from);
+      if (changes.length > 0) {
+        view.dispatch({ changes });
+        view.focus();
+      }
+    });
+    card.appendChild(btn);
+  }
 }

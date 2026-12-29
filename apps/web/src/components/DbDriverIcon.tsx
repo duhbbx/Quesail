@@ -197,6 +197,8 @@ const DRIVER_ICON_MAP: Record<string, string> = {
   amazon_s3: 'amazon_s3.svg',
   oss: 'aliyun_oss.svg',
   aliyun_oss: 'aliyun_oss.svg',
+  tair: 'aliyun_tair.svg',
+  aliyun_tair: 'aliyun_tair.svg',
   cos: 'tencent_cos.svg',
   tencent_cos: 'tencent_cos.svg',
   qiniu_kodo: 'qiniu_kodo.svg',

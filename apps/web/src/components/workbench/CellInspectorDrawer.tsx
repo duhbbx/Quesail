@@ -8,6 +8,7 @@ import { CodeMirrorEditor, formatJsonQuick } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
 import { HexViewer } from '../HexViewer';
 import { GeoJsonPreview } from './GeoJsonPreview';
+import { decodeCellSmart } from '../../utils/cellSmartDecoders';
 import { detectCellLang, type InspectedCellPayload } from './workbenchTypes';
 
 export interface LOBStreamCursorConfig {
@@ -245,6 +246,45 @@ export const CellInspectorDrawer: React.FC<CellInspectorDrawerProps> = ({ cell, 
                 key: 'hex',
                 label: 'Hex 三栏检视',
                 children: <HexViewer rawValue={displayValue} />
+              },
+              {
+                key: 'smart_decode',
+                label: '智能解码',
+                children: (() => {
+                  const decoded = decodeCellSmart(displayValue);
+                  if (decoded.length === 0) {
+                    return (
+                      <Typography.Text type="secondary" style={{ display: 'block', padding: 16 }}>
+                        未识别为 Unix 时间戳、JWT、Base64、Hex、Protobuf 或 MessagePack 数据
+                      </Typography.Text>
+                    );
+                  }
+                  return (
+                    <Space direction="vertical" style={{ width: '100%' }} size={10}>
+                      {decoded.map((item, idx) => (
+                        <div key={idx} style={{ padding: 10, borderRadius: 6, background: c.bgSubtle, border: `1px solid ${c.borderSubtle}` }}>
+                          <Space style={{ marginBottom: 6 }}>
+                            <Tag color="blue" style={{ margin: 0 }}>{item.format}</Tag>
+                            <Typography.Text strong style={{ fontSize: 12 }}>{item.summary}</Typography.Text>
+                            <Button
+                              size="small"
+                              type="link"
+                              onClick={() => {
+                                void navigator.clipboard?.writeText(item.detail);
+                                message.success(`已复制 ${item.format} 解码结果`);
+                              }}
+                            >
+                              复制
+                            </Button>
+                          </Space>
+                          <pre className="qs-mono" style={{ margin: 0, maxHeight: 220, overflow: 'auto', fontSize: 11.5, whiteSpace: 'pre-wrap' }}>
+                            {item.detail}
+                          </pre>
+                        </div>
+                      ))}
+                    </Space>
+                  );
+                })()
               },
               {
                 key: 'text',

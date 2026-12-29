@@ -17,8 +17,10 @@ import {
 import {
   BarChartOutlined,
   CopyOutlined,
+  DiffOutlined,
   DownloadOutlined,
   FilterOutlined,
+  PushpinOutlined,
   ReloadOutlined,
   WarningOutlined
 } from '@ant-design/icons';
@@ -27,8 +29,11 @@ import type { QueryResultResponse } from '../types/api';
 import {
   profileApi,
   type ColumnProfileDTO,
-  type DatasetProfileReportDTO
+  type DatasetProfileDiffDTO,
+  type DatasetProfileReportDTO,
+  type ProfileRequestPayload
 } from '../api/profileClient';
+import { buildLocalProfileDiffMarkdown } from '../utils/sqlLiveTemplates';
 
 interface DatasetProfileDrawerProps {
   open: boolean;
@@ -95,6 +100,52 @@ export const DatasetProfileDrawer: React.FC<DatasetProfileDrawerProps> = ({
   const [search, setSearch] = useState('');
   const [qualityFilter, setQualityFilter] = useState<QualityFilter>('all');
   const [selectedColName, setSelectedColName] = useState<string | null>(null);
+  const [baselinePayload, setBaselinePayload] = useState<ProfileRequestPayload | null>(null);
+  const [baselineReport, setBaselineReport] = useState<DatasetProfileReportDTO | null>(null);
+  const [diffMode, setDiffMode] = useState(false);
+  const [diffLoading, setDiffLoading] = useState(false);
+  const [diffReport, setDiffReport] = useState<DatasetProfileDiffDTO | null>(null);
+  const [diffFallbackMd, setDiffFallbackMd] = useState<string | null>(null);
+
+  const pinCurrentAsBaseline = () => {
+    if (!result || !report) return;
+    setBaselinePayload({
+      title: title || '基线样本',
+      columns: result.columns,
+      columnTypes: result.columnTypes || [],
+      rows: result.rows,
+      topLimit: 12,
+      histogramBins: 12
+    });
+    setBaselineReport(report);
+    setDiffReport(null);
+    setDiffFallbackMd(null);
+    message.success(`已固定「${report.title}」为漂移对比基线`);
+  };
+
+  const runDriftDiff = async () => {
+    if (!baselinePayload || !baselineReport || !result || !report) return;
+    setDiffMode(true);
+    setDiffLoading(true);
+    setDiffFallbackMd(null);
+    try {
+      const right: ProfileRequestPayload = {
+        title: title || '当前样本',
+        columns: result.columns,
+        columnTypes: result.columnTypes || [],
+        rows: result.rows,
+        topLimit: 12,
+        histogramBins: 12
+      };
+      const diff = await profileApi.diffProfiles(baselinePayload, right);
+      setDiffReport(diff);
+    } catch {
+      setDiffReport(null);
+      setDiffFallbackMd(buildLocalProfileDiffMarkdown(baselineReport, report));
+    } finally {
+      setDiffLoading(false);
+    }
+  };
 
   const loadProfile = async () => {
     if (!result || result.columns.length === 0) return;
@@ -252,6 +303,22 @@ export const DatasetProfileDrawer: React.FC<DatasetProfileDrawerProps> = ({
       width={780}
       extra={
         <Space size={6}>
+          {report && (
+            <Button size="small" icon={<PushpinOutlined />} onClick={pinCurrentAsBaseline}>
+              设为漂移基线
+            </Button>
+          )}
+          {report && baselineReport && (
+            <Button
+              size="small"
+              type={diffMode ? 'primary' : 'default'}
+              icon={<DiffOutlined />}
+              loading={diffLoading}
+              onClick={() => (diffMode ? setDiffMode(false) : void runDriftDiff())}
+            >
+              {diffMode ? '返回画像' : '漂移对比'}
+            </Button>
+          )}
           <Button size="small" icon={<ReloadOutlined />} onClick={() => void loadProfile()} loading={loading}>
             刷新
           </Button>
@@ -289,6 +356,60 @@ export const DatasetProfileDrawer: React.FC<DatasetProfileDrawerProps> = ({
         <Alert type="error" message="画像计算失败" description={error} showIcon />
       ) : !report ? (
         <Empty description="暂无可分析的数据" />
+      ) : diffMode ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <Space wrap>
+            <Tag color="blue">基线: {baselineReport?.title} ({baselineReport?.totalRows} 行)</Tag>
+            <Tag color="cyan">当前: {report.title} ({report.totalRows} 行)</Tag>
+            {diffReport && (
+              <>
+                <Tag color={diffReport.driftedCount > 0 ? 'orange' : 'success'}>漂移 {diffReport.driftedCount} 列</Tag>
+                <Tag color="green">新增 {diffReport.addedCount} 列</Tag>
+                <Tag color="red">移除 {diffReport.removedCount} 列</Tag>
+              </>
+            )}
+            <Button
+              size="small"
+              icon={<DownloadOutlined />}
+              onClick={() =>
+                downloadTextFile('profile-drift.md', diffReport?.markdown || diffFallbackMd || '', 'text/markdown;charset=utf-8')
+              }
+            >
+              导出对比 MD
+            </Button>
+          </Space>
+          {diffLoading ? (
+            <Spin tip="正在计算分布漂移" />
+          ) : diffReport ? (
+            <Table<DatasetProfileDiffDTO['columns'][number]>
+              rowKey="columnName"
+              size="small"
+              pagination={{ pageSize: 12, size: 'small', hideOnSinglePage: true }}
+              dataSource={diffReport.columns}
+              columns={[
+                { title: '列名', dataIndex: 'columnName', render: (n: string) => <span className="qs-mono">{n}</span> },
+                {
+                  title: '状态',
+                  dataIndex: 'driftKind',
+                  width: 90,
+                  render: (k: string, r) => (
+                    <Tag color={k === 'added' ? 'green' : k === 'removed' ? 'red' : r.significantDrift ? 'orange' : 'default'}>
+                      {k === 'added' ? '新增' : k === 'removed' ? '移除' : r.significantDrift ? '显著漂移' : '稳定'}
+                    </Tag>
+                  )
+                },
+                { title: '填充率 Δ', dataIndex: 'fillRateDelta', width: 95, render: (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%` },
+                { title: '基数 Δ', dataIndex: 'cardinalityDelta', width: 90, render: (v: number) => `${v >= 0 ? '+' : ''}${v.toFixed(1)}%` },
+                { title: '均值 Δ', dataIndex: 'meanDeltaPercent', width: 90, render: (v: number, r) => (r.hasNumericMean ? `${v >= 0 ? '+' : ''}${v.toFixed(1)}%` : '-') },
+                { title: '摘要', dataIndex: 'summary', ellipsis: true }
+              ]}
+            />
+          ) : (
+            <pre className="qs-mono" style={{ padding: 12, background: 'var(--qs-bgSubtle)', borderRadius: 6, overflow: 'auto', fontSize: 12 }}>
+              {diffFallbackMd || '暂无漂移数据'}
+            </pre>
+          )}
+        </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           {/* KPI Strip */}

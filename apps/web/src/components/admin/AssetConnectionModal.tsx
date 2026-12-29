@@ -36,6 +36,7 @@ import {
   type ConnectionDriverSpec
 } from '../../utils/connectionCatalog';
 import { DbDriverIcon } from '../DbDriverIcon';
+import { ExpiredPasswordModal } from '../workbench/ExpiredPasswordModal';
 import { showErrorModal } from '../ErrorDialog';
 
 export interface AssetConnectionModalProps {
@@ -82,6 +83,7 @@ export const AssetConnectionModal: React.FC<AssetConnectionModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<AssetDiagnosticResult | null>(null);
+  const [expiredPwdOpen, setExpiredPwdOpen] = useState(false);
 
   const spec = useMemo(
     () =>
@@ -861,13 +863,14 @@ export const AssetConnectionModal: React.FC<AssetConnectionModalProps> = ({
               </div>
             </Space>
             {editingAsset && (
-              <Button
-                size="small"
-                icon={<SwapOutlined />}
-                onClick={() => setPickerExpanded((v) => !v)}
-              >
-                {pickerExpanded ? '收起列表' : '切换驱动类型'}
-              </Button>
+              <Space size={6}>
+                {editingAsset.assetKind === 'database' && (
+                  <Button size="small" onClick={() => setExpiredPwdOpen(true)}>修改过期密码</Button>
+                )}
+                <Button size="small" icon={<SwapOutlined />} onClick={() => setPickerExpanded((v) => !v)}>
+                  {pickerExpanded ? '收起列表' : '切换驱动类型'}
+                </Button>
+              </Space>
             )}
           </div>
 
@@ -908,6 +911,14 @@ export const AssetConnectionModal: React.FC<AssetConnectionModalProps> = ({
           </Form>
         </div>
       </div>
+      {editingAsset && (
+        <ExpiredPasswordModal
+          open={expiredPwdOpen}
+          assetId={editingAsset.id}
+          assetName={editingAsset.assetName}
+          onClose={() => setExpiredPwdOpen(false)}
+        />
+      )}
     </Modal>
   );
 };

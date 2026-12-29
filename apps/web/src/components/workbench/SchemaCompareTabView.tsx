@@ -3,12 +3,14 @@ import { Alert, Button, Empty, Input, Segmented, Select, Space, Table, Tag, Typo
 import {
   CodeOutlined,
   DiffOutlined,
+  DownloadOutlined,
   PlayCircleOutlined,
   SendOutlined
 } from '@ant-design/icons';
 import { api } from '../../api/client';
 import { useApp } from '../../contexts/AppContext';
 import type { AssetItem, SchemaCompareObjectDiff } from '../../types/api';
+import { downloadTocCompareReportHtml, escapeHtmlForReport } from '../../utils/compareReportHtml';
 import { AssetSelect, filterTextOption } from '../AssetSelect';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { SplitPane } from './SplitPane';
@@ -341,6 +343,32 @@ export const SchemaCompareTabView: React.FC<SchemaCompareTabViewProps> = ({
         </Space>
 
         <Space size={6}>
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            disabled={diffs.length === 0}
+            onClick={() =>
+              downloadTocCompareReportHtml({
+                filename: `schema-compare-${targetAsset?.assetName || 'report'}.html`,
+                title: `结构对比报告: ${sourceAsset?.assetName || ''} → ${targetAsset?.assetName || ''}`,
+                summaryItems: [
+                  { label: '全部对象', value: String(diffs.length) },
+                  { label: '新增', value: String(counts.only_source) },
+                  { label: '差异', value: String(counts.modified) },
+                  { label: '多余', value: String(counts.only_target) },
+                  { label: '一致', value: String(counts.identical) }
+                ],
+                sections: diffs.map((d, i) => ({
+                  id: `tbl-${i}`,
+                  title: d.key,
+                  badge: d.status,
+                  bodyHtml: `<pre>${escapeHtmlForReport(d.syncSql || '-- 无差异')}</pre>`
+                }))
+              })
+            }
+          >
+            导出 HTML 报告
+          </Button>
           <Button
             size="small"
             icon={<CodeOutlined />}

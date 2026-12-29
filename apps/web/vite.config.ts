@@ -16,24 +16,21 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
-    chunkSizeWarningLimit: 1800,
+    chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {
-        manualChunks: {
-          react: ['react', 'react-dom', 'react-router-dom'],
-          antd: ['antd', '@ant-design/icons'],
-          xyflow: ['@xyflow/react'],
-          codemirror: [
-            'codemirror',
-            '@codemirror/state',
-            '@codemirror/view',
-            '@codemirror/language',
-            '@codemirror/lang-sql',
-            '@codemirror/lang-json',
-            '@codemirror/lang-xml',
-            '@codemirror/lang-yaml'
-          ],
-          xterm: ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-search', '@xterm/addon-web-links']
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('@ant-design/icons')) return 'antd-icons';
+          if (id.includes('/antd/') || id.includes('@rc-component/')) return 'antd-core';
+          if (id.includes('@xyflow/react')) return 'xyflow';
+          if (id.includes('@xterm/')) return 'xterm';
+          if (id.includes('@tanstack/')) return 'tanstack';
+          if (id.includes('lucide-react')) return 'lucide';
+          if (id.includes('@codemirror/lang-')) return 'codemirror-langs';
+          if (id.includes('codemirror') || id.includes('@codemirror/')) return 'codemirror-core';
+          if (id.includes('/react/') || id.includes('react-dom') || id.includes('react-router')) return 'react';
+          return undefined;
         }
       }
     }

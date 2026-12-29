@@ -33,7 +33,10 @@ export type WorkspaceTabKind =
   | 'olap_ops'
   | 'data_catalog'
   | 'data_quality'
-  | 'schema_time_machine';
+  | 'schema_time_machine'
+  | 'visual_query_builder'
+  | 'object_storage_workbench'
+  | 'vector_workbench';
 
 export interface WorkspaceTab {
   key: string;

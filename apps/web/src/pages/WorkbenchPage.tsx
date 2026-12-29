@@ -43,6 +43,8 @@ const DataCatalogWikiTabView = lazy(() => import('../components/workbench/DataCa
 const DataQualityTabView = lazy(() => import('../components/workbench/DataQualityTabView').then((m) => ({ default: m.DataQualityTabView })));
 const SchemaTimeMachineTabView = lazy(() => import('../components/workbench/SchemaTimeMachineTabView').then((m) => ({ default: m.SchemaTimeMachineTabView })));
 import { renderWorkbenchTabIcon } from '../components/workbench/workbenchToolConfig';
+import { renderExtendedWorkbenchTab } from '../components/workbench/workbenchNewTabsRenderer';
+import { WorkspaceSplitToolbar, WorkspaceSplitHost, type WorkspaceSplitMode } from '../components/workbench/WorkspaceSplitHost';
 import { BreakGlassModal } from '../components/workbench/BreakGlassModal';
 import { WireProxyConnectModal } from '../components/workbench/WireProxyConnectModal';
 import { realtimeEvents } from '../api/realtime';
@@ -85,7 +87,10 @@ export type WorkbenchToolId =
   | 'olap_ops'
   | 'data_catalog'
   | 'data_quality'
-  | 'schema_time_machine';
+  | 'schema_time_machine'
+  | 'visual_query_builder'
+  | 'object_storage_workbench'
+  | 'vector_workbench';
 
 const DRAFT_STORAGE_KEY = 'quesail_workbench_tabs_v1';
 const META_CACHE_STORAGE_KEY = 'quesail_meta_cache_v1';
@@ -222,6 +227,7 @@ export const WorkbenchPage: React.FC = () => {
 
   const [tabs, setTabs] = useState<WorkspaceTab[]>(() => loadInitialTabs(selectedAsset?.id || ''));
   const [activeTabKey, setActiveTabKey] = useState<string>(() => tabs[0]?.key || '');
+  const [wsSplitMode, setWsSplitMode] = useState<WorkspaceSplitMode>('none'); const [wsSecondaryKey, setWsSecondaryKey] = useState<string>('');
 
   const [historyOpen, setHistoryOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -907,21 +913,7 @@ export const WorkbenchPage: React.FC = () => {
         handleOpenTimeSeriesWorkbench();
         return;
       }
-      const meta: Record<
-        Exclude<
-          WorkbenchToolId,
-          | 'mongo_workbench'
-          | 'redis_browser'
-          | 'infra_browser'
-          | 'nosql_mq'
-          | 'es_workbench'
-          | 'mq_workbench'
-          | 'config_workbench'
-          | 'graph_workbench'
-          | 'timeseries_workbench'
-        >,
-        { key: string; title: string }
-      > = {
+      const meta: Record<Exclude<WorkbenchToolId, 'mongo_workbench' | 'redis_browser' | 'infra_browser' | 'nosql_mq' | 'es_workbench' | 'mq_workbench' | 'config_workbench' | 'graph_workbench' | 'timeseries_workbench'>, { key: string; title: string }> = {
         query_library: { key: 'tool:query_library', title: '查询库' },
         er_diagram: { key: `tool:er_diagram:${selectedAsset?.id || 'default'}`, title: `${selectedAsset?.assetName || ''} ER 模型` },
         schema_compare: { key: 'tool:schema_compare', title: '结构对比' },
@@ -938,7 +930,10 @@ export const WorkbenchPage: React.FC = () => {
         olap_ops: { key: 'tool:olap_ops', title: 'OLAP 运维' },
         data_catalog: { key: 'tool:data_catalog', title: '数据资产目录' },
         data_quality: { key: 'tool:data_quality', title: '数据质量监控' },
-        schema_time_machine: { key: 'tool:schema_time_machine', title: 'Schema 时光机' }
+        schema_time_machine: { key: 'tool:schema_time_machine', title: 'Schema 时光机' },
+        visual_query_builder: { key: 'tool:visual_query_builder', title: '可视化查询构建' },
+        object_storage_workbench: { key: 'tool:object_storage_workbench', title: '对象存储工作台' },
+        vector_workbench: { key: 'tool:vector_workbench', title: '向量数据库工作台' }
       };
       openOrFocusTab({
         key: meta[tool].key,
@@ -1721,24 +1716,8 @@ export const WorkbenchPage: React.FC = () => {
                   tabBarExtraContent={{
                     right: (
                       <Space size={4} style={{ paddingRight: 6 }}>
-                        {activeBreakGlass.length > 0 && (() => {
-                          const sess = activeBreakGlass[0];
-                          const remSec = Math.max(0, Math.floor((sess.expireMs - bgNowMs) / 1000));
-                          const mm = String(Math.floor(remSec / 60)).padStart(2, '0');
-                          const ss = String(remSec % 60).padStart(2, '0');
-                          return (
-                            <Tag
-                              color="red"
-                              style={{ margin: 0, cursor: 'pointer' }}
-                              onClick={async () => {
-                                await api.revokeBreakGlass(sess.id);
-                                await loadBreakGlassState();
-                              }}
-                            >
-                              {`紧急 ${sess.sessionNo} · ${mm}:${ss} (点击结束)`}
-                            </Tag>
-                          );
-                        })()}
+                        {activeBreakGlass.length > 0 && (() => { const sess = activeBreakGlass[0]; const remSec = Math.max(0, Math.floor((sess.expireMs - bgNowMs) / 1000)); return (<Tag color="red" style={{ margin: 0, cursor: 'pointer' }} onClick={async () => { await api.revokeBreakGlass(sess.id); await loadBreakGlassState(); }}>{`紧急 ${sess.sessionNo} · ${String(Math.floor(remSec / 60)).padStart(2, '0')}:${String(remSec % 60).padStart(2, '0')} (点击结束)`}</Tag>); })()}
+                        <WorkspaceSplitToolbar mode={wsSplitMode} secondaryKey={wsSecondaryKey} tabs={tabs.map((tb) => ({ key: tb.key, title: tb.title }))} onChangeMode={(m) => { setWsSplitMode(m); if (m !== 'none' && !wsSecondaryKey && tabs.length > 1) setWsSecondaryKey(tabs.find((t) => t.key !== activeTabKey)?.key || tabs[0].key); }} onChangeSecondaryKey={setWsSecondaryKey} onSwap={() => { if (wsSecondaryKey) { const prev = activeTabKey; setActiveTabKey(wsSecondaryKey); setWsSecondaryKey(prev); } }} />
                         <Button
                           size="small"
                           type={aiOpen ? 'primary' : 'text'}
@@ -1766,12 +1745,10 @@ export const WorkbenchPage: React.FC = () => {
                               { key: 'data_catalog', icon: <BookOutlined />, label: '数据资产目录与词典', onClick: () => handleOpenTool('data_catalog') },
                               { key: 'data_quality', icon: <ExperimentOutlined />, label: '数据质量监控 (DQC)', onClick: () => handleOpenTool('data_quality') },
                               { key: 'schema_time_machine', icon: <DiffOutlined />, label: 'Schema 变更时光机', onClick: () => handleOpenTool('schema_time_machine') },
-                              {
-                                key: 'online_ddl',
-                                icon: <RocketOutlined />,
-                                label: '无锁 DDL 变更',
-                                onClick: () => handleOpenTool('online_ddl')
-                              },
+                              { key: 'visual_query_builder', icon: <BranchesOutlined />, label: '可视化查询构建器', onClick: () => handleOpenTool('visual_query_builder') },
+                              { key: 'object_storage_workbench', icon: <CloudServerOutlined />, label: '对象存储工作台 (S3/OSS/MinIO)', onClick: () => handleOpenTool('object_storage_workbench') },
+                              { key: 'vector_workbench', icon: <RadarChartOutlined />, label: '向量数据库工作台 (Milvus/Qdrant)', onClick: () => handleOpenTool('vector_workbench') },
+                              { key: 'online_ddl', icon: <RocketOutlined />, label: '无锁 DDL 变更', onClick: () => handleOpenTool('online_ddl') },
                               {
                                 key: 'wire_proxy',
                                 icon: <KeyOutlined />,
@@ -2148,18 +2125,10 @@ export const WorkbenchPage: React.FC = () => {
                   } else if (tb.kind === 'nosql_mq') {
                     content = <NoSqlMqBrowserTabView initialAssetId={tb.assetId} assets={assets} />;
                   } else if (tb.kind === 'objects_list') {
-                    content = (
-                      <ProdWatermarkGuard asset={tabAsset}>
-                        <ObjectsListTabView
-                          title={tb.title}
-                          objects={tb.objects || []}
-                          onOpenTableData={treeActions.onOpenTableData}
-                          onOpenTableDesign={treeActions.onOpenTableDesign}
-                          onOpenObjectSource={treeActions.onOpenObjectSource}
-                          onSubmitTicket={treeActions.onSubmitTicket}
-                        />
-                      </ProdWatermarkGuard>
-                    );
+                    content = (<ProdWatermarkGuard asset={tabAsset}><ObjectsListTabView assetId={tabAsset?.id} title={tb.title} objects={tb.objects || []} onOpenTableData={treeActions.onOpenTableData} onOpenTableDesign={treeActions.onOpenTableDesign} onOpenObjectSource={treeActions.onOpenObjectSource} onSubmitTicket={treeActions.onSubmitTicket} /></ProdWatermarkGuard>);
+                  } else {
+                    const extNode = renderExtendedWorkbenchTab(tb, tabAsset, schemaMapByScope[tabScopeKey] ?? (tb.schema ? EMPTY_SCHEMA_MAP : schemaMapByScope[tabFallbackScopeKey] ?? EMPTY_SCHEMA_MAP), (s, t, aid) => handleNewQuery(s, t, aid || tabAsset?.id));
+                    if (extNode) content = extNode;
                   }
 
                   const badgeAsset =
@@ -2194,7 +2163,7 @@ export const WorkbenchPage: React.FC = () => {
                     closable: true,
                     children: (
                       <Suspense fallback={<div style={{ padding: 48, textAlign: 'center' }}><Spin /></div>}>
-                        {content}
+                        <WorkspaceSplitHost mode={wsSplitMode} primary={content} secondary={(() => { const sec = tabs.find((x) => x.key === wsSecondaryKey); if (!sec || sec.key === tb.key) return null; const sa = dbAssets.find((a) => a.id === sec.assetId) || selectedAsset; return sec.kind === 'query' ? <QueryTabView tabKey={sec.key} asset={sa} dbAssets={dbAssets} database={sec.database || sa?.dbName} schema={sec.schema} sql={sec.sql || ''} onChangeSql={(ns) => setTabs((p) => p.map((x) => (x.key === sec.key ? { ...x, sql: ns } : x)))} onChangeAsset={() => {}} onChangeDatabase={() => {}} schemaCompletionMap={EMPTY_SCHEMA_MAP} onOpenHistory={() => setHistoryOpen(true)} onOpenInNewTab={(s, t) => handleNewQuery(s, t, sa?.id)} /> : renderExtendedWorkbenchTab(sec, sa, EMPTY_SCHEMA_MAP, (s, t, aid) => handleNewQuery(s, t, aid || sa?.id)) || <Card size="small" title={sec.title}><Typography.Text type="secondary">请切换为主窗查看此标签页，或选择 SQL 查询 / 构建器作为副窗</Typography.Text></Card>; })()} />
                       </Suspense>
                     )
                   };

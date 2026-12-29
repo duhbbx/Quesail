@@ -32,6 +32,7 @@ import {
 import { api } from '../../api/client';
 import { AssetSelect } from '../AssetSelect';
 import { showErrorModal } from '../ErrorDialog';
+import { PiiScanModal } from './PiiScanModal';
 import type { AssetItem, PiiAutoScanConfig, RoleItem, SensitiveColumnTag } from '../../types/api';
 
 const CATEGORY_OPTIONS = [
@@ -81,6 +82,7 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
   const dbAssets = useMemo(() => assets.filter((a) => a.assetKind === 'database'), [assets]);
   const [items, setItems] = useState<SensitiveColumnTag[]>([]);
   const [loading, setLoading] = useState(false);
+  const [piiScanOpen, setPiiScanOpen] = useState(false);
 
   // Filters
   const [filterAssetId, setFilterAssetId] = useState<string>('');
@@ -406,6 +408,9 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
           </Space>
           <Button type="primary" icon={<ScanOutlined />} loading={scanning} onClick={handleRunScan}>
             开始扫描发现
+          </Button>
+          <Button icon={<SafetyCertificateOutlined />} onClick={() => setPiiScanOpen(true)}>
+            C++ 深度内容扫描 (PII)
           </Button>
           <Button icon={<ExperimentOutlined />} onClick={() => setSandboxOpen(true)}>
             脱敏效果试跑
@@ -789,6 +794,13 @@ export const SensitiveDataPanel: React.FC<Props> = ({ assets, roles }) => {
           )}
         </Space>
       </Modal>
+      <PiiScanModal
+        open={piiScanOpen}
+        dbAssets={dbAssets}
+        defaultAssetId={filterAssetId || dbAssets[0]?.id}
+        onClose={() => setPiiScanOpen(false)}
+        onSynced={() => void loadTags()}
+      />
     </Space>
   );
 };

@@ -32,13 +32,7 @@ import { LanguageSupport } from '@codemirror/language';
 import { useApp } from '../contexts/AppContext';
 import type { CompleteSqlResponse, SqlDiagnosticItem, SymbolInfoResponse } from '../types/api';
 import type { SqlFoldRegion } from '../api/sqlOutlineClient';
-import {
-  buildDiagnosticsDecorations,
-  createCppSqlFoldExtension,
-  findDiagnosticsAtPos,
-  setSqlFoldsEffect,
-  sqlFoldsField
-} from './codeMirrorSqlExtensions';
+import { appendQuickFixButtonsToCard, buildDiagnosticsDecorations, createCppSqlFoldExtension, createLiveTemplateCompletions, findDiagnosticsAtPos, setSqlFoldsEffect, sqlFoldsField } from './codeMirrorSqlExtensions';
 import { findStarExpansionAtCursor } from '../utils/sqlStarExpand';
 
 export type CodeLanguage = 'sql' | 'json' | 'xml' | 'yaml' | 'text';
@@ -949,9 +943,8 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
     };
 
     const backendCompletionExt = EditorState.languageData.of(() => [
-      {
-        autocomplete: stableSqlCompletionSource
-      }
+      { autocomplete: stableSqlCompletionSource },
+      { autocomplete: createLiveTemplateCompletions(() => dialectRef.current) }
     ]);
 
     const symbolHoverExt = hoverTooltip(
@@ -1044,6 +1037,7 @@ export const CodeMirrorEditor: React.FC<CodeMirrorEditorProps> = ({
                 msgEl.className = 'qs-cm-hover-diag-msg';
                 msgEl.textContent = diag.message;
                 diagEl.appendChild(msgEl);
+                appendQuickFixButtonsToCard(diagEl, diag, view);
 
                 card.appendChild(diagEl);
               });

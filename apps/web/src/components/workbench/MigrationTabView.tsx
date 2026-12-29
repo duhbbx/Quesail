@@ -5,6 +5,7 @@ import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import type { AssetItem } from '../../types/api';
 import { LiveHeteroMigrationPane } from './LiveHeteroMigrationPane';
+import { ProceduralRvsdgPane } from './ProceduralRvsdgPane';
 import { RewriteDslStudioPane } from './RewriteDslStudioPane';
 import { SqlBatchAssessmentPane } from './SqlBatchAssessmentPane';
 
@@ -22,7 +23,7 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
   const { themeSpec } = useApp();
   const { t } = useI18n();
   const c = themeSpec.colors;
-  const [studioMode, setStudioMode] = useState<'sql_assess' | 'live_migration' | 'rewrite_dsl'>('sql_assess');
+  const [studioMode, setStudioMode] = useState<'sql_assess' | 'live_migration' | 'rewrite_dsl' | 'procedural_rvsdg'>('sql_assess');
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: c.bgCanvas }}>
@@ -48,7 +49,7 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
         </div>
         <Segmented
           value={studioMode}
-          onChange={(v) => setStudioMode(v as 'sql_assess' | 'live_migration' | 'rewrite_dsl')}
+          onChange={(v) => setStudioMode(v as 'sql_assess' | 'live_migration' | 'rewrite_dsl' | 'procedural_rvsdg')}
           options={[
             {
               label: (
@@ -76,6 +77,15 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
                 </span>
               ),
               value: 'rewrite_dsl'
+            },
+            {
+              label: (
+                <span>
+                  <CodeOutlined style={{ marginRight: 6 }} />
+                  过程脚本 RVSDG 转换
+                </span>
+              ),
+              value: 'procedural_rvsdg'
             }
           ]}
         />
@@ -86,6 +96,8 @@ export const MigrationTabView: React.FC<MigrationTabViewProps> = ({
           <SqlBatchAssessmentPane dbAssets={dbAssets} onOpenInQuery={onOpenInQuery} />
         ) : studioMode === 'rewrite_dsl' ? (
           <RewriteDslStudioPane onOpenInQuery={onOpenInQuery} />
+        ) : studioMode === 'procedural_rvsdg' ? (
+          <ProceduralRvsdgPane onOpenInQuery={onOpenInQuery} />
         ) : (
           <LiveHeteroMigrationPane
             dbAssets={dbAssets}

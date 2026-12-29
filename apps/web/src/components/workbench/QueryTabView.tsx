@@ -3,23 +3,11 @@ import { useNavigate } from 'react-router-dom';
 import { Alert, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Popover, Segmented, Select, Space, Table, Tabs, Tag, Tooltip, Typography, message } from 'antd';
 import type { MenuProps, TabsProps } from 'antd';
 import { ApartmentOutlined, BarChartOutlined, BugOutlined, CaretRightOutlined, CloseOutlined, CodeOutlined, CopyOutlined, DatabaseOutlined, DiffOutlined, DownloadOutlined, EyeOutlined, FilterOutlined, LeftOutlined, PushpinOutlined, RightOutlined, StopOutlined, SwapOutlined, SyncOutlined, ThunderboltOutlined, UnorderedListOutlined } from '@ant-design/icons';
-import { api } from '../../api/client';
-import { sqlLspClient } from '../../api/sqlLspClient';
-import { fetchSqlOutline, type SqlOutlineResponse } from '../../api/sqlOutlineClient';
-import { useApp } from '../../contexts/AppContext';
-import { useI18n } from '../../i18n';
-import type {
-  AssetItem,
-  ConvertSqlResponse,
-  ExplainResponse,
-  ExportJobItem,
-  OptimizeSqlResponse,
-  PolicyCheckResponse,
-  QueryResultResponse,
-  QueryResultSet,
-  SqlDiagnosticItem,
-  SymbolInfoResponse
-} from '../../types/api';
+import { api } from '../../api/client'; import { sqlLspClient } from '../../api/sqlLspClient'; import { fetchSqlOutline, type SqlOutlineResponse } from '../../api/sqlOutlineClient';
+import { useApp } from '../../contexts/AppContext'; import { useI18n } from '../../i18n';
+import type { AssetItem, ConvertSqlResponse, ExplainResponse, ExportJobItem, OptimizeSqlResponse, PolicyCheckResponse, QueryResultResponse, QueryResultSet, SqlDiagnosticItem, SymbolInfoResponse } from '../../types/api';
+import { webSyncApi } from '../../api/webSyncClient'; import type { CaseFormatOptions } from '../../types/webSyncTypes';
+import { appendSqlLocalHistory } from '../../utils/sqlLocalHistory'; import { SqlLocalHistoryDrawer } from './SqlLocalHistoryDrawer';
 import { CodeMirrorEditor, formatSqlQuick } from '../CodeMirrorEditor';
 import { expandStatementStars, findAllStarExpansionsInStatement, findProjectionStarOffsets } from '../../utils/sqlStarExpand';
 import { getGrantedDatabases, getGrantedSchemas, isDatabaseAllowedByGrants, isSchemaAllowedByGrants, resolvePreferredDatabase } from '../../utils/assetScope';
@@ -34,6 +22,7 @@ import { QueryEditorToolbar } from './QueryEditorToolbar';
 import { QueryTabKernelOverlays, wrapStatementsInTransaction } from './QueryTabKernelOverlays';
 import { SqlOutlinePanel } from './SqlOutlinePanel';
 import { SqlProblemsPane } from './SqlProblemsPane';
+import { ServerOutputPanel, applySqlQuickFix } from './QueryTabExtraPanels';
 import { ResultChartView } from './ResultChartView';
 import { VisualExplainView } from './VisualExplainView';
 import { saveQueryItem } from './queryLibraryStore';
@@ -175,6 +164,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
 
   // C++ SQL Optimizer Drawer state
   const [optimizerOpen, setOptimizerOpen] = useState(false);
+  const [dialectOverride, setDialectOverride] = useState(''); const [caseFormatOpts, setCaseFormatOpts] = useState<CaseFormatOptions>({}); const [localHistoryOpen, setLocalHistoryOpen] = useState(false);
   const [optimizing, setOptimizing] = useState(false);
   const [optimizeResult, setOptimizeResult] = useState<OptimizeSqlResponse | null>(null);
 
@@ -855,10 +845,12 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
 
   const handleFormatCpp = async (opts?: { preset?: string; currentStatementOnly?: boolean }) => {
     if (!sql.trim()) return;
+    void appendSqlLocalHistory(tabKey, sql, 'format');
     if (!asset) { onChangeSql(formatSqlQuick(sql)); return; }
     try {
       const fp = preferences.formatting;
-      const res = await api.formatSql(asset.id, { driver: asset.driverKey, sql, preset: opts?.preset ?? fp.preset, blankLinesBetweenStatements: fp.blankLinesBetweenStatements, routineMaxEmptyLines: fp.routineMaxEmptyLines ?? 0, indentWidth: fp.indentWidth, keywordCase: fp.keywordCase, commaPosition: fp.commaStyle, cursor: opts?.currentStatementOnly ? cursorOffset : undefined });
+      const hasExt = Boolean(dialectOverride || caseFormatOpts.indentCaseBranches !== undefined || caseFormatOpts.alignCaseWhen !== undefined || caseFormatOpts.caseThenStyle);
+      const res = hasExt ? await webSyncApi.sqlWithOverride<{ formattedSql?: string }>(asset.id, { action: 'format', sql, dialectOverride: dialectOverride || undefined, ...caseFormatOpts }) : await api.formatSql(asset.id, { driver: asset.driverKey, sql, preset: opts?.preset ?? fp.preset, blankLinesBetweenStatements: fp.blankLinesBetweenStatements, routineMaxEmptyLines: fp.routineMaxEmptyLines ?? 0, indentWidth: fp.indentWidth, keywordCase: fp.keywordCase, commaPosition: fp.commaStyle, cursor: opts?.currentStatementOnly ? cursorOffset : undefined });
       onChangeSql(res.formattedSql || formatSqlQuick(sql));
       message.success(opts?.currentStatementOnly ? '已格式化当前语句' : '已完成 SQL 格式化');
     } catch { onChangeSql(formatSqlQuick(sql)); }
@@ -1430,8 +1422,10 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           )}
         </Space>
       ),
-      children: <SqlProblemsPane diagnostics={diagnostics} onJumpToLine={jumpEditorTo} />
+      children: <SqlProblemsPane diagnostics={diagnostics} onJumpToLine={jumpEditorTo} onApplyQuickFix={(fix) => onChangeSql(applySqlQuickFix(sql, fix))} />
     });
+    const srvOut = (result as (QueryResultResponse & { serverOutput?: Array<{ line: number; channel: string; text: string }>; serverMsgTrunc?: boolean }) | null)?.serverOutput;
+    if (srvOut && srvOut.length > 0) items.push({ key: 'serverOutput', label: `服务端输出 (${srvOut.length})`, children: <ServerOutputPanel lines={srvOut} truncated={(result as { serverMsgTrunc?: boolean })?.serverMsgTrunc} /> });
 
     items.push({
       key: 'chart',
@@ -1488,6 +1482,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
           setSaveLibOpen(true);
         }}
         onFormatSql={(opts) => void handleFormatCpp(opts)}
+        dialectOverride={dialectOverride} onChangeDialectOverride={setDialectOverride} caseFormatOpts={caseFormatOpts} onChangeCaseFormatOpts={setCaseFormatOpts} onOpenLocalHistory={() => setLocalHistoryOpen(true)}
         onExpandSelectStar={() => void handleExpandSelectStar()}
         onPolicyCheck={() => void handlePolicyCheck()}
         onExplain={(analyze) => void handleExplain(analyze)}
@@ -2236,13 +2231,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         </Space>
       </Modal>
 
-      <QueryOptimizerDrawer
-        open={optimizerOpen}
-        onClose={() => setOptimizerOpen(false)}
-        optimizing={optimizing}
-        optimizeResult={optimizeResult}
-        onJumpToLine={jumpEditorTo}
-      />
+      <QueryOptimizerDrawer open={optimizerOpen} onClose={() => setOptimizerOpen(false)} optimizing={optimizing} optimizeResult={optimizeResult} onJumpToLine={jumpEditorTo} onApplySql={onChangeSql} />
 
       {/* Dialect Converter Modal */}
       <Modal
@@ -2498,7 +2487,8 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
       {asset && (
         <ResultExportModal open={exportModalState.open} initialFormat={exportModalState.format} assetId={asset.id} database={database || asset.dbName} schema={effectiveSchema} sql={sql} resultSet={activeResultSet} onClose={() => setExportModalState((s) => ({ ...s, open: false }))} onError={(err) => showErrorModal({ key: `query-export:${asset.id}`, title: '导出查询结果失败', error: err, asset })} />
       )}
-      <SqlRefactorPreviewModal open={refactorOpen} dialect={asset?.driverKey || 'postgresql'} sql={sql} selectedSql={selectedSql} schema={effectiveSchema} onClose={() => setRefactorOpen(false)} onApplySql={onChangeSql} />
+      <SqlRefactorPreviewModal open={refactorOpen} dialect={dialectOverride || asset?.driverKey || 'postgresql'} sql={sql} selectedSql={selectedSql} schema={effectiveSchema} onClose={() => setRefactorOpen(false)} onApplySql={onChangeSql} />
+      <SqlLocalHistoryDrawer open={localHistoryOpen} tabKey={tabKey} currentSql={sql} onClose={() => setLocalHistoryOpen(false)} onRestore={onChangeSql} />
     </div>
   );
 };

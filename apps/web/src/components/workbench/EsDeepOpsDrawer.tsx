@@ -4,6 +4,7 @@ import { ThunderboltOutlined } from '@ant-design/icons';
 import { api } from '../../api/client';
 import type { AssetItem } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
+import { EsMappingSettingsModal } from './EsMappingSettingsModal';
 
 export interface EsDeepField {
   path: string;
@@ -111,6 +112,31 @@ export const EsDeepOpsDrawer: React.FC<EsDeepOpsDrawerProps> = ({
   const [shards, setShards] = useState<ShardRow[]>([]);
   const [loadingProfile, setLoadingProfile] = useState(false);
   const [timings, setTimings] = useState<ProfileTiming[]>([]);
+  const [mappingModalOpen, setMappingModalOpen] = useState(false);
+  const [mappingJson, setMappingJson] = useState('');
+  const [settingsJson, setSettingsJson] = useState('');
+  const [loadingMeta, setLoadingMeta] = useState(false);
+
+  const openMappingModal = async () => {
+    if (!asset || !indexName) {
+      message.info('请先选择目标索引');
+      return;
+    }
+    setLoadingMeta(true);
+    setMappingModalOpen(true);
+    try {
+      const [mRes, sRes] = await Promise.all([
+        api.infraInspect(asset.id, { action: 'rest', method: 'GET', path: `/${encodeURIComponent(indexName)}/_mapping` }),
+        api.infraInspect(asset.id, { action: 'rest', method: 'GET', path: `/${encodeURIComponent(indexName)}/_settings` })
+      ]);
+      setMappingJson(mRes.raw || JSON.stringify(mRes.items || mRes, null, 2));
+      setSettingsJson(sRes.raw || JSON.stringify(sRes.items || sRes, null, 2));
+    } catch (err) {
+      showErrorModal({ key: 'es-map-err', title: '拉取索引 Mapping/Settings 失败', error: err });
+    } finally {
+      setLoadingMeta(false);
+    }
+  };
 
   const loadShards = async () => {
     if (!asset) return;
@@ -224,9 +250,14 @@ export const EsDeepOpsDrawer: React.FC<EsDeepOpsDrawerProps> = ({
             </Space>
           }
           extra={
-            <Button size="small" loading={loadingShards} onClick={() => void loadShards()}>
-              刷新分片状态
-            </Button>
+            <Space size={6}>
+              <Button size="small" loading={loadingMeta} disabled={!indexName} onClick={() => void openMappingModal()}>
+                Mapping / Settings 与清空索引
+              </Button>
+              <Button size="small" loading={loadingShards} onClick={() => void loadShards()}>
+                刷新分片状态
+              </Button>
+            </Space>
           }
         >
           {shards.length === 0 ? (
@@ -290,6 +321,18 @@ export const EsDeepOpsDrawer: React.FC<EsDeepOpsDrawerProps> = ({
           )}
         </Card>
       </Space>
+      {asset && indexName && (
+        <EsMappingSettingsModal
+          open={mappingModalOpen}
+          assetId={asset.id}
+          indexName={indexName}
+          envTier={asset.envTier}
+          mappingJson={mappingJson}
+          settingsJson={settingsJson}
+          onClose={() => setMappingModalOpen(false)}
+          onCleared={() => void loadShards()}
+        />
+      )}
     </Drawer>
   );
 };

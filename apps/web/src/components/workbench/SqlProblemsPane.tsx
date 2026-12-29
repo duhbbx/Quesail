@@ -4,10 +4,13 @@ import { CopyOutlined } from '@ant-design/icons';
 import { useApp } from '../../contexts/AppContext';
 import { useI18n } from '../../i18n';
 import type { SqlDiagnosticItem } from '../../types/api';
+import type { SqlQuickFix } from '../../types/webSyncTypes';
+import { SqlQuickFixActions } from './QueryTabExtraPanels';
 
 interface SqlProblemsPaneProps {
-  diagnostics: SqlDiagnosticItem[];
+  diagnostics: Array<SqlDiagnosticItem & { quickFixes?: SqlQuickFix[] }>;
   onJumpToLine: (line: number) => void;
+  onApplyQuickFix?: (fix: SqlQuickFix) => void;
 }
 
 function formatDiagnosticLine(d: SqlDiagnosticItem): string {
@@ -15,7 +18,7 @@ function formatDiagnosticLine(d: SqlDiagnosticItem): string {
   return `L${d.line} [${d.severity.toUpperCase()}]${codePart} ${d.message}`;
 }
 
-export const SqlProblemsPane: React.FC<SqlProblemsPaneProps> = ({ diagnostics, onJumpToLine }) => {
+export const SqlProblemsPane: React.FC<SqlProblemsPaneProps> = ({ diagnostics, onJumpToLine, onApplyQuickFix }) => {
   const { themeSpec } = useApp();
   const { t } = useI18n();
   const [filter, setFilter] = useState<'all' | 'error' | 'warning'>('all');
@@ -122,7 +125,17 @@ export const SqlProblemsPane: React.FC<SqlProblemsPaneProps> = ({ diagnostics, o
             },
             { title: '行号', dataIndex: 'line', width: 70, render: (l: number) => <span className="qs-mono">L{l}</span> },
             { title: '规则码', dataIndex: 'code', width: 170, render: (c?: string) => <span className="qs-mono">{c || '-'}</span> },
-            { title: '说明 (点击跳转)', dataIndex: 'message' }
+            { title: '说明 (点击跳转)', dataIndex: 'message' },
+            ...(onApplyQuickFix
+              ? [{
+                  title: 'Quick Fix',
+                  key: 'quickFixes',
+                  width: 210,
+                  render: (_: unknown, record: SqlDiagnosticItem & { quickFixes?: SqlQuickFix[] }) => (
+                    <SqlQuickFixActions fixes={record.quickFixes} onApply={onApplyQuickFix} />
+                  )
+                }]
+              : [])
           ]}
         />
       </div>
