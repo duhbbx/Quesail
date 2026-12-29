@@ -3,6 +3,7 @@ package app.quesail.jdbc;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InterruptedIOException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.sql.CallableStatement;
 import java.sql.Connection;
@@ -34,6 +35,7 @@ final class ServerOutputCollector {
         final String url;
         final String product;
         int dbmsOutputState = UNTRIED;
+        String getLineCall = null;
 
         SessionState(String driverClass, String url, String product) {
             this.driverClass = driverClass == null ? "" : driverClass;
@@ -41,12 +43,20 @@ final class ServerOutputCollector {
             this.product = product == null ? "" : product;
         }
 
+        boolean isDameng() {
+            String dc = driverClass.toLowerCase(Locale.ROOT);
+            String u = url.toLowerCase(Locale.ROOT);
+            String p = product.toLowerCase(Locale.ROOT);
+            return dc.equals("dm.jdbc.driver.dmdriver") || u.startsWith("jdbc:dm:")
+                || p.contains("dm dbms") || p.contains("dameng");
+        }
+
         boolean supportsDbmsOutput() {
             String dc = driverClass.toLowerCase(Locale.ROOT);
             String u = url.toLowerCase(Locale.ROOT);
             String p = product.toLowerCase(Locale.ROOT);
             return dc.startsWith("oracle.jdbc.") || u.startsWith("jdbc:oracle:") || p.contains("oracle")
-                || dc.equals("dm.jdbc.driver.dmdriver") || u.startsWith("jdbc:dm:")
+                || isDameng()
                 || dc.equals("com.yashandb.jdbc.driver") || u.startsWith("jdbc:yasdb:")
                 || dc.equals("com.oceanbase.jdbc.driver") || u.startsWith("jdbc:oceanbase:")
                 || dc.equals("com.ibm.db2.jcc.db2driver") || u.startsWith("jdbc:db2:")
@@ -118,6 +128,29 @@ final class ServerOutputCollector {
         }
     }
 
+    private static final class EnableCandidate {
+        final String sql;
+        final boolean useCallable;
+
+        EnableCandidate(String sql, boolean useCallable) {
+            this.sql = sql;
+            this.useCallable = useCallable;
+        }
+    }
+
+    private static boolean tryEnableSql(Connection connection, String sql, boolean useCallable) throws SQLException {
+        if (useCallable) {
+            try (CallableStatement cs = connection.prepareCall(sql)) {
+                cs.execute();
+                return true;
+            }
+        }
+        try (Statement st = connection.createStatement()) {
+            st.execute(sql);
+            return true;
+        }
+    }
+
     static void ensureDbmsOutputEnabled(Connection connection, SessionState state) {
         if (state == null || state.dbmsOutputState != SessionState.UNTRIED || !state.supportsDbmsOutput()) {
             return;
@@ -125,19 +158,93 @@ final class ServerOutputCollector {
         if (state.isPgDerived() && !isAutoCommitSafe(connection)) {
             return;
         }
-        for (String call : new String[]{"{CALL DBMS_OUTPUT.ENABLE(1000000)}", "{CALL DBMS_OUTPUT.ENABLE(20000)}"}) {
-            try (CallableStatement cs = connection.prepareCall(call)) {
-                cs.execute();
-                state.dbmsOutputState = SessionState.ENABLED;
-                return;
+        List<EnableCandidate> candidates = new ArrayList<>();
+        if (state.isDameng()) {
+            candidates.add(new EnableCandidate("BEGIN DBMS_OUTPUT.ENABLE(1000000); END;", false));
+            candidates.add(new EnableCandidate("{CALL DBMS_OUTPUT.ENABLE(1000000)}", true));
+            candidates.add(new EnableCandidate("BEGIN DBMS_OUTPUT.ENABLE(20000); END;", false));
+            candidates.add(new EnableCandidate("{CALL DBMS_OUTPUT.ENABLE(20000)}", true));
+            candidates.add(new EnableCandidate("BEGIN DBMS_OUTPUT.ENABLE(); END;", false));
+        } else {
+            candidates.add(new EnableCandidate("{CALL DBMS_OUTPUT.ENABLE(1000000)}", true));
+            candidates.add(new EnableCandidate("{CALL DBMS_OUTPUT.ENABLE(20000)}", true));
+            if (!state.isPgDerived()) {
+                candidates.add(new EnableCandidate("BEGIN DBMS_OUTPUT.ENABLE(1000000); END;", false));
+                candidates.add(new EnableCandidate("BEGIN DBMS_OUTPUT.ENABLE(20000); END;", false));
+            }
+        }
+        for (EnableCandidate candidate : candidates) {
+            try {
+                if (tryEnableSql(connection, candidate.sql, candidate.useCallable)) {
+                    state.dbmsOutputState = SessionState.ENABLED;
+                    return;
+                }
             } catch (SQLException ignored) {
-                // Try smaller buffer fallback or mark unavailable below.
+                // Try next syntax/buffer fallback or mark unavailable below.
             } catch (Throwable ignored) {
                 state.dbmsOutputState = SessionState.UNAVAILABLE;
                 return;
             }
         }
         state.dbmsOutputState = SessionState.UNAVAILABLE;
+    }
+
+    private static Method findNoArgStringMethod(Class<?> cls, String name) {
+        try {
+            Method method = cls.getMethod(name);
+            return method.getReturnType() == String.class ? method : null;
+        } catch (NoSuchMethodException | SecurityException ignored) {
+            return null;
+        }
+    }
+
+    private static void appendMultiLine(String raw, OutputBuffer buffer) {
+        String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
+        if (normalized.endsWith("\n")) {
+            normalized = normalized.substring(0, normalized.length() - 1);
+        }
+        for (String line : normalized.split("\n", -1)) {
+            buffer.append(line, true);
+            if (buffer.truncated) {
+                break;
+            }
+        }
+    }
+
+    static boolean collectDamengPrintMsg(Statement statement, SessionState state, OutputBuffer buffer) {
+        if (statement == null || buffer == null) {
+            return false;
+        }
+        if (!statement.getClass().getName().startsWith("dm.jdbc.") && (state == null || !state.isDameng())) {
+            return false;
+        }
+        try {
+            Object target = statement;
+            Method method = findNoArgStringMethod(statement.getClass(), "getPrintMsg");
+            if (method == null) {
+                try {
+                    Class<?> dmStmtClass = Class.forName(
+                        "dm.jdbc.driver.DmdbStatement", false, statement.getClass().getClassLoader());
+                    if (statement.isWrapperFor(dmStmtClass)) {
+                        target = statement.unwrap(dmStmtClass);
+                        method = findNoArgStringMethod(target.getClass(), "getPrintMsg");
+                    }
+                } catch (Throwable ignored) {
+                    return false;
+                }
+            }
+            if (method == null) {
+                return false;
+            }
+            Object value = method.invoke(target);
+            if (!(value instanceof String text) || text.isEmpty()) {
+                return false;
+            }
+            appendMultiLine(text, buffer);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     static void collectWarnings(Statement statement, OutputBuffer buffer) {
@@ -172,32 +279,53 @@ final class ServerOutputCollector {
         if (state.isPgDerived() && !isAutoCommitSafe(connection)) {
             return;
         }
-        try (CallableStatement cs = connection.prepareCall("{CALL DBMS_OUTPUT.GET_LINE(?, ?)}")) {
-            cs.registerOutParameter(1, Types.VARCHAR);
-            cs.registerOutParameter(2, Types.INTEGER);
-            for (int i = 0; i <= MAX_MESSAGES; ++i) {
-                cancelCheck.check();
-                cs.execute();
-                int status = cs.getInt(2);
-                if (cs.wasNull() || status != 0) {
-                    break;
+        String[] candidates;
+        if (state.getLineCall != null) {
+            candidates = new String[]{state.getLineCall};
+        } else if (state.isPgDerived()) {
+            candidates = new String[]{"{CALL DBMS_OUTPUT.GET_LINE(?, ?)}"};
+        } else {
+            candidates = new String[]{"{CALL DBMS_OUTPUT.GET_LINE(?, ?)}", "BEGIN DBMS_OUTPUT.GET_LINE(?, ?); END;"};
+        }
+        for (String call : candidates) {
+            boolean drainedAny = false;
+            try (CallableStatement cs = connection.prepareCall(call)) {
+                cs.registerOutParameter(1, Types.VARCHAR);
+                cs.registerOutParameter(2, Types.INTEGER);
+                for (int i = 0; i <= MAX_MESSAGES; ++i) {
+                    cancelCheck.check();
+                    cs.execute();
+                    if (state.getLineCall == null) {
+                        state.getLineCall = call;
+                    }
+                    drainedAny = true;
+                    int status = cs.getInt(2);
+                    if (cs.wasNull() || status != 0) {
+                        break;
+                    }
+                    if (i == MAX_MESSAGES) {
+                        buffer.truncated = true;
+                        break;
+                    }
+                    buffer.append(cs.getString(1), true);
+                    if (buffer.truncated) {
+                        break;
+                    }
                 }
-                if (i == MAX_MESSAGES) {
-                    buffer.truncated = true;
-                    break;
+                return;
+            } catch (InterruptedIOException cancelled) {
+                throw cancelled;
+            } catch (SQLException ignored) {
+                if (state.isPgDerived()) {
+                    state.dbmsOutputState = SessionState.UNAVAILABLE;
+                    return;
                 }
-                buffer.append(cs.getString(1), true);
-                if (buffer.truncated) {
-                    break;
+                if (drainedAny) {
+                    return;
                 }
+            } catch (Throwable ignored) {
+                return;
             }
-        } catch (InterruptedIOException cancelled) {
-            throw cancelled;
-        } catch (SQLException ignored) {
-            if (state.isPgDerived()) {
-                state.dbmsOutputState = SessionState.UNAVAILABLE;
-            }
-        } catch (Throwable ignored) {
         }
     }
 

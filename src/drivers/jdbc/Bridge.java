@@ -1381,9 +1381,10 @@ public final class Bridge {
                 }
             }
             if (collectOutput) {
+                boolean collectedPrintMsg = ServerOutputCollector.collectDamengPrintMsg(statement, session.outputState(), outputBuffer);
                 ServerOutputCollector.collectWarnings(statement, outputBuffer);
                 ServerOutputCollector.collectConnectionWarnings(connection, outputBuffer);
-                if (!request.cancelled) {
+                if (!request.cancelled && !collectedPrintMsg) {
                     ServerOutputCollector.drainDbmsOutput(request::checkCancelled, connection, session.outputState(), outputBuffer);
                 }
             }
@@ -1465,9 +1466,10 @@ public final class Bridge {
                 parts.add(routineWarnings(request, statement, Math.min(500, maxRows), traceBudget, maxCell));
             }
             if (collectOutput) {
+                boolean collectedPrintMsg = ServerOutputCollector.collectDamengPrintMsg(statement, session.outputState(), outputBuffer);
                 ServerOutputCollector.collectWarnings(statement, outputBuffer);
                 ServerOutputCollector.collectConnectionWarnings(connection, outputBuffer);
-                if (!request.cancelled) {
+                if (!request.cancelled && !collectedPrintMsg) {
                     ServerOutputCollector.drainDbmsOutput(request::checkCancelled, connection, session.outputState(), outputBuffer);
                 }
             }
