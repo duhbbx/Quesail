@@ -830,7 +830,7 @@ class Semantics {
       condition(q, arm.targetWhere);
       if (arm.action == ConflictAction::DuplicateKey &&
           c.options.extension == SqlExtension::OpenGauss && c.options.openGaussMode &&
-          c.options.openGaussMode != OpenGaussMode::MySql && q.target && q.target->definition) {
+          !isMySqlOpenGaussMode(*c.options.openGaussMode) && q.target && q.target->definition) {
         const auto &table = *q.target->definition;
         std::set<std::string_view> keyColumns;
         if (table.primaryKeyKnown) keyColumns.insert(table.primaryKey.begin(), table.primaryKey.end());

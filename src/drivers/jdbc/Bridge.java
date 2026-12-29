@@ -594,16 +594,13 @@ public final class Bridge {
         boolean damengReadOnly = (verification == 7 || verification == 8) && driverClass.equals("dm.jdbc.driver.DmDriver");
         if (verification != 0 && !damengTls && !damengReadOnly && !accessReadOnly && !accessWritable && !neo4jReadOnly && !spanner)
             throw new IOException("未知 JDBC 传输校验模式");
-        LoadedDriver loaded;
-        try {
-            loaded = loadDriver(new DriverKey(jar, driverClass));
-        } catch (ClassNotFoundException error) {
-            // openGauss publishes both the standalone and PostgreSQL-namespaced JARs.
-            String prefix = "jdbc:opengauss:";
-            if (!driverClass.equals("org.opengauss.Driver") || !url.startsWith(prefix)) throw error;
-            loaded = loadDriver(new DriverKey(jar, "org.postgresql.Driver"));
-            url = "jdbc:postgresql:" + url.substring(prefix.length());
-        }
+        var resolved = GaussDriverResolver.resolve(
+            jar, driverClass, url,
+            candidate -> loadDriver(new DriverKey(jar, candidate)),
+            LoadedDriver::driver);
+        LoadedDriver loaded = resolved.loaded();
+        driverClass = resolved.driverClass();
+        url = resolved.url();
         Connection connection = null;
         try {
             Thread thread = Thread.currentThread();

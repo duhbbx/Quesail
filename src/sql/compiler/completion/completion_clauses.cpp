@@ -630,7 +630,7 @@ auto Completer::conflictAssignmentGrammar() -> bool {
       if (arm==statement.conflicts.end()) return false;
       columnListTarget=target.name;
       if (openGauss && duplicateKey && target.definition && options.language.openGaussMode &&
-          options.language.openGaussMode != OpenGaussMode::MySql) {
+          !isMySqlOpenGaussMode(*options.language.openGaussMode)) {
         const auto &table=*target.definition;
         if (table.primaryKeyKnown)
           for (const auto &column : table.primaryKey) assigned.insert(key(column));

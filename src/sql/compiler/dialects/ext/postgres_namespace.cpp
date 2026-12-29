@@ -162,13 +162,13 @@ void Parser::postgresDatabaseOptions(ModelPgNamespace &ns, bool altering) {
     ModelPgNamespace::Option option{info->kind, {}, {}};
     switch (info->kind) {
     case Kind::OpenGaussCompatibility: {
-      choices({"'A'", "'B'", "'C'", "'PG'"});
+      choices({"'A'", "'B'", "'C'", "'PG'", "'M'"});
       if (current().kind != TokenKind::String)
         fail("DBCOMPATIBILITY requires a quoted compatibility mode");
       const auto token = take();
       const auto mode = parseOpenGaussMode(token.value);
       if (!mode) {
-        context_.report(DiagnosticCode::InvalidQueryShape, token.range, "DBCOMPATIBILITY accepts A, B, C or PG");
+        context_.report(DiagnosticCode::InvalidQueryShape, token.range, "DBCOMPATIBILITY accepts A, B, C, PG or M");
         throw ParseFailure{};
       }
       option.value = *mode;

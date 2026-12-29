@@ -122,7 +122,7 @@ void Parser::conflict(ModelStatement &s) {
         if (cstRecorder_ && previous().range.end > wb) cstRecorder_->recordSpan(cst::SyntaxKind::WhereClause, {wb, previous().range.end});
       }
       const auto mode = context_.options.openGaussMode;
-      if (!incoming.values.empty() && mode && mode != OpenGaussMode::MySql) {
+      if (!incoming.values.empty() && mode && !isMySqlOpenGaussMode(*mode)) {
         std::unordered_set<ExprId> assigned;
         for (const auto &assignment : arm.assignments) assigned.insert(assignment.value);
         for (const auto id : incoming.values) {

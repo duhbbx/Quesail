@@ -201,7 +201,10 @@ constexpr bool analysisOnlyProfile(DialectProfile profile) {
 }
 std::optional<DialectProfile> parseDialectProfile(std::string_view name);
 std::string_view dialectProfileName(DialectProfile profile);
-enum class OpenGaussMode { Oracle, MySql, Teradata, PostgreSql };
+enum class OpenGaussMode { Oracle, MySql, Teradata, PostgreSql, GaussMySql };
+inline bool isMySqlOpenGaussMode(OpenGaussMode mode) {
+  return mode == OpenGaussMode::MySql || mode == OpenGaussMode::GaussMySql;
+}
 std::optional<OpenGaussMode> parseOpenGaussMode(std::string_view name);
 std::string_view openGaussModeName(OpenGaussMode mode);
 enum class BabelfishRowversionMode { Strict, Ignore, Unknown };

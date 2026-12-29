@@ -1461,7 +1461,7 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
     // distinct catalog spellings of delimited tables and columns.
     out.caseSensitive = p.driver == DatabaseKind::Db2 || p.driver == DatabaseKind::HsqlDb ||
                         p.driver == DatabaseKind::Derby || p.driver == DatabaseKind::SapHana;
-    if (p.driver == DatabaseKind::OpenGauss) {
+    if (p.driver == DatabaseKind::OpenGauss || p.driver == DatabaseKind::GaussDb) {
         try {
             const auto settings = db.execute("SELECT version(), current_setting('sql_compatibility')",
                                              {1, 8192, 4096}, cancel);

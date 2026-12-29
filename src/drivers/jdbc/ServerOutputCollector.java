@@ -54,7 +54,7 @@ final class ServerOutputCollector {
                 || dc.equals("sunje.goldilocks.jdbc.goldilocksdriver")
                 || dc.equals("com.oscar.driver")
                 || dc.equals("com.kingbase8.driver") || u.startsWith("jdbc:kingbase8:")
-                || dc.contains("opengauss") || dc.contains("gaussdb");
+                || dc.contains("opengauss") || dc.contains("gaussdb") || dc.contains("gauss200");
         }
 
         boolean isPgDerived() {
@@ -62,7 +62,7 @@ final class ServerOutputCollector {
             String u = url.toLowerCase(Locale.ROOT);
             String p = product.toLowerCase(Locale.ROOT);
             return dc.contains("postgresql") || dc.contains("kingbase") || dc.contains("opengauss")
-                || dc.contains("gaussdb") || dc.contains("uxdb")
+                || dc.contains("gaussdb") || dc.contains("gauss200") || dc.contains("uxdb")
                 || u.startsWith("jdbc:postgresql:") || u.startsWith("jdbc:kingbase8:")
                 || u.startsWith("jdbc:opengauss:") || u.startsWith("jdbc:gaussdb:")
                 || u.startsWith("jdbc:uxdb:")

@@ -247,13 +247,15 @@ std::string_view openGaussModeName(OpenGaussMode mode) {
   case OpenGaussMode::MySql: return "B";
   case OpenGaussMode::Teradata: return "C";
   case OpenGaussMode::PostgreSql: return "PG";
+  case OpenGaussMode::GaussMySql: return "M";
   }
   return {};
 }
 
 std::optional<OpenGaussMode> parseOpenGaussMode(std::string_view name) {
   for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql,
-                          OpenGaussMode::Teradata, OpenGaussMode::PostgreSql}) {
+                          OpenGaussMode::Teradata, OpenGaussMode::PostgreSql,
+                          OpenGaussMode::GaussMySql}) {
     const auto canonical = openGaussModeName(mode);
     if (std::equal(name.begin(), name.end(), canonical.begin(), canonical.end(),
                    [](char input, char expected) {

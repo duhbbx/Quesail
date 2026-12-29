@@ -795,7 +795,8 @@ void Lowering::bindSelectAndDmlBlock(const ModelStatement &s, ModelSelect &m, co
       Visible conflictVisible = targetVisible;
       auto conflictShape = targetShape;
       const bool openGaussExcluded = c.options.extension == SqlExtension::OpenGauss &&
-          arm.action == ConflictAction::DuplicateKey && c.options.openGaussMode != OpenGaussMode::MySql;
+          arm.action == ConflictAction::DuplicateKey &&
+          (!c.options.openGaussMode || !isMySqlOpenGaussMode(*c.options.openGaussMode));
       if ((arm.action == ConflictAction::Update || arm.action == ConflictAction::Select ||
            openGaussExcluded) && m.target) {
         // SQLite gives a target explicitly named or aliased excluded priority

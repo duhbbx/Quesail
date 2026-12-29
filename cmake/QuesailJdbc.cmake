@@ -57,6 +57,7 @@ add_custom_command(OUTPUT "${quesail_jdbc_jar}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${quesail_jdbc_dir}" "${quesail_jdbc_classes}"
     COMMAND "${Java_JAVAC_EXECUTABLE}" --release 17 -encoding UTF-8 -d "${quesail_jdbc_classes}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/Bridge.java"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/GaussDriverResolver.java"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/YashanDebug.java"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/DamengTls.java"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/Neo4jGraph.java"
@@ -66,7 +67,7 @@ add_custom_command(OUTPUT "${quesail_jdbc_jar}"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/FirebirdServices.java"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/jdbc/ServerOutputCollector.java"
     COMMAND "${Java_JAR_EXECUTABLE}" --create --file "${quesail_jdbc_jar}" -C "${quesail_jdbc_classes}" .
-    DEPENDS src/drivers/jdbc/Bridge.java src/drivers/jdbc/YashanDebug.java src/drivers/jdbc/DamengTls.java src/drivers/jdbc/Neo4jGraph.java src/drivers/jdbc/IrisSources.java src/drivers/jdbc/CacheMaintenance.java src/drivers/jdbc/AccessCatalog.java src/drivers/jdbc/FirebirdServices.java src/drivers/jdbc/ServerOutputCollector.java "${Java_JAVAC_EXECUTABLE}"
+    DEPENDS src/drivers/jdbc/Bridge.java src/drivers/jdbc/GaussDriverResolver.java src/drivers/jdbc/YashanDebug.java src/drivers/jdbc/DamengTls.java src/drivers/jdbc/Neo4jGraph.java src/drivers/jdbc/IrisSources.java src/drivers/jdbc/CacheMaintenance.java src/drivers/jdbc/AccessCatalog.java src/drivers/jdbc/FirebirdServices.java src/drivers/jdbc/ServerOutputCollector.java "${Java_JAVAC_EXECUTABLE}"
     VERBATIM)
 add_custom_target(quesail-jdbc DEPENDS "${quesail_jdbc_jar}")
 add_dependencies(quesail quesail-jdbc)
@@ -117,4 +118,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     add_dependencies(quesail-jdbc-tests quesail-jdbc)
     add_test(NAME quesail-jdbc COMMAND quesail-jdbc-tests)
     set_tests_properties(quesail-jdbc PROPERTIES TIMEOUT 90 LABELS jdbc)
+    add_executable(quesail-jdbc-gauss-driver-resolve-tests tests/jdbc_gauss_driver_resolve_test.cpp)
+    target_include_directories(quesail-jdbc-gauss-driver-resolve-tests PRIVATE src/drivers)
+    target_link_libraries(quesail-jdbc-gauss-driver-resolve-tests PRIVATE quesail_core ${QUESAIL_QT}::Test)
+    add_dependencies(quesail-jdbc-gauss-driver-resolve-tests quesail-jdbc)
+    add_test(NAME quesail-jdbc-gauss-driver-resolve COMMAND quesail-jdbc-gauss-driver-resolve-tests)
+    set_tests_properties(quesail-jdbc-gauss-driver-resolve PROPERTIES TIMEOUT 60 LABELS jdbc)
 endif()

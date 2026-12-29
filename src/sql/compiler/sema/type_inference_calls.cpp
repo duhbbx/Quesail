@@ -428,7 +428,7 @@ SqlType TypeInferenceEngine::timeZoneType(const ModelStatement &query, const Mod
     const bool openGaussDate = openGauss && input.family == TypeFamily::Date;
     const bool openGaussString = openGauss && character(input.family);
     const bool openGaussNumeric = openGauss && input.family != TypeFamily::Floating && numeric(input.family) &&
-        (!c.options.openGaussMode || c.options.openGaussMode == OpenGaussMode::MySql);
+        (!c.options.openGaussMode || isMySqlOpenGaussMode(*c.options.openGaussMode));
     const bool postgresPreferred = postgres && !duckDb && (input.flavor == "untyped-string-literal" || cockroachString ||
         (!cockroach && ((!openGauss && input.family == TypeFamily::Date) || input.family == TypeFamily::Null)));
     if (duckDb && input.flavor == "untyped-string-literal") {
@@ -1420,7 +1420,7 @@ void TypeInferenceEngine::inferCallExpression(
         break;
       }
       const bool openGaussMySql = c.options.extension == SqlExtension::OpenGauss &&
-          c.options.openGaussMode == OpenGaussMode::MySql;
+          c.options.openGaussMode && isMySqlOpenGaussMode(*c.options.openGaussMode);
       const bool dmClock = c.options.extension == SqlExtension::Dameng;
       if(pg || ora || my || h2 || dialectSpecFor(c.dialect).isFamily(DialectFamily::SqlServer)) {
         if(name=="NOW" || name=="CURRENT_TIMESTAMP" || name=="LOCALTIMESTAMP" || name=="GETDATE" || name=="SYSDATETIME" || name=="SYSDATE" || name=="SYSTIMESTAMP" || (my && name=="UTC_TIMESTAMP") ||

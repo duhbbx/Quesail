@@ -288,6 +288,9 @@ void openGaussProfileAndCompatibility() {
   CHECK(profile && profile->dialect == Dialect::PostgreSQL && profile->extension == SqlExtension::OpenGauss);
   CHECK(dialectProfileName(*profile) == "opengauss");
   CHECK(parseOpenGaussMode("pg") == OpenGaussMode::PostgreSql);
+  CHECK(parseOpenGaussMode("M") == OpenGaussMode::GaussMySql);
+  CHECK(parseOpenGaussMode("m") == OpenGaussMode::GaussMySql);
+  CHECK(openGaussModeName(OpenGaussMode::GaussMySql) == "M");
   CHECK(!parseOpenGaussMode("postgres"));
   const std::string text = "SELECT 5 / 2 AS ratio, '' AS empty, TRIM(BOTH 'a' FROM 'aaa') AS trimmed;";
   LanguageOptions language;
@@ -296,8 +299,8 @@ void openGaussProfileAndCompatibility() {
   auto unknown = compile(profile->dialect, text, language);
   success(*unknown);
   CHECK(unknown->model.types.get(projection(*unknown, 1).sqlType).nullability == Nullability::Unknown);
-  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
-                          OpenGaussMode::PostgreSql}) {
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::GaussMySql,
+                          OpenGaussMode::Teradata, OpenGaussMode::PostgreSql}) {
     language.openGaussMode = mode;
     auto checked = compile(profile->dialect, text, language);
     success(*checked);
@@ -732,6 +735,14 @@ void openGaussDatabaseProperties() {
   conversion.language.openGaussVersion = parseEngineVersion("7.0");
   const auto downgraded = convertSql(dialect, dialect, "CREATE DATABASE IF NOT EXISTS app DBCOMPATIBILITY 'PG';", conversion);
   CHECK(!downgraded.ok() && downgraded.diagnostics.front().code == DiagnosticCode::UnsupportedVersion);
+  const auto parsedM = compile(dialect, "CREATE DATABASE app_m DBCOMPATIBILITY 'm';", language);
+  success(*parsedM);
+  const auto &optionM = parsedM->model.front().ddl->postgresNamespace->options.at(0);
+  CHECK(optionM.kind == PgDatabaseOptionKind::OpenGaussCompatibility);
+  CHECK(std::get<OpenGaussMode>(optionM.value) == OpenGaussMode::GaussMySql);
+  const auto emittedM = generateSql(parsedM->model, profile);
+  CHECK(emittedM.ok() && emittedM.sql.find("DBCOMPATIBILITY 'M'") != std::string::npos);
+  success(*compile(dialect, emittedM.sql, language));
 }
 
 void openGaussUpsert() {
@@ -747,8 +758,8 @@ void openGaussUpsert() {
   const NameResolutionContext names{"app", "public", dialect};
   const std::string insert = "INSERT INTO stats AS s (id, qty) VALUES(1, 2) ON DUPLICATE KEY UPDATE ";
   const auto checked = [&](const std::string &suffix) { return compile(dialect, insert + suffix, language, &catalog, names); };
-  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
-                          OpenGaussMode::PostgreSql}) {
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::GaussMySql,
+                          OpenGaussMode::Teradata, OpenGaussMode::PostgreSql}) {
     language.openGaussMode = mode;
     const auto source = insert + "qty=VALUES(qty) WHERE qty < 9;";
     const auto parsed = compile(dialect, source, language, &catalog, names);
@@ -769,9 +780,9 @@ void openGaussUpsert() {
     CHECK(!checked("NOTHING RETURNING id;")->syntaxValid);
     CHECK(!compile(dialect, "WITH w AS (SELECT 1) " + source, language)->syntaxValid);
     CHECK(has(*checked("qty=VALUES(unavailable);"), DiagnosticCode::UnknownColumn));
-    CHECK(checked("qty=VALUES(qty)+1;")->ok() == (mode == OpenGaussMode::MySql));
-    CHECK(checked("id=3;")->ok() == (mode == OpenGaussMode::MySql));
-    CHECK(checked("qty=EXCLUDED.qty+1;")->ok() == (mode != OpenGaussMode::MySql));
+    CHECK(checked("qty=VALUES(qty)+1;")->ok() == isMySqlOpenGaussMode(mode));
+    CHECK(checked("id=3;")->ok() == isMySqlOpenGaussMode(mode));
+    CHECK(checked("qty=EXCLUDED.qty+1;")->ok() == !isMySqlOpenGaussMode(mode));
   }
   const std::string conflict = "INSERT INTO stats VALUES(1, 2) ON CONFLICT (id) DO UPDATE SET qty=EXCLUDED.qty;";
   CHECK(has(*compile(dialect, conflict, language), DiagnosticCode::UnsupportedVersion));
@@ -891,8 +902,8 @@ void openGaussJsonOperatorCapabilities() {
      '{"a":{"b":2}}'::json #>> ARRAY['a','b'] AS value,
      'hello:1'::tsvector @@ 'hello'::tsquery AS matched,
      '[1,2,3]'::jsonb -> -1 AS trailing)sql";
-  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
-                          OpenGaussMode::PostgreSql}) {
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::GaussMySql,
+                          OpenGaussMode::Teradata, OpenGaussMode::PostgreSql}) {
     language.openGaussMode = mode;
     const auto parsed = compile(dialect, read, language);
     success(*parsed);
@@ -1434,8 +1445,8 @@ void cockroachNativeBuiltinProfiles() {
   CHECK(user->model.types.get(projection(*user).sqlType).family == TypeFamily::String);
 
   language.extension = SqlExtension::OpenGauss;
-  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::Teradata,
-                          OpenGaussMode::PostgreSql}) {
+  for (const auto mode : {OpenGaussMode::Oracle, OpenGaussMode::MySql, OpenGaussMode::GaussMySql,
+                          OpenGaussMode::Teradata, OpenGaussMode::PostgreSql}) {
     language.openGaussMode = mode;
     const auto product = compile(pg, "SELECT pg_get_tabledef('t'), working_version_num(), instr('aba','a',2,1)",
                                  language, &catalog);
