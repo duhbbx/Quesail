@@ -331,17 +331,15 @@ private:
   void pushHardBreak(int indent) {
     if (!atLineStart_) {
       docs_.push_back(indent > 0 ? arena_.indent(indent, arena_.hardLine()) : arena_.hardLine());
-      atLineStart_ = true;
-      currentLineIndent_ = indent;
+      atLineStart_ = true; currentLineIndent_ = currentLineCol_ = indent;
     } else if (!docs_.empty() && indent > 0) {
       auto &last = arena_.nodes[docs_.back()];
       if (last.kind == DocArena::Kind::HardLine) {
         docs_.back() = arena_.indent(indent, arena_.hardLine());
-        currentLineIndent_ = indent;
+        currentLineIndent_ = currentLineCol_ = indent;
       } else if (last.kind == DocArena::Kind::Indent && last.children.size() == 1 &&
                  arena_.nodes[last.children.front()].kind == DocArena::Kind::HardLine) {
-        last.indentDelta = indent;
-        currentLineIndent_ = indent;
+        last.indentDelta = indent; currentLineIndent_ = currentLineCol_ = indent;
       }
     }
   }
@@ -367,7 +365,7 @@ private:
         docs_.push_back(arena_.trailingComment(commentIndent, tr.text));
         docs_.push_back(arena_.hardLine());
       }
-      atLineStart_ = true;
+      atLineStart_ = true; currentLineCol_ = 0;
       return;
     }
     if (tr.kind == SyntaxKind::BlockCommentTrivia) {
@@ -375,14 +373,14 @@ private:
       if (beforeFirstToken) {
         leadingFileParts_.push_back(arena_.text(tr.text));
         leadingFileParts_.push_back(hasNlAfter ? arena_.hardLine() : arena_.text(" "));
-        atLineStart_ = hasNlAfter;
+        atLineStart_ = hasNlAfter; if (hasNlAfter) currentLineCol_ = 0;
         return;
       }
       if (hasNlBefore && hasNlAfter) pushHardBreak(commentIndent);
-      else if (!atLineStart_) docs_.push_back(arena_.text(" "));
+      else if (!atLineStart_) { docs_.push_back(arena_.text(" ")); ++currentLineCol_; }
       docs_.push_back(arena_.text(tr.text));
-      if (hasNlAfter) { docs_.push_back(arena_.hardLine()); atLineStart_ = true; }
-      else atLineStart_ = false;
+      if (hasNlAfter) { docs_.push_back(arena_.hardLine()); atLineStart_ = true; currentLineCol_ = 0; }
+      else { atLineStart_ = false; const auto nl = tr.text.rfind('\n'); currentLineCol_ = nl == std::string::npos ? currentLineCol_ + static_cast<int>(tr.text.size()) : static_cast<int>(tr.text.size() - nl - 1); }
     }
   }
 
@@ -487,26 +485,23 @@ private:
       } else if (atLineStart_) {
         pushHardBreak(targetIndent);
       } else if (hadLeadingComment) {
-        if (tok->text != "," && tok->kind != SyntaxKind::Semicolon &&
-            !fmt_tokens::isCloseParen(tok->text)) {
-          docs_.push_back(arena_.text(" "));
+        if (tok->text != "," && tok->kind != SyntaxKind::Semicolon && !fmt_tokens::isCloseParen(tok->text)) {
+          docs_.push_back(arena_.text(" ")); ++currentLineCol_;
         }
       } else if (allowSpaceAfterPrev && needsSpaceAt(idx)) {
-        docs_.push_back(arena_.text(" "));
+        docs_.push_back(arena_.text(" ")); ++currentLineCol_;
       }
     }
-
     if (atLineStart_) {
-      currentLineIndent_ = firstTokenPending_ ? 0 : targetIndent;
+      currentLineIndent_ = currentLineCol_ = firstTokenPending_ ? 0 : targetIndent;
       if (!firstTokenPending_ && targetIndent > 0 && !docs_.empty()) {
         auto &last = arena_.nodes[docs_.back()];
-        if (last.kind == DocArena::Kind::HardLine) {
-          docs_.back() = arena_.indent(targetIndent, arena_.hardLine());
-        }
+        if (last.kind == DocArena::Kind::HardLine) docs_.back() = arena_.indent(targetIndent, arena_.hardLine());
       }
     }
-
     std::string spelled = formatDollarIfNeeded(tok, spellToken(idx));
+    const auto nlPos = spelled.rfind('\n');
+    currentLineCol_ = nlPos == std::string::npos ? currentLineCol_ + static_cast<int>(spelled.size()) : static_cast<int>(spelled.size() - nlPos - 1);
     docs_.push_back(arena_.text(std::move(spelled)));
     atLineStart_ = false;
     firstTokenPending_ = false;
@@ -647,8 +642,8 @@ private:
 
     if (hasProceduralRoot_ && parenDepth_ == 0 && idx > 0 &&
         (up == "BEGIN" || up == "DECLARE" || (up == "EXCEPTION" && prevUp != "RAISE") ||
-         up == "ELSIF" || (up == "ELSE" && unwrappedCaseDepth_ == 0 && blockDepth_ > 0) ||
-         (up == "END" && unwrappedCaseDepth_ == 0 && blockDepth_ > 0))) {
+         up == "ELSIF" || (up == "ELSE" && unwrappedCaseBases_.empty() && blockDepth_ > 0) ||
+         (up == "END" && unwrappedCaseBases_.empty() && blockDepth_ > 0))) {
       doBreak = true;
       if (up == "END" && blockDepth_ > 0) --blockDepth_;
       ind = std::max(0, blockDepth_ - (up == "ELSIF" || up == "ELSE" ? 1 : 0)) * iw_;
@@ -766,17 +761,16 @@ private:
                   up == "ROWS" || up == "RANGE" || up == "GROUPS")) {
         doBreak = true;
         ind = scope.indent;
-      } else if (style_.indentCaseBranches && unwrappedCaseDepth_ > 0 &&
-                 (up == "WHEN" || up == "ELSE" || up == "END")) {
+      } else if (style_.indentCaseBranches && !unwrappedCaseBases_.empty() && (up == "WHEN" || up == "ELSE" || up == "END")) {
         doBreak = true;
-        ind = (up == "END") ? baseInd : baseInd + iw_;
+        ind = (up == "END") ? unwrappedCaseBases_.back() : unwrappedCaseBases_.back() + iw_;
       }
     }
 
     if (up == "FROM") sawJoinSinceFrom_ = false;
     if (isJoinStartWord(up, prevUp, nextUp)) sawJoinSinceFrom_ = true;
 
-    // Emit token
+    const bool caseWasAtStart = atLineStart_;
     emitRawToken(tok, ind, doBreak, doSoftBreak);
 
     if (viewColListVertical_ &&
@@ -869,8 +863,11 @@ private:
         ++blockDepth_;
       }
     }
-    if (up == "CASE") ++unwrappedCaseDepth_;
-    else if (up == "END" && unwrappedCaseDepth_ > 0) --unwrappedCaseDepth_;
+    if (up == "CASE") {
+      const bool fnParen = idx >= 2 && fmt_tokens::isFuncCallOpenParenBefore(tokens_[idx - 2]->text, tokens_[idx - 2]->tokenKind == TokenKind::Word, prevWordUpper(idx - 1));
+      const bool blocked = idx == 0 || fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[idx - 1]->text, fnParen, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
+      unwrappedCaseBases_.push_back((!caseWasAtStart && !doBreak && !blocked && currentLineCol_ >= 4) ? currentLineCol_ - 4 : std::max(scope.indent, proceduralBaseIndent()));
+    } else if (up == "END" && !unwrappedCaseBases_.empty()) unwrappedCaseBases_.pop_back();
   }
 
   void formatChildren(const GreenNode &node, Scope &scope) {
@@ -894,21 +891,23 @@ private:
     const int breakCaseIndent = pendingBreakIndent_;
     pendingBreak_ = false;
     pendingBreakIndent_ = 0;
-    const int caseBase = (atLineStart_ || hadOuterBreak) ? enclosingIndent : currentLineIndent_;
+    const bool prevFnParen = cursor_ >= 2 && fmt_tokens::isFuncCallOpenParenBefore(tokens_[cursor_ - 2]->text, tokens_[cursor_ - 2]->tokenKind == TokenKind::Word, prevWordUpper(cursor_ - 1));
+    const bool alignToCaseCol = !atLineStart_ && !breakBeforeCase && !afterOpenParen && cursor_ > 0 &&
+        !fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[cursor_ - 1]->text, prevFnParen, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
+    int caseBase = (atLineStart_ || hadOuterBreak) ? enclosingIndent : currentLineIndent_;
     const bool indentBranches = style_.indentCaseBranches;
     bool seenFirstWhenOrElse = false;
-    Scope hdrScope;
-    hdrScope.indent = caseBase;
-    Scope branchScope;
-    branchScope.indent = indentBranches ? caseBase + iw_ : caseBase;
-
+    Scope hdrScope; hdrScope.indent = caseBase;
+    Scope branchScope; branchScope.indent = indentBranches ? caseBase + iw_ : caseBase;
     auto handleCaseTok = [&](const GreenToken *tk) {
       if (!tk || tk->kind == SyntaxKind::EndOfFile) return;
       const std::string up = tk->tokenKind == TokenKind::Word ? fmt_tokens::upperAscii(tk->text) : std::string{};
       if (up == "WHEN" || up == "ELSE") { seenFirstWhenOrElse = true; emitRawToken(tk, branchScope.indent, indentBranches); }
       else if (up == "END") emitRawToken(tk, caseBase, indentBranches);
-      else if (!seenFirstWhenOrElse) emitRawToken(tk, breakBeforeCase && up == "CASE" ? breakCaseIndent : hdrScope.indent, breakBeforeCase && up == "CASE");
-      else formatTokenInScope(tk, branchScope);
+      else if (!seenFirstWhenOrElse) {
+        emitRawToken(tk, breakBeforeCase && up == "CASE" ? breakCaseIndent : hdrScope.indent, breakBeforeCase && up == "CASE");
+        if (up == "CASE" && alignToCaseCol && currentLineCol_ >= 4) { caseBase = currentLineCol_ - 4; hdrScope.indent = caseBase; branchScope.indent = indentBranches ? caseBase + iw_ : caseBase; }
+      } else formatTokenInScope(tk, branchScope);
     };
     for (const auto &ch : node.children) {
       if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) handleCaseTok(std::get<std::shared_ptr<const GreenToken>>(ch).get());
@@ -1475,12 +1474,12 @@ private:
   bool afterSetOpBreak_ = false;
   bool pendingBreak_ = false;
   int pendingBreakIndent_ = 0;
-  int currentLineIndent_ = 0;
+  int currentLineIndent_ = 0, currentLineCol_ = 0;
   int parenDepth_ = 0;
   int blockDepth_ = 0;
   bool inDeclare_ = false;
   bool inOverWindow_ = false;
-  int unwrappedCaseDepth_ = 0;
+  std::vector<int> unwrappedCaseBases_;
 };
 
 } // namespace

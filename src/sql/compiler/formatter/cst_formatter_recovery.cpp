@@ -686,7 +686,8 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
   int forceBreakIndent = 0;
   int parenDepth = 0;
   int typeModDepth = -1;
-  int caseDepth = 0;
+  std::vector<int> caseBases;
+  int curLineCol = 0;
   int blockDepth = 0;
   bool inRoutine = false;
   bool routineBodyOpened = false;
@@ -720,6 +721,12 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     out.append(eol);
     out.append(makeIndent(indentSpaces, style));
     atLineStart = true;
+    curLineCol = indentSpaces;
+  };
+  auto appendOut = [&](std::string_view sv) {
+    out.append(sv);
+    const auto nl = sv.rfind('\n');
+    curLineCol = nl == std::string_view::npos ? curLineCol + static_cast<int>(sv.size()) : static_cast<int>(sv.size() - nl - 1);
   };
 
   // Track previous non-comment token index for spacing
@@ -745,12 +752,13 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
           emitLine(inProcNow ? curProcIndent() : 0);
         }
       } else if (!atLineStart) {
-        out.push_back(' ');
+        out.push_back(' '); ++curLineCol;
       }
-      out.append(tok.text);
+      appendOut(tok.text);
       if (tok.kind == RecKind::LineComment) {
         out.append(eol);
         atLineStart = true;
+        curLineCol = 0;
       } else {
         atLineStart = false;
       }
@@ -774,7 +782,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       out.append(tok.text);
       parenDepth = 0;
       typeModDepth = -1;
-      caseDepth = 0;
+      caseBases.clear();
       betweenPending = false;
       isCreateTable = false;
       sawJoin = false;
@@ -814,10 +822,10 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       if (typeModDepth == parenDepth) typeModDepth = -1;
     }
     const bool isEndWord = tok.kind == RecKind::Word && up == "END";
+    const bool closingCase = isEndWord && !caseBases.empty();
     if (isEndWord) {
-      if (caseDepth > 0) --caseDepth;
-      else if (blockDepth > 0) --blockDepth;
-      if (blockDepth == 0 && (nextCodeUp.empty() || nextCodeUp != "IF" &&
+      if (!closingCase && blockDepth > 0) --blockDepth;
+      if (!closingCase && blockDepth == 0 && (nextCodeUp.empty() || nextCodeUp != "IF" &&
           nextCodeUp != "LOOP" && nextCodeUp != "CASE")) {
         inException = false;
       }
@@ -836,7 +844,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     const bool isProcBoundary =
         inProc && parenDepth == 0 && tok.kind == RecKind::Word &&
         (up == "BEGIN" || isExceptionBlock || up == "ELSIF" ||
-         (up == "ELSE" && caseDepth == 0) || isEndWord ||
+         (up == "ELSE" && caseBases.empty()) || (isEndWord && !closingCase) ||
          (inException && up == "WHEN"));
     const bool isRoutineBodyKw =
         inRoutine && !routineBodyOpened && parenDepth == 0 &&
@@ -891,7 +899,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       doBreak = true;
       if (isEndWord || isExceptionBlock || up == "BEGIN")
         ind = std::max(0, blockDepth - (up == "BEGIN" ? 0 : 0)) * iw;
-      else if (up == "ELSIF" || (up == "ELSE" && caseDepth == 0))
+      else if (up == "ELSIF" || (up == "ELSE" && caseBases.empty()))
         ind = std::max(0, blockDepth - 1) * iw;
       else if (inException && up == "WHEN")
         ind = std::max(1, blockDepth) * iw;
@@ -949,10 +957,10 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       } else if (isLeadingCommaBreak) {
         doBreak = true;
         ind = ciw;
-      } else if (style.indentCaseBranches && caseDepth > 0 && tok.kind == RecKind::Word &&
-                 (up == "WHEN" || up == "ELSE" || up == "END")) {
+      } else if (style.indentCaseBranches && !caseBases.empty() && tok.kind == RecKind::Word &&
+                 (up == "WHEN" || up == "ELSE" || closingCase)) {
         doBreak = true;
-        ind = (parenDepth + caseDepth + (up == "END" ? 0 : 1)) * iw;
+        ind = closingCase ? caseBases.back() : caseBases.back() + iw;
       } else if (tok.text == ";" && style.breakBeforeSemicolon) {
         doBreak = true;
         ind = 0;
@@ -968,25 +976,26 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
                  up == "ON" && sawJoin) {
         doBreak = true;
         ind = curProcIndent() + ciw;
-      } else if (style.indentCaseBranches && caseDepth > 0 && tok.kind == RecKind::Word &&
-                 (up == "WHEN" || up == "ELSE" || up == "END")) {
+      } else if (style.indentCaseBranches && !caseBases.empty() && tok.kind == RecKind::Word &&
+                 (up == "WHEN" || up == "ELSE" || closingCase)) {
         doBreak = true;
-        ind = (parenDepth + caseDepth + (up == "END" ? 0 : 1)) * iw;
+        ind = closingCase ? caseBases.back() : caseBases.back() + iw;
       }
     }
 
     if (doBreak) {
-      if (atLineStart) out.append(makeIndent(ind, style));
+      if (atLineStart) { appendOut(makeIndent(ind, style)); }
       else {
         emitLine(ind);
       }
     } else if (atLineStart && inProc && !isEndWord && up != "BEGIN" && !isExceptionBlock &&
                !isRoutineBodyKw && tok.text != "/") {
-      out.append(makeIndent(curProcIndent() + (inException && up != "WHEN" ? iw : 0), style));
+      appendOut(makeIndent(curProcIndent() + (inException && up != "WHEN" ? iw : 0), style));
     } else if (!atLineStart && lastEmitIdx < tokens.size() &&
                needsSpace(tokens, lastEmitIdx, i, style)) {
-      out.push_back(' ');
+      out.push_back(' '); ++curLineCol;
     }
+    const bool caseWasAtStart = atLineStart;
     forceBreakNext = false;
     forceBreakIndent = 0;
 
@@ -1012,10 +1021,11 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       else if (betweenPending && up == "AND") betweenPending = false;
       else if (up == "SELECT" || up == "WHERE" || up == "HAVING" || up == "OR" ||
                up == "GROUP" || up == "ORDER" || up == "LIMIT") betweenPending = false;
-      out.append(formatWordCase(tokens, i, style));
+      appendOut(formatWordCase(tokens, i, style));
     } else {
-      out.append(tok.text);
+      appendOut(tok.text);
     }
+    if (closingCase) caseBases.pop_back();
     atLineStart = false;
     lastEmitIdx = i;
 
@@ -1040,7 +1050,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       forceBreakNext = true;
       forceBreakIndent = std::max(1, blockDepth) * iw;
     } else if (inProc && parenDepth == 0 && tok.kind == RecKind::Word &&
-               (up == "THEN" || up == "LOOP" || (up == "ELSE" && caseDepth == 0))) {
+               ((up == "THEN" && caseBases.empty()) || up == "LOOP" || (up == "ELSE" && caseBases.empty()))) {
       if (up == "LOOP" && prevCodeUp != "END") ++blockDepth;
       forceBreakNext = true;
       forceBreakIndent = std::max(1, blockDepth) * iw;
@@ -1062,7 +1072,12 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
       forceBreakNext = true;
       forceBreakIndent = curProcIndent() + ciw;
     }
-    if (tok.kind == RecKind::Word && up == "CASE") ++caseDepth;
+    if (tok.kind == RecKind::Word && up == "CASE") {
+      const std::size_t p2 = pCode < tokens.size() ? prevCodeIdx(pCode) : tokens.size();
+      const bool fnParen = p2 < tokens.size() && fmt_tokens::isFuncCallOpenParenBefore(tokens[p2].text, tokens[p2].kind == RecKind::Word, tokens[p2].upper);
+      const bool blocked = pCode >= tokens.size() || fmt_tokens::isCaseColumnAlignBlockedPrev(tokens[pCode].text, fnParen, style.commaPosition == compiler::CommaPosition::Leading && curLineCol <= curProcIndent() + 2);
+      caseBases.push_back((!caseWasAtStart && !blocked && curLineCol >= 4) ? curLineCol - 4 : curProcIndent());
+    }
     if (tok.text == "(" || tok.text == "[") {
       if (typeModDepth < 0 && i > 0 && tokens[i - 1].kind == RecKind::Word &&
           isSqlTypeUpper(tokens[i - 1].upper)) {
@@ -1075,7 +1090,7 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     if (tok.text == ";") {
       parenDepth = 0;
       typeModDepth = -1;
-      caseDepth = 0;
+      caseBases.clear();
       betweenPending = false;
       isCreateTable = false;
       sawJoin = false;

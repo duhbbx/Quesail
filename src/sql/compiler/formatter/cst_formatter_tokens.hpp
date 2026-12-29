@@ -70,6 +70,12 @@ bool isJoinStartWord(std::string_view up, std::string_view prevUp, std::string_v
 bool isDdlOptionLeadWord(std::string_view up, std::string_view prevUp, std::string_view nextUp);
 bool isProceduralBlockStartWord(std::string_view up, std::string_view nextUp, bool nextIsSemi);
 bool isAfterTableTargetKeyword(std::string_view prevUp);
+bool isFuncCallOpenParenBefore(std::string_view beforeParenText,
+                               bool beforeParenIsWord,
+                               std::string_view beforeParenUpper);
+bool isCaseColumnAlignBlockedPrev(std::string_view prevText,
+                                  bool prevIsFuncCallOpenParen,
+                                  bool prevIsLeadingComma);
 std::string formatWordCase(std::string_view text,
                            std::string_view upper,
                            bool followedByParen,

@@ -339,6 +339,31 @@ void clampMaxEmptyLines(std::vector<std::string> &lines, unsigned maxEmpty) {
   lines.swap(out);
 }
 
+int countWordOutsideQuotes(std::string_view s, std::string_view wordUpper) {
+  int count = 0;
+  char quote = 0;
+  for (std::size_t k = 0; k < s.size();) {
+    const char ch = s[k];
+    if (quote) {
+      if (ch == quote) {
+        if (k + 1 < s.size() && s[k + 1] == quote) { k += 2; continue; }
+        quote = 0;
+      }
+      ++k;
+      continue;
+    }
+    if (ch == '\'' || ch == '"' || ch == '`') { quote = ch; ++k; continue; }
+    if (std::isalpha(static_cast<unsigned char>(ch)) || ch == '_') {
+      const std::size_t st = k;
+      while (k < s.size() && (std::isalnum(static_cast<unsigned char>(s[k])) || s[k] == '_')) ++k;
+      if (k - st == wordUpper.size() && upperAscii(s.substr(st, k - st)) == wordUpper) ++count;
+      continue;
+    }
+    ++k;
+  }
+  return count;
+}
+
 void applyRiverAlignment(std::vector<std::string> &lines, unsigned configuredWidth) {
   for (const auto &l : lines) {
     const auto t = trimLeftView(l);
@@ -360,15 +385,30 @@ void applyRiverAlignment(std::vector<std::string> &lines, unsigned configuredWid
   }
   if (clauseCount == 0 || maxKw == 0) return;
   const std::size_t riverCol = std::min<std::size_t>(configuredWidth > 0 ? configuredWidth : maxKw, 24);
+  int caseDepth = 0;
+  int caseShift = 0;
   for (std::size_t i = 0; i < lines.size(); ++i) {
     const auto t = trimLeftView(lines[i]);
     if (t.empty()) continue;
+    std::size_t cmt = 0;
+    const std::string_view code = codeBeforeComment(lines[i], cmt);
+    const int opens = countWordOutsideQuotes(code, "CASE");
+    const int closes = countWordOutsideQuotes(code, "END");
+    const int origInd = static_cast<int>(leadingSpaceCount(lines[i]));
+    if (caseDepth > 0) {
+      const int newInd = std::max(0, origInd + caseShift);
+      lines[i] = std::string(static_cast<std::size_t>(newInd), ' ') + std::string(t);
+      caseDepth = std::max(0, caseDepth + opens - closes);
+      continue;
+    }
     if (!leads[i].empty()) {
       const std::size_t pad = riverCol > leads[i].size() ? (riverCol - leads[i].size()) : 0;
       lines[i] = std::string(pad, ' ') + std::string(t);
-    } else if (leadingSpaceCount(lines[i]) > 0 && t.substr(0, 2) != "--" &&
-               t.substr(0, 2) != "/*") {
-      lines[i] = std::string(riverCol + 1, ' ') + std::string(t);
+      if (opens > closes) { caseShift = static_cast<int>(pad) - origInd; caseDepth = opens - closes; }
+    } else if (origInd > 0 && t.substr(0, 2) != "--" && t.substr(0, 2) != "/*") {
+      const std::size_t pad = riverCol + 1;
+      lines[i] = std::string(pad, ' ') + std::string(t);
+      if (opens > closes) { caseShift = static_cast<int>(pad) - origInd; caseDepth = opens - closes; }
     }
   }
 }
@@ -442,17 +482,20 @@ void applyAssignmentAlignment(std::vector<std::string> &lines,
     group.clear();
   };
   bool inSet = false;
+  int caseDepth = 0;
   for (std::size_t i = 0; i < lines.size(); ++i) {
     const std::string_view t = trimLeftView(lines[i]);
     if (startsWithWord(t, "SET")) {
       flush();
       inSet = true;
+      caseDepth = 0;
     } else if (inSet &&
                (startsWithWord(t, "WHERE") || startsWithWord(t, "FROM") ||
                 startsWithWord(t, "RETURNING") || startsWithWord(t, "ORDER") ||
                 startsWithWord(t, "LIMIT") || t.empty())) {
       flush();
       inSet = false;
+      caseDepth = 0;
       continue;
     }
     if (!inSet) continue;
@@ -461,6 +504,20 @@ void applyAssignmentAlignment(std::vector<std::string> &lines,
     const std::string_view trailingCmt = cmt == std::string_view::npos
                                              ? std::string_view{}
                                              : std::string_view(lines[i]).substr(cmt);
+    const int caseOpens = countWordOutsideQuotes(code, "CASE");
+    const int caseCloses = countWordOutsideQuotes(code, "END");
+    const std::size_t codeEnd = trimRightPos(code);
+    const bool lineEndsStmt = codeEnd > 0 && code[codeEnd - 1] == ';';
+    if (caseDepth > 0 || caseOpens > caseCloses ||
+        startsWithWord(t, "WHEN") || startsWithWord(t, "ELSE") ||
+        startsWithWord(t, "END") || startsWithWord(t, "AND") ||
+        startsWithWord(t, "OR") || startsWithWord(t, "THEN") ||
+        startsWithWord(t, "ON") || startsWithWord(t, "CASE")) {
+      flush();
+      caseDepth = std::max(0, caseDepth + caseOpens - caseCloses);
+      if (lineEndsStmt && caseDepth == 0) inSet = false;
+      continue;
+    }
     const std::size_t eq = findTopLevelEquals(code);
     if (eq == std::string_view::npos) { flush(); continue; }
     if (eq == 0 || code[eq - 1] != ' ' || eq + 1 >= code.size() || code[eq + 1] != ' ')
@@ -478,6 +535,10 @@ void applyAssignmentAlignment(std::vector<std::string> &lines,
     suffix.append(rhsView.substr(rhsTrim));
     suffix.append(trailingCmt);
     group.push_back({i, std::string(lhsView), std::string(rhsCore), std::move(suffix)});
+    if (lineEndsStmt && !startsWithWord(t, "SET")) {
+      flush();
+      inSet = false;
+    }
   }
   flush();
 }
@@ -642,22 +703,25 @@ void applyCaseWhenAlignment(std::vector<std::string> &lines) {
   std::vector<std::vector<std::size_t>> idxsStack, colsStack;
   for (std::size_t i = 0; i < lines.size(); ++i) {
     const std::string_view t = trimLeftView(lines[i]);
-    if (startsWithWord(t, "CASE") || findTopLevelWord(lines[i], "CASE") != std::string_view::npos) {
-      idxsStack.emplace_back();
-      colsStack.emplace_back();
-    }
+    std::size_t cmt = 0;
+    const std::string_view code = codeBeforeComment(lines[i], cmt);
+    const int opens = countWordOutsideQuotes(code, "CASE");
+    const int closes = countWordOutsideQuotes(code, "END");
     if (!idxsStack.empty() && startsWithWord(t, "WHEN")) {
-      std::size_t cmt = 0;
-      const std::size_t thenPos = findTopLevelWord(codeBeforeComment(lines[i], cmt), "THEN");
+      const std::size_t thenPos = findTopLevelWord(code, "THEN");
       if (thenPos != std::string_view::npos) {
         idxsStack.back().push_back(i);
         colsStack.back().push_back(collapseSpacesBefore(lines[i], thenPos));
       }
     }
-    if (!idxsStack.empty() && startsWithWord(t, "END")) {
-      alignColumnPositions(lines, idxsStack.back(), colsStack.back());
-      idxsStack.pop_back();
-      colsStack.pop_back();
+    if (opens > closes) {
+      for (int k = 0; k < opens - closes; ++k) { idxsStack.emplace_back(); colsStack.emplace_back(); }
+    } else if (closes > opens) {
+      for (int k = 0; k < closes - opens && !idxsStack.empty(); ++k) {
+        alignColumnPositions(lines, idxsStack.back(), colsStack.back());
+        idxsStack.pop_back();
+        colsStack.pop_back();
+      }
     }
   }
   while (!idxsStack.empty()) {

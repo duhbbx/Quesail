@@ -989,27 +989,24 @@ public:
         continue;
       }
       if (t.is("END") && (!blocks.empty() || !declarations.empty())) {
-        bool expressionCase = false;
+        bool expressionCase = false, restore = false;
+        unsigned restoreTo = 0;
         if (!blocks.empty()) {
           const auto block = blocks.back();
           blocks.pop_back();
-          newLine(block.base);
           expressionCase = block.kind == "CASE" && !block.proceduralCase;
-          if (block.closesDeclaration && !declarations.empty())
-            declarations.pop_back();
+          restore = block.hasRestoreIndent;
+          restoreTo = block.restoreIndent;
+          if (!expressionCase || style.indentCaseBranches) newLine(block.base);
+          if (block.closesDeclaration && !declarations.empty()) declarations.pop_back();
         } else {
           newLine(declarations.back().base);
           declarations.pop_back();
         }
         emit(i);
-        if (next(i, "IF") || next(i, "LOOP") || next(i, "WHILE") ||
-            next(i, "REPEAT") || next(i, "CASE") || next(i, "TRY") ||
-            next(i, "CATCH"))
-          endTail = true;
-        if (!expressionCase) {
-          state = {};
-          state.base = indent;
-        }
+        if (restore) indent = restoreTo;
+        if (next(i, "IF") || next(i, "LOOP") || next(i, "WHILE") || next(i, "REPEAT") || next(i, "CASE") || next(i, "TRY") || next(i, "CATCH")) endTail = true;
+        if (!expressionCase) { state = {}; state.base = indent; }
         statementStart = pt.isFirebirdEngine && routine && !expressionCase;
         continue;
       }
@@ -1056,14 +1053,18 @@ public:
         continue;
       }
       if (t.is("CASE")) {
-        const bool procedure = statementStart && !blocks.empty() && !pt.isSqlServerEngine &&
-                               (routine || nesting || pt.isOracleEngine);
-        if (procedure)
-          newLine(blockIndent());
+        const bool procedure = statementStart && !blocks.empty() && !pt.isSqlServerEngine && (routine || nesting || pt.isOracleEngine);
+        if (procedure) newLine(blockIndent());
+        const bool wasAtStart = out.atStart;
+        const unsigned prevIndent = indent;
+        const auto prevIdx = previousCodeToken(i);
+        const auto prev2 = prevIdx < tokens.size() ? previousCodeToken(prevIdx) : tokens.size();
+        const bool fnParen = prev2 < tokens.size() && cst::fmt_tokens::isFuncCallOpenParenBefore(tokens[prev2].raw, tokens[prev2].kind == TokenKind::Word || tokens[prev2].kind == TokenKind::Identifier, tokens[prev2].up);
+        const bool blocked = prevIdx >= tokens.size() || cst::fmt_tokens::isCaseColumnAlignBlockedPrev(tokens[prevIdx].raw, fnParen, out.column <= indent + 2);
         emit(i);
-        blocks.push_back({"CASE", indent, false, false, procedure});
-        if (!procedure && style.indentCaseBranches)
-          newLine(indent + style.indentWidth);
+        const unsigned caseBase = (!procedure && !wasAtStart && !blocked && out.column >= 4) ? out.column - 4 : indent;
+        blocks.push_back({"CASE", caseBase, false, false, procedure, prevIndent, !procedure});
+        if (!procedure && style.indentCaseBranches) newLine(caseBase + style.indentWidth);
         statementStart = false;
         continue;
       }
@@ -1100,16 +1101,11 @@ public:
       }
       if ((t.is("ELSE") || (t.is("WHEN") && !loopJumpCondition(i))) && !blocks.empty() &&
           (blocks.back().kind == "CASE" || (blocks.back().handler && state.kind != Kind::Merge))) {
-        newLine(blocks.back().base +
-                (style.indentCaseBranches ? style.indentWidth : 0));
+        const bool inlineExprCase = blocks.back().kind == "CASE" && !blocks.back().proceduralCase && !style.indentCaseBranches;
+        if (!inlineExprCase) newLine(blocks.back().base + (style.indentCaseBranches ? style.indentWidth : 0));
         emit(i);
         statementStart = t.is("ELSE") && blocks.back().proceduralCase;
-        if (statementStart) {
-          newLine(blockIndent());
-          state = {};
-          state.base = indent;
-          state.depth = parens.size();
-        }
+        if (statementStart) { newLine(blockIndent()); state = {}; state.base = indent; state.depth = parens.size(); }
         continue;
       }
       if ((t.is("ELSE") || t.is("ELSIF") || t.is("ELSEIF")) &&
@@ -1214,6 +1210,7 @@ public:
           state.kind = Kind::Merge;
         else {
           state.kind = Kind::Other;
+          state.cursorDecl = t.is("CURSOR");
           if (t.is("SET")) state.clause = Clause::Set;
         }
         if (pt.isFirebirdEngine && t.is("EXECUTE") && next(i, "BLOCK")) {
@@ -1297,6 +1294,13 @@ public:
           viewBodyOpened = true;
           newLine(state.base);
           continue;
+        }
+      }
+      if (top() && style.breakBeforeClauses && (t.is("IS") || t.is("AS") || (state.cursorDecl && t.is("FOR"))) &&
+          !(state.ddl == "VIEW" && (state.kind == Kind::Create || state.kind == Kind::Alter))) {
+        const auto nextIdx = nextCodeToken(i + 1);
+        if (nextIdx < tokens.size() && (tokens[nextIdx].is("SELECT") || tokens[nextIdx].is("WITH") || tokens[nextIdx].is("VALUES") || (state.cursorDecl && tokens[nextIdx].is("TABLE")))) {
+          emit(i); state.base += style.indentWidth; newLine(state.base); continue;
         }
       }
       if (t.kind == TokenKind::String) {
@@ -1441,26 +1445,16 @@ public:
         startClause(i, clause, multiline);
         continue;
       }
-      if (t.is("BETWEEN"))
-        ++between[parens.size()];
-      if (t.is("AND") && between[parens.size()])
-        --between[parens.size()];
-      else if (style.breakBeforeBooleanOperators &&
-               (t.is("AND") || t.is("OR")) &&
-               (state.clause == Clause::Where ||
-                state.clause == Clause::Having))
-        newLine(top() ? state.base + style.continuationIndentWidth
-                      : currentBodyIndent());
-      if (style.columnLimit &&
-          (parens.empty() ||
-           (parens.back().kind != ParenKind::TypeModifier &&
-            !(parens.back().kind == ParenKind::Arguments && !parens.back().multiline))) &&
+      if (t.is("BETWEEN")) ++between[parens.size()];
+      if (t.is("AND") && between[parens.size()]) --between[parens.size()];
+      else if (style.breakBeforeBooleanOperators && (t.is("AND") || t.is("OR")) && (state.clause == Clause::Where || state.clause == Clause::Having))
+        newLine((!blocks.empty() && blocks.back().kind == "CASE") ? blocks.back().base + (style.indentCaseBranches ? 2 * style.indentWidth : style.indentWidth) : (top() ? state.base + style.continuationIndentWidth : currentBodyIndent()));
+      if (style.columnLimit && (parens.empty() || (parens.back().kind != ParenKind::TypeModifier && !(parens.back().kind == ParenKind::Arguments && !parens.back().multiline))) &&
           out.column + width(t.raw, style.tabWidth) + 1 > style.columnLimit &&
-          i && (tokens[i - 1].symbol(",") || t.is("AND") ||
-                (t.is("OR") && !tokens[i - 1].is("CREATE") && !tokens[i - 1].is("INSERT"))))
-        newLine(state.base + style.continuationIndentWidth);
+          i && (tokens[i - 1].symbol(",") || t.is("AND") || (t.is("OR") && !tokens[i - 1].is("CREATE") && !tokens[i - 1].is("INSERT"))))
+        newLine((!blocks.empty() && blocks.back().kind == "CASE" && (t.is("AND") || t.is("OR"))) ? blocks.back().base + (style.indentCaseBranches ? 2 * style.indentWidth : style.indentWidth) : state.base + style.continuationIndentWidth);
       const bool ddlAssignment = ddlVertical && i < ddlListEnd && !ddlAssignmentSeen;
-      const bool sqlAssignment = state.clause == Clause::Set && !state.assignmentSeen;
+      const bool sqlAssignment = state.clause == Clause::Set && !state.assignmentSeen && !(style.indentCaseBranches && next(i, "CASE"));
       const bool alignAssignment = style.assignmentAlignment != AssignmentAlignment::None &&
           t.symbol("=") && top() && (ddlAssignment || sqlAssignment);
       if ((style.alignAliases && (t.is("AS") || t.projectionAlias) && state.clause == Clause::Select && top()) ||

@@ -268,7 +268,7 @@ struct State {
   unsigned base = 0;
   std::size_t depth = 0;
   unsigned group = 0;
-  bool join = false, listVertical = false, assignmentSeen = false;
+  bool join = false, listVertical = false, assignmentSeen = false, cursorDecl = false;
   std::string ddl;
 };
 struct Paren {
@@ -281,6 +281,8 @@ struct Block {
   std::string kind;
   unsigned base;
   bool closesDeclaration = false, handler = false, proceduralCase = false;
+  unsigned restoreIndent = 0;
+  bool hasRestoreIndent = false;
 };
 struct Declaration {
   unsigned base;

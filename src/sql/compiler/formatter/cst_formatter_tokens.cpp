@@ -272,13 +272,28 @@ bool isAfterTableTargetKeyword(std::string_view prevUp) {
          prevUp == "FROM" || prevUp == "JOIN" || prevUp == "MERGE";
 }
 
+bool isFuncCallOpenParenBefore(std::string_view beforeParenText,
+                               bool beforeParenIsWord,
+                               std::string_view beforeParenUpper) {
+  return beforeParenIsWord && !beforeParenText.empty() &&
+         !isExpressionParenPrefixUpper(beforeParenUpper);
+}
+
+bool isCaseColumnAlignBlockedPrev(std::string_view prevText,
+                                  bool prevIsFuncCallOpenParen,
+                                  bool prevIsLeadingComma) {
+  return prevText.empty() || prevText == "[" || prevText == "{" ||
+         (prevText == "(" && prevIsFuncCallOpenParen) ||
+         (prevText == "," && prevIsLeadingComma);
+}
+
 std::string formatWordCase(std::string_view text,
                            std::string_view upper,
                            bool followedByParen,
                            bool afterTableTargetKw,
                            const compiler::FormatStyle &style) {
   const bool isKw = isSqlKeywordUpper(upper);
-  const bool isTy = isSqlTypeKeywordUpper(upper);
+  const bool isTy = isSqlTypeKeywordUpper(upper) && (upper != "SET" || followedByParen);
   if (followedByParen && !isTy && !afterTableTargetKw &&
       !isExpressionParenPrefixUpper(upper) &&
       (!isKw || isFunctionCallKeywordUpper(upper))) {

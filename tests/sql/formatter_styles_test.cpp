@@ -1707,6 +1707,217 @@ void checkFmtOffOnDirectives() {
   assert(r3.sql.find("select   x,y   from   t2;\n") != std::string::npos);
 }
 
+void checkTriggerAndUpdateCaseAlignment() {
+  // 1. User's trigger SQL: CASE aligns WHEN/END to CASE column, no spurious = padding.
+  const std::string trgSql =
+      "CREATE TRIGGER trg_test AFTER INSERT ON test FOR EACH ROW\n"
+      "BEGIN\n"
+      "    UPDATE test\n"
+      "    SET\n"
+      "        somecol = CASE\n"
+      "            WHEN 1 = 1 THEN 42\n"
+      "        END;\n"
+      "END";
+  const std::string expected4 =
+      "CREATE TRIGGER trg_test AFTER INSERT ON test FOR EACH ROW\n"
+      "BEGIN\n"
+      "    UPDATE test\n"
+      "    SET\n"
+      "        somecol = CASE\n"
+      "                      WHEN 1 = 1 THEN 42\n"
+      "                  END;\n"
+      "END";
+  for (const auto *preset : {"Navicat", "Expanded", "DataGrip", "PgFormatter"}) {
+    const FormatStyle st = formatPreset(preset);
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL, trgSql, st);
+    if (!r.ok() || r.sql != expected4) {
+      std::cerr << "Trigger CASE alignment mismatch for " << preset << ":\n" << r.sql << "\n";
+      assert(false);
+    }
+    const auto r2 = cst::formatSqlPreferred(Dialect::MySQL, r.sql, st);
+    assert(r2.ok() && r2.sql == r.sql);
+  }
+  {
+    const FormatStyle st = formatPreset("Readable");
+    const std::string expected2 =
+        "CREATE TRIGGER trg_test AFTER INSERT ON test FOR EACH ROW\n"
+        "BEGIN\n"
+        "  UPDATE test\n"
+        "  SET\n"
+        "    somecol = CASE\n"
+        "                WHEN 1 = 1 THEN 42\n"
+        "              END;\n"
+        "END";
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL, trgSql, st);
+    if (!r.ok() || r.sql != expected2) {
+      std::cerr << "Trigger CASE alignment mismatch for Readable:\n" << r.sql << "\n";
+      assert(false);
+    }
+    const auto r2 = cst::formatSqlPreferred(Dialect::MySQL, r.sql, st);
+    assert(r2.ok() && r2.sql == r.sql);
+  }
+  {
+    const FormatStyle st = formatPreset("OneLine");
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL, trgSql, st);
+    if (!r.ok() || r.sql.find("UPDATE test SET somecol = CASE WHEN 1 = 1 THEN 42 END;") == std::string::npos) {
+      std::cerr << "Trigger CASE OneLine mismatch:\n" << r.sql << "\n";
+      assert(false);
+    }
+    const auto r2 = cst::formatSqlPreferred(Dialect::MySQL, r.sql, st);
+    assert(r2.ok() && r2.sql == r.sql);
+  }
+
+  // 2. Standalone UPDATE: SET stays uppercase, WHEN 1 = 1 has no extra spacing, CASE column aligned.
+  const std::string updSql = "UPDATE test SET somecol = CASE WHEN 1 = 1 THEN 42 END;";
+  for (const auto *preset : {"Navicat", "DataGrip", "PgFormatter", "Readable"}) {
+    const FormatStyle st = formatPreset(preset);
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL, updSql, st);
+    if (!r.ok() || r.sql.find("SET ") == std::string::npos || r.sql.find("set ") != std::string::npos ||
+        r.sql.find("WHEN 1  = 1") != std::string::npos || r.sql.find("WHEN 1 = 1 THEN 42") == std::string::npos) {
+      std::cerr << "Standalone UPDATE CASE issue for " << preset << ":\n" << r.sql << "\n";
+      assert(false);
+    }
+    const std::size_t casePos = r.sql.find("CASE");
+    const std::size_t whenPos = r.sql.find("WHEN");
+    const std::size_t endPos = r.sql.find("END");
+    const auto colOf = [&](std::size_t pos) {
+      const auto nl = r.sql.rfind('\n', pos);
+      return nl == std::string::npos ? pos : pos - nl - 1;
+    };
+    if (colOf(endPos) != colOf(casePos) || colOf(whenPos) != colOf(casePos) + st.indentWidth) {
+      std::cerr << "Standalone UPDATE CASE column mismatch for " << preset << ":\n" << r.sql << "\n";
+      assert(false);
+    }
+    const auto r2 = cst::formatSqlPreferred(Dialect::MySQL, r.sql, st);
+    assert(r2.ok() && r2.sql == r.sql);
+  }
+
+  // 3. Multi-assignment UPDATE inside trigger: b = 2 restores assignment indent.
+  const std::string multiSql =
+      "CREATE TRIGGER trg_multi AFTER INSERT ON test FOR EACH ROW\n"
+      "BEGIN\n"
+      "    UPDATE test\n"
+      "    SET longer_column = 1, a = CASE WHEN 1 = 1 THEN 42 ELSE 0 END, b = 2;\n"
+      "END";
+  {
+    const FormatStyle st = formatPreset("Navicat");
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL, multiSql, st);
+    if (!r.ok()) { assert(false); }
+    const std::size_t casePos = r.sql.find("CASE");
+    const std::size_t whenPos = r.sql.find("WHEN");
+    const std::size_t elsePos = r.sql.find("ELSE");
+    const std::size_t endPos = r.sql.find("END,");
+    const auto colOf = [&](std::size_t pos) {
+      const auto nl = r.sql.rfind('\n', pos);
+      return nl == std::string::npos ? pos : pos - nl - 1;
+    };
+    if (casePos == std::string::npos || whenPos == std::string::npos ||
+        elsePos == std::string::npos || endPos == std::string::npos ||
+        colOf(endPos) != colOf(casePos) || colOf(whenPos) != colOf(casePos) + st.indentWidth ||
+        colOf(elsePos) != colOf(casePos) + st.indentWidth ||
+        r.sql.find("\n        b = 2;") == std::string::npos) {
+      std::cerr << "Multi-assignment trigger CASE mismatch:\n" << r.sql << "\n";
+      assert(false);
+    }
+    const auto r2 = cst::formatSqlPreferred(Dialect::MySQL, r.sql, st);
+    assert(r2.ok() && r2.sql == r.sql);
+  }
+
+  // 4. Nested CASE after THEN: inner aligns to inner CASE, outer ELSE/END align to outer CASE.
+  const std::string nestedSql =
+      "UPDATE test SET somecol = CASE WHEN a = 1 THEN CASE WHEN b = 2 THEN 3 ELSE 4 END ELSE 5 END;";
+  {
+    const FormatStyle st = formatPreset("Navicat");
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL, nestedSql, st);
+    if (!r.ok()) { assert(false); }
+    const auto colOf = [&](std::size_t pos) {
+      const auto nl = r.sql.rfind('\n', pos);
+      return nl == std::string::npos ? pos : pos - nl - 1;
+    };
+    const std::size_t outerCase = r.sql.find("CASE");
+    const std::size_t innerCase = r.sql.find("CASE", outerCase + 4);
+    const std::size_t outerWhen = r.sql.find("WHEN a = 1");
+    const std::size_t innerWhen = r.sql.find("WHEN b = 2");
+    const std::size_t innerElse = r.sql.find("ELSE 4");
+    const std::size_t innerEnd = r.sql.find("END");
+    const std::size_t outerElse = r.sql.find("ELSE 5");
+    const std::size_t outerEnd = r.sql.find("END;");
+    if (outerCase == std::string::npos || innerCase == std::string::npos ||
+        colOf(outerWhen) != colOf(outerCase) + st.indentWidth ||
+        colOf(outerElse) != colOf(outerCase) + st.indentWidth ||
+        colOf(outerEnd) != colOf(outerCase) ||
+        colOf(innerWhen) != colOf(innerCase) + st.indentWidth ||
+        colOf(innerElse) != colOf(innerCase) + st.indentWidth ||
+        colOf(innerEnd) != colOf(innerCase)) {
+      std::cerr << "Nested CASE alignment mismatch:\n" << r.sql << "\n";
+      assert(false);
+    }
+    const auto r2 = cst::formatSqlPreferred(Dialect::MySQL, r.sql, st);
+    assert(r2.ok() && r2.sql == r.sql);
+  }
+
+  // 5-9. Oracle CURSOR IS SELECT CASE, WHERE CASE AND, River, AlignCaseWhen, Recovery CASE
+  const std::string curSql =
+      "DECLARE\n    CURSOR c_test IS\n    SELECT CASE\n        WHEN 1 = 1 THEN 'Y'\n        ELSE 'N'\n    END AS x\n    FROM DUAL;\n"
+      "    l_x VARCHAR2(1);\nBEGIN\n    OPEN c_test;\n    FETCH c_test INTO l_x;\n    CLOSE c_test;\n    dbms_output.put_line(l_x);\nEND;";
+  const std::string curExpected =
+      "DECLARE\n    CURSOR c_test IS\n        SELECT\n            CASE\n                WHEN 1 = 1 THEN 'Y'\n                ELSE 'N'\n            END AS x\n        FROM DUAL;\n"
+      "    l_x VARCHAR2(1);\nBEGIN\n    OPEN c_test;\n    FETCH c_test INTO l_x;\n    CLOSE c_test;\n    dbms_output.put_line(l_x);\nEND;";
+  const std::string curExpectedDg =
+      "DECLARE\n    CURSOR c_test IS\n        SELECT CASE\n                   WHEN 1 = 1 THEN 'Y'\n                   ELSE 'N'\n               END AS x\n        FROM DUAL;\n"
+      "    l_x VARCHAR2(1);\nBEGIN\n    OPEN c_test;\n    FETCH c_test INTO l_x;\n    CLOSE c_test;\n    dbms_output.put_line(l_x);\nEND;";
+  auto colOf = [](const std::string &s, std::size_t pos) {
+    const auto nl = s.rfind('\n', pos);
+    return nl == std::string::npos ? pos : pos - nl - 1;
+  };
+  {
+    const FormatStyle st = formatPreset("Navicat");
+    const auto r = cst::formatSqlPreferred(Dialect::Oracle, curSql, st);
+    if (!r.ok() || r.sql != curExpected) { std::cerr << "CURSOR IS SELECT CASE (Navicat) mismatch:\n" << r.sql << "\n"; assert(false); }
+    assert(cst::formatSqlPreferred(Dialect::Oracle, r.sql, st).sql == r.sql);
+    const FormatStyle dg = formatPreset("DataGrip");
+    const auto rd = cst::formatSqlPreferred(Dialect::Oracle, curSql, dg);
+    if (!rd.ok() || rd.sql != curExpectedDg) { std::cerr << "CURSOR IS SELECT CASE (DataGrip) mismatch:\n" << rd.sql << "\n"; assert(false); }
+    assert(cst::formatSqlPreferred(Dialect::Oracle, rd.sql, dg).sql == rd.sql);
+  }
+  {
+    const FormatStyle st = formatPreset("Navicat");
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL,
+        "CREATE TRIGGER trg_w AFTER INSERT ON test FOR EACH ROW\nBEGIN\n    UPDATE test SET s = 1 WHERE x = CASE WHEN a = 1 AND b = 2 THEN 42 END;\nEND", st);
+    const std::size_t wPos = r.sql.find("WHEN a = 1"), aPos = r.sql.find("AND b = 2");
+    if (!r.ok() || wPos == std::string::npos || aPos == std::string::npos || colOf(r.sql, aPos) <= colOf(r.sql, wPos)) {
+      std::cerr << "WHERE CASE AND indent mismatch:\n" << r.sql << "\n"; assert(false);
+    }
+  }
+  {
+    const FormatStyle st = formatPreset("River");
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL, updSql, st);
+    const std::size_t cPos = r.sql.find("CASE"), wPos = r.sql.find("WHEN"), ePos = r.sql.find("END;");
+    if (!r.ok() || colOf(r.sql, ePos) != colOf(r.sql, cPos) || colOf(r.sql, wPos) != colOf(r.sql, cPos) + st.indentWidth) {
+      std::cerr << "River CASE indent mismatch:\n" << r.sql << "\n"; assert(false);
+    }
+    assert(cst::formatSqlPreferred(Dialect::MySQL, r.sql, st).sql == r.sql);
+  }
+  {
+    FormatStyle st = formatPreset("Navicat"); st.alignCaseWhen = true;
+    const auto r = cst::formatSqlPreferred(Dialect::Oracle,
+        "SELECT CASE WHEN a = 1 THEN CASE WHEN b = 2 THEN 3 ELSE 4 END WHEN long_cond = 9 THEN 5 END, "
+        "CASE WHEN 1 = 1 THEN 1 END AS one -- in case of null\nFROM t;", st);
+    assert(r.ok() && cst::formatSqlPreferred(Dialect::Oracle, r.sql, st).sql == r.sql);
+  }
+  {
+    FormatOptions recOpts; recOpts.bestEffortOnSyntaxError = true;
+    const auto r = cst::formatSqlPreferred(Dialect::MySQL,
+        "CREATE TRIGGER trg_bad AFTER INSERT ON test FOR EACH ROW\nBEGIN\n    UPDATE test SET somecol = CASE WHEN 1 = 1 THEN 42 END;\n    SELECT (((;\nEND",
+        formatPreset("Navicat"), recOpts);
+    const std::size_t cPos = r.sql.find("CASE"), ePos = r.sql.find("END;");
+    if (!r.ok() || r.sql.find("THEN 42") == std::string::npos || cPos == std::string::npos || ePos == std::string::npos ||
+        colOf(r.sql, ePos) != colOf(r.sql, cPos)) {
+      std::cerr << "Recovery CASE mismatch:\n" << r.sql << "\n"; assert(false);
+    }
+  }
+}
+
 } // namespace
 
 int main() {
@@ -1733,6 +1944,7 @@ int main() {
   checkLineCommentWrapAndStandalone();
   checkCstFormatSqlRange();
   checkFmtOffOnDirectives();
+  checkTriggerAndUpdateCaseAlignment();
   std::cout << "formatter_styles_test: all checks passed\n";
   return 0;
 }
