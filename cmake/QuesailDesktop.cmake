@@ -238,6 +238,7 @@ endif()
 
 set(quesail_er_sources
     apps/desktop/dictionary_document.cpp
+    apps/desktop/dictionary_web_html.cpp
     apps/desktop/dictionary_wizard.cpp
     apps/desktop/er_controller.cpp
     apps/desktop/er_pane.cpp

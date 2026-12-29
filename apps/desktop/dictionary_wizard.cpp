@@ -5,6 +5,7 @@
 #include "object_list_filter.hpp"
 #include "search_highlights.hpp"
 #include "dictionary_document.hpp"
+#include "dictionary_web_html.hpp"
 #include "report_export.hpp"
 #include "export_paths.hpp"
 #include "task_center.hpp"
@@ -12,6 +13,8 @@
 #include "quesail/ui_theme.hpp"
 
 #include <QButtonGroup>
+#include <QDesktopServices>
+#include <QDir>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -30,6 +33,7 @@
 #include <QTextBrowser>
 #include <QTextDocument>
 #include <QTimer>
+#include <QUrl>
 #include <algorithm>
 #include <array>
 
@@ -1127,11 +1131,35 @@ private:
             buttons->addWidget(button);
             connect(button,&Button::clicked,this,[this,format,filter] { exportFile(format,filter); });
         };
+        auto* previewInBrowser = new Button(quesail::trText(QStringLiteral("在浏览器中预览")), QStringLiteral("dictionaryPreviewBrowser"));
+        buttons->addWidget(previewInBrowser);
+        connect(previewInBrowser, &Button::clicked, this, [this] { previewInBrowserFile(); });
         add("导出 PDF","dictionaryExportPdf","PDF (*.pdf)",ReportDocumentFormat::Pdf);
         add("导出 Word","dictionaryExportWord","Word (*.docx)",ReportDocumentFormat::Word);
         add("导出 HTML","dictionaryExportHtml","HTML (*.html)",{});
         layout->addLayout(buttons);
         pages_->addWidget(page);
+    }
+
+    void previewInBrowserFile() {
+        if (cancel_ || !exportJob_.isEmpty()) return;
+        const QString previewPath = QDir(QDir::tempPath()).filePath(QStringLiteral("quesail-dictionary-preview.html"));
+        beginWork(quesail::trText(QStringLiteral("正在生成浏览器预览…")));
+        runDatabaseJob(this, [report = report_, settings = config_.layout, previewPath, cancel = cancel_] {
+            const auto html = dictionaryWebHtml(report, settings, cancel);
+            saveFile(previewPath, html.toUtf8());
+            return previewPath;
+        }, [this](std::optional<QString> path, const QString& error) {
+            endWork();
+            if (!path) {
+                setStatusText(quesail::trText(error));
+                return;
+            }
+            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(*path)))
+                setStatusText(quesail::trText(QStringLiteral("无法自动打开浏览器，预览文件已保存至：%1")).arg(*path));
+            else
+                setStatusText(quesail::trText(QStringLiteral("已在浏览器中打开预览")));
+        });
     }
 
     ExportContext fileContext() const {
@@ -1164,7 +1192,7 @@ private:
                     task.report({0, 0, TaskUnit::Items, "正在排版数据字典"});
                     if (format) exportDatabaseDictionary(report, settings, output, *format, task.cancel);
                     else {
-                        const auto html = dictionaryHtml(report, settings, DictionaryPreviewSection::Full, task.cancel);
+                        const auto html = dictionaryWebHtml(report, settings, task.cancel);
                         if (task.cancel->load()) throw std::runtime_error("导出已停止");
                         saveFile(output, html.toUtf8());
                     }
@@ -1194,7 +1222,7 @@ private:
         beginWork(quesail::trText(QStringLiteral("正在导出数据字典…")));
         runDatabaseJob(this,[report = report_,settings = config_.layout,path,format,cancel = cancel_] {
             if (format) exportDatabaseDictionary(report,settings,path,*format,cancel);
-            else saveFile(path,dictionaryHtml(report,settings,DictionaryPreviewSection::Full,cancel).toUtf8());
+            else saveFile(path,dictionaryWebHtml(report,settings,cancel).toUtf8());
             return true;
         },[this](std::optional<bool> result,const QString& error) {
             endWork();

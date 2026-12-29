@@ -751,6 +751,9 @@ quesail_add_desktop_test(quesail-system-metadata-cache-tests quesail-system-meta
 quesail_add_desktop_test(quesail-er-tests quesail-er-model
     SOURCES tests/er_model_test.cpp
     QRC resources/action-icons/action_icons.qrc)
+quesail_add_desktop_test(quesail-dictionary-web-html-tests quesail-dictionary-web-html
+    SOURCES tests/dictionary_web_html_test.cpp
+    TIMEOUT 30)
 quesail_add_core_test(quesail-er-pro-modeling-tests quesail-er-pro-modeling
     SOURCES tests/er_pro_modeling_test.cpp
     TIMEOUT 60)
