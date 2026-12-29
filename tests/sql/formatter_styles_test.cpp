@@ -865,35 +865,58 @@ void checkCaseInAggregateAndSelectListAlignment() {
   for (const auto *preset : {"Readable", "Navicat", "DataGrip"}) {
     const FormatStyle st = formatPreset(preset);
     const std::string ind(st.continuationIndentWidth, ' ');
+    const std::string countCaseInd(st.continuationIndentWidth + 6, ' ');
+    const std::string countWhenInd(st.continuationIndentWidth + 6 + st.indentWidth, ' ');
+    const std::string maxCaseInd(st.continuationIndentWidth + 4, ' ');
+    const std::string maxWhenInd(st.continuationIndentWidth + 4 + st.indentWidth, ' ');
     const std::string whenInd(st.continuationIndentWidth + st.indentWidth, ' ');
 
     const auto r1 = cst::formatSqlPreferred(Dialect::Oracle, q1, st);
     assert(r1.ok());
+    const auto colOf = [&](const std::string &s, std::size_t pos) {
+      const auto nl = s.rfind('\n', pos);
+      return nl == std::string::npos ? pos : pos - nl - 1;
+    };
+    const bool firstOnSelectLine = st.selectList == ListLayout::Fit &&
+        (r1.sql.find("SELECT COUNT(CASE\n") == 0 || r1.sql.find("SELECT count(CASE\n") == 0);
     if (r1.sql.find("END) AS low_cnt, COUNT(CASE") != std::string::npos ||
         r1.sql.find("END) AS low_cnt, count(CASE") != std::string::npos ||
         r1.sql.find("END) AS high_cnt, CASE") != std::string::npos ||
-        (r1.sql.find("\n" + ind + "COUNT(CASE\n") == std::string::npos &&
+        (!firstOnSelectLine &&
+         r1.sql.find("\n" + ind + "COUNT(CASE\n") == std::string::npos &&
          r1.sql.find("\n" + ind + "count(CASE\n") == std::string::npos) ||
         r1.sql.find("\n" + ind + "CASE\n") == std::string::npos ||
-        r1.sql.find("\n" + whenInd + "WHEN er.salary BETWEEN") == std::string::npos ||
-        r1.sql.find("\n" + ind + "END) AS mid_cnt,") == std::string::npos ||
+        r1.sql.find("\n" + countWhenInd + "WHEN er.salary BETWEEN") == std::string::npos ||
+        r1.sql.find("\n" + countCaseInd + "END) AS mid_cnt,") == std::string::npos ||
+        r1.sql.find("\n" + whenInd + "WHEN AVG(er.salary) > 5000") == std::string::npos &&
+            r1.sql.find("\n" + whenInd + "WHEN avg(er.salary) > 5000") == std::string::npos ||
         r1.sql.find("\n" + ind + "END AS dept_level") == std::string::npos) {
       std::cerr << "CASE aggregate alignment issue for " << preset << " (q1):\n" << r1.sql << "\n";
       assert(false);
+    }
+    if (firstOnSelectLine) {
+      const std::size_t c0 = r1.sql.find("CASE");
+      const std::size_t w0 = r1.sql.find("WHEN er.salary < 3000");
+      const std::size_t e0 = r1.sql.find("END) AS low_cnt");
+      assert(colOf(r1.sql, w0) == colOf(r1.sql, c0) + st.indentWidth);
+      assert(colOf(r1.sql, e0) == colOf(r1.sql, c0));
     }
     const auto r1b = cst::formatSqlPreferred(Dialect::Oracle, r1.sql, st);
     assert(r1b.ok() && r1b.sql == r1.sql);
 
     const auto r2 = cst::formatSqlPreferred(Dialect::Oracle, q2, st);
     assert(r2.ok());
+    const bool q2FirstOnSelect = st.selectList == ListLayout::Fit &&
+        (r2.sql.find("SELECT MAX(CASE\n") == 0 || r2.sql.find("SELECT max(CASE\n") == 0);
     if (r2.sql.find("END) AS top1_emp, MAX(CASE") != std::string::npos ||
         r2.sql.find("END) AS top1_emp, max(CASE") != std::string::npos ||
         r2.sql.find("END) AS top1_sal, MAX(CASE") != std::string::npos ||
         r2.sql.find("END) AS top1_sal, max(CASE") != std::string::npos ||
-        (r2.sql.find("\n" + ind + "MAX(CASE\n") == std::string::npos &&
+        (!q2FirstOnSelect &&
+         r2.sql.find("\n" + ind + "MAX(CASE\n") == std::string::npos &&
          r2.sql.find("\n" + ind + "max(CASE\n") == std::string::npos) ||
-        r2.sql.find("\n" + whenInd + "WHEN er.rn = 2 THEN er.salary") == std::string::npos ||
-        r2.sql.find("\n" + ind + "END) AS top2_sal\n") == std::string::npos) {
+        r2.sql.find("\n" + maxWhenInd + "WHEN er.rn = 2 THEN er.salary") == std::string::npos ||
+        r2.sql.find("\n" + maxCaseInd + "END) AS top2_sal\n") == std::string::npos) {
       std::cerr << "CASE aggregate alignment issue for " << preset << " (q2):\n" << r2.sql << "\n";
       assert(false);
     }
@@ -1183,8 +1206,8 @@ void checkRecursiveTreeFormatterCases() {
       ") SELECT * FROM dept_tree dt JOIN emp_stats es ON dt.department_id = es.dept_id;";
   const auto rCte = cst::formatSqlPreferred(Dialect::Oracle, cteSql, nav, dmOpts);
   if (!rCte.ok() ||
-      rCte.sql.find("        COUNT(CASE\n            WHEN e.salary < 3000 THEN 1\n        END) AS low_cnt,") == std::string::npos ||
-      rCte.sql.find("        MAX(CASE\n            WHEN e.rn = 1 THEN e.employee_name\n        END) AS top1_emp") == std::string::npos) {
+      rCte.sql.find("        COUNT(CASE\n                  WHEN e.salary < 3000 THEN 1\n              END) AS low_cnt,") == std::string::npos ||
+      rCte.sql.find("        MAX(CASE\n                WHEN e.rn = 1 THEN e.employee_name\n            END) AS top1_emp") == std::string::npos) {
     std::cerr << "Recursive CTE/CASE layout unexpected:\n" << rCte.sql << "\n";
     assert(false);
   }

@@ -417,6 +417,20 @@ bool applySingleOption(const std::string &key,
     else { errorOut = "invalid BooleanOperatorPosition"; return false; }
     return true;
   }
+  if (key == "CaseWhenIndent") {
+    if (value == "Indented") style.caseWhenIndent = CaseWhenIndent::Indented;
+    else if (value == "SameColumn") style.caseWhenIndent = CaseWhenIndent::SameColumn;
+    else { errorOut = "invalid CaseWhenIndent"; return false; }
+    return true;
+  }
+  if (key == "CaseThenStyle") {
+    if (value == "Auto") style.caseThenStyle = CaseThenStyle::Auto;
+    else if (value == "SameLine") style.caseThenStyle = CaseThenStyle::SameLine;
+    else if (value == "NewLine") style.caseThenStyle = CaseThenStyle::NewLine;
+    else if (value == "NewLineIndented") style.caseThenStyle = CaseThenStyle::NewLineIndented;
+    else { errorOut = "invalid CaseThenStyle"; return false; }
+    return true;
+  }
   if (key == "CommaPosition") {
     if (value == "Trailing") style.commaPosition = CommaPosition::Trailing;
     else if (value == "Leading") style.commaPosition = CommaPosition::Leading;
@@ -666,6 +680,12 @@ const std::vector<FormatOptionDescriptor> &formatStyleSchema() {
       {"BreakBeforeSemicolon", "分号单独换行", "", FormatOptionType::Bool, FormatOptionCategory::WrappingAndAlignment, 0, 0, {}},
       {"IndentSubqueries", "缩进子查询", "", FormatOptionType::Bool, FormatOptionCategory::WrappingAndAlignment, 0, 0, {}},
       {"IndentCaseBranches", "缩进 CASE 分支", "", FormatOptionType::Bool, FormatOptionCategory::WrappingAndAlignment, 0, 0, {}},
+      {"CaseWhenIndent", "CASE WHEN 缩进", "控制多行 CASE 中 WHEN / ELSE 相对 CASE 是缩进一级还是与 CASE 同列对齐。",
+       FormatOptionType::Enum, FormatOptionCategory::WrappingAndAlignment, 0, 0,
+       {{"Indented", "相对 CASE 缩进"}, {"SameColumn", "与 CASE 同列"}}},
+      {"CaseThenStyle", "CASE THEN 换行", "控制 CASE WHEN 中 THEN 与 WHEN 同行、仅嵌套 CASE 时换行，还是始终换行。",
+       FormatOptionType::Enum, FormatOptionCategory::WrappingAndAlignment, 0, 0,
+       {{"Auto", "嵌套 CASE 时换行"}, {"SameLine", "与 WHEN 同行"}, {"NewLine", "另起一行（与 WHEN 同列）"}, {"NewLineIndented", "另起一行并缩进"}}},
       {"SpacesAroundOperators", "运算符两侧空格", "", FormatOptionType::Bool, FormatOptionCategory::WrappingAndAlignment, 0, 0, {}},
       {"SpaceAfterComma", "逗号后空格", "", FormatOptionType::Bool, FormatOptionCategory::WrappingAndAlignment, 0, 0, {}},
       {"SpacesInParentheses", "括号内空格", "", FormatOptionType::Bool, FormatOptionCategory::WrappingAndAlignment, 0, 0, {}},

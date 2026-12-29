@@ -12,6 +12,8 @@ enum class LineEnding { Preserve, LF, CRLF };
 enum class ClauseAlignment { Left, RiverRight };
 enum class ClauseBodyStyle { SameLine, NewLineIndented };
 enum class BooleanOperatorPosition { Leading, Trailing };
+enum class CaseWhenIndent { Indented, SameColumn };
+enum class CaseThenStyle { Auto, SameLine, NewLine, NewLineIndented };
 enum class FormatOptionType { Bool, UInt, Enum };
 enum class FormatOptionCategory { Basic, Lists, WrappingAndAlignment, Routines };
 struct FormatStyle {
@@ -55,6 +57,8 @@ struct FormatStyle {
   bool respectFormatDirectives = true;
   // Phase 2 semantic layout options (defaults preserve prior outputs).
   bool alignCaseWhen = false;
+  CaseWhenIndent caseWhenIndent = CaseWhenIndent::Indented;
+  CaseThenStyle caseThenStyle = CaseThenStyle::Auto;
   bool breakWindowClauses = false;
   unsigned inListItemsPerLine = 0; // 0 = off, 1..20
   bool alignDeclareVariables = false;

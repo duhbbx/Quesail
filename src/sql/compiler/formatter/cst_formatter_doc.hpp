@@ -44,6 +44,14 @@ bool isDirectSubqueryParen(const GreenNode &node);
 bool hasDirectTopLevelComma(const GreenNode &node);
 void scanParenTopOps(const GreenNode &parenNode, bool &hasTopBool, bool &hasTopConcat);
 
+struct WhenClauseShape {
+  bool condHasCase = false;
+  bool thenHasCase = false;
+  bool thenStartsWithBareCase = false;
+};
+
+WhenClauseShape analyzeWhenClause(const GreenNode &whenNode);
+
 bool isNonSqlRoutineLanguage(std::string_view lowerLang);
 bool isDollarQuotedToken(std::string_view text, std::string_view &delimOut, std::string_view &bodyOut);
 bool containsErrorNodeOrFlag(const GreenNode &node);

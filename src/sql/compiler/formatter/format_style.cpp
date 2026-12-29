@@ -207,6 +207,13 @@ std::string dumpFormatStyle(const FormatStyle &s) {
       << (s.booleanOperatorPosition == BooleanOperatorPosition::Trailing
               ? "Trailing"
               : "Leading")
+      << "\nCaseWhenIndent: "
+      << (s.caseWhenIndent == CaseWhenIndent::SameColumn ? "SameColumn" : "Indented")
+      << "\nCaseThenStyle: "
+      << (s.caseThenStyle == CaseThenStyle::SameLine          ? "SameLine"
+          : s.caseThenStyle == CaseThenStyle::NewLine         ? "NewLine"
+          : s.caseThenStyle == CaseThenStyle::NewLineIndented ? "NewLineIndented"
+                                                              : "Auto")
       << "\nCommaPosition: "
       << (s.commaPosition == CommaPosition::Leading ? "Leading" : "Trailing")
       << "\nLineEnding: "

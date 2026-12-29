@@ -959,8 +959,17 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         ind = ciw;
       } else if (style.indentCaseBranches && !caseBases.empty() && tok.kind == RecKind::Word &&
                  (up == "WHEN" || up == "ELSE" || closingCase)) {
+        const int wd = style.caseWhenIndent == compiler::CaseWhenIndent::SameColumn ? 0 : iw;
         doBreak = true;
-        ind = closingCase ? caseBases.back() : caseBases.back() + iw;
+        ind = closingCase ? caseBases.back() : caseBases.back() + wd;
+      } else if (style.indentCaseBranches && !caseBases.empty() && tok.kind == RecKind::Word &&
+                 up == "THEN" &&
+                 (style.caseThenStyle == compiler::CaseThenStyle::NewLine ||
+                  style.caseThenStyle == compiler::CaseThenStyle::NewLineIndented)) {
+        const int wd = style.caseWhenIndent == compiler::CaseWhenIndent::SameColumn ? 0 : iw;
+        doBreak = true;
+        ind = caseBases.back() + wd +
+              (style.caseThenStyle == compiler::CaseThenStyle::NewLineIndented ? iw : 0);
       } else if (tok.text == ";" && style.breakBeforeSemicolon) {
         doBreak = true;
         ind = 0;
@@ -978,8 +987,17 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
         ind = curProcIndent() + ciw;
       } else if (style.indentCaseBranches && !caseBases.empty() && tok.kind == RecKind::Word &&
                  (up == "WHEN" || up == "ELSE" || closingCase)) {
+        const int wd = style.caseWhenIndent == compiler::CaseWhenIndent::SameColumn ? 0 : iw;
         doBreak = true;
-        ind = closingCase ? caseBases.back() : caseBases.back() + iw;
+        ind = closingCase ? caseBases.back() : caseBases.back() + wd;
+      } else if (style.indentCaseBranches && !caseBases.empty() && tok.kind == RecKind::Word &&
+                 up == "THEN" &&
+                 (style.caseThenStyle == compiler::CaseThenStyle::NewLine ||
+                  style.caseThenStyle == compiler::CaseThenStyle::NewLineIndented)) {
+        const int wd = style.caseWhenIndent == compiler::CaseWhenIndent::SameColumn ? 0 : iw;
+        doBreak = true;
+        ind = caseBases.back() + wd +
+              (style.caseThenStyle == compiler::CaseThenStyle::NewLineIndented ? iw : 0);
       }
     }
 

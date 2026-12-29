@@ -1064,7 +1064,7 @@ public:
         emit(i);
         const unsigned caseBase = (!procedure && !wasAtStart && !blocked && out.column >= 4) ? out.column - 4 : indent;
         blocks.push_back({"CASE", caseBase, false, false, procedure, prevIndent, !procedure});
-        if (!procedure && style.indentCaseBranches) newLine(caseBase + style.indentWidth);
+        if (!procedure && style.indentCaseBranches) newLine(caseBase + (style.caseWhenIndent == CaseWhenIndent::SameColumn ? 0 : style.indentWidth));
         statementStart = false;
         continue;
       }
@@ -1102,11 +1102,15 @@ public:
       if ((t.is("ELSE") || (t.is("WHEN") && !loopJumpCondition(i))) && !blocks.empty() &&
           (blocks.back().kind == "CASE" || (blocks.back().handler && state.kind != Kind::Merge))) {
         const bool inlineExprCase = blocks.back().kind == "CASE" && !blocks.back().proceduralCase && !style.indentCaseBranches;
-        if (!inlineExprCase) newLine(blocks.back().base + (style.indentCaseBranches ? style.indentWidth : 0));
+        if (!inlineExprCase) newLine(blocks.back().base + (style.indentCaseBranches && style.caseWhenIndent != CaseWhenIndent::SameColumn ? style.indentWidth : 0));
         emit(i);
         statementStart = t.is("ELSE") && blocks.back().proceduralCase;
         if (statementStart) { newLine(blockIndent()); state = {}; state.base = indent; state.depth = parens.size(); }
         continue;
+      }
+      if (t.is("THEN") && !blocks.empty() && blocks.back().kind == "CASE" && !blocks.back().proceduralCase && style.indentCaseBranches && (style.caseThenStyle == CaseThenStyle::NewLine || style.caseThenStyle == CaseThenStyle::NewLineIndented)) {
+        newLine(blocks.back().base + (style.caseWhenIndent == CaseWhenIndent::SameColumn ? 0 : style.indentWidth) + (style.caseThenStyle == CaseThenStyle::NewLineIndented ? style.indentWidth : 0));
+        emit(i); continue;
       }
       if ((t.is("ELSE") || t.is("ELSIF") || t.is("ELSEIF")) &&
           !blocks.empty() && blocks.back().kind == "IF") {
@@ -1448,11 +1452,11 @@ public:
       if (t.is("BETWEEN")) ++between[parens.size()];
       if (t.is("AND") && between[parens.size()]) --between[parens.size()];
       else if (style.breakBeforeBooleanOperators && (t.is("AND") || t.is("OR")) && (state.clause == Clause::Where || state.clause == Clause::Having))
-        newLine((!blocks.empty() && blocks.back().kind == "CASE") ? blocks.back().base + (style.indentCaseBranches ? 2 * style.indentWidth : style.indentWidth) : (top() ? state.base + style.continuationIndentWidth : currentBodyIndent()));
+        newLine((!blocks.empty() && blocks.back().kind == "CASE") ? blocks.back().base + (style.indentCaseBranches && style.caseWhenIndent != CaseWhenIndent::SameColumn ? 2 * style.indentWidth : style.indentWidth) : (top() ? state.base + style.continuationIndentWidth : currentBodyIndent()));
       if (style.columnLimit && (parens.empty() || (parens.back().kind != ParenKind::TypeModifier && !(parens.back().kind == ParenKind::Arguments && !parens.back().multiline))) &&
           out.column + width(t.raw, style.tabWidth) + 1 > style.columnLimit &&
           i && (tokens[i - 1].symbol(",") || t.is("AND") || (t.is("OR") && !tokens[i - 1].is("CREATE") && !tokens[i - 1].is("INSERT"))))
-        newLine((!blocks.empty() && blocks.back().kind == "CASE" && (t.is("AND") || t.is("OR"))) ? blocks.back().base + (style.indentCaseBranches ? 2 * style.indentWidth : style.indentWidth) : state.base + style.continuationIndentWidth);
+        newLine((!blocks.empty() && blocks.back().kind == "CASE" && (t.is("AND") || t.is("OR"))) ? blocks.back().base + (style.indentCaseBranches && style.caseWhenIndent != CaseWhenIndent::SameColumn ? 2 * style.indentWidth : style.indentWidth) : state.base + style.continuationIndentWidth);
       const bool ddlAssignment = ddlVertical && i < ddlListEnd && !ddlAssignmentSeen;
       const bool sqlAssignment = state.clause == Clause::Set && !state.assignmentSeen && !(style.indentCaseBranches && next(i, "CASE"));
       const bool alignAssignment = style.assignmentAlignment != AssignmentAlignment::None &&

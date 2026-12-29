@@ -280,10 +280,9 @@ bool isFuncCallOpenParenBefore(std::string_view beforeParenText,
 }
 
 bool isCaseColumnAlignBlockedPrev(std::string_view prevText,
-                                  bool prevIsFuncCallOpenParen,
+                                  bool /*prevIsFuncCallOpenParen*/,
                                   bool prevIsLeadingComma) {
   return prevText.empty() || prevText == "[" || prevText == "{" ||
-         (prevText == "(" && prevIsFuncCallOpenParen) ||
          (prevText == "," && prevIsLeadingComma);
 }
 

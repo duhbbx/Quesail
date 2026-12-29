@@ -693,4 +693,76 @@ void scanParenTopOps(const GreenNode &parenNode, bool &hasTopBool, bool &hasTopC
   }
 }
 
+namespace {
+bool subtreeHasCase(const GreenNode &node) {
+  if (node.kind == SyntaxKind::CaseExpression) return true;
+  std::vector<const GreenNode *> stack{&node};
+  while (!stack.empty()) {
+    const GreenNode *cur = stack.back();
+    stack.pop_back();
+    if (cur->kind == SyntaxKind::CaseExpression) return true;
+    for (const auto &ch : cur->children) {
+      if (std::holds_alternative<std::shared_ptr<const GreenNode>>(ch)) {
+        if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+          stack.push_back(sub.get());
+        }
+      } else if (const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch)) {
+        if (tk && tk->tokenKind == compiler::TokenKind::Word &&
+            fmt_tokens::upperAscii(tk->text) == "CASE") {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+} // namespace
+
+WhenClauseShape analyzeWhenClause(const GreenNode &whenNode) {
+  WhenClauseShape shape;
+  bool sawThen = false;
+  bool checkedFirstAfterThen = false;
+  for (const auto &ch : whenNode.children) {
+    if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) {
+      const auto &tk = std::get<std::shared_ptr<const GreenToken>>(ch);
+      if (!tk || tk->kind == SyntaxKind::EndOfFile) continue;
+      if (!sawThen) {
+        if (tk->tokenKind == compiler::TokenKind::Word) {
+          const std::string up = fmt_tokens::upperAscii(tk->text);
+          if (up == "THEN") sawThen = true;
+          else if (up == "CASE") shape.condHasCase = true;
+        }
+        continue;
+      }
+      if (!checkedFirstAfterThen) {
+        checkedFirstAfterThen = true;
+        if (tk->tokenKind == compiler::TokenKind::Word &&
+            fmt_tokens::upperAscii(tk->text) == "CASE") {
+          shape.thenStartsWithBareCase = true;
+          shape.thenHasCase = true;
+        }
+      } else if (tk->tokenKind == compiler::TokenKind::Word &&
+                 fmt_tokens::upperAscii(tk->text) == "CASE") {
+        shape.thenHasCase = true;
+      }
+    } else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
+      if (!sub) continue;
+      if (!sawThen) {
+        if (subtreeHasCase(*sub)) shape.condHasCase = true;
+      } else {
+        if (!checkedFirstAfterThen) {
+          checkedFirstAfterThen = true;
+          if (sub->kind == SyntaxKind::CaseExpression) {
+            shape.thenStartsWithBareCase = true;
+            shape.thenHasCase = true;
+            continue;
+          }
+        }
+        if (subtreeHasCase(*sub)) shape.thenHasCase = true;
+      }
+    }
+  }
+  return shape;
+}
+
 } // namespace quesail::sql::cst::fmt_doc

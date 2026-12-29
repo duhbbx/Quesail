@@ -8,6 +8,8 @@
 namespace {
 
 using namespace quesail::sql;
+using compiler::CaseThenStyle;
+using compiler::CaseWhenIndent;
 using compiler::ClauseBodyStyle;
 using compiler::Dialect;
 using compiler::FormatOptions;
@@ -120,14 +122,75 @@ void checkNestedCaseSubqueryAndAnalyticsFormatting() {
                   << r.sql << "\n";
         assert(false);
       }
-      const std::size_t castPos = r.sql.find("CAST(");
-      const std::size_t outerWhenPos = r.sql.find("WHEN ");
-      const std::size_t thenPos = r.sql.find("THEN COUNT(CASE") != std::string::npos
-                                      ? r.sql.find("THEN COUNT(CASE")
-                                      : r.sql.find("THEN count(CASE");
-      assert(castPos != std::string::npos && outerWhenPos != std::string::npos && thenPos != std::string::npos);
-      assert(colAt(r.sql, outerWhenPos) == colAt(r.sql, castPos) + st.indentWidth);
+      const std::size_t outerCasePos = r.sql.find("CASE");
+      const std::size_t outerWhenPos = r.sql.find("WHEN");
+      const std::size_t thenPos = r.sql.find("THEN");
+      assert(outerCasePos != std::string::npos && outerWhenPos != std::string::npos && thenPos != std::string::npos);
+      assert(colAt(r.sql, outerWhenPos) == colAt(r.sql, outerCasePos) + st.indentWidth);
     }
+  }
+
+  // Screenshot regression: QUAL_COVER_RATE nested COUNT(CASE ...) inside WHEN/THEN/NULLIF
+  {
+    const std::string qcrSql =
+        "SELECT 'QUAL_COVER_RATE' AS \"CODE\", 'summary' AS \"DIMENSION\", '' AS \"LABEL\", "
+        "CAST((CASE WHEN (COUNT(CASE WHEN (TRIM(CAST(\"PROJECT_NO\" AS VARCHAR(2000))) IS NOT NULL "
+        "AND LOWER(TRIM(CAST(\"PROJECT_NO\" AS VARCHAR(2000)))) NOT IN ('-', '/', '#n/a', 'null', 'undefined', '无') "
+        "AND \"PROJECT_NO\" <> '0' AND \"_CAN_MIN\" = \"_CAN_MAX\" AND \"_CAN_MIN\" >= 0) THEN 1 END)) > 0 "
+        "THEN (COUNT(CASE WHEN (TRIM(CAST(\"PROJECT_NO\" AS VARCHAR(2000))) IS NOT NULL "
+        "AND LOWER(TRIM(CAST(\"PROJECT_NO\" AS VARCHAR(2000)))) NOT IN ('-', '/', '#n/a', 'null', 'undefined', '无') "
+        "AND \"PROJECT_NO\" <> '0' AND \"_CAN_MIN\" = \"_CAN_MAX\" AND \"_CAN_MIN\" >= 0 AND \"_CAN_MIN\" = 1) THEN 1 END)) * 100.0 / "
+        "NULLIF((COUNT(CASE WHEN (TRIM(CAST(\"PROJECT_NO\" AS VARCHAR(2000))) IS NOT NULL "
+        "AND LOWER(TRIM(CAST(\"PROJECT_NO\" AS VARCHAR(2000)))) NOT IN ('-', '/', '#n/a', 'null', 'undefined', '无') "
+        "AND \"PROJECT_NO\" <> '0' AND \"_CAN_MIN\" = \"_CAN_MAX\" AND \"_CAN_MIN\" >= 0) THEN 1 END)), 0) "
+        "END) AS DECIMAL(38, 12)) AS \"VALUE\", '%' AS \"UNIT\" FROM source_1 q;";
+    for (const auto *name : {"Navicat", "DataGrip"}) {
+      const FormatStyle st = formatPreset(name);
+      const auto r = cst::formatSqlPreferred(Dialect::Oracle, qcrSql, st, dmOpts);
+      assertIdempotentAndBalanced(std::string("QUAL_COVER_RATE ") + name, Dialect::Oracle, qcrSql, st, dmOpts);
+      const std::size_t outerCase = r.sql.find("CASE");
+      const std::size_t outerWhen = r.sql.find("WHEN (COUNT(CASE", outerCase != std::string::npos ? outerCase : 0);
+      const std::size_t firstCase = outerWhen != std::string::npos ? r.sql.find("CASE", outerWhen) : std::string::npos;
+      const std::size_t innerWhen1 = r.sql.find("WHEN (TRIM", firstCase != std::string::npos ? firstCase : 0);
+      const std::size_t innerAnd1 = r.sql.find("AND LOWER", innerWhen1 != std::string::npos ? innerWhen1 : 0);
+      const std::size_t innerEnd1 = r.sql.find("END)) > 0", innerAnd1 != std::string::npos ? innerAnd1 : 0);
+      const std::size_t outerThen = r.sql.find("THEN (COUNT(CASE", innerEnd1 != std::string::npos ? innerEnd1 : 0);
+      const std::size_t secondCase = outerThen != std::string::npos ? r.sql.find("CASE", outerThen) : std::string::npos;
+      const std::size_t innerEnd2 = r.sql.find("END)) * 100.0", secondCase != std::string::npos ? secondCase : 0);
+      const std::size_t nullifPos = r.sql.find("NULLIF(", innerEnd2 != std::string::npos ? innerEnd2 : 0);
+      const std::size_t thirdCase = nullifPos != std::string::npos ? r.sql.find("CASE", nullifPos) : std::string::npos;
+      const std::size_t innerWhen3 = r.sql.find("WHEN (TRIM", thirdCase != std::string::npos ? thirdCase : 0);
+      const std::size_t innerAnd3 = r.sql.find("AND LOWER", innerWhen3 != std::string::npos ? innerWhen3 : 0);
+      const std::size_t innerEnd3 = r.sql.find("END)),", innerAnd3 != std::string::npos ? innerAnd3 : 0);
+      const std::size_t outerEnd = r.sql.find("END) AS", innerEnd3 != std::string::npos ? innerEnd3 : 0);
+      if (outerCase == std::string::npos || outerWhen == std::string::npos ||
+          firstCase == std::string::npos || innerWhen1 == std::string::npos ||
+          innerAnd1 == std::string::npos || innerEnd1 == std::string::npos ||
+          outerThen == std::string::npos || secondCase == std::string::npos ||
+          innerEnd2 == std::string::npos || thirdCase == std::string::npos ||
+          innerWhen3 == std::string::npos || innerAnd3 == std::string::npos ||
+          innerEnd3 == std::string::npos || outerEnd == std::string::npos) {
+        std::cerr << "QUAL_COVER_RATE structure mismatch [" << name << "]:\n" << r.sql << "\n";
+        assert(false);
+      }
+      const std::size_t iw = st.indentWidth;
+      if (colAt(r.sql, outerWhen) != colAt(r.sql, outerCase) + iw ||
+          colAt(r.sql, innerWhen1) != colAt(r.sql, firstCase) + iw ||
+          colAt(r.sql, innerAnd1) != colAt(r.sql, innerWhen1) + iw ||
+          colAt(r.sql, innerEnd1) != colAt(r.sql, firstCase) ||
+          colAt(r.sql, outerThen) != colAt(r.sql, outerWhen) ||
+          colAt(r.sql, innerEnd2) != colAt(r.sql, secondCase) ||
+          colAt(r.sql, innerWhen3) != colAt(r.sql, thirdCase) + iw ||
+          colAt(r.sql, innerAnd3) != colAt(r.sql, innerWhen3) + iw ||
+          colAt(r.sql, innerEnd3) != colAt(r.sql, thirdCase) ||
+          colAt(r.sql, outerEnd) != colAt(r.sql, outerCase)) {
+        std::cerr << "QUAL_COVER_RATE column mismatch [" << name << "]:\n" << r.sql << "\n";
+        assert(false);
+      }
+    }
+    FormatStyle navInd = nav;
+    navInd.clauseBodyStyle = ClauseBodyStyle::NewLineIndented;
+    assertIdempotentAndBalanced("QUAL_COVER_RATE NewLineIndented", Dialect::Oracle, qcrSql, navInd, dmOpts);
   }
 
   // P0 #3: MIN((...)) OVER (...) <> MAX((...)) OVER (...) inside WHEN must not leave orphan ')' at WHEN column.
@@ -158,18 +221,21 @@ void checkNestedCaseSubqueryAndAnalyticsFormatting() {
     }
   }
 
-  // P0 #4: COUNT(DISTINCT CASE ... END) must not align WHEN/END to column 23+.
+  // P0 #4: COUNT(DISTINCT CASE ... END) aligns WHEN/END to CASE's column position.
   {
     const std::string sql =
         "SELECT COUNT(DISTINCT CASE WHEN TRIM(CAST(\"BASIS_STANDARD_NO\" AS VARCHAR(2000))) IS NOT NULL "
         "THEN REPLACE(TRIM(\"BASIS_STANDARD_NO\"), ' ', '') END) AS \"VAL\" FROM source_2 q;";
     const auto r = cst::formatSqlPreferred(Dialect::Oracle, sql, nav, dmOpts);
     assertIdempotentAndBalanced("P0#4 COUNT(DISTINCT CASE)", Dialect::Oracle, sql, nav, dmOpts);
-    const std::size_t cntPos = r.sql.find("COUNT(DISTINCT CASE");
+    const std::size_t casePos = r.sql.find("CASE");
+    const std::size_t whenPos = r.sql.find("WHEN ");
     const std::size_t endPos = r.sql.find("END) AS");
-    assert(cntPos != std::string::npos && endPos != std::string::npos);
-    if (colAt(r.sql, endPos) != colAt(r.sql, cntPos)) {
-      std::cerr << "P0#4 COUNT(DISTINCT CASE) END misaligned (cnt=" << colAt(r.sql, cntPos)
+    assert(casePos != std::string::npos && whenPos != std::string::npos && endPos != std::string::npos);
+    if (colAt(r.sql, whenPos) != colAt(r.sql, casePos) + nav.indentWidth ||
+        colAt(r.sql, endPos) != colAt(r.sql, casePos)) {
+      std::cerr << "P0#4 COUNT(DISTINCT CASE) misaligned (case=" << colAt(r.sql, casePos)
+                << ", when=" << colAt(r.sql, whenPos)
                 << ", end=" << colAt(r.sql, endPos) << "):\n" << r.sql << "\n";
       assert(false);
     }
@@ -254,5 +320,96 @@ void checkNestedCaseSubqueryAndAnalyticsFormatting() {
     assertIdempotentAndBalanced("Full analytics Navicat", Dialect::Oracle, fullSql, nav, dmOpts);
     assertIdempotentAndBalanced("Full analytics Navicat+NewLineIndented", Dialect::Oracle, fullSql, navIndented, dmOpts);
     assertIdempotentAndBalanced("Full analytics DataGrip", Dialect::Oracle, fullSql, dg, dmOpts);
+  }
+
+  // CaseWhenIndent & CaseThenStyle configuration round-trip, schema registration, Tier 1 & Tier 2
+  {
+    const auto &schema = compiler::formatStyleSchema();
+    bool hasWhenOpt = false, hasThenOpt = false;
+    for (const auto &d : schema) {
+      if (d.key == "CaseWhenIndent") hasWhenOpt = (d.enumValues.size() == 2);
+      if (d.key == "CaseThenStyle") hasThenOpt = (d.enumValues.size() == 4);
+    }
+    assert(hasWhenOpt && hasThenOpt);
+
+    for (const auto thenStyle : {CaseThenStyle::Auto, CaseThenStyle::SameLine,
+                                  CaseThenStyle::NewLine, CaseThenStyle::NewLineIndented}) {
+      FormatStyle cfg = nav;
+      cfg.caseWhenIndent = CaseWhenIndent::SameColumn;
+      cfg.caseThenStyle = thenStyle;
+      const auto p1 = compiler::parseFormatStyle(compiler::dumpFormatStyle(cfg));
+      const auto p2 = compiler::parseFormatStyleConfig(compiler::dumpFormatStyleJson(cfg), {}, true).style;
+      assert(p1.caseWhenIndent == CaseWhenIndent::SameColumn && p1.caseThenStyle == thenStyle);
+      assert(p2.caseWhenIndent == CaseWhenIndent::SameColumn && p2.caseThenStyle == thenStyle);
+    }
+
+    // Tier 1: SELECT CAST((CASE ... END) AS DECIMAL(38, 12))
+    const std::string t1Sql =
+        "SELECT CAST((CASE WHEN a = 1 THEN 10 ELSE 20 END) AS DECIMAL(38, 12)) AS v FROM t;";
+    {
+      FormatStyle st = nav;
+      st.caseWhenIndent = CaseWhenIndent::SameColumn;
+      st.caseThenStyle = CaseThenStyle::SameLine;
+      const auto r = cst::formatSqlPreferred(Dialect::Oracle, t1Sql, st, dmOpts);
+      assertIdempotentAndBalanced("Tier1 SameColumn+SameLine", Dialect::Oracle, t1Sql, st, dmOpts);
+      const std::size_t c = r.sql.find("CASE"), w = r.sql.find("WHEN "), e = r.sql.find("ELSE "), n = r.sql.find("END)");
+      assert(c != std::string::npos && w != std::string::npos && e != std::string::npos && n != std::string::npos);
+      assert(colAt(r.sql, w) == colAt(r.sql, c) && colAt(r.sql, e) == colAt(r.sql, c) && colAt(r.sql, n) == colAt(r.sql, c));
+      assert(r.sql.find("WHEN a = 1 THEN 10") != std::string::npos);
+    }
+    {
+      FormatStyle st = nav;
+      st.caseWhenIndent = CaseWhenIndent::SameColumn;
+      st.caseThenStyle = CaseThenStyle::NewLine;
+      const auto r = cst::formatSqlPreferred(Dialect::Oracle, t1Sql, st, dmOpts);
+      assertIdempotentAndBalanced("Tier1 SameColumn+NewLine", Dialect::Oracle, t1Sql, st, dmOpts);
+      const std::size_t c = r.sql.find("CASE"), w = r.sql.find("WHEN "), t = r.sql.find("THEN "), n = r.sql.find("END)");
+      assert(colAt(r.sql, w) == colAt(r.sql, c) && colAt(r.sql, t) == colAt(r.sql, w) && colAt(r.sql, n) == colAt(r.sql, c));
+    }
+    {
+      FormatStyle st = nav;
+      st.caseWhenIndent = CaseWhenIndent::Indented;
+      st.caseThenStyle = CaseThenStyle::NewLineIndented;
+      const auto r = cst::formatSqlPreferred(Dialect::Oracle, t1Sql, st, dmOpts);
+      assertIdempotentAndBalanced("Tier1 Indented+NewLineIndented", Dialect::Oracle, t1Sql, st, dmOpts);
+      const std::size_t c = r.sql.find("CASE"), w = r.sql.find("WHEN "), t = r.sql.find("THEN "), n = r.sql.find("END)");
+      assert(colAt(r.sql, w) == colAt(r.sql, c) + st.indentWidth &&
+             colAt(r.sql, t) == colAt(r.sql, w) + st.indentWidth &&
+             colAt(r.sql, n) == colAt(r.sql, c));
+    }
+    {
+      const std::string nestedCondSql =
+          "SELECT CASE WHEN (COUNT(CASE WHEN (1 = 1) THEN 1 END)) > 0 THEN (COUNT(CASE WHEN (2 = 2) THEN 1 END)) END AS v FROM t;";
+      FormatStyle st = nav;
+      st.caseWhenIndent = CaseWhenIndent::Indented;
+      st.caseThenStyle = CaseThenStyle::SameLine;
+      const auto r = cst::formatSqlPreferred(Dialect::Oracle, nestedCondSql, st, dmOpts);
+      assertIdempotentAndBalanced("Tier1 nested SameLine", Dialect::Oracle, nestedCondSql, st, dmOpts);
+      assert(r.sql.find("END)) > 0 THEN (COUNT(CASE") != std::string::npos);
+    }
+
+    // Tier 2: UPDATE ... SET somecol = CASE WHEN ... THEN ... ELSE ... END;
+    const std::string t2Sql = "UPDATE test SET somecol = CASE WHEN 1 = 1 THEN 42 ELSE 0 END;";
+    {
+      FormatStyle st = nav;
+      st.caseWhenIndent = CaseWhenIndent::SameColumn;
+      st.caseThenStyle = CaseThenStyle::NewLine;
+      const auto r = cst::formatSqlPreferred(Dialect::MySQL, t2Sql, st);
+      assertIdempotentAndBalanced("Tier2 SameColumn+NewLine", Dialect::MySQL, t2Sql, st);
+      const std::size_t c = r.sql.find("CASE"), w = r.sql.find("WHEN "), t = r.sql.find("THEN "), e = r.sql.find("ELSE "), n = r.sql.find("END;");
+      assert(colAt(r.sql, w) == colAt(r.sql, c) && colAt(r.sql, t) == colAt(r.sql, w) &&
+             colAt(r.sql, e) == colAt(r.sql, c) && colAt(r.sql, n) == colAt(r.sql, c));
+    }
+    {
+      FormatStyle st = nav;
+      st.caseWhenIndent = CaseWhenIndent::Indented;
+      st.caseThenStyle = CaseThenStyle::NewLineIndented;
+      const auto r = cst::formatSqlPreferred(Dialect::MySQL, t2Sql, st);
+      assertIdempotentAndBalanced("Tier2 Indented+NewLineIndented", Dialect::MySQL, t2Sql, st);
+      const std::size_t c = r.sql.find("CASE"), w = r.sql.find("WHEN "), t = r.sql.find("THEN "), n = r.sql.find("END;");
+      assert(colAt(r.sql, w) == colAt(r.sql, c) + st.indentWidth &&
+             colAt(r.sql, t) == colAt(r.sql, w) + st.indentWidth &&
+             colAt(r.sql, n) == colAt(r.sql, c));
+    }
   }
 }

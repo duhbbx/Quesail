@@ -42,6 +42,8 @@ inline QString sqlFormatOptionHint(const QString &key, const QString &schemaTool
         {QStringLiteral("BreakBeforeSemicolon"), QStringLiteral("将语句结尾的分号放到单独一行。")},
         {QStringLiteral("IndentSubqueries"), QStringLiteral("为括号内的嵌套子查询增加缩进层级。")},
         {QStringLiteral("IndentCaseBranches"), QStringLiteral("将 CASE 表达式中的 WHEN / ELSE 分支缩进显示。")},
+        {QStringLiteral("CaseWhenIndent"), QStringLiteral("控制多行 CASE 中 WHEN / ELSE 相对 CASE 是缩进一级还是与 CASE 同列对齐。")},
+        {QStringLiteral("CaseThenStyle"), QStringLiteral("控制 CASE WHEN 中 THEN 与 WHEN 同行、仅嵌套 CASE 时换行，还是始终换行。")},
         {QStringLiteral("SpacesAroundOperators"), QStringLiteral("在 =、<>、<、>、+、- 等二元运算符两侧添加空格。")},
         {QStringLiteral("SpaceAfterComma"), QStringLiteral("在逗号分隔符后添加一个空格。")},
         {QStringLiteral("SpacesInParentheses"), QStringLiteral("在左括号后与右括号前保留内侧空格。")},

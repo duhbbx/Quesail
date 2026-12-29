@@ -9,6 +9,8 @@ namespace quesail::sql::cst::fmt_tree {
 namespace {
 
 using compiler::BooleanOperatorPosition;
+using compiler::CaseThenStyle;
+using compiler::CaseWhenIndent;
 using compiler::ClauseBodyStyle;
 using compiler::CommaPosition;
 using compiler::FormatStyle;
@@ -699,8 +701,16 @@ private:
         doBreak = true;
         ind = scope.indent;
       } else if (style_.indentCaseBranches && !unwrappedCaseBases_.empty() && (up == "WHEN" || up == "ELSE" || up == "END")) {
+        const int wd = style_.caseWhenIndent == CaseWhenIndent::SameColumn ? 0 : iw_;
         doBreak = true;
-        ind = (up == "END") ? unwrappedCaseBases_.back() : unwrappedCaseBases_.back() + iw_;
+        ind = (up == "END") ? unwrappedCaseBases_.back() : unwrappedCaseBases_.back() + wd;
+      } else if (style_.indentCaseBranches && !unwrappedCaseBases_.empty() && up == "THEN" &&
+                 (style_.caseThenStyle == CaseThenStyle::NewLine ||
+                  style_.caseThenStyle == CaseThenStyle::NewLineIndented)) {
+        const int wd = style_.caseWhenIndent == CaseWhenIndent::SameColumn ? 0 : iw_;
+        doBreak = true;
+        ind = unwrappedCaseBases_.back() + wd +
+              (style_.caseThenStyle == CaseThenStyle::NewLineIndented ? iw_ : 0);
       }
     }
 
@@ -801,8 +811,7 @@ private:
       }
     }
     if (up == "CASE") {
-      const bool fnArg = isFuncCallCaseArg(idx);
-      const bool blocked = idx == 0 || fnArg || fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[idx - 1]->text, false, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
+      const bool blocked = idx == 0 || fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[idx - 1]->text, false, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
       unwrappedCaseBases_.push_back((!caseWasAtStart && !doBreak && !blocked && currentLineCol_ >= 4) ? currentLineCol_ - 4 : std::max(scope.indent, proceduralBaseIndent()));
     } else if (up == "END" && !unwrappedCaseBases_.empty()) unwrappedCaseBases_.pop_back();
   }
@@ -823,24 +832,28 @@ private:
     // Discard an outer '(' break (e.g. COUNT(CASE ... END)) so WHEN doesn't break after itself,
     // while keeping comma/list breaks (e.g. SELECT ..., CASE ... END).
     const bool afterOpenParen = cursor_ > 0 && fmt_tokens::isOpenParen(tokens_[cursor_ - 1]->text);
-    const bool funcCallArg = isFuncCallCaseArg(cursor_);
     const bool hadOuterBreak = pendingBreak_;
     const bool breakBeforeCase = hadOuterBreak && !afterOpenParen;
     const int breakCaseIndent = pendingBreakIndent_;
     pendingBreak_ = false;
     pendingBreakIndent_ = 0;
-    const bool alignToCaseCol = !atLineStart_ && !breakBeforeCase && !afterOpenParen && !funcCallArg && cursor_ > 0 &&
-        !fmt_tokens::isCaseColumnAlignBlockedPrev(tokens_[cursor_ - 1]->text, false, style_.commaPosition == CommaPosition::Leading && currentLineCol_ <= currentLineIndent_ + 2);
+    const bool alignToCaseCol =
+        !atLineStart_ && !breakBeforeCase && cursor_ > 0 &&
+        !fmt_tokens::isCaseColumnAlignBlockedPrev(
+            tokens_[cursor_ - 1]->text, false,
+            style_.commaPosition == CommaPosition::Leading &&
+                currentLineCol_ <= currentLineIndent_ + 2);
     int caseBase = breakBeforeCase
                        ? breakCaseIndent
                        : (atLineStart_ ? enclosingIndent : std::max(currentLineIndent_, enclosingIndent));
     const bool indentBranches = style_.indentCaseBranches;
+    const int whenDelta = (style_.caseWhenIndent == CaseWhenIndent::SameColumn) ? 0 : iw_;
     bool seenFirstWhenOrElse = false;
     Scope hdrScope; hdrScope.indent = caseBase;
-    Scope branchScope; branchScope.indent = indentBranches ? caseBase + iw_ : caseBase;
+    Scope branchScope; branchScope.indent = indentBranches ? caseBase + whenDelta : caseBase;
     int branchExprIndent = indentBranches ? branchScope.indent + iw_ : branchScope.indent;
     auto syncBranchIndents = [&] {
-      branchScope.indent = indentBranches ? caseBase + iw_ : caseBase;
+      branchScope.indent = indentBranches ? caseBase + whenDelta : caseBase;
       branchExprIndent = indentBranches ? branchScope.indent + iw_ : branchScope.indent;
     };
     auto handleCaseTok = [&](const GreenToken *tk) {
@@ -857,11 +870,32 @@ private:
       if (std::holds_alternative<std::shared_ptr<const GreenToken>>(ch)) handleCaseTok(std::get<std::shared_ptr<const GreenToken>>(ch).get());
       else if (const auto &sub = std::get<std::shared_ptr<const GreenNode>>(ch)) {
         if (sub && (sub->kind == SyntaxKind::WhenClause || sub->kind == SyntaxKind::ElseClause)) {
+          const bool isWhen = sub->kind == SyntaxKind::WhenClause;
+          const fmt_doc::WhenClauseShape wShape =
+              (indentBranches && isWhen) ? fmt_doc::analyzeWhenClause(*sub) : fmt_doc::WhenClauseShape{};
           const int prevQpb = queryParenBase_;
           queryParenBase_ = parenDepth_;
           for (const auto &wc : sub->children) {
-            if (std::holds_alternative<std::shared_ptr<const GreenToken>>(wc)) handleCaseTok(std::get<std::shared_ptr<const GreenToken>>(wc).get());
-            else if (const auto &ws = std::get<std::shared_ptr<const GreenNode>>(wc)) if (ws) formatNode(*ws, branchExprIndent);
+            if (std::holds_alternative<std::shared_ptr<const GreenToken>>(wc)) {
+              const auto *tk = std::get<std::shared_ptr<const GreenToken>>(wc).get();
+              const std::string up = (tk && tk->tokenKind == TokenKind::Word) ? fmt_tokens::upperAscii(tk->text) : std::string{};
+              if (indentBranches && isWhen && up == "THEN") {
+                const bool breakThen =
+                    (style_.caseThenStyle == CaseThenStyle::NewLine) ||
+                    (style_.caseThenStyle == CaseThenStyle::NewLineIndented) ||
+                    (style_.caseThenStyle == CaseThenStyle::Auto && wShape.condHasCase);
+                if (breakThen) {
+                  const int thenInd = style_.caseThenStyle == CaseThenStyle::NewLineIndented
+                                          ? branchExprIndent
+                                          : branchScope.indent;
+                  emitRawToken(tk, thenInd, true);
+                } else {
+                  handleCaseTok(tk);
+                }
+              } else {
+                handleCaseTok(tk);
+              }
+            } else if (const auto &ws = std::get<std::shared_ptr<const GreenNode>>(wc)) if (ws) formatNode(*ws, branchExprIndent);
           }
           queryParenBase_ = prevQpb;
         } else if (sub) formatNode(*sub, seenFirstWhenOrElse ? branchExprIndent : hdrScope.indent);
@@ -939,7 +973,11 @@ private:
     const bool breakClose =
         !isTypeMod && !singleArgCase && m.tokenCount > 2 &&
         (eff == ListLayout::Vertical || style_.breakBeforeClosingParen);
-    const int itemIndent = singleArgCase ? baseIndent : baseIndent + iw_;
+    const int parenBase =
+        (!atLineStart_ && !pendingBreak_ && currentLineIndent_ > baseIndent)
+            ? currentLineIndent_
+            : baseIndent;
+    const int itemIndent = singleArgCase ? parenBase : parenBase + iw_;
     Scope listScope;
     listScope.indent = itemIndent;
     listScope.listKind = node.kind;
@@ -954,7 +992,7 @@ private:
         if (!sawOpen && fmt_tokens::isOpenParen(tk->text)) {
           sawOpen = true;
           const bool openBreak = pendingBreak_;
-          const int openIndent = openBreak ? pendingBreakIndent_ : baseIndent;
+          const int openIndent = openBreak ? pendingBreakIndent_ : parenBase;
           pendingBreak_ = false;
           pendingBreakIndent_ = 0;
           emitRawToken(tk.get(), openIndent, openBreak);
@@ -963,7 +1001,7 @@ private:
             pendingBreakIndent_ = itemIndent;
           }
         } else if (fmt_tokens::isCloseParen(tk->text)) {
-          emitRawToken(tk.get(), baseIndent, breakClose);
+          emitRawToken(tk.get(), parenBase, breakClose);
         } else if (tk->text == "," && !isTypeMod) {
           const bool leadBreak = (style_.commaPosition == CommaPosition::Leading && eff == ListLayout::Vertical);
           emitRawToken(tk.get(), itemIndent, leadBreak);
@@ -1263,7 +1301,10 @@ private:
             style_.columnLimit > 0 &&
             m.flatWidth + static_cast<unsigned>(baseIndent) > style_.columnLimit;
         if (shouldWrapBool || shouldWrapConcat) {
-          const int innerIndent = baseIndent + iw_;
+          const int innerIndent =
+              (!atLineStart_ && !pendingBreak_ && baseIndent > currentLineIndent_)
+                  ? baseIndent
+                  : (baseIndent + iw_);
           parenWrapStack_.push_back(
               ActiveParenWrap{parenDepth_ + 1, innerIndent, shouldWrapBool, shouldWrapConcat});
           Scope innerScope;
@@ -1425,24 +1466,6 @@ private:
   int pendingBreakIndent_ = 0;
   int currentLineIndent_ = 0, currentLineCol_ = 0;
   int relParenDepth() const { return std::max(0, parenDepth_ - queryParenBase_); }
-  bool isFuncCallCaseArg(std::size_t caseIdx) const {
-    if (caseIdx >= 2 && fmt_tokens::isOpenParen(tokens_[caseIdx - 1]->text) &&
-        fmt_tokens::isFuncCallOpenParenBefore(tokens_[caseIdx - 2]->text,
-                                              tokens_[caseIdx - 2]->tokenKind == TokenKind::Word,
-                                              prevWordUpper(caseIdx - 1))) {
-      return true;
-    }
-    if (caseIdx >= 3 && fmt_tokens::isOpenParen(tokens_[caseIdx - 2]->text)) {
-      const std::string p = prevWordUpper(caseIdx);
-      if ((p == "DISTINCT" || p == "ALL") &&
-          fmt_tokens::isFuncCallOpenParenBefore(tokens_[caseIdx - 3]->text,
-                                                tokens_[caseIdx - 3]->tokenKind == TokenKind::Word,
-                                                prevWordUpper(caseIdx - 2))) {
-        return true;
-      }
-    }
-    return false;
-  }
   struct ActiveParenWrap {
     int parenDepth = 0;
     int indent = 0;
