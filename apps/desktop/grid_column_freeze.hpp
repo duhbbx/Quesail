@@ -7,8 +7,10 @@
 #include <QStringList>
 #include <QVector>
 
+class QAbstractItemModel;
 class QMenu;
 class QTableView;
+class QWidget;
 
 namespace quesail::ui {
 
@@ -34,7 +36,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
-    void connectModelSignals(class QAbstractItemModel *model);
+    void connectModelSignals(QAbstractItemModel *model);
     void updateFrozenGeometry();
     void applyOverlayTheme();
     void reorderPinnedColumnsToFront();
@@ -44,8 +46,8 @@ private:
 
     QPointer<QTableView> grid_;
     QPointer<QTableView> frozenView_;
-    QPointer<class QWidget> divider_;
-    QPointer<class QAbstractItemModel> connectedModel_;
+    QPointer<QWidget> divider_;
+    QPointer<QAbstractItemModel> connectedModel_;
     QVector<int> pinnedColumns_;
     bool syncingWidth_ = false;
     bool syncingScroll_ = false;

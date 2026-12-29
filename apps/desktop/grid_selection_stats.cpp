@@ -82,7 +82,7 @@ private:
         const auto stats = quesail::computeSelectionSummary(values, maxCells_);
         ContextMenu menu(label_);
         const auto addCopy = [&menu, this](const QString &caption, const QString &payload) {
-            addIconAction(menu, QuickActionIcon::Copy, caption, label_, [payload] {
+            addIconAction(menu, QuickActionIcon::Copy, caption, label_.data(), [payload] {
                 if (auto *cb = QGuiApplication::clipboard())
                     cb->setText(payload);
             });

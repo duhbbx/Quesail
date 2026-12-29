@@ -893,10 +893,7 @@ jobs:
               dnf -y "${repo_args[@]}" --setopt=install_weak_deps=False install ccache gcc-c++ cmake ninja-build python3 pkgconf-pkg-config ca-certificates qt6-qtbase-devel qt6-qt5compat-devel qt6-qtwebsockets-devel sqlite-devel openssl-devel libpq-devel mariadb-connector-c-devel hiredis-devel libssh2-devel unixODBC-devel rpm-build file tar gzip dejavu-sans-mono-fonts
             elif [[ "$EDITION" == glibc231 ]]; then
               export DEBIAN_FRONTEND=noninteractive
-              cat >/etc/apt/sources.list <<'EOF'
-              deb http://archive.debian.org/debian bullseye main
-              deb http://archive.debian.org/debian-security bullseye-security main
-              EOF
+              printf "%s\n" "deb http://archive.debian.org/debian bullseye main" "deb http://archive.debian.org/debian-security bullseye-security main" >/etc/apt/sources.list
               rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
               apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=2 -o Acquire::http::Timeout=20 update
               apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=2 -o Acquire::http::Timeout=20 install -y --no-install-recommends ccache build-essential ninja-build python3 pkg-config ca-certificates curl unzip qtbase5-dev qtbase5-dev-tools libqt5svg5-dev libqt5svg5 qt5-image-formats-plugins qttranslations5-l10n libssl-dev libpq-dev default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev dpkg-dev file
