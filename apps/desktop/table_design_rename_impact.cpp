@@ -1,18 +1,30 @@
 #include "table_design_rename_impact.hpp"
 
+#include "components.hpp"
 #include "message_dialog.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/repo_lineage_coordinator.hpp"
 #include "quesail/sql/compiler/refactoring_migration.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
+#include "quesail/ui_theme.hpp"
 #include "quesail/workspace_index_store.hpp"
 #include "sql_refactoring_preview_dialog.hpp"
 #include <QFile>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHash>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QMessageBox>
+#include <QPalette>
+#include <QRegularExpression>
 #include <QSet>
 #include <QStandardPaths>
+#include <QTreeWidgetItem>
 #include <QUrl>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <map>
 
@@ -88,6 +100,238 @@ std::string externalImpactObjectKind(quesail::ColumnChangeImpactKind kind) {
   case K::ForeignKey: return "foreign_key";
   default: return "table";
   }
+}
+
+struct LineageColumnChangeItem {
+  QString oldName;
+  QString newName;
+  quesail::sql::compiler::ColumnSchemaChangeKind kind =
+      quesail::sql::compiler::ColumnSchemaChangeKind::Rename;
+};
+
+bool isLikelyNarrowedColumnType(const QString &beforeType, const QString &afterType) {
+  const QString bNorm = beforeType.trimmed().toUpper();
+  const QString aNorm = afterType.trimmed().toUpper();
+  if (bNorm.isEmpty() || aNorm.isEmpty() || bNorm == aNorm)
+    return false;
+  const QRegularExpression re(QStringLiteral("^([A-Z0-9_ ]+)\\s*(?:\\(\\s*(\\d+)(?:\\s*,\\s*(\\d+))?\\s*\\))?"));
+  const auto mb = re.match(bNorm);
+  const auto ma = re.match(aNorm);
+  if (!mb.hasMatch() || !ma.hasMatch())
+    return false;
+  const QString bBase = mb.captured(1).trimmed();
+  const QString aBase = ma.captured(1).trimmed();
+  if (bBase == aBase && !mb.captured(2).isEmpty() && !ma.captured(2).isEmpty()) {
+    const int bLen = mb.captured(2).toInt();
+    const int aLen = ma.captured(2).toInt();
+    if (aLen < bLen)
+      return true;
+    if (!mb.captured(3).isEmpty() && !ma.captured(3).isEmpty() &&
+        ma.captured(3).toInt() < mb.captured(3).toInt()) {
+      return true;
+    }
+    return false;
+  }
+  if ((bBase == QLatin1String("BIGINT") && (aBase == QLatin1String("INT") || aBase == QLatin1String("INTEGER") || aBase == QLatin1String("SMALLINT"))) ||
+      ((bBase == QLatin1String("INT") || bBase == QLatin1String("INTEGER")) && aBase == QLatin1String("SMALLINT")) ||
+      (bBase == QLatin1String("TEXT") && aBase.startsWith(QLatin1String("VARCHAR"))) ||
+      (bBase == QLatin1String("DOUBLE") && aBase == QLatin1String("FLOAT"))) {
+    return true;
+  }
+  return false;
+}
+
+QVector<LineageColumnChangeItem> detectLineageColumnChanges(
+    const TableDesignCrossObjectInput &input) {
+  using CK = quesail::sql::compiler::ColumnSchemaChangeKind;
+  QVector<LineageColumnChangeItem> out;
+  const auto changes = quesail::detectTableColumnChanges(
+      input.profile.driver, input.before, input.after);
+  for (int i = 0; i < int(changes.size()); ++i) {
+    const auto &c = changes.at(i);
+    LineageColumnChangeItem item;
+    item.oldName = c.oldName;
+    item.newName = c.newName;
+    item.kind = c.dropped ? CK::Drop : CK::Rename;
+    out.append(item);
+  }
+  QHash<QString, QString> beforeTypes;
+  for (int i = 0; i < int(input.before.columns.size()); ++i) {
+    const auto &col = input.before.columns.at(i);
+    beforeTypes.insert(col.name.trimmed().toLower(), col.type);
+  }
+  for (int i = 0; i < int(input.after.columns.size()); ++i) {
+    const auto &col = input.after.columns.at(i);
+    const QString lookupKey = (!col.originalName.isEmpty() ? col.originalName : col.name).trimmed().toLower();
+    if (!beforeTypes.contains(lookupKey))
+      continue;
+    if (isLikelyNarrowedColumnType(beforeTypes.value(lookupKey), col.type)) {
+      bool alreadyListed = false;
+      for (int j = 0; j < int(out.size()); ++j) {
+        if (out.at(j).oldName.compare(col.originalName.isEmpty() ? col.name : col.originalName, Qt::CaseInsensitive) == 0 &&
+            out.at(j).kind != CK::NarrowTypeOrLength) {
+          alreadyListed = true;
+          break;
+        }
+      }
+      if (!alreadyListed) {
+        LineageColumnChangeItem item;
+        item.oldName = col.originalName.isEmpty() ? col.name : col.originalName;
+        item.newName = col.name;
+        item.kind = CK::NarrowTypeOrLength;
+        out.append(item);
+      }
+    }
+  }
+  return out;
+}
+
+bool hasOnDiskFileEdits(const quesail::sql::compiler::WorkspaceRenamePlan &plan) {
+  if (!plan.ok || plan.hasConflicts())
+    return false;
+  for (const auto &fe : plan.fileEdits) {
+    const QString uri = QString::fromStdString(fe.uri);
+    if (uri.startsWith(QLatin1String("file://")) || !uri.contains(QLatin1String("://")))
+      return true;
+  }
+  return false;
+}
+
+QString formatImpactPathChain(const quesail::sql::compiler::ColumnImpactPath &path) {
+  QStringList parts;
+  for (const auto &node : path.chain)
+    parts.append(QString::fromStdString(node.format()));
+  return parts.join(QStringLiteral(" \u2192 "));
+}
+
+bool showLineageImpactSummaryDialog(
+    QWidget *parent,
+    const quesail::RepoLineageCoordinator &coordinator,
+    const QVector<quesail::sql::compiler::ColumnImpactGraphReport> &reports,
+    const quesail::sql::compiler::RefactoringPlan &plan) {
+  using namespace quesail::sql::compiler;
+  quesail::ui::Dialog dlg(parent);
+  dlg.setWindowTitle(quesail::trText(QStringLiteral("跨对象血缘影响分析")));
+  dlg.resize(780, 480);
+
+  std::size_t viewCount = 0, mvCount = 0, routineCount = 0, triggerCount = 0, repoFileCount = 0;
+  QSet<QString> seenUris;
+  QVector<WorkspaceRenamePlan> applicableRenames;
+  for (int i = 0; i < int(reports.size()); ++i) {
+    const auto &r = reports.at(i);
+    viewCount = std::max(viewCount, r.viewCount);
+    mvCount = std::max(mvCount, r.materializedViewCount);
+    routineCount = std::max(routineCount, r.routineCount);
+    triggerCount = std::max(triggerCount, r.triggerCount);
+    repoFileCount = std::max(repoFileCount, r.repoSqlFileCount + r.mapperXmlFileCount + r.migrationFileCount);
+    for (const auto &u : r.affectedUris)
+      seenUris.insert(QString::fromStdString(u));
+    if (hasOnDiskFileEdits(r.renamePlan))
+      applicableRenames.append(r.renamePlan);
+  }
+  (void)seenUris;
+
+  auto *layout = new QVBoxLayout(&dlg);
+  auto *strip = new QFrame(&dlg);
+  strip->setFrameShape(QFrame::StyledPanel);
+  strip->setAutoFillBackground(true);
+  const auto &colors = quesail::activeThemeSpec().colors;
+  QPalette stripPal = strip->palette();
+  stripPal.setColor(QPalette::Window, QColor(colors.bgSubtle));
+  stripPal.setColor(QPalette::WindowText, QColor(colors.textPrimary));
+  strip->setPalette(stripPal);
+  auto *stripLayout = new QHBoxLayout(strip);
+  auto *summaryLabel = new QLabel(
+      quesail::trText(QStringLiteral("血缘影响：影响 %1 个视图 · %2 个物化视图 · %3 个存储过程 · %4 个触发器 · %5 个仓库 SQL/XML 文件"))
+          .arg(QString::number(viewCount),
+               QString::number(mvCount),
+               QString::number(routineCount),
+               QString::number(triggerCount),
+               QString::number(repoFileCount)),
+      strip);
+  summaryLabel->setWordWrap(true);
+  QPalette labelPal = summaryLabel->palette();
+  labelPal.setColor(QPalette::WindowText, QColor(colors.textPrimary));
+  summaryLabel->setPalette(labelPal);
+  stripLayout->addWidget(summaryLabel);
+  layout->addWidget(strip);
+
+  auto *tree = new quesail::ui::ObjectTree(&dlg);
+  tree->setColumnCount(3);
+  tree->setHeaderLabels(QStringList{
+      quesail::trText(QStringLiteral("血缘链路")),
+      quesail::trText(QStringLiteral("来源对象")),
+      quesail::trText(QStringLiteral("代码片段"))});
+  tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+  tree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+  tree->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+  for (int i = 0; i < int(reports.size()); ++i) {
+    const auto &r = reports.at(i);
+    for (const auto &p : r.impactPaths) {
+      auto *item = new QTreeWidgetItem(tree);
+      item->setText(0, formatImpactPathChain(p));
+      item->setText(1, QString::fromStdString(p.uri));
+      item->setText(2, QString::fromStdString(p.snippet));
+    }
+  }
+  layout->addWidget(tree, 1);
+
+  auto *btnRow = new QHBoxLayout();
+  btnRow->addStretch(1);
+
+  bool appliedSafeRename = false;
+  if (!applicableRenames.isEmpty()) {
+    auto *applyBtn = new quesail::ui::PushButton(
+        quesail::trText(QStringLiteral("应用跨文件安全重命名")), &dlg);
+    QObject::connect(applyBtn, &quesail::ui::PushButton::clicked, &dlg, [&]() {
+      const auto answer = quesail::ui::MessageDialog::question(
+          &dlg,
+          quesail::trText(QStringLiteral("应用跨文件安全重命名")),
+          quesail::trText(QStringLiteral("即将按精确字节偏移更新磁盘上的 SQL 与 MyBatis XML 文件，是否继续？")));
+      if (answer != QMessageBox::Yes)
+        return;
+      QStringList allModified;
+      QString errMsg;
+      for (int i = 0; i < int(applicableRenames.size()); ++i) {
+        QStringList modified;
+        if (!coordinator.applyCrossFileRename(applicableRenames.at(i), false, &modified, &errMsg)) {
+          quesail::ui::MessageDialog::warning(
+              &dlg,
+              quesail::trText(QStringLiteral("跨文件重命名失败")),
+              errMsg);
+          return;
+        }
+        allModified.append(modified);
+      }
+      appliedSafeRename = true;
+      quesail::ui::MessageDialog::information(
+          &dlg,
+          quesail::trText(QStringLiteral("跨文件重命名完成")),
+          quesail::trText(QStringLiteral("已安全更新 %1 个文件。")).arg(QString::number(int(allModified.size()))));
+      applyBtn->setEnabled(false);
+    });
+    btnRow->addWidget(applyBtn);
+  }
+
+  bool openedDetails = false;
+  if (hasTableDesignCrossObjectImpact(plan)) {
+    auto *detailsBtn = new quesail::ui::PushButton(
+        quesail::trText(QStringLiteral("查看迁移与重构详情")), &dlg);
+    QObject::connect(detailsBtn, &quesail::ui::PushButton::clicked, &dlg, [&]() {
+      SqlRefactoringPreviewDialog previewDlg(plan, &dlg);
+      if (previewDlg.exec() == QDialog::Accepted)
+        openedDetails = true;
+    });
+    btnRow->addWidget(detailsBtn);
+  }
+
+  auto *closeBtn = new quesail::ui::PushButton(quesail::trText(QStringLiteral("关闭")), &dlg);
+  QObject::connect(closeBtn, &quesail::ui::PushButton::clicked, &dlg, &QDialog::accept);
+  btnRow->addWidget(closeBtn);
+  layout->addLayout(btnRow);
+
+  dlg.exec();
+  return appliedSafeRename || openedDetails;
 }
 
 } // namespace
@@ -336,20 +580,54 @@ bool previewTableDesignCrossObjectImpact(
     QWidget *parent,
     const TableDesignCrossObjectInput &input,
     bool showEmptyNotice) {
-  const auto changes = quesail::detectTableColumnChanges(
-      input.profile.driver, input.before, input.after);
-  if (changes.isEmpty()) {
+  const auto lineageChanges = detectLineageColumnChanges(input);
+  if (lineageChanges.isEmpty()) {
     if (showEmptyNotice) {
       quesail::ui::MessageDialog::information(
           parent,
           quesail::trText(QStringLiteral("跨对象影响预览")),
-          quesail::trText(QStringLiteral("当前未检测到字段重命名或删除变更。")));
+          quesail::trText(QStringLiteral("当前未检测到字段重命名、删除或收窄变更。")));
     }
     return false;
   }
 
   const auto plan = buildTableDesignCrossObjectPlan(input);
-  if (!hasTableDesignCrossObjectImpact(plan)) {
+  QVector<quesail::sql::compiler::ColumnImpactGraphReport> lineageReports;
+  quesail::RepoLineageCoordinator coordinator;
+  bool hasLineageHits = false;
+
+  if (!input.gitRepoRoot.trimmed().isEmpty() || input.metadata) {
+    if (!input.lineageCachePath.trimmed().isEmpty()) {
+      coordinator.loadCacheIfPresent(input.lineageCachePath);
+    } else {
+      const QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+      if (!cacheDir.isEmpty()) {
+        const QString scopeKey = input.profile.id + QLatin1Char('|') + input.gitRepoRoot;
+        coordinator.loadCacheIfPresent(quesail::RepoLineageCoordinator::defaultCachePath(cacheDir, scopeKey));
+      }
+    }
+    if (input.metadata)
+      coordinator.indexMetadataSnapshot(input.metadata, input.profile.driver);
+    if (!input.gitRepoRoot.trimmed().isEmpty())
+      coordinator.indexGitRepository(input.gitRepoRoot, input.profile.driver);
+    coordinator.saveCacheIfConfigured();
+
+    const QString effectiveSchema = !input.before.node.schema.isEmpty()
+                                        ? input.before.node.schema
+                                        : (input.metadata ? input.metadata->schema : QString{});
+    const QString tableName = input.before.node.object;
+    for (int i = 0; i < int(lineageChanges.size()); ++i) {
+      const auto &chg = lineageChanges.at(i);
+      const auto rep = coordinator.analyzeColumnChange(
+          effectiveSchema, tableName, chg.oldName, chg.kind, chg.newName);
+      if (!rep.affectedUris.empty() || !rep.impactPaths.empty() || hasOnDiskFileEdits(rep.renamePlan)) {
+        hasLineageHits = true;
+        lineageReports.append(rep);
+      }
+    }
+  }
+
+  if (!hasLineageHits && !hasTableDesignCrossObjectImpact(plan)) {
     if (showEmptyNotice) {
       quesail::ui::MessageDialog::information(
           parent,
@@ -358,6 +636,9 @@ bool previewTableDesignCrossObjectImpact(
     }
     return false;
   }
+
+  if (hasLineageHits)
+    return showLineageImpactSummaryDialog(parent, coordinator, lineageReports, plan);
 
   SqlRefactoringPreviewDialog dlg(plan, parent);
   return dlg.exec() == QDialog::Accepted;

@@ -33,6 +33,7 @@ struct ExpectedExprType {
   ExprId exprId = 0;
   SqlType expectedType;
   std::string reason;
+  QueryId queryId = 0;
 };
 
 /**
@@ -44,11 +45,15 @@ FlowNullabilityResult analyzeFlowNullability(const ModelProgram &program,
                                              std::size_t queryIndex = 0);
 
 /**
- * Top-down bidirectional expected-type inference over comparisons, CASE arms,
- * and FunctionSignatureRegistry calls for parameters and NULL placeholders.
+ * Top-down bidirectional expected-type inference over INSERT VALUES, UPDATE
+ * assignments, set-operation branches, COALESCE/IFNULL/NVL siblings,
+ * comparisons, CASE arms, and FunctionSignatureRegistry calls.
+ * When includeNonPlaceholders is false (default), only parameters and NULL
+ * placeholders are emitted.
  */
 std::vector<ExpectedExprType> inferBidirectionalExpectedTypes(
     const ModelProgram &program,
-    std::size_t queryIndex = 0);
+    std::size_t queryIndex = 0,
+    bool includeNonPlaceholders = false);
 
 } // namespace quesail::sql::compiler

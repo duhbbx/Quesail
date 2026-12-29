@@ -442,6 +442,7 @@ set(quesail_core_sources
     src/core/fk_navigation.cpp
     src/core/file_open_routing.cpp
     src/core/git_workspace.cpp
+    src/core/repo_lineage_coordinator.cpp
     src/core/grid_analytics.cpp
     src/core/cell_smart_decode.cpp
     src/core/data_staging_sql.cpp

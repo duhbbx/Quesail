@@ -1,4 +1,7 @@
 {
+  "locale": "es_ES",
+  "module": "table_design",
+  "version": 1,
   "entries": {
     "\n%1 项差异。左侧为模型，右侧为目标；本次只读取结构，未执行 DDL。": "\n%1 diferencia(s). El modelo está a la izquierda y el destino a la derecha; solo se leyó el esquema y no se ejecutó ningún DDL.",
     "\n--- DNS 查询 ---\n%1%2": "\n--- Consulta DNS ---\n%1%2",
@@ -624,6 +627,7 @@
     "单批最多处理 128 个对象": "Hasta 128 objetos por lote",
     "单次上传限制为 64 MiB": "El límite por carga es de 64 MiB",
     "单表": "Tabla única",
+    "即将按精确字节偏移更新磁盘上的 SQL 与 MyBatis XML 文件，是否继续？": "Los archivos SQL y XML de MyBatis en disco se actualizarán en desplazamientos de bytes exactos. ¿Continuar?",
     "压缩包内文件": "Archivo comprimido",
     "压缩后": "Comprimido",
     "压缩率": "Ratio",
@@ -1017,6 +1021,7 @@
     "已存在同名方案，是否覆盖？": "Ya existe un perfil con el mismo nombre. ¿Desea sobrescribirlo?",
     "已存在同名配置，是否覆盖？": "Ya existe una configuración con el mismo nombre. ¿Desea sobrescribirla?",
     "已存在（仅新增策略）": "Ya existe (solo añadir)",
+    "已安全更新 %1 个文件。": "Se actualizaron de forma segura %1 archivo(s).",
     "已安装 %1 个（已启用 %2 个）": "%1 instalado(s) (%2 habilitado(s))",
     "已安装 0 个": "0 instalados",
     "已安装包": "Paquete instalado",
@@ -1136,6 +1141,7 @@
     "序列类型": "Tipo de secuencia",
     "应用 ACL": "Aplicar ACL",
     "应用变更": "Aplicar cambios",
+    "应用跨文件安全重命名": "Aplicar renombrado seguro entre archivos",
     "延迟刷新": "Actualización diferida",
     "延迟刷新由手动操作更新快照。立即刷新由 Db2 在写入源表时维护。": "La actualización diferida actualiza la instantánea mediante operaciones manuales. La actualización inmediata la mantiene Db2 al escribir en las tablas de origen.",
     "延迟（DEFERRED）": "Diferido (DEFERRED)",
@@ -1170,6 +1176,7 @@
     "当前有 %1 个未保存标签页、%2 个运行中任务；重启更新前会自动保存查询现场。": "%1 pestaña(s) sin guardar y %2 tarea(s) activa(s). La sesión se guardará automáticamente antes de reiniciar.",
     "当前有数据库操作正在进行，请稍后重试。": "Hay una operación de base de datos en curso; inténtelo de nuevo más tarde.",
     "当前服务不支持或无权读取版本控制": "Versionado no compatible o sin permiso",
+    "当前未检测到字段重命名、删除或收窄变更。": "No se detectaron cambios de renombrado, eliminación ni reducción de columnas.",
     "当前未检测到字段重命名或删除变更。": "No se detectaron cambios de renombre o eliminación de columnas.",
     "当前激活": "Activo",
     "当前版本": "Versión actual",
@@ -1600,6 +1607,7 @@
     "查看日志": "Ver registro",
     "查看服务器上已保存的视图数据": "Ver los datos de vista guardados en el servidor",
     "查看消息": "Ver mensajes",
+    "查看迁移与重构详情": "Ver detalles de migración y refactorización",
     "查询 Agent 作业失败：%1": "Error al consultar trabajos de Agent: %1",
     "查询 Always On 状态失败：%1": "Error al consultar el estado de Always On: %1",
     "查询 Kubernetes 资源失败": "Error al consultar los recursos de Kubernetes",
@@ -2130,6 +2138,8 @@
     "获取 Pod 日志失败": "Error al obtener los registros del Pod",
     "获取下一个值": "Obtener siguiente valor",
     "获取当前值": "Obtener valor actual",
+    "血缘影响：影响 %1 个视图 · %2 个物化视图 · %3 个存储过程 · %4 个触发器 · %5 个仓库 SQL/XML 文件": "Impacto de linaje: %1 vista(s) · %2 vista(s) materializada(s) · %3 rutina(s) · %4 disparador(es) · %5 archivo(s) SQL/XML del repositorio",
+    "血缘链路": "Cadena de linaje",
     "行 %1 · 执行 %2 次 · 总耗时 %3 ms · 占比 %4%": "Línea %1 · %2 ejec. · %3 ms · %4%",
     "行号:字节列，以本次执行的 SQL 为起点\n": "Línea:columna de bytes, comenzando desde el SQL ejecutado actualmente\n",
     "行号:字节列，以本次执行的 SQL 为起点\n%1": "Línea:columna de byte, tomando como punto de partida el SQL ejecutado en esta ejecución\n%1",
@@ -2313,6 +2323,9 @@
     "跨域规则 CORS": "Reglas CORS",
     "跨对象影响": "Impacto entre objetos",
     "跨对象影响预览": "Vista previa de impacto entre objetos",
+    "跨对象血缘影响分析": "Análisis de impacto de linaje entre objetos",
+    "跨文件重命名失败": "Falló el renombrado entre archivos",
+    "跨文件重命名完成": "Renombrado entre archivos completado",
     "跨桶或跨云迁移": "Entre buckets / nubes",
     "跨表外键": "Clave externa de otra tabla",
     "路径 Diff 对比（基线 vs 目标快照）": "Comparación Diff de rutas (base vs destino)",
@@ -2544,8 +2557,5 @@
     "，事务已回滚": ", transacción revertida",
     "，请刷新核对服务器结果": ", actualice para comprobar el resultado del servidor",
     "；此数据库的 DDL 会自动提交": "; las sentencias DDL se confirman automáticamente en esta base de datos"
-  },
-  "locale": "es_ES",
-  "module": "table_design",
-  "version": 1
+  }
 }

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "lint_internal.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/compiler/refinement_type_analysis.hpp"
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -649,6 +650,27 @@ void collectSemanticTrapDiagnostics(
     checkMariaDbBestPractices(code, out);
   if (compiler::syntaxDialectTraits(compiler::DialectProfile{dialect, compilation.options.extension}).isCassandra)
     checkCqlAdvisories(compilation, code, out);
+
+  if (compilation.ok()) {
+    const auto refined = compiler::analyzeRefinementTypes(compilation.model, nullptr, source);
+    for (const auto &issue : refined.issues) {
+      Diagnostic d;
+      d.code = DiagnosticCode::InvalidQueryShape;
+      d.range = issue.range;
+      d.severity = issue.severity;
+      d.ruleId = issue.ruleId;
+      d.message = issue.message;
+      if (issue.suggestedFix) {
+        QuickFix qf;
+        qf.id = issue.ruleId;
+        qf.title = issue.fixTitle.empty() ? issue.ruleId : issue.fixTitle;
+        qf.isPreferred = (issue.severity == DiagnosticSeverity::Warning);
+        qf.edits.push_back(*issue.suggestedFix);
+        d.quickFixes.push_back(std::move(qf));
+      }
+      out.push_back(std::move(d));
+    }
+  }
 }
 
 } // namespace quesail::sql::optimizer

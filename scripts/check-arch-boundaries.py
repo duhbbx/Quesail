@@ -161,7 +161,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "completion_contributors.cpp",
         "completion_builtin_contributors.cpp",
         "outline.cpp", "outline_procedural.cpp", "signature_help.cpp", "symbol_info.cpp", "symbol_info_routine.cpp", "symbol_info_rename.cpp", "symbol_graph.cpp",
-        "quick_fix.cpp", "workspace_index.cpp", "workspace_index_parallel.cpp", "refactoring_migration.cpp",
+        "quick_fix.cpp", "workspace_index.cpp", "workspace_index_parallel.cpp", "persistent_lineage_index.cpp", "refactoring_migration.cpp",
         "refactoring_engine.cpp", "refactoring_query_transforms.cpp", "format_style.cpp",
         "format_style_config.cpp",
         "cst_formatter_tokens.cpp", "cst_formatter_doc.cpp", "cst_formatter_tree.cpp", "cst_formatter.cpp", "cst_formatter_postprocess.cpp", "cst_formatter_recovery.cpp", "cst_formatter_layout.cpp",
@@ -174,7 +174,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "completion_dialect_tables.hpp", "completion_provider.hpp",
         "scope_resolver.hpp", "scope_resolver_cst_recovery.hpp", "outline.hpp", "outline_internal.hpp",
         "signature_help.hpp", "symbol_info.hpp", "symbol_info_internal.hpp", "symbol_graph.hpp",
-        "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
+        "quick_fix.hpp", "workspace_index.hpp", "persistent_lineage_index.hpp", "refactoring_engine.hpp",
         "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
         "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp", "cst_formatter_doc.hpp", "cst_formatter_tree.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
     }
@@ -202,7 +202,7 @@ def sql_sublayer(rel_path: str) -> str | None:
             return "sql_ir"
         return "sql_optimizer_or_lint"
     sema_prefixes = (
-        "model", "semantic", "grouping", "type_inference", "conversion",
+        "model", "semantic", "grouping", "type_inference", "conversion", "refinement_type",
         "schema_migration_pipeline", "printer", "dump", "routine",
         "script_context", "incremental", "sqlserver_dynamic", "sqlserver_control_flow",
         "compile_driver", "embedded_sql_literal_check", "sema_dialect_checks",
@@ -439,7 +439,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     "completion.hpp", "completion_dialect_tables.hpp",
                     "scope_resolver.hpp", "scope_resolver_cst_recovery.hpp", "outline.hpp", "outline_internal.hpp",
                     "signature_help.hpp", "symbol_info.hpp", "symbol_info_internal.hpp", "symbol_graph.hpp",
-                    "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
+                    "quick_fix.hpp", "workspace_index.hpp", "persistent_lineage_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
         "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp", "cst_formatter_doc.hpp", "cst_formatter_tree.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
                 }
@@ -467,7 +467,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                     "procedural_flow.hpp",
                     "completion.hpp", "scope_resolver.hpp", "outline.hpp",
                     "signature_help.hpp", "symbol_info.hpp", "symbol_info_internal.hpp", "symbol_graph.hpp",
-                    "quick_fix.hpp", "workspace_index.hpp", "refactoring_engine.hpp",
+                    "quick_fix.hpp", "workspace_index.hpp", "persistent_lineage_index.hpp", "refactoring_engine.hpp",
                     "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
         "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp", "cst_formatter_doc.hpp", "cst_formatter_tree.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
                 }

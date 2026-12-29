@@ -1,4 +1,7 @@
 {
+  "locale": "en_US",
+  "module": "table_design",
+  "version": 1,
   "entries": {
     "\n%1 项差异。左侧为模型，右侧为目标；本次只读取结构，未执行 DDL。": "\n%1 difference(s). Model is on the left, target is on the right; only schema was read and no DDL was executed.",
     "\n--- DNS 查询 ---\n%1%2": "\n--- DNS Lookup ---\n%1%2",
@@ -624,6 +627,7 @@
     "单批最多处理 128 个对象": "Up to 128 objects per batch",
     "单次上传限制为 64 MiB": "Single upload limit is 64 MiB",
     "单表": "Single Table",
+    "即将按精确字节偏移更新磁盘上的 SQL 与 MyBatis XML 文件，是否继续？": "SQL and MyBatis XML files on disk will be updated at exact byte offsets. Continue?",
     "压缩包内文件": "Archive Entry",
     "压缩后": "Compressed",
     "压缩率": "Ratio",
@@ -1017,6 +1021,7 @@
     "已存在同名方案，是否覆盖？": "A profile with the same name already exists. Overwrite?",
     "已存在同名配置，是否覆盖？": "A configuration with the same name already exists. Overwrite?",
     "已存在（仅新增策略）": "Already exists (add-only)",
+    "已安全更新 %1 个文件。": "Safely updated %1 file(s).",
     "已安装 %1 个（已启用 %2 个）": "%1 installed (%2 enabled)",
     "已安装 0 个": "0 installed",
     "已安装包": "Installed Package",
@@ -1136,6 +1141,7 @@
     "序列类型": "Sequence Type",
     "应用 ACL": "Apply ACL",
     "应用变更": "Apply Changes",
+    "应用跨文件安全重命名": "Apply Safe Cross-File Rename",
     "延迟刷新": "Deferred Refresh",
     "延迟刷新由手动操作更新快照。立即刷新由 Db2 在写入源表时维护。": "Deferred refresh updates the snapshot via manual operations. Immediate refresh is maintained by Db2 when writing to source tables.",
     "延迟（DEFERRED）": "Deferred (DEFERRED)",
@@ -1170,6 +1176,7 @@
     "当前有 %1 个未保存标签页、%2 个运行中任务；重启更新前会自动保存查询现场。": "%1 unsaved tab(s) and %2 active task(s). Your query session will be saved automatically before restarting.",
     "当前有数据库操作正在进行，请稍后重试。": "A database operation is currently in progress. Please try again later.",
     "当前服务不支持或无权读取版本控制": "Versioning is unsupported or access is denied",
+    "当前未检测到字段重命名、删除或收窄变更。": "No column rename, drop, or narrowing changes detected.",
     "当前未检测到字段重命名或删除变更。": "No column rename or drop changes detected.",
     "当前激活": "Active",
     "当前版本": "Current Version",
@@ -1600,6 +1607,7 @@
     "查看日志": "View Log",
     "查看服务器上已保存的视图数据": "View saved view data on the server",
     "查看消息": "View Messages",
+    "查看迁移与重构详情": "View Migration and Refactoring Details",
     "查询 Agent 作业失败：%1": "Failed to query Agent jobs: %1",
     "查询 Always On 状态失败：%1": "Failed to query Always On status: %1",
     "查询 Kubernetes 资源失败": "Failed to query Kubernetes resources",
@@ -2130,6 +2138,8 @@
     "获取 Pod 日志失败": "Failed to fetch Pod logs",
     "获取下一个值": "Get Next Value",
     "获取当前值": "Get Current Value",
+    "血缘影响：影响 %1 个视图 · %2 个物化视图 · %3 个存储过程 · %4 个触发器 · %5 个仓库 SQL/XML 文件": "Lineage impact: %1 view(s) · %2 materialized view(s) · %3 routine(s) · %4 trigger(s) · %5 repo SQL/XML file(s)",
+    "血缘链路": "Lineage Chain",
     "行 %1 · 执行 %2 次 · 总耗时 %3 ms · 占比 %4%": "Line %1 · %2 exec(s) · %3 ms · %4%",
     "行号:字节列，以本次执行的 SQL 为起点\n": "Line:byte column, starting from the currently executed SQL\n",
     "行号:字节列，以本次执行的 SQL 为起点\n%1": "Line:byte-column relative to the executed SQL\n%1",
@@ -2313,6 +2323,9 @@
     "跨域规则 CORS": "CORS Rules",
     "跨对象影响": "Cross-Object Impact",
     "跨对象影响预览": "Cross-Object Impact Preview",
+    "跨对象血缘影响分析": "Cross-Object Lineage Impact Analysis",
+    "跨文件重命名失败": "Cross-File Rename Failed",
+    "跨文件重命名完成": "Cross-File Rename Complete",
     "跨桶或跨云迁移": "Cross-Bucket / Cross-Cloud",
     "跨表外键": "External Foreign Key",
     "路径 Diff 对比（基线 vs 目标快照）": "Path Diff Comparison (Baseline vs Target Snapshot)",
@@ -2544,8 +2557,5 @@
     "，事务已回滚": ", transaction rolled back",
     "，请刷新核对服务器结果": ", please refresh to verify the server result",
     "；此数据库的 DDL 会自动提交": "; DDL statements auto-commit in this database"
-  },
-  "locale": "en_US",
-  "module": "table_design",
-  "version": 1
+  }
 }

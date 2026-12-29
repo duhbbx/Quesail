@@ -8,6 +8,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_kind.hpp"
+#include "quesail/sql/compiler/persistent_lineage_index.hpp"
 #include "quesail/sql/optimizer/dag_extractor.hpp"
 #include "quesail/sql/optimizer/egglog_lattice.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
@@ -831,13 +832,235 @@ int runMigrationPreflightCommand(const QStringList &rawArgs, QByteArray *out, QB
     return (parser.isSet(QStringLiteral("fail-on-blockers")) && blockers > 0) ? 2 : 0;
 }
 
+int runImpactCommand(const QStringList &rawArgs, QByteArray *out, QByteArray *err) {
+    QCommandLineParser parser;
+    parser.addOption({QStringLiteral("table"), QStringLiteral("Target table name."), QStringLiteral("name")});
+    parser.addOption({QStringLiteral("column"), QStringLiteral("Target column name."), QStringLiteral("name")});
+    parser.addOption({QStringLiteral("schema"), QStringLiteral("Optional schema name."), QStringLiteral("name")});
+    parser.addOption({QStringLiteral("change"), QStringLiteral("Change kind: rename, drop, or narrow."), QStringLiteral("kind"), QStringLiteral("drop")});
+    parser.addOption({QStringLiteral("new-column"), QStringLiteral("Proposed new column name for rename."), QStringLiteral("name")});
+    parser.addOption({QStringLiteral("path"), QStringLiteral("Repository directory to scan."), QStringLiteral("dir")});
+    parser.addOption({QStringLiteral("dialect"), QStringLiteral("Default SQL dialect."), QStringLiteral("name"), QStringLiteral("postgresql")});
+    parser.addOption({QStringLiteral("format"), QStringLiteral("Output format: text, json, or markdown."), QStringLiteral("format"), QStringLiteral("text")});
+    parser.addOption({QStringLiteral("cache"), QStringLiteral("Optional lineage snapshot cache file."), QStringLiteral("file")});
+    parser.addOption({QStringLiteral("apply"), QStringLiteral("Apply safe cross-file rename edits to disk.")});
+    parser.addPositionalArgument(QStringLiteral("command"), QStringLiteral("impact"));
+
+    if (!parser.parse(rawArgs))
+        return emitError(QStringLiteral("INVALID_ARGS"), parser.errorText(), err);
+
+    const QString table = parser.value(QStringLiteral("table")).trimmed();
+    const QString column = parser.value(QStringLiteral("column")).trimmed();
+    const QString schema = parser.value(QStringLiteral("schema")).trimmed();
+    const QString newCol = parser.value(QStringLiteral("new-column")).trimmed();
+    const QString rootPath = parser.value(QStringLiteral("path")).trimmed();
+    const QString cachePath = parser.value(QStringLiteral("cache")).trimmed();
+    const bool applyEdits = parser.isSet(QStringLiteral("apply"));
+
+    if (table.isEmpty() || column.isEmpty() || rootPath.isEmpty())
+        return emitError(QStringLiteral("MISSING_INPUT"), QStringLiteral("Provide --table, --column, and --path."), err);
+
+    const QFileInfo dirInfo(rootPath);
+    if (!dirInfo.exists() || !dirInfo.isDir())
+        return emitError(QStringLiteral("NOT_FOUND"), QStringLiteral("Directory does not exist: %1").arg(rootPath), err);
+
+    const auto changeOpt = sc::parseColumnSchemaChangeKind(parser.value(QStringLiteral("change")).trimmed().toStdString());
+    if (!changeOpt.has_value())
+        return emitError(QStringLiteral("INVALID_CHANGE"), QStringLiteral("Choose rename, drop, or narrow for --change."), err);
+    const sc::ColumnSchemaChangeKind changeKind = *changeOpt;
+
+    if (changeKind == sc::ColumnSchemaChangeKind::Rename && newCol.isEmpty())
+        return emitError(QStringLiteral("MISSING_NEW_COLUMN"), QStringLiteral("Provide --new-column when --change rename is used."), err);
+
+    bool dialectOk = false;
+    const sc::Dialect dialect = parseDialectOrDefault(parser.value(QStringLiteral("dialect")), &dialectOk);
+    if (!dialectOk)
+        return emitError(QStringLiteral("INVALID_DIALECT"),
+                         QStringLiteral("Unknown SQL dialect: %1").arg(parser.value(QStringLiteral("dialect"))), err);
+
+    const QString fmt = parser.value(QStringLiteral("format")).trimmed().toLower();
+    if (fmt != QLatin1String("text") && fmt != QLatin1String("json") && fmt != QLatin1String("markdown"))
+        return emitError(QStringLiteral("INVALID_FORMAT"), QStringLiteral("Choose text, json, or markdown for --format."), err);
+
+    sc::PersistentLineageIndex index;
+    if (!cachePath.isEmpty() && QFileInfo::exists(cachePath))
+        index.loadSnapshot(cachePath.toStdString());
+
+    const sc::LineageScanStats stats = index.scanDirectoryIncremental(
+        dirInfo.absoluteFilePath().toStdString(), dialect);
+
+    if (!cachePath.isEmpty()) {
+        const QString parentDir = QFileInfo(cachePath).absolutePath();
+        if (!parentDir.isEmpty()) {
+            QDir dir;
+            dir.mkpath(parentDir);
+        }
+        index.saveSnapshot(cachePath.toStdString());
+    }
+
+    const sc::ColumnImpactGraphReport report = index.analyzeColumnImpact(
+        schema.toStdString(), table.toStdString(), column.toStdString(), changeKind, newCol.toStdString());
+
+    bool applied = false;
+    QStringList modifiedFiles;
+    QString applyError;
+    bool blockedConflict = false;
+    if (applyEdits) {
+        if (changeKind != sc::ColumnSchemaChangeKind::Rename) {
+            return emitError(QStringLiteral("APPLY_NOT_SUPPORTED"),
+                             QStringLiteral("--apply is only supported with --change rename."), err);
+        }
+        if (report.renamePlan.hasConflicts()) {
+            blockedConflict = true;
+            applyError = QStringLiteral("Rename plan has unresolved conflicts.");
+        } else if (report.renamePlan.ok) {
+            std::vector<std::string> modVec;
+            std::string errStr;
+            applied = sc::PersistentLineageIndex::applyCrossFileRenamePlan(
+                report.renamePlan, false, &modVec, &errStr);
+            for (const auto &m : modVec)
+                modifiedFiles.append(QString::fromStdString(m));
+            if (!applied)
+                applyError = QString::fromStdString(errStr);
+        }
+    }
+
+    if (fmt == QLatin1String("json")) {
+        QJsonArray pathArr;
+        for (const auto &p : report.impactPaths) {
+            QJsonArray chainArr;
+            for (const auto &n : p.chain)
+                chainArr.append(QString::fromStdString(n.format()));
+            pathArr.append(QJsonObject{
+                {QStringLiteral("uri"), QString::fromStdString(p.uri)},
+                {QStringLiteral("sourceKind"), QString::fromLatin1(sc::lineageSourceKindName(p.sourceKind))},
+                {QStringLiteral("chain"), chainArr},
+                {QStringLiteral("snippet"), QString::fromStdString(p.snippet)},
+                {QStringLiteral("beginOffset"), qint64(p.range.begin)},
+                {QStringLiteral("endOffset"), qint64(p.range.end)}
+            });
+        }
+        QJsonArray uriArr;
+        for (const auto &u : report.affectedUris)
+            uriArr.append(QString::fromStdString(u));
+        QJsonArray editArr;
+        for (const auto &fe : report.renamePlan.fileEdits) {
+            QJsonArray teArr;
+            for (const auto &te : fe.edits) {
+                teArr.append(QJsonObject{
+                    {QStringLiteral("begin"), qint64(te.range.begin)},
+                    {QStringLiteral("end"), qint64(te.range.end)},
+                    {QStringLiteral("replacement"), QString::fromStdString(te.replacement)}
+                });
+            }
+            editArr.append(QJsonObject{
+                {QStringLiteral("uri"), QString::fromStdString(fe.uri)},
+                {QStringLiteral("edits"), teArr}
+            });
+        }
+        QJsonArray conflictArr;
+        for (const auto &c : report.renamePlan.conflicts)
+            conflictArr.append(QString::fromStdString(c));
+        QJsonArray modArr;
+        for (int i = 0; i < int(modifiedFiles.size()); ++i)
+            modArr.append(modifiedFiles.at(i));
+
+        writeJson(QJsonObject{
+            {QStringLiteral("ok"), !blockedConflict && (!applyEdits || applied || !report.renamePlan.ok)},
+            {QStringLiteral("target"), QString::fromStdString(report.target.format())},
+            {QStringLiteral("change"), QString::fromLatin1(sc::columnSchemaChangeKindName(report.changeKind))},
+            {QStringLiteral("proposedNewName"), QString::fromStdString(report.proposedNewName)},
+            {QStringLiteral("scan"), QJsonObject{
+                {QStringLiteral("scannedFiles"), int(stats.scannedFiles)},
+                {QStringLiteral("updatedFiles"), int(stats.updatedFiles)},
+                {QStringLiteral("skippedUnchanged"), int(stats.skippedUnchanged)},
+                {QStringLiteral("xmlFragmentsExtracted"), int(stats.xmlFragmentsExtracted)},
+                {QStringLiteral("totalEdges"), int(stats.totalEdges)}
+            }},
+            {QStringLiteral("counts"), QJsonObject{
+                {QStringLiteral("views"), int(report.viewCount)},
+                {QStringLiteral("materializedViews"), int(report.materializedViewCount)},
+                {QStringLiteral("routines"), int(report.routineCount)},
+                {QStringLiteral("triggers"), int(report.triggerCount)},
+                {QStringLiteral("events"), int(report.eventCount)},
+                {QStringLiteral("repoSqlFiles"), int(report.repoSqlFileCount)},
+                {QStringLiteral("mapperXmlFiles"), int(report.mapperXmlFileCount)},
+                {QStringLiteral("migrationFiles"), int(report.migrationFileCount)},
+                {QStringLiteral("queryTabs"), int(report.queryTabCount)}
+            }},
+            {QStringLiteral("affectedUris"), uriArr},
+            {QStringLiteral("impactPaths"), pathArr},
+            {QStringLiteral("renameEdits"), editArr},
+            {QStringLiteral("conflicts"), conflictArr},
+            {QStringLiteral("totalReplacements"), int(report.renamePlan.totalReplacements)},
+            {QStringLiteral("applied"), applied},
+            {QStringLiteral("modifiedFiles"), modArr},
+            {QStringLiteral("applyError"), applyError}
+        }, out, stdout);
+    } else if (fmt == QLatin1String("markdown")) {
+        QStringList lines;
+        lines << QStringLiteral("# Column Impact Report: `%1`").arg(QString::fromStdString(report.target.format()));
+        lines << QString();
+        lines << QStringLiteral("- Change: `%1`").arg(QString::fromLatin1(sc::columnSchemaChangeKindName(report.changeKind)));
+        if (!newCol.isEmpty())
+            lines << QStringLiteral("- New Column: `%1`").arg(newCol);
+        lines << QStringLiteral("- Views: **%1** | Materialized Views: **%2** | Routines: **%3** | Triggers: **%4** | Events: **%5**")
+                     .arg(int(report.viewCount)).arg(int(report.materializedViewCount))
+                     .arg(int(report.routineCount)).arg(int(report.triggerCount)).arg(int(report.eventCount));
+        lines << QStringLiteral("- SQL Files: **%1** | MyBatis XML: **%2** | Migrations: **%3**")
+                     .arg(int(report.repoSqlFileCount)).arg(int(report.mapperXmlFileCount)).arg(int(report.migrationFileCount));
+        lines << QStringLiteral("- Rename Replacements: **%1** | Conflicts: **%2**")
+                     .arg(int(report.renamePlan.totalReplacements)).arg(int(report.renamePlan.conflicts.size()));
+        if (!report.impactPaths.empty()) {
+            lines << QString();
+            lines << QStringLiteral("## Impact Paths");
+            for (const auto &p : report.impactPaths) {
+                QStringList chainParts;
+                for (const auto &n : p.chain)
+                    chainParts.append(QString::fromStdString(n.format()));
+                lines << QStringLiteral("- `%1` (%2)").arg(chainParts.join(QStringLiteral(" -> ")), QString::fromStdString(p.uri));
+            }
+        }
+        writeOut((lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8(), out, stdout);
+    } else {
+        QStringList lines;
+        lines << QStringLiteral("Impact for %1 (%2)")
+                     .arg(QString::fromStdString(report.target.format()),
+                          QString::fromLatin1(sc::columnSchemaChangeKindName(report.changeKind)));
+        lines << QStringLiteral("Views: %1, Materialized Views: %2, Routines: %3, Triggers: %4, Events: %5, SQL: %6, XML: %7, Migrations: %8")
+                     .arg(int(report.viewCount)).arg(int(report.materializedViewCount))
+                     .arg(int(report.routineCount)).arg(int(report.triggerCount))
+                     .arg(int(report.eventCount)).arg(int(report.repoSqlFileCount))
+                     .arg(int(report.mapperXmlFileCount)).arg(int(report.migrationFileCount));
+        for (const auto &p : report.impactPaths) {
+            QStringList chainParts;
+            for (const auto &n : p.chain)
+                chainParts.append(QString::fromStdString(n.format()));
+            lines << QStringLiteral("  %1 [%2]").arg(chainParts.join(QStringLiteral(" -> ")), QString::fromStdString(p.uri));
+        }
+        if (applyEdits) {
+            lines << (applied
+                ? QStringLiteral("Applied rename to %1 file(s).").arg(int(modifiedFiles.size()))
+                : QStringLiteral("Rename apply skipped or failed: %1").arg(applyError));
+        }
+        writeOut((lines.join(QLatin1Char('\n')) + QLatin1Char('\n')).toUtf8(), out, stdout);
+    }
+
+    if (blockedConflict)
+        return 2;
+    if (applyEdits && report.renamePlan.ok && !applied)
+        return 1;
+    return 0;
+}
+
 } // namespace
 
 bool isCiCommand(const QString &command) {
     return command == QLatin1String("lint") ||
            command == QLatin1String("profile") ||
            command == QLatin1String("schema-diff") ||
-           command == QLatin1String("migration-preflight");
+           command == QLatin1String("migration-preflight") ||
+           command == QLatin1String("impact");
 }
 
 int runCiCommand(const QString &command,
@@ -852,6 +1075,8 @@ int runCiCommand(const QString &command,
         return runSchemaDiffCommand(rawArgs, stdoutOut, stderrOut);
     if (command == QLatin1String("migration-preflight"))
         return runMigrationPreflightCommand(rawArgs, stdoutOut, stderrOut);
+    if (command == QLatin1String("impact"))
+        return runImpactCommand(rawArgs, stdoutOut, stderrOut);
     return emitError(QStringLiteral("INVALID_COMMAND"), QStringLiteral("Unknown CI command: %1").arg(command), stderrOut);
 }
 

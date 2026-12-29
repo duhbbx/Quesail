@@ -1,4 +1,7 @@
 {
+  "locale": "de_DE",
+  "module": "table_design",
+  "version": 1,
   "entries": {
     "\n%1 项差异。左侧为模型，右侧为目标；本次只读取结构，未执行 DDL。": "\n%1 Unterschied(e). Links ist das Modell, rechts das Ziel; es wurde nur das Schema gelesen und keine DDL ausgeführt.",
     "\n--- DNS 查询 ---\n%1%2": "\n--- DNS-Abfrage ---\n%1%2",
@@ -624,6 +627,7 @@
     "单批最多处理 128 个对象": "Bis zu 128 Objekte pro Stapel",
     "单次上传限制为 64 MiB": "Limit pro Upload beträgt 64 MiB",
     "单表": "Einzeltabelle",
+    "即将按精确字节偏移更新磁盘上的 SQL 与 MyBatis XML 文件，是否继续？": "SQL- und MyBatis-XML-Dateien auf der Festplatte werden an exakten Byte-Offsets aktualisiert. Fortfahren?",
     "压缩包内文件": "Archivdatei",
     "压缩后": "Komprimiert",
     "压缩率": "Rate",
@@ -1017,6 +1021,7 @@
     "已存在同名方案，是否覆盖？": "Ein Schema mit demselben Namen existiert bereits. Überschreiben?",
     "已存在同名配置，是否覆盖？": "Eine Konfiguration mit demselben Namen existiert bereits. Überschreiben?",
     "已存在（仅新增策略）": "Bereits vorhanden (nur hinzufügen)",
+    "已安全更新 %1 个文件。": "%1 Datei(en) sicher aktualisiert.",
     "已安装 %1 个（已启用 %2 个）": "%1 installiert (%2 aktiviert)",
     "已安装 0 个": "0 installiert",
     "已安装包": "Installiertes Paket",
@@ -1136,6 +1141,7 @@
     "序列类型": "Sequenztyp",
     "应用 ACL": "ACL anwenden",
     "应用变更": "Änderungen übernehmen",
+    "应用跨文件安全重命名": "Sichere dateiübergreifende Umbenennung anwenden",
     "延迟刷新": "Verzögerte Aktualisierung",
     "延迟刷新由手动操作更新快照。立即刷新由 Db2 在写入源表时维护。": "Bei verzögerter Aktualisierung wird der Snapshot manuell aktualisiert. Die sofortige Aktualisierung wird von Db2 beim Schreiben in Quelltabellen gepflegt.",
     "延迟（DEFERRED）": "Verzögert (DEFERRED)",
@@ -1170,6 +1176,7 @@
     "当前有 %1 个未保存标签页、%2 个运行中任务；重启更新前会自动保存查询现场。": "%1 ungespeicherte(r) Tab(s) und %2 aktive Aufgabe(n). Ihre Sitzung wird vor dem Neustart automatisch gespeichert.",
     "当前有数据库操作正在进行，请稍后重试。": "Derzeit wird ein Datenbankvorgang ausgeführt. Bitte versuchen Sie es später erneut.",
     "当前服务不支持或无权读取版本控制": "Versionierung nicht unterstützt oder kein Zugriff",
+    "当前未检测到字段重命名、删除或收窄变更。": "Keine Spaltenumbenennung, -löschung oder -verkleinerung erkannt.",
     "当前未检测到字段重命名或删除变更。": "Keine Umbenennungen oder Löschungen von Spalten erkannt.",
     "当前激活": "Aktiv",
     "当前版本": "Aktuelle Version",
@@ -1600,6 +1607,7 @@
     "查看日志": "Protokoll anzeigen",
     "查看服务器上已保存的视图数据": "Gespeicherte Ansichtsdaten auf dem Server anzeigen",
     "查看消息": "Meldungen anzeigen",
+    "查看迁移与重构详情": "Migrations- und Refactoring-Details anzeigen",
     "查询 Agent 作业失败：%1": "Abfrage der Agent-Jobs fehlgeschlagen: %1",
     "查询 Always On 状态失败：%1": "Abfrage des Always On-Status fehlgeschlagen: %1",
     "查询 Kubernetes 资源失败": "Abfragen der Kubernetes-Ressourcen fehlgeschlagen",
@@ -2130,6 +2138,8 @@
     "获取 Pod 日志失败": "Abrufen der Pod-Protokolle fehlgeschlagen",
     "获取下一个值": "Nächsten Wert abrufen",
     "获取当前值": "Aktuellen Wert abrufen",
+    "血缘影响：影响 %1 个视图 · %2 个物化视图 · %3 个存储过程 · %4 个触发器 · %5 个仓库 SQL/XML 文件": "Lineage-Auswirkung: %1 View(s) · %2 Materialized View(s) · %3 Routine(n) · %4 Trigger · %5 Repo-SQL/XML-Datei(en)",
+    "血缘链路": "Lineage-Kette",
     "行 %1 · 执行 %2 次 · 总耗时 %3 ms · 占比 %4%": "Zeile %1 · %2 Aufrufe · %3 ms · %4%",
     "行号:字节列，以本次执行的 SQL 为起点\n": "Zeile:Byte-Spalte, beginnend bei der aktuell ausgeführten SQL-Anweisung\n",
     "行号:字节列，以本次执行的 SQL 为起点\n%1": "Zeile:Byte-Spalte, ausgehend vom aktuell ausgeführten SQL\n%1",
@@ -2313,6 +2323,9 @@
     "跨域规则 CORS": "CORS-Regeln",
     "跨对象影响": "Objektübergreifende Auswirkung",
     "跨对象影响预览": "Vorschau objektübergreifender Auswirkungen",
+    "跨对象血缘影响分析": "Objektübergreifende Lineage-Auswirkungsanalyse",
+    "跨文件重命名失败": "Dateiübergreifende Umbenennung fehlgeschlagen",
+    "跨文件重命名完成": "Dateiübergreifende Umbenennung abgeschlossen",
     "跨桶或跨云迁移": "Bucket-/Cloud-Migration",
     "跨表外键": "Externer Fremdschlüssel",
     "路径 Diff 对比（基线 vs 目标快照）": "Pfad-Diff-Vergleich (Baseline vs. Ziel-Snapshot)",
@@ -2544,8 +2557,5 @@
     "，事务已回滚": ", Transaktion zurückgerollt",
     "，请刷新核对服务器结果": ", bitte aktualisieren, um das Serverergebnis zu prüfen",
     "；此数据库的 DDL 会自动提交": "; DDL führt in dieser Datenbank einen Auto-Commit aus"
-  },
-  "locale": "de_DE",
-  "module": "table_design",
-  "version": 1
+  }
 }

@@ -17,6 +17,8 @@ struct TableDesignCrossObjectInput {
   quesail::TableDefinition after;
   quesail::MetadataSnapshotPtr metadata;
   QVector<quesail::ColumnChangeImpact> externalDependents;
+  QString gitRepoRoot;
+  QString lineageCachePath;
 };
 
 quesail::sql::compiler::RefactoringPlan buildTableDesignCrossObjectPlan(

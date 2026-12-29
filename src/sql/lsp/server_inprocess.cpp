@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/refinement_type_analysis.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
@@ -395,6 +396,46 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
       }
     } catch (...) {
       // Non-fatal semantic quick-fix failure.
+    }
+
+    if (doc.compilation->ok()) {
+      try {
+        std::unordered_set<std::string> seenRefinementDiags;
+        for (const auto &existing : bundle.diagnostics) {
+          if (existing.ruleId.rfind("refinement.", 0) == 0) {
+            seenRefinementDiags.insert(
+                existing.ruleId + "|" + std::to_string(existing.range.begin) +
+                ":" + std::to_string(existing.range.end));
+          }
+        }
+        const auto refined = compiler::analyzeRefinementTypes(
+            doc.compilation->model, &effectiveCatalog_, doc.text);
+        for (const auto &issue : refined.issues) {
+          compiler::Diagnostic diag;
+          diag.code = compiler::DiagnosticCode::InvalidQueryShape;
+          diag.range = issue.range;
+          diag.severity = issue.severity;
+          diag.ruleId = issue.ruleId;
+          diag.message = issue.message;
+          if (issue.suggestedFix) {
+            compiler::QuickFix qf;
+            qf.id = issue.ruleId;
+            qf.title = issue.fixTitle.empty() ? issue.ruleId : issue.fixTitle;
+            qf.isPreferred = (issue.severity == compiler::DiagnosticSeverity::Warning);
+            qf.edits.push_back(*issue.suggestedFix);
+            diag.quickFixes.push_back(qf);
+            appendUniqueQuickFix(bundle.quickFixes, seenFixes, std::move(qf));
+          }
+          const std::string diagKey =
+              diag.ruleId + "|" + std::to_string(diag.range.begin) +
+              ":" + std::to_string(diag.range.end);
+          if (seenRefinementDiags.insert(diagKey).second) {
+            bundle.diagnostics.push_back(std::move(diag));
+          }
+        }
+      } catch (...) {
+        // Refinement-type analysis must never abort diagnostics.
+      }
     }
   }
 
