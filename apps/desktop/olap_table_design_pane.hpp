@@ -33,18 +33,26 @@ class OlapTableDesignPane final : public WorkspacePane {
 public:
     OlapTableDesignPane(const quesail::ConnectionProfile &profile,
                         const quesail::CatalogNode &node,
+                        bool existing = false,
                         QWidget *parent = nullptr);
     ~OlapTableDesignPane() override;
 
+    bool isExisting() const { return existing_; }
+    bool matchesTable(const QString &id, const quesail::CatalogNode &node) const;
     quesail::DatabaseKind driver() const { return profile_.driver; }
     const quesail::CatalogNode &contextNode() const { return node_; }
     QString generatedSql() const { return cachedSql_; }
+    QStringList alterStatements() const { return cachedStatements_; }
     QString tabTitle() const;
     void focusTableName();
     void setExecutionState(bool running, const QString &message = {}, bool isError = false);
     void executeCreateSql(const quesail::ConnectionProfile &authProfile,
                           const QString &sql,
                           std::function<void()> onSuccess = {});
+    void executeAlterStatements(const quesail::ConnectionProfile &authProfile,
+                                const QStringList &statements,
+                                std::function<void()> onSuccess = {});
+    void loadExistingSpec();
     void bindExecution(
         std::function<std::optional<quesail::ConnectionProfile>(const QString &)> resolveAuth,
         std::function<void()> onTableCreated,
@@ -71,13 +79,25 @@ private:
     void removeSelectedColumn();
     void moveSelectedColumn(int delta);
     void syncKeysFromColumnModel();
+    void applyClickHouseSpec(const quesail::ClickHouseTableSpec &spec);
+    void applyDorisSpec(const quesail::DorisTableSpec &spec);
+    void lockImmutableControls();
     quesail::ClickHouseTableSpec currentClickHouseSpec() const;
     quesail::DorisTableSpec currentDorisSpec() const;
     void refreshPreview();
-    void applyValidationBadge(bool valid, int errorCount, const QStringList &errors);
+    void applyValidationBadge(bool valid, int errorCount, const QStringList &errors,
+                              const QStringList &warnings = {}, bool noChanges = false);
 
     quesail::ConnectionProfile profile_;
     quesail::CatalogNode node_;
+    bool existing_ = false;
+    bool loaded_ = false;
+    bool loading_ = false;
+    QString tableName_;
+    quesail::ClickHouseTableSpec beforeClickHouse_;
+    quesail::DorisTableSpec beforeDoris_;
+    std::function<std::optional<quesail::ConnectionProfile>(const QString &)> resolveAuth_;
+    std::function<void()> onTableChanged_;
     ColumnTableModel *columnModel_ = nullptr;
 
     QLabel *contextLabel_ = nullptr;
@@ -128,8 +148,10 @@ private:
 
     // Preview & validation
     QLabel *validationDetailLabel_ = nullptr;
+    QLabel *immutableHintLabel_ = nullptr;
     SqlReadOnlyView *ddlPreview_ = nullptr;
     QString cachedSql_;
+    QStringList cachedStatements_;
     QString validationKind_;
     bool validationValid_ = false;
     bool statusIsError_ = false;

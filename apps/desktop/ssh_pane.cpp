@@ -8,6 +8,7 @@
 #include "ssh_key_dialog.hpp"
 #include "sftp_enhanced_dialogs.hpp"
 #include "ssh_terminal_extras.hpp"
+#include "ssh_pane_advanced_ops.hpp"
 #include "components.hpp"
 #include "export_paths.hpp"
 #include "quesail/connection_options.hpp"
@@ -34,10 +35,10 @@
 #include <QFormLayout>
 #include <QFontDatabase>
 #include <QHeaderView>
+#include <QInputDialog>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QListWidget>
-#include <QInputDialog>
 #include <QLocale>
 #include <QMessageBox>
 #include <QSet>
@@ -197,6 +198,13 @@ public:
             emit jobDone(QString::fromUtf8(error.what()));
         }
     }
+    void probeCompletion(const QString &command, const QString &prefix, const QString &kind) {
+        try {
+            if (!session_) session_ = quesail::openSshSession(profile_);
+            const auto res = session_->execCommand(command, {}, 64 * 1024);
+            if (!res.stdoutText.isEmpty()) emit completionReady(prefix, kind, res.stdoutText);
+        } catch (const std::exception &) {}
+    }
 
 signals:
     void connecting(int index);
@@ -214,6 +222,7 @@ signals:
     void forwardOpened(int id, const QString &mode, const QString &listen, const QString &target);
     void forwardClosed(int id, const QString &error);
     void telemetryOutput(const QString &output);
+    void completionReady(const QString &prefix, const QString &kind, const QString &output);
 
 private:
     void pollShell(QTimer* timer) {
@@ -272,14 +281,7 @@ QString childPath(const QString &parent, const QString &name) {
 }
 
 QString readName(QWidget* owner, const QString &title, const QString &initial = {}) {
-    bool accepted = false;
-    const auto name = QInputDialog::getText(owner, title, "名称", QLineEdit::Normal, initial, &accepted);
-    if (!accepted) return {};
-    if (name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains(QChar(0))) {
-        QMessageBox::warning(owner, title, "请输入单个文件或目录名称。");
-        return {};
-    }
-    return name;
+    return quesail::ui::promptSftpItemName(owner, title, initial);
 }
 
 class LocalFilesView final : public QTreeView {
@@ -858,6 +860,7 @@ private:
         button(actions, "片段", "sshToggleSnippets", Icon::Document, [this] {
             snippetsDrawer_->setVisible(!snippetsDrawer_->isVisible());
         });
+        button(actions, "补全", "sshRemoteComplete", Icon::Search, [this] { requestRemoteCompletion(); });
 
         auto *themeLabel = label("sshTerminalThemeLabel");
         themeLabel->setText(QStringLiteral("配色"));
@@ -909,6 +912,11 @@ private:
                 notice_->setText(quesail::trText(QStringLiteral("高危命令提醒：%1")).arg(eval.summary));
             }
         };
+        zmodemBridge_ = new quesail::ui::SshTerminalZmodemBridge(
+            terminal_, [this](const QByteArray &raw) { call(shell_, [raw](Worker *w) { w->send(raw); }); },
+            [this](const QString &msg) { setNotice(msg); }, pane_);
+        terminal_->zmodemTriggered = [this](quesail::ZmodemTrigger t, const QByteArray &b) { zmodemBridge_->handleTrigger(t, b); };
+        terminal_->zmodemDataReceived = [this](const QByteArray &b) { zmodemBridge_->handleIncomingBytes(b); };
 
         const QString defaultTheme = quesail::activeThemeSpec().isDark
             ? QStringLiteral("quesail-dark")
@@ -1097,6 +1105,7 @@ private:
         rename_ = button(tools, "重命名", "sftpRename", Icon::Edit, [this]{ rename(); });
         remove_ = button(tools, "删除", "sftpRemove", Icon::Remove, [this]{ remove(); });
         button(tools, "同步对比", "sftpSyncDiff", Icon::Compare, [this]{ showSyncDialog(); });
+        button(tools, "跨服传输", "sftpCrossServer", Icon::Export, [this]{ showCrossServerDialog(); });
         tools->addStretch();
         cancel_ = button(tools, "暂停传输", "sftpCancel", Icon::Stop, [this] { if (transfer_) transfer_->store(true); });
         retry_ = button(tools, "继续传输", "sftpResume", Icon::Refresh, [this] { resumeTransfer(); });
@@ -1460,6 +1469,13 @@ private:
             snap.timestampMs = nowMs;
             if (snap.valid) { prevTelemetry_ = snap; hasPrevTelemetry_ = true; telemetryBar_->updateSnapshot(snap); }
         });
+        QObject::connect(worker, &Worker::completionReady, pane_, [this, generation](const QString &prefix, const QString &kind, const QString &output) {
+            if (generation != generation_) return;
+            const auto items = quesail::ui::parseRemoteCompletionOutput(kind, output, prefix);
+            quesail::ui::showRemoteCompletionPopup(terminal_, items, [this, prefix](const QString &chosen) {
+                terminal_->insertCommand(chosen.mid(int(prefix.size())), false);
+            });
+        });
         if (telemetryTimer_ && viewMode_ != SshViewMode::SftpOnly) telemetryTimer_->start();
         for (const auto &rule : std::as_const(profile_.ssh.portForwards)) {
             if (rule.autoStart) {
@@ -1496,25 +1512,19 @@ private:
         return true;
     }
 
-    void showShellIntegration() {
-        quesail::ui::Dialog dialog(pane_);
-        dialog.setWindowTitle("SFTP 跟随终端");
-        dialog.resize(660, 340);
-        auto *layout = new QVBoxLayout(&dialog);
-        auto *description = label("sftpShellIntegrationHelp");
-        description->setText("启用「跟随终端目录」。如果远程 Shell 未发送 OSC 7，可在当前 Bash 或 Zsh 中运行以下脚本。脚本需要 Python 3，只对本次会话生效。");
-        description->setWordWrap(true);
-        layout->addWidget(description);
-        auto *script = new quesail::ui::MultiLineInput;
-        script->setReadOnly(true);
-        script->setPlainText(quesail::ui::sshOsc7ShellIntegrationScript());
-        layout->addWidget(script, 1);
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close);
-        auto *copy = buttons->addButton("复制脚本", QDialogButtonBox::ActionRole);
-        QObject::connect(copy, &QPushButton::clicked, script, [script] { QApplication::clipboard()->setText(script->toPlainText()); });
-        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        layout->addWidget(buttons);
-        dialog.exec();
+    void showShellIntegration() { quesail::ui::showSshShellIntegrationDialog(pane_); }
+    void requestRemoteCompletion() {
+        if (!online_) return;
+        const QString line = quesail::ui::SshCommandGuard::extractCommandFromPromptLine(terminal_->textCursor().block().text());
+        if (const auto probe = quesail::ui::detectRemoteCompletionCommand(line))
+            call(files_, [probe = *probe](Worker *w) { w->probeCompletion(probe.command, probe.prefix, probe.kind); });
+    }
+    void showCrossServerDialog() {
+        QVector<Profile> profiles;
+        for (auto *s : pane_->sessions()) profiles.append(s->state_->profile_);
+        const auto *it = filesTree_->currentItem();
+        const QString src = (it && !it->data(0, Qt::UserRole + 1).toBool()) ? childPath(directory_, it->data(0, Qt::UserRole).toString()) : QString{};
+        quesail::ui::CrossServerSftpDialog(profiles, profile_.id, src, pane_).exec();
     }
 
     QString autoSaveKey() const {
@@ -1536,9 +1546,7 @@ private:
                size >= 0 && size <= 2 * 1024 * 1024;
     }
 
-    static bool readableText(const QByteArray &data) {
-        return !data.contains('\0') && QString::fromUtf8(data).toUtf8() == data;
-    }
+    static bool readableText(const QByteArray &data) { return quesail::ui::isReadableUtf8Text(data); }
 
     void openRemoteEdit() {
         if (!canEditRemote()) return;
@@ -1658,10 +1666,8 @@ private:
 
     void showEditConflict() {
         if (!edit_ || !editConflict_) return;
-        QFile draft(edit_->local);
-        const auto local = draft.open(QIODevice::ReadOnly) ? draft.read(2 * 1024 * 1024) : QByteArray{};
-        if (quesail::ui::showSftpEditConflictDialog(pane_, host_->text() + " · " + edit_->remote,
-                                                    edit_->base.content, editConflict_->content, local))
+        if (quesail::ui::showSftpConflictForDraft(pane_, host_->text() + " · " + edit_->remote,
+                                                   edit_->local, edit_->base.content, editConflict_->content))
             saveRemoteEdit(true, true);
     }
 
@@ -1691,18 +1697,16 @@ private:
     }
     void showSyncDialog() {
         if (!online_ || directory_.isEmpty()) return;
-        const auto localEntries = quesail::ui::scanLocalDirectoryForSync(localDirectory_);
         QVector<quesail::SftpSyncFileEntry> remoteEntries;
         for (int i = 0; i < filesTree_->topLevelItemCount(); ++i) {
             const auto *it = filesTree_->topLevelItem(i);
             remoteEntries.append({it->data(0, Qt::UserRole).toString(), it->data(0, Qt::UserRole + 3).toLongLong(), 0, it->data(0, Qt::UserRole + 1).toBool()});
         }
-        auto run = [this](const QVector<quesail::SftpSyncItem> &selected, quesail::SftpSyncDirection) {
+        quesail::ui::showSftpSyncWorkflowDialog(pane_, localDirectory_, directory_, remoteEntries, [this](const QVector<quesail::SftpSyncItem> &selected) {
             if (selected.isEmpty() || !online_ || busy_) return;
             transfer_ = quesail::cancellation();
             fileJob(directory_, [loc = localDirectory_, rem = directory_, selected, c = transfer_](Session &s, const auto &p) { quesail::ui::executeSftpSyncPlan(s, loc, rem, selected, c, p); }, true);
-        };
-        quesail::ui::SftpSyncDialog(localDirectory_, directory_, localEntries, remoteEntries, run, pane_).exec();
+        });
     }
     void previewRemoteFile() {
         if (!canEditRemote()) return;
@@ -1747,11 +1751,7 @@ private:
     }
 
     bool confirmTransfer(const QString &title, const QString &details) {
-        QMessageBox confirmation(QMessageBox::Question, title, details,
-                                 QMessageBox::Ok | QMessageBox::Cancel, pane_);
-        confirmation.setTextFormat(Qt::PlainText);
-        confirmation.setDefaultButton(QMessageBox::Cancel);
-        return confirmation.exec() == QMessageBox::Ok;
+        return quesail::ui::confirmSshOperation(pane_, title, details);
     }
 
     struct TransferFile { QString source, destination; qint64 size; bool overwrite = false; };
@@ -1916,8 +1916,7 @@ private:
     }
 
     void setNotice(const QString &text) {
-        if (!notice_)
-            return;
+        if (!notice_) return;
         notice_->setText(text);
         notice_->setVisible(!text.trimmed().isEmpty());
     }
@@ -1958,6 +1957,7 @@ private:
 
     void release() {
         ++generation_;
+        if (zmodemBridge_) zmodemBridge_->cancel();
         if (connectionCancel_) connectionCancel_->store(true);
         if (transfer_) transfer_->store(true);
         transfer_.reset();
@@ -1984,12 +1984,10 @@ private:
     }
 
     void applyHostEnvironmentStyle() {
-        if (!host_)
-            return;
+        if (!host_) return;
         if (profile_.environment == quesail::ConnectionEnvironment::Production ||
             profile_.ssh.environment == quesail::SshEnvironment::Production) {
-            const auto &c = quesail::activeThemeSpec().colors;
-            host_->setStyleSheet(QStringLiteral("color:%1;").arg(c.badgeProdFg));
+            host_->setStyleSheet(QStringLiteral("color:%1;").arg(quesail::activeThemeSpec().colors.badgeProdFg));
         } else {
             host_->setStyleSheet({});
         }
@@ -2031,6 +2029,7 @@ private:
     QString pendingEndpoint_, pendingHostKey_;
     QTabWidget* tabs_;
     SshTerminal* terminal_;
+    quesail::ui::SshTerminalZmodemBridge *zmodemBridge_ = nullptr;
     quesail::ui::EnvWatermarkOverlay *watermark_ = nullptr;
     std::shared_ptr<quesail::ui::SshCommandGuard> commandGuard_;
     Select *terminalThemeSelect_ = nullptr;

@@ -858,7 +858,33 @@ void SshTerminal::render() {
     restartBlink();
 }
 
+void SshTerminal::setZmodemActive(bool active) {
+    zmodemActive_ = active;
+    if (active)
+        zmodemDetectTail_.clear();
+}
+
 void SshTerminal::output(const QByteArray &bytes) {
+    if (zmodemActive_) {
+        if (zmodemDataReceived)
+            zmodemDataReceived(bytes);
+        return;
+    }
+    if (zmodemTriggered && !bytes.isEmpty()) {
+        QByteArray probe = zmodemDetectTail_ + bytes;
+        const auto trigger = quesail::detectZmodemTrigger(probe);
+        if (trigger == quesail::ZmodemTrigger::ReceiveFromRemote ||
+            trigger == quesail::ZmodemTrigger::SendToRemote) {
+            const int headerPos = probe.indexOf(QByteArrayLiteral("**\x18" "B"));
+            const QByteArray startSlice = headerPos >= 0 ? probe.mid(headerPos) : bytes;
+            zmodemDetectTail_.clear();
+            zmodemTriggered(trigger, startSlice);
+            if (zmodemActive_)
+                return;
+        } else {
+            zmodemDetectTail_ = probe.right(16);
+        }
+    }
     if (!burstTimer_.isValid() || burstTimer_.elapsed() > 250) {
         burstTimer_.restart();
         burstBytes_ = bytes.size();
@@ -874,6 +900,8 @@ void SshTerminal::reset() {
     emulator_->reset(cells());
     pendingInputLine_.clear();
     usedHistoryOrTab_ = false;
+    zmodemActive_ = false;
+    zmodemDetectTail_.clear();
     render();
 }
 

@@ -222,6 +222,24 @@ Check **Tools → Drivers & Runtime** in Quesail to see which client drivers and
 
 Prebuilt installers and portable archives for Windows, macOS, and supported Linux distributions are published on [GitHub Releases (Latest)](https://github.com/duhbbx/Quesail/releases/latest) (see [GitHub Actions](https://github.com/duhbbx/Quesail/actions/workflows/build.yml) for CI build artifacts and the [Build guide](BUILDING.md) for the full platform matrix and vendor SDK options).
 
+### Package Managers
+
+Install or update Quesail directly through Homebrew (macOS), Scoop (Windows), or Winget (Windows):
+
+```sh
+# macOS (Homebrew Cask — Desktop app + quesail-cli)
+brew install --cask duhbbx/tap/quesail
+
+# macOS (Homebrew Formula — standalone quesail-cli & quesail-sql)
+brew install duhbbx/tap/quesail-cli
+
+# Windows (Scoop)
+scoop bucket add quesail https://github.com/duhbbx/scoop-bucket && scoop install quesail
+
+# Windows (Winget)
+winget install Quesail.Quesail
+```
+
 ### Download Matrix (Installers + Portable Archives)
 
 > All download links below point permanently to the **latest official GitHub Release** (`/releases/latest/download/...`):

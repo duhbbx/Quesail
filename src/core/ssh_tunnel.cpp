@@ -4,6 +4,7 @@
 #include "quesail/database.hpp"
 #include "quesail/ssh_session.hpp"
 #include "../drivers/sqlite_ssh_protocol.hpp"
+#include "sqlite_ssh_python_fallback.hpp"
 #include <QDeadlineTimer>
 #include <utility>
 #include <QCryptographicHash>
@@ -1280,9 +1281,7 @@ public:
         try {
             startSsh(p,socket_.value,session_);
             channel_=libssh2_channel_open_session(session_);
-            const auto previous = previousProductName().toLower().toLatin1() + "-sqlite-worker";
-            const auto worker = QByteArray("if command -v quesail-sqlite-worker >/dev/null 2>&1; then exec ") +
-                sqlite_worker::command + "; else exec " + previous + " --stdio-v1; fi";
+            const auto worker = sqlite_worker::buildRemoteLaunchCommand(previousProductName());
             if (!channel_ || libssh2_channel_exec(channel_, worker.constData()))
                 fail("无法在远端启动 quesail-sqlite-worker");
             libssh2_channel_handle_extended_data2(channel_,LIBSSH2_CHANNEL_EXTENDED_DATA_IGNORE);
@@ -3200,7 +3199,7 @@ QPair<QString, int> resolveSshTunnelTargetHostPort(DatabaseKind kind,
         defPort = 5432;
     else if (kind == DatabaseKind::Oracle || kind == DatabaseKind::OceanBaseOracle)
         defPort = 1521;
-    else if (kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey)
+    else if (isRedisFamily(kind))
         defPort = 6379;
     return {host, defPort};
 }

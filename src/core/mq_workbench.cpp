@@ -343,6 +343,82 @@ MqValidatedCommand buildKafkaCreateTopicCommand(bool readOnly, const MqKafkaCrea
     return makeValid(cmd, true, false);
 }
 
+MqValidatedCommand buildKafkaResetOffsetCommand(bool readOnly, const MqKafkaResetOffsetSpec &spec) {
+    if (readOnly)
+        return makeError(quesail::trText(QStringLiteral("此 Kafka 连接处于只读模式，禁止重置消费组位点。")));
+
+    const QString group = spec.group.trimmed();
+    if (group.isEmpty() || group.contains(QChar(0)) || group.toUtf8().size() > 512)
+        return makeError(quesail::trText(QStringLiteral("请指定有效的消费组名。")));
+
+    const QString topic = spec.topic.trimmed();
+    if (!isValidKafkaTopicName(topic))
+        return makeError(quesail::trText(QStringLiteral("Kafka Topic 名称无效。")));
+
+    if (spec.partition < -1)
+        return makeError(quesail::trText(QStringLiteral("partition 必须为 -1（全部分区）或非负整数。")));
+
+    QJsonObject cmd{
+        {QStringLiteral("operation"), QStringLiteral("resetOffset")},
+        {QStringLiteral("group"), group},
+        {QStringLiteral("topic"), topic},
+        {QStringLiteral("mode"), kafkaResetOffsetModeKey(spec.mode)},
+        {QStringLiteral("partition"), spec.partition},
+        {QStringLiteral("confirm"), group}
+    };
+    if (spec.mode == KafkaResetOffsetMode::Timestamp) {
+        if (spec.timestampMs < 0)
+            return makeError(quesail::trText(QStringLiteral("timestampMs 必须为非负毫秒时间戳。")));
+        cmd.insert(QStringLiteral("timestampMs"), spec.timestampMs);
+    } else if (spec.mode == KafkaResetOffsetMode::Offset) {
+        if (spec.offset < 0)
+            return makeError(quesail::trText(QStringLiteral("offset 必须为非负整数。")));
+        cmd.insert(QStringLiteral("offset"), spec.offset);
+    }
+
+    auto out = makeValid(cmd, true, false);
+    out.warning = quesail::trText(QStringLiteral("危险操作：将直接改写消费组 %1 在 %2 上的已提交位点。")).arg(group, topic);
+    return out;
+}
+
+MqValidatedCommand buildKafkaReplayDlqCommand(bool readOnly, const MqKafkaReplayDlqSpec &spec) {
+    if (readOnly)
+        return makeError(quesail::trText(QStringLiteral("此 Kafka 连接处于只读模式，禁止执行死信重放。")));
+
+    const QString src = spec.sourceTopic.trimmed();
+    const QString dst = spec.targetTopic.trimmed();
+    if (!isValidKafkaTopicName(src))
+        return makeError(quesail::trText(QStringLiteral("源死信 Topic 名称无效。")));
+    if (!isValidKafkaTopicName(dst))
+        return makeError(quesail::trText(QStringLiteral("目标 Topic 名称无效。")));
+    if (src == dst)
+        return makeError(quesail::trText(QStringLiteral("源死信 Topic 与目标 Topic 不能相同。")));
+    if (spec.maxMessages < 1 || spec.maxMessages > kMaxKafkaDlqReplayMessages)
+        return makeError(quesail::trText(QStringLiteral("maxMessages 必须在 1..%1 之间。")).arg(kMaxKafkaDlqReplayMessages));
+    if (spec.partition < -1)
+        return makeError(quesail::trText(QStringLiteral("partition 必须为 -1（全部分区）或非负整数。")));
+    if (spec.fromOffset && *spec.fromOffset < 0)
+        return makeError(quesail::trText(QStringLiteral("fromOffset 不能为负数。")));
+
+    QJsonObject cmd{
+        {QStringLiteral("operation"), QStringLiteral("replayDlq")},
+        {QStringLiteral("sourceTopic"), src},
+        {QStringLiteral("targetTopic"), dst},
+        {QStringLiteral("maxMessages"), spec.maxMessages},
+        {QStringLiteral("partition"), spec.partition},
+        {QStringLiteral("confirm"), dst}
+    };
+    if (spec.fromOffset)
+        cmd.insert(QStringLiteral("fromOffset"), *spec.fromOffset);
+
+    auto out = makeValid(cmd, true, false);
+    out.warning = quesail::trText(QStringLiteral("将从 %1 最多读取 %2 条消息并重放至 %3（不改写业务消费组位点）。"))
+                      .arg(src)
+                      .arg(spec.maxMessages)
+                      .arg(dst);
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // RabbitMQ command builders
 // ---------------------------------------------------------------------------

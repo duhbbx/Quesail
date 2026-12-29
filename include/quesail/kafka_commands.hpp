@@ -106,4 +106,37 @@ QVector<KafkaConsumerGroupTopicSummary> aggregateKafkaTopicConsumerGroups(
     const QString &topicFilter = {});
 int clampKafkaBootstrapTimeoutMs(int requestedMs);
 
+enum class KafkaResetOffsetMode {
+    Earliest,
+    Latest,
+    Timestamp,
+    Offset
+};
+
+QString kafkaResetOffsetModeKey(KafkaResetOffsetMode mode);
+bool parseKafkaResetOffsetMode(const QString &key, KafkaResetOffsetMode &out);
+
+struct KafkaResetOffsetCommand {
+    QString group;
+    QString topic;
+    KafkaResetOffsetMode mode = KafkaResetOffsetMode::Earliest;
+    qint64 timestampMs = -1;
+    qint64 offset = -1;
+    int partition = -1;
+};
+
+KafkaResetOffsetCommand parseKafkaResetOffsetCommand(const ConnectionProfile &profile,
+                                                     const QString &script);
+
+struct KafkaReplayDlqCommand {
+    QString sourceTopic;
+    QString targetTopic;
+    int maxMessages = 50;
+    int partition = -1;
+    std::optional<qint64> fromOffset;
+};
+
+KafkaReplayDlqCommand parseKafkaReplayDlqCommand(const ConnectionProfile &profile,
+                                                 const QString &script);
+
 }

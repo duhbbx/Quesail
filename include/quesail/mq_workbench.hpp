@@ -16,6 +16,7 @@ namespace quesail {
 
 inline constexpr int kMaxMqMessages = 500;
 inline constexpr int kMaxMqPublishBatch = 200;
+inline constexpr int kMaxKafkaDlqReplayMessages = 500;
 inline constexpr qint64 kDefaultMqLagWarningThreshold = 1000;
 
 /// Returns true if the given DatabaseKind is supported by MqWorkbenchPane.
@@ -90,6 +91,25 @@ struct MqKafkaCreateTopicSpec {
     QString configsText;
 };
 
+enum class KafkaResetOffsetMode;
+
+struct MqKafkaResetOffsetSpec {
+    QString group;
+    QString topic;
+    KafkaResetOffsetMode mode = static_cast<KafkaResetOffsetMode>(0);
+    qint64 timestampMs = -1;
+    qint64 offset = -1;
+    int partition = -1;
+};
+
+struct MqKafkaReplayDlqSpec {
+    QString sourceTopic;
+    QString targetTopic;
+    int maxMessages = 50;
+    int partition = -1;
+    std::optional<qint64> fromOffset;
+};
+
 MqValidatedCommand buildKafkaStatusCommand();
 MqValidatedCommand buildKafkaTopicsCommand();
 MqValidatedCommand buildKafkaPartitionsCommand(const QString &topic);
@@ -98,6 +118,8 @@ MqValidatedCommand buildKafkaLagCommand(const QString &group);
 MqValidatedCommand buildKafkaPreviewCommand(const MqKafkaPreviewSpec &spec);
 MqValidatedCommand buildKafkaPublishCommand(bool readOnly, const MqKafkaPublishSpec &spec);
 MqValidatedCommand buildKafkaCreateTopicCommand(bool readOnly, const MqKafkaCreateTopicSpec &spec);
+MqValidatedCommand buildKafkaResetOffsetCommand(bool readOnly, const MqKafkaResetOffsetSpec &spec);
+MqValidatedCommand buildKafkaReplayDlqCommand(bool readOnly, const MqKafkaReplayDlqSpec &spec);
 
 // ---------------------------------------------------------------------------
 // RabbitMQ Management HTTP API & QueryService command builders

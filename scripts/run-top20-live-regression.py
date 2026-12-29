@@ -61,6 +61,104 @@ ENGINES: Tuple[EngineSpec, ...] = (
 )
 
 
+@dataclasses.dataclass(frozen=True)
+class ExtendedHookSpec:
+    name: str
+    env_prefix: str
+    default_port: int
+    compose_service: str
+    compose_port: int
+    notes: str
+
+
+EXTENDED_HOOKS: Tuple[ExtendedHookSpec, ...] = (
+    ExtendedHookSpec(
+        "GaussDB",
+        "QUESAIL_LIVE_GAUSSDB",
+        8000,
+        "",
+        0,
+        "SELECT version(), SHOW sql_compatibility (A/B/C/PG/M), multi-variant JAR via QUESAIL_LIVE_GAUSSDB_JAR",
+    ),
+    ExtendedHookSpec(
+        "ClickHouse-ALTER",
+        "QUESAIL_LIVE_CLICKHOUSE",
+        9000,
+        "clickhouse",
+        19000,
+        "MergeTree CREATE -> ALTER ADD/MODIFY/COMMENT/TTL -> re-read -> DROP",
+    ),
+    ExtendedHookSpec(
+        "Doris-ALTER",
+        "QUESAIL_LIVE_DORIS",
+        9030,
+        "doris",
+        39030,
+        "CREATE -> ALTER ADD/MODIFY COMMENT -> re-read -> DROP",
+    ),
+    ExtendedHookSpec(
+        "StarRocks-ALTER",
+        "QUESAIL_LIVE_STARROCKS",
+        9030,
+        "",
+        0,
+        "External StarRocks ALTER column/comment lifecycle",
+    ),
+    ExtendedHookSpec(
+        "Kafka",
+        "QUESAIL_LIVE_KAFKA",
+        9092,
+        "kafka",
+        19092,
+        "KRaft cluster status, topic listing, resetOffset contract",
+    ),
+    ExtendedHookSpec(
+        "RabbitMQ",
+        "QUESAIL_LIVE_RABBITMQ",
+        15672,
+        "rabbitmq",
+        15672,
+        "HTTP management API overview, vhosts, topology & replayDlq contracts",
+    ),
+    ExtendedHookSpec(
+        "RocketMQ",
+        "QUESAIL_LIVE_ROCKETMQ",
+        9876,
+        "",
+        0,
+        "External RocketMQ DLQ replay, trace & resetOffsetByTime contracts",
+    ),
+    ExtendedHookSpec(
+        "SQLite-SSH-Python3",
+        "QUESAIL_LIVE_SQLITE_SSH",
+        22,
+        "",
+        0,
+        "Local python3 sqlite3 JSON/SQL fallback probe (optional SSH remote host/port)",
+    ),
+)
+
+
+def print_extended_hooks() -> None:
+    headers = ("Hook", "EnvPrefix", "DefaultPort", "ComposePort", "Verification")
+    rows = [
+        (
+            h.name,
+            h.env_prefix,
+            str(h.default_port) if h.default_port else "-",
+            str(h.compose_port) if h.compose_port else "-",
+            h.notes,
+        )
+        for h in EXTENDED_HOOKS
+    ]
+    widths = [max(len(hdr), *(len(r[i]) for r in rows)) for i, hdr in enumerate(headers)]
+    fmt = "  ".join(f"{{:<{w}}}" for w in widths)
+    print(fmt.format(*headers))
+    print("  ".join("-" * w for w in widths))
+    for row in rows:
+        print(fmt.format(*row))
+
+
 def print_engine_table() -> None:
     headers = ("#", "Engine", "KindKey", "Tier", "Category", "EnvPrefix", "DefaultPort", "ComposePort")
     rows = [
@@ -117,6 +215,8 @@ def select_engines(tier: str, engine_csv: Optional[str]) -> List[EngineSpec]:
         return [e for e in ENGINES if e.tier in ("embedded", "core", "extended")]
     if tier == "olap":
         return [e for e in ENGINES if e.tier in ("embedded", "olap")]
+    if tier == "mq":
+        return [e for e in ENGINES if e.tier == "embedded"]
     return list(ENGINES)
 
 
@@ -124,7 +224,7 @@ def run_compose(action: str, tier: str, compose_file: pathlib.Path, env: Dict[st
     profiles: List[str] = []
     if tier == "all":
         profiles = ["--profile", "all"]
-    elif tier in ("core", "olap"):
+    elif tier in ("core", "olap", "mq"):
         profiles = ["--profile", tier]
     elif tier == "extended":
         profiles = ["--profile", "core", "--profile", "extended"]
@@ -207,6 +307,29 @@ def find_test_binary(build_dir: pathlib.Path) -> pathlib.Path:
     )
 
 
+def find_extended_test_binary(build_dir: pathlib.Path) -> Optional[pathlib.Path]:
+    candidates = [
+        build_dir / "quesail-extended-live-regression-tests",
+        build_dir / "tests" / "quesail-extended-live-regression-tests",
+        build_dir / "Release" / "quesail-extended-live-regression-tests.exe",
+        build_dir / "Debug" / "quesail-extended-live-regression-tests.exe",
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def apply_extended_compose_defaults(tier: str, env: Dict[str, str]) -> None:
+    if tier in ("mq", "all"):
+        env.setdefault("QUESAIL_LIVE_KAFKA_HOST", "127.0.0.1")
+        env.setdefault("QUESAIL_LIVE_KAFKA_PORT", "19092")
+        env.setdefault("QUESAIL_LIVE_RABBITMQ_HOST", "127.0.0.1")
+        env.setdefault("QUESAIL_LIVE_RABBITMQ_PORT", "15672")
+        env.setdefault("QUESAIL_LIVE_RABBITMQ_USER", "quesail")
+        env.setdefault("QUESAIL_LIVE_RABBITMQ_PASSWORD", "quesail_ci_only")
+
+
 def build_markdown_scorecard(records: Sequence[dict], tier: str) -> str:
     status_badge = {
         "pass": "PASS",
@@ -267,7 +390,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--engines", type=str, default=None, help="Comma-separated engine names or kind keys")
     parser.add_argument(
         "--tier",
-        choices=("embedded", "core", "extended", "olap", "all"),
+        choices=("embedded", "core", "extended", "olap", "mq", "all"),
         default="embedded",
         help="Engine tier to select when --engines is omitted",
     )
@@ -280,6 +403,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser.add_argument("--report-md", type=pathlib.Path, default=None, help="Output Markdown scorecard path")
     parser.add_argument("--ci-gate", action="store_true", help="Fail on any failure or skipped required engine")
     parser.add_argument("--list-engines", action="store_true", help="Print Top-20 engine matrix table and exit")
+    parser.add_argument("--list-extended-hooks", action="store_true", help="Print extended live verification hooks and exit")
+    parser.add_argument(
+        "--include-extended-live",
+        action="store_true",
+        help="Also run quesail-extended-live-regression-tests (GaussDB, ClickHouse/Doris ALTER, MQ, SQLite python3)",
+    )
     parser.add_argument(
         "--include-existing-live-ctest",
         action="store_true",
@@ -292,6 +421,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     if args.list_engines:
         print_engine_table()
+        return 0
+    if args.list_extended_hooks:
+        print_extended_hooks()
         return 0
 
     env = dict(os.environ)
@@ -319,6 +451,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if args.compose_up and args.tier != "embedded":
             apply_compose_defaults(selected, env)
+            apply_extended_compose_defaults(args.tier, env)
             rc = run_compose("up", args.tier, args.compose_file, env)
             if rc != 0:
                 print(f"[error] docker compose up failed with code {rc}", file=sys.stderr)
@@ -336,6 +469,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         proc = subprocess.run(test_cmd, env=env)
         if proc.returncode != 0:
             exit_code = proc.returncode
+
+        if args.include_extended_live or args.tier == "mq":
+            ext_binary = find_extended_test_binary(args.build_dir)
+            if ext_binary is None:
+                print(
+                    f"[warn] quesail-extended-live-regression-tests not found under {args.build_dir}",
+                    file=sys.stderr,
+                )
+            else:
+                print(f"[run-extended] {ext_binary}", flush=True)
+                ext_proc = subprocess.run([str(ext_binary)], env=env)
+                if ext_proc.returncode != 0 and exit_code == 0:
+                    exit_code = ext_proc.returncode
 
         if args.include_existing_live_ctest:
             ctest_cmd = ["ctest", "--test-dir", str(args.build_dir), "-L", "live-db", "--output-on-failure"]

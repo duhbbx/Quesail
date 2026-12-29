@@ -472,4 +472,178 @@ int clampKafkaBootstrapTimeoutMs(int requestedMs) {
     return qBound(3000, requestedMs, 60000);
 }
 
+QString kafkaResetOffsetModeKey(KafkaResetOffsetMode mode) {
+    switch (mode) {
+    case KafkaResetOffsetMode::Earliest:
+        return QStringLiteral("earliest");
+    case KafkaResetOffsetMode::Latest:
+        return QStringLiteral("latest");
+    case KafkaResetOffsetMode::Timestamp:
+        return QStringLiteral("timestamp");
+    case KafkaResetOffsetMode::Offset:
+        return QStringLiteral("offset");
+    }
+    return QStringLiteral("earliest");
+}
+
+bool parseKafkaResetOffsetMode(const QString &key, KafkaResetOffsetMode &out) {
+    const QString normalized = key.trimmed().toLower();
+    if (normalized == QLatin1String("earliest")) {
+        out = KafkaResetOffsetMode::Earliest;
+        return true;
+    }
+    if (normalized == QLatin1String("latest")) {
+        out = KafkaResetOffsetMode::Latest;
+        return true;
+    }
+    if (normalized == QLatin1String("timestamp")) {
+        out = KafkaResetOffsetMode::Timestamp;
+        return true;
+    }
+    if (normalized == QLatin1String("offset")) {
+        out = KafkaResetOffsetMode::Offset;
+        return true;
+    }
+    return false;
+}
+
+namespace {
+
+bool isValidKafkaTopicNameStrict(const QString &topic) {
+    static const QRegularExpression valid(QStringLiteral(R"(\A[a-zA-Z0-9_.-]{1,249}\z)"));
+    return !topic.isEmpty() && topic != QLatin1String(".") && topic != QLatin1String("..") &&
+           valid.match(topic).hasMatch();
+}
+
+qint64 nonNegativeInt64(const QJsonValue &value, const QString &field) {
+    if (value.isString()) {
+        bool ok = false;
+        const QString text = value.toString().trimmed();
+        const qint64 parsed = text.toLongLong(&ok);
+        if (!ok || parsed < 0 || QString::number(parsed) != text)
+            fail(quesail::trText(QStringLiteral("%1 必须是非负整数。")).arg(field));
+        return parsed;
+    }
+    if (!value.isDouble())
+        fail(quesail::trText(QStringLiteral("%1 必须是非负整数。")).arg(field));
+    const double number = value.toDouble(-1.0);
+    if (number < 0.0 || number > 9007199254740991.0 || std::floor(number) != number)
+        fail(quesail::trText(QStringLiteral("%1 必须是非负整数。")).arg(field));
+    return static_cast<qint64>(number);
+}
+
+} // namespace
+
+KafkaResetOffsetCommand parseKafkaResetOffsetCommand(const ConnectionProfile &profile,
+                                                     const QString &script) {
+    if (profile.readOnly)
+        fail("此 Kafka 连接处于只读模式，禁止重置消费组位点。");
+    if (script.size() > 8192)
+        fail("Kafka resetOffset 命令超过长度上限。");
+    const QJsonDocument json = QJsonDocument::fromJson(script.toUtf8());
+    if (!json.isObject())
+        fail("请输入 Kafka resetOffset JSON 命令。");
+    const QJsonObject req = json.object();
+    if (req.value(QStringLiteral("operation")).toString() != QLatin1String("resetOffset"))
+        fail("operation 必须为 resetOffset。");
+
+    const QStringList allowed{
+        QStringLiteral("operation"),
+        QStringLiteral("group"),
+        QStringLiteral("topic"),
+        QStringLiteral("mode"),
+        QStringLiteral("partition"),
+        QStringLiteral("timestampMs"),
+        QStringLiteral("offset"),
+        QStringLiteral("confirm"),
+        QStringLiteral("readOnly")
+    };
+    for (auto it = req.constBegin(); it != req.constEnd(); ++it) {
+        if (!allowed.contains(it.key()))
+            fail(quesail::trText(QStringLiteral("resetOffset 不支持参数 %1。")).arg(it.key()));
+    }
+
+    KafkaResetOffsetCommand out;
+    out.group = req.value(QStringLiteral("group")).toString().trimmed();
+    if (out.group.isEmpty() || out.group.contains(QChar(0)) || out.group.toUtf8().size() > 512)
+        fail("请指定有效的消费组名。");
+
+    out.topic = req.value(QStringLiteral("topic")).toString().trimmed();
+    if (!isValidKafkaTopicNameStrict(out.topic))
+        fail("Kafka Topic 名称无效。");
+
+    if (req.value(QStringLiteral("confirm")).toString().trimmed() != out.group)
+        fail("请核对并在 confirm 中输入完整消费组名称。");
+
+    if (req.contains(QStringLiteral("partition")))
+        out.partition = integer(req.value(QStringLiteral("partition")), QStringLiteral("partition"), -1, std::numeric_limits<int>::max());
+
+    if (!parseKafkaResetOffsetMode(req.value(QStringLiteral("mode")).toString(), out.mode))
+        fail("mode 仅支持 earliest、latest、timestamp 或 offset。");
+
+    if (out.mode == KafkaResetOffsetMode::Timestamp) {
+        if (!req.contains(QStringLiteral("timestampMs")))
+            fail("timestamp 模式需要提供 timestampMs。");
+        out.timestampMs = nonNegativeInt64(req.value(QStringLiteral("timestampMs")), QStringLiteral("timestampMs"));
+    } else if (out.mode == KafkaResetOffsetMode::Offset) {
+        if (!req.contains(QStringLiteral("offset")))
+            fail("offset 模式需要提供 offset。");
+        out.offset = nonNegativeInt64(req.value(QStringLiteral("offset")), QStringLiteral("offset"));
+    }
+    return out;
+}
+
+KafkaReplayDlqCommand parseKafkaReplayDlqCommand(const ConnectionProfile &profile,
+                                                 const QString &script) {
+    if (profile.readOnly)
+        fail("此 Kafka 连接处于只读模式，禁止执行死信重放。");
+    if (script.size() > 8192)
+        fail("Kafka replayDlq 命令超过长度上限。");
+    const QJsonDocument json = QJsonDocument::fromJson(script.toUtf8());
+    if (!json.isObject())
+        fail("请输入 Kafka replayDlq JSON 命令。");
+    const QJsonObject req = json.object();
+    if (req.value(QStringLiteral("operation")).toString() != QLatin1String("replayDlq"))
+        fail("operation 必须为 replayDlq。");
+
+    const QStringList allowed{
+        QStringLiteral("operation"),
+        QStringLiteral("sourceTopic"),
+        QStringLiteral("targetTopic"),
+        QStringLiteral("maxMessages"),
+        QStringLiteral("partition"),
+        QStringLiteral("fromOffset"),
+        QStringLiteral("confirm"),
+        QStringLiteral("readOnly")
+    };
+    for (auto it = req.constBegin(); it != req.constEnd(); ++it) {
+        if (!allowed.contains(it.key()))
+            fail(quesail::trText(QStringLiteral("replayDlq 不支持参数 %1。")).arg(it.key()));
+    }
+
+    KafkaReplayDlqCommand out;
+    out.sourceTopic = req.value(QStringLiteral("sourceTopic")).toString().trimmed();
+    out.targetTopic = req.value(QStringLiteral("targetTopic")).toString().trimmed();
+    if (!isValidKafkaTopicNameStrict(out.sourceTopic))
+        fail("源死信 Topic 名称无效。");
+    if (!isValidKafkaTopicNameStrict(out.targetTopic))
+        fail("目标 Topic 名称无效。");
+    if (out.sourceTopic == out.targetTopic)
+        fail("源死信 Topic 与目标 Topic 不能相同。");
+    if (req.value(QStringLiteral("confirm")).toString().trimmed() != out.targetTopic)
+        fail("请核对并在 confirm 中输入完整目标 Topic 名称。");
+
+    if (!req.contains(QStringLiteral("maxMessages")))
+        fail("请指定 maxMessages（1..500）。");
+    out.maxMessages = integer(req.value(QStringLiteral("maxMessages")), QStringLiteral("maxMessages"), 1, 500);
+
+    if (req.contains(QStringLiteral("partition")))
+        out.partition = integer(req.value(QStringLiteral("partition")), QStringLiteral("partition"), -1, std::numeric_limits<int>::max());
+
+    if (req.contains(QStringLiteral("fromOffset")) && !req.value(QStringLiteral("fromOffset")).isNull())
+        out.fromOffset = nonNegativeInt64(req.value(QStringLiteral("fromOffset")), QStringLiteral("fromOffset"));
+
+    return out;
+}
+
 }

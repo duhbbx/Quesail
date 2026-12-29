@@ -2,6 +2,7 @@
 
 #include "ssh_command_guard.hpp"
 #include "ssh_terminal_themes.hpp"
+#include "../../src/core/ssh_zmodem.hpp"
 
 #include <QElapsedTimer>
 #include <QPlainTextEdit>
@@ -20,6 +21,11 @@ public:
     std::function<void(const QString &host, const QString &path)> directoryReported;
     std::function<bool(const quesail::ui::SshGuardEvaluation &eval, const QString &command)> confirmGuardedCommand;
     std::function<void(const quesail::ui::SshGuardEvaluation &eval, const QString &command)> commandGuardNoticed;
+    std::function<void(quesail::ZmodemTrigger trigger, const QByteArray &initialBytes)> zmodemTriggered;
+    std::function<void(const QByteArray &bytes)> zmodemDataReceived;
+
+    void setZmodemActive(bool active);
+    bool isZmodemActive() const { return zmodemActive_; }
 
     QSize cells() const;
     void output(const QByteArray &bytes);
@@ -98,4 +104,6 @@ private:
     quesail::SshEnvironment sshEnvironment_ = quesail::SshEnvironment::Inherit;
     QString pendingInputLine_;
     bool usedHistoryOrTab_ = false;
+    bool zmodemActive_ = false;
+    QByteArray zmodemDetectTail_;
 };

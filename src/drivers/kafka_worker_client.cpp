@@ -6,6 +6,7 @@
 
 #include <QFile>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 
 namespace quesail {
@@ -82,34 +83,70 @@ public:
                 out.cancelled = true;
                 return out;
             }
-            const auto cmd = parseKafkaCommand(profile_, text);
-            QJsonObject configsObj;
-            for (auto it = cmd.configs.constBegin(); it != cmd.configs.constEnd(); ++it)
-                configsObj.insert(it.key(), it.value());
-            QJsonObject req{
-                {QStringLiteral("operation"), kafkaOpName(cmd.operation)},
-                {QStringLiteral("topic"), cmd.topic},
-                {QStringLiteral("group"), cmd.group},
-                {QStringLiteral("partition"), cmd.partition},
-                {QStringLiteral("partitions"), cmd.partitions},
-                {QStringLiteral("replicationFactor"), cmd.replicationFactor},
-                {QStringLiteral("configs"), configsObj},
-                {QStringLiteral("offset"), cmd.offset},
-                {QStringLiteral("seconds"), cmd.seconds},
-                {QStringLiteral("latest"), cmd.latest},
-                {QStringLiteral("timeoutMs"), timeoutMs_},
-                {QStringLiteral("maxRows"), limits.maxRows},
-                {QStringLiteral("maxCell"), limits.maxCellBytes},
-                {QStringLiteral("maxBytes"), int(qMin<qint64>(limits.maxBytes, 16 * 1024 * 1024))},
-            };
-            if (cmd.key)
-                req.insert(QStringLiteral("keyB64"), QString::fromLatin1(cmd.key->toBase64()));
-            if (cmd.value)
-                req.insert(QStringLiteral("valueB64"), QString::fromLatin1(cmd.value->toBase64()));
-
-            const int waitMs = cmd.operation == KafkaCommand::Operation::Subscribe
-                ? qMax(timeoutMs_, cmd.seconds * 1000 + 3000)
-                : timeoutMs_ + 3000;
+            QJsonObject req;
+            int waitMs = timeoutMs_ + 3000;
+            const auto doc = QJsonDocument::fromJson(text.toUtf8());
+            const QString rawOp = doc.isObject() ? doc.object().value(QStringLiteral("operation")).toString() : QString{};
+            if (rawOp == QLatin1String("resetOffset")) {
+                const auto reset = parseKafkaResetOffsetCommand(profile_, text);
+                req = QJsonObject{
+                    {QStringLiteral("operation"), QStringLiteral("resetOffset")},
+                    {QStringLiteral("readOnly"), profile_.readOnly},
+                    {QStringLiteral("group"), reset.group},
+                    {QStringLiteral("topic"), reset.topic},
+                    {QStringLiteral("mode"), kafkaResetOffsetModeKey(reset.mode)},
+                    {QStringLiteral("timestampMs"), reset.timestampMs},
+                    {QStringLiteral("offset"), reset.offset},
+                    {QStringLiteral("partition"), reset.partition},
+                    {QStringLiteral("timeoutMs"), timeoutMs_},
+                    {QStringLiteral("maxRows"), limits.maxRows},
+                    {QStringLiteral("maxCell"), limits.maxCellBytes},
+                    {QStringLiteral("maxBytes"), int(qMin<qint64>(limits.maxBytes, 16 * 1024 * 1024))},
+                };
+            } else if (rawOp == QLatin1String("replayDlq")) {
+                const auto replay = parseKafkaReplayDlqCommand(profile_, text);
+                req = QJsonObject{
+                    {QStringLiteral("operation"), QStringLiteral("replayDlq")},
+                    {QStringLiteral("readOnly"), profile_.readOnly},
+                    {QStringLiteral("sourceTopic"), replay.sourceTopic},
+                    {QStringLiteral("targetTopic"), replay.targetTopic},
+                    {QStringLiteral("maxMessages"), replay.maxMessages},
+                    {QStringLiteral("partition"), replay.partition},
+                    {QStringLiteral("timeoutMs"), timeoutMs_},
+                    {QStringLiteral("maxRows"), limits.maxRows},
+                    {QStringLiteral("maxCell"), limits.maxCellBytes},
+                    {QStringLiteral("maxBytes"), int(qMin<qint64>(limits.maxBytes, 16 * 1024 * 1024))},
+                };
+                if (replay.fromOffset.has_value())
+                    req.insert(QStringLiteral("fromOffset"), *replay.fromOffset);
+            } else {
+                const auto cmd = parseKafkaCommand(profile_, text);
+                QJsonObject configsObj;
+                for (auto it = cmd.configs.constBegin(); it != cmd.configs.constEnd(); ++it)
+                    configsObj.insert(it.key(), it.value());
+                req = QJsonObject{
+                    {QStringLiteral("operation"), kafkaOpName(cmd.operation)},
+                    {QStringLiteral("topic"), cmd.topic},
+                    {QStringLiteral("group"), cmd.group},
+                    {QStringLiteral("partition"), cmd.partition},
+                    {QStringLiteral("partitions"), cmd.partitions},
+                    {QStringLiteral("replicationFactor"), cmd.replicationFactor},
+                    {QStringLiteral("configs"), configsObj},
+                    {QStringLiteral("offset"), cmd.offset},
+                    {QStringLiteral("seconds"), cmd.seconds},
+                    {QStringLiteral("latest"), cmd.latest},
+                    {QStringLiteral("timeoutMs"), timeoutMs_},
+                    {QStringLiteral("maxRows"), limits.maxRows},
+                    {QStringLiteral("maxCell"), limits.maxCellBytes},
+                    {QStringLiteral("maxBytes"), int(qMin<qint64>(limits.maxBytes, 16 * 1024 * 1024))},
+                };
+                if (cmd.key)
+                    req.insert(QStringLiteral("keyB64"), QString::fromLatin1(cmd.key->toBase64()));
+                if (cmd.value)
+                    req.insert(QStringLiteral("valueB64"), QString::fromLatin1(cmd.value->toBase64()));
+                if (cmd.operation == KafkaCommand::Operation::Subscribe)
+                    waitMs = qMax(timeoutMs_, cmd.seconds * 1000 + 3000);
+            }
             const auto reply = worker_.request(req, cancel, waitMs,
                                                worker_.hasCapability(QStringLiteral("soft_cancel")));
             if (reply.value(QStringLiteral("cancelled")).toBool()) {

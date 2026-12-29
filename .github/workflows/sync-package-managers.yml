@@ -25,6 +25,9 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Validate manifest generator
+        run: python3 scripts/test-package-manifests.py
+
       - name: Resolve release tag and version
         id: meta
         env:
@@ -119,4 +122,61 @@ jobs:
           if ! git diff --cached --quiet; then
             git commit -m "chore: update quesail to ${TAG}"
             git push origin HEAD
+          fi
+
+      - name: Submit Winget manifest PR (when WINGET_GITHUB_TOKEN is configured)
+        if: ${{ inputs.dry_run != true && env.WINGET_GITHUB_TOKEN != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          WINGET_PKGS_REPO: ${{ vars.WINGET_PKGS_REPO || 'microsoft/winget-pkgs' }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          MANIFEST_SRC="dist/package-manifests/winget/Quesail.Quesail.yaml"
+          if [[ ! -f "$MANIFEST_SRC" ]]; then
+            echo "Missing rendered Winget manifest: $MANIFEST_SRC" >&2
+            exit 1
+          fi
+
+          # Ensure authenticated account owns a fork of microsoft/winget-pkgs (idempotent).
+          GH_USER="$(gh api user --jq '.login')"
+          FORK_REPO="${GH_USER}/winget-pkgs"
+          if ! gh repo view "$FORK_REPO" >/dev/null 2>&1; then
+            gh repo fork "$WINGET_PKGS_REPO" --clone=false --default-branch-only
+          fi
+
+          BRANCH="quesail-${VERSION}"
+
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${FORK_REPO}.git" winget-pkgs
+          cd winget-pkgs
+          git remote add upstream "https://github.com/${WINGET_PKGS_REPO}.git"
+          git fetch --depth 1 upstream master
+          git checkout -B "$BRANCH" upstream/master
+
+          mkdir -p "manifests/q/Quesail/Quesail/${VERSION}"
+          cp "../${MANIFEST_SRC}" "manifests/q/Quesail/Quesail/${VERSION}/Quesail.Quesail.yaml"
+
+          git config user.name "quesail-release-bot"
+          git config user.email "release-bot@quesail.app"
+          git add "manifests/q/Quesail/Quesail/${VERSION}/Quesail.Quesail.yaml"
+          if git diff --cached --quiet; then
+            echo "Winget manifest for ${VERSION} is already up to date in ${WINGET_PKGS_REPO}."
+            exit 0
+          fi
+
+          git commit -m "New version: Quesail.Quesail version ${VERSION}"
+          git push --force-with-lease origin "$BRANCH"
+
+          EXISTING_PR="$(gh pr list --repo "$WINGET_PKGS_REPO" --head "${GH_USER}:${BRANCH}" --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "$EXISTING_PR" ]]; then
+            echo "Updated existing Winget PR: $EXISTING_PR" >> "$GITHUB_STEP_SUMMARY"
+          else
+            PR_URL="$(gh pr create \
+              --repo "$WINGET_PKGS_REPO" \
+              --base master \
+              --head "${GH_USER}:${BRANCH}" \
+              --title "New version: Quesail.Quesail version ${VERSION}" \
+              --body "Automated release sync for Quesail ${TAG} from \`${MANIFEST_SRC}\`. Local Windows verification command: \`wingetcreate validate --manifest ${MANIFEST_SRC}\`.")"
+            echo "Opened Winget PR: $PR_URL" >> "$GITHUB_STEP_SUMMARY"
           fi

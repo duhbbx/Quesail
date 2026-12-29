@@ -29,6 +29,7 @@ namespace quesail::ui {
 class Button;
 class CheckBox;
 class NumberInput;
+class SchemaPayloadPreviewWidget;
 class Select;
 class TextInput;
 }
@@ -227,6 +228,7 @@ private:
     SqlEditor *msgBodyEditor_ = nullptr;
     SqlEditor *msgHeadersEditor_ = nullptr;
     SqlEditor *msgKeyEditor_ = nullptr;
+    quesail::ui::SchemaPayloadPreviewWidget *msgSchemaPreview_ = nullptr;
     QVector<quesail::MqMessageRecord> fetchedMessages_;
     QVector<quesail::MqMessageRecord> visibleMessages_;
     std::optional<quesail::MqKafkaPreviewSpec> lastKafkaPreviewSpec_;

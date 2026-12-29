@@ -8,6 +8,7 @@
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QPlainTextEdit>
 #include <QVBoxLayout>
 
@@ -85,6 +86,13 @@ SqliteConnectionPanel::SqliteConnectionPanel(QWidget *parent) : QWidget(parent) 
     cipherForm->addRow(quesail::trText(QStringLiteral("libsqlcipher 路径")), libRow);
     root->addWidget(cipherBox_);
     cipherBox_->setVisible(false);
+
+    auto *sshHint = new QLabel(
+        quesail::trText(QStringLiteral("通过 SSH 访问远端 SQLite 时，优先使用 quesail-sqlite-worker；若未安装，将自动回退到远端 python3（标准库 sqlite3）。")),
+        this);
+    sshHint->setWordWrap(true);
+    sshHint->setObjectName(QStringLiteral("connectionHint"));
+    root->addWidget(sshHint);
 
     auto notify = [this] { if (onChanged) onChanged(); };
     connect(inMemory_, &QCheckBox::toggled, this, [this, notify] { notify(); });

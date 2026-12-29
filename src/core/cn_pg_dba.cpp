@@ -261,9 +261,19 @@ void evaluateParamHealth(CnPgParamEntry &entry, DatabaseKind kind) {
         }
     } else if (name == QLatin1String("database_mode") || name == QLatin1String("sql_compatibility")) {
         entry.healthLevel = QStringLiteral("info");
-        entry.healthHint = isKingbaseEngine(kind)
-                               ? trText(QStringLiteral("当前人大金仓数据库兼容模式：%1")).arg(entry.setting)
-                               : trText(QStringLiteral("当前兼容模式（A=Oracle, B=MySQL, C=TD, PG=PostgreSQL）：%1")).arg(entry.setting);
+        if (isKingbaseEngine(kind)) {
+            entry.healthHint = trText(QStringLiteral("当前人大金仓数据库兼容模式：%1")).arg(entry.setting);
+        } else if (entry.setting.trimmed().compare(QLatin1String("M"), Qt::CaseInsensitive) == 0) {
+            entry.healthHint = trText(QStringLiteral("当前处于 GaussDB M 兼容模式（MySQL 兼容语法与元数据）：%1")).arg(entry.setting);
+        } else {
+            entry.healthHint = trText(QStringLiteral("当前兼容模式（A=Oracle, B=MySQL, C=TD, PG=PostgreSQL, M=MySQL(GaussDB)）：%1")).arg(entry.setting);
+        }
+    } else if (name == QLatin1String("m_format_behavior_compat_options")) {
+        entry.healthLevel = QStringLiteral("info");
+        entry.healthHint = trText(QStringLiteral("GaussDB M 兼容模式行为选项：%1")).arg(entry.setting);
+    } else if (name == QLatin1String("sql_mode")) {
+        entry.healthLevel = QStringLiteral("info");
+        entry.healthHint = trText(QStringLiteral("当前 MySQL 兼容 SQL 模式：%1")).arg(entry.setting);
     } else if (name == QLatin1String("shared_buffers")) {
         entry.healthLevel = QStringLiteral("info");
         entry.healthHint = trText(QStringLiteral("建议设置为物理内存的 25% 左右（需结合实际负载调整）"));
@@ -372,6 +382,9 @@ QString buildCnPgKeyParamsSql(DatabaseKind kind) {
             "ORDER BY category, name "
             "LIMIT 100;");
     }
+    const QString mModeParams = kind == DatabaseKind::GaussDb
+        ? QStringLiteral(", 'm_format_behavior_compat_options', 'sql_mode'")
+        : QString{};
     return QStringLiteral(
         "SELECT name, setting, COALESCE(unit, '') AS unit, category, source, short_desc "
         "FROM pg_settings "
@@ -380,8 +393,9 @@ QString buildCnPgKeyParamsSql(DatabaseKind kind) {
         "'max_connections', 'wal_level', 'archive_mode', 'max_wal_size', "
         "'log_min_duration_statement', 'statement_timeout', "
         "'sql_compatibility', 'enable_wdr_snapshot', 'wdr_snapshot_interval', "
-        "'behavior_compat_options', 'enable_thread_pool', 'dolphin.sql_mode'"
-        ") "
+        "'behavior_compat_options', 'enable_thread_pool', 'dolphin.sql_mode'") +
+        mModeParams +
+        QStringLiteral(") "
         "ORDER BY category, name "
         "LIMIT 100;");
 }
@@ -402,6 +416,13 @@ CnPgCompatibilityInfo parseCnPgCompatibility(const QueryResult &result) {
     info.compatibilityMode = stringCell(row, modeIdx);
     info.encoding = stringCell(row, encIdx);
     info.modeSource = stringCell(row, srcIdx);
+    if (info.compatibilityMode.trimmed().compare(QLatin1String("M"), Qt::CaseInsensitive) == 0) {
+        info.compatibilityMode = QStringLiteral("M");
+        const QString mNote = trText(QStringLiteral("GaussDB M 模式（MySQL 兼容）"));
+        info.modeSource = info.modeSource.trimmed().isEmpty()
+                              ? mNote
+                              : info.modeSource + QStringLiteral(" · ") + mNote;
+    }
     return info;
 }
 

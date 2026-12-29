@@ -222,7 +222,8 @@ KeymapDialog::KeymapDialog(const quesail::KeymapProfile &initial, QWidget *paren
     presetSelect_ = new quesail::ui::Select(this);
     for (const auto preset : {quesail::KeymapPreset::Default, quesail::KeymapPreset::DataGrip,
                               quesail::KeymapPreset::VSCode, quesail::KeymapPreset::Navicat,
-                              quesail::KeymapPreset::Emacs, quesail::KeymapPreset::Custom}) {
+                              quesail::KeymapPreset::Emacs, quesail::KeymapPreset::DBeaver,
+                              quesail::KeymapPreset::Custom}) {
         presetSelect_->addItem(quesail::keymapPresetLabel(preset), static_cast<int>(preset));
     }
     presetSelect_->setMinimumWidth(150);

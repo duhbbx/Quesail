@@ -5,7 +5,8 @@
 ## 1. 文件清单
 
 - 测试主体：`tests/top20_live_regression_test.cpp`（QtTest 无头目标 `quesail-top20-live-regression-tests`）
-- 容器编排：`deploy/docker/docker-compose.top20-live.yml`（Docker Compose v2 `profiles`: `core` / `extended` / `olap` / `all`）
+- 扩展实库验证：`tests/extended_live_regression_test.cpp`（QtTest 无头目标 `quesail-extended-live-regression-tests`）
+- 容器编排：`deploy/docker/docker-compose.top20-live.yml`（Docker Compose v2 `profiles`: `core` / `extended` / `olap` / `mq` / `all`）
 - 执行脚本：`scripts/run-top20-live-regression.py`（拉起服务、等待 TCP 就绪、运行测试并生成 JSON / Markdown 评分卡）
 - CI 工作流：`.github/workflows/live-top20-regression.yml`（支持手动 `workflow_dispatch` 与每周定时回归 `0 4 * * 0`）
 
@@ -124,3 +125,40 @@ Oracle、达梦 DM8、金仓 KingbaseES、OceanBase、StarRocks 以及独立部�
 - **SKIP**：未设置 `<PREFIX>_PORT`、被 `QUESAIL_LIVE_SKIP_ENGINES` 排除，或当前构建未编译对应驱动（如 DuckDB/JDBC 驱动未启用）。
 - **FAIL**：已连接但在探测、DDL/DML、事务、画像或清理阶段发生断言失败/异常。
 - **`--ci-gate` 规则**：只要存在任意 `FAIL`，或被显式要求运行的引擎（`--engines` 列表、`embedded` 下的 SQLite、`--compose-up` 拉起的所有 Compose 服务）不是 `PASS`，脚本将返回非零退出码阻断流水线。
+
+## 8. 扩展实库验证钩子（`extended_live_regression_test.cpp`）
+
+除 Top-20 基础 CRUD/画像矩阵外，`tests/extended_live_regression_test.cpp` 覆盖以下高价值扩展场景（未配置对应 `QUESAIL_LIVE_*_PORT` 时自动 `QSKIP`，绝不自动连接用户数据库，且绝不记录明文密码）：
+
+| 场景 | 环境变量前缀 | Compose Profile / 端口 | 验证内容 |
+|---|---|---|---|
+| **GaussDB（含 M 兼容模式与多版本 JAR）** | `QUESAIL_LIVE_GAUSSDB` | 外部自托管（默认 `8000`） | `SELECT version()`、`SHOW sql_compatibility;`（接受 `A` / `B` / `C` / `PG` / `M`）、`QUESAIL_LIVE_GAUSSDB_JAR` 多变体驱动路径校验及 SM3 认证诊断契约 |
+| **ClickHouse ALTER 生命周期** | `QUESAIL_LIVE_CLICKHOUSE` | `core`（`19000` / `18123`） | 临时 `MergeTree` 表 `CREATE` → `ALTER ADD/MODIFY/COMMENT COLUMN` → `MODIFY TTL` → 元数据回读 → `DROP` |
+| **Doris / StarRocks ALTER 生命周期** | `QUESAIL_LIVE_DORIS` / `QUESAIL_LIVE_STARROCKS` | `olap`（Doris `39030`；StarRocks 外置 `9030`） | 临时表 `CREATE` → `ALTER ADD/MODIFY COLUMN` 及注释修改 → `SHOW FULL COLUMNS` 回读 → `DROP` |
+| **Kafka（KRaft）深层操作** | `QUESAIL_LIVE_KAFKA` | `mq`（`19092`） | 集群 `status` 与 `topics` 列表探测，以及命令构造器契约（含 `resetOffset` 规范） |
+| **RabbitMQ 深层操作** | `QUESAIL_LIVE_RABBITMQ` | `mq`（HTTP Management `15672` / AMQP `25672`） | 管理 API `overview` 与 `vhosts` 探测，以及拓扑查询 / `replayDlq` 命令构造契约 |
+| **RocketMQ 深层操作** | `QUESAIL_LIVE_ROCKETMQ` | 外部自托管（默认 `9876`） | DLQ 查询/重放（`replayDlq`）、消息轨迹与 `resetOffsetByTime` 命令构造契约 |
+| **SQLite SSH Python3 回退验证** | `QUESAIL_LIVE_SQLITE_SSH` | 本地 `python3`（无网络依赖） | 临时 SQLite 文件通过 `python3 -c` 执行 `sqlite3` SQL/JSON 往返验证，并校验 `normalizeRemoteSqlitePathOverSsh()` 路径规范化 |
+
+运行示例：
+
+```bash
+# 查看扩展钩子清单
+python3 scripts/run-top20-live-regression.py --list-extended-hooks
+
+# 拉起 Kafka (KRaft) + RabbitMQ 并运行扩展实库测试
+python3 scripts/run-top20-live-regression.py \
+  --build-dir build \
+  --tier mq \
+  --compose-up \
+  --compose-down \
+  --include-extended-live
+
+# 在已有核心/OLAP 服务上追加执行扩展实库验证
+python3 scripts/run-top20-live-regression.py \
+  --build-dir build \
+  --tier olap \
+  --compose-up \
+  --compose-down \
+  --include-extended-live
+```

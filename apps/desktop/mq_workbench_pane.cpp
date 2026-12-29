@@ -1,5 +1,5 @@
 #include "mq_workbench_pane.hpp"
-#include "mq_topology_dlq_dialog.hpp"
+#include "mq_workbench_deep_ops.hpp"
 #include "components.hpp"
 #include "editor.hpp"
 #include "message_dialog.hpp"
@@ -187,7 +187,8 @@ void MqWorkbenchPane::setupUi() {
 
     auto *extToolsBtn = new Button(QStringLiteral("扩展工具"), QStringLiteral("mqWorkbenchExtTools"), Icon::Network, this);
     connect(extToolsBtn, &QToolButton::clicked, this, [this, extToolsBtn] {
-        openMqExtendedToolsMenu(this, extToolsBtn, driverKind_, activeVhost_, currentTarget(), readOnly_, openQueryDraft_);
+        const QString group = groupSelect_ ? groupSelect_->currentText().trimmed() : QString();
+        quesail::ui::openMqDeepOpsMenu(this, extToolsBtn, driverKind_, activeVhost_, group, currentTarget(), readOnly_, openQueryDraft_);
     });
     header->addWidget(extToolsBtn);
 
@@ -522,6 +523,7 @@ QWidget *MqWorkbenchPane::buildMessagesTab() {
     msgInspectorTabs_->addTab(msgBodyEditor_, quesail::trText(QStringLiteral("Body (JSON)")));
     msgInspectorTabs_->addTab(msgHeadersEditor_, quesail::trText(QStringLiteral("Headers 与属性")));
     msgInspectorTabs_->addTab(msgKeyEditor_, quesail::trText(QStringLiteral("Key")));
+    msgSchemaPreview_ = quesail::ui::attachMqSchemaPayloadPreview(msgInspectorTabs_, msgInspectorTabs_);
     inspLayout->addWidget(msgInspectorTabs_, 1);
 
     splitter->addWidget(inspector);
@@ -585,8 +587,22 @@ QWidget *MqWorkbenchPane::buildGroupsTab() {
 
     groupsRefreshBtn_ = new Button(QStringLiteral("刷新"), QStringLiteral("mqGroupsRefreshBtn"), Icon::Refresh);
     groupsCopyBtn_ = new Button(QStringLiteral("复制详情"), QStringLiteral("mqGroupsCopyBtn"), Icon::Copy);
+    auto *groupsDeepOpsBtn = new Button(
+        driverKind_ == quesail::DatabaseKind::Kafka ? QStringLiteral("位点重置") : QStringLiteral("拓扑与死信"),
+        QStringLiteral("mqGroupsDeepOpsBtn"), Icon::Protection, page);
+    connect(groupsDeepOpsBtn, &QToolButton::clicked, this, [this] {
+        const QString group = groupSelect_ ? groupSelect_->currentText().trimmed() : QString();
+        if (driverKind_ == quesail::DatabaseKind::Kafka) {
+            const auto cmd = quesail::ui::showKafkaResetOffsetDialog(this, readOnly_, group, currentTarget(), -1);
+            if (cmd.valid && openQueryDraft_)
+                openQueryDraft_(cmd.commandText);
+        } else {
+            quesail::ui::openBrokerTopologyDlqDialog(this, driverKind_, activeVhost_, currentTarget(), readOnly_, openQueryDraft_);
+        }
+    });
     bar->addWidget(groupsRefreshBtn_);
     bar->addWidget(groupsCopyBtn_);
+    bar->addWidget(groupsDeepOpsBtn);
     layout->addLayout(bar);
 
     auto *splitter = new QSplitter(Qt::Horizontal);
@@ -1263,61 +1279,12 @@ void MqWorkbenchPane::openCreateTopicDialog() {
     if (readOnly_ || driverKind_ != quesail::DatabaseKind::Kafka)
         return;
 
-    Dialog dialog(this);
-    dialog.setObjectName(QStringLiteral("mqCreateTopicDialog"));
-    dialog.setWindowTitle(quesail::trText(QStringLiteral("新建 Kafka Topic")));
-    dialog.resize(460, 290);
-
-    auto *layout = new QVBoxLayout(&dialog);
-    auto *form = new QFormLayout;
-    auto *nameInput = new TextInput(&dialog);
-    nameInput->setObjectName(QStringLiteral("mqCreateTopicNameInput"));
-    nameInput->setPlaceholderText(quesail::trText(QStringLiteral("例如 orders.events")));
-    form->addRow(quesail::trText(QStringLiteral("Topic 名称")), nameInput);
-
-    auto *partInput = new NumberInput(&dialog);
-    partInput->setObjectName(QStringLiteral("mqCreateTopicPartitionsInput"));
-    partInput->setRange(1, 10000);
-    partInput->setValue(3);
-    form->addRow(quesail::trText(QStringLiteral("分区数")), partInput);
-
-    auto *rfInput = new NumberInput(&dialog);
-    rfInput->setObjectName(QStringLiteral("mqCreateTopicRfInput"));
-    rfInput->setRange(-1, 100);
-    rfInput->setValue(1);
-    form->addRow(quesail::trText(QStringLiteral("副本因子")), rfInput);
-
-    auto *cfgInput = new MultiLineInput(&dialog);
-    cfgInput->setObjectName(QStringLiteral("mqCreateTopicConfigsInput"));
-    cfgInput->setPlaceholderText(quesail::trText(QStringLiteral("可选配置（每行 key=value），例如 retention.ms=604800000")));
-    cfgInput->setMaximumHeight(90);
-    form->addRow(quesail::trText(QStringLiteral("主题配置")), cfgInput);
-    layout->addLayout(form);
-
-    auto *buttons = new FormButtons(&dialog);
-    buttons->button(QDialogButtonBox::Save)->setText(quesail::trText(QStringLiteral("创建")));
-    layout->addWidget(buttons);
-
-    quesail::MqValidatedCommand validated;
-    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
-        quesail::MqKafkaCreateTopicSpec spec;
-        spec.topic = nameInput->text().trimmed();
-        spec.partitions = partInput->value();
-        spec.replicationFactor = rfInput->value();
-        spec.configsText = cfgInput->toPlainText();
-        validated = quesail::buildKafkaCreateTopicCommand(readOnly_, spec);
-        if (!validated.valid) {
-            MessageDialog::warning(&dialog, quesail::trText(QStringLiteral("参数无效")), validated.error);
-            return;
-        }
-        dialog.accept();
-    });
-    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-
-    if (dialog.exec() != QDialog::Accepted || !validated.valid)
+    QString createdTopic;
+    const auto validated = quesail::ui::showKafkaCreateTopicDialog(this, readOnly_, &createdTopic);
+    if (!validated.valid)
         return;
 
-    pendingTarget_ = nameInput->text().trimmed();
+    pendingTarget_ = createdTopic;
     enqueueValidated(TaskKind::CreateTopic, validated, pendingTarget_, QString(), true);
 }
 
@@ -1361,7 +1328,8 @@ void MqWorkbenchPane::showTopicsContextMenu(const QPoint &pos) {
             ->setEnabled(!readOnly_);
     }
     addIconAction(menu, Icon::Network, QStringLiteral("拓扑与死信工具"), this, [this] {
-        openMqExtendedToolsMenu(this, topicsTable_, driverKind_, activeVhost_, currentTarget(), readOnly_, openQueryDraft_);
+        const QString group = groupSelect_ ? groupSelect_->currentText().trimmed() : QString();
+        quesail::ui::openMqDeepOpsMenu(this, topicsTable_, driverKind_, activeVhost_, group, currentTarget(), readOnly_, openQueryDraft_);
     });
     addIconAction(menu, Icon::Refresh, QStringLiteral("刷新"), this, &MqWorkbenchPane::loadOverview);
     menu.execAt(topicsTable_->viewport()->mapToGlobal(pos), topicsTable_);
@@ -1525,6 +1493,7 @@ void MqWorkbenchPane::showSelectedMessageInspector() {
             msgHeadersEditor_->clear();
         if (msgKeyEditor_)
             msgKeyEditor_->clear();
+        quesail::ui::updateMqSchemaPayloadPreview(msgSchemaPreview_, nullptr);
         return;
     }
 
@@ -1543,6 +1512,7 @@ void MqWorkbenchPane::showSelectedMessageInspector() {
         msgHeadersEditor_->setPlainText(m.headersText.isEmpty() ? QStringLiteral("{}") : m.headersText);
     if (msgKeyEditor_)
         msgKeyEditor_->setPlainText(m.key.isEmpty() ? m.id : m.key);
+    quesail::ui::updateMqSchemaPayloadPreview(msgSchemaPreview_, &m);
 }
 
 void MqWorkbenchPane::exportMessagesJson() {

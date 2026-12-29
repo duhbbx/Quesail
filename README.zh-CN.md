@@ -222,6 +222,24 @@ Quesail 在 11 大分类下支持 130+ 种连接类型：
 
 各平台安装包与绿色便携归档发布于 [GitHub Releases（最新版）](https://github.com/duhbbx/Quesail/releases/latest)，CI 构建产物见 [GitHub Actions](https://github.com/duhbbx/Quesail/actions/workflows/build.yml)，完整平台矩阵、依赖说明与厂商驱动配置请查阅 [构建指南](BUILDING.md)。
 
+### 包管理器安装
+
+也可通过 Homebrew（macOS）、Scoop（Windows）或 Winget（Windows）一键安装与更新：
+
+```sh
+# macOS（Homebrew Cask — 桌面端应用与 quesail-cli）
+brew install --cask duhbbx/tap/quesail
+
+# macOS（Homebrew Formula — 独立 quesail-cli 与 quesail-sql）
+brew install duhbbx/tap/quesail-cli
+
+# Windows（Scoop）
+scoop bucket add quesail https://github.com/duhbbx/scoop-bucket && scoop install quesail
+
+# Windows（Winget）
+winget install Quesail.Quesail
+```
+
 ### 用户下载矩阵（安装包 + 免安装绿色版）
 
 > 下方所有链接均固定指向 **GitHub Releases 最新正式版**（`/releases/latest/download/...`），发版后自动指向最新版本：

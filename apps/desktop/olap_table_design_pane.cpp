@@ -20,6 +20,7 @@
 #include <QHeaderView>
 #include <QItemSelectionModel>
 #include <QLabel>
+#include <QMetaObject>
 #include <QPointer>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -279,11 +280,13 @@ private:
 
 OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
                                          const CatalogNode &node,
+                                         bool existing,
                                          QWidget *parent)
-    : WorkspacePane(parent), profile_(profile), node_(node) {
-    kind = WorkspaceTabKind::CreateTable;
+    : WorkspacePane(parent), profile_(profile), node_(node), existing_(existing) {
+    kind = existing_ ? WorkspaceTabKind::AlterTable : WorkspaceTabKind::CreateTable;
     profileId = profile.id;
     database = node.database.isEmpty() ? profile.database : node.database;
+    tableName_ = node.object.isEmpty() ? node.name : node.object;
     setObjectName(QStringLiteral("olapTableDesignPane"));
 
     auto *root = new QVBoxLayout(this);
@@ -297,9 +300,12 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
     iconLabel->setPixmap(databaseIcon(profile_.driver).pixmap(16, 16));
     toolbar->addWidget(iconLabel);
 
-    const QString scopeText = database.isEmpty()
+    const QString scopeBase = database.isEmpty()
                                   ? QStringLiteral("%1 · %2").arg(engineLabel(), profile_.name)
                                   : QStringLiteral("%1 · %2 / %3").arg(engineLabel(), profile_.name, database);
+    const QString scopeText = existing_ && !tableName_.isEmpty()
+                                  ? scopeBase + QLatin1Char('.') + tableName_
+                                  : scopeBase;
     contextLabel_ = new QLabel(scopeText, this);
     contextLabel_->setObjectName(QStringLiteral("olapContextLabel"));
     contextLabel_->setTextFormat(Qt::PlainText);
@@ -512,6 +518,16 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
         optionsForm->addRow(QStringLiteral("Replication"), dorisReplicationSpin_);
     }
 
+    if (existing_) {
+        immutableHintLabel_ = new QLabel(
+            quesail::trText(QStringLiteral("已锁定不可变结构属性（数据库、表名、引擎/数据模型、分区与排序/分布策略）。")),
+            optionsCard_);
+        immutableHintLabel_->setObjectName(QStringLiteral("olapImmutableHintLabel"));
+        immutableHintLabel_->setWordWrap(true);
+        immutableHintLabel_->setTextFormat(Qt::PlainText);
+        optionsForm->addRow(QString{}, immutableHintLabel_);
+    }
+
     leftLayout->addWidget(optionsCard_);
     leftScroll->setWidget(leftContainer);
     mainSplitter->addWidget(leftScroll);
@@ -523,7 +539,9 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
     rightLayout->setContentsMargins(12, 10, 12, 10);
     rightLayout->setSpacing(8);
 
-    previewHeader_ = new QLabel(quesail::trText(QStringLiteral("DDL 实时预览")), previewCard_);
+    previewHeader_ = new QLabel(
+        quesail::trText(existing_ ? QStringLiteral("ALTER 变更预览") : QStringLiteral("DDL 实时预览")),
+        previewCard_);
     rightLayout->addWidget(previewHeader_);
 
     validationDetailLabel_ = new QLabel(previewCard_);
@@ -603,24 +621,30 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
             emit executeSqlRequested(cachedSql_);
     });
 
-    // Seed starter columns
-    QVector<OlapColumnSpec> starterColumns;
-    OlapColumnSpec idCol;
-    idCol.name = QStringLiteral("id");
-    idCol.type = isClickHouse() ? QStringLiteral("UInt64") : QStringLiteral("BIGINT");
-    idCol.isKey = true;
-    starterColumns << idCol;
+    // Seed starter columns in create mode; existing mode loads from database.
+    if (existing_) {
+        databaseEdit_->setText(database);
+        tableNameEdit_->setText(tableName_);
+        lockImmutableControls();
+    } else {
+        QVector<OlapColumnSpec> starterColumns;
+        OlapColumnSpec idCol;
+        idCol.name = QStringLiteral("id");
+        idCol.type = isClickHouse() ? QStringLiteral("UInt64") : QStringLiteral("BIGINT");
+        idCol.isKey = true;
+        starterColumns << idCol;
 
-    OlapColumnSpec tsCol;
-    tsCol.name = QStringLiteral("created_at");
-    tsCol.type = isClickHouse() ? QStringLiteral("DateTime") : QStringLiteral("DATETIME");
-    starterColumns << tsCol;
+        OlapColumnSpec tsCol;
+        tsCol.name = QStringLiteral("created_at");
+        tsCol.type = isClickHouse() ? QStringLiteral("DateTime") : QStringLiteral("DATETIME");
+        starterColumns << tsCol;
 
-    columnModel_->setColumns(std::move(starterColumns));
-    if (isClickHouse())
-        chOrderByEdit_->setText(QStringLiteral("id"));
-    else
-        dorisKeyColumnsEdit_->setText(QStringLiteral("id"));
+        columnModel_->setColumns(std::move(starterColumns));
+        if (isClickHouse())
+            chOrderByEdit_->setText(QStringLiteral("id"));
+        else
+            dorisKeyColumnsEdit_->setText(QStringLiteral("id"));
+    }
 
     bindThemeRefresh(this, [this] { applyPaneTheme(); });
     applyPaneTheme();
@@ -629,6 +653,11 @@ OlapTableDesignPane::OlapTableDesignPane(const ConnectionProfile &profile,
 }
 
 OlapTableDesignPane::~OlapTableDesignPane() = default;
+
+bool OlapTableDesignPane::matchesTable(const QString &id, const CatalogNode &node) const {
+    const QString targetTable = node.object.isEmpty() ? node.name : node.object;
+    return profileId == id && database == node.database && tableName_ == targetTable;
+}
 
 bool OlapTableDesignPane::isClickHouse() const {
     return profile_.driver == DatabaseKind::ClickHouse;
@@ -650,6 +679,9 @@ QString OlapTableDesignPane::engineLabel() const {
 
 QString OlapTableDesignPane::tabTitle() const {
     const QString scope = database.isEmpty() ? engineLabel() : database;
+    if (existing_ && !tableName_.isEmpty())
+        return scope + QLatin1Char('.') + tableName_ + QStringLiteral(" · ") +
+               quesail::trText(QStringLiteral("修改表"));
     return scope + QStringLiteral(" · ") + quesail::trText(QStringLiteral("新建表"));
 }
 
@@ -710,10 +742,189 @@ void OlapTableDesignPane::executeCreateSql(const ConnectionProfile &authProfile,
         });
 }
 
+void OlapTableDesignPane::executeAlterStatements(const ConnectionProfile &authProfile,
+                                                 const QStringList &statements,
+                                                 std::function<void()> onSuccess) {
+    if (statements.isEmpty() || executing_ || serviceBusy_ || loading_)
+        return;
+    const int total = statements.size();
+    setExecutionState(true, quesail::trText(QStringLiteral("正在执行 (1/%1)")).arg(total), false);
+    const auto token = cancellation();
+    connect(this, &QObject::destroyed, this, [token] { token->store(true); });
+    QPointer<OlapTableDesignPane> self(this);
+    const bool clickHouse = isClickHouse();
+    const QString dbName = database;
+    const QString tblName = tableName_;
+
+    struct AlterRunOutcome {
+        int succeeded = 0;
+        int failedIndex = -1;
+        QString error;
+        bool refreshed = false;
+        ClickHouseTableSpec chSpec;
+        DorisTableSpec dorisSpec;
+    };
+
+    runDatabaseJob(
+        this,
+        [self, authProfile, statements, token, clickHouse, dbName, tblName, total]() -> AlterRunOutcome {
+            AlterRunOutcome out;
+            const auto db = connectDatabase(authProfile);
+            for (int i = 0; i < total; ++i) {
+                if (token->load()) {
+                    out.failedIndex = i;
+                    out.error = quesail::trText(QStringLiteral("操作已取消。"));
+                    break;
+                }
+                if (self) {
+                    const int step = i + 1;
+                    QMetaObject::invokeMethod(
+                        self.data(),
+                        [self, step, total] {
+                            if (self)
+                                self->setExecutionState(
+                                    true, quesail::trText(QStringLiteral("正在执行 (%1/%2)")).arg(step).arg(total), false);
+                        },
+                        Qt::QueuedConnection);
+                }
+                const auto res = db->execute(statements.at(i), QueryLimits{}, token);
+                if (res.cancelled || !res.error.isEmpty()) {
+                    out.failedIndex = i;
+                    out.error = res.cancelled ? quesail::trText(QStringLiteral("操作已取消。")) : res.error;
+                    break;
+                }
+                ++out.succeeded;
+            }
+            if (out.failedIndex < 0 && !token->load()) {
+                QString readErr;
+                if (clickHouse) {
+                    auto spec = readClickHouseTableSpec(*db, authProfile, dbName, tblName, token, &readErr);
+                    if (readErr.isEmpty()) {
+                        out.chSpec = std::move(spec);
+                        out.refreshed = true;
+                    }
+                } else {
+                    auto spec = readDorisTableSpec(*db, authProfile, dbName, tblName, token, &readErr);
+                    if (readErr.isEmpty()) {
+                        out.dorisSpec = std::move(spec);
+                        out.refreshed = true;
+                    }
+                }
+            }
+            return out;
+        },
+        [self, clickHouse, total, onSuccess = std::move(onSuccess)](std::optional<AlterRunOutcome> outcome,
+                                                                    const QString &error) {
+            if (!self)
+                return;
+            if (!error.isEmpty()) {
+                self->setExecutionState(
+                    false, quesail::trText(QStringLiteral("执行失败")) + QStringLiteral("：") + error, true);
+                return;
+            }
+            if (!outcome) {
+                self->setExecutionState(false, quesail::trText(QStringLiteral("执行失败")), true);
+                return;
+            }
+            if (outcome->failedIndex >= 0) {
+                const QString msg = quesail::trText(QStringLiteral("执行失败（第 %1/%2 条）：%3"))
+                                        .arg(outcome->failedIndex + 1)
+                                        .arg(total)
+                                        .arg(outcome->error);
+                self->setExecutionState(false, msg, true);
+                if (outcome->succeeded > 0 && onSuccess)
+                    onSuccess();
+                return;
+            }
+            if (outcome->refreshed) {
+                if (clickHouse)
+                    self->applyClickHouseSpec(outcome->chSpec);
+                else
+                    self->applyDorisSpec(outcome->dorisSpec);
+                self->loaded_ = true;
+                self->refreshPreview();
+            } else {
+                self->loadExistingSpec();
+            }
+            self->setExecutionState(false, quesail::trText(QStringLiteral("执行完成（共 %1 条）")).arg(total), false);
+            if (onSuccess)
+                onSuccess();
+        });
+}
+
+void OlapTableDesignPane::loadExistingSpec() {
+    if (!existing_ || loading_ || executing_)
+        return;
+    const auto auth = resolveAuth_ ? resolveAuth_(profileId) : std::nullopt;
+    if (!auth) {
+        setExecutionState(false, quesail::trText(QStringLiteral("连接不可用")), true);
+        updateContextualFieldStates();
+        refreshPreview();
+        return;
+    }
+
+    loading_ = true;
+    loaded_ = false;
+    setExecutionState(false, quesail::trText(QStringLiteral("正在读取表结构")), false);
+    updateContextualFieldStates();
+    updateActionStates();
+
+    const auto token = cancellation();
+    connect(this, &QObject::destroyed, this, [token] { token->store(true); });
+    QPointer<OlapTableDesignPane> self(this);
+    const bool clickHouse = isClickHouse();
+    const QString dbName = database;
+    const QString tblName = tableName_;
+    const ConnectionProfile authProfile = *auth;
+
+    struct LoadOutcome {
+        bool ok = false;
+        QString error;
+        ClickHouseTableSpec chSpec;
+        DorisTableSpec dorisSpec;
+    };
+
+    runDatabaseJob(
+        this,
+        [authProfile, clickHouse, dbName, tblName, token]() -> LoadOutcome {
+            LoadOutcome out;
+            const auto db = connectDatabase(authProfile);
+            if (clickHouse)
+                out.chSpec = readClickHouseTableSpec(*db, authProfile, dbName, tblName, token, &out.error);
+            else
+                out.dorisSpec = readDorisTableSpec(*db, authProfile, dbName, tblName, token, &out.error);
+            out.ok = out.error.isEmpty();
+            return out;
+        },
+        [self, clickHouse](std::optional<LoadOutcome> outcome, const QString &error) {
+            if (!self)
+                return;
+            self->loading_ = false;
+            if (!error.isEmpty() || !outcome || !outcome->ok) {
+                const QString msg = !error.isEmpty() ? error : (outcome ? outcome->error : QString{});
+                self->setExecutionState(
+                    false, quesail::trText(QStringLiteral("读取表结构失败")) + QStringLiteral("：") + msg, true);
+                self->updateContextualFieldStates();
+                self->refreshPreview();
+                return;
+            }
+            if (clickHouse)
+                self->applyClickHouseSpec(outcome->chSpec);
+            else
+                self->applyDorisSpec(outcome->dorisSpec);
+            self->loaded_ = true;
+            self->setExecutionState(false, {}, false);
+            self->updateContextualFieldStates();
+            self->refreshPreview();
+        });
+}
+
 void OlapTableDesignPane::bindExecution(
     std::function<std::optional<ConnectionProfile>(const QString &)> resolveAuth,
     std::function<void()> onTableCreated,
     std::function<void(const QString &, const QString &)> onOpenQuery) {
+    resolveAuth_ = std::move(resolveAuth);
+    onTableChanged_ = std::move(onTableCreated);
     QPointer<OlapTableDesignPane> self(this);
     connect(this, &OlapTableDesignPane::openInQueryRequested, this,
             [self, onOpenQuery = std::move(onOpenQuery)](const QString &sql) {
@@ -721,24 +932,29 @@ void OlapTableDesignPane::bindExecution(
                     onOpenQuery(self->database, sql);
             });
     connect(this, &OlapTableDesignPane::executeSqlRequested, this,
-            [self, resolveAuth = std::move(resolveAuth), onTableCreated = std::move(onTableCreated)](const QString &sql) {
+            [self](const QString &sql) {
                 if (!self)
                     return;
-                const auto auth = resolveAuth ? resolveAuth(self->profileId) : std::nullopt;
+                const auto auth = self->resolveAuth_ ? self->resolveAuth_(self->profileId) : std::nullopt;
                 if (!auth) {
                     self->setExecutionState(false, quesail::trText(QStringLiteral("连接不可用")), true);
                     return;
                 }
-                self->executeCreateSql(*auth, sql, onTableCreated);
+                if (self->existing_)
+                    self->executeAlterStatements(*auth, self->cachedStatements_, self->onTableChanged_);
+                else
+                    self->executeCreateSql(*auth, sql, self->onTableChanged_);
             });
+    if (existing_)
+        loadExistingSpec();
 }
 
 QJsonObject OlapTableDesignPane::sessionState() const {
     return QJsonObject{
-        {QStringLiteral("kind"), QStringLiteral("olapCreateTable")},
+        {QStringLiteral("kind"), existing_ ? QStringLiteral("olapAlterTable") : QStringLiteral("olapCreateTable")},
         {QStringLiteral("profileId"), profileId},
         {QStringLiteral("database"), databaseEdit_ ? databaseEdit_->text().trimmed() : database},
-        {QStringLiteral("tableName"), tableNameEdit_ ? tableNameEdit_->text().trimmed() : QString{}},
+        {QStringLiteral("tableName"), tableNameEdit_ ? tableNameEdit_->text().trimmed() : tableName_},
     };
 }
 
@@ -759,6 +975,11 @@ void OlapTableDesignPane::applyPaneTheme() {
         validationDetailLabel_->setStyleSheet(
             QStringLiteral("color:%1; background:transparent; border:0;")
                 .arg(validationValid_ ? c.textSecondary : c.danger));
+    }
+    if (immutableHintLabel_) {
+        immutableHintLabel_->setStyleSheet(
+            QStringLiteral("color:%1; background:transparent; border:0; font-size:11px;")
+                .arg(c.textMuted));
     }
     if (statusBanner_ && !statusBanner_->text().isEmpty()) {
         const QString bg = statusIsError_ ? c.badgeProdBg : c.badgeDevBg;
@@ -805,9 +1026,26 @@ void OlapTableDesignPane::populateDorisModelSelect() {
 void OlapTableDesignPane::updateContextualFieldStates() {
     const int row = columnsTable_->currentIndex().row();
     const int rowCount = columnModel_->rowCount();
-    removeColumnBtn_->setEnabled(row >= 0 && row < rowCount);
-    moveUpBtn_->setEnabled(row > 0);
-    moveDownBtn_->setEnabled(row >= 0 && row + 1 < rowCount);
+    const bool editableCols = !existing_ || (loaded_ && !loading_ && !executing_);
+    addColumnBtn_->setEnabled(editableCols);
+    removeColumnBtn_->setEnabled(editableCols && row >= 0 && row < rowCount);
+    moveUpBtn_->setEnabled(!existing_ && row > 0);
+    moveDownBtn_->setEnabled(!existing_ && row >= 0 && row + 1 < rowCount);
+
+    if (existing_) {
+        if (isClickHouse()) {
+            chEngineSelect_->setEnabled(false);
+            chVersionColEdit_->setEnabled(false);
+            chZooPathEdit_->setEnabled(false);
+            chReplicaNameEdit_->setEnabled(false);
+        } else {
+            dorisModelSelect_->setEnabled(false);
+            dorisRandomCheck_->setEnabled(false);
+            dorisHashColumnsEdit_->setEnabled(false);
+            dorisBucketsSpin_->setEnabled(false);
+        }
+        return;
+    }
 
     if (isClickHouse()) {
         const auto engine = static_cast<ClickHouseEngine>(chEngineSelect_->currentData().toInt());
@@ -822,11 +1060,99 @@ void OlapTableDesignPane::updateContextualFieldStates() {
     }
 }
 
+void OlapTableDesignPane::lockImmutableControls() {
+    databaseEdit_->setReadOnly(true);
+    tableNameEdit_->setReadOnly(true);
+    if (isClickHouse()) {
+        chEngineSelect_->setEnabled(false);
+        chOrderByEdit_->setReadOnly(true);
+        chPrimaryKeyEdit_->setReadOnly(true);
+        chPartitionByEdit_->setReadOnly(true);
+        chVersionColEdit_->setReadOnly(true);
+        chZooPathEdit_->setReadOnly(true);
+        chReplicaNameEdit_->setReadOnly(true);
+        chSettingsEdit_->setReadOnly(true);
+    } else {
+        dorisModelSelect_->setEnabled(false);
+        dorisKeyColumnsEdit_->setReadOnly(true);
+        dorisPartitionEdit_->setReadOnly(true);
+        dorisRandomCheck_->setEnabled(false);
+        dorisHashColumnsEdit_->setReadOnly(true);
+        dorisBucketsSpin_->setEnabled(false);
+    }
+}
+
+void OlapTableDesignPane::applyClickHouseSpec(const ClickHouseTableSpec &spec) {
+    beforeClickHouse_ = spec;
+    database = spec.database;
+    tableName_ = spec.tableName;
+    syncing_ = true;
+    const QSignalBlocker bDb(databaseEdit_);
+    const QSignalBlocker bTbl(tableNameEdit_);
+    const QSignalBlocker bCmt(tableCommentEdit_);
+    const QSignalBlocker bEng(chEngineSelect_);
+    const QSignalBlocker bOrd(chOrderByEdit_);
+    const QSignalBlocker bPk(chPrimaryKeyEdit_);
+    const QSignalBlocker bPart(chPartitionByEdit_);
+    const QSignalBlocker bTtl(chTtlEdit_);
+    const QSignalBlocker bVer(chVersionColEdit_);
+    const QSignalBlocker bZoo(chZooPathEdit_);
+    const QSignalBlocker bRep(chReplicaNameEdit_);
+
+    databaseEdit_->setText(spec.database);
+    tableNameEdit_->setText(spec.tableName);
+    tableCommentEdit_->setText(spec.comment);
+    const int engIdx = chEngineSelect_->findData(static_cast<int>(spec.engine));
+    if (engIdx >= 0)
+        chEngineSelect_->setCurrentIndex(engIdx);
+    chOrderByEdit_->setText(spec.orderBy.join(QStringLiteral(", ")));
+    chPrimaryKeyEdit_->setText(spec.primaryKey);
+    chPartitionByEdit_->setText(spec.partitionBy);
+    chTtlEdit_->setText(spec.ttlExpr);
+    chVersionColEdit_->setText(spec.replacingVersionCol);
+    chZooPathEdit_->setText(spec.replicatedZooPath);
+    chReplicaNameEdit_->setText(spec.replicatedReplicaName);
+    columnModel_->setColumns(spec.columns);
+    syncing_ = false;
+}
+
+void OlapTableDesignPane::applyDorisSpec(const DorisTableSpec &spec) {
+    beforeDoris_ = spec;
+    database = spec.database;
+    tableName_ = spec.tableName;
+    syncing_ = true;
+    const QSignalBlocker bDb(databaseEdit_);
+    const QSignalBlocker bTbl(tableNameEdit_);
+    const QSignalBlocker bCmt(tableCommentEdit_);
+    const QSignalBlocker bMod(dorisModelSelect_);
+    const QSignalBlocker bKey(dorisKeyColumnsEdit_);
+    const QSignalBlocker bPart(dorisPartitionEdit_);
+    const QSignalBlocker bRand(dorisRandomCheck_);
+    const QSignalBlocker bHash(dorisHashColumnsEdit_);
+    const QSignalBlocker bBkt(dorisBucketsSpin_);
+    const QSignalBlocker bRep(dorisReplicationSpin_);
+
+    databaseEdit_->setText(spec.database);
+    tableNameEdit_->setText(spec.tableName);
+    tableCommentEdit_->setText(spec.comment);
+    const int modIdx = dorisModelSelect_->findData(static_cast<int>(spec.modelKind));
+    if (modIdx >= 0)
+        dorisModelSelect_->setCurrentIndex(modIdx);
+    dorisKeyColumnsEdit_->setText(spec.keyColumns.join(QStringLiteral(", ")));
+    dorisPartitionEdit_->setText(spec.partitionByRangeOrList);
+    dorisRandomCheck_->setChecked(spec.distributedRandom);
+    dorisHashColumnsEdit_->setText(spec.distributedHashColumns.join(QStringLiteral(", ")));
+    dorisBucketsSpin_->setValue(spec.buckets > 0 ? spec.buckets : 1);
+    dorisReplicationSpin_->setValue(spec.replicationNum > 0 ? spec.replicationNum : 1);
+    columnModel_->setColumns(spec.columns);
+    syncing_ = false;
+}
+
 void OlapTableDesignPane::updateActionStates() {
-    const bool valid = validationValid_ && !cachedSql_.isEmpty();
-    copySqlBtn_->setEnabled(valid);
-    openQueryBtn_->setEnabled(valid);
-    executeBtn_->setEnabled(valid && !executing_ && !serviceBusy_ && !profile_.readOnly);
+    const bool hasSql = validationValid_ && !cachedSql_.isEmpty();
+    copySqlBtn_->setEnabled(hasSql);
+    openQueryBtn_->setEnabled(hasSql);
+    executeBtn_->setEnabled(hasSql && !executing_ && !serviceBusy_ && !loading_ && !profile_.readOnly);
 }
 
 void OlapTableDesignPane::addColumn() {
@@ -862,7 +1188,7 @@ void OlapTableDesignPane::moveSelectedColumn(int delta) {
 }
 
 void OlapTableDesignPane::syncKeysFromColumnModel() {
-    if (syncing_)
+    if (syncing_ || existing_)
         return;
     syncing_ = true;
     QStringList checkedKeys;
@@ -917,6 +1243,62 @@ DorisTableSpec OlapTableDesignPane::currentDorisSpec() const {
 }
 
 void OlapTableDesignPane::refreshPreview() {
+    if (syncing_)
+        return;
+
+    if (existing_) {
+        if (!loaded_) {
+            cachedSql_.clear();
+            cachedStatements_.clear();
+            validationValid_ = false;
+            const QString msg = loading_ ? quesail::trText(QStringLiteral("正在读取表结构"))
+                                         : quesail::trText(QStringLiteral("表结构尚未加载"));
+            applyValidationBadge(false, 0, QStringList{msg}, {}, true);
+            ddlPreview_->setSourceSql(QStringLiteral("-- ") + msg);
+            updateActionStates();
+            return;
+        }
+        const OlapTableAlterResult alter = isClickHouse()
+                                               ? buildClickHouseAlterTableSql(beforeClickHouse_, currentClickHouseSpec())
+                                               : buildDorisAlterTableSql(beforeDoris_, currentDorisSpec());
+        cachedStatements_ = alter.statements;
+        cachedSql_ = alter.statements.join(QLatin1Char('\n'));
+
+        if (!alter.errors.isEmpty()) {
+            validationValid_ = false;
+            applyValidationBadge(false, alter.errors.size(), alter.errors, alter.warnings, false);
+            QStringList lines;
+            lines << quesail::trText(QStringLiteral("-- 当前变更未通过校验，请检查以下项目："));
+            for (const QString &err : alter.errors)
+                lines << QStringLiteral("-- • ") + err;
+            for (const QString &warn : alter.warnings)
+                lines << quesail::trText(QStringLiteral("-- 警告：")) + warn;
+            ddlPreview_->setSourceSql(lines.join(QLatin1Char('\n')));
+        } else if (alter.statements.isEmpty()) {
+            validationValid_ = false;
+            applyValidationBadge(false, 0, {}, alter.warnings, true);
+            QStringList lines;
+            if (!alter.warnings.isEmpty()) {
+                for (const QString &warn : alter.warnings)
+                    lines << quesail::trText(QStringLiteral("-- 警告：")) + warn;
+            }
+            lines << quesail::trText(QStringLiteral("-- 当前表结构与数据库一致，没有待执行的 ALTER 语句。"));
+            ddlPreview_->setSourceSql(lines.join(QLatin1Char('\n')));
+        } else {
+            validationValid_ = true;
+            applyValidationBadge(true, 0, {}, alter.warnings, false);
+            QStringList lines;
+            for (const QString &warn : alter.warnings)
+                lines << quesail::trText(QStringLiteral("-- 警告：")) + warn;
+            for (const QString &stmt : alter.statements)
+                lines << stmt;
+            ddlPreview_->setSourceSql(lines.join(QLatin1Char('\n')));
+        }
+        updateActionStates();
+        return;
+    }
+
+    cachedStatements_.clear();
     QStringList errors;
     QString sql;
     if (isClickHouse()) {
@@ -948,14 +1330,61 @@ void OlapTableDesignPane::refreshPreview() {
     updateActionStates();
 }
 
-void OlapTableDesignPane::applyValidationBadge(bool valid, int errorCount, const QStringList &errors) {
+void OlapTableDesignPane::applyValidationBadge(bool valid, int errorCount,
+                                               const QStringList &errors,
+                                               const QStringList &warnings,
+                                               bool noChanges) {
     const auto c = quesail::activeThemeSpec().colors;
+    if (noChanges && errorCount == 0 && errors.isEmpty()) {
+        if (!warnings.isEmpty()) {
+            validationKind_ = QStringLiteral("warning");
+            styleOlapBadge(validationBadge_,
+                           quesail::trText(QStringLiteral("有警告 (%1)")).arg(warnings.size()),
+                           validationKind_);
+            validationDetailLabel_->setStyleSheet(
+                QStringLiteral("color:%1; background:transparent; border:0;").arg(c.badgeTestFg));
+            validationDetailLabel_->setText(warnings.first());
+        } else {
+            validationKind_ = QStringLiteral("neutral");
+            styleOlapBadge(validationBadge_, quesail::trText(QStringLiteral("无变更")), validationKind_);
+            validationDetailLabel_->setStyleSheet(
+                QStringLiteral("color:%1; background:transparent; border:0;").arg(c.textSecondary));
+            validationDetailLabel_->setText(quesail::trText(QStringLiteral("当前表结构与数据库一致，没有待执行的变更。")));
+        }
+        return;
+    }
+
     if (valid) {
+        if (!warnings.isEmpty()) {
+            validationKind_ = QStringLiteral("warning");
+            styleOlapBadge(validationBadge_,
+                           quesail::trText(QStringLiteral("有警告 (%1)")).arg(warnings.size()),
+                           validationKind_);
+            validationDetailLabel_->setStyleSheet(
+                QStringLiteral("color:%1; background:transparent; border:0;").arg(c.badgeTestFg));
+            validationDetailLabel_->setText(warnings.first());
+            return;
+        }
         validationKind_ = QStringLiteral("success");
-        styleOlapBadge(validationBadge_, quesail::trText(QStringLiteral("校验通过")), validationKind_);
+        const QString badgeText = existing_
+                                      ? quesail::trText(QStringLiteral("待执行 (%1)")).arg(cachedStatements_.size())
+                                      : quesail::trText(QStringLiteral("校验通过"));
+        styleOlapBadge(validationBadge_, badgeText, validationKind_);
         validationDetailLabel_->setStyleSheet(
             QStringLiteral("color:%1; background:transparent; border:0;").arg(c.textSecondary));
-        validationDetailLabel_->setText(quesail::trText(QStringLiteral("DDL 结构与约束校验通过，可复制或确认生成。")));
+        validationDetailLabel_->setText(
+            existing_ ? quesail::trText(QStringLiteral("已生成 %1 条 ALTER TABLE 语句，可预览、复制或执行。"))
+                            .arg(cachedStatements_.size())
+                      : quesail::trText(QStringLiteral("DDL 结构与约束校验通过，可复制或确认生成。")));
+        return;
+    }
+
+    if (noChanges && !errors.isEmpty()) {
+        validationKind_ = QStringLiteral("neutral");
+        styleOlapBadge(validationBadge_, quesail::trText(QStringLiteral("加载中")), validationKind_);
+        validationDetailLabel_->setStyleSheet(
+            QStringLiteral("color:%1; background:transparent; border:0;").arg(c.textSecondary));
+        validationDetailLabel_->setText(errors.first());
         return;
     }
 

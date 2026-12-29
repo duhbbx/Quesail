@@ -62,6 +62,13 @@ type request struct {
 	Latest            bool              `json:"latest"`
 	KeyB64            string            `json:"keyB64"`
 	ValueB64          string            `json:"valueB64"`
+	ReadOnly          bool              `json:"readOnly"`
+	Mode              string            `json:"mode"`
+	TimestampMs       int64             `json:"timestampMs"`
+	SourceTopic       string            `json:"sourceTopic"`
+	TargetTopic       string            `json:"targetTopic"`
+	MaxMessages       int               `json:"maxMessages"`
+	FromOffset        *int64            `json:"fromOffset,omitempty"`
 	TimeoutMs         int               `json:"timeoutMs"`
 	MaxRows           int               `json:"maxRows"`
 	MaxCell           int               `json:"maxCell"`
@@ -158,6 +165,167 @@ func formatBrokerEndpoint(host string, port int32, nodeID int32) string {
 		return net.JoinHostPort(host, strconv.Itoa(int(port)))
 	}
 	return host
+}
+
+const (
+	maxReplayDlqMessages = 500
+	replayFromHeaderKey  = "x-quesail-replayed-from"
+)
+
+func isValidKafkaTopicName(topic string) bool {
+	if topic == "" || len(topic) > 249 || topic == "." || topic == ".." {
+		return false
+	}
+	for i := 0; i < len(topic); i++ {
+		c := topic[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+			(c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validateResetOffsetRequest(req request) error {
+	if req.ReadOnly {
+		return fmt.Errorf("此 Kafka 连接处于只读模式，禁止重置消费组位点")
+	}
+	if g := strings.TrimSpace(req.Group); g == "" || strings.ContainsRune(g, 0) || len(g) > 512 {
+		return fmt.Errorf("请指定有效的消费组名")
+	}
+	if !isValidKafkaTopicName(strings.TrimSpace(req.Topic)) {
+		return fmt.Errorf("Kafka Topic 名称无效")
+	}
+	if req.Partition < -1 {
+		return fmt.Errorf("partition 必须为 -1（全部分区）或非负整数")
+	}
+	switch strings.ToLower(strings.TrimSpace(req.Mode)) {
+	case "earliest", "latest":
+		return nil
+	case "timestamp":
+		if req.TimestampMs < 0 {
+			return fmt.Errorf("timestampMs 必须为非负毫秒时间戳")
+		}
+		return nil
+	case "offset":
+		if req.Offset < 0 {
+			return fmt.Errorf("offset 必须为非负整数")
+		}
+		return nil
+	}
+	return fmt.Errorf("mode 仅支持 earliest、latest、timestamp 或 offset")
+}
+
+func resolveResetPartitionOffset(mode string, requestedOffset int64, startOffset, endOffset, tsOffset int64, hasTsOffset bool) (int64, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "earliest":
+		return startOffset, nil
+	case "latest":
+		return endOffset, nil
+	case "timestamp":
+		if !hasTsOffset || tsOffset < 0 {
+			return 0, fmt.Errorf("未找到指定时间戳对应的分区位点")
+		}
+		return min(max(tsOffset, startOffset), endOffset), nil
+	case "offset":
+		if requestedOffset < 0 {
+			return 0, fmt.Errorf("offset 必须为非负整数")
+		}
+		if requestedOffset < startOffset || requestedOffset > endOffset {
+			return 0, fmt.Errorf("目标位点 %d 超出当前分区保留范围 [%d, %d]", requestedOffset, startOffset, endOffset)
+		}
+		return requestedOffset, nil
+	}
+	return 0, fmt.Errorf("mode 仅支持 earliest、latest、timestamp 或 offset")
+}
+
+func validateReplayDlqRequest(req request) error {
+	src, dst := strings.TrimSpace(req.SourceTopic), strings.TrimSpace(req.TargetTopic)
+	switch {
+	case req.ReadOnly:
+		return fmt.Errorf("此 Kafka 连接处于只读模式，禁止执行死信重放")
+	case !isValidKafkaTopicName(src):
+		return fmt.Errorf("源死信 Topic 名称无效")
+	case !isValidKafkaTopicName(dst):
+		return fmt.Errorf("目标 Topic 名称无效")
+	case src == dst:
+		return fmt.Errorf("源死信 Topic 与目标 Topic 不能相同")
+	case req.MaxMessages < 1 || req.MaxMessages > maxReplayDlqMessages:
+		return fmt.Errorf("maxMessages 必须在 1..%d 之间", maxReplayDlqMessages)
+	case req.Partition < -1:
+		return fmt.Errorf("partition 必须为 -1（全部分区）或非负整数")
+	case req.FromOffset != nil && *req.FromOffset < 0:
+		return fmt.Errorf("fromOffset 不能为负数")
+	}
+	return nil
+}
+
+func buildReplayedRecord(targetTopic string, rec *kgo.Record) *kgo.Record {
+	headers := make([]kgo.RecordHeader, 0, len(rec.Headers)+1)
+	for _, h := range rec.Headers {
+		headers = append(headers, kgo.RecordHeader{Key: h.Key, Value: append([]byte(nil), h.Value...)})
+	}
+	origin := fmt.Sprintf("%s:%d:%d", rec.Topic, rec.Partition, rec.Offset)
+	headers = append(headers, kgo.RecordHeader{Key: replayFromHeaderKey, Value: []byte(origin)})
+	return &kgo.Record{Topic: targetTopic, Key: append([]byte(nil), rec.Key...), Value: append([]byte(nil), rec.Value...), Headers: headers}
+}
+
+func sortedPartitionKeys(starts, ends kadm.ListedOffsets, topic string, requested int32) ([]int32, error) {
+	if requested >= 0 {
+		if _, ok := starts.Lookup(topic, requested); !ok {
+			if _, okEnd := ends.Lookup(topic, requested); !okEnd {
+				return nil, fmt.Errorf("Kafka Topic %s 分区 %d 不存在", topic, requested)
+			}
+		}
+		return []int32{requested}, nil
+	}
+	seen := make(map[int32]struct{})
+	for _, m := range []kadm.ListedOffsets{starts, ends} {
+		for _, lo := range m[topic] {
+			if lo.Partition >= 0 && lo.Err == nil {
+				seen[lo.Partition] = struct{}{}
+			}
+		}
+	}
+	parts := make([]int32, 0, len(seen))
+	for p := range seen {
+		parts = append(parts, p)
+	}
+	sort.Slice(parts, func(i, j int) bool { return parts[i] < parts[j] })
+	if len(parts) == 0 {
+		return nil, fmt.Errorf("Kafka Topic %s 不存在或没有可用分区", topic)
+	}
+	return parts, nil
+}
+
+func fetchTopicBounds(ctx context.Context, opts []kgo.Opt, topic string, reqPart int32) (*kgo.Client, *kadm.Client, kadm.ListedOffsets, kadm.ListedOffsets, []int32, error) {
+	client, err := kgo.NewClient(opts...)
+	if err != nil {
+		return nil, nil, nil, nil, nil, err
+	}
+	adm := kadm.NewClient(client)
+	starts, err := adm.ListStartOffsets(ctx, topic)
+	if err != nil {
+		client.Close()
+		return nil, nil, nil, nil, nil, err
+	}
+	ends, err := adm.ListEndOffsets(ctx, topic)
+	if err != nil {
+		client.Close()
+		return nil, nil, nil, nil, nil, err
+	}
+	parts, err := sortedPartitionKeys(starts, ends, topic, reqPart)
+	if err != nil {
+		client.Close()
+		return nil, nil, nil, nil, nil, err
+	}
+	return client, adm, starts, ends, parts, nil
+}
+
+func emptyReplayResponse() response {
+	zero := int64(0)
+	return response{Columns: []string{"source_partition", "source_offset", "target_partition", "target_offset", "key", "status"}, Rows: [][]any{}, AffectedRows: &zero}
 }
 
 func handleCommand(cfg openConfig, req request) response {
@@ -529,6 +697,157 @@ func handleCommandWithContext(baseCtx context.Context, cfg openConfig, req reque
 			Rows:         [][]any{{req.Topic, req.Partitions, req.ReplicationFactor, "已创建"}},
 			AffectedRows: &one,
 		}
+
+	case "resetOffset":
+		if err := validateResetOffsetRequest(req); err != nil {
+			return response{Error: err.Error()}
+		}
+		group, topic, mode := strings.TrimSpace(req.Group), strings.TrimSpace(req.Topic), strings.ToLower(strings.TrimSpace(req.Mode))
+		client, adm, starts, ends, parts, err := fetchTopicBounds(ctx, opts, topic, req.Partition)
+		if err != nil {
+			return response{Error: err.Error()}
+		}
+		defer client.Close()
+		var tsOffsets kadm.ListedOffsets
+		if mode == "timestamp" {
+			if tsOffsets, err = adm.ListOffsetsAfterMilli(ctx, req.TimestampMs, topic); err != nil {
+				return response{Error: err.Error()}
+			}
+		}
+		prevResp, _ := adm.FetchOffsets(ctx, group)
+		var toCommit kadm.Offsets
+		prevMap, newMap := make(map[int32]int64, len(parts)), make(map[int32]int64, len(parts))
+		for _, p := range parts {
+			startLO, _ := starts.Lookup(topic, p)
+			endLO, _ := ends.Lookup(topic, p)
+			if startLO.Err != nil {
+				return response{Error: startLO.Err.Error()}
+			}
+			if endLO.Err != nil {
+				return response{Error: endLO.Err.Error()}
+			}
+			tsOffset, hasTs := int64(-1), false
+			if mode == "timestamp" {
+				if lo, ok := tsOffsets.Lookup(topic, p); ok && lo.Err == nil {
+					tsOffset, hasTs = lo.Offset, true
+				}
+			}
+			targetOffset, err := resolveResetPartitionOffset(mode, req.Offset, startLO.Offset, endLO.Offset, tsOffset, hasTs)
+			if err != nil {
+				return response{Error: fmt.Sprintf("分区 %d 位点解析失败：%v", p, err)}
+			}
+			prevOffset := int64(-1)
+			if prevResp != nil {
+				if po, ok := prevResp.Lookup(topic, p); ok && po.Err == nil {
+					prevOffset = po.At
+				}
+			}
+			prevMap[p], newMap[p] = prevOffset, targetOffset
+			toCommit.Add(kadm.Offset{Topic: topic, Partition: p, At: targetOffset, LeaderEpoch: -1, Metadata: "quesail-reset"})
+		}
+		commitRes, err := adm.CommitOffsets(ctx, group, toCommit)
+		if err != nil {
+			return response{Error: err.Error(), ExecutionUnknown: true}
+		}
+		rows := make([][]any, 0, len(parts))
+		var succeeded int64
+		for _, p := range parts {
+			status := "ok"
+			if cr, ok := commitRes.Lookup(topic, p); ok && cr.Err != nil {
+				status = cr.Err.Error()
+			} else {
+				succeeded++
+			}
+			rows = append(rows, []any{p, int64Cell(prevMap[p]), int64Cell(newMap[p]), status})
+		}
+		return response{Columns: []string{"partition", "previous_offset", "new_offset", "status"}, Rows: rows, AffectedRows: &succeeded}
+
+	case "replayDlq":
+		if err := validateReplayDlqRequest(req); err != nil {
+			return response{Error: err.Error()}
+		}
+		srcTopic, dstTopic := strings.TrimSpace(req.SourceTopic), strings.TrimSpace(req.TargetTopic)
+		adminClient, _, starts, ends, parts, err := fetchTopicBounds(ctx, opts, srcTopic, req.Partition)
+		if err != nil {
+			return response{Error: err.Error()}
+		}
+		adminClient.Close()
+		startOffsets, remaining := make(map[int32]kgo.Offset), make(map[int32]int64)
+		for _, p := range parts {
+			startLO, _ := starts.Lookup(srcTopic, p)
+			endLO, _ := ends.Lookup(srcTopic, p)
+			if startLO.Err != nil || endLO.Err != nil {
+				continue
+			}
+			from := startLO.Offset
+			if req.FromOffset != nil && *req.FromOffset > from {
+				from = *req.FromOffset
+			}
+			if from < endLO.Offset {
+				startOffsets[p], remaining[p] = kgo.NewOffset().At(from), endLO.Offset
+			}
+		}
+		if len(startOffsets) == 0 {
+			return emptyReplayResponse()
+		}
+		// Consume directly via ConsumePartitions without joining any business consumer group.
+		consumeOpts := append(append([]kgo.Opt(nil), opts...), kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{srcTopic: startOffsets}))
+		consumer, err := kgo.NewClient(consumeOpts...)
+		if err != nil {
+			return response{Error: err.Error()}
+		}
+		defer consumer.Close()
+		var collected []*kgo.Record
+		for ctx.Err() == nil && len(collected) < req.MaxMessages && len(remaining) > 0 {
+			fetches := consumer.PollFetches(ctx)
+			if fetches.IsClientClosed() {
+				break
+			}
+			for iter := fetches.RecordIter(); !iter.Done(); {
+				rec := iter.Next()
+				hi, ok := remaining[rec.Partition]
+				if !ok {
+					continue
+				}
+				if rec.Offset >= hi {
+					delete(remaining, rec.Partition)
+					continue
+				}
+				collected = append(collected, rec)
+				if rec.Offset+1 >= hi {
+					delete(remaining, rec.Partition)
+				}
+				if len(collected) >= req.MaxMessages {
+					break
+				}
+			}
+		}
+		if len(collected) == 0 {
+			return emptyReplayResponse()
+		}
+		producer, err := kgo.NewClient(opts...)
+		if err != nil {
+			return response{Error: err.Error()}
+		}
+		defer producer.Close()
+		replayed := make([]*kgo.Record, len(collected))
+		for i, rec := range collected {
+			replayed[i] = buildReplayedRecord(dstTopic, rec)
+		}
+		results := producer.ProduceSync(ctx, replayed...)
+		rows := make([][]any, 0, len(results))
+		var succeeded int64
+		for i, pr := range results {
+			srcRec := collected[i]
+			kCell, _ := bytesCell(srcRec.Key, maxCell)
+			if pr.Err != nil {
+				rows = append(rows, []any{srcRec.Partition, int64Cell(srcRec.Offset), int32(-1), int64Cell(-1), kCell, pr.Err.Error()})
+			} else {
+				succeeded++
+				rows = append(rows, []any{srcRec.Partition, int64Cell(srcRec.Offset), pr.Record.Partition, int64Cell(pr.Record.Offset), kCell, "ok"})
+			}
+		}
+		return response{Columns: []string{"source_partition", "source_offset", "target_partition", "target_offset", "key", "status"}, Rows: rows, AffectedRows: &succeeded}
 
 	default:
 		return response{Error: "未知的 Kafka Worker 操作"}

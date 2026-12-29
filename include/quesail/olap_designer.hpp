@@ -3,6 +3,7 @@
 #pragma once
 
 #include "database_types.hpp"
+#include "types.hpp"
 
 #include <QHash>
 #include <QString>
@@ -10,6 +11,8 @@
 #include <QVector>
 
 namespace quesail {
+
+class Database;
 
 /**
  * @brief Supported ClickHouse MergeTree family table engines.
@@ -35,6 +38,16 @@ struct OlapColumnSpec {
     QString codec;
     QString aggregateKind;
     bool isKey = false;
+    QString originalName;
+};
+
+/**
+ * @brief Ordered ALTER TABLE statements plus non-fatal warnings and blocking errors.
+ */
+struct OlapTableAlterResult {
+    QStringList statements;
+    QStringList warnings;
+    QStringList errors;
 };
 
 /**
@@ -125,5 +138,40 @@ QString buildClickHouseAlterTtlSql(const QString &database,
  *        Returns an empty string if validation fails.
  */
 QString buildDorisCreateTableSql(const DorisTableSpec &spec);
+
+/**
+ * @brief Reads an existing ClickHouse table specification from system.tables and system.columns.
+ */
+ClickHouseTableSpec readClickHouseTableSpec(Database &db,
+                                            const ConnectionProfile &profile,
+                                            const QString &database,
+                                            const QString &table,
+                                            const Cancellation &cancel,
+                                            QString *errorOut = nullptr);
+
+/**
+ * @brief Reads an existing Apache Doris or StarRocks table specification from
+ *        SHOW CREATE TABLE and information_schema.columns.
+ */
+DorisTableSpec readDorisTableSpec(Database &db,
+                                  const ConnectionProfile &profile,
+                                  const QString &database,
+                                  const QString &table,
+                                  const Cancellation &cancel,
+                                  QString *errorOut = nullptr);
+
+/**
+ * @brief Computes ordered ClickHouse ALTER TABLE statements transforming @p before into @p after.
+ *        Immutable clause changes emit warnings instead of unsafe DDL.
+ */
+OlapTableAlterResult buildClickHouseAlterTableSql(const ClickHouseTableSpec &before,
+                                                  const ClickHouseTableSpec &after);
+
+/**
+ * @brief Computes ordered Apache Doris or StarRocks ALTER TABLE statements transforming @p before into @p after.
+ *        Immutable model, key, partition, or distribution changes emit warnings instead of unsafe DDL.
+ */
+OlapTableAlterResult buildDorisAlterTableSql(const DorisTableSpec &before,
+                                             const DorisTableSpec &after);
 
 } // namespace quesail
