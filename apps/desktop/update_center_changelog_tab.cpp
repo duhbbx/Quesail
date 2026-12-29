@@ -4,14 +4,23 @@
 #include "components.hpp"
 #include "quesail/i18n.hpp"
 
+#include <QAbstractTextDocumentLayout>
 #include <QDateTime>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QResizeEvent>
 #include <QScrollArea>
+#include <QSet>
+#include <QTextBlock>
 #include <QTextBrowser>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextList>
+#include <QTextListFormat>
 #include <QToolButton>
 #include <QVBoxLayout>
+#include <QtMath>
 
 namespace {
 
@@ -22,6 +31,194 @@ QString formatPublishedDate(const QString &iso) {
     const QDate d = dt.date();
     return quesail::trText(QString("发布于 %1年%2月%3日")).arg(d.year()).arg(d.month()).arg(d.day());
 }
+
+QString stripRedundantVersionHeading(const QString &markdown, const QString &version, const QString &tag) {
+    const QStringList lines = markdown.split(QLatin1Char('\n'));
+    int idx = 0;
+    while (idx < lines.size() && lines[idx].trimmed().isEmpty())
+        ++idx;
+    if (idx >= lines.size())
+        return markdown;
+
+    const QString first = lines[idx].trimmed();
+    if (first.startsWith(QLatin1String("# ")) && !first.startsWith(QLatin1String("##"))) {
+        const QString headingText = first.mid(2).trimmed();
+        const bool matchesVersion = !version.isEmpty() && headingText.contains(version, Qt::CaseInsensitive);
+        const bool matchesTag = !tag.isEmpty() && headingText.contains(tag, Qt::CaseInsensitive);
+        if (matchesVersion || matchesTag) {
+            ++idx;
+            while (idx < lines.size() && lines[idx].trimmed().isEmpty())
+                ++idx;
+            return lines.mid(idx).join(QLatin1Char('\n'));
+        }
+    }
+    return markdown;
+}
+
+class ChangelogNotesView final : public QTextBrowser {
+public:
+    explicit ChangelogNotesView(QWidget *parent = nullptr) : QTextBrowser(parent) {
+        setReadOnly(true);
+        setUndoRedoEnabled(false);
+        setOpenExternalLinks(true);
+        setFrameShape(QFrame::NoFrame);
+        setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        document()->setDocumentMargin(10);
+        connect(document()->documentLayout(), &QAbstractTextDocumentLayout::documentSizeChanged,
+                this, [this](const QSizeF &) { fitContent(); });
+    }
+
+    void setReleaseMarkdown(const QString &markdown) {
+        rawMarkdown_ = markdown;
+        renderStyledDocument();
+    }
+
+    void applyTheme() {
+        renderStyledDocument();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent *event) override {
+        QTextBrowser::resizeEvent(event);
+        const int w = qMax(120, viewport() ? viewport()->width() : width());
+        if (qAbs(document()->textWidth() - double(w)) > 0.5)
+            document()->setTextWidth(double(w));
+        fitContent();
+    }
+
+private:
+    void renderStyledDocument() {
+        const auto &c = quesail::activeThemeSpec().colors;
+
+        QFont bodyFont = font();
+        qreal rawPt = bodyFont.pointSizeF();
+        if (rawPt <= 0.0) {
+            const int px = bodyFont.pixelSize();
+            rawPt = px > 0 ? px * 72.0 / qMax(1, logicalDpiY()) : 12.0;
+        }
+        const qreal bodyPoints = qBound(9.5, rawPt, 12.5);
+        bodyFont.setPointSizeF(bodyPoints);
+        document()->setDefaultFont(bodyFont);
+
+#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
+        document()->setMarkdown(
+            rawMarkdown_,
+            QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub | QTextDocument::MarkdownNoHTML));
+#else
+        setPlainText(rawMarkdown_);
+#endif
+
+        QTextCursor edits(document());
+        edits.beginEditBlock();
+        QSet<QTextList *> styledLists;
+        for (QTextBlock block = document()->begin(); block.isValid(); block = block.next()) {
+            const bool isFirstBlock = (block == document()->begin());
+            QTextBlockFormat fmt = block.blockFormat();
+            QTextCursor cursor(block);
+            const int heading = fmt.headingLevel();
+            const int quoteLevel = fmt.intProperty(QTextFormat::BlockQuoteLevel);
+
+            if (heading > 0) {
+                fmt.setTopMargin(isFirstBlock ? 2.0 : (heading <= 2 ? 10.0 : 7.0));
+                fmt.setBottomMargin(4.0);
+                fmt.setLineHeight(125.0, QTextBlockFormat::ProportionalHeight);
+                cursor.setBlockFormat(fmt);
+
+                QTextCharFormat titleFmt;
+                titleFmt.setProperty(QTextFormat::FontSizeAdjustment, 0);
+                titleFmt.setFontWeight(QFont::DemiBold);
+                titleFmt.setForeground(QColor(c.textPrimary));
+                titleFmt.setFontPointSize(bodyPoints + (heading == 1 ? 1.5 : (heading == 2 ? 0.8 : 0.3)));
+                cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+                cursor.mergeCharFormat(titleFmt);
+            } else if (quoteLevel > 0) {
+                fmt.setLeftMargin(8.0);
+                fmt.setTopMargin(isFirstBlock ? 0.0 : 4.0);
+                fmt.setBottomMargin(8.0);
+                fmt.setLineHeight(130.0, QTextBlockFormat::ProportionalHeight);
+                cursor.setBlockFormat(fmt);
+
+                QTextCharFormat quoteFmt;
+                quoteFmt.setForeground(QColor(c.textSecondary));
+                quoteFmt.setFontPointSize(qMax(8.5, bodyPoints - 0.5));
+                cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+                cursor.mergeCharFormat(quoteFmt);
+            } else if (QTextList *list = block.textList()) {
+                fmt.setTopMargin(1.5);
+                fmt.setBottomMargin(3.0);
+                fmt.setLineHeight(135.0, QTextBlockFormat::ProportionalHeight);
+                cursor.setBlockFormat(fmt);
+
+                if (!styledLists.contains(list)) {
+                    styledLists.insert(list);
+                    QTextListFormat listFmt = list->format();
+                    if (listFmt.indent() > 1) {
+                        listFmt.setIndent(1);
+                        list->setFormat(listFmt);
+                    }
+                }
+            } else {
+                fmt.setTopMargin(isFirstBlock ? 0.0 : 3.0);
+                fmt.setBottomMargin(5.0);
+                fmt.setLineHeight(135.0, QTextBlockFormat::ProportionalHeight);
+                cursor.setBlockFormat(fmt);
+            }
+
+            // Style inline code and links uniformly across all block types.
+            QList<QPair<int, int>> codeRanges;
+            QList<QPair<int, int>> linkRanges;
+            for (auto it = block.begin(); !it.atEnd(); ++it) {
+                const QTextFragment frag = it.fragment();
+                if (!frag.isValid() || frag.length() <= 0)
+                    continue;
+                const QTextCharFormat cf = frag.charFormat();
+                if (cf.fontFixedPitch())
+                    codeRanges.append({frag.position(), frag.length()});
+                if (!cf.anchorHref().isEmpty())
+                    linkRanges.append({frag.position(), frag.length()});
+            }
+            if (!codeRanges.isEmpty()) {
+                QTextCharFormat codeFmt;
+                codeFmt.setFontPointSize(qMax(8.5, bodyPoints - 1.0));
+                codeFmt.setBackground(QColor(c.bgSurface));
+                codeFmt.setForeground(QColor(c.textSecondary));
+                for (const auto &range : codeRanges) {
+                    cursor.setPosition(range.first);
+                    cursor.setPosition(range.first + range.second, QTextCursor::KeepAnchor);
+                    cursor.mergeCharFormat(codeFmt);
+                }
+            }
+            if (!linkRanges.isEmpty()) {
+                QTextCharFormat linkFmt;
+                linkFmt.setForeground(QColor(c.accent));
+                for (const auto &range : linkRanges) {
+                    cursor.setPosition(range.first);
+                    cursor.setPosition(range.first + range.second, QTextCursor::KeepAnchor);
+                    cursor.mergeCharFormat(linkFmt);
+                }
+            }
+        }
+        edits.endEditBlock();
+
+        const int w = viewport() && viewport()->width() > 120 ? viewport()->width() : qMax(120, width());
+        if (w > 120)
+            document()->setTextWidth(double(w));
+        fitContent();
+    }
+
+    void fitContent() {
+        const int target = qMax(48, qCeil(document()->documentLayout()->documentSize().height()) + 4);
+        if (minimumHeight() != target || maximumHeight() != target) {
+            setFixedHeight(target);
+            updateGeometry();
+        }
+    }
+
+    QString rawMarkdown_;
+};
 
 } // namespace
 
@@ -200,22 +397,13 @@ void UpdateCenterChangelogTab::refresh() {
         rowOuter->addWidget(headBtn);
 
         if (expanded) {
-            auto *notes = new QTextBrowser(rowCard);
+            auto *notes = new ChangelogNotesView(rowCard);
             notes->setObjectName(QStringLiteral("changelogRowBody_") + entry.tag);
             notes->setProperty("changelogNotes", true);
-            notes->setOpenExternalLinks(true);
-            notes->setFrameShape(QFrame::NoFrame);
-            notes->setMinimumHeight(110);
-            notes->setMaximumHeight(240);
-#if QT_VERSION >= QT_VERSION_CHECK(5, 14, 0)
-            notes->setMarkdown(entry.summaryMarkdown.isEmpty()
-                                   ? quesail::trText(QStringLiteral("该版本暂无详细说明。"))
-                                   : entry.summaryMarkdown);
-#else
-            notes->setPlainText(entry.summaryMarkdown.isEmpty()
-                                    ? quesail::trText(QStringLiteral("该版本暂无详细说明。"))
-                                    : entry.summaryMarkdown);
-#endif
+            const QString bodyMd = entry.summaryMarkdown.isEmpty()
+                                       ? quesail::trText(QStringLiteral("该版本暂无详细说明。"))
+                                       : stripRedundantVersionHeading(entry.summaryMarkdown, entry.version, entry.tag);
+            notes->setReleaseMarkdown(bodyMd);
             rowOuter->addWidget(notes);
         }
 
@@ -255,11 +443,16 @@ void UpdateCenterChangelogTab::applyTheme() {
         "QLabel#changelogNewPill { background: %6; color: %7; border-radius: 9px; padding: 2px 8px; font-weight: 700; font-size: 11px; }"
         "QLabel#changelogBetaPill { background: %8; color: %9; border-radius: 9px; padding: 2px 8px; font-weight: 600; font-size: 11px; }"
         "QLabel#changelogChevron { color: %4; font-size: 14px; }"
-        "QTextBrowser[changelogNotes=\"true\"] { background: %5; color: %1; border-radius: 6px; padding: 8px; }"
+        "QTextBrowser[changelogNotes=\"true\"] { background: %5; color: %1; border-radius: 6px; padding: 0px; }"
         "QScrollArea#updateChangelogScroll, QScrollArea#updateChangelogScroll > QWidget, QWidget#updateChangelogListHost { background: transparent; border: none; }")
                       .arg(c.textPrimary, c.bgSurface, c.borderSubtle, c.textSecondary,
                            c.bgSubtle, c.accent, c.menuPopupSelectedFg,
                            c.badgeStagingBg, c.badgeStagingFg));
+    const auto browsers = findChildren<QTextBrowser *>();
+    for (auto *tb : browsers) {
+        if (auto *notes = dynamic_cast<ChangelogNotesView *>(tb))
+            notes->applyTheme();
+    }
     if (auto *iconLbl = findChild<QLabel *>(QStringLiteral("updateChangelogEmptyIcon"))) {
         const bool isErr = iconLbl->property("isError").toBool();
         iconLbl->setPixmap(quesail::ui::quickActionIcon(

@@ -220,11 +220,11 @@ public:
         setObjectName(objectName);
         setAutoRaise(true);
         setCursor(Qt::PointingHandCursor);
-        setIconSize(QSize(18, 18));
+        setIconSize(QSize(16, 16));
         setToolButtonStyle(Qt::ToolButtonIconOnly);
         setProperty("utilityActive", false);
         setProperty("utilityPill", false);
-        setFixedHeight(36);
+        setFixedHeight(28);
     }
 
     void setGlyph(UtilityGlyph glyph) {
@@ -258,7 +258,7 @@ public:
         const QColor fg = overrideColor.isValid()
             ? overrideColor
             : (active_ ? QColor(c.textPrimary) : QColor(c.textPrimary));
-        setIcon(QIcon(renderUtilityGlyph(glyph_, fg, 18)));
+        setIcon(QIcon(renderUtilityGlyph(glyph_, fg, 16)));
     }
 
 protected:
@@ -268,10 +268,10 @@ protected:
             QPainter p(this);
             p.setRenderHint(QPainter::Antialiasing, true);
             const auto &c = quesail::activeThemeSpec().colors;
-            const QColor dot = dotColor_.isValid() ? dotColor_ : QColor(c.textPrimary);
+            const QColor dot = dotColor_.isValid() ? dotColor_ : QColor(c.accent);
             p.setPen(Qt::NoPen);
             p.setBrush(dot);
-            p.drawEllipse(QPointF(width() * 0.5, height() - 2.5), 1.9, 1.9);
+            p.drawEllipse(QPointF(width() * 0.5, height() - 2.0), 1.6, 1.6);
         }
     }
 
@@ -289,8 +289,8 @@ TopUtilityToolbar::TopUtilityToolbar(QWidget *parent)
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
     auto *layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 0, 6, 0);
-    layout->setSpacing(3);
+    layout->setContentsMargins(2, 0, 4, 0);
+    layout->setSpacing(1);
 
     auto addBtn = [this, layout](UtilityGlyph glyph, const QString &objName) {
         auto *btn = new UtilityToolButton(glyph, objName, this);
@@ -301,7 +301,8 @@ TopUtilityToolbar::TopUtilityToolbar(QWidget *parent)
     updateBtn_ = addBtn(UtilityGlyph::Update, QStringLiteral("utilityUpdateButton"));
     updateBtn_->setProperty("utilityPill", true);
     updateBtn_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    updateBtn_->setFixedHeight(30);
+    updateBtn_->setFixedHeight(26);
+    updateBtn_->setIconSize(QSize(15, 15));
 
     tasksBtn_ = addBtn(UtilityGlyph::Tasks, QStringLiteral("utilityTasksButton"));
     queryLibraryBtn_ = addBtn(UtilityGlyph::QueryLibrary, QStringLiteral("utilityQueryLibraryButton"));
@@ -334,8 +335,12 @@ TopUtilityToolbar::TopUtilityToolbar(QWidget *parent)
 }
 
 void TopUtilityToolbar::setUpdateBadge(int readyCount, int availableCount) {
-    updateReadyCount_ = qMax(0, readyCount);
-    updateAvailableCount_ = qMax(0, availableCount);
+    const int nextReady = qMax(0, readyCount);
+    const int nextAvailable = qMax(0, availableCount);
+    if (nextReady == updateReadyCount_ && nextAvailable == updateAvailableCount_)
+        return;
+    updateReadyCount_ = nextReady;
+    updateAvailableCount_ = nextAvailable;
     refreshUpdateLabel();
     refreshTheme();
     updateGeometry();
@@ -451,7 +456,7 @@ void TopUtilityToolbar::retranslate() {
 void TopUtilityToolbar::refreshTheme() {
     const auto &c = quesail::activeThemeSpec().colors;
     const QColor normalIcon(c.textPrimary);
-    const QColor pillIcon = (updateReadyCount_ > 0) ? QColor(c.badgeDevFg) : QColor(c.bgSurface);
+    const QColor pillIcon = (updateReadyCount_ > 0) ? QColor(c.badgeDevFg) : QColor(Qt::white);
 
     static_cast<UtilityToolButton *>(updateBtn_)->refreshIcon(pillIcon);
     const QList<QToolButton *> standardButtons{
@@ -461,7 +466,7 @@ void TopUtilityToolbar::refreshTheme() {
     for (auto *raw : standardButtons) {
         auto *btn = static_cast<UtilityToolButton *>(raw);
         btn->refreshIcon(normalIcon);
-        btn->setDotColor(QColor(c.textPrimary));
+        btn->setDotColor(QColor(c.accent));
     }
     static_cast<UtilityToolButton *>(tasksBtn_)->setDotColor(
         activeTaskCount_ > 0 ? QColor(c.accent) : QColor(c.textPrimary));

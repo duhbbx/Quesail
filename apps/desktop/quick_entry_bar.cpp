@@ -73,7 +73,7 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
 
     auto *divider = new QFrame(this);
     divider->setObjectName(QStringLiteral("globalToolbarDivider"));
-    divider->setFixedSize(1, 24);
+    divider->setFixedSize(1, 20);
     row()->addWidget(divider, 0, Qt::AlignVCenter);
 
     utilityBar_ = new TopUtilityToolbar(this);

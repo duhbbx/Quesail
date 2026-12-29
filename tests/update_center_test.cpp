@@ -15,6 +15,9 @@
 #include <QLabel>
 #include <QPushButton>
 #include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextBrowser>
+#include <QTextDocument>
 #include <QToolButton>
 #include <QtTest>
 
@@ -328,6 +331,96 @@ private slots:
 
         quesail::setCurrentThemeId(origTheme);
         dlg.applyTheme();
+    }
+
+    void changelogMarkdownTypographyAndAutoHeight() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::UpdateService svc(QStringLiteral("0.64.0"));
+        svc.setCacheDirectoryForTest(dir.path());
+        svc.setAutoSilentDownload(false);
+
+        const QString release65 = QStringLiteral(
+            "# Quesail 0.65.0\n\n"
+            "> **Stable Release / 正式版** · Released `2026-12-28` · Based on `v0.64.0`\n\n"
+            "## 重点更新 / Highlights\n\n"
+            "- **clone**: polish copy dialog layout, persistent mode selection, and table rename mapping (`a0f3c2de`)\n"
+            "- **desktop**: add dedicated SSH and SSL transport connection tests (`47a9d91c`)\n"
+            "- **clone**: add same-engine fast database/schema clone with full relational coverage (`3109ac4d`)\n"
+            "- **sql**: add Salsa table-granular query graph, RelEGraph/U-Semiring verifier, and SIMD/subtree CST (`6efb7753`)\n"
+            "- **desktop**: wire CST lint quick-fixes and lossless conversion toggle (`ad641153`)\n\n"
+            "## 新功能 / Features\n\n"
+            "- **connections**: deepen K8s/LDAP/Comm, MQ, Config, NoSQL, SSH/SFTP, and SQL OLAP/Lakehouse workbenches (`30c5f925`)\n"
+            "- **object-storage**: add MinIO/RustFS/Ceph/OBS/R2/WebDAV providers and full storage workbench (`108af2b5`)\n");
+
+        const QString release64 = QStringLiteral(
+            "# Quesail 0.64.0\n\n"
+            "> **Stable Release / 正式版** · Released `2026-12-26` · Based on `v0.63.1`\n\n"
+            "## 重点更新 / Highlights\n\n"
+            "- SQL 编译器单引擎化与 CST 架构合流：物理删除旧 ASTContext、RoutineAst、DirectCstParser 及双轨代码。\n");
+
+        quesail::ChangelogReleaseEntry e1;
+        e1.tag = QStringLiteral("v0.65.0");
+        e1.version = QStringLiteral("0.65.0");
+        e1.publishedAtIso = QStringLiteral("2026-12-27T00:00:00Z");
+        e1.summaryMarkdown = release65;
+        e1.isNewest = true;
+
+        quesail::ChangelogReleaseEntry e2;
+        e2.tag = QStringLiteral("v0.64.0");
+        e2.version = QStringLiteral("0.64.0");
+        e2.publishedAtIso = QStringLiteral("2026-12-26T00:00:00Z");
+        e2.summaryMarkdown = release64;
+
+        svc.setChangelogEntriesForTest({e1, e2}, false);
+
+        const QString origTheme = quesail::currentThemeId();
+        quesail::setCurrentThemeId(QStringLiteral("light"));
+        UpdateCenterDialog dlg(&svc, 0, 0, UpdateCenterDialog::ChangelogTab);
+        dlg.show();
+        QTest::qWait(80);
+
+        auto *notes = dlg.findChild<QTextBrowser *>(QStringLiteral("changelogRowBody_v0.65.0"));
+        QVERIFY(notes != nullptr);
+        QCOMPARE(notes->verticalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+        QVERIFY2(!notes->toPlainText().contains(QStringLiteral("Quesail 0.65.0")),
+                 "Redundant H1 version heading should be stripped");
+        QVERIFY2(notes->height() > 200,
+                 qPrintable(QStringLiteral("Expected expanded changelog height > 200px, got %1px").arg(notes->height())));
+
+        bool foundHighlightsHeading = false;
+        const qreal basePt = notes->document()->defaultFont().pointSizeF();
+        for (QTextBlock b = notes->document()->begin(); b.isValid(); b = b.next()) {
+            if (b.text().contains(QStringLiteral("重点更新 / Highlights"))) {
+                foundHighlightsHeading = true;
+                QCOMPARE(b.blockFormat().headingLevel(), 2);
+                const QTextFragment frag = b.begin().fragment();
+                QCOMPARE(frag.charFormat().intProperty(QTextFormat::FontSizeAdjustment), 0);
+                QVERIFY2(frag.charFormat().fontPointSize() <= basePt + 2.0,
+                         qPrintable(QStringLiteral("Heading font too large: %1pt vs base %2pt")
+                                        .arg(frag.charFormat().fontPointSize())
+                                        .arg(basePt)));
+            }
+        }
+        QVERIFY(foundHighlightsHeading);
+
+        // Expand second row too so both cards can be visually verified side by side.
+        auto *toggle2 = dlg.findChild<QToolButton *>(QStringLiteral("changelogRowToggle_v0.64.0"));
+        QVERIFY(toggle2 != nullptr);
+        toggle2->click();
+        QTest::qWait(80);
+
+        const QString captureDir = qEnvironmentVariable("QUESAIL_CHANGELOG_CAPTURE");
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            dlg.grab().save(QDir(captureDir).filePath(QStringLiteral("light_changelog.png")));
+            quesail::setCurrentThemeId(QStringLiteral("dark"));
+            dlg.applyTheme();
+            QTest::qWait(80);
+            dlg.grab().save(QDir(captureDir).filePath(QStringLiteral("dark_changelog.png")));
+        }
+
+        quesail::setCurrentThemeId(origTheme);
     }
 };
 

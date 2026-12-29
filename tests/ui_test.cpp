@@ -161,7 +161,7 @@ void UiTest::aiDraftKeepsTheRequestConnection() {
     QCoreApplication::processEvents();
     auto *toolbar = window.findChild<QWidget *>("globalToolbar");
     QVERIFY(toolbar);
-    QCOMPARE(assistant->mapTo(&window, QPoint()).y(), toolbar->mapTo(&window, QPoint()).y());
+    QCOMPARE(assistant->mapTo(&window, QPoint()).y(), tabs->mapTo(&window, QPoint()).y());
     QCOMPARE(mode->geometry().center().y(), model->geometry().center().y());
     QCOMPARE(model->geometry().center().y(), send->geometry().center().y());
     mode->showPopup();

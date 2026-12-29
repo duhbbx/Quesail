@@ -369,6 +369,14 @@ private slots:
             utilityBar->setExpanded(false, false);
             QTest::qWait(120);
             window.grab().save(QDir(captureDir).filePath(QStringLiteral("dark_compact_dock.png")));
+            quesail::ui::setCurrentThemeId(QStringLiteral("light-green"));
+            quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
+            QTest::qWait(120);
+            window.grab().save(QDir(captureDir).filePath(QStringLiteral("light_green_compact.png")));
+            quesail::ui::setCurrentThemeId(QStringLiteral("light-yellow"));
+            quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
+            QTest::qWait(120);
+            window.grab().save(QDir(captureDir).filePath(QStringLiteral("light_yellow_compact.png")));
             quesail::ui::setCurrentThemeId(QStringLiteral("light"));
             quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
         }
@@ -377,6 +385,40 @@ private slots:
         closeDockBtn->click();
         QTRY_VERIFY(dock->isHidden());
         QTRY_COMPARE(repoBtn->property("utilityActive").toBool(), false);
+
+        // AI sidebar top aligns flush with workspace tabs, and top-right utility bar never shifts.
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+        QVERIFY(tabs != nullptr);
+        QTest::qWait(80);
+        const QPoint utilityPosBeforeAi = utilityBar->mapTo(&window, QPoint());
+        const int utilityWidthBeforeAi = utilityBar->width();
+        const QPoint aiBtnPosBeforeAi = aiBtn->mapTo(&window, QPoint());
+        aiBtn->click();
+        auto *assistant = window.findChild<QWidget *>(QStringLiteral("aiAssistant"));
+        QTRY_VERIFY(assistant != nullptr && assistant->isVisible());
+        QTest::qWait(460);
+        QCOMPARE(assistant->mapTo(&window, QPoint()).y(), tabs->mapTo(&window, QPoint()).y());
+        QCOMPARE(utilityBar->mapTo(&window, QPoint()), utilityPosBeforeAi);
+        QCOMPARE(utilityBar->width(), utilityWidthBeforeAi);
+        QCOMPARE(aiBtn->mapTo(&window, QPoint()), aiBtnPosBeforeAi);
+        if (auto *expandAiBtn = assistant->findChild<QPushButton *>(QStringLiteral("aiExpandConversation"))) {
+            expandAiBtn->click();
+            QTest::qWait(80);
+            QCOMPARE(utilityBar->mapTo(&window, QPoint()), utilityPosBeforeAi);
+            QCOMPARE(utilityBar->width(), utilityWidthBeforeAi);
+            expandAiBtn->click();
+            QTest::qWait(80);
+            QCOMPARE(utilityBar->mapTo(&window, QPoint()), utilityPosBeforeAi);
+            QCOMPARE(utilityBar->width(), utilityWidthBeforeAi);
+        }
+        if (!captureDir.isEmpty()) {
+            window.grab().save(QDir(captureDir).filePath(QStringLiteral("light_ai_aligned.png")));
+        }
+        aiBtn->click();
+        QTest::qWait(460);
+        QCOMPARE(utilityBar->mapTo(&window, QPoint()), utilityPosBeforeAi);
+        QCOMPARE(utilityBar->width(), utilityWidthBeforeAi);
+        QCOMPARE(aiBtn->mapTo(&window, QPoint()), aiBtnPosBeforeAi);
 
         // Ensure all 4 built-in themes apply cleanly.
         for (const auto &themeId : QStringList{QStringLiteral("light"), QStringLiteral("dark"),

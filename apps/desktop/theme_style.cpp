@@ -823,14 +823,14 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QDialog QPushButton[localEngineCard="true"]:hover, QDialog QPushButton[localEngineCard="true"]:pressed, QDialog QPushButton[localEngineCard="true"]:focus { background:transparent; border:0px; padding:0px; margin:0px; }
     )").arg(c.border, ed.background, c.borderSubtle, c.bgSubtle, c.bgSurface, c.bgHover)
         + QStringLiteral(R"(
-        QFrame#globalToolbarDivider { background:%1; border:0; margin:0 4px; }
+        QFrame#globalToolbarDivider { background:%1; border:0; margin:0 2px; }
         QWidget#topUtilityToolbar { background:transparent; }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton {
-            background:transparent; border:1px solid transparent; border-radius:7px;
-            color:%2; min-width:28px; min-height:24px; padding:3px 6px; font-weight:500;
+            background:transparent; border:1px solid transparent; border-radius:6px;
+            color:%2; min-width:24px; min-height:22px; padding:2px 3px; font-weight:500;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton[utilityExpanded="true"] {
-            padding:3px 8px;
+            padding:2px 5px;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton:hover {
             background:%3; border-color:transparent; color:%2;
@@ -839,22 +839,25 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
             background:%4;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton {
-            background:%2; color:%5; border:0; border-radius:8px;
-            padding:4px 12px; min-width:56px; font-weight:600;
+            background:%5; color:white; border:0; border-radius:6px;
+            padding:2px 8px; min-width:46px; font-weight:600;
         }
-        QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:hover {
-            background:%6; color:%5;
+        QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:hover,
+        QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:pressed {
+            background:%6; color:white;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton[updateState="ready"] {
             background:%7; color:%8; border:1px solid %8;
         }
-        QWidget#scriptRepoDock { background:%5; }
-        QWidget#scriptRepoDockHeader { background:%9; border-bottom:1px solid %1; }
-        QLabel#scriptRepoDockTitle { color:%2; }
+    )").arg(c.borderSubtle, c.textPrimary, c.bgHover, c.bgPressed,
+            c.accent, c.accentHover, c.badgeDevBg, c.badgeDevFg)
+        + QStringLiteral(R"(
+        QWidget#scriptRepoDock { background:%1; }
+        QWidget#scriptRepoDockHeader { background:%2; border-bottom:1px solid %3; }
+        QLabel#scriptRepoDockTitle { color:%4; }
         QToolButton#scriptRepoDockClose { padding:0px; min-width:24px; min-height:24px; border:0; border-radius:5px; background:transparent; }
-        QToolButton#scriptRepoDockClose:hover { background:%3; }
-    )").arg(c.borderSubtle, c.textPrimary, c.bgHover, c.bgPressed, c.bgSurface,
-            c.textSecondary, c.badgeDevBg, c.badgeDevFg, c.bgPanelHeader);
+        QToolButton#scriptRepoDockClose:hover { background:%5; }
+    )").arg(c.bgSurface, c.bgPanelHeader, c.borderSubtle, c.textPrimary, c.bgHover);
         assets.pal = buildThemePalette(spec);
         it = cache.insert(cacheKey, std::move(assets));
     }

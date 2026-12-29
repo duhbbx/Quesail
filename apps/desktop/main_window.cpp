@@ -85,10 +85,6 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     updateWindowTitle();
     keymapProfile_ = quesail::builtinKeymapProfile(quesail::keymapPresetFromKey(preferences_.keymapPreset));
     quesail::ui::applyTheme(this);
-    aiWorkspaceSplitter_ = new QSplitter(Qt::Horizontal);
-    aiWorkspaceSplitter_->setObjectName("aiWorkspaceSplitter");
-    aiWorkspaceSplitter_->setChildrenCollapsible(false);
-    aiWorkspaceSplitter_->setHandleWidth(1);
     auto *root = new QWidget;
     auto *rootLayout = new QVBoxLayout(root);
     rootLayout->setContentsMargins(0, 0, 0, 0);
@@ -96,7 +92,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     quickEntries_ = new quesail::ui::QuickEntryBar(root);
     rootLayout->addWidget(quickEntries_);
 
-    auto *split = new QSplitter(Qt::Horizontal);
+    aiWorkspaceSplitter_ = new QSplitter(Qt::Horizontal, root);
+    aiWorkspaceSplitter_->setObjectName("aiWorkspaceSplitter");
+    aiWorkspaceSplitter_->setChildrenCollapsible(false);
+    aiWorkspaceSplitter_->setHandleWidth(1);
+
+    auto *split = new QSplitter(Qt::Horizontal, aiWorkspaceSplitter_);
     split->setObjectName("workspaceSplitter");
     split->setChildrenCollapsible(false);
     split->setHandleWidth(1);
@@ -240,9 +241,9 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     // 添加到工作区域
     split->addWidget(workspace);
     split->setSizes({260, 1120});
-    rootLayout->addWidget(split, 1);
-    aiWorkspaceSplitter_->addWidget(root);
-    setCentralWidget(aiWorkspaceSplitter_);
+    aiWorkspaceSplitter_->addWidget(split);
+    rootLayout->addWidget(aiWorkspaceSplitter_, 1);
+    setCentralWidget(root);
     status_ = new quesail::ui::SingleLineStatusLabel("就绪");
     statusBar()->addWidget(status_, 1);
     appLock_ = quesail::ui::installMainWindowAppLock(this);
@@ -339,7 +340,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
              return metadata_->snapshot(profile, pane.database, pane.schema);
          },
          [path = quesail::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) { return expandStoredQuerySnippets(path,profile,database,sql); },
-         [this] { return preferences_.sqlParamSubstitution; }},
+         [this] { return activeScriptSearchRoots(); }, [this] { return preferences_.sqlParamSubstitution; }},
         preferences_.querySafety, preferences_.queryStatementLimit,
         preferences_.allowExplicitColumnQueryEditing, this);
     connect(querySessions_, &QuerySessionController::activityChanged,
