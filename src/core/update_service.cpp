@@ -16,6 +16,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QRunnable>
 #include <QSaveFile>
 #include <QSettings>
@@ -88,6 +89,13 @@ QByteArray fileSha256Hex(const QString &path) {
         hash.addData(chunk);
     }
     return hash.result().toHex().toLower();
+}
+
+QString extractJarVersionFromFileName(const QString &fileName) {
+    static const QRegularExpression re(QStringLiteral(R"(-(\d+(?:\.\d+)+[^.]*)\.jar$)"),
+                                       QRegularExpression::CaseInsensitiveOption);
+    const auto match = re.match(fileName);
+    return match.hasMatch() ? match.captured(1) : QString{};
 }
 
 bool isItemActionable(UpdateItemState s) {
@@ -479,9 +487,12 @@ void UpdateService::rebuildComponentItems() {
             QString remoteVer;
             ComponentAssetEntry selected;
             if (isWorkerUpdateAvailableFromManifest(pkg, installed, latestComponentManifest_, &remoteVer, &selected)) {
+                const QByteArray shaHex = normalizeSha256ToHex(selected.sha256);
+                if (shaHex.isEmpty())
+                    continue;
                 item.latestVersion = remoteVer;
                 item.downloadUrl = selected.url.toString();
-                item.sha256Hex = QString::fromLatin1(selected.sha256);
+                item.sha256Hex = QString::fromLatin1(shaHex);
                 item.byteSize = selected.sizeBytes;
                 item.format = selected.file.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)
                     ? QStringLiteral("zip") : QStringLiteral("tar.gz");
@@ -493,9 +504,17 @@ void UpdateService::rebuildComponentItems() {
             const auto selected = selectComponentAsset(latestComponentManifest_, pkg);
             if (!selected.has_value())
                 continue;
+            const QByteArray shaHex = normalizeSha256ToHex(selected->sha256);
+            if (shaHex.isEmpty())
+                continue;
+            if (pkg == DriverPackage::Redis) {
+                const QString libPath = QDir(pkgDir).filePath(redisPackageLibraryName());
+                if (QFileInfo::exists(libPath) && fileSha256Hex(libPath) == shaHex)
+                    continue;
+            }
             item.latestVersion = selected->engineVersion.isEmpty() ? selected->workerVersion : selected->engineVersion;
             item.downloadUrl = selected->url.toString();
-            item.sha256Hex = QString::fromLatin1(selected->sha256);
+            item.sha256Hex = QString::fromLatin1(shaHex);
             item.byteSize = selected->sizeBytes;
             item.format = selected->file.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)
                 ? QStringLiteral("zip") : QStringLiteral("tar.gz");
@@ -541,19 +560,27 @@ void UpdateService::scanInstalledJdbcItems() {
         if (dl.sha256.isEmpty() || !dl.url.isValid())
             continue;
         const QByteArray localHash = fileSha256Hex(jarPath);
-        const QByteArray expectedHash = dl.sha256.toLower();
-        if (localHash.isEmpty() || localHash == expectedHash)
+        const QByteArray expectedHash = normalizeSha256ToHex(dl.sha256);
+        if (localHash.isEmpty() || expectedHash.isEmpty() || localHash == expectedHash)
             continue;
         UpdateItem item;
         item.id = QStringLiteral("jdbc:%1").arg(driverPackageKey(*pkgOpt));
         item.category = UpdateItemCategory::Jdbc;
-        item.name = QFileInfo(dl.asset).fileName();
+        const QString remoteName = QFileInfo(dl.asset).fileName();
+        const QString localVer = extractJarVersionFromFileName(QFileInfo(jarPath).fileName());
+        const QString remoteVer = extractJarVersionFromFileName(remoteName);
+        item.name = remoteName;
         item.description = databaseKindName(kind);
-        item.currentVersion = QString::fromLatin1(localHash.left(8));
-        item.latestVersion = QString::fromLatin1(expectedHash.left(8));
+        if (!localVer.isEmpty() && !remoteVer.isEmpty() && localVer != remoteVer) {
+            item.currentVersion = localVer;
+            item.latestVersion = remoteVer;
+        } else {
+            item.currentVersion = QString::fromLatin1(localHash.left(8));
+            item.latestVersion = QString::fromLatin1(expectedHash.left(8));
+        }
         item.downloadUrl = dl.url.toString();
         item.sha256Hex = QString::fromLatin1(expectedHash);
-        item.byteSize = dl.maxBytes;
+        item.byteSize = 0;
         item.format = QStringLiteral("jar");
         item.package = *pkgOpt;
         item.state = UpdateItemState::Available;
@@ -579,6 +606,8 @@ void UpdateService::fetchChangelogPage(int page, bool append) {
             return;
         loadingMoreChangelog_ = true;
         emit changelogChanged();
+    } else {
+        changelogError_.clear();
     }
     QUrl url(QStringLiteral("%1?per_page=%2&page=%3")
                  .arg(QString::fromLatin1(kGithubReleasesApiBase))
@@ -588,7 +617,7 @@ void UpdateService::fetchChangelogPage(int page, bool append) {
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setRawHeader("Accept", "application/vnd.github+json");
     req.setRawHeader("User-Agent", "Quesail-UpdateCenter");
-    if (!append && !changelogEtag_.isEmpty())
+    if (!append && !changelogEtag_.isEmpty() && !changelogEntries_.isEmpty())
         req.setRawHeader("If-None-Match", changelogEtag_.toUtf8());
     req.setTransferTimeout(15000);
     auto *reply = network_->get(req);
@@ -602,6 +631,7 @@ void UpdateService::fetchChangelogPage(int page, bool append) {
         const QString newEtag = QString::fromLatin1(reply->rawHeader("ETag")).trimmed();
         const QByteArray bytes = reply->readAll();
         const auto err = reply->error();
+        const QString errText = reply->errorString();
         reply->deleteLater();
 
         if (append)
@@ -609,13 +639,24 @@ void UpdateService::fetchChangelogPage(int page, bool append) {
 
         if (httpStatus == 304 && !append) {
             if (!self->changelogEntries_.isEmpty()) {
+                self->changelogError_.clear();
                 self->finishCheckStep();
                 return;
             }
-        } else if (err == QNetworkReply::NoError && !bytes.isEmpty()) {
+            // Cache missing despite stored ETag: clear stale ETag and retry once without If-None-Match.
+            if (!self->changelogEtag_.isEmpty()) {
+                self->changelogEtag_.clear();
+                self->saveSettings();
+                self->fetchChangelogPage(page, false);
+                return;
+            }
+            self->changelogError_ = quesail::trText(QStringLiteral("未获取到更新日志缓存，请稍后重试。"));
+            emit self->changelogChanged();
+        } else if (err == QNetworkReply::NoError && httpStatus >= 200 && httpStatus < 300 && !bytes.isEmpty()) {
             QString parseErr;
             const auto parsed = parseGithubReleasesChangelog(bytes, &parseErr);
             if (parseErr.isEmpty()) {
+                self->changelogError_.clear();
                 self->changelogPage_ = page;
                 self->hasMoreChangelog_ = (parsed.size() >= kChangelogPageSize);
                 if (append) {
@@ -634,7 +675,19 @@ void UpdateService::fetchChangelogPage(int page, bool append) {
                         self->changelogEntries_[i].isNewest = (i == 0);
                 }
                 emit self->changelogChanged();
+            } else {
+                self->changelogError_ = quesail::trText(QStringLiteral("获取更新日志失败：%1")).arg(parseErr);
+                emit self->changelogChanged();
             }
+        } else if (httpStatus == 403 || httpStatus == 429) {
+            self->changelogError_ = quesail::trText(QStringLiteral("GitHub API 请求频率受限，请稍后重试或前往发布页查看。"));
+            emit self->changelogChanged();
+        } else {
+            const QString reason = !errText.trimmed().isEmpty()
+                                       ? errText.trimmed()
+                                       : quesail::trText(QStringLiteral("HTTP %1")).arg(httpStatus);
+            self->changelogError_ = quesail::trText(QStringLiteral("获取更新日志失败：%1")).arg(reason);
+            emit self->changelogChanged();
         }
         if (!append)
             self->finishCheckStep();
@@ -1101,6 +1154,22 @@ void UpdateService::setChangelogEntriesForTest(const QVector<ChangelogReleaseEnt
     }
     hasMoreChangelog_ = hasMore;
     emit changelogChanged();
+}
+
+QByteArray normalizeSha256ToHex(const QByteArray &raw) {
+    if (raw.size() == 32)
+        return raw.toHex().toLower();
+    if (raw.size() == 64) {
+        for (const char ch : raw) {
+            const bool isHex = (ch >= '0' && ch <= '9') ||
+                               (ch >= 'a' && ch <= 'f') ||
+                               (ch >= 'A' && ch <= 'F');
+            if (!isHex)
+                return {};
+        }
+        return raw.toLower();
+    }
+    return {};
 }
 
 } // namespace quesail

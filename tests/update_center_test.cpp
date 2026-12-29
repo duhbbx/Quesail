@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/auto_updater.hpp"
+#include "quesail/driver_packages.hpp"
+#include "quesail/ui_theme.hpp"
 #include "quesail/update_service.hpp"
 #include "update_center_dialog.hpp"
 
@@ -246,6 +248,86 @@ private slots:
 
         dlg.setCurrentTab(UpdateCenterDialog::AppTab);
         QCOMPARE(dlg.currentTab(), int(UpdateCenterDialog::AppTab));
+    }
+
+    void normalizeSha256HandlesRawBinaryAndHex() {
+        const QByteArray sampleHex = QByteArrayLiteral("9af4ff4d1234567890abcdef1234567890abcdef1234567890abcdefdeadbeef");
+        const QByteArray raw32 = QByteArray::fromHex(sampleHex);
+        QCOMPARE(raw32.size(), 32);
+
+        // Raw 32-byte binary digest converts to 64 lowercase ASCII hex chars.
+        QCOMPARE(quesail::normalizeSha256ToHex(raw32), sampleHex);
+        // 64-byte uppercase hex normalizes to lowercase.
+        QCOMPARE(quesail::normalizeSha256ToHex(sampleHex.toUpper()), sampleHex);
+        // Invalid lengths or non-hex bytes are rejected cleanly.
+        QVERIFY(quesail::normalizeSha256ToHex(QByteArray()).isEmpty());
+        QVERIFY(quesail::normalizeSha256ToHex(QByteArray("too-short")).isEmpty());
+        QVERIFY(quesail::normalizeSha256ToHex(QByteArray(64, 'z')).isEmpty());
+
+        // Real JDBC driver downloads store raw 32-byte digests; normalized hex must pass verifier.
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray payload("fake-jdbc-jar-content");
+        const QString jarPath = dir.filePath(QStringLiteral("test.jar"));
+        QFile f(jarPath);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(payload);
+        f.close();
+        const QByteArray rawPayloadHash = QCryptographicHash::hash(payload, QCryptographicHash::Sha256);
+        const QByteArray hexPayloadHash = quesail::normalizeSha256ToHex(rawPayloadHash);
+        const auto vr = quesail::verifyFileSha256Cancellable(
+            jarPath, QString::fromLatin1(hexPayloadHash), QString(), quesail::cancellation());
+        QVERIFY2(vr.sha256Valid, qPrintable(vr.error));
+
+        for (const auto pkg : {quesail::DriverPackage::Dameng, quesail::DriverPackage::Kingbase,
+                               quesail::DriverPackage::Hive, quesail::DriverPackage::Redshift,
+                               quesail::DriverPackage::H2}) {
+            const auto dl = quesail::driverDownload(pkg);
+            if (!dl.sha256.isEmpty()) {
+                const QByteArray normalized = quesail::normalizeSha256ToHex(dl.sha256);
+                QCOMPARE(normalized.size(), 64);
+                for (const char ch : normalized) {
+                    QVERIFY((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+                }
+            }
+        }
+    }
+
+    void updateCenterDialogThemeSwitchAndEmptyStates() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::UpdateService svc(QStringLiteral("0.66.0"));
+        svc.setCacheDirectoryForTest(dir.path());
+        svc.setAutoSilentDownload(false);
+
+        const QString origTheme = quesail::currentThemeId();
+        UpdateCenterDialog dlg(&svc, 0, 0, UpdateCenterDialog::AppTab);
+        dlg.show();
+
+        // Redundant in-header close button removed; edge-to-edge header bar present.
+        QVERIFY(dlg.findChild<QWidget *>(QStringLiteral("updateCenterHeaderBar")) != nullptr);
+        QVERIFY(dlg.findChild<QWidget *>(QStringLiteral("updateCenterCloseBtn")) == nullptr);
+
+        for (const QString &themeId : {QStringLiteral("light"), QStringLiteral("dark"),
+                                       QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+            quesail::setCurrentThemeId(themeId);
+            dlg.applyTheme();
+            for (int tab = 0; tab < 4; ++tab) {
+                dlg.setCurrentTab(tab);
+                QCOMPARE(dlg.currentTab(), tab);
+            }
+            const auto &c = quesail::activeThemeSpec().colors;
+            QVERIFY(dlg.styleSheet().contains(c.accent, Qt::CaseInsensitive));
+            QVERIFY(dlg.styleSheet().contains(c.bgCanvas, Qt::CaseInsensitive));
+            QVERIFY(dlg.styleSheet().contains(c.bgSurface, Qt::CaseInsensitive));
+        }
+
+        // Empty states render icons cleanly across components, JDBC, and changelog tabs.
+        QVERIFY(dlg.findChild<QLabel *>(QStringLiteral("updateChangelogEmptyIcon")) != nullptr);
+        QVERIFY(dlg.findChild<QLabel *>(QStringLiteral("updateChangelogEmptyLabel")) != nullptr);
+
+        quesail::setCurrentThemeId(origTheme);
+        dlg.applyTheme();
     }
 };
 

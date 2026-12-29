@@ -65,10 +65,10 @@ private:
     bool applyingTheme_ = false;
     int activeTab_ = AppTab;
 
+    QFrame *headerBar_ = nullptr;
     QLabel *headerTitle_ = nullptr;
     QLabel *headerBadge_ = nullptr;
     quesail::ui::PushButton *updateAllBtn_ = nullptr;
-    QToolButton *closeBtn_ = nullptr;
 
     std::array<QToolButton *, 4> tabButtons_ = {};
     QFrame *contentCard_ = nullptr;

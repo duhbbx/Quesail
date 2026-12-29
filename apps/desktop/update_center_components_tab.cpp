@@ -50,6 +50,7 @@ UpdateCenterComponentsTab::UpdateCenterComponentsTab(quesail::UpdateService *ser
     titleLabel_ = new QLabel(heading_, this);
     titleLabel_->setObjectName(QStringLiteral("updateCompTitle"));
     subtitleLabel_ = new QLabel(subtitle_, this);
+    subtitleLabel_->setObjectName(QStringLiteral("updateCompSubtitle"));
     subtitleLabel_->setWordWrap(true);
     titleCol->addWidget(titleLabel_);
     titleCol->addWidget(subtitleLabel_);
@@ -62,9 +63,12 @@ UpdateCenterComponentsTab::UpdateCenterComponentsTab(quesail::UpdateService *ser
     root->addLayout(hdr);
 
     scroll_ = new QScrollArea(this);
+    scroll_->setObjectName(QStringLiteral("updateCompScroll"));
     scroll_->setWidgetResizable(true);
     scroll_->setFrameShape(QFrame::NoFrame);
+    scroll_->viewport()->setAutoFillBackground(false);
     listHost_ = new QWidget(scroll_);
+    listHost_->setObjectName(QStringLiteral("updateCompListHost"));
     listLayout_ = new QVBoxLayout(listHost_);
     listLayout_->setContentsMargins(0, 0, 0, 0);
     listLayout_->setSpacing(8);
@@ -98,12 +102,21 @@ void UpdateCenterComponentsTab::refresh() {
         auto *emptyCard = new QFrame(listHost_);
         emptyCard->setObjectName(QStringLiteral("updateCompEmptyCard"));
         auto *emptyLayout = new QVBoxLayout(emptyCard);
-        emptyLayout->setContentsMargins(20, 28, 20, 28);
+        emptyLayout->setContentsMargins(24, 36, 24, 36);
+        emptyLayout->setSpacing(10);
+        auto *iconLbl = new QLabel(emptyCard);
+        iconLbl->setObjectName(QStringLiteral("updateCompEmptyIcon"));
+        iconLbl->setAlignment(Qt::AlignCenter);
+        iconLbl->setPixmap(quesail::ui::quickActionIcon(
+                               quesail::ui::QuickActionIcon::Check, false, QColor(c.success))
+                               .pixmap(24, 24));
+        emptyLayout->addWidget(iconLbl);
         auto *emptyLabel = new QLabel(
             category_ == quesail::UpdateItemCategory::Component
                 ? quesail::trText(QStringLiteral("所有已安装的驱动与组件均为最新版本。"))
                 : quesail::trText(QStringLiteral("所有已安装的托管 JDBC 驱动均为最新版本。")),
             emptyCard);
+        emptyLabel->setObjectName(QStringLiteral("updateCompEmptyLabel"));
         emptyLabel->setAlignment(Qt::AlignCenter);
         emptyLayout->addWidget(emptyLabel);
         listLayout_->addWidget(emptyCard);
@@ -133,48 +146,37 @@ void UpdateCenterComponentsTab::refresh() {
         auto *badge = new QLabel(card);
         badge->setObjectName(QStringLiteral("updateCompStateBadge"));
         using S = quesail::UpdateItemState;
-        QString badgeBg = c.bgSubtle;
-        QString badgeFg = c.textSecondary;
+        QString stateKind = QStringLiteral("warn");
         if (item.state == S::ReadyToApply) {
             badge->setText(quesail::trText(QStringLiteral("已预下载就绪")));
-            badgeBg = c.badgeDevBg;
-            badgeFg = c.badgeDevFg;
+            stateKind = QStringLiteral("ok");
         } else if (item.state == S::Downloading) {
             badge->setText(quesail::trText(QStringLiteral("下载中")));
-            badgeBg = c.accentSoft;
-            badgeFg = c.accent;
+            stateKind = QStringLiteral("info");
         } else if (item.state == S::Verifying) {
             badge->setText(quesail::trText(QStringLiteral("校验中")));
-            badgeBg = c.accentSoft;
-            badgeFg = c.accent;
+            stateKind = QStringLiteral("info");
         } else if (item.state == S::Applying) {
             badge->setText(quesail::trText(QStringLiteral("正在更新")));
-            badgeBg = c.accentSoft;
-            badgeFg = c.accent;
+            stateKind = QStringLiteral("info");
         } else if (item.state == S::Applied) {
             badge->setText(quesail::trText(QStringLiteral("已更新")));
-            badgeBg = c.badgeDevBg;
-            badgeFg = c.badgeDevFg;
+            stateKind = QStringLiteral("ok");
         } else if (item.state == S::AppliedPendingRestart) {
             badge->setText(quesail::trText(QStringLiteral("已暂存待重启生效")));
-            badgeBg = c.badgeStagingBg;
-            badgeFg = c.badgeStagingFg;
+            stateKind = QStringLiteral("warn");
         } else if (item.state == S::Failed) {
             badge->setText(quesail::trText(QStringLiteral("失败")));
-            badgeBg = c.badgeProdBg;
-            badgeFg = c.badgeProdFg;
+            stateKind = QStringLiteral("error");
         } else {
             badge->setText(quesail::trText(QStringLiteral("可更新")));
-            badgeBg = c.badgeStagingBg;
-            badgeFg = c.badgeStagingFg;
+            stateKind = QStringLiteral("warn");
         }
-        badge->setStyleSheet(QStringLiteral("background:%1;color:%2;border-radius:9px;padding:2px 8px;font-size:11px;font-weight:600;")
-                                 .arg(badgeBg, badgeFg));
+        badge->setProperty("stateKind", stateKind);
         nameRow->addWidget(badge);
         if (item.activeUsageCount > 0) {
             auto *busyLbl = new QLabel(quesail::trText(QString("使用中 (%1)")).arg(item.activeUsageCount), card);
-            busyLbl->setStyleSheet(QStringLiteral("background:%1;color:%2;border-radius:9px;padding:2px 8px;font-size:11px;")
-                                       .arg(c.bgSubtle, c.textSecondary));
+            busyLbl->setObjectName(QStringLiteral("updateCompItemBusy"));
             nameRow->addWidget(busyLbl);
         }
         nameRow->addStretch(1);
@@ -187,11 +189,12 @@ void UpdateCenterComponentsTab::refresh() {
             meta += item.currentVersion + QStringLiteral(" → ") + item.latestVersion;
         else if (!item.latestVersion.isEmpty())
             meta += item.latestVersion;
-        if (item.byteSize > 0)
-            meta += QStringLiteral(" · ") + formatBytesLabel(item.byteSize);
+        const qint64 displaySize = qMax(item.totalBytes, item.byteSize);
+        if (displaySize > 0)
+            meta += QStringLiteral(" · ") + formatBytesLabel(displaySize);
         auto *metaLbl = new QLabel(meta, card);
+        metaLbl->setObjectName(QStringLiteral("updateCompItemMeta"));
         metaLbl->setProperty("i18nSkip", true);
-        metaLbl->setStyleSheet(QStringLiteral("color:%1;font-size:12px;").arg(c.textSecondary));
         infoCol->addWidget(metaLbl);
 
         row->addLayout(infoCol, 1);
@@ -232,7 +235,8 @@ void UpdateCenterComponentsTab::refresh() {
 
         if (item.state == S::Downloading) {
             auto *bar = new QProgressBar(card);
-            bar->setFixedHeight(5);
+            bar->setObjectName(QStringLiteral("updateCompProgressBar"));
+            bar->setFixedHeight(4);
             bar->setTextVisible(false);
             const qint64 total = item.totalBytes > 0 ? item.totalBytes : item.byteSize;
             if (total > 0) {
@@ -244,22 +248,43 @@ void UpdateCenterComponentsTab::refresh() {
             outer->addWidget(bar);
         } else if (item.state == S::Failed && !item.errorMessage.isEmpty()) {
             auto *errLbl = new QLabel(item.errorMessage, card);
+            errLbl->setObjectName(QStringLiteral("updateCompItemError"));
             errLbl->setWordWrap(true);
-            errLbl->setStyleSheet(QStringLiteral("color:%1;font-size:12px;").arg(c.danger));
             outer->addWidget(errLbl);
         }
 
         listLayout_->addWidget(card);
     }
     listLayout_->addStretch(1);
+    applyTheme();
 }
 
 void UpdateCenterComponentsTab::applyTheme() {
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-        "QLabel#updateCompTitle { font-size: 16px; font-weight: 700; color: %1; }"
-        "QFrame#updateCompItemCard, QFrame#updateCompEmptyCard { background: %2; border: 1px solid %3; border-radius: 10px; }"
+        "QLabel#updateCompTitle { font-size: 15px; font-weight: 700; color: %1; }"
+        "QLabel#updateCompSubtitle, QLabel#updateCompItemMeta, QLabel#updateCompEmptyLabel { font-size: 12px; color: %4; }"
+        "QFrame#updateCompItemCard, QFrame#updateCompEmptyCard { background: %2; border: 1px solid %3; border-radius: 8px; }"
         "QLabel#updateCompItemName { font-size: 13px; font-weight: 600; color: %1; }"
-        "QScrollArea { background: transparent; }")
-                      .arg(c.textPrimary, c.bgSurface, c.border));
+        "QLabel#updateCompStateBadge { border-radius: 9px; padding: 2px 8px; font-size: 11px; font-weight: 600; }"
+        "QLabel#updateCompStateBadge[stateKind=\"ok\"] { background: %5; color: %6; }"
+        "QLabel#updateCompStateBadge[stateKind=\"info\"] { background: %7; color: %8; }"
+        "QLabel#updateCompStateBadge[stateKind=\"warn\"] { background: %9; color: %10; }"
+        "QLabel#updateCompStateBadge[stateKind=\"error\"] { background: %11; color: %12; }"
+        "QLabel#updateCompItemBusy { background: %13; color: %4; border-radius: 9px; padding: 2px 8px; font-size: 11px; }"
+        "QLabel#updateCompItemError { color: %14; font-size: 12px; }"
+        "QProgressBar#updateCompProgressBar { background: %13; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }"
+        "QProgressBar#updateCompProgressBar::chunk { background: %8; border-radius: 2px; }"
+        "QScrollArea#updateCompScroll, QScrollArea#updateCompScroll > QWidget, QWidget#updateCompListHost { background: transparent; border: none; }")
+                      .arg(c.textPrimary, c.bgSurface, c.borderSubtle, c.textSecondary,
+                           c.badgeDevBg, c.badgeDevFg,
+                           c.accentSoft, c.accent,
+                           c.badgeStagingBg, c.badgeStagingFg,
+                           c.badgeProdBg, c.badgeProdFg,
+                           c.bgSubtle, c.danger));
+    if (auto *iconLbl = findChild<QLabel *>(QStringLiteral("updateCompEmptyIcon"))) {
+        iconLbl->setPixmap(quesail::ui::quickActionIcon(
+                               quesail::ui::QuickActionIcon::Check, false, QColor(c.success))
+                               .pixmap(24, 24));
+    }
 }

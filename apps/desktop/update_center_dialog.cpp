@@ -39,39 +39,40 @@ UpdateCenterDialog::UpdateCenterDialog(quesail::UpdateService *service,
     resize(800, 580);
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(20, 18, 20, 18);
-    root->setSpacing(14);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
-    // Top Header: 更新中心 [N 项可用更新]             [↻ 更新全部] [×]
+    // Edge-to-edge surface header bar matching Quesail theme chrome.
+    headerBar_ = new QFrame(this);
+    headerBar_->setObjectName(QStringLiteral("updateCenterHeaderBar"));
+    auto *headerBarLay = new QVBoxLayout(headerBar_);
+    headerBarLay->setContentsMargins(0, 0, 0, 0);
+    headerBarLay->setSpacing(0);
+
+    // Top Header: 更新中心 [N 项可用更新]             [↻ 更新全部]
     auto *header = new QHBoxLayout;
+    header->setContentsMargins(20, 16, 20, 8);
     header->setSpacing(10);
-    headerTitle_ = new QLabel(quesail::trText(QStringLiteral("更新中心")), this);
+    headerTitle_ = new QLabel(quesail::trText(QStringLiteral("更新中心")), headerBar_);
     headerTitle_->setObjectName(QStringLiteral("updateCenterTitle"));
-    headerBadge_ = new QLabel(this);
+    headerBadge_ = new QLabel(headerBar_);
     headerBadge_->setObjectName(QStringLiteral("updateCenterHeaderBadge"));
     header->addWidget(headerTitle_);
     header->addWidget(headerBadge_);
     header->addStretch(1);
 
-    updateAllBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("更新全部")), this);
+    updateAllBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("更新全部")), headerBar_);
     updateAllBtn_->setObjectName(QStringLiteral("updateCenterUpdateAllBtn"));
+    updateAllBtn_->setProperty("primary", true);
     header->addWidget(updateAllBtn_);
-
-    closeBtn_ = new QToolButton(this);
-    closeBtn_->setObjectName(QStringLiteral("updateCenterCloseBtn"));
-    closeBtn_->setAutoRaise(true);
-    closeBtn_->setText(QStringLiteral("×"));
-    closeBtn_->setFixedSize(28, 28);
-    closeBtn_->setToolTip(quesail::trText(QStringLiteral("关闭")));
-    header->addWidget(closeBtn_);
-    root->addLayout(header);
+    headerBarLay->addLayout(header);
 
     // Underline Tab Bar: Quesail | 驱动与组件 | JDBC | 更新日志
     auto *tabBarRow = new QHBoxLayout;
-    tabBarRow->setContentsMargins(0, 0, 0, 0);
-    tabBarRow->setSpacing(20);
+    tabBarRow->setContentsMargins(16, 0, 16, 0);
+    tabBarRow->setSpacing(4);
     for (int i = 0; i < 4; ++i) {
-        auto *btn = new QToolButton(this);
+        auto *btn = new QToolButton(headerBar_);
         btn->setObjectName(QStringLiteral("updateCenterTab_%1").arg(i));
         btn->setCheckable(true);
         btn->setAutoRaise(true);
@@ -82,13 +83,14 @@ UpdateCenterDialog::UpdateCenterDialog(quesail::UpdateService *service,
         connect(btn, &QToolButton::clicked, this, [this, i] { setCurrentTab(i); });
     }
     tabBarRow->addStretch(1);
-    root->addLayout(tabBarRow);
+    headerBarLay->addLayout(tabBarRow);
+    root->addWidget(headerBar_);
 
-    // Outer rounded content card matching reference screenshot
+    // Transparent content container directly on bgCanvas (avoids double-bordered cards).
     contentCard_ = new QFrame(this);
     contentCard_->setObjectName(QStringLiteral("updateCenterContentCard"));
     auto *cardLay = new QVBoxLayout(contentCard_);
-    cardLay->setContentsMargins(18, 16, 18, 16);
+    cardLay->setContentsMargins(20, 16, 20, 18);
     stack_ = new QStackedWidget(contentCard_);
     cardLay->addWidget(stack_);
     root->addWidget(contentCard_, 1);
@@ -113,7 +115,6 @@ UpdateCenterDialog::UpdateCenterDialog(quesail::UpdateService *service,
     stack_->addWidget(jdbcTab_);
     stack_->addWidget(changelogTab_);
 
-    connect(closeBtn_, &QToolButton::clicked, this, &QDialog::reject);
     connect(updateAllBtn_, &QPushButton::clicked, this, &UpdateCenterDialog::updateAll);
 
     connect(appTab_, &UpdateCenterAppTab::checkRequested, this, [this] {
@@ -222,9 +223,11 @@ void UpdateCenterDialog::updateTabBadges() {
 
     if (total > 0) {
         headerBadge_->setText(quesail::trText(QString("%1 项可用更新")).arg(total));
+        headerBadge_->setProperty("hasUpdates", true);
         updateAllBtn_->setEnabled(true);
     } else {
         headerBadge_->setText(quesail::trText(QStringLiteral("已是最新")));
+        headerBadge_->setProperty("hasUpdates", false);
         updateAllBtn_->setEnabled(false);
     }
 
@@ -235,6 +238,7 @@ void UpdateCenterDialog::updateTabBadges() {
     tabButtons_[1]->setText(formatTab(quesail::trText(QStringLiteral("驱动与组件")), compCount));
     tabButtons_[2]->setText(formatTab(QStringLiteral("JDBC"), jdbcCount));
     tabButtons_[3]->setText(quesail::trText(QStringLiteral("更新日志")));
+    applyTheme();
 }
 
 void UpdateCenterDialog::updateAll() {
@@ -299,33 +303,41 @@ void UpdateCenterDialog::applyTheme() {
     const QScopedValueRollback<bool> guard(applyingTheme_, true);
 
     const auto &c = quesail::activeThemeSpec().colors;
+    const bool hasUpdates = headerBadge_->property("hasUpdates").toBool();
+    const QString badgeBg = hasUpdates ? c.accentSoft : c.badgeDevBg;
+    const QString badgeFg = hasUpdates ? c.accent : c.badgeDevFg;
     const QString dialogCss = QStringLiteral(
         "QDialog#updateCenterDialog { background: %1; }"
-        "QLabel#updateCenterTitle { font-size: 20px; font-weight: 700; color: %2; }"
-        "QLabel#updateCenterHeaderBadge { background: %3; color: %4; border-radius: 11px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
-        "QFrame#updateCenterContentCard { background: %5; border: 1px solid %6; border-radius: 12px; }"
-        "QPushButton#updateCenterUpdateAllBtn { background: %2; color: %5; border: none; border-radius: 8px; padding: 6px 14px; font-weight: 600; }"
-        "QPushButton#updateCenterUpdateAllBtn:disabled { background: %7; color: %8; }"
-        "QToolButton#updateCenterCloseBtn { border: none; background: transparent; color: %4; font-size: 18px; border-radius: 6px; }"
-        "QToolButton#updateCenterCloseBtn:hover { background: %9; color: %2; }")
-                                  .arg(c.bgCanvas, c.textPrimary, c.bgSubtle, c.textSecondary,
-                                       c.bgSurface, c.border, c.bgDisabled, c.textDisabled, c.bgHover);
+        "QFrame#updateCenterHeaderBar { background: %2; border: none; border-bottom: 1px solid %3; }"
+        "QLabel#updateCenterTitle { font-size: 18px; font-weight: 700; color: %4; }"
+        "QLabel#updateCenterHeaderBadge { background: %5; color: %6; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
+        "QFrame#updateCenterContentCard { background: transparent; border: none; }"
+        "QPushButton#updateCenterUpdateAllBtn { background: %7; color: %8; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 600; }"
+        "QPushButton#updateCenterUpdateAllBtn:hover { background: %9; }"
+        "QPushButton#updateCenterUpdateAllBtn:disabled { background: %10; color: %11; }")
+                                  .arg(c.bgCanvas, c.bgSurface, c.borderSubtle, c.textPrimary,
+                                       badgeBg, badgeFg,
+                                       c.accent, c.menuPopupSelectedFg, c.accentHover,
+                                       c.accentDisabledBg, c.accentDisabledFg);
     if (styleSheet() != dialogCss)
         setStyleSheet(dialogCss);
 
     updateAllBtn_->setIcon(quesail::ui::quickActionIcon(
-        quesail::ui::QuickActionIcon::Refresh, false, QColor(updateAllBtn_->isEnabled() ? c.bgSurface : c.textDisabled)));
+        quesail::ui::QuickActionIcon::Refresh, false,
+        QColor(updateAllBtn_->isEnabled() ? c.menuPopupSelectedFg : c.accentDisabledFg)));
 
     for (int i = 0; i < 4; ++i) {
         const bool active = (i == activeTab_);
-        const QString tabCss = QStringLiteral(
-            "QToolButton { border: none; border-bottom: 2px solid %1; background: transparent; "
-            "color: %2; font-size: 13px; font-weight: %3; padding: 6px 4px; }"
-            "QToolButton:hover { color: %4; }")
-                                   .arg(active ? c.textPrimary : QStringLiteral("transparent"),
-                                        active ? c.textPrimary : c.textSecondary,
-                                        active ? QStringLiteral("700") : QStringLiteral("500"),
-                                        c.textPrimary);
+        const QString tabCss = active
+            ? QStringLiteral(
+                  "QToolButton { border: none; border-radius: 0px; border-bottom: 2px solid %1; "
+                  "background: transparent; color: %2; font-size: 13px; font-weight: 600; padding: 8px 12px; }")
+                  .arg(c.tabSelectedBorder, c.tabSelectedText)
+            : QStringLiteral(
+                  "QToolButton { border: none; border-radius: 0px; border-bottom: 2px solid transparent; "
+                  "background: transparent; color: %1; font-size: 13px; font-weight: 500; padding: 8px 12px; }"
+                  "QToolButton:hover { color: %2; background: %3; border-top-left-radius: 6px; border-top-right-radius: 6px; }")
+                  .arg(c.textSecondary, c.textPrimary, c.bgHover);
         if (tabButtons_[std::size_t(i)]->styleSheet() != tabCss)
             tabButtons_[std::size_t(i)]->setStyleSheet(tabCss);
     }

@@ -63,6 +63,7 @@ UpdateCenterAppTab::UpdateCenterAppTab(quesail::UpdateService *service,
     titleLabel_ = new QLabel(quesail::trText(QStringLiteral("Quesail 桌面端")), this);
     titleLabel_->setObjectName(QStringLiteral("updateAppTitle"));
     subtitleLabel_ = new QLabel(quesail::trText(QStringLiteral("后台自动静默下载更新包并校验完整性，点击即可完成更新。")), this);
+    subtitleLabel_->setObjectName(QStringLiteral("updateAppSubtitle"));
     subtitleLabel_->setWordWrap(true);
     titleCol->addWidget(titleLabel_);
     titleCol->addWidget(subtitleLabel_);
@@ -88,6 +89,7 @@ UpdateCenterAppTab::UpdateCenterAppTab(quesail::UpdateService *service,
     statusBadge_ = new QLabel(versionCard_);
     statusBadge_->setObjectName(QStringLiteral("updateAppStatusBadge"));
     hostInfoLabel_ = new QLabel(versionCard_);
+    hostInfoLabel_->setObjectName(QStringLiteral("updateAppHostInfo"));
     hostInfoLabel_->setProperty("i18nSkip", true);
     topRow->addWidget(statusBadge_);
     topRow->addWidget(hostInfoLabel_, 1);
@@ -98,6 +100,7 @@ UpdateCenterAppTab::UpdateCenterAppTab(quesail::UpdateService *service,
     cardLayout->addLayout(topRow);
 
     artifactLabel_ = new QLabel(versionCard_);
+    artifactLabel_->setObjectName(QStringLiteral("updateAppArtifact"));
     artifactLabel_->setWordWrap(true);
     artifactLabel_->setProperty("i18nSkip", true);
     cardLayout->addWidget(artifactLabel_);
@@ -106,7 +109,7 @@ UpdateCenterAppTab::UpdateCenterAppTab(quesail::UpdateService *service,
     progressBar_->setObjectName(QStringLiteral("updateAppProgressBar"));
     progressBar_->setRange(0, 100);
     progressBar_->setTextVisible(false);
-    progressBar_->setFixedHeight(6);
+    progressBar_->setFixedHeight(4);
     progressBar_->hide();
     cardLayout->addWidget(progressBar_);
 
@@ -223,6 +226,7 @@ void UpdateCenterAppTab::refresh() {
     using S = quesail::UpdateItemState;
     progressBar_->hide();
     progressLabel_->hide();
+    progressLabel_->setProperty("isError", false);
     primaryBtn_->setEnabled(true);
     checkBtn_->setEnabled(!service_->isChecking());
 
@@ -261,6 +265,7 @@ void UpdateCenterAppTab::refresh() {
         primaryBtn_->setText(quesail::trText(QStringLiteral("重试下载")));
         if (!item.errorMessage.isEmpty()) {
             progressLabel_->setText(item.errorMessage);
+            progressLabel_->setProperty("isError", true);
             progressLabel_->show();
         }
     } else {
@@ -300,14 +305,17 @@ void UpdateCenterAppTab::applyTheme() {
         badgeFg = c.accent;
     }
 
+    const bool isError = progressLabel_->property("isError").toBool();
     setStyleSheet(QStringLiteral(
-        "QLabel#updateAppTitle { font-size: 16px; font-weight: 700; color: %1; }"
-        "QFrame#updateAppVersionCard, QFrame#updateAppPrefsCard { background: %2; border: 1px solid %3; border-radius: 10px; }"
+        "QLabel#updateAppTitle { font-size: 15px; font-weight: 700; color: %1; }"
+        "QLabel#updateAppSubtitle, QLabel#updateAppHostInfo, QLabel#updateAppArtifact { font-size: 12px; color: %8; }"
+        "QFrame#updateAppVersionCard, QFrame#updateAppPrefsCard { background: %2; border: 1px solid %3; border-radius: 8px; }"
         "QFrame#updateAppSafetyCard { background: %4; border: 1px solid %5; border-radius: 8px; }"
-        "QLabel#updateAppStatusBadge { background: %6; color: %7; border-radius: 10px; padding: 3px 10px; font-weight: 600; }"
-        "QLabel#updateAppProgressLabel { color: %8; font-size: 12px; }"
-        "QProgressBar#updateAppProgressBar { background: %9; border: none; border-radius: 3px; }"
-        "QProgressBar#updateAppProgressBar::chunk { background: %10; border-radius: 3px; }")
-                      .arg(c.textPrimary, c.bgSurface, c.border, c.badgeStagingBg, c.warning,
-                           badgeBg, badgeFg, c.textSecondary, c.bgSubtle, c.accent));
+        "QLabel#updateAppStatusBadge { background: %6; color: %7; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
+        "QLabel#updateAppProgressLabel { color: %11; font-size: 12px; }"
+        "QProgressBar#updateAppProgressBar { background: %9; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }"
+        "QProgressBar#updateAppProgressBar::chunk { background: %10; border-radius: 2px; }")
+                      .arg(c.textPrimary, c.bgSurface, c.borderSubtle, c.badgeStagingBg, c.warning,
+                           badgeBg, badgeFg, c.textSecondary, c.bgSubtle, c.accent,
+                           isError ? c.danger : c.textSecondary));
 }

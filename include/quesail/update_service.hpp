@@ -91,6 +91,7 @@ public:
     bool isChecking() const { return checking_; }
     bool isLoadingMoreChangelog() const { return loadingMoreChangelog_; }
     bool hasMoreChangelog() const { return hasMoreChangelog_; }
+    QString changelogError() const { return changelogError_; }
     QString lastError() const { return lastError_; }
     qint64 lastCheckedEpochMs() const { return lastCheckedEpochMs_; }
 
@@ -180,6 +181,7 @@ private:
     bool hasMoreChangelog_ = true;
     int changelogPage_ = 1;
     QString changelogEtag_;
+    QString changelogError_;
 
     ReleaseManifest latestAppManifest_;
     ComponentManifest latestComponentManifest_;
@@ -197,5 +199,7 @@ private:
     QTimer *initialTimer_ = nullptr;
     Cancellation cancel_;
 };
+
+QByteArray normalizeSha256ToHex(const QByteArray &raw);
 
 } // namespace quesail
