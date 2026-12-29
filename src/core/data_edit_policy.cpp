@@ -22,6 +22,7 @@
 
 #include <QHash>
 #include <QRegularExpression>
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 
@@ -95,21 +96,53 @@ QString computePrimaryKeyImmutableReason(K kind) {
     return {};
 }
 
+DataRowIdentityMode computeNoPkRowIdentityMode(K kind) {
+    if (kind == K::Oracle)
+        return DataRowIdentityMode::OracleRowId;
+    if (kind == K::Dameng)
+        return DataRowIdentityMode::DamengRowId;
+    if (kind == K::SQLite)
+        return DataRowIdentityMode::SqliteRowId;
+    if (kind == K::DuckDb)
+        return DataRowIdentityMode::DuckDbRowId;
+    if (isInterSystems(kind))
+        return DataRowIdentityMode::InterSystemsId;
+    if ((usesNativePostgres(kind) && kind != K::Doltgres && !isDistributedPostgres(kind) &&
+         !usesPostgresCoordinator(kind)) ||
+        kind == K::OpenGauss || kind == K::GaussDb || kind == K::Kingbase ||
+        kind == K::Vastbase || kind == K::HighGo) {
+        return DataRowIdentityMode::PostgresCtid;
+    }
+    return DataRowIdentityMode::None;
+}
+
+bool computeSupportsDefaultOnUpdate(K kind) {
+    if (kind == K::SQLite)
+        return false;
+    return usesNativePostgres(kind) || usesPostgresJdbcBindings(kind) ||
+           kind == K::OpenGauss || kind == K::GaussDb || kind == K::Kingbase ||
+           kind == K::Vastbase || kind == K::HighGo || isMySqlFamily(kind) ||
+           kind == K::SQLServer || kind == K::Oracle || kind == K::Dameng ||
+           kind == K::OceanBaseOracle || kind == K::YashanDb || kind == K::Db2 ||
+           kind == K::Firebird || kind == K::DuckDb || kind == K::DatabricksSql ||
+           usesTranswarpWarehouse(kind) || isInterSystems(kind) || isH2Family(kind) ||
+           kind == K::HsqlDb || kind == K::Derby || usesVerifiedJdbcBaseTables(kind) ||
+           isSpanner(kind) || kind == K::Vertica || kind == K::Teradata ||
+           kind == K::Exasol || kind == K::GBase8a || kind == K::Phoenix ||
+           kind == K::KwDb || usesInformixObjectCatalog(kind);
+}
+
 DataEditDialectPolicy buildPolicyForKind(K kind) {
     DataEditDialectPolicy policy;
     policy.usesDriverTransaction = computeUsesDriverEditTransaction(kind);
     policy.explicitNullsLast = computeExplicitNullsLast(kind);
     policy.supportsDirectTableEditing = computeSupportsDataEditing(kind, policy.usesDriverTransaction);
     policy.supportsTableBrowsing = computeSupportsDataBrowsing(kind, policy.supportsDirectTableEditing);
-    policy.supportsDefaultOnUpdate =
-        kind == K::DatabricksSql || usesTranswarpWarehouse(kind) || isInterSystems(kind) ||
-        isH2Family(kind) || kind == K::HsqlDb || kind == K::Derby ||
-        usesVerifiedJdbcBaseTables(kind) || isSpanner(kind) || kind == K::Vertica ||
-        kind == K::Teradata || kind == K::Exasol || kind == K::GBase8a || kind == K::Phoenix ||
-        kind == K::KwDb || usesInformixObjectCatalog(kind);
+    policy.supportsDefaultOnUpdate = computeSupportsDefaultOnUpdate(kind);
     policy.isCqlFamily = isCqlFamily(kind);
     policy.isWarehouseAnalytical =
         kind == K::ClickHouse || isTrinoFamily(kind) || kind == K::Databend || hasOlapWorkbench(kind);
+    policy.noPkRowIdentityMode = computeNoPkRowIdentityMode(kind);
     if (kind == K::SQLServer)
         policy.tableLockHint = QStringLiteral(" WITH (UPDLOCK, HOLDLOCK)");
     policy.rowLockSuffix = computeRowLockSuffix(kind);
@@ -584,16 +617,39 @@ QString filterPredicate(const QString &column, const TableColumn &info, DataFilt
 
 QString keyWhere(const TableDefinition &d, const QVector<QVariant> &original, QVector<QVariant> &args,
                  DatabaseKind k, const QString &rowId) {
-    if (isInterSystems(k) && primaryKeyColumns(d).isEmpty()) {
-        if (rowId.isEmpty() || rowId.size() > 1024 || rowId.contains(QChar::Null) ||
-            !d.node.tableProperties.value("interSystemsWritable").toBool())
-            failEdit(QStringLiteral("缺少可核对的 InterSystems RowID。"));
-        return "%ID = " + bindParam(args, rowId, k);
-    }
-    if (k == K::Oracle && primaryKeyColumns(d).isEmpty()) {
-        if (!isValidOracleRowId(rowId))
-            failEdit(QStringLiteral("缺少可核对的 Oracle ROWID。"));
-        return "ROWID = CHARTOROWID(" + bindParam(args, rowId, k) + ")";
+    if (primaryKeyColumns(d).isEmpty()) {
+        const auto mode = dataEditDialectPolicy(k).noPkRowIdentityMode;
+        if (mode == DataRowIdentityMode::InterSystemsId) {
+            if (!isValidPhysicalRowIdentity(mode, rowId) ||
+                !d.node.tableProperties.value("interSystemsWritable").toBool())
+                failEdit(QStringLiteral("缺少可核对的 InterSystems RowID。"));
+            return "%ID = " + bindParam(args, rowId, k);
+        }
+        if (mode == DataRowIdentityMode::OracleRowId) {
+            if (!isValidPhysicalRowIdentity(mode, rowId))
+                failEdit(QStringLiteral("缺少可核对的 Oracle ROWID。"));
+            return "ROWID = CHARTOROWID(" + bindParam(args, rowId, k) + ")";
+        }
+        if (mode == DataRowIdentityMode::DamengRowId) {
+            if (!isValidPhysicalRowIdentity(mode, rowId))
+                failEdit(QStringLiteral("缺少可核对的达梦 ROWID。"));
+            return "ROWID = " + bindParam(args, rowId.toLongLong(), k);
+        }
+        if (mode == DataRowIdentityMode::SqliteRowId) {
+            if (!isValidPhysicalRowIdentity(mode, rowId))
+                failEdit(QStringLiteral("缺少可核对的 SQLite rowid。"));
+            return "_rowid_ = " + bindParam(args, rowId.toLongLong(), k);
+        }
+        if (mode == DataRowIdentityMode::DuckDbRowId) {
+            if (!isValidPhysicalRowIdentity(mode, rowId))
+                failEdit(QStringLiteral("缺少可核对的 DuckDB rowid。"));
+            return "rowid = " + bindParam(args, rowId.toLongLong(), k);
+        }
+        if (mode == DataRowIdentityMode::PostgresCtid) {
+            if (!isValidPhysicalRowIdentity(mode, rowId))
+                failEdit(QStringLiteral("缺少可核对的行位置 ctid。"));
+            return "ctid = CAST(" + bindParam(args, rowId, k) + " AS tid)";
+        }
     }
     if (k == K::Phoenix)
         return phoenixKeyPredicate(d, original);
@@ -631,6 +687,84 @@ void finishEditTransaction(Database &db, DatabaseKind kind, TransactionAction ac
         checkBoundQuery(db, action == TransactionAction::Commit ? "COMMIT" : "ROLLBACK", {}, cancel);
 }
 
+bool canUseNoPkRowIdentity(DatabaseKind kind, const TableDefinition &schema) {
+    const auto mode = dataEditDialectPolicy(kind).noPkRowIdentityMode;
+    if (mode == DataRowIdentityMode::None)
+        return false;
+    if (mode == DataRowIdentityMode::InterSystemsId)
+        return schema.node.tableProperties.value("interSystemsWritable").toBool();
+    auto hasColumn = [&](const char *name) {
+        return std::any_of(schema.columns.cbegin(), schema.columns.cend(), [&](const TableColumn &col) {
+            return col.name.compare(QLatin1String(name), Qt::CaseInsensitive) == 0;
+        });
+    };
+    switch (mode) {
+    case DataRowIdentityMode::SqliteRowId:
+        return !schema.withoutRowid && !hasColumn("_rowid_");
+    case DataRowIdentityMode::DuckDbRowId:
+        return !hasColumn("rowid");
+    case DataRowIdentityMode::PostgresCtid:
+        return !hasColumn("ctid");
+    case DataRowIdentityMode::OracleRowId:
+    case DataRowIdentityMode::DamengRowId:
+        return !hasColumn("ROWID");
+    default:
+        return false;
+    }
+}
+
+QString noPkRowIdSelectExpr(DataRowIdentityMode mode, DatabaseKind kind, const QString &alias) {
+    const QString quotedAlias = quoteIdentifier(alias, kind);
+    switch (mode) {
+    case DataRowIdentityMode::OracleRowId:
+        return QStringLiteral("ROWIDTOCHAR(ROWID) AS ") + quotedAlias;
+    case DataRowIdentityMode::DamengRowId:
+        return QStringLiteral("CAST(ROWID AS VARCHAR(64)) AS ") + quotedAlias;
+    case DataRowIdentityMode::SqliteRowId:
+        return QStringLiteral("_rowid_ AS ") + quotedAlias;
+    case DataRowIdentityMode::DuckDbRowId:
+        return QStringLiteral("rowid AS ") + quotedAlias;
+    case DataRowIdentityMode::PostgresCtid:
+        return QStringLiteral("ctid::text AS ") + quotedAlias;
+    default:
+        return {};
+    }
+}
+
+QString noPkRowIdOrderExpr(DataRowIdentityMode mode, bool descending) {
+    const QString dir = descending ? QStringLiteral(" DESC") : QStringLiteral(" ASC");
+    switch (mode) {
+    case DataRowIdentityMode::OracleRowId:
+    case DataRowIdentityMode::DamengRowId:
+        return QStringLiteral("ROWID") + dir;
+    case DataRowIdentityMode::SqliteRowId:
+        return QStringLiteral("_rowid_") + dir;
+    case DataRowIdentityMode::DuckDbRowId:
+        return QStringLiteral("rowid") + dir;
+    case DataRowIdentityMode::PostgresCtid:
+        return QStringLiteral("ctid") + dir;
+    default:
+        return {};
+    }
+}
+
+QString noPkRowIdReadOnlyError(DataRowIdentityMode mode) {
+    switch (mode) {
+    case DataRowIdentityMode::OracleRowId:
+        return QStringLiteral("Oracle ROWID 缺失或不可用于唯一行定位，当前页仅供查看。");
+    case DataRowIdentityMode::DamengRowId:
+        return QStringLiteral("达梦 ROWID 缺失或不可用于唯一行定位，当前页仅供查看。");
+    case DataRowIdentityMode::SqliteRowId:
+        return QStringLiteral("SQLite rowid 缺失或不可用于唯一行定位，当前页仅供查看。");
+    case DataRowIdentityMode::DuckDbRowId:
+        return QStringLiteral("DuckDB rowid 缺失或不可用于唯一行定位，当前页仅供查看。");
+    case DataRowIdentityMode::PostgresCtid:
+        return QStringLiteral("行位置 ctid 缺失或不可用于唯一行定位，当前页仅供查看。");
+    default:
+        return QStringLiteral("RowID 缺失或重复，当前页仅供查看。");
+    }
+}
+
 } // namespace data_edit_detail
 
 bool supportsDataEditing(DatabaseKind kind) {
@@ -639,6 +773,45 @@ bool supportsDataEditing(DatabaseKind kind) {
 
 bool supportsDataBrowsing(DatabaseKind kind) {
     return dataEditDialectPolicy(kind).supportsTableBrowsing;
+}
+
+DataRowIdentityMode dataEditNoPkRowIdentityMode(DatabaseKind kind) {
+    return dataEditDialectPolicy(kind).noPkRowIdentityMode;
+}
+
+bool supportsDataEditDefaultOnUpdate(DatabaseKind kind) {
+    return dataEditDialectPolicy(kind).supportsDefaultOnUpdate;
+}
+
+bool isValidPhysicalRowIdentity(DataRowIdentityMode mode, const QString &rowId) {
+    switch (mode) {
+    case DataRowIdentityMode::OracleRowId:
+        return isValidOracleRowId(rowId);
+    case DataRowIdentityMode::DamengRowId:
+    case DataRowIdentityMode::SqliteRowId: {
+        if (rowId.isEmpty())
+            return false;
+        bool ok = false;
+        const qint64 value = rowId.toLongLong(&ok);
+        return ok && QString::number(value) == rowId;
+    }
+    case DataRowIdentityMode::DuckDbRowId: {
+        if (rowId.isEmpty())
+            return false;
+        bool ok = false;
+        const qint64 value = rowId.toLongLong(&ok);
+        return ok && value >= 0 && QString::number(value) == rowId;
+    }
+    case DataRowIdentityMode::PostgresCtid: {
+        static const QRegularExpression ctidRe(QStringLiteral(R"(\A\([0-9]{1,10},[0-9]{1,6}\)\z)"));
+        return ctidRe.match(rowId).hasMatch();
+    }
+    case DataRowIdentityMode::InterSystemsId:
+        return !rowId.isEmpty() && rowId.size() <= 1024 && !rowId.contains(QChar::Null);
+    case DataRowIdentityMode::None:
+        return false;
+    }
+    return false;
 }
 
 QString bindDataColumn(QVector<QVariant> &bindings, const QVariant &value, DatabaseKind driver,

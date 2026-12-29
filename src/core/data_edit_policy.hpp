@@ -17,6 +17,7 @@ struct DataEditDialectPolicy {
     bool supportsDefaultOnUpdate = false;
     bool isCqlFamily = false;
     bool isWarehouseAnalytical = false;
+    DataRowIdentityMode noPkRowIdentityMode = DataRowIdentityMode::None;
     QString tableLockHint;
     QString rowLockSuffix;
     QString primaryKeyImmutableReason;
@@ -57,6 +58,10 @@ QString keyWhere(const TableDefinition &d, const QVector<QVariant> &original, QV
 void driverEditTransaction(Database &db, TransactionAction action, const Cancellation &cancel);
 void finishEditTransaction(Database &db, DatabaseKind kind, TransactionAction action,
                            const Cancellation &cancel);
+bool canUseNoPkRowIdentity(DatabaseKind kind, const TableDefinition &schema);
+QString noPkRowIdSelectExpr(DataRowIdentityMode mode, DatabaseKind kind, const QString &alias);
+QString noPkRowIdOrderExpr(DataRowIdentityMode mode, bool descending);
+QString noPkRowIdReadOnlyError(DataRowIdentityMode mode);
 
 // Implemented in data_edit_cql.cpp
 bool canInsertCqlRow(const ConnectionProfile &profile, const TableDefinition &schema);

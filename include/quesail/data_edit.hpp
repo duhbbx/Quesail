@@ -8,6 +8,7 @@
 namespace quesail {
 enum class DataFilter { None, Equal, NotEqual, Contains, Less, Greater, IsNull, IsNotNull, AtMost, AtLeast, StartsWith };
 enum class DataRowState { Clean, Inserted, Modified, Deleted };
+enum class DataRowIdentityMode { None, OracleRowId, DamengRowId, SqliteRowId, DuckDbRowId, PostgresCtid, InterSystemsId };
 struct DataFilterTerm {
     QString column;
     DataFilter operation = DataFilter::Equal;
@@ -104,6 +105,9 @@ struct DataCommitResult {
 };
 bool supportsDataEditing(DatabaseKind);
 bool supportsDataBrowsing(DatabaseKind);
+DataRowIdentityMode dataEditNoPkRowIdentityMode(DatabaseKind);
+bool supportsDataEditDefaultOnUpdate(DatabaseKind);
+bool isValidPhysicalRowIdentity(DataRowIdentityMode mode, const QString &rowId);
 QString bindDataColumn(QVector<QVariant>&, const QVariant&, DatabaseKind, const TableColumn&);
 QString formatBinaryUuidWhereLiteral(const QVariant &value, const QString &columnType, DatabaseKind kind);
 bool isUuidColumnType(const QString &columnType);

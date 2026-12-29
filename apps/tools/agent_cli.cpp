@@ -207,7 +207,7 @@ int runAgentCliMain(int argc, char **argv) {
     parser.addOption({"node-name", "Catalog node name for catalog.", "name"});
     parser.addOption({"bind", "Bind address for web workbench server.", "addr", "127.0.0.1"});
     parser.addOption({"token", "Bearer authentication token for web workbench.", "token"});
-    parser.addPositionalArgument("command", "connections, server-info, catalog, schemas, objects, describe, ddl, dependencies, search, explain, sample, select, query, execute, command-read, command-execute, ask, doctor, capabilities, context, open, open-sql, pipeline, web, lint, profile, schema-diff, migration-preflight, mcp, serve, config, agent setup, agent status, or agent http-token.");
+    parser.addPositionalArgument("command", "connections, server-info, catalog, schemas, objects, describe, ddl, dependencies, search, explain, sample, select, query, execute, command-read, command-execute, ask, doctor, capabilities, context, open, open-sql, pipeline, web, lint, profile, schema-diff, migration-preflight, impact, pii-scan, storage-audit, subset-extract, mcp, serve, config, agent setup, agent status, or agent http-token.");
     QStringList args = app.arguments();
     if (args.size() > 1 && args.at(1) == QLatin1String("--quesail-cli"))
         args.removeAt(1);

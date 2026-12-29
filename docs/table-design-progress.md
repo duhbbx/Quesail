@@ -30,7 +30,7 @@ CockroachDB 的部分高级属性和 YugabyteDB 的范围分片索引保留原�
 [CockroachDB 在线结构修改](https://www.cockroachlabs.com/docs/stable/online-schema-changes) · [YugabyteDB 事务化 DDL](https://docs.yugabyte.com/stable/explore/transactions/transactional-ddl/)
 
 ## 待接入
-- ClickHouse、Doris、StarRocks 的原生表引擎、键模型、排序、分区、分布等设计选项。
+- ClickHouse、Doris、StarRocks 的原生表引擎、键模型、排序、分区、分布等设计选项（已接入，见 `apps/desktop/olap_table_design_pane.{hpp,cpp}` 与 `src/core/olap_designer_alter.cpp`）。
 - Access、Ignite 2/3、IRIS/Caché、Spanner、BigQuery 的图形化表设计。
-- 表数据网格写入覆盖继续扩展。达梦、SQL Server、H2、DuckDB、openGauss、Firebird、Db2 等仍待接入。
+- 表数据网格写入覆盖：已补齐达梦 DM8、SQL Server、openGauss/GaussDB/KingbaseES/Vastbase/HighGo、DuckDB、H2、Firebird、Db2 的 `DEFAULT` 更新与无主键物理行标识（Oracle/DM8 `ROWID`、SQLite `_rowid_`、DuckDB `rowid`、PostgreSQL 族 `ctid`）乐观锁内联编辑。
 - 已接入引擎的高级对象继续补齐，包括 Firebird 已有列的自增方式，以及 OceanBase Oracle 模式的分区索引。

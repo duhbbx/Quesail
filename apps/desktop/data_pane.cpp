@@ -572,6 +572,7 @@ CachedQueryRowsEditor::CachedQueryRowsEditor(quesail::ui::ObjectGrid& grid, cons
         if (!snapshot.versions.isEmpty())
             page.versions << snapshot.versions.value(srcRow);
     }
+    model_->driver = profile.driver;
     model_->rowNumberOffset = result.pageStartRow();
     const auto& table = page.schema;
     const bool trino = driver_ == quesail::DatabaseKind::Dremio || quesail::isTrinoFamily(driver_);
@@ -1471,27 +1472,9 @@ int DataGridModel::restoreCells(const QModelIndexList& indexes) {
 }
 bool DataGridModel::canUseDefault(const QModelIndex& index) const {
     if (!index.isValid() || index.row()>=rows.size() || !(flags(index)&Qt::ItemIsEditable)) return false;
-    return rows[index.row()].state==quesail::DataRowState::Inserted ||
-        ((schema.node.tableProperties.value("h2Transactional").toBool() ||
-          schema.node.tableProperties.value("hsqlTransactional").toBool() ||
-          schema.node.tableProperties.value("interSystemsWritable").toBool() ||
-          schema.node.tableProperties.value("derbyTransactional").toBool() ||
-          schema.node.tableProperties.value("databricksCatalogCommits").toBool() ||
-          schema.node.tableProperties.value("verticaWritable").toBool() ||
-          schema.node.tableProperties.value("teradataWritable").toBool() ||
-          schema.node.tableProperties.value("exasolWritable").toBool() ||
-          schema.node.tableProperties.value("gbaseWritable").toBool() ||
-          schema.node.tableProperties.value("phoenixWritable").toBool() ||
-          schema.node.tableProperties.value("informixWritable").toBool() ||
-          schema.node.tableProperties.value("verifiedJdbcWritable").toBool() ||
-          schema.node.tableProperties.contains("risingWaveAppendOnly") ||
-          schema.node.tableProperties.value("kwdbEngine")=="RELATIONAL" ||
-          schema.node.tableProperties.contains("hivePartitionColumns") ||
-          schema.node.tableProperties.value("sparkDeltaRowTracking").toBool() ||
-          schema.node.tableProperties.value("impalaIcebergV2").toBool() ||
-          schema.node.tableProperties.contains("accessLinked")) &&
-         !schema.columns[index.column()].defaultExpression.isEmpty()) ||
-        (schema.node.tableProperties.contains("manticoreType") && schema.columns[index.column()].name!="id");
+    return rows[index.row()].state == quesail::DataRowState::Inserted ||
+        (quesail::supportsDataEditDefaultOnUpdate(driver) && !schema.columns[index.column()].defaultExpression.isEmpty()) ||
+        (schema.node.tableProperties.contains("manticoreType") && schema.columns[index.column()].name != "id");
 }
 
 void DataGridModel::useDefault(const QModelIndex& index) {
@@ -1870,7 +1853,7 @@ DataPane::DataPane(const quesail::ConnectionProfile &p, const quesail::CatalogNo
     bodySplitter_->setObjectName(QStringLiteral("dataBodySplitter"));
     bodySplitter_->setChildrenCollapsible(false);
     bodySplitter_->setHandleWidth(1);
-    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");quesail::ui::installResultHeader(grid);model=new DataGridModel(grid);grid->setModel(model);grid->setItemDelegate(makeTypedDelegate(grid,model,driver_,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
+    grid=new quesail::ui::ObjectGrid;grid->setObjectName("dataGrid");quesail::ui::installResultHeader(grid);model=new DataGridModel(grid);model->driver=driver_;grid->setModel(model);grid->setItemDelegate(makeTypedDelegate(grid,model,driver_,grid));grid->setAlternatingRowColors(true);grid->setSelectionMode(QAbstractItemView::ExtendedSelection);grid->setSelectionBehavior(QAbstractItemView::SelectItems);grid->setEditTriggers(QAbstractItemView::DoubleClicked|QAbstractItemView::EditKeyPressed);grid->verticalHeader()->setDefaultSectionSize(24);grid->verticalHeader()->setMinimumSectionSize(20);grid->verticalHeader()->setSectionResizeMode(QHeaderView::Interactive);grid->horizontalHeader()->setDefaultSectionSize(170);grid->horizontalHeader()->setStretchLastSection(false);grid->horizontalHeader()->setDefaultAlignment(Qt::AlignLeft|Qt::AlignVCenter);grid->horizontalHeader()->setSectionsMovable(true);grid->setWordWrap(false);
     if (surfaceSpec.resultViewMode == quesail::DataResultViewMode::TableOrJson)
         attachDataJsonSurface(bodySplitter_, grid, jsonViewToggle_, &dataViewStack_, &jsonView_);
     else

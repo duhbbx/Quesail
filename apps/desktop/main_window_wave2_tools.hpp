@@ -20,5 +20,8 @@ void openLiveTemplateManagerDialog(MainWindow *window);
 void openSchemaPayloadDialog(MainWindow *window);
 void openWireProxyPane(MainWindow *window);
 void openLocalKvBrowserPane(MainWindow *window);
+void openReferentialSubsetPane(MainWindow *window);
+void openStorageWastePane(MainWindow *window);
+void openPiiCompliancePane(MainWindow *window);
 
 } // namespace quesail::ui

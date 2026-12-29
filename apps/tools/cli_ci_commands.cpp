@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cli_ci_commands.hpp"
+#include "cli_governance_commands.hpp"
 
 #include "quesail/database.hpp"
 #include "quesail/er_model.hpp"
@@ -1060,13 +1061,16 @@ bool isCiCommand(const QString &command) {
            command == QLatin1String("profile") ||
            command == QLatin1String("schema-diff") ||
            command == QLatin1String("migration-preflight") ||
-           command == QLatin1String("impact");
+           command == QLatin1String("impact") ||
+           isGovernanceCliCommand(command);
 }
 
 int runCiCommand(const QString &command,
                  const QStringList &rawArgs,
                  QByteArray *stdoutOut,
                  QByteArray *stderrOut) {
+    if (isGovernanceCliCommand(command))
+        return runGovernanceCliCommand(command, rawArgs, stdoutOut, stderrOut);
     if (command == QLatin1String("lint"))
         return runLintCommand(rawArgs, stdoutOut, stderrOut);
     if (command == QLatin1String("profile"))

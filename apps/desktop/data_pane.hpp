@@ -33,6 +33,7 @@ class DataGridModel final : public QAbstractTableModel {
     Q_OBJECT
 public:
     quesail::TableDefinition schema;
+    quesail::DatabaseKind driver = quesail::DatabaseKind::Unknown;
     QVector<quesail::DataRowChange> rows;
     int rowNumberOffset = 0;
     bool editable=false, canInsertSingleRow=false, canModifyCqlRow=false, canUpdateSingleRow=false;

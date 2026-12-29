@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "main_window_wave2_tools.hpp"
+#include "main_window_app_lock.hpp"
 #include "components.hpp"
 #include "data_pane.hpp"
 #include "editor_live_template_session.hpp"
@@ -8,8 +9,11 @@
 #include "fulltext_data_search_dialog.hpp"
 #include "local_kv_browser_pane.hpp"
 #include "main_window.hpp"
+#include "pii_compliance_pane.hpp"
+#include "referential_subset_pane.hpp"
 #include "schema_payload_dialog.hpp"
 #include "schema_payload_preview_widget.hpp"
+#include "storage_waste_pane.hpp"
 #include "wire_proxy_pane.hpp"
 #include "workspace_pane.hpp"
 #include "workspace_split_controller.hpp"
@@ -66,6 +70,20 @@ void appendWave2ToolsMenuActions(QMenu *toolsMenu, MainWindow *window) {
                   quesail::trText(QStringLiteral("本地 KV 文件浏览器")),
                   window, [window] { openLocalKvBrowserPane(window); })
         ->setObjectName(QStringLiteral("toolLocalKvBrowser"));
+    toolsMenu->addSeparator();
+    addIconAction(*toolsMenu, QuickActionIcon::Copy,
+                  quesail::trText(QStringLiteral("参照完整脱敏子集抽取")),
+                  window, [window] { openReferentialSubsetPane(window); })
+        ->setObjectName(QStringLiteral("toolReferentialSubset"));
+    addIconAction(*toolsMenu, QuickActionIcon::Check,
+                  quesail::trText(QStringLiteral("存储瘦身与成本顾问")),
+                  window, [window] { openStorageWastePane(window); })
+        ->setObjectName(QStringLiteral("toolStorageWasteAdvisor"));
+    addIconAction(*toolsMenu, QuickActionIcon::Protection,
+                  quesail::trText(QStringLiteral("隐私合规残留扫描")),
+                  window, [window] { openPiiCompliancePane(window); })
+        ->setObjectName(QStringLiteral("toolPiiComplianceScanner"));
+    appendAppLockMenuActions(toolsMenu, window);
 }
 
 void openFullTextDataSearchDialog(MainWindow *window,
@@ -141,6 +159,42 @@ void openLocalKvBrowserPane(MainWindow *window) {
                      });
     auto *pane = new ToolWorkspacePane(content, QStringLiteral("localKvBrowser"), window);
     window->addWorkspaceTab(pane, content->tabTitle(), quickActionIcon(QuickActionIcon::Database));
+}
+
+void openReferentialSubsetPane(MainWindow *window) {
+    if (!window)
+        return;
+    auto *pane = new ReferentialSubsetPane(window->profiles_, {}, {}, {}, {}, window);
+    QObject::connect(pane, &ReferentialSubsetPane::openSqlInEditor, window,
+                     [window](const QString &sql, const QString &pid, const QString &db, const QString &schema) {
+                         window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, schema);
+                     });
+    window->addWorkspaceTab(pane, quesail::trText(QStringLiteral("脱敏子集抽取")),
+                            quickActionIcon(QuickActionIcon::Copy));
+}
+
+void openStorageWastePane(MainWindow *window) {
+    if (!window)
+        return;
+    auto *pane = new StorageWastePane(window->profiles_, {}, {}, {}, window);
+    QObject::connect(pane, &StorageWastePane::openSqlInEditor, window,
+                     [window](const QString &sql, const QString &pid, const QString &db, const QString &schema) {
+                         window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, schema);
+                     });
+    window->addWorkspaceTab(pane, quesail::trText(QStringLiteral("存储瘦身顾问")),
+                            quickActionIcon(QuickActionIcon::Check));
+}
+
+void openPiiCompliancePane(MainWindow *window) {
+    if (!window)
+        return;
+    auto *pane = new PiiCompliancePane(window->profiles_, {}, {}, {}, window);
+    QObject::connect(pane, &PiiCompliancePane::openSqlInEditor, window,
+                     [window](const QString &sql, const QString &pid, const QString &db, const QString &schema) {
+                         window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, schema);
+                     });
+    window->addWorkspaceTab(pane, quesail::trText(QStringLiteral("隐私合规扫描")),
+                            quickActionIcon(QuickActionIcon::Protection));
 }
 
 } // namespace quesail::ui
