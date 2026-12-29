@@ -175,11 +175,66 @@ struct QueryExecutionOptions {
     QByteArray pageCursor;
 };
 struct QueryLimits {
+    static constexpr int kMinRows = 1;
+    static constexpr int kMaxRows = 100000;
+    static constexpr qint64 kMinBytes = 128;
+    static constexpr qint64 kMaxJdbcBytes = 48 * 1024 * 1024;
+    static constexpr qint64 kMaxMetadataBytes = 64 * 1024 * 1024;
+    static constexpr int kMinCellBytes = 1;
+    static constexpr int kMaxCellBytes = 1024 * 1024;
+
     int maxRows = 1000;
     qint64 maxBytes = 16 * 1024 * 1024;
     int maxCellBytes = 64 * 1024;
     bool rejectInvalidTextEncoding = false;
     bool collectServerOutput = false;
+
+    constexpr bool isValid() const noexcept {
+        return maxRows >= kMinRows && maxRows <= kMaxRows &&
+               maxBytes >= kMinBytes &&
+               maxCellBytes >= kMinCellBytes && maxCellBytes <= kMaxCellBytes;
+    }
+
+    constexpr QueryLimits clamped() const noexcept {
+        QueryLimits out = *this;
+        out.maxRows = out.maxRows < kMinRows ? kMinRows : (out.maxRows > kMaxRows ? kMaxRows : out.maxRows);
+        out.maxBytes = out.maxBytes < kMinBytes ? kMinBytes : out.maxBytes;
+        out.maxCellBytes = out.maxCellBytes < kMinCellBytes
+                               ? kMinCellBytes
+                               : (out.maxCellBytes > kMaxCellBytes ? kMaxCellBytes : out.maxCellBytes);
+        return out;
+    }
+
+    static constexpr QueryLimits forMetadata(int rows = 10000,
+                                             qint64 bytes = kMaxMetadataBytes,
+                                             int cellBytes = kMaxCellBytes) noexcept {
+        QueryLimits lim;
+        lim.maxRows = rows;
+        lim.maxBytes = bytes;
+        lim.maxCellBytes = cellBytes;
+        return lim.clamped();
+    }
+
+    static constexpr QueryLimits forDdl(int rows = 1000,
+                                        qint64 bytes = kMaxMetadataBytes) noexcept {
+        QueryLimits lim;
+        lim.maxRows = rows;
+        lim.maxBytes = bytes;
+        lim.maxCellBytes = kMaxCellBytes;
+        return lim.clamped();
+    }
+
+    QString validationDetail() const {
+        return QStringLiteral("maxRows=%1 (%2..%3), maxBytes=%4 (>=%5), maxCellBytes=%6 (%7..%8)")
+            .arg(maxRows)
+            .arg(kMinRows)
+            .arg(kMaxRows)
+            .arg(maxBytes)
+            .arg(kMinBytes)
+            .arg(maxCellBytes)
+            .arg(kMinCellBytes)
+            .arg(kMaxCellBytes);
+    }
 };
 enum class CachedRecordKind { None, EtcdKey, EtcdV2Key, ZooKeeperNode, ConsulKey, NacosConfig, NacosHistory };
 

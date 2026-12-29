@@ -21,6 +21,7 @@
 #include <QLabel>
 #include <QMetaObject>
 #include <QProgressBar>
+#include <QScopedValueRollback>
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTabWidget>
@@ -44,10 +45,16 @@ QString styleBadgeLabel(const QString &fg, const QString &bg, const QString &bor
         .arg(fg, bg, border);
 }
 
-QString styleBannerFrame(const QString &bg, const QString &border) {
+QString styleBannerFrame(const QString &objectName,
+                         const QString &bg,
+                         const QString &border,
+                         const QString &titleColor,
+                         const QString &detailColor) {
     return QStringLiteral(
-               "QFrame { background: %1; border: 1px solid %2; border-radius: 6px; }")
-        .arg(bg, border);
+               "QFrame#%1 { background: %2; border: 1px solid %3; border-radius: 6px; }"
+               "QFrame#%1 QLabel { background: transparent; border: none; color: %5; }"
+               "QFrame#%1 QLabel#renameBannerTitle { color: %4; }")
+        .arg(objectName, bg, border, titleColor, detailColor);
 }
 
 } // namespace
@@ -64,7 +71,8 @@ RenameNamespaceDialog::RenameNamespaceDialog(const ConnectionProfile &profile,
                    : (node.database.trimmed().isEmpty() ? node.schema.trimmed() : node.database.trimmed())) {
     setObjectName(QStringLiteral("renameNamespaceDialog"));
     setWindowTitle(nsKind_ == NamespaceKind::Schema ? trText("重命名 Schema") : trText("重命名数据库"));
-    resize(680, 620);
+    resize(700, 660);
+    setMinimumSize(620, 560);
 
     strategies_ = supportedNamespaceRenameStrategies(profile_.driver, nsKind_);
     preflightDebounce_.setSingleShot(true);
@@ -140,11 +148,13 @@ void RenameNamespaceDialog::buildUi() {
     cfgLayout->addLayout(headerRow);
 
     // Form
-    auto *form = new QFormLayout();
-    form->setHorizontalSpacing(12);
-    form->setVerticalSpacing(8);
-    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form_ = new QFormLayout();
+    form_->setObjectName(QStringLiteral("renameNamespaceForm"));
+    form_->setHorizontalSpacing(12);
+    form_->setVerticalSpacing(8);
+    form_->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    form_->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form_->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
     auto *newNameRow = new QHBoxLayout();
     newNameRow->setContentsMargins(0, 0, 0, 0);
@@ -161,9 +171,11 @@ void RenameNamespaceDialog::buildUi() {
     browsePathBtn_ = new PushButton(trText("浏览"), configPage);
     browsePathBtn_->setObjectName(QStringLiteral("renameBrowsePathBtn"));
     newNameRow->addWidget(browsePathBtn_);
-    form->addRow(trText("新名称"), newNameRow);
+    form_->addRow(trText("新名称"), newNameRow);
 
     oracleUserRow_ = new QWidget(configPage);
+    oracleUserRow_->setObjectName(QStringLiteral("renameOracleUserRow"));
+    oracleUserRow_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *oracleLay = new QHBoxLayout(oracleUserRow_);
     oracleLay->setContentsMargins(0, 0, 0, 0);
     oracleLay->setSpacing(6);
@@ -176,21 +188,22 @@ void RenameNamespaceDialog::buildUi() {
     targetTablespaceInput_->setObjectName(QStringLiteral("renameTargetTablespace"));
     targetTablespaceInput_->setPlaceholderText(trText("默认表空间（选填）"));
     oracleLay->addWidget(targetTablespaceInput_, 1);
-    form->addRow(trText("目标用户配置"), oracleUserRow_);
+    form_->addRow(trText("目标用户配置"), oracleUserRow_);
 
-    strategyRow_ = new QWidget(configPage);
-    auto *strategyLay = new QVBoxLayout(strategyRow_);
-    strategyLay->setContentsMargins(0, 0, 0, 0);
-    strategyLay->setSpacing(4);
-    strategySelect_ = new Select(strategyRow_);
+    strategySelect_ = new Select(configPage);
     strategySelect_->setObjectName(QStringLiteral("renameNamespaceStrategy"));
-    strategyLay->addWidget(strategySelect_);
-    strategyDescLabel_ = new QLabel(strategyRow_);
+    strategySelect_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    form_->addRow(trText("执行策略"), strategySelect_);
+
+    strategyDescLabel_ = new QLabel(configPage);
+    strategyDescLabel_->setObjectName(QStringLiteral("renameStrategyDesc"));
     strategyDescLabel_->setWordWrap(true);
-    strategyLay->addWidget(strategyDescLabel_);
-    form->addRow(trText("执行策略"), strategyRow_);
+    strategyDescLabel_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    form_->addRow(QString(), strategyDescLabel_);
 
     lockWaitRow_ = new QWidget(configPage);
+    lockWaitRow_->setObjectName(QStringLiteral("renameLockWaitRow"));
+    lockWaitRow_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     auto *lockLay = new QHBoxLayout(lockWaitRow_);
     lockLay->setContentsMargins(0, 0, 0, 0);
     lockWaitSpin_ = new QSpinBox(lockWaitRow_);
@@ -200,22 +213,28 @@ void RenameNamespaceDialog::buildUi() {
     lockWaitSpin_->setSuffix(QStringLiteral(" s"));
     lockLay->addWidget(lockWaitSpin_);
     lockLay->addStretch(1);
-    form->addRow(trText("锁等待超时"), lockWaitRow_);
-    cfgLayout->addLayout(form);
+    form_->addRow(trText("锁等待超时"), lockWaitRow_);
+    cfgLayout->addLayout(form_);
 
     // Preflight banner
     preflightBanner_ = new QFrame(configPage);
+    preflightBanner_->setObjectName(QStringLiteral("renamePreflightBanner"));
+    preflightBanner_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     auto *bannerLay = new QVBoxLayout(preflightBanner_);
     bannerLay->setContentsMargins(10, 8, 10, 8);
     bannerLay->setSpacing(3);
     preflightTitle_ = new QLabel(trText("等待输入新名称以执行预检"), preflightBanner_);
+    preflightTitle_->setObjectName(QStringLiteral("renameBannerTitle"));
     QFont pfFont = preflightTitle_->font();
     pfFont.setBold(true);
     preflightTitle_->setFont(pfFont);
     bannerLay->addWidget(preflightTitle_);
     preflightDetail_ = new QLabel(preflightBanner_);
+    preflightDetail_->setObjectName(QStringLiteral("renamePreflightDetail"));
     preflightDetail_->setWordWrap(true);
+    preflightDetail_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     bannerLay->addWidget(preflightDetail_);
+    preflightDetail_->setVisible(false);
     cfgLayout->addWidget(preflightBanner_);
 
     // Contextual checkboxes
@@ -247,22 +266,27 @@ void RenameNamespaceDialog::buildUi() {
 
     // Production confirmation box
     prodConfirmBox_ = new QFrame(configPage);
+    prodConfirmBox_->setObjectName(QStringLiteral("renameProdConfirmBox"));
+    prodConfirmBox_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     auto *prodLay = new QVBoxLayout(prodConfirmBox_);
     prodLay->setContentsMargins(10, 8, 10, 8);
     prodLay->setSpacing(4);
     prodConfirmHint_ = new QLabel(
         trText("当前为生产环境，请输入原名称「%1」以确认执行。").arg(oldName_), prodConfirmBox_);
+    prodConfirmHint_->setObjectName(QStringLiteral("renameBannerTitle"));
     prodConfirmHint_->setWordWrap(true);
+    prodConfirmHint_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
     prodLay->addWidget(prodConfirmHint_);
     prodConfirmInput_ = new TextInput(prodConfirmBox_);
     prodConfirmInput_->setObjectName(QStringLiteral("renameProdConfirmInput"));
     prodConfirmInput_->setPlaceholderText(oldName_);
     prodLay->addWidget(prodConfirmInput_);
-    prodConfirmBox_->setVisible(isProductionProfile(profile_));
     cfgLayout->addWidget(prodConfirmBox_);
+    prodConfirmBox_->setVisible(isProductionProfile(profile_));
 
     // Preview tabs
     previewTabs_ = new QTabWidget(configPage);
+    previewTabs_->setMinimumHeight(140);
     sqlPreview_ = new SqlReadOnlyView(previewTabs_);
     sqlPreview_->setReadOnly(true);
     sqlPreview_->setDatabaseKind(profile_.driver);
@@ -317,6 +341,27 @@ void RenameNamespaceDialog::buildUi() {
     execProgress_->setValue(0);
     execLayout->addWidget(execProgress_);
 
+    execErrorBanner_ = new QFrame(execPage);
+    execErrorBanner_->setObjectName(QStringLiteral("renameExecErrorBanner"));
+    execErrorBanner_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    auto *execErrLay = new QVBoxLayout(execErrorBanner_);
+    execErrLay->setContentsMargins(10, 8, 10, 8);
+    execErrLay->setSpacing(3);
+    execErrorTitle_ = new QLabel(trText("重命名失败"), execErrorBanner_);
+    execErrorTitle_->setObjectName(QStringLiteral("renameBannerTitle"));
+    QFont errFont = execErrorTitle_->font();
+    errFont.setBold(true);
+    execErrorTitle_->setFont(errFont);
+    execErrLay->addWidget(execErrorTitle_);
+    execErrorDetail_ = new QLabel(execErrorBanner_);
+    execErrorDetail_->setObjectName(QStringLiteral("renameExecErrorDetail"));
+    execErrorDetail_->setWordWrap(true);
+    execErrorDetail_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Minimum);
+    execErrorDetail_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    execErrLay->addWidget(execErrorDetail_);
+    execLayout->addWidget(execErrorBanner_);
+    execErrorBanner_->setVisible(false);
+
     reportTable_ = new QTableWidget(0, 4, execPage);
     reportTable_->setHorizontalHeaderLabels(
         QStringList{trText("阶段"), trText("对象"), trText("状态"), trText("说明")});
@@ -327,6 +372,8 @@ void RenameNamespaceDialog::buildUi() {
     reportTable_->verticalHeader()->setVisible(false);
     reportTable_->setEditTriggers(QAbstractItemView::NoEditTriggers);
     reportTable_->setSelectionBehavior(QAbstractItemView::SelectRows);
+    reportTable_->setWordWrap(true);
+    reportTable_->setTextElideMode(Qt::ElideNone);
     execLayout->addWidget(reportTable_, 1);
 
     auto *execBtns = new QHBoxLayout();
@@ -343,8 +390,10 @@ void RenameNamespaceDialog::buildUi() {
     execBtns->addWidget(exportRollbackBtn_);
     execBtns->addStretch(1);
     stopBtn_ = new PushButton(trText("停止"), execPage);
+    stopBtn_->setObjectName(QStringLiteral("renameStopBtn"));
     execBtns->addWidget(stopBtn_);
     closeBtn_ = new PushButton(trText("关闭"), execPage);
+    closeBtn_->setObjectName(QStringLiteral("renameCloseBtn"));
     closeBtn_->setEnabled(false);
     execBtns->addWidget(closeBtn_);
     execLayout->addLayout(execBtns);
@@ -391,15 +440,41 @@ void RenameNamespaceDialog::buildUi() {
     connect(closeBtn_, &QPushButton::clicked, this, &QDialog::accept);
 }
 
+void RenameNamespaceDialog::setFormRowVisible(QWidget *field, bool visible) {
+    if (!field)
+        return;
+    field->setVisible(visible);
+    if (form_) {
+        if (QWidget *label = form_->labelForField(field))
+            label->setVisible(visible);
+        form_->invalidate();
+    }
+}
+
+void RenameNamespaceDialog::setPreflightDetailText(const QString &text) {
+    if (!preflightDetail_)
+        return;
+    preflightDetail_->setText(text);
+    preflightDetail_->setVisible(!text.trimmed().isEmpty());
+    if (preflightBanner_ && preflightBanner_->layout())
+        preflightBanner_->layout()->invalidate();
+    if (isVisible() && layout())
+        layout()->activate();
+}
+
 void RenameNamespaceDialog::populateStrategies() {
     strategySelect_->clear();
     for (const auto st : strategies_) {
         strategySelect_->addItem(namespaceRenameStrategyLabel(st), int(st));
     }
-    strategyRow_->setVisible(strategies_.size() > 1);
+    const bool showStrategy = strategies_.size() > 1;
     if (!strategies_.isEmpty()) {
         strategyDescLabel_->setText(namespaceRenameStrategyDescription(strategies_.front()));
+    } else {
+        strategyDescLabel_->clear();
     }
+    setFormRowVisible(strategySelect_, showStrategy);
+    setFormRowVisible(strategyDescLabel_, showStrategy && !strategyDescLabel_->text().trimmed().isEmpty());
 }
 
 NamespaceRenameStrategy RenameNamespaceDialog::selectedStrategy() const {
@@ -430,10 +505,11 @@ void RenameNamespaceDialog::updateContextualOptions() {
 
     if (browsePathBtn_)
         browsePathBtn_->setVisible(isLocalFile);
-    if (oracleUserRow_)
-        oracleUserRow_->setVisible(isOracleUserSchema && st == NamespaceRenameStrategy::CloneVerifyDrop);
-    if (lockWaitRow_)
-        lockWaitRow_->setVisible(st == NamespaceRenameStrategy::MysqlFastMove);
+    const bool showStrategy = strategies_.size() > 1;
+    setFormRowVisible(strategySelect_, showStrategy);
+    setFormRowVisible(strategyDescLabel_, showStrategy && !strategyDescLabel_->text().trimmed().isEmpty());
+    setFormRowVisible(oracleUserRow_, isOracleUserSchema && st == NamespaceRenameStrategy::CloneVerifyDrop);
+    setFormRowVisible(lockWaitRow_, st == NamespaceRenameStrategy::MysqlFastMove);
 
     chkTerminateSessions_->setVisible(st == NamespaceRenameStrategy::NativeDdl && (isPgDb || isSqlServerDb));
     chkRewriteRefs_->setVisible(st == NamespaceRenameStrategy::MysqlFastMove ||
@@ -453,6 +529,8 @@ void RenameNamespaceDialog::updateContextualOptions() {
     previewTabs_->setTabVisible(1, st == NamespaceRenameStrategy::MysqlFastMove ||
                                        st == NamespaceRenameStrategy::SqlServerSchemaTransfer);
     previewTabs_->setTabVisible(2, isMysqlDb || isSqlServerSchema);
+    if (isVisible() && layout())
+        layout()->activate();
 }
 
 void RenameNamespaceDialog::updatePreviewSqlLocal() {
@@ -534,9 +612,11 @@ void RenameNamespaceDialog::schedulePreflight() {
     const QString newName = newNameInput_->text().trimmed();
     if (newName.isEmpty() || newName == oldName_) {
         lastPreflightBlocked_ = false;
+        bannerTone_ = BannerTone::Neutral;
+        applyPreflightBannerStyle();
         preflightTitle_->setText(trText("请输入不同于原名称的新名称"));
-        preflightDetail_->clear();
-    updateActionAvailability();
+        setPreflightDetailText(QString());
+        updateActionAvailability();
         return;
     }
     preflightDebounce_.start();
@@ -555,8 +635,10 @@ void RenameNamespaceDialog::runPreflight() {
     preflightCancel_ = cancel;
     const quint64 gen = ++preflightGen_;
     preflightRunning_ = true;
+    bannerTone_ = BannerTone::Neutral;
+    applyPreflightBannerStyle();
     preflightTitle_->setText(trText("正在执行预检"));
-    preflightDetail_->clear();
+    setPreflightDetailText(QString());
     updateActionAvailability();
 
     QPointer<RenameNamespaceDialog> guard(this);
@@ -580,8 +662,10 @@ void RenameNamespaceDialog::runPreflight() {
                 if (!guard || gen != guard->preflightGen_)
                     return;
                 guard->preflightRunning_ = false;
+                guard->bannerTone_ = BannerTone::Danger;
+                guard->applyPreflightBannerStyle();
                 guard->preflightTitle_->setText(trText("预检失败"));
-                guard->preflightDetail_->setText(err);
+                guard->setPreflightDetailText(err);
                 guard->updateActionAvailability();
             }, Qt::QueuedConnection);
         });
@@ -592,17 +676,19 @@ void RenameNamespaceDialog::applyPreflightResult(const NamespaceRenamePreflight 
     lastPreflight_ = result;
     lastPreflightBlocked_ = result.blocked;
 
-    const auto &c = activeThemeSpec().colors;
     if (result.blocked) {
-        preflightBanner_->setStyleSheet(styleBannerFrame(c.badgeProdBg, c.danger));
+        bannerTone_ = BannerTone::Danger;
+        applyPreflightBannerStyle();
         preflightTitle_->setText(trText("预检阻止执行"));
-        preflightDetail_->setText(result.blockers.join(QLatin1Char('\n')));
+        setPreflightDetailText(result.blockers.join(QLatin1Char('\n')));
     } else if (!result.warnings.isEmpty()) {
-        preflightBanner_->setStyleSheet(styleBannerFrame(c.badgeStagingBg, c.warning));
+        bannerTone_ = BannerTone::Warning;
+        applyPreflightBannerStyle();
         preflightTitle_->setText(trText("预检通过（含风险提示）"));
-        preflightDetail_->setText(result.warnings.join(QLatin1Char('\n')));
+        setPreflightDetailText(result.warnings.join(QLatin1Char('\n')));
     } else {
-        preflightBanner_->setStyleSheet(styleBannerFrame(c.badgeDevBg, c.success));
+        bannerTone_ = BannerTone::Success;
+        applyPreflightBannerStyle();
         preflightTitle_->setText(trText("预检通过"));
         QStringList stats;
         if (result.tableCount > 0)
@@ -615,7 +701,7 @@ void RenameNamespaceDialog::applyPreflightResult(const NamespaceRenamePreflight 
             stats.push_back(trText("触发器 %1").arg(result.triggerCount));
         if (result.activeSessions > 0)
             stats.push_back(trText("活跃会话 %1").arg(result.activeSessions));
-        preflightDetail_->setText(stats.isEmpty() ? trText("未发现阻塞或冲突。") : stats.join(QStringLiteral(" · ")));
+        setPreflightDetailText(stats.isEmpty() ? trText("未发现阻塞或冲突。") : stats.join(QStringLiteral(" · ")));
     }
 
     if (!result.previewSqls.isEmpty())
@@ -672,6 +758,10 @@ void RenameNamespaceDialog::onStartClicked() {
 
     executionRunning_ = true;
     reportTable_->setRowCount(0);
+    if (execErrorDetail_)
+        execErrorDetail_->clear();
+    if (execErrorBanner_)
+        execErrorBanner_->setVisible(false);
     execProgress_->setValue(5);
     execStatusLabel_->setText(trText("正在执行：%1 → %2").arg(req.oldName, req.newName));
     stopBtn_->setEnabled(true);
@@ -720,8 +810,42 @@ void RenameNamespaceDialog::applyRenameReport(const NamespaceRenameReport &repor
         stItem->setForeground(QColor(step.succeeded ? (step.warning ? c.warning : c.success)
                                                     : c.danger));
         reportTable_->setItem(i, 2, stItem);
-        reportTable_->setItem(i, 3, new QTableWidgetItem(step.message));
+        auto *msgItem = new QTableWidgetItem(step.message);
+        msgItem->setToolTip(step.message);
+        reportTable_->setItem(i, 3, msgItem);
     }
+    if (report.steps.size() <= 200)
+        reportTable_->resizeRowsToContents(); // perf-allow: bounded rename report steps (<= 200 rows)
+
+    if (execErrorBanner_ && execErrorDetail_) {
+        if (!report.succeeded && !report.cancelled) {
+            QStringList errLines;
+            for (const auto &step : report.steps) {
+                if (step.succeeded)
+                    continue;
+                const QString msg = step.message.trimmed();
+                if (msg.isEmpty())
+                    continue;
+                if (!step.stage.trimmed().isEmpty() && !step.objectName.trimmed().isEmpty()) {
+                    errLines.push_back(QStringLiteral("[%1] %2: %3")
+                                           .arg(step.stage.trimmed(), step.objectName.trimmed(), msg));
+                } else if (!step.stage.trimmed().isEmpty()) {
+                    errLines.push_back(QStringLiteral("[%1] %2").arg(step.stage.trimmed(), msg));
+                } else {
+                    errLines.push_back(msg);
+                }
+            }
+            if (errLines.isEmpty() && !report.summary.trimmed().isEmpty())
+                errLines.push_back(report.summary.trimmed());
+            execErrorDetail_->setText(errLines.join(QLatin1Char('\n')));
+            execErrorBanner_->setVisible(!execErrorDetail_->text().trimmed().isEmpty());
+        } else {
+            execErrorDetail_->clear();
+            execErrorBanner_->setVisible(false);
+        }
+    }
+    if (isVisible() && layout())
+        layout()->activate();
 }
 
 void RenameNamespaceDialog::resetToConfigPage() {
@@ -795,7 +919,46 @@ void RenameNamespaceDialog::onExportRollbackClicked() {
     out << lastReport_.failedSqlExport << '\n';
 }
 
+void RenameNamespaceDialog::applyPreflightBannerStyle() {
+    if (!preflightBanner_)
+        return;
+    const auto &c = activeThemeSpec().colors;
+    QString bg = c.bgSubtle;
+    QString border = c.border;
+    QString titleColor = c.textPrimary;
+    QString detailColor = c.textSecondary;
+    switch (bannerTone_) {
+    case BannerTone::Success:
+        bg = c.badgeDevBg;
+        border = c.success;
+        titleColor = c.badgeDevFg;
+        detailColor = c.textPrimary;
+        break;
+    case BannerTone::Warning:
+        bg = c.badgeStagingBg;
+        border = c.warning;
+        titleColor = c.badgeStagingFg;
+        detailColor = c.textPrimary;
+        break;
+    case BannerTone::Danger:
+        bg = c.badgeProdBg;
+        border = c.danger;
+        titleColor = c.badgeProdFg;
+        detailColor = c.textPrimary;
+        break;
+    case BannerTone::Neutral:
+        break;
+    }
+    const QString css = styleBannerFrame(
+        QStringLiteral("renamePreflightBanner"), bg, border, titleColor, detailColor);
+    if (preflightBanner_->styleSheet() != css)
+        preflightBanner_->setStyleSheet(css);
+}
+
 void RenameNamespaceDialog::applyThemeColors() {
+    if (applyingTheme_)
+        return;
+    QScopedValueRollback<bool> guard(applyingTheme_, true);
     const auto &c = activeThemeSpec().colors;
     titleBadge_->setStyleSheet(styleBadgeLabel(c.accent, c.accentSoft, c.border));
     if (envBadge_) {
@@ -806,9 +969,17 @@ void RenameNamespaceDialog::applyThemeColors() {
             isProd ? c.danger : c.warning));
     }
     strategyDescLabel_->setStyleSheet(QStringLiteral("QLabel { color: %1; font-size: 12px; }").arg(c.textMuted));
-    prodConfirmBox_->setStyleSheet(styleBannerFrame(c.badgeProdBg, c.danger));
-    if (preflightRunning_ || (!lastPreflight_.blocked && lastPreflight_.warnings.isEmpty()))
-        preflightBanner_->setStyleSheet(styleBannerFrame(c.bgSubtle, c.border));
+    const QString prodCss = styleBannerFrame(
+        QStringLiteral("renameProdConfirmBox"), c.badgeProdBg, c.danger, c.badgeProdFg, c.textPrimary);
+    if (prodConfirmBox_->styleSheet() != prodCss)
+        prodConfirmBox_->setStyleSheet(prodCss);
+    if (execErrorBanner_) {
+        const QString errCss = styleBannerFrame(
+            QStringLiteral("renameExecErrorBanner"), c.badgeProdBg, c.danger, c.badgeProdFg, c.textPrimary);
+        if (execErrorBanner_->styleSheet() != errCss)
+            execErrorBanner_->setStyleSheet(errCss);
+    }
+    applyPreflightBannerStyle();
     if (sqlPreview_)
         sqlPreview_->refreshTheme();
     if (rewritePreview_)

@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <functional>
 
+class QFormLayout;
 class QFrame;
 class QLabel;
 class QProgressBar;
@@ -49,8 +50,18 @@ protected:
     void changeEvent(QEvent *event) override;
 
 private:
+    enum class BannerTone {
+        Neutral,
+        Success,
+        Warning,
+        Danger,
+    };
+
     void buildUi();
     void applyThemeColors();
+    void applyPreflightBannerStyle();
+    void setPreflightDetailText(const QString &text);
+    void setFormRowVisible(QWidget *field, bool visible);
     void populateStrategies();
     void updateContextualOptions();
     void updatePreviewSqlLocal();
@@ -75,6 +86,8 @@ private:
     bool preflightRunning_ = false;
     bool executionRunning_ = false;
     bool lastPreflightBlocked_ = false;
+    bool applyingTheme_ = false;
+    BannerTone bannerTone_ = BannerTone::Neutral;
     quint64 preflightGen_ = 0;
     Cancellation preflightCancel_;
     QTimer preflightDebounce_;
@@ -88,13 +101,13 @@ private:
     QStackedWidget *stack_ = nullptr;
 
     // Page 0: Config & Preflight
+    QFormLayout *form_ = nullptr;
     QLabel *titleBadge_ = nullptr;
     QLabel *envBadge_ = nullptr;
     QLabel *oldNameLabel_ = nullptr;
     TextInput *newNameInput_ = nullptr;
     PushButton *browsePathBtn_ = nullptr;
     Select *strategySelect_ = nullptr;
-    QWidget *strategyRow_ = nullptr;
     QLabel *strategyDescLabel_ = nullptr;
 
     QWidget *oracleUserRow_ = nullptr;
@@ -131,6 +144,9 @@ private:
     // Page 1: Execution & Report
     QLabel *execStatusLabel_ = nullptr;
     QProgressBar *execProgress_ = nullptr;
+    QFrame *execErrorBanner_ = nullptr;
+    QLabel *execErrorTitle_ = nullptr;
+    QLabel *execErrorDetail_ = nullptr;
     QTableWidget *reportTable_ = nullptr;
     PushButton *stopBtn_ = nullptr;
     PushButton *copyRollbackBtn_ = nullptr;

@@ -11,19 +11,11 @@ namespace {
 constexpr int kCloneMetaChunkSize = 64;
 
 QueryLimits cloneBatchMetaLimits() {
-    QueryLimits lim;
-    lim.maxRows = 100000;
-    lim.maxCellBytes = 1048576;
-    lim.maxBytes = 64 * 1024 * 1024;
-    return lim;
+    return QueryLimits::forMetadata(QueryLimits::kMaxRows);
 }
 
 QueryLimits cloneBatchDdlLimits() {
-    QueryLimits lim;
-    lim.maxRows = 1000;
-    lim.maxCellBytes = 4 * 1024 * 1024;
-    lim.maxBytes = 64 * 1024 * 1024;
-    return lim;
+    return QueryLimits::forDdl();
 }
 
 QVector<QStringList> chunkUniqueStrings(const QStringList &input) {

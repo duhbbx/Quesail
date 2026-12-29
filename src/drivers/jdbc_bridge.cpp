@@ -914,13 +914,12 @@ public:
         if (collectWarnings && (!xugu_ || !isolated_))
             fail("虚谷会话跟踪需要独立的 JDBC 会话。");
         if (sql.isEmpty() || sql.size() > 65536 || sql.contains(QChar::Null) || args.size() > 256 ||
-            limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
-            limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
-            fail("例程参数或结果缓存超出限制。");
+            !limits.isValid())
+            fail(QStringLiteral("%1 (%2)").arg(QStringLiteral("例程参数或结果缓存超出限制。"), limits.validationDetail()));
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
-        out << sql << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
+        out << sql << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, QueryLimits::kMaxJdbcBytes))
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(args.size());
         for (const auto& arg : args) {
             const bool hasValue = arg.value.isValid() && !arg.value.isNull();
@@ -997,9 +996,8 @@ public:
 private:
     QueryResult executeQuery(const QString &query, const QVector<QVariant> &parameters,
                              QueryLimits limits, const Cancellation &token, Operation operation, int offset=0) {
-        if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
-            limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
-            fail("JDBC 结果缓存限制无效");
+        if (!limits.isValid())
+            fail(QStringLiteral("%1 (%2)").arg(QStringLiteral("JDBC 结果缓存限制无效"), limits.validationDetail()));
         if (query.size() > 16 * 1024 * 1024 || query.contains(QChar(0)) || parameters.size() > 65535)
             fail("JDBC SQL 或参数超出限制");
         const auto bytes = query.toUtf8();
@@ -1060,7 +1058,7 @@ private:
             for(auto token:lexed.tokens)if(token.kind!=sql::TokenKind::Comment)tokens<<token;
             if(!tokens.isEmpty() && tokens[0].kind==sql::TokenKind::Word && bytes.mid(tokens[0].begin,tokens[0].end-tokens[0].begin).compare("DECLARE",Qt::CaseInsensitive)==0 && bytes.mid(tokens.last().begin,tokens.last().end-tokens.last().begin)!=";")submitted+="\n;";
         }
-        out << submitted << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024))
+        out << submitted << qint32(limits.maxRows) << qint32(qMin<qint64>(limits.maxBytes, QueryLimits::kMaxJdbcBytes))
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(parameters.size());
         if (operation==Operation::Page) out<<qint32(offset);
         for (const auto& param : parameters) {
@@ -1161,14 +1159,13 @@ public:
     }
     QueryResult jdbcMetadata(JdbcMetadata kind, const QString& schema, const QString& object,
                              QueryLimits limits, const Cancellation& token) override {
-        if (limits.maxRows < 1 || limits.maxRows > 100000 || limits.maxBytes < 128 ||
-            limits.maxCellBytes < 1 || limits.maxCellBytes > 1048576)
-            fail("JDBC 元数据缓存限制无效");
+        if (!limits.isValid())
+            fail(QStringLiteral("%1 (%2)").arg(QStringLiteral("JDBC 元数据缓存限制无效"), limits.validationDetail()));
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
         out << quint8(kind) << schema << object << qint32(limits.maxRows)
-            << qint32(qMin<qint64>(limits.maxBytes, 48 * 1024 * 1024)) << qint32(limits.maxCellBytes);
+            << qint32(qMin<qint64>(limits.maxBytes, QueryLimits::kMaxJdbcBytes)) << qint32(limits.maxCellBytes);
         QueryResult result;
         result.cancelled = !exchange(Operation::Metadata, data, readTimeout_ > 0 ? (readTimeout_ + 4) * 1000 : 0,
             token, [&](QDataStream& in) { readResult(in, result, limits.maxRows); });

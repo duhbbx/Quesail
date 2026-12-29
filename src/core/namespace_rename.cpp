@@ -190,11 +190,7 @@ ConnectionProfile adminProfileForNamespace(const ConnectionProfile &base,
 }
 
 QueryLimits renameMetaLimits() {
-    QueryLimits lim;
-    lim.maxRows = 10000;
-    lim.maxCellBytes = 2 * 1024 * 1024;
-    lim.maxBytes = 64 * 1024 * 1024;
-    return lim;
+    return QueryLimits::forMetadata(10000);
 }
 
 void recordStep(NamespaceRenameReport &report,
@@ -278,6 +274,12 @@ void finalizeRenameReport(NamespaceRenameReport &report,
                              .arg(report.oldName, report.newName)
                              .arg(report.failedSteps)
                              .arg(formatElapsedDuration(elapsedMs));
+        for (const auto &step : report.steps) {
+            if (!step.succeeded && !step.message.trimmed().isEmpty()) {
+                report.summary += QStringLiteral(" — ") + step.message.trimmed();
+                break;
+            }
+        }
     }
 }
 
@@ -1221,26 +1223,36 @@ NamespaceRenameReport executeNamespaceRename(
     const NamespaceRenameStrategy chosen =
         strategies.contains(request.strategy) ? request.strategy : strategies.front();
 
-    switch (chosen) {
-    case NamespaceRenameStrategy::NativeDdl:
-        report = ns_rename_internal::executeNativeDdlRename(request, task);
-        break;
-    case NamespaceRenameStrategy::LocalFileRename:
-        report = ns_rename_internal::executeLocalFileRename(request, task);
-        break;
-    case NamespaceRenameStrategy::MysqlFastMove:
-        report = ns_rename_internal::executeMysqlFastMoveRename(request, task);
-        break;
-    case NamespaceRenameStrategy::SqlServerSchemaTransfer:
-        report = ns_rename_internal::executeSqlServerSchemaTransferRename(request, task);
-        break;
-    case NamespaceRenameStrategy::CloneVerifyDrop:
-        report = ns_rename_internal::executeCloneVerifyDropRename(request, task);
-        break;
-    case NamespaceRenameStrategy::Unsupported:
-        ns_rename_internal::recordStep(report, trText("预检"), report.oldName, false, false, 0,
-                                       trText("当前数据库类型不支持命名空间重命名。"));
-        break;
+    try {
+        switch (chosen) {
+        case NamespaceRenameStrategy::NativeDdl:
+            report = ns_rename_internal::executeNativeDdlRename(request, task);
+            break;
+        case NamespaceRenameStrategy::LocalFileRename:
+            report = ns_rename_internal::executeLocalFileRename(request, task);
+            break;
+        case NamespaceRenameStrategy::MysqlFastMove:
+            report = ns_rename_internal::executeMysqlFastMoveRename(request, task);
+            break;
+        case NamespaceRenameStrategy::SqlServerSchemaTransfer:
+            report = ns_rename_internal::executeSqlServerSchemaTransferRename(request, task);
+            break;
+        case NamespaceRenameStrategy::CloneVerifyDrop:
+            report = ns_rename_internal::executeCloneVerifyDropRename(request, task);
+            break;
+        case NamespaceRenameStrategy::Unsupported:
+            ns_rename_internal::recordStep(report, trText("预检"), report.oldName, false, false, 0,
+                                           trText("当前数据库类型不支持命名空间重命名。"));
+            break;
+        }
+    } catch (const std::exception &e) {
+        const QString msg = ns_rename_internal::redactSecret(
+            QString::fromUtf8(e.what()), request.targetUserPassword).trimmed();
+        ns_rename_internal::recordStep(report, trText("执行"), report.oldName, false, false, 0,
+                                       msg.isEmpty() ? trText("执行失败") : msg);
+    } catch (...) {
+        ns_rename_internal::recordStep(report, trText("执行"), report.oldName, false, false, 0,
+                                       trText("执行失败"));
     }
 
     report.oldName = request.oldName.trimmed();

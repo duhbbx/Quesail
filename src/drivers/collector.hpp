@@ -20,7 +20,8 @@ inline void validate(const QString& sql, sql::Dialect dialect,bool definitionMod
 struct Collector {
     QueryResult result; QueryLimits limits;
     explicit Collector(QueryLimits l): limits(l) {
-        if (l.maxRows < 1 || l.maxRows > 100000 || l.maxBytes < 128 || l.maxCellBytes < 1 || l.maxCellBytes > 1048576) fail("结果缓存限制无效");
+        if (!l.isValid())
+            fail(QStringLiteral("%1 (%2)").arg(QStringLiteral("结果缓存限制无效"), l.validationDetail()));
     }
     bool add(QVector<QVariant> row) {
         qint64 bytes = 64 + row.size()*48;

@@ -212,8 +212,8 @@ struct Collector {
     const ClientCodec* codec=nullptr;
     const std::function<void(const QueryResult &)> *preview = nullptr;
     explicit Collector(QueryLimits l,const ClientCodec* encoding=nullptr) : limits(l),codec(encoding) {
-        if (l.maxRows < 1 || l.maxRows > 100000 || l.maxBytes < 128 || l.maxCellBytes < 1 || l.maxCellBytes > 1048576)
-            fail("结果缓存限制无效");
+        if (!l.isValid())
+            fail(QStringLiteral("%1 (%2)").arg(QStringLiteral("结果缓存限制无效"), l.validationDetail()));
     }
     QVariant text(const char* data, qsizetype size) {
         if (!data) return {};

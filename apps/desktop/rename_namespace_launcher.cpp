@@ -171,9 +171,30 @@ void MainWindow::openRenameNamespaceDialog(const QString &profileId,
                 QObject::disconnect(*changedConn);
                 QObject::disconnect(*finishedConn);
 
-                if (!result.payload.canConvert<quesail::NamespaceRenameReport>())
-                    return;
-                const auto report = result.payload.value<quesail::NamespaceRenameReport>();
+                quesail::NamespaceRenameReport report;
+                if (result.payload.canConvert<quesail::NamespaceRenameReport>()) {
+                    report = result.payload.value<quesail::NamespaceRenameReport>();
+                } else {
+                    report.oldName = req.oldName;
+                    report.newName = req.newName;
+                    report.strategyUsed = req.strategy;
+                    report.succeeded = false;
+                    report.cancelled = result.cancelled;
+                    QString errMsg = result.error.trimmed();
+                    if (errMsg.isEmpty())
+                        errMsg = result.detail.trimmed();
+                    if (errMsg.isEmpty())
+                        errMsg = result.cancelled ? quesail::trText("已取消") : quesail::trText("执行失败");
+                    report.summary = errMsg;
+                    quesail::NamespaceRenameStepResult step;
+                    step.stage = quesail::trText("执行");
+                    step.objectName = req.oldName;
+                    step.succeeded = false;
+                    step.warning = false;
+                    step.message = errMsg;
+                    report.steps.push_back(step);
+                    report.failedSteps = 1;
+                }
                 if (dlgGuard)
                     dlgGuard->applyRenameReport(report);
 

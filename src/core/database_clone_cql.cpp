@@ -147,19 +147,11 @@ namespace clone_internal {
 namespace {
 
 QueryLimits cqlMetaLimits() {
-    QueryLimits lim;
-    lim.maxRows = 50000;
-    lim.maxCellBytes = 16 * 1024 * 1024;
-    lim.maxBytes = 64 * 1024 * 1024;
-    return lim;
+    return QueryLimits::forMetadata(50000);
 }
 
 QueryLimits cqlDdlLimits() {
-    QueryLimits lim;
-    lim.maxRows = 1000;
-    lim.maxCellBytes = 1024 * 1024;
-    lim.maxBytes = 16 * 1024 * 1024;
-    return lim;
+    return QueryLimits::forDdl(1000, 16 * 1024 * 1024);
 }
 
 QueryResult runCql(Database &db, const QString &sql, QueryLimits limits, const Cancellation &cancel) {

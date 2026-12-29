@@ -63,10 +63,7 @@ std::optional<QueryResult> executeBatchQuery(Database& db,
                                              const TaskContext& task,
                                              int maxRows = 16384) {
     checkCancelled(task);
-    QueryLimits limits;
-    limits.maxRows = maxRows;
-    limits.maxCellBytes = 4 * 1024 * 1024;
-    limits.maxBytes = 32 * 1024 * 1024;
+    QueryLimits limits = QueryLimits::forMetadata(maxRows, 32 * 1024 * 1024);
     QueryResult result;
     try {
         result = db.execute(sql, limits, task.cancel);

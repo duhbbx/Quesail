@@ -18,7 +18,10 @@
 #include <QComboBox>
 #include <QDialog>
 #include <QFile>
+#include <QFormLayout>
+#include <QFrame>
 #include <QJsonDocument>
+#include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
 #include <QPlainTextEdit>
@@ -777,9 +780,100 @@ private slots:
         // Export change plan button & MySQL lock_wait_timeout spinbox
         QVERIFY(myDlg.findChild<QPushButton *>(QStringLiteral("renameExportPlanBtn")) != nullptr);
         auto *lockSpin = myDlg.findChild<QSpinBox *>(QStringLiteral("renameLockWaitTimeout"));
-        QVERIFY(lockSpin && !lockSpin->isHidden());
+        QVERIFY(lockSpin && lockSpin->isVisibleTo(&myDlg));
         QCOMPARE(lockSpin->value(), 15);
-        QVERIFY(pgDlg.findChild<QSpinBox *>(QStringLiteral("renameLockWaitTimeout"))->isHidden());
+        auto *pgLockSpin = pgDlg.findChild<QSpinBox *>(QStringLiteral("renameLockWaitTimeout"));
+        QVERIFY(pgLockSpin && !pgLockSpin->isVisibleTo(&pgDlg));
+
+        // Regression: form row label hiding, strategy description non-overlap, and scoped banner CSS
+        myDlg.show();
+        pgDlg.show();
+        QCoreApplication::processEvents();
+
+        auto *myForm = myDlg.findChild<QFormLayout *>(QStringLiteral("renameNamespaceForm"));
+        auto *myOracleRow = myDlg.findChild<QWidget *>(QStringLiteral("renameOracleUserRow"));
+        auto *myStrategyDesc = myDlg.findChild<QLabel *>(QStringLiteral("renameStrategyDesc"));
+        auto *myBanner = myDlg.findChild<QFrame *>(QStringLiteral("renamePreflightBanner"));
+        auto *myBannerDetail = myDlg.findChild<QLabel *>(QStringLiteral("renamePreflightDetail"));
+        QVERIFY(myForm && myOracleRow && myStrategyDesc && myBanner && myBannerDetail);
+        QVERIFY(!myOracleRow->isVisibleTo(&myDlg));
+        QWidget *myOracleLabel = myForm->labelForField(myOracleRow);
+        QVERIFY(myOracleLabel && !myOracleLabel->isVisibleTo(&myDlg));
+        QVERIFY(myStrategyDesc->isVisibleTo(&myDlg));
+        QVERIFY2(myStrategyDesc->width() >= 300,
+                 qPrintable(QStringLiteral("strategyDesc width too narrow: %1").arg(myStrategyDesc->width())));
+        QVERIFY(myStrategyDesc->height() > 0);
+        const int descBottom = myStrategyDesc->mapTo(&myDlg, QPoint(0, myStrategyDesc->height() - 1)).y();
+        const int lockTop = lockSpin->mapTo(&myDlg, QPoint(0, 0)).y();
+        QVERIFY2(descBottom < lockTop,
+                 qPrintable(QStringLiteral("strategyDesc overlaps lockSpin: descBottom=%1 lockTop=%2")
+                                .arg(descBottom).arg(lockTop)));
+
+        NamespaceRenamePreflight warnPre;
+        warnPre.canProceed = true;
+        warnPre.warnings.push_back(QStringLiteral("风险提示示例"));
+        myDlg.applyPreflightForTest(warnPre);
+        QCoreApplication::processEvents();
+        const QString bannerCss = myBanner->styleSheet();
+        QVERIFY(bannerCss.contains(QStringLiteral("QFrame#renamePreflightBanner")));
+        QVERIFY(bannerCss.contains(QStringLiteral("border: none")));
+        QVERIFY(myBannerDetail->isVisibleTo(&myDlg));
+        QVERIFY(myBannerDetail->height() > 0);
+
+        auto *pgForm = pgDlg.findChild<QFormLayout *>(QStringLiteral("renameNamespaceForm"));
+        auto *pgStrat = pgDlg.findChild<QComboBox *>(QStringLiteral("renameNamespaceStrategy"));
+        auto *pgStratDesc = pgDlg.findChild<QLabel *>(QStringLiteral("renameStrategyDesc"));
+        auto *pgLockRow = pgDlg.findChild<QWidget *>(QStringLiteral("renameLockWaitRow"));
+        QVERIFY(pgForm && pgStrat && pgStratDesc && pgLockRow);
+        QVERIFY(!pgStrat->isVisibleTo(&pgDlg));
+        QVERIFY(!pgStratDesc->isVisibleTo(&pgDlg));
+        QWidget *pgStratLabel = pgForm->labelForField(pgStrat);
+        QVERIFY(pgStratLabel && !pgStratLabel->isVisibleTo(&pgDlg));
+        QVERIFY(!pgLockRow->isVisibleTo(&pgDlg));
+        QWidget *pgLockLabel = pgForm->labelForField(pgLockRow);
+        QVERIFY(pgLockLabel && !pgLockLabel->isVisibleTo(&pgDlg));
+
+        // Execution error banner regression: failed report displays concrete error text
+        NamespaceRenameReport failedReport;
+        failedReport.oldName = QStringLiteral("shop");
+        failedReport.newName = QStringLiteral("shop_v2");
+        failedReport.strategyUsed = NamespaceRenameStrategy::MysqlFastMove;
+        failedReport.succeeded = false;
+        failedReport.failedSteps = 1;
+        failedReport.summary = QStringLiteral("重命名未完全成功：shop → shop_v2 — 结果缓存限制无效");
+        NamespaceRenameStepResult failStep;
+        failStep.stage = QStringLiteral("执行");
+        failStep.objectName = QStringLiteral("shop");
+        failStep.succeeded = false;
+        failStep.message = QStringLiteral("结果缓存限制无效");
+        failedReport.steps.push_back(failStep);
+        myDlg.showRestoredReport(failedReport);
+        QCoreApplication::processEvents();
+        auto *errBanner = myDlg.findChild<QFrame *>(QStringLiteral("renameExecErrorBanner"));
+        auto *errDetail = myDlg.findChild<QLabel *>(QStringLiteral("renameExecErrorDetail"));
+        auto *stopBtn = myDlg.findChild<QPushButton *>(QStringLiteral("renameStopBtn"));
+        auto *closeBtn = myDlg.findChild<QPushButton *>(QStringLiteral("renameCloseBtn"));
+        QVERIFY(errBanner && errDetail && stopBtn && closeBtn);
+        QVERIFY(errBanner->isVisibleTo(&myDlg));
+        QVERIFY(errDetail->isVisibleTo(&myDlg));
+        QVERIFY(errDetail->text().contains(QStringLiteral("结果缓存限制无效")));
+        const QString errCss = errBanner->styleSheet();
+        QVERIFY(errCss.contains(QStringLiteral("QFrame#renameExecErrorBanner")));
+        QVERIFY(errCss.contains(QStringLiteral("border: none")));
+        QVERIFY(!stopBtn->isEnabled());
+        QVERIFY(closeBtn->isEnabled());
+
+        NamespaceRenameReport okReport;
+        okReport.oldName = QStringLiteral("shop");
+        okReport.newName = QStringLiteral("shop_v2");
+        okReport.succeeded = true;
+        okReport.summary = QStringLiteral("done");
+        myDlg.applyRenameReport(okReport);
+        QCoreApplication::processEvents();
+        QVERIFY(!errBanner->isVisibleTo(&myDlg));
+
+        myDlg.hide();
+        pgDlg.hide();
 
         // Favorites / tableGroups key migration on database & schema rename
         QJsonObject ts;

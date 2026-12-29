@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "../src/core/namespace_rename_internal.hpp"
 #include "quesail/namespace_rename.hpp"
 
 #include <QDir>
@@ -402,6 +403,89 @@ private slots:
         QVERIFY(planSql.contains(QStringLiteral("-- REVOKE SELECT ON `old_db`.*")));
         QVERIFY(planSql.contains(QStringLiteral("-- check search_path")));
         QVERIFY(!planSql.contains(QStringLiteral("TOP_SECRET_MUST_NOT_LEAK")));
+    }
+
+    void renameMetaLimitsAcceptedByCollector() {
+        const QueryLimits lim = ns_rename_internal::renameMetaLimits();
+        QVERIFY(lim.maxRows >= 1 && lim.maxRows <= 100000);
+        QVERIFY(lim.maxBytes >= 128);
+        QVERIFY(lim.maxCellBytes >= 1 && lim.maxCellBytes <= 1048576);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("meta_limits.db"));
+        QVERIFY(createSqliteFileWithData(dbPath));
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = dbPath;
+        auto db = connectDatabase(profile);
+        QVERIFY(db != nullptr);
+        const auto cancel = std::make_shared<std::atomic_bool>(false);
+        const auto res = db->execute(QStringLiteral("SELECT COUNT(*) FROM users"), lim, cancel);
+        QVERIFY2(res.error.isEmpty(), qPrintable(res.error));
+        QCOMPARE(res.rows.size(), 1);
+        QCOMPARE(res.rows[0][0].toInt(), 2);
+    }
+
+    void failedRenameSummaryIncludesConcreteError() {
+        NamespaceRenameRequest req;
+        req.profile.driver = DatabaseKind::MySQL;
+        req.profile.readOnly = true;
+        req.kind = NamespaceKind::Database;
+        req.oldName = QStringLiteral("shop");
+        req.newName = QStringLiteral("shop_v2");
+        req.strategy = NamespaceRenameStrategy::MysqlFastMove;
+
+        TaskContext task;
+        task.cancel = std::make_shared<std::atomic_bool>(false);
+        const auto report = executeNamespaceRename(req, task);
+        QVERIFY(!report.succeeded);
+        QVERIFY(report.failedSteps >= 1);
+        QVERIFY(!report.steps.isEmpty());
+        QVERIFY2(report.summary.contains(report.steps.front().message),
+                 qPrintable(QStringLiteral("summary missing error detail: %1").arg(report.summary)));
+    }
+
+    void queryLimitsBoundsAndDiagnosticDetail() {
+        QVERIFY(QueryLimits::forMetadata().isValid());
+        QVERIFY(QueryLimits::forDdl().isValid());
+
+        QueryLimits bad;
+        bad.maxRows = QueryLimits::kMaxRows + 10;
+        bad.maxBytes = 10;
+        bad.maxCellBytes = QueryLimits::kMaxCellBytes + 1;
+        QVERIFY(!bad.isValid());
+        const QueryLimits clamped = bad.clamped();
+        QVERIFY(clamped.isValid());
+        QCOMPARE(clamped.maxRows, QueryLimits::kMaxRows);
+        QCOMPARE(clamped.maxBytes, QueryLimits::kMinBytes);
+        QCOMPARE(clamped.maxCellBytes, QueryLimits::kMaxCellBytes);
+
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dbPath = dir.filePath(QStringLiteral("invalid_limits.db"));
+        QVERIFY(createSqliteFileWithData(dbPath));
+
+        ConnectionProfile profile;
+        profile.driver = DatabaseKind::SQLite;
+        profile.database = dbPath;
+        auto db = connectDatabase(profile);
+        QVERIFY(db != nullptr);
+        const auto cancel = std::make_shared<std::atomic_bool>(false);
+        QueryLimits tooLargeCell;
+        tooLargeCell.maxCellBytes = QueryLimits::kMaxCellBytes + 1;
+        bool threw = false;
+        QString msg;
+        try {
+            (void)db->execute(QStringLiteral("SELECT 1"), tooLargeCell, cancel);
+        } catch (const std::runtime_error &e) {
+            threw = true;
+            msg = QString::fromUtf8(e.what());
+        }
+        QVERIFY(threw);
+        QVERIFY2(msg.contains(QStringLiteral("结果缓存限制无效")), qPrintable(msg));
+        QVERIFY2(msg.contains(QStringLiteral("maxCellBytes=")), qPrintable(msg));
     }
 };
 

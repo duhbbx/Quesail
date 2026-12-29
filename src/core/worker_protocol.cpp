@@ -74,9 +74,9 @@
 namespace quesail {
 namespace {
 
-constexpr int kMaxQueryRowsLimit = 100000;
+constexpr int kMaxQueryRowsLimit = QueryLimits::kMaxRows;
 constexpr qint64 kMaxQueryBytesLimit = 16 * 1024 * 1024;
-constexpr int kMaxQueryCellBytesLimit = 1024 * 1024;
+constexpr int kMaxQueryCellBytesLimit = QueryLimits::kMaxCellBytes;
 constexpr int kMaxScriptStatements = 200;
 constexpr int kMaxSchemaNamespaces = 50;
 constexpr int kMaxSchemaTables = 200;
