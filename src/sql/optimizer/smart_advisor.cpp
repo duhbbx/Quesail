@@ -3,6 +3,9 @@
 #include "quesail/sql/optimizer/smart_advisor.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
+#include "quesail/sql/optimizer/cst_to_rel.hpp"
+#include "quesail/sql/optimizer/ir_conversion.hpp"
+#include "quesail/sql/optimizer/rex_lowering.hpp"
 #include <algorithm>
 #include <chrono>
 #include <exception>
@@ -235,6 +238,117 @@ SmartAdvisorReport analyzeSqlWithAdvisor(const SmartAdvisorRequest &request) {
                      langOpts,
                      protectedRanges,
                      report);
+  }
+
+  // Stage 2.5: Egglog unified fact/lattice fixpoint + DAG-aware auto-CTE discovery.
+  if (request.enableEgglogAdvisor) {
+    try {
+      const auto comp = compiler::compile(
+          sourceDialect, request.sql, langOpts, request.catalog, names);
+      if (comp && comp->ok()) {
+        LogicalPlan plan = buildLogicalPlan(comp->model);
+        if (plan.root != 0) {
+          lowerAllRelExpressionsToRex(plan, 16384, false, true);
+          RelEGraph egraph;
+          const EClassId rootClass = egraph.addPlan(plan, plan.root, request.catalog);
+          if (rootClass != kInvalidEClass) {
+            RelEGraphLimits relLimits;
+            relLimits.maxIterations = 4;
+            relLimits.maxENodes = 512;
+            relLimits.maxEClasses = 256;
+            egraph.saturate(relLimits);
+
+            EgglogEngine engine(egraph, request.catalog);
+            EgglogLimits eggLimits;
+            eggLimits.maxIterations = 6;
+            eggLimits.maxFacts = 2048;
+            eggLimits.maxDerivedNodes = 256;
+            EgglogFixpointReport eggReport = engine.runFixpoint(rootClass, eggLimits);
+
+            if (eggReport.emptyClassesDetected > 0) {
+              SmartRewriteItem item;
+              item.id = "egglog.empty_predicate";
+              item.title = "检测到恒假/矛盾谓词（空结果集）";
+              item.rationale =
+                  "Egglog 值域区间与等价闭包分析推导出查询必然返回空集，可检查过滤条件或直接短路。";
+              item.source = "egglog-lattice";
+              item.range = {0, request.sql.size()};
+              item.originalSql = request.sql;
+              item.fidelity = FidelityRiskLevel::ManualReview;
+              item.severity = "warning";
+              if (!isDuplicateRewrite(report.rewrites, item)) {
+                report.rewrites.push_back(std::move(item));
+              }
+            }
+            if (eggReport.redundantDistinctsEliminated > 0 ||
+                eggReport.redundantGroupByKeysDetected > 0) {
+              SmartRewriteItem item;
+              item.id = "egglog.redundant_distinct_or_groupby";
+              item.title = "检测到可消除的冗余 DISTINCT 或 GROUP BY 列";
+              item.rationale =
+                  "Egglog 函数依赖（PK/UK）闭包证明当前结果已唯一或包含冗余分组键，移除可降低排序/哈希开销。";
+              item.source = "egglog-lattice";
+              item.range = {0, request.sql.size()};
+              item.originalSql = request.sql;
+              item.fidelity = FidelityRiskLevel::ManualReview;
+              item.severity = "info";
+              if (!isDuplicateRewrite(report.rewrites, item)) {
+                report.rewrites.push_back(std::move(item));
+              }
+            }
+            report.egglogReport = std::move(eggReport);
+          }
+        }
+      }
+    } catch (const std::exception &e) {
+      report.diagnostics.push_back(compiler::Diagnostic{
+          compiler::DiagnosticCode::InvalidQueryShape,
+          {0, 0},
+          std::string("SmartAdvisor egglog analysis failed: ") + e.what(),
+          {},
+          {},
+          compiler::DiagnosticSeverity::Warning,
+          "egglog-lattice"});
+    } catch (...) {
+      // Non-fatal.
+    }
+
+    try {
+      DagExtractionOptions dagOpts;
+      DagExtractionResult dagRes =
+          extractDagWithCtesForSql(request.profile, request.sql, request.catalog, dagOpts);
+      if (!dagRes.rewrittenWithCteSql.empty() &&
+          dagRes.rewrittenWithCteSql != request.sql &&
+          dagRes.savingRatio >= dagOpts.minSavingRatio) {
+        SmartRewriteItem item;
+        item.id = "egglog.extract_shared_cte";
+        item.title = "建议将重复子查询提取为公共 CTE (WITH)";
+        item.rationale =
+            "DAG 感知提取检测到可共享的高代价公共子查询，抽为 CTE 可避免重复计算。";
+        item.source = "egglog-cte";
+        item.range = {0, request.sql.size()};
+        item.originalSql = request.sql;
+        item.rewrittenSql = dagRes.rewrittenWithCteSql;
+        item.fullRewrittenSql = dagRes.rewrittenWithCteSql;
+        item.fidelity = FidelityRiskLevel::Exact;
+        item.severity = "info";
+        if (!isDuplicateRewrite(report.rewrites, item)) {
+          report.rewrites.push_back(std::move(item));
+        }
+      }
+      report.dagCteResult = std::move(dagRes);
+    } catch (const std::exception &e) {
+      report.diagnostics.push_back(compiler::Diagnostic{
+          compiler::DiagnosticCode::InvalidQueryShape,
+          {0, 0},
+          std::string("SmartAdvisor DAG CTE analysis failed: ") + e.what(),
+          {},
+          {},
+          compiler::DiagnosticSeverity::Warning,
+          "egglog-cte"});
+    } catch (...) {
+      // Non-fatal.
+    }
   }
 
   std::sort(report.rewrites.begin(), report.rewrites.end(),

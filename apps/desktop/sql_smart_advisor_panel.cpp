@@ -100,6 +100,14 @@ SqlSmartAdvisorPanel::SqlSmartAdvisorPanel(QWidget *parent) : QWidget(parent) {
   summaryLabel_->setWordWrap(true);
   rootLayout->addWidget(summaryLabel_);
 
+  egglogSummaryLabel_ = new QLabel(this);
+  egglogSummaryLabel_->setObjectName(QStringLiteral("smartAdvisorEgglogSummary"));
+  egglogSummaryLabel_->setWordWrap(true);
+  egglogSummaryLabel_->setAutoFillBackground(true);
+  egglogSummaryLabel_->setContentsMargins(8, 4, 8, 4);
+  rootLayout->addWidget(egglogSummaryLabel_);
+  egglogSummaryLabel_->setVisible(false);
+
   auto *mainSplitter = new QSplitter(Qt::Vertical, this);
   mainSplitter->setChildrenCollapsible(false);
 
@@ -287,6 +295,32 @@ void SqlSmartAdvisorPanel::setReport(const opt::SmartAdvisorReport &report) {
           .arg(indexCount)
           .arg(misestCount)
           .arg(calText));
+
+  qulonglong factsDerived = 0;
+  qulonglong emptyCount = 0;
+  qulonglong fdCount = 0;
+  if (report_.egglogReport.has_value()) {
+    factsDerived = qulonglong(report_.egglogReport->factsDerived);
+    emptyCount = qulonglong(report_.egglogReport->emptyClassesDetected);
+    fdCount = qulonglong(report_.egglogReport->redundantDistinctsEliminated +
+                         report_.egglogReport->redundantGroupByKeysDetected);
+  }
+  int savingPct = 0;
+  if (report_.dagCteResult.has_value() && !report_.dagCteResult->extractedCtes.empty()) {
+    savingPct = int(std::round(report_.dagCteResult->savingRatio * 100.0));
+  }
+  if (report_.egglogReport.has_value() || savingPct > 0) {
+    egglogSummaryLabel_->setText(
+        quesail::trText(QStringLiteral("Egglog 引擎：推导 %1 条事实 · 空集 %2 · 冗余去重/分组 %3 · DAG CTE 预计节省 %4%"))
+            .arg(factsDerived)
+            .arg(emptyCount)
+            .arg(fdCount)
+            .arg(savingPct));
+    egglogSummaryLabel_->setVisible(true);
+  } else {
+    egglogSummaryLabel_->clear();
+    egglogSummaryLabel_->setVisible(false);
+  }
   refreshTheme();
 }
 
@@ -304,6 +338,8 @@ void SqlSmartAdvisorPanel::clearReport() {
   calibrationBadge_->setText(quesail::trText(QStringLiteral("未校准")));
   summaryLabel_->setText(
       quesail::trText(QStringLiteral("运行本地分析后显示等价改写、虚拟索引建议及 EXPLAIN 基数校准反馈。")));
+  egglogSummaryLabel_->clear();
+  egglogSummaryLabel_->setVisible(false);
   refreshTheme();
 }
 
@@ -537,6 +573,12 @@ void SqlSmartAdvisorPanel::refreshTheme() {
   applyPreviewPalette(afterPreview_, spec);
   applyPreviewPalette(indexDdlPreview_, spec);
   applyLabelColor(summaryLabel_, spec.colors.textSecondary);
+  if (egglogSummaryLabel_) {
+    QPalette pal = egglogSummaryLabel_->palette();
+    pal.setColor(QPalette::Window, QColor(spec.colors.accentSoft));
+    pal.setColor(QPalette::WindowText, QColor(spec.colors.accentText));
+    egglogSummaryLabel_->setPalette(pal);
+  }
   applyLabelColor(rewritesHeader_, spec.colors.textPrimary);
   applyLabelColor(indexesHeader_, spec.colors.textPrimary);
   applyLabelColor(feedbackHeader_, spec.colors.textPrimary);

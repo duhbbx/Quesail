@@ -385,6 +385,7 @@
     "EXPLAIN 基数校准反馈": "EXPLAIN-Kardinalitätskalibrierung",
     "EXPLAIN 执行计划分析": "EXPLAIN-Ausführungsplan-Analyse",
     "EXPORT DATABASE 目标目录": "EXPORT DATABASE-Zielverzeichnis",
+    "Egglog 引擎：推导 %1 条事实 · 空集 %2 · 冗余去重/分组 %3 · DAG CTE 预计节省 %4%": "Egglog-Engine: %1 abgeleitete Fakten · %2 leer · %3 redundante DISTINCT/GROUP BY · DAG-CTE geschätzte Ersparnis %4%",
     "Elasticsearch 2026 测试": "Elasticsearch 2026 Test",
     "Elasticsearch · 索引 Bulk 生成": "Elasticsearch · Index-Bulk-Generierung",
     "Etcd 快照 Diff 与集群运维": "Etcd-Snapshot-Diff und Cluster-Betrieb",

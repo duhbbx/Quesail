@@ -7,8 +7,12 @@
 #include "quesail/sql/compiler/symbol_info.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/optimizer/dag_extractor.hpp"
+#include "quesail/sql/optimizer/egglog_lattice.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
 #include "quesail/sql/optimizer/lint_cst_rules.hpp"
+#include "quesail/sql/optimizer/rel_egraph.hpp"
+#include "quesail/sql/optimizer/rex_lowering.hpp"
 #include <algorithm>
 #include <cctype>
 #include <string>
@@ -447,6 +451,88 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
       }
     } catch (...) {
       // Advisor anti-pattern pass must never abort diagnostics.
+    }
+
+    if (ensureCompilation(doc) && doc.compilation->ok()) {
+      try {
+        optimizer::LogicalPlan plan =
+            optimizer::buildLogicalPlan(doc.compilation->model);
+        if (plan.root != 0) {
+          optimizer::lowerAllRelExpressionsToRex(plan, 8192, false, true);
+          optimizer::RelEGraph eg;
+          const optimizer::EClassId rootClass =
+              eg.addPlan(plan, plan.root, &effectiveCatalog_);
+          if (rootClass != optimizer::kInvalidEClass) {
+            optimizer::RelEGraphLimits relLimits;
+            relLimits.maxIterations = 4;
+            relLimits.maxENodes = 256;
+            relLimits.maxEClasses = 128;
+            (void)eg.saturate(relLimits);
+
+            optimizer::EgglogEngine engine(eg, &effectiveCatalog_);
+            optimizer::EgglogLimits eggLimits;
+            eggLimits.maxIterations = 4;
+            eggLimits.maxFacts = 1024;
+            eggLimits.maxDerivedNodes = 128;
+            const optimizer::EgglogFixpointReport eggReport =
+                engine.runFixpoint(rootClass, eggLimits);
+
+            if (eggReport.emptyClassesDetected > 0) {
+              compiler::Diagnostic diag;
+              diag.code = compiler::DiagnosticCode::InvalidQueryShape;
+              diag.range = compiler::SourceRange{0, doc.text.size()};
+              diag.severity = compiler::DiagnosticSeverity::Warning;
+              diag.ruleId = "egglog.empty_predicate";
+              diag.message =
+                  "Contradictory predicate always evaluates to an empty result set";
+              bundle.diagnostics.push_back(std::move(diag));
+            }
+            if (eggReport.redundantDistinctsEliminated > 0 ||
+                eggReport.redundantGroupByKeysDetected > 0) {
+              compiler::Diagnostic diag;
+              diag.code = compiler::DiagnosticCode::InvalidQueryShape;
+              diag.range = compiler::SourceRange{0, doc.text.size()};
+              diag.severity = compiler::DiagnosticSeverity::Hint;
+              diag.ruleId = "egglog.redundant_distinct_or_groupby";
+              diag.message =
+                  "Redundant DISTINCT or GROUP BY key detected via functional dependencies";
+              bundle.diagnostics.push_back(std::move(diag));
+            }
+          }
+        }
+      } catch (...) {
+        // Egglog lattice diagnostics must never abort diagnostics.
+      }
+    }
+
+    try {
+      const auto dagRes = optimizer::extractDagWithCtesForSql(
+          compiler::DialectProfile{doc.dialect, options_.language.extension},
+          doc.text,
+          &effectiveCatalog_);
+      if (!dagRes.rewrittenWithCteSql.empty() &&
+          dagRes.rewrittenWithCteSql != doc.text &&
+          dagRes.savingRatio >= 0.10) {
+        compiler::Diagnostic diag;
+        diag.code = compiler::DiagnosticCode::InvalidQueryShape;
+        diag.range = compiler::SourceRange{0, doc.text.size()};
+        diag.severity = compiler::DiagnosticSeverity::Hint;
+        diag.ruleId = "egglog.extract_shared_cte";
+        diag.message = "Extract duplicated subquery into a shared CTE";
+
+        compiler::QuickFix qf;
+        qf.id = "egglog.extract_shared_cte";
+        qf.title = "Extract shared subquery into CTE";
+        qf.isPreferred = false;
+        qf.edits.push_back(compiler::TextEdit{
+            compiler::SourceRange{0, doc.text.size()},
+            dagRes.rewrittenWithCteSql});
+        diag.quickFixes.push_back(qf);
+        appendUniqueQuickFix(bundle.quickFixes, seenFixes, std::move(qf));
+        bundle.diagnostics.push_back(std::move(diag));
+      }
+    } catch (...) {
+      // DAG CTE extraction must never abort diagnostics.
     }
   }
 

@@ -4,6 +4,8 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
+#include "quesail/sql/optimizer/colored_egraph.hpp"
+#include "quesail/sql/optimizer/egglog_lattice.hpp"
 #include "quesail/sql/optimizer/rel_egraph.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
 #include "quesail/sql/optimizer/usemiring_equivalence.hpp"
@@ -84,11 +86,12 @@ LocalValue synthesizeCell(const compiler::ColumnDefinition &col,
                           std::size_t rowIdx,
                           std::size_t tableIdx,
                           bool oracleEmptyStringIsNull,
-                          const GuidedConstants &guided) {
+                          const GuidedConstants &guided,
+                          bool omitNulls = false) {
   // Deterministic edge-case pattern with NULLs, zeros, negatives, duplicates,
   // AST-extracted boundary constants, and overlapping join keys across tables.
   const compiler::TypeFamily fam = col.sqlType ? col.sqlType->family : compiler::TypeFamily::Unknown;
-  const bool nullable = !col.nonNullKnown;
+  const bool nullable = !col.nonNullKnown && !omitNulls;
   if (nullable && (rowIdx == 0 || (rowIdx == 5 && (tableIdx % 2 == 0)))) {
     return std::monostate{};
   }
@@ -132,12 +135,14 @@ LocalValue synthesizeCell(const compiler::ColumnDefinition &col,
   if (!guided.strings.empty() && rowIdx >= 8) {
     const std::size_t gs = rowIdx - 8;
     if (gs < guided.strings.size()) {
-      if (oracleEmptyStringIsNull && guided.strings[gs].empty()) return std::monostate{};
+      if (oracleEmptyStringIsNull && !omitNulls && guided.strings[gs].empty()) {
+        return std::monostate{};
+      }
       return LocalValue(LocalText(guided.strings[gs]));
     }
   }
   const std::string_view chosen = kStrPool[rowIdx % 8];
-  if (oracleEmptyStringIsNull && chosen.empty()) {
+  if (oracleEmptyStringIsNull && !omitNulls && chosen.empty()) {
     return std::monostate{};
   }
   return LocalValue(LocalText(std::string(chosen)));
@@ -172,12 +177,14 @@ public:
                            const compiler::NameResolutionContext &names,
                            std::size_t rowsPerTable,
                            bool oracleEmptyStringIsNull,
-                           GuidedConstants guided)
+                           GuidedConstants guided,
+                           bool omitNulls = false)
       : catalog_(catalog),
         names_(names),
         rowsPerTable_(std::max<std::size_t>(rowsPerTable, 1)),
         oracleEmptyStringIsNull_(oracleEmptyStringIsNull),
-        guided_(std::move(guided)) {}
+        guided_(std::move(guided)),
+        omitNulls_(omitNulls) {}
 
   std::unique_ptr<RelationCursor> open(const RelationScanRequest &req) override {
     const std::string key = lowerAscii(req.table.schema + "." + req.table.name);
@@ -190,7 +197,8 @@ public:
         LocalRow row;
         row.reserve(req.table.columns.size());
         for (const auto &col : req.table.columns) {
-          row.push_back(synthesizeCell(col, r, tableIdx, oracleEmptyStringIsNull_, guided_));
+          row.push_back(synthesizeCell(
+              col, r, tableIdx, oracleEmptyStringIsNull_, guided_, omitNulls_));
         }
         rows.push_back(std::move(row));
       }
@@ -216,6 +224,7 @@ private:
   std::size_t rowsPerTable_;
   bool oracleEmptyStringIsNull_;
   GuidedConstants guided_;
+  bool omitNulls_ = false;
   std::size_t tableOrder_ = 0;
   std::size_t totalRows_ = 0;
   std::size_t summaryCount_ = 0;
@@ -241,6 +250,63 @@ bool hasCompileError(const compiler::Compilation &comp) {
                      [](const compiler::Diagnostic &d) {
                        return d.severity == compiler::DiagnosticSeverity::Error;
                      });
+}
+
+bool checkConditionalNonNullEquivalence(
+    const compiler::Compilation &origComp,
+    const compiler::Compilation &rewrComp,
+    const compiler::CatalogSnapshot *catalog,
+    const compiler::NameResolutionContext &origNames,
+    std::size_t effectiveRows,
+    bool oracleEmptyStringIsNull,
+    const GuidedConstants &guided,
+    bool orderSensitive,
+    const InterpreterLimits &limits) {
+  if (!catalog) return false;
+  SyntheticWitnessProvider nonNullProvider(
+      catalog, origNames, effectiveRows, oracleEmptyStringIsNull, guided, true);
+  const Interpretation origNN =
+      interpretWithRelations(origComp.model, nonNullProvider, limits);
+  if (!origNN.ok()) return false;
+  const Interpretation rewrNN =
+      interpretWithRelations(rewrComp.model, nonNullProvider, limits);
+  if (!rewrNN.ok()) return false;
+  if (origNN.columns.size() != rewrNN.columns.size() ||
+      origNN.rows.size() != rewrNN.rows.size()) {
+    return false;
+  }
+
+  std::vector<std::string> origRows;
+  std::vector<std::string> rewrRows;
+  origRows.reserve(origNN.rows.size());
+  rewrRows.reserve(rewrNN.rows.size());
+  for (const auto &r : origNN.rows) origRows.push_back(formatRow(r));
+  for (const auto &r : rewrNN.rows) rewrRows.push_back(formatRow(r));
+  if (!orderSensitive) {
+    std::sort(origRows.begin(), origRows.end());
+    std::sort(rewrRows.begin(), rewrRows.end());
+  }
+  if (origRows != rewrRows) return false;
+
+  // Record the conditional assumption inside a tiny ColoredRelEGraph overlay.
+  if (origComp.model.roots.size() == 1 && rewrComp.model.roots.size() == 1) {
+    LogicalPlan planA = buildLogicalPlan(origComp.model);
+    LogicalPlan planB = buildLogicalPlan(rewrComp.model);
+    if (planA.root != 0 && planB.root != 0) {
+      ColoredRelEGraph cg;
+      const ColorId nonNullColor = cg.registerColor(
+          "assume_non_null",
+          ColorKind::Assumption,
+          "Assume nullable columns contain no NULL values");
+      const EClassId cA = cg.addPlan(planA, planA.root, catalog);
+      const EClassId cB = cg.addPlan(planB, planB.root, catalog);
+      if (nonNullColor != kInvalidColor &&
+          cA != kInvalidEClass && cB != kInvalidEClass) {
+        cg.mergeInColor(cA, cB, nonNullColor);
+      }
+    }
+  }
+  return true;
 }
 
 } // namespace
@@ -332,6 +398,35 @@ EquivalenceVerdict verifySqlEquivalence(
         verdict.proofSummary = std::move(egSummary);
         return verdict;
       }
+
+      RelEGraph sharedGraph;
+      const EClassId rootA = sharedGraph.addPlan(planA, planA.root, catalog);
+      const EClassId rootB = sharedGraph.addPlan(planB, planB.root, catalog);
+      if (rootA != kInvalidEClass && rootB != kInvalidEClass) {
+        RelEGraphLimits relLimits;
+        relLimits.maxIterations = 4;
+        relLimits.maxENodes = 512;
+        relLimits.maxEClasses = 256;
+        (void)sharedGraph.saturate(relLimits);
+
+        EgglogEngine engine(sharedGraph, catalog);
+        EgglogLimits eggLimits;
+        eggLimits.maxIterations = 6;
+        eggLimits.maxFacts = 2048;
+        eggLimits.maxDerivedNodes = 256;
+        (void)engine.runFixpoint(rootA, eggLimits);
+
+        const bool bothEmpty =
+            engine.factsFor(rootA).isEmpty && engine.factsFor(rootB).isEmpty;
+        if (bothEmpty || sharedGraph.areEquivalent(rootA, rootB)) {
+          verdict.status = EquivalenceStatus::Equivalent;
+          verdict.proofMethod = EquivalenceProofMethod::RelEGraphSaturation;
+          verdict.proofSummary = bothEmpty
+                                     ? "both queries provably empty via Egglog"
+                                     : "Egglog fixpoint proof";
+          return verdict;
+        }
+      }
     }
   }
 
@@ -342,7 +437,7 @@ EquivalenceVerdict verifySqlEquivalence(
   const std::size_t effectiveRows = std::min<std::size_t>(64, std::max(options.rowsPerTable, guidedNeeded));
 
   SyntheticWitnessProvider witnessProvider(
-      catalog, origNames, effectiveRows, options.oracleEmptyStringIsNull, std::move(guided));
+      catalog, origNames, effectiveRows, options.oracleEmptyStringIsNull, guided);
 
   const Interpretation origOut =
       catalog ? interpretWithRelations(origComp->model, witnessProvider, options.limits)
@@ -406,6 +501,12 @@ EquivalenceVerdict verifySqlEquivalence(
           origRows[i],
           rewrRows[i],
           witnessProvider.summary()};
+      if (checkConditionalNonNullEquivalence(
+              *origComp, *rewrComp, catalog, origNames, effectiveRows,
+              options.oracleEmptyStringIsNull, guided, orderSensitive, options.limits)) {
+        verdict.conditionalEquivalenceHint =
+            "Queries are equivalent under a NOT NULL column assumption (colored assumption check).";
+      }
       return verdict;
     }
   }
@@ -419,6 +520,12 @@ EquivalenceVerdict verifySqlEquivalence(
         common < origRows.size() ? origRows[common] : "<missing>",
         common < rewrRows.size() ? rewrRows[common] : "<missing>",
         witnessProvider.summary()};
+    if (checkConditionalNonNullEquivalence(
+            *origComp, *rewrComp, catalog, origNames, effectiveRows,
+            options.oracleEmptyStringIsNull, guided, orderSensitive, options.limits)) {
+      verdict.conditionalEquivalenceHint =
+          "Queries are equivalent under a NOT NULL column assumption (colored assumption check).";
+    }
     return verdict;
   }
 

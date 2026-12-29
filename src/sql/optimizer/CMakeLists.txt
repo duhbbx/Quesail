@@ -94,6 +94,9 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     equivalence_verifier.cpp
     conversion_verifier.cpp
     rel_egraph.cpp
+    egglog_lattice.cpp
+    dag_extractor.cpp
+    colored_egraph.cpp
     usemiring_equivalence.cpp
     virtual_index_advisor.cpp
 )
@@ -340,4 +343,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-smart-advisor-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-smart-advisor COMMAND quesail-sql-smart-advisor-tests)
  set_tests_properties(quesail-sql-smart-advisor PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-egglog-colored-dag-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/egglog_colored_dag_test.cpp")
+ target_link_libraries(quesail-sql-egglog-colored-dag-tests PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-egglog-colored-dag-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-egglog-colored-dag COMMAND quesail-sql-egglog-colored-dag-tests)
+ set_tests_properties(quesail-sql-egglog-colored-dag PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

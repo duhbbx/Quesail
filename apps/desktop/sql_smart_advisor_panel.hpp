@@ -53,6 +53,7 @@ private:
 
   // Summary header
   QLabel *summaryLabel_ = nullptr;
+  QLabel *egglogSummaryLabel_ = nullptr;
 
   // Section 1: Equivalent rewrites
   QLabel *rewritesHeader_ = nullptr;

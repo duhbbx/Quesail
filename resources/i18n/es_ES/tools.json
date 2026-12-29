@@ -385,6 +385,7 @@
     "EXPLAIN 基数校准反馈": "Calibración de cardinalidad EXPLAIN",
     "EXPLAIN 执行计划分析": "Análisis del plan de ejecución EXPLAIN",
     "EXPORT DATABASE 目标目录": "Directorio de destino de EXPORT DATABASE",
+    "Egglog 引擎：推导 %1 条事实 · 空集 %2 · 冗余去重/分组 %3 · DAG CTE 预计节省 %4%": "Motor Egglog: %1 hechos deducidos · %2 vacíos · %3 DISTINCT/GROUP BY redundantes · ahorro est. CTE DAG %4%",
     "Elasticsearch 2026 测试": "Prueba Elasticsearch 2026",
     "Elasticsearch · 索引 Bulk 生成": "Elasticsearch · Generación Bulk de índices",
     "Etcd 快照 Diff 与集群运维": "Diff de instantáneas Etcd y operaciones de clúster",

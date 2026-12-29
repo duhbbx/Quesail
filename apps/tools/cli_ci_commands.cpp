@@ -8,7 +8,10 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_kind.hpp"
+#include "quesail/sql/optimizer/dag_extractor.hpp"
+#include "quesail/sql/optimizer/egglog_lattice.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/rex_lowering.hpp"
 #include "quesail/version.hpp"
 
 #include <QCommandLineParser>
@@ -301,6 +304,7 @@ int runLintCommand(const QStringList &rawArgs, QByteArray *out, QByteArray *err)
     parser.addOption({QStringLiteral("path"), QStringLiteral("SQL file or directory path."), QStringLiteral("path")});
     parser.addOption({QStringLiteral("format"), QStringLiteral("Output format: text, json, or sarif."), QStringLiteral("format"), QStringLiteral("text")});
     parser.addOption({QStringLiteral("fail-on"), QStringLiteral("Gate level: error, warning, or none."), QStringLiteral("level"), QStringLiteral("error")});
+    parser.addOption({QStringLiteral("no-egglog"), QStringLiteral("Disable Egglog lattice and DAG CTE lint checks.")});
     parser.addPositionalArgument(QStringLiteral("command"), QStringLiteral("lint"));
 
     if (!parser.parse(rawArgs))
@@ -319,6 +323,8 @@ int runLintCommand(const QStringList &rawArgs, QByteArray *out, QByteArray *err)
     const QString failOn = parser.value(QStringLiteral("fail-on")).trimmed().toLower();
     if (failOn != QLatin1String("error") && failOn != QLatin1String("warning") && failOn != QLatin1String("none"))
         return emitError(QStringLiteral("INVALID_FAIL_ON"), QStringLiteral("Choose error, warning, or none for --fail-on."), err);
+
+    const bool noEgglog = parser.isSet(QStringLiteral("no-egglog"));
 
     QString targetPath = parser.value(QStringLiteral("path")).trimmed();
     if (targetPath.isEmpty())
@@ -403,6 +409,74 @@ int runLintCommand(const QStringList &rawArgs, QByteArray *out, QByteArray *err)
         const auto lintDiags = opt::lintSql(dialect, src, *compilation);
         for (size_t di = 0; di < lintDiags.size(); ++di)
             recordDiag(lintDiags[di], QStringLiteral("sql-lint"));
+
+        if (!noEgglog && compilation && compilation->ok()) {
+            try {
+                opt::LogicalPlan plan = opt::buildLogicalPlan(compilation->model);
+                if (plan.root != 0) {
+                    opt::lowerAllRelExpressionsToRex(plan, 8192, false, true);
+                    opt::RelEGraph egraph;
+                    const opt::EClassId rootClass = egraph.addPlan(plan, plan.root, nullptr);
+                    if (rootClass != opt::kInvalidEClass) {
+                        opt::EgglogEngine engine(egraph, nullptr);
+                        opt::EgglogLimits eggLimits;
+                        eggLimits.maxIterations = 4;
+                        eggLimits.maxFacts = 1024;
+                        eggLimits.maxDerivedNodes = 128;
+                        const opt::EgglogFixpointReport eggReport = engine.runFixpoint(rootClass, eggLimits);
+                        if (eggReport.emptyClassesDetected > 0) {
+                            recordDiag(
+                                sc::Diagnostic{
+                                    sc::DiagnosticCode::InvalidQueryShape,
+                                    {0, 0},
+                                    "Egglog lattice analysis detected a contradictory/empty predicate; query always returns zero rows.",
+                                    {},
+                                    {},
+                                    sc::DiagnosticSeverity::Warning,
+                                    "egglog.empty_predicate"},
+                                QStringLiteral("egglog.empty_predicate"));
+                        }
+                        if (eggReport.redundantDistinctsEliminated > 0 ||
+                            eggReport.redundantGroupByKeysDetected > 0) {
+                            recordDiag(
+                                sc::Diagnostic{
+                                    sc::DiagnosticCode::InvalidQueryShape,
+                                    {0, 0},
+                                    "Egglog functional-dependency analysis detected redundant DISTINCT or GROUP BY keys.",
+                                    {},
+                                    {},
+                                    sc::DiagnosticSeverity::Hint,
+                                    "egglog.redundant_distinct_or_groupby"},
+                                QStringLiteral("egglog.redundant_distinct_or_groupby"));
+                        }
+                    }
+                }
+            } catch (...) {
+                // Keep lint resilient on unexpected query shapes.
+            }
+
+            try {
+                const opt::DagExtractionResult dagRes =
+                    opt::extractDagWithCtesForSql(
+                        sc::DialectProfile{dialect, sc::SqlExtension::None}, src, nullptr);
+                if (!dagRes.rewrittenWithCteSql.empty() &&
+                    dagRes.rewrittenWithCteSql != src &&
+                    dagRes.savingRatio >= 0.10) {
+                    recordDiag(
+                        sc::Diagnostic{
+                            sc::DiagnosticCode::InvalidQueryShape,
+                            {0, 0},
+                            "Duplicate subquery detected; consider extracting a shared CTE (WITH) to avoid redundant computation.",
+                            {},
+                            {},
+                            sc::DiagnosticSeverity::Hint,
+                            "egglog.extract_shared_cte"},
+                        QStringLiteral("egglog.extract_shared_cte"));
+                }
+            } catch (...) {
+                // Keep lint resilient on unexpected query shapes.
+            }
+        }
     }
 
     const bool failedGate = (failOn == QLatin1String("error") && errorCount > 0) ||

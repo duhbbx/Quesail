@@ -101,6 +101,18 @@ public:
 
   const RelClassData &classData(EClassId id) const;
   const RexArena &rexArena() const noexcept { return rex_; }
+  RexArena &mutableRexArena() noexcept { return rex_; }
+  std::size_t rawClassCount() const noexcept { return classes_.size(); }
+  const std::vector<RelENode> &classNodes(EClassId id) const {
+    return classes_[find(id)].nodes;
+  }
+  double evaluateNodeCost(const RelENode &n,
+                          const RelDialectCostModel &model) const {
+    return nodeCost(n, model);
+  }
+  bool canExtractNode(const RelENode &n) const {
+    return nodeSupportsExtraction(n);
+  }
   std::size_t eClassCount() const;
   std::size_t eNodeCount() const noexcept { return memo_.size(); }
 

@@ -1,4 +1,6 @@
 #include "optimizer_internal.hpp"
+#include "quesail/sql/optimizer/egglog_lattice.hpp"
+#include "quesail/sql/optimizer/rel_egraph.hpp"
 #include <algorithm>
 #include <map>
 namespace quesail::sql::optimizer {
@@ -274,6 +276,41 @@ void inspectAdvice(PlannerContext &c) {
       add(AdviceKind::IndexCandidate, keys.origin,
           "可核对的索引候选：" + object + " (" + fields + ")",
           detail);
+    }
+  }
+  if (r.logical.root != 0 && r.logical.root < r.logical.nodes.size()) {
+    try {
+      c.stop();
+      RelEGraph eg;
+      const EClassId rootClass = eg.addPlan(r.logical, r.logical.root, nullptr);
+      if (rootClass != kInvalidEClass) {
+        EgglogEngine engine(eg, nullptr);
+        EgglogLimits eggLimits;
+        eggLimits.maxIterations = 4;
+        eggLimits.maxFacts = 1024;
+        eggLimits.maxDerivedNodes = 128;
+        const EgglogFixpointReport eggReport =
+            engine.runFixpoint(rootClass, eggLimits);
+        const SourceRange rootOrigin = r.logical.nodes[r.logical.root].origin;
+        if (eggReport.emptyClassesDetected > 0) {
+          add(AdviceKind::ConstantPredicate, rootOrigin,
+              "Egglog 检测到恒假/矛盾谓词（空结果集）",
+              "值域区间与等价闭包分析推导出查询包含恒假/矛盾条件，必然返回空"
+              "集。这是本地逻辑模型的候选；没有执行或改写原 SQL。请确认这是否"
+              "符合预期。");
+        }
+        if (eggReport.redundantDistinctsEliminated > 0 ||
+            eggReport.redundantGroupByKeysDetected > 0) {
+          add(AdviceKind::ConstantPredicate, rootOrigin,
+              "Egglog 检测到可消除的冗余 DISTINCT 或 GROUP BY 列",
+              "函数依赖与唯一性闭包表明结果已唯一或包含冗余分组键，移除可降低"
+              "排序/哈希开销。这是本地逻辑模型的候选；没有执行或改写原 SQL。");
+        }
+      }
+    } catch (const PlannerStopped &) {
+      throw;
+    } catch (...) {
+      // Egglog advice pass is best-effort and must never abort optimization.
     }
   }
 }

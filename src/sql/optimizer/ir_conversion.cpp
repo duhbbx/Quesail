@@ -1,10 +1,14 @@
 #include "quesail/sql/optimizer/ir_conversion.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
+#include "quesail/sql/compiler/dialect_kind.hpp"
+#include "quesail/sql/optimizer/colored_egraph.hpp"
+#include "quesail/sql/optimizer/egglog_lattice.hpp"
 #include "quesail/sql/optimizer/ir_rel_to_sql.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
 #include "quesail/sql/optimizer/rel_egraph.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
+#include <cmath>
 #include <string>
 
 namespace quesail::sql::optimizer {
@@ -109,16 +113,34 @@ IrQueryConversionResult convertQueryViaIr(compiler::DialectProfile source,
   if (options.enableRelEGraphExtraction) {
     const RelId egraphSourceRoot =
         optRes.heuristicRoot ? optRes.heuristicRoot : optRes.logical.root;
-    RelEGraph eg;
+    ColoredRelEGraph cg;
+    const ColorId tgtColor = cg.registerColor(
+        std::string(compiler::dialectProfileName(target)),
+        ColorKind::TargetDialect,
+        "target_dialect",
+        target);
     const EClassId rootClass =
-        eg.addPlan(optRes.logical, egraphSourceRoot, options.conversion.catalog);
-    if (rootClass != kInvalidEClass) {
-      eg.saturate();
-      const LogicalPlan extracted =
-          eg.extractBestPlan(rootClass, optRes.logical, target);
-      if (extracted.root != 0) {
+        cg.addPlan(optRes.logical, egraphSourceRoot, options.conversion.catalog);
+    if (tgtColor != kInvalidColor && rootClass != kInvalidEClass) {
+      EgglogEngine engine(cg.baseEGraph(), options.conversion.catalog);
+      EgglogLimits eggLimits;
+      eggLimits.maxIterations = 4;
+      eggLimits.maxFacts = 1024;
+      eggLimits.maxDerivedNodes = 128;
+      (void)engine.runFixpoint(rootClass, eggLimits);
+
+      RelEGraphLimits relLimits;
+      relLimits.maxIterations = 6;
+      relLimits.maxENodes = 1024;
+      relLimits.maxEClasses = 512;
+      (void)cg.saturateBaseAndColors(relLimits);
+
+      const auto outcome =
+          cg.extractBestForColor(rootClass, optRes.logical, tgtColor, target);
+      if (outcome.selectedNodes > 0 && outcome.plan.root != 0 &&
+          std::isfinite(outcome.bestCost)) {
         compiler::GeneratedSql egRendered =
-            optimizer::generatePlanSql(extracted, extracted.root, target, genOpts);
+            optimizer::generatePlanSql(outcome.plan, outcome.plan.root, target, genOpts);
         if (egRendered.ok() && !egRendered.sql.empty()) {
           rendered = std::move(egRendered);
           out.usedRelEGraph = true;

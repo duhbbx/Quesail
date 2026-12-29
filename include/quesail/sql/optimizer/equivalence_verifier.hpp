@@ -50,6 +50,7 @@ struct EquivalenceVerdict {
   EquivalenceStatus status = EquivalenceStatus::Unsupported;
   EquivalenceProofMethod proofMethod = EquivalenceProofMethod::None;
   std::string proofSummary;
+  std::string conditionalEquivalenceHint;
   std::size_t witnessRowCount = 0;
   std::size_t originalRowCount = 0;
   std::size_t rewrittenRowCount = 0;

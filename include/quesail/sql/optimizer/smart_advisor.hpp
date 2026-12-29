@@ -5,6 +5,8 @@
 #include "quesail/sql/compiler/catalog.hpp"
 #include "quesail/sql/compiler/language_options.hpp"
 #include "quesail/sql/compiler/source.hpp"
+#include "quesail/sql/optimizer/dag_extractor.hpp"
+#include "quesail/sql/optimizer/egglog_lattice.hpp"
 #include "quesail/sql/optimizer/equivalence_verifier.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
@@ -38,6 +40,7 @@ struct SmartAdvisorRequest {
   bool verifyEquivalence = true;
   bool includeCrossDialectPack = false;
   std::optional<compiler::Dialect> targetDialect;
+  bool enableEgglogAdvisor = true;
   double misestimateThresholdRatio = 10.0;
 };
 
@@ -50,7 +53,7 @@ struct SmartRewriteItem {
   std::string id;
   std::string title;
   std::string rationale;
-  std::string source; // "cst-anti-pattern" | "rewrite-dsl"
+  std::string source; // "cst-anti-pattern" | "rewrite-dsl" | "egglog-lattice" | "egglog-cte"
   compiler::SourceRange range{};
   std::string originalSql;
   std::string rewrittenSql;
@@ -69,6 +72,8 @@ struct SmartAdvisorReport {
   std::vector<CardinalityMisestimate> misestimates;
   bool statsCalibrated = false;
   std::optional<ExplainFeedback> explainFeedback;
+  std::optional<EgglogFixpointReport> egglogReport;
+  std::optional<DagExtractionResult> dagCteResult;
   std::vector<compiler::Diagnostic> diagnostics;
 };
 

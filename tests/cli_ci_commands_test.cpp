@@ -175,6 +175,102 @@ private slots:
         QVERIFY(obj.contains(QStringLiteral("compatibilityScore")));
         QVERIFY(obj.contains(QStringLiteral("convertedSql")));
     }
+
+    void lintEgglogEmptyPredicateAndOptOut() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString sqlPath = dir.filePath(QStringLiteral("empty_pred.sql"));
+        {
+            QFile f(sqlPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            // Derived table exposes column metadata without requiring an external catalog.
+            f.write("SELECT x.id FROM (SELECT id, age FROM users) x WHERE x.age > 100 AND x.age < 10;\n");
+        }
+
+        QByteArray out, err;
+        int rc = quesail::cli::runCiCommand(
+            QStringLiteral("lint"),
+            QStringList{QStringLiteral("quesail-cli"), QStringLiteral("lint"),
+                        QStringLiteral("--dialect"), QStringLiteral("postgresql"),
+                        QStringLiteral("--file"), sqlPath,
+                        QStringLiteral("--format"), QStringLiteral("json"),
+                        QStringLiteral("--fail-on"), QStringLiteral("warning")},
+            &out, &err);
+        QCOMPARE(rc, 2);
+        const QJsonObject obj = QJsonDocument::fromJson(out).object();
+        const QJsonArray findings = obj.value(QStringLiteral("findings")).toArray();
+        bool foundEmptyPred = false;
+        for (int i = 0; i < int(findings.size()); ++i) {
+            if (findings.at(i).toObject().value(QStringLiteral("ruleId")).toString() ==
+                QStringLiteral("egglog.empty_predicate")) {
+                foundEmptyPred = true;
+            }
+        }
+        QVERIFY(foundEmptyPred);
+
+        out.clear();
+        err.clear();
+        rc = quesail::cli::runCiCommand(
+            QStringLiteral("lint"),
+            QStringList{QStringLiteral("quesail-cli"), QStringLiteral("lint"),
+                        QStringLiteral("--dialect"), QStringLiteral("postgresql"),
+                        QStringLiteral("--file"), sqlPath,
+                        QStringLiteral("--format"), QStringLiteral("json"),
+                        QStringLiteral("--fail-on"), QStringLiteral("warning"),
+                        QStringLiteral("--no-egglog")},
+            &out, &err);
+        // lint.constant_filter still reports the contradiction as a warning,
+        // while egglog.empty_predicate must be suppressed by --no-egglog.
+        QCOMPARE(rc, 2);
+        const QJsonObject noEggObj = QJsonDocument::fromJson(out).object();
+        const QJsonArray noEggFindings = noEggObj.value(QStringLiteral("findings")).toArray();
+        bool foundWithFlagOff = false;
+        for (int i = 0; i < int(noEggFindings.size()); ++i) {
+            if (noEggFindings.at(i).toObject().value(QStringLiteral("ruleId")).toString() ==
+                QStringLiteral("egglog.empty_predicate")) {
+                foundWithFlagOff = true;
+            }
+        }
+        QVERIFY(!foundWithFlagOff);
+    }
+
+    void lintEgglogExtractSharedCteSarif() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString sqlPath = dir.filePath(QStringLiteral("dup_cte.sql"));
+        {
+            QFile f(sqlPath);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(
+                "SELECT a.id, b.id FROM "
+                "(SELECT id, total FROM orders WHERE status = 'paid') a "
+                "JOIN "
+                "(SELECT id, total FROM orders WHERE status = 'paid') b "
+                "ON a.id = b.id;\n");
+        }
+
+        QByteArray out, err;
+        const int rc = quesail::cli::runCiCommand(
+            QStringLiteral("lint"),
+            QStringList{QStringLiteral("quesail-cli"), QStringLiteral("lint"),
+                        QStringLiteral("--dialect"), QStringLiteral("sqlite"),
+                        QStringLiteral("--file"), sqlPath,
+                        QStringLiteral("--format"), QStringLiteral("sarif")},
+            &out, &err);
+        QCOMPARE(rc, 0);
+        const QJsonObject sarif = QJsonDocument::fromJson(out).object();
+        const QJsonArray runs = sarif.value(QStringLiteral("runs")).toArray();
+        QCOMPARE(int(runs.size()), 1);
+        const QJsonArray results = runs.at(0).toObject().value(QStringLiteral("results")).toArray();
+        bool foundCteRule = false;
+        for (int i = 0; i < int(results.size()); ++i) {
+            if (results.at(i).toObject().value(QStringLiteral("ruleId")).toString() ==
+                QStringLiteral("egglog.extract_shared_cte")) {
+                foundCteRule = true;
+            }
+        }
+        QVERIFY(foundCteRule);
+    }
 };
 
 QTEST_MAIN(CliCiCommandsTest)

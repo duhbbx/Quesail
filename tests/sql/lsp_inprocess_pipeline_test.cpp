@@ -50,7 +50,11 @@ compiler::MemoryCatalog makeSampleCatalog() {
   tsType.family = compiler::TypeFamily::Timestamp;
   createdCol.sqlType = std::make_shared<compiler::SqlType>(tsType);
 
-  users.columns = {idCol, emailCol, activeCol, createdCol};
+  compiler::ColumnDefinition ageCol;
+  ageCol.name = "age";
+  ageCol.type = compiler::ValueType::Integer;
+
+  users.columns = {idCol, emailCol, activeCol, createdCol, ageCol};
   cat.tables.push_back(std::move(users));
   return cat;
 }
@@ -240,6 +244,50 @@ void testDiagnosticsAndAdvisorQuickFixes() {
   REQUIRE_TRUE(hasSelectStarFix);
 }
 
+void testDiagnosticsEgglogAndAutoCteQuickFix() {
+  auto server = makeServer();
+
+  // Contradictory WHERE predicate should emit egglog.empty_predicate warning.
+  const std::string emptyUri = "mem://tab-egglog-empty.sql";
+  const std::string emptySql = "SELECT id FROM users WHERE age > 100 AND age < 10";
+  server.openOrUpdateDocument(emptyUri, compiler::Dialect::PostgreSQL, 1, emptySql);
+
+  const auto emptyBundle = server.diagnosticsAndFixes(emptyUri, true);
+  const bool hasEmptyDiag = std::any_of(
+      emptyBundle.diagnostics.begin(), emptyBundle.diagnostics.end(),
+      [](const compiler::Diagnostic &d) {
+        return d.ruleId == "egglog.empty_predicate" &&
+               d.severity == compiler::DiagnosticSeverity::Warning;
+      });
+  REQUIRE_TRUE(hasEmptyDiag);
+
+  // Duplicated derived-table subquery should emit egglog.extract_shared_cte QuickFix.
+  const std::string cteUri = "mem://tab-egglog-cte.sql";
+  const std::string cteSql =
+      "SELECT t1.id, t2.age "
+      "FROM (SELECT id, age FROM users WHERE age > 18) t1 "
+      "INNER JOIN (SELECT id, age FROM users WHERE age > 18) t2 ON t1.id = t2.id";
+  server.openOrUpdateDocument(cteUri, compiler::Dialect::PostgreSQL, 1, cteSql);
+
+  const auto cteBundle = server.diagnosticsAndFixes(cteUri, true);
+  const bool hasCteDiag = std::any_of(
+      cteBundle.diagnostics.begin(), cteBundle.diagnostics.end(),
+      [](const compiler::Diagnostic &d) {
+        return d.ruleId == "egglog.extract_shared_cte" &&
+               d.severity == compiler::DiagnosticSeverity::Hint;
+      });
+  const bool hasCteFix = std::any_of(
+      cteBundle.quickFixes.begin(), cteBundle.quickFixes.end(),
+      [&](const compiler::QuickFix &qf) {
+        if (qf.id != "egglog.extract_shared_cte" || qf.edits.empty()) return false;
+        const auto &ed = qf.edits.front();
+        return ed.range.begin == 0 && ed.range.end == cteSql.size() &&
+               ed.replacement.find("WITH ") != std::string::npos;
+      });
+  REQUIRE_TRUE(hasCteDiag);
+  REQUIRE_TRUE(hasCteFix);
+}
+
 void testFormatDocumentFullAndRange() {
   auto server = makeServer();
   const std::string uri = "mem://tab-format.sql";
@@ -268,6 +316,7 @@ int main() {
   testCompleteAtAndBuiltinContributors();
   testHoverAndDefinitionLocalAndWorkspace();
   testDiagnosticsAndAdvisorQuickFixes();
+  testDiagnosticsEgglogAndAutoCteQuickFix();
   testFormatDocumentFullAndRange();
   std::cout << "lsp_inprocess_pipeline_test: ALL PASSED\n";
   return 0;
