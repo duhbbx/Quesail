@@ -13,6 +13,7 @@
 #include <QScopeGuard>
 #include <QSet>
 #include "editor_completion.hpp"
+#include "editor_lsp_completion_bridge.hpp"
 #include "nosql_editor_completion.hpp"
 #include "editor_offsets.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
@@ -37,61 +38,6 @@ QThreadPool &pool() {
   Q_UNUSED(init);
   return p;
 }
-// Offer a second, explicit choice next to the best matching Oracle tables.
-// Copy the original projection (including whitespace and quoted identifiers),
-// never text normalized for parameter analysis. The ordinary completion edit
-// block applies the linked changes together and guards the document revision.
-void addProjectionAliasChoices(const sc::CompletionResult &completed, const QByteArray &bytes,
-                               const QString &text, int cursor, int limit, EditorCompletionResult &result) {
-  const auto &sites = completed.projectionAliasSites;
-  const auto range = completed.replacement;
-  if (sites.empty() || completed.suppressed || !completed.diagnostics.empty() ||
-      range.begin >= range.end || range.end > std::size_t(bytes.size()) ||
-      sites.front().begin >= range.begin || range.end - sites.front().begin > 1024) return;
-  const std::string_view sql(bytes.constData(), std::size_t(bytes.size()));
-  const int begin = cursor - quesail::ui::editorLength(sql.substr(sites.front().begin, range.end - sites.front().begin));
-  const int tableStart = cursor - quesail::ui::editorLength(sql.substr(range.begin, range.end - range.begin));
-  if (begin < 0 || begin >= tableStart || cursor > text.size()) return;
-  QVector<QPair<int, int>> positions;
-  auto offset = sites.front().begin;
-  int position = 0;
-  for (const auto &site : sites) {
-    if (site.begin < offset || site.begin >= site.end || site.end > range.begin) return;
-    position += quesail::ui::editorLength(sql.substr(offset, site.begin - offset));
-    const int length = quesail::ui::editorLength(sql.substr(site.begin, site.end - site.begin));
-    if (!length || position + length > tableStart - begin) return;
-    positions.push_back(qMakePair(position, length));
-    offset = site.end;
-    position += length;
-  }
-  const auto placeholder = text.mid(begin, positions.first().second);
-
-  int offered = 0;
-  for (int i = 0; i < result.items.size() && i + 1 < limit && offered < 3; ++i) {
-    const auto &table = result.items.at(i);
-    if (table.kind != QLatin1String("table") || table.begin != tableStart || table.end != cursor ||
-        table.selection || table.cursor != table.insertText.size()) continue;
-    auto alias = quesail::suggestFirstLetterTableAlias(table.label);
-    if (alias.isEmpty() || alias.toUtf8().size() > 30) continue;
-    if (quesail::identifierNeedsQuoting(alias.toUpper(), quesail::DatabaseKind::Oracle))
-      alias = quesail::quoteIdentifier(alias, quesail::DatabaseKind::Oracle);
-    QString projection = text.mid(begin, tableStart - begin);
-    for (auto it = positions.crbegin(); it != positions.crend(); ++it)
-      projection.replace(it->first, it->second, alias);
-    EditorCompletionItem choice;
-    choice.label = table.label + ' ' + alias;
-    choice.detail = placeholder + QStringLiteral(".* → ") + alias + QStringLiteral(".*");
-    choice.kind = QStringLiteral("snippet");
-    choice.begin = begin;
-    choice.end = cursor;
-    choice.insertText = projection + table.insertText + ' ' + alias;
-    choice.cursor = int(choice.insertText.size());
-    result.items.insert(++i, std::move(choice));
-    if (result.items.size() > limit) result.items.removeLast();
-    ++offered;
-  }
-}
-
 class CompletionTask final : public QObject, public QRunnable {
   Q_OBJECT
 public:
@@ -115,83 +61,9 @@ public:
   std::string cachedCstSource;
   void run() override;
   void runGuardedInner();
-  void appendCatalogItems(EditorCompletionResult &, const sc::CompletionOptions &, const QStringList &, int begin, int end) const;
 signals:
   void completed(const EditorCompletionResult &);
 };
-
-// A federated snapshot can encode the namespace as either (catalog, schema)
-// or ("catalog.schema", schema). A schema match alone never identifies a catalog.
-void CompletionTask::appendCatalogItems(EditorCompletionResult &result, const sc::CompletionOptions &options,
-                                        const QStringList &qualifiers, int begin, int end) const {
-  const auto &catalog = qualifiers.front();
-  const auto catalogDot = catalog + '.';
-  const bool schemas = qualifiers.size() == 1;
-  const QString quote = quesail::isTrinoFamily(kind) ? "\"" : "`";
-  const bool quoted = begin < end && text.at(begin) == quote.front();
-  auto prefix = text.mid(begin, cursor - begin);
-  if (quoted) {
-    prefix.remove(0, 1);
-    if (cursor == end && prefix.endsWith(quote)) prefix.chop(1);
-    prefix.replace(quote + quote, quote);
-  }
-  QSet<QString> seen;
-  for (const auto &existing : result.items) seen.insert(existing.label.toCaseFolded());
-  QVector<EditorCompletionItem> items;
-  const auto add = [&](const QString &name, const quesail::MetadataObject *object = nullptr) {
-    if (name.isEmpty() || !name.startsWith(prefix, Qt::CaseInsensitive)) return;
-    const auto key = name.toCaseFolded();
-    if (seen.contains(key)) return;
-    seen.insert(key);
-    EditorCompletionItem item;
-    item.label = name;
-    item.insertText = quesail::quoteIdentifier(name, kind, quoted ? quesail::IdentifierQuoting::Always
-                                                                 : quesail::IdentifierQuoting::Minimal);
-    item.kind = object ? object->kind : QStringLiteral("schema");
-    item.detail = object ? qualifiers.join('.') + " · " + object->kind
-                         : quesail::trText(QStringLiteral("%1 数据库")).arg(catalog);
-    if (object) item.comment = object->comments.trimmed();
-    item.begin = begin;
-    item.end = end;
-    item.cursor = item.insertText.size();
-    items.push_back(std::move(item));
-  };
-  const auto schemaInCatalog = [&](const QString &db, const QString &schemaName) {
-    if (db.compare(catalog, Qt::CaseInsensitive) == 0) return schemaName;
-    return db.startsWith(catalogDot, Qt::CaseInsensitive) ? db.mid(catalogDot.size()) : QString{};
-  };
-  const auto done = [&] { return items.size() >= int(options.maxItems) || options.language.shouldStop(); };
-  const auto visit = [&](const quesail::MetadataSnapshotPtr &snap) {
-    if (!snap || snap->invalidated || snap->driver != kind || done()) return;
-    if (schemas) add(schemaInCatalog(snap->database, snap->schema));
-    for (const auto &obj : snap->objects) {
-      if (done()) break;
-      // SHOW CATALOGS entries have no schema. Never borrow the active
-      // schema for those entries or a different database's objects.
-      if (obj.kind == "database") continue;
-      const bool local = obj.database.isEmpty() || obj.database.compare(snap->database, Qt::CaseInsensitive) == 0;
-      const auto ns = schemaInCatalog(local ? snap->database : obj.database,
-                                      local && obj.schema.isEmpty() ? snap->schema : obj.schema);
-      if (ns.isEmpty()) continue;
-      if (schemas) add(ns);
-      else if (ns.compare(qualifiers.back(), Qt::CaseInsensitive) == 0 &&
-               (obj.kind == "table" || obj.kind == "view" || obj.kind == "materializedView"))
-        add(obj.name, &obj);
-    }
-  };
-  visit(metadata);
-  for (const auto &snap : related) {
-    if (done()) break;
-    visit(snap);
-  }
-  if (!items.isEmpty()) {
-    for (auto &item : result.items) {
-      if (items.size() >= int(options.maxItems)) break;
-      items.push_back(std::move(item));
-    }
-    result.items = std::move(items);
-  }
-}
 
 void CompletionTask::run() {
   const auto releaseGuard = qScopeGuard([&] { completionSlots.release(); });
@@ -220,69 +92,7 @@ void CompletionTask::runGuardedInner() {
   if (quesail::isMongoFamily(kind) || quesail::isGraphDatabase(kind)) {
     if (auto noSql = quesail::completeNoSqlQuery(kind, text, cursor, metadata)) { noSql->explicitRequest = result.explicitRequest; emit completed(*noSql); return; } }
   if (quesail::isRedisFamily(kind)) {
-    const auto begin = text.left(cursor).lastIndexOf('\n') + 1;
-    const auto prefix = text.mid(begin, cursor - begin);
-    const auto word = prefix.trimmed();
-    if ((!word.isEmpty() || result.explicitRequest) && !word.startsWith('#') &&
-        !word.contains(' ') && !word.contains('\t') && !prefix.endsWith(' ')) {
-      auto end = cursor;
-      while (end < text.size() && !text.at(end).isSpace()) ++end;
-      if (!word.isEmpty() && recentInputLength >= word.size() && end > cursor &&
-          std::none_of(quesail::redisCommandNames().cbegin(), quesail::redisCommandNames().cend(),
-                       [&, g = text.mid(cursor - int(word.size()), end - (cursor - int(word.size())))](const auto &n) { return n.startsWith(g, Qt::CaseInsensitive); }))
-        end = cursor;
-      for (const auto& name : quesail::redisCommandNames()) {
-        if (!name.startsWith(word, Qt::CaseInsensitive)) continue;
-        EditorCompletionItem item;
-        item.label = name;
-        item.insertText = name + ' ';
-        item.begin = word.isEmpty() ? cursor : cursor - int(word.size());
-        item.end = end;
-        item.cursor = int(item.insertText.size());
-        item.kind = "keyword";
-        result.items << item;
-      }
-    }
-    static const QHash<QString, QString> signatures{
-        {"GET", "GET key"}, {"SET", "SET key value [EX seconds | PX milliseconds | KEEPTTL] [NX | XX]"},
-        {"HGET", "HGET key field"}, {"HSET", "HSET key field value [field value …]"},
-        {"HSCAN", "HSCAN key cursor [MATCH pattern] [COUNT count]"},
-        {"SCAN", "SCAN cursor [MATCH pattern] [COUNT count] [TYPE type]"},
-        {"LRANGE", "LRANGE key start stop"}, {"LLEN", "LLEN key"}, {"SMEMBERS", "SMEMBERS key"},
-        {"SSCAN", "SSCAN key cursor [MATCH pattern] [COUNT count]"},
-        {"ZRANGE", "ZRANGE key start stop [BYSCORE | BYLEX] [REV] [WITHSCORES]"},
-        {"ZADD", "ZADD key score member [score member …]"}, {"XRANGE", "XRANGE key start end [COUNT count]"},
-        {"TYPE", "TYPE key"}, {"TTL", "TTL key"}, {"PTTL", "PTTL key"}, {"SELECT", "SELECT index"},
-        {"PUBLISH", "PUBLISH channel message"}, {"SLOWLOG", "SLOWLOG GET [count]"}, {"INFO", "INFO [section ...]"},
-        {"DEL", "DEL key [key …]"}, {"UNLINK", "UNLINK key [key …]"}, {"EXPIRE", "EXPIRE key seconds"}
-    };
-    static const QRegularExpression commandAndArguments(QStringLiteral(R"(^\s*([A-Za-z]+)\s+(.*)$)"));
-    const auto match = commandAndArguments.match(prefix);
-    if (match.hasMatch()) {
-      const auto signature = signatures.value(match.captured(1).toUpper());
-      result.status = signature;
-      const auto argument = match.captured(2);
-      if (signature.contains(" key") && !argument.contains(QLatin1Char('"')) &&
-          !argument.contains(QLatin1Char(0x27)) && !argument.contains(QLatin1Char(0x5c)) &&
-          std::none_of(argument.cbegin(), argument.cend(), [](QChar character) { return character.isSpace(); })) {
-        auto end = cursor;
-        while (end < text.size() && !text.at(end).isSpace()) ++end;
-        for (const auto &key : redisKeys) {
-          if (!key.startsWith(argument.toUtf8()) || result.items.size() >= 50) continue;
-          const auto quoted = quesail::quoteRedisArgument(key);
-          EditorCompletionItem item;
-          item.label = quoted;
-          item.insertText = quoted + ' ';
-          item.begin = cursor - int(argument.size());
-          item.end = end;
-          item.cursor = int(item.insertText.size());
-          item.kind = "variable";
-          result.items << item;
-        }
-      }
-    }
-    if (result.status.isEmpty())
-      result.status = "Redis 命令补全";
+    quesail::editor_bridge::fillRedisCompletions(text, cursor, recentInputLength, redisKeys, result);
     emit completed(result);
     return;
   }
@@ -875,24 +685,18 @@ void CompletionTask::runGuardedInner() {
     }
     const auto profile = known.value_or(sc::DialectProfile{sc::Dialect::SQLite});
     const auto dialect = profile.dialect;
-    sc::CompletionOptions options;
-    options.language.calciteExtensions=calciteExtensions;
-    options.language.extension=profile.extension;
-    if (kind == quesail::DatabaseKind::SQLite) quesail::configureSqliteCompiler(options.language);
-    options.language.setServerVersions(versions);
-    options.language.limits.sourceBytes = 256 * 1024;
-    options.language.limits.tokens = 20000;
-    options.maxItems = 128;
-    options.qualifyColumnsWithAlias = qualifyColumnsWithAlias;
-    options.suggestSequenceNames = suggestSequenceNames || result.explicitRequest;
-    options.keywordCase = keywordCase;
-    options.automatic = activation == SqlCompletionController::Activation::Automatic;
-    options.columnListOnly = activation == SqlCompletionController::Activation::ColumnList;
-    const auto deadline =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
-    options.language.shouldStop = [flag = cancel, deadline] {
-      return flag->load() || std::chrono::steady_clock::now() > deadline;
-    };
+    quesail::editor_bridge::CompletionRequestParams params;
+    params.kind = kind;
+    params.profile = profile;
+    params.calciteExtensions = calciteExtensions;
+    params.qualifyColumnsWithAlias = qualifyColumnsWithAlias;
+    params.suggestSequenceNames = suggestSequenceNames;
+    params.explicitRequest = result.explicitRequest;
+    params.keywordCase = keywordCase;
+    params.versions = versions;
+    params.activation = activation;
+    params.cancel = cancel;
+    sc::CompletionOptions options = quesail::editor_bridge::buildCompilerCompletionOptions(params);
     const bool useDocSnap = docSnapshot &&
                             docSnapshot->kind() == kind &&
                             docSnapshot->versions() == versions &&
@@ -913,50 +717,29 @@ void CompletionTask::runGuardedInner() {
       context.schema = quesail::effectiveCompletionSchema(*metadata).toStdString();
     auto analysis = quesail::completionParameterSql(kind, bytes.toStdString(), std::size_t(byteCursor));
     if (!analysis) {
-      result.status = "参数名称内不补全 SQL";
+      result.status = quesail::trText(QStringLiteral("参数名称内不补全 SQL"));
       emit completed(result);
       return;
     }
     if (cachedCst && cachedCstSource == *analysis) { options.cachedCst = cachedCst; options.cachedCstRoot = cachedCst; options.cachedCstSource = cachedCstSource; }
     auto completed = sc::completeSql(dialect, std::move(*analysis), std::size_t(byteCursor), hasMetadata ? &catalog : nullptr, context, options);
-    std::unordered_map<std::size_t,int> positions{{0,0}};
-    const auto documentPosition=[&](std::size_t offset) {
+    std::unordered_map<std::size_t, int> positions{{0, 0}};
+    const auto documentPosition = [&](std::size_t offset) {
       if (useDocSnap)
         return docSnapshot->utf16OffsetForByte(offset);
-      auto [entry,inserted]=positions.try_emplace(offset);
+      auto [entry, inserted] = positions.try_emplace(offset);
       if (inserted)
         entry->second = quesail::ui::editorLength({bytes.constData(), offset});
       return entry->second;
     };
     const bool star = activation == SqlCompletionController::Activation::ProjectionStar;
-    for (const auto &item : completed.items) {
-      if (star && (item.kind != sc::CompletionKind::Snippet ||
-                   item.replacement.end != std::size_t(byteCursor) ||
-                   item.replacement.begin + 1 != item.replacement.end))
-        continue;
-      if (item.replacement.end > std::size_t(bytes.size()) ||
-          item.replacement.begin > item.replacement.end ||
-          item.cursor > item.insertText.size() ||
-          item.selection > item.insertText.size() - item.cursor)
-        continue;
-      EditorCompletionItem out;
-      out.label = QString::fromStdString(item.label);
-      out.kind = QString::fromLatin1(sc::completionKindName(item.kind));
-      // The compiler has already resolved CTE shadowing, ambiguous columns,
-      // assignment targets and identifier quoting. Convert offsets only.
-      out.insertText = QString::fromStdString(item.insertText);
-      out.detail = QString::fromStdString(item.detail);
-      out.comment = QString::fromStdString(item.comment).trimmed();
-      out.begin = documentPosition(item.replacement.begin);
-      out.end = documentPosition(item.replacement.end);
-      out.cursor = QString::fromUtf8(item.insertText.data(), int(item.cursor)).size();
-      out.selection = QString::fromUtf8(item.insertText.data() + item.cursor, int(item.selection)).size();
-      result.items.push_back(std::move(out));
-    }
+    quesail::editor_bridge::mapCompilerCompletionResult(
+        completed, std::size_t(bytes.size()), std::size_t(byteCursor), star,
+        documentPosition, result);
     const auto range = completed.replacement;
     if (!star && kind == quesail::DatabaseKind::Oracle && range.end == std::size_t(byteCursor) &&
         !completed.projectionAliasSites.empty() && !options.language.shouldStop())
-      addProjectionAliasChoices(completed, bytes, text, cursor, int(options.maxItems), result);
+      quesail::editor_bridge::addProjectionAliasChoices(completed, bytes, text, cursor, int(options.maxItems), result);
     if (!star && !completed.suppressed && activation != SqlCompletionController::Activation::ColumnList &&
         range.begin <= std::size_t(byteCursor) && std::size_t(byteCursor) <= range.end &&
         range.end <= std::size_t(bytes.size()) && !options.language.shouldStop()) {
@@ -972,101 +755,22 @@ void CompletionTask::runGuardedInner() {
         if (path) {
           qualified = true;
           if (path->afterTableKeyword && !path->qualifiers.isEmpty() && path->qualifiers.size() <= 2)
-            appendCatalogItems(result, options, path->qualifiers, begin, end);
+            quesail::editor_bridge::appendFederatedCatalogItems(
+                kind, text, cursor, metadata, related, options, path->qualifiers, begin, end, result);
         }
       }
-      using K = quesail::DatabaseKind;
-      QStringList additions;
-      switch (kind) {
-      case K::DuckDb: additions = QStringList{"QUALIFY","read_parquet","read_csv","arg_max","list","count_if"}; break;
-      case K::ClickHouse: additions = QStringList{"PREWHERE","QUALIFY","arrayJoin","uniqExact","toStartOfDay","countIf"}; break;
-      case K::Doris: case K::StarRocks: additions = QStringList{"BITMAP_UNION","DATE_TRUNC","APPROX_COUNT_DISTINCT"}; break;
-      case K::OpenGauss: additions = QStringList{"LISTAGG","GROUPING","NVL"}; break;
-      case K::CockroachDb: additions = QStringList{"crdb_internal"}; break;
-      case K::YugabyteDb: additions = QStringList{"yb_servers","yb_table_properties"}; break;
-      default: break;
-      }
-      const auto prefix = text.mid(begin, cursor - begin);
-      if (!qualified && !prefix.isEmpty()) for (const auto& word : additions) {
-        if (result.items.size() >= int(options.maxItems)) break;
-        if (!word.startsWith(prefix, Qt::CaseInsensitive)) continue;
-        const bool exists = std::any_of(result.items.cbegin(),result.items.cend(),[&](const auto& option) {
-            return option.label.compare(word,Qt::CaseInsensitive) == 0;
-        });
-        if (exists) continue;
-        EditorCompletionItem item;
-        item.label = item.insertText = word;
-        if (end == cursor && cursor < text.size() && (text.at(cursor).isLetterOrNumber() || text.at(cursor) == '_')) item.insertText += ' ';
-        item.detail = quesail::databaseKindName(kind); item.begin = begin; item.end = end; item.cursor = word.size(); item.kind = "keyword";
-        result.items << item;
-      }
+      if (!qualified)
+        quesail::editor_bridge::mergeKeywordAdditions(kind, text, begin, end, cursor, int(options.maxItems), result);
     }
-    // Only the compiler can authorize a whole-statement replacement. An exact
-    // local name is a secondary choice, never a fuzzy competitor for keywords,
-    // relations or columns. Leave the explicit {{snippet: ...}} path separate.
     if (!star && completed.statementAbbreviation && completed.diagnostics.empty() &&
         !completed.suppressed && !abbreviations.isEmpty() && !options.language.shouldStop() &&
         result.items.size() < int(options.maxItems) && range.end == std::size_t(byteCursor) &&
         range.begin < range.end && range.end - range.begin <= 32) {
-      const int begin = documentPosition(range.begin);
-      const QString name = text.mid(begin, cursor - begin);
-      const auto found = abbreviations.constFind(name.toLower());
-      if (found != abbreviations.cend()) {
-        EditorCompletionItem item;
-        item.label = name;
-        item.insertText = found.value();
-        item.kind = QStringLiteral("snippet");
-        item.detail = QStringLiteral("插入展开内容");
-        item.expandSnippet = true;
-        item.begin = begin;
-        item.end = cursor;
-        // Lex the inserted SQL, not the placeholder syntax. A final stop
-        // after the terminator (e.g. ;$0) must still land after one ';'.
-        if (cursor < text.size() && text.at(cursor) == ';') {
-          int end = int(item.insertText.size());
-          while (end && item.insertText.at(end - 1).isSpace()) --end;
-          const auto expanded = quesail::expandSnippetPlaceholders(item.insertText.left(end));
-          const auto &sql = expanded.text;
-          if (sql.endsWith(QLatin1Char(';')) &&
-              std::none_of(expanded.tabStops.cbegin(), expanded.tabStops.cend(), [&](const auto &stop) {
-                // Replacing a selected default must not remove the user's ';'.
-                return stop.length > 0 && stop.start + stop.length == sql.size();
-              })) {
-            const auto body = sql.toStdString();
-            const auto parsed = quesail::sql::lex(body, quesail::scriptDialect(kind, versions));
-            if (parsed.diagnostics.empty() && !parsed.tokens.empty() &&
-                parsed.tokens.back().kind == quesail::sql::TokenKind::Symbol &&
-                parsed.tokens.back().begin + 1 == body.size()) {
-              if (item.insertText.at(end - 1) == ';') {
-                item.insertText.truncate(end - 1);
-              } else {
-                // Replace the existing separator together with the short
-                // name, retaining the template's final cursor position.
-                item.insertText.truncate(end);
-                item.end = cursor + 1;
-              }
-            }
-          }
-        }
-        if (!item.insertText.isEmpty()) {
-          int position = int(result.items.size());
-          while (position && result.items.at(position - 1).kind == QLatin1String("snippet")) --position;
-          result.items.insert(position, std::move(item));
-        }
-      }
+      quesail::editor_bridge::applyStatementAbbreviation(
+          kind, versions, text, cursor, documentPosition(range.begin), abbreviations, int(options.maxItems), result);
     }
-    if (!completed.diagnostics.empty())
-      result.status =
-          QString::fromStdString(completed.diagnostics.front().message);
-    else if (completed.suppressed)
-      result.status = "字符串或注释内不补全";
-    else if (hasMetadata && !completed.metadataFresh)
-      result.status = "目录候选来自本地缓存，尚未验证";
-    else
-      result.status =
-          completed.parsedScope ? "语法与作用域补全" : "局部语法补全";
+    result.status = quesail::editor_bridge::completionStatusText(completed, hasMetadata, metadata);
     result.canUseMetadataRefresh = !completed.suppressed && !completed.metadataFresh;
-    if(metadata && !metadata->objectWarning.isEmpty())result.status+=" · "+metadata->objectWarning;
   } catch (const std::exception &e) {
     result.status = QString::fromUtf8(e.what());
   }
@@ -1111,31 +815,7 @@ public:
       const bool hasMetadata = metadata || !related.isEmpty();
       const auto raw = sc::sqlSignatureHelp(dialect, bytes.toStdString(), std::size_t(byteCursor),
                                             hasMetadata ? &catalog : nullptr, ctx, lang);
-      out.signatures.reserve(int(raw.signatures.size()));
-      for (const auto &s : raw.signatures) {
-        EditorSignatureItem item;
-        item.label = QString::fromStdString(s.label);
-        item.documentation = QString::fromStdString(s.documentation);
-        item.returnType = QString::fromStdString(s.returnType);
-        item.parameters.reserve(int(s.parameters.size()));
-        for (const auto &p : s.parameters) {
-          EditorSignatureParameter ep;
-          ep.label = QString::fromStdString(p.label);
-          ep.type = QString::fromStdString(p.type);
-          ep.documentation = QString::fromStdString(p.documentation);
-          ep.optional = p.optional;
-          ep.variadic = p.variadic;
-          item.parameters.push_back(std::move(ep));
-        }
-        out.signatures.push_back(std::move(item));
-      }
-      out.activeSignature = int(raw.activeSignature);
-      out.activeParameter = int(raw.activeParameter);
-      if (raw.callRange.end <= std::size_t(bytes.size()) &&
-          raw.callRange.begin <= raw.callRange.end) {
-        out.callBegin = quesail::ui::editorLength({bytes.constData(), raw.callRange.begin});
-        out.callEnd = quesail::ui::editorLength({bytes.constData(), raw.callRange.end});
-      }
+      out = quesail::editor_bridge::mapSignatureHelpResult(raw, bytes);
     } catch (const std::exception &) {
       out = {};
     } catch (...) {
@@ -1345,101 +1025,13 @@ void SqlCompletionController::setAutoTriggerDelayMs(int ms) {
 }
 
 bool SqlCompletionController::isInsideCteColumnList(const QString &sql, int cursorOffset) {
-  const int pos = qBound(0, cursorOffset, int(sql.size()));
-  const QString prefix = sql.left(pos);
-  // Find the nearest enclosing unmatched '(' strictly before the cursor.
-  int depth = 0;
-  int openParen = -1;
-  bool inSingle = false, inDouble = false, inLineComment = false, inBlockComment = false;
-  // Forward scan tracking stack of unmatched '(' offsets (ignoring comments/quotes).
-  QVector<int> parenStack;
-  for (int i = 0; i < prefix.size(); ++i) {
-    const QChar ch = prefix.at(i);
-    const QChar next = (i + 1 < prefix.size()) ? prefix.at(i + 1) : QChar();
-    if (inLineComment) {
-      if (ch == QLatin1Char('\n'))
-        inLineComment = false;
-      continue;
-    }
-    if (inBlockComment) {
-      if (ch == QLatin1Char('*') && next == QLatin1Char('/')) {
-        inBlockComment = false;
-        ++i;
-      }
-      continue;
-    }
-    if (inSingle) {
-      if (ch == QLatin1Char('\'')) {
-        if (next == QLatin1Char('\''))
-          ++i;
-        else
-          inSingle = false;
-      }
-      continue;
-    }
-    if (inDouble) {
-      if (ch == QLatin1Char('"')) {
-        if (next == QLatin1Char('"'))
-          ++i;
-        else
-          inDouble = false;
-      }
-      continue;
-    }
-    if (ch == QLatin1Char('-') && next == QLatin1Char('-')) {
-      inLineComment = true;
-      ++i;
-      continue;
-    }
-    if (ch == QLatin1Char('/') && next == QLatin1Char('*')) {
-      inBlockComment = true;
-      ++i;
-      continue;
-    }
-    if (ch == QLatin1Char('\'')) {
-      inSingle = true;
-      continue;
-    }
-    if (ch == QLatin1Char('"')) {
-      inDouble = true;
-      continue;
-    }
-    if (ch == QLatin1Char('(')) {
-      parenStack.push_back(i);
-      ++depth;
-    } else if (ch == QLatin1Char(')') && !parenStack.isEmpty()) {
-      parenStack.pop_back();
-      --depth;
-    }
-  }
-  Q_UNUSED(depth);
-  if (parenStack.isEmpty())
-    return false;
-  openParen = parenStack.last();
-  const QString insideParen = prefix.mid(openParen + 1);
-  // Look immediately before '(' — in "WITH [RECURSIVE] cte_name (col1, col2"
-  // there is an identifier preceded by WITH or ',' (not preceded by AS or SELECT).
-  static const QRegularExpression cteBodyHeader(
-      QStringLiteral(R"(\b(?:WITH(?:\s+RECURSIVE)?|,)\s*(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[A-Za-z_][\p{L}\p{N}_$]*)\s*$)"),
-      QRegularExpression::CaseInsensitiveOption);
-  if (!cteBodyHeader.match(prefix.left(openParen)).hasMatch())
-    return false;
-  // Inside CTE body `(SELECT ...)` or inside column list `cte (a, b)`:
-  // Ensure we aren't inside a subquery SELECT/VALUES clause.
-  static const QRegularExpression queryLead(QStringLiteral(R"(^\s*(?:SELECT|VALUES|WITH)\b)"),
-                                            QRegularExpression::CaseInsensitiveOption);
-  return !queryLead.match(insideParen).hasMatch();
+  return quesail::editor_bridge::isInsideCteColumnList(sql, cursorOffset);
 }
 
 QString SqlCompletionController::normalizeCteColumnInsertText(const QString &sql, int cursorOffset,
                                                               const QString &insertText,
                                                               const QString &itemKind) {
-  if (itemKind != QLatin1String("column") || !isInsideCteColumnList(sql, cursorOffset))
-    return insertText;
-  const int dot = insertText.lastIndexOf(QLatin1Char('.'));
-  if (dot <= 0 || dot + 1 >= insertText.size())
-    return insertText;
-  return insertText.mid(dot + 1);
+  return quesail::editor_bridge::normalizeCteColumnInsertText(sql, cursorOffset, insertText, itemKind);
 }
 void SqlCompletionController::request(Activation activation) {
   canRefresh_ = false;

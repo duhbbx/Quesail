@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Set
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_SCHEMA = ROOT / "src/sql/compiler/dialect_ast_schema.json"
+DEFAULT_SCHEMA = ROOT / "src/sql/compiler/dialects/dialect_ast_schema.json"
 
 IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 ALLOWED_SLOT_TYPES = {

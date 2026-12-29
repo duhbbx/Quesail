@@ -1,5 +1,5 @@
 #include "frontends_oracle.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 namespace quesail::sql::compiler {

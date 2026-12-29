@@ -1,5 +1,5 @@
 #include "frontends.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 #include "postgres_corpus_extensions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"

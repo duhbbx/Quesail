@@ -1,0 +1,269 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 Quesail Contributors
+#
+# Top-20 Live-DB Regression Matrix — ephemeral local/CI Docker Compose v2 stack.
+# All default credentials below are throwaway CI-only values for loopback testing.
+# Never expose these ports on untrusted networks or reuse in production.
+#
+# Profiles:
+#   core     : mysql, postgres, mariadb, redis, mongo, clickhouse
+#   extended : sqlserver, elasticsearch, cassandra, neo4j
+#   olap     : tidb, doris, opengauss
+#
+# Example:
+#   docker compose -f deploy/docker/docker-compose.top20-live.yml --profile core up -d --wait
+
+name: quesail-top20-live
+
+services:
+  # ---------------------------------------------------------------------------
+  # Profile: core
+  # ---------------------------------------------------------------------------
+  mysql:
+    image: mysql:8.4
+    profiles: ["core", "all"]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${QUESAIL_LIVE_MYSQL_PASSWORD:-quesail_ci_only}
+      MYSQL_DATABASE: ${QUESAIL_LIVE_MYSQL_DB:-quesail}
+    command:
+      - --innodb-buffer-pool-size=128M
+      - --performance-schema=OFF
+      - --max-connections=40
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_MYSQL_PORT:-33106}:3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  postgres:
+    image: postgres:16-alpine
+    profiles: ["core", "all"]
+    environment:
+      POSTGRES_USER: ${QUESAIL_LIVE_PG_USER:-postgres}
+      POSTGRES_PASSWORD: ${QUESAIL_LIVE_PG_PASSWORD:-quesail_ci_only}
+      POSTGRES_DB: ${QUESAIL_LIVE_PG_DB:-postgres}
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=40
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_PG_PORT:-54432}:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+      start_period: 5s
+
+  mariadb:
+    image: mariadb:11.4
+    profiles: ["core", "all"]
+    environment:
+      MARIADB_ROOT_PASSWORD: ${QUESAIL_LIVE_MARIADB_PASSWORD:-quesail_ci_only}
+      MARIADB_DATABASE: ${QUESAIL_LIVE_MARIADB_DB:-quesail}
+    command:
+      - --innodb-buffer-pool-size=128M
+      - --performance-schema=OFF
+      - --max-connections=40
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_MARIADB_PORT:-33107}:3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "healthcheck.sh --connect --innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
+  redis:
+    image: redis:7.4-alpine
+    profiles: ["core", "all"]
+    command:
+      - redis-server
+      - --save
+      - ""
+      - --appendonly
+      - "no"
+      - --maxmemory
+      - 128mb
+      - --requirepass
+      - ${QUESAIL_LIVE_REDIS_PASSWORD:-quesail_ci_only}
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_REDIS_PORT:-16379}:6379"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"${QUESAIL_LIVE_REDIS_PASSWORD:-quesail_ci_only}\" ping | grep -q PONG"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  mongo:
+    image: mongo:7.0
+    profiles: ["core", "all"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${QUESAIL_LIVE_MONGO_USER:-root}
+      MONGO_INITDB_ROOT_PASSWORD: ${QUESAIL_LIVE_MONGO_PASSWORD:-quesail_ci_only}
+    command: ["--wiredTigerCacheSizeGB", "0.25", "--quiet"]
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_MONGO_PORT:-27117}:27017"
+    tmpfs:
+      - /data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    profiles: ["core", "all"]
+    environment:
+      CLICKHOUSE_DB: ${QUESAIL_LIVE_CLICKHOUSE_DB:-default}
+      CLICKHOUSE_USER: ${QUESAIL_LIVE_CLICKHOUSE_USER:-default}
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+      CLICKHOUSE_PASSWORD: ${QUESAIL_LIVE_CLICKHOUSE_PASSWORD:-quesail_ci_only}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_CLICKHOUSE_HTTP_PORT:-18123}:8123"
+      - "127.0.0.1:${QUESAIL_LIVE_CLICKHOUSE_PORT:-19000}:9000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  # ---------------------------------------------------------------------------
+  # Profile: extended
+  # ---------------------------------------------------------------------------
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    profiles: ["extended", "all"]
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: Express
+      MSSQL_MEMORY_LIMIT_MB: "2048"
+      MSSQL_SA_PASSWORD: ${QUESAIL_LIVE_SQLSERVER_PASSWORD:-Quesail_CI_Only_1!}
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_SQLSERVER_PORT:-14433}:1433"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -S 127.0.0.1 -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q 'SELECT 1' >/dev/null 2>&1 || /opt/mssql-tools/bin/sqlcmd -S 127.0.0.1 -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 25s
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.3
+    profiles: ["extended", "all"]
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      xpack.ml.enabled: "false"
+      ES_JAVA_OPTS: -Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_ES_PORT:-19200}:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9200/_cluster/health >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 25s
+
+  cassandra:
+    image: cassandra:5.0
+    profiles: ["extended", "all"]
+    environment:
+      MAX_HEAP_SIZE: 512M
+      HEAP_NEWSIZE: 128M
+      CASSANDRA_CLUSTER_NAME: quesail-top20
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_CASSANDRA_PORT:-19042}:9042"
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'SELECT release_version FROM system.local' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 40s
+
+  neo4j:
+    image: neo4j:5.26-community
+    profiles: ["extended", "all"]
+    environment:
+      NEO4J_AUTH: ${QUESAIL_LIVE_NEO4J_USER:-neo4j}/${QUESAIL_LIVE_NEO4J_PASSWORD:-quesail_ci_only}
+      NEO4J_server_memory_heap_initial__size: 256m
+      NEO4J_server_memory_heap_max__size: 512m
+      NEO4J_server_memory_pagecache_size: 128m
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_NEO4J_PORT:-17687}:7687"
+      - "127.0.0.1:${QUESAIL_LIVE_NEO4J_HTTP_PORT:-17474}:7474"
+    healthcheck:
+      test: ["CMD-SHELL", "cypher-shell -u neo4j -p \"${QUESAIL_LIVE_NEO4J_PASSWORD:-quesail_ci_only}\" 'RETURN 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 24
+      start_period: 20s
+
+  # ---------------------------------------------------------------------------
+  # Profile: olap
+  # ---------------------------------------------------------------------------
+  tidb:
+    image: pingcap/tidb:v8.5.0
+    profiles: ["olap", "all"]
+    command:
+      - --store=unistore
+      - --advertise-address=127.0.0.1
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_TIDB_PORT:-34000}:4000"
+      - "127.0.0.1:${QUESAIL_LIVE_TIDB_STATUS_PORT:-31080}:10080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://127.0.0.1:10080/status || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 15s
+
+  doris:
+    image: apache/doris:doris-all-in-one-2.1.7
+    profiles: ["olap", "all"]
+    environment:
+      FE_SERVERS: fe1:127.0.0.1:9010
+      FE_ID: "1"
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_DORIS_PORT:-39030}:9030"
+      - "127.0.0.1:${QUESAIL_LIVE_DORIS_HTTP_PORT:-38030}:8030"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8030/api/bootstrap >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 36
+      start_period: 45s
+
+  opengauss:
+    image: enmotech/opengauss-lite:5.0.2
+    profiles: ["olap", "all"]
+    environment:
+      GS_PASSWORD: ${QUESAIL_LIVE_OPENGAUSS_PASSWORD:-Quesail_CI_Only_1!}
+      GS_USERNAME: ${QUESAIL_LIVE_OPENGAUSS_USER:-gaussdb}
+      GS_DB: ${QUESAIL_LIVE_OPENGAUSS_DB:-postgres}
+    ports:
+      - "127.0.0.1:${QUESAIL_LIVE_OPENGAUSS_PORT:-55432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "gsql -h 127.0.0.1 -p 5432 -U \"$$GS_USERNAME\" -W \"$$GS_PASSWORD\" -d \"$$GS_DB\" -c 'SELECT 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s

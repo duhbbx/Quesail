@@ -2,6 +2,7 @@
 flowchart LR
     quesail["quesail"] --> quesail_desktop["quesail_desktop"]
     quesail_cli["quesail-cli"] --> quesail_core["quesail_core"]
+    quesail_cli["quesail-cli"] --> quesail_sql_lint["quesail_sql_lint"]
     quesail_federate["quesail-federate"] --> quesail_core["quesail_core"]
     quesail_local_databases["quesail-local-databases"] --> quesail_core["quesail_core"]
     quesail_sql["quesail-sql"] --> quesail_sql_c["quesail_sql_c"]

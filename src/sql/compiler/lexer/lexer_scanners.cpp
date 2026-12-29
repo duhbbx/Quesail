@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "parser.hpp"
-#include "../postgres_parameter.hpp"
+#include "../../postgres_parameter.hpp"
 #include "polardb_postgres.hpp"
 #include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"

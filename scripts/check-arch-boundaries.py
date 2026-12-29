@@ -158,6 +158,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "completion_provider_registry.cpp", "completion_builtin_providers.cpp",
         "completion_provider_expected_type.cpp",
         "scope_resolver.cpp", "scope_resolver_cst_recovery.cpp",
+        "completion_contributors.cpp",
         "outline.cpp", "outline_procedural.cpp", "signature_help.cpp", "symbol_info.cpp", "symbol_info_routine.cpp", "symbol_info_rename.cpp", "symbol_graph.cpp",
         "quick_fix.cpp", "workspace_index.cpp", "workspace_index_parallel.cpp", "refactoring_migration.cpp",
         "refactoring_engine.cpp", "refactoring_query_transforms.cpp", "format_style.cpp",
@@ -167,6 +168,7 @@ def sql_sublayer(rel_path: str) -> str | None:
     }
     ide_headers = {
         "completion.hpp", "completion_internal.hpp",
+        "completion_contributors.hpp", "completion_dialect_state.hpp",
         "completion_cst_context.hpp", "completion_scoring.hpp",
         "completion_dialect_tables.hpp", "completion_provider.hpp",
         "scope_resolver.hpp", "scope_resolver_cst_recovery.hpp", "outline.hpp", "outline_internal.hpp",
@@ -247,7 +249,7 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
 
     norm_rel = normalize_path(rel_path)
     base_name = norm_rel.rsplit("/", 1)[-1]
-    if norm_rel.startswith("src/sql/compiler/completion") and base_name.endswith((".cpp", ".hpp")):
+    if norm_rel.startswith("src/sql/compiler/completion/") and base_name.endswith((".cpp", ".hpp")):
         for lineno, raw_line, in_block_comment in strip_line_comments_state(text.splitlines()):
             if in_block_comment:
                 continue
@@ -258,18 +260,18 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
                 )
     dialect_traits_locked_files = {
         "src/sql/compiler/types.cpp",
-        "src/sql/compiler/type_inference.cpp",
-        "src/sql/compiler/type_inference_calls.cpp",
-        "src/sql/compiler/type_inference_rules.cpp",
-        "src/sql/compiler/conversion.cpp",
-        "src/sql/compiler/conversion_dialect_rules.cpp",
-        "src/sql/compiler/conversion_helpers.cpp",
-        "src/sql/compiler/conversion_matrix.cpp",
-        "src/sql/compiler/conversion_script.cpp",
+        "src/sql/compiler/sema/type_inference.cpp",
+        "src/sql/compiler/sema/type_inference_calls.cpp",
+        "src/sql/compiler/sema/type_inference_rules.cpp",
+        "src/sql/compiler/conversion/conversion.cpp",
+        "src/sql/compiler/conversion/conversion_dialect_rules.cpp",
+        "src/sql/compiler/conversion/conversion_helpers.cpp",
+        "src/sql/compiler/conversion/conversion_matrix.cpp",
+        "src/sql/compiler/conversion/conversion_script.cpp",
         "src/sql/compiler/parser.cpp",
         "src/sql/compiler/parser_clauses.cpp",
         "src/sql/compiler/parser_dialect_bridge.cpp",
-        "src/sql/compiler/lexer.cpp",
+        "src/sql/compiler/lexer/lexer.cpp",
         "src/sql/compiler/dml.cpp",
         "src/sql/compiler/ddl.cpp",
         "src/sql/compiler/ddl_table_options.cpp",
@@ -284,14 +286,14 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
         "src/sql/compiler/printer_ddl_objects.cpp",
         "src/sql/compiler/printer_query.cpp",
         "src/sql/compiler/printer_expr.cpp",
-        "src/sql/compiler/cst_formatter_layout.cpp",
-        "src/sql/compiler/cst_formatter_tokens.cpp",
-        "src/sql/compiler/cst_formatter_tree.cpp",
+        "src/sql/compiler/formatter/cst_formatter_layout.cpp",
+        "src/sql/compiler/formatter/cst_formatter_tokens.cpp",
+        "src/sql/compiler/formatter/cst_formatter_tree.cpp",
         "src/sql/optimizer/memo_rules.cpp",
-        "src/sql/compiler/semantic.cpp",
-        "src/sql/compiler/semantic_checks.cpp",
-        "src/sql/compiler/routine_semantic.cpp",
-        "src/sql/compiler/routine_semantic_checks.cpp",
+        "src/sql/compiler/sema/semantic.cpp",
+        "src/sql/compiler/sema/semantic_checks.cpp",
+        "src/sql/compiler/sema/routine_semantic.cpp",
+        "src/sql/compiler/sema/routine_semantic_checks.cpp",
         "src/sql/compiler/model.cpp",
         "src/sql/compiler/model_expr.cpp",
         "src/sql/compiler/model_select.cpp",
@@ -299,11 +301,11 @@ def check_file_content(rel_path: str, data: bytes) -> list[str]:
         "src/sql/compiler/model_select_commands.cpp",
         "src/sql/compiler/model_dml_ddl.cpp",
         "src/sql/compiler/model_ddl_lowering.cpp",
-        "src/sql/compiler/script_context.cpp",
-        "src/sql/compiler/script_context_cache.cpp",
-        "src/sql/compiler/script_context_observe.cpp",
-        "src/sql/compiler/script_context_observe_ddl.cpp",
-        "src/sql/compiler/conversion_ddl_rewrite.cpp",
+        "src/sql/compiler/sema/script_context.cpp",
+        "src/sql/compiler/sema/script_context_cache.cpp",
+        "src/sql/compiler/sema/script_context_observe.cpp",
+        "src/sql/compiler/sema/script_context_observe_ddl.cpp",
+        "src/sql/compiler/conversion/conversion_ddl_rewrite.cpp",
         "src/sql/compiler/transaction.cpp",
         "src/sql/compiler/temporal.cpp",
     }

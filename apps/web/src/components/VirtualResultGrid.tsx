@@ -19,10 +19,12 @@ import { Button, Empty, Space, Tag, Tooltip, Typography, message } from 'antd';
 import type { QueryResultResponse } from '../types/api';
 import { computeAutoColumnWidth } from '../utils/tableColumnSizing';
 import { ColumnProfileBar } from './ColumnProfileBar';
+import { DatasetProfileDrawer } from './DatasetProfileDrawer';
 
 interface VirtualResultGridProps {
   result: QueryResultResponse | null;
   onInspectCell?: (payload: { column: string; columnType: string; value: string; rowIndex: number }) => void;
+  onFilterByValue?: (columnName: string, value: string) => void;
 }
 
 type RowObj = Record<string, string | number | boolean | null> & { __srcIdx: number };
@@ -38,11 +40,12 @@ function formatStatNum(n: number): string {
   return Number.isInteger(n) ? n.toLocaleString() : Number(n.toFixed(4)).toLocaleString();
 }
 
-export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, onInspectCell }) => {
+export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, onInspectCell, onFilterByValue }) => {
   const parentRef = useRef<HTMLDivElement>(null);
   const isDraggingRef = useRef(false);
   const [sorting, setSorting] = useState<SortingState>([]);
   const [selectedColName, setSelectedColName] = useState<string | null>(null);
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
   const [pinnedRowIndices, setPinnedRowIndices] = useState<number[]>([]);
   const [selAnchor, setSelAnchor] = useState<CellCoord | null>(null);
   const [selFocus, setSelFocus] = useState<CellCoord | null>(null);
@@ -328,13 +331,45 @@ export const VirtualResultGrid: React.FC<VirtualResultGridProps> = ({ result, on
 
   return (
     <div style={{ height: '100%', width: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      {selectedColName && (
-        <ColumnProfileBar
-          result={result}
-          columnName={selectedColName}
-          onClose={() => setSelectedColName(null)}
-        />
-      )}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          borderBottom: '1px solid var(--qs-borderSubtle)',
+          background: 'var(--qs-bgSubtle)',
+          padding: selectedColName ? 0 : '3px 10px'
+        }}
+      >
+        <div style={{ flex: 1, minWidth: 0 }}>
+          {selectedColName ? (
+            <ColumnProfileBar
+              result={result}
+              columnName={selectedColName}
+              onClose={() => setSelectedColName(null)}
+            />
+          ) : (
+            <Typography.Text type="secondary" style={{ fontSize: 11.5 }}>
+              {result.rows.length} 行 × {result.columns.length} 列
+            </Typography.Text>
+          )}
+        </div>
+        <Button
+          size="small"
+          type="text"
+          icon={<BarChartOutlined />}
+          onClick={() => setProfileDrawerOpen(true)}
+          style={{ marginRight: selectedColName ? 6 : 0, fontSize: 12 }}
+        >
+          数据画像
+        </Button>
+      </div>
+      <DatasetProfileDrawer
+        open={profileDrawerOpen}
+        result={result}
+        onClose={() => setProfileDrawerOpen(false)}
+        onFilterByValue={onFilterByValue}
+      />
       <div
         ref={parentRef}
         style={{

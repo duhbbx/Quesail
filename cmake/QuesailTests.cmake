@@ -103,6 +103,23 @@ quesail_add_core_test(quesail-sql-live-templates-tests quesail-sql-live-template
 quesail_add_core_test(quesail-sql-param-template-tests quesail-sql-param-template SOURCES tests/sql_param_template_test.cpp)
 quesail_add_core_test(quesail-result-pivot-tests quesail-result-pivot SOURCES tests/result_pivot_test.cpp)
 quesail_add_core_test(quesail-result-profiler-tests quesail-result-profiler SOURCES tests/result_profiler_test.cpp)
+quesail_add_core_test(quesail-ops-script-routine-profiler-tests quesail-ops-script-routine-profiler
+    SOURCES tests/ops_script_and_routine_profiler_test.cpp
+    LIBS SQLite::SQLite3
+    TIMEOUT 60)
+quesail_add_core_test(quesail-cli-ci-commands-tests quesail-cli-ci-commands
+    SOURCES tests/cli_ci_commands_test.cpp apps/tools/cli_ci_commands.cpp
+    INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/apps/tools"
+    LIBS quesail_sql_lint
+    TIMEOUT 60)
+quesail_add_core_test(quesail-top20-live-regression-tests quesail-top20-live-regression
+    SOURCES tests/top20_live_regression_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    LABELS live-db
+    TIMEOUT 300)
+if(TARGET quesail-jdbc)
+    add_dependencies(quesail-top20-live-regression-tests quesail-jdbc)
+endif()
 quesail_add_desktop_test(quesail-result-profile-ui-tests quesail-result-profile-ui
     SOURCES tests/result_profile_ui_test.cpp
     PCH)
@@ -734,6 +751,9 @@ quesail_add_desktop_test(quesail-system-metadata-cache-tests quesail-system-meta
 quesail_add_desktop_test(quesail-er-tests quesail-er-model
     SOURCES tests/er_model_test.cpp
     QRC resources/action-icons/action_icons.qrc)
+quesail_add_core_test(quesail-er-pro-modeling-tests quesail-er-pro-modeling
+    SOURCES tests/er_pro_modeling_test.cpp
+    TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-file-open-tests quesail-file-open
     SOURCES tests/file_open_test.cpp

@@ -522,12 +522,22 @@ void save(const Project& project, const QString& path) {
             row["position"] = QJsonArray{entity.position->x(),entity.position->y()};
         entities << row;
     }
-    auto bytes = QJsonDocument(QJsonObject{
+    QJsonObject doc{
         {"format","quesail-er"},{"version",1},{"title",project.title},
         {"dialect",databaseKindKey(project.driver)},{"databaseVersion",versionKey(project.version)},
         {"profile",project.profileId},{"database",project.database},{"schema",project.schema},
-        {"layout",int(project.layout)},{"grouping",int(project.grouping)},{"objects",entities}
-    }).toJson(QJsonDocument::Compact);
+        {"layout",int(project.layout)},{"grouping",int(project.grouping)},
+        {"activeLayer",modelLayerKey(project.activeLayer)},
+        {"notation",notationKindKey(project.notation)},
+        {"objects",entities}
+    };
+    if (!project.diagrams.isEmpty())
+        doc.insert(QStringLiteral("diagrams"), diagramsToJson(project.diagrams));
+    if (!project.activeDiagramId.isEmpty())
+        doc.insert(QStringLiteral("activeDiagramId"), project.activeDiagramId);
+    if (!project.logicalMeta.isEmpty())
+        doc.insert(QStringLiteral("logicalMeta"), logicalMetaToJson(project.logicalMeta));
+    auto bytes = QJsonDocument(doc).toJson(QJsonDocument::Compact);
     if (bytes.size() > maxProjectBytes) fail("ER 模型文件超过大小上限");
     QSaveFile file(path);
     if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
@@ -553,6 +563,17 @@ Project open(const QString& path) {
     project.schema = value["schema"].toString();
     project.layout = LayoutKind(std::clamp(value["layout"].toInt(),0,2));
     project.grouping = GroupKind(std::clamp(value["grouping"].toInt(),0,2));
+    project.activeLayer = value.contains(QLatin1String("activeLayer"))
+        ? modelLayerFromKey(value["activeLayer"].toString())
+        : ModelLayer::Physical;
+    project.notation = value.contains(QLatin1String("notation"))
+        ? notationKindFromKey(value["notation"].toString())
+        : NotationKind::CrowsFoot;
+    if (value["diagrams"].isArray())
+        project.diagrams = diagramsFromJson(value["diagrams"].toArray());
+    project.activeDiagramId = value["activeDiagramId"].toString();
+    if (value["logicalMeta"].isObject())
+        project.logicalMeta = logicalMetaFromJson(value["logicalMeta"].toObject());
     const auto rows = value["objects"].toArray();
     if (rows.size() > maxEntities) fail("模型表数量超过上限");
     QSet<int> ids;

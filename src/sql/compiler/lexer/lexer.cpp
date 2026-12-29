@@ -1,6 +1,6 @@
 #include "parser.hpp"
-#include "../source_prefix.hpp"
-#include "../postgres_parameter.hpp"
+#include "../../source_prefix.hpp"
+#include "../../postgres_parameter.hpp"
 #include "polardb_postgres.hpp"
 #include "quesail/sql/clickhouse_lexical.hpp"
 #include "quesail/sql/alternative_quote.hpp"

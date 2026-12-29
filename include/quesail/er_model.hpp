@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
+#include "er_diagrams.hpp"
 #include "table_design.hpp"
 #include <QJsonArray>
 #include <QPair>
@@ -13,7 +14,6 @@
 #include <optional>
 
 namespace quesail::er {
-using EntityId = quint32;
 constexpr int maxEntities = 100000;
 constexpr qint64 maxProjectBytes = 512LL * 1024 * 1024;
 
@@ -36,6 +36,11 @@ struct Project {
     DatabaseVersion version = DatabaseVersion::Auto;
     LayoutKind layout = LayoutKind::GravityGrid;
     GroupKind grouping = GroupKind::Prefix;
+    ModelLayer activeLayer = ModelLayer::Physical;
+    NotationKind notation = NotationKind::CrowsFoot;
+    QVector<DiagramCanvas> diagrams;
+    QString activeDiagramId;
+    QHash<EntityId, LogicalEntityMeta> logicalMeta;
     QVector<Entity> entities;
     EntityId nextId = 1;
     EntityId add(TableDefinition definition, bool imported = false);

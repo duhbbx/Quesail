@@ -332,6 +332,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/table-data/commit", s.rbac.Middleware("query:read", s.handleWorkbenchTableDataCommit))
 	mux.HandleFunc("POST /api/v1/workbench/schema-compare", s.rbac.Middleware("query:read", s.handleWorkbenchSchemaCompare))
 	mux.HandleFunc("POST /api/v1/workbench/data-compare", s.rbac.Middleware("query:read", s.handleWorkbenchDataCompare))
+	mux.HandleFunc("POST /api/v1/query/profile", s.rbac.Middleware("query:read", s.handleQueryProfile))
+	mux.HandleFunc("POST /api/v1/query/profile-diff", s.rbac.Middleware("query:read", s.handleQueryProfileDiff))
 	mux.HandleFunc("GET /api/v1/workbench/lsp", s.rbac.Middleware("query:read", s.handleWorkbenchLSP))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/query", s.rbac.Middleware("query:read", s.withQueryGuard(s.handleWorkbenchQuery)))
 	mux.HandleFunc("POST /api/v1/workbench/{assetId}/lob-chunk", s.rbac.Middleware("query:read", s.handleWorkbenchLOBChunk))

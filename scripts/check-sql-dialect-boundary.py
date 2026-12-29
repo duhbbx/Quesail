@@ -33,7 +33,7 @@ DIALECT_NAME_RE = re.compile(
 
 EXCLUDED_EXACT = {
     "src/sql/compiler/operator_catalog.cpp",
-    "src/sql/compiler/lexical_rules.cpp",
+    "src/sql/compiler/lexer/lexical_rules.cpp",
     "src/sql/compiler/function_signatures.cpp",
     "src/sql/optimizer/dialect_policy.cpp",
 }
@@ -64,11 +64,14 @@ def collect_target_files() -> List[Path]:
         p = ROOT / rel
         if p.exists():
             files.append(p)
-    for folder in (ROOT / "src/sql/compiler", ROOT / "src/sql/optimizer"):
+    for folder, recursive in ((ROOT / "src/sql/compiler", True), (ROOT / "src/sql/optimizer", False)):
         if not folder.exists():
             continue
-        for p in sorted(folder.glob("*.cpp")):
+        it = folder.rglob("*.cpp") if recursive else folder.glob("*.cpp")
+        for p in sorted(it):
             rel = p.relative_to(ROOT).as_posix()
+            if rel.startswith("src/sql/compiler/frontends/"):
+                continue
             if rel in EXCLUDED_EXACT:
                 continue
             if p.name.startswith("dialect_"):

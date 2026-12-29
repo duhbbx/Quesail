@@ -11,6 +11,7 @@ class QLineEdit;
 class QToolButton;
 class QTimer;
 class ErTableList;
+namespace quesail::ui::er { class ErDiagramBar; }
 
 class ErPane final : public WorkspacePane {
     Q_OBJECT
@@ -53,6 +54,7 @@ private:
     QListView* list_;
     ErTableList* tableList_;
     quesail::ui::er::Canvas* canvas_;
+    quesail::ui::er::ErDiagramBar* diagramBar_ = nullptr;
     QLabel *status_, *selectedInfo_, *zoom_;
     QComboBox *groups_, *layouts_, *grouping_;
     QLineEdit* search_;
@@ -74,6 +76,7 @@ private:
     bool editTable(int index, bool view);
     void addRelation();
     void groupTable();
+    void assignDiagramEntities();
     void removeSelected();
     void showDDL();
     void exportDocuments();

@@ -1,5 +1,5 @@
 #include "frontends.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/literal_facts.hpp"
 #include <algorithm>
 #include <array>

@@ -145,20 +145,21 @@ QSet<QString> foreignKeyColumnSet(const TableDefinition &table) {
 QVector<int> collectIncludedEntities(const Project &project, const Graph &graph, int maxEntities) {
     const int limit = std::clamp(maxEntities, 1, 5000);
     QVector<int> included;
-    if (!graph.active.isEmpty()) {
-        included.reserve(std::min<int>(graph.active.size(), limit));
-        for (int idx : graph.active) {
-            if (idx >= 0 && idx < project.entities.size() && !project.entities[idx].removed) {
+    const QVector<int> source = activeDiagramEntities(project, graph);
+    if (!source.isEmpty() || activeDiagram(project) != nullptr) {
+        included.reserve(std::min<int>(int(source.size()), limit));
+        for (int idx : source) {
+            if (idx >= 0 && idx < int(project.entities.size()) && !project.entities[idx].removed) {
                 included.push_back(idx);
-                if (included.size() >= limit)
+                if (int(included.size()) >= limit)
                     break;
             }
         }
     } else {
-        for (int i = 0; i < project.entities.size(); ++i) {
+        for (int i = 0; i < int(project.entities.size()); ++i) {
             if (!project.entities[i].removed) {
                 included.push_back(i);
-                if (included.size() >= limit)
+                if (int(included.size()) >= limit)
                     break;
             }
         }
@@ -193,21 +194,27 @@ QByteArray renderCrowFootSvg(const Project &project, const Graph &graph,
     QHash<int, QRectF> boxes;
     boxes.reserve(included.size());
 
-    // Start from arrangement boxes or fallback grid.
+    // Start from per-canvas positions, arrangement boxes, or fallback grid.
+    const bool conceptual = project.activeLayer == ModelLayer::Conceptual;
     const int fallbackCols = std::max(1, int(std::ceil(std::sqrt(double(included.size())))));
-    for (int i = 0; i < included.size(); ++i) {
+    for (int i = 0; i < int(included.size()); ++i) {
         const int idx = included[i];
         QRectF box;
-        if (idx < arrangement.boxes.size() && arrangement.boxes[idx].isValid()) {
+        const std::optional<QPointF> perCanvasPos = canvasPosition(project, project.entities[idx].id);
+        if (perCanvasPos.has_value()) {
+            box = QRectF(*perCanvasPos, QSizeF(cardWidth, cardHeight));
+        } else if (idx < int(arrangement.boxes.size()) && arrangement.boxes[idx].isValid()) {
             box = arrangement.boxes[idx];
         } else {
             const int col = i % fallbackCols;
             const int row = i / fallbackCols;
             box = QRectF(col * 460.0, row * 220.0, cardWidth, cardHeight);
         }
-        const int totalCols = project.entities[idx].table.columns.size();
-        const int shownCols = std::min(totalCols, kMaxShownCols) + (totalCols > kMaxShownCols ? 1 : 0);
-        const qreal wantedH = std::max<qreal>(cardHeight, kHeaderH + std::max(1, shownCols) * kRowH + kBottomPad);
+        const int totalCols = int(project.entities[idx].table.columns.size());
+        const int shownCols = conceptual ? 1 : (std::min(totalCols, kMaxShownCols) + (totalCols > kMaxShownCols ? 1 : 0));
+        const qreal wantedH = conceptual
+            ? 82.0
+            : std::max<qreal>(cardHeight, kHeaderH + std::max(1, shownCols) * kRowH + kBottomPad);
         const qreal wantedW = std::max(kMinCardW, box.width());
         boxes.insert(idx, QRectF(box.left(), box.top(), wantedW, wantedH));
     }
@@ -352,16 +359,28 @@ QByteArray renderCrowFootSvg(const Project &project, const Graph &graph,
                                 num(c2.x()), num(c2.y()), num(finish.x()), num(finish.y()));
         }
 
+        bool fkNullable = false;
+        for (int fc = 0; fc < int(fk.columns.size()); ++fc) {
+            for (int tc = 0; tc < int(fromTable.columns.size()); ++tc) {
+                if (fromTable.columns.at(tc).name.compare(fk.columns.at(fc), Qt::CaseInsensitive) == 0) {
+                    if (fromTable.columns.at(tc).nullable)
+                        fkNullable = true;
+                    break;
+                }
+            }
+        }
+        const bool identifying = isIdentifyingForeignKey(fromTable, fk);
+        const NotationMarkerSpec marker = resolveNotationMarkers(project.notation, edge.uniqueSource, fkNullable, identifying);
+
         xml.writeStartElement(QStringLiteral("path"));
         xml.writeAttribute(QStringLiteral("d"), pathData);
         xml.writeAttribute(QStringLiteral("fill"), QStringLiteral("none"));
         xml.writeAttribute(QStringLiteral("stroke"), QString::fromLatin1(pal.edgeColor));
         xml.writeAttribute(QStringLiteral("stroke-width"), QStringLiteral("1.5"));
-        if (!fk.enabled)
-            xml.writeAttribute(QStringLiteral("stroke-dasharray"), QStringLiteral("4 3"));
+        if (!fk.enabled || marker.dashed)
+            xml.writeAttribute(QStringLiteral("stroke-dasharray"), QStringLiteral("5 4"));
         xml.writeEndElement();
 
-        // Target side (referenced parent = 1): perpendicular bar
         const auto writeLine = [&](qreal ax, qreal ay, qreal bx, qreal by) {
             xml.writeStartElement(QStringLiteral("line"));
             xml.writeAttribute(QStringLiteral("x1"), num(ax));
@@ -373,26 +392,63 @@ QByteArray renderCrowFootSvg(const Project &project, const Graph &graph,
             xml.writeEndElement();
         };
 
-        const qreal barX = finish.x() + inDir * 8.0;
-        writeLine(barX, finish.y() - 6.0, barX, finish.y() + 6.0);
-        writeTextElement(xml, finish.x() + inDir * 14.0, finish.y() - 7.0,
-                         QStringLiteral("1"), pal.textMuted, 10, "600",
-                         inDir > 0 ? "start" : "end");
-
-        // Source side (FK child): 1 or N crow's-foot
-        if (edge.uniqueSource) {
-            const qreal srcBarX = start.x() + outDir * 8.0;
-            writeLine(srcBarX, start.y() - 6.0, srcBarX, start.y() + 6.0);
+        if (project.notation == NotationKind::Idef1x) {
+            // IDEF1X: filled dot on child (source) side, optional diamond on parent side
+            xml.writeStartElement(QStringLiteral("circle"));
+            xml.writeAttribute(QStringLiteral("cx"), num(start.x() + outDir * 6.0));
+            xml.writeAttribute(QStringLiteral("cy"), num(start.y()));
+            xml.writeAttribute(QStringLiteral("r"), QStringLiteral("4.0"));
+            xml.writeAttribute(QStringLiteral("fill"), QString::fromLatin1(pal.edgeColor));
+            xml.writeEndElement();
+            if (fkNullable) {
+                const qreal dxPt = finish.x() + inDir * 8.0;
+                const QString pts = QStringLiteral("%1,%2 %3,%4 %5,%6 %7,%8")
+                    .arg(num(dxPt), num(finish.y() - 5.0),
+                         num(dxPt + 5.0), num(finish.y()),
+                         num(dxPt), num(finish.y() + 5.0),
+                         num(dxPt - 5.0), num(finish.y()));
+                xml.writeStartElement(QStringLiteral("polygon"));
+                xml.writeAttribute(QStringLiteral("points"), pts);
+                xml.writeAttribute(QStringLiteral("fill"), QString::fromLatin1(pal.cardBg));
+                xml.writeAttribute(QStringLiteral("stroke"), QString::fromLatin1(pal.edgeColor));
+                xml.writeAttribute(QStringLiteral("stroke-width"), QStringLiteral("1.4"));
+                xml.writeEndElement();
+            }
             writeTextElement(xml, start.x() + outDir * 14.0, start.y() - 7.0,
-                             QStringLiteral("1"), pal.textMuted, 10, "600",
+                             marker.sourceLabel, pal.textMuted, 10, "600",
                              outDir > 0 ? "start" : "end");
+            writeTextElement(xml, finish.x() + inDir * 14.0, finish.y() - 7.0,
+                             marker.targetLabel, pal.textMuted, 10, "600",
+                             inDir > 0 ? "start" : "end");
+        } else if (project.notation == NotationKind::Uml) {
+            writeTextElement(xml, start.x() + outDir * 10.0, start.y() - 7.0,
+                             marker.sourceLabel, pal.textMuted, 10, "600",
+                             outDir > 0 ? "start" : "end");
+            writeTextElement(xml, finish.x() + inDir * 10.0, finish.y() - 7.0,
+                             marker.targetLabel, pal.textMuted, 10, "600",
+                             inDir > 0 ? "start" : "end");
         } else {
-            const qreal forkApexX = start.x() + outDir * 11.0;
-            writeLine(forkApexX, start.y(), start.x() + outDir * 1.0, start.y() - 6.0);
-            writeLine(forkApexX, start.y(), start.x() + outDir * 1.0, start.y() + 6.0);
-            writeTextElement(xml, start.x() + outDir * 15.0, start.y() - 7.0,
-                             QStringLiteral("N"), pal.textMuted, 10, "600",
-                             outDir > 0 ? "start" : "end");
+            // Crow's Foot: parent bar + child crow's foot
+            const qreal barX = finish.x() + inDir * 8.0;
+            writeLine(barX, finish.y() - 6.0, barX, finish.y() + 6.0);
+            writeTextElement(xml, finish.x() + inDir * 14.0, finish.y() - 7.0,
+                             marker.targetLabel, pal.textMuted, 10, "600",
+                             inDir > 0 ? "start" : "end");
+
+            if (edge.uniqueSource) {
+                const qreal srcBarX = start.x() + outDir * 8.0;
+                writeLine(srcBarX, start.y() - 6.0, srcBarX, start.y() + 6.0);
+                writeTextElement(xml, start.x() + outDir * 14.0, start.y() - 7.0,
+                                 marker.sourceLabel, pal.textMuted, 10, "600",
+                                 outDir > 0 ? "start" : "end");
+            } else {
+                const qreal forkApexX = start.x() + outDir * 11.0;
+                writeLine(forkApexX, start.y(), start.x() + outDir * 1.0, start.y() - 6.0);
+                writeLine(forkApexX, start.y(), start.x() + outDir * 1.0, start.y() + 6.0);
+                writeTextElement(xml, start.x() + outDir * 15.0, start.y() - 7.0,
+                                 marker.sourceLabel, pal.textMuted, 10, "600",
+                                 outDir > 0 ? "start" : "end");
+            }
         }
     }
 
@@ -438,14 +494,23 @@ QByteArray renderCrowFootSvg(const Project &project, const Graph &graph,
         xml.writeAttribute(QStringLiteral("stroke-width"), QStringLiteral("1"));
         xml.writeEndElement();
 
-        const QString title = (isView ? QStringLiteral("视图 · ") : QString()) + displayName(table.node, project.driver);
+        const QString title = formatLayerEntityTitle(project, entity, project.activeLayer);
         writeTextElement(xml, box.left() + 11.0, box.top() + 20.0,
                          elideText(title, 44), pal.headerText, 13, "700");
 
-        const int totalCols = table.columns.size();
+        if (conceptual) {
+            const int relCount = idx < int(graph.incidents.size()) ? int(graph.incidents.at(idx).size()) : 0;
+            const QString summary = formatConceptualSummary(project, entity, relCount);
+            writeTextElement(xml, box.left() + 12.0, box.top() + kHeaderH + 26.0,
+                             elideText(summary, 44), pal.textSecondary, 11);
+            continue;
+        }
+
+        const int totalCols = int(table.columns.size());
         const int shownCols = std::min(totalCols, kMaxShownCols);
         for (int c = 0; c < shownCols; ++c) {
             const auto &col = table.columns[c];
+            const bool isFk = fkCols.contains(col.name.toCaseFolded());
             const qreal rowTop = box.top() + kHeaderH + c * kRowH;
             const qreal textY = rowTop + 15.0;
             qreal nameX = box.left() + 12.0;
@@ -462,7 +527,7 @@ QByteArray renderCrowFootSvg(const Project &project, const Graph &graph,
                 writeTextElement(xml, nameX + 12.0, rowTop + 14.0,
                                  QStringLiteral("PK"), pal.pkFg, 9, "700", "middle");
                 nameX += 30.0;
-            } else if (fkCols.contains(col.name.toCaseFolded())) {
+            } else if (isFk) {
                 xml.writeStartElement(QStringLiteral("rect"));
                 xml.writeAttribute(QStringLiteral("x"), num(nameX));
                 xml.writeAttribute(QStringLiteral("y"), num(rowTop + 4.0));
@@ -476,10 +541,23 @@ QByteArray renderCrowFootSvg(const Project &project, const Graph &graph,
                 nameX += 30.0;
             }
 
-            writeTextElement(xml, nameX, textY, elideText(col.name, 26),
+            QString colDisplayName = col.name;
+            if (project.activeLayer == ModelLayer::Logical) {
+                const auto metaIt = project.logicalMeta.constFind(entity.id);
+                if (metaIt != project.logicalMeta.cend()) {
+                    const QString mapped = metaIt->logicalColumnNames.value(col.name).trimmed();
+                    if (!mapped.isEmpty())
+                        colDisplayName = mapped;
+                }
+                if (colDisplayName == col.name && !col.comment.trimmed().isEmpty())
+                    colDisplayName = col.comment.trimmed();
+            }
+            writeTextElement(xml, nameX, textY, elideText(colDisplayName, 26),
                              pal.textPrimary, 12, col.primaryKey > 0 ? "600" : nullptr);
 
-            const QString typeLabel = elideText(col.type, 20) + (col.nullable ? QString() : QStringLiteral(" NN"));
+            const QString layerType = formatLayerColumnType(project, entity, col, project.activeLayer);
+            const QString typeLabel = elideText(layerType, 20)
+                + ((project.activeLayer == ModelLayer::Physical && !col.nullable) ? QStringLiteral(" NN") : QString());
             writeTextElement(xml, box.right() - 11.0, textY, typeLabel,
                              pal.textMuted, 11, nullptr, "end");
         }

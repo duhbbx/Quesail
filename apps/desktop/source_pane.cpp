@@ -5,6 +5,9 @@
 #include "quesail/trigger_design.hpp"
 #include "source_pane.hpp"
 #include "debug_pane.hpp"
+#include "ops_script_dialog.hpp"
+#include "routine_test_window.hpp"
+#include "quesail/routine_test_profiler.hpp"
 #include "sql_problems_pane.hpp"
 #include "export_paths.hpp"
 #include "quesail/object_management.hpp"
@@ -77,7 +80,18 @@ SourcePane::SourcePane(const quesail::ConnectionProfile& p,const quesail::Catalo
     query=new quesail::ui::Button("查询视图","querySource",quesail::ui::QuickActionIcon::NewQuery);
     query->setToolTip("在新查询标签中编辑 SELECT；查询已保存的视图");toolbar->addWidget(query);
     query->setVisible(quesail::isSourceRelation(n.kind));connect(query,&QToolButton::clicked,this,&SourcePane::queryRequested);
-    toolbar->addWidget(run);run->setVisible(quesail::isSourceRelation(n.kind) || quesail::isRoutineObject(n.kind));debug=new quesail::ui::Button("调试","debugSource",quesail::ui::QuickActionIcon::Search);toolbar->addWidget(debug);debug->setVisible(quesail::isRoutineObject(n.kind));debug->setToolTip("按数据库能力检查环境并启动交互式或辅助调试");connect(debug,&QToolButton::clicked,this,&SourcePane::debugRequested);toolbar->addWidget(stop);auto* format=format_=new quesail::ui::Button("格式化 SQL","formatSource",quesail::ui::QuickActionIcon::Format);toolbar->addWidget(format);auto* convert=convert_=new quesail::ui::Button("转换 SQL","convertSource",quesail::ui::QuickActionIcon::Compare);toolbar->addWidget(convert);auto *outlineToggle = outlineToggle_ = new quesail::ui::Button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);toolbar->addWidget(outlineToggle);connect(convert,&QToolButton::clicked,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(format,&QToolButton::clicked,this,&SourcePane::formatRequested);if (quesail::isPackageObject(n.kind)) {
+    toolbar->addWidget(run);run->setVisible(quesail::isSourceRelation(n.kind) || quesail::isRoutineObject(n.kind));debug=new quesail::ui::Button("调试","debugSource",quesail::ui::QuickActionIcon::Search);toolbar->addWidget(debug);debug->setVisible(quesail::isRoutineObject(n.kind));debug->setToolTip("按数据库能力检查环境并启动交互式或辅助调试");connect(debug,&QToolButton::clicked,this,&SourcePane::debugRequested);
+    testProfile_ = new quesail::ui::Button(quesail::trText(QStringLiteral("测试与剖析")), QStringLiteral("testProfileSource"), quesail::ui::QuickActionIcon::Dashboard);
+    toolbar->addWidget(testProfile_);
+    testProfile_->setVisible(!quesail::isPackageMember(n) && quesail::isRoutineObject(n.kind) && quesail::supportsRoutineTestWindow(p.driver));
+    testProfile_->setToolTip(quesail::trText(QStringLiteral("打开集成测试窗口并支持 DBMS_PROFILER / pg_stat_user_functions 剖析")));
+    connect(testProfile_, &QToolButton::clicked, this, &SourcePane::openTestAndProfiler);
+    opsScript_ = new quesail::ui::Button(quesail::trText(QStringLiteral("运维脚本")), QStringLiteral("opsScriptSource"), quesail::ui::QuickActionIcon::Run);
+    toolbar->addWidget(opsScript_);
+    opsScript_->setToolTip(quesail::trText(QStringLiteral("在运维脚本执行器中运行当前内容（支持 @/@@、SET DEFINE、SPOOL、\\copy、DELIMITER）")));
+    connect(opsScript_, &QToolButton::clicked, this, [this] {
+        openOpsScriptDialog(this, profile, editor ? editor->toPlainText() : QString{});
+    });toolbar->addWidget(stop);auto* format=format_=new quesail::ui::Button("格式化 SQL","formatSource",quesail::ui::QuickActionIcon::Format);toolbar->addWidget(format);auto* convert=convert_=new quesail::ui::Button("转换 SQL","convertSource",quesail::ui::QuickActionIcon::Compare);toolbar->addWidget(convert);auto *outlineToggle = outlineToggle_ = new quesail::ui::Button("结构导航", "toggleSqlOutline", quesail::ui::QuickActionIcon::Outline);toolbar->addWidget(outlineToggle);connect(convert,&QToolButton::clicked,this,[this]{openSqlTool(EditorSqlTool::Convert);});connect(format,&QToolButton::clicked,this,&SourcePane::formatRequested);if (quesail::isPackageObject(n.kind)) {
         splitButton_ = new quesail::ui::Button("并排编辑", "splitPackageSource");
         connect(splitButton_, &QToolButton::clicked, this, &SourcePane::packageSplitRequested);
         toolbar->addWidget(splitButton_);
@@ -305,7 +319,7 @@ quesail::CatalogNode SourcePane::desiredNode()const{
     if(node.kind=="packageBody" && !packageBodyNameEditable_)return node;
     auto n=node;n.object=n.name=name->text().trimmed();return n;
 }
-void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;database=d.node.database;if(d.exists)packageBodyNameEditable_=false;const auto syntaxProfile=effectiveSourceSyntaxProfile(profile,d.node);syntaxDriver_=syntaxProfile.driver;if(connectionContext_)connectionContext_->setText(profile.name+(!d.node.database.isEmpty()?" / "+d.node.database:QString{})+(!d.node.schema.isEmpty() && d.node.schema!=d.node.database?" / "+d.node.schema:QString{}));if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())message->setText(d.creationContext["readOnlyReason"].toString());parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}editor->setDatabaseContext(syntaxProfile,d.node.database,d.node.schema);if(routineOutlineTimer_)routineOutlineTimer_->stop();if(diffHighlightTimer_)diffHighlightTimer_->stop();refreshRoutineOutline();refreshModifiedLineHighlights();parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);setBusy(serviceBusy_);emit draftChanged();}
+void SourcePane::acceptDefinition(const quesail::SourceDefinition& d){baseline=d;node=d.node;database=d.node.database;if(d.exists)packageBodyNameEditable_=false;const auto syntaxProfile=effectiveSourceSyntaxProfile(profile,d.node);syntaxDriver_=syntaxProfile.driver;if(connectionContext_)connectionContext_->setText(profile.name+(!d.node.database.isEmpty()?" / "+d.node.database:QString{})+(!d.node.schema.isEmpty() && d.node.schema!=d.node.database?" / "+d.node.schema:QString{}));if(!d.creationContext["editorHint"].toString().isEmpty())message->setText(d.creationContext["editorHint"].toString());if(d.creationContext["readOnlyDefinition"].toBool() && !d.creationContext["readOnlyReason"].toString().isEmpty())message->setText(d.creationContext["readOnlyReason"].toString());parameterMetadataLoaded_=true;if(d.node.kind=="sequence" && !d.creationContext.value("alterSupported").toBool(true))message->setText("此类型的序列仅支持查看定义和删除，不支持修改参数。");if(d.node.kind=="sequence" && d.creationContext["maxValueOnly"].toBool())message->setText("此版本的序列参数修改仅支持 MAXVALUE；默认草稿不会重置序列起点。");{QSignalBlocker block(name);name->setText(d.node.object);name->setReadOnly(d.exists || (d.node.kind=="packageBody" && !packageBodyNameEditable_));}{QSignalBlocker block(editor);editor->setPlainText(d.node.kind=="sequence"?quesail::sequenceEditSql(d):d.sql);}editor->setDatabaseContext(syntaxProfile,d.node.database,d.node.schema);if(routineOutlineTimer_)routineOutlineTimer_->stop();if(diffHighlightTimer_)diffHighlightTimer_->stop();refreshRoutineOutline();refreshModifiedLineHighlights();parameters->removeRows(0,parameters->rowCount());for(auto n:d.parameters)parameters->appendRow({new QStandardItem(n.name),new QStandardItem(n.detail)});loaded=true;needsReload=false;if(debugger)debugger->setContext(profile,baseline);if(testWindow_)testWindow_->setContext(profile,baseline);setBusy(serviceBusy_);emit draftChanged();}
 
 QVector<QPair<int, QColor>> SourcePane::computeModifiedLineHighlights(
     const QString &baselineSql, const QString &currentSql, bool dark) {
@@ -415,6 +429,14 @@ void SourcePane::setBusy(bool busy){serviceBusy_=busy;
         debug->setToolTip("收集 PostgreSQL 例程发回的 NOTICE 和 WARNING");
     }
     debug->setVisible(debugSupported);debug->setEnabled(debugSupported && debugLoaded && callable && genericWritable && ready && parameterMetadataLoaded_ && baseline.exists && (!dirty() || canTrialTrinoDraft()));
+    if (testProfile_) {
+        const bool canTest = !quesail::isPackageMember(node) && quesail::isRoutineObject(node.kind) &&
+                             quesail::supportsRoutineTestWindow(profile.driver);
+        testProfile_->setVisible(canTest);
+        testProfile_->setEnabled(canTest && !effectiveBusy && loaded && baseline.exists);
+    }
+    if (opsScript_)
+        opsScript_->setEnabled(!effectiveBusy);
     if (debugger && spl) sections_->setTabVisible(sections_->indexOf(debugger), debugLoaded);
     save->setEnabled(writable && ready && (baseline.exists ? dirty() : !editor->toPlainText().trimmed().isEmpty()));
     reload->setEnabled(!activeDebug && !effectiveBusy && (baseline.exists || baseline.creationContext.value("packageRecovery").toBool() || baseline.creationContext.value("packageCreateOutcomeUncertain").toBool()));
@@ -510,6 +532,37 @@ bool SourcePane::canTrialTrinoDraft() const {
         !serviceBusy_ && !debugging() && loaded && !needsReload && baseline.exists && parameterMetadataLoaded_;
 }
 void SourcePane::startDebugger(const quesail::ConnectionProfile& p){if(!debugger || !loaded || !parameterMetadataLoaded_ || needsReload || !baseline.exists || (dirty() && !canTrialTrinoDraft()))return;profile=p;debugger->activate(p,baseline);}
+void SourcePane::openTestAndProfiler() {
+    if (quesail::isPackageMember(node) || !quesail::isRoutineObject(node.kind) ||
+        !quesail::supportsRoutineTestWindow(profile.driver))
+        return;
+    if (!testWindow_) {
+        testWindow_ = new RoutineTestWindow(sections_);
+        sections_->addTab(testWindow_, quesail::trText(QStringLiteral("测试与剖析")));
+        connect(testWindow_, &RoutineTestWindow::sourceLineSelected, this, [this](int lineNumber) {
+            if (!editor || !editor->document() || lineNumber <= 0)
+                return;
+            if (sections_ && editorArea_)
+                sections_->setCurrentWidget(editorArea_);
+            const int maxLine = qMax(0, editor->document()->blockCount() - 1);
+            const int targetLine = qBound(0, lineNumber - 1, maxLine);
+            const QTextBlock block = editor->document()->findBlockByLineNumber(targetLine);
+            if (block.isValid()) {
+                QTextCursor cursor(block);
+                editor->setTextCursor(cursor);
+                editor->centerCursor();
+                editor->ensureCursorVisible();
+                editor->setFocus();
+            }
+        });
+        connect(testWindow_, &RoutineTestWindow::statusNotice, this, [this](const QString &text) {
+            if (message)
+                message->setText(text);
+        });
+    }
+    testWindow_->setContext(profile, baseline);
+    sections_->setCurrentWidget(testWindow_);
+}
 bool SourcePane::debugging()const{return debugger && debugger->active();}
 
 QString SourcePane::tabTitle() const {

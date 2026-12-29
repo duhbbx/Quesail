@@ -160,14 +160,67 @@ def load_active_config(*, staged: bool) -> tuple[dict[str, int], dict[str, tuple
     return parse_config(baseline_file.read_bytes(), BASELINE_REL)
 
 
-def check_baseline_integrity(current_baseline: dict[str, int]) -> list[str]:
-    head_blob = read_git_blob(f"HEAD:{BASELINE_REL}")
+def renamed_paths_map(*, staged: bool, diff_base: str | None) -> dict[str, str]:
+    base = diff_base or "HEAD"
+    if not staged and not git_ref_exists(base):
+        return {}
+    args = ["diff"]
+    if staged:
+        args.append("--cached")
+    else:
+        args.append(base)
+    args.extend(["--name-status", "-M30%", "-z"])
+    out = run_git(args, text=False, check=False)
+    if not isinstance(out, bytes) or not out:
+        return {}
+    tokens = [t.decode("utf-8", errors="surrogateescape") for t in out.split(b"\x00") if t]
+    renames: dict[str, str] = {}
+    i = 0
+    while i < len(tokens):
+        status = tokens[i]
+        i += 1
+        if status.startswith(("R", "C")):
+            if i + 1 < len(tokens):
+                old_path = normalize_path(tokens[i])
+                new_path = normalize_path(tokens[i + 1])
+                if status.startswith("R"):
+                    renames[new_path] = old_path
+            i += 2
+        else:
+            i += 1
+    return renames
+
+
+def check_baseline_integrity(
+    current_baseline: dict[str, int],
+    *,
+    staged: bool = False,
+    diff_base: str | None = None,
+) -> list[str]:
+    base = diff_base or "HEAD"
+    head_blob = read_git_blob(f"{base}:{BASELINE_REL}")
     if head_blob is None:
         return []
-    _, _, head_baseline = parse_config(head_blob, f"HEAD:{BASELINE_REL}")
+    _, _, head_baseline = parse_config(head_blob, f"{base}:{BASELINE_REL}")
+    renames = renamed_paths_map(staged=staged, diff_base=diff_base)
+    claimed_old: set[str] = set()
     errors: list[str] = []
     for path, lines in sorted(current_baseline.items()):
         if path not in head_baseline:
+            old_path = renames.get(path)
+            if (
+                old_path is not None
+                and old_path in head_baseline
+                and old_path not in current_baseline
+                and old_path not in claimed_old
+            ):
+                claimed_old.add(old_path)
+                if lines > head_baseline[old_path]:
+                    errors.append(
+                        f"{BASELINE_REL}: baseline['{path}'] increased on rename from '{old_path}' "
+                        f"({head_baseline[old_path]} -> {lines}); ratchet baselines may only decrease or be removed"
+                    )
+                continue
             errors.append(
                 f"{BASELINE_REL}: baseline['{path}']={lines} cannot be added directly; "
                 "split the file or use an allowlist entry with an explicit reason"
@@ -332,7 +385,11 @@ def cmd_ratchet() -> int:
 
 def run_check(mode: str, diff_base: str | None) -> int:
     limits, allowlist, baseline = load_active_config(staged=(mode == "staged"))
-    integrity_errors = check_baseline_integrity(baseline)
+    integrity_errors = check_baseline_integrity(
+        baseline,
+        staged=(mode == "staged"),
+        diff_base=diff_base,
+    )
 
     if mode == "staged":
         files = staged_source_files()

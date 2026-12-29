@@ -83,6 +83,7 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor_smart_indent.cpp
     apps/desktop/editor_commands.cpp
     apps/desktop/editor_completion.cpp
+    apps/desktop/editor_lsp_completion_bridge.cpp
     apps/desktop/editor_completion_popup.cpp
     apps/desktop/editor_live_template_session.cpp
     apps/desktop/editor_diagnostics.cpp
@@ -208,6 +209,7 @@ set(quesail_desktop_design_sources
     apps/desktop/dependency_graph_view.cpp
     apps/desktop/drop_impact_panel.cpp
     apps/desktop/er_canvas.cpp
+    apps/desktop/er_diagram_bar.cpp
     apps/desktop/health_recovery_pane.cpp
     apps/desktop/modern_db_workbench_pane.cpp
     apps/desktop/nosql_specialized_dialogs.cpp
@@ -304,6 +306,9 @@ set(quesail_desktop_library_sources
     apps/desktop/db2_mqt_dialog.cpp
     apps/desktop/debug_controller.cpp
     apps/desktop/debug_pane.cpp
+    apps/desktop/routine_profiler_panel.cpp
+    apps/desktop/routine_test_window.cpp
+    apps/desktop/ops_script_dialog.cpp
     apps/desktop/document_editor.cpp
     apps/desktop/driver_error_action.cpp
     apps/desktop/driver_manager_pane.cpp

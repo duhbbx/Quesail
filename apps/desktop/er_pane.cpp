@@ -1,6 +1,9 @@
 #include "quesail/operation_timing.hpp"
 #include "quesail/i18n.hpp"
 #include "er_pane.hpp"
+#include "er_diagram_bar.hpp"
+#include <QCheckBox>
+#include <QListWidget>
 #include <QTreeWidget>
 #include "components.hpp"
 #include "editor.hpp"
@@ -254,6 +257,8 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     viewTools->addWidget(zoom_);
     viewTools->addWidget(zoomIn);
     drawing->addWidget(viewToolbar);
+    diagramBar_ = new ui::er::ErDiagramBar(right);
+    drawing->addWidget(diagramBar_);
     canvas_ = new ui::er::Canvas;
     drawing->addWidget(canvas_,1);
     split->addWidget(right);
@@ -288,7 +293,10 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     });
     canvas_->selected = [this](int i){select(i,false,true);};
     canvas_->opened = [this](int i){if(i < project_.entities.size()) editTable(i,project_.entities[i].table.node.kind=="view");};
-    canvas_->moved = [this](int i,const QPointF& point){project_.entities[i].position = point;changed();};
+    canvas_->moved = [this](int i,const QPointF& point){
+        m::saveCanvasPosition(project_, project_.entities[i].id, point);
+        changed();
+    };
     canvas_->zoomed = [this](qreal scale){zoom_->setText(QString::number(scale*100,'f',scale<.05?1:0)+"%");};
     canvas_->annotationStateChanged = [this,annotations] {
         const bool visible = canvas_->annotationsVisible();
@@ -306,7 +314,7 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     connect(zoomIn,&QToolButton::clicked,this,[this]{canvas_->zoom(1.25);});
     connect(fit,&QToolButton::clicked,canvas_,&ui::er::Canvas::fit);
     auto relayout = [this] {
-        for (auto& table : project_.entities) table.position.reset();
+        m::clearActiveCanvasPositions(project_);
         changed();
         rebuild(true);
     };
@@ -317,6 +325,70 @@ ErPane::ErPane(const QString& draftDirectory,QWidget* parent)
     connect(grouping_,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this,relayout](int n) {
         if (!syncing_) { project_.grouping = m::GroupKind(n); relayout(); }
     });
+    diagramBar_->diagramSelected = [this](const QString& id) {
+        if (project_.activeDiagramId == id) return;
+        project_.activeDiagramId = id;
+        for (int i = 0; i < int(project_.entities.size()); ++i) {
+            const auto pos = m::canvasPosition(project_, project_.entities[i].id);
+            project_.entities[i].position = pos;
+        }
+        changed();
+        rebuild(true);
+    };
+    diagramBar_->newDiagramRequested = [this] {
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, quesail::trText(QStringLiteral("新建画布")),
+            quesail::trText(QStringLiteral("画布名称")), QLineEdit::Normal,
+            quesail::trText(QStringLiteral("画布 %1")).arg(int(project_.diagrams.size()) + 1), &ok);
+        if (!ok || name.trimmed().isEmpty()) return;
+        m::ensureDefaultDiagram(project_);
+        QSet<m::EntityId> initial;
+        if (selected_ >= 0 && selected_ < int(project_.entities.size()))
+            initial.insert(project_.entities[selected_].id);
+        m::createDiagram(project_, name.trimmed(), initial);
+        changed();
+        rebuild(true);
+    };
+    diagramBar_->renameDiagramRequested = [this] {
+        const m::DiagramCanvas* cur = m::activeDiagram(project_);
+        if (!cur) return;
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, quesail::trText(QStringLiteral("重命名画布")),
+            quesail::trText(QStringLiteral("画布名称")), QLineEdit::Normal, cur->name, &ok);
+        if (!ok || name.trimmed().isEmpty()) return;
+        if (m::renameDiagram(project_, cur->id, name.trimmed())) {
+            diagramBar_->syncFromProject(project_);
+            changed();
+        }
+    };
+    diagramBar_->deleteDiagramRequested = [this] {
+        const m::DiagramCanvas* cur = m::activeDiagram(project_);
+        if (!cur || int(project_.diagrams.size()) <= 1) return;
+        if (quesail::ui::MessageDialog::question(
+                this, quesail::trText(QStringLiteral("删除画布")),
+                quesail::trText(QStringLiteral("删除画布“%1”？表定义不会被删除。")).arg(cur->name),
+                QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
+            return;
+        if (m::deleteDiagram(project_, cur->id)) {
+            changed();
+            rebuild(true);
+        }
+    };
+    diagramBar_->assignEntitiesRequested = [this] { assignDiagramEntities(); };
+    diagramBar_->layerChanged = [this](m::ModelLayer layer) {
+        if (project_.activeLayer == layer) return;
+        project_.activeLayer = layer;
+        changed();
+        canvas_->update();
+    };
+    diagramBar_->notationChanged = [this](m::NotationKind notation) {
+        if (project_.notation == notation) return;
+        project_.notation = notation;
+        changed();
+        canvas_->update();
+    };
     rebuild(true);
 }
 
@@ -404,6 +476,9 @@ ErPane::PreparedDiagram ErPane::prepareDiagram(const m::Project& project) {
 
 void ErPane::showDiagram(PreparedDiagram diagram,bool fit,bool keepCardState) {
     const quesail::OperationTimer timing(quesail::TimedOperation::ErDisplay);
+    m::ensureDefaultDiagram(project_);
+    if (diagramBar_)
+        diagramBar_->syncFromProject(project_);
     graph_ = std::move(diagram.graph);
     auto& scene = diagram.scene;
     tableList_->setSource(project_,graph_);
@@ -771,6 +846,42 @@ void ErPane::groupTable() {
     }
     changed();
     rebuild();
+}
+
+void ErPane::assignDiagramEntities() {
+    if (busy()) return;
+    m::ensureDefaultDiagram(project_);
+    const m::DiagramCanvas* cur = m::activeDiagram(project_);
+    if (!cur) return;
+    ui::Dialog dialog(this);
+    dialog.setWindowTitle(quesail::trText(QStringLiteral("分配画布对象")));
+    dialog.resize(420, 480);
+    auto* vbox = new QVBoxLayout(&dialog);
+    auto* list = new QListWidget(&dialog);
+    for (int i = 0; i < int(project_.entities.size()); ++i) {
+        const auto& e = project_.entities.at(i);
+        if (e.removed) continue;
+        auto* item = new QListWidgetItem(m::displayName(e.table.node, project_.driver), list);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setData(Qt::UserRole, int(e.id));
+        item->setCheckState(cur->entityIds.contains(e.id) ? Qt::Checked : Qt::Unchecked);
+    }
+    vbox->addWidget(list, 1);
+    auto* btns = new ui::FormButtons;
+    vbox->addWidget(btns);
+    connect(btns, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(btns, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    if (dialog.exec() != QDialog::Accepted) return;
+    QSet<m::EntityId> chosen;
+    for (int row = 0; row < list->count(); ++row) {
+        const QListWidgetItem* item = list->item(row);
+        if (item->checkState() == Qt::Checked)
+            chosen.insert(m::EntityId(item->data(Qt::UserRole).toUInt()));
+    }
+    if (m::assignEntitiesToDiagram(project_, cur->id, chosen)) {
+        changed();
+        rebuild(true);
+    }
 }
 
 void ErPane::removeSelected() {

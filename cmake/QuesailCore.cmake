@@ -97,6 +97,8 @@ set(quesail_core_sources
     src/core/result_pivot.cpp
     src/core/result_profiler.cpp
     src/core/result_profiler_sql.cpp
+    src/core/ops_script_runner.cpp
+    src/core/routine_test_profiler.cpp
     src/core/script_document.cpp
     src/core/sql_editor_helpers.cpp
     src/core/sql_file_task.cpp
@@ -432,6 +434,7 @@ set(quesail_core_sources
     src/core/er_compare.cpp
     src/core/er_layout.cpp
     src/core/er_model.cpp
+    src/core/er_diagrams.cpp
     src/core/er_reverse.cpp
     src/core/er_reverse_ext_queries.cpp
     src/core/er_routing.cpp
@@ -638,6 +641,9 @@ if(QUESAIL_ENABLE_PCH)
         src/core/grid_analytics.cpp
         src/core/result_profiler.cpp
         src/core/result_profiler_sql.cpp
+        src/core/er_diagrams.cpp
+        src/core/ops_script_runner.cpp
+        src/core/routine_test_profiler.cpp
         src/core/cell_smart_decode.cpp
         src/core/data_staging_sql.cpp
         src/core/local_history_store.cpp

@@ -90,6 +90,7 @@ IDE_FILES = (
 
 IDE_HEADERS = (
     "completion.hpp", "completion_internal.hpp",
+    "completion_contributors.hpp", "completion_dialect_state.hpp",
     "completion_dialect_tables.hpp", "completion_provider.hpp",
     "scope_resolver.hpp", "outline.hpp", "outline_internal.hpp",
     "signature_help.hpp", "symbol_info.hpp", "symbol_info_internal.hpp",
@@ -204,7 +205,7 @@ def scan_naked_cursor_assignments() -> List[str]:
             continue
         rel = path.relative_to(ROOT).as_posix()
         # cst_formatter_tree.cpp defines its own local formatter cursor_ field.
-        if rel == "src/sql/compiler/cst_formatter_tree.cpp":
+        if rel == "src/sql/compiler/formatter/cst_formatter_tree.cpp":
             continue
         masked = strip_comments_and_strings(path.read_text(encoding="utf-8", errors="replace"))
         for match in NAKED_CURSOR_ASSIGN_RE.finditer(masked):
@@ -300,9 +301,12 @@ def scan_frontend_and_syntax_files() -> List[str]:
 
 def scan_ide_files() -> Dict[str, int]:
     counts: Dict[str, int] = {}
-    for name in IDE_FILES + IDE_HEADERS:
-        path = ROOT / "src" / "sql" / "compiler" / name
-        if not path.is_file():
+    target_names = set(IDE_FILES + IDE_HEADERS)
+    base = ROOT / "src" / "sql" / "compiler"
+    if not base.is_dir():
+        return counts
+    for path in sorted(base.rglob("*")):
+        if not path.is_file() or path.name not in target_names:
             continue
         rel = path.relative_to(ROOT).as_posix()
         masked = strip_comments_and_strings(path.read_text(encoding="utf-8", errors="replace"))

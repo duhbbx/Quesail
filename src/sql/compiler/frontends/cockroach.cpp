@@ -1,6 +1,6 @@
 #include "../cockroach_hints.hpp"
 #include "../cockroach_index.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 #include <algorithm>
 #include <charconv>
 #include <set>

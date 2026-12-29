@@ -1,0 +1,153 @@
+name: Top-20 Live-DB Regression Matrix
+
+on:
+  schedule:
+    - cron: '0 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: 'Engine tier to execute'
+        required: true
+        type: choice
+        default: core
+        options:
+          - embedded
+          - core
+          - extended
+          - olap
+          - all
+      engines:
+        description: 'Optional comma-separated engine names/keys override'
+        required: false
+        type: string
+        default: ''
+      include_existing_live_ctest:
+        description: 'Also execute existing ctest -L live-db suite'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-top20-regression-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  top20-live:
+    name: Top-20 Live Regression (${{ inputs.tier || 'core' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      QUESAIL_TIER: ${{ inputs.tier || 'core' }}
+      QUESAIL_ENGINES: ${{ inputs.engines || '' }}
+      QUESAIL_COMPOSE_FILE: deploy/docker/docker-compose.top20-live.yml
+      QUESAIL_REPORT_JSON: build-live/top20-live-report.json
+      QUESAIL_REPORT_MD: build-live/top20-live-report.md
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build g++ pkg-config \
+            qt6-base-dev qt6-5compat-dev qt6-websockets-dev \
+            libsqlite3-dev libpq-dev libmysqlclient-dev libhiredis-dev \
+            libssl-dev libssh2-1-dev default-jdk-headless
+
+      - name: Configure and build quesail-top20-live-regression-tests
+        run: |
+          cmake -S . -B build-live -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build-live --target quesail-top20-live-regression-tests --parallel "$(nproc)"
+
+      - name: Run Top-20 live regression matrix
+        env:
+          # Secret-gated commercial / domestic databases (self-hosted or external endpoints)
+          QUESAIL_LIVE_ORACLE_HOST: ${{ secrets.QUESAIL_LIVE_ORACLE_HOST }}
+          QUESAIL_LIVE_ORACLE_PORT: ${{ secrets.QUESAIL_LIVE_ORACLE_PORT }}
+          QUESAIL_LIVE_ORACLE_USER: ${{ secrets.QUESAIL_LIVE_ORACLE_USER }}
+          QUESAIL_LIVE_ORACLE_PASSWORD: ${{ secrets.QUESAIL_LIVE_ORACLE_PASSWORD }}
+          QUESAIL_LIVE_ORACLE_DB: ${{ secrets.QUESAIL_LIVE_ORACLE_DB }}
+          QUESAIL_LIVE_ORACLE_SCHEMA: ${{ secrets.QUESAIL_LIVE_ORACLE_SCHEMA }}
+          QUESAIL_LIVE_DAMENG_HOST: ${{ secrets.QUESAIL_LIVE_DAMENG_HOST }}
+          QUESAIL_LIVE_DAMENG_PORT: ${{ secrets.QUESAIL_LIVE_DAMENG_PORT }}
+          QUESAIL_LIVE_DAMENG_USER: ${{ secrets.QUESAIL_LIVE_DAMENG_USER }}
+          QUESAIL_LIVE_DAMENG_PASSWORD: ${{ secrets.QUESAIL_LIVE_DAMENG_PASSWORD }}
+          QUESAIL_LIVE_DAMENG_SCHEMA: ${{ secrets.QUESAIL_LIVE_DAMENG_SCHEMA }}
+          QUESAIL_LIVE_DAMENG_JAR: ${{ secrets.QUESAIL_LIVE_DAMENG_JAR }}
+          QUESAIL_LIVE_KINGBASE_HOST: ${{ secrets.QUESAIL_LIVE_KINGBASE_HOST }}
+          QUESAIL_LIVE_KINGBASE_PORT: ${{ secrets.QUESAIL_LIVE_KINGBASE_PORT }}
+          QUESAIL_LIVE_KINGBASE_USER: ${{ secrets.QUESAIL_LIVE_KINGBASE_USER }}
+          QUESAIL_LIVE_KINGBASE_PASSWORD: ${{ secrets.QUESAIL_LIVE_KINGBASE_PASSWORD }}
+          QUESAIL_LIVE_KINGBASE_DB: ${{ secrets.QUESAIL_LIVE_KINGBASE_DB }}
+          QUESAIL_LIVE_KINGBASE_JAR: ${{ secrets.QUESAIL_LIVE_KINGBASE_JAR }}
+          QUESAIL_LIVE_OB_HOST: ${{ secrets.QUESAIL_LIVE_OB_HOST }}
+          QUESAIL_LIVE_OB_PORT: ${{ secrets.QUESAIL_LIVE_OB_PORT }}
+          QUESAIL_LIVE_OB_USER: ${{ secrets.QUESAIL_LIVE_OB_USER }}
+          QUESAIL_LIVE_OB_PASSWORD: ${{ secrets.QUESAIL_LIVE_OB_PASSWORD }}
+          QUESAIL_LIVE_OB_DB: ${{ secrets.QUESAIL_LIVE_OB_DB }}
+          QUESAIL_LIVE_OB_MODE: ${{ secrets.QUESAIL_LIVE_OB_MODE }}
+          QUESAIL_LIVE_DORIS_HOST: ${{ secrets.QUESAIL_LIVE_DORIS_HOST }}
+          QUESAIL_LIVE_DORIS_PORT: ${{ secrets.QUESAIL_LIVE_DORIS_PORT }}
+          QUESAIL_LIVE_DORIS_USER: ${{ secrets.QUESAIL_LIVE_DORIS_USER }}
+          QUESAIL_LIVE_DORIS_PASSWORD: ${{ secrets.QUESAIL_LIVE_DORIS_PASSWORD }}
+          QUESAIL_LIVE_STARROCKS_HOST: ${{ secrets.QUESAIL_LIVE_STARROCKS_HOST }}
+          QUESAIL_LIVE_STARROCKS_PORT: ${{ secrets.QUESAIL_LIVE_STARROCKS_PORT }}
+          QUESAIL_LIVE_STARROCKS_USER: ${{ secrets.QUESAIL_LIVE_STARROCKS_USER }}
+          QUESAIL_LIVE_STARROCKS_PASSWORD: ${{ secrets.QUESAIL_LIVE_STARROCKS_PASSWORD }}
+          QUESAIL_LIVE_OPENGAUSS_HOST: ${{ secrets.QUESAIL_LIVE_OPENGAUSS_HOST }}
+          QUESAIL_LIVE_OPENGAUSS_PORT: ${{ secrets.QUESAIL_LIVE_OPENGAUSS_PORT }}
+          QUESAIL_LIVE_OPENGAUSS_USER: ${{ secrets.QUESAIL_LIVE_OPENGAUSS_USER }}
+          QUESAIL_LIVE_OPENGAUSS_PASSWORD: ${{ secrets.QUESAIL_LIVE_OPENGAUSS_PASSWORD }}
+          QUESAIL_LIVE_OPENGAUSS_DB: ${{ secrets.QUESAIL_LIVE_OPENGAUSS_DB }}
+          QUESAIL_LIVE_OPENGAUSS_JAR: ${{ secrets.QUESAIL_LIVE_OPENGAUSS_JAR }}
+        run: |
+          args=(
+            --build-dir build-live
+            --tier "$QUESAIL_TIER"
+            --compose-file "$QUESAIL_COMPOSE_FILE"
+            --report-json "$QUESAIL_REPORT_JSON"
+            --report-md "$QUESAIL_REPORT_MD"
+            --wait-seconds 90
+          )
+          if [[ "$QUESAIL_TIER" != "embedded" && -z "$QUESAIL_ENGINES" ]]; then
+            args+=(--compose-up --ci-gate)
+          elif [[ "$QUESAIL_TIER" == "embedded" && -z "$QUESAIL_ENGINES" ]]; then
+            args+=(--ci-gate)
+          fi
+          if [[ -n "$QUESAIL_ENGINES" ]]; then
+            args+=(--engines "$QUESAIL_ENGINES")
+          fi
+          if [[ "${{ inputs.include_existing_live_ctest }}" == "true" ]]; then
+            args+=(--include-existing-live-ctest)
+          fi
+          python3 scripts/run-top20-live-regression.py "${args[@]}"
+
+      - name: Publish scorecard to step summary
+        if: always()
+        run: |
+          if [[ -f "$QUESAIL_REPORT_MD" && -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+            cat "$QUESAIL_REPORT_MD" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload JSON and Markdown scorecard artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: top20-live-scorecard-${{ inputs.tier || 'core' }}
+          path: |
+            build-live/top20-live-report.json
+            build-live/top20-live-report.md
+          if-no-files-found: warn
+
+      - name: Tear down Docker Compose stack
+        if: always()
+        run: |
+          if [[ -f "$QUESAIL_COMPOSE_FILE" ]]; then
+            docker compose -f "$QUESAIL_COMPOSE_FILE" \
+              --profile core --profile extended --profile olap --profile all \
+              down -v --remove-orphans || true
+          fi

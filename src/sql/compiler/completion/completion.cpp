@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/completion_contributors.hpp"
 #include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "mysql_variables.hpp"
@@ -928,7 +929,46 @@ namespace quesail::sql::compiler {
 CompletionResult completeSql(Dialect d, std::string source, std::size_t cursor,
                              const CatalogSnapshot *catalog, NameResolutionContext names,
                              CompletionOptions options) {
-  return completion_detail::runCompleteSqlWithCstFastPath(d, std::move(source), cursor, catalog, std::move(names), std::move(options));
+  auto &contributorRegistry = globalCompletionContributorRegistry();
+  const bool hasContributors = contributorRegistry.count() > 0;
+  std::string sourceSnapshot;
+  const SqlExtension extension = options.language.extension;
+  const KeywordCase keywordCase = options.keywordCase;
+  const bool automatic = options.automatic;
+  const std::size_t maxItems = options.maxItems;
+  if (hasContributors) sourceSnapshot = source;
+
+  CompletionResult result = completion_detail::runCompleteSqlWithCstFastPath(
+      d, std::move(source), cursor, catalog, std::move(names), std::move(options));
+
+  if (hasContributors && !result.suppressed) {
+    const bool stopped = std::any_of(
+        result.diagnostics.begin(), result.diagnostics.end(),
+        [](const Diagnostic &diag) { return diag.code == DiagnosticCode::Stopped; });
+    if (!stopped) {
+      std::size_t prefixBegin = result.replacement.begin;
+      std::size_t prefixEnd = std::min(cursor, result.replacement.end);
+      if (prefixBegin > prefixEnd || prefixEnd > sourceSnapshot.size()) {
+        prefixEnd = std::min(cursor, sourceSnapshot.size());
+        prefixBegin = prefixEnd;
+        while (prefixBegin > 0 &&
+               completion_detail::wordByte(static_cast<unsigned char>(sourceSnapshot[prefixBegin - 1]))) {
+          --prefixBegin;
+        }
+      }
+      CompletionContributorContext ctx;
+      ctx.profile = DialectProfile{d, extension};
+      ctx.source = sourceSnapshot;
+      ctx.cursor = std::min(cursor, sourceSnapshot.size());
+      ctx.prefix = std::string_view(sourceSnapshot).substr(prefixBegin, prefixEnd - prefixBegin);
+      ctx.replacement = result.replacement;
+      ctx.catalog = catalog;
+      ctx.keywordCase = keywordCase;
+      ctx.automatic = automatic;
+      contributorRegistry.runPipeline(ctx, result.items, maxItems);
+    }
+  }
+  return result;
 }
 const char *completionKindName(CompletionKind k) {
   switch (k) {

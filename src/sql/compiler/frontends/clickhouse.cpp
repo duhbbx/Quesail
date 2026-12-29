@@ -1,5 +1,5 @@
 #include "frontends_mysql.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 #include "../stack_budget.hpp"
 #include <charconv>
 #include <unordered_set>

@@ -16,8 +16,8 @@
 #include <unordered_set>
 #include "quesail/sql/client_line.hpp"
 #include "quesail/sql/sqlserver_control.hpp"
-#include "../oracle_script.hpp"
-#include "../source_prefix.hpp"
+#include "../../oracle_script.hpp"
+#include "../../source_prefix.hpp"
 #include "firebird_temporal.hpp"
 #include "firebird_numeric.hpp"
 #include "mysql_json_functions.hpp"

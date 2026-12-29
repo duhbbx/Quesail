@@ -8,7 +8,7 @@
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/lexical_rules.hpp"
-#include "../source_prefix.hpp"
+#include "../../source_prefix.hpp"
 
 #include <algorithm>
 #include <cstddef>

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "frontends_postgres.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_routine_traits.hpp"
 
 namespace quesail::sql::compiler {

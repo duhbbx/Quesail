@@ -1,5 +1,5 @@
 #include "frontends.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 
 namespace quesail::sql::compiler {
 std::pair<std::string, int> RisingWaveParser::binaryOperator() const {

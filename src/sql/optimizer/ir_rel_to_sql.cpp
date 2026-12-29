@@ -2,6 +2,7 @@
 #include "ir_rel_to_sql_advanced.hpp"
 #include "ir_rel_to_sql_canonical.hpp"
 #include "ir_render_common.hpp"
+#include "quesail/sql/compiler/dialect_render_spec.hpp"
 #include "quesail/sql/optimizer/dialect_spec.hpp"
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
@@ -12,7 +13,6 @@
 namespace quesail::sql::optimizer {
 namespace {
 
-using ir_render_detail::emitPaginationSql;
 using ir_render_detail::renderBoundRexSql;
 using ir_render_detail::UnboundRexEnv;
 using ir_render_detail::upperStr;
@@ -122,12 +122,10 @@ struct MultiBlockCtx {
   std::string nextSubAlias() { return "sub" + std::to_string(++subAliasSeq); }
 
   std::string quoteTableParts(const std::vector<std::string> &parts) const {
-    std::string out;
-    for (std::size_t i = 0; i < parts.size(); ++i) {
-      if (i) out.push_back('.');
-      out += policy.quoteIdentifier(parts[i]);
-    }
-    return out;
+    std::vector<std::string_view> views;
+    views.reserve(parts.size());
+    for (const auto &p : parts) views.emplace_back(p);
+    return compiler::dialectRenderSpec(spec.profile).quoteQualified(views);
   }
 
   std::string formatAliasSuffix(const std::string &alias) const {
@@ -136,7 +134,24 @@ struct MultiBlockCtx {
   }
 
   std::string emitPagination(const RelNode &limitNode, const RelNode *sortNode) const {
-    return emitPaginationSql(limitNode, sortNode, policy);
+    const auto &rs = compiler::dialectRenderSpec(spec.profile);
+    if (policy.pagination == PlanPaginationStyle::TopOrOffsetFetch &&
+        !sortNode && limitNode.rowOffset && *limitNode.rowOffset == 0)
+      return {};
+    const auto lim = limitNode.rowLimit
+                         ? std::optional<std::int64_t>(static_cast<std::int64_t>(*limitNode.rowLimit))
+                         : std::nullopt;
+    const auto off = limitNode.rowOffset
+                         ? std::optional<std::int64_t>(static_cast<std::int64_t>(*limitNode.rowOffset))
+                         : std::nullopt;
+    if (policy.pagination == PlanPaginationStyle::TopOrOffsetFetch) {
+      std::string prefix = sortNode ? "" : " ORDER BY (SELECT NULL)";
+      const auto effectiveOff = off.value_or(0);
+      return prefix + " OFFSET " + std::to_string(effectiveOff) + " ROWS" +
+             (lim ? (" FETCH NEXT " + std::to_string(*lim) + " ROWS ONLY") : "");
+    }
+    const std::string page = rs.renderPagination(lim, off);
+    return page.empty() ? page : (" " + page);
   }
 
   using UnboundEnv = UnboundRexEnv;
@@ -1162,9 +1177,10 @@ struct MultiBlockCtx {
                                           : " IS NULL THEN 1 ELSE 0 END, ");
         }
         orderSql += keySql + (sortNode->descending[i] ? " DESC" : " ASC");
-        if (policy.supportsNullsOrdering) {
-          if (nullOrd == "FIRST") orderSql += " NULLS FIRST";
-          else if (nullOrd == "LAST") orderSql += " NULLS LAST";
+        if (policy.supportsNullsOrdering && (nullOrd == "FIRST" || nullOrd == "LAST")) {
+          const auto &rs = compiler::dialectRenderSpec(spec.profile);
+          const std::string rendered = rs.renderNullsOrder(nullOrd == "FIRST");
+          if (!rendered.empty()) orderSql += " " + rendered;
         }
       }
     }
@@ -1178,7 +1194,9 @@ struct MultiBlockCtx {
     std::string sql = "SELECT ";
     if (distinctSelect) sql += "DISTINCT ";
     if (useSqlServerTop)
-      sql += "TOP (" + std::to_string(static_cast<std::uint64_t>(*limitNode->rowLimit)) + ") ";
+      sql += compiler::dialectRenderSpec(spec.profile)
+                 .renderPagination(static_cast<std::int64_t>(*limitNode->rowLimit), std::nullopt) +
+             " ";
     for (std::size_t i = 0; i < selectItems.size(); ++i) {
       if (i) sql += ", ";
       sql += selectItems[i];

@@ -1,5 +1,6 @@
 #include "printer_internal.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
+#include "quesail/sql/compiler/dialect_render_spec.hpp"
 namespace quesail::sql::compiler::printer_detail {
 
 void Printer::arrayIndexExpression(const ModelStatement &q, const IndexElement &key) {
@@ -185,16 +186,7 @@ auto Printer::quotedIdentifier(const std::string &name) const -> std::string {
       fail("invalid empty/NUL identifier", DiagnosticCode::InvalidQueryShape);
     if (name.size() > options.maxBytes)
       fail("identifier exceeds output budget", DiagnosticCode::ResourceLimit);
-    const char open = mysql() ? '`' : mssql() ? '[' : '"';
-    const char close = mssql() ? ']' : open;
-    std::string out(1, open);
-    for (char ch : name) {
-      if (ch == close)
-        out.push_back(close);
-      out.push_back(ch);
-    }
-    out.push_back(close);
-    return out;
+    return dialectRenderSpec(dialect).quoteIdent(name);
   }
 
 void Printer::parameter(std::string_view value, bool userVariable) {

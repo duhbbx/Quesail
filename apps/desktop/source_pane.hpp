@@ -12,6 +12,7 @@ class QStandardItemModel;
 class QLabel;
 class EditorSqlTools;
 class DebugPane;
+class RoutineTestWindow;
 class QTabWidget;
 class QHBoxLayout;
 class QSplitter;
@@ -28,6 +29,10 @@ public:
     SqlEditor* editor;
     DebugPane* debugger=nullptr;
     QToolButton* debug;
+    QToolButton* testProfile_ = nullptr;
+    QToolButton* opsScript_ = nullptr;
+    RoutineTestWindow* testWindow_ = nullptr;
+    void openTestAndProfiler();
     void startDebugger(const quesail::ConnectionProfile&);
     bool debugging()const;
     bool canTrialTrinoDraft() const;

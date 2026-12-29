@@ -3,8 +3,8 @@
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
-#include "../../src/sql/compiler/completion_cst_context.hpp"
-#include "../../src/sql/compiler/completion_scoring.hpp"
+#include "../../src/sql/compiler/completion/completion_cst_context.hpp"
+#include "../../src/sql/compiler/completion/completion_scoring.hpp"
 #include <algorithm>
 #include <cassert>
 #include <chrono>

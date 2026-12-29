@@ -1,5 +1,5 @@
 #include "frontends_postgres.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>

@@ -1,5 +1,5 @@
 #include "../sqlserver_query_hints.hpp"
-#include "../dialect_ast_parser.hpp"
+#include "../dialects/dialect_ast_parser.hpp"
 #include "frontends.hpp"
 #include "../sqlserver_keywords.hpp"
 #include "../sqlserver_type_methods.hpp"

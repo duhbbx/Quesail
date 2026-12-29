@@ -9,9 +9,9 @@
     "include/quesail/sql/compiler/routine_decl_meta.hpp",
     "include/quesail/sql/compiler/conversion_report.hpp",
     "src/sql/compiler/parser.hpp",
-    "src/sql/compiler/cst_syntax_tree.cpp",
-    "src/sql/compiler/cst_parser_events.cpp",
-    "src/sql/compiler/cst_zero_copy_ast.cpp"
+    "src/sql/compiler/cst/cst_syntax_tree.cpp",
+    "src/sql/compiler/cst/cst_parser_events.cpp",
+    "src/sql/compiler/cst/cst_zero_copy_ast.cpp"
   ],
   "shards": [
     {
@@ -267,14 +267,14 @@
       "line_count": 9360,
       "verify_cmd": "ctest --test-dir build-sql -L sql -E '^quesail-sql-conversion-diff$' --output-on-failure -j8",
       "files": [
-        "src/sql/compiler/conversion_internal.hpp",
+        "src/sql/compiler/conversion/conversion_internal.hpp",
         "src/sql/compiler/ide_routine_bridge.cpp",
         "src/sql/compiler/query_inspection.cpp",
         "src/sql/compiler/routine_emit.cpp",
         "src/sql/compiler/routine_internal.hpp",
         "src/sql/compiler/routine_printer.cpp",
-        "src/sql/compiler/routine_semantic.cpp",
-        "src/sql/compiler/routine_semantic_checks.cpp"
+        "src/sql/compiler/sema/routine_semantic.cpp",
+        "src/sql/compiler/sema/routine_semantic_checks.cpp"
       ]
     }
   ],

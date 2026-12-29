@@ -145,7 +145,8 @@ qreal port(const m::Entity& e,const QRectF& box,const QStringList& keys,const Ca
 }
 
 void drawEdge(QPainter& p, const QVector<QPointF>& points, const m::Edge& edge,
-              bool enabled, bool highlight, const ErPalette& palette) {
+              bool enabled, bool highlight, bool nullable, bool identifying,
+              m::NotationKind notation, const ErPalette& palette) {
     if (points.size() < 2) return;
     QPainterPath line(points.front());
     for (int i = 1; i + 1 < points.size(); ++i) {
@@ -163,9 +164,10 @@ void drawEdge(QPainter& p, const QVector<QPointF>& points, const m::Edge& edge,
         p.setPen(halo);
         p.drawPath(line);
     }
+    const auto markers = m::resolveNotationMarkers(notation, edge.uniqueSource, nullable, identifying);
     QPen pen(highlight ? palette.focus : palette.edgeNormal, highlight ? 2.25 : 1.5);
     pen.setCosmetic(true);
-    if (!enabled) pen.setStyle(Qt::DashLine);
+    if (!enabled || markers.dashed) pen.setStyle(Qt::DashLine);
     p.setPen(pen);
     p.drawPath(line);
     pen.setStyle(Qt::SolidLine);
@@ -173,17 +175,46 @@ void drawEdge(QPainter& p, const QVector<QPointF>& points, const m::Edge& edge,
     const auto from = points.front(), to = points.back();
     const qreal out = points[1].x() > from.x() ? 1 : -1;
     const qreal in = points[points.size() - 2].x() > to.x() ? 1 : -1;
-    p.drawLine(to + QPointF(in * 7, -5), to + QPointF(in * 7, 5));
-    if (edge.uniqueSource) p.drawLine(from + QPointF(out * 7, -5), from + QPointF(out * 7, 5));
-    else {
-        const auto tail = from + QPointF(out * 10, 0);
-        p.drawLine(tail, from + QPointF(out * 2, -5));
-        p.drawLine(tail, from + QPointF(out * 2, 5));
+    if (notation == m::NotationKind::Idef1x) {
+        p.setBrush(highlight ? palette.focus : palette.edgeNormal);
+        p.drawEllipse(from + QPointF(out * 6, 0), 3.5, 3.5);
+        p.setBrush(Qt::NoBrush);
+        if (nullable) {
+            const QPointF d = to + QPointF(in * 8, 0);
+            QPolygonF diamond;
+            diamond << (d + QPointF(0, -4.5)) << (d + QPointF(4.5, 0))
+                    << (d + QPointF(0, 4.5)) << (d + QPointF(-4.5, 0));
+            p.setBrush(palette.cardBackground);
+            p.drawPolygon(diamond);
+            p.setBrush(Qt::NoBrush);
+        }
+        p.setFont(diagramFont(9, true));
+        p.setPen(highlight ? palette.focus : palette.muted);
+        p.drawText(QRectF(from.x() + (out > 0 ? 11 : -39), from.y() - 16, 28, 12),
+                   out > 0 ? Qt::AlignLeft : Qt::AlignRight, markers.sourceLabel);
+        p.drawText(QRectF(to.x() + (in > 0 ? 11 : -39), to.y() - 16, 28, 12),
+                   in > 0 ? Qt::AlignLeft : Qt::AlignRight, markers.targetLabel);
+    } else if (notation == m::NotationKind::Uml) {
+        p.setFont(diagramFont(9, true));
+        p.setPen(highlight ? palette.focus : palette.muted);
+        p.drawText(QRectF(from.x() + (out > 0 ? 6 : -38), from.y() - 16, 32, 12),
+                   out > 0 ? Qt::AlignLeft : Qt::AlignRight, markers.sourceLabel);
+        p.drawText(QRectF(to.x() + (in > 0 ? 6 : -38), to.y() - 16, 32, 12),
+                   in > 0 ? Qt::AlignLeft : Qt::AlignRight, markers.targetLabel);
+    } else {
+        p.drawLine(to + QPointF(in * 7, -5), to + QPointF(in * 7, 5));
+        if (edge.uniqueSource) p.drawLine(from + QPointF(out * 7, -5), from + QPointF(out * 7, 5));
+        else {
+            const auto tail = from + QPointF(out * 10, 0);
+            p.drawLine(tail, from + QPointF(out * 2, -5));
+            p.drawLine(tail, from + QPointF(out * 2, 5));
+        }
     }
 }
 
-void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& region,
-              bool selected, bool columns, bool interactive, const QFont& title, const QFont& field,
+void drawCard(QPainter& p, const m::Project& project, const m::Entity& e, const QRectF& box, const QRectF& region,
+              bool selected, bool columns, bool interactive, int relationCount,
+              const QFont& title, const QFont& field,
               const CardAnnotations* notes, const ErPalette& palette) {
     const bool view = e.table.node.kind == "view";
     const auto accent = view ? palette.viewAccent : palette.focus;
@@ -205,18 +236,22 @@ void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& 
     p.drawLine(QPointF(box.left()+1,box.top()+headerHeight),QPointF(box.right()-1,box.top()+headerHeight));
     p.setPen(accent);
     p.setFont(title);
-    const QString name = view
-        ? QStringLiteral("%1 · %2").arg(quesail::trText(QStringLiteral("视图")), e.table.node.object)
-        : e.table.node.object;
+    const QString name = m::formatLayerEntityTitle(project, e, project.activeLayer);
     drawText(p,header.adjusted(9,0,-7,0),name);
     if (!columns) return;
+    p.setFont(field);
+    if (project.activeLayer == m::ModelLayer::Conceptual) {
+        p.setPen(palette.muted);
+        drawText(p, QRectF(box.left()+12, box.top()+headerHeight+12, box.width()-24, 24),
+                 m::formatConceptualSummary(project, e, relationCount));
+        return;
+    }
     const auto note = [&](const QRectF& area,const QString& text) {
         const auto target = area.translated(box.topLeft());
         if (!target.intersects(region)) return;
         p.setPen(palette.muted);
         p.drawText(target,noteFlags,text);
     };
-    p.setFont(field);
     if (notes) note(notes->tableNote,e.table.comment);
     const int shown = displayedColumns(e,box);
     const auto rowsTop = box.top()+(notes ? notes->fieldsTop : columnTop);
@@ -235,6 +270,7 @@ void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& 
         }
         for (const auto& name:names) uniqueColumns.insert(name);
     }
+    const auto metaIt = project.logicalMeta.constFind(e.id);
     for (int i = first; i < last; ++i) {
         const auto& c = e.table.columns[i];
         const auto y = rowsTop+i*columnHeight;
@@ -249,10 +285,20 @@ void drawCard(QPainter& p, const m::Entity& e, const QRectF& box, const QRectF& 
                 p.drawLine(center,center+QPointF(6,0));
                 p.drawLine(center+QPointF(4,0),center+QPointF(4,3));
             }
+            QString colName = c.name;
+            if (project.activeLayer == m::ModelLayer::Logical) {
+                if (metaIt != project.logicalMeta.cend()) {
+                    const QString mapped = metaIt->logicalColumnNames.value(c.name).trimmed();
+                    if (!mapped.isEmpty()) colName = mapped;
+                }
+                if (colName == c.name && !c.comment.trimmed().isEmpty())
+                    colName = c.comment.trimmed();
+            }
+            const QString colType = m::formatLayerColumnType(project, e, c, project.activeLayer);
             p.setPen(c.primaryKey ? accent : palette.ink);
-            drawText(p,{box.left()+29,y,137,columnHeight},c.name);
+            drawText(p,{box.left()+29,y,137,columnHeight},colName);
             p.setPen(palette.muted);
-            drawText(p,{box.left()+172,y,106,columnHeight},c.type);
+            drawText(p,{box.left()+172,y,106,columnHeight},colType);
             if (notes) drawText(p,{box.left()+285,y,box.width()-295,columnHeight},c.comment);
         }
 
@@ -328,7 +374,18 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
                 route = routes.insert(id, m::routeRelation(scene, index, edge.from, edge.to,
                                                           fromY, toY, id % 7 - 3));
             }
-            drawEdge(p, route.value(), edge, key.enabled, highlight, palette);
+            bool fkNullable = false;
+            for (int fc = 0; fc < int(key.columns.size()); ++fc) {
+                for (int tc = 0; tc < int(source.table.columns.size()); ++tc) {
+                    if (source.table.columns.at(tc).name.compare(key.columns.at(fc), Qt::CaseInsensitive) == 0) {
+                        if (source.table.columns.at(tc).nullable)
+                            fkNullable = true;
+                        break;
+                    }
+                }
+            }
+            const bool identifying = m::isIdentifyingForeignKey(source.table, key);
+            drawEdge(p, route.value(), edge, key.enabled, highlight, fkNullable, identifying, project.notation, palette);
         };
         int edgeBudget = 3000;
         const auto connections = [&](int i) {
@@ -336,6 +393,8 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
                 if (edgeBudget <= 0) break;
                 if (visited.contains(id)) continue;
                 const auto& edge = graph.edges[id];
+                if (!m::entityInActiveDiagram(project, project.entities[edge.from].id) ||
+                    !m::entityInActiveDiagram(project, project.entities[edge.to].id)) continue;
                 if (only && (!membership.contains(edge.from) || !membership.contains(edge.to))) continue;
                 if (!scene.boxes[edge.from].united(scene.boxes[edge.to]).adjusted(-64,-64,64,64).intersects(region)) continue;
                 visited.insert(id);
@@ -345,9 +404,17 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
             }
         };
         if (selected >= 0 && selected < graph.incidents.size()) connections(selected);
-        for (int i : visible) {
-            if (edgeBudget <= 0) break;
-            connections(i);
+        if (!only) {
+            for (int i : visible) {
+                if (edgeBudget <= 0) break;
+                if (!m::entityInActiveDiagram(project, project.entities[i].id)) continue;
+                connections(i);
+            }
+        } else {
+            for (int i : visible) {
+                if (edgeBudget <= 0) break;
+                connections(i);
+            }
         }
         for (int id : highlighted) drawConnection(id, true);
     }
@@ -355,7 +422,10 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
     if (scale < .30) {
         QVector<QRectF> boxes;
         boxes.reserve(visible.size());
-        for (int i : visible) if (i != selected) boxes << scene.boxes[i];
+        for (int i : visible) {
+        if (!m::entityInActiveDiagram(project, project.entities[i].id)) continue;
+        if (i != selected) boxes << scene.boxes[i];
+    }
         p.setPen(Qt::NoPen);
         p.setBrush(palette.miniCard);
         if (!boxes.isEmpty()) p.drawRects(boxes.constData(),int(boxes.size()));
@@ -366,9 +436,13 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
         return;
     }
     const bool showColumns = scale >= columnZoom;
-    for (int i : visible)
-        drawCard(p,project.entities[i],scene.boxes[i],region,i == selected,showColumns,!only,title,field,
+    for (int i : visible) {
+        if (!m::entityInActiveDiagram(project, project.entities[i].id))
+            continue;
+        const int relCount = i < int(graph.incidents.size()) ? int(graph.incidents.at(i).size()) : 0;
+        drawCard(p,project,project.entities[i],scene.boxes[i],region,i == selected,showColumns,!only,relCount,title,field,
                  annotations && annotations->contains(i) ? &annotations->constFind(i).value() : nullptr, palette);
+    }
 }
 }
 
