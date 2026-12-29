@@ -1,5 +1,6 @@
 #include "application_settings.hpp"
 #include "quesail/app_lock.hpp"
+#include "application_settings_editor_prefs.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/ui_theme.hpp"
@@ -337,6 +338,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
         }
     }
     s.sqlLintRuleConfigJson = root.value("sqlLintRuleConfigJson").toString().trimmed();
+    readEditorBehaviorSettings(s, root);
     s.uppercaseKeywordsOnSpace = flag("uppercaseKeywordsOnSpace", false);
     s.smartFullwidthPunctuation = flag("smartFullwidthPunctuation", true);
     s.autoCloseBracketsAndQuotes = flag("autoCloseBracketsAndQuotes", true);
@@ -722,6 +724,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                           }
                           return obj;
                       }()}};
+    writeEditorBehaviorSettings(s, root);
     auto bytes = QJsonDocument(root).toJson();
     if (path.endsWith(".sqlite")) {
         quesail::LocalStore db(path);
@@ -945,6 +948,7 @@ QByteArray exportSanitizedSettingsBundle(const ApplicationSettings &settings) {
     obj.insert(QStringLiteral("sqlStaticLintEnabled"), settings.sqlStaticLintEnabled);
     obj.insert(QStringLiteral("sqlInlayHintsEnabled"), settings.sqlInlayHintsEnabled);
     obj.insert(QStringLiteral("sqlLintDisabledRules"), QJsonArray::fromStringList(settings.sqlLintDisabledRules));
+    exportEditorBehaviorSettings(settings, obj);
     return QJsonDocument(obj).toJson(QJsonDocument::Indented);
 }
 
@@ -1323,6 +1327,7 @@ bool importSanitizedSettingsBundle(const QByteArray &jsonBytes,
         }
         target.sqlLintDisabledRules = rules;
     }
+    importEditorBehaviorSettings(obj, target);
     return true;
 }
 

@@ -655,12 +655,18 @@ private slots:
         };
         const int navRenderedGap = measureRenderedGap(navTree, navItem);
         const int plainRenderedGap = measureRenderedGap(plainTree, plainItem);
-        qInfo("navHMargin=%d plainHMargin=%d indent=%d arrowToIcon=%d navRenderedGap=%d plainRenderedGap=%d",
-              navHMargin, plainHMargin, navTree.indentation(), arrowToIcon, navRenderedGap, plainRenderedGap);
+        const int navRowHeight = navTree.visualItemRect(navItem).height();
+        const int plainRowHeight = plainTree.visualItemRect(plainItem).height();
+        qInfo("navHMargin=%d plainHMargin=%d indent=%d arrowToIcon=%d navRenderedGap=%d plainRenderedGap=%d navRowHeight=%d plainRowHeight=%d",
+              navHMargin, plainHMargin, navTree.indentation(), arrowToIcon, navRenderedGap, plainRenderedGap, navRowHeight, plainRowHeight);
 
         QVERIFY2(navHMargin == 0 && navHMargin < plainHMargin,
                  qPrintable(QStringLiteral("nav=%1 plain=%2").arg(navHMargin).arg(plainHMargin)));
         QVERIFY2(arrowToIcon >= 2 && arrowToIcon <= 5, qPrintable(QStringLiteral("arrowToIcon=%1").arg(arrowToIcon)));
+        QVERIFY2(navRowHeight >= 21 && navRowHeight <= 24,
+                 qPrintable(QStringLiteral("navRowHeight=%1").arg(navRowHeight)));
+        QVERIFY2(navRowHeight < plainRowHeight,
+                 qPrintable(QStringLiteral("navRowHeight=%1 plainRowHeight=%2").arg(navRowHeight).arg(plainRowHeight)));
         if (plainRenderedGap < 0) {
             QCOMPARE(navDelegate->targetGap, 6);
         } else {

@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/metadata_cache.hpp"
 #include "query_pane.hpp"
+#include "saved_sql_target_store.hpp"
 #include "grid_column_freeze.hpp"
 #include "query_result_surface.hpp"
 #include "query_surface_spec.hpp"
@@ -3586,9 +3587,8 @@ bool QueryPane::saveSqlFile(bool saveAs) {
             return false;
     }
     const auto revision = editor->document()->revision();
-    const auto text = editor->toPlainText();
-    const auto original = script;
-    const bool large = editor->largeDocument();
+    notifyQueryPaneBeforeSave(this, path);
+    const auto text = editor->toPlainText(); const auto original = script; const bool large = editor->largeDocument();
     const auto save = [&](bool allowChanged) {
         quesail::ScriptDocument saved;
         const auto write = [&] {
@@ -3612,10 +3612,9 @@ bool QueryPane::saveSqlFile(bool saveAs) {
                 return false;
             script = save(true);
         }
-        if (editor->document()->revision() == revision)
-            editor->document()->setModified(false);
-        emit documentChanged();
-        return true;
+        if (editor->document()->revision() == revision) editor->document()->setModified(false);
+        if (!script.path.isEmpty()) notifyQueryPaneAfterSave(this, script.path);
+        emit documentChanged(); return true;
     } catch (const std::exception &error) {
         quesail::ui::MessageDialog::warning(this, "保存 SQL 失败", QString::fromUtf8(error.what()));
         return false;

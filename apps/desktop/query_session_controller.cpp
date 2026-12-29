@@ -13,6 +13,7 @@
 #include "query_parameter_dialog.hpp"
 #include "grid_fk_peek.hpp"
 #include "quesail/sql_param_template.hpp"
+#include "application_settings_editor_prefs.hpp"
 #include "quesail/operation_timing.hpp"
 #include "query_pane_cql_bar.hpp"
 #include "quesail/query_service.hpp"
@@ -357,22 +358,45 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
     pane.setProperty("bindingQueryParameters", true);
     emit statusChanged(templates ? "正在展开片段并检查 SQL 参数…" : "正在检查 SQL 参数…");
     const auto expand = workspace_.expandSnippets;
+    const auto paramSettings = workspace_.paramSubstitution ? workspace_.paramSubstitution() : SqlParamSubstitutionSettings{};
+    const auto paramPolicy = effectiveSqlParamPolicy(paramSettings, kind);
+    const quesail::SqlTemplateScanOptions tplScanOpts{paramPolicy.colon, paramPolicy.mustache, paramPolicy.dollarBrace};
     parameterChecks_.start(QRunnable::create([this, guarded, inputSql = sql, expand, templates, id, session, database, schema,
-                                              kind, catalogDatabase, metadata, lexicalDialect, versions, mode, action, source] {
+                                              kind, catalogDatabase, metadata, lexicalDialect, versions, mode, action, source,
+                                              paramSettings, paramPolicy, tplScanOpts] {
         quesail::QueryParameterPlan plan;
         QString sql = inputSql;
         auto resolvedSource = source;
         QString error;
         try {
             if (templates && expand && quesail::isMySqlFamily(kind)) sql = expand(id,catalogDatabase,inputSql);
-            plan = quesail::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect, versions);
-            if (templates) sql = quesail::nativeQueryParameterSql(kind,sql,plan);
+            if (paramSettings.enabled && (paramPolicy.positional || paramPolicy.colon || paramPolicy.mustache || paramPolicy.dollarBrace)) {
+                auto candidatePlan = quesail::inspectQueryParameters(kind, sql, catalogDatabase, schema, metadata, lexicalDialect, versions);
+                bool anyBlocked = false;
+                for (const auto &param : candidatePlan.parameters) {
+                    const QString &nm = param.name;
+                    const bool isPos = nm.startsWith(QLatin1Char('?')) || (nm.startsWith(QLatin1Char('$')) && !nm.startsWith(QLatin1String("${")));
+                    const bool isCol = nm.startsWith(QLatin1Char(':'));
+                    const bool isMust = nm.startsWith(QLatin1String("{{"));
+                    const bool isDollar = nm.startsWith(QLatin1String("${"));
+                    if ((isPos && !paramPolicy.positional) || (isCol && !paramPolicy.colon) ||
+                        (isMust && !paramPolicy.mustache) || (isDollar && !paramPolicy.dollarBrace)) {
+                        anyBlocked = true;
+                        break;
+                    }
+                }
+                if (!anyBlocked) {
+                    plan = std::move(candidatePlan);
+                    if (templates) sql = quesail::nativeQueryParameterSql(kind,sql,plan);
+                }
+            }
             if (sql != inputSql) resolvedSource = {}; // Expanded offsets do not map directly to the editor.
         } catch (const std::exception& failure) {
             error = QString::fromUtf8(failure.what());
         }
         QMetaObject::invokeMethod(this, [this, guarded, sql, id, session, database, schema, kind, mode, action,
-                                        plan = std::move(plan), error, source = resolvedSource] {
+                                        plan = std::move(plan), error, source = resolvedSource,
+                                        paramSettings, paramPolicy, tplScanOpts] {
             if (!guarded) return;
             const auto reset = qScopeGuard([guarded] {
                 if (guarded) guarded->setProperty("bindingQueryParameters", false);
@@ -396,7 +420,7 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
             QVector<quesail::BoundQueryStatement> bindings;
             QString finalSql = sql;
             QueryMessageSource finalSource = source;
-            if (!plan.parameters.isEmpty()) {
+            if (paramSettings.enabled && !plan.parameters.isEmpty()) {
                 if (mode == Mode::Explain && plan.statements.size() != 1) {
                     emit errorOccurred("无法查看执行计划", "请选择一条语句再查看执行计划");
                     return;
@@ -416,10 +440,12 @@ void QuerySessionController::submit(QueryPane &pane, const QString &sql, Mode mo
                     emit errorOccurred("无法绑定 SQL 参数", QString::fromUtf8(failure.what()));
                     return;
                 }
-            } else if (quesail::hasTemplateSqlParameters(sql)) {
-                const auto tplParams = quesail::scanTemplateSqlParameters(sql);
+            } else if (paramSettings.enabled &&
+                       (paramPolicy.colon || paramPolicy.mustache || paramPolicy.dollarBrace) &&
+                       quesail::hasTemplateSqlParameters(sql, tplScanOpts)) {
+                const auto tplParams = quesail::scanTemplateSqlParameters(sql, tplScanOpts);
                 if (!tplParams.isEmpty()) {
-                    const auto tplRes = quesail::ui::promptTemplateSqlParameters(owner_, kind, sql, tplParams);
+                    const auto tplRes = quesail::ui::promptTemplateSqlParameters(owner_, kind, sql, tplParams, tplScanOpts);
                     if (!tplRes) {
                         emit statusChanged("已取消 SQL 执行");
                         return;

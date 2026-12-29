@@ -23,6 +23,7 @@ std::optional<TemplateParamPromptResult> promptTemplateSqlParameters(
     QWidget *owner,
     DatabaseKind driver,
     const QString &sql,
-    const QVector<SqlTemplateParam> &params);
+    const QVector<SqlTemplateParam> &params,
+    const SqlTemplateScanOptions &options = {});
 
 } // namespace quesail::ui

@@ -42,7 +42,7 @@ bool isDollarTagChar(QChar ch) {
     return isIdentChar(ch);
 }
 
-QVector<ParamOccurrence> scanOccurrencesInternal(const QString &sql) {
+QVector<ParamOccurrence> scanOccurrencesInternal(const QString &sql, const SqlTemplateScanOptions &options) {
     QVector<ParamOccurrence> hits;
     const int n = int(sql.size());
     int i = 0;
@@ -160,8 +160,10 @@ QVector<ParamOccurrence> scanOccurrencesInternal(const QString &sql) {
                     }
                 }
                 if (validName) {
-                    hits.append(ParamOccurrence{startIdx, (closeIdx + 2) - startIdx, inner,
-                                                SqlParamSyntax::Mustache, startLine, startCol});
+                    if (options.allowMustache) {
+                        hits.append(ParamOccurrence{startIdx, (closeIdx + 2) - startIdx, inner,
+                                                    SqlParamSyntax::Mustache, startLine, startCol});
+                    }
                     advance((closeIdx + 2) - startIdx);
                     continue;
                 }
@@ -189,8 +191,10 @@ QVector<ParamOccurrence> scanOccurrencesInternal(const QString &sql) {
                         }
                     }
                     if (validName) {
-                        hits.append(ParamOccurrence{startIdx, (closeIdx + 1) - startIdx, inner,
-                                                    SqlParamSyntax::DollarBrace, startLine, startCol});
+                        if (options.allowDollarBrace) {
+                            hits.append(ParamOccurrence{startIdx, (closeIdx + 1) - startIdx, inner,
+                                                        SqlParamSyntax::DollarBrace, startLine, startCol});
+                        }
                         advance((closeIdx + 1) - startIdx);
                         continue;
                     }
@@ -237,9 +241,11 @@ QVector<ParamOccurrence> scanOccurrencesInternal(const QString &sql) {
                 // Avoid matching trailing ':' as in HH:MM or namespace::sym
                 const bool followedByColon = (endIdx < n && sql.at(endIdx) == QLatin1Char(':'));
                 if (!followedByColon) {
-                    const QString name = sql.mid(i + 1, endIdx - (i + 1));
-                    hits.append(ParamOccurrence{startIdx, endIdx - startIdx, name,
-                                                SqlParamSyntax::Colon, startLine, startCol});
+                    if (options.allowColon) {
+                        const QString name = sql.mid(i + 1, endIdx - (i + 1));
+                        hits.append(ParamOccurrence{startIdx, endIdx - startIdx, name,
+                                                    SqlParamSyntax::Colon, startLine, startCol});
+                    }
                     advance(endIdx - startIdx);
                     continue;
                 }
@@ -336,14 +342,14 @@ bool isSensitiveSqlParamName(const QString &name) {
     return false;
 }
 
-bool hasTemplateSqlParameters(const QString &sql) {
-    return sql.contains(QLatin1Char(':')) ||
-           sql.contains(QLatin1String("{{")) ||
-           sql.contains(QLatin1String("${"));
+bool hasTemplateSqlParameters(const QString &sql, const SqlTemplateScanOptions &options) {
+    return (options.allowColon && sql.contains(QLatin1Char(':'))) ||
+           (options.allowMustache && sql.contains(QLatin1String("{{"))) ||
+           (options.allowDollarBrace && sql.contains(QLatin1String("${")));
 }
 
-QVector<SqlTemplateParam> scanTemplateSqlParameters(const QString &sql) {
-    const auto occurrences = scanOccurrencesInternal(sql);
+QVector<SqlTemplateParam> scanTemplateSqlParameters(const QString &sql, const SqlTemplateScanOptions &options) {
+    const auto occurrences = scanOccurrencesInternal(sql, options);
     QVector<SqlTemplateParam> result;
     QHash<QString, int> indexByName;
     for (const ParamOccurrence &occ : occurrences) {
@@ -424,8 +430,9 @@ QString renderTemplateSqlParameters(DatabaseKind driver,
                                     const QString &sql,
                                     const QHash<QString, QVariant> &values,
                                     const QHash<QString, QueryParameterType> &types,
-                                    const QSet<QString> &rawParams) {
-    const auto occurrences = scanOccurrencesInternal(sql);
+                                    const QSet<QString> &rawParams,
+                                    const SqlTemplateScanOptions &options) {
+    const auto occurrences = scanOccurrencesInternal(sql, options);
     if (occurrences.isEmpty())
         return sql;
 

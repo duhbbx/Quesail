@@ -1,6 +1,7 @@
 #include "main_window_internal.hpp"
 #include "app_lock_controller.hpp"
 #include "quesail/app_lock.hpp"
+#include "application_settings_editor_prefs.hpp"
 #include "ui_motion.hpp"
 
 QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJsonObject &arguments) {
@@ -364,9 +365,23 @@ void MainWindow::openAiAssistant() {
                     pane->profileId == target.profileId && quesail::metadataDatabase(savedProfile, pane->database) == target.database &&
                     quesail::agentSqlSchemaMatches(target.driver, pane->schema, target.schema);
             };
-            auto *pane = currentPane();
-            if (!matches(pane) || !pane->canRun(false) || pane->hasActiveTransaction() ||
-                pane->sessionContextChanged || pane->property("bindingQueryParameters").toBool()) {
+            const auto reusable = [&](const QueryPane *candidate) {
+                return matches(candidate) && candidate->canRun(false) && !candidate->hasActiveTransaction() &&
+                    !candidate->sessionContextChanged && !candidate->property("bindingQueryParameters").toBool();
+            };
+            const bool alwaysNewTab = normalizeAiGeneratedSqlTarget(preferences_.aiGeneratedSqlTarget) == QLatin1String("newTab");
+            auto *pane = alwaysNewTab ? nullptr : currentPane();
+            if (!alwaysNewTab && !reusable(pane)) {
+                pane = nullptr;
+                for (int i = 0; i < tabs_->count(); ++i) {
+                    if (auto *candidate = qobject_cast<QueryPane *>(tabs_->widget(i)); reusable(candidate)) {
+                        pane = candidate;
+                        tabs_->setCurrentWidget(pane);
+                        break;
+                    }
+                }
+            }
+            if (!pane) {
                 auto *previous = tabs_->currentWidget();
                 newQuery(sql, target.profileId, target.database, quesail::WorkspaceTabKind::Query,
                          target.schema, true, false);

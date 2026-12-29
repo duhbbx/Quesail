@@ -16,6 +16,7 @@
 #include <QTimer>
 #include <functional>
 #include <memory>
+#include "application_settings.hpp"
 
 class ConnectionController;
 class QTabWidget;
@@ -31,6 +32,7 @@ public:
         std::function<bool(QueryPane &)> prepareContext;
         std::function<quesail::MetadataSnapshotPtr(const quesail::ConnectionProfile&, const QueryPane&)> metadata;
         std::function<QString(const QString &, const QString &, const QString &)> expandSnippets;
+        std::function<SqlParamSubstitutionSettings()> paramSubstitution;
     };
 
     QuerySessionController(quesail::QueryService &, ConnectionController &,

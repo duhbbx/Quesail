@@ -3902,6 +3902,7 @@
     "从预设枚举值中选择": "Aus vordefinierten Aufzählungswerten auswählen",
     "仓库路径不能为空": "Der Repository-Pfad darf nicht leer sein",
     "仓库路径不能包含 .. 跳转": "Der Repository-Pfad darf keine ..-Traversierung enthalten",
+    "仓库路径为空": "Repository-Pfad ist leer",
     "仓库路径包含非法控制字符": "Der Repository-Pfad enthält ungültige Steuerzeichen",
     "仓库路径必须为绝对路径（如 /mnt/snapshots）": "Der Repository-Pfad muss ein absoluter Pfad sein (z. B. /mnt/snapshots)",
     "代理服务器端口须在 1 至 65535 之间": "Der Proxyserver-Port muss zwischen 1 und 65535 liegen",

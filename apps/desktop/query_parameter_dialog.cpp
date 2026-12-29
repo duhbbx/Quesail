@@ -240,7 +240,8 @@ std::optional<TemplateParamPromptResult> promptTemplateSqlParameters(
     QWidget *owner,
     DatabaseKind driver,
     const QString &sql,
-    const QVector<SqlTemplateParam> &params) {
+    const QVector<SqlTemplateParam> &params,
+    const SqlTemplateScanOptions &options) {
     if (params.isEmpty())
         return std::nullopt;
 
@@ -388,7 +389,7 @@ std::optional<TemplateParamPromptResult> promptTemplateSqlParameters(
         QHash<QString, Type> types;
         QSet<QString> raws;
         collectValues(false, vals, types, raws);
-        previewView->setPlainText(renderTemplateSqlParameters(driver, sql, vals, types, raws));
+        previewView->setPlainText(renderTemplateSqlParameters(driver, sql, vals, types, raws, options));
     };
 
     for (const auto &in : inputs) {
@@ -445,7 +446,7 @@ std::optional<TemplateParamPromptResult> promptTemplateSqlParameters(
             return;
         }
         result.values = vals;
-        result.renderedSql = renderTemplateSqlParameters(driver, sql, vals, types, raws);
+        result.renderedSql = renderTemplateSqlParameters(driver, sql, vals, types, raws, options);
         for (const auto &in : inputs) {
             SqlParamHistoryEntry entry;
             entry.value = in.value->currentText();

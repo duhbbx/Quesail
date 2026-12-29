@@ -38,10 +38,12 @@ public:
     QString sqlDraftPath(const QString &id) const;
     PreparedWorkspaceSession prepareSave(const QMainWindow &, const QTabWidget &,
                                          bool sidebarVisible, bool pruneOrphanDrafts = true,
-                                         const QJsonObject &navigationState = {}) const;
+                                         const QJsonObject &navigationState = {},
+                                         bool dropUnsavedSqlDrafts = false) const;
     static void commitPreparedSave(const PreparedWorkspaceSession &prepared);
     void save(const QMainWindow &, const QTabWidget &, bool sidebarVisible,
-              bool pruneOrphanDrafts = true, const QJsonObject &navigationState = {}) const;
+              bool pruneOrphanDrafts = true, const QJsonObject &navigationState = {},
+              bool dropUnsavedSqlDrafts = false) const;
     void saveAsync(PreparedWorkspaceSession prepared, QObject *receiver = nullptr,
                    std::function<void(QString)> done = {}) const;
 

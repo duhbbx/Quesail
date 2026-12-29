@@ -33,6 +33,7 @@ class EditorSqlTools;
 class MetadataController;
 class QuerySessionController;
 class NavigationPane;
+class SidebarWorkspace;
 class NamespaceDropDialog;
 class QuerySnippetController;
 class QTreeWidgetItem;
@@ -166,6 +167,7 @@ class MainWindow final : public QMainWindow {
     ConnectionController *connectionController_;
     QuerySessionController *querySessions_;
     NavigationPane *navigation_;
+    SidebarWorkspace *sidebar_ = nullptr;
     QuerySnippetController *snippets_;
     quesail::ui::WorkspaceTabs *tabs_;
     QComboBox *connection_;

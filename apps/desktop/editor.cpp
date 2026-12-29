@@ -12,6 +12,7 @@
 #include "editor_internal.hpp"
 #include "editor_statement_gutter.hpp"
 #include "editor_statement_frame.hpp"
+#include "editor_git_gutter.hpp"
 #include "editor_indent_guides.hpp"
 #include "editor_bracket_pairs.hpp"
 #include "editor_smart_indent.hpp"
@@ -1035,7 +1036,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   viewport()->installEventFilter(this);
   if (sqlGutter())
     sqlGutter()->installEventFilter(this);
-  statementGutter_ = std::make_unique<EditorStatementGutter>(*this);
+  statementGutter_ = std::make_unique<EditorStatementGutter>(*this); gitGutter_ = std::make_unique<EditorGitGutter>(*this);
   jsonFoldTimer_.setSingleShot(true);
   connect(&jsonFoldTimer_, &QTimer::timeout, this, &SqlEditor::recomputeJsonFolds);
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
@@ -1490,6 +1491,7 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
       painter.restore();
     }
   }
+  if (gitGutter_) gitGutter_->paint(painter, block, top);
   return QColor(problem ? ed.gutterErrorMarker
                         : warn ? ed.warningUnderline
                                : info ? c.accent
@@ -1497,16 +1499,14 @@ QColor SqlEditor::paintLineMarker(QPainter &painter, const QTextBlock &block, in
 }
 
 void SqlEditor::markerClicked(const QTextBlock &block, Qt::KeyboardModifiers modifiers) {
-  if (debugGutter_)
-    emit debugBreakpointRequested(block.blockNumber() + 1, modifiers.testFlag(Qt::ShiftModifier));
+  if (debugGutter_) { emit debugBreakpointRequested(block.blockNumber() + 1, modifiers.testFlag(Qt::ShiftModifier)); return; }
+  if (gitGutter_) gitGutter_->handleClick(block, QCursor::pos());
 }
 
 QString SqlEditor::markerTooltip(const QTextBlock &block) const {
   const auto marker = debugBreakpoints_.constFind(block.blockNumber() + 1);
-  if (marker == debugBreakpoints_.cend())
-    return {};
-  const QString state = marker.value().first ? quesail::trText(QStringLiteral("已启用断点"))
-                                             : quesail::trText(QStringLiteral("已禁用断点"));
+  if (marker == debugBreakpoints_.cend()) return gitGutter_ ? gitGutter_->tooltipForBlock(block) : QString{};
+  const QString state = marker.value().first ? quesail::trText(QStringLiteral("已启用断点")) : quesail::trText(QStringLiteral("已禁用断点"));
   return marker.value().second.isEmpty() ? state : QStringLiteral("%1\n%2").arg(state, marker.value().second);
 }
 
@@ -1517,6 +1517,7 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   if (indentGuidesEnabled_) paintEditorIndentGuides(*this, event->rect());
   if (bracketPairGuidesEnabled_) paintEditorBracketPairGuides(*this, event->rect());
   if (statementFrameEnabled_) paintEditorStatementFrame(*this, event->rect());
+  if (gitGutter_) { QPainter bp(viewport()); gitGutter_->paintBlame(bp, event->rect()); }
   const auto spec = quesail::activeThemeSpec();
   const auto &c = spec.colors;
   const auto &ed = spec.editor;
@@ -3735,7 +3736,7 @@ void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSi
   completionAcceptOnEnter_ = settings.completionAcceptOnEnter;
   uppercaseKeywordsOnSpace_ = settings.uppercaseKeywordsOnSpace;
   smartFullwidthPunctuation_ = settings.smartFullwidthPunctuation;
-  autoCloseBracketsAndQuotes_ = settings.autoCloseBracketsAndQuotes;
+  autoCloseBracketsAndQuotes_ = settings.autoCloseBracketsAndQuotes; setMaxMultiCursors(settings.multiCursorMaxSelections);
   completionPrefixOnly_ = settings.completionPrefixOnly;
   completionController_->setQualifyColumnsWithAlias(settings.completionQualifyWithAlias);
   completionController_->setSuggestSequenceNames(settings.completionSequenceNames);

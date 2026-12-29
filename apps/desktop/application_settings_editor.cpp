@@ -7,6 +7,7 @@
 #include "application_settings.hpp"
 #include "application_settings_statement_frame.hpp"
 #include "application_settings_safety.hpp"
+#include "application_settings_editor_behavior.hpp"
 #include "about_settings_page.hpp"
 #include "quesail/app_logger.hpp"
 #include "application_settings_hints.hpp"
@@ -763,9 +764,9 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
           state.debounce.start();
       });
   auto *pages = formatPanel->categoryTabs;
-  auto *previewSource = formatPanel->previewSource;
-  auto *preview = formatPanel->previewView;
+  auto *previewSource = formatPanel->previewSource; auto *preview = formatPanel->previewView;
   auto *status = formatPanel->statusLabel;
+  auto editorBehaviorSection = buildEditorBehaviorSettingsSection(editor, &dialog, settings, minimalQuoting, formatPanel->formatOnSaveCheck);
 
   auto *aiScroll = quesail::ui::preferenceScroll(new QWidget);
   aiScroll->setProperty("preferenceTitle", "AI 模型配置");
@@ -1306,6 +1307,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       settings.optimizerJoinAssociate = associateRule->isChecked();
       settings.optimizerHep = hepRule->isChecked();
       formatPanel->commitToSettings(settings);
+      editorBehaviorSection.commit(settings);
       if (state.aiVisited && !state.saveAi()) {
         categories->setCurrentRow(aiSettingsCategory);
         if (auto *feedback = state.aiPage->findChild<QLabel *>("aiModelFeedback"))
@@ -1381,6 +1383,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
         languageCombo->setCurrentIndex(lIdx);
       restoreNav->setCurrentIndex(qMax(0, restoreNav->findData(normalizeRestoreNavigationState(state.settings.restoreNavigationState))));
       safetySection.load(state.settings);
+      editorBehaviorSection.load(state.settings);
       quesail::ui::populateFontSelect(uiFontCombo, quesail::ui::FontPickerKind::Ui, state.settings.uiFontFamily, false);
       uiFontSize->setValue(qBound(10, state.settings.uiFontSize, 20));
       quesail::ui::populateFontSelect(family, quesail::ui::FontPickerKind::Editor, state.settings.editorFontFamily, false);
@@ -1406,7 +1409,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
     showCategory(index);
     refresh();
   };
-  state.afterClose = [&state, &dialog, applyLivePreview, snapshot, applyFeedback, applyFeedbackTimer, hoverPreviewTimer, safetySection]() mutable {
+  state.afterClose = [&state, &dialog, applyLivePreview, snapshot, applyFeedback, applyFeedbackTimer, hoverPreviewTimer, safetySection, editorBehaviorSection]() mutable {
     hoverPreviewTimer->stop();
     if (dialog.result() == QDialog::Accepted) {
       state.committedThemeMode = state.settings.themeMode;
@@ -1419,6 +1422,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
       for (const auto &restore : state.savedControls)
         restore();
       safetySection.load(state.settings);
+      editorBehaviorSection.load(state.settings);
       state.suppressPreview = false;
       applyLivePreview(state.committedThemeMode, state.committedUiLanguage,
                        state.committedUiFontFamily, state.committedUiFontSize);

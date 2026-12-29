@@ -583,9 +583,9 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QGroupBox { border:1px solid %17; border-radius:8px; margin-top:8px; padding-top:10px; color:%8; }
         QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 4px; }
         QTreeView, QTreeWidget, QListWidget, QListView { border:0; background:%4; alternate-background-color:%3; color:%7; outline:0; }
-        QTreeWidget#connectionTree, QTreeWidget#cachedNavigationResults { padding:4px 4px; }
+        QTreeWidget#connectionTree, QTreeWidget#cachedNavigationResults { padding:2px 4px; }
         QTreeView::item, QTreeWidget::item, QListWidget::item, QListView::item { padding:4px 6px; border-radius:5px; }
-        QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:4px 6px 4px 4px; border-radius:5px; }
+        QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:2px 6px 2px 4px; border-radius:4px; }
         QTreeView::item:selected, QTreeView::item:selected:!active, QTreeWidget::item:selected, QTreeWidget::item:selected:!active, QListWidget::item:selected, QListWidget::item:selected:!active, QListView::item:selected, QListView::item:selected:!active { background:%13; color:%20; }
         QTreeView::item:hover:!selected, QTreeWidget::item:hover:!selected, QListWidget::item:hover:!selected, QListView::item:hover:!selected { background:%5; }
         QListWidget[categoryList="true"] { border:1px solid %6; background:%4; color:%7; }

@@ -965,3 +965,11 @@ quesail_add_desktop_test(quesail-app-lock-tests quesail-app-lock
 quesail_add_desktop_test(quesail-update-center-tests quesail-update-center
     SOURCES tests/update_center_test.cpp
     PCH)
+
+quesail_add_desktop_test(quesail-editor-behavior-settings-tests quesail-editor-behavior-settings
+    SOURCES tests/editor_behavior_settings_test.cpp
+    PCH)
+
+quesail_add_desktop_test(quesail-git-versioning-tests quesail-git-versioning
+    SOURCES tests/git_versioning_test.cpp
+    PCH)

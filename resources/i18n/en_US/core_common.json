@@ -3902,6 +3902,7 @@
     "从预设枚举值中选择": "Select from predefined enum values",
     "仓库路径不能为空": "Repository path cannot be empty",
     "仓库路径不能包含 .. 跳转": "Repository path cannot contain .. traversal",
+    "仓库路径为空": "Repository path is empty",
     "仓库路径包含非法控制字符": "Repository path contains invalid control characters",
     "仓库路径必须为绝对路径（如 /mnt/snapshots）": "Repository path must be an absolute path (e.g., /mnt/snapshots)",
     "代理服务器端口须在 1 至 65535 之间": "Proxy server port must be between 1 and 65535",

@@ -11,8 +11,6 @@
 
 namespace {
 
-constexpr int kMaxMultiCursors = 200;
-
 QPoint mouseEventViewportPoint(const QMouseEvent *event) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     return event->position().toPoint();
@@ -108,7 +106,7 @@ bool SqlEditor::toggleCursorAtViewportPos(const QPoint &viewportPos) {
         return false;
     }
 
-    if (int(multiCursors_.size()) >= kMaxMultiCursors)
+    if (1 + int(multiCursors_.size()) >= maxMultiCursors_)
         return false;
     multiCursors_.append(clicked);
     normalizeMultiCursors();
@@ -137,7 +135,7 @@ bool SqlEditor::selectAllOccurrences() {
     const int docEnd = qMax(0, document()->characterCount() - 1);
     QVector<QTextCursor> foundAll;
     int pos = 0;
-    while (pos >= 0 && pos < docEnd && int(foundAll.size()) < kMaxMultiCursors + 1) {
+    while (pos >= 0 && pos < docEnd && int(foundAll.size()) < maxMultiCursors_ - 1) {
         QTextCursor m = document()->find(needle, pos, QTextDocument::FindCaseSensitively);
         if (m.isNull() || m.selectionStart() >= docEnd)
             break;
@@ -173,7 +171,7 @@ bool SqlEditor::addCursorAbove() {
     if (added.isEmpty())
         return false;
     for (const QTextCursor &nc : added) {
-        if (int(multiCursors_.size()) >= kMaxMultiCursors)
+        if (1 + int(multiCursors_.size()) >= maxMultiCursors_)
             break;
         multiCursors_.append(nc);
     }
@@ -201,7 +199,7 @@ bool SqlEditor::addCursorBelow() {
     if (added.isEmpty())
         return false;
     for (const QTextCursor &nc : added) {
-        if (int(multiCursors_.size()) >= kMaxMultiCursors)
+        if (1 + int(multiCursors_.size()) >= maxMultiCursors_)
             break;
         multiCursors_.append(nc);
     }

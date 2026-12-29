@@ -37,12 +37,19 @@ struct SqlParamHistoryEntry {
     bool rawExpression = false;
 };
 
+struct SqlTemplateScanOptions {
+    bool allowColon = true;
+    bool allowMustache = true;
+    bool allowDollarBrace = true;
+};
+
 QString sqlParamSyntaxBadge(const SqlTemplateParam &param);
 QueryParameterType inferSqlParamType(const QString &name);
 bool isSensitiveSqlParamName(const QString &name);
 
-bool hasTemplateSqlParameters(const QString &sql);
-QVector<SqlTemplateParam> scanTemplateSqlParameters(const QString &sql);
+bool hasTemplateSqlParameters(const QString &sql, const SqlTemplateScanOptions &options = {});
+QVector<SqlTemplateParam> scanTemplateSqlParameters(const QString &sql,
+                                                    const SqlTemplateScanOptions &options = {});
 
 QString formatSqlParamLiteral(DatabaseKind driver,
                               QueryParameterType type,
@@ -53,7 +60,8 @@ QString renderTemplateSqlParameters(DatabaseKind driver,
                                     const QString &sql,
                                     const QHash<QString, QVariant> &values,
                                     const QHash<QString, QueryParameterType> &types,
-                                    const QSet<QString> &rawParams = {});
+                                    const QSet<QString> &rawParams = {},
+                                    const SqlTemplateScanOptions &options = {});
 
 class SqlParamHistoryStore {
 public:

@@ -25,6 +25,7 @@ struct BracketAnalysis;
 struct ActiveStatementFrame;
 enum class StatementFrameStyle : int;
 class EditorStatementGutter;
+class EditorGitGutter;
 // Appearance follows the nearest settings scope, including windows and dialogs.
 QFont sqlTextFont(const QString &family = {}, int size = 12);
 void setSqlTextAppearance(QWidget &, const QString &family, int size, int indent);
@@ -156,6 +157,7 @@ public:
     QVector<int> statementGutterAnchorLines() const;
     QString statementExecutionErrorAtLine(int line) const;
     void refreshStatementGutterNow();
+    EditorGitGutter *gitGutter() const { return gitGutter_.get(); }
     void setIndentGuidesEnabled(bool enabled);
     bool indentGuidesEnabled() const { return indentGuidesEnabled_; }
     void setStatementFrameEnabled(bool enabled);
@@ -293,6 +295,8 @@ public:
     bool wrapMultiCursorSelections(QChar openChar, QChar closeChar);
     bool startLinkedEditingAtCursor();
     void clearMultiCursors();
+    void setMaxMultiCursors(int limit) { maxMultiCursors_ = qBound(100, limit, 10000); }
+    int maxMultiCursors() const { return maxMultiCursors_; }
     bool hasMultiCursors() const { return !multiCursors_.isEmpty(); }
     int multiCursorCount() const { return multiCursors_.isEmpty() ? 1 : 1 + multiCursors_.size(); }
     QVector<QTextCursor> allCursors() const;
@@ -353,6 +357,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent*) override;
 private:
     friend class EditorStatementGutter;
+    friend class EditorGitGutter;
     friend void paintEditorIndentGuides(const SqlEditor &, const QRect &);
     friend void onEditorIndentGuideCursorMoved(SqlEditor &);
     friend const BracketAnalysis &ensureEditorBracketAnalysis(const SqlEditor &);
@@ -366,6 +371,7 @@ private:
     friend void onEditorStatementFrameDocumentChanged(SqlEditor &);
     quesail::sql::Dialect bracketLexicalDialect() const;
     std::unique_ptr<EditorStatementGutter> statementGutter_;
+    std::unique_ptr<EditorGitGutter> gitGutter_;
     bool indentGuidesEnabled_ = true;
     bool rainbowBracketsEnabled_ = true;
     bool bracketPairGuidesEnabled_ = true;
@@ -465,6 +471,7 @@ private:
     QTextCursor snippetExtent_;
     void clearSnippetStops();
     QVector<QTextCursor> multiCursors_;
+    int maxMultiCursors_ = 1000;
     bool handleMultiCursorKey(QKeyEvent *event);
     void applyMultiCursorEdit(const std::function<void(QTextCursor &)> &fn);
     void normalizeMultiCursors();

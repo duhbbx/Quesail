@@ -73,6 +73,29 @@ struct ProductionWatermarkSettings {
     bool operator!=(const ProductionWatermarkSettings &o) const { return !(*this == o); }
 };
 
+struct SqlParamSyntaxPolicy {
+    bool positional = true;
+    bool colon = true;
+    bool mustache = true;
+    bool dollarBrace = true;
+    bool operator==(const SqlParamSyntaxPolicy &o) const {
+        return positional == o.positional && colon == o.colon &&
+               mustache == o.mustache && dollarBrace == o.dollarBrace;
+    }
+    bool operator!=(const SqlParamSyntaxPolicy &o) const { return !(*this == o); }
+};
+
+struct SqlParamSubstitutionSettings {
+    bool enabled = true;
+    SqlParamSyntaxPolicy defaultPolicy;
+    QHash<QString, SqlParamSyntaxPolicy> perDialect;
+    bool operator==(const SqlParamSubstitutionSettings &o) const {
+        return enabled == o.enabled && defaultPolicy == o.defaultPolicy &&
+               perDialect == o.perDialect;
+    }
+    bool operator!=(const SqlParamSubstitutionSettings &o) const { return !(*this == o); }
+};
+
 struct ApplicationSettings {
     QString uiFontFamily;   // Empty uses the platform default UI font chain.
     int uiFontSize = 12;    // Base UI font size in px (10..20).
@@ -180,6 +203,12 @@ struct ApplicationSettings {
     bool completionPrefixOnly = false;
     int completionMinPrefix = 1;
     int completionTriggerDelayMs = 150;
+    int multiCursorMaxSelections = 1000;
+    QString savedSqlOpenTarget = QStringLiteral("saved");
+    QString aiGeneratedSqlTarget = QStringLiteral("current");
+    QString unsavedSqlOnExit = QStringLiteral("keep");
+    bool includeDatabaseInGeneratedSql = false;
+    SqlParamSubstitutionSettings sqlParamSubstitution;
     double editorLineSpacing = 1.0;
     int editorFontSize = 12, editorIndentWidth = 4, queryRowLimit = 1000;
     int queryStatementLimit = quesail::sql::defaultQueryStatements;

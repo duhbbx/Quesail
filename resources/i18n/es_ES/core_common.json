@@ -3902,6 +3902,7 @@
     "从预设枚举值中选择": "Seleccionar de los valores de enumeración predefinidos",
     "仓库路径不能为空": "La ruta del repositorio no puede estar vacía",
     "仓库路径不能包含 .. 跳转": "La ruta del repositorio no puede contener saltos ..",
+    "仓库路径为空": "La ruta del repositorio está vacía",
     "仓库路径包含非法控制字符": "La ruta del repositorio contiene caracteres de control no válidos",
     "仓库路径必须为绝对路径（如 /mnt/snapshots）": "La ruta del repositorio debe ser absoluta (ej. /mnt/snapshots)",
     "代理服务器端口须在 1 至 65535 之间": "El puerto del servidor proxy debe estar entre 1 y 65535",

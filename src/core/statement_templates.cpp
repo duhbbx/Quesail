@@ -1,4 +1,6 @@
 #include "quesail/questdb.hpp"
+#include "quesail/analytical_jdbc.hpp"
+#include "quesail/olap_workbench.hpp"
 #include "quesail/tdengine.hpp"
 #include "quesail/iotdb.hpp"
 #include "quesail/cnosdb.hpp"
@@ -11,9 +13,85 @@
 #include "quesail/access.hpp"
 #include <stdexcept>
 namespace quesail {
-QString statementTemplate(const ConnectionProfile& p,const TableDefinition& definition,StatementTemplate kind){
+namespace {
+
+QString formatTemplateIdent(DatabaseKind kind, const QString &name, bool quoteIdentifiers) {
+    if (quoteIdentifiers)
+        return quoteIdentifier(name, kind);
+    return formatIdentifierWithQuotingPolicy(kind, name, false);
+}
+
+bool supportsDatabaseQualifierInTemplate(DatabaseKind kind) {
+    if (isMySqlFamily(kind) || kind == DatabaseKind::SQLServer ||
+        usesPostgresCompatibleSql(kind) || kind == DatabaseKind::DuckDb ||
+        kind == DatabaseKind::Snowflake || kind == DatabaseKind::DatabricksSql ||
+        isTrinoFamily(kind) || kind == DatabaseKind::ClickHouse ||
+        kind == DatabaseKind::BigQuery || kind == DatabaseKind::Hive ||
+        kind == DatabaseKind::Impala || kind == DatabaseKind::Kyuubi ||
+        kind == DatabaseKind::SparkSql || kind == DatabaseKind::Databend ||
+        isAnalyticalMySql(kind)) {
+        return true;
+    }
+    return false;
+}
+
+QString formatTemplateTableName(const ConnectionProfile &p,
+                                const CatalogNode &n,
+                                const StatementTemplateOptions &options) {
+    if (options.quoteIdentifiers && !options.includeDatabaseName)
+        return tableQualifiedName(p, n);
+
+    const DatabaseKind k = p.driver;
+    if (isInterSystems(k) || k == DatabaseKind::Materialize || k == DatabaseKind::Dremio ||
+        k == DatabaseKind::QuestDb || k == DatabaseKind::Tdengine || k == DatabaseKind::IoTDb ||
+        k == DatabaseKind::KwDb || k == DatabaseKind::CnosDb ||
+        hasAnalyticalJdbcWorkbench(k) || hasOlapWorkbench(k) ||
+        k == DatabaseKind::ManticoreSearch || k == DatabaseKind::Access ||
+        k == DatabaseKind::Kylin || usesTranswarpWarehouse(k) ||
+        isSpanner(k)) {
+        return tableQualifiedName(p, n);
+    }
+
+    if (!options.includeDatabaseName) {
+        QStringList parts;
+        if (isMySqlFamily(k) && !n.database.isEmpty()) {
+            parts << n.database;
+        } else {
+            if (k == DatabaseKind::DuckDb && !n.database.isEmpty() && n.database != p.database)
+                parts << n.database;
+            if (k != DatabaseKind::Firebird && !n.schema.isEmpty())
+                parts << n.schema;
+        }
+        parts << n.object;
+        for (QString &part : parts)
+            part = formatTemplateIdent(k, part, options.quoteIdentifiers);
+        return parts.join(QLatin1Char('.'));
+    }
+
+    QStringList parts;
+    const QString db = n.database.trimmed();
+    const QString sch = n.schema.trimmed();
+    const QString obj = n.object.trimmed();
+    if (!db.isEmpty() && supportsDatabaseQualifierInTemplate(k))
+        parts << db;
+    if (!sch.isEmpty() && k != DatabaseKind::Firebird &&
+        (!isMySqlFamily(k) || sch.compare(db, Qt::CaseInsensitive) != 0) &&
+        (parts.isEmpty() || parts.constLast().compare(sch, Qt::CaseInsensitive) != 0)) {
+        parts << sch;
+    }
+    if (!obj.isEmpty())
+        parts << obj;
+    for (QString &part : parts)
+        part = formatTemplateIdent(k, part, options.quoteIdentifiers);
+    return parts.join(QLatin1Char('.'));
+}
+
+} // namespace
+
+QString statementTemplate(const ConnectionProfile& p,const TableDefinition& definition,StatementTemplate kind,
+                          const StatementTemplateOptions &options){
     if(definition.columns.isEmpty())throw std::runtime_error("未读取到字段，无法生成 SQL");
-    const auto table=tableQualifiedName(p,definition.node);QStringList all,writable,editable;
+    const auto table=formatTemplateTableName(p,definition.node,options);QStringList all,writable,editable;
     if ((p.driver==DatabaseKind::Access || isInterSystems(p.driver)) && kind==StatementTemplate::Select) return "SELECT TOP 100 * FROM "+table+";\n";
     if (p.driver==DatabaseKind::CnosDb) {
         if (kind==StatementTemplate::Select) return cnosDbSelect(definition,{}, {},100,0)+";\n";
@@ -84,7 +162,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if (p.driver==DatabaseKind::QuestDb) {
         QStringList values,assignments;
         for (const auto& field:definition.columns) {
-            const auto name=quoteIdentifier(field.name,p.driver);
+            const auto name=formatTemplateIdent(p.driver,field.name,options.quoteIdentifiers);
             all<<name;
             if (field.type=="BINARY") continue;
             writable<<name;
@@ -105,8 +183,8 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     if (p.driver==DatabaseKind::Phoenix) {
         QStringList predicates,values;
         for (const auto& field:definition.columns) {
-            auto name=quoteIdentifier(field.name,p.driver);
-            if (!field.attributes.isEmpty()) name=quoteIdentifier(field.attributes,p.driver)+"."+name;
+            auto name=formatTemplateIdent(p.driver,field.name,options.quoteIdentifiers);
+            if (!field.attributes.isEmpty()) name=formatTemplateIdent(p.driver,field.attributes,options.quoteIdentifiers)+"."+name;
             all<<name;
             if (field.protectedReason.isEmpty() && (kind!=StatementTemplate::Update || field.primaryKey)) writable<<name;
             if (field.primaryKey) predicates<<name+" = NULL";
@@ -118,15 +196,15 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
         if (predicates.isEmpty()) throw std::runtime_error("未读取到 Phoenix 行键。");
         if (kind==StatementTemplate::Update)
             for (const auto& field:definition.columns) if (!field.primaryKey && field.protectedReason.isEmpty()) {
-                const auto name=quoteIdentifier(field.name,p.driver);
-                writable<<(field.attributes.isEmpty()?name:quoteIdentifier(field.attributes,p.driver)+"."+name);
+                const auto name=formatTemplateIdent(p.driver,field.name,options.quoteIdentifiers);
+                writable<<(field.attributes.isEmpty()?name:formatTemplateIdent(p.driver,field.attributes,options.quoteIdentifiers)+"."+name);
             }
         for (const auto& field:writable) values<<"NULL";
         return instructions+"UPSERT INTO "+table+" ("+writable.join(", ")+") VALUES ("+values.join(", ")+");\n";
     }
     if (p.driver==DatabaseKind::Databend) {
         for (const auto& field:definition.columns) {
-            const auto name=quoteIdentifier(field.name,p.driver);
+            const auto name=formatTemplateIdent(p.driver,field.name,options.quoteIdentifiers);
             all<<name;
             if (field.protectedReason.isEmpty() && field.generatedExpression.isEmpty()) writable<<name;
         }
@@ -140,7 +218,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
     }
     if (p.driver==DatabaseKind::ClickHouse) {
         for (const auto& field:definition.columns) {
-            const auto name=quoteIdentifier(field.name,p.driver);
+            const auto name=formatTemplateIdent(p.driver,field.name,options.quoteIdentifiers);
             all<<name;
             if (clickHouseStoredField(field)) {
                 writable<<name;
@@ -175,7 +253,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
         return QString(update ? "REPLACE INTO " : "INSERT INTO ")+table+" ("+fields.join(", ")+
             ") VALUES ("+values.join(", ")+");\n";
     }
-    for(const auto& column:definition.columns){auto name=quoteIdentifier(column.name,p.driver);all<<name;if(column.protectedReason.isEmpty() && column.generatedExpression.isEmpty() && !column.autoIncrement){writable<<name;if(!column.primaryKey)editable<<name;}}
+    for(const auto& column:definition.columns){auto name=formatTemplateIdent(p.driver,column.name,options.quoteIdentifiers);all<<name;if(column.protectedReason.isEmpty() && column.generatedExpression.isEmpty() && !column.autoIncrement){writable<<name;if(!column.primaryKey)editable<<name;}}
     if(kind==StatementTemplate::Select)return "SELECT\n    "+all.join(",\n    ")+"\nFROM "+table+";\n";
     const QString prefix = quesail::trText(QStringLiteral("-- 按需填写值并核对条件后，再手动执行。")) + QLatin1Char('\n');
     if(kind==StatementTemplate::Insert){
@@ -183,7 +261,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
             if (p.driver==DatabaseKind::Snowflake || p.driver==DatabaseKind::DatabricksSql) {
                 for (const auto& column:definition.columns)
                     if (column.generatedExpression.isEmpty() && column.protectedReason.isEmpty())
-                        return prefix+"INSERT INTO "+table+" ("+quoteIdentifier(column.name,p.driver)+") VALUES (DEFAULT);\n";
+                        return prefix+"INSERT INTO "+table+" ("+formatTemplateIdent(p.driver,column.name,options.quoteIdentifiers)+") VALUES (DEFAULT);\n";
                 throw std::runtime_error("没有可用于写入默认值的字段。");
             }
             if(usesOracleSql(p.driver))throw std::runtime_error("Oracle 表没有普通可写字段，请按实际默认值编写插入语句");
@@ -192,7 +270,7 @@ QString statementTemplate(const ConnectionProfile& p,const TableDefinition& defi
         QStringList values;for(int i=0;i<writable.size();++i)values<<"NULL";
         return prefix+"INSERT INTO "+table+" (\n    "+writable.join(",\n    ")+"\n) VALUES (\n    "+values.join(",\n    ")+"\n);\n";
     }
-    QStringList predicates;for(auto index:primaryKeyColumns(definition))predicates<<quoteIdentifier(definition.columns[index].name,p.driver)+" = NULL";
+    QStringList predicates;for(auto index:primaryKeyColumns(definition))predicates<<formatTemplateIdent(p.driver,definition.columns[index].name,options.quoteIdentifiers)+" = NULL";
     auto where=predicates.isEmpty()?QString("1 = 0"):predicates.join("\n  AND ");
     if(kind==StatementTemplate::Delete)return prefix+"DELETE FROM "+table+"\nWHERE "+where+";\n";
     if(editable.isEmpty())throw std::runtime_error("没有可生成 UPDATE 的普通非主键字段");

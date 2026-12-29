@@ -178,8 +178,7 @@ void SqlEditor::normalizeMultiCursors() {
 bool SqlEditor::selectNextOccurrence() {
   if (largeDocument_ || document()->characterCount() > sqlSelectionLimit + 1)
     return false;
-  constexpr int kMaxMultiCursors = 200;
-  if (multiCursors_.size() >= kMaxMultiCursors)
+  if (1 + int(multiCursors_.size()) >= maxMultiCursors_)
     return false;
 
   QTextCursor primary = textCursor();

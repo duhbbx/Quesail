@@ -3,6 +3,9 @@
 set(quesail_desktop_ui_sources
     apps/desktop/application_help.cpp
     apps/desktop/application_settings.cpp
+    apps/desktop/application_settings_editor_prefs.cpp
+    apps/desktop/git_repo_registry.cpp
+    apps/desktop/saved_sql_target_store.cpp
     apps/desktop/chrome_buttons.cpp
     apps/desktop/context_select.cpp
     apps/desktop/editor_perf_helpers.cpp
@@ -99,6 +102,8 @@ set(quesail_desktop_editor_sources
     apps/desktop/editor_json_and_links.cpp
     apps/desktop/editor_statement_gutter.cpp
     apps/desktop/editor_statement_frame.cpp
+    apps/desktop/editor_git_gutter.cpp
+    apps/desktop/sql_diff_view.cpp
     apps/desktop/editor_indent_guides.cpp
     apps/desktop/editor_bracket_pairs.cpp
     apps/desktop/editor_smart_indent.cpp
@@ -280,6 +285,12 @@ set(quesail_quick_entry_sources
     apps/desktop/referential_subset_pane.cpp
     apps/desktop/data_compare_schema_mode.cpp
     apps/desktop/git_workspace_pane.cpp
+    apps/desktop/git_workspace_actions.cpp
+    apps/desktop/git_workspace_controller.cpp
+    apps/desktop/git_file_history_dialog.cpp
+    apps/desktop/query_pane_git_bar.cpp
+    apps/desktop/script_repo_sidebar.cpp
+    apps/desktop/sidebar_workspace.cpp
     apps/desktop/import_wizard_dialog.cpp
     apps/desktop/dump_config_dialog.cpp
     apps/desktop/dump_progress_page.cpp
@@ -491,6 +502,7 @@ set(quesail_desktop_library_sources
     apps/desktop/source_pane.cpp
     apps/desktop/application_settings_editor.cpp
     apps/desktop/application_settings_statement_frame.cpp
+    apps/desktop/application_settings_editor_behavior.cpp
     apps/desktop/application_settings_safety.cpp
     apps/desktop/about_settings_page.cpp
     apps/desktop/sql_file_dialog.cpp

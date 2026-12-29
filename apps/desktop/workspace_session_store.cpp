@@ -68,7 +68,8 @@ PreparedWorkspaceSession WorkspaceSessionStore::prepareSave(const QMainWindow &w
                                                               const QTabWidget &tabs,
                                                               bool sidebarVisible,
                                                               bool pruneOrphanDrafts,
-                                                              const QJsonObject &navigationState) const {
+                                                              const QJsonObject &navigationState,
+                                                              bool dropUnsavedSqlDrafts) const {
     PreparedWorkspaceSession prepared;
     prepared.storePath = path_;
     prepared.legacyPath = legacyPath_;
@@ -83,6 +84,16 @@ PreparedWorkspaceSession WorkspaceSessionStore::prepareSave(const QMainWindow &w
         if (!pane)
             continue;
         auto state = pane->sessionState();
+        if (dropUnsavedSqlDrafts) {
+            if (const auto *query = dynamic_cast<const QueryPane *>(pane);
+                query && query->kind == quesail::WorkspaceTabKind::Query && query->dirty()) {
+                if (query->script.path.isEmpty())
+                    continue;
+                state.remove(QStringLiteral("sql"));
+                state.remove(QStringLiteral("draft"));
+                state.remove(QStringLiteral("scriptDirty"));
+            }
+        }
         const auto savedDraft = state["draft"].toString();
         if (auto *query = dynamic_cast<const QueryPane *>(pane);
             query && query->needsExternalDraft() &&
@@ -165,8 +176,10 @@ void WorkspaceSessionStore::commitPreparedSave(const PreparedWorkspaceSession &p
 
 void WorkspaceSessionStore::save(const QMainWindow &window, const QTabWidget &tabs,
                                   bool sidebarVisible, bool pruneOrphanDrafts,
-                                  const QJsonObject &navigationState) const {
-    const auto prepared = prepareSave(window, tabs, sidebarVisible, pruneOrphanDrafts, navigationState);
+                                  const QJsonObject &navigationState,
+                                  bool dropUnsavedSqlDrafts) const {
+    const auto prepared = prepareSave(window, tabs, sidebarVisible, pruneOrphanDrafts,
+                                      navigationState, dropUnsavedSqlDrafts);
     runWorkspaceDiskWrite([&prepared] { commitPreparedSave(prepared); });
 }
 

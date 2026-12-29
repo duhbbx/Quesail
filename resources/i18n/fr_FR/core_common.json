@@ -3902,6 +3902,7 @@
     "从预设枚举值中选择": "Choisir parmi les valeurs d'énumération prédéfinies",
     "仓库路径不能为空": "Le chemin du dépôt ne peut pas être vide",
     "仓库路径不能包含 .. 跳转": "Le chemin du dépôt ne peut pas contenir de traversée ..",
+    "仓库路径为空": "Le chemin du dépôt est vide",
     "仓库路径包含非法控制字符": "Le chemin du dépôt contient des caractères de contrôle invalides",
     "仓库路径必须为绝对路径（如 /mnt/snapshots）": "Le chemin du dépôt doit être absolu (ex. /mnt/snapshots)",
     "代理服务器端口须在 1 至 65535 之间": "Le port du serveur proxy doit être compris entre 1 et 65535",

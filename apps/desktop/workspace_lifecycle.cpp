@@ -92,7 +92,7 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
             if (!discardChanges(this, "关闭查询结果", quesail::trText(QString("“%1”中有尚未提交的数据修改。放弃修改并关闭？")).arg(title)))
                 return false;
         }
-        if(query->kind==quesail::WorkspaceTabKind::Query && query->dirty()) {
+        if(preferences_.confirmCloseUnsavedQueryTab && query->kind==quesail::WorkspaceTabKind::Query && query->dirty()) {
             tabs_->setCurrentWidget(pane);
             quesail::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",quesail::trText(QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？")).arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
             box.setObjectName("workspaceSaveSql");

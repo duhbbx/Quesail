@@ -112,11 +112,12 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
         split);
     navigation_->setObjectNavigationSettings(preferences_.objectNavigation);
     navigation_->setCatalogObjectLimit(preferences_.objectNavigation.catalogObjectLimit);
-    split->addWidget(navigation_);
-    removeConnectionButton_ = button("删除", "removeConnection");
-    removeConnectionButton_->setParent(navigation_);
-    removeConnectionButton_->setEnabled(false);
-    removeConnectionButton_->hide();
+    sidebar_ = new SidebarWorkspace(navigation_, dataDirectory_, split); split->addWidget(sidebar_);
+    connect(sidebar_->scriptRepos(), &ScriptRepoSidebar::openScriptRequested, this, [this](const QString &repo, const QString &abs, const QString &rel) { for (int i = 0; i < tabs_->count(); ++i) if (auto *q = qobject_cast<QueryPane *>(tabs_->widget(i)); q && QDir::cleanPath(q->script.path) == QDir::cleanPath(abs)) { tabs_->setCurrentIndex(i); return; } const auto t = resolveRepoScriptTarget(dataDirectory_, repo, abs, rel, profiles_, connection_->currentData().toString(), {}, {}); newQuery({}, t.profileId, t.database, quesail::WorkspaceTabKind::Query, t.schema, true); if (auto *qp = currentPane()) qp->openScriptFile(abs); });
+    connect(sidebar_->scriptRepos(), &ScriptRepoSidebar::openGitWorkspaceRequested, this, [this](const QString &repo) { openGitWorkspace(); if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget())) gp->setRepositoryPath(repo); });
+    connect(sidebar_->scriptRepos(), &ScriptRepoSidebar::openDiffRequested, this, [this](const QString &repo, const QString &rel, bool staged) { openGitWorkspace(); if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget())) { gp->setRepositoryPath(repo); gp->selectFileDiff(rel, staged); } });
+    connect(sidebar_->scriptRepos(), &ScriptRepoSidebar::initQueryLibraryRequested, this, [this] { QString r; if (initAndMountQueryLibraryGit(this, dataDirectory_, &r)) { sidebar_->scriptRepos()->mountAndActivateRepo(r); sidebar_->showScriptRepos(); } });
+    removeConnectionButton_ = button("删除", "removeConnection"); removeConnectionButton_->setParent(navigation_); removeConnectionButton_->setEnabled(false); removeConnectionButton_->hide();
 
     // 工作区域
     auto *workspace = new QWidget;
@@ -341,9 +342,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                  return quesail::MetadataSnapshotPtr{};
              return metadata_->snapshot(profile, pane.database, pane.schema);
          },
-         [path = quesail::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) {
-             return expandStoredQuerySnippets(path,profile,database,sql);
-         }},
+         [path = quesail::localStorePath(dataDirectory_)](const QString &profile,const QString &database,const QString &sql) { return expandStoredQuerySnippets(path,profile,database,sql); },
+         [this] { return preferences_.sqlParamSubstitution; }},
         preferences_.querySafety, preferences_.queryStatementLimit,
         preferences_.allowExplicitColumnQueryEditing, this);
     connect(querySessions_, &QuerySessionController::activityChanged,

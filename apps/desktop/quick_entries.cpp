@@ -17,6 +17,11 @@
 #include "mysql_event_dialog.hpp"
 #include "scheduled_jobs_dialog.hpp"
 #include "tablespace_pane.hpp"
+#include "git_workspace_controller.hpp"
+#include "sidebar_workspace.hpp"
+#include "script_repo_sidebar.hpp"
+#include "application_settings_editor_prefs.hpp"
+#include "saved_sql_target_store.hpp"
 #include "quesail/database_tools.hpp"
 
 #include <QClipboard>
@@ -633,16 +638,12 @@ void MainWindow::openQueryLibraryFile(const QString& id, const QString& database
         return;
     }
     const auto canonical = info.canonicalFilePath();
-    if (canonical.isEmpty()) {
-        status_->setText("查询文件已不可用，请刷新查询库。");
-        return;
-    }
+    if (canonical.isEmpty()) { status_->setText("查询文件已不可用，请刷新查询库。"); return; }
     for (int i=0; i<tabs_->count(); ++i)
-        if (auto* query=dynamic_cast<QueryPane*>(tabs_->widget(i)); query && query->script.path==canonical) {
-            tabs_->setCurrentIndex(i);
-            return;
-        }
-    newQuery({}, id, database, quesail::WorkspaceTabKind::Query, schema, true);
+        if (auto* query=dynamic_cast<QueryPane*>(tabs_->widget(i)); query && query->script.path==canonical) { tabs_->setCurrentIndex(i); return; }
+    QString targetId = id, targetDb = database, targetSchema = schema;
+    if (normalizeSavedSqlOpenTarget(preferences_.savedSqlOpenTarget) == QLatin1String("current")) { if (auto *cur = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()); cur && !cur->profileId.isEmpty()) { targetId = cur->profileId; targetDb = cur->database; if (auto *q = dynamic_cast<QueryPane *>(cur)) targetSchema = q->schema; } else if (connection_->currentIndex() >= 0) { targetId = connection_->currentData().toString(); targetDb.clear(); targetSchema.clear(); } }
+    newQuery({}, targetId, targetDb, quesail::WorkspaceTabKind::Query, targetSchema, true);
     currentPane()->openScriptFile(canonical);
 }
 
@@ -694,11 +695,10 @@ void MainWindow::openQueryLibrary(const QString& requestedId, const QString& req
     auto* createGroup = new quesail::ui::Button("新建分组", "newLibraryGroup", Icon::NewFolder);
     auto* renameGroup = new quesail::ui::Button("重命名分组", "renameLibraryGroup", Icon::Edit);
     auto* removeGroup = new quesail::ui::Button("删除空分组", "removeLibraryGroup", Icon::Remove);
-    auto* archived = new quesail::ui::Button("已归档片段", "archivedLibrarySnippets", Icon::Backup);
-    for (auto* snippetAction : {createSnippet, archived})
-        snippetAction->setProperty("overflowExcluded", !supportsSnippets);
-    const QList<QToolButton*> actions{open, create, createSnippet, import, rename, move, remove, createGroup,
-                                      renameGroup, removeGroup, archived};
+    auto* archived = new quesail::ui::Button("已归档片段", "archivedLibrarySnippets", Icon::Backup); auto* gitManage = new quesail::ui::Button("Git 托管", "queryLibraryGitInit", Icon::Folder);
+    connect(gitManage, &QToolButton::clicked, this, [this] { QString r; if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && sidebar_) { sidebar_->scriptRepos()->mountAndActivateRepo(r); sidebar_->showScriptRepos(); } });
+    for (auto* snippetAction : {createSnippet, archived}) snippetAction->setProperty("overflowExcluded", !supportsSnippets);
+    const QList<QToolButton*> actions{open, create, createSnippet, import, rename, move, remove, createGroup, renameGroup, removeGroup, archived, gitManage};
     for (auto* button : actions) row->addWidget(button);
     row->addStretch();
     tools->complete(actions);
@@ -955,9 +955,9 @@ void MainWindow::saveQueryInLibrary(QueryPane* query) {
     if (name.isEmpty()) return;
     try {
         if (!folder.mkpath(".")) throw std::runtime_error("无法创建查询库目录");
-        const auto path = folder.filePath(name);
+        const auto path = folder.filePath(name); notifyQueryPaneBeforeSave(query, path);
         const auto document = quesail::writeScriptDocument(query->script, path, query->editor->toPlainText(), false);
-        query->script = document;
+        query->script = document; notifyQueryPaneAfterSave(query, path);
         query->editor->document()->setModified(false);
         emit query->documentChanged();
         for (int i = 0; i < tabs_->count(); ++i)

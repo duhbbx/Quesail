@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "application_settings_editor_prefs.hpp"
+
+#include "quesail/database_types.hpp"
+
+#include <QJsonObject>
+
+namespace {
+
+SqlParamSyntaxPolicy readSyntaxPolicy(const QJsonObject &obj, const SqlParamSyntaxPolicy &fallback) {
+    SqlParamSyntaxPolicy policy = fallback;
+    if (obj.contains(QStringLiteral("positional")) && obj.value(QStringLiteral("positional")).isBool())
+        policy.positional = obj.value(QStringLiteral("positional")).toBool();
+    if (obj.contains(QStringLiteral("colon")) && obj.value(QStringLiteral("colon")).isBool())
+        policy.colon = obj.value(QStringLiteral("colon")).toBool();
+    if (obj.contains(QStringLiteral("mustache")) && obj.value(QStringLiteral("mustache")).isBool())
+        policy.mustache = obj.value(QStringLiteral("mustache")).toBool();
+    if (obj.contains(QStringLiteral("dollarBrace")) && obj.value(QStringLiteral("dollarBrace")).isBool())
+        policy.dollarBrace = obj.value(QStringLiteral("dollarBrace")).toBool();
+    return policy;
+}
+
+QJsonObject writeSyntaxPolicy(const SqlParamSyntaxPolicy &policy) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("positional"), policy.positional);
+    obj.insert(QStringLiteral("colon"), policy.colon);
+    obj.insert(QStringLiteral("mustache"), policy.mustache);
+    obj.insert(QStringLiteral("dollarBrace"), policy.dollarBrace);
+    return obj;
+}
+
+QJsonObject writeSqlParamSubstitution(const SqlParamSubstitutionSettings &sub) {
+    QJsonObject obj;
+    obj.insert(QStringLiteral("enabled"), sub.enabled);
+    obj.insert(QStringLiteral("default"), writeSyntaxPolicy(sub.defaultPolicy));
+    QJsonObject dialects;
+    for (auto it = sub.perDialect.cbegin(); it != sub.perDialect.cend(); ++it) {
+        if (!it.key().trimmed().isEmpty())
+            dialects.insert(it.key().trimmed().toLower(), writeSyntaxPolicy(it.value()));
+    }
+    if (!dialects.isEmpty())
+        obj.insert(QStringLiteral("perDialect"), dialects);
+    return obj;
+}
+
+void readSqlParamSubstitution(const QJsonObject &obj, SqlParamSubstitutionSettings &sub) {
+    if (obj.contains(QStringLiteral("enabled")) && obj.value(QStringLiteral("enabled")).isBool())
+        sub.enabled = obj.value(QStringLiteral("enabled")).toBool();
+    if (obj.value(QStringLiteral("default")).isObject())
+        sub.defaultPolicy = readSyntaxPolicy(obj.value(QStringLiteral("default")).toObject(), sub.defaultPolicy);
+    if (obj.value(QStringLiteral("perDialect")).isObject()) {
+        sub.perDialect.clear();
+        const QJsonObject dialects = obj.value(QStringLiteral("perDialect")).toObject();
+        for (auto it = dialects.constBegin(); it != dialects.constEnd(); ++it) {
+            if (!it.value().isObject())
+                continue;
+            const QString key = it.key().trimmed().toLower();
+            if (!key.isEmpty() && int(sub.perDialect.size()) < 128)
+                sub.perDialect.insert(key, readSyntaxPolicy(it.value().toObject(), sub.defaultPolicy));
+        }
+    }
+}
+
+} // namespace
+
+QString normalizeSavedSqlOpenTarget(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("current"))
+        return QStringLiteral("current");
+    return QStringLiteral("saved");
+}
+
+QString normalizeAiGeneratedSqlTarget(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("newtab"))
+        return QStringLiteral("newTab");
+    return QStringLiteral("current");
+}
+
+QString normalizeUnsavedSqlOnExit(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("ask") || v == QLatin1String("discard"))
+        return v;
+    return QStringLiteral("keep");
+}
+
+SqlParamSyntaxPolicy effectiveSqlParamPolicy(const SqlParamSubstitutionSettings &settings,
+                                             quesail::DatabaseKind kind) {
+    if (!settings.enabled) {
+        SqlParamSyntaxPolicy off;
+        off.positional = false;
+        off.colon = false;
+        off.mustache = false;
+        off.dollarBrace = false;
+        return off;
+    }
+    const QString key = quesail::databaseKindKey(kind).trimmed().toLower();
+    const auto it = settings.perDialect.constFind(key);
+    if (it != settings.perDialect.constEnd())
+        return it.value();
+    return settings.defaultPolicy;
+}
+
+void readEditorBehaviorSettings(ApplicationSettings &s, const QJsonObject &root) {
+    if (root.contains(QStringLiteral("multiCursorMaxSelections")))
+        s.multiCursorMaxSelections = qBound(100, root.value(QStringLiteral("multiCursorMaxSelections")).toInt(1000), 10000);
+    s.savedSqlOpenTarget = normalizeSavedSqlOpenTarget(
+        root.value(QStringLiteral("savedSqlOpenTarget")).toString(QStringLiteral("saved")));
+    s.aiGeneratedSqlTarget = normalizeAiGeneratedSqlTarget(
+        root.value(QStringLiteral("aiGeneratedSqlTarget")).toString(QStringLiteral("current")));
+    s.unsavedSqlOnExit = normalizeUnsavedSqlOnExit(
+        root.value(QStringLiteral("unsavedSqlOnExit")).toString(QStringLiteral("keep")));
+    if (root.contains(QStringLiteral("includeDatabaseInGeneratedSql")))
+        s.includeDatabaseInGeneratedSql = root.value(QStringLiteral("includeDatabaseInGeneratedSql")).toBool(false);
+    if (root.value(QStringLiteral("sqlParamSubstitution")).isObject())
+        readSqlParamSubstitution(root.value(QStringLiteral("sqlParamSubstitution")).toObject(), s.sqlParamSubstitution);
+}
+
+void writeEditorBehaviorSettings(const ApplicationSettings &s, QJsonObject &data) {
+    data.insert(QStringLiteral("multiCursorMaxSelections"), qBound(100, s.multiCursorMaxSelections, 10000));
+    data.insert(QStringLiteral("savedSqlOpenTarget"), normalizeSavedSqlOpenTarget(s.savedSqlOpenTarget));
+    data.insert(QStringLiteral("aiGeneratedSqlTarget"), normalizeAiGeneratedSqlTarget(s.aiGeneratedSqlTarget));
+    data.insert(QStringLiteral("unsavedSqlOnExit"), normalizeUnsavedSqlOnExit(s.unsavedSqlOnExit));
+    data.insert(QStringLiteral("includeDatabaseInGeneratedSql"), s.includeDatabaseInGeneratedSql);
+    data.insert(QStringLiteral("sqlParamSubstitution"), writeSqlParamSubstitution(s.sqlParamSubstitution));
+}
+
+void exportEditorBehaviorSettings(const ApplicationSettings &s, QJsonObject &obj) {
+    writeEditorBehaviorSettings(s, obj);
+}
+
+void importEditorBehaviorSettings(const QJsonObject &obj, ApplicationSettings &target) {
+    if (obj.contains(QStringLiteral("multiCursorMaxSelections")))
+        target.multiCursorMaxSelections = qBound(100, obj.value(QStringLiteral("multiCursorMaxSelections")).toInt(target.multiCursorMaxSelections), 10000);
+    if (obj.contains(QStringLiteral("savedSqlOpenTarget")))
+        target.savedSqlOpenTarget = normalizeSavedSqlOpenTarget(obj.value(QStringLiteral("savedSqlOpenTarget")).toString());
+    if (obj.contains(QStringLiteral("aiGeneratedSqlTarget")))
+        target.aiGeneratedSqlTarget = normalizeAiGeneratedSqlTarget(obj.value(QStringLiteral("aiGeneratedSqlTarget")).toString());
+    if (obj.contains(QStringLiteral("unsavedSqlOnExit")))
+        target.unsavedSqlOnExit = normalizeUnsavedSqlOnExit(obj.value(QStringLiteral("unsavedSqlOnExit")).toString());
+    if (obj.contains(QStringLiteral("includeDatabaseInGeneratedSql")))
+        target.includeDatabaseInGeneratedSql = obj.value(QStringLiteral("includeDatabaseInGeneratedSql")).toBool(target.includeDatabaseInGeneratedSql);
+    if (obj.value(QStringLiteral("sqlParamSubstitution")).isObject())
+        readSqlParamSubstitution(obj.value(QStringLiteral("sqlParamSubstitution")).toObject(), target.sqlParamSubstitution);
+}

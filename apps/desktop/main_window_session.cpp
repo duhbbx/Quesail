@@ -3,6 +3,8 @@
 #include "driver_error_action.hpp"
 #include "lazy_workspace_pane.hpp"
 #include "sql_formatting.hpp"
+#include "application_settings_editor_prefs.hpp"
+#include "saved_sql_target_store.hpp"
 #include "mongo_workbench_pane.hpp"
 #include "mq_workbench_pane.hpp"
 #include "graph_workbench_pane.hpp"
@@ -562,7 +564,37 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
+    bool dropUnsavedSqlDrafts = false;
+    const QString exitSqlPolicy = normalizeUnsavedSqlOnExit(preferences_.unsavedSqlOnExit);
+    QVector<QueryPane *> dirtySqlPanes;
+    for (int i = 0; i < tabs_->count(); ++i) {
+        if (auto *query = qobject_cast<QueryPane *>(tabs_->widget(i));
+            query && query->kind == quesail::WorkspaceTabKind::Query && query->dirty())
+            dirtySqlPanes.append(query);
+    }
+    if (!dirtySqlPanes.isEmpty()) {
+        if (exitSqlPolicy == QLatin1String("discard")) {
+            dropUnsavedSqlDrafts = true;
+        } else if (exitSqlPolicy == QLatin1String("ask")) {
+            const auto choice = quesail::ui::MessageDialog::question(
+                this, "未保存的 SQL",
+                quesail::trText(QStringLiteral("仍有 %1 个 SQL 标签页存在未保存修改。退出前是否保存？"))
+                    .arg(int(dirtySqlPanes.size())),
+                QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+                QMessageBox::Cancel);
+            if (choice == QMessageBox::Cancel) { event->ignore(); return; }
+            if (choice == QMessageBox::Save) {
+                for (QueryPane *query : dirtySqlPanes) {
+                    tabs_->setCurrentWidget(query);
+                    if (!query->saveSqlFile()) { event->ignore(); return; }
+                }
+            } else {
+                dropUnsavedSqlDrafts = true;
+            }
+        }
+    }
     if (!dirty && !activeTransaction && preferences_.confirmBeforeExit &&
+        (exitSqlPolicy != QLatin1String("ask") || dirtySqlPanes.isEmpty()) &&
         quesail::ui::MessageDialog::question(this, "确认退出",
                               "确定要退出 Quesail？当前工作区和标签会话将被保留。",
                               QMessageBox::Yes | QMessageBox::Cancel,
@@ -584,8 +616,8 @@ void MainWindow::closeEvent(QCloseEvent *event) {
             workspaceCloseFlow_ = true;
             const auto resetCloseFlow = qScopeGuard([this] { workspaceCloseFlow_ = false; });
             WorkspaceSessionStore(dataDirectory_)
-                .save(*this, *tabs_, !navigation_->isHidden(), runningInstanceCount() <= 1,
-                      navigation_->captureNavigationState());
+                .save(*this, *tabs_, sidebar_ ? !sidebar_->isHidden() : !navigation_->isHidden(), runningInstanceCount() <= 1,
+                      navigation_->captureNavigationState(), dropUnsavedSqlDrafts);
         } catch (const std::exception &e) {
             status_->setText(quesail::trText(QStringLiteral("查询标签保存失败：%1")).arg(QString::fromUtf8(e.what())));
             event->ignore();
@@ -978,10 +1010,19 @@ void MainWindow::openSqlFile() {
         if (auto *query = dynamic_cast<QueryPane *>(current))
             schema = query->schema;
     }
+    const bool preferSaved = normalizeSavedSqlOpenTarget(preferences_.savedSqlOpenTarget) == QLatin1String("saved");
     for (const QString &path : paths) {
         if (path.isEmpty())
             continue;
-        newQuery({}, id, database, quesail::WorkspaceTabKind::Query, schema, true);
+        QString targetId = id, targetDb = database, targetSchema = schema;
+        if (preferSaved) {
+            if (const auto saved = lookupSavedSqlTarget(dataDirectory_, path)) {
+                const bool exists = std::any_of(profiles_.cbegin(), profiles_.cend(),
+                                                [&](const auto &p) { return p.id == saved->profileId; });
+                if (exists) { targetId = saved->profileId; targetDb = saved->database; targetSchema = saved->schema; }
+            }
+        }
+        newQuery({}, targetId, targetDb, quesail::WorkspaceTabKind::Query, targetSchema, true);
         if (auto *pane = currentPane())
             pane->openScriptFile(path);
     }
@@ -1003,11 +1044,6 @@ void MainWindow::saveCurrentDocument(bool saveAs) {
         return;
     }
     if (auto *pane = currentPane()) {
-        if (!saveAs || !pane->script.path.isEmpty()) {
-            maybeFormatEditorOnSave(pane->editor, pane->editor->highlightDialect(),
-                                    quesail::localStorePath(dataDirectory_),
-                                    pane->script.path);
-        }
         pane->saveSqlFile(saveAs);
         return;
     }
@@ -1255,6 +1291,21 @@ void MainWindow::applyGridPreferences(QueryPane *pane) {
     pane->setFreezeTransposedFieldColumns(preferences_.freezeTransposedFieldColumns);
     pane->setMaxGridColumnWidth(preferences_.maxGridColumnWidth);
     pane->setDefaultQueryRunCurrent(preferences_.defaultQueryRunCurrent);
+    registerQueryPaneSaveHooks(
+        pane,
+        [this, pane](const QString &targetPath) {
+            maybeFormatEditorOnSave(pane->editor, pane->editor->highlightDialect(),
+                                    quesail::localStorePath(dataDirectory_), targetPath);
+        },
+        [this, pane](const QString &savedPath) {
+            recordSavedSqlTarget(dataDirectory_, savedPath, {pane->profileId, pane->database, pane->schema});
+            refreshQueryPaneGitBar(pane);
+        });
+    attachQueryPaneGitBar(pane, {
+        [this](const QString &repoRoot) { openGitWorkspace(); if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget())) gp->setRepositoryPath(repoRoot); },
+        [this](const QString &sqlText, const QString &title) { newQuery(sqlText, connection_->currentData().toString(), {}, quesail::WorkspaceTabKind::Query, {}, true); status_->setText(quesail::trText(QStringLiteral("已打开历史版本：%1")).arg(title)); },
+        [this](const QString &) { if (sidebar_ && sidebar_->scriptRepos()) sidebar_->scriptRepos()->refreshCurrentRepo(); }
+    });
 }
 
 void MainWindow::applyGridPreferences(DataPane *pane) {
