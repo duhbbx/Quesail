@@ -37,6 +37,11 @@ struct JdbcConnectionSpec {
 };
 
 bool bundledJdbcAvailable();
+void validateJdbcStatement(const QString& query,
+                           sql::Dialect dialect,
+                           bool definitionMode,
+                           bool cypher = false,
+                           bool isolated = false);
 void applyJdbcProxyOptions(JdbcConnectionSpec& spec, const ConnectionProfile& profile);
 std::unique_ptr<Database> connectJdbc(const JdbcConnectionSpec&);
 std::unique_ptr<Database> connectJdbcProduct(const ConnectionProfile&,bool isolatedProcess=false);
