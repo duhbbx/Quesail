@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "sqlite_catalog.hpp"
 
+#include "quesail/catalog_filter.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/sql.hpp"
@@ -407,8 +408,9 @@ void loadSqliteSchemaTables(Database &db,
     const QString schema = effectiveSqliteSchema(parent);
     const QString sql =
         QStringLiteral("SELECT name, sql FROM %1.sqlite_schema WHERE type='table' "
-                       "AND name NOT LIKE 'sqlite_%' ORDER BY name")
-            .arg(quoteSqliteIdent(schema));
+                       "AND name NOT LIKE 'sqlite_%'%2 ORDER BY name")
+            .arg(quoteSqliteIdent(schema),
+                 catalogFilterSqlClause(DatabaseKind::SQLite, QStringLiteral("name"), parent));
     const auto rows = db.execute(sql, {objectLimit, 16 * 1024 * 1024, 256 * 1024}, cancel);
     if (!rows.error.isEmpty())
         throw std::runtime_error(rows.error.toStdString());
@@ -455,8 +457,9 @@ void loadSqliteSchemaViews(Database &db,
     const QString qSchema = quoteSqliteIdent(schema);
     const QString sql =
         QStringLiteral("SELECT name, sql, rowid FROM %1.sqlite_schema WHERE type='view' "
-                       "AND name NOT LIKE 'sqlite_%' ORDER BY name")
-            .arg(qSchema);
+                       "AND name NOT LIKE 'sqlite_%'%2 ORDER BY name")
+            .arg(qSchema,
+                 catalogFilterSqlClause(DatabaseKind::SQLite, QStringLiteral("name"), parent));
     const auto definitions = db.execute(sql, {objectLimit, 16 * 1024 * 1024, 256 * 1024}, cancel);
     if (!definitions.error.isEmpty())
         throw std::runtime_error(definitions.error.toStdString());

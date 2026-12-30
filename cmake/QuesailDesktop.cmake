@@ -446,6 +446,8 @@ set(quesail_desktop_library_sources
     apps/desktop/grid_batch_edit_dialog.cpp
     apps/desktop/fk_inline_preview_popup.cpp
     apps/desktop/navigation_file_drop.cpp
+    apps/desktop/navigation_filter_actions.cpp
+    apps/desktop/object_filter_dialog.cpp
     apps/desktop/save_result_as_table_dialog.cpp
     apps/desktop/editor_multi_edit.cpp
     apps/desktop/favorite_queries_dialog.cpp

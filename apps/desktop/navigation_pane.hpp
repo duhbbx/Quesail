@@ -352,4 +352,9 @@ class NavigationPane final : public QWidget {
     QString databaseKey(QTreeWidgetItem *) const;
     int effectiveCatalogLimit(const QString &profileId,
                               const quesail::CatalogNode &node) const;
+    friend void attachNavigationCatalogFilter(const NavigationPane &, const QString &, quesail::CatalogNode &);
+    friend void appendNavigationObjectFilterMenu(NavigationPane &, QMenu &, QTreeWidgetItem *);
+    friend void applyNavigationFilterAnnotations(const NavigationPane &, QTreeWidgetItem *, QString &, QString &);
+    friend void appendNavigationFilteredEmptyNote(const NavigationPane &, QTreeWidgetItem *, const quesail::CatalogResult &);
+    friend struct NavigationFilterAccess;
 };
