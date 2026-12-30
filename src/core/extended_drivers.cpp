@@ -25,6 +25,18 @@ QVector<DriverInfo> extendedDriverInfos() {
     out << DriverInfo{DatabaseKind::Lmdb, QStringLiteral("LMDB"), QStringLiteral("只读 data.mdb 元数据校验与 mdb_dump 导出"), {}, true, 0};
     out << DriverInfo{DatabaseKind::Rdp, QStringLiteral("RDP 远程桌面"), QStringLiteral("X.224 连通性探测与无密码 .rdp 会话导出"), {}, true, 3389};
     out << DriverInfo{DatabaseKind::Vnc, QStringLiteral("VNC 远程桌面"), QStringLiteral("RFB 协议探测与系统客户端快速启动"), {}, true, 5900};
+    out << DriverInfo{DatabaseKind::Jaeger, QStringLiteral("Jaeger"), QStringLiteral("分布式链路追踪 · Trace 查询与 Span 瀑布流"), {}, true, 16686};
+    out << DriverInfo{DatabaseKind::GrafanaTempo, QStringLiteral("Grafana Tempo"), QStringLiteral("OTLP 链路追踪 · TraceQL 搜索与 Span 瀑布流"), {}, true, 3200};
+    out << DriverInfo{DatabaseKind::SchemaRegistry, QStringLiteral("Schema Registry"), QStringLiteral("Confluent / Apicurio · Avro / Protobuf / JSON Schema 版本与 Diff"), {}, true, 8081};
+    out << DriverInfo{DatabaseKind::DockerRegistry, QStringLiteral("Docker Registry / Harbor"), QStringLiteral("OCI Registry V2 · 仓库浏览、Tag、Manifest 与镜像层"), {}, true, 5000};
+    out << DriverInfo{DatabaseKind::Nessie, QStringLiteral("Project Nessie"), QStringLiteral("湖仓 Git 目录 · 分支、标签、提交历史与快照"), {}, true, 19120};
+    out << DriverInfo{DatabaseKind::LanceDb, QStringLiteral("LanceDB"), QStringLiteral("本地多模态 AI 目录 · .lance 表、版本与向量索引"), {}, true, 0};
+    out << DriverInfo{DatabaseKind::FeishuBitable, QStringLiteral("飞书多维表格"), QStringLiteral("Feishu OpenAPI · 多维表浏览、筛选与导出 CSV"), {}, true, 443};
+    out << DriverInfo{DatabaseKind::NotionDb, QStringLiteral("Notion Database"), QStringLiteral("Notion API · 数据库视图、属性展开与导出 CSV"), {}, true, 443};
+    out << DriverInfo{DatabaseKind::Airtable, QStringLiteral("Airtable"), QStringLiteral("Airtable Web API · Base 表格查询与导出 CSV"), {}, true, 443};
+    out << DriverInfo{DatabaseKind::Airflow, QStringLiteral("Apache Airflow"), QStringLiteral("REST API v1 · DAG、运行实例、任务日志与触发"), {}, true, 8080};
+    out << DriverInfo{DatabaseKind::DolphinScheduler, QStringLiteral("Apache DolphinScheduler"), QStringLiteral("OpenAPI · 工作流定义、实例状态与日志查看"), {}, true, 12345};
+    out << DriverInfo{DatabaseKind::Temporal, QStringLiteral("Temporal"), QStringLiteral("HTTP API · Namespace、Workflow 执行与历史"), {}, true, 8233};
     return out;
 }
 

@@ -91,7 +91,7 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt,K::Valkey,K::AliyunTair,K::Dragonfly,K::Garnet,K::Smb,K::Nats,K::DocumentDb,K::ScyllaDb,K::Ssh,K::AliyunOss,K::TencentCos,K::AmazonS3,K::QiniuKodo,K::MinIo,K::RustFs,K::CephRgw,K::HuaweiObs,K::CloudflareR2,K::CustomS3,K::WebDav,K::Telnet,K::SerialPort,K::TcpSocket,K::Kubernetes,K::Ldap,K::DataFiles,K::AzureBlob,K::GoogleCloudStorage,K::WebHdfs,K::Ftp,K::Memcached,K::ByteHouse,K::Docker,K::HttpApi,K::WebSocket,K::Grpc,K::RocksDb,K::LevelDb,K::BoltDb,K::BadgerDb,K::Lmdb,K::Rdp,K::Vnc};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt,K::Valkey,K::AliyunTair,K::Dragonfly,K::Garnet,K::FalkorDb,K::Smb,K::Sftp,K::Jaeger,K::GrafanaTempo,K::SchemaRegistry,K::DockerRegistry,K::Nessie,K::LanceDb,K::FeishuBitable,K::NotionDb,K::Airtable,K::Airflow,K::DolphinScheduler,K::Temporal,K::BackblazeB2,K::Wasabi,K::BaiduBos,K::JdOss,K::Nats,K::DocumentDb,K::ScyllaDb,K::Ssh,K::AliyunOss,K::TencentCos,K::AmazonS3,K::QiniuKodo,K::MinIo,K::RustFs,K::CephRgw,K::HuaweiObs,K::CloudflareR2,K::CustomS3,K::WebDav,K::Telnet,K::SerialPort,K::TcpSocket,K::Kubernetes,K::Ldap,K::DataFiles,K::AzureBlob,K::GoogleCloudStorage,K::WebHdfs,K::Ftp,K::Memcached,K::ByteHouse,K::Docker,K::HttpApi,K::WebSocket,K::Grpc,K::RocksDb,K::LevelDb,K::BoltDb,K::BadgerDb,K::Lmdb,K::Rdp,K::Vnc};
 constexpr std::array allNonUnknownKinds{
     K::SQLite, K::MySQL, K::PostgreSQL, K::Oracle, K::OceanBase, K::SQLServer, K::MariaDB, K::TiDB, K::OceanBaseOracle, K::Dameng, K::H2, K::Kingbase, K::UxDb, K::Redis, K::PolarDbMySql, K::PolarDbPostgres, K::GaussDb, K::Db2, K::DuckDb, K::ClickHouse, K::OpenGauss, K::MongoDb, K::Doris, K::StarRocks, K::CockroachDb, K::YugabyteDb, K::Firebird, K::RabbitMq, K::Etcd, K::EtcdV2, K::Trino, K::PrestoSql, K::Databend, K::Kafka, K::ZooKeeper, K::CnosDb, K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql, K::Cassandra, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq, K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Rqlite, K::Qdrant, K::Weaviate, K::ChromaDb, K::CouchDb, K::Meilisearch,
     K::CustomJdbc, K::JdbcX, K::H2Legacy, K::Informix, K::DatabricksSql, K::SapHana, K::Teradata, K::Vertica, K::Exasol, K::Snowflake, K::Redshift,
@@ -109,9 +109,12 @@ constexpr std::array allNonUnknownKinds{
     K::SurrealDb, K::Pinecone, K::Typesense, K::ArangoDb, K::HugeGraph, K::HashiCorpVault,
     K::Docker, K::HttpApi, K::WebSocket, K::Grpc,
     K::RocksDb, K::LevelDb, K::BoltDb, K::BadgerDb, K::Lmdb,
-    K::Rdp, K::Vnc, K::AliyunTair, K::Dragonfly, K::Garnet, K::Smb
+    K::Rdp, K::Vnc, K::AliyunTair, K::Dragonfly, K::Garnet, K::Smb,
+    K::Jaeger, K::GrafanaTempo, K::SchemaRegistry, K::DockerRegistry, K::Nessie, K::LanceDb, K::FalkorDb,
+    K::Sftp, K::FeishuBitable, K::NotionDb, K::Airtable, K::Airflow, K::DolphinScheduler, K::Temporal,
+    K::BackblazeB2, K::Wasabi, K::BaiduBos, K::JdOss
 };
-static_assert(allNonUnknownKinds.size() == static_cast<std::size_t>(K::Smb));
+static_assert(allNonUnknownKinds.size() == static_cast<std::size_t>(K::JdOss));
 }
 const QVector<DatabaseKind> &allDatabaseKinds() {
     static const QVector<DatabaseKind> cached = [] {
@@ -149,6 +152,24 @@ QString databaseKindKey(K kind) {
     case K::WebHdfs:return "webhdfs";
     case K::Ftp:return "ftp";
     case K::Smb:return "smb";
+    case K::Sftp:return "sftp";
+    case K::Jaeger:return "jaeger";
+    case K::GrafanaTempo:return "grafana_tempo";
+    case K::SchemaRegistry:return "schema_registry";
+    case K::DockerRegistry:return "docker_registry";
+    case K::Nessie:return "nessie";
+    case K::LanceDb:return "lancedb";
+    case K::FalkorDb:return "falkordb";
+    case K::FeishuBitable:return "feishu_bitable";
+    case K::NotionDb:return "notion_db";
+    case K::Airtable:return "airtable";
+    case K::Airflow:return "airflow";
+    case K::DolphinScheduler:return "dolphinscheduler";
+    case K::Temporal:return "temporal";
+    case K::BackblazeB2:return "backblaze_b2";
+    case K::Wasabi:return "wasabi";
+    case K::BaiduBos:return "baidu_bos";
+    case K::JdOss:return "jd_oss";
     case K::Memcached:return "memcached";
     case K::ByteHouse:return "bytehouse";
     case K::Docker:return "docker";
@@ -252,6 +273,24 @@ QString databaseKindName(K kind) {
     case K::WebHdfs:return "Apache WebHDFS";
     case K::Ftp:return "FTP / FTPS";
     case K::Smb:return "SMB / CIFS (NAS)";
+    case K::Sftp:return "SFTP 文件存储";
+    case K::Jaeger:return "Jaeger";
+    case K::GrafanaTempo:return "Grafana Tempo";
+    case K::SchemaRegistry:return "Schema Registry";
+    case K::DockerRegistry:return "Docker Registry / Harbor";
+    case K::Nessie:return "Project Nessie";
+    case K::LanceDb:return "LanceDB";
+    case K::FalkorDb:return "FalkorDB";
+    case K::FeishuBitable:return "飞书多维表格";
+    case K::NotionDb:return "Notion Database";
+    case K::Airtable:return "Airtable";
+    case K::Airflow:return "Apache Airflow";
+    case K::DolphinScheduler:return "Apache DolphinScheduler";
+    case K::Temporal:return "Temporal";
+    case K::BackblazeB2:return "Backblaze B2";
+    case K::Wasabi:return "Wasabi";
+    case K::BaiduBos:return "百度智能云 BOS";
+    case K::JdOss:return "京东云对象存储 OSS";
     case K::Memcached:return "Memcached";
     case K::ByteHouse:return "ByteHouse";
     case K::Docker:return "Docker / Podman";
@@ -329,6 +368,12 @@ K databaseKindFromKey(const QString& key) {
     if (key == QLatin1String("dragonflydb")) return K::Dragonfly;
     if (key == QLatin1String("microsoft_garnet")) return K::Garnet;
     if (key == QLatin1String("cifs") || key == QLatin1String("smb2") || key == QLatin1String("smb3")) return K::Smb;
+    if (key == QLatin1String("tempo")) return K::GrafanaTempo;
+    if (key == QLatin1String("harbor") || key == QLatin1String("oci_registry")) return K::DockerRegistry;
+    if (key == QLatin1String("notion")) return K::NotionDb;
+    if (key == QLatin1String("b2")) return K::BackblazeB2;
+    if (key == QLatin1String("bos")) return K::BaiduBos;
+    if (key == QLatin1String("jdcloud_oss")) return K::JdOss;
     for(auto k:kinds) if(databaseKindKey(k)==key) return k;
     for(const auto &service:httpServiceInfos()) if(key==QString::fromLatin1(service.key)) return service.kind;
     for(const auto &preset:nativeWireProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
@@ -486,7 +531,8 @@ V detectVersion(K kind,const QString& raw) {
     case K::Redis:
     case K::AliyunTair:
     case K::Dragonfly:
-    case K::Garnet:return major==5 ? V::Redis5 : major==6 ? V::Redis6 : major==7 ? V::Redis7 : major==8 ? V::Redis8 : V::Unknown;
+    case K::Garnet:
+    case K::FalkorDb:return major==5 ? V::Redis5 : major==6 ? V::Redis6 : major==7 ? V::Redis7 : major==8 ? V::Redis8 : V::Unknown;
     case K::PolarDbMySql:return major==5 && minor==7 ? V::PolarMySql5 : major==8 ? V::PolarMySql8 : V::Unknown;
     case K::PolarDbPostgres:
         for(const auto& version:versionsFor(kind))

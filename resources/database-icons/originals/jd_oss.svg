@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="jdBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#EF4444"/>
+      <stop offset="100%" stop-color="#B91C1C"/>
+    </linearGradient>
+  </defs>
+  <path d="M36 92 C22 92 14 82 14 70 C14 59 22 50 32 49 C36 32 50 22 67 22 C87 22 102 36 104 54 C112 58 116 66 116 74 C116 84 107 92 94 92 Z" fill="url(#jdBg)"/>
+  <ellipse cx="64" cy="64" rx="22" ry="7" fill="#FFFFFF"/>
+  <path d="M42 64 L46 92 C46 96 54 100 64 100 C74 100 82 96 82 92 L86 64" fill="#FFFFFF" opacity="0.92"/>
+  <ellipse cx="64" cy="64" rx="16" ry="4" fill="#DC2626"/>
+</svg>

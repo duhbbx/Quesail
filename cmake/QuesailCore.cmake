@@ -40,6 +40,13 @@ set(quesail_core_sources
     src/core/memcached_workbench.cpp
     src/core/smb_client.cpp
     src/core/webhdfs_ftp_extended.cpp
+    src/core/tracing_workbench.cpp
+    src/core/schema_registry.cpp
+    src/core/oci_registry.cpp
+    src/core/lakehouse_ai_workbench.cpp
+    src/core/sftp_storage_client.cpp
+    src/core/cloud_table_client.cpp
+    src/core/workflow_scheduler.cpp
     src/core/driver_packages.cpp
     src/core/extended_drivers.cpp
     src/core/remote_desktop_tools.cpp

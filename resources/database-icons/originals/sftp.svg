@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="sftpBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#14B8A6"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+  </defs>
+  <path d="M16 32 C16 25 22 20 28 20 L50 20 L59 32 L100 32 C107 32 112 37 112 44 L112 96 C112 103 107 108 100 108 L28 108 C22 108 16 103 16 96 Z" fill="url(#sftpBg)"/>
+  <path d="M16 44 L112 44 L112 96 C112 103 107 108 100 108 L28 108 C22 108 16 103 16 96 Z" fill="#0D9488"/>
+  <path d="M51 66 L51 58 C51 50.8 56.8 45 64 45 C71.2 45 77 50.8 77 58 L77 66" fill="none" stroke="#F0FDFA" stroke-width="6" stroke-linecap="round"/>
+  <rect x="44" y="64" width="40" height="30" rx="7" fill="#F0FDFA"/>
+  <circle cx="64" cy="77" r="4.5" fill="#0F766E"/>
+  <rect x="62" y="79" width="4" height="8" rx="2" fill="#0F766E"/>
+</svg>

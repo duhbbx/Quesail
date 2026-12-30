@@ -26,7 +26,10 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     SurrealDb, Pinecone, Typesense, ArangoDb, HugeGraph, HashiCorpVault,
     Docker, HttpApi, WebSocket, Grpc,
     RocksDb, LevelDb, BoltDb, BadgerDb, Lmdb,
-    Rdp, Vnc, AliyunTair, Dragonfly, Garnet, Smb };
+    Rdp, Vnc, AliyunTair, Dragonfly, Garnet, Smb,
+    Jaeger, GrafanaTempo, SchemaRegistry, DockerRegistry, Nessie, LanceDb, FalkorDb,
+    Sftp, FeishuBitable, NotionDb, Airtable, Airflow, DolphinScheduler, Temporal,
+    BackblazeB2, Wasabi, BaiduBos, JdOss };
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
@@ -41,7 +44,10 @@ constexpr bool isObjectStorage(DatabaseKind kind) {
            kind == DatabaseKind::CloudflareR2 || kind == DatabaseKind::CustomS3 ||
            kind == DatabaseKind::WebDav || kind == DatabaseKind::AzureBlob ||
            kind == DatabaseKind::GoogleCloudStorage || kind == DatabaseKind::WebHdfs ||
-           kind == DatabaseKind::Ftp || kind == DatabaseKind::Smb;
+           kind == DatabaseKind::Ftp || kind == DatabaseKind::Smb ||
+           kind == DatabaseKind::Sftp || kind == DatabaseKind::BackblazeB2 ||
+           kind == DatabaseKind::Wasabi || kind == DatabaseKind::BaiduBos ||
+           kind == DatabaseKind::JdOss;
 }
 constexpr bool isCommProtocol(DatabaseKind kind) {
     return kind == DatabaseKind::Telnet || kind == DatabaseKind::SerialPort || kind == DatabaseKind::TcpSocket;
@@ -57,8 +63,22 @@ constexpr bool isLocalKvDatabase(DatabaseKind kind) {
            kind == DatabaseKind::BoltDb || kind == DatabaseKind::BadgerDb ||
            kind == DatabaseKind::Lmdb;
 }
+constexpr bool isTracingService(DatabaseKind kind) {
+    return kind == DatabaseKind::Jaeger || kind == DatabaseKind::GrafanaTempo;
+}
+constexpr bool isCloudTableSource(DatabaseKind kind) {
+    return kind == DatabaseKind::FeishuBitable || kind == DatabaseKind::NotionDb ||
+           kind == DatabaseKind::Airtable;
+}
+constexpr bool isWorkflowScheduler(DatabaseKind kind) {
+    return kind == DatabaseKind::Airflow || kind == DatabaseKind::DolphinScheduler ||
+           kind == DatabaseKind::Temporal;
+}
 constexpr bool isInfraService(DatabaseKind kind) {
-    return kind == DatabaseKind::Kubernetes || kind == DatabaseKind::Ldap || kind == DatabaseKind::Docker;
+    return kind == DatabaseKind::Kubernetes || kind == DatabaseKind::Ldap || kind == DatabaseKind::Docker ||
+           isTracingService(kind) || kind == DatabaseKind::SchemaRegistry ||
+           kind == DatabaseKind::DockerRegistry || kind == DatabaseKind::Nessie ||
+           isCloudTableSource(kind) || isWorkflowScheduler(kind);
 }
 constexpr bool isNonDatabaseConnection(DatabaseKind kind) {
     return kind == DatabaseKind::Ssh || isObjectStorage(kind) || isCommProtocol(kind) ||
@@ -82,7 +102,7 @@ constexpr bool isDistributedPostgres(DatabaseKind kind) {
 }
 constexpr bool isFileDatabase(DatabaseKind kind) {
     return kind == DatabaseKind::SQLite || kind == DatabaseKind::DuckDb || kind == DatabaseKind::Access ||
-           kind == DatabaseKind::DataFiles || isLocalKvDatabase(kind);
+           kind == DatabaseKind::DataFiles || kind == DatabaseKind::LanceDb || isLocalKvDatabase(kind);
 }
 constexpr bool isEtcd(DatabaseKind kind) {
     return kind == DatabaseKind::Etcd || kind == DatabaseKind::EtcdV2;
@@ -114,7 +134,7 @@ constexpr bool isHttpMetadataService(DatabaseKind kind) {
 }
 constexpr bool isRedisFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey || kind == DatabaseKind::AliyunTair ||
-           kind == DatabaseKind::Dragonfly || kind == DatabaseKind::Garnet;
+           kind == DatabaseKind::Dragonfly || kind == DatabaseKind::Garnet || kind == DatabaseKind::FalkorDb;
 }
 constexpr bool isMongoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::MongoDb || kind == DatabaseKind::DocumentDb;

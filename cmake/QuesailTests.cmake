@@ -999,3 +999,38 @@ quesail_add_desktop_test(quesail-smb-webhdfs-ftp-tests quesail-smb-webhdfs-ftp
     SOURCES tests/smb_webhdfs_ftp_test.cpp
     LIBS ${QUESAIL_QT}::Network
     TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-tracing-workbench-tests quesail-tracing-workbench
+    SOURCES tests/tracing_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-schema-registry-tests quesail-schema-registry
+    SOURCES tests/schema_registry_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-oci-registry-tests quesail-oci-registry
+    SOURCES tests/oci_registry_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-lakehouse-ai-workbench-tests quesail-lakehouse-ai-workbench
+    SOURCES tests/lakehouse_ai_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-sftp-cloud-tables-tests quesail-sftp-cloud-tables
+    SOURCES tests/sftp_and_cloud_tables_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-workflow-scheduler-tests quesail-workflow-scheduler
+    SOURCES tests/workflow_scheduler_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-s3-extended-providers-tests quesail-s3-extended-providers
+    SOURCES tests/s3_extended_providers_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)

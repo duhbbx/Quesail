@@ -365,6 +365,13 @@ RedisEngineIdentity detectRedisEngineInfo(const QString &infoServerText) {
         return id;
     }
 
+    if (lowerAll.contains(QStringLiteral("falkordb"))) {
+        id.detectedKind = DatabaseKind::FalkorDb;
+        id.engineName = QStringLiteral("FalkorDB");
+        id.version = kv.value(QStringLiteral("redis_version"));
+        return id;
+    }
+
     const QString valkeyVer = kv.value(QStringLiteral("valkey_version"));
     if (!valkeyVer.isEmpty()) {
         id.detectedKind = DatabaseKind::Valkey;

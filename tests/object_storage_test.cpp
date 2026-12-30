@@ -416,10 +416,10 @@ private slots:
 
 void ObjectStorageTest::allTenProvidersMetadataAndDefaults() {
     const auto providers = quesail::allObjectStorageProviders();
-    QCOMPARE(int(providers.size()), 16);
+    QCOMPARE(int(providers.size()), 21);
 
     const auto drivers = quesail::objectStorageDriverInfos();
-    QCOMPARE(int(drivers.size()), 16);
+    QCOMPARE(int(drivers.size()), 21);
 
     for (const auto p : providers) {
         const QString key = quesail::objectStorageProviderKey(p);
@@ -433,7 +433,8 @@ void ObjectStorageTest::allTenProvidersMetadataAndDefaults() {
         if (p != quesail::ObjectStorageProvider::WebDav &&
             p != quesail::ObjectStorageProvider::WebHdfs &&
             p != quesail::ObjectStorageProvider::Ftp &&
-            p != quesail::ObjectStorageProvider::Smb)
+            p != quesail::ObjectStorageProvider::Smb &&
+            p != quesail::ObjectStorageProvider::Sftp)
             QVERIFY(caps.multipart);
     }
 
@@ -459,6 +460,11 @@ void ObjectStorageTest::allTenProvidersMetadataAndDefaults() {
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::WebHdfs));
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::Ftp));
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::Smb));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::Sftp));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::BackblazeB2));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::Wasabi));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::BaiduBos));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::JdOss));
 }
 
 void ObjectStorageTest::profileJsonNeverPersistsSecrets() {

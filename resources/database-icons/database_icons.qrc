@@ -183,5 +183,26 @@
         <file alias="cloudflare_r2.png">png/cloudflare_r2.png</file>
         <file alias="custom_s3.png">png/custom_s3.png</file>
         <file alias="webdav.png">png/webdav.png</file>
+        <file alias="dragonfly.png">png/dragonfly.png</file>
+        <file alias="garnet.png">png/garnet.png</file>
+        <file alias="smb.png">png/smb.png</file>
+        <file alias="jaeger.png">png/jaeger.png</file>
+        <file alias="grafana_tempo.png">png/grafana_tempo.png</file>
+        <file alias="schema_registry.png">png/schema_registry.png</file>
+        <file alias="docker_registry.png">png/docker_registry.png</file>
+        <file alias="nessie.png">png/nessie.png</file>
+        <file alias="lancedb.png">png/lancedb.png</file>
+        <file alias="falkordb.png">png/falkordb.png</file>
+        <file alias="sftp.png">png/sftp.png</file>
+        <file alias="feishu_bitable.png">png/feishu_bitable.png</file>
+        <file alias="notion_db.png">png/notion_db.png</file>
+        <file alias="airtable.png">png/airtable.png</file>
+        <file alias="airflow.png">png/airflow.png</file>
+        <file alias="dolphinscheduler.png">png/dolphinscheduler.png</file>
+        <file alias="temporal.png">png/temporal.png</file>
+        <file alias="backblaze_b2.png">png/backblaze_b2.png</file>
+        <file alias="wasabi.png">png/wasabi.png</file>
+        <file alias="baidu_bos.png">png/baidu_bos.png</file>
+        <file alias="jd_oss.png">png/jd_oss.png</file>
     </qresource>
 </RCC>

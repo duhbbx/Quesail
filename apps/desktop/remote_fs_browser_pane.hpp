@@ -24,7 +24,7 @@ public:
     void refreshCurrent();
 
 private:
-    enum class Protocol { Smb, WebHdfs, Ftp };
+    enum class Protocol { Smb, WebHdfs, Ftp, Sftp };
 
     struct DisplayEntry {
         QString name;

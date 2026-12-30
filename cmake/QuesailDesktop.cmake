@@ -166,6 +166,12 @@ set(quesail_desktop_infra_sources
     apps/desktop/data_folder_workbench_pane.cpp
     apps/desktop/memcached_browser_pane.cpp
     apps/desktop/remote_fs_browser_pane.cpp
+    apps/desktop/tracing_workbench_pane.cpp
+    apps/desktop/schema_registry_pane.cpp
+    apps/desktop/oci_registry_pane.cpp
+    apps/desktop/lakehouse_ai_workbench_pane.cpp
+    apps/desktop/cloud_table_workbench_pane.cpp
+    apps/desktop/workflow_scheduler_pane.cpp
     apps/desktop/extended_panes_launcher.cpp
     apps/desktop/infra_browser_pane.cpp
     apps/desktop/remote_desktop_pane.cpp

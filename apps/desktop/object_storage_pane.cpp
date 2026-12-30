@@ -82,6 +82,11 @@ quesail::DatabaseKind kindForObjectStorageProvider(quesail::ObjectStorageProvide
     case P::CloudflareR2: return K::CloudflareR2;
     case P::CustomS3: return K::CustomS3;
     case P::WebDav: return K::WebDav;
+    case P::BackblazeB2: return K::BackblazeB2;
+    case P::Wasabi: return K::Wasabi;
+    case P::BaiduBos: return K::BaiduBos;
+    case P::JdOss: return K::JdOss;
+    default: return K::MinIo;
     }
     return K::MinIo;
 }

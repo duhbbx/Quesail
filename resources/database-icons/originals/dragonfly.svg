@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="dfWingL" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366F1"/>
+      <stop offset="100%" stop-color="#4338CA"/>
+    </linearGradient>
+    <linearGradient id="dfWingR" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <path d="M64 46 C46 22 18 18 14 34 C11 46 34 56 64 54 Z" fill="url(#dfWingL)"/>
+  <path d="M64 46 C82 22 110 18 114 34 C117 46 94 56 64 54 Z" fill="url(#dfWingR)"/>
+  <path d="M64 56 C44 50 22 54 20 66 C18 76 40 74 64 64 Z" fill="#818CF8" opacity="0.9"/>
+  <path d="M64 56 C84 50 106 54 108 66 C110 76 88 74 64 64 Z" fill="#22D3EE" opacity="0.9"/>
+  <circle cx="64" cy="30" r="8" fill="#312E81"/>
+  <circle cx="59" cy="28" r="2.6" fill="#38BDF8"/>
+  <circle cx="69" cy="28" r="2.6" fill="#38BDF8"/>
+  <rect x="60" y="36" width="8" height="74" rx="4" fill="#312E81"/>
+  <rect x="61.5" y="48" width="5" height="6" rx="2" fill="#818CF8"/>
+  <rect x="61.5" y="62" width="5" height="6" rx="2" fill="#38BDF8"/>
+  <rect x="61.5" y="76" width="5" height="6" rx="2" fill="#818CF8"/>
+  <rect x="61.5" y="90" width="5" height="6" rx="2" fill="#38BDF8"/>
+</svg>

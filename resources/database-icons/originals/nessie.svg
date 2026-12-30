@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="nesBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#06B6D4"/>
+      <stop offset="100%" stop-color="#0E7490"/>
+    </linearGradient>
+  </defs>
+  <circle cx="64" cy="64" r="52" fill="url(#nesBg)"/>
+  <line x1="42" y1="32" x2="42" y2="96" stroke="#FFFFFF" stroke-width="8" stroke-linecap="round"/>
+  <path d="M42 74 C42 54 86 64 86 42" fill="none" stroke="#CFFAFE" stroke-width="8" stroke-linecap="round"/>
+  <circle cx="42" cy="32" r="10" fill="#FFFFFF"/>
+  <circle cx="42" cy="96" r="10" fill="#FFFFFF"/>
+  <circle cx="86" cy="42" r="10" fill="#A5F3FC" stroke="#FFFFFF" stroke-width="3"/>
+</svg>

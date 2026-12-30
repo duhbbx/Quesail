@@ -36,7 +36,12 @@ enum class ObjectStorageProvider {
     GoogleCloudStorage,
     WebHdfs,
     Ftp,
-    Smb
+    Smb,
+    Sftp,
+    BackblazeB2,
+    Wasabi,
+    BaiduBos,
+    JdOss
 };
 
 struct ObjectStorageRegionPreset {

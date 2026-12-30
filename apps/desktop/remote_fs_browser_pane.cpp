@@ -7,6 +7,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/object_storage.hpp"
 #include "quesail/smb_client.hpp"
+#include "quesail/sftp_storage_client.hpp"
 #include "quesail/webhdfs_ftp_extended.hpp"
 
 #include <QDateTime>
@@ -49,7 +50,12 @@ QString formatByteSize(qint64 bytes) {
 
 template <typename Fn>
 void runOnWorkerThread(Fn &&fn) {
-    QThread *thread = QThread::create(std::forward<Fn>(fn));
+    QThread *thread = QThread::create([task = std::forward<Fn>(fn)]() mutable {
+        try {
+            task();
+        } catch (...) {
+        }
+    });
     QObject::connect(thread, &QThread::finished, thread, &QObject::deleteLater);
     thread->start();
 }
@@ -66,6 +72,10 @@ RemoteFsBrowserPane::RemoteFsBrowserPane(const quesail::ConnectionProfile &profi
     } else if (profile_.driver == quesail::DatabaseKind::WebHdfs) {
         protocol_ = Protocol::WebHdfs;
         currentPath_ = normalizedPath(profile_.database);
+    } else if (profile_.driver == quesail::DatabaseKind::Sftp) {
+        protocol_ = Protocol::Sftp;
+        const auto spec = quesail::sftpStorageSpecFromProfile(profile_);
+        currentPath_ = normalizedPath(spec.rootPath);
     } else {
         protocol_ = Protocol::Ftp;
         currentPath_ = normalizedPath(profile_.database);
@@ -99,6 +109,8 @@ void RemoteFsBrowserPane::setupUi() {
         badgeText = QStringLiteral("SMB / CIFS");
     } else if (protocol_ == Protocol::WebHdfs) {
         badgeText = QStringLiteral("WebHDFS");
+    } else if (protocol_ == Protocol::Sftp) {
+        badgeText = QStringLiteral("SFTP");
     } else {
         badgeText = profile_.tls ? QStringLiteral("FTPS") : QStringLiteral("FTP");
     }
@@ -319,6 +331,21 @@ void RemoteFsBrowserPane::loadDirectoryAsync(const QString &path) {
                 }
                 items.append(de);
             }
+        } else if (proto == Protocol::Sftp) {
+            const auto spec = quesail::sftpStorageSpecFromProfile(profileCopy);
+            const auto entries = quesail::listSftpStorageDirectory(spec, targetPath, &err);
+            items.reserve(int(entries.size()));
+            for (const auto &e : entries) {
+                DisplayEntry de;
+                de.name = e.name;
+                de.fullPath = e.fullPath;
+                de.isDirectory = e.isDirectory;
+                de.sizeBytes = e.sizeBytes;
+                de.permissions = e.permissions;
+                de.ownerOrReplica = e.owner.isEmpty() ? QStringLiteral("-") : e.owner;
+                de.modifiedText = e.modifiedText;
+                items.append(de);
+            }
         } else {
             const auto osProf = quesail::objectStorageProfileFromConnection(profileCopy);
             const auto entries = quesail::listFtpDirectory(osProf, targetPath, &err);
@@ -426,6 +453,10 @@ void RemoteFsBrowserPane::uploadFile() {
             ok = r.ok;
             msg = r.message;
             err = r.error;
+        } else if (proto == Protocol::Sftp) {
+            const auto spec = quesail::sftpStorageSpecFromProfile(profileCopy);
+            const auto r = quesail::uploadSftpStorageFile(spec, localPath, remotePath);
+            ok = r.ok; msg = r.message; err = r.error;
         } else {
             const auto osProf = quesail::objectStorageProfileFromConnection(profileCopy);
             const auto r = quesail::ftpUploadFile(osProf, localPath, remotePath);
@@ -485,6 +516,10 @@ void RemoteFsBrowserPane::downloadSelected() {
             ok = r.ok;
             msg = r.message;
             err = r.error;
+        } else if (proto == Protocol::Sftp) {
+            const auto spec = quesail::sftpStorageSpecFromProfile(profileCopy);
+            const auto r = quesail::downloadSftpStorageFile(spec, remotePath, localPath);
+            ok = r.ok; msg = r.message; err = r.error;
         } else {
             const auto osProf = quesail::objectStorageProfileFromConnection(profileCopy);
             const auto r = quesail::ftpDownloadFile(osProf, remotePath, localPath);
@@ -547,6 +582,10 @@ void RemoteFsBrowserPane::createDirectory() {
             ok = r.ok;
             msg = r.message;
             err = r.error;
+        } else if (proto == Protocol::Sftp) {
+            const auto spec = quesail::sftpStorageSpecFromProfile(profileCopy);
+            const auto r = quesail::mkdirSftpStorage(spec, targetPath);
+            ok = r.ok; msg = r.message; err = r.error;
         } else {
             const auto osProf = quesail::objectStorageProfileFromConnection(profileCopy);
             ok = quesail::makeFtpDirectory(osProf, targetPath, &err);
@@ -620,6 +659,10 @@ void RemoteFsBrowserPane::renameSelected() {
             ok = r.ok;
             msg = r.message;
             err = r.error;
+        } else if (proto == Protocol::Sftp) {
+            const auto spec = quesail::sftpStorageSpecFromProfile(profileCopy);
+            const auto r = quesail::renameSftpStorageEntry(spec, oldPath, newPath);
+            ok = r.ok; msg = r.message; err = r.error;
         } else {
             const auto osProf = quesail::objectStorageProfileFromConnection(profileCopy);
             const auto r = quesail::ftpRenameEntry(osProf, oldPath, newPath);
@@ -676,6 +719,10 @@ void RemoteFsBrowserPane::deleteSelected() {
             ok = r.ok;
             msg = r.message;
             err = r.error;
+        } else if (proto == Protocol::Sftp) {
+            const auto spec = quesail::sftpStorageSpecFromProfile(profileCopy);
+            const auto r = quesail::deleteSftpStorageEntry(spec, fullPath, isDir);
+            ok = r.ok; msg = r.message; err = r.error;
         } else {
             const auto osProf = quesail::objectStorageProfileFromConnection(profileCopy);
             ok = quesail::deleteFtpEntry(osProf, fullPath, isDir, &err);

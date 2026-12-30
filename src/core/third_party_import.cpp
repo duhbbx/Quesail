@@ -91,7 +91,7 @@ int defaultPortFor(DatabaseKind kind) {
     case DatabaseKind::TiDB:
         return 4000;
     case DatabaseKind::Redis:
-    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet:
+    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb:
         return 6379;
     case DatabaseKind::MongoDb:
     case DatabaseKind::DocumentDb:
@@ -192,7 +192,7 @@ DatabaseKind mapDriverToken(const QString &raw) {
         {QStringLiteral("oceanbase-oracle"), DatabaseKind::OceanBaseOracle},
         {QStringLiteral("tidb"), DatabaseKind::TiDB},
         {QStringLiteral("redis"), DatabaseKind::Redis},
-        {QStringLiteral("valkey"), DatabaseKind::Valkey}, {QStringLiteral("aliyun_tair"), DatabaseKind::AliyunTair}, {QStringLiteral("tair"), DatabaseKind::AliyunTair}, {QStringLiteral("dragonfly"), DatabaseKind::Dragonfly}, {QStringLiteral("dragonflydb"), DatabaseKind::Dragonfly}, {QStringLiteral("garnet"), DatabaseKind::Garnet}, {QStringLiteral("smb"), DatabaseKind::Smb}, {QStringLiteral("cifs"), DatabaseKind::Smb},
+        {QStringLiteral("valkey"), DatabaseKind::Valkey}, {QStringLiteral("aliyun_tair"), DatabaseKind::AliyunTair}, {QStringLiteral("tair"), DatabaseKind::AliyunTair}, {QStringLiteral("dragonfly"), DatabaseKind::Dragonfly}, {QStringLiteral("dragonflydb"), DatabaseKind::Dragonfly}, {QStringLiteral("garnet"), DatabaseKind::Garnet}, {QStringLiteral("falkordb"), DatabaseKind::FalkorDb}, {QStringLiteral("smb"), DatabaseKind::Smb}, {QStringLiteral("cifs"), DatabaseKind::Smb}, {QStringLiteral("sftp"), DatabaseKind::Sftp}, {QStringLiteral("jaeger"), DatabaseKind::Jaeger}, {QStringLiteral("tempo"), DatabaseKind::GrafanaTempo}, {QStringLiteral("harbor"), DatabaseKind::DockerRegistry}, {QStringLiteral("nessie"), DatabaseKind::Nessie}, {QStringLiteral("lancedb"), DatabaseKind::LanceDb}, {QStringLiteral("notion"), DatabaseKind::NotionDb}, {QStringLiteral("airtable"), DatabaseKind::Airtable}, {QStringLiteral("airflow"), DatabaseKind::Airflow}, {QStringLiteral("dolphinscheduler"), DatabaseKind::DolphinScheduler}, {QStringLiteral("temporal"), DatabaseKind::Temporal}, {QStringLiteral("b2"), DatabaseKind::BackblazeB2}, {QStringLiteral("wasabi"), DatabaseKind::Wasabi}, {QStringLiteral("bos"), DatabaseKind::BaiduBos}, {QStringLiteral("jd_oss"), DatabaseKind::JdOss},
         {QStringLiteral("mongodb"), DatabaseKind::MongoDb},
         {QStringLiteral("mongo"), DatabaseKind::MongoDb},
         {QStringLiteral("documentdb"), DatabaseKind::DocumentDb},

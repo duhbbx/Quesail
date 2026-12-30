@@ -360,7 +360,7 @@ void ConnectionDialog::buildPicker() {
     static const auto kinds = [] {
         QVector<K> result{
             K::MySQL, K::PostgreSQL, K::SQLServer, K::Oracle, K::SQLite, K::OceanBase,
-            K::MariaDB, K::TiDB, K::Dameng, K::H2, K::Kingbase, K::UxDb, K::Redis, K::Valkey, K::AliyunTair, K::Dragonfly, K::Garnet,
+            K::MariaDB, K::TiDB, K::Dameng, K::H2, K::Kingbase, K::UxDb, K::Redis, K::Valkey, K::AliyunTair, K::Dragonfly, K::Garnet, K::FalkorDb,
             K::PolarDbMySql, K::PolarDbPostgres, K::GaussDb, K::Db2, K::DuckDb,
             K::ClickHouse, K::MongoDb, K::DocumentDb, K::OpenGauss, K::Doris, K::StarRocks,
             K::CockroachDb, K::YugabyteDb, K::Firebird, K::RabbitMq, K::Etcd, K::EtcdV2,
@@ -368,7 +368,7 @@ void ConnectionDialog::buildPicker() {
             K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql,
             K::Cassandra, K::ScyllaDb, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq,
             K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Mqtt, K::Nats, K::Ssh,
-            K::AliyunOss, K::TencentCos, K::AmazonS3, K::QiniuKodo, K::MinIo, K::RustFs, K::CephRgw, K::HuaweiObs, K::CloudflareR2, K::CustomS3, K::WebDav, K::AzureBlob, K::GoogleCloudStorage, K::WebHdfs, K::Ftp, K::Smb, K::DataFiles, K::Memcached, K::ByteHouse, K::Docker, K::HttpApi, K::WebSocket, K::Grpc, K::RocksDb, K::LevelDb, K::BoltDb, K::BadgerDb, K::Lmdb, K::Rdp, K::Vnc,
+            K::AliyunOss, K::TencentCos, K::AmazonS3, K::QiniuKodo, K::MinIo, K::RustFs, K::CephRgw, K::HuaweiObs, K::CloudflareR2, K::CustomS3, K::WebDav, K::AzureBlob, K::GoogleCloudStorage, K::WebHdfs, K::Ftp, K::Smb, K::Sftp, K::BackblazeB2, K::Wasabi, K::BaiduBos, K::JdOss, K::Jaeger, K::GrafanaTempo, K::SchemaRegistry, K::DockerRegistry, K::Nessie, K::LanceDb, K::FeishuBitable, K::NotionDb, K::Airtable, K::Airflow, K::DolphinScheduler, K::Temporal, K::DataFiles, K::Memcached, K::ByteHouse, K::Docker, K::HttpApi, K::WebSocket, K::Grpc, K::RocksDb, K::LevelDb, K::BoltDb, K::BadgerDb, K::Lmdb, K::Rdp, K::Vnc,
             K::Telnet, K::SerialPort, K::TcpSocket,
             K::Kubernetes, K::Ldap
         };

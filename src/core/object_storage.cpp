@@ -134,7 +134,12 @@ QVector<ObjectStorageProvider> allObjectStorageProviders() {
         ObjectStorageProvider::GoogleCloudStorage,
         ObjectStorageProvider::WebHdfs,
         ObjectStorageProvider::Ftp,
-        ObjectStorageProvider::Smb
+        ObjectStorageProvider::Smb,
+        ObjectStorageProvider::Sftp,
+        ObjectStorageProvider::BackblazeB2,
+        ObjectStorageProvider::Wasabi,
+        ObjectStorageProvider::BaiduBos,
+        ObjectStorageProvider::JdOss
     };
 }
 
@@ -156,6 +161,11 @@ QString objectStorageProviderName(ObjectStorageProvider provider) {
     case ObjectStorageProvider::WebHdfs: return QStringLiteral("Apache WebHDFS");
     case ObjectStorageProvider::Ftp: return QStringLiteral("FTP / FTPS");
     case ObjectStorageProvider::Smb: return QStringLiteral("SMB / CIFS (NAS)");
+    case ObjectStorageProvider::Sftp: return QStringLiteral("SFTP 文件存储");
+    case ObjectStorageProvider::BackblazeB2: return QStringLiteral("Backblaze B2");
+    case ObjectStorageProvider::Wasabi: return QStringLiteral("Wasabi");
+    case ObjectStorageProvider::BaiduBos: return QStringLiteral("百度智能云 BOS");
+    case ObjectStorageProvider::JdOss: return QStringLiteral("京东云对象存储 OSS");
     }
     return QStringLiteral("自定义 S3");
 }
@@ -178,6 +188,11 @@ QString objectStorageProviderKey(ObjectStorageProvider provider) {
     case ObjectStorageProvider::WebHdfs: return QStringLiteral("webhdfs");
     case ObjectStorageProvider::Ftp: return QStringLiteral("ftp");
     case ObjectStorageProvider::Smb: return QStringLiteral("smb");
+    case ObjectStorageProvider::Sftp: return QStringLiteral("sftp");
+    case ObjectStorageProvider::BackblazeB2: return QStringLiteral("backblaze_b2");
+    case ObjectStorageProvider::Wasabi: return QStringLiteral("wasabi");
+    case ObjectStorageProvider::BaiduBos: return QStringLiteral("baidu_bos");
+    case ObjectStorageProvider::JdOss: return QStringLiteral("jd_oss");
     }
     return QStringLiteral("custom-s3");
 }
@@ -199,6 +214,11 @@ ObjectStorageProvider objectStorageProviderFromKey(const QString &key) {
     if (n == QLatin1String("webhdfs") || n == QLatin1String("hdfs")) return ObjectStorageProvider::WebHdfs;
     if (n == QLatin1String("ftp") || n == QLatin1String("ftps")) return ObjectStorageProvider::Ftp;
     if (n == QLatin1String("smb") || n == QLatin1String("cifs") || n == QLatin1String("smb2") || n == QLatin1String("smb3")) return ObjectStorageProvider::Smb;
+    if (n == QLatin1String("sftp")) return ObjectStorageProvider::Sftp;
+    if (n == QLatin1String("backblaze_b2") || n == QLatin1String("b2")) return ObjectStorageProvider::BackblazeB2;
+    if (n == QLatin1String("wasabi")) return ObjectStorageProvider::Wasabi;
+    if (n == QLatin1String("baidu_bos") || n == QLatin1String("bos")) return ObjectStorageProvider::BaiduBos;
+    if (n == QLatin1String("jd_oss") || n == QLatin1String("jdcloud_oss")) return ObjectStorageProvider::JdOss;
     return ObjectStorageProvider::CustomS3;
 }
 
@@ -220,6 +240,11 @@ QString objectStorageDefaultEndpointHint(ObjectStorageProvider provider) {
     case ObjectStorageProvider::WebHdfs: return QStringLiteral("namenode:9870");
     case ObjectStorageProvider::Ftp: return QStringLiteral("ftp.example.com:21");
     case ObjectStorageProvider::Smb: return QStringLiteral("nas.local:445");
+    case ObjectStorageProvider::Sftp: return QStringLiteral("sftp.example.com:22");
+    case ObjectStorageProvider::BackblazeB2: return QStringLiteral("s3.us-west-004.backblazeb2.com");
+    case ObjectStorageProvider::Wasabi: return QStringLiteral("s3.wasabisys.com");
+    case ObjectStorageProvider::BaiduBos: return QStringLiteral("s3.bj.bcebos.com");
+    case ObjectStorageProvider::JdOss: return QStringLiteral("s3.cn-north-1.jdcloud-oss.com");
     }
     return {};
 }
@@ -243,6 +268,11 @@ QString objectStorageDefaultRegion(ObjectStorageProvider provider) {
     case ObjectStorageProvider::WebHdfs: return QStringLiteral("default");
     case ObjectStorageProvider::Ftp: return QStringLiteral("default");
     case ObjectStorageProvider::Smb: return QStringLiteral("default");
+    case ObjectStorageProvider::Sftp: return QStringLiteral("default");
+    case ObjectStorageProvider::BackblazeB2: return QStringLiteral("us-west-004");
+    case ObjectStorageProvider::Wasabi: return QStringLiteral("us-east-1");
+    case ObjectStorageProvider::BaiduBos: return QStringLiteral("bj");
+    case ObjectStorageProvider::JdOss: return QStringLiteral("cn-north-1");
     }
     return QStringLiteral("us-east-1");
 }
@@ -257,7 +287,8 @@ bool objectStorageDefaultPathStyle(ObjectStorageProvider provider) {
            provider == ObjectStorageProvider::AzureBlob ||
            provider == ObjectStorageProvider::WebHdfs ||
            provider == ObjectStorageProvider::Ftp ||
-           provider == ObjectStorageProvider::Smb;
+           provider == ObjectStorageProvider::Smb ||
+           provider == ObjectStorageProvider::Sftp;
 }
 
 bool objectStorageDefaultTls(ObjectStorageProvider provider) {
@@ -266,7 +297,8 @@ bool objectStorageDefaultTls(ObjectStorageProvider provider) {
            provider != ObjectStorageProvider::CephRgw &&
            provider != ObjectStorageProvider::WebHdfs &&
            provider != ObjectStorageProvider::Ftp &&
-           provider != ObjectStorageProvider::Smb;
+           provider != ObjectStorageProvider::Smb &&
+           provider != ObjectStorageProvider::Sftp;
 }
 
 int objectStorageDefaultPort(ObjectStorageProvider provider) {
@@ -280,6 +312,8 @@ int objectStorageDefaultPort(ObjectStorageProvider provider) {
         return 21;
     if (provider == ObjectStorageProvider::Smb)
         return 445;
+    if (provider == ObjectStorageProvider::Sftp)
+        return 22;
     return 443;
 }
 
@@ -300,6 +334,11 @@ ObjectStorageProvider objectStorageProviderForKind(DatabaseKind kind) {
     case DatabaseKind::WebHdfs: return ObjectStorageProvider::WebHdfs;
     case DatabaseKind::Ftp: return ObjectStorageProvider::Ftp;
     case DatabaseKind::Smb: return ObjectStorageProvider::Smb;
+    case DatabaseKind::Sftp: return ObjectStorageProvider::Sftp;
+    case DatabaseKind::BackblazeB2: return ObjectStorageProvider::BackblazeB2;
+    case DatabaseKind::Wasabi: return ObjectStorageProvider::Wasabi;
+    case DatabaseKind::BaiduBos: return ObjectStorageProvider::BaiduBos;
+    case DatabaseKind::JdOss: return ObjectStorageProvider::JdOss;
     case DatabaseKind::AmazonS3:
     default:
         return ObjectStorageProvider::AmazonS3;

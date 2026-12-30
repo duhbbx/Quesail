@@ -2,12 +2,18 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "extended_panes_launcher.hpp"
 #include "api_client_pane.hpp"
+#include "cloud_table_workbench_pane.hpp"
 #include "data_folder_workbench_pane.hpp"
 #include "docker_browser_pane.hpp"
+#include "lakehouse_ai_workbench_pane.hpp"
 #include "memcached_browser_pane.hpp"
 #include "observability_workbench_pane.hpp"
+#include "oci_registry_pane.hpp"
 #include "remote_desktop_pane.hpp"
 #include "remote_fs_browser_pane.hpp"
+#include "schema_registry_pane.hpp"
+#include "tracing_workbench_pane.hpp"
+#include "workflow_scheduler_pane.hpp"
 #include "workspace_pane.hpp"
 
 #include <QTabWidget>
@@ -32,16 +38,26 @@ public:
 namespace quesail::ui {
 
 bool hasDedicatedExtendedWorkbench(quesail::DatabaseKind driver, bool includeOptionalWorkbenches) {
-    if (driver == quesail::DatabaseKind::Memcached) return true;
+    if (driver == quesail::DatabaseKind::Memcached || driver == quesail::DatabaseKind::LanceDb) return true;
     if (!includeOptionalWorkbenches) return false;
     return driver == quesail::DatabaseKind::Prometheus ||
            driver == quesail::DatabaseKind::GrafanaLoki ||
            driver == quesail::DatabaseKind::VictoriaLogs ||
-           driver == quesail::DatabaseKind::DataFiles;
+           driver == quesail::DatabaseKind::DataFiles ||
+           quesail::isTracingService(driver) ||
+           driver == quesail::DatabaseKind::SchemaRegistry ||
+           driver == quesail::DatabaseKind::DockerRegistry ||
+           driver == quesail::DatabaseKind::Nessie ||
+           quesail::isCloudTableSource(driver) ||
+           quesail::isWorkflowScheduler(driver);
 }
 
 bool extendedWorkbenchRequiresAuth(quesail::DatabaseKind driver) {
-    return driver != quesail::DatabaseKind::DataFiles;
+    return driver != quesail::DatabaseKind::DataFiles &&
+           driver != quesail::DatabaseKind::LanceDb &&
+           driver != quesail::DatabaseKind::Docker &&
+           !quesail::isApiDebugProtocol(driver) &&
+           !quesail::isRemoteDesktop(driver);
 }
 
 bool tryOpenExtendedClientPane(const quesail::ConnectionProfile &profile,
@@ -74,9 +90,22 @@ bool tryOpenExtendedClientPane(const quesail::ConnectionProfile &profile,
     } else if (d == quesail::DatabaseKind::Memcached) {
         pane = new MemcachedBrowserPane(profile, tabs);
     } else if (d == quesail::DatabaseKind::Smb ||
+               d == quesail::DatabaseKind::Sftp ||
                d == quesail::DatabaseKind::WebHdfs ||
                d == quesail::DatabaseKind::Ftp) {
         pane = new RemoteFsBrowserPane(profile, tabs);
+    } else if (quesail::isTracingService(d)) {
+        pane = new TracingWorkbenchPane(profile, tabs);
+    } else if (d == quesail::DatabaseKind::SchemaRegistry) {
+        pane = new SchemaRegistryPane(profile, tabs);
+    } else if (d == quesail::DatabaseKind::DockerRegistry) {
+        pane = new OciRegistryPane(profile, tabs);
+    } else if (d == quesail::DatabaseKind::Nessie || d == quesail::DatabaseKind::LanceDb) {
+        pane = new LakehouseAiWorkbenchPane(profile, tabs);
+    } else if (quesail::isCloudTableSource(d)) {
+        pane = new CloudTableWorkbenchPane(profile, tabs);
+    } else if (quesail::isWorkflowScheduler(d)) {
+        pane = new WorkflowSchedulerPane(profile, tabs);
     } else if (quesail::isApiDebugProtocol(d)) {
         pane = new ApiClientPane(profile, tabs);
     } else if (quesail::isRemoteDesktop(d)) {

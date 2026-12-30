@@ -69,10 +69,19 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::WebHdfs:
     case K::Ftp:
     case K::Smb:
+    case K::Sftp:
+    case K::BackblazeB2:
+    case K::Wasabi:
+    case K::BaiduBos:
+    case K::JdOss:
         return C::ObjectStorage;
     case K::Kubernetes:
     case K::Ldap:
     case K::Docker:
+    case K::DockerRegistry:
+    case K::Airflow:
+    case K::DolphinScheduler:
+    case K::Temporal:
         return C::Infrastructure;
     case K::RisingWave:
     case K::Materialize:
@@ -118,6 +127,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::FlinkSql:
     case K::KsqlDb:
     case K::IcebergRest:
+    case K::Nessie:
         return C::Analytics;
     case K::OpenTenBase:
     case K::TiDB:
@@ -192,6 +202,9 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::SurrealDb:
     case K::ArangoDb:
     case K::Typesense:
+    case K::FeishuBitable:
+    case K::NotionDb:
+    case K::Airtable:
         return C::Document;
     case K::Qdrant:
     case K::Milvus:
@@ -201,6 +214,8 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::NebulaGraph:
     case K::Pinecone:
     case K::HugeGraph:
+    case K::LanceDb:
+    case K::FalkorDb:
         return C::Graph;
     case K::TimescaleDb:
     case K::QuestDb:
@@ -213,6 +228,8 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::Prometheus:
     case K::GrafanaLoki:
     case K::VictoriaLogs:
+    case K::Jaeger:
+    case K::GrafanaTempo:
     case K::DolphinDb:
         return C::TimeSeries;
     case K::Pulsar:
@@ -225,6 +242,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::Sqs:
     case K::ServiceBus:
     case K::PubSub:
+    case K::SchemaRegistry:
         return C::Messaging;
     case K::Etcd:
     case K::EtcdV2:

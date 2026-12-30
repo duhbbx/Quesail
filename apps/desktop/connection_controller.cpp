@@ -918,7 +918,7 @@ bool ConnectionController::promptPassword(quesail::ConnectionProfile &p) {
     }
     if (p.driver == quesail::DatabaseKind::Ssh || p.driver == quesail::DatabaseKind::SQLite ||
         quesail::isCommProtocol(p.driver) || quesail::isApiDebugProtocol(p.driver) ||
-        quesail::isRemoteDesktop(p.driver) || p.driver == quesail::DatabaseKind::DataFiles ||
+        quesail::isRemoteDesktop(p.driver) || p.driver == quesail::DatabaseKind::DataFiles || p.driver == quesail::DatabaseKind::LanceDb ||
         quesail::isLocalKvDatabase(p.driver) ||
         p.driver == quesail::DatabaseKind::Kubernetes || p.driver == quesail::DatabaseKind::Docker ||
         (p.driver == quesail::DatabaseKind::Ldap && p.user.trimmed().isEmpty()) ||

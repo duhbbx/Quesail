@@ -37,7 +37,12 @@ QVector<DriverInfo> objectStorageDriverInfos() {
         {DatabaseKind::GoogleCloudStorage, QStringLiteral("Google Cloud Storage"), QStringLiteral("GCS S3 兼容 API · 存储桶与对象管理"), {}, true, 443},
         {DatabaseKind::WebHdfs, QStringLiteral("Apache WebHDFS"), QStringLiteral("WebHDFS REST · HDFS 目录、文件上传下载"), {}, true, 9870},
         {DatabaseKind::Ftp, QStringLiteral("FTP / FTPS"), QStringLiteral("RFC 959/4217 · 远程文件浏览与传输"), {}, true, 21},
-        {DatabaseKind::Smb, QStringLiteral("SMB / CIFS (NAS)"), QStringLiteral("SMB2/SMB3 · NAS 共享目录与文件管理"), {}, true, 445}
+        {DatabaseKind::Smb, QStringLiteral("SMB / CIFS (NAS)"), QStringLiteral("SMB2/SMB3 · NAS 共享目录与文件管理"), {}, true, 445},
+        {DatabaseKind::Sftp, QStringLiteral("SFTP 文件存储"), QStringLiteral("SSH SFTP · 独立远程文件浏览与传输"), {}, true, 22},
+        {DatabaseKind::BackblazeB2, QStringLiteral("Backblaze B2"), QStringLiteral("S3 V4 · 低成本云对象存储与归档"), {}, true, 443},
+        {DatabaseKind::Wasabi, QStringLiteral("Wasabi"), QStringLiteral("S3 V4 · 零出口费云存储桶管理"), {}, true, 443},
+        {DatabaseKind::BaiduBos, QStringLiteral("百度智能云 BOS"), QStringLiteral("S3 V4 · 百度云对象存储与版本管理"), {}, true, 443},
+        {DatabaseKind::JdOss, QStringLiteral("京东云对象存储 OSS"), QStringLiteral("S3 V4 · 京东云对象存储与桶管理"), {}, true, 443}
     };
 }
 
@@ -136,6 +141,36 @@ QVector<ObjectStorageRegionPreset> objectStorageRegionPresets(ObjectStorageProvi
         return {
             {QStringLiteral("default"), QStringLiteral("NAS SMB (:445)"), QStringLiteral("127.0.0.1:445")}
         };
+    case ObjectStorageProvider::Sftp:
+        return {
+            {QStringLiteral("default"), QStringLiteral("SFTP (:22)"), QStringLiteral("127.0.0.1:22")}
+        };
+    case ObjectStorageProvider::BackblazeB2:
+        return {
+            {QStringLiteral("us-west-004"), QStringLiteral("US West (us-west-004)"), QStringLiteral("s3.us-west-004.backblazeb2.com")},
+            {QStringLiteral("eu-central-003"), QStringLiteral("EU Central (eu-central-003)"), QStringLiteral("s3.eu-central-003.backblazeb2.com")}
+        };
+    case ObjectStorageProvider::Wasabi:
+        return {
+            {QStringLiteral("us-east-1"), QStringLiteral("US East 1 (us-east-1)"), QStringLiteral("s3.wasabisys.com")},
+            {QStringLiteral("ap-northeast-1"), QStringLiteral("Tokyo (ap-northeast-1)"), QStringLiteral("s3.ap-northeast-1.wasabisys.com")},
+            {QStringLiteral("eu-central-1"), QStringLiteral("Frankfurt (eu-central-1)"), QStringLiteral("s3.eu-central-1.wasabisys.com")}
+        };
+    case ObjectStorageProvider::BaiduBos:
+        return {
+            {QStringLiteral("bj"), QStringLiteral("华北-北京 (bj)"), QStringLiteral("s3.bj.bcebos.com")},
+            {QStringLiteral("gz"), QStringLiteral("华南-广州 (gz)"), QStringLiteral("s3.gz.bcebos.com")},
+            {QStringLiteral("su"), QStringLiteral("华东-苏州 (su)"), QStringLiteral("s3.su.bcebos.com")},
+            {QStringLiteral("fwh"), QStringLiteral("华中-武汉 (fwh)"), QStringLiteral("s3.fwh.bcebos.com")},
+            {QStringLiteral("hkg"), QStringLiteral("中国香港 (hkg)"), QStringLiteral("s3.hkg.bcebos.com")}
+        };
+    case ObjectStorageProvider::JdOss:
+        return {
+            {QStringLiteral("cn-north-1"), QStringLiteral("华北-北京 (cn-north-1)"), QStringLiteral("s3.cn-north-1.jdcloud-oss.com")},
+            {QStringLiteral("cn-east-1"), QStringLiteral("华东-宿迁 (cn-east-1)"), QStringLiteral("s3.cn-east-1.jdcloud-oss.com")},
+            {QStringLiteral("cn-east-2"), QStringLiteral("华东-上海 (cn-east-2)"), QStringLiteral("s3.cn-east-2.jdcloud-oss.com")},
+            {QStringLiteral("cn-south-1"), QStringLiteral("华南-广州 (cn-south-1)"), QStringLiteral("s3.cn-south-1.jdcloud-oss.com")}
+        };
     }
     return {};
 }
@@ -159,6 +194,19 @@ ObjectStorageProviderCapabilities objectStorageProviderCapabilities(ObjectStorag
         caps.storageClasses = QStringList{QStringLiteral("STANDARD"), QStringLiteral("WARM"),
                                           QStringLiteral("COLD")};
         break;
+    case ObjectStorageProvider::BackblazeB2:
+    case ObjectStorageProvider::Wasabi:
+        caps.storageClasses = QStringList{QStringLiteral("STANDARD")};
+        caps.acl = false;
+        break;
+    case ObjectStorageProvider::BaiduBos:
+        caps.storageClasses = QStringList{QStringLiteral("STANDARD"), QStringLiteral("STANDARD_IA"),
+                                          QStringLiteral("COLD"), QStringLiteral("ARCHIVE")};
+        break;
+    case ObjectStorageProvider::JdOss:
+        caps.storageClasses = QStringList{QStringLiteral("STANDARD"), QStringLiteral("STANDARD_IA"),
+                                          QStringLiteral("GLACIER")};
+        break;
     case ObjectStorageProvider::CloudflareR2:
         caps.acl = false;
         caps.versioning = false;
@@ -169,6 +217,7 @@ ObjectStorageProviderCapabilities objectStorageProviderCapabilities(ObjectStorag
     case ObjectStorageProvider::WebHdfs:
     case ObjectStorageProvider::Ftp:
     case ObjectStorageProvider::Smb:
+    case ObjectStorageProvider::Sftp:
         caps.versioning = false;
         caps.acl = false;
         caps.policy = false;

@@ -1215,7 +1215,7 @@ QVector<DatabaseKind> availableDrivers() {
     if (!out.contains(DatabaseKind::Firebird) && probeFirebirdEmbeddedRuntime().available)
         out << DatabaseKind::Firebird;
 #ifdef QUESAIL_HAS_REDIS
-    if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey << DatabaseKind::AliyunTair << DatabaseKind::Dragonfly << DatabaseKind::Garnet;
+    if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey << DatabaseKind::AliyunTair << DatabaseKind::Dragonfly << DatabaseKind::Garnet << DatabaseKind::FalkorDb;
 #endif
 #ifdef QUESAIL_HAS_POSTGRES
     out << DatabaseKind::PostgreSQL << DatabaseKind::PolarDbPostgres << DatabaseKind::CockroachDb << DatabaseKind::YugabyteDb;
@@ -1335,7 +1335,7 @@ bool hasNativeDriverCompiled(DatabaseKind kind) {
         return false;
 #endif
     case DatabaseKind::Redis:
-    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet:
+    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb:
 #ifdef QUESAIL_HAS_REDIS
         return redisDriverAvailable();
 #else
@@ -1444,7 +1444,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Dameng, "达梦 DM8", "达梦官方 JDBC · 内置 OpenJDK 25", {}, false, 5236},
         {DatabaseKind::Redis, "Redis", "Redis 官方 hiredis C API", {}, false, 6379},
         {DatabaseKind::Valkey, "Valkey", "hiredis · RESP", {}, false, 6379},
-        {DatabaseKind::AliyunTair, "阿里云 Tair", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Dragonfly, "Dragonfly", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Garnet, "Garnet", "hiredis · RESP", {}, false, 6379},
+        {DatabaseKind::AliyunTair, "阿里云 Tair", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Dragonfly, "Dragonfly", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Garnet, "Garnet", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::FalkorDb, "FalkorDB", "hiredis · RESP", {}, false, 6379},
         {DatabaseKind::H2, "H2", "H2 官方 JDBC", {}, false, 9092},
         {DatabaseKind::Kingbase, "金仓 KingbaseES", "基于 PostgreSQL 兼容内核（支持 Oracle/PG 模式）· 金仓官方 JDBC", {}, false, 54321},
         {DatabaseKind::UxDb, "优炫 UXDB", "基于 PostgreSQL 兼容内核 · 优炫官方 JDBC", {}, false, 5432},

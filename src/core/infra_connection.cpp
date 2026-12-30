@@ -5,6 +5,13 @@
 #include "quesail/object_storage.hpp"
 #include "object_storage_extended.hpp"
 #include "quesail/smb_client.hpp"
+#include "quesail/sftp_storage_client.hpp"
+#include "quesail/tracing_workbench.hpp"
+#include "quesail/schema_registry.hpp"
+#include "quesail/oci_registry.hpp"
+#include "quesail/lakehouse_ai_workbench.hpp"
+#include "quesail/cloud_table_client.hpp"
+#include "quesail/workflow_scheduler.hpp"
 #include "docker_tools.hpp"
 #include "api_client_tools.hpp"
 #include "remote_desktop_tools.hpp"
@@ -331,6 +338,12 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
             else outcome.serverVersion = serverInfo.isEmpty() ? QStringLiteral("SMB2/SMB3") : serverInfo;
             return outcome;
         }
+        if (profile.driver == DatabaseKind::Sftp) {
+            QString serverInfo, err;
+            if (!testSftpStorageConnection(sftpStorageSpecFromProfile(profile), &serverInfo, &err)) outcome.result.error = err;
+            else outcome.serverVersion = serverInfo.isEmpty() ? QStringLiteral("SFTP") : serverInfo;
+            return outcome;
+        }
         if (profile.driver == DatabaseKind::AzureBlob) {
             const auto signedReq = signAzureBlobRequest(s3, "GET", {}, {}, QMap<QString, QString>{{QStringLiteral("comp"), QStringLiteral("list")}});
             QNetworkAccessManager nam;
@@ -560,6 +573,43 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
             .arg(profile.host.trimmed())
             .arg(profile.port > 0 ? profile.port : (profile.tls ? 636 : 389))
             .arg(profile.ldap.startTls && !profile.tls ? QStringLiteral(" (StartTLS)") : QString{});
+        return outcome;
+    }
+
+    if (isTracingService(profile.driver)) {
+        QString info, err;
+        if (!testTracingConnection(profile, &info, &err)) outcome.result.error = err;
+        else outcome.serverVersion = info;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::SchemaRegistry) {
+        QString info, err;
+        if (!testSchemaRegistryConnection(profile, &info, &err)) outcome.result.error = err;
+        else outcome.serverVersion = info;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::DockerRegistry) {
+        QString info, err;
+        if (!testOciRegistryConnection(profile, &info, &err)) outcome.result.error = err;
+        else outcome.serverVersion = info;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::Nessie) {
+        const auto res = testNessieConnection(profile);
+        if (!res.ok) outcome.result.error = res.error;
+        else outcome.serverVersion = res.message.isEmpty() ? QStringLiteral("Project Nessie") : res.message;
+        return outcome;
+    }
+    if (isCloudTableSource(profile.driver)) {
+        QString info, err;
+        if (!testCloudTableConnection(profile, &info, &err)) outcome.result.error = err;
+        else outcome.serverVersion = info;
+        return outcome;
+    }
+    if (isWorkflowScheduler(profile.driver)) {
+        QString info, err;
+        if (!testWorkflowSchedulerConnection(profile, &info, &err)) outcome.result.error = err;
+        else outcome.serverVersion = info;
         return outcome;
     }
 

@@ -1,4 +1,5 @@
 #include "chrome_buttons.hpp"
+#include "connector_brand_badges.hpp"
 #include "select.hpp"
 
 #include "quesail/ui_theme.hpp"
@@ -509,9 +510,6 @@ QIcon databaseIcon(quesail::DatabaseKind kind) {
         color = QColor("#ff6a00"); // theme-allow: database brand icon fallback
         label = "Tair";
         break;
-    case K::Dragonfly: color = QColor("#4d3df5"); label = "DF"; break; // theme-allow: database brand icon fallback
-    case K::Garnet: color = QColor("#b91c1c"); label = "GRN"; break; // theme-allow: database brand icon fallback
-    case K::Smb: color = QColor("#0284c7"); label = "SMB"; break; // theme-allow: database brand icon fallback
     case K::TencentCos:
         color = QColor("#1f80d8"); // theme-allow: database brand icon fallback
         label = "COS";
@@ -573,8 +571,8 @@ QIcon databaseIcon(quesail::DatabaseKind kind) {
         label = "DIR";
         break;
     default:
-        color = QColor("#748491"); // theme-allow: database brand icon fallback
-        label = "?";
+        if (const auto b = extendedConnectorBrandBadge(kind)) { color = QColor(b->colorHex); label = b->label; }
+        else { color = QColor("#748491"); label = "?"; } // theme-allow: database brand icon fallback
         break;
     }
     QPixmap pixmap(64, 64);
