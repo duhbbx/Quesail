@@ -4,6 +4,7 @@
 #include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/secret_store.hpp"
+#include <QHostAddress>
 #include <QRegularExpression>
 #include <QUrl>
 
@@ -16,11 +17,44 @@ QString urlEncode(const QString &value) {
 
 QString formatHost(QString host) {
     host = host.trimmed();
-    if (host.contains(QLatin1Char(':')) &&
-        !(host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')))) {
-        host = QLatin1Char('[') + host + QLatin1Char(']');
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')))
+        return host;
+    if (QHostAddress(host).protocol() == QAbstractSocket::IPv6Protocol ||
+        host.count(QLatin1Char(':')) > 1) {
+        return QLatin1Char('[') + host + QLatin1Char(']');
     }
     return host;
+}
+
+QString formatSingleHostPort(const QString &rawToken, int defaultPort) {
+    const QString token = rawToken.trimmed();
+    if (token.isEmpty())
+        return {};
+    if (token.startsWith(QLatin1Char('['))) {
+        const int closeIdx = token.indexOf(QLatin1Char(']'));
+        if (closeIdx > 1) {
+            if (closeIdx + 1 < int(token.size()) && token.at(closeIdx + 1) == QLatin1Char(':'))
+                return token;
+            if (closeIdx + 1 == int(token.size()))
+                return defaultPort > 0 ? (token + QLatin1Char(':') + QString::number(defaultPort)) : token;
+        }
+        return token;
+    }
+    if (QHostAddress(token).protocol() == QAbstractSocket::IPv6Protocol ||
+        token.count(QLatin1Char(':')) > 1) {
+        const QString bracketed = QLatin1Char('[') + token + QLatin1Char(']');
+        return defaultPort > 0 ? (bracketed + QLatin1Char(':') + QString::number(defaultPort)) : bracketed;
+    }
+    const int colonIdx = token.indexOf(QLatin1Char(':'));
+    if (colonIdx > 0) {
+        const QString hostPart = token.left(colonIdx).trimmed();
+        const QString portPart = token.mid(colonIdx + 1).trimmed();
+        bool ok = false;
+        const int parsedPort = portPart.toInt(&ok);
+        if (!hostPart.isEmpty() && ok && parsedPort >= 1 && parsedPort <= 65535)
+            return hostPart + QLatin1Char(':') + QString::number(parsedPort);
+    }
+    return defaultPort > 0 ? (token + QLatin1Char(':') + QString::number(defaultPort)) : token;
 }
 
 bool isFileOnlyProfile(const ConnectionProfile &p) {
@@ -157,10 +191,21 @@ QString normalizedFilePath(const QString &path, bool allowMemory) {
 }
 
 QString hostPortOrDefault(const ConnectionProfile &p) {
-    const QString host = formatHost(p.host);
-    if (host.isEmpty())
+    const QString trimmed = p.host.trimmed();
+    if (trimmed.isEmpty())
         return {};
-    return p.port > 0 ? (host + QLatin1Char(':') + QString::number(p.port)) : host;
+    if (trimmed.contains(QLatin1Char(','))) {
+        const QStringList rawNodes = trimmed.split(QLatin1Char(','), Qt::KeepEmptyParts);
+        QStringList nodes;
+        nodes.reserve(int(rawNodes.size()));
+        for (const QString &node : rawNodes) {
+            const QString formatted = formatSingleHostPort(node, p.port);
+            if (!formatted.isEmpty())
+                nodes << formatted;
+        }
+        return nodes.join(QLatin1Char(','));
+    }
+    return formatSingleHostPort(trimmed, p.port);
 }
 
 QString databaseSuffix(const QString &db) {
@@ -739,6 +784,32 @@ QString formatConnectionJdbcUrl(const ConnectionProfile &rawProfile, bool includ
                    k == DatabaseKind::Kingbase || k == DatabaseKind::GaussDb ||
                    k == DatabaseKind::UxDb) {
             base = appendQueryParam(base, QStringLiteral("currentSchema"), effectiveSchema);
+        }
+    }
+    if ((isPostgresFamilyUrl(k) || k == DatabaseKind::Redshift ||
+         k == DatabaseKind::OpenGauss || k == DatabaseKind::MogDb ||
+         k == DatabaseKind::Kingbase || k == DatabaseKind::GaussDb ||
+         k == DatabaseKind::UxDb) &&
+        !profile.advanced.extraOptions.trimmed().isEmpty()) {
+        try {
+            const auto extraOpts = parseConnectionExtraOptions(profile.advanced.extraOptions);
+            for (const auto &entry : extraOpts) {
+                const QString key = entry.first.trimmed();
+                const QString val = entry.second.trimmed();
+                if (key.isEmpty() || val.isEmpty())
+                    continue;
+                if (key.compare(QLatin1String("user"), Qt::CaseInsensitive) == 0 ||
+                    key.compare(QLatin1String("password"), Qt::CaseInsensitive) == 0) {
+                    continue;
+                }
+                if (!effectiveSchema.isEmpty() &&
+                    key.compare(QLatin1String("currentSchema"), Qt::CaseInsensitive) == 0) {
+                    continue;
+                }
+                base = appendQueryParam(base, key, val);
+            }
+        } catch (...) {
+            // Leave malformed extra options out of copied URLs.
         }
     }
     return appendQueryCredentials(base, profile.user, profile.password, includeCredentials);

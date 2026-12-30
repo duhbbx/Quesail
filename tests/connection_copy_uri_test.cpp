@@ -195,6 +195,67 @@ private slots:
         }
     }
 
+    void formatsClusterMultiHostUrlsAndExtraOptions() {
+        using namespace quesail;
+
+        // OpenGauss cluster with explicit ports
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::OpenGauss;
+            p.host = QStringLiteral("127.0.0.1:25432,127.0.0.1:25433,127.0.0.1:25434");
+            p.port = 25432;
+            p.database = QStringLiteral("opengauss");
+            p.user = QStringLiteral("gaussdb");
+            p.password = QStringLiteral("OpenGauss@2026");
+
+            QCOMPARE(formatConnectionHostPort(p),
+                     QStringLiteral("127.0.0.1:25432,127.0.0.1:25433,127.0.0.1:25434"));
+            QCOMPARE(formatConnectionUrl(p, false),
+                     QStringLiteral("opengauss://gaussdb@127.0.0.1:25432,127.0.0.1:25433,127.0.0.1:25434/opengauss"));
+            QCOMPARE(formatConnectionJdbcUrl(p, false),
+                     QStringLiteral("jdbc:opengauss://127.0.0.1:25432,127.0.0.1:25433,127.0.0.1:25434/opengauss"));
+            QCOMPARE(formatConnectionJdbcUrl(p, true),
+                     QStringLiteral("jdbc:opengauss://127.0.0.1:25432,127.0.0.1:25433,127.0.0.1:25434/opengauss?user=gaussdb&password=OpenGauss%402026"));
+
+            p.advanced.extraOptions = QStringLiteral("targetServerType=master\nautoBalance=true");
+            QCOMPARE(formatConnectionJdbcUrl(p, true),
+                     QStringLiteral("jdbc:opengauss://127.0.0.1:25432,127.0.0.1:25433,127.0.0.1:25434/opengauss?targetServerType=master&autoBalance=true&user=gaussdb&password=OpenGauss%402026"));
+        }
+
+        // Mixed / portless cluster hosts
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::OpenGauss;
+            p.host = QStringLiteral("10.0.0.1, 10.0.0.2:25433");
+            p.port = 25432;
+            p.database = QStringLiteral("opengauss");
+            QCOMPARE(formatConnectionJdbcUrl(p, false),
+                     QStringLiteral("jdbc:opengauss://10.0.0.1:25432,10.0.0.2:25433/opengauss"));
+        }
+
+        // IPv6 cluster hosts
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::OpenGauss;
+            p.host = QStringLiteral("[::1]:25432, 2001:db8::2");
+            p.port = 25432;
+            p.database = QStringLiteral("opengauss");
+            QCOMPARE(formatConnectionJdbcUrl(p, false),
+                     QStringLiteral("jdbc:opengauss://[::1]:25432,[2001:db8::2]:25432/opengauss"));
+        }
+
+        // Single host:port without duplicating default port
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::OpenGauss;
+            p.host = QStringLiteral("127.0.0.1:25432");
+            p.port = 25432;
+            p.database = QStringLiteral("opengauss");
+            QCOMPARE(formatConnectionJdbcUrl(p, false),
+                     QStringLiteral("jdbc:opengauss://127.0.0.1:25432/opengauss"));
+        }
+    }
+
     void connectionNodeActionsExposeCopyInfoOnConnectionsDatabasesAndSchemas() {
         using namespace quesail;
         QVERIFY(baseNodeActions(QStringLiteral("connection"), false, DatabaseKind::MySQL)
