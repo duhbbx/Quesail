@@ -67,7 +67,7 @@ if (licenses / 'libssh2-COPYING').is_file():
 if (stage / 'libmariadb.dll').is_file():
     third_party_lines.append('MariaDB Connector/C 3.4.12 (Schannel TLS): LGPL-2.1; dynamically linked, replaceable libmariadb.dll; see libmariadb-COPYING.LIB.')
 (licenses/'THIRD-PARTY.txt').write_text('\n'.join(third_party_lines) + '\n')
-system={'kernel32.dll','msvcrt.dll','user32.dll','gdi32.dll','advapi32.dll','shell32.dll','ole32.dll','oleaut32.dll','uuid.dll','comdlg32.dll','comctl32.dll','winmm.dll','ws2_32.dll','imm32.dll','version.dll','uxtheme.dll','dwmapi.dll','shlwapi.dll','crypt32.dll','secur32.dll','netapi32.dll','userenv.dll','wtsapi32.dll','iphlpapi.dll','mpr.dll','winspool.drv','dnsapi.dll','setupapi.dll','opengl32.dll','glu32.dll','rpcrt4.dll','msimg32.dll','d3d9.dll','dxgi.dll','d3d11.dll','dxguid.dll','bcrypt.dll','normaliz.dll','powrprof.dll','hid.dll','wintrust.dll','wininet.dll','odbc32.dll','odbccp32.dll'}
+system={'kernel32.dll','msvcrt.dll','user32.dll','gdi32.dll','advapi32.dll','shell32.dll','ole32.dll','oleaut32.dll','uuid.dll','comdlg32.dll','comctl32.dll','winmm.dll','ws2_32.dll','imm32.dll','version.dll','uxtheme.dll','dwmapi.dll','shlwapi.dll','crypt32.dll','secur32.dll','netapi32.dll','userenv.dll','wtsapi32.dll','iphlpapi.dll','mpr.dll','winspool.drv','dnsapi.dll','setupapi.dll','opengl32.dll','glu32.dll','rpcrt4.dll','msimg32.dll','d3d9.dll','dxgi.dll','d3d11.dll','dxguid.dll','bcrypt.dll','normaliz.dll','powrprof.dll','hid.dll','wintrust.dll','wininet.dll','odbc32.dll','odbccp32.dll','credui.dll','psapi.dll'}
 available={p.name.lower() for p in stage.rglob('*') if p.suffix.lower() in ['.dll','.exe']};audit={}
 for path in stage.rglob('*'):
     if path.suffix.lower() not in ['.dll','.exe']:continue
