@@ -735,7 +735,8 @@ public:
                spec.driverClass=="com.oscar.Driver"),
           isolated_(spec.isolatedProcess),
           db2_(spec.driverClass=="com.ibm.db2.jcc.DB2Driver"), hsql_(spec.url.startsWith("jdbc:hsqldb:",Qt::CaseInsensitive)), cancelGraceMs_(spec.cancelGraceMs), genericJdbc_(spec.genericJdbc),
-          oracleJdbc_(spec.genericJdbc && spec.url.startsWith("jdbc:oracle:", Qt::CaseInsensitive)) {
+          oracleJdbc_(spec.genericJdbc && spec.url.startsWith("jdbc:oracle:", Qt::CaseInsensitive)),
+          informixJdbc_(spec.url.startsWith("jdbc:informix-sqli:", Qt::CaseInsensitive) || spec.url.startsWith("jdbc:gbasedbt-", Qt::CaseInsensitive)) {
         QByteArray data;
         QDataStream out(&data, QIODevice::WriteOnly);
         configure(out);
@@ -1057,7 +1058,7 @@ private:
             << qint32(limits.maxCellBytes) << qint32(readTimeout_) << quint32(parameters.size());
         if (operation==Operation::Page) out<<qint32(offset);
         for (const auto& param : parameters) {
-            if (!writeParameter(out, data, param, genericJdbc_))
+            if (!writeParameter(out, data, param, genericJdbc_ || informixJdbc_))
                 fail("JDBC 参数超过大小上限");
         }
         QueryResult result;
@@ -1272,7 +1273,7 @@ private:
     bool supportsTransactions_;
     const bool cypher_, dameng_, firebird_, yashan_, xugu_, psm_, isolated_, db2_, hsql_;
     const int cancelGraceMs_;
-    const bool genericJdbc_, oracleJdbc_;
+    const bool genericJdbc_, oracleJdbc_, informixJdbc_;
     bool autoCommit_ = true, active_ = false, broken_ = false;
 };
 

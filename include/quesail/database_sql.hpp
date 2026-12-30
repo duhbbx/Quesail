@@ -90,7 +90,8 @@ std::optional<sql::compiler::DialectProfile> kyuubiQueryProfile(const QString &j
 inline std::optional<sql::compiler::DialectProfile> compilerProfileFor(
     DatabaseKind kind, const sql::compiler::ServerVersionOptions &versions) {
     if (kind == DatabaseKind::Kyuubi) return versions.queryEngine;
-    if (kind == DatabaseKind::H2Legacy && versions.queryEngine) return versions.queryEngine;
+    if ((kind == DatabaseKind::H2Legacy || kind == DatabaseKind::GBase8s) && versions.queryEngine)
+        return versions.queryEngine;
     return compilerProfileFor(kind, versions.iotdbTable);
 }
 inline std::optional<sql::compiler::Dialect> compilerDialectFor(DatabaseKind kind) {
@@ -338,6 +339,9 @@ inline sql::Dialect scriptDialect(DatabaseKind kind, const sql::compiler::Server
     if ((kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy) && versions.queryEngine &&
         versions.queryEngine->extension == sql::compiler::SqlExtension::H2MsSqlServer)
         return sql::Dialect::H2MsSqlServer;
+    if (kind == DatabaseKind::GBase8s && versions.queryEngine &&
+        versions.queryEngine->dialect == sql::compiler::Dialect::MySQL)
+        return sql::Dialect::MySQL;
     return scriptDialect(kind, versions.iotdbTable);
 }
 sql::Dialect connectionScriptDialect(const ConnectionProfile &profile);

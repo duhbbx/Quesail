@@ -34,6 +34,12 @@ bool gbase8sOracleMode(const ConnectionProfile& p) {
     return p.driver==DatabaseKind::GBase8s && setting.match(p.jdbcConnectionUrl.trimmed()).hasMatch();
 }
 
+bool gbase8sMySqlMode(const ConnectionProfile& p) {
+    static const QRegularExpression setting(R"((?:[:;])\s*SQLMODE\s*=\s*MYSQL\s*(?:;|$))",
+                                            QRegularExpression::CaseInsensitiveOption);
+    return p.driver == DatabaseKind::GBase8s && setting.match(p.jdbcConnectionUrl.trimmed()).hasMatch();
+}
+
 ConnectionProfile informixObjectProfile(ConnectionProfile p, const CatalogNode& node, InformixSqlMode mode) {
     if (!node.database.isEmpty()) p.database = node.database;
     p.advanced.initialSql.clear();
@@ -95,11 +101,20 @@ QString informixTableIdentity(Database& db, const CatalogNode& node, const Cance
 }
 
 bool informixScalarColumn(const TableColumn& column) {
-    const auto type = column.type.section('(', 0, 0).simplified().toUpper();
-    static const QStringList scalar{"SMALLINT", "INT", "INTEGER", "INT8", "BIGINT", "SERIAL", "SERIAL8",
-        "BIGSERIAL", "DEC", "DECIMAL", "NUMERIC", "MONEY", "FLOAT", "SMALLFLOAT", "DOUBLE PRECISION",
-        "REAL", "CHAR", "CHARACTER", "NCHAR", "VARCHAR", "NVARCHAR", "LVARCHAR", "DATE", "BOOLEAN"};
-    return scalar.contains(type) || type.startsWith("DATETIME YEAR TO ");
+    static const QRegularExpression parenSpec(QStringLiteral(R"(\([^)]*\))"));
+    static const QRegularExpression modifiers(QStringLiteral(R"(\b(?:UNSIGNED|SIGNED|ZEROFILL)\b)"));
+    QString type = column.type;
+    type.remove(parenSpec);
+    type = type.simplified().toUpper();
+    type.remove(modifiers);
+    type = type.simplified();
+    static const QStringList scalar{
+        "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "INT8", "BIGINT",
+        "SERIAL", "SERIAL8", "BIGSERIAL", "DEC", "DECIMAL", "NUMERIC", "MONEY",
+        "FLOAT", "SMALLFLOAT", "DOUBLE", "DOUBLE PRECISION", "REAL",
+        "CHAR", "CHARACTER", "CHARACTER VARYING", "NCHAR", "VARCHAR", "NVARCHAR", "LVARCHAR",
+        "DATE", "DATETIME", "TIMESTAMP", "TIME", "YEAR", "BIT", "BOOL", "BOOLEAN"};
+    return scalar.contains(type) || type.startsWith("DATETIME ") || type.startsWith("TIMESTAMP ");
 }
 
 QString informixPageClause(qint64 offset, int limit) {

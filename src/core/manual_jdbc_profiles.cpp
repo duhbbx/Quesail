@@ -1,4 +1,5 @@
 #include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/informix.hpp"
 #include "quesail/sql/compiler/dialect_kind.hpp"
 #include "quesail/sql_dialect_override.hpp"
 #include "quesail/database_sql.hpp"
@@ -166,6 +167,8 @@ sql::compiler::ServerVersionOptions compilerServerVersions(const ConnectionProfi
         versions.queryEngine = kyuubiQueryProfile(profile.jdbcConnectionUrl);
     } else if (profile.driver == K::H2Legacy) {
         versions.queryEngine = h2QueryProfile(QStringView(profile.jdbcConnectionUrl).trimmed());
+    } else if (profile.driver == K::GBase8s && gbase8sMySqlMode(profile)) {
+        versions.queryEngine = sql::compiler::parseDialectProfile("mysql");
     }
     return versions;
 }
