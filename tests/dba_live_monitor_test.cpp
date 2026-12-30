@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "dba_live_monitor_dialog.hpp"
+#include "dba_live_monitor_pane.hpp"
 #include "quesail/dba_live_monitor.hpp"
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
@@ -275,6 +276,30 @@ private slots:
 
         dialog->close();
         QCoreApplication::processEvents();
+    }
+
+    void embeddedPaneLifecycleAndHidesCloseButton() {
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("pg-live-monitor-1");
+        profile.name = QStringLiteral("prod-pg-monitor");
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.host = QStringLiteral("db.internal");
+        profile.port = 5432;
+        profile.database = QStringLiteral("appdb");
+        profile.user = QStringLiteral("monitor_ro");
+
+        ui::DbaLiveMonitorPane pane(profile, true);
+        QCOMPARE(pane.kind, WorkspaceTabKind::Definition);
+        QCOMPARE(pane.connectionKey(), QStringLiteral("pg-live-monitor-1"));
+        const QJsonObject state = pane.sessionState();
+        QCOMPARE(state.value(QStringLiteral("tool")).toString(), QStringLiteral("dbaLiveMonitor"));
+        QCOMPARE(state.value(QStringLiteral("profileId")).toString(), QStringLiteral("pg-live-monitor-1"));
+        QCOMPARE(state.value(QStringLiteral("database")).toString(), QStringLiteral("appdb"));
+
+        pane.injectDemoSamples(24);
+        QCOMPARE(pane.sampleCount(), 24);
+        QVERIFY(pane.alertCount() > 0);
+        QVERIFY(pane.findChild<QPushButton *>(QStringLiteral("dbaMonitorCloseBtn")) == nullptr);
     }
 };
 

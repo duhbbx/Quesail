@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cn_pg_tools_dialog.hpp"
+#include "cn_pg_tools_pane.hpp"
 #include "quesail/cn_pg_dba.hpp"
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
 
 #include <QApplication>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
 #include <QPointer>
+#include <QPushButton>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QtTest/QtTest>
 #include <stdexcept>
@@ -58,10 +62,21 @@ private slots:
         const QString kbCompat = buildCnPgVersionAndModeSql(DatabaseKind::Kingbase);
         QVERIFY(kbCompat.contains(QStringLiteral("sys_database")));
         QVERIFY(kbCompat.contains(QStringLiteral("database_mode")));
+        QVERIFY(kbCompat.contains(QStringLiteral("sys_settings")));
+        QVERIFY(!kbCompat.contains(QStringLiteral("current_setting(")));
 
         const QString ogCompat = buildCnPgVersionAndModeSql(DatabaseKind::OpenGauss);
         QVERIFY(ogCompat.contains(QStringLiteral("pg_database")));
         QVERIFY(ogCompat.contains(QStringLiteral("datcompatibility")));
+        QVERIFY(ogCompat.contains(QStringLiteral("pg_settings")));
+        QVERIFY(!ogCompat.contains(QStringLiteral("current_setting(")));
+
+        const QString permErr = formatCnPgWdrErrorMessage(QStringLiteral("ERROR: permission denied for schema snapshot"));
+        QVERIFY(permErr.contains(QStringLiteral("monitoradmin")));
+        QVERIFY(permErr.contains(QStringLiteral("snapshot.snapshot")));
+        const QString missingErr = formatCnPgWdrErrorMessage(QStringLiteral("ERROR: relation \"snapshot.snapshot\" does not exist"));
+        QVERIFY(missingErr.contains(QStringLiteral("enable_wdr_snapshot")));
+        QCOMPARE(formatCnPgWdrErrorMessage(QStringLiteral("timeout")), QStringLiteral("timeout"));
 
         const QString kbParams = buildCnPgKeyParamsSql(DatabaseKind::Kingbase);
         QVERIFY(kbParams.contains(QStringLiteral("FROM sys_settings")));
@@ -407,6 +422,34 @@ private slots:
         ogDlg->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY(ogDlg.isNull());
+    }
+
+    void embeddedPaneExtractsFirstClusterHostAndHidesCloseButton() {
+        ConnectionProfile cluster;
+        cluster.id = QStringLiteral("og-cluster-1");
+        cluster.name = QStringLiteral("openGauss 5.0 集群");
+        cluster.driver = DatabaseKind::OpenGauss;
+        cluster.host = QStringLiteral("127.0.0.1:25432,127.0.0.1:25433,127.0.0.1:25434");
+        cluster.port = 5432;
+        cluster.user = QStringLiteral("gaussdb");
+        cluster.database = QStringLiteral("opengauss");
+
+        ui::CnPgToolsPane pane(cluster, true);
+        QCOMPARE(pane.kind, WorkspaceTabKind::Definition);
+        QCOMPARE(pane.connectionKey(), QStringLiteral("og-cluster-1"));
+        pane.switchToPage(3);
+        QCOMPARE(pane.currentPageIndex(), 3);
+        const QJsonObject state = pane.sessionState();
+        QCOMPARE(state.value(QStringLiteral("tool")).toString(), QStringLiteral("cnPgDbaTools"));
+        QCOMPARE(state.value(QStringLiteral("page")).toInt(), 3);
+
+        auto *hostEdit = pane.findChild<QLineEdit *>(QStringLiteral("cnPgCliHostInput"));
+        auto *portSpin = pane.findChild<QSpinBox *>(QStringLiteral("cnPgCliPortSpin"));
+        QVERIFY(hostEdit != nullptr);
+        QVERIFY(portSpin != nullptr);
+        QCOMPARE(hostEdit->text(), QStringLiteral("127.0.0.1"));
+        QCOMPARE(portSpin->value(), 25432);
+        QVERIFY(pane.findChild<QPushButton *>(QStringLiteral("cnPgCloseBtn")) == nullptr);
     }
 };
 

@@ -406,6 +406,7 @@ set(quesail_desktop_library_sources
     apps/desktop/mysql_tools_dialog.cpp
     apps/desktop/oceanbase_tools_dialog.cpp
     apps/desktop/tidb_tools_dialog.cpp
+    apps/desktop/cn_pg_tools_pane.cpp
     apps/desktop/cn_pg_tools_dialog.cpp
     apps/desktop/cluster_broadcast_page.cpp
     apps/desktop/cluster_monitor_page.cpp
@@ -426,7 +427,9 @@ set(quesail_desktop_library_sources
     apps/desktop/db2_tools_dialog.cpp
     apps/desktop/saphana_tools_dialog.cpp
     apps/desktop/newsql_tools_dialog.cpp
+    apps/desktop/dba_live_monitor_pane.cpp
     apps/desktop/dba_live_monitor_dialog.cpp
+    apps/desktop/dba_health_report_pane.cpp
     apps/desktop/dba_health_report_dialog.cpp
     apps/desktop/database_storage_monitor.cpp
     apps/desktop/database_storage_pane.cpp

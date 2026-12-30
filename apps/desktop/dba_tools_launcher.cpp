@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "dba_tools_launcher.hpp"
+#include "cn_pg_tools_pane.hpp"
+#include "dba_live_monitor_pane.hpp"
+#include "dba_health_report_pane.hpp"
 #include "main_window.hpp"
 #include "main_window_wave2_tools.hpp"
 #include "quesail/database_storage_usage.hpp"
@@ -106,6 +109,17 @@ void addScriptAction(
         action->setObjectName(objectName);
 }
 
+void openCnPgToolsTarget(const ConnectionProfile &profile, QWidget *parent, int initialPage = 0) {
+    if (auto *mainWin = parent ? qobject_cast<MainWindow *>(parent->window()) : nullptr) {
+        openCnPgToolsPane(mainWin, profile, initialPage);
+        return;
+    }
+    auto *dlg = new CnPgToolsDialog(profile, parent);
+    if (initialPage >= 0)
+        dlg->switchToPage(initialPage);
+    dlg->show();
+}
+
 } // namespace
 
 void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QWidget *parent) {
@@ -173,21 +187,17 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
     } else if (isCnPgDbaTarget(driver)) {
         addDbaAction(menu, quesail::trText(QStringLiteral("国产 PG 运维与诊断工具")),
                      QStringLiteral("cnPgToolsAction"), parent,
-                     [profile, parent] { (new CnPgToolsDialog(profile, parent))->show(); });
+                     [profile, parent] { openCnPgToolsTarget(profile, parent, 0); });
         if (isGaussFamilyEngine(driver)) {
             addIconAction(*menu, Icon::Dashboard,
                           quesail::trText(QStringLiteral("集群监控与资源")),
                           parent, [profile, parent] {
-                              auto *dlg = new CnPgToolsDialog(profile, parent);
-                              dlg->switchToPage(4);
-                              dlg->show();
+                              openCnPgToolsTarget(profile, parent, 4);
                           })->setObjectName(QStringLiteral("openGaussClusterMonitorAction"));
             addIconAction(*menu, Icon::Run,
                           quesail::trText(QStringLiteral("集群 SQL 广播")),
                           parent, [profile, parent] {
-                              auto *dlg = new CnPgToolsDialog(profile, parent);
-                              dlg->switchToPage(5);
-                              dlg->show();
+                              openCnPgToolsTarget(profile, parent, 5);
                           })->setObjectName(QStringLiteral("openGaussClusterBroadcastAction"));
         }
     } else if (isCqlFamily(driver)) {
@@ -375,7 +385,11 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         if (clusterMonitorFamilyFor(driver)) {
             if (auto *act = addIconAction(*menu, Icon::Dashboard,
                                           quesail::trText(QStringLiteral("集群监控与资源")),
-                                          parent, [createDbaDialog] {
+                                          parent, [driver, profile, parent, createDbaDialog] {
+                                              if (driver == DatabaseKind::Kingbase) {
+                                                  openCnPgToolsTarget(profile, parent, 4);
+                                                  return;
+                                              }
                                               if (auto *dlg = createDbaDialog()) {
                                                   selectDbaDialogPageByObjectName(dlg, QStringLiteral("clusterMonitorPage"));
                                                   dlg->show();
@@ -385,7 +399,11 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         }
         if (auto *act = addIconAction(*menu, Icon::Run,
                                       quesail::trText(QStringLiteral("集群 SQL 广播")),
-                                      parent, [createDbaDialog] {
+                                      parent, [driver, profile, parent, createDbaDialog] {
+                                          if (driver == DatabaseKind::Kingbase) {
+                                              openCnPgToolsTarget(profile, parent, 5);
+                                              return;
+                                          }
                                           if (auto *dlg = createDbaDialog()) {
                                               selectDbaDialogPageByObjectName(dlg, QStringLiteral("clusterSqlBroadcastPage"));
                                               dlg->show();
@@ -399,13 +417,25 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         QAction *monAction = addIconAction(*menu, Icon::Dashboard,
                                            quesail::trText(QStringLiteral("实时性能监控大盘")),
                                            parent,
-                                           [profile, parent] { (new DbaLiveMonitorDialog(profile, parent))->show(); });
+                                           [profile, parent] {
+                                               if (auto *mainWin = parent ? qobject_cast<MainWindow *>(parent->window()) : nullptr) {
+                                                   openDbaLiveMonitorPane(mainWin, profile);
+                                                   return;
+                                               }
+                                               (new DbaLiveMonitorDialog(profile, parent))->show();
+                                           });
         if (monAction)
             monAction->setObjectName(QStringLiteral("dbaLiveMonitorAction"));
         QAction *repAction = addIconAction(*menu, Icon::Document,
                                            quesail::trText(QStringLiteral("一键运维体检报告")),
                                            parent,
-                                           [profile, parent] { (new DbaHealthReportDialog(profile, parent))->show(); });
+                                           [profile, parent] {
+                                               if (auto *mainWin = parent ? qobject_cast<MainWindow *>(parent->window()) : nullptr) {
+                                                   openDbaHealthReportPane(mainWin, profile);
+                                                   return;
+                                               }
+                                               (new DbaHealthReportDialog(profile, parent))->show();
+                                           });
         if (repAction)
             repAction->setObjectName(QStringLiteral("dbaHealthReportAction"));
     }
@@ -413,10 +443,8 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
 
 void openClusterMonitorForProfile(const ConnectionProfile &profile, QWidget *parent) {
     const DatabaseKind driver = profile.driver;
-    if (isGaussFamilyEngine(driver)) {
-        auto *dlg = new CnPgToolsDialog(profile, parent);
-        dlg->switchToPage(4);
-        dlg->show();
+    if (isGaussFamilyEngine(driver) || driver == DatabaseKind::Kingbase) {
+        openCnPgToolsTarget(profile, parent, 4);
         return;
     }
     QDialog *dlg = nullptr;
@@ -697,6 +725,17 @@ void attachExtendedDbaNodeActions(
                                         : quesail::trText(QStringLiteral("打开 Oracle 运维工具"));
     addDbaAction(menu, openLabel, QStringLiteral("contextOpenDbaTools"), parent,
                  [profile, parent] { openDbaDialogForProfile(profile, parent); });
+}
+
+void openCnPgToolsTarget(const ConnectionProfile &profile, QWidget *parent, int initialPage = 0) {
+    if (auto *mainWin = parent ? qobject_cast<MainWindow *>(parent->window()) : nullptr) {
+        openCnPgToolsPane(mainWin, profile, initialPage);
+        return;
+    }
+    auto *dlg = new CnPgToolsDialog(profile, parent);
+    if (initialPage >= 0)
+        dlg->switchToPage(initialPage);
+    dlg->show();
 }
 
 } // namespace quesail::ui

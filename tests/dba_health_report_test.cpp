@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "dba_health_report_dialog.hpp"
+#include "dba_health_report_pane.hpp"
 #include "quesail/dba_health_report.hpp"
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
@@ -280,6 +281,30 @@ private slots:
         dlg->close();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QVERIFY(dlg.isNull());
+    }
+
+    void embeddedPaneLifecycleAndHidesCloseButton() {
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("pg-health-report-1");
+        profile.name = QStringLiteral("Demo PG");
+        profile.driver = DatabaseKind::PostgreSQL;
+        profile.host = QStringLiteral("127.0.0.1");
+        profile.port = 5432;
+        profile.database = QStringLiteral("app");
+        profile.user = QStringLiteral("postgres");
+
+        ui::DbaHealthReportPane pane(profile, true);
+        QCOMPARE(pane.kind, WorkspaceTabKind::Definition);
+        QCOMPARE(pane.connectionKey(), QStringLiteral("pg-health-report-1"));
+        pane.loadDemoReport();
+        QCOMPARE(pane.healthScore(), 62);
+        pane.switchToPage(2);
+        QCOMPARE(pane.currentPageIndex(), 2);
+        const QJsonObject state = pane.sessionState();
+        QCOMPARE(state.value(QStringLiteral("tool")).toString(), QStringLiteral("dbaHealthReport"));
+        QCOMPARE(state.value(QStringLiteral("profileId")).toString(), QStringLiteral("pg-health-report-1"));
+        QCOMPARE(state.value(QStringLiteral("page")).toInt(), 2);
+        QVERIFY(pane.findChild<QPushButton *>(QStringLiteral("dbaHealthCloseBtn")) == nullptr);
     }
 };
 
