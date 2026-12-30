@@ -23,10 +23,16 @@ struct LocalDatabaseCreateOptions {
     SqliteJournalMode sqliteJournalMode = SqliteJournalMode::Delete;
     int sqlitePageSize = 4096;
     bool sqliteForeignKeys = true;
+    bool sqliteEncrypt = false;
+    int sqlCipherCompatibility = 4; // 4 or 3
+    int sqlCipherKdfIter = 0;       // 0 = SQLCipher default
+    int sqlCipherPageSize = 0;      // 0 = SQLCipher default
+    QString sqlCipherLibraryPath;
     QString user = QStringLiteral("sa");
     QString password;
     QString jdbcDriverJar;
-    QString h2CompatibilityMode; // "", "MySQL", "PostgreSQL", "Oracle"
+    QString h2CompatibilityMode; // "", "LEGACY", "MySQL", "PostgreSQL", "Oracle"
+    QString accessFormatVersion = QStringLiteral("V2010"); // "V2010", "V2007", "V2003", "V2000"
     QString firebirdCharset = QStringLiteral("UTF8");
     int firebirdPageSize = 8192;
     QString firebirdEmbeddedRoot;
@@ -45,6 +51,7 @@ struct LocalDatabaseCreateResult {
 
 bool supportsLocalDatabaseCreation(DatabaseKind kind, bool h2FileMode = false);
 QString normalizeLocalDatabasePath(DatabaseKind kind, const QString& rawPath);
+QString normalizeLocalDatabasePathForOptions(const LocalDatabaseCreateOptions& options);
 QString suggestedConnectionNameForLocalPath(DatabaseKind kind, const QString& path);
 QString sanitizeImportTableName(const QString& filePath, const QSet<QString>& usedLowerNames);
 QString buildDuckDbFileImportSql(const QString& filePath, const QString& tableName);

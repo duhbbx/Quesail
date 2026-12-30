@@ -650,15 +650,20 @@ std::unique_ptr<Database> connectIoTDbJdbc(const ConnectionProfile& p, bool isol
 void createH2LocalDatabaseFile(const ConnectionProfile& p,
                                const QString& compatibilityMode,
                                const Cancellation& cancel) {
-    const QString jarPath = jdbcJarPath(DatabaseKind::H2, p.jdbcDriverJar);
-    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
-        throw std::runtime_error("请先在驱动管理中下载或导入 H2 JDBC 驱动。");
+    const DatabaseKind h2Kind = (p.driver == DatabaseKind::H2Legacy) ? DatabaseKind::H2Legacy : DatabaseKind::H2;
+    const QString jarPath = jdbcJarPath(h2Kind, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile()) {
+        throw std::runtime_error(
+            h2Kind == DatabaseKind::H2Legacy
+                ? "请先在驱动管理中下载或导入 H2 2.1 Legacy JDBC 驱动。"
+                : "请先在驱动管理中下载或导入 H2 JDBC 驱动。");
+    }
     const QString path = QFileInfo(p.database).absoluteFilePath();
     if (!path.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive) ||
         path.contains(QChar(0)) || path.contains(QLatin1Char(';')) || path.contains(QLatin1Char('\\')))
         throw std::runtime_error("H2 文件路径无效或包含 JDBC 选项分隔符");
     const QString mode = compatibilityMode.trimmed();
-    if (!mode.isEmpty() && mode != QLatin1String("MySQL") &&
+    if (!mode.isEmpty() && mode != QLatin1String("LEGACY") && mode != QLatin1String("MySQL") &&
         mode != QLatin1String("PostgreSQL") && mode != QLatin1String("Oracle"))
         throw std::runtime_error("不支持的 H2 兼容模式");
 
@@ -670,7 +675,7 @@ void createH2LocalDatabaseFile(const ConnectionProfile& p,
         {QStringLiteral("user"), p.user.isEmpty() ? QStringLiteral("sa") : p.user},
         {QStringLiteral("password"), p.password},
     };
-    spec.scriptDialect = scriptDialect(DatabaseKind::H2);
+    spec.scriptDialect = scriptDialect(h2Kind);
     spec.connectTimeout = qBound(1, p.advanced.connectTimeout > 0 ? p.advanced.connectTimeout : 10, 60);
     spec.readTimeout = qBound(1, p.advanced.readTimeout > 0 ? p.advanced.readTimeout : 10, 60);
     const QString base = path.left(path.size() - 6);
@@ -686,6 +691,56 @@ void createH2LocalDatabaseFile(const ConnectionProfile& p,
     db.reset();
     if (!QFileInfo(path).isFile())
         throw std::runtime_error("未能生成 H2 数据库文件");
+}
+
+void createAccessLocalDatabaseFile(const ConnectionProfile& p,
+                                   const QString& formatVersion,
+                                   const Cancellation& cancel) {
+    const QString jarPath = jdbcJarPath(DatabaseKind::Access, p.jdbcDriverJar);
+    if (jarPath.isEmpty() || !QFileInfo(jarPath).isFile())
+        throw std::runtime_error("请先在驱动管理中下载或导入 Microsoft Access (UCanAccess) JDBC 驱动。");
+    const QString absPath = QFileInfo(p.database).absoluteFilePath();
+    if (absPath.isEmpty() || absPath.contains(QChar(0)) ||
+        absPath.contains(QLatin1Char(';')) || absPath.contains(QLatin1Char('\\')) ||
+        absPath.startsWith(QStringLiteral("//")))
+        throw std::runtime_error("Access 文件路径无效或包含 JDBC 选项分隔符");
+
+    const QString ver = formatVersion.trimmed().isEmpty()
+                            ? QStringLiteral("V2010")
+                            : formatVersion.trimmed().toUpper();
+    const bool isMdbVer = (ver == QLatin1String("V2003") || ver == QLatin1String("V2000"));
+    const bool isAccdbVer = (ver == QLatin1String("V2010") || ver == QLatin1String("V2007"));
+    if (!isMdbVer && !isAccdbVer)
+        throw std::runtime_error("不支持的 Access 数据库文件版本。");
+    if (isMdbVer && !absPath.endsWith(QStringLiteral(".mdb"), Qt::CaseInsensitive))
+        throw std::runtime_error("Access 2000/2003 格式需使用 .mdb 扩展名。");
+    if (isAccdbVer && !absPath.endsWith(QStringLiteral(".accdb"), Qt::CaseInsensitive))
+        throw std::runtime_error("Access 2007/2010+ 格式需使用 .accdb 扩展名。");
+
+    JdbcConnectionSpec spec;
+    spec.isolatedProcess = true;
+    spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
+    spec.driverClass = QStringLiteral("net.ucanaccess.jdbc.UcanaccessDriver");
+    spec.url = QStringLiteral("jdbc:ucanaccess://") + absPath + QStringLiteral(";newDatabaseVersion=") + ver;
+    spec.verification = JdbcTransportVerification::AccessWritable;
+    spec.properties = {
+        {QStringLiteral("immediatelyRelease"), QStringLiteral("true")},
+        {QStringLiteral("allowRemoteLinks"), QStringLiteral("false")},
+    };
+    spec.scriptDialect = scriptDialect(DatabaseKind::Access);
+    spec.connectTimeout = qBound(1, p.advanced.connectTimeout > 0 ? p.advanced.connectTimeout : 10, 60);
+    spec.readTimeout = qBound(1, p.advanced.readTimeout > 0 ? p.advanced.readTimeout : 10, 60);
+
+    auto db = connectJdbc(spec);
+    const auto res = db->execute(QStringLiteral("SELECT 1"), {16, 4096, 1024}, cancel);
+    if (res.cancelled || (cancel && cancel->load()))
+        throw std::runtime_error("操作已取消");
+    if (!res.error.isEmpty())
+        throw std::runtime_error(res.error.toStdString());
+    db.reset();
+    const QFileInfo info(absPath);
+    if (!info.isFile() || info.size() <= 0)
+        throw std::runtime_error("未能生成 Access 数据库文件");
 }
 
 void createHsqlDbLocalDatabaseFiles(const ConnectionProfile& p,

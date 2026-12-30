@@ -11,14 +11,18 @@ class CheckBox;
 class NumberInput;
 class PushButton;
 class Select;
+class SqlCipherInstaller;
 class TextInput;
 }
 
+class QLabel;
 class QPlainTextEdit;
+class QProgressBar;
 
 class SqliteConnectionPanel final : public QWidget {
 public:
     explicit SqliteConnectionPanel(QWidget *parent = nullptr);
+    ~SqliteConnectionPanel() override;
 
     void load(const quesail::SqliteConnectionOptions &opt);
     void apply(quesail::SqliteConnectionOptions &opt) const;
@@ -29,6 +33,8 @@ public:
 
 private:
     void updateCipherVisibility();
+    void refreshSqlCipherStatus();
+    void startSqlCipherDownload();
 
     quesail::ui::CheckBox *inMemory_ = nullptr;
     quesail::ui::CheckBox *immutable_ = nullptr;
@@ -45,4 +51,9 @@ private:
     quesail::ui::Select *cipherPageSize_ = nullptr;
     quesail::ui::TextInput *cipherLibraryPath_ = nullptr;
     quesail::ui::PushButton *cipherBrowse_ = nullptr;
+    QLabel *cipherStatusLabel_ = nullptr;
+    quesail::ui::PushButton *cipherDownloadBtn_ = nullptr;
+    quesail::ui::PushButton *cipherCancelBtn_ = nullptr;
+    QProgressBar *cipherDownloadProgress_ = nullptr;
+    quesail::ui::SqlCipherInstaller *cipherInstaller_ = nullptr;
 };

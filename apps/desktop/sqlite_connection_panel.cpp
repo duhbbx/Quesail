@@ -3,13 +3,17 @@
 #include "sqlite_connection_panel.hpp"
 
 #include "components.hpp"
+#include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/sqlite_ops.hpp"
+#include "sqlcipher_installer.hpp"
 
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QPlainTextEdit>
+#include <QProgressBar>
 #include <QVBoxLayout>
 
 SqliteConnectionPanel::SqliteConnectionPanel(QWidget *parent) : QWidget(parent) {
@@ -84,6 +88,33 @@ SqliteConnectionPanel::SqliteConnectionPanel(QWidget *parent) : QWidget(parent) 
     cipherForm->addRow(quesail::trText(QStringLiteral("KDF 迭代次数")), cipherKdfIter_);
     cipherForm->addRow(quesail::trText(QStringLiteral("加密页大小")), cipherPageSize_);
     cipherForm->addRow(quesail::trText(QStringLiteral("libsqlcipher 路径")), libRow);
+
+    auto *cipherStatusRow = new QHBoxLayout();
+    cipherStatusRow->setContentsMargins(0, 0, 0, 0);
+    cipherStatusRow->setSpacing(8);
+    cipherStatusLabel_ = new QLabel(cipherBox_);
+    cipherStatusLabel_->setObjectName(QStringLiteral("sqliteSqlCipherStatusLabel"));
+    cipherStatusLabel_->setWordWrap(true);
+    cipherDownloadBtn_ = new quesail::ui::PushButton(
+        quesail::trText(QStringLiteral("下载 SQLCipher 驱动")), cipherBox_);
+    cipherDownloadBtn_->setObjectName(QStringLiteral("sqliteDownloadSqlCipherBtn"));
+    cipherDownloadBtn_->setProperty("primary", true);
+    cipherCancelBtn_ = new quesail::ui::PushButton(
+        quesail::trText(QStringLiteral("取消下载")), cipherBox_);
+    cipherCancelBtn_->setObjectName(QStringLiteral("sqliteCancelSqlCipherBtn"));
+    cipherStatusRow->addWidget(cipherStatusLabel_, 1, Qt::AlignVCenter);
+    cipherStatusRow->addWidget(cipherDownloadBtn_, 0, Qt::AlignVCenter);
+    cipherStatusRow->addWidget(cipherCancelBtn_, 0, Qt::AlignVCenter);
+    cipherForm->addRow(QString(), cipherStatusRow);
+    cipherDownloadProgress_ = new QProgressBar(cipherBox_);
+    cipherDownloadProgress_->setObjectName(QStringLiteral("sqliteSqlCipherDownloadProgress"));
+    cipherDownloadProgress_->setTextVisible(false);
+    cipherDownloadProgress_->setFixedHeight(6);
+    cipherDownloadProgress_->setRange(0, 100);
+    cipherDownloadProgress_->hide();
+    cipherForm->addRow(QString(), cipherDownloadProgress_);
+    cipherDownloadBtn_->hide();
+    cipherCancelBtn_->hide();
     root->addWidget(cipherBox_);
     cipherBox_->setVisible(false);
 
@@ -109,7 +140,17 @@ SqliteConnectionPanel::SqliteConnectionPanel(QWidget *parent) : QWidget(parent) 
     connect(cipherCompat_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [notify] { notify(); });
     connect(cipherKdfIter_, QOverload<int>::of(&QSpinBox::valueChanged), this, [notify] { notify(); });
     connect(cipherPageSize_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [notify] { notify(); });
-    connect(cipherLibraryPath_, &QLineEdit::textChanged, this, [notify] { notify(); });
+    connect(cipherLibraryPath_, &QLineEdit::textChanged, this, [this, notify] {
+        refreshSqlCipherStatus();
+        notify();
+    });
+    connect(cipherDownloadBtn_, &QPushButton::clicked, this, [this] {
+        startSqlCipherDownload();
+    });
+    connect(cipherCancelBtn_, &QPushButton::clicked, this, [this] {
+        if (cipherInstaller_)
+            cipherInstaller_->cancel();
+    });
     connect(cipherBrowse_, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getOpenFileName(
             this, quesail::trText(QStringLiteral("选择 SQLCipher 动态库")),
@@ -189,4 +230,70 @@ bool SqliteConnectionPanel::inMemory() const {
 void SqliteConnectionPanel::updateCipherVisibility() {
     if (cipherBox_)
         cipherBox_->setVisible(sqlCipherEnabled_->isChecked());
+    if (sqlCipherEnabled_->isChecked())
+        refreshSqlCipherStatus();
+}
+
+SqliteConnectionPanel::~SqliteConnectionPanel() {
+    if (cipherInstaller_ && cipherInstaller_->isRunning())
+        cipherInstaller_->cancel();
+}
+
+void SqliteConnectionPanel::refreshSqlCipherStatus() {
+    if (!cipherStatusLabel_ || !cipherDownloadBtn_ || !cipherCancelBtn_ || !cipherDownloadProgress_)
+        return;
+    const bool downloading = cipherInstaller_ && cipherInstaller_->isRunning();
+    const QString customPath = cipherLibraryPath_ ? cipherLibraryPath_->text().trimmed() : QString{};
+    const QString detected = quesail::sqliteCipherProbeLibrary(customPath);
+    const bool ready = !detected.isEmpty();
+    const bool canAutoDownload = !quesail::driverDownload(quesail::DriverPackage::SqlCipher).asset.isEmpty();
+    if (!downloading) {
+        cipherStatusLabel_->setText(
+            ready ? quesail::trText(QStringLiteral("已检测到 SQLCipher 动态库：%1")).arg(detected)
+                  : quesail::trText(QStringLiteral("未检测到 SQLCipher 动态库，可点击右侧按钮下载或手动指定路径。")));
+    }
+    cipherDownloadBtn_->setVisible(!downloading && !ready && canAutoDownload);
+    cipherCancelBtn_->setVisible(downloading);
+    cipherDownloadProgress_->setVisible(downloading);
+}
+
+void SqliteConnectionPanel::startSqlCipherDownload() {
+    if (cipherInstaller_ && cipherInstaller_->isRunning())
+        return;
+    if (!cipherInstaller_) {
+        cipherInstaller_ = new quesail::ui::SqlCipherInstaller(this);
+        connect(cipherInstaller_, &quesail::ui::SqlCipherInstaller::progressChanged, this,
+                [this](int percent, const QString &statusText) {
+                    if (cipherStatusLabel_)
+                        cipherStatusLabel_->setText(statusText);
+                    if (cipherDownloadProgress_) {
+                        if (percent < 0) {
+                            cipherDownloadProgress_->setRange(0, 0);
+                        } else {
+                            cipherDownloadProgress_->setRange(0, 100);
+                            cipherDownloadProgress_->setValue(percent);
+                        }
+                    }
+                });
+        connect(cipherInstaller_, &quesail::ui::SqlCipherInstaller::finished, this,
+                [this](bool ok, const QString &libPath, const QString &message) {
+                    if (ok && !libPath.isEmpty() && cipherLibraryPath_)
+                        cipherLibraryPath_->clear();
+                    refreshSqlCipherStatus();
+                    if (cipherStatusLabel_)
+                        cipherStatusLabel_->setText(message);
+                    if (onChanged)
+                        onChanged();
+                });
+    }
+    if (cipherDownloadProgress_) {
+        cipherDownloadProgress_->setRange(0, 100);
+        cipherDownloadProgress_->setValue(0);
+        cipherDownloadProgress_->show();
+    }
+    if (cipherDownloadBtn_)
+        cipherDownloadBtn_->hide();
+    if (cipherCancelBtn_)
+        cipherCancelBtn_->show();
+    cipherInstaller_->start();
 }

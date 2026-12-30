@@ -208,6 +208,7 @@ def main() -> None:
         help="Path to worker-versions.json single source of truth",
     )
     parser.add_argument("--duckdb-lib", type=Path, default=None, help="Explicit path to libduckdb shared library")
+    parser.add_argument("--sqlcipher-dir", type=Path, default=None, help="Directory containing built libsqlcipher shared library and LICENSE")
     parser.add_argument("--asset-template", default="default", choices=("default", "decoupled"),
                         help="Asset naming: default (Quesail-<ver>-Worker-<Label>-<plat>) or decoupled (Quesail-Worker-<Label>-<ver>-p<N>-<plat>)")
     args = parser.parse_args()
@@ -245,6 +246,42 @@ def main() -> None:
     if app_version and (redis / library).is_file() and (redis / "COPYING").is_file():
         write_asset(redis, [redis / library, redis / "COPYING"],
                     args.output / f"{stem}-Driver-Redis-{args.platform}.tar.gz")
+    sqlcipher_dir = args.sqlcipher_dir if args.sqlcipher_dir else (args.build / "sqlcipher")
+    sqlcipher_lib_name = {
+        "macos": "libsqlcipher.dylib",
+        "windows": "sqlcipher.dll",
+        "windows7": "sqlcipher.dll",
+        "linux": "libsqlcipher.so",
+    }[args.platform.split("-")[0]]
+    if sqlcipher_dir and (sqlcipher_dir / sqlcipher_lib_name).is_file():
+        sc_ver = explicit_version or worker_versions.get("sqlcipher", "") or "4.6.1"
+        sc_ext = ".zip" if args.platform.startswith("windows") else ".tar.gz"
+        sc_asset_name = f"Quesail-Driver-SqlCipher-{sc_ver}-p1-{args.platform}{sc_ext}"
+        sc_asset_out = args.output / sc_asset_name
+        with tempfile.TemporaryDirectory(prefix="quesail-pkg-sqlcipher-") as sc_tmp:
+            sc_stage = Path(sc_tmp)
+            for item in sorted(sqlcipher_dir.iterdir()):
+                if item.is_file():
+                    shutil.copy2(item, sc_stage / item.name)
+            sc_manifest = {
+                "package": "sqlcipher",
+                "worker": "sqlcipher",
+                "platform": args.platform,
+                "protocolVersion": 1,
+                "workerVersion": sc_ver,
+                "engineVersion": sc_ver,
+                "asset": sc_asset_name,
+            }
+            (sc_stage / "manifest.json").write_text(
+                json.dumps(sc_manifest, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            sc_items = sorted(sc_stage.iterdir())
+            if args.platform.startswith("windows"):
+                write_zip_asset(sc_stage, sc_items, sc_asset_out)
+            else:
+                write_asset(sc_stage, sc_items, sc_asset_out)
+        print(f"Packaged SQLCipher: {sc_asset_out.name}")
     if args.platform != "windows7-x86_64":
         exe_suffix = ".exe" if args.platform.startswith("windows") else ""
         workers = (

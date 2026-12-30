@@ -20,22 +20,30 @@ namespace {
 
 QString fileDialogTitle(quesail::DatabaseKind kind, bool createMode) {
     if (createMode) {
-        if (kind == quesail::DatabaseKind::H2) return quesail::trText(QStringLiteral("新建 H2 数据库"));
+        if (kind == quesail::DatabaseKind::H2 || kind == quesail::DatabaseKind::H2Legacy)
+            return quesail::trText(QStringLiteral("新建 H2 数据库"));
         if (kind == quesail::DatabaseKind::DuckDb) return quesail::trText(QStringLiteral("新建 DuckDB 数据库"));
         if (kind == quesail::DatabaseKind::Firebird) return quesail::trText(QStringLiteral("新建 Firebird 数据库"));
+        if (kind == quesail::DatabaseKind::Access) return quesail::trText(QStringLiteral("新建 Access 数据库"));
         return quesail::trText(QStringLiteral("新建 SQLite 数据库"));
     }
-    if (kind == quesail::DatabaseKind::H2) return quesail::trText(QStringLiteral("选择 H2 数据库"));
+    if (kind == quesail::DatabaseKind::H2 || kind == quesail::DatabaseKind::H2Legacy)
+        return quesail::trText(QStringLiteral("选择 H2 数据库"));
     if (kind == quesail::DatabaseKind::DuckDb) return quesail::trText(QStringLiteral("选择 DuckDB 数据库"));
     if (kind == quesail::DatabaseKind::Access) return quesail::trText(QStringLiteral("选择 Access 数据库"));
     if (kind == quesail::DatabaseKind::Firebird) return quesail::trText(QStringLiteral("选择 Firebird 数据库"));
     return quesail::trText(QStringLiteral("选择 SQLite 数据库"));
 }
 
-QString fileDialogFilter(quesail::DatabaseKind kind) {
-    if (kind == quesail::DatabaseKind::H2) return quesail::trText(QStringLiteral("H2 (*.mv.db)"));
+QString fileDialogFilter(quesail::DatabaseKind kind, bool createMode = false) {
+    if (kind == quesail::DatabaseKind::H2 || kind == quesail::DatabaseKind::H2Legacy)
+        return quesail::trText(QStringLiteral("H2 (*.mv.db)"));
     if (kind == quesail::DatabaseKind::DuckDb) return quesail::trText(QStringLiteral("DuckDB (*.duckdb *.db);;所有文件 (*)"));
-    if (kind == quesail::DatabaseKind::Access) return quesail::trText(QStringLiteral("Access (*.mdb *.accdb)"));
+    if (kind == quesail::DatabaseKind::Access) {
+        return createMode
+                   ? quesail::trText(QStringLiteral("Access 2007+ (*.accdb);;Access 2000-2003 (*.mdb);;所有文件 (*)"))
+                   : quesail::trText(QStringLiteral("Access (*.mdb *.accdb)"));
+    }
     if (kind == quesail::DatabaseKind::Firebird) return quesail::trText(QStringLiteral("Firebird (*.fdb *.gdb);;所有文件 (*)"));
     return quesail::trText(QStringLiteral("SQLite (*.db *.sqlite *.sqlite3);;所有文件 (*)"));
 }
@@ -160,6 +168,24 @@ LocalDatabaseCreatePanel::LocalDatabaseCreatePanel(QWidget* parent) : QWidget(pa
     fbLay->addStretch();
     bodyLayout->addWidget(firebirdOptionsRow_);
 
+    accessOptionsRow_ = new QWidget(optionsBody_);
+    auto* acLay = new QHBoxLayout(accessOptionsRow_);
+    acLay->setContentsMargins(0, 0, 0, 0);
+    acLay->setSpacing(8);
+    acLay->addWidget(new QLabel(quesail::trText(QStringLiteral("文件格式")), accessOptionsRow_));
+    accessFormatVersion_ = new quesail::ui::Select(accessOptionsRow_);
+    accessFormatVersion_->setObjectName(QStringLiteral("localDbAccessFormatVersion"));
+    accessFormatVersion_->addItem(QStringLiteral("Access 2010+ (.accdb)"), QStringLiteral("V2010"));
+    accessFormatVersion_->addItem(QStringLiteral("Access 2007 (.accdb)"), QStringLiteral("V2007"));
+    accessFormatVersion_->addItem(QStringLiteral("Access 2003 (.mdb)"), QStringLiteral("V2003"));
+    accessFormatVersion_->addItem(QStringLiteral("Access 2000 (.mdb)"), QStringLiteral("V2000"));
+    acLay->addWidget(accessFormatVersion_);
+    acLay->addStretch();
+    bodyLayout->addWidget(accessOptionsRow_);
+    connect(accessFormatVersion_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        updatePathPreview(lastRawPath_);
+    });
+
     duckDbHint_ = new QLabel(
         quesail::trText(QStringLiteral("将创建空白 DuckDB 文件，创建后可直接执行 SQL 或查询本地 CSV / Parquet 文件。")),
         optionsBody_);
@@ -210,6 +236,7 @@ bool LocalDatabaseCreatePanel::updateForDriver(quesail::DatabaseKind kind, bool 
     sqliteOptionsRow_->setVisible(kind == quesail::DatabaseKind::SQLite);
     h2OptionsRow_->setVisible(kind == quesail::DatabaseKind::H2 && h2FileMode);
     firebirdOptionsRow_->setVisible(kind == quesail::DatabaseKind::Firebird && h2FileMode);
+    accessOptionsRow_->setVisible(kind == quesail::DatabaseKind::Access);
     duckDbHint_->setVisible(kind == quesail::DatabaseKind::DuckDb);
     refreshModeVisibility();
     return canCreate;
@@ -235,16 +262,24 @@ QString LocalDatabaseCreatePanel::browseFile(QWidget* parent, quesail::DatabaseK
     const bool createMode = isCreateMode() && quesail::supportsLocalDatabaseCreation(kind, h2FileMode);
     const QString title = fileDialogTitle(kind, createMode);
     const QString dir = quesail::ui::defaultOpenDirectory(parent, currentPath);
-    const QString filter = fileDialogFilter(kind);
+    const QString filter = fileDialogFilter(kind, createMode);
     if (createMode) {
         const QString picked = QFileDialog::getSaveFileName(
             parent, title, dir, filter, nullptr, QFileDialog::DontConfirmOverwrite);
-        return picked.isEmpty() ? QString{} : quesail::normalizeLocalDatabasePath(kind, picked);
+        if (picked.isEmpty())
+            return {};
+        quesail::LocalDatabaseCreateOptions opts;
+        opts.driver = kind;
+        opts.targetPath = picked;
+        if (accessFormatVersion_)
+            opts.accessFormatVersion = accessFormatVersion_->currentData().toString();
+        return quesail::normalizeLocalDatabasePathForOptions(opts);
     }
     return QFileDialog::getOpenFileName(parent, title, dir, filter);
 }
 
 void LocalDatabaseCreatePanel::updatePathPreview(const QString& rawPath) const {
+    const_cast<LocalDatabaseCreatePanel*>(this)->lastRawPath_ = rawPath;
     if (!isCreateMode()) {
         pathPreview_->clear();
         return;
@@ -253,7 +288,12 @@ void LocalDatabaseCreatePanel::updatePathPreview(const QString& rawPath) const {
         pathPreview_->setText(quesail::trText(QStringLiteral("请选择保存位置；点击「创建并保存」时才会写入文件。")));
         return;
     }
-    const QString normalized = quesail::normalizeLocalDatabasePath(kind_, rawPath);
+    quesail::LocalDatabaseCreateOptions opts;
+    opts.driver = kind_;
+    opts.targetPath = rawPath;
+    if (accessFormatVersion_)
+        opts.accessFormatVersion = accessFormatVersion_->currentData().toString();
+    const QString normalized = quesail::normalizeLocalDatabasePathForOptions(opts);
     pathPreview_->setText(normalized.isEmpty()
                               ? quesail::trText(QStringLiteral("请输入有效的文件路径。"))
                               : quesail::trText(QStringLiteral("将创建文件：%1")).arg(normalized));
@@ -267,6 +307,17 @@ quesail::LocalDatabaseCreateOptions LocalDatabaseCreatePanel::buildOptions(
     opts.sqliteJournalMode = static_cast<quesail::SqliteJournalMode>(sqliteJournal_->currentData().toInt());
     opts.sqlitePageSize = sqlitePageSize_->currentData().toInt();
     opts.sqliteForeignKeys = sqliteForeignKeys_->isChecked();
+    if (profile.driver == quesail::DatabaseKind::SQLite) {
+        opts.sqliteEncrypt = profile.sqlite.sqlCipherEnabled;
+        opts.sqlCipherCompatibility = profile.sqlite.sqlCipherCompatibility;
+        opts.sqlCipherKdfIter = profile.sqlite.sqlCipherKdfIter;
+        opts.sqlCipherPageSize = profile.sqlite.sqlCipherPageSize;
+        opts.sqlCipherLibraryPath = profile.sqlite.sqlCipherLibraryPath;
+    } else if (profile.driver == quesail::DatabaseKind::Access) {
+        opts.accessFormatVersion = accessFormatVersion_
+                                       ? accessFormatVersion_->currentData().toString()
+                                       : QStringLiteral("V2010");
+    }
     opts.user = profile.user.isEmpty() ? QStringLiteral("sa") : profile.user;
     opts.password = profile.password;
     opts.jdbcDriverJar = profile.jdbcDriverJar;
@@ -279,9 +330,21 @@ quesail::LocalDatabaseCreateOptions LocalDatabaseCreatePanel::buildOptions(
 }
 
 void LocalDatabaseCreatePanel::applyCreatedProfileDefaults(quesail::ConnectionProfile& profile) const {
-    if (profile.driver == quesail::DatabaseKind::SQLite && sqliteForeignKeys_->isChecked() &&
-        profile.advanced.initialSql.trimmed().isEmpty()) {
-        profile.advanced.initialSql = QStringLiteral("PRAGMA foreign_keys = ON;");
+    if (profile.driver == quesail::DatabaseKind::SQLite) {
+        if (profile.sqlite.sqlCipherEnabled) {
+            profile.sqlite.foreignKeys = sqliteForeignKeys_->isChecked();
+            profile.sqlite.journalMode =
+                (sqliteJournal_->currentData().toInt() == int(quesail::SqliteJournalMode::Wal))
+                    ? QStringLiteral("WAL")
+                    : QStringLiteral("DELETE");
+            profile.credentialSource = quesail::CredentialSource::Prompt;
+            profile.savePassword = false;
+        } else if (sqliteForeignKeys_->isChecked() &&
+                   profile.advanced.initialSql.trimmed().isEmpty()) {
+            profile.advanced.initialSql = QStringLiteral("PRAGMA foreign_keys = ON;");
+        }
+    } else if (profile.driver == quesail::DatabaseKind::Access) {
+        profile.readOnly = false;
     } else if (profile.driver == quesail::DatabaseKind::H2 && profile.h2File) {
         const QString mode = h2CompatMode_->currentData().toString();
         if (!mode.isEmpty() && !profile.advanced.extraOptions.contains(QStringLiteral("MODE="), Qt::CaseInsensitive)) {
@@ -317,6 +380,8 @@ void LocalDatabaseCreatePanel::syncHostControls(quesail::ui::PushButton* browseB
                     ? quesail::trText(QStringLiteral("选择新 .mv.db 文件保存位置"))
                     : kind == quesail::DatabaseKind::Firebird && h2FileMode
                     ? quesail::trText(QStringLiteral("选择新 Firebird .fdb 文件保存位置"))
+                    : kind == quesail::DatabaseKind::Access
+                    ? quesail::trText(QStringLiteral("选择新 Access (.accdb / .mdb) 文件保存位置"))
                     : kind == quesail::DatabaseKind::DuckDb
                     ? quesail::trText(QStringLiteral("选择新 DuckDB 文件保存位置"))
                     : quesail::trText(QStringLiteral("选择新 SQLite 数据库文件保存位置")));

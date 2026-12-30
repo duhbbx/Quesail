@@ -6,10 +6,12 @@
 #include "firebird_embedded_installer.hpp"
 #include "local_database_create_panel.hpp"
 #include "message_dialog.hpp"
+#include "sqlcipher_installer.hpp"
 #include "theme_style.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/firebird_embedded.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/sqlite_ops.hpp"
 #include "quesail/ui_theme.hpp"
 
 #include <QDir>
@@ -33,24 +35,38 @@ namespace {
 
 struct EngineMeta {
     quesail::DatabaseKind kind;
+    bool sqlCipher;
+    const char* idKey;
     const char* title;
     const char* desc;
 };
 
 const QVector<EngineMeta>& localEngines() {
     static const QVector<EngineMeta> engines = {
-        {quesail::DatabaseKind::SQLite, "SQLite", "单文件轻量关系库"},
-        {quesail::DatabaseKind::DuckDb, "DuckDB", "本地 CSV / Parquet 分析"},
-        {quesail::DatabaseKind::H2, "H2", "Java 生态单文件库"},
-        {quesail::DatabaseKind::HsqlDb, "HSQLDB", "Java 嵌入式目录库"},
-        {quesail::DatabaseKind::Derby, "Apache Derby", "纯 Java 嵌入式库"},
-        {quesail::DatabaseKind::Firebird, "Firebird", "嵌入式单文件关系库 (.fdb)"},
+        {quesail::DatabaseKind::SQLite, false, "sqlite", "SQLite", "单文件轻量关系库"},
+        {quesail::DatabaseKind::SQLite, true, "sqlcipher", "SQLCipher", "AES-256 加密 SQLite"},
+        {quesail::DatabaseKind::DuckDb, false, "duckdb", "DuckDB", "本地 CSV / Parquet 分析"},
+        {quesail::DatabaseKind::H2, false, "h2", "H2", "Java 生态单文件库"},
+        {quesail::DatabaseKind::H2Legacy, false, "h2_legacy", "H2 2.1 Legacy", "兼容 H2 1.4/2.1 单文件库"},
+        {quesail::DatabaseKind::HsqlDb, false, "hsqldb", "HSQLDB", "Java 嵌入式目录库"},
+        {quesail::DatabaseKind::Derby, false, "derby", "Apache Derby", "纯 Java 嵌入式库"},
+        {quesail::DatabaseKind::Firebird, false, "firebird", "Firebird", "嵌入式单文件关系库 (.fdb)"},
+        {quesail::DatabaseKind::Access, false, "access", "Microsoft Access", "本地 .accdb / .mdb 库"},
     };
     return engines;
 }
 
-bool engineReady(quesail::DatabaseKind kind, const QString& customJar,
-                 const QString& firebirdRoot, QString* hint = nullptr) {
+bool engineReady(quesail::DatabaseKind kind, bool sqlCipher, const QString& customJar,
+                 const QString& firebirdRoot, const QString& sqlCipherLib, QString* hint = nullptr) {
+    if (kind == quesail::DatabaseKind::SQLite && sqlCipher) {
+        const QString lib = quesail::sqliteCipherProbeLibrary(sqlCipherLib);
+        if (hint) {
+            *hint = lib.isEmpty()
+                        ? quesail::trText(QStringLiteral("未检测到 SQLCipher 动态库（libsqlcipher）。可点击「一键下载 SQLCipher 驱动」自动安装，或在下方指定本地路径。"))
+                        : quesail::trText(QStringLiteral("已检测到 SQLCipher 动态库：%1")).arg(lib);
+        }
+        return !lib.isEmpty();
+    }
     if (kind == quesail::DatabaseKind::SQLite) {
         if (hint) *hint = quesail::trText(QStringLiteral("内置原生引擎，无需额外驱动。"));
         return true;
@@ -78,8 +94,16 @@ bool engineReady(quesail::DatabaseKind kind, const QString& customJar,
     const QString jar = quesail::jdbcJarPath(kind, customJar);
     const bool ok = !jar.isEmpty() && QFileInfo(jar).isFile();
     if (hint) {
-        *hint = ok ? quesail::trText(QStringLiteral("JDBC 驱动已就绪。"))
-                   : quesail::trText(QStringLiteral("尚未安装对应 JDBC 驱动。"));
+        if (kind == quesail::DatabaseKind::Access) {
+            *hint = ok ? quesail::trText(QStringLiteral("UCanAccess JDBC 驱动已就绪。"))
+                       : quesail::trText(QStringLiteral("尚未安装 Microsoft Access (UCanAccess) JDBC 驱动。"));
+        } else if (kind == quesail::DatabaseKind::H2Legacy) {
+            *hint = ok ? quesail::trText(QStringLiteral("H2 2.1 Legacy JDBC 驱动已就绪。"))
+                       : quesail::trText(QStringLiteral("尚未安装 H2 2.1 Legacy JDBC 驱动。"));
+        } else {
+            *hint = ok ? quesail::trText(QStringLiteral("JDBC 驱动已就绪。"))
+                       : quesail::trText(QStringLiteral("尚未安装对应 JDBC 驱动。"));
+        }
     }
     return ok;
 #else
@@ -96,8 +120,8 @@ QString defaultLocalDir() {
 class LocalEngineCardButton final : public quesail::ui::PushButton {
 public:
     LocalEngineCardButton(const QIcon& icon, const QString& title, const QString& desc,
-                          QWidget* parent = nullptr)
-        : quesail::ui::PushButton(QString{}, parent), icon_(icon), title_(title), desc_(desc) {
+                          bool lockBadge = false, QWidget* parent = nullptr)
+        : quesail::ui::PushButton(QString{}, parent), icon_(icon), title_(title), desc_(desc), lockBadge_(lockBadge) {
         setCheckable(true);
         setAutoDefault(false);
         setCursor(Qt::PointingHandCursor);
@@ -163,6 +187,19 @@ protected:
                          int(badgeRect.center().y() - iconSz / 2.0),
                          iconSz, iconSz, pm);
         }
+        if (lockBadge_) {
+            const QColor lockBg(enabled ? c.accent : c.textDisabled);
+            const QRectF pill(badgeRect.right() - 10.5, badgeRect.bottom() - 10.5, 11.5, 11.5);
+            p.setBrush(QColor(c.bgSurface));
+            p.setPen(Qt::NoPen);
+            p.drawEllipse(pill.adjusted(-1.0, -1.0, 1.0, 1.0));
+            p.setPen(QPen(lockBg, 1.2));
+            p.setBrush(Qt::NoBrush);
+            p.drawArc(QRectF(pill.left() + 3.0, pill.top() + 1.5, 5.5, 5.0), 0, 180 * 16);
+            p.setBrush(lockBg);
+            p.setPen(Qt::NoPen);
+            p.drawRoundedRect(QRectF(pill.left() + 1.8, pill.top() + 4.4, 7.9, 5.8), 1.4, 1.4);
+        }
 
         // Right two-line text stack.
         const QFont tf = titleFont();
@@ -208,6 +245,7 @@ private:
     QIcon icon_;
     QString title_;
     QString desc_;
+    bool lockBadge_ = false;
 };
 
 } // namespace
@@ -218,16 +256,16 @@ NewLocalDatabaseDialog::NewLocalDatabaseDialog(const QVector<quesail::Connection
     : quesail::ui::Dialog(parent) {
     setObjectName(QStringLiteral("newLocalDatabaseDialog"));
     setWindowTitle(quesail::trText(QStringLiteral("新建本地数据库")));
-    resize(720, 680);
-    setMinimumSize(640, 640);
+    resize(740, 740);
+    setMinimumSize(660, 680);
     buildUi(groups, defaultGroupId);
     applyTheme();
-    selectEngine(quesail::DatabaseKind::SQLite);
+    selectEngine(quesail::DatabaseKind::SQLite, false);
     if (layout()) {
         layout()->activate();
         const QSize minHint = layout()->minimumSize();
-        setMinimumSize(qMax(660, minHint.width()), qMax(680, minHint.height()));
-        resize(qMax(720, minimumWidth()), qMax(720, minimumHeight()));
+        setMinimumSize(qMax(680, minHint.width()), qMax(700, minHint.height()));
+        resize(qMax(740, minimumWidth()), qMax(780, minimumHeight()));
     }
 }
 
@@ -287,8 +325,8 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     engineCard->setObjectName(QStringLiteral("localDbCard"));
     engineCard->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     auto* engineLay = new QVBoxLayout(engineCard);
-    engineLay->setContentsMargins(14, 12, 14, 12);
-    engineLay->setSpacing(10);
+    engineLay->setContentsMargins(14, 10, 14, 10);
+    engineLay->setSpacing(8);
     auto* eTitle = new QLabel(quesail::trText(QStringLiteral("选择数据库引擎")), engineCard);
     eTitle->setObjectName(QStringLiteral("localDbSectionTitle"));
     engineLay->addWidget(eTitle);
@@ -296,7 +334,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     auto* cardsHost = new QWidget(engineCard);
     auto* cardsCol = new QVBoxLayout(cardsHost);
     cardsCol->setContentsMargins(0, 0, 0, 0);
-    cardsCol->setSpacing(10);
+    cardsCol->setSpacing(8);
     const auto& engines = localEngines();
     constexpr int kCols = 3;
     const int rowCount = (engines.size() + kCols - 1) / kCols;
@@ -315,12 +353,17 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
                     quesail::ui::connectionListIcon(meta.kind),
                     QString::fromUtf8(meta.title),
                     quesail::trText(QString::fromUtf8(meta.desc)),
+                    meta.sqlCipher,
                     rowWidget);
-                btn->setObjectName(QStringLiteral("localEngine_%1").arg(quesail::databaseKindKey(meta.kind)));
+                btn->setObjectName(QStringLiteral("localEngine_%1").arg(QString::fromLatin1(meta.idKey)));
                 btn->setProperty("localEngineCard", true);
                 btn->setProperty("engineKind", int(meta.kind));
+                btn->setProperty("engineSqlCipher", meta.sqlCipher);
                 rowHeight = qMax(rowHeight, btn->minimumHeight());
-                connect(btn, &QPushButton::clicked, this, [this, kind = meta.kind] { selectEngine(kind); });
+                connect(btn, &QPushButton::clicked, this,
+                        [this, kind = meta.kind, sqlCipher = meta.sqlCipher] {
+                            selectEngine(kind, sqlCipher);
+                        });
                 engineButtons_.append(btn);
                 rowLay->addWidget(btn, 1);
             } else {
@@ -332,7 +375,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
         rowWidget->setFixedHeight(rowHeight);
         totalCardsH += rowHeight;
         if (r > 0)
-            totalCardsH += 10;
+            totalCardsH += 8;
         cardsCol->addWidget(rowWidget);
     }
     cardsHost->setFixedHeight(totalCardsH);
@@ -340,7 +383,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
 
     auto* driverRowHost = new QWidget(engineCard);
     driverRowHost->setObjectName(QStringLiteral("localDbDriverRow"));
-    driverRowHost->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    driverRowHost->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Minimum);
     auto* driverRow = new QHBoxLayout(driverRowHost);
     driverRow->setContentsMargins(0, 0, 0, 0);
     driverRow->setSpacing(10);
@@ -364,11 +407,26 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
         if (firebirdInstaller_)
             firebirdInstaller_->cancel();
     });
+    downloadSqlCipherBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("一键下载 SQLCipher 驱动")), driverRowHost);
+    downloadSqlCipherBtn_->setObjectName(QStringLiteral("localDbDownloadSqlCipherBtn"));
+    downloadSqlCipherBtn_->setProperty("primary", true);
+    connect(downloadSqlCipherBtn_, &QPushButton::clicked, this, [this] {
+        startSqlCipherDownload();
+    });
+    cancelSqlCipherDownloadBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("取消下载")), driverRowHost);
+    cancelSqlCipherDownloadBtn_->setObjectName(QStringLiteral("localDbCancelSqlCipherDownloadBtn"));
+    connect(cancelSqlCipherDownloadBtn_, &QPushButton::clicked, this, [this] {
+        if (sqlCipherInstaller_)
+            sqlCipherInstaller_->cancel();
+    });
     driverRow->addWidget(driverStatusLabel_, 1, Qt::AlignVCenter);
     driverRow->addWidget(openDriversBtn_, 0, Qt::AlignVCenter);
     driverRow->addWidget(downloadFirebirdBtn_, 0, Qt::AlignVCenter);
     driverRow->addWidget(cancelFirebirdDownloadBtn_, 0, Qt::AlignVCenter);
-    driverRowHost->setMinimumHeight(qMax(28, qMax(openDriversBtn_->sizeHint().height(), downloadFirebirdBtn_->sizeHint().height())));
+    driverRow->addWidget(downloadSqlCipherBtn_, 0, Qt::AlignVCenter);
+    driverRow->addWidget(cancelSqlCipherDownloadBtn_, 0, Qt::AlignVCenter);
+    driverRowHost->setMinimumHeight(qMax(28, qMax(qMax(openDriversBtn_->sizeHint().height(), downloadFirebirdBtn_->sizeHint().height()),
+                                                  downloadSqlCipherBtn_->sizeHint().height())));
     engineLay->addWidget(driverRowHost);
     firebirdDownloadProgress_ = new QProgressBar(engineCard);
     firebirdDownloadProgress_->setObjectName(QStringLiteral("localDbFirebirdDownloadProgress"));
@@ -379,6 +437,8 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     openDriversBtn_->hide();
     downloadFirebirdBtn_->hide();
     cancelFirebirdDownloadBtn_->hide();
+    downloadSqlCipherBtn_->hide();
+    cancelSqlCipherDownloadBtn_->hide();
     firebirdDownloadProgress_->hide();
     engineCard->setObjectName(QStringLiteral("localDbEngineCard"));
     engineCard->setProperty("localDbCardRole", true);
@@ -483,7 +543,88 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     sqLay->addStretch(1);
     optionsStack_->addWidget(sqPage);
 
-    // Page 1: DuckDB + initial file import
+    // Page 1: SQLCipher (encrypted SQLite)
+    auto* scPage = new QWidget(optionsStack_);
+    auto* scGrid = new QGridLayout(scPage);
+    scGrid->setContentsMargins(0, 0, 0, 0);
+    scGrid->setHorizontalSpacing(10);
+    scGrid->setVerticalSpacing(6);
+    scGrid->setColumnMinimumWidth(0, 88);
+    scGrid->setColumnStretch(1, 1);
+    sqlCipherPassword_ = new quesail::ui::TextInput(scPage);
+    sqlCipherPassword_->setObjectName(QStringLiteral("localDbSqlCipherPassword"));
+    sqlCipherPassword_->setEchoMode(QLineEdit::Password);
+    sqlCipherPassword_->setPlaceholderText(quesail::trText(QStringLiteral("必填，不保存到日志或明文配置")));
+    sqlCipherConfirmPassword_ = new quesail::ui::TextInput(scPage);
+    sqlCipherConfirmPassword_->setObjectName(QStringLiteral("localDbSqlCipherConfirmPassword"));
+    sqlCipherConfirmPassword_->setEchoMode(QLineEdit::Password);
+    sqlCipherConfirmPassword_->setPlaceholderText(quesail::trText(QStringLiteral("再次输入加密密钥以确认")));
+    auto* scPwdRow = new QHBoxLayout;
+    scPwdRow->setContentsMargins(0, 0, 0, 0);
+    scPwdRow->setSpacing(8);
+    scPwdRow->addWidget(sqlCipherPassword_, 1);
+    scPwdRow->addWidget(new QLabel(quesail::trText(QStringLiteral("确认密钥")), scPage));
+    scPwdRow->addWidget(sqlCipherConfirmPassword_, 1);
+    sqlCipherCompat_ = new quesail::ui::Select(scPage);
+    sqlCipherCompat_->setObjectName(QStringLiteral("localDbSqlCipherCompat"));
+    sqlCipherCompat_->addItem(QStringLiteral("SQLCipher 4"), 4);
+    sqlCipherCompat_->addItem(QStringLiteral("SQLCipher 3"), 3);
+    sqlCipherJournal_ = new quesail::ui::Select(scPage);
+    sqlCipherJournal_->setObjectName(QStringLiteral("localDbSqlCipherJournal"));
+    sqlCipherJournal_->addItem(QStringLiteral("DELETE"), int(quesail::SqliteJournalMode::Delete));
+    sqlCipherJournal_->addItem(QStringLiteral("WAL"), int(quesail::SqliteJournalMode::Wal));
+    sqlCipherPageSize_ = new quesail::ui::Select(scPage);
+    sqlCipherPageSize_->setObjectName(QStringLiteral("localDbSqlCipherPageSize"));
+    sqlCipherPageSize_->addItem(quesail::trText(QStringLiteral("默认")), 0);
+    for (int sz : {4096, 1024, 2048, 8192, 16384, 32768, 65536})
+        sqlCipherPageSize_->addItem(QString::number(sz), sz);
+    auto* scRow1 = new QHBoxLayout;
+    scRow1->setContentsMargins(0, 0, 0, 0);
+    scRow1->setSpacing(8);
+    scRow1->addWidget(sqlCipherCompat_);
+    scRow1->addSpacing(8);
+    scRow1->addWidget(new QLabel(quesail::trText(QStringLiteral("日志模式")), scPage));
+    scRow1->addWidget(sqlCipherJournal_);
+    scRow1->addSpacing(8);
+    scRow1->addWidget(new QLabel(quesail::trText(QStringLiteral("加密页大小")), scPage));
+    scRow1->addWidget(sqlCipherPageSize_);
+    scRow1->addStretch();
+    sqlCipherKdfIter_ = new quesail::ui::NumberInput(scPage);
+    sqlCipherKdfIter_->setObjectName(QStringLiteral("localDbSqlCipherKdfIter"));
+    sqlCipherKdfIter_->setRange(0, 2000000);
+    sqlCipherKdfIter_->setSpecialValueText(quesail::trText(QStringLiteral("默认")));
+    sqlCipherForeignKeys_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("连接时默认启用外键约束")), scPage);
+    sqlCipherForeignKeys_->setChecked(true);
+    auto* scRow2 = new QHBoxLayout;
+    scRow2->setContentsMargins(0, 0, 0, 0);
+    scRow2->setSpacing(8);
+    scRow2->addWidget(sqlCipherKdfIter_);
+    scRow2->addSpacing(12);
+    scRow2->addWidget(sqlCipherForeignKeys_);
+    scRow2->addStretch();
+    sqlCipherLibPath_ = new quesail::ui::TextInput(scPage);
+    sqlCipherLibPath_->setObjectName(QStringLiteral("localDbSqlCipherLibPath"));
+    sqlCipherLibPath_->setPlaceholderText(quesail::trText(QStringLiteral("留空自动探测 libsqlcipher")));
+    sqlCipherLibBrowseBtn_ = new quesail::ui::PushButton(quesail::trText(QStringLiteral("选择文件")), scPage);
+    sqlCipherLibBrowseBtn_->setObjectName(QStringLiteral("localDbSqlCipherLibBrowseBtn"));
+    sqlCipherLibBrowseBtn_->setIcon(quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false));
+    auto* scLibRow = new QHBoxLayout;
+    scLibRow->setContentsMargins(0, 0, 0, 0);
+    scLibRow->setSpacing(6);
+    scLibRow->addWidget(sqlCipherLibPath_, 1);
+    scLibRow->addWidget(sqlCipherLibBrowseBtn_);
+    scGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("加密密钥")), scPage), 0, 0);
+    scGrid->addLayout(scPwdRow, 0, 1);
+    scGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("兼容版本")), scPage), 1, 0);
+    scGrid->addLayout(scRow1, 1, 1);
+    scGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("KDF 迭代")), scPage), 2, 0);
+    scGrid->addLayout(scRow2, 2, 1);
+    scGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("动态库路径")), scPage), 3, 0);
+    scGrid->addLayout(scLibRow, 3, 1);
+    scGrid->setRowStretch(4, 1);
+    optionsStack_->addWidget(scPage);
+
+    // Page 2: DuckDB + initial file import
     auto* dkPage = new QWidget(optionsStack_);
     auto* dkLay = new QVBoxLayout(dkPage);
     dkLay->setContentsMargins(0, 0, 0, 0);
@@ -511,7 +652,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     dkLay->addStretch(1);
     optionsStack_->addWidget(dkPage);
 
-    // Page 2: H2
+    // Page 3: H2
     auto* h2Page = new QWidget(optionsStack_);
     auto* h2Grid = new QGridLayout(h2Page);
     h2Grid->setContentsMargins(0, 0, 0, 0);
@@ -537,7 +678,39 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     h2Grid->setRowStretch(3, 1);
     optionsStack_->addWidget(h2Page);
 
-    // Page 3: HSQLDB
+    // Page 4: H2 2.1 Legacy
+    auto* h2LegPage = new QWidget(optionsStack_);
+    auto* h2LegGrid = new QGridLayout(h2LegPage);
+    h2LegGrid->setContentsMargins(0, 0, 0, 0);
+    h2LegGrid->setHorizontalSpacing(10);
+    h2LegGrid->setVerticalSpacing(6);
+    h2LegGrid->setColumnMinimumWidth(0, 88);
+    h2LegGrid->setColumnStretch(1, 1);
+    h2LegacyCompatMode_ = new quesail::ui::Select(h2LegPage);
+    h2LegacyCompatMode_->setObjectName(QStringLiteral("localDbH2LegacyCompatMode"));
+    h2LegacyCompatMode_->addItem(quesail::trText(QStringLiteral("H2 1.x Legacy")), QStringLiteral("LEGACY"));
+    h2LegacyCompatMode_->addItem(quesail::trText(QStringLiteral("默认")), QString{});
+    h2LegacyCompatMode_->addItem(QStringLiteral("MySQL"), QStringLiteral("MySQL"));
+    h2LegacyCompatMode_->addItem(QStringLiteral("PostgreSQL"), QStringLiteral("PostgreSQL"));
+    h2LegacyCompatMode_->addItem(QStringLiteral("Oracle"), QStringLiteral("Oracle"));
+    h2LegacyUser_ = new quesail::ui::TextInput(QStringLiteral("sa"), h2LegPage);
+    h2LegacyPassword_ = new quesail::ui::TextInput(h2LegPage);
+    h2LegacyPassword_->setEchoMode(QLineEdit::Password);
+    h2LegacyPassword_->setPlaceholderText(quesail::trText(QStringLiteral("可选，不保存到日志或明文配置")));
+    auto* h2LegNote = new QLabel(quesail::trText(QStringLiteral("使用 H2 2.1 Legacy JDBC 驱动（h2-2.1.214.jar）创建兼容老版格式的 .mv.db 单文件库。")), h2LegPage);
+    h2LegNote->setObjectName(QStringLiteral("localDbMuted"));
+    h2LegNote->setWordWrap(true);
+    h2LegGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("兼容模式")), h2LegPage), 0, 0);
+    h2LegGrid->addWidget(h2LegacyCompatMode_, 0, 1);
+    h2LegGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("用户名")), h2LegPage), 1, 0);
+    h2LegGrid->addWidget(h2LegacyUser_, 1, 1);
+    h2LegGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("密码")), h2LegPage), 2, 0);
+    h2LegGrid->addWidget(h2LegacyPassword_, 2, 1);
+    h2LegGrid->addWidget(h2LegNote, 3, 0, 1, 2);
+    h2LegGrid->setRowStretch(4, 1);
+    optionsStack_->addWidget(h2LegPage);
+
+    // Page 5: HSQLDB
     auto* hsqlPage = new QWidget(optionsStack_);
     auto* hsqlGrid = new QGridLayout(hsqlPage);
     hsqlGrid->setContentsMargins(0, 0, 0, 0);
@@ -560,7 +733,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     hsqlGrid->setRowStretch(3, 1);
     optionsStack_->addWidget(hsqlPage);
 
-    // Page 4: Derby
+    // Page 6: Derby
     auto* derbyPage = new QWidget(optionsStack_);
     auto* derbyGrid = new QGridLayout(derbyPage);
     derbyGrid->setContentsMargins(0, 0, 0, 0);
@@ -584,7 +757,7 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     derbyGrid->setRowStretch(3, 1);
     optionsStack_->addWidget(derbyPage);
 
-    // Page 5: Firebird Embedded
+    // Page 7: Firebird Embedded
     auto* fbPage = new QWidget(optionsStack_);
     auto* fbGrid = new QGridLayout(fbPage);
     fbGrid->setContentsMargins(0, 0, 0, 0);
@@ -631,6 +804,31 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
     fbGrid->addWidget(fbNote, 2, 0, 1, 2);
     fbGrid->setRowStretch(3, 1);
     optionsStack_->addWidget(fbPage);
+
+    // Page 8: Microsoft Access
+    auto* accessPage = new QWidget(optionsStack_);
+    auto* accessGrid = new QGridLayout(accessPage);
+    accessGrid->setContentsMargins(0, 0, 0, 0);
+    accessGrid->setHorizontalSpacing(10);
+    accessGrid->setVerticalSpacing(6);
+    accessGrid->setColumnMinimumWidth(0, 88);
+    accessGrid->setColumnStretch(1, 1);
+    accessFormat_ = new quesail::ui::Select(accessPage);
+    accessFormat_->setObjectName(QStringLiteral("localDbAccessFormat"));
+    accessFormat_->addItem(QStringLiteral("Access 2010+ (.accdb)"), QStringLiteral("V2010"));
+    accessFormat_->addItem(QStringLiteral("Access 2007 (.accdb)"), QStringLiteral("V2007"));
+    accessFormat_->addItem(QStringLiteral("Access 2003 (.mdb)"), QStringLiteral("V2003"));
+    accessFormat_->addItem(QStringLiteral("Access 2000 (.mdb)"), QStringLiteral("V2000"));
+    auto* accessNote = new QLabel(
+        quesail::trText(QStringLiteral("通过 UCanAccess JDBC 跨平台创建标准空 Access 文件（无需安装 Microsoft Office）。")),
+        accessPage);
+    accessNote->setObjectName(QStringLiteral("localDbMuted"));
+    accessNote->setWordWrap(true);
+    accessGrid->addWidget(new QLabel(quesail::trText(QStringLiteral("文件格式")), accessPage), 0, 0);
+    accessGrid->addWidget(accessFormat_, 0, 1);
+    accessGrid->addWidget(accessNote, 1, 0, 1, 2);
+    accessGrid->setRowStretch(2, 1);
+    optionsStack_->addWidget(accessPage);
 
     optLay->addWidget(optionsStack_);
     root->addWidget(optCard, 1);
@@ -690,27 +888,54 @@ void NewLocalDatabaseDialog::buildUi(const QVector<quesail::ConnectionGroup>& gr
         if (selectedDriver_ == quesail::DatabaseKind::Firebird)
             refreshDriverStatus();
     });
+    connect(sqlCipherLibBrowseBtn_, &QPushButton::clicked, this, [this] {
+        const QString path = QFileDialog::getOpenFileName(
+            this, quesail::trText(QStringLiteral("选择 SQLCipher 动态库")),
+            sqlCipherLibPath_->text().trimmed(),
+            QStringLiteral("Dynamic Library (*.dylib *.so* *.dll);;*"));
+        if (!path.isEmpty())
+            sqlCipherLibPath_->setText(path);
+    });
+    connect(sqlCipherLibPath_, &QLineEdit::textChanged, this, [this] {
+        if (selectedDriver_ == quesail::DatabaseKind::SQLite && selectedSqlCipher_)
+            refreshDriverStatus();
+    });
+    connect(accessFormat_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        if (selectedDriver_ == quesail::DatabaseKind::Access)
+            updatePathPreview();
+    });
     connect(preflightBtn_, &QPushButton::clicked, this, [this] {
-        const auto check = quesail::preflightLocalDatabaseCreate(buildOptions());
         const auto& c = quesail::activeThemeSpec().colors;
+        if (selectedDriver_ == quesail::DatabaseKind::SQLite && selectedSqlCipher_ &&
+            sqlCipherPassword_->text() != sqlCipherConfirmPassword_->text()) {
+            setFeedback(quesail::trText(QStringLiteral("两次输入的加密密钥不一致。")), c.danger);
+            return;
+        }
+        const auto check = quesail::preflightLocalDatabaseCreate(buildOptions());
         setFeedback(check.message, check.ok ? c.success : c.danger);
     });
     connect(cancelBtn_, &QPushButton::clicked, this, &NewLocalDatabaseDialog::reject);
     connect(createBtn_, &QPushButton::clicked, this, &NewLocalDatabaseDialog::handleCreateClicked);
 }
 
-void NewLocalDatabaseDialog::selectEngine(quesail::DatabaseKind kind) {
+void NewLocalDatabaseDialog::selectEngine(quesail::DatabaseKind kind, bool sqlCipher) {
     selectedDriver_ = kind;
+    selectedSqlCipher_ = (kind == quesail::DatabaseKind::SQLite && sqlCipher);
     for (auto* btn : std::as_const(engineButtons_)) {
-        if (btn)
-            btn->setChecked(btn->property("engineKind").toInt() == int(kind));
+        if (btn) {
+            btn->setChecked(btn->property("engineKind").toInt() == int(kind) &&
+                            btn->property("engineSqlCipher").toBool() == selectedSqlCipher_);
+        }
     }
-    const int pageIdx = kind == quesail::DatabaseKind::SQLite ? 0
-                      : kind == quesail::DatabaseKind::DuckDb ? 1
-                      : kind == quesail::DatabaseKind::H2 ? 2
-                      : kind == quesail::DatabaseKind::HsqlDb ? 3
-                      : kind == quesail::DatabaseKind::Derby ? 4
-                      : 5;
+    const int pageIdx = (kind == quesail::DatabaseKind::SQLite && !selectedSqlCipher_) ? 0
+                      : (kind == quesail::DatabaseKind::SQLite && selectedSqlCipher_) ? 1
+                      : kind == quesail::DatabaseKind::DuckDb ? 2
+                      : kind == quesail::DatabaseKind::H2 ? 3
+                      : kind == quesail::DatabaseKind::H2Legacy ? 4
+                      : kind == quesail::DatabaseKind::HsqlDb ? 5
+                      : kind == quesail::DatabaseKind::Derby ? 6
+                      : kind == quesail::DatabaseKind::Firebird ? 7
+                      : 8;
     optionsStack_->setCurrentIndex(pageIdx);
     refreshDriverStatus();
     updatePathPreview();
@@ -720,23 +945,52 @@ void NewLocalDatabaseDialog::selectEngine(quesail::DatabaseKind kind) {
 void NewLocalDatabaseDialog::refreshDriverStatus() {
     QString hint;
     const QString fbRoot = firebirdRuntimeDir_ ? firebirdRuntimeDir_->text().trimmed() : QString{};
-    const bool ready = engineReady(selectedDriver_, customJdbcJar_, fbRoot, &hint);
+    const QString cipherLib = sqlCipherLibPath_ ? sqlCipherLibPath_->text().trimmed() : QString{};
+    const bool ready = engineReady(selectedDriver_, selectedSqlCipher_, customJdbcJar_, fbRoot, cipherLib, &hint);
     const bool fbDownloading = firebirdInstaller_ && firebirdInstaller_->isRunning();
+    const bool scDownloading = sqlCipherInstaller_ && sqlCipherInstaller_->isRunning();
+    auto refreshGeometry = [this] {
+        if (auto* driverRowHost = findChild<QWidget*>(QStringLiteral("localDbDriverRow")))
+            driverRowHost->updateGeometry();
+        if (auto* engineCard = findChild<QWidget*>(QStringLiteral("localDbEngineCard")))
+            engineCard->updateGeometry();
+        if (auto* lay = layout())
+            lay->activate();
+    };
     if (selectedDriver_ == quesail::DatabaseKind::Firebird) {
         openDriversBtn_->hide();
+        downloadSqlCipherBtn_->hide();
+        cancelSqlCipherDownloadBtn_->hide();
         if (!fbDownloading)
             driverStatusLabel_->setText(hint);
         const bool canAutoDownload = !quesail::driverDownload(quesail::DriverPackage::FirebirdEmbedded).asset.isEmpty();
         downloadFirebirdBtn_->setVisible(!fbDownloading && !ready && canAutoDownload);
         cancelFirebirdDownloadBtn_->setVisible(fbDownloading);
         firebirdDownloadProgress_->setVisible(fbDownloading);
+        refreshGeometry();
+        return;
+    }
+    if (selectedDriver_ == quesail::DatabaseKind::SQLite && selectedSqlCipher_) {
+        openDriversBtn_->hide();
+        downloadFirebirdBtn_->hide();
+        cancelFirebirdDownloadBtn_->hide();
+        if (!scDownloading)
+            driverStatusLabel_->setText(hint);
+        const bool canAutoDownload = !quesail::driverDownload(quesail::DriverPackage::SqlCipher).asset.isEmpty();
+        downloadSqlCipherBtn_->setVisible(!scDownloading && !ready && canAutoDownload);
+        cancelSqlCipherDownloadBtn_->setVisible(scDownloading);
+        firebirdDownloadProgress_->setVisible(scDownloading);
+        refreshGeometry();
         return;
     }
     driverStatusLabel_->setText(hint);
     downloadFirebirdBtn_->hide();
     cancelFirebirdDownloadBtn_->hide();
+    downloadSqlCipherBtn_->hide();
+    cancelSqlCipherDownloadBtn_->hide();
     firebirdDownloadProgress_->hide();
     openDriversBtn_->setVisible(!ready);
+    refreshGeometry();
 }
 
 void NewLocalDatabaseDialog::startFirebirdEmbeddedDownload() {
@@ -774,6 +1028,41 @@ void NewLocalDatabaseDialog::startFirebirdEmbeddedDownload() {
     firebirdInstaller_->start();
 }
 
+void NewLocalDatabaseDialog::startSqlCipherDownload() {
+    if (busy_ || (sqlCipherInstaller_ && sqlCipherInstaller_->isRunning()))
+        return;
+    if (!sqlCipherInstaller_) {
+        sqlCipherInstaller_ = new quesail::ui::SqlCipherInstaller(this);
+        connect(sqlCipherInstaller_, &quesail::ui::SqlCipherInstaller::progressChanged, this,
+                [this](int percent, const QString& statusText) {
+                    driverStatusLabel_->setText(statusText);
+                    if (percent < 0) {
+                        firebirdDownloadProgress_->setRange(0, 0);
+                    } else {
+                        firebirdDownloadProgress_->setRange(0, 100);
+                        firebirdDownloadProgress_->setValue(percent);
+                    }
+                });
+        connect(sqlCipherInstaller_, &quesail::ui::SqlCipherInstaller::finished, this,
+                [this](bool ok, const QString& libPath, const QString& message) {
+                    setBusy(false);
+                    const auto& c = quesail::activeThemeSpec().colors;
+                    if (ok && !libPath.isEmpty() && sqlCipherLibPath_)
+                        sqlCipherLibPath_->clear();
+                    refreshDriverStatus();
+                    setFeedback(message, ok ? c.success : c.danger);
+                });
+    }
+    setFeedback({});
+    setBusy(true);
+    firebirdDownloadProgress_->setRange(0, 100);
+    firebirdDownloadProgress_->setValue(0);
+    downloadSqlCipherBtn_->hide();
+    cancelSqlCipherDownloadBtn_->show();
+    firebirdDownloadProgress_->show();
+    sqlCipherInstaller_->start();
+}
+
 void NewLocalDatabaseDialog::resumeAfterDriverManagement(const QString& jar) {
     if (!jar.trimmed().isEmpty())
         customJdbcJar_ = jar.trimmed();
@@ -788,7 +1077,7 @@ void NewLocalDatabaseDialog::updatePathPreview() {
         return;
     }
     const QString raw = QDir(dir).filePath(name);
-    const QString norm = quesail::normalizeLocalDatabasePath(selectedDriver_, raw);
+    const QString norm = quesail::normalizeLocalDatabasePathForOptions(buildOptions());
     pathPreview_->setText(norm);
 }
 
@@ -798,17 +1087,33 @@ quesail::LocalDatabaseCreateOptions NewLocalDatabaseDialog::buildOptions() const
     const QString name = dbNameInput_->text().trimmed();
     const QString dir = dirInput_->text().trimmed();
     opts.targetPath = (name.isEmpty() || dir.isEmpty()) ? QString{} : QDir(dir).filePath(name);
-    opts.sqliteJournalMode = static_cast<quesail::SqliteJournalMode>(sqliteJournal_->currentData().toInt());
-    opts.sqlitePageSize = sqlitePageSize_->currentData().toInt();
-    opts.sqliteForeignKeys = sqliteForeignKeys_->isChecked();
     opts.jdbcDriverJar = customJdbcJar_;
-    if (selectedDriver_ == quesail::DatabaseKind::DuckDb) {
+    if (selectedDriver_ == quesail::DatabaseKind::SQLite) {
+        if (selectedSqlCipher_) {
+            opts.sqliteEncrypt = true;
+            opts.sqliteJournalMode = static_cast<quesail::SqliteJournalMode>(sqlCipherJournal_->currentData().toInt());
+            opts.sqliteForeignKeys = sqlCipherForeignKeys_->isChecked();
+            opts.sqlCipherCompatibility = sqlCipherCompat_->currentData().toInt();
+            opts.sqlCipherPageSize = sqlCipherPageSize_->currentData().toInt();
+            opts.sqlCipherKdfIter = sqlCipherKdfIter_->value();
+            opts.sqlCipherLibraryPath = sqlCipherLibPath_->text().trimmed();
+            opts.password = sqlCipherPassword_->text();
+        } else {
+            opts.sqliteJournalMode = static_cast<quesail::SqliteJournalMode>(sqliteJournal_->currentData().toInt());
+            opts.sqlitePageSize = sqlitePageSize_->currentData().toInt();
+            opts.sqliteForeignKeys = sqliteForeignKeys_->isChecked();
+        }
+    } else if (selectedDriver_ == quesail::DatabaseKind::DuckDb) {
         for (int i = 0; i < duckImportList_->count(); ++i)
             opts.duckDbImportFiles.append(duckImportList_->item(i)->text());
     } else if (selectedDriver_ == quesail::DatabaseKind::H2) {
         opts.h2CompatibilityMode = h2CompatMode_->currentData().toString();
         opts.user = h2User_->text().trimmed().isEmpty() ? QStringLiteral("sa") : h2User_->text().trimmed();
         opts.password = h2Password_->text();
+    } else if (selectedDriver_ == quesail::DatabaseKind::H2Legacy) {
+        opts.h2CompatibilityMode = h2LegacyCompatMode_->currentData().toString();
+        opts.user = h2LegacyUser_->text().trimmed().isEmpty() ? QStringLiteral("sa") : h2LegacyUser_->text().trimmed();
+        opts.password = h2LegacyPassword_->text();
     } else if (selectedDriver_ == quesail::DatabaseKind::HsqlDb) {
         opts.user = hsqlUser_->text().trimmed().isEmpty() ? QStringLiteral("SA") : hsqlUser_->text().trimmed();
         opts.password = hsqlPassword_->text();
@@ -820,6 +1125,8 @@ quesail::LocalDatabaseCreateOptions NewLocalDatabaseDialog::buildOptions() const
         opts.firebirdCharset = firebirdCharset_ ? firebirdCharset_->currentData().toString() : QStringLiteral("UTF8");
         opts.firebirdPageSize = firebirdPageSize_ ? firebirdPageSize_->currentData().toInt() : 8192;
         opts.firebirdEmbeddedRoot = firebirdRuntimeDir_ ? firebirdRuntimeDir_->text().trimmed() : QString{};
+    } else if (selectedDriver_ == quesail::DatabaseKind::Access) {
+        opts.accessFormatVersion = accessFormat_ ? accessFormat_->currentData().toString() : QStringLiteral("V2010");
     }
     return opts;
 }
@@ -831,6 +1138,8 @@ void NewLocalDatabaseDialog::setBusy(bool busy) {
     openDriversBtn_->setEnabled(!busy);
     if (downloadFirebirdBtn_)
         downloadFirebirdBtn_->setEnabled(!busy);
+    if (downloadSqlCipherBtn_)
+        downloadSqlCipherBtn_->setEnabled(!busy);
     for (auto* btn : std::as_const(engineButtons_)) {
         if (btn) btn->setEnabled(!busy);
     }
@@ -848,9 +1157,14 @@ void NewLocalDatabaseDialog::setFeedback(const QString& text, const QString& col
 void NewLocalDatabaseDialog::handleCreateClicked() {
     if (busy_)
         return;
+    const auto& c = quesail::activeThemeSpec().colors;
+    if (selectedDriver_ == quesail::DatabaseKind::SQLite && selectedSqlCipher_ &&
+        sqlCipherPassword_->text() != sqlCipherConfirmPassword_->text()) {
+        setFeedback(quesail::trText(QStringLiteral("两次输入的加密密钥不一致。")), c.danger);
+        return;
+    }
     auto opts = buildOptions();
     auto check = quesail::preflightLocalDatabaseCreate(opts);
-    const auto& c = quesail::activeThemeSpec().colors;
     if (!check.ok) {
         if (!check.normalizedPath.isEmpty() && QFileInfo::exists(check.normalizedPath)) {
             const auto choice = quesail::ui::MessageDialog::question(
@@ -895,6 +1209,8 @@ void NewLocalDatabaseDialog::handleCreateClicked() {
 void NewLocalDatabaseDialog::reject() {
     if (firebirdInstaller_ && firebirdInstaller_->isRunning())
         firebirdInstaller_->cancel();
+    if (sqlCipherInstaller_ && sqlCipherInstaller_->isRunning())
+        sqlCipherInstaller_->cancel();
     if (cancel_)
         cancel_->store(true);
     quesail::ui::Dialog::reject();

@@ -14,6 +14,7 @@ class QStackedWidget;
 
 namespace quesail::ui {
 class FirebirdEmbeddedInstaller;
+class SqlCipherInstaller;
 }
 
 class NewLocalDatabaseDialog final : public quesail::ui::Dialog {
@@ -39,16 +40,18 @@ protected:
 private:
     void buildUi(const QVector<quesail::ConnectionGroup>& groups, const QString& defaultGroupId);
     void applyTheme();
-    void selectEngine(quesail::DatabaseKind kind);
+    void selectEngine(quesail::DatabaseKind kind, bool sqlCipher = false);
     void updatePathPreview();
     void refreshDriverStatus();
     quesail::LocalDatabaseCreateOptions buildOptions() const;
     void setBusy(bool busy);
     void setFeedback(const QString& text, const QString& color = {});
     void startFirebirdEmbeddedDownload();
+    void startSqlCipherDownload();
     void handleCreateClicked();
 
     quesail::DatabaseKind selectedDriver_ = quesail::DatabaseKind::SQLite;
+    bool selectedSqlCipher_ = false;
     QString customJdbcJar_;
     quesail::ConnectionProfile createdProfile_;
     QStringList importedTables_;
@@ -64,6 +67,9 @@ private:
     quesail::ui::PushButton* cancelFirebirdDownloadBtn_ = nullptr;
     QProgressBar* firebirdDownloadProgress_ = nullptr;
     quesail::ui::FirebirdEmbeddedInstaller* firebirdInstaller_ = nullptr;
+    quesail::ui::PushButton* downloadSqlCipherBtn_ = nullptr;
+    quesail::ui::PushButton* cancelSqlCipherDownloadBtn_ = nullptr;
+    quesail::ui::SqlCipherInstaller* sqlCipherInstaller_ = nullptr;
 
     quesail::ui::TextInput* dbNameInput_ = nullptr;
     quesail::ui::TextInput* dirInput_ = nullptr;
@@ -77,6 +83,16 @@ private:
     quesail::ui::Select* sqlitePageSize_ = nullptr;
     quesail::ui::CheckBox* sqliteForeignKeys_ = nullptr;
 
+    quesail::ui::TextInput* sqlCipherPassword_ = nullptr;
+    quesail::ui::TextInput* sqlCipherConfirmPassword_ = nullptr;
+    quesail::ui::Select* sqlCipherCompat_ = nullptr;
+    quesail::ui::Select* sqlCipherJournal_ = nullptr;
+    quesail::ui::Select* sqlCipherPageSize_ = nullptr;
+    quesail::ui::NumberInput* sqlCipherKdfIter_ = nullptr;
+    quesail::ui::TextInput* sqlCipherLibPath_ = nullptr;
+    quesail::ui::PushButton* sqlCipherLibBrowseBtn_ = nullptr;
+    quesail::ui::CheckBox* sqlCipherForeignKeys_ = nullptr;
+
     QListWidget* duckImportList_ = nullptr;
     quesail::ui::PushButton* duckAddBtn_ = nullptr;
     quesail::ui::PushButton* duckRemoveBtn_ = nullptr;
@@ -85,6 +101,10 @@ private:
     quesail::ui::Select* h2CompatMode_ = nullptr;
     quesail::ui::TextInput* h2User_ = nullptr;
     quesail::ui::TextInput* h2Password_ = nullptr;
+
+    quesail::ui::Select* h2LegacyCompatMode_ = nullptr;
+    quesail::ui::TextInput* h2LegacyUser_ = nullptr;
+    quesail::ui::TextInput* h2LegacyPassword_ = nullptr;
 
     quesail::ui::TextInput* hsqlUser_ = nullptr;
     quesail::ui::TextInput* hsqlPassword_ = nullptr;
@@ -96,6 +116,8 @@ private:
     quesail::ui::Select* firebirdPageSize_ = nullptr;
     quesail::ui::TextInput* firebirdRuntimeDir_ = nullptr;
     quesail::ui::PushButton* firebirdRuntimeBrowseBtn_ = nullptr;
+
+    quesail::ui::Select* accessFormat_ = nullptr;
 
     QLabel* resultLabel_ = nullptr;
     quesail::ui::PushButton* preflightBtn_ = nullptr;

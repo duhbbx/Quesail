@@ -660,7 +660,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton[primary="true"]:hover { background:%11; border-color:%11; }
         QToolButton#runQuery:pressed, QToolButton[primary="true"]:pressed, QPushButton[primary="true"]:pressed, QDialog QPushButton[primary="true"]:pressed { background:%11; border-color:%12; }
         QToolButton[primary="true"]:disabled { background:%18; border-color:%18; color:%19; }
-        QDialog QPushButton, QDialogButtonBox QPushButton { background:%3; border:1px solid %6; border-radius:3px; min-height:18px; padding:3px 10px; color:%7; }
+        QDialog QPushButton, QDialogButtonBox QPushButton { background:%3; border:1px solid %6; border-radius:3px; min-height:20px; padding:3px 10px; color:%7; }
         QDialog QPushButton:hover, QDialogButtonBox QPushButton:hover { background:%5; border-color:%12; }
         QDialog QPushButton:pressed, QDialogButtonBox QPushButton:pressed { background:%29; }
         QDialog QPushButton:focus, QDialogButtonBox QPushButton:focus { border-color:%12; }

@@ -74,5 +74,9 @@ private:
     quesail::ui::Select* firebirdCharset_ = nullptr;
     quesail::ui::Select* firebirdPageSize_ = nullptr;
 
+    QWidget* accessOptionsRow_ = nullptr;
+    quesail::ui::Select* accessFormatVersion_ = nullptr;
+
     QLabel* duckDbHint_ = nullptr;
+    QString lastRawPath_;
 };

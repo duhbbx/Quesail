@@ -5,17 +5,24 @@
 #include "local_database_create_panel.hpp"
 #include "namespace_dialog.hpp"
 #include "new_local_database_dialog.hpp"
+#include "sqlcipher_installer.hpp"
+#include "sqlite_connection_panel.hpp"
 #include "theme_style.hpp"
+#include "quesail/component_manifest.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/firebird_embedded.hpp"
 #include "quesail/local_database_create.hpp"
+#include "quesail/manual_jdbc_profiles.hpp"
 #include "quesail/query_service.hpp"
+#include "quesail/sqlite_ops.hpp"
 #include "quesail/ui_theme.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QElapsedTimer>
@@ -27,6 +34,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScopeGuard>
@@ -54,7 +62,8 @@ private slots:
         QVERIFY(supportsLocalDatabaseCreation(DatabaseKind::DuckDb));
         QVERIFY(supportsLocalDatabaseCreation(DatabaseKind::H2, true));
         QVERIFY(!supportsLocalDatabaseCreation(DatabaseKind::H2, false));
-        QVERIFY(!supportsLocalDatabaseCreation(DatabaseKind::Access));
+        QVERIFY(supportsLocalDatabaseCreation(DatabaseKind::H2Legacy));
+        QVERIFY(supportsLocalDatabaseCreation(DatabaseKind::Access));
         QVERIFY(!supportsLocalDatabaseCreation(DatabaseKind::MySQL));
 
         const QString sq = normalizeLocalDatabasePath(DatabaseKind::SQLite, QStringLiteral("/tmp/demo"));
@@ -311,14 +320,226 @@ private slots:
         auto* editPanel = editDlg.findChild<LocalDatabaseCreatePanel*>(QStringLiteral("localDatabaseCreatePanel"));
         QVERIFY(editPanel && !editPanel->isVisible());
 
-        // Access must hide the create panel.
+        // Access now supports local database creation in ConnectionDialog.
         ConnectionProfile accessProf;
         accessProf.driver = DatabaseKind::Access;
         ConnectionDialog accessDlg(accessProf, false, {}, service);
         accessDlg.show();
         QApplication::processEvents();
         auto* accessPanel = accessDlg.findChild<LocalDatabaseCreatePanel*>(QStringLiteral("localDatabaseCreatePanel"));
-        QVERIFY(accessPanel && !accessPanel->isVisible());
+        QVERIFY(accessPanel && accessPanel->isVisible());
+
+        // MySQL must hide the create panel.
+        ConnectionProfile mysqlProf;
+        mysqlProf.driver = DatabaseKind::MySQL;
+        ConnectionDialog mysqlDlg(mysqlProf, false, {}, service);
+        mysqlDlg.show();
+        QApplication::processEvents();
+        auto* mysqlPanel = mysqlDlg.findChild<LocalDatabaseCreatePanel*>(QStringLiteral("localDatabaseCreatePanel"));
+        QVERIFY(mysqlPanel && !mysqlPanel->isVisible());
+    }
+
+    void accessPathNormalizationPreflightProfileAndOptionalLive() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(supportsLocalDatabaseCreation(DatabaseKind::Access));
+
+        const QString defAccdb = normalizeLocalDatabasePath(DatabaseKind::Access, dir.filePath(QStringLiteral("office")));
+        QVERIFY(defAccdb.endsWith(QStringLiteral("/office.accdb")));
+        QCOMPARE(suggestedConnectionNameForLocalPath(DatabaseKind::Access, defAccdb), QStringLiteral("office"));
+
+        LocalDatabaseCreateOptions mdbOpt;
+        mdbOpt.driver = DatabaseKind::Access;
+        mdbOpt.accessFormatVersion = QStringLiteral("V2003");
+        mdbOpt.targetPath = dir.filePath(QStringLiteral("legacy"));
+        const QString mdbNorm = normalizeLocalDatabasePathForOptions(mdbOpt);
+        QVERIFY(mdbNorm.endsWith(QStringLiteral("/legacy.mdb")));
+        QCOMPARE(suggestedConnectionNameForLocalPath(DatabaseKind::Access, mdbNorm), QStringLiteral("legacy"));
+
+        // Reject invalid version, mismatched extensions, and illegal JDBC path delimiters.
+        LocalDatabaseCreateOptions badVer = mdbOpt;
+        badVer.accessFormatVersion = QStringLiteral("V9999");
+        QVERIFY(!preflightLocalDatabaseCreate(badVer).ok);
+
+        LocalDatabaseCreateOptions mismatch1;
+        mismatch1.driver = DatabaseKind::Access;
+        mismatch1.accessFormatVersion = QStringLiteral("V2010");
+        mismatch1.targetPath = dir.filePath(QStringLiteral("wrong.mdb"));
+        QVERIFY(!preflightLocalDatabaseCreate(mismatch1).ok);
+
+        LocalDatabaseCreateOptions mismatch2;
+        mismatch2.driver = DatabaseKind::Access;
+        mismatch2.accessFormatVersion = QStringLiteral("V2003");
+        mismatch2.targetPath = dir.filePath(QStringLiteral("wrong.accdb"));
+        QVERIFY(!preflightLocalDatabaseCreate(mismatch2).ok);
+
+        LocalDatabaseCreateOptions badDelim;
+        badDelim.driver = DatabaseKind::Access;
+        badDelim.targetPath = dir.filePath(QStringLiteral("a;b.accdb"));
+        QVERIFY(!preflightLocalDatabaseCreate(badDelim).ok);
+        badDelim.targetPath = QStringLiteral("//server/share/db.accdb");
+        QVERIFY(!preflightLocalDatabaseCreate(badDelim).ok);
+
+        LocalDatabaseCreateOptions okOpts;
+        okOpts.driver = DatabaseKind::Access;
+        okOpts.accessFormatVersion = QStringLiteral("V2010");
+        okOpts.targetPath = dir.filePath(QStringLiteral("sales"));
+        LocalDatabaseCreateResult fakeRes;
+        fakeRes.ok = true;
+        fakeRes.normalizedPath = normalizeLocalDatabasePathForOptions(okOpts);
+        const auto prof = buildCreatedLocalConnectionProfile(okOpts, fakeRes, {}, QStringLiteral("grp_acc"));
+        QCOMPARE(prof.driver, DatabaseKind::Access);
+        QCOMPARE(prof.name, QStringLiteral("sales"));
+        QCOMPARE(prof.groupId, QStringLiteral("grp_acc"));
+        QCOMPARE(prof.readOnly, false);
+        QCOMPARE(prof.credentialSource, CredentialSource::Passwordless);
+
+        const QString jar = jdbcJarPath(DatabaseKind::Access, {});
+        if (!jdbcBridgeSupported() || jar.isEmpty() || !QFileInfo(jar).isFile()) {
+            QVERIFY(!preflightLocalDatabaseCreate(okOpts).ok);
+            return;
+        }
+        const auto created = createLocalDatabase(okOpts);
+        QVERIFY2(created.ok, qPrintable(created.message));
+        QVERIFY(QFileInfo(created.normalizedPath).isFile());
+        auto db = connectDatabase(buildCreatedLocalConnectionProfile(okOpts, created, QStringLiteral("AccessLive")));
+        QVERIFY(execSql(*db, QStringLiteral("CREATE TABLE demo (id INT PRIMARY KEY, name VARCHAR(40))")).error.isEmpty());
+        QVERIFY(execSql(*db, QStringLiteral("INSERT INTO demo VALUES (1, 'accok')")).error.isEmpty());
+        const auto q = execSql(*db, QStringLiteral("SELECT name FROM demo WHERE id = 1"));
+        QVERIFY2(q.error.isEmpty(), qPrintable(q.error));
+        QCOMPARE(q.rows.size(), 1);
+        QCOMPARE(q.rows.first().first().toString(), QStringLiteral("accok"));
+    }
+
+    void h2LegacyPathNormalizationPreflightProfileAndOptionalLive() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QVERIFY(supportsLocalDatabaseCreation(DatabaseKind::H2Legacy));
+
+        const QString norm = normalizeLocalDatabasePath(DatabaseKind::H2Legacy, dir.filePath(QStringLiteral("old_app")));
+        QVERIFY(norm.endsWith(QStringLiteral("/old_app.mv.db")));
+        QCOMPARE(suggestedConnectionNameForLocalPath(DatabaseKind::H2Legacy, norm), QStringLiteral("old_app"));
+
+        LocalDatabaseCreateOptions badMode;
+        badMode.driver = DatabaseKind::H2Legacy;
+        badMode.targetPath = norm;
+        badMode.h2CompatibilityMode = QStringLiteral("INVALID_MODE");
+        QVERIFY(!preflightLocalDatabaseCreate(badMode).ok);
+
+        LocalDatabaseCreateOptions badDelim;
+        badDelim.driver = DatabaseKind::H2Legacy;
+        badDelim.targetPath = dir.filePath(QStringLiteral("bad;name.mv.db"));
+        QVERIFY(!preflightLocalDatabaseCreate(badDelim).ok);
+
+        LocalDatabaseCreateOptions opts;
+        opts.driver = DatabaseKind::H2Legacy;
+        opts.targetPath = norm;
+        opts.h2CompatibilityMode = QStringLiteral("LEGACY");
+        opts.user = QStringLiteral("sa");
+
+        const QString base = norm.left(norm.size() - 6);
+        LocalDatabaseCreateResult fakeRes;
+        fakeRes.ok = true;
+        fakeRes.normalizedPath = norm;
+        fakeRes.driverClass = QStringLiteral("org.h2.Driver");
+        fakeRes.connectionUrl = QStringLiteral("jdbc:h2:file:") + base + QStringLiteral(";MODE=LEGACY;IFEXISTS=TRUE;AUTO_SERVER=TRUE");
+        const auto prof = buildCreatedLocalConnectionProfile(opts, fakeRes, {}, QStringLiteral("grp_h2l"));
+        QCOMPARE(prof.driver, DatabaseKind::H2Legacy);
+        QCOMPARE(prof.name, QStringLiteral("old_app"));
+        QCOMPARE(prof.jdbcDriverClass, QStringLiteral("org.h2.Driver"));
+        QVERIFY(prof.jdbcConnectionUrl.contains(QStringLiteral("jdbc:h2:file:")));
+        QVERIFY(prof.jdbcConnectionUrl.contains(QStringLiteral(";MODE=LEGACY;IFEXISTS=TRUE;AUTO_SERVER=TRUE")));
+        validateManualJdbc(prof);
+        const auto versions = compilerServerVersions(prof);
+        QVERIFY(versions.queryEngine.has_value());
+        QCOMPARE(versions.queryEngine->extension, sql::compiler::SqlExtension::H2LegacyMode);
+
+        const QString jar = jdbcJarPath(DatabaseKind::H2Legacy, {});
+        if (!jdbcBridgeSupported() || jar.isEmpty() || !QFileInfo(jar).isFile()) {
+            QVERIFY(!preflightLocalDatabaseCreate(opts).ok);
+            return;
+        }
+        const auto created = createLocalDatabase(opts);
+        QVERIFY2(created.ok, qPrintable(created.message));
+        QVERIFY(QFileInfo(created.normalizedPath).isFile());
+        auto db = connectDatabase(buildCreatedLocalConnectionProfile(opts, created, QStringLiteral("H2LegacyLive")));
+        QVERIFY(execSql(*db, QStringLiteral("SELECT 1")).error.isEmpty());
+    }
+
+    void sqlCipherPreflightProfileAndOptionalLive() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        LocalDatabaseCreateOptions opts;
+        opts.driver = DatabaseKind::SQLite;
+        opts.sqliteEncrypt = true;
+        opts.targetPath = dir.filePath(QStringLiteral("secret_db"));
+
+        // Empty password must fail.
+        QVERIFY(!preflightLocalDatabaseCreate(opts).ok);
+
+        opts.password = QStringLiteral("test-passphrase-123");
+        opts.sqlCipherCompatibility = 2;
+        QVERIFY(!preflightLocalDatabaseCreate(opts).ok);
+
+        opts.sqlCipherCompatibility = 4;
+        opts.sqlCipherKdfIter = 10;
+        QVERIFY(!preflightLocalDatabaseCreate(opts).ok);
+
+        opts.sqlCipherKdfIter = 0;
+        opts.sqlCipherPageSize = 3000;
+        QVERIFY(!preflightLocalDatabaseCreate(opts).ok);
+
+        opts.sqlCipherPageSize = 4096;
+        opts.sqlCipherLibraryPath = dir.filePath(QStringLiteral("nonexistent_sqlcipher.dylib"));
+        QVERIFY(!preflightLocalDatabaseCreate(opts).ok);
+
+        // Built profile must never retain plaintext password.
+        LocalDatabaseCreateResult fakeRes;
+        fakeRes.ok = true;
+        fakeRes.normalizedPath = normalizeLocalDatabasePath(DatabaseKind::SQLite, opts.targetPath);
+        const auto prof = buildCreatedLocalConnectionProfile(opts, fakeRes, QStringLiteral("SecretDb"), QStringLiteral("g1"));
+        QVERIFY(prof.sqlite.sqlCipherEnabled);
+        QCOMPARE(prof.sqlite.sqlCipherCompatibility, 4);
+        QCOMPARE(prof.sqlite.sqlCipherPageSize, 4096);
+        QCOMPARE(prof.sqlite.sqlCipherLibraryPath, opts.sqlCipherLibraryPath);
+        QCOMPARE(prof.credentialSource, CredentialSource::Prompt);
+        QVERIFY(!prof.savePassword);
+        QVERIFY(prof.password.isEmpty());
+
+        opts.sqlCipherLibraryPath.clear();
+        opts.sqliteJournalMode = SqliteJournalMode::Delete;
+        const QString libPath = sqliteCipherProbeLibrary();
+        if (libPath.isEmpty()) {
+            QVERIFY(!preflightLocalDatabaseCreate(opts).ok);
+            return;
+        }
+        const auto created = createLocalDatabase(opts);
+        QVERIFY2(created.ok, qPrintable(created.message));
+        QFile f(created.normalizedPath);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray header = f.read(16);
+        f.close();
+        static const QByteArray kPlainMagic("SQLite format 3\0", 16);
+        QVERIFY(header != kPlainMagic);
+
+        // Wrong key fails; right key succeeds.
+        ConnectionProfile wrong = buildCreatedLocalConnectionProfile(opts, created, QStringLiteral("Wrong"), {});
+        wrong.password = QStringLiteral("wrong-key");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error, connectDatabase(wrong));
+#else
+        QVERIFY_EXCEPTION_THROWN(connectDatabase(wrong), std::runtime_error);
+#endif
+
+        ConnectionProfile right = buildCreatedLocalConnectionProfile(opts, created, QStringLiteral("Right"), {});
+        right.password = opts.password;
+        auto db = connectDatabase(right);
+        QVERIFY(execSql(*db, QStringLiteral("CREATE TABLE vault (id INTEGER PRIMARY KEY, val TEXT);")).error.isEmpty());
+        QVERIFY(execSql(*db, QStringLiteral("INSERT INTO vault VALUES (1, 'enc');")).error.isEmpty());
+        const auto q = execSql(*db, QStringLiteral("SELECT val FROM vault WHERE id = 1;"));
+        QVERIFY2(q.error.isEmpty(), qPrintable(q.error));
+        QCOMPARE(q.rows.first().first().toString(), QStringLiteral("enc"));
     }
 
     void hsqlDbAndDerbyPathNormalizationPreflightAndProfile() {
@@ -468,11 +689,14 @@ private slots:
 
         const QStringList cardNames = {
             QStringLiteral("localEngine_sqlite"),
+            QStringLiteral("localEngine_sqlcipher"),
             QStringLiteral("localEngine_duckdb"),
             QStringLiteral("localEngine_h2"),
+            QStringLiteral("localEngine_h2_legacy"),
             QStringLiteral("localEngine_hsqldb"),
             QStringLiteral("localEngine_derby"),
             QStringLiteral("localEngine_firebird"),
+            QStringLiteral("localEngine_access"),
         };
         for (const QString& cardName : cardNames) {
             auto* card = dlg.findChild<QPushButton*>(cardName);
@@ -483,20 +707,26 @@ private slots:
                      qPrintable(QStringLiteral("%1 width=%2").arg(cardName).arg(card->width())));
         }
         auto* sqliteCard = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_sqlite"));
-        auto* hsqlCard = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_hsqldb"));
-        QVERIFY(sqliteCard && hsqlCard);
-        const int sqliteBottom = sqliteCard->mapTo(&dlg, QPoint(0, sqliteCard->height())).y();
-        const int hsqlTop = hsqlCard->mapTo(&dlg, QPoint(0, 0)).y();
-        const int rowGap = hsqlTop - sqliteBottom;
-        QVERIFY2(rowGap >= 8, qPrintable(QStringLiteral("rowGap=%1").arg(rowGap)));
+        auto* h2Card = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_h2"));
+        auto* derbyCard = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_derby"));
+        QVERIFY(sqliteCard && h2Card && derbyCard);
+        const int row0Bottom = sqliteCard->mapTo(&dlg, QPoint(0, sqliteCard->height())).y();
+        const int row1Top = h2Card->mapTo(&dlg, QPoint(0, 0)).y();
+        const int row1Bottom = h2Card->mapTo(&dlg, QPoint(0, h2Card->height())).y();
+        const int row2Top = derbyCard->mapTo(&dlg, QPoint(0, 0)).y();
+        QVERIFY2(row1Top - row0Bottom >= 8, qPrintable(QStringLiteral("rowGap01=%1").arg(row1Top - row0Bottom)));
+        QVERIFY2(row2Top - row1Bottom >= 8, qPrintable(QStringLiteral("rowGap12=%1").arg(row2Top - row1Bottom)));
 
-        // Cycle through all 6 engine cards and verify path preview updates and driver row never overlaps row 2.
+        // Cycle through all 9 engine cards and verify path preview updates and driver row never overlaps row 2.
         const QList<QPair<QString, QString>> expectations = {
+            {QStringLiteral("localEngine_sqlcipher"), QStringLiteral("quick_demo.db")},
             {QStringLiteral("localEngine_duckdb"), QStringLiteral(".duckdb")},
             {QStringLiteral("localEngine_h2"), QStringLiteral(".mv.db")},
+            {QStringLiteral("localEngine_h2_legacy"), QStringLiteral(".mv.db")},
             {QStringLiteral("localEngine_hsqldb"), QStringLiteral("/quick_demo")},
             {QStringLiteral("localEngine_derby"), QStringLiteral("/quick_demo")},
             {QStringLiteral("localEngine_firebird"), QStringLiteral(".fdb")},
+            {QStringLiteral("localEngine_access"), QStringLiteral(".accdb")},
             {QStringLiteral("localEngine_sqlite"), QStringLiteral("quick_demo.db")},
         };
         for (const auto& pair : expectations) {
@@ -505,16 +735,59 @@ private slots:
             btn->click();
             QApplication::processEvents();
             QVERIFY2(preview->text().endsWith(pair.second), qPrintable(preview->text()));
-            const int hsqlBottom = hsqlCard->mapTo(&dlg, QPoint(0, hsqlCard->height())).y();
+            const int row2Bottom = derbyCard->mapTo(&dlg, QPoint(0, derbyCard->height())).y();
             const int driverTop = driverRow->mapTo(&dlg, QPoint(0, 0)).y();
             const int driverBottom = driverRow->mapTo(&dlg, QPoint(0, driverRow->height())).y();
             const int engineBottom = engineCard->mapTo(&dlg, QPoint(0, engineCard->height())).y();
-            QVERIFY2(driverTop >= hsqlBottom + 4,
-                     qPrintable(QStringLiteral("%1 driverTop=%2 hsqlBottom=%3")
-                                    .arg(pair.first).arg(driverTop).arg(hsqlBottom)));
+            QVERIFY2(driverTop >= row2Bottom + 4,
+                     qPrintable(QStringLiteral("%1 driverTop=%2 row2Bottom=%3")
+                                    .arg(pair.first).arg(driverTop).arg(row2Bottom)));
             QVERIFY2(driverBottom <= engineBottom,
                      qPrintable(QStringLiteral("%1 driverBottom=%2 engineBottom=%3")
                                     .arg(pair.first).arg(driverBottom).arg(engineBottom)));
+        }
+
+        // Verify H2 2.1 Legacy defaults compatibility mode to LEGACY.
+        if (auto* h2LegBtn = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_h2_legacy"))) {
+            h2LegBtn->click();
+            QApplication::processEvents();
+            auto* h2LegMode = dlg.findChild<QComboBox*>(QStringLiteral("localDbH2LegacyCompatMode"));
+            QVERIFY(h2LegMode);
+            QCOMPARE(h2LegMode->currentData().toString(), QStringLiteral("LEGACY"));
+        }
+
+        // Verify Access format switch toggles preview between .accdb and .mdb.
+        if (auto* accBtn = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_access"))) {
+            accBtn->click();
+            QApplication::processEvents();
+            auto* accFmt = dlg.findChild<QComboBox*>(QStringLiteral("localDbAccessFormat"));
+            QVERIFY(accFmt);
+            const int mdbIdx = accFmt->findData(QStringLiteral("V2003"));
+            QVERIFY(mdbIdx >= 0);
+            accFmt->setCurrentIndex(mdbIdx);
+            QApplication::processEvents();
+            QVERIFY2(preview->text().endsWith(QStringLiteral(".mdb")), qPrintable(preview->text()));
+            const int accdbIdx = accFmt->findData(QStringLiteral("V2010"));
+            accFmt->setCurrentIndex(accdbIdx);
+            QApplication::processEvents();
+            QVERIFY2(preview->text().endsWith(QStringLiteral(".accdb")), qPrintable(preview->text()));
+        }
+
+        // Verify SQLCipher password mismatch rejects without creating a file.
+        if (auto* scBtn = dlg.findChild<QPushButton*>(QStringLiteral("localEngine_sqlcipher"))) {
+            scBtn->click();
+            QApplication::processEvents();
+            auto* scPwd = dlg.findChild<QLineEdit*>(QStringLiteral("localDbSqlCipherPassword"));
+            auto* scConfirm = dlg.findChild<QLineEdit*>(QStringLiteral("localDbSqlCipherConfirmPassword"));
+            auto* resLbl = dlg.findChild<QLabel*>(QStringLiteral("localDbResultLabel"));
+            QVERIFY(scPwd && scConfirm && resLbl);
+            scPwd->setText(QStringLiteral("abc123"));
+            scConfirm->setText(QStringLiteral("xyz789"));
+            createBtn->click();
+            QApplication::processEvents();
+            QVERIFY(resLbl->isVisible());
+            QVERIFY(resLbl->text().contains(QStringLiteral("不一致")));
+            QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("quick_demo.db"))));
         }
 
         // Also explicitly verify zero overlap when the "打开驱动管理" button is visible.
@@ -522,13 +795,13 @@ private slots:
             duckBtn->click();
             openDriversBtn->setVisible(true);
             QApplication::processEvents();
-            const int hsqlBottom = hsqlCard->mapTo(&dlg, QPoint(0, hsqlCard->height())).y();
+            const int row2Bottom = derbyCard->mapTo(&dlg, QPoint(0, derbyCard->height())).y();
             const int driverTop = driverRow->mapTo(&dlg, QPoint(0, 0)).y();
             const int driverBottom = driverRow->mapTo(&dlg, QPoint(0, driverRow->height())).y();
             const int btnBottom = openDriversBtn->mapTo(&dlg, QPoint(0, openDriversBtn->height())).y();
             const int engineBottom = engineCard->mapTo(&dlg, QPoint(0, engineCard->height())).y();
-            QVERIFY2(driverTop >= hsqlBottom + 4,
-                     qPrintable(QStringLiteral("duck+btn driverTop=%1 hsqlBottom=%2").arg(driverTop).arg(hsqlBottom)));
+            QVERIFY2(driverTop >= row2Bottom + 4,
+                     qPrintable(QStringLiteral("duck+btn driverTop=%1 row2Bottom=%2").arg(driverTop).arg(row2Bottom)));
             QVERIFY2(driverBottom <= engineBottom && btnBottom <= engineBottom,
                      qPrintable(QStringLiteral("duck+btn driverBottom=%1 btnBottom=%2 engineBottom=%3")
                                     .arg(driverBottom).arg(btnBottom).arg(engineBottom)));
@@ -1128,6 +1401,154 @@ private slots:
             QCOMPARE(status->palette().color(QPalette::WindowText),
                      QColor(quesail::activeThemeSpec().colors.danger));
         }
+    }
+
+    void sqlCipherManagedDownloadManifestAndInstallerHelpers() {
+        const auto dl = driverDownload(DriverPackage::SqlCipher);
+        QCOMPARE(driverPackageKey(DriverPackage::SqlCipher), QStringLiteral("sqlcipher"));
+        QCOMPARE(packageComponentKind(DriverPackage::SqlCipher), DriverComponentKind::NativeSharedLibrary);
+        QVERIFY(driverPackageDirectory(DriverPackage::SqlCipher).endsWith(QStringLiteral("/4.6.1")));
+        const QString plat = packagePlatform();
+        if (!plat.isEmpty()) {
+            QVERIFY(dl.archive);
+            QVERIFY(dl.asset.startsWith(QStringLiteral("Quesail-Driver-SqlCipher-4.6.1-p1-")));
+            QVERIFY(dl.asset.contains(plat));
+        }
+
+        // Manifest parsing + selection for DriverPackage::SqlCipher.
+        const QString fakeSha = QString(64, QLatin1Char('a'));
+        const QString testPlat = plat.isEmpty() ? QStringLiteral("macos-arm64") : plat;
+        const QString testAsset = QStringLiteral("Quesail-Driver-SqlCipher-4.6.1-p1-%1.tar.gz").arg(testPlat);
+        const QByteArray manifestJson = QStringLiteral(
+            "{\n"
+            "  \"schemaVersion\": 1,\n"
+            "  \"publishedAt\": \"2026-12-30T00:00:00Z\",\n"
+            "  \"components\": {\n"
+            "    \"sqlcipher\": {\n"
+            "      \"p1\": {\n"
+            "        \"workerVersion\": \"4.6.1\",\n"
+            "        \"engineVersion\": \"4.6.1\",\n"
+            "        \"assets\": {\n"
+            "          \"%1\": {\n"
+            "            \"file\": \"%2\",\n"
+            "            \"url\": \"https://github.com/duhbbx/Quesail/releases/download/worker-sqlcipher-v4.6.1/%2\",\n"
+            "            \"sha256\": \"%3\",\n"
+            "            \"size\": 1024000\n"
+            "          }\n"
+            "        }\n"
+            "      }\n"
+            "    }\n"
+            "  }\n"
+            "}").arg(testPlat, testAsset, fakeSha).toUtf8();
+        const auto parsed = parseComponentManifest(manifestJson);
+        QVERIFY(parsed.valid);
+        const auto selected = selectComponentAsset(parsed, DriverPackage::SqlCipher, testPlat);
+        QVERIFY(selected.has_value());
+        QCOMPARE(selected->file, testAsset);
+        QCOMPARE(selected->sha256, QByteArray::fromHex(fakeSha.toLatin1()));
+        const auto resolved = driverDownloadFromManifest(parsed, DriverPackage::SqlCipher, testPlat);
+        QCOMPARE(resolved.asset, testAsset);
+        QCOMPARE(resolved.sha256, QByteArray::fromHex(fakeSha.toLatin1()));
+        QVERIFY(resolved.archive);
+
+        // Archive install verification + automatic discovery via sqliteCipherProbeLibrary().
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QByteArray prevEnv = qgetenv("QUESAIL_DRIVERS_DIR");
+        const QString fakeDriversRoot = dir.filePath(QStringLiteral("drivers"));
+        qputenv("QUESAIL_DRIVERS_DIR", fakeDriversRoot.toUtf8());
+        const auto envGuard = qScopeGuard([&] {
+            if (prevEnv.isEmpty()) qunsetenv("QUESAIL_DRIVERS_DIR");
+            else qputenv("QUESAIL_DRIVERS_DIR", prevEnv);
+        });
+
+#if !defined(Q_OS_WIN)
+        const QString pkgSrc = dir.filePath(QStringLiteral("pkg-src"));
+        QVERIFY(QDir().mkpath(pkgSrc));
+        {
+            QFile lib(QDir(pkgSrc).filePath(sqlCipherPackageLibraryName()));
+            QVERIFY(lib.open(QIODevice::WriteOnly));
+            lib.write("stub-sqlcipher-binary");
+        }
+        {
+            QFile lic(QDir(pkgSrc).filePath(QStringLiteral("LICENSE")));
+            QVERIFY(lic.open(QIODevice::WriteOnly));
+            lic.write("BSD-3-Clause");
+        }
+        const QString archivePath = dir.filePath(QStringLiteral("sqlcipher-test.tar.gz"));
+        QProcess tar;
+        tar.start(QStringLiteral("tar"),
+                  QStringList{QStringLiteral("-czf"), archivePath, QStringLiteral("-C"), pkgSrc,
+                              sqlCipherPackageLibraryName(), QStringLiteral("LICENSE")});
+        QVERIFY(tar.waitForFinished(10000));
+        QCOMPARE(tar.exitCode(), 0);
+
+        QFile archFile(archivePath);
+        QVERIFY(archFile.open(QIODevice::ReadOnly));
+        const QByteArray realSha = QCryptographicHash::hash(archFile.readAll(), QCryptographicHash::Sha256);
+        archFile.close();
+
+        const QString targetDir = driverPackageDirectory(DriverPackage::SqlCipher);
+        QString errMsg;
+        // Wrong SHA-256 must be rejected without installing.
+        const QByteArray badSha = QByteArray::fromHex(QByteArray(64, '0'));
+        QVERIFY(!installSqlCipherFromArchive(archivePath, QStringLiteral("sqlcipher-test.tar.gz"),
+                                             badSha, targetDir, nullptr, {}, &errMsg));
+        QVERIFY(!QFileInfo::exists(targetDir));
+
+        // Valid SHA-256 installs cleanly and sqliteCipherProbeLibrary() finds it automatically.
+        errMsg.clear();
+        QVERIFY2(installSqlCipherFromArchive(archivePath, QStringLiteral("sqlcipher-test.tar.gz"),
+                                             realSha, targetDir, nullptr, {}, &errMsg),
+                 qPrintable(errMsg));
+        const QString probed = sqliteCipherProbeLibrary();
+        QVERIFY2(!probed.isEmpty(), "Expected managed SQLCipher library to be discovered");
+        QCOMPARE(QFileInfo(probed).fileName(), sqlCipherPackageLibraryName());
+        QVERIFY(QFileInfo(probed).absoluteFilePath().startsWith(QFileInfo(targetDir).absoluteFilePath()));
+
+        // Reset managed directory to verify download buttons are visible when missing.
+        QDir(fakeDriversRoot).removeRecursively();
+#endif
+
+        // NewLocalDatabaseDialog exposes one-click download button for SQLCipher without overlapping row 2.
+        NewLocalDatabaseDialog createDlg({}, {});
+        ui::applyTheme(&createDlg);
+        createDlg.show();
+        QApplication::processEvents();
+        auto* scCard = createDlg.findChild<QPushButton*>(QStringLiteral("localEngine_sqlcipher"));
+        auto* derbyCard = createDlg.findChild<QPushButton*>(QStringLiteral("localEngine_derby"));
+        auto* driverRow = createDlg.findChild<QWidget*>(QStringLiteral("localDbDriverRow"));
+        auto* engineCard = createDlg.findChild<QFrame*>(QStringLiteral("localDbEngineCard"));
+        auto* scDlBtn = createDlg.findChild<QPushButton*>(QStringLiteral("localDbDownloadSqlCipherBtn"));
+        QVERIFY(scCard && derbyCard && driverRow && engineCard && scDlBtn);
+        QVERIFY(!scDlBtn->isVisible());
+        scCard->click();
+        QApplication::processEvents();
+        if (sqliteCipherProbeLibrary().isEmpty() && !dl.asset.isEmpty()) {
+            QVERIFY(scDlBtn->isVisible());
+            const int row2Bottom = derbyCard->mapTo(&createDlg, QPoint(0, derbyCard->height())).y();
+            const int driverTop = driverRow->mapTo(&createDlg, QPoint(0, 0)).y();
+            const int driverBottom = driverRow->mapTo(&createDlg, QPoint(0, driverRow->height())).y();
+            const int engineBottom = engineCard->mapTo(&createDlg, QPoint(0, engineCard->height())).y();
+            QVERIFY2(driverTop >= row2Bottom + 4,
+                     qPrintable(QStringLiteral("driverTop=%1 row2Bottom=%2").arg(driverTop).arg(row2Bottom)));
+            QVERIFY2(driverBottom <= engineBottom,
+                     qPrintable(QStringLiteral("driverBottom=%1 engineBottom=%2").arg(driverBottom).arg(engineBottom)));
+        }
+        createDlg.close();
+
+        // SqliteConnectionPanel exposes download button when SQLCipher is checked and library is missing.
+        SqliteConnectionPanel panel;
+        panel.show();
+        quesail::SqliteConnectionOptions sqOpt;
+        sqOpt.sqlCipherEnabled = true;
+        panel.load(sqOpt);
+        QApplication::processEvents();
+        auto* panelDlBtn = panel.findChild<QPushButton*>(QStringLiteral("sqliteDownloadSqlCipherBtn"));
+        QVERIFY(panelDlBtn);
+        if (sqliteCipherProbeLibrary().isEmpty() && !dl.asset.isEmpty())
+            QVERIFY(panelDlBtn->isVisible());
+        panel.close();
     }
 };
 

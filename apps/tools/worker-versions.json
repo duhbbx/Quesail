@@ -28,6 +28,10 @@
     "servicebus": {
       "version": "1.0.0",
       "protocolVersion": 1
+    },
+    "sqlcipher": {
+      "version": "4.6.1",
+      "protocolVersion": 1
     }
   }
 }

@@ -10,7 +10,7 @@ on:
         description: Worker component to build and publish
         type: choice
         default: all
-        options: [all, duckdb, mongo, cassandra, kafka, zookeeper, nebula, servicebus]
+        options: [all, duckdb, mongo, cassandra, kafka, zookeeper, nebula, servicebus, sqlcipher]
       version:
         description: Component version (or 'auto' to read apps/tools/worker-versions.json)
         type: string
@@ -173,12 +173,18 @@ jobs:
               duck_args+=(--duckdb-lib "$PWD/out-build/libduckdb.so")
             fi
           fi
+          sc_args=()
+          if [[ "$TARGET_WORKER" == "all" || "$TARGET_WORKER" == "sqlcipher" ]]; then
+            sc_ver="$(resolve_ver sqlcipher)"
+            python3 scripts/build-sqlcipher.py --platform "$PLATFORM" --version "$sc_ver" --dest out-build/sqlcipher
+            sc_args+=(--sqlcipher-dir "$PWD/out-build/sqlcipher")
+          fi
           ver_args=()
           if [[ "$WORKER_VER" != "auto" ]]; then
             ver_args+=(--version "$WORKER_VER")
           fi
           python3 scripts/package-driver-components.py out-build dist/components "$PLATFORM" \
-            --asset-template decoupled ${ver_args[@]+"${ver_args[@]}"} ${duck_args[@]+"${duck_args[@]}"}
+            --asset-template decoupled ${ver_args[@]+"${ver_args[@]}"} ${duck_args[@]+"${duck_args[@]}"} ${sc_args[@]+"${sc_args[@]}"}
       - name: Build selected workers (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -224,10 +230,17 @@ jobs:
             Copy-Item .duckdb-sdk/lib/duckdb.dll out-build/duckdb.dll
             $duckArgs = @('--duckdb-lib', "$env:GITHUB_WORKSPACE/out-build/duckdb.dll")
           }
+          $scArgs = @()
+          if ($env:TARGET_WORKER -eq 'all' -or $env:TARGET_WORKER -eq 'sqlcipher') {
+            $scVer = Resolve-WorkerVer 'sqlcipher'
+            python scripts/build-sqlcipher.py --platform windows-x86_64 --version $scVer --dest out-build/sqlcipher
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $scArgs = @('--sqlcipher-dir', "$env:GITHUB_WORKSPACE/out-build/sqlcipher")
+          }
           $verArgs = @()
           if ($env:WORKER_VER -ne 'auto') { $verArgs = @('--version', $env:WORKER_VER) }
           python scripts/package-driver-components.py out-build dist/components $env:PLATFORM `
-            --asset-template decoupled @verArgs @duckArgs
+            --asset-template decoupled @verArgs @duckArgs @scArgs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

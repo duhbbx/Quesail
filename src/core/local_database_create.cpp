@@ -5,6 +5,8 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/firebird_embedded.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/local_store.hpp"
+#include "sqlcipher_driver.hpp"
 #ifdef QUESAIL_HAS_JDBC
 #include "../drivers/jdbc_bridge.hpp"
 #endif
@@ -38,9 +40,26 @@ bool isPowerOfTwoInRange(int value, int minVal, int maxVal) {
 
 bool isValidH2CompatMode(const QString& mode) {
     return mode.isEmpty() ||
+           mode == QLatin1String("LEGACY") ||
            mode == QLatin1String("MySQL") ||
            mode == QLatin1String("PostgreSQL") ||
            mode == QLatin1String("Oracle");
+}
+
+QString effectiveAccessFormatVersion(const QString& raw) {
+    const QString trimmed = raw.trimmed().toUpper();
+    return trimmed.isEmpty() ? QStringLiteral("V2010") : trimmed;
+}
+
+bool isAccessMdbVersion(const QString& ver) {
+    return ver == QLatin1String("V2003") || ver == QLatin1String("V2000");
+}
+
+bool isValidAccessFormatVersion(const QString& ver) {
+    return ver == QLatin1String("V2010") ||
+           ver == QLatin1String("V2007") ||
+           ver == QLatin1String("V2003") ||
+           ver == QLatin1String("V2000");
 }
 
 void removeDatabaseTarget(const QString& absPath, DatabaseKind driver) {
@@ -59,7 +78,7 @@ void removeDatabaseTarget(const QString& absPath, DatabaseKind driver) {
         QFile::remove(absPath + QStringLiteral("-journal"));
     } else if (driver == DatabaseKind::DuckDb) {
         QFile::remove(absPath + QStringLiteral(".wal"));
-    } else if (driver == DatabaseKind::H2) {
+    } else if (driver == DatabaseKind::H2 || driver == DatabaseKind::H2Legacy) {
         QString base = absPath;
         if (base.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive))
             base.chop(6);
@@ -111,12 +130,17 @@ void createSqliteFile(const QString& absPath, const LocalDatabaseCreateOptions& 
         throw std::runtime_error(quesail::trText(QStringLiteral("未能生成有效的 SQLite 数据库文件头。")).toStdString());
 }
 
-QString stageExtensionFor(DatabaseKind driver) {
-    switch (driver) {
+QString stageExtensionFor(const LocalDatabaseCreateOptions& options) {
+    switch (options.driver) {
     case DatabaseKind::SQLite: return QStringLiteral(".db");
     case DatabaseKind::DuckDb: return QStringLiteral(".duckdb");
-    case DatabaseKind::H2: return QStringLiteral(".mv.db");
+    case DatabaseKind::H2:
+    case DatabaseKind::H2Legacy: return QStringLiteral(".mv.db");
     case DatabaseKind::Firebird: return QStringLiteral(".fdb");
+    case DatabaseKind::Access:
+        return isAccessMdbVersion(effectiveAccessFormatVersion(options.accessFormatVersion))
+                   ? QStringLiteral(".mdb")
+                   : QStringLiteral(".accdb");
     default: return QString{};
     }
 }
@@ -136,6 +160,8 @@ bool supportsLocalDatabaseCreation(DatabaseKind kind, bool fileMode) {
            kind == DatabaseKind::DuckDb ||
            kind == DatabaseKind::HsqlDb ||
            kind == DatabaseKind::Derby ||
+           kind == DatabaseKind::H2Legacy ||
+           kind == DatabaseKind::Access ||
            ((kind == DatabaseKind::H2 || kind == DatabaseKind::Firebird) && fileMode);
 }
 
@@ -160,7 +186,10 @@ QString normalizeLocalDatabasePath(DatabaseKind kind, const QString& rawPath) {
     } else if (kind == DatabaseKind::Firebird) {
         if (QFileInfo(trimmed).suffix().isEmpty())
             trimmed += QStringLiteral(".fdb");
-    } else if (kind == DatabaseKind::H2) {
+    } else if (kind == DatabaseKind::Access) {
+        if (QFileInfo(trimmed).suffix().isEmpty())
+            trimmed += QStringLiteral(".accdb");
+    } else if (kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy) {
         while (trimmed.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive))
             trimmed.chop(6);
         if (trimmed.endsWith(QStringLiteral(".mv"), Qt::CaseInsensitive))
@@ -172,6 +201,20 @@ QString normalizeLocalDatabasePath(DatabaseKind kind, const QString& rawPath) {
     return QFileInfo(trimmed).absoluteFilePath();
 }
 
+QString normalizeLocalDatabasePathForOptions(const LocalDatabaseCreateOptions& options) {
+    if (options.driver == DatabaseKind::Access) {
+        QString trimmed = options.targetPath.trimmed();
+        if (trimmed.isEmpty())
+            return {};
+        if (QFileInfo(trimmed).suffix().isEmpty()) {
+            const QString ver = effectiveAccessFormatVersion(options.accessFormatVersion);
+            trimmed += isAccessMdbVersion(ver) ? QStringLiteral(".mdb") : QStringLiteral(".accdb");
+        }
+        return QFileInfo(trimmed).absoluteFilePath();
+    }
+    return normalizeLocalDatabasePath(options.driver, options.targetPath);
+}
+
 QString suggestedConnectionNameForLocalPath(DatabaseKind kind, const QString& path) {
     const QString normalized = normalizeLocalDatabasePath(kind, path);
     if (normalized.isEmpty())
@@ -179,13 +222,14 @@ QString suggestedConnectionNameForLocalPath(DatabaseKind kind, const QString& pa
     QString name = QFileInfo(normalized).fileName();
     if (isDirectoryDatabase(kind))
         return name.trimmed();
-    if (kind == DatabaseKind::H2) {
+    if (kind == DatabaseKind::H2 || kind == DatabaseKind::H2Legacy) {
         while (name.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive))
             name.chop(6);
     } else {
         for (const QString& ext : {QStringLiteral(".sqlite3"), QStringLiteral(".sqlite"),
                                    QStringLiteral(".duckdb"), QStringLiteral(".fdb"),
-                                   QStringLiteral(".gdb"), QStringLiteral(".db")}) {
+                                   QStringLiteral(".gdb"), QStringLiteral(".accdb"),
+                                   QStringLiteral(".mdb"), QStringLiteral(".db")}) {
             if (name.endsWith(ext, Qt::CaseInsensitive)) {
                 name.chop(ext.size());
                 break;
@@ -256,11 +300,30 @@ ConnectionProfile buildCreatedLocalConnectionProfile(const LocalDatabaseCreateOp
 
     if (options.driver == DatabaseKind::SQLite) {
         p.database = result.normalizedPath;
-        p.credentialSource = CredentialSource::Passwordless;
-        if (options.sqliteForeignKeys)
-            p.advanced.initialSql = QStringLiteral("PRAGMA foreign_keys = ON;");
+        if (options.sqliteEncrypt) {
+            p.sqlite.sqlCipherEnabled = true;
+            p.sqlite.sqlCipherCompatibility = options.sqlCipherCompatibility;
+            p.sqlite.sqlCipherKdfIter = options.sqlCipherKdfIter;
+            p.sqlite.sqlCipherPageSize = options.sqlCipherPageSize;
+            p.sqlite.sqlCipherLibraryPath = options.sqlCipherLibraryPath.trimmed();
+            p.sqlite.foreignKeys = options.sqliteForeignKeys;
+            p.sqlite.journalMode = (options.sqliteJournalMode == SqliteJournalMode::Wal)
+                                       ? QStringLiteral("WAL")
+                                       : QStringLiteral("DELETE");
+            p.credentialSource = CredentialSource::Prompt;
+            p.savePassword = false;
+        } else {
+            p.credentialSource = CredentialSource::Passwordless;
+            if (options.sqliteForeignKeys)
+                p.advanced.initialSql = QStringLiteral("PRAGMA foreign_keys = ON;");
+        }
     } else if (options.driver == DatabaseKind::DuckDb) {
         p.database = result.normalizedPath;
+        p.credentialSource = CredentialSource::Passwordless;
+    } else if (options.driver == DatabaseKind::Access) {
+        p.database = result.normalizedPath;
+        p.readOnly = false;
+        p.jdbcDriverJar = options.jdbcDriverJar;
         p.credentialSource = CredentialSource::Passwordless;
     } else if (options.driver == DatabaseKind::Firebird) {
         const QString fbUser = options.user.trimmed();
@@ -280,6 +343,14 @@ ConnectionProfile buildCreatedLocalConnectionProfile(const LocalDatabaseCreateOp
         p.credentialSource = options.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
         if (!options.h2CompatibilityMode.isEmpty())
             p.advanced.extraOptions = QStringLiteral("MODE=") + options.h2CompatibilityMode;
+    } else if (options.driver == DatabaseKind::H2Legacy) {
+        p.jdbcConnectionUrl = result.connectionUrl;
+        p.jdbcDriverClass = result.driverClass.isEmpty()
+                                ? QStringLiteral("org.h2.Driver")
+                                : result.driverClass;
+        p.jdbcDriverJar = options.jdbcDriverJar;
+        p.user = options.user.isEmpty() ? QStringLiteral("sa") : options.user;
+        p.credentialSource = options.password.isEmpty() ? CredentialSource::Passwordless : CredentialSource::Prompt;
     } else if (isDirectoryDatabase(options.driver)) {
         p.jdbcConnectionUrl = result.connectionUrl;
         p.jdbcDriverClass = result.driverClass;
@@ -291,7 +362,8 @@ ConnectionProfile buildCreatedLocalConnectionProfile(const LocalDatabaseCreateOp
 }
 
 LocalDatabaseCreateResult preflightLocalDatabaseCreate(const LocalDatabaseCreateOptions& options) {
-    const bool h2 = options.driver == DatabaseKind::H2;
+    const bool h2 = options.driver == DatabaseKind::H2 || options.driver == DatabaseKind::H2Legacy;
+    const bool access = options.driver == DatabaseKind::Access;
     const bool fb = options.driver == DatabaseKind::Firebird;
     const bool dirDb = isDirectoryDatabase(options.driver);
     if (!supportsLocalDatabaseCreation(options.driver, h2 || fb)) {
@@ -305,13 +377,19 @@ LocalDatabaseCreateResult preflightLocalDatabaseCreate(const LocalDatabaseCreate
     if (raw.contains(QChar(0))) {
         return {false, {}, quesail::trText(QStringLiteral("数据库文件路径包含非法字符。"))};
     }
-    if ((h2 || dirDb) && (raw.contains(QLatin1Char(';')) || raw.contains(QLatin1Char('\\')))) {
+    if ((h2 || access || dirDb) && (raw.contains(QLatin1Char(';')) || raw.contains(QLatin1Char('\\')))) {
         return {false, {}, quesail::trText(QStringLiteral("嵌入式 JDBC 路径不能包含选项分隔符（; 或 \\）。"))};
     }
+    if (access && raw.startsWith(QStringLiteral("//"))) {
+        return {false, {}, quesail::trText(QStringLiteral("Access 文件路径不能以 // 开头。"))};
+    }
 
-    const QString normalized = normalizeLocalDatabasePath(options.driver, raw);
+    const QString normalized = normalizeLocalDatabasePathForOptions(options);
     if (normalized.isEmpty()) {
         return {false, {}, quesail::trText(QStringLiteral("数据库文件路径无效。"))};
+    }
+    if (access && normalized.startsWith(QStringLiteral("//"))) {
+        return {false, normalized, quesail::trText(QStringLiteral("Access 文件路径不能以 // 开头。"))};
     }
 
     const QFileInfo info(normalized);
@@ -339,6 +417,23 @@ LocalDatabaseCreateResult preflightLocalDatabaseCreate(const LocalDatabaseCreate
         if (!isPowerOfTwoInRange(options.sqlitePageSize, 512, 65536)) {
             return {false, normalized, quesail::trText(QStringLiteral("SQLite 页大小须为 512 到 65536 之间的 2 的幂。"))};
         }
+        if (options.sqliteEncrypt) {
+            if (options.password.isEmpty()) {
+                return {false, normalized, quesail::trText(QStringLiteral("请填写 SQLCipher 加密密钥。"))};
+            }
+            SqlCipherSessionOptions sessOpt;
+            sessOpt.cipherCompatibility = options.sqlCipherCompatibility;
+            sessOpt.kdfIter = options.sqlCipherKdfIter;
+            sessOpt.cipherPageSize = options.sqlCipherPageSize;
+            QString optErr;
+            if (buildSqlCipherSessionPragmas(sessOpt, &optErr).isEmpty()) {
+                return {false, normalized, optErr};
+            }
+            if (probeSqlCipherLibraryPath(options.sqlCipherLibraryPath).isEmpty()) {
+                return {false, normalized,
+                        quesail::trText(QStringLiteral("未检测到 SQLCipher 动态库（libsqlcipher）。可点击「一键下载 SQLCipher 驱动」自动安装，或在下方指定本地路径。"))};
+            }
+        }
     } else if (options.driver == DatabaseKind::DuckDb) {
         if (!duckDbDriverReady()) {
             return {false, normalized, quesail::trText(QStringLiteral("请先在驱动管理中安装 DuckDB 驱动。"))};
@@ -361,9 +456,21 @@ LocalDatabaseCreateResult preflightLocalDatabaseCreate(const LocalDatabaseCreate
         const auto probe = probeFirebirdEmbeddedRuntime(options.firebirdEmbeddedRoot);
         if (!probe.available)
             return {false, normalized, probe.detail};
-    } else if (h2 || dirDb) {
+    } else if (h2 || access || dirDb) {
         if (h2 && !isValidH2CompatMode(options.h2CompatibilityMode)) {
             return {false, normalized, quesail::trText(QStringLiteral("不支持的 H2 兼容模式。"))};
+        }
+        if (access) {
+            const QString ver = effectiveAccessFormatVersion(options.accessFormatVersion);
+            if (!isValidAccessFormatVersion(ver)) {
+                return {false, normalized, quesail::trText(QStringLiteral("不支持的 Access 数据库文件版本。"))};
+            }
+            if (isAccessMdbVersion(ver) && !normalized.endsWith(QStringLiteral(".mdb"), Qt::CaseInsensitive)) {
+                return {false, normalized, quesail::trText(QStringLiteral("Access 2000/2003 格式需使用 .mdb 扩展名。"))};
+            }
+            if (!isAccessMdbVersion(ver) && !normalized.endsWith(QStringLiteral(".accdb"), Qt::CaseInsensitive)) {
+                return {false, normalized, quesail::trText(QStringLiteral("Access 2007/2010+ 格式需使用 .accdb 扩展名。"))};
+            }
         }
 #ifdef QUESAIL_HAS_JDBC
         if (!jdbcBridgeSupported()) {
@@ -371,7 +478,9 @@ LocalDatabaseCreateResult preflightLocalDatabaseCreate(const LocalDatabaseCreate
         }
         const QString jar = jdbcJarPath(options.driver, options.jdbcDriverJar);
         if (jar.isEmpty() || !QFileInfo(jar).isFile()) {
-            const QString name = h2 ? QStringLiteral("H2")
+            const QString name = options.driver == DatabaseKind::H2 ? QStringLiteral("H2")
+                               : options.driver == DatabaseKind::H2Legacy ? QStringLiteral("H2 2.1 Legacy")
+                               : options.driver == DatabaseKind::Access ? QStringLiteral("Microsoft Access (UCanAccess)")
                                : options.driver == DatabaseKind::HsqlDb ? QStringLiteral("HSQLDB")
                                : QStringLiteral("Apache Derby");
             return {false, normalized,
@@ -399,7 +508,7 @@ LocalDatabaseCreateResult createLocalDatabase(const LocalDatabaseCreateOptions& 
     const QFileInfo targetInfo(normalized);
     const QString stageName = QStringLiteral(".quesail-new-%1%2")
                                   .arg(QUuid::createUuid().toString(QUuid::Id128),
-                                       stageExtensionFor(options.driver));
+                                       stageExtensionFor(options));
     const QString stagePath = QDir(targetInfo.absolutePath()).filePath(stageName);
     bool committed = false;
     const auto cleanup = qScopeGuard([&] {
@@ -412,7 +521,15 @@ LocalDatabaseCreateResult createLocalDatabase(const LocalDatabaseCreateOptions& 
         out.normalizedPath = normalized;
 
         if (options.driver == DatabaseKind::SQLite) {
-            createSqliteFile(stagePath, options);
+            if (options.sqliteEncrypt) {
+                createSqlCipherDatabaseFile(
+                    stagePath, options.password,
+                    options.sqlCipherCompatibility, options.sqlCipherKdfIter, options.sqlCipherPageSize,
+                    options.sqliteJournalMode == SqliteJournalMode::Wal,
+                    options.sqliteForeignKeys, options.sqlCipherLibraryPath);
+            } else {
+                createSqliteFile(stagePath, options);
+            }
         } else if (options.driver == DatabaseKind::DuckDb) {
             QStringList initSql;
             QSet<QString> usedLower;
@@ -430,6 +547,18 @@ LocalDatabaseCreateResult createLocalDatabase(const LocalDatabaseCreateOptions& 
 #else
             createDuckDbFileWorker(stagePath, options.connectTimeoutSeconds, cancel, initSql);
 #endif
+        } else if (options.driver == DatabaseKind::Access) {
+#ifdef QUESAIL_HAS_JDBC
+            ConnectionProfile p;
+            p.driver = DatabaseKind::Access;
+            p.database = stagePath;
+            p.jdbcDriverJar = options.jdbcDriverJar;
+            p.advanced.connectTimeout = options.connectTimeoutSeconds;
+            p.advanced.readTimeout = options.connectTimeoutSeconds;
+            createAccessLocalDatabaseFile(p, effectiveAccessFormatVersion(options.accessFormatVersion), cancel);
+#else
+            throw std::runtime_error(quesail::trText(QStringLiteral("当前构建未启用嵌入式 JDBC 支持。")).toStdString());
+#endif
         } else if (options.driver == DatabaseKind::Firebird) {
             const QString fbUser = options.user.trimmed();
             const QString effUser =
@@ -439,11 +568,11 @@ LocalDatabaseCreateResult createLocalDatabase(const LocalDatabaseCreateOptions& 
             createFirebirdEmbeddedDatabaseFile(
                 stagePath, effUser, options.firebirdCharset, options.firebirdPageSize,
                 options.firebirdEmbeddedRoot, cancel);
-        } else if (options.driver == DatabaseKind::H2) {
+        } else if (options.driver == DatabaseKind::H2 || options.driver == DatabaseKind::H2Legacy) {
 #ifdef QUESAIL_HAS_JDBC
             ConnectionProfile p;
-            p.driver = DatabaseKind::H2;
-            p.h2File = true;
+            p.driver = options.driver;
+            p.h2File = (options.driver == DatabaseKind::H2);
             p.database = stagePath;
             p.user = options.user.isEmpty() ? QStringLiteral("sa") : options.user;
             p.password = options.password;
@@ -451,6 +580,16 @@ LocalDatabaseCreateResult createLocalDatabase(const LocalDatabaseCreateOptions& 
             p.advanced.connectTimeout = options.connectTimeoutSeconds;
             p.advanced.readTimeout = options.connectTimeoutSeconds;
             createH2LocalDatabaseFile(p, options.h2CompatibilityMode, cancel);
+            if (options.driver == DatabaseKind::H2Legacy) {
+                QString base = normalized;
+                if (base.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive))
+                    base.chop(6);
+                const QString mode = options.h2CompatibilityMode.trimmed();
+                const QString modeClause = mode.isEmpty() ? QString{} : (QStringLiteral(";MODE=") + mode);
+                out.driverClass = QStringLiteral("org.h2.Driver");
+                out.connectionUrl = QStringLiteral("jdbc:h2:file:") + base + modeClause +
+                                    QStringLiteral(";IFEXISTS=TRUE;AUTO_SERVER=TRUE");
+            }
 #else
             throw std::runtime_error(quesail::trText(QStringLiteral("当前构建未启用嵌入式 JDBC 支持。")).toStdString());
 #endif
@@ -507,7 +646,8 @@ LocalDatabaseCreateResult createLocalDatabase(const LocalDatabaseCreateOptions& 
         }
         if (!dirDb) {
             QString stageBase = stagePath;
-            if (options.driver == DatabaseKind::H2 && stageBase.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive))
+            if ((options.driver == DatabaseKind::H2 || options.driver == DatabaseKind::H2Legacy) &&
+                stageBase.endsWith(QStringLiteral(".mv.db"), Qt::CaseInsensitive))
                 stageBase.chop(6);
             if (options.driver == DatabaseKind::SQLite) {
                 QFile::remove(stagePath + QStringLiteral("-wal"));
@@ -515,7 +655,7 @@ LocalDatabaseCreateResult createLocalDatabase(const LocalDatabaseCreateOptions& 
                 QFile::remove(stagePath + QStringLiteral("-journal"));
             } else if (options.driver == DatabaseKind::DuckDb) {
                 QFile::remove(stagePath + QStringLiteral(".wal"));
-            } else if (options.driver == DatabaseKind::H2) {
+            } else if (options.driver == DatabaseKind::H2 || options.driver == DatabaseKind::H2Legacy) {
                 QFile::remove(stageBase + QStringLiteral(".trace.db"));
                 QFile::remove(stageBase + QStringLiteral(".lock.db"));
             }

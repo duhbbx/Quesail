@@ -143,7 +143,7 @@ def main() -> None:
     archives = sorted(
         p for p in args.archives_dir.iterdir()
         if p.is_file() and (p.name.endswith(".tar.gz") or p.name.endswith(".tgz") or p.name.endswith(".zip"))
-        and "-Worker-" in p.name
+        and ("-Worker-" in p.name or "-Driver-" in p.name)
     )
     updated_count = 0
     for archive in archives:

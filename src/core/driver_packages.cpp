@@ -102,6 +102,7 @@ QString packageKey(DriverPackage package) {
     case DriverPackage::OceanBaseOracle: return QStringLiteral("oceanbase-oracle");
     case DriverPackage::Firebird: return QStringLiteral("firebird");
     case DriverPackage::FirebirdEmbedded: return QStringLiteral("firebird-embedded");
+    case DriverPackage::SqlCipher: return QStringLiteral("sqlcipher");
     case DriverPackage::Ignite3: return QStringLiteral("ignite3");
     case DriverPackage::IoTDb: return QStringLiteral("iotdb");
     case DriverPackage::YashanDb: return QStringLiteral("yashandb");
@@ -225,6 +226,11 @@ QString driverPackageDirectory(DriverPackage package) {
         const auto platform = packagePlatform();
         if (platform.isEmpty()) return {};
         key += QLatin1Char('/') + platform + QStringLiteral("/5.0.4");
+    }
+    else if (package == DriverPackage::SqlCipher) {
+        const auto platform = packagePlatform();
+        if (platform.isEmpty()) return {};
+        key += QLatin1Char('/') + platform + QStringLiteral("/4.6.1");
     }
     else if (isWorkerPackage(package)) {
         const auto platform = packagePlatform();
@@ -399,13 +405,24 @@ QString redisPackageLibraryName() {
 #endif
 }
 
+QString sqlCipherPackageLibraryName() {
+#ifdef Q_OS_WIN
+    return QStringLiteral("sqlcipher.dll");
+#elif defined(Q_OS_MACOS)
+    return QStringLiteral("libsqlcipher.dylib");
+#else
+    return QStringLiteral("libsqlcipher.so");
+#endif
+}
+
 QString driverPackageKey(DriverPackage package) {
     return packageKey(package);
 }
 
 DriverComponentKind packageComponentKind(DriverPackage package) {
     if (package == DriverPackage::Java) return DriverComponentKind::JavaRuntime;
-    if (package == DriverPackage::Redis || package == DriverPackage::FirebirdEmbedded)
+    if (package == DriverPackage::Redis || package == DriverPackage::FirebirdEmbedded ||
+        package == DriverPackage::SqlCipher)
         return DriverComponentKind::NativeSharedLibrary;
     if (package == DriverPackage::MongoWorker ||
         package == DriverPackage::CassandraWorker ||
@@ -956,6 +973,14 @@ DriverDownload driverDownload(DriverPackage package) {
             return fbPkg("Firebird-5.0.4.1812-0-linux-arm64.tar.gz",
                          "1a3eb3d46b82e96c784800aeec37287d4c47acec4d8caed6c7897beb4ff6cee0");
         return {};
+    }
+    case DriverPackage::SqlCipher: {
+        const auto platform = packagePlatform();
+        if (platform.isEmpty()) return {};
+        const auto ext = platform.startsWith(QLatin1String("windows"))
+            ? QStringLiteral(".zip") : QStringLiteral(".tar.gz");
+        return {QStringLiteral("Quesail-Driver-SqlCipher-4.6.1-p1-%1%2").arg(platform, ext),
+                {}, {}, 16 * mib, true};
     }
     case DriverPackage::Ignite3:
         return jar("org/apache/ignite/ignite-jdbc/3.1.0/ignite-jdbc-3.1.0-all.jar",

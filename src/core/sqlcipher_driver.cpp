@@ -3,14 +3,19 @@
 #include "sqlcipher_driver.hpp"
 
 #include "quesail/connection_options.hpp"
+#include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
 #include "sqlite_runtime.hpp"
 
 #include <QByteArray>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLibrary>
 #include <QMetaType>
+#include <QScopeGuard>
 #include <QStringList>
 #include <algorithm>
 #include <atomic>
@@ -389,13 +394,80 @@ public:
 
 } // namespace
 
+QString findSqlCipherInDirectory(const QString &dirPath) {
+    if (dirPath.trimmed().isEmpty())
+        return {};
+    const QDir dir(dirPath);
+    if (!dir.exists())
+        return {};
+    const QStringList names = {
+        sqlCipherPackageLibraryName(),
+#if defined(Q_OS_MACOS)
+        QStringLiteral("libsqlcipher.dylib"),
+#elif defined(Q_OS_WIN)
+        QStringLiteral("sqlcipher.dll"),
+        QStringLiteral("libsqlcipher.dll"),
+#else
+        QStringLiteral("libsqlcipher.so"),
+        QStringLiteral("libsqlcipher.so.0"),
+#endif
+    };
+    const QStringList subDirs = {dirPath, dir.filePath(QStringLiteral("lib"))};
+    for (int i = 0; i < int(subDirs.size()); ++i) {
+        const QDir sub(subDirs.at(i));
+        if (!sub.exists())
+            continue;
+        for (int j = 0; j < int(names.size()); ++j) {
+            const QFileInfo fi(sub.filePath(names.at(j)));
+            if (fi.isFile())
+                return fi.absoluteFilePath();
+        }
+    }
+    return {};
+}
+
 QString probeSqlCipherLibraryPath(const QString &customPath) {
     const QString trimmed = customPath.trimmed();
     if (!trimmed.isEmpty()) {
-        if (QFileInfo::exists(trimmed))
-            return trimmed;
+        const QFileInfo fi(trimmed);
+        if (fi.isFile())
+            return fi.absoluteFilePath();
+        if (fi.isDir())
+            return findSqlCipherInDirectory(trimmed);
         return {};
     }
+
+    // Priority 1: Managed in-app downloaded directory.
+    const QString managed = findSqlCipherInDirectory(driverPackageDirectory(DriverPackage::SqlCipher));
+    if (!managed.isEmpty())
+        return managed;
+
+    // Priority 2: Bundled / app sibling directory.
+    const QString bundledRoot = bundledDriverPackagesDirectory();
+    const QString platform = packagePlatform();
+    if (!bundledRoot.isEmpty() && !platform.isEmpty()) {
+        const QString bundled = findSqlCipherInDirectory(
+            QDir(bundledRoot).filePath(QStringLiteral("sqlcipher/%1/4.6.1").arg(platform)));
+        if (!bundled.isEmpty())
+            return bundled;
+    }
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty()) {
+        const QStringList appDirs = {
+#if defined(Q_OS_MACOS)
+            QDir(appDir).filePath(QStringLiteral("../Frameworks")),
+#endif
+            appDir,
+            QDir(appDir).filePath(QStringLiteral("../lib")),
+        };
+        for (int i = 0; i < int(appDirs.size()); ++i) {
+            const QString found = findSqlCipherInDirectory(appDirs.at(i));
+            if (!found.isEmpty())
+                return found;
+        }
+    }
+
+    // Priority 3: System library locations.
     static const QStringList kCandidates = {
 #if defined(Q_OS_MACOS)
         QStringLiteral("/opt/homebrew/opt/sqlcipher/lib/libsqlcipher.dylib"),
@@ -430,6 +502,103 @@ QString probeSqlCipherLibraryPath(const QString &customPath) {
         }
     }
     return {};
+}
+
+void createSqlCipherDatabaseFile(const QString &absPath,
+                                 const QString &passphrase,
+                                 int cipherCompatibility,
+                                 int kdfIter,
+                                 int cipherPageSize,
+                                 bool walJournalMode,
+                                 bool foreignKeys,
+                                 const QString &customLibraryPath) {
+    if (passphrase.isEmpty())
+        failCipher(quesail::trText(QStringLiteral("请填写 SQLCipher 加密密钥。")));
+
+    SqlCipherSessionOptions sessOpt;
+    sessOpt.cipherCompatibility = cipherCompatibility;
+    sessOpt.kdfIter = kdfIter;
+    sessOpt.cipherPageSize = cipherPageSize;
+    QString optErr;
+    const QStringList pragmas = buildSqlCipherSessionPragmas(sessOpt, &optErr);
+    if (!optErr.isEmpty())
+        failCipher(optErr);
+
+    const CipherApi api = loadCipherApi(customLibraryPath);
+    CipherHandle *db = nullptr;
+    const QByteArray encodedPath = QFile::encodeName(absPath);
+    constexpr int kOpenReadWrite = 0x00000002;
+    constexpr int kOpenCreate = 0x00000004;
+    const int openRc = api.open_v2(encodedPath.constData(), &db, kOpenReadWrite | kOpenCreate, nullptr);
+    const auto closeGuard = qScopeGuard([&] {
+        if (db) {
+            api.close(db);
+            db = nullptr;
+        }
+    });
+    if (openRc != kRcOk || !db) {
+        const QString err = db ? QString::fromUtf8(api.errmsg(db))
+                               : quesail::trText(QStringLiteral("无法创建 SQLCipher 数据库文件。"));
+        failCipher(err);
+    }
+
+    auto execOrThrow = [&](const QString &sql, const QString &contextLabel) {
+        const QByteArray bytes = sql.toUtf8();
+        char *errMsg = nullptr;
+        const int rc = api.exec(db, bytes.constData(), nullptr, nullptr, &errMsg);
+        if (rc != kRcOk) {
+            const QString err = errMsg ? QString::fromUtf8(errMsg) : QString::fromUtf8(api.errmsg(db));
+            if (errMsg && api.free_mem)
+                api.free_mem(errMsg);
+            failCipher(quesail::trText(QStringLiteral("%1：%2")).arg(contextLabel, err));
+        }
+    };
+
+    const QByteArray keyBytes = passphrase.toUtf8();
+    if (api.key) {
+        if (api.key(db, keyBytes.constData(), int(keyBytes.size())) != kRcOk) {
+            failCipher(quesail::trText(QStringLiteral("SQLCipher 密钥设置失败：%1"))
+                           .arg(QString::fromUtf8(api.errmsg(db))));
+        }
+    } else {
+        execOrThrow(QStringLiteral("PRAGMA key = '%1';").arg(escapeSqlString(passphrase)),
+                    quesail::trText(QStringLiteral("SQLCipher 密钥设置失败")));
+    }
+
+    for (int i = 0; i < int(pragmas.size()); ++i) {
+        const QString p = pragmas.at(i);
+        if (p.startsWith(QStringLiteral("SELECT "), Qt::CaseInsensitive))
+            continue;
+        execOrThrow(p, quesail::trText(QStringLiteral("SQLCipher 加密参数设置失败")));
+    }
+
+    execOrThrow(walJournalMode ? QStringLiteral("PRAGMA journal_mode = WAL;")
+                               : QStringLiteral("PRAGMA journal_mode = DELETE;"),
+                quesail::trText(QStringLiteral("设置 SQLCipher journal_mode 失败")));
+    execOrThrow(foreignKeys ? QStringLiteral("PRAGMA foreign_keys = ON;")
+                            : QStringLiteral("PRAGMA foreign_keys = OFF;"),
+                quesail::trText(QStringLiteral("设置 SQLCipher foreign_keys 失败")));
+
+    // Materialize encrypted page 1 (salt + encrypted header) while leaving 0 user tables.
+    execOrThrow(QStringLiteral("CREATE TABLE __quesail_sqlcipher_init (id INTEGER); DROP TABLE __quesail_sqlcipher_init;"),
+                quesail::trText(QStringLiteral("初始化 SQLCipher 加密文件头失败")));
+
+    api.close(db);
+    db = nullptr;
+
+    const QFileInfo info(absPath);
+    if (!info.isFile() || info.size() < 100)
+        failCipher(quesail::trText(QStringLiteral("未能生成有效的 SQLCipher 数据库文件。")));
+
+    QFile checkFile(absPath);
+    if (!checkFile.open(QIODevice::ReadOnly))
+        failCipher(quesail::trText(QStringLiteral("无法校验新建的 SQLCipher 数据库文件头。")));
+    const QByteArray header = checkFile.read(16);
+    static const QByteArray kPlaintextSqliteMagic("SQLite format 3\0", 16);
+    if (header == kPlaintextSqliteMagic) {
+        failCipher(quesail::trText(
+            QStringLiteral("检测到生成的文件为未加密 SQLite 格式，请确认指定的是 SQLCipher 动态库而非普通 SQLite 库。")));
+    }
 }
 
 std::unique_ptr<Database> openSqlCipherDatabase(const ConnectionProfile &profile) {

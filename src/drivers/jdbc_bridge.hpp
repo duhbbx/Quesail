@@ -53,6 +53,9 @@ std::unique_ptr<Database> connectIoTDbJdbc(const ConnectionProfile&, bool isolat
 void createH2LocalDatabaseFile(const ConnectionProfile& profile,
                                const QString& compatibilityMode,
                                const Cancellation& cancel);
+void createAccessLocalDatabaseFile(const ConnectionProfile& profile,
+                                   const QString& formatVersion,
+                                   const Cancellation& cancel = cancellation());
 void createHsqlDbLocalDatabaseFiles(const ConnectionProfile& profile,
                                     const QString& dbDir,
                                     const QString& dbName,

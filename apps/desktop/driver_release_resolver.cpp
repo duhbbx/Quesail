@@ -52,6 +52,8 @@ bool removeDirectoryQuiet(const QString &dirPath) {
 QString missingReleaseMessage(quesail::DriverPackage package) {
     if (package == quesail::DriverPackage::Redis)
         return quesail::trText(QStringLiteral("此版本没有对应的 Redis 驱动发布。请使用包含原生组件的安装包。"));
+    if (package == quesail::DriverPackage::SqlCipher)
+        return quesail::trText(QStringLiteral("此版本尚未发布当前平台的 SQLCipher 驱动组件包，可先手动安装 SQLCipher 或在下方指定本地动态库路径。"));
     if (quesail::isWorkerPackage(package))
         return quesail::trText(QStringLiteral("此版本尚未发布独立驱动组件包，可点击「刷新」检测随程序附带的组件或从源码构建。"));
     return quesail::trText(QStringLiteral("此版本的托管 Java 组件尚未发布。可以使用系统 Java 或自定义路径。"));
@@ -450,9 +452,11 @@ DriverActivationOutcome activateExtractedComponentDir(
         finalizeWorkerManifestAfterInstall(activePackage, targetPath, activatedExe, shaHex);
     outcome.message = isJava
         ? quesail::trText(QStringLiteral("Java 运行时已校验并激活。"))
-        : (isWorker
-               ? quesail::trText(QStringLiteral("独立驱动组件已校验并激活，可返回连接测试。"))
-               : quesail::trText(QStringLiteral("Redis 原生驱动已校验并激活。")));
+        : (activePackage == quesail::DriverPackage::SqlCipher
+               ? quesail::trText(QStringLiteral("SQLCipher 加密驱动已校验并激活。"))
+               : (isWorker
+                      ? quesail::trText(QStringLiteral("独立驱动组件已校验并激活，可返回连接测试。"))
+                      : quesail::trText(QStringLiteral("Redis 原生驱动已校验并激活。"))));
     return outcome;
 }
 
@@ -576,8 +580,8 @@ void resolveDriverReleaseAsset(
         });
     };
 
-    // Step 0: Decoupled components-manifest.json lookup for independent worker packages.
-    if (quesail::isWorkerPackage(package)) {
+    // Step 0: Decoupled components-manifest.json lookup for independent worker/native packages.
+    if (quesail::isWorkerPackage(package) || package == quesail::DriverPackage::SqlCipher) {
         const QUrl manifestUrl = resolveMirrorAssetUrl(quesail::componentsManifestUrl(), mirror);
         reportProgress(quesail::trText(QStringLiteral("正在读取组件清单（%1）…")).arg(manifestUrl.host()));
         fetchComponentManifestWithResult(

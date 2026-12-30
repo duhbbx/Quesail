@@ -224,7 +224,7 @@ ComponentManifest parseComponentManifest(const QByteArray &json, QString *errorO
 std::optional<ComponentAssetEntry> selectComponentAsset(const ComponentManifest &manifest,
                                                         DriverPackage package,
                                                         const QString &platform) {
-    if (!manifest.valid || !isWorkerPackage(package))
+    if (!manifest.valid || (!isWorkerPackage(package) && package != DriverPackage::SqlCipher))
         return std::nullopt;
     const QString key = driverPackageKey(package);
     const QString targetPlatform = platform.isEmpty() ? packagePlatform() : platform;

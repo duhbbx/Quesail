@@ -37,6 +37,7 @@ enum class DriverPackage {
     OceanBaseOracle,
     Firebird,
     FirebirdEmbedded,
+    SqlCipher,
     Ignite3,
     IoTDb,
     YashanDb,
@@ -121,6 +122,7 @@ QUrl releaseSha256SumsUrl();
 DriverDownload driverAssetFromSha256Text(DriverDownload, const QByteArray& checksumText);
 DriverDownload githubDriverAsset(DriverDownload, const QByteArray& releaseJson);
 QString redisPackageLibraryName();
+QString sqlCipherPackageLibraryName();
 std::optional<DriverPackage> managedPackageForDriver(DatabaseKind);
 DriverComponentKind packageComponentKind(DriverPackage);
 bool isWorkerPackage(DriverPackage);
