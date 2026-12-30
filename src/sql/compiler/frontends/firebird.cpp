@@ -1,6 +1,6 @@
 #include "frontends_mysql.hpp"
 #include "frontends_oracle.hpp"
-#include "frontends_other.hpp"
+#include "frontends_embedded.hpp"
 #include "frontends_postgres.hpp"
 #include "../dialects/ext/firebird_context.hpp"
 #include "../dialects/ext/firebird_session.hpp"

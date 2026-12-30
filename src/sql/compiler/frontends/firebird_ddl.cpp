@@ -1,5 +1,5 @@
 #include "frontends_mysql.hpp"
-#include "frontends_other.hpp"
+#include "frontends_embedded.hpp"
 #include "frontends_postgres.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"

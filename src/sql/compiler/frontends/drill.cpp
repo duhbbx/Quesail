@@ -1,5 +1,5 @@
 #include "frontends_mysql.hpp"
-#include "frontends_other.hpp"
+#include "frontends_warehouse.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "../parser/sql_literal.hpp"
 
@@ -352,7 +352,11 @@ ExprId DrillParser::postfix(ExprId base) {
         fail("Drill subscripts require a nonnegative integer or a string field key");
       const auto kind = token.kind == TokenKind::String ? ExprKind::String : ExprKind::Number;
       take();
-      access.operands.push_back(node({kind, {begin, token.range.end}, negative ? "-" + token.value : token.value, {}, {}}));
+      ModelExpression subExpr;
+      subExpr.kind = kind;
+      subExpr.origin = {begin, token.range.end};
+      subExpr.value = negative ? "-" + token.value : token.value;
+      access.operands.push_back(node(std::move(subExpr)));
       expect("]");
     }
     access.value.push_back(static_cast<char>(SubscriptKind::Index));
