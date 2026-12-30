@@ -33,6 +33,12 @@
 
 namespace {
 using namespace quesail;
+bool supportsReadOnlyDdlSession(DatabaseKind driver) {
+    using K = DatabaseKind;
+    return isFileDatabase(driver) ||
+           (isMySqlFamily(driver) && driver != K::Dolt && driver != K::TdSql && driver != K::GoldenDb) ||
+           usesNativePostgres(driver);
+}
 const ObjectBatchSqlKind batchSqlKinds[] = {
     ObjectBatchSqlKind::Create,
     ObjectBatchSqlKind::Select,
@@ -500,7 +506,7 @@ void MainWindow::submitBatchObjectDdl(const QString& id, const QVector<quesail::
     const auto& context = nodes.front();
     auto profile = databaseToolProfile(id, context);
     if (!profile || !quesail::supportsObjectBatchDdl(profile->driver, context.kind, ddl)) return;
-    if (profile->driver != quesail::DatabaseKind::Dameng)
+    if (supportsReadOnlyDdlSession(profile->driver))
         profile->readOnly = true;
     profile->advanced.initialSql.clear();
     QString path;
@@ -555,7 +561,7 @@ void MainWindow::submitFolderBatchDdl(const QString& id, const quesail::CatalogN
     if (service_.busy() || workspaceCloseFlow_) return;
     auto profile = databaseToolProfile(id, folder);
     if (!profile || !quesail::supportsObjectBatchDdl(profile->driver, childKind, ddl)) return;
-    if (profile->driver != quesail::DatabaseKind::Dameng)
+    if (supportsReadOnlyDdlSession(profile->driver))
         profile->readOnly = true;
     profile->advanced.initialSql.clear();
     QString path;
@@ -720,7 +726,7 @@ void MainWindow::submitCatalogDdl(const QString& id, const quesail::CatalogNode&
     if (!profile || !quesail::supportsCatalogDdl(profile->driver,node,action)) return;
     // Dameng's DBMS_METADATA.GET_DDL writes to an internal temporary table and
     // fails with -6506 if a session is forced into read-only mode.
-    if (profile->driver != quesail::DatabaseKind::Dameng)
+    if (supportsReadOnlyDdlSession(profile->driver))
         profile->readOnly = true;
     profile->advanced.initialSql.clear();
     const auto title = action == quesail::CatalogDdl::Create ? QString("生成 CREATE 语句")
