@@ -355,7 +355,7 @@ QFrame *DorisMvPage::buildCreateWizardCard(QWidget *parent) {
     executeCreateBtn_ = new PushButton(trText(QStringLiteral("执行创建")), card);
     executeCreateBtn_->setObjectName(QStringLiteral("dorisMvExecuteCreateBtn"));
     executeCreateBtn_->setProperty("primary", true);
-    executeCreateBtn_->setIcon(quickActionIcon(QuickActionIcon::Run, false));
+    executeCreateBtn_->setIcon(quickActionIcon(QuickActionIcon::Run, false, Qt::white));
     btnRow->addWidget(previewDdlBtn_);
     btnRow->addWidget(executeCreateBtn_);
     layout->addLayout(btnRow);

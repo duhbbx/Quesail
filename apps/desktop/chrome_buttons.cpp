@@ -6,6 +6,7 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QComboBox>
+#include <QDynamicPropertyChangeEvent>
 #include <QFile>
 #include <QFrame>
 #include <QGridLayout>
@@ -942,22 +943,17 @@ void setTextMenuIcons(QMenu &menu) {
 }
 
 void setButtonIcon(QToolButton *button, QuickActionIcon icon, const QColor &foreground) {
-    button->setIcon(quickActionIcon(icon, false, foreground));
+    button->setProperty("_qActionIcon", int(icon));
+    button->setProperty("_qActionIconExplicitFg", foreground.isValid());
+    const bool inv = button->property("primary").toBool() || button->property("destructive").toBool() || button->objectName() == QLatin1String("runQuery");
+    button->setIcon(quickActionIcon(icon, false, foreground.isValid() ? foreground : (inv ? QColor(Qt::white) : QColor())));
     button->setIconSize(QSize(15, 15));
-    // Qt 会在带文字按钮的 sizeHint 里给文字加两个空格的宽度。
-    // 图标和文字从起始边绘制时，这段留白落在文字末端，从左到右排列时在右侧。
     button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
 }
-
 Button::Button(const QString &text, const QString &name, QWidget *parent) : QToolButton(parent) {
-    setText(text);
-    setObjectName(name);
-    setCursor(Qt::PointingHandCursor);
-    setToolButtonStyle(Qt::ToolButtonTextOnly);
+    setText(text); setObjectName(name); setCursor(Qt::PointingHandCursor); setToolButtonStyle(Qt::ToolButtonTextOnly);
 }
-
-Button::Button(const QString &text, const QString &name, QuickActionIcon icon, QWidget *parent)
-    : Button(text, name, parent) {
+Button::Button(const QString &text, const QString &name, QuickActionIcon icon, QWidget *parent) : Button(text, name, parent) {
     setButtonIcon(this, icon);
 }
 
@@ -969,11 +965,21 @@ QSize Button::sizeHint() const {
         QStyleOptionToolButton::HasMenu | QStyleOptionToolButton::MenuButtonPopup | QStyleOptionToolButton::Arrow;
     if (option.toolButtonStyle == Qt::ToolButtonTextBesideIcon && !option.icon.isNull() && !option.text.isEmpty() &&
         !(option.features & reserved)) {
-        // 扣除 Qt 在文字末端多计的两个空格，保留样式表定义的内边距和最小宽度。
         const int extra = 2 * option.fontMetrics.horizontalAdvance(QLatin1Char(' '));
         hint.setWidth(qMax(minimumWidth(), hint.width() - extra));
     }
     return hint;
+}
+bool Button::event(QEvent *event) {
+    if (event && event->type() == QEvent::DynamicPropertyChange &&
+        property("_qActionIcon").isValid() && !property("_qActionIconExplicitFg").toBool()) {
+        const auto prop = static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName();
+        if (prop == "primary" || prop == "destructive") {
+            const bool inv = property("primary").toBool() || property("destructive").toBool() || objectName() == QLatin1String("runQuery");
+            setIcon(quickActionIcon(static_cast<QuickActionIcon>(property("_qActionIcon").toInt()), false, inv ? QColor(Qt::white) : QColor()));
+        }
+    }
+    return QToolButton::event(event);
 }
 
 QPixmap DatabaseErrorDialog::errorIcon() {

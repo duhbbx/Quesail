@@ -133,6 +133,9 @@ public:
     Button(const QString &text, const QString &name, QuickActionIcon icon, QWidget *parent = nullptr);
 
     QSize sizeHint() const override;
+
+protected:
+    bool event(QEvent *event) override;
 };
 
 class CategoryList : public QListWidget {

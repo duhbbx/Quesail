@@ -456,7 +456,9 @@ void TopUtilityToolbar::retranslate() {
 void TopUtilityToolbar::refreshTheme() {
     const auto &c = quesail::activeThemeSpec().colors;
     const QColor normalIcon(c.textPrimary);
-    const QColor pillIcon = (updateReadyCount_ > 0) ? QColor(c.badgeDevFg) : QColor(Qt::white);
+    const QColor pillIcon = (updateReadyCount_ > 0)
+        ? QColor(c.badgeDevFg)
+        : (updateAvailableCount_ > 0 ? QColor(c.accentText) : QColor(c.textPrimary));
 
     static_cast<UtilityToolButton *>(updateBtn_)->refreshIcon(pillIcon);
     const QList<QToolButton *> standardButtons{

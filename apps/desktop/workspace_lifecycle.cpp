@@ -38,13 +38,41 @@
 #include <QThreadPool>
 #include <QTimer>
 #include <atomic>
+#include <memory>
 
 namespace {
+void setDialogButtonText(QAbstractButton *button, const QString &key) {
+    if (!button)
+        return;
+    const QString text = quesail::trText(key);
+    button->setProperty("_qI18nKey", key);
+    button->setProperty("_qI18nOut", text);
+    button->setProperty("_qI18nTouched", true);
+    button->setText(text);
+}
+
+QMessageBox::StandardButton promptSaveBeforeClose(
+    QWidget *parent,
+    const QString &objectName,
+    const QString &title,
+    const QString &text,
+    bool saveEnabled = true) {
+    quesail::ui::MessageDialog box(
+        QMessageBox::Question, title, text,
+        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, parent);
+    box.setObjectName(objectName);
+    setDialogButtonText(box.button(QMessageBox::Discard), QStringLiteral("不保存并关闭"));
+    if (auto *save = box.button(QMessageBox::Save))
+        save->setEnabled(saveEnabled);
+    box.setDefaultButton(QMessageBox::Cancel);
+    return static_cast<QMessageBox::StandardButton>(box.exec());
+}
+
 bool discardChanges(QWidget* parent,const QString& title,const QString& text) {
     quesail::ui::MessageDialog box(QMessageBox::Question,title,text,QMessageBox::Discard|QMessageBox::Cancel,parent);
     box.setObjectName("workspaceDiscardChanges");
-    box.button(QMessageBox::Discard)->setText("放弃修改并关闭");
-    box.button(QMessageBox::Cancel)->setText("返回自行处理");
+    setDialogButtonText(box.button(QMessageBox::Discard), QStringLiteral("放弃修改并关闭"));
+    setDialogButtonText(box.button(QMessageBox::Cancel), QStringLiteral("返回自行处理"));
     box.setDefaultButton(QMessageBox::Cancel);
     return box.exec()==QMessageBox::Discard;
 }
@@ -94,17 +122,11 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
         }
         if(preferences_.confirmCloseUnsavedQueryTab && query->kind==quesail::WorkspaceTabKind::Query && query->dirty()) {
             tabs_->setCurrentWidget(pane);
-            quesail::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",quesail::trText(QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？")).arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
-            box.setObjectName("workspaceSaveSql");
-            if (auto *discard = box.button(QMessageBox::Discard)) {
-                const QString discardText = quesail::trText(QStringLiteral("不保存并关闭"));
-                discard->setProperty("_qI18nKey", QStringLiteral("不保存并关闭"));
-                discard->setProperty("_qI18nOut", discardText);
-                discard->setProperty("_qI18nTouched", true);
-                discard->setText(discardText);
-            }
-            box.setDefaultButton(QMessageBox::Cancel);
-            const auto choice=box.exec();
+            const auto choice = promptSaveBeforeClose(
+                this, QStringLiteral("workspaceSaveSql"),
+                quesail::trText(QStringLiteral("保存 SQL 草稿")),
+                quesail::trText(QStringLiteral("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？")).arg(title),
+                true);
             if(choice!=QMessageBox::Save && choice!=QMessageBox::Discard)return false;
             if(choice==QMessageBox::Save && !query->saveSqlFile())return false;
         }
@@ -151,7 +173,48 @@ bool MainWindow::prepareWorkspaceClose(WorkspacePane* pane,bool transactionConfi
             quesail::trText(QString("放弃“%1”尚未保存的%2修改并关闭？")).arg(split->spec->node.object, parts));
     } else if(auto* source=dynamic_cast<SourcePane*>(pane);source && source->dirty()) {
         tabs_->setCurrentWidget(pane);
-        if(!discardChanges(this,"关闭定义编辑",quesail::trText(QString("放弃“%1”尚未保存的对象定义并关闭？")).arg(title)))return false;
+        const bool canSave = source->loaded && !source->needsReload && !service_.busy() &&
+                             source->save && source->save->isEnabled();
+        const auto choice = promptSaveBeforeClose(
+            this, QStringLiteral("workspaceDiscardChanges"),
+            quesail::trText(QStringLiteral("保存对象定义")),
+            quesail::trText(QStringLiteral("“%1”的对象定义有未保存修改。关闭前是否保存？")).arg(title),
+            canSave);
+        if (choice == QMessageBox::Discard)
+            return true;
+        if (choice != QMessageBox::Save)
+            return false;
+        source->setProperty("_quesailCloseAfterSave", true);
+        QTimer::singleShot(0, this, [this, guarded = QPointer<SourcePane>(source)] {
+            if (!guarded || tabs_->indexOf(sourceWorkspace(guarded)) < 0)
+                return;
+            auto conn = std::make_shared<QMetaObject::Connection>();
+            *conn = connect(
+                &service_, &quesail::QueryService::sourceDesignCompleted, this,
+                [this, guarded, conn](const QString &id, const quesail::SourceDesignResult &result) {
+                    if (!guarded || id != guarded->requestId)
+                        return;
+                    QObject::disconnect(*conn);
+                    if (!guarded->property("_quesailCloseAfterSave").toBool())
+                        return;
+                    guarded->setProperty("_quesailCloseAfterSave", false);
+                    if (result.error.isEmpty() && !result.cancelled && !result.deleted &&
+                        result.refreshError.isEmpty() && !guarded->dirty()) {
+                        const QPointer<WorkspacePane> target(sourceWorkspace(guarded));
+                        QTimer::singleShot(0, this, [this, target] {
+                            if (target && tabs_->indexOf(target) >= 0)
+                                requestCloseWorkspaceTab(target);
+                        });
+                    }
+                });
+            saveSource(guarded);
+            if (!guarded || !guarded->saving) {
+                QObject::disconnect(*conn);
+                if (guarded)
+                    guarded->setProperty("_quesailCloseAfterSave", false);
+            }
+        });
+        return false;
     }
     return true;
 }
@@ -249,17 +312,11 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
             const QString kindKey = lazy->sessionEntry().value(QStringLiteral("kind")).toString(QStringLiteral("query"));
             if (kindKey == QLatin1String("query")) {
                 const QString title = tabs_->tabText(idx);
-                quesail::ui::MessageDialog box(QMessageBox::Question,"保存 SQL 草稿",quesail::trText(QString("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？")).arg(title),QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,this);
-                box.setObjectName("workspaceSaveSql");
-                if (auto *discard = box.button(QMessageBox::Discard)) {
-                    const QString discardText = quesail::trText(QStringLiteral("不保存并关闭"));
-                    discard->setProperty("_qI18nKey", QStringLiteral("不保存并关闭"));
-                    discard->setProperty("_qI18nOut", discardText);
-                    discard->setProperty("_qI18nTouched", true);
-                    discard->setText(discardText);
-                }
-                box.setDefaultButton(QMessageBox::Cancel);
-                const auto choice = box.exec();
+                const auto choice = promptSaveBeforeClose(
+                    this, QStringLiteral("workspaceSaveSql"),
+                    quesail::trText(QStringLiteral("保存 SQL 草稿")),
+                    quesail::trText(QStringLiteral("“%1”的 SQL 有未保存修改。关闭前是否保存到文件？")).arg(title),
+                    true);
                 if (choice == QMessageBox::Discard)
                     continue;
                 if (choice != QMessageBox::Save) {
@@ -276,7 +333,11 @@ void MainWindow::closeWorkspacePanes(const QVector<QPointer<WorkspacePane>>& tar
             ptr = materializeLazyTab(idx);
         }
         if (ptr && tabs_->indexOf(ptr)>=0 && !prepareWorkspaceClose(ptr,transactionConfirmed)) {
-            status_->setText("已取消关闭，相关标签和未提交事务已保留");return;
+            if (ptr && ptr->property("_quesailCloseAfterSave").toBool())
+                status_->setText(quesail::trText(QStringLiteral("正在保存对象定义，保存成功后将自动关闭标签")));
+            else
+                status_->setText("已取消关闭，相关标签和未提交事务已保留");
+            return;
         }
     }
     pendingCloseEdit_=editAfter;

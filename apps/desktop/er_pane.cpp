@@ -1181,9 +1181,23 @@ bool ErPane::prepareClose() {
         return false;
     }
     if (dirty_) {
-        const auto choice = quesail::ui::MessageDialog::question(this,"保存 ER 模型","关闭前是否保存模型修改？",
-                    QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Cancel);
-        if (choice == QMessageBox::Cancel || (choice == QMessageBox::Save && !saveFile())) return false;
+        quesail::ui::MessageDialog box(
+            QMessageBox::Question,
+            quesail::trText(QStringLiteral("保存 ER 模型")),
+            quesail::trText(QStringLiteral("关闭前是否保存模型修改？")),
+            QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+            this);
+        if (auto *discard = box.button(QMessageBox::Discard)) {
+            const QString discardText = quesail::trText(QStringLiteral("不保存并关闭"));
+            discard->setProperty("_qI18nKey", QStringLiteral("不保存并关闭"));
+            discard->setProperty("_qI18nOut", discardText);
+            discard->setProperty("_qI18nTouched", true);
+            discard->setText(discardText);
+        }
+        box.setDefaultButton(QMessageBox::Cancel);
+        const auto choice = static_cast<QMessageBox::StandardButton>(box.exec());
+        if (choice == QMessageBox::Cancel || (choice == QMessageBox::Save && !saveFile()))
+            return false;
     }
     return true;
 }

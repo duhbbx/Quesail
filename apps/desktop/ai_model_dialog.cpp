@@ -699,6 +699,7 @@ private:
         finishEdit.setProperty("primary", true);
         add.setIcon(quickActionIcon(Icon::Add, false, Qt::white));
         finishEdit.setIcon(quickActionIcon(Icon::Check, false, Qt::white));
+        finishEdit.setIcon(quickActionIcon(Icon::Check, false, Qt::white));
         add.setObjectName("aiAddProfile");
         edit.setObjectName("aiEditProfile");
         remove.setObjectName("aiRemoveProfile");

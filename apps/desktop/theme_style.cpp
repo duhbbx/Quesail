@@ -845,18 +845,28 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
             background:%4;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton {
-            background:%5; color:white; border:0; border-radius:6px;
+            background:%5; color:%2; border:1px solid %6; border-radius:6px;
             padding:2px 8px; min-width:44px; margin-right:2px; font-weight:600;
         }
-        QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:hover,
+        QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:hover {
+            background:%3; color:%2; border-color:%6;
+        }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:pressed {
-            background:%6; color:white;
+            background:%4; color:%2; border-color:%6;
+        }
+    )").arg(c.borderSubtle, c.textPrimary, c.bgHover, c.bgPressed, c.bgSurface, c.border)
+        + QStringLiteral(R"(
+        QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton[updateState="available"] {
+            background:%1; color:%2; border:1px solid %3;
+        }
+        QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton[updateState="available"]:hover,
+        QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton[updateState="available"]:pressed {
+            background:%4; color:%2; border-color:%3;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton[updateState="ready"] {
-            background:%7; color:%8; border:1px solid %8;
+            background:%5; color:%6; border:1px solid %6;
         }
-    )").arg(c.borderSubtle, c.textPrimary, c.bgHover, c.bgPressed,
-            c.accent, c.accentHover, c.badgeDevBg, c.badgeDevFg)
+    )").arg(c.accentSoft, c.accentText, c.accentBorder, c.bgSelected, c.badgeDevBg, c.badgeDevFg)
         + QStringLiteral(R"(
         QWidget#scriptRepoDock { background:%1; }
         QWidget#scriptRepoDockHeader { background:%2; border-bottom:1px solid %3; }
