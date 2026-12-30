@@ -40,6 +40,59 @@ class CheckCoverageTests(unittest.TestCase):
         self.assertEqual(cc.classify_layer("services/web-api/main.go"), "go_services")
         self.assertEqual(cc.classify_layer("apps/tools/mongo_worker/main.go"), "go_workers")
         self.assertEqual(cc.classify_layer("deploy/terraform/terraform-provider-quesail/main.go"), "go_terraform")
+        self.assertEqual(cc.classify_layer("apps/web/src/utils/sqlIdentifiers.ts"), "web")
+        self.assertIsNone(cc.classify_layer("apps/web/src/utils/__tests__/sqlHelpers.test.ts"))
+        self.assertEqual(cc.classify_layer("src/drivers/jdbc/Bridge.java"), "java_bridge")
+
+    def test_branch_coverage_and_web_path_prefix(self) -> None:
+        lcov_text = "\n".join(
+            [
+                "SF:src/utils/sqlIdentifiers.ts",
+                "DA:1,1",
+                "DA:2,0",
+                "BRDA:1,0,0,1",
+                "BRDA:1,0,1,0",
+                "BRDA:2,0,0,-",
+                "end_of_record",
+            ]
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            lcov_path = pathlib.Path(tmp) / "web.lcov"
+            json_out = pathlib.Path(tmp) / "cov.json"
+            lcov_path.write_text(lcov_text + "\n", encoding="utf-8")
+            files_cov: dict[str, cc.FileCoverage] = {}
+            cc.parse_lcov(lcov_path, files_cov, path_prefix="apps/web/")
+            self.assertIn("apps/web/src/utils/sqlIdentifiers.ts", files_cov)
+            layers = cc.summarize_layers(files_cov)
+            self.assertEqual(layers["web"].covered_lines, 1)
+            self.assertEqual(layers["web"].total_lines, 2)
+            self.assertEqual(layers["web"].covered_branches, 1)
+            self.assertEqual(layers["web"].total_branches, 3)
+            self.assertAlmostEqual(layers["web"].branch_pct, 33.33)
+            md = cc.render_markdown(layers, None, [], None, branch_summary=True)
+            self.assertIn("Branch Coverage", md)
+            self.assertIn("1/3 (33.33%)", md)
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--lcov", str(lcov_path), "--json-out", str(json_out)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            # Without path_prefix, standalone raw SF:src/utils/... won't match web layer; test explicit Java file too.
+            self.assertNotEqual(proc.returncode, 0)
+            java_lcov = pathlib.Path(tmp) / "java.lcov"
+            java_lcov.write_text("SF:src/drivers/jdbc/DamengTls.java\nDA:1,1\nBRDA:1,0,0,1\nBRDA:1,0,1,1\nend_of_record\n", encoding="utf-8")
+            proc2 = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), "--lcov", str(java_lcov), "--branch-summary", "--json-out", str(json_out)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc2.returncode, 0, proc2.stderr)
+            report = json.loads(json_out.read_text(encoding="utf-8"))
+            self.assertEqual(report["layers"]["java_bridge"]["covered_branches"], 2)
+            self.assertEqual(report["layers"]["java_bridge"]["total_branches"], 2)
+            self.assertAlmostEqual(report["layers"]["java_bridge"]["branch_pct"], 100.0)
 
     def test_parse_lcov_diff_stats_and_top_uncovered(self) -> None:
         lcov_text = "\n".join(

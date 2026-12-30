@@ -125,6 +125,7 @@ std::optional<Diagnostic> observeTiDbSnapshotContext(TiDbReadContext &state, con
     case Action::NamedRollback:
     case Action::OracleSet:
     case Action::SetCharacteristics:
+    case Action::SetConstraintTiming:
       break;
     }
     return {};

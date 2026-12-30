@@ -1,6 +1,7 @@
 #include "memo_internal.hpp"
 #include "quesail/sql/optimizer/explain_feedback.hpp"
 #include "quesail/sql/optimizer/rex_semantic.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 
 namespace quesail::sql::optimizer {
 namespace detail {
@@ -180,7 +181,9 @@ std::optional<double> Memo::numericLiteral(RexId ref) const {
   if (rn.kind == RexKind::Int64) return double(rn.intValue);
   if (rn.kind == RexKind::Double && std::isfinite(rn.doubleValue)) return rn.doubleValue;
   if (!rexExprFlags(logical, ref).hasModel) return {};
-  const auto [qid, eid] = rexProvenance(logical, ref); const auto &ep = exprAt(logical, qid, eid);
+  const auto prov = rexProvenance(logical, ref);
+  const auto qid = prov.first;
+  const auto eid = prov.second; const auto &ep = exprAt(logical, qid, eid);
   std::string text;
   if (ep.kind == ModelExprKind::Number) text = ep.value;
   else if (ep.kind == ModelExprKind::Unary && ep.value == "-" && ep.operands.size() == 1) {
@@ -188,11 +191,7 @@ std::optional<double> Memo::numericLiteral(RexId ref) const {
     if (inner.kind == ModelExprKind::Number) text = "-" + inner.value;
   }
   if (text.empty()) return {};
-  try {
-    std::size_t pos = 0;
-    const double v = std::stod(text, &pos);
-    if (pos == text.size() && std::isfinite(v)) return v;
-  } catch (...) {}
+  if (const auto v = compiler::parseStrictDouble(text)) return *v;
   return {};
 }
 
@@ -203,7 +202,9 @@ std::optional<std::string> Memo::literalKey(RexId ref) const {
   if (rn.kind == RexKind::Boolean) return rn.boolValue ? "true" : "false";
   if (rn.kind == RexKind::Int64) return std::to_string(rn.intValue);
   if (!rexExprFlags(logical, ref).hasModel) return {};
-  const auto [qid, eid] = rexProvenance(logical, ref); const auto &ep = exprAt(logical, qid, eid);
+  const auto prov = rexProvenance(logical, ref);
+  const auto qid = prov.first;
+  const auto eid = prov.second; const auto &ep = exprAt(logical, qid, eid);
   if (ep.kind == ModelExprKind::String || ep.kind == ModelExprKind::Number) return ep.value;
   if (ep.kind == ModelExprKind::Boolean) return uppercase(ep.value) == "TRUE" ? "true" : "false";
   if (ep.kind == ModelExprKind::Unary && ep.value == "-" && ep.operands.size() == 1) {
@@ -340,7 +341,6 @@ std::optional<int> Memo::constantPredicate(QueryId qid, ExprId eid, std::size_t 
     return std::pair<int, std::string>{
         1, first == std::string::npos ? "0" : value.value.substr(first)};
   };
-  const auto dialect = logical.program.sourceDialect;
   if (e.kind == ModelExprKind::Number &&
       optimizerDialectPolicy(logical.program.sourceProfile()).usesZeroOneBooleanComparison)
     if (auto value = scalar(e))
@@ -572,7 +572,9 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
   c.stop();
   if (depth >= c.options.maxDepth) return {};
   if (!rexExprFlags(logical, ref).hasModel) return rexTruth(ref, {}, depth);
-  const auto [qid, eid] = rexProvenance(logical, ref);
+  const auto prov = rexProvenance(logical, ref);
+  const auto qid = prov.first;
+  const auto eid = prov.second;
   const auto &e = exprAt(logical, qid, eid);
   if (e.extraOrEmpty().unresolvedBooleanName) return {};
   if (auto value = constantPredicate(ref))
@@ -585,12 +587,8 @@ Truth Memo::truth(RexId ref, std::size_t depth) {
   if (e.kind == ModelExprKind::Null)
     return {0, 0, false};
   if (e.kind == ModelExprKind::Number) {
-    try {
-      const auto n = std::stold(e.value);
-      if (std::isfinite(n))
-        return n == 0 ? Truth{0, 1, false} : Truth{1, 0, false};
-    } catch (const std::exception &) {
-    }
+    if (const auto n = compiler::parseStrictLongDouble(e.value))
+      return *n == 0 ? Truth{0, 1, false} : Truth{1, 0, false};
   }
   if (e.kind == ModelExprKind::In && !e.query && !e.operands.empty()) {
     bool null = false, known = true;
@@ -1207,7 +1205,6 @@ double Memo::unpivotFactor(const RelNode &n,bool &assumed) {
 double Memo::pivotRows(const RelNode &n,double inputRows,bool &assumed) {
   const auto &shape=*query(n.query).tables.at(*n.table).pivot;
   if (shape.groupingOrdinals.empty()) {
-    const auto dialect=logical.program.sourceDialect;
     if (optimizerDialectPolicy(logical.program.sourceProfile()).singleRowEmptyAggregate || inputRows>0) return 1.;
     assumed=true;
     return 0.;

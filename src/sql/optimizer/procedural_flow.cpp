@@ -4,6 +4,7 @@
 #include "quesail/sql/ir/procedural_ir.hpp"
 #include "quesail/sql/optimizer/procedural_advanced_analysis.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include <algorithm>
 #include <cctype>
@@ -311,12 +312,8 @@ private:
     }
     if (t.kind == ProcTokKind::Number) {
       ++pos_;
-      try {
-        std::size_t p = 0;
-        const long long v = std::stoll(t.text, &p, 10);
-        if (p == t.text.size()) return makeIntNode(arena_, static_cast<std::int64_t>(v));
-      } catch (...) {
-      }
+      if (const auto v = compiler::parseStrictInt64(t.text))
+        return makeIntNode(arena_, *v);
       return 0;
     }
     if (t.kind == ProcTokKind::String) {

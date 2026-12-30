@@ -1,0 +1,24 @@
+{
+  "description": "Ratchet baseline of pre-existing cross-TU duplicate type names; must only shrink.",
+  "entries": [
+    "quesail::sql::compiler::conversion_ddl_detail::LowerStatementContext",
+    "quesail::sql::compiler::script_context_detail::CnosDbDatabaseLookup",
+    "quesail::sql::compiler::script_context_detail::CreateTableHost",
+    "quesail::sql::compiler::script_context_detail::SqlServerPartitionLookup",
+    "quesail::sql::optimizer::interpreter_eval_detail::Accumulator",
+    "quesail::sql::optimizer::interpreter_eval_detail::AggregateKind",
+    "quesail::sql::optimizer::interpreter_eval_detail::AggregateTerm",
+    "quesail::sql::optimizer::interpreter_eval_detail::EvalHost",
+    "quesail::sql::optimizer::interpreter_eval_detail::FrameBound",
+    "quesail::sql::optimizer::interpreter_eval_detail::FrameUnit",
+    "quesail::sql::optimizer::interpreter_eval_detail::FrameValue",
+    "quesail::sql::optimizer::interpreter_eval_detail::OffsetValue",
+    "quesail::sql::optimizer::interpreter_eval_detail::OrderedCounts",
+    "quesail::sql::optimizer::interpreter_eval_detail::Ranking",
+    "quesail::sql::optimizer::interpreter_eval_detail::TileBuckets",
+    "quesail::sql::optimizer::interpreter_eval_detail::Truth",
+    "quesail::sql::optimizer::interpreter_eval_detail::WindowFrame",
+    "quesail::sql::optimizer::interpreter_eval_detail::WindowOrder",
+    "quesail::sql::optimizer::interpreter_eval_detail::WindowTerm"
+  ]
+}

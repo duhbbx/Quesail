@@ -1,4 +1,6 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_warehouse.hpp"
+#include "frontends_postgres.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include "quesail/sql/compiler/literal_facts.hpp"
 #include <algorithm>

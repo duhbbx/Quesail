@@ -11,6 +11,7 @@
 #include <QHostAddress>
 #include <QRegularExpression>
 #include <QUrl>
+#include <stdexcept>
 
 namespace quesail {
 namespace {

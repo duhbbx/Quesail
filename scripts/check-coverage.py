@@ -29,6 +29,8 @@ DIFF_THRESHOLDS_PCT: dict[str, float] = {
     "go_services": 60.0,
     "go_workers": 60.0,
     "go_terraform": 60.0,
+    "web": 60.0,
+    "java_bridge": 60.0,
 }
 
 LAYER_ORDER = [
@@ -41,6 +43,8 @@ LAYER_ORDER = [
     "go_services",
     "go_workers",
     "go_terraform",
+    "web",
+    "java_bridge",
 ]
 
 
@@ -48,18 +52,29 @@ LAYER_ORDER = [
 class FileCoverage:
     instrumented: set[int] = dataclasses.field(default_factory=set)
     covered: set[int] = dataclasses.field(default_factory=set)
+    branches_total: int = 0
+    branches_covered: int = 0
+    branch_map: dict[tuple[int, int, int], bool] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass
 class LayerStats:
     covered_lines: int = 0
     total_lines: int = 0
+    covered_branches: int = 0
+    total_branches: int = 0
 
     @property
     def pct(self) -> float:
         if self.total_lines <= 0:
             return 0.0
         return round(100.0 * self.covered_lines / self.total_lines, 2)
+
+    @property
+    def branch_pct(self) -> float:
+        if self.total_branches <= 0:
+            return 0.0
+        return round(100.0 * self.covered_branches / self.total_branches, 2)
 
 
 def normalize_rel_path(raw_path: str) -> str | None:
@@ -93,6 +108,12 @@ def classify_layer(rel_path: str) -> str | None:
         if rel_path.startswith("deploy/terraform/"):
             return "go_terraform"
         return None
+    if rel_path.endswith(".java") and rel_path.startswith("src/drivers/jdbc/"):
+        return "java_bridge"
+    if (rel_path.endswith(".ts") or rel_path.endswith(".tsx")) and rel_path.startswith("apps/web/src/"):
+        if "/__tests__/" in rel_path or rel_path.endswith(".test.ts") or rel_path.endswith(".test.tsx"):
+            return None
+        return "web"
     if rel_path.startswith("src/sql/compiler/") or rel_path in {"src/sql/lexer.cpp", "src/sql/script.cpp"}:
         return "sql_compiler"
     if rel_path.startswith("src/sql/optimizer/") or rel_path.startswith("src/sql/lsp/"):
@@ -282,11 +303,19 @@ def collect_cpp_coverage(
     return lcov_out
 
 
-def parse_lcov(lcov_path: pathlib.Path, files_cov: dict[str, FileCoverage]) -> None:
+def parse_lcov(
+    lcov_path: pathlib.Path,
+    files_cov: dict[str, FileCoverage],
+    *,
+    path_prefix: str = "",
+) -> None:
     current_rel: str | None = None
     for raw_line in lcov_path.read_text(encoding="utf-8", errors="replace").splitlines():
         if raw_line.startswith("SF:"):
-            current_rel = normalize_rel_path(raw_line[3:].strip())
+            raw_sf = raw_line[3:].strip()
+            if path_prefix and not pathlib.Path(raw_sf).is_absolute() and not raw_sf.startswith(path_prefix):
+                raw_sf = f"{path_prefix.rstrip('/')}/{raw_sf.lstrip('./')}"
+            current_rel = normalize_rel_path(raw_sf)
             if current_rel and classify_layer(current_rel) is None:
                 current_rel = None
             elif current_rel:
@@ -303,8 +332,63 @@ def parse_lcov(lcov_path: pathlib.Path, files_cov: dict[str, FileCoverage]) -> N
                 fc.instrumented.add(line_no)
                 if hits > 0:
                     fc.covered.add(line_no)
+        elif raw_line.startswith("BRDA:") and current_rel:
+            # BRDA:<line>,<block>,<branch>,<taken|->
+            payload = raw_line[5:].split(",")
+            if len(payload) >= 4:
+                try:
+                    line_no = int(payload[0])
+                    block_no = int(payload[1])
+                    branch_no = int(payload[2])
+                except ValueError:
+                    continue
+                taken_raw = payload[3].strip()
+                taken = False
+                if taken_raw != "-":
+                    try:
+                        taken = int(taken_raw) > 0
+                    except ValueError:
+                        taken = False
+                fc = files_cov[current_rel]
+                key = (line_no, block_no, branch_no)
+                fc.branch_map[key] = fc.branch_map.get(key, False) or taken
+                fc.branches_total = len(fc.branch_map)
+                fc.branches_covered = sum(1 for hit in fc.branch_map.values() if hit)
         elif raw_line == "end_of_record":
             current_rel = None
+
+
+def collect_web_coverage(files_cov: dict[str, FileCoverage]) -> None:
+    node_exe = shutil.which("node")
+    if not node_exe:
+        raise RuntimeError("node binary not found while --web coverage requested")
+    web_dir = ROOT / "apps" / "web"
+    test_files = sorted(p.relative_to(web_dir).as_posix() for p in (web_dir / "src").rglob("*.test.ts"))
+    if not test_files:
+        raise RuntimeError("No Web unit test files found under apps/web/src")
+    with tempfile.TemporaryDirectory(prefix="quesail-webcov-") as tmp_dir:
+        lcov_path = pathlib.Path(tmp_dir) / "web.lcov"
+        print(f"Running Web unit coverage tests ({len(test_files)} file(s))...", flush=True)
+        proc = subprocess.run(
+            [
+                node_exe,
+                "--test",
+                "--experimental-test-coverage",
+                "--test-reporter=lcov",
+                f"--test-reporter-destination={lcov_path}",
+                "--test-reporter=spec",
+                "--test-reporter-destination=stdout",
+                *test_files,
+            ],
+            cwd=web_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"Web unit tests failed:\n{proc.stdout}\n{proc.stderr}")
+        if lcov_path.is_file():
+            parse_lcov(lcov_path, files_cov, path_prefix="apps/web/")
 
 
 def discover_go_modules() -> list[pathlib.Path]:
@@ -389,6 +473,8 @@ def summarize_layers(files_cov: dict[str, FileCoverage]) -> dict[str, LayerStats
         ls = stats.setdefault(layer, LayerStats())
         ls.total_lines += len(fc.instrumented)
         ls.covered_lines += len(fc.covered)
+        ls.total_branches += fc.branches_total
+        ls.covered_branches += fc.branches_covered
     return stats
 
 
@@ -455,10 +541,16 @@ def render_markdown(
     *,
     files_cov: dict[str, FileCoverage] | None = None,
     top_uncovered: int = 0,
+    branch_summary: bool = False,
 ) -> str:
     lines: list[str] = ["## Test Coverage Summary", ""]
-    lines.append("| Layer | Covered | Total | Line Coverage | Baseline |")
-    lines.append("|---|---:|---:|---:|---:|")
+    show_branches = branch_summary or any(st.total_branches > 0 for st in layer_stats.values())
+    if show_branches:
+        lines.append("| Layer | Covered | Total | Line Coverage | Branch Coverage | Baseline |")
+        lines.append("|---|---:|---:|---:|---:|---:|")
+    else:
+        lines.append("| Layer | Covered | Total | Line Coverage | Baseline |")
+        lines.append("|---|---:|---:|---:|---:|")
     base_layers = (baseline_data or {}).get("layers", {})
     total_cov = 0
     total_exec = 0
@@ -470,9 +562,19 @@ def render_markdown(
         total_exec += st.total_lines
         base_pct = base_layers.get(layer, {}).get("line_pct")
         base_str = f"{base_pct:.2f}%" if isinstance(base_pct, (int, float)) else "-"
-        lines.append(f"| `{layer}` | {st.covered_lines} | {st.total_lines} | {st.pct:.2f}% | {base_str} |")
+        if show_branches:
+            br_str = f"{st.covered_branches}/{st.total_branches} ({st.branch_pct:.2f}%)" if st.total_branches > 0 else "-"
+            lines.append(f"| `{layer}` | {st.covered_lines} | {st.total_lines} | {st.pct:.2f}% | {br_str} | {base_str} |")
+        else:
+            lines.append(f"| `{layer}` | {st.covered_lines} | {st.total_lines} | {st.pct:.2f}% | {base_str} |")
     overall = round(100.0 * total_cov / total_exec, 2) if total_exec > 0 else 0.0
-    lines.append(f"| **Overall** | **{total_cov}** | **{total_exec}** | **{overall:.2f}%** | - |")
+    if show_branches:
+        total_br_cov = sum(st.covered_branches for st in layer_stats.values())
+        total_br_tot = sum(st.total_branches for st in layer_stats.values())
+        overall_br = f"{total_br_cov}/{total_br_tot} ({100.0 * total_br_cov / total_br_tot:.2f}%)" if total_br_tot > 0 else "-"
+        lines.append(f"| **Overall** | **{total_cov}** | **{total_exec}** | **{overall:.2f}%** | {overall_br} | - |")
+    else:
+        lines.append(f"| **Overall** | **{total_cov}** | **{total_exec}** | **{overall:.2f}%** | - |")
 
     if diff_stats:
         lines.extend(["", "### Changed Lines Coverage", ""])
@@ -518,6 +620,8 @@ def main() -> int:
     parser.add_argument("--compiler", choices=["auto", "clang", "gcc"], default="auto", help="C++ coverage backend")
     parser.add_argument("--lcov", type=pathlib.Path, action="append", default=[], help="Existing LCOV file(s) to load")
     parser.add_argument("--go", action="store_true", help="Run Go race + coverage tests across modules and workers")
+    parser.add_argument("--web", action="store_true", help="Run Node unit + LCOV coverage tests across apps/web/src")
+    parser.add_argument("--branch-summary", action="store_true", help="Show branch coverage column in Markdown summary")
     parser.add_argument("--diff-base", help="Git revision for PR diff line coverage calculation")
     parser.add_argument("--enforce-diff", action="store_true", help="Fail if changed-line coverage drops below layer targets")
     parser.add_argument("--baseline", type=pathlib.Path, default=DEFAULT_BASELINE_PATH, help="Baseline JSON path")
@@ -551,6 +655,9 @@ def main() -> int:
     if args.go:
         collect_go_coverage(files_cov)
 
+    if args.web:
+        collect_web_coverage(files_cov)
+
     layer_stats = summarize_layers(files_cov)
     if not layer_stats:
         print("No coverage records collected.", file=sys.stderr)
@@ -573,6 +680,7 @@ def main() -> int:
         baseline_data,
         files_cov=files_cov,
         top_uncovered=max(0, args.top_uncovered),
+        branch_summary=args.branch_summary,
     )
     print("\n" + markdown)
 
@@ -582,11 +690,20 @@ def main() -> int:
 
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
+        layers_json = {}
+        for k, v in layer_stats.items():
+            entry: dict[str, int | float] = {
+                "covered_lines": v.covered_lines,
+                "total_lines": v.total_lines,
+                "line_pct": v.pct,
+            }
+            if v.total_branches > 0:
+                entry["covered_branches"] = v.covered_branches
+                entry["total_branches"] = v.total_branches
+                entry["branch_pct"] = v.branch_pct
+            layers_json[k] = entry
         report = {
-            "layers": {
-                k: {"covered_lines": v.covered_lines, "total_lines": v.total_lines, "line_pct": v.pct}
-                for k, v in layer_stats.items()
-            },
+            "layers": layers_json,
             "diff_layers": (
                 {
                     k: {"covered_lines": v.covered_lines, "total_lines": v.total_lines, "line_pct": v.pct}

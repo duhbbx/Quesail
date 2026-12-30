@@ -254,7 +254,7 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
     auto *gitManage = new quesail::ui::Button(quesail::trText(QStringLiteral("Git 托管")), QStringLiteral("queryLibraryGitInit"), Icon::Folder);
     connect(gitManage, &QToolButton::clicked, this, [this] {
         QString r;
-        if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && scriptRepoDock_) {
+        if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && ensureScriptRepoDock()) {
             scriptRepoDock_->scriptRepos()->mountAndActivateRepo(r, quesail::trText(QStringLiteral("查询库")));
             setScriptRepoDockVisible(true);
         }

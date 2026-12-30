@@ -1,7 +1,9 @@
 #include "index_hints.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <iterator>
 #include <limits>
 
@@ -209,11 +211,11 @@ void Parser::sqlServerTableHints(ModelTable &table, SqlServerHintSite site) {
     if (token.kind != TokenKind::Number || token.value.empty() || token.value.size() > 10 ||
         token.value.find_first_not_of("0123456789") != std::string::npos)
       fail("expected a nonnegative integer literal in the table hint");
-    const auto value = std::stoull(token.value);
-    if (value > static_cast<unsigned long long>(std::numeric_limits<std::int32_t>::max()))
+    const auto value = parseStrictUint64(token.value);
+    if (!value || *value > static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max()))
       fail("table hint integer is outside the SQL Server int range");
     take();
-    return static_cast<std::uint32_t>(value);
+    return static_cast<std::uint32_t>(*value);
   };
   const auto index = [&]() -> std::variant<std::string, std::uint32_t> {
     if (current().kind == TokenKind::Number) return number();

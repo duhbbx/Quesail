@@ -1,6 +1,9 @@
 #include "../dialects/ext/sqlserver_query_hints.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_other.hpp"
+#include "frontends_postgres.hpp"
+#include "frontends_sqlserver.hpp"
 #include "../dialects/ext/sqlserver_keywords.hpp"
 #include "../dialects/ext/sqlserver_type_methods.hpp"
 #include "../dialects/ext/sqlserver_session.hpp"
@@ -1047,13 +1050,8 @@ bool SQLServerParser::functionNameToken() const {
       (at("OPTION") && at("(", 1)))) return true;
   return Parser::defaultFunctionNameToken();
 }
-bool SQLServerParser::contextualIdentifier(std::string_view word) const {
-  static const std::set<std::string_view> kCtx{
-      "RETURNING","TRUE","FALSE","VALUE","TYPE","PIVOT","UNPIVOT","REVERT","TABLESAMPLE","START",
-      "SKIP","PERSISTED","MINVALUE","MAXVALUE","ISNULL","INCREMENT","INCLUDE","CYCLE","CONNECT","CACHE",
-      "ZONE","TIME","TIES","SHARE","SEQUENCE","ROWS","ROW","PRIOR","PARTITION",
-      "ONLY","NEXT","LOCK","LAST","GENERATED","FIRST","FILTER","AT","ALWAYS"};
-  return kCtx.count(asciiUpper(std::string(word))) > 0;
+bool SQLServerParser::contextualIdentifier(std::string_view) const {
+  return false;
 }
 Parser::DdlGrammar SQLServerParser::ddlGrammar() const {
   DdlGrammar g;

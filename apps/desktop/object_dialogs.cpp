@@ -275,7 +275,7 @@ void ObjectDetailsDialog::buildDependencyTabs() {
     graphLocal_ = new Button("局部图", "dependencyGraphLocal", Icon::Link, graphPage_);
     graphFull_ = new Button("加载完整依赖图", "dependencyGraphFull", Icon::Network, graphPage_);
     graphFit_ = new Button("适应窗口", "dependencyGraphFit", Icon::Search, graphPage_);
-    graphZoomOut_ = new Button("缩小", "dependencyGraphZoomOut", Icon::Remove, graphPage_);
+    graphZoomOut_ = new Button("缩小", "dependencyGraphZoomOut", Icon::Minus, graphPage_);
     graphZoomReset_ = new Button("100%", "dependencyGraphZoomReset", graphPage_);
     graphZoomReset_->setToolTip(quesail::trText(QStringLiteral("重置缩放")));
     graphZoomReset_->setProperty("i18nSkip", true);
@@ -438,8 +438,10 @@ void ObjectDetailsDialog::showDependencies(const CatalogDependencyResult& result
         showFullGraph();
         if (sections_ && graphPage_) sections_->setCurrentWidget(graphPage_);
         if (graphStatus_) {
-            auto text = quesail::trText(QStringLiteral("完整依赖图：%1 个对象，%2 条关系。"))
-                            .arg(graph_->nodeCount()).arg(graph_->edgeCount());
+            auto text = graph_->edgeCount() == 0
+                ? quesail::trText(QStringLiteral("完整依赖图：未发现与当前对象直接或间接相关的依赖关系。"))
+                : quesail::trText(QStringLiteral("完整依赖图：%1 个对象，%2 条关系。"))
+                      .arg(graph_->nodeCount()).arg(graph_->edgeCount());
             if (!notice.isEmpty()) text += QLatin1Char(' ') + notice;
             graphStatus_->setText(text);
             graphStatus_->setToolTip(text);
@@ -578,36 +580,27 @@ void ObjectDetailsDialog::showFullGraph() {
     }
     QSet<QString> visible;
     constexpr int limit = 400;
-    if (all.size() <= limit) {
-        for (auto it = all.cbegin(); it != all.cend(); ++it) visible.insert(it.key());
-    } else {
-        QVector<QString> queue;
-        QString start = dependencyObjectKey(focus_);
-        if (!all.contains(start)) {
-            start.clear();
-            for (auto it = all.cbegin(); it != all.cend(); ++it) {
-                if (catalogDependencyMatches(it.value(), focus_)) {
-                    start = it.key();
-                    break;
-                }
+    QVector<QString> queue;
+    QString start = dependencyObjectKey(focus_);
+    if (!all.contains(start)) {
+        start.clear();
+        for (auto it = all.cbegin(); it != all.cend(); ++it) {
+            if (catalogDependencyMatches(it.value(), focus_)) {
+                start = it.key();
+                break;
             }
         }
-        if (!start.isEmpty() && all.contains(start)) {
-            queue << start;
-            visible.insert(start);
-        } else {
-            for (auto it = all.cbegin(); it != all.cend() && queue.size() < limit; ++it) {
-                queue << it.key();
-                visible.insert(it.key());
-            }
-        }
-        for (int head = 0; head < queue.size() && visible.size() < limit; ++head) {
-            for (const auto& next : adjacent.value(queue[head])) {
-                if (visible.size() >= limit) break;
-                if (visible.contains(next)) continue;
-                visible.insert(next);
-                queue << next;
-            }
+    }
+    if (!start.isEmpty() && all.contains(start)) {
+        queue << start;
+        visible.insert(start);
+    }
+    for (int head = 0; head < queue.size() && visible.size() < limit; ++head) {
+        for (const auto& next : adjacent.value(queue[head])) {
+            if (visible.size() >= limit) break;
+            if (visible.contains(next)) continue;
+            visible.insert(next);
+            queue << next;
         }
     }
     QVector<CatalogDependencyObject> nodes;

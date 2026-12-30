@@ -352,7 +352,7 @@ struct NameCompletionProbe {
   NameCompletionKind kind = NameCompletionKind::None;
   std::optional<bool> oraclePublicSynonym = {};
   bool implicitAlias = false;
-  std::optional<std::string> informixDatabase;
+  std::optional<std::string> informixDatabase = {};
   bool informixRemoteRelation = false;
   std::optional<bool> oraclePublicDatabaseLink = {};
   std::string oracleLinkConnectionPrefix = {};
@@ -361,7 +361,7 @@ struct NameCompletionProbe {
   std::optional<std::unordered_set<std::string>> clickHouseSettingKeys = {};
   std::optional<std::string> clickHouseSettingValue = {};
   bool clickHouseSubstitutionName = false;
-  std::map<std::string, SourceRange> clickHouseSubstitutions;
+  std::map<std::string, SourceRange> clickHouseSubstitutions = {};
   // Cursor slots captured before an unfinished index or view header can abort parsing.
   std::optional<InspectionKind> dorisPropertyPolicy = {};
   std::string dorisComponentType = {};
@@ -418,10 +418,10 @@ struct NameCompletionProbe {
   bool sqlServerXmlRowMethod = false, sqlServerXmlWriteMethod = false;
   bool sqlServerTriggerColumn = false;
   SqlServerFullTextCompletion sqlServerFullText = SqlServerFullTextCompletion::None;
-  std::vector<std::string> sqlServerFullTextTable;
+  std::vector<std::string> sqlServerFullTextTable = {};
   std::vector<std::string> sqlServerFullTextFirstColumn = {};
   MySqlFullTextCompletion mySqlFullText = MySqlFullTextCompletion::None;
-  std::vector<std::string> mySqlFullTextFirstColumn;
+  std::vector<std::string> mySqlFullTextFirstColumn = {};
   bool sqlServerDynamicLiteral = false;
   std::optional<std::string> sqlServerDynamicDatabase = {};
   std::vector<SqlServerDynamicParameter> sqlServerDynamicParameters = {};
@@ -437,11 +437,11 @@ struct NameCompletionProbe {
   std::vector<std::string> cockroachExcludedIndexes = {};
   bool cockroachIndexShorthand = false;
   std::optional<std::vector<std::string>> cockroachShardColumns = {};
-  std::vector<std::string> postgresIndexChoices;
+  std::vector<std::string> postgresIndexChoices = {};
   bool collationName = false, collationSuffix = false;
   bool oraclePagination = false, oraclePaginationValue = false;
   bool postgresPaginationValue = false;
-  std::optional<std::vector<std::string>> postgresPageWords;
+  std::optional<std::vector<std::string>> postgresPageWords = {};
   bool mysqlHandlerAliasOnly = false, mysqlHandlerExpression = false;
   std::string mysqlHandlerAlias = {};
   bool sqlServerGlobalCursor = false, sqlServerCursorUpdateColumns = false;
@@ -490,16 +490,16 @@ struct NameCompletionProbe {
   DuckDbColumnCompletion duckDbColumns = DuckDbColumnCompletion::None;
   std::vector<std::string> duckDbSelectedColumns = {};
   std::vector<std::string> lambdaLocals = {};
-  std::vector<std::string> oracleIteratorLocals;
+  std::vector<std::string> oracleIteratorLocals = {};
   std::shared_ptr<const TableDefinition> oracleIteratorRecord = {};
-  SourceRange oracleIteratorQuerySource;
+  SourceRange oracleIteratorQuerySource = {};
   std::vector<std::string> oracleIteratorRecordPath = {};
   std::shared_ptr<const std::vector<OracleIteratorCursorBinding>> oracleIteratorCursors = {};
   std::vector<std::string> oracleIteratorCursorParameters = {};
   bool oracleIteratorCursorAssociationPresent = false;
   bool oracleIteratorAllowsWeakCursor = false, oracleIteratorAllowsNamedCursor = false;
   bool duckDbColumnLambdaBody = false;
-  std::optional<DuckDbLambdaFunction> duckDbLambdaArgument;
+  std::optional<DuckDbLambdaFunction> duckDbLambdaArgument = {};
   std::optional<TiDbRecoveryAction> tiDbHistoricalName = {};
   bool tiDbRecoveryDestination = false;
   std::optional<std::string> oracleCursorForAttribute = {};
@@ -514,7 +514,7 @@ struct NameCompletionProbe {
   struct DerbyTriggerSite {
     std::vector<std::string> target, rows, tables;
   };
-  std::optional<DerbyTriggerSite> derbyTrigger;
+  std::optional<DerbyTriggerSite> derbyTrigger = {};
   bool exasolPreferenceExpression = false;
 };
 std::unique_ptr<Compilation> compileWithNameCompletion(

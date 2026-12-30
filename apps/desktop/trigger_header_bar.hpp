@@ -72,6 +72,7 @@ private:
     bool commentEdited_ = false;
     bool activationModeEdited_ = false;
     bool syncing_ = false;
+    bool applyingThemeStyle_ = false;
     QString readOnlyReason_;
 
     QWidget *topRow_ = nullptr;

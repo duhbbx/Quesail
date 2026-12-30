@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/symbol_graph.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "conversion_internal.hpp"
@@ -39,17 +40,9 @@ std::string leadingVerb(std::string_view sql) {
 }
 
 bool isReservedRenameKeyword(std::string_view upper) {
-  static const std::set<std::string_view> kKeywords = {
-      "SELECT", "FROM", "WHERE", "BEGIN", "END", "IF", "THEN", "ELSE", "ELSIF",
-      "ELSEIF", "LOOP", "RETURN", "RETURNS", "DECLARE", "PROCEDURE", "PROC",
-      "FUNCTION", "PACKAGE", "BODY", "AS", "IS", "IN", "OUT", "INOUT",
-      "CONSTANT", "CURSOR", "NULL", "TRUE", "FALSE", "AND", "OR", "NOT",
-      "TABLE", "VIEW", "CREATE", "DROP", "ALTER", "INSERT", "UPDATE", "DELETE",
-      "SET", "INTO", "VALUES", "COMMIT", "ROLLBACK", "CASE", "WHEN", "FOR",
-      "WHILE", "DO", "TRIGGER", "DEFAULT", "EXCEPTION", "OPEN", "FETCH", "CLOSE",
-      "MERGE", "GRANT", "REVOKE", "INDEX", "SCHEMA", "DATABASE", "SEQUENCE",
-      "EVENT", "TYPE", "RECORD", "REF", "EXIT", "CONTINUE", "REPEAT", "UNTIL"};
-  return kKeywords.count(upper) > 0;
+  static constexpr std::array<std::string_view, 71> kKeywords{{"ALTER","AND","AS","BEGIN","BODY","CASE","CLOSE","COMMIT","CONSTANT","CONTINUE","CREATE","CURSOR","DATABASE","DECLARE","DEFAULT","DELETE","DO","DROP","ELSE","ELSEIF","ELSIF","END","EVENT","EXCEPTION","EXIT","FALSE","FETCH","FOR","FROM","FUNCTION","GRANT","IF","IN","INDEX","INOUT","INSERT","INTO","IS","LOOP","MERGE","NOT","NULL","OPEN","OR","OUT","PACKAGE","PROC","PROCEDURE","RECORD","REF","REPEAT","RETURN","RETURNS","REVOKE","ROLLBACK","SCHEMA","SELECT","SEQUENCE","SET","TABLE","THEN","TRIGGER","TRUE","TYPE","UNTIL","UPDATE","VALUES","VIEW","WHEN","WHERE","WHILE"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kKeywords));
+  return quesail::sql::compiler::containsSortedWord(kKeywords, upper) > 0;
 }
 
 bool isValidBareIdentifier(std::string_view name, bool isAtParam) {

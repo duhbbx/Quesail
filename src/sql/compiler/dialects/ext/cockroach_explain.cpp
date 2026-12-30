@@ -1,5 +1,6 @@
 #include "cockroach_explain.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_mysql.hpp"
+#include "frontends/frontends_postgres.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 
 namespace quesail::sql::compiler {

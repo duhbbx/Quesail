@@ -403,8 +403,10 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
                *doc.cstSession->greenRoot(), doc.text, options_.lintOptions)) {
         appendUniqueQuickFix(bundle.quickFixes, seenFixes, qf);
       }
-    } catch (...) {
+    } catch (const std::exception &) {
       // Keep diagnostics resilient against malformed CST edge cases.
+    } catch (...) {
+      // Unexpected non-std exception during CST quick-fix pass.
     }
   }
 
@@ -416,8 +418,10 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
                std::string::npos)) {
         appendUniqueQuickFix(bundle.quickFixes, seenFixes, qf);
       }
-    } catch (...) {
+    } catch (const std::exception &) {
       // Non-fatal semantic quick-fix failure.
+    } catch (...) {
+      // Unexpected non-std exception during semantic quick-fix pass.
     }
 
     if (doc.compilation->ok()) {
@@ -455,8 +459,10 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
             bundle.diagnostics.push_back(std::move(diag));
           }
         }
-      } catch (...) {
+      } catch (const std::exception &) {
         // Refinement-type analysis must never abort diagnostics.
+      } catch (...) {
+        // Unexpected non-std exception during refinement-type analysis.
       }
     }
   }
@@ -512,8 +518,10 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
         bundle.diagnostics.push_back(std::move(diag));
         ++added;
       }
-    } catch (...) {
+    } catch (const std::exception &) {
       // Advisor anti-pattern pass must never abort diagnostics.
+    } catch (...) {
+      // Unexpected non-std exception during advisor anti-pattern pass.
     }
 
     if (ensureCompilation(doc) && doc.compilation->ok()) {
@@ -563,8 +571,10 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
             }
           }
         }
-      } catch (...) {
+      } catch (const std::exception &) {
         // Egglog lattice diagnostics must never abort diagnostics.
+      } catch (...) {
+        // Unexpected non-std exception during egglog lattice pass.
       }
     }
 
@@ -594,8 +604,10 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
         appendUniqueQuickFix(bundle.quickFixes, seenFixes, std::move(qf));
         bundle.diagnostics.push_back(std::move(diag));
       }
-    } catch (...) {
+    } catch (const std::exception &) {
       // DAG CTE extraction must never abort diagnostics.
+    } catch (...) {
+      // Unexpected non-std exception during DAG CTE extraction.
     }
   }
 
@@ -605,8 +617,10 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
     const auto overlay = detail::buildDocumentOverlayCatalog(
         effectiveCatalog_, profile, doc.text, std::string_view::npos);
     detail::augmentDiagnosticsAndHintsV16(profile, doc.text, overlay, names, bundle, seenFixes);
-  } catch (...) {
+  } catch (const std::exception &) {
     // v16 diagnostics/hints must never abort base LSP diagnostics.
+  } catch (...) {
+    // Unexpected non-std exception during v16 diagnostics/hints pass.
   }
 
   return bundle;

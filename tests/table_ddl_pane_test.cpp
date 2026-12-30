@@ -1105,7 +1105,7 @@ void TableDdlPaneTest::queryContinueOnErrorPreferencePerPaneAndExecution() {
     // 3. Per-pane QueryPane toggle defaults false and stays independent per tab.
     QTemporaryDir winDir;
     MainWindow window(withSqliteFixture(winDir.path()));
-    auto *tabs = window.findChild<QTabWidget *>();
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
     QVERIFY(tabs);
     auto *newQueryAct = window.findChild<QAction *>(QStringLiteral("menuNewQuery"));
     QVERIFY(newQueryAct);
@@ -1845,7 +1845,7 @@ void TableDdlPaneTest::objectDetailsDialogAutoFitsPropertyColumns() {
         QVERIFY(fittedWidth <= quesail::ui::kDefaultMaxGridColumnWidth);
 
         details.properties = {
-            {QStringLiteral("这是一个超级超级超级超级超级超级超级超级长的属性名称用于验证最大宽度限制"), QStringLiteral("v")},
+            {QStringLiteral("这是一个超级超级超级超级超级超级超级超级长的属性名称用于验证最大宽度限制").repeated(2), QStringLiteral("v")},
         };
         dialog->showDetails(details);
         QApplication::processEvents();

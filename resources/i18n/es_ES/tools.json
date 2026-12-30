@@ -2900,6 +2900,7 @@
         "在上方列表中选择一个表空间查看管理操作，或点击右上角新建表空间。": "Seleccione un tablespace arriba para ver acciones o haga clic en Crear.",
         "在任务列表中启用或停用现有任务。": "Habilite o deshabilite las tareas existentes en la lista de tareas.",
         "在副本上停用": "Deshabilitar en réplica",
+        "在左侧导航中定位": "Localizar en navegación",
         "在左侧新增或扩展字段属性（Elasticsearch 不允许直接修改已有字段类型），或在 JSON 标签页直接编辑 mappings 变更。": "Agregue nuevos campos en la tabla (Elasticsearch no permite cambiar tipos existentes) o edite el JSON de mappings.",
         "在当前数据库中新增用户文件组，创建后可继续添加数据文件。": "Agrega un grupo de archivos de usuario a la base actual. Después puede agregar archivos de datos.",
         "在当前查询中插入引用": "Insertar referencia en la consulta actual",

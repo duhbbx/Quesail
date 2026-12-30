@@ -36,6 +36,15 @@ if translation.exists():
 i18n_dir=binary.parent/'i18n'
 if i18n_dir.is_dir():
     shutil.copytree(i18n_dir,stage/'i18n',dirs_exist_ok=True)
+fonts_dir=binary.parent/'fonts'
+if not fonts_dir.is_dir():
+    fonts_dir=root/'resources'/'fonts'
+if fonts_dir.is_dir():
+    (stage/'fonts').mkdir(exist_ok=True)
+    for name in ('Inter-Regular.ttf','Inter-SemiBold.ttf','LXGWNeoXiHei.ttf','OFL-NOTICES.txt'):
+        src_font=fonts_dir/name
+        if src_font.is_file():
+            shutil.copy2(src_font,stage/'fonts'/name)
 jdbc_bridge=binary.parent/'jdbc'/'quesail-jdbc-bridge.jar'
 if jdbc_bridge.is_file():
     (stage/'jdbc').mkdir(exist_ok=True)

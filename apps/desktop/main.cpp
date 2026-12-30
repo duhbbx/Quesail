@@ -182,22 +182,11 @@ int main(int argc, char **argv) {
 #ifdef Q_OS_MACOS
     quesail::ui::installNativeMouseSyncFilter(&app);
 #endif
-    quesail::ui::registerBundledAndCustomUiFonts();
-    app.setStyleSheet(quesail::ui::menuStyleSheet(quesail::ui::currentThemeMode()));
     startup.mark("qt_application");
     app.setApplicationName("Quesail");
     app.setOrganizationName("Quesail");
     app.setApplicationDisplayName("Quesail");
     app.setApplicationVersion(quesail::versionString());
-
-    // 设置多尺寸应用 icon（适配 Kylin/UKUI/X11 任务栏与窗口标题栏）
-    QIcon applicationIcon;
-    const QPixmap baseIcon(QStringLiteral(":/branding/quesail.png"));
-    if (!baseIcon.isNull()) {
-        for (const int sz : {16, 24, 32, 48, 64, 128, 256})
-            applicationIcon.addPixmap(baseIcon.scaled(sz, sz, Qt::KeepAspectRatio, Qt::SmoothTransformation));
-        app.setWindowIcon(applicationIcon);
-    }
 
 // 在 Linux 系统上，告诉窗口系统（尤其是 Wayland）你的应用程序对应的是哪个桌面入口文件（.desktop 文件），
 // 从而让任务栏、程序坞等能正确显示应用图标和关联窗口。
@@ -253,11 +242,27 @@ int main(int argc, char **argv) {
         QStringLiteral("Files to open (.sql, .qmodel, .sqlite, .duckdb, .csv, etc.)"),
         QStringLiteral("[files...]"));
     parser.process(app);
-    if (parser.isSet("verify-app-icon"))
+    QIcon applicationIcon;
+    auto ensureApplicationIcon = [&] {
+        if (!applicationIcon.isNull())
+            return;
+        const QPixmap baseIcon(QStringLiteral(":/branding/quesail.png"));
+        if (!baseIcon.isNull()) {
+            for (const int sz : {16, 24, 32, 48, 64, 128, 256})
+                applicationIcon.addPixmap(baseIcon.scaled(sz, sz, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+            app.setWindowIcon(applicationIcon);
+        }
+    };
+    if (parser.isSet("verify-app-icon")) {
+        ensureApplicationIcon();
         return applicationIcon.isNull() ||
                        applicationIcon.pixmap(32, 32).isNull()
                    ? 2
                    : 0;
+    }
+#ifndef Q_OS_MACOS
+    ensureApplicationIcon();
+#endif
     if (parser.isSet("verify-drivers")) {
         const QStringList tokens =
             parser.value("verify-drivers").split(QLatin1Char(','), Qt::SkipEmptyParts);
@@ -310,12 +315,14 @@ int main(int argc, char **argv) {
     QDir().mkpath(data);
     const QString logsDir = QDir(data).filePath(QStringLiteral("logs"));
     quesail::configureAppLogger(logsDir);
-    if (qEnvironmentVariableIsEmpty("QUESAIL_LOG_LEVEL")) {
-        try {
-            const auto initialSettings = loadApplicationSettings(quesail::localStorePath(data));
-            quesail::setLogLevel(initialSettings.debugLogEnabled ? quesail::LogLevel::Debug : quesail::LogLevel::Info);
-        } catch (const std::exception &) {
-        }
+    std::optional<ApplicationSettings> initialSettings;
+    QString initialSettingsWarning;
+    try {
+        initialSettings = loadApplicationSettings(quesail::localStorePath(data));
+        if (qEnvironmentVariableIsEmpty("QUESAIL_LOG_LEVEL"))
+            quesail::setLogLevel(initialSettings->debugLogEnabled ? quesail::LogLevel::Debug : quesail::LogLevel::Info);
+    } catch (const std::exception &error) {
+        initialSettingsWarning = QString::fromUtf8(error.what());
     }
     quesail::installCrashHandler(logsDir, quesail::versionString());
     const auto shutdownLogger = qScopeGuard([] { quesail::shutdownAppLogger(); });
@@ -390,7 +397,8 @@ int main(int argc, char **argv) {
     const bool autoConnectOnStartup = !parser.isSet("no-auto-connect");
     OperationMonitor operations(data);
 
-    MainWindow window(data, nullptr, &startup, autoConnectOnStartup, primaryInstance);
+    MainWindow window(data, nullptr, &startup, autoConnectOnStartup, primaryInstance,
+                      std::move(initialSettings), initialSettingsWarning);
 
     QLocalServer agentBridge;
     if (primaryInstance) {

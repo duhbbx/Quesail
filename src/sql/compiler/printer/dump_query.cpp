@@ -1048,9 +1048,11 @@ void postgresRoleJson(std::ostream &out, const std::shared_ptr<const BasicPgRole
   }
   out << ",\"attributes\":{";
   bool comma = false;
-  for (const auto &[kind, enabled] : role->flags) {
+  for (const auto &entry : role->flags) {
+    const auto flagKind = entry.first;
+    const auto enabled = entry.second;
     const auto flag = std::find_if(postgresRoleFlags.begin(), postgresRoleFlags.end(),
-        [&](const auto &entry) { return entry.kind == kind; });
+        [&](const auto &spec) { return spec.kind == flagKind; });
     if (flag == postgresRoleFlags.end()) continue;
     if (comma) out << ',';
     comma = true;

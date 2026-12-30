@@ -333,7 +333,7 @@ void Memo::inferDisjunctFilters(GroupId group,RelId id,const RelNode &owner) {
     if (!rexBelongsToQuery(logical,ref,owner.query) || !joinConditionInputs(ref,graph,visits)) return;
   }
   for (const auto ref:owner.rexPredicates) {
-    const auto [qid,ceid]=rexProvenance(logical,ref); const auto &condition=exprAt(logical,qid,ceid);
+    const auto condProv = rexProvenance(logical, ref); const auto qid = condProv.first, ceid = condProv.second; const auto &condition = exprAt(logical, qid, ceid);
     if (condition.kind!=ModelExprKind::Binary || condition.value!="OR" || condition.operands.size()!=2)
       continue;
     const auto type=condition.sqlType;

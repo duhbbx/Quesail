@@ -2331,7 +2331,7 @@ void UiTest::runRealQueryAndOpenTable() {
     auto* orders=tables->child(1); QCOMPARE(orders->text(0),QString("orders"));
     orders->setExpanded(true); QTRY_COMPARE_WITH_TIMEOUT(orders->childCount(),5,3000);
     auto* columns=orders->child(0); columns->setExpanded(true); QTRY_VERIFY_WITH_TIMEOUT(columns->childCount()>0,3000);
-    QVERIFY(columns->child(0)->text(0).startsWith("id INTEGER"));
+    QCOMPARE(columns->child(0)->text(0), QString("id")); QVERIFY(columns->child(0)->data(0, Qt::AccessibleDescriptionRole).toString().contains("INTEGER"));
     QVERIFY(columns->childCount() > 1);
     // Column artwork is drawn in the branch gutter, with no item decoration.
     QVERIFY(columns->child(0)->icon(0).isNull());
@@ -2900,7 +2900,7 @@ void UiTest::queryParameterDialogValidatesExecutesAndCancels() {
     };
     bool validated = false;
     intercept([&](QDialog* dialog) {
-        const auto values = dialog->findChildren<QLineEdit*>("queryParameterValue");
+        const auto values = dialog->findChildren<QComboBox*>("queryParameterValue");
         const auto types = dialog->findChildren<QComboBox*>("queryParameterType");
         auto* run = dialog->findChild<QPushButton*>("confirmQueryParameterBindings");
         if (values.size() != 1 || types.size() != 1 || !run ||
@@ -2908,7 +2908,7 @@ void UiTest::queryParameterDialogValidatesExecutesAndCancels() {
             dialog->reject();
             return;
         }
-        values.front()->setText("invalid");
+        values.front()->setEditText("invalid");
         run->click();
         validated = dialog->isVisible() && !dialog->findChild<QLabel*>("queryParameterInputError")->text().isEmpty();
         const auto shotDir = qEnvironmentVariable("QUESAIL_UI_SCREENSHOT_DIR");
@@ -2917,7 +2917,7 @@ void UiTest::queryParameterDialogValidatesExecutesAndCancels() {
             QApplication::processEvents();
             QVERIFY(dialog->grab().save(shotDir + "/dialog_query_parameters.png"));
         }
-        values.front()->setText("42");
+        values.front()->setEditText("42");
         run->click();
     });
     window.runCurrent();

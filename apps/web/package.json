@@ -9,6 +9,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test:unit": "node --test src/utils/__tests__/*.test.ts",
+    "test:coverage": "node --test --experimental-test-coverage src/utils/__tests__/*.test.ts",
     "test:e2e": "node e2e/smoke.mjs"
   },
   "dependencies": {

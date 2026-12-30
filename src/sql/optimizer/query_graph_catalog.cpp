@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/optimizer/query_graph_catalog.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include <algorithm>
 #include <cctype>
 #include <unordered_set>
@@ -359,22 +360,9 @@ bool isDdlOrDynamicLeadWord(const std::string &up) {
 }
 
 bool isSqlKeywordBeforeParen(const std::string &up) {
-  static const std::unordered_set<std::string> kWords = {
-      "SELECT", "WHERE", "FROM", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS",
-      "ON", "USING", "IN", "NOT", "AND", "OR", "AS", "EXISTS", "VALUES", "OVER",
-      "FILTER", "WITHIN", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "FETCH",
-      "SET", "INTO", "INSERT", "UPDATE", "DELETE", "MERGE", "TABLE", "WITH",
-      "CASE", "WHEN", "THEN", "ELSE", "END", "CAST", "CONVERT", "EXTRACT", "TRIM",
-      "POSITION", "SUBSTRING", "OVERLAY", "BETWEEN", "LIKE", "ILIKE", "IS", "NULL",
-      "ANY", "ALL", "SOME", "UNION", "INTERSECT", "EXCEPT", "DISTINCT", "RETURNING",
-      "CHECK", "PRIMARY", "FOREIGN", "UNIQUE", "REFERENCES", "KEY", "INDEX",
-      "CONSTRAINT", "CREATE", "ALTER", "DROP", "PARTITION", "ROWS", "RANGE",
-      "GROUPS", "WINDOW", "ROW", "ARRAY", "INT", "INTEGER", "BIGINT", "SMALLINT",
-      "TINYINT", "NUMERIC", "DECIMAL", "VARCHAR", "CHAR", "CHARACTER", "NVARCHAR",
-      "NCHAR", "TEXT", "BOOLEAN", "BOOL", "DATE", "TIME", "TIMESTAMP", "INTERVAL",
-      "DOUBLE", "FLOAT", "REAL", "BYTEA", "BLOB", "CLOB", "JSON", "JSONB", "UUID"
-  };
-  return kWords.count(up) > 0;
+  static constexpr std::array<std::string_view, 106> kWords{{"ALL","ALTER","AND","ANY","ARRAY","AS","BETWEEN","BIGINT","BLOB","BOOL","BOOLEAN","BYTEA","CASE","CAST","CHAR","CHARACTER","CHECK","CLOB","CONSTRAINT","CONVERT","CREATE","CROSS","DATE","DECIMAL","DELETE","DISTINCT","DOUBLE","DROP","ELSE","END","EXCEPT","EXISTS","EXTRACT","FETCH","FILTER","FLOAT","FOREIGN","FROM","FULL","GROUP","GROUPS","HAVING","ILIKE","IN","INDEX","INNER","INSERT","INT","INTEGER","INTERSECT","INTERVAL","INTO","IS","JOIN","JSON","JSONB","KEY","LEFT","LIKE","LIMIT","MERGE","NCHAR","NOT","NULL","NUMERIC","NVARCHAR","OFFSET","ON","OR","ORDER","OVER","OVERLAY","PARTITION","POSITION","PRIMARY","RANGE","REAL","REFERENCES","RETURNING","RIGHT","ROW","ROWS","SELECT","SET","SMALLINT","SOME","SUBSTRING","TABLE","TEXT","THEN","TIME","TIMESTAMP","TINYINT","TRIM","UNION","UNIQUE","UPDATE","USING","UUID","VALUES","VARCHAR","WHEN","WHERE","WINDOW","WITH","WITHIN"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kWords));
+  return quesail::sql::compiler::containsSortedWord(kWords, up) > 0;
 }
 
 std::vector<std::string> readQualifiedNameParts(const std::vector<LexTok> &toks,

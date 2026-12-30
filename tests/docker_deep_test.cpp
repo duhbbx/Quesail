@@ -57,8 +57,8 @@ QJsonObject makeInspectObject(const QString &name,
     return obj;
 }
 
-DockerContainerInfo makeContainerInfo(const QString &name, const QString &image) {
-    DockerContainerInfo info;
+DockerApiContainerInfo makeContainerInfo(const QString &name, const QString &image) {
+    DockerApiContainerInfo info;
     info.id = QStringLiteral("11223344556677889900aabbccddeeff");
     info.shortId = info.id.left(12);
     info.name = name;

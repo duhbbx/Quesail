@@ -9,9 +9,31 @@
 - **SQL Compiler v2 与 IDE 级编辑器**：落地 Egglog E-Graph、MLIR 风格渐进式 IR 升降级、RVSDG 过程式发射器、双向/细化类型分析、解析符号索引、DDL 迁移安全性证明与 60+ Lint 规则；新增 Vim 模式、多光标编辑、参数化 SQL 历史弹窗、外键悬浮穿透、彩虹括号配对与防抖动 DDL/高危语句边框（已修复亚像素裁切隐藏徽章）。
 - **工作区安全与三大数据治理工作台**：新增主密码应用锁（支持系统/Touch ID 解锁、空闲/休眠/锁屏自动锁定、锁定期间暂停跨进程 MCP/AI 访问）；新增「参照完整 + 一致性脱敏」子集抽取、存储与冗余索引瘦身顾问、一键隐私合规残留扫描（同步接入 `quesail-cli` 与 MCP）。
 - **OLAP / 国产库 / 网格编辑深化**：新增 ClickHouse/Doris/StarRocks 原生 ALTER 表设计器、GaussDB M 兼容模式、无主键表网格编辑、关系型分区表全链路管理、四级库/模式重命名、过期密码在线修改、全库/模式数据比对、列冻结/智能单元格解析/快速透视、数据集画像、交互式离线 HTML 数据字典导出与 MQ 深度排障。
-- **极简扁平化 UI 与体验打磨**：全局切换 `0/2/3/4px` 扁平化圆角令牌、直角标签页与扁平分割面板，统一 `ContextSelect` 与 `Select` 下拉样式，精简导航栏快捷图标并保持搜索选项菜单展开，弱化括号与对齐参考线，新增统一更新中心与银河麒麟 V10 SP1 / Linux glibc 2.31（arm64 & x64）构建。
+- **极简扁平化 UI 与体验打磨**：全局切换 `0/2/3/4px` 扁平化圆角令牌、直角标签页与扁平分割面板，统一 `ContextSelect` 与 `Select` 下拉样式，精简导航栏快捷图标并保持搜索选项菜单展开，弱化括号与对齐参考线，重组顶部菜单栏，新增统一更新中心与银河麒麟 V10 SP1 / Linux glibc 2.31（arm64 & x64）构建。
+- **集群运维、Vault 密钥与工程防护升级**：新增原生 HashiCorp Vault 客户端与动态数据库凭据租约、多数据库集群监控 / 漂移比对 / 广播执行、openGauss HA 路由与分区/WDR 支持、DBeaver 风格对象过滤器、Firebird 与跨库触发器管理、Access / H2 Legacy / SQLCipher 本地建库、服务器磁盘与内存占用分析、Db2 扩展与游标 LOAD 助手、冷启动提速，以及 ODR / Qt 5.15 / GCC 10 / 跨平台头文件与 `sentinel-red` 每日哨兵自动告警棘轮。
 
 ## 新功能 / Features
+
+- **core**: add declarative NodeAction scope policy, sanitizer, and exhaustive driver menu invariants (`f9123d473`)
+- **desktop**: add locate-in-navigation action to SQL editor hover card (`7c2f373d4`)
+- **desktop**: open openGauss DBA toolkit, live monitor, and health report as workspace panes (`ef393079e`)
+- **security**: add native HashiCorp Vault HTTP client, dynamic DB leases, and SSH/TLS secret reuse (`431df2743`)
+- **desktop**: add cluster monitor, broadcast drift, seed probe, role bar and DBA dialog integration (`fac27b35a`)
+- **cluster**: add multi-database cluster core, drift diff, seed probe, SSH telemetry and driver support (`8df61a949`)
+- **triggers**: add Firebird and cross-DB structured trigger manager (`669b8dd66`)
+- **sql**: add configurable auto table alias completion (`be4bb3d09`)
+- **storage**: add database server disk and memory usage breakdown with proactive alerts (`693f77ccd`)
+- **sql**: add Db2 register/frontend extensions and deep semantic lint rules (`76235822e`)
+- **db2**: add cursor LOAD command helpers and translations (`ef5b6e750`)
+- **desktop**: reorganize top menu bar into focused File, Connection, Table, Query, and Tools groups (`4c852b6bc`)
+- **desktop**: promote DBA and cluster tools to dedicated context submenu and merge table SQL templates (`1fe72c7e8`)
+- **desktop**: convert fulltext data search from dialog to workspace tab pane (`dd2d7e8c8`)
+- **local-db**: add Access, H2 Legacy, and managed SQLCipher local database creation (`d2523856d`)
+- **opengauss**: add HA routing controls, cluster monitor, SQL broadcast, and disk IOPS telemetry (`b8ee5c3e8`)
+- **opengauss**: support cluster multi-host URLs, multi-db catalog, and direct pg_catalog table loading (`4c4a0d7dc`)
+- **opengauss**: add native pg_partition DDL, metadata reader, and distribution key support (`8f7ab2b88`)
+- **connectors**: add 5 batch-4 connectors and upgrade connector brand icons (`da764f0a6`)
+- **catalog,desktop**: add DBeaver-style object filters with live preview and SQL pushdown (`ae30ce5dc`)
 
 - **desktop**: unify ContextSelect dropdown popup style with Select (`db4f22c2b`)
 - **desktop**: make nav header action buttons compact icon-only and keep search options menu open (`645f624a0`)
@@ -80,6 +102,18 @@
 
 ## 问题修复 / Bug Fixes
 
+- **core,drivers,desktop,cmake,sql,tests**: fix Qt 5.15, glibc 2.31, non-JDBC, and std-header build issues (`207e9891b`)
+- **drivers**: extract mapDirectMutationReply to avoid GCC 10 Qt5 ICE (`d439d78fe`)
+- **sql,core,desktop,ci**: fix ODR crash, >> token index split, rainbow rehighlight revision bump, and test regressions (`f6335377d`)
+- **core,desktop**: filter system schemas in dependency graph, scope full graph to focus, and fix zoom-out icon (`1fb8b8fea`)
+- **desktop**: assign key icon to Consul/Nacos actions and add navigation dispatch tests (`dc7636279`)
+- **sql**: harden LSP/advisor exception handling and strict numeric parsing in plan_compare (`7768c9ee8`)
+- **desktop**: avoid readOnly DDL sessions on JDBC drivers and clarify index tablespace menu (`055dd9dfd`)
+- **cn_pg,opengauss**: avoid 2-arg current_setting on PG 9.2 engines and fix monitor/health/ACL compatibility (`2921ed1f1`, `3fc0160ae`)
+- **gbase8s,duckdb,iotdb**: bind temporal columns via JdbcTypedParameter, harden transaction statements, and harden SQL export (`9da74d32f`, `0cef828c1`, `8b86edd20`)
+- **desktop**: unify connection-level NewSchema menu and preserve multi-host cluster JDBC URL options (`26d785132`, `fc5a0da47`)
+- **qt5,packaging**: fix QSslSocket::sslErrors overload, QVector<QVariant> rows, QStringList assigns, QScreen include, and Windows DLL allowlists (`c39ac5295`, `0e70828a0`, `a2a2d8b90`, `47615bc99`, `c57464ed4`, `812096769`, `31c73f2f2`)
+
 - **desktop**: prevent subpixel frame snap from hiding statement risk badge (`b750619ff`)
 - **desktop**: highlight matched brackets cleanly, fix adjacent rainbow brackets, and soften guides (`4db5f7e75`)
 - **desktop**: stabilize SQL statement frame width across scrolling (`c8667250c`)
@@ -114,12 +148,17 @@
 
 ## 性能优化 / Performance
 
+- **desktop,core,packaging**: optimize cold startup with lazy ScriptRepoDock, externalized UI fonts, preloaded settings, and LocalStore cache (`0364af0aa`, `b705ec83f`, `640a79780`)
+
 - **desktop,git**: eliminate script repo switch stutter with async metadata, lazy tree, and split pools (`51ef587e1`)
 - **git,desktop**: make script repo switching tree-first with deferred Git and line counts (`fdacbabc3`)
 - **query**: defer result source resolution asynchronously with session cache and preview flush (`d6641defc`)
 - **batch**: prefetch catalog metadata in batches across engines and workflows (`20bf38331`)
 
 ## 其他改进 / Improvements
+
+- **ci**: add ODR, cross-platform, Qt 5.15 / GCC 10 ICE, JDBC guard ratchets, qt5-docker smoke runner, and `sentinel-red` daily issue automation (`3100a0911`, `5d8b01a3d`, `4e07ff583`)
+- **sql,test**: split oversized compiler units, narrow umbrella includes, unify reserved keyword table, and expand multi-layer coverage tests (`7930ec56b`, `7a31c73ef`, `872b9547f`, `6ce228aab`)
 
 - update README and README.zh-CN for 230+ connectors and desktop capabilities (`32a84934d`)
 

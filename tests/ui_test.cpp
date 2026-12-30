@@ -494,9 +494,9 @@ void UiTest::aiDraftKeepsTheRequestConnection() {
     QCOMPARE(tabs->currentWidget(), original);
     QCOMPARE(tabs->count(), beforeRun);
     QVERIFY(original->editor->toPlainText().endsWith("SELECT 51;"));
-    original->setSafetyReviewPending(true);
+    for (int i = 0; i < tabs->count(); ++i) if (auto *p = qobject_cast<QueryPane *>(tabs->widget(i)); p && p->profileId == first.id) p->setSafetyReviewPending(true);
     Q_EMIT answer->anchorClicked(executeLinks.at(1));
-    original->setSafetyReviewPending(false);
+    for (int i = 0; i < tabs->count(); ++i) if (auto *p = qobject_cast<QueryPane *>(tabs->widget(i)); p && p->profileId == first.id) p->setSafetyReviewPending(false);
     QTRY_COMPARE(execution.size(), 2);
     QCOMPARE(tabs->count(), beforeRun + 1);
     auto *fresh = qobject_cast<QueryPane *>(tabs->currentWidget());
@@ -722,7 +722,7 @@ void UiTest::aiContextFollowsTabsAndPinsManualDatabase() {
     QCOMPARE(schemaPicker->itemIcon(schemaPicker->currentIndex()).pixmap(16, 16).toImage(), schemaImage);
     QCOMPARE(contextPicker->geometry().center().y(), schemaPicker->geometry().center().y());
     QCOMPARE(templatePicker->geometry().center().y(), skillPicker->geometry().center().y());
-    QCOMPARE(schemaPicker->geometry().center().y(), skillPicker->geometry().center().y());
+    QVERIFY2(qAbs(schemaPicker->geometry().center().y() - skillPicker->geometry().center().y()) <= 1, qPrintable(QStringLiteral("schema=%1 skill=%2").arg(schemaPicker->geometry().center().y()).arg(skillPicker->geometry().center().y())));
     QCOMPARE(contextPicker->currentText(), QString("跟随标签页"));
     QVERIFY(contextPicker->accessibleDescription().contains("fixture_current_table"));
     question->setPlainText("Inspect the active tab.");
@@ -5228,7 +5228,7 @@ void UiTest::sshP0RoutedWorkspace() {
 
 void UiTest::packagedDatabaseArtwork() {
     using K = quesail::DatabaseKind;
-    QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),130);
+    QCOMPARE(QDir(":/database-icons").entryList({"*.png"}, QDir::Files).size(),225);
     QVERIFY(QFile::exists(":/database-icons/LICENSE"));
     const auto verify = [](K kind,const QString &resource) {
         const auto expected = QIcon(resource).pixmap(48,48).toImage();

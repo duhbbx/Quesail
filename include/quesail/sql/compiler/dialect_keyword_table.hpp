@@ -39,6 +39,12 @@ KeywordTier classifyDialectKeyword(Dialect dialect, std::string_view upper) noex
 bool isCoreReservedKeyword(std::string_view upper) noexcept;
 
 /**
+ * Returns true if the uppercase ASCII word is parser-reserved in the given
+ * dialect (core reserved keyword unless exempted by familyUnreservedMask).
+ */
+bool dialectKeywordIsReserved(Dialect dialect, std::string_view upper) noexcept;
+
+/**
  * Returns true if a keyword must be delimited when used as an identifier in
  * the specified dialect's table-driven classification (excluding session/time
  * pseudo-functions handled separately by the parser).

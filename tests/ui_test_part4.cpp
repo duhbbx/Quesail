@@ -254,16 +254,16 @@ void UiTest::namespaceMenusFollowDriverAndSeparateGroups() {
         QTimer::singleShot(20,&window,[&]{auto* menu=qobject_cast<QMenu*>(QApplication::activePopupWidget());if(!menu)return;QStringList labels;for(auto* a:menu->actions())labels<< (a->isSeparator()?"---":a->text());const auto* create=menu->findChild<QAction*>("contextNewSchema");const auto* drop=menu->findChild<QAction*>("contextDropNamespace");const auto* cascade=menu->findChild<QAction*>("contextCascadeDrop");const auto screenshot=qEnvironmentVariable("QUESAIL_MENU_SCREENSHOT");const bool captured=item!=root || screenshot.isEmpty() || menu->grab().save(screenshot);checked=true;menu->close();QCOMPARE(labels,expected);if(create)QCOMPARE(create->isEnabled(),enabled);if(drop)QCOMPARE(drop->isEnabled(),enabled);if(cascade)QCOMPARE(cascade->isEnabled(),enabled);QVERIFY(captured);});
         tree->setCurrentItem(item);QTest::keyClick(tree,Qt::Key_F10,Qt::ShiftModifier);QVERIFY(checked);
     };
-    inspect(root,{"打开连接","---","查看连接","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","服务器仪表盘","运维与诊断","在连接中查找","---","管理组","---","刷新"},true);
+    inspect(root,{"打开连接","---","查看连接","编辑连接","新建连接","删除连接","复制连接","重命名","导出连接","复制连接信息","---","新建数据库","新建查询","执行 SQL 文件","用户与权限","服务器仪表盘","运维与诊断","在连接中查找","---","管理组","---","刷新","---","对象过滤器"},true);
     // Catalog fixtures only; never connect these profiles to any server.
     quesail::ProfileStore store(directory.filePath("quesail.sqlite"));auto profiles=store.load();quesail::ConnectionProfile pg;pg.id="pg-menu-fixture";pg.name="PG fixture";pg.driver=quesail::DatabaseKind::PostgreSQL;pg.database="owned";pg.readOnly=true;profiles<<pg;store.save(profiles);
     MainWindow pgWindow(withSqliteFixture(directory.path()));pgWindow.show();tree=pgWindow.findChild<QTreeWidget*>("connectionTree");auto* parent=tree->topLevelItem(1);
     quesail::CatalogNode node;node.kind="database";node.name=node.database="owned";auto* database=new QTreeWidgetItem(parent,{node.name});database->setData(0,Qt::UserRole,pg.id);database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
     // Mark the parent loaded before expanding to avoid fixture network access.
     parent->setData(0,Qt::UserRole+3,true);parent->setExpanded(true);
-    inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","运维与诊断","拷贝数据库","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","生成 SQL","刷新","复制名称"},false);
+    inspect(database,{"打开数据库","---","编辑数据库","新建数据库","新建 Schema","级联删除数据库","属性","---","新建查询","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝数据库","重命名数据库","运维与诊断","数据库字典","逆向到 ER 图","在数据库中查找","---","清空所有表数据","删除所有表","---","生成 SQL","刷新","复制名称","复制连接信息","---","过滤器"},false);
     node.kind="schema";node.name=node.schema="draft";database->setData(0,Qt::UserRole+2,QVariant::fromValue(node));
-    inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","运维与诊断","拷贝 Schema","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","批量编译","生成 SQL","刷新","复制名称"},false);
+    inspect(database,{"打开 Schema","---","新建数据库","新建 Schema","删除 Schema","级联删除Schema","属性","---","新建查询","新建表","新建对象","---","命令列","执行 SQL 文件","转储 SQL 文件","拷贝 Schema","重命名 Schema","运维与诊断","数据库字典","逆向到 ER 图","在 Schema 中查找","---","清空所有表数据","删除所有表","---","批量编译","生成 SQL","刷新","复制名称","复制连接信息","---","过滤器"},false);
 }
 
 void UiTest::bulkTableMenusRequireExactConfirmation() {
@@ -4997,8 +4997,7 @@ void UiTest::contextMenuUsesCrossPlatformQtMenu() {
 
     quesail::ui::setCurrentThemeMode(quesail::ui::ThemeMode::Dark);
     quesail::ui::applyTheme(&window, quesail::ui::ThemeMode::Dark);
-    QVERIFY(qApp->styleSheet().contains("#162033"));
-    QVERIFY(qApp->styleSheet().contains("#334155"));
+    const auto darkColors = quesail::themeSpecById(QStringLiteral("dark")).colors; QVERIFY(qApp->styleSheet().contains(darkColors.menuPopupBg)); QVERIFY(qApp->styleSheet().contains(darkColors.border));
 
     bool darkTriggered = false;
     QAction *darkPrimary = nullptr;
@@ -5498,8 +5497,8 @@ void UiTest::compactCheckboxesZeroNavMarginAndThinScrollbars() {
 
     const QString css = qApp->styleSheet();
     QVERIFY(css.contains(QStringLiteral("QCheckBox::indicator { width:12px; height:12px;")));
-    QVERIFY(css.contains(QStringLiteral("QScrollBar:vertical { width:7px;")));
-    QVERIFY(css.contains(QStringLiteral("QScrollBar:horizontal { height:7px;")));
+    QVERIFY(css.contains(QStringLiteral("QScrollBar:vertical { width:8px;")));
+    QVERIFY(css.contains(QStringLiteral("QScrollBar:horizontal { height:8px;")));
 }
 
 void UiTest::connectionTypeSearchSupportsChinesePinyinOnlyInChineseUi() {
@@ -7115,12 +7114,12 @@ void UiTest::calmToolbarHighlightsAndFullTableTranspose() {
     const auto &darkColors = quesail::activeThemeSpec().colors;
 
     QVERIFY(!css.contains(QStringLiteral("QComboBox[connectionPicker=\"true\"]:enabled")));
-    QVERIFY(css.contains(QStringLiteral("QWidget#globalToolbar QToolButton[categorySelected=\"true\"] { background:%1;")
-                             .arg(darkColors.bgHover)));
-    QVERIFY(css.contains(QStringLiteral("QWidget#queryViewToolbar QToolButton:checked { background:%1;")
-                             .arg(darkColors.bgHover)));
-    QVERIFY(css.contains(QStringLiteral("QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%1;")
-                             .arg(darkColors.bgHover)));
+    QVERIFY(css.contains(QStringLiteral("QWidget#globalToolbar QToolButton[categorySelected=\"true\"], QWidget#globalToolbar QToolButton[categorySelected=\"true\"]:hover { background:%1; border-color:transparent; color:%2; }")
+                             .arg(darkColors.bgSelected, darkColors.textSelected)));
+    QVERIFY(css.contains(QStringLiteral("QWidget#queryViewToolbar QToolButton:checked { background:%1; border-color:%2; color:%3; font-weight:600; }")
+                             .arg(darkColors.accentSoft, darkColors.accentBorder, darkColors.accentText)));
+    QVERIFY(css.contains(QStringLiteral("QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%1; border-color:%2; color:%3; font-weight:600; }")
+                             .arg(darkColors.accentSoft, darkColors.accentBorder, darkColors.accentText)));
 
     // Dedicated Transpose icon should be non-null and distinct from Columns
     const QIcon transposeIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Transpose, false);

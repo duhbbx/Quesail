@@ -95,6 +95,7 @@ struct WorkspaceMemorySnapshot;
 class QEvent;
 namespace quesail::desktop { class SqlWorkspaceCoordinator; }
 class MainWindow;
+namespace quesail { struct CachedObjectName; }
 namespace quesail::ui {
 void openFullTextDataSearchDialog(MainWindow *, const QString &, const QString &, const QString &);
 void openWireProxyPane(MainWindow *);
@@ -105,6 +106,7 @@ void openDatabaseStoragePane(MainWindow *, const QString &, const QString &, con
 void openCnPgToolsPane(MainWindow *, const quesail::ConnectionProfile &, int);
 void openDbaLiveMonitorPane(MainWindow *, const quesail::ConnectionProfile &);
 void openDbaHealthReportPane(MainWindow *, const quesail::ConnectionProfile &);
+void openAndLocateObjectInNavigation(MainWindow *, const QString &, const quesail::CachedObjectName &);
 void installDatabaseStorageMonitor(MainWindow *);
 void openPiiCompliancePane(MainWindow *);
 AppLockController *installMainWindowAppLock(MainWindow *);
@@ -123,6 +125,7 @@ class MainWindow final : public QMainWindow {
     friend void quesail::ui::openCnPgToolsPane(MainWindow *, const quesail::ConnectionProfile &, int);
     friend void quesail::ui::openDbaLiveMonitorPane(MainWindow *, const quesail::ConnectionProfile &);
     friend void quesail::ui::openDbaHealthReportPane(MainWindow *, const quesail::ConnectionProfile &);
+    friend void quesail::ui::openAndLocateObjectInNavigation(MainWindow *, const QString &, const quesail::CachedObjectName &);
     friend void quesail::ui::installDatabaseStorageMonitor(MainWindow *);
     friend void quesail::ui::openPiiCompliancePane(MainWindow *);
     friend quesail::ui::AppLockController *quesail::ui::installMainWindowAppLock(MainWindow *);
@@ -138,7 +141,9 @@ class MainWindow final : public QMainWindow {
   public:
     explicit MainWindow(const QString &dataDirectory, QWidget *parent = nullptr,
                         StartupTiming *startup = nullptr, bool autoConnectOnStartup = true,
-                        bool primaryInstance = true);
+                        bool primaryInstance = true,
+                        std::optional<ApplicationSettings> preloadedSettings = std::nullopt,
+                        const QString &preloadedSettingsWarning = {});
     ~MainWindow() override;
     void runCurrent();
     void prepareDocumentationScreenshot();
@@ -172,6 +177,7 @@ class MainWindow final : public QMainWindow {
     void openAiAssistant();
     void toggleAiAssistant();
     void setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit);
+    ScriptRepoDock *ensureScriptRepoDock();
     void setScriptRepoDockVisible(bool visible);
     void toggleScriptRepoDock();
     void syncTopUtilityBarState();

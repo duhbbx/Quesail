@@ -316,9 +316,17 @@ QueryLibraryIndex syncQueryLibraryIndex(const QString &workspace,
                                                             QDir::Name | QDir::IgnoreCase)) {
                 const QString rel = dirName + QLatin1Char('/') + fi.fileName();
                 if (rowByRel.contains(rel)) {
-                    // Existing entry keeps its user-rebound scope! Backfill missing groupId only if empty.
+                    // Existing entry keeps its user-rebound scope! Backfill missing scope/groupId only if empty.
                     const int idx = rowByRel.value(rel);
                     auto &entry = index.entries[idx];
+                    if (entry.profileId.isEmpty() && hashToScope.contains(dirName)) {
+                        const auto sc = hashToScope.value(dirName);
+                        entry.profileId = sc.profileId;
+                        entry.database = sc.database;
+                        entry.schema = sc.schema;
+                        entry.updatedAt = now;
+                        changed = true;
+                    }
                     if (entry.groupId.isEmpty() && !entry.profileId.isEmpty()) {
                         const QString gid = legacyGroups.value(
                             legacyGroupLookupKey(entry.profileId, entry.database, entry.schema, fi.fileName()));

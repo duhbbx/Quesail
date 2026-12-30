@@ -2700,7 +2700,7 @@ void WorkbenchRegressionTest::testSprintQFeatures() {
             const auto &ed = theme.editor;
             QVERIFY(!ed.selectionBg.isEmpty() && !ed.selectionFg.isEmpty());
             QVERIFY(qApp->styleSheet().contains(
-                QStringLiteral("QHeaderView::section:horizontal:checked { background:%1; color:%2; font-weight:normal; }")
+                QStringLiteral("QHeaderView::section:horizontal:checked { background:%1; color:%2; font-weight:600; }")
                     .arg(c.bgPanelHeader, c.textSecondary)));
             QVERIFY(qApp->styleSheet().contains(
                 QStringLiteral("QHeaderView::section:vertical:checked { background:%1; color:%2; font-weight:600; }")

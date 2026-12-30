@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "mysql_variables.hpp"
 
@@ -650,11 +651,9 @@ void Completer::functions(Invocation site) {
       } else if (qualifier.empty() || builtin.nativeProfile != SqlExtension::None ||
                  (nativeScope && options.language.extension == SqlExtension::None &&
                   postgresCalendarFunction(builtin.name))) {
-        static const std::set<std::string> valueKeywords{
-            "CURRENT_DATE","CURRENT_TIME","CURRENT_TIMESTAMP","CURRENT_USER","SESSION_USER","SYSTEM_USER",
-            "CURRENT_CATALOG","CURRENT_ROLE","CURRENT_SCHEMA","USER","LOCALTIME","LOCALTIMESTAMP","SYSDATE","SYSTIMESTAMP",
-            "SESSIONTIMEZONE","DBTIMEZONE"};
-        const bool bare=valueKeywords.count(builtin.name) &&
+        static constexpr std::array<std::string_view, 16> valueKeywords{{"CURRENT_CATALOG","CURRENT_DATE","CURRENT_ROLE","CURRENT_SCHEMA","CURRENT_TIME","CURRENT_TIMESTAMP","CURRENT_USER","DBTIMEZONE","LOCALTIME","LOCALTIMESTAMP","SESSIONTIMEZONE","SESSION_USER","SYSDATE","SYSTEM_USER","SYSTIMESTAMP","USER"}};
+        static_assert(quesail::sql::compiler::isSortedWords(valueKeywords));
+        const bool bare=quesail::sql::compiler::containsSortedWord(valueKeywords, builtin.name) &&
             (!mysql(dialect) || builtin.name!="SYSDATE");
         if (dialectMatches(dialect, DialectCompletionTag::SqlServer) &&
             (builtin.name == "CONVERT" || builtin.name == "TRY_CONVERT" || builtin.name == "TRY_CAST")) {

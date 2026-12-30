@@ -1413,7 +1413,6 @@ struct RelMetadataQuery::Impl {
       if (!preserveRetainedFields(shape->groupingOrdinals))
         return fail(MetadataStatus::InvalidGraph,"PIVOT changed an implicit grouping column identity");
       p.uniqueKeys.clear();
-      const auto dialect=plan.program.sourceDialect;
       const bool singleEmptyGroup = optimizerDialectPolicy(plan.program.sourceProfile()).singleRowEmptyAggregate;
       const auto groupEnd=n.outputs.begin()+groups;
       if (!groups) {

@@ -9,7 +9,7 @@ enum class QuickActionIcon {
     Connection, NewQuery, NewTable, EditTable, Tables, Views,
     Functions, Procedures, Triggers, Users, Events, Query, Backup, Automation, Model, Bi, Stop,
     Folder, Document, Plug, Search, Open, Save, Run, Format, Compare, Outline,
-    Export, Refresh, Add, Remove, Undo, Check, Previous, Next, First, Filter,
+    Export, Refresh, Add, Minus, Remove, Undo, Check, Previous, Next, First, Filter,
     Link, Sequence, Message, Network, Settings, Columns, Copy,
     Edit, Import, Close, Disconnect, Protection, Repair, Terminal, Cut, Paste, Redo,
     SelectAll, Disable, Info, Debug, Fold, Unfold, Database, NewFolder, Erase, Up, Down, Locate, Key, LayoutBelow, LayoutBeside, Focus, Indent, Outdent, Sidebar, SaveAs, Help,

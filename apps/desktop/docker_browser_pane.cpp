@@ -116,7 +116,7 @@ void runDockerWorker(Fn &&work) {
 } // namespace
 
 struct DockerBrowserPane::Data {
-    QVector<quesail::DockerContainerInfo> containers;
+    QVector<quesail::DockerApiContainerInfo> containers;
     QVector<quesail::DockerImageInfo> images;
     QVector<quesail::DockerVolumeInfo> volumes;
     QVector<quesail::DockerNetworkInfo> networks;
@@ -141,7 +141,7 @@ struct DockerBrowserPane::Data {
         return quesail::parseDockerEndpoint(resolved, port, useTls);
     }
 
-    std::optional<quesail::DockerContainerInfo> selectedContainer(QTableWidget *table) const {
+    std::optional<quesail::DockerApiContainerInfo> selectedContainer(QTableWidget *table) const {
         if (!table) return std::nullopt;
         const int row = table->currentRow();
         if (row < 0) return std::nullopt;
@@ -151,7 +151,7 @@ struct DockerBrowserPane::Data {
         for (int i = 0; i < int(containers.size()); ++i) {
             if (containers.at(i).id == fullId) return containers.at(i);
         }
-        quesail::DockerContainerInfo fallback;
+        quesail::DockerApiContainerInfo fallback;
         fallback.id = fullId.isEmpty() ? idItem->text() : fullId;
         fallback.shortId = idItem->text();
         if (const QTableWidgetItem *nameItem = table->item(row, 1)) fallback.name = nameItem->text();
@@ -374,7 +374,7 @@ void DockerBrowserPane::setStatusMessage(const QString &message) {
 void DockerBrowserPane::applyFilters() {
     const QString needle = filterInput_ ? filterInput_->text().trimmed().toLower() : QString{};
 
-    QVector<quesail::DockerContainerInfo> filteredContainers;
+    QVector<quesail::DockerApiContainerInfo> filteredContainers;
     for (int i = 0; i < int(data_->containers.size()); ++i) {
         const auto &c = data_->containers.at(i);
         if (rowMatchesFilter(QStringList{c.shortId, c.id, c.name, c.image, c.status, c.composeProject}, needle)) {
@@ -460,7 +460,7 @@ void DockerBrowserPane::refreshAll() {
         QString nErr;
         const bool alive = quesail::pingDockerEngine(ep, &ver, &cErr);
         const auto containers = alive ? quesail::listDockerContainers(ep, true, &cErr)
-                                      : QVector<quesail::DockerContainerInfo>{};
+                                      : QVector<quesail::DockerApiContainerInfo>{};
         const auto images = alive ? quesail::listDockerImages(ep, &iErr)
                                   : QVector<quesail::DockerImageInfo>{};
         const auto volumes = alive ? quesail::listDockerVolumes(ep, &vErr)
@@ -568,7 +568,7 @@ void DockerBrowserPane::requestDatabaseDraftForSelectedContainer() {
         setStatusMessage(quesail::trText(QStringLiteral("请先选择一个容器")));
         return;
     }
-    const quesail::DockerContainerInfo container = *containerOpt;
+    const quesail::DockerApiContainerInfo container = *containerOpt;
     const auto ep = data_->currentEndpoint(profile_, activeEndpointRaw_);
     setStatusMessage(quesail::trText(QStringLiteral("正在解析容器连接信息")));
     QPointer<DockerBrowserPane> self(this);

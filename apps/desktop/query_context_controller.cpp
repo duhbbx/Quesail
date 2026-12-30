@@ -249,6 +249,7 @@ bool MainWindow::changeQueryContext(QueryPane *pane, QueryContextPart part) {
   if (part == QueryContextPart::Connection) {
     quesail::resetQueryDialectOverride(pane);
     pane->profileId = id;
+    pane->editor->setLocateInNavigationEnabled(!id.isEmpty());
     pane->database = quesail::defaultPrimaryDatabaseForConnection(*profile);
     pane->schema.clear();
   } else if (part == QueryContextPart::Database) {

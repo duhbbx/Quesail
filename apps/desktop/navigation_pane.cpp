@@ -3,6 +3,7 @@
 #include "duckdb_navigation_helpers.hpp"
 #include "navigation_file_drop.hpp"
 #include "navigation_filter_actions.hpp" // NOLINT
+#include "navigation_locate.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -3171,139 +3172,6 @@ void NavigationPane::updateTreePresentation() {
     refreshGroupConnectionCounts();
 }
 
-namespace {
-QVector<quesail::CatalogNode> cachedObjectPath(const quesail::ConnectionProfile &profile,
-                                             const quesail::CachedObjectName &match,
-                                             const QJsonObject &tableSettings) {
-    if (match.kind == QLatin1String("connection"))
-        return {};
-    using quesail::DatabaseKind;
-    const auto driver = profile.driver;
-    const bool sparkCatalog = quesail::usesSparkObjectDialect(driver) &&
-        (driver==DatabaseKind::SparkSql || !match.database.isEmpty());
-    const bool schemaAtRoot = driver!=DatabaseKind::Kylin && !sparkCatalog && (quesail::usesSchemaAtConnection(driver) ||
-                              quesail::isManualJdbc(driver) || driver == DatabaseKind::DuckDb ||
-                              driver == DatabaseKind::IvorySql) && !quesail::hasGaussDatabaseNode(driver) &&
-                              driver!=DatabaseKind::Snowflake && driver!=DatabaseKind::DatabricksSql;
-    const bool hasDatabase = !schemaAtRoot && driver != DatabaseKind::Access;
-    const bool hasSchema = schemaAtRoot || driver==DatabaseKind::KwDb || driver==DatabaseKind::Kylin || sparkCatalog || quesail::usesNativePostgres(driver) ||
-                           quesail::isTrinoFamily(driver) || driver == DatabaseKind::SQLServer ||
-                           quesail::hasGaussDatabaseNode(driver) || usesPostgresDatabaseCatalogJdbc(driver) ||
-                           driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql;
-    quesail::CatalogNode scope;
-    if (sparkCatalog && driver==DatabaseKind::Kyuubi) scope.tableProperties["kyuubiSparkCatalog"]=true;
-    if (driver == DatabaseKind::SQLite) {
-        scope.database = scope.schema = "main";
-    } else if (driver == DatabaseKind::DuckDb) {
-        scope.database = profile.database;
-    } else if (hasDatabase) {
-        scope.database = (match.kind == "database" || match.kind == "redisDatabase") ? match.name : match.database;
-        if (scope.database.isEmpty())
-            scope.database = profile.database;
-    }
-    if (hasSchema)
-        scope.schema = match.kind == "schema" ? match.name : match.schema;
-    QVector<quesail::CatalogNode> path;
-    auto add = [&](const QString &kind, const QString &name, bool folder) {
-        auto node = scope;
-        node.kind = kind;
-        node.name = name;
-        node.expandable = folder;
-        path.push_back(std::move(node));
-    };
-    if (hasDatabase && !scope.database.isEmpty())
-        add(quesail::isRedisFamily(driver) ? "redisDatabase" : "database", scope.database, true);
-    if (match.kind == "database" || match.kind == "redisDatabase")
-        return path;
-    if (hasSchema && (!scope.schema.isEmpty() || quesail::isSpanner(driver)))
-        add("schema", scope.schema.isEmpty() ? QString("默认 Schema") : scope.schema, true);
-    if (match.kind == "schema")
-        return path;
-    if (match.kind == QLatin1String("querySnippet") || match.kind == QLatin1String("queryLibraryFile")) {
-        add(quesail::isMySqlFamily(driver) ? QStringLiteral("querySnippets") : QStringLiteral("queryLibrary"),
-            QStringLiteral("查询库"), true);
-        add(match.kind, match.name, false);
-        path.last().database = match.database;
-        path.last().schema = match.schema;
-        path.last().key = match.fingerprint;
-        return path;
-    }
-
-    static const QHash<QString, QPair<QString, QString>> folders {
-        {"table", {"tables", "表"}}, {"view", {"views", "视图"}},
-        {"materializedView", {"materializedViews", "物化视图"}},
-        {"function", {"functions", "函数"}}, {"procedure", {"procedures", "存储过程"}},
-        {"index", {"indexes", "索引"}}, {"trigger", {"triggers", "触发器"}},
-        {"package", {"packages", "包"}},
-        {"sequence", {"sequences", "序列"}}, {"column", {"columns", "字段"}},
-        {"event", {"events", "事件"}}, {"type", {"types", "类型"}},
-        {"synonym", {"synonyms", "同义词"}}, {"statistic", {"statistics", "统计信息"}}
-    };
-    auto addFolder = [&](const QString &kind) {
-        const auto folder = folders.constFind(kind);
-        if (folder != folders.cend())
-            add(folder->first, folder->second, true);
-    };
-    auto addTableGroup = [&](const QString &kind, const QString &name) {
-        if (kind != "table")
-            return;
-        const auto settings = tableSettings.value(NavigationPane::tableSettingsKey(profile.id, scope)).toObject();
-        const auto group = settings["members"].toObject().value(name).toString();
-        if (!group.isEmpty() && settings["groups"].toArray().contains(group))
-            add("tableGroup", group, true);
-    };
-    if (!match.parent.isEmpty()) {
-        const auto parentKind = match.parentKind.isEmpty() ? QString("table") : match.parentKind;
-        addFolder(parentKind);
-        addTableGroup(parentKind, match.parent);
-        add(parentKind, match.parent, false);
-    }
-    addFolder(match.kind);
-    addTableGroup(match.kind, match.name);
-    add(driver == DatabaseKind::SQLite && match.kind == "function" ? QString("builtin") : match.kind,
-        match.name, match.kind=="package");
-    path.last().key = match.fingerprint;
-    return path;
-}
-
-QTreeWidgetItem *cachedPathChild(QTreeWidgetItem *parent, const quesail::CatalogNode &target) {
-    QTreeWidgetItem *candidate = nullptr;
-    bool ambiguous = false;
-    for (int i = 0; i < parent->childCount(); ++i) {
-        auto *child = parent->child(i);
-        const auto data = child->data(0, CatalogRole);
-        if (!data.isValid() || child->isHidden())
-            continue;
-        const auto node = data.value<quesail::CatalogNode>();
-        if (node.kind != target.kind)
-            continue;
-        if (node.kind == "database" || node.kind == "redisDatabase") {
-            if (node.database == target.database)
-                return child;
-        } else if (target.expandable && target.kind != "tableGroup" &&
-                   target.kind != "schema" && target.kind != "package") {
-            return child;
-        } else if (node.name == target.name ||
-                   (quesail::isRoutineObject(node.kind) && node.object == target.name)) {
-            if (target.key.isEmpty())
-                return child;
-            auto identity = node.key;
-            auto kind = node.kind;
-            if (kind == "builtin") {
-                kind = "function";
-                identity = node.name + ':' + (node.tableProperties.contains("argumentCount") ? node.tableProperties.value("argumentCount").toString() : node.detail.mid(QString("args=").size()).section(" · ",0,0));
-            }
-            if (!identity.isEmpty() &&
-                quesail::metadataObjectFingerprint(kind, node.schema, identity) == target.key)
-                return child;
-            ambiguous |= candidate != nullptr;
-            candidate = child;
-        }
-    }
-    return ambiguous ? nullptr : candidate;
-}
-}
-
 void NavigationPane::locateCachedItem(QTreeWidgetItem *item) {
     if (!item)
         return;
@@ -3346,7 +3214,7 @@ void NavigationPane::advanceCachedLocation() {
 
     for (const auto &step : cachedLocation_->path) {
         const auto loaded = item->data(0, LoadedRole).toBool();
-        auto *child = loaded ? cachedPathChild(item, step) : nullptr;
+        auto *child = loaded ? quesail::ui::matchNavigationPathChild(item, step) : nullptr;
         const auto index = indexFor(item);
         if (!child && item->data(0, CatalogRole).value<quesail::CatalogNode>().expandable &&
             !cachedLocation_->checked.contains(index) &&
@@ -4332,7 +4200,7 @@ void NavigationPane::searchCachedObjects() {
                     break;
                 }
                 auto *cursor = branch;
-                for (const auto &step : cachedObjectPath(*profile, match, tableSettings_)) {
+                for (const auto &step : quesail::ui::buildNavigationLocatePath(*profile, match, tableSettings_)) {
                     QTreeWidgetItem *child = nullptr;
                     for (int i = 0; i < cursor->childCount(); ++i) {
                         auto *existing = cursor->child(i);

@@ -18,3 +18,93 @@ jobs:
     with:
       platform: all
       mode: fast
+
+  notify-issue:
+    name: Maintain sentinel-red Issue
+    needs: [sentinel]
+    if: always() && (needs.sentinel.result == 'failure' || needs.sentinel.result == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Create, update, or close sentinel-red issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SENTINEL_RESULT: ${{ needs.sentinel.result }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          FULL_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          short_sha="${FULL_SHA:0:9}"
+
+          gh label create sentinel-red \
+            --repo "$GITHUB_REPOSITORY" \
+            --color D93F0B \
+            --description "Automated daily main cross-platform sentinel failure" \
+            --force >/dev/null 2>&1 || true
+
+          existing="$(gh issue list \
+            --repo "$GITHUB_REPOSITORY" \
+            --label sentinel-red \
+            --state open \
+            --limit 1 \
+            --json number \
+            --jq '.[0].number // empty')"
+
+          if [[ "$SENTINEL_RESULT" == "failure" ]]; then
+            failed_jobs="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs" \
+              --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | "- `" + .name + "` (" + .html_url + ")"' || true)"
+            if [[ -z "$failed_jobs" ]]; then
+              failed_jobs="- 详见运行日志"
+            fi
+
+            body="$(cat <<EOF
+          Daily Main Cross-Platform Sentinel 在 \`main\` 分支检测到构建或测试失败。
+
+          - **最新 Commit**：\`${short_sha}\` (\`${FULL_SHA}\`)
+          - **运行记录**：${RUN_URL}
+
+          ### 失败任务
+          ${failed_jobs}
+
+          ### 本地复现建议
+          \`\`\`bash
+          bash scripts/check-ui-standards.sh
+          bash scripts/check-release-smoke.sh --qt5-docker
+          \`\`\`
+
+          当某次 Daily Main Cross-Platform Sentinel 全平台恢复通过时，此 Issue 会自动追加恢复评论并关闭。
+          EOF
+          )"
+
+            if [[ -z "$existing" ]]; then
+              gh issue create \
+                --repo "$GITHUB_REPOSITORY" \
+                --label sentinel-red \
+                --title "[Sentinel] main 分支跨平台构建失败" \
+                --body "$body"
+            else
+              comment="$(cat <<EOF
+          本次运行仍存在失败：\`${short_sha}\` — ${RUN_URL}
+
+          ### 本次失败任务
+          ${failed_jobs}
+          EOF
+          )"
+              gh issue edit "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+              gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$comment"
+            fi
+          elif [[ -n "$existing" ]]; then
+            recovery="$(cat <<EOF
+          Daily Main Cross-Platform Sentinel 已恢复全平台通过，自动关闭此 Issue。
+
+          - **恢复 Commit**：\`${short_sha}\` (\`${FULL_SHA}\`)
+          - **运行记录**：${RUN_URL}
+          EOF
+          )"
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$recovery"
+            gh issue close "$existing" --repo "$GITHUB_REPOSITORY" --reason completed
+          fi

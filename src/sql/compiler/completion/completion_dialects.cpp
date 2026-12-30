@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
@@ -969,10 +970,9 @@ void Completer::grammar() {
       }
       if (declarations && dialectMatches(dialect, DialectCompletionTag::PostgreSql) && qualifier.empty() && !parameterPrefix) {
         const auto keyword = [&](const std::string &name) {
-          static const std::set<std::string> reserved = {
-              "all", "from", "in", "next", "prior", "first", "last", "absolute", "relative",
-              "forward", "backward"};
-          return reserved.count(name);
+          static constexpr std::array<std::string_view, 11> reserved{{"absolute","all","backward","first","forward","from","in","last","next","prior","relative"}};
+          static_assert(quesail::sql::compiler::isSortedWords(reserved));
+          return quesail::sql::compiler::containsSortedWord(reserved, name);
         };
         const auto cursors = rankedNames(CompletionKind::Cursor, [&](std::size_t count, const auto &matches) {
           return declarations->cursorNames(count, matches);

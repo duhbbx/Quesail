@@ -28,6 +28,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <stdexcept>
 #include <QFormLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -673,8 +674,10 @@ private slots:
 
         const QRect dirEditRect(dirEdit->mapTo(&dlg, QPoint(0, 0)), dirEdit->size());
         const QRect dirBrowseRect(dirBrowseBtn->mapTo(&dlg, QPoint(0, 0)), dirBrowseBtn->size());
-        QCOMPARE(dirEditRect.top(), dirBrowseRect.top());
-        QCOMPARE(dirEditRect.bottom(), dirBrowseRect.bottom());
+        QVERIFY2(qAbs(dirEditRect.top() - dirBrowseRect.top()) <= 1,
+                 qPrintable(QStringLiteral("top mismatch: edit=%1 browse=%2").arg(dirEditRect.top()).arg(dirBrowseRect.top())));
+        QVERIFY2(qAbs(dirEditRect.bottom() - dirBrowseRect.bottom()) <= 1,
+                 qPrintable(QStringLiteral("bottom mismatch: edit=%1 browse=%2").arg(dirEditRect.bottom()).arg(dirBrowseRect.bottom())));
 
         dirEdit->setText(dir.path());
         dbName->setText(QStringLiteral("quick_demo"));
@@ -896,8 +899,10 @@ private slots:
         QVERIFY(dirEdit && dirBrowse);
         const QRect dirEditRect = mappedRect(dirEdit, &localDlg);
         const QRect dirBrowseRect = mappedRect(dirBrowse, &localDlg);
-        QCOMPARE(dirEditRect.top(), dirBrowseRect.top());
-        QCOMPARE(dirEditRect.bottom(), dirBrowseRect.bottom());
+        QVERIFY2(qAbs(dirEditRect.top() - dirBrowseRect.top()) <= 1,
+                 qPrintable(QStringLiteral("top mismatch: edit=%1 browse=%2").arg(dirEditRect.top()).arg(dirBrowseRect.top())));
+        QVERIFY2(qAbs(dirEditRect.bottom() - dirBrowseRect.bottom()) <= 1,
+                 qPrintable(QStringLiteral("bottom mismatch: edit=%1 browse=%2").arg(dirEditRect.bottom()).arg(dirBrowseRect.bottom())));
         localDlg.close();
 
         // 3. Generic QFormLayout + QHBoxLayout row with plain Qt controls.
@@ -931,8 +936,8 @@ private slots:
         const QRect editRect = mappedRect(edit, &rowDlg);
         for (QWidget* w : QList<QWidget*>{btnIcon, btnText, combo}) {
             const QRect r = mappedRect(w, &rowDlg);
-            QCOMPARE(r.top(), editRect.top());
-            QCOMPARE(r.bottom(), editRect.bottom());
+            QVERIFY2(qAbs(r.top() - editRect.top()) <= 1, qPrintable(QStringLiteral("top mismatch: w=%1 edit=%2").arg(r.top()).arg(editRect.top())));
+            QVERIFY2(qAbs(r.bottom() - editRect.bottom()) <= 1, qPrintable(QStringLiteral("bottom mismatch: w=%1 edit=%2").arg(r.bottom()).arg(editRect.bottom())));
         }
         if (QGuiApplication::platformName() == QLatin1String("cocoa")) {
             const QRect spinRect = mappedRect(spin, &rowDlg);

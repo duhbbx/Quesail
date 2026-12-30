@@ -4218,7 +4218,7 @@ void UiTest::objectNavigationPreferencesUpdateLoadedTree() {
     const auto suffix = [](QTreeWidgetItem *item) {
         return item->data(0, Qt::AccessibleDescriptionRole).toString().trimmed();
     };
-    QCOMPARE(suffix(root->parent()), QString("1"));
+    QCOMPARE(suffix(root->parent()), QString("(0/1)"));
     const auto defaultNav = loadApplicationSettings(storePath).objectNavigation;
     QVERIFY(defaultNav.showCounts && !defaultNav.showComments && defaultNav.prefetchCounts);
     QVERIFY(!defaultNav.showTableRowCounts);
@@ -4296,7 +4296,7 @@ void UiTest::objectNavigationPreferencesUpdateLoadedTree() {
     });
     preferences->trigger();
     QVERIFY(categoryVisible);
-    QVERIFY(suffix(root->parent()).isEmpty());
+    QCOMPARE(suffix(root->parent()), QString("(1/1)"));
     QVERIFY(suffix(tables).isEmpty());
     QVERIFY(columns->isHidden());
     QVERIFY(builtin->isHidden());

@@ -7,6 +7,8 @@
 #include <QSaveFile>
 #include <QTemporaryFile>
 #include <QJsonDocument>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QRegularExpression>
 #include <QSet>
 #include <chrono>
@@ -82,6 +84,21 @@ struct LocalStore::Impl {
   }
 };
 namespace {
+QMutex &verifiedStoresMutex() {
+  static QMutex mutex;
+  return mutex;
+}
+
+QSet<QString> &verifiedStoresSet() {
+  static QSet<QString> paths;
+  return paths;
+}
+
+QString normalizedStoreKey(const QString &path) {
+  const QString canonical = QFileInfo(path).canonicalFilePath();
+  return canonical.isEmpty() ? QFileInfo(path).absoluteFilePath() : canonical;
+}
+
 QString previousStorePath(const QString &directory) {
   return QDir(directory).filePath(previousProductName().toLower() + ".sqlite");
 }
@@ -175,62 +192,72 @@ LocalStore::LocalStore(const QString &path) : d(std::make_unique<Impl>()) {
                         nullptr),
         d->db);
   sqlite3_busy_timeout(d->db, 10000);
-  int userVersion = 0;
+  const QString storeKey = normalizedStoreKey(path);
+  bool alreadyVerified = false;
   {
-    Statement s(d->db, "PRAGMA user_version");
-    if (s.row())
-      userVersion = sqlite3_column_int(s.s, 0);
-    if (userVersion > 1)
-      throw std::runtime_error("本地数据库版本较新，未覆盖");
-  }
-  QString journalMode;
-  {
-    Statement s(d->db, "PRAGMA journal_mode");
-    if (s.row())
-      journalMode = QString::fromUtf8(
-          reinterpret_cast<const char *>(sqlite3_column_text(s.s, 0))).toLower();
-  }
-  bool schemaMissing = false;
-  if (userVersion >= 1) {
-    Statement s(d->db,
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND "
-                "name IN ('app_documents','connection_secrets')");
-    if (s.row())
-      schemaMissing = sqlite3_column_int(s.s, 0) < 2;
+    QMutexLocker locker(&verifiedStoresMutex());
+    alreadyVerified = verifiedStoresSet().contains(storeKey);
   }
   d->exec("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA "
           "secure_delete=ON; PRAGMA journal_size_limit=8388608; PRAGMA "
           "max_page_count=16384;");
-  if (userVersion < 1 || journalMode != "wal" || schemaMissing) {
-    if (!QFile::setPermissions(path,
-                               QFileDevice::ReadOwner | QFileDevice::WriteOwner))
-      throw std::runtime_error("无法设置本地配置文件权限");
-    retryBusy([&] {
-      if (journalMode != "wal") {
-        d->exec("PRAGMA journal_mode=WAL;");
-        journalMode = QStringLiteral("wal");
-      }
-      if (userVersion < 1 || schemaMissing) {
-        d->exec("BEGIN IMMEDIATE");
-        try {
-          d->exec("CREATE TABLE IF NOT EXISTS app_documents(key TEXT PRIMARY "
-                  "KEY,value BLOB NOT NULL CHECK(length(value)<=8388608));"
-                  "CREATE TABLE IF NOT EXISTS connection_secrets(profile_id "
-                  "TEXT PRIMARY KEY,cipher BLOB NOT NULL "
-                  "CHECK(length(cipher)<=65536));PRAGMA user_version=1;");
-          d->exec("COMMIT");
-          userVersion = 1;
-          schemaMissing = false;
-        } catch (...) {
-          try {
-            if (!sqlite3_get_autocommit(d->db))
-              d->exec("ROLLBACK");
-          } catch (...) {
-          }
-          throw;
+  if (!alreadyVerified) {
+    int userVersion = 0;
+    {
+      Statement s(d->db, "PRAGMA user_version");
+      if (s.row())
+        userVersion = sqlite3_column_int(s.s, 0);
+      if (userVersion > 1)
+        throw std::runtime_error("本地数据库版本较新，未覆盖");
+    }
+    QString journalMode;
+    {
+      Statement s(d->db, "PRAGMA journal_mode");
+      if (s.row())
+        journalMode = QString::fromUtf8(
+            reinterpret_cast<const char *>(sqlite3_column_text(s.s, 0))).toLower();
+    }
+    bool schemaMissing = false;
+    if (userVersion >= 1) {
+      Statement s(d->db,
+                  "SELECT count(*) FROM sqlite_master WHERE type='table' AND "
+                  "name IN ('app_documents','connection_secrets')");
+      if (s.row())
+        schemaMissing = sqlite3_column_int(s.s, 0) < 2;
+    }
+    if (userVersion < 1 || journalMode != "wal" || schemaMissing) {
+      if (!QFile::setPermissions(path,
+                                 QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+        throw std::runtime_error("无法设置本地配置文件权限");
+      retryBusy([&] {
+        if (journalMode != "wal") {
+          d->exec("PRAGMA journal_mode=WAL;");
+          journalMode = QStringLiteral("wal");
         }
-      }
-    });
+        if (userVersion < 1 || schemaMissing) {
+          d->exec("BEGIN IMMEDIATE");
+          try {
+            d->exec("CREATE TABLE IF NOT EXISTS app_documents(key TEXT PRIMARY "
+                    "KEY,value BLOB NOT NULL CHECK(length(value)<=8388608));"
+                    "CREATE TABLE IF NOT EXISTS connection_secrets(profile_id "
+                    "TEXT PRIMARY KEY,cipher BLOB NOT NULL "
+                    "CHECK(length(cipher)<=65536));PRAGMA user_version=1;");
+            d->exec("COMMIT");
+            userVersion = 1;
+            schemaMissing = false;
+          } catch (...) {
+            try {
+              if (!sqlite3_get_autocommit(d->db))
+                d->exec("ROLLBACK");
+            } catch (...) {
+            }
+            throw;
+          }
+        }
+      });
+    }
+    QMutexLocker locker(&verifiedStoresMutex());
+    verifiedStoresSet().insert(normalizedStoreKey(path));
   }
 }
 LocalStore::~LocalStore() = default;
@@ -415,6 +442,10 @@ LocalStoreIntegrityReport checkLocalStoreIntegrity(const QString &dbPath) {
 }
 
 QString quarantineCorruptLocalStore(const QString &dbPath, const QString &stamp) {
+  {
+    QMutexLocker locker(&verifiedStoresMutex());
+    verifiedStoresSet().remove(normalizedStoreKey(dbPath));
+  }
   if (!QFileInfo::exists(dbPath))
     return {};
   const QString suffix = QStringLiteral(".corrupt.") +

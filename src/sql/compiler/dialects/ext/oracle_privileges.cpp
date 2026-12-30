@@ -1,5 +1,6 @@
 #include "oracle_privileges.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_mysql.hpp"
+#include "frontends/frontends_oracle.hpp"
 #include <algorithm>
 #include <set>
 

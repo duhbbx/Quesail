@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/mysql_numeric.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
 #include "printer_internal.hpp"
 
@@ -136,73 +137,16 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
     for (int i = 0; i < t.arrayDimensions; ++i) put(")");
     return;
   }
-  static const std::unordered_set<std::string> builtins = {"INT",
-                                                           "INTEGER",
-                                                           "SMALLINT",
-                                                           "BIGINT",
-                                                           "TINYINT",
-                                                           "MEDIUMINT",
-                                                           "DECIMAL",
-                                                           "NUMERIC",
-                                                           "NUMBER",
-                                                           "FLOAT",
-                                                           "REAL",
-                                                           "DOUBLE",
-                                                           "BOOLEAN",
-                                                           "BOOL",
-                                                           "BIT",
-                                                           "CHAR",
-                                                           "CHARACTER",
-                                                           "VARCHAR",
-                                                           "VARCHAR2",
-                                                           "NVARCHAR",
-                                                           "NVARCHAR2",
-                                                           "NCHAR",
-                                                           "TEXT",
-                                                           "TINYTEXT",
-                                                           "MEDIUMTEXT",
-                                                           "LONGTEXT",
-                                                           "BINARY",
-                                                           "VARBINARY",
-                                                           "BLOB",
-                                                           "TINYBLOB",
-                                                           "MEDIUMBLOB",
-                                                           "LONGBLOB",
-                                                           "BYTEA",
-                                                           "DATE",
-                                                           "TIME",
-                                                           "TIMESTAMP",
-                                                           "TIMESTAMPTZ",
-                                                           "DATETIME",
-                                                           "DATETIME2",
-                                                           "SMALLDATETIME",
-                                                           "DATETIMEOFFSET",
-                                                           "INTERVAL",
-                                                           "JSON",
-                                                           "JSONB",
-                                                           "UUID",
-                                                           "UNIQUEIDENTIFIER",
-                                                           "XML",
-                                                           "MONEY",
-                                                           "SMALLMONEY",
-                                                           "SERIAL",
-                                                           "BIGSERIAL",
-                                                           "SMALLSERIAL",
-                                                           "ENUM",
-                                                           "SET",
-                                                           "CLOB",
-                                                           "NCLOB",
-                                                           "RAW",
-                                                           "LONG",
-                                                           "YEAR", "POINT", "LINESTRING", "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION", "INTERVAL", "ROWVERSION", "SIGNED", "UNSIGNED", "INT2", "INT4", "INT8", "DEC", "TIMETZ", "BINARY_FLOAT", "BINARY_DOUBLE", "PLS_INTEGER", "BINARY_INTEGER", "SIMPLE_INTEGER"};
+  static constexpr std::array<std::string_view, 79> builtins{{"BIGINT","BIGSERIAL","BINARY","BINARY_DOUBLE","BINARY_FLOAT","BINARY_INTEGER","BIT","BLOB","BOOL","BOOLEAN","BYTEA","CHAR","CHARACTER","CLOB","DATE","DATETIME","DATETIME2","DATETIMEOFFSET","DEC","DECIMAL","DOUBLE","ENUM","FLOAT","GEOMETRYCOLLECTION","INT","INT2","INT4","INT8","INTEGER","INTERVAL","JSON","JSONB","LINESTRING","LONG","LONGBLOB","LONGTEXT","MEDIUMBLOB","MEDIUMINT","MEDIUMTEXT","MONEY","MULTILINESTRING","MULTIPOINT","MULTIPOLYGON","NCHAR","NCLOB","NUMBER","NUMERIC","NVARCHAR","NVARCHAR2","PLS_INTEGER","POINT","POLYGON","RAW","REAL","ROWVERSION","SERIAL","SET","SIGNED","SIMPLE_INTEGER","SMALLDATETIME","SMALLINT","SMALLMONEY","SMALLSERIAL","TEXT","TIME","TIMESTAMP","TIMESTAMPTZ","TIMETZ","TINYBLOB","TINYINT","TINYTEXT","UNIQUEIDENTIFIER","UNSIGNED","UUID","VARBINARY","VARCHAR","VARCHAR2","XML","YEAR"}};
+  static_assert(quesail::sql::compiler::isSortedWords(builtins));
   auto upper = [](std::string value) {
     for (auto &ch : value)
       if (ch >= 'a' && ch <= 'z')
         ch -= 32;
     return value;
   };
-  static const std::unordered_set<std::string> tidbNames{
-      "VARCHARACTER","VECTOR","SQL_TSI_YEAR"};
+  static constexpr std::array<std::string_view, 3> tidbNames{{"SQL_TSI_YEAR","VARCHARACTER","VECTOR"}};
+  static_assert(quesail::sql::compiler::isSortedWords(tidbNames));
   const auto spelling=t.name.size()==1?upper(t.name.front()):std::string{};
   const bool plainName = t.name.size() == 1 && (t.nameQuoted.empty() || !t.nameQuoted.front());
   const bool nativeFloatPrecision = firebird() && plainName && spelling == "FLOAT" && !t.arguments.empty();
@@ -211,14 +155,14 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
     if (!resolved.error.empty() || !resolved.type.bits) fail("invalid Firebird FLOAT precision", DiagnosticCode::InvalidQueryShape);
     put(resolved.type.bits == 32 ? "FLOAT" : "DOUBLE PRECISION");
   } else if (plainName &&
-      (builtins.count(spelling) || (dialect==referenceEngineDialect(CoreReferenceEngine::Postgres) && (spelling=="FLOAT4" || spelling=="FLOAT8")) ||
+      (quesail::sql::compiler::containsSortedWord(builtins, spelling) || (dialect==referenceEngineDialect(CoreReferenceEngine::Postgres) && (spelling=="FLOAT4" || spelling=="FLOAT8")) ||
        (targetExtension == SqlExtension::CockroachDb && (spelling == "STRING" || spelling == "BYTES" || spelling == "INT64" || spelling == "VECTOR")) ||
        (firebird() && (spelling == "INT128" || spelling == "DECFLOAT")) ||
        (starRocks && (spelling == "STRING" || spelling == "LARGEINT" || spelling == "HLL" ||
                       spelling == "BITMAP" || spelling == "PERCENTILE" || spelling == "VARBINARY")) ||
        (doris && detail::dorisSignatureType(spelling)) ||
        (mysql() && mysqlNumericBase(spelling) != spelling) ||
-       (dialectPrinterTraits(dialect).isTiDbEngine && tidbNames.count(spelling))))
+       (dialectPrinterTraits(dialect).isTiDbEngine && quesail::sql::compiler::containsSortedWord(tidbNames, spelling))))
     put(spelling);
   else {
     auto resolved=t.name;
@@ -288,10 +232,9 @@ void Printer::type(const BasicTypeSpec<std::vector<std::string>> &t, std::size_t
   }
   for (const auto &modifier : t.modifiers)
     if (modifier != "PRECISION" && modifier != "VARYING") {
-      static const std::unordered_set<std::string> allowed = {
-          "UNSIGNED", "ZEROFILL", "WITH TIME ZONE", "WITHOUT TIME ZONE",
-          "WITH LOCAL TIME ZONE"};
-      if (!allowed.count(modifier) && !(dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb) && modifier == "SIGNED"))
+      static constexpr std::array<std::string_view, 5> allowed{{"UNSIGNED","WITH LOCAL TIME ZONE","WITH TIME ZONE","WITHOUT TIME ZONE","ZEROFILL"}};
+      static_assert(quesail::sql::compiler::isSortedWords(allowed));
+      if (!quesail::sql::compiler::containsSortedWord(allowed, modifier) && !(dialect == referenceEngineDialect(CoreReferenceEngine::MariaDb) && modifier == "SIGNED"))
         fail("unsupported type modifier");
       put(" ");
       put(modifier);

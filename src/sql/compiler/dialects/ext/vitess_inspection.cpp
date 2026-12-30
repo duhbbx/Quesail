@@ -1,6 +1,6 @@
 #include "vitess_inspection.hpp"
-#include "frontends/frontends.hpp"
-
+#include "frontends/frontends_mysql.hpp"
+#include "frontends/frontends_other.hpp"
 #include <algorithm>
 #include <initializer_list>
 #include <iterator>

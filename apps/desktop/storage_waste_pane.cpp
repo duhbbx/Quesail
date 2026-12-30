@@ -502,10 +502,12 @@ void StorageWastePane::applyThemeStyling() {
         "QFrame#storageWasteTopCard, QFrame#storageWastePreviewCard, QFrame#storageWasteKpiCard { "
         "background:%1; border:1px solid %2; border-radius:3px; }")
         .arg(c.bgSurface, c.border);
-    setStyleSheet(cardCss +
-                  QStringLiteral(" QLabel[kpiTitle=\"true\"] { color:%1; font-size:12px; } "
-                                 "QLabel[kpiValue=\"true\"] { color:%2; font-size:18px; font-weight:600; }")
-                      .arg(c.textSecondary, c.textPrimary));
+    const QString fullCss = cardCss +
+                            QStringLiteral(" QLabel[kpiTitle=\"true\"] { color:%1; font-size:12px; } "
+                                           "QLabel[kpiValue=\"true\"] { color:%2; font-size:18px; font-weight:600; }")
+                                .arg(c.textSecondary, c.textPrimary);
+    if (styleSheet() != fullCss)
+        setStyleSheet(fullCss);
 
     if (statusLabel_)
         statusLabel_->setStyleSheet(QStringLiteral("QLabel { color:%1; font-size:12px; }").arg(c.textSecondary));

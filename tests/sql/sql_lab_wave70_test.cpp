@@ -62,6 +62,14 @@ int main() {
               "ALTER TABLE t MODIFY COLUMN c COMMENT 'owner''s note'");
   checkSyntax("doris nested struct double angle", sql::Dialect::MySQL, sql::SqlExtension::Doris,
               "CREATE TABLE t (id INT, s STRUCT<a: INT, b: STRUCT<c: STRING>>)");
+  checkSyntax("doris nested array and map double angle", sql::Dialect::MySQL, sql::SqlExtension::Doris,
+              "CREATE TABLE t (id INT, a ARRAY<ARRAY<INT>>, m MAP<STRING, ARRAY<INT>>)");
+  checkSyntax("doris nested struct array triple angle", sql::Dialect::MySQL, sql::SqlExtension::Doris,
+              "CREATE TABLE t (id INT, s STRUCT<a: INT, b: STRUCT<c: ARRAY<STRING>>>)");
+  checkSyntax("spark nested struct and map double angle", sql::Dialect::SparkSql, sql::SqlExtension::None,
+              "CREATE TABLE t (id INT, s STRUCT<a: INT, b: ARRAY<STRING>>, m MAP<STRING, ARRAY<INT>>)");
+  checkSyntax("hive nested map array struct triple angle", sql::Dialect::SparkSql, sql::SqlExtension::Hive,
+              "CREATE TABLE t (id INT, m MAP<STRING, ARRAY<STRUCT<x: INT>>>)");
   checkSyntax("doris aes_encrypt key modifier", sql::Dialect::MySQL, sql::SqlExtension::Doris,
               "SELECT HEX(AES_ENCRYPT('Doris is Great', KEY my_key))");
   checkSyntax("doris not match_all", sql::Dialect::MySQL, sql::SqlExtension::Doris,

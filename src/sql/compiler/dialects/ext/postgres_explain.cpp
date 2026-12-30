@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "postgres_explain.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
@@ -91,11 +92,9 @@ ModelStatement Parser::postgresExplain() {
                  key.value == canonicalIdentifier(Dialect::PostgreSQL, std::string(option.spelling), false));
           });
       if ((openGauss || gpExplain) && spec == std::end(pgExplainOptions)) {
-        static const std::unordered_set<std::string> ogExplainOpts{
-            "NUM_NODES", "NODES", "CPU", "DETAIL", "PERFORMANCE", "PLAN", "BLOCKNAME",
-            "OUTLINE", "ADAPTIVE", "PRETTY", "OPTIMIZER_INFO", "TIMING", "COSTS",
-            "BUFFERS", "SUMMARY", "MEMORY", "LOCUS", "SLICE", "DISTRIBUTED"};
-        if (ogExplainOpts.count(spelling)) {
+        static constexpr std::array<std::string_view, 19> ogExplainOpts{{"ADAPTIVE","BLOCKNAME","BUFFERS","COSTS","CPU","DETAIL","DISTRIBUTED","LOCUS","MEMORY","NODES","NUM_NODES","OPTIMIZER_INFO","OUTLINE","PERFORMANCE","PLAN","PRETTY","SLICE","SUMMARY","TIMING"}};
+        static_assert(quesail::sql::compiler::isSortedWords(ogExplainOpts));
+        if (quesail::sql::compiler::containsSortedWord(ogExplainOpts, spelling)) {
           take();
           if (!at(",") && !at(")") &&
               (current().kind == TokenKind::Word || current().kind == TokenKind::Number ||

@@ -153,6 +153,8 @@ set(quesail_core_sources
     src/core/mysql_accounts.cpp
     src/core/mysql_routine_debugger.cpp
     src/core/object_dependencies.cpp
+    src/core/object_dependency_filters.cpp
+    src/core/node_action_policy.cpp
     src/core/drop_impact.cpp
     src/core/object_management.cpp
     src/core/object_batch_sql.cpp
@@ -627,7 +629,7 @@ if(TARGET quesail_sql_lsp)
 elseif(TARGET quesail_sql_optimizer)
     target_link_libraries(quesail_core PUBLIC quesail_sql_optimizer)
 endif()
-target_link_libraries(quesail_core PRIVATE Threads::Threads)
+target_link_libraries(quesail_core PUBLIC Threads::Threads)
 if(QUESAIL_QT STREQUAL "Qt6")
     target_link_libraries(quesail_core PRIVATE Qt6::Core5Compat)
 endif()

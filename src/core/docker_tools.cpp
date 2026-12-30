@@ -224,15 +224,15 @@ bool pingDockerEngine(const DockerEndpoint &endpoint, QString *versionOut, QStri
     return true;
 }
 
-QVector<DockerContainerInfo> listDockerContainers(const DockerEndpoint &endpoint, bool all, QString *errorOut) {
-    QVector<DockerContainerInfo> out;
+QVector<DockerApiContainerInfo> listDockerContainers(const DockerEndpoint &endpoint, bool all, QString *errorOut) {
+    QVector<DockerApiContainerInfo> out;
     int status = 0;
     const QString body = dockerRawHttpRequest(endpoint, "GET", all ? "/containers/json?all=1" : "/containers/json", {}, &status, errorOut);
     if (status != 200) return out;
     const QJsonArray arr = QJsonDocument::fromJson(body.toUtf8()).array();
     for (const auto &v : arr) {
         const QJsonObject o = v.toObject();
-        DockerContainerInfo info;
+        DockerApiContainerInfo info;
         info.id = o.value(QStringLiteral("Id")).toString();
         info.shortId = info.id.left(12);
         const auto names = o.value(QStringLiteral("Names")).toArray();

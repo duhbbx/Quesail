@@ -17,7 +17,7 @@ struct DockerEndpoint {
     bool useTls = false;
 };
 
-struct DockerContainerInfo {
+struct DockerApiContainerInfo {
     QString id;
     QString shortId;
     QString name;
@@ -48,7 +48,7 @@ QString dockerRawHttpRequest(const DockerEndpoint &endpoint,
                              QString *errorOut = nullptr,
                              int timeoutMs = 6000);
 bool pingDockerEngine(const DockerEndpoint &endpoint, QString *versionOut = nullptr, QString *errorOut = nullptr);
-QVector<DockerContainerInfo> listDockerContainers(const DockerEndpoint &endpoint, bool all = true, QString *errorOut = nullptr);
+QVector<DockerApiContainerInfo> listDockerContainers(const DockerEndpoint &endpoint, bool all = true, QString *errorOut = nullptr);
 QVector<DockerImageInfo> listDockerImages(const DockerEndpoint &endpoint, QString *errorOut = nullptr);
 bool dockerContainerAction(const DockerEndpoint &endpoint, const QString &containerId, const QString &action, QString *errorOut = nullptr);
 QVector<DockerLogLine> fetchDockerContainerLogs(const DockerEndpoint &endpoint, const QString &containerId, int tail = 200, QString *errorOut = nullptr);

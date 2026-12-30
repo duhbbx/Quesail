@@ -1,4 +1,6 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_warehouse.hpp"
+#include "frontends_postgres.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <unordered_set>

@@ -4,6 +4,7 @@
 #include "app_lock_controller.hpp"
 #include "workspace_split_controller.hpp"
 #include "navigation_partition_actions.hpp"
+#include "navigation_locate.hpp"
 #include "search_highlights.hpp"
 #include "editor_workspace_sync.hpp"
 #include "sql_workspace_usages_dialog.hpp"
@@ -25,7 +26,9 @@ using quesail::desktop::main_window_detail::isInInactiveTabPage;
 
 MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                        StartupTiming *startup, bool autoConnectOnStartup,
-                       bool primaryInstance)
+                       bool primaryInstance,
+                       std::optional<ApplicationSettings> preloadedSettings,
+                       const QString &preloadedSettingsWarning)
     : QMainWindow(parent), store_(quesail::localStorePath(dataDirectory)),
       service_(this), dataDirectory_(dataDirectory), startupTiming_(startup),
       autoConnectOnStartup_(autoConnectOnStartup), primaryInstance_(primaryInstance) {
@@ -36,13 +39,10 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     mark("window_and_workers");
 
     // 获取本地的首选项
-    QString preferencesWarning;
-    try {
-        preferences_ =
-            loadApplicationSettings(quesail::localStorePath(dataDirectory_));
-    } catch (const std::exception &e) {
-        preferencesWarning = QString::fromUtf8(e.what());
-    }
+    QString preferencesWarning = preloadedSettingsWarning;
+    if (preloadedSettings.has_value()) preferences_ = std::move(*preloadedSettings);
+    else try { preferences_ = loadApplicationSettings(quesail::localStorePath(dataDirectory_)); }
+    catch (const std::exception &e) { preferencesWarning = QString::fromUtf8(e.what()); }
 
     quesail::ui::setExportDirectory(*this, preferences_.exportDirectory);
     {
@@ -63,7 +63,8 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     resize(1380, 900);
 
     // 加载外部主题包与多语言包，并应用当前主题与语言
-    quesail::ui::registerBundledAndCustomUiFonts(dataDirectory_);
+    if (!preferences_.uiFontFamily.trimmed().isEmpty() || !preferences_.editorFontFamily.trimmed().isEmpty()) quesail::ui::registerBundledAndCustomUiFonts(dataDirectory_);
+    else QTimer::singleShot(1500, this, [dir = dataDirectory_] { quesail::ui::registerBundledAndCustomUiFonts(dir); });
     quesail::loadExternalThemesFromDirectory(QDir(dataDirectory_).filePath(QStringLiteral("themes")));
     const QString externalI18nDir = QDir(dataDirectory_).filePath(QStringLiteral("i18n"));
     quesail::setExternalTranslationsDirectory(externalI18nDir);
@@ -989,11 +990,9 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         if (!targetId.isEmpty()) openOlapTsWorkbench(targetId, {}, db);
     });
     connect(pane, &QueryPane::kvBrowserRequested, this, [this](const QString &targetId, const QString &prefix) { if (!targetId.isEmpty()) openKvBrowser(targetId, prefix); });
-    {
-        const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                                            [&](const auto &cand) { return cand.id == pane->profileId; });
-        pane->updateWorkbenchActions(profileIt == profiles_.cend() ? quesail::DatabaseKind::Unknown : profileIt->driver);
-    }
+    { const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &cand) { return cand.id == pane->profileId; }); pane->updateWorkbenchActions(profileIt == profiles_.cend() ? quesail::DatabaseKind::Unknown : profileIt->driver); }
+    pane->editor->setLocateInNavigationEnabled(!pane->profileId.isEmpty());
+    connect(pane->editor, &SqlEditor::locateInNavigationRequested, this, [this, pane](const quesail::CachedObjectName &t) { quesail::ui::openAndLocateObjectInNavigation(this, pane->profileId, t); });
     connect(pane->editor, &SqlEditor::objectNavigationRequested, this,
             [this, pane](const QString &navSchema, const QString &navObject, bool openDesign,
                          const QString &kind) {

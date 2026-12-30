@@ -1,5 +1,6 @@
 #include "postgres_privileges.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_mysql.hpp"
+#include "frontends/frontends_postgres.hpp"
 #include <algorithm>
 #include <charconv>
 #include <map>

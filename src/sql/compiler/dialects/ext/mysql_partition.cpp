@@ -1,4 +1,5 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include <algorithm>
 #include <charconv>
@@ -557,10 +558,9 @@ std::optional<int> compareRangeTuples(const ModelStatement &q, const std::vector
 
 using Column = BasicColumnSpec<std::string, std::vector<std::string>>;
 bool supportedColumnListType(std::string_view type) {
-  static const std::unordered_set<std::string> types = {
-      "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "BOOL", "BOOLEAN",
-      "DATE", "DATETIME", "CHAR", "VARCHAR", "CHARACTER", "CHARACTER VARYING", "BINARY", "VARBINARY"};
-  return types.count(asciiUpper(type));
+  static constexpr std::array<std::string_view, 16> types{{"BIGINT","BINARY","BOOL","BOOLEAN","CHAR","CHARACTER","CHARACTER VARYING","DATE","DATETIME","INT","INTEGER","MEDIUMINT","SMALLINT","TINYINT","VARBINARY","VARCHAR"}};
+  static_assert(quesail::sql::compiler::isSortedWords(types));
+  return quesail::sql::compiler::containsSortedWord(types, asciiUpper(type));
 }
 
 class PartitionSemantics {
@@ -573,10 +573,8 @@ class PartitionSemantics {
     c.report(code, range, std::move(message));
   }
   bool expression(ExprId root, bool constant) {
-    static const std::unordered_set<std::string> functions = {
-        "ABS", "CEIL", "CEILING", "DATEDIFF", "DAY", "DAYOFMONTH", "DAYOFWEEK", "DAYOFYEAR", "FLOOR",
-        "HOUR", "MICROSECOND", "MINUTE", "MOD", "MONTH", "QUARTER", "SECOND", "TIME_TO_SEC", "TO_DAYS",
-        "TO_SECONDS", "UNIX_TIMESTAMP", "WEEKDAY", "YEAR", "YEARWEEK"};
+    static constexpr std::array<std::string_view, 23> functions{{"ABS","CEIL","CEILING","DATEDIFF","DAY","DAYOFMONTH","DAYOFWEEK","DAYOFYEAR","FLOOR","HOUR","MICROSECOND","MINUTE","MOD","MONTH","QUARTER","SECOND","TIME_TO_SEC","TO_DAYS","TO_SECONDS","UNIX_TIMESTAMP","WEEKDAY","YEAR","YEARWEEK"}};
+    static_assert(quesail::sql::compiler::isSortedWords(functions));
     std::vector<ExprId> pending{root};
     bool referencesColumn = false;
     while (!pending.empty()) {
@@ -594,7 +592,7 @@ class PartitionSemantics {
       const bool literal = e.kind == ExprKind::Number || e.kind == ExprKind::String ||
           e.kind == ExprKind::Null || e.kind == ExprKind::Boolean || e.kind == ExprKind::TypedLiteral;
       const bool builtin = e.kind == ExprKind::Call && e.name.size() == 1 &&
-          (e.nameQuoted.empty() || !e.nameQuoted.front()) && functions.count(asciiUpper(e.name.front())) &&
+          (e.nameQuoted.empty() || !e.nameQuoted.front()) && quesail::sql::compiler::containsSortedWord(functions, asciiUpper(e.name.front())) &&
           !(asciiUpper(e.name.front()) == "UNIX_TIMESTAMP" && e.operands.empty());
       const bool extract = e.kind == ExprKind::Extract && e.value != "WEEK";
       if (literal || arithmetic || builtin || extract) {

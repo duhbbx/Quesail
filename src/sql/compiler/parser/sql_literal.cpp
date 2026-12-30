@@ -2,6 +2,7 @@
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "sql_literal.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "quesail/sql/alternative_quote.hpp"
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -20,9 +21,9 @@ std::optional<std::int64_t> exactSignedIntegerLiteral(const ModelStatement &q,
   }
   if (e->kind != ExprKind::Number && !(allowString && e->kind == ExprKind::String)) return {};
   const auto text=sign+e->value;
-  const auto start=!text.empty() && (text[0]=='-' || text[0]=='+')?1u:0u;
-  if(text.size()<=start || text.size()>20 || text.find_first_not_of("0123456789",start)!=std::string::npos)return {};
-  try{return std::stoll(text);}catch(const std::exception &){return {};}
+  const auto start = !text.empty() && (text[0] == '-' || text[0] == '+') ? 1u : 0u;
+  if (text.size() <= start || text.size() > 20) return {};
+  return parseStrictInt64(text);
 }
 
 std::optional<MySqlDecimalLiteral> mySqlDecimalLiteral(const ModelStatement &q, ExprId id) {

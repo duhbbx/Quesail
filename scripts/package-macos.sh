@@ -159,6 +159,12 @@ ditto "$("$qtpaths_executable" --query QT_INSTALL_TRANSLATIONS)/qtbase_zh_CN.qm"
 if [[ -d "$build_dir/i18n" ]]; then
   ditto "$build_dir/i18n" "$stage_dir/Contents/Resources/i18n"
 fi
+if [[ -d "$build_dir/fonts" ]]; then
+  ditto "$build_dir/fonts" "$stage_dir/Contents/Resources/fonts"
+elif [[ -d "resources/fonts" ]]; then
+  mkdir -p "$stage_dir/Contents/Resources/fonts"
+  ditto resources/fonts/*.ttf resources/fonts/OFL-NOTICES.txt "$stage_dir/Contents/Resources/fonts/"
+fi
 version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$stage_dir/Contents/Info.plist")"
 version_suffix="$(sed -nE 's/^QUESAIL_VERSION_SUFFIX:STRING=(.*)$/\1/p' "$build_dir/CMakeCache.txt" | head -n 1)"
 full_version="$version${version_suffix:+-$version_suffix}"

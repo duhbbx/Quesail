@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/dialect_manifest.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -236,16 +237,21 @@ private:
       }
       while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
     }
-    const std::string token(s_.substr(start, pos_ - start));
-    try {
-      if (isFloat) {
-        out.val = std::stod(token);
-      } else {
-        out.val = static_cast<std::int64_t>(std::stoll(token));
+    const std::string_view token = s_.substr(start, pos_ - start);
+    if (isFloat) {
+      const auto parsed = parseStrictDouble(token);
+      if (!parsed) {
+        err = "JSON number out of range";
+        return false;
       }
-    } catch (...) {
-      err = "JSON number out of range";
-      return false;
+      out.val = *parsed;
+    } else {
+      const auto parsed = parseStrictInt64(token);
+      if (!parsed) {
+        err = "JSON number out of range";
+        return false;
+      }
+      out.val = *parsed;
     }
     return true;
   }

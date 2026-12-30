@@ -1,4 +1,6 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_warehouse.hpp"
+#include "frontends_postgres.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include <algorithm>
 #include <unordered_set>
@@ -797,6 +799,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::str
       auto &tok = tokens_[cursor_];
       tok.value = ">";
       tok.range.begin += 1;
+      tokenIndex_.updateToken(cursor_, tok);
       return;
     }
     expect(">");
@@ -1183,6 +1186,7 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<std::vector<std::string>>
       auto &tok = tokens_[cursor_];
       tok.value = ">";
       tok.range.begin += 1;
+      tokenIndex_.updateToken(cursor_, tok);
       return;
     }
     expect(">");

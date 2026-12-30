@@ -1,4 +1,7 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
+#include "frontends_other.hpp"
+#include "frontends_postgres.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include "postgres_corpus_extensions.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
@@ -966,10 +969,9 @@ bool PostgreSQLParser::typeNameToken() const {
   if (context_.options.extension == SqlExtension::DuckDb &&
       (word == "ROW" || word == "MAP" || word == "STRUCT" || word == "UNION" || word == "LIST" || word == "ENUM"))
     return true;
-  static const std::set<std::string> systemTypes={
-      "BIGINT","BIT","BOOLEAN","CHAR","CHARACTER","DEC","DECIMAL","FLOAT","INT",
-      "INTEGER","INTERVAL","JSON","NCHAR","NUMERIC","REAL","SMALLINT","TIME","TIMESTAMP","VARCHAR"};
-  return systemTypes.count(word);
+  static constexpr std::array<std::string_view, 19> systemTypes{{"BIGINT","BIT","BOOLEAN","CHAR","CHARACTER","DEC","DECIMAL","FLOAT","INT","INTEGER","INTERVAL","JSON","NCHAR","NUMERIC","REAL","SMALLINT","TIME","TIMESTAMP","VARCHAR"}};
+  static_assert(quesail::sql::compiler::isSortedWords(systemTypes));
+  return quesail::sql::compiler::containsSortedWord(systemTypes, word);
 }
 bool PostgreSQLParser::bareProjectionAliasToken() const {
   if (current().kind==TokenKind::Identifier) return true;

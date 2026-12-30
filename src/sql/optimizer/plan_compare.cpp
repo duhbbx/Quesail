@@ -1,13 +1,18 @@
 #include "quesail/sql/optimizer/plan_compare.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <map>
 #include <sstream>
 
 namespace quesail::sql::optimizer {
 namespace {
+
+using compiler::parseStrictDouble;
 
 std::string toLowerCopy(std::string_view s) {
   std::string out(s);
@@ -76,13 +81,7 @@ struct JsonValue {
     if (const auto *v = find(key); v && v->kind == Kind::Number)
       return v->numVal;
     if (const auto *v = find(key); v && v->kind == Kind::String) {
-      try {
-        std::size_t idx = 0;
-        const double d = std::stod(v->strVal, &idx);
-        if (idx == v->strVal.size() && std::isfinite(d))
-          return d;
-      } catch (...) {
-      }
+      return parseStrictDouble(v->strVal);
     }
     return {};
   }
@@ -221,17 +220,11 @@ public:
               src_[pos_] == '.' || src_[pos_] == 'e' || src_[pos_] == 'E' ||
               src_[pos_] == '+' || src_[pos_] == '-'))
         ++pos_;
-      const std::string numStr(src_.substr(start, pos_ - start));
-      try {
-        std::size_t idx = 0;
-        const double d = std::stod(numStr, &idx);
-        if (idx == numStr.size() && std::isfinite(d)) {
-          JsonValue out;
-          out.kind = JsonValue::Kind::Number;
-          out.numVal = d;
-          return out;
-        }
-      } catch (...) {
+      if (const auto d = parseStrictDouble(src_.substr(start, pos_ - start))) {
+        JsonValue out;
+        out.kind = JsonValue::Kind::Number;
+        out.numVal = *d;
+        return out;
       }
       return {};
     }
@@ -345,11 +338,7 @@ std::optional<double> extractKvNumber(std::string_view text, std::string_view ke
   while (end < text.size() &&
          (std::isdigit(static_cast<unsigned char>(text[end])) || text[end] == '.'))
     ++end;
-  try {
-    return std::stod(std::string(text.substr(cur, end - cur)));
-  } catch (...) {
-    return {};
-  }
+  return parseStrictDouble(text.substr(cur, end - cur));
 }
 
 void parsePgTextExplain(std::string_view explainText, LiveExplainPlan &out) {
@@ -569,11 +558,8 @@ void parseDbmsXplan(std::string_view explainText, LiveExplainPlan &out) {
     if (last == 'K' || last == 'k') { mult = 1e3; s.remove_suffix(1); }
     else if (last == 'M' || last == 'm') { mult = 1e6; s.remove_suffix(1); }
     else if (last == 'G' || last == 'g') { mult = 1e9; s.remove_suffix(1); }
-    try {
-      std::size_t idx = 0;
-      const double v = std::stod(std::string(s), &idx);
-      if (idx == s.size() && std::isfinite(v)) return v * mult;
-    } catch (...) {}
+    if (const auto v = parseStrictDouble(s))
+      return *v * mult;
     return std::nullopt;
   };
 

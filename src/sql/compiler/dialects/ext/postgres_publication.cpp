@@ -1,5 +1,6 @@
 #include "postgres_publication.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_other.hpp"
+#include "frontends/frontends_postgres.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 
 #include <algorithm>

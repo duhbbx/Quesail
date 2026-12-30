@@ -1,9 +1,11 @@
 #include "parser.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "firebird_temporal.hpp"
 #include "quesail/sql/compiler/dameng_temporal.hpp"
 #include "quesail/sql/compiler/qualified_interval.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/dialect_script_traits.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <algorithm>
 #include <array>
 #include <set>
@@ -76,8 +78,9 @@ bool validExtractField(std::string_view field,Dialect d) {
   const auto tt = dialectTemporalTraits(d);
   if(tt.isPostgres)return pg.count(spelling);
   if (dialectParserTraits(d).hasSnowflakeParserRules || lexerDialectTraits(d).isSparkSql || tt.isFlink) {
-    static const std::set<std::string> extra={"YEAROFWEEK","YEAROFWEEKISO","WEEKOFYEAR","WEEKISO","DAYOFMONTH","DAYOFWEEK","DAYOFWEEKISO","DAYOFYEAR","MILLISECOND","MICROSECOND","NANOSECOND","EPOCH_SECOND","EPOCH_MILLISECOND","EPOCH_MICROSECOND","EPOCH_NANOSECOND","Y","M","D","H","MI","S"};
-    return pg.count(spelling) || extra.count(spelling);
+    static constexpr std::array<std::string_view, 21> extra{{"D","DAYOFMONTH","DAYOFWEEK","DAYOFWEEKISO","DAYOFYEAR","EPOCH_MICROSECOND","EPOCH_MILLISECOND","EPOCH_NANOSECOND","EPOCH_SECOND","H","M","MI","MICROSECOND","MILLISECOND","NANOSECOND","S","WEEKISO","WEEKOFYEAR","Y","YEAROFWEEK","YEAROFWEEKISO"}};
+    static_assert(quesail::sql::compiler::isSortedWords(extra));
+    return pg.count(spelling) || quesail::sql::compiler::containsSortedWord(extra, spelling);
   }
   if(tt.isOracle)return oracle.count(spelling);
   if (dialectParserTraits(d).hasGoogleSqlParserRules) {
@@ -146,7 +149,7 @@ IntervalSpec Parser::trinoIntervalQualifier() {
     if (current().kind != TokenKind::Number || current().value.size() > 2 ||
         current().value.find_first_not_of("0123456789") != std::string::npos)
       fail("Trino interval precision must be an integer");
-    return std::stoi(take().value);
+    return parseStrictInt(take().value).value_or(-1);
   };
   qualifier.leading = intervalField();
   if (eat("(")) {
@@ -198,7 +201,7 @@ ExprId Parser::intervalExpression() {
       if(current().kind!=TokenKind::Number || current().value.empty() || current().value.size()>2 ||
          current().value.find_first_not_of("0123456789")!=std::string::npos)
         fail("expected an integer interval precision");
-      const auto p=std::stoi(take().value);if(p>maximum)fail("interval precision is outside this dialect's supported range");return p;
+      const auto p = parseStrictInt(take().value).value_or(maximum + 1);if(p>maximum)fail("interval precision is outside this dialect's supported range");return p;
     };
     if ((context_.options.extension == SqlExtension::DuckDb || context_.options.extension == SqlExtension::Hive) && at("(")) {
       take();
@@ -293,7 +296,7 @@ void Parser::intervalTypeTail(BasicTypeSpec<std::vector<std::string>> &type) {
   auto precision=[&](int maximum) {
     if(current().kind!=TokenKind::Number || current().value.empty() || current().value.size()>2 || current().value.find_first_not_of("0123456789")!=std::string::npos)
       fail("expected an integer interval type precision");
-    const auto value=std::stoi(take().value);if(value>maximum)fail("interval type precision is outside this dialect's supported range");return value;
+    const auto value = parseStrictInt(take().value).value_or(maximum + 1);if(value>maximum)fail("interval type precision is outside this dialect's supported range");return value;
   };
   if(ddlGrammar().postgres && eat("(")) {spec.prefixPrecision=true;spec.fractionalPrecision=precision(6);expect(")");}
   spec.leading = ddlGrammar().oracle && current().kind != TokenKind::Word ? IntervalField::None : field(current().value);

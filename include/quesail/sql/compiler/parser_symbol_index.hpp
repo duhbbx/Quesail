@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include "quesail/sql/compiler/dialect_kind.hpp"
+#include <optional>
 #include <vector>
 
 namespace quesail::sql::compiler {
@@ -42,9 +44,11 @@ struct ParserTokenIndex {
   std::vector<std::uint16_t> lengths;
   std::vector<ParserSymId> symbolIds;
   std::vector<std::uint8_t> reservedFlags;
+  std::optional<Dialect> dialect_;
 
   void clear() noexcept;
-  void build(const std::vector<Token> &tokens);
+  void build(const std::vector<Token> &tokens, std::optional<Dialect> dialect = std::nullopt);
+  void updateToken(std::size_t idx, const Token &tok);
   std::size_t size() const noexcept { return symbolIds.size(); }
 
   inline bool matchesAt(std::size_t idx,

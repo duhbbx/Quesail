@@ -1,4 +1,5 @@
 #include "quesail/sql/cst/zero_copy_ast.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/scope_resolver.hpp"
 #include "scope_resolver_cst_recovery.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
@@ -630,8 +631,8 @@ void collectEnclosingCstScopeFallback(
            w != "APPLY" && w != "ON" && w != "USING" && w != "INTO" && w != "UPDATE" &&
            w != "DELETE" && w != "MERGE" && w != "WHEN" && w != "THEN" && w != "ELSE";
   };
-  static const std::set<std::string> joinWords = {
-      "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "CROSS", "FULL", "ON", "USING", "APPLY"};
+  static constexpr std::array<std::string_view, 10> joinWords{{"APPLY","CROSS","FULL","INNER","JOIN","LEFT","ON","OUTER","RIGHT","USING"}};
+  static_assert(quesail::sql::compiler::isSortedWords(joinWords));
   const auto canonicalTok = [&](const Token &tok) {
     return canonicalIdentifier(dialect, tok.value, tok.kind == TokenKind::Identifier);
   };
@@ -639,7 +640,7 @@ void collectEnclosingCstScopeFallback(
     if (i >= scopeToks.size() || !tokIsIdent(scopeToks[i])) return false;
     if (scopeToks[i].kind == TokenKind::Identifier) return true;
     const auto word = foldKey(scopeToks[i].value);
-    return !isUniversalClauseBoundary(word) && !joinWords.count(word) &&
+    return !isUniversalClauseBoundary(word) && !quesail::sql::compiler::containsSortedWord(joinWords, word) &&
            word != "AS" && word != "PARTITION" && word != "SUBPARTITION";
   };
   const auto significant = [&](std::size_t pos) {

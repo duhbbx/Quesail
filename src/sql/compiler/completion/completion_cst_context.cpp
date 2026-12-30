@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "completion_cst_context.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/cst/typed_nodes.hpp"
 #include <algorithm>
 #include <cctype>
@@ -54,13 +55,9 @@ bool isComparisonOp(std::string_view tok) noexcept {
 }
 
 bool isClauseStopWordUpper(const std::string &u) {
-  static const std::unordered_set<std::string_view> kStops{
-      "WHERE", "ON", "USING", "JOIN", "INNER", "LEFT", "RIGHT", "FULL",
-      "CROSS", "NATURAL", "OUTER", "GROUP", "HAVING", "ORDER", "LIMIT",
-      "OFFSET", "FETCH", "UNION", "INTERSECT", "EXCEPT", "MINUS", "SET",
-      "VALUES", "SELECT", "WINDOW", "QUALIFY", "RETURNING", "FOR", "INTO",
-      "FROM", "APPLY", "LATERAL", "PREWHERE", "SETTINGS", "FORMAT"};
-  return kStops.count(u) != 0;
+  static constexpr std::array<std::string_view, 35> kStops{{"APPLY","CROSS","EXCEPT","FETCH","FOR","FORMAT","FROM","FULL","GROUP","HAVING","INNER","INTERSECT","INTO","JOIN","LATERAL","LEFT","LIMIT","MINUS","NATURAL","OFFSET","ON","ORDER","OUTER","PREWHERE","QUALIFY","RETURNING","RIGHT","SELECT","SET","SETTINGS","UNION","USING","VALUES","WHERE","WINDOW"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kStops));
+  return quesail::sql::compiler::containsSortedWord(kStops, u) != 0;
 }
 
 std::size_t childWidth(const cst::GreenNode::Child &child) noexcept {

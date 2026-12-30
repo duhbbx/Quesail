@@ -73,6 +73,17 @@ HEADER_NON_QSL_FIELD_RE = re.compile(
     r"([a-zA-Z_]\w*)\s*(?:=|;|\{)"
 )
 QSL_HINT_RE = re.compile(r"\b(?:QStringLiteral|QString|trText)\s*\(|\.(?:trimmed|toString)\s*\(")
+PURE_STRING_LIST_RE = re.compile(r'^\s*"(?:\s*,\s*")*\s*$')
+SSL_SOCKET_ERRORS_RE = re.compile(r"&\s*QSslSocket::sslErrors\b")
+SSL_OVERLOAD_GUARD_RE = re.compile(r"(?:QOverload|qOverload|static_cast)\s*<.*>\s*(?:::\s*of\s*\(|\()\s*&\s*QSslSocket::sslErrors\b")
+QSCREEN_CALL_RE = re.compile(
+    r"\b(?:QGuiApplication|QApplication|qApp)?\s*(?:::|->)\s*(?:primaryScreen|screenAt)\s*\([^)]*\)\s*->|"
+    r"\bwindowHandle\s*\(\)\s*->\s*screen\s*\(\)\s*->"
+)
+QSCREEN_INCLUDE_RE = re.compile(r"#\s*include\s*[<\"](?:QtGui/)?(?:QScreen|QtGui)[>\"]")
+GENERIC_LAMBDA_HEADER_RE = re.compile(r"\[[^\]]*\]\s*\([^)]*\bauto\b[^)]*\)(?:\s*mutable)?(?:\s*->\s*[^{]+)?\s*\{")
+TEMPLATE_DECL_RE = re.compile(r"\btemplate\s*<")
+QSTRING_LITERAL_RE = re.compile(r"\bQStringLiteral\s*\(")
 
 # Rules skipped when guarded by Qt 6 / !QUESAIL_WIN7.
 RULES: list[tuple[re.Pattern[str], str]] = [
@@ -160,6 +171,10 @@ RULES: list[tuple[re.Pattern[str], str]] = [
         "QPalette::Accent requires Qt 6.6+ (guard with #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0))",
     ),
     (
+        re.compile(r"\bQStyle::PM_LineEditIconMargin\b"),
+        "QStyle::PM_LineEditIconMargin requires Qt 6.2+ (guard with #if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0))",
+    ),
+    (
         re.compile(r"(?:->|\.)startCommand\s*\("),
         "QProcess::startCommand() requires Qt 6 (use start(program, args) for Qt 5.15 / Qt 6 compatibility)",
     ),
@@ -171,6 +186,10 @@ RULES: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"(?:\[|\.at\()\s*qsizetype\s*\("),
         "Indexing Qt containers with qsizetype is ambiguous on Qt 5.15 (cast to int(...) instead)",
+    ),
+    (
+        re.compile(r"\.rows\.(?:append|push_back)\(\s*QVariantList\b|\.rows\s*<<\s*QVariantList\b"),
+        "QueryResult::rows uses QVector<QVariant> on Qt 5.15; appending QVariantList fails to compile (use QVector<QVariant>{...})",
     ),
     # C++20 / MinGW 8.1 C++17 traps
     (
@@ -350,9 +369,15 @@ def check_text(
     findings: list[tuple[str, int, str]] = []
 
     local_qsl_vars: set[str] = set()
+    has_qscreen_include = any(
+        QSCREEN_INCLUDE_RE.search(line) for line in raw_lines
+    )
     brace_depth = 0
     wheel_event_pending = False
     wheel_event_brace_depth: int | None = None
+    template_seen = False
+    template_brace_depth: int | None = None
+    generic_lambda_depths: list[int] = []
 
     for lineno, raw_line in enumerate(raw_lines, start=1):
         code_line = code_lines[lineno - 1] if lineno - 1 < len(code_lines) else ""
@@ -399,6 +424,17 @@ def check_text(
             wheel_event_pending = False
         in_wheel_event = wheel_event_brace_depth is not None
 
+        # Track template + generic lambda scope to catch GCC 10 + Qt 5.15 ICE:
+        # `QStringLiteral(...)` inside a generic lambda inside a template triggers
+        # `internal compiler error: in tsubst_copy, at cp/pt.c:16448`.
+        if TEMPLATE_DECL_RE.search(code_line) and not code_line.strip().endswith(";"):
+            template_seen = True
+        if template_seen and template_brace_depth is None and open_braces > 0:
+            template_brace_depth = brace_depth + 1
+        if template_brace_depth is not None and GENERIC_LAMBDA_HEADER_RE.search(code_line):
+            generic_lambda_depths.append(brace_depth + 1)
+        in_template_generic_lambda = template_brace_depth is not None and bool(generic_lambda_depths)
+
         # Track local QStringList variable declarations across the file.
         if "QStringList" in code_line and not code_line.strip().startswith("return "):
             for dm in LOCAL_QSL_DECL_RE.finditer(code_line):
@@ -421,6 +457,33 @@ def check_text(
                 if pattern.search(code_line):
                     findings.append((rel, lineno, message))
 
+            if SSL_SOCKET_ERRORS_RE.search(code_line) and not SSL_OVERLOAD_GUARD_RE.search(code_line):
+                findings.append(
+                    (
+                        rel,
+                        lineno,
+                        "&QSslSocket::sslErrors is overloaded on Qt 5.15 (disambiguate with QOverload<const QList<QSslError> &>::of(&QSslSocket::sslErrors))",
+                    )
+                )
+
+            if not has_qscreen_include and QSCREEN_CALL_RE.search(code_line):
+                findings.append(
+                    (
+                        rel,
+                        lineno,
+                        "Dereferencing QScreen* requires explicit #include <QScreen> (Qt 5.15 does not transitively include it)",
+                    )
+                )
+
+            if in_template_generic_lambda and QSTRING_LITERAL_RE.search(code_line):
+                findings.append(
+                    (
+                        rel,
+                        lineno,
+                        "QStringLiteral() inside a generic lambda inside a template triggers GCC 10 ICE on Qt 5.15 (tsubst_copy, cp/pt.c:16448); extract a non-template helper function",
+                    )
+                )
+
             if not in_wheel_event and GENERIC_EVENT_POS_RE.search(code_line):
                 findings.append(
                     (
@@ -431,20 +494,26 @@ def check_text(
                 )
 
             # Type-aware QStringList brace-assignment check (ambiguous operator= on Qt 5.15 MinGW).
+            # src/sql/ and include/quesail/sql/ are Qt-free (no QStringList).
+            is_qt_free_sql = rel.startswith(("src/sql/", "include/quesail/sql/"))
             qsl_reported = False
-            for fm in FIELD_ASSIGN_BRACE_RE.finditer(code_line):
-                field = fm.group(1)
-                rhs = fm.group(2)
-                if field in qsl_only or (field in qsl_any and QSL_HINT_RE.search(rhs)):
-                    findings.append(
-                        (
-                            rel,
-                            lineno,
-                            f"Assigning brace-init list to QStringList field '{field}' is ambiguous on Qt 5.15 (write {field} = QStringList{{...}})",
+            if not is_qt_free_sql:
+                for fm in FIELD_ASSIGN_BRACE_RE.finditer(code_line):
+                    field = fm.group(1)
+                    rhs = fm.group(2)
+                    if field in qsl_only or (
+                        field in qsl_any
+                        and (QSL_HINT_RE.search(rhs) or PURE_STRING_LIST_RE.match(rhs))
+                    ):
+                        findings.append(
+                            (
+                                rel,
+                                lineno,
+                                f"Assigning brace-init list to QStringList field '{field}' is ambiguous on Qt 5.15 (write {field} = QStringList{{...}})",
+                            )
                         )
-                    )
-                    qsl_reported = True
-                    break
+                        qsl_reported = True
+                        break
 
             if not qsl_reported and local_qsl_vars:
                 lm = LOCAL_ASSIGN_BRACE_RE.search(code_line)
@@ -475,6 +544,11 @@ def check_text(
         brace_depth = max(0, brace_depth + open_braces - close_braces)
         if wheel_event_brace_depth is not None and brace_depth < wheel_event_brace_depth:
             wheel_event_brace_depth = None
+        while generic_lambda_depths and brace_depth < generic_lambda_depths[-1]:
+            generic_lambda_depths.pop()
+        if template_brace_depth is not None and brace_depth < template_brace_depth:
+            template_brace_depth = None
+            template_seen = False
 
     return findings
 

@@ -818,7 +818,7 @@ std::optional<StatementKind> sourceStatementKind(
 }
 
 bool trinoUnnestConditionIsTrue(
-    const Compilation &c, const ParsedProgram &parsed, ExprId condition, SourceRange *outRange,
+    const Compilation &, const ParsedProgram &parsed, ExprId condition, SourceRange *outRange,
     cst::JoinClauseRef cstJoin) {
   if (cstJoin) {
     if (auto ok = cstTrinoUnnestJoinIsOnTrue(cstJoin, outRange)) return *ok;

@@ -2,6 +2,7 @@
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <charconv>
 #include <utility>
 
@@ -646,7 +647,7 @@ void Parser::rowMatchClause(ModelTable &source) {
   if (current().kind!=TokenKind::Number || current().value.size()>18 ||
       current().value.find_first_not_of("0123456789")!=std::string::npos)
     fail("row pattern comparison requires a bounded integer literal");
-  const auto magnitude=std::stoll(take().value);
+  const auto magnitude = parseStrictInt64(take().value).value_or(0);
   match.threshold=negative?-magnitude:magnitude;
   expect(")");
   match.origin={start,previous().range.end};

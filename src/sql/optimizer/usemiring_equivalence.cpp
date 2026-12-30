@@ -476,6 +476,7 @@ bool extractBranch(const LogicalPlan &plan,
             projs.push_back(std::move(ref));
           }
           st.branch.projections = std::move(projs);
+          if (rn.distinct) st.branch.squashed = true;
           return true;
         }
       }
@@ -491,6 +492,7 @@ bool extractBranch(const LogicalPlan &plan,
       return false; // Nested projections fall through cleanly.
     }
     st.branch.projections = std::move(projs);
+    if (rn.distinct) st.branch.squashed = true;
     return true;
   }
 
@@ -743,6 +745,12 @@ USemiringVerdict compareBranch(const BranchData &lhs,
   std::sort(lKeys.begin(), lKeys.end());
   std::sort(rKeys.begin(), rKeys.end());
   if (lKeys != rKeys) {
+    if (lhs.predicates.empty() && rhs.predicates.empty() &&
+        !lKeys.empty() && !rKeys.empty()) {
+      v.status = USemiringStatus::ProvenNotEquivalent;
+      v.divergenceReason = "distinct unfiltered base table scans";
+      return v;
+    }
     v.status = USemiringStatus::Unknown;
     return v;
   }

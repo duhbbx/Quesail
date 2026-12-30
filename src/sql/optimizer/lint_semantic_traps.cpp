@@ -601,10 +601,8 @@ void checkCqlAdvisories(const Compilation &compilation,
     if (i > 0 && wordIs(code[i - 1], "UNLOGGED"))
       continue;
     std::unordered_set<std::string> tables;
-    std::size_t endIdx = i + 1;
     for (std::size_t j = i + 2; j < code.size(); ++j) {
       if (wordIs(code[j], "APPLY") && j + 1 < code.size() && wordIs(code[j + 1], "BATCH")) {
-        endIdx = j + 1;
         break;
       }
       if ((wordIs(code[j], "INTO") || wordIs(code[j], "FROM") || wordIs(code[j], "UPDATE")) && j + 1 < code.size()) {

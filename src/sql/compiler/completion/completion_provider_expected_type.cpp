@@ -2,6 +2,7 @@
 #include "quesail/sql/compiler/completion_dialect_tables.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/function_signatures.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include <algorithm>
 #include <cctype>
 #include <optional>
@@ -64,35 +65,37 @@ bool isNumericCategory(ValueType v) noexcept { return v == ValueType::Integer ||
 
 // Shared built-in function classification tables (used for both call return
 // inference and candidate ranking).
-const std::unordered_set<std::string_view> &stringResultFunctions() {
-  static const std::unordered_set<std::string_view> kSet{
-      "LOWER", "LCASE", "UPPER", "UCASE", "TRIM", "LTRIM", "RTRIM", "BTRIM",
-      "SUBSTR", "SUBSTRING", "LEFT", "RIGHT", "CONCAT", "CONCAT_WS", "REPLACE",
-      "REGEXP_REPLACE", "REVERSE", "LPAD", "RPAD", "SPLIT_PART", "INITCAP",
-      "TRANSLATE", "TO_CHAR", "CHR", "CHAR", "GROUP_CONCAT", "STRING_AGG", "LISTAGG"};
-  return kSet;
+bool isStringResultFunction(std::string_view fn) noexcept {
+  static constexpr std::array<std::string_view, 28> kSet{{
+      "BTRIM", "CHAR", "CHR", "CONCAT", "CONCAT_WS", "GROUP_CONCAT", "INITCAP", "LCASE",
+      "LEFT", "LISTAGG", "LOWER", "LPAD", "LTRIM", "REGEXP_REPLACE", "REPLACE", "REVERSE",
+      "RIGHT", "RPAD", "RTRIM", "SPLIT_PART", "STRING_AGG", "SUBSTR", "SUBSTRING", "TO_CHAR",
+      "TRANSLATE", "TRIM", "UCASE", "UPPER"}};
+  static_assert(isSortedWords(kSet));
+  return containsSortedWord(kSet, fn);
 }
-const std::unordered_set<std::string_view> &intResultFunctions() {
-  static const std::unordered_set<std::string_view> kSet{
-      "COUNT", "LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "OCTET_LENGTH",
-      "BIT_LENGTH", "INSTR", "POSITION", "STRPOS", "LOCATE", "FLOOR", "CEIL",
-      "CEILING", "SIGN", "DATEDIFF", "TIMESTAMPDIFF", "YEAR", "MONTH", "DAY",
-      "HOUR", "MINUTE", "SECOND"};
-  return kSet;
+bool isIntResultFunction(std::string_view fn) noexcept {
+  static constexpr std::array<std::string_view, 22> kSet{{
+      "BIT_LENGTH", "CEIL", "CEILING", "CHARACTER_LENGTH", "CHAR_LENGTH", "COUNT", "DATEDIFF", "DAY",
+      "FLOOR", "HOUR", "INSTR", "LENGTH", "LOCATE", "MINUTE", "MONTH", "OCTET_LENGTH",
+      "POSITION", "SECOND", "SIGN", "STRPOS", "TIMESTAMPDIFF", "YEAR"}};
+  static_assert(isSortedWords(kSet));
+  return containsSortedWord(kSet, fn);
 }
-const std::unordered_set<std::string_view> &numericResultFunctions() {
-  static const std::unordered_set<std::string_view> kSet{
-      "SUM", "AVG", "ABS", "ROUND", "TRUNC", "TRUNCATE", "MOD", "POWER", "POW",
-      "SQRT", "EXP", "LN", "LOG", "LOG10", "MONTHS_BETWEEN", "EXTRACT"};
-  return kSet;
+bool isNumericResultFunction(std::string_view fn) noexcept {
+  static constexpr std::array<std::string_view, 16> kSet{{
+      "ABS", "AVG", "EXP", "EXTRACT", "LN", "LOG", "LOG10", "MOD",
+      "MONTHS_BETWEEN", "POW", "POWER", "ROUND", "SQRT", "SUM", "TRUNC", "TRUNCATE",}};
+  static_assert(isSortedWords(kSet));
+  return containsSortedWord(kSet, fn);
 }
-const std::unordered_set<std::string_view> &temporalResultFunctions() {
-  static const std::unordered_set<std::string_view> kSet{
-      "NOW", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "SYSDATE",
-      "SYSTIMESTAMP", "GETDATE", "GETUTCDATE", "LOCALTIMESTAMP", "DATE_TRUNC",
-      "DATE_ADD", "DATE_SUB", "DATEADD", "ADD_MONTHS", "TO_DATE", "TO_TIMESTAMP",
-      "STR_TO_DATE"};
-  return kSet;
+bool isTemporalResultFunction(std::string_view fn) noexcept {
+  static constexpr std::array<std::string_view, 17> kSet{{
+      "ADD_MONTHS", "CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "DATEADD", "DATE_ADD", "DATE_SUB", "DATE_TRUNC",
+      "GETDATE", "GETUTCDATE", "LOCALTIMESTAMP", "NOW", "STR_TO_DATE", "SYSDATE", "SYSTIMESTAMP", "TO_DATE",
+      "TO_TIMESTAMP"}};
+  static_assert(isSortedWords(kSet));
+  return containsSortedWord(kSet, fn);
 }
 
 struct ClassifiedType {
@@ -117,24 +120,30 @@ ClassifiedType classifySqlTypeText(std::string_view raw) {
   const auto sp = up.find_first_of(" \t\r\n");
   const std::string_view base = sp == std::string::npos ? std::string_view(up) : std::string_view(up).substr(0, sp);
 
-  static const std::unordered_set<std::string_view> kIntTypes{
-      "INT", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT", "INT2", "INT4", "INT8",
-      "SERIAL", "BIGSERIAL", "SMALLSERIAL", "PLS_INTEGER", "BINARY_INTEGER", "SIMPLE_INTEGER",
-      "NATURAL", "NATURALN", "POSITIVE", "POSITIVEN", "SIGNTYPE", "YEAR"};
-  static const std::unordered_set<std::string_view> kDecTypes{
-      "DECIMAL", "NUMERIC", "DEC", "FIXED", "MONEY", "SMALLMONEY"};
-  static const std::unordered_set<std::string_view> kFloatTypes{
-      "FLOAT", "FLOAT4", "FLOAT8", "DOUBLE", "REAL", "BINARY_FLOAT", "BINARY_DOUBLE"};
-  static const std::unordered_set<std::string_view> kVarCharTypes{
-      "VARCHAR", "VARCHAR2", "NVARCHAR", "NVARCHAR2", "TEXT", "TINYTEXT", "MEDIUMTEXT",
-      "LONGTEXT", "CLOB", "NCLOB", "STRING", "ENUM", "UUID", "UNIQUEIDENTIFIER", "SYSNAME",
-      "JSON", "JSONB", "XML", "CITEXT", "CHAR_VARYING", "BPCHAR"};
-  static const std::unordered_set<std::string_view> kBinTypes{
-      "VARBINARY", "BLOB", "TINYBLOB", "MEDIUMBLOB", "LONGBLOB", "BYTEA", "RAW", "IMAGE"};
-  static const std::unordered_set<std::string_view> kTsTypes{
-      "TIMESTAMP", "TIMESTAMPTZ", "DATETIME", "DATETIME2", "SMALLDATETIME", "DATETIMEOFFSET"};
+  static constexpr std::array<std::string_view, 21> kIntTypes{{
+      "BIGINT", "BIGSERIAL", "BINARY_INTEGER", "INT", "INT2", "INT4", "INT8", "INTEGER",
+      "MEDIUMINT", "NATURAL", "NATURALN", "PLS_INTEGER", "POSITIVE", "POSITIVEN", "SERIAL", "SIGNTYPE",
+      "SIMPLE_INTEGER", "SMALLINT", "SMALLSERIAL", "TINYINT", "YEAR"}};
+  static_assert(isSortedWords(kIntTypes));
+  static constexpr std::array<std::string_view, 6> kDecTypes{{
+      "DEC", "DECIMAL", "FIXED", "MONEY", "NUMERIC", "SMALLMONEY"}};
+  static_assert(isSortedWords(kDecTypes));
+  static constexpr std::array<std::string_view, 7> kFloatTypes{{
+      "BINARY_DOUBLE", "BINARY_FLOAT", "DOUBLE", "FLOAT", "FLOAT4", "FLOAT8", "REAL"}};
+  static_assert(isSortedWords(kFloatTypes));
+  static constexpr std::array<std::string_view, 21> kVarCharTypes{{
+      "BPCHAR", "CHAR_VARYING", "CITEXT", "CLOB", "ENUM", "JSON", "JSONB", "LONGTEXT",
+      "MEDIUMTEXT", "NCLOB", "NVARCHAR", "NVARCHAR2", "STRING", "SYSNAME", "TEXT", "TINYTEXT",
+      "UNIQUEIDENTIFIER", "UUID", "VARCHAR", "VARCHAR2", "XML"}};
+  static_assert(isSortedWords(kVarCharTypes));
+  static constexpr std::array<std::string_view, 8> kBinTypes{{
+      "BLOB", "BYTEA", "IMAGE", "LONGBLOB", "MEDIUMBLOB", "RAW", "TINYBLOB", "VARBINARY",}};
+  static_assert(isSortedWords(kBinTypes));
+  static constexpr std::array<std::string_view, 6> kTsTypes{{
+      "DATETIME", "DATETIME2", "DATETIMEOFFSET", "SMALLDATETIME", "TIMESTAMP", "TIMESTAMPTZ"}};
+  static_assert(isSortedWords(kTsTypes));
 
-  if (kIntTypes.count(base)) return {ValueType::Integer, TypeFamily::Integer};
+  if (containsSortedWord(kIntTypes, base)) return {ValueType::Integer, TypeFamily::Integer};
   if (base == "NUMBER") {
     if (parenPos != std::string_view::npos) {
       if (const auto closePos = raw.find(')', parenPos + 1); closePos != std::string_view::npos) {
@@ -149,18 +158,18 @@ ClassifiedType classifySqlTypeText(std::string_view raw) {
     }
     return {ValueType::Decimal, TypeFamily::Numeric};
   }
-  if (kDecTypes.count(base)) return {ValueType::Decimal, TypeFamily::Decimal};
-  if (kFloatTypes.count(base)) return {ValueType::Decimal, TypeFamily::Floating};
+  if (containsSortedWord(kDecTypes, base)) return {ValueType::Decimal, TypeFamily::Decimal};
+  if (containsSortedWord(kFloatTypes, base)) return {ValueType::Decimal, TypeFamily::Floating};
   if (base == "BOOL" || base == "BOOLEAN" || base == "BIT") return {ValueType::Boolean, TypeFamily::Boolean};
   if (base == "CHAR" || base == "NCHAR" || base == "CHARACTER") {
     return {ValueType::String, up.find("VARYING") != std::string::npos ? TypeFamily::VarCharacter : TypeFamily::Character};
   }
-  if (kVarCharTypes.count(base)) return {ValueType::String, TypeFamily::VarCharacter};
+  if (containsSortedWord(kVarCharTypes, base)) return {ValueType::String, TypeFamily::VarCharacter};
   if (base == "BINARY") return {ValueType::Binary, TypeFamily::Binary};
-  if (kBinTypes.count(base)) return {ValueType::Binary, TypeFamily::VarBinary};
+  if (containsSortedWord(kBinTypes, base)) return {ValueType::Binary, TypeFamily::VarBinary};
   if (base == "DATE") return {ValueType::Unknown, TypeFamily::Date};
   if (base == "TIME" || base == "TIMETZ") return {ValueType::Unknown, TypeFamily::Time};
-  if (kTsTypes.count(base)) return {ValueType::Unknown, TypeFamily::Timestamp};
+  if (containsSortedWord(kTsTypes, base)) return {ValueType::Unknown, TypeFamily::Timestamp};
   if (base == "INTERVAL") return {ValueType::Unknown, TypeFamily::Interval};
   return {};
 }
@@ -298,18 +307,18 @@ bool isDollarTag(const Token &t) noexcept {
          t.value.front() == '$' && t.value.back() == '$';
 }
 bool isReservedNonDeclWord(std::string_view upper) noexcept {
-  static const std::unordered_set<std::string_view> kNonDecl{
-      "BEGIN", "END", "EXCEPTION", "PRAGMA", "TYPE", "SUBTYPE", "CURSOR",
-      "FUNCTION", "PROCEDURE", "PROC", "PACKAGE", "TRIGGER", "HANDLER",
-      "CONDITION", "DECLARE", "IF", "ELSIF", "ELSEIF", "ELSE", "LOOP",
-      "FOR", "WHILE", "REPEAT", "UNTIL", "RETURN", "SELECT", "INSERT",
-      "UPDATE", "DELETE", "MERGE", "WITH", "SET", "OPEN", "FETCH", "CLOSE",
-      "EXIT", "CONTINUE", "GOTO", "RAISE", "SIGNAL", "RESIGNAL", "CALL",
-      "EXEC", "EXECUTE", "NULL", "COMMIT", "ROLLBACK", "SAVEPOINT", "WHEN",
-      "THEN", "AS", "IS", "DO", "TRY", "CATCH", "PRINT", "DEFAULT", "NOT",
-      "CONSTANT", "CREATE", "ALTER", "DROP", "GRANT", "REVOKE", "USE",
-      "DEALLOCATE", "LEAVE", "ITERATE", "FOREACH", "ASSERT", "DIAGNOSTICS"};
-  return kNonDecl.count(upper) != 0;
+  static constexpr std::array<std::string_view, 71> kNonDecl{{
+      "ALTER", "AS", "ASSERT", "BEGIN", "CALL", "CATCH", "CLOSE", "COMMIT",
+      "CONDITION", "CONSTANT", "CONTINUE", "CREATE", "CURSOR", "DEALLOCATE", "DECLARE", "DEFAULT",
+      "DELETE", "DIAGNOSTICS", "DO", "DROP", "ELSE", "ELSEIF", "ELSIF", "END",
+      "EXCEPTION", "EXEC", "EXECUTE", "EXIT", "FETCH", "FOR", "FOREACH", "FUNCTION",
+      "GOTO", "GRANT", "HANDLER", "IF", "INSERT", "IS", "ITERATE", "LEAVE",
+      "LOOP", "MERGE", "NOT", "NULL", "OPEN", "PACKAGE", "PRAGMA", "PRINT",
+      "PROC", "PROCEDURE", "RAISE", "REPEAT", "RESIGNAL", "RETURN", "REVOKE", "ROLLBACK",
+      "SAVEPOINT", "SELECT", "SET", "SIGNAL", "SUBTYPE", "THEN", "TRIGGER", "TRY",
+      "TYPE", "UNTIL", "UPDATE", "USE", "WHEN", "WHILE", "WITH"}};
+  static_assert(isSortedWords(kNonDecl));
+  return containsSortedWord(kNonDecl, upper) != 0;
 }
 bool isParamModeWord(std::string_view u) noexcept {
   return u == "IN" || u == "OUT" || u == "INOUT" || u == "NOCOPY" || u == "VARIADIC";
@@ -625,10 +634,10 @@ ClassifiedType inferFunctionReturnType(std::string_view fnUpper,
                                        std::size_t closeParen,
                                        const CompletionContext &ctx,
                                        const std::vector<ProceduralLocalSymbol> *localSyms) {
-  if (stringResultFunctions().count(fnUpper)) return {ValueType::String, TypeFamily::VarCharacter};
-  if (intResultFunctions().count(fnUpper)) return {ValueType::Integer, TypeFamily::Integer};
-  if (numericResultFunctions().count(fnUpper)) return {ValueType::Decimal, TypeFamily::Numeric};
-  if (temporalResultFunctions().count(fnUpper)) {
+  if (isStringResultFunction(fnUpper)) return {ValueType::String, TypeFamily::VarCharacter};
+  if (isIntResultFunction(fnUpper)) return {ValueType::Integer, TypeFamily::Integer};
+  if (isNumericResultFunction(fnUpper)) return {ValueType::Decimal, TypeFamily::Numeric};
+  if (isTemporalResultFunction(fnUpper)) {
     if (fnUpper == "CURRENT_DATE" || fnUpper == "TO_DATE") return {ValueType::Unknown, TypeFamily::Date};
     if (fnUpper == "CURRENT_TIME") return {ValueType::Unknown, TypeFamily::Time};
     return {ValueType::Unknown, TypeFamily::Timestamp};
@@ -768,16 +777,16 @@ CandidateTypeInfo inspectCandidateType(const CompletionItem &item, DialectFamily
   CandidateTypeInfo info;
   if (item.kind == CompletionKind::Function) {
     const std::string fn = toUpperAscii(item.label);
-    if (intResultFunctions().count(fn)) {
+    if (isIntResultFunction(fn)) {
       info.known = info.isNumeric = info.isInteger = true;
       info.classified = {ValueType::Integer, TypeFamily::Integer};
-    } else if (numericResultFunctions().count(fn)) {
+    } else if (isNumericResultFunction(fn)) {
       info.known = info.isNumeric = true;
       info.classified = {ValueType::Decimal, TypeFamily::Numeric};
-    } else if (stringResultFunctions().count(fn)) {
+    } else if (isStringResultFunction(fn)) {
       info.known = info.isString = true;
       info.classified = {ValueType::String, TypeFamily::VarCharacter};
-    } else if (temporalResultFunctions().count(fn)) {
+    } else if (isTemporalResultFunction(fn)) {
       info.known = info.isTemporal = true;
       info.classified = (fn == "CURRENT_DATE" || fn == "TO_DATE") ? ClassifiedType{ValueType::Unknown, TypeFamily::Date}
                       : fn == "CURRENT_TIME" ? ClassifiedType{ValueType::Unknown, TypeFamily::Time}
@@ -1122,21 +1131,24 @@ ExpectedTypeHint inferExpectedCompletionType(const CompletionContext &ctx) {
         if (ct.known()) return hintFromClassified(ct, "IN list expects value matching left operand", callInfo->argIndex);
       }
     }
-    static const std::unordered_set<std::string_view> kNumArgFns{
-        "SUM", "AVG", "ABS", "ROUND", "FLOOR", "CEIL", "CEILING", "MOD", "SQRT",
-        "POWER", "POW", "SIGN", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "VARIANCE",
-        "VAR_POP", "VAR_SAMP", "EXP", "LN", "LOG", "LOG10", "SIN", "COS", "TAN", "TRUNCATE"};
-    static const std::unordered_set<std::string_view> kStrArgFns{
-        "SUBSTR", "SUBSTRING", "LOWER", "LCASE", "UPPER", "UCASE", "TRIM", "LTRIM",
-        "RTRIM", "BTRIM", "LENGTH", "CHAR_LENGTH", "CHARACTER_LENGTH", "CONCAT",
-        "CONCAT_WS", "REPLACE", "INSTR", "SPLIT_PART", "LPAD", "RPAD", "INITCAP",
-        "REVERSE", "LEFT", "RIGHT", "REGEXP_REPLACE"};
-    if (kNumArgFns.count(fn)) {
+    static constexpr std::array<std::string_view, 26> kNumArgFns{{
+        "ABS", "AVG", "CEIL", "CEILING", "COS", "EXP", "FLOOR", "LN",
+        "LOG", "LOG10", "MOD", "POW", "POWER", "ROUND", "SIGN", "SIN",
+        "SQRT", "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "SUM", "TAN", "TRUNCATE", "VARIANCE",
+        "VAR_POP", "VAR_SAMP"}};
+    static_assert(isSortedWords(kNumArgFns));
+    static constexpr std::array<std::string_view, 25> kStrArgFns{{
+        "BTRIM", "CHARACTER_LENGTH", "CHAR_LENGTH", "CONCAT", "CONCAT_WS", "INITCAP", "INSTR", "LCASE",
+        "LEFT", "LENGTH", "LOWER", "LPAD", "LTRIM", "REGEXP_REPLACE", "REPLACE", "REVERSE",
+        "RIGHT", "RPAD", "RTRIM", "SPLIT_PART", "SUBSTR", "SUBSTRING", "TRIM", "UCASE",
+        "UPPER"}};
+    static_assert(isSortedWords(kStrArgFns));
+    if (containsSortedWord(kNumArgFns, fn)) {
       return ((fn == "ROUND" || fn == "TRUNCATE") && callInfo->argIndex == 1)
                  ? makeIntHint(fn + " precision expects integer", 1)
                  : makeNumHint(fn + " expects numeric argument", callInfo->argIndex);
     }
-    if (kStrArgFns.count(fn)) {
+    if (containsSortedWord(kStrArgFns, fn)) {
       const bool intArg = ((fn == "SUBSTR" || fn == "SUBSTRING" || fn == "LEFT" || fn == "RIGHT" || fn == "SPLIT_PART") && callInfo->argIndex >= 1) ||
                           ((fn == "LPAD" || fn == "RPAD") && callInfo->argIndex == 1);
       return intArg ? makeIntHint(fn + " position/length expects integer", callInfo->argIndex)

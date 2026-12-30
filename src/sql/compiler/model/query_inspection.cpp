@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/query_inspection.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 #include "conversion_internal.hpp"
 #include <algorithm>
@@ -62,17 +63,9 @@ bool isPermittedAgentExpression(const ModelExpression &expr,
         backQuoted) {
       return false;
     }
-    static const std::unordered_set<std::string> kAllowedFunctions = {
-        "count",      "sum",       "avg",        "min",        "max",
-        "date",       "date_trunc","date_part",  "current_date",
-        "current_timestamp",       "now",        "abs",        "lower",
-        "upper",      "length",    "char_length","coalesce",   "concat",
-        "round",      "nullif",    "greatest",   "least",      "substring",
-        "left",       "right",     "row_number", "rank",       "dense_rank",
-        "lag",        "lead",      "trim",       "day",        "month",
-        "year",       "date_format","date_add",  "date_sub",   "datediff",
-        "stddev",     "variance"};
-    return kAllowedFunctions.count(asciiLower(expr.name.back())) != 0;
+    static constexpr std::array<std::string_view, 40> kAllowedFunctions{{"abs","avg","char_length","coalesce","concat","count","current_date","current_timestamp","date","date_add","date_format","date_part","date_sub","date_trunc","datediff","day","dense_rank","greatest","lag","lead","least","left","length","lower","max","min","month","now","nullif","rank","right","round","row_number","stddev","substring","sum","trim","upper","variance","year"}};
+    static_assert(quesail::sql::compiler::isSortedWords(kAllowedFunctions));
+    return quesail::sql::compiler::containsSortedWord(kAllowedFunctions, asciiLower(expr.name.back())) != 0;
   }
   case Kind::Cast:
   case Kind::TypedLiteral: {
@@ -86,13 +79,9 @@ bool isPermittedAgentExpression(const ModelExpression &expr,
       return false;
     }
     const auto value = asciiLower(type.back());
-    static const std::unordered_set<std::string> kAllowedTypes = {
-        "date",       "timestamp", "timestamptz","time",       "numeric",
-        "decimal",    "int",       "integer",    "smallint",   "bigint",
-        "float",      "real",      "double precision",         "text",
-        "varchar",    "character varying",       "char",       "signed",
-        "unsigned",   "boolean",   "bool",       "interval"};
-    return kAllowedTypes.count(value) != 0;
+    static constexpr std::array<std::string_view, 22> kAllowedTypes{{"bigint","bool","boolean","char","character varying","date","decimal","double precision","float","int","integer","interval","numeric","real","signed","smallint","text","time","timestamp","timestamptz","unsigned","varchar"}};
+    static_assert(quesail::sql::compiler::isSortedWords(kAllowedTypes));
+    return quesail::sql::compiler::containsSortedWord(kAllowedTypes, value) != 0;
   }
   default:
     return false;

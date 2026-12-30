@@ -4,9 +4,11 @@
 #include "parser.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "stack_budget.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <set>
 #include <utility>
 
@@ -578,8 +580,12 @@ ModelTable Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWildc
         if (whole.size() <= 3 && whole.find_first_not_of("0123456789") == std::string::npos &&
             fraction.find_first_not_of("0123456789") == std::string::npos) {
           fraction.resize(3, '0');
-          const auto parsed = static_cast<std::uint64_t>((whole.empty() ? 0 : std::stoi(whole)) * 1000 + std::stoi(fraction));
-          rate = static_cast<std::uint32_t>(std::min<std::uint64_t>(parsed, TableSampling::full));
+          const auto w = whole.empty() ? std::optional<int>(0) : parseStrictInt(whole);
+          const auto f = parseStrictInt(fraction);
+          if (w && f) {
+            const auto parsed = static_cast<std::uint64_t>(*w * 1000 + *f);
+            rate = static_cast<std::uint32_t>(std::min<std::uint64_t>(parsed, TableSampling::full));
+          }
         }
       } else if (!at(")")) {
         int depth = 1;
@@ -624,7 +630,10 @@ ModelTable Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWildc
         fraction.find_first_not_of("0123456789")!=std::string::npos)
       fail("TABLESAMPLE requires a decimal percentage with at most three fractional digits");
     fraction.resize(3,'0');
-    const auto rate=static_cast<std::uint32_t>((whole.empty()?0:std::stoi(whole))*1000+std::stoi(fraction));
+    const auto w = whole.empty() ? std::optional<int>(0) : parseStrictInt(whole);
+    const auto f = parseStrictInt(fraction);
+    if (!w || !f) fail("TABLESAMPLE requires a decimal percentage with at most three fractional digits");
+    const auto rate=static_cast<std::uint32_t>(*w*1000+*f);
     if (rate>TableSampling::full) fail("TABLESAMPLE percentage exceeds 100");
     source.sampling=TableSampling{rate,{},method};
     take(); if (context_.options.extension == SqlExtension::DuckDb) (void)(eat("%") || eat("PERCENT") || eat("ROWS"));
@@ -636,7 +645,7 @@ ModelTable Parser::table(JoinKind kind, bool updateTarget, bool allowDeleteWildc
       if (current().kind!=TokenKind::Number || current().value.size()>9 ||
           current().value.find_first_not_of("0123456789")!=std::string::npos)
         fail("REPEATABLE requires a bounded signed integer seed");
-      const auto seed=std::stoll(take().value);
+      const auto seed = parseStrictInt64(take().value).value_or(0);
       source.sampling->repeatable=negative?-seed:seed;
       expect(")");
     } if (cstRecorder_ && previous().range.end > tsBegin) cstRecorder_->recordSpan(cst::SyntaxKind::TableSamplingClause, {tsBegin, previous().range.end});

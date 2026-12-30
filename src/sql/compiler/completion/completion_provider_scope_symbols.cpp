@@ -1,7 +1,9 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "completion_table_alias.hpp"
 #include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "mysql_variables.hpp"
+#include <cstdint>
 
 namespace quesail::sql::compiler::completion_detail {
 
@@ -203,9 +205,9 @@ void Completer::cursorNames(bool includeOracleVariables, bool includeImplicitFir
             continue;
           if (!includeNamed) continue;
           const auto reserved = [&](const std::string &name) {
-            static const std::set<std::string> directions = {"NEXT", "PRIOR", "FIRST", "LAST",
-                "ABSOLUTE", "RELATIVE", "FORWARD", "BACKWARD", "ALL", "FROM", "IN"};
-            return dialectMatches(dialect, DialectCompletionTag::PostgreSql) && directions.count(fold(name));
+            static constexpr std::array<std::string_view, 11> directions{{"ABSOLUTE","ALL","BACKWARD","FIRST","FORWARD","FROM","IN","LAST","NEXT","PRIOR","RELATIVE"}};
+            static_assert(quesail::sql::compiler::isSortedWords(directions));
+            return dialectMatches(dialect, DialectCompletionTag::PostgreSql) && quesail::sql::compiler::containsSortedWord(directions, fold(name));
           };
           add(entry.name, spelling(entry.name, quotedPrefix || reserved(entry.name) || fold(entry.name) == "NEXT"),
               "routine cursor", CompletionKind::Cursor, 140);

@@ -8,6 +8,7 @@
 
 #include <QSet>
 #include <atomic>
+#include <cstdint>
 #include <exception>
 #include <thread>
 #include <vector>

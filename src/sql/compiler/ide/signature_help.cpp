@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/signature_help.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/function_signatures.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include "parser.hpp"
@@ -81,13 +82,9 @@ std::string formatSignatureLabel(const std::string &name,
 }
 
 bool isClauseKeywordBeforeParen(const std::string &upper) {
-  static const std::set<std::string> nonCallWords = {
-      "IN", "NOT", "EXISTS", "ANY", "ALL", "SOME", "AND", "OR", "ON", "USING",
-      "SELECT", "FROM", "WHERE", "HAVING", "GROUP", "ORDER", "BY", "OVER",
-      "PARTITION", "FILTER", "WITH", "AS", "VALUES", "SET", "CASE", "WHEN",
-      "THEN", "ELSE", "RETURNING", "OUTPUT", "CHECK", "PRIMARY", "UNIQUE",
-      "REFERENCES", "FOREIGN", "KEY", "INDEX", "TABLE", "JOIN", "INTO"};
-  return nonCallWords.count(upper) != 0;
+  static constexpr std::array<std::string_view, 40> nonCallWords{{"ALL","AND","ANY","AS","BY","CASE","CHECK","ELSE","EXISTS","FILTER","FOREIGN","FROM","GROUP","HAVING","IN","INDEX","INTO","JOIN","KEY","NOT","ON","OR","ORDER","OUTPUT","OVER","PARTITION","PRIMARY","REFERENCES","RETURNING","SELECT","SET","SOME","TABLE","THEN","UNIQUE","USING","VALUES","WHEN","WHERE","WITH"}};
+  static_assert(quesail::sql::compiler::isSortedWords(nonCallWords));
+  return quesail::sql::compiler::containsSortedWord(nonCallWords, upper) != 0;
 }
 
 struct BuiltinSigSpec {

@@ -23,6 +23,7 @@
 #include <QtEndian>
 #include <algorithm>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <map>
 #include <limits>

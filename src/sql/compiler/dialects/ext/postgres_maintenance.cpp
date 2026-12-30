@@ -1,5 +1,6 @@
 #include "postgres_maintenance.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_mysql.hpp"
+#include "frontends/frontends_postgres.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "postgresql_keywords.hpp"
 #include <algorithm>

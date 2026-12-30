@@ -1,4 +1,7 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_warehouse.hpp"
+#include "frontends_other.hpp"
+#include "frontends_postgres.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 
 #include <algorithm>

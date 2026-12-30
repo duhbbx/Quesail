@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
 namespace quesail::sql::compiler::completion_detail {
@@ -253,11 +254,12 @@ auto Completer::predicateOperatorGrammar() -> bool {
         next->kind == TokenKind::Variable ||
         (next->kind == TokenKind::Word && [&]() {
           const auto nw = fold(next->value);
-          static const std::set<std::string_view> clauseStop{
-              "AND", "OR", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH",
-              "WINDOW", "UNION", "EXCEPT", "INTERSECT", "QUALIFY", "FOR",
-              "RETURNING", "THEN", "ELSE", "END", "FROM", "WHERE"};
-          return clauseStop.count(nw) == 0;
+          static constexpr std::array<std::string_view, 20> clauseStop{{
+              "AND", "ELSE", "END", "EXCEPT", "FETCH", "FOR", "FROM", "GROUP",
+              "HAVING", "INTERSECT", "LIMIT", "OFFSET", "OR", "ORDER", "QUALIFY",
+              "RETURNING", "THEN", "UNION", "WHERE", "WINDOW"}};
+          static_assert(isSortedWords(clauseStop));
+          return !containsSortedWord(clauseStop, nw);
         }())));
     const bool needsTrailingSpace = next != tokens.end() && next->kind != TokenKind::End &&
         next->range.begin == result.replacement.end;
@@ -486,10 +488,11 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     const auto lastIndex = terms.size() - 1;
     const auto last = word(lastIndex);
     std::size_t head = 0;
-    static const std::set<std::string> clauses{
-        "FROM", "JOIN", "APPLY", "WHERE", "ON", "GROUP", "HAVING", "ORDER",
-        "LIMIT", "OFFSET", "FETCH", "WINDOW", "UNION", "EXCEPT", "INTERSECT",
-        "INTO", "FOR", "RETURNING", "QUALIFY", "CONNECT", "START", "USING"};
+    static constexpr std::array<std::string_view, 22> clauses{{
+        "APPLY", "CONNECT", "EXCEPT", "FETCH", "FOR", "FROM", "GROUP", "HAVING",
+        "INTERSECT", "INTO", "JOIN", "LIMIT", "OFFSET", "ON", "ORDER", "QUALIFY",
+        "RETURNING", "START", "UNION", "USING", "WHERE", "WINDOW"}};
+    static_assert(isSortedWords(clauses));
     using Wait = RowLockWaitGrammar;
     const auto locks = rowLockGrammar(dialect, options.language);
     const bool postgresRowLocks = locks.keyStrengths;
@@ -505,7 +508,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     for (std::size_t i = 1; i <= lastIndex; ++i) {
       const auto token = word(i);
       if (dialectMatches(dialect, DialectCompletionTag::Db2) && token == "ORDER" && word(i + 1) == "OF") continue;
-      if (((clauses.count(token) && (token != "APPLY" || dialectMatches(dialect, DialectCompletionTag::SqlServer) ||
+      if (((containsSortedWord(clauses, token) && (token != "APPLY" || dialectMatches(dialect, DialectCompletionTag::SqlServer) ||
            (dialectMatches(dialect, DialectCompletionTag::Oracle) && (word(i - 1) == "CROSS" || word(i - 1) == "OUTER")))) ||
            (legacyLocks && token == "LOCK")) &&
           terms[i-1]->value != ".") head = i;
@@ -522,9 +525,11 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
       return true;
     }
     const auto &end = *terms.back();
-    static const std::set<std::string> incomplete{
-        "AS", "ALL", "DISTINCT", "TOP", "BY", "WHEN", "THEN", "ELSE", "CASE",
-        "AND", "OR", "NOT", "IS", "LIKE", "ILIKE", "IN", "BETWEEN", "OVER", "FILTER"};
+    static constexpr std::array<std::string_view, 19> incomplete{{
+        "ALL", "AND", "AS", "BETWEEN", "BY", "CASE", "DISTINCT", "ELSE",
+        "FILTER", "ILIKE", "IN", "IS", "LIKE", "NOT", "OR", "OVER",
+        "THEN", "TOP", "WHEN"}};
+    static_assert(isSortedWords(incomplete));
     const bool clickHouse = options.language.extension == SqlExtension::ClickHouse;
     const bool nativeModifier = clickHouse && clause == "FROM" && lastIndex > head + 1 &&
         (last == "ANY" || last == "ALL" || last == "GLOBAL") &&
@@ -692,7 +697,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
           choices.push_back("ALL JOIN");
         }
       }
-    } else if (head == lastIndex || (incomplete.count(last) &&
+    } else if (head == lastIndex || (containsSortedWord(incomplete, last) &&
                !(pgPage && clause == "LIMIT" && last == "ALL" && head + 1 == lastIndex)) ||
                (isInterSystemsSql(dialect) && last == "%STARTSWITH") ||
                (end.kind == TokenKind::Symbol && end.value != ")" && !wildcard)) {
@@ -737,7 +742,8 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
     bool finishedPredicate = false;
     const bool hierarchyPredicate = hierarchyGrammar && (clause == "CONNECT" || clause == "START");
     if (clause == "WHERE" || clause == "HAVING" || clause == "ON" || hierarchyPredicate) {
-      static const std::set<std::string_view> signs{"=", "!=", "<>", "<", ">", "<=", ">=", "<=>"};
+      static constexpr std::array<std::string_view, 8> signs{{"!=", "<", "<=", "<=>", "<>", "=", ">", ">="}};
+      static_assert(isSortedWords(signs));
       bool pendingBetween = false;
       for (std::size_t i = head + 1; i < lastIndex; ++i) {
         const auto current = word(i);
@@ -751,7 +757,7 @@ auto Completer::selectContinuationGrammar(bool historicalAlias) -> bool {
           finishedPredicate = false;
         } else if (current == "IS" || current == "LIKE" || current == "ILIKE" ||
                    (isInterSystemsSql(dialect) && (current == "%STARTSWITH" || isSymbol(*terms[i], "["))) ||
-                   current == "IN" || (terms[i]->kind == TokenKind::Symbol && signs.count(terms[i]->value))) {
+                   current == "IN" || (terms[i]->kind == TokenKind::Symbol && containsSortedWord(signs, terms[i]->value))) {
           finishedPredicate = true;
         }
       }
@@ -901,11 +907,12 @@ auto Completer::caseGrammar() -> bool {
     if (quotedPrefix || parameterPrefix || !qualifier.empty()) return true;
     const auto &frame=caseFrames.back();
     const auto &tail=before.back();
-    static const std::set<std::string> operators{
-        "AND","OR","NOT","IS","LIKE","ILIKE","BETWEEN","IN","COLLATE","FROM","DISTINCT","AT"};
+    static constexpr std::array<std::string_view, 12> operators{{
+        "AND","AT","BETWEEN","COLLATE","DISTINCT","FROM","ILIKE","IN","IS","LIKE","NOT","OR"}};
+    static_assert(isSortedWords(operators));
     const bool complete=frame.anchor+1<before.size() &&
         !(isInterSystemsSql(dialect) && wordAt(before,before.size()-1,"%STARTSWITH")) &&
-        ((ident(tail) && (tail.kind==TokenKind::Identifier || !operators.count(fold(tail.value)))) ||
+        ((ident(tail) && (tail.kind==TokenKind::Identifier || !containsSortedWord(operators, fold(tail.value)))) ||
          tail.kind==TokenKind::Number || tail.kind==TokenKind::String || tail.kind==TokenKind::Parameter ||
          isSymbol(tail,")") || isSymbol(tail,"]"));
     const auto next=nextCompletionToken();

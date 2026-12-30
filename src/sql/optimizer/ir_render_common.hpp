@@ -4,6 +4,7 @@
 #include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/optimizer/rex.hpp"
 #include "quesail/sql/optimizer/rex_dialect_render.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -214,28 +215,18 @@ struct UnboundRexEnv {
       if (e.value.find('.') == std::string::npos &&
           e.value.find('e') == std::string::npos &&
           e.value.find('E') == std::string::npos) {
-        try {
-          std::size_t pos = 0;
-          const long long v = std::stoll(e.value, &pos, 10);
-          if (pos == e.value.size()) {
-            n.kind = RexKind::Int64;
-            n.intValue = static_cast<std::int64_t>(v);
-            n.text = e.value;
-            return arena.add(std::move(n));
-          }
-        } catch (...) {
-        }
-      }
-      try {
-        std::size_t pos = 0;
-        const double dv = std::stod(e.value, &pos);
-        if (pos == e.value.size() && std::isfinite(dv)) {
-          n.kind = RexKind::Double;
-          n.doubleValue = dv;
+        if (const auto v = compiler::parseStrictInt64(e.value)) {
+          n.kind = RexKind::Int64;
+          n.intValue = *v;
           n.text = e.value;
           return arena.add(std::move(n));
         }
-      } catch (...) {
+      }
+      if (const auto dv = compiler::parseStrictDouble(e.value)) {
+        n.kind = RexKind::Double;
+        n.doubleValue = *dv;
+        n.text = e.value;
+        return arena.add(std::move(n));
       }
       return 0;
     }

@@ -110,6 +110,7 @@ class NavigationPane final : public QWidget {
                                      const NodePredicate &matches) const;
     QVector<quesail::CatalogNode> namespaces(const QString &id) const;
     void selectItem(QTreeWidgetItem *, bool reveal = false);
+    void locateObject(const QString &profileId, const quesail::CachedObjectName &target);
     void focusTree();
     QPersistentModelIndex indexFor(QTreeWidgetItem *) const;
     QTreeWidgetItem *itemFor(const QPersistentModelIndex &) const;

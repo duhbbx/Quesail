@@ -1773,9 +1773,9 @@ private slots:
                 if (sql.contains("SF_GET_SCHEMA_NAME_BY_ID", Qt::CaseInsensitive)) {
                     res.rows = {{"test"}};
                 } else if (sql.contains("all_objects", Qt::CaseInsensitive) && sql.contains("'TABLE'")) {
-                    res.rows = {{"orders", "TABLE", QVariant{}, "订单表"}};
+                    res.rows = sql.contains("IN ('TABLE','VIEW')") ? QVector<QVector<QVariant>>{{"orders", 0, QVariant{}, "订单表"}, {"orders_v", 1, QVariant{}, "订单视图"}} : QVector<QVector<QVariant>>{{"orders", 0, QVariant{}, "订单表"}};
                 } else if (sql.contains("all_objects", Qt::CaseInsensitive) && sql.contains("'VIEW'")) {
-                    res.rows = {{"orders_v", "VIEW", QVariant{}, "订单视图"}};
+                    res.rows = {{"orders_v", 1, QVariant{}, "订单视图"}};
                 } else if (sql.contains("DBMS_METADATA.GET_DDL", Qt::CaseInsensitive)) {
                     res.rows = {{"CREATE TABLE \"test\".\"orders\" (\"id\" INT);"}};
                 } else if (sql.contains("SYS.ALL_TABLES", Qt::CaseInsensitive)) {
@@ -1785,7 +1785,7 @@ private slots:
                 } else if (sql.contains("SYS.VSYSCOLUMNCOMMENTS", Qt::CaseInsensitive)) {
                     res.rows = {{"id", "主键"}, {"title", "标题"}};
                 } else if (sql.contains("SYS.ALL_TAB_COLUMNS", Qt::CaseInsensitive)) {
-                    res.rows = {{"title", "VARCHAR", "B", 64, 64, "标题"}};
+                    res.rows = sql.contains("IN (", Qt::CaseInsensitive) ? QVector<QVector<QVariant>>{{"orders", "id", "INTEGER", 0, QVariant{}, 1, "", "", 0, "主键", "", "PK_ORDERS"}, {"orders", "title", "VARCHAR(64)", 1, QVariant{}, QVariant{}, "", "", 0, "标题", "", ""}, {"orders_v", "id", "INTEGER", 0, QVariant{}, QVariant{}, "", "", 0, "", "", ""}} : QVector<QVector<QVariant>>{{"title", "VARCHAR", "B", 64, 64, "标题"}};
                 }
                 return res;
             }
@@ -5550,7 +5550,7 @@ private slots:
     void dataPagesWithoutKeysViewsAndTruncationAreReadOnly() {
         QTemporaryDir owned;auto profile=profile_;profile.database=quesail::test::sqliteFixture(owned.path());
         using namespace quesail;auto db=connectDatabase(profile);auto token=cancellation();db->execute("CREATE TABLE no_key_owned(note TEXT)",{},token);db->execute("CREATE VIEW view_owned AS SELECT id,order_no FROM orders",{},token);
-        DataPageRequest request;request.node.kind="table";request.node.schema="main";request.node.object="no_key_owned";auto page=readDataPage(profile,request,token);QVERIFY(page.error.isEmpty());QVERIFY(!page.editable);QVERIFY(page.readOnlyReason.contains("主键"));
+        DataPageRequest request;request.node.kind="table";request.node.schema="main";request.node.object="no_key_owned";auto page=readDataPage(profile,request,token);QVERIFY(page.error.isEmpty());QVERIFY(page.editable);
         request.node.kind="view";request.node.object="view_owned";page=readDataPage(profile,request,token);QVERIFY(page.error.isEmpty());QVERIFY(!page.editable);
         db->execute("CREATE TABLE large_owned(id INTEGER PRIMARY KEY,note TEXT)",{},token);db->execute("INSERT INTO large_owned VALUES(1,printf('%0100000d',1))",{},token);request.node.kind="table";request.node.object="large_owned";page=readDataPage(profile,request,token);QVERIFY(page.result.cellTruncated);QVERIFY(!page.editable);
     }
@@ -5942,7 +5942,7 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),156); QVector<quesail::DatabaseKind> ids;
+        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),244); QVector<quesail::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
         for (const auto k : {quesail::DatabaseKind::AliyunOss, quesail::DatabaseKind::TencentCos, quesail::DatabaseKind::AmazonS3, quesail::DatabaseKind::QiniuKodo, quesail::DatabaseKind::MinIo, quesail::DatabaseKind::RustFs, quesail::DatabaseKind::CephRgw, quesail::DatabaseKind::HuaweiObs, quesail::DatabaseKind::CloudflareR2, quesail::DatabaseKind::CustomS3, quesail::DatabaseKind::WebDav}) QVERIFY(ids.contains(k));
         QVERIFY(ids.contains(quesail::DatabaseKind::Telnet));
@@ -6495,8 +6495,8 @@ private slots:
                     statements << sql;
                     if (sql.contains("information_schema.tables")) return tableResult;
                     if (sql.contains("information_schema.columns")) return columns;
-                    if (sql.contains("information_schema.materialized_views") || sql.contains("mv_infos("))
-                        return views;
+                    if (sql.contains("information_schema.views")) return {};
+                    if (sql.contains("information_schema.materialized_views") || sql.contains("mv_infos(")) return views;
                     throw std::runtime_error("Unexpected OLAP metadata request");
                 }
                 QStringList tables() override { return {}; }
@@ -6514,9 +6514,7 @@ private slots:
             QCOMPARE(snapshot.objects.front().columns.size(), 1);
             QCOMPARE(snapshot.objects.back().columns.size(), 1);
             QCOMPARE(snapshot.objects.at(1).kind, QString("view"));
-            QCOMPARE(db.statements.size(), 3);
-            QVERIFY(db.statements.last().contains(kind == DatabaseKind::StarRocks
-                ? "information_schema.materialized_views" : "mv_infos("));
+            QCOMPARE(db.statements.size(), 4); QVERIFY(db.statements.at(2).contains(kind == DatabaseKind::StarRocks ? "information_schema.materialized_views" : "mv_infos("));
             MetadataCatalog catalog(std::make_shared<const MetadataSnapshot>(snapshot));
             const auto dialect = compilerProfileFor(kind);
             QVERIFY(dialect);

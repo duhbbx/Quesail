@@ -4,6 +4,7 @@
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/outline.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/optimizer/lint_cst_rules.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
@@ -299,12 +300,9 @@ private:
              std::isdigit(static_cast<unsigned char>(in_[pos_])))
         ++pos_;
     }
-    try {
-      const std::string slice(in_.substr(start, pos_ - start));
-      return JsonValue(std::stod(slice));
-    } catch (...) {
-      return std::nullopt;
-    }
+    const auto parsed = compiler::parseStrictDouble(in_.substr(start, pos_ - start));
+    if (!parsed) return std::nullopt;
+    return JsonValue(*parsed);
   }
 
   std::optional<JsonValue> parseArray() {
@@ -2181,12 +2179,10 @@ bool SqlLspServer::readFramedMessage(std::istream &in,
         while (p < line.size() &&
                (line[p] == ' ' || line[p] == '\t'))
           ++p;
-        try {
-          contentLength = static_cast<std::size_t>(std::stoull(line.substr(p)));
-          sawLength = true;
-        } catch (...) {
-          return false;
-        }
+        const auto parsed = compiler::parseStrictUint64(std::string_view(line).substr(p));
+        if (!parsed) return false;
+        contentLength = static_cast<std::size_t>(*parsed);
+        sawLength = true;
       }
     }
   }

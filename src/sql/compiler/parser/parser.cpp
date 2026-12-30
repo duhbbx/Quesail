@@ -78,7 +78,7 @@ Parser::Parser(Compilation &c) : context_(c) {
   for (const auto &token : c.tokens)
     if (token.kind != TokenKind::Comment)
       tokens_.push_back(token);
-  tokenIndex_.build(tokens_);
+  tokenIndex_.build(tokens_, context_.dialect);
   if (c.options.expectedTokensCursor.has_value() && !tokens_.empty()) {
     const std::size_t target = *c.options.expectedTokensCursor;
     c.expectedTokens.cursorOffset = target;
@@ -98,7 +98,7 @@ void Parser::setTypeTokenStream(const std::vector<Token> &tokens) {
   if(tokens.empty() || tokens.back().kind!=TokenKind::End || tokens.size()-1>context_.options.limits.tokens)
     throw std::invalid_argument("invalid type token stream");
   tokens_.clear();for(const auto &token:tokens)if(token.kind!=TokenKind::Comment)tokens_.push_back(token);
-  tokenIndex_.build(tokens_);
+  tokenIndex_.build(tokens_, context_.dialect);
   speculativeFork_.clear();
   mysqlClosingParens_.clear();
   lookaheadMemo_.clear();
@@ -208,9 +208,7 @@ bool Parser::nameToken() const {
          (current().kind == TokenKind::Word &&
           !(dmlGrammar().mysql && at("XOR")) &&
           (!tokenIndex_.isReserved(cursor_) ||
-           contextualIdentifier(current().value) ||
-           (dmlGrammar().mysql && (at("VALUE") || (at("CHARSET") && at("(", 1)))) ||
-           (dialectSpecFor(context_.dialect).supportsSqliteLooseKeywords && (at("TRUE") || at("FALSE") || at("KEY") || at("VALUE")))));
+           contextualIdentifier(current().value)));
 }
 NamePart Parser::namePart(bool qualified) {
   if (recordingExpected_ && cursor_ == expectedTokenIndex_)
@@ -549,7 +547,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       if (at("COLLATE")) {
         if (repeated)
           fail("a second SQL Server COLLATE requires parentheses around its operand");
-        const auto colBegin = take().range.begin;
+        take();
         auto collation = collationName(); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CollateExpr, {begin, previous().range.end});
         left = node(ExprKind::Collate, {begin, previous().range.end}, {},
                      std::move(collation), {left});

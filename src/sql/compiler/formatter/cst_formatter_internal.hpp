@@ -13,6 +13,7 @@
 #include "parser.hpp"
 #include "postgres_body_prefix.hpp"
 #include <algorithm>
+#include <cstdint>
 #include <iterator>
 #include <map>
 #include <numeric>
@@ -49,7 +50,7 @@ struct FToken {
   bool wrappedStatementStart = false;
   bool oracleForallDmlStart = false;
   bool gaussProcedureBoundary = false, postgresBodyLiteral = false;
-  std::optional<std::size_t> pgDirectiveEnd;
+  std::optional<std::size_t> pgDirectiveEnd = {};
   std::size_t ddlOptionListEnd = 0, ddlOptionEnd = 0;
   bool clickHouseJoinHead = false, clickHouseJoinTail = false, clickHouseSettings = false;
   bool windowPositionFrom = false;

@@ -9,6 +9,10 @@
 #include <string_view>
 
 namespace quesail::sql::compiler {
+bool MySQLParser::contextualIdentifier(std::string_view word) const {
+  return context_.options.extension == SqlExtension::None && asciiUpper(word) == "QUALIFY";
+}
+
 namespace {
 
 class CloneCursor {

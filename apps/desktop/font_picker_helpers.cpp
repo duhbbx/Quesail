@@ -155,10 +155,40 @@ int currentEditorFontSizePt() {
 }
 
 QFont resolveEditorSqlFont(const QString &family, int size) {
-    const QStringList all = cachedSystemFontFamilies();
     QString requested = family.trimmed();
     if (requested.isEmpty())
         requested = currentEditorFontFamily();
+    if (requested.isEmpty()) {
+        // Fast path: avoid scanning QFontDatabase::families() (~50 ms) during startup.
+        const QFont sysFixed = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        QStringList chain;
+        if (!sysFixed.family().isEmpty())
+            chain.append(sysFixed.family());
+#ifdef Q_OS_MACOS
+        for (const QString &f : QStringList{QStringLiteral("Menlo"), QStringLiteral("PingFang SC")})
+            if (!chain.contains(f, Qt::CaseInsensitive))
+                chain.append(f);
+#elif defined(Q_OS_WIN)
+        for (const QString &f : QStringList{QStringLiteral("Consolas"), QStringLiteral("Microsoft YaHei")})
+            if (!chain.contains(f, Qt::CaseInsensitive))
+                chain.append(f);
+#else
+        for (const QString &f : QStringList{QStringLiteral("DejaVu Sans Mono"), QStringLiteral("Noto Sans CJK SC")})
+            if (!chain.contains(f, Qt::CaseInsensitive))
+                chain.append(f);
+#endif
+        QFont font = sysFixed;
+        if (!chain.isEmpty()) {
+            font.setFamilies(chain);
+            font.setFamily(chain.first());
+        }
+        font.setStyleHint(QFont::Monospace);
+        font.setFixedPitch(true);
+        font.setPointSize(qBound(8, size > 0 ? size : currentEditorFontSizePt(), 24));
+        return font;
+    }
+
+    const QStringList all = cachedSystemFontFamilies();
     const QString matchedRequested = matchInstalledFamily(all, requested);
     const QString effectiveFamily = !matchedRequested.isEmpty() ? matchedRequested : requested;
 

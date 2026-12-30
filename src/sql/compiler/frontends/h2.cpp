@@ -1,4 +1,7 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_embedded.hpp"
+#include "frontends_postgres.hpp"
+#include "frontends_sqlserver.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include <algorithm>
 #include <charconv>
@@ -1060,7 +1063,11 @@ void H2Parser::selectPrefix(ModelStatement &statement) {
   take();
   if (current().kind == TokenKind::Number || current().kind == TokenKind::Parameter) {
     const auto tok = take();
-    statement.limit = node({tok.kind == TokenKind::Number ? ExprKind::Number : ExprKind::Parameter, tok.range, tok.value, {}, {}});
+    ModelExpression limExpr;
+    limExpr.kind = tok.kind == TokenKind::Number ? ExprKind::Number : ExprKind::Parameter;
+    limExpr.origin = tok.range;
+    limExpr.value = tok.value;
+    statement.limit = node(std::move(limExpr));
   } else {
     statement.limit = expression(100);
     requireScalar(statement.limit);

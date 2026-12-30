@@ -15,7 +15,7 @@
 #include "sql_workspace_usages_dialog.hpp"
 #include <functional>
 #include <optional>
-namespace quesail { struct ObjectIdentifierAtCursor; }
+namespace quesail { struct CachedObjectName; struct ObjectIdentifierAtCursor; }
 namespace quesail::ui { class InlineFindBar; }
 namespace quesail::sql { enum class Dialect; }
 namespace quesail::sql::compiler { enum class RefactoringKind; }
@@ -238,6 +238,7 @@ public:
     void setMetadataSnapshot(quesail::MetadataSnapshotPtr,
                              QVector<quesail::MetadataSnapshotPtr> related = {});
     void setHoverDdlPreviewEnabled(bool enabled) { hoverDdlPreviewEnabled_ = enabled; }
+    void setLocateInNavigationEnabled(bool enabled) { canLocateInNavigation_ = enabled; }
     void setEmacsKeybindingsEnabled(bool enabled);
     bool emacsKeybindingsEnabled() const;
     void setQuerySafetyPolicy(const quesail::QuerySafetyPolicy&);
@@ -326,6 +327,7 @@ signals:
     void insertPairHintChanged(const QString&);
     void objectNavigationRequested(const QString& schema, const QString& object, bool openDesign,
                                    const QString& kind);
+    void locateInNavigationRequested(const quesail::CachedObjectName &target);
     void objectImportRequested(const QString& schema, const QString& object);
     void conversionRequested();
     void saveSnippetRequested();
@@ -471,6 +473,7 @@ private:
     QVector<quesail::MetadataSnapshotPtr> compilerRelatedMetadata_;
     quesail::sql::compiler::SqlExtension extension_ = quesail::sql::compiler::SqlExtension::None;
     bool hoverDdlPreviewEnabled_ = true;
+    bool canLocateInNavigation_ = false;
     bool emacsKeybindings_ = false;
     bool advanceCursorOnLineComment_ = false;
     bool handleEmacsKey(QKeyEvent*);

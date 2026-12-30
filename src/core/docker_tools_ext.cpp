@@ -545,7 +545,7 @@ bool removeDockerVolume(const DockerEndpoint &ep,
 }
 
 std::optional<quesail::ConnectionProfile>
-detectDatabaseDraftFromContainer(const DockerContainerInfo &container,
+detectDatabaseDraftFromContainer(const DockerApiContainerInfo &container,
                                  const QJsonObject &inspectJson) {
     // SECURITY: Never read or parse Config.Env or any password/secret/token variables.
     QString image = container.image.trimmed();

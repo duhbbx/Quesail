@@ -95,6 +95,15 @@ def _stage_portable_tree(build_dir: Path, app: Path, run_smoke: bool = True) -> 
     if i18n_dir.is_dir():
         (app / "share/quesail").mkdir(parents=True, exist_ok=True)
         shutil.copytree(i18n_dir, app / "share/quesail/i18n", dirs_exist_ok=True)
+    fonts_dir = build_dir / "fonts"
+    if not fonts_dir.is_dir():
+        fonts_dir = source_root / "resources/fonts"
+    if fonts_dir.is_dir():
+        (app / "share/quesail/fonts").mkdir(parents=True, exist_ok=True)
+        for name in ("Inter-Regular.ttf", "Inter-SemiBold.ttf", "LXGWNeoXiHei.ttf", "OFL-NOTICES.txt"):
+            src_font = fonts_dir / name
+            if src_font.is_file():
+                shutil.copy2(src_font, app / "share/quesail/fonts" / name)
     (app / "share/applications").mkdir(parents=True, exist_ok=True)
     shutil.copy2(source_root / "packaging/linux/quesail.desktop", app / "share/applications/quesail.desktop")
     (app / "share/mime/packages").mkdir(parents=True, exist_ok=True)

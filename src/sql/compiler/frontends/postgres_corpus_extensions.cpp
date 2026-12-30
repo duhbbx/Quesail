@@ -1,4 +1,5 @@
 #include "postgres_corpus_extensions.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include <algorithm>
 #include <unordered_set>
@@ -12,23 +13,15 @@ bool isPostgresGroupByAllTerminator(const Token &token) {
   }
   if (token.kind != TokenKind::Word) return false;
   const auto word = asciiUpper(token.value);
-  static const std::unordered_set<std::string> terminators = {
-      "HAVING", "WINDOW", "QUALIFY", "ORDER", "LIMIT", "OFFSET", "FETCH",
-      "UNION", "INTERSECT", "EXCEPT", "FOR", "INTO"};
-  return terminators.count(word) > 0;
+  static constexpr std::array<std::string_view, 12> terminators{{"EXCEPT","FETCH","FOR","HAVING","INTERSECT","INTO","LIMIT","OFFSET","ORDER","QUALIFY","UNION","WINDOW"}};
+  static_assert(quesail::sql::compiler::isSortedWords(terminators));
+  return quesail::sql::compiler::containsSortedWord(terminators, word) > 0;
 }
 
 bool isPostgresAggregateFunctionName(std::string_view upperName) {
-  static const std::unordered_set<std::string> aggregates = {
-      "ARRAY_AGG", "AVG", "BIT_AND", "BIT_OR", "BIT_XOR", "BOOL_AND", "BOOL_OR",
-      "COUNT", "EVERY", "JSON_AGG", "JSON_OBJECT_AGG", "JSONB_AGG",
-      "JSONB_OBJECT_AGG", "MAX", "MIN", "RANGE_AGG", "RANGE_INTERSECT_AGG",
-      "STDDEV", "STDDEV_POP", "STDDEV_SAMP", "STRING_AGG", "SUM",
-      "VAR_POP", "VAR_SAMP", "VARIANCE", "XMLAGG",
-      "PERCENTILE_CONT", "PERCENTILE_DISC", "MODE", "CORR", "COVAR_POP",
-      "COVAR_SAMP", "REGR_AVGX", "REGR_AVGY", "REGR_COUNT", "REGR_INTERCEPT",
-      "REGR_R2", "REGR_SLOPE", "REGR_SXX", "REGR_SXY", "REGR_SYY"};
-  return aggregates.count(std::string(upperName)) > 0;
+  static constexpr std::array<std::string_view, 41> aggregates{{"ARRAY_AGG","AVG","BIT_AND","BIT_OR","BIT_XOR","BOOL_AND","BOOL_OR","CORR","COUNT","COVAR_POP","COVAR_SAMP","EVERY","JSONB_AGG","JSONB_OBJECT_AGG","JSON_AGG","JSON_OBJECT_AGG","MAX","MIN","MODE","PERCENTILE_CONT","PERCENTILE_DISC","RANGE_AGG","RANGE_INTERSECT_AGG","REGR_AVGX","REGR_AVGY","REGR_COUNT","REGR_INTERCEPT","REGR_R2","REGR_SLOPE","REGR_SXX","REGR_SXY","REGR_SYY","STDDEV","STDDEV_POP","STDDEV_SAMP","STRING_AGG","SUM","VARIANCE","VAR_POP","VAR_SAMP","XMLAGG"}};
+  static_assert(quesail::sql::compiler::isSortedWords(aggregates));
+  return quesail::sql::compiler::containsSortedWord(aggregates, std::string(upperName)) > 0;
 }
 
 bool exprContainsPostgresAggregate(const Parser &p, ExprId id, std::size_t depth) {

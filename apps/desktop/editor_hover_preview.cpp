@@ -478,6 +478,225 @@ DiagnosticCard::ObjectPreview buildColumnHoverPreview(const quesail::sql::compil
     return preview;
 }
 
+namespace {
+
+QString stripSqlQuotes(QString part) {
+    part = part.trimmed();
+    if (part.size() >= 2) {
+        const QChar a = part.front();
+        const QChar b = part.back();
+        if ((a == QLatin1Char('"') && b == QLatin1Char('"')) ||
+            (a == QLatin1Char('`') && b == QLatin1Char('`')) ||
+            (a == QLatin1Char('[') && b == QLatin1Char(']'))) {
+            part = part.mid(1, int(part.size()) - 2);
+        }
+    }
+    return part.trimmed();
+}
+
+void splitQualifiedObjectName(const QString &raw, QString *db, QString *schema, QString *name) {
+    const QStringList rawParts = raw.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+    QStringList parts;
+    parts.reserve(int(rawParts.size()));
+    for (int i = 0; i < int(rawParts.size()); ++i) {
+        const QString clean = stripSqlQuotes(rawParts.at(i));
+        if (!clean.isEmpty())
+            parts.push_back(clean);
+    }
+    if (parts.isEmpty())
+        return;
+    if (name)
+        *name = parts.last();
+    if (parts.size() >= 2 && schema)
+        *schema = parts.at(int(parts.size()) - 2);
+    if (parts.size() >= 3 && db)
+        *db = parts.at(int(parts.size()) - 3);
+}
+
+std::optional<quesail::MetadataObject> findRelationInSnapshots(const quesail::MetadataSnapshotPtr &primary,
+                                                               const QVector<quesail::MetadataSnapshotPtr> &related,
+                                                               const QString &ownerDb,
+                                                               const QString &ownerSchema,
+                                                               const QString &ownerRelation) {
+    if (!primary || ownerRelation.trimmed().isEmpty())
+        return std::nullopt;
+    QStringList owners;
+    if (!ownerSchema.isEmpty()) owners << ownerSchema;
+    if (!ownerDb.isEmpty() && !owners.contains(ownerDb)) owners << ownerDb;
+    if (owners.isEmpty()) {
+        for (const auto &sp : primary->searchPath)
+            if (!sp.isEmpty() && !owners.contains(sp)) owners << sp;
+        if (!primary->schema.isEmpty() && !owners.contains(primary->schema)) owners << primary->schema;
+        if (!primary->database.isEmpty() && !owners.contains(primary->database)) owners << primary->database;
+    }
+    if (auto exact = quesail::MetadataCatalog::exactCachedRelation(*primary, related, owners, ownerRelation, !ownerSchema.isEmpty()))
+        return exact;
+    const auto scan = [&](const quesail::MetadataSnapshotPtr &snap) -> std::optional<quesail::MetadataObject> {
+        if (!snap) return std::nullopt;
+        std::optional<quesail::MetadataObject> fallback;
+        for (const auto &o : snap->objects) {
+            if (o.kind != QLatin1String("table") && o.kind != QLatin1String("view") &&
+                o.kind != QLatin1String("materializedView"))
+                continue;
+            if (o.name.compare(ownerRelation, Qt::CaseInsensitive) != 0) continue;
+            if (!ownerSchema.isEmpty() && !o.schema.isEmpty() &&
+                o.schema.compare(ownerSchema, Qt::CaseInsensitive) == 0)
+                return o;
+            if (!fallback) fallback = o;
+        }
+        return fallback;
+    };
+    if (auto hit = scan(primary))
+        return hit;
+    for (const auto &peer : related) {
+        if (auto hit = scan(peer))
+            return hit;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::optional<quesail::CachedObjectName> buildLocateTargetForMetadataObject(const quesail::MetadataObject &obj,
+                                                                            const QString &defaultDatabase,
+                                                                            const QString &defaultSchema) {
+    if (obj.name.trimmed().isEmpty() || obj.kind == QLatin1String("tempTable"))
+        return std::nullopt;
+    quesail::CachedObjectName target;
+    target.database = obj.database.trimmed().isEmpty() ? defaultDatabase.trimmed() : obj.database.trimmed();
+    target.schema = obj.schema.trimmed().isEmpty() ? defaultSchema.trimmed() : obj.schema.trimmed();
+    target.kind = obj.kind.trimmed();
+    target.name = obj.name.trimmed();
+    target.fingerprint = obj.key.trimmed().isEmpty()
+        ? QString{}
+        : quesail::metadataObjectFingerprint(target.kind, target.schema, obj.key.trimmed());
+    if (target.kind == QLatin1String("schema"))
+        target.schema = target.name;
+    else if (target.kind == QLatin1String("database"))
+        target.database = target.name;
+    return target;
+}
+
+std::optional<quesail::CachedObjectName> buildLocateTargetForSymbol(const quesail::sql::compiler::SymbolInfo &info,
+                                                                    const quesail::MetadataSnapshotPtr &primary,
+                                                                    const QVector<quesail::MetadataSnapshotPtr> &related,
+                                                                    const QString &defaultDatabase,
+                                                                    const QString &defaultSchema) {
+    using SK = quesail::sql::compiler::SqlSymbolKind;
+    if (info.temporary)
+        return std::nullopt;
+    const QString fallbackDb = primary && !primary->database.trimmed().isEmpty()
+        ? primary->database.trimmed()
+        : defaultDatabase.trimmed();
+    const QString fallbackSchema = primary && !primary->schema.trimmed().isEmpty()
+        ? primary->schema.trimmed()
+        : defaultSchema.trimmed();
+
+    if (info.kind == SK::Column) {
+        const QString colName = stripSqlQuotes(QString::fromStdString(info.name));
+        QString ownerDb = stripSqlQuotes(QString::fromStdString(info.ownerDatabase));
+        QString ownerSchema = stripSqlQuotes(QString::fromStdString(info.ownerSchema));
+        QString ownerRel = stripSqlQuotes(QString::fromStdString(info.ownerRelation));
+        QString ownerKind = QString::fromStdString(info.ownerKind).trimmed().toLower();
+        if (colName.isEmpty() || ownerRel.isEmpty() || ownerKind == QLatin1String("cte") ||
+            ownerKind == QLatin1String("subquery") || ownerKind == QLatin1String("temptable"))
+            return std::nullopt;
+        if (const auto resolved = findRelationInSnapshots(primary, related, ownerDb, ownerSchema, ownerRel)) {
+            if (resolved->kind == QLatin1String("tempTable"))
+                return std::nullopt;
+            quesail::CachedObjectName target;
+            target.database = resolved->database.isEmpty() ? fallbackDb : resolved->database;
+            target.schema = resolved->schema.isEmpty() ? (ownerSchema.isEmpty() ? fallbackSchema : ownerSchema) : resolved->schema;
+            target.kind = QStringLiteral("column");
+            target.name = colName;
+            target.parent = resolved->name;
+            target.parentKind = resolved->kind;
+            return target;
+        }
+        if (ownerKind.isEmpty() || ownerKind == QLatin1String("table") ||
+            ownerKind == QLatin1String("view") || ownerKind == QLatin1String("materializedview")) {
+            quesail::CachedObjectName target;
+            target.database = ownerDb.isEmpty() ? fallbackDb : ownerDb;
+            target.schema = ownerSchema.isEmpty() ? fallbackSchema : ownerSchema;
+            target.kind = QStringLiteral("column");
+            target.name = colName;
+            target.parent = ownerRel;
+            target.parentKind = ownerKind == QLatin1String("view") ? QStringLiteral("view")
+                : ownerKind == QLatin1String("materializedview") ? QStringLiteral("materializedView")
+                : QStringLiteral("table");
+            return target;
+        }
+        return std::nullopt;
+    }
+
+    if (info.kind == SK::Alias) {
+        const QString detail = QString::fromStdString(info.detail).trimmed();
+        if (detail.compare(QLatin1String("CTE"), Qt::CaseInsensitive) == 0 ||
+            detail.startsWith(QLatin1String("CTE "), Qt::CaseInsensitive) ||
+            detail.startsWith(QLatin1String("CTE("), Qt::CaseInsensitive))
+            return std::nullopt;
+        QString db = stripSqlQuotes(QString::fromStdString(info.ownerDatabase));
+        QString schema = stripSqlQuotes(QString::fromStdString(info.ownerSchema));
+        QString name = stripSqlQuotes(QString::fromStdString(info.ownerRelation));
+        if (name.isEmpty()) {
+            const QString qual = QString::fromStdString(info.qualifiedName).trimmed();
+            if (qual.isEmpty())
+                return std::nullopt;
+            splitQualifiedObjectName(qual, &db, &schema, &name);
+        }
+        if (name.isEmpty())
+            return std::nullopt;
+        if (const auto resolved = findRelationInSnapshots(primary, related, db, schema, name))
+            return buildLocateTargetForMetadataObject(*resolved, fallbackDb, fallbackSchema);
+        if (primary) {
+            return std::nullopt;
+        }
+        quesail::CachedObjectName target;
+        target.database = db.isEmpty() ? fallbackDb : db;
+        target.schema = schema.isEmpty() ? fallbackSchema : schema;
+        target.kind = QStringLiteral("table");
+        target.name = name;
+        return target;
+    }
+
+    QString kind;
+    switch (info.kind) {
+    case SK::Table: kind = QStringLiteral("table"); break;
+    case SK::View: kind = QStringLiteral("view"); break;
+    case SK::Function: kind = QStringLiteral("function"); break;
+    case SK::Procedure: kind = QStringLiteral("procedure"); break;
+    case SK::Trigger: kind = QStringLiteral("trigger"); break;
+    case SK::Package: kind = QStringLiteral("package"); break;
+    case SK::Sequence: kind = QStringLiteral("sequence"); break;
+    case SK::Index: kind = QStringLiteral("index"); break;
+    case SK::Event: kind = QStringLiteral("event"); break;
+    case SK::Type: kind = QStringLiteral("type"); break;
+    case SK::Schema: kind = QStringLiteral("schema"); break;
+    case SK::Database: kind = QStringLiteral("database"); break;
+    default: return std::nullopt;
+    }
+
+    QString db, schema, name;
+    const QString qual = QString::fromStdString(info.qualifiedName.empty() ? info.name : info.qualifiedName);
+    splitQualifiedObjectName(qual, &db, &schema, &name);
+    if (name.isEmpty())
+        return std::nullopt;
+    if (kind == QLatin1String("table") || kind == QLatin1String("view")) {
+        if (const auto resolved = findRelationInSnapshots(primary, related, db, schema, name))
+            return buildLocateTargetForMetadataObject(*resolved, fallbackDb, fallbackSchema);
+    }
+    quesail::CachedObjectName target;
+    target.database = db.isEmpty() ? fallbackDb : db;
+    target.schema = schema.isEmpty() ? fallbackSchema : schema;
+    target.kind = kind;
+    target.name = name;
+    if (info.kind == SK::Schema)
+        target.schema = name;
+    else if (info.kind == SK::Database)
+        target.database = name;
+    return target;
+}
+
 bool enrichHoverPreviewFromLspSession(DiagnosticCard::ObjectPreview &preview,
                                       const std::string &uri,
                                       std::size_t byteOffset) {
