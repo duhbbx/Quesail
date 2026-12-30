@@ -100,7 +100,7 @@ public:
             const int cap = std::min(int(datasets_.size()), std::max(1, limits.maxRows));
             for (int i = 0; i < cap; ++i) {
                 const auto &ds = datasets_.at(i);
-                r.rows.append(QVariantList{ds.viewName, dataFileFormatName(ds.format), ds.sizeBytes, ds.path});
+                r.rows.append(QVector<QVariant>{ds.viewName, dataFileFormatName(ds.format), ds.sizeBytes, ds.path});
             }
             r.truncated = truncated_ || int(datasets_.size()) > cap;
             r.title = quesail::trText(QStringLiteral("当前构建未启用 DuckDB 组件，仅展示数据文件目录清单（共 %1 项）"))

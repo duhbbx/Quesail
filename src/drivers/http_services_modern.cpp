@@ -67,7 +67,7 @@ QueryResult jsonObjectsToTable(const QJsonArray &arr, const QueryLimits &limits)
     }
     r.columns = cols;
     for (const auto &o : objs) {
-        QVariantList row;
+        QVector<QVariant> row;
         row.reserve(int(cols.size()));
         for (const QString &c : cols) {
             const auto val = o.value(c);
@@ -283,7 +283,7 @@ private:
         if (resp.status != 200) { QueryResult r; r.error = QStringLiteral("HTTP %1").arg(resp.status); return r; }
         QueryResult r;
         r.columns = QStringList{QStringLiteral("stats_json")};
-        r.rows.append(QVariantList{QString::fromUtf8(resp.body)});
+        r.rows.append(QVector<QVariant>{QString::fromUtf8(resp.body)});
         return r;
     }
 
@@ -354,7 +354,7 @@ private:
                 QueryResult r;
                 r.columns = QStringList{QStringLiteral("key")};
                 for (const auto &v : QJsonDocument::fromJson(resp.body).object().value(QStringLiteral("data")).toObject().value(QStringLiteral("keys")).toArray())
-                    r.rows.append(QVariantList{v.toString()});
+                    r.rows.append(QVector<QVariant>{v.toString()});
                 return r;
             }
             if (op == QLatin1String("get")) {
@@ -369,7 +369,7 @@ private:
                                        {{QByteArrayLiteral("Content-Type"), QByteArrayLiteral("application/json")}}, cancel);
                 QueryResult r;
                 if (resp.status != 200 && resp.status != 204) r.error = QStringLiteral("HTTP %1").arg(resp.status);
-                else { r.columns = QStringList{QStringLiteral("result")}; r.rows.append(QVariantList{QStringLiteral("OK")}); }
+                else { r.columns = QStringList{QStringLiteral("result")}; r.rows.append(QVector<QVariant>{QStringLiteral("OK")}); }
                 return r;
             }
         }
@@ -419,7 +419,7 @@ QueryResult parseSurrealSqlResponse(const QByteArray &json, const QueryLimits &l
     if (result.isArray()) return jsonObjectsToTable(result.toArray(), limits);
     if (result.isObject()) return jsonObjectsToTable(QJsonArray{result.toObject()}, limits);
     r.columns = QStringList{QStringLiteral("result")};
-    r.rows.append(QVariantList{result.toVariant()});
+    r.rows.append(QVector<QVariant>{result.toVariant()});
     return r;
 }
 
@@ -431,7 +431,7 @@ QueryResult parsePineconeQueryResponse(const QByteArray &json, const QueryLimits
     for (const auto &m : matches) {
         if (int(r.rows.size()) >= maxRows) { r.truncated = true; break; }
         const QJsonObject o = m.toObject();
-        r.rows.append(QVariantList{o.value(QStringLiteral("id")).toString(),
+        r.rows.append(QVector<QVariant>{o.value(QStringLiteral("id")).toString(),
                                    o.value(QStringLiteral("score")).toDouble(),
                                    QString::fromUtf8(QJsonDocument(o.value(QStringLiteral("metadata")).toObject()).toJson(QJsonDocument::Compact))});
     }
@@ -465,7 +465,7 @@ QueryResult parseVaultKvDataResponse(const QByteArray &json) {
                                  .value(QStringLiteral("data")).toObject()
                                  .value(QStringLiteral("data")).toObject();
     for (auto it = data.constBegin(); it != data.constEnd(); ++it) {
-        r.rows.append(QVariantList{it.key(), it.value().toVariant().toString()});
+        r.rows.append(QVector<QVariant>{it.key(), it.value().toVariant().toString()});
     }
     return r;
 }

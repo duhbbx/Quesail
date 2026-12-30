@@ -83,7 +83,7 @@ public:
         if (op == QLatin1String("VERSION")) {
             const QString ver = fetchVersion();
             r.columns = QStringList{QStringLiteral("version")};
-            r.rows.append(QVariantList{ver});
+            r.rows.append(QVector<QVariant>{ver});
             return r;
         }
         if (op == QLatin1String("STATS")) {
@@ -135,7 +135,7 @@ public:
             sendLine(QStringLiteral("%1 %2 %3").arg(op.toLower(), parts.at(1), parts.at(2)).toUtf8());
             const QString resp = readLine(cancel);
             r.columns = QStringList{QStringLiteral("result")};
-            r.rows.append(QVariantList{resp});
+            r.rows.append(QVector<QVariant>{resp});
             return r;
         }
         if (op == QLatin1String("TOUCH")) {
@@ -146,21 +146,21 @@ public:
             sendLine(QStringLiteral("touch %1 %2").arg(parts.at(1), parts.at(2)).toUtf8());
             const QString resp = readLine(cancel);
             r.columns = QStringList{QStringLiteral("result")};
-            r.rows.append(QVariantList{resp});
+            r.rows.append(QVector<QVariant>{resp});
             return r;
         }
         if (op == QLatin1String("FLUSH_ALL")) {
             sendLine("flush_all");
             const QString resp = readLine(cancel);
             r.columns = QStringList{QStringLiteral("result")};
-            r.rows.append(QVariantList{resp});
+            r.rows.append(QVector<QVariant>{resp});
             return r;
         }
 
         // Raw pass-through for single-line diagnostics.
         sendLine(trimmed.toUtf8());
         r.columns = QStringList{QStringLiteral("response")};
-        r.rows.append(QVariantList{readLine(cancel)});
+        r.rows.append(QVector<QVariant>{readLine(cancel)});
         return r;
     }
 
@@ -278,7 +278,7 @@ private:
                 const QString k = sp > 0 ? rest.left(sp) : rest;
                 const QString v = sp > 0 ? rest.mid(sp + 1) : QString{};
                 if (int(r.rows.size()) < maxRows)
-                    r.rows.append(QVariantList{k, v});
+                    r.rows.append(QVector<QVariant>{k, v});
                 else
                     r.truncated = true;
             }
@@ -314,7 +314,7 @@ private:
                 }
                 if (!prefix.isEmpty() && !key.startsWith(prefix)) continue;
                 if (int(r.rows.size()) < maxRows)
-                    r.rows.append(QVariantList{key, exp, size});
+                    r.rows.append(QVector<QVariant>{key, exp, size});
                 else
                     r.truncated = true;
             }
@@ -362,9 +362,9 @@ private:
                 const QByteArray bounded = boundedValueBytes(payload, limits, cellTrunc);
                 if (cellTrunc) r.cellTruncated = true;
                 if (withCas)
-                    r.rows.append(QVariantList{k, QString::fromUtf8(bounded), flags, nbytes, cas});
+                    r.rows.append(QVector<QVariant>{k, QString::fromUtf8(bounded), flags, nbytes, cas});
                 else
-                    r.rows.append(QVariantList{k, QString::fromUtf8(bounded), flags, nbytes});
+                    r.rows.append(QVector<QVariant>{k, QString::fromUtf8(bounded), flags, nbytes});
             }
         }
         return r;
@@ -387,7 +387,7 @@ private:
             throw std::runtime_error(socket_.errorString().toStdString());
         const QString resp = readLine({});
         r.columns = QStringList{QStringLiteral("result")};
-        r.rows.append(QVariantList{resp});
+        r.rows.append(QVector<QVariant>{resp});
         if (resp.startsWith(QStringLiteral("ERROR")) || resp.startsWith(QStringLiteral("CLIENT_ERROR")) ||
             resp.startsWith(QStringLiteral("SERVER_ERROR"))) {
             r.error = resp;
@@ -404,7 +404,7 @@ private:
         sendLine("delete " + key.toUtf8());
         const QString resp = readLine({});
         r.columns = QStringList{QStringLiteral("result")};
-        r.rows.append(QVariantList{resp});
+        r.rows.append(QVector<QVariant>{resp});
         return r;
     }
 
