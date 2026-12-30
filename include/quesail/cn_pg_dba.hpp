@@ -77,6 +77,7 @@ struct CnPgTopSqlEntry {
 };
 
 QString cnPgTopSqlFallbackNote(DatabaseKind kind);
+QString formatCnPgWdrErrorMessage(const QString &rawError);
 QString buildCnPgWdrSnapshotListSql(DatabaseKind kind, int limit = 30);
 QString buildCnPgCreateWdrSnapshotSql(DatabaseKind kind);
 QString buildCnPgTopSql(DatabaseKind kind,

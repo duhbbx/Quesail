@@ -350,7 +350,7 @@ QString buildCnPgVersionAndModeSql(DatabaseKind kind) {
         return QStringLiteral(
             "SELECT version() AS version, "
             "current_database() AS current_database, "
-            "current_setting('database_mode', true) AS compatibility_mode, "
+            "COALESCE((SELECT setting FROM sys_settings WHERE name = 'database_mode' LIMIT 1), '') AS compatibility_mode, "
             "pg_encoding_to_char(d.encoding) AS encoding, "
             "'SHOW database_mode' AS mode_source "
             "FROM sys_database d "
@@ -360,7 +360,7 @@ QString buildCnPgVersionAndModeSql(DatabaseKind kind) {
     return QStringLiteral(
         "SELECT version() AS version, "
         "current_database() AS current_database, "
-        "COALESCE(d.datcompatibility, current_setting('sql_compatibility', true)) AS compatibility_mode, "
+        "COALESCE(d.datcompatibility::text, (SELECT setting FROM pg_settings WHERE name = 'sql_compatibility' LIMIT 1), '') AS compatibility_mode, "
         "pg_encoding_to_char(d.encoding) AS encoding, "
         "'pg_database.datcompatibility / SHOW sql_compatibility' AS mode_source "
         "FROM pg_database d "
@@ -459,7 +459,19 @@ QString cnPgTopSqlFallbackNote(DatabaseKind kind) {
     if (isKingbaseEngine(kind)) {
         return trText(QStringLiteral("KingbaseES 使用 sys_stat_statements 采集 Top SQL；若视图不存在，请在 shared_preload_libraries 中加载 sys_stat_statements 并执行 CREATE EXTENSION sys_stat_statements;（WDR 快照为 openGauss/GaussDB/MogDB 专属特性）"));
     }
-    return trText(QStringLiteral("openGauss / GaussDB / MogDB 使用 DBE_PERF.statement 与 snapshot.snapshot；若创建快照失败，请检查 GUC 参数 enable_wdr_snapshot = on"));
+    return trText(QStringLiteral("openGauss / GaussDB / MogDB 使用 DBE_PERF.statement 与 snapshot.snapshot；查看或创建快照需要 enable_wdr_snapshot = on 且账号具备 sysadmin / monitoradmin 权限（或 snapshot 模式授权）"));
+}
+
+QString formatCnPgWdrErrorMessage(const QString &rawError) {
+    const QString lower = rawError.toLower();
+    if (lower.contains(QLatin1String("permission denied")) && lower.contains(QLatin1String("snapshot"))) {
+        return trText(QStringLiteral("当前账号无权访问 snapshot 模式（需 sysadmin / monitoradmin 角色，或由管理员执行 GRANT USAGE ON SCHEMA snapshot 与 GRANT SELECT ON snapshot.snapshot）。原始错误：%1")).arg(rawError);
+    }
+    if (lower.contains(QLatin1String("snapshot")) &&
+        (lower.contains(QLatin1String("does not exist")) || lower.contains(QLatin1String("enable_wdr_snapshot")))) {
+        return trText(QStringLiteral("当前实例未启用 WDR 快照或缺少 snapshot 视图（请检查 enable_wdr_snapshot = on）。原始错误：%1")).arg(rawError);
+    }
+    return rawError;
 }
 
 QString buildCnPgWdrSnapshotListSql(DatabaseKind kind, int limit) {
@@ -936,8 +948,11 @@ QVector<CnPgWdrSnapshot> fetchCnPgWdrSnapshots(const ConnectionProfile &profile,
     }
     const QueryResult res = runBoundedQuery(
         profile, buildCnPgWdrSnapshotListSql(profile.driver, limit), cancel, defaultDbaLimits(), errorOut);
-    if (res.cancelled || !res.error.isEmpty())
+    if (res.cancelled || !res.error.isEmpty()) {
+        if (errorOut && !res.error.isEmpty())
+            *errorOut = formatCnPgWdrErrorMessage(res.error);
         return {};
+    }
     return parseCnPgWdrSnapshots(res);
 }
 
