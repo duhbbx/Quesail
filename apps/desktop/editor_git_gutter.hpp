@@ -33,6 +33,9 @@ public:
     void clearBlame();
     bool isBlameEnabled() const { return blameEnabled_; }
 
+    void setShowDiffMarks(bool enabled);
+    bool showDiffMarks() const { return showDiffMarks_; }
+
     void paint(QPainter &painter, const QTextBlock &block, int top);
     void paintBlame(QPainter &painter, const QRect &rect);
     bool handleClick(const QTextBlock &block, const QPoint &globalPos);
@@ -64,6 +67,7 @@ private:
 
     QHash<int, quesail::GitBlameLine> blameByLine_;
     bool blameEnabled_ = false;
+    bool showDiffMarks_ = false;
 
     QTimer debounceTimer_;
 };

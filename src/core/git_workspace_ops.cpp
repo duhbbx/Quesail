@@ -783,13 +783,19 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
     }
 
     // Iterative DFS stack so ignored/build subdirectories are pruned before descending.
-    QVector<QPair<QString, QString>> stack;
-    stack.append(qMakePair(cleanRoot, QString()));
+    struct WalkFrame {
+        QString abs;
+        QString rel;
+        int depth = 0;
+    };
+    constexpr int kMaxWalkDepth = 16;
+    QVector<WalkFrame> stack;
+    stack.append(WalkFrame{cleanRoot, QString(), 0});
     while (!stack.isEmpty() && int(entries.size()) < maxEntries) {
         if (isCancelled(cancel))
             break;
-        const auto current = stack.takeLast();
-        const QDir dir(current.first);
+        const WalkFrame current = stack.takeLast();
+        const QDir dir(current.abs);
         const QFileInfoList children = dir.entryInfoList(
             QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden | QDir::NoSymLinks);
         for (const QFileInfo &fi : children) {
@@ -797,12 +803,12 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
                 break;
             const QString name = fi.fileName();
             const QString absPath = QDir::cleanPath(fi.absoluteFilePath());
-            const QString relPath = current.second.isEmpty()
+            const QString relPath = current.rel.isEmpty()
                                         ? name
-                                        : (current.second + QLatin1Char('/') + name);
+                                        : (current.rel + QLatin1Char('/') + name);
             const bool isDir = fi.isDir();
             if (isDir) {
-                if (shouldPruneDirectory(name, absPath))
+                if (current.depth >= kMaxWalkDepth || shouldPruneDirectory(name, absPath))
                     continue;
                 GitRepoTreeEntry entry;
                 entry.relativePath = relPath;
@@ -811,7 +817,7 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
                 entry.isSql = false;
                 entry.hasDirtyChild = dirtyDirs.contains(relPath);
                 entries.append(entry);
-                stack.append(qMakePair(absPath, relPath));
+                stack.append(WalkFrame{absPath, relPath, current.depth + 1});
                 continue;
             }
             const bool isSql = isSqlFileExtension(relPath);

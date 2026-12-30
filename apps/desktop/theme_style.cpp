@@ -602,8 +602,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget#globalToolbar QToolButton { border-radius:6px; min-width:36px; padding:4px 6px; }
         QWidget#globalToolbar QToolButton:hover { background:%5; border-color:transparent; }
         QWidget#globalToolbar QToolButton[categorySelected="true"], QWidget#globalToolbar QToolButton[categorySelected="true"]:hover { background:%13; border-color:transparent; color:%20; }
-        QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:8px; padding-right:20px; }
-        QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:4px; padding-right:18px; }
+        QToolButton[toolbarMenu="true"] { border-radius:6px; padding-left:8px; padding-right:22px; }
+        QWidget[compactToolbar="true"] QToolButton[toolbarMenu="true"] { padding-left:6px; padding-right:22px; }
         QWidget#globalToolbar QToolButton[toolbarMenu="true"] { padding-right:18px; }
         QToolButton[toolbarMenu="true"]:pressed, QToolButton[toolbarMenu="true"]:open { background:%21; border-color:%22; }
         QToolButton::menu-indicator { width:10px; height:10px; subcontrol-origin:padding; subcontrol-position:right center; right:5px; }
@@ -612,6 +612,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#queryToolbarMore { background:%2; border:1px solid %6; }
         QToolButton#queryToolbarMore:hover, QToolButton#queryToolbarMore:open { background:%5; border-color:%22; }
         QWidget#queryToolbar QToolButton { padding:2px 8px 3px 8px; border-radius:6px; }
+        QWidget#queryToolbar QToolButton[toolbarMenu="true"] { padding:2px 22px 3px 9px; border-radius:6px; }
+        QWidget#queryToolbar QToolButton#queryToolbarMore { padding:2px 22px 3px 10px; }
         QWidget#queryToolbar QToolButton#runQuery { padding:2px 10px 3px 10px; border-radius:6px; }
         QWidget#queryToolbar QComboBox { padding:3px 4px 3px 7px; min-height:18px; }
         QWidget#queryToolbar QComboBox:editable { padding:3px 0px 3px 7px; }

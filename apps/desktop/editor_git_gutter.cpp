@@ -76,6 +76,14 @@ void EditorGitGutter::clearBlame() {
     editor_.viewport()->update();
 }
 
+void EditorGitGutter::setShowDiffMarks(bool enabled) {
+    if (showDiffMarks_ == enabled)
+        return;
+    showDiffMarks_ = enabled;
+    if (editor_.sqlGutter())
+        editor_.sqlGutter()->update();
+}
+
 void EditorGitGutter::recomputeDiff() {
     marksByLine_.clear();
     hunkByLine_.clear();
@@ -124,7 +132,7 @@ void EditorGitGutter::recomputeDiff() {
 }
 
 void EditorGitGutter::paint(QPainter &painter, const QTextBlock &block, int top) {
-    if (!hasBaseline_ || !editor_.sqlGutter())
+    if (!showDiffMarks_ || !hasBaseline_ || !editor_.sqlGutter())
         return;
     const int line = block.blockNumber() + 1;
     const auto it = marksByLine_.constFind(line);
@@ -205,7 +213,7 @@ int EditorGitGutter::hunkIndexForLine(int lineOneBased) const {
 }
 
 bool EditorGitGutter::handleClick(const QTextBlock &block, const QPoint &globalPos) {
-    if (!hasBaseline_ || !existsInHead_)
+    if (!showDiffMarks_ || !hasBaseline_ || !existsInHead_)
         return false;
     const int hi = hunkIndexForLine(block.blockNumber() + 1);
     if (hi < 0 || hi >= int(diff_.hunks.size()))
@@ -217,14 +225,16 @@ bool EditorGitGutter::handleClick(const QTextBlock &block, const QPoint &globalP
 QString EditorGitGutter::tooltipForBlock(const QTextBlock &block) const {
     const int line = block.blockNumber() + 1;
     QStringList parts;
-    const auto gitIt = marksByLine_.constFind(line);
-    if (gitIt != marksByLine_.cend()) {
-        if (gitIt.value() == LineMark::Added)
-            parts << quesail::trText(QStringLiteral("Git：新增行（点击查看或还原）"));
-        else if (gitIt.value() == LineMark::Modified)
-            parts << quesail::trText(QStringLiteral("Git：修改行（点击查看原内容或还原）"));
-        else
-            parts << quesail::trText(QStringLiteral("Git：此处删除了内容（点击查看或还原）"));
+    if (showDiffMarks_) {
+        const auto gitIt = marksByLine_.constFind(line);
+        if (gitIt != marksByLine_.cend()) {
+            if (gitIt.value() == LineMark::Added)
+                parts << quesail::trText(QStringLiteral("Git：新增行（点击查看或还原）"));
+            else if (gitIt.value() == LineMark::Modified)
+                parts << quesail::trText(QStringLiteral("Git：修改行（点击查看原内容或还原）"));
+            else
+                parts << quesail::trText(QStringLiteral("Git：此处删除了内容（点击查看或还原）"));
+        }
     }
     if (blameEnabled_) {
         const auto blIt = blameByLine_.constFind(line);

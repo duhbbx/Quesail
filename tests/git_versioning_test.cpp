@@ -455,11 +455,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(treeContains(QStringLiteral("alpha.sql")), 5000);
         QVERIFY(!treeContains(QStringLiteral("generated.sql")));
 
-        // Switching back to cached repoB displays beta.sql immediately without blocking on a fresh scan.
+        // Switching back to cached repoB displays beta.sql right after popup dismissal (~1 frame) without blocking.
         combo->setCurrentIndex(idxB);
         QCOMPARE(sidebar.activeRepoPath(), QFileInfo(repoB).canonicalFilePath());
-        QCoreApplication::processEvents();
-        QVERIFY(treeContains(QStringLiteral("beta.sql")));
+        QTRY_VERIFY_WITH_TIMEOUT(treeContains(QStringLiteral("beta.sql")), 150);
         QTRY_COMPARE_WITH_TIMEOUT(loadActiveGitRepoPath(dataDir), QFileInfo(repoB).canonicalFilePath(), 5000);
     }
 };

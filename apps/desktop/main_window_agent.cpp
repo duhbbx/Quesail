@@ -674,13 +674,17 @@ void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
 void MainWindow::setScriptRepoDockVisible(bool visible) {
     if (!scriptRepoDock_)
         return;
+    QPointer<ScriptRepoDock> dockGuard(scriptRepoDock_);
+    auto refreshAfterOpen = [dockGuard, visible] {
+        if (visible && dockGuard && dockGuard->scriptRepos())
+            dockGuard->scriptRepos()->refreshIfStale(3000);
+    };
     if (auto *s = findChild<QSplitter *>(QStringLiteral("workspaceSplitter"))) {
-        quesail::ui::animateSplitterPane(s, s->indexOf(scriptRepoDock_), visible, 300);
+        quesail::ui::animateSplitterPane(s, s->indexOf(scriptRepoDock_), visible, 300, refreshAfterOpen);
     } else {
         scriptRepoDock_->setVisible(visible);
+        refreshAfterOpen();
     }
-    if (visible && scriptRepoDock_->scriptRepos())
-        scriptRepoDock_->scriptRepos()->refreshCurrentRepo();
     if (quickEntries_ && quickEntries_->utilityBar())
         quickEntries_->utilityBar()->setScriptRepoActive(visible);
 }

@@ -558,6 +558,17 @@ private slots:
         if (!captureDir.isEmpty()) {
             window.grab().save(QDir(captureDir).filePath(QStringLiteral("light_ai_aligned.png")));
         }
+        const QString tabPickerShot = qEnvironmentVariable("QUESAIL_TAB_PICKER_SCREENSHOT");
+        if (!tabPickerShot.isEmpty()) {
+            auto *wsTabs = static_cast<quesail::ui::WorkspaceTabs *>(tabs);
+            wsTabs->showTabPicker(true);
+            QTest::qWait(80);
+            if (auto *popup = wsTabs->findChild<QWidget *>(QStringLiteral("workspaceTabsPopup"))) {
+                QCoreApplication::processEvents();
+                popup->grab().save(tabPickerShot);
+                popup->close();
+            }
+        }
         aiBtn->click();
         QTest::qWait(460);
         QCOMPARE(utilityBar->mapTo(&window, QPoint()), utilityPosBeforeAi);

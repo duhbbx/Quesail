@@ -34,6 +34,7 @@ public:
     void reloadMountedRepos();
     void mountAndActivateRepo(const QString &repoPath, const QString &label = {});
     void refreshCurrentRepo();
+    void refreshIfStale(int minAgeMs = 3000);
     QString activeRepoPath() const { return activeRepoRoot_; }
 
 signals:
@@ -64,6 +65,10 @@ private:
     void rebuildTree(bool preserveExpanded = false);
     void updateModeChrome();
     void updateWatcher();
+    void scheduleWatcherUpdate();
+    void applyWatcherPaths();
+    void schedulePrewarmOtherRepos();
+    void prewarmNextRepo(QStringList remainingPaths, bool sqlOnly);
     void switchBranch(int comboIndex);
     void showRepoActionsMenu();
     void showTreeContextMenu(const QPoint &pos);
@@ -104,11 +109,15 @@ private:
 
     QFileSystemWatcher watcher_;
     QTimer watchDebounce_;
+    QTimer watcherUpdateTimer_;
+    QTimer prewarmTimer_;
     QElapsedTimer lastScanCompleted_;
     quesail::Cancellation cancel_;
+    quesail::Cancellation prewarmCancel_;
     std::shared_ptr<std::atomic<quint64>> persistSeq_;
     quint64 generation_ = 0;
     bool scanning_ = false;
+    bool prewarming_ = false;
     bool lastScanSqlOnly_ = true;
     bool dirExists_ = false;
     bool hasDotGitMarker_ = false;

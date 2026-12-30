@@ -9,6 +9,7 @@
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
+#include "ui_motion.hpp"
 
 #include <QAction>
 #include <QCoreApplication>
@@ -201,6 +202,12 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
 
     watchDebounce_.setSingleShot(true);
     watchDebounce_.setInterval(450);
+    watcherUpdateTimer_.setSingleShot(true);
+    watcherUpdateTimer_.setInterval(500);
+    connect(&watcherUpdateTimer_, &QTimer::timeout, this, &ScriptRepoSidebar::applyWatcherPaths);
+    prewarmTimer_.setSingleShot(true);
+    prewarmTimer_.setInterval(600);
+    connect(&prewarmTimer_, &QTimer::timeout, this, &ScriptRepoSidebar::schedulePrewarmOtherRepos);
     auto onWatchEvent = [this] {
         if (!isVisible() || scanning_)
             return;
@@ -222,10 +229,14 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
         activeRepoRoot_ = path;
         if (cancel_)
             cancel_->store(true);
+        if (prewarmCancel_)
+            prewarmCancel_->store(true);
+        prewarmTimer_.stop();
         const quint64 gen = ++generation_;
         QPointer<ScriptRepoSidebar> self(this);
+        const int deferMs = quesail::ui::prefersReducedMotion() ? 0 : 16;
         // Defer switch past popup dismissal so the dropdown closes cleanly without stuttering.
-        QTimer::singleShot(0, this, [self, gen, path] {
+        QTimer::singleShot(deferMs, this, [self, gen, path] {
             if (!self || gen != self->generation_ || path != self->activeRepoRoot_)
                 return;
             self->persistActiveRepoAsync(path);
@@ -268,10 +279,24 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
     connect(searchInput_, &QLineEdit::textChanged, this, [this] { rebuildTree(); });
     connect(filterMode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
         const bool sqlOnly = filterMode_->currentData().toString() != QLatin1String("all");
-        if (!activeRepoRoot_.isEmpty() && sqlOnly != lastScanSqlOnly_)
-            refreshCurrentRepo();
-        else
-            rebuildTree();
+        const QString repo = activeRepoRoot_;
+        QPointer<ScriptRepoSidebar> self(this);
+        const int deferMs = quesail::ui::prefersReducedMotion() ? 0 : 16;
+        QTimer::singleShot(deferMs, this, [self, repo, sqlOnly] {
+            if (!self || repo != self->activeRepoRoot_)
+                return;
+            if (!repo.isEmpty() && sqlOnly != self->lastScanSqlOnly_) {
+                const QString key = cacheKey(repo, sqlOnly);
+                if (self->repoCache_.contains(key)) {
+                    self->applySnapshot(self->repoCache_.value(key), false);
+                    self->startRepoScan(true);
+                } else {
+                    self->refreshCurrentRepo();
+                }
+            } else {
+                self->rebuildTree();
+            }
+        });
     });
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, &ScriptRepoSidebar::showTreeContextMenu);
     connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
@@ -289,6 +314,8 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
 ScriptRepoSidebar::~ScriptRepoSidebar() {
     if (cancel_)
         cancel_->store(true);
+    if (prewarmCancel_)
+        prewarmCancel_->store(true);
 }
 
 void ScriptRepoSidebar::reloadMountedRepos() {
@@ -370,6 +397,12 @@ void ScriptRepoSidebar::persistActiveRepoAsync(const QString &repoPath) {
 }
 
 void ScriptRepoSidebar::applySnapshot(const CachedRepoSnapshot &snap, bool preserveExpanded) {
+    struct SidebarUpdatesGuard {
+        QWidget *w;
+        explicit SidebarUpdatesGuard(QWidget *widget) : w(widget) { w->setUpdatesEnabled(false); }
+        ~SidebarUpdatesGuard() { w->setUpdatesEnabled(true); }
+    } guard(this);
+
     dirExists_ = snap.dirExists;
     hasDotGitMarker_ = snap.hasDotGit;
     lastScanSqlOnly_ = snap.sqlOnly;
@@ -452,12 +485,23 @@ void ScriptRepoSidebar::refreshCurrentRepo() {
     startRepoScan(false);
 }
 
+void ScriptRepoSidebar::refreshIfStale(int minAgeMs) {
+    if (activeRepoRoot_.isEmpty() || scanning_)
+        return;
+    if (lastScanCompleted_.isValid() && lastScanCompleted_.elapsed() < minAgeMs)
+        return;
+    startRepoScan(true);
+}
+
 void ScriptRepoSidebar::startRepoScan(bool silent) {
     watchDebounce_.stop();
+    prewarmTimer_.stop();
     if (activeRepoRoot_.isEmpty())
         return;
     if (cancel_)
         cancel_->store(true);
+    if (prewarmCancel_)
+        prewarmCancel_->store(true);
     const auto cancel = quesail::cancellation();
     cancel_ = cancel;
     const quint64 gen = ++generation_;
@@ -521,9 +565,14 @@ void ScriptRepoSidebar::startRepoScan(bool silent) {
                     self->repoCache_.remove(evicted);
                 }
 
-                if (silent && self->snapshotMatchesCurrent(snap))
+                if (silent && self->snapshotMatchesCurrent(snap)) {
+                    if (self->isVisible())
+                        self->prewarmTimer_.start();
                     return;
+                }
                 self->applySnapshot(snap, silent);
+                if (self->isVisible())
+                    self->prewarmTimer_.start();
             }, Qt::QueuedConnection);
         }
     }));
@@ -656,6 +705,14 @@ void ScriptRepoSidebar::rebuildTree(bool preserveExpanded) {
 }
 
 void ScriptRepoSidebar::updateWatcher() {
+    scheduleWatcherUpdate();
+}
+
+void ScriptRepoSidebar::scheduleWatcherUpdate() {
+    watcherUpdateTimer_.start();
+}
+
+void ScriptRepoSidebar::applyWatcherPaths() {
     QStringList desiredDirs;
     QStringList desiredFiles;
     if (!activeRepoRoot_.isEmpty() && !summary_.repoRoot.isEmpty() && dirExists_) {
@@ -677,6 +734,87 @@ void ScriptRepoSidebar::updateWatcher() {
         if (!desiredFiles.isEmpty())
             watcher_.addPaths(desiredFiles);
     }
+}
+
+void ScriptRepoSidebar::schedulePrewarmOtherRepos() {
+    if (!isVisible() || scanning_ || prewarming_ || !repoSelect_)
+        return;
+    const bool sqlOnly = filterMode_->currentData().toString() != QLatin1String("all");
+    QStringList candidates;
+    for (int i = 0; i < repoSelect_->count() && int(candidates.size()) < 4; ++i) {
+        const QString path = repoSelect_->itemData(i).toString();
+        if (path.isEmpty() || path == activeRepoRoot_)
+            continue;
+        if (!repoCache_.contains(cacheKey(path, sqlOnly)))
+            candidates.append(path);
+    }
+    if (!candidates.isEmpty())
+        prewarmNextRepo(candidates, sqlOnly);
+}
+
+void ScriptRepoSidebar::prewarmNextRepo(QStringList remainingPaths, bool sqlOnly) {
+    if (remainingPaths.isEmpty() || scanning_ || !isVisible()) {
+        prewarming_ = false;
+        return;
+    }
+    const QString repo = remainingPaths.takeFirst();
+    if (repoCache_.contains(cacheKey(repo, sqlOnly))) {
+        prewarmNextRepo(remainingPaths, sqlOnly);
+        return;
+    }
+    prewarming_ = true;
+    const auto cancel = quesail::cancellation();
+    prewarmCancel_ = cancel;
+    QPointer<ScriptRepoSidebar> self(this);
+    QThreadPool::globalInstance()->start(QRunnable::create([self, repo, sqlOnly, remainingPaths, cancel] {
+        CachedRepoSnapshot snap;
+        snap.sqlOnly = sqlOnly;
+        try {
+            const QFileInfo dirInfo(repo);
+            snap.dirExists = dirInfo.exists() && dirInfo.isDir();
+            if (snap.dirExists && !(cancel && cancel->load())) {
+                const QString effectiveRoot = QDir::cleanPath(dirInfo.absoluteFilePath());
+                snap.hasDotGit = hasDotGitMarkerUpward(effectiveRoot);
+                snap.summary = quesail::inspectGitWorkspace(effectiveRoot, cancel);
+                if (snap.summary.isGitRepo && !(cancel && cancel->load())) {
+                    snap.branches = quesail::listGitBranches(snap.summary.repoRoot, cancel);
+                    snap.entries = quesail::listGitRepositoryFiles(snap.summary.repoRoot, sqlOnly,
+                                                                     snap.summary.files, 6000, cancel);
+                    const QString gitHead = QDir(snap.summary.repoRoot).filePath(QStringLiteral(".git/HEAD"));
+                    if (QFileInfo::exists(gitHead))
+                        snap.watchFiles.append(gitHead);
+                    const QString gitIndex = QDir(snap.summary.repoRoot).filePath(QStringLiteral(".git/index"));
+                    if (QFileInfo::exists(gitIndex))
+                        snap.watchFiles.append(gitIndex);
+                } else if (!(cancel && cancel->load())) {
+                    snap.summary.repoRoot = effectiveRoot;
+                    snap.entries = quesail::listGitRepositoryFiles(effectiveRoot, sqlOnly, {}, 6000, cancel);
+                }
+            }
+        } catch (const std::exception &ex) {
+            snap.summary.isGitRepo = false;
+            snap.summary.error = QString::fromUtf8(ex.what());
+        }
+        if (auto *app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(app, [self, repo, sqlOnly, remainingPaths, cancel, snap = std::move(snap)] {
+                if (!self)
+                    return;
+                if (cancel && cancel->load()) {
+                    self->prewarming_ = false;
+                    return;
+                }
+                const QString key = cacheKey(repo, sqlOnly);
+                self->repoCache_.insert(key, snap);
+                self->repoCacheOrder_.removeAll(key);
+                self->repoCacheOrder_.append(key);
+                while (int(self->repoCacheOrder_.size()) > 12) {
+                    const QString evicted = self->repoCacheOrder_.takeFirst();
+                    self->repoCache_.remove(evicted);
+                }
+                self->prewarmNextRepo(remainingPaths, sqlOnly);
+            }, Qt::QueuedConnection);
+        }
+    }));
 }
 
 void ScriptRepoSidebar::switchBranch(int comboIndex) {

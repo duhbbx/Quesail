@@ -6,6 +6,8 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QStandardPaths>
@@ -97,7 +99,7 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
             result.error = QStringLiteral("Git 命令执行超时");
             return result;
         }
-        process.waitForReadyRead(40);
+        process.waitForReadyRead(10);
         appendBounded(result.stdoutData, process.readAllStandardOutput(), maxStdoutBytes, &result.truncated);
         appendBounded(result.stderrData, process.readAllStandardError(), kMaxStderrBytes);
     }
@@ -239,7 +241,24 @@ QString formatUntrackedPreview(const QString &repoRoot, const QString &relativeP
 } // namespace
 
 bool isGitExecutableAvailable() {
-    return !QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty();
+    static QMutex mutex;
+    static QByteArray cachedPathEnv;
+    static bool cachedAvailable = false;
+    static bool initialized = false;
+    const QByteArray currentPathEnv = qgetenv("PATH");
+    {
+        QMutexLocker locker(&mutex);
+        if (initialized && cachedPathEnv == currentPathEnv)
+            return cachedAvailable;
+    }
+    const bool available = !QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty();
+    {
+        QMutexLocker locker(&mutex);
+        initialized = true;
+        cachedPathEnv = currentPathEnv;
+        cachedAvailable = available;
+    }
+    return available;
 }
 
 GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancellation &cancel) {
