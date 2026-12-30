@@ -139,7 +139,8 @@ bool connectAndLoginFtp(const ObjectStorageProfile &profile,
         return false;
     }
     if (profile.ignoreSslErrors) {
-        QObject::connect(&ctrl, &QSslSocket::sslErrors, &ctrl, [&ctrl](const QList<QSslError> &) {
+        QObject::connect(&ctrl, QOverload<const QList<QSslError> &>::of(&QSslSocket::sslErrors),
+                         &ctrl, [&ctrl](const QList<QSslError> &) {
             ctrl.ignoreSslErrors();
         });
     }
