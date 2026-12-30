@@ -22,6 +22,11 @@ void openWireProxyPane(MainWindow *window);
 void openLocalKvBrowserPane(MainWindow *window);
 void openReferentialSubsetPane(MainWindow *window);
 void openStorageWastePane(MainWindow *window);
+void openDatabaseStoragePane(MainWindow *window,
+                             const QString &profileId = {},
+                             const QString &database = {},
+                             const QString &schema = {});
+void installDatabaseStorageMonitor(MainWindow *window);
 void openPiiCompliancePane(MainWindow *window);
 
 } // namespace quesail::ui

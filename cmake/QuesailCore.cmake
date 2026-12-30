@@ -250,6 +250,8 @@ set(quesail_core_sources
     src/core/newsql_dba.cpp
     src/core/dba_live_monitor.cpp
     src/core/dba_health_report.cpp
+    src/core/database_storage_usage.cpp
+    src/core/database_storage_memory.cpp
     src/core/storage_waste_advisor.cpp
     src/core/snowflake_dba.cpp
     src/core/lakehouse_dba.cpp

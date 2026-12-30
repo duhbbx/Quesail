@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "dba_tools_launcher.hpp"
+#include "main_window.hpp"
+#include "main_window_wave2_tools.hpp"
+#include "quesail/database_storage_usage.hpp"
 
 #include "components.hpp"
+#include "dba_cluster_attach.hpp"
 #include "dba_tools_dialogs.hpp"
 #include "mariadb_tools_dialog.hpp"
 #include "quesail/cassandra_dba.hpp"
+#include "quesail/cluster_broadcast.hpp"
+#include "quesail/cluster_monitors.hpp"
 #include "quesail/cn_pg_dba.hpp"
 #include "quesail/dameng_dba.hpp"
 #include "quesail/data_edit.hpp"
@@ -106,6 +112,15 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
     if (!menu)
         return;
     const DatabaseKind driver = profile.driver;
+    if (quesail::supportsDatabaseStorageUsage(driver)) {
+        if (auto *mainWin = parent ? qobject_cast<MainWindow *>(parent->window()) : nullptr) {
+            addDbaAction(menu, quesail::trText(QStringLiteral("磁盘与内存占用")),
+                         QStringLiteral("databaseStorageUsageAction"), parent,
+                         [mainWin, pid = profile.id, db = profile.database] {
+                             quesail::ui::openDatabaseStoragePane(mainWin, pid, db);
+                         });
+        }
+    }
     if (driver == DatabaseKind::Firebird) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Firebird 运维与服务工具")),
                      QStringLiteral("firebirdToolsAction"), parent,
@@ -321,6 +336,56 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         addDbaAction(menu, quesail::trText(QStringLiteral("Apollo 配置中心与发布运维工具")),
                      QStringLiteral("apolloToolsAction"), parent,
                      [profile, parent] { (new ApolloToolsDialog(profile, parent, 0, profile.database))->show(); });
+    }
+
+    if (!isGaussFamilyEngine(driver) && supportsClusterBroadcast(driver)) {
+        auto createDbaDialog = [driver, profile, parent]() -> QDialog * {
+            if (driver == DatabaseKind::SQLServer) return new SqlServerToolsDialog(profile, parent);
+            if (driver == DatabaseKind::Dameng) return new DamengToolsDialog(profile, parent);
+            if (driver == DatabaseKind::Oracle) return new OracleToolsDialog(profile, parent);
+            if (isPostgresDbaTarget(driver)) return new PostgresToolsDialog(profile, parent);
+            if (driver == DatabaseKind::MariaDB) return new MariaDbToolsDialog(profile, profile.database, parent);
+            if (driver == DatabaseKind::PolarDbX || driver == DatabaseKind::PolarDbXStandard ||
+                driver == DatabaseKind::GoldenDb || driver == DatabaseKind::TdSql)
+                return new DistMysqlToolsDialog(profile, parent);
+            if (isMysqlDbaTarget(driver)) return new MysqlToolsDialog(profile, parent);
+            if (driver == DatabaseKind::OceanBase || driver == DatabaseKind::OceanBaseOracle)
+                return new OceanBaseToolsDialog(profile, parent);
+            if (driver == DatabaseKind::TiDB) return new TidbToolsDialog(profile, parent);
+            if (driver == DatabaseKind::Kingbase) return new CnPgToolsDialog(profile, parent);
+            if (driver == DatabaseKind::ClickHouse) return new ClickHouseToolsDialog(profile, parent);
+            if (driver == DatabaseKind::Doris || driver == DatabaseKind::StarRocks || driver == DatabaseKind::SelectDb)
+                return new DorisToolsDialog(profile, parent);
+            if (driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb)
+                return new NewSqlToolsDialog(profile, parent);
+            if (driver == DatabaseKind::YashanDb) return new YashanToolsDialog(profile, parent);
+            if (driver == DatabaseKind::GBase8c) return new GbaseToolsDialog(profile, parent);
+            if (driver == DatabaseKind::HighGo || driver == DatabaseKind::Vastbase ||
+                driver == DatabaseKind::UxDb || driver == DatabaseKind::IvorySql ||
+                driver == DatabaseKind::Cloudberry || driver == DatabaseKind::OpenTenBase)
+                return new CnPgExtToolsDialog(profile, parent);
+            return nullptr;
+        };
+        if (clusterMonitorFamilyFor(driver)) {
+            if (auto *act = addIconAction(*menu, Icon::Dashboard,
+                                          quesail::trText(QStringLiteral("集群监控与资源")),
+                                          parent, [createDbaDialog] {
+                                              if (auto *dlg = createDbaDialog()) {
+                                                  selectDbaDialogPageByObjectName(dlg, QStringLiteral("clusterMonitorPage"));
+                                                  dlg->show();
+                                              }
+                                          }))
+                act->setObjectName(QStringLiteral("clusterMonitorAction"));
+        }
+        if (auto *act = addIconAction(*menu, Icon::Run,
+                                      quesail::trText(QStringLiteral("集群 SQL 广播")),
+                                      parent, [createDbaDialog] {
+                                          if (auto *dlg = createDbaDialog()) {
+                                              selectDbaDialogPageByObjectName(dlg, QStringLiteral("clusterSqlBroadcastPage"));
+                                              dlg->show();
+                                          }
+                                      }))
+            act->setObjectName(QStringLiteral("clusterBroadcastAction"));
     }
 
     if (supportsDbaTelemetry(driver)) {

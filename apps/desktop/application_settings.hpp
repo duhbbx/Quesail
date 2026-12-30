@@ -215,6 +215,7 @@ struct ApplicationSettings {
     int sqlFileStatementLimit = quesail::defaultSqlFileStatements;
     quesail::QuerySafetyPolicy querySafety;
     ProductionWatermarkSettings productionWatermark;
+    QString storageAlertJson;
     DatabaseConsoleSettings databaseConsole;
     ObjectNavigationSettings objectNavigation;
     WorkspaceTabSettings workspaceTabs;

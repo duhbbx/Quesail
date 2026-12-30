@@ -101,6 +101,8 @@ void openWireProxyPane(MainWindow *);
 void openLocalKvBrowserPane(MainWindow *);
 void openReferentialSubsetPane(MainWindow *);
 void openStorageWastePane(MainWindow *);
+void openDatabaseStoragePane(MainWindow *, const QString &, const QString &, const QString &);
+void installDatabaseStorageMonitor(MainWindow *);
 void openPiiCompliancePane(MainWindow *);
 AppLockController *installMainWindowAppLock(MainWindow *);
 void syncMainWindowAppLock(MainWindow *);
@@ -114,6 +116,8 @@ class MainWindow final : public QMainWindow {
     friend void quesail::ui::openLocalKvBrowserPane(MainWindow *);
     friend void quesail::ui::openReferentialSubsetPane(MainWindow *);
     friend void quesail::ui::openStorageWastePane(MainWindow *);
+    friend void quesail::ui::openDatabaseStoragePane(MainWindow *, const QString &, const QString &, const QString &);
+    friend void quesail::ui::installDatabaseStorageMonitor(MainWindow *);
     friend void quesail::ui::openPiiCompliancePane(MainWindow *);
     friend quesail::ui::AppLockController *quesail::ui::installMainWindowAppLock(MainWindow *);
     friend void quesail::ui::syncMainWindowAppLock(MainWindow *);
