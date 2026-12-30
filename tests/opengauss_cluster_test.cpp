@@ -5,6 +5,8 @@
 #include "quesail/catalog.hpp"
 #include "quesail/catalog_session_helpers.hpp"
 #include "quesail/database.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/opengauss_cluster.hpp"
 #include "quesail/partition_spec.hpp"
 #include "quesail/sftp_sync_ops.hpp"
@@ -362,6 +364,37 @@ private slots:
         QCOMPARE(dialog.currentPageIndex(), 4);
         dialog.switchToPage(5);
         QCOMPARE(dialog.currentPageIndex(), 5);
+    }
+
+    void connectionLevelNewSchemaMatchesNamespaceSupportAcrossAllDrivers() {
+        // Option A: OpenGauss matches PostgreSQL/GaussDB/Kingbase (NewDatabase on connection, NewSchema on database/schema).
+        for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::PostgreSQL,
+                                DatabaseKind::GaussDb, DatabaseKind::Kingbase}) {
+            QVERIFY2(!supportsConnectionLevelNewSchema(kind), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(!nodeActions(QStringLiteral("connection"), true, kind).contains(NodeAction::NewSchema),
+                     qPrintable(databaseKindKey(kind)));
+            QVERIFY2(nodeActions(QStringLiteral("database"), true, kind).contains(NodeAction::NewSchema),
+                     qPrintable(databaseKindKey(kind)));
+            QVERIFY2(nodeActions(QStringLiteral("schema"), true, kind).contains(NodeAction::NewSchema),
+                     qPrintable(databaseKindKey(kind)));
+        }
+
+        // Connection-level schema drivers must agree in both node actions and namespace support.
+        for (const auto kind : {DatabaseKind::Inceptor, DatabaseKind::ArgoDb, DatabaseKind::Phoenix,
+                                DatabaseKind::Vertica, DatabaseKind::Exasol, DatabaseKind::Oracle,
+                                DatabaseKind::Dameng, DatabaseKind::DuckDb, DatabaseKind::Cassandra,
+                                DatabaseKind::BigQuery, DatabaseKind::SapHana, DatabaseKind::Ignite3}) {
+            QVERIFY2(supportsConnectionLevelNewSchema(kind), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(supportsNamespace(kind, NamespaceKind::Schema), qPrintable(databaseKindKey(kind)));
+        }
+
+        // Exhaustive invariant across the entire driver registry.
+        for (const auto &driver : driverRegistry()) {
+            if (nodeActions(QStringLiteral("connection"), true, driver.id).contains(NodeAction::NewSchema)) {
+                QVERIFY2(supportsConnectionLevelNewSchema(driver.id), qPrintable(driver.name));
+                QVERIFY2(supportsNamespace(driver.id, NamespaceKind::Schema), qPrintable(driver.name));
+            }
+        }
     }
 };
 

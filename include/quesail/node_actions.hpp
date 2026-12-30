@@ -153,8 +153,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
     if(kind=="connection") {
         QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::ViewConnection,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::CopyConnectionInfo,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
-        if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb || driver==DatabaseKind::OpenGauss ||
-           driver==DatabaseKind::Iris || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3)a<<A::NewSchema;
+        if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb ||
+           driver==DatabaseKind::Iris || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Phoenix || driver==DatabaseKind::Vertica || driver==DatabaseKind::Exasol)a<<A::NewSchema;
         if (driver==DatabaseKind::IoTDb || driver==DatabaseKind::CnosDb) a<<A::NewDatabase;
         a<<A::NewQuery;
         if (supportsVectorService(driver)) a<<A::VectorCommands<<A::SearchDatabase;
@@ -1518,4 +1518,5 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     if ((n.kind == "database" || n.kind == "schema" || n.kind == "redisDatabase") && !actions.contains(A::CopyConnectionInfo)) { const auto copyAt = actions.indexOf(A::CopyName); actions.insert(copyAt >= 0 ? copyAt + 1 : actions.size(), A::CopyConnectionInfo); }
     return actions;
 }
+inline bool supportsConnectionLevelNewSchema(DatabaseKind driver) { return baseNodeActions(QStringLiteral("connection"), true, driver).contains(NodeAction::NewSchema); }
 }

@@ -1,5 +1,6 @@
 #include "main_window_internal.hpp"
 #include "main_window_wave2_tools.hpp"
+#include "quesail/node_actions.hpp"
 #include "ui_motion.hpp"
 using quesail::desktop::main_window_detail::connectionsDigest;
 
@@ -694,8 +695,7 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         return;
     if (kind == quesail::NamespaceKind::Schema && node.kind != "database" &&
         node.kind != "schema" &&
-        !(node.kind == "connection" && (quesail::usesSchemaAtConnection(it->driver) ||
-          it->driver == quesail::DatabaseKind::DuckDb || quesail::isInterSystems(it->driver) || quesail::isSpanner(it->driver))))
+        !(node.kind == "connection" && quesail::supportsConnectionLevelNewSchema(it->driver)))
         return;
     if (!promptPassword(*it))
         return;
@@ -747,15 +747,14 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         navigation_->selectItem(navigation_->connectionItem(created.id), true);
         createdProfileId = created.id;
     } else {
-        auto *targetItem =
-            kind == quesail::NamespaceKind::Database ||
-                    quesail::usesSchemaAtConnection(target.driver) ||
-                    target.driver == quesail::DatabaseKind::DuckDb
-                ? navigation_->connectionItem(id)
-                : navigation_->findCatalogItem(id, [&](const auto &node) {
-                      return node.kind == "database" &&
-                             node.database == target.database;
-                  });
+        const bool refreshRoot = kind == quesail::NamespaceKind::Database ||
+            quesail::usesSchemaAtConnection(target.driver) || target.driver == quesail::DatabaseKind::DuckDb ||
+            (node.kind == "connection" && quesail::supportsConnectionLevelNewSchema(target.driver));
+        auto *targetItem = refreshRoot ? navigation_->connectionItem(id)
+            : navigation_->findCatalogItem(id, [&](const auto &itemNode) {
+                  return itemNode.kind == "database" && itemNode.database == target.database;
+              });
+        if (!targetItem) targetItem = navigation_->connectionItem(id);
         if (targetItem) {
             navigation_->expandCatalog(targetItem, true, true);
             targetItem->setExpanded(true);
