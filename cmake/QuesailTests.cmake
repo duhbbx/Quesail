@@ -995,6 +995,15 @@ quesail_add_desktop_test(quesail-object-dependencies-filter-tests quesail-object
 quesail_add_core_test(quesail-node-action-invariants-tests quesail-node-action-invariants
     SOURCES tests/node_action_invariants_test.cpp)
 
+quesail_add_core_test(quesail-driver-pure-logic-tests quesail-driver-pure-logic
+    SOURCES tests/driver_pure_logic_test.cpp)
+
+quesail_add_core_test(quesail-sql-optimizer-coverage-tests quesail-sql-optimizer-coverage
+    SOURCES tests/sql_optimizer_coverage_test.cpp)
+
+quesail_add_core_test(quesail-core-migration-batch-coverage-tests quesail-core-migration-batch-coverage
+    SOURCES tests/core_migration_batch_coverage_test.cpp)
+
 quesail_add_desktop_test(quesail-navigation-actions-dispatch-tests quesail-navigation-actions-dispatch
     SOURCES tests/navigation_actions_dispatch_test.cpp
     PCH)
