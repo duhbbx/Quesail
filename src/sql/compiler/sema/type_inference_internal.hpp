@@ -1,5 +1,5 @@
 #pragma once
-
+#include <cstdint>
 #include "stack_budget.hpp"
 #include "doris_collections.hpp"
 #include "clickhouse_arrays.hpp"
@@ -1301,8 +1301,8 @@ public:
   void validateSqlServerXmlContextNodes(const ModelSelect &query);
   explicit TypeInferenceEngine(Compilation &context):c(context),states(c.model.queries.size()),nullableTables(c.model.queries.size()){}
   void validateCubridCollectionWrites(const ModelStatement &q);
-  void run(const std::vector<QueryId> &bindingOrder,
-           std::size_t startQuery = 0, std::size_t startBinding = 0);
+  bool inferExpressionTail(QueryId query, ExprId id, ModelStatement &q, ModelExpression &e, std::vector<SqlType> &operands, SqlType &type, std::size_t depth);
+  void run(const std::vector<QueryId> &bindingOrder, std::size_t startQuery = 0, std::size_t startBinding = 0);
 };
 } // namespace type_inference_detail
 } // namespace quesail::sql::compiler

@@ -104,10 +104,10 @@ else()
 endif()
 
 add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
-    sema/type_inference.cpp sema/type_inference_rules.cpp sema/type_inference_calls.cpp sema/type_inference_helpers.cpp sema/flow_type_analysis.cpp sema/refinement_type_analysis.cpp sema/overlay_catalog.cpp sema/semistructured_fd_analysis.cpp sema/script_context.cpp sema/script_context_cache.cpp sema/script_context_observe.cpp sema/script_context_observe_queries.cpp sema/script_context_observe_sessions.cpp sema/script_context_observe_ddl.cpp sema/script_context_dialects.cpp
+    sema/type_inference.cpp sema/type_inference_expr_tail.cpp sema/type_inference_run.cpp sema/type_inference_rules.cpp sema/type_inference_calls.cpp sema/type_inference_helpers.cpp sema/flow_type_analysis.cpp sema/refinement_type_analysis.cpp sema/overlay_catalog.cpp sema/semistructured_fd_analysis.cpp sema/script_context.cpp sema/script_context_cache.cpp sema/script_context_observe.cpp sema/script_context_observe_queries.cpp sema/script_context_observe_sessions.cpp sema/script_context_observe_ddl.cpp sema/script_context_dialects.cpp
     sema/semantic.cpp sema/semantic_checks.cpp parser/grouping.cpp conversion/conversion.cpp conversion/conversion_expr_rewrite.cpp conversion/conversion_cst_patch.cpp conversion/conversion_doris_map.cpp conversion/conversion_ddl_rewrite.cpp conversion/conversion_dialect_rules.cpp conversion/conversion_script.cpp conversion/conversion_helpers.cpp conversion/conversion_matrix.cpp
     parser/schema_migration_pipeline.cpp routine/procedural_portable_converter.cpp routine/procedural_portable_transforms.cpp routine/procedural_advanced_transforms.cpp routine/procedural_rvsdg.cpp routine/procedural_rvsdg_emit.cpp routine/procedural_taint_ai.cpp routine/procedural_deep_lowering.cpp routine/routine.cpp routine/routine_blocks.cpp routine/routine_blocks_control.cpp routine/routine_mysql.cpp routine/routine_plpgsql.cpp routine/routine_plsql.cpp routine/routine_tsql.cpp routine/routine_firebird.cpp routine/routine_corpus_extensions.cpp sema/routine_semantic.cpp sema/routine_semantic_checks.cpp routine/routine_emit.cpp routine/routine_printer.cpp
-    model/model.cpp model/model_select.cpp model/model_select_joins.cpp model/model_select_setops.cpp model/model_select_clauses.cpp model/model_select_commands.cpp model/model_dialect_statements.cpp model/model_dml_ddl.cpp model/model_ddl_lowering.cpp model/model_expr.cpp model/model_ddl.cpp
+    model/model.cpp model/model_select.cpp model/model_select_joins.cpp model/model_select_setops.cpp model/model_select_clauses.cpp model/model_select_commands.cpp model/model_dialect_statements.cpp model/model_dml_ddl.cpp model/model_dml_ddl_helpers.cpp model/model_ddl_lowering.cpp model/model_expr.cpp model/model_ddl.cpp
     model/query_inspection.cpp
     formatter/formatter_ast_hints.cpp
     ide/ide_outline_bridge.cpp
@@ -115,7 +115,7 @@ add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     routine/procedural_cfg_builder.cpp
     routine/procedural_cfg_cst_builder.cpp
     routine/procedural_flow_view.cpp
-    printer/dump.cpp printer/dump_expr.cpp printer/dump_stmt.cpp printer/dump_query.cpp printer/dump_dialects.cpp printer/dump_dialect_ast.cpp printer/dump_ddl.cpp printer/dump_ddl_table.cpp printer/dump_ddl_alter.cpp printer/dump_ddl_objects.cpp printer/printer.cpp printer/printer_dialect_ast.cpp printer/printer_expr.cpp printer/printer_query.cpp
+    printer/dump.cpp printer/dump_expr.cpp printer/dump_stmt.cpp printer/dump_query.cpp printer/dump_dialects.cpp printer/dump_dialect_ast.cpp printer/dump_ddl.cpp printer/dump_ddl_table.cpp printer/dump_ddl_alter.cpp printer/dump_ddl_objects.cpp printer/printer.cpp printer/printer_statements_a.cpp printer/printer_statements_b.cpp printer/printer_dialect_ast.cpp printer/printer_expr.cpp printer/printer_query.cpp printer/printer_query_commands.cpp printer/printer_query_dml.cpp
     printer/printer_ddl.cpp printer/printer_ddl_table.cpp printer/printer_ddl_alter.cpp printer/printer_ddl_objects.cpp parser/incremental.cpp dialects/ext/sqlserver_dynamic.cpp dialects/ext/sqlserver_control_flow.cpp parser/compile_driver.cpp parser/parser_hotpath.cpp parser/embedded_sql_literal_check.cpp
     parser/sema_dialect_checks.cpp dialects/ext/postgres_distinct_on.cpp)
 target_include_directories(quesail_sql_sema PUBLIC

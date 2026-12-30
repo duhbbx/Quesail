@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include "doris_signature.hpp"
 #include "olap_explain.hpp"
 #include "sqlserver_query_hints.hpp"
@@ -521,6 +522,9 @@ public:
   // Native cast examples can be emitted without resolving a FROM or
   // translating query clauses. Keep the rest of OLAP SELECT gated.
   bool dorisCastProjection(const ModelStatement &q);
+  enum class StmtDispatch : std::uint8_t { Unhandled, Handled, ReturnEarly };
+  StmtDispatch printStatementControl(const ModelStatement &q, QueryId id, std::size_t outerLocks, const ModelDdl *into);
+  StmtDispatch printStatementExtended(const ModelStatement &q, QueryId id, std::size_t outerLocks, const ModelDdl *into);
   void statement(QueryId id, std::size_t outerLocks = 0, const ModelDdl *into = nullptr);
 
   void checkSourceHints() {
