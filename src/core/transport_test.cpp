@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/transport_test.hpp"
 
+#include "quesail/brand_compatibility.hpp"
 #include "quesail/database_types.hpp"
+#include "quesail/http_tunnel.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/secret_store.hpp"
 #include "quesail/ssh_session.hpp"
@@ -12,8 +14,16 @@
 #include <QDateTime>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QNetworkProxy>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QRegularExpression>
 #include <QSsl>
 #include <QSslCertificate>
 #include <QSslCipher>
@@ -23,6 +33,8 @@
 #include <QSslSocket>
 #include <QTcpSocket>
 #include <QThread>
+#include <QTimer>
+#include <QUrl>
 
 #include <algorithm>
 #include <stdexcept>
@@ -332,6 +344,380 @@ QString formatPeerCertDetail(const QSslCertificate &cert) {
     if (!notAfter.isEmpty())
         lines.append(trText(QStringLiteral("有效期至：%1 UTC")).arg(notAfter));
     return lines.join(QLatin1Char('\n'));
+}
+
+void tryLoadTransportSecrets(ConnectionProfile &copy) {
+    if (hasRememberedSecrets(copy) && !copy.secretsLoaded &&
+        (copy.http.password.isEmpty() || copy.http.proxyPassword.isEmpty() ||
+         copy.proxy.password.isEmpty())) {
+        const bool origSaveDb = copy.savePassword;
+        copy.savePassword = false;
+        try {
+            if (hasRememberedSecrets(copy))
+                loadConnectionSecrets(copy);
+        } catch (const std::exception &) {
+        }
+        copy.savePassword = origSaveDb;
+    }
+}
+
+bool waitTcpConnected(QTcpSocket &socket, int timeoutMs, const Cancellation &cancel) {
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        if (isCancelled(cancel)) {
+            socket.abort();
+            return false;
+        }
+        if (socket.state() == QAbstractSocket::ConnectedState)
+            return true;
+        const int remaining = std::max(1, timeoutMs - int(timer.elapsed()));
+        if (socket.waitForConnected(std::min(kPollSliceMs, remaining)))
+            return true;
+        if (socket.state() == QAbstractSocket::UnconnectedState &&
+            socket.error() != QAbstractSocket::SocketTimeoutError) {
+            return false;
+        }
+    }
+    return socket.state() == QAbstractSocket::ConnectedState;
+}
+
+bool readExactBytes(QTcpSocket &socket, QByteArray &buffer, int count,
+                    int timeoutMs, const Cancellation &cancel, QString *errorOut) {
+    QElapsedTimer timer;
+    timer.start();
+    while (int(buffer.size()) < count) {
+        if (isCancelled(cancel))
+            return false;
+        const int remaining = timeoutMs - int(timer.elapsed());
+        if (remaining <= 0) {
+            if (errorOut) *errorOut = trText(QStringLiteral("读取代理响应超时"));
+            return false;
+        }
+        if (socket.bytesAvailable() > 0 || socket.waitForReadyRead(std::min(kPollSliceMs, remaining))) {
+            buffer.append(socket.read(count - int(buffer.size())));
+            continue;
+        }
+        if (socket.state() != QAbstractSocket::ConnectedState && socket.bytesAvailable() <= 0) {
+            if (errorOut) *errorOut = trText(QStringLiteral("代理连接已断开"));
+            return false;
+        }
+    }
+    return true;
+}
+
+void parseTargetHostPort(const QString &rawUrlOrHost, int fallbackPort,
+                         QString *hostOut, int *portOut) {
+    if (hostOut) hostOut->clear();
+    if (portOut) *portOut = 0;
+    const QString trimmed = rawUrlOrHost.trimmed();
+    if (trimmed.isEmpty())
+        return;
+    if (trimmed.contains(QStringLiteral("://"))) {
+        const QUrl url(trimmed);
+        if (!url.isValid() || url.host().trimmed().isEmpty())
+            return;
+        const QString scheme = url.scheme().toLower();
+        int port = url.port(0);
+        if (port <= 0) {
+            if (scheme == QLatin1String("https")) port = 443;
+            else if (scheme == QLatin1String("http")) port = 80;
+        }
+        if (hostOut) *hostOut = url.host().trimmed();
+        if (portOut) *portOut = port;
+        return;
+    }
+    if (fallbackPort > 0 && fallbackPort <= 65535) {
+        if (hostOut) *hostOut = trimmed;
+        if (portOut) *portOut = fallbackPort;
+    }
+}
+
+TransportTestResult probeHttpProxy(const QString &proxyHost,
+                                   int proxyPort,
+                                   const QString &proxyUser,
+                                   const QString &proxyPassword,
+                                   const QString &targetHost,
+                                   int targetPort,
+                                   int timeoutMs,
+                                   const Cancellation &cancel) {
+    TransportTestResult out;
+    QElapsedTimer timer;
+    timer.start();
+
+    if (proxyHost.trimmed().isEmpty()) {
+        out.error = trText(QStringLiteral("请填写代理主机"));
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+    if (proxyPort <= 0 || proxyPort > 65535) {
+        out.error = trText(QStringLiteral("代理端口无效（需在 1–65535 之间）"));
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+
+    QTcpSocket socket;
+    socket.connectToHost(proxyHost.trimmed(), static_cast<quint16>(proxyPort));
+    if (!waitTcpConnected(socket, timeoutMs, cancel)) {
+        out.elapsedMs = timer.elapsed();
+        if (isCancelled(cancel)) {
+            out.cancelled = true;
+            return out;
+        }
+        out.error = trText(QStringLiteral("无法连接 HTTP 代理 %1:%2：%3"))
+                        .arg(proxyHost.trimmed()).arg(proxyPort).arg(socket.errorString());
+        return out;
+    }
+
+    const QString cleanTarget = targetHost.trimmed();
+    if (cleanTarget.isEmpty() || targetPort <= 0 || targetPort > 65535) {
+        socket.disconnectFromHost();
+        out.ok = true;
+        out.elapsedMs = timer.elapsed();
+        out.summary = trText(QStringLiteral("HTTP 代理端口可达（%1:%2） · %3 ms"))
+                          .arg(proxyHost.trimmed()).arg(proxyPort).arg(out.elapsedMs);
+        out.detail = trText(QStringLiteral("未填写目标地址，已完成代理端口连通性检查。"));
+        return out;
+    }
+
+    const QString authority = cleanTarget.contains(QLatin1Char(':'))
+                                  ? QStringLiteral("[%1]:%2").arg(cleanTarget).arg(targetPort)
+                                  : QStringLiteral("%1:%2").arg(cleanTarget).arg(targetPort);
+    QByteArray req = QByteArrayLiteral("CONNECT ") + authority.toUtf8() +
+                     QByteArrayLiteral(" HTTP/1.1\r\nHost: ") + authority.toUtf8() +
+                     QByteArrayLiteral("\r\n");
+    if (!proxyUser.isEmpty() || !proxyPassword.isEmpty()) {
+        const QByteArray creds = (proxyUser + QLatin1Char(':') + proxyPassword).toUtf8().toBase64();
+        req += QByteArrayLiteral("Proxy-Authorization: Basic ") + creds + QByteArrayLiteral("\r\n");
+    }
+    req += QByteArrayLiteral("\r\n");
+    socket.write(req);
+    socket.flush();
+
+    constexpr int kMaxHeaderBytes = 16 * 1024;
+    QByteArray header;
+    QElapsedTimer readTimer;
+    readTimer.start();
+    const int remainBudget = std::max(500, timeoutMs - int(timer.elapsed()));
+    while (int(header.size()) < kMaxHeaderBytes && !header.contains("\r\n\r\n") &&
+           !header.contains("\n\n")) {
+        if (isCancelled(cancel)) {
+            socket.abort();
+            out.cancelled = true;
+            out.elapsedMs = timer.elapsed();
+            return out;
+        }
+        const int left = remainBudget - int(readTimer.elapsed());
+        if (left <= 0) {
+            socket.abort();
+            out.error = trText(QStringLiteral("等待 HTTP 代理响应超时"));
+            out.elapsedMs = timer.elapsed();
+            return out;
+        }
+        if (socket.bytesAvailable() > 0 || socket.waitForReadyRead(std::min(kPollSliceMs, left))) {
+            header.append(socket.read(kMaxHeaderBytes - int(header.size())));
+            continue;
+        }
+        if (socket.state() != QAbstractSocket::ConnectedState && socket.bytesAvailable() <= 0)
+            break;
+    }
+    socket.disconnectFromHost();
+
+    const int lineEnd = header.indexOf('\n');
+    const QString statusLine = QString::fromLatin1(
+        (lineEnd >= 0 ? header.left(lineEnd) : header).trimmed());
+    static const QRegularExpression statusRe(QStringLiteral("^HTTP/\\d+\\.\\d+\\s+(\\d{3})"));
+    const QRegularExpressionMatch m = statusRe.match(statusLine);
+    out.elapsedMs = timer.elapsed();
+    if (!m.hasMatch()) {
+        out.error = statusLine.isEmpty()
+                        ? trText(QStringLiteral("HTTP 代理未返回有效响应"))
+                        : trText(QStringLiteral("HTTP 代理返回异常响应：%1")).arg(statusLine);
+        return out;
+    }
+    const int status = m.captured(1).toInt();
+    if (status >= 200 && status < 300) {
+        out.ok = true;
+        out.summary = trText(QStringLiteral("HTTP 代理可用（CONNECT %1:%2） · %3 ms"))
+                          .arg(cleanTarget).arg(targetPort).arg(out.elapsedMs);
+        out.detail = statusLine;
+        return out;
+    }
+    if (status == 407) {
+        out.error = trText(QStringLiteral("HTTP 代理认证失败（HTTP 407），请检查代理用户名与密码"));
+        out.detail = statusLine;
+        return out;
+    }
+    out.error = trText(QStringLiteral("HTTP 代理拒绝转发目标 %1:%2（HTTP %3）"))
+                    .arg(cleanTarget).arg(targetPort).arg(status);
+    out.detail = statusLine;
+    return out;
+}
+
+TransportTestResult probeSocks5Proxy(const QString &proxyHost,
+                                     int proxyPort,
+                                     const QString &proxyUser,
+                                     const QString &proxyPassword,
+                                     const QString &targetHost,
+                                     int targetPort,
+                                     int timeoutMs,
+                                     const Cancellation &cancel) {
+    TransportTestResult out;
+    QElapsedTimer timer;
+    timer.start();
+
+    if (proxyHost.trimmed().isEmpty()) {
+        out.error = trText(QStringLiteral("请填写代理主机"));
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+    if (proxyPort <= 0 || proxyPort > 65535) {
+        out.error = trText(QStringLiteral("代理端口无效（需在 1–65535 之间）"));
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+
+    QTcpSocket socket;
+    socket.connectToHost(proxyHost.trimmed(), static_cast<quint16>(proxyPort));
+    if (!waitTcpConnected(socket, timeoutMs, cancel)) {
+        out.elapsedMs = timer.elapsed();
+        if (isCancelled(cancel)) {
+            out.cancelled = true;
+            return out;
+        }
+        out.error = trText(QStringLiteral("无法连接 SOCKS5 代理 %1:%2：%3"))
+                        .arg(proxyHost.trimmed()).arg(proxyPort).arg(socket.errorString());
+        return out;
+    }
+
+    const bool hasCreds = !proxyUser.isEmpty() || !proxyPassword.isEmpty();
+    QByteArray greeting;
+    if (hasCreds) {
+        greeting.append(char(0x05));
+        greeting.append(char(0x02));
+        greeting.append(char(0x00));
+        greeting.append(char(0x02));
+    } else {
+        greeting.append(char(0x05));
+        greeting.append(char(0x01));
+        greeting.append(char(0x00));
+    }
+    socket.write(greeting);
+    socket.flush();
+
+    QByteArray methodReply;
+    QString readErr;
+    const auto remainingMs = [&]() { return std::max(500, timeoutMs - int(timer.elapsed())); };
+    if (!readExactBytes(socket, methodReply, 2, remainingMs(), cancel, &readErr)) {
+        socket.abort();
+        out.elapsedMs = timer.elapsed();
+        if (isCancelled(cancel)) out.cancelled = true;
+        else out.error = readErr.isEmpty() ? trText(QStringLiteral("读取 SOCKS5 握手响应失败")) : readErr;
+        return out;
+    }
+    if (static_cast<unsigned char>(methodReply.at(0)) != 0x05) {
+        socket.abort();
+        out.error = trText(QStringLiteral("目标服务未返回有效的 SOCKS5 握手响应"));
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+    const unsigned char chosen = static_cast<unsigned char>(methodReply.at(1));
+    if (chosen == 0xFF) {
+        socket.abort();
+        out.error = trText(QStringLiteral("SOCKS5 代理拒绝认证方式，请检查是否需要用户名与密码"));
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+    if (chosen == 0x02) {
+        const QByteArray userBytes = proxyUser.toUtf8();
+        const QByteArray passBytes = proxyPassword.toUtf8();
+        if (int(userBytes.size()) > 255 || int(passBytes.size()) > 255) {
+            socket.abort();
+            out.error = trText(QStringLiteral("SOCKS5 用户名或密码超过长度上限（255 字节）"));
+            out.elapsedMs = timer.elapsed();
+            return out;
+        }
+        QByteArray auth;
+        auth.append(char(0x01));
+        auth.append(char(static_cast<unsigned char>(int(userBytes.size()))));
+        auth.append(userBytes);
+        auth.append(char(static_cast<unsigned char>(int(passBytes.size()))));
+        auth.append(passBytes);
+        socket.write(auth);
+        socket.flush();
+
+        QByteArray authReply;
+        if (!readExactBytes(socket, authReply, 2, remainingMs(), cancel, &readErr)) {
+            socket.abort();
+            out.elapsedMs = timer.elapsed();
+            if (isCancelled(cancel)) out.cancelled = true;
+            else out.error = readErr;
+            return out;
+        }
+        if (static_cast<unsigned char>(authReply.at(1)) != 0x00) {
+            socket.abort();
+            out.error = trText(QStringLiteral("SOCKS5 代理认证失败"));
+            out.elapsedMs = timer.elapsed();
+            return out;
+        }
+    } else if (chosen != 0x00) {
+        socket.abort();
+        out.error = trText(QStringLiteral("SOCKS5 代理要求不支持的认证方式（0x%1）"))
+                        .arg(QString::number(chosen, 16).toUpper());
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+
+    const QString cleanTarget = targetHost.trimmed();
+    const QByteArray domainBytes = cleanTarget.toUtf8();
+    if (cleanTarget.isEmpty() || targetPort <= 0 || targetPort > 65535 || int(domainBytes.size()) > 255) {
+        socket.disconnectFromHost();
+        out.ok = true;
+        out.elapsedMs = timer.elapsed();
+        out.summary = trText(QStringLiteral("SOCKS5 代理握手成功（%1:%2） · %3 ms"))
+                          .arg(proxyHost.trimmed()).arg(proxyPort).arg(out.elapsedMs);
+        out.detail = trText(QStringLiteral("未填写目标地址，已完成 SOCKS5 握手与认证检查。"));
+        return out;
+    }
+
+    QByteArray connectReq;
+    connectReq.append(char(0x05));
+    connectReq.append(char(0x01));
+    connectReq.append(char(0x00));
+    connectReq.append(char(0x03));
+    connectReq.append(char(static_cast<unsigned char>(int(domainBytes.size()))));
+    connectReq.append(domainBytes);
+    connectReq.append(char(static_cast<unsigned char>((targetPort >> 8) & 0xFF)));
+    connectReq.append(char(static_cast<unsigned char>(targetPort & 0xFF)));
+    socket.write(connectReq);
+    socket.flush();
+
+    QByteArray connectReply;
+    if (!readExactBytes(socket, connectReply, 4, remainingMs(), cancel, &readErr)) {
+        socket.abort();
+        out.elapsedMs = timer.elapsed();
+        if (isCancelled(cancel)) out.cancelled = true;
+        else out.error = readErr;
+        return out;
+    }
+    socket.disconnectFromHost();
+
+    out.elapsedMs = timer.elapsed();
+    if (static_cast<unsigned char>(connectReply.at(0)) != 0x05) {
+        out.error = trText(QStringLiteral("SOCKS5 代理返回异常响应"));
+        return out;
+    }
+    const unsigned char rep = static_cast<unsigned char>(connectReply.at(1));
+    if (rep != 0x00) {
+        out.error = trText(QStringLiteral("SOCKS5 代理连接目标 %1:%2 失败（错误码 0x%3）"))
+                        .arg(cleanTarget).arg(targetPort)
+                        .arg(QString::number(rep, 16).rightJustified(2, QLatin1Char('0')).toUpper());
+        return out;
+    }
+    out.ok = true;
+    out.summary = trText(QStringLiteral("SOCKS5 代理可用（%1:%2） · %3 ms"))
+                      .arg(cleanTarget).arg(targetPort).arg(out.elapsedMs);
+    return out;
 }
 
 } // namespace
@@ -773,6 +1159,223 @@ TransportTestResult testSslTransport(const ConnectionProfile &profile,
 
     socket.disconnectFromHost();
     return out;
+}
+
+TransportTestResult testHttpTunnelTransport(const ConnectionProfile &profile,
+                                            const Cancellation &cancel) {
+    TransportTestResult out;
+    QElapsedTimer timer;
+    timer.start();
+
+    if (!profile.http.enabled) {
+        out.error = trText(QStringLiteral("请先勾选“使用 HTTP 隧道”"));
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+    const QUrl url(profile.http.url.trimmed());
+    const QString scheme = url.scheme().toLower();
+    if (!url.isValid() || (scheme != QLatin1String("http") && scheme != QLatin1String("https")) ||
+        url.host().trimmed().isEmpty()) {
+        out.error = trText(QStringLiteral("请填写有效的 HTTP/HTTPS 隧道网址"));
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+    if (profile.http.proxyEnabled) {
+        if (profile.http.proxyHost.trimmed().isEmpty()) {
+            out.error = trText(QStringLiteral("已启用 HTTP 代理，请填写代理主机"));
+            out.elapsedMs = timer.elapsed();
+            return out;
+        }
+        if (profile.http.proxyPort <= 0 || profile.http.proxyPort > 65535) {
+            out.error = trText(QStringLiteral("HTTP 代理端口无效（需在 1–65535 之间）"));
+            out.elapsedMs = timer.elapsed();
+            return out;
+        }
+    }
+    if (isCancelled(cancel)) {
+        out.cancelled = true;
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+
+    ConnectionProfile copy = profile;
+    tryLoadTransportSecrets(copy);
+
+    QNetworkAccessManager manager;
+    if (copy.http.proxyEnabled) {
+        QNetworkProxy proxy(QNetworkProxy::HttpProxy, copy.http.proxyHost.trimmed(),
+                            static_cast<quint16>(copy.http.proxyPort),
+                            copy.http.proxyUser, copy.http.proxyPassword);
+        manager.setProxy(proxy);
+    } else {
+        manager.setProxy(QNetworkProxy::NoProxy);
+    }
+
+    const int timeoutMs = std::min(15000, effectiveHttpTunnelTimeoutMs(copy, 10, 15));
+    const QString legacyProto = previousProductName().toLower() + QStringLiteral("-1");
+    QString protocol = QStringLiteral("quesail-1");
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        QJsonObject body;
+        body.insert(QStringLiteral("protocol"), protocol);
+        body.insert(QStringLiteral("operation"), QStringLiteral("version"));
+        QJsonObject conn;
+        conn.insert(QStringLiteral("kind"), databaseKindKey(copy.driver));
+        conn.insert(QStringLiteral("host"), copy.host);
+        conn.insert(QStringLiteral("port"), copy.port);
+        conn.insert(QStringLiteral("database"), copy.database);
+        conn.insert(QStringLiteral("user"), copy.user);
+        conn.insert(QStringLiteral("password"), copy.password);
+        conn.insert(QStringLiteral("readOnly"), copy.readOnly);
+        body.insert(QStringLiteral("connection"), conn);
+
+        QByteArray payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        QNetworkRequest request(url);
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        request.setRawHeader("Accept", "application/json");
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                             QNetworkRequest::ManualRedirectPolicy);
+        if (copy.http.authentication) {
+            const QByteArray creds = (copy.http.user + QLatin1Char(':') + copy.http.password).toUtf8().toBase64();
+            request.setRawHeader("Authorization", QByteArrayLiteral("Basic ") + creds);
+        }
+
+        QNetworkReply *reply = manager.post(request, payload);
+        payload.fill('\0');
+
+        QEventLoop loop;
+        QTimer poll;
+        QTimer timeout;
+        poll.setInterval(20);
+        timeout.setSingleShot(true);
+        QByteArray response;
+        bool oversized = false;
+        bool timedOut = false;
+
+        QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&] {
+            response.append(reply->readAll());
+            if (int(response.size()) > 1024 * 1024) {
+                oversized = true;
+                reply->abort();
+            }
+        });
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        QObject::connect(&poll, &QTimer::timeout, &loop, [&] {
+            if (isCancelled(cancel))
+                reply->abort();
+        });
+        QObject::connect(&timeout, &QTimer::timeout, &loop, [&] {
+            timedOut = true;
+            reply->abort();
+        });
+        poll.start();
+        timeout.start(timeoutMs);
+        if (!reply->isFinished())
+            loop.exec();
+        response.append(reply->readAll());
+        const auto netErr = reply->error();
+        const QString netErrText = reply->errorString();
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        delete reply;
+
+        out.elapsedMs = timer.elapsed();
+        if (isCancelled(cancel)) {
+            out.cancelled = true;
+            return out;
+        }
+        if (timedOut) {
+            out.error = trText(QStringLiteral("HTTP 隧道请求超时"));
+            return out;
+        }
+        if (oversized) {
+            out.error = trText(QStringLiteral("HTTP 隧道响应超出上限"));
+            return out;
+        }
+
+        QJsonParseError parseErr;
+        const QJsonDocument doc = QJsonDocument::fromJson(response, &parseErr);
+        const QJsonObject obj = (parseErr.error == QJsonParseError::NoError && doc.isObject())
+                                    ? doc.object()
+                                    : QJsonObject{};
+        if (attempt == 0 && status == 400 && protocol != legacyProto &&
+            obj.value(QStringLiteral("protocol")).toString() == legacyProto &&
+            obj.value(QStringLiteral("error")).toString() == QLatin1String("Unsupported bridge protocol")) {
+            protocol = legacyProto;
+            continue;
+        }
+
+        if (status == 401 || status == 403) {
+            out.error = trText(QStringLiteral("HTTP 隧道认证失败（HTTP %1）")).arg(status);
+            if (!obj.value(QStringLiteral("error")).toString().isEmpty())
+                out.detail = obj.value(QStringLiteral("error")).toString();
+            return out;
+        }
+        if (status == 503) {
+            out.error = trText(QStringLiteral("HTTP 隧道服务端未配置认证环境变量（HTTP 503）"));
+            if (!obj.value(QStringLiteral("error")).toString().isEmpty())
+                out.detail = obj.value(QStringLiteral("error")).toString();
+            return out;
+        }
+        const QString bridgeErr = obj.value(QStringLiteral("error")).toString();
+        if (!bridgeErr.isEmpty()) {
+            out.error = bridgeErr;
+            return out;
+        }
+        if (netErr != QNetworkReply::NoError) {
+            out.error = trText(QStringLiteral("HTTP 隧道失败：%1")).arg(netErrText);
+            return out;
+        }
+        if (parseErr.error != QJsonParseError::NoError || !doc.isObject()) {
+            out.error = trText(QStringLiteral("隧道未返回有效的 Quesail JSON 响应（HTTP %1）")).arg(status);
+            return out;
+        }
+        if (obj.value(QStringLiteral("protocol")).toString() != protocol) {
+            out.error = trText(QStringLiteral("服务器脚本与 Quesail 隧道协议不兼容"));
+            return out;
+        }
+
+        const QString version = obj.value(QStringLiteral("version")).toString().trimmed();
+        out.ok = true;
+        out.summary = version.isEmpty()
+                          ? trText(QStringLiteral("HTTP 隧道连接成功 · %1 ms")).arg(out.elapsedMs)
+                          : trText(QStringLiteral("HTTP 隧道连接成功（%1） · %2 ms")).arg(version).arg(out.elapsedMs);
+        return out;
+    }
+    return out;
+}
+
+TransportTestResult testHttpTunnelProxyTransport(const ConnectionProfile &profile,
+                                                 const Cancellation &cancel) {
+    ConnectionProfile copy = profile;
+    tryLoadTransportSecrets(copy);
+    QString targetHost;
+    int targetPort = 0;
+    parseTargetHostPort(copy.http.url, 0, &targetHost, &targetPort);
+    return probeHttpProxy(copy.http.proxyHost, copy.http.proxyPort,
+                          copy.http.proxyUser, copy.http.proxyPassword,
+                          targetHost, targetPort, clampedTimeoutMs(copy), cancel);
+}
+
+TransportTestResult testNetworkProxyTransport(const ConnectionProfile &profile,
+                                              const Cancellation &cancel) {
+    if (profile.proxy.type == ConnectionProxyType::None) {
+        TransportTestResult out;
+        out.error = trText(QStringLiteral("请先选择代理类型"));
+        return out;
+    }
+    ConnectionProfile copy = profile;
+    tryLoadTransportSecrets(copy);
+    QString targetHost;
+    int targetPort = 0;
+    parseTargetHostPort(copy.host, copy.port, &targetHost, &targetPort);
+    if (copy.proxy.type == ConnectionProxyType::Socks5) {
+        return probeSocks5Proxy(copy.proxy.host, copy.proxy.port,
+                                copy.proxy.user, copy.proxy.password,
+                                targetHost, targetPort, clampedTimeoutMs(copy), cancel);
+    }
+    return probeHttpProxy(copy.proxy.host, copy.proxy.port,
+                          copy.proxy.user, copy.proxy.password,
+                          targetHost, targetPort, clampedTimeoutMs(copy), cancel);
 }
 
 } // namespace quesail

@@ -687,6 +687,348 @@ private slots:
         QCOMPARE(sshLabel->property("resultTone").toString(), QString{});
         QCOMPARE(sslLabel->property("resultTone").toString(), QString{});
     }
+
+    void httpTunnelTestValidationAndMockBridge() {
+        auto cancel = cancellation();
+        ConnectionProfile p;
+        p.driver = DatabaseKind::MySQL;
+        p.host = QStringLiteral("127.0.0.1");
+        p.port = 3306;
+        p.http.enabled = false;
+        QVERIFY(!testHttpTunnelTransport(p, cancel).ok);
+
+        p.http.enabled = true;
+        p.http.url = QStringLiteral("ftp://invalid.example.com/bridge.php");
+        QVERIFY(!testHttpTunnelTransport(p, cancel).ok);
+
+        p.http.url = QStringLiteral("http://127.0.0.1/bridge.php");
+        p.http.proxyEnabled = true;
+        p.http.proxyHost.clear();
+        QVERIFY(!testHttpTunnelTransport(p, cancel).ok);
+        p.http.proxyEnabled = false;
+
+        int mode = 0; // 0=200 ok, 1=401, 2=503, 3=json error
+        bool sawBasicAuth = false;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            while (QTcpSocket *sock = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                connect(sock, &QTcpSocket::readyRead, sock, [sock, buf, &mode, &sawBasicAuth] {
+                    buf->append(sock->readAll());
+                    const int hdrEnd = buf->indexOf("\r\n\r\n");
+                    if (hdrEnd < 0)
+                        return;
+                    const QByteArray hdrs = buf->left(hdrEnd);
+                    if (hdrs.contains("Authorization: Basic " + QByteArrayLiteral("alice:secret").toBase64()))
+                        sawBasicAuth = true;
+                    QByteArray statusLine = "HTTP/1.1 200 OK\r\n";
+                    QByteArray body = "{\"protocol\":\"quesail-1\",\"version\":\"8.0.36\"}";
+                    if (mode == 1) {
+                        statusLine = "HTTP/1.1 401 Unauthorized\r\n";
+                        body = "{\"error\":\"Tunnel authentication failed\"}";
+                    } else if (mode == 2) {
+                        statusLine = "HTTP/1.1 503 Service Unavailable\r\n";
+                        body = "{\"error\":\"Tunnel authentication is not configured\"}";
+                    } else if (mode == 3) {
+                        body = "{\"error\":\"Database host is not allowed by this bridge\"}";
+                    }
+                    const QByteArray resp = statusLine +
+                        "Content-Type: application/json\r\nContent-Length: " +
+                        QByteArray::number(int(body.size())) +
+                        "\r\nConnection: close\r\n\r\n" + body;
+                    sock->write(resp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        p.http.url = QStringLiteral("http://127.0.0.1:%1/quesail-tunnel.php").arg(server.serverPort());
+        p.http.authentication = true;
+        p.http.user = QStringLiteral("alice");
+        p.http.password = QStringLiteral("secret");
+
+        auto runOnWorker = [&](int nextMode) {
+            mode = nextMode;
+            TransportTestResult res;
+            QEventLoop loop;
+            QThread *t = QThread::create([&] { res = testHttpTunnelTransport(p, cancel); });
+            connect(t, &QThread::finished, &loop, &QEventLoop::quit);
+            t->start();
+            loop.exec();
+            t->wait();
+            delete t;
+            return res;
+        };
+
+        const auto okRes = runOnWorker(0);
+        QVERIFY2(okRes.ok, qPrintable(okRes.error));
+        QVERIFY(sawBasicAuth);
+        QVERIFY(okRes.summary.contains(QStringLiteral("8.0.36")));
+
+        const auto authErr = runOnWorker(1);
+        QVERIFY(!authErr.ok);
+        QVERIFY(authErr.error.contains(QStringLiteral("401")));
+
+        const auto cfgErr = runOnWorker(2);
+        QVERIFY(!cfgErr.ok);
+        QVERIFY(cfgErr.error.contains(QStringLiteral("503")));
+
+        const auto jsonErr = runOnWorker(3);
+        QVERIFY(!jsonErr.ok);
+        QVERIFY(jsonErr.error.contains(QStringLiteral("not allowed")));
+    }
+
+    void httpProxyTestConnectAuthAndErrors() {
+        auto cancel = cancellation();
+        ConnectionProfile p;
+        p.http.url = QStringLiteral("https://db-bridge.example.com/quesail-tunnel.php");
+        p.http.proxyHost.clear();
+        p.http.proxyPort = 8080;
+        QVERIFY(!testHttpTunnelProxyTransport(p, cancel).ok);
+
+        int mode = 0; // 0=200, 1=407, 2=403
+        bool sawProxyAuth = false;
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+        connect(&server, &QTcpServer::newConnection, &server, [&] {
+            while (QTcpSocket *sock = server.nextPendingConnection()) {
+                auto buf = std::make_shared<QByteArray>();
+                connect(sock, &QTcpSocket::readyRead, sock, [sock, buf, &mode, &sawProxyAuth] {
+                    buf->append(sock->readAll());
+                    if (!buf->contains("\r\n\r\n"))
+                        return;
+                    if (buf->contains("Proxy-Authorization: Basic " + QByteArrayLiteral("puser:ppass").toBase64()))
+                        sawProxyAuth = true;
+                    const QByteArray resp = (mode == 0)
+                        ? QByteArrayLiteral("HTTP/1.1 200 Connection Established\r\n\r\n")
+                        : (mode == 1)
+                              ? QByteArrayLiteral("HTTP/1.1 407 Proxy Authentication Required\r\n\r\n")
+                              : QByteArrayLiteral("HTTP/1.1 403 Forbidden\r\n\r\n");
+                    sock->write(resp);
+                    sock->flush();
+                    sock->disconnectFromHost();
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        p.http.proxyEnabled = true;
+        p.http.proxyHost = QStringLiteral("127.0.0.1");
+        p.http.proxyPort = server.serverPort();
+        p.http.proxyUser = QStringLiteral("puser");
+        p.http.proxyPassword = QStringLiteral("ppass");
+
+        auto runOnWorker = [&](int nextMode) {
+            mode = nextMode;
+            TransportTestResult res;
+            QEventLoop loop;
+            QThread *t = QThread::create([&] { res = testHttpTunnelProxyTransport(p, cancel); });
+            connect(t, &QThread::finished, &loop, &QEventLoop::quit);
+            t->start();
+            loop.exec();
+            t->wait();
+            delete t;
+            return res;
+        };
+
+        const auto okRes = runOnWorker(0);
+        QVERIFY2(okRes.ok, qPrintable(okRes.error));
+        QVERIFY(sawProxyAuth);
+        QVERIFY(okRes.summary.contains(QStringLiteral("db-bridge.example.com:443")));
+
+        const auto err407 = runOnWorker(1);
+        QVERIFY(!err407.ok);
+        QVERIFY(err407.error.contains(QStringLiteral("407")));
+
+        const auto err403 = runOnWorker(2);
+        QVERIFY(!err403.ok);
+        QVERIFY(err403.error.contains(QStringLiteral("403")));
+    }
+
+    void networkProxyTestHttpAndSocks5() {
+        auto cancel = cancellation();
+        ConnectionProfile p;
+        p.host = QStringLiteral("db.internal");
+        p.port = 5432;
+        p.proxy.type = ConnectionProxyType::None;
+        QVERIFY(!testNetworkProxyTransport(p, cancel).ok);
+
+        // Mock SOCKS5 server (RFC 1928 + RFC 1929)
+        bool requireAuth = false;
+        bool failAuth = false;
+        QTcpServer socksServer;
+        QVERIFY(socksServer.listen(QHostAddress::LocalHost, 0));
+        connect(&socksServer, &QTcpServer::newConnection, &socksServer, [&] {
+            while (QTcpSocket *sock = socksServer.nextPendingConnection()) {
+                auto stage = std::make_shared<int>(0);
+                auto buf = std::make_shared<QByteArray>();
+                connect(sock, &QTcpSocket::readyRead, sock, [sock, stage, buf, &requireAuth, &failAuth] {
+                    buf->append(sock->readAll());
+                    if (*stage == 0) {
+                        if (int(buf->size()) < 2)
+                            return;
+                        const int nmethods = static_cast<unsigned char>(buf->at(1));
+                        if (int(buf->size()) < 2 + nmethods)
+                            return;
+                        const QByteArray methods = buf->mid(2, nmethods);
+                        buf->clear();
+                        if (requireAuth) {
+                            if (!methods.contains(char(0x02))) {
+                                sock->write(QByteArrayLiteral("\x05\xFF"));
+                                sock->flush();
+                                sock->disconnectFromHost();
+                                return;
+                            }
+                            sock->write(QByteArrayLiteral("\x05\x02"));
+                            sock->flush();
+                            *stage = 1;
+                        } else {
+                            sock->write(QByteArrayLiteral("\x05\x00"));
+                            sock->flush();
+                            *stage = 2;
+                        }
+                        return;
+                    }
+                    if (*stage == 1) {
+                        if (int(buf->size()) < 2)
+                            return;
+                        const int ulen = static_cast<unsigned char>(buf->at(1));
+                        if (int(buf->size()) < 3 + ulen)
+                            return;
+                        const int plen = static_cast<unsigned char>(buf->at(2 + ulen));
+                        if (int(buf->size()) < 3 + ulen + plen)
+                            return;
+                        buf->clear();
+                        const QByteArray rep = failAuth ? QByteArray::fromHex("0101") : QByteArray::fromHex("0100");
+                        sock->write(rep);
+                        sock->flush();
+                        if (failAuth) {
+                            sock->disconnectFromHost();
+                            return;
+                        }
+                        *stage = 2;
+                        return;
+                    }
+                    if (*stage == 2) {
+                        if (int(buf->size()) < 4)
+                            return;
+                        const int atyp = static_cast<unsigned char>(buf->at(3));
+                        int need = 4;
+                        if (atyp == 0x03 && int(buf->size()) >= 5)
+                            need = 5 + static_cast<unsigned char>(buf->at(4)) + 2;
+                        if (int(buf->size()) < need)
+                            return;
+                        const QByteArray okReply = QByteArray::fromHex("050000017f0000010000");
+                        sock->write(okReply);
+                        sock->flush();
+                        sock->disconnectFromHost();
+                    }
+                });
+                connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+            }
+        });
+
+        p.proxy.type = ConnectionProxyType::Socks5;
+        p.proxy.host = QStringLiteral("127.0.0.1");
+        p.proxy.port = socksServer.serverPort();
+
+        auto runOnWorker = [&]() {
+            TransportTestResult res;
+            QEventLoop loop;
+            QThread *t = QThread::create([&] { res = testNetworkProxyTransport(p, cancel); });
+            connect(t, &QThread::finished, &loop, &QEventLoop::quit);
+            t->start();
+            loop.exec();
+            t->wait();
+            delete t;
+            return res;
+        };
+
+        // No-auth success
+        requireAuth = false;
+        failAuth = false;
+        const auto noAuthOk = runOnWorker();
+        QVERIFY2(noAuthOk.ok, qPrintable(noAuthOk.error));
+        QVERIFY(noAuthOk.summary.contains(QStringLiteral("db.internal:5432")));
+
+        // Auth success
+        requireAuth = true;
+        failAuth = false;
+        p.proxy.user = QStringLiteral("suser");
+        p.proxy.password = QStringLiteral("spass");
+        const auto authOk = runOnWorker();
+        QVERIFY2(authOk.ok, qPrintable(authOk.error));
+
+        // Auth failure
+        failAuth = true;
+        const auto authFail = runOnWorker();
+        QVERIFY(!authFail.ok);
+    }
+
+    void optionsEditorHttpAndProxyTestButtons() {
+        QWidget host;
+        ConnectionOptionsEditor editor(&host);
+        editor.updateKind(DatabaseKind::MySQL);
+
+        auto *httpBtn = editor.httpPage->findChild<QPushButton *>(QStringLiteral("testHttpTunnelConnection"));
+        auto *httpProxyBtn = editor.httpPage->findChild<QPushButton *>(QStringLiteral("testHttpProxyConnection"));
+        auto *netProxyBtn = editor.proxyPage->findChild<QPushButton *>(QStringLiteral("testNetProxyConnection"));
+        auto *useHttp = editor.httpPage->findChild<QCheckBox *>(QStringLiteral("connection_useHttp"));
+        auto *useProxy = editor.httpPage->findChild<QCheckBox *>(QStringLiteral("connection_useProxy"));
+        auto *netProxyType = editor.proxyPage->findChild<QComboBox *>(QStringLiteral("connection_netProxyType"));
+        QVERIFY(httpBtn && httpProxyBtn && netProxyBtn && useHttp && useProxy && netProxyType);
+
+        QVERIFY(!httpBtn->isEnabled());
+        QVERIFY(!httpProxyBtn->isEnabled());
+        QVERIFY(!netProxyBtn->isEnabled());
+
+        int httpFired = 0, httpProxyFired = 0, netProxyFired = 0;
+        editor.testTransportRequested = [&](TransportTestKind kind) {
+            if (kind == TransportTestKind::HttpTunnel) ++httpFired;
+            else if (kind == TransportTestKind::HttpTunnelProxy) ++httpProxyFired;
+            else if (kind == TransportTestKind::NetworkProxy) ++netProxyFired;
+        };
+
+        useHttp->setChecked(true);
+        QVERIFY(httpBtn->isEnabled());
+        QVERIFY(!httpProxyBtn->isEnabled());
+        httpBtn->click();
+        QCOMPARE(httpFired, 1);
+
+        useProxy->setChecked(true);
+        QVERIFY(httpProxyBtn->isEnabled());
+        httpProxyBtn->click();
+        QCOMPARE(httpProxyFired, 1);
+
+        editor.setTransportTesting(true);
+        QVERIFY(!httpBtn->isEnabled());
+        QVERIFY(!httpProxyBtn->isEnabled());
+        editor.setTransportTesting(false);
+
+        useHttp->setChecked(false);
+        netProxyType->setCurrentIndex(2); // SOCKS5
+        QVERIFY(!netProxyBtn->isEnabled()); // MySQL native does not support app-level proxy
+
+        editor.updateKind(DatabaseKind::Etcd);
+        netProxyType->setCurrentIndex(2); // SOCKS5
+        QVERIFY(netProxyBtn->isEnabled());
+        netProxyBtn->click();
+        QCOMPARE(netProxyFired, 1);
+
+        const auto &c = activeThemeSpec().colors;
+        editor.setTransportTestResult(TransportTestKind::HttpTunnel, QStringLiteral("OK"), c.success);
+        editor.setTransportTestResult(TransportTestKind::HttpTunnelProxy, QStringLiteral("OK"), c.success);
+        editor.setTransportTestResult(TransportTestKind::NetworkProxy, QStringLiteral("OK"), c.success);
+        QCOMPARE(editor.httpPage->findChild<QLabel *>(QStringLiteral("httpTunnelTestResult"))->property("resultTone").toString(),
+                 QStringLiteral("success"));
+        QCOMPARE(editor.httpPage->findChild<QLabel *>(QStringLiteral("httpProxyTestResult"))->property("resultTone").toString(),
+                 QStringLiteral("success"));
+        QCOMPARE(editor.proxyPage->findChild<QLabel *>(QStringLiteral("netProxyTestResult"))->property("resultTone").toString(),
+                 QStringLiteral("success"));
+    }
 };
 
 QTEST_MAIN(TransportTest)

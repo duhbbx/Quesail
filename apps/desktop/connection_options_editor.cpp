@@ -73,6 +73,9 @@ void ConnectionOptionsEditor::notify(){
     if (!transportTesting_) {
         applyInlineTestLabel(sshTestResult_, {}, {}, {});
         applyInlineTestLabel(sslTestResult_, {}, {}, {});
+        applyInlineTestLabel(httpTunnelTestResult_, {}, {}, {});
+        applyInlineTestLabel(httpProxyTestResult_, {}, {}, {});
+        applyInlineTestLabel(netProxyTestResult_, {}, {}, {});
     }
     if(changed)changed();
 }
@@ -80,11 +83,42 @@ void ConnectionOptionsEditor::setTransportTesting(bool testing) {
     transportTesting_ = testing;
     updateEnabled();
 }
+void ConnectionOptionsEditor::setTransportTestResult(quesail::TransportTestKind kind,
+                                                     const QString& text,
+                                                     const QString& colorHex,
+                                                     const QString& detail) {
+    switch (kind) {
+    case quesail::TransportTestKind::Ssh:
+        setSshTestResult(text, colorHex, detail);
+        break;
+    case quesail::TransportTestKind::Ssl:
+        setSslTestResult(text, colorHex, detail);
+        break;
+    case quesail::TransportTestKind::HttpTunnel:
+        setHttpTunnelTestResult(text, colorHex, detail);
+        break;
+    case quesail::TransportTestKind::HttpTunnelProxy:
+        setHttpProxyTestResult(text, colorHex, detail);
+        break;
+    case quesail::TransportTestKind::NetworkProxy:
+        setNetProxyTestResult(text, colorHex, detail);
+        break;
+    }
+}
 void ConnectionOptionsEditor::setSshTestResult(const QString& text, const QString& colorHex, const QString& detail) {
     applyInlineTestLabel(sshTestResult_, text, colorHex, detail);
 }
 void ConnectionOptionsEditor::setSslTestResult(const QString& text, const QString& colorHex, const QString& detail) {
     applyInlineTestLabel(sslTestResult_, text, colorHex, detail);
+}
+void ConnectionOptionsEditor::setHttpTunnelTestResult(const QString& text, const QString& colorHex, const QString& detail) {
+    applyInlineTestLabel(httpTunnelTestResult_, text, colorHex, detail);
+}
+void ConnectionOptionsEditor::setHttpProxyTestResult(const QString& text, const QString& colorHex, const QString& detail) {
+    applyInlineTestLabel(httpProxyTestResult_, text, colorHex, detail);
+}
+void ConnectionOptionsEditor::setNetProxyTestResult(const QString& text, const QString& colorHex, const QString& detail) {
+    applyInlineTestLabel(netProxyTestResult_, text, colorHex, detail);
 }
 void ConnectionOptionsEditor::setJdbcDriverJar(const QString& path) { text_["jdbcDriverJar"]->setText(path); }
 void ConnectionOptionsEditor::watch(QWidget* widget){if(auto* e=qobject_cast<QLineEdit*>(widget))connect(e,&QLineEdit::textChanged,this,[this]{notify();});else if(auto* c=qobject_cast<QComboBox*>(widget))connect(c,QOverload<int>::of(&QComboBox::currentIndexChanged),this,[this]{updateEnabled();notify();});else if(auto* s=qobject_cast<QSpinBox*>(widget))connect(s,QOverload<int>::of(&QSpinBox::valueChanged),this,[this]{notify();});else if(auto* b=qobject_cast<QCheckBox*>(widget))connect(b,&QCheckBox::toggled,this,[this]{updateEnabled();notify();});}
@@ -356,6 +390,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     ssl->addRow(QString{}, sslTestRow);
     connect(testSslBtn_, &QPushButton::clicked, this, [this] {
         if (testSslRequested) testSslRequested();
+        if (testTransportRequested) testTransportRequested(quesail::TransportTestKind::Ssl);
     });
 
     QVBoxLayout* sshColumn;
@@ -447,6 +482,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     auth->addRow(QString{}, sshTestRow);
     connect(testSshBtn_, &QPushButton::clicked, this, [this] {
         if (testSshRequested) testSshRequested();
+        if (testTransportRequested) testTransportRequested(quesail::TransportTestKind::Ssh);
     });
 
     QVBoxLayout* httpColumn;
@@ -467,6 +503,39 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     script->setObjectName("exportHttpTunnelScript");
     buttonIcon(script, "file-code");
     http->addRow(QString{}, script);
+    auto makeInlineTestRow = [](QWidget* hostPage, QFormLayout* form,
+                                const QString& btnText, const QString& btnName,
+                                const char* iconName, const QString& labelName,
+                                PushButton** btnOut, QLabel** labelOut,
+                                std::function<void()> onClick) {
+        auto* row = new QWidget(hostPage);
+        auto* lay = new QHBoxLayout(row);
+        lay->setContentsMargins(0, 4, 0, 0);
+        lay->setSpacing(10);
+        auto* btn = new PushButton(quesail::trText(btnText), row);
+        btn->setObjectName(btnName);
+        buttonIcon(btn, iconName);
+        auto* lbl = new QLabel(row);
+        lbl->setObjectName(labelName);
+        lbl->setProperty("i18nSkip", true);
+        lbl->setTextFormat(Qt::PlainText);
+        lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        lbl->setWordWrap(true);
+        lbl->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+        lay->addWidget(btn, 0, Qt::AlignVCenter);
+        lay->addWidget(lbl, 1);
+        form->addRow(QString{}, row);
+        *btnOut = btn;
+        *labelOut = lbl;
+        QObject::connect(btn, &QPushButton::clicked, btn, std::move(onClick));
+    };
+    makeInlineTestRow(httpPage, http, QStringLiteral("测试 HTTP 隧道"),
+                      QStringLiteral("testHttpTunnelConnection"), "globe",
+                      QStringLiteral("httpTunnelTestResult"),
+                      &testHttpTunnelBtn_, &httpTunnelTestResult_, [this] {
+                          if (testHttpTunnelRequested) testHttpTunnelRequested();
+                          if (testTransportRequested) testTransportRequested(quesail::TransportTestKind::HttpTunnel);
+                      });
     auto* bridgeHelp = new QLabel("将脚本上传到启用 PDO 的 PHP 8+ 服务器，并配置 QUESAIL_TUNNEL_USER、QUESAIL_TUNNEL_PASSWORD、QUESAIL_DB_HOSTS。交互式事务和表设计请使用直连或 SSH。");
     bridgeHelp->setWordWrap(true);
     bridgeHelp->setObjectName("connectionHint");
@@ -489,6 +558,13 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     number(proxy, "proxyPort", "代理端口", 1, 65535);
     input(proxy, "proxyUser", "代理用户名");
     input(proxy, "proxyPassword", "代理密码", true);
+    makeInlineTestRow(httpPage, proxy, QStringLiteral("测试 HTTP 代理"),
+                      QStringLiteral("testHttpProxyConnection"), "network",
+                      QStringLiteral("httpProxyTestResult"),
+                      &testHttpProxyBtn_, &httpProxyTestResult_, [this] {
+                          if (testHttpProxyRequested) testHttpProxyRequested();
+                          if (testTransportRequested) testTransportRequested(quesail::TransportTestKind::HttpTunnelProxy);
+                      });
 
     QVBoxLayout* proxyColumn;
     proxyPage = page(proxyColumn, parent);
@@ -499,6 +575,13 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(netProxy, "netProxyUser", "用户名")->setPlaceholderText("可选");
     input(netProxy, "netProxyPassword", "密码", true)->setPlaceholderText("可选");
     check(netProxy, "saveNetProxyPassword", "记住代理密码（本机加密）");
+    makeInlineTestRow(proxyPage, netProxy, QStringLiteral("测试代理连接"),
+                      QStringLiteral("testNetProxyConnection"), "network",
+                      QStringLiteral("netProxyTestResult"),
+                      &testNetProxyBtn_, &netProxyTestResult_, [this] {
+                          if (testNetProxyRequested) testNetProxyRequested();
+                          if (testTransportRequested) testTransportRequested(quesail::TransportTestKind::NetworkProxy);
+                      });
     auto* netProxyHelp = new QLabel("用于 HTTP 服务和 JDBC 驱动连接代理。开启 SSH 隧道或 HTTP 隧道时将禁用此代理。");
     netProxyHelp->setWordWrap(true);
     netProxyHelp->setObjectName("connectionHint");
@@ -920,6 +1003,9 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
     check_["saveNetProxyPassword"]->setEnabled(netProxyOn && quesail::localSecretStoreAvailable());
     if (testSslBtn_) testSslBtn_->setEnabled(!transportTesting_ && tls->isChecked() && !http);
     if (testSshBtn_) testSshBtn_->setEnabled(!transportTesting_ && ssh && quesail::sshAvailable());
+    if (testHttpTunnelBtn_) testHttpTunnelBtn_->setEnabled(!transportTesting_ && http);
+    if (testHttpProxyBtn_) testHttpProxyBtn_->setEnabled(!transportTesting_ && proxy);
+    if (testNetProxyBtn_) testNetProxyBtn_->setEnabled(!transportTesting_ && netProxyOn);
 }
 
 bool ConnectionOptionsEditor::sqliteEncrypted() const {
