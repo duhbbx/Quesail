@@ -74,6 +74,40 @@ std::optional<ExprId> Parser::readDb2Register() {
       if (completionNameAhead()) nameCompletionProbe_->keywords = {"TIMEOUT"};
       expect("TIMEOUT");
       reg = db2SpecialRegister("CURRENT LOCK TIMEOUT");
+    } else if (eat("QUERY")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"OPTIMIZATION"};
+      expect("OPTIMIZATION");
+      reg = db2SpecialRegister("CURRENT QUERY OPTIMIZATION");
+    } else if (eat("REFRESH")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"AGE"};
+      expect("AGE");
+      reg = db2SpecialRegister("CURRENT REFRESH AGE");
+    } else if (eat("TEMPORAL")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"SYSTEM_TIME", "BUSINESS_TIME"};
+      if (eat("SYSTEM_TIME")) reg = db2SpecialRegister("CURRENT TEMPORAL SYSTEM_TIME");
+      else if (eat("BUSINESS_TIME")) reg = db2SpecialRegister("CURRENT TEMPORAL BUSINESS_TIME");
+      else fail("unknown Db2 CURRENT TEMPORAL special register", DiagnosticCode::UnsupportedSyntax);
+    } else if (eat("DEFAULT")) {
+      expect("TRANSFORM");
+      expect("GROUP");
+      reg = db2SpecialRegister("CURRENT DEFAULT TRANSFORM GROUP");
+    } else if (eat("EXPLAIN")) {
+      if (completionNameAhead()) nameCompletionProbe_->keywords = {"MODE", "SNAPSHOT"};
+      if (eat("MODE")) reg = db2SpecialRegister("CURRENT EXPLAIN MODE");
+      else if (eat("SNAPSHOT")) reg = db2SpecialRegister("CURRENT EXPLAIN SNAPSHOT");
+      else fail("unknown Db2 CURRENT EXPLAIN special register", DiagnosticCode::UnsupportedSyntax);
+    } else if (eat("LOCALE")) {
+      expect("LC_CTYPE");
+      reg = db2SpecialRegister("CURRENT LOCALE LC_CTYPE");
+    } else if (eat("MAINTAINED")) {
+      expect("TABLE");
+      expect("TYPES");
+      expect("FOR");
+      expect("OPTIMIZATION");
+      reg = db2SpecialRegister("CURRENT MAINTAINED TABLE TYPES FOR OPTIMIZATION");
+    } else if (eat("OPTIMIZATION")) {
+      expect("PROFILE");
+      reg = db2SpecialRegister("CURRENT OPTIMIZATION PROFILE");
     } else {
       if (current().kind == TokenKind::Word)
         reg = db2SpecialRegister("CURRENT " + asciiUpper(current().value));
@@ -87,7 +121,7 @@ std::optional<ExprId> Parser::readDb2Register() {
   }
   std::vector<ExprId> operands;
   if (at("(")) {
-    if (reg->type != TypeFamily::Timestamp)
+    if (reg->name != "CURRENT TIMESTAMP")
       fail("this Db2 special register does not take an argument");
     take();
     const auto &token = current();
