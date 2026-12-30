@@ -4,6 +4,7 @@
 #include "quesail/sql/optimizer/lint_custom_rules.hpp"
 #include <algorithm>
 #include <cctype>
+#include "regex_cache.hpp"
 #include <regex>
 #include <sstream>
 #include <string>
@@ -205,11 +206,13 @@ std::string checkNamingViolations(const CustomLintRule &rule, std::string_view r
     return "Identifier '" + name + "' does not match case style '" + rule.caseStyle + "'";
   }
   if (!rule.regex.empty()) {
-    try {
-      if (!std::regex_match(name, std::regex(rule.regex))) {
-        return "Identifier '" + name + "' does not match required pattern '" + rule.regex + "'";
+    if (const auto rx = getCachedRegex(rule.regex)) {
+      try {
+        if (!std::regex_match(name, *rx)) {
+          return "Identifier '" + name + "' does not match required pattern '" + rule.regex + "'";
+        }
+      } catch (const std::regex_error &) {
       }
-    } catch (const std::regex_error &) {
     }
   }
   return {};
@@ -441,7 +444,7 @@ void walkCst(const cst::RedNode &node,
              const std::string &source,
              const CustomLintRule &rule,
              const std::unordered_set<std::string> &wantKinds,
-             const std::optional<std::regex> &rx,
+             const std::shared_ptr<const std::regex> &rx,
              std::vector<Diagnostic> &out) {
   if (node.isToken()) return;
   if (rule.maxDepth > 0 && depth > rule.maxDepth) return;
@@ -532,9 +535,10 @@ std::vector<Diagnostic> evaluateCustomLintRules(Dialect dialect,
       if (!redRoot || rule.nodeKinds.empty()) break;
       std::unordered_set<std::string> wantKinds;
       for (const auto &k : rule.nodeKinds) wantKinds.insert(lowerAscii(k));
-      std::optional<std::regex> rx;
+      std::shared_ptr<const std::regex> rx;
       if (!rule.textRegex.empty()) {
-        try { rx.emplace(rule.textRegex); } catch (const std::regex_error &) { break; }
+        rx = getCachedRegex(rule.textRegex);
+        if (!rx) break;
       }
       walkCst(*redRoot, 0, source, rule, wantKinds, rx, out);
       break;

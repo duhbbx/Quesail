@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/lexer_bridge.hpp"
 #include <algorithm>
 #include <cctype>
+#include "regex_cache.hpp"
 #include <regex>
 #include <sstream>
 #include <string>
@@ -214,9 +215,10 @@ bool satisfiesRegexConstraints(const SqlPatternRule &rule,
   for (const auto &kv : rule.metavarRegexConstraints) {
     auto it = captures.find(kv.first);
     if (it == captures.end()) return false;
+    const auto re = getCachedRegex(kv.second, std::regex_constants::ECMAScript);
+    if (!re) return false;
     try {
-      const std::regex re(kv.second, std::regex_constants::ECMAScript);
-      if (!std::regex_search(it->second, re)) return false;
+      if (!std::regex_search(it->second, *re)) return false;
     } catch (...) {
       return false;
     }

@@ -1,5 +1,7 @@
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/lint_custom_rules.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
+#include "regex_cache.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -274,12 +276,12 @@ private:
       if (isFloat) {
         out.val = numStr;
       } else {
-        try {
-          out.val = static_cast<std::int64_t>(std::stoll(numStr));
-        } catch (...) {
+        const auto parsed = compiler::parseStrictInt64(numStr);
+        if (!parsed) {
           err = "JSON integer out of range";
           return false;
         }
+        out.val = *parsed;
       }
       return true;
     }
@@ -474,10 +476,9 @@ bool parseFlowScalar(std::string_view raw, Node &out, std::string &err) {
     }
   }
   if (allDigits) {
-    try {
-      out.val = static_cast<std::int64_t>(std::stoll(t));
+    if (const auto parsed = compiler::parseStrictInt64(t)) {
+      out.val = *parsed;
       return true;
-    } catch (...) {
     }
   }
   out.val = t;
@@ -764,10 +765,9 @@ bool parseCustomRule(const Node &node, CustomLintRule &rule, std::string &err) {
   // Validate regexes eagerly so config errors are caught up front.
   for (const std::string *rx : {&rule.textRegex, &rule.regex}) {
     if (!rx->empty()) {
-      try {
-        (void)std::regex(*rx);
-      } catch (const std::regex_error &e) {
-        err = "custom rule '" + rule.id + "': invalid regex '" + *rx + "': " + e.what();
+      std::string rxErr;
+      if (!getCachedRegex(*rx, std::regex::ECMAScript, &rxErr)) {
+        err = "custom rule '" + rule.id + "': invalid regex '" + *rx + "': " + rxErr;
         return false;
       }
     }

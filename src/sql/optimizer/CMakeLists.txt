@@ -358,6 +358,13 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  add_test(NAME quesail-sql-smart-advisor COMMAND quesail-sql-smart-advisor-tests)
  set_tests_properties(quesail-sql-smart-advisor PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 
+ add_executable(quesail-sql-utilities-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_utilities_test.cpp")
+ target_include_directories(quesail-sql-utilities-tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+ target_link_libraries(quesail-sql-utilities-tests PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-utilities-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-utilities COMMAND quesail-sql-utilities-tests)
+ set_tests_properties(quesail-sql-utilities PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
  add_executable(quesail-sql-egglog-colored-dag-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/egglog_colored_dag_test.cpp")
  target_link_libraries(quesail-sql-egglog-colored-dag-tests PRIVATE quesail_sql_lint Threads::Threads)
  set_target_properties(quesail-sql-egglog-colored-dag-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

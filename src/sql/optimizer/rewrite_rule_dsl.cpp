@@ -3,6 +3,8 @@
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
+#include "regex_cache.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -242,16 +244,21 @@ private:
       }
       while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
     }
-    const std::string token(s_.substr(start, pos_ - start));
-    try {
-      if (isFloat) {
-        out.val = std::stod(token);
-      } else {
-        out.val = static_cast<std::int64_t>(std::stoll(token));
+    const std::string_view token = s_.substr(start, pos_ - start);
+    if (isFloat) {
+      const auto parsed = compiler::parseStrictDouble(token);
+      if (!parsed) {
+        err = "JSON number out of range";
+        return false;
       }
-    } catch (...) {
-      err = "JSON number out of range";
-      return false;
+      out.val = *parsed;
+    } else {
+      const auto parsed = compiler::parseStrictInt64(token);
+      if (!parsed) {
+        err = "JSON number out of range";
+        return false;
+      }
+      out.val = *parsed;
     }
     return true;
   }
@@ -889,13 +896,12 @@ bool collectRegexMatches(std::string_view sql,
                          std::size_t ruleOrder,
                          std::vector<CandidateEdit> &out,
                          std::vector<Diagnostic> &diags) {
-  std::regex rx;
-  try {
-    rx = std::regex(rule.pattern, std::regex::ECMAScript);
-  } catch (const std::regex_error &e) {
+  std::string rxErr;
+  const auto rx = getCachedRegex(rule.pattern, std::regex::ECMAScript, &rxErr);
+  if (!rx) {
     diags.push_back(Diagnostic{DiagnosticCode::InvalidQueryShape,
                                {0, 0},
-                               "Rewrite rule '" + rule.id + "' invalid regex: " + e.what(),
+                               "Rewrite rule '" + rule.id + "' invalid regex: " + rxErr,
                                {},
                                {},
                                DiagnosticSeverity::Error,
@@ -905,7 +911,7 @@ bool collectRegexMatches(std::string_view sql,
 
   const std::string sqlStr(sql);
   try {
-    std::sregex_iterator it(sqlStr.begin(), sqlStr.end(), rx);
+    std::sregex_iterator it(sqlStr.begin(), sqlStr.end(), *rx);
     const std::sregex_iterator end;
     for (; it != end; ++it) {
       const auto &m = *it;
@@ -1053,10 +1059,9 @@ bool parseRewriteRulePackJson(std::string_view json,
       if (rule.pattern.size() > kRewriteRuleMaxRegexLength) {
         return fail("rewrite rule '" + rule.id + "': regex pattern exceeds maximum length");
       }
-      try {
-        (void)std::regex(rule.pattern, std::regex::ECMAScript);
-      } catch (const std::regex_error &e) {
-        return fail("rewrite rule '" + rule.id + "': invalid regex: " + e.what());
+      std::string rxErr;
+      if (!getCachedRegex(rule.pattern, std::regex::ECMAScript, &rxErr)) {
+        return fail("rewrite rule '" + rule.id + "': invalid regex: " + rxErr);
       }
     }
 
