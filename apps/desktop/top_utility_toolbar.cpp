@@ -220,11 +220,11 @@ public:
         setObjectName(objectName);
         setAutoRaise(true);
         setCursor(Qt::PointingHandCursor);
-        setIconSize(QSize(16, 16));
+        setIconSize(QSize(18, 18));
         setToolButtonStyle(Qt::ToolButtonIconOnly);
         setProperty("utilityActive", false);
         setProperty("utilityPill", false);
-        setFixedHeight(26);
+        setFixedHeight(28);
     }
 
     void setGlyph(UtilityGlyph glyph) {
@@ -258,7 +258,7 @@ public:
         const QColor fg = overrideColor.isValid()
             ? overrideColor
             : (active_ ? QColor(c.textPrimary) : QColor(c.textPrimary));
-        setIcon(QIcon(renderUtilityGlyph(glyph_, fg, 16)));
+        setIcon(QIcon(renderUtilityGlyph(glyph_, fg, 18)));
     }
 
 protected:
@@ -271,7 +271,7 @@ protected:
             const QColor dot = dotColor_.isValid() ? dotColor_ : QColor(c.accent);
             p.setPen(Qt::NoPen);
             p.setBrush(dot);
-            p.drawEllipse(QPointF(width() * 0.5, height() - 2.0), 1.5, 1.5);
+            p.drawEllipse(QPointF(width() * 0.5, height() - 2.0), 1.6, 1.6);
         }
     }
 
@@ -301,8 +301,8 @@ TopUtilityToolbar::TopUtilityToolbar(QWidget *parent)
     updateBtn_ = addBtn(UtilityGlyph::Update, QStringLiteral("utilityUpdateButton"));
     updateBtn_->setProperty("utilityPill", true);
     updateBtn_->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    updateBtn_->setFixedHeight(26);
-    updateBtn_->setIconSize(QSize(15, 15));
+    updateBtn_->setFixedHeight(28);
+    updateBtn_->setIconSize(QSize(16, 16));
 
     tasksBtn_ = addBtn(UtilityGlyph::Tasks, QStringLiteral("utilityTasksButton"));
     queryLibraryBtn_ = addBtn(UtilityGlyph::QueryLibrary, QStringLiteral("utilityQueryLibraryButton"));

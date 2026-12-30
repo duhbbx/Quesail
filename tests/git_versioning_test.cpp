@@ -15,6 +15,7 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QToolButton>
+#include <QTreeWidget>
 #include <QtTest>
 
 using namespace quesail;
@@ -285,22 +286,43 @@ private slots:
         QVERIFY(writeUtf8File(repoDir + QStringLiteral("/.gitignore"), QStringLiteral("*.log\n")));
         QVERIFY(runLocalGit(repoDir, QStringList{QStringLiteral("add"), QStringLiteral("sql/users.sql")}));
         QVERIFY(runLocalGit(repoDir, QStringList{QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("init")}));
-        QVERIFY(writeUtf8File(repoDir + QStringLiteral("/sql/orders.sql"), QStringLiteral("SELECT 2;\n")));
+        QVERIFY(writeUtf8File(repoDir + QStringLiteral("/sql/orders.sql"), QStringLiteral("SELECT 2;\nSELECT 3;\nSELECT 4;\n")));
 
         ScriptRepoSidebar sidebar(dataDir);
         sidebar.resize(300, 520);
         sidebar.mountAndActivateRepo(repoDir, QStringLiteral("queries"));
         sidebar.show();
 
-        auto *statusLbl = sidebar.findChild<QLabel *>(QStringLiteral("muted"));
-        QVERIFY(statusLbl != nullptr);
-        QTRY_VERIFY_WITH_TIMEOUT(!statusLbl->text().contains(QStringLiteral("正在扫描仓库")), 5000);
-        QVERIFY(statusLbl->text().contains(QStringLiteral("分支")));
+        auto findStatus = [&] {
+            for (QLabel *l : sidebar.findChildren<QLabel *>(QStringLiteral("muted"))) {
+                if (l->text().contains(QStringLiteral("分支")) || l->text().contains(QStringLiteral("正在扫描")))
+                    return l;
+            }
+            return static_cast<QLabel *>(nullptr);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(findStatus() != nullptr && !findStatus()->text().contains(QStringLiteral("正在扫描")), 5000);
+        QVERIFY(findStatus()->text().contains(QStringLiteral("分支")));
 
         // Verify watcher does not re-trigger an endless rescan loop after completion.
         QTest::qWait(1000);
-        QVERIFY(!statusLbl->text().contains(QStringLiteral("正在扫描仓库")));
-        QVERIFY(statusLbl->text().contains(QStringLiteral("分支")));
+        QVERIFY(findStatus() != nullptr && !findStatus()->text().contains(QStringLiteral("正在扫描")));
+        QVERIFY(findStatus()->text().contains(QStringLiteral("分支")));
+
+        auto *tree = sidebar.findChild<QTreeWidget *>(QStringLiteral("scriptRepoTree"));
+        QVERIFY(tree != nullptr);
+        tree->expandAll();
+        QTreeWidgetItem *ordersItem = nullptr;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *top = tree->topLevelItem(i);
+            for (int j = 0; j < top->childCount(); ++j) {
+                QTreeWidgetItem *ch = top->child(j);
+                if (ch->text(0).contains(QStringLiteral("orders.sql")))
+                    ordersItem = ch;
+            }
+        }
+        QVERIFY(ordersItem != nullptr);
+        QCOMPARE(ordersItem->data(0, Qt::UserRole + 6).toInt(), 3);
+        tree->setCurrentItem(ordersItem);
 
         auto *pullBtn = sidebar.findChild<QToolButton *>(QStringLiteral("scriptRepoPull"));
         auto *pushBtn = sidebar.findChild<QToolButton *>(QStringLiteral("scriptRepoPush"));
@@ -322,6 +344,60 @@ private slots:
             QTest::qWait(60);
             sidebar.grab().save(QDir(captureDir).filePath(QStringLiteral("script_repo_sidebar.png")));
         }
+    }
+
+    void scriptRepoSidebarWorksWithoutGitForLocalFolders() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dataDir = tmp.filePath(QStringLiteral("appdata"));
+        const QString plainDir = tmp.filePath(QStringLiteral("local-sql"));
+        QVERIFY(writeUtf8File(plainDir + QStringLiteral("/sub/report.sql"), QStringLiteral("SELECT 42;\n")));
+
+        ScriptRepoSidebar sidebar(dataDir);
+        sidebar.resize(300, 480);
+        sidebar.mountAndActivateRepo(plainDir, QStringLiteral("local-sql"));
+        sidebar.show();
+
+        auto *statusLbl = sidebar.findChild<QLabel *>(QStringLiteral("muted"));
+        QVERIFY(statusLbl != nullptr);
+        QList<QLabel *> labels = sidebar.findChildren<QLabel *>(QStringLiteral("muted"));
+        auto findStatus = [&] {
+            for (QLabel *l : labels) {
+                if (l->text().contains(QStringLiteral("个脚本")) || l->text().contains(QStringLiteral("正在扫描")))
+                    return l;
+            }
+            return static_cast<QLabel *>(nullptr);
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(findStatus() && findStatus()->text().contains(QStringLiteral("本地目录 · 1 个脚本")), 5000);
+        QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoBranchSelect"))->isHidden());
+        QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoPull"))->isHidden());
+        QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoPush"))->isHidden());
+        QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoOpenPanel"))->isHidden());
+        QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoRefresh"))->isVisible());
+
+        const QString captureDir = qEnvironmentVariable("QUESAIL_SCRIPT_REPO_CAPTURE");
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            QTest::qWait(60);
+            sidebar.grab().save(QDir(captureDir).filePath(QStringLiteral("local_folder_sidebar.png")));
+        }
+
+        // Now simulate missing git executable on a directory that has a .git marker.
+        const QString gitDir = tmp.filePath(QStringLiteral("repo-no-git"));
+        QVERIFY(initTempRepo(gitDir));
+        QVERIFY(writeUtf8File(gitDir + QStringLiteral("/main.sql"), QStringLiteral("SELECT 99;\n")));
+        const QString emptyBin = tmp.filePath(QStringLiteral("empty-bin"));
+        QVERIFY(QDir().mkpath(emptyBin));
+        const QByteArray prevPath = qgetenv("PATH");
+        const auto restorePath = qScopeGuard([&] { qputenv("PATH", prevPath); });
+        qputenv("PATH", emptyBin.toUtf8());
+
+        sidebar.mountAndActivateRepo(gitDir, QStringLiteral("repo-no-git"));
+        QTRY_VERIFY_WITH_TIMEOUT(findStatus() && findStatus()->text().contains(QStringLiteral("未检测到 Git")), 5000);
+        QVERIFY(findStatus()->text().contains(QStringLiteral("1 个脚本")));
+        QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoPull"))->isHidden());
+        QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoPush"))->isHidden());
+        QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoRefresh"))->isVisible());
     }
 };
 

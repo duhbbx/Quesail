@@ -8,6 +8,7 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QStandardPaths>
 #include <QStringList>
 
 #include <algorithm>
@@ -237,6 +238,10 @@ QString formatUntrackedPreview(const QString &repoRoot, const QString &relativeP
 
 } // namespace
 
+bool isGitExecutableAvailable() {
+    return !QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty();
+}
+
 GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancellation &cancel) {
     GitWorkspaceSummary summary;
     if (isCancelled(cancel)) {
@@ -256,6 +261,34 @@ GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancella
         return summary;
     }
     const QString workDir = dirInfo.isDir() ? dirInfo.absoluteFilePath() : dirInfo.absolutePath();
+    const QString cleanWorkDir = QDir::cleanPath(workDir);
+
+    // Fast upward .git marker walk to avoid spawning git for plain local folders.
+    bool foundMarker = false;
+    QDir markerDir(cleanWorkDir);
+    for (int depth = 0; depth < 64; ++depth) {
+        if (markerDir.exists(QStringLiteral(".git"))) {
+            foundMarker = true;
+            break;
+        }
+        if (!markerDir.cdUp())
+            break;
+    }
+    if (!foundMarker) {
+        summary.isGitRepo = false;
+        summary.gitAvailable = isGitExecutableAvailable();
+        summary.repoRoot = cleanWorkDir;
+        summary.error = QStringLiteral("当前目录不是 Git 仓库");
+        return summary;
+    }
+
+    if (!isGitExecutableAvailable()) {
+        summary.isGitRepo = false;
+        summary.gitAvailable = false;
+        summary.repoRoot = cleanWorkDir;
+        summary.error = QStringLiteral("未检测到 Git");
+        return summary;
+    }
 
     const auto topRes =
         runGitCommand(workDir, {QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel")}, cancel, 65536);
@@ -265,6 +298,8 @@ GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancella
     }
     if (topRes.failedToStart || !topRes.normalExit || topRes.exitCode != 0) {
         summary.isGitRepo = false;
+        summary.gitAvailable = !topRes.failedToStart;
+        summary.repoRoot = cleanWorkDir;
         const QString errText = QString::fromUtf8(topRes.stderrData).trimmed();
         if (!topRes.error.isEmpty())
             summary.error = topRes.error;

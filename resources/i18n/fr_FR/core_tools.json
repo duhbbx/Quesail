@@ -1400,6 +1400,7 @@
     "未提供有效的 SSH 跳板主机。": "Aucun hôte de rebond SSH valide fourni.",
     "未提供连接解析器": "Aucun résolveur de connexion fourni",
     "未收到有效的 FTP 欢迎响应": "Bannière FTP de bienvenue invalide",
+    "未检测到 Git": "Git non détecté",
     "未检测到完整的 OpenSSH 或 PEM 私钥起止标记": "Marqueurs complets de début et de fin de clé privée OpenSSH ou PEM non détectés",
     "未检测到常见防火墙管理工具": "Aucun outil de gestion de pare-feu courant détecté",
     "未检测到数值序列列": "Aucune colonne de série numérique détectée",

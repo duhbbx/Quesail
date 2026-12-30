@@ -1400,6 +1400,7 @@
     "未提供有效的 SSH 跳板主机。": "No valid SSH jump host provided.",
     "未提供连接解析器": "No connection resolver provided",
     "未收到有效的 FTP 欢迎响应": "Did not receive valid FTP welcome banner",
+    "未检测到 Git": "Git not detected",
     "未检测到完整的 OpenSSH 或 PEM 私钥起止标记": "Complete OpenSSH or PEM private key header/footer markers not detected",
     "未检测到常见防火墙管理工具": "No common firewall management tool detected",
     "未检测到数值序列列": "No numeric series column detected",

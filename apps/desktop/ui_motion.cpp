@@ -26,44 +26,97 @@ QHash<QObject *, QPointer<QVariantAnimation>> &activeHeightAnimations() {
 int balanceSiblingIndex(QSplitter *splitter, int paneIndex) {
     if (!splitter)
         return -1;
+    const QList<int> sizes = splitter->sizes();
+    const bool horizontal = splitter->orientation() == Qt::Horizontal;
+    int bestIndex = -1;
+    int bestStretch = -1;
+    int bestSize = -1;
     for (int i = 0; i < splitter->count(); ++i) {
         if (i == paneIndex)
             continue;
-        if (QWidget *w = splitter->widget(i); w && w->isVisible())
-            return i;
+        QWidget *w = splitter->widget(i);
+        if (!w || !w->isVisible())
+            continue;
+        const int stretch = horizontal ? w->sizePolicy().horizontalStretch()
+                                       : w->sizePolicy().verticalStretch();
+        const int size = i < int(sizes.size()) ? std::max(0, sizes[i]) : 0;
+        if (stretch > bestStretch || (stretch == bestStretch && size > bestSize)) {
+            bestIndex = i;
+            bestStretch = stretch;
+            bestSize = size;
+        }
     }
+    if (bestIndex >= 0)
+        return bestIndex;
     return (paneIndex == 0 && splitter->count() > 1) ? 1 : 0;
 }
 
-void applyFinalSplitterState(QSplitter *splitter, int paneIndex, bool show, int targetSize) {
+void applyFinalSplitterState(QSplitter *splitter, int paneIndex, bool show, int targetSize,
+                             const QList<int> *preservedSizes = nullptr) {
     if (!splitter || paneIndex < 0 || paneIndex >= splitter->count())
         return;
     QWidget *pane = splitter->widget(paneIndex);
     if (!pane)
         return;
     QList<int> sizes = splitter->sizes();
-    if (sizes.size() != splitter->count())
+    if (int(sizes.size()) != splitter->count())
         return;
     const int sibling = balanceSiblingIndex(splitter, paneIndex);
-    const int total = std::max(targetSize, splitter->orientation() == Qt::Horizontal ? splitter->width() : splitter->height());
+    if (preservedSizes && int(preservedSizes->size()) == int(sizes.size())) {
+        for (int i = 0; i < int(sizes.size()); ++i) {
+            if (i != paneIndex && i != sibling)
+                sizes[i] = (*preservedSizes)[i];
+        }
+    }
+    const bool horizontal = splitter->orientation() == Qt::Horizontal;
+    const int total = std::max(targetSize, horizontal ? splitter->width() : splitter->height());
+    auto countVisible = [splitter] {
+        int n = 0;
+        for (int i = 0; i < splitter->count(); ++i) {
+            if (QWidget *w = splitter->widget(i); w && !w->isHidden())
+                ++n;
+        }
+        return n;
+    };
     if (!show) {
+        const int released = std::max(0, sizes[paneIndex]);
         pane->hide();
         sizes[paneIndex] = 0;
-        if (sibling >= 0 && sibling < sizes.size())
-            sizes[sibling] = std::max(sizes[sibling], total);
+        int otherSum = 0;
+        for (int i = 0; i < int(sizes.size()); ++i) {
+            if (i != paneIndex && i != sibling)
+                otherSum += std::max(0, sizes[i]);
+        }
+        const int handleTotal = splitter->handleWidth() * std::max(0, countVisible() - 1);
+        const int available = std::max(0, total - handleTotal);
+        if (sibling >= 0 && sibling < int(sizes.size()))
+            sizes[sibling] = std::max(sizes[sibling] + released, std::max(120, available - otherSum));
         splitter->setSizes(sizes);
         return;
     }
     pane->show();
-    const int clamped = std::max(64, targetSize);
-    sizes[paneIndex] = clamped;
-    if (sibling >= 0 && sibling < sizes.size()) {
-        int otherSum = 0;
-        for (int i = 0; i < sizes.size(); ++i)
-            if (i != paneIndex && i != sibling)
-                otherSum += sizes[i];
-        sizes[sibling] = std::max(120, total - clamped - otherSum);
+    int otherSum = 0;
+    for (int i = 0; i < int(sizes.size()); ++i) {
+        if (i != paneIndex && i != sibling)
+            otherSum += std::max(0, sizes[i]);
     }
+    const int handleTotal = splitter->handleWidth() * std::max(0, countVisible() - 1);
+    const int available = std::max(0, total - handleTotal);
+    const int paneMin = std::max(horizontal ? pane->minimumWidth() : pane->minimumHeight(),
+                                 horizontal ? pane->minimumSizeHint().width() : pane->minimumSizeHint().height());
+    int siblingMin = 120;
+    if (sibling >= 0) {
+        if (QWidget *sw = splitter->widget(sibling)) {
+            siblingMin = std::max({siblingMin,
+                                   horizontal ? sw->minimumWidth() : sw->minimumHeight(),
+                                   horizontal ? sw->minimumSizeHint().width() : sw->minimumSizeHint().height()});
+        }
+    }
+    const int maxForPane = std::max(paneMin, available - otherSum - siblingMin);
+    const int clamped = std::max(paneMin, std::min(std::max(64, targetSize), maxForPane));
+    sizes[paneIndex] = clamped;
+    if (sibling >= 0 && sibling < int(sizes.size()))
+        sizes[sibling] = std::max(siblingMin, available - clamped - otherSum);
     splitter->setSizes(sizes);
 }
 } // namespace
@@ -97,6 +150,14 @@ void animateSplitterPane(QSplitter *splitter, int paneIndex, bool show, int targ
     }
 
     const int desiredSize = std::max(64, targetSize);
+    const QList<int> curSizes = splitter->sizes();
+    if (paneIndex < int(curSizes.size())) {
+        if ((show && !pane->isHidden() && curSizes[paneIndex] >= 64) || (!show && pane->isHidden())) {
+            if (onFinished)
+                onFinished();
+            return;
+        }
+    }
     if ((prefersReducedMotion() && !forceAnimate) || !splitter->isVisible()) {
         applyFinalSplitterState(splitter, paneIndex, show, desiredSize);
         if (onFinished)
@@ -113,6 +174,18 @@ void animateSplitterPane(QSplitter *splitter, int paneIndex, bool show, int targ
         return;
     }
 
+    const bool horizontal = splitter->orientation() == Qt::Horizontal;
+    const int paneMin = std::max(horizontal ? pane->minimumWidth() : pane->minimumHeight(),
+                                 horizontal ? pane->minimumSizeHint().width() : pane->minimumSizeHint().height());
+    int siblingMin = 80;
+    if (sibling >= 0) {
+        if (QWidget *sw = splitter->widget(sibling)) {
+            siblingMin = std::max({siblingMin,
+                                   horizontal ? sw->minimumWidth() : sw->minimumHeight(),
+                                   horizontal ? sw->minimumSizeHint().width() : sw->minimumSizeHint().height()});
+        }
+    }
+    const int handleDelta = (show && !pane->isVisible()) ? splitter->handleWidth() : 0;
     const int startPaneSize = pane->isVisible() ? std::max(0, startSizes[paneIndex]) : 0;
     const int endPaneSize = show ? desiredSize : 0;
     if (show)
@@ -125,25 +198,28 @@ void animateSplitterPane(QSplitter *splitter, int paneIndex, bool show, int targ
     anim->setEasingCurve(QEasingCurve::OutQuint);
     const QPointer<QSplitter> splitterGuard(splitter);
     const QList<int> baseSizes = startSizes;
-    const int combined = std::max(0, baseSizes[paneIndex] + baseSizes[sibling]);
+    const int combined = std::max(0, baseSizes[paneIndex] + baseSizes[sibling] - handleDelta);
 
     QObject::connect(anim, &QVariantAnimation::valueChanged, splitter,
-                     [splitterGuard, paneIndex, sibling, baseSizes, combined](const QVariant &v) {
+                     [splitterGuard, paneIndex, sibling, baseSizes, combined, show, paneMin, siblingMin](const QVariant &v) {
                          if (splitterGuard.isNull())
                              return;
                          QList<int> next = baseSizes;
-                         if (next.size() != splitterGuard->count())
+                         if (int(next.size()) != splitterGuard->count())
                              return;
                          const int val = std::max(0, v.toInt());
-                         next[paneIndex] = val;
-                         next[sibling] = std::max(80, combined - val);
+                         const int maxAnimPane = std::max(paneMin, combined - siblingMin);
+                         const int effectiveVal = std::min(maxAnimPane, (val > 0) ? std::max(val, paneMin) : (show ? paneMin : 0));
+                         next[paneIndex] = effectiveVal;
+                         next[sibling] = std::max(siblingMin, combined - effectiveVal);
                          splitterGuard->setSizes(next);
                      });
     QObject::connect(anim, &QVariantAnimation::finished, splitter,
-                     [splitterGuard, key, paneIndex, show, desiredSize, onFinished = std::move(onFinished)]() mutable {
+                     [splitterGuard, key, paneIndex, show, desiredSize, baseSizes,
+                      onFinished = std::move(onFinished)]() mutable {
                          activeAnimations().remove(key);
                          if (!splitterGuard.isNull())
-                             applyFinalSplitterState(splitterGuard.data(), paneIndex, show, desiredSize);
+                             applyFinalSplitterState(splitterGuard.data(), paneIndex, show, desiredSize, &baseSizes);
                          if (onFinished)
                              onFinished();
                      });

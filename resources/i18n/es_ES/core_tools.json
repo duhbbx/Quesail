@@ -1400,6 +1400,7 @@
     "未提供有效的 SSH 跳板主机。": "No se proporcionó ningún host de salto SSH válido.",
     "未提供连接解析器": "No se proporcionó ningún solucionador de conexiones",
     "未收到有效的 FTP 欢迎响应": "No se recibió una respuesta de bienvenida FTP válida",
+    "未检测到 Git": "Git no detectado",
     "未检测到完整的 OpenSSH 或 PEM 私钥起止标记": "No se detectaron marcadores completos de inicio y fin de clave privada OpenSSH o PEM",
     "未检测到常见防火墙管理工具": "No se detectó ninguna herramienta común de gestión de cortafuegos",
     "未检测到数值序列列": "No se detectó ninguna columna de serie numérica",

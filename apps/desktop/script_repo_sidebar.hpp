@@ -43,12 +43,14 @@ signals:
 private:
     void rebuildRepoCombo();
     void rebuildTree();
+    void updateModeChrome();
     void updateWatcher();
     void switchBranch(int comboIndex);
     void showRepoActionsMenu();
     void showTreeContextMenu(const QPoint &pos);
     void addExistingRepo();
     void initNewRepo();
+    void initGitForCurrentDir();
     void cloneRemoteRepo();
     void removeCurrentRepo();
     void createNewSqlFile(const QString &parentDir);
@@ -63,6 +65,7 @@ private:
     quesail::ui::Select *repoSelect_ = nullptr;
     QToolButton *repoMenuBtn_ = nullptr;
     quesail::ui::Select *branchSelect_ = nullptr;
+    QLabel *modeLabel_ = nullptr;
     QLabel *aheadBehindBadge_ = nullptr;
     QToolButton *pullBtn_ = nullptr;
     QToolButton *pushBtn_ = nullptr;
@@ -84,4 +87,5 @@ private:
     quint64 generation_ = 0;
     bool scanning_ = false;
     bool lastScanSqlOnly_ = true;
+    bool hasDotGitMarker_ = false;
 };

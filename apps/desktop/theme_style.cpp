@@ -584,8 +584,11 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QGroupBox::title { subcontrol-origin:margin; left:10px; padding:0 4px; }
         QTreeView, QTreeWidget, QListWidget, QListView { border:0; background:%4; alternate-background-color:%3; color:%7; outline:0; }
         QTreeWidget#connectionTree, QTreeWidget#cachedNavigationResults { padding:2px 4px; }
-        QTreeView::item, QTreeWidget::item, QListWidget::item, QListView::item { padding:4px 6px; border-radius:5px; }
-        QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:2px 6px 2px 4px; border-radius:4px; }
+        QTreeView::item, QTreeWidget::item { padding:3px 6px; border-radius:0px; }
+        QListWidget::item, QListView::item { padding:4px 6px; border-radius:5px; }
+        QTreeWidget#connectionTree::item, QTreeWidget#cachedNavigationResults::item { padding:2px 6px 2px 4px; border-radius:0px; }
+        QTreeWidget#scriptRepoTree { padding:2px 0px; }
+        QTreeWidget#scriptRepoTree::item { padding:1px 6px 1px 2px; min-height:20px; border-radius:0px; }
         QTreeView::item:selected, QTreeView::item:selected:!active, QTreeWidget::item:selected, QTreeWidget::item:selected:!active, QListWidget::item:selected, QListWidget::item:selected:!active, QListView::item:selected, QListView::item:selected:!active { background:%13; color:%20; }
         QTreeView::item:hover:!selected, QTreeWidget::item:hover:!selected, QListWidget::item:hover:!selected, QListView::item:hover:!selected { background:%5; }
         QListWidget[categoryList="true"] { border:1px solid %6; background:%4; color:%7; }
@@ -632,7 +635,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QPushButton[destructive="true"]:pressed, QDialog QPushButton[destructive="true"]:pressed { background:%25; border-color:%25; }
         QDialog QPushButton[destructive="true"]:disabled, QPushButton[destructive="true"]:disabled { background:%16; border-color:%17; color:%15; }
         QDialog QListWidget, QDialog QListView, QDialog QTreeView, QDialog QTreeWidget, QDialog QTableView, QDialog QTableWidget { background:%3; alternate-background-color:%2; color:%7; border:1px solid %17; border-radius:6px; outline:0; }
-        QDialog QListWidget::item, QDialog QListView::item, QDialog QTreeView::item, QDialog QTreeWidget::item { padding:4px 6px; border-radius:4px; }
+        QDialog QListWidget::item, QDialog QListView::item { padding:4px 6px; border-radius:4px; }
+        QDialog QTreeView::item, QDialog QTreeWidget::item { padding:3px 6px; border-radius:0px; }
         QDialog QListWidget::item:selected, QDialog QListWidget::item:selected:!active, QDialog QListView::item:selected, QDialog QListView::item:selected:!active, QDialog QTreeView::item:selected, QDialog QTreeView::item:selected:!active, QDialog QTreeWidget::item:selected, QDialog QTreeWidget::item:selected:!active { background:%13; color:%20; }
         QDialog QTabWidget::pane { border:1px solid %17; border-radius:6px; background:%3; }
         QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled, QDoubleSpinBox:disabled, QDateEdit:disabled, QTimeEdit:disabled, QDateTimeEdit:disabled { background:%16; color:%15; }

@@ -28,6 +28,7 @@ struct GitCommitEntry {
 
 struct GitWorkspaceSummary {
     bool isGitRepo = false;
+    bool gitAvailable = true;
     QString repoRoot;
     QString branch;
     int ahead = 0;
@@ -80,6 +81,7 @@ struct GitRepoTreeEntry {
     bool staged = false;
     bool unstaged = false;
     bool hasDirtyChild = false;
+    int lineCount = -1;
 };
 
 struct GitCommitSafetyWarning {
@@ -87,6 +89,9 @@ struct GitCommitSafetyWarning {
     QString reason;
     qint64 sizeBytes = 0;
 };
+
+/// Returns true when a `git` executable is discoverable on the current PATH.
+bool isGitExecutableAvailable();
 
 /// Inspects the Git repository containing `directory`, returning branch, ahead/behind counts, and working tree status.
 GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancellation &cancel = cancellation());

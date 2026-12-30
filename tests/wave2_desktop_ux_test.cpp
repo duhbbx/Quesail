@@ -16,6 +16,9 @@
 #include "workspace_tabs.hpp"
 #include "quesail/database.hpp"
 #include "quesail/fulltext_data_search.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/profile_store.hpp"
+#include "quesail/query_snippets.hpp"
 
 #include <QDir>
 #include <QLabel>
@@ -305,6 +308,32 @@ private slots:
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
+        {
+            quesail::ConnectionProfile p1;
+            p1.id = QStringLiteral("ux-sqlite");
+            p1.name = QStringLiteral("UX SQLite");
+            p1.driver = quesail::DatabaseKind::SQLite;
+            p1.database = dir.filePath(QStringLiteral("ux.db"));
+            quesail::ConnectionProfile p2;
+            p2.id = QStringLiteral("ux-sqlite-2");
+            p2.name = QStringLiteral("UX SQLite 2");
+            p2.driver = quesail::DatabaseKind::SQLite;
+            p2.database = dir.filePath(QStringLiteral("ux2.db"));
+            quesail::ProfileStore(quesail::localStorePath(dir.path())).save({p1, p2});
+
+            const QDir qd1(quesail::queryLibraryDirectory(dir.path(), p1.id, {}, {}));
+            QVERIFY(qd1.mkpath(QStringLiteral(".")));
+            QFile f1(qd1.filePath(QStringLiteral("q1.sql")));
+            QVERIFY(f1.open(QIODevice::WriteOnly));
+            f1.write("SELECT 1;");
+            f1.close();
+            const QDir qd2(quesail::queryLibraryDirectory(dir.path(), p2.id, {}, {}));
+            QVERIFY(qd2.mkpath(QStringLiteral(".")));
+            QFile f2(qd2.filePath(QStringLiteral("q2.sql")));
+            QVERIFY(f2.open(QIODevice::WriteOnly));
+            f2.write("SELECT 2;");
+            f2.close();
+        }
         MainWindow window(dir.path(), nullptr, nullptr, false, false);
         window.resize(1380, 860);
         quesail::ui::setCurrentThemeId(QStringLiteral("light"));
@@ -356,11 +385,18 @@ private slots:
         QTest::qWait(80);
 
         // Open right ScriptRepoDock via top-right utility toolbar button.
+        const int navWidthInitial = wsSplit->widget(0)->width();
+        QVERIFY2(navWidthInitial >= 200 && navWidthInitial <= 360,
+                 qPrintable(QStringLiteral("Unexpected initial nav width: %1").arg(navWidthInitial)));
         repoBtn->click();
         QTRY_VERIFY(!dock->isHidden());
         QTRY_COMPARE(repoBtn->property("utilityActive").toBool(), true);
+        QTest::qWait(320);
+        QVERIFY2(qAbs(wsSplit->widget(0)->width() - navWidthInitial) <= 4,
+                 qPrintable(QStringLiteral("Nav width shifted on dock open: %1 -> %2")
+                                .arg(navWidthInitial)
+                                .arg(wsSplit->widget(0)->width())));
         if (!captureDir.isEmpty()) {
-            QTest::qWait(320);
             window.grab().save(QDir(captureDir).filePath(QStringLiteral("light_expanded_dock.png")));
             quesail::ui::setCurrentThemeId(QStringLiteral("dark"));
             quesail::ui::applyTheme(&window, quesail::activeThemeSpec());
@@ -385,6 +421,50 @@ private slots:
         closeDockBtn->click();
         QTRY_VERIFY(dock->isHidden());
         QTRY_COMPARE(repoBtn->property("utilityActive").toBool(), false);
+        QTest::qWait(240);
+        QVERIFY2(qAbs(wsSplit->widget(0)->width() - navWidthInitial) <= 4,
+                 qPrintable(QStringLiteral("Nav width shifted on dock close: %1 -> %2")
+                                .arg(navWidthInitial)
+                                .arg(wsSplit->widget(0)->width())));
+
+        // Reopen dock and trigger Query Library utility button; left navigation width must remain stable.
+        repoBtn->click();
+        QTRY_VERIFY(!dock->isHidden());
+        QTest::qWait(240);
+        QVERIFY2(qAbs(wsSplit->widget(0)->width() - navWidthInitial) <= 4,
+                 qPrintable(QStringLiteral("Nav width shifted on dock reopen: %1 -> %2")
+                                .arg(navWidthInitial)
+                                .arg(wsSplit->widget(0)->width())));
+        if (auto *queryLibBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityQueryLibraryButton"))) {
+            queryLibBtn->click();
+            QTest::qWait(160);
+            auto *lib = window.findChild<QWidget *>(QStringLiteral("queryLibrary"));
+            QVERIFY(lib != nullptr);
+            auto *connCombo = lib->findChild<QComboBox *>(QStringLiteral("queryLibraryConnection"));
+            auto *grid = lib->findChild<QTableView *>(QStringLiteral("savedQueriesGrid"));
+            QVERIFY(connCombo != nullptr && grid != nullptr && grid->model() != nullptr);
+            // No tree connection selected -> opens in All Connections mode showing queries from both profiles.
+            QCOMPARE(connCombo->currentData().toString(), QString());
+            QCOMPARE(grid->model()->rowCount(), 2);
+            // Switching to a single connection filters down to only that connection's query.
+            const int idx1 = connCombo->findData(QStringLiteral("ux-sqlite"));
+            QVERIFY(idx1 > 0);
+            connCombo->setCurrentIndex(idx1);
+            QTest::qWait(60);
+            QCOMPARE(grid->model()->rowCount(), 1);
+            QCOMPARE(grid->model()->index(0, 0).data().toString(), QStringLiteral("q1"));
+            QVERIFY2(qAbs(wsSplit->widget(0)->width() - navWidthInitial) <= 4,
+                     qPrintable(QStringLiteral("Nav width shifted on query library click: %1 -> %2")
+                                    .arg(navWidthInitial)
+                                    .arg(wsSplit->widget(0)->width())));
+        }
+        closeDockBtn->click();
+        QTRY_VERIFY(dock->isHidden());
+        QTest::qWait(240);
+        QVERIFY2(qAbs(wsSplit->widget(0)->width() - navWidthInitial) <= 4,
+                 qPrintable(QStringLiteral("Nav width shifted after final dock close: %1 -> %2")
+                                .arg(navWidthInitial)
+                                .arg(wsSplit->widget(0)->width())));
 
         // AI sidebar top aligns flush with workspace tabs, and top-right utility bar never shifts.
         auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));

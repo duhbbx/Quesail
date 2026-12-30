@@ -566,7 +566,7 @@ void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
         connect(repos, &ScriptRepoSidebar::initQueryLibraryRequested, this, [this] {
             QString r;
             if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && scriptRepoDock_) {
-                scriptRepoDock_->scriptRepos()->mountAndActivateRepo(r);
+                scriptRepoDock_->scriptRepos()->mountAndActivateRepo(r, quesail::trText(QStringLiteral("查询库")));
                 setScriptRepoDockVisible(true);
             }
         });

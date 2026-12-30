@@ -306,6 +306,7 @@ set(quesail_quick_entry_sources
     apps/desktop/quick_backup.cpp
     apps/desktop/task_origin_snapshots.cpp
     apps/desktop/quick_entries.cpp
+    apps/desktop/query_library_pane.cpp
     apps/desktop/quick_entry_bar.cpp
     apps/desktop/quick_jump_dialog.cpp
     apps/desktop/team_sync_dialog.cpp

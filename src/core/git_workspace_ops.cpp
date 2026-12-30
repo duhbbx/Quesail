@@ -662,6 +662,35 @@ GitOperationResult dropGitStash(const QString &repoRoot, const QString &ref, con
                       QStringLiteral("删除暂存栈失败"));
 }
 
+static int countFileLinesBounded(const QString &absPath, qint64 maxBytes = 2 * 1024 * 1024) {
+    QFileInfo fi(absPath);
+    if (!fi.exists() || !fi.isFile() || fi.size() > maxBytes)
+        return -1;
+    if (fi.size() == 0)
+        return 0;
+    QFile f(absPath);
+    if (!f.open(QIODevice::ReadOnly))
+        return -1;
+    int newlines = 0;
+    char lastByte = '\0';
+    char buf[65536];
+    qint64 remaining = maxBytes;
+    while (remaining > 0) {
+        const qint64 n = f.read(buf, std::min<qint64>(sizeof(buf), remaining));
+        if (n <= 0)
+            break;
+        for (qint64 i = 0; i < n; ++i) {
+            if (buf[i] == '\n')
+                ++newlines;
+        }
+        lastByte = buf[n - 1];
+        remaining -= n;
+    }
+    if (!f.atEnd())
+        return -1;
+    return newlines + (lastByte == '\n' ? 0 : 1);
+}
+
 QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool sqlOnly,
                                                  const QVector<GitFileStatus> &statusFiles,
                                                  int maxEntries, const Cancellation &cancel) {
@@ -721,11 +750,14 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
         entry.isSql = isSql;
         if (isDir) {
             entry.hasDirtyChild = dirtyDirs.contains(relPath);
-        } else if (statusByPath.contains(relPath)) {
-            const auto &st = statusByPath.value(relPath);
-            entry.statusCode = st.statusCode;
-            entry.staged = st.staged;
-            entry.unstaged = st.unstaged;
+        } else {
+            entry.lineCount = countFileLinesBounded(absPath);
+            if (statusByPath.contains(relPath)) {
+                const auto &st = statusByPath.value(relPath);
+                entry.statusCode = st.statusCode;
+                entry.staged = st.staged;
+                entry.unstaged = st.unstaged;
+            }
         }
         indexByRel.insert(relPath, int(entries.size()));
         entries.append(entry);

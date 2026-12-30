@@ -1400,6 +1400,7 @@
     "未提供有效的 SSH 跳板主机。": "Kein gültiger SSH-Jump-Host angegeben.",
     "未提供连接解析器": "Kein Verbindungs-Resolver angegeben",
     "未收到有效的 FTP 欢迎响应": "Keine gültige FTP-Begrüßung erhalten",
+    "未检测到 Git": "Git nicht gefunden",
     "未检测到完整的 OpenSSH 或 PEM 私钥起止标记": "Vollständige Start- und Endmarkierungen eines OpenSSH- oder PEM-Privatschlüssels nicht erkannt",
     "未检测到常见防火墙管理工具": "Kein gängiges Firewall-Verwaltungstool erkannt",
     "未检测到数值序列列": "Keine numerische Zeitreihenspalte erkannt",
