@@ -45,6 +45,7 @@ struct ParserTokenIndex {
 
   void clear() noexcept;
   void build(const std::vector<Token> &tokens);
+  void updateToken(std::size_t idx, const Token &tok);
   std::size_t size() const noexcept { return symbolIds.size(); }
 
   inline bool matchesAt(std::size_t idx,

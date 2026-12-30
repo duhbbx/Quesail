@@ -140,36 +140,38 @@ void ParserTokenIndex::clear() noexcept {
   reservedFlags.clear();
 }
 
+void ParserTokenIndex::updateToken(std::size_t idx, const Token &tok) {
+  if (idx >= kinds.size()) return;
+  kinds[idx] = static_cast<std::uint8_t>(tok.kind);
+  const std::size_t len = tok.value.size();
+  lengths[idx] = static_cast<std::uint16_t>(len > 65535U ? 65535U : len);
+  if (tok.kind == TokenKind::Word) {
+    if (len > 0 && len <= 63) {
+      char upperBuf[64];
+      for (std::size_t j = 0; j < len; ++j) upperBuf[j] = toUpperChar(tok.value[j]);
+      const std::string_view folded(upperBuf, len);
+      symbolIds[idx] = lookupStaticParserSymbol(folded);
+      reservedFlags[idx] = isCoreReservedKeyword(folded) ? 1U : 0U;
+    } else {
+      symbolIds[idx] = kDynamicParserSymId;
+      reservedFlags[idx] = 0U;
+    }
+  } else if (tok.kind == TokenKind::Symbol) {
+    symbolIds[idx] = lookupStaticParserSymbol(tok.value);
+    reservedFlags[idx] = 0U;
+  } else {
+    symbolIds[idx] = kDynamicParserSymId;
+    reservedFlags[idx] = 0U;
+  }
+}
+
 void ParserTokenIndex::build(const std::vector<Token> &tokens) {
   const std::size_t n = tokens.size();
   kinds.resize(n);
   lengths.resize(n);
   symbolIds.resize(n);
   reservedFlags.resize(n);
-  char upperBuf[64];
-  for (std::size_t i = 0; i < n; ++i) {
-    const Token &tok = tokens[i];
-    kinds[i] = static_cast<std::uint8_t>(tok.kind);
-    const std::size_t len = tok.value.size();
-    lengths[i] = static_cast<std::uint16_t>(len > 65535U ? 65535U : len);
-    if (tok.kind == TokenKind::Word) {
-      if (len > 0 && len <= 63) {
-        for (std::size_t j = 0; j < len; ++j) upperBuf[j] = toUpperChar(tok.value[j]);
-        const std::string_view folded(upperBuf, len);
-        symbolIds[i] = lookupStaticParserSymbol(folded);
-        reservedFlags[i] = isCoreReservedKeyword(folded) ? 1U : 0U;
-      } else {
-        symbolIds[i] = kDynamicParserSymId;
-        reservedFlags[i] = 0U;
-      }
-    } else if (tok.kind == TokenKind::Symbol) {
-      symbolIds[i] = lookupStaticParserSymbol(tok.value);
-      reservedFlags[i] = 0U;
-    } else {
-      symbolIds[i] = kDynamicParserSymId;
-      reservedFlags[i] = 0U;
-    }
-  }
+  for (std::size_t i = 0; i < n; ++i) updateToken(i, tokens[i]);
 }
 
 } // namespace quesail::sql::compiler

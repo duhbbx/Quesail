@@ -797,6 +797,7 @@ bool SparkSqlParser::specializedTypeArguments(BasicTypeSpec<std::vector<std::str
       auto &tok = tokens_[cursor_];
       tok.value = ">";
       tok.range.begin += 1;
+      tokenIndex_.updateToken(cursor_, tok);
       return;
     }
     expect(">");
@@ -1183,6 +1184,7 @@ bool Parser::warehouseAngleTypeArguments(BasicTypeSpec<std::vector<std::string>>
       auto &tok = tokens_[cursor_];
       tok.value = ">";
       tok.range.begin += 1;
+      tokenIndex_.updateToken(cursor_, tok);
       return;
     }
     expect(">");

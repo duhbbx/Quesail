@@ -420,7 +420,11 @@ void applyEditorRainbowBracketFormats(const SqlEditor &editor,
         return;
     }
     const BracketAnalysis &analysis = ensureEditorBracketAnalysis(editor);
-    if (analysis.skipped || analysis.tokens.isEmpty())
+    if (analysis.skipped)
+        return;
+    if (!analysis.dirtyRainbowLines.isEmpty())
+        analysis.dirtyRainbowLines.removeAll(blockNumber);
+    if (analysis.tokens.isEmpty())
         return;
     const auto lo = std::lower_bound(
         analysis.tokens.cbegin(), analysis.tokens.cend(), blockNumber,

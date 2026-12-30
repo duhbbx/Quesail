@@ -4125,7 +4125,7 @@ void SqlEditor::observeDocument() {
               scheduleJsonFolds();
           });
   connect(document(), &QTextDocument::contentsChanged, this, [this] {
-    if (!largeDocument_) {
+    if (!largeDocument_ && !rehighlightingRainbow_) {
       diagnosticController_->invalidate();
       completionController_->invalidate();
     }

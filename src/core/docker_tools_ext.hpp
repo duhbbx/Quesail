@@ -81,7 +81,7 @@ bool removeDockerVolume(const DockerEndpoint &ep,
 // ConnectionProfile draft populated strictly from non-secret metadata.
 // Always leaves draft.password empty and never reads container env variables.
 std::optional<quesail::ConnectionProfile>
-detectDatabaseDraftFromContainer(const DockerContainerInfo &container,
+detectDatabaseDraftFromContainer(const DockerApiContainerInfo &container,
                                  const QJsonObject &inspectJson);
 
 } // namespace quesail

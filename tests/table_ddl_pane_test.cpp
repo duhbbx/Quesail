@@ -1105,7 +1105,7 @@ void TableDdlPaneTest::queryContinueOnErrorPreferencePerPaneAndExecution() {
     // 3. Per-pane QueryPane toggle defaults false and stays independent per tab.
     QTemporaryDir winDir;
     MainWindow window(withSqliteFixture(winDir.path()));
-    auto *tabs = window.findChild<QTabWidget *>();
+    auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
     QVERIFY(tabs);
     auto *newQueryAct = window.findChild<QAction *>(QStringLiteral("menuNewQuery"));
     QVERIFY(newQueryAct);

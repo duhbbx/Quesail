@@ -16,6 +16,7 @@
 #include <QTextBlock>
 #include <QTextCursor>
 #include <QTextLayout>
+#include <cmath>
 
 using namespace quesail;
 
@@ -277,9 +278,25 @@ private slots:
         const QColor depth2Color = rainbowBracketColor(2, spec);
         QVERIFY(depth1Color != depth2Color);
 
-        // Both adjacent closing parens must carry distinct rainbow colors in actual rendered pixels (not black!).
+        // Both adjacent closing parens must carry distinct rainbow colors in layout formats and rendered pixels (not black!).
+        const QColor bgColor(spec.editor.background);
+        auto formatColorAt = [&](int docPos) -> QColor {
+            const QTextBlock block = editor.document()->findBlock(docPos);
+            if (!block.isValid() || !block.layout()) return {};
+            const int col = docPos - block.position();
+            QColor out;
+            for (const auto &fr : block.layout()->formats()) {
+                if (col >= fr.start && col < fr.start + fr.length && fr.format.hasProperty(QTextFormat::ForegroundBrush))
+                    out = fr.format.foreground().color();
+            }
+            return out;
+        };
+        QCOMPARE(formatColorAt(castOpen), depth1Color);
+        QCOMPARE(formatColorAt(varcharClose), depth2Color);
+        QCOMPARE(formatColorAt(castClose), depth1Color);
+
         const QImage img = editor.viewport()->grab().toImage();
-        auto hasColorNear = [&](int docPos, const QColor &target) -> bool {
+        auto hasColorNear = [&](int docPos, const QColor &target, const QColor &other) -> bool {
             QTextCursor c0(editor.document());
             c0.setPosition(docPos);
             QTextCursor c1(editor.document());
@@ -288,21 +305,32 @@ private slots:
             const int x1 = qMin(img.width(), editor.cursorRect(c1).left() + 1);
             const int y0 = qMax(0, editor.cursorRect(c0).top());
             const int y1 = qMin(img.height(), editor.cursorRect(c0).bottom() + 1);
+            auto segDist = [](const QColor &px, const QColor &a, const QColor &b) {
+                const double dr = b.red() - a.red(), dg = b.green() - a.green(), db = b.blue() - a.blue();
+                const double len2 = dr * dr + dg * dg + db * db;
+                if (len2 < 1.0) return 999.0;
+                const double t = qBound(0.2, ((px.red() - a.red()) * dr + (px.green() - a.green()) * dg + (px.blue() - a.blue()) * db) / len2, 1.0);
+                const double er = px.red() - (a.red() + t * dr);
+                const double eg = px.green() - (a.green() + t * dg);
+                const double eb = px.blue() - (a.blue() + t * db);
+                return std::sqrt(er * er + eg * eg + eb * eb);
+            };
+            const QColor neutral(spec.editor.foreground);
             for (int y = y0; y < y1; ++y) {
                 for (int x = x0; x < x1; ++x) {
                     const QColor px = img.pixelColor(x, y);
-                    if (qAbs(px.red() - target.red()) <= 24 &&
-                        qAbs(px.green() - target.green()) <= 24 &&
-                        qAbs(px.blue() - target.blue()) <= 24) {
+                    const double dt = segDist(px, bgColor, target);
+                    const double do_ = segDist(px, bgColor, other);
+                    const double dn = segDist(px, bgColor, neutral);
+                    if (dt <= 28.0 && dt + 4.0 < do_ && dt + 4.0 < dn)
                         return true;
-                    }
                 }
             }
             return false;
         };
-        QVERIFY2(hasColorNear(castOpen, depth1Color), "CAST( opener missing depth-1 rainbow color");
-        QVERIFY2(hasColorNear(varcharClose, depth2Color), "VARCHAR(2000) closer missing depth-2 rainbow color");
-        QVERIFY2(hasColorNear(castClose, depth1Color), "adjacent CAST) closer fell back to black instead of depth-1 rainbow color");
+        QVERIFY2(hasColorNear(castOpen, depth1Color, depth2Color), "CAST( opener missing depth-1 rainbow color");
+        QVERIFY2(hasColorNear(varcharClose, depth2Color, depth1Color), "VARCHAR(2000) closer missing depth-2 rainbow color");
+        QVERIFY2(hasColorNear(castClose, depth1Color, depth2Color), "adjacent CAST) closer fell back to black instead of depth-1 rainbow color");
 
         // Placing caret after outermost ')' highlights both matching brackets and clears when moved away.
         const int outerClose = sql.lastIndexOf(QLatin1Char(')'));
