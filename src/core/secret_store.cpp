@@ -115,7 +115,8 @@ bool remembering(const ConnectionProfile &p) {
   return (p.credentialSource == CredentialSource::LocalEncrypted ||
           p.credentialSource == CredentialSource::Passwordless) &&
          (p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase ||
-          p.http.savePassword || p.proxy.savePassword || p.ssl.saveDamengKeystorePassword);
+          p.http.savePassword || p.proxy.savePassword || p.ssl.saveDamengKeystorePassword ||
+          p.secretReference.saveVaultAuthSecret);
 }
 } // namespace
 bool systemSecretStoreAvailable() { return false; }
@@ -139,7 +140,8 @@ void saveConnectionSecrets(const ConnectionProfile &p,
   }
   if (!p.secretsLoaded && p.password.isEmpty() && p.ssh.password.isEmpty() &&
       p.ssh.passphrase.isEmpty() && p.http.password.isEmpty() &&
-      p.proxy.password.isEmpty() && p.ssl.damengKeystorePassword.isEmpty()) {
+      p.proxy.password.isEmpty() && p.ssl.damengKeystorePassword.isEmpty() &&
+      p.secretReference.vaultAuthSecret.isEmpty()) {
     if (transaction->secret(p.id))
       return;
     throw std::runtime_error("请先输入要记住的密码");
@@ -173,10 +175,13 @@ void saveConnectionSecrets(const ConnectionProfile &p,
   const QString httpProxyPwd = pickSecret(p.http.savePassword, p.http.proxyPassword, prev["proxyPassword"].toString());
   const QString connProxyPwd = pickSecret(p.proxy.savePassword, p.proxy.password,
                                           prev["connectionProxyPassword"].toString());
+  const QString vaultAuthSec = pickSecret(p.secretReference.saveVaultAuthSecret,
+                                          p.secretReference.vaultAuthSecret,
+                                          prev["vaultAuthSecret"].toString());
   const bool hasAnyEnabledValue =
       !dbPwd.isEmpty() || !sshPwd.isEmpty() || !sshPass.isEmpty() ||
       !dmPwd.isEmpty() || !httpPwd.isEmpty() || !httpProxyPwd.isEmpty() ||
-      !connProxyPwd.isEmpty();
+      !connProxyPwd.isEmpty() || !vaultAuthSec.isEmpty();
   if (!hasAnyEnabledValue && !p.secretsLoaded) {
     if (transaction->secret(p.id))
       return;
@@ -191,7 +196,8 @@ void saveConnectionSecrets(const ConnectionProfile &p,
       {"damengKeystorePassword", dmPwd},
       {"httpPassword", httpPwd},
       {"proxyPassword", httpProxyPwd},
-      {"connectionProxyPassword", connProxyPwd}};
+      {"connectionProxyPassword", connProxyPwd},
+      {"vaultAuthSecret", vaultAuthSec}};
   auto plain = QJsonDocument(root).toJson(QJsonDocument::Compact);
   if (plain.size() > 60000)
     throw std::runtime_error("凭据长度超过上限");
@@ -233,6 +239,8 @@ void loadConnectionSecrets(ConnectionProfile &p) {
   }
   if (p.proxy.savePassword)
     p.proxy.password = root["connectionProxyPassword"].toString();
+  if (p.secretReference.saveVaultAuthSecret)
+    p.secretReference.vaultAuthSecret = root["vaultAuthSecret"].toString();
   p.secretsLoaded = true;
 }
 QByteArray readWorkspaceSecret(const QString &workspace, const QString &name) {

@@ -28,6 +28,17 @@ enum class SecretManagerKind {
     BitwardenCli,
 };
 
+enum class VaultTransportMode {
+    HttpApi,
+    Cli,
+};
+
+enum class VaultAuthMethod {
+    Token,
+    AppRole,
+    Userpass,
+};
+
 /// Non-secret connection metadata describing a cloud-native auth provider.
 struct CloudAuthSpec {
     CloudAuthProvider provider = CloudAuthProvider::None;
@@ -67,11 +78,23 @@ struct CloudAuthToken {
 };
 
 /// Non-secret reference pointing to an external secret manager entry.
+/// Note: `vaultAuthSecret` is session-only and MUST NEVER be serialized to JSON;
+/// it is persisted solely via encrypted `secret_store` when `saveVaultAuthSecret` is true.
 struct SecretReference {
     SecretManagerKind kind = SecretManagerKind::None;
     QString referenceUri;
     QString vaultAddress;
     QString fieldName;
+    VaultTransportMode vaultTransport = VaultTransportMode::HttpApi;
+    VaultAuthMethod vaultAuthMethod = VaultAuthMethod::Token;
+    QString vaultNamespace;
+    QString vaultAuthMount;
+    QString vaultAuthId;
+    QString vaultCaFile;
+    bool vaultInsecureSkipVerify = false;
+    QString usernameField;
+    bool saveVaultAuthSecret = false;
+    QString vaultAuthSecret;
 
     bool operator==(const SecretReference &other) const;
     bool operator!=(const SecretReference &other) const { return !(*this == other); }
@@ -81,6 +104,13 @@ struct SecretReference {
 struct SecretResolutionResult {
     bool ok = false;
     QString value;
+    QString username;
+    QString leaseId;
+    qint64 leaseDurationSec = 0;
+    qint64 expiresAtEpochSec = 0;
+    bool renewable = false;
+    bool fromCache = false;
+    bool isDynamicCredential = false;
     QString error;
     QString sourceLabel;
 
@@ -101,6 +131,17 @@ QString cloudAuthProviderLabel(CloudAuthProvider provider);
 QString secretManagerKindKey(SecretManagerKind kind);
 SecretManagerKind secretManagerKindFromKey(const QString &key);
 QString secretManagerKindLabel(SecretManagerKind kind);
+
+QString vaultTransportModeKey(VaultTransportMode mode);
+VaultTransportMode vaultTransportModeFromKey(const QString &key);
+QString vaultTransportModeLabel(VaultTransportMode mode);
+
+QString vaultAuthMethodKey(VaultAuthMethod method);
+VaultAuthMethod vaultAuthMethodFromKey(const QString &key);
+QString vaultAuthMethodLabel(VaultAuthMethod method);
+
+/// Safe non-secret preview string describing the planned Vault HTTP request(s).
+QString formatVaultHttpPreview(const SecretReference &ref);
 
 /// Serializes non-secret cloud auth metadata to JSON (never stores tokens or passwords).
 QJsonObject cloudAuthSpecToJson(const CloudAuthSpec &spec);

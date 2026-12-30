@@ -384,6 +384,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(ssl, "oracleServerDN", "服务器证书 DN");
     file(ssl, "damengKeystoreDirectory", "证书目录", true)->setPlaceholderText("包含 .keystore 的目录");
     input(ssl, "damengKeystorePassword", "密钥库密码", true)->setPlaceholderText("留空使用达梦默认密码");
+    input(ssl, "damengKeystoreSecretUri", "密钥库密码引用")->setPlaceholderText(QStringLiteral("vault://kv/data/dameng#keystore_password"));
     check(ssl, "saveDamengKeystorePassword", "记住密钥库密码（本机加密）");
     auto* damengTlsHelp = new QLabel("达梦服务器需启用认证并加密的 SSL 模式（ENABLE_ENCRYPT 为 1 或 5）。SSL 可以和 SSH 隧道一起使用。");
     damengTlsHelp->setWordWrap(true);
@@ -461,6 +462,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     connect(number_["sshPort"], QOverload<int>::of(&QSpinBox::valueChanged), this, [this] { resetHostKey(); });
     select(auth, "sshAuthentication", "验证方法", {"密码", "公钥", "密码和公钥", "SSH Agent"});
     input(auth, "sshPassword", "密码", true);
+    input(auth, "sshPasswordSecretUri", "密码密钥引用")->setPlaceholderText(QStringLiteral("vault://kv/data/ssh#password"));
     check(auth, "saveSshPassword", "保存密码");
     file(auth, "sshKey", "私钥", false, QDir::home().filePath(".ssh"), true)
         ->setPlaceholderText(QStringLiteral("例如 ~/.ssh/id_ed25519"));
@@ -474,6 +476,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
         text_["sshKey"]->setText(path);
     });
     input(auth, "sshPassphrase", "密钥密码", true);
+    input(auth, "sshPassphraseSecretUri", "密钥密码引用")->setPlaceholderText(QStringLiteral("vault://kv/data/ssh#passphrase"));
     check(auth, "saveSshPassphrase", "保存密钥密码");
     file(auth, "knownHosts", "known_hosts 文件", false, QDir::home().filePath(".ssh"), true)
         ->setPlaceholderText("默认 ~/.ssh/known_hosts");
@@ -730,6 +733,7 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     tlsVersions->setCurrentIndex(versionIndex);
     text_["damengKeystoreDirectory"]->setText(s.damengKeystoreDirectory);
     text_["damengKeystorePassword"]->setText(s.damengKeystorePassword);
+    text_["damengKeystoreSecretUri"]->setText(s.keystoreSecretUri);
     check_["saveDamengKeystorePassword"]->setChecked(s.saveDamengKeystorePassword && quesail::hasRememberedSecrets(p));
     check_["sshOverrideDefaults"]->setChecked(t.sessionOptions.has_value());
     showSshSessionOptions(t.sessionOptions.value_or(sshDefaults_));
@@ -739,7 +743,7 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     text_["sshX11Display"]->setText(t.x11Display);
     sshStartup_->setPlainText(t.startupCommand);
     check_["sshRunStartupCommand"]->setChecked(t.runStartupCommand);
-    check_["useSsh"]->setChecked(t.enabled);text_["sshHost"]->setText(t.host);number_["sshPort"]->setValue(t.port);text_["sshUser"]->setText(t.user);select_["sshAuthentication"]->setCurrentIndex(int(t.authentication));text_["sshPassword"]->setText(t.password);text_["sshKey"]->setText(t.keyFile);text_["sshPassphrase"]->setText(t.passphrase);text_["knownHosts"]->setText(t.knownHostsFile);check_["saveSshPassword"]->setChecked(t.savePassword && quesail::hasRememberedSecrets(p));check_["saveSshPassphrase"]->setChecked(t.savePassphrase && quesail::hasRememberedSecrets(p));hostKey=t.hostKey;
+    check_["useSsh"]->setChecked(t.enabled);text_["sshHost"]->setText(t.host);number_["sshPort"]->setValue(t.port);text_["sshUser"]->setText(t.user);select_["sshAuthentication"]->setCurrentIndex(int(t.authentication));text_["sshPassword"]->setText(t.password);text_["sshPasswordSecretUri"]->setText(t.passwordSecretUri);text_["sshKey"]->setText(t.keyFile);text_["sshPassphrase"]->setText(t.passphrase);text_["sshPassphraseSecretUri"]->setText(t.passphraseSecretUri);text_["knownHosts"]->setText(t.knownHostsFile);check_["saveSshPassword"]->setChecked(t.savePassword && quesail::hasRememberedSecrets(p));check_["saveSshPassphrase"]->setChecked(t.savePassphrase && quesail::hasRememberedSecrets(p));hostKey=t.hostKey;
     check_["useHttp"]->setChecked(h.enabled);text_["httpUrl"]->setText(h.url);check_["httpAuthentication"]->setChecked(h.authentication);text_["httpUser"]->setText(h.user);text_["httpPassword"]->setText(h.password);check_["saveHttpPassword"]->setChecked(h.savePassword && quesail::hasRememberedSecrets(p));check_["httpBase64"]->setChecked(h.base64);check_["useProxy"]->setChecked(h.proxyEnabled);text_["proxyHost"]->setText(h.proxyHost);number_["proxyPort"]->setValue(h.proxyPort);text_["proxyUser"]->setText(h.proxyUser);text_["proxyPassword"]->setText(h.proxyPassword);
     select_["netProxyType"]->setCurrentIndex(int(p.proxy.type));
     text_["netProxyHost"]->setText(p.proxy.host);
@@ -847,10 +851,11 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     p.tls=tls->isChecked();auto& s=p.ssl;s.verification=quesail::SslVerification(select_["sslVerification"]->currentIndex());s.keyFile=text_["sslKey"]->text().trimmed();s.certificateFile=text_["sslCertificate"]->text().trimmed();s.caFile=text_["sslCA"]->text().trimmed();s.serverName=text_["sslServerName"]->text().trimmed();s.ciphers=text_["sslCiphers"]->text().trimmed();s.tlsVersions=select_["tlsVersions"]->currentData().toString();s.walletDirectory=text_["oracleWallet"]->text().trimmed();s.serverDN=text_["oracleServerDN"]->text().trimmed();
     s.damengKeystoreDirectory = kind_ == K::Dameng ? text_["damengKeystoreDirectory"]->text().trimmed() : QString{};
     s.damengKeystorePassword = kind_ == K::Dameng && p.tls ? text_["damengKeystorePassword"]->text() : QString{};
+    s.keystoreSecretUri = kind_ == K::Dameng && p.tls ? text_["damengKeystoreSecretUri"]->text().trimmed() : QString{};
     s.saveDamengKeystorePassword = kind_ == K::Dameng && p.tls && check_["saveDamengKeystorePassword"]->isChecked();
     if(s.saveDamengKeystorePassword && s.damengKeystorePassword.isEmpty())
         s.damengKeystorePassword = "changeit";
-    auto& t=p.ssh;t.enabled=kind_==K::Ssh || check_["useSsh"]->isChecked();t.host=text_["sshHost"]->text().trimmed();t.port=number_["sshPort"]->value();t.user=text_["sshUser"]->text().trimmed();t.authentication=quesail::SshAuthentication(select_["sshAuthentication"]->currentIndex());t.password=text_["sshPassword"]->text();t.keyFile=text_["sshKey"]->text().trimmed();t.passphrase=text_["sshPassphrase"]->text();t.knownHostsFile=text_["knownHosts"]->text().trimmed();t.hostKey=hostKey;t.savePassword=check_["saveSshPassword"]->isChecked();t.savePassphrase=check_["saveSshPassphrase"]->isChecked();
+    auto& t=p.ssh;t.enabled=kind_==K::Ssh || check_["useSsh"]->isChecked();t.host=text_["sshHost"]->text().trimmed();t.port=number_["sshPort"]->value();t.user=text_["sshUser"]->text().trimmed();t.authentication=quesail::SshAuthentication(select_["sshAuthentication"]->currentIndex());t.password=text_["sshPassword"]->text();t.passwordSecretUri=text_["sshPasswordSecretUri"]->text().trimmed();t.keyFile=text_["sshKey"]->text().trimmed();t.passphrase=text_["sshPassphrase"]->text();t.passphraseSecretUri=text_["sshPassphraseSecretUri"]->text().trimmed();t.knownHostsFile=text_["knownHosts"]->text().trimmed();t.hostKey=hostKey;t.savePassword=check_["saveSshPassword"]->isChecked();t.savePassphrase=check_["saveSshPassphrase"]->isChecked();
     if (kind_ == K::Ssh) {
         a = {};
         if (check_["sshOverrideDefaults"]->isChecked())
@@ -981,6 +986,7 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     tls->setText(redis ? "使用 TLS 并验证服务器身份" : spanner ? "使用云端 TLS（本机模拟器关闭）" : "使用 SSL");
     showRow(ssl,rows_["damengKeystoreDirectory"],dameng);
     showRow(ssl,text_["damengKeystorePassword"],dameng);
+    showRow(ssl,text_["damengKeystoreSecretUri"],dameng);
     showRow(ssl,check_["saveDamengKeystorePassword"],dameng);
     showRow(ssl,rows_["damengTlsHelp"],dameng);
     const bool httpVerification = quesail::isHttpMetadataService(kind) || kind==K::Mqtt || kind==K::Nats || kind==K::NebulaGraph || kind==K::BigQuery || kind==K::Neo4j || quesail::isCqlFamily(kind) || kind==K::RabbitMq || kind==K::Databend || kind==K::CnosDb || quesail::isEtcd(kind) || quesail::isTrinoFamily(kind);
@@ -1037,8 +1043,9 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
     for(auto key:{"sslKey","sslCertificate","sslCA","oracleWallet"})rows_[key]->setEnabled(tls->isChecked() && !http);for(auto key:{"sslServerName","sslCiphers","oracleServerDN"})text_[key]->setEnabled(tls->isChecked() && !http);select_["tlsVersions"]->setEnabled(tls->isChecked() && !http);select_["sslVerification"]->setEnabled(tls->isChecked() && !http);tls->setEnabled(!http);
     rows_["damengKeystoreDirectory"]->setEnabled(tls->isChecked());
     text_["damengKeystorePassword"]->setEnabled(tls->isChecked());
+    text_["damengKeystoreSecretUri"]->setEnabled(tls->isChecked());
     check_["saveDamengKeystorePassword"]->setEnabled(tls->isChecked() && quesail::localSecretStoreAvailable());
-    for(auto key:{"sshHost","sshUser","sshPassword","sshPassphrase","knownHosts","sshKey"})text_[key]->setEnabled(ssh);number_["sshPort"]->setEnabled(ssh);select_["sshAuthentication"]->setEnabled(ssh);int method=select_["sshAuthentication"]->currentIndex();bool password=method==0 || method==2,key=method==1 || method==2;text_["sshPassword"]->setEnabled(ssh && password);rows_["sshKey"]->setEnabled(ssh && key);text_["sshPassphrase"]->setEnabled(ssh && key);check_["saveSshPassword"]->setEnabled(ssh && password && quesail::localSecretStoreAvailable());check_["saveSshPassphrase"]->setEnabled(ssh && key && quesail::localSecretStoreAvailable());
+    for(auto key:{"sshHost","sshUser","sshPassword","sshPasswordSecretUri","sshPassphrase","sshPassphraseSecretUri","knownHosts","sshKey"})text_[key]->setEnabled(ssh);number_["sshPort"]->setEnabled(ssh);select_["sshAuthentication"]->setEnabled(ssh);int method=select_["sshAuthentication"]->currentIndex();bool password=method==0 || method==2,key=method==1 || method==2;text_["sshPassword"]->setEnabled(ssh && password);text_["sshPasswordSecretUri"]->setEnabled(ssh && password);rows_["sshKey"]->setEnabled(ssh && key);text_["sshPassphrase"]->setEnabled(ssh && key);text_["sshPassphraseSecretUri"]->setEnabled(ssh && key);check_["saveSshPassword"]->setEnabled(ssh && password && quesail::localSecretStoreAvailable());check_["saveSshPassphrase"]->setEnabled(ssh && key && quesail::localSecretStoreAvailable());
     auto showAuth = [this](QWidget* field, bool visible) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 4, 0)
         sshAuthForm_->setRowVisible(field, visible);
@@ -1047,9 +1054,11 @@ void ConnectionOptionsEditor::updateEnabled(){if(check_.isEmpty() || !check_.con
 #endif
     };
     showAuth(text_["sshPassword"], !standalone || password);
+    showAuth(text_["sshPasswordSecretUri"], !standalone || password);
     showAuth(check_["saveSshPassword"], !standalone || password);
     showAuth(rows_["sshKey"], !standalone || key);
     showAuth(text_["sshPassphrase"], !standalone || key);
+    showAuth(text_["sshPassphraseSecretUri"], !standalone || key);
     showAuth(check_["saveSshPassphrase"], !standalone || key);
     text_["httpUrl"]->setEnabled(http);check_["httpAuthentication"]->setEnabled(http);check_["httpBase64"]->setEnabled(http);bool auth=http && check_["httpAuthentication"]->isChecked();text_["httpUser"]->setEnabled(auth);text_["httpPassword"]->setEnabled(auth);check_["saveHttpPassword"]->setEnabled(auth && quesail::localSecretStoreAvailable());check_["useProxy"]->setEnabled(http);bool proxy=http && check_["useProxy"]->isChecked();for(auto key:{"proxyHost","proxyUser","proxyPassword"})text_[key]->setEnabled(proxy);number_["proxyPort"]->setEnabled(proxy);
     const bool snowflakeKeyPair = kind_ == K::Snowflake && snowflakeAuthMode() == quesail::SnowflakeAuthMode::KeyPair;

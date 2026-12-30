@@ -33,7 +33,9 @@ QJsonArray sshInlineJumpsToJson(const QVector<SshInlineJumpHop> &hops) {
             {QStringLiteral("authentication"), int(hop.authentication)},
             {QStringLiteral("keyFile"), hop.keyFile},
             {QStringLiteral("knownHostsFile"), hop.knownHostsFile},
-            {QStringLiteral("hostKey"), hop.hostKey}});
+            {QStringLiteral("hostKey"), hop.hostKey},
+            {QStringLiteral("passwordSecretUri"), hop.passwordSecretUri},
+            {QStringLiteral("passphraseSecretUri"), hop.passphraseSecretUri}});
     }
     return out;
 }
@@ -61,6 +63,8 @@ QVector<SshInlineJumpHop> readSshInlineJumps(const QJsonArray &array) {
         hop.keyFile = obj.value(QStringLiteral("keyFile")).toString();
         hop.knownHostsFile = obj.value(QStringLiteral("knownHostsFile")).toString();
         hop.hostKey = obj.value(QStringLiteral("hostKey")).toString();
+        hop.passwordSecretUri = obj.value(QStringLiteral("passwordSecretUri")).toString();
+        hop.passphraseSecretUri = obj.value(QStringLiteral("passphraseSecretUri")).toString();
         seen.insert(id);
         out.push_back(std::move(hop));
     }

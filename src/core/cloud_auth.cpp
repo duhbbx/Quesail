@@ -1,5 +1,6 @@
 #include "quesail/cloud_auth.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/vault_secret_client.hpp"
 
 #include <QDateTime>
 #include <QDeadlineTimer>
@@ -70,7 +71,9 @@ bool specHasUnsafeControlChars(const CloudAuthSpec &spec) {
 
 bool refHasUnsafeControlChars(const SecretReference &ref) {
     return hasUnsafeControlChars(ref.referenceUri) || hasUnsafeControlChars(ref.vaultAddress) ||
-           hasUnsafeControlChars(ref.fieldName);
+           hasUnsafeControlChars(ref.fieldName) || hasUnsafeControlChars(ref.vaultNamespace) ||
+           hasUnsafeControlChars(ref.vaultAuthMount) || hasUnsafeControlChars(ref.vaultAuthId) ||
+           hasUnsafeControlChars(ref.vaultCaFile) || hasUnsafeControlChars(ref.usernameField);
 }
 
 QString effectiveAzureResourceScope(const CloudAuthSpec &spec) {
@@ -283,16 +286,34 @@ void CloudAuthToken::scrub() noexcept {
 }
 
 bool SecretReference::operator==(const SecretReference &other) const {
-    return std::tie(kind, referenceUri, vaultAddress, fieldName) ==
-           std::tie(other.kind, other.referenceUri, other.vaultAddress, other.fieldName);
+    return std::tie(kind, referenceUri, vaultAddress, fieldName, vaultTransport, vaultAuthMethod,
+                    vaultNamespace, vaultAuthMount, vaultAuthId, vaultCaFile,
+                    vaultInsecureSkipVerify, usernameField, saveVaultAuthSecret, vaultAuthSecret) ==
+           std::tie(other.kind, other.referenceUri, other.vaultAddress, other.fieldName,
+                    other.vaultTransport, other.vaultAuthMethod, other.vaultNamespace,
+                    other.vaultAuthMount, other.vaultAuthId, other.vaultCaFile,
+                    other.vaultInsecureSkipVerify, other.usernameField, other.saveVaultAuthSecret,
+                    other.vaultAuthSecret);
 }
 
 SecretResolutionResult::SecretResolutionResult(SecretResolutionResult &&other) noexcept
     : ok(other.ok),
       value(std::move(other.value)),
+      username(std::move(other.username)),
+      leaseId(std::move(other.leaseId)),
+      leaseDurationSec(other.leaseDurationSec),
+      expiresAtEpochSec(other.expiresAtEpochSec),
+      renewable(other.renewable),
+      fromCache(other.fromCache),
+      isDynamicCredential(other.isDynamicCredential),
       error(std::move(other.error)),
       sourceLabel(std::move(other.sourceLabel)) {
     other.ok = false;
+    other.leaseDurationSec = 0;
+    other.expiresAtEpochSec = 0;
+    other.renewable = false;
+    other.fromCache = false;
+    other.isDynamicCredential = false;
     other.scrub();
 }
 
@@ -301,9 +322,21 @@ SecretResolutionResult &SecretResolutionResult::operator=(SecretResolutionResult
         scrub();
         ok = other.ok;
         value = std::move(other.value);
+        username = std::move(other.username);
+        leaseId = std::move(other.leaseId);
+        leaseDurationSec = other.leaseDurationSec;
+        expiresAtEpochSec = other.expiresAtEpochSec;
+        renewable = other.renewable;
+        fromCache = other.fromCache;
+        isDynamicCredential = other.isDynamicCredential;
         error = std::move(other.error);
         sourceLabel = std::move(other.sourceLabel);
         other.ok = false;
+        other.leaseDurationSec = 0;
+        other.expiresAtEpochSec = 0;
+        other.renewable = false;
+        other.fromCache = false;
+        other.isDynamicCredential = false;
         other.scrub();
     }
     return *this;
@@ -315,6 +348,8 @@ SecretResolutionResult::~SecretResolutionResult() {
 
 void SecretResolutionResult::scrub() noexcept {
     scrubSensitiveString(value);
+    scrubSensitiveString(username);
+    scrubSensitiveString(leaseId);
 }
 
 QString cloudAuthProviderKey(CloudAuthProvider provider) {
@@ -389,6 +424,80 @@ QString secretManagerKindLabel(SecretManagerKind kind) {
     return QStringLiteral("不使用外部密钥管理");
 }
 
+QString vaultTransportModeKey(VaultTransportMode mode) {
+    return mode == VaultTransportMode::Cli ? QStringLiteral("cli") : QStringLiteral("http-api");
+}
+
+VaultTransportMode vaultTransportModeFromKey(const QString &key) {
+    const QString k = key.trimmed().toLower();
+    if (k == QLatin1String("cli"))
+        return VaultTransportMode::Cli;
+    return VaultTransportMode::HttpApi;
+}
+
+QString vaultTransportModeLabel(VaultTransportMode mode) {
+    return mode == VaultTransportMode::Cli
+        ? QStringLiteral("Vault CLI 命令行")
+        : QStringLiteral("原生 HTTP API（免装 CLI）");
+}
+
+QString vaultAuthMethodKey(VaultAuthMethod method) {
+    switch (method) {
+    case VaultAuthMethod::Token: return QStringLiteral("token");
+    case VaultAuthMethod::AppRole: return QStringLiteral("approle");
+    case VaultAuthMethod::Userpass: return QStringLiteral("userpass");
+    }
+    return QStringLiteral("token");
+}
+
+VaultAuthMethod vaultAuthMethodFromKey(const QString &key) {
+    const QString k = key.trimmed().toLower();
+    if (k == QLatin1String("approle") || k == QLatin1String("app_role"))
+        return VaultAuthMethod::AppRole;
+    if (k == QLatin1String("userpass") || k == QLatin1String("user_pass"))
+        return VaultAuthMethod::Userpass;
+    return VaultAuthMethod::Token;
+}
+
+QString vaultAuthMethodLabel(VaultAuthMethod method) {
+    switch (method) {
+    case VaultAuthMethod::Token: return QStringLiteral("Token 令牌");
+    case VaultAuthMethod::AppRole: return QStringLiteral("AppRole (Role ID / Secret ID)");
+    case VaultAuthMethod::Userpass: return QStringLiteral("Userpass (用户名 / 密码)");
+    }
+    return QStringLiteral("Token 令牌");
+}
+
+QString formatVaultHttpPreview(const SecretReference &ref) {
+    const QString addr = !ref.vaultAddress.trimmed().isEmpty()
+        ? ref.vaultAddress.trimmed()
+        : QStringLiteral("<VAULT_ADDR>");
+    QString path;
+    QString uriField;
+    splitPathAndFragment(stripSchemeBody(ref.referenceUri, QLatin1String("vault://")), path, uriField);
+    while (path.startsWith(QLatin1Char('/')))
+        path.remove(0, 1);
+    const QString effectiveAddr = addr.endsWith(QLatin1Char('/')) ? addr.left(int(addr.size()) - 1) : addr;
+    QStringList lines;
+    const QString nsSuffix = ref.vaultNamespace.trimmed().isEmpty()
+        ? QString{}
+        : QStringLiteral(" [X-Vault-Namespace: %1]").arg(ref.vaultNamespace.trimmed());
+    if (ref.vaultAuthMethod == VaultAuthMethod::AppRole) {
+        const QString mount = ref.vaultAuthMount.trimmed().isEmpty() ? QStringLiteral("approle") : ref.vaultAuthMount.trimmed();
+        lines << QStringLiteral("POST %1/v1/auth/%2/login (role_id=%3, secret_id=***)%4")
+                     .arg(effectiveAddr, mount, ref.vaultAuthId.trimmed().isEmpty() ? QStringLiteral("<role_id>") : ref.vaultAuthId.trimmed(), nsSuffix);
+    } else if (ref.vaultAuthMethod == VaultAuthMethod::Userpass) {
+        const QString mount = ref.vaultAuthMount.trimmed().isEmpty() ? QStringLiteral("userpass") : ref.vaultAuthMount.trimmed();
+        lines << QStringLiteral("POST %1/v1/auth/%2/login/%3 (password=***)%4")
+                     .arg(effectiveAddr, mount, ref.vaultAuthId.trimmed().isEmpty() ? QStringLiteral("<username>") : ref.vaultAuthId.trimmed(), nsSuffix);
+    }
+    lines << QStringLiteral("GET %1/v1/%2%3")
+                 .arg(effectiveAddr, path.isEmpty() ? QStringLiteral("<path>") : path, nsSuffix);
+    if (isVaultDatabaseCredsPath(path))
+        lines << QStringLiteral("(Database Secrets Engine: username + password + lease cache)");
+    return lines.join(QLatin1Char('\n'));
+}
+
 QJsonObject cloudAuthSpecToJson(const CloudAuthSpec &spec) {
     QJsonObject obj;
     obj.insert(QStringLiteral("provider"), cloudAuthProviderKey(spec.provider));
@@ -431,6 +540,15 @@ QJsonObject secretReferenceToJson(const SecretReference &ref) {
     obj.insert(QStringLiteral("referenceUri"), ref.referenceUri.trimmed());
     obj.insert(QStringLiteral("vaultAddress"), ref.vaultAddress.trimmed());
     obj.insert(QStringLiteral("fieldName"), ref.fieldName.trimmed());
+    obj.insert(QStringLiteral("vaultTransport"), vaultTransportModeKey(ref.vaultTransport));
+    obj.insert(QStringLiteral("vaultAuthMethod"), vaultAuthMethodKey(ref.vaultAuthMethod));
+    obj.insert(QStringLiteral("vaultNamespace"), ref.vaultNamespace.trimmed());
+    obj.insert(QStringLiteral("vaultAuthMount"), ref.vaultAuthMount.trimmed());
+    obj.insert(QStringLiteral("vaultAuthId"), ref.vaultAuthId.trimmed());
+    obj.insert(QStringLiteral("vaultCaFile"), ref.vaultCaFile.trimmed());
+    obj.insert(QStringLiteral("vaultInsecureSkipVerify"), ref.vaultInsecureSkipVerify);
+    obj.insert(QStringLiteral("usernameField"), ref.usernameField.trimmed());
+    obj.insert(QStringLiteral("saveVaultAuthSecret"), ref.saveVaultAuthSecret);
     return obj;
 }
 
@@ -440,6 +558,15 @@ SecretReference secretReferenceFromJson(const QJsonObject &obj) {
     ref.referenceUri = obj.value(QStringLiteral("referenceUri")).toString().trimmed();
     ref.vaultAddress = obj.value(QStringLiteral("vaultAddress")).toString().trimmed();
     ref.fieldName = obj.value(QStringLiteral("fieldName")).toString().trimmed();
+    ref.vaultTransport = vaultTransportModeFromKey(obj.value(QStringLiteral("vaultTransport")).toString());
+    ref.vaultAuthMethod = vaultAuthMethodFromKey(obj.value(QStringLiteral("vaultAuthMethod")).toString());
+    ref.vaultNamespace = obj.value(QStringLiteral("vaultNamespace")).toString().trimmed();
+    ref.vaultAuthMount = obj.value(QStringLiteral("vaultAuthMount")).toString().trimmed();
+    ref.vaultAuthId = obj.value(QStringLiteral("vaultAuthId")).toString().trimmed();
+    ref.vaultCaFile = obj.value(QStringLiteral("vaultCaFile")).toString().trimmed();
+    ref.vaultInsecureSkipVerify = obj.value(QStringLiteral("vaultInsecureSkipVerify")).toBool(false);
+    ref.usernameField = obj.value(QStringLiteral("usernameField")).toString().trimmed();
+    ref.saveVaultAuthSecret = obj.value(QStringLiteral("saveVaultAuthSecret")).toBool(false);
     return ref;
 }
 
@@ -924,6 +1051,8 @@ SecretResolutionResult resolveExternalSecret(const SecretReference &ref, const C
     }
 
     case SecretManagerKind::HashiCorpVault: {
+        if (effective.vaultTransport == VaultTransportMode::HttpApi)
+            return resolveVaultSecretHttp(effective, cancel, timeoutMs, true);
         const QStringList args = buildVaultArgs(effective);
         if (args.isEmpty()) {
             result.error = QStringLiteral("HashiCorp Vault 引用 URI 格式无效，应为 vault://kv/data/path#field。");
@@ -931,6 +1060,10 @@ SecretResolutionResult resolveExternalSecret(const SecretReference &ref, const C
         }
         if (!effective.vaultAddress.trimmed().isEmpty())
             env.insert(QStringLiteral("VAULT_ADDR"), effective.vaultAddress.trimmed());
+        if (!effective.vaultNamespace.trimmed().isEmpty())
+            env.insert(QStringLiteral("VAULT_NAMESPACE"), effective.vaultNamespace.trimmed());
+        if (effective.vaultAuthMethod == VaultAuthMethod::Token && !effective.vaultAuthSecret.trimmed().isEmpty())
+            env.insert(QStringLiteral("VAULT_TOKEN"), effective.vaultAuthSecret.trimmed());
         ProcessCapture cap = runSafeCli(QStringLiteral("vault"), args, env, cancel, timeoutMs);
         if (!cap.ok) {
             result.error = cap.error;

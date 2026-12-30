@@ -452,6 +452,7 @@ set(quesail_core_sources
     src/core/bi_dashboard.cpp
     src/core/chart_model.cpp
     src/core/cloud_auth.cpp
+    src/core/vault_secret_client.cpp
     src/core/column_lineage.cpp
     src/core/comm_tools.cpp
     src/core/data_compare.cpp

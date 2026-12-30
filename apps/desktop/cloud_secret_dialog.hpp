@@ -66,6 +66,16 @@ private:
     quesail::ui::Button *detectUriButton_ = nullptr;
     quesail::ui::TextInput *vaultAddressEdit_ = nullptr;
     quesail::ui::TextInput *fieldNameEdit_ = nullptr;
+    quesail::ui::Select *vaultTransportSelect_ = nullptr;
+    quesail::ui::Select *vaultAuthMethodSelect_ = nullptr;
+    quesail::ui::TextInput *vaultNamespaceEdit_ = nullptr;
+    quesail::ui::TextInput *vaultAuthMountEdit_ = nullptr;
+    quesail::ui::TextInput *vaultAuthIdEdit_ = nullptr;
+    quesail::ui::TextInput *vaultAuthSecretEdit_ = nullptr;
+    quesail::ui::TextInput *usernameFieldEdit_ = nullptr;
+    quesail::ui::TextInput *vaultCaFileEdit_ = nullptr;
+    quesail::ui::CheckBox *saveVaultAuthSecretCheck_ = nullptr;
+    quesail::ui::CheckBox *vaultInsecureSkipVerifyCheck_ = nullptr;
 
     QPlainTextEdit *cliPreviewEdit_ = nullptr;
     quesail::ui::Button *testCloudButton_ = nullptr;

@@ -91,9 +91,9 @@ struct AdvancedConnectionOptions {
 struct SslConnectionOptions {
     SslVerification verification=SslVerification::Encryption;
     QString caFile,certificateFile,keyFile,ciphers,tlsVersions,serverName,walletDirectory,serverDN;
-    QString damengKeystoreDirectory,damengKeystorePassword;
+    QString damengKeystoreDirectory,damengKeystorePassword,keystoreSecretUri;
     bool saveDamengKeystorePassword=false;
-    bool operator==(const SslConnectionOptions& p)const{return std::tie(verification,caFile,certificateFile,keyFile,ciphers,tlsVersions,serverName,walletDirectory,serverDN,damengKeystoreDirectory,damengKeystorePassword,saveDamengKeystorePassword)==std::tie(p.verification,p.caFile,p.certificateFile,p.keyFile,p.ciphers,p.tlsVersions,p.serverName,p.walletDirectory,p.serverDN,p.damengKeystoreDirectory,p.damengKeystorePassword,p.saveDamengKeystorePassword);}
+    bool operator==(const SslConnectionOptions& p)const{return std::tie(verification,caFile,certificateFile,keyFile,ciphers,tlsVersions,serverName,walletDirectory,serverDN,damengKeystoreDirectory,damengKeystorePassword,keystoreSecretUri,saveDamengKeystorePassword)==std::tie(p.verification,p.caFile,p.certificateFile,p.keyFile,p.ciphers,p.tlsVersions,p.serverName,p.walletDirectory,p.serverDN,p.damengKeystoreDirectory,p.damengKeystorePassword,p.keystoreSecretUri,p.saveDamengKeystorePassword);}
 };
 enum class SshForwardMode { Local, Remote, Dynamic };
 inline QString sshForwardModeLabel(SshForwardMode mode) {
@@ -139,17 +139,20 @@ struct SshInlineJumpHop {
     QString hostKey;
     QString password;   // Session-only, never persisted to JSON.
     QString passphrase; // Session-only, never persisted to JSON.
+    QString passwordSecretUri;
+    QString passphraseSecretUri;
     bool operator==(const SshInlineJumpHop &other) const {
         return std::tie(id, name, host, port, user, authentication, keyFile, knownHostsFile,
-                        hostKey, password, passphrase) ==
+                        hostKey, password, passphrase, passwordSecretUri, passphraseSecretUri) ==
                std::tie(other.id, other.name, other.host, other.port, other.user,
                         other.authentication, other.keyFile, other.knownHostsFile, other.hostKey,
-                        other.password, other.passphrase);
+                        other.password, other.passphrase, other.passwordSecretUri, other.passphraseSecretUri);
     }
 };
 struct SshConnectionOptions {
     bool enabled=false,savePassword=false,savePassphrase=false;
     QString host,user,password,keyFile,passphrase,knownHostsFile,hostKey;
+    QString passwordSecretUri,passphraseSecretUri;
     int port=22;
     SshAuthentication authentication=SshAuthentication::Password;
     QStringList jumpIds;
@@ -164,7 +167,7 @@ struct SshConnectionOptions {
     bool x11SingleConnection = false;
     QVector<SshPortForwardRule> portForwards;
     QString hopProfileId; // Runtime-only jump hop profile id; omitted from JSON and ==.
-    bool operator==(const SshConnectionOptions& p)const{return std::tie(enabled,savePassword,savePassphrase,host,user,password,keyFile,passphrase,knownHostsFile,hostKey,port,authentication,jumpIds,inlineJumps,environment,sessionOptions,startupCommand,runStartupCommand,x11Forwarding,x11Screen,x11Display,x11SingleConnection,portForwards)==std::tie(p.enabled,p.savePassword,p.savePassphrase,p.host,p.user,p.password,p.keyFile,p.passphrase,p.knownHostsFile,p.hostKey,p.port,p.authentication,p.jumpIds,p.inlineJumps,p.environment,p.sessionOptions,p.startupCommand,p.runStartupCommand,p.x11Forwarding,p.x11Screen,p.x11Display,p.x11SingleConnection,p.portForwards);}
+    bool operator==(const SshConnectionOptions& p)const{return std::tie(enabled,savePassword,savePassphrase,host,user,password,keyFile,passphrase,knownHostsFile,hostKey,passwordSecretUri,passphraseSecretUri,port,authentication,jumpIds,inlineJumps,environment,sessionOptions,startupCommand,runStartupCommand,x11Forwarding,x11Screen,x11Display,x11SingleConnection,portForwards)==std::tie(p.enabled,p.savePassword,p.savePassphrase,p.host,p.user,p.password,p.keyFile,p.passphrase,p.knownHostsFile,p.hostKey,p.passwordSecretUri,p.passphraseSecretUri,p.port,p.authentication,p.jumpIds,p.inlineJumps,p.environment,p.sessionOptions,p.startupCommand,p.runStartupCommand,p.x11Forwarding,p.x11Screen,p.x11Display,p.x11SingleConnection,p.portForwards);}
 };
 struct HttpConnectionOptions {
     bool enabled=false,authentication=false,savePassword=false,base64=false,proxyEnabled=false;

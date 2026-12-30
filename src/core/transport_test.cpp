@@ -9,6 +9,7 @@
 #include "quesail/secret_store.hpp"
 #include "quesail/ssh_session.hpp"
 #include "quesail/ssh_tunnel.hpp"
+#include "quesail/vault_secret_client.hpp"
 
 #include <QByteArray>
 #include <QDateTime>
@@ -125,7 +126,8 @@ QString protocolDisplayName(QSsl::SslProtocol proto) {
 
 void tryLoadSshSecrets(ConnectionProfile &copy) {
     if (hasRememberedSecrets(copy) && !copy.secretsLoaded &&
-        copy.ssh.password.isEmpty() && copy.ssh.passphrase.isEmpty()) {
+        (copy.ssh.password.isEmpty() || copy.ssh.passphrase.isEmpty() ||
+         (copy.secretReference.saveVaultAuthSecret && copy.secretReference.vaultAuthSecret.isEmpty()))) {
         // Only fetch remembered secrets needed for SSH; ignore missing DB password errors.
         const bool origSaveDb = copy.savePassword;
         copy.savePassword = false;
@@ -136,6 +138,7 @@ void tryLoadSshSecrets(ConnectionProfile &copy) {
         }
         copy.savePassword = origSaveDb;
     }
+    resolveTransportExternalSecrets(copy);
 }
 
 bool waitTcpConnected(QAbstractSocket &socket, int timeoutMs, const Cancellation &cancel) {
@@ -889,7 +892,13 @@ TransportTestResult testSshTransport(const ConnectionProfile &profile,
     }
 
     ConnectionProfile copy = profile;
-    tryLoadSshSecrets(copy);
+    try {
+        tryLoadSshSecrets(copy);
+    } catch (const std::exception &e) {
+        out.error = QString::fromUtf8(e.what());
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
 
     try {
         ConnectionProfile sshOnly = copy;
@@ -976,14 +985,31 @@ TransportTestResult testSslTransport(const ConnectionProfile &profile,
         out.elapsedMs = timer.elapsed();
         return out;
     }
-    const SslLocalCheckResult local = inspectLocalSslConfiguration(profile);
+    ConnectionProfile copy = profile;
+    try {
+        if (!copy.ssl.keystoreSecretUri.trimmed().isEmpty() && copy.ssl.damengKeystorePassword.isEmpty()) {
+            if (hasRememberedSecrets(copy) && !copy.secretsLoaded &&
+                copy.secretReference.saveVaultAuthSecret && copy.secretReference.vaultAuthSecret.isEmpty()) {
+                const bool origSaveDb = copy.savePassword;
+                copy.savePassword = false;
+                try { loadConnectionSecrets(copy); } catch (const std::exception &) {}
+                copy.savePassword = origSaveDb;
+            }
+            resolveTransportExternalSecrets(copy, cancel);
+        }
+    } catch (const std::exception &e) {
+        out.error = QString::fromUtf8(e.what());
+        out.elapsedMs = timer.elapsed();
+        return out;
+    }
+    const SslLocalCheckResult local = inspectLocalSslConfiguration(copy);
     if (!local.ok) {
         out.error = local.error;
         out.elapsedMs = timer.elapsed();
         return out;
     }
 
-    const TlsProbeMode mode = resolveTlsProbeMode(profile);
+    const TlsProbeMode mode = resolveTlsProbeMode(copy);
     if (mode == TlsProbeMode::LocalPreflightOnly) {
         out.ok = true;
         out.elapsedMs = timer.elapsed();
@@ -995,7 +1021,7 @@ TransportTestResult testSslTransport(const ConnectionProfile &profile,
         return out;
     }
 
-    if (profile.host.trimmed().isEmpty() || profile.port <= 0) {
+    if (copy.host.trimmed().isEmpty() || copy.port <= 0) {
         out.error = trText(QStringLiteral("请先在“常规”页面填写有效的数据库主机与端口"));
         out.elapsedMs = timer.elapsed();
         return out;
@@ -1006,7 +1032,6 @@ TransportTestResult testSslTransport(const ConnectionProfile &profile,
         return out;
     }
 
-    ConnectionProfile copy = profile;
     const int timeoutMs = clampedTimeoutMs(copy);
     std::unique_ptr<SshTunnel> tunnel;
     QString connectHost = copy.host.trimmed();

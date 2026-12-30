@@ -1,6 +1,7 @@
 #include "cloud_secret_dialog.hpp"
 #include "background_job.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/vault_secret_client.hpp"
 #include "components.hpp"
 
 #include <QCheckBox>
@@ -83,8 +84,8 @@ CloudSecretDialog::CloudSecretDialog(const CloudAuthSpec &authSpec,
     setObjectName(QStringLiteral("cloudSecretDialog"));
     setWindowTitle(QStringLiteral("云原生认证与外部密钥管理"));
     setWindowFlag(Qt::WindowContextHelpButtonHint, false);
-    resize(780, 680);
-    setMinimumSize(680, 580);
+    resize(780, 760);
+    setMinimumSize(680, 620);
     applyTheme(this);
 
     const auto p = themePalette(currentThemeMode());
@@ -293,6 +294,70 @@ CloudSecretDialog::CloudSecretDialog(const CloudAuthSpec &authSpec,
     secretGrid->addWidget(makeFieldLabel(QStringLiteral("服务地址 / 账户"), secretCard), 2, 0);
     secretGrid->addWidget(vaultAddressEdit_, 2, 1, 1, 3);
 
+    vaultTransportSelect_ = new Select(secretCard);
+    vaultTransportSelect_->setObjectName(QStringLiteral("vaultTransportSelect"));
+    for (const VaultTransportMode mode : {VaultTransportMode::HttpApi, VaultTransportMode::Cli})
+        vaultTransportSelect_->addItem(vaultTransportModeLabel(mode), static_cast<int>(mode));
+
+    vaultAuthMethodSelect_ = new Select(secretCard);
+    vaultAuthMethodSelect_->setObjectName(QStringLiteral("vaultAuthMethodSelect"));
+    for (const VaultAuthMethod method : {VaultAuthMethod::Token, VaultAuthMethod::AppRole, VaultAuthMethod::Userpass})
+        vaultAuthMethodSelect_->addItem(vaultAuthMethodLabel(method), static_cast<int>(method));
+
+    vaultNamespaceEdit_ = new TextInput(secretCard);
+    vaultNamespaceEdit_->setObjectName(QStringLiteral("vaultNamespaceEdit"));
+    vaultNamespaceEdit_->setPlaceholderText(QStringLiteral("Enterprise Namespace（可选）"));
+
+    vaultAuthMountEdit_ = new TextInput(secretCard);
+    vaultAuthMountEdit_->setObjectName(QStringLiteral("vaultAuthMountEdit"));
+    vaultAuthMountEdit_->setPlaceholderText(QStringLiteral("默认 approle / userpass"));
+
+    vaultAuthIdEdit_ = new TextInput(secretCard);
+    vaultAuthIdEdit_->setObjectName(QStringLiteral("vaultAuthIdEdit"));
+    vaultAuthIdEdit_->setPlaceholderText(QStringLiteral("Role ID 或 Userpass 用户名"));
+
+    vaultAuthSecretEdit_ = new TextInput(secretCard);
+    vaultAuthSecretEdit_->setObjectName(QStringLiteral("vaultAuthSecretEdit"));
+    vaultAuthSecretEdit_->setEchoMode(QLineEdit::Password);
+    vaultAuthSecretEdit_->setPlaceholderText(QStringLiteral("Token / Secret ID / 密码（留空可读取 VAULT_TOKEN）"));
+
+    usernameFieldEdit_ = new TextInput(secretCard);
+    usernameFieldEdit_->setObjectName(QStringLiteral("vaultUsernameFieldEdit"));
+    usernameFieldEdit_->setPlaceholderText(QStringLiteral("可选，如 username"));
+
+    vaultCaFileEdit_ = new TextInput(secretCard);
+    vaultCaFileEdit_->setObjectName(QStringLiteral("vaultCaFileEdit"));
+    vaultCaFileEdit_->setPlaceholderText(QStringLiteral("自定义 CA 证书路径（可选）"));
+
+    saveVaultAuthSecretCheck_ = new CheckBox(QStringLiteral("记住 Vault 认证凭据（本机加密）"), secretCard);
+    saveVaultAuthSecretCheck_->setObjectName(QStringLiteral("saveVaultAuthSecretCheck"));
+
+    vaultInsecureSkipVerifyCheck_ = new CheckBox(QStringLiteral("跳过 TLS 证书校验（仅测试环境）"), secretCard);
+    vaultInsecureSkipVerifyCheck_->setObjectName(QStringLiteral("vaultInsecureSkipVerifyCheck"));
+
+    secretGrid->addWidget(makeFieldLabel(QStringLiteral("Vault 访问模式"), secretCard), 3, 0);
+    secretGrid->addWidget(vaultTransportSelect_, 3, 1);
+    secretGrid->addWidget(makeFieldLabel(QStringLiteral("Vault 认证方式"), secretCard), 3, 2);
+    secretGrid->addWidget(vaultAuthMethodSelect_, 3, 3);
+
+    secretGrid->addWidget(makeFieldLabel(QStringLiteral("Namespace"), secretCard), 4, 0);
+    secretGrid->addWidget(vaultNamespaceEdit_, 4, 1);
+    secretGrid->addWidget(makeFieldLabel(QStringLiteral("认证挂载路径"), secretCard), 4, 2);
+    secretGrid->addWidget(vaultAuthMountEdit_, 4, 3);
+
+    secretGrid->addWidget(makeFieldLabel(QStringLiteral("Role ID / 用户"), secretCard), 5, 0);
+    secretGrid->addWidget(vaultAuthIdEdit_, 5, 1);
+    secretGrid->addWidget(makeFieldLabel(QStringLiteral("认证凭据"), secretCard), 5, 2);
+    secretGrid->addWidget(vaultAuthSecretEdit_, 5, 3);
+
+    secretGrid->addWidget(makeFieldLabel(QStringLiteral("用户名字段"), secretCard), 6, 0);
+    secretGrid->addWidget(usernameFieldEdit_, 6, 1);
+    secretGrid->addWidget(makeFieldLabel(QStringLiteral("Vault CA 证书"), secretCard), 6, 2);
+    secretGrid->addWidget(vaultCaFileEdit_, 6, 3);
+
+    secretGrid->addWidget(saveVaultAuthSecretCheck_, 7, 1);
+    secretGrid->addWidget(vaultInsecureSkipVerifyCheck_, 7, 3);
+
     secretGrid->setColumnStretch(1, 1);
     secretGrid->setColumnStretch(3, 1);
     secretLayout->addLayout(secretGrid);
@@ -373,6 +438,16 @@ CloudSecretDialog::CloudSecretDialog(const CloudAuthSpec &authSpec,
     connect(secretUriEdit_, &QLineEdit::textChanged, this, &CloudSecretDialog::onSecretUriChanged);
     connect(vaultAddressEdit_, &QLineEdit::textChanged, this, refresh);
     connect(fieldNameEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(vaultTransportSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, refresh);
+    connect(vaultAuthMethodSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, refresh);
+    connect(vaultNamespaceEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(vaultAuthMountEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(vaultAuthIdEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(vaultAuthSecretEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(usernameFieldEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(vaultCaFileEdit_, &QLineEdit::textChanged, this, refresh);
+    connect(saveVaultAuthSecretCheck_, &QCheckBox::toggled, this, refresh);
+    connect(vaultInsecureSkipVerifyCheck_, &QCheckBox::toggled, this, refresh);
     connect(detectUriButton_, &QToolButton::clicked, this, &CloudSecretDialog::detectSecretUri);
 
     connect(testCloudButton_, &QToolButton::clicked, this, &CloudSecretDialog::runCloudAuthProbe);
@@ -409,6 +484,18 @@ void CloudSecretDialog::populateFromInputs(const CloudAuthSpec &authSpec, const 
     secretUriEdit_->setText(secretRef.referenceUri);
     vaultAddressEdit_->setText(secretRef.vaultAddress);
     fieldNameEdit_->setText(secretRef.fieldName);
+    const int transportIdx = vaultTransportSelect_->findData(static_cast<int>(secretRef.vaultTransport));
+    vaultTransportSelect_->setCurrentIndex(transportIdx >= 0 ? transportIdx : 0);
+    const int authIdx = vaultAuthMethodSelect_->findData(static_cast<int>(secretRef.vaultAuthMethod));
+    vaultAuthMethodSelect_->setCurrentIndex(authIdx >= 0 ? authIdx : 0);
+    vaultNamespaceEdit_->setText(secretRef.vaultNamespace);
+    vaultAuthMountEdit_->setText(secretRef.vaultAuthMount);
+    vaultAuthIdEdit_->setText(secretRef.vaultAuthId);
+    vaultAuthSecretEdit_->setText(secretRef.vaultAuthSecret);
+    usernameFieldEdit_->setText(secretRef.usernameField);
+    vaultCaFileEdit_->setText(secretRef.vaultCaFile);
+    saveVaultAuthSecretCheck_->setChecked(secretRef.saveVaultAuthSecret);
+    vaultInsecureSkipVerifyCheck_->setChecked(secretRef.vaultInsecureSkipVerify);
 
     syncing_ = false;
     updateFieldStates();
@@ -439,6 +526,16 @@ SecretReference CloudSecretDialog::secretReference() const {
     ref.referenceUri = secretUriEdit_->text().trimmed();
     ref.vaultAddress = vaultAddressEdit_->text().trimmed();
     ref.fieldName = fieldNameEdit_->text().trimmed();
+    ref.vaultTransport = static_cast<VaultTransportMode>(vaultTransportSelect_->currentData().toInt());
+    ref.vaultAuthMethod = static_cast<VaultAuthMethod>(vaultAuthMethodSelect_->currentData().toInt());
+    ref.vaultNamespace = vaultNamespaceEdit_->text().trimmed();
+    ref.vaultAuthMount = vaultAuthMountEdit_->text().trimmed();
+    ref.vaultAuthId = vaultAuthIdEdit_->text().trimmed();
+    ref.vaultAuthSecret = vaultAuthSecretEdit_->text();
+    ref.usernameField = usernameFieldEdit_->text().trimmed();
+    ref.vaultCaFile = vaultCaFileEdit_->text().trimmed();
+    ref.saveVaultAuthSecret = saveVaultAuthSecretCheck_->isChecked();
+    ref.vaultInsecureSkipVerify = vaultInsecureSkipVerifyCheck_->isChecked();
     return ref;
 }
 
@@ -503,9 +600,22 @@ void CloudSecretDialog::updateFieldStates() {
 
     const SecretManagerKind secretKind = static_cast<SecretManagerKind>(secretKindSelect_->currentData().toInt());
     const bool secretEnabled = secretKind != SecretManagerKind::None || !secretUriEdit_->text().trimmed().isEmpty();
-    vaultAddressEdit_->setEnabled(secretKind == SecretManagerKind::HashiCorpVault ||
-                                  secretKind == SecretManagerKind::OnePasswordCli);
+    const bool isVault = secretKind == SecretManagerKind::HashiCorpVault;
+    const bool isVaultHttp = isVault &&
+        static_cast<VaultTransportMode>(vaultTransportSelect_->currentData().toInt()) == VaultTransportMode::HttpApi;
+    const auto vaultAuth = static_cast<VaultAuthMethod>(vaultAuthMethodSelect_->currentData().toInt());
+    vaultAddressEdit_->setEnabled(isVault || secretKind == SecretManagerKind::OnePasswordCli);
     fieldNameEdit_->setEnabled(secretEnabled);
+    vaultTransportSelect_->setEnabled(isVault);
+    vaultAuthMethodSelect_->setEnabled(isVaultHttp);
+    vaultNamespaceEdit_->setEnabled(isVault);
+    vaultAuthMountEdit_->setEnabled(isVaultHttp && vaultAuth != VaultAuthMethod::Token);
+    vaultAuthIdEdit_->setEnabled(isVaultHttp && vaultAuth != VaultAuthMethod::Token);
+    vaultAuthSecretEdit_->setEnabled(isVault);
+    usernameFieldEdit_->setEnabled(isVaultHttp);
+    vaultCaFileEdit_->setEnabled(isVaultHttp);
+    saveVaultAuthSecretCheck_->setEnabled(isVault);
+    vaultInsecureSkipVerifyCheck_->setEnabled(isVaultHttp);
 
     testCloudButton_->setEnabled(!probing_ && cloudEnabled);
     testSecretButton_->setEnabled(!probing_ && secretEnabled);
@@ -578,10 +688,16 @@ void CloudSecretDialog::updateCliPreview() {
         hasAnyConfigured = true;
         switch (ref.kind) {
         case SecretManagerKind::HashiCorpVault: {
-            const QStringList args = buildVaultArgs(ref);
-            lines << quesail::trText(QStringLiteral("[外部密钥] %1")).arg(formatArgListPreview(QStringLiteral("vault"), args));
-            if (args.isEmpty())
-                incomplete = true;
+            if (ref.vaultTransport == VaultTransportMode::HttpApi) {
+                lines << quesail::trText(QStringLiteral("[Vault HTTP API] %1")).arg(formatVaultHttpPreview(ref));
+                if (ref.referenceUri.trimmed().isEmpty())
+                    incomplete = true;
+            } else {
+                const QStringList args = buildVaultArgs(ref);
+                lines << quesail::trText(QStringLiteral("[外部密钥] %1")).arg(formatArgListPreview(QStringLiteral("vault"), args));
+                if (args.isEmpty())
+                    incomplete = true;
+            }
             break;
         }
         case SecretManagerKind::OnePasswordCli: {
@@ -689,6 +805,10 @@ void CloudSecretDialog::runSecretProbe() {
     struct SecretOutcome {
         bool ok = false;
         int valueLen = 0;
+        QString username;
+        qint64 leaseDurationSec = 0;
+        bool renewable = false;
+        bool isDynamic = false;
         QString source;
         QString error;
     };
@@ -698,9 +818,16 @@ void CloudSecretDialog::runSecretProbe() {
     QThread *worker = quesail::ui::createGuardedThread(
         "cloud-secret-probe",
         [ref, cancel, outcome] {
-            SecretResolutionResult res = resolveExternalSecret(ref, cancel, 10000);
+            SecretResolutionResult res =
+                (ref.kind == SecretManagerKind::HashiCorpVault && ref.vaultTransport == VaultTransportMode::HttpApi)
+                    ? resolveVaultSecretHttp(ref, cancel, 10000, false)
+                    : resolveExternalSecret(ref, cancel, 10000);
             outcome->ok = res.ok;
             outcome->valueLen = res.value.size();
+            outcome->username = res.username;
+            outcome->leaseDurationSec = res.leaseDurationSec;
+            outcome->renewable = res.renewable;
+            outcome->isDynamic = res.isDynamicCredential;
             outcome->source = res.sourceLabel;
             outcome->error = res.error;
             res.scrub();
@@ -716,10 +843,20 @@ void CloudSecretDialog::runSecretProbe() {
         guard->probing_ = false;
         guard->updateFieldStates();
         if (outcome->ok) {
-            char msg[160] = {};
-            std::snprintf(msg, sizeof(msg), "密钥解析成功: 长度 %d 字符 (已立即从测试上下文擦除)", outcome->valueLen);
+            QString summary = quesail::trText(QStringLiteral("密钥解析成功: 长度 %1 字符 (已立即从测试上下文擦除)"))
+                                  .arg(outcome->valueLen);
+            if (!outcome->username.isEmpty()) {
+                summary += QStringLiteral(" · ") +
+                           quesail::trText(QStringLiteral("用户名 %1")).arg(outcome->username);
+            }
+            if (outcome->isDynamic && outcome->leaseDurationSec > 0) {
+                summary += QStringLiteral(" · ") +
+                           quesail::trText(QStringLiteral("租约 %1 秒")).arg(outcome->leaseDurationSec);
+                if (outcome->renewable)
+                    summary += QStringLiteral(" · ") + quesail::trText(QStringLiteral("可续租"));
+            }
             guard->probeResultLabel_->setText(
-                QStringLiteral("%1 · %2").arg(outcome->source, QString::fromUtf8(msg)));
+                QStringLiteral("%1 · %2").arg(outcome->source, summary));
         } else {
             guard->probeResultLabel_->setText(
                 quesail::trText(QStringLiteral("密钥解析失败: %1")).arg(outcome->error));

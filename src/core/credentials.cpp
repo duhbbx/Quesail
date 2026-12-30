@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/cloud_auth.hpp"
 #include "quesail/secret_store.hpp"
+#include "quesail/vault_secret_client.hpp"
 #include <QProcess>
 #include <QStandardPaths>
 #include <QJsonDocument>
@@ -35,8 +36,8 @@ QJsonArray localDockerContainers() {
 }
 bool useSessionCredentialsOnly(ConnectionProfile& p) {
     if(hasRememberedSecrets(p))return false;
-    const bool changed=p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.proxy.savePassword || p.ssl.saveDamengKeystorePassword || p.credentialSource==CredentialSource::SystemStore;
-    p.savePassword=p.ssh.savePassword=p.ssh.savePassphrase=p.http.savePassword=p.proxy.savePassword=p.ssl.saveDamengKeystorePassword=false;
+    const bool changed=p.savePassword || p.ssh.savePassword || p.ssh.savePassphrase || p.http.savePassword || p.proxy.savePassword || p.ssl.saveDamengKeystorePassword || p.secretReference.saveVaultAuthSecret || p.credentialSource==CredentialSource::SystemStore;
+    p.savePassword=p.ssh.savePassword=p.ssh.savePassphrase=p.http.savePassword=p.proxy.savePassword=p.ssl.saveDamengKeystorePassword=p.secretReference.saveVaultAuthSecret=false;
     if(p.credentialSource==CredentialSource::SystemStore)p.credentialSource=CredentialSource::Prompt;
     return changed;
 }
@@ -46,7 +47,8 @@ ConnectionProfile resolveCredentials(const ConnectionProfile& original) {
     useSessionCredentialsOnly(profile);
     if(legacy && profile.password.isEmpty())fail("系统钥匙串已停用，请重新输入数据库密码");
     if(hasRememberedSecrets(profile) && !profile.secretsLoaded &&
-       ((profile.savePassword && profile.password.isEmpty()) || (profile.ssh.savePassword && profile.ssh.password.isEmpty()) || (profile.ssh.savePassphrase && profile.ssh.passphrase.isEmpty()) || (profile.http.savePassword && profile.http.password.isEmpty()) || (profile.proxy.savePassword && profile.proxy.password.isEmpty()) || (profile.ssl.saveDamengKeystorePassword && profile.ssl.damengKeystorePassword.isEmpty())))loadConnectionSecrets(profile);
+       ((profile.savePassword && profile.password.isEmpty()) || (profile.ssh.savePassword && profile.ssh.password.isEmpty()) || (profile.ssh.savePassphrase && profile.ssh.passphrase.isEmpty()) || (profile.http.savePassword && profile.http.password.isEmpty()) || (profile.proxy.savePassword && profile.proxy.password.isEmpty()) || (profile.ssl.saveDamengKeystorePassword && profile.ssl.damengKeystorePassword.isEmpty()) || (profile.secretReference.saveVaultAuthSecret && profile.secretReference.vaultAuthSecret.isEmpty())))loadConnectionSecrets(profile);
+    resolveTransportExternalSecrets(profile);
     if(profile.cloudAuth.provider != CloudAuthProvider::None) {
         CloudAuthSpec spec = profile.cloudAuth;
         if (spec.endpointHost.trimmed().isEmpty())
@@ -70,6 +72,8 @@ ConnectionProfile resolveCredentials(const ConnectionProfile& original) {
         if (!resolved.ok || resolved.value.isEmpty())
             fail(quesail::trText(QStringLiteral("外部密钥库读取失败：%1")).arg(resolved.error));
         profile.password = resolved.value;
+        if (!resolved.username.trimmed().isEmpty())
+            profile.user = resolved.username.trimmed();
         return profile;
     }
     if(profile.credentialSource==CredentialSource::Passwordless) profile.password.clear();
