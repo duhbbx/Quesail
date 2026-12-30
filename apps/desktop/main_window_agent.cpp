@@ -7,6 +7,7 @@
 #include "application_settings_editor_prefs.hpp"
 #include "ui_motion.hpp"
 #include <QDesktopServices>
+#include <QScreen>
 #include <QUrl>
 
 QJsonObject MainWindow::runAgentConnectionAction(const QString &name, const QJsonObject &arguments) {
