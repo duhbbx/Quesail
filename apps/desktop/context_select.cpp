@@ -23,7 +23,7 @@
 
 namespace quesail::ui {
 namespace {
-constexpr int rowHeight = 32;
+constexpr int rowHeight = 30;
 constexpr int maximumRows = 10;
 constexpr int copyWidth = 28;
 enum { TreeLabelRole = Qt::UserRole + 100, TreeParentRole, ComboRowRole, TreePathRole, TreeDetailRole, HideTreeIconRole };
@@ -81,7 +81,7 @@ public:
 
     QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
         auto size = QStyledItemDelegate::sizeHint(option, index);
-        size.setHeight(qMax(rowHeight, option.fontMetrics.height() + 12));
+        size.setHeight(qMax(rowHeight, option.fontMetrics.height() + 10));
         return size;
     }
 
@@ -97,7 +97,7 @@ public:
         const bool enabled = item.state & QStyle::State_Enabled;
         const bool highlighted = item.state & (QStyle::State_MouseOver | QStyle::State_Selected);
         const auto &c = quesail::activeThemeSpec().colors;
-        const QRect row = item.rect.adjusted(0, 1, 0, -1);
+        const QRect row = item.rect.adjusted(3, 1, -3, -1);
         const int y = row.center().y();
         painter->save();
         painter->setRenderHint(QPainter::Antialiasing);
@@ -107,38 +107,28 @@ public:
         }
         if (current || (enabled && highlighted)) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(QColor(current ? c.bgSelected : c.bgHover));
+            painter->setBrush(QColor(current ? c.accentSoft : c.bgHover));
             painter->drawRoundedRect(row, 2, 2);
         }
-        if (current) {
-            if (!treeRow) {
-                painter->setBrush(QColor(c.accent));
-                painter->drawRoundedRect(QRectF(row.left() + 3, y - 8, 3, 16), 1.5, 1.5);
-            }
-            painter->setPen(QPen(QColor(c.accentText), 1.6, Qt::SolidLine,
-                                 Qt::RoundCap, Qt::RoundJoin));
-            const int x = treeRow ? row.right() - 19 : row.left() + 13;
-            QPolygonF check;
-            check << QPointF(x, y) << QPointF(x + 3, y + 3) << QPointF(x + 9, y - 3);
-            painter->drawPolyline(check);
-        }
-        int x = row.left() + (treeRow ? 6 : 33);
+        int x = row.left() + (treeRow ? 6 : 12);
         if (!item.icon.isNull()) {
-            const int iconSize = treeRow ? 16 : 20;
-            item.icon.paint(painter, QRect(x, y - iconSize / 2, iconSize, iconSize), Qt::AlignCenter,
+            const int iconSize = 16;
+            const QRect iconRect(x, y - iconSize / 2, iconSize, iconSize);
+            item.icon.paint(painter, QStyle::visualRect(item.direction, row, iconRect), Qt::AlignCenter,
                             enabled ? QIcon::Normal : QIcon::Disabled);
-            x += iconSize + (treeRow ? 7 : 8);
+            x += iconSize + 7;
         }
         if (current || group) item.font.setWeight(QFont::DemiBold);
         painter->setFont(item.font);
-        painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.textSelected : c.textPrimary));
+        painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.accentText : c.textPrimary));
         const bool showCopy = combo_->property("copyContextNames").toBool();
-        if (showCopy && canCopy(index)) {
+        const bool hasCopy = showCopy && canCopy(index);
+        if (hasCopy) {
             const auto copy = quickActionIcon(QuickActionIcon::Copy, false, QColor(c.textSecondary));
-            const auto center = copyButtonRect(row).center();
+            const auto center = QStyle::visualRect(item.direction, row, copyButtonRect(row)).center();
             copy.paint(painter, QRect(center.x() - 9, center.y() - 9, 18, 18));
         }
-        const int trailing = showCopy ? copyWidth : treeRow ? 24 : 0;
+        const int trailing = (showCopy ? copyWidth : 0) + 20;
         QRect text(x, row.top(), qMax(0, row.right() - x - 7 - trailing), row.height());
         const QString filterNeedle = index.model() ? index.model()->property("quesailFilterNeedle").toString() : QString{};
         const auto detail = index.data(TreeDetailRole).toString();
@@ -153,12 +143,21 @@ public:
                                      Qt::CaseInsensitive, Qt::ElideRight);
             text.setWidth(qMax(0, text.width() - width - 9));
             painter->setFont(item.font);
-            painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.textSelected : c.textPrimary));
+            painter->setPen(QColor(!enabled ? c.textDisabled : current ? c.accentText : c.textPrimary));
         }
         drawHighlightedLabelText(painter, text, item.font,
-                                 QColor(!enabled ? c.textDisabled : current ? c.textSelected : c.textPrimary),
+                                 QColor(!enabled ? c.textDisabled : current ? c.accentText : c.textPrimary),
                                  item.text, Qt::AlignLeft | Qt::AlignVCenter, filterNeedle, true,
                                  Qt::CaseInsensitive, Qt::ElideMiddle);
+        if (current) {
+            const QRect mark(hasCopy ? row.right() - copyWidth - 18 : row.right() - 22, y - 7, 14, 14);
+            const auto position = QStyle::visualRect(item.direction, row, mark).center();
+            painter->setPen(QPen(QColor(enabled ? c.accentText : c.textDisabled), 1.6, Qt::SolidLine,
+                                 Qt::RoundCap, Qt::RoundJoin));
+            const QPointF checkmark[] = {position + QPoint(-4, 0), position + QPoint(-1, 3),
+                                         position + QPoint(5, -3)};
+            painter->drawPolyline(checkmark, 3);
+        }
         painter->restore();
     }
 
@@ -525,8 +524,9 @@ bool ContextSelect::eventFilter(QObject* watched, QEvent* event) {
         (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::MouseButtonRelease)) {
         const auto* mouse = static_cast<QMouseEvent*>(event);
         const auto index = options_->indexAt(mouse->pos());
+        const QRect rowRect = options_->visualRect(index).adjusted(3, 1, -3, -1);
         if (mouse->button() == Qt::LeftButton && canCopy(index) &&
-            copyButtonRect(options_->visualRect(index)).contains(mouse->pos())) {
+            QStyle::visualRect(options_->layoutDirection(), rowRect, copyButtonRect(rowRect)).contains(mouse->pos())) {
             if (event->type() == QEvent::MouseButtonRelease) copyName(index);
             return true;
         }
@@ -600,7 +600,7 @@ void ContextSelect::layoutPopup(bool fitWidth) {
         countChildren(countChildren, {});
     }
     const bool hasRows = rows > 0;
-    int itemHeight = qMax(rowHeight, options_->fontMetrics().height() + 12);
+    int itemHeight = qMax(rowHeight, options_->fontMetrics().height() + 10);
     if (hasRows && !tree_) {
         const int rowHint = options_->sizeHintForRow(0);
         if (rowHint > 0)
@@ -638,7 +638,7 @@ void ContextSelect::layoutPopup(bool fitWidth) {
         QFont labelFont = options_->font();
         labelFont.setWeight(QFont::DemiBold);
         const QFontMetrics metrics(labelFont);
-        const int chromeWidth = 95 + (tree_ ? tree_->indentation() : 0) +
+        const int chromeWidth = 80 + (tree_ ? tree_->indentation() : 0) +
                                 (property("copyContextNames").toBool() ? copyWidth : 0);
         for (int row = 0; row < count() && popupWidth < maxWidth; ++row)
             popupWidth = qMax(popupWidth, metrics.horizontalAdvance(itemText(row)) + chromeWidth);

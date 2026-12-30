@@ -8,6 +8,7 @@
 
 #include <QAbstractItemView>
 #include <QApplication>
+#include <QClipboard>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
@@ -394,6 +395,104 @@ private slots:
             QCOMPARE(selPopup->geometry(), selRect);
         }
         sel.hidePopup();
+    }
+
+    void contextSelectMatchesUnifiedSelectDropdownStyle() {
+        const auto &c = quesail::activeThemeSpec().colors;
+        auto closeColor = [](const QColor &a, const QColor &b, int tol = 18) {
+            return qAbs(a.red() - b.red()) <= tol &&
+                   qAbs(a.green() - b.green()) <= tol &&
+                   qAbs(a.blue() - b.blue()) <= tol;
+        };
+
+        QWidget host;
+        host.setGeometry(40, 40, 480, 320);
+        auto *picker = new ContextSelect(&host);
+        picker->setGeometry(16, 16, 220, 28);
+        picker->addItem(QStringLiteral("alpha_db"), QStringLiteral("alpha_db"));
+        picker->addItem(QStringLiteral("beta_db"), QStringLiteral("beta_db"));
+        picker->setCurrentIndex(1);
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+
+        picker->showPopup();
+        auto *popup = picker->findChild<QFrame *>(QStringLiteral("contextPickerPopup"));
+        auto *list = picker->findChild<QListView *>(QStringLiteral("contextPickerList"));
+        QVERIFY(popup && list && list->model() && list->itemDelegate());
+        QTRY_VERIFY(popup->isVisible());
+
+        const int expectedHeight = qMax(30, list->fontMetrics().height() + 10);
+        QCOMPARE(list->sizeHintForRow(1), expectedHeight);
+
+        const QSize imgSize(240, expectedHeight);
+        QImage img(imgSize, QImage::Format_ARGB32_Premultiplied);
+        img.fill(QColor(c.bgSurface));
+        {
+            QPainter p(&img);
+            QStyleOptionViewItem opt;
+            opt.initFrom(list);
+            opt.rect = QRect(0, 0, imgSize.width(), imgSize.height());
+            opt.font = list->font();
+            opt.fontMetrics = list->fontMetrics();
+            opt.state |= QStyle::State_Enabled;
+            list->itemDelegate()->paint(&p, opt, list->model()->index(1, 0));
+        }
+
+        const QRect row = QRect(0, 0, imgSize.width(), imgSize.height()).adjusted(3, 1, -3, -1);
+        // Outer horizontal margin stays surface background (inset row matches Select).
+        QVERIFY(closeColor(img.pixelColor(1, row.center().y()), QColor(c.bgSurface), 6));
+        // Selected row uses accentSoft fill, not a solid left accent bar.
+        QVERIFY(closeColor(img.pixelColor(row.left() + 8, row.top() + 3), QColor(c.accentSoft), 8));
+        int accentBarPixels = 0;
+        for (int y = row.center().y() - 6; y <= row.center().y() + 6; ++y) {
+            if (closeColor(img.pixelColor(row.left() + 4, y), QColor(c.accent), 12))
+                ++accentBarPixels;
+        }
+        QCOMPARE(accentBarPixels, 0);
+
+        // Right-aligned checkmark renders in accentText inside [row.right() - 22, row.right() - 8].
+        int rightCheckPixels = 0;
+        for (int y = row.center().y() - 6; y <= row.center().y() + 6; ++y) {
+            for (int x = row.right() - 22; x <= row.right() - 8; ++x) {
+                if (closeColor(img.pixelColor(x, y), QColor(c.accentText), 40))
+                    ++rightCheckPixels;
+            }
+        }
+        QVERIFY2(rightCheckPixels > 0, "Expected right-aligned checkmark pixels on selected ContextSelect row");
+
+        // With copyContextNames enabled, checkmark shifts left of copy button and clicking copy copies without closing.
+        picker->setProperty("copyContextNames", true);
+        QImage copyImg(imgSize, QImage::Format_ARGB32_Premultiplied);
+        copyImg.fill(QColor(c.bgSurface));
+        {
+            QPainter p(&copyImg);
+            QStyleOptionViewItem opt;
+            opt.initFrom(list);
+            opt.rect = QRect(0, 0, imgSize.width(), imgSize.height());
+            opt.font = list->font();
+            opt.fontMetrics = list->fontMetrics();
+            opt.state |= QStyle::State_Enabled;
+            list->itemDelegate()->paint(&p, opt, list->model()->index(1, 0));
+        }
+        constexpr int copyWidth = 28;
+        int shiftedCheckPixels = 0;
+        for (int y = row.center().y() - 6; y <= row.center().y() + 6; ++y) {
+            for (int x = row.right() - copyWidth - 18; x <= row.right() - copyWidth - 4; ++x) {
+                if (closeColor(copyImg.pixelColor(x, y), QColor(c.accentText), 40))
+                    ++shiftedCheckPixels;
+            }
+        }
+        QVERIFY2(shiftedCheckPixels > 0, "Expected checkmark shifted left of copy button");
+
+        QApplication::clipboard()->setText(QStringLiteral("sentinel"));
+        const QModelIndex row0 = list->model()->index(0, 0);
+        const QRect row0Inset = list->visualRect(row0).adjusted(3, 1, -3, -1);
+        const QPoint copyClickPos(row0Inset.right() - copyWidth / 2, row0Inset.center().y());
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, Qt::NoModifier, copyClickPos);
+        QCOMPARE(QApplication::clipboard()->text(), QStringLiteral("alpha_db"));
+        QCOMPARE(picker->currentIndex(), 1);
+        QVERIFY(popup->isVisible());
+        picker->hidePopup();
     }
 };
 
