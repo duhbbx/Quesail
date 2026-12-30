@@ -6,7 +6,9 @@
 #include "data_pane.hpp"
 #include "editor_live_template_session.hpp"
 #include "live_template_manager_dialog.hpp"
-#include "fulltext_data_search_dialog.hpp"
+#include "fulltext_data_search_pane.hpp"
+#include "connection_controller.hpp"
+#include "navigation_pane.hpp"
 #include "local_kv_browser_pane.hpp"
 #include "main_window.hpp"
 #include "pii_compliance_pane.hpp"
@@ -117,13 +119,62 @@ void openFullTextDataSearchDialog(MainWindow *window,
                                   const QString &schema) {
     if (!window)
         return;
-    auto *dlg = new FullTextDataSearchDialog(window->profiles_, profileId, database, schema, window);
-    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
-    QObject::connect(dlg, &FullTextDataSearchDialog::openPreviewSqlRequested, window,
+    QString effectiveProfileId = profileId;
+    QString effectiveDatabase = database;
+    QString effectiveSchema = schema;
+    if (effectiveProfileId.isEmpty() && window->navigation_) {
+        for (auto *item = window->navigation_->currentItem(); item; item = item->parent()) {
+            const QString id = item->data(0, Qt::UserRole).toString();
+            const auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
+            if (effectiveSchema.isEmpty()) {
+                if (!node.schema.isEmpty())
+                    effectiveSchema = node.schema;
+                else if (node.kind == QLatin1String("schema") && !node.name.isEmpty())
+                    effectiveSchema = node.name;
+            }
+            if (effectiveDatabase.isEmpty()) {
+                if (!node.database.isEmpty())
+                    effectiveDatabase = node.database;
+                else if (node.kind == QLatin1String("database") && !node.name.isEmpty())
+                    effectiveDatabase = node.name;
+            }
+            if (!id.isEmpty()) {
+                effectiveProfileId = id;
+                break;
+            }
+        }
+    }
+    if (!effectiveProfileId.isEmpty()) {
+        bool validDb = false;
+        for (int i = 0; i < int(window->profiles_.size()); ++i) {
+            if (window->profiles_.at(i).id == effectiveProfileId) {
+                validDb = !quesail::isNonDatabaseConnection(window->profiles_.at(i).driver);
+                break;
+            }
+        }
+        if (!validDb) {
+            effectiveProfileId.clear();
+            effectiveDatabase.clear();
+            effectiveSchema.clear();
+        }
+    }
+    auto *pane = new FullTextDataSearchPane(
+        window->profiles_,
+        [window](const QString &id) {
+            return window->connectionController_
+                       ? window->connectionController_->authenticatedProfile(id)
+                       : std::optional<quesail::ConnectionProfile>{};
+        },
+        [window](const QString &id) {
+            return window->navigation_ ? window->navigation_->namespaces(id)
+                                       : QVector<quesail::CatalogNode>{};
+        },
+        effectiveProfileId, effectiveDatabase, effectiveSchema, window);
+    QObject::connect(pane, &FullTextDataSearchPane::openPreviewSqlRequested, window,
                      [window](const QString &pid, const QString &db, const QString &sch, const QString &sql) {
                          window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, sch);
                      });
-    QObject::connect(dlg, &FullTextDataSearchDialog::openTableRowRequested, window,
+    QObject::connect(pane, &FullTextDataSearchPane::openTableRowRequested, window,
                      [window](const QString &pid, const quesail::CatalogNode &node,
                               const QString &col, const QVariant &val) {
                          auto it = window->profiles_.cend();
@@ -135,10 +186,13 @@ void openFullTextDataSearchDialog(MainWindow *window,
                          if (auto *dp = window->createDataPane(*it, node)) {
                              if (!col.isEmpty())
                                  dp->applyInitialFilter(col, quesail::DataFilter::Equal, val);
-                             window->addWorkspaceTab(dp, dp->tabTitle(), quesail::ui::databaseIcon(it->driver));
+                             const int dpIdx = window->addWorkspaceTab(dp, dp->tabTitle(), quesail::ui::databaseIcon(it->driver));
+                             window->tabs_->setCurrentIndex(dpIdx);
                          }
                      });
-    dlg->show();
+    const int idx = window->addTranslatedWorkspaceTab(pane, QStringLiteral("全库数据全文检索"),
+                                                      quickActionIcon(QuickActionIcon::Search));
+    window->tabs_->setCurrentIndex(idx);
 }
 
 void openLiveTemplateManagerDialog(MainWindow *window) {

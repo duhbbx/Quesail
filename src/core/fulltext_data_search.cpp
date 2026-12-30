@@ -3,7 +3,9 @@
 #include "quesail/fulltext_data_search.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database.hpp"
+#include "quesail/database_scope.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/schema_data_compare.hpp"
 #include "quesail/types.hpp"
 
 #include <QHash>
@@ -231,14 +233,86 @@ FullTextDataSearchResult runFullTextDataSearch(
         ConnectionProfile effectiveProfile = profile;
         if (!options.database.trimmed().isEmpty())
             effectiveProfile.database = options.database.trimmed();
+        const QString requestedSchema = options.schema.trimmed();
+        CatalogNode scopeNode;
+        scopeNode.database = effectiveProfile.database;
+        scopeNode.schema = requestedSchema;
+        if (!requestedSchema.isEmpty()) {
+            scopeNode.kind = QStringLiteral("schema");
+            scopeNode.name = requestedSchema;
+        } else if (!effectiveProfile.database.isEmpty()) {
+            scopeNode.kind = QStringLiteral("database");
+            scopeNode.name = effectiveProfile.database;
+        } else {
+            scopeNode.kind = QStringLiteral("connection");
+            scopeNode.name = effectiveProfile.name;
+        }
+        effectiveProfile = scopeDatabase(std::move(effectiveProfile), scopeNode);
         auto db = connectDatabase(effectiveProfile);
         if (!db) {
             result.warnings.append(quesail::trText(QStringLiteral("无法建立数据库连接")));
             return result;
         }
 
-        const QStringList targets = options.tables.isEmpty() ? db->tables() : options.tables;
-        const int total = targets.size();
+        QVector<CatalogNode> targetNodes;
+        if (!options.targetNodes.isEmpty()) {
+            targetNodes.reserve(options.targetNodes.size());
+            for (int i = 0; i < int(options.targetNodes.size()); ++i) {
+                CatalogNode node = options.targetNodes.at(i);
+                node.kind = QStringLiteral("table");
+                if (node.database.isEmpty())
+                    node.database = effectiveProfile.database;
+                if (node.schema.isEmpty())
+                    node.schema = requestedSchema;
+                if (node.object.isEmpty())
+                    node.object = node.name;
+                if (node.name.isEmpty())
+                    node.name = node.object;
+                if (!node.object.trimmed().isEmpty())
+                    targetNodes.append(node);
+            }
+        } else if (!options.tables.isEmpty()) {
+            targetNodes.reserve(options.tables.size());
+            for (int i = 0; i < int(options.tables.size()); ++i) {
+                const QString tableName = options.tables.at(i).trimmed();
+                if (tableName.isEmpty())
+                    continue;
+                CatalogNode node;
+                node.kind = QStringLiteral("table");
+                node.database = effectiveProfile.database;
+                node.schema = requestedSchema;
+                node.object = tableName;
+                node.name = tableName;
+                targetNodes.append(node);
+            }
+        } else {
+            try {
+                targetNodes = collectScopeTables(*db, effectiveProfile, scopeNode, cancel);
+            } catch (const std::exception &) {
+                if (cancel && cancel->load()) {
+                    result.cancelled = true;
+                    return result;
+                }
+            }
+            if (targetNodes.isEmpty()) {
+                const QStringList fallbackTables = db->tables();
+                targetNodes.reserve(fallbackTables.size());
+                for (int i = 0; i < int(fallbackTables.size()); ++i) {
+                    const QString tableName = fallbackTables.at(i).trimmed();
+                    if (tableName.isEmpty())
+                        continue;
+                    CatalogNode node;
+                    node.kind = QStringLiteral("table");
+                    node.database = effectiveProfile.database;
+                    node.schema = requestedSchema;
+                    node.object = tableName;
+                    node.name = tableName;
+                    targetNodes.append(node);
+                }
+            }
+        }
+
+        const int total = int(targetNodes.size());
         const int totalCap = qBound(1, options.maxTotalMatches, 5000);
         QueryLimits limits;
         limits.maxRows = qBound(1, options.maxMatchesPerTable, 500);
@@ -246,16 +320,14 @@ FullTextDataSearchResult runFullTextDataSearch(
         limits.maxBytes = 8 * 1024 * 1024;
 
         QHash<QString, QVector<TableColumn>> prefetchedCols;
+        auto nodeCacheKey = [](const QString &sch, const QString &obj) {
+            return sch.trimmed() + QLatin1Char('\n') + obj.trimmed();
+        };
         if (total >= 2) {
             const auto k = effectiveProfile.driver;
             const bool canBatch = isMySqlFamily(k) || usesNativePostgres(k) ||
                                   usesOracleSql(k) || k == DatabaseKind::Dameng || k == DatabaseKind::SQLServer;
-            const QString schema = options.schema.trimmed();
-            const QString scopeVal = isMySqlFamily(k)
-                ? effectiveProfile.database
-                : (schema.isEmpty() && k == DatabaseKind::SQLServer ? QStringLiteral("dbo")
-                   : schema.isEmpty() && usesNativePostgres(k) ? QStringLiteral("public") : schema);
-            if (canBatch && !scopeVal.isEmpty()) {
+            if (canBatch) {
                 auto litVal = [k](QString s) {
                     if (isMySqlFamily(k))
                         return s.isEmpty() ? QStringLiteral("''")
@@ -264,51 +336,64 @@ FullTextDataSearchResult runFullTextDataSearch(
                     s.replace(QLatin1Char('\''), QStringLiteral("''"));
                     return (usesNativePostgres(k) ? QStringLiteral("E'") : k == DatabaseKind::SQLServer ? QStringLiteral("N'") : QStringLiteral("'")) + s + QLatin1Char('\'');
                 };
-                const QString scopeLit = litVal(scopeVal);
-                for (int off = 0; off < total; off += 64) {
-                    if (cancel && cancel->load()) break;
-                    QStringList chunk;
-                    const int end = std::min(off + 64, total);
-                    for (int i = off; i < end; ++i) {
-                        const QString nm = targets.at(i).trimmed();
-                        if (!nm.isEmpty()) chunk.append(litVal(nm));
-                    }
-                    if (chunk.isEmpty()) continue;
-                    const QString inList = chunk.join(QStringLiteral(", "));
-                    QString sql;
-                    if (isMySqlFamily(k)) {
-                        sql = QStringLiteral("SELECT table_name, column_name, column_type FROM information_schema.columns "
-                                             "WHERE table_schema = %1 AND table_name IN (%2) ORDER BY table_name, ordinal_position").arg(scopeLit, inList);
-                    } else if (usesNativePostgres(k)) {
-                        sql = QStringLiteral("SELECT t.relname, a.attname, format_type(a.atttypid, a.atttypmod) "
-                                             "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t ON t.oid = a.attrelid "
-                                             "JOIN pg_catalog.pg_namespace s ON s.oid = t.relnamespace "
-                                             "WHERE s.nspname = %1 AND t.relname IN (%2) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY t.relname, a.attnum").arg(scopeLit, inList);
-                    } else if (k == DatabaseKind::SQLServer) {
-                        sql = QStringLiteral("SELECT t.name, c.name, TYPE_NAME(c.user_type_id) FROM sys.tables t "
-                                             "JOIN sys.schemas s ON s.schema_id = t.schema_id JOIN sys.columns c ON c.object_id = t.object_id "
-                                             "WHERE s.name = %1 AND t.name IN (%2) ORDER BY t.name, c.column_id").arg(scopeLit, inList);
-                    } else if (k == DatabaseKind::Dameng) {
-                        sql = QStringLiteral("SELECT table_name, column_name, data_type FROM SYS.ALL_TAB_COLUMNS "
-                                             "WHERE owner = %1 AND table_name IN (%2) ORDER BY table_name, column_id").arg(scopeLit, inList);
-                    } else {
-                        sql = QStringLiteral("SELECT table_name, column_name, data_type FROM all_tab_cols "
-                                             "WHERE owner = %1 AND table_name IN (%2) AND hidden_column = 'NO' ORDER BY table_name, column_id").arg(scopeLit, inList);
-                    }
-                    try {
-                        const auto qr = db->execute(sql, {16384, 4 * 1024 * 1024, 16 * 1024 * 1024}, cancel);
-                        if (!qr.cancelled && qr.error.isEmpty() && !qr.truncated && !qr.cellTruncated) {
-                            for (const auto &row : qr.rows) {
-                                const QString tbl = row.value(0).toString();
-                                if (tbl.isEmpty()) continue;
-                                TableColumn col;
-                                col.name = col.originalName = row.value(1).toString();
-                                col.type = row.value(2).toString();
-                                prefetchedCols[tbl].append(col);
-                            }
-                        }
-                    } catch (const std::exception &) {
+                QHash<QString, QStringList> tablesByScope;
+                for (int i = 0; i < total; ++i) {
+                    const auto &node = targetNodes.at(i);
+                    const QString nodeSchema = node.schema.trimmed();
+                    const QString scopeVal = isMySqlFamily(k)
+                        ? (node.database.trimmed().isEmpty() ? effectiveProfile.database : node.database.trimmed())
+                        : (nodeSchema.isEmpty() && k == DatabaseKind::SQLServer ? QStringLiteral("dbo")
+                           : nodeSchema.isEmpty() && usesNativePostgres(k) ? QStringLiteral("public") : nodeSchema);
+                    if (!scopeVal.isEmpty() && !node.object.trimmed().isEmpty())
+                        tablesByScope[scopeVal].append(node.object.trimmed());
+                }
+                for (auto sit = tablesByScope.cbegin(); sit != tablesByScope.cend(); ++sit) {
+                    const QString scopeVal = sit.key();
+                    const QStringList &scopeTables = sit.value();
+                    const QString scopeLit = litVal(scopeVal);
+                    for (int off = 0; off < int(scopeTables.size()); off += 64) {
                         if (cancel && cancel->load()) break;
+                        QStringList chunk;
+                        const int end = std::min(off + 64, int(scopeTables.size()));
+                        for (int i = off; i < end; ++i)
+                            chunk.append(litVal(scopeTables.at(i)));
+                        if (chunk.isEmpty()) continue;
+                        const QString inList = chunk.join(QStringLiteral(", "));
+                        QString sql;
+                        if (isMySqlFamily(k)) {
+                            sql = QStringLiteral("SELECT table_name, column_name, column_type FROM information_schema.columns "
+                                                 "WHERE table_schema = %1 AND table_name IN (%2) ORDER BY table_name, ordinal_position").arg(scopeLit, inList);
+                        } else if (usesNativePostgres(k)) {
+                            sql = QStringLiteral("SELECT t.relname, a.attname, format_type(a.atttypid, a.atttypmod) "
+                                                 "FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class t ON t.oid = a.attrelid "
+                                                 "JOIN pg_catalog.pg_namespace s ON s.oid = t.relnamespace "
+                                                 "WHERE s.nspname = %1 AND t.relname IN (%2) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY t.relname, a.attnum").arg(scopeLit, inList);
+                        } else if (k == DatabaseKind::SQLServer) {
+                            sql = QStringLiteral("SELECT t.name, c.name, TYPE_NAME(c.user_type_id) FROM sys.tables t "
+                                                 "JOIN sys.schemas s ON s.schema_id = t.schema_id JOIN sys.columns c ON c.object_id = t.object_id "
+                                                 "WHERE s.name = %1 AND t.name IN (%2) ORDER BY t.name, c.column_id").arg(scopeLit, inList);
+                        } else if (k == DatabaseKind::Dameng) {
+                            sql = QStringLiteral("SELECT table_name, column_name, data_type FROM SYS.ALL_TAB_COLUMNS "
+                                                 "WHERE owner = %1 AND table_name IN (%2) ORDER BY table_name, column_id").arg(scopeLit, inList);
+                        } else {
+                            sql = QStringLiteral("SELECT table_name, column_name, data_type FROM all_tab_cols "
+                                                 "WHERE owner = %1 AND table_name IN (%2) AND hidden_column = 'NO' ORDER BY table_name, column_id").arg(scopeLit, inList);
+                        }
+                        try {
+                            const auto qr = db->execute(sql, {16384, 4 * 1024 * 1024, 16 * 1024 * 1024}, cancel);
+                            if (!qr.cancelled && qr.error.isEmpty() && !qr.truncated && !qr.cellTruncated) {
+                                for (const auto &row : qr.rows) {
+                                    const QString tbl = row.value(0).toString();
+                                    if (tbl.isEmpty()) continue;
+                                    TableColumn col;
+                                    col.name = col.originalName = row.value(1).toString();
+                                    col.type = row.value(2).toString();
+                                    prefetchedCols[nodeCacheKey(scopeVal, tbl)].append(col);
+                                }
+                            }
+                        } catch (const std::exception &) {
+                            if (cancel && cancel->load()) break;
+                        }
                     }
                 }
             }
@@ -323,21 +408,25 @@ FullTextDataSearchResult runFullTextDataSearch(
                 result.truncated = true;
                 break;
             }
-            const QString tableName = targets.at(t).trimmed();
+            const CatalogNode node = targetNodes.at(t);
+            const QString tableName = node.object.trimmed();
             if (tableName.isEmpty())
                 continue;
+            const QString displayTable = node.schema.trimmed().isEmpty()
+                                             ? tableName
+                                             : (node.schema.trimmed() + QLatin1Char('.') + tableName);
             if (onProgress)
-                onProgress(t, total, tableName);
+                onProgress(t, total, displayTable);
 
-            CatalogNode node;
-            node.kind = QStringLiteral("table");
-            node.database = effectiveProfile.database;
-            node.schema = options.schema.trimmed();
-            node.object = tableName;
-            node.name = tableName;
+            const auto k = effectiveProfile.driver;
+            const QString nodeSchema = node.schema.trimmed();
+            const QString scopeVal = isMySqlFamily(k)
+                ? (node.database.trimmed().isEmpty() ? effectiveProfile.database : node.database.trimmed())
+                : (nodeSchema.isEmpty() && k == DatabaseKind::SQLServer ? QStringLiteral("dbo")
+                   : nodeSchema.isEmpty() && usesNativePostgres(k) ? QStringLiteral("public") : nodeSchema);
 
             QStringList columns;
-            const auto pfIt = prefetchedCols.constFind(tableName);
+            const auto pfIt = prefetchedCols.constFind(nodeCacheKey(scopeVal, tableName));
             if (pfIt != prefetchedCols.cend() && !pfIt.value().isEmpty()) {
                 columns = filterSearchableColumns(pfIt.value(), options.columnScope, options.maxColumnsPerTable);
             } else try {
@@ -345,7 +434,7 @@ FullTextDataSearchResult runFullTextDataSearch(
                 columns = filterSearchableColumns(def.columns, options.columnScope, options.maxColumnsPerTable);
             } catch (const std::exception &ex) {
                 result.warnings.append(quesail::trText(QStringLiteral("%1 读取列失败：%2"))
-                                           .arg(tableName, QString::fromUtf8(ex.what())));
+                                           .arg(displayTable, QString::fromUtf8(ex.what())));
                 continue;
             }
             if (columns.isEmpty())
@@ -366,11 +455,11 @@ FullTextDataSearchResult runFullTextDataSearch(
                     break;
                 }
                 result.warnings.append(quesail::trText(QStringLiteral("%1 扫描失败：%2"))
-                                           .arg(tableName, QString::fromUtf8(ex.what())));
+                                           .arg(displayTable, QString::fromUtf8(ex.what())));
                 continue;
             }
             if (!qr.error.isEmpty()) {
-                result.warnings.append(quesail::trText(QStringLiteral("%1 扫描出错：%2")).arg(tableName, qr.error));
+                result.warnings.append(quesail::trText(QStringLiteral("%1 扫描出错：%2")).arg(displayTable, qr.error));
                 continue;
             }
             if (qr.rows.isEmpty())

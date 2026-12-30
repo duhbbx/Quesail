@@ -367,7 +367,7 @@ set(quesail_desktop_library_sources
     apps/desktop/workspace_split_controller.cpp
     apps/desktop/local_history_dialog.cpp
     apps/desktop/live_template_manager_dialog.cpp
-    apps/desktop/fulltext_data_search_dialog.cpp
+    apps/desktop/fulltext_data_search_pane.cpp
     apps/desktop/main_window_wave2_tools.cpp
     apps/desktop/database_tools.cpp
     apps/desktop/db2_mqt_dialog.cpp

@@ -27,6 +27,7 @@ struct FullTextDataSearchOptions {
     QString database;
     QString schema;
     QStringList tables;
+    QVector<CatalogNode> targetNodes;
     QString query;
     DatabaseSearchMode mode = DatabaseSearchMode::Contains;
     bool caseSensitive = false;
