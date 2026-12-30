@@ -7,7 +7,10 @@
 #include <QEvent>
 #include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QHideEvent>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPointer>
 #include <QProxyStyle>
 #include <QResizeEvent>
@@ -50,9 +53,68 @@ void ToolbarMenu::setVisible(bool visible) {
     }
 }
 
+void ToolbarMenu::setStayOpenOnTrigger(bool stayOpen) {
+    stayOpenOnTrigger_ = stayOpen;
+}
+
+void ToolbarMenu::togglePopup() {
+    if (isVisible()) {
+        hide();
+        return;
+    }
+    if (hiddenByAnchorPress_ && lastHiddenTimer_.isValid() && lastHiddenTimer_.elapsed() < 250) {
+        hiddenByAnchorPress_ = false;
+        return;
+    }
+    hiddenByAnchorPress_ = false;
+    if (anchor_)
+        popup(anchor_->mapToGlobal(QPoint(0, anchor_->height())));
+}
+
 void ToolbarMenu::paintEvent(QPaintEvent *event) {
     paintPopupSurface(*this, activeThemeSpec().colors.menuPopupBg);
     QMenu::paintEvent(event);
+}
+
+void ToolbarMenu::mousePressEvent(QMouseEvent *event) {
+    if (stayOpenOnTrigger_ && event && !rect().contains(event->pos()) && anchor_) {
+        const QPoint inAnchor = anchor_->mapFromGlobal(mapToGlobal(event->pos()));
+        if (anchor_->rect().contains(inAnchor))
+            hiddenByAnchorPress_ = true;
+    }
+    QMenu::mousePressEvent(event);
+}
+
+void ToolbarMenu::mouseReleaseEvent(QMouseEvent *event) {
+    if (stayOpenOnTrigger_ && event && rect().contains(event->pos())) {
+        QAction *act = actionAt(event->pos());
+        if (act && act->isEnabled() && !act->isSeparator() && !act->menu()) {
+            act->trigger();
+            update();
+            event->accept();
+            return;
+        }
+    }
+    QMenu::mouseReleaseEvent(event);
+}
+
+void ToolbarMenu::keyPressEvent(QKeyEvent *event) {
+    if (stayOpenOnTrigger_ && event &&
+        (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Space)) {
+        QAction *act = activeAction();
+        if (act && act->isEnabled() && !act->isSeparator() && !act->menu()) {
+            act->trigger();
+            update();
+            event->accept();
+            return;
+        }
+    }
+    QMenu::keyPressEvent(event);
+}
+
+void ToolbarMenu::hideEvent(QHideEvent *event) {
+    lastHiddenTimer_.restart();
+    QMenu::hideEvent(event);
 }
 
 QRect ToolbarMenu::targetGeometry() const {

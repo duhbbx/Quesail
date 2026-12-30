@@ -954,6 +954,7 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     searchOptionsBtn_->setCursor(Qt::PointingHandCursor);
     auto *optionsMenu = new quesail::ui::ToolbarMenu(searchOptionsBtn_, Qt::AlignRight);
     optionsMenu->setObjectName("navSearchOptionsMenu");
+    optionsMenu->setStayOpenOnTrigger(true);
     optionsMenu->setMinimumWidth(132);
     const auto syncOptionsMenuFont = [optionsMenu] {
         QFont compactFont = optionsMenu->font();
@@ -1037,9 +1038,9 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     optClearAll_->setObjectName("navSearchClearOptions");
     optClearAll_->setEnabled(false);
 
-    connect(searchOptionsBtn_, &QToolButton::clicked, this, [this, optionsMenu, syncOptionsMenuFont] {
+    connect(searchOptionsBtn_, &QToolButton::clicked, this, [optionsMenu, syncOptionsMenuFont] {
         syncOptionsMenuFont();
-        optionsMenu->popup(searchOptionsBtn_->mapToGlobal(QPoint(0, searchOptionsBtn_->height())));
+        optionsMenu->togglePopup();
     });
     searchBoxLayout->addWidget(searchOptionsBtn_);
 
@@ -1047,14 +1048,21 @@ NavigationPane::NavigationPane(quesail::QueryService &service,
     searchRow->setContentsMargins(4, 3, 4, 4);
     searchRow->setSpacing(4);
     searchRow->addWidget(searchBar_, 1);
-    auto *collapse = new quesail::ui::Button("收起", "collapseNavigation", quesail::ui::QuickActionIcon::Fold);
+    auto *navQuickBtns = new QHBoxLayout;
+    navQuickBtns->setContentsMargins(0, 0, 0, 0);
+    navQuickBtns->setSpacing(1);
+    auto *collapse = new quesail::ui::Button({}, "collapseNavigation", quesail::ui::QuickActionIcon::Fold, this);
+    collapse->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    collapse->setAccessibleName("收起");
     collapse->setToolTip("折叠全部导航节点");
     closeAllConnectionsBtn_ = new quesail::ui::Button({}, "closeAllConnectionsButton", quesail::ui::QuickActionIcon::Disconnect, this);
+    closeAllConnectionsBtn_->setToolButtonStyle(Qt::ToolButtonIconOnly);
     closeAllConnectionsBtn_->setToolTip("关闭全部连接");
     closeAllConnectionsBtn_->setEnabled(false);
     connect(closeAllConnectionsBtn_, &QToolButton::clicked, this, &NavigationPane::closeAllConnectionsRequested);
-    searchRow->addWidget(closeAllConnectionsBtn_);
-    searchRow->addWidget(collapse);
+    navQuickBtns->addWidget(closeAllConnectionsBtn_);
+    navQuickBtns->addWidget(collapse);
+    searchRow->addLayout(navQuickBtns);
     layout->addLayout(searchRow);
     updateSearchOptionsUi();
 

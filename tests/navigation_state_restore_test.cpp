@@ -9,6 +9,7 @@
 #include "quesail/profile_store.hpp"
 #include "quesail/query_service.hpp"
 #include "select.hpp"
+#include "toolbar_menu.hpp"
 #include "workspace_session_store.hpp"
 
 #include <QApplication>
@@ -825,6 +826,75 @@ private slots:
         // Click toolbar close-all button -> emits closeAllConnectionsRequested.
         closeAllBtn->click();
         QCOMPARE(closeAllSpy.count(), 1);
+    }
+
+    void compactNavQuickButtonsAndPersistentSearchOptionsMenu() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QueryService service;
+        QVector<ConnectionProfile> profiles;
+        ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
+        QJsonObject tableSettings;
+        NavigationPane pane(service, profiles, store, dir.filePath(QStringLiteral("meta.db")),
+                            tableSettings, [](const QJsonObject &) { return true; },
+                            [](ConnectionProfile &) { return false; });
+        pane.resize(320, 420);
+        pane.show();
+        QTest::qWait(20);
+
+        auto *closeAllBtn = pane.findChild<QToolButton *>(QStringLiteral("closeAllConnectionsButton"));
+        auto *collapseBtn = pane.findChild<QToolButton *>(QStringLiteral("collapseNavigation"));
+        auto *optionsBtn = pane.findChild<QToolButton *>(QStringLiteral("navSearchOptions"));
+        auto *optMenu = optionsBtn ? static_cast<ui::ToolbarMenu *>(optionsBtn->findChild<QMenu *>(QStringLiteral("navSearchOptionsMenu"))) : nullptr;
+        QVERIFY(closeAllBtn && collapseBtn && optionsBtn && optMenu);
+
+        // Collapse button is icon-only with hover tooltip and sits tightly beside close-all.
+        QVERIFY(collapseBtn->text().isEmpty());
+        QCOMPARE(collapseBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
+        QVERIFY(!collapseBtn->toolTip().isEmpty());
+        const int gap = collapseBtn->geometry().left() - closeAllBtn->geometry().right() - 1;
+        QVERIFY2(gap >= 0 && gap <= 4, qPrintable(QStringLiteral("expected tight gap <= 4px, got %1").arg(gap)));
+
+        // Search options menu stays open across multiple selections and clears.
+        QVERIFY(optMenu->stayOpenOnTrigger());
+        optMenu->togglePopup();
+        QTRY_VERIFY(optMenu->isVisible());
+
+        auto clickAction = [&](const char *objectName) -> QAction * {
+            auto *act = optMenu->findChild<QAction *>(QLatin1String(objectName));
+            if (!act) return nullptr;
+            const QRect rect = optMenu->actionGeometry(act);
+            if (!rect.isValid()) return nullptr;
+            QTest::mouseClick(optMenu, Qt::LeftButton, Qt::NoModifier, rect.center());
+            QCoreApplication::processEvents();
+            return act;
+        };
+
+        auto *actExact = clickAction("navSearchModeExact");
+        QVERIFY(actExact && actExact->isChecked());
+        QVERIFY(optMenu->isVisible());
+
+        auto *actCase = clickAction("navSearchCaseSensitive");
+        QVERIFY(actCase && actCase->isChecked());
+        QVERIFY(optMenu->isVisible());
+
+        auto *actTable = clickAction("navSearchTypeTable");
+        QVERIFY(actTable && actTable->isChecked());
+        QVERIFY(optMenu->isVisible());
+
+        QVERIFY(clickAction("navSearchClearOptions") != nullptr);
+        QVERIFY(!actExact->isChecked() && !actCase->isChecked() && !actTable->isChecked());
+        QVERIFY(optMenu->isVisible());
+
+        // Toggle closes when already open.
+        optMenu->togglePopup();
+        QTRY_VERIFY(!optMenu->isVisible());
+
+        // Reopen and close via Escape.
+        optMenu->togglePopup();
+        QTRY_VERIFY(optMenu->isVisible());
+        QTest::keyClick(optMenu, Qt::Key_Escape);
+        QTRY_VERIFY(!optMenu->isVisible());
     }
 };
 
