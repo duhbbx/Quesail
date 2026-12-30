@@ -293,6 +293,7 @@ jobs:
         with:
           path: ${{ github.workspace }}/.ccache
           key: ccache-macos-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-${{ github.sha }}
+          save-always: true
           restore-keys: |
             ccache-macos-${{ matrix.edition }}-${{ hashFiles('CMakeLists.txt', 'src/sql/compiler/CMakeLists.txt') }}-
             ccache-macos-${{ matrix.edition }}-
@@ -851,6 +852,7 @@ jobs:
         env:
           IMAGE: ${{ matrix.image }}
           EDITION: ${{ matrix.edition }}
+          ARCH: ${{ matrix.arch }}
         run: |
           mkdir -p "$PWD/.ccache"
           GO_ROOT="$(go env GOROOT)"
@@ -863,7 +865,7 @@ jobs:
             fi
             sleep $((attempt * 10))
           done
-          docker run --rm --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -e EDITION -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk \
+          docker run --rm --cap-add=SYS_PTRACE --security-opt seccomp=unconfined -e EDITION -e ARCH -e LC_ALL=C.UTF-8 -e JAVA_HOME=/opt/quesail-jdk \
             -e CCACHE_DIR=/ccache -e CCACHE_BASEDIR=/src -e CCACHE_MAXSIZE=2G \
             -e CCACHE_COMPRESS=1 -e CCACHE_COMPRESSLEVEL=6 \
             -e CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime \
@@ -876,7 +878,7 @@ jobs:
             export PATH="/opt/quesail-go/bin:$PATH"
             go version
             build_args=(-DQUESAIL_BUNDLE_HIREDIS=ON -DQUESAIL_SEPARATE_DEBUG_SYMBOLS=ON)
-            if [[ "$EDITION" != ubuntu ]]; then
+            if [[ "$EDITION" != ubuntu || "$ARCH" != x64 ]]; then
               build_args+=(-DBUILD_TESTING=OFF)
             fi
             if [[ "$EDITION" == archlinux ]]; then
