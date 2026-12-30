@@ -826,8 +826,8 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QFrame#globalToolbarDivider { background:%1; border:0; margin:0 2px; }
         QWidget#topUtilityToolbar { background:transparent; }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton {
-            background:transparent; border:1px solid transparent; border-radius:6px;
-            color:%2; min-width:24px; min-height:22px; padding:2px 3px; font-weight:500;
+            background:transparent; border:0; border-radius:6px;
+            color:%2; min-width:18px; min-height:22px; padding:2px 3px; font-weight:500;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton[utilityExpanded="true"] {
             padding:2px 5px;
@@ -840,7 +840,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton {
             background:%5; color:white; border:0; border-radius:6px;
-            padding:2px 8px; min-width:46px; font-weight:600;
+            padding:2px 8px; min-width:44px; margin-right:2px; font-weight:600;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:hover,
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:pressed {

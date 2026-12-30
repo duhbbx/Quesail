@@ -70,10 +70,10 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
     aheadBehindBadge_->setProperty("i18nSkip", true);
     aheadBehindBadge_->setVisible(false);
     pullBtn_ = new quesail::ui::Button(QString(), QStringLiteral("scriptRepoPull"),
-                                       quesail::ui::QuickActionIcon::Refresh, this);
+                                       quesail::ui::QuickActionIcon::Export, this);
     pullBtn_->setToolTip(quesail::trText(QStringLiteral("拉取 (Pull)")));
     pushBtn_ = new quesail::ui::Button(QString(), QStringLiteral("scriptRepoPush"),
-                                       quesail::ui::QuickActionIcon::Export, this);
+                                       quesail::ui::QuickActionIcon::Import, this);
     pushBtn_->setToolTip(quesail::trText(QStringLiteral("推送 (Push)")));
     refreshBtn_ = new quesail::ui::Button(QString(), QStringLiteral("scriptRepoRefresh"),
                                           quesail::ui::QuickActionIcon::Refresh, this);
@@ -118,9 +118,19 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
 
     watchDebounce_.setSingleShot(true);
     watchDebounce_.setInterval(450);
-    connect(&watchDebounce_, &QTimer::timeout, this, &ScriptRepoSidebar::refreshCurrentRepo);
-    connect(&watcher_, &QFileSystemWatcher::directoryChanged, this, [this] { watchDebounce_.start(); });
-    connect(&watcher_, &QFileSystemWatcher::fileChanged, this, [this] { watchDebounce_.start(); });
+    auto onWatchEvent = [this] {
+        if (!isVisible() || scanning_)
+            return;
+        if (lastScanCompleted_.isValid() && lastScanCompleted_.elapsed() < 1200)
+            return;
+        watchDebounce_.start();
+    };
+    connect(&watchDebounce_, &QTimer::timeout, this, [this] {
+        if (isVisible() && !scanning_)
+            refreshCurrentRepo();
+    });
+    connect(&watcher_, &QFileSystemWatcher::directoryChanged, this, onWatchEvent);
+    connect(&watcher_, &QFileSystemWatcher::fileChanged, this, onWatchEvent);
 
     connect(repoSelect_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int idx) {
         const QString path = repoSelect_->itemData(idx).toString();
@@ -148,7 +158,13 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
             emit openGitWorkspaceRequested(activeRepoRoot_);
     });
     connect(searchInput_, &QLineEdit::textChanged, this, [this] { rebuildTree(); });
-    connect(filterMode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] { rebuildTree(); });
+    connect(filterMode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
+        const bool sqlOnly = filterMode_->currentData().toString() != QLatin1String("all");
+        if (!activeRepoRoot_.isEmpty() && sqlOnly != lastScanSqlOnly_)
+            refreshCurrentRepo();
+        else
+            rebuildTree();
+    });
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, &ScriptRepoSidebar::showTreeContextMenu);
     connect(tree_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *item, int) {
         if (!item || item->data(0, kRoleIsDir).toBool())
@@ -203,7 +219,9 @@ void ScriptRepoSidebar::rebuildRepoCombo() {
 }
 
 void ScriptRepoSidebar::refreshCurrentRepo() {
+    watchDebounce_.stop();
     if (activeRepoRoot_.isEmpty()) {
+        scanning_ = false;
         summary_ = quesail::GitWorkspaceSummary{};
         branches_.clear();
         entries_.clear();
@@ -224,21 +242,32 @@ void ScriptRepoSidebar::refreshCurrentRepo() {
     const quint64 gen = ++generation_;
     const QString repo = activeRepoRoot_;
     const bool sqlOnly = filterMode_->currentData().toString() != QLatin1String("all");
+    scanning_ = true;
+    lastScanSqlOnly_ = sqlOnly;
     statusLabel_->setText(quesail::trText(QStringLiteral("正在扫描仓库")));
 
     QPointer<ScriptRepoSidebar> self(this);
     QThreadPool::globalInstance()->start(QRunnable::create([self, gen, repo, sqlOnly, cancel] {
-        auto summary = quesail::inspectGitWorkspace(repo, cancel);
+        quesail::GitWorkspaceSummary summary;
         QVector<quesail::GitBranchInfo> branches;
         QVector<quesail::GitRepoTreeEntry> entries;
-        if (summary.isGitRepo && !(cancel && cancel->load())) {
-            branches = quesail::listGitBranches(summary.repoRoot, cancel);
-            entries = quesail::listGitRepositoryFiles(summary.repoRoot, sqlOnly, summary.files, 6000, cancel);
+        try {
+            summary = quesail::inspectGitWorkspace(repo, cancel);
+            if (summary.isGitRepo && !(cancel && cancel->load())) {
+                branches = quesail::listGitBranches(summary.repoRoot, cancel);
+                entries = quesail::listGitRepositoryFiles(summary.repoRoot, sqlOnly, summary.files, 6000, cancel);
+            }
+        } catch (const std::exception &ex) {
+            summary.isGitRepo = false;
+            summary.error = QString::fromUtf8(ex.what());
         }
         if (auto *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(app, [self, gen, summary, branches, entries] {
                 if (!self || gen != self->generation_)
                     return;
+                self->scanning_ = false;
+                self->lastScanCompleted_.restart();
+                self->watchDebounce_.stop();
                 self->summary_ = summary;
                 self->branches_ = branches;
                 self->entries_ = entries;
@@ -308,7 +337,7 @@ void ScriptRepoSidebar::rebuildTree() {
         item->setData(0, kRoleAbsPath, QDir(summary_.repoRoot).filePath(relDir));
         item->setData(0, kRoleRelPath, relDir);
         item->setData(0, kRoleIsDir, true);
-        item->setIcon(0, quesail::ui::objectIcon(QStringLiteral("folder")));
+        item->setIcon(0, quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false));
         dirItems.insert(relDir, item);
         return item;
     };
@@ -344,7 +373,8 @@ void ScriptRepoSidebar::rebuildTree() {
         item->setData(0, kRoleStatus, e.statusCode);
         item->setData(0, kRoleStaged, e.staged);
         item->setData(0, kRoleUnstaged, e.unstaged);
-        item->setIcon(0, quesail::ui::objectIcon(e.isSql ? QStringLiteral("querySnippets") : QStringLiteral("file")));
+        item->setIcon(0, quesail::ui::quickActionIcon(
+                             e.isSql ? quesail::ui::QuickActionIcon::Query : quesail::ui::QuickActionIcon::Document, false));
         if (!e.statusCode.isEmpty()) {
             const QColor tint = e.statusCode.contains(QLatin1Char('D'))
                                     ? QColor(c.danger)
@@ -359,21 +389,31 @@ void ScriptRepoSidebar::rebuildTree() {
 }
 
 void ScriptRepoSidebar::updateWatcher() {
+    QStringList desiredDirs;
+    QStringList desiredFiles;
+    if (!activeRepoRoot_.isEmpty() && summary_.isGitRepo) {
+        desiredDirs.append(summary_.repoRoot);
+        const QString gitHead = QDir(summary_.repoRoot).filePath(QStringLiteral(".git/HEAD"));
+        if (QFileInfo::exists(gitHead))
+            desiredFiles.append(gitHead);
+        const QString gitIndex = QDir(summary_.repoRoot).filePath(QStringLiteral(".git/index"));
+        if (QFileInfo::exists(gitIndex))
+            desiredFiles.append(gitIndex);
+    }
     const QStringList oldDirs = watcher_.directories();
-    if (!oldDirs.isEmpty())
-        watcher_.removePaths(oldDirs);
+    if (oldDirs != desiredDirs) {
+        if (!oldDirs.isEmpty())
+            watcher_.removePaths(oldDirs);
+        if (!desiredDirs.isEmpty())
+            watcher_.addPaths(desiredDirs);
+    }
     const QStringList oldFiles = watcher_.files();
-    if (!oldFiles.isEmpty())
-        watcher_.removePaths(oldFiles);
-    if (activeRepoRoot_.isEmpty() || !summary_.isGitRepo)
-        return;
-    watcher_.addPath(summary_.repoRoot);
-    const QString gitHead = QDir(summary_.repoRoot).filePath(QStringLiteral(".git/HEAD"));
-    if (QFileInfo::exists(gitHead))
-        watcher_.addPath(gitHead);
-    const QString gitIndex = QDir(summary_.repoRoot).filePath(QStringLiteral(".git/index"));
-    if (QFileInfo::exists(gitIndex))
-        watcher_.addPath(gitIndex);
+    if (oldFiles != desiredFiles) {
+        if (!oldFiles.isEmpty())
+            watcher_.removePaths(oldFiles);
+        if (!desiredFiles.isEmpty())
+            watcher_.addPaths(desiredFiles);
+    }
 }
 
 void ScriptRepoSidebar::switchBranch(int comboIndex) {

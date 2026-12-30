@@ -278,10 +278,18 @@ GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancella
     summary.isGitRepo = true;
     summary.repoRoot = QDir::cleanPath(QString::fromUtf8(topRes.stdoutData).trimmed());
 
-    const auto statusRes = runGitCommand(
+    auto statusRes = runGitCommand(
         summary.repoRoot,
-        {QStringLiteral("status"), QStringLiteral("--porcelain=v2"), QStringLiteral("--branch"), QStringLiteral("-z")},
+        {QStringLiteral("--no-optional-locks"), QStringLiteral("status"),
+         QStringLiteral("--porcelain=v2"), QStringLiteral("--branch"), QStringLiteral("-z")},
         cancel, 4 * 1024 * 1024);
+    if (!statusRes.cancelled && !statusRes.failedToStart && statusRes.exitCode == 129) {
+        statusRes = runGitCommand(
+            summary.repoRoot,
+            {QStringLiteral("status"), QStringLiteral("--porcelain=v2"),
+             QStringLiteral("--branch"), QStringLiteral("-z")},
+            cancel, 4 * 1024 * 1024);
+    }
     if (statusRes.cancelled) {
         summary.error = QStringLiteral("操作已取消");
         return summary;

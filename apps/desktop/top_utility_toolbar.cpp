@@ -224,7 +224,7 @@ public:
         setToolButtonStyle(Qt::ToolButtonIconOnly);
         setProperty("utilityActive", false);
         setProperty("utilityPill", false);
-        setFixedHeight(28);
+        setFixedHeight(26);
     }
 
     void setGlyph(UtilityGlyph glyph) {
@@ -271,7 +271,7 @@ protected:
             const QColor dot = dotColor_.isValid() ? dotColor_ : QColor(c.accent);
             p.setPen(Qt::NoPen);
             p.setBrush(dot);
-            p.drawEllipse(QPointF(width() * 0.5, height() - 2.0), 1.6, 1.6);
+            p.drawEllipse(QPointF(width() * 0.5, height() - 2.0), 1.5, 1.5);
         }
     }
 

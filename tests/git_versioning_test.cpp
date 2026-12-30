@@ -6,13 +6,15 @@
 #include "navigation_pane.hpp"
 #include "quesail/git_diff_engine.hpp"
 #include "quesail/git_workspace.hpp"
-#include "sidebar_workspace.hpp"
+#include "script_repo_sidebar.hpp"
 #include "sql_diff_view.hpp"
 
 #include <QDir>
 #include <QFile>
+#include <QLabel>
 #include <QProcess>
 #include <QTemporaryDir>
+#include <QToolButton>
 #include <QtTest>
 
 using namespace quesail;
@@ -270,6 +272,56 @@ private slots:
         QCOMPARE(editor.gitGutter()->hunkCount(), 1);
         QVERIFY(editor.gitGutter()->revertHunkAtLine(2));
         QCOMPARE(editor.toPlainText(), QStringLiteral("SELECT 1;\nSELECT 2;\n"));
+    }
+
+    void scriptRepoSidebarCompletesScanWithoutLoopAndHasDistinctIcons() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dataDir = tmp.filePath(QStringLiteral("appdata"));
+        const QString repoDir = tmp.filePath(QStringLiteral("queries"));
+        QVERIFY(QDir().mkpath(repoDir));
+        QVERIFY(initTempRepo(repoDir));
+        QVERIFY(writeUtf8File(repoDir + QStringLiteral("/sql/users.sql"), QStringLiteral("SELECT 1;\n")));
+        QVERIFY(writeUtf8File(repoDir + QStringLiteral("/.gitignore"), QStringLiteral("*.log\n")));
+        QVERIFY(runLocalGit(repoDir, QStringList{QStringLiteral("add"), QStringLiteral("sql/users.sql")}));
+        QVERIFY(runLocalGit(repoDir, QStringList{QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("init")}));
+        QVERIFY(writeUtf8File(repoDir + QStringLiteral("/sql/orders.sql"), QStringLiteral("SELECT 2;\n")));
+
+        ScriptRepoSidebar sidebar(dataDir);
+        sidebar.resize(300, 520);
+        sidebar.mountAndActivateRepo(repoDir, QStringLiteral("queries"));
+        sidebar.show();
+
+        auto *statusLbl = sidebar.findChild<QLabel *>(QStringLiteral("muted"));
+        QVERIFY(statusLbl != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!statusLbl->text().contains(QStringLiteral("正在扫描仓库")), 5000);
+        QVERIFY(statusLbl->text().contains(QStringLiteral("分支")));
+
+        // Verify watcher does not re-trigger an endless rescan loop after completion.
+        QTest::qWait(1000);
+        QVERIFY(!statusLbl->text().contains(QStringLiteral("正在扫描仓库")));
+        QVERIFY(statusLbl->text().contains(QStringLiteral("分支")));
+
+        auto *pullBtn = sidebar.findChild<QToolButton *>(QStringLiteral("scriptRepoPull"));
+        auto *pushBtn = sidebar.findChild<QToolButton *>(QStringLiteral("scriptRepoPush"));
+        auto *refreshBtn = sidebar.findChild<QToolButton *>(QStringLiteral("scriptRepoRefresh"));
+        auto *openBtn = sidebar.findChild<QToolButton *>(QStringLiteral("scriptRepoOpenPanel"));
+        QVERIFY(pullBtn && pushBtn && refreshBtn && openBtn);
+
+        const QImage pullImg = pullBtn->icon().pixmap(16, 16).toImage();
+        const QImage pushImg = pushBtn->icon().pixmap(16, 16).toImage();
+        const QImage refreshImg = refreshBtn->icon().pixmap(16, 16).toImage();
+        QVERIFY(!pullImg.isNull() && !pushImg.isNull() && !refreshImg.isNull());
+        QVERIFY(pullImg != refreshImg);
+        QVERIFY(pushImg != refreshImg);
+        QVERIFY(pullImg != pushImg);
+
+        const QString captureDir = qEnvironmentVariable("QUESAIL_SCRIPT_REPO_CAPTURE");
+        if (!captureDir.isEmpty()) {
+            QDir().mkpath(captureDir);
+            QTest::qWait(60);
+            sidebar.grab().save(QDir(captureDir).filePath(QStringLiteral("script_repo_sidebar.png")));
+        }
     }
 };
 

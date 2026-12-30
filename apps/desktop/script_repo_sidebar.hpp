@@ -4,6 +4,7 @@
 
 #include "quesail/git_workspace.hpp"
 
+#include <QElapsedTimer>
 #include <QFileSystemWatcher>
 #include <QTimer>
 #include <QWidget>
@@ -78,6 +79,9 @@ private:
 
     QFileSystemWatcher watcher_;
     QTimer watchDebounce_;
+    QElapsedTimer lastScanCompleted_;
     quesail::Cancellation cancel_;
     quint64 generation_ = 0;
+    bool scanning_ = false;
+    bool lastScanSqlOnly_ = true;
 };
