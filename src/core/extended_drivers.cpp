@@ -51,6 +51,11 @@ QVector<DriverInfo> extendedDriverInfos() {
     out << DriverInfo{DatabaseKind::Kong, QStringLiteral("Kong Gateway"), QStringLiteral("Admin API · Routes、Services、Upstreams、Plugins"), {}, true, 8001};
     out << DriverInfo{DatabaseKind::Keycloak, QStringLiteral("Keycloak"), QStringLiteral("Admin REST / OIDC · Realm、Client、用户与角色"), {}, true, 8080};
     out << DriverInfo{DatabaseKind::XxlJob, QStringLiteral("XXL-JOB"), QStringLiteral("Admin API · 执行器、任务、调度日志与触发"), {}, true, 8080};
+    out << DriverInfo{DatabaseKind::Vespa, QStringLiteral("Vespa"), QStringLiteral("HTTP Search / Document API · YQL 混合检索、文档与集群状态"), {}, true, 8080};
+    out << DriverInfo{DatabaseKind::Dgraph, QStringLiteral("Dgraph"), QStringLiteral("HTTP DQL / Admin API · DQL 查询、Schema 与集群拓扑"), {}, true, 8080};
+    out << DriverInfo{DatabaseKind::TiKvPd, QStringLiteral("TiKV / PD"), QStringLiteral("PD HTTP API · Stores、Regions、热点统计与 Placement Rules"), {}, true, 2379};
+    out << DriverInfo{DatabaseKind::Emqx, QStringLiteral("EMQX"), QStringLiteral("EMQX Admin REST v5 · 在线客户端、订阅、规则与桥接"), {}, true, 18083};
+    out << DriverInfo{DatabaseKind::Jenkins, QStringLiteral("Jenkins"), QStringLiteral("Jenkins REST API · 任务、构建历史、控制台日志与触发构建"), {}, true, 8080};
     return out;
 }
 

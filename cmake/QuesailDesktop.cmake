@@ -177,6 +177,11 @@ set(quesail_desktop_infra_sources
     apps/desktop/obs_ops_workbench_pane.cpp
     apps/desktop/api_gateway_workbench_pane.cpp
     apps/desktop/devops_platform_workbench_pane.cpp
+    apps/desktop/vespa_workbench_pane.cpp
+    apps/desktop/dgraph_workbench_pane.cpp
+    apps/desktop/tikv_pd_workbench_pane.cpp
+    apps/desktop/emqx_workbench_pane.cpp
+    apps/desktop/jenkins_workbench_pane.cpp
     apps/desktop/extended_panes_launcher.cpp
     apps/desktop/infra_browser_pane.cpp
     apps/desktop/remote_desktop_pane.cpp

@@ -17,6 +17,11 @@
 #include "quesail/obs_ops_client.hpp"
 #include "quesail/api_gateway_client.hpp"
 #include "quesail/devops_platform_client.hpp"
+#include "quesail/vespa_client.hpp"
+#include "quesail/dgraph_client.hpp"
+#include "quesail/tikv_pd_client.hpp"
+#include "quesail/emqx_client.hpp"
+#include "quesail/jenkins_client.hpp"
 #include "docker_tools.hpp"
 #include "api_client_tools.hpp"
 #include "remote_desktop_tools.hpp"
@@ -645,6 +650,36 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
         QString info, err;
         if (!testDevopsPlatformConnection(profile, &info, &err)) outcome.result.error = err;
         else outcome.serverVersion = info;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::Vespa) {
+        QString info, err;
+        if (!testVespaConnection(profile, &info, &err)) outcome.result.error = err;
+        else outcome.serverVersion = info;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::Dgraph) {
+        const auto res = testDgraphConnection(profile);
+        if (!res.ok) outcome.result.error = res.error;
+        else outcome.serverVersion = res.summary.isEmpty() ? res.version : res.summary;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::TiKvPd) {
+        const auto res = testTiKvPdConnection(profile);
+        if (!res.ok) outcome.result.error = res.error;
+        else outcome.serverVersion = res.summary.isEmpty() ? res.version : res.summary;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::Emqx) {
+        const auto res = testEmqxConnection(profile);
+        if (!res.ok) outcome.result.error = res.error;
+        else outcome.serverVersion = res.summary.isEmpty() ? res.version : res.summary;
+        return outcome;
+    }
+    if (profile.driver == DatabaseKind::Jenkins) {
+        const auto res = testJenkinsConnection(profile);
+        if (!res.ok) outcome.result.error = res.error;
+        else outcome.serverVersion = res.summary.isEmpty() ? res.nodeDescription : res.summary;
         return outcome;
     }
 

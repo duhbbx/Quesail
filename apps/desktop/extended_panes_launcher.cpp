@@ -19,6 +19,11 @@
 #include "obs_ops_workbench_pane.hpp"
 #include "api_gateway_workbench_pane.hpp"
 #include "devops_platform_workbench_pane.hpp"
+#include "vespa_workbench_pane.hpp"
+#include "dgraph_workbench_pane.hpp"
+#include "tikv_pd_workbench_pane.hpp"
+#include "emqx_workbench_pane.hpp"
+#include "jenkins_workbench_pane.hpp"
 #include "workspace_pane.hpp"
 
 #include <QTabWidget>
@@ -59,7 +64,12 @@ bool hasDedicatedExtendedWorkbench(quesail::DatabaseKind driver, bool includeOpt
            quesail::isBaaSPlatform(driver) ||
            quesail::isObsOpsService(driver) ||
            quesail::isApiGatewayService(driver) ||
-           quesail::isDevOpsService(driver);
+           quesail::isDevOpsService(driver) ||
+           driver == quesail::DatabaseKind::Vespa ||
+           driver == quesail::DatabaseKind::Dgraph ||
+           driver == quesail::DatabaseKind::TiKvPd ||
+           driver == quesail::DatabaseKind::Emqx ||
+           driver == quesail::DatabaseKind::Jenkins;
 }
 
 bool extendedWorkbenchRequiresAuth(quesail::DatabaseKind driver) {
@@ -133,6 +143,26 @@ bool tryOpenExtendedClientPane(const quesail::ConnectionProfile &profile,
         pane = gwPane;
     } else if (quesail::isDevOpsService(d)) {
         pane = new DevopsPlatformWorkbenchPane(profile, tabs);
+    } else if (d == quesail::DatabaseKind::Vespa) {
+        auto *vp = new VespaWorkbenchPane(profile, tabs);
+        vp->refreshAll();
+        pane = vp;
+    } else if (d == quesail::DatabaseKind::Dgraph) {
+        auto *dp = new DgraphWorkbenchPane(profile, tabs);
+        dp->refreshAll();
+        pane = dp;
+    } else if (d == quesail::DatabaseKind::TiKvPd) {
+        auto *tp = new TiKvPdWorkbenchPane(profile, tabs);
+        tp->refreshAll();
+        pane = tp;
+    } else if (d == quesail::DatabaseKind::Emqx) {
+        auto *ep = new EmqxWorkbenchPane(profile, tabs);
+        ep->refreshAll();
+        pane = ep;
+    } else if (d == quesail::DatabaseKind::Jenkins) {
+        auto *jp = new JenkinsWorkbenchPane(profile, tabs);
+        jp->refreshAll();
+        pane = jp;
     } else if (quesail::isApiDebugProtocol(d)) {
         pane = new ApiClientPane(profile, tabs);
     } else if (quesail::isRemoteDesktop(d)) {

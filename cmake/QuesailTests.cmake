@@ -1064,3 +1064,28 @@ quesail_add_desktop_test(quesail-batch3-engines-tests quesail-batch3-engines
     SOURCES tests/batch3_engines_test.cpp
     LIBS ${QUESAIL_QT}::Network
     TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-vespa-workbench-tests quesail-vespa-workbench
+    SOURCES tests/vespa_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-dgraph-workbench-tests quesail-dgraph-workbench
+    SOURCES tests/dgraph_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-tikv-pd-workbench-tests quesail-tikv-pd-workbench
+    SOURCES tests/tikv_pd_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-emqx-workbench-tests quesail-emqx-workbench
+    SOURCES tests/emqx_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-jenkins-workbench-tests quesail-jenkins-workbench
+    SOURCES tests/jenkins_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)

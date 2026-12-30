@@ -54,6 +54,11 @@ inline std::optional<ConnectorBrandBadge> extendedConnectorBrandBadge(DatabaseKi
     case K::Kong:             return ConnectorBrandBadge{"#003459", "KONG"};  // theme-allow: database brand icon fallback
     case K::Keycloak:         return ConnectorBrandBadge{"#4d4d4d", "KC"};    // theme-allow: database brand icon fallback
     case K::XxlJob:           return ConnectorBrandBadge{"#0284c7", "XXL"};   // theme-allow: database brand icon fallback
+    case K::Vespa:            return ConnectorBrandBadge{"#0e7490", "VSP"};   // theme-allow: database brand icon fallback
+    case K::Dgraph:           return ConnectorBrandBadge{"#e50695", "DGR"};   // theme-allow: database brand icon fallback
+    case K::TiKvPd:           return ConnectorBrandBadge{"#2563eb", "TiKV"};  // theme-allow: database brand icon fallback
+    case K::Emqx:             return ConnectorBrandBadge{"#00b173", "EMQX"};  // theme-allow: database brand icon fallback
+    case K::Jenkins:          return ConnectorBrandBadge{"#d33833", "JNK"};   // theme-allow: database brand icon fallback
     default:                  return std::nullopt;
     }
 }

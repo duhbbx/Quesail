@@ -91,7 +91,7 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Memgraph,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt,K::Valkey,K::AliyunTair,K::Dragonfly,K::Garnet,K::FalkorDb,K::Kvrocks,K::Smb,K::Sftp,K::Jaeger,K::GrafanaTempo,K::SchemaRegistry,K::DockerRegistry,K::Nessie,K::UnityCatalog,K::LanceDb,K::FeishuBitable,K::NotionDb,K::Airtable,K::GoogleSheets,K::Airflow,K::DolphinScheduler,K::Temporal,K::XxlJob,K::Supabase,K::Neon,K::PocketBase,K::Alertmanager,K::Grafana,K::Sentry,K::Pyroscope,K::ArgoCd,K::Apisix,K::Kong,K::Keycloak,K::BackblazeB2,K::Wasabi,K::BaiduBos,K::JdOss,K::Nats,K::DocumentDb,K::ScyllaDb,K::Ssh,K::AliyunOss,K::TencentCos,K::AmazonS3,K::QiniuKodo,K::MinIo,K::RustFs,K::CephRgw,K::HuaweiObs,K::CloudflareR2,K::CustomS3,K::WebDav,K::Telnet,K::SerialPort,K::TcpSocket,K::Kubernetes,K::Ldap,K::DataFiles,K::AzureBlob,K::GoogleCloudStorage,K::WebHdfs,K::Ftp,K::Memcached,K::ByteHouse,K::Docker,K::HttpApi,K::WebSocket,K::Grpc,K::RocksDb,K::LevelDb,K::BoltDb,K::BadgerDb,K::Lmdb,K::Rdp,K::Vnc};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Memgraph,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt,K::Valkey,K::AliyunTair,K::Dragonfly,K::Garnet,K::FalkorDb,K::Kvrocks,K::Smb,K::Sftp,K::Jaeger,K::GrafanaTempo,K::SchemaRegistry,K::DockerRegistry,K::Nessie,K::UnityCatalog,K::LanceDb,K::FeishuBitable,K::NotionDb,K::Airtable,K::GoogleSheets,K::Airflow,K::DolphinScheduler,K::Temporal,K::XxlJob,K::Vespa,K::Dgraph,K::TiKvPd,K::Emqx,K::Jenkins,K::Supabase,K::Neon,K::PocketBase,K::Alertmanager,K::Grafana,K::Sentry,K::Pyroscope,K::ArgoCd,K::Apisix,K::Kong,K::Keycloak,K::BackblazeB2,K::Wasabi,K::BaiduBos,K::JdOss,K::Nats,K::DocumentDb,K::ScyllaDb,K::Ssh,K::AliyunOss,K::TencentCos,K::AmazonS3,K::QiniuKodo,K::MinIo,K::RustFs,K::CephRgw,K::HuaweiObs,K::CloudflareR2,K::CustomS3,K::WebDav,K::Telnet,K::SerialPort,K::TcpSocket,K::Kubernetes,K::Ldap,K::DataFiles,K::AzureBlob,K::GoogleCloudStorage,K::WebHdfs,K::Ftp,K::Memcached,K::ByteHouse,K::Docker,K::HttpApi,K::WebSocket,K::Grpc,K::RocksDb,K::LevelDb,K::BoltDb,K::BadgerDb,K::Lmdb,K::Rdp,K::Vnc};
 constexpr std::array allNonUnknownKinds{
     K::SQLite, K::MySQL, K::PostgreSQL, K::Oracle, K::OceanBase, K::SQLServer, K::MariaDB, K::TiDB, K::OceanBaseOracle, K::Dameng, K::H2, K::Kingbase, K::UxDb, K::Redis, K::PolarDbMySql, K::PolarDbPostgres, K::GaussDb, K::Db2, K::DuckDb, K::ClickHouse, K::OpenGauss, K::MongoDb, K::Doris, K::StarRocks, K::CockroachDb, K::YugabyteDb, K::Firebird, K::RabbitMq, K::Etcd, K::EtcdV2, K::Trino, K::PrestoSql, K::Databend, K::Kafka, K::ZooKeeper, K::CnosDb, K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql, K::Cassandra, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq, K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Rqlite, K::Qdrant, K::Weaviate, K::ChromaDb, K::CouchDb, K::Meilisearch,
     K::CustomJdbc, K::JdbcX, K::H2Legacy, K::Informix, K::DatabricksSql, K::SapHana, K::Teradata, K::Vertica, K::Exasol, K::Snowflake, K::Redshift,
@@ -114,9 +114,10 @@ constexpr std::array allNonUnknownKinds{
     K::Sftp, K::FeishuBitable, K::NotionDb, K::Airtable, K::Airflow, K::DolphinScheduler, K::Temporal,
     K::BackblazeB2, K::Wasabi, K::BaiduBos, K::JdOss,
     K::GreptimeDb, K::Kvrocks, K::UnityCatalog, K::Memgraph, K::Supabase, K::Neon, K::PocketBase, K::GoogleSheets,
-    K::Alertmanager, K::Grafana, K::Sentry, K::Pyroscope, K::ArgoCd, K::Apisix, K::Kong, K::Keycloak, K::XxlJob
+    K::Alertmanager, K::Grafana, K::Sentry, K::Pyroscope, K::ArgoCd, K::Apisix, K::Kong, K::Keycloak, K::XxlJob,
+    K::Vespa, K::Dgraph, K::TiKvPd, K::Emqx, K::Jenkins
 };
-static_assert(allNonUnknownKinds.size() == static_cast<std::size_t>(K::XxlJob));
+static_assert(allNonUnknownKinds.size() == static_cast<std::size_t>(K::Jenkins));
 }
 const QVector<DatabaseKind> &allDatabaseKinds() {
     static const QVector<DatabaseKind> cached = [] {
@@ -188,6 +189,11 @@ QString databaseKindKey(K kind) {
     case K::Kong:return "kong";
     case K::Keycloak:return "keycloak";
     case K::XxlJob:return "xxl_job";
+    case K::Vespa:return "vespa";
+    case K::Dgraph:return "dgraph";
+    case K::TiKvPd:return "tikv_pd";
+    case K::Emqx:return "emqx";
+    case K::Jenkins:return "jenkins";
     case K::Memcached:return "memcached";
     case K::ByteHouse:return "bytehouse";
     case K::Docker:return "docker";
@@ -325,6 +331,11 @@ QString databaseKindName(K kind) {
     case K::Kong:return "Kong Gateway";
     case K::Keycloak:return "Keycloak";
     case K::XxlJob:return "XXL-JOB";
+    case K::Vespa:return "Vespa";
+    case K::Dgraph:return "Dgraph";
+    case K::TiKvPd:return "TiKV / PD";
+    case K::Emqx:return "EMQX";
+    case K::Jenkins:return "Jenkins";
     case K::Memcached:return "Memcached";
     case K::ByteHouse:return "ByteHouse";
     case K::Docker:return "Docker / Podman";
@@ -416,6 +427,8 @@ K databaseKindFromKey(const QString& key) {
     if (key == QLatin1String("apache_apisix")) return K::Apisix;
     if (key == QLatin1String("kong_gateway")) return K::Kong;
     if (key == QLatin1String("xxljob")) return K::XxlJob;
+    if (key == QLatin1String("tikv") || key == QLatin1String("pd")) return K::TiKvPd;
+    if (key == QLatin1String("emqx_admin")) return K::Emqx;
     for(auto k:kinds) if(databaseKindKey(k)==key) return k;
     for(const auto &service:httpServiceInfos()) if(key==QString::fromLatin1(service.key)) return service.kind;
     for(const auto &preset:nativeWireProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;

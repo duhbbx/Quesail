@@ -52,6 +52,11 @@ set(quesail_core_sources
     src/core/obs_ops_client.cpp
     src/core/api_gateway_client.cpp
     src/core/devops_platform_client.cpp
+    src/core/vespa_client.cpp
+    src/core/dgraph_client.cpp
+    src/core/tikv_pd_client.cpp
+    src/core/emqx_client.cpp
+    src/core/jenkins_client.cpp
     src/core/driver_packages.cpp
     src/core/extended_drivers.cpp
     src/core/remote_desktop_tools.cpp

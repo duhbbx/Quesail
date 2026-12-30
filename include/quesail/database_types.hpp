@@ -31,7 +31,8 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     Sftp, FeishuBitable, NotionDb, Airtable, Airflow, DolphinScheduler, Temporal,
     BackblazeB2, Wasabi, BaiduBos, JdOss,
     GreptimeDb, Kvrocks, UnityCatalog, Memgraph, Supabase, Neon, PocketBase, GoogleSheets,
-    Alertmanager, Grafana, Sentry, Pyroscope, ArgoCd, Apisix, Kong, Keycloak, XxlJob };
+    Alertmanager, Grafana, Sentry, Pyroscope, ArgoCd, Apisix, Kong, Keycloak, XxlJob,
+    Vespa, Dgraph, TiKvPd, Emqx, Jenkins };
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
@@ -96,7 +97,10 @@ constexpr bool isInfraService(DatabaseKind kind) {
            kind == DatabaseKind::DockerRegistry || kind == DatabaseKind::Nessie ||
            kind == DatabaseKind::UnityCatalog || isBaaSPlatform(kind) ||
            isObsOpsService(kind) || isApiGatewayService(kind) || isDevOpsService(kind) ||
-           isCloudTableSource(kind) || isWorkflowScheduler(kind);
+           isCloudTableSource(kind) || isWorkflowScheduler(kind) ||
+           kind == DatabaseKind::Vespa || kind == DatabaseKind::Dgraph ||
+           kind == DatabaseKind::TiKvPd || kind == DatabaseKind::Emqx ||
+           kind == DatabaseKind::Jenkins;
 }
 constexpr bool isNonDatabaseConnection(DatabaseKind kind) {
     return kind == DatabaseKind::Ssh || isObjectStorage(kind) || isCommProtocol(kind) ||

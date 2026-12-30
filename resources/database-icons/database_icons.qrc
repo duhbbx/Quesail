@@ -221,5 +221,10 @@
         <file alias="kong.png">png/kong.png</file>
         <file alias="keycloak.png">png/keycloak.png</file>
         <file alias="xxl_job.png">png/xxl_job.png</file>
+        <file alias="vespa.png">png/vespa.png</file>
+        <file alias="dgraph.png">png/dgraph.png</file>
+        <file alias="tikv_pd.png">png/tikv_pd.png</file>
+        <file alias="emqx.png">png/emqx.png</file>
+        <file alias="jenkins.png">png/jenkins.png</file>
     </qresource>
 </RCC>

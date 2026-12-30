@@ -88,6 +88,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::Apisix:
     case K::Kong:
     case K::XxlJob:
+    case K::Jenkins:
         return C::Infrastructure;
     case K::RisingWave:
     case K::Materialize:
@@ -215,6 +216,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::Airtable:
     case K::GoogleSheets:
     case K::PocketBase:
+    case K::Vespa:
         return C::Document;
     case K::Qdrant:
     case K::Milvus:
@@ -227,6 +229,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::LanceDb:
     case K::FalkorDb:
     case K::Memgraph:
+    case K::Dgraph:
         return C::Graph;
     case K::TimescaleDb:
     case K::QuestDb:
@@ -241,6 +244,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::VictoriaLogs:
     case K::Jaeger:
     case K::GrafanaTempo:
+    case K::TiKvPd:
     case K::DolphinDb:
     case K::GreptimeDb:
     case K::Alertmanager:
@@ -259,6 +263,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::ServiceBus:
     case K::PubSub:
     case K::SchemaRegistry:
+    case K::Emqx:
         return C::Messaging;
     case K::Etcd:
     case K::EtcdV2:
