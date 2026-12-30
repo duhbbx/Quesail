@@ -34,6 +34,9 @@ constexpr qreal kFrameCompactPadLeft = 5.0;
 constexpr qreal kFrameCompactPadRight = 5.0;
 constexpr qreal kFrameMinWidth = 48.0;
 constexpr qreal kFrameRadius = 3.0;
+constexpr qreal kFrameBadgeRightPad = 6.0;
+constexpr qreal kFrameBadgeMinGap = 14.0;
+constexpr qreal kFrameBadgeReserve = kFrameBadgeRightPad + kFrameBadgeMinGap + 4.0; // >0.5px snap margin
 
 QColor blendColor(const QColor &a, const QColor &b, qreal t) {
     const qreal k = qBound(0.0, t, 1.0);
@@ -187,9 +190,9 @@ void drawRiskBadge(QPainter &painter,
     const qreal badgeW = riskBadgeWidth(risk, baseFont);
     const qreal lineH = qMax(14.0, firstLineBottom - firstLineTop);
     const qreal badgeH = qMin(16.0, qMax(12.0, lineH - 2.0));
-    const qreal badgeRight = qMin(frameRect.right(), vpWidth - kFrameRightInset) - 6.0;
+    const qreal badgeRight = qMin(frameRect.right(), vpWidth - kFrameRightInset) - kFrameBadgeRightPad;
     const qreal badgeLeft = badgeRight - badgeW;
-    if (badgeLeft <= firstLineRight + 14.0)
+    if (badgeLeft <= firstLineRight + kFrameBadgeMinGap)
         return;
     const qreal badgeTop = firstLineTop + (lineH - badgeH) * 0.5;
     const QRectF badgeRect(badgeLeft, badgeTop, badgeW, badgeH);
@@ -868,7 +871,7 @@ FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const Activ
             frame.risk != StatementFrameRisk::Normal &&
             !geom.topClipped) {
             contentRight = qMax(contentRight,
-                                geom.firstLineRight + riskBadgeWidth(frame.risk, editor.font()) + 20.0);
+                                geom.firstLineRight + riskBadgeWidth(frame.risk, editor.font()) + kFrameBadgeReserve);
         }
         const QScrollBar *hbar = editor.horizontalScrollBar();
         const bool atMaxHScroll = hbar && hbar->maximum() > 0 && hbar->value() >= hbar->maximum();

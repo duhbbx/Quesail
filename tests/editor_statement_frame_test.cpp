@@ -401,6 +401,68 @@ private slots:
                  qPrintable(QStringLiteral("expected right edge <= vpWidth (%1) at max HScroll, got %2")
                                 .arg(editor.viewport()->width()).arg(scrolledRightRect.right())));
     }
+
+    void compactFrameRiskBadgeNotDroppedBySubpixelSnap() {
+        setCurrentThemeId(QStringLiteral("light"));
+        const ThemeSpec spec = activeThemeSpec();
+        const StatementFramePalette warnPal =
+            resolveStatementFramePalette(StatementFrameRisk::Warning, spec);
+
+        SqlEditor editor;
+        ConnectionProfile sqliteProfile;
+        sqliteProfile.driver = DatabaseKind::SQLite;
+        editor.setDatabaseContext(sqliteProfile, {}, {});
+        editor.setLineWrapMode(QPlainTextEdit::NoWrap);
+        editor.setStatementFrameEnabled(true);
+        editor.setStatementFrameRiskHighlightEnabled(true);
+        editor.setStatementFrameStyle(StatementFrameStyle::Compact);
+        editor.resize(1100, 260);
+        quesail::ui::applyTheme(&editor, spec);
+        editor.show();
+
+        auto colorDist = [](const QColor &a, const QColor &b) {
+            return qAbs(a.red() - b.red()) + qAbs(a.green() - b.green()) + qAbs(a.blue() - b.blue());
+        };
+
+        // Sweep first-line suffix lengths to hit fractional text widths across [0, 1).
+        for (int extra = 0; extra <= 10; ++extra) {
+            const QString triggerName = QStringLiteral("trg_test") + QString(extra, QLatin1Char('x'));
+            const QString firstLine = QStringLiteral("CREATE TRIGGER IF NOT EXISTS %1 AFTER INSERT ON test FOR EACH ROW").arg(triggerName);
+            const QString sql = firstLine + QStringLiteral("\nBEGIN\n    UPDATE test SET somecol = 42;\nEND;");
+            editor.setPlainText(sql);
+            QTextCursor cursor = editor.textCursor();
+            cursor.setPosition(10);
+            editor.setTextCursor(cursor);
+            QTest::qWait(20);
+
+            const QRectF frameRect = computeEditorStatementFrameRect(editor);
+            QVERIFY(frameRect.isValid());
+
+            const QImage img = editor.viewport()->grab().toImage();
+            const qreal dpr = img.devicePixelRatio();
+            QTextCursor endOfLine1(editor.document());
+            endOfLine1.setPosition(int(firstLine.size()));
+            const QRect endRect = editor.cursorRect(endOfLine1);
+            const int firstLineRight = endRect.right();
+            const int x0 = qBound(0, int((firstLineRight + 6) * dpr), img.width() - 1);
+            const int x1 = qBound(0, int((frameRect.right() - 2) * dpr), img.width() - 1);
+            const int y0 = qBound(0, int((frameRect.top() + 1) * dpr), img.height() - 1);
+            const int y1 = qBound(0, int((endRect.bottom() + 2) * dpr), img.height() - 1);
+            QVERIFY2(x1 > x0, qPrintable(QStringLiteral("No badge room for extra=%1 (frame right=%2, line1 right=%3)")
+                                             .arg(extra).arg(frameRect.right()).arg(firstLineRight)));
+
+            int badgeTextPixels = 0;
+            for (int y = y0; y <= y1; ++y) {
+                for (int x = x0; x <= x1; ++x) {
+                    if (colorDist(img.pixelColor(x, y), warnPal.badgeFg) < 120)
+                        ++badgeTextPixels;
+                }
+            }
+            QVERIFY2(badgeTextPixels > 0,
+                     qPrintable(QStringLiteral("Expected DDL badge pixels for extra=%1 (frameRight=%2, line1Right=%3)")
+                                    .arg(extra).arg(frameRect.right()).arg(firstLineRight)));
+        }
+    }
 };
 
 QTEST_MAIN(EditorStatementFrameTest)
