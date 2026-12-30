@@ -37,6 +37,20 @@ QVector<DriverInfo> extendedDriverInfos() {
     out << DriverInfo{DatabaseKind::Airflow, QStringLiteral("Apache Airflow"), QStringLiteral("REST API v1 · DAG、运行实例、任务日志与触发"), {}, true, 8080};
     out << DriverInfo{DatabaseKind::DolphinScheduler, QStringLiteral("Apache DolphinScheduler"), QStringLiteral("OpenAPI · 工作流定义、实例状态与日志查看"), {}, true, 12345};
     out << DriverInfo{DatabaseKind::Temporal, QStringLiteral("Temporal"), QStringLiteral("HTTP API · Namespace、Workflow 执行与历史"), {}, true, 8233};
+    out << DriverInfo{DatabaseKind::UnityCatalog, QStringLiteral("Unity Catalog"), QStringLiteral("REST API · Catalog、Schema、表、Volume 与函数"), {}, true, 8080};
+    out << DriverInfo{DatabaseKind::Supabase, QStringLiteral("Supabase"), QStringLiteral("PostgREST / Storage / Auth 管理台与 PG 连接草稿"), {}, true, 443};
+    out << DriverInfo{DatabaseKind::Neon, QStringLiteral("Neon"), QStringLiteral("Serverless Postgres · 项目、分支、Endpoint 启停与 PG 草稿"), {}, true, 443};
+    out << DriverInfo{DatabaseKind::PocketBase, QStringLiteral("PocketBase"), QStringLiteral("HTTP API · Collections 与记录增删查"), {}, true, 8090};
+    out << DriverInfo{DatabaseKind::GoogleSheets, QStringLiteral("Google Sheets"), QStringLiteral("Sheets API v4 · 工作表分页浏览与导出 CSV"), {}, true, 443};
+    out << DriverInfo{DatabaseKind::Alertmanager, QStringLiteral("Alertmanager"), QStringLiteral("Prometheus Alertmanager · 实时告警与静默规则"), {}, true, 9093};
+    out << DriverInfo{DatabaseKind::Grafana, QStringLiteral("Grafana"), QStringLiteral("HTTP API · Dashboard、数据源与告警规则"), {}, true, 3000};
+    out << DriverInfo{DatabaseKind::Sentry, QStringLiteral("Sentry"), QStringLiteral("兼容 GlitchTip · 项目、Issue、事件与状态流转"), {}, true, 443};
+    out << DriverInfo{DatabaseKind::Pyroscope, QStringLiteral("Grafana Pyroscope"), QStringLiteral("持续性能剖析 · 应用列表与 Top 函数耗时"), {}, true, 4040};
+    out << DriverInfo{DatabaseKind::ArgoCd, QStringLiteral("Argo CD"), QStringLiteral("GitOps API · 应用状态、资源树、Refresh 与 Sync"), {}, true, 443};
+    out << DriverInfo{DatabaseKind::Apisix, QStringLiteral("Apache APISIX"), QStringLiteral("Admin API · Routes、Services、Upstreams、Plugins"), {}, true, 9180};
+    out << DriverInfo{DatabaseKind::Kong, QStringLiteral("Kong Gateway"), QStringLiteral("Admin API · Routes、Services、Upstreams、Plugins"), {}, true, 8001};
+    out << DriverInfo{DatabaseKind::Keycloak, QStringLiteral("Keycloak"), QStringLiteral("Admin REST / OIDC · Realm、Client、用户与角色"), {}, true, 8080};
+    out << DriverInfo{DatabaseKind::XxlJob, QStringLiteral("XXL-JOB"), QStringLiteral("Admin API · 执行器、任务、调度日志与触发"), {}, true, 8080};
     return out;
 }
 

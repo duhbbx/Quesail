@@ -40,6 +40,7 @@ struct CloudTableExportResult {
 
 // Pure helpers & protocol parsers
 QString buildCloudTableBaseUrl(const ConnectionProfile &profile);
+QString extractGoogleSpreadsheetId(const ConnectionProfile &profile);
 
 QVector<CloudTableMeta> parseFeishuTablesJson(const QByteArray &json,
                                               QString *errorOut = nullptr);
@@ -55,6 +56,13 @@ QVector<CloudTableMeta> parseAirtableTablesJson(const QByteArray &json,
                                                 QString *errorOut = nullptr);
 CloudTablePage parseAirtableRecordsJson(const QByteArray &json,
                                         QString *errorOut = nullptr);
+
+QVector<CloudTableMeta> parseGoogleSheetsMetaJson(const QByteArray &json,
+                                                  QString *errorOut = nullptr);
+CloudTablePage parseGoogleSheetsValuesJson(const QByteArray &json,
+                                           int startOffset = 0,
+                                           int pageSize = kCloudTableMaxPageSize,
+                                           QString *errorOut = nullptr);
 
 // Runtime operations (call off GUI thread; token comes from profile.password in memory only)
 bool testCloudTableConnection(const ConnectionProfile &profile,

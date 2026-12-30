@@ -244,6 +244,27 @@ private slots:
         QCOMPARE(vk.version, QStringLiteral("8.0.1"));
         QVERIFY(vk.isValkey);
 
+        const auto kv = detectRedisEngineInfo(QStringLiteral(
+            "# Server\r\nkvrocks_version:2.10.0\r\nredis_version:4.0.0\r\n"));
+        QCOMPARE(kv.detectedKind, DatabaseKind::Kvrocks);
+        QCOMPARE(kv.engineName, QStringLiteral("Apache Kvrocks"));
+        QCOMPARE(kv.version, QStringLiteral("2.10.0"));
+        QVERIFY(!kv.isDragonfly);
+        QVERIFY(!kv.isGarnet);
+        QVERIFY(!kv.isValkey);
+        QVERIFY(!kv.isTair);
+
+        const auto kvRocksStats = detectRedisEngineInfo(QStringLiteral(
+            "# Server\r\nredis_version:4.0.0\r\n# RocksDB\r\nblock_cache_usage:1048576\r\n"));
+        QCOMPARE(kvRocksStats.detectedKind, DatabaseKind::Kvrocks);
+        QCOMPARE(kvRocksStats.engineName, QStringLiteral("Apache Kvrocks"));
+        QCOMPARE(kvRocksStats.version, QStringLiteral("4.0.0"));
+
+        const auto kvExec = detectRedisEngineInfo(QStringLiteral(
+            "# Server\r\nredis_version:4.0.0\r\nexecutable:/usr/bin/kvrocks\r\n"));
+        QCOMPARE(kvExec.detectedKind, DatabaseKind::Kvrocks);
+        QCOMPARE(kvExec.engineName, QStringLiteral("Apache Kvrocks"));
+
         const auto tair = detectRedisEngineInfo(QStringLiteral(
             "# Server\r\nredis_version:6.0.0\r\ntair_version:1.8.0\r\n"));
         QCOMPARE(tair.detectedKind, DatabaseKind::AliyunTair);

@@ -1034,3 +1034,33 @@ quesail_add_desktop_test(quesail-s3-extended-providers-tests quesail-s3-extended
     SOURCES tests/s3_extended_providers_test.cpp
     LIBS ${QUESAIL_QT}::Network
     TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-unity-catalog-tests quesail-unity-catalog
+    SOURCES tests/unity_catalog_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-cloud-platform-workbench-tests quesail-cloud-platform-workbench
+    SOURCES tests/cloud_platform_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-obs-ops-workbench-tests quesail-obs-ops-workbench
+    SOURCES tests/obs_ops_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-api-gateway-workbench-tests quesail-api-gateway-workbench
+    SOURCES tests/api_gateway_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-devops-platform-workbench-tests quesail-devops-platform-workbench
+    SOURCES tests/devops_platform_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)
+
+quesail_add_desktop_test(quesail-batch3-engines-tests quesail-batch3-engines
+    SOURCES tests/batch3_engines_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)

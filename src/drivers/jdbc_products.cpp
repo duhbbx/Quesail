@@ -24,6 +24,7 @@ constexpr VendorDriver vendors[] = {
     {DatabaseKind::Iris, "com.intersystems.jdbc.IRISDriver", "IRIS"},
     {DatabaseKind::Cache, "com.intersys.jdbc.CacheDriver", "Cache"},
     {DatabaseKind::Neo4j, "org.neo4j.jdbc.Neo4jDriver", "neo4j"},
+    {DatabaseKind::Memgraph, "org.neo4j.jdbc.Neo4jDriver", "neo4j"},
     {DatabaseKind::OpenGauss, "org.opengauss.Driver", "opengauss"},
     {DatabaseKind::Hive, "org.apache.hive.jdbc.HiveDriver", "hive2"},
     {DatabaseKind::SparkSql, "org.apache.hive.jdbc.HiveDriver", "hive2"},
@@ -215,7 +216,7 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
     if (!directUrl.isEmpty()) {
         spec.isolatedProcess = true;
         spec.url = directUrl;
-        spec.supportsTransactions = !isHiveThrift(p.driver) && !isTrinoFamily(p.driver) && p.driver != DatabaseKind::Neo4j;
+        spec.supportsTransactions = !isHiveThrift(p.driver) && !isTrinoFamily(p.driver) && p.driver != DatabaseKind::Neo4j && p.driver != DatabaseKind::Memgraph;
         if (isHiveThrift(p.driver)) {
             spec.cancelGraceMs = 8000;
             spec.expectedProduct = p.driver == DatabaseKind::Hive ? "Apache Hive" : "Spark SQL";
@@ -240,7 +241,7 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
         spec.url = QString("jdbc:%1://%2/%3").arg(QString::fromLatin1(vendor->protocol),serverEndpoint(p),p.database);
         spec.expectedProduct = p.driver == DatabaseKind::Iris ? "InterSystems IRIS" : "Caché";
         spec.javaExecutable = p.driver == DatabaseKind::Cache ? p.cacheJava : QString{};
-    } else if (p.driver == DatabaseKind::Neo4j) {
+    } else if (p.driver == DatabaseKind::Neo4j || p.driver == DatabaseKind::Memgraph) {
         spec.isolatedProcess = true;
         spec.supportsTransactions = false;
         spec.url = (p.tls ? "jdbc:neo4j+s://" : "jdbc:neo4j://") + serverEndpoint(p);

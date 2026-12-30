@@ -1215,7 +1215,7 @@ QVector<DatabaseKind> availableDrivers() {
     if (!out.contains(DatabaseKind::Firebird) && probeFirebirdEmbeddedRuntime().available)
         out << DatabaseKind::Firebird;
 #ifdef QUESAIL_HAS_REDIS
-    if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey << DatabaseKind::AliyunTair << DatabaseKind::Dragonfly << DatabaseKind::Garnet << DatabaseKind::FalkorDb;
+    if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey << DatabaseKind::AliyunTair << DatabaseKind::Dragonfly << DatabaseKind::Garnet << DatabaseKind::FalkorDb << DatabaseKind::Kvrocks;
 #endif
 #ifdef QUESAIL_HAS_POSTGRES
     out << DatabaseKind::PostgreSQL << DatabaseKind::PolarDbPostgres << DatabaseKind::CockroachDb << DatabaseKind::YugabyteDb;
@@ -1238,7 +1238,7 @@ QVector<DatabaseKind> availableDrivers() {
         out << DatabaseKind::Dameng << DatabaseKind::H2 << DatabaseKind::Kingbase
             << DatabaseKind::UxDb << DatabaseKind::GaussDb << DatabaseKind::Db2 << DatabaseKind::OpenGauss
             << DatabaseKind::Trino << DatabaseKind::PrestoSql << DatabaseKind::Access << DatabaseKind::Ignite2
-            << DatabaseKind::Hive << DatabaseKind::SparkSql << DatabaseKind::Neo4j
+            << DatabaseKind::Hive << DatabaseKind::SparkSql << DatabaseKind::Neo4j << DatabaseKind::Memgraph
             << DatabaseKind::Iris << DatabaseKind::Cache << DatabaseKind::Spanner << DatabaseKind::SpannerPostgres;
         for (const auto kind : {DatabaseKind::Oracle, DatabaseKind::SQLServer, DatabaseKind::OceanBaseOracle,
                                 DatabaseKind::Firebird, DatabaseKind::Ignite3, DatabaseKind::IoTDb}) {
@@ -1335,7 +1335,7 @@ bool hasNativeDriverCompiled(DatabaseKind kind) {
         return false;
 #endif
     case DatabaseKind::Redis:
-    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb:
+    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb: case DatabaseKind::Kvrocks:
 #ifdef QUESAIL_HAS_REDIS
         return redisDriverAvailable();
 #else
@@ -1402,7 +1402,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Iris, "InterSystems IRIS", "InterSystems IRIS Type 4 JDBC", {}, false, 1972},
         {DatabaseKind::Cache, "InterSystems Caché", "InterSystems Caché JDBC · 自选版本", {}, false, 1972},
         {DatabaseKind::NebulaGraph, "NebulaGraph", "独立组件 · NebulaGraph 3.8 客户端", {}, false, 9669},
-        {DatabaseKind::Neo4j, "Neo4j", "Neo4j 官方 JDBC · Bolt 与 Cypher", {}, false, 7687},
+        {DatabaseKind::Neo4j, "Neo4j", "Neo4j 官方 JDBC · Bolt 与 Cypher", {}, false, 7687}, {DatabaseKind::Memgraph, "Memgraph", "Bolt 与 Cypher（兼容 Neo4j 驱动）", {}, false, 7687},
         {DatabaseKind::IoTDb, "Apache IoTDB", "Apache IoTDB 官方 JDBC · 树模型 / 表模型", {}, false, 6667},
         {DatabaseKind::ScyllaDb, "ScyllaDB", "独立组件 · CQL 原生协议", {}, false, 9042},
         {DatabaseKind::Cassandra, "Apache Cassandra", "独立组件 · CQL 原生协议", {}, false, 9042},
@@ -1444,7 +1444,7 @@ QVector<DriverInfo> driverRegistry() {
         {DatabaseKind::Dameng, "达梦 DM8", "达梦官方 JDBC · 内置 OpenJDK 25", {}, false, 5236},
         {DatabaseKind::Redis, "Redis", "Redis 官方 hiredis C API", {}, false, 6379},
         {DatabaseKind::Valkey, "Valkey", "hiredis · RESP", {}, false, 6379},
-        {DatabaseKind::AliyunTair, "阿里云 Tair", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Dragonfly, "Dragonfly", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Garnet, "Garnet", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::FalkorDb, "FalkorDB", "hiredis · RESP", {}, false, 6379},
+        {DatabaseKind::AliyunTair, "阿里云 Tair", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Dragonfly, "Dragonfly", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Garnet, "Garnet", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::FalkorDb, "FalkorDB", "hiredis · RESP", {}, false, 6379}, {DatabaseKind::Kvrocks, "Apache Kvrocks", "hiredis · RESP（RocksDB 持久化）", {}, false, 6666},
         {DatabaseKind::H2, "H2", "H2 官方 JDBC", {}, false, 9092},
         {DatabaseKind::Kingbase, "金仓 KingbaseES", "基于 PostgreSQL 兼容内核（支持 Oracle/PG 模式）· 金仓官方 JDBC", {}, false, 54321},
         {DatabaseKind::UxDb, "优炫 UXDB", "基于 PostgreSQL 兼容内核 · 优炫官方 JDBC", {}, false, 5432},

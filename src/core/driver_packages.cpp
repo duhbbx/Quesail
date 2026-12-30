@@ -434,6 +434,7 @@ std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     case DatabaseKind::Dragonfly:
     case DatabaseKind::Garnet:
     case DatabaseKind::FalkorDb:
+    case DatabaseKind::Kvrocks:
         return managedRedisSupported() ? std::optional<DriverPackage>(DriverPackage::Redis) : std::nullopt;
     case DatabaseKind::H2: return DriverPackage::H2;
     case DatabaseKind::Dameng: return DriverPackage::Dameng;
@@ -448,7 +449,7 @@ std::optional<DriverPackage> managedPackageForDriver(DatabaseKind kind) {
     case DatabaseKind::Ignite2: return DriverPackage::Ignite2;
     case DatabaseKind::Hive:
     case DatabaseKind::SparkSql: return DriverPackage::Hive;
-    case DatabaseKind::Neo4j: return DriverPackage::Neo4j;
+    case DatabaseKind::Neo4j: case DatabaseKind::Memgraph: return DriverPackage::Neo4j;
     case DatabaseKind::Iris: return DriverPackage::Iris;
     case DatabaseKind::Spanner:
     case DatabaseKind::SpannerPostgres: return DriverPackage::Spanner;

@@ -381,6 +381,23 @@ RedisEngineIdentity detectRedisEngineInfo(const QString &infoServerText) {
         return id;
     }
 
+    const QString kvrocksVer = kv.value(QStringLiteral("kvrocks_version"));
+    const bool hasKvrocksMarker = !kvrocksVer.isEmpty() ||
+                                  kv.contains(QStringLiteral("kvrocks_git_sha1")) ||
+                                  lowerAll.contains(QStringLiteral("kvrocks"));
+    const bool hasRocksDbMarker = lowerAll.contains(QStringLiteral("# rocksdb")) ||
+                                  kv.contains(QStringLiteral("rocksdb_sequence_number")) ||
+                                  kv.contains(QStringLiteral("block_cache_usage")) ||
+                                  lowerAll.contains(QStringLiteral("rocksdb.estimate"));
+    if (hasKvrocksMarker || hasRocksDbMarker) {
+        id.detectedKind = DatabaseKind::Kvrocks;
+        id.engineName = QStringLiteral("Apache Kvrocks");
+        id.version = !kvrocksVer.isEmpty()
+                         ? kvrocksVer
+                         : kv.value(QStringLiteral("redis_version"));
+        return id;
+    }
+
     const QString tairVer = kv.value(QStringLiteral("tair_version"));
     if (!tairVer.isEmpty() ||
         kv.contains(QStringLiteral("tair_mode")) ||

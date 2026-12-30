@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="gtBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#8B5CF6"/>
+      <stop offset="100%" stop-color="#5B21B6"/>
+    </linearGradient>
+    <linearGradient id="gtWave" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#C4B5FD"/>
+      <stop offset="100%" stop-color="#FFFFFF"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="url(#gtBg)"/>
+  <circle cx="64" cy="64" r="36" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="6"/>
+  <path d="M28 66 L44 66 L54 40 L68 88 L78 56 L86 66 L100 66" fill="none" stroke="url(#gtWave)" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="64" cy="24" r="5" fill="#DDD6FE"/>
+</svg>

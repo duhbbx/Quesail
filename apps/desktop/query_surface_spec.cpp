@@ -93,7 +93,7 @@ QuerySurfaceSpec querySurfaceSpec(DatabaseKind driver,
         spec.formatActionKey = QStringLiteral("格式化 CQL");
         spec.optimizeActionKey = QStringLiteral("CQL 体检");
         spec.editorPlaceholder = QStringLiteral("输入 CQL 查询");
-    } else if (driver == DatabaseKind::Neo4j) {
+    } else if (driver == DatabaseKind::Neo4j || driver == DatabaseKind::Memgraph) {
         spec.languageName = QStringLiteral("Cypher");
         spec.openScriptActionKey = QStringLiteral("打开脚本");
         spec.saveScriptActionKey = QStringLiteral("保存脚本");

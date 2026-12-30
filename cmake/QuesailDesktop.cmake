@@ -172,6 +172,11 @@ set(quesail_desktop_infra_sources
     apps/desktop/lakehouse_ai_workbench_pane.cpp
     apps/desktop/cloud_table_workbench_pane.cpp
     apps/desktop/workflow_scheduler_pane.cpp
+    apps/desktop/unity_catalog_pane.cpp
+    apps/desktop/cloud_platform_workbench_pane.cpp
+    apps/desktop/obs_ops_workbench_pane.cpp
+    apps/desktop/api_gateway_workbench_pane.cpp
+    apps/desktop/devops_platform_workbench_pane.cpp
     apps/desktop/extended_panes_launcher.cpp
     apps/desktop/infra_browser_pane.cpp
     apps/desktop/remote_desktop_pane.cpp

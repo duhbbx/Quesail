@@ -47,6 +47,11 @@ set(quesail_core_sources
     src/core/sftp_storage_client.cpp
     src/core/cloud_table_client.cpp
     src/core/workflow_scheduler.cpp
+    src/core/unity_catalog.cpp
+    src/core/cloud_platform_client.cpp
+    src/core/obs_ops_client.cpp
+    src/core/api_gateway_client.cpp
+    src/core/devops_platform_client.cpp
     src/core/driver_packages.cpp
     src/core/extended_drivers.cpp
     src/core/remote_desktop_tools.cpp

@@ -14,6 +14,11 @@
 #include "schema_registry_pane.hpp"
 #include "tracing_workbench_pane.hpp"
 #include "workflow_scheduler_pane.hpp"
+#include "unity_catalog_pane.hpp"
+#include "cloud_platform_workbench_pane.hpp"
+#include "obs_ops_workbench_pane.hpp"
+#include "api_gateway_workbench_pane.hpp"
+#include "devops_platform_workbench_pane.hpp"
 #include "workspace_pane.hpp"
 
 #include <QTabWidget>
@@ -49,7 +54,12 @@ bool hasDedicatedExtendedWorkbench(quesail::DatabaseKind driver, bool includeOpt
            driver == quesail::DatabaseKind::DockerRegistry ||
            driver == quesail::DatabaseKind::Nessie ||
            quesail::isCloudTableSource(driver) ||
-           quesail::isWorkflowScheduler(driver);
+           quesail::isWorkflowScheduler(driver) ||
+           driver == quesail::DatabaseKind::UnityCatalog ||
+           quesail::isBaaSPlatform(driver) ||
+           quesail::isObsOpsService(driver) ||
+           quesail::isApiGatewayService(driver) ||
+           quesail::isDevOpsService(driver);
 }
 
 bool extendedWorkbenchRequiresAuth(quesail::DatabaseKind driver) {
@@ -106,6 +116,23 @@ bool tryOpenExtendedClientPane(const quesail::ConnectionProfile &profile,
         pane = new CloudTableWorkbenchPane(profile, tabs);
     } else if (quesail::isWorkflowScheduler(d)) {
         pane = new WorkflowSchedulerPane(profile, tabs);
+    } else if (d == quesail::DatabaseKind::UnityCatalog) {
+        pane = new UnityCatalogPane(profile, tabs);
+    } else if (quesail::isBaaSPlatform(d)) {
+        auto *cpPane = new CloudPlatformWorkbenchPane(profile, tabs);
+        if (onCreateDraft) {
+            QObject::connect(cpPane, &CloudPlatformWorkbenchPane::createConnectionDraftRequested,
+                             tabs, onCreateDraft);
+        }
+        pane = cpPane;
+    } else if (quesail::isObsOpsService(d)) {
+        pane = new ObsOpsWorkbenchPane(profile, tabs);
+    } else if (quesail::isApiGatewayService(d)) {
+        auto *gwPane = new ApiGatewayWorkbenchPane(profile, tabs);
+        gwPane->refreshAll();
+        pane = gwPane;
+    } else if (quesail::isDevOpsService(d)) {
+        pane = new DevopsPlatformWorkbenchPane(profile, tabs);
     } else if (quesail::isApiDebugProtocol(d)) {
         pane = new ApiClientPane(profile, tabs);
     } else if (quesail::isRemoteDesktop(d)) {

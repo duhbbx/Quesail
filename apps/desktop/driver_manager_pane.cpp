@@ -116,14 +116,14 @@ Family driverFamily(DatabaseKind kind) {
     case DatabaseKind::ZooKeeper:
     case DatabaseKind::Etcd:
     case DatabaseKind::EtcdV2:
-    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb:
+    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb: case DatabaseKind::Kvrocks:
     case DatabaseKind::Redis:
     case DatabaseKind::Qdrant:
     case DatabaseKind::Weaviate:
     case DatabaseKind::ChromaDb:
     case DatabaseKind::CouchDb:
     case DatabaseKind::Meilisearch:
-    case DatabaseKind::Neo4j:
+    case DatabaseKind::Neo4j: case DatabaseKind::Memgraph:
     case DatabaseKind::NebulaGraph:
     case DatabaseKind::ScyllaDb:
     case DatabaseKind::DocumentDb:
@@ -564,7 +564,7 @@ QVector<DriverManagerPane::DriverEntry> DriverManagerPane::buildDriverEntries() 
         case DatabaseKind::Kylin:
             entry.docsUrl = QUrl(QStringLiteral("https://kylin.apache.org/download/"));
             break;
-        case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb:
+        case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb: case DatabaseKind::Kvrocks:
         case DatabaseKind::Redis:
             if (quesail::managedRedisSupported()) {
                 entry.package = DriverPackage::Redis;

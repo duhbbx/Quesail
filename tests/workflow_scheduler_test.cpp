@@ -41,6 +41,7 @@ struct MockResponse {
     int statusCode = 200;
     QByteArray contentType = QByteArrayLiteral("application/json");
     QByteArray body;
+    QList<QPair<QByteArray, QByteArray>> extraHeaders;
 };
 
 class LoopbackHttpServer {
@@ -160,9 +161,13 @@ private:
                                                                : QByteArrayLiteral("Error");
         QByteArray wire = QByteArrayLiteral("HTTP/1.1 ") + QByteArray::number(resp.statusCode) +
                           QByteArrayLiteral(" ") + statusText + QByteArrayLiteral("\r\n") +
-                          QByteArrayLiteral("Content-Type: ") + resp.contentType + QByteArrayLiteral("\r\n") +
-                          QByteArrayLiteral("Content-Length: ") + QByteArray::number(int(resp.body.size())) +
-                          QByteArrayLiteral("\r\nConnection: close\r\n\r\n") + resp.body;
+                          QByteArrayLiteral("Content-Type: ") + resp.contentType + QByteArrayLiteral("\r\n");
+        for (int i = 0; i < int(resp.extraHeaders.size()); ++i) {
+            wire += resp.extraHeaders.at(i).first + QByteArrayLiteral(": ") +
+                    resp.extraHeaders.at(i).second + QByteArrayLiteral("\r\n");
+        }
+        wire += QByteArrayLiteral("Content-Length: ") + QByteArray::number(int(resp.body.size())) +
+                QByteArrayLiteral("\r\nConnection: close\r\n\r\n") + resp.body;
         sock->write(wire);
         sock->flush();
         sock->waitForBytesWritten(1000);
@@ -209,6 +214,15 @@ private slots:
         p.host = QStringLiteral("10.0.0.5:8088");
         p.port = 7233;
         QCOMPARE(buildWorkflowBaseUrl(p), QStringLiteral("http://10.0.0.5:8088"));
+
+        p.driver = DatabaseKind::XxlJob;
+        p.host = QStringLiteral("http://127.0.0.1:8080/xxl-job-admin/");
+        QCOMPARE(buildWorkflowBaseUrl(p), QStringLiteral("http://127.0.0.1:8080/xxl-job-admin"));
+
+        p.host = QStringLiteral("127.0.0.1");
+        p.port = 0;
+        p.tls = false;
+        QCOMPARE(buildWorkflowBaseUrl(p), QStringLiteral("http://127.0.0.1:8080"));
 
         p.host.clear();
         QVERIFY(buildWorkflowBaseUrl(p).isEmpty());
@@ -335,6 +349,176 @@ private slots:
         QCOMPARE(events.at(0).state, QStringLiteral("STARTED"));
         QCOMPARE(events.at(0).tryNumber, 2);
         QCOMPARE(events.at(0).hostName, QStringLiteral("worker-a"));
+    }
+
+    void xxlJobParsers() {
+        QString err;
+        const auto groups = parseXxlJobGroupsJson(
+            QByteArrayLiteral("{\"recordsTotal\":2,\"recordsFiltered\":2,\"data\":[{\"id\":1,\"appname\":\"xxl-job-executor-sample\",\"title\":\"\xE7\xA4\xBA\xE4\xBE\x8B\"},{\"id\":2,\"appname\":\"billing-exec\",\"title\":\"\"}]}"),
+            &err);
+        QVERIFY(err.isEmpty());
+        QCOMPARE(int(groups.size()), 2);
+        QCOMPARE(groups.at(0), QStringLiteral("\u793a\u4f8b (1)"));
+        QCOMPARE(groups.at(1), QStringLiteral("billing-exec (2)"));
+
+        QString groupErr;
+        QVERIFY(parseXxlJobGroupsJson(QByteArrayLiteral("{\"code\":500,\"msg\":\"denied\"}"), &groupErr).isEmpty());
+        QCOMPARE(groupErr, QStringLiteral("denied"));
+
+        const auto infos = parseXxlJobInfosJson(
+            QByteArrayLiteral("{\"recordsTotal\":3,\"data\":[{\"id\":10,\"jobGroup\":1,\"jobDesc\":\"daily_sync\",\"author\":\"alice\",\"scheduleType\":\"CRON\",\"scheduleConf\":\"0 0 2 * * ?\",\"executorHandler\":\"syncHandler\",\"triggerStatus\":1},{\"id\":11,\"jobGroup\":2,\"jobDesc\":\"\",\"author\":\"bob\",\"scheduleType\":\"FIX_RATE\",\"scheduleConf\":\"60\",\"executorHandler\":\"pingHandler\",\"triggerStatus\":0},{\"id\":12,\"jobGroup\":2,\"jobDesc\":\"legacy_job\",\"jobCron\":\"0 */5 * * * ?\",\"glueType\":\"GLUE_GROOVY\",\"triggerStatus\":0}]}"),
+            &err);
+        QVERIFY(err.isEmpty());
+        QCOMPARE(int(infos.size()), 3);
+        QCOMPARE(infos.at(0).id, QStringLiteral("10"));
+        QCOMPARE(infos.at(0).name, QStringLiteral("daily_sync"));
+        QVERIFY(!infos.at(0).paused);
+        QCOMPARE(infos.at(0).schedule, QStringLiteral("0 0 2 * * ?"));
+        QCOMPARE(infos.at(0).owners, QStringLiteral("alice"));
+        QCOMPARE(infos.at(0).description, QStringLiteral("syncHandler"));
+        QCOMPARE(infos.at(0).scopeCode, QStringLiteral("1"));
+        QCOMPARE(infos.at(1).name, QStringLiteral("pingHandler"));
+        QVERIFY(infos.at(1).paused);
+        QCOMPARE(infos.at(1).schedule, QStringLiteral("60 (FIX_RATE)"));
+        QCOMPARE(infos.at(2).schedule, QStringLiteral("0 */5 * * * ?"));
+        QCOMPARE(infos.at(2).description, QStringLiteral("GLUE_GROOVY"));
+
+        const auto logs = parseXxlJobLogsJson(
+            QByteArrayLiteral("{\"recordsTotal\":5,\"data\":[{\"id\":101,\"jobId\":10,\"triggerCode\":200,\"handleCode\":200,\"triggerTime\":\"2026-01-01 02:00:00\",\"handleTime\":\"2026-01-01 02:00:03\",\"executorAddress\":\"http://10.0.0.1:9999/\"},{\"id\":102,\"jobId\":10,\"triggerCode\":200,\"handleCode\":0},{\"id\":103,\"jobId\":10,\"triggerCode\":500,\"handleCode\":0},{\"id\":104,\"jobId\":10,\"triggerCode\":200,\"handleCode\":502},{\"id\":105,\"jobId\":10,\"triggerCode\":0,\"handleCode\":0}]}"),
+            &err);
+        QVERIFY(err.isEmpty());
+        QCOMPARE(int(logs.size()), 5);
+        QCOMPARE(logs.at(0).runId, QStringLiteral("101"));
+        QCOMPARE(logs.at(0).workflowId, QStringLiteral("10"));
+        QCOMPARE(logs.at(0).state, QStringLiteral("SUCCESS"));
+        QCOMPARE(logs.at(0).triggerType, QStringLiteral("http://10.0.0.1:9999/"));
+        QCOMPARE(logs.at(1).state, QStringLiteral("RUNNING"));
+        QCOMPARE(logs.at(2).state, QStringLiteral("TRIGGER_FAIL"));
+        QCOMPARE(logs.at(3).state, QStringLiteral("FAIL"));
+        QCOMPARE(logs.at(4).state, QStringLiteral("WAITING"));
+
+        QCOMPARE(parseXxlJobLogDetailJson(
+                     QByteArrayLiteral("{\"code\":200,\"msg\":null,\"content\":{\"fromLineNum\":1,\"toLineNum\":2,\"logContent\":\"line1\\nline2\",\"end\":true}}"),
+                     &err),
+                 QStringLiteral("line1\nline2"));
+        QVERIFY(err.isEmpty());
+        QCOMPARE(parseXxlJobLogDetailJson(
+                     QByteArrayLiteral("{\"code\":200,\"content\":\"raw detail\"}"), &err),
+                 QStringLiteral("raw detail"));
+        QString detailErr;
+        QVERIFY(parseXxlJobLogDetailJson(
+                    QByteArrayLiteral("{\"code\":500,\"msg\":\"log missing\",\"content\":null}"), &detailErr).isEmpty());
+        QCOMPARE(detailErr, QStringLiteral("log missing"));
+    }
+
+    void xxlJobLoopbackHttp() {
+        LoopbackHttpServer server([](const RecordedRequest &req) {
+            MockResponse resp;
+            if (req.method == "POST" && req.target == "/xxl-job-admin/login") {
+                if (req.body.contains("failSecret123")) {
+                    resp.statusCode = 500;
+                    resp.body = QByteArrayLiteral("{\"code\":500,\"msg\":\"bad creds failSecret123 XXL_JOB_LOGIN_IDENTITY=leakTok99\"}");
+                    return resp;
+                }
+                if (req.body.contains("userName=admin") && req.body.contains("s3cr3t%2Bp%40ss")) {
+                    resp.body = QByteArrayLiteral("{\"code\":200,\"msg\":null,\"content\":null}");
+                    resp.extraHeaders.append(qMakePair(
+                        QByteArrayLiteral("Set-Cookie"),
+                        QByteArrayLiteral("XXL_JOB_LOGIN_IDENTITY=session-xyz-99; Path=/; HttpOnly")));
+                } else {
+                    resp.body = QByteArrayLiteral("{\"code\":500,\"msg\":\"login failed\"}");
+                }
+                return resp;
+            }
+            const QByteArray cookie = req.headers.value(QByteArrayLiteral("cookie"));
+            if (cookie != QByteArrayLiteral("XXL_JOB_LOGIN_IDENTITY=session-xyz-99") &&
+                cookie != QByteArrayLiteral("XXL_JOB_LOGIN_IDENTITY=direct-token-123") &&
+                cookie != QByteArrayLiteral("XXL_JOB_LOGIN_IDENTITY=prefixed-tok")) {
+                resp.statusCode = 401;
+                resp.body = QByteArrayLiteral("{\"code\":500,\"msg\":\"unauthorized\"}");
+                return resp;
+            }
+            if (req.method == "POST" && req.target == "/xxl-job-admin/jobgroup/pageList") {
+                resp.body = QByteArrayLiteral("{\"recordsTotal\":1,\"data\":[{\"id\":2,\"appname\":\"exec-a\",\"title\":\"ExecA\"}]}");
+            } else if (req.method == "POST" && req.target == "/xxl-job-admin/jobinfo/pageList") {
+                resp.body = QByteArrayLiteral("{\"recordsTotal\":1,\"data\":[{\"id\":20,\"jobGroup\":2,\"jobDesc\":\"job_a\",\"author\":\"ops\",\"scheduleType\":\"CRON\",\"scheduleConf\":\"0 0 * * * ?\",\"executorHandler\":\"hA\",\"triggerStatus\":1}]}");
+            } else if (req.method == "POST" && req.target == "/xxl-job-admin/joblog/pageList") {
+                resp.body = QByteArrayLiteral("{\"recordsTotal\":1,\"data\":[{\"id\":501,\"jobId\":20,\"triggerCode\":200,\"handleCode\":200,\"triggerTime\":\"2026-01-01 00:00:00\",\"handleTime\":\"2026-01-01 00:00:02\",\"executorAddress\":\"http://127.0.0.1:9999/\"}]}");
+            } else if (req.method == "GET" && req.target == "/xxl-job-admin/joblog/logDetailCat?logId=501&fromLineNum=1") {
+                resp.body = QByteArrayLiteral("{\"code\":200,\"content\":{\"fromLineNum\":1,\"toLineNum\":1,\"logContent\":\"xxl log ok\",\"end\":true}}");
+            } else if (req.method == "POST" && req.target == "/xxl-job-admin/jobinfo/trigger") {
+                resp.body = QByteArrayLiteral("{\"code\":200,\"msg\":null}");
+            } else if (req.method == "POST" && req.target == "/xxl-job-admin/jobinfo/stop") {
+                resp.body = QByteArrayLiteral("{\"code\":200,\"msg\":null}");
+            } else if (req.method == "POST" && req.target == "/xxl-job-admin/jobinfo/start") {
+                resp.body = QByteArrayLiteral("{\"code\":200,\"msg\":null}");
+            } else {
+                resp.statusCode = 404;
+                resp.body = QByteArrayLiteral("{\"code\":404,\"msg\":\"not found\"}");
+            }
+            return resp;
+        });
+        QVERIFY(server.start());
+
+        ConnectionProfile p;
+        p.driver = DatabaseKind::XxlJob;
+        p.host = QStringLiteral("http://127.0.0.1:%1/xxl-job-admin").arg(server.port());
+        p.tls = false;
+        p.user = QStringLiteral("admin");
+        p.password = QStringLiteral("s3cr3t+p@ss");
+
+        QString info, err;
+        QVERIFY(testWorkflowSchedulerConnection(p, &info, &err));
+        QVERIFY(info.contains(QStringLiteral("XXL-JOB")));
+        const auto scopes = listWorkflowScopes(p, &err);
+        QCOMPARE(scopes, QStringList{QStringLiteral("ExecA (2)")});
+        const auto defs = listWorkflowDefinitions(p, scopes.first(), &err);
+        QCOMPARE(int(defs.size()), 1);
+        QCOMPARE(defs.at(0).id, QStringLiteral("20"));
+        const auto runs = listWorkflowRuns(p, QStringLiteral("20"), scopes.first(), &err);
+        QCOMPARE(int(runs.size()), 1);
+        QCOMPARE(runs.at(0).runId, QStringLiteral("501"));
+        const auto tasks = listWorkflowTasks(p, QStringLiteral("20"), QStringLiteral("501"), scopes.first(), &err);
+        QCOMPARE(int(tasks.size()), 1);
+        QCOMPARE(fetchWorkflowTaskLog(p, QStringLiteral("20"), QStringLiteral("501"), QStringLiteral("501"), 1, scopes.first(), &err),
+                 QStringLiteral("xxl log ok"));
+        QVERIFY(triggerWorkflowRun(p, QStringLiteral("20"), scopes.first()).ok);
+        QVERIFY(setWorkflowPaused(p, QStringLiteral("20"), true, scopes.first()).ok);
+        QVERIFY(setWorkflowPaused(p, QStringLiteral("20"), false, scopes.first()).ok);
+
+        bool sawJobGroup2 = false;
+        for (int i = 0; i < int(server.recorded().size()); ++i) {
+            const auto &r = server.recorded().at(i);
+            if (r.target == "/xxl-job-admin/jobinfo/pageList" && r.body.contains("jobGroup=2")) {
+                sawJobGroup2 = true;
+            }
+        }
+        QVERIFY(sawJobGroup2);
+
+        p.readOnly = true;
+        QVERIFY(!triggerWorkflowRun(p, QStringLiteral("20"), scopes.first()).ok);
+        QVERIFY(!setWorkflowPaused(p, QStringLiteral("20"), true, scopes.first()).ok);
+        p.readOnly = false;
+
+        // Direct cookie mode when user is empty (must skip /login).
+        const int beforeDirect = int(server.recorded().size());
+        p.user.clear();
+        p.password = QStringLiteral("direct-token-123");
+        QVERIFY(testWorkflowSchedulerConnection(p, &info, &err));
+        const auto directRecs = server.recorded();
+        for (int i = beforeDirect; i < int(directRecs.size()); ++i) {
+            QVERIFY(directRecs.at(i).target != "/xxl-job-admin/login");
+        }
+        p.password = QStringLiteral("XXL_JOB_LOGIN_IDENTITY=prefixed-tok; Path=/");
+        QVERIFY(testWorkflowSchedulerConnection(p, &info, &err));
+
+        // Verify password and cookie never leak in error strings.
+        p.user = QStringLiteral("admin");
+        p.password = QStringLiteral("failSecret123");
+        QString redactErr;
+        QVERIFY(!testWorkflowSchedulerConnection(p, &info, &redactErr));
+        QVERIFY(!redactErr.contains(QStringLiteral("failSecret123")));
+        QVERIFY(!redactErr.contains(QStringLiteral("leakTok99")));
     }
 
     void airflowLoopbackHttp() {
@@ -506,7 +690,7 @@ private slots:
 
     void paneSmokeTest() {
         setCurrentThemeId(QStringLiteral("light"));
-        for (DatabaseKind kind : {DatabaseKind::Airflow, DatabaseKind::DolphinScheduler, DatabaseKind::Temporal}) {
+        for (DatabaseKind kind : {DatabaseKind::Airflow, DatabaseKind::DolphinScheduler, DatabaseKind::Temporal, DatabaseKind::XxlJob}) {
             ConnectionProfile p;
             p.driver = kind;
             p.host = QStringLiteral("127.0.0.1");
@@ -524,6 +708,9 @@ private slots:
             QVERIFY(pane.logsEdit() != nullptr);
             QVERIFY(pane.detailTabs() != nullptr);
             QCOMPARE(pane.detailTabs()->count(), 2);
+            if (kind == DatabaseKind::XxlJob) {
+                QCOMPARE(pane.engineBadge()->text(), QStringLiteral("XXL-JOB"));
+            }
 
             setCurrentThemeId(QStringLiteral("dark"));
             QApplication::processEvents();

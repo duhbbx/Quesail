@@ -60,6 +60,7 @@ DriverCrashRisk classifyNativeDriverRisk(DatabaseKind kind) noexcept {
     case DatabaseKind::Dragonfly:
     case DatabaseKind::Garnet:
     case DatabaseKind::FalkorDb:
+    case DatabaseKind::Kvrocks:
         return DriverCrashRisk::HighNativeLibrary;
 
     case DatabaseKind::PostgreSQL:

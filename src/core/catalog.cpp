@@ -1681,7 +1681,7 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
   }
   if (p.driver == DatabaseKind::BigQuery || p.driver == DatabaseKind::NebulaGraph || p.driver == DatabaseKind::Nats || isHttpMetadataService(p.driver) || p.driver==DatabaseKind::Mqtt) return db.nativeCatalog(n,cancel);
   if (p.driver == DatabaseKind::Kafka) return loadKafkaCatalog(db, p, n, cancel);
-  if (p.driver == DatabaseKind::Neo4j) return loadNeo4jCatalog(db, p, n, cancel);
+  if (p.driver == DatabaseKind::Neo4j || p.driver == DatabaseKind::Memgraph) return loadNeo4jCatalog(db, p, n, cancel);
   if (p.driver == DatabaseKind::IoTDb) return loadIoTDbCatalog(db,p,n,cancel);
   if (isCqlFamily(p.driver)) return loadCassandraCatalog(db,p,n,cancel);
   if (p.driver==DatabaseKind::Kylin) return loadKylinCatalog(db,p,n,cancel);

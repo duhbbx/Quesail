@@ -204,5 +204,22 @@
         <file alias="wasabi.png">png/wasabi.png</file>
         <file alias="baidu_bos.png">png/baidu_bos.png</file>
         <file alias="jd_oss.png">png/jd_oss.png</file>
+        <file alias="greptimedb.png">png/greptimedb.png</file>
+        <file alias="kvrocks.png">png/kvrocks.png</file>
+        <file alias="unity_catalog.png">png/unity_catalog.png</file>
+        <file alias="memgraph.png">png/memgraph.png</file>
+        <file alias="supabase.png">png/supabase.png</file>
+        <file alias="neon.png">png/neon.png</file>
+        <file alias="pocketbase.png">png/pocketbase.png</file>
+        <file alias="google_sheets.png">png/google_sheets.png</file>
+        <file alias="alertmanager.png">png/alertmanager.png</file>
+        <file alias="grafana.png">png/grafana.png</file>
+        <file alias="sentry.png">png/sentry.png</file>
+        <file alias="pyroscope.png">png/pyroscope.png</file>
+        <file alias="argocd.png">png/argocd.png</file>
+        <file alias="apisix.png">png/apisix.png</file>
+        <file alias="kong.png">png/kong.png</file>
+        <file alias="keycloak.png">png/keycloak.png</file>
+        <file alias="xxl_job.png">png/xxl_job.png</file>
     </qresource>
 </RCC>

@@ -37,6 +37,23 @@ inline std::optional<ConnectorBrandBadge> extendedConnectorBrandBadge(DatabaseKi
     case K::Wasabi:           return ConnectorBrandBadge{"#00ce3e", "WSB"};   // theme-allow: database brand icon fallback
     case K::BaiduBos:         return ConnectorBrandBadge{"#2932e1", "BOS"};   // theme-allow: database brand icon fallback
     case K::JdOss:            return ConnectorBrandBadge{"#e1251b", "JD"};    // theme-allow: database brand icon fallback
+    case K::GreptimeDb:       return ConnectorBrandBadge{"#7c3aed", "GRPT"};  // theme-allow: database brand icon fallback
+    case K::Kvrocks:          return ConnectorBrandBadge{"#ea580c", "KVR"};   // theme-allow: database brand icon fallback
+    case K::UnityCatalog:     return ConnectorBrandBadge{"#0f766e", "UC"};    // theme-allow: database brand icon fallback
+    case K::Memgraph:         return ConnectorBrandBadge{"#9333ea", "MG"};    // theme-allow: database brand icon fallback
+    case K::Supabase:         return ConnectorBrandBadge{"#3ecf8e", "SB"};    // theme-allow: database brand icon fallback
+    case K::Neon:             return ConnectorBrandBadge{"#00e599", "NEON"};  // theme-allow: database brand icon fallback
+    case K::PocketBase:       return ConnectorBrandBadge{"#18181b", "PB"};    // theme-allow: database brand icon fallback
+    case K::GoogleSheets:     return ConnectorBrandBadge{"#0f9d58", "GS"};    // theme-allow: database brand icon fallback
+    case K::Alertmanager:     return ConnectorBrandBadge{"#e6522c", "AM"};    // theme-allow: database brand icon fallback
+    case K::Grafana:          return ConnectorBrandBadge{"#f46800", "GFN"};   // theme-allow: database brand icon fallback
+    case K::Sentry:           return ConnectorBrandBadge{"#362d59", "SNT"};   // theme-allow: database brand icon fallback
+    case K::Pyroscope:        return ConnectorBrandBadge{"#7e22ce", "PYR"};   // theme-allow: database brand icon fallback
+    case K::ArgoCd:           return ConnectorBrandBadge{"#ef7b4d", "ARGO"};  // theme-allow: database brand icon fallback
+    case K::Apisix:           return ConnectorBrandBadge{"#e8433e", "APX"};   // theme-allow: database brand icon fallback
+    case K::Kong:             return ConnectorBrandBadge{"#003459", "KONG"};  // theme-allow: database brand icon fallback
+    case K::Keycloak:         return ConnectorBrandBadge{"#4d4d4d", "KC"};    // theme-allow: database brand icon fallback
+    case K::XxlJob:           return ConnectorBrandBadge{"#0284c7", "XXL"};   // theme-allow: database brand icon fallback
     default:                  return std::nullopt;
     }
 }

@@ -29,7 +29,9 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     Rdp, Vnc, AliyunTair, Dragonfly, Garnet, Smb,
     Jaeger, GrafanaTempo, SchemaRegistry, DockerRegistry, Nessie, LanceDb, FalkorDb,
     Sftp, FeishuBitable, NotionDb, Airtable, Airflow, DolphinScheduler, Temporal,
-    BackblazeB2, Wasabi, BaiduBos, JdOss };
+    BackblazeB2, Wasabi, BaiduBos, JdOss,
+    GreptimeDb, Kvrocks, UnityCatalog, Memgraph, Supabase, Neon, PocketBase, GoogleSheets,
+    Alertmanager, Grafana, Sentry, Pyroscope, ArgoCd, Apisix, Kong, Keycloak, XxlJob };
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
@@ -68,16 +70,32 @@ constexpr bool isTracingService(DatabaseKind kind) {
 }
 constexpr bool isCloudTableSource(DatabaseKind kind) {
     return kind == DatabaseKind::FeishuBitable || kind == DatabaseKind::NotionDb ||
-           kind == DatabaseKind::Airtable;
+           kind == DatabaseKind::Airtable || kind == DatabaseKind::GoogleSheets;
 }
 constexpr bool isWorkflowScheduler(DatabaseKind kind) {
     return kind == DatabaseKind::Airflow || kind == DatabaseKind::DolphinScheduler ||
-           kind == DatabaseKind::Temporal;
+           kind == DatabaseKind::Temporal || kind == DatabaseKind::XxlJob;
+}
+constexpr bool isBaaSPlatform(DatabaseKind kind) {
+    return kind == DatabaseKind::Supabase || kind == DatabaseKind::Neon ||
+           kind == DatabaseKind::PocketBase;
+}
+constexpr bool isObsOpsService(DatabaseKind kind) {
+    return kind == DatabaseKind::Alertmanager || kind == DatabaseKind::Grafana ||
+           kind == DatabaseKind::Sentry || kind == DatabaseKind::Pyroscope;
+}
+constexpr bool isApiGatewayService(DatabaseKind kind) {
+    return kind == DatabaseKind::Apisix || kind == DatabaseKind::Kong;
+}
+constexpr bool isDevOpsService(DatabaseKind kind) {
+    return kind == DatabaseKind::ArgoCd || kind == DatabaseKind::Keycloak;
 }
 constexpr bool isInfraService(DatabaseKind kind) {
     return kind == DatabaseKind::Kubernetes || kind == DatabaseKind::Ldap || kind == DatabaseKind::Docker ||
            isTracingService(kind) || kind == DatabaseKind::SchemaRegistry ||
            kind == DatabaseKind::DockerRegistry || kind == DatabaseKind::Nessie ||
+           kind == DatabaseKind::UnityCatalog || isBaaSPlatform(kind) ||
+           isObsOpsService(kind) || isApiGatewayService(kind) || isDevOpsService(kind) ||
            isCloudTableSource(kind) || isWorkflowScheduler(kind);
 }
 constexpr bool isNonDatabaseConnection(DatabaseKind kind) {
@@ -108,7 +126,7 @@ constexpr bool isEtcd(DatabaseKind kind) {
     return kind == DatabaseKind::Etcd || kind == DatabaseKind::EtcdV2;
 }
 constexpr bool isGraphDatabase(DatabaseKind kind) {
-    return kind == DatabaseKind::Neo4j || kind == DatabaseKind::NebulaGraph || kind == DatabaseKind::HugeGraph;
+    return kind == DatabaseKind::Neo4j || kind == DatabaseKind::NebulaGraph || kind == DatabaseKind::HugeGraph || kind == DatabaseKind::Memgraph;
 }
 constexpr bool isSearchService(DatabaseKind kind) {
     return kind == DatabaseKind::Elasticsearch || kind == DatabaseKind::Easysearch || kind == DatabaseKind::OpenSearch;
@@ -134,7 +152,8 @@ constexpr bool isHttpMetadataService(DatabaseKind kind) {
 }
 constexpr bool isRedisFamily(DatabaseKind kind) {
     return kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey || kind == DatabaseKind::AliyunTair ||
-           kind == DatabaseKind::Dragonfly || kind == DatabaseKind::Garnet || kind == DatabaseKind::FalkorDb;
+           kind == DatabaseKind::Dragonfly || kind == DatabaseKind::Garnet || kind == DatabaseKind::FalkorDb ||
+           kind == DatabaseKind::Kvrocks;
 }
 constexpr bool isMongoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::MongoDb || kind == DatabaseKind::DocumentDb;
@@ -296,7 +315,7 @@ constexpr bool isManualJdbc(DatabaseKind kind) {
     }
 }
 constexpr bool usesJdbcDriver(DatabaseKind kind) {
-    return isManualJdbc(kind) || usesJdbcCatalog(kind) || kind == DatabaseKind::Dameng || isTrinoFamily(kind) || isHiveThrift(kind) || kind == DatabaseKind::Access || kind == DatabaseKind::Neo4j;
+    return isManualJdbc(kind) || usesJdbcCatalog(kind) || kind == DatabaseKind::Dameng || isTrinoFamily(kind) || isHiveThrift(kind) || kind == DatabaseKind::Access || kind == DatabaseKind::Neo4j || kind == DatabaseKind::Memgraph;
 }
 constexpr bool usesSchemaOnlyJdbc(DatabaseKind kind) {
     return kind == DatabaseKind::Dameng || kind == DatabaseKind::YashanDb;

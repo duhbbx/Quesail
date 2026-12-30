@@ -46,7 +46,7 @@ struct WorkflowOpResult {
 };
 
 /**
- * Builds the normalized HTTP/HTTPS base URL for Airflow, DolphinScheduler, or Temporal.
+ * Builds the normalized HTTP/HTTPS base URL for Airflow, DolphinScheduler, Temporal, or XXL-JOB.
  * Preserves an explicit scheme/port/base-path in profile.host without double-prefixing.
  */
 QString buildWorkflowBaseUrl(const ConnectionProfile &profile);
@@ -80,6 +80,16 @@ QVector<WorkflowRun> parseTemporalWorkflowsJson(const QByteArray &json,
                                                 QString *errorOut = nullptr);
 QVector<WorkflowTaskInstance> parseTemporalHistoryJson(const QByteArray &json,
                                                        QString *errorOut = nullptr);
+
+// XXL-JOB Admin API pure parsers.
+QStringList parseXxlJobGroupsJson(const QByteArray &json,
+                                  QString *errorOut = nullptr);
+QVector<WorkflowDefinition> parseXxlJobInfosJson(const QByteArray &json,
+                                                 QString *errorOut = nullptr);
+QVector<WorkflowRun> parseXxlJobLogsJson(const QByteArray &json,
+                                         QString *errorOut = nullptr);
+QString parseXxlJobLogDetailJson(const QByteArray &json,
+                                 QString *errorOut = nullptr);
 
 // Unified runtime operations (bounded 8 MB response, 15 s default timeout).
 bool testWorkflowSchedulerConnection(const ConnectionProfile &profile,

@@ -36,6 +36,29 @@ QString redactToken(QString text, const QString &token) {
     return text;
 }
 
+QString redactSecrets(QString text, const QString &secretA, const QString &secretB) {
+    text = redactToken(std::move(text), secretA);
+    if (!secretB.isEmpty()) {
+        text = redactToken(std::move(text), secretB);
+        const QString encoded = QString::fromUtf8(QUrl::toPercentEncoding(secretB));
+        text = redactToken(std::move(text), encoded);
+    }
+    return text;
+}
+
+bool isGoogleSheetsApiKeyAuth(const ConnectionProfile &profile) {
+    return profile.user.compare(QLatin1String("apikey"), Qt::CaseInsensitive) == 0;
+}
+
+QString stripGoogleSheetsApiPath(QString path) {
+    const int marker = path.indexOf(QStringLiteral("/v4/spreadsheets"), 0, Qt::CaseInsensitive);
+    if (marker >= 0)
+        path = path.left(marker);
+    while (path.endsWith(QLatin1Char('/')))
+        path.chop(1);
+    return path;
+}
+
 QString defaultBaseUrlForKind(DatabaseKind kind) {
     switch (kind) {
     case DatabaseKind::FeishuBitable:
@@ -44,6 +67,8 @@ QString defaultBaseUrlForKind(DatabaseKind kind) {
         return QStringLiteral("https://api.notion.com");
     case DatabaseKind::Airtable:
         return QStringLiteral("https://api.airtable.com");
+    case DatabaseKind::GoogleSheets:
+        return QStringLiteral("https://sheets.googleapis.com");
     default:
         return {};
     }
@@ -268,11 +293,13 @@ HttpResponse executeBoundedHttpRequest(const QString &urlText,
                                        const QString &bearerToken,
                                        const QVector<QPair<QByteArray, QByteArray>> &extraHeaders,
                                        const QByteArray &payload,
-                                       int timeoutMs) {
+                                       int timeoutMs,
+                                       const QString &extraSecretToRedact = {}) {
     HttpResponse res;
     const QUrl url(urlText);
     if (!url.isValid() || (url.scheme() != QLatin1String("http") && url.scheme() != QLatin1String("https"))) {
-        res.error = quesail::trText(QStringLiteral("无效的云端表格 API 地址：%1")).arg(urlText);
+        res.error = quesail::trText(QStringLiteral("无效的云端表格 API 地址：%1"))
+                        .arg(redactSecrets(urlText, bearerToken, extraSecretToRedact));
         return res;
     }
 
@@ -334,7 +361,7 @@ HttpResponse executeBoundedHttpRequest(const QString &urlText,
     res.statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     res.body = bodyBuf;
     const QNetworkReply::NetworkError netErr = reply->error();
-    const QString netErrStr = redactToken(reply->errorString(), bearerToken);
+    const QString netErrStr = redactSecrets(reply->errorString(), bearerToken, extraSecretToRedact);
     reply->deleteLater();
 
     if (timedOut) {
@@ -362,7 +389,7 @@ HttpResponse executeBoundedHttpRequest(const QString &urlText,
                 }
             }
         }
-        detail = redactToken(detail, bearerToken);
+        detail = redactSecrets(detail, bearerToken, extraSecretToRedact);
         if (!detail.isEmpty()) {
             res.error = res.statusCode > 0
                             ? quesail::trText(QStringLiteral("HTTP %1：%2")).arg(res.statusCode).arg(detail)
@@ -424,11 +451,16 @@ QString buildCloudTableBaseUrl(const ConnectionProfile &profile) {
             if (port > 0 && !isDefaultPort)
                 base += QLatin1Char(':') + QString::number(port);
             QString path = parsed.path();
+            if (profile.driver == DatabaseKind::GoogleSheets)
+                path = stripGoogleSheetsApiPath(path);
             while (path.endsWith(QLatin1Char('/')))
                 path.chop(1);
             return base + path;
         }
     }
+
+    if (profile.driver == DatabaseKind::GoogleSheets)
+        rawHost = stripGoogleSheetsApiPath(rawHost);
 
     while (rawHost.endsWith(QLatin1Char('/')))
         rawHost.chop(1);
@@ -465,6 +497,31 @@ QString buildCloudTableBaseUrl(const ConnectionProfile &profile) {
     if (port > 0 && port <= 65535 && !isDefaultPort)
         base += QLatin1Char(':') + QString::number(port);
     return base;
+}
+
+QString extractGoogleSpreadsheetId(const ConnectionProfile &profile) {
+    const QString db = profile.database.trimmed();
+    if (!db.isEmpty())
+        return db;
+
+    const QString rawHost = profile.host.trimmed();
+    const QString marker = QStringLiteral("/v4/spreadsheets/");
+    const int idx = rawHost.indexOf(marker, 0, Qt::CaseInsensitive);
+    if (idx < 0)
+        return {};
+
+    QString tail = rawHost.mid(idx + int(marker.size()));
+    int cut = int(tail.size());
+    const int slash = tail.indexOf(QLatin1Char('/'));
+    if (slash >= 0 && slash < cut)
+        cut = slash;
+    const int qmark = tail.indexOf(QLatin1Char('?'));
+    if (qmark >= 0 && qmark < cut)
+        cut = qmark;
+    const int hash = tail.indexOf(QLatin1Char('#'));
+    if (hash >= 0 && hash < cut)
+        cut = hash;
+    return QUrl::fromPercentEncoding(tail.left(cut).toUtf8()).trimmed();
 }
 
 QVector<CloudTableMeta> parseFeishuTablesJson(const QByteArray &json, QString *errorOut) {
@@ -771,6 +828,130 @@ CloudTablePage parseAirtableRecordsJson(const QByteArray &json, QString *errorOu
     return page;
 }
 
+QVector<CloudTableMeta> parseGoogleSheetsMetaJson(const QByteArray &json, QString *errorOut) {
+    QVector<CloudTableMeta> out;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        if (errorOut)
+            *errorOut = quesail::trText(QStringLiteral("Google Sheets 响应不是合法 JSON：%1"))
+                            .arg(err.errorString());
+        return out;
+    }
+
+    const QString apiErr = extractAirtableError(json);
+    if (!apiErr.isEmpty()) {
+        if (errorOut)
+            *errorOut = apiErr;
+        return out;
+    }
+
+    const QJsonObject root = doc.object();
+    const QString docTitle = root.value(QStringLiteral("properties"))
+                                 .toObject()
+                                 .value(QStringLiteral("title"))
+                                 .toString()
+                                 .trimmed();
+    const QJsonArray sheets = root.value(QStringLiteral("sheets")).toArray();
+    for (int i = 0; i < int(sheets.size()); ++i) {
+        const QJsonObject props = sheets.at(i).toObject().value(QStringLiteral("properties")).toObject();
+        const QString title = props.value(QStringLiteral("title")).toString();
+        if (title.isEmpty())
+            continue;
+        CloudTableMeta meta;
+        meta.id = title;
+        meta.name = title;
+        const QJsonObject grid = props.value(QStringLiteral("gridProperties")).toObject();
+        const int rowCount = grid.value(QStringLiteral("rowCount")).toInt(0);
+        const int colCount = grid.value(QStringLiteral("columnCount")).toInt(0);
+        QString desc;
+        if (!docTitle.isEmpty())
+            desc = docTitle;
+        if (rowCount > 0 && colCount > 0) {
+            const QString sizeText =
+                quesail::trText(QStringLiteral("%1 行 × %2 列")).arg(rowCount).arg(colCount);
+            desc = desc.isEmpty() ? sizeText : (desc + QStringLiteral(" · ") + sizeText);
+        }
+        meta.description = desc;
+        out.append(std::move(meta));
+    }
+    return out;
+}
+
+CloudTablePage parseGoogleSheetsValuesJson(const QByteArray &json,
+                                           int startOffset,
+                                           int pageSize,
+                                           QString *errorOut) {
+    CloudTablePage page;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        page.error = quesail::trText(QStringLiteral("Google Sheets 数据响应不是合法 JSON：%1"))
+                         .arg(err.errorString());
+        if (errorOut)
+            *errorOut = page.error;
+        return page;
+    }
+
+    const QString apiErr = extractAirtableError(json);
+    if (!apiErr.isEmpty()) {
+        page.error = apiErr;
+        if (errorOut)
+            *errorOut = apiErr;
+        return page;
+    }
+
+    const QJsonArray values = doc.object().value(QStringLiteral("values")).toArray();
+    if (values.isEmpty()) {
+        page.ok = true;
+        return page;
+    }
+
+    const QJsonArray headerArr = values.at(0).toArray();
+    int maxCols = int(headerArr.size());
+    const int totalDataRows = qMax(0, int(values.size()) - 1);
+    const int safeOffset = qMax(0, startOffset);
+    const int effectivePageSize = qBound(1, pageSize, kMaxCloudTableRows);
+    const int endOffset = qMin(totalDataRows, safeOffset + effectivePageSize);
+
+    for (int r = safeOffset; r < endOffset; ++r) {
+        const QJsonArray rowArr = values.at(1 + r).toArray();
+        if (int(rowArr.size()) > maxCols)
+            maxCols = int(rowArr.size());
+    }
+
+    page.columns.reserve(maxCols);
+    for (int c = 0; c < maxCols; ++c) {
+        QString colName = c < int(headerArr.size()) ? flattenGenericJsonValue(headerArr.at(c)).trimmed() : QString();
+        if (colName.isEmpty())
+            colName = QStringLiteral("col_%1").arg(c + 1);
+        page.columns.append(std::move(colName));
+    }
+
+    for (int r = safeOffset; r < endOffset; ++r) {
+        if (int(page.rows.size()) >= kMaxCloudTableRows) {
+            page.truncated = true;
+            break;
+        }
+        const QJsonArray rowArr = values.at(1 + r).toArray();
+        QStringList row;
+        row.reserve(maxCols);
+        for (int c = 0; c < maxCols; ++c) {
+            row.append(c < int(rowArr.size()) ? flattenGenericJsonValue(rowArr.at(c)) : QString());
+        }
+        page.rows.append(std::move(row));
+    }
+
+    const int consumedEnd = safeOffset + int(page.rows.size());
+    if (consumedEnd < totalDataRows) {
+        page.hasMore = true;
+        page.nextCursor = QString::number(consumedEnd);
+    }
+
+    page.ok = true;
+    return page;
+}
+
 bool testCloudTableConnection(const ConnectionProfile &profile,
                               QString *summaryOut,
                               QString *errorOut,
@@ -856,6 +1037,38 @@ QVector<CloudTableMeta> listCloudTables(const ConnectionProfile &profile,
             return tables;
         }
         return parseAirtableTablesJson(resp.body, errorOut);
+    }
+
+    if (profile.driver == DatabaseKind::GoogleSheets) {
+        const QString spreadsheetId = extractGoogleSpreadsheetId(profile);
+        if (spreadsheetId.isEmpty()) {
+            if (errorOut)
+                *errorOut = quesail::trText(QStringLiteral("请填写 Google Sheets Spreadsheet ID"));
+            return tables;
+        }
+        QUrl url(baseUrl +
+                 QStringLiteral("/v4/spreadsheets/%1")
+                     .arg(QString::fromUtf8(QUrl::toPercentEncoding(spreadsheetId))));
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("fields"), QStringLiteral("properties.title,sheets.properties"));
+        const bool useApiKey = isGoogleSheetsApiKeyAuth(profile);
+        if (useApiKey && !token.isEmpty())
+            query.addQueryItem(QStringLiteral("key"), token);
+        url.setQuery(query);
+        const HttpResponse resp = executeBoundedHttpRequest(
+            url.toString(QUrl::FullyEncoded),
+            "GET",
+            useApiKey ? QString() : token,
+            headers,
+            {},
+            timeoutMs,
+            useApiKey ? token : QString());
+        if (!resp.ok) {
+            if (errorOut)
+                *errorOut = resp.error;
+            return tables;
+        }
+        return parseGoogleSheetsMetaJson(resp.body, errorOut);
     }
 
     if (errorOut)
@@ -948,6 +1161,48 @@ CloudTablePage fetchCloudTablePage(const ConnectionProfile &profile,
             return page;
         }
         return parseAirtableRecordsJson(resp.body, &page.error);
+    }
+
+    if (profile.driver == DatabaseKind::GoogleSheets) {
+        const QString spreadsheetId = extractGoogleSpreadsheetId(profile);
+        if (spreadsheetId.isEmpty()) {
+            page.error = quesail::trText(QStringLiteral("请填写 Google Sheets Spreadsheet ID"));
+            return page;
+        }
+        int rowOffset = 0;
+        const QString trimmedCursor = cursor.trimmed();
+        if (!trimmedCursor.isEmpty()) {
+            bool ok = false;
+            const int parsedOffset = trimmedCursor.toInt(&ok);
+            if (!ok || parsedOffset < 0) {
+                page.error = quesail::trText(QStringLiteral("无效的分页游标：%1")).arg(trimmedCursor);
+                return page;
+            }
+            rowOffset = parsedOffset;
+        }
+        QUrl url(baseUrl +
+                 QStringLiteral("/v4/spreadsheets/%1/values/%2")
+                     .arg(QString::fromUtf8(QUrl::toPercentEncoding(spreadsheetId)),
+                          QString::fromUtf8(QUrl::toPercentEncoding(trimmedTable))));
+        const bool useApiKey = isGoogleSheetsApiKeyAuth(profile);
+        if (useApiKey && !token.isEmpty()) {
+            QUrlQuery query;
+            query.addQueryItem(QStringLiteral("key"), token);
+            url.setQuery(query);
+        }
+        const HttpResponse resp = executeBoundedHttpRequest(
+            url.toString(QUrl::FullyEncoded),
+            "GET",
+            useApiKey ? QString() : token,
+            headers,
+            {},
+            timeoutMs,
+            useApiKey ? token : QString());
+        if (!resp.ok) {
+            page.error = resp.error;
+            return page;
+        }
+        return parseGoogleSheetsValuesJson(resp.body, rowOffset, boundedPageSize, &page.error);
     }
 
     page.error = quesail::trText(QStringLiteral("不支持的云端表格数据源类型"));

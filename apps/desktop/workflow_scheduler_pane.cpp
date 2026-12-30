@@ -40,6 +40,8 @@ QString engineBadgeText(quesail::DatabaseKind kind) {
         return QStringLiteral("DolphinScheduler");
     case quesail::DatabaseKind::Temporal:
         return QStringLiteral("Temporal");
+    case quesail::DatabaseKind::XxlJob:
+        return QStringLiteral("XXL-JOB");
     default:
         return quesail::databaseKindName(kind);
     }
@@ -157,7 +159,11 @@ WorkflowSchedulerPane::WorkflowSchedulerPane(const quesail::ConnectionProfile &p
     engineBadge_->setFont(adjustedFont(engineBadge_->font(), -1.0));
     topBar->addWidget(engineBadge_);
 
-    auto *scopeLabel = new QLabel(quesail::trText(QStringLiteral("作用域")), this);
+    const bool isXxlJob = (profile_.driver == quesail::DatabaseKind::XxlJob);
+    auto *scopeLabel = new QLabel(
+        isXxlJob ? quesail::trText(QStringLiteral("执行器"))
+                 : quesail::trText(QStringLiteral("作用域")),
+        this);
     scopeSelect_ = new Select(this);
     scopeSelect_->setMinimumWidth(160);
     if (profile_.driver == quesail::DatabaseKind::Airflow) {
@@ -168,12 +174,20 @@ WorkflowSchedulerPane::WorkflowSchedulerPane(const quesail::ConnectionProfile &p
 
     searchInput_ = new TextInput(this);
     searchInput_->setClearButtonEnabled(true);
-    searchInput_->setPlaceholderText(quesail::trText(QStringLiteral("搜索工作流名称、ID 或负责人")));
+    searchInput_->setPlaceholderText(
+        isXxlJob ? quesail::trText(QStringLiteral("搜索任务名称、ID 或负责人"))
+                 : quesail::trText(QStringLiteral("搜索工作流名称、ID 或负责人")));
     topBar->addWidget(searchInput_, 1);
 
     refreshBtn_ = new PushButton(quesail::trText(QStringLiteral("刷新")), this);
-    triggerBtn_ = new PushButton(quesail::trText(QStringLiteral("触发运行")), this);
-    pauseBtn_ = new PushButton(quesail::trText(QStringLiteral("暂停/恢复")), this);
+    triggerBtn_ = new PushButton(
+        isXxlJob ? quesail::trText(QStringLiteral("触发一次"))
+                 : quesail::trText(QStringLiteral("触发运行")),
+        this);
+    pauseBtn_ = new PushButton(
+        isXxlJob ? quesail::trText(QStringLiteral("停止/启动"))
+                 : quesail::trText(QStringLiteral("暂停/恢复")),
+        this);
     topBar->addWidget(refreshBtn_);
     topBar->addWidget(triggerBtn_);
     topBar->addWidget(pauseBtn_);
@@ -188,13 +202,21 @@ WorkflowSchedulerPane::WorkflowSchedulerPane(const quesail::ConnectionProfile &p
     mainSplit->setChildrenCollapsible(false);
 
     workflowsTable_ = new QTableWidget(0, 5, mainSplit);
-    workflowsTable_->setHorizontalHeaderLabels(QStringList{
-        quesail::trText(QStringLiteral("名称")),
-        quesail::trText(QStringLiteral("状态")),
-        quesail::trText(QStringLiteral("调度")),
-        quesail::trText(QStringLiteral("负责人")),
-        quesail::trText(QStringLiteral("说明"))
-    });
+    workflowsTable_->setHorizontalHeaderLabels(
+        isXxlJob ? QStringList{
+                       quesail::trText(QStringLiteral("任务")),
+                       quesail::trText(QStringLiteral("状态")),
+                       quesail::trText(QStringLiteral("调度")),
+                       quesail::trText(QStringLiteral("负责人")),
+                       quesail::trText(QStringLiteral("处理器"))
+                   }
+                 : QStringList{
+                       quesail::trText(QStringLiteral("名称")),
+                       quesail::trText(QStringLiteral("状态")),
+                       quesail::trText(QStringLiteral("调度")),
+                       quesail::trText(QStringLiteral("负责人")),
+                       quesail::trText(QStringLiteral("说明"))
+                   });
     configureTable(workflowsTable_);
     mainSplit->addWidget(workflowsTable_);
 
@@ -202,13 +224,21 @@ WorkflowSchedulerPane::WorkflowSchedulerPane(const quesail::ConnectionProfile &p
     rightSplit->setChildrenCollapsible(false);
 
     runsTable_ = new QTableWidget(0, 5, rightSplit);
-    runsTable_->setHorizontalHeaderLabels(QStringList{
-        quesail::trText(QStringLiteral("运行 ID")),
-        quesail::trText(QStringLiteral("状态")),
-        quesail::trText(QStringLiteral("开始时间")),
-        quesail::trText(QStringLiteral("结束时间")),
-        quesail::trText(QStringLiteral("触发方式"))
-    });
+    runsTable_->setHorizontalHeaderLabels(
+        isXxlJob ? QStringList{
+                       quesail::trText(QStringLiteral("调度记录 ID")),
+                       quesail::trText(QStringLiteral("状态")),
+                       quesail::trText(QStringLiteral("触发时间")),
+                       quesail::trText(QStringLiteral("执行时间")),
+                       quesail::trText(QStringLiteral("执行器地址"))
+                   }
+                 : QStringList{
+                       quesail::trText(QStringLiteral("运行 ID")),
+                       quesail::trText(QStringLiteral("状态")),
+                       quesail::trText(QStringLiteral("开始时间")),
+                       quesail::trText(QStringLiteral("结束时间")),
+                       quesail::trText(QStringLiteral("触发方式"))
+                   });
     configureTable(runsTable_);
     rightSplit->addWidget(runsTable_);
 
@@ -224,7 +254,9 @@ WorkflowSchedulerPane::WorkflowSchedulerPane(const quesail::ConnectionProfile &p
         quesail::trText(QStringLiteral("开始时间"))
     });
     configureTable(tasksTable_);
-    detailTabs_->addTab(tasksTable_, quesail::trText(QStringLiteral("任务实例")));
+    detailTabs_->addTab(tasksTable_,
+                        isXxlJob ? quesail::trText(QStringLiteral("执行详情"))
+                                 : quesail::trText(QStringLiteral("任务实例")));
 
     logsEdit_ = new QPlainTextEdit(detailTabs_);
     logsEdit_->setReadOnly(true);
@@ -367,6 +399,7 @@ const quesail::WorkflowTaskInstance *WorkflowSchedulerPane::selectedTaskInstance
 
 void WorkflowSchedulerPane::updateActionButtons() {
     const bool isTemporal = (profile_.driver == quesail::DatabaseKind::Temporal);
+    const bool isXxlJob = (profile_.driver == quesail::DatabaseKind::XxlJob);
     const auto *def = selectedWorkflowDef();
     const bool hasSelection = (def != nullptr);
     const bool canMutate = !isTemporal && !profile_.readOnly && hasSelection;
@@ -376,26 +409,42 @@ void WorkflowSchedulerPane::updateActionButtons() {
         if (isTemporal) {
             triggerBtn_->setToolTip(quesail::trText(QStringLiteral("Temporal HTTP 接口不支持直接触发工作流")));
         } else if (profile_.readOnly) {
-            triggerBtn_->setToolTip(quesail::trText(QStringLiteral("只读连接不允许触发运行")));
+            triggerBtn_->setToolTip(isXxlJob
+                                        ? quesail::trText(QStringLiteral("只读连接不允许触发任务"))
+                                        : quesail::trText(QStringLiteral("只读连接不允许触发运行")));
         } else {
-            triggerBtn_->setToolTip(quesail::trText(QStringLiteral("手动触发选中工作流运行")));
+            triggerBtn_->setToolTip(isXxlJob
+                                        ? quesail::trText(QStringLiteral("手动触发选中任务一次"))
+                                        : quesail::trText(QStringLiteral("手动触发选中工作流运行")));
         }
     }
     if (pauseBtn_) {
         pauseBtn_->setEnabled(canMutate);
         if (def) {
-            pauseBtn_->setText(def->paused
-                                   ? quesail::trText(QStringLiteral("恢复"))
-                                   : quesail::trText(QStringLiteral("暂停")));
+            if (isXxlJob) {
+                pauseBtn_->setText(def->paused
+                                       ? quesail::trText(QStringLiteral("启动"))
+                                       : quesail::trText(QStringLiteral("停止")));
+            } else {
+                pauseBtn_->setText(def->paused
+                                       ? quesail::trText(QStringLiteral("恢复"))
+                                       : quesail::trText(QStringLiteral("暂停")));
+            }
         } else {
-            pauseBtn_->setText(quesail::trText(QStringLiteral("暂停/恢复")));
+            pauseBtn_->setText(isXxlJob
+                                   ? quesail::trText(QStringLiteral("停止/启动"))
+                                   : quesail::trText(QStringLiteral("暂停/恢复")));
         }
         if (isTemporal) {
             pauseBtn_->setToolTip(quesail::trText(QStringLiteral("Temporal 不支持暂停或恢复工作流定义")));
         } else if (profile_.readOnly) {
-            pauseBtn_->setToolTip(quesail::trText(QStringLiteral("只读连接不允许修改工作流状态")));
+            pauseBtn_->setToolTip(isXxlJob
+                                      ? quesail::trText(QStringLiteral("只读连接不允许修改任务状态"))
+                                      : quesail::trText(QStringLiteral("只读连接不允许修改工作流状态")));
         } else {
-            pauseBtn_->setToolTip(quesail::trText(QStringLiteral("切换选中工作流的暂停或恢复状态")));
+            pauseBtn_->setToolTip(isXxlJob
+                                      ? quesail::trText(QStringLiteral("停止或启动选中任务"))
+                                      : quesail::trText(QStringLiteral("切换选中工作流的暂停或恢复状态")));
         }
     }
 }
@@ -404,7 +453,10 @@ void WorkflowSchedulerPane::refreshAll() {
     const quint64 gen = ++scopesGen_;
     const quesail::ConnectionProfile profile = profile_;
     const QString prevScope = currentScope();
-    setStatus(quesail::trText(QStringLiteral("正在加载作用域和工作流")), QStringLiteral("muted"));
+    setStatus(profile_.driver == quesail::DatabaseKind::XxlJob
+                  ? quesail::trText(QStringLiteral("正在加载执行器和任务"))
+                  : quesail::trText(QStringLiteral("正在加载作用域和工作流")),
+              QStringLiteral("muted"));
 
     if (profile.driver == quesail::DatabaseKind::Airflow) {
         if (scopeSelect_) {
@@ -460,7 +512,10 @@ void WorkflowSchedulerPane::loadDefinitions() {
     if (tasksTable_) tasksTable_->setRowCount(0);
     if (logsEdit_) logsEdit_->clear();
 
-    setStatus(quesail::trText(QStringLiteral("正在加载工作流定义")), QStringLiteral("muted"));
+    const bool isXxlJob = (profile_.driver == quesail::DatabaseKind::XxlJob);
+    setStatus(isXxlJob ? quesail::trText(QStringLiteral("正在加载任务"))
+                       : quesail::trText(QStringLiteral("正在加载工作流定义")),
+              QStringLiteral("muted"));
     QPointer<WorkflowSchedulerPane> self(this);
     runWorkflowWorker([self, profile, scope, gen] {
         QString err;
@@ -478,8 +533,10 @@ void WorkflowSchedulerPane::loadDefinitions() {
             }
             self->definitions_ = defs;
             self->applyWorkflowFilter();
+            const bool xxl = (self->profile_.driver == quesail::DatabaseKind::XxlJob);
             self->setStatus(
-                quesail::trText(QStringLiteral("已加载 %1 个工作流")).arg(int(defs.size())),
+                xxl ? quesail::trText(QStringLiteral("已加载 %1 个任务")).arg(int(defs.size()))
+                    : quesail::trText(QStringLiteral("已加载 %1 个工作流")).arg(int(defs.size())),
                 QStringLiteral("success"));
         });
     });
@@ -519,10 +576,13 @@ void WorkflowSchedulerPane::applyWorkflowFilter() {
         nameItem->setData(kIdRole, def.id);
         nameItem->setToolTip(def.id);
 
+        const bool isXxlJob = (profile_.driver == quesail::DatabaseKind::XxlJob);
         const QString stateKey = def.paused ? QStringLiteral("PAUSED") : QStringLiteral("ACTIVE");
-        const QString stateLabel = def.paused
-                                       ? quesail::trText(QStringLiteral("已暂停"))
-                                       : quesail::trText(QStringLiteral("活跃"));
+        const QString stateLabel = isXxlJob
+                                       ? (def.paused ? quesail::trText(QStringLiteral("已停止"))
+                                                     : quesail::trText(QStringLiteral("运行中")))
+                                       : (def.paused ? quesail::trText(QStringLiteral("已暂停"))
+                                                     : quesail::trText(QStringLiteral("活跃")));
         auto *stateItem = new QTableWidgetItem(stateLabel);
         stateItem->setData(kStateRole, stateKey);
         stateItem->setForeground(stateForegroundColor(stateKey, c));
@@ -565,7 +625,10 @@ void WorkflowSchedulerPane::loadRunsForSelectedWorkflow() {
 
     const quesail::ConnectionProfile profile = profile_;
     const QString scope = currentScope();
-    setStatus(quesail::trText(QStringLiteral("正在加载运行记录")), QStringLiteral("muted"));
+    setStatus(profile_.driver == quesail::DatabaseKind::XxlJob
+                  ? quesail::trText(QStringLiteral("正在加载调度记录"))
+                  : quesail::trText(QStringLiteral("正在加载运行记录")),
+              QStringLiteral("muted"));
 
     QPointer<WorkflowSchedulerPane> self(this);
     runWorkflowWorker([self, profile, wfId, scope, gen] {
@@ -584,8 +647,10 @@ void WorkflowSchedulerPane::loadRunsForSelectedWorkflow() {
             }
             self->runs_ = runs;
             self->populateRunsTable();
+            const bool xxl = (self->profile_.driver == quesail::DatabaseKind::XxlJob);
             self->setStatus(
-                quesail::trText(QStringLiteral("已加载 %1 条运行记录")).arg(int(runs.size())),
+                xxl ? quesail::trText(QStringLiteral("已加载 %1 条调度记录")).arg(int(runs.size()))
+                    : quesail::trText(QStringLiteral("已加载 %1 条运行记录")).arg(int(runs.size())),
                 QStringLiteral("success"));
         });
     });
@@ -635,6 +700,37 @@ void WorkflowSchedulerPane::loadTasksForSelectedRun() {
 
     const quesail::ConnectionProfile profile = profile_;
     const QString scope = currentScope();
+    if (profile_.driver == quesail::DatabaseKind::XxlJob) {
+        tasks_ = QVector<quesail::WorkflowTaskInstance>{
+            quesail::WorkflowTaskInstance{runId, QStringLiteral("LOG"), 1, 0.0, {}, {}}};
+        populateTasksTable();
+        if (detailTabs_ && logsEdit_) {
+            detailTabs_->setCurrentWidget(logsEdit_);
+        }
+        if (logsEdit_) {
+            logsEdit_->setPlainText(quesail::trText(QStringLiteral("正在加载调度日志")));
+        }
+        const quint64 logGen = ++logGen_;
+        QPointer<WorkflowSchedulerPane> self(this);
+        runWorkflowWorker([self, profile, wfId, runId, scope, logGen] {
+            QString err;
+            const QString logText =
+                quesail::fetchWorkflowTaskLog(profile, wfId, runId, runId, 1, scope, &err);
+            postToGui(self, [self, logGen, logText, err] {
+                if (!self || logGen != self->logGen_) {
+                    return;
+                }
+                if (!err.isEmpty()) {
+                    if (self->logsEdit_) self->logsEdit_->setPlainText(err);
+                    self->setStatus(err, QStringLiteral("error"));
+                    return;
+                }
+                if (self->logsEdit_) self->logsEdit_->setPlainText(logText);
+                self->setStatus(quesail::trText(QStringLiteral("日志已加载")), QStringLiteral("success"));
+            });
+        });
+        return;
+    }
     setStatus(quesail::trText(QStringLiteral("正在加载任务实例")), QStringLiteral("muted"));
 
     QPointer<WorkflowSchedulerPane> self(this);
@@ -737,11 +833,14 @@ void WorkflowSchedulerPane::onTriggerClicked() {
     if (!def) {
         return;
     }
+    const bool isXxlJob = (profile_.driver == quesail::DatabaseKind::XxlJob);
     const QString displayName = def->name.isEmpty() ? def->id : def->name;
     const auto reply = QMessageBox::question(
         this,
-        quesail::trText(QStringLiteral("触发运行")),
-        quesail::trText(QStringLiteral("确定手动触发工作流 %1 运行吗？")).arg(displayName),
+        isXxlJob ? quesail::trText(QStringLiteral("触发一次"))
+                 : quesail::trText(QStringLiteral("触发运行")),
+        isXxlJob ? quesail::trText(QStringLiteral("确定手动触发任务 %1 运行一次吗？")).arg(displayName)
+                 : quesail::trText(QStringLiteral("确定手动触发工作流 %1 运行吗？")).arg(displayName),
         QMessageBox::Yes | QMessageBox::No,
         QMessageBox::No);
     if (reply != QMessageBox::Yes) {
@@ -751,7 +850,9 @@ void WorkflowSchedulerPane::onTriggerClicked() {
     const quesail::ConnectionProfile profile = profile_;
     const QString wfId = def->id;
     const QString scope = currentScope();
-    setStatus(quesail::trText(QStringLiteral("正在触发工作流运行")), QStringLiteral("muted"));
+    setStatus(isXxlJob ? quesail::trText(QStringLiteral("正在触发任务"))
+                       : quesail::trText(QStringLiteral("正在触发工作流运行")),
+              QStringLiteral("muted"));
 
     QPointer<WorkflowSchedulerPane> self(this);
     runWorkflowWorker([self, profile, wfId, scope] {
@@ -779,9 +880,11 @@ void WorkflowSchedulerPane::onTogglePauseClicked() {
     const quesail::ConnectionProfile profile = profile_;
     const QString wfId = def->id;
     const QString scope = currentScope();
-    setStatus(targetPaused
-                  ? quesail::trText(QStringLiteral("正在暂停工作流"))
-                  : quesail::trText(QStringLiteral("正在恢复工作流")),
+    const bool isXxlJob = (profile_.driver == quesail::DatabaseKind::XxlJob);
+    setStatus(isXxlJob ? (targetPaused ? quesail::trText(QStringLiteral("正在停止任务"))
+                                       : quesail::trText(QStringLiteral("正在启动任务")))
+                       : (targetPaused ? quesail::trText(QStringLiteral("正在暂停工作流"))
+                                       : quesail::trText(QStringLiteral("正在恢复工作流"))),
               QStringLiteral("muted"));
 
     QPointer<WorkflowSchedulerPane> self(this);

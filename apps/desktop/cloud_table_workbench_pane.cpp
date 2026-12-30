@@ -58,6 +58,8 @@ QString CloudTableWorkbenchPane::engineDisplayName() const {
         return QStringLiteral("Notion Database");
     case quesail::DatabaseKind::Airtable:
         return QStringLiteral("Airtable");
+    case quesail::DatabaseKind::GoogleSheets:
+        return QStringLiteral("Google Sheets");
     default:
         return quesail::databaseKindName(profile_.driver);
     }
@@ -86,14 +88,19 @@ void CloudTableWorkbenchPane::setupUi() {
     engineBadge_->setAutoFillBackground(true);
     topBar->addWidget(engineBadge_);
 
-    const QString baseText = profile_.database.trimmed().isEmpty()
-                                 ? QStringLiteral("-")
-                                 : profile_.database.trimmed();
+    const QString resolvedBase = profile_.driver == quesail::DatabaseKind::GoogleSheets
+                                     ? quesail::extractGoogleSpreadsheetId(profile_)
+                                     : profile_.database.trimmed();
+    const QString baseText = resolvedBase.isEmpty() ? QStringLiteral("-") : resolvedBase;
     baseLabel_ = new QLabel(baseText, this);
     baseLabel_->setProperty("i18nSkip", true);
     baseLabel_->setFont(adjustedFont(font(), -0.5, 9.5));
     baseLabel_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     baseLabel_->setMaximumWidth(240);
+    if (profile_.driver == quesail::DatabaseKind::GoogleSheets) {
+        baseLabel_->setToolTip(quesail::trText(
+            QStringLiteral("Spreadsheet ID 或 API 路径；user=apikey 使用 API Key，否则使用 Bearer OAuth Token")));
+    }
     topBar->addWidget(baseLabel_);
 
     refreshTablesBtn_ = new Button(quesail::trText(QStringLiteral("刷新表列表")),

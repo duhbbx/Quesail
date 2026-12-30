@@ -35,6 +35,7 @@ int defaultWorkflowPort(DatabaseKind kind) {
     case DatabaseKind::Airflow: return 8080;
     case DatabaseKind::DolphinScheduler: return 12345;
     case DatabaseKind::Temporal: return 7233;
+    case DatabaseKind::XxlJob: return 8080;
     default: return 8080;
     }
 }
@@ -272,16 +273,40 @@ struct WorkflowHttpResult {
     bool ok = false;
     int statusCode = 0;
     QByteArray body;
+    QByteArray xxlJobIdentity;
     bool truncated = false;
     QString error;
 };
+
+QByteArray extractCookieValue(const QNetworkReply *reply, const QByteArray &cookieName) {
+    if (!reply) return {};
+    const QByteArray prefix = cookieName + '=';
+    const auto pairs = reply->rawHeaderPairs();
+    for (int i = 0; i < int(pairs.size()); ++i) {
+        if (pairs.at(i).first.toLower() != QByteArrayLiteral("set-cookie")) continue;
+        const QList<QByteArray> lines = pairs.at(i).second.split('\n');
+        for (int j = 0; j < int(lines.size()); ++j) {
+            QByteArray line = lines.at(j).trimmed();
+            const int semi = line.indexOf(';');
+            if (semi >= 0) line = line.left(semi).trimmed();
+            if (line.startsWith(prefix)) {
+                QByteArray val = line.mid(int(prefix.size())).trimmed();
+                val.replace('\r', QByteArray{});
+                val.replace('\n', QByteArray{});
+                if (!val.isEmpty()) return val;
+            }
+        }
+    }
+    return {};
+}
 
 WorkflowHttpResult sendWorkflowHttpRequest(const ConnectionProfile &profile,
                                            const QByteArray &method,
                                            const QString &urlText,
                                            const QByteArray &requestBody = {},
                                            const QByteArray &contentType = {},
-                                           int timeoutOverrideMs = 0) {
+                                           int timeoutOverrideMs = 0,
+                                           const QByteArray &cookieHeader = {}) {
     WorkflowHttpResult result;
     const QUrl url(urlText);
     if (!url.isValid() || url.host().isEmpty()) {
@@ -314,6 +339,10 @@ WorkflowHttpResult sendWorkflowHttpRequest(const ConnectionProfile &profile,
         req.setRawHeader(QByteArrayLiteral("token"), profile.password.toUtf8());
     } else if (profile.driver == DatabaseKind::Temporal && !profile.password.isEmpty()) {
         req.setRawHeader(QByteArrayLiteral("Authorization"), QByteArrayLiteral("Bearer ") + profile.password.toUtf8());
+    }
+
+    if (!cookieHeader.isEmpty()) {
+        req.setRawHeader(QByteArrayLiteral("Cookie"), cookieHeader);
     }
 
     const bool useHttps = url.scheme().compare(QStringLiteral("https"), Qt::CaseInsensitive) == 0;
@@ -385,6 +414,9 @@ WorkflowHttpResult sendWorkflowHttpRequest(const ConnectionProfile &profile,
     }
 
     result.statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (profile.driver == DatabaseKind::XxlJob) {
+        result.xxlJobIdentity = extractCookieValue(reply, QByteArrayLiteral("XXL_JOB_LOGIN_IDENTITY"));
+    }
     const QNetworkReply::NetworkError netErr = reply->error();
     const QString netErrStr = reply->errorString();
     reply->deleteLater();
@@ -429,6 +461,155 @@ QString resolveDolphinScopeCode(const ConnectionProfile &profile, const QString 
 QString resolveTemporalNamespace(const ConnectionProfile &profile, const QString &scope) {
     const QString s = firstNonEmpty(scope, profile.database);
     return s.isEmpty() ? QStringLiteral("default") : s;
+}
+
+QByteArray encodeFormPair(QLatin1String key, const QString &value) {
+    return QByteArray(key.data(), int(key.size())) + '=' + QUrl::toPercentEncoding(value);
+}
+
+QString sanitizeXxlJobError(const QString &raw, const QString &password, const QByteArray &identity) {
+    QString out = raw;
+    if (int(password.size()) >= 4) out.replace(password, QStringLiteral("***"));
+    const QString idStr = QString::fromUtf8(identity);
+    if (int(idStr.size()) >= 4) out.replace(idStr, QStringLiteral("***"));
+    out.replace(QRegularExpression(QStringLiteral("XXL_JOB_LOGIN_IDENTITY=[^;\\s\"']+")),
+                QStringLiteral("XXL_JOB_LOGIN_IDENTITY=***"));
+    return out;
+}
+
+bool xxlJobReturnOk(const QByteArray &body, QJsonValue *contentOut, QString *errorOut, const QString &fallbackMsg) {
+    QJsonObject root;
+    if (!parseJsonObject(body, root, errorOut)) return false;
+    if (root.contains(QLatin1String("code"))) {
+        const qint64 code = jsonInteger(root.value(QLatin1String("code")), -1);
+        if (code != 200) {
+            const QString msg = jsonString(root, QLatin1String("msg")).trimmed();
+            setError(errorOut, msg.isEmpty() ? fallbackMsg : msg);
+            return false;
+        }
+    }
+    if (contentOut) *contentOut = root.value(QLatin1String("content"));
+    return true;
+}
+
+bool unwrapXxlJobPageList(const QByteArray &json, QJsonArray &listOut, QString *errorOut) {
+    QJsonObject root;
+    if (!parseJsonObject(json, root, errorOut)) return false;
+    if (root.contains(QLatin1String("code"))) {
+        const qint64 code = jsonInteger(root.value(QLatin1String("code")), -1);
+        if (code != 200 && code != 0) {
+            const QString msg = jsonString(root, QLatin1String("msg")).trimmed();
+            setError(errorOut, msg.isEmpty()
+                                   ? quesail::trText(QStringLiteral("XXL-JOB 接口返回错误码 %1")).arg(code)
+                                   : msg);
+            return false;
+        }
+    }
+    if (root.value(QLatin1String("data")).isArray()) {
+        listOut = root.value(QLatin1String("data")).toArray();
+        return true;
+    }
+    if (root.value(QLatin1String("content")).isArray()) {
+        listOut = root.value(QLatin1String("content")).toArray();
+        return true;
+    }
+    listOut = QJsonArray{};
+    return true;
+}
+
+QString extractXxlJobGroupId(const QString &scope) {
+    const QString trimmed = scope.trimmed();
+    if (trimmed.isEmpty()) return {};
+    bool isDigits = false;
+    trimmed.toLongLong(&isDigits);
+    if (isDigits) return trimmed;
+    const QRegularExpressionMatch parenMatch = QRegularExpression(QStringLiteral("\\((\\d+)\\)\\s*$")).match(trimmed);
+    if (parenMatch.hasMatch()) return parenMatch.captured(1);
+    const QRegularExpressionMatch prefixMatch = QRegularExpression(QStringLiteral("^(\\d+)\\s*[:\\-]")).match(trimmed);
+    if (prefixMatch.hasMatch()) return prefixMatch.captured(1);
+    return {};
+}
+
+QString resolveXxlJobGroupId(const ConnectionProfile &profile, const QString &scope) {
+    const QString fromScope = extractXxlJobGroupId(scope);
+    if (!fromScope.isEmpty()) return fromScope;
+    const QString fromDb = extractXxlJobGroupId(profile.database);
+    return fromDb.isEmpty() ? QStringLiteral("0") : fromDb;
+}
+
+QByteArray xxlJobFormatCookie(const QByteArray &identity) {
+    return identity.isEmpty() ? QByteArray{} : QByteArrayLiteral("XXL_JOB_LOGIN_IDENTITY=") + identity;
+}
+
+bool xxlJobAuthenticate(const ConnectionProfile &profile, const QString &base,
+                        QByteArray &identityOut, QString *errorOut, int timeoutMs = 0) {
+    identityOut.clear();
+    if (profile.user.trimmed().isEmpty()) {
+        QString raw = profile.password.trimmed();
+        if (raw.startsWith(QLatin1String("XXL_JOB_LOGIN_IDENTITY="), Qt::CaseInsensitive))
+            raw = raw.mid(23);
+        const int semi = raw.indexOf(QLatin1Char(';'));
+        if (semi >= 0) raw = raw.left(semi).trimmed();
+        raw.remove(QLatin1Char('\r'));
+        raw.remove(QLatin1Char('\n'));
+        identityOut = raw.toUtf8();
+        return true;
+    }
+    const QByteArray body = encodeFormPair(QLatin1String("userName"), profile.user.trimmed()) + '&' +
+                            encodeFormPair(QLatin1String("password"), profile.password);
+    const auto res = sendWorkflowHttpRequest(
+        profile, QByteArrayLiteral("POST"), base + QStringLiteral("/login"), body,
+        QByteArrayLiteral("application/x-www-form-urlencoded"), timeoutMs);
+    if (!res.ok) {
+        setError(errorOut, sanitizeXxlJobError(res.error, profile.password, res.xxlJobIdentity));
+        return false;
+    }
+    if (!res.body.trimmed().isEmpty()) {
+        QString err;
+        if (!xxlJobReturnOk(res.body, nullptr, &err, quesail::trText(QStringLiteral("XXL-JOB 登录失败")))) {
+            setError(errorOut, sanitizeXxlJobError(err, profile.password, res.xxlJobIdentity));
+            return false;
+        }
+    }
+    if (res.xxlJobIdentity.isEmpty()) {
+        setError(errorOut, quesail::trText(QStringLiteral("XXL-JOB 登录响应未返回会话 Cookie")));
+        return false;
+    }
+    identityOut = res.xxlJobIdentity;
+    return true;
+}
+
+WorkflowHttpResult xxlJobRequest(const ConnectionProfile &profile, const QByteArray &method,
+                                 const QString &url, const QByteArray &identity,
+                                 const QByteArray &body = {}, const QByteArray &contentType = {},
+                                 int timeoutMs = 0) {
+    auto res = sendWorkflowHttpRequest(profile, method, url, body, contentType, timeoutMs,
+                                       xxlJobFormatCookie(identity));
+    if (!res.ok) res.error = sanitizeXxlJobError(res.error, profile.password, identity);
+    return res;
+}
+
+WorkflowOpResult xxlJobPostOp(const ConnectionProfile &profile, const QString &base,
+                              const QString &path, const QByteArray &body,
+                              const QString &successMessage, const QString &failMessage) {
+    WorkflowOpResult out;
+    QByteArray identity;
+    QString authErr;
+    if (!xxlJobAuthenticate(profile, base, identity, &authErr)) {
+        out.error = authErr;
+        return out;
+    }
+    const auto res = xxlJobRequest(profile, QByteArrayLiteral("POST"), base + path, identity, body,
+                                   QByteArrayLiteral("application/x-www-form-urlencoded"));
+    if (!res.ok) { out.error = res.error; return out; }
+    QString err;
+    if (!xxlJobReturnOk(res.body, nullptr, &err, failMessage)) {
+        out.error = sanitizeXxlJobError(err, profile.password, identity);
+        return out;
+    }
+    out.ok = true;
+    out.message = successMessage;
+    return out;
 }
 
 WorkflowOpResult postDolphinForm(const ConnectionProfile &profile,
@@ -810,6 +991,95 @@ QVector<WorkflowTaskInstance> parseTemporalHistoryJson(const QByteArray &json, Q
     return out;
 }
 
+QStringList parseXxlJobGroupsJson(const QByteArray &json, QString *errorOut) {
+    QStringList out;
+    QJsonArray list;
+    if (!unwrapXxlJobPageList(json, list, errorOut)) return out;
+    const int limit = qMin(int(list.size()), kMaxWorkflowItems);
+    for (int i = 0; i < limit; ++i) {
+        if (!list.at(i).isObject()) continue;
+        const QJsonObject obj = list.at(i).toObject();
+        const QString id = jsonIdString(obj.value(QLatin1String("id")));
+        const QString name = firstNonEmpty(jsonString(obj, QLatin1String("title")),
+                                           jsonString(obj, QLatin1String("appname")));
+        if (!name.isEmpty() && !id.isEmpty()) out.append(QStringLiteral("%1 (%2)").arg(name, id));
+        else if (!id.isEmpty()) out.append(id);
+        else if (!name.isEmpty()) out.append(name);
+    }
+    return out;
+}
+
+QVector<WorkflowDefinition> parseXxlJobInfosJson(const QByteArray &json, QString *errorOut) {
+    QVector<WorkflowDefinition> out;
+    QJsonArray list;
+    if (!unwrapXxlJobPageList(json, list, errorOut)) return out;
+    const int limit = qMin(int(list.size()), kMaxWorkflowItems);
+    out.reserve(limit);
+    for (int i = 0; i < limit; ++i) {
+        if (!list.at(i).isObject()) continue;
+        const QJsonObject obj = list.at(i).toObject();
+        WorkflowDefinition def;
+        def.id = jsonIdString(obj.value(QLatin1String("id")));
+        def.name = firstNonEmpty(firstNonEmpty(jsonString(obj, QLatin1String("jobDesc")),
+                                               jsonString(obj, QLatin1String("executorHandler"))),
+                                 def.id);
+        def.paused = (jsonInteger(obj.value(QLatin1String("triggerStatus")), 0) == 0);
+        const QString schedType = jsonString(obj, QLatin1String("scheduleType")).trimmed();
+        const QString schedConf = firstNonEmpty(jsonString(obj, QLatin1String("scheduleConf")),
+                                                jsonString(obj, QLatin1String("jobCron")));
+        if (!schedConf.isEmpty() && !schedType.isEmpty() &&
+            schedType.compare(QStringLiteral("CRON"), Qt::CaseInsensitive) != 0 &&
+            schedType.compare(QStringLiteral("NONE"), Qt::CaseInsensitive) != 0) {
+            def.schedule = QStringLiteral("%1 (%2)").arg(schedConf, schedType);
+        } else {
+            def.schedule = schedConf.isEmpty() ? schedType : schedConf;
+        }
+        def.owners = jsonString(obj, QLatin1String("author")).trimmed();
+        def.description = firstNonEmpty(jsonString(obj, QLatin1String("executorHandler")),
+                                        jsonString(obj, QLatin1String("glueType")));
+        def.scopeCode = jsonIdString(obj.value(QLatin1String("jobGroup")));
+        if (!def.id.isEmpty()) out.append(def);
+    }
+    return out;
+}
+
+QVector<WorkflowRun> parseXxlJobLogsJson(const QByteArray &json, QString *errorOut) {
+    QVector<WorkflowRun> out;
+    QJsonArray list;
+    if (!unwrapXxlJobPageList(json, list, errorOut)) return out;
+    const int limit = qMin(int(list.size()), kMaxWorkflowItems);
+    out.reserve(limit);
+    for (int i = 0; i < limit; ++i) {
+        if (!list.at(i).isObject()) continue;
+        const QJsonObject obj = list.at(i).toObject();
+        WorkflowRun run;
+        run.runId = jsonIdString(obj.value(QLatin1String("id")));
+        run.workflowId = jsonIdString(obj.value(QLatin1String("jobId")));
+        const qint64 trigCode = jsonInteger(obj.value(QLatin1String("triggerCode")), 0);
+        const qint64 handleCode = jsonInteger(obj.value(QLatin1String("handleCode")), 0);
+        if (trigCode != 0 && trigCode != 200) run.state = QStringLiteral("TRIGGER_FAIL");
+        else if (handleCode == 200) run.state = QStringLiteral("SUCCESS");
+        else if (handleCode != 0) run.state = QStringLiteral("FAIL");
+        else if (trigCode == 200) run.state = QStringLiteral("RUNNING");
+        else run.state = QStringLiteral("WAITING");
+        run.startTime = jsonString(obj, QLatin1String("triggerTime")).trimmed();
+        run.endTime = jsonString(obj, QLatin1String("handleTime")).trimmed();
+        run.triggerType = firstNonEmpty(jsonString(obj, QLatin1String("executorAddress")),
+                                        jsonString(obj, QLatin1String("executorHandler")));
+        if (!run.runId.isEmpty()) out.append(run);
+    }
+    return out;
+}
+
+QString parseXxlJobLogDetailJson(const QByteArray &json, QString *errorOut) {
+    QJsonValue content;
+    if (!xxlJobReturnOk(json, &content, errorOut, quesail::trText(QStringLiteral("读取 XXL-JOB 日志失败"))))
+        return {};
+    if (content.isString()) return content.toString();
+    if (content.isObject()) return jsonString(content.toObject(), QLatin1String("logContent"));
+    return {};
+}
+
 bool testWorkflowSchedulerConnection(const ConnectionProfile &profile,
                                      QString *infoOut, QString *errorOut, int timeoutMs) {
     const QString base = buildWorkflowBaseUrl(profile);
@@ -860,6 +1130,24 @@ bool testWorkflowSchedulerConnection(const ConnectionProfile &profile,
             *infoOut = quesail::trText(QStringLiteral("Temporal 连接成功（%1 个命名空间）")).arg(int(ns.size()));
         return true;
     }
+    if (profile.driver == DatabaseKind::XxlJob) {
+        QByteArray identity;
+        if (!xxlJobAuthenticate(profile, base, identity, errorOut, effTimeout)) return false;
+        const auto res = xxlJobRequest(profile, QByteArrayLiteral("POST"),
+                                       base + QStringLiteral("/jobgroup/pageList"), identity,
+                                       QByteArrayLiteral("start=0&length=1&appname=&title="),
+                                       QByteArrayLiteral("application/x-www-form-urlencoded"), effTimeout);
+        if (!res.ok) { setError(errorOut, res.error); return false; }
+        QString parseErr;
+        const QStringList groups = parseXxlJobGroupsJson(res.body, &parseErr);
+        if (!parseErr.isEmpty()) {
+            setError(errorOut, sanitizeXxlJobError(parseErr, profile.password, identity));
+            return false;
+        }
+        if (infoOut)
+            *infoOut = quesail::trText(QStringLiteral("XXL-JOB 连接成功（检测到 %1 个执行器样例）")).arg(int(groups.size()));
+        return true;
+    }
     setError(errorOut, quesail::trText(QStringLiteral("不支持的工作流调度引擎")));
     return false;
 }
@@ -882,6 +1170,19 @@ QStringList listWorkflowScopes(const ConnectionProfile &profile, QString *errorO
                                                  base + QStringLiteral("/api/v1/namespaces"));
         if (!res.ok) { setError(errorOut, res.error); return {}; }
         return parseTemporalNamespacesJson(res.body, errorOut);
+    }
+    if (profile.driver == DatabaseKind::XxlJob) {
+        QByteArray identity;
+        if (!xxlJobAuthenticate(profile, base, identity, errorOut)) return {};
+        const auto res = xxlJobRequest(profile, QByteArrayLiteral("POST"),
+                                       base + QStringLiteral("/jobgroup/pageList"), identity,
+                                       QByteArrayLiteral("start=0&length=100&appname=&title="),
+                                       QByteArrayLiteral("application/x-www-form-urlencoded"));
+        if (!res.ok) { setError(errorOut, res.error); return {}; }
+        QString parseErr;
+        const QStringList groups = parseXxlJobGroupsJson(res.body, &parseErr);
+        if (!parseErr.isEmpty()) setError(errorOut, sanitizeXxlJobError(parseErr, profile.password, identity));
+        return groups;
     }
     setError(errorOut, quesail::trText(QStringLiteral("不支持的工作流调度引擎")));
     return {};
@@ -921,6 +1222,20 @@ QVector<WorkflowDefinition> listWorkflowDefinitions(const ConnectionProfile &pro
             seen.insert(r.workflowId, int(defs.size()));
             defs.append(WorkflowDefinition{r.workflowId, r.workflowId, false, r.triggerType, ns, r.state, ns});
         }
+        return defs;
+    }
+    if (profile.driver == DatabaseKind::XxlJob) {
+        QByteArray identity;
+        if (!xxlJobAuthenticate(profile, base, identity, errorOut)) return {};
+        const QByteArray form = encodeFormPair(QLatin1String("jobGroup"), resolveXxlJobGroupId(profile, scope)) +
+                                QByteArrayLiteral("&triggerStatus=-1&jobDesc=&executorHandler=&author=&start=0&length=100");
+        const auto res = xxlJobRequest(profile, QByteArrayLiteral("POST"),
+                                       base + QStringLiteral("/jobinfo/pageList"), identity, form,
+                                       QByteArrayLiteral("application/x-www-form-urlencoded"));
+        if (!res.ok) { setError(errorOut, res.error); return {}; }
+        QString parseErr;
+        const auto defs = parseXxlJobInfosJson(res.body, &parseErr);
+        if (!parseErr.isEmpty()) setError(errorOut, sanitizeXxlJobError(parseErr, profile.password, identity));
         return defs;
     }
     setError(errorOut, quesail::trText(QStringLiteral("不支持的工作流调度引擎")));
@@ -965,6 +1280,22 @@ QVector<WorkflowRun> listWorkflowRuns(const ConnectionProfile &profile, const QS
         }
         return filtered;
     }
+    if (profile.driver == DatabaseKind::XxlJob) {
+        QByteArray identity;
+        if (!xxlJobAuthenticate(profile, base, identity, errorOut)) return {};
+        const QString jobId = workflowId.trimmed().isEmpty() ? QStringLiteral("0") : workflowId.trimmed();
+        const QByteArray form = encodeFormPair(QLatin1String("jobGroup"), resolveXxlJobGroupId(profile, scope)) + '&' +
+                                encodeFormPair(QLatin1String("jobId"), jobId) +
+                                QByteArrayLiteral("&logStatus=-1&filterTime=&start=0&length=50");
+        const auto res = xxlJobRequest(profile, QByteArrayLiteral("POST"),
+                                       base + QStringLiteral("/joblog/pageList"), identity, form,
+                                       QByteArrayLiteral("application/x-www-form-urlencoded"));
+        if (!res.ok) { setError(errorOut, res.error); return {}; }
+        QString parseErr;
+        const auto runs = parseXxlJobLogsJson(res.body, &parseErr);
+        if (!parseErr.isEmpty()) setError(errorOut, sanitizeXxlJobError(parseErr, profile.password, identity));
+        return runs;
+    }
     setError(errorOut, quesail::trText(QStringLiteral("不支持的工作流调度引擎")));
     return {};
 }
@@ -1005,6 +1336,12 @@ QVector<WorkflowTaskInstance> listWorkflowTasks(const ConnectionProfile &profile
         if (!res.ok) { setError(errorOut, res.error); return {}; }
         return parseTemporalHistoryJson(res.body, errorOut);
     }
+    if (profile.driver == DatabaseKind::XxlJob) {
+        const QString logId = runId.trimmed();
+        if (logId.isEmpty()) return {};
+        return QVector<WorkflowTaskInstance>{
+            WorkflowTaskInstance{logId, QStringLiteral("LOG"), 1, 0.0, {}, {}}};
+    }
     setError(errorOut, quesail::trText(QStringLiteral("不支持的工作流调度引擎")));
     return {};
 }
@@ -1040,6 +1377,20 @@ QString fetchWorkflowTaskLog(const ConnectionProfile &profile, const QString &wo
         const auto events = listWorkflowTasks(profile, workflowId, runId, scope, &err);
         if (!err.isEmpty()) { setError(errorOut, err); return {}; }
         return formatTemporalEventsAsLog(events, taskId);
+    }
+    if (profile.driver == DatabaseKind::XxlJob) {
+        const QString logId = firstNonEmpty(runId, taskId);
+        if (logId.isEmpty()) { setError(errorOut, quesail::trText(QStringLiteral("请选择调度记录"))); return {}; }
+        QByteArray identity;
+        if (!xxlJobAuthenticate(profile, base, identity, errorOut)) return {};
+        const QString url = base + QStringLiteral("/joblog/logDetailCat?logId=") +
+                            encodeSeg(logId) + QStringLiteral("&fromLineNum=1");
+        const auto res = xxlJobRequest(profile, QByteArrayLiteral("GET"), url, identity);
+        if (!res.ok) { setError(errorOut, res.error); return {}; }
+        QString parseErr;
+        const QString log = parseXxlJobLogDetailJson(res.body, &parseErr);
+        if (!parseErr.isEmpty()) setError(errorOut, sanitizeXxlJobError(parseErr, profile.password, identity));
+        return log;
     }
     setError(errorOut, quesail::trText(QStringLiteral("不支持的工作流调度引擎")));
     return {};
@@ -1077,6 +1428,13 @@ WorkflowOpResult triggerWorkflowRun(const ConnectionProfile &profile, const QStr
         form.addQueryItem(QStringLiteral("execType"), QStringLiteral("START_PROCESS"));
         return postDolphinForm(profile, url, form, quesail::trText(QStringLiteral("已触发工作流：%1")).arg(wfId));
     }
+    if (profile.driver == DatabaseKind::XxlJob) {
+        const QByteArray form = encodeFormPair(QLatin1String("id"), wfId) +
+                                QByteArrayLiteral("&executorParam=&addressList=");
+        return xxlJobPostOp(profile, base, QStringLiteral("/jobinfo/trigger"), form,
+                            quesail::trText(QStringLiteral("已触发任务：%1")).arg(wfId),
+                            quesail::trText(QStringLiteral("触发 XXL-JOB 任务失败")));
+    }
     out.error = profile.driver == DatabaseKind::Temporal
                     ? quesail::trText(QStringLiteral("Temporal HTTP 接口暂不支持直接触发工作流"))
                     : quesail::trText(QStringLiteral("不支持的工作流调度引擎"));
@@ -1113,6 +1471,14 @@ WorkflowOpResult setWorkflowPaused(const ConnectionProfile &profile, const QStri
         const QString msg = paused ? quesail::trText(QStringLiteral("已下线工作流：%1")).arg(wfId)
                                    : quesail::trText(QStringLiteral("已上线工作流：%1")).arg(wfId);
         return postDolphinForm(profile, url, form, msg);
+    }
+    if (profile.driver == DatabaseKind::XxlJob) {
+        const QString path = paused ? QStringLiteral("/jobinfo/stop") : QStringLiteral("/jobinfo/start");
+        const QString msg = paused ? quesail::trText(QStringLiteral("已停止任务：%1")).arg(wfId)
+                                   : quesail::trText(QStringLiteral("已启动任务：%1")).arg(wfId);
+        const QString fail = paused ? quesail::trText(QStringLiteral("停止 XXL-JOB 任务失败"))
+                                    : quesail::trText(QStringLiteral("启动 XXL-JOB 任务失败"));
+        return xxlJobPostOp(profile, base, path, encodeFormPair(QLatin1String("id"), wfId), msg, fail);
     }
     out.error = profile.driver == DatabaseKind::Temporal
                     ? quesail::trText(QStringLiteral("Temporal 不支持暂停或恢复工作流定义"))

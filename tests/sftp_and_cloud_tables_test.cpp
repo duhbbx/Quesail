@@ -213,6 +213,18 @@ private slots:
         p.driver = DatabaseKind::Airtable;
         QCOMPARE(buildCloudTableBaseUrl(p), QStringLiteral("https://api.airtable.com"));
 
+        p.driver = DatabaseKind::GoogleSheets;
+        QCOMPARE(buildCloudTableBaseUrl(p), QStringLiteral("https://sheets.googleapis.com"));
+
+        p.host = QStringLiteral("https://sheets.googleapis.com/v4/spreadsheets/sheet123/values/Sheet1");
+        p.port = 0;
+        p.database.clear();
+        QCOMPARE(buildCloudTableBaseUrl(p), QStringLiteral("https://sheets.googleapis.com"));
+        QCOMPARE(extractGoogleSpreadsheetId(p), QStringLiteral("sheet123"));
+
+        p.database = QStringLiteral("explicit-id");
+        QCOMPARE(extractGoogleSpreadsheetId(p), QStringLiteral("explicit-id"));
+
         p.host = QStringLiteral("127.0.0.1");
         p.port = 18080;
         p.tls = false;
@@ -367,6 +379,54 @@ private slots:
         QCOMPARE(page.rows.at(0).at(page.columns.indexOf(QStringLiteral("Tags"))), QStringLiteral("lead, q1"));
     }
 
+    void googleSheetsParsers() {
+        const QByteArray metaJson = QByteArrayLiteral(
+            "{\"properties\":{\"title\":\"Sales\"},\"sheets\":["
+            "{\"properties\":{\"sheetId\":0,\"title\":\"Orders\",\"gridProperties\":{\"rowCount\":100,\"columnCount\":8}}},"
+            "{\"properties\":{\"sheetId\":1,\"title\":\"Summary\"}}]}");
+        QString err;
+        const auto sheets = parseGoogleSheetsMetaJson(metaJson, &err);
+        QVERIFY(err.isEmpty());
+        QCOMPARE(int(sheets.size()), 2);
+        QCOMPARE(sheets.at(0).id, QStringLiteral("Orders"));
+        QCOMPARE(sheets.at(0).name, QStringLiteral("Orders"));
+        QVERIFY(sheets.at(0).description.contains(QStringLiteral("Sales")));
+        QCOMPARE(sheets.at(1).id, QStringLiteral("Summary"));
+
+        const QByteArray valuesJson = QByteArrayLiteral(
+            "{\"range\":\"Orders!A1:C5\",\"majorDimension\":\"ROWS\",\"values\":["
+            "[\"id\",\"customer\",\"\"],"
+            "[\"1\",\"Alice\",\"vip\"],"
+            "[\"2\",\"Bob\"],"
+            "[\"3\",\"Carol\",\"new\"]]}");
+        const CloudTablePage page1 = parseGoogleSheetsValuesJson(valuesJson, 0, 2, &err);
+        QVERIFY(page1.ok);
+        QVERIFY(page1.hasMore);
+        QCOMPARE(page1.nextCursor, QStringLiteral("2"));
+        QCOMPARE(page1.columns, (QStringList{QStringLiteral("id"), QStringLiteral("customer"), QStringLiteral("col_3")}));
+        QCOMPARE(int(page1.rows.size()), 2);
+        QCOMPARE(page1.rows.at(0).at(1), QStringLiteral("Alice"));
+        QCOMPARE(page1.rows.at(1).at(2), QString());
+
+        const CloudTablePage page2 = parseGoogleSheetsValuesJson(valuesJson, 2, 2, &err);
+        QVERIFY(page2.ok);
+        QVERIFY(!page2.hasMore);
+        QVERIFY(page2.nextCursor.isEmpty());
+        QCOMPARE(int(page2.rows.size()), 1);
+        QCOMPARE(page2.rows.at(0).at(1), QStringLiteral("Carol"));
+        QCOMPARE(page2.rows.at(0).at(2), QStringLiteral("new"));
+
+        const QByteArray apiErrJson = QByteArrayLiteral(
+            "{\"error\":{\"code\":403,\"message\":\"The caller does not have permission\"}}");
+        QString err2;
+        const auto emptySheets = parseGoogleSheetsMetaJson(apiErrJson, &err2);
+        QVERIFY(emptySheets.isEmpty());
+        QCOMPARE(err2, QStringLiteral("The caller does not have permission"));
+        const CloudTablePage errPage = parseGoogleSheetsValuesJson(apiErrJson, 0, 10, &err2);
+        QVERIFY(!errPage.ok);
+        QCOMPARE(errPage.error, QStringLiteral("The caller does not have permission"));
+    }
+
     void mockHttpEndToEnd() {
         MockHttpServer server({
             {"GET", "/open-apis/bitable/v1/apps/app1/tables", 200,
@@ -380,7 +440,13 @@ private slots:
             {"GET", "/v0/meta/bases/base1/tables", 200,
              R"({"tables":[{"id":"a1","name":"AirTbl","fields":[{"name":"F"}]}]})"},
             {"GET", "/v0/base1/a1", 200,
-             R"({"records":[{"id":"rec1","fields":{"F":"Hello"}}]})"}
+             R"({"records":[{"id":"rec1","fields":{"F":"Hello"}}]})"},
+            {"GET", "/v4/spreadsheets/gs1/values/Sheet1", 200,
+             QByteArrayLiteral("{\"values\":[[\"Name\",\"Qty\"],[\"Pen\",\"5\"],[\"Book\",\"2\"],[\"Cup\",\"9\"]]}")},
+            {"GET", "/v4/spreadsheets/gs1", 200,
+             QByteArrayLiteral("{\"properties\":{\"title\":\"Inv\"},\"sheets\":[{\"properties\":{\"sheetId\":0,\"title\":\"Sheet1\"}}]}")},
+            {"GET", "/v4/spreadsheets/gs-err", 403,
+             QByteArrayLiteral("{\"error\":{\"code\":403,\"message\":\"bad key secret-key-val\"}}")}
         });
         QVERIFY(server.listen(QHostAddress::LocalHost, 0));
 
@@ -434,6 +500,54 @@ private slots:
             QVERIFY(page.ok);
             QCOMPARE(int(page.rows.size()), 1);
         }
+
+        // Google Sheets (Bearer token & spreadsheet ID from host path)
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::GoogleSheets;
+            p.host = QStringLiteral("http://127.0.0.1:%1/v4/spreadsheets/gs1").arg(server.serverPort());
+            p.tls = false;
+            p.password = QStringLiteral("oauth-tok-123");
+            QString summary, err;
+            QVERIFY(testCloudTableConnection(p, &summary, &err, 5000));
+            QVERIFY(server.lastRequest().contains("Authorization: Bearer oauth-tok-123"));
+            const auto page1 = fetchCloudTablePage(p, QStringLiteral("Sheet1"), {}, 2, 5000);
+            QVERIFY(page1.ok);
+            QVERIFY(page1.hasMore);
+            QCOMPARE(page1.nextCursor, QStringLiteral("2"));
+            QCOMPARE(int(page1.rows.size()), 2);
+            const auto page2 = fetchCloudTablePage(p, QStringLiteral("Sheet1"), page1.nextCursor, 2, 5000);
+            QVERIFY(page2.ok);
+            QVERIFY(!page2.hasMore);
+            QCOMPARE(int(page2.rows.size()), 1);
+            QCOMPARE(page2.rows.at(0).at(0), QStringLiteral("Cup"));
+        }
+
+        // Google Sheets (API key mode via user="apikey" + secret redaction on error)
+        {
+            ConnectionProfile p;
+            p.driver = DatabaseKind::GoogleSheets;
+            p.host = QStringLiteral("127.0.0.1");
+            p.port = server.serverPort();
+            p.tls = false;
+            p.database = QStringLiteral("gs1");
+            p.user = QStringLiteral("apikey");
+            p.password = QStringLiteral("api-key-xyz");
+            QString err;
+            const auto tables = listCloudTables(p, &err, 5000);
+            QVERIFY(err.isEmpty());
+            QCOMPARE(int(tables.size()), 1);
+            QVERIFY(server.lastRequest().contains("key=api-key-xyz"));
+            QVERIFY(!server.lastRequest().contains("Authorization: Bearer"));
+
+            p.database = QStringLiteral("gs-err");
+            p.password = QStringLiteral("secret-key-val");
+            QString errRedacted;
+            const auto failTables = listCloudTables(p, &errRedacted, 5000);
+            QVERIFY(failTables.isEmpty());
+            QVERIFY(!errRedacted.isEmpty());
+            QVERIFY(!errRedacted.contains(QStringLiteral("secret-key-val")));
+        }
     }
 
     void csvExportRfc4180() {
@@ -460,7 +574,8 @@ private slots:
         const DatabaseKind kinds[] = {
             DatabaseKind::FeishuBitable,
             DatabaseKind::NotionDb,
-            DatabaseKind::Airtable
+            DatabaseKind::Airtable,
+            DatabaseKind::GoogleSheets
         };
         for (DatabaseKind kind : kinds) {
             ConnectionProfile p;
