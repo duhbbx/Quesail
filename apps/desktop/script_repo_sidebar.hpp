@@ -38,6 +38,7 @@ public:
     void refreshCurrentRepo();
     void refreshIfStale(int minAgeMs = 3000);
     void setQueryLibraryTreeResolver(quesail::desktop::QueryLibraryTreeResolver resolver);
+    void setQueryLibraryInputProvider(quesail::desktop::QueryLibraryInputProvider provider);
     QString activeRepoPath() const { return activeRepoRoot_; }
 
 signals:
@@ -53,6 +54,9 @@ private:
         quesail::GitWorkspaceSummary summary;
         QVector<quesail::GitBranchInfo> branches;
         QVector<quesail::GitRepoTreeEntry> entries;
+        QHash<QString, QVector<int>> childrenByDir;
+        QHash<QString, quesail::desktop::QueryLibraryRepoEntryMeta> queryLibraryMeta;
+        bool hasQueryLibraryMeta = false;
         QStringList watchFiles;
         qint64 fetchedAtMs = 0;
         qint64 gitFetchedAtMs = 0;
@@ -64,6 +68,7 @@ private:
     };
 
     static QString cacheKey(const QString &repoPath, bool sqlOnly);
+    bool isCanonicalQueryLibPath(const QString &repoPath) const;
     bool snapshotMatchesCurrent(const CachedRepoSnapshot &snap) const;
     void markRepoCacheDirty(const QString &repoPath);
     void applySnapshot(const CachedRepoSnapshot &snap, bool preserveExpanded);
@@ -99,8 +104,10 @@ private:
     void runGitAndRefresh(const QString &busyText, std::function<quesail::GitOperationResult()> op);
 
     QString dataDirectory_;
+    QString canonicalQueryRoot_;
     QString activeRepoRoot_;
     quesail::desktop::QueryLibraryTreeResolver queryLibraryResolver_;
+    quesail::desktop::QueryLibraryInputProvider queryLibraryInputProvider_;
 
     quesail::ui::Select *repoSelect_ = nullptr;
     QToolButton *repoMenuBtn_ = nullptr;
@@ -119,6 +126,9 @@ private:
     quesail::GitWorkspaceSummary summary_;
     QVector<quesail::GitBranchInfo> branches_;
     QVector<quesail::GitRepoTreeEntry> entries_;
+    QHash<QString, QVector<int>> childrenByDir_;
+    QHash<QString, quesail::desktop::QueryLibraryRepoEntryMeta> queryLibraryMeta_;
+    bool hasQueryLibraryMeta_ = false;
     QStringList watchFiles_;
     QHash<QString, CachedRepoSnapshot> repoCache_;
     QStringList repoCacheOrder_;
@@ -131,9 +141,11 @@ private:
     QTimer staleRefreshTimer_;
     QTimer gitEnrichTimer_;
     QTimer lazyLineTimer_;
+    QTimer searchDebounce_;
     QString pendingPersistRepo_;
     QElapsedTimer lastScanCompleted_;
-    QThreadPool scanPool_;
+    QThreadPool treeScanPool_;
+    QThreadPool bgPool_;
     quesail::Cancellation cancel_;
     quesail::Cancellation gitCancel_;
     quesail::Cancellation prewarmCancel_;

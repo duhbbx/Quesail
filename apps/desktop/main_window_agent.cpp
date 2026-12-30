@@ -517,9 +517,9 @@ void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
             setScriptRepoDockVisible(false);
         });
         auto *repos = scriptRepoDock_->scriptRepos();
-        repos->setQueryLibraryTreeResolver([this] {
-            return quesail::desktop::resolveQueryLibraryRepoMetadata(
-                dataDirectory_, profiles_,
+        repos->setQueryLibraryInputProvider([this] {
+            return quesail::desktop::captureQueryLibraryMetadataInput(
+                profiles_,
                 snippets_ ? snippets_->library() : quesail::QuerySnippetLibrary{},
                 metadata_.get());
         });

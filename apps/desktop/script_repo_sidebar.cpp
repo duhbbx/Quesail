@@ -138,21 +138,42 @@ void populateBranchSelect(quesail::ui::Select *branchSelect,
                           const QVector<quesail::GitBranchInfo> &branches) {
     if (!branchSelect)
         return;
-    const QSignalBlocker b(branchSelect);
-    branchSelect->clear();
+    QStringList desiredNames;
     int curIdx = -1;
     for (const auto &br : branches) {
         if (br.isRemote)
             continue;
-        const int idx = branchSelect->count();
-        branchSelect->addItem(br.name, br.name);
         if (br.isCurrent)
-            curIdx = idx;
+            curIdx = int(desiredNames.size());
+        desiredNames.append(br.name);
     }
-    if (branchSelect->count() == 0 && !summary.branch.isEmpty()) {
-        branchSelect->addItem(summary.branch, summary.branch);
+    if (desiredNames.isEmpty() && !summary.branch.isEmpty()) {
+        desiredNames.append(summary.branch);
         curIdx = 0;
     }
+    const int expectedCount = int(desiredNames.size()) + 1;
+    bool unchanged = (branchSelect->count() == expectedCount);
+    if (unchanged) {
+        for (int i = 0; i < int(desiredNames.size()); ++i) {
+            if (branchSelect->itemText(i) != desiredNames.at(i)) {
+                unchanged = false;
+                break;
+            }
+        }
+        if (unchanged && branchSelect->itemData(expectedCount - 1).toString() != QLatin1String("__new_branch__"))
+            unchanged = false;
+    }
+    if (unchanged) {
+        if (curIdx >= 0 && branchSelect->currentIndex() != curIdx) {
+            const QSignalBlocker b(branchSelect);
+            branchSelect->setCurrentIndex(curIdx);
+        }
+        return;
+    }
+    const QSignalBlocker b(branchSelect);
+    branchSelect->clear();
+    for (const QString &name : desiredNames)
+        branchSelect->addItem(name, name);
     branchSelect->addItem(quesail::trText(QStringLiteral("新建分支")), QStringLiteral("__new_branch__"));
     if (curIdx >= 0)
         branchSelect->setCurrentIndex(curIdx);
@@ -187,6 +208,11 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
     : QWidget(parent),
       dataDirectory_(dataDirectory),
       persistSeq_(std::make_shared<std::atomic<quint64>>(0)) {
+    if (!dataDirectory_.trimmed().isEmpty()) {
+        const QFileInfo qfi(QDir(dataDirectory_).filePath(QStringLiteral("queries")));
+        const QString canon = qfi.canonicalFilePath();
+        canonicalQueryRoot_ = QDir::cleanPath(canon.isEmpty() ? qfi.absoluteFilePath() : canon);
+    }
     setObjectName(QStringLiteral("scriptRepoSidebar"));
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(6, 6, 6, 6);
@@ -267,13 +293,15 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
     statusLabel_->setObjectName(QStringLiteral("muted"));
     root->addWidget(statusLabel_);
 
-    scanPool_.setMaxThreadCount(2);
-    scanPool_.setExpiryTimeout(15000);
+    treeScanPool_.setMaxThreadCount(2);
+    treeScanPool_.setExpiryTimeout(15000);
+    bgPool_.setMaxThreadCount(2);
+    bgPool_.setExpiryTimeout(15000);
 
     watchDebounce_.setSingleShot(true);
     watchDebounce_.setInterval(450);
     watcherUpdateTimer_.setSingleShot(true);
-    watcherUpdateTimer_.setInterval(500);
+    watcherUpdateTimer_.setInterval(800);
     connect(&watcherUpdateTimer_, &QTimer::timeout, this, &ScriptRepoSidebar::applyWatcherPaths);
     prewarmTimer_.setSingleShot(true);
     prewarmTimer_.setInterval(1200);
@@ -311,10 +339,15 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
         if (!activeRepoRoot_.isEmpty() && !scanning_)
             scheduleShallowLineCounts();
     });
+    searchDebounce_.setSingleShot(true);
+    searchDebounce_.setInterval(90);
+    connect(&searchDebounce_, &QTimer::timeout, this, [this] {
+        rebuildTree();
+    });
     auto onWatchEvent = [this] {
         if (!isVisible() || scanning_)
             return;
-        if (lastScanCompleted_.isValid() && lastScanCompleted_.elapsed() < 1200)
+        if (lastScanCompleted_.isValid() && lastScanCompleted_.elapsed() < 2000)
             return;
         markRepoCacheDirty(activeRepoRoot_);
         watchDebounce_.start();
@@ -343,8 +376,8 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
         lazyLineTimer_.stop();
         const quint64 gen = ++generation_;
         QPointer<ScriptRepoSidebar> self(this);
-        const int deferMs = quesail::ui::prefersReducedMotion() ? 0 : 16;
-        // Defer switch past popup dismissal so the dropdown closes cleanly without stuttering.
+        const int deferMs = (quesail::ui::prefersReducedMotion() || !repoSelect_->isVisible()) ? 0 : 50;
+        // Defer switch past popup dismissal so the macOS dropdown closes cleanly without stuttering.
         QTimer::singleShot(deferMs, this, [self, gen, path] {
             if (!self || gen != self->generation_ || path != self->activeRepoRoot_)
                 return;
@@ -355,11 +388,11 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
                 const CachedRepoSnapshot snap = self->repoCache_.value(key);
                 self->applySnapshot(snap, false);
                 const qint64 now = QDateTime::currentMSecsSinceEpoch();
-                if (snap.dirty || snap.fetchedAtMs <= 0 || (now - snap.fetchedAtMs >= 10000)) {
+                if (snap.dirty || snap.fetchedAtMs <= 0 || (now - snap.fetchedAtMs >= 30000)) {
                     self->staleRefreshTimer_.start(120);
                 } else {
                     if (snap.hasDotGit && snap.summary.gitAvailable &&
-                        (!snap.gitEnriched || snap.gitFetchedAtMs <= 0 || (now - snap.gitFetchedAtMs >= 10000))) {
+                        (!snap.gitEnriched || snap.gitFetchedAtMs <= 0 || (now - snap.gitFetchedAtMs >= 30000))) {
                         self->gitEnrichTimer_.start(180);
                     }
                     self->lazyLineTimer_.start(150);
@@ -371,6 +404,9 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
                 self->dirExists_ = false;
                 self->hasDotGitMarker_ = false;
                 self->gitEnriched_ = false;
+                self->hasQueryLibraryMeta_ = false;
+                self->queryLibraryMeta_.clear();
+                self->childrenByDir_.clear();
                 self->summary_ = quesail::GitWorkspaceSummary{};
                 self->branches_.clear();
                 self->entries_.clear();
@@ -398,12 +434,12 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
         if (!activeRepoRoot_.isEmpty())
             emit openGitWorkspaceRequested(activeRepoRoot_);
     });
-    connect(searchInput_, &QLineEdit::textChanged, this, [this] { rebuildTree(); });
+    connect(searchInput_, &QLineEdit::textChanged, this, [this] { searchDebounce_.start(); });
     connect(filterMode_, qOverload<int>(&QComboBox::currentIndexChanged), this, [this] {
         const bool sqlOnly = filterMode_->currentData().toString() != QLatin1String("all");
         const QString repo = activeRepoRoot_;
         QPointer<ScriptRepoSidebar> self(this);
-        const int deferMs = quesail::ui::prefersReducedMotion() ? 0 : 16;
+        const int deferMs = (quesail::ui::prefersReducedMotion() || !filterMode_->isVisible()) ? 0 : 40;
         QTimer::singleShot(deferMs, this, [self, repo, sqlOnly] {
             if (!self || repo != self->activeRepoRoot_)
                 return;
@@ -413,7 +449,7 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
                     const CachedRepoSnapshot snap = self->repoCache_.value(key);
                     self->applySnapshot(snap, false);
                     const qint64 ageMs = QDateTime::currentMSecsSinceEpoch() - snap.fetchedAtMs;
-                    if (snap.dirty || snap.fetchedAtMs <= 0 || ageMs >= 10000)
+                    if (snap.dirty || snap.fetchedAtMs <= 0 || ageMs >= 30000)
                         self->staleRefreshTimer_.start(120);
                 } else {
                     self->refreshCurrentRepo();
@@ -424,6 +460,8 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
         });
     });
     connect(tree_, &QTreeWidget::itemExpanded, this, [this](QTreeWidgetItem *item) {
+        quesail::desktop::populateLazyRepoDirChildren(
+            item, summary_.repoRoot, entries_, childrenByDir_, filterMode_->currentData().toString());
         scheduleLazyLineCounts(item);
     });
     connect(tree_, &QTreeWidget::customContextMenuRequested, this, &ScriptRepoSidebar::showTreeContextMenu);
@@ -447,11 +485,13 @@ ScriptRepoSidebar::~ScriptRepoSidebar() {
     staleRefreshTimer_.stop();
     gitEnrichTimer_.stop();
     lazyLineTimer_.stop();
+    searchDebounce_.stop();
     if (cancel_) cancel_->store(true);
     if (gitCancel_) gitCancel_->store(true);
     if (prewarmCancel_) prewarmCancel_->store(true);
     if (lineCountCancel_) lineCountCancel_->store(true);
-    scanPool_.waitForDone(500);
+    treeScanPool_.waitForDone(500);
+    bgPool_.waitForDone(500);
 }
 
 void ScriptRepoSidebar::reloadMountedRepos() {
@@ -462,8 +502,27 @@ void ScriptRepoSidebar::reloadMountedRepos() {
 
 void ScriptRepoSidebar::setQueryLibraryTreeResolver(quesail::desktop::QueryLibraryTreeResolver resolver) {
     queryLibraryResolver_ = std::move(resolver);
-    if (quesail::desktop::isQueryLibraryRepoPath(dataDirectory_, summary_.repoRoot) && !entries_.isEmpty())
+    if (isCanonicalQueryLibPath(summary_.repoRoot) && !entries_.isEmpty())
         rebuildTree(false);
+}
+
+void ScriptRepoSidebar::setQueryLibraryInputProvider(quesail::desktop::QueryLibraryInputProvider provider) {
+    queryLibraryInputProvider_ = std::move(provider);
+    if (isCanonicalQueryLibPath(activeRepoRoot_)) {
+        markRepoCacheDirty(activeRepoRoot_);
+        startRepoScan(false);
+    }
+}
+
+bool ScriptRepoSidebar::isCanonicalQueryLibPath(const QString &repoPath) const {
+    if (canonicalQueryRoot_.isEmpty() || repoPath.trimmed().isEmpty())
+        return false;
+    const QString cleaned = QDir::cleanPath(repoPath.trimmed());
+    if (cleaned == canonicalQueryRoot_)
+        return true;
+    const QFileInfo fi(cleaned);
+    const QString canon = fi.canonicalFilePath();
+    return QDir::cleanPath(canon.isEmpty() ? fi.absoluteFilePath() : canon) == canonicalQueryRoot_;
 }
 
 void ScriptRepoSidebar::mountAndActivateRepo(const QString &repoPath, const QString &label) {
@@ -558,6 +617,9 @@ void ScriptRepoSidebar::applySnapshot(const CachedRepoSnapshot &snap, bool prese
     summary_ = snap.summary;
     branches_ = snap.branches;
     entries_ = snap.entries;
+    childrenByDir_ = snap.childrenByDir;
+    queryLibraryMeta_ = snap.queryLibraryMeta;
+    hasQueryLibraryMeta_ = snap.hasQueryLibraryMeta;
     watchFiles_ = snap.watchFiles;
 
     if (summary_.isGitRepo) {
@@ -662,12 +724,26 @@ void ScriptRepoSidebar::startRepoScan(bool silent) {
         statusLabel_->setText(quesail::trText(QStringLiteral("正在扫描目录")));
 
     // Stage 1: tree-first scan with ZERO git status / branch subprocesses and ZERO line counting.
+    // Capture in-memory Query Library inputs on GUI thread so SQLite/index sync runs completely off-GUI.
+    const bool isQueryLib = isCanonicalQueryLibPath(repo);
+    const QString dataDir = dataDirectory_;
+    const bool hasInputProvider = isQueryLib && bool(queryLibraryInputProvider_);
+    const quesail::desktop::QueryLibraryMetadataInput qlInput =
+        hasInputProvider ? queryLibraryInputProvider_() : quesail::desktop::QueryLibraryMetadataInput{};
     QPointer<ScriptRepoSidebar> self(this);
-    scanPool_.start(QRunnable::create([self, gen, repo, sqlOnly, silent, cancel] {
+    treeScanPool_.start(QRunnable::create([self, gen, repo, dataDir, sqlOnly, silent, hasInputProvider, qlInput, cancel] {
         CachedRepoSnapshot snap;
         snap.sqlOnly = sqlOnly;
         buildTreeOnlySnapshot(repo, sqlOnly, cancel, &snap.summary.error, &snap.dirExists,
                               &snap.hasDotGit, &snap.summary, &snap.entries, &snap.gitEnriched);
+        if (hasInputProvider && snap.dirExists && !(cancel && cancel->load())) {
+            snap.queryLibraryMeta = quesail::desktop::resolveQueryLibraryRepoMetadataFromInput(dataDir, qlInput);
+            snap.hasQueryLibraryMeta = true;
+        }
+        if (snap.dirExists && !(cancel && cancel->load())) {
+            snap.childrenByDir = quesail::desktop::indexRepoEntriesByParentDir(
+                snap.entries, sqlOnly ? QStringLiteral("sql") : QStringLiteral("all"));
+        }
         const bool wasCancelled = (cancel && cancel->load());
         snap.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
         snap.dirty = false;
@@ -712,7 +788,7 @@ void ScriptRepoSidebar::startGitEnrichment(quint64 gen, const QString &repo, boo
     const auto cancel = quesail::cancellation();
     gitCancel_ = cancel;
     QPointer<ScriptRepoSidebar> self(this);
-    scanPool_.start(QRunnable::create([self, gen, repo, sqlOnly, cancel] {
+    bgPool_.start(QRunnable::create([self, gen, repo, sqlOnly, cancel] {
         quesail::GitWorkspaceSummary summary;
         QVector<quesail::GitBranchInfo> branches;
         QStringList watchFiles;
@@ -822,20 +898,26 @@ void ScriptRepoSidebar::applyGitEnrichment(const QString &repo, bool sqlOnly,
 void ScriptRepoSidebar::updateModeChrome() {
     const bool hasRoot = !activeRepoRoot_.isEmpty() && !summary_.repoRoot.isEmpty() && dirExists_;
     const bool gitMode = hasRoot && summary_.isGitRepo;
-    branchSelect_->setVisible(gitMode);
-    pullBtn_->setVisible(gitMode);
-    pushBtn_->setVisible(gitMode);
-    openPanelBtn_->setVisible(gitMode);
-    aheadBehindBadge_->setVisible(gitMode && (summary_.ahead > 0 || summary_.behind > 0));
-    refreshBtn_->setVisible(hasRoot);
+    auto setVis = [this](QWidget *w, bool want) {
+        if (w && w->isVisibleTo(this) != want)
+            w->setVisible(want);
+    };
+    setVis(branchSelect_, gitMode);
+    setVis(pullBtn_, gitMode);
+    setVis(pushBtn_, gitMode);
+    setVis(openPanelBtn_, gitMode);
+    setVis(aheadBehindBadge_, gitMode && (summary_.ahead > 0 || summary_.behind > 0));
+    setVis(refreshBtn_, hasRoot);
     if (hasRoot && !gitMode) {
-        modeLabel_->setText(
+        const QString nextText =
             hasDotGitMarker_ && !summary_.gitAvailable
                 ? quesail::trText(QStringLiteral("本地目录（未检测到 Git）"))
-                : quesail::trText(QStringLiteral("本地目录")));
-        modeLabel_->setVisible(true);
+                : quesail::trText(QStringLiteral("本地目录"));
+        if (modeLabel_->text() != nextText)
+            modeLabel_->setText(nextText);
+        setVis(modeLabel_, true);
     } else {
-        modeLabel_->setVisible(false);
+        setVis(modeLabel_, false);
     }
 }
 
@@ -846,7 +928,8 @@ void ScriptRepoSidebar::rebuildTree(bool preserveExpanded) {
             const int count = parent ? parent->childCount() : tree_->topLevelItemCount();
             for (int i = 0; i < count; ++i) {
                 QTreeWidgetItem *it = parent ? parent->child(i) : tree_->topLevelItem(i);
-                if (it && it->data(0, kRoleIsDir).toBool() && it->isExpanded()) {
+                if (it && !it->data(0, kRoleLazyPlaceholder).toBool() &&
+                    it->data(0, kRoleIsDir).toBool() && it->isExpanded()) {
                     expandedDirs.insert(it->data(0, kRoleRelPath).toString());
                     collectExpanded(it);
                 }
@@ -868,117 +951,20 @@ void ScriptRepoSidebar::rebuildTree(bool preserveExpanded) {
 
     const QString query = searchInput_->text().trimmed();
     const QString mode = filterMode_->currentData().toString();
-    if (quesail::desktop::isQueryLibraryRepoPath(dataDirectory_, summary_.repoRoot) && queryLibraryResolver_) {
-        quesail::desktop::buildQueryLibraryRepoTree(tree_, summary_.repoRoot, entries_, queryLibraryResolver_(), query, mode, preserveExpanded, expandedDirs);
-        return;
-    }
-    const auto &c = quesail::activeThemeSpec().colors;
-    const QIcon folderIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false);
-    const QIcon queryIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Query, false);
-    const QIcon docIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Document, false);
-
-    // Build all items detached from QTreeWidget to avoid per-item model/a11y notifications on the GUI thread.
-    QList<QTreeWidgetItem *> topLevelItems;
-    QHash<QString, QTreeWidgetItem *> dirItems;
-    QHash<QString, bool> dirtyDirMap;
-    int visibleItemCount = 0;
-    for (const auto &e : entries_) {
-        if (e.isDir && e.hasDirtyChild)
-            dirtyDirMap.insert(e.relativePath, true);
-    }
-    const QColor warningColor(c.warning);
-    const QColor dangerColor(c.danger);
-    const QColor successColor(c.success);
-    std::function<QTreeWidgetItem *(const QString &)> ensureDir = [&](const QString &relDir) -> QTreeWidgetItem * {
-        if (relDir.isEmpty())
-            return nullptr;
-        if (auto *existing = dirItems.value(relDir))
-            return existing;
-        const int slash = relDir.lastIndexOf(QLatin1Char('/'));
-        const QString parentRel = slash > 0 ? relDir.left(slash) : QString();
-        const QString name = slash > 0 ? relDir.mid(slash + 1) : relDir;
-        QTreeWidgetItem *parentItem = ensureDir(parentRel);
-        auto *item = new QTreeWidgetItem();
-        item->setText(0, name);
-        item->setData(0, kRoleAbsPath, summary_.repoRoot + QLatin1Char('/') + relDir);
-        item->setData(0, kRoleRelPath, relDir);
-        item->setData(0, kRoleIsDir, true);
-        item->setData(0, kRoleLineCount, -1);
-        item->setIcon(0, folderIcon);
-        if (dirtyDirMap.contains(relDir))
-            item->setForeground(0, warningColor);
-        if (parentItem)
-            parentItem->addChild(item);
-        else
-            topLevelItems.append(item);
-        dirItems.insert(relDir, item);
-        ++visibleItemCount;
-        return item;
-    };
-
-    for (const auto &e : entries_) {
-        if (e.isDir) {
-            if (query.isEmpty() && mode == QLatin1String("all"))
-                ensureDir(e.relativePath);
-            continue;
+    if (isCanonicalQueryLibPath(summary_.repoRoot)) {
+        if (hasQueryLibraryMeta_) {
+            quesail::desktop::buildQueryLibraryRepoTree(
+                tree_, summary_.repoRoot, entries_, queryLibraryMeta_, query, mode, preserveExpanded, expandedDirs);
+            return;
         }
-        if (mode == QLatin1String("sql") && !e.isSql)
-            continue;
-        if (mode == QLatin1String("dirty") && e.statusCode.isEmpty())
-            continue;
-        if (!query.isEmpty() && !e.relativePath.contains(query, Qt::CaseInsensitive))
-            continue;
-
-        const int slash = e.relativePath.lastIndexOf(QLatin1Char('/'));
-        const QString parentRel = slash > 0 ? e.relativePath.left(slash) : QString();
-        const QString fileName = slash > 0 ? e.relativePath.mid(slash + 1) : e.relativePath;
-        QTreeWidgetItem *parentItem = ensureDir(parentRel);
-        auto *item = new QTreeWidgetItem();
-
-        QString label = fileName;
-        if (!e.statusCode.isEmpty())
-            label += QStringLiteral("  [%1]").arg(e.statusCode);
-        item->setText(0, label);
-        item->setToolTip(0, e.relativePath);
-        item->setData(0, kRoleAbsPath, e.absolutePath);
-        item->setData(0, kRoleRelPath, e.relativePath);
-        item->setData(0, kRoleIsDir, false);
-        item->setData(0, kRoleStatus, e.statusCode);
-        item->setData(0, kRoleStaged, e.staged);
-        item->setData(0, kRoleUnstaged, e.unstaged);
-        item->setData(0, kRoleLineCount, e.lineCount);
-        item->setIcon(0, e.isSql ? queryIcon : docIcon);
-        if (!e.statusCode.isEmpty()) {
-            const QColor tint = e.statusCode.contains(QLatin1Char('D'))
-                                    ? dangerColor
-                                    : (e.statusCode == QLatin1String("??") || e.statusCode.contains(QLatin1Char('A')))
-                                          ? successColor
-                                          : warningColor;
-            item->setForeground(0, tint);
-        }
-        if (parentItem)
-            parentItem->addChild(item);
-        else
-            topLevelItems.append(item);
-        ++visibleItemCount;
-    }
-
-    if (!topLevelItems.isEmpty())
-        tree_->addTopLevelItems(topLevelItems);
-
-    if (!query.isEmpty() || mode == QLatin1String("dirty")) {
-        if (visibleItemCount <= 500) {
-            tree_->expandAll();
-        } else {
-            for (int i = 0; i < tree_->topLevelItemCount(); ++i)
-                tree_->topLevelItem(i)->setExpanded(true);
-        }
-    } else if (preserveExpanded && !expandedDirs.isEmpty()) {
-        for (const QString &rel : std::as_const(expandedDirs)) {
-            if (QTreeWidgetItem *it = dirItems.value(rel))
-                it->setExpanded(true);
+        if (queryLibraryResolver_) {
+            quesail::desktop::buildQueryLibraryRepoTree(
+                tree_, summary_.repoRoot, entries_, queryLibraryResolver_(), query, mode, preserveExpanded, expandedDirs);
+            return;
         }
     }
+    quesail::desktop::buildFilesystemRepoTree(
+        tree_, summary_.repoRoot, entries_, childrenByDir_, query, mode, preserveExpanded, expandedDirs);
 }
 
 void ScriptRepoSidebar::scheduleLazyLineCounts(QTreeWidgetItem *parentItem) {
@@ -995,7 +981,7 @@ void ScriptRepoSidebar::scheduleLazyLineCounts(QTreeWidgetItem *parentItem) {
         const int n = p ? p->childCount() : tree_->topLevelItemCount();
         for (int i = 0; i < n && int(targets.size()) < maxBatch; ++i) {
             QTreeWidgetItem *it = p ? p->child(i) : tree_->topLevelItem(i);
-            if (!it)
+            if (!it || it->data(0, kRoleLazyPlaceholder).toBool())
                 continue;
             if (it->data(0, kRoleIsDir).toBool()) {
                 if (depth < maxDepth)
@@ -1020,7 +1006,7 @@ void ScriptRepoSidebar::scheduleLazyLineCounts(QTreeWidgetItem *parentItem) {
     const QString repo = activeRepoRoot_;
     const bool sqlOnly = lastScanSqlOnly_;
     QPointer<ScriptRepoSidebar> self(this);
-    scanPool_.start(QRunnable::create([self, gen, repo, sqlOnly, parentRel, maxDepth, budgetMs, targets, cancel] {
+    bgPool_.start(QRunnable::create([self, gen, repo, sqlOnly, parentRel, maxDepth, budgetMs, targets, cancel] {
         QHash<QString, int> counts;
         QElapsedTimer budget;
         budget.start();
@@ -1156,13 +1142,26 @@ void ScriptRepoSidebar::prewarmNextRepo(QStringList remainingPaths, bool sqlOnly
     prewarming_ = true;
     const auto cancel = quesail::cancellation();
     prewarmCancel_ = cancel;
+    const bool isQueryLib = isCanonicalQueryLibPath(repo);
+    const QString dataDir = dataDirectory_;
+    const bool hasInputProvider = isQueryLib && bool(queryLibraryInputProvider_);
+    const quesail::desktop::QueryLibraryMetadataInput qlInput =
+        hasInputProvider ? queryLibraryInputProvider_() : quesail::desktop::QueryLibraryMetadataInput{};
     QPointer<ScriptRepoSidebar> self(this);
-    scanPool_.start(QRunnable::create([self, repo, sqlOnly, remainingPaths, cancel] {
+    bgPool_.start(QRunnable::create([self, repo, dataDir, sqlOnly, remainingPaths, hasInputProvider, qlInput, cancel] {
         CachedRepoSnapshot snap;
         snap.sqlOnly = sqlOnly;
         if (!(cancel && cancel->load()))
             buildTreeOnlySnapshot(repo, sqlOnly, cancel, &snap.summary.error, &snap.dirExists,
                                   &snap.hasDotGit, &snap.summary, &snap.entries, &snap.gitEnriched);
+        if (hasInputProvider && snap.dirExists && !(cancel && cancel->load())) {
+            snap.queryLibraryMeta = quesail::desktop::resolveQueryLibraryRepoMetadataFromInput(dataDir, qlInput);
+            snap.hasQueryLibraryMeta = true;
+        }
+        if (snap.dirExists && !(cancel && cancel->load())) {
+            snap.childrenByDir = quesail::desktop::indexRepoEntriesByParentDir(
+                snap.entries, sqlOnly ? QStringLiteral("sql") : QStringLiteral("all"));
+        }
         snap.fetchedAtMs = QDateTime::currentMSecsSinceEpoch();
         snap.dirty = false;
         if (auto *app = QCoreApplication::instance()) {

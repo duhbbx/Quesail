@@ -55,17 +55,15 @@ QString sanitizeKeySegment(const QString &raw) {
 
 QVector<quesail::QueryLibraryScope> collectKnownScopes(
     const QString &storePath,
-    const QVector<quesail::ConnectionProfile> &profiles,
-    const quesail::QuerySnippetLibrary &library,
-    const MetadataController *metadata) {
+    const QueryLibraryMetadataInput &input) {
     QVector<quesail::QueryLibraryScope> result;
     QSet<QString> seen;
     auto addScope = [&](const QString &pid, const QString &db, const QString &sc) {
         if (pid.isEmpty())
             return;
-        const auto it = std::find_if(profiles.cbegin(), profiles.cend(),
+        const auto it = std::find_if(input.profiles.cbegin(), input.profiles.cend(),
                                      [&](const auto &p) { return p.id == pid; });
-        const bool isSqlite = (it != profiles.cend() && it->driver == quesail::DatabaseKind::SQLite);
+        const bool isSqlite = (it != input.profiles.cend() && it->driver == quesail::DatabaseKind::SQLite);
         const QString effDb = isSqlite ? QString() : db;
         const QString effSc = isSqlite ? QString() : sc;
         const QString key = scopeKey(pid, effDb, effSc);
@@ -75,25 +73,21 @@ QVector<quesail::QueryLibraryScope> collectKnownScopes(
         result.append(quesail::QueryLibraryScope{pid, effDb, effSc});
     };
 
-    for (const auto &p : profiles) {
+    for (const auto &p : input.profiles) {
         if (quesail::isNonDatabaseConnection(p.driver))
             continue;
         addScope(p.id, QString(), QString());
         if (!p.database.isEmpty())
             addScope(p.id, p.database, QString());
     }
-    for (const auto &f : library.files)
+    for (const auto &f : input.snippetLibrary.files)
         addScope(f.profileId, f.database, f.schema);
-    for (const auto &s : library.snippets)
+    for (const auto &s : input.snippetLibrary.snippets)
         addScope(s.profileId, s.database, QString());
-    for (const auto &g : library.groups)
+    for (const auto &g : input.snippetLibrary.groups)
         addScope(g.profileId, g.database, QString());
-    if (metadata) {
-        for (const auto &snap : metadata->cachedSnapshots()) {
-            if (snap)
-                addScope(snap->profileId, snap->database, snap->schema);
-        }
-    }
+    for (const auto &ms : input.cachedMetadataScopes)
+        addScope(ms.profileId, ms.database, ms.schema);
     if (!storePath.trimmed().isEmpty() && QFileInfo::exists(storePath)) {
         sqlite3 *db = nullptr;
         if (sqlite3_open_v2(storePath.toUtf8().constData(), &db, SQLITE_OPEN_READONLY, nullptr) == SQLITE_OK && db) {
@@ -141,29 +135,43 @@ bool isQueryLibraryRepoPath(const QString &dataDirectory, const QString &repoRoo
     return canonicalOrCleanPath(repoRoot) == queryRoot;
 }
 
-QHash<QString, QueryLibraryRepoEntryMeta> resolveQueryLibraryRepoMetadata(
-    const QString &dataDirectory,
+QueryLibraryMetadataInput captureQueryLibraryMetadataInput(
     const QVector<quesail::ConnectionProfile> &profiles,
     const quesail::QuerySnippetLibrary &snippetLibrary,
     const MetadataController *metadata) {
+    QueryLibraryMetadataInput input;
+    input.profiles = profiles;
+    input.snippetLibrary = snippetLibrary;
+    if (metadata) {
+        for (const auto &snap : metadata->cachedSnapshots()) {
+            if (snap && !snap->profileId.isEmpty())
+                input.cachedMetadataScopes.append(quesail::QueryLibraryScope{snap->profileId, snap->database, snap->schema});
+        }
+    }
+    return input;
+}
+
+QHash<QString, QueryLibraryRepoEntryMeta> resolveQueryLibraryRepoMetadataFromInput(
+    const QString &dataDirectory,
+    const QueryLibraryMetadataInput &input) {
     QHash<QString, QueryLibraryRepoEntryMeta> out;
     if (dataDirectory.trimmed().isEmpty())
         return out;
 
     const QString storePath = quesail::localStorePath(dataDirectory);
-    const auto knownScopes = collectKnownScopes(storePath, profiles, snippetLibrary, metadata);
-    const auto index = quesail::syncQueryLibraryIndex(dataDirectory, storePath, knownScopes, snippetLibrary.files);
+    const auto knownScopes = collectKnownScopes(storePath, input);
+    const auto index = quesail::syncQueryLibraryIndex(dataDirectory, storePath, knownScopes, input.snippetLibrary.files);
 
     QHash<QString, const quesail::ConnectionProfile *> profileById;
-    for (const auto &p : profiles)
+    for (const auto &p : input.profiles)
         profileById.insert(p.id, &p);
 
     QHash<QString, const quesail::QuerySnippetGroup *> groupById;
-    for (const auto &g : snippetLibrary.groups)
+    for (const auto &g : input.snippetLibrary.groups)
         groupById.insert(g.id, &g);
 
     QHash<QString, QString> legacyGroups;
-    for (const auto &fg : snippetLibrary.files) {
+    for (const auto &fg : input.snippetLibrary.files) {
         const QString k = scopeKey(fg.profileId, fg.database, fg.schema) + QChar(0x1f) + fg.fileName.toLower();
         legacyGroups.insert(k, fg.groupId);
     }
@@ -208,6 +216,15 @@ QHash<QString, QueryLibraryRepoEntryMeta> resolveQueryLibraryRepoMetadata(
         out.insert(rel, std::move(meta));
     }
     return out;
+}
+
+QHash<QString, QueryLibraryRepoEntryMeta> resolveQueryLibraryRepoMetadata(
+    const QString &dataDirectory,
+    const QVector<quesail::ConnectionProfile> &profiles,
+    const quesail::QuerySnippetLibrary &snippetLibrary,
+    const MetadataController *metadata) {
+    return resolveQueryLibraryRepoMetadataFromInput(
+        dataDirectory, captureQueryLibraryMetadataInput(profiles, snippetLibrary, metadata));
 }
 
 int buildQueryLibraryRepoTree(QTreeWidget *tree,
@@ -561,7 +578,7 @@ void patchScriptRepoTreeGitStatus(QTreeWidget *tree,
         const int n = p ? p->childCount() : tree->topLevelItemCount();
         for (int i = 0; i < n; ++i) {
             QTreeWidgetItem *it = p ? p->child(i) : tree->topLevelItem(i);
-            if (!it)
+            if (!it || it->data(0, kRoleLazyPlaceholder).toBool())
                 continue;
             const QString rel = it->data(0, kRoleRelPath).toString();
             if (it->data(0, kRoleIsDir).toBool()) {
@@ -595,6 +612,251 @@ void patchScriptRepoTreeGitStatus(QTreeWidget *tree,
     patchItem(nullptr);
     if (tree->viewport())
         tree->viewport()->update();
+}
+
+namespace {
+
+QTreeWidgetItem *makeLazyPlaceholderItem() {
+    auto *dummy = new QTreeWidgetItem();
+    dummy->setData(0, kRoleLazyPlaceholder, true);
+    dummy->setData(0, kRoleLineCount, -1);
+    return dummy;
+}
+
+QTreeWidgetItem *makeFsTreeItem(const quesail::GitRepoTreeEntry &e,
+                                const QString &repoRoot,
+                                const QIcon &folderIcon,
+                                const QIcon &queryIcon,
+                                const QIcon &docIcon,
+                                const QColor &warningColor,
+                                const QColor &dangerColor,
+                                const QColor &successColor) {
+    const int slash = e.relativePath.lastIndexOf(QLatin1Char('/'));
+    const QString name = slash > 0 ? e.relativePath.mid(slash + 1) : e.relativePath;
+    auto *item = new QTreeWidgetItem();
+    if (e.isDir) {
+        item->setText(0, name);
+        item->setData(0, kRoleAbsPath, e.absolutePath.isEmpty() ? (repoRoot + QLatin1Char('/') + e.relativePath) : e.absolutePath);
+        item->setData(0, kRoleRelPath, e.relativePath);
+        item->setData(0, kRoleIsDir, true);
+        item->setData(0, kRoleLineCount, -1);
+        item->setIcon(0, folderIcon);
+        if (e.hasDirtyChild)
+            item->setForeground(0, warningColor);
+    } else {
+        QString label = name;
+        if (!e.statusCode.isEmpty())
+            label += QStringLiteral("  [%1]").arg(e.statusCode);
+        item->setText(0, label);
+        item->setToolTip(0, e.relativePath);
+        item->setData(0, kRoleAbsPath, e.absolutePath.isEmpty() ? (repoRoot + QLatin1Char('/') + e.relativePath) : e.absolutePath);
+        item->setData(0, kRoleRelPath, e.relativePath);
+        item->setData(0, kRoleIsDir, false);
+        item->setData(0, kRoleStatus, e.statusCode);
+        item->setData(0, kRoleStaged, e.staged);
+        item->setData(0, kRoleUnstaged, e.unstaged);
+        item->setData(0, kRoleLineCount, e.lineCount);
+        item->setIcon(0, e.isSql ? queryIcon : docIcon);
+        if (!e.statusCode.isEmpty())
+            item->setForeground(0, tintForStatus(e.statusCode, warningColor, dangerColor, successColor));
+    }
+    return item;
+}
+
+} // namespace
+
+QHash<QString, QVector<int>> indexRepoEntriesByParentDir(
+    const QVector<quesail::GitRepoTreeEntry> &entries,
+    const QString &filterMode) {
+    QHash<QString, QVector<int>> map;
+    for (int i = 0; i < int(entries.size()); ++i) {
+        const auto &e = entries.at(i);
+        if (!e.isDir && filterMode == QLatin1String("sql") && !e.isSql)
+            continue;
+        if (!e.isDir && filterMode == QLatin1String("dirty") && e.statusCode.isEmpty())
+            continue;
+        const int slash = e.relativePath.lastIndexOf(QLatin1Char('/'));
+        const QString parentRel = slash > 0 ? e.relativePath.left(slash) : QString();
+        map[parentRel].append(i);
+    }
+    for (auto it = map.begin(); it != map.end(); ++it) {
+        auto &indices = it.value();
+        std::sort(indices.begin(), indices.end(), [&](int a, int b) {
+            const auto &ea = entries.at(a);
+            const auto &eb = entries.at(b);
+            if (ea.isDir != eb.isDir)
+                return ea.isDir;
+            return QString::compare(ea.relativePath, eb.relativePath, Qt::CaseInsensitive) < 0;
+        });
+    }
+    return map;
+}
+
+bool populateLazyRepoDirChildren(QTreeWidgetItem *dirItem,
+                                 const QString &repoRoot,
+                                 const QVector<quesail::GitRepoTreeEntry> &entries,
+                                 const QHash<QString, QVector<int>> &childrenByDir,
+                                 const QString &) {
+    if (!dirItem || dirItem->childCount() != 1 ||
+        !dirItem->child(0)->data(0, kRoleLazyPlaceholder).toBool()) {
+        return false;
+    }
+    delete dirItem->takeChild(0);
+
+    const QString relDir = dirItem->data(0, kRoleRelPath).toString();
+    const auto &c = quesail::activeThemeSpec().colors;
+    const QColor warningColor(c.warning), dangerColor(c.danger), successColor(c.success);
+    const QIcon folderIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false);
+    const QIcon queryIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Query, false);
+    const QIcon docIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Document, false);
+
+    QList<QTreeWidgetItem *> kids;
+    const QVector<int> childIndices = childrenByDir.value(relDir);
+    kids.reserve(int(childIndices.size()));
+    for (int idx : childIndices) {
+        if (idx < 0 || idx >= int(entries.size()))
+            continue;
+        const auto &e = entries.at(idx);
+        QTreeWidgetItem *child = makeFsTreeItem(
+            e, repoRoot, folderIcon, queryIcon, docIcon, warningColor, dangerColor, successColor);
+        if (e.isDir && !childrenByDir.value(e.relativePath).isEmpty())
+            child->addChild(makeLazyPlaceholderItem());
+        kids.append(child);
+    }
+    if (!kids.isEmpty())
+        dirItem->addChildren(kids);
+    return true;
+}
+
+int buildFilesystemRepoTree(QTreeWidget *tree,
+                            const QString &repoRoot,
+                            const QVector<quesail::GitRepoTreeEntry> &entries,
+                            const QHash<QString, QVector<int>> &childrenByDir,
+                            const QString &searchQuery,
+                            const QString &filterMode,
+                            bool preserveExpanded,
+                            const QSet<QString> &expandedDirs) {
+    if (!tree)
+        return 0;
+
+    const auto &c = quesail::activeThemeSpec().colors;
+    const QColor warningColor(c.warning), dangerColor(c.danger), successColor(c.success);
+    const QIcon folderIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false);
+    const QIcon queryIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Query, false);
+    const QIcon docIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Document, false);
+
+    const bool useLazy = searchQuery.isEmpty() &&
+                         filterMode != QLatin1String("dirty") &&
+                         int(entries.size()) > 120 &&
+                         !childrenByDir.isEmpty();
+    if (useLazy) {
+        int visibleCount = 0;
+        std::function<QList<QTreeWidgetItem *>(const QString &)> buildLevel = [&](const QString &parentRel) {
+            QList<QTreeWidgetItem *> list;
+            const QVector<int> indices = childrenByDir.value(parentRel);
+            list.reserve(int(indices.size()));
+            for (int idx : indices) {
+                if (idx < 0 || idx >= int(entries.size()))
+                    continue;
+                const auto &e = entries.at(idx);
+                QTreeWidgetItem *item = makeFsTreeItem(
+                    e, repoRoot, folderIcon, queryIcon, docIcon, warningColor, dangerColor, successColor);
+                ++visibleCount;
+                if (e.isDir && !childrenByDir.value(e.relativePath).isEmpty()) {
+                    if (preserveExpanded && expandedDirs.contains(e.relativePath)) {
+                        item->addChildren(buildLevel(e.relativePath));
+                        item->setExpanded(true);
+                    } else {
+                        item->addChild(makeLazyPlaceholderItem());
+                    }
+                }
+                list.append(item);
+            }
+            return list;
+        };
+        const QList<QTreeWidgetItem *> topLevel = buildLevel(QString());
+        if (!topLevel.isEmpty())
+            tree->addTopLevelItems(topLevel);
+        return visibleCount;
+    }
+
+    QList<QTreeWidgetItem *> topLevelItems;
+    QHash<QString, QTreeWidgetItem *> dirItems;
+    QHash<QString, bool> dirtyDirMap;
+    int visibleItemCount = 0;
+    for (const auto &e : entries) {
+        if (e.isDir && e.hasDirtyChild)
+            dirtyDirMap.insert(e.relativePath, true);
+    }
+    std::function<QTreeWidgetItem *(const QString &)> ensureDir = [&](const QString &relDir) -> QTreeWidgetItem * {
+        if (relDir.isEmpty())
+            return nullptr;
+        if (auto *existing = dirItems.value(relDir))
+            return existing;
+        const int slash = relDir.lastIndexOf(QLatin1Char('/'));
+        const QString parentRel = slash > 0 ? relDir.left(slash) : QString();
+        const QString name = slash > 0 ? relDir.mid(slash + 1) : relDir;
+        QTreeWidgetItem *parentItem = ensureDir(parentRel);
+        auto *item = new QTreeWidgetItem();
+        item->setText(0, name);
+        item->setData(0, kRoleAbsPath, repoRoot + QLatin1Char('/') + relDir);
+        item->setData(0, kRoleRelPath, relDir);
+        item->setData(0, kRoleIsDir, true);
+        item->setData(0, kRoleLineCount, -1);
+        item->setIcon(0, folderIcon);
+        if (dirtyDirMap.contains(relDir))
+            item->setForeground(0, warningColor);
+        if (parentItem)
+            parentItem->addChild(item);
+        else
+            topLevelItems.append(item);
+        dirItems.insert(relDir, item);
+        ++visibleItemCount;
+        return item;
+    };
+
+    for (const auto &e : entries) {
+        if (e.isDir) {
+            if (searchQuery.isEmpty() && filterMode == QLatin1String("all"))
+                ensureDir(e.relativePath);
+            continue;
+        }
+        if (filterMode == QLatin1String("sql") && !e.isSql)
+            continue;
+        if (filterMode == QLatin1String("dirty") && e.statusCode.isEmpty())
+            continue;
+        if (!searchQuery.isEmpty() && !e.relativePath.contains(searchQuery, Qt::CaseInsensitive))
+            continue;
+
+        const int slash = e.relativePath.lastIndexOf(QLatin1Char('/'));
+        const QString parentRel = slash > 0 ? e.relativePath.left(slash) : QString();
+        QTreeWidgetItem *parentItem = ensureDir(parentRel);
+        QTreeWidgetItem *item = makeFsTreeItem(
+            e, repoRoot, folderIcon, queryIcon, docIcon, warningColor, dangerColor, successColor);
+        if (parentItem)
+            parentItem->addChild(item);
+        else
+            topLevelItems.append(item);
+        ++visibleItemCount;
+    }
+
+    if (!topLevelItems.isEmpty())
+        tree->addTopLevelItems(topLevelItems);
+
+    if (!searchQuery.isEmpty() || filterMode == QLatin1String("dirty")) {
+        if (visibleItemCount <= 500) {
+            tree->expandAll();
+        } else {
+            for (int i = 0; i < tree->topLevelItemCount(); ++i)
+                tree->topLevelItem(i)->setExpanded(true);
+        }
+    } else if (preserveExpanded && !expandedDirs.isEmpty()) {
+        for (const QString &rel : std::as_const(expandedDirs)) {
+            if (QTreeWidgetItem *it = dirItems.value(rel))
+                it->setExpanded(true);
+        }
+    }
+    return visibleItemCount;
 }
 
 } // namespace quesail::desktop

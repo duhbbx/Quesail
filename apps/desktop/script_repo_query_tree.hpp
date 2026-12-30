@@ -4,6 +4,7 @@
 
 #include "quesail/database_types.hpp"
 #include "quesail/git_workspace.hpp"
+#include "quesail/query_library_index.hpp"
 #include "quesail/query_snippets.hpp"
 #include "quesail/types.hpp"
 
@@ -16,6 +17,7 @@
 
 class MetadataController;
 class QTreeWidget;
+class QTreeWidgetItem;
 class QWidget;
 
 namespace quesail::desktop {
@@ -33,6 +35,7 @@ constexpr int kRoleVirtualProfileId = Qt::UserRole + 8;
 constexpr int kRoleVirtualDatabase = Qt::UserRole + 9;
 constexpr int kRoleVirtualSchema = Qt::UserRole + 10;
 constexpr int kRoleVirtualGroupId = Qt::UserRole + 11;
+constexpr int kRoleLazyPlaceholder = Qt::UserRole + 12;
 } // namespace script_repo_roles
 
 struct QueryLibraryRepoEntryMeta {
@@ -47,15 +50,50 @@ struct QueryLibraryRepoEntryMeta {
     QVector<QPair<QString, QString>> groupChain; // root->leaf {groupId, groupName}
 };
 
+struct QueryLibraryMetadataInput {
+    QVector<quesail::ConnectionProfile> profiles;
+    quesail::QuerySnippetLibrary snippetLibrary;
+    QVector<quesail::QueryLibraryScope> cachedMetadataScopes;
+};
+
 using QueryLibraryTreeResolver = std::function<QHash<QString, QueryLibraryRepoEntryMeta>()>;
+using QueryLibraryInputProvider = std::function<QueryLibraryMetadataInput()>;
 
 bool isQueryLibraryRepoPath(const QString &dataDirectory, const QString &repoRoot);
+
+QueryLibraryMetadataInput captureQueryLibraryMetadataInput(
+    const QVector<quesail::ConnectionProfile> &profiles,
+    const quesail::QuerySnippetLibrary &snippetLibrary,
+    const MetadataController *metadata);
+
+QHash<QString, QueryLibraryRepoEntryMeta> resolveQueryLibraryRepoMetadataFromInput(
+    const QString &dataDirectory,
+    const QueryLibraryMetadataInput &input);
 
 QHash<QString, QueryLibraryRepoEntryMeta> resolveQueryLibraryRepoMetadata(
     const QString &dataDirectory,
     const QVector<quesail::ConnectionProfile> &profiles,
     const quesail::QuerySnippetLibrary &snippetLibrary,
     const MetadataController *metadata);
+
+QHash<QString, QVector<int>> indexRepoEntriesByParentDir(
+    const QVector<quesail::GitRepoTreeEntry> &entries,
+    const QString &filterMode);
+
+int buildFilesystemRepoTree(QTreeWidget *tree,
+                            const QString &repoRoot,
+                            const QVector<quesail::GitRepoTreeEntry> &entries,
+                            const QHash<QString, QVector<int>> &childrenByDir,
+                            const QString &searchQuery,
+                            const QString &filterMode,
+                            bool preserveExpanded,
+                            const QSet<QString> &expandedDirs);
+
+bool populateLazyRepoDirChildren(QTreeWidgetItem *dirItem,
+                                 const QString &repoRoot,
+                                 const QVector<quesail::GitRepoTreeEntry> &entries,
+                                 const QHash<QString, QVector<int>> &childrenByDir,
+                                 const QString &filterMode);
 
 int buildQueryLibraryRepoTree(QTreeWidget *tree,
                               const QString &repoRoot,

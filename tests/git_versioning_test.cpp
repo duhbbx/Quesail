@@ -512,6 +512,61 @@ private slots:
 
         QCOMPARE(quesail::countScriptFileLinesBounded(repo + QStringLiteral("/sql/tracked.sql")), 1);
     }
+
+    void scriptRepoSidebarLazyPopulatesLargeRepoAndSwitchesInstantly() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dataDir = tmp.filePath(QStringLiteral("appdata"));
+        const QString largeRepo = tmp.filePath(QStringLiteral("large-sql"));
+        const QString smallRepo = tmp.filePath(QStringLiteral("small-sql"));
+        for (int d = 0; d < 10; ++d) {
+            const QString dirName = QStringLiteral("dir%1").arg(d, 2, 10, QLatin1Char('0'));
+            for (int f = 0; f < 20; ++f) {
+                QVERIFY(writeUtf8File(
+                    QStringLiteral("%1/%2/q%3.sql").arg(largeRepo, dirName).arg(f, 2, 10, QLatin1Char('0')),
+                    QStringLiteral("SELECT %1;\n").arg(f)));
+            }
+        }
+        QVERIFY(writeUtf8File(smallRepo + QStringLiteral("/tiny.sql"), QStringLiteral("SELECT 1;\n")));
+
+        ScriptRepoSidebar sidebar(dataDir);
+        sidebar.resize(300, 480);
+        sidebar.mountAndActivateRepo(largeRepo, QStringLiteral("large"));
+        sidebar.mountAndActivateRepo(smallRepo, QStringLiteral("small"));
+        sidebar.show();
+
+        auto *tree = sidebar.findChild<QTreeWidget *>(QStringLiteral("scriptRepoTree"));
+        auto *combo = sidebar.findChild<QComboBox *>(QStringLiteral("scriptRepoSelect"));
+        QVERIFY(tree && combo);
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItemCount() == 1, 5000);
+
+        const int idxLarge = combo->findData(QFileInfo(largeRepo).canonicalFilePath());
+        const int idxSmall = combo->findData(QFileInfo(smallRepo).canonicalFilePath());
+        QVERIFY(idxLarge >= 0 && idxSmall >= 0);
+
+        // Switch to 200-file repo: only 10 top-level dirs + 1 placeholder child each (lazy).
+        combo->setCurrentIndex(idxLarge);
+        QTRY_COMPARE_WITH_TIMEOUT(tree->topLevelItemCount(), 10, 5000);
+        QTreeWidgetItem *dir00 = tree->topLevelItem(0);
+        QVERIFY(dir00 != nullptr);
+        QCOMPARE(dir00->childCount(), 1);
+        QVERIFY(dir00->child(0)->data(0, Qt::UserRole + 12).toBool()); // kRoleLazyPlaceholder
+
+        // Expanding dir00 materializes its 20 SQL files immediately.
+        dir00->setExpanded(true);
+        QCOMPARE(dir00->childCount(), 20);
+        QVERIFY(!dir00->child(0)->data(0, Qt::UserRole + 12).toBool());
+
+        // Switching away and back hits cache cleanly and stays lazy.
+        combo->setCurrentIndex(idxSmall);
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItemCount() == 1 && tree->topLevelItem(0)->text(0).contains(QStringLiteral("tiny.sql")), 500);
+        combo->setCurrentIndex(idxLarge);
+        QTRY_COMPARE_WITH_TIMEOUT(tree->topLevelItemCount(), 10, 500);
+        QTreeWidgetItem *dir00Again = tree->topLevelItem(0);
+        QVERIFY(dir00Again != nullptr);
+        QCOMPARE(dir00Again->childCount(), 1);
+        QVERIFY(dir00Again->child(0)->data(0, Qt::UserRole + 12).toBool());
+    }
 };
 
 QTEST_MAIN(GitVersioningTest)

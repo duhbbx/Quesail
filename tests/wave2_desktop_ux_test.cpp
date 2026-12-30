@@ -877,8 +877,8 @@ private slots:
             snippetLib.files);
 
         ScriptRepoSidebar sidebar(dataDir);
-        sidebar.setQueryLibraryTreeResolver([&] {
-            return quesail::desktop::resolveQueryLibraryRepoMetadata(dataDir, profiles, snippetLib, nullptr);
+        sidebar.setQueryLibraryInputProvider([&] {
+            return quesail::desktop::captureQueryLibraryMetadataInput(profiles, snippetLib, nullptr);
         });
         sidebar.mountAndActivateRepo(queriesRoot, QStringLiteral("查询库"));
         sidebar.show();

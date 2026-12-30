@@ -95,14 +95,14 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
     while (process.state() != QProcess::NotRunning) {
         if (isCancelled(cancel)) {
             process.kill();
-            process.waitForFinished(300);
+            process.waitForFinished(150);
             result.cancelled = true;
             result.error = QStringLiteral("操作已取消");
             return result;
         }
         if (timer.elapsed() > timeoutMs) {
             process.kill();
-            process.waitForFinished(300);
+            process.waitForFinished(150);
             result.error = QStringLiteral("Git 命令执行超时");
             return result;
         }
