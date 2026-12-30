@@ -167,7 +167,7 @@ QueryResult parseTabularResult(const QJsonObject &obj) {
     qr.rows.reserve(std::min<int>(int(rows.size()), 10000));
     for (int i = 0; i < int(rows.size()) && i < 10000; ++i) {
         const QJsonArray rowArr = rows.at(i).toArray();
-        QVariantList row;
+        QVector<QVariant> row;
         row.reserve(int(rowArr.size()));
         for (int c = 0; c < int(rowArr.size()); ++c)
             row.append(rowArr.at(c).toVariant());

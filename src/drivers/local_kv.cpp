@@ -116,12 +116,12 @@ private:
         if (op == QLatin1String("STATS")) {
             const auto info = inspectLocalKvStore(path_);
             r.columns = QStringList{QStringLiteral("property"), QStringLiteral("value")};
-            r.rows.append(QVariantList{QStringLiteral("format"), localKvFormatName(info.format)});
-            r.rows.append(QVariantList{QStringLiteral("size_bytes"), info.sizeBytes});
-            r.rows.append(QVariantList{QStringLiteral("page_size"), info.pageSize});
-            r.rows.append(QVariantList{QStringLiteral("tx_id"), info.txId});
-            r.rows.append(QVariantList{QStringLiteral("table_files"), info.tableFileCount});
-            r.rows.append(QVariantList{QStringLiteral("wal_files"), info.walFileCount});
+            r.rows.append(QVector<QVariant>{QStringLiteral("format"), localKvFormatName(info.format)});
+            r.rows.append(QVector<QVariant>{QStringLiteral("size_bytes"), info.sizeBytes});
+            r.rows.append(QVector<QVariant>{QStringLiteral("page_size"), info.pageSize});
+            r.rows.append(QVector<QVariant>{QStringLiteral("tx_id"), info.txId});
+            r.rows.append(QVector<QVariant>{QStringLiteral("table_files"), info.tableFileCount});
+            r.rows.append(QVector<QVariant>{QStringLiteral("wal_files"), info.walFileCount});
             return r;
         }
         if (op == QLatin1String("BUCKETS")) {
@@ -130,7 +130,7 @@ private:
             if (!err.isEmpty()) { r.error = err; return r; }
             r.columns = QStringList{QStringLiteral("bucket"), QStringLiteral("estimated_keys")};
             for (const auto &b : buckets)
-                r.rows.append(QVariantList{b.fullPath.isEmpty() ? b.name : b.fullPath, b.estimatedKeys});
+                r.rows.append(QVector<QVariant>{b.fullPath.isEmpty() ? b.name : b.fullPath, b.estimatedKeys});
             return r;
         }
 
@@ -143,7 +143,7 @@ private:
         if (!scan.ok) { r.error = scan.error; return r; }
         r.columns = QStringList{QStringLiteral("key"), QStringLiteral("value"), QStringLiteral("source"), QStringLiteral("sequence")};
         for (const auto &e : scan.entries) {
-            r.rows.append(QVariantList{e.keyText, e.valuePreview, e.source, e.sequence});
+            r.rows.append(QVector<QVariant>{e.keyText, e.valuePreview, e.source, e.sequence});
             if (e.truncated) r.cellTruncated = true;
         }
         r.truncated = scan.hasMore;
@@ -156,10 +156,10 @@ private:
         if (!meta.valid) { r.error = meta.error; return r; }
         if (cmd.compare(QStringLiteral("STATS"), Qt::CaseInsensitive) == 0 || cmd.isEmpty()) {
             r.columns = QStringList{QStringLiteral("property"), QStringLiteral("value")};
-            r.rows.append(QVariantList{QStringLiteral("version"), meta.version});
-            r.rows.append(QVariantList{QStringLiteral("map_size"), meta.mapSize});
-            r.rows.append(QVariantList{QStringLiteral("last_page_no"), meta.lastPageNo});
-            r.rows.append(QVariantList{QStringLiteral("tx_id"), meta.txId});
+            r.rows.append(QVector<QVariant>{QStringLiteral("version"), meta.version});
+            r.rows.append(QVector<QVariant>{QStringLiteral("map_size"), meta.mapSize});
+            r.rows.append(QVector<QVariant>{QStringLiteral("last_page_no"), meta.lastPageNo});
+            r.rows.append(QVector<QVariant>{QStringLiteral("tx_id"), meta.txId});
             return r;
         }
         const QString dumpBin = QStandardPaths::findExecutable(QStringLiteral("mdb_dump"));
@@ -183,7 +183,7 @@ private:
             const QString k = line.mid(1);
             const QString v = (i + 1 < int(lines.size()) && lines.at(i + 1).startsWith(QLatin1Char(' ')))
                 ? lines.at(++i).mid(1) : QString{};
-            if (int(r.rows.size()) < maxRows) r.rows.append(QVariantList{k, v});
+            if (int(r.rows.size()) < maxRows) r.rows.append(QVector<QVariant>{k, v});
             else { r.truncated = true; break; }
         }
         return r;
@@ -199,7 +199,7 @@ private:
         for (int i = 0; i < cap; ++i) {
             const auto &fi = files.at(i);
             const QString kind = fi.fileName() == QLatin1String("MANIFEST") ? QStringLiteral("manifest") : fi.suffix().toUpper();
-            r.rows.append(QVariantList{fi.fileName(), kind, fi.size()});
+            r.rows.append(QVector<QVariant>{fi.fileName(), kind, fi.size()});
         }
         r.truncated = int(files.size()) > cap;
         return r;

@@ -316,7 +316,7 @@ private:
             for (const auto &item : data) {
                 if (int(r.rows.size()) >= maxRows) { r.truncated = true; return r; }
                 const QJsonArray fields = item.toObject().value(QStringLiteral("fields")).toArray();
-                QVariantList row;
+                QVector<QVariant> row;
                 for (const auto &f : fields) row.append(f.toVariant());
                 r.rows.append(std::move(row));
             }
@@ -354,7 +354,7 @@ private:
             for (const auto &v : QJsonDocument::fromJson(resp.body).object().value(QStringLiteral("namespaces")).toArray()) {
                 QStringList parts;
                 for (const auto &p : v.toArray()) parts << p.toString();
-                r.rows.append(QVariantList{parts.join(QLatin1Char('.'))});
+                r.rows.append(QVector<QVariant>{parts.join(QLatin1Char('.'))});
             }
             return r;
         }
@@ -367,7 +367,7 @@ private:
             r.columns = QStringList{QStringLiteral("namespace"), QStringLiteral("table")};
             for (const auto &id : QJsonDocument::fromJson(resp.body).object().value(QStringLiteral("identifiers")).toArray()) {
                 const auto obj = id.toObject();
-                r.rows.append(QVariantList{parts.at(1), obj.value(QStringLiteral("name")).toString()});
+                r.rows.append(QVector<QVariant>{parts.at(1), obj.value(QStringLiteral("name")).toString()});
             }
             return r;
         }
@@ -438,7 +438,7 @@ QueryResult parsePrometheusQueryResponse(const QByteArray &json, const QueryLimi
             const QJsonArray val = obj.value(QStringLiteral("value")).toArray();
             const QString ts = val.size() >= 1 ? QDateTime::fromMSecsSinceEpoch(qint64(val.at(0).toDouble() * 1000.0), Qt::UTC).toString(Qt::ISODate) : QString{};
             const QString v = val.size() >= 2 ? val.at(1).toString() : QString{};
-            r.rows.append(QVariantList{ts, formatLabels(obj.value(QStringLiteral("metric")).toObject()), v});
+            r.rows.append(QVector<QVariant>{ts, formatLabels(obj.value(QStringLiteral("metric")).toObject()), v});
         }
     } else if (resultType == QLatin1String("matrix")) {
         for (const auto &item : data.value(QStringLiteral("result")).toArray()) {
@@ -449,14 +449,14 @@ QueryResult parsePrometheusQueryResponse(const QByteArray &json, const QueryLimi
                 const QJsonArray val = pt.toArray();
                 const QString ts = val.size() >= 1 ? QDateTime::fromMSecsSinceEpoch(qint64(val.at(0).toDouble() * 1000.0), Qt::UTC).toString(Qt::ISODate) : QString{};
                 const QString v = val.size() >= 2 ? val.at(1).toString() : QString{};
-                r.rows.append(QVariantList{ts, labels, v});
+                r.rows.append(QVector<QVariant>{ts, labels, v});
             }
         }
     } else if (resultType == QLatin1String("scalar")) {
         const QJsonArray val = data.value(QStringLiteral("result")).toArray();
         const QString ts = val.size() >= 1 ? QDateTime::fromMSecsSinceEpoch(qint64(val.at(0).toDouble() * 1000.0), Qt::UTC).toString(Qt::ISODate) : QString{};
         const QString v = val.size() >= 2 ? val.at(1).toString() : QString{};
-        r.rows.append(QVariantList{ts, QStringLiteral("{}"), v});
+        r.rows.append(QVector<QVariant>{ts, QStringLiteral("{}"), v});
     }
     return r;
 }
@@ -481,7 +481,7 @@ QueryResult parseLokiQueryResponse(const QByteArray &json, const QueryLimits &li
             bool trunc = false;
             const QString line = pair.size() >= 2 ? boundedCell(pair.at(1).toString(), limits, trunc) : QString{};
             if (trunc) r.cellTruncated = true;
-            r.rows.append(QVariantList{ts, labels, line});
+            r.rows.append(QVector<QVariant>{ts, labels, line});
         }
     }
     return r;
@@ -511,7 +511,7 @@ QueryResult parseVictoriaLogsNdjson(const QByteArray &ndjson, const QueryLimits 
     }
     r.columns = cols;
     for (const auto &obj : objs) {
-        QVariantList row;
+        QVector<QVariant> row;
         row.reserve(int(cols.size()));
         for (const QString &c : cols) {
             bool trunc = false;
@@ -537,7 +537,7 @@ QueryResult parseKsqlResponse(const QByteArray &json, const QueryLimits &limits)
         r.columns = QStringList{QStringLiteral("name"), QStringLiteral("topic"), QStringLiteral("keyFormat"), QStringLiteral("valueFormat")};
         for (const auto &v : first.value(QStringLiteral("streams")).toArray()) {
             const auto o = v.toObject();
-            r.rows.append(QVariantList{o.value(QStringLiteral("name")).toString(),
+            r.rows.append(QVector<QVariant>{o.value(QStringLiteral("name")).toString(),
                                        o.value(QStringLiteral("topic")).toString(),
                                        o.value(QStringLiteral("keyFormat")).toString(),
                                        o.value(QStringLiteral("valueFormat")).toString()});
@@ -548,7 +548,7 @@ QueryResult parseKsqlResponse(const QByteArray &json, const QueryLimits &limits)
         r.columns = QStringList{QStringLiteral("name"), QStringLiteral("topic"), QStringLiteral("keyFormat"), QStringLiteral("valueFormat")};
         for (const auto &v : first.value(QStringLiteral("tables")).toArray()) {
             const auto o = v.toObject();
-            r.rows.append(QVariantList{o.value(QStringLiteral("name")).toString(),
+            r.rows.append(QVector<QVariant>{o.value(QStringLiteral("name")).toString(),
                                        o.value(QStringLiteral("topic")).toString(),
                                        o.value(QStringLiteral("keyFormat")).toString(),
                                        o.value(QStringLiteral("valueFormat")).toString()});
@@ -563,14 +563,14 @@ QueryResult parseKsqlResponse(const QByteArray &json, const QueryLimits &limits)
         for (int i = 1; i < int(arr.size()); ++i) {
             if (int(r.rows.size()) >= maxRows) { r.truncated = true; break; }
             const QJsonArray cols = arr.at(i).toObject().value(QStringLiteral("row")).toObject().value(QStringLiteral("columns")).toArray();
-            QVariantList row;
+            QVector<QVariant> row;
             for (const auto &cv : cols) row.append(cv.toVariant());
             r.rows.append(std::move(row));
         }
         return r;
     }
     r.columns = QStringList{QStringLiteral("response")};
-    r.rows.append(QVariantList{QString::fromUtf8(json)});
+    r.rows.append(QVector<QVariant>{QString::fromUtf8(json)});
     return r;
 }
 
@@ -593,7 +593,7 @@ QueryResult parseIcebergTableMetadata(const QByteArray &json) {
         const QString typeStr = fo.value(QStringLiteral("type")).isString()
             ? fo.value(QStringLiteral("type")).toString()
             : QString::fromUtf8(QJsonDocument(fo.value(QStringLiteral("type")).toObject()).toJson(QJsonDocument::Compact));
-        r.rows.append(QVariantList{fo.value(QStringLiteral("id")).toInt(),
+        r.rows.append(QVector<QVariant>{fo.value(QStringLiteral("id")).toInt(),
                                    fo.value(QStringLiteral("name")).toString(),
                                    typeStr,
                                    fo.value(QStringLiteral("required")).toBool()});
