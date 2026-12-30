@@ -5,6 +5,7 @@
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
 #include "quesail/sql/compiler/lexer_bridge.hpp"
+#include "quesail/sql/simd_structural_index.hpp"
 #include <algorithm>
 #include <optional>
 #include <stdexcept>
@@ -51,6 +52,37 @@ std::vector<StatementSpan> splitScript(std::string_view source, Dialect dialect,
     const auto profile = toCompilerProfile(dialect);
     const auto lexT = compiler::lexerDialectTraits(profile);
     if (!cursor && lexical::supportsFastSimpleScriptSplit(profile)) {
+        if (source.size() >= 16384) {
+            const std::string up = lb::toAsciiUpper(source);
+            const bool hasCompound =
+                up.find("BEGIN") != std::string::npos ||
+                up.find("DELIMITER") != std::string::npos ||
+                up.find("PROCEDURE") != std::string::npos ||
+                up.find("FUNCTION") != std::string::npos ||
+                up.find("TRIGGER") != std::string::npos ||
+                up.find("DO ") != std::string::npos ||
+                up.find("DO$") != std::string::npos;
+            if (!hasCompound) {
+                const auto idx = simd::buildStructuralIndex(source, profile.dialect);
+                if (idx.unmatchedOpens.empty() && idx.unmatchedCloses.empty()) {
+                    if (idx.statements.size() > limits.statements)
+                        throw std::runtime_error("每次最多运行 " + std::to_string(limits.statements) + " 条 SQL");
+                    std::vector<StatementSpan> simdResult;
+                    simdResult.reserve(idx.statements.size());
+                    for (const auto &s : idx.statements) {
+                        std::size_t end = s.end;
+                        while (end > s.begin && lb::isAsciiSpace(static_cast<unsigned char>(source[end - 1]))) {
+                            --end;
+                        }
+                        if (end > s.begin && source[end - 1] == ';') {
+                            --end;
+                        }
+                        simdResult.push_back({s.begin, end, false, false});
+                    }
+                    return simdResult;
+                }
+            }
+        }
         std::vector<lexical::FastStatementSpan> fastSpans;
         if (lexical::scanSimpleStatementBoundaries(source, lexical::flagsForProfile(profile), fastSpans)) {
             if (fastSpans.size() > limits.statements)

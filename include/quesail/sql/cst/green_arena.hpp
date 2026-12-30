@@ -178,6 +178,12 @@ public:
   std::size_t arenaBytes() const noexcept;
   std::size_t arenaCapacityBytes() const noexcept;
 
+  std::size_t dedupTokenHits() const noexcept { return dedupTokenHits_; }
+  std::size_t dedupNodeHits() const noexcept { return dedupNodeHits_; }
+  std::size_t dedupSavedBytes() const noexcept { return dedupSavedBytes_; }
+  void setHashConsEnabled(bool enabled) noexcept { hashConsEnabled_ = enabled; }
+  bool hashConsEnabled() const noexcept { return hashConsEnabled_; }
+
 private:
   struct StringSlice {
     std::uint32_t offset = 0;
@@ -201,6 +207,12 @@ private:
   std::string stringBuffer_;
   std::vector<GreenArenaStringId> stringTable_;
   std::unordered_map<GreenArenaTokenId, TokenSymbols> tokenSymbols_;
+  std::unordered_map<std::uint64_t, std::vector<GreenArenaTokenId>> tokenHashCons_;
+  std::unordered_map<std::uint64_t, std::vector<GreenArenaNodeId>> nodeHashCons_;
+  std::size_t dedupTokenHits_ = 0;
+  std::size_t dedupNodeHits_ = 0;
+  std::size_t dedupSavedBytes_ = 0;
+  bool hashConsEnabled_ = true;
 };
 
 /**
@@ -214,6 +226,9 @@ struct CompactBlockStats {
   std::size_t packedBlocks = 0;
   std::size_t arenaBytes = 0;
   std::size_t estimatedHeapBytes = 0;
+  std::size_t dedupNodeHits = 0;
+  std::size_t dedupTokenHits = 0;
+  std::size_t dedupSavedBytes = 0;
 
   double compressionRatio() const noexcept {
     return estimatedHeapBytes == 0

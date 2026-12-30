@@ -8,6 +8,7 @@ import { InlineAiRewriteModal } from './InlineAiRewriteModal';
 import { LintRulePackModal } from './LintRulePackModal';
 import { ResultSetCompareModal, type CompareResultCandidate } from './ResultSetCompareModal';
 import { ShareSnapshotModal } from './ShareSnapshotModal';
+import { SqlV16InsightsDrawer } from './SqlV16InsightsDrawer';
 
 export function wrapStatementsInTransaction(stmts: string[], driverKey?: string): string {
   const cleaned = stmts.map((s) => s.trim().replace(/;+\s*$/, '') + ';').join('\n');
@@ -28,6 +29,7 @@ export interface QueryTabKernelOverlayState {
   calibrationOpen: boolean;
   fidelityOpen: boolean;
   rulePackOpen: boolean;
+  v16InsightsOpen?: boolean;
 }
 
 interface QueryTabKernelOverlaysProps {
@@ -35,6 +37,7 @@ interface QueryTabKernelOverlaysProps {
   onCloseCalibration: () => void;
   onCloseFidelity: () => void;
   onCloseRulePack: () => void;
+  onCloseV16Insights?: () => void;
   asset: AssetItem | null;
   database?: string;
   schema?: string;
@@ -63,6 +66,7 @@ export const QueryTabKernelOverlays: React.FC<QueryTabKernelOverlaysProps> = ({
   onCloseCalibration,
   onCloseFidelity,
   onCloseRulePack,
+  onCloseV16Insights,
   asset,
   database,
   schema,
@@ -190,6 +194,13 @@ export const QueryTabKernelOverlays: React.FC<QueryTabKernelOverlaysProps> = ({
         onClose={onCloseRulePack}
         dialect={dialect}
         sql={sql}
+      />
+      <SqlV16InsightsDrawer
+        open={Boolean(state.v16InsightsOpen)}
+        onClose={() => onCloseV16Insights?.()}
+        dialect={dialect}
+        sql={sql}
+        onApplySql={onApplySql}
       />
     </>
   );

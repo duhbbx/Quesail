@@ -7,7 +7,10 @@
 #include "quesail/git_diff_engine.hpp"
 #include "quesail/git_workspace.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/local_store.hpp"
+#include "quesail/query_library_index.hpp"
 #include "saved_sql_target_store.hpp"
+#include "script_repo_query_tree.hpp"
 
 #include <QDir>
 
@@ -24,6 +27,16 @@ ResolvedRepoScriptTarget resolveRepoScriptTarget(const QString &dataDirectory,
         for (const auto &p : profiles) {
             if (p.id == saved->profileId)
                 return ResolvedRepoScriptTarget{saved->profileId, saved->database, saved->schema};
+        }
+    }
+    // Tier 1.5: query library index binding
+    if (quesail::desktop::isQueryLibraryRepoPath(dataDirectory, repoRoot) && !relativePath.isEmpty()) {
+        const auto index = quesail::loadQueryLibraryIndex(quesail::localStorePath(dataDirectory));
+        if (const auto *entry = index.findByRelativePath(relativePath); entry && !entry->profileId.isEmpty()) {
+            for (const auto &p : profiles) {
+                if (p.id == entry->profileId)
+                    return ResolvedRepoScriptTarget{entry->profileId, entry->database, entry->schema};
+            }
         }
     }
     // Tier 2: .quesail-scripts.json rule matching

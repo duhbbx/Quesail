@@ -3,6 +3,7 @@
 #pragma once
 
 #include "quesail/git_workspace.hpp"
+#include "script_repo_query_tree.hpp"
 
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
@@ -36,6 +37,7 @@ public:
     void mountAndActivateRepo(const QString &repoPath, const QString &label = {});
     void refreshCurrentRepo();
     void refreshIfStale(int minAgeMs = 3000);
+    void setQueryLibraryTreeResolver(quesail::desktop::QueryLibraryTreeResolver resolver);
     QString activeRepoPath() const { return activeRepoRoot_; }
 
 signals:
@@ -98,6 +100,7 @@ private:
 
     QString dataDirectory_;
     QString activeRepoRoot_;
+    quesail::desktop::QueryLibraryTreeResolver queryLibraryResolver_;
 
     quesail::ui::Select *repoSelect_ = nullptr;
     QToolButton *repoMenuBtn_ = nullptr;

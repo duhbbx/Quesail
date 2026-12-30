@@ -6,12 +6,20 @@
 #include "quesail/sql/compiler/compilation.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/formatter_v16.hpp"
+#include "quesail/sql/compiler/ide_v16_intellisense.hpp"
+#include "quesail/sql/compiler/procedural_deep_lowering.hpp"
 #include "quesail/sql/compiler/symbol_graph.hpp"
 #include "quesail/sql/compiler/workspace_index.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/optimizer/compilation_cache.hpp"
+#include "quesail/sql/optimizer/counterexample_generator.hpp"
+#include "quesail/sql/optimizer/dialect_cost_extractor.hpp"
+#include "quesail/sql/optimizer/differential_test_synth.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/query_graph.hpp"
+#include "quesail/sql/optimizer/semantic_query_opt.hpp"
+#include "quesail/sql/optimizer/workload_index_advisor.hpp"
 #include <istream>
 #include <memory>
 #include <optional>
@@ -119,6 +127,46 @@ public:
                                            bool includeAdvisorAntiPatterns = true) const;
   std::string formatDocument(std::string_view uri,
                              std::optional<compiler::SourceRange> range = std::nullopt) const;
+
+  std::string formatDirtyRanges(
+      std::string_view uri,
+      const std::vector<compiler::SourceRange> &dirtyRanges) const;
+  compiler::AiValidationReport validateAiSql(
+      std::string_view uri,
+      std::string_view candidateSql) const;
+  optimizer::ExtendedEquivalenceReport checkEquivalenceWithWitness(
+      std::string_view uri,
+      std::string_view lhsSql,
+      std::string_view rhsSql) const;
+  compiler::StyleInferenceReport inferFormatStyle(
+      compiler::Dialect dialect,
+      const std::vector<std::string_view> &samples) const;
+  std::vector<compiler::Diagnostic> lintWithPatternDsl(
+      std::string_view uri,
+      std::string_view dslText) const;
+
+  optimizer::ConsolidatedIndexPlan solveWorkloadIndexes(
+      std::string_view uri,
+      const std::vector<optimizer::WorkloadQuery> &workload,
+      const optimizer::WorkloadIndexSolverOptions &options = {}) const;
+  optimizer::SemanticOptReport optimizeSemantically(
+      std::string_view uri,
+      std::string_view sql,
+      const optimizer::SemanticOptConfig &config = {}) const;
+  optimizer::MultiDialectExtractionReport extractMultiDialectSql(
+      std::string_view uri,
+      std::string_view sql,
+      const std::vector<compiler::DialectProfile> &targets) const;
+  compiler::ProceduralDeepLoweringResult lowerProceduralMigration(
+      compiler::DialectProfile source,
+      compiler::DialectProfile target,
+      std::string_view sql) const;
+  optimizer::DifferentialTestSuite synthesizeDifferentialTests(
+      std::string_view uri,
+      compiler::DialectProfile source,
+      compiler::DialectProfile target,
+      std::string_view sourceSql,
+      std::string_view targetSql) const;
 
   // Blocking stdio transport loop using standard `Content-Length` framing.
   int runStdioLoop(std::istream &in, std::ostream &out);

@@ -130,7 +130,7 @@ private:
     void applyReadOnlyView();
     void handleSaveClicked();
     void setTesting(bool);
-    void runTransportTest(bool sslMode);
+    void runTransportTest(quesail::TransportTestKind kind);
     void setResult(const QString&, const QString& color = {});
     void applyJdbcUrlFill(const QString &rawUrl);
 protected:

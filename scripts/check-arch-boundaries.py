@@ -166,6 +166,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "format_style_config.cpp",
         "cst_formatter_tokens.cpp", "cst_formatter_doc.cpp", "cst_formatter_tree.cpp", "cst_formatter.cpp", "cst_formatter_postprocess.cpp", "cst_formatter_recovery.cpp", "cst_formatter_layout.cpp",
         "cst_formatter_driver.cpp", "cst_formatter_range.cpp", "cst_editor.cpp",
+        "formatter_v16.cpp", "ide_v16_intellisense.cpp",
     }
     ide_headers = {
         "completion.hpp", "completion_internal.hpp",
@@ -177,6 +178,7 @@ def sql_sublayer(rel_path: str) -> str | None:
         "quick_fix.hpp", "workspace_index.hpp", "persistent_lineage_index.hpp", "refactoring_engine.hpp",
         "refactoring_migration.hpp", "formatter.hpp", "format_style.hpp",
         "cst_formatter_internal.hpp", "cst_formatter_tokens.hpp", "cst_formatter_doc.hpp", "cst_formatter_tree.hpp", "cst_formatter_postprocess.hpp", "cst_formatter_recovery.hpp",
+        "formatter_v16.hpp", "ide_v16_intellisense.hpp",
     }
     if norm.startswith("src/sql/optimizer/") or norm.startswith("include/quesail/sql/optimizer/"):
         ir_names = {
@@ -226,7 +228,9 @@ def sql_sublayer(rel_path: str) -> str | None:
             "conversion_helpers_internal.hpp", "conversion_dialect_rules.hpp", "model_internal.hpp", "printer_internal.hpp", "printer_ddl_internal.hpp",
             "dump_internal.hpp", "dump_ddl_internal.hpp", "routine_internal.hpp", "type_inference_internal.hpp",
             "script_context_internal.hpp", "script_context_observe_internal.hpp", "sqlserver_dynamic.hpp", "sqlserver_control_flow.hpp",
-            "procedural_portable_converter.hpp", "procedural_rvsdg.hpp", "query_inspection.hpp",
+            "procedural_portable_converter.hpp", "procedural_rvsdg.hpp",
+            "procedural_taint_ai.hpp", "procedural_deep_lowering.hpp",
+            "overlay_catalog.hpp", "semistructured_fd_analysis.hpp", "query_inspection.hpp",
             "formatter_ast_hints.hpp",
             "ide_outline_bridge.hpp",
             "ide_routine_bridge.hpp",

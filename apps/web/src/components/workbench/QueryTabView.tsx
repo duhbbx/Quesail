@@ -29,7 +29,7 @@ import { saveQueryItem } from './queryLibraryStore';
 import { SplitPane } from './SplitPane';
 import type { InspectedCellPayload } from './workbenchTypes';
 import { showErrorModal } from '../ErrorDialog';
-import { sqlKernelApi, type SqlKernelLintResponse } from '../../api/sqlKernelClient';
+import { sqlKernelApi, type SqlKernelLintResponse } from '../../api/sqlKernelClient'; import { sqlKernelApi as v16SqlKernelApi } from '../../api/sqlKernelApi'; import { mergeDeepLintIntoEditorDiagnostics } from '../../utils/sqlV16LiveExtensions';
 import { getDefaultContinueOnError, subscribeDefaultContinueOnError } from '../../utils/queryExecPrefs';
 import { ResultExportModal } from './ResultExportModal';
 import { SqlRefactorPreviewModal } from './SqlRefactorPreviewModal';
@@ -119,7 +119,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [compareOpen, setCompareOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
-  const [kernelOverlays, setKernelOverlays] = useState({ calibrationOpen: false, fidelityOpen: false, rulePackOpen: false });
+  const [kernelOverlays, setKernelOverlays] = useState({ calibrationOpen: false, fidelityOpen: false, rulePackOpen: false, v16InsightsOpen: false });
   const [continueOnError, setContinueOnError] = useState<boolean>(() => getDefaultContinueOnError());
   const [refactorOpen, setRefactorOpen] = useState(false);
   const [exportModalState, setExportModalState] = useState<{ open: boolean; format: AdvancedExportFormat }>({ open: false, format: 'xlsx' });
@@ -1491,6 +1491,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onOpenExplainCalibrate={() => setKernelOverlays((s) => ({ ...s, calibrationOpen: true }))}
         onOpenConversionFidelity={() => setKernelOverlays((s) => ({ ...s, fidelityOpen: true }))}
         onOpenLintRulePack={() => setKernelOverlays((s) => ({ ...s, rulePackOpen: true }))}
+        onOpenV16Insights={() => setKernelOverlays((s) => ({ ...s, v16InsightsOpen: true }))}
         onOpenRefactor={() => setRefactorOpen(true)}
         continueOnError={continueOnError}
         onToggleContinueOnError={() => setContinueOnError((v) => !v)}
@@ -1880,17 +1881,13 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
               onClick={async () => {
                 setKernelLinting(true);
                 try {
-                  const res = await sqlKernelApi.lint({
-                    dialect: asset?.driverKey || 'postgresql',
-                    sql,
-                    envTier: asset?.envTier || 'dev'
-                  });
-                  setKernelLintRes(res);
+                  const dialect = asset?.driverKey || 'postgresql';
+                  const [lintSettled, deepSettled] = await Promise.allSettled([sqlKernelApi.lint({ dialect, sql, envTier: asset?.envTier || 'dev' }), v16SqlKernelApi.deepLint({ dialect, sql })]);
+                  if (lintSettled.status === 'fulfilled') setKernelLintRes(lintSettled.value);
+                  if (deepSettled.status === 'fulfilled') setDiagnostics((prev) => mergeDeepLintIntoEditorDiagnostics(prev, deepSettled.value, sql));
                 } catch (err) {
                   showErrorModal({ key: 'kernel-lint-err', title: '内核深度检查失败', error: err, asset });
-                } finally {
-                  setKernelLinting(false);
-                }
+                } finally { setKernelLinting(false); }
               }}
             >
               内核检查
@@ -2462,6 +2459,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onCloseCalibration={() => setKernelOverlays((s) => ({ ...s, calibrationOpen: false }))}
         onCloseFidelity={() => setKernelOverlays((s) => ({ ...s, fidelityOpen: false }))}
         onCloseRulePack={() => setKernelOverlays((s) => ({ ...s, rulePackOpen: false }))}
+        onCloseV16Insights={() => setKernelOverlays((s) => ({ ...s, v16InsightsOpen: false }))}
         asset={asset}
         database={database}
         schema={schema}

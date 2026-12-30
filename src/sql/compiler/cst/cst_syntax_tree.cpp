@@ -1,4 +1,6 @@
 #include "cst_incremental_clause.hpp"
+#include "quesail/sql/cst/green_arena.hpp"
+#include "quesail/sql/cst/incremental_projection.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
@@ -516,7 +518,8 @@ IncrementalCstSession::IncrementalCstSession(Dialect dialect,
                                              LanguageOptions options)
     : dialect_(dialect),
       options_(options),
-      cache_(std::make_shared<GreenNodeCache>()) {
+      cache_(std::make_shared<GreenNodeCache>()),
+      compactStore_(std::make_shared<CompactGreenStore>()) {
   reset(std::move(initialSql));
 }
 
@@ -524,7 +527,51 @@ GreenCacheStats IncrementalCstSession::cacheStats() const {
   return cache_ ? cache_->stats() : GreenCacheStats{};
 }
 
+std::size_t IncrementalCstSession::compactColdSubtrees() {
+  if (!compactStore_) compactStore_ = std::make_shared<CompactGreenStore>();
+  compactStore_->clear();
+  compactedStatementKeys_.clear();
+  if (!green_) return 0;
+  std::size_t packed = 0;
+  std::uint64_t stmtIndex = 0;
+  for (const auto &child : green_->children) {
+    if (!std::holds_alternative<std::shared_ptr<const GreenNode>>(child)) continue;
+    const auto &node = std::get<std::shared_ptr<const GreenNode>>(child);
+    if (!node) continue;
+    const std::uint64_t key = ++stmtIndex;
+    if (compactStore_->pack(key, *node)) {
+      compactedStatementKeys_.push_back(key);
+      ++packed;
+    }
+  }
+  return packed;
+}
+
+CompactBlockStats IncrementalCstSession::compactStats() const {
+  return compactStore_ ? compactStore_->stats() : CompactBlockStats{};
+}
+
+std::string IncrementalCstSession::reconstructFromCompactStore() const {
+  if (!compactStore_ || compactedStatementKeys_.empty()) return text_;
+  std::string out;
+  out.reserve(text_.size());
+  for (const std::uint64_t key : compactedStatementKeys_) {
+    out.append(compactStore_->reconstructText(key));
+  }
+  if (green_) {
+    for (const auto &child : green_->children) {
+      if (std::holds_alternative<std::shared_ptr<const GreenToken>>(child)) {
+        const auto &tok = std::get<std::shared_ptr<const GreenToken>>(child);
+        if (tok) tok->appendText(out);
+      }
+    }
+  }
+  return out;
+}
+
 void IncrementalCstSession::reset(std::string sql) {
+  if (compactStore_) compactStore_->clear();
+  compactedStatementKeys_.clear();
   text_ = std::move(sql);
   auto sliceOut = detail::parseIncrementalSlice(dialect_, text_, options_, cache_.get(), nullptr, 0);
   green_ = detail::assembleIncrementalScriptRoot(
@@ -581,6 +628,23 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
         if (cs.matched && cs.newNode) {
           spliced = detail::SubBlockSpliceResult{
               true, std::move(cs.newNode), cs.reusedClauses, cs.reparsedClauses};
+        }
+      }
+      if (!spliced.matched) {
+        const std::size_t newEditEnd = static_cast<std::size_t>(
+            static_cast<std::ptrdiff_t>(clampedEnd) + delta);
+        auto projRes = reparseSelectProjectionIncremental(
+            oldStmts[0], oldText, text_, clampedBegin, clampedEnd, newEditEnd);
+        if (projRes.root && projRes.stats.byteLossless && projRes.stats.reusedItems > 0) {
+          spliced = detail::SubBlockSpliceResult{
+              true, std::move(projRes.root), projRes.stats.reusedItems, projRes.stats.reparsedItems};
+        } else {
+          auto cteRes = reparseWithCteListIncremental(
+              oldStmts[0], oldText, text_, clampedBegin, clampedEnd, newEditEnd);
+          if (cteRes.root && cteRes.stats.byteLossless && cteRes.stats.reusedItems > 0) {
+            spliced = detail::SubBlockSpliceResult{
+                true, std::move(cteRes.root), cteRes.stats.reusedItems, cteRes.stats.reparsedItems};
+          }
         }
       }
       const std::size_t oldEofWidth = oldEof ? oldEof->widthBytes() : 0;

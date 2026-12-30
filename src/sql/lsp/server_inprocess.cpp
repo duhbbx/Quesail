@@ -3,6 +3,8 @@
 #include "quesail/sql/lsp/server.hpp"
 #include "quesail/sql/compiler/completion.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/formatter_v16.hpp"
+#include "quesail/sql/compiler/overlay_catalog.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/compiler/refinement_type_analysis.hpp"
 #include "quesail/sql/compiler/symbol_info.hpp"
@@ -44,6 +46,22 @@ cst::BlockCstReuseStats applyLspFullTextEdit(optimizer::SqlQueryGraph &,
                                              std::string_view,
                                              std::string_view);
 void removeLspDocumentFromGraph(optimizer::SqlQueryGraph &, const std::string &);
+compiler::OverlayCatalog buildDocumentOverlayCatalog(const compiler::CatalogSnapshot &,
+                                                     compiler::DialectProfile,
+                                                     std::string_view,
+                                                     std::size_t);
+void augmentCompletionsV16(compiler::DialectProfile,
+                           std::string_view,
+                           std::size_t,
+                           const compiler::CatalogSnapshot &,
+                           const compiler::NameResolutionContext &,
+                           compiler::CompletionResult &);
+void augmentDiagnosticsAndHintsV16(compiler::DialectProfile,
+                                   std::string_view,
+                                   const compiler::CatalogSnapshot &,
+                                   const compiler::NameResolutionContext &,
+                                   LspDiagnosticsBundle &,
+                                   std::unordered_set<std::string> &);
 } // namespace detail
 
 namespace {
@@ -284,10 +302,14 @@ compiler::CompletionResult SqlLspServer::completeAt(
   }
 
   const std::size_t clampedOffset = std::min(byteOffset, doc.text.size());
-  return compiler::completeSql(doc.dialect, doc.text, clampedOffset,
-                               &effectiveCatalog_,
-                               namesForDialect(options_.names, doc.dialect),
-                               std::move(effective));
+  const compiler::DialectProfile profile{doc.dialect, options_.language.extension};
+  const auto names = namesForDialect(options_.names, doc.dialect);
+  const auto overlay = detail::buildDocumentOverlayCatalog(
+      effectiveCatalog_, profile, doc.text, clampedOffset);
+  compiler::CompletionResult result = compiler::completeSql(
+      doc.dialect, doc.text, clampedOffset, &overlay, names, std::move(effective));
+  detail::augmentCompletionsV16(profile, doc.text, clampedOffset, overlay, names, result);
+  return result;
 }
 
 LspHoverInfo SqlLspServer::hoverAt(std::string_view uri,
@@ -577,6 +599,16 @@ LspDiagnosticsBundle SqlLspServer::diagnosticsAndFixes(
     }
   }
 
+  try {
+    const compiler::DialectProfile profile{doc.dialect, options_.language.extension};
+    const auto names = namesForDialect(options_.names, doc.dialect);
+    const auto overlay = detail::buildDocumentOverlayCatalog(
+        effectiveCatalog_, profile, doc.text, std::string_view::npos);
+    detail::augmentDiagnosticsAndHintsV16(profile, doc.text, overlay, names, bundle, seenFixes);
+  } catch (...) {
+    // v16 diagnostics/hints must never abort base LSP diagnostics.
+  }
+
   return bundle;
 }
 
@@ -598,6 +630,14 @@ std::string SqlLspServer::formatDocument(
     const std::size_t begin = std::min(range->begin, len);
     const std::size_t end = std::min(std::max(begin, range->end), len);
     const compiler::SourceRange clamped{begin, end};
+
+    if (doc.text.find(';') != std::string::npos) {
+      const auto dirtyRes = compiler::formatDirtyStatementsOnly(
+          doc.dialect, doc.text, {clamped}, effStyle, fmtOpts);
+      if (dirtyRes.ok && dirtyRes.formattedStatementCount > 0) {
+        return dirtyRes.sql;
+      }
+    }
 
     const auto cstRes = cst::formatStatementRangePreservingTrivia(
         doc.dialect, doc.text, clamped, effStyle, fmtOpts);

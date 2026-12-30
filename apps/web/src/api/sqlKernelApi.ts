@@ -127,6 +127,111 @@ export interface RedisSlowlogItem {
   clientName?: string;
 }
 
+export interface V16CatalogColumn {
+  name: string;
+  type?: string;
+  nullable?: boolean;
+}
+
+export interface V16CatalogForeignKey {
+  name?: string;
+  columns: string[];
+  refTable: string;
+  refColumns: string[];
+}
+
+export interface V16CatalogTable {
+  database?: string;
+  schema?: string;
+  name: string;
+  columns?: V16CatalogColumn[];
+  primaryKey?: string[];
+  foreignKeys?: V16CatalogForeignKey[];
+}
+
+export interface V16Catalog {
+  tables: V16CatalogTable[];
+}
+
+export interface ValidateAiResponse {
+  ok: boolean;
+  valid: boolean;
+  autoRepaired: boolean;
+  originalSql: string;
+  repairedSql: string;
+  issues: Array<{
+    kind: string;
+    identifier: string;
+    suggestedReplacement: string;
+    message: string;
+    begin: number;
+    end: number;
+  }>;
+  error?: string;
+}
+
+export interface CounterexampleTable {
+  tableName: string;
+  columns: string[];
+  rows: Array<Array<string | null>>;
+}
+
+export interface CheckEquivalenceResponse {
+  ok: boolean;
+  status: string;
+  proofSummary: string;
+  divergenceReason: string;
+  counterexample: {
+    found: boolean;
+    category: string;
+    explanation: string;
+    inputTables: CounterexampleTable[];
+    lhsOutputRows: string[];
+    rhsOutputRows: string[];
+  };
+  error?: string;
+}
+
+export interface DeepLintResponse {
+  ok: boolean;
+  diagnostics: SqlKernelDiagnostic[];
+  error?: string;
+}
+
+export interface InferFormatStyleResponse {
+  ok: boolean;
+  confidence: number;
+  styleJson: string;
+  stats: {
+    samplesAnalyzed: number;
+    upperKeywords: number;
+    lowerKeywords: number;
+    leadingCommas: number;
+    trailingCommas: number;
+  };
+  error?: string;
+}
+
+export interface FkJoinSuggestionsResponse {
+  ok: boolean;
+  suggestions: Array<{
+    targetTable: string;
+    hopCount: number;
+    joinClauseSql: string;
+    score: number;
+  }>;
+  error?: string;
+}
+
+export interface DirtyFormatResponse {
+  ok: boolean;
+  sql: string;
+  formattedStatementCount: number;
+  untouchedStatementCount: number;
+  dirtyStatementIndices: number[];
+  error?: string;
+}
+
 export const sqlKernelApi = {
   status: () => request<SqlKernelStatus>('/sql/kernel/status'),
   lint: (payload: {
@@ -136,6 +241,129 @@ export const sqlKernelApi = {
     lintConfigYaml?: string;
   }) =>
     request<SqlKernelLintResponse>('/sql/lint', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  validateAiSql: (payload: {
+    dialect: string;
+    sql: string;
+    overlayScript?: string;
+    catalog?: V16Catalog;
+  }) =>
+    request<ValidateAiResponse>('/sql/validate-ai', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  checkEquivalence: (payload: {
+    dialect: string;
+    lhsSql: string;
+    rhsSql: string;
+    catalog?: V16Catalog;
+  }) =>
+    request<CheckEquivalenceResponse>('/sql/check-equivalence', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  deepLint: (payload: {
+    dialect: string;
+    sql: string;
+    patternDsl?: string;
+    engineVersion?: { major: number; minor: number; patch: number };
+    catalog?: V16Catalog;
+  }) =>
+    request<DeepLintResponse>('/sql/deep-lint', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  inferFormatStyle: (payload: { dialect: string; samples: string[] }) =>
+    request<InferFormatStyleResponse>('/sql/infer-format-style', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  fkJoinSuggestions: (payload: {
+    dialect: string;
+    sql: string;
+    maxHops?: number;
+    catalog?: V16Catalog;
+  }) =>
+    request<FkJoinSuggestionsResponse>('/sql/fk-joins', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  dirtyFormat: (payload: {
+    dialect: string;
+    sql: string;
+    dirtyRanges: Array<{ begin: number; end: number }>;
+  }) =>
+    request<DirtyFormatResponse>('/sql/dirty-format', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  workloadIndexPlan: (payload: {
+    dialect: string;
+    overlayScript?: string;
+    catalog?: V16Catalog;
+    queries: Array<{ sql: string; weight?: number }>;
+    existingIndexes?: Array<{
+      indexName: string;
+      tableName: string;
+      keyColumns: string[];
+      includeColumns?: string[];
+    }>;
+    writeAmplificationWeight?: number;
+    writeQueryFraction?: number;
+    maxIndexes?: number;
+  }) =>
+    request<WorkloadIndexPlanResponse>('/sql/workload-indexes', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  semanticOptimize: (payload: {
+    dialect: string;
+    sql: string;
+    overlayScript?: string;
+    catalog?: V16Catalog;
+    checkConstraints?: Array<{
+      tableName: string;
+      columnName: string;
+      minInclusive?: number;
+      maxInclusive?: number;
+      allowedStrings?: string[];
+    }>;
+  }) =>
+    request<SemanticOptimizeResponse>('/sql/semantic-optimize', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  multiDialectExtract: (payload: {
+    dialect: string;
+    sql: string;
+    overlayScript?: string;
+    catalog?: V16Catalog;
+    targets?: string[];
+  }) =>
+    request<MultiDialectExtractResponse>('/sql/multi-dialect-extract', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  proceduralDeepLower: (payload: {
+    sourceDialect: string;
+    targetDialect: string;
+    sql: string;
+  }) =>
+    request<ProceduralDeepLowerResponse>('/sql/procedural-lower', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  diffTestSynth: (payload: {
+    sourceDialect: string;
+    targetDialect: string;
+    sourceSql: string;
+    targetSql?: string;
+    overlayScript?: string;
+    catalog?: V16Catalog;
+  }) =>
+    request<DiffTestSynthResponse>('/sql/diff-test-synth', {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
@@ -152,6 +380,17 @@ export const sqlKernelApi = {
   saveCustomLintPack: (payload: { yamlText: string; enabled: boolean }) =>
     request<CustomLintPackResponse>('/sql-lint/custom-pack', {
       method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  getPatternDslConfig: () => request<PatternDslConfigResponse>('/sql-lint/pattern-dsl'),
+  savePatternDslConfig: (payload: { dslText: string; enabled: boolean; blockOnError: boolean }) =>
+    request<PatternDslConfigResponse>('/sql-lint/pattern-dsl', {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    }),
+  testPatternDsl: (payload: { dialect: string; sql: string; dslText: string }) =>
+    request<DeepLintResponse>('/sql-lint/pattern-dsl/test', {
+      method: 'POST',
       body: JSON.stringify(payload)
     }),
   findUsages: (
@@ -185,6 +424,113 @@ export const sqlKernelApi = {
  * Applies UTF-8 byte-span text edits returned by C++ libquesail_sql_c safely
  * without corrupting multi-byte UTF-8 characters (e.g. Chinese SQL comments).
  */
+export interface WorkloadIndexPlanResponse {
+  ok: boolean;
+  abiVersion: number;
+  consolidatedRecommendations: Array<{
+    tableName: string;
+    keyColumns: string[];
+    includeColumns: string[];
+    covering: boolean;
+    createIndexSql: string;
+    estimatedBenefit: number;
+    benefitRatio: number;
+    rationale: string;
+  }>;
+  redundantExistingIndexes: Array<{
+    indexName: string;
+    tableName: string;
+    coveredByIndex: string;
+    reason: string;
+  }>;
+  netWorkloadGain: number;
+  estimatedWritePenalty: number;
+  queriesImproved: number;
+  totalQueries: number;
+  error?: string;
+}
+
+export interface SemanticOptimizeResponse {
+  ok: boolean;
+  abiVersion: number;
+  planChanged: boolean;
+  optimizedSql: string;
+  transformations: Array<{
+    kind: string;
+    ruleName: string;
+    explanation: string;
+    rewrittenSqlHint: string;
+  }>;
+  error?: string;
+}
+
+export interface MultiDialectExtractResponse {
+  ok: boolean;
+  abiVersion: number;
+  sharedBaseClasses: number;
+  totalColoredNodes: number;
+  targets: Array<{
+    dialect: string;
+    bestCost: number;
+    eClassesExplored: number;
+    selectedNodes: number;
+    sql: string;
+    idiomNotes: string[];
+    usedColoredEGraph: boolean;
+  }>;
+  error?: string;
+}
+
+export interface ProceduralDeepLowerResponse {
+  ok: boolean;
+  abiVersion: number;
+  loweredSql: string;
+  handledAutonomousTx: boolean;
+  handledRowtypeOrBulk: boolean;
+  handledPackageState: boolean;
+  mappedErrorCodes: boolean;
+  notes: Array<{
+    feature: string;
+    code: string;
+    summary: string;
+    requiresRuntimeExtension: boolean;
+  }>;
+  audits: Array<{
+    code: string;
+    message: string;
+    line: number;
+    isWarning: boolean;
+  }>;
+  error?: string;
+}
+
+export interface DiffTestSynthResponse {
+  ok: boolean;
+  abiVersion: number;
+  sourceSql: string;
+  targetSql: string;
+  seedDdlSource: string[];
+  seedDdlTarget: string[];
+  seedInserts: string[];
+  hazards: Array<{
+    code: string;
+    category: string;
+    description: string;
+    probeValueHint: string;
+  }>;
+  verificationChecklist: string;
+  error?: string;
+}
+
+export interface PatternDslConfigResponse {
+  dslText: string;
+  enabled: boolean;
+  blockOnError: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+  canEdit: boolean;
+}
+
 export function applyUtf8TextEdits(sql: string, edits: SqlTextEdit[]): string {
   if (!edits || edits.length === 0) return sql;
   const encoder = new TextEncoder();

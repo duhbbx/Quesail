@@ -305,6 +305,7 @@ set(quesail_quick_entry_sources
     apps/desktop/git_file_history_dialog.cpp
     apps/desktop/query_pane_git_bar.cpp
     apps/desktop/script_repo_sidebar.cpp
+    apps/desktop/script_repo_query_tree.cpp
     apps/desktop/script_repo_dock.cpp
     apps/desktop/top_utility_toolbar.cpp
     apps/desktop/editor_script_includes.cpp
@@ -526,6 +527,9 @@ set(quesail_desktop_library_sources
     apps/desktop/about_settings_page.cpp
     apps/desktop/sql_file_dialog.cpp
     apps/desktop/sql_format_profiles_ui.cpp
+    apps/desktop/sql_v16_tools_dialog.cpp
+    apps/desktop/sql_v16_migration_opt_dialog.cpp
+    apps/desktop/editor_v16_live_bridge.cpp
     apps/desktop/sql_formatting.cpp
     apps/desktop/statement_controller.cpp
     apps/desktop/table_design_controller.cpp

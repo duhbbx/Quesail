@@ -829,32 +829,31 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QDialog QPushButton[localEngineCard="true"]:hover, QDialog QPushButton[localEngineCard="true"]:pressed, QDialog QPushButton[localEngineCard="true"]:focus { background:transparent; border:0px; padding:0px; margin:0px; }
     )").arg(c.border, ed.background, c.borderSubtle, c.bgSubtle, c.bgSurface, c.bgHover)
         + QStringLiteral(R"(
-        QFrame#globalToolbarDivider { background:%1; border:0; margin:0 2px; }
         QWidget#topUtilityToolbar { background:transparent; }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton {
             background:transparent; border:0; border-radius:6px;
-            color:%2; min-width:18px; min-height:22px; padding:2px 3px; font-weight:500;
+            color:%1; min-width:18px; min-height:22px; padding:2px 3px; font-weight:500;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton[utilityExpanded="true"] {
             padding:2px 5px;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton:hover {
-            background:%3; border-color:transparent; color:%2;
+            background:%2; border-color:transparent; color:%1;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton:pressed {
-            background:%4;
+            background:%3;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton {
-            background:%5; color:%2; border:1px solid %6; border-radius:6px;
+            background:%4; color:%1; border:1px solid %5; border-radius:6px;
             padding:2px 8px; min-width:44px; margin-right:2px; font-weight:600;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:hover {
-            background:%3; color:%2; border-color:%6;
+            background:%2; color:%1; border-color:%5;
         }
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton:pressed {
-            background:%4; color:%2; border-color:%6;
+            background:%3; color:%1; border-color:%5;
         }
-    )").arg(c.borderSubtle, c.textPrimary, c.bgHover, c.bgPressed, c.bgSurface, c.border)
+    )").arg(c.textPrimary, c.bgHover, c.bgPressed, c.bgSurface, c.border)
         + QStringLiteral(R"(
         QWidget#globalToolbar QWidget#topUtilityToolbar QToolButton#utilityUpdateButton[updateState="available"] {
             background:%1; color:%2; border:1px solid %3;

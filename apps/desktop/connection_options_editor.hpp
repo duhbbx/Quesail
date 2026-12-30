@@ -1,6 +1,7 @@
 #pragma once
 #include "components.hpp"
 #include "export_paths.hpp"
+#include "quesail/transport_test.hpp"
 #include "quesail/types.hpp"
 #include <QFormLayout>
 #include <QPlainTextEdit>
@@ -31,10 +32,18 @@ public:
     std::function<void()> changed;
     std::function<void()> testSshRequested;
     std::function<void()> testSslRequested;
+    std::function<void()> testHttpTunnelRequested;
+    std::function<void()> testHttpProxyRequested;
+    std::function<void()> testNetProxyRequested;
+    std::function<void(quesail::TransportTestKind)> testTransportRequested;
     std::function<quesail::ui::ExportContext()> outputContext;
     void setTransportTesting(bool testing);
+    void setTransportTestResult(quesail::TransportTestKind kind, const QString& text, const QString& colorHex = {}, const QString& detail = {});
     void setSshTestResult(const QString& text, const QString& colorHex = {}, const QString& detail = {});
     void setSslTestResult(const QString& text, const QString& colorHex = {}, const QString& detail = {});
+    void setHttpTunnelTestResult(const QString& text, const QString& colorHex = {}, const QString& detail = {});
+    void setHttpProxyTestResult(const QString& text, const QString& colorHex = {}, const QString& detail = {});
+    void setNetProxyTestResult(const QString& text, const QString& colorHex = {}, const QString& detail = {});
     void setProfile(const quesail::ConnectionProfile&);
     void setSshDefaults(const quesail::SshSessionOptions &);
     void setJdbcDriverJar(const QString&);
@@ -66,8 +75,14 @@ private:
     QLabel *sshHeading_;
     quesail::ui::PushButton *testSshBtn_ = nullptr;
     quesail::ui::PushButton *testSslBtn_ = nullptr;
+    quesail::ui::PushButton *testHttpTunnelBtn_ = nullptr;
+    quesail::ui::PushButton *testHttpProxyBtn_ = nullptr;
+    quesail::ui::PushButton *testNetProxyBtn_ = nullptr;
     QLabel *sshTestResult_ = nullptr;
     QLabel *sslTestResult_ = nullptr;
+    QLabel *httpTunnelTestResult_ = nullptr;
+    QLabel *httpProxyTestResult_ = nullptr;
+    QLabel *netProxyTestResult_ = nullptr;
     bool transportTesting_ = false;
     void optionalNumber(QFormLayout*, const QString& flag, const QString& key,
                         const QString& label, int minimum, int maximum);

@@ -23,13 +23,16 @@ public:
     bool busy() const { return busy_; }
     void cancel();
 
+    void runTest(TransportTestKind kind,
+                 const ConnectionProfile &profile,
+                 std::function<void(const TransportTestResult &)> onFinished);
     void runSshTest(const ConnectionProfile &profile,
                     std::function<void(const TransportTestResult &)> onFinished);
     void runSslTest(const ConnectionProfile &profile,
                     std::function<void(const TransportTestResult &)> onFinished);
 
     void executeForDialog(QWidget *dialogParent,
-                          bool sslMode,
+                          TransportTestKind kind,
                           const ConnectionProfile &candidate,
                           QString &directHostKeyOut,
                           const std::function<bool(const QString &, const QString &)> &trustSshHop,
@@ -45,7 +48,7 @@ public:
         const std::function<bool(const QString &, const QString &)> &trustSshHop);
 
 private:
-    void startTask(bool sslMode,
+    void startTask(TransportTestKind kind,
                    const ConnectionProfile &profile,
                    std::function<void(const TransportTestResult &)> onFinished);
 

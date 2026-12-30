@@ -95,7 +95,7 @@ UpdateCenterDialog::UpdateCenterDialog(quesail::UpdateService *service,
     cardLay->addWidget(stack_);
     root->addWidget(contentCard_, 1);
 
-    appTab_ = new UpdateCenterAppTab(service_, dirtyTabCount_, activeTaskCount_, stack_);
+    appTab_ = new UpdateCenterAppTab(service_, stack_);
     componentsTab_ = new UpdateCenterComponentsTab(
         service_,
         quesail::UpdateItemCategory::Component,

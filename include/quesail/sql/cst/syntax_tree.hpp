@@ -17,6 +17,8 @@ namespace quesail::sql::cst {
 
 class GreenNodeCache;
 struct GreenCacheStats;
+class CompactGreenStore;
+struct CompactBlockStats;
 
 /**
  * Single source of truth for all lossless Concrete Syntax Tree (CST) node and
@@ -543,6 +545,10 @@ public:
   void reset(std::string sql);
   IncrementalCstStats applyEdit(const TextChange &change);
 
+  std::size_t compactColdSubtrees();
+  CompactBlockStats compactStats() const;
+  std::string reconstructFromCompactStore() const;
+
   const std::string &text() const { return text_; }
   std::shared_ptr<const GreenNode> greenRoot() const { return green_; }
   std::shared_ptr<const RedNode> redRoot() const { return RedNode::makeRoot(green_); }
@@ -554,6 +560,8 @@ private:
   compiler::Dialect dialect_;
   compiler::LanguageOptions options_;
   std::shared_ptr<GreenNodeCache> cache_;
+  std::shared_ptr<CompactGreenStore> compactStore_;
+  std::vector<std::uint64_t> compactedStatementKeys_;
   std::string text_;
   std::shared_ptr<const GreenNode> green_;
   std::vector<compiler::Diagnostic> diagnostics_;

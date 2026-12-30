@@ -44,13 +44,9 @@ QString installModeLabel(quesail::AppInstallMode mode) {
 } // namespace
 
 UpdateCenterAppTab::UpdateCenterAppTab(quesail::UpdateService *service,
-                                       int dirtyTabCount,
-                                       int activeTaskCount,
                                        QWidget *parent)
     : QWidget(parent),
-      service_(service),
-      dirtyTabCount_(dirtyTabCount),
-      activeTaskCount_(activeTaskCount) {
+      service_(service) {
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(12);
@@ -119,16 +115,6 @@ UpdateCenterAppTab::UpdateCenterAppTab(quesail::UpdateService *service,
     cardLayout->addWidget(progressLabel_);
 
     root->addWidget(versionCard_);
-
-    // Workspace safety banner
-    safetyCard_ = new QFrame(this);
-    safetyCard_->setObjectName(QStringLiteral("updateAppSafetyCard"));
-    auto *safetyLayout = new QHBoxLayout(safetyCard_);
-    safetyLayout->setContentsMargins(14, 10, 14, 10);
-    safetyLabel_ = new QLabel(safetyCard_);
-    safetyLabel_->setWordWrap(true);
-    safetyLayout->addWidget(safetyLabel_, 1);
-    root->addWidget(safetyCard_);
 
     // Settings row: channel + auto silent download
     auto *prefsCard = new QFrame(this);
@@ -274,15 +260,6 @@ void UpdateCenterAppTab::refresh() {
         primaryBtn_->setText(quesail::trText(QStringLiteral("检查更新")));
     }
 
-    if (dirtyTabCount_ > 0 || activeTaskCount_ > 0) {
-        safetyLabel_->setText(
-            quesail::trText(QString("当前有 %1 个未保存标签页、%2 个运行中任务；重启更新前会自动保存查询现场。"))
-                .arg(dirtyTabCount_).arg(activeTaskCount_));
-        safetyCard_->show();
-    } else {
-        safetyCard_->hide();
-    }
-
     applyTheme();
 }
 
@@ -308,14 +285,13 @@ void UpdateCenterAppTab::applyTheme() {
     const bool isError = progressLabel_->property("isError").toBool();
     setStyleSheet(QStringLiteral(
         "QLabel#updateAppTitle { font-size: 15px; font-weight: 700; color: %1; }"
-        "QLabel#updateAppSubtitle, QLabel#updateAppHostInfo, QLabel#updateAppArtifact { font-size: 12px; color: %8; }"
+        "QLabel#updateAppSubtitle, QLabel#updateAppHostInfo, QLabel#updateAppArtifact { font-size: 12px; color: %6; }"
         "QFrame#updateAppVersionCard, QFrame#updateAppPrefsCard { background: %2; border: 1px solid %3; border-radius: 8px; }"
-        "QFrame#updateAppSafetyCard { background: %4; border: 1px solid %5; border-radius: 8px; }"
-        "QLabel#updateAppStatusBadge { background: %6; color: %7; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
-        "QLabel#updateAppProgressLabel { color: %11; font-size: 12px; }"
-        "QProgressBar#updateAppProgressBar { background: %9; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }"
-        "QProgressBar#updateAppProgressBar::chunk { background: %10; border-radius: 2px; }")
-                      .arg(c.textPrimary, c.bgSurface, c.borderSubtle, c.badgeStagingBg, c.warning,
+        "QLabel#updateAppStatusBadge { background: %4; color: %5; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
+        "QLabel#updateAppProgressLabel { color: %9; font-size: 12px; }"
+        "QProgressBar#updateAppProgressBar { background: %7; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }"
+        "QProgressBar#updateAppProgressBar::chunk { background: %8; border-radius: 2px; }")
+                      .arg(c.textPrimary, c.bgSurface, c.borderSubtle,
                            badgeBg, badgeFg, c.textSecondary, c.bgSubtle, c.accent,
                            isError ? c.danger : c.textSecondary));
 }

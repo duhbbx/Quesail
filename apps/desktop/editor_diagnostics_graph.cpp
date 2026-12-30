@@ -1,4 +1,5 @@
 #include "editor_diagnostics_graph.hpp"
+#include "editor_v16_live_bridge.hpp"
 #include "quesail/sql.hpp"
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
@@ -359,6 +360,7 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
         if (lintOpts.enabled) {
           for (const auto &ld : cached->lintDiagnostics) appendDiag(ld, sl.absBegin, true);
           if (!cached->compilation->syntaxValid) appendCstLint(stmtSql, sl.absBegin, cacheLangOpts);
+          else augmentDesktopDiagnosticsV16(dialect, cacheLangOpts.extension, stmtSql, sl.absBegin, activeCatalog, activeNames, appendDiag, out.quickFixes);
         }
         for (const auto &qf : cached->quickFixes) out.quickFixes.emplace_back(sl.absBegin, qf);
       } else {
@@ -381,6 +383,7 @@ IsolatedScriptDiagnostics analyzeIsolatedBrokenScript(
               comp->dialect, stmtSql, *comp, comp->syntaxValid ? activeCatalog : nullptr, {activeNames.database, activeNames.schema}, lintOpts);
           for (const auto &ld : lds) appendDiag(ld, sl.absBegin, true);
           if (!comp->syntaxValid) appendCstLint(stmtSql, sl.absBegin, cacheLangOpts);
+          else augmentDesktopDiagnosticsV16(dialect, cacheLangOpts.extension, stmtSql, sl.absBegin, activeCatalog, activeNames, appendDiag, out.quickFixes);
         }
       } else {
         markUnparsedCreate(stmtSql, activeNames);

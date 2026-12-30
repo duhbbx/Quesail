@@ -1145,6 +1145,12 @@ char *runSafe(const char *requestJson, std::string (*fn)(const json::Value &)) {
 
 } // namespace
 
+namespace quesail::sql::capi {
+bool tryHandleV16CapiOp(std::string_view opLower,
+                        const char *requestJson,
+                        std::string &responseJsonOut);
+} // namespace quesail::sql::capi
+
 extern "C" {
 
 uint32_t quesail_sql_abi_version(void) {
@@ -1209,6 +1215,10 @@ char *quesail_sql_invoke(const char *op, const char *request_json) {
     return quesail_sql_explain_feedback(request_json);
   }
   if (k == "refactor") return quesail_sql_refactor(request_json);
+  std::string v16Resp;
+  if (quesail::sql::capi::tryHandleV16CapiOp(k, request_json, v16Resp)) {
+    return dupJsonString(v16Resp);
+  }
   return dupJsonString(makeErrorJson("unknown operation: " + k));
 }
 

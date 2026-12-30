@@ -28,20 +28,27 @@ void ConnectionTransportTester::cancel() {
         cancel_->store(true);
 }
 
+void ConnectionTransportTester::runTest(
+    TransportTestKind kind,
+    const ConnectionProfile &profile,
+    std::function<void(const TransportTestResult &)> onFinished) {
+    startTask(kind, profile, std::move(onFinished));
+}
+
 void ConnectionTransportTester::runSshTest(
     const ConnectionProfile &profile,
     std::function<void(const TransportTestResult &)> onFinished) {
-    startTask(false, profile, std::move(onFinished));
+    startTask(TransportTestKind::Ssh, profile, std::move(onFinished));
 }
 
 void ConnectionTransportTester::runSslTest(
     const ConnectionProfile &profile,
     std::function<void(const TransportTestResult &)> onFinished) {
-    startTask(true, profile, std::move(onFinished));
+    startTask(TransportTestKind::Ssl, profile, std::move(onFinished));
 }
 
 void ConnectionTransportTester::startTask(
-    bool sslMode,
+    TransportTestKind kind,
     const ConnectionProfile &profile,
     std::function<void(const TransportTestResult &)> onFinished) {
     if (busy_)
@@ -51,12 +58,26 @@ void ConnectionTransportTester::startTask(
     QPointer<ConnectionTransportTester> self(this);
     busy_ = true;
 
-    QThread *thread = QThread::create([self, sslMode, profile, token, onFinished = std::move(onFinished)]() mutable {
+    QThread *thread = QThread::create([self, kind, profile, token, onFinished = std::move(onFinished)]() mutable {
         TransportTestResult res;
         try {
-            res = sslMode
-                      ? testSslTransport(profile, token)
-                      : testSshTransport(profile, token, true);
+            switch (kind) {
+            case TransportTestKind::Ssh:
+                res = testSshTransport(profile, token, true);
+                break;
+            case TransportTestKind::Ssl:
+                res = testSslTransport(profile, token);
+                break;
+            case TransportTestKind::HttpTunnel:
+                res = testHttpTunnelTransport(profile, token);
+                break;
+            case TransportTestKind::HttpTunnelProxy:
+                res = testHttpTunnelProxyTransport(profile, token);
+                break;
+            case TransportTestKind::NetworkProxy:
+                res = testNetworkProxyTransport(profile, token);
+                break;
+            }
         } catch (const std::exception &e) {
             res.ok = false;
             res.cancelled = token && token->load();
@@ -113,7 +134,7 @@ bool ConnectionTransportTester::confirmAndApplySshHostKey(
 
 void ConnectionTransportTester::executeForDialog(
     QWidget *dialogParent,
-    bool sslMode,
+    TransportTestKind kind,
     const ConnectionProfile &candidate,
     QString &directHostKeyOut,
     const std::function<bool(const QString &, const QString &)> &trustSshHop,
@@ -122,8 +143,25 @@ void ConnectionTransportTester::executeForDialog(
     std::function<void()> retryCallback) {
     if (busy_)
         return;
-    const QString busyText = trText(sslMode ? QStringLiteral("正在测试 SSL 连接")
-                                            : QStringLiteral("正在测试 SSH 连接"));
+    QString busyKey = QStringLiteral("正在测试 SSH 连接");
+    switch (kind) {
+    case TransportTestKind::Ssh:
+        busyKey = QStringLiteral("正在测试 SSH 连接");
+        break;
+    case TransportTestKind::Ssl:
+        busyKey = QStringLiteral("正在测试 SSL 连接");
+        break;
+    case TransportTestKind::HttpTunnel:
+        busyKey = QStringLiteral("正在测试 HTTP 隧道");
+        break;
+    case TransportTestKind::HttpTunnelProxy:
+        busyKey = QStringLiteral("正在测试 HTTP 代理");
+        break;
+    case TransportTestKind::NetworkProxy:
+        busyKey = QStringLiteral("正在测试网络代理");
+        break;
+    }
+    const QString busyText = trText(busyKey);
     if (setBusy) setBusy(true);
     if (showResult) showResult(busyText, {}, {});
     QPointer<ConnectionTransportTester> self(this);
@@ -149,8 +187,7 @@ void ConnectionTransportTester::executeForDialog(
         const QString hex = res.ok ? colors.success : colors.danger;
         if (showResult) showResult(msg, hex, res.detail);
     };
-    if (sslMode) runSslTest(candidate, std::move(handler));
-    else runSshTest(candidate, std::move(handler));
+    runTest(kind, candidate, std::move(handler));
 }
 
 } // namespace quesail::ui

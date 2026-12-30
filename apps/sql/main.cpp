@@ -3,12 +3,16 @@
 #include "quesail/sql/compiler/conversion.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/formatter_v16.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/compiler/script_context.hpp"
 #include "quesail/sql/lsp/server.hpp"
+#include "quesail/sql/optimizer/counterexample_generator.hpp"
+#include "quesail/sql/optimizer/deep_semantic_lint.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
+#include "quesail/sql/optimizer/sql_pattern_dsl.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
 #include "quesail/sql/optimizer/materialized_view.hpp"
 #include "quesail/sql/optimizer/plan_sql.hpp"
@@ -236,8 +240,8 @@ int main(int argc, char **argv) {
   std::optional<Dialect> dialect;
   SqlExtension extension = SqlExtension::None;
   bool ast = false, format = false, dumpStyle = false, optimize = false, evaluate = false;
-  bool lsp = false, lint = false;
-  std::string lintFormat = "text", lintConfigPath, cApiOp;
+  bool lsp = false, lint = false, deepLint = false, inferStyle = false;
+  std::string lintFormat = "text", lintConfigPath, patternDslPath, checkEquivPath, cApiOp;
   std::vector<std::string> lspSchemaPaths;
   std::string stylePath, preset = "Readable";
   std::optional<std::size_t> formatCursor;
@@ -412,6 +416,14 @@ int main(int argc, char **argv) {
       lsp = true;
     else if (arg == "--lint")
       lint = true;
+    else if (arg == "--deep-lint")
+      deepLint = true;
+    else if (arg == "--infer-style")
+      inferStyle = true;
+    else if (arg == "--pattern-dsl" && i + 1 < argc)
+      patternDslPath = argv[++i];
+    else if (arg == "--check-equiv" && i + 1 < argc)
+      checkEquivPath = argv[++i];
     else if (arg == "--lint-format" && i + 1 < argc)
       lintFormat = argv[++i];
     else if (arg == "--lint-config" && i + 1 < argc)
@@ -619,6 +631,65 @@ int main(int argc, char **argv) {
   }
   if (!materializationPath.empty())
     return rewriteUsingDeclarations(materializationPath, std::move(source), options, allowPartialMaterialization);
+  if (inferStyle) {
+    const std::vector<std::string_view> samples{source};
+    const auto rep = inferFormatStyleFromCorpus({*dialect, extension}, samples);
+    std::cout << "{\"ok\":true,\"confidence\":" << rep.confidence
+              << ",\"styleJson\":" << (rep.jsonConfig.empty() ? "{}" : rep.jsonConfig) << "}\n";
+    return 0;
+  }
+  if (!checkEquivPath.empty()) {
+    std::ifstream rhsFile(checkEquivPath, std::ios::binary);
+    if (!rhsFile) {
+      std::cerr << "Cannot open --check-equiv RHS file: " << checkEquivPath << '\n';
+      return 2;
+    }
+    const std::string rhsSql((std::istreambuf_iterator<char>(rhsFile)), std::istreambuf_iterator<char>());
+    MemoryCatalog emptyCat;
+    const auto rep = quesail::sql::optimizer::checkEquivalenceWithCounterexample(
+        {*dialect, extension}, source, rhsSql, emptyCat, names);
+    using S = quesail::sql::optimizer::USemiringStatus;
+    const char *statusStr = rep.verdict.status == S::ProvenEquivalent ? "proven_equivalent"
+                          : rep.verdict.status == S::ProvenNotEquivalent ? "proven_not_equivalent"
+                          : "unknown";
+    std::cout << "{\"status\":\"" << statusStr << "\",\"witnessFound\":"
+              << (rep.counterexample.found ? "true" : "false") << "}\n";
+    return rep.verdict.status == S::ProvenEquivalent ? 0
+         : rep.verdict.status == S::ProvenNotEquivalent ? 1
+         : 2;
+  }
+  if (deepLint) {
+    const DialectProfile profile{*dialect, extension};
+    auto allDiags = quesail::sql::optimizer::runDeepSemanticLint(profile, source, nullptr, names);
+    if (!patternDslPath.empty()) {
+      std::ifstream pf(patternDslPath, std::ios::binary);
+      if (!pf) {
+        std::cerr << "Cannot open --pattern-dsl file: " << patternDslPath << '\n';
+        return 2;
+      }
+      const std::string dslText((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
+      std::string perr;
+      const auto rules = quesail::sql::optimizer::parseSqlPatternRulePack(dslText, &perr);
+      const auto pDiags = quesail::sql::optimizer::lintWithPatternRules(profile, source, rules);
+      allDiags.insert(allDiags.end(), pDiags.begin(), pDiags.end());
+    }
+    const std::string uri = path.empty() || path == "-" ? "<stdin>" : path;
+    if (lintFormat == "sarif") {
+      std::cout << quesail::sql::lsp::formatLintDiagnosticsAsSarif(uri, source, allDiags) << '\n';
+    } else if (lintFormat == "json") {
+      std::cout << quesail::sql::lsp::formatLintDiagnosticsAsJson(uri, source, allDiags) << '\n';
+    } else {
+      SourceBuffer buf(source, uri);
+      for (const auto &d : allDiags) {
+        const auto pos = buf.position(d.range.begin);
+        std::cerr << uri << ':' << pos.line << ':' << pos.byteColumn << ": [" << d.ruleId << "] " << d.message << '\n';
+      }
+    }
+    const bool hasFailure = std::any_of(allDiags.begin(), allDiags.end(), [](const Diagnostic &d) {
+      return d.severity == DiagnosticSeverity::Error || d.severity == DiagnosticSeverity::Warning;
+    });
+    return hasFailure ? 1 : 0;
+  }
   if (convertDialect) {
     if (format || emitDialect || optimize) {
       std::cerr << "conversion cannot be combined with formatting/emission\n";

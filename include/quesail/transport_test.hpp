@@ -10,6 +10,14 @@
 
 namespace quesail {
 
+enum class TransportTestKind {
+    Ssh,
+    Ssl,
+    HttpTunnel,
+    HttpTunnelProxy,
+    NetworkProxy
+};
+
 enum class TlsProbeMode {
     DirectTls,
     PostgresStartTls,
@@ -45,5 +53,11 @@ TransportTestResult testSshTransport(const ConnectionProfile &profile,
                                      bool probeTargetEndpoint = true);
 TransportTestResult testSslTransport(const ConnectionProfile &profile,
                                      const Cancellation &cancel);
+TransportTestResult testHttpTunnelTransport(const ConnectionProfile &profile,
+                                            const Cancellation &cancel);
+TransportTestResult testHttpTunnelProxyTransport(const ConnectionProfile &profile,
+                                                 const Cancellation &cancel);
+TransportTestResult testNetworkProxyTransport(const ConnectionProfile &profile,
+                                              const Cancellation &cancel);
 
 } // namespace quesail

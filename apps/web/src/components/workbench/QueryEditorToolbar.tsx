@@ -50,6 +50,7 @@ interface QueryEditorToolbarProps {
   onOpenExplainCalibrate?: () => void;
   onOpenConversionFidelity?: () => void;
   onOpenLintRulePack?: () => void;
+  onOpenV16Insights?: () => void;
   onOpenRefactor?: () => void;
   continueOnError?: boolean;
   onToggleContinueOnError?: () => void;
@@ -82,6 +83,7 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
   onOpenExplainCalibrate,
   onOpenConversionFidelity,
   onOpenLintRulePack,
+  onOpenV16Insights,
   onOpenRefactor,
   continueOnError,
   onToggleContinueOnError,
@@ -142,6 +144,9 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
         ...(onOpenLintRulePack
           ? [{ key: 'lint-rule-pack', icon: <SafetyCertificateOutlined />, label: '团队 Lint 规则包', onClick: onOpenLintRulePack }]
           : []),
+        ...(onOpenV16Insights
+          ? [{ key: 'sql-v16-insights', icon: <SafetyCertificateOutlined />, label: 'SQL 深度诊断', onClick: onOpenV16Insights }]
+          : []),
         ...(onOpenRefactor
           ? [{ key: 'sql-refactor', icon: <EditOutlined />, label: t('refactor.menuLabel'), onClick: onOpenRefactor }]
           : []),
@@ -150,7 +155,7 @@ export const QueryEditorToolbar: React.FC<QueryEditorToolbarProps> = ({
     }
     items.push({ key: 'history', icon: <HistoryOutlined />, label: t('workbench.history'), onClick: onOpenHistory });
     return items;
-  }, [supportsSqlTools, hasAsset, onExpandSelectStar, onOpenConvertModal, onOpenConversionFidelity, onOpenLintRulePack, onOpenRefactor, onOpenHistory, t]);
+  }, [supportsSqlTools, hasAsset, onExpandSelectStar, onOpenConvertModal, onOpenConversionFidelity, onOpenLintRulePack, onOpenV16Insights, onOpenRefactor, onOpenHistory, t]);
 
   return (
     <div

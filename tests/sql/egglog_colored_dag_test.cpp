@@ -213,7 +213,7 @@ void testDagExtractorAndAutoCte() {
 
   // Duplicate derived table subquery should produce WITH cte_1 AS (...)
   const std::string dupSql =
-      "SELECT t1.id, t2.total_amt "
+      "SELECT t1.id, t2.age "
       "FROM (SELECT id, age FROM users WHERE age > 18) t1 "
       "INNER JOIN (SELECT id, age FROM users WHERE age > 18) t2 ON t1.id = t2.id";
   const auto res = extractDagWithCtesForSql(
@@ -365,9 +365,9 @@ void testProductionEntryPoints() {
 
     const auto emptyEq = verifySqlEquivalence(
         Dialect::PostgreSQL,
-        "SELECT id FROM users WHERE age > 100 AND age < 10",
+        "SELECT id FROM users WHERE age = score AND age > 100 AND score < 10",
         Dialect::PostgreSQL,
-        "SELECT id FROM users WHERE age > 50 AND age < 20",
+        "SELECT id FROM users WHERE age = score AND age > 50 AND score < 20",
         &cat,
         eqOpts);
     assert(emptyEq.status == EquivalenceStatus::Equivalent);

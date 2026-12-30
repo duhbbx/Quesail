@@ -60,6 +60,54 @@ public:
       const std::string &uri,
       std::optional<sql::compiler::SourceRange> range = std::nullopt) const;
 
+  std::string formatDirtyRanges(
+      const std::string &uri,
+      const std::vector<sql::compiler::SourceRange> &dirtyRanges) const;
+
+  sql::compiler::AiValidationReport validateAiSql(
+      const std::string &uri,
+      std::string_view candidateSql) const;
+
+  sql::optimizer::ExtendedEquivalenceReport checkEquivalenceWithWitness(
+      const std::string &uri,
+      std::string_view lhsSql,
+      std::string_view rhsSql) const;
+
+  sql::compiler::StyleInferenceReport inferFormatStyle(
+      sql::compiler::Dialect dialect,
+      const std::vector<std::string_view> &samples) const;
+
+  std::vector<sql::compiler::Diagnostic> lintWithPatternDsl(
+      const std::string &uri,
+      std::string_view dslText) const;
+
+  sql::optimizer::ConsolidatedIndexPlan solveWorkloadIndexes(
+      const std::string &uri,
+      const std::vector<sql::optimizer::WorkloadQuery> &workload,
+      const sql::optimizer::WorkloadIndexSolverOptions &options = {}) const;
+
+  sql::optimizer::SemanticOptReport optimizeSemantically(
+      const std::string &uri,
+      std::string_view sql,
+      const sql::optimizer::SemanticOptConfig &config = {}) const;
+
+  sql::optimizer::MultiDialectExtractionReport extractMultiDialectSql(
+      const std::string &uri,
+      std::string_view sql,
+      const std::vector<sql::compiler::DialectProfile> &targets) const;
+
+  sql::compiler::ProceduralDeepLoweringResult lowerProceduralMigration(
+      sql::compiler::DialectProfile source,
+      sql::compiler::DialectProfile target,
+      std::string_view sql) const;
+
+  sql::optimizer::DifferentialTestSuite synthesizeDifferentialTests(
+      const std::string &uri,
+      sql::compiler::DialectProfile source,
+      sql::compiler::DialectProfile target,
+      std::string_view sourceSql,
+      std::string_view targetSql) const;
+
   bool hasDocument(const std::string &uri) const;
 
   bool loadSchemaSql(

@@ -9,7 +9,10 @@
 #include "navigation_pane.hpp"
 #include "quick_entry_bar.hpp"
 #include "result_pivot_dialog.hpp"
+#include "git_workspace_controller.hpp"
 #include "script_repo_dock.hpp"
+#include "script_repo_query_tree.hpp"
+#include "script_repo_sidebar.hpp"
 #include "source_pane.hpp"
 #include "theme_style.hpp"
 #include "top_utility_toolbar.hpp"
@@ -21,9 +24,15 @@
 #include "quesail/fulltext_data_search.hpp"
 #include "quesail/local_store.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/query_library_index.hpp"
 #include "quesail/query_snippets.hpp"
 
+#include <QCryptographicHash>
 #include <QDir>
+#include <QFocusEvent>
+#include <QInputMethodEvent>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMenu>
@@ -36,6 +45,7 @@
 #include <QTabBar>
 #include <QTableView>
 #include <QTemporaryDir>
+#include <QTextEdit>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -369,6 +379,7 @@ private slots:
         auto *utilityBar = window.findChild<quesail::ui::TopUtilityToolbar *>(QStringLiteral("topUtilityToolbar"));
         QVERIFY(globalBar && utilityBar);
         QVERIFY(globalBar->isAncestorOf(utilityBar));
+        QVERIFY(window.findChild<QWidget *>(QStringLiteral("globalToolbarDivider")) == nullptr);
         QVERIFY(!utilityBar->isExpanded());
         auto *updateBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityUpdateButton"));
         auto *repoBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityScriptRepoButton"));
@@ -802,6 +813,180 @@ private slots:
         QCOMPARE(koKr->text(), QStringLiteral("한국어"));
         QCOMPARE(combo.itemText(0), QStringLiteral("简体中文"));
         QCOMPARE(combo.itemText(1), QStringLiteral("繁體中文"));
+    }
+
+    void scriptRepoQueryLibraryShowsLogicalTree() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString dataDir = dir.path();
+        const QString queriesRoot = QDir(dataDir).filePath(QStringLiteral("queries"));
+        const QString storePath = quesail::localStorePath(dataDir);
+
+        quesail::ConnectionProfile prof;
+        prof.id = QStringLiteral("prof-orders");
+        prof.name = QStringLiteral("订单库");
+        prof.driver = quesail::DatabaseKind::PostgreSQL;
+        prof.database = QStringLiteral("shop");
+        const QVector<quesail::ConnectionProfile> profiles{prof};
+
+        // 1. Legacy hashed directory containing legacy_report.sql
+        const QByteArray scopeJson =
+            QJsonDocument(QJsonArray{prof.id, QStringLiteral("shop"), QStringLiteral("public")})
+                .toJson(QJsonDocument::Compact);
+        const QString hashDir =
+            QString::fromLatin1(QCryptographicHash::hash(scopeJson, QCryptographicHash::Sha256).toHex());
+        QVERIFY(QDir().mkpath(queriesRoot + QLatin1Char('/') + hashDir));
+        {
+            QFile f(queriesRoot + QLatin1Char('/') + hashDir + QStringLiteral("/legacy_report.sql"));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write("SELECT 1;\n");
+        }
+
+        // 2. Readable files/ directory with one bound grouped file and one unbound orphan file
+        QVERIFY(QDir().mkpath(queriesRoot + QStringLiteral("/files")));
+        const QString dailyRel = QStringLiteral("files/daily.sql");
+        const QString dailyAbs = queriesRoot + QLatin1Char('/') + dailyRel;
+        {
+            QFile f(dailyAbs);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write("SELECT 2;\n");
+        }
+        {
+            QFile f(queriesRoot + QStringLiteral("/files/orphan.sql"));
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+            f.write("SELECT 3;\n");
+        }
+
+        quesail::QuerySnippetLibrary snippetLib;
+        snippetLib.groups.push_back(
+            quesail::QuerySnippetGroup{QStringLiteral("grp-fin"), prof.id, QStringLiteral("shop"),
+                                       QString(), QStringLiteral("财务")});
+        quesail::registerQueryLibraryFile(
+            dataDir, storePath, QStringLiteral("daily"), dailyRel,
+            quesail::QueryLibraryScope{prof.id, QStringLiteral("shop"), QStringLiteral("public")},
+            QStringLiteral("grp-fin"));
+
+        // Ensure legacy scope is synced so hashDir resolves -> prof/shop/public
+        quesail::updateQuerySnippets(storePath, [&](quesail::QuerySnippetLibrary &lib) {
+            lib.groups = snippetLib.groups;
+        });
+        snippetLib = quesail::loadQuerySnippets(storePath);
+        quesail::syncQueryLibraryIndex(
+            dataDir, storePath,
+            {quesail::QueryLibraryScope{prof.id, QStringLiteral("shop"), QStringLiteral("public")}},
+            snippetLib.files);
+
+        ScriptRepoSidebar sidebar(dataDir);
+        sidebar.setQueryLibraryTreeResolver([&] {
+            return quesail::desktop::resolveQueryLibraryRepoMetadata(dataDir, profiles, snippetLib, nullptr);
+        });
+        sidebar.mountAndActivateRepo(queriesRoot, QStringLiteral("查询库"));
+        sidebar.show();
+
+        auto *tree = sidebar.findChild<QTreeWidget *>();
+        QVERIFY(tree != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItemCount() >= 2, 5000);
+
+        QStringList topLabels;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i)
+            topLabels.append(tree->topLevelItem(i)->text(0));
+        QVERIFY2(topLabels.contains(QStringLiteral("订单库")), qPrintable(topLabels.join(QStringLiteral(", "))));
+        QVERIFY2(topLabels.contains(QStringLiteral("未绑定")), qPrintable(topLabels.join(QStringLiteral(", "))));
+        QVERIFY(!topLabels.contains(hashDir));
+        QVERIFY(!topLabels.contains(QStringLiteral("files")));
+
+        // Locate daily.sql and legacy_report.sql inside logical hierarchy
+        QTreeWidgetItem *connItem = nullptr;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            if (tree->topLevelItem(i)->text(0) == QStringLiteral("订单库"))
+                connItem = tree->topLevelItem(i);
+        }
+        QVERIFY(connItem != nullptr);
+        QCOMPARE(connItem->childCount(), 1);
+        QTreeWidgetItem *dbItem = connItem->child(0);
+        QCOMPARE(dbItem->text(0), QStringLiteral("shop / public"));
+
+        QString foundDailyAbs, foundDailyRel, foundLegacyRel;
+        std::function<void(QTreeWidgetItem *)> walk = [&](QTreeWidgetItem *p) {
+            for (int i = 0; i < p->childCount(); ++i) {
+                QTreeWidgetItem *ch = p->child(i);
+                const QString rel = ch->data(0, quesail::desktop::script_repo_roles::kRoleRelPath).toString();
+                if (ch->text(0) == QStringLiteral("daily.sql")) {
+                    foundDailyAbs = ch->data(0, quesail::desktop::script_repo_roles::kRoleAbsPath).toString();
+                    foundDailyRel = rel;
+                    QCOMPARE(p->text(0), QStringLiteral("财务"));
+                } else if (ch->text(0) == QStringLiteral("legacy_report.sql")) {
+                    foundLegacyRel = rel;
+                }
+                walk(ch);
+            }
+        };
+        walk(dbItem);
+        QCOMPARE(QFileInfo(foundDailyAbs).canonicalFilePath(), QFileInfo(dailyAbs).canonicalFilePath());
+        QCOMPARE(foundDailyRel, dailyRel);
+        QCOMPARE(foundLegacyRel, hashDir + QStringLiteral("/legacy_report.sql"));
+
+        // Search by connection name filters to bound items only
+        auto *search = sidebar.findChild<QLineEdit *>();
+        QVERIFY(search != nullptr);
+        search->setText(QStringLiteral("订单库"));
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItemCount() == 1, 2000);
+        QCOMPARE(tree->topLevelItem(0)->text(0), QStringLiteral("订单库"));
+
+        // resolveRepoScriptTarget honors query library index binding
+        const auto resolved = resolveRepoScriptTarget(
+            dataDir, queriesRoot, dailyAbs, dailyRel, profiles, QString(), QString(), QString());
+        QCOMPARE(resolved.profileId, prof.id);
+        QCOMPARE(resolved.database, QStringLiteral("shop"));
+        QCOMPARE(resolved.schema, QStringLiteral("public"));
+    }
+
+    void imePreeditHidesMultiLinePlaceholderAndRestoresOnFinish() {
+        quesail::ui::installUiAutoTranslator(qApp);
+
+        {
+            QPlainTextEdit edit;
+            const QString expected = QStringLiteral("记录用途、环境或维护人。请勿填写密码。");
+            edit.setPlaceholderText(expected);
+
+            QInputMethodEvent preedit(QStringLiteral("f's'd'f"), {});
+            QCoreApplication::sendEvent(&edit, &preedit);
+            QVERIFY(edit.placeholderText().isEmpty());
+
+            QInputMethodEvent commit;
+            QCoreApplication::sendEvent(&edit, &commit);
+            QCOMPARE(edit.placeholderText(), expected);
+
+            QInputMethodEvent preeditAgain(QStringLiteral("nihao"), {});
+            QCoreApplication::sendEvent(&edit, &preeditAgain);
+            QVERIFY(edit.placeholderText().isEmpty());
+
+            QFocusEvent focusOut(QEvent::FocusOut);
+            QCoreApplication::sendEvent(&edit, &focusOut);
+            QCOMPARE(edit.placeholderText(), expected);
+        }
+
+        {
+            QTextEdit edit;
+            const QString expected = QStringLiteral("输入备注");
+            edit.setPlaceholderText(expected);
+
+            QInputMethodEvent preedit(QStringLiteral("f's'd'f"), {});
+            QCoreApplication::sendEvent(&edit, &preedit);
+            QVERIFY(edit.placeholderText().isEmpty());
+
+            QInputMethodEvent commit;
+            QCoreApplication::sendEvent(&edit, &commit);
+            QCOMPARE(edit.placeholderText(), expected);
+
+            QInputMethodEvent preeditAgain(QStringLiteral("nihao"), {});
+            QCoreApplication::sendEvent(&edit, &preeditAgain);
+            QVERIFY(edit.placeholderText().isEmpty());
+
+            QFocusEvent focusOut(QEvent::FocusOut);
+            QCoreApplication::sendEvent(&edit, &focusOut);
+            QCOMPARE(edit.placeholderText(), expected);
+        }
     }
 };
 

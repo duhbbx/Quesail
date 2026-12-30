@@ -137,6 +137,131 @@ std::string EditorLspSession::formatDocument(
   }
 }
 
+std::string EditorLspSession::formatDirtyRanges(
+    const std::string &uri,
+    const std::vector<sql::compiler::SourceRange> &dirtyRanges) const {
+  if (uri.empty()) return {};
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (docVersions_.find(uri) == docVersions_.end()) return {};
+  try {
+    return server_.formatDirtyRanges(uri, dirtyRanges);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+sql::compiler::AiValidationReport EditorLspSession::validateAiSql(
+    const std::string &uri,
+    std::string_view candidateSql) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.validateAiSql(uri, candidateSql);
+  } catch (const std::exception &) {
+    sql::compiler::AiValidationReport fallback;
+    fallback.originalSql = std::string(candidateSql);
+    fallback.repairedSql = std::string(candidateSql);
+    return fallback;
+  }
+}
+
+sql::optimizer::ExtendedEquivalenceReport EditorLspSession::checkEquivalenceWithWitness(
+    const std::string &uri,
+    std::string_view lhsSql,
+    std::string_view rhsSql) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.checkEquivalenceWithWitness(uri, lhsSql, rhsSql);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+sql::compiler::StyleInferenceReport EditorLspSession::inferFormatStyle(
+    sql::compiler::Dialect dialect,
+    const std::vector<std::string_view> &samples) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.inferFormatStyle(dialect, samples);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+std::vector<sql::compiler::Diagnostic> EditorLspSession::lintWithPatternDsl(
+    const std::string &uri,
+    std::string_view dslText) const {
+  if (uri.empty()) return {};
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (docVersions_.find(uri) == docVersions_.end()) return {};
+  try {
+    return server_.lintWithPatternDsl(uri, dslText);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+sql::optimizer::ConsolidatedIndexPlan EditorLspSession::solveWorkloadIndexes(
+    const std::string &uri,
+    const std::vector<sql::optimizer::WorkloadQuery> &workload,
+    const sql::optimizer::WorkloadIndexSolverOptions &options) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.solveWorkloadIndexes(uri, workload, options);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+sql::optimizer::SemanticOptReport EditorLspSession::optimizeSemantically(
+    const std::string &uri,
+    std::string_view sql,
+    const sql::optimizer::SemanticOptConfig &config) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.optimizeSemantically(uri, sql, config);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+sql::optimizer::MultiDialectExtractionReport EditorLspSession::extractMultiDialectSql(
+    const std::string &uri,
+    std::string_view sql,
+    const std::vector<sql::compiler::DialectProfile> &targets) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.extractMultiDialectSql(uri, sql, targets);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+sql::compiler::ProceduralDeepLoweringResult EditorLspSession::lowerProceduralMigration(
+    sql::compiler::DialectProfile source,
+    sql::compiler::DialectProfile target,
+    std::string_view sql) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.lowerProceduralMigration(source, target, sql);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
+sql::optimizer::DifferentialTestSuite EditorLspSession::synthesizeDifferentialTests(
+    const std::string &uri,
+    sql::compiler::DialectProfile source,
+    sql::compiler::DialectProfile target,
+    std::string_view sourceSql,
+    std::string_view targetSql) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.synthesizeDifferentialTests(uri, source, target, sourceSql, targetSql);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
 bool EditorLspSession::hasDocument(const std::string &uri) const {
   if (uri.empty()) return false;
   std::lock_guard<std::mutex> lock(mutex_);

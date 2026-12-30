@@ -35,7 +35,24 @@ func (s *Server) evaluateSQLLint(ctx context.Context, sqlText, envTier string) [
 		return nil
 	}
 	rules := s.loadSQLLintRules(ctx)
-	return sqllint.Evaluate(sqlText, envTier, rules)
+	violations := sqllint.Evaluate(sqlText, envTier, rules)
+	v16 := s.evaluateV16PatternAndDeepLint(ctx, sqlText, "", envTier)
+	if len(v16) == 0 {
+		return violations
+	}
+	seen := make(map[string]struct{}, len(violations))
+	for _, v := range violations {
+		seen[v.RuleID+"|"+v.Message] = struct{}{}
+	}
+	for _, v := range v16 {
+		key := v.RuleID + "|" + v.Message
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		violations = append(violations, v)
+	}
+	return violations
 }
 
 func (s *Server) sqllintDiagnostics(ctx context.Context, sqlText, envTier string) []worker.SQLDiagnostic {

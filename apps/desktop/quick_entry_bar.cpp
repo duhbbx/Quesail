@@ -1,7 +1,6 @@
 #include "quick_entry_bar.hpp"
 #include "quick_action_icons.hpp"
 #include "top_utility_toolbar.hpp"
-#include <QFrame>
 #include <QHBoxLayout>
 
 namespace quesail::ui {
@@ -70,11 +69,6 @@ QuickEntryBar::QuickEntryBar(QWidget *parent) : OverflowStrip(parent) {
 
     complete(actions);
     row()->addStretch();
-
-    auto *divider = new QFrame(this);
-    divider->setObjectName(QStringLiteral("globalToolbarDivider"));
-    divider->setFixedSize(1, 20);
-    row()->addWidget(divider, 0, Qt::AlignVCenter);
 
     utilityBar_ = new TopUtilityToolbar(this);
     row()->addWidget(utilityBar_, 0, Qt::AlignVCenter);

@@ -830,7 +830,7 @@ void ConnectionDialog::buildSettings() {
     databaseLabel_->setBuddy(database_);
 
     extra_ = new ConnectionOptionsEditor(this); transportTester_ = new quesail::ui::ConnectionTransportTester(this);
-    extra_->testSshRequested = [this] { runTransportTest(false); }; extra_->testSslRequested = [this] { runTransportTest(true); };
+    extra_->testTransportRequested = [this](quesail::TransportTestKind kind) { runTransportTest(kind); };
     extra_->setSshDefaults(sshDefaults_);
     sshEnvironment_ = new quesail::ui::Select(extra_->sshPage);
     sshEnvironment_->setObjectName("sshEnvironmentSelect");
@@ -2421,10 +2421,10 @@ void ConnectionDialog::handleSaveClicked() {
     if (!promptMissingDriverIfNeeded(c)) { createCancel_ = quesail::cancellation(); localCreate_->beginCreateSave(this, c, createCancel_, [this](bool b) { setTesting(b); }, [this](const QString& m, const QString& col) { setResult(m, col); }, [this](const QString& norm) { createCancel_.reset(); database_->setText(norm); localCreated_ = true; localCreate_->resetToOpenMode(); accept(); }); }
 }
 void ConnectionDialog::reject(){if(createCancel_)createCancel_->store(true);if(transportTester_)transportTester_->cancel();if(testing_)service_.cancel();Dialog::reject();}
-void ConnectionDialog::runTransportTest(bool sslMode) {
+void ConnectionDialog::runTransportTest(quesail::TransportTestKind kind) {
     if (testing_ || !transportTester_) return;
-    auto c = profile(); if ((c.driver == K::Ssh || c.ssh.enabled) && !c.ssh.jumpIds.isEmpty() && resolveSshRoute_ && !resolveSshRoute_(c, true)) return;
-    transportTester_->executeForDialog(this, sslMode, c, extra_->hostKey, [this](const QString &hopId, const QString &key) { return trustJumpHopHostKey(hopId, key); }, [this](bool b) { setTesting(b); }, [this, sslMode](const QString &m, const QString &hex, const QString &det) { if (sslMode) extra_->setSslTestResult(m, hex, det); else extra_->setSshTestResult(m, hex, det); setResult(m, hex); }, [this, sslMode] { runTransportTest(sslMode); });
+    auto c = profile(); if ((kind == quesail::TransportTestKind::Ssh || kind == quesail::TransportTestKind::Ssl) && (c.driver == K::Ssh || c.ssh.enabled) && !c.ssh.jumpIds.isEmpty() && resolveSshRoute_ && !resolveSshRoute_(c, true)) return;
+    transportTester_->executeForDialog(this, kind, c, extra_->hostKey, [this](const QString &hopId, const QString &key) { return trustJumpHopHostKey(hopId, key); }, [this](bool b) { setTesting(b); }, [this, kind](const QString &m, const QString &hex, const QString &det) { extra_->setTransportTestResult(kind, m, hex, det); setResult(m, hex); }, [this, kind] { runTransportTest(kind); });
 }
 
 namespace { constexpr auto kFavoriteDriversKey = "connectionDialog/favoriteDrivers"; }

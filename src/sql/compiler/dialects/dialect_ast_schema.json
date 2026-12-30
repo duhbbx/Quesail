@@ -152,6 +152,320 @@
         { "op": "slot", "slot": "name" },
         { "op": "opt_kw", "value": "WITH DATA", "slot": "withData" }
       ]
+    },
+    {
+      "name": "CreateSchema",
+      "kind": "ddl_namespace",
+      "keywords": ["CREATE", "SCHEMA"],
+      "dumpTag": "create_schema",
+      "slots": [
+        { "name": "ifNotExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "authorization", "type": "identifier", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "SCHEMA" },
+        { "op": "opt_kw", "value": "IF NOT EXISTS", "slot": "ifNotExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kv", "kw": "AUTHORIZATION", "slot": "authorization" }
+      ]
+    },
+    {
+      "name": "DropSchema",
+      "kind": "ddl_namespace",
+      "keywords": ["DROP", "SCHEMA"],
+      "dumpTag": "drop_schema",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "cascade", "type": "bool", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "SCHEMA" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kw", "value": "CASCADE", "slot": "cascade" }
+      ]
+    },
+    {
+      "name": "CreateSequence",
+      "kind": "ddl_sequence",
+      "keywords": ["CREATE", "SEQUENCE"],
+      "dumpTag": "create_sequence",
+      "slots": [
+        { "name": "ifNotExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "startWith", "type": "expr_or_literal", "optional": true },
+        { "name": "incrementBy", "type": "expr_or_literal", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "SEQUENCE" },
+        { "op": "opt_kw", "value": "IF NOT EXISTS", "slot": "ifNotExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kv", "kw": "START WITH", "slot": "startWith" },
+        { "op": "opt_kv", "kw": "INCREMENT BY", "slot": "incrementBy" }
+      ]
+    },
+    {
+      "name": "DropSequence",
+      "kind": "ddl_sequence",
+      "keywords": ["DROP", "SEQUENCE"],
+      "dumpTag": "drop_sequence",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "cascade", "type": "bool", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "SEQUENCE" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kw", "value": "CASCADE", "slot": "cascade" }
+      ]
+    },
+    {
+      "name": "CreateSynonym",
+      "kind": "ddl_alias",
+      "keywords": ["CREATE", "SYNONYM"],
+      "dumpTag": "create_synonym",
+      "slots": [
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "target", "type": "qualified_name", "optional": false }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "SYNONYM" },
+        { "op": "slot", "slot": "name" },
+        { "op": "kw", "value": "FOR" },
+        { "op": "slot", "slot": "target" }
+      ]
+    },
+    {
+      "name": "DropSynonym",
+      "kind": "ddl_alias",
+      "keywords": ["DROP", "SYNONYM"],
+      "dumpTag": "drop_synonym",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "SYNONYM" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" }
+      ]
+    },
+    {
+      "name": "CreateDatabase",
+      "kind": "ddl_admin",
+      "keywords": ["CREATE", "DATABASE"],
+      "dumpTag": "create_database",
+      "slots": [
+        { "name": "ifNotExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "identifier", "optional": false },
+        { "name": "options", "type": "option_list", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "DATABASE" },
+        { "op": "opt_kw", "value": "IF NOT EXISTS", "slot": "ifNotExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_tail", "kw": "WITH", "slot": "options" }
+      ]
+    },
+    {
+      "name": "DropDatabase",
+      "kind": "ddl_admin",
+      "keywords": ["DROP", "DATABASE"],
+      "dumpTag": "drop_database",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "identifier", "optional": false }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "DATABASE" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" }
+      ]
+    },
+    {
+      "name": "CreateDomain",
+      "kind": "ddl_type",
+      "keywords": ["CREATE", "DOMAIN"],
+      "dumpTag": "create_domain",
+      "slots": [
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "baseType", "type": "identifier", "optional": false }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "DOMAIN" },
+        { "op": "slot", "slot": "name" },
+        { "op": "kw", "value": "AS" },
+        { "op": "slot", "slot": "baseType" }
+      ]
+    },
+    {
+      "name": "DropDomain",
+      "kind": "ddl_type",
+      "keywords": ["DROP", "DOMAIN"],
+      "dumpTag": "drop_domain",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "cascade", "type": "bool", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "DOMAIN" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kw", "value": "CASCADE", "slot": "cascade" }
+      ]
+    },
+    {
+      "name": "CreateRole",
+      "kind": "ddl_security",
+      "keywords": ["CREATE", "ROLE"],
+      "dumpTag": "create_role",
+      "slots": [
+        { "name": "ifNotExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "identifier", "optional": false },
+        { "name": "options", "type": "option_list", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "ROLE" },
+        { "op": "opt_kw", "value": "IF NOT EXISTS", "slot": "ifNotExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_tail", "kw": "WITH", "slot": "options" }
+      ]
+    },
+    {
+      "name": "DropRole",
+      "kind": "ddl_security",
+      "keywords": ["DROP", "ROLE"],
+      "dumpTag": "drop_role",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "identifier", "optional": false }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "ROLE" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" }
+      ]
+    },
+    {
+      "name": "DropExtension",
+      "kind": "ddl_admin",
+      "keywords": ["DROP", "EXTENSION"],
+      "dumpTag": "drop_extension",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "identifier", "optional": false },
+        { "name": "cascade", "type": "bool", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "EXTENSION" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kw", "value": "CASCADE", "slot": "cascade" }
+      ]
+    },
+    {
+      "name": "DropPublication",
+      "kind": "ddl_replication",
+      "keywords": ["DROP", "PUBLICATION"],
+      "dumpTag": "drop_publication",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "identifier", "optional": false }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "PUBLICATION" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" }
+      ]
+    },
+    {
+      "name": "DropSubscription",
+      "kind": "ddl_replication",
+      "keywords": ["DROP", "SUBSCRIPTION"],
+      "dumpTag": "drop_subscription",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "identifier", "optional": false }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "SUBSCRIPTION" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" }
+      ]
+    },
+    {
+      "name": "DropType",
+      "kind": "ddl_type",
+      "keywords": ["DROP", "TYPE"],
+      "dumpTag": "drop_type",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "cascade", "type": "bool", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "TYPE" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kw", "value": "CASCADE", "slot": "cascade" }
+      ]
+    },
+    {
+      "name": "CreateCollation",
+      "kind": "ddl_type",
+      "keywords": ["CREATE", "COLLATION"],
+      "dumpTag": "create_collation",
+      "slots": [
+        { "name": "ifNotExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "options", "type": "option_list", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "CREATE" },
+        { "op": "kw", "value": "COLLATION" },
+        { "op": "opt_kw", "value": "IF NOT EXISTS", "slot": "ifNotExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_tail", "kw": "FROM", "slot": "options" }
+      ]
+    },
+    {
+      "name": "DropCollation",
+      "kind": "ddl_type",
+      "keywords": ["DROP", "COLLATION"],
+      "dumpTag": "drop_collation",
+      "slots": [
+        { "name": "ifExists", "type": "bool", "optional": true },
+        { "name": "name", "type": "qualified_name", "optional": false },
+        { "name": "cascade", "type": "bool", "optional": true }
+      ],
+      "pattern": [
+        { "op": "kw", "value": "DROP" },
+        { "op": "kw", "value": "COLLATION" },
+        { "op": "opt_kw", "value": "IF EXISTS", "slot": "ifExists" },
+        { "op": "slot", "slot": "name" },
+        { "op": "opt_kw", "value": "CASCADE", "slot": "cascade" }
+      ]
     }
   ]
 }

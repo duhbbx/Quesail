@@ -1264,7 +1264,6 @@
     "当前已保存值": "Current Saved Value",
     "当前序列参数只读；可以查看定义、复制 SQL 或新建序列。": "Current sequence parameters are read-only; you can view the definition, copy SQL, or create a new sequence.",
     "当前数据库没有可读取的依赖关系。": "The current database has no readable dependencies.",
-    "当前有 %1 个未保存标签页、%2 个运行中任务；重启更新前会自动保存查询现场。": "%1 unsaved tab(s) and %2 active task(s). Your query session will be saved automatically before restarting.",
     "当前有数据库操作正在进行，请稍后重试。": "A database operation is currently in progress. Please try again later.",
     "当前服务不支持或无权读取版本控制": "Versioning is unsupported or access is denied",
     "当前未检测到字段重命名、删除或收窄变更。": "No column rename, drop, or narrowing changes detected.",

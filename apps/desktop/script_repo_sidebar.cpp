@@ -9,6 +9,7 @@
 #include "message_dialog.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
+#include "script_repo_query_tree.hpp"
 #include "ui_motion.hpp"
 
 #include <QAction>
@@ -39,13 +40,7 @@
 #include <QVBoxLayout>
 
 namespace {
-constexpr int kRoleAbsPath = Qt::UserRole;
-constexpr int kRoleRelPath = Qt::UserRole + 1;
-constexpr int kRoleIsDir = Qt::UserRole + 2;
-constexpr int kRoleStatus = Qt::UserRole + 3;
-constexpr int kRoleStaged = Qt::UserRole + 4;
-constexpr int kRoleUnstaged = Qt::UserRole + 5;
-constexpr int kRoleLineCount = Qt::UserRole + 6;
+using namespace quesail::desktop::script_repo_roles;
 
 class ScriptRepoItemDelegate final : public QStyledItemDelegate {
 public:
@@ -465,6 +460,12 @@ void ScriptRepoSidebar::reloadMountedRepos() {
     refreshCurrentRepo();
 }
 
+void ScriptRepoSidebar::setQueryLibraryTreeResolver(quesail::desktop::QueryLibraryTreeResolver resolver) {
+    queryLibraryResolver_ = std::move(resolver);
+    if (quesail::desktop::isQueryLibraryRepoPath(dataDirectory_, summary_.repoRoot) && !entries_.isEmpty())
+        rebuildTree(false);
+}
+
 void ScriptRepoSidebar::mountAndActivateRepo(const QString &repoPath, const QString &label) {
     const QString root = quesail::findGitRepoRoot(repoPath);
     const QString target = root.isEmpty() ? QDir::cleanPath(repoPath) : root;
@@ -815,45 +816,7 @@ void ScriptRepoSidebar::applyGitEnrichment(const QString &repo, bool sqlOnly,
         return;
     }
     // Patch existing tree items in place so we never flicker or collapse expanded folders.
-    const auto &c = quesail::activeThemeSpec().colors;
-    const QColor warningColor(c.warning), dangerColor(c.danger), successColor(c.success), defaultColor(c.textPrimary);
-    std::function<void(QTreeWidgetItem *)> patchItem = [&](QTreeWidgetItem *p) {
-        const int n = p ? p->childCount() : tree_->topLevelItemCount();
-        for (int i = 0; i < n; ++i) {
-            QTreeWidgetItem *it = p ? p->child(i) : tree_->topLevelItem(i);
-            if (!it)
-                continue;
-            const QString rel = it->data(0, kRoleRelPath).toString();
-            if (it->data(0, kRoleIsDir).toBool()) {
-                it->setForeground(0, dirtyDirs.contains(rel) ? warningColor : defaultColor);
-                patchItem(it);
-                continue;
-            }
-            const int slash = rel.lastIndexOf(QLatin1Char('/'));
-            const QString fileName = slash >= 0 ? rel.mid(slash + 1) : rel;
-            if (auto st = statusByPath.constFind(rel); st != statusByPath.constEnd()) {
-                it->setText(0, fileName + QStringLiteral("  [%1]").arg(st->statusCode));
-                it->setData(0, kRoleStatus, st->statusCode);
-                it->setData(0, kRoleStaged, st->staged);
-                it->setData(0, kRoleUnstaged, st->unstaged);
-                const QColor tint = st->statusCode.contains(QLatin1Char('D'))
-                                        ? dangerColor
-                                        : (st->statusCode == QLatin1String("??") || st->statusCode.contains(QLatin1Char('A')))
-                                              ? successColor
-                                              : warningColor;
-                it->setForeground(0, tint);
-            } else if (!it->data(0, kRoleStatus).toString().isEmpty()) {
-                it->setText(0, fileName);
-                it->setData(0, kRoleStatus, QString());
-                it->setData(0, kRoleStaged, false);
-                it->setData(0, kRoleUnstaged, false);
-                it->setForeground(0, defaultColor);
-            }
-        }
-    };
-    patchItem(nullptr);
-    if (tree_->viewport())
-        tree_->viewport()->update();
+    quesail::desktop::patchScriptRepoTreeGitStatus(tree_, statusByPath, dirtyDirs);
 }
 
 void ScriptRepoSidebar::updateModeChrome() {
@@ -905,6 +868,10 @@ void ScriptRepoSidebar::rebuildTree(bool preserveExpanded) {
 
     const QString query = searchInput_->text().trimmed();
     const QString mode = filterMode_->currentData().toString();
+    if (quesail::desktop::isQueryLibraryRepoPath(dataDirectory_, summary_.repoRoot) && queryLibraryResolver_) {
+        quesail::desktop::buildQueryLibraryRepoTree(tree_, summary_.repoRoot, entries_, queryLibraryResolver_(), query, mode, preserveExpanded, expandedDirs);
+        return;
+    }
     const auto &c = quesail::activeThemeSpec().colors;
     const QIcon folderIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false);
     const QIcon queryIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Query, false);
@@ -1018,7 +985,7 @@ void ScriptRepoSidebar::scheduleLazyLineCounts(QTreeWidgetItem *parentItem) {
     if (activeRepoRoot_.isEmpty() || summary_.repoRoot.isEmpty() || !tree_)
         return;
     const QString parentRel = parentItem ? parentItem->data(0, kRoleRelPath).toString() : QString();
-    const int maxDepth = parentItem ? 0 : 2;
+    const int maxDepth = parentItem ? 0 : 3;
     const int maxBatch = parentItem ? 80 : 40;
     const qint64 budgetMs = parentItem ? 40 : 25;
     QVector<QPair<QString, QString>> targets;
@@ -1335,9 +1302,21 @@ void ScriptRepoSidebar::showTreeContextMenu(const QPoint &pos) {
         return;
     QTreeWidgetItem *item = tree_->itemAt(pos);
     QMenu menu(this);
+    const bool isQueryLib = quesail::desktop::isQueryLibraryRepoPath(dataDirectory_, summary_.repoRoot);
+    auto createScoped = [this](const QString &pid, const QString &db, const QString &sc, const QString &gid) {
+        QString abs, rel;
+        if (quesail::desktop::createScopedQueryLibraryFile(this, dataDirectory_, pid, db, sc, gid, &abs, &rel)) {
+            refreshCurrentRepo();
+            emit openScriptRequested(summary_.repoRoot, abs, rel);
+        }
+    };
     if (!item) {
-        menu.addAction(quesail::trText(QStringLiteral("新建 SQL 文件")), this, [this] { createNewSqlFile(summary_.repoRoot); });
-        menu.addAction(quesail::trText(QStringLiteral("新建目录")), this, [this] { createNewSubFolder(summary_.repoRoot); });
+        menu.addAction(quesail::trText(QStringLiteral("新建 SQL 文件")), this, [this, isQueryLib, createScoped] {
+            if (isQueryLib) createScoped(QString(), QString(), QString(), QString());
+            else createNewSqlFile(summary_.repoRoot);
+        });
+        if (!isQueryLib)
+            menu.addAction(quesail::trText(QStringLiteral("新建目录")), this, [this] { createNewSubFolder(summary_.repoRoot); });
         if (summary_.isGitRepo)
             menu.addAction(quesail::trText(QStringLiteral("打开 Git 工作区")), this, [this] { emit openGitWorkspaceRequested(summary_.repoRoot); });
         menu.exec(tree_->viewport()->mapToGlobal(pos));
@@ -1347,11 +1326,18 @@ void ScriptRepoSidebar::showTreeContextMenu(const QPoint &pos) {
     const QString abs = item->data(0, kRoleAbsPath).toString();
     const QString rel = item->data(0, kRoleRelPath).toString();
     const bool isDir = item->data(0, kRoleIsDir).toBool();
+    const bool isVirtualDir = item->data(0, kRoleIsVirtualDir).toBool();
     const QString status = item->data(0, kRoleStatus).toString();
     const bool staged = item->data(0, kRoleStaged).toBool();
     const bool unstaged = item->data(0, kRoleUnstaged).toBool();
 
-    if (isDir) {
+    if (isDir && isVirtualDir) {
+        const QString pid = item->data(0, kRoleVirtualProfileId).toString();
+        const QString db = item->data(0, kRoleVirtualDatabase).toString();
+        const QString sc = item->data(0, kRoleVirtualSchema).toString();
+        const QString gid = item->data(0, kRoleVirtualGroupId).toString();
+        menu.addAction(quesail::trText(QStringLiteral("新建 SQL 文件")), this, [createScoped, pid, db, sc, gid] { createScoped(pid, db, sc, gid); });
+    } else if (isDir) {
         menu.addAction(quesail::trText(QStringLiteral("新建 SQL 文件")), this, [this, abs] { createNewSqlFile(abs); });
         menu.addAction(quesail::trText(QStringLiteral("新建目录")), this, [this, abs] { createNewSubFolder(abs); });
         menu.addAction(quesail::trText(QStringLiteral("重命名")), this, [this, abs] { renameTreeEntry(abs); });
@@ -1457,10 +1443,13 @@ void ScriptRepoSidebar::renameTreeEntry(const QString &absPath) {
     if (!ok || nextName.isEmpty() || nextName == fi.fileName())
         return;
     const QString target = fi.dir().filePath(nextName);
-    if (!QFile::rename(absPath, target))
+    if (!QFile::rename(absPath, target)) {
         quesail::ui::MessageDialog::warning(this, quesail::trText(QStringLiteral("重命名失败")), target);
-    else
+    } else {
+        if (quesail::desktop::isQueryLibraryRepoPath(dataDirectory_, summary_.repoRoot))
+            quesail::desktop::updateQueryLibraryIndexOnRename(dataDirectory_, summary_.repoRoot, absPath, target);
         refreshCurrentRepo();
+    }
 }
 
 void ScriptRepoSidebar::deleteTreeEntry(const QString &absPath, const QString &relPath) {

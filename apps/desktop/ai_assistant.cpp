@@ -6,6 +6,7 @@
 #include "quesail/agent_review.hpp"
 #include "components.hpp"
 #include "editor.hpp"
+#include "editor_v16_live_bridge.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
 #include "quesail/agent_access.hpp"
@@ -871,28 +872,22 @@ private:
             QTextCursor cursor(block);
             QTextBlockFormat strip;
             strip.setAlignment(Qt::AlignRight);
-            strip.setTopMargin(2);
-            strip.setBottomMargin(chatSpacing(density_).paragraphs);
-            strip.setRightMargin(6);
-            cursor.setBlockFormat(strip);
-            cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
-            cursor.removeSelectedText();
+            strip.setTopMargin(2); strip.setBottomMargin(chatSpacing(density_).paragraphs); strip.setRightMargin(6);
+            cursor.setBlockFormat(strip); cursor.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor); cursor.removeSelectedText();
             const auto addAction = [&](SqlAction action, const QString &label) {
-                const QUrl url("quesail-sql:" + text +
-                               (action == SqlAction::Toggle ? "/fold" : action == SqlAction::Run ? "/run" : "/copy"));
+                const QUrl url("quesail-sql:" + text + (action == SqlAction::Toggle ? "/fold" : action == SqlAction::Run ? "/run" : "/copy"));
                 sqlActions_.insert(url, {action, i});
-                QTextCharFormat link;
-                link.setAnchor(true);
-                link.setAnchorHref(url.toString());
-                link.setForeground(QColor(quesail::activeThemeSpec().colors.accentText));
-                link.setFontUnderline(true);
+                QTextCharFormat link; link.setAnchor(true); link.setAnchorHref(url.toString()); link.setForeground(QColor(quesail::activeThemeSpec().colors.accentText)); link.setFontUnderline(true);
                 cursor.insertText(label, link);
             };
             if (snippets_.at(i).foldable) {
-                addAction(SqlAction::Toggle, expanded_.contains(i)
-                    ? quesail::trText(QStringLiteral("折叠 SQL"))
-                    : quesail::trText(QStringLiteral("展开 SQL")));
+                addAction(SqlAction::Toggle, expanded_.contains(i) ? quesail::trText(QStringLiteral("折叠 SQL")) : quesail::trText(QStringLiteral("展开 SQL")));
                 cursor.insertText("    ", QTextCharFormat{});
+            }
+            if (const auto guard = quesail::desktop::guardAiSqlBlockV16(sql::compiler::Dialect::PostgreSQL, snippets_.at(i).sql); !guard.badgeText.isEmpty()) {
+                if (guard.autoRepaired && !guard.repairedSql.isEmpty()) snippets_[i].sql = guard.repairedSql;
+                QTextCharFormat badgeFmt; badgeFmt.setForeground(QColor(quesail::activeThemeSpec().colors.textMuted));
+                cursor.insertText(guard.badgeText + QStringLiteral("    "), badgeFmt);
             }
             addAction(SqlAction::Copy, quesail::trText(QStringLiteral("复制 SQL")));
             if (execute_) {

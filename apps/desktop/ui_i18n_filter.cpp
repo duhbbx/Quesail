@@ -18,6 +18,7 @@
 #include <QEvent>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QInputMethodEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -360,15 +361,29 @@ void translateSingleWidget(QWidget *w) {
             lineEdit->setPlaceholderText(next);
     } else if (auto *plainEdit = qobject_cast<QPlainTextEdit *>(w)) {
         // Translate placeholder only; never touch document text.
+        const bool hidden = plainEdit->property("_qImePlaceholderHidden").toBool();
+        const QString source = hidden ? plainEdit->property("_qImeSavedPlaceholder").toString()
+                                      : plainEdit->placeholderText();
         const QString next = resolveTrackedTranslation(
-            plainEdit, "_qI18nPlaceholderKey", "_qI18nPlaceholderOut", plainEdit->placeholderText(), &changed);
-        if (changed)
-            plainEdit->setPlaceholderText(next);
+            plainEdit, "_qI18nPlaceholderKey", "_qI18nPlaceholderOut", source, &changed);
+        if (changed) {
+            if (hidden)
+                plainEdit->setProperty("_qImeSavedPlaceholder", next);
+            else
+                plainEdit->setPlaceholderText(next);
+        }
     } else if (auto *textEdit = qobject_cast<QTextEdit *>(w)) {
+        const bool hidden = textEdit->property("_qImePlaceholderHidden").toBool();
+        const QString source = hidden ? textEdit->property("_qImeSavedPlaceholder").toString()
+                                      : textEdit->placeholderText();
         const QString next = resolveTrackedTranslation(
-            textEdit, "_qI18nPlaceholderKey", "_qI18nPlaceholderOut", textEdit->placeholderText(), &changed);
-        if (changed)
-            textEdit->setPlaceholderText(next);
+            textEdit, "_qI18nPlaceholderKey", "_qI18nPlaceholderOut", source, &changed);
+        if (changed) {
+            if (hidden)
+                textEdit->setProperty("_qImeSavedPlaceholder", next);
+            else
+                textEdit->setPlaceholderText(next);
+        }
     } else if (auto *menu = qobject_cast<QMenu *>(w)) {
         QSet<QMenu *> visited;
         visited.insert(menu);
@@ -768,6 +783,61 @@ protected:
     }
 };
 
+class ImePlaceholderFilter final : public QObject {
+public:
+    explicit ImePlaceholderFilter(QObject *parent = nullptr) : QObject(parent) {}
+
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override {
+        const auto type = event->type();
+        if (type != QEvent::InputMethod && type != QEvent::FocusOut)
+            return QObject::eventFilter(watched, event);
+
+        auto *target = watched;
+        if (auto *widget = qobject_cast<QWidget *>(target)) {
+            if (!qobject_cast<QPlainTextEdit *>(widget) && !qobject_cast<QTextEdit *>(widget)) {
+                if (auto *parentWidget = widget->parentWidget();
+                    qobject_cast<QPlainTextEdit *>(parentWidget) || qobject_cast<QTextEdit *>(parentWidget)) {
+                    target = parentWidget;
+                }
+            }
+        }
+        if (auto *plainEdit = qobject_cast<QPlainTextEdit *>(target))
+            syncPlaceholder(plainEdit, event);
+        else if (auto *textEdit = qobject_cast<QTextEdit *>(target))
+            syncPlaceholder(textEdit, event);
+        return QObject::eventFilter(watched, event);
+    }
+
+private:
+    template <typename EditT>
+    static void syncPlaceholder(EditT *edit, QEvent *event) {
+        if (event->type() == QEvent::InputMethod) {
+            const auto *ime = static_cast<QInputMethodEvent *>(event);
+            if (!ime->preeditString().isEmpty()) {
+                if (!edit->property("_qImePlaceholderHidden").toBool() && !edit->placeholderText().isEmpty()) {
+                    edit->setProperty("_qImeSavedPlaceholder", edit->placeholderText());
+                    edit->setProperty("_qImePlaceholderHidden", true);
+                    edit->setPlaceholderText(QString());
+                }
+                return;
+            }
+        }
+        if (edit->property("_qImePlaceholderHidden").toBool()) {
+            edit->setPlaceholderText(edit->property("_qImeSavedPlaceholder").toString());
+            edit->setProperty("_qImeSavedPlaceholder", QVariant());
+            edit->setProperty("_qImePlaceholderHidden", QVariant());
+        }
+    }
+};
+
+void installImePlaceholderFilter(QApplication *app) {
+    if (!app || app->property("_quesailImePlaceholderFilterInstalled").toBool())
+        return;
+    app->setProperty("_quesailImePlaceholderFilterInstalled", true);
+    app->installEventFilter(new ImePlaceholderFilter(app));
+}
+
 std::atomic<quint64> &i18nGenerationStorage() {
     static std::atomic<quint64> gen{0};
     return gen;
@@ -787,6 +857,7 @@ void installUiAutoTranslator(QApplication *app) {
     if (!app)
         return;
     installSelectableTipLabelsFilter(app);
+    installImePlaceholderFilter(app);
     if (app->property("_quesailUiAutoTranslatorInstalled").toBool())
         return;
     app->setProperty("_quesailUiAutoTranslatorInstalled", true);

@@ -1264,7 +1264,6 @@
     "当前已保存值": "Aktuell gespeicherter Wert",
     "当前序列参数只读；可以查看定义、复制 SQL 或新建序列。": "Die aktuellen Sequenzparameter sind schreibgeschützt; Sie können die Definition anzeigen, SQL kopieren oder eine neue Sequenz erstellen.",
     "当前数据库没有可读取的依赖关系。": "Die aktuelle Datenbank enthält keine lesbaren Abhängigkeiten.",
-    "当前有 %1 个未保存标签页、%2 个运行中任务；重启更新前会自动保存查询现场。": "%1 ungespeicherte(r) Tab(s) und %2 aktive Aufgabe(n). Ihre Sitzung wird vor dem Neustart automatisch gespeichert.",
     "当前有数据库操作正在进行，请稍后重试。": "Derzeit wird ein Datenbankvorgang ausgeführt. Bitte versuchen Sie es später erneut.",
     "当前服务不支持或无权读取版本控制": "Versionierung nicht unterstützt oder kein Zugriff",
     "当前未检测到字段重命名、删除或收窄变更。": "Keine Spaltenumbenennung, -löschung oder -verkleinerung erkannt.",

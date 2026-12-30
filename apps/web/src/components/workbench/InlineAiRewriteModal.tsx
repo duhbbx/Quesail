@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Alert, Button, Input, Modal, Segmented, Select, Space, Tag } from 'antd';
 import { ThunderboltOutlined } from '@ant-design/icons';
 import { aiMcpApi, type AIInlineEditResponse } from '../../api/aiMcpClient';
+import { sqlKernelApi, type ValidateAiResponse } from '../../api/sqlKernelApi';
 import type { AssetItem } from '../../types/api';
 import { showErrorModal } from '../ErrorDialog';
 import { SqlDiffPreview } from './AiMessageRenderer';
@@ -53,14 +54,33 @@ export const InlineAiRewriteModal: React.FC<InlineAiRewriteModalProps> = ({
   const [instruction, setInstruction] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<AIInlineEditResponse | null>(null);
+  const [guardResult, setGuardResult] = useState<ValidateAiResponse | null>(null);
+  const [guardLoading, setGuardLoading] = useState(false);
 
   useEffect(() => {
     if (open) {
       setResult(null);
+      setGuardResult(null);
       setInstruction('');
       setAction('rewrite');
     }
   }, [open]);
+
+  const handleValidateGuard = async () => {
+    if (!result?.rewrittenSql) return;
+    setGuardLoading(true);
+    try {
+      const checked = await sqlKernelApi.validateAiSql({
+        dialect: action === 'convert' ? targetDialect : (asset?.driverKey || 'postgresql'),
+        sql: result.rewrittenSql
+      });
+      setGuardResult(checked);
+    } catch {
+      setGuardResult(null);
+    } finally {
+      setGuardLoading(false);
+    }
+  };
 
   const handleGenerate = async () => {
     if (!sourceSql.trim()) return;
@@ -105,15 +125,23 @@ export const InlineAiRewriteModal: React.FC<InlineAiRewriteModalProps> = ({
             生成改写
           </Button>
           <Button
+            loading={guardLoading}
+            disabled={!result?.rewrittenSql}
+            onClick={() => void handleValidateGuard()}
+          >
+            防幻觉校验
+          </Button>
+          <Button
             type="primary"
             disabled={!result?.rewrittenSql}
             onClick={() => {
-              if (!result?.rewrittenSql) return;
-              onApplySql(result.rewrittenSql, hasSelection);
+              const finalSql = guardResult?.autoRepaired ? guardResult.repairedSql : result?.rewrittenSql;
+              if (!finalSql) return;
+              onApplySql(finalSql, hasSelection);
               onClose();
             }}
           >
-            应用到编辑器
+            {guardResult?.autoRepaired ? '应用修复后 SQL' : '应用到编辑器'}
           </Button>
         </Space>
       }
@@ -168,7 +196,23 @@ export const InlineAiRewriteModal: React.FC<InlineAiRewriteModalProps> = ({
                 </Space>
               }
             />
-            <SqlDiffPreview originalSql={sourceSql} suggestedSql={result.rewrittenSql} />
+            {guardResult && (
+              <Alert
+                showIcon
+                type={guardResult.valid ? 'success' : guardResult.autoRepaired ? 'info' : 'warning'}
+                message={
+                  guardResult.valid
+                    ? '防幻觉校验通过：未发现未知表或列'
+                    : guardResult.autoRepaired
+                      ? `已自动修复 ${guardResult.issues?.length || 0} 处幻觉引用`
+                      : `发现 ${guardResult.issues?.length || 0} 处未知表/列，请人工确认`
+                }
+              />
+            )}
+            <SqlDiffPreview
+              originalSql={sourceSql}
+              suggestedSql={guardResult?.autoRepaired ? guardResult.repairedSql : result.rewrittenSql}
+            />
           </Space>
         )}
       </Space>

@@ -1,6 +1,7 @@
 #pragma once
 #include "parser_types.hpp"
 #include "parser_hooks.hpp"
+#include "quesail/sql/compiler/speculative_fork.hpp"
 namespace quesail::sql::compiler {
 class Parser {
   friend struct OracleCorpusExtensions; friend struct SqlServerCorpusExtensions; friend struct MySqlCorpusExtensions;
@@ -30,6 +31,10 @@ protected:
   void checkCaseDepth() const;
   std::vector<std::size_t> mysqlClosingParens_;
   mutable LookaheadMemoCache lookaheadMemo_;
+  mutable SpeculativeForkEngine speculativeFork_;
+  SpeculativeForkDecision probeSpeculative(SpeculativeForkKind kind, std::size_t ahead = 0) const {
+    return speculativeFork_.probe(context_.dialect, tokens_, cursor_ + ahead, kind);
+  }
   bool mergeOutput_ = false;
   bool postgresReturning_ = false;
   bool oracleReturning_ = false;
