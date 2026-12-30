@@ -399,13 +399,18 @@ QString redactSecrets(const QString &text, const QStringList &extraSecrets) {
 
     // 3. Key=value or key:value credential tokens
     static const QRegularExpression kvSecretRe(
-        QStringLiteral("(?i)\\b(oracle\\.jdbc\\.newPassword|newPassword|oldPassword|oldpwd|password|passwd|pwd|secret|api_key|apikey|token|private_key|access_key|secret_key)(\\s*[:=]\\s*)(['\"]?)[^'\"\\s;,}]+\\3"));
+        QStringLiteral("(?i)\\b(oracle\\.jdbc\\.newPassword|newPassword|oldPassword|oldpwd|password|passwd|pwd|secret|secret_id|vaultauthsecret|vault_token|x-vault-token|api_key|apikey|token|private_key|access_key|secret_key)(\\s*[:=]\\s*)(['\"]?)[^'\"\\s;,}]+\\3"));
     out.replace(kvSecretRe, QStringLiteral("\\1\\2[redacted]"));
 
     // 4. Bearer / Basic auth headers
     static const QRegularExpression bearerRe(
         QStringLiteral("(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]{6,}"));
     out.replace(bearerRe, QStringLiteral("\\1 [redacted]"));
+
+    // 5. HashiCorp Vault tokens (hvs./hvb./hvr. and legacy s. prefixes)
+    static const QRegularExpression vaultTokenRe(
+        QStringLiteral("\\b(?:(?:hvs|hvb|hvr)\\.[A-Za-z0-9._-]{12,}|s\\.[A-Za-z0-9]{20,})\\b"));
+    out.replace(vaultTokenRe, QStringLiteral("[redacted]"));
 
     return out;
 }

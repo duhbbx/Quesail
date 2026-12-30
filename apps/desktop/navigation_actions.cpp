@@ -1,5 +1,6 @@
 #include <QStatusBar>
 #include <QVersionNumber>
+#include "quesail/dump_config.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
 #include "dba_tools_launcher.hpp"
@@ -110,8 +111,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::NewConnection: return Icon::Connection;
   case A::ViewConnection: return Icon::Info; case A::CopyConnectionInfo: return Icon::ConnectionLink;
   case A::Connect: return Icon::Plug;
-  case A::Disconnect: case A::DisconnectGroup: case A::DisconnectAll: return Icon::Disconnect;
-  case A::CloseDatabase: return Icon::Close;
+  case A::Disconnect: case A::DisconnectGroup: case A::DisconnectAll: return Icon::Disconnect; case A::CloseDatabase: return Icon::Close;
   case A::ImportConnections:
   case A::ImportTable: return Icon::Import;
   case A::ExportConnection:
@@ -1349,8 +1349,8 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         if (!quesail::supportsDatabaseSqlDump(driver, node.kind == "schema" || (node.kind == "tables" && !node.schema.isEmpty()), withData)) continue;
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] { QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); }); })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
-      dump->addSeparator();
-      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured");
+      if (quesail::supportsConfigurableDump(driver)) { dump->addSeparator();
+        addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); }
       break;
     }
     case A::NamespaceProperties:

@@ -165,6 +165,7 @@ struct DumpTaskSnapshot {
     bool hasStartedRun = false;
 };
 
+bool supportsConfigurableDump(DatabaseKind kind);
 DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind);
 QString dumpLevelDisplayName(DumpLevel level);
 QString dumpPresetDisplayName(DumpPreset preset);

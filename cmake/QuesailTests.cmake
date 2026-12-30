@@ -68,6 +68,11 @@ quesail_add_core_test(quesail-iotdb-export-tests quesail-iotdb-export SOURCES te
 quesail_add_core_test(quesail-vault-secret-client-tests quesail-vault-secret-client
     SOURCES tests/vault_secret_client_test.cpp
     LIBS ${QUESAIL_QT}::Network)
+quesail_add_core_test(quesail-protocol-family-contract-tests quesail-protocol-family-contract
+    SOURCES tests/protocol_family_contract_test.cpp
+    LIBS ${QUESAIL_QT}::Network)
+quesail_add_desktop_test(quesail-all-connectors-ui-smoke-tests quesail-all-connectors-ui-smoke
+    SOURCES tests/all_connectors_ui_smoke_test.cpp PCH)
 quesail_add_core_test(quesail-schema-compare-tests quesail-schema-compare SOURCES tests/schema_compare_test.cpp)
 quesail_add_core_test(quesail-data-compare-tests quesail-data-compare SOURCES tests/data_compare_test.cpp)
 quesail_add_core_test(quesail-schema-data-compare-tests quesail-schema-data-compare SOURCES tests/schema_data_compare_test.cpp)

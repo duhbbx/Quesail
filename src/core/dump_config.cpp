@@ -152,6 +152,18 @@ QString DumpCrossDependency::summary() const {
     return quesail::trText(QStringLiteral("%1 引用了 %2")).arg(src, dst);
 }
 
+bool supportsConfigurableDump(DatabaseKind kind) {
+    return kind == DatabaseKind::Dameng || kind == DatabaseKind::Oracle ||
+           isMySqlFamily(kind) || kind == DatabaseKind::SQLite ||
+           kind == DatabaseKind::SQLServer || kind == DatabaseKind::CockroachDb ||
+           kind == DatabaseKind::TimescaleDb || kind == DatabaseKind::PostgreSQL ||
+           kind == DatabaseKind::CustomPostgres || usesPostgresDatabaseCatalogJdbc(kind) ||
+           usesTypedPgwireValues(kind) || kind == DatabaseKind::DuckDb ||
+           kind == DatabaseKind::Firebird || kind == DatabaseKind::Db2 ||
+           kind == DatabaseKind::Dolt || kind == DatabaseKind::ClickHouse ||
+           isCqlFamily(kind) || kind == DatabaseKind::IoTDb;
+}
+
 DumpCapabilities dumpCapabilitiesFor(DatabaseKind kind) {
     DumpCapabilities cap;
     const QString commonNote = quesail::trText(
