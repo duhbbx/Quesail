@@ -2,16 +2,21 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "cn_pg_tools_dialog.hpp"
 #include "connection_options_editor.hpp"
+#include "dba_tools_launcher.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/catalog_session_helpers.hpp"
 #include "quesail/database.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/node_actions.hpp"
 #include "quesail/opengauss_cluster.hpp"
 #include "quesail/partition_spec.hpp"
 #include "quesail/sftp_sync_ops.hpp"
 
+#include <QAction>
 #include <QComboBox>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMenu>
 #include <QSpinBox>
 #include <QtTest>
 
@@ -362,6 +367,65 @@ private slots:
         QCOMPARE(dialog.currentPageIndex(), 4);
         dialog.switchToPage(5);
         QCOMPARE(dialog.currentPageIndex(), 5);
+    }
+
+    void connectionLevelNewSchemaMatchesNamespaceSupportAcrossAllDrivers() {
+        // Option A: OpenGauss matches PostgreSQL/GaussDB/Kingbase (NewDatabase on connection, NewSchema on database/schema).
+        for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::PostgreSQL,
+                                DatabaseKind::GaussDb, DatabaseKind::Kingbase}) {
+            QVERIFY2(!supportsConnectionLevelNewSchema(kind), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(!nodeActions(QStringLiteral("connection"), true, kind).contains(NodeAction::NewSchema),
+                     qPrintable(databaseKindKey(kind)));
+            QVERIFY2(nodeActions(QStringLiteral("database"), true, kind).contains(NodeAction::NewSchema),
+                     qPrintable(databaseKindKey(kind)));
+            QVERIFY2(nodeActions(QStringLiteral("schema"), true, kind).contains(NodeAction::NewSchema),
+                     qPrintable(databaseKindKey(kind)));
+        }
+
+        // Connection-level schema drivers must agree in both node actions and namespace support.
+        for (const auto kind : {DatabaseKind::Inceptor, DatabaseKind::ArgoDb, DatabaseKind::Phoenix,
+                                DatabaseKind::Vertica, DatabaseKind::Exasol, DatabaseKind::Oracle,
+                                DatabaseKind::Dameng, DatabaseKind::DuckDb, DatabaseKind::Cassandra,
+                                DatabaseKind::BigQuery, DatabaseKind::SapHana, DatabaseKind::Ignite3}) {
+            QVERIFY2(supportsConnectionLevelNewSchema(kind), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(supportsNamespace(kind, NamespaceKind::Schema), qPrintable(databaseKindKey(kind)));
+        }
+
+        // Exhaustive invariant across the entire driver registry.
+        for (const auto &driver : driverRegistry()) {
+            if (nodeActions(QStringLiteral("connection"), true, driver.id).contains(NodeAction::NewSchema)) {
+                QVERIFY2(supportsConnectionLevelNewSchema(driver.id), qPrintable(driver.name));
+                QVERIFY2(supportsNamespace(driver.id, NamespaceKind::Schema), qPrintable(driver.name));
+            }
+        }
+    }
+
+    void connectionContextMenuExposesDbaToolsAndAvoidsDuplicateNewDatabase() {
+        QVERIFY(nodeActions(QStringLiteral("connection"), true, DatabaseKind::OpenGauss)
+                    .contains(NodeAction::DbaTools));
+        QCOMPARE(nodeActions(QStringLiteral("connection"), true, DatabaseKind::IoTDb)
+                     .count(NodeAction::NewDatabase),
+                 1);
+        QCOMPARE(nodeActions(QStringLiteral("connection"), true, DatabaseKind::CnosDb)
+                     .count(NodeAction::NewDatabase),
+                 1);
+
+        ConnectionProfile p;
+        p.driver = DatabaseKind::OpenGauss;
+        p.host = QStringLiteral("127.0.0.1");
+        p.port = 5432;
+        p.database = QStringLiteral("postgres");
+
+        QMenu root;
+        QWidget host;
+        QVERIFY(ui::attachDbaToolsSubmenu(&root, p, &host));
+        auto *submenu = root.findChild<QMenu *>(QStringLiteral("contextDbaToolsMenu"));
+        QVERIFY(submenu != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("cnPgToolsAction")) != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("openGaussClusterMonitorAction")) != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("openGaussClusterBroadcastAction")) != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("dbaLiveMonitorAction")) != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("dbaHealthReportAction")) != nullptr);
     }
 };
 

@@ -11,7 +11,7 @@ class QWidget;
 namespace quesail::ui {
 
 void installMainWindowWave2SplitSupport(MainWindow *window);
-void appendWave2ToolsMenuActions(QMenu *toolsMenu, MainWindow *window);
+void appendWave2ToolsMenuActions(QMenu *tableMenu, QMenu *queryMenu, QMenu *toolsMenu, MainWindow *window);
 void openFullTextDataSearchDialog(MainWindow *window,
                                   const QString &profileId = {},
                                   const QString &database = {},

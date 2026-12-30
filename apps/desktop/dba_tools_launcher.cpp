@@ -6,6 +6,7 @@
 #include "dba_tools_dialogs.hpp"
 #include "mariadb_tools_dialog.hpp"
 #include "quesail/cassandra_dba.hpp"
+#include "quesail/cn_pg_dba.hpp"
 #include "quesail/dameng_dba.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/dba_live_monitor.hpp"
@@ -158,6 +159,22 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
         addDbaAction(menu, quesail::trText(QStringLiteral("国产 PG 运维与诊断工具")),
                      QStringLiteral("cnPgToolsAction"), parent,
                      [profile, parent] { (new CnPgToolsDialog(profile, parent))->show(); });
+        if (isGaussFamilyEngine(driver)) {
+            addIconAction(*menu, Icon::Dashboard,
+                          quesail::trText(QStringLiteral("集群监控与资源")),
+                          parent, [profile, parent] {
+                              auto *dlg = new CnPgToolsDialog(profile, parent);
+                              dlg->switchToPage(4);
+                              dlg->show();
+                          })->setObjectName(QStringLiteral("openGaussClusterMonitorAction"));
+            addIconAction(*menu, Icon::Run,
+                          quesail::trText(QStringLiteral("集群 SQL 广播")),
+                          parent, [profile, parent] {
+                              auto *dlg = new CnPgToolsDialog(profile, parent);
+                              dlg->switchToPage(5);
+                              dlg->show();
+                          })->setObjectName(QStringLiteral("openGaussClusterBroadcastAction"));
+        }
     } else if (isCqlFamily(driver)) {
         addDbaAction(menu, quesail::trText(QStringLiteral("Cassandra / ScyllaDB 运维与诊断工具")),
                      QStringLiteral("cassandraToolsAction"), parent,
@@ -323,6 +340,21 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
     }
 }
 
+bool attachDbaToolsSubmenu(QMenu *parentMenu, const ConnectionProfile &profile, QWidget *parent) {
+    if (!parentMenu)
+        return false;
+    QMenu probe;
+    attachDbaToolsMenuActions(&probe, profile, parent);
+    if (probe.actions().isEmpty())
+        return false;
+    QMenu *submenu = addIconMenu(*parentMenu, Icon::Settings, quesail::trText(QStringLiteral("运维与诊断")));
+    if (!submenu)
+        return false;
+    submenu->setObjectName(QStringLiteral("contextDbaToolsMenu"));
+    attachDbaToolsMenuActions(submenu, profile, parent);
+    return true;
+}
+
 void attachExtendedDbaNodeActions(
     QMenu *menu,
     const ConnectionProfile &profile,
@@ -336,8 +368,15 @@ void attachExtendedDbaNodeActions(
     const DatabaseKind d = profile.driver;
     if (nodeKind == QLatin1String("table") && !objectName.trimmed().isEmpty() && openInQueryTab &&
         !isCqlFamily(d) && supportsDataBrowsing(d)) {
-        menu->addSeparator();
-        QMenu *tplMenu = addIconMenu(*menu, Icon::Query, quesail::trText(QStringLiteral("生成 SQL 模板")));
+        QMenu *existingGen = menu->findChild<QMenu *>(QStringLiteral("contextGenerateSql"));
+        QMenu *tplMenu = nullptr;
+        if (existingGen) {
+            existingGen->addSeparator();
+            tplMenu = addIconMenu(*existingGen, Icon::Query, quesail::trText(QStringLiteral("进阶 CRUD 模板")));
+        } else {
+            menu->addSeparator();
+            tplMenu = addIconMenu(*menu, Icon::Query, quesail::trText(QStringLiteral("生成 SQL 模板")));
+        }
         if (tplMenu) {
             tplMenu->setObjectName(QStringLiteral("contextTableCrudTemplatesMenu"));
             TableDefinition def;

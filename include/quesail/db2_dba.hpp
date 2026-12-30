@@ -221,11 +221,13 @@ struct Db2DataTransferOptions {
     QString tabSchema;
     QString tabName;
     QString filePath;
-    QString fileFormat = QStringLiteral("DEL"); // DEL, IXF, ASC
+    QString fileFormat = QStringLiteral("DEL"); // DEL, IXF, ASC, CURSOR (LOAD only)
     QString modifiedBy;
     QString messageFile;
     QString loadAction = QStringLiteral("INSERT"); // INSERT, REPLACE, TERMINATE
     bool nonRecoverable = false;
+    QString cursorName;
+    QString cursorSelectSql;
 };
 
 QString buildDb2BackupHistorySql(int limit = 50);
@@ -235,6 +237,7 @@ QString buildDb2BackupCli(const Db2BackupCommandOptions &options);
 QString buildDb2RestoreCli(const Db2RestoreCommandOptions &options);
 QString buildDb2MoveCli(const Db2MoveCommandOptions &options);
 QString buildDb2ExportLoadCli(const Db2DataTransferOptions &options);
+QString buildDb2LoadFromCursorAdminCmdSql(const Db2DataTransferOptions &options);
 
 // ---------------------------------------------------------------------------
 // 5. Bounded Live Query Helpers

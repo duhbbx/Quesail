@@ -202,8 +202,14 @@ QVector<DbaHealthCheckSpec> postgresPlan(bool gaussStyle) {
     plan.append(makeSpec(
         DbaCheckCategory::Locks,
         trText(QStringLiteral("锁等待与阻塞会话检测")),
-        QStringLiteral("SELECT pid, usename, state, wait_event_type, wait_event, left(query, 120) AS query_snippet "
-                       "FROM pg_stat_activity WHERE wait_event_type = 'Lock' LIMIT 20;"),
+        gaussStyle
+            ? QStringLiteral("SELECT pid, usename, state, "
+                             "CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type, "
+                             "CASE WHEN waiting THEN 'waiting' ELSE '' END AS wait_event, "
+                             "left(query, 120) AS query_snippet "
+                             "FROM pg_stat_activity WHERE waiting LIMIT 20;")
+            : QStringLiteral("SELECT pid, usename, state, wait_event_type, wait_event, left(query, 120) AS query_snippet "
+                             "FROM pg_stat_activity WHERE wait_event_type = 'Lock' LIMIT 20;"),
         QStringLiteral("-- 定位后谨慎终止异常阻塞会话\nSELECT pg_terminate_backend(<PID>);")));
     plan.append(makeSpec(
         DbaCheckCategory::Storage,
@@ -663,7 +669,7 @@ void finalizeDbaHealthReportCounts(DbaHealthReport &report) {
 QVector<DbaHealthCheckSpec> buildDbaHealthCheckPlan(DatabaseKind kind) {
     if (isDistributedPostgres(kind))
         return cockroachYugabytePlan(kind);
-    if (usesGaussJdbc(kind))
+    if (usesGaussCatalog(kind))
         return postgresPlan(true);
     if (usesPostgresCompatibleSql(kind) || usesRenamedPostgresCatalog(kind) ||
         usesPostgresCatalogDdl(kind)) {

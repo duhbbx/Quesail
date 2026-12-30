@@ -1,5 +1,6 @@
 #include "main_window_internal.hpp"
 #include "main_window_wave2_tools.hpp"
+#include "quesail/node_actions.hpp"
 #include "ui_motion.hpp"
 using quesail::desktop::main_window_detail::connectionsDigest;
 
@@ -694,8 +695,7 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         return;
     if (kind == quesail::NamespaceKind::Schema && node.kind != "database" &&
         node.kind != "schema" &&
-        !(node.kind == "connection" && (quesail::usesSchemaAtConnection(it->driver) ||
-          it->driver == quesail::DatabaseKind::DuckDb || quesail::isInterSystems(it->driver) || quesail::isSpanner(it->driver))))
+        !(node.kind == "connection" && quesail::supportsConnectionLevelNewSchema(it->driver)))
         return;
     if (!promptPassword(*it))
         return;
@@ -747,15 +747,14 @@ void MainWindow::namespaceDialog(QTreeWidgetItem *item,
         navigation_->selectItem(navigation_->connectionItem(created.id), true);
         createdProfileId = created.id;
     } else {
-        auto *targetItem =
-            kind == quesail::NamespaceKind::Database ||
-                    quesail::usesSchemaAtConnection(target.driver) ||
-                    target.driver == quesail::DatabaseKind::DuckDb
-                ? navigation_->connectionItem(id)
-                : navigation_->findCatalogItem(id, [&](const auto &node) {
-                      return node.kind == "database" &&
-                             node.database == target.database;
-                  });
+        const bool refreshRoot = kind == quesail::NamespaceKind::Database ||
+            quesail::usesSchemaAtConnection(target.driver) || target.driver == quesail::DatabaseKind::DuckDb ||
+            (node.kind == "connection" && quesail::supportsConnectionLevelNewSchema(target.driver));
+        auto *targetItem = refreshRoot ? navigation_->connectionItem(id)
+            : navigation_->findCatalogItem(id, [&](const auto &itemNode) {
+                  return itemNode.kind == "database" && itemNode.database == target.database;
+              });
+        if (!targetItem) targetItem = navigation_->connectionItem(id);
         if (targetItem) {
             navigation_->expandCatalog(targetItem, true, true);
             targetItem->setExpanded(true);
@@ -1114,22 +1113,6 @@ void MainWindow::setupMenus() {
         return m;
     };
     auto *file = addTopMenu("文件");
-    newConnectionAction_ = addIconAction(*file, Icon::Connection, "新建连接", this, &MainWindow::addConnection); newConnectionAction_->setObjectName("menuNewConnection");
-    newLocalDbAction_ = addIconAction(*file, Icon::Database, "新建本地数据库", this, &MainWindow::addLocalDatabase); newLocalDbAction_->setObjectName("menuNewLocalDatabase");
-    addIconAction(*file, Icon::NewFolder, "新建连接分组", navigation_, &NavigationPane::addConnectionGroup)->setObjectName("menuNewGroup");
-    addIconAction(*file, Icon::Import, "导入连接", connectionController_, &ConnectionController::importConnections)
-        ->setObjectName("menuImportConnections");
-    addIconAction(*file, Icon::Import, "导入第三方连接", connectionController_, &ConnectionController::importThirdPartyConnections)
-        ->setObjectName("menuImportThirdPartyConnections");
-    addIconAction(*file, Icon::Export, "导出连接", connectionController_, [this] { connectionController_->exportConnections(); })
-        ->setObjectName("menuExportConnections");
-    addIconAction(*file, Icon::Link, "团队工作区同步", this, [this] { openTeamSyncDialog(); })
-        ->setObjectName("menuTeamWorkspaceSync");
-    auto *newInstance = addIconAction(*file, Icon::Copy, "打开新实例", this, [this] { launchNewInstance(); });
-    newInstance->setObjectName("menuNewInstance");
-    newInstance->setShortcut(QKeySequence("Ctrl+Shift+N"));
-    file->addSeparator();
-    addIconAction(*file, Icon::NewQuery, "新建查询", this, [this] { newQuery(); });
     appendLocalFileOpenActions(*file);
     auto *saveSql =
         addIconAction(*file, Icon::Save, "保存", this, [this] { saveCurrentDocument(); });
@@ -1142,14 +1125,20 @@ void MainWindow::setupMenus() {
     exportAction_ =
         addIconAction(*file, Icon::Export, "导出查询结果", this, &MainWindow::exportCurrent);
     file->addSeparator();
-    auto *closeWindow = addIconAction(*file, Icon::Close, "关闭窗口", this, &QWidget::close);
-    closeWindow->setShortcut(QKeySequence("Ctrl+Shift+W"));
+    addIconAction(*file, Icon::Link, "团队工作区同步", this, [this] { openTeamSyncDialog(); })
+        ->setObjectName("menuTeamWorkspaceSync");
+    auto *newInstance = addIconAction(*file, Icon::Copy, "打开新实例", this, [this] { launchNewInstance(); });
+    newInstance->setObjectName("menuNewInstance");
+    newInstance->setShortcut(QKeySequence("Ctrl+Shift+N"));
+    file->addSeparator();
     auto *closeTab = addIconAction(*file, Icon::Close, "关闭标签", this, [this] {
         if (tabs_->currentIndex() >= 0)
             emit tabs_->tabCloseRequested(tabs_->currentIndex());
     });
     closeTab->setObjectName("menuCloseTab");
     closeTab->setShortcut(QKeySequence::Close);
+    auto *closeWindow = addIconAction(*file, Icon::Close, "关闭窗口", this, &QWidget::close);
+    closeWindow->setShortcut(QKeySequence("Ctrl+Shift+W"));
     auto *edit = addTopMenu("编辑");
     addIconAction(*edit, Icon::Undo, "撤销", this, [this] { editFocused(0); });
     addIconAction(*edit, Icon::Redo, "重做", this, [this] { editFocused(1); });
@@ -1328,149 +1317,86 @@ void MainWindow::setupMenus() {
     exportLangAct->setObjectName("menuExportLanguageTemplate");
 
     auto *connections = addTopMenu("连接");
-    auto *quickSsh = addIconAction(*connections, Icon::Terminal, "快速连接 SSH", this, [this] {
-        const auto id = chooseSshConnection();
-        if (!id.isEmpty()) openSshWorkspace(id);
-    });
-    quickSsh->setObjectName("quickSshConnection");
-    quickSsh->setShortcut(QKeySequence("Ctrl+Shift+K"));
-    addIconAction(*connections, Icon::Import, "导入 OpenSSH 配置", connectionController_,
-                  &ConnectionController::importOpenSshConfig)->setObjectName("importOpenSshConfig");
-    connectAction_ = addIconAction(*connections, Icon::Plug, "打开连接", this, [this] {
-        navigation_->openConnection(navigation_->currentItem());
-    });
-    connectAction_->setObjectName("menuOpenConnection");
-    editConnectionAction_ =
-        addIconAction(*connections, Icon::Edit, "编辑连接", this, &MainWindow::editConnection);
-    editConnectionAction_->setObjectName("menuEditConnection");
-    disconnectAction_ = addIconAction(*connections, Icon::Disconnect, "关闭连接", this, [this] {
-        closeConnection(navigation_->currentItem());
-    });
-    disconnectAction_->setObjectName("menuCloseConnection"); attachCloseAllConnectionsMenuAction(connections);
+    newConnectionAction_ = addIconAction(*connections, Icon::Connection, "新建连接", this, &MainWindow::addConnection); newConnectionAction_->setObjectName("menuNewConnection");
+    newLocalDbAction_ = addIconAction(*connections, Icon::Database, "新建本地数据库", this, &MainWindow::addLocalDatabase); newLocalDbAction_->setObjectName("menuNewLocalDatabase");
+    addIconAction(*connections, Icon::NewFolder, "新建连接分组", navigation_, &NavigationPane::addConnectionGroup)->setObjectName("menuNewGroup");
     connections->addSeparator();
-    renameAction_ = addIconAction(*connections, Icon::Edit, "重命名", navigation_,
-                                           &NavigationPane::renameSelection);
-    renameAction_->setObjectName("menuRenameConnection");
-    renameAction_->setShortcut(QKeySequence("F2"));
-    removeAction_ = addIconAction(*connections, Icon::Remove, "删除连接", this,
-                                           &MainWindow::removeConnection);
-    removeAction_->setObjectName("menuDeleteConnection");
+    connectAction_ = addIconAction(*connections, Icon::Plug, "打开连接", this, [this] { navigation_->openConnection(navigation_->currentItem()); }); connectAction_->setObjectName("menuOpenConnection");
+    editConnectionAction_ = addIconAction(*connections, Icon::Edit, "编辑连接", this, &MainWindow::editConnection); editConnectionAction_->setObjectName("menuEditConnection");
+    disconnectAction_ = addIconAction(*connections, Icon::Disconnect, "关闭连接", this, [this] { closeConnection(navigation_->currentItem()); }); disconnectAction_->setObjectName("menuCloseConnection"); attachCloseAllConnectionsMenuAction(connections);
+    renameAction_ = addIconAction(*connections, Icon::Edit, "重命名", navigation_, &NavigationPane::renameSelection); renameAction_->setObjectName("menuRenameConnection"); renameAction_->setShortcut(QKeySequence("F2"));
+    removeAction_ = addIconAction(*connections, Icon::Remove, "删除连接", this, &MainWindow::removeConnection); removeAction_->setObjectName("menuDeleteConnection");
+    connections->addSeparator();
+    auto *connIoMenu = addIconMenu(*connections, Icon::Import, "导入与导出连接"); connIoMenu->setObjectName("menuConnectionImportExport");
+    addIconAction(*connIoMenu, Icon::Import, "导入连接", connectionController_, &ConnectionController::importConnections)->setObjectName("menuImportConnections");
+    addIconAction(*connIoMenu, Icon::Import, "导入第三方连接", connectionController_, &ConnectionController::importThirdPartyConnections)->setObjectName("menuImportThirdPartyConnections");
+    addIconAction(*connIoMenu, Icon::Import, "导入 OpenSSH 配置", connectionController_, &ConnectionController::importOpenSshConfig)->setObjectName("importOpenSshConfig");
+    addIconAction(*connIoMenu, Icon::Export, "导出连接", connectionController_, [this] { connectionController_->exportConnections(); })->setObjectName("menuExportConnections");
+    auto *quickSsh = addIconAction(*connections, Icon::Terminal, "快速连接 SSH", this, [this] { const auto id = chooseSshConnection(); if (!id.isEmpty()) openSshWorkspace(id); }); quickSsh->setObjectName("quickSshConnection"); quickSsh->setShortcut(QKeySequence("Ctrl+Shift+K"));
+    addIconAction(*connections, Icon::Key, "SSH 网络配置与隧道", this, [this] { openSshNetworkProfiles(); })->setObjectName("menuSshNetworkProfiles");
+    connections->addSeparator();
+    addIconAction(*connections, Icon::Plug, "驱动与运行时", this, [this] { openDriverManager(); })->setObjectName("menuDriverStatus");
+    addIconAction(*connections, Icon::Plug, "自定义 JDBC 与离线源", this, [this] { openCustomJdbcRegistry(); })->setObjectName("menuCustomJdbcRegistry");
+    addIconAction(*connections, Icon::Key, "云原生认证与密钥库", this, [this] { openCloudSecretDialog(); })->setObjectName("menuCloudSecret");
     auto *table = addTopMenu("表");
-    newTableAction_ = addIconAction(*table, Icon::NewTable, "新建表", this, [this] {
-        openTableDesigner(navigation_->currentItem(), false);
-    });
-    newTableAction_->setObjectName("menuNewTable");
-    alterTableAction_ = addIconAction(*table, Icon::EditTable, "修改表", this, [this] {
-        openTableDesigner(navigation_->currentItem(), true);
-    });
-    alterTableAction_->setObjectName("menuAlterTable");
-    auto *query = addTopMenu("查询");
-    connect(query,&QMenu::aboutToShow,this,&MainWindow::updateWorkspaceActions);
-    auto *newSql = addIconAction(*query, Icon::NewQuery, "新建查询", this, [this] { newQuery(); });
-    newSql->setObjectName("menuNewQuery");
-    newSql->setShortcut(QKeySequence("Ctrl+Y"));
-    query->addSeparator();
+    newTableAction_ = addIconAction(*table, Icon::NewTable, "新建表", this, [this] { openTableDesigner(navigation_->currentItem(), false); }); newTableAction_->setObjectName("menuNewTable");
+    alterTableAction_ = addIconAction(*table, Icon::EditTable, "修改表", this, [this] { openTableDesigner(navigation_->currentItem(), true); }); alterTableAction_->setObjectName("menuAlterTable");
+    addIconAction(*table, Icon::Run, "批量编译对象", this, [this] { openBatchCompile(); })->setObjectName("menuBatchCompile");
+    table->addSeparator();
+    addIconAction(*table, Icon::Compare, "结构比对", this, [this] { openSchemaCompare(); })->setObjectName("menuSchemaCompare");
+    addIconAction(*table, Icon::Compare, "数据比对", this, [this] { openDataCompare(); })->setObjectName("menuDataCompare");
+    table->addSeparator();
+    addIconAction(*table, Icon::Import, "数据导入向导", this, [this] { openImportWizard(); })->setObjectName("menuImportWizard");
+    addIconAction(*table, Icon::Sequence, "数据生成", this, [this] { openDataGenerator(); })->setObjectName("menuDataGenerator");
+    addIconAction(*table, Icon::Export, "数据库转储", this, [this] { openDumpConfigDialog(); })->setObjectName("menuDatabaseDump");
+    table->addSeparator();
+    addIconAction(*table, Icon::Export, "跨库迁移", this, [this] { openDataTransfer(); })->setObjectName("menuDataTransfer");
+    auto *query = addTopMenu("查询"); connect(query, &QMenu::aboutToShow, this, &MainWindow::updateWorkspaceActions);
+    auto *newSql = addIconAction(*query, Icon::NewQuery, "新建查询", this, [this] { newQuery(); }); newSql->setObjectName("menuNewQuery"); newSql->setShortcut(QKeySequence("Ctrl+Y"));
     runAction_ = addIconAction(*query, Icon::Run, "运行", this, &MainWindow::runCurrent);
-    addIconAction(*query, Icon::Folder, "查询库", this, [this] { openQueryLibrary(); })
-        ->setObjectName("menuQueryLibrary");
-    addIconAction(*query, Icon::Save, "保存到查询库", this,
-                    [this] { saveQueryInLibrary(currentPane()); })
-        ->setObjectName("menuSaveQueryInLibrary");
-    addIconAction(*query, Icon::SaveAs, "将选中 SQL 另存为片段",this,[this] {
-        if (auto *editor = snippetActionEditor()) emit editor->saveSnippetRequested();
-    })->setObjectName("menuSaveQuerySnippet");
-    addIconAction(*query, Icon::Link, "插入片段引用",this,[this] {
-        if (auto *editor = snippetActionEditor()) emit editor->insertSnippetRequested();
-    })->setObjectName("menuInsertQuerySnippet");
-    addIconAction(*query, Icon::Bi, "解释当前语句", this, [this] {
-        if (auto *pane = currentPane())
-            pane->explainCurrent();
-    })
-        ->setObjectName("menuExplainSql");
-    addIconAction(*query, Icon::Stop, "停止当前查询", this,
-                    [this] {
-                        if (auto *pane = currentPane())
-                            querySessions_->cancel(*pane);
-                    })
-        ->setObjectName("menuStopCurrentQuery");
-    addIconAction(*query, Icon::Compare, "转换 SQL", this, [this] {
-        if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()))
-            pane->openSqlTool(EditorSqlTool::Convert);
-    })->setObjectName("menuConvertSql");
-    addIconAction(*query, Icon::Settings, "本地优化", this, [this] {
-        if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()))
-            pane->openSqlTool(EditorSqlTool::Optimize);
-    })->setObjectName("menuOptimizeSql");
-    formatAction_ =
-        addIconAction(*query, Icon::Format, "格式化 SQL", this, &MainWindow::formatCurrent);
-    formatAction_->setShortcut(QKeySequence("Ctrl+Shift+F"));
+    addIconAction(*query, Icon::Stop, "停止当前查询", this, [this] { if (auto *pane = currentPane()) querySessions_->cancel(*pane); })->setObjectName("menuStopCurrentQuery");
+    addIconAction(*query, Icon::Bi, "解释当前语句", this, [this] { if (auto *pane = currentPane()) pane->explainCurrent(); })->setObjectName("menuExplainSql");
+    query->addSeparator();
+    formatAction_ = addIconAction(*query, Icon::Format, "格式化 SQL", this, &MainWindow::formatCurrent); formatAction_->setShortcut(QKeySequence("Ctrl+Shift+F"));
+    addIconAction(*query, Icon::Compare, "转换 SQL", this, [this] { if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->currentWidget())) pane->openSqlTool(EditorSqlTool::Convert); })->setObjectName("menuConvertSql");
+    addIconAction(*query, Icon::Settings, "本地优化", this, [this] { if (auto *pane = dynamic_cast<WorkspacePane *>(tabs_->currentWidget())) pane->openSqlTool(EditorSqlTool::Optimize); })->setObjectName("menuOptimizeSql");
+    addIconAction(*query, Icon::Message, "发送 SQL 选区给 AI", this, [this] { openAiAssistant(); aiAssistant_->includeEditorSelection(); })->setObjectName("menuSendSelectionToAi");
+    query->addSeparator();
+    addIconAction(*query, Icon::Query, "执行历史", this, [this] { openQueryHistory(); })->setObjectName("menuQueryHistory");
+    addIconAction(*query, Icon::Folder, "查询库", this, [this] { openQueryLibrary(); })->setObjectName("menuQueryLibrary");
+    addIconAction(*query, Icon::Save, "保存到查询库", this, [this] { saveQueryInLibrary(currentPane()); })->setObjectName("menuSaveQueryInLibrary");
+    addIconAction(*query, Icon::SaveAs, "将选中 SQL 另存为片段", this, [this] { if (auto *editor = snippetActionEditor()) emit editor->saveSnippetRequested(); })->setObjectName("menuSaveQuerySnippet");
+    addIconAction(*query, Icon::Link, "插入片段引用", this, [this] { if (auto *editor = snippetActionEditor()) emit editor->insertSnippetRequested(); })->setObjectName("menuInsertQuerySnippet");
+    addIconAction(*query, Icon::Document, "Git SQL 工作区", this, [this] { openGitWorkspace(); })->setObjectName("menuGitWorkspace");
+    query->addSeparator();
+    addIconAction(*query, Icon::Model, "可视化查询构建", this, [this] { openVisualQueryBuilder(); })->setObjectName("menuVisualQueryBuilder");
+    addIconAction(*query, Icon::Query, "跨库联邦查询", this, [this] { openFederatedQuery(); })->setObjectName("menuFederatedQuery");
+    addIconAction(*query, Icon::Query, "多连接 SQL 执行", this, [this] { openMultiQuery(); })->setObjectName("menuMultiQuery");
+    auto *sqlDiagMenu = addIconMenu(*query, Icon::Bi, "SQL 诊断与分析"); sqlDiagMenu->setObjectName("menuSqlDiagnosticsSubmenu"); sqlDiagMenu->menuAction()->setObjectName("menuSqlDiagnosticsSubmenu");
+    addIconAction(*sqlDiagMenu, Icon::Outline, "血缘与计划对比", this, [this] { openLineagePlan(); })->setObjectName("menuLineagePlan");
     auto *tools = addTopMenu("工具");
-    auto *settings =
-        addIconAction(*tools, Icon::Settings, "首选项", this, [this] { showSettings(); });
-    settings->setObjectName("applicationSettingsAction");
-    settings->setMenuRole(QAction::PreferencesRole);
-    settings->setShortcut(QKeySequence("Ctrl+,"));
+    auto *settings = addIconAction(*tools, Icon::Settings, "首选项", this, [this] { showSettings(); }); settings->setObjectName("applicationSettingsAction"); settings->setMenuRole(QAction::PreferencesRole); settings->setShortcut(QKeySequence("Ctrl+,"));
     tools->addSeparator();
-    auto *assistant = addIconAction(*tools, Icon::Message, "AI 助手", this, &MainWindow::toggleAiAssistant);
-    assistant->setObjectName("menuAiAssistant");
-    assistant->setCheckable(true);
-    assistant->setShortcut(QKeySequence("Ctrl+Shift+I"));
-    addIconAction(*query, Icon::Message, "发送 SQL 选区给 AI", this, [this] {
-        openAiAssistant();
-        aiAssistant_->includeEditorSelection();
-    })->setObjectName("menuSendSelectionToAi");
-    addIconAction(*tools, Icon::Plug, "驱动与运行时", this, [this] { openDriverManager(); })
-        ->setObjectName("menuDriverStatus");
+    auto *assistant = addIconAction(*tools, Icon::Message, "AI 助手", this, &MainWindow::toggleAiAssistant); assistant->setObjectName("menuAiAssistant"); assistant->setCheckable(true); assistant->setShortcut(QKeySequence("Ctrl+Shift+I"));
+    tools->addSeparator();
+    addIconAction(*tools, Icon::Bi, "数据库监控", this, [this] { openDbMonitor(); })->setObjectName("menuDbMonitor");
     addIconAction(*tools, Icon::Bi, "内存监控", this, [this] { openMemoryMonitor(); })->setObjectName("menuMemoryMonitor");
     addIconAction(*tools, Icon::Tasks, "后台任务", taskCenter_, &quesail::ui::TaskCenter::show)->setObjectName("menuBackgroundTasks");
     tools->addSeparator();
-    addIconAction(*tools, Icon::Compare, "结构比对", this, [this] { openSchemaCompare(); })
-        ->setObjectName("menuSchemaCompare");
-    addIconAction(*tools, Icon::Compare, "数据比对", this, [this] { openDataCompare(); })
-        ->setObjectName("menuDataCompare");
-    addIconAction(*tools, Icon::Run, "批量编译对象", this, [this] { openBatchCompile(); })
-        ->setObjectName("menuBatchCompile");
-    addIconAction(*tools, Icon::Sequence, "数据生成", this, [this] { openDataGenerator(); })
-        ->setObjectName("menuDataGenerator");
-    addIconAction(*tools, Icon::Query, "执行历史", this, [this] { openQueryHistory(); })
-        ->setObjectName("menuQueryHistory");
-    addIconAction(*tools, Icon::Import, "数据导入向导", this, [this] { openImportWizard(); })
-        ->setObjectName("menuImportWizard");
-    addIconAction(*tools, Icon::Export, "跨库迁移", this, [this] { openDataTransfer(); })
-        ->setObjectName("menuDataTransfer");
-    addIconAction(*tools, Icon::Export, "数据库转储", this, [this] { openDumpConfigDialog(); })->setObjectName("menuDatabaseDump");
-    addIconAction(*tools, Icon::Bi, "数据库监控", this, [this] { openDbMonitor(); })
-        ->setObjectName("menuDbMonitor");
-    addIconAction(*tools, Icon::Document, "本地文件分析", this, [this] { openFileAnalytics(); })
-        ->setObjectName("menuFileAnalytics");
-    addIconAction(*tools, Icon::Outline, "血缘与计划对比", this, [this] { openLineagePlan(); })
-        ->setObjectName("menuLineagePlan");
-    addIconAction(*tools, Icon::Query, "跨库联邦查询", this, [this] { openFederatedQuery(); })->setObjectName("menuFederatedQuery");
-    addIconAction(*tools, Icon::Query, "多连接 SQL 执行", this, [this] { openMultiQuery(); })->setObjectName("menuMultiQuery");
-    addIconAction(*tools, Icon::Model, "可视化查询构建", this, [this] { openVisualQueryBuilder(); })->setObjectName("menuVisualQueryBuilder");
-    addIconAction(*tools, Icon::Bi, "BI 看板", this, [this] { openBiDashboard(); })
-        ->setObjectName("menuBiDashboard");
-    addIconAction(*tools, Icon::Automation, "自动化批处理", this, [this] { openAutomationPane(); })
-        ->setObjectName("menuAutomationPipeline");
-    addIconAction(*tools, Icon::Protection, "敏感数据脱敏规则", this, [this] { openPiiMaskingDialog(); })
-        ->setObjectName("menuPiiMasking");
-    addIconAction(*tools, Icon::Document, "Git SQL 工作区", this, [this] { openGitWorkspace(); })
-        ->setObjectName("menuGitWorkspace");
-    addIconAction(*tools, Icon::Key, "快捷键方案", this, [this] { openKeymapDialog(); })
-        ->setObjectName("menuKeymapPresets");
-    addIconAction(*tools, Icon::Key, "云原生认证与密钥库", this, [this] { openCloudSecretDialog(); })
-        ->setObjectName("menuCloudSecret");
-    addIconAction(*tools, Icon::Message, "MQ 与 SSH 进阶排障", this, [this] { openMqSshTools(); })
-        ->setObjectName("menuMqSshTools");
-    addIconAction(*tools, Icon::Protection, "防呆巡检与恢复", this, [this] { openHealthRecoveryPane(); })
-        ->setObjectName("menuHealthRecoveryPane");
-    addIconAction(*tools, Icon::NewTable, "现代数据库高阶工作区", this, [this] { openModernDbWorkbench(); })
-        ->setObjectName("menuModernDbWorkbench");
-    addIconAction(*tools, Icon::Key, "SSH 网络配置与隧道", this, [this] { openSshNetworkProfiles(); })
-        ->setObjectName("menuSshNetworkProfiles");
-    addIconAction(*tools, Icon::Plug, "自定义 JDBC 与离线源", this, [this] { openCustomJdbcRegistry(); })->setObjectName("menuCustomJdbcRegistry");
+    addIconAction(*tools, Icon::Bi, "BI 看板", this, [this] { openBiDashboard(); })->setObjectName("menuBiDashboard");
+    addIconAction(*tools, Icon::Document, "本地文件分析", this, [this] { openFileAnalytics(); })->setObjectName("menuFileAnalytics");
+    addIconAction(*tools, Icon::NewTable, "现代数据库高阶工作区", this, [this] { openModernDbWorkbench(); })->setObjectName("menuModernDbWorkbench");
+    tools->addSeparator();
+    auto *govMenu = addIconMenu(*tools, Icon::Protection, "治理与安全"); govMenu->setObjectName("menuGovernanceSecuritySubmenu"); govMenu->menuAction()->setObjectName("menuGovernanceSecuritySubmenu");
+    addIconAction(*govMenu, Icon::Protection, "防呆巡检与恢复", this, [this] { openHealthRecoveryPane(); })->setObjectName("menuHealthRecoveryPane");
+    addIconAction(*govMenu, Icon::Protection, "敏感数据脱敏规则", this, [this] { openPiiMaskingDialog(); })->setObjectName("menuPiiMasking");
+    auto *advMenu = addIconMenu(*tools, Icon::Settings, "进阶开发与排障"); advMenu->setObjectName("menuAdvancedDevToolsSubmenu"); advMenu->menuAction()->setObjectName("menuAdvancedDevToolsSubmenu");
+    addIconAction(*advMenu, Icon::Automation, "自动化批处理", this, [this] { openAutomationPane(); })->setObjectName("menuAutomationPipeline");
+    addIconAction(*advMenu, Icon::Message, "MQ 与 SSH 进阶排障", this, [this] { openMqSshTools(); })->setObjectName("menuMqSshTools");
+    tools->addSeparator();
+    addIconAction(*tools, Icon::Key, "快捷键方案", this, [this] { openKeymapDialog(); })->setObjectName("menuKeymapPresets");
     addIconAction(*tools, Icon::Plug, "插件与扩展管理", this, [this] { openPluginManager(); })->setObjectName("menuPluginManager");
-    quesail::ui::appendWave2ToolsMenuActions(tools, this);
+    quesail::ui::appendWave2ToolsMenuActions(table, query, tools, this);
     updateNodeActions();
     auto *modeling = addTopMenu("建模");
     auto *newModel = addIconAction(*modeling, Icon::NewQuery, "新建 ER 模型", this, &MainWindow::newErProject);
@@ -1485,8 +1411,6 @@ void MainWindow::setupMenus() {
     applicationHelp_ =
         new ApplicationHelp(help, this, dataDirectory_, startupTiming_);
     applicationHelp_->setOpenUpdateCenterCallback([this] { openUpdateCenter(0); });
-    addIconAction(*help, Icon::Refresh, "应用内更新检查", this, [this] { openInAppUpdater(); })
-        ->setObjectName("menuInAppUpdater");
     retranslateUi();
 }
 

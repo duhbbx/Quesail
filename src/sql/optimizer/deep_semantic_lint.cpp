@@ -411,6 +411,167 @@ std::vector<compiler::Diagnostic> runDeepSemanticLint(
     }
   }
 
+  // 5. V16_LINT_DB2_CLP_LOAD_CURSOR (IBM Db2 CLP cursor LOAD unsupported directly over JDBC)
+  if (compiler::dialectSpecFor(profile.dialect).isFamily(compiler::DialectFamily::Db2)) {
+    auto trimView = [](std::string_view v) {
+      while (!v.empty() && std::isspace(static_cast<unsigned char>(v.front())) != 0) v.remove_prefix(1);
+      while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back())) != 0) v.remove_suffix(1);
+      return v;
+    };
+    auto escapeSingleQuotes = [](std::string_view v) {
+      std::string out;
+      out.reserve(v.size() + 8);
+      for (char ch : v) {
+        if (ch == '\'') out += "''";
+        else out.push_back(ch);
+      }
+      return out;
+    };
+    bool hasCompoundBlock = false;
+    int depth = 0;
+    for (std::size_t i = 0; i < toks.size(); ++i) {
+      if (toks[i].raw == "(") ++depth;
+      else if (toks[i].raw == ")" && depth > 0) --depth;
+      else if (depth == 0 && toks[i].upper == "BEGIN") {
+        hasCompoundBlock = true;
+        break;
+      }
+    }
+    if (!hasCompoundBlock) {
+      struct StmtSlice {
+        std::size_t tokBegin = 0;
+        std::size_t tokEnd = 0; // exclusive, excluding ';'
+        std::size_t byteBegin = 0;
+        std::size_t byteEnd = 0; // including trailing ';' if present
+        std::size_t bodyEnd = 0; // excluding trailing ';'
+      };
+      std::vector<StmtSlice> stmts;
+      std::size_t sStart = 0;
+      depth = 0;
+      for (std::size_t i = 0; i < toks.size(); ++i) {
+        if (toks[i].raw == "(") ++depth;
+        else if (toks[i].raw == ")" && depth > 0) --depth;
+        else if (depth == 0 && toks[i].raw == ";") {
+          if (i > sStart) {
+            stmts.push_back({sStart, i, toks[sStart].begin, toks[i].end, toks[i - 1].end});
+          }
+          sStart = i + 1;
+        }
+      }
+      if (sStart < toks.size()) {
+        stmts.push_back({sStart, toks.size(), toks[sStart].begin, toks.back().end, toks.back().end});
+      }
+
+      struct CursorDecl {
+        std::size_t stmtIdx = 0;
+        std::string cursorUpper;
+        std::string cursorRaw;
+        std::string selectSql;
+        std::size_t byteBegin = 0;
+        std::size_t byteEnd = 0;
+        bool paired = false;
+      };
+      struct CursorLoad {
+        std::size_t stmtIdx = 0;
+        std::string cursorUpper;
+        std::string cursorRaw;
+        std::string tailSql;
+        std::size_t byteBegin = 0;
+        std::size_t byteEnd = 0;
+        bool paired = false;
+      };
+      std::vector<CursorDecl> decls;
+      std::vector<CursorLoad> loads;
+      for (std::size_t si = 0; si < stmts.size(); ++si) {
+        const auto &st = stmts[si];
+        const std::size_t n = st.tokEnd - st.tokBegin;
+        if (n >= 5 && toks[st.tokBegin].upper == "DECLARE" &&
+            isIdent(toks[st.tokBegin + 1]) &&
+            toks[st.tokBegin + 2].upper == "CURSOR" &&
+            toks[st.tokBegin + 3].upper == "FOR") {
+          const std::size_t qBegin = toks[st.tokBegin + 4].begin;
+          const std::string_view qView = trimView(sql.substr(qBegin, st.bodyEnd - qBegin));
+          if (!qView.empty()) {
+            decls.push_back({si, toks[st.tokBegin + 1].upper, toks[st.tokBegin + 1].unquoted,
+                             std::string(qView), st.byteBegin, st.byteEnd, false});
+          }
+        } else if (n >= 5 && toks[st.tokBegin].upper == "LOAD" &&
+                   toks[st.tokBegin + 1].upper == "FROM" &&
+                   isIdent(toks[st.tokBegin + 2]) &&
+                   toks[st.tokBegin + 3].upper == "OF" &&
+                   toks[st.tokBegin + 4].upper == "CURSOR") {
+          const std::size_t tBegin = toks[st.tokBegin + 4].end;
+          const std::string_view tView = (tBegin < st.bodyEnd)
+                                             ? trimView(sql.substr(tBegin, st.bodyEnd - tBegin))
+                                             : std::string_view{};
+          loads.push_back({si, toks[st.tokBegin + 2].upper, toks[st.tokBegin + 2].unquoted,
+                           std::string(tView), st.byteBegin, st.byteEnd, false});
+        }
+      }
+
+      for (auto &decl : decls) {
+        for (auto &ld : loads) {
+          if (ld.paired || ld.stmtIdx <= decl.stmtIdx || ld.cursorUpper != decl.cursorUpper) continue;
+          decl.paired = true;
+          ld.paired = true;
+          std::string innerCmd = "LOAD FROM (" + decl.selectSql + ") OF CURSOR";
+          if (!ld.tailSql.empty()) innerCmd += " " + ld.tailSql;
+          const std::string rewritten =
+              "CALL SYSPROC.ADMIN_CMD('" + escapeSingleQuotes(innerCmd) + "');";
+
+          compiler::Diagnostic d;
+          d.code = compiler::DiagnosticCode::UnsupportedSyntax;
+          d.severity = compiler::DiagnosticSeverity::Warning;
+          d.ruleId = "V16_LINT_DB2_CLP_LOAD_CURSOR";
+          d.range = compiler::SourceRange{decl.byteBegin, ld.byteEnd};
+          d.message = "DECLARE CURSOR and LOAD FROM ... OF CURSOR are IBM Db2 CLP (db2cmd) commands "
+                      "and fail over JDBC (SQL0104N). Rewrite to CALL SYSPROC.ADMIN_CMD for direct execution.";
+          compiler::QuickFix fix;
+          fix.id = "db2-clp-load-to-admin-cmd";
+          fix.title = "Rewrite Db2 CLP cursor LOAD to CALL SYSPROC.ADMIN_CMD";
+          fix.isPreferred = true;
+          if (ld.stmtIdx == decl.stmtIdx + 1) {
+            fix.edits.push_back(compiler::TextEdit{
+                compiler::SourceRange{decl.byteBegin, ld.byteEnd}, rewritten});
+          } else {
+            fix.edits.push_back(compiler::TextEdit{
+                compiler::SourceRange{decl.byteBegin, decl.byteEnd}, ""});
+            fix.edits.push_back(compiler::TextEdit{
+                compiler::SourceRange{ld.byteBegin, ld.byteEnd}, rewritten});
+          }
+          d.quickFixes.push_back(std::move(fix));
+          diags.push_back(std::move(d));
+          break;
+        }
+      }
+
+      for (const auto &decl : decls) {
+        if (decl.paired) continue;
+        compiler::Diagnostic d;
+        d.code = compiler::DiagnosticCode::UnsupportedSyntax;
+        d.severity = compiler::DiagnosticSeverity::Warning;
+        d.ruleId = "V16_LINT_DB2_CLP_LOAD_CURSOR";
+        d.range = compiler::SourceRange{decl.byteBegin, decl.byteEnd};
+        d.message = "Top-level DECLARE " + decl.cursorRaw +
+                    " CURSOR FOR is a Db2 CLP command (or requires a BEGIN ... END block) and cannot run directly over JDBC. "
+                    "Use CALL SYSPROC.ADMIN_CMD('LOAD FROM (<query>) OF CURSOR ...') for JDBC cursor loads.";
+        diags.push_back(std::move(d));
+      }
+      for (const auto &ld : loads) {
+        if (ld.paired) continue;
+        compiler::Diagnostic d;
+        d.code = compiler::DiagnosticCode::UnsupportedSyntax;
+        d.severity = compiler::DiagnosticSeverity::Warning;
+        d.ruleId = "V16_LINT_DB2_CLP_LOAD_CURSOR";
+        d.range = compiler::SourceRange{ld.byteBegin, ld.byteEnd};
+        d.message = "LOAD FROM " + ld.cursorRaw +
+                    " OF CURSOR is a Db2 CLP command and cannot run directly over JDBC (SQL0104N). "
+                    "Use CALL SYSPROC.ADMIN_CMD('LOAD FROM (<query>) OF CURSOR ...') or execute in db2 CLP.";
+        diags.push_back(std::move(d));
+      }
+    }
+  }
+
   return diags;
 }
 

@@ -212,6 +212,34 @@ private slots:
         QVERIFY(ldCli.contains(QStringLiteral("LOAD FROM '/tmp/orders.del' OF DEL")));
         QVERIFY(ldCli.contains(QStringLiteral("REPLACE INTO \"APP\".\"ORDERS\" NONRECOVERABLE")));
 
+        Db2DataTransferOptions curOpts;
+        curOpts.mode = QStringLiteral("LOAD");
+        curOpts.tabSchema = QStringLiteral("TEST");
+        curOpts.tabName = QStringLiteral("TAB2");
+        curOpts.fileFormat = QStringLiteral("CURSOR");
+        curOpts.cursorName = QStringLiteral("mycursor");
+        curOpts.cursorSelectSql = QStringLiteral("SELECT * FROM TEST.TAB1 WHERE STATUS = 'OPEN'");
+        curOpts.loadAction = QStringLiteral("INSERT");
+        curOpts.nonRecoverable = true;
+        const QString adminSql = buildDb2LoadFromCursorAdminCmdSql(curOpts);
+        QCOMPARE(adminSql,
+                 QStringLiteral("CALL SYSPROC.ADMIN_CMD('LOAD FROM (SELECT * FROM TEST.TAB1 WHERE STATUS = ''OPEN'') OF CURSOR INSERT INTO \"TEST\".\"TAB2\" NONRECOVERABLE');"));
+        const QString curCli = buildDb2ExportLoadCli(curOpts);
+        QCOMPARE(curCli,
+                 QStringLiteral("db2 \"DECLARE mycursor CURSOR FOR SELECT * FROM TEST.TAB1 WHERE STATUS = 'OPEN'\"\n"
+                                "db2 \"LOAD FROM mycursor OF CURSOR INSERT INTO \"TEST\".\"TAB2\" NONRECOVERABLE\""));
+
+        Db2DataTransferOptions badCur = curOpts;
+        badCur.cursorSelectSql = QStringLiteral("SELECT * FROM T; DROP TABLE T");
+        QVERIFY_EXCEPTION_THROWN(buildDb2LoadFromCursorAdminCmdSql(badCur), std::runtime_error);
+        QVERIFY_EXCEPTION_THROWN(buildDb2ExportLoadCli(badCur), std::runtime_error);
+        badCur = curOpts;
+        badCur.mode = QStringLiteral("EXPORT");
+        QVERIFY_EXCEPTION_THROWN(buildDb2ExportLoadCli(badCur), std::runtime_error);
+        badCur = curOpts;
+        badCur.cursorName = QStringLiteral("bad-name!");
+        QVERIFY_EXCEPTION_THROWN(buildDb2ExportLoadCli(badCur), std::runtime_error);
+
         QCOMPARE(redactDb2PasswordArgs(QStringLiteral("db2 backup db TEST user admin using s3cr3t online")),
                  QStringLiteral("db2 backup db TEST user admin using <PASSWORD> online"));
         QCOMPARE(redactDb2PasswordArgs(QStringLiteral("db2move TEST export -u admin -p mypass")),

@@ -896,6 +896,40 @@ QString buildDb2MoveCli(const Db2MoveCommandOptions &options) {
     return redactDb2PasswordArgs(parts.join(QLatin1Char(' ')));
 }
 
+QString buildDb2LoadFromCursorAdminCmdSql(const Db2DataTransferOptions &options) {
+    const QString qualified = formatQualifiedTable(options.tabSchema, options.tabName);
+    const QString loadAction = options.loadAction.trimmed().toUpper();
+    if (loadAction != QLatin1String("INSERT") && loadAction != QLatin1String("REPLACE")) {
+        throw std::runtime_error(
+            trText(QStringLiteral("游标 LOAD 操作仅支持 INSERT 或 REPLACE")).toStdString());
+    }
+    QString selectSql = options.cursorSelectSql.trimmed();
+    if (selectSql.isEmpty()) {
+        throw std::runtime_error(
+            trText(QStringLiteral("游标查询 SQL 不能为空")).toStdString());
+    }
+    if (containsControlChars(selectSql, true) || selectSql.contains(QLatin1Char(';'))) {
+        throw std::runtime_error(
+            trText(QStringLiteral("游标查询 SQL 不能包含分号或非法控制字符")).toStdString());
+    }
+    QStringList cmd;
+    cmd.append(QStringLiteral("LOAD FROM (%1) OF CURSOR").arg(selectSql));
+    if (!options.modifiedBy.trimmed().isEmpty()) {
+        ensureSafeCliToken(options.modifiedBy, trText(QStringLiteral("MODIFIED BY 选项")), true);
+        cmd.append(QStringLiteral("MODIFIED BY %1").arg(options.modifiedBy.trimmed()));
+    }
+    if (!options.messageFile.trimmed().isEmpty()) {
+        ensureSafeCliToken(options.messageFile, trText(QStringLiteral("消息文件")), true);
+        cmd.append(QStringLiteral("MESSAGES %1")
+                       .arg(quoteDb2StringLiteral(options.messageFile.trimmed(),
+                                                  trText(QStringLiteral("消息文件")))));
+    }
+    cmd.append(QStringLiteral("%1 INTO %2").arg(loadAction, qualified));
+    if (options.nonRecoverable)
+        cmd.append(QStringLiteral("NONRECOVERABLE"));
+    return wrapAdminCmd(cmd.join(QLatin1Char(' ')));
+}
+
 QString buildDb2ExportLoadCli(const Db2DataTransferOptions &options) {
     const QString mode = options.mode.trimmed().toUpper();
     if (mode != QLatin1String("EXPORT") && mode != QLatin1String("LOAD")) {
@@ -903,6 +937,57 @@ QString buildDb2ExportLoadCli(const Db2DataTransferOptions &options) {
             trText(QStringLiteral("数据传输模式仅支持 EXPORT 或 LOAD")).toStdString());
     }
     const QString fileFormat = options.fileFormat.trimmed().toUpper();
+    if (fileFormat == QLatin1String("CURSOR")) {
+        if (mode != QLatin1String("LOAD")) {
+            throw std::runtime_error(
+                trText(QStringLiteral("CURSOR 格式仅支持 LOAD 模式")).toStdString());
+        }
+        const QString qualified = formatQualifiedTable(options.tabSchema, options.tabName);
+        const QString loadAction = options.loadAction.trimmed().toUpper();
+        if (loadAction != QLatin1String("INSERT") && loadAction != QLatin1String("REPLACE") &&
+            loadAction != QLatin1String("TERMINATE")) {
+            throw std::runtime_error(
+                trText(QStringLiteral("LOAD 操作仅支持 INSERT、REPLACE 或 TERMINATE")).toStdString());
+        }
+        QString cursor = options.cursorName.trimmed();
+        if (cursor.isEmpty()) cursor = QStringLiteral("Q_LOAD_CUR");
+        static const QRegularExpression validCursorRe(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
+        if (!validCursorRe.match(cursor).hasMatch()) {
+            throw std::runtime_error(
+                trText(QStringLiteral("游标名称格式无效")).toStdString());
+        }
+        QString selectSql = options.cursorSelectSql.trimmed();
+        while (selectSql.endsWith(QLatin1Char(';'))) {
+            selectSql.chop(1);
+            selectSql = selectSql.trimmed();
+        }
+        if (selectSql.isEmpty()) {
+            throw std::runtime_error(
+                trText(QStringLiteral("游标查询 SQL 不能为空")).toStdString());
+        }
+        if (containsControlChars(selectSql, false) || selectSql.contains(QLatin1Char(';')) ||
+            selectSql.contains(QLatin1Char('"'))) {
+            throw std::runtime_error(
+                trText(QStringLiteral("游标查询 SQL 不能包含分号、双引号或非法控制字符")).toStdString());
+        }
+        QStringList loadCmd;
+        loadCmd.append(QStringLiteral("LOAD FROM %1 OF CURSOR").arg(cursor));
+        if (!options.modifiedBy.trimmed().isEmpty()) {
+            ensureSafeCliToken(options.modifiedBy, trText(QStringLiteral("MODIFIED BY 选项")), true);
+            loadCmd.append(QStringLiteral("MODIFIED BY %1").arg(options.modifiedBy.trimmed()));
+        }
+        if (!options.messageFile.trimmed().isEmpty()) {
+            ensureSafeCliToken(options.messageFile, trText(QStringLiteral("消息文件")), true);
+            loadCmd.append(QStringLiteral("MESSAGES %1")
+                               .arg(quoteDb2StringLiteral(options.messageFile.trimmed(),
+                                                          trText(QStringLiteral("消息文件")))));
+        }
+        loadCmd.append(QStringLiteral("%1 INTO %2").arg(loadAction, qualified));
+        if (options.nonRecoverable)
+            loadCmd.append(QStringLiteral("NONRECOVERABLE"));
+        return QStringLiteral("db2 \"DECLARE %1 CURSOR FOR %2\"\ndb2 \"%3\"")
+            .arg(cursor, selectSql, loadCmd.join(QLatin1Char(' ')));
+    }
     if (fileFormat != QLatin1String("DEL") && fileFormat != QLatin1String("IXF") &&
         fileFormat != QLatin1String("ASC")) {
         throw std::runtime_error(

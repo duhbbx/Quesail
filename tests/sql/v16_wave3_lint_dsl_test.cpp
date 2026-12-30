@@ -183,11 +183,52 @@ pattern: $X = $X
             << " rewrites=" << (applied + 1) << "\n";
 }
 
+void testDb2ClpCursorLoadLint() {
+  const DialectProfile db2{Dialect::Db2, SqlExtension::None};
+  const DialectProfile pg{Dialect::PostgreSQL, SqlExtension::None};
+
+  // Paired DECLARE CURSOR + LOAD FROM ... OF CURSOR with single-quote escaping
+  const std::string paired =
+      "DECLARE mycursor CURSOR FOR SELECT * FROM TEST.TAB1 WHERE STATUS = 'OPEN';\n"
+      "LOAD FROM mycursor OF cursor INSERT INTO TEST.TAB2 NONRECOVERABLE;";
+  const auto diags = runDeepSemanticLint(db2, paired);
+  CHECK(diags.size() == 1);
+  CHECK(diags[0].ruleId == "V16_LINT_DB2_CLP_LOAD_CURSOR");
+  CHECK(!diags[0].quickFixes.empty());
+  CHECK(diags[0].quickFixes[0].id == "db2-clp-load-to-admin-cmd");
+  const std::string rewritten = applyFirstQuickFix(paired, diags[0]);
+  CHECK(rewritten ==
+        "CALL SYSPROC.ADMIN_CMD('LOAD FROM (SELECT * FROM TEST.TAB1 WHERE STATUS = ''OPEN'') OF CURSOR INSERT INTO TEST.TAB2 NONRECOVERABLE');");
+
+  // Standalone DECLARE CURSOR without LOAD
+  const auto dOnly = runDeepSemanticLint(db2, "DECLARE c1 CURSOR FOR SELECT * FROM TEST.TAB1;");
+  CHECK(dOnly.size() == 1 && dOnly[0].ruleId == "V16_LINT_DB2_CLP_LOAD_CURSOR");
+  CHECK(dOnly[0].quickFixes.empty());
+
+  // Standalone LOAD FROM ... OF CURSOR without DECLARE
+  const auto lOnly = runDeepSemanticLint(db2, "LOAD FROM c1 OF CURSOR INSERT INTO TEST.TAB2;");
+  CHECK(lOnly.size() == 1 && lOnly[0].ruleId == "V16_LINT_DB2_CLP_LOAD_CURSOR");
+  CHECK(lOnly[0].quickFixes.empty());
+
+  // Compound SQL PL block must NOT be flagged
+  const std::string plBlock =
+      "BEGIN\n"
+      "  DECLARE c1 CURSOR FOR SELECT 1 FROM SYSIBM.SYSDUMMY1;\n"
+      "END;";
+  CHECK(runDeepSemanticLint(db2, plBlock).empty());
+
+  // Non-Db2 dialect unaffected
+  CHECK(runDeepSemanticLint(pg, paired).empty());
+
+  std::cout << "[PASS] Db2ClpCursorLoadLint: paired=1 standalone=2 compoundIgnored=1\n";
+}
+
 } // namespace
 
 int main() {
   testDeepSemanticLint();
   testSqlPatternDsl();
+  testDb2ClpCursorLoadLint();
   std::cout << "ALL Wave 3C Deep Semantic Lint & Pattern DSL tests passed.\n";
   return 0;
 }

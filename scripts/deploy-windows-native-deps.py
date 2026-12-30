@@ -10,7 +10,7 @@ import sys
 
 SYSTEM_DLLS = {
     "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "combase.dll",
-    "comctl32.dll", "comdlg32.dll", "crypt32.dll", "cryptui.dll",
+    "comctl32.dll", "comdlg32.dll", "credui.dll", "crypt32.dll", "cryptui.dll",
     "d3d11.dll", "d3d9.dll", "dbghelp.dll", "dnsapi.dll", "dwmapi.dll",
     "dxgi.dll", "dxguid.dll", "gdi32.dll", "glu32.dll", "hid.dll",
     "imm32.dll", "iphlpapi.dll", "kernel32.dll", "mpr.dll", "msimg32.dll",

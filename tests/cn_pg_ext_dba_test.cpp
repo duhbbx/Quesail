@@ -156,8 +156,14 @@ private slots:
 
     void sessionsLocksMaintenanceAndBackupBuilders() {
         QVERIFY(CnPgExtDbaBuildSessionsSql(DatabaseKind::HighGo, true, 40).contains(QStringLiteral("state <> 'idle'")));
+        const QString vbSess = CnPgExtDbaBuildSessionsSql(DatabaseKind::Vastbase, true, 40);
+        QVERIFY(vbSess.contains(QStringLiteral("CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type")));
+        QVERIFY(!vbSess.contains(QStringLiteral("COALESCE(wait_event_type")));
         QVERIFY(CnPgExtDbaBuildLockWaitsSql(DatabaseKind::IvorySql).contains(QStringLiteral("pg_blocking_pids")));
-        QVERIFY(CnPgExtDbaBuildLockWaitsSql(DatabaseKind::Vastbase).contains(QStringLiteral("JOIN pg_locks kl")));
+        const QString vbLocks = CnPgExtDbaBuildLockWaitsSql(DatabaseKind::Vastbase);
+        QVERIFY(vbLocks.contains(QStringLiteral("JOIN pg_locks kl")));
+        QVERIFY(vbLocks.contains(QStringLiteral("CASE WHEN ba.waiting THEN 'Lock'")));
+        QVERIFY(!vbLocks.contains(QStringLiteral("ba.wait_event_type")));
         QVERIFY(CnPgExtDbaBuildPreparedXactsSql(DatabaseKind::OpenTenBase).contains(QStringLiteral("pg_prepared_xacts")));
         QVERIFY(CnPgExtDbaBuildPreparedXactsSql(DatabaseKind::Doltgres).contains(QStringLiteral("UNSUPPORTED")));
 

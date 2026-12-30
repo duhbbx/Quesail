@@ -405,8 +405,8 @@ const std::unordered_map<std::string, Entries> &registry() {
     for(auto name:{"ERROR_MESSAGE","ERROR_PROCEDURE"})
       add(name,scalar,SS,0,0,ValueType::String,false,false,false,FunctionVolatility::Stable);
     for(auto name:{"STRFTIME","JULIANDAY","DATETIME"})add(name,scalar,SQ,1,many);
-    for(auto name:{"DATE","TIME"})add(name,scalar,MY,1,1);
-    add("TIMESTAMP",scalar,MY,1,2);
+    for(auto name:{"DATE","TIME"})add(name,scalar,MY|DB2,1,1);
+    add("TIMESTAMP",scalar,MY|DB2,1,2);
     add("NOW",scalar,PG|MY,0,1,ValueType::Unknown,false,false,true,FunctionVolatility::Stable);
     for (const auto *clock : {"CLOCK_TIMESTAMP", "TIMEOFDAY"})
       add(clock, scalar, PG, 0, 0, ValueType::Unknown, false, false, true, FunctionVolatility::Volatile);

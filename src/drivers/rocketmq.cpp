@@ -233,21 +233,21 @@ QVector<Broker> brokerList(const QJsonObject &root) {
 }
 
 class MessageRecord {
-    QByteArrayView data_;
-    qsizetype position_ = 0;
+    QByteArray data_;
+    int position_ = 0;
 public:
-    explicit MessageRecord(QByteArrayView data):data_(data) {}
-    QByteArrayView take(qsizetype size) {
-        if (size < 0 || size > data_.size()-position_) fail("RocketMQ 消息记录长度无效");
-        const auto value = data_.sliced(position_,size);
+    explicit MessageRecord(const QByteArray &data):data_(data) {}
+    QByteArray take(int size) {
+        if (size < 0 || size > int(data_.size()) - position_) fail("RocketMQ 消息记录长度无效");
+        const auto value = data_.mid(position_, size);
         position_ += size;
         return value;
     }
-    quint8 byte() { return quint8(take(1)[0]); }
-    quint16 shortInt() { return qFromBigEndian<quint16>(take(2).data()); }
-    quint32 integer() { return qFromBigEndian<quint32>(take(4).data()); }
-    quint64 longInt() { return qFromBigEndian<quint64>(take(8).data()); }
-    bool empty() const { return position_ == data_.size(); }
+    quint8 byte() { return quint8(take(1).at(0)); }
+    quint16 shortInt() { return qFromBigEndian<quint16>(take(2).constData()); }
+    quint32 integer() { return qFromBigEndian<quint32>(take(4).constData()); }
+    quint64 longInt() { return qFromBigEndian<quint64>(take(8).constData()); }
+    bool empty() const { return position_ == int(data_.size()); }
 };
 
 void readMessages(const QByteArray &bytes, const QString &topic, const QString &key, Collector &output,
@@ -276,7 +276,7 @@ void readMessages(const QByteArray &bytes, const QString &topic, const QString &
 
         QStringList keys;
         QString tags;
-        for (const auto &property : properties.toByteArray().split(char(2))) {
+        for (const auto &property : properties.split(char(2))) {
             const auto separator = property.indexOf(char(1));
             if (separator <= 0) continue;
             const auto name = property.left(separator);
@@ -286,17 +286,17 @@ void readMessages(const QByteArray &bytes, const QString &topic, const QString &
         if (namedTopic!=topic || (expectedQueue>=0 && (queue!=quint32(expectedQueue) ||
             offset<quint64(minimumOffset) || offset>=quint64(endOffset)))) continue;
         if (!key.isEmpty() && !keys.contains(key)) continue; // The key index matches a hash.
-        const auto id = (storeHost.toByteArray() + physical.toByteArray()).toHex().toUpper();
-        const auto displayed = payload.first(qMin(payload.size(),qsizetype(output.limits.maxCellBytes)));
+        const auto id = (storeHost + physical).toHex().toUpper();
+        const auto displayed = payload.left(qMin(int(payload.size()), int(output.limits.maxCellBytes)));
         output.result.cellTruncated |= displayed.size() != payload.size();
         QString encoding = "raw";
         if (flags & 1) {
             const auto method = (flags >> 8) & 7;
             encoding = method == 1 ? "lz4" : method == 2 ? "zstd" : (method == 0 || method == 3) ? "zlib" : "compressed";
         }
-        output.add({boundText(QString::fromLatin1(id),output),boundText(namedTopic,output),queue,
+        output.add(QVector<QVariant>{boundText(QString::fromLatin1(id),output),boundText(namedTopic,output),queue,
                     QVariant::fromValue<qulonglong>(offset),QVariant::fromValue<qulonglong>(timestamp),
-                    boundText(tags,output),encoding,displayed.toByteArray()});
+                    boundText(tags,output),encoding,displayed});
     }
 }
 

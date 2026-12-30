@@ -301,7 +301,8 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
             throw std::runtime_error("H2 文件路径不能包含 JDBC 选项分隔符");
         spec.url = "jdbc:h2:file:" + path.left(path.size() - 6) + ";IFEXISTS=TRUE;AUTO_SERVER=TRUE";
     } else {
-        const bool clusterHost = (p.driver == DatabaseKind::OpenGauss || p.driver == DatabaseKind::GaussDb) &&
+        const bool clusterHost = (p.driver == DatabaseKind::OpenGauss || p.driver == DatabaseKind::GaussDb ||
+                                  p.driver == DatabaseKind::MogDb || p.driver == DatabaseKind::Kingbase) &&
             p.transportHost.isEmpty() && p.host.contains(QLatin1Char(','));
         const auto endpoint = clusterHost
             ? formatPostgresClusterEndpoints(p.host, p.transportPort ? p.transportPort : p.port)

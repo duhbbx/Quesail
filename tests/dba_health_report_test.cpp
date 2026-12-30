@@ -98,6 +98,22 @@ private slots:
             }
             QCOMPARE(int(cats.size()), 6);
         }
+
+        for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb,
+                                DatabaseKind::Vastbase, DatabaseKind::GBase8c}) {
+            const QVector<DbaHealthCheckSpec> plan = buildDbaHealthCheckPlan(kind);
+            bool foundLocks = false;
+            for (int j = 0; j < int(plan.size()); ++j) {
+                if (plan.at(j).category == DbaCheckCategory::Locks) {
+                    foundLocks = true;
+                    QVERIFY2(plan.at(j).sql.contains(QStringLiteral("WHERE waiting")),
+                             qPrintable(databaseKindKey(kind)));
+                    QVERIFY2(!plan.at(j).sql.contains(QStringLiteral("WHERE wait_event_type")),
+                             qPrintable(databaseKindKey(kind)));
+                }
+            }
+            QVERIFY(foundLocks);
+        }
     }
 
     void htmlEscapingAndPasswordNonLeakage() {

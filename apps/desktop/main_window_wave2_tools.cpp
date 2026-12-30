@@ -6,7 +6,9 @@
 #include "data_pane.hpp"
 #include "editor_live_template_session.hpp"
 #include "live_template_manager_dialog.hpp"
-#include "fulltext_data_search_dialog.hpp"
+#include "fulltext_data_search_pane.hpp"
+#include "connection_controller.hpp"
+#include "navigation_pane.hpp"
 #include "local_kv_browser_pane.hpp"
 #include "main_window.hpp"
 #include "pii_compliance_pane.hpp"
@@ -47,68 +49,87 @@ private:
 };
 } // namespace
 
-void appendWave2ToolsMenuActions(QMenu *toolsMenu, MainWindow *window) {
+void appendWave2ToolsMenuActions(QMenu *tableMenu, QMenu *queryMenu, QMenu *toolsMenu, MainWindow *window) {
     if (!toolsMenu || !window)
         return;
-    toolsMenu->addSeparator();
-    addIconAction(*toolsMenu, QuickActionIcon::Search,
-                  quesail::trText(QStringLiteral("全库数据全文检索")),
-                  window, [window] { openFullTextDataSearchDialog(window); })
-        ->setObjectName(QStringLiteral("toolFullTextDataSearch"));
-    addIconAction(*toolsMenu, QuickActionIcon::Outline,
-                  quesail::trText(QStringLiteral("自动替换与实时模板")),
-                  window, [window] { openLiveTemplateManagerDialog(window); })
-        ->setObjectName(QStringLiteral("toolLiveTemplates"));
-    toolsMenu->addSeparator();
-    addIconAction(*toolsMenu, QuickActionIcon::Type,
-                  quesail::trText(QStringLiteral("二进制 Schema 解码")),
-                  window, [window] { openSchemaPayloadDialog(window); })
-        ->setObjectName(QStringLiteral("toolSchemaPayloadCodec"));
-    addIconAction(*toolsMenu, QuickActionIcon::Network,
-                  quesail::trText(QStringLiteral("本地 SQL 透明代理抓包")),
-                  window, [window] { openWireProxyPane(window); })
-        ->setObjectName(QStringLiteral("toolLocalWireProxy"));
-    addIconAction(*toolsMenu, QuickActionIcon::Database,
-                  quesail::trText(QStringLiteral("本地 KV 文件浏览器")),
-                  window, [window] { openLocalKvBrowserPane(window); })
-        ->setObjectName(QStringLiteral("toolLocalKvBrowser"));
-    toolsMenu->addSeparator();
-    addIconAction(*toolsMenu, QuickActionIcon::Copy,
-                  quesail::trText(QStringLiteral("参照完整脱敏子集抽取")),
-                  window, [window] { openReferentialSubsetPane(window); })
-        ->setObjectName(QStringLiteral("toolReferentialSubset"));
-    addIconAction(*toolsMenu, QuickActionIcon::Check,
-                  quesail::trText(QStringLiteral("存储瘦身与成本顾问")),
-                  window, [window] { openStorageWastePane(window); })
-        ->setObjectName(QStringLiteral("toolStorageWasteAdvisor"));
-    addIconAction(*toolsMenu, QuickActionIcon::Protection,
-                  quesail::trText(QStringLiteral("隐私合规残留扫描")),
-                  window, [window] { openPiiCompliancePane(window); })
-        ->setObjectName(QStringLiteral("toolPiiComplianceScanner"));
-    toolsMenu->addSeparator();
-    addIconAction(*toolsMenu, QuickActionIcon::Check,
-                  quesail::trText(QStringLiteral("SQL 等价性与反例验证")),
-                  window, [window] { openSqlEquivalenceWitnessDialog(window, {}); })
-        ->setObjectName(QStringLiteral("toolSqlEquivalenceWitness"));
-    addIconAction(*toolsMenu, QuickActionIcon::Outline,
-                  quesail::trText(QStringLiteral("SQL 风格学习与模式检测")),
-                  window, [window] {
-                      openSqlStyleAndPatternDslDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
-                  })
-        ->setObjectName(QStringLiteral("toolSqlStylePatternDsl"));
-    addIconAction(*toolsMenu, QuickActionIcon::Check,
-                  quesail::trText(QStringLiteral("工作负载索引与语义优化")),
-                  window, [window] {
-                      openSqlWorkloadAndSqoDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
-                  })
-        ->setObjectName(QStringLiteral("toolSqlWorkloadSqo"));
-    addIconAction(*toolsMenu, QuickActionIcon::Network,
-                  quesail::trText(QStringLiteral("跨库迁移降级与差分验证")),
-                  window, [window] {
-                      openSqlMigrationAndDiffDialog(window, {}, sql::compiler::Dialect::Oracle);
-                  })
-        ->setObjectName(QStringLiteral("toolSqlMigrationDiff"));
-    appendAppLockMenuActions(toolsMenu, window);
+    if (tableMenu) {
+        addIconAction(*tableMenu, QuickActionIcon::Search,
+                      quesail::trText(QStringLiteral("全库数据全文检索")),
+                      window, [window] { openFullTextDataSearchDialog(window); })
+            ->setObjectName(QStringLiteral("toolFullTextDataSearch"));
+    }
+    if (queryMenu) {
+        addIconAction(*queryMenu, QuickActionIcon::Outline,
+                      quesail::trText(QStringLiteral("自动替换与实时模板")),
+                      window, [window] { openLiveTemplateManagerDialog(window); })
+            ->setObjectName(QStringLiteral("toolLiveTemplates"));
+    }
+    if (tableMenu) {
+        tableMenu->addSeparator();
+        addIconAction(*tableMenu, QuickActionIcon::Network,
+                      quesail::trText(QStringLiteral("跨库迁移降级与差分验证")),
+                      window, [window] {
+                          openSqlMigrationAndDiffDialog(window, {}, sql::compiler::Dialect::Oracle);
+                      })
+            ->setObjectName(QStringLiteral("toolSqlMigrationDiff"));
+        addIconAction(*tableMenu, QuickActionIcon::Copy,
+                      quesail::trText(QStringLiteral("参照完整脱敏子集抽取")),
+                      window, [window] { openReferentialSubsetPane(window); })
+            ->setObjectName(QStringLiteral("toolReferentialSubset"));
+    }
+    if (queryMenu) {
+        QMenu *diagMenu = queryMenu->findChild<QMenu *>(QStringLiteral("menuSqlDiagnosticsSubmenu"));
+        if (!diagMenu) {
+            queryMenu->addSeparator();
+            diagMenu = addIconMenu(*queryMenu, QuickActionIcon::Bi,
+                                   quesail::trText(QStringLiteral("SQL 诊断与分析")));
+            diagMenu->menuAction()->setObjectName(QStringLiteral("menuSqlDiagnosticsSubmenu"));
+            diagMenu->setObjectName(QStringLiteral("menuSqlDiagnosticsSubmenu"));
+        }
+        addIconAction(*diagMenu, QuickActionIcon::Check,
+                      quesail::trText(QStringLiteral("SQL 等价性与反例验证")),
+                      window, [window] { openSqlEquivalenceWitnessDialog(window, {}); })
+            ->setObjectName(QStringLiteral("toolSqlEquivalenceWitness"));
+        addIconAction(*diagMenu, QuickActionIcon::Outline,
+                      quesail::trText(QStringLiteral("SQL 风格学习与模式检测")),
+                      window, [window] {
+                          openSqlStyleAndPatternDslDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
+                      })
+            ->setObjectName(QStringLiteral("toolSqlStylePatternDsl"));
+        addIconAction(*diagMenu, QuickActionIcon::Check,
+                      quesail::trText(QStringLiteral("工作负载索引与语义优化")),
+                      window, [window] {
+                          openSqlWorkloadAndSqoDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
+                      })
+            ->setObjectName(QStringLiteral("toolSqlWorkloadSqo"));
+    }
+    if (QMenu *govMenu = toolsMenu->findChild<QMenu *>(QStringLiteral("menuGovernanceSecuritySubmenu"))) {
+        addIconAction(*govMenu, QuickActionIcon::Check,
+                      quesail::trText(QStringLiteral("存储瘦身与成本顾问")),
+                      window, [window] { openStorageWastePane(window); })
+            ->setObjectName(QStringLiteral("toolStorageWasteAdvisor"));
+        addIconAction(*govMenu, QuickActionIcon::Protection,
+                      quesail::trText(QStringLiteral("隐私合规残留扫描")),
+                      window, [window] { openPiiCompliancePane(window); })
+            ->setObjectName(QStringLiteral("toolPiiComplianceScanner"));
+        appendAppLockMenuActions(govMenu, window);
+    } else {
+        appendAppLockMenuActions(toolsMenu, window);
+    }
+    if (QMenu *advMenu = toolsMenu->findChild<QMenu *>(QStringLiteral("menuAdvancedDevToolsSubmenu"))) {
+        addIconAction(*advMenu, QuickActionIcon::Network,
+                      quesail::trText(QStringLiteral("本地 SQL 透明代理抓包")),
+                      window, [window] { openWireProxyPane(window); })
+            ->setObjectName(QStringLiteral("toolLocalWireProxy"));
+        addIconAction(*advMenu, QuickActionIcon::Type,
+                      quesail::trText(QStringLiteral("二进制 Schema 解码")),
+                      window, [window] { openSchemaPayloadDialog(window); })
+            ->setObjectName(QStringLiteral("toolSchemaPayloadCodec"));
+        addIconAction(*advMenu, QuickActionIcon::Database,
+                      quesail::trText(QStringLiteral("本地 KV 文件浏览器")),
+                      window, [window] { openLocalKvBrowserPane(window); })
+            ->setObjectName(QStringLiteral("toolLocalKvBrowser"));
+    }
 }
 
 void openFullTextDataSearchDialog(MainWindow *window,
@@ -117,13 +138,62 @@ void openFullTextDataSearchDialog(MainWindow *window,
                                   const QString &schema) {
     if (!window)
         return;
-    auto *dlg = new FullTextDataSearchDialog(window->profiles_, profileId, database, schema, window);
-    dlg->setAttribute(Qt::WA_DeleteOnClose, true);
-    QObject::connect(dlg, &FullTextDataSearchDialog::openPreviewSqlRequested, window,
+    QString effectiveProfileId = profileId;
+    QString effectiveDatabase = database;
+    QString effectiveSchema = schema;
+    if (effectiveProfileId.isEmpty() && window->navigation_) {
+        for (auto *item = window->navigation_->currentItem(); item; item = item->parent()) {
+            const QString id = item->data(0, Qt::UserRole).toString();
+            const auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
+            if (effectiveSchema.isEmpty()) {
+                if (!node.schema.isEmpty())
+                    effectiveSchema = node.schema;
+                else if (node.kind == QLatin1String("schema") && !node.name.isEmpty())
+                    effectiveSchema = node.name;
+            }
+            if (effectiveDatabase.isEmpty()) {
+                if (!node.database.isEmpty())
+                    effectiveDatabase = node.database;
+                else if (node.kind == QLatin1String("database") && !node.name.isEmpty())
+                    effectiveDatabase = node.name;
+            }
+            if (!id.isEmpty()) {
+                effectiveProfileId = id;
+                break;
+            }
+        }
+    }
+    if (!effectiveProfileId.isEmpty()) {
+        bool validDb = false;
+        for (int i = 0; i < int(window->profiles_.size()); ++i) {
+            if (window->profiles_.at(i).id == effectiveProfileId) {
+                validDb = !quesail::isNonDatabaseConnection(window->profiles_.at(i).driver);
+                break;
+            }
+        }
+        if (!validDb) {
+            effectiveProfileId.clear();
+            effectiveDatabase.clear();
+            effectiveSchema.clear();
+        }
+    }
+    auto *pane = new FullTextDataSearchPane(
+        window->profiles_,
+        [window](const QString &id) {
+            return window->connectionController_
+                       ? window->connectionController_->authenticatedProfile(id)
+                       : std::optional<quesail::ConnectionProfile>{};
+        },
+        [window](const QString &id) {
+            return window->navigation_ ? window->navigation_->namespaces(id)
+                                       : QVector<quesail::CatalogNode>{};
+        },
+        effectiveProfileId, effectiveDatabase, effectiveSchema, window);
+    QObject::connect(pane, &FullTextDataSearchPane::openPreviewSqlRequested, window,
                      [window](const QString &pid, const QString &db, const QString &sch, const QString &sql) {
                          window->newQuery(sql, pid, db, quesail::WorkspaceTabKind::Query, sch);
                      });
-    QObject::connect(dlg, &FullTextDataSearchDialog::openTableRowRequested, window,
+    QObject::connect(pane, &FullTextDataSearchPane::openTableRowRequested, window,
                      [window](const QString &pid, const quesail::CatalogNode &node,
                               const QString &col, const QVariant &val) {
                          auto it = window->profiles_.cend();
@@ -135,10 +205,13 @@ void openFullTextDataSearchDialog(MainWindow *window,
                          if (auto *dp = window->createDataPane(*it, node)) {
                              if (!col.isEmpty())
                                  dp->applyInitialFilter(col, quesail::DataFilter::Equal, val);
-                             window->addWorkspaceTab(dp, dp->tabTitle(), quesail::ui::databaseIcon(it->driver));
+                             const int dpIdx = window->addWorkspaceTab(dp, dp->tabTitle(), quesail::ui::databaseIcon(it->driver));
+                             window->tabs_->setCurrentIndex(dpIdx);
                          }
                      });
-    dlg->show();
+    const int idx = window->addTranslatedWorkspaceTab(pane, QStringLiteral("全库数据全文检索"),
+                                                      quickActionIcon(QuickActionIcon::Search));
+    window->tabs_->setCurrentIndex(idx);
 }
 
 void openLiveTemplateManagerDialog(MainWindow *window) {

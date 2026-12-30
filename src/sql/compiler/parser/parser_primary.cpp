@@ -632,6 +632,8 @@ ExprId Parser::primary() {
     return node(std::move(call));
   }
   const bool mysqlKeywordCall=dmlGrammar().mysql && (at("TIME") || at("INSERT") || at("LEFT") || at("RIGHT") || at("ISNULL") || at("TRUNCATE")) && at("(",1);
+  const bool db2KeywordCall=dialectSpecFor(context_.dialect).isFamily(DialectFamily::Db2) &&
+      (at("TIME") || at("DATE") || at("TIMESTAMP")) && at("(",1);
   const auto redshiftFunction = redshift && current().kind == TokenKind::Word && at("(", 1)
       ? builtinOperator(context_.model.sourceProfile(), {asciiUpper(current().value)}, {}, 0) : std::nullopt;
   const bool redshiftNativeCall = redshiftFunction && redshiftFunction->nativeProfile == SqlExtension::Redshift;
@@ -643,13 +645,13 @@ ExprId Parser::primary() {
       !functionNameToken() && at("(",1) && current().kind==TokenKind::Word;
   const bool oracleKeywordCall = dialectSpecFor(context_.dialect).isFamily(DialectFamily::Oracle) && at("(", 1) &&
       (at("MOD") || (context_.options.extension == SqlExtension::Dameng && at("ISNULL")));
-  if (nameToken() || mysqlKeywordCall || postgresFunction || sqlServerKeywordFunction || oracleKeywordCall) {
+  if (nameToken() || mysqlKeywordCall || db2KeywordCall || postgresFunction || sqlServerKeywordFunction || oracleKeywordCall) {
     QualifiedName name;
     if(sqlServerKeywordFunction || oracleKeywordCall) {
       const auto part=take();
       name.push_back({part.value,false,part.range});
     }
-    else if(mysqlKeywordCall) {const auto part=take();name.push_back({asciiUpper(part.value),false,part.range});}
+    else if(mysqlKeywordCall || db2KeywordCall) {const auto part=take();name.push_back({asciiUpper(part.value),false,part.range});}
     else if (postgresFunction && !nameToken()) name.push_back(namePart(true));
     else name=qualifiedName(true, NameCompletionKind::None, true);
     if (isDorisGrammar(context_.options.extension) && name.size() > 4 &&

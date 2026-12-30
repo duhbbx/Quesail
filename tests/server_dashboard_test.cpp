@@ -97,6 +97,18 @@ private slots:
         QCOMPARE(pg.kpiCards[1].value, QStringLiteral("12 / 100"));
         QCOMPARE(pg.charts[0].series[0].value, 0.0); // Non-negative on reset
 
+        for (const auto kind : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb,
+                                DatabaseKind::MogDb, DatabaseKind::Vastbase,
+                                DatabaseKind::GBase8c}) {
+            const QString sql = buildPostgresDashboardActivitySql(kind);
+            QVERIFY2(sql.contains(QStringLiteral("WHEN waiting THEN")), qPrintable(databaseKindKey(kind)));
+            QVERIFY2(!sql.contains(QStringLiteral("wait_event_type")), qPrintable(databaseKindKey(kind)));
+        }
+        for (const auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::Kingbase}) {
+            const QString sql = buildPostgresDashboardActivitySql(kind);
+            QVERIFY2(sql.contains(QStringLiteral("wait_event_type = 'Lock'")), qPrintable(databaseKindKey(kind)));
+        }
+
         const auto ora = buildOracleDashboardSnapshot(
             {{QStringLiteral("execute_count"), 600}, {QStringLiteral("total_sessions"), 20},
              {QStringLiteral("active_sessions"), 4}, {QStringLiteral("logical_reads"), 1000},

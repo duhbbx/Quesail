@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "editor.hpp"
 #include "editor_live_template_session.hpp"
+#include "fulltext_data_search_pane.hpp"
 #include "grid_fk_peek.hpp"
 #include "local_history_dialog.hpp"
 #include "main_window.hpp"
@@ -137,6 +138,68 @@ private slots:
         QCOMPARE(res.tablesMatched, 2);
         QCOMPARE(res.matches.size(), 2);
         QVERIFY(res.matches.at(0).previewSql.contains(QStringLiteral("ORD-9988")));
+
+        // Scoped search via targetNodes scans only selected tables.
+        quesail::FullTextDataSearchOptions nodeOpts;
+        nodeOpts.query = QStringLiteral("ORD-9988");
+        quesail::CatalogNode onlyOrders;
+        onlyOrders.kind = QStringLiteral("table");
+        onlyOrders.database = profile.database;
+        onlyOrders.object = QStringLiteral("orders");
+        onlyOrders.name = QStringLiteral("orders");
+        nodeOpts.targetNodes.append(onlyOrders);
+        const auto nodeRes = quesail::runFullTextDataSearch(profile, nodeOpts, cancel);
+        QCOMPARE(nodeRes.tablesScanned, 1);
+        QCOMPARE(nodeRes.tablesMatched, 1);
+        QCOMPARE(nodeRes.matches.size(), 1);
+        QCOMPARE(nodeRes.matches.at(0).table.object, QStringLiteral("orders"));
+
+        // FullTextDataSearchPane is a WorkspacePane that auto-loads tables on open.
+        quesail::ConnectionProfile ogProfile;
+        ogProfile.id = QStringLiteral("og-1");
+        ogProfile.name = QStringLiteral("openGauss Cluster");
+        ogProfile.driver = quesail::DatabaseKind::OpenGauss;
+        ogProfile.database = QStringLiteral("opengauss");
+        QVector<quesail::CatalogNode> cachedNs;
+        quesail::CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("opengauss");
+        dbNode.name = QStringLiteral("opengauss");
+        cachedNs.append(dbNode);
+        quesail::CatalogNode dbNode2;
+        dbNode2.kind = QStringLiteral("database");
+        dbNode2.database = QStringLiteral("analytics");
+        dbNode2.name = QStringLiteral("analytics");
+        cachedNs.append(dbNode2);
+        quesail::CatalogNode schNode;
+        schNode.kind = QStringLiteral("schema");
+        schNode.database = QStringLiteral("opengauss");
+        schNode.schema = QStringLiteral("app");
+        schNode.name = QStringLiteral("app");
+        cachedNs.append(schNode);
+
+        quesail::ui::FullTextDataSearchPane pane(
+            QVector<quesail::ConnectionProfile>{profile, ogProfile},
+            {},
+            [cachedNs](const QString &id) {
+                return id == QLatin1String("og-1") ? cachedNs : QVector<quesail::CatalogNode>{};
+            },
+            profile.id);
+        QVERIFY(dynamic_cast<WorkspacePane *>(&pane) != nullptr);
+        QVERIFY(qobject_cast<QDialog *>(&pane) == nullptr);
+        QCOMPARE(pane.currentProfileId(), profile.id);
+        QTRY_COMPARE_WITH_TIMEOUT(pane.loadedTableCount(), 2, 5000);
+        const QStringList loadedNames = pane.loadedTableNames();
+        QVERIFY(loadedNames.contains(QStringLiteral("orders")));
+        QVERIFY(loadedNames.contains(QStringLiteral("tickets")));
+
+        // Switching/initializing to openGauss populates database & schema dropdowns from cache.
+        pane.setInitialScope(QStringLiteral("og-1"), QStringLiteral("opengauss"), QStringLiteral("app"));
+        QCOMPARE(pane.currentProfileId(), QStringLiteral("og-1"));
+        QCOMPARE(pane.currentDatabase(), QStringLiteral("opengauss"));
+        QCOMPARE(pane.currentSchema(), QStringLiteral("app"));
+        QVERIFY(pane.databaseOptions().contains(QStringLiteral("analytics")));
+        QVERIFY(pane.schemaOptions().contains(QStringLiteral("app")));
     }
 
     void localHistoryDialogLoadsSnapshots() {

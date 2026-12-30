@@ -1467,9 +1467,9 @@ void TypeInferenceEngine::inferCallExpression(
           type.nullability=Nullability::NotNull;
         }
       }
-      if(my && (name=="DATE" || name=="TIME" || name=="TIMESTAMP")) {
+      if((my || dialectSpecFor(c.dialect).isFamily(DialectFamily::Db2)) && (name=="DATE" || name=="TIME" || name=="TIMESTAMP")) {
         type={};type.family=name=="DATE"?TypeFamily::Date:name=="TIME"?TypeFamily::Time:TypeFamily::Timestamp;
-        if(name=="TIMESTAMP")type.flavor="datetime";
+        if(my && name=="TIMESTAMP")type.flavor="datetime";
         type.nullability=Nullability::Nullable;
       }
       if(my && (name=="DATE_ADD" || name=="DATE_SUB" || name=="ADDDATE" || name=="SUBDATE") && child(1).family==TypeFamily::Interval) {

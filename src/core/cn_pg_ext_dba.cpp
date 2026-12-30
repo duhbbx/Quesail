@@ -699,8 +699,17 @@ QVector<CnPgExtDbaBloatEntry> CnPgExtDbaParseBloatRows(const QueryResult &result
 
 // 3. Sessions, Lock Waits, Prepared Transactions & Safe Backend Control
 QString CnPgExtDbaBuildSessionsSql(DatabaseKind kind, bool activeOnly, int limit) {
-    Q_UNUSED(kind);
     const QString filter = activeOnly ? QStringLiteral("WHERE state IS NOT NULL AND state <> 'idle' ") : QString();
+    if (usesGaussCatalog(kind)) {
+        return QStringLiteral(
+            "SELECT pid, COALESCE(usename, '') AS usename, COALESCE(datname, '') AS datname, COALESCE(application_name, '') AS application_name, "
+            "COALESCE(client_addr::text, '') AS client_addr, COALESCE(state, '') AS state, "
+            "CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type, "
+            "CASE WHEN waiting THEN 'waiting' ELSE '' END AS wait_event, "
+            "COALESCE(round((extract(epoch FROM (clock_timestamp() - query_start)) * 1000)::numeric, 2), 0) AS duration_ms, "
+            "COALESCE(query, '') AS query FROM pg_stat_activity %1ORDER BY duration_ms DESC LIMIT %2;")
+            .arg(filter).arg(clampLimit(limit, 1, 500));
+    }
     return QStringLiteral(
         "SELECT pid, COALESCE(usename, '') AS usename, COALESCE(datname, '') AS datname, COALESCE(application_name, '') AS application_name, "
         "COALESCE(client_addr::text, '') AS client_addr, COALESCE(state, '') AS state, COALESCE(wait_event_type, '') AS wait_event_type, "
@@ -714,7 +723,7 @@ QString CnPgExtDbaBuildLockWaitsSql(DatabaseKind kind, int limit) {
     if (kind == DatabaseKind::Vastbase)
         return QStringLiteral(
             "SELECT bl.pid AS blocked_pid, COALESCE(ba.usename, '') AS blocked_user, kl.pid::text AS blocking_pids, "
-            "COALESCE(ba.wait_event_type, 'Lock') AS wait_event_type, COALESCE(bl.mode, '') AS wait_event, "
+            "CASE WHEN ba.waiting THEN 'Lock' ELSE COALESCE(bl.locktype, 'Lock') END AS wait_event_type, COALESCE(bl.mode, '') AS wait_event, "
             "COALESCE(round((extract(epoch FROM (clock_timestamp() - ba.query_start)) * 1000)::numeric, 2), 0) AS duration_ms, "
             "COALESCE(ba.query, '') AS blocked_query, COALESCE(ka.query, '') AS blocking_query "
             "FROM pg_locks bl JOIN pg_stat_activity ba ON ba.pid = bl.pid "
