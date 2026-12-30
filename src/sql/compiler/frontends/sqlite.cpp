@@ -429,12 +429,8 @@ bool SQLiteParser::customColumnOption(BasicColumnSpec<std::string, std::vector<s
   }
   return false;
 }
-bool SQLiteParser::contextualIdentifier(std::string_view word) const {
-  static const std::unordered_set<std::string> allowed{
-      "OVER", "PARTITION", "ABORT", "ACTION", "AFTER", "BEFORE", "CONFLICT", "FAIL", "IGNORE",
-      "REPLACE", "ROLLBACK", "TEMP", "TEMPORARY", "WITHOUT", "STRICT",
-      "ROWID", "FIRST", "LAST", "NULLS", "KEY", "MODEL", "SOME", "MATCH", "SHARE", "VIEW", "OFFSET", "TYPE"};
-  return allowed.count(asciiUpper(word)) != 0;
+bool SQLiteParser::contextualIdentifier(std::string_view) const {
+  return false;
 }
 ExprId SQLiteParser::dialectPredicate(ExprId left, int minimum) {
   if (minimum <= precedence("GLOB") && at("NOT") &&

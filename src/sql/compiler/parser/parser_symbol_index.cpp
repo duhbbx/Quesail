@@ -151,7 +151,10 @@ void ParserTokenIndex::updateToken(std::size_t idx, const Token &tok) {
       for (std::size_t j = 0; j < len; ++j) upperBuf[j] = toUpperChar(tok.value[j]);
       const std::string_view folded(upperBuf, len);
       symbolIds[idx] = lookupStaticParserSymbol(folded);
-      reservedFlags[idx] = isCoreReservedKeyword(folded) ? 1U : 0U;
+      reservedFlags[idx] = (dialect_ ? dialectKeywordIsReserved(*dialect_, folded)
+                                     : isCoreReservedKeyword(folded))
+                               ? 1U
+                               : 0U;
     } else {
       symbolIds[idx] = kDynamicParserSymId;
       reservedFlags[idx] = 0U;
@@ -165,7 +168,8 @@ void ParserTokenIndex::updateToken(std::size_t idx, const Token &tok) {
   }
 }
 
-void ParserTokenIndex::build(const std::vector<Token> &tokens) {
+void ParserTokenIndex::build(const std::vector<Token> &tokens, std::optional<Dialect> dialect) {
+  dialect_ = dialect;
   const std::size_t n = tokens.size();
   kinds.resize(n);
   lengths.resize(n);
