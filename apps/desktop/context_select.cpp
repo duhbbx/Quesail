@@ -171,7 +171,7 @@ void applyContextPickerPopupTheme(QWidget *popup) {
     const auto &c = quesail::activeThemeSpec().colors;
     popup->setStyleSheet(
         QStringLiteral(
-            "QLineEdit#contextPickerSearch { background:%1; color:%2; border:1px solid %3; border-radius:3px; padding:4px 7px; }"
+            "QLineEdit#contextPickerSearch { background:%1; color:%2; border:1px solid %3; border-radius:3px; padding:4px 7px 4px 3px; }"
             "QLineEdit#contextPickerSearch:focus { border-color:%4; }"
             "QListView#contextPickerList, QTreeView#contextPickerTree { border:0; outline:0; background:%5; color:%2; }"
             "QListView#contextPickerList::item, QTreeView#contextPickerTree::item { padding:0px; }"

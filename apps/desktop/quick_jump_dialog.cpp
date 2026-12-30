@@ -545,7 +545,7 @@ void QuickJumpDialog::applyPaletteTheme() {
         QDialog#quickJumpDialog { background:%1; color:%2; }
         QLineEdit#quickJumpSearchInput {
             background:%3; border:1px solid %4; border-radius:3px;
-            padding:5px 8px; min-height:22px; font-size:13px; color:%2;
+            padding:5px 8px 5px 4px; min-height:22px; font-size:13px; color:%2;
         }
         QLineEdit#quickJumpSearchInput:focus { border-color:%5; }
         QToolButton[quickJumpChip="true"] {

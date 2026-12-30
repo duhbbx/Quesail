@@ -28,6 +28,7 @@
 #include <utility>
 
 class QContextMenuEvent;
+class QResizeEvent;
 class QFrame;
 class QGridLayout;
 class QHBoxLayout;
@@ -150,6 +151,16 @@ public:
 class TextInput : public QLineEdit {
 public:
     using QLineEdit::QLineEdit;
+    using QLineEdit::addAction;
+
+    void addAction(QAction *action, ActionPosition position);
+    QAction *addAction(const QIcon &icon, ActionPosition position);
+
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+
+private:
+    void setLeadingIconFlag(bool hasLeading);
 };
 
 class MultiLineInput : public QPlainTextEdit {

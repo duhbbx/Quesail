@@ -1,6 +1,8 @@
 #include "theme_style.hpp"
 
+#include "chrome_buttons.hpp"
 #include "popup_surface.hpp"
+#include <QAction>
 #include <QApplication>
 #include <QFont>
 #include <QFontDatabase>
@@ -12,8 +14,10 @@
 #include <QPainter>
 #include <QPointer>
 #include <QPolygonF>
+#include <QResizeEvent>
 #include <QStyleHints>
 #include <QStyleOption>
+#include <QToolButton>
 #include <QWidget>
 #include <algorithm>
 #include <vector>
@@ -234,6 +238,8 @@ bool isCompactNavTreeWidget(const QWidget *widget) {
 int ChromeStyle::pixelMetric(PixelMetric metric, const QStyleOption *option, const QWidget *widget) const {
     if (metric == QStyle::PM_FocusFrameHMargin && isCompactNavTreeWidget(widget))
         return 0;
+    if (metric == QStyle::PM_LineEditIconMargin)
+        return 2;
     return QProxyStyle::pixelMetric(metric, option, widget);
 }
 
@@ -571,6 +577,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QToolButton#stopQuery { color:%24; }
         QToolButton#stopQuery:disabled { color:%15; }
         QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { border:1px solid %6; border-radius:3px; background:%3; color:%7; padding:2px 8px; min-height:22px; }
+        QLineEdit[hasLeadingIcon="true"] { padding-left:3px; }
         QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus, QTimeEdit:focus, QDateTimeEdit:focus { border-color:%12; }
         QFrame[unifiedSearchBox="true"] { background:%3; border:1px solid %6; border-radius:3px; min-height:24px; }
         QFrame[unifiedSearchBox="true"][searchFocused="true"] { border-color:%12; }
@@ -653,6 +660,7 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QWidget#queryToolbar QToolButton#runQuery { padding:2px 10px 3px 10px; border-radius:3px; }
         QWidget#queryToolbar QComboBox { padding:3px 4px 3px 7px; min-height:18px; }
         QWidget#queryToolbar QComboBox:editable { padding:3px 0px 3px 7px; }
+        QWidget#queryToolbar QComboBox#queryDatabase:editable, QWidget#queryToolbar QComboBox#querySchema:editable { padding:3px 0px 3px 2px; }
         QWidget#queryViewToolbar QToolButton:checked { background:%21; border-color:%22; color:%23; font-weight:600; }
         QWidget#queryViewToolbar QToolButton[iconOnly="true"] { padding:3px 5px; }
         QWidget#resultHeader QToolButton:checked, QWidget#dataToolbar QToolButton:checked { background:%21; border-color:%22; color:%23; font-weight:600; }
@@ -989,6 +997,42 @@ void applyRelativeFont(QWidget *widget, int deltaPx, bool bold, int minPx) {
                  : QStringLiteral("QWidget[quesailRelativeFont=\"true\"] { font-size:%1px; }").arg(px));
         target->ensurePolished();
     });
+}
+
+void TextInput::setLeadingIconFlag(bool hasLeading) {
+    if (property("hasLeadingIcon").toBool() == hasLeading)
+        return;
+    setProperty("hasLeadingIcon", hasLeading);
+    if (QStyle *s = style()) {
+        s->unpolish(this);
+        s->polish(this);
+    }
+}
+
+void TextInput::addAction(QAction *action, ActionPosition position) {
+    QLineEdit::addAction(action, position);
+    if (position == QLineEdit::LeadingPosition)
+        setLeadingIconFlag(true);
+}
+
+QAction *TextInput::addAction(const QIcon &icon, ActionPosition position) {
+    QAction *action = QLineEdit::addAction(icon, position);
+    if (position == QLineEdit::LeadingPosition)
+        setLeadingIconFlag(true);
+    return action;
+}
+
+void TextInput::resizeEvent(QResizeEvent *event) {
+    QLineEdit::resizeEvent(event);
+    if (property("hasLeadingIcon").toBool() || width() <= 48)
+        return;
+    const auto buttons = findChildren<QToolButton *>(QString(), Qt::FindDirectChildrenOnly);
+    for (const QToolButton *btn : buttons) {
+        if (btn && btn->width() > 0 && (btn->x() + btn->width() / 2) < width() / 2) {
+            setLeadingIconFlag(true);
+            break;
+        }
+    }
 }
 
 } // namespace quesail::ui

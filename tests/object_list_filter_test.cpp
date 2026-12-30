@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "chrome_buttons.hpp"
 #include "object_list_filter.hpp"
 #include "objects_pane.hpp"
 #include "search_highlights.hpp"
@@ -7,8 +8,10 @@
 #include "theme_style.hpp"
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
@@ -493,6 +496,227 @@ private slots:
         QCOMPARE(picker->currentIndex(), 1);
         QVERIFY(popup->isVisible());
         picker->hidePopup();
+    }
+
+    void queryDatabaseAndSchemaLeadingIconLeftMarginIsCompact() {
+        const QString prevStyle = QApplication::style() ? QApplication::style()->objectName() : QString();
+        QApplication::setStyle(new ChromeStyle);
+        const auto restoreStyle = qScopeGuard([prevStyle] {
+            if (!prevStyle.isEmpty()) {
+                if (auto *s = QStyleFactory::create(prevStyle))
+                    QApplication::setStyle(s);
+            }
+        });
+
+        QWidget toolbar;
+        toolbar.setObjectName(QStringLiteral("queryToolbar"));
+        auto *layout = new QHBoxLayout(&toolbar);
+        layout->setContentsMargins(3, 3, 3, 3);
+        layout->setSpacing(4);
+
+        QPixmap solidPm(16, 16);
+        solidPm.fill(QColor(0, 140, 220));
+        const QIcon solidIcon(solidPm);
+
+        auto makePicker = [&](const QString &objName, const QString &text) {
+            auto *picker = new ContextSelect(&toolbar);
+            picker->setObjectName(objName);
+            picker->setEditable(true);
+            picker->setMinimumWidth(140);
+            picker->addItem(text, text);
+            picker->setCurrentIndex(0);
+            if (auto *edit = picker->lineEdit()) {
+                auto *act = edit->addAction(solidIcon, QLineEdit::LeadingPosition);
+                act->setObjectName(QStringLiteral("queryContextIcon"));
+            }
+            layout->addWidget(picker);
+            return picker;
+        };
+
+        auto *dbPicker = makePicker(QStringLiteral("queryDatabase"), QStringLiteral("opengauss"));
+        auto *schemaPicker = makePicker(QStringLiteral("querySchema"), QStringLiteral("default"));
+        applyTheme(&toolbar);
+        toolbar.show();
+        QApplication::processEvents();
+
+        auto closeColor = [](const QColor &a, const QColor &b, int tol) {
+            return qAbs(a.red() - b.red()) <= tol &&
+                   qAbs(a.green() - b.green()) <= tol &&
+                   qAbs(a.blue() - b.blue()) <= tol;
+        };
+
+        for (auto *picker : {dbPicker, schemaPicker}) {
+            auto *edit = picker->lineEdit();
+            QVERIFY(edit);
+            auto *iconBtn = edit->findChild<QToolButton *>();
+            QVERIFY(iconBtn);
+            const QImage img = picker->grab().toImage();
+            const qreal dpr = img.devicePixelRatio();
+            int firstIconX = -1;
+            const int midY = img.height() / 2;
+            const int scanLimit = qMin(img.width(), int(32 * dpr));
+            for (int x = 0; x < scanLimit; ++x) {
+                if (closeColor(img.pixelColor(x, midY), QColor(0, 140, 220), 25)) {
+                    firstIconX = qRound(x / dpr);
+                    break;
+                }
+            }
+            const int btnX = iconBtn->mapTo(picker, QPoint(0, 0)).x();
+            qInfo() << picker->objectName()
+                    << "editX=" << edit->x()
+                    << "btnX=" << btnX
+                    << "btnW=" << iconBtn->width()
+                    << "firstIconX=" << firstIconX;
+            QVERIFY2(firstIconX >= 0,
+                     qPrintable(QStringLiteral("%1 icon pixel not found").arg(picker->objectName())));
+            QVERIFY2(firstIconX >= 3 && firstIconX <= 10,
+                     qPrintable(QStringLiteral("%1 firstIconX=%2 (btnX=%3 editX=%4)")
+                                    .arg(picker->objectName())
+                                    .arg(firstIconX)
+                                    .arg(btnX)
+                                    .arg(edit->x())));
+        }
+
+        auto measureSolidIconX = [&](QWidget *target) {
+            const QImage img = target->grab().toImage();
+            const qreal dpr = img.devicePixelRatio();
+            const int midY = img.height() / 2;
+            const int scanLimit = qMin(img.width(), int(32 * dpr));
+            for (int x = 0; x < scanLimit; ++x) {
+                if (closeColor(img.pixelColor(x, midY), QColor(0, 140, 220), 25))
+                    return qRound(x / dpr);
+            }
+            return -1;
+        };
+
+        auto replaceLeadingActionIcon = [&](QLineEdit *edit) {
+            const auto acts = edit->actions();
+            for (QAction *act : acts) {
+                if (act && !act->icon().isNull()) {
+                    act->setIcon(solidIcon);
+                    break;
+                }
+            }
+        };
+
+        // 2. Direct TextInput with LeadingPosition icon.
+        auto *directSearch = new TextInput;
+        directSearch->setObjectName(QStringLiteral("directSearchTest"));
+        directSearch->setFixedWidth(200);
+        directSearch->addAction(solidIcon, QLineEdit::LeadingPosition);
+        applyTheme(directSearch);
+        directSearch->show();
+        QApplication::processEvents();
+        QCOMPARE(directSearch->property("hasLeadingIcon").toBool(), true);
+        const int directIconX = measureSolidIconX(directSearch);
+        qInfo() << "directSearch firstIconX=" << directIconX;
+        QVERIFY2(directIconX >= 3 && directIconX <= 10,
+                 qPrintable(QStringLiteral("directSearch firstIconX=%1").arg(directIconX)));
+        directSearch->close();
+        delete directSearch;
+
+        // 3. TextInput accessed via QLineEdit* base pointer.
+        auto *baseTyped = new TextInput;
+        baseTyped->setObjectName(QStringLiteral("baseTypedSearchTest"));
+        baseTyped->setFixedWidth(200);
+        QLineEdit *asLineEdit = baseTyped;
+        asLineEdit->addAction(solidIcon, QLineEdit::LeadingPosition);
+        applyTheme(baseTyped);
+        baseTyped->show();
+        QApplication::processEvents();
+        QCOMPARE(baseTyped->property("hasLeadingIcon").toBool(), true);
+        const int baseIconX = measureSolidIconX(baseTyped);
+        qInfo() << "baseTypedSearch firstIconX=" << baseIconX;
+        QVERIFY2(baseIconX >= 3 && baseIconX <= 10,
+                 qPrintable(QStringLiteral("baseTypedSearch firstIconX=%1").arg(baseIconX)));
+        baseTyped->close();
+        delete baseTyped;
+
+        // 4. Plain TextInput with TrailingPosition action stays unmarked.
+        auto *trailingOnly = new TextInput;
+        trailingOnly->setObjectName(QStringLiteral("trailingOnlyTest"));
+        trailingOnly->setFixedWidth(200);
+        trailingOnly->setClearButtonEnabled(true);
+        trailingOnly->addAction(solidIcon, QLineEdit::TrailingPosition);
+        trailingOnly->setText(QStringLiteral("abc"));
+        applyTheme(trailingOnly);
+        trailingOnly->show();
+        QApplication::processEvents();
+        QCOMPARE(trailingOnly->property("hasLeadingIcon").toBool(), false);
+        trailingOnly->close();
+        delete trailingOnly;
+
+        // 5. ObjectFilterBox (unifiedSearchBox="true") does not clip left edge.
+        ObjectFilterBox unifiedFilter;
+        unifiedFilter.setFixedWidth(260);
+        auto *unifiedEdit = unifiedFilter.input();
+        QVERIFY(unifiedEdit);
+        replaceLeadingActionIcon(unifiedEdit);
+        applyTheme(&unifiedFilter);
+        unifiedFilter.show();
+        QApplication::processEvents();
+        const int unifiedIconX = measureSolidIconX(&unifiedFilter);
+        qInfo() << "unifiedSearchBox firstIconX=" << unifiedIconX;
+        QVERIFY2(unifiedIconX >= 3 && unifiedIconX <= 10,
+                 qPrintable(QStringLiteral("unifiedSearchBox firstIconX=%1").arg(unifiedIconX)));
+        unifiedFilter.close();
+
+        // 6a. ContextSelect popup #contextPickerSearch.
+        ContextSelect ctxPicker;
+        ctxPicker.setFixedWidth(180);
+        ctxPicker.addItem(QStringLiteral("alpha"), QStringLiteral("alpha"));
+        ctxPicker.addItem(QStringLiteral("beta"), QStringLiteral("beta"));
+        applyTheme(&ctxPicker);
+        ctxPicker.show();
+        ctxPicker.showPopup();
+        QApplication::processEvents();
+        auto *ctxSearch = ctxPicker.findChild<QLineEdit *>(QStringLiteral("contextPickerSearch"));
+        if (!ctxSearch) {
+            for (QWidget *top : QApplication::topLevelWidgets()) {
+                if (auto *found = top->findChild<QLineEdit *>(QStringLiteral("contextPickerSearch"))) {
+                    ctxSearch = found;
+                    break;
+                }
+            }
+        }
+        QVERIFY(ctxSearch);
+        replaceLeadingActionIcon(ctxSearch);
+        QApplication::processEvents();
+        const int ctxIconX = measureSolidIconX(ctxSearch);
+        qInfo() << "contextPickerSearch firstIconX=" << ctxIconX;
+        QVERIFY2(ctxIconX >= 3 && ctxIconX <= 10,
+                 qPrintable(QStringLiteral("contextPickerSearch firstIconX=%1").arg(ctxIconX)));
+        ctxPicker.hidePopup();
+        ctxPicker.close();
+
+        // 6b. Select popup #selectPopupSearch.
+        Select selPicker;
+        selPicker.setSearchMode(Select::SearchMode::Always);
+        selPicker.setFixedWidth(180);
+        selPicker.addItem(QStringLiteral("alpha"), QStringLiteral("alpha"));
+        selPicker.addItem(QStringLiteral("beta"), QStringLiteral("beta"));
+        applyTheme(&selPicker);
+        selPicker.show();
+        selPicker.showPopup();
+        QApplication::processEvents();
+        auto *selSearch = selPicker.findChild<QLineEdit *>(QStringLiteral("selectPopupSearch"));
+        if (!selSearch) {
+            for (QWidget *top : QApplication::topLevelWidgets()) {
+                if (auto *found = top->findChild<QLineEdit *>(QStringLiteral("selectPopupSearch"))) {
+                    selSearch = found;
+                    break;
+                }
+            }
+        }
+        QVERIFY(selSearch);
+        replaceLeadingActionIcon(selSearch);
+        QApplication::processEvents();
+        const int selIconX = measureSolidIconX(selSearch);
+        qInfo() << "selectPopupSearch firstIconX=" << selIconX;
+        QVERIFY2(selIconX >= 3 && selIconX <= 10,
+                 qPrintable(QStringLiteral("selectPopupSearch firstIconX=%1").arg(selIconX)));
+        selPicker.hidePopup();
+        selPicker.close();
     }
 };
 
