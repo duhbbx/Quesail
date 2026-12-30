@@ -226,6 +226,7 @@ bool isTlsCertificateTrustError(const QString &errorMessage);
 bool isOracleUncleanShutdownError(const QString &errorMessage);
 QString buildClientEncodingInitSql(DatabaseKind kind, const QString &encoding);
 bool requiresSessionReconnectBeforeRetry(const QString &errorMessage);
+bool isReadOnlyDemotionError(const QString &errorMessage);
 QString normalizeAzureSqlLoginUser(const QString &host, const QString &username);
 bool isAzureSqlServerNameMismatchError(const QString &errorMessage);
 bool isExternalBrowserSsoUnavailableError(const QString &errorMessage);

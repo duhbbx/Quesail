@@ -272,6 +272,25 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     input(advancedForm,"cassandraContactPoints","Cassandra 附加节点")->setPlaceholderText("host2,host3（逗号分隔，留空仅用主地址）");
     input(advancedForm,"cassandraLocalDc","Cassandra LocalDC")->setPlaceholderText("例如 datacenter1");
     file(advancedForm,"cassandraSecureBundle","Cassandra 安全连接包")->setPlaceholderText("secure-connect-*.zip（Astra DB 云端连接包）");
+    {
+        auto* roleSel = select(advancedForm, "gaussTargetServerType", "集群目标节点", {
+            "默认（驱动自动）", "仅主节点 (master)", "优先备节点 (preferSlave)", "仅备节点 (slave)", "任意节点 (any)"}, false);
+        const QStringList roleData{QString{}, QStringLiteral("master"), QStringLiteral("preferSlave"), QStringLiteral("slave"), QStringLiteral("any")};
+        for (int i = 0; i < int(roleData.size()) && i < roleSel->count(); ++i)
+            roleSel->setItemData(i, roleData.at(i));
+        roleSel->setToolTip("映射 JDBC targetServerType 参数，控制多节点连接路由到主节点或备节点。");
+
+        auto* balSel = select(advancedForm, "gaussAutoBalance", "负载均衡策略", {
+            "关闭", "轮询 (roundrobin)", "最少连接 (leastconn)", "优先级轮询 (priorityroundrobin)"}, false);
+        const QStringList balData{QString{}, QStringLiteral("roundrobin"), QStringLiteral("leastconn"), QStringLiteral("priorityroundrobin")};
+        for (int i = 0; i < int(balData.size()) && i < balSel->count(); ++i)
+            balSel->setItemData(i, balData.at(i));
+        balSel->setToolTip("映射 JDBC autoBalance 参数，在多节点集群间分配连接。");
+
+        auto* recheck = number(advancedForm, "gaussHostRecheckSeconds", "节点角色重检间隔（秒）", 0, 300);
+        recheck->setSpecialValueText("默认 (10s)");
+        recheck->setToolTip("映射 JDBC hostRecheckSeconds 参数。主备切换场景建议设置为 2 秒。");
+    }
     select(advancedForm,"kafkaSasl","SASL 机制",{"PLAIN","SCRAM-SHA-256","SCRAM-SHA-512"},false);
     input(sessionForm, "applicationName", "应用名称");
     initialSql_ = new SqlEditor;
@@ -661,6 +680,24 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
     kind_=p.driver;const auto& a=p.advanced;const auto& s=p.ssl;const auto& t=p.ssh;const auto& h=p.http;
     number_["connectTimeout"]->setValue(a.connectTimeout);number_["readTimeout"]->setValue(qMax(1,a.readTimeout));number_["writeTimeout"]->setValue(qMax(1,a.writeTimeout));number_["keepAliveSeconds"]->setValue(a.keepAliveSeconds);number_["maxSessions"]->setValue(qMax(1,a.maxSessions));
     check_["keepAlive"]->setChecked(a.keepAlive);check_["readTimeoutEnabled"]->setChecked(a.readTimeout>0);check_["writeTimeoutEnabled"]->setChecked(a.writeTimeout>0);check_["compression"]->setChecked(a.compression);check_["autoConnect"]->setChecked(a.autoConnect);check_["limitSessions"]->setChecked(a.maxSessions>0);check_["useSocket"]->setChecked(!a.socketFile.isEmpty());text_["socket"]->setText(a.socketFile);text_["applicationName"]->setText(a.applicationName);initialSql_->setPlainText(a.initialSql);extraOptions_->setPlainText(a.extraOptions);
+    {
+        const auto parsedProps = parseJdbcDriverProperties(a.extraOptions);
+        QString targetType, autoBal;
+        int recheckSec = 0;
+        for (const auto& kv : parsedProps) {
+            const QString k = kv.first.trimmed();
+            if (k.compare(QLatin1String("targetServerType"), Qt::CaseInsensitive) == 0) targetType = kv.second.trimmed();
+            else if (k.compare(QLatin1String("autoBalance"), Qt::CaseInsensitive) == 0) autoBal = kv.second.trimmed();
+            else if (k.compare(QLatin1String("hostRecheckSeconds"), Qt::CaseInsensitive) == 0) recheckSec = qBound(0, kv.second.trimmed().toInt(), 300);
+        }
+        auto* roleSel = select_["gaussTargetServerType"];
+        auto* balSel = select_["gaussAutoBalance"];
+        auto* recheck = number_["gaussHostRecheckSeconds"];
+        const QSignalBlocker b1(roleSel), b2(balSel), b3(recheck);
+        roleSel->setCurrentIndex(qMax(0, roleSel->findData(targetType)));
+        balSel->setCurrentIndex(qMax(0, balSel->findData(autoBal)));
+        recheck->setValue(recheckSec);
+    }
     updateKind(p.driver);select_["charset"]->setCurrentText(quesail::connectionCharset(p));
     {
         auto* enc = select_["clientTextEncoding"];
@@ -782,6 +819,26 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
         a.extraOptions = formatJdbcDriverProperties(entries);
     } else {
         a.extraOptions = extraOptions_->toPlainText();
+    }
+    if (kind_ == K::OpenGauss || kind_ == K::GaussDb) {
+        QVector<QPair<QString, QString>> props = parseJdbcDriverProperties(a.extraOptions);
+        const auto upsertOrRemove = [&props](const QString& key, const QString& val) {
+            bool found = false;
+            for (int i = int(props.size()) - 1; i >= 0; --i) {
+                if (props[i].first.compare(key, Qt::CaseInsensitive) == 0) {
+                    if (val.isEmpty()) props.removeAt(i);
+                    else if (!found) { props[i].second = val; found = true; }
+                    else props.removeAt(i);
+                }
+            }
+            if (!found && !val.isEmpty())
+                props.append({key, val});
+        };
+        upsertOrRemove(QStringLiteral("targetServerType"), select_["gaussTargetServerType"]->currentData().toString().trimmed());
+        upsertOrRemove(QStringLiteral("autoBalance"), select_["gaussAutoBalance"]->currentData().toString().trimmed());
+        const int recheckSec = number_["gaussHostRecheckSeconds"]->value();
+        upsertOrRemove(QStringLiteral("hostRecheckSeconds"), recheckSec > 0 ? QString::number(recheckSec) : QString{});
+        a.extraOptions = formatJdbcDriverProperties(props);
     }
     p.tdWsLibrary=kind_==K::Tdengine?text_["tdWsLibrary"]->text().trimmed():QString{};
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
@@ -912,6 +969,10 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,text_["cassandraContactPoints"],quesail::isCqlFamily(kind));
     showRow(advancedForm,text_["cassandraLocalDc"],quesail::isCqlFamily(kind));
     showRow(advancedForm,rows_["cassandraSecureBundle"],quesail::isCqlFamily(kind));
+    const bool gaussClusterUi = (kind == K::OpenGauss || kind == K::GaussDb);
+    showRow(advancedForm, select_["gaussTargetServerType"], gaussClusterUi);
+    showRow(advancedForm, select_["gaussAutoBalance"], gaussClusterUi);
+    showRow(advancedForm, number_["gaussHostRecheckSeconds"], gaussClusterUi);
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
     auto* ssl = sslForm_;
     const bool dameng = kind == K::Dameng;

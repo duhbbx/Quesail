@@ -21,6 +21,8 @@ class QWidget;
 namespace quesail::ui {
 
 class Select;
+class OpenGaussClusterMonitorPage;
+class ClusterSqlBroadcastPage;
 
 class CnPgToolsDialog final : public Dialog {
 public:
@@ -107,8 +109,11 @@ private:
     // Header
     QLabel *headerTitleLabel_ = nullptr;
     QLabel *engineBadge_ = nullptr;
+    QLabel *roleBadge_ = nullptr;
     QLabel *statusBadge_ = nullptr;
     PushButton *refreshStatusBtn_ = nullptr;
+    OpenGaussClusterMonitorPage *clusterMonitorPage_ = nullptr;
+    ClusterSqlBroadcastPage *clusterBroadcastPage_ = nullptr;
 
     // Navigation & pages
     CategoryList *sidebar_ = nullptr;

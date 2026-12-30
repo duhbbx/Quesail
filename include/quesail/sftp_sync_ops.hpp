@@ -84,6 +84,14 @@ enum class SftpPreviewKind {
 SftpPreviewKind detectSftpPreviewKind(const QString &fileName, const QByteArray &data);
 QString formatSftpHexDump(const QByteArray &data, int maxBytes = 64 * 1024, bool *truncated = nullptr);
 
+struct DiskMountUsage {
+    QString mountPoint;
+    double usedGb = 0.0;
+    double totalGb = 0.0;
+    double availGb = 0.0;
+    double usedPct = 0.0;
+};
+
 struct ServerTelemetrySnapshot {
     bool valid = false;
     double cpuPercent = 0.0;
@@ -91,6 +99,9 @@ struct ServerTelemetrySnapshot {
     double memTotalMb = 0.0;
     double diskUsedGb = 0.0;
     double diskTotalGb = 0.0;
+    double diskReadBytesPerSec = 0.0;
+    double diskWriteBytesPerSec = 0.0;
+    double diskIops = 0.0;
     double load1 = 0.0;
     double load5 = 0.0;
     double rxBytesPerSec = 0.0;
@@ -99,6 +110,11 @@ struct ServerTelemetrySnapshot {
     quint64 rawCpuIdle = 0;
     quint64 rawRxBytes = 0;
     quint64 rawTxBytes = 0;
+    quint64 rawDiskReads = 0;
+    quint64 rawDiskWrites = 0;
+    quint64 rawDiskReadSectors = 0;
+    quint64 rawDiskWriteSectors = 0;
+    QVector<DiskMountUsage> diskMounts;
     qint64 timestampMs = 0;
 };
 

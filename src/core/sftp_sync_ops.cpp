@@ -467,9 +467,10 @@ QString linuxTelemetryProbeCommand() {
     return QStringLiteral(
         "echo '===STAT==='; head -n 1 /proc/stat 2>/dev/null; "
         "echo '===MEMINFO==='; grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached):' /proc/meminfo 2>/dev/null; "
-        "echo '===DF==='; df -P -k / 2>/dev/null; "
+        "echo '===DF==='; df -P -k 2>/dev/null; "
         "echo '===LOADAVG==='; cat /proc/loadavg 2>/dev/null; "
-        "echo '===NETDEV==='; cat /proc/net/dev 2>/dev/null");
+        "echo '===NETDEV==='; cat /proc/net/dev 2>/dev/null; "
+        "echo '===DISKSTATS==='; cat /proc/diskstats 2>/dev/null");
 }
 
 ServerTelemetrySnapshot parseLinuxTelemetryOutput(
@@ -490,11 +491,18 @@ ServerTelemetrySnapshot parseLinuxTelemetryOutput(
     double memCachedKb = 0.0;
     quint64 netRxSum = 0;
     quint64 netTxSum = 0;
+    bool hasDiskStats = false;
+    quint64 diskReadsSum = 0;
+    quint64 diskWritesSum = 0;
+    quint64 diskReadSectorsSum = 0;
+    quint64 diskWriteSectorsSum = 0;
 
     static const QRegularExpression kLoadRx(
         QStringLiteral("^([0-9]+(?:\\.[0-9]+)?)\\s+([0-9]+(?:\\.[0-9]+)?)\\s+([0-9]+(?:\\.[0-9]+)?)\\s+[0-9]+/[0-9]+"));
     static const QRegularExpression kMemRx(
         QStringLiteral("^(MemTotal|MemFree|MemAvailable|Buffers|Cached):\\s*([0-9]+)"));
+    static const QRegularExpression kWholeDiskRx(
+        QStringLiteral("^(?:sd[a-z]+|vd[a-z]+|xvd[a-z]+|hd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$"));
 
     const QStringList lines = output.split(QLatin1Char('\n'));
     QString section;
@@ -559,17 +567,54 @@ ServerTelemetrySnapshot parseLinuxTelemetryOutput(
             }
         }
 
+        if (section == QStringLiteral("===DISKSTATS===")) {
+            const QStringList parts = line.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (parts.size() >= 10 && kWholeDiskRx.match(parts.at(2)).hasMatch()) {
+                bool okR = false, okRS = false, okW = false, okWS = false;
+                const quint64 r = parts.at(3).toULongLong(&okR);
+                const quint64 rs = parts.at(5).toULongLong(&okRS);
+                const quint64 w = parts.at(7).toULongLong(&okW);
+                const quint64 ws = parts.at(9).toULongLong(&okWS);
+                if (okR && okRS && okW && okWS) {
+                    diskReadsSum += r;
+                    diskReadSectorsSum += rs;
+                    diskWritesSum += w;
+                    diskWriteSectorsSum += ws;
+                    hasDiskStats = true;
+                }
+            }
+            continue;
+        }
+
         if ((section == QStringLiteral("===DF===") || !hasDisk) && !line.startsWith(QStringLiteral("Filesystem"))) {
             const QStringList parts = line.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
             if (parts.size() >= 6 && parts.last().startsWith(QLatin1Char('/'))) {
+                const QString fs = parts.at(0);
+                const QString mount = parts.last();
+                const bool pseudo = (fs == QLatin1String("tmpfs") || fs == QLatin1String("devtmpfs") ||
+                                     fs == QLatin1String("overlay") || fs == QLatin1String("squashfs") ||
+                                     fs == QLatin1String("proc") || fs == QLatin1String("sysfs"));
                 bool okTotal = false;
                 bool okUsed = false;
+                bool okAvail = false;
                 const double totalKb = parts.at(1).toDouble(&okTotal);
                 const double usedKb = parts.at(2).toDouble(&okUsed);
-                if (okTotal && okUsed && totalKb > 0.0 && (parts.last() == QStringLiteral("/") || !hasDisk)) {
-                    snap.diskTotalGb = totalKb / (1024.0 * 1024.0);
-                    snap.diskUsedGb = usedKb / (1024.0 * 1024.0);
-                    hasDisk = true;
+                const double availKb = parts.at(3).toDouble(&okAvail);
+                if (okTotal && okUsed && totalKb > 0.0) {
+                    if (!pseudo || mount == QStringLiteral("/")) {
+                        DiskMountUsage m;
+                        m.mountPoint = mount;
+                        m.totalGb = totalKb / (1024.0 * 1024.0);
+                        m.usedGb = usedKb / (1024.0 * 1024.0);
+                        m.availGb = okAvail ? (availKb / (1024.0 * 1024.0)) : qMax(0.0, m.totalGb - m.usedGb);
+                        m.usedPct = std::clamp((usedKb / totalKb) * 100.0, 0.0, 100.0);
+                        snap.diskMounts.push_back(std::move(m));
+                    }
+                    if (mount == QStringLiteral("/") || !hasDisk) {
+                        snap.diskTotalGb = totalKb / (1024.0 * 1024.0);
+                        snap.diskUsedGb = usedKb / (1024.0 * 1024.0);
+                        hasDisk = true;
+                    }
                     continue;
                 }
             }
@@ -616,7 +661,25 @@ ServerTelemetrySnapshot parseLinuxTelemetryOutput(
         }
     }
 
-    snap.valid = hasCpu || hasMem || hasDisk || hasLoad || hasNet;
+    if (hasDiskStats) {
+        snap.rawDiskReads = diskReadsSum;
+        snap.rawDiskWrites = diskWritesSum;
+        snap.rawDiskReadSectors = diskReadSectorsSum;
+        snap.rawDiskWriteSectors = diskWriteSectorsSum;
+        if (previous && elapsedSec > 0.0 &&
+            (previous->rawDiskReads > 0 || previous->rawDiskWrites > 0 ||
+             previous->rawDiskReadSectors > 0 || previous->rawDiskWriteSectors > 0)) {
+            const quint64 dReads = diskReadsSum >= previous->rawDiskReads ? (diskReadsSum - previous->rawDiskReads) : 0;
+            const quint64 dWrites = diskWritesSum >= previous->rawDiskWrites ? (diskWritesSum - previous->rawDiskWrites) : 0;
+            const quint64 dReadSec = diskReadSectorsSum >= previous->rawDiskReadSectors ? (diskReadSectorsSum - previous->rawDiskReadSectors) : 0;
+            const quint64 dWriteSec = diskWriteSectorsSum >= previous->rawDiskWriteSectors ? (diskWriteSectorsSum - previous->rawDiskWriteSectors) : 0;
+            snap.diskIops = double(dReads + dWrites) / elapsedSec;
+            snap.diskReadBytesPerSec = double(dReadSec) * 512.0 / elapsedSec;
+            snap.diskWriteBytesPerSec = double(dWriteSec) * 512.0 / elapsedSec;
+        }
+    }
+
+    snap.valid = hasCpu || hasMem || hasDisk || hasLoad || hasNet || hasDiskStats;
     return snap;
 }
 

@@ -235,6 +235,7 @@ set(quesail_core_sources
     src/core/oceanbase_dba.cpp
     src/core/tidb_dba.cpp
     src/core/cn_pg_dba.cpp
+    src/core/opengauss_cluster.cpp
     src/core/clickhouse_dba.cpp
     src/core/doris_dba.cpp
     src/core/doris_stream_load.cpp

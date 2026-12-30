@@ -44,7 +44,8 @@ inline bool shouldRetryCatalogDisconnect(bool reusedSession,
                                          const QString &errorMessage) {
     return reusedSession && !cancelled &&
            (!sessionHealthy || isTransientDisconnectError(errorMessage) ||
-            requiresSessionReconnectBeforeRetry(errorMessage));
+            requiresSessionReconnectBeforeRetry(errorMessage) ||
+            isReadOnlyDemotionError(errorMessage));
 }
 
 template <class RunOnce, class ResetSession>
