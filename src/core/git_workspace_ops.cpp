@@ -662,9 +662,80 @@ GitOperationResult dropGitStash(const QString &repoRoot, const QString &ref, con
                       QStringLiteral("删除暂存栈失败"));
 }
 
+static bool isKnownBinaryExtension(const QString &fileNameLower) {
+    static const QStringList kBinaryExts = {
+        QStringLiteral(".o"),      QStringLiteral(".a"),     QStringLiteral(".bin"),
+        QStringLiteral(".elf"),    QStringLiteral(".so"),    QStringLiteral(".dylib"),
+        QStringLiteral(".dll"),    QStringLiteral(".exe"),   QStringLiteral(".png"),
+        QStringLiteral(".jpg"),    QStringLiteral(".jpeg"),  QStringLiteral(".gif"),
+        QStringLiteral(".webp"),   QStringLiteral(".pdf"),   QStringLiteral(".zip"),
+        QStringLiteral(".tar"),    QStringLiteral(".gz"),    QStringLiteral(".jar"),
+        QStringLiteral(".class"),  QStringLiteral(".pyc"),   QStringLiteral(".wasm"),
+        QStringLiteral(".ttf"),    QStringLiteral(".woff"),  QStringLiteral(".woff2"),
+        QStringLiteral(".ico"),    QStringLiteral(".icns"),  QStringLiteral(".mp3"),
+        QStringLiteral(".mp4"),    QStringLiteral(".mov"),   QStringLiteral(".sqlite"),
+        QStringLiteral(".db"),     QStringLiteral(".map"),
+    };
+    for (const QString &ext : kBinaryExts) {
+        if (fileNameLower.endsWith(ext))
+            return true;
+    }
+    return false;
+}
+
+static bool shouldPruneDirectory(const QString &dirName, const QString &absDirPath) {
+    static const QSet<QString> kAlwaysPruneDirs = {
+        QStringLiteral(".git"),
+        QStringLiteral("node_modules"),
+        QStringLiteral(".idea"),
+        QStringLiteral("__pycache__"),
+        QStringLiteral(".venv"),
+        QStringLiteral("venv"),
+        QStringLiteral(".pio"),
+        QStringLiteral(".next"),
+        QStringLiteral(".nuxt"),
+        QStringLiteral(".cache"),
+        QStringLiteral("CMakeFiles"),
+        QStringLiteral(".gradle"),
+        QStringLiteral(".dart_tool"),
+        QStringLiteral("Pods"),
+        QStringLiteral("DerivedData"),
+        QStringLiteral("managed_components"),
+    };
+    if (kAlwaysPruneDirs.contains(dirName) || dirName.startsWith(QLatin1String("cmake-build-")))
+        return true;
+
+    static const QSet<QString> kConditionalBuildDirs = {
+        QStringLiteral("build"),
+        QStringLiteral("dist"),
+        QStringLiteral("out"),
+        QStringLiteral("target"),
+    };
+    if (kConditionalBuildDirs.contains(dirName)) {
+        static const QStringList kBuildMarkers = {
+            QStringLiteral("CMakeCache.txt"),
+            QStringLiteral("build.ninja"),
+            QStringLiteral("compile_commands.json"),
+            QStringLiteral("project_description.json"),
+            QStringLiteral("CMakeFiles"),
+            QStringLiteral("flasher_args.json"),
+            QStringLiteral(".rustc_info.json"),
+            QStringLiteral("CACHEDIR.TAG"),
+        };
+        const QDir dir(absDirPath);
+        for (const QString &marker : kBuildMarkers) {
+            if (dir.exists(marker))
+                return true;
+        }
+    }
+    return false;
+}
+
 static int countFileLinesBounded(const QString &absPath, qint64 maxBytes = 2 * 1024 * 1024) {
     QFileInfo fi(absPath);
     if (!fi.exists() || !fi.isFile() || fi.size() > maxBytes)
+        return -1;
+    if (isKnownBinaryExtension(fi.fileName().toLower()))
         return -1;
     if (fi.size() == 0)
         return 0;
@@ -711,56 +782,57 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
         }
     }
 
-    static const QSet<QString> kSkipDirs = {
-        QStringLiteral(".git"),
-        QStringLiteral("node_modules"),
-        QStringLiteral(".idea"),
-        QStringLiteral("__pycache__"),
-    };
-
-    const QDir rootDir(cleanRoot);
-    QHash<QString, int> indexByRel;
-    QDirIterator it(cleanRoot, QDir::AllEntries | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
-    while (it.hasNext() && int(entries.size()) < maxEntries) {
+    // Iterative DFS stack so ignored/build subdirectories are pruned before descending.
+    QVector<QPair<QString, QString>> stack;
+    stack.append(qMakePair(cleanRoot, QString()));
+    while (!stack.isEmpty() && int(entries.size()) < maxEntries) {
         if (isCancelled(cancel))
             break;
-        const QString absPath = QDir::cleanPath(it.next());
-        const QString relPath = QDir::fromNativeSeparators(rootDir.relativeFilePath(absPath));
-        if (relPath.isEmpty() || relPath.startsWith(QLatin1String("..")))
-            continue;
-        bool skip = false;
-        const QStringList segs = relPath.split(QLatin1Char('/'));
-        for (const QString &seg : segs) {
-            if (kSkipDirs.contains(seg)) {
-                skip = true;
+        const auto current = stack.takeLast();
+        const QDir dir(current.first);
+        const QFileInfoList children = dir.entryInfoList(
+            QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden | QDir::NoSymLinks);
+        for (const QFileInfo &fi : children) {
+            if (isCancelled(cancel) || int(entries.size()) >= maxEntries)
                 break;
+            const QString name = fi.fileName();
+            const QString absPath = QDir::cleanPath(fi.absoluteFilePath());
+            const QString relPath = current.second.isEmpty()
+                                        ? name
+                                        : (current.second + QLatin1Char('/') + name);
+            const bool isDir = fi.isDir();
+            if (isDir) {
+                if (shouldPruneDirectory(name, absPath))
+                    continue;
+                GitRepoTreeEntry entry;
+                entry.relativePath = relPath;
+                entry.absolutePath = absPath;
+                entry.isDir = true;
+                entry.isSql = false;
+                entry.hasDirtyChild = dirtyDirs.contains(relPath);
+                entries.append(entry);
+                stack.append(qMakePair(absPath, relPath));
+                continue;
             }
-        }
-        if (skip)
-            continue;
-        const QFileInfo fi = it.fileInfo();
-        const bool isDir = fi.isDir();
-        const bool isSql = !isDir && isSqlFileExtension(relPath);
-        if (!isDir && sqlOnly && !isSql && !statusByPath.contains(relPath))
-            continue;
-        GitRepoTreeEntry entry;
-        entry.relativePath = relPath;
-        entry.absolutePath = absPath;
-        entry.isDir = isDir;
-        entry.isSql = isSql;
-        if (isDir) {
-            entry.hasDirtyChild = dirtyDirs.contains(relPath);
-        } else {
-            entry.lineCount = countFileLinesBounded(absPath);
+            const bool isSql = isSqlFileExtension(relPath);
+            if (sqlOnly && !isSql && !statusByPath.contains(relPath))
+                continue;
+            GitRepoTreeEntry entry;
+            entry.relativePath = relPath;
+            entry.absolutePath = absPath;
+            entry.isDir = false;
+            entry.isSql = isSql;
+            entry.lineCount = isKnownBinaryExtension(name.toLower())
+                                  ? -1
+                                  : countFileLinesBounded(absPath);
             if (statusByPath.contains(relPath)) {
                 const auto &st = statusByPath.value(relPath);
                 entry.statusCode = st.statusCode;
                 entry.staged = st.staged;
                 entry.unstaged = st.unstaged;
             }
+            entries.append(entry);
         }
-        indexByRel.insert(relPath, int(entries.size()));
-        entries.append(entry);
     }
 
     // Prune empty directories when sqlOnly is enabled and the directory has no visible descendants.

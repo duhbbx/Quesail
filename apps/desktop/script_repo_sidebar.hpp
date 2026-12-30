@@ -6,8 +6,12 @@
 
 #include <QElapsedTimer>
 #include <QFileSystemWatcher>
+#include <QHash>
+#include <QStringList>
 #include <QTimer>
 #include <QWidget>
+#include <atomic>
+#include <memory>
 
 class QLabel;
 class QToolButton;
@@ -41,8 +45,23 @@ signals:
     void initQueryLibraryRequested();
 
 private:
+    struct CachedRepoSnapshot {
+        quesail::GitWorkspaceSummary summary;
+        QVector<quesail::GitBranchInfo> branches;
+        QVector<quesail::GitRepoTreeEntry> entries;
+        QStringList watchFiles;
+        bool dirExists = false;
+        bool hasDotGit = false;
+        bool sqlOnly = true;
+    };
+
+    static QString cacheKey(const QString &repoPath, bool sqlOnly);
+    bool snapshotMatchesCurrent(const CachedRepoSnapshot &snap) const;
+    void applySnapshot(const CachedRepoSnapshot &snap, bool preserveExpanded);
+    void startRepoScan(bool silent);
+    void persistActiveRepoAsync(const QString &repoPath);
     void rebuildRepoCombo();
-    void rebuildTree();
+    void rebuildTree(bool preserveExpanded = false);
     void updateModeChrome();
     void updateWatcher();
     void switchBranch(int comboIndex);
@@ -79,13 +98,18 @@ private:
     quesail::GitWorkspaceSummary summary_;
     QVector<quesail::GitBranchInfo> branches_;
     QVector<quesail::GitRepoTreeEntry> entries_;
+    QStringList watchFiles_;
+    QHash<QString, CachedRepoSnapshot> repoCache_;
+    QStringList repoCacheOrder_;
 
     QFileSystemWatcher watcher_;
     QTimer watchDebounce_;
     QElapsedTimer lastScanCompleted_;
     quesail::Cancellation cancel_;
+    std::shared_ptr<std::atomic<quint64>> persistSeq_;
     quint64 generation_ = 0;
     bool scanning_ = false;
     bool lastScanSqlOnly_ = true;
+    bool dirExists_ = false;
     bool hasDotGitMarker_ = false;
 };

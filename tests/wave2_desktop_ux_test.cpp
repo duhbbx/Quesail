@@ -440,13 +440,54 @@ private slots:
             QTest::qWait(160);
             auto *lib = window.findChild<QWidget *>(QStringLiteral("queryLibrary"));
             QVERIFY(lib != nullptr);
+            // Compact edge-to-edge margins on the Query Library pane.
+            QCOMPARE(lib->layout()->contentsMargins(), QMargins(0, 0, 0, 0));
             auto *connCombo = lib->findChild<QComboBox *>(QStringLiteral("queryLibraryConnection"));
             auto *grid = lib->findChild<QTableView *>(QStringLiteral("savedQueriesGrid"));
-            QVERIFY(connCombo != nullptr && grid != nullptr && grid->model() != nullptr);
+            auto *tree = lib->findChild<QTreeView *>(QStringLiteral("savedQueriesTree"));
+            auto *listBtn = lib->findChild<QToolButton *>(QStringLiteral("queryLibraryListView"));
+            auto *treeBtn = lib->findChild<QToolButton *>(QStringLiteral("queryLibraryTreeView"));
+            auto *openBtn = lib->findChild<QToolButton *>(QStringLiteral("openSavedQuery"));
+            QVERIFY(connCombo && grid && grid->model() && tree && tree->model() && listBtn && treeBtn && openBtn);
             // No tree connection selected -> opens in All Connections mode showing queries from both profiles.
             QCOMPARE(connCombo->currentData().toString(), QString());
             QCOMPARE(grid->model()->rowCount(), 2);
-            // Switching to a single connection filters down to only that connection's query.
+            // Connection filter "全部连接" and grid connection column (col 4) both show icons.
+            QVERIFY(!connCombo->itemIcon(0).isNull());
+            QVERIFY(!grid->model()->index(0, 4).data(Qt::DecorationRole).value<QIcon>().isNull());
+            QVERIFY(!grid->model()->index(1, 4).data(Qt::DecorationRole).value<QIcon>().isNull());
+            // Adaptive column widths fit within the viewport so rightmost SQL column stays visible.
+            int totalGridWidth = 0;
+            for (int c = 0; c < grid->model()->columnCount(); ++c)
+                totalGridWidth += grid->columnWidth(c);
+            QVERIFY2(totalGridWidth <= grid->viewport()->width() + 2,
+                     qPrintable(QStringLiteral("Grid columns %1 exceed viewport %2")
+                                    .arg(totalGridWidth)
+                                    .arg(grid->viewport()->width())));
+            const QString screenshotDir = qEnvironmentVariable("QUESAIL_QUERY_LIB_SCREENSHOT_DIR");
+            if (!screenshotDir.isEmpty()) {
+                QDir().mkpath(screenshotDir);
+                QCoreApplication::processEvents();
+                lib->grab().save(QDir(screenshotDir).filePath(QStringLiteral("query_library_list.png")));
+            }
+            // Switch to Tree View: root nodes are connections with database icons, leaves are queries.
+            treeBtn->click();
+            QTest::qWait(80);
+            QVERIFY(tree->isVisible());
+            QCOMPARE(tree->model()->rowCount(), 2);
+            const QModelIndex root0 = tree->model()->index(0, 0);
+            QVERIFY(!root0.data(Qt::DecorationRole).value<QIcon>().isNull());
+            QVERIFY(tree->model()->rowCount(root0) >= 1);
+            tree->setCurrentIndex(tree->model()->index(0, 0, root0));
+            QVERIFY(openBtn->isEnabled());
+            if (!screenshotDir.isEmpty()) {
+                QCoreApplication::processEvents();
+                lib->grab().save(QDir(screenshotDir).filePath(QStringLiteral("query_library_tree.png")));
+            }
+            // Switching back to Table View and filter down to a single connection.
+            listBtn->click();
+            QTest::qWait(60);
+            QVERIFY(grid->isVisible());
             const int idx1 = connCombo->findData(QStringLiteral("ux-sqlite"));
             QVERIFY(idx1 > 0);
             connCombo->setCurrentIndex(idx1);
@@ -457,6 +498,29 @@ private slots:
                      qPrintable(QStringLiteral("Nav width shifted on query library click: %1 -> %2")
                                     .arg(navWidthInitial)
                                     .arg(wsSplit->widget(0)->width())));
+
+            // Clicking top-right SQL library icon while on Query Library hides (switches away),
+            // and clicking again returns to the exact same pane without resetting filters or view mode.
+            auto *searchInput = lib->findChild<QLineEdit *>(QStringLiteral("queryLibrarySearch"));
+            auto *tabWidget = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+            QVERIFY(searchInput && tabWidget);
+            searchInput->setText(QStringLiteral("q1"));
+            treeBtn->click();
+            QTest::qWait(60);
+            QVERIFY(tree->isVisible());
+
+            queryLibBtn->click();
+            QTest::qWait(60);
+            QVERIFY(tabWidget->currentWidget() != lib);
+            QCOMPARE(queryLibBtn->property("utilityActive").toBool(), false);
+
+            queryLibBtn->click();
+            QTest::qWait(60);
+            QCOMPARE(tabWidget->currentWidget(), lib);
+            QCOMPARE(queryLibBtn->property("utilityActive").toBool(), true);
+            QCOMPARE(connCombo->currentData().toString(), QStringLiteral("ux-sqlite"));
+            QCOMPARE(searchInput->text(), QStringLiteral("q1"));
+            QVERIFY(tree->isVisible());
         }
         closeDockBtn->click();
         QTRY_VERIFY(dock->isHidden());

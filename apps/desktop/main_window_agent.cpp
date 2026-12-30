@@ -583,9 +583,41 @@ void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
         if (taskCenter_)
             taskCenter_->show();
     });
-    connect(bar, &quesail::ui::TopUtilityToolbar::queryLibraryRequested, this, [this] {
-        openQueryLibrary();
-    });
+    connect(bar, &quesail::ui::TopUtilityToolbar::queryLibraryRequested, this,
+            [this, lastTabBeforeLibrary = QPointer<QWidget>{}]() mutable {
+                if (!tabs_) {
+                    openQueryLibrary();
+                    return;
+                }
+                QWidget *current = tabs_->currentWidget();
+                if (current && current->objectName() == QLatin1String("queryLibrary")) {
+                    if (lastTabBeforeLibrary && lastTabBeforeLibrary != current) {
+                        const int prevIdx = tabs_->indexOf(lastTabBeforeLibrary);
+                        if (prevIdx >= 0) {
+                            tabs_->setCurrentIndex(prevIdx);
+                            return;
+                        }
+                    }
+                    for (int i = 0; i < tabs_->count(); ++i) {
+                        QWidget *w = tabs_->widget(i);
+                        if (w && w != current && w->objectName() != QLatin1String("queryLibrary")) {
+                            tabs_->setCurrentIndex(i);
+                            return;
+                        }
+                    }
+                    if (auto *pane = dynamic_cast<WorkspacePane *>(current))
+                        requestCloseWorkspaceTab(pane);
+                    return;
+                }
+                lastTabBeforeLibrary = current;
+                for (int i = 0; i < tabs_->count(); ++i) {
+                    if (QWidget *w = tabs_->widget(i); w && w->objectName() == QLatin1String("queryLibrary")) {
+                        tabs_->setCurrentIndex(i);
+                        return;
+                    }
+                }
+                openQueryLibrary();
+            });
     connect(bar, &quesail::ui::TopUtilityToolbar::scriptRepoRequested, this, [this] {
         toggleScriptRepoDock();
     });

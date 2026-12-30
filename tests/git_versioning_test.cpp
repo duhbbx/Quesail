@@ -399,6 +399,69 @@ private slots:
         QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoPush"))->isHidden());
         QVERIFY(sidebar.findChild<QWidget *>(QStringLiteral("scriptRepoRefresh"))->isVisible());
     }
+
+    void scriptRepoSidebarSwitchesFastAndPrunesBuildDirs() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dataDir = tmp.filePath(QStringLiteral("appdata"));
+        const QString repoA = tmp.filePath(QStringLiteral("repo-a"));
+        const QString repoB = tmp.filePath(QStringLiteral("repo-b"));
+        QVERIFY(writeUtf8File(repoA + QStringLiteral("/sql/alpha.sql"), QStringLiteral("SELECT 1;\n")));
+        QVERIFY(writeUtf8File(repoA + QStringLiteral("/build/CMakeCache.txt"), QStringLiteral("# cache\n")));
+        QVERIFY(writeUtf8File(repoA + QStringLiteral("/build/generated.sql"), QStringLiteral("SELECT 999;\n")));
+        QVERIFY(writeUtf8File(repoA + QStringLiteral("/.git/objects/ab/cd.sql"), QStringLiteral("SELECT 0;\n")));
+        QVERIFY(writeUtf8File(repoA + QStringLiteral("/managed_components/foo/bar.sql"), QStringLiteral("SELECT 0;\n")));
+        QVERIFY(writeUtf8File(repoB + QStringLiteral("/sql/beta.sql"), QStringLiteral("SELECT 2;\nSELECT 3;\n")));
+
+        const auto pruned = quesail::listGitRepositoryFiles(repoA, true, {}, 500);
+        QStringList rels;
+        for (const auto &e : pruned)
+            rels.append(e.relativePath);
+        QVERIFY(rels.contains(QStringLiteral("sql/alpha.sql")));
+        QVERIFY(!rels.contains(QStringLiteral("build/generated.sql")));
+        QVERIFY(!rels.contains(QStringLiteral(".git/objects/ab/cd.sql")));
+        QVERIFY(!rels.contains(QStringLiteral("managed_components/foo/bar.sql")));
+
+        ScriptRepoSidebar sidebar(dataDir);
+        sidebar.resize(300, 480);
+        sidebar.mountAndActivateRepo(repoA, QStringLiteral("repo-a"));
+        sidebar.mountAndActivateRepo(repoB, QStringLiteral("repo-b"));
+        sidebar.show();
+
+        auto *tree = sidebar.findChild<QTreeWidget *>(QStringLiteral("scriptRepoTree"));
+        auto *combo = sidebar.findChild<QComboBox *>(QStringLiteral("scriptRepoSelect"));
+        QVERIFY(tree && combo);
+
+        auto treeContains = [&](const QString &name) {
+            std::function<bool(QTreeWidgetItem *)> visit = [&](QTreeWidgetItem *p) {
+                const int n = p ? p->childCount() : tree->topLevelItemCount();
+                for (int i = 0; i < n; ++i) {
+                    QTreeWidgetItem *it = p ? p->child(i) : tree->topLevelItem(i);
+                    if (it->text(0).contains(name) || visit(it))
+                        return true;
+                }
+                return false;
+            };
+            return visit(nullptr);
+        };
+
+        QTRY_VERIFY_WITH_TIMEOUT(treeContains(QStringLiteral("beta.sql")), 5000);
+        const int idxA = combo->findData(QFileInfo(repoA).canonicalFilePath());
+        const int idxB = combo->findData(QFileInfo(repoB).canonicalFilePath());
+        QVERIFY(idxA >= 0 && idxB >= 0);
+
+        combo->setCurrentIndex(idxA);
+        QCOMPARE(sidebar.activeRepoPath(), QFileInfo(repoA).canonicalFilePath());
+        QTRY_VERIFY_WITH_TIMEOUT(treeContains(QStringLiteral("alpha.sql")), 5000);
+        QVERIFY(!treeContains(QStringLiteral("generated.sql")));
+
+        // Switching back to cached repoB displays beta.sql immediately without blocking on a fresh scan.
+        combo->setCurrentIndex(idxB);
+        QCOMPARE(sidebar.activeRepoPath(), QFileInfo(repoB).canonicalFilePath());
+        QCoreApplication::processEvents();
+        QVERIFY(treeContains(QStringLiteral("beta.sql")));
+        QTRY_COMPARE_WITH_TIMEOUT(loadActiveGitRepoPath(dataDir), QFileInfo(repoB).canonicalFilePath(), 5000);
+    }
 };
 
 QTEST_MAIN(GitVersioningTest)

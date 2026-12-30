@@ -116,7 +116,9 @@ bool hasDotGitMarkerUpward(const QString &dirPath) {
 } // namespace
 
 ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *parent)
-    : QWidget(parent), dataDirectory_(dataDirectory) {
+    : QWidget(parent),
+      dataDirectory_(dataDirectory),
+      persistSeq_(std::make_shared<std::atomic<quint64>>(0)) {
     setObjectName(QStringLiteral("scriptRepoSidebar"));
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(6, 6, 6, 6);
@@ -218,8 +220,33 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
         if (path.isEmpty() || path == activeRepoRoot_)
             return;
         activeRepoRoot_ = path;
-        setActiveGitRepoPath(dataDirectory_, path);
-        refreshCurrentRepo();
+        if (cancel_)
+            cancel_->store(true);
+        const quint64 gen = ++generation_;
+        QPointer<ScriptRepoSidebar> self(this);
+        // Defer switch past popup dismissal so the dropdown closes cleanly without stuttering.
+        QTimer::singleShot(0, this, [self, gen, path] {
+            if (!self || gen != self->generation_ || path != self->activeRepoRoot_)
+                return;
+            self->persistActiveRepoAsync(path);
+            const bool sqlOnly = self->filterMode_->currentData().toString() != QLatin1String("all");
+            const QString key = cacheKey(path, sqlOnly);
+            if (self->repoCache_.contains(key)) {
+                self->applySnapshot(self->repoCache_.value(key), false);
+                self->startRepoScan(true);
+            } else {
+                self->lastScanSqlOnly_ = sqlOnly;
+                self->dirExists_ = false;
+                self->hasDotGitMarker_ = false;
+                self->summary_ = quesail::GitWorkspaceSummary{};
+                self->branches_.clear();
+                self->entries_.clear();
+                self->watchFiles_.clear();
+                self->tree_->clear();
+                self->statusLabel_->setText(quesail::trText(QStringLiteral("正在扫描目录")));
+                self->startRepoScan(false);
+            }
+        });
     });
     connect(repoMenuBtn_, &QToolButton::clicked, this, &ScriptRepoSidebar::showRepoActionsMenu);
     connect(branchSelect_, qOverload<int>(&QComboBox::activated), this, &ScriptRepoSidebar::switchBranch);
@@ -299,14 +326,119 @@ void ScriptRepoSidebar::rebuildRepoCombo() {
     activeRepoRoot_ = repos.at(activeIdx).path;
 }
 
+QString ScriptRepoSidebar::cacheKey(const QString &repoPath, bool sqlOnly) {
+    return QDir::cleanPath(repoPath) + (sqlOnly ? QStringLiteral("|sql") : QStringLiteral("|all"));
+}
+
+bool ScriptRepoSidebar::snapshotMatchesCurrent(const CachedRepoSnapshot &snap) const {
+    if (snap.dirExists != dirExists_ ||
+        snap.hasDotGit != hasDotGitMarker_ ||
+        snap.sqlOnly != lastScanSqlOnly_ ||
+        snap.summary.isGitRepo != summary_.isGitRepo ||
+        snap.summary.gitAvailable != summary_.gitAvailable ||
+        snap.summary.repoRoot != summary_.repoRoot ||
+        snap.summary.branch != summary_.branch ||
+        snap.summary.ahead != summary_.ahead ||
+        snap.summary.behind != summary_.behind ||
+        snap.summary.files.size() != summary_.files.size() ||
+        snap.watchFiles != watchFiles_ ||
+        snap.entries.size() != entries_.size() ||
+        snap.branches.size() != branches_.size()) {
+        return false;
+    }
+    for (int i = 0; i < int(entries_.size()); ++i) {
+        const auto &a = snap.entries.at(i);
+        const auto &b = entries_.at(i);
+        if (a.relativePath != b.relativePath || a.isDir != b.isDir ||
+            a.statusCode != b.statusCode || a.lineCount != b.lineCount ||
+            a.hasDirtyChild != b.hasDirtyChild) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void ScriptRepoSidebar::persistActiveRepoAsync(const QString &repoPath) {
+    const QString dataDir = dataDirectory_;
+    const auto seqPtr = persistSeq_;
+    const quint64 seq = ++(*seqPtr);
+    QThreadPool::globalInstance()->start(QRunnable::create([dataDir, repoPath, seqPtr, seq] {
+        if (seq != seqPtr->load())
+            return;
+        setActiveGitRepoPath(dataDir, repoPath);
+    }));
+}
+
+void ScriptRepoSidebar::applySnapshot(const CachedRepoSnapshot &snap, bool preserveExpanded) {
+    dirExists_ = snap.dirExists;
+    hasDotGitMarker_ = snap.hasDotGit;
+    lastScanSqlOnly_ = snap.sqlOnly;
+    summary_ = snap.summary;
+    branches_ = snap.branches;
+    entries_ = snap.entries;
+    watchFiles_ = snap.watchFiles;
+
+    if (summary_.isGitRepo) {
+        const QSignalBlocker b(branchSelect_);
+        branchSelect_->clear();
+        int curIdx = -1;
+        for (const auto &br : branches_) {
+            if (br.isRemote)
+                continue;
+            const int idx = branchSelect_->count();
+            branchSelect_->addItem(br.name, br.name);
+            if (br.isCurrent)
+                curIdx = idx;
+        }
+        if (branchSelect_->count() == 0 && !summary_.branch.isEmpty()) {
+            branchSelect_->addItem(summary_.branch, summary_.branch);
+            curIdx = 0;
+        }
+        branchSelect_->addItem(quesail::trText(QStringLiteral("新建分支")), QStringLiteral("__new_branch__"));
+        if (curIdx >= 0)
+            branchSelect_->setCurrentIndex(curIdx);
+    } else if (filterMode_->currentData().toString() == QLatin1String("dirty")) {
+        const QSignalBlocker b(filterMode_);
+        filterMode_->setCurrentIndex(0);
+    }
+    if (summary_.isGitRepo && (summary_.ahead > 0 || summary_.behind > 0)) {
+        aheadBehindBadge_->setText(QStringLiteral("↑%1 ↓%2").arg(summary_.ahead).arg(summary_.behind));
+    }
+    updateModeChrome();
+    rebuildTree(preserveExpanded);
+    updateWatcher();
+
+    if (!dirExists_) {
+        statusLabel_->setText(summary_.error.isEmpty()
+                                  ? quesail::trText(QStringLiteral("目录不存在"))
+                                  : summary_.error);
+    } else if (summary_.isGitRepo) {
+        statusLabel_->setText(quesail::trText(QStringLiteral("%1 项变更 · 分支 %2"))
+                                  .arg(int(summary_.files.size()))
+                                  .arg(summary_.branch.isEmpty() ? QStringLiteral("HEAD") : summary_.branch));
+    } else {
+        int fileCount = 0;
+        for (const auto &e : entries_) {
+            if (!e.isDir)
+                ++fileCount;
+        }
+        statusLabel_->setText(
+            hasDotGitMarker_ && !summary_.gitAvailable
+                ? quesail::trText(QStringLiteral("本地目录（未检测到 Git）· %1 个脚本")).arg(fileCount)
+                : quesail::trText(QStringLiteral("本地目录 · %1 个脚本")).arg(fileCount));
+    }
+}
+
 void ScriptRepoSidebar::refreshCurrentRepo() {
     watchDebounce_.stop();
     if (activeRepoRoot_.isEmpty()) {
         scanning_ = false;
+        dirExists_ = false;
         hasDotGitMarker_ = false;
         summary_ = quesail::GitWorkspaceSummary{};
         branches_.clear();
         entries_.clear();
+        watchFiles_.clear();
         {
             const QSignalBlocker b(branchSelect_);
             branchSelect_->clear();
@@ -317,6 +449,13 @@ void ScriptRepoSidebar::refreshCurrentRepo() {
         updateWatcher();
         return;
     }
+    startRepoScan(false);
+}
+
+void ScriptRepoSidebar::startRepoScan(bool silent) {
+    watchDebounce_.stop();
+    if (activeRepoRoot_.isEmpty())
+        return;
     if (cancel_)
         cancel_->store(true);
     const auto cancel = quesail::cancellation();
@@ -326,104 +465,72 @@ void ScriptRepoSidebar::refreshCurrentRepo() {
     const bool sqlOnly = filterMode_->currentData().toString() != QLatin1String("all");
     scanning_ = true;
     lastScanSqlOnly_ = sqlOnly;
-    statusLabel_->setText(quesail::trText(QStringLiteral("正在扫描目录")));
+    if (!silent)
+        statusLabel_->setText(quesail::trText(QStringLiteral("正在扫描目录")));
 
     QPointer<ScriptRepoSidebar> self(this);
-    QThreadPool::globalInstance()->start(QRunnable::create([self, gen, repo, sqlOnly, cancel] {
-        quesail::GitWorkspaceSummary summary;
-        QVector<quesail::GitBranchInfo> branches;
-        QVector<quesail::GitRepoTreeEntry> entries;
-        bool dirExists = false;
-        bool hasDotGit = false;
+    QThreadPool::globalInstance()->start(QRunnable::create([self, gen, repo, sqlOnly, silent, cancel] {
+        CachedRepoSnapshot snap;
+        snap.sqlOnly = sqlOnly;
         try {
             const QFileInfo dirInfo(repo);
-            dirExists = dirInfo.exists() && dirInfo.isDir();
-            if (!dirExists) {
-                summary.isGitRepo = false;
-                summary.gitAvailable = quesail::isGitExecutableAvailable();
-                summary.error = quesail::trText(QStringLiteral("目录不存在：%1")).arg(repo);
+            snap.dirExists = dirInfo.exists() && dirInfo.isDir();
+            if (!snap.dirExists) {
+                snap.summary.isGitRepo = false;
+                snap.summary.gitAvailable = quesail::isGitExecutableAvailable();
+                snap.summary.error = quesail::trText(QStringLiteral("目录不存在：%1")).arg(repo);
             } else {
                 const QString effectiveRoot = QDir::cleanPath(dirInfo.absoluteFilePath());
-                hasDotGit = hasDotGitMarkerUpward(effectiveRoot);
-                summary = quesail::inspectGitWorkspace(effectiveRoot, cancel);
-                if (summary.isGitRepo && !(cancel && cancel->load())) {
-                    branches = quesail::listGitBranches(summary.repoRoot, cancel);
-                    entries = quesail::listGitRepositoryFiles(summary.repoRoot, sqlOnly, summary.files, 6000, cancel);
+                snap.hasDotGit = hasDotGitMarkerUpward(effectiveRoot);
+                snap.summary = quesail::inspectGitWorkspace(effectiveRoot, cancel);
+                if (snap.summary.isGitRepo && !(cancel && cancel->load())) {
+                    snap.branches = quesail::listGitBranches(snap.summary.repoRoot, cancel);
+                    snap.entries = quesail::listGitRepositoryFiles(snap.summary.repoRoot, sqlOnly,
+                                                                     snap.summary.files, 6000, cancel);
+                    const QString gitHead = QDir(snap.summary.repoRoot).filePath(QStringLiteral(".git/HEAD"));
+                    if (QFileInfo::exists(gitHead))
+                        snap.watchFiles.append(gitHead);
+                    const QString gitIndex = QDir(snap.summary.repoRoot).filePath(QStringLiteral(".git/index"));
+                    if (QFileInfo::exists(gitIndex))
+                        snap.watchFiles.append(gitIndex);
                 } else if (!(cancel && cancel->load())) {
-                    summary.repoRoot = effectiveRoot;
-                    entries = quesail::listGitRepositoryFiles(effectiveRoot, sqlOnly, {}, 6000, cancel);
+                    snap.summary.repoRoot = effectiveRoot;
+                    snap.entries = quesail::listGitRepositoryFiles(effectiveRoot, sqlOnly, {}, 6000, cancel);
                 }
             }
         } catch (const std::exception &ex) {
-            summary.isGitRepo = false;
-            summary.error = QString::fromUtf8(ex.what());
+            snap.summary.isGitRepo = false;
+            snap.summary.error = QString::fromUtf8(ex.what());
         }
+        if (cancel && cancel->load())
+            return;
         if (auto *app = QCoreApplication::instance()) {
-            QMetaObject::invokeMethod(app, [self, gen, summary, branches, entries, dirExists, hasDotGit] {
+            QMetaObject::invokeMethod(app, [self, gen, repo, sqlOnly, silent, snap = std::move(snap)] {
                 if (!self || gen != self->generation_)
                     return;
                 self->scanning_ = false;
                 self->lastScanCompleted_.restart();
                 self->watchDebounce_.stop();
-                self->hasDotGitMarker_ = hasDotGit;
-                self->summary_ = summary;
-                self->branches_ = branches;
-                self->entries_ = entries;
-                if (summary.isGitRepo) {
-                    const QSignalBlocker b(self->branchSelect_);
-                    self->branchSelect_->clear();
-                    int curIdx = -1;
-                    for (const auto &br : branches) {
-                        if (br.isRemote)
-                            continue;
-                        const int idx = self->branchSelect_->count();
-                        self->branchSelect_->addItem(br.name, br.name);
-                        if (br.isCurrent)
-                            curIdx = idx;
-                    }
-                    if (self->branchSelect_->count() == 0 && !summary.branch.isEmpty()) {
-                        self->branchSelect_->addItem(summary.branch, summary.branch);
-                        curIdx = 0;
-                    }
-                    self->branchSelect_->addItem(quesail::trText(QStringLiteral("新建分支")), QStringLiteral("__new_branch__"));
-                    if (curIdx >= 0)
-                        self->branchSelect_->setCurrentIndex(curIdx);
-                } else if (self->filterMode_->currentData().toString() == QLatin1String("dirty")) {
-                    const QSignalBlocker b(self->filterMode_);
-                    self->filterMode_->setCurrentIndex(0);
+
+                const QString key = cacheKey(repo, sqlOnly);
+                self->repoCache_.insert(key, snap);
+                self->repoCacheOrder_.removeAll(key);
+                self->repoCacheOrder_.append(key);
+                while (int(self->repoCacheOrder_.size()) > 12) {
+                    const QString evicted = self->repoCacheOrder_.takeFirst();
+                    self->repoCache_.remove(evicted);
                 }
-                if (summary.isGitRepo && (summary.ahead > 0 || summary.behind > 0)) {
-                    self->aheadBehindBadge_->setText(QStringLiteral("↑%1 ↓%2").arg(summary.ahead).arg(summary.behind));
-                }
-                self->updateModeChrome();
-                self->rebuildTree();
-                self->updateWatcher();
-                if (!dirExists) {
-                    self->statusLabel_->setText(summary.error.isEmpty()
-                                                    ? quesail::trText(QStringLiteral("目录不存在"))
-                                                    : summary.error);
-                } else if (summary.isGitRepo) {
-                    self->statusLabel_->setText(quesail::trText(QStringLiteral("%1 项变更 · 分支 %2"))
-                                                    .arg(int(summary.files.size()))
-                                                    .arg(summary.branch.isEmpty() ? QStringLiteral("HEAD") : summary.branch));
-                } else {
-                    int fileCount = 0;
-                    for (const auto &e : entries) {
-                        if (!e.isDir)
-                            ++fileCount;
-                    }
-                    self->statusLabel_->setText(
-                        hasDotGit && !summary.gitAvailable
-                            ? quesail::trText(QStringLiteral("本地目录（未检测到 Git）· %1 个脚本")).arg(fileCount)
-                            : quesail::trText(QStringLiteral("本地目录 · %1 个脚本")).arg(fileCount));
-                }
+
+                if (silent && self->snapshotMatchesCurrent(snap))
+                    return;
+                self->applySnapshot(snap, silent);
             }, Qt::QueuedConnection);
         }
     }));
 }
 
 void ScriptRepoSidebar::updateModeChrome() {
-    const bool hasRoot = !activeRepoRoot_.isEmpty() && !summary_.repoRoot.isEmpty() && QFileInfo(summary_.repoRoot).isDir();
+    const bool hasRoot = !activeRepoRoot_.isEmpty() && !summary_.repoRoot.isEmpty() && dirExists_;
     const bool gitMode = hasRoot && summary_.isGitRepo;
     branchSelect_->setVisible(gitMode);
     pullBtn_->setVisible(gitMode);
@@ -442,14 +549,38 @@ void ScriptRepoSidebar::updateModeChrome() {
     }
 }
 
-void ScriptRepoSidebar::rebuildTree() {
+void ScriptRepoSidebar::rebuildTree(bool preserveExpanded) {
+    QSet<QString> expandedDirs;
+    if (preserveExpanded) {
+        std::function<void(QTreeWidgetItem *)> collectExpanded = [&](QTreeWidgetItem *parent) {
+            const int count = parent ? parent->childCount() : tree_->topLevelItemCount();
+            for (int i = 0; i < count; ++i) {
+                QTreeWidgetItem *it = parent ? parent->child(i) : tree_->topLevelItem(i);
+                if (it && it->data(0, kRoleIsDir).toBool() && it->isExpanded()) {
+                    expandedDirs.insert(it->data(0, kRoleRelPath).toString());
+                    collectExpanded(it);
+                }
+            }
+        };
+        collectExpanded(nullptr);
+    }
+
+    struct UpdatesGuard {
+        QWidget *w;
+        explicit UpdatesGuard(QWidget *widget) : w(widget) { w->setUpdatesEnabled(false); }
+        ~UpdatesGuard() { w->setUpdatesEnabled(true); }
+    } guard(tree_);
+
     tree_->clear();
-    if (summary_.repoRoot.isEmpty() || !QFileInfo(summary_.repoRoot).isDir())
+    if (summary_.repoRoot.isEmpty() || !dirExists_)
         return;
 
     const QString query = searchInput_->text().trimmed();
     const QString mode = filterMode_->currentData().toString();
     const auto &c = quesail::activeThemeSpec().colors;
+    const QIcon folderIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false);
+    const QIcon queryIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Query, false);
+    const QIcon docIcon = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Document, false);
 
     QHash<QString, QTreeWidgetItem *> dirItems;
     std::function<QTreeWidgetItem *(const QString &)> ensureDir = [&](const QString &relDir) -> QTreeWidgetItem * {
@@ -467,7 +598,7 @@ void ScriptRepoSidebar::rebuildTree() {
         item->setData(0, kRoleRelPath, relDir);
         item->setData(0, kRoleIsDir, true);
         item->setData(0, kRoleLineCount, -1);
-        item->setIcon(0, quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Folder, false));
+        item->setIcon(0, folderIcon);
         dirItems.insert(relDir, item);
         return item;
     };
@@ -504,8 +635,7 @@ void ScriptRepoSidebar::rebuildTree() {
         item->setData(0, kRoleStaged, e.staged);
         item->setData(0, kRoleUnstaged, e.unstaged);
         item->setData(0, kRoleLineCount, e.lineCount);
-        item->setIcon(0, quesail::ui::quickActionIcon(
-                             e.isSql ? quesail::ui::QuickActionIcon::Query : quesail::ui::QuickActionIcon::Document, false));
+        item->setIcon(0, e.isSql ? queryIcon : docIcon);
         if (!e.statusCode.isEmpty()) {
             const QColor tint = e.statusCode.contains(QLatin1Char('D'))
                                     ? QColor(c.danger)
@@ -515,23 +645,23 @@ void ScriptRepoSidebar::rebuildTree() {
             item->setForeground(0, tint);
         }
     }
-    if (!query.isEmpty() || mode == QLatin1String("dirty"))
+    if (!query.isEmpty() || mode == QLatin1String("dirty")) {
         tree_->expandAll();
+    } else if (preserveExpanded && !expandedDirs.isEmpty()) {
+        for (const QString &rel : std::as_const(expandedDirs)) {
+            if (QTreeWidgetItem *it = dirItems.value(rel))
+                it->setExpanded(true);
+        }
+    }
 }
 
 void ScriptRepoSidebar::updateWatcher() {
     QStringList desiredDirs;
     QStringList desiredFiles;
-    if (!activeRepoRoot_.isEmpty() && !summary_.repoRoot.isEmpty() && QFileInfo(summary_.repoRoot).isDir()) {
+    if (!activeRepoRoot_.isEmpty() && !summary_.repoRoot.isEmpty() && dirExists_) {
         desiredDirs.append(summary_.repoRoot);
-        if (summary_.isGitRepo) {
-            const QString gitHead = QDir(summary_.repoRoot).filePath(QStringLiteral(".git/HEAD"));
-            if (QFileInfo::exists(gitHead))
-                desiredFiles.append(gitHead);
-            const QString gitIndex = QDir(summary_.repoRoot).filePath(QStringLiteral(".git/index"));
-            if (QFileInfo::exists(gitIndex))
-                desiredFiles.append(gitIndex);
-        }
+        if (summary_.isGitRepo)
+            desiredFiles = watchFiles_;
     }
     const QStringList oldDirs = watcher_.directories();
     if (oldDirs != desiredDirs) {
@@ -657,7 +787,7 @@ void ScriptRepoSidebar::removeCurrentRepo() {
 }
 
 void ScriptRepoSidebar::showTreeContextMenu(const QPoint &pos) {
-    if (summary_.repoRoot.isEmpty() || !QFileInfo(summary_.repoRoot).isDir())
+    if (summary_.repoRoot.isEmpty() || !dirExists_)
         return;
     QTreeWidgetItem *item = tree_->itemAt(pos);
     QMenu menu(this);
