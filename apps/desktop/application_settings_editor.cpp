@@ -228,7 +228,7 @@ ApplicationSettingsEditor::ApplicationSettingsEditor(QWidget *parent, const QStr
   }
   general->addRow("界面主题", themeCombo);
   auto *languageCombo = new quesail::ui::Select;
-  languageCombo->setObjectName("settingsUiLanguage");
+  languageCombo->setObjectName("settingsUiLanguage"); languageCombo->setProperty("i18nSkip", true);
   for (const auto lang : quesail::supportedUiLanguages())
     languageCombo->addItem(quesail::uiLanguageLabel(lang), quesail::uiLanguageKey(lang));
   {

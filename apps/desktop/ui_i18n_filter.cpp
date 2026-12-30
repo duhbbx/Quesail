@@ -183,7 +183,7 @@ void translateItemRole(ItemType *item,
 }
 
 bool translateAction(QAction *action, QSet<QMenu *> *visitedMenus = nullptr) {
-    if (!action || action->isSeparator())
+    if (!action || action->isSeparator() || action->property("i18nSkip").toBool())
         return false;
 
     bool changed = false;

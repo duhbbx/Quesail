@@ -5,12 +5,15 @@
 #include "grid_fk_peek.hpp"
 #include "local_history_dialog.hpp"
 #include "main_window.hpp"
+#include "message_dialog.hpp"
 #include "navigation_pane.hpp"
 #include "quick_entry_bar.hpp"
 #include "result_pivot_dialog.hpp"
 #include "script_repo_dock.hpp"
+#include "source_pane.hpp"
 #include "theme_style.hpp"
 #include "top_utility_toolbar.hpp"
+#include "ui_i18n_filter.hpp"
 #include "ui_motion.hpp"
 #include "workspace_split_controller.hpp"
 #include "workspace_tabs.hpp"
@@ -22,12 +25,18 @@
 
 #include <QDir>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPlainTextEdit>
+#include <QPushButton>
 #include <QSettings>
 #include <QSplitter>
 #include <QStandardItemModel>
+#include <QTabBar>
 #include <QTableView>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -488,6 +497,8 @@ private slots:
             listBtn->click();
             QTest::qWait(60);
             QVERIFY(grid->isVisible());
+            auto *rebindBtn = lib->findChild<QToolButton *>(QStringLiteral("rebindSavedQuery"));
+            QVERIFY(rebindBtn != nullptr && rebindBtn->isEnabled());
             const int idx1 = connCombo->findData(QStringLiteral("ux-sqlite"));
             QVERIFY(idx1 > 0);
             connCombo->setCurrentIndex(idx1);
@@ -583,6 +594,214 @@ private slots:
             QCoreApplication::processEvents();
             QVERIFY(!utilityBar->grab().isNull());
         }
+    }
+
+    void sourcePaneCloseUsesUnifiedThreeButtonDialog() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        quesail::ConnectionProfile profile;
+        profile.id = QStringLiteral("source-close-sqlite");
+        profile.name = QStringLiteral("Source Close SQLite");
+        profile.driver = quesail::DatabaseKind::SQLite;
+        profile.database = dir.filePath(QStringLiteral("source_close.db"));
+        {
+            QFile seed(profile.database);
+            QVERIFY(seed.open(QIODevice::WriteOnly));
+        }
+        {
+            auto db = quesail::connectDatabase(profile);
+            db->execute(QStringLiteral("CREATE TABLE seed_items (id INTEGER PRIMARY KEY);"), quesail::QueryLimits{}, quesail::cancellation());
+        }
+        quesail::ProfileStore(quesail::localStorePath(dir.path())).save({profile});
+
+        MainWindow window(dir.path());
+        window.resize(1100, 760);
+        window.show();
+
+        auto *tree = window.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
+        auto *tabs = window.findChild<QTabWidget *>(QStringLiteral("queryTabs"));
+        QVERIFY(tree && tabs);
+        QTRY_VERIFY(tree->topLevelItemCount() >= 1);
+        auto *root = tree->topLevelItem(0);
+        root->setExpanded(true);
+        QTRY_COMPARE_WITH_TIMEOUT(root->childCount(), 1, 5000);
+        auto *database = root->child(0);
+        database->setExpanded(true);
+        QTRY_COMPARE_WITH_TIMEOUT(database->childCount(), 5, 5000);
+
+        auto openNewViewPane = [&](const QString &viewName) -> SourcePane * {
+            QTreeWidgetItem *views = nullptr;
+            for (int i = 0; i < database->childCount(); ++i) {
+                if (database->child(i)->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>().kind == QLatin1String("views"))
+                    views = database->child(i);
+            }
+            if (!views)
+                return nullptr;
+            tree->setCurrentItem(views);
+            bool invoked = false;
+            QTimer::singleShot(40, &window, [&] {
+                if (auto *menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                    for (auto *action : menu->actions()) {
+                        if (action->text() == quesail::trText(QStringLiteral("新建视图"))) {
+                            action->trigger();
+                            invoked = true;
+                            break;
+                        }
+                    }
+                    menu->close();
+                }
+            });
+            QMetaObject::invokeMethod(tree, "customContextMenuRequested", Qt::DirectConnection,
+                                      Q_ARG(QPoint, tree->visualItemRect(views).center()));
+            if (!invoked)
+                return nullptr;
+            auto *pane = qobject_cast<SourcePane *>(tabs->currentWidget());
+            if (!pane)
+                return nullptr;
+            QElapsedTimer waitLoaded;
+            waitLoaded.start();
+            while (!pane->loaded && waitLoaded.elapsed() < 5000)
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            if (!pane->loaded)
+                return nullptr;
+            pane->name->setText(viewName);
+            pane->editor->setPlainText(QStringLiteral("CREATE VIEW %1 AS SELECT id FROM seed_items;").arg(viewName));
+            return pane;
+        };
+
+        auto triggerTabClose = [&](QWidget *pane) {
+            const int idx = tabs->indexOf(pane);
+            QVERIFY(idx >= 0);
+            auto *closeBtn = qobject_cast<QAbstractButton *>(tabs->tabBar()->tabButton(idx, QTabBar::RightSide));
+            QVERIFY(closeBtn != nullptr);
+            closeBtn->click();
+        };
+
+        auto handleNextModal = [&](std::function<void(quesail::ui::MessageDialog *)> fn) {
+            auto *timer = new QTimer(&window);
+            timer->setInterval(10);
+            connect(timer, &QTimer::timeout, &window, [timer, fn = std::move(fn)] {
+                if (auto *box = qobject_cast<quesail::ui::MessageDialog *>(QApplication::activeModalWidget())) {
+                    timer->stop();
+                    timer->deleteLater();
+                    fn(box);
+                }
+            });
+            timer->start();
+            return timer;
+        };
+
+        // 1. Verify 3-button layout and Cancel keeps the dirty tab open.
+        auto *savePane = openNewViewPane(QStringLiteral("v_save_close"));
+        QVERIFY(savePane != nullptr && savePane->dirty());
+        QTRY_VERIFY_WITH_TIMEOUT(savePane->loaded, 5000);
+        bool verifiedCancel = false;
+        QString saveText, discardText, cancelText;
+        handleNextModal([&](quesail::ui::MessageDialog *box) {
+            QCOMPARE(box->objectName(), QStringLiteral("workspaceDiscardChanges"));
+            auto *saveBtn = box->button(QMessageBox::Save);
+            auto *discardBtn = box->button(QMessageBox::Discard);
+            auto *cancelBtn = box->button(QMessageBox::Cancel);
+            QVERIFY(saveBtn && discardBtn && cancelBtn && saveBtn->isEnabled());
+            saveText = saveBtn->text();
+            discardText = discardBtn->text();
+            cancelText = cancelBtn->text();
+            verifiedCancel = true;
+            cancelBtn->click();
+        });
+        triggerTabClose(savePane);
+        QTRY_VERIFY_WITH_TIMEOUT(verifiedCancel, 3000);
+        QCOMPARE(saveText, quesail::trText(QStringLiteral("保存")));
+        QCOMPARE(discardText, quesail::trText(QStringLiteral("不保存并关闭")));
+        QCOMPARE(cancelText, quesail::trText(QStringLiteral("取消")));
+        QVERIFY(tabs->indexOf(savePane) >= 0);
+
+        // 2. Clicking Save saves the view definition to SQLite and auto-closes the tab.
+        QPointer<SourcePane> saveGuard(savePane);
+        bool clickedSave = false;
+        handleNextModal([&](quesail::ui::MessageDialog *box) {
+            clickedSave = true;
+            box->button(QMessageBox::Save)->click();
+        });
+        triggerTabClose(savePane);
+        QTRY_VERIFY_WITH_TIMEOUT(clickedSave, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(saveGuard.isNull(), 5000);
+
+        // 3. Clicking Discard closes without saving.
+        auto *discardPane = openNewViewPane(QStringLiteral("v_discard_close"));
+        QVERIFY(discardPane != nullptr && discardPane->dirty());
+        QTRY_VERIFY_WITH_TIMEOUT(discardPane->loaded, 5000);
+        QPointer<SourcePane> discardGuard(discardPane);
+        bool clickedDiscard = false;
+        handleNextModal([&](quesail::ui::MessageDialog *box) {
+            clickedDiscard = true;
+            box->button(QMessageBox::Discard)->click();
+        });
+        triggerTabClose(discardPane);
+        QTRY_VERIFY_WITH_TIMEOUT(clickedDiscard, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(discardGuard.isNull(), 5000);
+
+        auto db = quesail::connectDatabase(profile);
+        const auto checkViews = db->execute(
+            QStringLiteral("SELECT name FROM sqlite_master WHERE type='view' ORDER BY name;"),
+            quesail::QueryLimits{}, quesail::cancellation());
+        QCOMPARE(checkViews.rows.size(), 1);
+        QCOMPARE(checkViews.rows.at(0).at(0).toString(), QStringLiteral("v_save_close"));
+    }
+
+    void primaryAndDestructiveButtonsInvertIconsAutomatically() {
+        const QImage coloredRun = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Run, false)
+                                      .pixmap(15, 15).toImage();
+        const QImage whiteRun = quesail::ui::quickActionIcon(quesail::ui::QuickActionIcon::Run, false, Qt::white)
+                                    .pixmap(15, 15).toImage();
+        QVERIFY(!coloredRun.isNull() && !whiteRun.isNull() && coloredRun != whiteRun);
+
+        quesail::ui::Button btn(QStringLiteral("执行"), QStringLiteral("multiQueryRun"),
+                                quesail::ui::QuickActionIcon::Run);
+        QCOMPARE(btn.icon().pixmap(15, 15).toImage(), coloredRun);
+
+        btn.setProperty("primary", true);
+        QCOMPARE(btn.icon().pixmap(15, 15).toImage(), whiteRun);
+
+        btn.setProperty("primary", false);
+        QCOMPARE(btn.icon().pixmap(15, 15).toImage(), coloredRun);
+
+        btn.setProperty("destructive", true);
+        QCOMPARE(btn.icon().pixmap(15, 15).toImage(), whiteRun);
+
+        quesail::ui::Button runQueryBtn(QStringLiteral("运行"), QStringLiteral("runQuery"),
+                                        quesail::ui::QuickActionIcon::Run);
+        QCOMPARE(runQueryBtn.icon().pixmap(15, 15).toImage(), whiteRun);
+    }
+
+    void languageAutonymsStayUntranslated() {
+        const auto restore = qScopeGuard([] { quesail::setCurrentUiLanguage(quesail::UiLanguage::ZhCn); });
+        quesail::setCurrentUiLanguage(quesail::UiLanguage::EnUs);
+
+        QMenu menu;
+        auto *zhCn = menu.addAction(quesail::uiLanguageLabel(quesail::UiLanguage::ZhCn));
+        zhCn->setProperty("i18nSkip", true);
+        auto *zhTw = menu.addAction(quesail::uiLanguageLabel(quesail::UiLanguage::ZhTw));
+        zhTw->setProperty("i18nSkip", true);
+        auto *jaJp = menu.addAction(quesail::uiLanguageLabel(quesail::UiLanguage::JaJp));
+        jaJp->setProperty("i18nSkip", true);
+        auto *koKr = menu.addAction(quesail::uiLanguageLabel(quesail::UiLanguage::KoKr));
+        koKr->setProperty("i18nSkip", true);
+
+        quesail::ui::Select combo;
+        combo.setProperty("i18nSkip", true);
+        combo.addItem(quesail::uiLanguageLabel(quesail::UiLanguage::ZhCn));
+        combo.addItem(quesail::uiLanguageLabel(quesail::UiLanguage::ZhTw));
+
+        quesail::ui::retranslateWidgetTree(&menu);
+        quesail::ui::retranslateWidgetTree(&combo);
+
+        QCOMPARE(zhCn->text(), QStringLiteral("简体中文"));
+        QCOMPARE(zhTw->text(), QStringLiteral("繁體中文"));
+        QCOMPARE(jaJp->text(), QStringLiteral("日本語"));
+        QCOMPARE(koKr->text(), QStringLiteral("한국어"));
+        QCOMPARE(combo.itemText(0), QStringLiteral("简体中文"));
+        QCOMPARE(combo.itemText(1), QStringLiteral("繁體中文"));
     }
 };
 

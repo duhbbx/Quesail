@@ -27,9 +27,7 @@ SKIP_REL_PREFIXES: tuple[str, ...] = ()
 # Runtime dynamic / i18n-self / test-asserted keys that are not directly
 # discovered by scanning production C++ sources outside src/core/i18n.cpp.
 PINNED_KEYS: set[str] = {
-    # Language display names & test-verified legacy labels
-    "简体中文",
-    "繁體中文",
+    # Test-verified legacy labels
     "插件管理",
     " 副本",
     " · MCP 权限",

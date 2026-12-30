@@ -1258,6 +1258,7 @@ void MainWindow::setupMenus() {
     languageChoiceActions_.clear();
     for (const auto lang : quesail::supportedUiLanguages()) {
         auto *langAct = languageMenu_->addAction(quesail::uiLanguageLabel(lang));
+        langAct->setProperty("i18nSkip", true);
         langAct->setCheckable(true);
         langAct->setObjectName(lang == quesail::UiLanguage::EnUs
                                    ? QStringLiteral("menuEnglishUi")
