@@ -5942,7 +5942,7 @@ private slots:
     }
 
     void nativeDriverRegistry() {
-        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),239); QVector<quesail::DatabaseKind> ids;
+        auto drivers=quesail::driverRegistry(); QCOMPARE(drivers.size(),244); QVector<quesail::DatabaseKind> ids;
         for(const auto& d:drivers) { QVERIFY(!d.provider.isEmpty()); QVERIFY(!d.status.isEmpty()); ids<<d.id; }
         for (const auto k : {quesail::DatabaseKind::AliyunOss, quesail::DatabaseKind::TencentCos, quesail::DatabaseKind::AmazonS3, quesail::DatabaseKind::QiniuKodo, quesail::DatabaseKind::MinIo, quesail::DatabaseKind::RustFs, quesail::DatabaseKind::CephRgw, quesail::DatabaseKind::HuaweiObs, quesail::DatabaseKind::CloudflareR2, quesail::DatabaseKind::CustomS3, quesail::DatabaseKind::WebDav}) QVERIFY(ids.contains(k));
         QVERIFY(ids.contains(quesail::DatabaseKind::Telnet));

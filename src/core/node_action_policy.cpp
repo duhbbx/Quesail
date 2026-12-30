@@ -24,7 +24,7 @@ constexpr quint32 kObject = kRel | kRoutine | kChild | kSecondary | kKv | kUnkno
 } // namespace
 
 NodeRole classifyNodeKindRole(const QString &kind) {
-    if (kind == QLatin1String("connection")) return NodeRole::Connection;
+    if (kind == QLatin1String("connection") || kind == QLatin1String("root")) return NodeRole::Connection;
     if (kind == QLatin1String("group")) return NodeRole::Group;
 
     static const QHash<QString, NodeRole> kRoles{
@@ -60,6 +60,7 @@ NodeRole classifyNodeKindRole(const QString &kind) {
         {QStringLiteral("exceptions"), NodeRole::Folder},
         {QStringLiteral("partitions"), NodeRole::Folder},
         {QStringLiteral("tablespaces"), NodeRole::Folder},
+        {QStringLiteral("filegroups"), NodeRole::Folder},
         {QStringLiteral("mongoCollections"), NodeRole::Folder},
         {QStringLiteral("kafkaTopics"), NodeRole::Folder},
         {QStringLiteral("kafkaGroups"), NodeRole::Folder},
@@ -140,6 +141,7 @@ NodeRole classifyNodeKindRole(const QString &kind) {
         {QStringLiteral("synonym"), NodeRole::SecondaryObject},
         {QStringLiteral("databaseLink"), NodeRole::SecondaryObject},
         {QStringLiteral("tablespace"), NodeRole::SecondaryObject},
+        {QStringLiteral("filegroup"), NodeRole::SecondaryObject},
         {QStringLiteral("placementPolicy"), NodeRole::SecondaryObject},
         {QStringLiteral("resourceGroup"), NodeRole::SecondaryObject},
         {QStringLiteral("parameter"), NodeRole::SecondaryObject},

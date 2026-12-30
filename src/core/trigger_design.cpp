@@ -1170,34 +1170,46 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
                 c, 2);
         if (result.rows.size() != 1)
             fail("触发器身份已变化，请刷新目录");
+        const auto cell = [](const QVector<QVariant> &r, int idx) -> QVariant {
+            return (idx >= 0 && idx < int(r.size())) ? r[idx] : QVariant{};
+        };
         const auto &row = result.rows[0];
-        d.node.key = row[0].toString();
-        const auto state = row[1].toString();
+        d.node.key = cell(row, 0).toString();
+        const auto state = cell(row, 1).toString();
         d.creationContext = {{"table", d.node.key},
                              {"tableSchema", scope},
                              {"state", state},
                              {"enabled", state != "D"},
-                             {"oid", row[2].toString()},
-                             {"functionOid", row[3].toString()},
-                             {"functionSchema", row[4].toString()},
-                             {"functionName", row[5].toString()},
-                             {"comment", row[6].toString()}};
+                             {"oid", cell(row, 2).toString()},
+                             {"functionOid", cell(row, 3).toString()},
+                             {"functionSchema", cell(row, 4).toString()},
+                             {"functionName", cell(row, 5).toString()},
+                             {"comment", cell(row, 6).toString()}};
     } else if (k == K::SQLServer) {
         const auto r = run(db, "SELECT o.name,s.name,t.is_disabled,m.uses_ansi_nulls,m.uses_quoted_identifier,COALESCE(CONVERT(nvarchar(4000),ep.value),'') FROM sys.triggers t JOIN sys.objects o ON o.object_id=t.parent_id JOIN sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.sql_modules m ON m.object_id=t.object_id LEFT JOIN sys.extended_properties ep ON ep.class=1 AND ep.major_id=t.object_id AND ep.minor_id=0 AND ep.name=N'MS_Description' WHERE t.parent_class=1 AND t.object_id=OBJECT_ID(" + lit(qualified(scope, input.object, k), k) + ")", c, 2);
         if (r.rows.size() != 1) fail("未找到 DML 触发器");
-        const auto &row = r.rows[0]; d.node.key = row[0].toString(); d.node.comment = row[5].toString();
-        d.creationContext = {{"table", d.node.key}, {"tableSchema", row[1].toString()}, {"enabled", !row[2].toBool()}, {"ansiNulls", row[3].toBool()}, {"quotedIdentifier", row[4].toBool()}, {"comment", row[5].toString()}, {"order", sqlServerOrder(db, p, d.node, c)}};
+        const auto cell = [](const QVector<QVariant> &rv, int idx) -> QVariant {
+            return (idx >= 0 && idx < int(rv.size())) ? rv[idx] : QVariant{};
+        };
+        const auto &row = r.rows[0]; d.node.key = cell(row, 0).toString(); d.node.comment = cell(row, 5).toString();
+        d.creationContext = {{"table", d.node.key}, {"tableSchema", cell(row, 1).toString()}, {"enabled", !cell(row, 2).toBool()}, {"ansiNulls", cell(row, 3).toBool()}, {"quotedIdentifier", cell(row, 4).toBool()}, {"comment", cell(row, 5).toString()}, {"order", sqlServerOrder(db, p, d.node, c)}};
     } else if (usesOracleTriggers(k)) {
         auto r = run(db, (k==K::Dameng ? QString("SELECT COALESCE(table_name,''),COALESCE(table_owner,''),status,'','',COALESCE(base_object_type,'') FROM ") : QString("SELECT COALESCE(table_name,''),COALESCE(table_owner,''),status,trigger_type,triggering_event,COALESCE(base_object_type,'') FROM ")) + "all_triggers WHERE owner=" + lit(scope, k) + " AND trigger_name=" + lit(input.object, k), c, 2);
         if (r.rows.size() != 1) fail("触发器不存在");
-        auto row = r.rows[0]; d.node.key = row[0].toString();
-        d.creationContext = {{"table", d.node.key}, {"tableSchema", row[1].toString()}, {"enabled", row[2].toString() == "ENABLED"}, {"timing", row[3].toString()}, {"event", row[4].toString()}, {"scope", row[5].toString()}};
+        const auto cell = [](const QVector<QVariant> &rv, int idx) -> QVariant {
+            return (idx >= 0 && idx < int(rv.size())) ? rv[idx] : QVariant{};
+        };
+        auto row = r.rows[0]; d.node.key = cell(row, 0).toString();
+        d.creationContext = {{"table", d.node.key}, {"tableSchema", cell(row, 1).toString()}, {"enabled", cell(row, 2).toString() == "ENABLED"}, {"timing", cell(row, 3).toString()}, {"event", cell(row, 4).toString()}, {"scope", cell(row, 5).toString()}};
         if (d.node.key.isEmpty()) { d.creationContext["readOnlyDefinition"] = true; d.creationContext["readOnlyReason"] = quesail::trText(QStringLiteral("数据库级、模式级或 DDL 触发器仅供查看、启用/禁用与删除，避免误改系统级事件定义。")); }
     } else if (k == K::Db2) {
         auto r = run(db, "SELECT TABNAME,TABSCHEMA,QUALIFIER,FUNC_PATH,VALID,COALESCE(REMARKS,'') FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=" + lit(scope, k) + " AND TRIGNAME=" + lit(input.object, k), c, 2);
         if (r.rows.size() != 1) fail("触发器不存在");
-        const auto &row = r.rows[0]; d.node.key = row[0].toString(); d.node.comment = row[5].toString();
-        d.creationContext = {{"table", d.node.key}, {"tableSchema", row[1].toString()}, {"qualifier", row[2].toString()}, {"path", row[3].toString()}, {"valid", row[4].toString()}, {"comment", row[5].toString()}};
+        const auto cell = [](const QVector<QVariant> &rv, int idx) -> QVariant {
+            return (idx >= 0 && idx < int(rv.size())) ? rv[idx] : QVariant{};
+        };
+        const auto &row = r.rows[0]; d.node.key = cell(row, 0).toString(); d.node.comment = cell(row, 5).toString();
+        d.creationContext = {{"table", d.node.key}, {"tableSchema", cell(row, 1).toString()}, {"qualifier", cell(row, 2).toString()}, {"path", cell(row, 3).toString()}, {"valid", cell(row, 4).toString()}, {"comment", cell(row, 5).toString()}};
     } else {
         auto h = header(d.sql, k);
         d.node.key = h.table.name;

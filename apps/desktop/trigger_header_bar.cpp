@@ -11,6 +11,7 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QScopeGuard>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
@@ -603,17 +604,26 @@ void TriggerHeaderBar::restoreState(const QJsonObject &state) {
 }
 
 void TriggerHeaderBar::applyThemeStyle() {
+    if (applyingThemeStyle_)
+        return;
     const auto &c = quesail::activeThemeSpec().colors;
-    setStyleSheet(QStringLiteral(
+    const QString css = QStringLiteral(
         "#triggerHeaderBar { background: %1; border-bottom: 1px solid %2; }"
         "#triggerHeaderSummary { color: %3; font-size: 12px; }"
         "#triggerHeaderReadOnly { color: %4; font-size: 12px; }"
         "#triggerHeaderPreview { color: %3; font-size: 11px; }")
-        .arg(c.bgSurface, c.border, c.textSecondary, c.warning));
+        .arg(c.bgSurface, c.border, c.textSecondary, c.warning);
+    if (styleSheet() == css)
+        return;
+    applyingThemeStyle_ = true;
+    const auto reset = qScopeGuard([this] { applyingThemeStyle_ = false; });
+    setStyleSheet(css);
 }
 
 void TriggerHeaderBar::changeEvent(QEvent *event) {
     QWidget::changeEvent(event);
-    if (event && (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange))
+    if (!applyingThemeStyle_ && event &&
+        (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange)) {
         applyThemeStyle();
+    }
 }

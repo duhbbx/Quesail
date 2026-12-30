@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "main_window.hpp"
 #include "navigation_pane.hpp"
+#include "quesail/i18n.hpp"
+#include "quesail/local_store.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/profile_store.hpp"
-#include "quesail/query_service.hpp"
 #include "quesail/types.hpp"
-#include <QJsonObject>
 #include <QMenu>
 #include <QTemporaryDir>
 #include <QTreeWidget>
@@ -32,9 +33,6 @@ private slots:
 
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
-        QueryService service;
-        ProfileStore store(dir.filePath(QStringLiteral("profiles.json")));
-        QJsonObject tableSettings;
         QVector<ConnectionProfile> profiles;
         for (int i = 0; i < drivers.size(); ++i) {
             ConnectionProfile p;
@@ -43,11 +41,11 @@ private slots:
             p.driver = drivers.at(i);
             profiles << p;
         }
-        NavigationPane pane(
-            service, profiles, store, dir.filePath(QStringLiteral("meta")), tableSettings,
-            [](const QJsonObject &) { return true; },
-            [](ConnectionProfile &) { return false; });
-        auto *tree = pane.findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
+        ProfileStore(localStorePath(dir.path())).save(profiles);
+        MainWindow window(dir.path(), nullptr, nullptr, /*autoConnectOnStartup=*/false);
+        auto *nav = window.findChild<NavigationPane *>(QStringLiteral("navigationPane"));
+        QVERIFY(nav);
+        auto *tree = nav->findChild<QTreeWidget *>(QStringLiteral("connectionTree"));
         QVERIFY(tree);
 
         for (int i = 0; i < drivers.size(); ++i) {
@@ -73,7 +71,7 @@ private slots:
                 }
 
                 QMenu menu;
-                pane.populateContextMenu(&menu, target);
+                nav->populateContextMenu(&menu, target);
                 const auto actions = menu.actions();
                 bool prevSep = true;
                 for (const auto *act : actions) {
@@ -87,15 +85,18 @@ private slots:
                     }
                 }
                 if (drv == DatabaseKind::OpenGauss && kind == QLatin1String("constraint")) {
+                    const QString newQueryText = quesail::trText(QStringLiteral("新建查询"));
                     for (const auto *act : actions) {
-                        QVERIFY2(act->text() != QStringLiteral("新建查询"), "openGauss constraint must not show 新建查询");
+                        QVERIFY2(act->text() != newQueryText, "openGauss constraint must not show 新建查询");
                     }
                 }
                 if (drv == DatabaseKind::OpenGauss && kind == QLatin1String("index")) {
+                    const QString manageText = quesail::trText(QStringLiteral("管理表空间"));
+                    const QString moveText = quesail::trText(QStringLiteral("迁移表空间"));
                     bool sawMove = false;
                     for (const auto *act : actions) {
-                        QVERIFY2(act->text() != QStringLiteral("管理表空间"), "openGauss index should show 迁移表空间");
-                        if (act->text() == QStringLiteral("迁移表空间")) sawMove = true;
+                        QVERIFY2(act->text() != manageText, "openGauss index should show 迁移表空间");
+                        if (act->text() == moveText) sawMove = true;
                     }
                     QVERIFY(sawMove);
                 }
