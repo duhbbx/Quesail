@@ -349,7 +349,7 @@ QString CnPgExtDbaBuildOverviewSql(DatabaseKind kind) {
     case DatabaseKind::Vastbase:
         return QStringLiteral(
             "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
-            "COALESCE(current_setting('sql_compatibility', true), datcompatibility::text, 'A') AS compatibility_mode, "
+            "COALESCE(datcompatibility::text, (SELECT setting FROM pg_settings WHERE name = 'sql_compatibility' LIMIT 1), 'A') AS compatibility_mode, "
             "'pg_database.datcompatibility / sql_compatibility' AS mode_source, "
             "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
             "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();");
@@ -369,7 +369,7 @@ QString CnPgExtDbaBuildOverviewSql(DatabaseKind kind) {
         return QStringLiteral(
             "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
             "'PGXC (OpenTenBase)' AS compatibility_mode, 'pgxc_node' AS mode_source, "
-            "COALESCE(current_setting('pgxc_node_name', true), 'coordinator') AS ha_role, "
+            "COALESCE((SELECT setting FROM pg_settings WHERE name = 'pgxc_node_name' LIMIT 1), 'coordinator') AS ha_role, "
             "(SELECT count(*)::text || ' nodes' FROM pgxc_node) AS extension_summary FROM pg_database WHERE datname = current_database();");
     case DatabaseKind::Doltgres:
         return QStringLiteral(
