@@ -493,6 +493,33 @@ struct MutationStatus {
     bool applied = false;
 };
 
+inline MutationStatus mapDirectMutationReply(const RedisOperationRequest &request,
+                                             bool hasReply,
+                                             int replyType,
+                                             long long replyInteger,
+                                             const QByteArray &errorBytes) {
+    if (!hasReply)
+        return {QStringLiteral("失败"), QStringLiteral("无响应"), false};
+    if (replyType == REDIS_REPLY_ERROR) {
+        const bool busy = errorBytes.startsWith("BUSYKEY ");
+        return {busy ? QStringLiteral("已跳过") : QStringLiteral("失败"),
+                busy ? QStringLiteral("目标键已存在") : QString::fromUtf8(errorBytes), false};
+    }
+    if (request.operation == RedisOperation::RemoveMember || request.operation == RedisOperation::Remove ||
+        request.operation == RedisOperation::Expire) {
+        if (replyType == REDIS_REPLY_INTEGER && replyInteger >= 1)
+            return {QStringLiteral("已应用"), {}, true};
+        return {QStringLiteral("已跳过"), QStringLiteral("键或成员不存在"), false};
+    }
+    if (request.editKind == RedisEditKind::TairString && request.version >= 0 &&
+        replyType == REDIS_REPLY_NIL) {
+        return {QStringLiteral("已跳过"), QStringLiteral("版本不匹配，键已变化"), false};
+    }
+    if (replyType == REDIS_REPLY_NIL)
+        return {QStringLiteral("已跳过"), QStringLiteral("内容、过期时间或键状态已变化"), false};
+    return {QStringLiteral("已应用"), {}, true};
+}
+
 template <typename CommandFn, typename ReplyBytesFn>
 MutationStatus executeMutationEntry(const RedisOperationRequest &request,
                                     const RedisKeySnapshot &entry,
@@ -502,26 +529,13 @@ MutationStatus executeMutationEntry(const RedisOperationRequest &request,
                                     ReplyBytesFn &&bytesOf) {
     const auto mapDirectReply = [&](const auto &reply) -> MutationStatus {
         if (!reply)
-            return {QStringLiteral("失败"), QStringLiteral("无响应"), false};
-        if (reply->type == REDIS_REPLY_ERROR) {
-            const auto err = bytesOf(*reply);
-            const bool busy = err.startsWith("BUSYKEY ");
-            return {busy ? QStringLiteral("已跳过") : QStringLiteral("失败"),
-                    busy ? QStringLiteral("目标键已存在") : QString::fromUtf8(err), false};
-        }
-        if (request.operation == RedisOperation::RemoveMember || request.operation == RedisOperation::Remove ||
-            request.operation == RedisOperation::Expire) {
-            if (reply->type == REDIS_REPLY_INTEGER && reply->integer >= 1)
-                return {QStringLiteral("已应用"), {}, true};
-            return {QStringLiteral("已跳过"), QStringLiteral("键或成员不存在"), false};
-        }
-        if (request.editKind == RedisEditKind::TairString && request.version >= 0 &&
-            reply->type == REDIS_REPLY_NIL) {
-            return {QStringLiteral("已跳过"), QStringLiteral("版本不匹配，键已变化"), false};
-        }
-        if (reply->type == REDIS_REPLY_NIL)
-            return {QStringLiteral("已跳过"), QStringLiteral("内容、过期时间或键状态已变化"), false};
-        return {QStringLiteral("已应用"), {}, true};
+            return mapDirectMutationReply(request, false, 0, 0, {});
+        return mapDirectMutationReply(
+            request,
+            true,
+            reply->type,
+            reply->integer,
+            reply->type == REDIS_REPLY_ERROR ? bytesOf(*reply) : QByteArray{});
     };
 
     if (isTairEditKind(request.editKind) &&
