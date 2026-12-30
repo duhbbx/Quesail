@@ -5,6 +5,7 @@
 #include "chrome_buttons.hpp"
 #include "quesail/metadata_cache.hpp"
 #include <cstddef>
+#include <optional>
 #include <string>
 
 namespace quesail::sql::compiler {
@@ -21,6 +22,14 @@ DiagnosticCard::ObjectPreview buildColumnHoverPreview(const quesail::sql::compil
                                                       int line = 0,
                                                       int column = 0);
 QString formatLocalSymbolHoverHeading(const quesail::sql::compiler::SymbolInfo &info);
+std::optional<quesail::CachedObjectName> buildLocateTargetForMetadataObject(const quesail::MetadataObject &obj,
+                                                                            const QString &defaultDatabase = {},
+                                                                            const QString &defaultSchema = {});
+std::optional<quesail::CachedObjectName> buildLocateTargetForSymbol(const quesail::sql::compiler::SymbolInfo &info,
+                                                                    const quesail::MetadataSnapshotPtr &primary = {},
+                                                                    const QVector<quesail::MetadataSnapshotPtr> &related = {},
+                                                                    const QString &defaultDatabase = {},
+                                                                    const QString &defaultSchema = {});
 bool enrichHoverPreviewFromLspSession(DiagnosticCard::ObjectPreview &preview,
                                       const std::string &uri,
                                       std::size_t byteOffset);

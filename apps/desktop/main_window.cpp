@@ -4,6 +4,7 @@
 #include "app_lock_controller.hpp"
 #include "workspace_split_controller.hpp"
 #include "navigation_partition_actions.hpp"
+#include "navigation_locate.hpp"
 #include "search_highlights.hpp"
 #include "editor_workspace_sync.hpp"
 #include "sql_workspace_usages_dialog.hpp"
@@ -989,11 +990,9 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
         if (!targetId.isEmpty()) openOlapTsWorkbench(targetId, {}, db);
     });
     connect(pane, &QueryPane::kvBrowserRequested, this, [this](const QString &targetId, const QString &prefix) { if (!targetId.isEmpty()) openKvBrowser(targetId, prefix); });
-    {
-        const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                                            [&](const auto &cand) { return cand.id == pane->profileId; });
-        pane->updateWorkbenchActions(profileIt == profiles_.cend() ? quesail::DatabaseKind::Unknown : profileIt->driver);
-    }
+    { const auto profileIt = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &cand) { return cand.id == pane->profileId; }); pane->updateWorkbenchActions(profileIt == profiles_.cend() ? quesail::DatabaseKind::Unknown : profileIt->driver); }
+    pane->editor->setLocateInNavigationEnabled(!pane->profileId.isEmpty());
+    connect(pane->editor, &SqlEditor::locateInNavigationRequested, this, [this, pane](const quesail::CachedObjectName &t) { quesail::ui::openAndLocateObjectInNavigation(this, pane->profileId, t); });
     connect(pane->editor, &SqlEditor::objectNavigationRequested, this,
             [this, pane](const QString &navSchema, const QString &navObject, bool openDesign,
                          const QString &kind) {

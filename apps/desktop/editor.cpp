@@ -3704,19 +3704,30 @@ bool SqlEditor::viewportEvent(QEvent *event) {
       const bool canLocal = !largeDocument_ && document()->characterCount() <= 65536;
       const auto sym = canLocal ? resolveLocalSymbol(textSnapshot(), pos, diagnosticKind_, diagnosticDatabase_, diagnosticSchema_, false, serverVersions_, compilerMetadata_, compilerRelatedMetadata_) : LocalSymbolResolution{};
       const bool isRel = sym.info.kind == SK::None || sym.info.kind == SK::Table || sym.info.kind == SK::View;
+      const auto makeLocate = [&](const std::optional<quesail::CachedObjectName> &target) -> std::function<void()> {
+        if (!canLocateInNavigation_ || !target) return {};
+        return [this, t = *target] { emit locateInNavigationRequested(t); };
+      };
       if (isRel && metadataObjectAt(pos)) {
-        diagnosticCard_->presentObject(quesail::ui::buildMetadataObjectHoverPreview(*metadataObjectAt(pos)), anchor);
+        auto pv = quesail::ui::buildMetadataObjectHoverPreview(*metadataObjectAt(pos));
+        pv.onLocate = makeLocate(quesail::ui::buildLocateTargetForMetadataObject(*metadataObjectAt(pos), diagnosticDatabase_, diagnosticSchema_));
+        diagnosticCard_->presentObject(pv, anchor);
       } else if (sym.info.kind == SK::Column) {
-        diagnosticCard_->presentObject(quesail::ui::buildColumnHoverPreview(sym.info, compilerMetadata_, compilerRelatedMetadata_, cursor.blockNumber() + 1, cursor.positionInBlock() + 1), anchor);
+        auto pv = quesail::ui::buildColumnHoverPreview(sym.info, compilerMetadata_, compilerRelatedMetadata_, cursor.blockNumber() + 1, cursor.positionInBlock() + 1);
+        pv.onLocate = makeLocate(quesail::ui::buildLocateTargetForSymbol(sym.info, compilerMetadata_, compilerRelatedMetadata_, diagnosticDatabase_, diagnosticSchema_));
+        diagnosticCard_->presentObject(pv, anchor);
       } else if (sym.info.kind != SK::None) {
+        const auto onLocate = makeLocate(quesail::ui::buildLocateTargetForSymbol(sym.info, compilerMetadata_, compilerRelatedMetadata_, diagnosticDatabase_, diagnosticSchema_));
         if (!sym.info.columns.empty() && (sym.info.kind == SK::Table || sym.info.kind == SK::View || sym.info.kind == SK::Cte)) {
-          diagnosticCard_->presentObject(quesail::ui::buildLocalSymbolObjectHoverPreview(sym.info), anchor);
+          auto pv = quesail::ui::buildLocalSymbolObjectHoverPreview(sym.info);
+          pv.onLocate = onLocate;
+          diagnosticCard_->presentObject(pv, anchor);
         } else {
           QString body = QString::fromStdString(sym.info.detail);
           if (!sym.info.documentation.empty()) body += (body.isEmpty() ? QString{} : QStringLiteral("\n")) + QString::fromStdString(sym.info.documentation);
           const QString footer = sym.info.canJumpToDefinition ? quesail::trText(QStringLiteral("按 F12 跳转到定义"))
               : quesail::trText(QString("第 %1 行 · 第 %2 列")).arg(cursor.blockNumber() + 1).arg(cursor.positionInBlock() + 1);
-          diagnosticCard_->present(quesail::ui::formatLocalSymbolHoverHeading(sym.info), body, footer, false, anchor);
+          diagnosticCard_->present(quesail::ui::formatLocalSymbolHoverHeading(sym.info), body, footer, false, anchor, {}, onLocate);
         }
       } else diagnosticCard_->hide();
     } else diagnosticCard_->hide();

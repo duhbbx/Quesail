@@ -106,7 +106,11 @@ DiagnosticCard::DiagnosticCard(QWidget *owner) : PopupSurface(owner, Qt::Tool | 
     auto *copy = new QPushButton("复制详情", this);
     copy->setObjectName("copySqlDiagnostic");
     copy->setFocusPolicy(Qt::NoFocus);
-    layout->addWidget(copy, 0, Qt::AlignRight);
+    auto *actionsRow = new QHBoxLayout();
+    actionsRow->setContentsMargins(0, 0, 0, 0);
+    locateBtn_ = new QToolButton(this); locateBtn_->setObjectName("locateSqlObject"); locateBtn_->setIcon(quickActionIcon(QuickActionIcon::Locate)); locateBtn_->setIconSize(QSize(14, 14)); locateBtn_->setAutoRaise(true); locateBtn_->setFocusPolicy(Qt::NoFocus); locateBtn_->setCursor(Qt::PointingHandCursor); locateBtn_->setToolTip(quesail::trText(QStringLiteral("在左侧导航中定位"))); locateBtn_->hide();
+    connect(locateBtn_, &QToolButton::clicked, this, [this] { auto cb = locateCallback_; hide(); if (cb) cb(); });
+    actionsRow->addWidget(locateBtn_); actionsRow->addStretch(1); actionsRow->addWidget(copy); layout->addLayout(actionsRow);
     connect(copy, &QPushButton::clicked, this, [this] { QApplication::clipboard()->setText(fullMessage_); });
     applyCardTheme();
     expiry_.setSingleShot(true);
@@ -139,6 +143,7 @@ void DiagnosticCard::clearFixBar() {
 }
 
 void DiagnosticCard::applyCardTheme() {
+    if (locateBtn_) locateBtn_->setIcon(quickActionIcon(QuickActionIcon::Locate));
     const auto &c = activeThemeSpec().colors;
     const QString sig = c.textPrimary + QLatin1Char('|') + c.textSecondary + QLatin1Char('|') +
                         c.textMuted + QLatin1Char('|') + c.bgSubtle + QLatin1Char('|') +
@@ -167,8 +172,8 @@ void DiagnosticCard::applyCardTheme() {
 }
 
 void DiagnosticCard::present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret,
-                             const QVector<QPair<QString, std::function<void()>>> &fixes) {
-    applyCardTheme();
+                             const QVector<QPair<QString, std::function<void()>>> &fixes, std::function<void()> onLocate) {
+    applyCardTheme(); locateCallback_ = std::move(onLocate); if (locateBtn_) locateBtn_->setVisible(bool(locateCallback_));
     const auto &c = activeThemeSpec().colors;
     const QString titleColor = error ? c.danger : c.warning;
     title_->setProperty("i18nSkip", false);
@@ -216,7 +221,7 @@ void DiagnosticCard::present(const QString &title, const QString &body, const QS
 }
 
 void DiagnosticCard::presentObject(const ObjectPreview &preview, const QRect &caret) {
-    applyCardTheme();
+    applyCardTheme(); locateCallback_ = preview.onLocate; if (locateBtn_) locateBtn_->setVisible(bool(locateCallback_));
     const auto &c = activeThemeSpec().colors;
     title_->setProperty("i18nSkip", true);
     title_->setText(preview.title);

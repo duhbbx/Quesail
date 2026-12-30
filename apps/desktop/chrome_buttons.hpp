@@ -56,6 +56,7 @@ public:
         QString body;
         QString footer;
         QString copyText;
+        std::function<void()> onLocate;
     };
 
 private:
@@ -64,6 +65,8 @@ private:
     QGridLayout *tableLayout_ = nullptr;
     QWidget *fixBar_ = nullptr;
     QHBoxLayout *fixLayout_ = nullptr;
+    QToolButton *locateBtn_ = nullptr;
+    std::function<void()> locateCallback_;
     QTimer expiry_;
     QString fullMessage_;
     QString appliedThemeSig_;
@@ -75,7 +78,8 @@ public:
     explicit DiagnosticCard(QWidget *owner);
     void applyCardTheme();
     void present(const QString &title, const QString &body, const QString &footer, bool error, const QRect &caret,
-                 const QVector<QPair<QString, std::function<void()>>> &fixes = {});
+                 const QVector<QPair<QString, std::function<void()>>> &fixes = {},
+                 std::function<void()> onLocate = {});
     void presentObject(const ObjectPreview &preview, const QRect &caret);
     void leaveEditor();
 

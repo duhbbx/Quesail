@@ -2900,6 +2900,7 @@
         "在上方列表中选择一个表空间查看管理操作，或点击右上角新建表空间。": "Select a tablespace above to view management actions, or click Create Tablespace.",
         "在任务列表中启用或停用现有任务。": "Enable or disable existing tasks in the task list.",
         "在副本上停用": "Disable on Replica",
+        "在左侧导航中定位": "Locate in Navigation",
         "在左侧新增或扩展字段属性（Elasticsearch 不允许直接修改已有字段类型），或在 JSON 标签页直接编辑 mappings 变更。": "Add new fields in the table (Elasticsearch disallows changing existing field types), or edit the mappings JSON directly.",
         "在当前数据库中新增用户文件组，创建后可继续添加数据文件。": "Adds a user filegroup to the current database. You can add data files after creation.",
         "在当前查询中插入引用": "Insert Reference in Current Query",

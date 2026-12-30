@@ -30,6 +30,7 @@
 #include "components.hpp"
 #include "object_dialogs.hpp"
 #include "navigation_pane.hpp"
+#include "navigation_locate.hpp"
 #include "workspace_tabs.hpp"
 #include <QElapsedTimer>
 #include <QPointer>
@@ -46,7 +47,6 @@
 #include <QStackedWidget>
 #include <QSignalBlocker>
 #include <QPushButton>
-#include <QTimer>
 #include <QScrollArea>
 #include <algorithm>
 SourcePane *MainWindow::createSourcePane(const quesail::ConnectionProfile &profile,
@@ -57,16 +57,11 @@ SourcePane *MainWindow::createSourcePane(const quesail::ConnectionProfile &profi
     if (!workspaceCoordinator_) workspaceCoordinator_ = new quesail::desktop::SqlWorkspaceCoordinator(this);
     workspaceCoordinator_->registerEditor(pane->editor, QStringLiteral("source://%1").arg(reinterpret_cast<quintptr>(pane->editor), 0, 16), quesail::sql::compiler::WorkspaceDocKind::DatabaseView);
     connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this, [this](const QString &objName, const QString &colName) { openWorkspaceUsagesDialog(objName, colName); });
+    pane->editor->setLocateInNavigationEnabled(!profile.id.isEmpty()); connect(pane->editor, &SqlEditor::locateInNavigationRequested, this, [this, pane](const quesail::CachedObjectName &target) { quesail::ui::openAndLocateObjectInNavigation(this, pane->profileId, target); });
     connect(pane, &SourcePane::formatRequested, this, [this, pane] { formatWorkspaceEditor(pane); });
     connect(pane, &SourcePane::saveRequested, this, [this, pane] { saveSource(pane); });
-    connect(pane, &SourcePane::compileRequested, this, [this, pane] {
-        if (pane->loaded && pane->baseline.exists && !pane->dirty())
-            changeObject(pane->profileId, pane->baseline.node, quesail::CatalogObjectChange::Compile);
-    });
-    connect(pane, &SourcePane::propertiesRequested, this, [this, pane] {
-        if (pane->loaded && pane->baseline.exists)
-            showObjectProperties(pane->profileId, pane->baseline.node);
-    });
+    connect(pane, &SourcePane::compileRequested, this, [this, pane] { if (pane->loaded && pane->baseline.exists && !pane->dirty()) changeObject(pane->profileId, pane->baseline.node, quesail::CatalogObjectChange::Compile); });
+    connect(pane, &SourcePane::propertiesRequested, this, [this, pane] { if (pane->loaded && pane->baseline.exists) showObjectProperties(pane->profileId, pane->baseline.node); });
     connect(pane, &SourcePane::materializedViewRevisionRequested, this, [this, pane] {
         if (service_.busy() || workspaceCloseFlow_ || !pane->loaded || pane->needsReload)
             return;

@@ -984,6 +984,10 @@ quesail_add_desktop_test(quesail-column-hover-view-trace-tests quesail-column-ho
     SOURCES tests/column_hover_view_trace_test.cpp
     PCH)
 
+quesail_add_desktop_test(quesail-hover-locate-and-index-ddl-tests quesail-hover-locate-and-index-ddl
+    SOURCES tests/hover_locate_and_index_ddl_test.cpp
+    PCH)
+
 quesail_add_desktop_test(quesail-app-lock-tests quesail-app-lock
     SOURCES tests/app_lock_test.cpp
     PCH)
