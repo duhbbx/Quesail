@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import importlib.util
 import pathlib
 import re
 import subprocess
@@ -427,6 +428,26 @@ def check_jdbc_bridge_guards(root: pathlib.Path) -> list[str]:
     return issues
 
 
+def check_offline_driver_catalog(root: pathlib.Path) -> list[str]:
+    script = root / "scripts" / "bundle-offline-drivers.py"
+    catalog = root / "src" / "core" / "driver_packages.cpp"
+    if not script.is_file() or not catalog.is_file():
+        return []
+    spec = importlib.util.spec_from_file_location("quesail_bundle_offline_drivers", script)
+    if spec is None or spec.loader is None:
+        return [f"scripts/bundle-offline-drivers.py: failed to load module spec"]
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    try:
+        spec.loader.exec_module(mod)
+        mod.parse_driver_catalog(root)
+    except Exception as exc:
+        return [f"scripts/bundle-offline-drivers.py vs src/core/driver_packages.cpp: {exc}"]
+    finally:
+        sys.modules.pop(spec.name, None)
+    return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
@@ -469,12 +490,14 @@ def main() -> int:
 
     dll_issues = check_windows_dll_allowlists(root)
     jdbc_issues = check_jdbc_bridge_guards(root)
+    driver_catalog_issues = check_offline_driver_catalog(root)
 
-    if header_findings or dll_issues or jdbc_issues:
+    if header_findings or dll_issues or jdbc_issues or driver_catalog_issues:
         print(
             f"Found {len(header_findings)} std-header issue(s), "
             f"{len(dll_issues)} Windows DLL allowlist issue(s), "
-            f"and {len(jdbc_issues)} unguarded jdbc_bridge.hpp issue(s):"
+            f"{len(jdbc_issues)} unguarded jdbc_bridge.hpp issue(s), "
+            f"and {len(driver_catalog_issues)} offline driver catalog issue(s):"
         )
         for rel, lineno, msg in header_findings:
             print(f"  - {rel}:{lineno}: {msg}")
@@ -482,11 +505,13 @@ def main() -> int:
             print(f"  - {msg}")
         for msg in jdbc_issues:
             print(f"  - {msg}")
+        for msg in driver_catalog_issues:
+            print(f"  - {msg}")
         return 1
 
     print(
         f"Cross-platform hygiene check passed ({checked_count} file(s) inspected, "
-        f"Windows DLL allowlists in sync, jdbc_bridge.hpp guarded)."
+        f"Windows DLL allowlists in sync, jdbc_bridge.hpp guarded, offline driver catalog synced)."
     )
     return 0
 
