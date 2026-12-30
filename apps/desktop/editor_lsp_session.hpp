@@ -60,6 +60,27 @@ public:
       const std::string &uri,
       std::optional<sql::compiler::SourceRange> range = std::nullopt) const;
 
+  std::string formatDirtyRanges(
+      const std::string &uri,
+      const std::vector<sql::compiler::SourceRange> &dirtyRanges) const;
+
+  sql::compiler::AiValidationReport validateAiSql(
+      const std::string &uri,
+      std::string_view candidateSql) const;
+
+  sql::optimizer::ExtendedEquivalenceReport checkEquivalenceWithWitness(
+      const std::string &uri,
+      std::string_view lhsSql,
+      std::string_view rhsSql) const;
+
+  sql::compiler::StyleInferenceReport inferFormatStyle(
+      sql::compiler::Dialect dialect,
+      const std::vector<std::string_view> &samples) const;
+
+  std::vector<sql::compiler::Diagnostic> lintWithPatternDsl(
+      const std::string &uri,
+      std::string_view dslText) const;
+
   bool hasDocument(const std::string &uri) const;
 
   bool loadSchemaSql(

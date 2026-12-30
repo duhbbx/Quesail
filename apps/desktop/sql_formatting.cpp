@@ -8,6 +8,7 @@
 #include "application_settings.hpp"
 #include "quesail/sql/cst/editor.hpp"
 #include "quesail/sql/cst/formatter.hpp"
+#include "quesail/sql/compiler/formatter_v16.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "components.hpp"
@@ -120,8 +121,19 @@ public:
       const std::string utf8Source = bytes.toStdString();
       const auto styleToUse = style ? *style : styleFor(global, script, dialect);
       if (selectionByteRange) {
-        result = quesail::sql::cst::formatSqlRangePreferred(
-            dialect, utf8Source, *selectionByteRange, styleToUse, options);
+        if (utf8Source.find(';') != std::string::npos) {
+          const auto dirty = sc::formatDirtyStatementsOnly(
+              dialect, utf8Source, {*selectionByteRange}, styleToUse, options);
+          if (dirty.ok && dirty.formattedStatementCount > 0) {
+            result.sql = dirty.sql;
+          } else {
+            result = quesail::sql::cst::formatSqlRangePreferred(
+                dialect, utf8Source, *selectionByteRange, styleToUse, options);
+          }
+        } else {
+          result = quesail::sql::cst::formatSqlRangePreferred(
+              dialect, utf8Source, *selectionByteRange, styleToUse, options);
+        }
       } else {
         result = quesail::sql::cst::formatSqlPreferred(
             dialect, utf8Source, styleToUse, options);

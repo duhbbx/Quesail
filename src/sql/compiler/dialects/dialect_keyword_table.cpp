@@ -212,13 +212,37 @@ constexpr bool isSortedUnique(const std::array<DialectKeywordEntry, N> &arr) noe
 static_assert(isSortedUnique(kKeywordTable),
               "kKeywordTable must remain strictly sorted and deduplicated");
 
+struct FirstCharBucket {
+  std::uint16_t begin = 0;
+  std::uint16_t end = 0;
+};
+
+template <std::size_t N>
+constexpr std::array<FirstCharBucket, 26> buildFirstCharBuckets(
+    const std::array<DialectKeywordEntry, N> &arr) noexcept {
+  std::array<FirstCharBucket, 26> buckets{};
+  for (std::size_t i = 0; i < N; ++i) {
+    const unsigned char c = static_cast<unsigned char>(arr[i].word[0]);
+    if (c < 'A' || c > 'Z') continue;
+    const std::size_t idx = static_cast<std::size_t>(c - 'A');
+    if (buckets[idx].end == 0) buckets[idx].begin = static_cast<std::uint16_t>(i);
+    buckets[idx].end = static_cast<std::uint16_t>(i + 1);
+  }
+  return buckets;
+}
+
+inline constexpr auto kFirstCharBuckets = buildFirstCharBuckets(kKeywordTable);
+
 const DialectKeywordEntry *findKeyword(std::string_view upper) noexcept {
-  const auto it = std::lower_bound(
-      kKeywordTable.begin(), kKeywordTable.end(), upper,
-      [](const DialectKeywordEntry &entry, std::string_view key) {
-        return entry.word < key;
-      });
-  if (it != kKeywordTable.end() && it->word == upper) return &(*it);
+  if (upper.empty()) return nullptr;
+  const unsigned char c0 = static_cast<unsigned char>(upper[0]);
+  if (c0 < 'A' || c0 > 'Z') return nullptr;
+  const FirstCharBucket b = kFirstCharBuckets[static_cast<std::size_t>(c0 - 'A')];
+  const std::size_t len = upper.size();
+  for (std::uint16_t i = b.begin; i < b.end; ++i) {
+    const auto &entry = kKeywordTable[i];
+    if (entry.word.size() == len && entry.word == upper) return &entry;
+  }
   return nullptr;
 }
 

@@ -100,6 +100,11 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     colored_egraph.cpp
     usemiring_equivalence.cpp
     virtual_index_advisor.cpp
+    semantic_query_opt.cpp
+    counterexample_generator.cpp
+    workload_index_advisor.cpp
+    dialect_cost_extractor.cpp
+    differential_test_synth.cpp
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_ir)
 quesail_configure_sql_lib(quesail_sql_optimizer)
@@ -108,6 +113,7 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     lint.cpp
     lint_query_rules.cpp
     lint_cst_rules.cpp
+    lint_cst_query_rules.cpp
     lint_custom_rules.cpp
     lint_rule_pack_parser.cpp
     lint_optimizer_fixes.cpp
@@ -123,6 +129,8 @@ add_library(quesail_sql_lint ${_quesail_sql_optimizer_type}
     rewrite_rule_dsl.cpp
     rewrite_rule_packs.cpp
     smart_advisor.cpp
+    deep_semantic_lint.cpp
+    sql_pattern_dsl.cpp
 )
 target_link_libraries(quesail_sql_lint PUBLIC quesail_sql_optimizer quesail_sql_ide)
 quesail_configure_sql_lib(quesail_sql_lint)
@@ -132,12 +140,14 @@ add_library(quesail_sql_lsp ${_quesail_sql_optimizer_type}
     ../lsp/server_inprocess.cpp
     ../lsp/server_query_graph.cpp
     ../lsp/server_refactoring.cpp
+    ../lsp/server_v16_bridge.cpp
 )
 target_link_libraries(quesail_sql_lsp PUBLIC quesail_sql_lint)
 quesail_configure_sql_lib(quesail_sql_lsp)
 
 add_library(quesail_sql_c SHARED
     ../capi/c_api.cpp
+    ../capi/c_api_v16.cpp
 )
 target_link_libraries(quesail_sql_c PRIVATE quesail_sql_lsp)
 quesail_configure_sql_lib(quesail_sql_c)
@@ -362,4 +372,34 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-dialect-progressive-ir-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-dialect-progressive-ir COMMAND quesail-sql-dialect-progressive-ir-tests)
  set_tests_properties(quesail-sql-dialect-progressive-ir PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-v16-wave2-opt-counterexample "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_wave2_opt_counterexample_test.cpp")
+ target_link_libraries(quesail-sql-v16-wave2-opt-counterexample PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-v16-wave2-opt-counterexample PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-v16-wave2-opt-counterexample COMMAND quesail-sql-v16-wave2-opt-counterexample)
+ set_tests_properties(quesail-sql-v16-wave2-opt-counterexample PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-v16-wave2-conversion "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_wave2_conversion_test.cpp")
+ target_link_libraries(quesail-sql-v16-wave2-conversion PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-v16-wave2-conversion PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-v16-wave2-conversion COMMAND quesail-sql-v16-wave2-conversion)
+ set_tests_properties(quesail-sql-v16-wave2-conversion PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-v16-wave3-lint-dsl "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_wave3_lint_dsl_test.cpp")
+ target_link_libraries(quesail-sql-v16-wave3-lint-dsl PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-v16-wave3-lint-dsl PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-v16-wave3-lint-dsl COMMAND quesail-sql-v16-wave3-lint-dsl)
+ set_tests_properties(quesail-sql-v16-wave3-lint-dsl PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-v16-lsp-capi-integration "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_lsp_capi_integration_test.cpp")
+ target_link_libraries(quesail-sql-v16-lsp-capi-integration PRIVATE quesail_sql_c quesail_sql_lsp Threads::Threads)
+ set_target_properties(quesail-sql-v16-lsp-capi-integration PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF BUILD_RPATH "${CMAKE_BINARY_DIR}")
+ add_test(NAME quesail-sql-v16-lsp-capi-integration COMMAND quesail-sql-v16-lsp-capi-integration)
+ set_tests_properties(quesail-sql-v16-lsp-capi-integration PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-v16-hotpath-integration "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_hotpath_integration_test.cpp")
+ target_link_libraries(quesail-sql-v16-hotpath-integration PRIVATE quesail_sql_lint Threads::Threads)
+ set_target_properties(quesail-sql-v16-hotpath-integration PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-v16-hotpath-integration COMMAND quesail-sql-v16-hotpath-integration)
+ set_tests_properties(quesail-sql-v16-hotpath-integration PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

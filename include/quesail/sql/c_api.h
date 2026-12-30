@@ -35,7 +35,9 @@ QUESAIL_SQL_C_API void quesail_sql_free(char *ptr);
  * "lint", "validate_rule_pack" (alias: "validate-rule-pack"),
  * "format", "complete", "convert", "optimize",
  * "explain_feedback" (aliases: "explain-feedback", "explain"),
- * "refactor".
+ * "refactor",
+ * "validate_ai_sql", "check_equivalence", "deep_lint",
+ * "infer_format_style", "fk_join_suggestions", "dirty_format".
  */
 QUESAIL_SQL_C_API char *quesail_sql_invoke(const char *op, const char *request_json);
 

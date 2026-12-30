@@ -127,6 +127,111 @@ export interface RedisSlowlogItem {
   clientName?: string;
 }
 
+export interface V16CatalogColumn {
+  name: string;
+  type?: string;
+  nullable?: boolean;
+}
+
+export interface V16CatalogForeignKey {
+  name?: string;
+  columns: string[];
+  refTable: string;
+  refColumns: string[];
+}
+
+export interface V16CatalogTable {
+  database?: string;
+  schema?: string;
+  name: string;
+  columns?: V16CatalogColumn[];
+  primaryKey?: string[];
+  foreignKeys?: V16CatalogForeignKey[];
+}
+
+export interface V16Catalog {
+  tables: V16CatalogTable[];
+}
+
+export interface ValidateAiResponse {
+  ok: boolean;
+  valid: boolean;
+  autoRepaired: boolean;
+  originalSql: string;
+  repairedSql: string;
+  issues: Array<{
+    kind: string;
+    identifier: string;
+    suggestedReplacement: string;
+    message: string;
+    begin: number;
+    end: number;
+  }>;
+  error?: string;
+}
+
+export interface CounterexampleTable {
+  tableName: string;
+  columns: string[];
+  rows: Array<Array<string | null>>;
+}
+
+export interface CheckEquivalenceResponse {
+  ok: boolean;
+  status: string;
+  proofSummary: string;
+  divergenceReason: string;
+  counterexample: {
+    found: boolean;
+    category: string;
+    explanation: string;
+    inputTables: CounterexampleTable[];
+    lhsOutputRows: string[];
+    rhsOutputRows: string[];
+  };
+  error?: string;
+}
+
+export interface DeepLintResponse {
+  ok: boolean;
+  diagnostics: SqlKernelDiagnostic[];
+  error?: string;
+}
+
+export interface InferFormatStyleResponse {
+  ok: boolean;
+  confidence: number;
+  styleJson: string;
+  stats: {
+    samplesAnalyzed: number;
+    upperKeywords: number;
+    lowerKeywords: number;
+    leadingCommas: number;
+    trailingCommas: number;
+  };
+  error?: string;
+}
+
+export interface FkJoinSuggestionsResponse {
+  ok: boolean;
+  suggestions: Array<{
+    targetTable: string;
+    hopCount: number;
+    joinClauseSql: string;
+    score: number;
+  }>;
+  error?: string;
+}
+
+export interface DirtyFormatResponse {
+  ok: boolean;
+  sql: string;
+  formattedStatementCount: number;
+  untouchedStatementCount: number;
+  dirtyStatementIndices: number[];
+  error?: string;
+}
+
 export const sqlKernelApi = {
   status: () => request<SqlKernelStatus>('/sql/kernel/status'),
   lint: (payload: {
@@ -136,6 +241,61 @@ export const sqlKernelApi = {
     lintConfigYaml?: string;
   }) =>
     request<SqlKernelLintResponse>('/sql/lint', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  validateAiSql: (payload: {
+    dialect: string;
+    sql: string;
+    overlayScript?: string;
+    catalog?: V16Catalog;
+  }) =>
+    request<ValidateAiResponse>('/sql/validate-ai', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  checkEquivalence: (payload: {
+    dialect: string;
+    lhsSql: string;
+    rhsSql: string;
+    catalog?: V16Catalog;
+  }) =>
+    request<CheckEquivalenceResponse>('/sql/check-equivalence', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  deepLint: (payload: {
+    dialect: string;
+    sql: string;
+    patternDsl?: string;
+    engineVersion?: { major: number; minor: number; patch: number };
+    catalog?: V16Catalog;
+  }) =>
+    request<DeepLintResponse>('/sql/deep-lint', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  inferFormatStyle: (payload: { dialect: string; samples: string[] }) =>
+    request<InferFormatStyleResponse>('/sql/infer-format-style', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  fkJoinSuggestions: (payload: {
+    dialect: string;
+    sql: string;
+    maxHops?: number;
+    catalog?: V16Catalog;
+  }) =>
+    request<FkJoinSuggestionsResponse>('/sql/fk-joins', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
+  dirtyFormat: (payload: {
+    dialect: string;
+    sql: string;
+    dirtyRanges: Array<{ begin: number; end: number }>;
+  }) =>
+    request<DirtyFormatResponse>('/sql/dirty-format', {
       method: 'POST',
       body: JSON.stringify(payload)
     }),

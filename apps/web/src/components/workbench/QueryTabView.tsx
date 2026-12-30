@@ -119,7 +119,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
   const [compareOpen, setCompareOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [inlineAiOpen, setInlineAiOpen] = useState(false);
-  const [kernelOverlays, setKernelOverlays] = useState({ calibrationOpen: false, fidelityOpen: false, rulePackOpen: false });
+  const [kernelOverlays, setKernelOverlays] = useState({ calibrationOpen: false, fidelityOpen: false, rulePackOpen: false, v16InsightsOpen: false });
   const [continueOnError, setContinueOnError] = useState<boolean>(() => getDefaultContinueOnError());
   const [refactorOpen, setRefactorOpen] = useState(false);
   const [exportModalState, setExportModalState] = useState<{ open: boolean; format: AdvancedExportFormat }>({ open: false, format: 'xlsx' });
@@ -1491,6 +1491,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onOpenExplainCalibrate={() => setKernelOverlays((s) => ({ ...s, calibrationOpen: true }))}
         onOpenConversionFidelity={() => setKernelOverlays((s) => ({ ...s, fidelityOpen: true }))}
         onOpenLintRulePack={() => setKernelOverlays((s) => ({ ...s, rulePackOpen: true }))}
+        onOpenV16Insights={() => setKernelOverlays((s) => ({ ...s, v16InsightsOpen: true }))}
         onOpenRefactor={() => setRefactorOpen(true)}
         continueOnError={continueOnError}
         onToggleContinueOnError={() => setContinueOnError((v) => !v)}
@@ -2462,6 +2463,7 @@ export const QueryTabView: React.FC<QueryTabViewProps> = ({
         onCloseCalibration={() => setKernelOverlays((s) => ({ ...s, calibrationOpen: false }))}
         onCloseFidelity={() => setKernelOverlays((s) => ({ ...s, fidelityOpen: false }))}
         onCloseRulePack={() => setKernelOverlays((s) => ({ ...s, rulePackOpen: false }))}
+        onCloseV16Insights={() => setKernelOverlays((s) => ({ ...s, v16InsightsOpen: false }))}
         asset={asset}
         database={database}
         schema={schema}

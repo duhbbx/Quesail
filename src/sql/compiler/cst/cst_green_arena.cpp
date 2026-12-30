@@ -92,6 +92,11 @@ void GreenArena::clear() noexcept {
   stringBuffer_.clear();
   stringTable_.clear();
   tokenSymbols_.clear();
+  tokenHashCons_.clear();
+  nodeHashCons_.clear();
+  dedupTokenHits_ = 0;
+  dedupNodeHits_ = 0;
+  dedupSavedBytes_ = 0;
 }
 
 void GreenArena::reserve(std::size_t nodes,
@@ -181,9 +186,56 @@ GreenArenaTokenId GreenArena::packToken(const GreenToken &tok) {
 
   flat.widthBytes = checkedU32(width, "token widthBytes");
 
+  const bool hasSyms = (tok.textSymbol != 0U || tok.valueSymbol != 0U);
+  if (hashConsEnabled_ && !hasSyms) {
+    std::uint64_t th = 14695981039346656037ULL;
+    auto mix = [&](std::uint64_t v) { th ^= v; th *= 1099511628211ULL; };
+    mix(flat.stringId); mix(flat.valueStringId); mix(flat.widthBytes);
+    mix(flat.kind); mix(flat.tokenKind); mix(flat.flags);
+    mix(flat.leadingTriviaCount); mix(flat.trailingTriviaCount);
+    for (std::uint32_t i = 0; i < flat.leadingTriviaCount; ++i) {
+      const auto &tr = trivia_[flat.leadingTriviaBegin + i];
+      mix(tr.stringId); mix(tr.byteLen); mix(tr.kind);
+    }
+    for (std::uint32_t i = 0; i < flat.trailingTriviaCount; ++i) {
+      const auto &tr = trivia_[flat.trailingTriviaBegin + i];
+      mix(tr.stringId); mix(tr.byteLen); mix(tr.kind);
+    }
+    auto &bucket = tokenHashCons_[th];
+    for (GreenArenaTokenId candId : bucket) {
+      const FlatGreenToken &c = tokens_[candId];
+      if (c.stringId != flat.stringId || c.valueStringId != flat.valueStringId ||
+          c.widthBytes != flat.widthBytes || c.kind != flat.kind ||
+          c.tokenKind != flat.tokenKind || c.flags != flat.flags ||
+          c.leadingTriviaCount != flat.leadingTriviaCount ||
+          c.trailingTriviaCount != flat.trailingTriviaCount) continue;
+      bool eq = true;
+      for (std::uint32_t i = 0; i < flat.leadingTriviaCount && eq; ++i) {
+        const auto &a = trivia_[c.leadingTriviaBegin + i];
+        const auto &b = trivia_[flat.leadingTriviaBegin + i];
+        if (a.stringId != b.stringId || a.byteLen != b.byteLen || a.kind != b.kind) eq = false;
+      }
+      for (std::uint32_t i = 0; i < flat.trailingTriviaCount && eq; ++i) {
+        const auto &a = trivia_[c.trailingTriviaBegin + i];
+        const auto &b = trivia_[flat.trailingTriviaBegin + i];
+        if (a.stringId != b.stringId || a.byteLen != b.byteLen || a.kind != b.kind) eq = false;
+      }
+      if (eq) {
+        trivia_.resize(flat.leadingTriviaBegin);
+        ++dedupTokenHits_;
+        dedupSavedBytes_ += sizeof(FlatGreenToken) + (static_cast<std::size_t>(flat.leadingTriviaCount) + flat.trailingTriviaCount) * sizeof(FlatTrivia);
+        return candId;
+      }
+    }
+    const GreenArenaTokenId tokId = checkedChildIndex(tokens_.size(), "tokens");
+    tokens_.push_back(flat);
+    bucket.push_back(tokId);
+    return tokId;
+  }
+
   const GreenArenaTokenId tokId = checkedChildIndex(tokens_.size(), "tokens");
   tokens_.push_back(flat);
-  if (tok.textSymbol != 0U || tok.valueSymbol != 0U) {
+  if (hasSyms) {
     tokenSymbols_.emplace(tokId, TokenSymbols{tok.textSymbol, tok.valueSymbol});
   }
   return tokId;
@@ -265,8 +317,40 @@ GreenArenaNodeId GreenArena::packGreenTree(const GreenNode &root) {
       diagnostics_.insert(diagnostics_.end(), cur->diagnostics.begin(), cur->diagnostics.end());
     }
 
-    const GreenArenaNodeId nodeId = checkedChildIndex(nodes_.size(), "nodes");
-    nodes_.push_back(flat);
+    GreenArenaNodeId nodeId = kInvalidArenaId;
+    bool reusedNode = false;
+    if (hashConsEnabled_ && flat.diagCount == 0U) {
+      std::uint64_t nh = 14695981039346656037ULL;
+      auto mix = [&](std::uint64_t v) { nh ^= v; nh *= 1099511628211ULL; };
+      mix(flat.kind); mix(flat.flags); mix(flat.widthBytes); mix(flat.childCount);
+      for (std::uint32_t i = 0; i < flat.childCount; ++i) mix(children_[flat.childBegin + i].raw);
+      auto &bucket = nodeHashCons_[nh];
+      for (GreenArenaNodeId candId : bucket) {
+        const FlatGreenNode &c = nodes_[candId];
+        if (c.kind != flat.kind || c.flags != flat.flags || c.widthBytes != flat.widthBytes ||
+            c.childCount != flat.childCount || c.diagCount != 0U) continue;
+        bool eq = true;
+        for (std::uint32_t i = 0; i < flat.childCount; ++i) {
+          if (children_[c.childBegin + i].raw != children_[flat.childBegin + i].raw) { eq = false; break; }
+        }
+        if (eq) {
+          children_.resize(flat.childBegin);
+          nodeId = candId;
+          reusedNode = true;
+          ++dedupNodeHits_;
+          dedupSavedBytes_ += sizeof(FlatGreenNode) + static_cast<std::size_t>(flat.childCount) * sizeof(FlatChildRef);
+          break;
+        }
+      }
+      if (!reusedNode) {
+        nodeId = checkedChildIndex(nodes_.size(), "nodes");
+        nodes_.push_back(flat);
+        bucket.push_back(nodeId);
+      }
+    } else {
+      nodeId = checkedChildIndex(nodes_.size(), "nodes");
+      nodes_.push_back(flat);
+    }
     nodeMemo.emplace(cur, nodeId);
     lastNodeId = nodeId;
     stack.pop_back();

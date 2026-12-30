@@ -31,8 +31,8 @@ add_library(quesail_sql_syntax ${_quesail_sql_frontend_type}
     dialects/dialect_ext.cpp dialects/dialect_registry.cpp dialects/dialect_keyword_table.cpp dialects/dialect_capability_traits.cpp dialects/dialect_capability_traits_syntax.cpp dialects/dialect_routine_traits.cpp dialects/dialect_printer_traits.cpp dialects/dialect_render_spec.cpp dialects/dialect_semantic_traits.cpp dialects/dialect_script_traits.cpp dialects/dialect_manifest.cpp dialects/dialect_builtin_manifests.cpp dialects/dialect_legacy_bridge.cpp dialects/dialect_spec.cpp dialects/dialect_spec_table.cpp dialects/dialect_completion_packs.cpp dialects/dialect_features.cpp lexer/lexical_rules.cpp lexer/lexer.cpp lexer/lexer_scanners.cpp lexer/lexer_incremental.cpp lexer/lexer_bridge.cpp
     parser/parser.cpp parser/parser_primary.cpp parser/parser_checkpoint.cpp parser/pratt_precedence.cpp parser/recovery_set.cpp parser/parser_clauses.cpp parser/parser_recovery.cpp parser/parser_dialect_bridge.cpp parser/stack_budget.cpp parser/dml.cpp parser/dml_merge.cpp parser/ddl.cpp parser/ddl_actions.cpp parser/ddl_table_options.cpp parser/ddl_alter_index.cpp dialects/ext/mysql_partition.cpp
     parser/index_hints.cpp dialects/ext/postgres_cte.cpp parser/joins.cpp parser/query_extensions.cpp dialects/ext/spark_literals.cpp dialects/ext/postgres_generated.cpp
-    dialects/ext/db2_path.cpp parser/sql_trim.cpp dialects/ext/mariadb_sequences.cpp parser/trivia.cpp parser/simd_scanner.cpp cst/cst_syntax_tree.cpp cst/cst_green_cache.cpp
-    cst/cst_typed_nodes.cpp cst/cst_zero_copy_ast.cpp cst/cst_pure_views.cpp cst/cst_syntax_map.cpp cst/cst_parser_events.cpp cst/cst_event_builder.cpp cst/cst_incremental_block.cpp cst/cst_incremental_clause.cpp cst/cst_incremental_subtree.cpp cst/cst_green_arena.cpp frontends/registry.cpp frontends/mysql.cpp frontends/doris_starrocks_ext.cpp frontends/mysql_corpus_extensions.cpp frontends/clickhouse.cpp frontends/clickhouse_ext.cpp
+    dialects/ext/db2_path.cpp parser/sql_trim.cpp dialects/ext/mariadb_sequences.cpp parser/trivia.cpp parser/simd_scanner.cpp lexer/simd_structural_index.cpp lexer/soa_token_stream.cpp parser/speculative_fork.cpp cst/cst_syntax_tree.cpp cst/cst_green_cache.cpp
+    cst/cst_typed_nodes.cpp cst/cst_zero_copy_ast.cpp cst/cst_pure_views.cpp cst/cst_syntax_map.cpp cst/cst_parser_events.cpp cst/cst_event_builder.cpp cst/cst_query.cpp cst/cst_incremental_block.cpp cst/cst_incremental_clause.cpp cst/cst_incremental_projection.cpp cst/cst_incremental_subtree.cpp cst/cst_green_arena.cpp frontends/registry.cpp frontends/mysql.cpp frontends/doris_starrocks_ext.cpp frontends/mysql_corpus_extensions.cpp frontends/clickhouse.cpp frontends/clickhouse_ext.cpp
     frontends/postgresql.cpp frontends/postgres_extended_ddl.cpp frontends/postgres_corpus_extensions.cpp frontends/postgres_graph_table.cpp frontends/oracle.cpp frontends/oracle_corpus_extensions.cpp frontends/sqlite.cpp frontends/sqlserver.cpp frontends/h2.cpp frontends/db2.cpp
     frontends/db2i.cpp dialects/ext/db2i_semantic.cpp dialects/ext/db2i_label.cpp frontends/db2z.cpp frontends/db2z_tablespace.cpp frontends/db2z_table.cpp
     dialects/ext/db2z_storage.cpp dialects/ext/db2z_tablespace.cpp frontends/firebird.cpp frontends/firebird_ddl.cpp frontends/dameng.cpp frontends/trino.cpp frontends/trino_ddl.cpp
@@ -104,9 +104,9 @@ else()
 endif()
 
 add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
-    sema/type_inference.cpp sema/type_inference_rules.cpp sema/type_inference_calls.cpp sema/type_inference_helpers.cpp sema/flow_type_analysis.cpp sema/refinement_type_analysis.cpp sema/script_context.cpp sema/script_context_cache.cpp sema/script_context_observe.cpp sema/script_context_observe_queries.cpp sema/script_context_observe_sessions.cpp sema/script_context_observe_ddl.cpp sema/script_context_dialects.cpp
+    sema/type_inference.cpp sema/type_inference_rules.cpp sema/type_inference_calls.cpp sema/type_inference_helpers.cpp sema/flow_type_analysis.cpp sema/refinement_type_analysis.cpp sema/overlay_catalog.cpp sema/semistructured_fd_analysis.cpp sema/script_context.cpp sema/script_context_cache.cpp sema/script_context_observe.cpp sema/script_context_observe_queries.cpp sema/script_context_observe_sessions.cpp sema/script_context_observe_ddl.cpp sema/script_context_dialects.cpp
     sema/semantic.cpp sema/semantic_checks.cpp parser/grouping.cpp conversion/conversion.cpp conversion/conversion_expr_rewrite.cpp conversion/conversion_cst_patch.cpp conversion/conversion_doris_map.cpp conversion/conversion_ddl_rewrite.cpp conversion/conversion_dialect_rules.cpp conversion/conversion_script.cpp conversion/conversion_helpers.cpp conversion/conversion_matrix.cpp
-    parser/schema_migration_pipeline.cpp routine/procedural_portable_converter.cpp routine/procedural_portable_transforms.cpp routine/procedural_advanced_transforms.cpp routine/procedural_rvsdg.cpp routine/procedural_rvsdg_emit.cpp routine/routine.cpp routine/routine_blocks.cpp routine/routine_blocks_control.cpp routine/routine_mysql.cpp routine/routine_plpgsql.cpp routine/routine_plsql.cpp routine/routine_tsql.cpp routine/routine_firebird.cpp routine/routine_corpus_extensions.cpp sema/routine_semantic.cpp sema/routine_semantic_checks.cpp routine/routine_emit.cpp routine/routine_printer.cpp
+    parser/schema_migration_pipeline.cpp routine/procedural_portable_converter.cpp routine/procedural_portable_transforms.cpp routine/procedural_advanced_transforms.cpp routine/procedural_rvsdg.cpp routine/procedural_rvsdg_emit.cpp routine/procedural_taint_ai.cpp routine/procedural_deep_lowering.cpp routine/routine.cpp routine/routine_blocks.cpp routine/routine_blocks_control.cpp routine/routine_mysql.cpp routine/routine_plpgsql.cpp routine/routine_plsql.cpp routine/routine_tsql.cpp routine/routine_firebird.cpp routine/routine_corpus_extensions.cpp sema/routine_semantic.cpp sema/routine_semantic_checks.cpp routine/routine_emit.cpp routine/routine_printer.cpp
     model/model.cpp model/model_select.cpp model/model_select_joins.cpp model/model_select_setops.cpp model/model_select_clauses.cpp model/model_select_commands.cpp model/model_dialect_statements.cpp model/model_dml_ddl.cpp model/model_ddl_lowering.cpp model/model_expr.cpp model/model_ddl.cpp
     model/query_inspection.cpp
     formatter/formatter_ast_hints.cpp
@@ -170,8 +170,8 @@ add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
     completion/completion_provider_ddl_table.cpp completion/completion_provider_ddl_admin.cpp
     completion/completion_provider_registry.cpp completion/completion_builtin_providers.cpp completion/completion_provider_expected_type.cpp
     sema/scope_resolver.cpp sema/scope_resolver_cst_recovery.cpp ide/outline.cpp ide/outline_procedural.cpp ide/signature_help.cpp sema/symbol_info.cpp sema/symbol_info_routine.cpp sema/symbol_info_rename.cpp sema/symbol_graph.cpp
-    ide/quick_fix.cpp ide/cpct_repair.cpp ide/workspace_index.cpp ide/workspace_index_parallel.cpp ide/persistent_lineage_index.cpp ide/refactoring_migration.cpp ide/refactoring_engine.cpp ide/refactoring_query_transforms.cpp
-    formatter/format_style.cpp formatter/format_style_config.cpp formatter/doc_printer.cpp formatter/cst_formatter_tokens.cpp formatter/cst_formatter_doc.cpp formatter/cst_formatter_tree.cpp formatter/cst_formatter.cpp formatter/cst_formatter_postprocess.cpp formatter/cst_formatter_recovery.cpp formatter/cst_formatter_layout.cpp formatter/cst_formatter_driver.cpp formatter/cst_formatter_range.cpp cst/cst_editor.cpp
+    ide/quick_fix.cpp ide/cpct_repair.cpp ide/workspace_index.cpp ide/workspace_index_parallel.cpp ide/persistent_lineage_index.cpp ide/refactoring_migration.cpp ide/refactoring_engine.cpp ide/refactoring_query_transforms.cpp ide/ide_v16_intellisense.cpp
+    formatter/format_style.cpp formatter/format_style_config.cpp formatter/doc_printer.cpp formatter/cst_formatter_tokens.cpp formatter/cst_formatter_doc.cpp formatter/cst_formatter_tree.cpp formatter/cst_formatter.cpp formatter/cst_formatter_postprocess.cpp formatter/cst_formatter_recovery.cpp formatter/cst_formatter_layout.cpp formatter/cst_formatter_driver.cpp formatter/cst_formatter_range.cpp formatter/formatter_v16.cpp cst/cst_editor.cpp
 )
 target_include_directories(quesail_sql_ide PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"
@@ -340,6 +340,17 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_tests_properties(quesail-sql-cst PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-cst-fine-grained "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/cst_fine_grained_test.cpp")
     target_link_libraries(quesail-sql-cst-fine-grained PRIVATE quesail_sql_ide Threads::Threads)
+    target_include_directories(quesail-sql-cst-fine-grained PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/parser"
+        "${CMAKE_CURRENT_SOURCE_DIR}/conversion"
+        "${CMAKE_CURRENT_SOURCE_DIR}/dialects"
+        "${CMAKE_CURRENT_SOURCE_DIR}/dialects/ext"
+        "${CMAKE_CURRENT_SOURCE_DIR}/lexer"
+        "${CMAKE_CURRENT_SOURCE_DIR}/sema"
+        "${CMAKE_CURRENT_SOURCE_DIR}/model"
+        "${CMAKE_CURRENT_SOURCE_DIR}/printer"
+        "${CMAKE_CURRENT_SOURCE_DIR}/routine")
     set_target_properties(quesail-sql-cst-fine-grained PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-cst-fine-grained COMMAND quesail-sql-cst-fine-grained)
     set_tests_properties(quesail-sql-cst-fine-grained PROPERTIES TIMEOUT 30 LABELS "sql;unit")
@@ -1034,6 +1045,36 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-procedural-rvsdg-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-procedural-rvsdg COMMAND quesail-sql-procedural-rvsdg-tests)
     set_tests_properties(quesail-sql-procedural-rvsdg PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-v16-lexer-simd-soa "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_lexer_simd_soa_test.cpp")
+    target_link_libraries(quesail-sql-v16-lexer-simd-soa PRIVATE quesail_sql_syntax Threads::Threads)
+    set_target_properties(quesail-sql-v16-lexer-simd-soa PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-v16-lexer-simd-soa COMMAND quesail-sql-v16-lexer-simd-soa)
+    set_tests_properties(quesail-sql-v16-lexer-simd-soa PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-v16-cst-query-hashcons "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_cst_query_hashcons_test.cpp")
+    target_link_libraries(quesail-sql-v16-cst-query-hashcons PRIVATE quesail_sql_syntax quesail_sql_sema Threads::Threads)
+    set_target_properties(quesail-sql-v16-cst-query-hashcons PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-v16-cst-query-hashcons COMMAND quesail-sql-v16-cst-query-hashcons)
+    set_tests_properties(quesail-sql-v16-cst-query-hashcons PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-v16-parser-resilience-fork "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_parser_resilience_fork_test.cpp")
+    target_link_libraries(quesail-sql-v16-parser-resilience-fork PRIVATE quesail_sql_syntax quesail_sql_sema Threads::Threads)
+    set_target_properties(quesail-sql-v16-parser-resilience-fork PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-v16-parser-resilience-fork COMMAND quesail-sql-v16-parser-resilience-fork)
+    set_tests_properties(quesail-sql-v16-parser-resilience-fork PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-v16-wave2-semantics "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_wave2_semantics_test.cpp")
+    target_link_libraries(quesail-sql-v16-wave2-semantics PRIVATE quesail_sql_sema Threads::Threads)
+    set_target_properties(quesail-sql-v16-wave2-semantics PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-v16-wave2-semantics COMMAND quesail-sql-v16-wave2-semantics)
+    set_tests_properties(quesail-sql-v16-wave2-semantics PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-v16-wave3-formatter "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_wave3_formatter_test.cpp")
+    target_link_libraries(quesail-sql-v16-wave3-formatter PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-v16-wave3-formatter PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-v16-wave3-formatter COMMAND quesail-sql-v16-wave3-formatter)
+    set_tests_properties(quesail-sql-v16-wave3-formatter PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-v16-wave3-ide-ai "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_wave3_ide_ai_test.cpp")
+    target_link_libraries(quesail-sql-v16-wave3-ide-ai PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-v16-wave3-ide-ai PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-v16-wave3-ide-ai COMMAND quesail-sql-v16-wave3-ide-ai)
+    set_tests_properties(quesail-sql-v16-wave3-ide-ai PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     if(QUESAIL_ENABLE_FUZZERS AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         add_executable(quesail-sql-fuzzer "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/sql_fuzzer.cpp")
         target_link_libraries(quesail-sql-fuzzer PRIVATE quesail_sql_ide Threads::Threads)

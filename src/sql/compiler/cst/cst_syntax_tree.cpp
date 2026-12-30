@@ -1,4 +1,5 @@
 #include "cst_incremental_clause.hpp"
+#include "quesail/sql/cst/incremental_projection.hpp"
 #include "quesail/sql/cst/syntax_tree.hpp"
 #include "quesail/sql/cst/green_cache.hpp"
 #include "quesail/sql/cst/parser_events.hpp"
@@ -581,6 +582,23 @@ IncrementalCstStats IncrementalCstSession::applyEdit(const TextChange &change) {
         if (cs.matched && cs.newNode) {
           spliced = detail::SubBlockSpliceResult{
               true, std::move(cs.newNode), cs.reusedClauses, cs.reparsedClauses};
+        }
+      }
+      if (!spliced.matched) {
+        const std::size_t newEditEnd = static_cast<std::size_t>(
+            static_cast<std::ptrdiff_t>(clampedEnd) + delta);
+        auto projRes = reparseSelectProjectionIncremental(
+            oldStmts[0], oldText, text_, clampedBegin, clampedEnd, newEditEnd);
+        if (projRes.root && projRes.stats.byteLossless && projRes.stats.reusedItems > 0) {
+          spliced = detail::SubBlockSpliceResult{
+              true, std::move(projRes.root), projRes.stats.reusedItems, projRes.stats.reparsedItems};
+        } else {
+          auto cteRes = reparseWithCteListIncremental(
+              oldStmts[0], oldText, text_, clampedBegin, clampedEnd, newEditEnd);
+          if (cteRes.root && cteRes.stats.byteLossless && cteRes.stats.reusedItems > 0) {
+            spliced = detail::SubBlockSpliceResult{
+                true, std::move(cteRes.root), cteRes.stats.reusedItems, cteRes.stats.reparsedItems};
+          }
         }
       }
       const std::size_t oldEofWidth = oldEof ? oldEof->widthBytes() : 0;
