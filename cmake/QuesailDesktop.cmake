@@ -49,13 +49,35 @@ set(quesail_desktop_ui_sources
     apps/desktop/main_window_updates.cpp
     apps/desktop/window_appearance.cpp
     apps/desktop/font_picker_helpers.cpp
-    resources/fonts/fonts.qrc
 )
 add_library(quesail_desktop_ui STATIC ${quesail_desktop_ui_sources})
 set_property(TARGET quesail_desktop_ui PROPERTY AUTORCC ON)
 quesail_apply_host_qt_tools(quesail_desktop_ui)
 target_include_directories(quesail_desktop_ui PUBLIC apps/desktop)
 target_link_libraries(quesail_desktop_ui PUBLIC quesail_core ${QUESAIL_QT}::Widgets)
+set(quesail_fonts_src_dir "${CMAKE_SOURCE_DIR}/resources/fonts")
+set(quesail_fonts_out_dir "${CMAKE_BINARY_DIR}/fonts")
+set(quesail_font_files
+    Inter-Regular.ttf
+    Inter-SemiBold.ttf
+    LXGWNeoXiHei.ttf
+    OFL-NOTICES.txt)
+set(quesail_font_outputs)
+foreach(quesail_font_file IN LISTS quesail_font_files)
+    add_custom_command(
+        OUTPUT "${quesail_fonts_out_dir}/${quesail_font_file}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${quesail_fonts_out_dir}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${quesail_fonts_src_dir}/${quesail_font_file}"
+                "${quesail_fonts_out_dir}/${quesail_font_file}"
+        DEPENDS "${quesail_fonts_src_dir}/${quesail_font_file}"
+        COMMENT "Staging bundled font ${quesail_font_file}")
+    list(APPEND quesail_font_outputs "${quesail_fonts_out_dir}/${quesail_font_file}")
+endforeach()
+add_custom_target(quesail_fonts_assets DEPENDS ${quesail_font_outputs})
+add_dependencies(quesail_desktop_ui quesail_fonts_assets)
+set_source_files_properties(apps/desktop/window_appearance.cpp PROPERTIES
+    COMPILE_DEFINITIONS "QUESAIL_BUILD_FONTS_DIR=\"${quesail_fonts_out_dir}\";QUESAIL_SOURCE_FONTS_DIR=\"${quesail_fonts_src_dir}\"")
 if(APPLE)
     target_sources(quesail_desktop_ui PRIVATE
         apps/desktop/app_lock_monitor.hpp

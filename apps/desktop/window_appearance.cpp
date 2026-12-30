@@ -11,6 +11,7 @@
 #include <QMutexLocker>
 #include <QSet>
 #include <QWidget>
+#include <QCoreApplication>
 
 #ifdef Q_OS_WIN
 #ifndef WIN32_LEAN_AND_MEAN
@@ -21,10 +22,6 @@
 #endif
 #include <windows.h>
 #endif
-
-static void initQuesailFontsResource() {
-    Q_INIT_RESOURCE(fonts);
-}
 
 namespace quesail::ui {
 namespace {
@@ -83,20 +80,67 @@ void registerFontPathLocked(const QString &path, bool trackAsBundled) {
     }
 }
 
+bool isValidFontsDir(const QDir &dir) {
+    return dir.exists() &&
+           (QFileInfo::exists(dir.filePath(QStringLiteral("Inter-Regular.ttf"))) ||
+            QFileInfo::exists(dir.filePath(QStringLiteral("LXGWNeoXiHei.ttf"))));
+}
+
+QString resolveBuiltinFontsDirectory() {
+    const QString envDir = qEnvironmentVariable("QUESAIL_FONTS_DIR").trimmed();
+    if (!envDir.isEmpty()) {
+        const QDir candidate(envDir);
+        if (isValidFontsDir(candidate))
+            return candidate.absolutePath();
+    }
+
+    if (QCoreApplication::instance() != nullptr) {
+        const QDir appDir(QCoreApplication::applicationDirPath());
+        const QStringList relCandidates{
+            QStringLiteral("../Resources/fonts"),
+            QStringLiteral("fonts"),
+            QStringLiteral("../fonts"),
+            QStringLiteral("../share/quesail/fonts"),
+        };
+        for (const QString &rel : relCandidates) {
+            const QDir candidate(QDir::cleanPath(appDir.filePath(rel)));
+            if (isValidFontsDir(candidate))
+                return candidate.absolutePath();
+        }
+    }
+
+#ifdef QUESAIL_BUILD_FONTS_DIR
+    {
+        const QDir buildDir(QString::fromUtf8(QUESAIL_BUILD_FONTS_DIR));
+        if (isValidFontsDir(buildDir))
+            return buildDir.absolutePath();
+    }
+#endif
+
+#ifdef QUESAIL_SOURCE_FONTS_DIR
+    {
+        const QDir srcDir(QString::fromUtf8(QUESAIL_SOURCE_FONTS_DIR));
+        if (isValidFontsDir(srcDir))
+            return srcDir.absolutePath();
+    }
+#endif
+
+    return {};
+}
+
 } // namespace
 
 QStringList registerBundledAndCustomUiFonts(const QString &dataDirectory) {
     QMutexLocker locker(&uiFontMutex());
-    static const bool resourceInitialized = [] {
-        initQuesailFontsResource();
-        return true;
-    }();
-    Q_UNUSED(resourceInitialized);
 
-    for (const QString &resPath : {QStringLiteral(":/fonts/Inter-Regular.ttf"),
-                                   QStringLiteral(":/fonts/Inter-SemiBold.ttf"),
-                                   QStringLiteral(":/fonts/LXGWNeoXiHei.ttf")}) {
-        registerFontPathLocked(resPath, true);
+    const QString builtinDir = resolveBuiltinFontsDirectory();
+    if (!builtinDir.isEmpty()) {
+        const QDir dir(builtinDir);
+        for (const QString &fileName : QStringList{QStringLiteral("Inter-Regular.ttf"),
+                                                   QStringLiteral("Inter-SemiBold.ttf"),
+                                                   QStringLiteral("LXGWNeoXiHei.ttf")}) {
+            registerFontPathLocked(dir.filePath(fileName), true);
+        }
     }
 
     const QString trimmedDir = dataDirectory.trimmed();
@@ -192,20 +236,32 @@ void setActiveUiFont(const QString &family, int sizePx) {
 }
 
 QString resolvedUiFontFamilyCss(const QString &preferredFamily) {
+    bool hasBundled = false;
+    {
+        QMutexLocker locker(&uiFontMutex());
+        hasBundled = !bundledFamiliesStorage().isEmpty();
+    }
 #ifdef Q_OS_WIN
-    static const QString kPlatformFallback =
+    static const QString kPlatformNativeFallback =
+        QStringLiteral("\"Microsoft YaHei UI\",\"Microsoft YaHei\",\"Segoe UI\",sans-serif");
+    static const QString kPlatformBundledFallback =
         QStringLiteral("\"Inter\",\"Microsoft YaHei UI\",\"Microsoft YaHei\",\"LXGW Neo XiHei\",\"Segoe UI\",\"Noto Sans CJK SC\",sans-serif");
 #elif defined(Q_OS_MACOS)
-    static const QString kPlatformFallback =
+    static const QString kPlatformNativeFallback =
+        QStringLiteral("\"PingFang SC\",\"Hiragino Sans GB\",\"Helvetica Neue\",sans-serif");
+    static const QString kPlatformBundledFallback =
         QStringLiteral("\"PingFang SC\",\"Inter\",\"LXGW Neo XiHei\",\"Hiragino Sans GB\",\"Helvetica Neue\",sans-serif");
 #else
-    static const QString kPlatformFallback =
+    static const QString kPlatformNativeFallback =
+        QStringLiteral("\"Noto Sans CJK SC\",\"Source Han Sans SC\",\"WenQuanYi Micro Hei\",sans-serif");
+    static const QString kPlatformBundledFallback =
         QStringLiteral("\"Inter\",\"Noto Sans CJK SC\",\"Source Han Sans SC\",\"LXGW Neo XiHei\",\"WenQuanYi Micro Hei\",\"Microsoft YaHei\",sans-serif");
 #endif
+    const QString &fallback = hasBundled ? kPlatformBundledFallback : kPlatformNativeFallback;
     const QString cleaned = sanitizeFontToken(preferredFamily);
     if (cleaned.isEmpty())
-        return kPlatformFallback;
-    return QStringLiteral("\"%1\",").arg(cleaned) + kPlatformFallback;
+        return fallback;
+    return QStringLiteral("\"%1\",").arg(cleaned) + fallback;
 }
 
 void syncNativeWindowTitleBar(QWidget *window, const quesail::ThemeSpec &spec) {
