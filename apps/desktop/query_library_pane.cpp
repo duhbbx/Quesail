@@ -11,6 +11,7 @@
 #include "query_library_view.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/query_library_index.hpp"
 #include "quesail/query_snippets.hpp"
 #include "query_pane.hpp"
 #include "query_snippet_controller.hpp"
@@ -20,9 +21,11 @@
 #include "search_highlights.hpp"
 
 #include <QButtonGroup>
+#include <QDialogButtonBox>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QSet>
@@ -112,9 +115,10 @@ QVector<QueryScopeKey> collectLibraryScopes(const QString &storePath,
 
 void MainWindow::openQueryLibraryFile(const QString &id, const QString &database, const QString &schema,
                                       const QString &file) {
-    const QDir directory(quesail::queryLibraryDirectory(dataDirectory_, id, database, schema));
-    const QFileInfo info(directory.filePath(file));
-    if (file != info.fileName() || !info.isFile() || info.isSymLink()) {
+    const QString storePath = quesail::localStorePath(dataDirectory_);
+    const QString resolved = quesail::findSavedQueryFilePath(dataDirectory_, storePath, id, database, schema, file);
+    const QFileInfo info(resolved);
+    if (resolved.isEmpty() || !info.isFile() || info.isSymLink()) {
         status_->setText(quesail::trText(QStringLiteral("查询文件已不可用，请刷新查询库。")));
         return;
     }
@@ -126,7 +130,7 @@ void MainWindow::openQueryLibraryFile(const QString &id, const QString &database
         }
     }
     QString targetId = id, targetDb = database, targetSchema = schema;
-    if (normalizeSavedSqlOpenTarget(preferences_.savedSqlOpenTarget) == QLatin1String("current")) {
+    if (targetId.isEmpty() || normalizeSavedSqlOpenTarget(preferences_.savedSqlOpenTarget) == QLatin1String("current")) {
         if (auto *cur = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()); cur && !cur->profileId.isEmpty()) {
             targetId = cur->profileId;
             targetDb = cur->database;
@@ -204,7 +208,7 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
     auto profileNameResolver = [this](const QString &pid) -> QString {
         const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
                                      [&](const auto &p) { return p.id == pid; });
-        return it != profiles_.cend() ? it->name : pid;
+        return it != profiles_.cend() ? it->name : QString();
     };
     auto profileDriverResolver = [this](const QString &pid) -> DatabaseKind {
         const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
@@ -219,6 +223,7 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
         *snippets_, supportsSnippets, allMode,
         scopeCollector, profileNameResolver, profileDriverResolver);
     pane->workspaceDir = dataDirectory_;
+    pane->storePath = storePath;
 
     auto *layout = new QVBoxLayout(pane);
     layout->setContentsMargins(0, 0, 0, 0);
@@ -239,6 +244,7 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
     auto *import = new quesail::ui::Button(quesail::trText(QStringLiteral("导入 SQL")), QStringLiteral("importSavedQuery"), Icon::Import);
     auto *rename = new quesail::ui::Button(quesail::trText(QStringLiteral("重命名")), QStringLiteral("renameSavedQuery"), Icon::Edit);
     auto *move = new quesail::ui::Button(quesail::trText(QStringLiteral("移动到分组")), QStringLiteral("moveSavedQuery"), Icon::Folder);
+    auto *rebind = new quesail::ui::Button(quesail::trText(QStringLiteral("修改绑定")), QStringLiteral("rebindSavedQuery"), Icon::ConnectionLink);
     auto *remove = new quesail::ui::Button(quesail::trText(QStringLiteral("移到废纸篓")), QStringLiteral("removeSavedQuery"), Icon::Remove);
     auto *createGroup = new quesail::ui::Button(quesail::trText(QStringLiteral("新建分组")), QStringLiteral("newLibraryGroup"), Icon::NewFolder);
     auto *renameGroup = new quesail::ui::Button(quesail::trText(QStringLiteral("重命名分组")), QStringLiteral("renameLibraryGroup"), Icon::Edit);
@@ -254,7 +260,7 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
     });
     for (auto *snippetAction : {createSnippet, archived})
         snippetAction->setProperty("overflowExcluded", !supportsSnippets || allMode);
-    const QList<QToolButton *> actions{open, create, createSnippet, import, rename, move, remove, createGroup, renameGroup, removeGroup, archived, gitManage};
+    const QList<QToolButton *> actions{open, create, createSnippet, import, rename, move, rebind, remove, createGroup, renameGroup, removeGroup, archived, gitManage};
     for (auto *button : actions)
         row->addWidget(button);
     row->addStretch();
@@ -405,6 +411,36 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
             snippets_->edit(selected.profileId, selected.database, {}, {}, selected.key);
             return;
         }
+        if (!selected.absPath.isEmpty()) {
+            const QFileInfo info(selected.absPath);
+            if (!info.isFile() || info.isSymLink()) {
+                status_->setText(quesail::trText(QStringLiteral("查询文件已不可用，请刷新查询库。")));
+                return;
+            }
+            const auto canonical = info.canonicalFilePath();
+            for (int i = 0; i < tabs_->count(); ++i) {
+                if (auto *qp = dynamic_cast<QueryPane *>(tabs_->widget(i)); qp && qp->script.path == canonical) {
+                    tabs_->setCurrentIndex(i);
+                    return;
+                }
+            }
+            QString targetId = selected.profileId, targetDb = selected.database, targetSchema = selected.schema;
+            if (targetId.isEmpty() || normalizeSavedSqlOpenTarget(preferences_.savedSqlOpenTarget) == QLatin1String("current")) {
+                if (auto *cur = dynamic_cast<WorkspacePane *>(tabs_->currentWidget()); cur && !cur->profileId.isEmpty()) {
+                    targetId = cur->profileId;
+                    targetDb = cur->database;
+                    if (auto *q = dynamic_cast<QueryPane *>(cur))
+                        targetSchema = q->schema;
+                } else if (connection_->currentIndex() >= 0) {
+                    targetId = connection_->currentData().toString();
+                    targetDb.clear();
+                    targetSchema.clear();
+                }
+            }
+            newQuery({}, targetId, targetDb, quesail::WorkspaceTabKind::Query, targetSchema, true);
+            currentPane()->openScriptFile(canonical);
+            return;
+        }
         openQueryLibraryFile(selected.profileId, selected.database, selected.schema, selected.key);
     };
     const auto editableSelection = [this, pane] {
@@ -475,12 +511,15 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
         const bool hasDbProfile = std::any_of(profiles_.cbegin(), profiles_.cend(), [](const auto &p) {
             return !quesail::isNonDatabaseConnection(p.driver);
         });
+        const bool treeContainerSelected =
+            pane->viewMode == QueryLibrary::ViewMode::Tree && !hasEntry && pane->selectedIndex().isValid();
         open->setEnabled(hasEntry);
         create->setEnabled(singleConn || hasDbProfile);
         import->setEnabled(singleConn || hasDbProfile);
         createGroup->setEnabled(singleConn);
         rename->setEnabled(hasEntry && !snippet);
         move->setEnabled(hasEntry && pane->groups->count() > 2);
+        rebind->setEnabled(hasDbProfile && ((hasEntry && !snippet) || treeContainerSelected));
         remove->setEnabled(hasEntry);
         remove->setText(quesail::trText(snippet ? QStringLiteral("归档片段") : QStringLiteral("移到废纸篓")));
         remove->setIcon(quesail::ui::quickActionIcon(snippet ? Icon::Backup : Icon::Remove, false));
@@ -611,6 +650,14 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
         if (target.isNull())
             return;
         try {
+            if (selected.kind == QueryLibrary::EntryKind::File && !selected.entryId.isEmpty()) {
+                quesail::updateQueryLibraryIndex(storePath, [&](auto &index) {
+                    for (auto &entry : index.entries) {
+                        if (entry.id == selected.entryId)
+                            entry.groupId = target;
+                    }
+                });
+            }
             quesail::updateQuerySnippets(storePath, [&](auto &library) {
                 if (selected.kind == QueryLibrary::EntryKind::Snippet) {
                     const auto item = std::find_if(library.snippets.begin(), library.snippets.end(),
@@ -625,7 +672,8 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
                     const QFileInfo file(path);
                     if (!file.isFile() || file.isSymLink())
                         throw std::runtime_error("查询文件已不可用");
-                    pane->assignFileGroup(selected.key, target, library, rowScope);
+                    if (!rowScope.profileId.isEmpty())
+                        pane->assignFileGroup(selected.key, target, library, rowScope);
                 }
             });
             snippets_->reload();
@@ -633,7 +681,194 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
             showError(quesail::trText(QStringLiteral("移动查询失败")), QString::fromUtf8(e.what()));
         }
     });
-    connect(import, &QToolButton::clicked, pane, [this, pane, resolveWriteTarget] {
+    connect(rebind, &QToolButton::clicked, pane, [this, pane, storePath] {
+        const auto sel = pane->selection();
+        QStringList targetIds;
+        QString initialPid = sel.profileId;
+        QString initialDb = sel.database;
+        QString initialSchema = sel.schema;
+
+        if (!sel.key.isEmpty()) {
+            if (sel.kind != QueryLibrary::EntryKind::File || sel.entryId.isEmpty())
+                return;
+            targetIds.append(sel.entryId);
+        } else if (pane->viewMode == QueryLibrary::ViewMode::Tree && pane->selectedIndex().isValid()) {
+            const auto idx = quesail::loadQueryLibraryIndex(storePath);
+            for (const auto &entry : idx.entries) {
+                const bool matchPid = (entry.profileId == initialPid);
+                const bool matchDb = initialDb.isEmpty() || entry.database == initialDb;
+                const bool matchSc = initialSchema.isEmpty() || entry.schema == initialSchema;
+                if (matchPid && matchDb && matchSc)
+                    targetIds.append(entry.id);
+            }
+        }
+        if (targetIds.isEmpty())
+            return;
+
+        quesail::ui::Dialog dialog(pane);
+        dialog.setObjectName(QStringLiteral("rebindQueryDialog"));
+        dialog.setWindowTitle(quesail::trText(QStringLiteral("修改查询绑定")));
+        auto *dlgLayout = new QVBoxLayout(&dialog);
+        if (int(targetIds.size()) > 1) {
+            auto *summary = new QLabel(
+                quesail::trText(QStringLiteral("批量修改 %1 条查询的连接绑定")).arg(int(targetIds.size())),
+                &dialog);
+            summary->setObjectName(QStringLiteral("muted"));
+            dlgLayout->addWidget(summary);
+        }
+        auto *form = new QFormLayout;
+        auto *connBox = new quesail::ui::Select(&dialog);
+        connBox->setObjectName(QStringLiteral("rebindQueryConnection"));
+        for (const auto &p : std::as_const(profiles_)) {
+            if (!quesail::isNonDatabaseConnection(p.driver))
+                connBox->addItem(quesail::ui::databaseIcon(p.driver), p.name, p.id);
+        }
+        if (connBox->count() == 0)
+            return;
+        const int initIdx = connBox->findData(initialPid);
+        connBox->setCurrentIndex(initIdx >= 0 ? initIdx : 0);
+
+        auto *dbBox = new quesail::ui::Select(&dialog);
+        dbBox->setObjectName(QStringLiteral("rebindQueryDatabase"));
+        dbBox->setEditable(true);
+        if (dbBox->lineEdit())
+            dbBox->lineEdit()->setPlaceholderText(quesail::trText(QStringLiteral("数据库名（可选）")));
+
+        auto *schemaBox = new quesail::ui::Select(&dialog);
+        schemaBox->setObjectName(QStringLiteral("rebindQuerySchema"));
+        schemaBox->setEditable(true);
+        if (schemaBox->lineEdit())
+            schemaBox->lineEdit()->setPlaceholderText(quesail::trText(QStringLiteral("Schema（可选）")));
+
+        auto findProfile = [this](const QString &pid) -> const quesail::ConnectionProfile * {
+            const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                         [&](const auto &p) { return p.id == pid; });
+            return it == profiles_.cend() ? nullptr : &*it;
+        };
+        auto populateSchemas = [this, connBox, dbBox, schemaBox, findProfile](const QString &preferred) {
+            const QString pid = connBox->currentData().toString();
+            const QString db = dbBox->currentText().trimmed();
+            const auto *p = findProfile(pid);
+            const bool allowSchema = p && p->driver != DatabaseKind::SQLite && !quesail::isMySqlFamily(p->driver);
+            schemaBox->setEnabled(allowSchema);
+            const QSignalBlocker b(schemaBox);
+            schemaBox->clear();
+            if (!allowSchema)
+                return;
+            QSet<QString> seen;
+            if (metadata_) {
+                for (const auto &snap : metadata_->cachedSnapshots()) {
+                    if (snap && snap->profileId == pid && (db.isEmpty() || snap->database == db) &&
+                        !snap->schema.isEmpty() && !seen.contains(snap->schema)) {
+                        seen.insert(snap->schema);
+                        schemaBox->addItem(snap->schema);
+                    }
+                }
+            }
+            schemaBox->setEditText(preferred);
+        };
+        auto populateDbs = [this, connBox, dbBox, populateSchemas, findProfile](const QString &preferredDb,
+                                                                                 const QString &preferredSc) {
+            const QString pid = connBox->currentData().toString();
+            const auto *p = findProfile(pid);
+            const bool allowDb = p && p->driver != DatabaseKind::SQLite;
+            dbBox->setEnabled(allowDb);
+            const QSignalBlocker b(dbBox);
+            dbBox->clear();
+            if (allowDb) {
+                QSet<QString> seen;
+                if (!p->database.isEmpty()) {
+                    seen.insert(p->database);
+                    dbBox->addItem(p->database);
+                }
+                if (metadata_) {
+                    for (const auto &snap : metadata_->cachedSnapshots()) {
+                        if (snap && snap->profileId == pid && !snap->database.isEmpty() &&
+                            !seen.contains(snap->database)) {
+                            seen.insert(snap->database);
+                            dbBox->addItem(snap->database);
+                        }
+                    }
+                }
+                dbBox->setEditText(preferredDb.isEmpty() ? p->database : preferredDb);
+            }
+            populateSchemas(preferredSc);
+        };
+        populateDbs(initialDb, initialSchema);
+        QObject::connect(connBox, QOverload<int>::of(&QComboBox::currentIndexChanged), &dialog,
+                         [populateDbs](int) { populateDbs(QString(), QString()); });
+        QObject::connect(dbBox, &QComboBox::currentTextChanged, &dialog,
+                         [populateSchemas](const QString &) { populateSchemas(QString()); });
+
+        form->addRow(quesail::trText(QStringLiteral("连接")), connBox);
+        form->addRow(quesail::trText(QStringLiteral("数据库")), dbBox);
+        form->addRow(QStringLiteral("Schema"), schemaBox);
+        dlgLayout->addLayout(form);
+
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dialog);
+        buttons->button(QDialogButtonBox::Ok)->setText(quesail::trText(QStringLiteral("确定")));
+        buttons->button(QDialogButtonBox::Cancel)->setText(quesail::trText(QStringLiteral("取消")));
+        dlgLayout->addWidget(buttons);
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        if (dialog.exec() != QDialog::Accepted)
+            return;
+
+        const QString nextPid = connBox->currentData().toString();
+        const auto *nextProfile = findProfile(nextPid);
+        const bool isSqlite = nextProfile && nextProfile->driver == DatabaseKind::SQLite;
+        const bool isMysql = nextProfile && quesail::isMySqlFamily(nextProfile->driver);
+        const QString nextDb = isSqlite ? QString() : dbBox->currentText().trimmed();
+        const QString nextSc = (isSqlite || isMysql) ? QString() : schemaBox->currentText().trimmed();
+        const QSet<QString> idSet(targetIds.cbegin(), targetIds.cend());
+        const auto snippetGroups = snippets_->library().groups;
+
+        struct RebindFileMove {
+            QueryScopeKey oldScope;
+            QString fileName;
+            QString groupId;
+        };
+        QVector<RebindFileMove> fileMoves;
+        try {
+            quesail::updateQueryLibraryIndex(storePath, [&](auto &index) {
+                for (auto &entry : index.entries) {
+                    if (!idSet.contains(entry.id))
+                        continue;
+                    const QueryScopeKey oldScope{entry.profileId, entry.database, entry.schema};
+                    const QString fileName = QFileInfo(entry.relativePath).fileName();
+                    bool keepGroup = false;
+                    if (!entry.groupId.isEmpty()) {
+                        for (const auto &g : snippetGroups) {
+                            if (g.id == entry.groupId && g.profileId == nextPid && g.database == nextDb) {
+                                keepGroup = true;
+                                break;
+                            }
+                        }
+                    }
+                    entry.profileId = nextPid;
+                    entry.database = nextDb;
+                    entry.schema = nextSc;
+                    if (!keepGroup)
+                        entry.groupId.clear();
+                    fileMoves.append({oldScope, fileName, keepGroup ? entry.groupId : QString()});
+                }
+            });
+            quesail::updateQuerySnippets(storePath, [&](auto &library) {
+                for (const auto &mv : fileMoves) {
+                    pane->assignFileGroup(mv.fileName, {}, library, mv.oldScope);
+                    if (!mv.groupId.isEmpty())
+                        pane->assignFileGroup(mv.fileName, mv.groupId, library, {nextPid, nextDb, nextSc});
+                }
+            });
+            snippets_->reload();
+            navigation_->refreshQueryLibraryTree();
+            pane->refresh();
+            status_->setText(quesail::trText(QStringLiteral("绑定已更新")));
+        } catch (const std::exception &e) {
+            showError(quesail::trText(QStringLiteral("修改绑定失败")), QString::fromUtf8(e.what()));
+        }
+    });
+    connect(import, &QToolButton::clicked, pane, [this, pane, storePath, resolveWriteTarget] {
         const auto target = resolveWriteTarget();
         if (target.scope.profileId.isEmpty())
             return;
@@ -647,16 +882,20 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
         if (name.isEmpty())
             return;
         try {
-            const auto document = quesail::readScriptDocument(path);
-            QDir dir = target.folder;
-            if (!dir.mkpath(QStringLiteral(".")))
-                throw std::runtime_error("无法创建查询库目录");
-            const auto targetPath = dir.filePath(name);
-            if (QFileInfo::exists(targetPath))
+            const auto existingIdx = quesail::loadQueryLibraryIndex(storePath);
+            if (existingIdx.findByScopeAndName(target.scope.profileId, target.scope.database,
+                                               target.scope.schema, name)) {
                 throw std::runtime_error("查询库中已有同名文件");
+            }
+            const auto document = quesail::readScriptDocument(path);
+            const QString relPath = quesail::allocateQueryLibraryFilePath(dataDirectory_, name);
+            const QString targetPath = quesail::resolveQueryLibraryFilePath(dataDirectory_, relPath);
             quesail::writeScriptDocument(document, targetPath, document.text, false);
+            const auto entry = quesail::registerQueryLibraryFile(
+                dataDirectory_, storePath, QFileInfo(name).completeBaseName(), relPath,
+                {target.scope.profileId, target.scope.database, target.scope.schema}, {});
             navigation_->refreshQueryLibraryTree();
-            pane->showFile(name, target.scope, dir);
+            pane->showFilePath(QFileInfo(targetPath).fileName(), target.scope, targetPath, entry.id);
         } catch (const std::exception &e) {
             showError(quesail::trText(QStringLiteral("导入查询失败")), QString::fromUtf8(e.what()));
         }
@@ -670,13 +909,36 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
         if (name.isEmpty() || name == old)
             return;
         const QueryScopeKey rowScope{sel.profileId, sel.database, sel.schema};
-        QDir rowDir(quesail::queryLibraryDirectory(dataDirectory_, rowScope.profileId, rowScope.database, rowScope.schema));
-        if (!rowDir.rename(old, name)) {
+        const QString oldAbs = !sel.absPath.isEmpty()
+                                   ? sel.absPath
+                                   : quesail::findSavedQueryFilePath(dataDirectory_, storePath,
+                                                                     rowScope.profileId, rowScope.database,
+                                                                     rowScope.schema, old);
+        if (oldAbs.isEmpty()) {
+            showError(quesail::trText(QStringLiteral("重命名失败")),
+                      quesail::trText(QStringLiteral("查询文件已不可用，请刷新查询库。")));
+            return;
+        }
+        QDir rowDir = QFileInfo(oldAbs).dir();
+        if (!rowDir.rename(QFileInfo(oldAbs).fileName(), name)) {
             showError(quesail::trText(QStringLiteral("重命名失败")),
                       quesail::trText(QStringLiteral("同名查询已存在或查询库不可写。")));
             return;
         }
+        const QString newAbs = rowDir.filePath(name);
+        const QString queriesRoot = QDir(dataDirectory_).filePath(QStringLiteral("queries"));
+        const QString newRel = QDir::fromNativeSeparators(QDir(queriesRoot).relativeFilePath(newAbs));
         try {
+            if (!sel.entryId.isEmpty()) {
+                quesail::updateQueryLibraryIndex(storePath, [&](auto &index) {
+                    for (auto &entry : index.entries) {
+                        if (entry.id == sel.entryId) {
+                            entry.name = QFileInfo(name).completeBaseName();
+                            entry.relativePath = newRel;
+                        }
+                    }
+                });
+            }
             if (std::any_of(snippets_->library().files.cbegin(), snippets_->library().files.cend(),
                             [&](const auto &file) {
                                 return QueryLibrary::scopedTo(file, rowScope) &&
@@ -696,7 +958,7 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
                 });
             }
         } catch (const std::exception &e) {
-            const bool restored = rowDir.rename(name, old);
+            const bool restored = rowDir.rename(name, QFileInfo(oldAbs).fileName());
             showError(quesail::trText(QStringLiteral("重命名失败")),
                       QString::fromUtf8(e.what()) +
                           (restored ? QString{} : quesail::trText(QStringLiteral("\n文件现名为 %1，请在查询库中重新设置分组。")).arg(name)));
@@ -729,15 +991,25 @@ void MainWindow::openQueryLibrary(const QString &requestedId, const QString &req
                 QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes)
             return;
         const QueryScopeKey rowScope{sel.profileId, sel.database, sel.schema};
-        QDir rowDir(quesail::queryLibraryDirectory(dataDirectory_, rowScope.profileId, rowScope.database, rowScope.schema));
-        const auto original = rowDir.filePath(name);
+        const QString original = !sel.absPath.isEmpty()
+                                     ? sel.absPath
+                                     : quesail::findSavedQueryFilePath(dataDirectory_, storePath,
+                                                                       rowScope.profileId, rowScope.database,
+                                                                       rowScope.schema, name);
         QString trashedPath;
-        if (!QFile::moveToTrash(original, &trashedPath)) {
+        if (original.isEmpty() || !QFile::moveToTrash(original, &trashedPath)) {
             showError(quesail::trText(QStringLiteral("移除失败")),
                       quesail::trText(QStringLiteral("无法把查询文件移到废纸篓。")));
             return;
         }
         try {
+            if (!sel.entryId.isEmpty()) {
+                quesail::updateQueryLibraryIndex(storePath, [&](auto &index) {
+                    index.entries.erase(std::remove_if(index.entries.begin(), index.entries.end(),
+                                                       [&](const auto &e) { return e.id == sel.entryId; }),
+                                        index.entries.end());
+                });
+            }
             if (std::any_of(snippets_->library().files.cbegin(), snippets_->library().files.cend(),
                             [&](const auto &entry) {
                                 return QueryLibrary::scopedTo(entry, rowScope) && entry.fileName == name;
@@ -776,17 +1048,21 @@ void MainWindow::saveQueryInLibrary(QueryPane *query) {
     const bool sqlite = profile != profiles_.cend() && profile->driver == DatabaseKind::SQLite;
     const auto database = sqlite ? QString{} : query->database;
     const auto schema = sqlite ? QString{} : query->schema;
-    const QDir folder(quesail::queryLibraryDirectory(dataDirectory_, query->profileId, database, schema));
+    const QString storePath = quesail::localStorePath(dataDirectory_);
     const auto name = askQueryName(this, QFileInfo(query->script.path).completeBaseName());
     if (name.isEmpty())
         return;
     try {
-        if (!folder.mkpath(QStringLiteral(".")))
-            throw std::runtime_error("无法创建查询库目录");
-        const auto path = folder.filePath(name);
+        const auto existingIdx = quesail::loadQueryLibraryIndex(storePath);
+        if (existingIdx.findByScopeAndName(query->profileId, database, schema, name))
+            throw std::runtime_error("查询库中已有同名文件");
+        const QString relPath = quesail::allocateQueryLibraryFilePath(dataDirectory_, name);
+        const QString path = quesail::resolveQueryLibraryFilePath(dataDirectory_, relPath);
         notifyQueryPaneBeforeSave(query, path);
         const auto document = quesail::writeScriptDocument(query->script, path, query->editor->toPlainText(), false);
         query->script = document;
+        quesail::registerQueryLibraryFile(dataDirectory_, storePath, QFileInfo(name).completeBaseName(),
+                                          relPath, {query->profileId, database, schema}, {});
         notifyQueryPaneAfterSave(query, path);
         query->editor->document()->setModified(false);
         emit query->documentChanged();

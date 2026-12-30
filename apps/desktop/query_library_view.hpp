@@ -7,6 +7,7 @@
 #include "object_tree.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/query_library_index.hpp"
 #include "quesail/query_snippets.hpp"
 #include "workspace_pane.hpp"
 
@@ -35,6 +36,7 @@ inline constexpr int kQueryLibRoleProfileId = Qt::UserRole + 3;
 inline constexpr int kQueryLibRoleDatabase = Qt::UserRole + 4;
 inline constexpr int kQueryLibRoleSchema = Qt::UserRole + 5;
 inline constexpr int kQueryLibRoleAbsPath = Qt::UserRole + 6;
+inline constexpr int kQueryLibRoleEntryId = Qt::UserRole + 7;
 
 struct QueryScopeKey {
     QString profileId;
@@ -63,6 +65,7 @@ public:
         QString database;
         QString schema;
         QString absPath;
+        QString entryId;
     };
 
     using ScopeCollector = std::function<QVector<QueryScopeKey>(const QString &filterProfileId)>;
@@ -96,6 +99,8 @@ public:
     void refresh(Selection preferred);
     void refresh();
     void showFile(const QString &name, const QueryScopeKey &scope, const QDir &targetFolder);
+    void showFilePath(const QString &name, const QueryScopeKey &scope, const QString &absPath,
+                      const QString &entryId = {});
     void showFile(const QString &name);
     void fitColumns();
     void installViewportHooks();
@@ -105,6 +110,7 @@ public:
     Selection entryAt(const QModelIndex &index) const;
 
     QString workspaceDir;
+    QString storePath;
     QString schema;
     QDir folder;
     QuerySnippetController &controller;

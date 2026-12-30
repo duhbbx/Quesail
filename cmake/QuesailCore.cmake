@@ -100,6 +100,7 @@ set(quesail_core_sources
     src/core/read_only_guard.cpp
     src/core/query_service.cpp
     src/core/query_snippets.cpp
+    src/core/query_library_index.cpp
     src/core/result_export.cpp
     src/core/result_filter.cpp
     src/core/result_pivot.cpp

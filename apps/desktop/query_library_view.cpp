@@ -47,6 +47,7 @@ struct EntryRow {
     QString connName;
     QString connLabel;
     DatabaseKind driver = DatabaseKind::PostgreSQL;
+    bool bound = true;
 };
 
 void stampEntryData(QStandardItem *item, const QueryLibrary::Selection &entry, const QString &groupId) {
@@ -57,6 +58,7 @@ void stampEntryData(QStandardItem *item, const QueryLibrary::Selection &entry, c
     item->setData(entry.database, kQueryLibRoleDatabase);
     item->setData(entry.schema, kQueryLibRoleSchema);
     item->setData(entry.absPath, kQueryLibRoleAbsPath);
+    item->setData(entry.entryId, kQueryLibRoleEntryId);
 }
 
 QString scopeDisplayName(const QString &database, const QString &schema) {
@@ -252,12 +254,17 @@ void QueryLibrary::refreshGroups() {
 }
 
 QString QueryLibrary::connectionName(const QString &pid) const {
+    if (pid.isEmpty())
+        return quesail::trText(QStringLiteral("未绑定"));
     const QString name = profileName_ ? profileName_(pid) : pid;
-    return name.isEmpty() ? pid : name;
+    return name.isEmpty() ? quesail::trText(QStringLiteral("未绑定")) : name;
 }
 
 QString QueryLibrary::connectionDisplayLabel(const QueryScopeKey &scope) const {
-    QStringList parts{connectionName(scope.profileId)};
+    if (scope.profileId.isEmpty())
+        return quesail::trText(QStringLiteral("未绑定"));
+    const QString resolvedName = profileName_ ? profileName_(scope.profileId) : scope.profileId;
+    QStringList parts{resolvedName.isEmpty() ? quesail::trText(QStringLiteral("未绑定")) : resolvedName};
     if (!scope.database.isEmpty())
         parts << scope.database;
     if (!scope.schema.isEmpty() && scope.schema != scope.database)
@@ -341,56 +348,78 @@ void QueryLibrary::refresh(Selection preferred) {
     };
 
     QVector<QueryScopeKey> scopesToScan;
-    if (!isAllConnections() && !scanAllScopesForConnection) {
+    if (scopeCollector_) {
+        scopesToScan = scopeCollector_(QString());
+    } else if (!isAllConnections()) {
         scopesToScan.append({profileId, database, schema});
-    } else if (scopeCollector_) {
-        scopesToScan = scopeCollector_(profileId);
     }
+
+    QVector<quesail::QueryLibraryScope> knownCoreScopes;
+    knownCoreScopes.reserve(int(scopesToScan.size()) + 1);
+    for (const auto &sc : scopesToScan)
+        knownCoreScopes.append({sc.profileId, sc.database, sc.schema});
+    if (!isAllConnections())
+        knownCoreScopes.append({profileId, database, schema});
 
     QVector<EntryRow> entries;
     if (type != EntryKind::Snippet) {
-        QSet<QString> seenPaths;
-        for (const auto &scope : scopesToScan) {
-            QDir scopeDir = (!isAllConnections() && !scanAllScopesForConnection)
-                                ? folder
-                                : QDir(quesail::queryLibraryDirectory(workspaceDir, scope.profileId,
-                                                                      scope.database, scope.schema));
-            const QString canonicalDir = QDir::cleanPath(scopeDir.absolutePath());
-            if (seenPaths.contains(canonicalDir) || !scopeDir.exists())
-                continue;
-            seenPaths.insert(canonicalDir);
-
-            QHash<QString, QString> fileGroups;
-            for (const auto &file : library.files) {
-                if (scopedTo(file, scope))
-                    fileGroups.insert(file.fileName, file.groupId);
-            }
-            const QString connName = connectionName(scope.profileId);
-            const QString connLabel = connectionDisplayLabel(scope);
-            const DatabaseKind driver = driverForProfile(scope.profileId);
-            for (const auto &file : scopeDir.entryInfoList(QStringList{QStringLiteral("*.sql")},
-                                                           QDir::Files | QDir::NoSymLinks,
-                                                           QDir::Name | QDir::IgnoreCase)) {
-                const auto group = fileGroups.value(file.fileName());
-                if ((text.isEmpty() || file.fileName().contains(text, Qt::CaseInsensitive) ||
-                     connLabel.contains(text, Qt::CaseInsensitive)) &&
-                    matchesGroup(group)) {
-                    EntryRow row;
-                    row.entry = {file.fileName(), EntryKind::File, scope.profileId, scope.database,
-                                 scope.schema, file.absoluteFilePath()};
-                    row.name = file.completeBaseName();
-                    row.groupId = group;
-                    row.groupPath = group.isEmpty() ? quesail::trText(QStringLiteral("未分组"))
-                                                    : library.groupPath(group);
-                    row.detail = file.absoluteFilePath();
-                    row.modified = file.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
-                    row.connName = connName;
-                    row.connLabel = connLabel;
-                    row.driver = driver;
-                    entries.push_back(std::move(row));
-                }
-            }
+        const auto index = quesail::syncQueryLibraryIndex(workspaceDir, storePath, knownCoreScopes, library.files);
+        QHash<QString, QString> legacyGroups;
+        for (const auto &file : library.files) {
+            const QString k = scopeMapKey(file.profileId, file.database, file.schema) + QChar(0x1f) + file.fileName;
+            legacyGroups.insert(k, file.groupId);
         }
+        for (const auto &indexed : index.entries) {
+            const bool scopeMatch = isAllConnections()
+                                        ? true
+                                        : (indexed.profileId == profileId &&
+                                           (scanAllScopesForConnection ||
+                                            (indexed.database == database && indexed.schema == schema)));
+            if (!scopeMatch)
+                continue;
+            const QString absPath = quesail::resolveQueryLibraryFilePath(workspaceDir, indexed.relativePath);
+            const QFileInfo fi(absPath);
+            if (absPath.isEmpty() || !fi.isFile() || fi.isSymLink())
+                continue;
+            const QString diskFileName = fi.fileName();
+            const QString legacyGKey = scopeMapKey(indexed.profileId, indexed.database, indexed.schema) +
+                                       QChar(0x1f) + diskFileName;
+            const QString group = !indexed.groupId.isEmpty() ? indexed.groupId : legacyGroups.value(legacyGKey);
+            if (!matchesGroup(group))
+                continue;
+            const bool isBound = !indexed.profileId.isEmpty() &&
+                                 (!profileName_ || !profileName_(indexed.profileId).isEmpty());
+            const QueryScopeKey scope{indexed.profileId, indexed.database, indexed.schema};
+            const QString connName = isBound ? connectionName(indexed.profileId)
+                                             : quesail::trText(QStringLiteral("未绑定"));
+            const QString connLabel = isBound ? connectionDisplayLabel(scope)
+                                              : (indexed.database.isEmpty()
+                                                     ? quesail::trText(QStringLiteral("未绑定"))
+                                                     : quesail::trText(QStringLiteral("未绑定 · %1")).arg(
+                                                           scopeDisplayName(indexed.database, indexed.schema)));
+            if (!(text.isEmpty() || indexed.name.contains(text, Qt::CaseInsensitive) ||
+                  diskFileName.contains(text, Qt::CaseInsensitive) ||
+                  connLabel.contains(text, Qt::CaseInsensitive))) {
+                continue;
+            }
+            EntryRow row;
+            row.entry = {diskFileName, EntryKind::File, indexed.profileId, indexed.database,
+                         indexed.schema, absPath, indexed.id};
+            row.name = indexed.name;
+            row.groupId = group;
+            row.groupPath = group.isEmpty() ? quesail::trText(QStringLiteral("未分组"))
+                                            : library.groupPath(group);
+            row.detail = absPath;
+            row.modified = fi.lastModified().toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+            row.connName = connName;
+            row.connLabel = connLabel;
+            row.driver = driverForProfile(indexed.profileId);
+            row.bound = isBound;
+            entries.push_back(std::move(row));
+        }
+        std::sort(entries.begin(), entries.end(), [](const EntryRow &a, const EntryRow &b) {
+            return QString::compare(a.name, b.name, Qt::CaseInsensitive) < 0;
+        });
     }
     if (type != EntryKind::File && canUseSnippets) {
         for (const auto &snippet : library.snippets) {
@@ -431,6 +460,7 @@ void QueryLibrary::refresh(Selection preferred) {
     const auto queryIcon = quesail::ui::quickActionIcon(Icon::Query, false);
     const auto snippetIcon = quesail::ui::quickActionIcon(Icon::Outline, false);
     const auto folderIcon = quesail::ui::quickActionIcon(Icon::Folder, false);
+    const auto unboundIcon = quesail::ui::quickActionIcon(Icon::Link, false);
     const auto dbIcon = quesail::ui::objectIcon(QStringLiteral("database"));
     QHash<int, QIcon> driverIconCache;
     auto iconForDriver = [&](DatabaseKind drv) -> QIcon {
@@ -443,8 +473,10 @@ void QueryLibrary::refresh(Selection preferred) {
 
     for (int i = 0; i < int(entries.size()); ++i) {
         const EntryRow &row = entries.at(i);
-        if (row.entry.key == preferred.key && row.entry.kind == preferred.kind &&
-            (preferred.profileId.isEmpty() || row.entry.profileId == preferred.profileId)) {
+        const bool matchById = !preferred.entryId.isEmpty() && row.entry.entryId == preferred.entryId;
+        const bool matchByKey = row.entry.key == preferred.key && row.entry.kind == preferred.kind &&
+                                (preferred.profileId.isEmpty() || row.entry.profileId == preferred.profileId);
+        if (matchById || matchByKey) {
             selectedRow = i;
         }
         const bool isSnippet = row.entry.kind == EntryKind::Snippet;
@@ -455,7 +487,7 @@ void QueryLibrary::refresh(Selection preferred) {
         auto *groupItem = new QStandardItem(row.groupPath);
         groupItem->setToolTip(row.groupPath);
 
-        auto *connItem = new QStandardItem(iconForDriver(row.driver), row.connLabel);
+        auto *connItem = new QStandardItem(row.bound ? iconForDriver(row.driver) : unboundIcon, row.connLabel);
         connItem->setToolTip(row.connLabel);
 
         auto *preview = new QStandardItem(previewIcon, quesail::trText(QStringLiteral("预览")));
@@ -517,16 +549,18 @@ void QueryLibrary::refresh(Selection preferred) {
         for (const auto &row : entries) {
             QStandardItem *parentItem = treeModel->invisibleRootItem();
             if (showProfileNodes) {
-                auto it = profileNodes.find(row.entry.profileId);
+                const QString profKey = row.bound ? row.entry.profileId : QString();
+                auto it = profileNodes.find(profKey);
                 if (it == profileNodes.end()) {
                     const QList<QStandardItem *> nodeRow = makeContainerRow(
-                        iconForDriver(row.driver), row.connName,
-                        row.entry.profileId, QString(), QString(), QString());
+                        row.bound ? iconForDriver(row.driver) : unboundIcon,
+                        row.bound ? row.connName : quesail::trText(QStringLiteral("未绑定")),
+                        profKey, QString(), QString(), QString());
                     parentItem->appendRow(nodeRow);
-                    it = profileNodes.insert(row.entry.profileId, nodeRow.at(0));
+                    it = profileNodes.insert(profKey, nodeRow.at(0));
                 }
                 parentItem = it.value();
-                profileCounts[row.entry.profileId] += 1;
+                profileCounts[profKey] += 1;
             }
 
             const QString scopeLabel = scopeDisplayName(row.entry.database, row.entry.schema);
@@ -616,20 +650,27 @@ void QueryLibrary::refresh(Selection preferred) {
 
 void QueryLibrary::refresh() { refresh(selection()); }
 
-void QueryLibrary::showFile(const QString &name, const QueryScopeKey &scope, const QDir &targetFolder) {
+void QueryLibrary::showFilePath(const QString &name, const QueryScopeKey &scope,
+                                const QString &absPath, const QString &entryId) {
     Selection pref{name, EntryKind::File, scope.profileId, scope.database, scope.schema,
-                   targetFolder.filePath(name)};
+                   absPath, entryId};
     refresh(pref);
     const auto cur = selection();
-    if (cur.kind == EntryKind::File && cur.key == name &&
-        (scope.profileId.isEmpty() || cur.profileId == scope.profileId))
+    if (cur.kind == EntryKind::File &&
+        ((!entryId.isEmpty() && cur.entryId == entryId) ||
+         (cur.key == name && (scope.profileId.isEmpty() || cur.profileId == scope.profileId)))) {
         return;
+    }
     const QSignalBlocker typeBlock(types), groupBlock(groups), filterBlock(filter);
     types->setCurrentIndex(0);
     groups->setCurrentIndex(0);
     if (!name.contains(filter->text().trimmed(), Qt::CaseInsensitive))
         filter->clear();
     refresh(pref);
+}
+
+void QueryLibrary::showFile(const QString &name, const QueryScopeKey &scope, const QDir &targetFolder) {
+    showFilePath(name, scope, targetFolder.filePath(name));
 }
 
 void QueryLibrary::showFile(const QString &name) {
@@ -758,7 +799,8 @@ QueryLibrary::Selection QueryLibrary::entryAt(const QModelIndex &index) const {
             item.data(kQueryLibRoleProfileId).toString(),
             item.data(kQueryLibRoleDatabase).toString(),
             item.data(kQueryLibRoleSchema).toString(),
-            item.data(kQueryLibRoleAbsPath).toString()};
+            item.data(kQueryLibRoleAbsPath).toString(),
+            item.data(kQueryLibRoleEntryId).toString()};
 }
 
 QuerySqlPreview::QuerySqlPreview(QueryLibrary &library)
@@ -1102,6 +1144,8 @@ void createLibraryQuery(QueryLibrary &library, const ApplicationSettings &settin
     QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
 
     QString savedName;
+    QString savedAbsPath;
+    QString savedEntryId;
     QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
         const auto filename = queryFileName(name->text());
         try {
@@ -1112,15 +1156,24 @@ void createLibraryQuery(QueryLibrary &library, const ApplicationSettings &settin
             const auto sql = editor->toPlainText();
             if (sql.trimmed().isEmpty())
                 throw std::runtime_error("请输入 SQL 语句。");
-            QDir dir = targetFolder;
-            if (!dir.mkpath(QStringLiteral(".")))
+
+            const auto existingIdx = quesail::loadQueryLibraryIndex(storePath);
+            if (existingIdx.findByScopeAndName(targetScope.profileId, targetScope.database,
+                                               targetScope.schema, filename)) {
+                throw std::runtime_error("查询库中已有同名文件");
+            }
+
+            const QString workspace = library.workspaceDir;
+            const QString relPath = quesail::allocateQueryLibraryFilePath(workspace, filename);
+            const QString target = quesail::resolveQueryLibraryFilePath(workspace, relPath);
+            const QDir filesDir(quesail::queryLibraryFilesDirectory(workspace));
+            if (!filesDir.mkpath(QStringLiteral(".")))
                 throw std::runtime_error("无法创建查询库目录");
-            QTemporaryDir staging(dir.filePath(QStringLiteral(".new-query-XXXXXX")));
+            QTemporaryDir staging(filesDir.filePath(QStringLiteral(".new-query-XXXXXX")));
             if (!staging.isValid())
                 throw std::runtime_error(staging.errorString().toStdString());
             QFile file(staging.filePath(QStringLiteral("statement.sql")));
             quesail::writeScriptDocument({}, file.fileName(), sql);
-            const auto target = dir.filePath(filename);
             if (!file.rename(target)) {
                 const QFileInfo info(target);
                 if (info.exists() || info.isSymLink())
@@ -1136,10 +1189,15 @@ void createLibraryQuery(QueryLibrary &library, const ApplicationSettings &settin
                 });
                 assignGroup = (it != groups.cend());
             }
+            const QString effectiveGroup = assignGroup ? group : QString();
+            const QString diskFileName = QFileInfo(target).fileName();
+            const auto entry = quesail::registerQueryLibraryFile(
+                workspace, storePath, QFileInfo(filename).completeBaseName(), relPath,
+                {targetScope.profileId, targetScope.database, targetScope.schema}, effectiveGroup);
             if (assignGroup) {
                 try {
                     quesail::updateQuerySnippets(storePath, [&](auto &data) {
-                        library.assignFileGroup(filename, group, data, targetScope);
+                        library.assignFileGroup(diskFileName, effectiveGroup, data, targetScope);
                     });
                 } catch (...) {
                     if (!file.rename(staging.filePath(QStringLiteral("statement.sql"))))
@@ -1147,7 +1205,9 @@ void createLibraryQuery(QueryLibrary &library, const ApplicationSettings &settin
                     throw;
                 }
             }
-            savedName = filename;
+            savedName = diskFileName;
+            savedAbsPath = target;
+            savedEntryId = entry.id;
             dialog.accept();
         } catch (const std::exception &e) {
             error->setText(QString::fromUtf8(e.what()));
@@ -1163,7 +1223,7 @@ void createLibraryQuery(QueryLibrary &library, const ApplicationSettings &settin
         quesail::ui::MessageDialog::warning(&library, quesail::trText(QStringLiteral("刷新查询库失败")),
                                             QString::fromUtf8(e.what()));
     }
-    library.showFile(savedName, targetScope, targetFolder);
+    library.showFilePath(savedName, targetScope, savedAbsPath, savedEntryId);
 }
 
 } // namespace quesail::desktop

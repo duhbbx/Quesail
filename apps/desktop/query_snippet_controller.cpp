@@ -8,6 +8,7 @@
 #include "export_paths.hpp"
 #include "sql_outline.hpp"
 #include "quesail/node_actions.hpp"
+#include "quesail/query_library_index.hpp"
 #include <QDialogButtonBox>
 #include <QRegularExpression>
 #include <QDir>
@@ -29,9 +30,10 @@ namespace {
 QString savedQuery(const QString &path, const QString &profile, const QString &database, const QString &name) {
     if (name.contains(QRegularExpression("[\\\\/:*?\"<>|\\x00-\\x1f]")) || name.startsWith('.') || name.size() > 140)
         throw std::runtime_error("查询库引用名称无效");
-    const QDir folder(quesail::queryLibraryDirectory(QFileInfo(path).absolutePath(), profile, database, {}));
-    const QFileInfo info(folder.filePath(name + ".sql"));
-    if (info.isSymLink() || !info.isFile() || info.size() > 256 * 1024)
+    const QString workspace = QFileInfo(path).absolutePath();
+    const QString resolved = quesail::findSavedQueryFilePath(workspace, path, profile, database, {}, name);
+    const QFileInfo info(resolved);
+    if (resolved.isEmpty() || info.isSymLink() || !info.isFile() || info.size() > 256 * 1024)
         throw std::runtime_error(quesail::trText(QStringLiteral("查询库中找不到查询或文件超过 256 KiB：%1")).arg(name).toStdString());
     QFile file(info.absoluteFilePath());
     if (!file.open(QIODevice::ReadOnly)) throw std::runtime_error(file.errorString().toStdString());
@@ -550,6 +552,14 @@ void QuerySnippetController::removeGroup(const QString &id) {
             for (const auto &snippet : library.snippets)
                 if (snippet.groupId == id) throw std::runtime_error("请先移出片段（包括已归档片段）");
             const auto workspace = QFileInfo(path_).absolutePath();
+            const auto indexed = quesail::loadQueryLibraryIndex(path_);
+            for (const auto &entry : indexed.entries) {
+                if (entry.groupId != id) continue;
+                const QString resolved = quesail::resolveQueryLibraryFilePath(workspace, entry.relativePath);
+                const QFileInfo fi(resolved);
+                if (!resolved.isEmpty() && fi.isFile() && !fi.isSymLink())
+                    throw std::runtime_error("请先移出此分组中的查询文件");
+            }
             for (const auto &file : library.files) {
                 if (file.groupId != id) continue;
                 const QDir folder(quesail::queryLibraryDirectory(workspace, file.profileId,

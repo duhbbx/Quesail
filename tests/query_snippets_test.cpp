@@ -1,4 +1,5 @@
 #include "quesail/query_snippets.hpp"
+#include "quesail/query_library_index.hpp"
 #include "quesail/query_parameters.hpp"
 #include "quesail/node_actions.hpp"
 #include "quesail/query_safety.hpp"
@@ -287,6 +288,78 @@ private slots:
             QCOMPARE(actions.contains(A::Refresh), QString(kind) != "querySnippet");
         }
         QVERIFY(nodeActions("querySnippet",false,DatabaseKind::MySQL).contains(A::OpenSnippet));
+    }
+
+    void queryLibraryIndexSurvivesDatabaseRenameAndRecoversOrphans() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString workspace = dir.path();
+        const QString store = localStorePath(workspace);
+
+        auto writeSql = [](const QString &absPath, const QString &sql) {
+            QVERIFY(QDir().mkpath(QFileInfo(absPath).absolutePath()));
+            QFile f(absPath);
+            QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+            f.write(sql.toUtf8());
+        };
+
+        // 1. Register a human-readable query under queries/files/.
+        const QString relOrders = allocateQueryLibraryFilePath(workspace, QStringLiteral("orders.sql"));
+        QCOMPARE(relOrders, QStringLiteral("files/orders.sql"));
+        const QString absOrders = resolveQueryLibraryFilePath(workspace, relOrders);
+        writeSql(absOrders, QStringLiteral("SELECT * FROM orders;"));
+        const auto ordersEntry = registerQueryLibraryFile(
+            workspace, store, QStringLiteral("orders"), relOrders,
+            {QStringLiteral("p1"), QStringLiteral("shop"), QStringLiteral("public")}, {});
+        QVERIFY(!ordersEntry.id.isEmpty());
+
+        // 2. Legacy hashed directory file for (p1, old_db, old_schema).
+        const QString legacyDir = queryLibraryDirectory(workspace, QStringLiteral("p1"),
+                                                        QStringLiteral("old_db"), QStringLiteral("old_schema"));
+        writeSql(QDir(legacyDir).filePath(QStringLiteral("legacy_report.sql")), QStringLiteral("SELECT 1;"));
+
+        // 3. Unknown-hash orphan file (e.g. database/schema renamed or connection removed).
+        const QString orphanAbs = QDir(workspace).filePath(QStringLiteral("queries/deadbeef1234/orphan.sql"));
+        writeSql(orphanAbs, QStringLiteral("SELECT 2;"));
+
+        // Sync resolves known legacy scope and surfaces orphan as unbound.
+        const auto synced = syncQueryLibraryIndex(
+            workspace, store,
+            {{QStringLiteral("p1"), QStringLiteral("shop"), QStringLiteral("public")},
+             {QStringLiteral("p1"), QStringLiteral("old_db"), QStringLiteral("old_schema")}});
+        QCOMPARE(int(synced.entries.size()), 3);
+
+        const auto *legacyEntry = synced.findByScopeAndName(
+            QStringLiteral("p1"), QStringLiteral("old_db"), QStringLiteral("old_schema"),
+            QStringLiteral("legacy_report"));
+        QVERIFY(legacyEntry != nullptr);
+        const auto *orphanEntry = synced.findByRelativePath(QStringLiteral("deadbeef1234/orphan.sql"));
+        QVERIFY(orphanEntry != nullptr);
+        QVERIFY(orphanEntry->profileId.isEmpty());
+
+        // Rebind legacy_report from old_db -> new_db without moving the file on disk.
+        const QString legacyId = legacyEntry->id;
+        updateQueryLibraryIndex(store, [&](QueryLibraryIndex &idx) {
+            for (auto &e : idx.entries) {
+                if (e.id == legacyId) {
+                    e.database = QStringLiteral("new_db");
+                    e.schema = QStringLiteral("new_schema");
+                }
+            }
+        });
+
+        // After re-sync with old_db still known, user rebind MUST be preserved.
+        const auto afterOld = listIndexedQueriesForScope(
+            workspace, store, {QStringLiteral("p1"), QStringLiteral("old_db"), QStringLiteral("old_schema")});
+        QVERIFY(afterOld.isEmpty());
+        const auto afterNew = listIndexedQueriesForScope(
+            workspace, store, {QStringLiteral("p1"), QStringLiteral("new_db"), QStringLiteral("new_schema")});
+        QCOMPARE(int(afterNew.size()), 1);
+        QCOMPARE(afterNew.at(0).name, QStringLiteral("legacy_report"));
+        QCOMPARE(findSavedQueryFilePath(workspace, store, QStringLiteral("p1"),
+                                        QStringLiteral("new_db"), QStringLiteral("new_schema"),
+                                        QStringLiteral("legacy_report")),
+                 QDir::cleanPath(QDir(legacyDir).filePath(QStringLiteral("legacy_report.sql"))));
     }
 };
 QTEST_GUILESS_MAIN(QuerySnippetTests)

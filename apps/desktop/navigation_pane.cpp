@@ -21,6 +21,7 @@
 #include "quesail/extended_objects.hpp"
 #include "quesail/operation_timing.hpp"
 #include "quesail/profile_store.hpp"
+#include "quesail/query_library_index.hpp"
 #include "quesail/query_service.hpp"
 #include <QAction>
 #include <QCache>
@@ -4152,16 +4153,9 @@ void NavigationPane::searchCachedObjects() {
                         ? QString() : qs.first;
                     const QString sc = connection.driver == quesail::DatabaseKind::SQLite
                         ? QString() : qs.second;
-                    const QDir folder(quesail::queryLibraryDirectory(workspace, connection.id, db, sc));
-                    if (!folder.exists())
-                        continue;
-                    for (const auto &fileInfo : folder.entryInfoList(
-                             {QStringLiteral("*.sql")},
-                             QDir::Files | QDir::NoSymLinks,
-                             QDir::Name | QDir::IgnoreCase)) {
-                        consider({db, sc, QStringLiteral("queryLibraryFile"),
-                                  fileInfo.completeBaseName(), QString(), QString(), fileInfo.fileName()}, false);
-                    }
+                    const auto entries = quesail::listIndexedQueriesForScope(workspace, path, {connection.id, db, sc}, snippets.files);
+                    for (const auto &e : entries)
+                        consider({db, sc, QStringLiteral("queryLibraryFile"), e.name, QString(), QString(), e.name + QStringLiteral(".sql")}, false);
                 }
             }
 
@@ -4393,21 +4387,12 @@ void NavigationPane::renderSnippetChildren(QTreeWidgetItem *parent, const QStrin
         node.expandable = false; node.kind = "querySnippet"; node.name = s.name; node.key = s.id; node.database = context.database; node.detail = s.description;
         addCatalogItem(parent,profile,node);
     }
-    const QDir folder(quesail::queryLibraryDirectory(QFileInfo(metadataPath_).absolutePath(), profile, database, schema));
-    QHash<QString, QString> groups;
-    for (const auto& file : snippets_.files)
-        if (file.profileId==profile && file.database==database && file.schema==schema)
-            groups.insert(file.fileName,file.groupId);
-    for (const auto& file : folder.entryInfoList({"*.sql"}, QDir::Files|QDir::NoSymLinks, QDir::Name|QDir::IgnoreCase)) {
-        if (groups.value(file.fileName()) != groupId) continue;
+    for (const auto &entry : quesail::listIndexedQueriesForScope(QFileInfo(metadataPath_).absolutePath(), metadataPath_, {profile, database, schema}, snippets_.files)) {
+        if (entry.groupId != groupId) continue;
         quesail::CatalogNode node;
-        node.kind = "queryLibraryFile";
-        node.name = file.completeBaseName();
-        node.key = file.fileName();
-        node.database = database;
-        node.schema = schema;
-        node.expandable = false;
-        addCatalogItem(parent,profile,node);
+        node.kind = "queryLibraryFile"; node.name = entry.name; node.key = entry.name + ".sql";
+        node.database = database; node.schema = schema; node.expandable = false;
+        addCatalogItem(parent, profile, node);
     }
 }
 void NavigationPane::refreshSnippetNodes() {
