@@ -204,7 +204,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::Definition:
   case A::Dictionary: return Icon::Document;
   case A::SearchDatabase: return Icon::Search;
-  case A::ManageSearchIndex: case A::DynamoManageTable: case A::ManageHttpDocuments: return Icon::Settings;
+  case A::ManageSearchIndex: case A::DynamoManageTable: case A::ManageHttpDocuments: case A::DbaTools: return Icon::Settings;
   case A::OpenSearchWorkbench:
   case A::OpenMongoWorkbench:
   case A::OpenOlapTsWorkbench: return Icon::Bi;
@@ -916,7 +916,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       break;
     case A::InnoDbTablespaceTransport:
-      added = menu.addAction("迁移独立表空间…", this, [this, id, node] { innoDbTablespaceTransportDialog(id, node); });
+      added = menu.addAction("迁移独立表空间", this, [this, id, node] { innoDbTablespaceTransportDialog(id, node); });
       added->setObjectName("contextInnoDbTablespaceTransport");
       added->setEnabled(idle && sourceWritable);
       break;
@@ -1112,7 +1112,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       break;
     }
     case A::ServerAccounts: added = menu.addAction("用户与权限", this, [this, id, node] { openServerAccounts(id,node.database); }); break;
-    case A::ServerDashboard: added = menu.addAction("服务器仪表盘", this, [this, id] { openServerDashboard(id); }); added->setObjectName("contextServerDashboard"); break;
+    case A::ServerDashboard: added = menu.addAction("服务器仪表盘", this, [this, id] { openServerDashboard(id); }); added->setObjectName("contextServerDashboard"); break; case A::DbaTools: if (profile != profiles_.cend()) quesail::ui::attachDbaToolsSubmenu(&menu, *profile, this); break;
     case A::OpenScheduledJobs: added = menu.addAction("计划任务", this, [this, id, node] { openScheduledJobs(id, node, true); }); added->setObjectName("contextScheduledJobs"); break;
     case A::Connect:
       menu.addAction(connectAction_);
@@ -1350,7 +1350,7 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
         addIconAction(*dump, withData ? Icon::Tables : Icon::Document, withData ? "结构和数据" : "仅结构", this, [this, id, node, withData] { QTimer::singleShot(0, this, [this, id, node, withData] { dumpDatabaseSql(id, node, withData); }); })->setObjectName(withData ? "dumpDatabaseWithData" : "dumpDatabaseSchemaOnly");
       }
       dump->addSeparator();
-      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured"); if (profile != profiles_.cend()) quesail::ui::attachDbaToolsMenuActions(dump, *profile, this);
+      addIconAction(*dump, Icon::Settings, "自定义转储配置", this, [this, id, node] { openDumpConfigDialog(id, {node}, true); })->setObjectName("dumpDatabaseConfigured");
       break;
     }
     case A::NamespaceProperties:

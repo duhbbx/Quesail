@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "cn_pg_tools_dialog.hpp"
 #include "connection_options_editor.hpp"
+#include "dba_tools_launcher.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/catalog_session_helpers.hpp"
 #include "quesail/database.hpp"
@@ -11,9 +12,11 @@
 #include "quesail/partition_spec.hpp"
 #include "quesail/sftp_sync_ops.hpp"
 
+#include <QAction>
 #include <QComboBox>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMenu>
 #include <QSpinBox>
 #include <QtTest>
 
@@ -395,6 +398,34 @@ private slots:
                 QVERIFY2(supportsNamespace(driver.id, NamespaceKind::Schema), qPrintable(driver.name));
             }
         }
+    }
+
+    void connectionContextMenuExposesDbaToolsAndAvoidsDuplicateNewDatabase() {
+        QVERIFY(nodeActions(QStringLiteral("connection"), true, DatabaseKind::OpenGauss)
+                    .contains(NodeAction::DbaTools));
+        QCOMPARE(nodeActions(QStringLiteral("connection"), true, DatabaseKind::IoTDb)
+                     .count(NodeAction::NewDatabase),
+                 1);
+        QCOMPARE(nodeActions(QStringLiteral("connection"), true, DatabaseKind::CnosDb)
+                     .count(NodeAction::NewDatabase),
+                 1);
+
+        ConnectionProfile p;
+        p.driver = DatabaseKind::OpenGauss;
+        p.host = QStringLiteral("127.0.0.1");
+        p.port = 5432;
+        p.database = QStringLiteral("postgres");
+
+        QMenu root;
+        QWidget host;
+        QVERIFY(ui::attachDbaToolsSubmenu(&root, p, &host));
+        auto *submenu = root.findChild<QMenu *>(QStringLiteral("contextDbaToolsMenu"));
+        QVERIFY(submenu != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("cnPgToolsAction")) != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("openGaussClusterMonitorAction")) != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("openGaussClusterBroadcastAction")) != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("dbaLiveMonitorAction")) != nullptr);
+        QVERIFY(submenu->findChild<QAction *>(QStringLiteral("dbaHealthReportAction")) != nullptr);
     }
 };
 
