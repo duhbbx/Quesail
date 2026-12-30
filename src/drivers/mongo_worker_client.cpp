@@ -1,3 +1,4 @@
+#include "quesail/cluster_endpoints.hpp"
 #include "quesail/database.hpp"
 #include "quesail/document_commands.hpp"
 #include "quesail/json_integer.hpp"
@@ -28,12 +29,14 @@ public:
         : current_(p.database.isEmpty() ? QStringLiteral("admin") : p.database),
           documentDb_(p.driver == DatabaseKind::DocumentDb),
           readTimeoutMs_(1000 * qBound(1, p.advanced.readTimeout ? p.advanced.readTimeout : 15, 120)) {
-        auto host = p.transportHost.isEmpty() ? p.host : p.transportHost;
+        const QString uri = buildMongoClusterUriString(p);
+        const auto mongoOpts = parseMongoClusterOptions(p.advanced.extraOptions);
+        const auto seeds = expandSeedProfiles(p, p.transportPort ? p.transportPort : (p.port > 0 ? p.port : 27017));
+        const auto firstSeed = seeds.first();
+        QString host = p.transportHost.isEmpty() ? firstSeed.host : p.transportHost;
         if (host.startsWith('[') && host.endsWith(']'))
             host = host.mid(1, host.size() - 2);
-        if (QHostAddress(host).protocol() != QAbstractSocket::IPv6Protocol &&
-            !QRegularExpression("^[A-Za-z0-9_.-]+$").match(host).hasMatch())
-            fail("MongoDB 主机名或 IP 地址无效");
+        const int port = p.transportPort ? p.transportPort : firstSeed.port;
 
         QByteArray ca;
         if (p.tls && !p.ssl.caFile.isEmpty()) {
@@ -46,7 +49,10 @@ public:
         const QJsonObject openReq{
             {QStringLiteral("operation"), QStringLiteral("open")},
             {QStringLiteral("host"), host},
-            {QStringLiteral("port"), p.transportPort ? p.transportPort : p.port},
+            {QStringLiteral("port"), port},
+            {QStringLiteral("uri"), uri},
+            {QStringLiteral("replicaSet"), mongoOpts.replicaSet},
+            {QStringLiteral("readPreference"), mongoOpts.readPreference},
             {QStringLiteral("user"), p.user},
             {QStringLiteral("password"), p.password},
             {QStringLiteral("authSource"), p.mongoAuthDatabase.isEmpty() ? QStringLiteral("admin") : p.mongoAuthDatabase},

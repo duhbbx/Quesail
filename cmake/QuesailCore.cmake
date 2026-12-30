@@ -236,6 +236,12 @@ set(quesail_core_sources
     src/core/oceanbase_dba.cpp
     src/core/tidb_dba.cpp
     src/core/cn_pg_dba.cpp
+    src/core/cluster_endpoints.cpp
+    src/core/cluster_broadcast.cpp
+    src/core/cluster_drift.cpp
+    src/core/cluster_probe.cpp
+    src/core/cluster_ssh_telemetry.cpp
+    src/core/cluster_monitors.cpp
     src/core/opengauss_cluster.cpp
     src/core/clickhouse_dba.cpp
     src/core/doris_dba.cpp

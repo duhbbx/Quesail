@@ -3,6 +3,7 @@
 #pragma once
 
 #include "quesail/cancellation.hpp"
+#include "quesail/cluster_broadcast.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/types.hpp"
@@ -94,40 +95,6 @@ struct OpenGaussPartitionTableSummary {
     QString sizePretty;
 };
 
-// ---------------------------------------------------------------------------
-// 3. Multi-Node Cluster SQL Broadcast Runner
-// ---------------------------------------------------------------------------
-
-struct ClusterSqlTarget {
-    QString label;
-    QString host;
-    int port = 5432;
-    QString role;
-    ConnectionProfile profile;
-};
-
-struct ClusterSqlNodeOutcome {
-    QString targetLabel;
-    QString endpoint;
-    QString role;
-    bool succeeded = false;
-    qint64 durationMs = 0;
-    qint64 affectedRows = 0;
-    QStringList columns;
-    QVector<QVector<QVariant>> rows;
-    bool truncated = false;
-    QString error;
-};
-
-struct ClusterSqlBroadcastResult {
-    QString sql;
-    QVector<ClusterSqlNodeOutcome> outcomes;
-    int succeededCount = 0;
-    int failedCount = 0;
-    bool cancelled = false;
-    qint64 totalDurationMs = 0;
-};
-
 // SQL builders (pure, testable).
 QString buildOpenGaussNodeRoleSql();
 QString buildOpenGaussClusterTopologySql();
@@ -171,19 +138,9 @@ QVector<OpenGaussPartitionTableSummary> fetchOpenGaussPartitionSummary(
     const Cancellation &cancel = cancellation(),
     QString *errorOut = nullptr);
 
-// Broadcast helpers & executor.
+// Broadcast helper (delegates to generic cluster_broadcast engine).
 QVector<ClusterSqlTarget> resolveClusterTargetsFromProfile(
     const ConnectionProfile &profile,
     const QVector<OpenGaussClusterMember> &discovered = {});
-
-ClusterSqlBroadcastResult executeClusterSqlBroadcast(
-    const QVector<ClusterSqlTarget> &targets,
-    const QString &sql,
-    const Cancellation &cancel = cancellation(),
-    int maxConcurrency = 4,
-    QueryLimits perNodeLimits = {200, 512 * 1024, 4096});
-
-QString formatClusterBroadcastCsv(const ClusterSqlBroadcastResult &result);
-QString formatClusterBroadcastJson(const ClusterSqlBroadcastResult &result);
 
 } // namespace quesail

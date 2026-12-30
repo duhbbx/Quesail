@@ -1,3 +1,4 @@
+#include "quesail/cluster_endpoints.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/database_sql.hpp"
@@ -302,7 +303,11 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
         spec.url = "jdbc:h2:file:" + path.left(path.size() - 6) + ";IFEXISTS=TRUE;AUTO_SERVER=TRUE";
     } else {
         const bool clusterHost = (p.driver == DatabaseKind::OpenGauss || p.driver == DatabaseKind::GaussDb ||
-                                  p.driver == DatabaseKind::MogDb || p.driver == DatabaseKind::Kingbase) &&
+                                  p.driver == DatabaseKind::MogDb || p.driver == DatabaseKind::Kingbase ||
+                                  p.driver == DatabaseKind::Vastbase || p.driver == DatabaseKind::HighGo ||
+                                  p.driver == DatabaseKind::UxDb || p.driver == DatabaseKind::IvorySql ||
+                                  p.driver == DatabaseKind::Cloudberry || p.driver == DatabaseKind::OpenTenBase ||
+                                  p.driver == DatabaseKind::GBase8c || p.driver == DatabaseKind::YashanDb) &&
             p.transportHost.isEmpty() && p.host.contains(QLatin1Char(','));
         const auto endpoint = clusterHost
             ? formatPostgresClusterEndpoints(p.host, p.transportPort ? p.transportPort : p.port)
@@ -370,8 +375,11 @@ std::unique_ptr<Database> connectPostgresJdbc(const ConnectionProfile& p, bool i
     spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
     spec.driverClass = QStringLiteral("org.postgresql.Driver");
     const auto db = p.database.trimmed().isEmpty() ? QStringLiteral("postgres") : p.database.trimmed();
-    spec.url = QStringLiteral("jdbc:postgresql://%1/%2")
-                   .arg(serverEndpoint(p), db);
+    const int effectivePort = p.transportPort ? p.transportPort : (p.port > 0 ? p.port : 5432);
+    const QString endpoint = (p.transportHost.isEmpty() && p.host.contains(QLatin1Char(',')))
+        ? formatClusterEndpointsCsv(p.host, effectivePort)
+        : serverEndpoint(p);
+    spec.url = QStringLiteral("jdbc:postgresql://%1/%2").arg(endpoint, db);
     spec.scriptDialect = scriptDialect(p.driver);
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
@@ -456,7 +464,10 @@ static std::unique_ptr<Database> connectOracleJdbcImpl(const ConnectionProfile& 
     if (!p.advanced.extraOptions.trimmed().isEmpty()) {
         for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions))
             if (entry.first.compare("user", Qt::CaseInsensitive) != 0 &&
-                entry.first.compare("password", Qt::CaseInsensitive) != 0)
+                entry.first.compare("password", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("loadBalance", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("LOAD_BALANCE", Qt::CaseInsensitive) != 0 &&
+                entry.first.compare("failover", Qt::CaseInsensitive) != 0)
                 spec.properties.insert(entry.first, entry.second);
     }
     applyJdbcProxyOptions(spec, p);
@@ -502,6 +513,7 @@ std::unique_ptr<Database> connectSqlServerJdbc(const ConnectionProfile& p, bool 
                                ? QStringLiteral("true") : QStringLiteral("false"));
     if (p.tls && !p.ssl.serverName.isEmpty())
         spec.properties.insert(QStringLiteral("hostNameInCertificate"), p.ssl.serverName);
+    applySqlServerHaJdbcProperties(spec.properties, p);
     switch (p.advanced.sqlServerAuthMode) {
     case SqlServerAuthMode::SqlPassword:
         spec.properties.insert(QStringLiteral("user"), p.user);
@@ -545,7 +557,10 @@ std::unique_ptr<Database> connectOceanBaseOracleJdbc(const ConnectionProfile& p,
     spec.isolatedProcess = isolatedProcess;
     spec.driverJar = QFileInfo(jarPath).absoluteFilePath();
     spec.driverClass = QStringLiteral("com.oceanbase.jdbc.Driver");
-    const auto endpoint = serverEndpoint(p);
+    const int obPort = p.transportPort ? p.transportPort : (p.port > 0 ? p.port : 2881);
+    const auto endpoint = (p.transportHost.isEmpty() && p.host.contains(QLatin1Char(',')))
+        ? formatClusterEndpointsCsv(p.host, obPort)
+        : serverEndpoint(p);
     spec.url = QStringLiteral("jdbc:oceanbase://") + endpoint;
     if (!p.database.isEmpty())
         spec.url += QLatin1Char('/') + QString::fromLatin1(QUrl::toPercentEncoding(p.database));
