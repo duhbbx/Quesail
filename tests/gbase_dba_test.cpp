@@ -263,7 +263,7 @@ private slots:
             QVERIFY(pages != nullptr);
             QVERIFY(console != nullptr);
             QVERIFY(sidebar->width() >= 212);
-            QCOMPARE(pages->count(), 4);
+            QCOMPARE(pages->count(), kinds.at(k) == DatabaseKind::GBase8c ? 6 : 4);
 
             for (int p = 0; p < 4; ++p) {
                 dlg->switchToPage(p);

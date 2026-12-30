@@ -365,7 +365,7 @@ private slots:
             auto *console = dlg->findChild<QPlainTextEdit *>(QStringLiteral("newSqlConsole"));
             QVERIFY(badge && sidebar && pages && console);
             QCOMPARE(badge->text(), QStringLiteral("CockroachDB"));
-            QCOMPARE(pages->count(), 4);
+            QCOMPARE(pages->count(), 6);
 
             for (int i = 0; i < 4; ++i) {
                 sidebar->setCurrentRow(i);
@@ -424,7 +424,7 @@ private slots:
             auto *console = dlg->findChild<QPlainTextEdit *>(QStringLiteral("newSqlConsole"));
             QVERIFY(badge && sidebar && pages && console);
             QCOMPARE(badge->text(), QStringLiteral("YugabyteDB"));
-            QCOMPARE(pages->count(), 4);
+            QCOMPARE(pages->count(), 6);
 
             for (int i = 0; i < 4; ++i) {
                 sidebar->setCurrentRow(i);

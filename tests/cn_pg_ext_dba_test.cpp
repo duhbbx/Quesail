@@ -253,7 +253,7 @@ private slots:
 
         auto *pages = dlg->findChild<QStackedWidget *>(QStringLiteral("cnPgExtPages"));
         QVERIFY(pages != nullptr);
-        QCOMPARE(pages->count(), 4);
+        QCOMPARE(pages->count(), 6);
 
         for (int i = 0; i < 4; ++i) {
             dlg->switchToPage(i);

@@ -36,6 +36,10 @@ sc::CompletionOptions buildCompilerCompletionOptions(const CompletionRequestPara
   options.language.limits.tokens = 20000;
   options.maxItems = 128;
   options.qualifyColumnsWithAlias = params.qualifyColumnsWithAlias;
+  options.autoTableAlias = params.autoTableAlias;
+  options.tableAliasStyle = params.tableAliasStyle;
+  options.tableAliasUseAs = params.tableAliasUseAs;
+  options.tableAliasUppercase = params.tableAliasUppercase;
   options.suggestSequenceNames = params.suggestSequenceNames || params.explicitRequest;
   options.keywordCase = params.keywordCase;
   options.automatic = params.activation == SqlCompletionController::Activation::Automatic;

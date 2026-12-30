@@ -18,6 +18,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/bson"
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
+	"go.mongodb.org/mongo-driver/v2/mongo/readpref"
 )
 
 const maxLineBytes = 16 << 20
@@ -26,6 +27,9 @@ type request struct {
 	Operation        string `json:"operation"`
 	Host             string `json:"host"`
 	Port             int    `json:"port"`
+	URI              string `json:"uri"`
+	ReplicaSet       string `json:"replicaSet"`
+	ReadPreference   string `json:"readPreference"`
 	User             string `json:"user"`
 	Password         string `json:"password"`
 	AuthSource       string `json:"authSource"`
@@ -106,18 +110,54 @@ func extractWriteError(raw bson.Raw) string {
 	return ""
 }
 
-func handleOpen(req request) (*mongo.Client, response) {
-	port := req.Port
-	if port <= 0 {
-		port = 27017
+func parseReadPreference(raw string) (*readpref.ReadPref, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return nil, nil
+	case "primary":
+		return readpref.Primary(), nil
+	case "primarypreferred":
+		return readpref.PrimaryPreferred(), nil
+	case "secondary":
+		return readpref.Secondary(), nil
+	case "secondarypreferred":
+		return readpref.SecondaryPreferred(), nil
+	case "nearest":
+		return readpref.Nearest(), nil
+	default:
+		return nil, fmt.Errorf("不支持的 MongoDB readPreference: %s", raw)
 	}
-	addr := net.JoinHostPort(req.Host, strconv.Itoa(port))
+}
+
+func buildMongoClientOptions(req request) (*options.ClientOptions, error) {
 	connectTimeout := time.Duration(max(1000, req.ConnectTimeoutMs)) * time.Millisecond
 	socketTimeout := time.Duration(max(1000, req.SocketTimeoutMs)) * time.Millisecond
 
-	opts := options.Client().
-		SetHosts([]string{addr}).
-		SetAppName("Quesail").
+	var opts *options.ClientOptions
+	if uri := strings.TrimSpace(req.URI); uri != "" {
+		opts = options.Client().ApplyURI(uri)
+		if err := opts.Validate(); err != nil {
+			return nil, fmt.Errorf("MongoDB 连接 URI 无效: %w", err)
+		}
+	} else {
+		port := req.Port
+		if port <= 0 {
+			port = 27017
+		}
+		addr := net.JoinHostPort(req.Host, strconv.Itoa(port))
+		opts = options.Client().SetHosts([]string{addr})
+	}
+
+	if rs := strings.TrimSpace(req.ReplicaSet); rs != "" {
+		opts.SetReplicaSet(rs)
+	}
+	if rp, err := parseReadPreference(req.ReadPreference); err != nil {
+		return nil, err
+	} else if rp != nil {
+		opts.SetReadPreference(rp)
+	}
+
+	opts.SetAppName("Quesail").
 		SetConnectTimeout(connectTimeout).
 		SetServerSelectionTimeout(connectTimeout).
 		SetTimeout(socketTimeout)
@@ -144,11 +184,20 @@ func handleOpen(req request) (*mongo.Client, response) {
 		if req.CA != "" {
 			pool := x509.NewCertPool()
 			if !pool.AppendCertsFromPEM([]byte(req.CA)) {
-				return nil, response{Error: "无法解析 MongoDB CA 证书"}
+				return nil, fmt.Errorf("无法解析 MongoDB CA 证书")
 			}
 			tlsCfg.RootCAs = pool
 		}
 		opts.SetTLSConfig(tlsCfg)
+	}
+	return opts, nil
+}
+
+func handleOpen(req request) (*mongo.Client, response) {
+	connectTimeout := time.Duration(max(1000, req.ConnectTimeoutMs)) * time.Millisecond
+	opts, err := buildMongoClientOptions(req)
+	if err != nil {
+		return nil, response{Error: err.Error()}
 	}
 
 	client, err := mongo.Connect(opts)

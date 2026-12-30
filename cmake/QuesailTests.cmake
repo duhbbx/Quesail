@@ -76,6 +76,7 @@ quesail_add_core_test(quesail-local-wire-proxy-tests quesail-local-wire-proxy SO
 quesail_add_core_test(quesail-local-kv-reader-tests quesail-local-kv-reader SOURCES tests/local_kv_reader_test.cpp)
 quesail_add_desktop_test(quesail-redis-flush-action-tests quesail-redis-flush-action SOURCES tests/redis_flush_action_test.cpp PCH)
 quesail_add_core_test(quesail-aliyun-tair-tests quesail-aliyun-tair SOURCES tests/aliyun_tair_test.cpp)
+quesail_add_core_test(quesail-database-storage-usage-tests quesail-database-storage-usage SOURCES tests/database_storage_usage_test.cpp)
 quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
@@ -469,6 +470,10 @@ quesail_add_desktop_test(quesail-cn-pg-dba-tests quesail-cn-pg-dba
 
 quesail_add_desktop_test(quesail-opengauss-cluster-tests quesail-opengauss-cluster
     SOURCES tests/opengauss_cluster_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-cluster-support-tests quesail-cluster-support
+    SOURCES tests/cluster_support_test.cpp
     TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-clickhouse-dba-tests quesail-clickhouse-dba
@@ -966,6 +971,14 @@ endif()
 quesail_add_core_test(quesail-firebird-extended-objects-tests quesail-firebird-extended-objects
     SOURCES tests/firebird_extended_objects_test.cpp
     TIMEOUT 120)
+
+quesail_add_core_test(quesail-trigger-header-firebird-tests quesail-trigger-header-firebird
+    SOURCES tests/trigger_header_and_firebird_test.cpp
+    TIMEOUT 60)
+
+quesail_add_core_test(quesail-gbase8s-mysql-temporal-tests quesail-gbase8s-mysql-temporal
+    SOURCES tests/gbase8s_mysql_mode_and_temporal_test.cpp
+    TIMEOUT 60)
 
 quesail_add_desktop_test(quesail-column-hover-view-trace-tests quesail-column-hover-view-trace
     SOURCES tests/column_hover_view_trace_test.cpp

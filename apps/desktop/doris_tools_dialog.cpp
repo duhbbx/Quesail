@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dba_cluster_attach.hpp"
 #include "doris_tools_dialog.hpp"
 #include "doris_governance_page.hpp"
 #include "doris_ingest_page.hpp"
@@ -229,6 +230,7 @@ void DorisToolsDialog::buildUi() {
     pages_->addWidget(wrapInScrollPage(ingestPage_));
     pages_->addWidget(wrapInScrollPage(governancePage_));
     topLayout->addWidget(pages_, 1);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendConsole(msg); });
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
     sidebar_->setCurrentRow(0);

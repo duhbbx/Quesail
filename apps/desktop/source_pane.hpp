@@ -5,6 +5,7 @@
 class SqlEditor;
 class SqlEditorArea;
 class SqlProblemsPane;
+class TriggerHeaderBar;
 class QLineEdit;
 class QToolButton;
 class QTableView;
@@ -50,6 +51,7 @@ public:
         const QString &baselineSql, const QString &currentSql, bool dark);
     bool showModifiedLineHighlights() const { return showModifiedLineHighlights_; }
     void setShowModifiedLineHighlights(bool enabled);
+    QString saveableSourceSql() const;
     QString exportableSourceSql() const;
     bool saveSourceToLocalFile(const QString &path = {});
     QString tabTitle() const;
@@ -87,6 +89,7 @@ protected:
 private:
     SqlEditorArea *editorArea_;
     SqlProblemsPane *problemsPane_ = nullptr;
+    TriggerHeaderBar *triggerHeaderBar_ = nullptr;
     QTabWidget* sections_;
     QHBoxLayout *toolbar_, *splitToolbar_;
     QWidget *splitToolRow_;

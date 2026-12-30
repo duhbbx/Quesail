@@ -50,6 +50,10 @@ public:
   quesail::DatabaseKind kind;
   bool calciteExtensions = false;
   bool qualifyColumnsWithAlias = false;
+  sc::AutoTableAliasMode autoTableAlias = sc::AutoTableAliasMode::Off;
+  sc::TableAliasStyle tableAliasStyle = sc::TableAliasStyle::Initials;
+  bool tableAliasUseAs = false;
+  bool tableAliasUppercase = false;
   bool suggestSequenceNames = true;
   sc::KeywordCase keywordCase = sc::KeywordCase::Upper;
   quesail::sql::compiler::ServerVersionOptions versions;
@@ -691,6 +695,10 @@ void CompletionTask::runGuardedInner() {
     params.profile = profile;
     params.calciteExtensions = calciteExtensions;
     params.qualifyColumnsWithAlias = qualifyColumnsWithAlias;
+    params.autoTableAlias = autoTableAlias;
+    params.tableAliasStyle = tableAliasStyle;
+    params.tableAliasUseAs = tableAliasUseAs;
+    params.tableAliasUppercase = tableAliasUppercase;
     params.suggestSequenceNames = suggestSequenceNames;
     params.explicitRequest = result.explicitRequest;
     params.keywordCase = keywordCase;
@@ -1019,6 +1027,18 @@ void SqlCompletionController::setQualifyColumnsWithAlias(bool enabled) {
   qualifyColumnsWithAlias_ = enabled;
   invalidate();
 }
+void SqlCompletionController::setAutoTableAliasOptions(quesail::sql::compiler::AutoTableAliasMode mode,
+                                                       quesail::sql::compiler::TableAliasStyle style,
+                                                       bool useAs,
+                                                       bool uppercase) {
+  if (autoTableAliasMode_ == mode && tableAliasStyle_ == style &&
+      tableAliasUseAs_ == useAs && tableAliasUppercase_ == uppercase) return;
+  autoTableAliasMode_ = mode;
+  tableAliasStyle_ = style;
+  tableAliasUseAs_ = useAs;
+  tableAliasUppercase_ = uppercase;
+  invalidate();
+}
 void SqlCompletionController::setSuggestSequenceNames(bool enabled) {
   if (suggestSequenceNames_ == enabled) return;
   suggestSequenceNames_ = enabled;
@@ -1208,6 +1228,8 @@ void SqlCompletionController::start() {
   if (insertionEnd_ == task->cursor) task->recentInputLength = insertionEnd_ - insertionStart_;
   task->kind = kind_; task->calciteExtensions = calciteExtensions_;
   task->qualifyColumnsWithAlias = qualifyColumnsWithAlias_; task->suggestSequenceNames = suggestSequenceNames_;
+  task->autoTableAlias = autoTableAliasMode_; task->tableAliasStyle = tableAliasStyle_;
+  task->tableAliasUseAs = tableAliasUseAs_; task->tableAliasUppercase = tableAliasUppercase_;
   task->keywordCase = keywordCase_;
   task->versions = quesail::compilerVersionsWithMetadata(serverVersions_, kind_, database_, metadata_);
   task->database = database_;

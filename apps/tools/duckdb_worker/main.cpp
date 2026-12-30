@@ -279,9 +279,38 @@ Json runQueryRequest(duckdb_connection conn, const Json &req, const std::atomic<
         }
     } progGuard{progMu, progCv, progDone, progThread};
 
-    const std::string upperPrefix = toUpperAscii(quesail::duckdb_fmt_std::trimAscii(sql).substr(0, 24));
+    auto skipLeadingCommentsAndSpace = [](const std::string &s) -> size_t {
+        size_t i = 0;
+        const size_t n = s.size();
+        while (i < n) {
+            const unsigned char ch = static_cast<unsigned char>(s[i]);
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                ++i;
+            } else if (i + 1 < n && s[i] == '-' && s[i + 1] == '-') {
+                i += 2;
+                while (i < n && s[i] != '\n') ++i;
+            } else if (i + 1 < n && s[i] == '/' && s[i + 1] == '*') {
+                i += 2;
+                while (i + 1 < n && !(s[i] == '*' && s[i + 1] == '/')) ++i;
+                i = (i + 1 < n) ? i + 2 : n;
+            } else {
+                break;
+            }
+        }
+        return i;
+    };
+    const size_t codePos = skipLeadingCommentsAndSpace(sql);
+    const std::string upperPrefix = toUpperAscii(sql.substr(codePos, 24));
+    size_t wordEnd = 0;
+    while (wordEnd < upperPrefix.size() &&
+           ((upperPrefix[wordEnd] >= 'A' && upperPrefix[wordEnd] <= 'Z') || upperPrefix[wordEnd] == '_')) {
+        ++wordEnd;
+    }
+    const std::string firstWord = upperPrefix.substr(0, wordEnd);
+    const bool isTxControl = (firstWord == "BEGIN" || firstWord == "START" || firstWord == "COMMIT" ||
+                              firstWord == "ROLLBACK" || firstWord == "ABORT" || firstWord == "END");
     const bool multiStmtDirect = params.empty() &&
-        (startsWith(upperPrefix, "COPY FROM DATABASE") || startsWith(upperPrefix, "IMPORT DATABASE"));
+        (isTxControl || startsWith(upperPrefix, "COPY FROM DATABASE") || startsWith(upperPrefix, "IMPORT DATABASE"));
     Result result;
     auto cancelledObj = [] {
         Json r = Json::object();

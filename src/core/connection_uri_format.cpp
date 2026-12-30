@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "quesail/cluster_endpoints.hpp"
 #include "quesail/connection_uri_format.hpp"
 #include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
@@ -444,7 +445,12 @@ QString formatConnectionUrl(const ConnectionProfile &rawProfile, bool includePas
         QString url = standardSchemeUrl(QStringLiteral("mongodb"), profile, includePassword, true);
         const QString authDb = profile.mongoAuthDatabase.trimmed();
         if (!url.isEmpty() && !authDb.isEmpty())
-            url += QStringLiteral("?authSource=") + urlEncode(authDb);
+            url = appendQueryParam(url, QStringLiteral("authSource"), authDb);
+        const auto mOpts = parseMongoClusterOptions(profile.advanced.extraOptions);
+        if (!url.isEmpty() && !mOpts.replicaSet.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("replicaSet"), mOpts.replicaSet);
+        if (!url.isEmpty() && !mOpts.readPreference.isEmpty())
+            url = appendQueryParam(url, QStringLiteral("readPreference"), mOpts.readPreference);
         return url;
     }
 

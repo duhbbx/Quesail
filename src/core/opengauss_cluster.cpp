@@ -2,22 +2,14 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/opengauss_cluster.hpp"
 
+#include "quesail/cluster_broadcast.hpp"
+#include "quesail/cluster_endpoints.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/i18n.hpp"
-#include "quesail/jdbc_url_parser.hpp"
 
-#include <QElapsedTimer>
-#include <QHash>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QRegularExpression>
-#include <QSet>
 #include <algorithm>
-#include <atomic>
 #include <exception>
-#include <thread>
-#include <vector>
 
 namespace quesail {
 namespace {
@@ -64,90 +56,6 @@ QString formatBytesHuman(qint64 bytes) {
     return QStringLiteral("%1 GB").arg(double(bytes) / (1024.0 * 1024.0 * 1024.0), 0, 'f', 2);
 }
 
-QString stripClusterRoutingOptions(const QString &extraOptions) {
-    QStringList kept;
-    for (const auto &entry : parseConnectionExtraOptions(extraOptions)) {
-        const QString k = entry.first.trimmed();
-        if (k.compare(QLatin1String("targetServerType"), Qt::CaseInsensitive) == 0 ||
-            k.compare(QLatin1String("autoBalance"), Qt::CaseInsensitive) == 0 ||
-            k.compare(QLatin1String("loadBalanceHosts"), Qt::CaseInsensitive) == 0)
-            continue;
-        kept.append(entry.first + QLatin1Char('=') + entry.second);
-    }
-    return kept.join(QLatin1Char('\n'));
-}
-
-QString rewriteSingleNodeUrl(const QString &rawUrl, const QString &host, int port, const QString &database) {
-    const QString trimmed = rawUrl.trimmed();
-    const int schemeSep = trimmed.indexOf(QLatin1String("://"));
-    if (schemeSep < 0)
-        return {};
-    const QString prefix = trimmed.left(schemeSep + 3);
-    const int authStart = schemeSep + 3;
-    int authEnd = int(trimmed.size());
-    for (int i = authStart; i < int(trimmed.size()); ++i) {
-        const QChar ch = trimmed.at(i);
-        if (ch == QLatin1Char('/') || ch == QLatin1Char('?') || ch == QLatin1Char(';') || ch == QLatin1Char('#')) {
-            authEnd = i;
-            break;
-        }
-    }
-    const QString hostFmt = host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('['))
-        ? (QLatin1Char('[') + host + QLatin1Char(']')) : host;
-    const QString authority = hostFmt + QLatin1Char(':') + QString::number(port);
-    QString tail = trimmed.mid(authEnd);
-    // Strip cluster-routing query options so this profile strictly targets this node.
-    const int qPos = tail.indexOf(QLatin1Char('?'));
-    if (qPos >= 0) {
-        const int hashPos = tail.indexOf(QLatin1Char('#'), qPos);
-        const QString pathPart = tail.left(qPos);
-        const QString qPart = hashPos >= 0 ? tail.mid(qPos + 1, hashPos - qPos - 1) : tail.mid(qPos + 1);
-        const QString fragPart = hashPos >= 0 ? tail.mid(hashPos) : QString{};
-        QStringList kept;
-        for (const QString &item : qPart.split(QLatin1Char('&'), Qt::SkipEmptyParts)) {
-            const QString key = item.section(QLatin1Char('='), 0, 0).trimmed();
-            if (key.compare(QLatin1String("targetServerType"), Qt::CaseInsensitive) == 0 ||
-                key.compare(QLatin1String("autoBalance"), Qt::CaseInsensitive) == 0 ||
-                key.compare(QLatin1String("loadBalanceHosts"), Qt::CaseInsensitive) == 0)
-                continue;
-            kept.append(item);
-        }
-        tail = pathPart + (kept.isEmpty() ? QString{} : (QLatin1Char('?') + kept.join(QLatin1Char('&')))) + fragPart;
-    }
-    const QString rebuilt = prefix + authority + tail;
-    return database.isEmpty() ? rebuilt : rewritePostgresJdbcUrlDatabase(rebuilt, database);
-}
-
-bool parseHostPort(const QString &raw, int fallbackPort, QString &hostOut, int &portOut) {
-    QString t = raw.trimmed();
-    if (t.isEmpty() || t.contains(QLatin1Char(' ')) || t.contains(QLatin1Char('/')))
-        return false;
-    portOut = fallbackPort > 0 ? fallbackPort : 5432;
-    if (t.startsWith(QLatin1Char('['))) {
-        const int closeIdx = t.indexOf(QLatin1Char(']'));
-        if (closeIdx <= 1) return false;
-        hostOut = t.mid(1, closeIdx - 1);
-        if (closeIdx + 2 < int(t.size()) && t.at(closeIdx + 1) == QLatin1Char(':')) {
-            bool ok = false;
-            const int p = t.mid(closeIdx + 2).toInt(&ok);
-            if (!ok || p < 1 || p > 65535) return false;
-            portOut = p;
-        }
-        return !hostOut.isEmpty();
-    }
-    const int colon = t.lastIndexOf(QLatin1Char(':'));
-    if (colon > 0 && t.indexOf(QLatin1Char(':')) == colon) {
-        hostOut = t.left(colon).trimmed();
-        bool ok = false;
-        const int p = t.mid(colon + 1).toInt(&ok);
-        if (!ok || p < 1 || p > 65535) return false;
-        portOut = p;
-    } else {
-        hostOut = t;
-    }
-    return !hostOut.isEmpty();
-}
-
 QueryResult runSingle(const ConnectionProfile &profile, const QString &sql, const Cancellation &cancel, QString *errOut) {
     try {
         auto scoped = profile;
@@ -162,17 +70,6 @@ QueryResult runSingle(const ConnectionProfile &profile, const QString &sql, cons
         if (errOut) *errOut = res.error;
         return res;
     }
-}
-
-QString csvEscape(const QString &value) {
-    QString out = value;
-    const bool quote = out.contains(QLatin1Char(',')) || out.contains(QLatin1Char('"')) ||
-                       out.contains(QLatin1Char('\n')) || out.contains(QLatin1Char('\r'));
-    if (quote) {
-        out.replace(QLatin1Char('"'), QStringLiteral("\"\""));
-        return QLatin1Char('"') + out + QLatin1Char('"');
-    }
-    return out;
 }
 
 } // namespace
@@ -598,227 +495,20 @@ QVector<OpenGaussPartitionTableSummary> fetchOpenGaussPartitionSummary(
 QVector<ClusterSqlTarget> resolveClusterTargetsFromProfile(
     const ConnectionProfile &profile,
     const QVector<OpenGaussClusterMember> &discovered) {
-    QVector<ClusterSqlTarget> targets;
-    QSet<QString> seen;
-    const int defaultPort = profile.port > 0 ? profile.port : 5432;
-    const QString baseDb = profile.database.isEmpty()
-        ? (!profile.jdbcConnectionUrl.trimmed().isEmpty()
-               ? parseJdbcConnectionUrl(profile.jdbcConnectionUrl, profile.driver).database
-               : QString{})
-        : profile.database;
-
-    const auto addEndpoint = [&](const QString &rawHost, int port, const QString &role, const QString &labelHint) {
-        QString host;
-        int parsedPort = port > 0 ? port : defaultPort;
-        if (!parseHostPort(rawHost, parsedPort, host, parsedPort))
-            return;
-        const QString key = host.toLower() + QLatin1Char(':') + QString::number(parsedPort);
-        if (seen.contains(key))
-            return;
-        seen.insert(key);
-        ClusterSqlTarget t;
-        t.host = host;
-        t.port = parsedPort;
-        t.role = role;
-        t.label = !labelHint.isEmpty() ? labelHint : key;
-        t.profile = profile;
-        t.profile.host = host;
-        t.profile.port = parsedPort;
-        t.profile.database = baseDb;
-        t.profile.advanced.extraOptions = stripClusterRoutingOptions(profile.advanced.extraOptions);
-        if (!profile.jdbcConnectionUrl.trimmed().isEmpty()) {
-            const QString singleUrl = rewriteSingleNodeUrl(profile.jdbcConnectionUrl, host, parsedPort, baseDb);
-            if (!singleUrl.isEmpty())
-                t.profile.jdbcConnectionUrl = singleUrl;
-        }
-        targets.push_back(std::move(t));
-    };
-
-    bool parsedUrlHosts = false;
-    if (!profile.jdbcConnectionUrl.trimmed().isEmpty()) {
-        const QString raw = profile.jdbcConnectionUrl.trimmed();
-        const int schemeSep = raw.indexOf(QLatin1String("://"));
-        if (schemeSep >= 0) {
-            const int authStart = schemeSep + 3;
-            int authEnd = int(raw.size());
-            for (int i = authStart; i < int(raw.size()); ++i) {
-                const QChar ch = raw.at(i);
-                if (ch == QLatin1Char('/') || ch == QLatin1Char('?') || ch == QLatin1Char(';') || ch == QLatin1Char('#')) {
-                    authEnd = i;
-                    break;
-                }
-            }
-            const QString authority = raw.mid(authStart, authEnd - authStart);
-            const int before = int(targets.size());
-            for (const QString &part : authority.split(QLatin1Char(','), Qt::SkipEmptyParts))
-                addEndpoint(part, defaultPort, {}, {});
-            parsedUrlHosts = int(targets.size()) > before;
-        }
-    }
-    if (!parsedUrlHosts && !profile.host.trimmed().isEmpty()) {
-        for (const QString &part : profile.host.split(QLatin1Char(','), Qt::SkipEmptyParts))
-            addEndpoint(part, defaultPort, {}, {});
-    }
+    QVector<ClusterMemberEndpoint> endpoints;
+    const int defPort = profile.port > 0 ? profile.port : 5432;
     for (const auto &m : discovered) {
-        if (!m.peerAddr.isEmpty())
-            addEndpoint(m.peerAddr, defaultPort, m.role, m.nodeName);
-        if (!m.localAddr.isEmpty())
-            addEndpoint(m.localAddr, defaultPort, m.role, m.nodeName);
-    }
-    return targets;
-}
-
-ClusterSqlBroadcastResult executeClusterSqlBroadcast(
-    const QVector<ClusterSqlTarget> &targets,
-    const QString &sql,
-    const Cancellation &cancel,
-    int maxConcurrency,
-    QueryLimits perNodeLimits) {
-    ClusterSqlBroadcastResult result;
-    result.sql = sql.trimmed();
-    if (targets.isEmpty() || result.sql.isEmpty())
-        return result;
-
-    QElapsedTimer totalTimer;
-    totalTimer.start();
-
-    const int n = int(targets.size());
-    result.outcomes.resize(n);
-    std::atomic<int> nextIndex{0};
-    const int workers = qBound(1, qMin(maxConcurrency, n), 8);
-
-    std::vector<std::thread> pool;
-    pool.reserve(std::size_t(workers));
-    for (int w = 0; w < workers; ++w) {
-        pool.emplace_back([&]() {
-            while (true) {
-                if (cancel && cancel->load())
-                    break;
-                const int idx = nextIndex.fetch_add(1);
-                if (idx >= n)
-                    break;
-                const auto &target = targets.at(idx);
-                ClusterSqlNodeOutcome out;
-                out.targetLabel = target.label.isEmpty()
-                    ? (target.host + QLatin1Char(':') + QString::number(target.port)) : target.label;
-                out.endpoint = target.host + QLatin1Char(':') + QString::number(target.port);
-                out.role = target.role;
-
-                QElapsedTimer nodeTimer;
-                nodeTimer.start();
-                try {
-                    auto scoped = target.profile;
-                    scoped.advanced.initialSql.clear();
-                    auto db = connectDatabase(scoped);
-                    const auto qres = db->execute(result.sql, perNodeLimits, cancel);
-                    out.durationMs = nodeTimer.elapsed();
-                    out.truncated = qres.truncated || qres.cellTruncated;
-                    out.affectedRows = qres.affectedRows;
-                    if (qres.cancelled || (cancel && cancel->load())) {
-                        out.error = trText(QStringLiteral("操作已停止"));
-                    } else if (!qres.error.isEmpty()) {
-                        out.error = qres.error;
-                    } else {
-                        out.succeeded = true;
-                        out.columns = qres.columns;
-                        out.rows = qres.rows;
-                    }
-                } catch (const std::exception &ex) {
-                    out.durationMs = nodeTimer.elapsed();
-                    out.error = QString::fromUtf8(ex.what());
-                }
-                result.outcomes[idx] = std::move(out);
-            }
-        });
-    }
-    for (auto &t : pool)
-        t.join();
-
-    result.cancelled = cancel && cancel->load();
-    result.totalDurationMs = totalTimer.elapsed();
-    for (const auto &o : result.outcomes) {
-        if (o.targetLabel.isEmpty() && o.endpoint.isEmpty())
-            continue;
-        if (o.succeeded) ++result.succeededCount;
-        else ++result.failedCount;
-    }
-    return result;
-}
-
-QString formatClusterBroadcastCsv(const ClusterSqlBroadcastResult &result) {
-    QStringList cols{QStringLiteral("_node"), QStringLiteral("_endpoint"), QStringLiteral("_role"),
-                     QStringLiteral("_status"), QStringLiteral("_duration_ms"), QStringLiteral("_error")};
-    QSet<QString> seenCols;
-    for (const auto &o : result.outcomes) {
-        for (const QString &c : o.columns) {
-            if (!seenCols.contains(c)) {
-                seenCols.insert(c);
-                cols.append(c);
+        for (const QString &addr : {m.peerAddr, m.localAddr}) {
+            if (addr.trimmed().isEmpty())
+                continue;
+            const auto parsed = parseClusterEndpoints(addr, defPort);
+            if (!parsed.isEmpty()) {
+                const auto &ep = parsed.first();
+                endpoints.push_back(ClusterMemberEndpoint{m.nodeName, ep.host, ep.port > 0 ? ep.port : defPort, m.role});
             }
         }
     }
-    QStringList lines;
-    lines.append(cols.join(QLatin1Char(',')));
-    for (const auto &o : result.outcomes) {
-        if (o.targetLabel.isEmpty() && o.endpoint.isEmpty())
-            continue;
-        const QString status = o.succeeded ? QStringLiteral("OK") : QStringLiteral("ERROR");
-        if (o.rows.isEmpty()) {
-            QStringList cells{csvEscape(o.targetLabel), csvEscape(o.endpoint), csvEscape(o.role),
-                              status, QString::number(o.durationMs), csvEscape(o.error)};
-            for (int i = 6; i < int(cols.size()); ++i) cells.append(QString{});
-            lines.append(cells.join(QLatin1Char(',')));
-        } else {
-            for (const auto &row : o.rows) {
-                QHash<QString, QString> rowMap;
-                for (int c = 0; c < int(o.columns.size()) && c < int(row.size()); ++c)
-                    rowMap.insert(o.columns.at(c), row.at(c).isNull() ? QString{} : row.at(c).toString());
-                QStringList cells{csvEscape(o.targetLabel), csvEscape(o.endpoint), csvEscape(o.role),
-                                  status, QString::number(o.durationMs), csvEscape(o.error)};
-                for (int i = 6; i < int(cols.size()); ++i)
-                    cells.append(csvEscape(rowMap.value(cols.at(i))));
-                lines.append(cells.join(QLatin1Char(',')));
-            }
-        }
-    }
-    return lines.join(QLatin1Char('\n'));
-}
-
-QString formatClusterBroadcastJson(const ClusterSqlBroadcastResult &result) {
-    QJsonObject root;
-    root.insert(QStringLiteral("sql"), result.sql);
-    root.insert(QStringLiteral("succeededCount"), result.succeededCount);
-    root.insert(QStringLiteral("failedCount"), result.failedCount);
-    root.insert(QStringLiteral("cancelled"), result.cancelled);
-    root.insert(QStringLiteral("totalDurationMs"), result.totalDurationMs);
-    QJsonArray arr;
-    for (const auto &o : result.outcomes) {
-        if (o.targetLabel.isEmpty() && o.endpoint.isEmpty())
-            continue;
-        QJsonObject obj;
-        obj.insert(QStringLiteral("node"), o.targetLabel);
-        obj.insert(QStringLiteral("endpoint"), o.endpoint);
-        obj.insert(QStringLiteral("role"), o.role);
-        obj.insert(QStringLiteral("succeeded"), o.succeeded);
-        obj.insert(QStringLiteral("durationMs"), o.durationMs);
-        obj.insert(QStringLiteral("affectedRows"), o.affectedRows);
-        obj.insert(QStringLiteral("truncated"), o.truncated);
-        obj.insert(QStringLiteral("error"), o.error);
-        QJsonArray colArr;
-        for (const QString &c : o.columns) colArr.append(c);
-        obj.insert(QStringLiteral("columns"), colArr);
-        QJsonArray rowArr;
-        for (const auto &row : o.rows) {
-            QJsonArray r;
-            for (const auto &val : row)
-                r.append(val.isNull() ? QJsonValue() : QJsonValue::fromVariant(val));
-            rowArr.append(r);
-        }
-        obj.insert(QStringLiteral("rows"), rowArr);
-        arr.append(obj);
-    }
-    root.insert(QStringLiteral("outcomes"), arr);
-    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return resolveGenericClusterTargets(profile, endpoints);
 }
 
 } // namespace quesail

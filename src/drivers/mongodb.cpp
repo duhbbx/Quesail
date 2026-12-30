@@ -1,3 +1,4 @@
+#include "quesail/cluster_endpoints.hpp"
 #include "quesail/database.hpp"
 #include "quesail/document_commands.hpp"
 #include "collector.hpp"
@@ -48,13 +49,7 @@ class MongoDatabase final : public Database {
 
     static Client connect(const ConnectionProfile& p) {
         static MongoRuntime runtime;
-        auto host = p.transportHost.isEmpty() ? p.host : p.transportHost;
-        if (host.startsWith('[') && host.endsWith(']')) host = host.mid(1, host.size() - 2);
-        if (QHostAddress(host).protocol() == QAbstractSocket::IPv6Protocol && !host.contains('%'))
-            host = '[' + host + ']';
-        else if (!QRegularExpression("^[A-Za-z0-9_.-]+$").match(host).hasMatch())
-            native::fail("MongoDB 主机名或 IP 地址无效");
-        const auto address = QString("mongodb://%1:%2").arg(host).arg(p.transportPort ? p.transportPort : p.port).toUtf8();
+        const auto address = buildMongoClusterUriString(p).toUtf8();
         Uri uri(mongoc_uri_new(address.constData()), &mongoc_uri_destroy);
         if (!uri) native::fail("无法读取 MongoDB 连接地址");
         if (!p.user.isEmpty()) {

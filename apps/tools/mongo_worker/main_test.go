@@ -87,3 +87,43 @@ func TestHandleOpenAndCommandOfflineErrors(t *testing.T) {
 		t.Fatalf("expected invalid ExtJSON error")
 	}
 }
+
+func TestBuildMongoClientOptionsCluster(t *testing.T) {
+	opts, err := buildMongoClientOptions(request{
+		URI:            "mongodb://mongo1:27017,mongo2:27018/?replicaSet=rs0&readPreference=secondaryPreferred",
+		ReplicaSet:     "rs0",
+		ReadPreference: "secondaryPreferred",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for multi-host URI: %v", err)
+	}
+	if len(opts.Hosts) != 2 || opts.Hosts[0] != "mongo1:27017" || opts.Hosts[1] != "mongo2:27018" {
+		t.Fatalf("unexpected hosts: %+v", opts.Hosts)
+	}
+	if opts.ReplicaSet == nil || *opts.ReplicaSet != "rs0" {
+		t.Fatalf("expected replicaSet rs0, got %+v", opts.ReplicaSet)
+	}
+	if opts.ReadPreference == nil || opts.ReadPreference.Mode().String() != "secondaryPreferred" {
+		t.Fatalf("expected secondaryPreferred, got %+v", opts.ReadPreference)
+	}
+
+	optsSingle, err := buildMongoClientOptions(request{
+		Host:           "127.0.0.1",
+		Port:           27017,
+		ReplicaSet:     "rs1",
+		ReadPreference: "nearest",
+	})
+	if err != nil {
+		t.Fatalf("unexpected error for host+rs: %v", err)
+	}
+	if optsSingle.ReplicaSet == nil || *optsSingle.ReplicaSet != "rs1" {
+		t.Fatalf("expected replicaSet rs1")
+	}
+	if optsSingle.ReadPreference == nil || optsSingle.ReadPreference.Mode().String() != "nearest" {
+		t.Fatalf("expected nearest readPreference")
+	}
+
+	if _, err := buildMongoClientOptions(request{Host: "127.0.0.1", ReadPreference: "bogus"}); err == nil {
+		t.Fatalf("expected error for invalid readPreference")
+	}
+}

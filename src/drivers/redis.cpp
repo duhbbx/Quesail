@@ -1161,7 +1161,7 @@ public:
 private:
     QueryResult databaseProperties(QueryLimits limits,const Cancellation& cancel) {
         QueryResult result;
-        result.columns={"属性","值"};
+        result.columns = QStringList{QStringLiteral("属性"), QStringLiteral("值")};
         const bool cluster=isDirectCluster();
         if (cluster) refreshSlots(bootstrap_);
         else ensureSentinelPrimary();

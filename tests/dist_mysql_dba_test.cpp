@@ -270,7 +270,7 @@ private slots:
         QVERIFY(sidebar != nullptr);
         QVERIFY(pages != nullptr);
         QVERIFY(console != nullptr);
-        QCOMPARE(pages->count(), 4);
+        QCOMPARE(pages->count(), 6);
         QVERIFY(sidebar->width() >= 212);
 
         dlg->switchToPage(0);

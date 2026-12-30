@@ -197,7 +197,7 @@ private slots:
         auto *engineBadge = dlg->findChild<QLabel *>(QStringLiteral("rwDbaEngineBadge"));
         QVERIFY(pages != nullptr);
         QVERIFY(engineBadge != nullptr);
-        QCOMPARE(pages->count(), 4);
+        QCOMPARE(pages->count(), 6);
         QCOMPARE(engineBadge->text(), QStringLiteral("RisingWave"));
 
         for (int i = 0; i < 4; ++i) {

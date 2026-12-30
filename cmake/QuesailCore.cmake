@@ -192,6 +192,7 @@ set(quesail_core_sources
     src/core/firebird_schema_compare.cpp
     src/core/firebird_services.cpp
     src/core/firebird_table_design_ext.cpp
+    src/core/firebird_trigger_design.cpp
     src/core/server_dashboard_firebird.cpp
     src/core/generation_configuration.cpp
     src/core/generation_regex.cpp
@@ -235,6 +236,12 @@ set(quesail_core_sources
     src/core/oceanbase_dba.cpp
     src/core/tidb_dba.cpp
     src/core/cn_pg_dba.cpp
+    src/core/cluster_endpoints.cpp
+    src/core/cluster_broadcast.cpp
+    src/core/cluster_drift.cpp
+    src/core/cluster_probe.cpp
+    src/core/cluster_ssh_telemetry.cpp
+    src/core/cluster_monitors.cpp
     src/core/opengauss_cluster.cpp
     src/core/clickhouse_dba.cpp
     src/core/doris_dba.cpp
@@ -250,6 +257,8 @@ set(quesail_core_sources
     src/core/newsql_dba.cpp
     src/core/dba_live_monitor.cpp
     src/core/dba_health_report.cpp
+    src/core/database_storage_usage.cpp
+    src/core/database_storage_memory.cpp
     src/core/storage_waste_advisor.cpp
     src/core/snowflake_dba.cpp
     src/core/lakehouse_dba.cpp
@@ -309,6 +318,7 @@ set(quesail_core_sources
     src/core/tablespaces.cpp
     src/core/tablespaces_extended.cpp
     src/core/trigger_design.cpp
+    src/core/trigger_metadata.cpp
     src/core/vendor_routines.cpp
     src/core/vertica_routines.cpp
     src/core/view_design.cpp

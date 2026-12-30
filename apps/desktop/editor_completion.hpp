@@ -99,6 +99,10 @@ public:
   }
   void setAutoTriggerDelayMs(int ms);
   void setQualifyColumnsWithAlias(bool enabled);
+  void setAutoTableAliasOptions(quesail::sql::compiler::AutoTableAliasMode mode,
+                                quesail::sql::compiler::TableAliasStyle style,
+                                bool useAs,
+                                bool uppercase);
   void setSuggestSequenceNames(bool enabled);
   void setKeywordCase(quesail::sql::compiler::KeywordCase value);
   int autoTriggerDelayMs() const { return autoTriggerDelayMs_; }
@@ -135,6 +139,10 @@ private:
   QVector<quesail::MetadataSnapshotPtr> related_;
   bool calciteExtensions_ = false;
   bool qualifyColumnsWithAlias_ = false;
+  quesail::sql::compiler::AutoTableAliasMode autoTableAliasMode_ = quesail::sql::compiler::AutoTableAliasMode::Off;
+  quesail::sql::compiler::TableAliasStyle tableAliasStyle_ = quesail::sql::compiler::TableAliasStyle::Initials;
+  bool tableAliasUseAs_ = false;
+  bool tableAliasUppercase_ = false;
   bool suggestSequenceNames_ = true;
   quesail::sql::compiler::KeywordCase keywordCase_ = quesail::sql::compiler::KeywordCase::Upper;
   quesail::sql::compiler::ServerVersionOptions serverVersions_;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dba_cluster_attach.hpp"
 #include "oracle_tools_dialog.hpp"
 #include "oracle_tools_ops_page.hpp"
 
@@ -166,6 +167,7 @@ void OracleToolsDialog::buildUi() {
     pages_->addWidget(buildDiagnosticsPage(pages_));
     opsPage_ = new OracleOpsPage(profile_, [this](const QString &msg) { appendLog(msg); }, pages_);
     pages_->addWidget(opsPage_);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendLog(msg); });
     topLayout->addWidget(pages_, 1);
 
     connect(sidebar_, &QListWidget::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);

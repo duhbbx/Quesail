@@ -424,7 +424,7 @@ public:
                     if(outcome.results.size()>=256 || remaining<128){outcome.result.error="本批结果已达到 256 个结果 / 总缓存上限，剩余语句尚未执行，请分批运行";break;}
                     auto words=sql::lex(text.toStdString(),dialect).tokens;QString first;for(auto t:words)if(t.kind!=sql::TokenKind::Comment){auto utf=text.toUtf8();first=QString::fromUtf8(utf.mid(t.begin,t.end-t.begin)).toUpper();break;}
                     if((first=="COMMIT" || first=="END") && active.db->transactionState()==TransactionState::Failed)throw std::runtime_error("事务已失败，请执行 ROLLBACK");
-                    const bool control=QStringList{"BEGIN","START","COMMIT","ROLLBACK","SAVEPOINT","RELEASE","END"}.contains(first);
+                    const bool control=QStringList{"BEGIN","START","COMMIT","ROLLBACK","ABORT","SAVEPOINT","RELEASE","END"}.contains(first);
                     if(!options.autoCommit && !control && active.db->transactionState()==TransactionState::Idle){auto began=active.db->transaction(TransactionAction::Begin,cancel);if(!began.error.isEmpty())throw std::runtime_error(began.error.toStdString());}
                     const auto* analysis = i < std::size_t(outcome.analysis.statements.size()) ?
                         &outcome.analysis.statements[int(i)] : nullptr;

@@ -16,6 +16,8 @@
 #include "quesail/extended_objects.hpp"
 #include "quesail/grid_analytics.hpp"
 #include "quesail/query_plan.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/sql.hpp"
 #include "quesail/service_bus_commands.hpp"
 #include "quesail/table_design.hpp"
 #include "../apps/tools/duckdb_worker/json_mini.hpp"
@@ -748,6 +750,99 @@ private slots:
             QVERIFY(!verifyComponentManifestSignature(payload, "deadbeef", kp.publicKeyHex));
         }
 #endif
+    }
+
+    void duckDbBeginAndBeginTransactionScripts() {
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("duckdb-tx-test");
+        profile.driver = DatabaseKind::DuckDb;
+        profile.database = QStringLiteral(":memory:");
+        const auto dialect = connectionScriptDialect(profile);
+        const auto checkSplit = [&](const QString &script, int expectedCount) {
+            const QByteArray utf8 = script.toUtf8();
+            const std::string_view src(utf8.constData(), std::size_t(utf8.size()));
+            const auto spans = sql::splitStatements(src, dialect);
+            QCOMPARE(int(spans.size()), expectedCount);
+            for (int i = 0; i < int(spans.size()); ++i) {
+                QVERIFY2(!spans[std::size_t(i)].compound,
+                         "DuckDB BEGIN/BEGIN TRANSACTION must not be treated as a compound block");
+            }
+        };
+
+        const QString beginScript = QStringLiteral(
+            "CREATE TABLE orders (id INTEGER, item VARCHAR); "
+            "INSERT INTO orders VALUES (1, 'pen'), (2, 'book'), (3, 'lamp'); "
+            "BEGIN; "
+            "DELETE FROM orders WHERE id = 1; "
+            "ROLLBACK;");
+        checkSplit(beginScript, 5);
+
+        const QString beginTxScript = QStringLiteral(
+            "CREATE TABLE orders (id INTEGER, item VARCHAR); "
+            "INSERT INTO orders VALUES (1, 'pen'), (2, 'book'), (3, 'lamp'); "
+            "BEGIN TRANSACTION; "
+            "DELETE FROM orders WHERE id = 1; "
+            "ROLLBACK;");
+        checkSplit(beginTxScript, 5);
+
+        const QString commentedTxScript = QStringLiteral(
+            "-- start tx\n"
+            "BEGIN TRANSACTION;\n"
+            "DELETE FROM orders WHERE id = 1;\n"
+            "/* undo */ ROLLBACK;\n"
+            "/* abort */ ABORT;");
+        checkSplit(commentedTxScript, 4);
+
+        // Live end-to-end execution check if DuckDB runtime (embedded or worker) is present.
+        std::unique_ptr<Database> probe;
+        try {
+            probe = connectDatabase(profile);
+        } catch (const std::exception &) {
+            QSKIP("No live DuckDB runtime available in test environment; script-splitting assertions passed");
+        }
+        probe.reset();
+
+        auto runCheck = [&](const QString &txBeginStmt, const QString &txEndStmt) {
+            auto db = connectDatabase(profile);
+            const auto token = cancellation();
+            const QString script = QStringLiteral(
+                "CREATE TABLE orders (id INTEGER, item VARCHAR);\n"
+                "INSERT INTO orders VALUES (1, 'pen'), (2, 'book'), (3, 'lamp');\n"
+                "%1\n"
+                "DELETE FROM orders WHERE id = 1;\n"
+                "%2\n"
+                "SELECT COUNT(*) FROM orders;").arg(txBeginStmt, txEndStmt);
+            const QByteArray utf8 = script.toUtf8();
+            const std::string_view src(utf8.constData(), std::size_t(utf8.size()));
+            const auto spans = sql::splitStatements(src, dialect);
+            QCOMPARE(int(spans.size()), 6);
+            QueryResult last;
+            for (const auto &sp : spans) {
+                QVERIFY(!sp.compound);
+                const auto sv = sql::statementSource(src, sp, dialect);
+                const QString stmt = QString::fromUtf8(sv.data(), int(sv.size()));
+                last = db->execute(stmt, {}, token);
+                QVERIFY2(last.error.isEmpty(), qPrintable(last.error));
+            }
+            QCOMPARE(last.rows.size(), 1);
+            QCOMPARE(last.rows.first().first().toInt(), 3);
+        };
+        runCheck(QStringLiteral("BEGIN;"), QStringLiteral("ROLLBACK;"));
+        runCheck(QStringLiteral("BEGIN TRANSACTION;"), QStringLiteral("ROLLBACK;"));
+        runCheck(QStringLiteral("-- start tx\nBEGIN TRANSACTION;"), QStringLiteral("/* undo */ ROLLBACK;"));
+
+        // Verify comment-prefixed transaction state transitions directly on Database.
+        auto db = connectDatabase(profile);
+        const auto token = cancellation();
+        QCOMPARE(db->transactionState(), TransactionState::Idle);
+        QVERIFY(db->execute(QStringLiteral("-- start\nBEGIN TRANSACTION;"), {}, token).error.isEmpty());
+        QCOMPARE(db->transactionState(), TransactionState::Active);
+        QVERIFY(db->execute(QStringLiteral("/* undo */ ROLLBACK;"), {}, token).error.isEmpty());
+        QCOMPARE(db->transactionState(), TransactionState::Idle);
+        QVERIFY(db->execute(QStringLiteral("BEGIN;"), {}, token).error.isEmpty());
+        QCOMPARE(db->transactionState(), TransactionState::Active);
+        QVERIFY(db->execute(QStringLiteral("/* abort */ ABORT;"), {}, token).error.isEmpty());
+        QCOMPARE(db->transactionState(), TransactionState::Idle);
     }
 };
 

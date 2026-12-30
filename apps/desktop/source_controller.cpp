@@ -430,7 +430,7 @@ void MainWindow::saveSource(SourcePane* pane) {
     if (!guarded) return;
     const auto target = databaseToolProfile(pane->profileId, node);
     if (!target || !guarded || sourceWorkspace(pane)->property("closingWorkspace").toBool() ||
-        !service_.saveSource(*target, pane->baseline, node, pane->editor->toPlainText(), false, pane->requestId))
+        !service_.saveSource(*target, pane->baseline, node, pane->saveableSourceSql(), false, pane->requestId))
         return;
     pane->profile = *target;
     pane->saving = true;

@@ -400,6 +400,7 @@ void MainWindow::showSettings(int category, const QString &mcpConnection, const 
             prev.smartFullwidthPunctuation != preferences_.smartFullwidthPunctuation ||
             prev.autoCloseBracketsAndQuotes != preferences_.autoCloseBracketsAndQuotes ||
             prev.completionQualifyWithAlias != preferences_.completionQualifyWithAlias ||
+            prev.completionAutoTableAlias != preferences_.completionAutoTableAlias || prev.completionTableAliasStyle != preferences_.completionTableAliasStyle || prev.completionTableAliasUseAs != preferences_.completionTableAliasUseAs || prev.capitalizeGeneratedTableAliases != preferences_.capitalizeGeneratedTableAliases ||
             prev.completionSequenceNames != preferences_.completionSequenceNames ||
             prev.completionPrefixOnly != preferences_.completionPrefixOnly ||
             prev.completionMinPrefix != preferences_.completionMinPrefix ||

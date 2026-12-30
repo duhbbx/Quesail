@@ -14,6 +14,7 @@ namespace quesail::ui {
 
 void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QWidget *parent);
 bool attachDbaToolsSubmenu(QMenu *parentMenu, const ConnectionProfile &profile, QWidget *parent);
+void openClusterMonitorForProfile(const ConnectionProfile &profile, QWidget *parent);
 
 void attachExtendedDbaNodeActions(
     QMenu *menu,

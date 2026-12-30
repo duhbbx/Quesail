@@ -246,7 +246,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
     setCentralWidget(root);
     status_ = new quesail::ui::SingleLineStatusLabel("就绪");
     statusBar()->addWidget(status_, 1);
-    appLock_ = quesail::ui::installMainWindowAppLock(this);
+    appLock_ = quesail::ui::installMainWindowAppLock(this); quesail::ui::installDatabaseStorageMonitor(this);
     auto* connectionsStatus = new QWidget; connectionsStatus->setObjectName(QStringLiteral("statusConnections"));
     auto* connectionsLayout = new QHBoxLayout(connectionsStatus); connectionsLayout->setContentsMargins(0, 0, 0, 0); connectionsLayout->setSpacing(5);
     auto* connectionsIcon = new QLabel;

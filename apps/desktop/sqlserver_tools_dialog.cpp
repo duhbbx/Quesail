@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dba_cluster_attach.hpp"
 #include "sqlserver_tools_dialog.hpp"
 #include "sqlserver_tools_ops_page.hpp"
 
@@ -149,6 +150,7 @@ void SqlServerToolsDialog::buildUi() {
     pages_->addWidget(buildDeadlockAndIndexPage());
     opsPage_ = new SqlServerOpsPage(profile_, [this](const QString &msg) { appendConsole(msg); }, pages_);
     pages_->addWidget(opsPage_);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendConsole(msg); });
     topLayout->addWidget(pages_, 1);
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);

@@ -2401,7 +2401,7 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             const auto d=profile.driver==K::GreatSql || profile.driver==K::GoldenDb ? readSourceDefinition(db,profile,node,cancel)
                                                     : readTriggerDefinition(db,profile,node,cancel);
             details.sql=d.sql;
-            const QMap<QString,QString> labels{{"className","所属类"},{"memberName","类成员"},{"table","所属表"},{"tableSchema","表 Schema"},{"state","激活模式"},{"timing","触发时机"},{"event","触发事件"},{"functionName","触发函数"},{"functionSchema","函数 Schema"}};
+            const QMap<QString,QString> labels{{"className","所属类"},{"memberName","类成员"},{"scope","作用域"},{"table","所属表"},{"tableSchema","表 Schema"},{"state","激活模式"},{"timing","触发时机"},{"event","触发事件"},{"position","执行顺序"},{"sqlSecurity","SQL SECURITY"},{"valid","BLR / 有效状态"},{"comment","注释"},{"functionName","触发函数"},{"functionSchema","函数 Schema"}};
             for(auto it=labels.cbegin();it!=labels.cend();++it)add(props,it.value(),d.creationContext[it.key()].toString());
             if(supportsTriggerState(profile.driver) && d.creationContext.contains("enabled"))
                 add(props,"启用",d.creationContext["enabled"].toBool()?"是":"否");

@@ -1,5 +1,6 @@
 #include "cassandra_tracing.hpp"
 #include "extended_drivers.hpp"
+#include "quesail/cluster_endpoints.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/firebird_embedded.hpp"
 #include "quesail/kyuubi_backend.hpp"
@@ -459,9 +460,10 @@ public:
         }
         QVector<QByteArray> keys,values;
         auto add=[&](QByteArray key,QByteArray value){keys<<key;values<<value;};
-        add("host",p.ssl.serverName.isEmpty()?p.host.toUtf8():p.ssl.serverName.toUtf8());
-        if(!p.transportHost.isEmpty())add("hostaddr",p.transportHost.toUtf8());else if(!p.ssl.serverName.isEmpty()){auto host=p.host;if(QHostAddress(host).isNull()){const auto addresses=cachedHostAddressLookup(host);if(addresses.isEmpty())fail("无法解析数据库主机");host=addresses.first();}add("hostaddr",host.toUtf8());}
-        add("port",QByteArray::number(p.transportPort?p.transportPort:p.port));add("dbname",p.database.toUtf8());add("user",effectiveUser.toUtf8());
+        const auto pgMulti = resolvePostgresLibpqMultiHost(p);
+        if (pgMulti.isMultiHost) { add("host", pgMulti.hostsCsv.toUtf8()); add("port", pgMulti.portsCsv.toUtf8()); }
+        else { add("host",p.ssl.serverName.isEmpty()?p.host.toUtf8():p.ssl.serverName.toUtf8()); if(!p.transportHost.isEmpty())add("hostaddr",p.transportHost.toUtf8());else if(!p.ssl.serverName.isEmpty()){auto host=p.host;if(QHostAddress(host).isNull()){const auto addresses=cachedHostAddressLookup(host);if(addresses.isEmpty())fail("无法解析数据库主机");host=addresses.first();}add("hostaddr",host.toUtf8());} add("port",QByteArray::number(p.transportPort?p.transportPort:p.port)); }
+        add("dbname",p.database.toUtf8());add("user",effectiveUser.toUtf8());
         if (!kerberosAuth || !p.password.isEmpty())
             add("password",p.password.toUtf8());
         add("connect_timeout",QByteArray::number(p.advanced.connectTimeout));add("application_name",p.advanced.applicationName.toUtf8());
@@ -903,6 +905,7 @@ public:
                 static const QRegularExpression unquotedLiteral(QStringLiteral("^(?:-?\\d+(?:\\.\\d+)?|ON|OFF|TRUE|FALSE|DEFAULT)$"),
                     QRegularExpression::CaseInsensitiveOption);
                 for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions)) {
+                    if (isClientSideClusterExtraOptionKey(entry.first)) continue;
                     if (!sqlIdent.match(entry.first).hasMatch())
                         fail(quesail::trText(QStringLiteral("MySQL 会话选项名称无效：%1")).arg(entry.first));
                     auto val = entry.second;
@@ -1770,9 +1773,9 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     }
     if (p.driver == DatabaseKind::ClickHouse) {
 #ifdef QUESAIL_HAS_CLICKHOUSE
-        return connectClickHouse(p);
+        return openWithClusterSeedFailover(p, 9000, false, [](const ConnectionProfile& s){ return connectClickHouse(s); });
 #else
-        return connectClickHouseHttp(p);
+        return openWithClusterSeedFailover(p, 8123, false, [](const ConnectionProfile& s){ return connectClickHouseHttp(s); });
 #endif
     }
     if (isMongoFamily(p.driver)) {
@@ -1788,9 +1791,9 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
     if (isPostgresWireKind(p.driver)) return connectPostgresJdbc(p, isolatedProcess);
 #endif
 #ifdef QUESAIL_HAS_MYSQL
-    if (quesail::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver)) return std::make_unique<MySqlDatabase>(p);
-    if (const auto alias=nativeWireProfile(p.driver); alias && alias->protocol==DatabaseKind::MySQL)
-        return std::make_unique<MySqlDatabase>(p);
+    if (quesail::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver) ||
+        (nativeWireProfile(p.driver) && nativeWireProfile(p.driver)->protocol==DatabaseKind::MySQL))
+        return openWithClusterSeedFailover(p, 3306, true, [](const ConnectionProfile& s){ return std::make_unique<MySqlDatabase>(s); });
 #endif
     if (p.driver == quesail::DatabaseKind::SQLServer) {
 #ifdef QUESAIL_HAS_JDBC
@@ -2571,15 +2574,7 @@ bool requiresSessionReconnectBeforeRetry(const QString &errorMessage) {
            s.contains(QStringLiteral("broken pipe"), Qt::CaseInsensitive);
 }
 bool isReadOnlyDemotionError(const QString &errorMessage) {
-    const QString lower = errorMessage.trimmed().toLower();
-    if (lower.isEmpty()) return false;
-    return (lower.contains(QStringLiteral("cannot execute")) && lower.contains(QStringLiteral("in a read-only transaction"))) ||
-           lower.contains(QStringLiteral("cannot set transaction read-write mode during recovery")) ||
-           lower.contains(QStringLiteral("recovery is in progress")) ||
-           (lower.contains(QStringLiteral("read-only transaction")) && lower.contains(QStringLiteral("standby"))) ||
-           lower.contains(QStringLiteral("running with the --read-only")) ||
-           lower.contains(QStringLiteral("--super-read-only")) ||
-           lower.contains(QStringLiteral("ora-16000"));
+    return isClusterReadOnlyDemotionError(errorMessage);
 }
 
 QString normalizeAzureSqlLoginUser(const QString &host, const QString &username) {

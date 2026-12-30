@@ -1,6 +1,7 @@
 #include <QHostAddress>
 #include "quesail/i18n.hpp"
 #include "quesail/driver_packages.hpp"
+#include "quesail/cluster_endpoints.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/firebird_embedded.hpp"
 #include "quesail/http_services.hpp"
@@ -467,9 +468,13 @@ void validateConnectionOptions(const ConnectionProfile& p){
         if (!fbErr.isEmpty()) fail(fbErr);
     }
     if (p.driver==DatabaseKind::DuckDb) { const QString duckErr = validateDuckDbConnectionOptions(p); if (!duckErr.isEmpty()) fail(duckErr); }
-    if (p.driver == DatabaseKind::DocumentDb && !p.tls && !p.ssh.enabled &&
-        !QHostAddress(p.host).isLoopback() && p.host.compare("localhost", Qt::CaseInsensitive) != 0)
-        fail("Amazon DocumentDB 远程连接需要 TLS");
+    if (p.driver == DatabaseKind::DocumentDb && !p.tls && !p.ssh.enabled) {
+        const auto eps = parseClusterEndpoints(p.host, p.port > 0 ? p.port : 27017);
+        const bool allLocal = !eps.isEmpty() && std::all_of(eps.cbegin(), eps.cend(), [](const ClusterEndpoint& ep) {
+            return QHostAddress(ep.host).isLoopback() || ep.host.compare("localhost", Qt::CaseInsensitive) == 0;
+        });
+        if (!allLocal) fail("Amazon DocumentDB 远程连接需要 TLS");
+    }
     if (p.driver==DatabaseKind::ClickHouse || isMongoFamily(p.driver)) {
         if (p.host.isEmpty() || p.port<1 || p.port>65535) fail("请填写有效的主机和端口");
         if (p.readOnly) fail("请使用服务端授权的只读账号");
@@ -647,20 +652,7 @@ void validateConnectionOptions(const ConnectionProfile& p){
     if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled)for(const auto& path:{p.ssl.caFile,p.ssl.certificateFile,p.ssl.keyFile})if(!path.trimmed().isEmpty() && !QFileInfo(expandLocalPath(path)).isFile())fail(quesail::trText(QStringLiteral("证书或密钥文件不存在：%1")).arg(path));
     if(p.tls && p.driver!=DatabaseKind::Dameng && !p.http.enabled && (!p.ssl.certificateFile.isEmpty() != !p.ssl.keyFile.isEmpty()))fail("客户端证书与私钥需要同时提供");
 }
-QString oracleConnectDescriptor(const ConnectionProfile& p){
-    static const QRegularExpression identifier("^[A-Za-z0-9_.:-]+$");
-    if(p.oracle.addressKind==OracleAddressKind::TNS){if(p.ssh.enabled)fail("TNS 别名请在 TNS 配置中设置隧道地址；应用 SSH 隧道请使用基本连接");if(!identifier.match(p.database).hasMatch())fail("TNS 网络服务名包含无效字符");return p.database;}
-    auto host=p.transportHost.isEmpty()?p.host:p.transportHost;host.remove('[');host.remove(']');
-    if(!identifier.match(host).hasMatch() || !identifier.match(p.database).hasMatch())fail("Oracle 主机或服务名包含无效字符");
-    auto text=QString("(DESCRIPTION=(CONNECT_TIMEOUT=%1)(TRANSPORT_CONNECT_TIMEOUT=%1)(ADDRESS=(PROTOCOL=%2)(HOST=%3)(PORT=%4))(CONNECT_DATA=(%5=%6))")
-        .arg(p.advanced.connectTimeout).arg(p.tls?"TCPS":"TCP",host).arg(p.transportPort?p.transportPort:p.port).arg(p.oracle.addressKind==OracleAddressKind::SID?"SID":"SERVICE_NAME",p.database);
-    if(p.tls){auto quote=[](QString value){if(value.contains('"') || value.contains('\n') || value.contains('\r') || value.contains('(') || value.contains(')'))fail("Oracle SSL 参数包含不支持的字符");return "\""+value+"\"";};
-        if(p.ssh.enabled && p.ssl.verification==SslVerification::Identity && p.ssl.serverDN.isEmpty())fail("通过 SSH 验证 Oracle 服务器身份时，请填写服务器证书 DN");
-        text+="(SECURITY=(SSL_SERVER_DN_MATCH="+QString(p.ssl.verification==SslVerification::Identity?"YES":"NO")+")";
-        if(!p.ssl.walletDirectory.isEmpty())text+="(MY_WALLET_DIRECTORY="+quote(p.ssl.walletDirectory)+")";
-        if(!p.ssl.serverDN.isEmpty())text+="(SSL_SERVER_CERT_DN="+quote(p.ssl.serverDN)+")";text+=")";
-    }return text+")";
-}
+QString oracleConnectDescriptor(const ConnectionProfile& p){return buildOracleClusterConnectDescriptor(p);}
 
 bool oracleUsesJdbcThin(const ConnectionProfile &p) {
     return p.driver == DatabaseKind::Oracle && p.oracle.driverMode == OracleDriverMode::Thin &&
@@ -758,6 +750,7 @@ QString buildSqlServerOdbcConnectionString(const ConnectionProfile& p, const QSt
             fail("服务器主机名验证需要 Microsoft ODBC Driver 18");
         text += "HostNameInCertificate=" + escaped(p.ssl.serverName) + ";";
     }
+    text += buildSqlServerOdbcHaSuffix(p);
     return text;
 }
 

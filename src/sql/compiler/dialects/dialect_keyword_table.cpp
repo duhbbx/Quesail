@@ -180,7 +180,7 @@ inline constexpr std::array<DialectKeywordEntry, 170> kKeywordTable = {{
     {"TOP", T::Reserved, kFamNone, kFamNone},
     {"TRUE", T::Reserved, kFamNone, kFamSqlServer | kFamSqlite},
     {"TRUNCATE", T::Reserved, kFamNone, kFamNone},
-    {"TYPE", T::Reserved, kFamNone, kFamSqlServer},
+    {"TYPE", T::Reserved, kFamNone, kFamMySql | kFamSqlServer},
     {"UNION", T::Reserved, kFamNone, kFamNone},
     {"UNIQUE", T::Reserved, kFamNone, kFamNone},
     {"UPDATE", T::Reserved, kFamNone, kFamNone},

@@ -9,6 +9,8 @@ class QJsonObject;
 QString normalizeSavedSqlOpenTarget(const QString &value);
 QString normalizeAiGeneratedSqlTarget(const QString &value);
 QString normalizeUnsavedSqlOnExit(const QString &value);
+QString normalizeCompletionAutoTableAlias(const QString &value);
+QString normalizeCompletionTableAliasStyle(const QString &value);
 SqlParamSyntaxPolicy effectiveSqlParamPolicy(const SqlParamSubstitutionSettings &settings,
                                              quesail::DatabaseKind kind);
 

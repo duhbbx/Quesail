@@ -305,7 +305,7 @@ private slots:
         QVERIFY(console != nullptr);
         QVERIFY(engineBadge != nullptr);
         QCOMPARE(engineBadge->text(), QStringLiteral("Trino"));
-        QCOMPARE(pages->count(), 4);
+        QCOMPARE(pages->count(), 6);
 
         for (int i = 0; i < 4; ++i) {
             sidebar->setCurrentRow(i);

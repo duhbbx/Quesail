@@ -1,4 +1,5 @@
 #include "firebird_extended_ddl.hpp"
+#include "quesail/trigger_metadata.hpp"
 
 #include "quesail/i18n.hpp"
 #include "table_design_internal.hpp"
@@ -311,7 +312,7 @@ QString decodeFirebirdTriggerEvent(int type) {
     if (type == 8194) return QStringLiteral("ON TRANSACTION START");
     if (type == 8195) return QStringLiteral("ON TRANSACTION COMMIT");
     if (type == 8196) return QStringLiteral("ON TRANSACTION ROLLBACK");
-    if (type >= 16384) return QStringLiteral("DDL");
+    if (type >= 16384) return decodeFirebirdTriggerType(type).eventLabel;
     const int t = type + 1;
     const QString timing = (t & 1) ? QStringLiteral("AFTER") : QStringLiteral("BEFORE");
     QStringList events;

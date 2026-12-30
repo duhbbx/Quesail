@@ -98,6 +98,7 @@ ApplicationSettings loadApplicationSettings(const QString &path) {
     s.piiMaskingEnabled = flag("piiMaskingEnabled", false);
     s.prodDefaultReadOnly = flag("prodDefaultReadOnly", true);
     s.productionWatermark = readProductionWatermarkSettings(root.value(QStringLiteral("productionWatermark")).toObject());
+    s.storageAlertJson = QString::fromUtf8(QJsonDocument(root.value(QStringLiteral("storageAlert")).toObject()).toJson(QJsonDocument::Compact));
     s.sshDefaults = quesail::readSshSessionOptions(root.value("sshDefaults").toObject());
     s.sshCursorStyle = SshCursorStyle(number("sshCursorStyle", int(SshCursorStyle::Remote), int(SshCursorStyle::Remote),
                                              int(SshCursorStyle::Underline)));
@@ -571,6 +572,7 @@ void saveApplicationSettings(const QString &path, const ApplicationSettings &s) 
                      {"piiMaskingEnabled", s.piiMaskingEnabled},
                      {"prodDefaultReadOnly", s.prodDefaultReadOnly},
                      {"productionWatermark", writeProductionWatermarkSettings(s.productionWatermark)},
+                     {"storageAlert", QJsonDocument::fromJson(s.storageAlertJson.toUtf8()).object()},
                      {"automaticUpdateCheck", s.automaticUpdateCheck},
                      {"debugLogEnabled", s.debugLogEnabled},
                      {"editorWordWrap", s.editorWordWrap},

@@ -6,9 +6,14 @@
 #include "data_pane.hpp"
 #include "editor_live_template_session.hpp"
 #include "live_template_manager_dialog.hpp"
+#include "database_storage_monitor.hpp"
+#include "database_storage_pane.hpp"
 #include "fulltext_data_search_pane.hpp"
 #include "connection_controller.hpp"
 #include "navigation_pane.hpp"
+#include "quesail/local_store.hpp"
+#include <QJsonDocument>
+#include <QTimer>
 #include "local_kv_browser_pane.hpp"
 #include "main_window.hpp"
 #include "pii_compliance_pane.hpp"
@@ -104,6 +109,10 @@ void appendWave2ToolsMenuActions(QMenu *tableMenu, QMenu *queryMenu, QMenu *tool
             ->setObjectName(QStringLiteral("toolSqlWorkloadSqo"));
     }
     if (QMenu *govMenu = toolsMenu->findChild<QMenu *>(QStringLiteral("menuGovernanceSecuritySubmenu"))) {
+        addIconAction(*govMenu, QuickActionIcon::Database,
+                      quesail::trText(QStringLiteral("磁盘与内存占用")),
+                      window, [window] { openDatabaseStoragePane(window); })
+            ->setObjectName(QStringLiteral("toolDatabaseStorageUsage"));
         addIconAction(*govMenu, QuickActionIcon::Check,
                       quesail::trText(QStringLiteral("存储瘦身与成本顾问")),
                       window, [window] { openStorageWastePane(window); })
@@ -293,6 +302,110 @@ void openPiiCompliancePane(MainWindow *window) {
                      });
     window->addWorkspaceTab(pane, quesail::trText(QStringLiteral("隐私合规扫描")),
                             quickActionIcon(QuickActionIcon::Protection));
+}
+
+void installDatabaseStorageMonitor(MainWindow *window) {
+    if (!window)
+        return;
+    auto *monitor = new DatabaseStorageMonitor(
+        window,
+        window->statusBar(),
+        quesail::localStorePath(window->dataDirectory_),
+        [window]() -> const QVector<quesail::ConnectionProfile> & { return window->profiles_; },
+        [window] { return quesail::storageAlertPolicyFromJson(QJsonDocument::fromJson(window->preferences_.storageAlertJson.toUtf8()).object()); },
+        [window](const QString &pid, const QString &db) { openDatabaseStoragePane(window, pid, db); },
+        window);
+    monitor->setObjectName(QStringLiteral("databaseStorageMonitor"));
+    QTimer::singleShot(0, window, [window, monitor] {
+        if (!window->navigation_)
+            return;
+        QObject::connect(window->navigation_, &NavigationPane::catalogLoaded, monitor,
+                         [monitor](const QString &id, const quesail::CatalogNode &, const quesail::CatalogResult &res) {
+                             if (res.error.isEmpty())
+                                 monitor->onConnectionCatalogLoaded(id);
+                         });
+    });
+}
+
+void openDatabaseStoragePane(MainWindow *window,
+                             const QString &profileId,
+                             const QString &database,
+                             const QString &schema) {
+    if (!window)
+        return;
+    QString effectiveProfileId = profileId;
+    QString effectiveDatabase = database;
+    QString effectiveSchema = schema;
+    if (effectiveProfileId.isEmpty() && window->navigation_) {
+        for (auto *item = window->navigation_->currentItem(); item; item = item->parent()) {
+            const QString id = item->data(0, Qt::UserRole).toString();
+            const auto node = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
+            if (effectiveSchema.isEmpty()) {
+                if (!node.schema.isEmpty())
+                    effectiveSchema = node.schema;
+                else if (node.kind == QLatin1String("schema") && !node.name.isEmpty())
+                    effectiveSchema = node.name;
+            }
+            if (effectiveDatabase.isEmpty()) {
+                if (!node.database.isEmpty())
+                    effectiveDatabase = node.database;
+                else if (node.kind == QLatin1String("database") && !node.name.isEmpty())
+                    effectiveDatabase = node.name;
+            }
+            if (!id.isEmpty()) {
+                effectiveProfileId = id;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < window->tabs_->count(); ++i) {
+        if (auto *existing = qobject_cast<DatabaseStoragePane *>(window->tabs_->widget(i))) {
+            existing->focusProfile(effectiveProfileId, effectiveDatabase, effectiveSchema);
+            window->tabs_->setCurrentIndex(i);
+            return;
+        }
+    }
+    auto *monitor = window->findChild<DatabaseStorageMonitor *>(QStringLiteral("databaseStorageMonitor"));
+    auto *pane = new DatabaseStoragePane(
+        window->profiles_,
+        quesail::localStorePath(window->dataDirectory_),
+        [window](const QString &id) {
+            return window->connectionController_
+                       ? window->connectionController_->authenticatedProfile(id)
+                       : std::optional<quesail::ConnectionProfile>{};
+        },
+        [window] { return quesail::storageAlertPolicyFromJson(QJsonDocument::fromJson(window->preferences_.storageAlertJson.toUtf8()).object()); },
+        [window, monitor](const quesail::StorageAlertPolicy &policy) {
+            window->preferences_.storageAlertJson = QString::fromUtf8(QJsonDocument(quesail::storageAlertPolicyToJson(policy)).toJson(QJsonDocument::Compact));
+            saveApplicationSettings(quesail::localStorePath(window->dataDirectory_), window->preferences_);
+            if (monitor)
+                monitor->updatePolicy(policy);
+        },
+        [monitor](const quesail::DatabaseStorageSnapshot &snap) {
+            if (monitor)
+                monitor->ingestSnapshot(snap, false);
+        },
+        effectiveProfileId, effectiveDatabase, effectiveSchema, window);
+    QObject::connect(pane, &DatabaseStoragePane::openTableRequested, window,
+                     [window](const QString &pid, const quesail::CatalogNode &node) {
+                         auto it = window->profiles_.cend();
+                         for (auto cur = window->profiles_.cbegin(); cur != window->profiles_.cend(); ++cur) {
+                             if (cur->id == pid) { it = cur; break; }
+                         }
+                         if (it == window->profiles_.cend())
+                             return;
+                         if (auto *dp = window->createDataPane(*it, node)) {
+                             const int dpIdx = window->addWorkspaceTab(dp, dp->tabTitle(), quesail::ui::databaseIcon(it->driver));
+                             window->tabs_->setCurrentIndex(dpIdx);
+                         }
+                     });
+    QObject::connect(pane, &DatabaseStoragePane::openStorageWasteRequested, window,
+                     [window](const QString &, const QString &, const QString &) {
+                         openStorageWastePane(window);
+                     });
+    const int idx = window->addTranslatedWorkspaceTab(pane, QStringLiteral("磁盘与内存占用"),
+                                                      quickActionIcon(QuickActionIcon::Database));
+    window->tabs_->setCurrentIndex(idx);
 }
 
 } // namespace quesail::ui

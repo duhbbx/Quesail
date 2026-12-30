@@ -1,3 +1,4 @@
+#include "dba_cluster_attach.hpp"
 #include "quesail/brand_compatibility.hpp"
 #include "quesail/i18n.hpp"
 #include "redis_tools_dialog.hpp"
@@ -114,6 +115,8 @@ public:
         layout->addWidget(tabs_);
         addDiagnostics();
         addTransfer();
+        if (const auto prof = resolve_ ? resolve_() : std::nullopt)
+            ui::attachClusterTabsToTabWidget(tabs_, *prof, [this](const QString &msg) { if (status_) status_->setText(msg); });
         status_ = label();
         status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
         layout->addWidget(status_);

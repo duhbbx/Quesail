@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "dameng_tools_dialog.hpp"
 #include "dameng_tools_ops_page.hpp"
+#include "dba_cluster_attach.hpp"
 
 #include "select.hpp"
 #include "theme_style.hpp"
@@ -192,6 +193,7 @@ void DamengToolsDialog::buildUi() {
     pages_->addWidget(buildClusterDiagnosticsPage(pages_));
     opsPage_ = new DamengOpsPage(profile_, [this](const QString &msg) { appendLog(msg); }, pages_);
     pages_->addWidget(opsPage_);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendLog(msg); });
 
     topLayout->addWidget(sidebar_);
     topLayout->addWidget(pages_, 1);

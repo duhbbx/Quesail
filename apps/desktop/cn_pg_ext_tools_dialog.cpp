@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cn_pg_ext_tools_dialog.hpp"
+#include "dba_cluster_attach.hpp"
 
 #include "quesail/i18n.hpp"
 #include "select.hpp"
@@ -151,6 +152,7 @@ void CnPgExtToolsDialog::buildUi() {
     pages_->addWidget(buildSessionsAndLocksPage());
     pages_->addWidget(buildMaintenanceAndBackupPage());
     topLayout->addWidget(pages_, 1);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendConsole(msg); });
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
     sidebar_->setCurrentRow(0);

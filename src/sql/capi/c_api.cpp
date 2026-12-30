@@ -672,6 +672,18 @@ std::string handleComplete(const json::Value &req) {
   opts.maxItems = static_cast<std::size_t>(std::clamp<std::int64_t>(
       req.getInt("limit").value_or(64), 1, 256));
   opts.enableTrace = req.getBool("trace", false);
+  const std::string aliasMode = lowerAscii(req.getString("autoTableAlias", "off"));
+  if (aliasMode == "join_only" || aliasMode == "joinonly") {
+    opts.autoTableAlias = compiler::AutoTableAliasMode::JoinOnly;
+  } else if (aliasMode == "always" || aliasMode == "always_dml_source") {
+    opts.autoTableAlias = compiler::AutoTableAliasMode::AlwaysDmlSource;
+  }
+  const std::string aliasStyle = lowerAscii(req.getString("tableAliasStyle", "initials"));
+  if (aliasStyle == "short_prefix" || aliasStyle == "shortprefix") {
+    opts.tableAliasStyle = compiler::TableAliasStyle::ShortPrefix;
+  }
+  opts.tableAliasUseAs = req.getBool("tableAliasUseAs", false);
+  opts.tableAliasUppercase = req.getBool("tableAliasUppercase", false);
 
   const auto res = compiler::completeSql(
       ctx.dialect, ctx.sql, cursor, ctx.hasCatalog ? &ctx.catalog : nullptr, ctx.names, opts);
@@ -684,6 +696,10 @@ std::string handleComplete(const json::Value &req) {
     io.set("detail", it.detail);
     io.set("insertText", it.insertText);
     io.set("priority", it.priority);
+    if (it.selection > 0) {
+      io.set("cursor", static_cast<std::int64_t>(it.cursor));
+      io.set("selection", static_cast<std::int64_t>(it.selection));
+    }
     items.push(std::move(io));
   }
 

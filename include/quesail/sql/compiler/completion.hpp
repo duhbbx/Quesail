@@ -34,6 +34,15 @@ struct CompletionProviderTrace {
   std::string stage;
   bool claimed = false;
 };
+enum class AutoTableAliasMode {
+  Off,
+  JoinOnly,
+  AlwaysDmlSource,
+};
+enum class TableAliasStyle {
+  Initials,
+  ShortPrefix,
+};
 struct CompletionOptions {
   LanguageOptions language;
   std::size_t maxItems = 128, maxCatalogEntries = 4096;
@@ -45,6 +54,11 @@ struct CompletionOptions {
   // Prefer a declared relation alias in SELECT expressions even when
   // the short column name would be unambiguous.
   bool qualifyColumnsWithAlias = false;
+  // Grammar-site-driven table alias generation on FROM/JOIN/MERGE/UPDATE/DELETE sources.
+  AutoTableAliasMode autoTableAlias = AutoTableAliasMode::Off;
+  TableAliasStyle tableAliasStyle = TableAliasStyle::Initials;
+  bool tableAliasUseAs = false;
+  bool tableAliasUppercase = false;
   KeywordCase keywordCase = KeywordCase::Upper;
   // Expression names only. Explicit sequence members and DDL targets stay available.
   bool suggestSequenceNames = true;

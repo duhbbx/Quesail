@@ -199,6 +199,9 @@ struct ApplicationSettings {
     bool smartFullwidthPunctuation = true;
     bool autoCloseBracketsAndQuotes = true;
     bool completionQualifyWithAlias = false;
+    QString completionAutoTableAlias = QStringLiteral("off");
+    QString completionTableAliasStyle = QStringLiteral("initials");
+    bool completionTableAliasUseAs = false;
     bool completionSequenceNames = true;
     bool completionPrefixOnly = false;
     int completionMinPrefix = 1;
@@ -215,6 +218,7 @@ struct ApplicationSettings {
     int sqlFileStatementLimit = quesail::defaultSqlFileStatements;
     quesail::QuerySafetyPolicy querySafety;
     ProductionWatermarkSettings productionWatermark;
+    QString storageAlertJson;
     DatabaseConsoleSettings databaseConsole;
     ObjectNavigationSettings objectNavigation;
     WorkspaceTabSettings workspaceTabs;

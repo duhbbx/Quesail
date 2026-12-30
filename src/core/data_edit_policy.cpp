@@ -20,6 +20,8 @@
 #include "quesail/spanner.hpp"
 #include "quesail/tdengine.hpp"
 
+#include <QDate>
+#include <QDateTime>
 #include <QHash>
 #include <QRegularExpression>
 #include <algorithm>
@@ -224,6 +226,71 @@ QString bindTypedColumn(QVector<QVariant> &args, const QVariant &value, Database
     if (k == K::Phoenix)
         return phoenixScalarSql(value, column.type);
     auto marker = bindParam(args, value, k);
+    if (usesInformixObjectCatalog(k)) {
+        static const QRegularExpression parenSpec(QStringLiteral(R"(\([^)]*\))"));
+        QString base = column.type;
+        base.remove(parenSpec);
+        base = base.simplified().toUpper();
+        const bool isDate = (base == QLatin1String("DATE"));
+        const bool isTimestamp = (base == QLatin1String("DATETIME") || base.startsWith(QLatin1String("DATETIME ")) ||
+                                  base == QLatin1String("TIMESTAMP") || base.startsWith(QLatin1String("TIMESTAMP ")));
+        if (isDate || isTimestamp) {
+            const int jdbcType = isDate ? 91 : 93;
+            if (isNullValue(value)) {
+                args.last() = QVariant::fromValue(JdbcTypedParameter{jdbcType, QVariant{}});
+            } else if (isDate) {
+                QString normalized;
+                if (value.userType() == QMetaType::QDate) {
+                    normalized = value.toDate().toString(Qt::ISODate);
+                } else if (value.userType() == QMetaType::QDateTime) {
+                    normalized = value.toDateTime().date().toString(Qt::ISODate);
+                } else {
+                    normalized = value.toString().trimmed();
+                    static const QRegularExpression slashDate(QStringLiteral(R"(^(\d{4})/(\d{1,2})/(\d{1,2})(.*)$)"));
+                    const auto slashMatch = slashDate.match(normalized);
+                    if (slashMatch.hasMatch()) {
+                        normalized = slashMatch.captured(1) + QLatin1Char('-') +
+                                     slashMatch.captured(2) + QLatin1Char('-') +
+                                     slashMatch.captured(3) + slashMatch.captured(4);
+                    }
+                    static const QRegularExpression dateWithTime(
+                        QStringLiteral(R"(^(\d{4}-\d{1,2}-\d{1,2})[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?$)"));
+                    const auto dtMatch = dateWithTime.match(normalized);
+                    if (dtMatch.hasMatch())
+                        normalized = dtMatch.captured(1);
+                }
+                args.last() = QVariant::fromValue(JdbcTypedParameter{91, normalized});
+            } else {
+                QString normalized;
+                if (value.userType() == QMetaType::QDateTime) {
+                    const QDateTime dt = value.toDateTime();
+                    normalized = dt.time().msec() == 0
+                        ? dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+                        : dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss.zzz"));
+                } else if (value.userType() == QMetaType::QDate) {
+                    normalized = value.toDate().toString(Qt::ISODate) + QStringLiteral(" 00:00:00");
+                } else {
+                    normalized = value.toString().trimmed();
+                    normalized.replace(QLatin1Char('T'), QLatin1Char(' '));
+                    static const QRegularExpression slashTs(QStringLiteral(R"(^(\d{4})/(\d{1,2})/(\d{1,2})(.*)$)"));
+                    const auto slashMatch = slashTs.match(normalized);
+                    if (slashMatch.hasMatch()) {
+                        normalized = slashMatch.captured(1) + QLatin1Char('-') +
+                                     slashMatch.captured(2) + QLatin1Char('-') +
+                                     slashMatch.captured(3) + slashMatch.captured(4);
+                    }
+                    static const QRegularExpression dateOnly(QStringLiteral(R"(^\d{4}-\d{1,2}-\d{1,2}$)"));
+                    static const QRegularExpression hourMin(QStringLiteral(R"(^\d{4}-\d{1,2}-\d{1,2} \d{1,2}:\d{2}$)"));
+                    if (dateOnly.match(normalized).hasMatch())
+                        normalized += QStringLiteral(" 00:00:00");
+                    else if (hourMin.match(normalized).hasMatch())
+                        normalized += QStringLiteral(":00");
+                }
+                args.last() = QVariant::fromValue(JdbcTypedParameter{93, normalized});
+            }
+            return marker;
+        }
+    }
     if (k == K::Ignite2)
         return ignite2BoundValue(marker, args.last(), column);
     if (k == K::Ignite3)

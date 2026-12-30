@@ -13,6 +13,7 @@ constexpr bool usesInformixObjectCatalog(DatabaseKind kind) {
 
 enum class InformixSqlMode { Native, Configured, Oracle };
 bool gbase8sOracleMode(const ConnectionProfile&);
+bool gbase8sMySqlMode(const ConnectionProfile&);
 ConnectionProfile informixObjectProfile(ConnectionProfile, const CatalogNode&,
                                         InformixSqlMode = InformixSqlMode::Native);
 QString informixDatabase(Database&, const Cancellation&);
