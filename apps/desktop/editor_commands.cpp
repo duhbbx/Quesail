@@ -279,7 +279,7 @@ QImage renderSqlCodeScreenshot(const QString &code, quesail::DatabaseKind kind, 
     p.fillRect(QRectF(0, 0, imgW, imgH), backdrop);
     const QRectF cardRect(margin, margin, cardW, cardH);
     QPainterPath cardPath;
-    cardPath.addRoundedRect(cardRect, 10, 10);
+    cardPath.addRoundedRect(cardRect, 4, 4);
     p.fillPath(cardPath, cardBg);
     p.setClipPath(cardPath);
     p.fillRect(QRectF(margin, margin, cardW, headerH), headerBg);

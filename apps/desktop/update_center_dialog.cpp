@@ -310,9 +310,9 @@ void UpdateCenterDialog::applyTheme() {
         "QDialog#updateCenterDialog { background: %1; }"
         "QFrame#updateCenterHeaderBar { background: %2; border: none; border-bottom: 1px solid %3; }"
         "QLabel#updateCenterTitle { font-size: 18px; font-weight: 700; color: %4; }"
-        "QLabel#updateCenterHeaderBadge { background: %5; color: %6; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
+        "QLabel#updateCenterHeaderBadge { background: %5; color: %6; border-radius: 2px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
         "QFrame#updateCenterContentCard { background: transparent; border: none; }"
-        "QPushButton#updateCenterUpdateAllBtn { background: %7; color: %8; border: none; border-radius: 6px; padding: 6px 14px; font-weight: 600; }"
+        "QPushButton#updateCenterUpdateAllBtn { background: %7; color: %8; border: none; border-radius: 3px; padding: 6px 14px; font-weight: 600; }"
         "QPushButton#updateCenterUpdateAllBtn:hover { background: %9; }"
         "QPushButton#updateCenterUpdateAllBtn:disabled { background: %10; color: %11; }")
                                   .arg(c.bgCanvas, c.bgSurface, c.borderSubtle, c.textPrimary,
@@ -336,7 +336,7 @@ void UpdateCenterDialog::applyTheme() {
             : QStringLiteral(
                   "QToolButton { border: none; border-radius: 0px; border-bottom: 2px solid transparent; "
                   "background: transparent; color: %1; font-size: 13px; font-weight: 500; padding: 8px 12px; }"
-                  "QToolButton:hover { color: %2; background: %3; border-top-left-radius: 6px; border-top-right-radius: 6px; }")
+                  "QToolButton:hover { color: %2; background: %3; border-top-left-radius: 0px; border-top-right-radius: 0px; }")
                   .arg(c.textSecondary, c.textPrimary, c.bgHover);
         if (tabButtons_[std::size_t(i)]->styleSheet() != tabCss)
             tabButtons_[std::size_t(i)]->setStyleSheet(tabCss);

@@ -14,6 +14,17 @@
 - 交互控件使用 `apps/desktop/components.hpp` 中的共用组件。
 - 数据库对象的右键菜单遵守 `node_actions.hpp`，不在数据库对象节点上加入连接管理操作。
 
+## 扁平化与圆角规范
+
+- 桌面端统一采用硬朗极简扁平风格，圆角集中定义在 `apps/desktop/theme_style.hpp` 的 `quesail::ui::UiRadius` 四级常量中：
+  - `UiRadius::None`（`0px`）：工作区面板、`QSplitter` 子区、`QTabBar::tab`（全直角 + `2px` 底部高亮条）、工具条、树/表行选中态。
+  - `UiRadius::Micro`（`2px`）：复选框、Badge/Pill 角标、筛选 Chip、菜单与列表项、紧凑小按钮、进度条、滚动条滑块。
+  - `UiRadius::Control`（`3px`）：按钮、输入框、下拉框、搜索框、`QGroupBox`、`cardPanel`、查找条、`QToolTip`。
+  - `UiRadius::Popup`（`4px`）：顶层右键菜单、`PopupSurface`、下拉与补全浮层（同步驱动 `popupCornerRadius`）。
+- 禁止在 `QSplitter` 内直接放入经 `styleCardPanel(...)` 修饰的圆角卡片，以免产生“直线分割条紧贴圆角顶边”的双线割裂；工作区分栏子面板统一使用 `styleFlatPanel(...)`，顶部贴边配置/工具区使用 `styleToolbarStrip(...)`。
+- 禁止在 `apps/desktop/` 的局部 QSS 或 HTML 模板中新增 `border-radius >= 5px`（含 `999px`、以及 `border-(top|bottom)-(left|right)-radius`）。确属真实几何正圆（如 `QRadioButton::indicator`、等宽高圆形发送按钮或状态圆徽）时，须在同行标注 `radius-allow: <原因>`（CSS 原始字符串内使用 `/* radius-allow: <原因> */`，单行 C++ 字符串行尾使用 `// radius-allow: <原因>`）。
+- 由 `scripts/check-ui-flat-style.py --all`（`scripts/check-ui-standards.sh` 的 `[18/18]`）全量强制拦截回归。
+
 ## 弹层圆角与边框
 
 - 下拉框、筛选候选列表、工具栏菜单和自定义弹层统一使用 `apps/desktop/popup_surface.hpp` 定义的外观。自定义容器复用 `PopupSurface`，补全候选列表使用 `stylePopupList`。

@@ -165,10 +165,10 @@ LocalHistoryDialog::LocalHistoryDialog(const QString &documentKey,
 void LocalHistoryDialog::applyThemeStyles() {
     const auto &c = quesail::activeThemeSpec().colors;
     addedBadge_->setStyleSheet(
-        QStringLiteral("QLabel { background:%1; color:%2; border-radius:8px; padding:1px 7px; font-size:11px; font-weight:600; }")
+        QStringLiteral("QLabel { background:%1; color:%2; border-radius:2px; padding:1px 7px; font-size:11px; font-weight:600; }")
             .arg(c.badgeDevBg, c.badgeDevFg));
     removedBadge_->setStyleSheet(
-        QStringLiteral("QLabel { background:%1; color:%2; border-radius:8px; padding:1px 7px; font-size:11px; font-weight:600; }")
+        QStringLiteral("QLabel { background:%1; color:%2; border-radius:2px; padding:1px 7px; font-size:11px; font-weight:600; }")
             .arg(c.badgeProdBg, c.badgeProdFg));
 }
 

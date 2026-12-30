@@ -304,7 +304,7 @@ QWidget *InfraBrowserPane::buildKubeTab() {
     layout->setSpacing(6);
 
     auto *controlCard = new QFrame(tab);
-    styleCardPanel(controlCard);
+    styleToolbarStrip(controlCard);
     auto *cardLayout = new QVBoxLayout(controlCard);
     cardLayout->setContentsMargins(10, 8, 10, 8);
     cardLayout->setSpacing(6);
@@ -393,7 +393,7 @@ QWidget *InfraBrowserPane::buildKubeTab() {
     splitter->addWidget(kubeTable_);
 
     auto *detailCard = new QFrame(splitter);
-    styleCardPanel(detailCard);
+    styleFlatPanel(detailCard);
     auto *detailLayout = new QVBoxLayout(detailCard);
     detailLayout->setContentsMargins(10, 8, 10, 8);
     detailLayout->setSpacing(6);
@@ -538,7 +538,7 @@ QWidget *InfraBrowserPane::buildLdapTab() {
     splitter->setChildrenCollapsible(false);
 
     auto *treeCard = new QFrame(splitter);
-    styleCardPanel(treeCard);
+    styleFlatPanel(treeCard);
     auto *treeLayout = new QVBoxLayout(treeCard);
     treeLayout->setContentsMargins(8, 8, 8, 8);
     treeLayout->setSpacing(6);
@@ -550,7 +550,7 @@ QWidget *InfraBrowserPane::buildLdapTab() {
     splitter->addWidget(treeCard);
 
     auto *attrCard = new QFrame(splitter);
-    styleCardPanel(attrCard);
+    styleFlatPanel(attrCard);
     auto *attrLayout = new QVBoxLayout(attrCard);
     attrLayout->setContentsMargins(8, 8, 8, 8);
     attrLayout->setSpacing(6);

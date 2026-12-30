@@ -305,7 +305,7 @@ QByteArray EstimatedPlanView::renderPlanPng(const quesail::EstimatedPlan &plan) 
       const QRectF box(ln.x, ln.y, nodeW, nodeH);
       painter.setPen(QPen(QColor(QStringLiteral("#bfd1e2")), 1.2));
       painter.setBrush(QColor(QStringLiteral("#ffffff")));
-      painter.drawRoundedRect(box, 8.0, 8.0);
+      painter.drawRoundedRect(box, 3.0, 3.0);
 
       painter.setFont(opFont);
       painter.setPen(QColor(QStringLiteral("#132a40")));

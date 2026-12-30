@@ -193,7 +193,7 @@ void LocalDatabaseCreatePanel::refreshThemeStyles() {
             "QLabel#localDbPathPreview, QLabel#localDbDuckHint { color:%1; }"
             "QPushButton#localDbOptionsToggle { background:transparent; border:0; padding:2px 0; color:%2; font-weight:500; text-align:left; }"
             "QPushButton#localDbOptionsToggle:hover { color:%3; background:transparent; border:0; }"
-            "QWidget#localDbOptionsBody { background:%4; border:1px solid %5; border-radius:6px; }")
+            "QWidget#localDbOptionsBody { background:%4; border:1px solid %5; border-radius:3px; }")
             .arg(c.textSecondary, c.textPrimary, c.accentText, c.bgSubtle, c.borderSubtle));
 }
 

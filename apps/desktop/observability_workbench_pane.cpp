@@ -165,7 +165,7 @@ void SparklineChartWidget::paintEvent(QPaintEvent *event) {
     const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     p.setPen(QPen(borderCol, 1.0));
     p.setBrush(bg);
-    p.drawRoundedRect(frameRect, 6.0, 6.0);
+    p.drawRoundedRect(frameRect, 3.0, 3.0);
 
     const int count = qMin(int(series_.size()), kMaxChartSeries);
     int totalPoints = 0;
@@ -683,8 +683,16 @@ void ObservabilityWorkbenchPane::refreshMetadata() {
     const quesail::ConnectionProfile profileCopy = profile_;
     QPointer<ObservabilityWorkbenchPane> self(this);
     QThread *worker = QThread::create([self, profileCopy, gen]() {
-        const quesail::ObservabilityMetadataResult meta =
-            quesail::fetchObservabilityMetadata(profileCopy);
+        quesail::ObservabilityMetadataResult meta;
+        try {
+            meta = quesail::fetchObservabilityMetadata(profileCopy);
+        } catch (const std::exception &ex) {
+            meta.ok = false;
+            meta.error = QString::fromUtf8(ex.what());
+        } catch (...) {
+            meta.ok = false;
+            meta.error = QStringLiteral("unexpected error");
+        }
         if (!self)
             return;
         QMetaObject::invokeMethod(
@@ -836,8 +844,16 @@ void ObservabilityWorkbenchPane::runQuery() {
 
     QPointer<ObservabilityWorkbenchPane> self(this);
     QThread *worker = QThread::create([self, profileCopy, query, range, stepSec, gen]() {
-        const quesail::ObservabilityQueryResult res =
-            quesail::executeObservabilityQuery(profileCopy, query, range, stepSec, 500);
+        quesail::ObservabilityQueryResult res;
+        try {
+            res = quesail::executeObservabilityQuery(profileCopy, query, range, stepSec, 500);
+        } catch (const std::exception &ex) {
+            res.ok = false;
+            res.error = QString::fromUtf8(ex.what());
+        } catch (...) {
+            res.ok = false;
+            res.error = QStringLiteral("unexpected error");
+        }
         if (!self)
             return;
         QMetaObject::invokeMethod(

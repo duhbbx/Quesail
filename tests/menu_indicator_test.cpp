@@ -475,6 +475,46 @@ private slots:
                  qPrintable(qApp->styleSheet()));
     }
 
+    void flatStyleTokensPanelsAndTabsAcrossThemes() {
+        const QString origTheme = quesail::ui::currentThemeId();
+        const auto restore = qScopeGuard([origTheme] {
+            quesail::ui::setCurrentThemeId(origTheme);
+            quesail::ui::applyTheme(nullptr);
+            quesail::ui::notifyThemeRefreshes();
+        });
+
+        QCOMPARE(quesail::ui::UiRadius::None, 0);
+        QCOMPARE(quesail::ui::UiRadius::Micro, 2);
+        QCOMPARE(quesail::ui::UiRadius::Control, 3);
+        QCOMPARE(quesail::ui::UiRadius::Popup, 4);
+        QCOMPARE(quesail::ui::popupCornerRadius, 4);
+
+        QWidget window;
+        auto *flat = new QFrame(&window);
+        quesail::ui::styleCardPanel(flat);
+        QVERIFY(flat->property("cardPanel").toBool());
+        quesail::ui::styleFlatPanel(flat);
+        QVERIFY(!flat->property("cardPanel").toBool());
+        QVERIFY(flat->property("flatPanel").toBool());
+
+        auto *strip = new QFrame(&window);
+        quesail::ui::styleToolbarStrip(strip);
+        QVERIFY(!strip->property("cardPanel").toBool());
+        QVERIFY(!strip->property("flatPanel").toBool());
+        QVERIFY(strip->property("toolbarStrip").toBool());
+
+        for (const QString &themeId :
+             {QStringLiteral("light"), QStringLiteral("dark"), QStringLiteral("light-yellow"), QStringLiteral("light-green")}) {
+            quesail::ui::setCurrentThemeId(themeId);
+            quesail::ui::applyTheme(&window, quesail::ui::activeThemeSpec());
+            quesail::ui::notifyThemeRefreshes();
+            const QString css = qApp->styleSheet();
+            QVERIFY(css.contains(QStringLiteral("QFrame[flatPanel=\"true\"]")));
+            QVERIFY(css.contains(QStringLiteral("QFrame[toolbarStrip=\"true\"]")));
+            QVERIFY(css.contains(QStringLiteral("border-top-left-radius:0px; border-top-right-radius:0px;")));
+        }
+    }
+
     void connectionPasswordDialogDisplaysInfoAndPersistsSecret() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());
@@ -742,7 +782,9 @@ private slots:
         QImage img(tip->size(), QImage::Format_ARGB32);
         img.fill(Qt::transparent);
         tip->render(&img);
-        QCOMPARE(qAlpha(img.pixel(0, 0)), 0);
+        QVERIFY2(qAlpha(img.pixel(0, 0)) < 64,
+                 qPrintable(QStringLiteral("expected translucent corner pixel at (0,0), got alpha=%1")
+                                .arg(qAlpha(img.pixel(0, 0)))));
         QCOMPARE(qAlpha(img.pixel(img.width() / 2, img.height() / 2)), 255);
 
         // Fallback in MenuPopupStyle must also style an unstyled QCompleter popup.

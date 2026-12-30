@@ -1357,7 +1357,7 @@ void SqlEditor::setCompletionWaiting(bool waiting) {
   }
   const auto &colors = quesail::activeThemeSpec().colors;
   completionLoading_->setStyleSheet(QStringLiteral(
-      "QLabel#sqlCompletionLoading { padding: 4px 8px; border: 1px solid %1; border-radius: 5px;"
+      "QLabel#sqlCompletionLoading { padding: 4px 8px; border: 1px solid %1; border-radius: 2px;"
       " background: %2; color: %3; font-size: 12px; }")
       .arg(colors.borderSubtle, colors.bgPanelHeader, colors.textSecondary));
   completionLoading_->setText(completionLoading_->fontMetrics().elidedText(message, Qt::ElideRight,

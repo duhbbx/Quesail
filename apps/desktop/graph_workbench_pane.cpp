@@ -1796,12 +1796,12 @@ void GraphWorkbenchPane::refreshThemeStyles() {
             "QLabel#graphReadOnlyBadge { background:%4; color:%5; border:1px solid %3; border-radius:4px; padding:2px 8px; font-weight:600; }"
             "QLabel#graphCountsBadge { background:%6; color:%7; border:1px solid %3; border-radius:4px; padding:2px 8px; }"
             "QLabel#graphTruncatedBadge { background:%8; color:%9; border:1px solid %3; border-radius:4px; padding:2px 8px; font-weight:600; }"
-            "QFrame#graphInspectorPanel { background:%10; border:1px solid %3; border-radius:6px; }"
+            "QFrame#graphInspectorPanel { background:%10; border:1px solid %3; border-radius:3px; }"
             "QLabel#graphInspectorTitle { color:%11; }"
             "QLabel#graphInspectorSubtitle { color:%7; }"
             "QLabel#graphWorkbenchStatus { color:%7; }"
             "QWidget#graphLabelFilterHost { background:transparent; }"
-            "QToolButton#graphLabelFilterPill { background:%10; color:%11; border:1px solid %3; border-radius:11px; padding:2px 10px; }"
+            "QToolButton#graphLabelFilterPill { background:%10; color:%11; border:1px solid %3; border-radius:2px; padding:2px 10px; }"
             "QToolButton#graphLabelFilterPill:checked { background:%1; color:%2; border-color:%12; font-weight:600; }")
             .arg(c.accentSoft, c.accentText, c.borderSubtle,
                  c.badgeProdBg, c.badgeProdFg,

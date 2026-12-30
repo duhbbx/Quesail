@@ -222,10 +222,10 @@ void drawCard(QPainter& p, const m::Project& project, const m::Entity& e, const 
     outline.setCosmetic(true);
     p.setPen(outline);
     p.setBrush(palette.cardBackground);
-    p.drawRoundedRect(box,6,6);
+    p.drawRoundedRect(box,3,3);
     const QRectF header(box.left(),box.top(),box.width(),headerHeight);
     QPainterPath cardPath;
-    cardPath.addRoundedRect(box.adjusted(0.5,0.5,-0.5,-0.5),5.5,5.5);
+    cardPath.addRoundedRect(box.adjusted(0.5,0.5,-0.5,-0.5),2.5,2.5);
     p.save();
     p.setClipPath(cardPath);
     p.fillRect(header, selected ? palette.cardHeaderSelected : view ? palette.cardHeaderView : palette.cardHeaderTable);
@@ -343,7 +343,7 @@ void paintDiagram(QPainter& p, const m::Project& project, const m::Graph& graph,
         border.setCosmetic(true);
         p.setPen(border);
         p.setBrush(shade);
-        if (scale >= .22) p.drawRoundedRect(group.bounds,11,11);
+        if (scale >= .22) p.drawRoundedRect(group.bounds,4,4);
         else p.drawRect(group.bounds);
         if (scale < .32) return;
         p.setFont(label);

@@ -286,8 +286,8 @@ void UpdateCenterAppTab::applyTheme() {
     setStyleSheet(QStringLiteral(
         "QLabel#updateAppTitle { font-size: 15px; font-weight: 700; color: %1; }"
         "QLabel#updateAppSubtitle, QLabel#updateAppHostInfo, QLabel#updateAppArtifact { font-size: 12px; color: %6; }"
-        "QFrame#updateAppVersionCard, QFrame#updateAppPrefsCard { background: %2; border: 1px solid %3; border-radius: 8px; }"
-        "QLabel#updateAppStatusBadge { background: %4; color: %5; border-radius: 10px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
+        "QFrame#updateAppVersionCard, QFrame#updateAppPrefsCard { background: %2; border: 1px solid %3; border-radius: 3px; }"
+        "QLabel#updateAppStatusBadge { background: %4; color: %5; border-radius: 2px; padding: 3px 10px; font-size: 12px; font-weight: 600; }"
         "QLabel#updateAppProgressLabel { color: %9; font-size: 12px; }"
         "QProgressBar#updateAppProgressBar { background: %7; border: none; border-radius: 2px; min-height: 4px; max-height: 4px; }"
         "QProgressBar#updateAppProgressBar::chunk { background: %8; border-radius: 2px; }")

@@ -105,7 +105,7 @@ void MainWindowUpdatesController::refreshTheme() {
     const auto &c = quesail::activeThemeSpec().colors;
     const bool ready = statusPill_->property("pillKind").toString() == QLatin1String("ready");
     statusPill_->setStyleSheet(QStringLiteral(
-        "QToolButton#statusUpdateReadyPill { background:%1; color:%2; border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }"
+        "QToolButton#statusUpdateReadyPill { background:%1; color:%2; border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }"
         "QToolButton#statusUpdateReadyPill:hover { border:1px solid %2; }")
         .arg(ready ? c.badgeDevBg : c.accentSoft,
              ready ? c.badgeDevFg : c.accent));

@@ -507,12 +507,12 @@ void ReadOnlyGuardDialog::applyTheme() {
 
     if (heroBanner_) {
         heroBanner_->setStyleSheet(
-            QStringLiteral("QFrame#readOnlyHeroBanner { background:%1; border:1px solid %2; border-radius:8px; }")
+            QStringLiteral("QFrame#readOnlyHeroBanner { background:%1; border:1px solid %2; border-radius:3px; }")
                 .arg(toneBg, toneFg));
     }
     if (heroIconBox_) {
         heroIconBox_->setStyleSheet(
-            QStringLiteral("QFrame { background:%1; border:1px solid %2; border-radius:10px; }")
+            QStringLiteral("QFrame { background:%1; border:1px solid %2; border-radius:3px; }")
                 .arg(c.bgSurface, toneFg));
     }
     if (heroIconLabel_) {
@@ -532,7 +532,7 @@ void ReadOnlyGuardDialog::applyTheme() {
     if (heroPill_) {
         heroPill_->setStyleSheet(
             QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; "
-                           "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                           "border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }")
                 .arg(c.bgSurface, toneFg));
     }
     if (envPill_) {
@@ -541,13 +541,13 @@ void ReadOnlyGuardDialog::applyTheme() {
         environmentBadgeColors(environment_, c, &eBg, &eFg);
         envPill_->setStyleSheet(
             QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; "
-                           "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                           "border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }")
                 .arg(eBg, eFg));
     }
 
     if (metaCard_) {
         metaCard_->setStyleSheet(
-            QStringLiteral("QFrame#readOnlyMetaCard { background:%1; border:1px solid %2; border-radius:8px; }")
+            QStringLiteral("QFrame#readOnlyMetaCard { background:%1; border:1px solid %2; border-radius:3px; }")
                 .arg(c.bgSubtle, c.border));
     }
     for (auto *lbl : metaKeys_) {
@@ -562,7 +562,7 @@ void ReadOnlyGuardDialog::applyTheme() {
     if (readOnlyTag_) {
         readOnlyTag_->setStyleSheet(
             QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; "
-                           "border-radius:8px; padding:0px 6px; font-size:10px; font-weight:600; }")
+                           "border-radius:2px; padding:0px 6px; font-size:10px; font-weight:600; }")
                 .arg(toneBg, toneFg));
     }
 
@@ -584,11 +584,11 @@ void ReadOnlyGuardDialog::applyTheme() {
             catFg = c.badgeTestFg;
         }
         statementCards_.at(i)->setStyleSheet(
-            QStringLiteral("QFrame#readOnlyStatementCard { background:%1; border:1px solid %2; border-radius:7px; }")
+            QStringLiteral("QFrame#readOnlyStatementCard { background:%1; border:1px solid %2; border-radius:3px; }")
                 .arg(c.bgSubtle, c.border));
         statementCategoryBadges_.at(i)->setStyleSheet(
             QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; "
-                           "border-radius:6px; padding:1px 6px; font-size:10px; font-weight:600; }")
+                           "border-radius:2px; padding:1px 6px; font-size:10px; font-weight:600; }")
                 .arg(catBg, catFg));
         statementHeaders_.at(i)->setStyleSheet(
             QStringLiteral("QLabel { color:%1; font-size:12px; font-weight:600; background:transparent; }")
@@ -605,7 +605,7 @@ void ReadOnlyGuardDialog::applyTheme() {
 
     if (guidanceCard_) {
         guidanceCard_->setStyleSheet(
-            QStringLiteral("QFrame#readOnlyGuidanceCard { background:%1; border:1px solid %2; border-radius:8px; }")
+            QStringLiteral("QFrame#readOnlyGuidanceCard { background:%1; border:1px solid %2; border-radius:3px; }")
                 .arg(c.bgSubtle, c.borderSubtle));
     }
     if (guidanceIconLabel_) {

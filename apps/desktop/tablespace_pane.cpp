@@ -698,7 +698,7 @@ void TablespacePane::applyThemeStyles() {
         return;
     applyingTheme_ = true;
     const auto &c = quesail::activeThemeSpec().colors;
-    const QString cardCss = QStringLiteral("background: %1; border: 1px solid %2; border-radius: 6px;")
+    const QString cardCss = QStringLiteral("background: %1; border: 1px solid %2; border-radius: 3px;")
                                 .arg(c.bgSurface, c.borderSubtle);
     if (listCard_)
         listCard_->setStyleSheet(QStringLiteral("QFrame#tablespaceListCard { %1 }").arg(cardCss));
@@ -713,7 +713,7 @@ void TablespacePane::applyThemeStyles() {
         summaryLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(c.textSecondary));
     if (alertFilterBtn_) {
         alertFilterBtn_->setStyleSheet(QStringLiteral(
-            "QPushButton { color: %1; background: %2; border: 1px solid %3; border-radius: 10px; padding: 1px 8px; }"
+            "QPushButton { color: %1; background: %2; border: 1px solid %3; border-radius: 2px; padding: 1px 8px; }"
             "QPushButton:checked { background: %4; color: %5; border-color: %1; }")
             .arg(c.danger, withAlpha(c.danger, 0.10).name(QColor::HexArgb),
                  withAlpha(c.danger, 0.35).name(QColor::HexArgb), c.danger, c.accentText));
@@ -1131,7 +1131,7 @@ void TablespacePane::syncToolbarAndSelectionHeader() {
                            : c.textMuted;
         selectedStatusPill_->setText(m.statusText);
         selectedStatusPill_->setStyleSheet(QStringLiteral(
-            "color: %1; background: %2; border: 1px solid %3; border-radius: 9px; padding: 1px 8px;")
+            "color: %1; background: %2; border: 1px solid %3; border-radius: 2px; padding: 1px 8px;")
             .arg(tone, withAlpha(tone, 0.12).name(QColor::HexArgb), withAlpha(tone, 0.35).name(QColor::HexArgb)));
         selectedStatusPill_->setVisible(true);
     } else {

@@ -531,7 +531,7 @@ void ServerAccountsPane::refreshThemeStyles() {
     const auto spec = quesail::activeThemeSpec();
     const auto &c = spec.colors;
     const auto &ed = spec.editor;
-    const QString cardCss = QStringLiteral("QWidget#%1 { background:%2; border:1px solid %3; border-radius:8px; }");
+    const QString cardCss = QStringLiteral("QWidget#%1 { background:%2; border:1px solid %3; border-radius:3px; }");
     for (auto *card : {leftCard_, identityCard_, permCard_, editorCard_})
         if (card) card->setStyleSheet(cardCss.arg(card->objectName(), c.bgSurface, c.borderSubtle));
     if (editorDivider_) editorDivider_->setStyleSheet(QStringLiteral("background:%1; border:none;").arg(c.borderSubtle));
@@ -539,10 +539,10 @@ void ServerAccountsPane::refreshThemeStyles() {
     if (newUser_) setButtonIcon(newUser_, QuickActionIcon::Add, Qt::white);
     if (grant_) setButtonIcon(grant_, QuickActionIcon::Protection, Qt::white);
     if (familyBadge_)
-        familyBadge_->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:10px; padding:2px 8px; }")
+        familyBadge_->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:2px 8px; }")
             .arg(c.accentSoft, c.accentText, c.accentBorder));
     if (permCountBadge_)
-        permCountBadge_->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:7px; padding:0px 6px; }")
+        permCountBadge_->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:0px 6px; }")
             .arg(c.bgSubtle, c.textSecondary, c.borderSubtle));
     if (permissions_) {
         QPalette pal = permissions_->palette();

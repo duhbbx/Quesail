@@ -108,7 +108,7 @@ public:
         if (current || (enabled && highlighted)) {
             painter->setPen(Qt::NoPen);
             painter->setBrush(QColor(current ? c.bgSelected : c.bgHover));
-            painter->drawRoundedRect(row, 6, 6);
+            painter->drawRoundedRect(row, 2, 2);
         }
         if (current) {
             if (!treeRow) {
@@ -172,7 +172,7 @@ void applyContextPickerPopupTheme(QWidget *popup) {
     const auto &c = quesail::activeThemeSpec().colors;
     popup->setStyleSheet(
         QStringLiteral(
-            "QLineEdit#contextPickerSearch { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:4px 7px; }"
+            "QLineEdit#contextPickerSearch { background:%1; color:%2; border:1px solid %3; border-radius:3px; padding:4px 7px; }"
             "QLineEdit#contextPickerSearch:focus { border-color:%4; }"
             "QListView#contextPickerList, QTreeView#contextPickerTree { border:0; outline:0; background:%5; color:%2; }"
             "QListView#contextPickerList::item, QTreeView#contextPickerTree::item { padding:0px; }"
@@ -274,7 +274,7 @@ ContextSelect::ContextSelect(QWidget* parent, View view)
       empty_(new QLabel("没有匹配的选项", popup_)), filter_(new OptionFilter(view, popup_)) {
     auto* list = tree_ ? nullptr : new QListView(popup_);
     options_ = tree_ ? static_cast<QAbstractItemView*>(tree_) : list;
-    setStyleSheet("QComboBox { border-radius:6px; }"
+    setStyleSheet("QComboBox { border-radius:3px; }"
                   "QComboBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }");
     setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     setProperty("elideCurrentText", true);

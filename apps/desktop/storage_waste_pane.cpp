@@ -500,7 +500,7 @@ void StorageWastePane::applyThemeStyling() {
 
     const QString cardCss = QStringLiteral(
         "QFrame#storageWasteTopCard, QFrame#storageWastePreviewCard, QFrame#storageWasteKpiCard { "
-        "background:%1; border:1px solid %2; border-radius:8px; }")
+        "background:%1; border:1px solid %2; border-radius:3px; }")
         .arg(c.bgSurface, c.border);
     setStyleSheet(cardCss +
                   QStringLiteral(" QLabel[kpiTitle=\"true\"] { color:%1; font-size:12px; } "
@@ -512,7 +512,7 @@ void StorageWastePane::applyThemeStyling() {
     if (riskNoteLabel_)
         riskNoteLabel_->setStyleSheet(QStringLiteral("QLabel { color:%1; font-size:12px; }").arg(c.warning));
     if (sqlPreviewEdit_)
-        sqlPreviewEdit_->setStyleSheet(QStringLiteral("QPlainTextEdit { background:%1; color:%2; border:1px solid %3; border-radius:6px; }")
+        sqlPreviewEdit_->setStyleSheet(QStringLiteral("QPlainTextEdit { background:%1; color:%2; border:1px solid %3; border-radius:3px; }")
                                            .arg(e.background, e.foreground, c.border));
     if (findingsModel_)
         findingsModel_->refreshTheme();

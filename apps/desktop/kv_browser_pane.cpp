@@ -476,7 +476,7 @@ void KvBrowserPane::refreshThemeStyles() {
         return;
     const auto &c = quesail::activeThemeSpec().colors;
     engineBadge_->setStyleSheet(
-        QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:1px 8px; }")
+        QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:1px 8px; }")
             .arg(c.bgSubtle, c.textSecondary, c.border));
 }
 

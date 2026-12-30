@@ -1804,7 +1804,7 @@ void MqWorkbenchPane::refreshThemeStyles() {
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(
         QStringLiteral(
-            "QFrame[mqStatCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }"
+            "QFrame[mqStatCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }"
             "QLabel[mqCardTitle=\"true\"] { color:%3; font-size:12px; }"
             "QLabel[mqCardValue=\"true\"] { color:%4; }"
             "QLabel#mqProtocolBadge { background:%5; color:%6; border:1px solid %7; border-radius:4px; padding:2px 8px; font-weight:600; }"

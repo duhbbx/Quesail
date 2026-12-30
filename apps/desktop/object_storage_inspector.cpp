@@ -1132,13 +1132,13 @@ void ObjectStorageInspector::applyTheme() {
     const auto &spec = quesail::activeThemeSpec();
     const auto &c = spec.colors;
     const QString edCss = QStringLiteral(
-        "QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px; }")
+        "QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 3px; padding: 6px; }")
         .arg(spec.editor.background, spec.editor.foreground, c.borderSubtle);
     if (previewEdit_) previewEdit_->setStyleSheet(edCss);
     if (hexEdit_) hexEdit_->setStyleSheet(edCss);
     if (markdownView_) {
         markdownView_->setStyleSheet(QStringLiteral(
-            "QTextBrowser { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 8px; }")
+            "QTextBrowser { background: %1; color: %2; border: 1px solid %3; border-radius: 3px; padding: 8px; }")
             .arg(spec.editor.background, spec.editor.foreground, c.borderSubtle));
     }
     if (subtitleLabel_)

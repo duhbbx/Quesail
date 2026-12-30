@@ -75,7 +75,7 @@ QPixmap messageIcon(QMessageBox::Icon icon) {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(alert ? c.badgeTestBg : c.accentSoft));
-    painter.drawRoundedRect(QRectF(0, 0, 38, 38), 9, 9);
+    painter.drawRoundedRect(QRectF(0, 0, 38, 38), 4, 4);
     if (alert) {
         painter.setPen(QPen(QColor(c.warning), 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         painter.setBrush(Qt::NoBrush);
@@ -132,7 +132,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
         QLabel#messageDialogCopied { font-size:12px; color:%16; background:transparent; border:0; }
         QScrollArea#messageScroll { background:%2; border:0; }
         QWidget#messageFooter { background:%4; border-top:1px solid %5; }
-        QDialog[quesailMessageDialog="true"] QPushButton { background:%2; border:1px solid %6; border-radius:6px;
+        QDialog[quesailMessageDialog="true"] QPushButton { background:%2; border:1px solid %6; border-radius:3px;
                       min-height:18px; min-width:56px; padding:3px 10px; color:%1; }
         QDialog[quesailMessageDialog="true"] QPushButton:hover { background:%7; border-color:%8; }
         QDialog[quesailMessageDialog="true"] QPushButton:pressed { background:%9; }
@@ -140,7 +140,7 @@ MessageDialog::MessageDialog(QMessageBox::Icon icon, const QString& title, const
         QDialog[quesailMessageDialog="true"] QPushButton[messagePrimary=true]:hover { background:%11; border-color:%11; }
         QDialog[quesailMessageDialog="true"] QPushButton[messageDiscard=true] { color:%12; }
         QDialog[quesailMessageDialog="true"] QPushButton:focus { border:2px solid %8; padding:2px 9px; }
-        QDialog[quesailMessageDialog="true"] QPlainTextEdit { background:%13; color:%1; border:1px solid %5; border-radius:6px; selection-background-color:%14; selection-color:%15; }
+        QDialog[quesailMessageDialog="true"] QPlainTextEdit { background:%13; color:%1; border:1px solid %5; border-radius:3px; selection-background-color:%14; selection-color:%15; }
     )")
                           .arg(c.textPrimary, c.bgSurface, c.textSecondary, c.bgPanelHeader, c.borderSubtle,
                                c.border, c.bgHover, c.borderFocus, c.bgPressed, c.accent, c.accentHover,

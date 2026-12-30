@@ -140,14 +140,14 @@ protected:
 
         const QRectF cardRect = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
         QPainterPath path;
-        path.addRoundedRect(cardRect, 8.0, 8.0);
+        path.addRoundedRect(cardRect, 3.0, 3.0);
         p.fillPath(path, bg);
         p.setPen(QPen(border, penWidth));
         p.drawPath(path);
 
         if (hasFocus() && enabled) {
             p.setPen(QPen(QColor(c.borderFocus), 1.0));
-            p.drawRoundedRect(cardRect.adjusted(2.0, 2.0, -2.0, -2.0), 6.5, 6.5);
+            p.drawRoundedRect(cardRect.adjusted(2.0, 2.0, -2.0, -2.0), 2.5, 2.5);
         }
 
         // Icon badge keeps dark logos crisp on both light and dark themes.
@@ -155,7 +155,7 @@ protected:
         const QRectF badgeRect(11.0, (height() - badgeSize) / 2.0, badgeSize, badgeSize);
         p.setBrush(QColor(c.bgSurface));
         p.setPen(QPen(QColor(checked ? c.accentBorder : c.borderSubtle), 1.0));
-        p.drawRoundedRect(badgeRect, 7.0, 7.0);
+        p.drawRoundedRect(badgeRect, 2.0, 2.0);
         if (!icon_.isNull()) {
             const int iconSz = 20;
             const QPixmap pm = icon_.pixmap(iconSz, iconSz, enabled ? QIcon::Normal : QIcon::Disabled);
@@ -253,7 +253,7 @@ void NewLocalDatabaseDialog::applyTheme() {
     setStyleSheet(
         QStringLiteral(R"(
             QDialog#newLocalDatabaseDialog { background:%1; color:%2; }
-            QFrame#localDbCard, QFrame[localDbCardRole="true"] { background:%3; border:1px solid %4; border-radius:10px; }
+            QFrame#localDbCard, QFrame[localDbCardRole="true"] { background:%3; border:1px solid %4; border-radius:3px; }
             QLabel#localDbSectionTitle { font-size:13px; font-weight:650; color:%2; }
             QLabel#localDbMuted { color:%5; }
             QLabel#localDbPathPreview { color:%6; font-weight:500; }
@@ -261,7 +261,7 @@ void NewLocalDatabaseDialog::applyTheme() {
                 min-height:58px; padding:0px; margin:0px; border:0px; background:transparent;
             }
             QListWidget#duckDbImportList {
-                background:%7; border:1px solid %4; border-radius:6px; color:%2;
+                background:%7; border:1px solid %4; border-radius:3px; color:%2;
             }
         )")
             .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border, c.textSecondary,

@@ -169,30 +169,30 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QDialog#applicationSettings, QWidget#settingsContent { background:%1; }
         QFrame#settingsSidebar { background:%2; border-right:1px solid %3; }
         QListWidget#settingsCategories { border:0; background:transparent; outline:0; }
-        QListWidget#settingsCategories::item { padding:9px 9px; margin:2px 0; border:1px solid transparent; border-radius:7px; color:%4; }
+        QListWidget#settingsCategories::item { padding:9px 9px; margin:2px 0; border:1px solid transparent; border-radius:2px; color:%4; }
         QListWidget#settingsCategories::item:hover { background:%5; }
         QListWidget#settingsCategories::item:selected { background:%6; border-color:%7; color:%8; }
         QLabel#settingsPageTitle { font-size:%18px; font-weight:650; color:%4; }
-        QLineEdit#settingsSearch { background:%9; border:1px solid %3; border-radius:8px; padding:4px 10px; min-height:28px; color:%4; }
+        QLineEdit#settingsSearch { background:%9; border:1px solid %3; border-radius:3px; padding:4px 10px; min-height:28px; color:%4; }
         QLineEdit#settingsSearch:focus { border-color:%10; background:%11; }
         QScrollArea#preferenceScroll, QWidget#settingsPage { background:%1; border:0; }
         QWidget#aiModelPreferences, QStackedWidget#aiSettingsStack { background:%1; }
         QLabel#preferenceSection { font-size:%19px; font-weight:650; color:%12; padding:1px 2px; }
         QLabel#preferenceLabel { font-weight:500; color:%4; }
         QLabel#preferenceHelp, QLabel#mcpEffectivePermission { font-size:%20px; color:%13; }
-        QLabel#aiEmptyProfiles { background:%9; color:%13; border:1px dashed %3; border-radius:7px; padding:10px; }
-        QTreeWidget#aiProfileList, QTreeWidget#mcpToolList { background:%11; border:1px solid %3; border-radius:6px; color:%4; }
+        QLabel#aiEmptyProfiles { background:%9; color:%13; border:1px dashed %3; border-radius:3px; padding:10px; }
+        QTreeWidget#aiProfileList, QTreeWidget#mcpToolList { background:%11; border:1px solid %3; border-radius:3px; color:%4; }
         QTreeWidget#aiProfileList::item, QTreeWidget#mcpToolList::item { padding:3px 5px; }
         QTreeWidget#aiProfileList::item:selected, QTreeWidget#mcpToolList::item:selected { background:%6; color:%8; }
         QTreeWidget#aiProfileList QHeaderView::section, QTreeWidget#mcpToolList QHeaderView::section { background:%2; color:%12; padding:5px 8px; border:0; border-bottom:1px solid %3; }
         QPlainTextEdit#mcpConfigPreview { background:%9; color:%4; }
         QLabel#preferenceHelp:disabled, QLabel#preferenceLabel:disabled { color:%14; }
-        QFrame#preferenceGroup, QFrame#settingsPreviewCard { background:%11; border:1px solid %3; border-radius:8px; }
+        QFrame#preferenceGroup, QFrame#settingsPreviewCard { background:%11; border:1px solid %3; border-radius:3px; }
         QFrame#preferenceGroup[authorizationTarget="true"] { border-color:%10; }
         QLabel#mcpAuthorizationTarget { color:%8; font-weight:500; }
         QWidget#preferenceNextRow { border-top:1px solid %15; }
         QFrame#settingsFooter { background:%2; border-top:1px solid %3; }
-        QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid %3; border-radius:5px; min-height:20px; padding-top:2px; padding-bottom:2px; padding-left:8px; background:%11; color:%4; }
+        QDialog#applicationSettings QSpinBox, QDialog#applicationSettings QDoubleSpinBox, QDialog#applicationSettings QComboBox { border:1px solid %3; border-radius:2px; min-height:20px; padding-top:2px; padding-bottom:2px; padding-left:8px; background:%11; color:%4; }
         QDialog#applicationSettings QSpinBox::up-button, QDialog#applicationSettings QDoubleSpinBox::up-button { border:0; width:21px; subcontrol-origin:border; subcontrol-position:top right; }
         QDialog#applicationSettings QSpinBox::down-button, QDialog#applicationSettings QDoubleSpinBox::down-button { border:0; width:21px; subcontrol-origin:border; subcontrol-position:bottom right; }
         QDialog#applicationSettings QSpinBox::up-arrow, QDialog#applicationSettings QDoubleSpinBox::up-arrow { image:url(:/action-icons/chevron-up.png); width:9px; height:9px; }
@@ -201,13 +201,13 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QTabWidget#formatCategoryTabs::pane { background:%1; border:0; }
         QTabWidget#mcpSettingsTabs::pane { background:%1; border:0; border-top:1px solid %3; }
         QTabWidget#mcpSettingsTabs QTabBar { background:%1; border:0; }
-        QTabBar#preferenceFormatTabs::tab { background:%2; color:%12; min-width:0; border:1px solid transparent; border-radius:5px; padding:6px 7px; margin-right:2px; }
+        QTabBar#preferenceFormatTabs::tab { background:%2; color:%12; min-width:0; border:1px solid transparent; border-radius:2px; padding:6px 7px; margin-right:2px; }
         QTabBar#preferenceFormatTabs::tab:selected { background:%6; border-color:%7; color:%8; }
         QSplitter#preferencePreviewSplit::handle { background:transparent; }
-        QListWidget#settingsSearchResults { background:%11; border:1px solid %3; border-radius:8px; outline:0; color:%4; }
-        QListWidget#settingsSearchResults::item { padding:9px 8px; margin:2px; border-radius:5px; }
+        QListWidget#settingsSearchResults { background:%11; border:1px solid %3; border-radius:3px; outline:0; color:%4; }
+        QListWidget#settingsSearchResults::item { padding:9px 8px; margin:2px; border-radius:2px; }
         QListWidget#settingsSearchResults::item:selected { color:%8; background:%6; }
-        QFrame#settingsFooter QPushButton { background:%11; border:1px solid %3; border-radius:6px; min-height:18px; min-width:56px; padding:3px 10px; color:%4; }
+        QFrame#settingsFooter QPushButton { background:%11; border:1px solid %3; border-radius:3px; min-height:18px; min-width:56px; padding:3px 10px; color:%4; }
         QFrame#settingsFooter QPushButton:hover { background:%5; }
         QFrame#settingsFooter QPushButton[primary="true"] { background:%16; border-color:%16; color:white; }
         QFrame#settingsFooter QPushButton[primary="true"]:hover { background:%17; border-color:%17; }
@@ -226,17 +226,17 @@ inline void applyPreferencesTheme(QDialog& dialog) {
         QLabel[mcpBadgeTone="write"] { color:%3; background:%4; border-radius:4px; padding:2px 6px; }
         QLabel[mcpBadgeTone="danger"] { color:%5; background:%6; border-radius:4px; padding:2px 6px; }
         QFrame[mcpGuideSep="true"] { background:%7; border:0; }
-        QListWidget#mcpCapabilityCategories { background:%8; color:%9; border:1px solid %10; border-radius:7px; padding:3px; outline:0; }
+        QListWidget#mcpCapabilityCategories { background:%8; color:%9; border:1px solid %10; border-radius:3px; padding:3px; outline:0; }
         QListWidget#mcpCapabilityCategories::item { padding:7px 5px; border-radius:4px; color:%9; }
         QListWidget#mcpCapabilityCategories::item:selected { color:%11; background:%12; }
         QListWidget#mcpCapabilityCategories::item:hover:!selected { background:%13; }
-        QPushButton#mcpDefaultPermissionChoice { background:%14; color:%9; border:1px solid %10; border-radius:6px; min-height:18px; padding:3px 6px; }
+        QPushButton#mcpDefaultPermissionChoice { background:%14; color:%9; border:1px solid %10; border-radius:3px; min-height:18px; padding:3px 6px; }
         QPushButton#mcpDefaultPermissionChoice:hover { background:%13; border-color:%15; }
         QPushButton#mcpDefaultPermissionChoice:checked { color:%1; background:%2; border-color:%16; font-weight:600; }
         QPushButton#mcpDefaultPermissionChoice:focus { border-color:%15; }
         QPushButton#mcpDefaultPermissionChoice:disabled { color:%17; background:%18; }
         QFrame#mcpPermissionFilters { background:%19; }
-        QPlainTextEdit#mcpConfigPreview { font-family: Menlo, Consolas, monospace; background:%14; color:%9; border:1px solid %10; border-radius:6px; padding:8px; }
+        QPlainTextEdit#mcpConfigPreview { font-family: Menlo, Consolas, monospace; background:%14; color:%9; border:1px solid %10; border-radius:3px; padding:8px; }
     )")
                   .arg(c.accentText, c.accentSoft, c.badgeTestFg, c.badgeTestBg,
                        c.badgeProdFg, c.badgeProdBg, c.borderSubtle, c.bgSubtle,
@@ -244,17 +244,17 @@ inline void applyPreferencesTheme(QDialog& dialog) {
                        c.bgHover, c.bgSurface, c.borderFocus, c.accentBorder,
                        c.textDisabled, c.bgDisabled, c.bgCanvas)
             + QStringLiteral(R"(
-        QFrame#aboutInfoCard, QFrame#aboutActionCard { background:%1; border:1px solid %2; border-radius:10px; }
-        QFrame#aboutInfoTile { background:%3; border:1px solid %4; border-radius:8px; }
+        QFrame#aboutInfoCard, QFrame#aboutActionCard { background:%1; border:1px solid %2; border-radius:3px; }
+        QFrame#aboutInfoTile { background:%3; border:1px solid %4; border-radius:3px; }
         QFrame#aboutCardDivider { background:%4; border:0; }
         QLabel#aboutCardTitle { font-size:%11px; font-weight:650; color:%5; }
         QLabel#aboutCardDesc, QLabel#aboutTileLabel, QLabel#aboutLogStatus { font-size:%12px; color:%6; }
         QLabel[aboutTileValueRole="true"] { font-size:%13px; font-weight:600; color:%5; }
         QLabel#aboutSupportFeedback, QLabel#aboutConfigFeedback { font-size:%12px; color:%7; font-weight:500; }
-        QPushButton[aboutCardBtn="true"] { background:%1; border:1px solid %2; border-radius:7px; padding:5px 12px; min-height:20px; color:%5; font-weight:500; }
+        QPushButton[aboutCardBtn="true"] { background:%1; border:1px solid %2; border-radius:3px; padding:5px 12px; min-height:20px; color:%5; font-weight:500; }
         QPushButton[aboutCardBtn="true"]:hover { background:%8; border-color:%9; }
         QPushButton[aboutCardBtn="true"]:focus { border-color:%9; }
-        QFrame[aboutResourceCard="true"] { background:%1; border:1px solid %2; border-radius:10px; }
+        QFrame[aboutResourceCard="true"] { background:%1; border:1px solid %2; border-radius:3px; }
         QFrame[aboutResourceCard="true"]:hover { background:%8; border-color:%10; }
         QFrame[aboutResourceCard="true"]:focus { border-color:%9; }
         QLabel#aboutResourceTitle { font-size:%13px; font-weight:650; color:%5; }

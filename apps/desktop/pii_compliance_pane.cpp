@@ -541,7 +541,7 @@ void PiiCompliancePane::applyThemeStyling() {
 
     if (sqlPreviewEdit_) {
         sqlPreviewEdit_->setStyleSheet(
-            QStringLiteral("QPlainTextEdit { background:%1; color:%2; border:1px solid %3; border-radius:6px; }")
+            QStringLiteral("QPlainTextEdit { background:%1; color:%2; border:1px solid %3; border-radius:3px; }")
                 .arg(ed.background, ed.foreground, c.border));
     }
 

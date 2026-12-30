@@ -139,7 +139,7 @@ void PostGisCanvasWidget::paintEvent(QPaintEvent *) {
 
     const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     painter.setPen(QPen(borderColor, 1.0));
-    painter.drawRoundedRect(frameRect, 6.0, 6.0);
+    painter.drawRoundedRect(frameRect, 3.0, 3.0);
 
     if (!geometry_.valid || geometry_.shapes.isEmpty()) {
         painter.setPen(geometry_.error.isEmpty() ? textMuted : dangerColor);
@@ -1281,7 +1281,7 @@ void ModernDbWorkbenchPane::applyBadgeColors(QLabel *label,
         return;
     label->setStyleSheet(
         QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                       "border-radius:9px; padding:2px 9px; font-size:11px; font-weight:600; }")
+                       "border-radius:2px; padding:2px 9px; font-size:11px; font-weight:600; }")
             .arg(bg, fg, border));
 }
 

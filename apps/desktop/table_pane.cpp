@@ -526,7 +526,7 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
         setStyleSheet(
             QStringLiteral(R"(
                 QWidget#tableDesignIdentity { background:%1; border-bottom:1px solid %2; }
-                QLabel#tableDesignContext { background:%3; border:1px solid %4; border-radius:6px;
+                QLabel#tableDesignContext { background:%3; border:1px solid %4; border-radius:3px;
                                            color:%5; padding:5px 9px; }
                 QTabWidget#tableDesignSections, QTabBar#tableDesignTabs, QWidget#tableOptionsPage { background:%6; }
                 QTabWidget#tableDesignSections::pane { border:0; border-top:1px solid %2; background:%7; }
@@ -539,12 +539,12 @@ TablePane::TablePane(const quesail::ConnectionProfile& p,const quesail::CatalogN
                      c.bgCanvas, c.bgSurface, c.accentBorder, c.accentText)
                 .arg(c.bgHover) +
             QStringLiteral(R"(
-                QFrame#connectionSection { background:%1; border:1px solid %2; border-radius:9px; }
+                QFrame#connectionSection { background:%1; border:1px solid %2; border-radius:3px; }
                 QLabel#connectionSectionTitle, QLabel#tableNameLabel { font-weight:600; color:%3; }
                 QWidget#tableOptionsPage QLineEdit { background:%1; border:1px solid %4; color:%3;
-                                                   border-radius:6px; padding:5px 9px; min-height:22px; }
+                                                   border-radius:3px; padding:5px 9px; min-height:22px; }
                 QWidget#tableOptionsPage QLineEdit:focus { border-color:%5; }
-                QFrame#tableDesignFeedback { background:%6; border:1px solid %7; border-radius:7px; }
+                QFrame#tableDesignFeedback { background:%6; border:1px solid %7; border-radius:3px; }
                 QLabel#tableDesignMessage { color:%8; }
                 QFrame#tableDesignFeedback[level="warning"] { background:%9; border-color:%10; }
             )")

@@ -53,7 +53,7 @@ void applyBadgeStyle(QLabel *badge, const QString &text, const QString &kind) {
     badge->setText(text);
     badge->setProperty("badgeKind", kind);
     badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                                        "border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }")
                              .arg(bg, fg, border));
 }
 
@@ -357,7 +357,7 @@ ThirdPartyImportDialog::ThirdPartyImportDialog(const quesail::WorkspaceProfiles 
     warningsBanner_->setTextFormat(Qt::PlainText);
     warningsBanner_->setWordWrap(true);
     warningsBanner_->setStyleSheet(
-        QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; border-radius:6px; padding:8px 12px; }")
+        QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; border-radius:3px; padding:8px 12px; }")
             .arg(palette.badgeTestBg, palette.badgeTestFg));
     warningsBanner_->hide();
     root->addWidget(warningsBanner_);

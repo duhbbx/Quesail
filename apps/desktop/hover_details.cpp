@@ -79,7 +79,7 @@ void HoverDetails::applyThemeStyle() {
     applyingStyle_ = true;
     const auto& c = quesail::activeThemeSpec().colors;
     const QString nextStyle = QStringLiteral(
-                                  "QWidget#hoverDetailsHeader { background:%1; border:1px solid %2; border-radius:5px; }\n"
+                                  "QWidget#hoverDetailsHeader { background:%1; border:1px solid %2; border-radius:2px; }\n"
                                   "QLabel { background:transparent; border:none; color:%3; }\n"
                                   "QLabel#hoverDetailsTitle { font-weight:600; color:%3; }\n"
                                   "QLabel#hoverDetailsKey { color:%4; }\n")

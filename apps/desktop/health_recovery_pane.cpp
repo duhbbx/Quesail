@@ -60,7 +60,7 @@ void applyBadgeStyle(QLabel *label, const QString &bg, const QString &fg, const 
         return;
     label->setStyleSheet(QStringLiteral(
                              "QLabel { background:%1; color:%2; border:1px solid %3; "
-                             "border-radius:9px; padding:2px 10px; font-size:12px; font-weight:600; }")
+                             "border-radius:2px; padding:2px 10px; font-size:12px; font-weight:600; }")
                              .arg(bg, fg, border));
 }
 

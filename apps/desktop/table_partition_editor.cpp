@@ -588,7 +588,7 @@ void TablePartitionEditor::revalidate() {
     if (issues.isEmpty()) {
         validationLabel_->setText(quesail::trText(QStringLiteral("分区定义校验通过")));
         validationLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(c.success));
-        validationBar_->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 6px;").arg(c.bgSubtle));
+        validationBar_->setStyleSheet(QStringLiteral("background-color: %1; border-radius: 3px;").arg(c.bgSubtle));
         fixPkBtn_->setVisible(false);
         return;
     }
@@ -607,7 +607,7 @@ void TablePartitionEditor::revalidate() {
     }
     validationLabel_->setText(msgs.join(QStringLiteral("\n")));
     validationLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(hasError ? c.danger : c.warning));
-    validationBar_->setStyleSheet(QStringLiteral("background-color: %1; border: 1px solid %2; border-radius: 6px;")
+    validationBar_->setStyleSheet(QStringLiteral("background-color: %1; border: 1px solid %2; border-radius: 3px;")
                                       .arg(c.bgSubtle, hasError ? c.danger : c.warning));
     fixPkBtn_->setVisible(!missingPkCols_.isEmpty());
 }

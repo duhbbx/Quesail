@@ -449,7 +449,7 @@ void DataGeneratorPane::buildUi() {
 
     // 1. Target selector & preset bar card
     topCard_ = new QFrame(this);
-    styleCardPanel(topCard_);
+    styleToolbarStrip(topCard_);
     auto *topCardLayout = new QVBoxLayout(topCard_);
     topCardLayout->setContentsMargins(12, 10, 12, 10);
     topCardLayout->setSpacing(6);
@@ -729,7 +729,7 @@ void DataGeneratorPane::buildUi() {
     auto *splitter = new QSplitter(Qt::Horizontal, this);
 
     rulesCard_ = new QFrame(splitter);
-    styleCardPanel(rulesCard_);
+    styleFlatPanel(rulesCard_);
     auto *rulesLayout = new QVBoxLayout(rulesCard_);
     rulesLayout->setContentsMargins(10, 8, 10, 8);
     rulesLayout->setSpacing(6);
@@ -769,7 +769,7 @@ void DataGeneratorPane::buildUi() {
     connect(previewRefreshTimer_, &QTimer::timeout, this, &DataGeneratorPane::refreshLocalPreviewSnippet);
 
     previewCard_ = new QFrame(splitter);
-    styleCardPanel(previewCard_);
+    styleFlatPanel(previewCard_);
     auto *previewLayout = new QVBoxLayout(previewCard_);
     previewLayout->setContentsMargins(10, 8, 10, 8);
     previewLayout->setSpacing(6);

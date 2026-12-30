@@ -329,7 +329,7 @@ void ObjectStorageWebsiteCdnTab::applyTheme() {
     applyingTheme_ = true;
     const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
     const auto &spec = quesail::activeThemeSpec();
-    const QString edCss = QStringLiteral("QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px; }")
+    const QString edCss = QStringLiteral("QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 3px; padding: 6px; }")
                               .arg(spec.editor.background, spec.editor.foreground, spec.colors.borderSubtle);
     if (cdnUrlsEdit_) cdnUrlsEdit_->setStyleSheet(edCss);
     if (cdnCmdEdit_) cdnCmdEdit_->setStyleSheet(edCss);

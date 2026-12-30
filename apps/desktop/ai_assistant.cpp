@@ -248,12 +248,12 @@ public:
             const auto &c = quesail::activeThemeSpec().colors;
             popup_->setStyleSheet(
                 QStringLiteral(
-                    "QPushButton { padding:3px 10px; min-height:18px; border:1px solid transparent; border-radius:5px; color:%1; }"
+                    "QPushButton { padding:3px 10px; min-height:18px; border:1px solid transparent; border-radius:2px; color:%1; }"
                     "QPushButton:hover { background:%2; }"
                     "QPushButton:checked { background:%3; color:%4; border-color:%5; font-weight:600; }"
                     "QPushButton:focus { border-color:%6; }"
                     "QListWidget { border:0; background:transparent; color:%1; outline:0; }"
-                    "QListWidget::item { padding:5px 8px; border-radius:5px; }"
+                    "QListWidget::item { padding:5px 8px; border-radius:2px; }"
                     "QListWidget::item:hover { background:%2; }"
                     "QListWidget::item:selected { background:%3; color:%4; }")
                     .arg(c.textPrimary, c.bgHover, c.accentSoft, c.accentText, c.accentBorder, c.borderFocus));
@@ -1845,7 +1845,7 @@ void styleAiPicker(Select &picker) {
         const auto &c = quesail::activeThemeSpec().colors;
         picker.setStyleSheet(
             QStringLiteral(R"(
-                QComboBox { combobox-popup:0; background:transparent; border:0; border-radius:5px; padding:2px 4px 2px 5px; color:%1; }
+                QComboBox { combobox-popup:0; background:transparent; border:0; border-radius:2px; padding:2px 4px 2px 5px; color:%1; }
                 QComboBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }
                 QComboBox#aiContextPicker { background:%2; }
                 QComboBox:hover { background:%3; }
@@ -1865,7 +1865,7 @@ void styleComposerPicker(Select &picker) {
         picker.setStyleSheet(
             QStringLiteral(R"(
                 QComboBox { combobox-popup:0; background:transparent; font-size:11px; color:%1; border:1px solid %2;
-                            border-radius:10px; padding:2px 4px 2px 6px; }
+                            border-radius:2px; padding:2px 4px 2px 6px; }
                 QComboBox QLineEdit { border:0; padding:0; min-height:0; background:transparent; }
                 QComboBox:hover { border-color:%3; background:%4; }
                 QComboBox:focus { border-color:%3; background:%5; }
@@ -2278,10 +2278,10 @@ QWidget *AiAssistant::createQuestionPage() {
                 QTextBrowser#aiAgentProgress { background: transparent; color: %3; border: 0; padding: 0; }
                 QFrame#aiHeader { border-bottom: 1px solid %4; }
                 QLabel[aiSecondary="true"] { color: %3; }
-                QFrame#aiAskedBubble { background: %5; border: 0; border-radius: 6px; }
-                QFrame#aiSqlAction { background: %6; border: 0; border-radius: 8px; }
+                QFrame#aiAskedBubble { background: %5; border: 0; border-radius: 3px; }
+                QFrame#aiSqlAction { background: %6; border: 0; border-radius: 3px; }
                 QLabel#aiSqlTitle { color: %2; font-weight: 600; }
-                QPushButton#aiSqlCopy { color: %3; border: 1px solid transparent; border-radius: 5px;
+                QPushButton#aiSqlCopy { color: %3; border: 1px solid transparent; border-radius: 2px;
                                        background: transparent; padding: 3px 5px; }
                 QPushButton#aiSqlCopy:hover { background: %7; }
                 QPushButton#aiSqlCopy:focus { border-color: %8; }
@@ -2290,11 +2290,11 @@ QWidget *AiAssistant::createQuestionPage() {
                      c.bgSubtle, c.bgPanelHeader, c.bgHover, c.borderFocus) +
             QStringLiteral(R"(
                 QPushButton#aiSqlConfirm { color: white; background: %1; border: 1px solid %1;
-                                          border-radius: 5px; min-height: 18px; padding: 3px 10px; }
+                                          border-radius: 2px; min-height: 18px; padding: 3px 10px; }
                 QPushButton#aiSqlConfirm:hover { background: %2; border-color: %2; }
                 QPushButton#aiSqlConfirm:focus { border-color: %3; }
                 QPushButton#aiSqlConfirm:disabled { color: %4; background: %5; border-color: %5; }
-                QPlainTextEdit#aiSqlText { background: %6; color: %7; border: 0; border-radius: 5px; padding: 2px; }
+                QPlainTextEdit#aiSqlText { background: %6; color: %7; border: 0; border-radius: 2px; padding: 2px; }
                 QWidget#aiSqlResizeHandle { background: transparent; border-radius: 3px; }
                 QWidget#aiSqlResizeHandle:hover, QWidget#aiSqlResizeHandle:focus { background: %8; }
                 QFrame#aiSqlGrip { background: %9; border-radius: 1px; }
@@ -2305,13 +2305,13 @@ QWidget *AiAssistant::createQuestionPage() {
                 .arg(c.bgSurface) +
             QStringLiteral(R"(
                 QLabel#aiStatus { color: %1; padding: 0 4px; }
-                QFrame#aiComposer { background: %2; border: 1px solid %3; border-radius: 10px; }
-                QPushButton[aiIconButton="true"] { border: 1px solid transparent; border-radius: 5px; background: transparent; padding: 0; color: %4; }
+                QFrame#aiComposer { background: %2; border: 1px solid %3; border-radius: 3px; }
+                QPushButton[aiIconButton="true"] { border: 1px solid transparent; border-radius: 2px; background: transparent; padding: 0; color: %4; }
                 QPushButton[aiIconButton="true"]:hover { background: %5; }
                 QPushButton[aiIconButton="true"]:focus { border-color: %6; }
                 QPushButton[aiIconButton="true"]:checked { background: %7; }
                 QPushButton[aiContextButton="true"] { color: %4; border: 0;
-                                                     border-radius: 5px; background: transparent; padding: 0 5px; }
+                                                     border-radius: 2px; background: transparent; padding: 0 5px; }
                 QPushButton[aiContextButton="true"]:hover { background: %5; }
                 QPushButton[aiContextButton="true"]:focus { background: %7; }
                 QPushButton[aiContextButton="true"][active="true"] { background: %7; }
@@ -2788,7 +2788,7 @@ QWidget *AiAssistant::createQuestionPage() {
             QStringLiteral(
                 "QFrame { border-top:1px solid %1; }"
                 "QPushButton { border:0; color:%2; background:transparent; padding:3px 6px; }"
-                "QPushButton:hover, QPushButton:focus { background:%3; border-radius:5px; }")
+                "QPushButton:hover, QPushButton:focus { background:%3; border-radius:2px; }")
                 .arg(c.borderSubtle, c.textSecondary, c.bgHover));
     });
     auto *footerButtons = new QHBoxLayout(modelFooter);
@@ -2846,7 +2846,7 @@ QWidget *AiAssistant::createQuestionPage() {
         const auto &c = quesail::activeThemeSpec().colors;
         send_->setStyleSheet(
             QStringLiteral(
-                "QPushButton { background:%1; border:0; border-radius:14px; padding:0; color:white; }"
+                "QPushButton { background:%1; border:0; border-radius:14px; padding:0; color:white; }" // radius-allow: circular send button
                 "QPushButton:hover, QPushButton:focus { background:%2; }"
                 "QPushButton:disabled { background:%3; }")
                 .arg(c.accent, c.accentHover, c.accentDisabledBg));

@@ -111,7 +111,7 @@ void applySelectSearchPopupTheme(QWidget *popup) {
     const auto &c = quesail::activeThemeSpec().colors;
     popup->setStyleSheet(
         QStringLiteral(
-            "QLineEdit#selectPopupSearch { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:4px 7px; }"
+            "QLineEdit#selectPopupSearch { background:%1; color:%2; border:1px solid %3; border-radius:4px; padding:4px 7px; }"
             "QLineEdit#selectPopupSearch:focus { border-color:%4; }"
             "QListView#selectPopupList { border:0; outline:0; background:%5; color:%2; }"
             "QListView#selectPopupList::item { padding:0px; }"
@@ -231,7 +231,7 @@ public:
         if (current || highlighted) {
             painter->setPen(Qt::NoPen);
             painter->setBrush(QColor(current ? c.accentSoft : c.bgHover));
-            painter->drawRoundedRect(row, 5, 5);
+            painter->drawRoundedRect(row, 2, 2);
         }
 
         int left = row.left() + rowPadding;
@@ -362,7 +362,7 @@ Select::Select(QWidget* parent) : QComboBox(parent) {
     // Use Qt's item view popup on macOS as well, so it can share the row styles.
     // When the global theme stylesheet is already installed, rely on it to avoid per-widget QSS parsing.
     if (!qApp || qApp->property("_quesailAppliedThemeKey").toString().isEmpty()) {
-        setStyleSheet("QComboBox { combobox-popup:0; border-radius:6px; }"
+        setStyleSheet("QComboBox { combobox-popup:0; border-radius:4px; }"
                       "QComboBox QLineEdit, QComboBox QLineEdit:focus { border:0; border-radius:0; padding:0; min-height:0; background:transparent; }"
                       "QComboBox QLineEdit QToolButton, QComboBox QLineEdit QToolButton:hover, QComboBox QLineEdit QToolButton:pressed { border:0; padding:0; background:transparent; }");
     }

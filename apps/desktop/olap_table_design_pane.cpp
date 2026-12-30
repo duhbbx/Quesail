@@ -97,7 +97,7 @@ void styleOlapBadge(QLabel *badge, const QString &text, const QString &kind) {
     badge->setText(text);
     badge->setProperty("badgeKind", kind);
     badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:2px 10px; font-size:11px; font-weight:600; }")
+                                        "border-radius:2px; padding:2px 10px; font-size:11px; font-weight:600; }")
                              .arg(bg, fg, border));
 }
 
@@ -105,7 +105,7 @@ void styleOlapCard(QFrame *card) {
     if (!card)
         return;
     const auto c = quesail::activeThemeSpec().colors;
-    card->setStyleSheet(QStringLiteral("QFrame#%1 { background:%2; border:1px solid %3; border-radius:6px; }")
+    card->setStyleSheet(QStringLiteral("QFrame#%1 { background:%2; border:1px solid %3; border-radius:3px; }")
                             .arg(card->objectName(), c.bgSurface, c.borderSubtle));
 }
 
@@ -986,7 +986,7 @@ void OlapTableDesignPane::applyPaneTheme() {
         const QString fg = statusIsError_ ? c.badgeProdFg : c.badgeDevFg;
         statusBanner_->setStyleSheet(
             QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; "
-                           "border-radius:5px; padding:6px 10px; }")
+                           "border-radius:2px; padding:6px 10px; }")
                 .arg(bg, fg));
     }
     if (validationBadge_ && !validationKind_.isEmpty())

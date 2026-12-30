@@ -89,7 +89,7 @@ QString filterButtonStyle() {
     const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
     const auto &c = quesail::activeThemeSpec().colors;
     return QStringLiteral(
-               "QToolButton[filterPill=\"true\"] { background:%1; border:1px solid %2; border-radius:12px; "
+               "QToolButton[filterPill=\"true\"] { background:%1; border:1px solid %2; border-radius:2px; "
                "padding:3px 10px; color:%3; font-weight:500; }"
                "QToolButton[filterPill=\"true\"]:hover { background:%4; }"
                "QToolButton[filterPill=\"true\"]:checked { background:%5; border-color:%6; color:%7; }")
@@ -454,13 +454,13 @@ SchemaComparePane::SchemaComparePane(
     setObjectName(QStringLiteral("schemaComparePane"));
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 10, 12, 10);
-    root->setSpacing(8);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
     // 1. Top configuration card.
     topCard_ = new QFrame(this);
     topCard_->setObjectName(QStringLiteral("schemaCompareTopCard"));
-    quesail::ui::styleCardPanel(topCard_);
+    quesail::ui::styleToolbarStrip(topCard_);
     auto *cardLayout = new QVBoxLayout(topCard_);
     cardLayout->setContentsMargins(12, 10, 12, 10);
     cardLayout->setSpacing(8);
@@ -658,7 +658,7 @@ SchemaComparePane::SchemaComparePane(
     // 4. Bottom collapsible/resizable SQL preview panel.
     previewCard_ = new QFrame(mainSplitter_);
     previewCard_->setObjectName(QStringLiteral("schemaSyncPreviewCard"));
-    quesail::ui::styleCardPanel(previewCard_);
+    quesail::ui::styleFlatPanel(previewCard_);
     auto *previewLayout = new QVBoxLayout(previewCard_);
     previewLayout->setContentsMargins(10, 8, 10, 8);
     previewLayout->setSpacing(6);

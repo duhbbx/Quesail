@@ -51,7 +51,7 @@ QString styleBannerFrame(const QString &objectName,
                          const QString &titleColor,
                          const QString &detailColor) {
     return QStringLiteral(
-               "QFrame#%1 { background: %2; border: 1px solid %3; border-radius: 6px; }"
+               "QFrame#%1 { background: %2; border: 1px solid %3; border-radius: 3px; }"
                "QFrame#%1 QLabel { background: transparent; border: none; color: %5; }"
                "QFrame#%1 QLabel#renameBannerTitle { color: %4; }")
         .arg(objectName, bg, border, titleColor, detailColor);

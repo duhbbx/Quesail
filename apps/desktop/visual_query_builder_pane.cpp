@@ -272,7 +272,7 @@ public:
         // Card container
         painter->setPen(QPen(QColor(selected ? pal.accent : pal.border), selected ? 1.8 : 1.1));
         painter->setBrush(QColor(pal.bgSurface));
-        painter->drawRoundedRect(rect, 7.0, 7.0);
+        painter->drawRoundedRect(rect, 3.0, 3.0);
 
         // Header strip
         QPainterPath headerPath;

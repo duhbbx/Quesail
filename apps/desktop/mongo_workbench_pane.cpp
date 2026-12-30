@@ -1197,7 +1197,7 @@ void MongoWorkbenchPane::handleOutcome(const quesail::QueryOutcome &outcome) {
 void MongoWorkbenchPane::refreshThemeStyles() {
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-                      "QFrame[mongoStatCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }"
+                      "QFrame[mongoStatCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }"
                       "QLabel[mongoCardTitle=\"true\"] { color:%3; font-size:12px; }"
                       "QLabel[mongoCardValue=\"true\"] { color:%4; }"
                       "QLabel#mongoDbStatsBadge { background:%5; color:%4; border:1px solid %2; border-radius:4px; padding:2px 8px; font-weight:600; }"

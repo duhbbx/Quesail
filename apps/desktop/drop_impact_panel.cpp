@@ -40,7 +40,7 @@ QLabel *makePill(const QString &text, const QString &bg, const QString &fg,
     pill->setProperty("dropImpactPill", true);
     pill->setStyleSheet(QStringLiteral(
         "QLabel[dropImpactPill=\"true\"] { background: %1; color: %2; "
-        "border: 1px solid %3; border-radius: 10px; padding: 1px 8px; "
+        "border: 1px solid %3; border-radius: 2px; padding: 1px 8px; "
         "font-size: 11px; font-weight: 600; }")
         .arg(bg, fg, border));
     return pill;
@@ -160,7 +160,7 @@ void DropImpactPanel::applyTheme() {
     const auto &c = quesail::activeThemeSpec().colors;
     tree_->setStyleSheet(QStringLiteral(
         "QTreeWidget#dropImpactTree { background: %1; color: %2; border: 1px solid %3; "
-        "border-radius: 6px; alternate-background-color: %4; }"
+        "border-radius: 3px; alternate-background-color: %4; }"
         "QTreeWidget#dropImpactTree::item { padding: 3px 6px; min-height: 22px; }"
         "QTreeWidget#dropImpactTree::item:selected { background: %5; color: %6; }"
         "QTreeWidget#dropImpactTree QHeaderView::section { background: %7; color: %8; "

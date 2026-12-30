@@ -470,7 +470,7 @@ public:
             return;
         themeSig_ = sig;
         setStyleSheet(QStringLiteral(
-            "QFrame#taskToastCard { background:%1; border:1px solid %2; border-radius:8px; }"
+            "QFrame#taskToastCard { background:%1; border:1px solid %2; border-radius:4px; }"
             "QLabel#taskToastTitle { color:%3; background:transparent; }"
             "QLabel#taskToastDetail, QLabel#taskToastBadge { color:%4; background:transparent; font-size:11px; }"
             "QPushButton#taskToastClose, QPushButton#taskToastStop { border:none; background:transparent; border-radius:4px; }"
@@ -580,7 +580,7 @@ protected:
         p.setRenderHint(QPainter::Antialiasing, true);
         const QColor stripe = toastStateColor(state_);
         QPainterPath clip;
-        clip.addRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), 7.0, 7.0);
+        clip.addRoundedRect(QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0), 4.0, 4.0);
         p.setClipPath(clip);
         p.fillRect(QRectF(1.0, 1.0, 3.0, height() - 2.0), stripe);
     }
@@ -679,7 +679,7 @@ void TaskToastOverlay::retranslate() {
 void TaskToastOverlay::applyOverflowTheme() {
     const auto& c = quesail::activeThemeSpec().colors;
     overflowBar_->setStyleSheet(QStringLiteral(
-        "QFrame#taskToastOverflowBar { background:%1; border:1px solid %2; border-radius:6px; }"
+        "QFrame#taskToastOverflowBar { background:%1; border:1px solid %2; border-radius:4px; }"
         "QLabel#taskToastOverflowLabel { color:%3; background:transparent; font-size:11px; }")
                                     .arg(c.bgSurface, c.border, c.textSecondary));
 }

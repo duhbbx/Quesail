@@ -391,11 +391,11 @@ void DependencyGraphView::paintEvent(QPaintEvent *) {
 
         painter.setPen(QPen(borderColor, node.focus || selected ? 2.2 : 1.0));
         painter.setBrush(fill);
-        painter.drawRoundedRect(node.rect, 9, 9);
+        painter.drawRoundedRect(node.rect, 3, 3);
 
         painter.save();
         QPainterPath clipPath;
-        clipPath.addRoundedRect(node.rect, 9, 9);
+        clipPath.addRoundedRect(node.rect, 3, 3);
         painter.setClipPath(clipPath);
         painter.setPen(Qt::NoPen);
         painter.setBrush(color);

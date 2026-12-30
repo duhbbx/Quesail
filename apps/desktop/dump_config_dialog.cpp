@@ -178,20 +178,20 @@ void DumpConfigDialog::applyTheme() {
     setStyleSheet(
         QStringLiteral(R"(
             QDialog#dumpConfigDialog { background:%1; color:%2; }
-            QFrame#dumpHeaderBar { background:%3; border:1px solid %4; border-radius:10px; }
+            QFrame#dumpHeaderBar { background:%3; border:1px solid %4; border-radius:3px; }
             QLabel#dumpDialogTitle { font-size:18px; font-weight:650; color:%2; }
-            QLabel#dumpDriverBadge { background:%5; color:%6; border:1px solid %7; border-radius:6px; padding:2px 8px; font-weight:600; }
-            QLabel#dumpCompatBanner { background:%8; color:%9; border:1px solid %4; border-radius:8px; padding:6px 10px; }
-            QLabel#dumpStepActive { background:%5; color:%6; border:1px solid %7; border-radius:12px; padding:3px 12px; font-weight:600; }
-            QLabel#dumpStepInactive { background:%8; color:%9; border:1px solid %4; border-radius:12px; padding:3px 12px; }
+            QLabel#dumpDriverBadge { background:%5; color:%6; border:1px solid %7; border-radius:2px; padding:2px 8px; font-weight:600; }
+            QLabel#dumpCompatBanner { background:%8; color:%9; border:1px solid %4; border-radius:3px; padding:6px 10px; }
+            QLabel#dumpStepActive { background:%5; color:%6; border:1px solid %7; border-radius:2px; padding:3px 12px; font-weight:600; }
+            QLabel#dumpStepInactive { background:%8; color:%9; border:1px solid %4; border-radius:2px; padding:3px 12px; }
             QFrame#dumpTreeCard, QFrame#dumpSectionCard, QFrame#dumpPreflightCard, QFrame#dumpCliCard {
-                background:%3; border:1px solid %4; border-radius:10px;
+                background:%3; border:1px solid %4; border-radius:3px;
             }
             QLabel#dumpCardTitle { font-size:13px; font-weight:650; color:%2; }
             QPushButton#dumpAdvancedToggle { text-align:left; background:transparent; border:0; font-weight:650; padding:2px 0; color:%2; }
             QPushButton#dumpAdvancedToggle:hover { color:%6; background:transparent; border:0; }
             QDialog#dumpConfigDialog QPushButton[dumpPresetChip="true"] {
-                background:%8; color:%9; border:1px solid %4; border-radius:6px; font-weight:500;
+                background:%8; color:%9; border:1px solid %4; border-radius:3px; font-weight:500;
             }
             QDialog#dumpConfigDialog QPushButton[dumpPresetChip="true"]:hover {
                 background:%5; color:%6; border-color:%7;
@@ -203,13 +203,13 @@ void DumpConfigDialog::applyTheme() {
                 background:%13; color:white; border-color:%13;
             }
             QLabel#dumpMutedText { color:%9; }
-            QLabel#dumpValidationError { background:%8; color:%10; border:1px solid %10; border-radius:8px; padding:6px 10px; }
-            QLabel#dumpValidationWarn, QLabel#dumpTreePerfWarn { background:%8; color:%11; border:1px solid %11; border-radius:8px; padding:5px 10px; }
-            QLabel#dumpTargetChip { background:%5; color:%6; border:1px solid %7; border-radius:10px; padding:2px 6px; }
+            QLabel#dumpValidationError { background:%8; color:%10; border:1px solid %10; border-radius:3px; padding:6px 10px; }
+            QLabel#dumpValidationWarn, QLabel#dumpTreePerfWarn { background:%8; color:%11; border:1px solid %11; border-radius:3px; padding:5px 10px; }
+            QLabel#dumpTargetChip { background:%5; color:%6; border:1px solid %7; border-radius:2px; padding:2px 6px; }
             QScrollArea#dumpConfigScroll { background:transparent; border:none; }
             QWidget#dumpConfigScrollBody { background:transparent; }
-            QProgressBar#dumpOverallProgress { border:1px solid %7; border-radius:6px; background:%8; color:%2; text-align:center; min-height:16px; }
-            QProgressBar#dumpOverallProgress::chunk { background:%12; border-radius:5px; }
+            QProgressBar#dumpOverallProgress { border:1px solid %7; border-radius:3px; background:%8; color:%2; text-align:center; min-height:16px; }
+            QProgressBar#dumpOverallProgress::chunk { background:%12; border-radius:2px; }
         )")
             .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border, c.accentSoft, c.accentText,
                  c.accentBorder, c.bgSubtle, c.textSecondary, c.danger, c.warning, c.accent)

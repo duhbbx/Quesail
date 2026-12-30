@@ -530,7 +530,7 @@ DbMonitorPane::DbMonitorPane(const QVector<quesail::ConnectionProfile> *profiles
     warningBar_ = new QFrame(this);
     warningBar_->setObjectName(QStringLiteral("dbMonitorWarningBar"));
     const auto pal = themePalette(currentThemeMode());
-    warningBar_->setStyleSheet(QStringLiteral("QFrame#dbMonitorWarningBar { background:%1; border:1px solid %2; border-radius:6px; }")
+    warningBar_->setStyleSheet(QStringLiteral("QFrame#dbMonitorWarningBar { background:%1; border:1px solid %2; border-radius:3px; }")
                                    .arg(pal.badgeTestBg, pal.warning));
     auto *warnLayout = new QHBoxLayout(warningBar_);
     warnLayout->setContentsMargins(10, 5, 10, 5);

@@ -12,7 +12,7 @@
 
 namespace quesail::ui {
 
-inline constexpr int popupCornerRadius = 9;
+inline constexpr int popupCornerRadius = 4;
 
 inline QString popupFillColor() { return quesail::activeThemeSpec().colors.bgSurface; }
 inline QString popupBorderColor() { return quesail::activeThemeSpec().colors.border; }

@@ -404,13 +404,13 @@ void paintStatementFrameMockup(QPainter &painter,
     const QColor cardBorder(selected ? c.accent : c.borderSubtle);
     painter.setPen(QPen(cardBorder, selected ? 1.6 : 1.0));
     painter.setBrush(cardBg);
-    painter.drawRoundedRect(cardRect.adjusted(0.8, 0.8, -0.8, -0.8), 8.0, 8.0);
+    painter.drawRoundedRect(cardRect.adjusted(0.8, 0.8, -0.8, -0.8), 3.0, 3.0);
 
     // Inner miniature SQL editor surface
     const QRectF editorRect = cardRect.adjusted(10.0, 10.0, -10.0, -52.0);
     painter.setPen(QPen(QColor(c.borderSubtle), 0.9));
     painter.setBrush(QColor(ed.background));
-    painter.drawRoundedRect(editorRect, 5.0, 5.0);
+    painter.drawRoundedRect(editorRect, 2.0, 2.0);
 
     // Gutter strip
     const qreal gutterW = 24.0;
@@ -513,7 +513,7 @@ void paintStatementFrameMockup(QPainter &painter,
         veil.setAlpha(spec.isDark ? 125 : 135);
         painter.setPen(Qt::NoPen);
         painter.setBrush(veil);
-        painter.drawRoundedRect(editorRect, 5.0, 5.0);
+        painter.drawRoundedRect(editorRect, 2.0, 2.0);
     }
 
     // Footer title, subtitle & selected checkmark

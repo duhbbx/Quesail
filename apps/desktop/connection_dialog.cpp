@@ -202,11 +202,11 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
             QWidget#connectionHeader, QWidget#connectionFooter { background:%3; border:0; }
             QWidget#connectionFooter { border-top:1px solid %4; }
             QDialog#connectionDialog QLabel#connectionTitle { font-size:22px; font-weight:650; color:%2; }
-            QLabel#connectionBadge { background:%5; border:1px solid %6; border-radius:11px; }
+            QLabel#connectionBadge { background:%5; border:1px solid %6; border-radius:2px; }
             QDialog#connectionDialog QLabel#connectionSectionTitle { font-size:14px; font-weight:650; color:%2; }
             QDialog#connectionDialog QLabel#connectionHint, QDialog#connectionDialog QLabel#driverStatus,
             QDialog#connectionDialog QLabel#connectionTypeCount { color:%7; font-size:12px; }
-            QFrame#connectionSection { background:%3; border:1px solid %4; border-radius:9px; }
+            QFrame#connectionSection { background:%3; border:1px solid %4; border-radius:3px; }
             QWidget#connectionFormCanvas, QScrollArea#connectionFormScroll { background:%1; }
             QWidget#connectionFilters { background:%8; }
         )")
@@ -217,7 +217,7 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
             QDialog#connectionDialog QLineEdit, QDialog#connectionDialog QComboBox,
             QDialog#connectionDialog QSpinBox, QDialog#connectionDialog QPlainTextEdit {
                 padding:3px 8px; min-height:18px; border:1px solid %1;
-                border-radius:6px; background:%2; color:%3;
+                border-radius:3px; background:%2; color:%3;
                 selection-background-color:%4; selection-color:%5;
             }
             QDialog#connectionDialog QComboBox { padding-right:28px; }
@@ -278,7 +278,7 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
         QStringLiteral(R"(
             QDialog#connectionDialog QPushButton {
                 padding:3px 10px; min-height:18px; border:1px solid %1;
-                border-radius:6px; background:%2; color:%3;
+                border-radius:3px; background:%2; color:%3;
             }
             QDialog#connectionDialog QPushButton:hover { background:%4; border-color:%5; }
             QDialog#connectionDialog QPushButton:focus { border-color:%5; }
@@ -296,7 +296,7 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
             QDialog#connectionDialog QTabWidget::tab-bar { alignment:center; }
             QDialog#connectionDialog QTabWidget::pane { border:0; border-top:1px solid %1; background:%2; }
             QDialog#connectionDialog QTabBar::tab {
-                background:transparent; border:1px solid transparent; border-radius:6px;
+                background:transparent; border:1px solid transparent; border-radius:3px;
                 padding:7px 13px; margin:8px 2px 7px 2px; color:%3;
             }
             QDialog#connectionDialog QTabBar::tab:hover { background:%4; }
@@ -311,13 +311,13 @@ inline void applyConnectionDialogTheme(QWidget* dialog) {
                  c.accentSoft, c.accentBorder, c.accentText, c.borderFocus) +
         QStringLiteral(R"(
             QDialog#connectionDialog QToolButton[connectionCard="true"] {
-                border:1px solid %1; border-radius:8px; padding:10px 4px; background:%2; color:%3;
+                border:1px solid %1; border-radius:3px; padding:10px 4px; background:%2; color:%3;
             }
             QDialog#connectionDialog QToolButton[connectionCard="true"]:hover { background:%4; border-color:%5; }
             QDialog#connectionDialog QToolButton[connectionCard="true"]:checked { background:%6; border-color:%7; }
             QDialog#connectionDialog QToolButton[connectionCard="true"]:focus { border-color:%5; }
             QDialog#connectionDialog QListWidget#connectionCategories {
-                background:%8; border:1px solid %9; border-radius:6px; padding:5px; color:%3;
+                background:%8; border:1px solid %9; border-radius:3px; padding:5px; color:%3;
             }
             QDialog#connectionDialog QListWidget#connectionCategories::item {
                 padding:8px 11px; border:1px solid transparent; border-radius:4px;
@@ -2154,7 +2154,7 @@ void ConnectionDialog::updateEnvironmentPolicyHint() {
     environmentPolicyHint_->setText(hint);
     environmentPolicyHint_->setStyleSheet(
         QStringLiteral("QLabel#connectionEnvironmentPolicyHint {"
-                       " background:%1; color:%2; border:1px solid %3; border-radius:6px;"
+                       " background:%1; color:%2; border:1px solid %3; border-radius:3px;"
                        " padding:5px 8px; font-size:11px; }")
             .arg(bg, fg, border));
 
@@ -2163,7 +2163,7 @@ void ConnectionDialog::updateEnvironmentPolicyHint() {
             return;
         btn->setStyleSheet(
             QStringLiteral("QToolButton[envTierChip=\"true\"] {"
-                           " background:%1; color:%2; border:1px solid %3; border-radius:5px; padding:3px 9px; }"
+                           " background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:3px 9px; }"
                            "QToolButton[envTierChip=\"true\"]:checked {"
                            " background:%4; color:%5; border:1px solid %5; font-weight:600; }"
                            "QToolButton[envTierChip=\"true\"]:hover { border-color:%6; }")

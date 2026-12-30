@@ -236,12 +236,12 @@ FederatedQueryPane::FederatedQueryPane(
     kind = quesail::WorkspaceTabKind::Definition;
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(10, 10, 10, 10);
-    root->setSpacing(8);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
     // Top card: Source bindings
     topCard_ = new QFrame(this);
-    quesail::ui::styleCardPanel(topCard_);
+    quesail::ui::styleToolbarStrip(topCard_);
     auto *topLayout = new QVBoxLayout(topCard_);
     topLayout->setContentsMargins(10, 8, 10, 8);
     topLayout->setSpacing(6);
@@ -294,7 +294,7 @@ FederatedQueryPane::FederatedQueryPane(
 
     // SQL Editor section
     auto *editorContainer = new QFrame(mainSplitter_);
-    quesail::ui::styleCardPanel(editorContainer);
+    quesail::ui::styleFlatPanel(editorContainer);
     auto *editorLayout = new QVBoxLayout(editorContainer);
     editorLayout->setContentsMargins(0, 0, 0, 0);
     editorLayout->setSpacing(0);

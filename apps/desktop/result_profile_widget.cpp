@@ -674,7 +674,7 @@ void ResultProfileWidget::refreshThemeStyles() {
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
         "#resultProfileKpiBar, #resultProfileStaleBanner {"
-        "  background: %1; border: 1px solid %2; border-radius: 6px; }"
+        "  background: %1; border: 1px solid %2; border-radius: 3px; }"
         "#resultProfileDetailPanel { background: %3; }"
         "#resultProfileStatusLabel { color: %4; }"
         "#resultProfileDetailMeta { color: %5; }"

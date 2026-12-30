@@ -133,7 +133,7 @@ QWidget *CustomJdbcDialog::buildDriversTab() {
 
     // Left: driver list + add/remove
     auto *leftCard = new QFrame(splitter);
-    quesail::ui::styleCardPanel(leftCard);
+    quesail::ui::styleFlatPanel(leftCard);
     auto *leftLayout = new QVBoxLayout(leftCard);
     leftLayout->setContentsMargins(10, 10, 10, 10);
     leftLayout->setSpacing(8);

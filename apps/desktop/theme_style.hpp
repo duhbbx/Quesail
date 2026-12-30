@@ -25,6 +25,13 @@ namespace quesail::ui {
 
 enum class ThemeMode { Light, Dark };
 
+struct UiRadius {
+    static constexpr int None = 0;    // 工作区面板、QSplitter 子区、Tab、工具条、树/表项
+    static constexpr int Micro = 2;   // 复选框、Badge、筛选 Chip、菜单/列表项、小图标按钮、滚动条
+    static constexpr int Control = 3; // 按钮、输入框、下拉框、搜索框、进度条、QGroupBox、cardPanel、Tooltip、查找条
+    static constexpr int Popup = 4;   // 顶层菜单、PopupSurface、下拉/补全浮层
+};
+
 struct ThemePalette {
     QString bgCanvas, bgSurface, bgSubtle, bgHover, bgSelected;
     QString border, borderFocus;
@@ -103,6 +110,8 @@ QString menuStyleSheet(const quesail::ThemeSpec &spec);
 QString menuStyleSheet(ThemeMode mode);
 QLabel *makeBadgeLabel(const QString &text, const QString &kind, QWidget *parent = nullptr);
 void styleCardPanel(QFrame *frame, ThemeMode mode = currentThemeMode());
+void styleFlatPanel(QFrame *frame, ThemeMode mode = currentThemeMode());
+void styleToolbarStrip(QFrame *frame, ThemeMode mode = currentThemeMode());
 QPalette buildThemePalette(const quesail::ThemeSpec &spec);
 void bindThemeRefresh(QWidget *owner, std::function<void()> refresh);
 void notifyThemeRefreshes();

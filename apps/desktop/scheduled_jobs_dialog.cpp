@@ -392,13 +392,13 @@ void ScheduledJobsPane::refreshThemeStyles() {
         QLabel#scheduledJobsFeedback[level="warning"] { color:%12; }
         QLabel#scheduledJobsFeedback[level="error"] { color:%14; }
         QWidget#scheduledJobsStatePage { background:%1; }
-        QFrame#scheduledJobsStateCard { background:%8; border:1px solid %7; border-radius:10px; }
-        QLabel#scheduledJobsStateIcon { background:%6; border:1px solid %7; border-radius:18px; }
+        QFrame#scheduledJobsStateCard { background:%8; border:1px solid %7; border-radius:3px; }
+        QLabel#scheduledJobsStateIcon { background:%6; border:1px solid %7; border-radius:18px; } /* radius-allow: circular status icon */
         QLabel#scheduledJobsStateIcon[state="uninitialized"] { background:%11; border-color:%12; }
         QLabel#scheduledJobsStateIcon[state="error"] { background:%13; border-color:%14; }
         QLabel#scheduledJobsStateTitle { color:%4; font-size:15px; font-weight:600; background:transparent; }
         QLabel#scheduledJobsStateDetail { color:%5; font-size:12px; background:transparent; }
-        QFrame#scheduledJobsInitSqlCard { background:%6; border:1px solid %7; border-radius:6px; }
+        QFrame#scheduledJobsInitSqlCard { background:%6; border:1px solid %7; border-radius:3px; }
         QLabel#scheduledJobsInitSql { color:%4; background:transparent; }
     )")
         .arg(c.bgCanvas, c.bgPanelHeader, c.borderSubtle, c.textPrimary,
@@ -824,7 +824,7 @@ void ScheduledJobEditor::refreshThemeStyles() {
         QLabel#scheduledJobsDbBadge, QLabel#scheduledJobEngineBadge {
             color:%5; background:%6; border:1px solid %7; border-radius:4px; padding:1px 7px; font-size:11px;
         }
-        QFrame#scheduledJobFeedbackBar { background:%8; border:1px solid %9; border-radius:7px; }
+        QFrame#scheduledJobFeedbackBar { background:%8; border:1px solid %9; border-radius:3px; }
         QFrame#scheduledJobFeedbackBar[level="error"] { background:%10; border-color:%11; }
         QLabel#scheduledJobFeedback { color:%5; background:transparent; }
         QLabel#scheduledJobFeedback[level="error"] { color:%11; }

@@ -95,7 +95,7 @@ void applyBadgeStyle(QLabel *badge, const QString &levelKey) {
     }
     badge->setStyleSheet(
         QStringLiteral("QLabel { color: %1; background: %2; border: 1px solid %3; "
-                       "border-radius: 9px; padding: 1px 8px; }")
+                       "border-radius: 2px; padding: 1px 8px; }")
             .arg(fg, bg, border));
 }
 
@@ -524,8 +524,7 @@ void OlapLoadJobMonitorWidget::buildUi() {
     splitter->addWidget(table_);
 
     auto *detailCard = new QFrame(splitter);
-    styleCardPanel(detailCard);
-    cards_.append(detailCard);
+    styleFlatPanel(detailCard);
     auto *detailLay = new QVBoxLayout(detailCard);
     detailLay->setContentsMargins(12, 10, 12, 10);
     detailLay->setSpacing(6);
@@ -770,8 +769,7 @@ void DistributedPlanViewerWidget::buildUi() {
     splitter->setChildrenCollapsible(false);
 
     auto *leftCard = new QFrame(splitter);
-    styleCardPanel(leftCard);
-    cards_.append(leftCard);
+    styleFlatPanel(leftCard);
     auto *leftLay = new QVBoxLayout(leftCard);
     leftLay->setContentsMargins(10, 10, 10, 10);
     leftLay->setSpacing(6);
@@ -787,8 +785,7 @@ void DistributedPlanViewerWidget::buildUi() {
     splitter->addWidget(leftCard);
 
     auto *rightCard = new QFrame(splitter);
-    styleCardPanel(rightCard);
-    cards_.append(rightCard);
+    styleFlatPanel(rightCard);
     auto *rightLay = new QVBoxLayout(rightCard);
     rightLay->setContentsMargins(10, 10, 10, 10);
     rightLay->setSpacing(6);

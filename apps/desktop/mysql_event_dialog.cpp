@@ -120,7 +120,7 @@ MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition o
         setStyleSheet(
             QStringLiteral(R"(
                 QWidget#eventDesignIdentity { background:%1; border-bottom:1px solid %2; }
-                QFrame#eventDesignContext { background:%3; border:1px solid %4; border-radius:6px; }
+                QFrame#eventDesignContext { background:%3; border:1px solid %4; border-radius:3px; }
                 QLabel#eventDesignContextText { color:%5; background:transparent; border:0; }
                 QTabWidget#mysqlEventTabs, QTabBar#eventDesignTabs, QWidget#eventOptionsPage,
                 QScrollArea#eventOptionsScroll { background:%6; }
@@ -134,7 +134,7 @@ MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition o
                      c.bgCanvas, c.bgSurface, c.accentBorder, c.accentText)
                 .arg(c.bgHover) +
             QStringLiteral(R"(
-                QFrame#connectionSection { background:%1; border:1px solid %2; border-radius:9px; }
+                QFrame#connectionSection { background:%1; border:1px solid %2; border-radius:3px; }
                 QLabel#connectionSectionTitle, QLabel#eventNameLabel, QLabel#eventBodyTitle {
                     font-weight:600; color:%3; background:transparent; border:0;
                 }
@@ -143,14 +143,14 @@ MysqlEventPane::MysqlEventPane(ConnectionProfile profile, MysqlEventDefinition o
                 QLabel#eventTimeZoneValue { color:%6; background:transparent; border:0; }
                 QWidget#eventOptionsPage QLineEdit {
                     background:%1; border:1px solid %7; color:%3;
-                    border-radius:6px; padding:5px 9px; min-height:22px;
+                    border-radius:3px; padding:5px 9px; min-height:22px;
                 }
                 QWidget#eventOptionsPage QLineEdit:focus { border-color:%8; }
             )")
                 .arg(c.bgSurface, c.borderSubtle, c.textPrimary, c.bgPanelHeader,
                      c.textMuted, c.textSecondary, c.border, c.borderFocus) +
             QStringLiteral(R"(
-                QFrame#eventDesignFeedback { background:%1; border:1px solid %2; border-radius:7px; }
+                QFrame#eventDesignFeedback { background:%1; border:1px solid %2; border-radius:3px; }
                 QLabel#mysqlEventFeedback { color:%3; background:transparent; border:0; }
                 QFrame#eventDesignFeedback[level="warning"] { background:%4; border-color:%5; }
                 QLabel#mysqlEventFeedback[level="warning"] { color:%5; }

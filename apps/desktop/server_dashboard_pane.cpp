@@ -289,7 +289,7 @@ protected:
         const QRectF cardRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
         p.setPen(QPen(QColor(c.border), 1.0));
         p.setBrush(QColor(c.bgSurface));
-        p.drawRoundedRect(cardRect, 10.0, 10.0);
+        p.drawRoundedRect(cardRect, 3.0, 3.0);
 
         // Header title
         QFont titleFont = quesail::ui::adjustedFont(font(), 0, 9.0);
@@ -440,7 +440,7 @@ protected:
             const QRectF tipRect(bx, by, boxW, boxH);
             p.setPen(QPen(QColor(c.border), 1.0));
             p.setBrush(QColor(c.bgCanvas));
-            p.drawRoundedRect(tipRect, 6.0, 6.0);
+            p.drawRoundedRect(tipRect, 3.0, 3.0);
             p.setPen(QColor(c.textPrimary));
             for (int i = 0; i < lines.size(); ++i) {
                 p.drawText(QRectF(bx + 9.0, by + 5.0 + i * 16.0, boxW - 18.0, 16.0),
@@ -705,18 +705,18 @@ void ServerDashboardPane::applyThemeStyles() {
         QStringLiteral(R"(
             QFrame#serverDashboardHeader { background:%1; border-bottom:1px solid %2; }
             QLabel#serverDashboardConnName { color:%3; font-weight:650; }
-            QLabel#serverDashboardVersionBadge { color:%4; background:%5; border:1px solid %2; border-radius:6px; padding:2px 8px; }
+            QLabel#serverDashboardVersionBadge { color:%4; background:%5; border:1px solid %2; border-radius:2px; padding:2px 8px; }
             QScrollArea#serverDashboardScroll, QWidget#serverDashboardBody { background:%6; border:0; }
-            QFrame#dashboardKpiCard, QFrame#serverDashboardStatusCard { background:%7; border:1px solid %8; border-radius:10px; }
+            QFrame#dashboardKpiCard, QFrame#serverDashboardStatusCard { background:%7; border:1px solid %8; border-radius:3px; }
             QLabel#dashboardKpiTitle { color:%4; font-size:12px; background:transparent; border:0; }
             QLabel#dashboardKpiValue { color:%3; font-size:20px; font-weight:700; background:transparent; border:0; }
             QLabel#dashboardKpiSub { color:%9; font-size:11px; background:transparent; border:0; }
-            QLabel#serverDashboardStatusCount { color:%4; background:%5; border:1px solid %2; border-radius:9px; padding:1px 8px; font-size:11px; }
-            QFrame#serverDashboardWarningBanner { background:%10; border:1px solid %11; border-radius:8px; }
+            QLabel#serverDashboardStatusCount { color:%4; background:%5; border:1px solid %2; border-radius:2px; padding:1px 8px; font-size:11px; }
+            QFrame#serverDashboardWarningBanner { background:%10; border:1px solid %11; border-radius:3px; }
             QLabel#serverDashboardWarningText { color:%11; background:transparent; border:0; }
             QFrame#serverDashboardWarningBanner[error="true"] { background:%12; border-color:%13; }
             QLabel#serverDashboardWarningText[error="true"] { color:%13; }
-            QTableView#serverDashboardStatusTable { background:%7; border:1px solid %2; border-radius:6px; gridline-color:%2; color:%3; }
+            QTableView#serverDashboardStatusTable { background:%7; border:1px solid %2; border-radius:3px; gridline-color:%2; color:%3; }
             QTableView#serverDashboardStatusTable QHeaderView::section { background:%5; color:%4; border:0; border-bottom:1px solid %2; padding:5px 8px; }
         )")
             .arg(c.bgPanelHeader, c.borderSubtle, c.textPrimary, c.textSecondary, c.bgSubtle,

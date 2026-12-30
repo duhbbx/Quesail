@@ -33,7 +33,7 @@ void applyDangerBannerTheme(QLabel *label) {
         return;
     const auto &c = quesail::activeThemeSpec().colors;
     label->setStyleSheet(
-        QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:6px 10px; font-weight:600; }")
+        QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; border-radius:3px; padding:6px 10px; font-weight:600; }")
             .arg(c.badgeProdBg, c.badgeProdFg, c.danger));
 }
 

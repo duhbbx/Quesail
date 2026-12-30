@@ -302,7 +302,7 @@ protected:
                                       18.0);
                 painter.setBrush(QColor(palette.bgSurface));
                 painter.setPen(QPen(lineColor, 1.0));
-                painter.drawRoundedRect(pillRect, 6.0, 6.0);
+                painter.drawRoundedRect(pillRect, 2.0, 2.0);
                 painter.setPen(QColor(palette.textSecondary));
                 painter.drawText(pillRect, Qt::AlignCenter, text);
             }
@@ -326,12 +326,12 @@ protected:
             // Card background
             painter.setPen(QPen(borderColor, isSelected ? 2.4 : 1.1));
             painter.setBrush(QColor(palette.bgSurface));
-            painter.drawRoundedRect(vn.rect, 8.0, 8.0);
+            painter.drawRoundedRect(vn.rect, 3.0, 3.0);
 
             // Colored top header strip
             const QRectF headerRect(vn.rect.left(), vn.rect.top(), vn.rect.width(), 22.0);
             QPainterPath headerPath;
-            headerPath.addRoundedRect(headerRect, 8.0, 8.0);
+            headerPath.addRoundedRect(headerRect, 3.0, 3.0);
             QPainterPath bottomSquare;
             bottomSquare.addRect(QRectF(headerRect.left(), headerRect.bottom() - 8.0, headerRect.width(), 8.0));
             painter.setPen(Qt::NoPen);
@@ -901,7 +901,7 @@ QWidget *LineagePlanPane::buildLineageTab() {
 
     // SQL Editor Card
     auto *sqlPanel = new QFrame(mainSplit);
-    quesail::ui::styleCardPanel(sqlPanel);
+    quesail::ui::styleFlatPanel(sqlPanel);
     auto *sqlLayout = new QVBoxLayout(sqlPanel);
     sqlLayout->setContentsMargins(8, 6, 8, 8);
     sqlLayout->setSpacing(4);
@@ -924,7 +924,7 @@ QWidget *LineagePlanPane::buildLineageTab() {
     bottomSplit->addWidget(graphCanvas_);
 
     auto *edgePanel = new QFrame(bottomSplit);
-    quesail::ui::styleCardPanel(edgePanel);
+    quesail::ui::styleFlatPanel(edgePanel);
     auto *edgeLayout = new QVBoxLayout(edgePanel);
     edgeLayout->setContentsMargins(8, 6, 8, 8);
     edgeLayout->setSpacing(4);
@@ -1126,7 +1126,7 @@ QWidget *LineagePlanPane::buildPlanDiffTab() {
                             QPlainTextEdit *&editOut,
                             quesail::ui::Button *&btnOut) {
         auto *card = new QFrame(jsonSplit);
-        quesail::ui::styleCardPanel(card);
+        quesail::ui::styleFlatPanel(card);
         auto *cardLayout = new QVBoxLayout(card);
         cardLayout->setContentsMargins(8, 6, 8, 8);
         cardLayout->setSpacing(4);
@@ -1164,7 +1164,7 @@ QWidget *LineagePlanPane::buildPlanDiffTab() {
 
     // Bottom: Diff table
     auto *tablePanel = new QFrame(mainSplit);
-    quesail::ui::styleCardPanel(tablePanel);
+    quesail::ui::styleFlatPanel(tablePanel);
     auto *tableLayout = new QVBoxLayout(tablePanel);
     tableLayout->setContentsMargins(8, 6, 8, 8);
     tableLayout->setSpacing(4);

@@ -120,7 +120,7 @@ void applyBadgeAppearance(QLabel *label, const QString &text, const QString &kin
     }
     label->setText(text);
     label->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                                        "border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }")
                              .arg(bg, fg, border));
 }
 
@@ -240,7 +240,7 @@ FileAnalyticsPane::FileAnalyticsPane(QWidget *parent) : WorkspacePane(parent) {
     leftLayout->setSpacing(8);
 
     auto *sourceToolbar = new QFrame(leftPanel);
-    quesail::ui::styleCardPanel(sourceToolbar);
+    quesail::ui::styleToolbarStrip(sourceToolbar);
     auto *sourceBarLayout = new QHBoxLayout(sourceToolbar);
     sourceBarLayout->setContentsMargins(8, 6, 8, 6);
     sourceBarLayout->setSpacing(6);
@@ -261,7 +261,7 @@ FileAnalyticsPane::FileAnalyticsPane(QWidget *parent) : WorkspacePane(parent) {
     leftSplitter_->setChildrenCollapsible(false);
 
     auto *fileListCard = new QFrame(leftSplitter_);
-    quesail::ui::styleCardPanel(fileListCard);
+    quesail::ui::styleFlatPanel(fileListCard);
     auto *fileListLayout = new QVBoxLayout(fileListCard);
     fileListLayout->setContentsMargins(8, 8, 8, 8);
     fileListLayout->setSpacing(4);
@@ -277,7 +277,7 @@ FileAnalyticsPane::FileAnalyticsPane(QWidget *parent) : WorkspacePane(parent) {
     fileListLayout->addWidget(fileList_, 1);
 
     auto *schemaCard = new QFrame(leftSplitter_);
-    quesail::ui::styleCardPanel(schemaCard);
+    quesail::ui::styleFlatPanel(schemaCard);
     auto *schemaLayout = new QVBoxLayout(schemaCard);
     schemaLayout->setContentsMargins(8, 8, 8, 8);
     schemaLayout->setSpacing(4);

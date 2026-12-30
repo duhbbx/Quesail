@@ -1168,12 +1168,12 @@ void TablespaceActionDialog::applyTheme() {
         titleLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(c.textPrimary));
     if (targetBadge_) {
         targetBadge_->setStyleSheet(QStringLiteral(
-            "color: %1; background: %2; border: 1px solid %3; border-radius: 9px; padding: 1px 8px;")
+            "color: %1; background: %2; border: 1px solid %3; border-radius: 2px; padding: 1px 8px;")
             .arg(c.textSecondary, c.bgSubtle, c.borderSubtle));
     }
     if (hintLabel_) {
         hintLabel_->setStyleSheet(isWarningAction(action_)
-            ? QStringLiteral("color: %1; background: %2; border: 1px solid %3; border-radius: 6px; padding: 6px 9px;")
+            ? QStringLiteral("color: %1; background: %2; border: 1px solid %3; border-radius: 3px; padding: 6px 9px;")
                 .arg(c.danger, withAlpha(c.danger, 0.08).name(QColor::HexArgb), withAlpha(c.danger, 0.30).name(QColor::HexArgb))
             : QStringLiteral("color: %1;").arg(c.textSecondary));
     }
@@ -1181,17 +1181,17 @@ void TablespaceActionDialog::applyTheme() {
         nameFeedback_->setStyleSheet(QStringLiteral("color: %1;").arg(c.danger));
     if (advancedPanel_) {
         advancedPanel_->setStyleSheet(QStringLiteral(
-            "QFrame#tablespaceActionAdvancedPanel { background: %1; border: 1px solid %2; border-radius: 6px; }")
+            "QFrame#tablespaceActionAdvancedPanel { background: %1; border: 1px solid %2; border-radius: 3px; }")
             .arg(c.bgSubtle, c.borderSubtle));
     }
     if (sqlPreview_) {
         sqlPreview_->setStyleSheet(QStringLiteral(
-            "QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px 8px; }")
+            "QPlainTextEdit { background: %1; color: %2; border: 1px solid %3; border-radius: 3px; padding: 6px 8px; }")
             .arg(ed.background, ed.foreground, c.borderSubtle));
     }
     if (errorBanner_) {
         errorBanner_->setStyleSheet(QStringLiteral(
-            "QFrame#tablespaceActionErrorBanner { background: %1; border: 1px solid %2; border-radius: 6px; }")
+            "QFrame#tablespaceActionErrorBanner { background: %1; border: 1px solid %2; border-radius: 3px; }")
             .arg(withAlpha(c.danger, 0.10).name(QColor::HexArgb), withAlpha(c.danger, 0.40).name(QColor::HexArgb)));
     }
     if (errorBannerLabel_)

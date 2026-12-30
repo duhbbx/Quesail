@@ -152,12 +152,12 @@ void MultiQueryPane::setBusy(bool busy) {
 
 void MultiQueryPane::buildUi() {
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(8, 8, 8, 8);
-    root->setSpacing(6);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
     // Top primary toolbar
     auto *toolbarCard = new QFrame(this);
-    quesail::ui::styleCardPanel(toolbarCard);
+    quesail::ui::styleToolbarStrip(toolbarCard);
     auto *toolbarVBox = new QVBoxLayout(toolbarCard);
     toolbarVBox->setContentsMargins(6, 4, 6, 4);
     toolbarVBox->setSpacing(4);
@@ -279,7 +279,7 @@ void MultiQueryPane::buildUi() {
 
     // Left Target Panel
     auto *targetCard = new QFrame(horizontalSplitter);
-    quesail::ui::styleCardPanel(targetCard);
+    quesail::ui::styleFlatPanel(targetCard);
     auto *targetLayout = new QVBoxLayout(targetCard);
     targetLayout->setContentsMargins(8, 8, 8, 8);
     targetLayout->setSpacing(6);
@@ -345,7 +345,7 @@ void MultiQueryPane::buildUi() {
 
     // Top-right SQL Editor tabs
     auto *editorFrame = new QFrame(rightSplitter);
-    quesail::ui::styleCardPanel(editorFrame);
+    quesail::ui::styleFlatPanel(editorFrame);
     auto *editorFrameLayout = new QVBoxLayout(editorFrame);
     editorFrameLayout->setContentsMargins(4, 4, 4, 4);
     editorFrameLayout->setSpacing(4);

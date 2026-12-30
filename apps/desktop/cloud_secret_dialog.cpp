@@ -49,7 +49,7 @@ void applyStatusBadge(QLabel *badge, const QString &text, const QString &kind) {
     }
     badge->setText(text);
     badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                                        "border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }")
                              .arg(bg, fg, border));
 }
 

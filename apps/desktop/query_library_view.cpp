@@ -955,7 +955,7 @@ bool QuerySqlPreview::eventFilter(QObject *watched, QEvent *event) {
 void QuerySqlPreview::applyTheme() {
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-                      "QFrame#querySqlPreview { background:%1; border:1px solid %2; border-radius:8px; }"
+                      "QFrame#querySqlPreview { background:%1; border:1px solid %2; border-radius:3px; }"
                       "QLabel#querySqlPreviewTitle { font-weight:600; color:%3; }"
                       "QPlainTextEdit#querySqlPreviewEditor { border:1px solid %4; border-radius:4px; }")
                       .arg(c.bgSurface, c.border, c.textPrimary, c.borderSubtle));

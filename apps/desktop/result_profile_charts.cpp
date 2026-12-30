@@ -243,7 +243,7 @@ void ResultProfileDistributionCanvas::paintEvent(QPaintEvent *) {
 
     p.fillRect(rect(), QColor(colors.bgSubtle));
     p.setPen(QColor(colors.borderSubtle));
-    p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 6.0, 6.0);
+    p.drawRoundedRect(rect().adjusted(0, 0, -1, -1), 3.0, 3.0);
 
     if (bars_.isEmpty()) {
         p.setPen(QColor(colors.textMuted));

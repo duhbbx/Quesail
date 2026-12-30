@@ -185,7 +185,7 @@ public:
         const auto &c = quesail::activeThemeSpec().colors;
         text_->setStyleSheet(QStringLiteral(
             "QPlainTextEdit { font-family: \"%1\"; font-size: 13px; background: %2; color: %3; "
-            "border: 1px solid %4; border-radius: 6px; padding: 8px 10px; }")
+            "border: 1px solid %4; border-radius: 3px; padding: 8px 10px; }")
                                  .arg(QFontInfo(font).family(), c.bgSurface, c.textPrimary, c.borderSubtle));
         panel->addWidget(text_, 1);
 
@@ -409,10 +409,10 @@ void ApplicationHelp::showAbout() {
     dialog.setStyleSheet(
         QStringLiteral(R"(
         QDialog#aboutQuesailDialog { background:%1; }
-        QWidget#aboutProduct { background:%2; border:1px solid %3; border-radius:10px; }
+        QWidget#aboutProduct { background:%2; border:1px solid %3; border-radius:3px; }
         QLabel#aboutProductName { color:%4; font-size:30px; font-weight:700; }
         QLabel#aboutProductSubtitle { color:%5; font-size:13px; }
-        QFrame#aboutSystemDetails { background:%6; border:1px solid %3; border-radius:8px; }
+        QFrame#aboutSystemDetails { background:%6; border:1px solid %3; border-radius:3px; }
         QFrame#aboutSystemDivider { background:%7; border:0; }
         QLabel[aboutFieldLabel=true], QLabel#aboutCopyStatus { color:%5; }
         QLabel[aboutFieldValue=true] { color:%4; font-weight:600; font-size:13px; }

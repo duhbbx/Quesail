@@ -284,7 +284,7 @@ void RoutineProfilerPanel::refreshThemeStyles() {
     setProperty("_quesailRefreshingTheme", true);
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-                      "#routineProfilerKpiBar { background: %1; border: 1px solid %2; border-radius: 6px; }"
+                      "#routineProfilerKpiBar { background: %1; border: 1px solid %2; border-radius: 3px; }"
                       "#routineProfilerGuidance { color: %3; padding: 2px 4px; }"
                       "#profilerTotalTime, #profilerExecutedLines { color: %4; }"
                       "#profilerHotspotCount { color: %5; }")

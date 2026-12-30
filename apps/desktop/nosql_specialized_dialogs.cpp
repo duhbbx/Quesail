@@ -311,7 +311,7 @@ void DynamoDbQueryDialog::applyTheme() {
     const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-        "QFrame[nosqlCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }")
+        "QFrame[nosqlCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }")
                       .arg(c.bgSurface, c.borderSubtle));
 }
 
@@ -507,7 +507,7 @@ void HBaseScannerDialog::applyTheme() {
     const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-        "QFrame[nosqlCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }")
+        "QFrame[nosqlCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }")
                       .arg(c.bgSurface, c.borderSubtle));
 }
 
@@ -664,7 +664,7 @@ void MeilisearchTuningDialog::applyTheme() {
     const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-        "QFrame[nosqlCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }"
+        "QFrame[nosqlCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }"
         "QLabel#meiliValidationLabel { color:%3; }")
                       .arg(c.bgSurface, c.borderSubtle, c.textSecondary));
 }
@@ -827,7 +827,7 @@ void TimeSeriesMetricChartWidget::paintEvent(QPaintEvent *) {
 
     painter.setPen(QPen(QColor(c.borderSubtle), 1.0));
     painter.setBrush(QColor(c.bgSurface));
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6.0, 6.0);
+    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 3.0, 3.0);
 
     const QRectF plot = plotRectForSize(size());
     legendChips_.clear();
@@ -965,7 +965,7 @@ void TimeSeriesMetricChartWidget::paintEvent(QPaintEvent *) {
         const QRectF tipRect(bx, by, tipSize.width(), tipSize.height());
         painter.setPen(QPen(QColor(c.border), 1.0));
         painter.setBrush(QColor(c.menuPopupBg));
-        painter.drawRoundedRect(tipRect, 5.0, 5.0);
+        painter.drawRoundedRect(tipRect, 3.0, 3.0);
         painter.setPen(QColor(c.textPrimary));
         painter.drawText(tipRect.adjusted(9.0, 6.0, -9.0, -6.0),
                          Qt::AlignLeft | Qt::AlignVCenter,
@@ -1202,7 +1202,7 @@ void TimeSeriesOverlayDialog::applyTheme() {
     const auto guard = qScopeGuard([this] { applyingTheme_ = false; });
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-        "QFrame[nosqlCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }")
+        "QFrame[nosqlCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }")
                       .arg(c.bgSurface, c.borderSubtle));
     if (chartWidget_)
         chartWidget_->refreshTheme();

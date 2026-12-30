@@ -586,7 +586,7 @@ void VectorWorkbenchDialog::applyTheme() {
 
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-        "QFrame[vectorCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }"
+        "QFrame[vectorCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }"
         "QLabel#vectorDimLabel, QLabel#vectorBatchStatusLabel { color:%3; }")
                       .arg(c.bgSurface, c.borderSubtle, c.textSecondary));
     if (hitsTable_)

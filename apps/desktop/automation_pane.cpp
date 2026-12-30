@@ -176,12 +176,12 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     pipeline_.stopOnError = true;
 
     auto *rootLayout = new QVBoxLayout(this);
-    rootLayout->setContentsMargins(10, 10, 10, 10);
-    rootLayout->setSpacing(10);
+    rootLayout->setContentsMargins(0, 0, 0, 0);
+    rootLayout->setSpacing(0);
 
     // Header bar
     headerCard_ = new QFrame(this);
-    quesail::ui::styleCardPanel(headerCard_);
+    quesail::ui::styleToolbarStrip(headerCard_);
     auto *headerLayout = new QHBoxLayout(headerCard_);
     headerLayout->setContentsMargins(12, 8, 12, 8);
     headerLayout->setSpacing(8);
@@ -229,7 +229,7 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
 
     // Left: step list
     auto *leftCard = new QFrame(mainSplitter_);
-    quesail::ui::styleCardPanel(leftCard);
+    quesail::ui::styleFlatPanel(leftCard);
     auto *leftLayout = new QVBoxLayout(leftCard);
     leftLayout->setContentsMargins(10, 10, 10, 10);
     leftLayout->setSpacing(8);
@@ -273,7 +273,7 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
     rightSplitter_->setChildrenCollapsible(false);
 
     editorCard_ = new QFrame(rightSplitter_);
-    quesail::ui::styleCardPanel(editorCard_);
+    quesail::ui::styleFlatPanel(editorCard_);
     auto *editorOuter = new QVBoxLayout(editorCard_);
     editorOuter->setContentsMargins(12, 10, 12, 10);
     editorOuter->setSpacing(8);
@@ -420,7 +420,7 @@ AutomationPane::AutomationPane(QWidget *parent) : WorkspacePane(parent) {
 
     // Report card
     reportCard_ = new QFrame(rightSplitter_);
-    quesail::ui::styleCardPanel(reportCard_);
+    quesail::ui::styleFlatPanel(reportCard_);
     auto *reportLayout = new QVBoxLayout(reportCard_);
     reportLayout->setContentsMargins(12, 10, 12, 10);
     reportLayout->setSpacing(8);

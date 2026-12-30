@@ -135,7 +135,7 @@ protected:
         QColor borderColor(c.borderSubtle.isEmpty() ? c.border : c.borderSubtle);
         p.setPen(QPen(borderColor, 1.0));
         p.setBrush(plotBg);
-        p.drawRoundedRect(bounds, 6.0, 6.0);
+        p.drawRoundedRect(bounds, 3.0, 3.0);
 
         const QRectF plot = bounds.adjusted(8.0, 10.0, -8.0, -10.0);
         if (plot.width() <= 10.0 || plot.height() <= 10.0)

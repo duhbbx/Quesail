@@ -90,15 +90,15 @@ public:
         suggestions_->setFont(font());
         suggestions_->setFocusPolicy(Qt::NoFocus);
         suggestions_->setFrameShape(QFrame::NoFrame);
-        suggestions_->setStyleSheet(QStringLiteral(
-            "QListWidget#redisInlineSuggestions {"
-            " background: #ffffff; border: 1px solid #ccd7e3; border-radius: 9px; padding: 4px; outline: 0; }"
-            "QListWidget#redisInlineSuggestions::item {"
-            " padding: 4px 8px; border-radius: 5px; color: #253548; }"
-            "QListWidget#redisInlineSuggestions::item:hover {"
-            " background: #f1f5f9; }"
-            "QListWidget#redisInlineSuggestions::item:selected {"
-            " background: #e2effd; color: #194b80; }"));
+        quesail::ui::bindThemeRefresh(suggestions_, [this] {
+            const auto &c = quesail::activeThemeSpec().colors;
+            suggestions_->setStyleSheet(QStringLiteral(
+                "QListWidget#redisInlineSuggestions { background: %1; border: 1px solid %2; border-radius: 3px; padding: 4px; outline: 0; }"
+                "QListWidget#redisInlineSuggestions::item { padding: 4px 8px; border-radius: 2px; color: %3; }"
+                "QListWidget#redisInlineSuggestions::item:hover { background: %4; }"
+                "QListWidget#redisInlineSuggestions::item:selected { background: %5; color: %6; }")
+                .arg(c.bgSurface, c.border, c.textPrimary, c.bgHover, c.bgSelected, c.textSelected));
+        });
         suggestions_->hide();
         completion_.setContext(profile.driver, database, {}, false);
         connect(&completion_, &SqlCompletionController::cleared, suggestions_, &QWidget::hide);
@@ -273,7 +273,7 @@ void RedisClusterSlotsBar::paintEvent(QPaintEvent *event) {
     const QRectF outer = rect().adjusted(1, 1, -1, -1);
     painter.setPen(QPen(borderColor, 1.0));
     painter.setBrush(bgColor);
-    painter.drawRoundedRect(outer, 6.0, 6.0);
+    painter.drawRoundedRect(outer, 3.0, 3.0);
 
     const QRectF inner = outer.adjusted(3.0, 3.0, -3.0, -3.0);
     if (inner.width() <= 4.0 || inner.height() <= 4.0)
@@ -464,7 +464,7 @@ void RedisWorkspaceTools::changeEvent(QEvent *event) {
 void RedisWorkspaceTools::applyThemeRefresh() {
     const auto &c = quesail::activeThemeSpec().colors;
     const QString tileStyle = QStringLiteral(
-        "QFrame#redisBigKeyKpiTile { background: %1; border: 1px solid %2; border-radius: 6px; }")
+        "QFrame#redisBigKeyKpiTile { background: %1; border: 1px solid %2; border-radius: 3px; }")
         .arg(c.bgSubtle, c.borderSubtle);
     for (QFrame *tile : std::as_const(bigKeyKpiTiles_)) {
         if (tile) tile->setStyleSheet(tileStyle);

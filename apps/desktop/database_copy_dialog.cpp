@@ -475,7 +475,7 @@ void DatabaseCopyDialog::applyThemeColors() {
     if (modeWrap_) {
         modeWrap_->setStyleSheet(
             QStringLiteral(
-                "QPushButton { background:%1; color:%2; border:1px solid %3; border-radius:6px; padding:4px 12px; min-height:22px; }"
+                "QPushButton { background:%1; color:%2; border:1px solid %3; border-radius:3px; padding:4px 12px; min-height:22px; }"
                 "QPushButton:hover { background:%4; }"
                 "QPushButton:checked { background:%5; color:%6; border:1px solid %7; font-weight:600; }"
                 "QPushButton:focus { border-color:%8; }")

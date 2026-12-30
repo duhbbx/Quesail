@@ -581,7 +581,7 @@ void RedisAclBuilderWidget::refreshThemeStyles() {
     const auto &c = spec.colors;
     const auto &ed = spec.editor;
     const QString chipCss = QStringLiteral(
-        "QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:10px; padding:2px 8px; }"
+        "QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:2px 8px; }"
         "QToolButton:checked { background:%4; color:%5; border-color:%6; }")
         .arg(c.bgSubtle, c.textPrimary, c.border, c.accentSoft, c.accentText, c.accentBorder);
     for (QToolButton *chip : ruleChips_)
@@ -732,7 +732,7 @@ void KvAclBuilderWidget::updatePreview() {
 void KvAclBuilderWidget::refreshThemeStyles() {
     const auto &c = quesail::activeThemeSpec().colors;
     const QString chipCss = QStringLiteral(
-        "QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:10px; padding:2px 8px; }"
+        "QToolButton { background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:2px 8px; }"
         "QToolButton:checked { background:%4; color:%5; border-color:%6; }")
         .arg(c.bgSubtle, c.textPrimary, c.border, c.accentSoft, c.accentText, c.accentBorder);
     if (prefixModeBtn_) prefixModeBtn_->setStyleSheet(chipCss);
@@ -799,12 +799,12 @@ void ExternalIamInfoCard::refreshThemeStyles() {
     const auto &c = quesail::activeThemeSpec().colors;
     if (card_) {
         card_->setStyleSheet(QStringLiteral(
-            "QWidget#externalIamCardBody { background:%1; border:1px solid %2; border-radius:10px; }")
+            "QWidget#externalIamCardBody { background:%1; border:1px solid %2; border-radius:3px; }")
             .arg(c.bgSurface, c.border));
     }
     if (badge_) {
         badge_->setStyleSheet(QStringLiteral(
-            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:8px; padding:2px 8px; }")
+            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:2px 8px; }")
             .arg(c.accentSoft, c.accentText, c.accentBorder));
     }
     if (hint_) {

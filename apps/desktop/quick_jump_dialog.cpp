@@ -272,7 +272,7 @@ public:
         if (selected || hovered) {
             painter->setPen(Qt::NoPen);
             painter->setBrush(QColor(selected ? c.bgSelected : c.bgHover));
-            painter->drawRoundedRect(cardRect, 5.0, 5.0);
+            painter->drawRoundedRect(cardRect, 3.0, 3.0);
         }
 
         const QRect bounds = option.rect;
@@ -304,7 +304,7 @@ public:
                                   pillW, pillH);
             painter->setPen(QPen(QColor(c.border), 1.0));
             painter->setBrush(QColor(c.bgSubtle));
-            painter->drawRoundedRect(pillRect, 4.0, 4.0);
+            painter->drawRoundedRect(pillRect, 2.0, 2.0);
             painter->setFont(keyFont);
             painter->setPen(QColor(c.textSecondary));
             painter->drawText(pillRect, Qt::AlignCenter, shortcutText);
@@ -336,7 +336,7 @@ public:
 
         painter->setPen(QPen(badgeColors.border, 1.0));
         painter->setBrush(badgeColors.background);
-        painter->drawRoundedRect(badgeRect.adjusted(0.5, 0.5, -0.5, -0.5), 4.0, 4.0);
+        painter->drawRoundedRect(badgeRect.adjusted(0.5, 0.5, -0.5, -0.5), 2.0, 2.0);
         painter->setFont(badgeFont);
         painter->setPen(badgeColors.foreground);
         painter->drawText(badgeRect, Qt::AlignCenter, kindLabel);
@@ -544,12 +544,12 @@ void QuickJumpDialog::applyPaletteTheme() {
     setStyleSheet(QStringLiteral(R"(
         QDialog#quickJumpDialog { background:%1; color:%2; }
         QLineEdit#quickJumpSearchInput {
-            background:%3; border:1px solid %4; border-radius:6px;
+            background:%3; border:1px solid %4; border-radius:3px;
             padding:5px 8px; min-height:22px; font-size:13px; color:%2;
         }
         QLineEdit#quickJumpSearchInput:focus { border-color:%5; }
         QToolButton[quickJumpChip="true"] {
-            background:%6; border:1px solid %4; border-radius:11px;
+            background:%6; border:1px solid %4; border-radius:3px;
             padding:3px 9px; color:%7; font-size:11px;
         }
         QToolButton[quickJumpChip="true"]:hover {
@@ -559,7 +559,7 @@ void QuickJumpDialog::applyPaletteTheme() {
             background:%9; border-color:%10; color:%11; font-weight:600;
         }
         QListWidget#quickJumpResultList {
-            background:%3; border:1px solid %4; border-radius:6px; padding:3px; outline:0;
+            background:%3; border:1px solid %4; border-radius:3px; padding:3px; outline:0;
         }
         QLabel#quickJumpStatus, QLabel#quickJumpHint { color:%12; font-size:11px; }
     )")

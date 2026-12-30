@@ -18,7 +18,7 @@ inline QVBoxLayout* layout(QWidget& surface, const QString& title, const QString
         QWidget[databaseAction="true"] QScrollArea > QWidget > QWidget { background: transparent; border: 0; }
         QWidget[databaseAction="true"] QSplitter::handle { background: transparent; width: 10px; height: 10px; }
         QWidget[databaseAction="true"] QTabWidget::pane {
-            background: %3; border: 1px solid %4; border-radius: 7px;
+            background: %3; border: 1px solid %4; border-radius: 3px;
         }
         QFrame#databaseActionFooter { background: transparent; border-top: 1px solid %4; }
         QLabel#databaseActionTitle { color: %2; font-size: 20px; font-weight: 650; }
@@ -27,18 +27,18 @@ inline QVBoxLayout* layout(QWidget& surface, const QString& title, const QString
         QLabel#databaseActionHint { color: %6; }
         QLabel#databaseActionWarningText { color: %7; }
         QFrame#connectionSection, QFrame#databaseActionPanel {
-            background: %3; border: 1px solid %4; border-radius: 9px;
+            background: %3; border: 1px solid %4; border-radius: 3px;
         }
         QFrame#databaseActionEditorFrame {
-            background: %3; border: 1px solid %8; border-radius: 6px;
+            background: %3; border: 1px solid %8; border-radius: 3px;
         }
-        QFrame#databaseActionWarning { background: %9; border: 1px solid %7; border-radius: 9px; }
+        QFrame#databaseActionWarning { background: %9; border: 1px solid %7; border-radius: 3px; }
         QWidget[databaseAction="true"] QComboBox, QWidget[databaseAction="true"] QSpinBox,
         QLineEdit#confirmNamespaceDrop, QLineEdit[databaseActionInput="true"] {
-            background: %10; color: %2; border: 1px solid %8; border-radius: 6px; padding: 2px 8px; min-height: 20px;
+            background: %10; color: %2; border: 1px solid %8; border-radius: 2px; padding: 2px 8px; min-height: 20px;
         }
         QWidget[databaseAction="true"] QPlainTextEdit[databaseActionInput="true"] {
-            background: %10; color: %2; border: 1px solid %8; border-radius: 6px; padding: 6px 10px;
+            background: %10; color: %2; border: 1px solid %8; border-radius: 3px; padding: 6px 10px;
             selection-background-color: %11; selection-color: %12;
         }
         QWidget[databaseAction="true"] QPlainTextEdit[databaseActionInput="true"]:focus { border-color: %13; }
@@ -46,7 +46,7 @@ inline QVBoxLayout* layout(QWidget& surface, const QString& title, const QString
             background: %14; color: %15;
         }
         QWidget[databaseAction="true"] QListView {
-            background: %10; color: %2; border: 1px solid %4; border-radius: 6px; padding: 3px;
+            background: %10; color: %2; border: 1px solid %4; border-radius: 3px; padding: 3px;
         }
         QWidget[databaseAction="true"] QListView::item { padding: 3px 6px; border-radius: 4px; }
         QWidget[databaseAction="true"] QListView::item:selected { background: %16; color: %17; }
@@ -65,12 +65,12 @@ inline QVBoxLayout* layout(QWidget& surface, const QString& title, const QString
         QWidget[databaseAction="true"] QSpinBox::up-arrow { image: url(:/connection/icons/chevron-up.png); width: 11px; height: 11px; }
         QWidget[databaseAction="true"] QSpinBox::down-arrow { image: url(:/connection/icons/chevron-down.png); width: 11px; height: 11px; }
         QWidget[databaseAction="true"] QToolButton {
-            color: %5; padding: 3px 7px; min-height: 18px; border: 1px solid transparent; border-radius: 5px;
+            color: %5; padding: 3px 7px; min-height: 18px; border: 1px solid transparent; border-radius: 2px;
         }
         QWidget[databaseAction="true"] QToolButton:hover { background: %18; border-color: %4; }
         QWidget[databaseAction="true"] QToolButton:disabled { color: %15; }
         QWidget[databaseAction="true"] QPushButton {
-            padding: 3px 10px; min-height: 18px; border: 1px solid %8; border-radius: 6px;
+            padding: 3px 10px; min-height: 18px; border: 1px solid %8; border-radius: 3px;
             background: %3; color: %2;
         }
         QWidget[databaseAction="true"] QPushButton:hover { background: %18; border-color: %13; }

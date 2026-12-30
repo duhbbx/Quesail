@@ -460,7 +460,7 @@ void MqTopologyDlqDialog::applyTheme() {
             "QLabel#mqTopoWarningLabel { color:%4; }"
             "QLabel#cloudMqEndpointLabel { background:%5; color:%6; border:1px solid %7; border-radius:4px; padding:4px 8px; }"
             "QLabel#mqTopoStatusLabel { color:%8; }"
-            "QGroupBox { border:1px solid %7; border-radius:6px; margin-top:8px; padding-top:8px; color:%9; }"
+            "QGroupBox { border:1px solid %7; border-radius:3px; margin-top:8px; padding-top:8px; color:%9; }"
             "QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 4px; }")
             .arg(c.badgeProdBg, c.badgeProdFg, c.borderSubtle, c.danger,
                  c.bgSubtle, c.textPrimary, c.borderSubtle, c.textSecondary, c.textPrimary));

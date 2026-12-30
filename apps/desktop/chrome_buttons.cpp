@@ -152,7 +152,7 @@ void DiagnosticCard::applyCardTheme() {
                       "QLabel#diagnosticCardSubtitle{color:%2;font-size:12px;}"
                       "QLabel#diagnosticCardMeta{color:%6;font-size:11px;font-weight:600;}"
                       "QLabel#diagnosticCardFooter{color:%3;font-size:11px;}"
-                      "QFrame#diagnosticCardTable{background:transparent;border:1px solid %5;border-radius:5px;}"
+                      "QFrame#diagnosticCardTable{background:transparent;border:1px solid %5;border-radius:2px;}"
                       "QLabel[tableHeader=\"true\"]{background:%4;color:%2;font-size:11px;font-weight:600;padding:5px 10px;border:0;border-bottom:1px solid %5;}"
                       "QLabel[tableHeaderFirst=\"true\"]{border-top-left-radius:4px;}"
                       "QLabel[tableHeaderLast=\"true\"]{border-top-right-radius:4px;}"
@@ -992,7 +992,7 @@ QPixmap DatabaseErrorDialog::errorIcon() {
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(Qt::NoPen);
     painter.setBrush(QColor(c.badgeProdBg));
-    painter.drawRoundedRect(QRectF(0, 0, 38, 38), 9, 9);
+    painter.drawRoundedRect(QRectF(0, 0, 38, 38), 4, 4);
     painter.setPen(QPen(QColor(c.danger), 1.75, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     painter.setBrush(Qt::NoBrush);
     QPainterPath outline;
@@ -1028,20 +1028,20 @@ void DatabaseErrorDialog::applyErrorTheme() {
         QLabel#databaseErrorSubtitle { font-size:12px; color:%3; background:transparent; border:0; }
         QLabel#databaseErrorJumpSummary { font-size:12px; color:%3; background:transparent; border:0; }
         QComboBox#databaseErrorJumpCombo {
-            background:%5; border:1px solid %10; border-radius:6px;
+            background:%5; border:1px solid %10; border-radius:3px;
             min-height:18px; padding:3px 8px; font-size:12px; color:%1;
         }
         QComboBox#databaseErrorJumpCombo:hover { border-color:%12; }
         QComboBox#databaseErrorJumpCombo:focus { border:1px solid %12; }
         QLabel#databaseErrorCopied { font-size:12px; color:%4; background:transparent; border:0; }
         QPlainTextEdit#databaseErrorDetails {
-            background:%5; border:1px solid %6; border-radius:7px;
+            background:%5; border:1px solid %6; border-radius:3px;
             padding:10px 12px; color:%1;
             selection-background-color:%7; selection-color:%8;
         }
         QWidget#databaseErrorFooter { background:%9; border-top:1px solid %6; }
         QDialog#databaseErrorDialog QPushButton {
-            background:%2; border:1px solid %10; border-radius:6px;
+            background:%2; border:1px solid %10; border-radius:3px;
             min-height:18px; min-width:56px; padding:3px 10px; color:%1;
         }
         QDialog#databaseErrorDialog QPushButton:hover { background:%11; border-color:%12; }
@@ -1054,7 +1054,7 @@ void DatabaseErrorDialog::applyErrorTheme() {
             background:%15; border-color:%15;
         }
         QDialog#databaseErrorDialog QPushButton[jumpChip="true"] {
-            background:%16; border:1px solid %17; border-radius:6px;
+            background:%16; border:1px solid %17; border-radius:3px;
             min-height:18px; min-width:0px; padding:3px 8px;
             font-size:12px; color:%4;
         }

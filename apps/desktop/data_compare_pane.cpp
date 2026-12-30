@@ -411,12 +411,12 @@ DataComparePane::DataComparePane(
     setObjectName(QStringLiteral("dataComparePane"));
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 10, 12, 10);
-    root->setSpacing(8);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
     // 1. Top configuration card
     auto *topCard = new QFrame(this);
-    quesail::ui::styleCardPanel(topCard);
+    quesail::ui::styleToolbarStrip(topCard);
     auto *topLayout = new QVBoxLayout(topCard);
     topLayout->setContentsMargins(12, 10, 12, 10);
     topLayout->setSpacing(8);
@@ -632,7 +632,7 @@ DataComparePane::DataComparePane(
 
     sideBySidePanel_ = new QFrame(splitter);
     sideBySidePanel_->setObjectName(QStringLiteral("dataCompareSideBySidePanel"));
-    quesail::ui::styleCardPanel(sideBySidePanel_);
+    quesail::ui::styleFlatPanel(sideBySidePanel_);
     auto *sideLayout = new QVBoxLayout(sideBySidePanel_);
     sideLayout->setContentsMargins(10, 8, 10, 8);
     sideLayout->setSpacing(6);
@@ -669,7 +669,7 @@ DataComparePane::DataComparePane(
     splitter->addWidget(sideBySidePanel_);
 
     auto *bottomCard = new QFrame(splitter);
-    quesail::ui::styleCardPanel(bottomCard);
+    quesail::ui::styleFlatPanel(bottomCard);
     auto *bottomLayout = new QVBoxLayout(bottomCard);
     bottomLayout->setContentsMargins(10, 8, 10, 8);
     bottomLayout->setSpacing(6);
@@ -1566,12 +1566,12 @@ QString DataComparePane::formatChangeReviewHtml(const ChangeReviewReportInput &i
 
     QString styleCss = QStringLiteral(
         "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;margin:24px;background:%1;color:%2;line-height:1.5;}"
-        "h1,h2{color:%2;margin-top:20px;}section{background:%3;border:1px solid %4;border-radius:8px;padding:14px 16px;margin-bottom:14px;}"
+        "h1,h2{color:%2;margin-top:20px;}section{background:%3;border:1px solid %4;border-radius:3px;padding:14px 16px;margin-bottom:14px;}"
         ".meta{color:%5;font-size:13px;}table{border-collapse:collapse;width:100%%;margin-top:8px;}")
         .arg(c.bgCanvas, c.textPrimary, c.bgSurface, c.border, c.textSecondary);
     styleCss += QStringLiteral(
         "th,td{border:1px solid %1;padding:6px 10px;text-align:left;font-size:13px;}th{background:%2;}"
-        "pre{background:%3;color:%4;border:1px solid %1;border-radius:6px;padding:12px;overflow-x:auto;font-size:12px;}"
+        "pre{background:%3;color:%4;border:1px solid %1;border-radius:3px;padding:12px;overflow-x:auto;font-size:12px;}"
         ".warn{color:%5;}.ok{color:%6;}")
         .arg(c.border, c.bgSubtle, e.background, e.foreground, c.warning, c.success);
 

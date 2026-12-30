@@ -140,8 +140,7 @@ void FavoriteQueriesDialog::buildUi() {
 
     // Left Card: Search + Scope + Favorites List
     auto *leftCard = new QFrame(splitter);
-    cards_.append(leftCard);
-    styleCardPanel(leftCard);
+    styleFlatPanel(leftCard);
     auto *leftLayout = new QVBoxLayout(leftCard);
     leftLayout->setContentsMargins(12, 12, 12, 12);
     leftLayout->setSpacing(8);
@@ -193,8 +192,7 @@ void FavoriteQueriesDialog::buildUi() {
     rightSplitter->setChildrenCollapsible(false);
 
     auto *previewCard = new QFrame(rightSplitter);
-    cards_.append(previewCard);
-    styleCardPanel(previewCard);
+    styleFlatPanel(previewCard);
     auto *previewLayout = new QVBoxLayout(previewCard);
     previewLayout->setContentsMargins(14, 12, 14, 12);
     previewLayout->setSpacing(8);
@@ -231,8 +229,7 @@ void FavoriteQueriesDialog::buildUi() {
 
     // Parameter Fill Card
     auto *paramCard = new QFrame(rightSplitter);
-    cards_.append(paramCard);
-    styleCardPanel(paramCard);
+    styleFlatPanel(paramCard);
     auto *paramLayout = new QVBoxLayout(paramCard);
     paramLayout->setContentsMargins(14, 12, 14, 12);
     paramLayout->setSpacing(8);

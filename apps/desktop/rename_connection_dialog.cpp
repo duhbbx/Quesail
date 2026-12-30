@@ -155,7 +155,7 @@ RenameConnectionDialog::RenameConnectionDialog(const quesail::ConnectionProfile 
         setStyleSheet(
             QStringLiteral(
                 "QDialog#renameConnectionDialog { background:%1; color:%2; }"
-                "QFrame#renameConnectionBadge { background:%3; border:1px solid %4; border-radius:9px; }"
+                "QFrame#renameConnectionBadge { background:%3; border:1px solid %4; border-radius:2px; }"
                 "QLabel#renameConnectionTitle { color:%2; }"
                 "QLabel#renameConnectionSubtitle { color:%5; }"
                 "QLabel#renameConnectionLabel { color:%2; }"

@@ -41,7 +41,7 @@ void applyConflictBadge(QLabel *badge, int conflictCount) {
     badge->setText(hasConflict ? quesail::trText(QStringLiteral("存在 %1 处快捷键冲突")).arg(conflictCount)
                                : QStringLiteral("无快捷键冲突"));
     badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; "
-                                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                                        "border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }")
                              .arg(bg, fg));
 }
 

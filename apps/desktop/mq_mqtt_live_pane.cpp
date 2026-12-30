@@ -329,7 +329,7 @@ void MqMqttDebuggerWidget::applyTheme() {
     setStyleSheet(
         QStringLiteral(
             "QLabel#mqttDetectedBadge { background:%1; color:%2; border:1px solid %3; border-radius:4px; padding:1px 6px; font-weight:600; }"
-            "QGroupBox { border:1px solid %4; border-radius:6px; margin-top:8px; padding-top:8px; color:%5; }"
+            "QGroupBox { border:1px solid %4; border-radius:3px; margin-top:8px; padding-top:8px; color:%5; }"
             "QGroupBox::title { subcontrol-origin:margin; left:8px; padding:0 4px; }")
             .arg(c.accentSoft, c.accentText, c.accentBorder, c.borderSubtle, c.textPrimary));
 }

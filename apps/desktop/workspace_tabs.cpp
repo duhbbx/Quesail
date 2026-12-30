@@ -891,8 +891,8 @@ void WorkspaceTabs::showTabPicker(bool allTabs) {
     picker_->setStyleSheet(
         QStringLiteral("QTreeWidget#workspaceTabChoices { border:0; background:transparent; color:%1; outline:0; }"
                        "QTreeWidget#workspaceTabChoices::item { padding:7px 8px; min-height:22px; border-radius:0px; }"
-                       "QTreeWidget#workspaceTabChoices::item:first { border-top-left-radius:6px; border-bottom-left-radius:6px; }"
-                       "QTreeWidget#workspaceTabChoices::item:last { border-top-right-radius:6px; border-bottom-right-radius:6px; }"
+                       "QTreeWidget#workspaceTabChoices::item:first { border-top-left-radius:2px; border-bottom-left-radius:2px; }"
+                       "QTreeWidget#workspaceTabChoices::item:last { border-top-right-radius:2px; border-bottom-right-radius:2px; }"
                        "QTreeWidget#workspaceTabChoices::item:hover { background:%2; }"
                        "QTreeWidget#workspaceTabChoices::item:selected, "
                        "QTreeWidget#workspaceTabChoices::item:selected:!active { background:%3; color:%4; }")

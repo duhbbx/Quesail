@@ -368,7 +368,7 @@ PluginManagerDialog::PluginManagerDialog(const QString &registryPath, QWidget *p
     // Left: plugin detail card
     auto *detailCard = new QFrame(bottomSplitter);
     detailCard->setObjectName(QStringLiteral("pluginDetailCard"));
-    quesail::ui::styleCardPanel(detailCard, quesail::ui::currentThemeMode());
+    quesail::ui::styleFlatPanel(detailCard, quesail::ui::currentThemeMode());
     auto *detailLayout = new QVBoxLayout(detailCard);
     detailLayout->setContentsMargins(12, 10, 12, 10);
     detailLayout->setSpacing(6);
@@ -387,7 +387,7 @@ PluginManagerDialog::PluginManagerDialog(const QString &registryPath, QWidget *p
     // Right: JSON-RPC 2.0 SDK spec card
     auto *specCard = new QFrame(bottomSplitter);
     specCard->setObjectName(QStringLiteral("pluginSdkSpecCard"));
-    quesail::ui::styleCardPanel(specCard, quesail::ui::currentThemeMode());
+    quesail::ui::styleFlatPanel(specCard, quesail::ui::currentThemeMode());
     auto *specLayout = new QVBoxLayout(specCard);
     specLayout->setContentsMargins(12, 10, 12, 10);
     specLayout->setSpacing(6);

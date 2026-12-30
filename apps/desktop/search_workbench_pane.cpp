@@ -1125,7 +1125,7 @@ void SearchWorkbenchPane::refreshThemeStyles() {
     else if (lastRestHttpStatus_ >= 300) restFg = c.warning;
 
     setStyleSheet(QStringLiteral(
-                      "QFrame[searchStatCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }"
+                      "QFrame[searchStatCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }"
                       "QLabel[searchCardTitle=\"true\"] { color:%3; font-size:12px; }"
                       "QLabel[searchCardValue=\"true\"] { color:%4; }"
                       "QLabel#esClusterBadge { background:%5; color:%6; border:1px solid %2; border-radius:4px; padding:2px 8px; font-weight:600; }"

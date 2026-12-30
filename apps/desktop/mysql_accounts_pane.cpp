@@ -138,7 +138,7 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
     auto applyBadgeStyle = [familyBadge] {
         const auto &c = quesail::activeThemeSpec().colors;
         familyBadge->setStyleSheet(QStringLiteral(
-            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:10px; padding:2px 8px; }")
+            "QLabel { background:%1; color:%2; border:1px solid %3; border-radius:2px; padding:2px 8px; }")
             .arg(c.accentSoft, c.accentText, c.accentBorder));
     };
     bindThemeRefresh(this, applyBadgeStyle);
@@ -258,7 +258,7 @@ MySqlAccountsPane::MySqlAccountsPane(const quesail::ConnectionProfile &profile,
         const auto &c = spec.colors;
         setStyleSheet(QStringLiteral(
                           "QLabel#mysqlAccountsConnection, QLabel#mysqlPrivilegeTarget { color:%1; }"
-                          "QFrame#mysqlAccountIdentity { background:%2; border:1px solid %3; border-radius:6px; }"
+                          "QFrame#mysqlAccountIdentity { background:%2; border:1px solid %3; border-radius:2px; }"
                           "QPlainTextEdit[mysqlSqlDisplay=\"true\"] { background:%4; color:%5; "
                           "border:1px solid %3; padding:7px; }"
                           "QToolButton#mysqlAccountDrop:enabled { color:%6; }")

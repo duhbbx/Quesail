@@ -806,7 +806,7 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
                                                                                  : ((a.healthScore >= 50) ? pal.warning : pal.danger));
     healthGradeBadge_->setText(quesail::trText(QStringLiteral("健康度 %1 分 · %2")).arg(a.healthScore).arg(a.healthGrade));
     healthGradeBadge_->setStyleSheet(
-        QStringLiteral("padding:3px 10px;border-radius:10px;font-weight:700;color:#ffffff;background:%1;")
+        QStringLiteral("padding:3px 10px;border-radius:3px;font-weight:700;color:#ffffff;background:%1;")
             .arg(gradeColorHex));
 
     QString summaryText = a.executiveSummary;
@@ -912,11 +912,11 @@ void MigrationReportDashboard::setReport(const quesail::MigrationTaskReport &rep
     if (a.issues.isEmpty()) {
         issuesStatusBanner_->setText(QStringLiteral("未发现潜在问题"));
         issuesStatusBanner_->setStyleSheet(
-            QStringLiteral("padding:2px 8px;border-radius:8px;font-weight:600;color:#ffffff;background:%1;").arg(pal.success));
+            QStringLiteral("padding:2px 8px;border-radius:2px;font-weight:600;color:#ffffff;background:%1;").arg(pal.success));
     } else {
         issuesStatusBanner_->setText(quesail::trText(QStringLiteral("发现 %1 项问题与分析")).arg(a.issues.size()));
         issuesStatusBanner_->setStyleSheet(
-            QStringLiteral("padding:2px 8px;border-radius:8px;font-weight:600;color:#ffffff;background:%1;").arg(pal.warning));
+            QStringLiteral("padding:2px 8px;border-radius:2px;font-weight:600;color:#ffffff;background:%1;").arg(pal.warning));
     }
     for (int r = 0; r < a.issues.size(); ++r) {
         const auto &iss = a.issues[r];

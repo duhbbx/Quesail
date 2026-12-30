@@ -222,7 +222,7 @@ UpdateDialog::UpdateDialog(const QString &currentVersion,
     safetyWarningBanner_ = new QFrame(sourceCard);
     safetyWarningBanner_->setObjectName(QStringLiteral("updateSafetyWarningBanner"));
     safetyWarningBanner_->setStyleSheet(
-        QStringLiteral("QFrame#updateSafetyWarningBanner { background:%1; border:1px solid %2; border-radius:6px; }")
+        QStringLiteral("QFrame#updateSafetyWarningBanner { background:%1; border:1px solid %2; border-radius:3px; }")
             .arg(palette.badgeProdBg, palette.badgeProdFg));
     auto *warningLayout = new QHBoxLayout(safetyWarningBanner_);
     warningLayout->setContentsMargins(10, 8, 10, 8);
@@ -520,7 +520,7 @@ void UpdateDialog::setBadgeStyle(QLabel *badge, const QString &text, const QStri
     badge->setText(text);
     badge->setProperty("badgeKind", kind);
     badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                                        "border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }")
                              .arg(bg, fg, border));
 }
 

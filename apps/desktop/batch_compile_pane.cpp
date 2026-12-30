@@ -428,12 +428,12 @@ BatchCompilePane::BatchCompilePane(
     setObjectName(QStringLiteral("batchCompilePane"));
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(12, 10, 12, 10);
-    root->setSpacing(8);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
 
     topCard_ = new QFrame(this);
     topCard_->setObjectName(QStringLiteral("batchCompileTopCard"));
-    quesail::ui::styleCardPanel(topCard_);
+    quesail::ui::styleToolbarStrip(topCard_);
     auto *cardLayout = new QVBoxLayout(topCard_);
     cardLayout->setContentsMargins(12, 10, 12, 10);
     cardLayout->setSpacing(8);
@@ -562,7 +562,7 @@ BatchCompilePane::BatchCompilePane(
 
     diagCard_ = new QFrame(this);
     diagCard_->setObjectName(QStringLiteral("batchCompileDiagCard"));
-    quesail::ui::styleCardPanel(diagCard_);
+    quesail::ui::styleFlatPanel(diagCard_);
     auto *diagLayout = new QVBoxLayout(diagCard_);
     diagLayout->setContentsMargins(10, 8, 10, 8);
     diagLayout->setSpacing(6);
@@ -670,9 +670,9 @@ BatchCompilePane::~BatchCompilePane() {
 void BatchCompilePane::applyThemeStyling() {
     const auto spec = quesail::activeThemeSpec();
     if (topCard_)
-        quesail::ui::styleCardPanel(topCard_);
+        quesail::ui::styleToolbarStrip(topCard_);
     if (diagCard_)
-        quesail::ui::styleCardPanel(diagCard_);
+        quesail::ui::styleFlatPanel(diagCard_);
     if (statusLabel_)
         statusLabel_->setPalette(QApplication::palette());
     if (diagObjectLabel_) {

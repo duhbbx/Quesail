@@ -257,9 +257,9 @@ BatchRenameDialog::BatchRenameDialog(const ConnectionProfile &profile,
         const auto &c = quesail::activeThemeSpec().colors;
         setStyleSheet(
             QStringLiteral(R"(
-                QFrame#batchRenameQuickBar { background:%1; border:1px solid %2; border-radius:7px; }
+                QFrame#batchRenameQuickBar { background:%1; border:1px solid %2; border-radius:3px; }
                 QLabel#batchRenameHeader { color:%3; }
-                QFrame#batchRenameBanner { background:%4; border:1px solid %5; border-radius:7px; }
+                QFrame#batchRenameBanner { background:%4; border:1px solid %5; border-radius:3px; }
                 QLabel#batchRenameBannerText { color:%6; background:transparent; border:0; }
                 QFrame#batchRenameBanner[level="warning"] { background:%7; border-color:%8; }
                 QLabel#batchRenameBannerText[level="warning"] { color:%8; }

@@ -314,7 +314,7 @@ public:
             setStyleSheet(QStringLiteral(R"(
                 QWidget#databaseConsole { background:%1; color:%2; }
                 QFrame#databaseConsoleTranscript, QFrame#databaseConsoleCommand {
-                    background:%3; border:1px solid %4; border-radius:8px;
+                    background:%3; border:1px solid %4; border-radius:3px;
                 }
                 QTextEdit#databaseConsoleOutput, QPlainTextEdit#databaseConsoleInput {
                     background:%3; color:%2; border:0; padding:2px;
@@ -900,12 +900,12 @@ public:
                 QStringLiteral(R"(
                     QWidget#databaseSearchPane { background:%1; color:%2; }
                     QFrame#connectionSection, QFrame#databaseSearchResultCard {
-                        background:%3; border:1px solid %4; border-radius:8px;
+                        background:%3; border:1px solid %4; border-radius:3px;
                     }
                     QLabel#connectionSectionTitle { color:%2; font-weight:600; }
                     QLabel#databaseSearchStatus, QLabel#databaseSearchNamespaceStatus { color:%5; }
                     QLineEdit#databaseSearchTerm, QFrame#connectionSection QComboBox {
-                        background:%3; color:%2; border:1px solid %6; border-radius:6px;
+                        background:%3; color:%2; border:1px solid %6; border-radius:3px;
                         min-height:22px; padding:5px 8px;
                     }
                     QFrame#connectionSection QComboBox { padding-right:24px; }

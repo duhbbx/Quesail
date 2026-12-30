@@ -909,7 +909,7 @@ void QueryPane::updateEnvironmentBadge(quesail::ConnectionEnvironment env) {
     envBadge_->setText(quesail::connectionEnvironmentLabel(env));
     envBadge_->setStyleSheet(
         QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                       "border-radius:9px; padding:1px 8px; font-size:11px; font-weight:600; }")
+                       "border-radius:2px; padding:1px 8px; font-size:11px; font-weight:600; }")
             .arg(bg, fg, border));
     envBadge_->setToolTip(quesail::trText(QStringLiteral("当前连接环境：%1")).arg(quesail::connectionEnvironmentLabel(env)));
     envBadge_->show();

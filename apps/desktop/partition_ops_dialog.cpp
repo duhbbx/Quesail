@@ -470,7 +470,7 @@ void PartitionOpsDialog::applyThemePalette() {
         boundHintLabel_->setStyleSheet(QStringLiteral("color: %1;").arg(spec.colors.textMuted));
     if (warningLabel_)
         warningLabel_->setStyleSheet(
-            QStringLiteral("color: %1; background-color: %2; border: 1px solid %3; border-radius: 6px; padding: 6px 10px;")
+            QStringLiteral("color: %1; background-color: %2; border: 1px solid %3; border-radius: 3px; padding: 6px 10px;")
                 .arg(spec.colors.warning, spec.colors.bgSubtle, spec.colors.warning));
     if (sqlPreview_)
         sqlPreview_->refreshTheme();

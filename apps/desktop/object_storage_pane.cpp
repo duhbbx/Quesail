@@ -741,7 +741,7 @@ void ObjectStoragePane::applyTheme() {
     if (providerBadge_) {
         providerBadge_->setStyleSheet(QStringLiteral(
             "QLabel#objectStorageProviderBadge { background: %1; color: %2; border: 1px solid %3; "
-            "border-radius: 10px; padding: 2px 8px; font-weight: 600; }")
+            "border-radius: 2px; padding: 2px 8px; font-weight: 600; }")
             .arg(c.accentSoft, c.accentText, c.accentBorder));
     }
     if (endpointSubtitle_)

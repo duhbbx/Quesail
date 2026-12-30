@@ -168,7 +168,7 @@ public:
         if (selected || hovered) {
             painter->setPen(Qt::NoPen);
             painter->setBrush(QColor(selected ? c.accentSoft : c.bgHover));
-            painter->drawRoundedRect(row, 6, 6);
+            painter->drawRoundedRect(row, 2, 2);
         }
         if (selected) {
             painter->setPen(Qt::NoPen);
@@ -185,7 +185,7 @@ public:
 
         painter->setPen(QPen(badge.border, 1.0));
         painter->setBrush(badge.fill);
-        painter->drawRoundedRect(QRectF(badgeRect).adjusted(0.5, 0.5, -0.5, -0.5), 5, 5);
+        painter->drawRoundedRect(QRectF(badgeRect).adjusted(0.5, 0.5, -0.5, -0.5), 2, 2);
 
         QFont badgeFont = popup_->font();
         badgeFont.setPixelSize(11);
@@ -219,7 +219,7 @@ public:
                 const QRect tagRect(contentRight - tagWidth, centerY - tagHeight / 2, tagWidth, tagHeight);
                 painter->setPen(Qt::NoPen);
                 painter->setBrush(QColor(selected ? c.accentSoft : c.bgSubtle));
-                painter->drawRoundedRect(tagRect, 4, 4);
+                painter->drawRoundedRect(tagRect, 2, 2);
                 painter->setFont(tagFont);
                 painter->setPen(QColor(selected ? c.accentText : c.textMuted));
                 painter->drawText(tagRect, Qt::AlignCenter, kindLabel);

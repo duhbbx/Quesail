@@ -397,9 +397,9 @@ void ReferentialSubsetPane::applyThemeStyles() {
     if (configCard_)
         quesail::ui::styleCardPanel(configCard_, mode);
     if (planCard_)
-        quesail::ui::styleCardPanel(planCard_, mode);
+        quesail::ui::styleFlatPanel(planCard_, mode);
     if (maskCard_)
-        quesail::ui::styleCardPanel(maskCard_, mode);
+        quesail::ui::styleFlatPanel(maskCard_, mode);
     if (outputCard_)
         quesail::ui::styleCardPanel(outputCard_, mode);
     if (sqlPreview_)

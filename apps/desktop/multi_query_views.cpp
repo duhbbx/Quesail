@@ -1222,11 +1222,11 @@ void MultiQueryPane::buildPerTargetOutputWidgets(QWidget *perTargetPage) {
         const auto &ed = spec.editor;
         perTargetErrorPage_->setStyleSheet(
             QStringLiteral(
-                "QFrame#multiQueryPerTargetErrorPage { background:%1; border:1px solid %2; border-radius:6px; }"
+                "QFrame#multiQueryPerTargetErrorPage { background:%1; border:1px solid %2; border-radius:3px; }"
                 "QLabel#multiQueryPerTargetErrorHeader { color:%3; font-weight:600; background:transparent; border:0; }"
                 "QLabel#multiQueryPerTargetErrorCopied { color:%4; font-size:12px; background:transparent; border:0; }"
                 "QPlainTextEdit#multiQueryPerTargetErrorView { background:%5; color:%6; border:1px solid %2; "
-                "border-radius:6px; padding:8px 10px; selection-background-color:%7; selection-color:%8; }")
+                "border-radius:3px; padding:8px 10px; selection-background-color:%7; selection-color:%8; }")
                 .arg(c.bgSurface, c.borderSubtle, c.danger, c.accentText,
                      c.bgCanvas, c.textPrimary, ed.selectionBg, ed.selectionFg));
     });
@@ -1432,7 +1432,7 @@ void MultiQueryPane::showSummaryMessageDetail(int row) {
                     "QLabel#multiQueryMessageDetailMeta { color:%3; font-weight:600; background:transparent; border:0; }"
                     "QLabel#multiQueryDetailCopiedHint { color:%4; font-size:12px; background:transparent; border:0; }"
                     "QPlainTextEdit#multiQueryMessageDetailView { background:%5; color:%2; border:1px solid %6; "
-                    "border-radius:6px; padding:8px 10px; selection-background-color:%7; selection-color:%8; }")
+                    "border-radius:3px; padding:8px 10px; selection-background-color:%7; selection-color:%8; }")
                     .arg(c.bgSurface, c.textPrimary, c.textSecondary, c.accentText,
                          c.bgCanvas, c.borderSubtle, ed.selectionBg, ed.selectionFg));
         });

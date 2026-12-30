@@ -2006,14 +2006,14 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
                 QLabel#driverChecksumReadout[checksumState="ok"] { color:%10; }
                 QLabel#driverChecksumReadout[checksumState="error"] { color:%11; }
                 QLabel#driverRuntimePathReadout { color:%6; font-size:12px; }
-                QFrame#driverPanel { background:%3; border:1px solid %4; border-radius:6px; }
-                QFrame#driverUcrtDiagnosticPanel { background:%5; border:1px solid %4; border-radius:6px; }
+                QFrame#driverPanel { background:%3; border:1px solid %4; border-radius:3px; }
+                QFrame#driverUcrtDiagnosticPanel { background:%5; border:1px solid %4; border-radius:3px; }
                 QFrame#driverUcrtDiagnosticPanel[ucrtMissing="true"] { border-color:%12; }
-                QFrame#driverStorageMetric { background:%5; border:1px solid %4; border-radius:6px; }
+                QFrame#driverStorageMetric { background:%5; border:1px solid %4; border-radius:3px; }
                 QLabel#driverStorageTotal { color:%6; font-size:20px; font-weight:600; }
                 QLabel#driverStorageValue { color:%1; font-size:16px; font-weight:600; }
                 QPushButton#openDriverStoragePath {
-                    background:%5; border:1px solid %7; border-radius:5px; min-height:18px; padding:3px 10px; color:%1;
+                    background:%5; border:1px solid %7; border-radius:2px; min-height:18px; padding:3px 10px; color:%1;
                 }
                 QPushButton#openDriverStoragePath:hover { background:%8; border-color:%9; }
             )")
@@ -2029,13 +2029,13 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
                     background:%11; border-radius:3px;
                 }
                 QPushButton#driverDownloadCancel {
-                    min-height:18px; padding:3px 10px; border:1px solid %12; border-radius:5px;
+                    min-height:18px; padding:3px 10px; border:1px solid %12; border-radius:2px;
                     background:%13; color:%12;
                 }
                 QPushButton#driverDownloadCancel:hover { background:%5; border-color:%12; }
                 QPushButton#driverDownloadCancel:disabled { background:%8; color:%9; border-color:%1; }
                 QPushButton#returnToDriverConnection {
-                    min-height:18px; padding:3px 10px; border:1px solid %2; border-radius:6px;
+                    min-height:18px; padding:3px 10px; border:1px solid %2; border-radius:3px;
                     background:%3; color:%4;
                 }
                 QPushButton#returnToDriverConnection:hover { background:%5; border-color:%6; }
@@ -2048,7 +2048,7 @@ DriverManagerPane::DriverManagerPane(QWidget *parent)
                      c.accent, c.danger, c.bgSurface));
         navigation_->setStyleSheet(
             QStringLiteral(R"(
-                QListWidget#driverSections { background:%1; border:1px solid %2; border-radius:6px; padding:6px; color:%3; }
+                QListWidget#driverSections { background:%1; border:1px solid %2; border-radius:3px; padding:6px; color:%3; }
                 QListWidget#driverSections::item { padding:11px 9px; border-radius:4px; }
                 QListWidget#driverSections::item:hover { background:%4; }
                 QListWidget#driverSections::item:selected { background:%5; color:%6; }

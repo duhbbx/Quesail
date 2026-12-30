@@ -512,7 +512,7 @@ void ServiceGovernanceDialog::refreshHealthyBadges() {
         const QString &fg = ok ? c.success : c.danger;
         badge->setStyleSheet(
             QStringLiteral("QLabel { color:%1; background:%2; border:1px solid %1; "
-                           "border-radius:8px; padding:1px 8px; }")
+                           "border-radius:2px; padding:1px 8px; }")
                 .arg(fg, c.bgSubtle));
     }
 }
@@ -920,7 +920,7 @@ void ZkAclNodeDialog::refreshMetaBadges() {
         const QString &fg = meta_.ephemeral ? c.warning : c.success;
         ephemeralBadge_->setStyleSheet(
             QStringLiteral("QLabel { color:%1; background:%2; border:1px solid %1; "
-                           "border-radius:8px; padding:1px 8px; }")
+                           "border-radius:2px; padding:1px 8px; }")
                 .arg(fg, c.bgSubtle));
     }
     if (sequentialBadge_) {
@@ -930,7 +930,7 @@ void ZkAclNodeDialog::refreshMetaBadges() {
         const QString &fg = meta_.sequential ? c.accent : c.textMuted;
         sequentialBadge_->setStyleSheet(
             QStringLiteral("QLabel { color:%1; background:%2; border:1px solid %1; "
-                           "border-radius:8px; padding:1px 8px; }")
+                           "border-radius:2px; padding:1px 8px; }")
                 .arg(fg, c.bgSubtle));
     }
     if (versionLabel_) {

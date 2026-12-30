@@ -55,7 +55,7 @@ void applyBadgeStyle(QLabel *badge, const QString &kind) {
     }
     badge->setProperty("badgeKind", kind);
     badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:2px 9px; font-size:11px; font-weight:600; }")
+                                        "border-radius:2px; padding:2px 9px; font-size:11px; font-weight:600; }")
                              .arg(bg, fg, border));
 }
 

@@ -437,13 +437,13 @@ void UpdateCenterChangelogTab::applyTheme() {
         "QLabel#updateChangelogTitle { font-size: 15px; font-weight: 700; color: %1; }"
         "QLabel#updateChangelogSubtitle, QLabel#updateChangelogEmptyHint, QLabel#changelogDateLabel { font-size: 12px; color: %4; }"
         "QLabel#updateChangelogEmptyLabel { font-size: 13px; color: %1; font-weight: 500; }"
-        "QFrame#updateChangelogRow, QFrame#updateChangelogEmptyCard { background: %2; border: 1px solid %3; border-radius: 8px; }"
+        "QFrame#updateChangelogRow, QFrame#updateChangelogEmptyCard { background: %2; border: 1px solid %3; border-radius: 3px; }"
         "QToolButton[changelogToggle=\"true\"] { border: none; background: transparent; padding: 0; }"
-        "QLabel#changelogVerPill { background: %5; color: %1; border-radius: 9px; padding: 2px 10px; font-weight: 600; font-size: 12px; }"
-        "QLabel#changelogNewPill { background: %6; color: %7; border-radius: 9px; padding: 2px 8px; font-weight: 700; font-size: 11px; }"
-        "QLabel#changelogBetaPill { background: %8; color: %9; border-radius: 9px; padding: 2px 8px; font-weight: 600; font-size: 11px; }"
+        "QLabel#changelogVerPill { background: %5; color: %1; border-radius: 2px; padding: 2px 10px; font-weight: 600; font-size: 12px; }"
+        "QLabel#changelogNewPill { background: %6; color: %7; border-radius: 2px; padding: 2px 8px; font-weight: 700; font-size: 11px; }"
+        "QLabel#changelogBetaPill { background: %8; color: %9; border-radius: 2px; padding: 2px 8px; font-weight: 600; font-size: 11px; }"
         "QLabel#changelogChevron { color: %4; font-size: 14px; }"
-        "QTextBrowser[changelogNotes=\"true\"] { background: %5; color: %1; border-radius: 6px; padding: 0px; }"
+        "QTextBrowser[changelogNotes=\"true\"] { background: %5; color: %1; border-radius: 2px; padding: 0px; }"
         "QScrollArea#updateChangelogScroll, QScrollArea#updateChangelogScroll > QWidget, QWidget#updateChangelogListHost { background: transparent; border: none; }")
                       .arg(c.textPrimary, c.bgSurface, c.borderSubtle, c.textSecondary,
                            c.bgSubtle, c.accent, c.menuPopupSelectedFg,

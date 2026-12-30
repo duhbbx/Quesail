@@ -55,7 +55,7 @@ void updateThemedBadge(QLabel *badge, const QString &text, const QString &kind) 
     badge->setText(text);
     badge->setProperty("badgeKind", kind);
     badge->setStyleSheet(QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %3; "
-                                        "border-radius:9px; padding:2px 9px; font-size:11px; font-weight:600; }")
+                                        "border-radius:2px; padding:2px 9px; font-size:11px; font-weight:600; }")
                              .arg(bg, fg, border));
 }
 
@@ -446,15 +446,15 @@ void SshNetworkProfilesDialog::changeEvent(QEvent *event) {
 }
 
 void SshNetworkProfilesDialog::refreshThemeStyles() {
-    styleCardPanel(listCard_, currentThemeMode());
-    styleCardPanel(editorCard_, currentThemeMode());
+    styleFlatPanel(listCard_, currentThemeMode());
+    styleFlatPanel(editorCard_, currentThemeMode());
     styleCardPanel(diagCard_, currentThemeMode());
 
     const auto &c = quesail::activeThemeSpec().colors;
     if (hostKeyWarningLabel_) {
         hostKeyWarningLabel_->setStyleSheet(
             QStringLiteral("QLabel { background:%1; color:%2; border:1px solid %2; "
-                           "border-radius:6px; padding:6px 10px; font-size:12px; }")
+                           "border-radius:3px; padding:6px 10px; font-size:12px; }")
                 .arg(c.badgeProdBg, c.badgeProdFg));
     }
     if (poolStatsLabel_) {

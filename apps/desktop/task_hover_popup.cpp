@@ -219,7 +219,7 @@ TaskHoverPopup::TaskHoverPopup(BackgroundTasks& tasks, QWidget& owner)
                 "QLabel#taskHoverEmpty, QLabel#taskHoverFooter { color:%3; font-size:11px; background:transparent; }"
                 "QFrame#taskHoverDivider { background:%4; border:0; }"
                 "QScrollArea#taskHoverScroll, QWidget#taskHoverList, QWidget#taskHoverRightCol { background:transparent; border:0; }"
-                "QFrame#taskHoverRow { background:%5; border:1px solid transparent; border-radius:6px; }"
+                "QFrame#taskHoverRow { background:%5; border:1px solid transparent; border-radius:3px; }"
                 "QFrame#taskHoverRow:hover { background:%6; border-color:%4; }"
                 "QLabel#taskHoverRowTitle { color:%1; font-size:12px; font-weight:500; background:transparent; }"
                 "QLabel#taskHoverRowSub { color:%2; font-size:11px; background:transparent; }"

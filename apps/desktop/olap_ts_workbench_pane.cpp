@@ -273,7 +273,7 @@ void TimeSeriesChartWidget::paintEvent(QPaintEvent *) {
     const QRectF frameRect = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
     painter.setPen(QPen(QColor(c.borderSubtle), 1.0));
     painter.setBrush(QColor(c.bgSurface));
-    painter.drawRoundedRect(frameRect, 6.0, 6.0);
+    painter.drawRoundedRect(frameRect, 3.0, 3.0);
 
     const QRectF plot = plotRectForSize(size());
     if (plot.width() <= 20.0 || plot.height() <= 20.0)
@@ -1507,7 +1507,7 @@ void OlapTsWorkbenchPane::handleOutcome(const quesail::QueryOutcome &outcome) {
 void OlapTsWorkbenchPane::refreshThemeStyles() {
     const auto &c = quesail::activeThemeSpec().colors;
     setStyleSheet(QStringLiteral(
-                      "QFrame[olapStatCard=\"true\"] { background:%1; border:1px solid %2; border-radius:6px; }"
+                      "QFrame[olapStatCard=\"true\"] { background:%1; border:1px solid %2; border-radius:3px; }"
                       "QLabel[olapCardTitle=\"true\"] { color:%3; font-size:12px; }"
                       "QLabel[olapCardValue=\"true\"] { color:%4; }"
                       "QLabel#olapModeBadge { background:%5; color:%6; border:1px solid %2; border-radius:4px; padding:2px 8px; font-weight:600; }"
