@@ -26,6 +26,7 @@
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <cstdint>
 
 namespace quesail::ui {
 namespace {

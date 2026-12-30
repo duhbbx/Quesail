@@ -1,7 +1,8 @@
 #include "catalog_surface_spec.hpp"
 #include "navigation_pane.hpp"
 #include "duckdb_navigation_helpers.hpp"
-#include "navigation_file_drop.hpp" // NOLINT
+#include "navigation_file_drop.hpp"
+#include "navigation_filter_actions.hpp" // NOLINT
 #include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
@@ -1281,6 +1282,7 @@ void NavigationPane::showContextMenu(QTreeWidgetItem *item,
         if (selected.size() > 1 && !id.isEmpty()) emit populateBatchContextMenu(&menu, id, selected);
     }
     if (menu.isEmpty()) emit populateContextMenu(&menu, item);
+    if (item && selected.size() <= 1) appendNavigationObjectFilterMenu(*this, menu, item);
     if (item && selected.size() <= 1 && item->data(0, CatalogTruncatedRole).toBool()) {
         auto *targetItem = item;
         const auto itemNode = item->data(0, CatalogRole).value<quesail::CatalogNode>();
@@ -2134,6 +2136,7 @@ void NavigationPane::expandCatalog(QTreeWidgetItem *item, bool refresh,
         return;
     }
     node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
+    attachNavigationCatalogFilter(*this, id, node);
     if (service_.catalog(*it, node, item->data(0, RequestRole).toString(),
                          isolated)) {
         catalogRequest_ = item->data(0, RequestRole).toString();
@@ -2376,6 +2379,7 @@ void NavigationPane::refreshNextItem() {
                 connection.database = "master";
         }
         node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
+    attachNavigationCatalogFilter(*this, id, node);
         if (service_.catalog(connection, node, request, true)) {
             refreshRequest_ = request;
             catalogRequest_ = request;
@@ -2436,6 +2440,7 @@ void NavigationPane::prefetchNextCounts() {
                 !isCountableCatalogFolder(node.kind))
                 continue;
             node.tableProperties[QStringLiteral("catalogObjectLimit")] = effectiveCatalogLimit(id, node);
+    attachNavigationCatalogFilter(*this, id, node);
             folders << node;
             targets << indexFor(child);
         }
@@ -2843,6 +2848,8 @@ void NavigationPane::applyCatalogResult(const QString &request,
             renderTableFolder(item, result.nodes, result.truncated);
         else
             reconcileCatalogChildren(item, result.nodes, result.truncated);
+        item->setData(0, CatalogFilteredOutRole, result.filteredOutCount);
+        appendNavigationFilteredEmptyNote(*this, item, result);
         if (result.truncated) {
             auto *more =
                 new QTreeWidgetItem({quesail::trText(QStringLiteral("已达到对象读取上限，列表可能不完整"))});
@@ -3156,6 +3163,7 @@ void NavigationPane::updateTreePresentation() {
                 : (node.kind == "column" || node.kind == "parameter") ? node.detail.trimmed()
                 : ((node.kind == "partition" || node.kind == "subpartition") ? node.tableProperties.value(QStringLiteral("partitionSummary")).toString().trimmed() : QString{});
             if (!inlineTag.isEmpty()) comment = comment.isEmpty() ? inlineTag : inlineTag + QStringLiteral(" · ") + comment;
+            applyNavigationFilterAnnotations(*this, item, countText, comment);
             setNavigationAnnotations(item, countText, comment);
         };
     for (int i = 0; i < tree_->topLevelItemCount(); ++i)

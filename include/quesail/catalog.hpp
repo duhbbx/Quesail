@@ -28,6 +28,8 @@ struct CatalogResult {
   QVector<CatalogNode> nodes;
   QString error;
   bool truncated = false, cancelled = false;
+  int filteredOutCount = 0;
+  bool filterApplied = false;
 };
 CatalogResult loadCatalog(Database &, const ConnectionProfile &,
                           const CatalogNode &, const Cancellation &);

@@ -28,6 +28,7 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <stdexcept>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QStackedWidget>

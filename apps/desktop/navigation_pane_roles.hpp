@@ -16,5 +16,6 @@ enum ItemRole {
     NavigationCountRole,
     NavigationCommentRole,
     PrefetchedCountRole,
-    GroupOpenCountRole
+    GroupOpenCountRole,
+    CatalogFilteredOutRole
 };

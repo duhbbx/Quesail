@@ -698,6 +698,10 @@ quesail_add_desktop_test(quesail-editor-statement-frame-tests quesail-editor-sta
     SOURCES tests/editor_statement_frame_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-catalog-filter-tests quesail-catalog-filter
+    SOURCES tests/catalog_filter_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-editor-bracket-pairs-tests quesail-editor-bracket-pairs
     SOURCES tests/editor_bracket_pairs_test.cpp
     TIMEOUT 60)

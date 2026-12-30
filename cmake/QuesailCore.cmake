@@ -61,6 +61,7 @@ set(quesail_core_sources
     src/core/extended_drivers.cpp
     src/core/remote_desktop_tools.cpp
     src/core/extended_catalog.cpp
+    src/core/catalog_filter.cpp
     src/core/http_tunnel.cpp
     src/core/infra_connection.cpp
     src/core/local_store.cpp

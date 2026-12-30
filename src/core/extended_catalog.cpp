@@ -6,6 +6,7 @@
 #include "quesail/view_design.hpp"
 #include "quesail/trigger_design.hpp"
 #include "extended_catalog.hpp"
+#include "quesail/catalog_filter.hpp"
 #include "duckdb_catalog.hpp"
 #include "table_design_internal.hpp"
 #include "quesail/document_commands.hpp"
@@ -542,7 +543,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         const auto database = literal(scopeName(profile, parent), kind);
         const auto select = "SELECT name, toString(uuid), comment, ";
         const auto from = " FROM system.tables WHERE engine='MaterializedView' AND database=" +
-            database + " ORDER BY name";
+            database + catalogFilterSqlClause(kind, QStringLiteral("name"), parent) + " ORDER BY name";
         const auto refreshable = "name IN (SELECT view FROM system.view_refreshes WHERE database=" + database + ")";
         for (const auto& row : rows(select + refreshable + from, QString(select) + "0" + from)) {
             if (row.value(0).toString().isEmpty()) continue;
@@ -583,7 +584,7 @@ CatalogResult loadExtendedCatalog(Database& db, const ConnectionProfile& profile
         const auto database = literal(scopeName(profile, parent), kind);
         const auto selected = " FROM system.tables WHERE database=" + database +
             " AND engine <> 'MaterializedView' AND positionCaseInsensitive(engine, 'view')" +
-            QString(views ? ">0" : "=0") + " ORDER BY name";
+            QString(views ? ">0" : "=0") + catalogFilterSqlClause(kind, QStringLiteral("name"), parent) + " ORDER BY name";
         for (const auto& row : rows("SELECT name, CAST(engine AS String), comment, toString(uuid)" + selected,
                                     "SELECT name, CAST(engine AS String)" + selected)) {
             if (row.value(0).toString().isEmpty()) continue;

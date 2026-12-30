@@ -1,7 +1,9 @@
 #include "model_internal.hpp"
 #include "mysql_variables.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
+#include <cstdint>
 #include <functional>
+#include <stdexcept>
 
 namespace quesail::sql::compiler::model_detail {
 

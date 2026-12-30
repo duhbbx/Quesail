@@ -3,6 +3,8 @@
 #include "quesail/sql/compiler/procedural_taint_ai.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
+#include <iterator>
 #include <map>
 #include <set>
 #include <string>
