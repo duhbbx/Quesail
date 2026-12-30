@@ -111,10 +111,21 @@ public:
             out.error = reply.value(QStringLiteral("error")).toString();
             if (!out.error.isEmpty())
                 return out;
-            const auto command = text.simplified().section(' ', 0, 0).remove(';').toUpper();
-            if (command == QStringLiteral("BEGIN") || command == QStringLiteral("START"))
+            const auto bytes = text.toUtf8();
+            const std::string_view sqlView(bytes.constData(), std::size_t(bytes.size()));
+            QString command;
+            const auto lexed = sql::lex(sqlView, sql::Dialect::PostgreSQL);
+            for (const auto &tok : lexed.tokens) {
+                if (tok.kind == sql::TokenKind::Comment) continue;
+                if (tok.kind == sql::TokenKind::Word) {
+                    command = QString::fromUtf8(bytes.constData() + tok.begin, int(tok.end - tok.begin)).toUpper();
+                }
+                break;
+            }
+            if (command == QLatin1String("BEGIN") || command == QLatin1String("START"))
                 active_ = true;
-            else if (command == QStringLiteral("COMMIT") || command == QStringLiteral("ROLLBACK") || command == QStringLiteral("END"))
+            else if (command == QLatin1String("COMMIT") || command == QLatin1String("ROLLBACK") ||
+                     command == QLatin1String("ABORT") || command == QLatin1String("END"))
                 active_ = false;
             out.affectedRows = jsonInteger(reply.value(QStringLiteral("affectedRows")), 0);
             const auto cols = reply.value(QStringLiteral("columns")).toArray();

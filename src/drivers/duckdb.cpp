@@ -300,9 +300,23 @@ public:
             }
         } watchGuard{watchMu, watchCv, watchDone, watchThread};
         const auto bytes = text.toUtf8();
+        const std::string_view sqlView(bytes.constData(), std::size_t(bytes.size()));
+        QString command;
+        const auto lexed = sql::lex(sqlView, sql::Dialect::PostgreSQL);
+        for (const auto &tok : lexed.tokens) {
+            if (tok.kind == sql::TokenKind::Comment) continue;
+            if (tok.kind == sql::TokenKind::Word) {
+                command = QString::fromUtf8(bytes.constData() + tok.begin, int(tok.end - tok.begin)).toUpper();
+            }
+            break;
+        }
+        const bool isTxBegin = (command == QLatin1String("BEGIN") || command == QLatin1String("START"));
+        const bool isTxEnd = (command == QLatin1String("COMMIT") || command == QLatin1String("ROLLBACK") ||
+                              command == QLatin1String("ABORT") || command == QLatin1String("END"));
         const QString upperPrefix = text.trimmed().left(24).toUpper();
         const bool multiStmtDirect = args.isEmpty() &&
-            (upperPrefix.startsWith(QLatin1String("COPY FROM DATABASE")) ||
+            (isTxBegin || isTxEnd ||
+             upperPrefix.startsWith(QLatin1String("COPY FROM DATABASE")) ||
              upperPrefix.startsWith(QLatin1String("IMPORT DATABASE")));
         Result result;
         if (multiStmtDirect) {
@@ -345,9 +359,8 @@ public:
                 return out;
             }
         }
-        const auto command = text.simplified().section(' ', 0, 0).remove(';').toUpper();
-        if (command == "BEGIN" || command == "START") active_ = true;
-        else if (command == "COMMIT" || command == "ROLLBACK" || command == "END") active_ = false;
+        if (isTxBegin) active_ = true;
+        else if (isTxEnd) active_ = false;
         out.affectedRows = duckdb_rows_changed(&result.value);
         const auto columns = duckdb_column_count(&result.value);
         if (columns > 4096) { out.error = "DuckDB 结果列数超出上限"; return out; }
