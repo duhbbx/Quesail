@@ -361,6 +361,38 @@ private slots:
                                         QStringLiteral("legacy_report")),
                  QDir::cleanPath(QDir(legacyDir).filePath(QStringLiteral("legacy_report.sql"))));
     }
+
+    void legacyHashedDirectoryBackfillsScopeAfterEmptyScopeScan() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString workspace = dir.path();
+        const QString store = localStorePath(workspace);
+
+        const QString legacyDir = queryLibraryDirectory(
+            workspace, QStringLiteral("p1"), QStringLiteral("legacy_db"), QStringLiteral("public"));
+        QVERIFY(QDir().mkpath(legacyDir));
+        const QString filePath = QDir(legacyDir).filePath(QStringLiteral("daily_metrics.sql"));
+        QFile f(filePath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text));
+        f.write("SELECT 42;");
+        f.close();
+
+        // First scan with empty known scopes registers the file without scope metadata.
+        const auto firstScan = syncQueryLibraryIndex(workspace, store, {});
+        QCOMPARE(int(firstScan.entries.size()), 1);
+        QVERIFY(firstScan.entries.at(0).profileId.isEmpty());
+        QVERIFY(firstScan.entries.at(0).database.isEmpty());
+        QVERIFY(firstScan.entries.at(0).schema.isEmpty());
+
+        // Subsequent scan with the matching scope MUST backfill profileId/database/schema.
+        const auto secondScan = syncQueryLibraryIndex(
+            workspace, store,
+            {{QStringLiteral("p1"), QStringLiteral("legacy_db"), QStringLiteral("public")}});
+        QCOMPARE(int(secondScan.entries.size()), 1);
+        QCOMPARE(secondScan.entries.at(0).profileId, QStringLiteral("p1"));
+        QCOMPARE(secondScan.entries.at(0).database, QStringLiteral("legacy_db"));
+        QCOMPARE(secondScan.entries.at(0).schema, QStringLiteral("public"));
+    }
 };
 QTEST_GUILESS_MAIN(QuerySnippetTests)
 #include "query_snippets_test.moc"

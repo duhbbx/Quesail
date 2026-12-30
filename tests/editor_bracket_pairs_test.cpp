@@ -3,6 +3,7 @@
 #include "application_settings.hpp"
 #include "editor.hpp"
 #include "editor_bracket_pairs.hpp"
+#include "editor_completion.hpp"
 #include "quesail/ui_theme.hpp"
 #include "theme_style.hpp"
 
@@ -344,6 +345,51 @@ private slots:
         editor.setTextCursor(cur);
         QTest::qWait(30);
         QCOMPARE(countExtraSelectionBg(editor, QColor(spec.editor.pairBg)), 0);
+    }
+
+    void setPlainTextWithBracketsPreservesRevisionAndAllowsCompletionAndFormat() {
+        quesail::setCurrentThemeId(QStringLiteral("light"));
+        SqlEditor editor;
+        editor.resize(760, 180);
+        editor.setRainbowBracketsEnabled(true);
+
+        const QString sql = QStringLiteral(
+            "SELECT COALESCE(LOWER(TRIM(col)), 'fallback')\n"
+            "FROM demo_tbl\n"
+            "WHERE (status = 1 AND (flag = 2 OR flag = 3));\n");
+        editor.setPlainText(sql);
+        editor.show();
+        QApplication::processEvents();
+
+        const int revAfterSet = editor.document()->revision();
+        QSignalSpy contentsSpy(editor.document(), &QTextDocument::contentsChanged);
+        QTest::qWait(80);
+
+        QCOMPARE(contentsSpy.count(), 0);
+        QCOMPARE(editor.document()->revision(), revAfterSet);
+
+        // Moving caret onto a bracket must also keep document revision and contents intact.
+        QTextCursor cur = editor.textCursor();
+        cur.setPosition(sql.indexOf(QLatin1Char('(')));
+        editor.setTextCursor(cur);
+        QTest::qWait(60);
+
+        QCOMPARE(contentsSpy.count(), 0);
+        QCOMPARE(editor.document()->revision(), revAfterSet);
+
+        // Completion controller must complete cleanly without being aborted by rainbow rehighlights.
+        SqlCompletionController completion(
+            [&editor]() -> std::pair<QString, int> {
+                return {editor.toPlainText(), int(QStringLiteral("SELECT ").size())};
+            });
+        completion.setContext(DatabaseKind::PostgreSQL, QStringLiteral("demo"),
+                              QStringLiteral("public"), false);
+        QSignalSpy readySpy(&completion, &SqlCompletionController::ready);
+        completion.request(SqlCompletionController::Activation::Manual);
+        QVERIFY(readySpy.wait(3000));
+        QVERIFY(readySpy.count() >= 1);
+        QCOMPARE(contentsSpy.count(), 0);
+        QCOMPARE(editor.document()->revision(), revAfterSet);
     }
 };
 

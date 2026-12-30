@@ -73,6 +73,14 @@ HEADER_NON_QSL_FIELD_RE = re.compile(
     r"([a-zA-Z_]\w*)\s*(?:=|;|\{)"
 )
 QSL_HINT_RE = re.compile(r"\b(?:QStringLiteral|QString|trText)\s*\(|\.(?:trimmed|toString)\s*\(")
+PURE_STRING_LIST_RE = re.compile(r'^\s*"(?:\s*,\s*")*\s*$')
+SSL_SOCKET_ERRORS_RE = re.compile(r"&\s*QSslSocket::sslErrors\b")
+SSL_OVERLOAD_GUARD_RE = re.compile(r"(?:QOverload|qOverload|static_cast)\s*<.*>\s*(?:::\s*of\s*\(|\()\s*&\s*QSslSocket::sslErrors\b")
+QSCREEN_CALL_RE = re.compile(
+    r"\b(?:QGuiApplication|QApplication|qApp)?\s*(?:::|->)\s*(?:primaryScreen|screenAt)\s*\([^)]*\)\s*->|"
+    r"\bwindowHandle\s*\(\)\s*->\s*screen\s*\(\)\s*->"
+)
+QSCREEN_INCLUDE_RE = re.compile(r"#\s*include\s*[<\"](?:QtGui/)?(?:QScreen|QtGui)[>\"]")
 
 # Rules skipped when guarded by Qt 6 / !QUESAIL_WIN7.
 RULES: list[tuple[re.Pattern[str], str]] = [
@@ -171,6 +179,10 @@ RULES: list[tuple[re.Pattern[str], str]] = [
     (
         re.compile(r"(?:\[|\.at\()\s*qsizetype\s*\("),
         "Indexing Qt containers with qsizetype is ambiguous on Qt 5.15 (cast to int(...) instead)",
+    ),
+    (
+        re.compile(r"\.rows\.(?:append|push_back)\(\s*QVariantList\b|\.rows\s*<<\s*QVariantList\b"),
+        "QueryResult::rows uses QVector<QVariant> on Qt 5.15; appending QVariantList fails to compile (use QVector<QVariant>{...})",
     ),
     # C++20 / MinGW 8.1 C++17 traps
     (
@@ -350,6 +362,9 @@ def check_text(
     findings: list[tuple[str, int, str]] = []
 
     local_qsl_vars: set[str] = set()
+    has_qscreen_include = any(
+        QSCREEN_INCLUDE_RE.search(line) for line in raw_lines
+    )
     brace_depth = 0
     wheel_event_pending = False
     wheel_event_brace_depth: int | None = None
@@ -421,6 +436,24 @@ def check_text(
                 if pattern.search(code_line):
                     findings.append((rel, lineno, message))
 
+            if SSL_SOCKET_ERRORS_RE.search(code_line) and not SSL_OVERLOAD_GUARD_RE.search(code_line):
+                findings.append(
+                    (
+                        rel,
+                        lineno,
+                        "&QSslSocket::sslErrors is overloaded on Qt 5.15 (disambiguate with QOverload<const QList<QSslError> &>::of(&QSslSocket::sslErrors))",
+                    )
+                )
+
+            if not has_qscreen_include and QSCREEN_CALL_RE.search(code_line):
+                findings.append(
+                    (
+                        rel,
+                        lineno,
+                        "Dereferencing QScreen* requires explicit #include <QScreen> (Qt 5.15 does not transitively include it)",
+                    )
+                )
+
             if not in_wheel_event and GENERIC_EVENT_POS_RE.search(code_line):
                 findings.append(
                     (
@@ -431,20 +464,26 @@ def check_text(
                 )
 
             # Type-aware QStringList brace-assignment check (ambiguous operator= on Qt 5.15 MinGW).
+            # src/sql/ and include/quesail/sql/ are Qt-free (no QStringList).
+            is_qt_free_sql = rel.startswith(("src/sql/", "include/quesail/sql/"))
             qsl_reported = False
-            for fm in FIELD_ASSIGN_BRACE_RE.finditer(code_line):
-                field = fm.group(1)
-                rhs = fm.group(2)
-                if field in qsl_only or (field in qsl_any and QSL_HINT_RE.search(rhs)):
-                    findings.append(
-                        (
-                            rel,
-                            lineno,
-                            f"Assigning brace-init list to QStringList field '{field}' is ambiguous on Qt 5.15 (write {field} = QStringList{{...}})",
+            if not is_qt_free_sql:
+                for fm in FIELD_ASSIGN_BRACE_RE.finditer(code_line):
+                    field = fm.group(1)
+                    rhs = fm.group(2)
+                    if field in qsl_only or (
+                        field in qsl_any
+                        and (QSL_HINT_RE.search(rhs) or PURE_STRING_LIST_RE.match(rhs))
+                    ):
+                        findings.append(
+                            (
+                                rel,
+                                lineno,
+                                f"Assigning brace-init list to QStringList field '{field}' is ambiguous on Qt 5.15 (write {field} = QStringList{{...}})",
+                            )
                         )
-                    )
-                    qsl_reported = True
-                    break
+                        qsl_reported = True
+                        break
 
             if not qsl_reported and local_qsl_vars:
                 lm = LOCAL_ASSIGN_BRACE_RE.search(code_line)
