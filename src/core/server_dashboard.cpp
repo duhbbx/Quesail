@@ -242,6 +242,21 @@ QString formatDashboardUptime(qint64 seconds) {
     return QStringLiteral("%1m %2s").arg(mins).arg(secs);
 }
 
+QString buildPostgresDashboardActivitySql(DatabaseKind kind) {
+    if (usesGaussCatalog(kind)) {
+        return QStringLiteral(
+            "SELECT COUNT(*), "
+            "SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), "
+            "SUM(CASE WHEN waiting THEN 1 ELSE 0 END) "
+            "FROM pg_stat_activity");
+    }
+    return QStringLiteral(
+        "SELECT COUNT(*), "
+        "SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), "
+        "SUM(CASE WHEN wait_event_type = 'Lock' THEN 1 ELSE 0 END) "
+        "FROM pg_stat_activity");
+}
+
 ServerDashboardSnapshot buildMySqlDashboardSnapshot(
     const QHash<QString, QString> &statusVars,
     const QHash<QString, QString> &sysVars,
@@ -774,23 +789,66 @@ ServerDashboardSnapshot collectServerDashboardSnapshot(
         if (isPostgresDashboardDialect(profile.driver)) {
             QStringList warnings;
             QHash<QString, double> counters;
-            try {
-                const auto act = db->execute(
-                    QStringLiteral("SELECT COUNT(*), "
-                                   "SUM(CASE WHEN state = 'active' THEN 1 ELSE 0 END), "
-                                   "SUM(CASE WHEN wait_event_type = 'Lock' THEN 1 ELSE 0 END) "
-                                   "FROM pg_stat_activity"),
-                    dashboardLimits(), cancel);
-                if (act.cancelled) { snap.cancelled = true; return snap; }
-                if (!act.error.isEmpty())
-                    warnings.push_back(quesail::trText(QStringLiteral("会话统计读取受限：%1")).arg(act.error));
-                else if (!act.rows.isEmpty() && act.rows[0].size() >= 3) {
+            const auto applyActivityResult = [&](const QueryResult &act) {
+                if (!act.rows.isEmpty() && act.rows[0].size() >= 3) {
                     counters.insert(QStringLiteral("total_connections"), act.rows[0][0].toDouble());
                     counters.insert(QStringLiteral("active_sessions"), act.rows[0][1].toDouble());
                     counters.insert(QStringLiteral("waiting_sessions"), act.rows[0][2].toDouble());
                 }
+            };
+            const auto isMissingWaitEventType = [](const QString &msg) {
+                return msg.contains(QStringLiteral("wait_event_type"), Qt::CaseInsensitive);
+            };
+            bool needWaitingFallback = false;
+            QString actError;
+            bool actLimited = false;
+            try {
+                const auto act = db->execute(
+                    buildPostgresDashboardActivitySql(profile.driver),
+                    dashboardLimits(), cancel);
+                if (act.cancelled) { snap.cancelled = true; return snap; }
+                if (!act.error.isEmpty()) {
+                    if (!usesGaussCatalog(profile.driver) && isMissingWaitEventType(act.error)) {
+                        needWaitingFallback = true;
+                    } else {
+                        actLimited = true;
+                        actError = act.error;
+                    }
+                } else {
+                    applyActivityResult(act);
+                }
             } catch (const std::exception &err) {
-                warnings.push_back(quesail::trText(QStringLiteral("会话统计读取失败：%1")).arg(QString::fromUtf8(err.what())));
+                const QString what = QString::fromUtf8(err.what());
+                if (!usesGaussCatalog(profile.driver) && isMissingWaitEventType(what)) {
+                    needWaitingFallback = true;
+                } else {
+                    actError = what;
+                }
+            }
+            if (needWaitingFallback) {
+                actLimited = false;
+                actError.clear();
+                try {
+                    const auto act = db->execute(
+                        buildPostgresDashboardActivitySql(DatabaseKind::OpenGauss),
+                        dashboardLimits(), cancel);
+                    if (act.cancelled) { snap.cancelled = true; return snap; }
+                    if (!act.error.isEmpty()) {
+                        actLimited = true;
+                        actError = act.error;
+                    } else {
+                        applyActivityResult(act);
+                    }
+                } catch (const std::exception &err) {
+                    actError = QString::fromUtf8(err.what());
+                }
+            }
+            if (!actError.isEmpty()) {
+                warnings.push_back(
+                    (actLimited
+                         ? quesail::trText(QStringLiteral("会话统计读取受限：%1"))
+                         : quesail::trText(QStringLiteral("会话统计读取失败：%1")))
+                        .arg(actError));
             }
             try {
                 const auto stat = db->execute(

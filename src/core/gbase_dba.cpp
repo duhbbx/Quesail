@@ -874,7 +874,9 @@ QString GbaseDbaBuildSessionsSql(DatabaseKind kind, int limit) {
     case GbaseDbaEngine::GBase8c:
         return QStringLiteral(
                    "SELECT pid, usename, datname, client_addr, state, "
-                   "wait_event_type, wait_event, query_start, query "
+                   "CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type, "
+                   "CASE WHEN waiting THEN 'waiting' ELSE '' END AS wait_event, "
+                   "query_start, query "
                    "FROM pg_stat_activity "
                    "WHERE state <> 'idle' "
                    "ORDER BY query_start ASC LIMIT %1;")
@@ -910,7 +912,8 @@ QString GbaseDbaBuildLockWaitsSql(DatabaseKind kind, int limit) {
         return QStringLiteral(
                    "SELECT bl.pid AS blocked_pid, ba.usename AS blocked_user, ba.query AS blocked_query, "
                    "kl.pid AS blocking_pid, ka.usename AS blocking_user, ka.query AS blocking_query, "
-                   "bl.locktype AS lock_object, bl.mode AS lock_mode, ba.wait_event "
+                   "bl.locktype AS lock_object, bl.mode AS lock_mode, "
+                   "CASE WHEN ba.waiting THEN 'Lock' ELSE COALESCE(ba.state, '') END AS wait_event "
                    "FROM pg_locks bl "
                    "JOIN pg_stat_activity ba ON ba.pid = bl.pid "
                    "JOIN pg_locks kl ON kl.locktype = bl.locktype "

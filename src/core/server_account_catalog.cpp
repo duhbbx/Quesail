@@ -284,17 +284,16 @@ void detailsPg(Database &db, const ConnectionProfile &p, const ServerPrincipal &
     readSection(details.notice, cancel, "直接权限", [&] {
         try {
             const auto result = read(db, names.qualifyCatalogSql(
-                "SELECT source, target,privilege_type,CASE WHEN is_grantable THEN 'GRANT OPTION' END, "
+                "SELECT source, target, privilege_type, CASE WHEN is_grantable THEN 'GRANT OPTION' END, "
                 "pg_catalog.pg_get_userbyid(grantor) FROM ("
-                "SELECT '数据库' AS source, quote_ident(d.datname) AS target,a.* FROM pg_catalog.pg_database d "
-                "CROSS JOIN LATERAL pg_catalog.aclexplode(d.datacl) a WHERE d.datname=current_database() "
-                "UNION ALL SELECT '架构',quote_ident(n.nspname),a.* FROM pg_catalog.pg_namespace n "
-                "CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) a "
-                "UNION ALL SELECT CASE WHEN c.relkind='S' THEN '序列' ELSE '对象' END,"
-                "quote_ident(n.nspname)||'.'||quote_ident(c.relname),a.* FROM pg_catalog.pg_class c "
-                "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) a "
-                "UNION ALL SELECT '例程',p.oid::regprocedure::text,a.* FROM pg_catalog.pg_proc p "
-                "CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) a"
+                "SELECT '数据库' AS source, quote_ident(datname) AS target, (a).grantor AS grantor, (a).grantee AS grantee, (a).privilege_type AS privilege_type, (a).is_grantable AS is_grantable "
+                "FROM (SELECT d.datname, pg_catalog.aclexplode(d.datacl) AS a FROM pg_catalog.pg_database d WHERE d.datname=current_database() AND d.datacl IS NOT NULL) s1 "
+                "UNION ALL SELECT '架构', quote_ident(nspname), (a).grantor, (a).grantee, (a).privilege_type, (a).is_grantable "
+                "FROM (SELECT n.nspname, pg_catalog.aclexplode(n.nspacl) AS a FROM pg_catalog.pg_namespace n WHERE n.nspacl IS NOT NULL) s2 "
+                "UNION ALL SELECT CASE WHEN relkind='S' THEN '序列' ELSE '对象' END, quote_ident(nspname)||'.'||quote_ident(relname), (a).grantor, (a).grantee, (a).privilege_type, (a).is_grantable "
+                "FROM (SELECT c.relkind, n.nspname, c.relname, pg_catalog.aclexplode(c.relacl) AS a FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE c.relacl IS NOT NULL) s3 "
+                "UNION ALL SELECT '例程', proc_sig, (a).grantor, (a).grantee, (a).privilege_type, (a).is_grantable "
+                "FROM (SELECT p.oid::regprocedure::text AS proc_sig, pg_catalog.aclexplode(p.proacl) AS a FROM pg_catalog.pg_proc p WHERE p.proacl IS NOT NULL) s4"
                 ") grants WHERE grantee") + grantee + " ORDER BY source,target,privilege_type LIMIT 5001", cancel);
             appendRows(details,result);
         } catch (const std::exception &) {

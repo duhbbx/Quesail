@@ -56,6 +56,29 @@ private slots:
         QVERIFY(metricsQuerySql(DatabaseKind::PostgreSQL).contains(QStringLiteral("pg_stat_database")));
         QVERIFY(slowQueriesSql(DatabaseKind::PostgreSQL).contains(QStringLiteral("pg_stat_statements")));
 
+        // openGauss / GaussDB / Vastbase (PG 9.2 catalog compatibility)
+        for (DatabaseKind k : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb, DatabaseKind::Vastbase}) {
+            const QString sess = sessionsQuerySql(k);
+            QVERIFY(sess.contains(QStringLiteral("pg_stat_activity")));
+            QVERIFY(sess.contains(QStringLiteral("WHEN waiting THEN")));
+            QVERIFY(!sess.contains(QStringLiteral("wait_event_type")));
+            QVERIFY(!sess.contains(QStringLiteral("backend_type")));
+            QVERIFY(!sess.contains(QStringLiteral("pg_blocking_pids")));
+
+            const QString locks = locksQuerySql(k);
+            QVERIFY(locks.contains(QStringLiteral("pg_locks")));
+            QVERIFY(!locks.contains(QStringLiteral("pg_blocking_pids")));
+            QVERIFY(!locks.contains(QStringLiteral("LATERAL")));
+            QVERIFY(!locks.contains(QStringLiteral("wait_event")));
+
+            const QString slow = slowQueriesSql(k);
+            QVERIFY(slow.contains(QStringLiteral("dbe_perf.statement")));
+            QVERIFY(!slow.contains(QStringLiteral("pg_stat_statements")));
+
+            const QString proc = buildSafeSessionProcessListSql(k);
+            QVERIFY(proc.contains(QStringLiteral("WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type")));
+        }
+
         // SQL Server
         QVERIFY(supportsDbMonitor(DatabaseKind::SQLServer));
         QVERIFY(supportsSessionTermination(DatabaseKind::SQLServer));

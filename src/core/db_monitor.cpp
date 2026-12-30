@@ -440,6 +440,24 @@ QString sessionsQuerySql(DatabaseKind kind) {
             "ORDER BY TIME DESC "
             "LIMIT 500");
     case MonitorFamily::Postgres:
+        if (usesGaussCatalog(kind)) {
+            return QStringLiteral(
+                "SELECT CAST(pid AS TEXT) AS session_id, "
+                "COALESCE(usename, '') AS user_name, "
+                "COALESCE(host(client_addr), 'local') AS host, "
+                "COALESCE(datname, '') AS database_name, "
+                "COALESCE(application_name, '') AS command, "
+                "COALESCE(state, '') AS state, "
+                "CASE WHEN state = 'active' AND query_start IS NOT NULL "
+                "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
+                "ELSE 0 END AS duration_ms, "
+                "CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event, "
+                "'' AS blocking_session_id, "
+                "COALESCE(query, '') AS sql_text "
+                "FROM pg_stat_activity "
+                "ORDER BY duration_ms DESC, pid ASC "
+                "LIMIT 500");
+        }
         return QStringLiteral(
             "SELECT CAST(pid AS TEXT) AS session_id, "
             "COALESCE(usename, '') AS user_name, "
@@ -538,6 +556,36 @@ QString locksQuerySql(DatabaseKind kind) {
             "LEFT JOIN information_schema.PROCESSLIST p ON p.ID = b.trx_mysql_thread_id "
             "LIMIT 500");
     case MonitorFamily::Postgres:
+        if (usesGaussCatalog(kind)) {
+            return QStringLiteral(
+                "SELECT CAST(bl.pid AS TEXT) AS blocked_session_id, "
+                "CAST(kl.pid AS TEXT) AS blocking_session_id, "
+                "COALESCE(bl.locktype || COALESCE(':' || c.relname, ''), 'lock') AS wait_resource, "
+                "COALESCE(bl.mode, 'Lock') AS wait_type, "
+                "CASE WHEN ba.state_change IS NOT NULL "
+                "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - ba.state_change)) * 1000 AS BIGINT)) "
+                "ELSE 0 END AS wait_ms, "
+                "COALESCE(ba.query, '') AS blocked_sql, "
+                "COALESCE(ka.query, '') AS blocking_sql "
+                "FROM pg_locks bl "
+                "JOIN pg_stat_activity ba ON ba.pid = bl.pid "
+                "JOIN pg_locks kl ON kl.locktype = bl.locktype "
+                "AND kl.database IS NOT DISTINCT FROM bl.database "
+                "AND kl.relation IS NOT DISTINCT FROM bl.relation "
+                "AND kl.page IS NOT DISTINCT FROM bl.page "
+                "AND kl.tuple IS NOT DISTINCT FROM bl.tuple "
+                "AND kl.virtualxid IS NOT DISTINCT FROM bl.virtualxid "
+                "AND kl.transactionid IS NOT DISTINCT FROM bl.transactionid "
+                "AND kl.classid IS NOT DISTINCT FROM bl.classid "
+                "AND kl.objid IS NOT DISTINCT FROM bl.objid "
+                "AND kl.objsubid IS NOT DISTINCT FROM bl.objsubid "
+                "AND kl.pid <> bl.pid "
+                "AND kl.granted "
+                "JOIN pg_stat_activity ka ON ka.pid = kl.pid "
+                "LEFT JOIN pg_class c ON c.oid = bl.relation "
+                "WHERE NOT bl.granted "
+                "LIMIT 500");
+        }
         return QStringLiteral(
             "SELECT CAST(blocked.pid AS TEXT) AS blocked_session_id, "
             "CAST(blocker_pid AS TEXT) AS blocking_session_id, "
@@ -675,6 +723,18 @@ QString slowQueriesSql(DatabaseKind kind) {
             "ORDER BY SUM_TIMER_WAIT DESC "
             "LIMIT 50");
     case MonitorFamily::Postgres:
+        if (usesGaussCatalog(kind)) {
+            return QStringLiteral(
+                "SELECT COALESCE(query, '') AS sql_digest, "
+                "n_calls AS exec_count, "
+                "ROUND(CAST(total_elapse_time / 1000.0 AS NUMERIC), 2) AS total_time_ms, "
+                "ROUND(CAST(CASE WHEN n_calls > 0 THEN (total_elapse_time / 1000.0) / n_calls ELSE 0 END AS NUMERIC), 2) AS max_time_ms, "
+                "COALESCE(n_returned_rows, 0) AS rows_examined "
+                "FROM dbe_perf.statement "
+                "WHERE n_calls > 0 "
+                "ORDER BY total_elapse_time DESC "
+                "LIMIT 50");
+        }
         return QStringLiteral(
             "SELECT COALESCE(query, '') AS sql_digest, "
             "calls AS exec_count, "
@@ -1252,8 +1312,16 @@ QString buildSafeSessionProcessListSql(DatabaseKind kind) {
         kind == DatabaseKind::OceanBase) {
         return QStringLiteral("SHOW FULL PROCESSLIST;");
     }
+    if (usesGaussCatalog(kind)) {
+        return QStringLiteral(
+            "SELECT pid, usename, datname, state, "
+            "CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type, "
+            "EXTRACT(EPOCH FROM (now() - query_start))::bigint AS elapsed_s, query "
+            "FROM pg_catalog.pg_stat_activity "
+            "WHERE pid <> pg_catalog.pg_backend_pid() "
+            "ORDER BY query_start NULLS LAST LIMIT 500;");
+    }
     if (kind == DatabaseKind::PostgreSQL || kind == DatabaseKind::Kingbase ||
-        kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb ||
         kind == DatabaseKind::PolarDbPostgres || kind == DatabaseKind::TimescaleDb) {
         return QStringLiteral(
             "SELECT pid, usename, datname, state, wait_event_type, "

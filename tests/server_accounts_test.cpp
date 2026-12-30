@@ -834,6 +834,44 @@ private slots:
                 && sql.contains("sp.name COLLATE DATABASE_DEFAULT");
         }));
     }
+
+    void openGaussAccountDetailsAvoidLateralAclExplode() {
+        class Fixture final : public Database {
+        public:
+            QStringList queries;
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                queries << sql;
+                if (sql.contains("LATERAL", Qt::CaseInsensitive))
+                    throw std::runtime_error("syntax error at or near LATERAL");
+                QueryResult result;
+                if (sql.contains("pg_catalog.aclexplode(")) {
+                    result.rows = {{"对象", "public.orders", "SELECT", "GRANT OPTION", "omm"}};
+                } else if (sql.contains("pg_auth_members")) {
+                    result.rows = {};
+                }
+                return result;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return "9.2.4"; }
+        } db;
+
+        ConnectionProfile profile;
+        profile.driver = K::OpenGauss;
+        profile.user = "omm";
+        ServerPrincipal principal;
+        principal.name = "app_user";
+        principal.kind = P::User;
+
+        const auto details = readServerAccountDetails(db, profile, principal, cancellation());
+        QVERIFY2(details.notice.isEmpty(), qPrintable(details.notice));
+        QVERIFY(details.permissions.join('\n').contains("public.orders"));
+        QVERIFY(std::any_of(db.queries.cbegin(), db.queries.cend(), [](const QString& sql) {
+            return sql.contains("pg_catalog.aclexplode(");
+        }));
+        QVERIFY(std::none_of(db.queries.cbegin(), db.queries.cend(), [](const QString& sql) {
+            return sql.contains("LATERAL", Qt::CaseInsensitive);
+        }));
+    }
 };
 
 QTEST_GUILESS_MAIN(ServerAccountsTest)

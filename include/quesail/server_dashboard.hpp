@@ -101,6 +101,8 @@ QString formatDashboardBytes(double bytes);
 QString formatDashboardRate(double value, DashboardUnit unit);
 QString formatDashboardUptime(qint64 seconds);
 
+QString buildPostgresDashboardActivitySql(DatabaseKind kind);
+
 // Pure snapshot builders (exposed for deterministic unit testing).
 ServerDashboardSnapshot buildMySqlDashboardSnapshot(
     const QHash<QString, QString> &statusVars,

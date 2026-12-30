@@ -104,10 +104,16 @@ private slots:
     void sessionLockSlowAndMaintenanceSql() {
         QCOMPARE(GbaseDbaBuildSessionsSql(DatabaseKind::GBase8a), QStringLiteral("SHOW FULL PROCESSLIST;"));
         QVERIFY(GbaseDbaBuildSessionsSql(DatabaseKind::GBase8s).contains(QStringLiteral("sysmaster:syssessions")));
-        QVERIFY(GbaseDbaBuildSessionsSql(DatabaseKind::GBase8c).contains(QStringLiteral("pg_stat_activity")));
+        const QString g8cSess = GbaseDbaBuildSessionsSql(DatabaseKind::GBase8c);
+        QVERIFY(g8cSess.contains(QStringLiteral("pg_stat_activity")));
+        QVERIFY(g8cSess.contains(QStringLiteral("CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event_type")));
+        QVERIFY(!g8cSess.contains(QStringLiteral("wait_event_type, wait_event")));
 
         QVERIFY(GbaseDbaBuildLockWaitsSql(DatabaseKind::GBase8s).contains(QStringLiteral("sysmaster:syslocks")));
-        QVERIFY(GbaseDbaBuildLockWaitsSql(DatabaseKind::GBase8c).contains(QStringLiteral("pg_locks")));
+        const QString g8cLocks = GbaseDbaBuildLockWaitsSql(DatabaseKind::GBase8c);
+        QVERIFY(g8cLocks.contains(QStringLiteral("pg_locks")));
+        QVERIFY(g8cLocks.contains(QStringLiteral("CASE WHEN ba.waiting THEN 'Lock'")));
+        QVERIFY(!g8cLocks.contains(QStringLiteral("ba.wait_event")));
 
         QCOMPARE(GbaseDbaBuildTerminateSessionSql(DatabaseKind::GBase8a, QStringLiteral("123"), true),
                  QStringLiteral("KILL QUERY 123;"));
