@@ -1,4 +1,6 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_other.hpp"
+#include "frontends_postgres.hpp"
 #include <set>
 
 namespace quesail::sql::compiler {

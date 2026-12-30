@@ -1,5 +1,5 @@
 #include "mysql_privileges.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_mysql.hpp"
 #include <algorithm>
 
 namespace quesail::sql::compiler {

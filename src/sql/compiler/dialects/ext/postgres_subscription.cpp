@@ -1,5 +1,5 @@
 #include "postgres_subscription.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_postgres.hpp"
 #include "postgres_maintenance.hpp"
 
 #include <algorithm>

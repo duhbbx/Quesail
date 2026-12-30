@@ -1,4 +1,7 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_oracle.hpp"
+#include "frontends_other.hpp"
+#include "frontends_postgres.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
 #include <algorithm>
 #include <array>

@@ -1,6 +1,8 @@
 #include "doris_signature.hpp"
 #include "olap_explain.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_mysql.hpp"
+#include "frontends/frontends_other.hpp"
+#include "frontends/frontends_postgres.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
 #include <algorithm>

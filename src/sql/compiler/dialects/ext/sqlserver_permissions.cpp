@@ -1,5 +1,6 @@
 #include "sqlserver_permissions.hpp"
-#include "frontends/frontends.hpp"
+#include "frontends/frontends_mysql.hpp"
+#include "frontends/frontends_sqlserver.hpp"
 #include <algorithm>
 
 namespace quesail::sql::compiler {

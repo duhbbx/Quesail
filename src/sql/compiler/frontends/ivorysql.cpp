@@ -1,4 +1,5 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_postgres.hpp"
 
 namespace quesail::sql::compiler {
 ModelStatement IvorySqlParser::sessionStatement() {

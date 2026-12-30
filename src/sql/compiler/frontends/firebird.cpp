@@ -1,4 +1,7 @@
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
+#include "frontends_oracle.hpp"
+#include "frontends_other.hpp"
+#include "frontends_postgres.hpp"
 #include "../dialects/ext/firebird_context.hpp"
 #include "../dialects/ext/firebird_session.hpp"
 #include "../dialects/ext/firebird_temporal.hpp"

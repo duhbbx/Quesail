@@ -1,6 +1,6 @@
 #include "../dialects/ext/mysql_array_index.hpp"
 #include "../parser/doris_signature.hpp"
-#include "frontends.hpp"
+#include "frontends_mysql.hpp"
 #include "quesail/sql/compiler/mysql_numeric.hpp"
 #include <algorithm>
 #include "quesail/sql/compiler/dialect_features.hpp"
