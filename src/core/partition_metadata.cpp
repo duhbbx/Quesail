@@ -133,8 +133,9 @@ bool isMySqlMeta(DatabaseKind d) {
 }
 
 bool isPgMeta(DatabaseKind d) {
-    return usesNativePostgres(d) || usesPostgresJdbcBindings(d) || usesGaussCatalog(d) ||
-           d == DatabaseKind::CockroachDb || d == DatabaseKind::YugabyteDb || d == DatabaseKind::TimescaleDb;
+    return !usesGaussCatalog(d) &&
+           (usesNativePostgres(d) || usesPostgresJdbcBindings(d) ||
+            d == DatabaseKind::CockroachDb || d == DatabaseKind::YugabyteDb || d == DatabaseKind::TimescaleDb);
 }
 
 bool isOracleOrDmMeta(DatabaseKind d) {
@@ -659,6 +660,157 @@ CatalogNode makePartitionNode(const CatalogNode& parent,
     return node;
 }
 
+TablePartitionSpec readOpenGaussSpec(Database& db,
+                                     const CatalogNode& tableNode,
+                                     const Cancellation& cancel,
+                                     const QString& parentPartFilter = {}) {
+    TablePartitionSpec spec;
+    const QString schema = tableNode.schema;
+    const QString tableName = tableNode.object;
+    if (schema.isEmpty() || tableName.isEmpty())
+        return spec;
+    const QString headSql = QStringLiteral(
+                                "SELECT c.oid::text, COALESCE(c.parttype::text, 'n'), c.relkind::text "
+                                "FROM pg_catalog.pg_class c "
+                                "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+                                "WHERE n.nspname = %1 AND c.relname = %2")
+                                .arg(sqlSingleQuote(schema), sqlSingleQuote(tableName));
+    const auto head = runMetaQuery(db, headSql, cancel, true);
+    if (head.cancelled || !head.error.isEmpty() || head.rows.size() != 1)
+        return spec;
+    const QString oid = head.rows.at(0).value(0).toString();
+    const QString parttype = head.rows.at(0).value(1).toString().toLower();
+    const QString relkind = head.rows.at(0).value(2).toString().toLower();
+    if (!QRegularExpression(QStringLiteral(R"(\A[0-9]+\z)")).match(oid).hasMatch())
+        return spec;
+    if (parttype == QLatin1String("n") && relkind != QLatin1String("p"))
+        return spec;
+
+    // Optional distributed clause via pg_catalog.pgxc_class.
+    const QString distSql = QStringLiteral(
+                                "SELECT x.pclocatortype::text, "
+                                "(SELECT string_agg(quote_ident(a.attname), ', ' ORDER BY k.ord) "
+                                " FROM unnest(x.pcattnum::int2[]) WITH ORDINALITY AS k(attnum, ord) "
+                                " JOIN pg_catalog.pg_attribute a ON a.attrelid = x.pcrelid AND a.attnum = k.attnum) "
+                                "FROM pg_catalog.pgxc_class x WHERE x.pcrelid = %1")
+                                .arg(oid);
+    const auto distRes = runMetaQuery(db, distSql, cancel, true);
+    if (distRes.error.isEmpty() && distRes.rows.size() == 1) {
+        const QString loc = distRes.rows.at(0).value(0).toString().toUpper();
+        const QString distCols = distRes.rows.at(0).value(1).toString().trimmed();
+        if (loc == QLatin1String("R"))
+            spec.rawPartitionClause = QStringLiteral("DISTRIBUTE BY REPLICATION");
+        else if (loc == QLatin1String("N"))
+            spec.rawPartitionClause = QStringLiteral("DISTRIBUTE BY ROUNDROBIN");
+        else if (loc == QLatin1String("M") && !distCols.isEmpty())
+            spec.rawPartitionClause = QStringLiteral("DISTRIBUTE BY MODULO(%1)").arg(distCols);
+        else if (loc == QLatin1String("H") && !distCols.isEmpty())
+            spec.rawPartitionClause = QStringLiteral("DISTRIBUTE BY HASH(%1)").arg(distCols);
+    }
+
+    const QString metaSql = QStringLiteral(
+                                "SELECT p.partstrategy::text, "
+                                "COALESCE(p.interval::text, ''), "
+                                "(SELECT string_agg(a.attname, ',' ORDER BY k.ord) "
+                                " FROM unnest(p.partkey::int2[]) WITH ORDINALITY AS k(attnum, ord) "
+                                " JOIN pg_catalog.pg_attribute a ON a.attrelid = p.parentid AND a.attnum = k.attnum) "
+                                "FROM pg_catalog.pg_partition p "
+                                "WHERE p.parentid = %1 AND p.parttype = 'r'")
+                                .arg(oid);
+    const auto meta = runMetaQuery(db, metaSql, cancel, true);
+    if (meta.cancelled || !meta.error.isEmpty() || meta.rows.isEmpty())
+        return spec;
+
+    spec.enabled = true;
+    const QString rawStrat = meta.rows.at(0).value(0).toString().toLower();
+    if (rawStrat == QLatin1String("i")) spec.strategy = PartitionStrategy::Interval;
+    else if (rawStrat == QLatin1String("l")) spec.strategy = PartitionStrategy::List;
+    else if (rawStrat == QLatin1String("h")) spec.strategy = PartitionStrategy::Hash;
+    else spec.strategy = PartitionStrategy::Range;
+    spec.intervalExpression = meta.rows.at(0).value(1).toString().trimmed();
+    const QString keyCsv = meta.rows.at(0).value(2).toString().trimmed();
+    if (!keyCsv.isEmpty()) {
+        spec.keyColumns = keyCsv.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        spec.keyExpression = spec.keyColumns.join(QStringLiteral(", "));
+    }
+
+    QString targetParentOid = oid;
+    QString targetPartType = QStringLiteral("p");
+    if (!parentPartFilter.isEmpty()) {
+        const QString pOidSql = QStringLiteral(
+                                    "SELECT p.oid::text FROM pg_catalog.pg_partition p "
+                                    "WHERE p.parentid = %1 AND p.parttype = 'p' AND p.relname = %2")
+                                    .arg(oid, sqlSingleQuote(parentPartFilter));
+        const auto pOidRes = runMetaQuery(db, pOidSql, cancel, true);
+        if (pOidRes.cancelled || !pOidRes.error.isEmpty() || pOidRes.rows.size() != 1)
+            return spec;
+        const QString foundOid = pOidRes.rows.at(0).value(0).toString();
+        if (!QRegularExpression(QStringLiteral(R"(\A[0-9]+\z)")).match(foundOid).hasMatch())
+            return spec;
+        targetParentOid = foundOid;
+        targetPartType = QStringLiteral("s");
+    }
+
+    const QString richSql = QStringLiteral(
+                                "SELECT p.relname, COALESCE(p.boundaries::text, ''), "
+                                "COALESCE(ts.spcname, ''), GREATEST(COALESCE(p.reltuples, 0)::bigint, 0), "
+                                "pg_catalog.pg_partition_size(p.parentid, p.oid), "
+                                "EXISTS(SELECT 1 FROM pg_catalog.pg_partition ch WHERE ch.parentid = p.oid AND ch.parttype = 's')::int "
+                                "FROM pg_catalog.pg_partition p "
+                                "LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid = p.reltablespace "
+                                "WHERE p.parentid = %1 AND p.parttype = '%2' "
+                                "ORDER BY p.oid")
+                                .arg(targetParentOid, targetPartType);
+    bool fallback = false;
+    auto parts = runMetaQuery(db, richSql, cancel, true);
+    if (parts.cancelled)
+        return spec;
+    if (!parts.error.isEmpty()) {
+        fallback = true;
+        const QString fallbackSql = QStringLiteral(
+                                        "SELECT p.relname, COALESCE(p.boundaries::text, ''), "
+                                        "COALESCE(ts.spcname, ''), GREATEST(COALESCE(p.reltuples, 0)::bigint, 0) "
+                                        "FROM pg_catalog.pg_partition p "
+                                        "LEFT JOIN pg_catalog.pg_tablespace ts ON ts.oid = p.reltablespace "
+                                        "WHERE p.parentid = %1 AND p.parttype = '%2' "
+                                        "ORDER BY p.oid")
+                                        .arg(targetParentOid, targetPartType);
+        parts = runMetaQuery(db, fallbackSql, cancel, true);
+    }
+    if (parts.cancelled || !parts.error.isEmpty())
+        return spec;
+
+    for (int i = 0; i < int(parts.rows.size()); ++i) {
+        const auto& row = parts.rows.at(i);
+        TablePartitionItem item;
+        item.schema = schema;
+        item.originalName = item.name = row.value(0).toString();
+        item.ordinalPosition = i + 1;
+        QString rawBound = row.value(1).toString().trimmed();
+        if (rawBound.startsWith(QLatin1Char('{')) && rawBound.endsWith(QLatin1Char('}')))
+            rawBound = rawBound.mid(1, int(rawBound.size()) - 2).trimmed();
+        if (rawBound.compare(QStringLiteral("DEFAULT"), Qt::CaseInsensitive) == 0) {
+            item.boundKind = PartitionBoundKind::Default;
+        } else if (spec.strategy == PartitionStrategy::List) {
+            item.boundKind = PartitionBoundKind::ListValues;
+            item.listValues = rawBound;
+        } else if (spec.strategy == PartitionStrategy::Hash) {
+            item.boundKind = PartitionBoundKind::AutoHash;
+        } else {
+            item.boundKind = PartitionBoundKind::LessThan;
+            item.upperBound = rawBound;
+        }
+        item.tablespace = row.value(2).toString().trimmed();
+        item.estimatedRows = toNonNegLong(row.value(3));
+        if (!fallback && row.size() > 4)
+            item.dataBytes = toNonNegLong(row.value(4));
+        if (!fallback && row.size() > 5)
+            item.isSubpartitioned = row.value(5).toInt() != 0;
+        spec.partitions.append(item);
+    }
+    return spec;
+}
+
 } // namespace
 
 TablePartitionSpec readTablePartitionSpec(Database& db,
@@ -668,6 +820,8 @@ TablePartitionSpec readTablePartitionSpec(Database& db,
     const DatabaseKind d = profile.driver;
     if (isMySqlMeta(d))
         return readMySqlSpec(db, tableNode, cancel);
+    if (usesGaussCatalog(d))
+        return readOpenGaussSpec(db, tableNode, cancel);
     if (isPgMeta(d))
         return readPgSpec(db, tableNode, cancel);
     if (isOracleOrDmMeta(d))
@@ -694,6 +848,14 @@ CatalogResult loadRelationalTablePartitions(Database& db,
         : parent.schema;
 
     try {
+        if (isSub && usesGaussCatalog(profile.driver)) {
+            CatalogNode tNode = parent;
+            tNode.object = tableObj;
+            const TablePartitionSpec spec = readOpenGaussSpec(db, tNode, cancel, partName);
+            for (const auto& item : spec.partitions)
+                out.nodes.append(makePartitionNode(parent, QStringLiteral("subpartition"), tableObj, item, spec, {}, true));
+            return out;
+        }
         if (isSub && isPgMeta(profile.driver)) {
             const TablePartitionSpec spec = readPgSpec(db, parent, cancel, partSchema, partName);
             for (const auto& item : spec.partitions)

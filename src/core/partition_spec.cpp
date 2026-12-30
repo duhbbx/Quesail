@@ -15,9 +15,14 @@ bool isMySqlPartitionEngine(DatabaseKind d) {
            d == DatabaseKind::TdSql || d == DatabaseKind::PolarDbMySql || d == DatabaseKind::PolarDbX;
 }
 
+bool isGaussNativePartitionEngine(DatabaseKind d) {
+    return usesGaussCatalog(d);
+}
+
 bool isPostgresPartitionEngine(DatabaseKind d) {
-    return usesNativePostgres(d) || usesPostgresJdbcBindings(d) || usesGaussCatalog(d) ||
-           d == DatabaseKind::CockroachDb || d == DatabaseKind::YugabyteDb || d == DatabaseKind::TimescaleDb;
+    return !isGaussNativePartitionEngine(d) &&
+           (usesNativePostgres(d) || usesPostgresJdbcBindings(d) ||
+            d == DatabaseKind::CockroachDb || d == DatabaseKind::YugabyteDb || d == DatabaseKind::TimescaleDb);
 }
 
 bool isOracleOrDamengPartitionEngine(DatabaseKind d) {
@@ -205,6 +210,26 @@ PartitionCapabilities partitionCapabilitiesFor(DatabaseKind driver) {
             PartitionOpKind::Reorganize, PartitionOpKind::Coalesce,
             PartitionOpKind::Exchange, PartitionOpKind::Analyze,
             PartitionOpKind::Rebuild, PartitionOpKind::Optimize
+        };
+        return caps;
+    }
+    if (isGaussNativePartitionEngine(driver)) {
+        caps.supportsPartitions = true;
+        caps.supportsSubpartitions = true;
+        caps.supportsDefaultPartition = true;
+        caps.supportsInterval = true;
+        caps.supportsUpdateGlobalIndexes = true;
+        caps.usesChildTablePartitions = false;
+        caps.supportedStrategies = QVector<PartitionStrategy>{
+            PartitionStrategy::Range, PartitionStrategy::Interval,
+            PartitionStrategy::List, PartitionStrategy::Hash
+        };
+        caps.supportedOps = QVector<PartitionOpKind>{
+            PartitionOpKind::Add, PartitionOpKind::BatchAddByTime,
+            PartitionOpKind::Drop, PartitionOpKind::Truncate,
+            PartitionOpKind::Split, PartitionOpKind::Merge,
+            PartitionOpKind::Exchange, PartitionOpKind::Analyze,
+            PartitionOpKind::MoveTablespace
         };
         return caps;
     }
@@ -636,6 +661,99 @@ QStringList buildPartitionOpSql(DatabaseKind driver, const PartitionOpRequest& r
         }
     }
 
+    if (isGaussNativePartitionEngine(driver)) {
+        const QString pName = req.partitionName.trimmed();
+        const QString qPart = isValidIdent(pName) ? quoteIdentifier(pName, driver) : QString{};
+        const QString globalIdxSuffix = req.updateGlobalIndexes ? QStringLiteral(" UPDATE GLOBAL INDEX") : QString{};
+        switch (req.op) {
+        case PartitionOpKind::Add: {
+            if (qPart.isEmpty()) {
+                setErr(errorOut, quesail::trText(QStringLiteral("分区名无效或为空。")));
+                return {};
+            }
+            const QString bound = formatOracleBoundClause(req);
+            if (bound.isEmpty()) {
+                setErr(errorOut, quesail::trText(QStringLiteral("请填写有效的分区边界。")));
+                return {};
+            }
+            QString ts;
+            if (!req.tablespace.trimmed().isEmpty())
+                ts = QStringLiteral(" TABLESPACE ") + quoteIdentifier(req.tablespace.trimmed(), driver);
+            return QStringList{QStringLiteral("ALTER TABLE %1 ADD PARTITION %2 %3%4;")
+                                   .arg(target, qPart, bound, ts)};
+        }
+        case PartitionOpKind::Drop:
+            if (qPart.isEmpty()) {
+                setErr(errorOut, quesail::trText(QStringLiteral("请选择要删除的分区。")));
+                return {};
+            }
+            return QStringList{QStringLiteral("ALTER TABLE %1 DROP PARTITION %2%3;")
+                                   .arg(target, qPart, globalIdxSuffix)};
+        case PartitionOpKind::Truncate:
+            if (qPart.isEmpty()) {
+                setErr(errorOut, quesail::trText(QStringLiteral("请选择要清空的分区。")));
+                return {};
+            }
+            return QStringList{QStringLiteral("ALTER TABLE %1 TRUNCATE PARTITION %2%3;")
+                                   .arg(target, qPart, globalIdxSuffix)};
+        case PartitionOpKind::Split: {
+            if (qPart.isEmpty() || req.upperBound.trimmed().isEmpty()) {
+                setErr(errorOut, quesail::trText(QStringLiteral("拆分分区需要指定源分区与切分边界。")));
+                return {};
+            }
+            const QString secondName = req.secondPartitionName.trimmed().isEmpty()
+                ? (pName + QStringLiteral("_high"))
+                : req.secondPartitionName.trimmed();
+            const QString firstName = req.targetTableName.trimmed().isEmpty()
+                ? (pName + QStringLiteral("_low"))
+                : req.targetTableName.trimmed();
+            const QString intoClause = !req.rawClause.trimmed().isEmpty()
+                ? req.rawClause.trimmed()
+                : QStringLiteral("PARTITION %1, PARTITION %2")
+                      .arg(quoteIdentifier(firstName, driver), quoteIdentifier(secondName, driver));
+            return QStringList{QStringLiteral("ALTER TABLE %1 SPLIT PARTITION %2 AT (%3) INTO (%4)%5;")
+                                   .arg(target, qPart, req.upperBound.trimmed(), intoClause, globalIdxSuffix)};
+        }
+        case PartitionOpKind::Merge: {
+            if (qPart.isEmpty() || !isValidIdent(req.secondPartitionName)) {
+                setErr(errorOut, quesail::trText(QStringLiteral("合并分区需要指定两个源分区。")));
+                return {};
+            }
+            const QString merged = req.targetTableName.trimmed().isEmpty()
+                ? req.secondPartitionName.trimmed()
+                : req.targetTableName.trimmed();
+            return QStringList{QStringLiteral("ALTER TABLE %1 MERGE PARTITIONS %2, %3 INTO PARTITION %4%5;")
+                                   .arg(target, qPart, quoteIdentifier(req.secondPartitionName.trimmed(), driver),
+                                        quoteIdentifier(merged, driver), globalIdxSuffix)};
+        }
+        case PartitionOpKind::Exchange:
+            if (qPart.isEmpty() || !isValidIdent(req.targetTableName)) {
+                setErr(errorOut, quesail::trText(QStringLiteral("交换分区需要指定分区名与目标表名。")));
+                return {};
+            }
+            return QStringList{QStringLiteral("ALTER TABLE %1 EXCHANGE PARTITION (%2) WITH TABLE %3%4%5;")
+                                   .arg(target, qPart, qualifyTableName(driver, req.targetSchema, req.targetTableName),
+                                        req.withoutValidation ? QStringLiteral(" WITHOUT VALIDATION") : QString{},
+                                        globalIdxSuffix)};
+        case PartitionOpKind::Analyze:
+            if (qPart.isEmpty()) {
+                setErr(errorOut, quesail::trText(QStringLiteral("请选择要分析的分区。")));
+                return {};
+            }
+            return QStringList{QStringLiteral("ANALYZE %1 PARTITION (%2);").arg(target, qPart)};
+        case PartitionOpKind::MoveTablespace:
+            if (qPart.isEmpty() || !isValidIdent(req.tablespace)) {
+                setErr(errorOut, quesail::trText(QStringLiteral("迁移分区表空间需要指定目标表空间。")));
+                return {};
+            }
+            return QStringList{QStringLiteral("ALTER TABLE %1 MOVE PARTITION %2 TABLESPACE %3;")
+                                   .arg(target, qPart, quoteIdentifier(req.tablespace.trimmed(), driver))};
+        default:
+            setErr(errorOut, quesail::trText(QStringLiteral("openGauss / GaussDB 不支持该分区操作。")));
+            return {};
+        }
+    }
+
     if (isPostgresPartitionEngine(driver)) {
         const QString childSchema = req.targetSchema.trimmed().isEmpty() ? req.schema.trimmed() : req.targetSchema.trimmed();
         const QString childQual = isValidIdent(req.partitionName)
@@ -944,7 +1062,7 @@ void applyPartitionScopeToDataPage(const ConnectionProfile& profile,
     if (pName.isEmpty())
         return;
     const DatabaseKind d = profile.driver;
-    if (isMySqlPartitionEngine(d) || isOracleOrDamengPartitionEngine(d)) {
+    if (isMySqlPartitionEngine(d) || isOracleOrDamengPartitionEngine(d) || isGaussNativePartitionEngine(d)) {
         fromClause += QStringLiteral(" PARTITION (%1)").arg(quoteIdentifier(pName, d));
         return;
     }
@@ -976,7 +1094,7 @@ QString buildPartitionDataPreviewSql(DatabaseKind driver,
     const int capped = qBound(1, limit, 10000);
     const QString schema = tableNode.schema.isEmpty() ? tableNode.database : tableNode.schema;
     const QString qualTable = qualifyTableName(driver, schema, tableNode.object);
-    if (isMySqlPartitionEngine(driver)) {
+    if (isMySqlPartitionEngine(driver) || isGaussNativePartitionEngine(driver)) {
         return QStringLiteral("SELECT * FROM %1 PARTITION (%2) LIMIT %3")
             .arg(qualTable, quoteIdentifier(pName, driver))
             .arg(capped);
