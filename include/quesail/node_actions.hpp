@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "node_action_policy.hpp"
 #include "quesail/analytical_jdbc.hpp"
 #include "quesail/graph_workbench.hpp"
 #include "quesail/mq_workbench.hpp"
@@ -38,7 +39,6 @@
 #include "table_design.hpp"
 #include <QUuid>
 namespace quesail {
-enum class NodeAction { GenerateSql, Separator, NewConnection, ViewConnection, DuplicateConnection, NewGroup, ServerAccounts, ServerDashboard, DbaTools, OpenScheduledJobs, Connect, Disconnect, DisconnectGroup, DisconnectAll, EditConnection, RenameConnection, MoveConnection, DeleteConnection, RenameGroup, DeleteGroup, OpenDatabase, CloseDatabase, NewDatabase, NewSchema, DropNamespace, RenameNamespace, NamespaceProperties, EditDatabase, DatabaseConsole, RunDatabaseSqlFile, DumpDatabaseSql, CopyDatabase, DatabaseDictionary, SearchDatabase, NewQuery, NewTable, AlterTable, Refresh, RefreshIndexStatistics, CopyName, Preview, Definition, FastOpen, RenameTable, DropTable, DeleteRows, TruncateTable, CopyTable, ImportTable, ExportTable, DumpTable, Dictionary, MaintainTable, CopyTableReference, PasteTable, TablePermissions, GenerateTableData, TableModel, TableBI, ShareTable, ManageTableGroup, ToggleFavoriteTable, TableViews, RenameTableGroup, DeleteTableGroup, NewTableChild, EditTableChild, DeleteTableChild, EnableTableChild, DisableTableChild, NewSource, NewPackageBody, EditPackageSplit, NewSourceList, EditSource, DropSource, DropCascade, CompileObject, BatchCompileInvalid, RenameObject, ObjectProperties, DebugSource, CallSource, MongoCreateCollection, MongoInsertDocument, MongoCreateIndex, MongoEditIndex, MongoDropIndex, MongoDropCollection, ImportConnections, ExportConnection, CopyConnectionInfo, EnableTrigger, DisableTrigger, TriggerFunction, OpenQueryLibrary, NewSnippet, NewSnippetGroup, RenameSnippetGroup, RemoveSnippetGroup, EditSnippet, OpenSnippet, ReferenceSnippet, ArchiveSnippet, ArchivedSnippets, ExportSnippet, ClearAllTables, DropAllTables, BrowseRedisKeys, FlushRedisDatabase, FlushRedisAllDatabases, NewSequence, EditSequence, RefreshMaterializedView, NewTablespace, ManageTablespace, ManagePartitions, EditMaterializedViewSettings, NewCqlIndex, DropCqlIndex, SetDatabaseTablespace, NewCqlView, EditCqlView, MoveDb2Table, NewSqlServerIndexedView, BuildSqlServerIndexedView, NewDb2Mqt, EditDb2Mqt, RefreshDb2Mqt, DropDb2Mqt, NewCqlTable, EditCqlTableOptions, AddCqlColumn, DropCqlColumn, RenameCqlKeyColumn, InnoDbTablespaceTransport, ManageSearchIndex, OpenSearchWorkbench, OpenMongoWorkbench, OpenMqWorkbench, OpenGraphWorkbench, OpenOlapTsWorkbench, OpenKvBrowser, ManticoreManageObject, DynamoManageTable, ManageHttpDocuments, DesignGraphObject, VectorCommands, EtcdKeyCommands, ZooKeeperCommands, ConsulAclCommands, NacosCommands, KafkaCommands, PulsarCommands, RocketMqCommands, RabbitMqCommands, NatsCommands, ArtemisCommands, SqsCommands, ServiceBusCommands, PubSubCommands, MqttCommands, SalesforceQuery, ViewDependencies, ViewDependents };
 inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     const auto details = [&](QVector<A> actions) {
@@ -181,7 +181,8 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             A::AlterTable,A::RenameTable,A::DropTable,A::DeleteRows,A::CopyTable,A::ImportTable,A::ExportTable,A::DumpTable,
             A::Dictionary,A::MaintainTable,A::TablePermissions,A::GenerateTableData,A::TableModel,A::TableViews,A::Refresh,A::CopyName};
         if (kind=="functions" || kind=="materializedViews") return {A::ManticoreManageObject,A::Refresh};
-        if (kind=="function" || kind=="materializedView") return {A::Preview,A::Definition,A::ObjectProperties,A::ManticoreManageObject,A::Refresh,A::CopyName};
+        if (kind=="materializedView") return {A::Preview,A::Definition,A::ObjectProperties,A::ManticoreManageObject,A::Refresh,A::CopyName};
+        if (kind=="function") return {A::Definition,A::ObjectProperties,A::ManticoreManageObject,A::Refresh,A::CopyName};
         if (kind=="columns" || kind=="indexes") return {A::Preview,A::ManticoreManageObject,A::Refresh};
         if (kind=="column" || kind=="index") return {A::ObjectProperties,A::ManticoreManageObject,A::CopyName};
         if (kind=="manticoreAccounts" || kind=="manticoreAccount") return {A::ServerAccounts,A::Preview,A::Refresh};
@@ -375,7 +376,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if (kind=="column" || kind=="index") return details({A::EditTableChild,A::DeleteTableChild,A::Definition,A::Refresh,A::CopyName});
     }
     if (isTrinoFamily(driver)) {
-        if (kind=="database") return {opened ? A::CloseDatabase : A::OpenDatabase,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::NewSchema,A::ServerAccounts,A::Refresh,A::CopyName};
+        if (kind=="database") return {opened ? A::CloseDatabase : A::OpenDatabase,A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::NewSchema,A::Refresh,A::CopyName};
         if (kind=="schema") {
             QVector<A> actions{opened ? A::CloseDatabase : A::OpenDatabase,A::NamespaceProperties,
                 A::NewQuery,A::DatabaseConsole,A::SearchDatabase,A::NewTable,A::NewSchema,A::DropNamespace};
@@ -499,14 +500,14 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return {A::ObjectProperties,A::EditTableChild,A::DeleteTableChild,A::Refresh,A::CopyName};
     }
     if (driver==DatabaseKind::Informix || driver==DatabaseKind::GBase8s) {
-        if (kind=="schema" || kind=="database") return {A::NewQuery,A::ServerAccounts,A::Refresh,A::CopyName};
+        if (kind=="schema" || kind=="database") return {A::NewQuery,A::Refresh,A::CopyName};
         if (kind=="table") return {A::Preview,A::AlterTable,A::ObjectProperties,A::DeleteRows,
             A::ImportTable,A::ExportTable,A::Refresh,A::CopyName};
         if (kind=="column") return {A::ObjectProperties,A::CopyName};
     }
     if (driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift) {
         if (kind=="schema") {
-            QVector<A> actions{A::NewQuery,A::ServerAccounts};
+            QVector<A> actions{A::NewQuery};
             if (driver==DatabaseKind::Oscar)
                 actions << A::NewTable << A::ImportTable << A::ExportTable;
             return actions << A::Refresh << A::CopyName;
@@ -768,8 +769,10 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
             return details({A::EditTableChild,A::DeleteTableChild,A::Separator,A::Refresh,A::CopyName});
         if(isRoutineObject(kind) && driver==DatabaseKind::OpenGauss)
             return {A::Definition,A::DebugSource,A::NewQuery,A::CopyName};
-        if(QStringList{"index","constraint","function","procedure","sequence"}.contains(kind))
+        if(QStringList{"function","procedure"}.contains(kind))
             return {A::Definition,A::NewQuery,A::CopyName};
+        if(QStringList{"index","constraint","sequence"}.contains(kind))
+            return {A::Definition,A::CopyName};
         if(QStringList{"tables","views","columns","indexes","constraints","functions","procedures","sequences"}.contains(kind))
             return {A::Refresh,A::CopyName};
         return {A::CopyName};
@@ -994,7 +997,7 @@ inline bool supportsFolderBatchCompile(DatabaseKind driver, const QString& kind)
                 driver == DatabaseKind::GoldenDb);
     return false;
 }
-inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
+inline QVector<NodeAction> rawNodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     using A=NodeAction;
     auto actions=baseNodeActions(kind,opened,driver);
     const bool sourceScope=kind=="schema" || (kind=="database" &&
@@ -1041,6 +1044,7 @@ inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,Dat
     }
     return actions;
 }
+inline QVector<NodeAction> nodeActions(const QString& kind,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) { return sanitizeNodeActions(rawNodeActions(kind,opened,driver),kind,driver); }
 inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,DatabaseKind driver){
     using A=NodeAction;
     if (n.kind == "tableGroup" && n.object.isEmpty())
@@ -1063,12 +1067,12 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         return actions;
     }
     if (isGenericJdbc(driver) && n.kind=="schema" && n.tableProperties.value("jdbcPostgresAccounts").toBool()) {
-        auto actions=nodeActions(n.kind,opened,driver);
+        auto actions=rawNodeActions(n.kind,opened,driver);
         actions.prepend(A::ServerAccounts);
         return actions;
     }
     if (isGenericJdbc(driver) && (isSourceRelation(n.kind) || n.kind=="views" || n.kind=="materializedViews")) {
-        auto actions=nodeActions(n.kind,opened,driver);
+        auto actions=rawNodeActions(n.kind,opened,driver);
         if (genericJdbcViewDialect(n)!=DatabaseKind::Unknown) {
             if (n.kind=="views" || n.kind=="materializedViews") actions.prepend(NodeAction::NewSource);
             else {
@@ -1080,7 +1084,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         return actions;
     }
     if (isGenericJdbc(driver) && n.kind=="table") {
-        auto actions=nodeActions(n.kind,opened,driver);
+        auto actions=rawNodeActions(n.kind,opened,driver);
         if (genericJdbcTableDesignDialect(n)!=DatabaseKind::Unknown)
             actions.insert(actions.indexOf(NodeAction::NewQuery),NodeAction::AlterTable);
         if (n.tableProperties.value("genericJdbcCanWrite").toBool() && !isSystemCatalogNode(driver,n)) {
@@ -1093,7 +1097,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         n.tableProperties.value("queryable").toBool())
         return {NodeAction::Preview,NodeAction::SalesforceQuery,NodeAction::Refresh,NodeAction::CopyName};
     if ((driver==DatabaseKind::SunDb || driver==DatabaseKind::Oscar || driver==DatabaseKind::XuguDb || driver==DatabaseKind::Redshift) && isSystemCatalogNode(driver,n)) {
-        auto actions=nodeActions(n.kind,opened,driver);
+        auto actions=rawNodeActions(n.kind,opened,driver);
     if (driver==DatabaseKind::PrestoSql && n.kind=="builtin" && !n.tableProperties.value("invocationSql").toString().isEmpty())
         actions.prepend(NodeAction::CallSource);
         for (const auto action:{NodeAction::AlterTable,NodeAction::NewTable,NodeAction::DeleteRows,NodeAction::ImportTable,
@@ -1157,7 +1161,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         if (kind=="table") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
             if (!system && n.detail=="TSKV") actions<<A::AlterTable<<A::ImportTable<<A::DumpTable<<A::DropTable
-                <<A::DeleteRows<<A::GenerateSql<<A::MaintainTable<<A::Dictionary<<A::CopyTable<<A::ServerAccounts<<A::GenerateTableData;
+                <<A::DeleteRows<<A::GenerateSql<<A::MaintainTable<<A::Dictionary<<A::CopyTable<<A::GenerateTableData;
             return actions;
         }
         if (kind=="cnosStreams") return {A::Refresh,A::CopyName};
@@ -1179,7 +1183,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
         if (kind=="tables") return system?QVector<A>{A::Refresh}:QVector<A>{A::NewTable,A::DumpDatabaseSql,A::ClearAllTables,A::DropAllTables,A::Refresh};
         if (kind=="table" || kind=="iotdbDevice") {
             QVector<A> actions{A::Preview,A::Definition,A::ObjectProperties,A::NewQuery,A::ExportTable,A::Refresh,A::CopyName};
-            if (!system) actions<<A::ImportTable<<A::DumpTable<<A::DeleteRows<<A::Dictionary<<A::MaintainTable<<A::GenerateTableData<<A::GenerateSql<<A::ServerAccounts;
+            if (!system) actions<<A::ImportTable<<A::DumpTable<<A::DeleteRows<<A::Dictionary<<A::MaintainTable<<A::GenerateTableData<<A::GenerateSql;
             if (!system && table) actions<<A::AlterTable<<A::RenameTable<<A::DropTable<<A::CopyTable;
             return actions;
         }
@@ -1236,7 +1240,7 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
             return scopedNodeActions(n,opened,DatabaseKind::SparkSql);
         return baseNodeActions(n.kind,opened,driver);
     }
-    auto actions=nodeActions(n.kind,opened,driver);
+    auto actions=rawNodeActions(n.kind,opened,driver);
     if (driver==DatabaseKind::Teradata && isRoutineObject(n.kind) &&
         n.tableProperties.value("teradataRoutineMetadataOnly").toBool())
         return {NodeAction::ObjectProperties,NodeAction::Separator,NodeAction::Refresh,NodeAction::CopyName};
@@ -1483,13 +1487,10 @@ inline QVector<NodeAction> scopedNodeActions(const CatalogNode& n,bool opened,Da
     if (n.kind == "column" && actions.contains(NodeAction::EditTableChild) && !actions.contains(NodeAction::RenameObject))
         actions.insert(actions.indexOf(NodeAction::EditTableChild) + 1, NodeAction::RenameObject);
     if (driver == DatabaseKind::Firebird && isSystemCatalogNode(driver, n)) { if (n.kind == "collation") actions.removeAll(NodeAction::DropSource); if (n.kind == "index") actions.removeAll(NodeAction::RefreshIndexStatistics); }
-    if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || usesPostgresJdbcBindings(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) {
-        ConnectionProfile profile; profile.driver = driver;
-        if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) { const auto refresh = actions.indexOf(NodeAction::Refresh); actions.insert(refresh < 0 ? actions.size() : refresh, NodeAction::ManageTablespace); }
-    }
+    if ((usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesNativePostgres(driver) || usesPostgresJdbcBindings(driver)) && n.kind == "index" && !isSystemCatalogNode(driver, n)) { ConnectionProfile profile; profile.driver = driver; if (tablespaceActions(profile, n).contains(TablespaceAction::MoveIndex)) { const auto refresh = actions.indexOf(NodeAction::Refresh); actions.insert(refresh < 0 ? actions.size() : refresh, NodeAction::ManageTablespace); } }
     return actions;
 }
-inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
+inline QVector<NodeAction> rawNodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) {
     auto actions=scopedNodeActions(n,opened,driver);
     using A=NodeAction;
     if (!actions.contains(A::GenerateSql) &&
@@ -1501,13 +1502,7 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
         QStringList{"database","schema","tables","table","view","materializedView","tdStables","tdChildren","tdStreams","iotdbDevices","iotdbTableDevices","iotdbDevice","cnosStreams","cnosStream"}.contains(n.kind)) {
         actions.prepend(A::OpenOlapTsWorkbench);
     }
-    if (supportsObjectDependencies(driver,n.kind) && supportsObjectProperties(driver,n.kind)) {
-        const auto at = actions.contains(A::ObjectProperties)
-            ? actions.indexOf(A::ObjectProperties) + 1
-            : actions.contains(A::Refresh) ? actions.indexOf(A::Refresh) : actions.size();
-        actions.insert(at, A::ViewDependents);
-        actions.insert(at, A::ViewDependencies);
-    }
+    if (supportsObjectDependencies(driver,n.kind) && supportsObjectProperties(driver,n.kind)) { const auto at = actions.contains(A::ObjectProperties) ? actions.indexOf(A::ObjectProperties) + 1 : actions.contains(A::Refresh) ? actions.indexOf(A::Refresh) : actions.size(); actions.insert(at, A::ViewDependents); actions.insert(at, A::ViewDependencies); }
     if (isSystemCatalogNode(driver, n)) {
         actions.removeAll(A::BatchCompileInvalid);
     } else if (supportsFolderBatchCompile(driver, n.kind) && !actions.contains(A::BatchCompileInvalid)) {
@@ -1517,5 +1512,6 @@ inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,Da
     if ((n.kind == "database" || n.kind == "schema" || n.kind == "redisDatabase") && !actions.contains(A::CopyConnectionInfo)) { const auto copyAt = actions.indexOf(A::CopyName); actions.insert(copyAt >= 0 ? copyAt + 1 : actions.size(), A::CopyConnectionInfo); }
     return actions;
 }
+inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) { return sanitizeNodeActions(rawNodeActions(n,opened,driver),n.kind,driver); }
 inline bool supportsConnectionLevelNewSchema(DatabaseKind driver) { return baseNodeActions(QStringLiteral("connection"), true, driver).contains(NodeAction::NewSchema); }
 }

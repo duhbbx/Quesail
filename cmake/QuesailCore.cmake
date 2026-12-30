@@ -154,6 +154,7 @@ set(quesail_core_sources
     src/core/mysql_routine_debugger.cpp
     src/core/object_dependencies.cpp
     src/core/object_dependency_filters.cpp
+    src/core/node_action_policy.cpp
     src/core/drop_impact.cpp
     src/core/object_management.cpp
     src/core/object_batch_sql.cpp

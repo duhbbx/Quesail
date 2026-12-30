@@ -992,6 +992,9 @@ quesail_add_desktop_test(quesail-object-dependencies-filter-tests quesail-object
     SOURCES tests/object_dependencies_filter_test.cpp
     PCH)
 
+quesail_add_core_test(quesail-node-action-invariants-tests quesail-node-action-invariants
+    SOURCES tests/node_action_invariants_test.cpp)
+
 quesail_add_desktop_test(quesail-app-lock-tests quesail-app-lock
     SOURCES tests/app_lock_test.cpp
     PCH)
