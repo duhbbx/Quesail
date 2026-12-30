@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "completion_table_alias.hpp"
 #include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "mysql_variables.hpp"
 
@@ -815,6 +816,34 @@ void Completer::relations() {
       }
     }
     const bool localOracle = automaticOracleSource();
+    const auto nextTokIt = nextCompletionToken();
+    const Token *nextTokPtr = (nextTokIt != tokens.end()) ? &(*nextTokIt) : nullptr;
+    TableAliasSiteContext aliasCtx;
+    aliasCtx.dialect = dialect;
+    aliasCtx.nameSiteKind = kind;
+    aliasCtx.privilegeRelation = privilegeRelation;
+    aliasCtx.routineHeader = routineHeader;
+    aliasCtx.parameterPrefix = parameterPrefix;
+    aliasCtx.followingDot = followingDot;
+    aliasCtx.before = &before;
+    aliasCtx.visible = &visible;
+    aliasCtx.nextToken = nextTokPtr;
+    aliasCtx.options = &options;
+    const TableAliasSite aliasSite = classifyTableAliasSite(aliasCtx);
+    const bool emitTableAlias = autoTableAliasActive(aliasSite, options.autoTableAlias);
+    const std::unordered_set<std::string> usedAliasesLower =
+        emitTableAlias ? collectUsedTableAliasesLower(visible) : std::unordered_set<std::string>{};
+    auto addWithAlias = [&](std::string lbl, std::string ins, std::string detail,
+                            CompletionKind ck, int prio, std::string_view aliasBase,
+                            SourceRange rep = {std::size_t(-1), std::size_t(-1)},
+                            std::string_view filterText = {}, std::string_view comment = {}) {
+      std::size_t caretPos = std::string::npos;
+      std::size_t selLen = 0;
+      if (emitTableAlias) {
+        appendAutoTableAlias(dialect, aliasBase, usedAliasesLower, options, ins, caretPos, selLen);
+      }
+      add(std::move(lbl), std::move(ins), std::move(detail), ck, prio, caretPos, selLen, rep, filterText, comment);
+    };
     std::set<std::string> visibleCtes;
     if (qualifier.empty() && !onlyFunctions && kind != NameCompletionKind::Relation && !physicalRelation) {
       if (dialectMatches(dialect, DialectCompletionTag::PostgreSql) || localOracle) {
@@ -825,9 +854,9 @@ void Completer::relations() {
           kind != NameCompletionKind::None;
       if (!nativeMySqlWith)
         for (const auto &cte : ctes)
-          add(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130);
+          addWithAlias(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130, cte);
       for (const auto &cte : nameSite.ctes)
-        add(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130);
+        addWithAlias(cte, spelling(cte, quotedPrefix), "CTE", CompletionKind::Table, 130, cte);
     }
     if ((dialectMatches(dialect, DialectCompletionTag::PostgreSql) || dialectMatches(dialect, DialectCompletionTag::Oracle) || dialectMatches(dialect, DialectCompletionTag::Firebird)) &&
         (kind == NameCompletionKind::RowSource || onlyFunctions))
@@ -961,10 +990,10 @@ void Completer::relations() {
                  pathOwners.count(table.schema)) priority = 127;
         else if (inSystemScope) priority = 116;
       }
-      add(label, insert, ns + (cachedListing ? " · cached" : ""),
-          table.kind == ObjectKind::Table ? CompletionKind::Table
-            :table.kind==ObjectKind::MaterializedView?CompletionKind::MaterializedView:CompletionKind::View,
-          priority, std::string::npos, 0, replacement, filterText, table.comment);
+      addWithAlias(label, insert, ns + (cachedListing ? " · cached" : ""),
+                   table.kind == ObjectKind::Table ? CompletionKind::Table
+                     :table.kind==ObjectKind::MaterializedView?CompletionKind::MaterializedView:CompletionKind::View,
+                   priority, table.name, replacement, filterText, table.comment);
     }
     if (synonyms && localOracle) {
       // CTEs and current-owner relations bind before public synonyms.

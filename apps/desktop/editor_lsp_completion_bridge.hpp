@@ -26,6 +26,10 @@ struct CompletionRequestParams {
   sc::DialectProfile profile{};
   bool calciteExtensions = false;
   bool qualifyColumnsWithAlias = false;
+  sc::AutoTableAliasMode autoTableAlias = sc::AutoTableAliasMode::Off;
+  sc::TableAliasStyle tableAliasStyle = sc::TableAliasStyle::Initials;
+  bool tableAliasUseAs = false;
+  bool tableAliasUppercase = false;
   bool suggestSequenceNames = true;
   bool explicitRequest = false;
   sc::KeywordCase keywordCase = sc::KeywordCase::Upper;

@@ -3746,6 +3746,18 @@ void SqlEditor::applyPreferences(const ApplicationSettings &settings, int fontSi
   autoCloseBracketsAndQuotes_ = settings.autoCloseBracketsAndQuotes; setMaxMultiCursors(settings.multiCursorMaxSelections);
   completionPrefixOnly_ = settings.completionPrefixOnly;
   completionController_->setQualifyColumnsWithAlias(settings.completionQualifyWithAlias);
+  {
+    using AM = quesail::sql::compiler::AutoTableAliasMode;
+    using AS = quesail::sql::compiler::TableAliasStyle;
+    const QString m = settings.completionAutoTableAlias.trimmed().toLower();
+    const AM mode = (m == QLatin1String("join_only") || m == QLatin1String("joinonly")) ? AM::JoinOnly
+                  : (m == QLatin1String("always") || m == QLatin1String("always_dml_source")) ? AM::AlwaysDmlSource
+                  : AM::Off;
+    const QString st = settings.completionTableAliasStyle.trimmed().toLower();
+    const AS style = (st == QLatin1String("short_prefix") || st == QLatin1String("shortprefix")) ? AS::ShortPrefix : AS::Initials;
+    completionController_->setAutoTableAliasOptions(mode, style, settings.completionTableAliasUseAs,
+                                                    settings.capitalizeGeneratedTableAliases);
+  }
   completionController_->setSuggestSequenceNames(settings.completionSequenceNames);
   completionController_->setKeywordCase(settings.formatting.keywordCase);
   diagnosticController_->setStaticLintEnabled(settings.sqlStaticLintEnabled);

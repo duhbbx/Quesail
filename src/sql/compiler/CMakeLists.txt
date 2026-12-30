@@ -165,7 +165,7 @@ target_link_libraries(quesail_sql_frontend INTERFACE quesail_sql_sema)
 # refactoring, and formatters can legally reuse Rex/IR utilities without cycles.
 add_library(quesail_sql_ide ${_quesail_sql_frontend_type}
     completion/completion.cpp completion/completion_contributors.cpp completion/completion_builtin_contributors.cpp completion/completion_driver.cpp completion/completion_recovery_scopes.cpp completion/completion_terminator.cpp completion/completion_clauses.cpp completion/completion_dialects.cpp completion/completion_ddl.cpp completion/completion_cst_providers.cpp completion/completion_cst_context.cpp completion/completion_scoring.cpp
-    completion/completion_dialect_tables.cpp completion/completion_provider_columns.cpp completion/completion_provider_scope_symbols.cpp
+    completion/completion_dialect_tables.cpp completion/completion_provider_columns.cpp completion/completion_provider_scope_symbols.cpp completion/completion_table_alias.cpp
     completion/completion_provider_olap_dialects.cpp completion/completion_provider_query_grammar.cpp completion/completion_provider_enterprise_dialects.cpp
     completion/completion_provider_ddl_table.cpp completion/completion_provider_ddl_admin.cpp
     completion/completion_provider_registry.cpp completion/completion_builtin_providers.cpp completion/completion_provider_expected_type.cpp
@@ -987,6 +987,11 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
     set_target_properties(quesail-sql-completion-expected-type-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
     add_test(NAME quesail-sql-completion-expected-type COMMAND quesail-sql-completion-expected-type-tests)
     set_tests_properties(quesail-sql-completion-expected-type PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+    add_executable(quesail-sql-table-auto-alias-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/table_auto_alias_completion_test.cpp")
+    target_link_libraries(quesail-sql-table-auto-alias-tests PRIVATE quesail_sql_ide Threads::Threads)
+    set_target_properties(quesail-sql-table-auto-alias-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+    add_test(NAME quesail-sql-table-auto-alias COMMAND quesail-sql-table-auto-alias-tests)
+    set_tests_properties(quesail-sql-table-auto-alias PROPERTIES TIMEOUT 30 LABELS "sql;unit")
     add_executable(quesail-sql-procedural-advanced-tests "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/procedural_advanced_conversion_test.cpp")
     target_link_libraries(quesail-sql-procedural-advanced-tests PRIVATE quesail_sql_frontend Threads::Threads)
     set_target_properties(quesail-sql-procedural-advanced-tests PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)

@@ -199,6 +199,9 @@ struct ApplicationSettings {
     bool smartFullwidthPunctuation = true;
     bool autoCloseBracketsAndQuotes = true;
     bool completionQualifyWithAlias = false;
+    QString completionAutoTableAlias = QStringLiteral("off");
+    QString completionTableAliasStyle = QStringLiteral("initials");
+    bool completionTableAliasUseAs = false;
     bool completionSequenceNames = true;
     bool completionPrefixOnly = false;
     int completionMinPrefix = 1;

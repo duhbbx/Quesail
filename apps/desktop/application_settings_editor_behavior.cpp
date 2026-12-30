@@ -220,9 +220,41 @@ EditorBehaviorSettingsSectionHandle buildEditorBehaviorSettingsSection(
     }
     syncSyntaxControls();
 
+    editor->section("表别名自动补全");
+    auto *autoAliasMode = new quesail::ui::Select;
+    autoAliasMode->setObjectName(QStringLiteral("settingsCompletionAutoTableAlias"));
+    autoAliasMode->addItem("关闭（默认）", QStringLiteral("off"));
+    autoAliasMode->addItem("仅多表 JOIN 时", QStringLiteral("join_only"));
+    autoAliasMode->addItem("所有允许别名的查询源", QStringLiteral("always"));
+    autoAliasMode->setCurrentIndex(qMax(0, autoAliasMode->findData(normalizeCompletionAutoTableAlias(settings.completionAutoTableAlias))));
+    editor->addRow("补全表名时自动添加别名", autoAliasMode,
+                   "仅在语法允许别名的 FROM、JOIN、MERGE 等查询源位置生效；不会为 SHOW COLUMNS、DDL、INSERT INTO 或 MySQL 单表 DELETE FROM 追加别名。");
+
+    auto *aliasStyle = new quesail::ui::Select;
+    aliasStyle->setObjectName(QStringLiteral("settingsCompletionTableAliasStyle"));
+    aliasStyle->addItem("首字母缩写（如 order_items → oi）", QStringLiteral("initials"));
+    aliasStyle->addItem("前缀简写（如 students → st）", QStringLiteral("short_prefix"));
+    aliasStyle->setCurrentIndex(qMax(0, aliasStyle->findData(normalizeCompletionTableAliasStyle(settings.completionTableAliasStyle))));
+    editor->addRow("自动别名生成规则", aliasStyle);
+
+    auto *aliasUseAs = new PreferenceSwitch("自动别名时添加 AS 关键字");
+    aliasUseAs->setObjectName(QStringLiteral("settingsCompletionTableAliasUseAs"));
+    aliasUseAs->setChecked(settings.completionTableAliasUseAs);
+    editor->addRow(aliasUseAs, "开启后生成如 students AS s；Oracle 表别名不支持 AS，将自动省略。");
+
+    auto syncAliasControls = [autoAliasMode, aliasStyle, aliasUseAs] {
+        const bool active = normalizeCompletionAutoTableAlias(autoAliasMode->currentData().toString()) != QLatin1String("off");
+        aliasStyle->setEnabled(active);
+        aliasUseAs->setEnabled(active);
+    };
+    QObject::connect(autoAliasMode, qOverload<int>(&QComboBox::currentIndexChanged), dialog,
+                     [syncAliasControls](int) { syncAliasControls(); });
+    syncAliasControls();
+
     EditorBehaviorSettingsSectionHandle handle;
     handle.load = [maxMultiCursors, savedSqlTarget, aiSqlTarget, confirmCloseUnsaved, unsavedOnExit,
                    includeDbInSql, quoteGeneratedIdents, formatSqlOnSave,
+                   autoAliasMode, aliasStyle, aliasUseAs, syncAliasControls,
                    draft, paramSubEnabled, paramDialect, syncSyntaxControls](const ApplicationSettings &s) {
         maxMultiCursors->setValue(qBound(100, s.multiCursorMaxSelections, 10000));
         savedSqlTarget->setCurrentIndex(qMax(0, savedSqlTarget->findData(normalizeSavedSqlOpenTarget(s.savedSqlOpenTarget))));
@@ -235,6 +267,13 @@ EditorBehaviorSettingsSectionHandle buildEditorBehaviorSettingsSection(
             quoteGeneratedIdents->setChecked(!s.minimalSqlIdentifierQuoting);
             formatSqlOnSave->setChecked(s.formatSqlOnSave);
         }
+        {
+            const QSignalBlocker ba(autoAliasMode), bs(aliasStyle), bas(aliasUseAs);
+            autoAliasMode->setCurrentIndex(qMax(0, autoAliasMode->findData(normalizeCompletionAutoTableAlias(s.completionAutoTableAlias))));
+            aliasStyle->setCurrentIndex(qMax(0, aliasStyle->findData(normalizeCompletionTableAliasStyle(s.completionTableAliasStyle))));
+            aliasUseAs->setChecked(s.completionTableAliasUseAs);
+        }
+        syncAliasControls();
         *draft = s.sqlParamSubstitution;
         const QSignalBlocker bEnabled(paramSubEnabled), bDialect(paramDialect);
         paramSubEnabled->setChecked(draft->enabled);
@@ -242,7 +281,9 @@ EditorBehaviorSettingsSectionHandle buildEditorBehaviorSettingsSection(
         syncSyntaxControls();
     };
     handle.commit = [maxMultiCursors, savedSqlTarget, aiSqlTarget, confirmCloseUnsaved, unsavedOnExit,
-                     includeDbInSql, quoteGeneratedIdents, formatSqlOnSave, draft, storeCurrentScope](ApplicationSettings &s) {
+                     includeDbInSql, quoteGeneratedIdents, formatSqlOnSave,
+                     autoAliasMode, aliasStyle, aliasUseAs,
+                     draft, storeCurrentScope](ApplicationSettings &s) {
         s.multiCursorMaxSelections = qBound(100, maxMultiCursors->value(), 10000);
         s.savedSqlOpenTarget = normalizeSavedSqlOpenTarget(savedSqlTarget->currentData().toString());
         s.aiGeneratedSqlTarget = normalizeAiGeneratedSqlTarget(aiSqlTarget->currentData().toString());
@@ -251,6 +292,9 @@ EditorBehaviorSettingsSectionHandle buildEditorBehaviorSettingsSection(
         s.includeDatabaseInGeneratedSql = includeDbInSql->isChecked();
         s.minimalSqlIdentifierQuoting = !quoteGeneratedIdents->isChecked();
         s.formatSqlOnSave = formatSqlOnSave->isChecked();
+        s.completionAutoTableAlias = normalizeCompletionAutoTableAlias(autoAliasMode->currentData().toString());
+        s.completionTableAliasStyle = normalizeCompletionTableAliasStyle(aliasStyle->currentData().toString());
+        s.completionTableAliasUseAs = aliasUseAs->isChecked();
         storeCurrentScope();
         s.sqlParamSubstitution = *draft;
     };

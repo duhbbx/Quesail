@@ -85,6 +85,22 @@ QString normalizeUnsavedSqlOnExit(const QString &value) {
     return QStringLiteral("keep");
 }
 
+QString normalizeCompletionAutoTableAlias(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("join_only") || v == QLatin1String("joinonly"))
+        return QStringLiteral("join_only");
+    if (v == QLatin1String("always") || v == QLatin1String("always_dml_source"))
+        return QStringLiteral("always");
+    return QStringLiteral("off");
+}
+
+QString normalizeCompletionTableAliasStyle(const QString &value) {
+    const QString v = value.trimmed().toLower();
+    if (v == QLatin1String("short_prefix") || v == QLatin1String("shortprefix"))
+        return QStringLiteral("short_prefix");
+    return QStringLiteral("initials");
+}
+
 SqlParamSyntaxPolicy effectiveSqlParamPolicy(const SqlParamSubstitutionSettings &settings,
                                              quesail::DatabaseKind kind) {
     if (!settings.enabled) {
@@ -113,6 +129,12 @@ void readEditorBehaviorSettings(ApplicationSettings &s, const QJsonObject &root)
         root.value(QStringLiteral("unsavedSqlOnExit")).toString(QStringLiteral("keep")));
     if (root.contains(QStringLiteral("includeDatabaseInGeneratedSql")))
         s.includeDatabaseInGeneratedSql = root.value(QStringLiteral("includeDatabaseInGeneratedSql")).toBool(false);
+    if (root.contains(QStringLiteral("completionAutoTableAlias")))
+        s.completionAutoTableAlias = normalizeCompletionAutoTableAlias(root.value(QStringLiteral("completionAutoTableAlias")).toString());
+    if (root.contains(QStringLiteral("completionTableAliasStyle")))
+        s.completionTableAliasStyle = normalizeCompletionTableAliasStyle(root.value(QStringLiteral("completionTableAliasStyle")).toString());
+    if (root.contains(QStringLiteral("completionTableAliasUseAs")))
+        s.completionTableAliasUseAs = root.value(QStringLiteral("completionTableAliasUseAs")).toBool(false);
     if (root.value(QStringLiteral("sqlParamSubstitution")).isObject())
         readSqlParamSubstitution(root.value(QStringLiteral("sqlParamSubstitution")).toObject(), s.sqlParamSubstitution);
 }
@@ -123,6 +145,9 @@ void writeEditorBehaviorSettings(const ApplicationSettings &s, QJsonObject &data
     data.insert(QStringLiteral("aiGeneratedSqlTarget"), normalizeAiGeneratedSqlTarget(s.aiGeneratedSqlTarget));
     data.insert(QStringLiteral("unsavedSqlOnExit"), normalizeUnsavedSqlOnExit(s.unsavedSqlOnExit));
     data.insert(QStringLiteral("includeDatabaseInGeneratedSql"), s.includeDatabaseInGeneratedSql);
+    data.insert(QStringLiteral("completionAutoTableAlias"), normalizeCompletionAutoTableAlias(s.completionAutoTableAlias));
+    data.insert(QStringLiteral("completionTableAliasStyle"), normalizeCompletionTableAliasStyle(s.completionTableAliasStyle));
+    data.insert(QStringLiteral("completionTableAliasUseAs"), s.completionTableAliasUseAs);
     data.insert(QStringLiteral("sqlParamSubstitution"), writeSqlParamSubstitution(s.sqlParamSubstitution));
 }
 
@@ -141,6 +166,12 @@ void importEditorBehaviorSettings(const QJsonObject &obj, ApplicationSettings &t
         target.unsavedSqlOnExit = normalizeUnsavedSqlOnExit(obj.value(QStringLiteral("unsavedSqlOnExit")).toString());
     if (obj.contains(QStringLiteral("includeDatabaseInGeneratedSql")))
         target.includeDatabaseInGeneratedSql = obj.value(QStringLiteral("includeDatabaseInGeneratedSql")).toBool(target.includeDatabaseInGeneratedSql);
+    if (obj.contains(QStringLiteral("completionAutoTableAlias")))
+        target.completionAutoTableAlias = normalizeCompletionAutoTableAlias(obj.value(QStringLiteral("completionAutoTableAlias")).toString());
+    if (obj.contains(QStringLiteral("completionTableAliasStyle")))
+        target.completionTableAliasStyle = normalizeCompletionTableAliasStyle(obj.value(QStringLiteral("completionTableAliasStyle")).toString());
+    if (obj.contains(QStringLiteral("completionTableAliasUseAs")))
+        target.completionTableAliasUseAs = obj.value(QStringLiteral("completionTableAliasUseAs")).toBool(target.completionTableAliasUseAs);
     if (obj.value(QStringLiteral("sqlParamSubstitution")).isObject())
         readSqlParamSubstitution(obj.value(QStringLiteral("sqlParamSubstitution")).toObject(), target.sqlParamSubstitution);
 }
