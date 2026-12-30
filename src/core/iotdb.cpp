@@ -75,7 +75,9 @@ CatalogNode makeNode(const CatalogNode& parent, const QString& kind, const QStri
 
 bool missingSyntax(const QString& message) {
     return message.startsWith("700:") || message.contains("mismatched input",Qt::CaseInsensitive) ||
-        message.contains("no viable alternative",Qt::CaseInsensitive);
+        message.contains("no viable alternative",Qt::CaseInsensitive) ||
+        message.contains("not supported",Qt::CaseInsensitive) ||
+        message.contains("unsupported",Qt::CaseInsensitive);
 }
 
 QueryResult tableDirectory(Database& db, const QString& database, const Cancellation& cancel) {
@@ -98,6 +100,19 @@ QRegularExpressionMatch measurementMatch(const QString& path) {
 bool tableView(const QueryResult& rows, const QVector<QVariant>& row) {
     return row.value(fieldIndex(rows,"TableType")).toString().contains("VIEW",Qt::CaseInsensitive) ||
         row.value(fieldIndex(rows,"Table Type",4)).toString().contains("VIEW",Qt::CaseInsensitive);
+}
+
+bool tableDeleting(const QueryResult& rows, const QVector<QVariant>& row) {
+    const int statusIdx = fieldIndex(rows, QStringLiteral("Status"));
+    return statusIdx >= 0 &&
+           row.value(statusIdx).toString().compare(QStringLiteral("PRE_DELETE"), Qt::CaseInsensitive) == 0;
+}
+
+QString normalizeColumnCategory(const QString& raw) {
+    const QString upper = raw.trimmed().toUpper();
+    if (upper == QLatin1String("ID")) return QStringLiteral("TAG");
+    if (upper == QLatin1String("MEASUREMENT")) return QStringLiteral("FIELD");
+    return upper;
 }
 
 QString category(const TableColumn& field) {
@@ -268,15 +283,21 @@ CatalogResult loadIoTDbCatalog(Database& db, const ConnectionProfile& profile, c
             childKind="trigger";
         } else return out;
         out.truncated=result.truncated || result.cellTruncated;
+        const int tableNameIdx = (profile.iotdbTable && (kind=="tables" || kind=="views"))
+            ? fieldIndex(result, QStringLiteral("TableName"), 0) : 0;
+        const int commentIdx = fieldIndex(result, QStringLiteral("Comment"), 3);
         for (const auto& row:result.rows) {
-            const auto name=row.value(0).toString();
+            const auto name=row.value(tableNameIdx).toString();
             if (name.isEmpty()) continue;
-            if (profile.iotdbTable && (kind=="tables" || kind=="views") && (kind=="views")!=tableView(result,row)) continue;
+            if (profile.iotdbTable && (kind=="tables" || kind=="views")) {
+                if (tableDeleting(result, row)) continue;
+                if ((kind=="views")!=tableView(result,row)) continue;
+            }
             auto node=makeNode(parent,childKind,name,kind!="functions" && kind!="triggers");
             if (kind!="connection") node.object=name;
             node.detail=row.value(1).toString();
             if (kind=="tables" || (kind=="views" && profile.iotdbTable))
-                node.comment=row.value(fieldIndex(result,"Comment",3)).toString();
+                node.comment=row.value(commentIdx).toString();
             if (kind=="functions" && node.detail.contains("BUILTIN",Qt::CaseInsensitive)) continue;
             if (kind=="triggers") node.tableProperties["iotdbTriggerState"]=row.value(3).toString();
             if (kind=="iotdbDevices") node.tableProperties["iotdbAligned"]=row.value(1).toString().compare("true",Qt::CaseInsensitive)==0;
@@ -297,8 +318,9 @@ CatalogResult loadIoTDbCatalog(Database& db, const ConnectionProfile& profile, c
     return out;
 }
 
-TableDefinition readIoTDbTable(Database& database, const ConnectionProfile& profile, const CatalogNode& node,
-                              const Cancellation& cancel, bool details) {
+namespace {
+TableDefinition readIoTDbTableImpl(Database& database, const ConnectionProfile& profile, const CatalogNode& node,
+                                   const Cancellation& cancel, bool details, bool allowEmptyColumns) {
     TableDefinition table;
     table.node=node;
     table.node.key=relationKey(profile,node);
@@ -310,10 +332,12 @@ TableDefinition readIoTDbTable(Database& database, const ConnectionProfile& prof
         if (node.kind=="table") {
             const auto directory=tableDirectory(database,node.database,cancel);
             requireComplete(directory);
+            const int dirNameIdx = fieldIndex(directory, QStringLiteral("TableName"), 0);
             const auto row=std::find_if(directory.rows.cbegin(),directory.rows.cend(),[&](const auto& entry) {
-                return entry.value(0).toString()==node.object;
+                return entry.value(dirNameIdx).toString()==node.object;
             });
-            if (row==directory.rows.cend() || tableView(directory,*row)) fail("IoTDB 未找到所选物理表");
+            if (row==directory.rows.cend() || tableView(directory,*row) || tableDeleting(directory,*row))
+                fail("IoTDB 未找到所选物理表");
             table.comment=row->value(fieldIndex(directory,"Comment",3)).toString();
         }
         QueryResult columns;
@@ -323,12 +347,20 @@ TableDefinition readIoTDbTable(Database& database, const ConnectionProfile& prof
             columns=read(database,"DESCRIBE "+name,cancel);
         }
         requireComplete(columns);
+        const int nameIdx = fieldIndex(columns, QStringLiteral("ColumnName"), 0);
+        const int typeIdx = fieldIndex(columns, QStringLiteral("DataType"), 1);
+        const int catIdx = fieldIndex(columns, QStringLiteral("Category"), 2);
+        const int statusIdx = fieldIndex(columns, QStringLiteral("Status"));
+        const int commentIdx = fieldIndex(columns, QStringLiteral("Comment"), 4);
         for (const auto& row:columns.rows) {
+            if (statusIdx >= 0 &&
+                row.value(statusIdx).toString().compare(QStringLiteral("PRE_DELETE"), Qt::CaseInsensitive) == 0)
+                continue;
             TableColumn column;
-            column.name=column.originalName=row.value(0).toString();
-            column.type=row.value(1).toString();
-            column.attributes=row.value(2).toString().toUpper();
-            column.comment=row.value(fieldIndex(columns,"Comment",4)).toString();
+            column.name=column.originalName=row.value(nameIdx).toString();
+            column.type=row.value(typeIdx).toString();
+            column.attributes=normalizeColumnCategory(row.value(catIdx).toString());
+            column.comment=row.value(commentIdx).toString();
             column.primaryKey=isTime(column)?1:isTag(column)?2:0;
             column.nullable=!isTime(column);
             if (category(column)=="ATTRIBUTE") column.protectedReason="IoTDB 设备属性由同一设备的所有记录共享";
@@ -345,6 +377,11 @@ TableDefinition readIoTDbTable(Database& database, const ConnectionProfile& prof
         table.columns<<time;
         const auto rows=read(database,"SHOW TIMESERIES "+name+(node.kind=="view"?"":".*"),cancel);
         requireComplete(rows);
+        if (allowEmptyColumns && rows.rows.isEmpty()) {
+            table.exists=true;
+            table.detailsLoaded=details;
+            return table;
+        }
         if (node.kind=="iotdbDevice") {
             const auto devices=read(database,"SHOW DEVICES "+name,cancel,2);
             requireComplete(devices);
@@ -352,24 +389,34 @@ TableDefinition readIoTDbTable(Database& database, const ConnectionProfile& prof
                 fail("IoTDB 未找到当前设备");
             table.node.tableProperties["iotdbAligned"]=devices.rows.front().value(1).toString().compare("true",Qt::CaseInsensitive)==0;
         }
+        const int seriesIdx = fieldIndex(rows, QStringLiteral("Timeseries"), 0);
+        const int dbIdx = fieldIndex(rows, QStringLiteral("Database"), 2);
+        const int typeIdx = fieldIndex(rows, QStringLiteral("DataType"), 3);
+        const int viewTypeIdx = fieldIndex(rows, QStringLiteral("ViewType"), 10);
         for (const auto& row:rows.rows) {
-            if (table.node.database.isEmpty()) table.node.database=row.value(2).toString();
+            if (table.node.database.isEmpty()) table.node.database=row.value(dbIdx).toString();
             TableColumn column;
-            column.name=column.originalName=design::unquote(measurementMatch(row.value(0).toString()).captured(1));
-            column.type=row.value(3).toString();
+            column.name=column.originalName=design::unquote(measurementMatch(row.value(seriesIdx).toString()).captured(1));
+            column.type=row.value(typeIdx).toString();
             column.attributes="FIELD";
-            if (row.value(10).toString().contains("VIEW",Qt::CaseInsensitive))
+            if (row.value(viewTypeIdx).toString().contains("VIEW",Qt::CaseInsensitive))
                 column.protectedReason="逻辑视图测点";
             if (column.name.compare("Time",Qt::CaseInsensitive)==0)
                 fail("设备中存在与查询时间列同名的测点");
             table.columns<<std::move(column);
         }
     }
-    if (table.columns.isEmpty() || (!profile.iotdbTable && table.columns.size()==1))
+    if (!allowEmptyColumns && (table.columns.isEmpty() || (!profile.iotdbTable && table.columns.size()==1)))
         fail("IoTDB 未返回对象字段");
     table.exists=true;
     table.detailsLoaded=details;
     return table;
+}
+} // namespace
+
+TableDefinition readIoTDbTable(Database& database, const ConnectionProfile& profile, const CatalogNode& node,
+                              const Cancellation& cancel, bool details) {
+    return readIoTDbTableImpl(database, profile, node, cancel, details, false);
 }
 
 QString iotdbColumnName(const ConnectionProfile& profile, const TableColumn& field) {
@@ -466,8 +513,13 @@ QString insertRow(const ConnectionProfile& profile, const TableDefinition& schem
         values<<iotdbLiteral(change.values[index],field.type);
         hasField|=isField(field);
     }
-    if (!hasField && adding) fail("IoTDB 新增记录需要至少一个非空数据字段");
-    if (!hasField) return {};
+    if (!hasField && adding) {
+        if (!exporting)
+            fail("IoTDB 新增记录需要至少一个非空数据字段");
+        if (!profile.iotdbTable || columns.size() <= 1)
+            return {};
+    }
+    if (!hasField && !exporting) return {};
     return "INSERT INTO "+target+" ("+columns.join(", ")+')'+
         (!profile.iotdbTable && schema.node.tableProperties.value("iotdbAligned").toBool()?" ALIGNED":"")+
         " VALUES ("+values.join(", ")+')';
@@ -878,23 +930,32 @@ void putTreeSchema(Database& db,QIODevice& file,const CatalogNode& node,const Ta
     const auto path=iotdbPath(node.object);
     const auto rows=read(db,"SHOW TIMESERIES "+path+".*",task.cancel);
     requireComplete(rows);
+    const int seriesIdx = fieldIndex(rows, QStringLiteral("Timeseries"), 0);
+    const int aliasIdx = fieldIndex(rows, QStringLiteral("Alias"), 1);
+    const int typeIdx = fieldIndex(rows, QStringLiteral("DataType"), 3);
+    const int encodingIdx = fieldIndex(rows, QStringLiteral("Encoding"), 4);
+    const int compressionIdx = fieldIndex(rows, QStringLiteral("Compression"), 5);
+    const int tagsIdx = fieldIndex(rows, QStringLiteral("Tags"), 6);
+    const int attrsIdx = fieldIndex(rows, QStringLiteral("Attributes"), 7);
+    const int deadbandIdx = fieldIndex(rows, QStringLiteral("Deadband"), 8);
+    const int viewTypeIdx = fieldIndex(rows, QStringLiteral("ViewType"), 10);
     QStringList definitions;
     for (const auto& row:rows.rows) {
-        if (row.value(10).toString().contains("VIEW",Qt::CaseInsensitive)) continue;
-        const auto series=iotdbPath(row.value(0).toString());
+        if (row.value(viewTypeIdx).toString().contains("VIEW",Qt::CaseInsensitive)) continue;
+        const auto series=iotdbPath(row.value(seriesIdx).toString());
         const auto match=measurementMatch(series);
         if (series.left(match.capturedStart())!=path) fail("IoTDB 测点不在所选设备");
-        const auto type=columnType(row.value(3).toString());
-        const auto encoding=conventionName(row.value(4).toString());
-        const auto compression=conventionName(row.value(5).toString());
-        const auto alias=row.value(1).toString();
+        const auto type=columnType(row.value(typeIdx).toString());
+        const auto encoding=conventionName(row.value(encodingIdx).toString());
+        const auto compression=conventionName(row.value(compressionIdx).toString());
+        const auto alias=row.value(aliasIdx).toString();
         const bool aligned=node.tableProperties.value("iotdbAligned").toBool();
         auto definition=aligned?match.captured(1):series;
         if (!alias.isEmpty()) definition+="("+identifier(alias,false)+")";
         definition+=" WITH DATATYPE="+type+" ENCODING="+encoding+" COMPRESSOR="+compression;
-        if (!row.value(8).toString().isEmpty())
+        if (!row.value(deadbandIdx).toString().isEmpty())
             fail("带有死区压缩配置的 IoTDB 测点需要使用服务端原生备份");
-        definition+=treeProperties(row.value(6),"TAGS")+treeProperties(row.value(7),"ATTRIBUTES");
+        definition+=treeProperties(row.value(tagsIdx),"TAGS")+treeProperties(row.value(attrsIdx),"ATTRIBUTES");
         if (aligned) definitions<<definition;
         else putStatement(file,"CREATE TIMESERIES "+definition,task);
     }
@@ -914,7 +975,7 @@ QVector<CatalogNode> fullDirectory(Database& db, const ConnectionProfile& profil
 
 void putData(Database& db,QIODevice& file,const ConnectionProfile& profile,const CatalogNode& node,
              const TaskContext& task,qint64& written) {
-    auto schema=readIoTDbTable(db,profile,node,task.cancel,false);
+    auto schema=readIoTDbTableImpl(db,profile,node,task.cancel,false,true);
     schema.columns.erase(std::remove_if(schema.columns.begin(),schema.columns.end(),[](const auto& field) {
         return field.protectedReason=="逻辑视图测点";
     }),schema.columns.end());
@@ -933,13 +994,42 @@ void putData(Database& db,QIODevice& file,const ConnectionProfile& profile,const
             change.values=row;
             QStringList removed;
             const auto statement=insertRow(profile,schema,change,removed,true);
-            putStatement(file,statement,task);
+            if (!statement.isEmpty())
+                putStatement(file,statement,task);
         }
         offset+=page.rows.size();
         written+=page.rows.size();
         if (task.report) task.report({written,0,TaskUnit::Rows,"正在导出 IoTDB 数据"});
         if (page.rows.size()<pageSize) break;
     }
+}
+
+QString tableDatabaseDdl(Database& db, const CatalogNode& node, const Cancellation& cancel) {
+    ConnectionProfile tableProfile;
+    tableProfile.driver = driver;
+    tableProfile.iotdbTable = true;
+    try {
+        return definitionText(db, iotdbDefinitionSql(tableProfile, node), cancel);
+    } catch (const std::exception& error) {
+        if (!missingSyntax(QString::fromUtf8(error.what())))
+            throw;
+    }
+    QueryResult result;
+    try {
+        result = read(db, QStringLiteral("SHOW DATABASES DETAILS"), cancel);
+    } catch (const std::exception& error) {
+        if (!missingSyntax(QString::fromUtf8(error.what())))
+            throw;
+        result = read(db, QStringLiteral("SHOW DATABASES"), cancel);
+    }
+    requireComplete(result);
+    const int dbIdx = fieldIndex(result, QStringLiteral("Database"), 0);
+    const auto found = std::find_if(result.rows.cbegin(), result.rows.cend(), [&](const auto& row) {
+        return row.value(dbIdx).toString().compare(node.database, Qt::CaseInsensitive) == 0;
+    });
+    if (found == result.rows.cend())
+        fail("IoTDB 未找到导出的数据库");
+    return QStringLiteral("CREATE DATABASE ") + identifier(node.database, true);
 }
 
 QString treeDatabaseDdl(Database& db,const CatalogNode& node,const Cancellation& cancel) {
@@ -1000,11 +1090,48 @@ TaskResult exportIoTDbCachedSql(const QString& path,const ConnectionProfile& pro
         change.state=DataRowState::Inserted;
         change.values=values;
         QStringList removed;
-        putStatement(file,insertRow(profile,schema,change,removed,true),task);
-        ++written;
+        const auto stmt=insertRow(profile,schema,change,removed,true);
+        if (!stmt.isEmpty()) {
+            putStatement(file,stmt,task);
+            ++written;
+        }
     }
     if (task.cancel->load() || !file.commit()) fail("无法完成 IoTDB SQL 导出");
     return {quesail::trText(QString("已导出 %1 行 IoTDB 缓存数据")).arg(written),{},{path}};
+}
+
+void writeIoTDbSql(Database& db, const ConnectionProfile& profile, const CatalogNode& scope,
+                   QIODevice& output, const TaskContext& task, bool withData) {
+    if (isSystemCatalogNode(driver,scope) ||
+        (scope.kind!="database" && scope.kind!=(profile.iotdbTable?"table":"iotdbDevice")))
+        fail("请选择 IoTDB 用户库、表或设备");
+    put(output,profile.iotdbTable?"-- Quesail IoTDB table model\n":"-- Quesail IoTDB tree model\n",task);
+    if (withData) put(output,"-- Rows are paged from the source without a transactional snapshot.\n",task);
+    auto relations=QVector<CatalogNode>{scope};
+    if (scope.kind=="database") {
+        if (profile.iotdbTable) {
+            putStatement(output,tableDatabaseDdl(db,scope,task.cancel),task);
+            putStatement(output,QStringLiteral("USE ")+identifier(scope.database,true),task);
+        } else {
+            putStatement(output,treeDatabaseDdl(db,scope,task.cancel),task);
+        }
+        relations=fullDirectory(db,profile,scope,profile.iotdbTable?"tables":"iotdbDevices",task.cancel);
+    }
+    qint64 written=0;
+    for (const auto& relation:relations) {
+        if (profile.iotdbTable)
+            putStatement(output,definitionText(db,iotdbDefinitionSql(profile,relation),task.cancel),task);
+        else putTreeSchema(db,output,relation,task);
+        if (withData) putData(db,output,profile,relation,task,written);
+    }
+    if (scope.kind=="database")
+        for (const auto& view:fullDirectory(db,profile,scope,"views",task.cancel)) {
+            if (profile.iotdbTable) putStatement(output,definitionText(db,iotdbDefinitionSql(profile,view),task.cancel),task);
+            else {
+                const auto source=readIoTDbSource(db,profile,view,task.cancel);
+                putStatement(output,"CREATE "+source.sql.mid(QString("ALTER ").size()),task);
+            }
+        }
 }
 
 QString exportIoTDbSql(const ConnectionProfile& profile, const CatalogNode& scope,const QString& path,
@@ -1019,29 +1146,7 @@ QString exportIoTDbSql(const ConnectionProfile& profile, const CatalogNode& scop
         auto db=connectDatabase(target);
         QSaveFile file(path);
         if (!file.open(QIODevice::WriteOnly)) fail(file.errorString());
-        put(file,profile.iotdbTable?"-- Quesail IoTDB table model\n":"-- Quesail IoTDB tree model\n",task);
-        if (withData) put(file,"-- Rows are paged from the source without a transactional snapshot.\n",task);
-        auto relations=QVector<CatalogNode>{scope};
-        if (scope.kind=="database") {
-            putStatement(file,profile.iotdbTable?definitionText(*db,iotdbDefinitionSql(profile,scope),task.cancel):
-                treeDatabaseDdl(*db,scope,task.cancel),task);
-            relations=fullDirectory(*db,profile,scope,profile.iotdbTable?"tables":"iotdbDevices",task.cancel);
-        }
-        qint64 written=0;
-        for (const auto& relation:relations) {
-            if (profile.iotdbTable)
-                putStatement(file,definitionText(*db,iotdbDefinitionSql(profile,relation),task.cancel),task);
-            else putTreeSchema(*db,file,relation,task);
-            if (withData) putData(*db,file,profile,relation,task,written);
-        }
-        if (scope.kind=="database")
-            for (const auto& view:fullDirectory(*db,profile,scope,"views",task.cancel)) {
-                if (profile.iotdbTable) putStatement(file,definitionText(*db,iotdbDefinitionSql(profile,view),task.cancel),task);
-                else {
-                    const auto source=readIoTDbSource(*db,profile,view,task.cancel);
-                    putStatement(file,"CREATE "+source.sql.mid(QString("ALTER ").size()),task);
-                }
-            }
+        writeIoTDbSql(*db,profile,scope,file,task,withData);
         if (task.cancel->load() || !file.commit()) fail("无法完成 IoTDB SQL 导出");
         return {};
     } catch (const std::exception& error) {

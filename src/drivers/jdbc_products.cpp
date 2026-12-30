@@ -646,7 +646,7 @@ std::unique_ptr<Database> connectIoTDbJdbc(const ConnectionProfile& p, bool isol
     spec.url = QStringLiteral("jdbc:iotdb://") + serverEndpoint(p) + QLatin1Char('/');
     if (!p.database.isEmpty())
         spec.url += QString::fromLatin1(QUrl::toPercentEncoding(p.database));
-    spec.scriptDialect = scriptDialect(p.driver);
+    spec.scriptDialect = scriptDialect(p.driver, p.iotdbTable);
     spec.connectTimeout = p.advanced.connectTimeout;
     spec.readTimeout = p.advanced.readTimeout;
     spec.supportsTransactions = false;

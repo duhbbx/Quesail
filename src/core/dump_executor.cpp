@@ -6,12 +6,14 @@
 #include "quesail/cockroach_schema_export.hpp"
 #include "quesail/cql_schema_export.hpp"
 #include "quesail/dameng_schema_export.hpp"
+#include "quesail/database_sql.hpp"
 #include "quesail/database_tools.hpp"
 #include "quesail/db2_schema_export.hpp"
 #include "quesail/dolt_database_export.hpp"
 #include "quesail/duckdb_schema_export.hpp"
 #include "quesail/firebird_schema_export.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/iotdb.hpp"
 #include "quesail/mysql_fast_dump.hpp"
 #include "quesail/oracle_schema_export.hpp"
 #include "quesail/pgwire_export.hpp"
@@ -169,7 +171,7 @@ DumpStatementBucket classifyStatement(const QStringList& toks, sql::Dialect dial
             if (tk == QLatin1String("PROCEDURE") || tk == QLatin1String("FUNCTION") ||
                 tk == QLatin1String("PACKAGE") || tk == QLatin1String("AGGREGATE"))
                 return DumpStatementBucket::Routines;
-            if (tk == QLatin1String("TABLE")) return DumpStatementBucket::Tables;
+            if (tk == QLatin1String("TABLE") || tk == QLatin1String("TIMESERIES")) return DumpStatementBucket::Tables;
         }
     }
     if (t0 == QLatin1String("COMMENT"))
@@ -643,6 +645,18 @@ QByteArray dumpSingleTargetRawSql(const ConnectionProfile& profile,
         opts.globalWhereClause = config.globalWhereClause;
         opts.tableWhereClauses = config.tableWhereClauses;
         err = exportCqlDumpSql(scoped, cqlNode, tmpFile, task, opts);
+    } else if (profile.driver == DatabaseKind::IoTDb) {
+        CatalogNode iotNode;
+        iotNode.database = scoped.database;
+        iotNode.tableProperties[QStringLiteral("iotdbTable")] = profile.iotdbTable;
+        if (!target.table.isEmpty()) {
+            iotNode.kind = profile.iotdbTable ? QStringLiteral("table") : QStringLiteral("iotdbDevice");
+            iotNode.name = iotNode.object = target.table;
+        } else {
+            iotNode.kind = QStringLiteral("database");
+            iotNode.name = iotNode.object = scoped.database;
+        }
+        err = exportIoTDbSql(scoped, iotNode, tmpFile, task, withData);
     } else {
         throw std::runtime_error(quesail::trText(QStringLiteral("当前数据库驱动暂不支持通用可配置转储：%1"))
                                      .arg(databaseKindName(profile.driver)).toStdString());
@@ -1108,7 +1122,9 @@ DumpExecutionResult executeConfigurableDump(
         return all;
     }();
     overall.targetResults.resize(int(indices.size()));
-    const sql::Dialect dialect = lexicalDialectFor(profile.driver);
+    const sql::Dialect dialect = profile.driver == DatabaseKind::IoTDb
+        ? scriptDialect(profile.driver, profile.iotdbTable)
+        : lexicalDialectFor(profile.driver);
     const QString batchStamp = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMddHHmmss"));
 
     // Coalesce multi-table MySQL SingleFile dumps into one parallel fast-dump pass

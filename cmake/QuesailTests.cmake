@@ -64,6 +64,7 @@ quesail_add_core_test(quesail-query-preview-stream-tests quesail-query-preview-s
 quesail_add_core_test(quesail-debugger-tests quesail-debugger SOURCES tests/debugger_test.cpp)
 quesail_add_core_test(quesail-plan-tests quesail-estimated-plan SOURCES tests/plan_test.cpp)
 quesail_add_core_test(quesail-result-export-tests quesail-result-exports SOURCES tests/result_export_test.cpp)
+quesail_add_core_test(quesail-iotdb-export-tests quesail-iotdb-export SOURCES tests/iotdb_export_test.cpp)
 quesail_add_core_test(quesail-schema-compare-tests quesail-schema-compare SOURCES tests/schema_compare_test.cpp)
 quesail_add_core_test(quesail-data-compare-tests quesail-data-compare SOURCES tests/data_compare_test.cpp)
 quesail_add_core_test(quesail-schema-data-compare-tests quesail-schema-data-compare SOURCES tests/schema_data_compare_test.cpp)

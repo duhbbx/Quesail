@@ -6,6 +6,8 @@
 #include "data_edit.hpp"
 #include "source_design.hpp"
 
+class QIODevice;
+
 namespace quesail {
 
 QString iotdbPath(const QString& path);
@@ -27,6 +29,8 @@ DataCommitResult writeIoTDbRows(Database&, const ConnectionProfile&, const Table
                                const QVector<DataRowChange>&, const Cancellation&);
 TaskResult exportIoTDbCachedSql(const QString& path,const ConnectionProfile&,const CatalogNode&,
                                const QueryResult&,const TableDefinition*,const TaskContext&);
+void writeIoTDbSql(Database&, const ConnectionProfile&, const CatalogNode& scope,
+                   QIODevice& output, const TaskContext&, bool withData);
 QString exportIoTDbSql(const ConnectionProfile&, const CatalogNode&, const QString& path,
                        const TaskContext&, bool withData);
 QString iotdbSourceDrop(const ConnectionProfile&, const CatalogNode&);
