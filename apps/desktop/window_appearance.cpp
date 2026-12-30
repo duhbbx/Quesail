@@ -248,9 +248,9 @@ QString resolvedUiFontFamilyCss(const QString &preferredFamily) {
         QStringLiteral("\"Inter\",\"Microsoft YaHei UI\",\"Microsoft YaHei\",\"LXGW Neo XiHei\",\"Segoe UI\",\"Noto Sans CJK SC\",sans-serif");
 #elif defined(Q_OS_MACOS)
     static const QString kPlatformNativeFallback =
-        QStringLiteral("\"PingFang SC\",\"Hiragino Sans GB\",\"Helvetica Neue\",sans-serif");
+        QStringLiteral("\"PingFang SC\",\"Hiragino Sans GB\",\"Helvetica Neue\"");
     static const QString kPlatformBundledFallback =
-        QStringLiteral("\"PingFang SC\",\"Inter\",\"LXGW Neo XiHei\",\"Hiragino Sans GB\",\"Helvetica Neue\",sans-serif");
+        QStringLiteral("\"PingFang SC\",\"Inter\",\"LXGW Neo XiHei\",\"Hiragino Sans GB\",\"Helvetica Neue\"");
 #else
     static const QString kPlatformNativeFallback =
         QStringLiteral("\"Noto Sans CJK SC\",\"Source Han Sans SC\",\"WenQuanYi Micro Hei\",sans-serif");

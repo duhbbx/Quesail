@@ -427,15 +427,11 @@ private slots:
         // Left sidebar must contain NavigationPane directly with no ScriptRepo tab switcher.
         auto *wsSplit = window.findChild<QSplitter *>(QStringLiteral("workspaceSplitter"));
         QVERIFY(wsSplit);
-        QCOMPARE(wsSplit->count(), 3);
+        // Right ScriptRepoDock is lazy-created on first open.
+        QCOMPARE(wsSplit->count(), 2);
         QVERIFY(qobject_cast<NavigationPane *>(wsSplit->widget(0)) != nullptr);
         QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("sidebarTabConnections")), nullptr);
         QCOMPARE(window.findChild<QToolButton *>(QStringLiteral("sidebarTabScriptRepos")), nullptr);
-
-        // Right ScriptRepoDock starts hidden at workspaceSplitter index 2.
-        auto *dock = qobject_cast<ScriptRepoDock *>(wsSplit->widget(2));
-        QVERIFY(dock != nullptr);
-        QVERIFY(dock->isHidden());
 
         // Top-right utility toolbar is present inside globalToolbar and starts compact.
         auto *globalBar = window.findChild<quesail::ui::QuickEntryBar *>(QStringLiteral("globalToolbar"));
@@ -448,8 +444,7 @@ private slots:
         auto *repoBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityScriptRepoButton"));
         auto *aiBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("openAiAssistant"));
         auto *expandBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityExpandToggle"));
-        auto *closeDockBtn = dock->findChild<QToolButton *>(QStringLiteral("scriptRepoDockClose"));
-        QVERIFY(updateBtn && repoBtn && aiBtn && expandBtn && closeDockBtn);
+        QVERIFY(updateBtn && repoBtn && aiBtn && expandBtn);
         QCOMPARE(repoBtn->property("utilityActive").toBool(), false);
         QCOMPARE(repoBtn->toolButtonStyle(), Qt::ToolButtonIconOnly);
         QCOMPARE(updateBtn->toolButtonStyle(), Qt::ToolButtonTextBesideIcon);
@@ -472,6 +467,11 @@ private slots:
         QVERIFY2(navWidthInitial >= 200 && navWidthInitial <= 360,
                  qPrintable(QStringLiteral("Unexpected initial nav width: %1").arg(navWidthInitial)));
         repoBtn->click();
+        QCOMPARE(wsSplit->count(), 3);
+        auto *dock = qobject_cast<ScriptRepoDock *>(wsSplit->widget(2));
+        QVERIFY(dock != nullptr);
+        auto *closeDockBtn = dock->findChild<QToolButton *>(QStringLiteral("scriptRepoDockClose"));
+        QVERIFY(closeDockBtn);
         QTRY_VERIFY(!dock->isHidden());
         QTRY_COMPARE(repoBtn->property("utilityActive").toBool(), true);
         QTest::qWait(320);
