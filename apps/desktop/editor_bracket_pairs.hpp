@@ -10,8 +10,10 @@
 #include <QString>
 #include <QTextEdit>
 #include <QVector>
+#include <functional>
 
 class QRect;
+class QTextCharFormat;
 class SqlEditor;
 
 namespace quesail {
@@ -59,6 +61,7 @@ struct BracketAnalysis {
     QVector<BracketToken> tokens;
     QVector<BracketPair> pairs;
     QVector<int> multilinePairIndices;
+    mutable QVector<int> dirtyRainbowLines;
 };
 
 BracketAnalysis analyzeEditorBrackets(const QString &text,
@@ -70,8 +73,13 @@ int findActiveEnclosingBracketPair(const BracketAnalysis &analysis, int cursorPo
 QColor rainbowBracketColor(int depth, const quesail::ThemeSpec &spec);
 
 const BracketAnalysis &ensureEditorBracketAnalysis(const SqlEditor &editor);
+void applyEditorRainbowBracketFormats(const SqlEditor &editor,
+                                      int blockNumber,
+                                      const std::function<void(int, const QTextCharFormat &)> &applyFormat);
+void syncEditorRainbowBracketHighlights(SqlEditor &editor);
 void appendEditorBracketPairSelections(const SqlEditor &editor,
                                        QList<QTextEdit::ExtraSelection> &selections);
+void paintEditorBracketPairMatch(const SqlEditor &editor, const QRect &clipRect);
 void paintEditorBracketPairGuides(const SqlEditor &editor, const QRect &clipRect);
 void onEditorBracketPairCursorMoved(SqlEditor &editor);
 void onEditorBracketPairViewportScrolled(SqlEditor &editor);

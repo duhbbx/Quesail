@@ -7,12 +7,15 @@
 #include "theme_style.hpp"
 
 #include <QApplication>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPixmap>
 #include <QSignalSpy>
 #include <QTest>
+#include <QTextBlock>
 #include <QTextCursor>
+#include <QTextLayout>
 
 using namespace quesail;
 
@@ -20,11 +23,12 @@ namespace {
 
 int countExtraSelectionColors(const SqlEditor &editor, const QColor &fg) {
     int count = 0;
-    const auto sels = editor.extraSelections();
-    for (const auto &sel : sels) {
-        if (sel.format.foreground().color() == fg &&
-            sel.cursor.selectionEnd() - sel.cursor.selectionStart() == 1) {
-            ++count;
+    for (QTextBlock b = editor.document()->begin(); b.isValid(); b = b.next()) {
+        if (const QTextLayout *layout = b.layout()) {
+            for (const QTextLayout::FormatRange &fr : layout->formats()) {
+                if (fr.length == 1 && fr.format.foreground().color() == fg)
+                    ++count;
+            }
         }
     }
     return count;
@@ -246,6 +250,72 @@ private slots:
         QVERIFY(importSanitizedSettingsBundle(bundle, dst, &error));
         QVERIFY(!dst.rainbowBrackets);
         QVERIFY(!dst.showBracketPairGuides);
+    }
+
+    void adjacentClosingBracketsRenderDistinctRainbowColorsAndClearMatchBox() {
+        quesail::setCurrentThemeId(QStringLiteral("light"));
+        const auto spec = quesail::activeThemeSpec();
+
+        SqlEditor editor;
+        editor.resize(760, 120);
+        const QString sql = QStringLiteral("COALESCE(CAST(\"AUTH_RECORD_NO\" AS VARCHAR(2000)), '')");
+        editor.setPlainText(sql);
+        editor.setRainbowBracketsEnabled(true);
+        editor.show();
+        QApplication::processEvents();
+        QTest::qWait(40);
+
+        // Locate CAST( (depth 1) and its matching ) right after VARCHAR(2000) (adjacent to depth-2 ')').
+        const int castOpen = sql.indexOf(QStringLiteral("CAST(")) + 4;
+        const int varcharClose = sql.indexOf(QStringLiteral("2000)")) + 4;
+        const int castClose = varcharClose + 1;
+        QCOMPARE(sql.at(castOpen), QLatin1Char('('));
+        QCOMPARE(sql.at(varcharClose), QLatin1Char(')'));
+        QCOMPARE(sql.at(castClose), QLatin1Char(')'));
+
+        const QColor depth1Color = rainbowBracketColor(1, spec);
+        const QColor depth2Color = rainbowBracketColor(2, spec);
+        QVERIFY(depth1Color != depth2Color);
+
+        // Both adjacent closing parens must carry distinct rainbow colors in actual rendered pixels (not black!).
+        const QImage img = editor.viewport()->grab().toImage();
+        auto hasColorNear = [&](int docPos, const QColor &target) -> bool {
+            QTextCursor c0(editor.document());
+            c0.setPosition(docPos);
+            QTextCursor c1(editor.document());
+            c1.setPosition(docPos + 1);
+            const int x0 = qMax(0, editor.cursorRect(c0).left() - 1);
+            const int x1 = qMin(img.width(), editor.cursorRect(c1).left() + 1);
+            const int y0 = qMax(0, editor.cursorRect(c0).top());
+            const int y1 = qMin(img.height(), editor.cursorRect(c0).bottom() + 1);
+            for (int y = y0; y < y1; ++y) {
+                for (int x = x0; x < x1; ++x) {
+                    const QColor px = img.pixelColor(x, y);
+                    if (qAbs(px.red() - target.red()) <= 24 &&
+                        qAbs(px.green() - target.green()) <= 24 &&
+                        qAbs(px.blue() - target.blue()) <= 24) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        };
+        QVERIFY2(hasColorNear(castOpen, depth1Color), "CAST( opener missing depth-1 rainbow color");
+        QVERIFY2(hasColorNear(varcharClose, depth2Color), "VARCHAR(2000) closer missing depth-2 rainbow color");
+        QVERIFY2(hasColorNear(castClose, depth1Color), "adjacent CAST) closer fell back to black instead of depth-1 rainbow color");
+
+        // Placing caret after outermost ')' highlights both matching brackets and clears when moved away.
+        const int outerClose = sql.lastIndexOf(QLatin1Char(')'));
+        QTextCursor cur = editor.textCursor();
+        cur.setPosition(outerClose + 1);
+        editor.setTextCursor(cur);
+        QTest::qWait(30);
+        QCOMPARE(countExtraSelectionBg(editor, QColor(spec.editor.pairBg)), 2);
+
+        cur.setPosition(0);
+        editor.setTextCursor(cur);
+        QTest::qWait(30);
+        QCOMPARE(countExtraSelectionBg(editor, QColor(spec.editor.pairBg)), 0);
     }
 };
 

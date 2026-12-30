@@ -11,13 +11,16 @@
 #include <QPainter>
 #include <QRect>
 #include <QRectF>
+#include <QSyntaxHighlighter>
 #include <QTextBlock>
+#include <QTextCharFormat>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QTextLayout>
 #include <QWidget>
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -340,6 +343,49 @@ QColor rainbowBracketColor(int depth, const quesail::ThemeSpec &spec) {
     return color;
 }
 
+void collectDirtyRainbowLines(const BracketAnalysis &prev,
+                              const BracketAnalysis &next,
+                              QVector<int> &dirtyLines) {
+    struct SigEntry {
+        int col = 0;
+        int depth = 0;
+        bool matched = false;
+        bool operator==(const SigEntry &o) const {
+            return col == o.col && depth == o.depth && matched == o.matched;
+        }
+    };
+    auto buildMap = [](const BracketAnalysis &a) {
+        std::unordered_map<int, std::vector<SigEntry>> m;
+        for (const BracketToken &tok : a.tokens) {
+            m[tok.line].push_back({tok.column, tok.depth, tok.matched});
+        }
+        return m;
+    };
+    const auto oldMap = buildMap(prev);
+    const auto newMap = buildMap(next);
+    std::vector<int> changed;
+    for (const auto &[line, oldVec] : oldMap) {
+        const auto it = newMap.find(line);
+        if (it == newMap.end() || it->second != oldVec)
+            changed.push_back(line);
+    }
+    for (const auto &[line, newVec] : newMap) {
+        if (oldMap.find(line) == oldMap.end())
+            changed.push_back(line);
+    }
+    std::sort(changed.begin(), changed.end());
+    for (int ln : changed)
+        dirtyLines.append(ln);
+}
+
+QColor blendBracketColor(const QColor &a, const QColor &b, qreal t) {
+    const qreal k = qBound(0.0, t, 1.0);
+    return QColor::fromRgbF(
+        a.redF() * (1.0 - k) + b.redF() * k,
+        a.greenF() * (1.0 - k) + b.greenF() * k,
+        a.blueF() * (1.0 - k) + b.blueF() * k);
+}
+
 const BracketAnalysis &ensureEditorBracketAnalysis(const SqlEditor &editor) {
     const QTextDocument *doc = editor.document();
     const int rev = doc ? doc->revision() : -1;
@@ -347,17 +393,74 @@ const BracketAnalysis &ensureEditorBracketAnalysis(const SqlEditor &editor) {
     const quesail::sql::Dialect dialect = editor.bracketLexicalDialect();
     const int indentWidth = clampBracketIndentStep(editor.indentWidth_);
 
+    const int docLen = doc ? qMax(0, doc->characterCount() - 1) : 0;
     if (!editor.bracketCache_ ||
         editor.bracketCache_->revision != rev ||
+        editor.bracketCache_->textLength != docLen ||
         editor.bracketCache_->isJson != isJson ||
         editor.bracketCache_->dialectValue != int(dialect) ||
         editor.bracketCache_->indentWidth != indentWidth) {
         BracketAnalysis fresh = analyzeEditorBrackets(
             editor.textSnapshot(), isJson, dialect, indentWidth);
         fresh.revision = rev;
+        if (editor.bracketCache_ && !editor.bracketCache_->skipped && !fresh.skipped &&
+            editor.bracketCache_->isJson == fresh.isJson) {
+            collectDirtyRainbowLines(*editor.bracketCache_, fresh, fresh.dirtyRainbowLines);
+        }
         editor.bracketCache_ = std::make_unique<BracketAnalysis>(std::move(fresh));
     }
     return *editor.bracketCache_;
+}
+
+void applyEditorRainbowBracketFormats(const SqlEditor &editor,
+                                      int blockNumber,
+                                      const std::function<void(int, const QTextCharFormat &)> &applyFormat) {
+    if (!editor.rainbowBracketsEnabled_ || editor.largeDocument_ || !editor.document() ||
+        blockNumber < 0 || !applyFormat) {
+        return;
+    }
+    const BracketAnalysis &analysis = ensureEditorBracketAnalysis(editor);
+    if (analysis.skipped || analysis.tokens.isEmpty())
+        return;
+    const auto lo = std::lower_bound(
+        analysis.tokens.cbegin(), analysis.tokens.cend(), blockNumber,
+        [](const BracketToken &tok, int line) { return tok.line < line; });
+    if (lo == analysis.tokens.cend() || lo->line != blockNumber)
+        return;
+    const quesail::ThemeSpec spec = quesail::activeThemeSpec();
+    const auto &ed = spec.editor;
+    const QColor errorFg(ed.errorText);
+    const QColor errorBg(ed.errorBg);
+    for (auto it = lo; it != analysis.tokens.cend() && it->line == blockNumber; ++it) {
+        QTextCharFormat fmt;
+        if (it->matched) {
+            fmt.setForeground(rainbowBracketColor(it->depth, spec));
+        } else {
+            fmt.setForeground(errorFg);
+            fmt.setBackground(errorBg);
+        }
+        applyFormat(it->column, fmt);
+    }
+}
+
+void syncEditorRainbowBracketHighlights(SqlEditor &editor) {
+    if (editor.rehighlightingRainbow_ || editor.largeDocument_ ||
+        !editor.rainbowBracketsEnabled_ || !editor.document() || !editor.highlighter_) {
+        return;
+    }
+    const BracketAnalysis &analysis = ensureEditorBracketAnalysis(editor);
+    if (analysis.skipped || analysis.dirtyRainbowLines.isEmpty())
+        return;
+    const QVector<int> lines = analysis.dirtyRainbowLines;
+    analysis.dirtyRainbowLines.clear();
+    editor.rehighlightingRainbow_ = true;
+    QTextDocument *doc = editor.document();
+    for (int ln : lines) {
+        const QTextBlock block = doc->findBlockByNumber(ln);
+        if (block.isValid())
+            editor.rehighlightSyntaxBlock(block);
+    }
+    editor.rehighlightingRainbow_ = false;
 }
 
 void appendEditorBracketPairSelections(const SqlEditor &editor,
@@ -368,63 +471,14 @@ void appendEditorBracketPairSelections(const SqlEditor &editor,
     if (analysis.skipped || analysis.tokens.isEmpty())
         return;
 
+    // Matching bracket highlight stays active whenever the caret touches a bracket.
+    if (editor.textCursor().hasSelection())
+        return;
     const int maxDocPos = qMax(0, editor.document()->characterCount() - 1);
     const quesail::ThemeSpec spec = quesail::activeThemeSpec();
     const auto &ed = spec.editor;
     const QColor errorFg(ed.errorText);
     const QColor errorBg(ed.errorBg);
-
-    if (editor.rainbowBracketsEnabled_) {
-        int beginIdx = 0;
-        int endIdx = int(analysis.tokens.size());
-        if (endIdx > kInlineRainbowThreshold) {
-            int firstLine = 0;
-            int lastLine = 0;
-            const QTextBlock first = editor.firstVisibleBlock();
-            if (first.isValid()) {
-                firstLine = first.blockNumber();
-                lastLine = firstLine;
-                const QPointF offset = editor.contentOffset();
-                const qreal viewBottom = editor.viewport() ? editor.viewport()->height() + 1 : 0;
-                for (QTextBlock block = first; block.isValid(); block = editor.nextVisibleBlock(block)) {
-                    const QRectF bounds = editor.blockBoundingGeometry(block).translated(offset);
-                    if (bounds.top() > viewBottom)
-                        break;
-                    lastLine = block.blockNumber();
-                }
-                firstLine = qMax(0, firstLine - 10);
-                lastLine += 10;
-            }
-            const auto lo = std::lower_bound(
-                analysis.tokens.cbegin(), analysis.tokens.cend(), firstLine,
-                [](const BracketToken &tok, int line) { return tok.line < line; });
-            const auto hi = std::upper_bound(
-                analysis.tokens.cbegin(), analysis.tokens.cend(), lastLine,
-                [](int line, const BracketToken &tok) { return line < tok.line; });
-            beginIdx = int(lo - analysis.tokens.cbegin());
-            endIdx = int(hi - analysis.tokens.cbegin());
-        }
-        for (int i = beginIdx; i < endIdx; ++i) {
-            const BracketToken &tok = analysis.tokens[i];
-            if (tok.pos < 0 || tok.pos >= maxDocPos)
-                continue;
-            QTextEdit::ExtraSelection sel;
-            sel.cursor = QTextCursor(editor.document());
-            sel.cursor.setPosition(tok.pos);
-            sel.cursor.setPosition(tok.pos + 1, QTextCursor::KeepAnchor);
-            if (tok.matched) {
-                sel.format.setForeground(rainbowBracketColor(tok.depth, spec));
-            } else {
-                sel.format.setForeground(errorFg);
-                sel.format.setBackground(errorBg);
-            }
-            selections << sel;
-        }
-    }
-
-    // Matching bracket highlight stays active whenever the caret touches a bracket.
-    if (editor.textCursor().hasSelection())
-        return;
     const int caretIdx = findBracketTokenAtCaret(analysis, editor.textCursor().position());
     if (caretIdx < 0)
         return;
@@ -434,19 +488,36 @@ void appendEditorBracketPairSelections(const SqlEditor &editor,
         const QColor pairFg = editor.rainbowBracketsEnabled_
             ? rainbowBracketColor(tok.depth, spec)
             : QColor(ed.foreground);
-        const int positions[2] = {tok.pos, analysis.tokens[tok.partnerIndex].pos};
-        for (int idx = 0; idx < 2; ++idx) {
-            const int pos = positions[idx];
-            if (pos < 0 || pos >= maxDocPos)
-                continue;
-            QTextEdit::ExtraSelection match;
-            match.cursor = QTextCursor(editor.document());
-            match.cursor.setPosition(pos);
-            match.cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
-            match.format.setBackground(pairBg);
-            match.format.setForeground(pairFg);
-            match.format.setFontWeight(QFont::Bold);
-            selections << match;
+        const int p0 = tok.pos;
+        const int p1 = analysis.tokens[tok.partnerIndex].pos;
+        if (qAbs(p0 - p1) == 1) {
+            const int lo = qMin(p0, p1);
+            const int hi = qMax(p0, p1) + 1;
+            if (lo >= 0 && hi <= maxDocPos) {
+                QTextEdit::ExtraSelection match;
+                match.cursor = QTextCursor(editor.document());
+                match.cursor.setPosition(lo);
+                match.cursor.setPosition(hi, QTextCursor::KeepAnchor);
+                match.format.setBackground(pairBg);
+                match.format.setForeground(pairFg);
+                match.format.setFontWeight(QFont::Bold);
+                selections << match;
+            }
+        } else {
+            const int positions[2] = {p0, p1};
+            for (int idx = 0; idx < 2; ++idx) {
+                const int pos = positions[idx];
+                if (pos < 0 || pos >= maxDocPos)
+                    continue;
+                QTextEdit::ExtraSelection match;
+                match.cursor = QTextCursor(editor.document());
+                match.cursor.setPosition(pos);
+                match.cursor.setPosition(pos + 1, QTextCursor::KeepAnchor);
+                match.format.setBackground(pairBg);
+                match.format.setForeground(pairFg);
+                match.format.setFontWeight(QFont::Bold);
+                selections << match;
+            }
         }
     } else if (tok.pos >= 0 && tok.pos < maxDocPos) {
         QTextEdit::ExtraSelection unmatched;
@@ -457,6 +528,84 @@ void appendEditorBracketPairSelections(const SqlEditor &editor,
         unmatched.format.setForeground(errorFg);
         unmatched.format.setFontWeight(QFont::Bold);
         selections << unmatched;
+    }
+}
+
+void paintEditorBracketPairMatch(const SqlEditor &editor, const QRect &clipRect) {
+    if (editor.largeDocument_ || !editor.document() || !editor.viewport() ||
+        clipRect.isEmpty() || editor.textCursor().hasSelection()) {
+        return;
+    }
+    const BracketAnalysis &analysis = ensureEditorBracketAnalysis(editor);
+    if (analysis.skipped || analysis.tokens.isEmpty())
+        return;
+    const int caretIdx = findBracketTokenAtCaret(analysis, editor.textCursor().position());
+    if (caretIdx < 0)
+        return;
+    const BracketToken &tok = analysis.tokens[caretIdx];
+    const quesail::ThemeSpec spec = quesail::activeThemeSpec();
+    const auto &c = spec.colors;
+    const auto &ed = spec.editor;
+
+    QPainter painter(editor.viewport());
+    painter.setClipRect(clipRect);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+
+    auto charRect = [&](int docPos) -> QRectF {
+        const QTextDocument *doc = editor.document();
+        if (!doc || docPos < 0)
+            return {};
+        const QTextBlock block = doc->findBlock(docPos);
+        if (!block.isValid() || !block.isVisible())
+            return {};
+        const QTextLayout *layout = block.layout();
+        if (!layout || layout->lineCount() <= 0)
+            return {};
+        const int col = docPos - block.position();
+        const QTextLine line = layout->lineForTextPosition(col);
+        if (!line.isValid())
+            return {};
+        const QPointF offset = editor.contentOffset();
+        const QRectF bounds = editor.blockBoundingGeometry(block).translated(offset);
+        const qreal docMargin = doc->documentMargin();
+        const qreal x0 = bounds.left() + docMargin + line.cursorToX(col);
+        const qreal x1 = bounds.left() + docMargin + line.cursorToX(col + 1);
+        const qreal lo = std::floor(qMin(x0, x1));
+        const qreal hi = std::ceil(qMax(x0, x1));
+        const qreal top = std::floor(bounds.top() + line.y());
+        const qreal bottom = std::ceil(bounds.top() + line.y() + line.height());
+        return QRectF(lo, top, qMax(6.0, hi - lo), qMax(10.0, bottom - top));
+    };
+
+    auto drawBox = [&](int docPos, const QColor &fill, const QColor &border) {
+        QRectF r = charRect(docPos);
+        if (!r.isValid())
+            return;
+        r = r.adjusted(0.5, 1.0, -0.5, -1.0);
+        if (!r.intersects(QRectF(clipRect).adjusted(-2.0, -2.0, 2.0, 2.0)))
+            return;
+        painter.setBrush(fill);
+        painter.setPen(QPen(border, 1.0));
+        painter.drawRoundedRect(r, 2.0, 2.0);
+    };
+
+    if (tok.matched && tok.partnerIndex >= 0 && tok.partnerIndex < int(analysis.tokens.size())) {
+        const QColor accent(c.accent);
+        const QColor pairFg = editor.rainbowBracketsEnabled_
+            ? rainbowBracketColor(tok.depth, spec)
+            : QColor(ed.foreground);
+        QColor fill = accent;
+        fill.setAlpha(spec.isDark ? 68 : 44);
+        QColor border = blendBracketColor(pairFg, accent, 0.5);
+        border.setAlpha(spec.isDark ? 215 : 195);
+        drawBox(tok.pos, fill, border);
+        drawBox(analysis.tokens[tok.partnerIndex].pos, fill, border);
+    } else {
+        QColor fill(c.danger);
+        fill.setAlpha(spec.isDark ? 60 : 40);
+        QColor border(c.danger);
+        border.setAlpha(215);
+        drawBox(tok.pos, fill, border);
     }
 }
 
@@ -521,8 +670,8 @@ void paintEditorBracketPairGuides(const SqlEditor &editor, const QRect &clipRect
 
     const QTextDocument *doc = editor.document();
     const quesail::ThemeSpec spec = quesail::activeThemeSpec();
-    const int inactiveAlpha = spec.isDark ? 95 : 85;
-    const int activeAlpha = spec.isDark ? 215 : 200;
+    const int inactiveAlpha = spec.isDark ? 40 : 32;
+    const int activeAlpha = spec.isDark ? 140 : 120;
     const qreal fallbackLineHeight = QFontMetricsF(editor.font()).height();
 
     QPainter painter(editor.viewport());
@@ -617,37 +766,48 @@ void paintEditorBracketPairGuides(const SqlEditor &editor, const QRect &clipRect
 }
 
 void onEditorBracketPairCursorMoved(SqlEditor &editor) {
-    if (editor.largeDocument_ || !editor.bracketPairGuidesEnabled_)
+    if (editor.largeDocument_)
         return;
     const BracketAnalysis &analysis = ensureEditorBracketAnalysis(editor);
-    const int activePairIdx =
-        findActiveEnclosingBracketPair(analysis, editor.textCursor().position());
-    const QPair<int, int> activeRange =
-        (activePairIdx >= 0 && activePairIdx < int(analysis.pairs.size()))
-            ? QPair<int, int>{analysis.pairs[activePairIdx].openPos,
-                              analysis.pairs[activePairIdx].closePos}
-            : QPair<int, int>{-1, -1};
-    if (activeRange == editor.lastActiveBracketPair_)
-        return;
-    editor.lastActiveBracketPair_ = activeRange;
-    if (auto *vp = editor.viewport())
-        vp->update();
+    bool dirty = false;
+
+    const int caretIdx = editor.textCursor().hasSelection()
+        ? -1
+        : findBracketTokenAtCaret(analysis, editor.textCursor().position());
+    QPair<int, int> matchedRange{-1, -1};
+    if (caretIdx >= 0) {
+        const BracketToken &tok = analysis.tokens[caretIdx];
+        matchedRange = (tok.matched && tok.partnerIndex >= 0 && tok.partnerIndex < int(analysis.tokens.size()))
+            ? QPair<int, int>{tok.pos, analysis.tokens[tok.partnerIndex].pos}
+            : QPair<int, int>{tok.pos, -1};
+    }
+    if (matchedRange != editor.lastMatchedCaretBracket_) {
+        editor.lastMatchedCaretBracket_ = matchedRange;
+        dirty = true;
+    }
+
+    if (editor.bracketPairGuidesEnabled_) {
+        const int activePairIdx =
+            findActiveEnclosingBracketPair(analysis, editor.textCursor().position());
+        const QPair<int, int> activeRange =
+            (activePairIdx >= 0 && activePairIdx < int(analysis.pairs.size()))
+                ? QPair<int, int>{analysis.pairs[activePairIdx].openPos,
+                                  analysis.pairs[activePairIdx].closePos}
+                : QPair<int, int>{-1, -1};
+        if (activeRange != editor.lastActiveBracketPair_) {
+            editor.lastActiveBracketPair_ = activeRange;
+            dirty = true;
+        }
+    }
+
+    if (dirty) {
+        if (auto *vp = editor.viewport())
+            vp->update();
+    }
 }
 
 void onEditorBracketPairViewportScrolled(SqlEditor &editor) {
-    if (editor.largeDocument_ || !editor.rainbowBracketsEnabled_)
-        return;
-    if (!editor.bracketCache_ || editor.bracketCache_->skipped ||
-        int(editor.bracketCache_->tokens.size()) <= kInlineRainbowThreshold) {
-        return;
-    }
-    const int blockNum = editor.firstVisibleBlock().isValid()
-        ? editor.firstVisibleBlock().blockNumber()
-        : -1;
-    if (blockNum == editor.lastBracketScrollBlock_)
-        return;
-    editor.lastBracketScrollBlock_ = blockNum;
-    editor.scheduleEditorSelections();
+    Q_UNUSED(editor);
 }
 
 void SqlEditor::setRainbowBracketsEnabled(bool enabled) {
@@ -655,6 +815,13 @@ void SqlEditor::setRainbowBracketsEnabled(bool enabled) {
         return;
     rainbowBracketsEnabled_ = enabled;
     lastBracketScrollBlock_ = -1;
+    if (bracketCache_)
+        bracketCache_->dirtyRainbowLines.clear();
+    if (!rehighlightingRainbow_) {
+        rehighlightingRainbow_ = true;
+        rehighlightSyntax();
+        rehighlightingRainbow_ = false;
+    }
     scheduleEditorSelections();
 }
 

@@ -224,9 +224,9 @@ void paintEditorIndentGuides(const SqlEditor &editor, const QRect &clipRect) {
 
     const auto spec = quesail::activeThemeSpec();
     QColor inactiveColor(spec.editor.gutterText);
-    inactiveColor.setAlpha(spec.isDark ? 72 : 68);
+    inactiveColor.setAlpha(spec.isDark ? 38 : 32);
     QColor activeColor(spec.colors.textSecondary);
-    activeColor.setAlpha(spec.isDark ? 165 : 155);
+    activeColor.setAlpha(spec.isDark ? 110 : 90);
 
     const int step = clampIndentStep(editor.indentWidth_);
     const QTextDocument *doc = editor.document();

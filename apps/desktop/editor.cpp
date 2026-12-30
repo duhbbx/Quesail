@@ -785,8 +785,8 @@ struct SqlLogBlock final : SqlLexicalBlock {
 
 class SqlHighlighter final : public QSyntaxHighlighter {
 public:
-  explicit SqlHighlighter(QTextDocument *document, bool log = false)
-      : QSyntaxHighlighter(document), log_(log) {}
+  explicit SqlHighlighter(QTextDocument *document, bool log = false, const SqlEditor *owner = nullptr)
+      : QSyntaxHighlighter(document), log_(log), owner_(owner) {}
   bool isLog() const { return log_; }
   quesail::sql::Dialect scriptDialect() const { return dialect_; }
   void setDialect(quesail::sql::compiler::Dialect dialect,
@@ -859,11 +859,17 @@ protected:
     const auto text = prefix ? line.mid(prefix) : line;
     if (quesail::highlightNonSqlBlock(kind, text, prefix, ed,
             [this](int start, int length, const QColor &color) { setFormat(start, length, color); })) {
+      if (!log_ && owner_)
+        applyEditorRainbowBracketFormats(*owner_, currentBlock().blockNumber(),
+            [this](int col, const QTextCharFormat &fmt) { setFormat(col, 1, fmt); });
       setCurrentBlockState(0);
       return;
     }
     const auto next = highlightSqlBlock(text, dialect, state,
         [this, prefix](int start, int length, const QColor &color) { setFormat(prefix + start, length, color); });
+    if (!log_ && owner_)
+      applyEditorRainbowBracketFormats(*owner_, currentBlock().blockNumber(),
+          [this](int col, const QTextCharFormat &fmt) { setFormat(col, 1, fmt); });
     auto *data = dynamic_cast<SqlLexicalBlock *>(currentBlockUserData());
     if (next.commentDepth <= 1 && next.opener.isEmpty()) {
       if (data) data->continuation = {};
@@ -889,6 +895,7 @@ protected:
 
 private:
   bool log_;
+  const SqlEditor *owner_ = nullptr;
   quesail::sql::Dialect dialect_ = quesail::sql::Dialect::PostgreSQL;
   quesail::DatabaseKind commandKind_ = quesail::DatabaseKind::Unknown;
 };
@@ -1028,7 +1035,7 @@ void SqlReadOnlyView::setSourceSql(const QString &sql) {
     formatSql();
 }
 SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
-    : SqlTextView(parent), highlighter_(new SqlHighlighter(document())),
+    : SqlTextView(parent), highlighter_(new SqlHighlighter(document(), false, this)),
       completionList_(new SqlCompletionPopup(completionHost ? completionHost : this)),
       signaturePopup_(new SqlSignaturePopup(completionHost ? completionHost : this)) {
   highlighter_->setParent(this);
@@ -1044,7 +1051,7 @@ SqlEditor::SqlEditor(QWidget *parent, QWidget *completionHost)
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, [this] {
     if (isJsonContext() && !updatingJsonVisibility_) revealJsonLine(textCursor().block());
     if (indentGuidesEnabled_) onEditorIndentGuideCursorMoved(*this);
-    if (bracketPairGuidesEnabled_) onEditorBracketPairCursorMoved(*this);
+    onEditorBracketPairCursorMoved(*this);
     if (statementFrameEnabled_) onEditorStatementFrameCursorMoved(*this);
   });
   connect(this, &QPlainTextEdit::cursorPositionChanged, this, &SqlEditor::scheduleEditorSelections);
@@ -1518,6 +1525,7 @@ void SqlEditor::paintEvent(QPaintEvent *event) {
   SqlTextView::paintEvent(event);
   if (indentGuidesEnabled_) paintEditorIndentGuides(*this, event->rect());
   if (bracketPairGuidesEnabled_) paintEditorBracketPairGuides(*this, event->rect());
+  paintEditorBracketPairMatch(*this, event->rect());
   if (statementFrameEnabled_) paintEditorStatementFrame(*this, event->rect());
   if (gitGutter_) { QPainter bp(viewport()); gitGutter_->paintBlame(bp, event->rect()); }
   const auto spec = quesail::activeThemeSpec();
@@ -2982,6 +2990,14 @@ void SqlEditor::setDiffLineHighlights(QVector<QPair<int, QColor>> highlights) {
 quesail::sql::Dialect SqlEditor::bracketLexicalDialect() const {
   return displayDialect(highlightDialect_, extension_);
 }
+void SqlEditor::rehighlightSyntax() {
+  if (highlighter_ && highlighter_->document())
+    highlighter_->rehighlight();
+}
+void SqlEditor::rehighlightSyntaxBlock(const QTextBlock &block) {
+  if (highlighter_ && highlighter_->document() && block.isValid())
+    highlighter_->rehighlightBlock(block);
+}
 void SqlEditor::refreshTheme() {
   highlightInvalidated_ = true; highlightedBlocks_.clear();
   if (!largeDocument_ && highlighter_ && highlighter_->document()) {
@@ -3091,6 +3107,7 @@ void SqlEditor::updateEditorSelections() {
       selections << unused;
     }
   }
+  syncEditorRainbowBracketHighlights(*this);
   appendEditorBracketPairSelections(*this, selections);
   if (!largeDocument_ && document()->characterCount() <= 65536) {
     if (!isJsonContext()) {
@@ -3934,7 +3951,8 @@ bool requiresLargeEditor(const QString &text) {
 
 QString SqlEditor::textSnapshot() const {
   const auto *source = document();
-  if (snapshotDocument_ != source || snapshotRevision_ != source->revision()) {
+  if (snapshotDocument_ != source || snapshotRevision_ != source->revision() ||
+      int(snapshotText_.size()) != qMax(0, source->characterCount() - 1)) {
     snapshotDocument_ = source;
     snapshotRevision_ = source->revision();
     snapshotText_ = toPlainText();
@@ -3966,6 +3984,8 @@ SqlDocumentSnapshotPtr SqlEditor::documentSnapshot() const {
 void SqlEditor::setPlainText(const QString &text) {
   cstSession_.reset();
   cstTrackedText_.clear();
+  snapshotRevision_ = -1;
+  bracketCache_.reset();
   clearMultiCursors();
   expandAllJsonFolds();
   clearSnippetStops();
@@ -4103,6 +4123,8 @@ void SqlEditor::observeDocument() {
 void SqlEditor::installLargeDocument(QTextDocument *source) {
   cstSession_.reset();
   cstTrackedText_.clear();
+  snapshotRevision_ = -1;
+  bracketCache_.reset();
   clearMultiCursors();
   expandAllJsonFolds();
   jsonFolds_.clear();

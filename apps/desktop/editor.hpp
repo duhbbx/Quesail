@@ -168,6 +168,8 @@ public:
     bool statementFrameRiskHighlightEnabled() const { return statementFrameRiskHighlight_; }
     void setRainbowBracketsEnabled(bool enabled);
     bool rainbowBracketsEnabled() const { return rainbowBracketsEnabled_; }
+    void rehighlightSyntax();
+    void rehighlightSyntaxBlock(const QTextBlock &block);
     void setBracketPairGuidesEnabled(bool enabled);
     bool bracketPairGuidesEnabled() const { return bracketPairGuidesEnabled_; }
     void setDebugBreakpoints(const QMap<int,QPair<bool,QString>>&);
@@ -365,7 +367,10 @@ private:
     friend void paintEditorIndentGuides(const SqlEditor &, const QRect &);
     friend void onEditorIndentGuideCursorMoved(SqlEditor &);
     friend const BracketAnalysis &ensureEditorBracketAnalysis(const SqlEditor &);
+    friend void applyEditorRainbowBracketFormats(const SqlEditor &, int, const std::function<void(int, const QTextCharFormat &)> &);
+    friend void syncEditorRainbowBracketHighlights(SqlEditor &);
     friend void appendEditorBracketPairSelections(const SqlEditor &, QList<QTextEdit::ExtraSelection> &);
+    friend void paintEditorBracketPairMatch(const SqlEditor &, const QRect &);
     friend void paintEditorBracketPairGuides(const SqlEditor &, const QRect &);
     friend void onEditorBracketPairCursorMoved(SqlEditor &);
     friend void onEditorBracketPairViewportScrolled(SqlEditor &);
@@ -391,7 +396,9 @@ private:
     int lastIndentGuideBlock_ = -1;
     mutable std::unique_ptr<BracketAnalysis> bracketCache_;
     QPair<int, int> lastActiveBracketPair_{-1, -1};
+    QPair<int, int> lastMatchedCaretBracket_{-1, -1};
     int lastBracketScrollBlock_ = -1;
+    bool rehighlightingRainbow_ = false;
     bool debugGutter_=false,debugAssistance_=false,splTraceAssistance_=false,jdbcTraceAssistance_=false;
     int debugLine_=0;
     QString debugError_;
