@@ -767,7 +767,6 @@ private slots:
                 QVERIFY2(!spans[std::size_t(i)].compound,
                          "DuckDB BEGIN/BEGIN TRANSACTION must not be treated as a compound block");
             }
-            return spans;
         };
 
         const QString beginScript = QStringLiteral(
