@@ -116,7 +116,7 @@ add_library(quesail_sql_sema ${_quesail_sql_frontend_type}
     routine/procedural_cfg_cst_builder.cpp
     routine/procedural_flow_view.cpp
     printer/dump.cpp printer/dump_expr.cpp printer/dump_stmt.cpp printer/dump_query.cpp printer/dump_dialects.cpp printer/dump_dialect_ast.cpp printer/dump_ddl.cpp printer/dump_ddl_table.cpp printer/dump_ddl_alter.cpp printer/dump_ddl_objects.cpp printer/printer.cpp printer/printer_dialect_ast.cpp printer/printer_expr.cpp printer/printer_query.cpp
-    printer/printer_ddl.cpp printer/printer_ddl_table.cpp printer/printer_ddl_alter.cpp printer/printer_ddl_objects.cpp parser/incremental.cpp dialects/ext/sqlserver_dynamic.cpp dialects/ext/sqlserver_control_flow.cpp parser/compile_driver.cpp parser/embedded_sql_literal_check.cpp
+    printer/printer_ddl.cpp printer/printer_ddl_table.cpp printer/printer_ddl_alter.cpp printer/printer_ddl_objects.cpp parser/incremental.cpp dialects/ext/sqlserver_dynamic.cpp dialects/ext/sqlserver_control_flow.cpp parser/compile_driver.cpp parser/parser_hotpath.cpp parser/embedded_sql_literal_check.cpp
     parser/sema_dialect_checks.cpp dialects/ext/postgres_distinct_on.cpp)
 target_include_directories(quesail_sql_sema PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/../../../include"

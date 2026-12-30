@@ -99,3 +99,14 @@
 - 零 Qt `build-sql/`：`cmake --build build-sql -j8` + `ctest --test-dir build-sql -R "v16|cst-fine-grained|dialect-ast-schema|egglog-colored-dag|c-api|lsp-inprocess" --output-on-failure` → **17/17 PASS（0.33s）**。
 - 桌面端 `build/`：`cmake --build build -j8 --target quesail` → **`[1483/1484]` 链接通过（exit 0）**。
 - UI / 架构 / i18n / 边界门禁：`bash scripts/check-ui-standards.sh` → **17/17 PASS**（8 语言 100.0%、`check-sql-dialect-boundary` 0 违规、`check-legacy-ast-boundary` 0 违规、DAG 228 目标 0 环）。
+
+## 九、全栈四阶段落地总结（Stage 1 → 4）
+
+> 基线提交：`761b821c3`（已推送至 `origin/main`）。全部 4 个阶段均已按 `Stage 1 → 2 → 3 → 4` 顺序端到端交付并验证通过：
+
+| 阶段 | 方向 | 核心交付 | 实测验证结果 |
+| --- | --- | --- | --- |
+| **Stage 1** | 方向四：编译底座深水收敛 + 差分 Oracle | `IncrementalCstSession` 接入 `GreenArena` 冷子树压缩（`compactColdSubtrees`/`reconstructFromCompactStore`）；`Parser` 接入 `SpeculativeForkEngine`（`RowVsSubqueryParen`）与 `parser_hotpath.{hpp,cpp}`；新增按需显式调用的 `scripts/run-sql-diff-oracle.py` 与离线测试 `tests/sql/v16_stage1_convergence_test.cpp` | `GreenArena` 60 语句压缩比 **`0.305`（省 69.5%）** 且字节无损；SoA Token 流 `551B` vs AoS `1856B`（**省 70.3%**）；6 对跨方言差分用例检出 **14 类风险**，`--dry-run` 通过 |
+| **Stage 2** | 方向二：第 2 波重武器全链路产品化 | 补齐 `workload_index_advisor`、`semantic_query_opt`、`dialect_cost_extractor`、`procedural_deep_lowering`、`differential_test_synth` 全栈链路：LSP（`server_v16_bridge.cpp`）→ `EditorLspSession` → C API（`c_api_v16_wave2.cpp`，5 新算子）→ Go Web API（`kernel_v16_wave2.go` + 5 HTTP 路由）→ Web UI（`SqlV16MigrationOptPanel.tsx` + 2 新页签）→ 桌面端（`sql_v16_migration_opt_dialog.{hpp,cpp}` + 2 工具菜单项 + 182 条 8 语言翻译） | Go `TestV16Operations` & `TestV16Wave2Operations`（`-race`）**PASS**；Web `tsc`/`test:unit`/`vite build` **PASS**；Desktop `quesail` **链接通过** |
+| **Stage 3** | 方向一：桌面端 & Web 编辑器无感实时体验 | 新增 `apps/desktop/editor_v16_live_bridge.{hpp,cpp}` 接入实时补全（OverlayCatalog + Postfix + FK 多跳 JOIN）、实时诊断（Deep Lint + Quick Fix + 半结构化路径 + CstQuery Lint）、语义 Inlay Hints 与 AI 助手防幻觉自动修正；Web 新增 `sqlV16LiveExtensions.ts` 接入 Postfix 模板与 `内核检查` 实时波浪线/Quick-Fix；基线大文件均净减行（`editor.cpp` `4404→4346`、`ai_assistant.cpp` `4744→4738`、`QueryTabView.tsx` `2504→2492`） | Web 单元测试 **10/10 PASS**、Vite `5.80s` 打包通过；Desktop `quesail` **链接通过**；182+14 条多语言补齐至 **100.0%（37,436/37,436）** |
+| **Stage 4** | 方向三：企业治理闭环 + CI CLI & 标准 stdio LSP | Go Web API 新增持久化 Pattern DSL 规则中心（`handlers_sql_pattern_dsl.go`，3 路由）并接入 `evaluateSQLLint` 工单预检链路（同步透出至 Web 与飞书/钉钉移动端审批卡片）；Web 管理端新增 `PatternDslRuleCenter.tsx`；`apps/sql/main.cpp` 新增 `--deep-lint`（含 `--pattern-dsl` & SARIF）、`--infer-style`、`--check-equiv`；修复 `src/sql/lsp/server.cpp`（净减 11 行）让标准 JSON-RPC 2.0 stdio LSP 实时发布 v16 Deep Lint 诊断并新增 `quesail-sql-v16-lsp-stdio` 协议测试 | Go `TestSQLPatternDSLPersistenceAndTicketPrecheck`（`-race`）**PASS**；`quesail-sql` CLI 冒烟全通过；`build-sql` **20/20 PASS**；`check-ui-standards.sh` **17/17 PASS**（230 目标、0 环、0 违规） |

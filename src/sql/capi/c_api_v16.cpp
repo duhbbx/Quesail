@@ -392,6 +392,10 @@ std::string handleDirtyFormat(const json::Value &req) {
 
 } // namespace
 
+bool tryHandleV16Wave2CapiOp(std::string_view opLower,
+                             const char *requestJson,
+                             std::string &responseJsonOut);
+
 bool tryHandleV16CapiOp(std::string_view opLower,
                         const char *requestJson,
                         std::string &responseJsonOut) {
@@ -409,7 +413,7 @@ bool tryHandleV16CapiOp(std::string_view opLower,
   } else if (opLower == "dirty_format" || opLower == "dirty-format") {
     handler = handleDirtyFormat;
   } else {
-    return false;
+    return tryHandleV16Wave2CapiOp(opLower, requestJson, responseJsonOut);
   }
 
   try {

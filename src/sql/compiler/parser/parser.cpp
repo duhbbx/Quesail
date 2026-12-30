@@ -97,6 +97,7 @@ void Parser::setTypeTokenStream(const std::vector<Token> &tokens) {
   if(tokens.empty() || tokens.back().kind!=TokenKind::End || tokens.size()-1>context_.options.limits.tokens)
     throw std::invalid_argument("invalid type token stream");
   tokens_.clear();for(const auto &token:tokens)if(token.kind!=TokenKind::Comment)tokens_.push_back(token);
+  speculativeFork_.clear();
   mysqlClosingParens_.clear();
   lookaheadMemo_.clear();
   cursor_=0;

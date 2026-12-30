@@ -226,6 +226,9 @@ struct CompactBlockStats {
   std::size_t packedBlocks = 0;
   std::size_t arenaBytes = 0;
   std::size_t estimatedHeapBytes = 0;
+  std::size_t dedupNodeHits = 0;
+  std::size_t dedupTokenHits = 0;
+  std::size_t dedupSavedBytes = 0;
 
   double compressionRatio() const noexcept {
     return estimatedHeapBytes == 0

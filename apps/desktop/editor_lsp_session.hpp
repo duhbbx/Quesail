@@ -81,6 +81,33 @@ public:
       const std::string &uri,
       std::string_view dslText) const;
 
+  sql::optimizer::ConsolidatedIndexPlan solveWorkloadIndexes(
+      const std::string &uri,
+      const std::vector<sql::optimizer::WorkloadQuery> &workload,
+      const sql::optimizer::WorkloadIndexSolverOptions &options = {}) const;
+
+  sql::optimizer::SemanticOptReport optimizeSemantically(
+      const std::string &uri,
+      std::string_view sql,
+      const sql::optimizer::SemanticOptConfig &config = {}) const;
+
+  sql::optimizer::MultiDialectExtractionReport extractMultiDialectSql(
+      const std::string &uri,
+      std::string_view sql,
+      const std::vector<sql::compiler::DialectProfile> &targets) const;
+
+  sql::compiler::ProceduralDeepLoweringResult lowerProceduralMigration(
+      sql::compiler::DialectProfile source,
+      sql::compiler::DialectProfile target,
+      std::string_view sql) const;
+
+  sql::optimizer::DifferentialTestSuite synthesizeDifferentialTests(
+      const std::string &uri,
+      sql::compiler::DialectProfile source,
+      sql::compiler::DialectProfile target,
+      std::string_view sourceSql,
+      std::string_view targetSql) const;
+
   bool hasDocument(const std::string &uri) const;
 
   bool loadSchemaSql(

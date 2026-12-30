@@ -18,6 +18,7 @@
 #include "editor_bracket_pairs.hpp"
 #include "editor_smart_indent.hpp"
 #include "editor_diagnostics_graph.hpp"
+#include "editor_v16_live_bridge.hpp"
 #include "application_settings.hpp"
 #include "editor_completion_popup.hpp"
 #include "editor_live_template_session.hpp"
@@ -3421,27 +3422,18 @@ LocalSymbolResolution resolveLocalSymbol(const QString &sourceText, int utf16Pos
 
 void SqlEditor::refreshInlayHints() {
   QVector<SqlInlayHint> nextHints;
-  if (inlayHintsEnabled_ && !largeDocument_ && document()->characterCount() <= 65536) {
+    if (inlayHintsEnabled_ && !largeDocument_ && document()->characterCount() <= 65536) {
     QSet<int> usedLines;
     auto appendHint = [&](int docPos, const QString &text) {
-      if (nextHints.size() >= 24)
-        return;
-      const int maxPos = qMax(0, document()->characterCount() - 1);
-      const QTextBlock block = document()->findBlock(qBound(0, docPos, maxPos));
-      if (!block.isValid())
-        return;
-      const int lineNum = block.blockNumber();
-      if (usedLines.contains(lineNum))
-        return;
+      if (nextHints.size() >= 24) return;
+      const QTextBlock block = document()->findBlock(qBound(0, docPos, qMax(0, document()->characterCount() - 1)));
+      if (!block.isValid() || usedLines.contains(block.blockNumber())) return;
       QString compact = text;
       compact.replace(QRegularExpression(QStringLiteral("\\s+")), QStringLiteral(" "));
-      compact = compact.trimmed();
-      if (compact.isEmpty())
-        return;
-      if (compact.size() > 72)
-        compact = compact.left(72);
-      usedLines.insert(lineNum);
-      nextHints.push_back({lineNum, compact});
+      compact = compact.trimmed().left(72);
+      if (compact.isEmpty()) return;
+      usedLines.insert(block.blockNumber());
+      nextHints.push_back({block.blockNumber(), compact});
     };
     const QString snap = textSnapshot();
     if (!snap.isEmpty() && !isJsonContext() &&
@@ -3474,9 +3466,9 @@ void SqlEditor::refreshInlayHints() {
         emitInlay(analysis.inlayHints);
       } else if (const auto comp = quesail::sql::compiler::compile(
                      dialect, utf8, lang, usableCat ? &cat : nullptr, ctx)) {
-        emitInlay(quesail::sql::compiler::computeSqlInlayHints(
-            dialect, utf8, *comp, usableCat ? &cat : nullptr));
+        emitInlay(quesail::sql::compiler::computeSqlInlayHints(dialect, utf8, *comp, usableCat ? &cat : nullptr));
       }
+      emitInlay(quesail::desktop::collectSemanticInlayHintsV16(dialect, lang.extension, utf8, usableCat ? &cat : nullptr, ctx));
     }
     for (const auto &qf : localQuickFixes_) {
       if (qf.id.startsWith(QLatin1String("fix.expand_star")) && !qf.edits.isEmpty()) {

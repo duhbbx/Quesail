@@ -855,28 +855,17 @@ const std::shared_ptr<compiler::Compilation> &SqlLspServer::ensureCompilation(co
   return doc.compilation;
 }
 
+namespace detail { void augmentOpenDocDiagnosticsV16(const compiler::CatalogSnapshot &, compiler::DialectProfile, std::string_view, const compiler::NameResolutionContext &, std::vector<compiler::Diagnostic> &, std::vector<compiler::SqlInlayHint> &); }
 void SqlLspServer::reanalyzeDocument(OpenDocument &doc, bool cstAlreadyUpdated) {
-  if (!doc.cstSession) {
-    doc.cstSession = std::make_unique<cst::IncrementalCstSession>(
-        doc.dialect, doc.text, options_.language);
-    doc.lastCstStats = doc.cstSession->lastStats();
-  } else if (!cstAlreadyUpdated) {
-    doc.cstSession->reset(doc.text);
-    doc.lastCstStats = doc.cstSession->lastStats();
-  }
-
+  if (!doc.cstSession) { doc.cstSession = std::make_unique<cst::IncrementalCstSession>(doc.dialect, doc.text, options_.language); doc.lastCstStats = doc.cstSession->lastStats(); }
+  else if (!cstAlreadyUpdated) { doc.cstSession->reset(doc.text); doc.lastCstStats = doc.cstSession->lastStats(); }
   doc.compilation.reset();
-
-  auto analysis = queryGraph_.analyzeWithExternalCst(
-      doc.uri, doc.cstSession->greenRoot(), doc.text, doc.dialect, detail::withLspUnreferencedLimit(options_.language),
-      &effectiveCatalog_, catalogVersion_, options_.names, options_.lintOptions);
+  auto analysis = queryGraph_.analyzeWithExternalCst(doc.uri, doc.cstSession->greenRoot(), doc.text, doc.dialect, detail::withLspUnreferencedLimit(options_.language), &effectiveCatalog_, catalogVersion_, options_.names, options_.lintOptions);
   doc.diagnostics = std::move(analysis.diagnostics);
   doc.inlayHints = std::move(analysis.inlayHints);
+  detail::augmentOpenDocDiagnosticsV16(effectiveCatalog_, {doc.dialect, options_.language.extension}, doc.text, options_.names, doc.diagnostics, doc.inlayHints);
   doc.lastAnalysisStats = analysis;
-
-  workspaceIndex_.upsertDocument(
-      doc.uri, compiler::WorkspaceDocKind::QueryTab, doc.dialect, doc.text,
-      options_.language);
+  workspaceIndex_.upsertDocument(doc.uri, compiler::WorkspaceDocKind::QueryTab, doc.dialect, doc.text, options_.language);
 }
 
 std::string

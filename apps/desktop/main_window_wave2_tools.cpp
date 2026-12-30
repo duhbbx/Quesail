@@ -13,6 +13,7 @@
 #include "referential_subset_pane.hpp"
 #include "schema_payload_dialog.hpp"
 #include "schema_payload_preview_widget.hpp"
+#include "sql_v16_migration_opt_dialog.hpp"
 #include "sql_v16_tools_dialog.hpp"
 #include "storage_waste_pane.hpp"
 #include "wire_proxy_pane.hpp"
@@ -95,6 +96,18 @@ void appendWave2ToolsMenuActions(QMenu *toolsMenu, MainWindow *window) {
                       openSqlStyleAndPatternDslDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
                   })
         ->setObjectName(QStringLiteral("toolSqlStylePatternDsl"));
+    addIconAction(*toolsMenu, QuickActionIcon::Check,
+                  quesail::trText(QStringLiteral("工作负载索引与语义优化")),
+                  window, [window] {
+                      openSqlWorkloadAndSqoDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
+                  })
+        ->setObjectName(QStringLiteral("toolSqlWorkloadSqo"));
+    addIconAction(*toolsMenu, QuickActionIcon::Network,
+                  quesail::trText(QStringLiteral("跨库迁移降级与差分验证")),
+                  window, [window] {
+                      openSqlMigrationAndDiffDialog(window, {}, sql::compiler::Dialect::Oracle);
+                  })
+        ->setObjectName(QStringLiteral("toolSqlMigrationDiff"));
     appendAppLockMenuActions(toolsMenu, window);
 }
 

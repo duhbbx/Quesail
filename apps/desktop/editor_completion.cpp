@@ -14,6 +14,7 @@
 #include <QSet>
 #include "editor_completion.hpp"
 #include "editor_lsp_completion_bridge.hpp"
+#include "editor_v16_live_bridge.hpp"
 #include "nosql_editor_completion.hpp"
 #include "editor_offsets.hpp"
 #include "quesail/sql/compiler/signature_help.hpp"
@@ -723,6 +724,10 @@ void CompletionTask::runGuardedInner() {
     }
     if (cachedCst && cachedCstSource == *analysis) { options.cachedCst = cachedCst; options.cachedCstRoot = cachedCst; options.cachedCstSource = cachedCstSource; }
     auto completed = sc::completeSql(dialect, std::move(*analysis), std::size_t(byteCursor), hasMetadata ? &catalog : nullptr, context, options);
+    quesail::desktop::augmentDesktopCompletionsV16(
+        dialect, options.language.extension,
+        std::string_view(bytes.constData(), std::size_t(bytes.size())),
+        std::size_t(byteCursor), hasMetadata ? &catalog : nullptr, context, completed);
     std::unordered_map<std::size_t, int> positions{{0, 0}};
     const auto documentPosition = [&](std::size_t offset) {
       if (useDocSnap)

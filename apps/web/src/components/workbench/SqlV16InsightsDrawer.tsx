@@ -22,6 +22,10 @@ import {
   type InferFormatStyleResponse,
   type ValidateAiResponse
 } from '../../api/sqlKernelApi';
+import {
+  SqlV16MigrationDiffPanel,
+  SqlV16WorkloadSqoPanel
+} from './SqlV16MigrationOptPanel';
 
 interface SqlV16InsightsDrawerProps {
   open: boolean;
@@ -387,6 +391,18 @@ export const SqlV16InsightsDrawer: React.FC<SqlV16InsightsDrawerProps> = ({
                 )}
               </Space>
             )
+          },
+          {
+            key: 'workload-sqo',
+            label: '索引与 SQO 优化',
+            children: (
+              <SqlV16WorkloadSqoPanel dialect={dialect} sql={sql} onApplySql={onApplySql} />
+            )
+          },
+          {
+            key: 'migration-diff',
+            label: '跨库迁移与差分',
+            children: <SqlV16MigrationDiffPanel dialect={dialect} sql={sql} />
           }
         ]}
       />

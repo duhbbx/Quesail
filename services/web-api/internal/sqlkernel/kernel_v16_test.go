@@ -110,3 +110,100 @@ func TestV16Operations(t *testing.T) {
 		t.Fatalf("expected untouched statement verbatim, got: %s", fmtResp.SQL)
 	}
 }
+
+func TestV16Wave2Operations(t *testing.T) {
+	lib := findBuildLib(t)
+	if lib == "" {
+		t.Skip("libquesail_sql_c not built; skipping native v16 wave2 C ABI test")
+	}
+	t.Setenv("QUESAIL_SQL_C_LIB", lib)
+	k := Default()
+	if !k.Available() {
+		t.Fatalf("expected sqlkernel to load %s", lib)
+	}
+
+	cat := &V16Catalog{
+		Tables: []V16CatalogTable{
+			{
+				Name:       "users",
+				PrimaryKey: []string{"id"},
+				Columns: []V16CatalogColumn{
+					{Name: "id", Type: "int", Nullable: boolPtr(false)},
+					{Name: "name", Type: "varchar", Nullable: boolPtr(true)},
+				},
+			},
+			{
+				Name:       "orders",
+				PrimaryKey: []string{"id"},
+				Columns: []V16CatalogColumn{
+					{Name: "id", Type: "int", Nullable: boolPtr(false)},
+					{Name: "user_id", Type: "int", Nullable: boolPtr(false)},
+					{Name: "amount", Type: "int", Nullable: boolPtr(true)},
+					{Name: "status", Type: "varchar", Nullable: boolPtr(true)},
+				},
+				ForeignKeys: []V16CatalogForeignKey{
+					{Columns: []string{"user_id"}, RefTable: "users", RefColumns: []string{"id"}},
+				},
+			},
+		},
+	}
+
+	// 1. workload_index_plan
+	idxResp, err := k.WorkloadIndexPlan(WorkloadIndexPlanRequest{
+		Dialect: "postgresql",
+		Catalog: cat,
+		Queries: []WorkloadQueryInput{
+			{SQL: "SELECT id, amount FROM orders WHERE user_id = 1 AND status = 'paid'", Weight: 10},
+			{SQL: "SELECT id FROM orders WHERE user_id = 2", Weight: 5},
+		},
+		ExistingIndexes: []ExistingIndexInput{
+			{IndexName: "idx_orders_pk_dup", TableName: "orders", KeyColumns: []string{"id"}},
+		},
+	})
+	if err != nil || !idxResp.OK || len(idxResp.RedundantExistingIndexes) == 0 {
+		t.Fatalf("WorkloadIndexPlan unexpected: err=%v resp=%+v", err, idxResp)
+	}
+
+	// 2. semantic_optimize
+	sqoResp, err := k.SemanticOptimize(SemanticOptimizeRequest{
+		Dialect: "postgresql",
+		Catalog: cat,
+		SQL:     "SELECT o.id FROM orders o JOIN users u ON o.user_id = u.id",
+	})
+	if err != nil || !sqoResp.OK {
+		t.Fatalf("SemanticOptimize unexpected: err=%v resp=%+v", err, sqoResp)
+	}
+
+	// 3. multi_dialect_extract
+	mdResp, err := k.MultiDialectExtract(MultiDialectExtractRequest{
+		Dialect: "postgresql",
+		Catalog: cat,
+		SQL:     "SELECT id, COUNT(*) FROM orders GROUP BY id",
+		Targets: []string{"postgresql", "mysql", "oracle", "sqlserver"},
+	})
+	if err != nil || !mdResp.OK || len(mdResp.Targets) != 4 {
+		t.Fatalf("MultiDialectExtract unexpected: err=%v resp=%+v", err, mdResp)
+	}
+
+	// 4. procedural_deep_lower
+	plResp, err := k.ProceduralDeepLower(ProceduralDeepLowerRequest{
+		SourceDialect: "oracle",
+		TargetDialect: "postgresql",
+		SQL:           "DECLARE PRAGMA AUTONOMOUS_TRANSACTION; BEGIN RAISE_APPLICATION_ERROR(-20001, 'boom'); EXCEPTION WHEN DUP_VAL_ON_INDEX THEN NULL; END;",
+	})
+	if err != nil || !plResp.OK || !plResp.HandledAutonomousTx || !plResp.MappedErrorCodes {
+		t.Fatalf("ProceduralDeepLower unexpected: err=%v resp=%+v", err, plResp)
+	}
+
+	// 5. diff_test_synth
+	diffResp, err := k.DiffTestSynth(DiffTestSynthRequest{
+		SourceDialect: "oracle",
+		TargetDialect: "postgresql",
+		SourceSQL:     "SELECT id, note FROM orders WHERE note = '' ORDER BY id",
+		TargetSQL:     "SELECT id, note FROM orders WHERE note = '' ORDER BY id",
+		Catalog:       cat,
+	})
+	if err != nil || !diffResp.OK || len(diffResp.Hazards) == 0 || len(diffResp.SeedInserts) == 0 {
+		t.Fatalf("DiffTestSynth unexpected: err=%v resp=%+v", err, diffResp)
+	}
+}

@@ -653,7 +653,13 @@ std::shared_ptr<const GreenNode> CompactGreenStore::unpack(std::uint64_t key) co
 
 CompactBlockStats CompactGreenStore::stats() const {
   std::lock_guard<std::mutex> lock(mutex_);
-  return CompactBlockStats{roots_.size(), arena_.arenaBytes(), estimatedHeapBytes_};
+  return CompactBlockStats{
+      roots_.size(),
+      arena_.arenaBytes(),
+      estimatedHeapBytes_,
+      arena_.dedupNodeHits(),
+      arena_.dedupTokenHits(),
+      arena_.dedupSavedBytes()};
 }
 
 void CompactGreenStore::clear() {

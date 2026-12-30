@@ -5,12 +5,17 @@
 #include "quesail/sql/compiler/ide_v16_intellisense.hpp"
 #include "quesail/sql/compiler/lexer_bridge.hpp"
 #include "quesail/sql/compiler/overlay_catalog.hpp"
+#include "quesail/sql/compiler/procedural_deep_lowering.hpp"
 #include "quesail/sql/compiler/procedural_rvsdg.hpp"
 #include "quesail/sql/compiler/procedural_taint_ai.hpp"
 #include "quesail/sql/compiler/semistructured_fd_analysis.hpp"
 #include "quesail/sql/optimizer/counterexample_generator.hpp"
 #include "quesail/sql/optimizer/deep_semantic_lint.hpp"
+#include "quesail/sql/optimizer/dialect_cost_extractor.hpp"
+#include "quesail/sql/optimizer/differential_test_synth.hpp"
+#include "quesail/sql/optimizer/semantic_query_opt.hpp"
 #include "quesail/sql/optimizer/sql_pattern_dsl.hpp"
+#include "quesail/sql/optimizer/workload_index_advisor.hpp"
 #include <algorithm>
 #include <cctype>
 #include <string>
@@ -223,6 +228,23 @@ void augmentDiagnosticsAndHintsV16(
   }
 }
 
+void augmentOpenDocDiagnosticsV16(
+    const compiler::CatalogSnapshot &baseCatalog,
+    compiler::DialectProfile profile,
+    std::string_view docText,
+    const compiler::NameResolutionContext &baseNames,
+    std::vector<compiler::Diagnostic> &diags,
+    std::vector<compiler::SqlInlayHint> &hints) {
+  const auto overlay = buildDocumentOverlayCatalog(baseCatalog, profile, docText, std::string_view::npos);
+  LspDiagnosticsBundle bundle;
+  bundle.diagnostics = std::move(diags);
+  bundle.inlayHints = std::move(hints);
+  std::unordered_set<std::string> seenFixes;
+  augmentDiagnosticsAndHintsV16(profile, docText, overlay, namesForProfile(baseNames, profile.dialect), bundle, seenFixes);
+  diags = std::move(bundle.diagnostics);
+  hints = std::move(bundle.inlayHints);
+}
+
 } // namespace detail
 
 std::string SqlLspServer::formatDirtyRanges(
@@ -290,6 +312,75 @@ std::vector<compiler::Diagnostic> SqlLspServer::lintWithPatternDsl(
   if (rules.empty()) return {};
   return optimizer::lintWithPatternRules(
       compiler::DialectProfile{doc.dialect, options_.language.extension}, doc.text, rules);
+}
+
+optimizer::ConsolidatedIndexPlan SqlLspServer::solveWorkloadIndexes(
+    std::string_view uri,
+    const std::vector<optimizer::WorkloadQuery> &workload,
+    const optimizer::WorkloadIndexSolverOptions &options) const {
+  const auto it = documents_.find(std::string(uri));
+  const compiler::Dialect dialect = (it != documents_.end()) ? it->second.dialect : options_.defaultDialect;
+  const compiler::DialectProfile profile{dialect, options_.language.extension};
+  if (it != documents_.end()) {
+    const auto overlay = detail::buildDocumentOverlayCatalog(
+        effectiveCatalog_, profile, it->second.text, std::string_view::npos);
+    return optimizer::solveWorkloadIndexPlan(profile, overlay, workload, options);
+  }
+  return optimizer::solveWorkloadIndexPlan(profile, effectiveCatalog_, workload, options);
+}
+
+optimizer::SemanticOptReport SqlLspServer::optimizeSemantically(
+    std::string_view uri,
+    std::string_view sql,
+    const optimizer::SemanticOptConfig &config) const {
+  const auto it = documents_.find(std::string(uri));
+  const compiler::Dialect dialect = (it != documents_.end()) ? it->second.dialect : options_.defaultDialect;
+  const compiler::DialectProfile profile{dialect, options_.language.extension};
+  const auto names = namesForProfile(options_.names, dialect);
+  if (it != documents_.end()) {
+    const auto overlay = detail::buildDocumentOverlayCatalog(
+        effectiveCatalog_, profile, it->second.text, std::string_view::npos);
+    return optimizer::runSemanticQueryOptimization(profile, sql, overlay, names, config);
+  }
+  return optimizer::runSemanticQueryOptimization(profile, sql, effectiveCatalog_, names, config);
+}
+
+optimizer::MultiDialectExtractionReport SqlLspServer::extractMultiDialectSql(
+    std::string_view uri,
+    std::string_view sql,
+    const std::vector<compiler::DialectProfile> &targets) const {
+  const auto it = documents_.find(std::string(uri));
+  const compiler::Dialect dialect = (it != documents_.end()) ? it->second.dialect : options_.defaultDialect;
+  const compiler::DialectProfile profile{dialect, options_.language.extension};
+  const auto names = namesForProfile(options_.names, dialect);
+  if (it != documents_.end()) {
+    const auto overlay = detail::buildDocumentOverlayCatalog(
+        effectiveCatalog_, profile, it->second.text, std::string_view::npos);
+    return optimizer::extractBestSqlAcrossDialects(profile, sql, targets, &overlay, names);
+  }
+  return optimizer::extractBestSqlAcrossDialects(profile, sql, targets, &effectiveCatalog_, names);
+}
+
+compiler::ProceduralDeepLoweringResult SqlLspServer::lowerProceduralMigration(
+    compiler::DialectProfile source,
+    compiler::DialectProfile target,
+    std::string_view sql) const {
+  return compiler::lowerProceduralDeepSemantics(source, target, sql);
+}
+
+optimizer::DifferentialTestSuite SqlLspServer::synthesizeDifferentialTests(
+    std::string_view uri,
+    compiler::DialectProfile source,
+    compiler::DialectProfile target,
+    std::string_view sourceSql,
+    std::string_view targetSql) const {
+  const auto it = documents_.find(std::string(uri));
+  if (it != documents_.end()) {
+    const auto overlay = detail::buildDocumentOverlayCatalog(
+        effectiveCatalog_, source, it->second.text, std::string_view::npos);
+    return optimizer::synthesizeDifferentialTestSuite(source, target, sourceSql, targetSql, &overlay);
+  }
+  return optimizer::synthesizeDifferentialTestSuite(source, target, sourceSql, targetSql, &effectiveCatalog_);
 }
 
 } // namespace quesail::sql::lsp

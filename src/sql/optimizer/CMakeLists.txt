@@ -148,6 +148,7 @@ quesail_configure_sql_lib(quesail_sql_lsp)
 add_library(quesail_sql_c SHARED
     ../capi/c_api.cpp
     ../capi/c_api_v16.cpp
+    ../capi/c_api_v16_wave2.cpp
 )
 target_link_libraries(quesail_sql_c PRIVATE quesail_sql_lsp)
 quesail_configure_sql_lib(quesail_sql_c)
@@ -402,4 +403,16 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-v16-hotpath-integration PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-v16-hotpath-integration COMMAND quesail-sql-v16-hotpath-integration)
  set_tests_properties(quesail-sql-v16-hotpath-integration PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-v16-stage1-convergence "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_stage1_convergence_test.cpp")
+ target_link_libraries(quesail-sql-v16-stage1-convergence PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-v16-stage1-convergence PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-v16-stage1-convergence COMMAND quesail-sql-v16-stage1-convergence)
+ set_tests_properties(quesail-sql-v16-stage1-convergence PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-v16-lsp-stdio "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v16_lsp_stdio_protocol_test.cpp")
+ target_link_libraries(quesail-sql-v16-lsp-stdio PRIVATE quesail_sql_lsp Threads::Threads)
+ set_target_properties(quesail-sql-v16-lsp-stdio PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-v16-lsp-stdio COMMAND quesail-sql-v16-lsp-stdio)
+ set_tests_properties(quesail-sql-v16-lsp-stdio PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

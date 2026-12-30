@@ -513,6 +513,8 @@ set(quesail_desktop_library_sources
     apps/desktop/sql_file_dialog.cpp
     apps/desktop/sql_format_profiles_ui.cpp
     apps/desktop/sql_v16_tools_dialog.cpp
+    apps/desktop/sql_v16_migration_opt_dialog.cpp
+    apps/desktop/editor_v16_live_bridge.cpp
     apps/desktop/sql_formatting.cpp
     apps/desktop/statement_controller.cpp
     apps/desktop/table_design_controller.cpp

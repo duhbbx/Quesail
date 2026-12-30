@@ -5,6 +5,7 @@ import type { CompletionContext, CompletionResult } from '@codemirror/autocomple
 import type { SqlDiagnosticItem } from '../types/api';
 import type { SqlFoldRegion } from '../api/sqlOutlineClient';
 import { matchLiveTemplates } from '../utils/sqlLiveTemplates';
+import { expandSqlPostfixAtCursor } from '../utils/sqlV16LiveExtensions';
 
 export const setSqlFoldsEffect = StateEffect.define<SqlFoldRegion[]>();
 
@@ -24,6 +25,22 @@ export const sqlFoldsField = StateField.define<SqlFoldRegion[]>({
 
 export function createLiveTemplateCompletions(getDialect: () => string | undefined) {
   return (context: CompletionContext): CompletionResult | null => {
+    const postfix = expandSqlPostfixAtCursor(context.state.doc.toString(), context.pos, getDialect());
+    if (postfix) {
+      return {
+        from: postfix.from,
+        to: postfix.to,
+        options: [
+          {
+            label: postfix.label,
+            detail: postfix.detail,
+            type: 'snippet',
+            apply: postfix.apply,
+            boost: 20
+          }
+        ]
+      };
+    }
     const word = context.matchBefore(/[a-zA-Z_][a-zA-Z0-9_]*/);
     if (!word || (word.from === word.to && !context.explicit)) return null;
     const templates = matchLiveTemplates(getDialect(), word.text);

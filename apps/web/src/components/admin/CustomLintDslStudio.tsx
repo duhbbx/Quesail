@@ -16,6 +16,7 @@ import {
 } from '../../api/sqlKernelClient';
 import { CodeMirrorEditor } from '../CodeMirrorEditor';
 import { showErrorModal } from '../ErrorDialog';
+import { PatternDslRuleCenter } from './PatternDslRuleCenter';
 
 const PRESET_DSL_TEMPLATES: Record<string, { label: string; yaml: string }> = {
   baseline: {
@@ -301,6 +302,7 @@ export const CustomLintDslStudio: React.FC = () => {
         )}
         {!result && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="点击「运行沙箱校验」查看规则命中与快速修复" />}
       </Card>
+      <PatternDslRuleCenter />
     </Space>
   );
 };
