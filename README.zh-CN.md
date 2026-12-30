@@ -43,7 +43,7 @@
   <img src="https://img.shields.io/badge/Apache%20Kafka-231F20?style=flat-square&logo=apachekafka&logoColor=white" alt="Kafka" />
   <img src="https://img.shields.io/badge/SSH%20%2F%20SFTP-10B981?style=flat-square" alt="SSH/SFTP" />
   <img src="https://img.shields.io/badge/S3%20%2F%20OSS-0EA5E9?style=flat-square" alt="对象存储" />
-  <a href="#支持的连接与引擎"><img src="https://img.shields.io/badge/更多%20130%2B%20数据源-334155?style=flat-square" alt="130+ 数据源" /></a>
+  <a href="#支持的连接与引擎"><img src="https://img.shields.io/badge/更多%20230%2B%20数据源-334155?style=flat-square" alt="230+ 数据源" /></a>
 </p>
 
 <p>
@@ -162,10 +162,10 @@ docker pull duhbbx/quesail-web:slim
 
 ### SQL 工作区、Compiler v2 与 IDE 级 LSP 工具链
 
-- **无损 CST 语法树与格式化** — 基于 Green/Red 无损 CST（Concrete Syntax Tree）实现递归格式化（支持 `.editorconfig` 与风格预设）、残缺 SQL 容错恢复，覆盖 100+ 方言原生语法（可通过 `-DQUESAIL_COMPILER_ONLY=ON` 单独构建无 UI 的 `quesail-sql` CLI）。
-- **语义规范检查、Quick-Fix 与重写 DSL** — 内置 40+ 条语义陷阱 Lint 规则，支持自定义 YAML/JSON 规则包、UTF-8 精确 Quick-Fix 自动修复、声明式 Rewrite Rule DSL 与动态 JSON Dialect Manifests。
+- **无损 CST、IR 优化与形式化校验** — 基于 Green/Red 无损 CST（Concrete Syntax Tree）实现递归格式化（支持 `.editorconfig` 与风格预设）与残缺 SQL 容错恢复，集成 Egglog E-Graph 等价优化、MLIR 风格渐进式 IR 升降级、RVSDG 过程式代码发射、双向/细化类型分析、解析符号索引与 DDL 迁移安全性证明，覆盖 100+ 方言原生语法（可通过 `-DQUESAIL_COMPILER_ONLY=ON` 单独构建无 UI 的 `quesail-sql` CLI）。
+- **语义规范检查、Quick-Fix 与重写 DSL** — 内置 60+ 条语义陷阱 Lint 规则（含未使用 CTE / 子查询列淡出提示），支持自定义 YAML/JSON 规则包、UTF-8 精确 Quick-Fix 自动修复、声明式 Rewrite Rule DSL 与动态 JSON Dialect Manifests。
 - **SQL LSP 与重构引擎** — 独立 SQL LSP 服务端，支持跨标签/工作区 `Find Usages`、安全重命名与重构预览弹窗（`extract_cte`、`inline_cte`、`rename_symbol`、`qualify_columns`、`expand_star`）。
-- **高效率编辑与安全护栏** — 左侧停靠可折叠 SQL 结构导航（Outline）、多选/全复制问题面板（Problems）、智能行注释、全局与单标签页「出错继续」、`EXPLAIN ANALYZE` 实时成本校准、生产环境水印（实时预览）、子序列模糊补全与可嵌套 `{{snippet: name}}` 查询片段（[查询片段指南](docs/query-snippets.md)）。
+- **IDE 级编辑与 Git 脚本仓库** — 左侧停靠可折叠 SQL 结构导航（Outline）、多选/全复制问题面板（Problems）、Vim 模式、多光标编辑、彩虹括号配对、当前语句框与 DDL/高危徽章、智能行注释、SQL 脚本引用指令（`@file` / `\i` / `SOURCE`）、参数化 SQL 历史弹窗、外键悬浮穿透、方言级 AutoReplace 与 Live Templates、Local History 时光机、`EXPLAIN ANALYZE` 实时成本校准、生产环境水印、子序列模糊补全、可嵌套 `{{snippet: name}}` 查询片段（[查询片段指南](docs/query-snippets.md)），以及右侧停靠 **Git 脚本仓库与 SQLite 索引查询库**（树形视图、Diff、文件历史与 Gutter 变更标记）。
 
 ### 异构迁移工作台与存量 SQL 批量评估
 
@@ -177,7 +177,8 @@ docker pull duhbbx/quesail-web:slim
 
 - **全覆盖对象浏览** — 分组连接导航、系统库/模式过滤、交互式依赖图，覆盖表、视图（[视图指南](docs/view-objects.md)）、物化/索引视图、序列（[序列指南](docs/sequence-objects.md)）、函数/过程/触发器（[例程支持](docs/routine-object-support.md)）、分栏程序包（[程序包指南](docs/package-objects.md)）、事件与定时任务（`pg_cron`、`pg_job`、MySQL Event）、同义词、扩展、外部表、账号权限、TiDB 放置策略及 Dolt 分支/标签/远程管理（[对象支持矩阵](docs/database-object-support-matrix.md)）。
 - **ER 数据建模与比对** — 本地 `.qmodel` 工程持久化、逆向工程、可视化关联编辑、与线上库持续 Diff 并生成迁移 SQL，支持导出 PNG、Markdown、Word 与 PDF（含目录）。
-- **桌面端效率增强** — 多连接异构 SQL 联合执行（`multi-query`）、本地文件 SQL 分析（CSV/Excel/Parquet via DuckDB/SQLite）、文件直接关联打开（`.sql`、`.qmodel`、SQLite/DuckDB/H2 `.mv.db`、CSV）、服务器监控看板（指标/会话/锁，含达梦 8 与低权限 SQL Server）、SQLite 持久化后台任务中心、批量对象重命名与表子对象（索引/外键）批量操作、高级结果导出（XLSX 表头注释/Sheet 名、CSV NULL 文本、公式转义）、原生并行 MySQL Dump（支持 SSH）、SQLite SQLCipher、Firebird 3/4/5 与 DuckDB 深度工具集，以及解耦 Worker 生命周期管理（`worker-versions.json`）。
+- **桌面端效率增强** — 多连接异构 SQL 联合执行（`multi-query`）、本地文件 SQL 分析（CSV/Excel/Parquet via DuckDB/SQLite）、关系型分区表全链路管理、OLAP 原生 ALTER 表设计器（ClickHouse/Doris/StarRocks）、GaussDB M 兼容模式、四级数据库/模式重命名、过期密码在线修改、网格列冻结、变更 SQL 审核栏、单元格智能解析（时间戳/JWT/Base64/GeoJSON）、选区汇总与一键透视、数据集画像、无主键表网格编辑、交互式离线 HTML 数据字典导出、文件直接关联打开（`.sql`、`.qmodel`、SQLite/DuckDB/H2 `.mv.db`、CSV）、服务器监控看板（含达梦 8 与低权限 SQL Server）、SQLite 持久化后台任务中心、批量对象重命名与表子对象批量操作、高级结果导出、原生并行 MySQL Dump（支持 SSH）、SQLite SQLCipher、Firebird 3/4/5 与 DuckDB 深度工具集，以及解耦 Worker 生命周期管理（`worker-versions.json`）。
+- **桌面端数据治理工作台** — 内置「参照完整 + 一致性脱敏」子集抽取工作台、存储与冗余索引瘦身顾问、以及一键隐私合规与敏感数据残留扫描器（均同步接入 `quesail-cli` 与 MCP）。
 
 ### 存储过程与例程调试
 
@@ -191,30 +192,33 @@ docker pull duhbbx/quesail-web:slim
 - **细粒度权限管控** — 按连接独立配置访问级别（`Disabled`、`Schema`、`ReadOnly`、`DataWrite`、`FullAccess`）、分库作用域限制、审计日志记录与桌面工作台联动（`quesail_open_object`、`quesail_open_sql_draft`）。
 - **全连接类型 MCP 工具集** — 覆盖 SQL 目录/模式/对象/DDL/依赖/搜索/执行计划/查询/采样/执行/快照会话，以及 Redis/Valkey、MongoDB/DocumentDB、通用命令与服务引擎、远程 SSH/SFTP 专用工具集。
 
-### SSH 运维、对象存储、主题与多语言
+### 工作区安全、SSH 运维、对象存储、主题与多语言
 
-- **SSH、SFTP 与集群运维** — 交互式终端、SFTP 文件浏览与编辑、多级跳板机、端口转发（含通过 SSH 打开远程 SQLite）、进程/Systemd/Docker 管理、Nginx 与 FRP 配置校验重载、DNS/防火墙检查及多主机广播命令。
-- **对象存储与通信调试** — 支持 Amazon S3、阿里云 OSS、MinIO、七牛云 Kodo 与自定义 S3 的 SigV4 签名浏览/上传/下载；内置独立于 GUI 线程的 TCP、Telnet（RFC 854）与串口调试工具。
-- **主题、多语言与自动更新** — 内置 **4 套主题**（`light`、`dark`、`light-green`、`light-yellow`）并支持自定义 JSON 主题；桌面端支持 **8 种语言**（`zh_CN`、`zh_TW`、`en_US`、`fr_FR`、`de_DE`、`ja_JP`、`ko_KR`、`es_ES`），Web 端支持 **4 种语言**（`zh_CN`、`en_US`、`zh_TW`、`ja_JP`）；内置支持 SHA-256 校验的应用内更新器与离线驱动包管理。
+- **主密码应用锁** — 支持主密码与系统/Touch ID 生物识别快捷解锁，空闲/休眠/系统锁屏自动锁定；锁定期间自动暂停跨进程 MCP 与 AI 助手对数据库的访问。
+- **SSH、SFTP 与集群运维** — 交互式终端、SFTP 文件浏览与编辑、多级跳板机（含内联临时跳板）、端口转发（含 SQLite SSH Worker 远程回退）、HTTP 隧道与 HTTP 代理连通性测试、ZMODEM 传输、MQ 深度排障（死信队列与拓扑）、进程/Systemd/Docker 管理、Nginx 与 FRP 配置校验重载、DNS/防火墙检查及多主机广播命令。
+- **对象存储与通信调试** — 支持 Amazon S3、阿里云 OSS、腾讯云 COS、MinIO、七牛云 Kodo、Cloudflare R2 与自定义 S3 的 SigV4 签名浏览/上传/下载；内置独立于 GUI 线程的 TCP、Telnet（RFC 854）、WebSocket、gRPC、HTTP API、RDP/VNC 与串口调试工具。
+- **主题、多语言与自动更新** — 极简扁平化 UI（统一矢量图标与可展开右上工具栏）；内置 **4 套主题**（`light`、`dark`、`light-green`、`light-yellow`）并支持自定义 JSON 主题；桌面端支持 **8 种语言**（`zh_CN`、`zh_TW`、`en_US`、`fr_FR`、`de_DE`、`ja_JP`、`ko_KR`、`es_ES`），Web 端支持 **4 种语言**（`zh_CN`、`en_US`、`zh_TW`、`ja_JP`）；统一更新中心支持静默后台下载、SHA-256 校验与离线驱动包管理。
 - **高响应架构与凭据安全** — 查询与网络 I/O 全部位于后台工作线程，结果集严格限制行数、单元格复制大小与总缓存字节数，杜绝按单元格创建控件；绝不在配置、日志、夹具或源码中持久化明文数据库密码。
 
 ## 支持的连接与引擎
 
-Quesail 在 11 大分类下支持 130+ 种连接类型：
+Quesail 在 13 大分类下支持 230+ 种连接类型：
 
 | 分类 | 支持的引擎与服务 |
 | --- | --- |
 | **关系型数据库** | MySQL、PostgreSQL、Oracle、SQL Server、MariaDB、IBM Db2、Firebird、Informix、InterSystems IRIS 与 Caché、HSQLDB、Apache Derby、Spanner（GoogleSQL / PostgreSQL） |
-| **分析型与数据仓库** | ClickHouse、Apache Doris、SelectDB、StarRocks、Snowflake、Amazon Redshift、Google BigQuery、Databricks SQL、Trino、PrestoSQL、Apache Hive、Spark SQL、Apache Kyuubi、Apache Impala、Dremio、Apache Phoenix、Apache Kylin、SAP HANA、Teradata、Vertica、Exasol、Databend、SingleStore、RisingWave、Materialize、Apache Cloudberry、Apache Ignite 2 & 3、Salesforce（SOQL） |
-| **分布式与国产/信创数据库** | OceanBase（MySQL / Oracle 模式）、TiDB、PolarDB（MySQL / PostgreSQL）、PolarDB-X、GreatSQL、TDSQL MySQL、GoldenDB、Dolt、DoltgreSQL、达梦 DM8、人大金仓 KingbaseES、openGauss、MogDB、华为 GaussDB、优炫 UXDB、瀚高 HighGo、海量 Vastbase、IvorySQL、崖山 YashanDB、OpenTenBase、南大通用 GBase 8a / 8c / 8s、Hologres、KWDB、SUNDB、神舟通用 OSCAR、虚谷 XuguDB、星环 Inceptor 与 ArgoDB、CockroachDB、YugabyteDB YSQL |
-| **轻量与边缘 SQL** | SQLite（本地与 SSH 远程）、DuckDB、H2 / H2 Legacy、Microsoft Access、rqlite、Turso、Cloudflare D1 |
-| **文档、缓存、宽列与检索** | Redis、Valkey、MongoDB、Amazon DocumentDB、Elasticsearch、OpenSearch、Easysearch、Apache Solr、Meilisearch、Manticore Search、Apache Cassandra、ScyllaDB、Amazon DynamoDB、CouchDB、Couchbase、Firestore、Azure Cosmos DB、RavenDB、Apache HBase |
-| **图与向量数据库** | Neo4j、NebulaGraph、Qdrant、Milvus、Weaviate、ChromaDB |
-| **时序数据库** | TimescaleDB、QuestDB、TDengine、CnosDB、Apache IoTDB、InfluxDB v2 / v3、VictoriaMetrics |
-| **消息队列与流引擎** | Apache Kafka、RabbitMQ、Apache RocketMQ、Apache Pulsar、MQTT、NATS JetStream、ActiveMQ Artemis、Amazon SQS、Azure Service Bus、Google Cloud Pub/Sub |
-| **配置中心与服务发现** | etcd v3 / v2、Apache ZooKeeper、Nacos、Consul |
-| **对象存储** | Amazon S3、阿里云 OSS、MinIO、七牛云 Kodo、自定义 S3 |
-| **远程主机与自定义连接** | SSH / SFTP、自定义 MySQL、自定义 PostgreSQL、自定义 JDBC、JDBCX |
+| **分析型与数据仓库** | ClickHouse、Apache Doris、SelectDB、StarRocks、Snowflake、Amazon Redshift、Google BigQuery、Databricks SQL、Trino、PrestoSQL、Apache Hive、Spark SQL、Apache Kyuubi、Apache Impala、Dremio、Apache Phoenix、Apache Kylin、SAP HANA / ASE / IQ、Teradata、Vertica、Exasol、Databend、SingleStore、RisingWave、Materialize、Apache Cloudberry、Apache Ignite 2 & 3、Salesforce（SOQL）、Amazon Athena、Azure Synapse、Microsoft Fabric Warehouse、Apache Druid、Apache Pinot、TimesTen、Netezza、CrateDB、MonetDB、Firebolt、Flink SQL、ksqlDB、Iceberg REST、Nessie、Unity Catalog |
+| **分布式与国产/信创数据库** | OceanBase（MySQL / Oracle 模式）、TiDB、PolarDB（MySQL / PostgreSQL）、PolarDB-X、GreatSQL、TDSQL MySQL、GoldenDB、Dolt、DoltgreSQL、达梦 DM8、人大金仓 KingbaseES、openGauss、MogDB、华为 GaussDB（含 M 兼容模式）、优炫 UXDB、瀚高 HighGo、海量 Vastbase、IvorySQL、崖山 YashanDB、OpenTenBase、南大通用 GBase 8a / 8c / 8s、Hologres、KWDB、SUNDB、神舟通用 OSCAR、虚谷 XuguDB、星环 Inceptor 与 ArgoDB、MaxCompute、ByteHouse、CockroachDB、YugabyteDB YSQL |
+| **轻量与边缘 SQL** | SQLite（本地与 SSH 远程）、DuckDB、本地数据文件（CSV / Excel / Parquet）、H2 / H2 Legacy、Microsoft Access、rqlite、Turso、Cloudflare D1、RocksDB、LevelDB、BoltDB、BadgerDB、LMDB |
+| **文档、缓存、宽列与检索** | Redis、Valkey、阿里云 Tair、Dragonfly、Garnet、Kvrocks、Memcached、MongoDB、Amazon DocumentDB、Elasticsearch、OpenSearch、Easysearch、Apache Solr、Meilisearch、Manticore Search、Typesense、Apache Cassandra、ScyllaDB、Amazon DynamoDB、CouchDB、Couchbase、Firestore、Azure Cosmos DB、RavenDB、Apache HBase、SurrealDB、ArangoDB、飞书多维表格、Notion DB、Airtable、Google Sheets、PocketBase |
+| **图与向量数据库** | Neo4j、NebulaGraph、HugeGraph、FalkorDB、Memgraph、Qdrant、Milvus、Weaviate、ChromaDB、Pinecone、LanceDB |
+| **时序与可观测性** | TimescaleDB、QuestDB、TDengine、CnosDB、Apache IoTDB、InfluxDB v2 / v3、VictoriaMetrics、Prometheus、Grafana Loki、VictoriaLogs、Jaeger、Grafana Tempo、DolphinDB、GreptimeDB、Alertmanager、Grafana、Sentry、Pyroscope |
+| **消息队列与流引擎** | Apache Kafka、RabbitMQ、Apache RocketMQ、Apache Pulsar、MQTT、NATS JetStream、ActiveMQ Artemis、Amazon SQS、Azure Service Bus、Google Cloud Pub/Sub、Schema Registry |
+| **配置中心与身份服务** | etcd v3 / v2、Apache ZooKeeper、Nacos、Consul、Apollo、HashiCorp Vault、Keycloak |
+| **对象存储与文件协议** | Amazon S3、阿里云 OSS、腾讯云 COS、MinIO、七牛云 Kodo、RustFS、Ceph RGW、华为云 OBS、Cloudflare R2、Backblaze B2、Wasabi、百度云 BOS、京东云 OSS、自定义 S3、Azure Blob、Google Cloud Storage、WebDAV、WebHDFS、FTP、SMB、SFTP |
+| **基础设施与云平台** | Kubernetes、Docker、Docker Registry (OCI)、LDAP、Apache Airflow、DolphinScheduler、Temporal、Supabase、Neon、Argo CD、Apache APISIX、Kong、XXL-JOB |
+| **远程与通信** | SSH / SFTP、RDP、VNC、HTTP API、WebSocket、gRPC、Telnet、TCP Socket、串口 |
+| **自定义连接** | 自定义 MySQL、自定义 PostgreSQL、自定义 JDBC、JDBCX |
 
 可在应用内通过 **工具 → 驱动与运行时** 查看当前版本与本机已启用的驱动适配器。Windows 7/8 兼容安装包内置 SQLite，其余引擎按需配合原生客户端 SDK 或官方 JDBC 驱动使用。各引擎与对象操作支持情况详见 [产品路线图](docs/product-roadmap.md)。
 

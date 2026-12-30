@@ -43,7 +43,7 @@
   <img src="https://img.shields.io/badge/Apache%20Kafka-231F20?style=flat-square&logo=apachekafka&logoColor=white" alt="Kafka" />
   <img src="https://img.shields.io/badge/SSH%20%2F%20SFTP-10B981?style=flat-square" alt="SSH/SFTP" />
   <img src="https://img.shields.io/badge/S3%20%2F%20OSS-0EA5E9?style=flat-square" alt="Object Storage" />
-  <a href="#supported-connections--engines"><img src="https://img.shields.io/badge/130%2B%20more...-334155?style=flat-square" alt="130+ engines" /></a>
+  <a href="#supported-connections--engines"><img src="https://img.shields.io/badge/230%2B%20more...-334155?style=flat-square" alt="230+ engines" /></a>
 </p>
 
 <p>
@@ -162,10 +162,10 @@ docker pull duhbbx/quesail-web:slim
 
 ### SQL Compiler v2, IDE-Grade Editor & LSP
 
-- **Lossless CST & formatter** — Green/Red lossless Concrete Syntax Tree, recursive CST formatter with `.editorconfig` and style presets, malformed-SQL recovery, and native syntax coverage across 100+ dialects (standalone `quesail-sql` CLI via `-DQUESAIL_COMPILER_ONLY=ON`).
-- **Semantic lint, Quick-Fix & Rewrite DSL** — 40+ semantic-trap lint rules, custom YAML/JSON rule packs, UTF-8 Quick-Fix edits, declarative Rewrite Rule DSL, and dynamic JSON Dialect Manifests.
+- **Lossless CST, IR & verification** — Green/Red lossless Concrete Syntax Tree, recursive CST formatter with `.editorconfig` and style presets, malformed-SQL recovery, Egglog E-Graph optimizer, MLIR-style progressive IR lowering/lifting, RVSDG procedural emitter, bidirectional/refinement type analysis, parser symbol index, DDL migration safety prover, and native syntax coverage across 100+ dialects (standalone `quesail-sql` CLI via `-DQUESAIL_COMPILER_ONLY=ON`).
+- **Semantic lint, Quick-Fix & Rewrite DSL** — 60+ semantic-trap lint rules (including unused CTE/subquery column fade-out), custom YAML/JSON rule packs, UTF-8 Quick-Fix edits, declarative Rewrite Rule DSL, and dynamic JSON Dialect Manifests.
 - **SQL LSP & refactoring engine** — Standalone SQL LSP server supporting workspace `Find Usages`, safe multi-tab/workspace rename, and Refactoring Preview (`extract_cte`, `inline_cte`, `rename_symbol`, `qualify_columns`, `expand_star`).
-- **Productivity & safety** — Left-docked SQL Outline with fold controls, Problems pane with multi-select/copy-all, smart line-comment wrapping, global & per-pane `Continue on Error`, `EXPLAIN ANALYZE` live cost calibration, production watermark with live preview, metadata-aware fuzzy completion, and reusable `{{snippet: name}}` templates ([Query snippets guide](docs/query-snippets.md)).
+- **IDE editing & Git script repository** — Left-docked SQL Outline with fold controls, Problems pane with multi-select/copy-all, Vim mode, multi-cursor editing, rainbow bracket pairs, active statement frame with DDL/danger badges, smart line-comment wrapping, SQL script include directives (`@file` / `\i` / `SOURCE`), parameterized SQL history dialog, FK hover peek, dialect-scoped AutoReplace & Live Templates, Local History, `EXPLAIN ANALYZE` live cost calibration, production watermark, metadata-aware fuzzy completion, reusable `{{snippet: name}}` templates ([Query snippets guide](docs/query-snippets.md)), and right-docked **Git Script Repository & SQLite-indexed Query Library** (tree view, diff, file history, gutter blame/markers).
 
 ### Heterogeneous Migration Studio & Batch SQL Assessment
 
@@ -177,7 +177,8 @@ docker pull duhbbx/quesail-web:slim
 
 - **Comprehensive object browser** — Grouped connections, system DB/schema filters, dependency graph, and full DDL support for tables, views ([Views](docs/view-objects.md)), materialized/indexed views, sequences ([Sequences](docs/sequence-objects.md)), functions/procedures/triggers ([Routines](docs/routine-object-support.md)), split-pane packages ([Packages](docs/package-objects.md)), events/jobs (`pg_cron`, `pg_job`, MySQL events), synonyms, extensions, foreign tables, accounts/ACLs, TiDB placement policies, and Dolt branches/tags/remotes ([Support matrix](docs/database-object-support-matrix.md)).
 - **ER modeling & comparison** — Offline `.qmodel` persistence, reverse engineering, visual relation editing, continuous diff vs. live databases, migration SQL generation, and PNG / Markdown / Word / PDF export.
-- **Desktop power features** — Multi-connection heterogeneous SQL execution (`multi-query`), Local File SQL Analytics (CSV/Excel/Parquet via DuckDB/SQLite), direct file open associations (`.sql`, `.qmodel`, SQLite/DuckDB/H2 `.mv.db`, CSV), Server Dashboard (metrics/sessions/locks, including Dameng 8 & low-privilege SQL Server), Background Task Center (SQLite-persisted), Batch Object Rename & Table-Child Batch Ops (indexes/FKs), Advanced Result Export (XLSX header comments/sheet name, CSV NULL text, formula escaping), Native Parallel MySQL Dump (with SSH), SQLite SQLCipher, deep Firebird 3/4/5 & DuckDB tooling, and decoupled worker lifecycle (`worker-versions.json`).
+- **Desktop power features** — Multi-connection heterogeneous SQL execution (`multi-query`), Local File SQL Analytics (CSV/Excel/Parquet via DuckDB/SQLite), end-to-end relational partition management, OLAP native ALTER Table Designer (ClickHouse/Doris/StarRocks), GaussDB M compatibility mode, 4-tier database/schema rename, online expired password change, grid column freeze, inline staging review bar, smart cell decoders (timestamp/JWT/Base64/GeoJSON), selection stats & quick pivot, dataset profiler, no-PK grid editing, interactive offline HTML Data Dictionary export, direct file open associations (`.sql`, `.qmodel`, SQLite/DuckDB/H2 `.mv.db`, CSV), Server Dashboard (including Dameng 8 & low-privilege SQL Server), Background Task Center (SQLite-persisted), Batch Object Rename & Table-Child Batch Ops, Advanced Result Export, Native Parallel MySQL Dump (with SSH), SQLite SQLCipher, deep Firebird 3/4/5 & DuckDB tooling, and decoupled worker lifecycle (`worker-versions.json`).
+- **Desktop data governance workbenches** — Referential Subset & Consistent Masking extractor, Storage & Index Waste Advisor, and One-Click PII Residual Scanner (all also exposed via `quesail-cli` & MCP).
 
 ### Routine Debugging
 
@@ -191,30 +192,33 @@ docker pull duhbbx/quesail-web:slim
 - **Fine-grained access control** — Per-connection levels (`Disabled`, `Schema`, `ReadOnly`, `DataWrite`, `FullAccess`), per-database scoping, audit logging, and desktop handoff (`quesail_open_object`, `quesail_open_sql_draft`).
 - **Full-category MCP toolsets** — Catalog, schema, object, DDL, dependency, search, explain, query, sample, statement, and snapshot tools across SQL engines, plus dedicated Redis/Valkey, MongoDB/DocumentDB, universal command/service, and SSH/SFTP toolsets.
 
-### SSH, Object Storage, Themes & Localization
+### Workspace Security, SSH, Object Storage, Themes & Localization
 
-- **SSH, SFTP & infra ops** — Interactive terminal, SFTP file browser/editor, jump-host chains, port forwarding (including SQLite over SSH), remote process/Systemd/Docker management, Nginx/FRP validation, DNS/firewall checks, and cluster broadcast commands.
-- **Object storage & communication tools** — SigV4-signed browser/upload/download for Amazon S3, Aliyun OSS, MinIO, Qiniu Kodo, and Custom S3, plus off-GUI-thread TCP, Telnet (RFC 854), and Serial port utilities.
-- **Themes, localization & updater** — 4 built-in themes (`light`, `dark`, `light-green`, `light-yellow`) plus custom JSON themes; **8 Desktop locales** (`zh_CN`, `zh_TW`, `en_US`, `fr_FR`, `de_DE`, `ja_JP`, `ko_KR`, `es_ES`) & **4 Web locales** (`zh_CN`, `en_US`, `zh_TW`, `ja_JP`); in-app updater with SHA-256 verification and offline driver bundles.
+- **Master password app lock** — Lock all windows with a master password or system/Touch ID biometric unlock; auto-lock on idle, sleep, or screen lock; automatically pauses cross-process MCP and AI assistant database access while locked.
+- **SSH, SFTP & infra ops** — Interactive terminal, SFTP file browser/editor, jump-host chains (including inline temporary hops), port forwarding (including SQLite SSH Worker fallback), HTTP Tunnel & HTTP Proxy connection testing, ZMODEM transfers, MQ deep ops (DLQ & topology), remote process/Systemd/Docker management, Nginx/FRP validation, DNS/firewall checks, and cluster broadcast commands.
+- **Object storage & communication tools** — SigV4-signed browser/upload/download for Amazon S3, Aliyun OSS, Tencent COS, MinIO, Qiniu Kodo, Cloudflare R2, and Custom S3, plus off-GUI-thread TCP, Telnet (RFC 854), WebSocket, gRPC, HTTP API, RDP/VNC, and Serial port utilities.
+- **Themes, localization & updater** — Minimalist flat UI with crisp vector icons & expandable top-right utility bar; 4 built-in themes (`light`, `dark`, `light-green`, `light-yellow`) plus custom JSON themes; **8 Desktop locales** (`zh_CN`, `zh_TW`, `en_US`, `fr_FR`, `de_DE`, `ja_JP`, `ko_KR`, `es_ES`) & **4 Web locales** (`zh_CN`, `en_US`, `zh_TW`, `ja_JP`); Unified Update Center with silent background downloads, SHA-256 verification, and offline driver bundles.
 - **Architecture & credential safety** — Worker-thread I/O keeps the GUI responsive; bounded result row/cell/byte caches with no widget per cell; passwords are never stored in plaintext profiles, logs, fixtures, or source control.
 
 ## Supported Connections & Engines
 
-Quesail organizes 130+ connection types across 11 categories:
+Quesail organizes 230+ connection types across 13 categories:
 
 | Category | Supported Engines & Services |
 | --- | --- |
 | **Relational** | MySQL, PostgreSQL, Oracle, SQL Server, MariaDB, IBM Db2, Firebird, Informix, InterSystems IRIS & Caché, HSQLDB, Apache Derby, Spanner (GoogleSQL / PostgreSQL) |
-| **Analytics & Data Warehouses** | ClickHouse, Apache Doris, SelectDB, StarRocks, Snowflake, Amazon Redshift, Google BigQuery, Databricks SQL, Trino, PrestoSQL, Apache Hive, Spark SQL, Apache Kyuubi, Apache Impala, Dremio, Apache Phoenix, Apache Kylin, SAP HANA, Teradata, Vertica, Exasol, Databend, SingleStore, RisingWave, Materialize, Apache Cloudberry, Apache Ignite 2 & 3, Salesforce (SOQL) |
-| **Distributed & Regional SQL** | OceanBase (MySQL / Oracle), TiDB, PolarDB (MySQL / PostgreSQL), PolarDB-X, GreatSQL, TDSQL MySQL, GoldenDB, Dolt, DoltgreSQL, Dameng DM8, KingbaseES, openGauss, MogDB, Huawei GaussDB, UXDB, HighGo, Vastbase, IvorySQL, YashanDB, OpenTenBase, GBase 8a / 8c / 8s, Hologres, KWDB, SUNDB, OSCAR, XuguDB, Transwarp Inceptor & ArgoDB, CockroachDB, YugabyteDB YSQL |
-| **Lightweight & Edge SQL** | SQLite (local & over SSH), DuckDB, H2 / H2 Legacy, Microsoft Access, rqlite, Turso, Cloudflare D1 |
-| **Document, Cache, Wide-Column & Search** | Redis, Valkey, MongoDB, Amazon DocumentDB, Elasticsearch, OpenSearch, Easysearch, Apache Solr, Meilisearch, Manticore Search, Apache Cassandra, ScyllaDB, Amazon DynamoDB, CouchDB, Couchbase, Firestore, Azure Cosmos DB, RavenDB, Apache HBase |
-| **Graph & Vector** | Neo4j, NebulaGraph, Qdrant, Milvus, Weaviate, ChromaDB |
-| **Time-Series** | TimescaleDB, QuestDB, TDengine, CnosDB, Apache IoTDB, InfluxDB v2 / v3, VictoriaMetrics |
-| **Messaging & Streaming** | Apache Kafka, RabbitMQ, Apache RocketMQ, Apache Pulsar, MQTT, NATS JetStream, ActiveMQ Artemis, Amazon SQS, Azure Service Bus, Google Cloud Pub/Sub |
-| **Configuration & Service Discovery** | etcd v3 / v2, Apache ZooKeeper, Nacos, Consul |
-| **Object Storage** | Amazon S3, Aliyun OSS, MinIO, Qiniu Kodo, Custom S3 |
-| **Remote SSH & Custom** | SSH / SFTP, Custom MySQL, Custom PostgreSQL, Custom JDBC, JDBCX |
+| **Analytics & Data Warehouses** | ClickHouse, Apache Doris, SelectDB, StarRocks, Snowflake, Amazon Redshift, Google BigQuery, Databricks SQL, Trino, PrestoSQL, Apache Hive, Spark SQL, Apache Kyuubi, Apache Impala, Dremio, Apache Phoenix, Apache Kylin, SAP HANA / ASE / IQ, Teradata, Vertica, Exasol, Databend, SingleStore, RisingWave, Materialize, Apache Cloudberry, Apache Ignite 2 & 3, Salesforce (SOQL), Amazon Athena, Azure Synapse, Microsoft Fabric Warehouse, Apache Druid, Apache Pinot, TimesTen, Netezza, CrateDB, MonetDB, Firebolt, Flink SQL, ksqlDB, Iceberg REST, Nessie, Unity Catalog |
+| **Distributed & Regional SQL** | OceanBase (MySQL / Oracle), TiDB, PolarDB (MySQL / PostgreSQL), PolarDB-X, GreatSQL, TDSQL MySQL, GoldenDB, Dolt, DoltgreSQL, Dameng DM8, KingbaseES, openGauss, MogDB, Huawei GaussDB (incl. M compatibility mode), UXDB, HighGo, Vastbase, IvorySQL, YashanDB, OpenTenBase, GBase 8a / 8c / 8s, Hologres, KWDB, SUNDB, OSCAR, XuguDB, Transwarp Inceptor & ArgoDB, MaxCompute, ByteHouse, CockroachDB, YugabyteDB YSQL |
+| **Lightweight & Edge SQL** | SQLite (local & over SSH), DuckDB, Local Data Files (CSV / Excel / Parquet), H2 / H2 Legacy, Microsoft Access, rqlite, Turso, Cloudflare D1, RocksDB, LevelDB, BoltDB, BadgerDB, LMDB |
+| **Document, Cache, Wide-Column & Search** | Redis, Valkey, Aliyun Tair, Dragonfly, Garnet, Kvrocks, Memcached, MongoDB, Amazon DocumentDB, Elasticsearch, OpenSearch, Easysearch, Apache Solr, Meilisearch, Manticore Search, Typesense, Apache Cassandra, ScyllaDB, Amazon DynamoDB, CouchDB, Couchbase, Firestore, Azure Cosmos DB, RavenDB, Apache HBase, SurrealDB, ArangoDB, Feishu Bitable, Notion DB, Airtable, Google Sheets, PocketBase |
+| **Graph & Vector** | Neo4j, NebulaGraph, HugeGraph, FalkorDB, Memgraph, Qdrant, Milvus, Weaviate, ChromaDB, Pinecone, LanceDB |
+| **Time-Series & Observability** | TimescaleDB, QuestDB, TDengine, CnosDB, Apache IoTDB, InfluxDB v2 / v3, VictoriaMetrics, Prometheus, Grafana Loki, VictoriaLogs, Jaeger, Grafana Tempo, DolphinDB, GreptimeDB, Alertmanager, Grafana, Sentry, Pyroscope |
+| **Messaging & Streaming** | Apache Kafka, RabbitMQ, Apache RocketMQ, Apache Pulsar, MQTT, NATS JetStream, ActiveMQ Artemis, Amazon SQS, Azure Service Bus, Google Cloud Pub/Sub, Schema Registry |
+| **Configuration & Identity** | etcd v3 / v2, Apache ZooKeeper, Nacos, Consul, Apollo, HashiCorp Vault, Keycloak |
+| **Object Storage & File Protocols** | Amazon S3, Aliyun OSS, Tencent COS, MinIO, Qiniu Kodo, RustFS, Ceph RGW, Huawei OBS, Cloudflare R2, Backblaze B2, Wasabi, Baidu BOS, JD OSS, Custom S3, Azure Blob, Google Cloud Storage, WebDAV, WebHDFS, FTP, SMB, SFTP |
+| **Infrastructure & Cloud Platforms** | Kubernetes, Docker, Docker Registry (OCI), LDAP, Apache Airflow, DolphinScheduler, Temporal, Supabase, Neon, Argo CD, Apache APISIX, Kong, XXL-JOB |
+| **Remote & Communication** | SSH / SFTP, RDP, VNC, HTTP API, WebSocket, gRPC, Telnet, TCP Socket, Serial Port |
+| **Custom Connections** | Custom MySQL, Custom PostgreSQL, Custom JDBC, JDBCX |
 
 Check **Tools → Drivers & Runtime** in Quesail to see which client drivers and runtime adapters are active on your machine. The Windows 7/8 compatibility package includes SQLite out of the box; optional native client SDKs and vendor JDBC drivers expand engine coverage. See the [Product roadmap](docs/product-roadmap.md) for priority and parity tracking.
 
