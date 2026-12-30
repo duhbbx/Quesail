@@ -135,6 +135,7 @@ private slots:
         p.driver = DatabaseKind::Prometheus;
         p.host = QStringLiteral("127.0.0.1");
         p.port = port;
+        p.tls = false;
         auto db = connectHttpService(p);
         QVERIFY(db != nullptr);
         QVERIFY(db->serverVersion().contains(QStringLiteral("2.53.0")));

@@ -34,6 +34,12 @@ set(quesail_core_sources
     src/core/driver_isolation.cpp
     src/core/api_client_tools.cpp
     src/core/docker_tools.cpp
+    src/core/docker_tools_ext.cpp
+    src/core/observability_workbench.cpp
+    src/core/data_folder_workbench.cpp
+    src/core/memcached_workbench.cpp
+    src/core/smb_client.cpp
+    src/core/webhdfs_ftp_extended.cpp
     src/core/driver_packages.cpp
     src/core/extended_drivers.cpp
     src/core/remote_desktop_tools.cpp

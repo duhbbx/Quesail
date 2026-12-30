@@ -139,7 +139,7 @@ HttpResponse HttpJsonTransport::request(const QByteArray &method, const QByteArr
                                         const HttpHeaders &headers, const Cancellation &cancel, int timeoutMs,
                                         const Consume &consume) {
     HttpResponse out;
-    if (cancel->load()) { out.cancelled = true; return out; }
+    if (cancel && cancel->load()) { out.cancelled = true; return out; }
     if (!target.startsWith('/') || target.startsWith("//") || target.contains('\\') || target.contains('#') ||
         target.contains('\r') || target.contains('\n') || target.size() > 16384)
         fail("服务端返回了无效的请求路径");
@@ -191,7 +191,7 @@ HttpResponse HttpJsonTransport::request(const QByteArray &method, const QByteArr
     };
     QObject::connect(reply.get(), &QIODevice::readyRead, &loop, read);
     QObject::connect(reply.get(), &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (cancel->load()) reply->abort(); });
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (cancel && cancel->load()) reply->abort(); });
     QObject::connect(&deadline, &QTimer::timeout, reply.get(), &QNetworkReply::abort);
     poll.start(20);
     deadline.start(timeoutMs);
@@ -199,7 +199,7 @@ HttpResponse HttpJsonTransport::request(const QByteArray &method, const QByteArr
     read();
     out.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     out.headers = reply->rawHeaderPairs().toVector();
-    out.cancelled = cancel->load();
+    out.cancelled = cancel && cancel->load();
     if (out.cancelled) return out;
     if (callbackError) std::rethrow_exception(callbackError);
     if (oversized) fail("HTTP 响应超过 8 MiB");

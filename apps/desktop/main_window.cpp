@@ -2096,6 +2096,7 @@ void MainWindow::openInfraNode(const QString &id, const quesail::CatalogNode &no
         }
         const auto auth = connectionController_->authenticatedProfile(id);
         if (!auth) return;
+        if (quesail::ui::tryOpenExtendedClientPane(*auth, tabs_, [this](WorkspacePane *w, const QString &t) { return addWorkspaceTab(w, t); })) return;
         auto *pane = new ObjectStoragePane(*auth, bucket, tabs_);
         const QString title = bucket.isEmpty() ? entry->name : QStringLiteral("%1 · %2").arg(entry->name, bucket);
         const int index = addWorkspaceTab(pane, title);
@@ -2116,7 +2117,7 @@ void MainWindow::openInfraNode(const QString &id, const quesail::CatalogNode &no
         return;
     }
 
-    if (quesail::ui::tryOpenExtendedClientPane(*entry, tabs_, [this](WorkspacePane *w, const QString &t) { return addWorkspaceTab(w, t); })) return;
+    if (quesail::ui::tryOpenExtendedClientPane(*entry, tabs_, [this](WorkspacePane *w, const QString &t) { return addWorkspaceTab(w, t); }, [this](const quesail::ConnectionProfile &d) { connectionController_->createFromDraft(d); })) return;
     if (driver == quesail::DatabaseKind::Kubernetes) {
         const QString ns = (node.kind == QLatin1String("k8s_namespace"))
             ? node.name

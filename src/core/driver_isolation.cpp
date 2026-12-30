@@ -57,6 +57,8 @@ DriverCrashRisk classifyNativeDriverRisk(DatabaseKind kind) noexcept {
     case DatabaseKind::Redis:
     case DatabaseKind::Valkey:
     case DatabaseKind::AliyunTair:
+    case DatabaseKind::Dragonfly:
+    case DatabaseKind::Garnet:
         return DriverCrashRisk::HighNativeLibrary;
 
     case DatabaseKind::PostgreSQL:

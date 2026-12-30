@@ -36,7 +36,8 @@ QVector<DriverInfo> objectStorageDriverInfos() {
         {DatabaseKind::AzureBlob, QStringLiteral("Azure Blob"), QStringLiteral("Azure Blob REST · SharedKey / SAS 容器与对象管理"), {}, true, 443},
         {DatabaseKind::GoogleCloudStorage, QStringLiteral("Google Cloud Storage"), QStringLiteral("GCS S3 兼容 API · 存储桶与对象管理"), {}, true, 443},
         {DatabaseKind::WebHdfs, QStringLiteral("Apache WebHDFS"), QStringLiteral("WebHDFS REST · HDFS 目录、文件上传下载"), {}, true, 9870},
-        {DatabaseKind::Ftp, QStringLiteral("FTP / FTPS"), QStringLiteral("RFC 959/4217 · 远程文件浏览与传输"), {}, true, 21}
+        {DatabaseKind::Ftp, QStringLiteral("FTP / FTPS"), QStringLiteral("RFC 959/4217 · 远程文件浏览与传输"), {}, true, 21},
+        {DatabaseKind::Smb, QStringLiteral("SMB / CIFS (NAS)"), QStringLiteral("SMB2/SMB3 · NAS 共享目录与文件管理"), {}, true, 445}
     };
 }
 
@@ -131,6 +132,10 @@ QVector<ObjectStorageRegionPreset> objectStorageRegionPresets(ObjectStorageProvi
         return {
             {QStringLiteral("default"), QStringLiteral("FTP (:21)"), QStringLiteral("127.0.0.1:21")}
         };
+    case ObjectStorageProvider::Smb:
+        return {
+            {QStringLiteral("default"), QStringLiteral("NAS SMB (:445)"), QStringLiteral("127.0.0.1:445")}
+        };
     }
     return {};
 }
@@ -161,6 +166,9 @@ ObjectStorageProviderCapabilities objectStorageProviderCapabilities(ObjectStorag
         caps.storageClasses = QStringList{QStringLiteral("STANDARD")};
         break;
     case ObjectStorageProvider::WebDav:
+    case ObjectStorageProvider::WebHdfs:
+    case ObjectStorageProvider::Ftp:
+    case ObjectStorageProvider::Smb:
         caps.versioning = false;
         caps.acl = false;
         caps.policy = false;

@@ -26,7 +26,7 @@ enum class DatabaseKind { Unknown, SQLite, MySQL, PostgreSQL, Oracle, OceanBase,
     SurrealDb, Pinecone, Typesense, ArangoDb, HugeGraph, HashiCorpVault,
     Docker, HttpApi, WebSocket, Grpc,
     RocksDb, LevelDb, BoltDb, BadgerDb, Lmdb,
-    Rdp, Vnc, AliyunTair };
+    Rdp, Vnc, AliyunTair, Dragonfly, Garnet, Smb };
 
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 inline uint qHash(DatabaseKind key, uint seed = 0) noexcept {
@@ -41,7 +41,7 @@ constexpr bool isObjectStorage(DatabaseKind kind) {
            kind == DatabaseKind::CloudflareR2 || kind == DatabaseKind::CustomS3 ||
            kind == DatabaseKind::WebDav || kind == DatabaseKind::AzureBlob ||
            kind == DatabaseKind::GoogleCloudStorage || kind == DatabaseKind::WebHdfs ||
-           kind == DatabaseKind::Ftp;
+           kind == DatabaseKind::Ftp || kind == DatabaseKind::Smb;
 }
 constexpr bool isCommProtocol(DatabaseKind kind) {
     return kind == DatabaseKind::Telnet || kind == DatabaseKind::SerialPort || kind == DatabaseKind::TcpSocket;
@@ -113,7 +113,8 @@ constexpr bool isHttpMetadataService(DatabaseKind kind) {
         kind == DatabaseKind::HashiCorpVault;
 }
 constexpr bool isRedisFamily(DatabaseKind kind) {
-    return kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey || kind == DatabaseKind::AliyunTair;
+    return kind == DatabaseKind::Redis || kind == DatabaseKind::Valkey || kind == DatabaseKind::AliyunTair ||
+           kind == DatabaseKind::Dragonfly || kind == DatabaseKind::Garnet;
 }
 constexpr bool isMongoFamily(DatabaseKind kind) {
     return kind == DatabaseKind::MongoDb || kind == DatabaseKind::DocumentDb;

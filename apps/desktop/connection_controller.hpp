@@ -72,6 +72,7 @@ public:
                          WorkspaceAccess, QWidget *owner);
 
     void create(const QString &groupId);
+    void createFromDraft(const quesail::ConnectionProfile &draft);
     void createLocalDatabase(const QString &groupId);
     void view(const QString &id);
     void edit(const QString &id);

@@ -133,7 +133,8 @@ QVector<ObjectStorageProvider> allObjectStorageProviders() {
         ObjectStorageProvider::AzureBlob,
         ObjectStorageProvider::GoogleCloudStorage,
         ObjectStorageProvider::WebHdfs,
-        ObjectStorageProvider::Ftp
+        ObjectStorageProvider::Ftp,
+        ObjectStorageProvider::Smb
     };
 }
 
@@ -154,6 +155,7 @@ QString objectStorageProviderName(ObjectStorageProvider provider) {
     case ObjectStorageProvider::GoogleCloudStorage: return QStringLiteral("Google Cloud Storage");
     case ObjectStorageProvider::WebHdfs: return QStringLiteral("Apache WebHDFS");
     case ObjectStorageProvider::Ftp: return QStringLiteral("FTP / FTPS");
+    case ObjectStorageProvider::Smb: return QStringLiteral("SMB / CIFS (NAS)");
     }
     return QStringLiteral("自定义 S3");
 }
@@ -175,6 +177,7 @@ QString objectStorageProviderKey(ObjectStorageProvider provider) {
     case ObjectStorageProvider::GoogleCloudStorage: return QStringLiteral("gcs");
     case ObjectStorageProvider::WebHdfs: return QStringLiteral("webhdfs");
     case ObjectStorageProvider::Ftp: return QStringLiteral("ftp");
+    case ObjectStorageProvider::Smb: return QStringLiteral("smb");
     }
     return QStringLiteral("custom-s3");
 }
@@ -195,6 +198,7 @@ ObjectStorageProvider objectStorageProviderFromKey(const QString &key) {
     if (n == QLatin1String("gcs") || n == QLatin1String("google_cloud_storage")) return ObjectStorageProvider::GoogleCloudStorage;
     if (n == QLatin1String("webhdfs") || n == QLatin1String("hdfs")) return ObjectStorageProvider::WebHdfs;
     if (n == QLatin1String("ftp") || n == QLatin1String("ftps")) return ObjectStorageProvider::Ftp;
+    if (n == QLatin1String("smb") || n == QLatin1String("cifs") || n == QLatin1String("smb2") || n == QLatin1String("smb3")) return ObjectStorageProvider::Smb;
     return ObjectStorageProvider::CustomS3;
 }
 
@@ -215,6 +219,7 @@ QString objectStorageDefaultEndpointHint(ObjectStorageProvider provider) {
     case ObjectStorageProvider::GoogleCloudStorage: return QStringLiteral("storage.googleapis.com");
     case ObjectStorageProvider::WebHdfs: return QStringLiteral("namenode:9870");
     case ObjectStorageProvider::Ftp: return QStringLiteral("ftp.example.com:21");
+    case ObjectStorageProvider::Smb: return QStringLiteral("nas.local:445");
     }
     return {};
 }
@@ -237,6 +242,7 @@ QString objectStorageDefaultRegion(ObjectStorageProvider provider) {
     case ObjectStorageProvider::GoogleCloudStorage: return QStringLiteral("auto");
     case ObjectStorageProvider::WebHdfs: return QStringLiteral("default");
     case ObjectStorageProvider::Ftp: return QStringLiteral("default");
+    case ObjectStorageProvider::Smb: return QStringLiteral("default");
     }
     return QStringLiteral("us-east-1");
 }
@@ -250,7 +256,8 @@ bool objectStorageDefaultPathStyle(ObjectStorageProvider provider) {
            provider == ObjectStorageProvider::GoogleCloudStorage ||
            provider == ObjectStorageProvider::AzureBlob ||
            provider == ObjectStorageProvider::WebHdfs ||
-           provider == ObjectStorageProvider::Ftp;
+           provider == ObjectStorageProvider::Ftp ||
+           provider == ObjectStorageProvider::Smb;
 }
 
 bool objectStorageDefaultTls(ObjectStorageProvider provider) {
@@ -258,7 +265,8 @@ bool objectStorageDefaultTls(ObjectStorageProvider provider) {
            provider != ObjectStorageProvider::RustFs &&
            provider != ObjectStorageProvider::CephRgw &&
            provider != ObjectStorageProvider::WebHdfs &&
-           provider != ObjectStorageProvider::Ftp;
+           provider != ObjectStorageProvider::Ftp &&
+           provider != ObjectStorageProvider::Smb;
 }
 
 int objectStorageDefaultPort(ObjectStorageProvider provider) {
@@ -270,6 +278,8 @@ int objectStorageDefaultPort(ObjectStorageProvider provider) {
         return 9870;
     if (provider == ObjectStorageProvider::Ftp)
         return 21;
+    if (provider == ObjectStorageProvider::Smb)
+        return 445;
     return 443;
 }
 
@@ -289,6 +299,7 @@ ObjectStorageProvider objectStorageProviderForKind(DatabaseKind kind) {
     case DatabaseKind::GoogleCloudStorage: return ObjectStorageProvider::GoogleCloudStorage;
     case DatabaseKind::WebHdfs: return ObjectStorageProvider::WebHdfs;
     case DatabaseKind::Ftp: return ObjectStorageProvider::Ftp;
+    case DatabaseKind::Smb: return ObjectStorageProvider::Smb;
     case DatabaseKind::AmazonS3:
     default:
         return ObjectStorageProvider::AmazonS3;

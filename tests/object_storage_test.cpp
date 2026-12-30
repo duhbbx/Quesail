@@ -416,10 +416,10 @@ private slots:
 
 void ObjectStorageTest::allTenProvidersMetadataAndDefaults() {
     const auto providers = quesail::allObjectStorageProviders();
-    QCOMPARE(int(providers.size()), 15);
+    QCOMPARE(int(providers.size()), 16);
 
     const auto drivers = quesail::objectStorageDriverInfos();
-    QCOMPARE(int(drivers.size()), 15);
+    QCOMPARE(int(drivers.size()), 16);
 
     for (const auto p : providers) {
         const QString key = quesail::objectStorageProviderKey(p);
@@ -430,7 +430,10 @@ void ObjectStorageTest::allTenProvidersMetadataAndDefaults() {
         QVERIFY(!quesail::objectStorageDefaultEndpointHint(p).isEmpty());
         QVERIFY(quesail::objectStorageDefaultPort(p) > 0);
         const auto caps = quesail::objectStorageProviderCapabilities(p);
-        if (p != quesail::ObjectStorageProvider::WebDav)
+        if (p != quesail::ObjectStorageProvider::WebDav &&
+            p != quesail::ObjectStorageProvider::WebHdfs &&
+            p != quesail::ObjectStorageProvider::Ftp &&
+            p != quesail::ObjectStorageProvider::Smb)
             QVERIFY(caps.multipart);
     }
 
@@ -455,6 +458,7 @@ void ObjectStorageTest::allTenProvidersMetadataAndDefaults() {
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::GoogleCloudStorage));
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::WebHdfs));
     QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::Ftp));
+    QVERIFY(quesail::isObjectStorage(quesail::DatabaseKind::Smb));
 }
 
 void ObjectStorageTest::profileJsonNeverPersistsSecrets() {

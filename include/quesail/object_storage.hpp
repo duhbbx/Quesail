@@ -35,7 +35,8 @@ enum class ObjectStorageProvider {
     AzureBlob,
     GoogleCloudStorage,
     WebHdfs,
-    Ftp
+    Ftp,
+    Smb
 };
 
 struct ObjectStorageRegionPreset {

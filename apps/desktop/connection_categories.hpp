@@ -68,6 +68,7 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::GoogleCloudStorage:
     case K::WebHdfs:
     case K::Ftp:
+    case K::Smb:
         return C::ObjectStorage;
     case K::Kubernetes:
     case K::Ldap:
@@ -168,6 +169,8 @@ inline ConnectionCategory connectionCategory(DatabaseKind kind) {
     case K::Redis:
     case K::Valkey:
     case K::AliyunTair:
+    case K::Dragonfly:
+    case K::Garnet:
     case K::Memcached:
     case K::DocumentDb:
     case K::MongoDb:

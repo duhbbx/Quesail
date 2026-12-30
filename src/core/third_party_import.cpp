@@ -91,7 +91,7 @@ int defaultPortFor(DatabaseKind kind) {
     case DatabaseKind::TiDB:
         return 4000;
     case DatabaseKind::Redis:
-    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair:
+    case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet:
         return 6379;
     case DatabaseKind::MongoDb:
     case DatabaseKind::DocumentDb:
@@ -192,7 +192,7 @@ DatabaseKind mapDriverToken(const QString &raw) {
         {QStringLiteral("oceanbase-oracle"), DatabaseKind::OceanBaseOracle},
         {QStringLiteral("tidb"), DatabaseKind::TiDB},
         {QStringLiteral("redis"), DatabaseKind::Redis},
-        {QStringLiteral("valkey"), DatabaseKind::Valkey}, {QStringLiteral("aliyun_tair"), DatabaseKind::AliyunTair}, {QStringLiteral("tair"), DatabaseKind::AliyunTair},
+        {QStringLiteral("valkey"), DatabaseKind::Valkey}, {QStringLiteral("aliyun_tair"), DatabaseKind::AliyunTair}, {QStringLiteral("tair"), DatabaseKind::AliyunTair}, {QStringLiteral("dragonfly"), DatabaseKind::Dragonfly}, {QStringLiteral("dragonflydb"), DatabaseKind::Dragonfly}, {QStringLiteral("garnet"), DatabaseKind::Garnet}, {QStringLiteral("smb"), DatabaseKind::Smb}, {QStringLiteral("cifs"), DatabaseKind::Smb},
         {QStringLiteral("mongodb"), DatabaseKind::MongoDb},
         {QStringLiteral("mongo"), DatabaseKind::MongoDb},
         {QStringLiteral("documentdb"), DatabaseKind::DocumentDb},

@@ -162,6 +162,10 @@ set(quesail_desktop_infra_sources
     apps/desktop/comm_pane.cpp
     apps/desktop/custom_jdbc_dialog.cpp
     apps/desktop/docker_browser_pane.cpp
+    apps/desktop/observability_workbench_pane.cpp
+    apps/desktop/data_folder_workbench_pane.cpp
+    apps/desktop/memcached_browser_pane.cpp
+    apps/desktop/remote_fs_browser_pane.cpp
     apps/desktop/extended_panes_launcher.cpp
     apps/desktop/infra_browser_pane.cpp
     apps/desktop/remote_desktop_pane.cpp

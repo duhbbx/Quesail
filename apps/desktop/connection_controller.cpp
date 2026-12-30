@@ -210,6 +210,16 @@ void ConnectionController::create(const QString &groupId) {
     open(Mode::Create, {}, groupId);
 }
 
+void ConnectionController::createFromDraft(const quesail::ConnectionProfile &draft) {
+    if (service_.busy() || dialog_ || archiveBusy_) return;
+    quesail::ConnectionProfile safeDraft = draft;
+    safeDraft.id.clear();
+    safeDraft.password.clear();
+    safeDraft.savePassword = false;
+    safeDraft.credentialSource = quesail::CredentialSource::Prompt;
+    runDialog(safeDraft, false, {});
+}
+
 void ConnectionController::createLocalDatabase(const QString &groupId) {
     if (service_.busy() || dialog_ || archiveBusy_)
         return;

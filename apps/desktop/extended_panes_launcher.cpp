@@ -2,8 +2,12 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "extended_panes_launcher.hpp"
 #include "api_client_pane.hpp"
+#include "data_folder_workbench_pane.hpp"
 #include "docker_browser_pane.hpp"
+#include "memcached_browser_pane.hpp"
+#include "observability_workbench_pane.hpp"
 #include "remote_desktop_pane.hpp"
+#include "remote_fs_browser_pane.hpp"
 #include "workspace_pane.hpp"
 
 #include <QTabWidget>
@@ -27,9 +31,23 @@ public:
 
 namespace quesail::ui {
 
+bool hasDedicatedExtendedWorkbench(quesail::DatabaseKind driver, bool includeOptionalWorkbenches) {
+    if (driver == quesail::DatabaseKind::Memcached) return true;
+    if (!includeOptionalWorkbenches) return false;
+    return driver == quesail::DatabaseKind::Prometheus ||
+           driver == quesail::DatabaseKind::GrafanaLoki ||
+           driver == quesail::DatabaseKind::VictoriaLogs ||
+           driver == quesail::DatabaseKind::DataFiles;
+}
+
+bool extendedWorkbenchRequiresAuth(quesail::DatabaseKind driver) {
+    return driver != quesail::DatabaseKind::DataFiles;
+}
+
 bool tryOpenExtendedClientPane(const quesail::ConnectionProfile &profile,
                                QTabWidget *tabs,
-                               const std::function<int(WorkspacePane *, const QString &)> &addTab) {
+                               const std::function<int(WorkspacePane *, const QString &)> &addTab,
+                               const std::function<void(const quesail::ConnectionProfile &)> &onCreateDraft) {
     if (!tabs || !addTab) return false;
     const QString key = profile.id;
     for (int i = 0; i < tabs->count(); ++i) {
@@ -39,11 +57,29 @@ bool tryOpenExtendedClientPane(const quesail::ConnectionProfile &profile,
         }
     }
     QWidget *pane = nullptr;
-    if (profile.driver == quesail::DatabaseKind::Docker) {
-        pane = new DockerBrowserPane(profile, tabs);
-    } else if (quesail::isApiDebugProtocol(profile.driver)) {
+    const auto d = profile.driver;
+    if (d == quesail::DatabaseKind::Docker) {
+        auto *dockerPane = new DockerBrowserPane(profile, tabs);
+        if (onCreateDraft) {
+            QObject::connect(dockerPane, &DockerBrowserPane::createConnectionDraftRequested,
+                             tabs, onCreateDraft);
+        }
+        pane = dockerPane;
+    } else if (d == quesail::DatabaseKind::Prometheus ||
+               d == quesail::DatabaseKind::GrafanaLoki ||
+               d == quesail::DatabaseKind::VictoriaLogs) {
+        pane = new ObservabilityWorkbenchPane(profile, tabs);
+    } else if (d == quesail::DatabaseKind::DataFiles) {
+        pane = new DataFolderWorkbenchPane(profile, tabs);
+    } else if (d == quesail::DatabaseKind::Memcached) {
+        pane = new MemcachedBrowserPane(profile, tabs);
+    } else if (d == quesail::DatabaseKind::Smb ||
+               d == quesail::DatabaseKind::WebHdfs ||
+               d == quesail::DatabaseKind::Ftp) {
+        pane = new RemoteFsBrowserPane(profile, tabs);
+    } else if (quesail::isApiDebugProtocol(d)) {
         pane = new ApiClientPane(profile, tabs);
-    } else if (quesail::isRemoteDesktop(profile.driver)) {
+    } else if (quesail::isRemoteDesktop(d)) {
         pane = new RemoteDesktopPane(profile, tabs);
     } else {
         return false;

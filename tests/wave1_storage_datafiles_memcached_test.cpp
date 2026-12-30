@@ -296,6 +296,7 @@ private slots:
         p.driver = DatabaseKind::Memcached;
         p.host = QStringLiteral("127.0.0.1");
         p.port = port;
+        p.tls = false;
         auto db = connectMemcached(p);
         QCOMPARE(db->serverVersion(), QStringLiteral("1.6.28"));
 

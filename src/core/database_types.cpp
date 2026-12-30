@@ -91,7 +91,7 @@ constexpr VersionInfo versions[]{
     {V::SQLServer2014,K::SQLServer,"sqlserver2014","SQL Server 2014"},{V::SQLServer2016,K::SQLServer,"sqlserver2016","SQL Server 2016"},
     {V::SQLServer2017,K::SQLServer,"sqlserver2017","SQL Server 2017"},{V::SQLServer2019,K::SQLServer,"sqlserver2019","SQL Server 2019"},
     {V::SQLServer2022,K::SQLServer,"sqlserver2022","SQL Server 2022"},{V::SQLServer2025,K::SQLServer,"sqlserver2025","SQL Server 2025"}};
-constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt,K::Valkey,K::AliyunTair,K::Nats,K::DocumentDb,K::ScyllaDb,K::Ssh,K::AliyunOss,K::TencentCos,K::AmazonS3,K::QiniuKodo,K::MinIo,K::RustFs,K::CephRgw,K::HuaweiObs,K::CloudflareR2,K::CustomS3,K::WebDav,K::Telnet,K::SerialPort,K::TcpSocket,K::Kubernetes,K::Ldap,K::DataFiles,K::AzureBlob,K::GoogleCloudStorage,K::WebHdfs,K::Ftp,K::Memcached,K::ByteHouse,K::Docker,K::HttpApi,K::WebSocket,K::Grpc,K::RocksDb,K::LevelDb,K::BoltDb,K::BadgerDb,K::Lmdb,K::Rdp,K::Vnc};
+constexpr std::array kinds{K::SQLite,K::MySQL,K::PostgreSQL,K::Oracle,K::OceanBase,K::SQLServer,K::MariaDB,K::TiDB,K::OceanBaseOracle,K::Dameng,K::H2,K::Kingbase,K::UxDb,K::Redis,K::PolarDbMySql,K::PolarDbPostgres,K::GaussDb,K::Db2,K::DuckDb,K::ClickHouse,K::OpenGauss,K::MongoDb,K::Doris,K::StarRocks,K::CockroachDb,K::YugabyteDb,K::Firebird,K::RabbitMq,K::Etcd,K::EtcdV2,K::Trino,K::PrestoSql,K::Databend,K::Kafka,K::ZooKeeper,K::CnosDb,K::Access,K::Tdengine,K::Ignite2,K::Ignite3,K::Hive,K::SparkSql,K::Cassandra,K::IoTDb,K::Neo4j,K::Iris,K::Cache,K::RocketMq,K::Spanner,K::SpannerPostgres,K::BigQuery,K::NebulaGraph,K::Rqlite,K::Qdrant,K::Weaviate,K::ChromaDb,K::CouchDb,K::Meilisearch,K::Mqtt,K::Valkey,K::AliyunTair,K::Dragonfly,K::Garnet,K::Smb,K::Nats,K::DocumentDb,K::ScyllaDb,K::Ssh,K::AliyunOss,K::TencentCos,K::AmazonS3,K::QiniuKodo,K::MinIo,K::RustFs,K::CephRgw,K::HuaweiObs,K::CloudflareR2,K::CustomS3,K::WebDav,K::Telnet,K::SerialPort,K::TcpSocket,K::Kubernetes,K::Ldap,K::DataFiles,K::AzureBlob,K::GoogleCloudStorage,K::WebHdfs,K::Ftp,K::Memcached,K::ByteHouse,K::Docker,K::HttpApi,K::WebSocket,K::Grpc,K::RocksDb,K::LevelDb,K::BoltDb,K::BadgerDb,K::Lmdb,K::Rdp,K::Vnc};
 constexpr std::array allNonUnknownKinds{
     K::SQLite, K::MySQL, K::PostgreSQL, K::Oracle, K::OceanBase, K::SQLServer, K::MariaDB, K::TiDB, K::OceanBaseOracle, K::Dameng, K::H2, K::Kingbase, K::UxDb, K::Redis, K::PolarDbMySql, K::PolarDbPostgres, K::GaussDb, K::Db2, K::DuckDb, K::ClickHouse, K::OpenGauss, K::MongoDb, K::Doris, K::StarRocks, K::CockroachDb, K::YugabyteDb, K::Firebird, K::RabbitMq, K::Etcd, K::EtcdV2, K::Trino, K::PrestoSql, K::Databend, K::Kafka, K::ZooKeeper, K::CnosDb, K::Access, K::Tdengine, K::Ignite2, K::Ignite3, K::Hive, K::SparkSql, K::Cassandra, K::IoTDb, K::Neo4j, K::Iris, K::Cache, K::RocketMq, K::Spanner, K::SpannerPostgres, K::BigQuery, K::NebulaGraph, K::Rqlite, K::Qdrant, K::Weaviate, K::ChromaDb, K::CouchDb, K::Meilisearch,
     K::CustomJdbc, K::JdbcX, K::H2Legacy, K::Informix, K::DatabricksSql, K::SapHana, K::Teradata, K::Vertica, K::Exasol, K::Snowflake, K::Redshift,
@@ -109,9 +109,9 @@ constexpr std::array allNonUnknownKinds{
     K::SurrealDb, K::Pinecone, K::Typesense, K::ArangoDb, K::HugeGraph, K::HashiCorpVault,
     K::Docker, K::HttpApi, K::WebSocket, K::Grpc,
     K::RocksDb, K::LevelDb, K::BoltDb, K::BadgerDb, K::Lmdb,
-    K::Rdp, K::Vnc, K::AliyunTair
+    K::Rdp, K::Vnc, K::AliyunTair, K::Dragonfly, K::Garnet, K::Smb
 };
-static_assert(allNonUnknownKinds.size() == static_cast<std::size_t>(K::AliyunTair));
+static_assert(allNonUnknownKinds.size() == static_cast<std::size_t>(K::Smb));
 }
 const QVector<DatabaseKind> &allDatabaseKinds() {
     static const QVector<DatabaseKind> cached = [] {
@@ -148,6 +148,7 @@ QString databaseKindKey(K kind) {
     case K::GoogleCloudStorage:return "gcs";
     case K::WebHdfs:return "webhdfs";
     case K::Ftp:return "ftp";
+    case K::Smb:return "smb";
     case K::Memcached:return "memcached";
     case K::ByteHouse:return "bytehouse";
     case K::Docker:return "docker";
@@ -210,6 +211,8 @@ QString databaseKindKey(K kind) {
     case K::Redis:return "redis";
     case K::Valkey:return "valkey";
     case K::AliyunTair:return "aliyun_tair";
+    case K::Dragonfly:return "dragonfly";
+    case K::Garnet:return "garnet";
     case K::PolarDbMySql:return "polardb-mysql";
     case K::PolarDbPostgres:return "polardb-postgres";
     case K::GaussDb:return "gaussdb";
@@ -248,6 +251,7 @@ QString databaseKindName(K kind) {
     case K::GoogleCloudStorage:return "Google Cloud Storage";
     case K::WebHdfs:return "Apache WebHDFS";
     case K::Ftp:return "FTP / FTPS";
+    case K::Smb:return "SMB / CIFS (NAS)";
     case K::Memcached:return "Memcached";
     case K::ByteHouse:return "ByteHouse";
     case K::Docker:return "Docker / Podman";
@@ -308,6 +312,8 @@ QString databaseKindName(K kind) {
     case K::Redis:return "Redis";
     case K::Valkey:return "Valkey";
     case K::AliyunTair:return "阿里云 Tair";
+    case K::Dragonfly:return "Dragonfly";
+    case K::Garnet:return "Garnet";
     case K::PolarDbMySql:return "PolarDB MySQL";
     case K::PolarDbPostgres:return "PolarDB PostgreSQL";
     case K::GaussDb:return "华为 GaussDB";
@@ -319,7 +325,11 @@ QString databaseKindName(K kind) {
     }
     return "未知数据库";
 }
-K databaseKindFromKey(const QString& key) { for(auto k:kinds) if(databaseKindKey(k)==key) return k;
+K databaseKindFromKey(const QString& key) {
+    if (key == QLatin1String("dragonflydb")) return K::Dragonfly;
+    if (key == QLatin1String("microsoft_garnet")) return K::Garnet;
+    if (key == QLatin1String("cifs") || key == QLatin1String("smb2") || key == QLatin1String("smb3")) return K::Smb;
+    for(auto k:kinds) if(databaseKindKey(k)==key) return k;
     for(const auto &service:httpServiceInfos()) if(key==QString::fromLatin1(service.key)) return service.kind;
     for(const auto &preset:nativeWireProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
     for(const auto &preset:manualJdbcProfiles()) if(key==QString::fromLatin1(preset.key)) return preset.kind;
@@ -474,7 +484,9 @@ V detectVersion(K kind,const QString& raw) {
     case K::Kingbase:return major==8 ? V::Kingbase8 : major==9 ? V::Kingbase9 : V::Unknown;
     case K::UxDb:return major==2 ? V::UxDb2 : V::Unknown;
     case K::Redis:
-    case K::AliyunTair:return major==5 ? V::Redis5 : major==6 ? V::Redis6 : major==7 ? V::Redis7 : major==8 ? V::Redis8 : V::Unknown;
+    case K::AliyunTair:
+    case K::Dragonfly:
+    case K::Garnet:return major==5 ? V::Redis5 : major==6 ? V::Redis6 : major==7 ? V::Redis7 : major==8 ? V::Redis8 : V::Unknown;
     case K::PolarDbMySql:return major==5 && minor==7 ? V::PolarMySql5 : major==8 ? V::PolarMySql8 : V::Unknown;
     case K::PolarDbPostgres:
         for(const auto& version:versionsFor(kind))

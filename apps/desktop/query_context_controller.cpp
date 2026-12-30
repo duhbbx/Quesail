@@ -6,6 +6,7 @@
 #include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
 #include "connection_controller.hpp"
+#include "extended_panes_launcher.hpp"
 #include "main_window.hpp"
 #include "kv_browser_pane.hpp"
 #include "quesail/graph_workbench.hpp"
@@ -469,11 +470,27 @@ bool MainWindow::tryOpenDedicatedWorkbenchOnNewQuery(const QString &id, const QS
     openMqWorkbench(id);
     return true;
   }
+  if (quesail::ui::hasDedicatedExtendedWorkbench(driver, false)) {
+    const auto auth = connectionController_->authenticatedProfile(id);
+    if (!auth) return false;
+    return quesail::ui::tryOpenExtendedClientPane(
+        *auth, tabs_, [this](WorkspacePane *w, const QString &t) { return addWorkspaceTab(w, t); });
+  }
   if (quesail::supportsKvBrowser(driver)) {
     openKvBrowser(id);
     return true;
   }
   if (preferences_.preferDedicatedWorkbenchOnNewQuery) {
+    if (quesail::ui::hasDedicatedExtendedWorkbench(driver, true)) {
+      if (quesail::ui::extendedWorkbenchRequiresAuth(driver)) {
+        const auto auth = connectionController_->authenticatedProfile(id);
+        if (!auth) return false;
+        return quesail::ui::tryOpenExtendedClientPane(
+            *auth, tabs_, [this](WorkspacePane *w, const QString &t) { return addWorkspaceTab(w, t); });
+      }
+      return quesail::ui::tryOpenExtendedClientPane(
+          *it, tabs_, [this](WorkspacePane *w, const QString &t) { return addWorkspaceTab(w, t); });
+    }
     if (quesail::isSearchService(driver)) { openSearchWorkbench(id); return true; }
     if (quesail::isMongoFamily(driver)) { openMongoWorkbench(id, {}, database); return true; }
     if (quesail::supportsGraphWorkbench(driver)) { openGraphWorkbench(id, database); return true; }

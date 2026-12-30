@@ -974,3 +974,28 @@ quesail_add_desktop_test(quesail-editor-behavior-settings-tests quesail-editor-b
 quesail_add_desktop_test(quesail-git-versioning-tests quesail-git-versioning
     SOURCES tests/git_versioning_test.cpp
     PCH)
+
+quesail_add_core_test(quesail-docker-deep-tests quesail-docker-deep
+    SOURCES tests/docker_deep_test.cpp
+    INCLUDES src/core
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-observability-workbench-tests quesail-observability-workbench
+    SOURCES tests/observability_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-data-folder-workbench-tests quesail-data-folder-workbench
+    SOURCES tests/data_folder_workbench_test.cpp
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-cache-workbench-tests quesail-cache-workbench
+    SOURCES tests/cache_workbench_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 60)
+
+quesail_add_desktop_test(quesail-smb-webhdfs-ftp-tests quesail-smb-webhdfs-ftp
+    SOURCES tests/smb_webhdfs_ftp_test.cpp
+    LIBS ${QUESAIL_QT}::Network
+    TIMEOUT 90)

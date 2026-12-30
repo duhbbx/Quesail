@@ -4,6 +4,7 @@
 #include "quesail/k8s_ldap_tools.hpp"
 #include "quesail/object_storage.hpp"
 #include "object_storage_extended.hpp"
+#include "quesail/smb_client.hpp"
 #include "docker_tools.hpp"
 #include "api_client_tools.hpp"
 #include "remote_desktop_tools.hpp"
@@ -322,6 +323,12 @@ QueryOutcome testInfraConnection(const ConnectionProfile &profile, const Cancell
             QString banner, err;
             if (!testFtpConnection(s3, &banner, &err)) outcome.result.error = err;
             else outcome.serverVersion = QStringLiteral("FTP · %1").arg(banner.section(QLatin1Char('\n'), 0, 0));
+            return outcome;
+        }
+        if (profile.driver == DatabaseKind::Smb) {
+            QString serverInfo, err;
+            if (!testSmbConnection(smbConnectionSpecFromProfile(profile), &serverInfo, &err)) outcome.result.error = err;
+            else outcome.serverVersion = serverInfo.isEmpty() ? QStringLiteral("SMB2/SMB3") : serverInfo;
             return outcome;
         }
         if (profile.driver == DatabaseKind::AzureBlob) {
