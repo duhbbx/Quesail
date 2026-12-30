@@ -69,8 +69,11 @@ ModelStatement MySQLParser::sessionStatement() {
       if (current().kind == TokenKind::String || current().kind == TokenKind::Word ||
           current().kind == TokenKind::Identifier || current().kind == TokenKind::Number) {
         const auto tok = take();
-        nextVal = node({tok.kind == TokenKind::Number ? ExprKind::Number : ExprKind::String,
-                        tok.range, tok.value, {}, {}});
+        ModelExpression valExpr;
+        valExpr.kind = tok.kind == TokenKind::Number ? ExprKind::Number : ExprKind::String;
+        valExpr.origin = tok.range;
+        valExpr.value = tok.value;
+        nextVal = node(std::move(valExpr));
       } else {
         nextVal = expression();
       }

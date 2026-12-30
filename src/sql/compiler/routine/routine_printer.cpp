@@ -1398,10 +1398,7 @@ class RoutineEmitter {
       std::size_t &depth;
       std::set<std::uint32_t> &active;
       std::uint32_t id;
-      ~Leave() {
-        --depth;
-        active.erase(id);
-      }
+      ~Leave() { --depth; active.erase(id); }
     } leave{emissionDepth, emitting, id};
     const auto &node = model.nodes.at(id);
     const auto &n = node.syntax;
@@ -1410,6 +1407,8 @@ class RoutineEmitter {
       return;
     }
     switch (n.kind) {
+    case ProceduralKind::FirebirdSuspend: case ProceduralKind::FirebirdExit: case ProceduralKind::FirebirdParameterDefault: case ProceduralKind::FirebirdRaise: case ProceduralKind::FirebirdAutonomousTransaction:
+      fail(n.origin, "Firebird procedural statement requires Firebird target");
     case ProceduralKind::Block:
       block(id);
       break;

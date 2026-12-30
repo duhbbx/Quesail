@@ -659,7 +659,7 @@ template <class Name, class Qualified> struct BasicColumnSpec {
   SourceRange commentOrigin;
   std::shared_ptr<const MySqlNdbBlobOptions> mysqlNdbBlob;
   std::optional<MySqlNdbStorageSelection> mysqlNdbStorage;
-  std::optional<HsqlDbGeneratedBoundary> hsqlDbBoundary;
+  std::optional<HsqlDbGeneratedBoundary> hsqlDbBoundary = {};
   std::optional<DorisColumnAttribute> dorisRole = {};
   std::optional<SourceRange> mariaDbPersistent = {}; // Native spelling of STORED.
 };

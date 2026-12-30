@@ -905,7 +905,6 @@ ExprId Parser::primary() {
               return;
             }
           }
-          const auto stmtByteBegin = current().range.begin;
     try {
             if (firstArg && arrayLambda) { if (all || distinct) fail("an array lambda does not allow an aggregate quantifier"); args.push_back(lambdaExpression()); }
             else { args.push_back(callArgument(name, args.size(), namedArguments, false)); if (context_.options.extension == SqlExtension::ClickHouse && eat("AS")) (void)namePart(true); if ((context_.options.extension == SqlExtension::StarRocks || context_.options.extension == SqlExtension::BigQuery) && (at("IGNORE") || at("RESPECT")) && at("NULLS", 1)) { take(); take(); } }

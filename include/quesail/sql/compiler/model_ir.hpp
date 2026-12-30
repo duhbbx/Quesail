@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
+#include <cstdint>
 #include "catalog.hpp"
 namespace quesail::sql::compiler {
 
@@ -399,9 +400,9 @@ struct ModelProjection {
   std::vector<WildcardRename<std::vector<std::string>, std::string>> renames = {};
   std::shared_ptr<const TableDefinition> duckDbExpanded = {};
   std::shared_ptr<const ModelSqlServerScalarAssignment> sqlServerAssignment = {};
-  std::vector<std::string> trinoWildcardAliases;
-  std::vector<std::size_t> trinoWildcardRelations;
-  std::vector<ColumnBinding> trinoWildcardColumns;
+  std::vector<std::string> trinoWildcardAliases = {};
+  std::vector<std::size_t> trinoWildcardRelations = {};
+  std::vector<ColumnBinding> trinoWildcardColumns = {};
   std::shared_ptr<const TableDefinition> compositeFields = {};
   SourceRange aliasOrigin = {}, exclusionKeyword = {}, replacementKeyword = {}, renameKeyword = {}; // Only written ranges.
 };

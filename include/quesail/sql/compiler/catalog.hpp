@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #pragma once
 
+#include <cstdint>
 #include "ir_schema.hpp"
 
 namespace quesail::sql::compiler {
@@ -38,10 +39,10 @@ struct ColumnDefinition {
   std::shared_ptr<const Db2iPhysicalName> db2iSystemColumn = {};
   bool mysqlNdbBit = false, mysqlNdbVirtual = false, mysqlNdbExplicitDisk = false;
   bool edbSystemRowId = false;
-  std::optional<HsqlDbRowBoundary> hsqlDbBoundary;
+  std::optional<HsqlDbRowBoundary> hsqlDbBoundary = {};
   bool derbyIdentityAlways = false;
-  std::optional<CnosDbColumnRole> cnosDbRole;
-  std::string comment;
+  std::optional<CnosDbColumnRole> cnosDbRole = {};
+  std::string comment = {};
   // Generated columns occupy a visible VALUES slot, unlike non-writable
   // metadata columns. DEFAULT can be assigned to them explicitly.
   MySqlGeneratedStorage mysqlGenerated = MySqlGeneratedStorage::Ordinary;
@@ -93,17 +94,17 @@ struct TableDefinition {
   // Eligible non-nullable, non-deferrable primary-key knowledge for grouping dependencies.
   // Unknown differs from a known absence of an eligible key.
   bool primaryKeyKnown = false;
-  std::vector<std::string> primaryKey;
-  std::optional<std::size_t> cqlPartitionKeyCount;
+  std::vector<std::string> primaryKey = {};
+  std::optional<std::size_t> cqlPartitionKeyCount = {};
   bool noDescendantsKnown = false; // PostgreSQL table has no inheritance children.
   bool rowSecurityDisabledKnown = false;
-  std::vector<std::vector<std::string>> strictUniqueKeys;
+  std::vector<std::vector<std::string>> strictUniqueKeys = {};
   bool sessionTemporary=false;
-  std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable;
-  std::optional<KsqlSourceCatalog> ksqlSource;
-  std::shared_ptr<const VoltDbCatalog> voltDb;
-  std::vector<std::string> netezzaDistribution;
-  std::optional<std::uint64_t> netezzaRetentionDays;
+  std::optional<SqlAnywhereTemporaryTable> sqlAnywhereTemporaryTable = {};
+  std::optional<KsqlSourceCatalog> ksqlSource = {};
+  std::shared_ptr<const VoltDbCatalog> voltDb = {};
+  std::vector<std::string> netezzaDistribution = {};
+  std::optional<std::uint64_t> netezzaRetentionDays = {};
   // Procedural records may contain record-valued fields. A null entry means
   // the field is a record whose shape is not available at compile time.
   using NestedRecords = std::map<std::string, std::shared_ptr<const TableDefinition>, std::less<>>;
@@ -115,11 +116,11 @@ struct TableDefinition {
   // Bound source columns for Spanner PostgreSQL generated columns defined in the script.
   using SpannerGeneratedDependencies = std::map<std::string, std::vector<std::string>, std::less<>>;
   std::shared_ptr<const SpannerGeneratedDependencies> spannerGeneratedDependencies = {};
-  std::shared_ptr<const std::vector<SpannerViewReference>> spannerViewReferences;
+  std::shared_ptr<const std::vector<SpannerViewReference>> spannerViewReferences = {};
   std::optional<OraclePartitionMethod> oraclePartitionMethod = {}, oracleSubpartitionMethod = {};
   std::size_t oraclePartitionArity = 0, oracleSubpartitionArity = 0;
   bool oracleRangeHasUnboundedEnd = false;
-  std::shared_ptr<const std::vector<OracleConstraintDefinition>> oracleConstraints;
+  std::shared_ptr<const std::vector<OracleConstraintDefinition>> oracleConstraints = {};
   bool oracleViewConstraintsComplete = false;
   std::optional<bool> oracleViewEditionable = {};
   std::optional<bool> oracleEditioningView = {}, oracleViewReadOnly = {};
@@ -242,7 +243,7 @@ struct RoutineDefinition {
   std::shared_ptr<const SqlType> sqlType = {};
   std::shared_ptr<const TableDefinition> tableResult = {};
   std::shared_ptr<const std::vector<RoutineFormalParameter>> parameters = {};
-  std::string packageName;
+  std::string packageName = {};
   std::uint32_t proceduralScope = 0;
   std::uint32_t oracleRecordType = 0;
   std::uint32_t oracleAssociativeType = 0;
@@ -251,9 +252,9 @@ struct RoutineDefinition {
   std::shared_ptr<const TableDefinition> oracleResultRecord = {};
   std::string proceduralLabel = {};
   bool proceduralUnqualified = true;
-  std::optional<OracleSqlMacroKind> oracleSqlMacro;
+  std::optional<OracleSqlMacroKind> oracleSqlMacro = {};
   std::optional<bool> damengCalculate = {};
-  std::string comment;
+  std::string comment = {};
   std::optional<bool> postgresStrict = {};
 };
 bool oracleLocalRoutineMatches(const RoutineDefinition &, const std::vector<std::string> &);
@@ -300,18 +301,18 @@ struct NameResolutionContext {
   std::shared_ptr<const std::vector<std::string>> db2iLibraryList = {};
   std::optional<std::string> db2iCurrentLibrary = {}, db2iDefaultSchema = {};
 
-  std::optional<Db2Isolation> db2SessionIsolation;
-  std::optional<int> db2LockTimeoutSeconds; // Disengaged when effective seconds depend on server settings or a variable.
-  FirebirdDecFloatContext firebirdDecFloat;
-  std::shared_ptr<const std::string> firebirdTimeZone; // Explicitly established in the current attachment.
+  std::optional<Db2Isolation> db2SessionIsolation = {};
+  std::optional<int> db2LockTimeoutSeconds = {}; // Disengaged when effective seconds depend on server settings or a variable.
+  FirebirdDecFloatContext firebirdDecFloat = {};
+  std::shared_ptr<const std::string> firebirdTimeZone = {}; // Explicitly established in the current attachment.
   // Written CURRENT PATH entries. SYSIBM is implicit during routine lookup.
   std::shared_ptr<const std::vector<std::string>> db2RoutinePath = {};
   // The written names, excluding PostgreSQL's implicit temporary and system schemas.
   std::shared_ptr<const std::vector<PgSearchPathEntry>> postgresSearchPath = {};
   bool postgresSearchPathUnknown = false;
-  std::optional<bool> sqlServerAnsiNulls;
+  std::optional<bool> sqlServerAnsiNulls = {};
   // An unspecified broker default leaves plan-specific checks provisional.
-  std::optional<bool> pinotMultiStage;
+  std::optional<bool> pinotMultiStage = {};
   std::shared_ptr<const PinotQueryOptions> pinotRequestOptions;
   // Explicit batch scope. Routine and dynamic SQL entry points have separate scopes.
   std::shared_ptr<const std::vector<SqlServerLocalScalar>> sqlServerScalars = {};
@@ -394,7 +395,7 @@ struct PostgresTypeDefinition {
 };
 struct CatalogObjectDefinition {
   CatalogObjectKind kind=CatalogObjectKind::Table;
-  std::string database,schema,name,parent,detail;
+  std::string database = {}, schema = {}, name = {}, parent = {}, detail = {};
   std::vector<std::string> indexKeys = {};
   std::shared_ptr<const OracleSynonymReference> oracleSynonym = {};
   std::optional<PgPublicationScope> postgresPublicationScope = {};
@@ -404,12 +405,12 @@ struct CatalogObjectDefinition {
   std::shared_ptr<const PostgresTypeDefinition> postgresType = {};
   std::shared_ptr<const TableDefinition> sqlServerTableType = {};
   std::shared_ptr<const SqlType> h2SequenceType = {};
-  std::shared_ptr<const std::vector<CnosDbDatabaseOption>> cnosDbDatabaseOptions;
-  std::string comment;
-  std::optional<std::size_t> sqlServerPartitionCount;
-  std::shared_ptr<const SqlType> sqlServerPartitionParameterType;
+  std::shared_ptr<const std::vector<CnosDbDatabaseOption>> cnosDbDatabaseOptions = {};
+  std::string comment = {};
+  std::optional<std::size_t> sqlServerPartitionCount = {};
+  std::shared_ptr<const SqlType> sqlServerPartitionParameterType = {};
   // A value denotes an InnoDB undo tablespace and whether new undo is enabled.
-  std::optional<bool> mySqlUndoActive;
+  std::optional<bool> mySqlUndoActive = {};
   std::shared_ptr<const std::vector<std::string>> mysqlFunctionalColumns = {};
 };
 // Providers receive dialect-normalized names. Database-specific catalogue

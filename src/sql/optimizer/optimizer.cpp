@@ -211,7 +211,10 @@ IntegerArrayLiteral postgresIntegerArrayLiteral(const LogicalPlan &plan,RexId re
       std::size_t maxElements,const std::function<void(std::size_t)> &chargeWork) {
   using namespace compiler;
   if (!optimizerDialectPolicy(plan.program.sourceProfile()).isExactPostgreSql) return {};
-  const auto [qid, eid] = rexProvenance(plan, reference); if (!qid) return {};
+  const auto prov = rexProvenance(plan, reference);
+  const auto qid = prov.first;
+  const auto eid = prov.second;
+  if (!qid) return {};
   const auto &root = exprAt(plan, qid, eid);
   const bool cast=root.kind==ModelExprKind::Cast && root.operands.size()==1;
   auto type=plan.program.types.get(root.sqlType);

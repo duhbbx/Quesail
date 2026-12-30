@@ -547,7 +547,7 @@ ExprId Parser::expression(int minimum, bool postgresqlRestricted, bool enclosing
       if (at("COLLATE")) {
         if (repeated)
           fail("a second SQL Server COLLATE requires parentheses around its operand");
-        const auto colBegin = take().range.begin;
+        take();
         auto collation = collationName(); if (cstRecorder_ && previous().range.end > begin) cstRecorder_->recordSpan(cst::SyntaxKind::CollateExpr, {begin, previous().range.end});
         left = node(ExprKind::Collate, {begin, previous().range.end}, {},
                      std::move(collation), {left});

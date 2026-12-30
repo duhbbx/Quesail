@@ -1,7 +1,6 @@
 #include "vitess_vschema.hpp"
 #include "frontends/frontends_mysql.hpp"
 #include "frontends/frontends_other.hpp"
-
 #include <algorithm>
 #include <unordered_set>
 #include <utility>

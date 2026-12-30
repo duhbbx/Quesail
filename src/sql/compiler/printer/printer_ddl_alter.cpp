@@ -338,6 +338,8 @@ void printAlterDdl(Printer &printer, const DdlAlterHost &host, const ModelStatem
     case AlterKind::SetConstraintTiming:
     case AlterKind::SetColumnStorage:
       fail("Aurora DSQL ALTER TABLE action is available for local analysis");
+    case AlterKind::CnosDbSetCodec:
+      fail("CnosDB ALTER TABLE SET CODEC is available for local analysis");
     case AlterKind::PostgresForeignOptions:
       if (!d.postgresForeignTable || a.postgresForeignOptions.empty())
         fail("OPTIONS requires a foreign table", DiagnosticCode::InvalidQueryShape);

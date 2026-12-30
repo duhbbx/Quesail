@@ -658,7 +658,7 @@ template <class Name, class Qualified> struct BasicDdl {
   ColdOptional<BasicMaterializeView<Name>> materializeView;
   ColdOptional<BasicQuestDbTable<Name>> questDbTable;
   std::vector<Name> cnosDbTags;
-  std::vector<CnosDbDatabaseOption> cnosDbDatabaseOptions;
+  std::vector<CnosDbDatabaseOption> cnosDbDatabaseOptions = {};
   ColdOptional<TeradataCtas> teradataCtas;
   ColdOptional<SourceRange> informixNoLog;
   ColdOptional<PhoenixTableLayout> phoenixLayout;

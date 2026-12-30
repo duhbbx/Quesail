@@ -7,6 +7,7 @@
 #include "quesail/sql/compiler/conversion_report.hpp"
 #include "quesail/sql/compiler/routine_decl_meta.hpp"
 #include <array>
+#include <cstdint>
 #include <variant>
 
 namespace quesail::sql::compiler {
@@ -95,11 +96,11 @@ struct ProceduralScope {
   SourceRange origin;
   std::vector<ProceduralSymbolId> symbols;
   std::string label;
-  std::vector<ProceduralCursorId> cursors;
-  std::vector<OracleRefCursorTypeId> oracleRefCursorTypes;
-  std::vector<OracleRecordTypeId> oracleRecordTypes;
-  std::vector<OracleCollectionTypeId> oracleCollectionTypes;
-  std::vector<std::uint32_t> oracleSubprograms;
+  std::vector<ProceduralCursorId> cursors = {};
+  std::vector<OracleRefCursorTypeId> oracleRefCursorTypes = {};
+  std::vector<OracleRecordTypeId> oracleRecordTypes = {};
+  std::vector<OracleCollectionTypeId> oracleCollectionTypes = {};
+  std::vector<std::uint32_t> oracleSubprograms = {};
   bool edbAutonomous = false;
 };
 struct ProceduralCursorParameter {
@@ -182,10 +183,10 @@ struct OracleBulkFetch {
 };
 struct CursorUse {
   ProceduralCursorId cursor = 0;
-  SourceRange origin;
-  std::vector<ProceduralSymbolId> targets;
-  std::vector<ProceduralCursorArgument> arguments;
-  std::vector<ProceduralWriteTarget> destinations;
+  SourceRange origin = {};
+  std::vector<ProceduralSymbolId> targets = {};
+  std::vector<ProceduralCursorArgument> arguments = {};
+  std::vector<ProceduralWriteTarget> destinations = {};
   ProceduralSymbolId variable = 0;
   PgCursorScroll openScroll = PgCursorScroll::Default;
   std::optional<ProceduralCursorMovement> movement = {};

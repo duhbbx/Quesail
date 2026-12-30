@@ -708,9 +708,11 @@ void Printer::postgresRole(const ModelStatement &q) {
   case Action::Alter:
     break;
   }
-  for (const auto &[kind, enabled] : role.flags) {
+  for (const auto &entry : role.flags) {
+    const auto flagKind = entry.first;
+    const auto enabled = entry.second;
     const auto spelling = std::find_if(postgresRoleFlags.begin(), postgresRoleFlags.end(),
-        [&](const auto &flag) { return flag.kind == kind; });
+        [&](const auto &flag) { return flag.kind == flagKind; });
     if (spelling == postgresRoleFlags.end()) fail("invalid PostgreSQL role attribute", DiagnosticCode::InvalidQueryShape);
     put(" ");
     put(enabled ? spelling->enabled : spelling->disabled);

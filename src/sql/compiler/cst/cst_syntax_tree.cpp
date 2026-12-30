@@ -24,16 +24,6 @@ using compiler::SourceRange;
 using compiler::Token;
 using compiler::TokenKind;
 
-bool asciiEqualUpper(std::string_view a, const char *upperB) {
-  const std::size_t len = std::strlen(upperB);
-  if (a.size() != len) return false;
-  for (std::size_t i = 0; i < len; ++i) {
-    if (static_cast<char>(std::toupper(static_cast<unsigned char>(a[i]))) != upperB[i])
-      return false;
-  }
-  return true;
-}
-
 bool containsCaseInsensitive(std::string_view haystack, const char *upperNeedle) {
   const std::size_t nLen = std::strlen(upperNeedle);
   if (nLen == 0 || haystack.size() < nLen) return false;

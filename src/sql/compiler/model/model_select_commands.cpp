@@ -1017,7 +1017,7 @@ void Lowering::lowerTablesBlock(const ModelStatement &s, ModelSelect &m,
 
 void Lowering::lowerDdlSyntaxBlock(const ModelStatement &s, ModelSelect &m,
                                    const std::unordered_map<ExprId, ExprId> &ids,
-                                   const std::shared_ptr<ModelTrigger> &trigger,
+                                   const std::shared_ptr<ModelTrigger> &,
                                    const Ctes &ctes, PendingExpressions &pendingQueries) {
   if (s.ddl) {
     m.ddl = lowerDdl(c, s.kind, *s.ddl, ids);

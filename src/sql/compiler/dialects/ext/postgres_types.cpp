@@ -90,7 +90,9 @@ void Parser::postgresAlterType(ModelDdl &ddl) {
       expect("ATTRIBUTE");
       requireAttributes();
       const auto attrName = existingAttribute();
-      Attribute change{Action::Rename, canon(attrName)};
+      Attribute change;
+      change.action = Action::Rename;
+      change.attribute = canon(attrName);
       change.attributeOrigin = attrName.range;
       change.origin.begin = begin;
       expect("TO");
@@ -158,7 +160,9 @@ void Parser::postgresAlterType(ModelDdl &ddl) {
       guarded = true;
     }
     const auto attrName = action == Action::Add ? namePart() : existingAttribute();
-    Attribute change{action, canon(attrName)};
+    Attribute change;
+    change.action = action;
+    change.attribute = canon(attrName);
     change.attributeOrigin = attrName.range;
     change.origin.begin = start;
     change.ifExists = guarded;
