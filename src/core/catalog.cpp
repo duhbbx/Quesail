@@ -1737,10 +1737,10 @@ static CatalogResult loadBaseCatalog(Database &db, const ConnectionProfile &p,
       (n.kind=="tables" || n.kind=="views" || n.kind=="columns" || n.kind=="triggers" ||
        n.kind=="table" || n.kind=="view" ||
        (p.driver==DatabaseKind::GBase8s && (n.kind=="materializedViews" || n.kind=="materializedView")))) return loadInformixObjects(db,p,n,cancel);
-  if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
-    return loadJdbcCatalog(db, p, n, cancel);
   CatalogResult out;
   if (tryLoadPartitionCatalogNode(db, p, n, cancel, out)) return out;
+  if (usesJdbcCatalog(p.driver) || (isManualJdbc(p.driver) && p.driver!=DatabaseKind::YashanDb) || p.driver==DatabaseKind::Access)
+    return loadJdbcCatalog(db, p, n, cancel);
   auto literal = [&p](QString s) { return sqlLiteral(s, p); };
   auto folder = [&](QString kind, QString name) { out.nodes.push_back(child(n, kind, name)); };
   auto query = [&](QString sql, QString kind, bool expandable = true) {

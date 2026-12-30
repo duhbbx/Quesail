@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cn_pg_tools_dialog.hpp"
+#include "opengauss_cluster_pages.hpp"
 
 #include "quesail/i18n.hpp"
 #include "select.hpp"
@@ -107,6 +108,10 @@ void CnPgToolsDialog::buildUi() {
     sidebar_->addItem(trText(QStringLiteral("WDR 与慢 SQL 诊断")));
     sidebar_->addItem(trText(QStringLiteral("主备复制与锁查杀")));
     sidebar_->addItem(trText(QStringLiteral("表空间与逻辑备份")));
+    if (isGaussFamilyEngine(profile_.driver)) {
+        sidebar_->addItem(trText(QStringLiteral("集群监控与资源")));
+        sidebar_->addItem(trText(QStringLiteral("集群 SQL 广播")));
+    }
     topLayout->addWidget(sidebar_);
 
     pages_ = new QStackedWidget(topPane);
@@ -115,6 +120,31 @@ void CnPgToolsDialog::buildUi() {
     pages_->addWidget(buildWdrAndSlowSqlPage());
     pages_->addWidget(buildReplicationAndLocksPage());
     pages_->addWidget(buildTablespaceAndBackupPage());
+    if (isGaussFamilyEngine(profile_.driver)) {
+        clusterBroadcastPage_ = new ClusterSqlBroadcastPage(
+            profile_, [this](const QString &msg) { appendConsole(msg); }, pages_);
+        clusterMonitorPage_ = new OpenGaussClusterMonitorPage(
+            profile_,
+            [this](const QString &msg) { appendConsole(msg); },
+            [this](const OpenGaussNodeRoleInfo &role) {
+                if (!roleBadge_) return;
+                roleBadge_->setText(role.role);
+                const QString kind = role.role == QLatin1String("Primary") ? QStringLiteral("success")
+                    : role.role.contains(QLatin1String("Standby")) ? QStringLiteral("warning")
+                    : QStringLiteral("info");
+                roleBadge_->setProperty("badgeKind", kind);
+                if (auto *st = roleBadge_->style()) {
+                    st->unpolish(roleBadge_);
+                    st->polish(roleBadge_);
+                }
+            },
+            [this](const QVector<OpenGaussClusterMember> &members) {
+                if (clusterBroadcastPage_) clusterBroadcastPage_->mergeDiscoveredMembers(members);
+            },
+            pages_);
+        pages_->addWidget(clusterMonitorPage_);
+        pages_->addWidget(clusterBroadcastPage_);
+    }
     topLayout->addWidget(pages_, 1);
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
@@ -197,6 +227,13 @@ QWidget *CnPgToolsDialog::buildHeaderCard() {
     engineBadge_->setObjectName(QStringLiteral("cnPgEngineBadge"));
     engineBadge_->setProperty("i18nSkip", true);
     layout->addWidget(engineBadge_);
+
+    if (isGaussFamilyEngine(profile_.driver)) {
+        roleBadge_ = makeBadgeLabel(QStringLiteral("—"), QStringLiteral("default"), card);
+        roleBadge_->setObjectName(QStringLiteral("cnPgRoleBadge"));
+        roleBadge_->setProperty("i18nSkip", true);
+        layout->addWidget(roleBadge_);
+    }
 
     statusBadge_ = makeBadgeLabel(trText(QStringLiteral("就绪")), QStringLiteral("default"), card);
     statusBadge_->setObjectName(QStringLiteral("cnPgStatusBadge"));
@@ -724,6 +761,8 @@ void CnPgToolsDialog::refreshThemeStyles() {
         }
         card->update();
     }
+    if (clusterMonitorPage_) clusterMonitorPage_->refreshThemeStyles();
+    if (clusterBroadcastPage_) clusterBroadcastPage_->refreshThemeStyles();
 }
 
 void CnPgToolsDialog::switchToPage(int index) {

@@ -44,6 +44,15 @@ ParsedJdbcUrl parseJdbcConnectionUrl(const QString &rawUrl,
 // (manual JDBC drivers plus built-in JDBC-backed drivers like Hive/Spark/Trino/Dameng/etc.).
 bool supportsDirectJdbcUrlMode(DatabaseKind kind);
 
+// Validates and formats a comma-separated host[:port] list for PostgreSQL/openGauss/GaussDB
+// cluster JDBC URLs (supporting [ipv6]:port, host:port, or bare host inheriting defaultPort).
+// Throws std::runtime_error on empty/invalid entries or out-of-range ports.
+QString formatPostgresClusterEndpoints(const QString &rawHost, int defaultPort);
+
+// Replaces or inserts the database path segment in a JDBC URL (preserving multi-host
+// authority lists and trailing ?query / ;option / #fragment clauses).
+QString rewritePostgresJdbcUrlDatabase(const QString &jdbcUrl, const QString &database);
+
 // Loose validation for direct JDBC URLs on save: verifies jdbc: prefix, length bounds,
 // absence of ASCII control chars and embedded plaintext secrets. Allows multi-host HA
 // comma lists and semicolon options verbatim. Returns empty string on success.

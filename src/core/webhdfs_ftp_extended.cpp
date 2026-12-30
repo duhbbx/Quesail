@@ -404,7 +404,8 @@ bool connectAndLoginFtpEx(const ObjectStorageProfile &profile,
     const int timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : 15000;
     const bool ignoreSsl = opts.ignoreSslErrors || profile.ignoreSslErrors;
     if (ignoreSsl) {
-        QObject::connect(&ctrl, &QSslSocket::sslErrors, &ctrl, [&ctrl](const QList<QSslError> &) {
+        QObject::connect(&ctrl, QOverload<const QList<QSslError> &>::of(&QSslSocket::sslErrors),
+                         &ctrl, [&ctrl](const QList<QSslError> &) {
             ctrl.ignoreSslErrors();
         });
     }
@@ -512,7 +513,8 @@ bool openPassiveDataSocket(QSslSocket &ctrl,
     }
 
     if (useTls && ignoreSslErrors) {
-        QObject::connect(&dataSock, &QSslSocket::sslErrors, &dataSock, [&dataSock](const QList<QSslError> &) {
+        QObject::connect(&dataSock, QOverload<const QList<QSslError> &>::of(&QSslSocket::sslErrors),
+                         &dataSock, [&dataSock](const QList<QSslError> &) {
             dataSock.ignoreSslErrors();
         });
     }

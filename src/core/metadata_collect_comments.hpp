@@ -6,7 +6,8 @@
 #include "quesail/metadata_cache.hpp"
 #include <QHash>
 #include <QString>
-#include <QVariantList>
+#include <QVariant>
+#include <QVector>
 
 namespace quesail::metadata_detail {
 
@@ -110,7 +111,7 @@ inline int metadataTableCommentIndex(DatabaseKind driver) {
 }
 
 inline void applyCollectedColumnNullability(MetadataColumn &column, DatabaseKind driver,
-                                            const QString &objectKind, const QVariantList &row) {
+                                            const QString &objectKind, const QVector<QVariant> &row) {
   const bool isBaseTable = objectKind == QLatin1String("table");
   const bool baseNotNull = row.size() > 5 && row[5].toInt() == 1 && isBaseTable;
   column.nonNullKnown = baseNotNull;

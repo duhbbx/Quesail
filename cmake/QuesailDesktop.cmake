@@ -406,6 +406,7 @@ set(quesail_desktop_library_sources
     apps/desktop/oceanbase_tools_dialog.cpp
     apps/desktop/tidb_tools_dialog.cpp
     apps/desktop/cn_pg_tools_dialog.cpp
+    apps/desktop/opengauss_cluster_pages.cpp
     apps/desktop/clickhouse_tools_dialog.cpp
     apps/desktop/doris_tools_dialog.cpp
     apps/desktop/olap_deep_ops_widgets.cpp

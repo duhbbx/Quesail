@@ -2524,35 +2524,23 @@ bool parseMysqlOkPacketTolerant(const QByteArray &payload,
 
 bool isMacOsLocalNetworkBlockedError(const QString &errorMessage) {
     const QString s = errorMessage.trimmed();
-    return s.contains(QStringLiteral("no route to host"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("EHOSTUNREACH"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("errno 65"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("local network privacy"), Qt::CaseInsensitive) ||
+    return s.contains(QStringLiteral("no route to host"), Qt::CaseInsensitive) || s.contains(QStringLiteral("EHOSTUNREACH"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("errno 65"), Qt::CaseInsensitive) || s.contains(QStringLiteral("local network privacy"), Qt::CaseInsensitive) ||
            s.contains(QStringLiteral("local network permission"), Qt::CaseInsensitive) ||
-           (s.contains(QStringLiteral("ECONNREFUSED"), Qt::CaseInsensitive) &&
-            s.contains(QStringLiteral("local"), Qt::CaseInsensitive));
+           (s.contains(QStringLiteral("ECONNREFUSED"), Qt::CaseInsensitive) && s.contains(QStringLiteral("local"), Qt::CaseInsensitive));
 }
-
 bool isTlsCertificateTrustError(const QString &errorMessage) {
     const QString s = errorMessage.trimmed();
-    return s.contains(QStringLiteral("PKIX path building failed"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("SunCertPathBuilderException"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("unable to get local issuer certificate"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("self signed certificate"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("certificate verify failed"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("unable to find valid certification path"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("certificate_unknown"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("certificate signed by unknown authority"), Qt::CaseInsensitive);
+    return s.contains(QStringLiteral("PKIX path building failed"), Qt::CaseInsensitive) || s.contains(QStringLiteral("SunCertPathBuilderException"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("unable to get local issuer certificate"), Qt::CaseInsensitive) || s.contains(QStringLiteral("self signed certificate"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("certificate verify failed"), Qt::CaseInsensitive) || s.contains(QStringLiteral("unable to find valid certification path"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("certificate_unknown"), Qt::CaseInsensitive) || s.contains(QStringLiteral("certificate signed by unknown authority"), Qt::CaseInsensitive);
 }
-
 bool isOracleUncleanShutdownError(const QString &errorMessage) {
     const QString s = errorMessage.trimmed();
-    return s.contains(QStringLiteral("uncleanShutdown"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("ORA-03113"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("ORA-03114"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("ORA-03135"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("ORA-12537"), Qt::CaseInsensitive) ||
-           s.contains(QStringLiteral("end-of-file on communication channel"), Qt::CaseInsensitive);
+    return s.contains(QStringLiteral("uncleanShutdown"), Qt::CaseInsensitive) || s.contains(QStringLiteral("ORA-03113"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("ORA-03114"), Qt::CaseInsensitive) || s.contains(QStringLiteral("ORA-03135"), Qt::CaseInsensitive) ||
+           s.contains(QStringLiteral("ORA-12537"), Qt::CaseInsensitive) || s.contains(QStringLiteral("end-of-file on communication channel"), Qt::CaseInsensitive);
 }
 
 QString buildClientEncodingInitSql(DatabaseKind kind, const QString &encoding) {
@@ -2573,8 +2561,7 @@ QString buildClientEncodingInitSql(DatabaseKind kind, const QString &encoding) {
 }
 
 bool requiresSessionReconnectBeforeRetry(const QString &errorMessage) {
-    if (isTransientDisconnectError(errorMessage) || isOracleUncleanShutdownError(errorMessage))
-        return true;
+    if (isTransientDisconnectError(errorMessage) || isOracleUncleanShutdownError(errorMessage)) return true;
     const QString s = errorMessage.trimmed();
     return s.contains(QStringLiteral("connection is closed"), Qt::CaseInsensitive) ||
            s.contains(QStringLiteral("session has been closed"), Qt::CaseInsensitive) ||
@@ -2582,6 +2569,17 @@ bool requiresSessionReconnectBeforeRetry(const QString &errorMessage) {
            s.contains(QStringLiteral("server closed the connection unexpectedly"), Qt::CaseInsensitive) ||
            s.contains(QStringLiteral("MySQL server has gone away"), Qt::CaseInsensitive) ||
            s.contains(QStringLiteral("broken pipe"), Qt::CaseInsensitive);
+}
+bool isReadOnlyDemotionError(const QString &errorMessage) {
+    const QString lower = errorMessage.trimmed().toLower();
+    if (lower.isEmpty()) return false;
+    return (lower.contains(QStringLiteral("cannot execute")) && lower.contains(QStringLiteral("in a read-only transaction"))) ||
+           lower.contains(QStringLiteral("cannot set transaction read-write mode during recovery")) ||
+           lower.contains(QStringLiteral("recovery is in progress")) ||
+           (lower.contains(QStringLiteral("read-only transaction")) && lower.contains(QStringLiteral("standby"))) ||
+           lower.contains(QStringLiteral("running with the --read-only")) ||
+           lower.contains(QStringLiteral("--super-read-only")) ||
+           lower.contains(QStringLiteral("ora-16000"));
 }
 
 QString normalizeAzureSqlLoginUser(const QString &host, const QString &username) {

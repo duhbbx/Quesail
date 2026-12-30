@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "connection_jdbc_fill.hpp"
+#include "quesail/catalog.hpp"
 #include "quesail/connection_options.hpp"
+#include "quesail/database.hpp"
 #include "quesail/database_sql.hpp"
 #include "quesail/jdbc_url_parser.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/manual_jdbc_profiles.hpp"
+#include "quesail/metadata_cache.hpp"
 #include "quesail/sql_dialect_override.hpp"
 #include "quesail/types.hpp"
 
@@ -15,6 +18,7 @@
 #include <QPlainTextEdit>
 #include <QSpinBox>
 #include <QtTest>
+#include <stdexcept>
 
 class JdbcUrlParserTest final : public QObject {
     Q_OBJECT
@@ -248,6 +252,190 @@ private slots:
         QCOMPARE(kPass.text(), QStringLiteral("secret"));
         QVERIFY(!kyuubiUrl.toPlainText().contains(QStringLiteral("secret")));
         QVERIFY(kyuubiUrl.toPlainText().contains(QStringLiteral("zk1:2181,zk2:2181/iceberg")));
+    }
+
+    void openGaussClusterDirectUrlAndMultiHostHelpers() {
+        using quesail::DatabaseKind;
+        QVERIFY(quesail::supportsDirectJdbcUrlMode(DatabaseKind::OpenGauss));
+        QVERIFY(quesail::usesPostgresDatabaseCatalogJdbc(DatabaseKind::OpenGauss));
+        QVERIFY(quesail::usesPostgresDatabaseCatalogJdbc(DatabaseKind::GaussDb));
+        QVERIFY(!quesail::hasGaussDatabaseNode(DatabaseKind::OpenGauss));
+
+        const QString url = QStringLiteral(
+            "jdbc:opengauss://n1.local:5432,n2.local:5432/biz_db?targetServerType=master&user=omm&password=secret");
+        const auto parsedDefault = quesail::parseJdbcConnectionUrl(url);
+        QVERIFY(parsedDefault.valid);
+        QVERIFY(parsedDefault.multiHost);
+        QVERIFY(parsedDefault.hadEmbeddedSecret);
+        QCOMPARE(parsedDefault.detectedDriver, DatabaseKind::OpenGauss);
+        QCOMPARE(parsedDefault.database, QStringLiteral("biz_db"));
+        QCOMPARE(parsedDefault.user, QStringLiteral("omm"));
+        QCOMPARE(parsedDefault.password, QStringLiteral("secret"));
+        QVERIFY(!parsedDefault.sanitizedUrl.contains(QStringLiteral("secret")));
+
+        QCOMPARE(quesail::parseJdbcConnectionUrl(url, DatabaseKind::GaussDb).detectedDriver, DatabaseKind::GaussDb);
+        QCOMPARE(quesail::parseJdbcConnectionUrl(url, DatabaseKind::MogDb).detectedDriver, DatabaseKind::MogDb);
+
+        QCOMPARE(quesail::rewritePostgresJdbcUrlDatabase(
+                     QStringLiteral("jdbc:opengauss://n1:5432,n2:5432/postgres?targetServerType=master"),
+                     QStringLiteral("biz_db")),
+                 QStringLiteral("jdbc:opengauss://n1:5432,n2:5432/biz_db?targetServerType=master"));
+        QCOMPARE(quesail::rewritePostgresJdbcUrlDatabase(
+                     QStringLiteral("jdbc:opengauss://n1:5432,n2:5432?targetServerType=master"),
+                     QStringLiteral("biz db")),
+                 QStringLiteral("jdbc:opengauss://n1:5432,n2:5432/biz%20db?targetServerType=master"));
+        QCOMPARE(quesail::rewritePostgresJdbcUrlDatabase(
+                     QStringLiteral("jdbc:opengauss://n1:5432/postgres"),
+                     QString{}),
+                 QStringLiteral("jdbc:opengauss://n1:5432/postgres"));
+
+        QCOMPARE(quesail::formatPostgresClusterEndpoints(QStringLiteral("n1.local"), 5432),
+                 QStringLiteral("n1.local:5432"));
+        QCOMPARE(quesail::formatPostgresClusterEndpoints(QStringLiteral("n1:5433, n2, [::1]:5434, [2001:db8::1]"), 5432),
+                 QStringLiteral("n1:5433,n2:5432,[::1]:5434,[2001:db8::1]:5432"));
+        QCOMPARE(quesail::formatPostgresClusterEndpoints(QStringLiteral("::1"), 5432),
+                 QStringLiteral("[::1]:5432"));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 quesail::formatPostgresClusterEndpoints(QStringLiteral("n1:5432,"), 5432));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 quesail::formatPostgresClusterEndpoints(QStringLiteral("n1:70000"), 5432));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 quesail::formatPostgresClusterEndpoints(QStringLiteral("bad host"), 5432));
+        QVERIFY_THROWS_EXCEPTION(std::runtime_error,
+                                 quesail::formatPostgresClusterEndpoints(QStringLiteral("n1"), 0));
+    }
+
+    void openGaussCatalogListsDatabasesSchemasAndPartitionedTables() {
+        using namespace quesail;
+        class Fixture final : public Database {
+        public:
+            bool hasPartTypeColumn = true;
+            QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                QueryResult res;
+                if (sql.contains(QStringLiteral("pg_database"))) {
+                    res.rows = {{QStringLiteral("postgres"), QStringLiteral("1")},
+                                {QStringLiteral("biz_db"), QStringLiteral("2")}};
+                } else if (sql.contains(QStringLiteral("current_database"))) {
+                    res.rows = {{QStringLiteral("biz_db")}};
+                } else if (sql.contains(QStringLiteral("pg_namespace")) && !sql.contains(QStringLiteral("pg_class"))) {
+                    res.rows = {{QStringLiteral("public")}, {QStringLiteral("sales")}};
+                } else if (sql.contains(QStringLiteral("sql_compatibility"))) {
+                    res.rows = {{QStringLiteral("(openGauss 6.0.0)"), QStringLiteral("A")}};
+                }
+                return res;
+            }
+            QueryResult executeBound(const QString &sql, const QVector<QVariant> &, QueryLimits,
+                                     const Cancellation &) override {
+                QueryResult res;
+                if (sql.contains(QStringLiteral("gs_matview")))
+                    return res;
+                if (sql.contains(QStringLiteral("c.parttype")) && !hasPartTypeColumn) {
+                    res.error = QStringLiteral("column c.parttype does not exist");
+                    return res;
+                }
+                if (sql.contains(QStringLiteral("c.relkind IN ('r','p','f')"))) {
+                    res.rows = {
+                        {QStringLiteral("orders"), QStringLiteral("TABLE"), QStringLiteral("普通表")},
+                        {QStringLiteral("orders_part"), QStringLiteral("PARTITIONED TABLE"), QStringLiteral("分区表")},
+                        {QStringLiteral("ext_orders"), QStringLiteral("FOREIGN TABLE"), QStringLiteral("外表")},
+                    };
+                } else if (sql.contains(QStringLiteral("c.relkind IN ('r','p','f','v')"))) {
+                    res.rows = {
+                        {QStringLiteral("sales"), QStringLiteral("orders_part"), QStringLiteral("table"), QStringLiteral("分区表")},
+                        {QStringLiteral("sales"), QStringLiteral("ext_orders"), QStringLiteral("table"), QStringLiteral("外表")},
+                    };
+                } else if (sql.contains(QStringLiteral("c.relkind='v'"))) {
+                    res.rows = {{QStringLiteral("v_orders"), QStringLiteral("VIEW"), QStringLiteral("订单视图")}};
+                }
+                return res;
+            }
+            QueryResult jdbcMetadata(JdbcMetadata kind, const QString &, const QString &, QueryLimits,
+                                     const Cancellation &) override {
+                QueryResult res;
+                if (kind == JdbcMetadata::Tables) {
+                    res.columns = QStringList{QStringLiteral("TABLE_SCHEM"), QStringLiteral("TABLE_NAME"),
+                                              QStringLiteral("TABLE_TYPE"), QStringLiteral("REMARKS")};
+                } else if (kind == JdbcMetadata::Columns) {
+                    res.columns = QStringList{QStringLiteral("TABLE_SCHEM"), QStringLiteral("TABLE_NAME"),
+                                              QStringLiteral("COLUMN_NAME"), QStringLiteral("TYPE_NAME"),
+                                              QStringLiteral("COLUMN_SIZE"), QStringLiteral("DECIMAL_DIGITS"),
+                                              QStringLiteral("DATA_TYPE"), QStringLiteral("NULLABLE"),
+                                              QStringLiteral("REMARKS")};
+                }
+                return res;
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("openGauss 6.0.0"); }
+        } db;
+
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("og-cluster");
+        profile.driver = DatabaseKind::OpenGauss;
+        profile.jdbcConnectionUrl = QStringLiteral("jdbc:opengauss://n1:5432,n2:5432/custom_cfg?targetServerType=master");
+
+        CatalogNode root;
+        root.kind = QStringLiteral("connection");
+        const auto dbs = loadCatalog(db, profile, root, cancellation());
+        QVERIFY2(dbs.error.isEmpty(), qPrintable(dbs.error));
+        QStringList dbNames;
+        for (const auto &node : dbs.nodes) {
+            if (node.kind == QStringLiteral("database"))
+                dbNames.append(node.name);
+        }
+        QCOMPARE(dbNames, (QStringList{QStringLiteral("postgres"),
+                                       QStringLiteral("biz_db"),
+                                       QStringLiteral("custom_cfg")}));
+
+        CatalogNode dbNode;
+        dbNode.kind = QStringLiteral("database");
+        dbNode.database = QStringLiteral("biz_db");
+        const auto schemas = loadCatalog(db, profile, dbNode, cancellation());
+        QVERIFY2(schemas.error.isEmpty(), qPrintable(schemas.error));
+        QStringList schemaNames;
+        for (const auto &node : schemas.nodes) {
+            if (node.kind == QStringLiteral("schema"))
+                schemaNames.append(node.name);
+        }
+        QCOMPARE(schemaNames, (QStringList{QStringLiteral("public"), QStringLiteral("sales")}));
+
+        CatalogNode tablesNode;
+        tablesNode.kind = QStringLiteral("tables");
+        tablesNode.database = QStringLiteral("biz_db");
+        tablesNode.schema = QStringLiteral("sales");
+        const auto tables = loadCatalog(db, profile, tablesNode, cancellation());
+        QVERIFY2(tables.error.isEmpty(), qPrintable(tables.error));
+        QCOMPARE(tables.nodes.size(), 3);
+        QCOMPARE(tables.nodes[1].name, QStringLiteral("orders_part"));
+        QCOMPARE(tables.nodes[1].detail, QStringLiteral("PARTITIONED TABLE"));
+        QCOMPARE(tables.nodes[2].name, QStringLiteral("ext_orders"));
+        QCOMPARE(tables.nodes[2].detail, QStringLiteral("FOREIGN TABLE"));
+
+        // Fallback query without c.parttype also lists all tables.
+        db.hasPartTypeColumn = false;
+        const auto fallbackTables = loadCatalog(db, profile, tablesNode, cancellation());
+        QVERIFY2(fallbackTables.error.isEmpty(), qPrintable(fallbackTables.error));
+        QCOMPARE(fallbackTables.nodes.size(), 3);
+
+        CatalogNode viewsNode = tablesNode;
+        viewsNode.kind = QStringLiteral("views");
+        const auto views = loadCatalog(db, profile, viewsNode, cancellation());
+        QVERIFY2(views.error.isEmpty(), qPrintable(views.error));
+        QCOMPARE(views.nodes.size(), 1);
+        QCOMPARE(views.nodes[0].kind, QStringLiteral("view"));
+        QCOMPARE(views.nodes[0].name, QStringLiteral("v_orders"));
+
+        // collectMetadata supplements relations missed by empty JdbcMetadata::Tables.
+        profile.database = QStringLiteral("biz_db");
+        const auto meta = collectMetadata(db, profile, QStringLiteral("sales"), cancellation());
+        QVERIFY(meta.usable());
+        bool sawPart = false, sawForeign = false;
+        for (const auto &obj : meta.objects) {
+            if (obj.schema == QStringLiteral("sales") && obj.name == QStringLiteral("orders_part"))
+                sawPart = true;
+            if (obj.schema == QStringLiteral("sales") && obj.name == QStringLiteral("ext_orders"))
+                sawForeign = true;
+        }
+        QVERIFY(sawPart && sawForeign);
     }
 };
 

@@ -37,14 +37,24 @@ private slots:
 
         for (DatabaseKind k : {DatabaseKind::PostgreSQL, DatabaseKind::CustomPostgres,
                                DatabaseKind::PolarDbPostgres, DatabaseKind::IvorySql,
-                               DatabaseKind::Kingbase, DatabaseKind::HighGo,
-                               DatabaseKind::OpenGauss, DatabaseKind::GaussDb, DatabaseKind::Vastbase}) {
+                               DatabaseKind::Kingbase, DatabaseKind::HighGo}) {
             const auto caps = partitionCapabilitiesFor(k);
             QVERIFY2(caps.supportsPartitions, qPrintable(databaseKindName(k)));
             QVERIFY(caps.usesChildTablePartitions);
             QVERIFY(caps.supportsDefaultPartition);
             QVERIFY(caps.supportedOps.contains(PartitionOpKind::Attach));
             QVERIFY(caps.supportedOps.contains(PartitionOpKind::Detach));
+        }
+        for (DatabaseKind k : {DatabaseKind::OpenGauss, DatabaseKind::GaussDb, DatabaseKind::MogDb,
+                               DatabaseKind::Vastbase, DatabaseKind::GBase8c}) {
+            const auto caps = partitionCapabilitiesFor(k);
+            QVERIFY2(caps.supportsPartitions, qPrintable(databaseKindName(k)));
+            QVERIFY(!caps.usesChildTablePartitions);
+            QVERIFY(caps.supportsInterval);
+            QVERIFY(caps.supportsUpdateGlobalIndexes);
+            QVERIFY(caps.supportedOps.contains(PartitionOpKind::Split));
+            QVERIFY(caps.supportedOps.contains(PartitionOpKind::Merge));
+            QVERIFY(caps.supportedOps.contains(PartitionOpKind::Exchange));
         }
         QVERIFY(partitionCapabilitiesFor(DatabaseKind::PostgreSQL).supportsDetachConcurrently);
 

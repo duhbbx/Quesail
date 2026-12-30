@@ -189,7 +189,8 @@ void appendNavigationObjectFilterMenu(NavigationPane &pane,
     if (node.kind == QLatin1String("connection")) {
         if (!menu.isEmpty())
             menu.addSeparator();
-        QMenu *sub = menu.addMenu(quesail::trText(QStringLiteral("对象过滤器")));
+        QMenu *sub = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Filter,
+                                              quesail::trText(QStringLiteral("对象过滤器")));
         sub->setObjectName(QStringLiteral("contextObjectFilterMenu"));
         const QString rootKind = quesail::usesSchemaAtConnection(profile->driver)
                                      ? QStringLiteral("schemas")
@@ -229,7 +230,8 @@ void appendNavigationObjectFilterMenu(NavigationPane &pane,
     if (quesail::isFilterableCatalogFolderKind(node.kind)) {
         if (!menu.isEmpty())
             menu.addSeparator();
-        QMenu *sub = menu.addMenu(quesail::trText(QStringLiteral("过滤器")));
+        QMenu *sub = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Filter,
+                                              quesail::trText(QStringLiteral("过滤器")));
         sub->setObjectName(QStringLiteral("contextFolderFilterMenu"));
         quesail::CatalogFilterScope scope;
         scope.profileId = profileId;
@@ -294,7 +296,8 @@ void appendNavigationObjectFilterMenu(NavigationPane &pane,
 
         if (!menu.isEmpty())
             menu.addSeparator();
-        QMenu *sub = menu.addMenu(quesail::trText(QStringLiteral("过滤器")));
+        QMenu *sub = quesail::ui::addIconMenu(menu, quesail::ui::QuickActionIcon::Filter,
+                                              quesail::trText(QStringLiteral("过滤器")));
         sub->setObjectName(QStringLiteral("contextObjectQuickFilterMenu"));
 
         const QString objectName = node.name;

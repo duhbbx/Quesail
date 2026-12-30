@@ -463,6 +463,10 @@ quesail_add_desktop_test(quesail-cn-pg-dba-tests quesail-cn-pg-dba
     SOURCES tests/cn_pg_dba_test.cpp
     TIMEOUT 60)
 
+quesail_add_desktop_test(quesail-opengauss-cluster-tests quesail-opengauss-cluster
+    SOURCES tests/opengauss_cluster_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-clickhouse-dba-tests quesail-clickhouse-dba
     SOURCES tests/clickhouse_dba_test.cpp
     TIMEOUT 60)

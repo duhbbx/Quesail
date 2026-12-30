@@ -6568,18 +6568,16 @@ private slots:
         class Fixture final : public Database {
         public:
             QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
-                statement = sql;
                 QueryResult result;
-                result.rows = {{"(openGauss-lite 5.0.3 build 89d144c2) compiled at 2024-07-31", "B"}};
-                result.truncated = truncated;
+                if (sql.contains("current_database")) { result.rows = {{"app_b"}}; return result; }
+                if (sql.contains("sql_compatibility")) { statement = sql; result.rows = {{"(openGauss-lite 5.0.3 build 89d144c2) compiled at 2024-07-31", "B"}}; result.truncated = truncated; }
                 return result;
             }
-            QueryResult jdbcMetadata(JdbcMetadata, const QString &, const QString &, QueryLimits,
-                                     const Cancellation &) override { return {}; }
+            QueryResult executeBound(const QString &, const QVector<QVariant> &, QueryLimits, const Cancellation &) override { return {}; }
+            QueryResult jdbcMetadata(JdbcMetadata, const QString &, const QString &, QueryLimits, const Cancellation &) override { return {}; }
             QStringList tables() override { return {}; }
             QString serverVersion() override { return "9.2.4"; }
-            QString statement;
-            bool truncated = false;
+            QString statement; bool truncated = false;
         } database;
         const auto driver = DatabaseKind::OpenGauss;
         using Version = DatabaseVersion;

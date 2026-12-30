@@ -215,7 +215,7 @@ constexpr bool usesRenamedPostgresCatalog(DatabaseKind kind) {
     return kind == DatabaseKind::Kingbase || kind == DatabaseKind::UxDb;
 }
 constexpr bool usesPostgresDatabaseCatalogJdbc(DatabaseKind kind) {
-    return kind == DatabaseKind::GaussDb || usesRenamedPostgresCatalog(kind);
+    return kind == DatabaseKind::OpenGauss || kind == DatabaseKind::GaussDb || usesRenamedPostgresCatalog(kind);
 }
 constexpr bool usesPostgresJdbcBindings(DatabaseKind kind) {
     return usesGaussJdbc(kind) || usesRenamedPostgresCatalog(kind);

@@ -1,6 +1,7 @@
 #include "quesail/access.hpp"
 #include "quesail/cloud_auth.hpp"
 #include "quesail/i18n.hpp"
+#include "collector.hpp"
 #include "jdbc_bridge.hpp"
 #include "jdbc_output_helpers.hpp"
 #include "quesail/driver_packages.hpp"
@@ -1002,13 +1003,7 @@ private:
             fail("JDBC SQL 或参数超出限制");
         const auto bytes = query.toUtf8();
         const std::string_view source(bytes.constData(), size_t(bytes.size()));
-        std::string error;
-        const bool trinoInline=definitionMode_ && dialect_==sql::Dialect::Trino &&
-            (query.startsWith("EXPLAIN (TYPE VALIDATE) WITH FUNCTION ",Qt::CaseInsensitive) ||
-             (isolated_ && query.startsWith("WITH FUNCTION \"quesail_preview_function\"",Qt::CaseInsensitive)));
-        if (!cypher_ && !trinoInline && !(definitionMode_ && (sql::isCompoundDefinition(source, dialect_) || sql::isPackageDefinition(source, sql::Dialect::Oracle))) &&
-            !sql::isSingleStatement(source, dialect_, error))
-            fail(QString::fromStdString(error));
+        validateJdbcStatement(query, dialect_, definitionMode_, cypher_, isolated_);
         if (accessReadOnly_ && !accessReadOnlyStatement(query))
             fail("Access 只读连接支持 SELECT 或 TRANSFORM 查询。");
         if ((operation == Operation::Query || operation == Operation::QueryWithOutput) && dameng_) {
@@ -1451,6 +1446,25 @@ bool triggerJdbcBridgeGc() {
 }
 
 bool bundledJdbcAvailable() { return !jdbcBundle().java.isEmpty(); }
+
+void validateJdbcStatement(const QString& query,
+                           sql::Dialect dialect,
+                           bool definitionMode,
+                           bool cypher,
+                           bool isolated) {
+    const auto bytes = query.toUtf8();
+    const std::string_view source(bytes.constData(), std::size_t(bytes.size()));
+    std::string error;
+    const bool trinoInline = definitionMode && dialect == sql::Dialect::Trino &&
+        (query.startsWith("EXPLAIN (TYPE VALIDATE) WITH FUNCTION ", Qt::CaseInsensitive) ||
+         (isolated && query.startsWith("WITH FUNCTION \"quesail_preview_function\"", Qt::CaseInsensitive)));
+    if (!cypher && !trinoInline &&
+        !(definitionMode && (sql::isCompoundDefinition(source, dialect) ||
+                             sql::isPackageDefinition(source, sql::Dialect::Oracle) ||
+                             native::isSqlServerCompoundBatch(source, dialect))) &&
+        !sql::isSingleStatement(source, dialect, error))
+        fail(QString::fromStdString(error));
+}
 
 std::unique_ptr<Database> connectJdbc(const JdbcConnectionSpec& spec) {
     return std::make_unique<JdbcDatabase>(prepareKerberosJdbcSpec(spec));
