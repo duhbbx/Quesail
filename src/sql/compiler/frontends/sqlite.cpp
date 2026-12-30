@@ -1,4 +1,5 @@
-#include "frontends_other.hpp"
+#include "frontends_embedded.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include <unordered_set>
 namespace quesail::sql::compiler {
 void CloudflareD1Parser::validateDialectStatement(const ModelStatement &statement) {
@@ -232,15 +233,9 @@ ModelStatement SQLiteParser::pragmaStatement() {
   const auto pragmaName = [&]() {
     if (current().kind == TokenKind::Identifier || current().kind == TokenKind::String) return true;
     if (current().kind != TokenKind::Word) return false;
-    static const std::unordered_set<std::string> reserved{
-        "ADD", "ALL", "ALTER", "AND", "AS", "AUTOINCREMENT", "BETWEEN", "CASE", "CHECK",
-        "COLLATE", "COMMIT", "CONSTRAINT", "CREATE", "DEFAULT", "DEFERRABLE", "DELETE",
-        "DISTINCT", "DROP", "ELSE", "ESCAPE", "EXCEPT", "EXISTS", "FOREIGN", "FROM", "GROUP", "HAVING",
-        "IN", "INDEX", "INSERT", "INTERSECT", "INTO", "IS", "ISNULL", "JOIN", "LIMIT", "NOT", "NOTHING",
-        "NOTNULL", "NULL", "ON", "OR", "ORDER", "PRIMARY", "REFERENCES", "RETURNING",
-        "SELECT", "SET", "TABLE", "THEN", "TO", "TRANSACTION", "UNION", "UNIQUE", "UPDATE", "USING",
-        "VALUES", "WHEN", "WHERE"};
-    return !reserved.count(asciiUpper(current().value));
+    static constexpr std::array<std::string_view, 58> reserved{{"ADD","ALL","ALTER","AND","AS","AUTOINCREMENT","BETWEEN","CASE","CHECK","COLLATE","COMMIT","CONSTRAINT","CREATE","DEFAULT","DEFERRABLE","DELETE","DISTINCT","DROP","ELSE","ESCAPE","EXCEPT","EXISTS","FOREIGN","FROM","GROUP","HAVING","IN","INDEX","INSERT","INTERSECT","INTO","IS","ISNULL","JOIN","LIMIT","NOT","NOTHING","NOTNULL","NULL","ON","OR","ORDER","PRIMARY","REFERENCES","RETURNING","SELECT","SET","TABLE","THEN","TO","TRANSACTION","UNION","UNIQUE","UPDATE","USING","VALUES","WHEN","WHERE"}};
+    static_assert(quesail::sql::compiler::isSortedWords(reserved));
+    return !quesail::sql::compiler::containsSortedWord(reserved, asciiUpper(current().value));
   };
   const auto readName = [&]() {
     if (!pragmaName()) fail("expected a SQLite PRAGMA name");

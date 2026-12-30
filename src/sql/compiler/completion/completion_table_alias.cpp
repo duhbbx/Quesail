@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "completion_table_alias.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_keyword_table.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include <algorithm>
@@ -49,37 +50,22 @@ std::string stripQuotesAndQualifier(std::string_view raw) {
 }
 
 bool isForbiddenStatementHead(std::string_view upper) {
-  static const std::unordered_set<std::string_view> kForbidden = {
-      "SHOW", "DESCRIBE", "DESC", "CREATE", "ALTER", "DROP", "TRUNCATE",
-      "RENAME", "ANALYZE", "OPTIMIZE", "REPAIR", "CHECK", "FLUSH", "LOCK",
-      "UNLOCK", "GRANT", "REVOKE", "COMMENT", "INSERT", "REPLACE", "LOAD",
-      "COPY", "CALL", "EXEC", "EXECUTE", "USE", "SET", "TABLE",
-  };
-  return kForbidden.count(upper) != 0;
+  static constexpr std::array<std::string_view, 28> kForbidden{{"ALTER","ANALYZE","CALL","CHECK","COMMENT","COPY","CREATE","DESC","DESCRIBE","DROP","EXEC","EXECUTE","FLUSH","GRANT","INSERT","LOAD","LOCK","OPTIMIZE","RENAME","REPAIR","REPLACE","REVOKE","SET","SHOW","TABLE","TRUNCATE","UNLOCK","USE"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kForbidden));
+  return quesail::sql::compiler::containsSortedWord(kForbidden, upper) != 0;
 }
 
 bool isClauseFollowingKeyword(std::string_view upper) {
-  static const std::unordered_set<std::string_view> kClauses = {
-      "WHERE", "ON", "USING", "SET", "JOIN", "INNER", "LEFT", "RIGHT",
-      "FULL", "CROSS", "NATURAL", "STRAIGHT_JOIN", "GROUP", "ORDER",
-      "HAVING", "LIMIT", "OFFSET", "FETCH", "UNION", "INTERSECT", "EXCEPT",
-      "WINDOW", "QUALIFY", "VALUES", "RETURNING", "INTO", "WHEN", "MATCHED",
-      "FOR", "LOCK", "WITH", "OPTION", "OUTER", "APPLY", "PIVOT", "UNPIVOT",
-      "LATERAL", "PREWHERE", "SETTINGS", "FORMAT", "DISTRIBUTE", "SORT",
-      "CLUSTER", "FROM", "LIKE", "IN", "AND", "OR", "THEN", "ELSE", "END", "GO",
-  };
-  return kClauses.count(upper) != 0;
+  static constexpr std::array<std::string_view, 52> kClauses{{"AND","APPLY","CLUSTER","CROSS","DISTRIBUTE","ELSE","END","EXCEPT","FETCH","FOR","FORMAT","FROM","FULL","GO","GROUP","HAVING","IN","INNER","INTERSECT","INTO","JOIN","LATERAL","LEFT","LIKE","LIMIT","LOCK","MATCHED","NATURAL","OFFSET","ON","OPTION","OR","ORDER","OUTER","PIVOT","PREWHERE","QUALIFY","RETURNING","RIGHT","SET","SETTINGS","SORT","STRAIGHT_JOIN","THEN","UNION","UNPIVOT","USING","VALUES","WHEN","WHERE","WINDOW","WITH"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kClauses));
+  return quesail::sql::compiler::containsSortedWord(kClauses, upper) != 0;
 }
 
 bool isReservedAliasCandidate(std::string_view upper) {
   if (isCoreReservedKeyword(upper)) return true;
-  static const std::unordered_set<std::string_view> kShort = {
-      "AS", "AT", "BY", "DO", "IF", "IN", "IS", "NO", "OF", "ON", "OR", "TO",
-      "ALL", "AND", "ANY", "ASC", "END", "FOR", "NOT", "OUT", "ROW", "SET",
-      "TOP", "USE", "KEY", "NEW", "OLD", "MAX", "MIN", "SUM", "AVG", "DIV",
-      "MOD", "XOR",
-  };
-  return kShort.count(upper) != 0;
+  static constexpr std::array<std::string_view, 34> kShort{{"ALL","AND","ANY","AS","ASC","AT","AVG","BY","DIV","DO","END","FOR","IF","IN","IS","KEY","MAX","MIN","MOD","NEW","NO","NOT","OF","OLD","ON","OR","OUT","ROW","SET","SUM","TO","TOP","USE","XOR"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kShort));
+  return quesail::sql::compiler::containsSortedWord(kShort, upper) != 0;
 }
 
 std::size_t skipLeadingStatementPrefix(const std::vector<Token> &before, std::size_t start) {

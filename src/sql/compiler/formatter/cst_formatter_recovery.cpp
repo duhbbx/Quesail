@@ -1,4 +1,5 @@
 #include "cst_formatter_recovery.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "cst_formatter_tokens.hpp"
 #include "cst_formatter_postprocess.hpp"
 #include <algorithm>
@@ -110,9 +111,8 @@ bool looksLikeUnclosedQuoteBleed(std::string_view src,
       (isWordStart(static_cast<unsigned char>(src[closeEnd])) ||
        std::isdigit(static_cast<unsigned char>(src[closeEnd])));
 
-  static const std::unordered_set<std::string_view> kStmtStarters{
-      "SELECT", "INSERT", "UPDATE", "DELETE", "CREATE", "ALTER", "DROP",
-      "WITH",   "MERGE",  "GRANT",  "REVOKE", "TRUNCATE", "DECLARE", "BEGIN"};
+  static constexpr std::array<std::string_view, 14> kStmtStarters{{"ALTER","BEGIN","CREATE","DECLARE","DELETE","DROP","GRANT","INSERT","MERGE","REVOKE","SELECT","TRUNCATE","UPDATE","WITH"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kStmtStarters));
   bool hasStmtBoundary = false;
   std::size_t pos = firstNl;
   while (pos < closeEnd && !hasStmtBoundary) {
@@ -129,7 +129,7 @@ bool looksLikeUnclosedQuoteBleed(std::string_view src,
     if (pos > ws && pos < closeEnd &&
         (src[pos] == ' ' || src[pos] == '\t' || src[pos] == '\r' || src[pos] == '\n')) {
       const std::string wordUp = upperAscii(src.substr(ws, pos - ws));
-      if (kStmtStarters.count(wordUp) != 0) {
+      if (quesail::sql::compiler::containsSortedWord(kStmtStarters, wordUp) != 0) {
         hasStmtBoundary = true;
         break;
       }
@@ -825,8 +825,8 @@ BestEffortResult formatBestEffortResilient(compiler::Dialect /*dialect*/,
     const bool closingCase = isEndWord && !caseBases.empty();
     if (isEndWord) {
       if (!closingCase && blockDepth > 0) --blockDepth;
-      if (!closingCase && blockDepth == 0 && (nextCodeUp.empty() || nextCodeUp != "IF" &&
-          nextCodeUp != "LOOP" && nextCodeUp != "CASE")) {
+      if (!closingCase && blockDepth == 0 && (nextCodeUp.empty() || (nextCodeUp != "IF" &&
+          nextCodeUp != "LOOP" && nextCodeUp != "CASE"))) {
         inException = false;
       }
     }

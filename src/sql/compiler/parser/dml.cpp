@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/dialect_capability_traits.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "parser.hpp"
 #include <algorithm>
@@ -8,11 +9,9 @@
 namespace quesail::sql::compiler {
 bool sqlServerImplicitStatementStart(const Token &token) {
   if (token.kind != TokenKind::Word) return false;
-  static const std::unordered_set<std::string> boundaries = {
-      "SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE",
-      "DECLARE", "SET", "EXECUTE", "EXEC", "BEGIN", "COMMIT", "ROLLBACK", "SAVE", "USE",
-      "GRANT", "DENY", "REVOKE", "OPEN", "CLOSE", "FETCH", "DEALLOCATE"};
-  return boundaries.count(asciiUpper(token.value)) != 0;
+  static constexpr std::array<std::string_view, 25> boundaries{{"ALTER","BEGIN","CLOSE","COMMIT","CREATE","DEALLOCATE","DECLARE","DELETE","DENY","DROP","EXEC","EXECUTE","FETCH","GRANT","INSERT","MERGE","OPEN","REVOKE","ROLLBACK","SAVE","SELECT","SET","TRUNCATE","UPDATE","USE"}};
+  static_assert(quesail::sql::compiler::isSortedWords(boundaries));
+  return quesail::sql::compiler::containsSortedWord(boundaries, asciiUpper(token.value)) != 0;
 }
 void Parser::endStatement(bool nested) {
   if (at("=>")) fail("named argument association is available only inside a routine call");
@@ -349,27 +348,10 @@ ModelStatement Parser::statement(bool nested) {
       // Recognized statement families outside this frontend stay informational
       // in the editor. An arbitrary word/typo is a syntax error, not a promise
       // of a future grammar extension.
-      static const std::unordered_set<std::string> otherStatements = {
-          "SHOW",     "DESCRIBE",  "DESC",       "EXPLAIN",  "USE",
-          "SET",      "CALL",      "BEGIN",      "START",    "COMMIT",
-          "ROLLBACK", "SAVEPOINT", "RELEASE",    "END",      "ABORT",
-          "DO",       "MERGE",     "GRANT",      "REVOKE",   "ANALYZE",
-          "VACUUM",   "REINDEX",   "CLUSTER",    "COPY",     "IMPORT",
-          "EXPORT",   "LOAD",      "UNLOAD",     "LOCK",     "UNLOCK",
-          "AUDIT",    "NOAUDIT",   "FLASHBACK",  "PURGE",    "PREPARE",
-          "EXECUTE",  "EXEC",      "DEALLOCATE", "DISCARD",  "LISTEN",
-          "NOTIFY",   "UNLISTEN",  "DECLARE",    "FETCH",    "CLOSE",
-          "MOVE",     "OPEN",      "RESET",      "REASSIGN", "REFRESH",
-          "REPAIR",   "OPTIMIZE",  "CHECK",      "CHECKSUM", "FLUSH",
-          "KILL",     "INSTALL",   "UNINSTALL",  "BACKUP",   "RESTORE",
-          "DBCC",     "PRINT",     "RAISERROR",  "THROW",    "WAITFOR",
-          "DENY",     "ENABLE",    "DISABLE",    "SHUTDOWN", "HELP",
-          "HANDLER",  "DELIMITER", "SIGNAL",     "RESIGNAL", "GET",
-          "IF",       "WHILE",     "LOOP",       "REPEAT",   "RETURN",
-          "VALUES",   "TABLE",     "CHECKPOINT", "SECURITY", "BULK",
-          "REPLACE",  "GO"};
+      static constexpr std::array<std::string_view, 87> otherStatements{{"ABORT","ANALYZE","AUDIT","BACKUP","BEGIN","BULK","CALL","CHECK","CHECKPOINT","CHECKSUM","CLOSE","CLUSTER","COMMIT","COPY","DBCC","DEALLOCATE","DECLARE","DELIMITER","DENY","DESC","DESCRIBE","DISABLE","DISCARD","DO","ENABLE","END","EXEC","EXECUTE","EXPLAIN","EXPORT","FETCH","FLASHBACK","FLUSH","GET","GO","GRANT","HANDLER","HELP","IF","IMPORT","INSTALL","KILL","LISTEN","LOAD","LOCK","LOOP","MERGE","MOVE","NOAUDIT","NOTIFY","OPEN","OPTIMIZE","PREPARE","PRINT","PURGE","RAISERROR","REASSIGN","REFRESH","REINDEX","RELEASE","REPAIR","REPEAT","REPLACE","RESET","RESIGNAL","RESTORE","RETURN","REVOKE","ROLLBACK","SAVEPOINT","SECURITY","SET","SHOW","SHUTDOWN","SIGNAL","START","TABLE","THROW","UNINSTALL","UNLISTEN","UNLOAD","UNLOCK","USE","VACUUM","VALUES","WAITFOR","WHILE"}};
+      static_assert(quesail::sql::compiler::isSortedWords(otherStatements));
       if (current().kind == TokenKind::Word &&
-          otherStatements.count(asciiUpper(current().value)))
+          quesail::sql::compiler::containsSortedWord(otherStatements, asciiUpper(current().value)))
         fail("statement family is not supported by the local parser: " +
                  current().value,
              DiagnosticCode::UnsupportedSyntax);

@@ -1,4 +1,5 @@
 #include "frontends_mysql.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "../dialects/dialect_ast_parser.hpp"
 #include <algorithm>
 #include <unordered_set>
@@ -111,11 +112,11 @@ void TiDBParser::validateColumnType(const BasicTypeSpec<std::vector<std::string>
       std::any_of(type.arguments.begin(),type.arguments.end(),[](const auto &argument){return argument.kind!=TokenKind::String;})))
     fail("TiDB ENUM/SET require a nonempty list of string literals");
   if (base=="ENUM" || base=="SET") return;
-  static const std::unordered_set<std::string> noArguments{
-      "BOOL","BOOLEAN","TINYBLOB","MEDIUMBLOB","LONGBLOB","TINYTEXT","MEDIUMTEXT","LONGTEXT","JSON","LONG","DATE"};
-  static const std::unordered_set<std::string> precisionScale{
-      "DECIMAL","NUMERIC","FIXED","FLOAT","REAL","DOUBLE","FLOAT4","FLOAT8"};
-  const auto maximum=noArguments.count(base)?0u:precisionScale.count(base)?2u:1u;
+  static constexpr std::array<std::string_view, 11> noArguments{{"BOOL","BOOLEAN","DATE","JSON","LONG","LONGBLOB","LONGTEXT","MEDIUMBLOB","MEDIUMTEXT","TINYBLOB","TINYTEXT"}};
+  static_assert(quesail::sql::compiler::isSortedWords(noArguments));
+  static constexpr std::array<std::string_view, 8> precisionScale{{"DECIMAL","DOUBLE","FIXED","FLOAT","FLOAT4","FLOAT8","NUMERIC","REAL"}};
+  static_assert(quesail::sql::compiler::isSortedWords(precisionScale));
+  const auto maximum=quesail::sql::compiler::containsSortedWord(noArguments, base)?0u:quesail::sql::compiler::containsSortedWord(precisionScale, base)?2u:1u;
   if (type.arguments.size()>maximum)
     fail("too many TiDB column type arguments");
   for (const auto &argument:type.arguments)

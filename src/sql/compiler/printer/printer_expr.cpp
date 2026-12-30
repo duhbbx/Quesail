@@ -1,5 +1,7 @@
 #include "printer_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 namespace quesail::sql::compiler::printer_detail {
 
 void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position) {
@@ -178,7 +180,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           if (reg->type != TypeFamily::Timestamp || e.operands.size() != 1 ||
               precision.kind != ExprKind::Number || precision.value.empty() || precision.value.size() > 2 ||
               precision.value.find_first_not_of("0123456789") != std::string::npos ||
-              std::stoi(precision.value) > 12)
+              parseStrictInt(precision.value).value_or(13) > 12)
             fail("invalid Db2 CURRENT TIMESTAMP precision", DiagnosticCode::InvalidQueryShape);
           put("(");
           put(precision.value);
@@ -1287,12 +1289,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           break;
         }
         if (e.value == "KEYWORD") {
-          static const std::unordered_set<std::string> keywords = {
-              "CURRENT_TIMESTAMP", "CURRENT_DATE",   "CURRENT_TIME",
-              "CURRENT_USER",      "SESSION_USER",   "SYSTEM_USER",
-              "LOCALTIME",         "LOCALTIMESTAMP", "SYSDATE",
-              "SYSTIMESTAMP",      "CURRENT_CATALOG", "CURRENT_ROLE",
-              "CURRENT_SCHEMA",    "USER",           "SESSIONTIMEZONE", "DBTIMEZONE", "CURRENT_PATH"};
+          static constexpr std::array<std::string_view, 17> keywords{{"CURRENT_CATALOG","CURRENT_DATE","CURRENT_PATH","CURRENT_ROLE","CURRENT_SCHEMA","CURRENT_TIME","CURRENT_TIMESTAMP","CURRENT_USER","DBTIMEZONE","LOCALTIME","LOCALTIMESTAMP","SESSIONTIMEZONE","SESSION_USER","SYSDATE","SYSTEM_USER","SYSTIMESTAMP","USER"}};
+          static_assert(quesail::sql::compiler::isSortedWords(keywords));
           auto keyword = e.name[0];
           for (auto &ch : keyword)
             if (ch >= 'a' && ch <= 'z')
@@ -1316,7 +1314,7 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
               }
             }
           if (e.name.size() != 1 || !e.operands.empty() ||
-              !keywords.count(keyword))
+              !quesail::sql::compiler::containsSortedWord(keywords, keyword))
             fail("invalid SQL value keyword",
                  DiagnosticCode::InvalidQueryShape);
           const bool namespaceKeyword = keyword == "CURRENT_CATALOG" || keyword == "CURRENT_SCHEMA";
@@ -1989,6 +1987,8 @@ void Printer::expr(const ModelStatement &q, ExprId root, ExpressionRoot position
           work.push_back(*i);
         break;
       }
+      case ExprKind::CouchbaseMissing: case ExprKind::CouchbaseObject: case ExprKind::CouchbaseField: case ExprKind::CouchbaseSlice: case ExprKind::CouchbasePresenceTest:
+      case ExprKind::VitessOffset: case ExprKind::VitessSequenceValue: case ExprKind::Db2iRelativeRecordNumber: case ExprKind::TrinoRowWildcard: case ExprKind::TrinoRelationOrRowWildcard: break;
       }
     }
   }

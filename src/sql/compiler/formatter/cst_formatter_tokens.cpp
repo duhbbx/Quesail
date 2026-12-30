@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cst_formatter_tokens.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "cst_formatter_postprocess.hpp"
 #include <cctype>
 #include <unordered_set>
@@ -24,68 +25,21 @@ std::string lowerAscii(std::string_view s) {
 }
 
 bool isSqlKeywordUpper(std::string_view up) {
-  static const std::unordered_set<std::string_view> kKeywords{
-      "ADD",       "ALL",        "ALTER",     "AND",       "ANY",        "AS",
-      "ASC",       "BEGIN",      "BETWEEN",   "BULK",      "BY",         "CACHE",
-      "CALL",      "CASCADE",    "CASE",      "CAST",      "CHARSET",    "CHECK",
-      "CLOSE",     "COALESCE",   "COLLATE",   "COLLECT",   "COLUMN",     "COMMIT",
-      "COMPRESSION","CONSTRAINT","CONNECT",   "CONNECT_BY_ISCYCLE", "CONNECT_BY_ISLEAF",
-      "CONNECT_BY_ROOT", "CREATE","CROSS",    "CURRENT",   "CURSOR",     "CYCLE",
-      "DATABASE",  "DECLARE",    "DEFAULT",   "DELETE",    "DESC",       "DISTINCT",
-      "DO",        "DROP",       "ELSE",      "ELSIF",     "END",        "ENGINE",
-      "ESCAPE",    "EXCEPT",     "EXCEPTION", "EXCLUDE",   "EXEC",      "EXECUTE",    "EXISTS",
-      "EXPLAIN",   "FALSE",      "FETCH",     "FILTER",    "FIRST",      "FOLLOWING", "FOR",
-      "FOREIGN",   "FROM",       "FULL",      "FUNCTION",  "GLOBAL",     "GRANT",
-      "GROUP",     "HAVING",     "IF",        "ILIKE",     "IMMEDIATE",  "IN",
-      "INCREMENT", "INDEX",      "INHERIT",   "INNER",     "INSERT",    "INTERSECT",  "INTO",
-      "IS",        "JOIN",       "KEY",       "LAST",      "LATERAL",    "LEFT",
-      "LIKE",      "LIMIT",      "LOCAL",     "LOOP",      "MATCHED",    "MATERIALIZED",
-      "MAXVALUE",  "MERGE",      "MINVALUE",  "NATURAL",   "NEXT",       "NOCYCLE",
-      "NOT",       "NULL",       "NULLIF",    "NULLS",     "OFFSET",     "ON",
-      "ONLY",      "OPEN",       "OR",        "ORDER",     "ORGANIZATION","OUTER",
-      "OUTPUT",    "OVER",      "OVERLAPS",  "PARTITION", "PERCENT",   "PRECEDING",  "PRIMARY",    "PRIOR",
-      "PROCEDURE", "PROPERTIES", "QUALIFY",   "RAISE",     "RANGE",      "RECURSIVE",
-      "REFERENCES","REPLACE",    "RETURNING", "RETURNS",   "RIGHT",      "ROLLBACK",
-      "ROW",       "ROW_FORMAT", "ROWS",      "SCHEMA",    "SELECT",     "SEQUENCE",
-      "SET",       "SHOW",       "SIBLINGS",  "SOME",      "START",      "STORAGE",
-      "TABLE",     "TABLESPACE", "TEMP",      "TEMPORARY", "THEN",       "TOP",
-      "TRUNCATE",  "TRUE",       "TRY",       "UNBOUNDED", "UNION",      "UNIQUE",
-      "UPDATE",    "USE",        "USING",     "VALUES",    "VIEW",       "WHEN",
-      "WHERE",     "WHILE",      "WINDOW",    "WITH",      "WITHOUT"};
-  return kKeywords.count(up) != 0;
+  static constexpr std::array<std::string_view, 165> kKeywords{{"ADD","ALL","ALTER","AND","ANY","AS","ASC","BEGIN","BETWEEN","BULK","BY","CACHE","CALL","CASCADE","CASE","CAST","CHARSET","CHECK","CLOSE","COALESCE","COLLATE","COLLECT","COLUMN","COMMIT","COMPRESSION","CONNECT","CONNECT_BY_ISCYCLE","CONNECT_BY_ISLEAF","CONNECT_BY_ROOT","CONSTRAINT","CREATE","CROSS","CURRENT","CURSOR","CYCLE","DATABASE","DECLARE","DEFAULT","DELETE","DESC","DISTINCT","DO","DROP","ELSE","ELSIF","END","ENGINE","ESCAPE","EXCEPT","EXCEPTION","EXCLUDE","EXEC","EXECUTE","EXISTS","EXPLAIN","FALSE","FETCH","FILTER","FIRST","FOLLOWING","FOR","FOREIGN","FROM","FULL","FUNCTION","GLOBAL","GRANT","GROUP","HAVING","IF","ILIKE","IMMEDIATE","IN","INCREMENT","INDEX","INHERIT","INNER","INSERT","INTERSECT","INTO","IS","JOIN","KEY","LAST","LATERAL","LEFT","LIKE","LIMIT","LOCAL","LOOP","MATCHED","MATERIALIZED","MAXVALUE","MERGE","MINVALUE","NATURAL","NEXT","NOCYCLE","NOT","NULL","NULLIF","NULLS","OFFSET","ON","ONLY","OPEN","OR","ORDER","ORGANIZATION","OUTER","OUTPUT","OVER","OVERLAPS","PARTITION","PERCENT","PRECEDING","PRIMARY","PRIOR","PROCEDURE","PROPERTIES","QUALIFY","RAISE","RANGE","RECURSIVE","REFERENCES","REPLACE","RETURNING","RETURNS","RIGHT","ROLLBACK","ROW","ROWS","ROW_FORMAT","SCHEMA","SELECT","SEQUENCE","SET","SHOW","SIBLINGS","SOME","START","STORAGE","TABLE","TABLESPACE","TEMP","TEMPORARY","THEN","TOP","TRUE","TRUNCATE","TRY","UNBOUNDED","UNION","UNIQUE","UPDATE","USE","USING","VALUES","VIEW","WHEN","WHERE","WHILE","WINDOW","WITH","WITHOUT"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kKeywords));
+  return quesail::sql::compiler::containsSortedWord(kKeywords, up) != 0;
 }
 
 bool isSqlTypeKeywordUpper(std::string_view up) {
-  static const std::unordered_set<std::string_view> kTypes{
-      "BIGINT",      "BINARY",    "BIT",        "BLOB",      "BOOLEAN",
-      "BYTEA",       "CHAR",      "CHARACTER",  "CLOB",      "DATE",
-      "DATETIME",    "DATETIME2", "DATETIMEOFFSET", "DEC",   "DECIMAL",
-      "DECFLOAT",    "DOUBLE",    "ENUM",       "FLOAT",     "INT",
-      "INT2",        "INT4",      "INT8",       "INTEGER",   "INTERVAL",
-      "JSON",        "JSONB",     "LARGEINT",   "MEDIUMINT", "NCHAR",
-      "NUMBER",      "NUMERIC",   "NVARCHAR",   "NVARCHAR2", "RAW",
-      "REAL",        "SET",       "SMALLINT",   "STRING",    "TEXT",
-      "TIME",        "TIMESTAMP", "TIMESTAMPTZ","TINYINT",   "VARBINARY",
-      "VARBYTE",     "VARCHAR",   "VARCHAR2",   "VECTOR"};
-  return kTypes.count(up) != 0;
+  static constexpr std::array<std::string_view, 49> kTypes{{"BIGINT","BINARY","BIT","BLOB","BOOLEAN","BYTEA","CHAR","CHARACTER","CLOB","DATE","DATETIME","DATETIME2","DATETIMEOFFSET","DEC","DECFLOAT","DECIMAL","DOUBLE","ENUM","FLOAT","INT","INT2","INT4","INT8","INTEGER","INTERVAL","JSON","JSONB","LARGEINT","MEDIUMINT","NCHAR","NUMBER","NUMERIC","NVARCHAR","NVARCHAR2","RAW","REAL","SET","SMALLINT","STRING","TEXT","TIME","TIMESTAMP","TIMESTAMPTZ","TINYINT","VARBINARY","VARBYTE","VARCHAR","VARCHAR2","VECTOR"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kTypes));
+  return quesail::sql::compiler::containsSortedWord(kTypes, up) != 0;
 }
 
 bool isExpressionParenPrefixUpper(std::string_view up) {
-  static const std::unordered_set<std::string_view> kPrefixes{
-      "ALL",       "AND",       "ANY",      "AS",       "BETWEEN",
-      "BY",        "CASE",      "CHECK",    "COPY",     "CURRENT",
-      "DELETE",    "DISTINCT",  "ELSE",     "EXCEPT",   "EXISTS",
-      "EXPLAIN",   "FETCH",     "FILTER",   "FOLLOWING","FOR",
-      "FROM",      "GROUP",     "GROUPS",   "HAVING",   "ILIKE",
-      "IN",        "INTERSECT", "INTO",     "IS",       "JOIN",
-      "LATERAL",   "LIKE",      "LIMIT",    "LOCAL",    "MATERIALIZED",
-      "NOT",       "OFFSET",    "ON",       "OR",       "ORDER",
-      "OVER",      "OVERLAPS",  "PARTITION", "PRECEDING","RANGE",    "RECURSIVE",
-      "RETURNING", "ROWS",      "SELECT",   "SET",      "SIMILAR",
-      "SOME",      "STRICT",    "TABLE",    "THEN",     "UNBOUNDED",
-      "UNION",     "USING",     "VACUUM",   "VALUES",   "WHEN",
-      "WHERE",     "WITH",      "WITHIN"};
-  return kPrefixes.count(up) != 0;
+  static constexpr std::array<std::string_view, 64> kPrefixes{{"ALL","AND","ANY","AS","BETWEEN","BY","CASE","CHECK","COPY","CURRENT","DELETE","DISTINCT","ELSE","EXCEPT","EXISTS","EXPLAIN","FETCH","FILTER","FOLLOWING","FOR","FROM","GROUP","GROUPS","HAVING","ILIKE","IN","INTERSECT","INTO","IS","JOIN","LATERAL","LIKE","LIMIT","LOCAL","MATERIALIZED","NOT","OFFSET","ON","OR","ORDER","OVER","OVERLAPS","PARTITION","PRECEDING","RANGE","RECURSIVE","RETURNING","ROWS","SELECT","SET","SIMILAR","SOME","STRICT","TABLE","THEN","UNBOUNDED","UNION","USING","VACUUM","VALUES","WHEN","WHERE","WITH","WITHIN"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kPrefixes));
+  return quesail::sql::compiler::containsSortedWord(kPrefixes, up) != 0;
 }
 
 bool isBinaryOpSymbol(std::string_view s) {

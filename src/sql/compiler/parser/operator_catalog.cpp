@@ -1,4 +1,5 @@
 #include "doris_signature.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/extremum.hpp"
 #include "quesail/sql/compiler/oracle_null_functions.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
@@ -1084,10 +1085,9 @@ bool nativeFunctionNeedsAdjacentParen(Dialect dialect,std::string_view spelling)
   const auto name=asciiUpper(std::string(spelling));
   if (shared.count(name)) return true;
   if (dialect==Dialect::MySQL) return name=="SYSDATE" || name=="ST_COLLECT";
-  static const std::unordered_set<std::string> maria{
-      "CUME_DIST","DENSE_RANK","FIRST_VALUE","LAG","LEAD","MEDIAN","NTH_VALUE","NTILE",
-      "PERCENT_RANK","PERCENTILE_CONT","PERCENTILE_DISC","RANK","TRIM_ORACLE"};
-  return maria.count(name);
+  static constexpr std::array<std::string_view, 13> maria{{"CUME_DIST","DENSE_RANK","FIRST_VALUE","LAG","LEAD","MEDIAN","NTH_VALUE","NTILE","PERCENTILE_CONT","PERCENTILE_DISC","PERCENT_RANK","RANK","TRIM_ORACLE"}};
+  static_assert(quesail::sql::compiler::isSortedWords(maria));
+  return quesail::sql::compiler::containsSortedWord(maria, name);
 }
 bool builtinAcceptsDistinctAll(Dialect dialect,std::string_view spelling) {
   const auto name=asciiUpper(std::string(spelling));

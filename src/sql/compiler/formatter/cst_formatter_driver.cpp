@@ -1,4 +1,5 @@
 #include "cst_formatter_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
 #include "quesail/sql/compiler/formatter_ast_hints.hpp"
 
@@ -1226,10 +1227,10 @@ FormatResult runFormat(Dialect dialect, std::string source,
           }
         if (statement.ddl && statement.ddl->partition) {
           const auto range = statement.ddl->partition->origin;
-          static const std::unordered_set<std::string> words = {
-              "COLUMNS", "LIST", "RANGE", "HASH", "KEY", "LESS", "THAN", "MAXVALUE", "STORAGE"};
+          static constexpr std::array<std::string_view, 9> words{{"COLUMNS","HASH","KEY","LESS","LIST","MAXVALUE","RANGE","STORAGE","THAN"}};
+          static_assert(quesail::sql::compiler::isSortedWords(words));
           for (auto token = tokenAt(range.begin); token != tokens.end() && token->range.begin < range.end; ++token)
-            token->contextualKeyword |= token->kind == TokenKind::Word && words.count(token->up);
+            token->contextualKeyword |= token->kind == TokenKind::Word && quesail::sql::compiler::containsSortedWord(words, token->up);
         }
         if (statement.ddl && statement.ddl->partitionOperation) {
           const auto range = statement.ddl->partitionOperation->origin;

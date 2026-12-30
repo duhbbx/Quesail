@@ -1,4 +1,5 @@
 #include "doris_columns.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "frontends/oracle_corpus_extensions.hpp"
 #include "postgres_vector.hpp"
 #include "parser.hpp"
@@ -825,11 +826,9 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
   if (syn.isExactMySql && col.defaultValue && col.type.name.size() == 1) {
     const auto &value = astExpr(col.defaultValue);
     const auto type = asciiUpper(col.type.name.front());
-    static const std::unordered_set<std::string> expressionTypes{
-        "TINYBLOB", "BLOB", "MEDIUMBLOB", "LONGBLOB", "TINYTEXT", "TEXT",
-        "MEDIUMTEXT", "LONGTEXT", "JSON", "GEOMETRY", "POINT", "LINESTRING",
-        "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION"};
-    if (!col.defaultParenthesized && value.kind != ExprKind::Null && expressionTypes.count(type)) {
+    static constexpr std::array<std::string_view, 17> expressionTypes{{"BLOB","GEOMETRY","GEOMETRYCOLLECTION","JSON","LINESTRING","LONGBLOB","LONGTEXT","MEDIUMBLOB","MEDIUMTEXT","MULTILINESTRING","MULTIPOINT","MULTIPOLYGON","POINT","POLYGON","TEXT","TINYBLOB","TINYTEXT"}};
+    static_assert(quesail::sql::compiler::isSortedWords(expressionTypes));
+    if (!col.defaultParenthesized && value.kind != ExprKind::Null && quesail::sql::compiler::containsSortedWord(expressionTypes, type)) {
       failAt(DiagnosticCode::ExpectedToken, value.origin,
                       type + " DEFAULT requires a parenthesized expression or NULL in MySQL");
     }

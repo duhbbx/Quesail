@@ -1,4 +1,6 @@
 #include "quesail/sql/compiler/mysql_numeric.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "doris_signature.hpp"
 #include "postgres_vector.hpp"
@@ -9,6 +11,7 @@
 #include "sqlserver_type_methods.hpp"
 #include <algorithm>
 #include <charconv>
+#include <cstdint>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -37,11 +40,8 @@ std::size_t typeBytes(const SqlType &type, std::size_t depth = 0) {
 }
 bool mysql(Dialect d) { return syntaxDialectTraits(d).isMySql; }
 std::optional<int> integer(std::string text) {
-  if(text.empty() || text.size()>12)return {};
-  std::size_t start=text[0]=='-' || text[0]=='+'?1:0;
-  if(start==text.size() || text.find_first_not_of("0123456789",start)!=std::string::npos)return {};
-  try { const auto value=std::stoll(text);if(value < std::numeric_limits<int>::min() || value > std::numeric_limits<int>::max())return {};return int(value); }
-  catch(const std::exception &){return {};}
+  if (text.empty() || text.size() > 12) return {};
+  return parseStrictInt(text);
 }
 }
 SqlType sqlServerNumericLiteral(std::string_view spelling, bool negative) {
@@ -356,12 +356,9 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     return result;
   }
   if (spec.supportsSysQualifiedTypes && syntax.name.size() == 2 && upper(syntax.name.front()) == "SYS") {
-    static const std::set<std::string> nativeTypes{
-        "BIGINT", "BINARY", "BIT", "CHAR", "DATE", "DATETIME", "DATETIME2", "DATETIMEOFFSET",
-        "DECIMAL", "FLOAT", "IMAGE", "INT", "MONEY", "NCHAR", "NTEXT", "NUMERIC", "NVARCHAR",
-        "REAL", "SMALLDATETIME", "SMALLINT", "SMALLMONEY", "TEXT", "TIME", "TINYINT",
-        "UNIQUEIDENTIFIER", "VARBINARY", "VARCHAR"};
-    if (nativeTypes.count(upper(syntax.name.back()))) {
+    static constexpr std::array<std::string_view, 27> nativeTypes{{"BIGINT","BINARY","BIT","CHAR","DATE","DATETIME","DATETIME2","DATETIMEOFFSET","DECIMAL","FLOAT","IMAGE","INT","MONEY","NCHAR","NTEXT","NUMERIC","NVARCHAR","REAL","SMALLDATETIME","SMALLINT","SMALLMONEY","TEXT","TIME","TINYINT","UNIQUEIDENTIFIER","VARBINARY","VARCHAR"}};
+    static_assert(isSortedWords(nativeTypes));
+    if (containsSortedWord(nativeTypes, upper(syntax.name.back()))) {
       auto plain = syntax;
       plain.name.erase(plain.name.begin());
       if (!plain.nameQuoted.empty()) plain.nameQuoted.erase(plain.nameQuoted.begin());
@@ -403,17 +400,16 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     const auto quoted=[&](std::size_t i){return i<syntax.nameQuoted.size() && syntax.nameQuoted[i];};
     const auto schema=quoted(0)?syntax.name[0]:canonicalIdentifier(dialect,syntax.name[0],false);
     const auto native=quoted(1)?syntax.name[1]:canonicalIdentifier(dialect,syntax.name[1],false);
-    static const std::map<std::string,std::string> names={
-      {"int2","SMALLINT"},{"int4","INTEGER"},{"int8","BIGINT"},{"float4","REAL"},{"float8","DOUBLE"},
-      {"numeric","NUMERIC"},{"varchar","VARCHAR"},{"bpchar","CHAR"},{"text","TEXT"},{"bool","BOOLEAN"},
-      {"bytea","BYTEA"},{"date","DATE"},{"time","TIME"},{"timetz","TIMETZ"},{"timestamp","TIMESTAMP"},{"timestamptz","TIMESTAMPTZ"}};
-    const auto found=names.find(native);
-    if(schema=="pg_catalog" && found!=names.end()) {
-      static const std::set<std::string> modifiers={"numeric","varchar","bpchar","time","timetz","timestamp","timestamptz"};
-      if(!syntax.arguments.empty() && !modifiers.count(native)) {
+    static constexpr std::array<std::pair<std::string_view, std::string_view>, 16> names{{{"bool","BOOLEAN"},{"bpchar","CHAR"},{"bytea","BYTEA"},{"date","DATE"},{"float4","REAL"},{"float8","DOUBLE"},{"int2","SMALLINT"},{"int4","INTEGER"},{"int8","BIGINT"},{"numeric","NUMERIC"},{"text","TEXT"},{"time","TIME"},{"timestamp","TIMESTAMP"},{"timestamptz","TIMESTAMPTZ"},{"timetz","TIMETZ"},{"varchar","VARCHAR"}}};
+    static_assert(isSortedPairs(names));
+    const auto *found = findSortedPair(names, native);
+    if (schema == "pg_catalog" && found != nullptr) {
+      static constexpr std::array<std::string_view, 7> modifiers{{"bpchar","numeric","time","timestamp","timestamptz","timetz","varchar"}};
+      static_assert(isSortedWords(modifiers));
+      if (!syntax.arguments.empty() && !containsSortedWord(modifiers, native)) {
         result.error="this PostgreSQL native catalog type does not accept type modifiers";return result;
       }
-      auto plain=syntax;plain.name={found->second};plain.nameQuoted={false};
+      auto plain=syntax;plain.name={std::string(*found)};plain.nameQuoted={false};
       auto resolved=resolveDeclaredType(plain,dialect,use);
       if(native=="bpchar" && syntax.arguments.empty())resolved.type.length.reset();
       return resolved;
@@ -469,16 +465,17 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
     return resolveDeclaredType(plain,dialect,use);
   }
   if (dialectTypeTraits(dialect).hasTiDbTypeRules && syntax.name.size() == 1) {
-    static const std::set<std::string> spatial = {"GEOMETRY", "POINT", "LINESTRING", "POLYGON",
-        "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION"};
-    if (spatial.count(name)) {
+    static constexpr std::array<std::string_view, 8> spatial{{"GEOMETRY","GEOMETRYCOLLECTION","LINESTRING","MULTILINESTRING","MULTIPOINT","MULTIPOLYGON","POINT","POLYGON"}};
+    static_assert(isSortedWords(spatial));
+    if (containsSortedWord(spatial, name)) {
       result.error = "TiDB does not support spatial types";
       return result;
     }
   }
   if(dialectTypeTraits(dialect).hasMySqlCoreCastRules && use==TypeUse::Cast) {
-    static const std::set<std::string> declarationOnly={"INT","INTEGER","BIGINT","SMALLINT","TINYINT","MEDIUMINT","VARCHAR","NVARCHAR","VARBINARY","BOOLEAN","BOOL","TEXT","BLOB","TIMESTAMP"};
-    if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted[0]) || declarationOnly.count(name)) {
+    static constexpr std::array<std::string_view, 14> declarationOnly{{"BIGINT","BLOB","BOOL","BOOLEAN","INT","INTEGER","MEDIUMINT","NVARCHAR","SMALLINT","TEXT","TIMESTAMP","TINYINT","VARBINARY","VARCHAR"}};
+    static_assert(isSortedWords(declarationOnly));
+    if(syntax.name.size()!=1 || (!syntax.nameQuoted.empty() && syntax.nameQuoted[0]) || containsSortedWord(declarationOnly, name)) {
       result.error="This dialect does not accept this CAST target; integer casts use SIGNED / UNSIGNED (64-bit)";return result;
     }
     for(const auto &modifier:syntax.modifiers)if(modifier=="UNSIGNED" || modifier=="ZEROFILL" || modifier=="VARYING") {
@@ -490,9 +487,9 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
   }
   if (dialectTypeTraits(dialect).hasMariaDbTypeSystem && use==TypeUse::Cast && syntax.name.size()==1 &&
       (syntax.nameQuoted.empty() || !syntax.nameQuoted.front())) {
-    static const std::set<std::string> declarationOnly={
-        "BIGINT","SMALLINT","BOOLEAN","BOOL","TIMESTAMP","YEAR"};
-    if (declarationOnly.count(name)) {
+    static constexpr std::array<std::string_view, 6> declarationOnly{{"BIGINT","BOOL","BOOLEAN","SMALLINT","TIMESTAMP","YEAR"}};
+    static_assert(isSortedWords(declarationOnly));
+    if (containsSortedWord(declarationOnly, name)) {
       result.error="MariaDB CAST does not support this declaration type";
       return result;
     }
@@ -1530,7 +1527,7 @@ TypeResolution resolveDeclaredType(const BasicTypeSpec<std::vector<std::string>>
         if (syntax.arguments.empty()) return {{}, "Spanner " + name + " columns require a length or MAX"};
         auto result = resolveDeclaredType(syntax, profile.dialect, use);
         const int limit = name == "STRING" ? 2'621'440 : 10'485'760;
-        if (result.type.length && *result.type.length > limit)
+        if (result.type.length && limit >= 0 && *result.type.length > static_cast<std::uint64_t>(limit))
           result.error = "Spanner " + name + " length must not exceed " + std::to_string(limit);
         return result;
       }

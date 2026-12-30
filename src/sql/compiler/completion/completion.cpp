@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/completion_contributors.hpp"
 #include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
@@ -147,17 +148,8 @@ auto Completer::quote(const std::string &name, bool preserveOpener) const -> std
   }
 
 auto Completer::spelling(const std::string &n, bool force) const -> std::string {
-    static const std::set<std::string> reserved = {
-        "SELECT",   "FROM",       "WHERE",   "ORDER",   "GROUP",  "BY",
-        "TABLE",    "VIEW",       "INDEX",   "CREATE",  "DROP",   "ALTER",
-        "FUNCTION", "PROCEDURE",  "TRIGGER", "USER",    "ROLE",   "KEY",
-        "PRIMARY",  "REFERENCES", "CHECK",   "DEFAULT", "NULL",   "AS",
-        "JOIN",     "LEFT",       "RIGHT",   "INNER",   "OUTER",  "CROSS",
-        "VALUES",   "SET",        "INSERT",  "UPDATE",  "DELETE", "BEGIN",
-        "END",      "WHEN",       "CASE",    "THEN",    "ELSE",   "LIMIT",
-        "OFFSET",   "TOP",        "WITH",    "UNION",   "ALL",    "IN",
-        "ON",       "AND",        "OR",      "NOT",     "RETURN", "RETURNING",
-        "OUTPUT"};
+    static constexpr std::array<std::string_view, 55> reserved{{"ALL","ALTER","AND","AS","BEGIN","BY","CASE","CHECK","CREATE","CROSS","DEFAULT","DELETE","DROP","ELSE","END","FROM","FUNCTION","GROUP","IN","INDEX","INNER","INSERT","JOIN","KEY","LEFT","LIMIT","NOT","NULL","OFFSET","ON","OR","ORDER","OUTER","OUTPUT","PRIMARY","PROCEDURE","REFERENCES","RETURN","RETURNING","RIGHT","ROLE","SELECT","SET","TABLE","THEN","TOP","TRIGGER","UNION","UPDATE","USER","VALUES","VIEW","WHEN","WHERE","WITH"}};
+    static_assert(quesail::sql::compiler::isSortedWords(reserved));
     if (force || n.empty()) return quote(n, force);
     // A leading dollar can start a parameter or a dollar-quoted body.
     // A hash may open a MySQL comment. Preserve SQL Server temp tables.
@@ -183,7 +175,7 @@ auto Completer::spelling(const std::string &n, bool force) const -> std::string 
           upper == "FINAL" || upper == "SAMPLE" || upper == "GLOBAL" || upper == "QUALIFY")) ||
         (dialectMatches(dialect, DialectCompletionTag::SqlServer) && sqlServerReservedWord(upper)) ||
         (dialectMatches(dialect, DialectCompletionTag::TiDb) && (upper == "SSL" || upper == "REQUIRE"));
-    return !simple || nativeReserved || reserved.count(upper) ||
+    return !simple || nativeReserved || quesail::sql::compiler::containsSortedWord(reserved, upper) ||
                    canonicalIdentifier(dialect, n, false) != n
                ? quote(n)
                : n;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/compiler/formatter_v16.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/lexer_bridge.hpp"
 #include "quesail/sql/cst/formatter.hpp"
 #include "quesail/sql/simd_structural_index.hpp"
@@ -68,13 +69,9 @@ bool isAllLowerKeyword(std::string_view s) {
 }
 
 bool isCoreSqlKeyword(std::string_view upperWord) {
-  static const std::set<std::string_view> kKeywords = {
-      "SELECT", "FROM", "WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL",
-      "CROSS", "ORDER", "GROUP", "BY", "AND", "OR", "INSERT", "INTO", "VALUES",
-      "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "AS", "ON", "HAVING", "LIMIT",
-      "UNION", "ALL", "DISTINCT", "CASE", "WHEN", "THEN", "ELSE", "END", "NULL",
-      "NOT", "IN", "IS", "WITH", "DESC", "ASC"};
-  return kKeywords.count(upperWord) > 0;
+  static constexpr std::array<std::string_view, 42> kKeywords{{"ALL","AND","AS","ASC","BY","CASE","CREATE","CROSS","DELETE","DESC","DISTINCT","ELSE","END","FROM","FULL","GROUP","HAVING","IN","INNER","INSERT","INTO","IS","JOIN","LEFT","LIMIT","NOT","NULL","ON","OR","ORDER","OUTER","RIGHT","SELECT","SET","TABLE","THEN","UNION","UPDATE","VALUES","WHEN","WHERE","WITH"}};
+  static_assert(quesail::sql::compiler::isSortedWords(kKeywords));
+  return quesail::sql::compiler::containsSortedWord(kKeywords, upperWord) > 0;
 }
 
 std::string stripTrailingWhitespace(std::string s) {

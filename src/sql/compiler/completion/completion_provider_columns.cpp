@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/completion_dialect_tables.hpp"
 #include "mysql_variables.hpp"
@@ -23,13 +24,9 @@ auto Completer::resolvePrecedingColumnType(std::size_t endIdx) -> std::optional<
       if (openOpt && *openOpt > 0) {
         if (const auto fnOpt = prevNonComment(*openOpt); fnOpt && before[*fnOpt].kind == TokenKind::Word) {
           const auto fn = fold(before[*fnOpt].value);
-          static const std::set<std::string_view> stringFuncs{
-              "LOWER", "LCASE", "UPPER", "UCASE", "TRIM", "LTRIM", "RTRIM", "BTRIM",
-              "SUBSTR", "SUBSTRING", "LEFT", "RIGHT", "CONCAT", "CONCAT_WS",
-              "REPLACE", "REGEXP_REPLACE", "REVERSE", "LPAD", "RPAD", "SPLIT_PART",
-              "INITCAP", "TRANSLATE", "TO_CHAR", "CHR", "CHAR",
-              "GROUP_CONCAT", "STRING_AGG", "LISTAGG"};
-          if (stringFuncs.count(fn))
+          static constexpr std::array<std::string_view, 28> stringFuncs{{"BTRIM","CHAR","CHR","CONCAT","CONCAT_WS","GROUP_CONCAT","INITCAP","LCASE","LEFT","LISTAGG","LOWER","LPAD","LTRIM","REGEXP_REPLACE","REPLACE","REVERSE","RIGHT","RPAD","RTRIM","SPLIT_PART","STRING_AGG","SUBSTR","SUBSTRING","TO_CHAR","TRANSLATE","TRIM","UCASE","UPPER"}};
+          static_assert(quesail::sql::compiler::isSortedWords(stringFuncs));
+          if (quesail::sql::compiler::containsSortedWord(stringFuncs, fn))
             return ExpectedComparisonType{ValueType::String, TypeFamily::VarCharacter};
           if (fn == "CAST" || fn == "TRY_CAST") {
             std::size_t depth = 0;
@@ -870,11 +867,8 @@ void Completer::columns() {
             break;
           }
 
-          static const std::set<std::string> nonProjIdentKeywords = {
-              "NULL", "TRUE", "FALSE", "END", "CASE", "THEN", "ELSE", "WHEN",
-              "FROM", "INTO", "WHERE", "GROUP", "HAVING", "ORDER", "UNION",
-              "INTERSECT", "EXCEPT", "MINUS", "AS", "AND", "OR", "NOT", "IS",
-              "IN", "BETWEEN", "LIKE", "ASC", "DESC", "NULLS", "FIRST", "LAST"};
+          static constexpr std::array<std::string_view, 31> nonProjIdentKeywords{{"AND","AS","ASC","BETWEEN","CASE","DESC","ELSE","END","EXCEPT","FALSE","FIRST","FROM","GROUP","HAVING","IN","INTERSECT","INTO","IS","LAST","LIKE","MINUS","NOT","NULL","NULLS","OR","ORDER","THEN","TRUE","UNION","WHEN","WHERE"}};
+          static_assert(quesail::sql::compiler::isSortedWords(nonProjIdentKeywords));
           std::optional<Token> itemLastTok;
           for (; p < before.size(); ++p) {
             if (before[p].kind == TokenKind::Comment)
@@ -898,7 +892,7 @@ void Completer::columns() {
                                       ? fold(itemLastTok->value)
                                       : std::string{};
                   if (itemLastTok->kind == TokenKind::Identifier ||
-                      !nonProjIdentKeywords.count(kw)) {
+                      !quesail::sql::compiler::containsSortedWord(nonProjIdentKeywords, kw)) {
                     projNames.push_back(itemLastTok->value);
                   }
                 }
@@ -913,7 +907,7 @@ void Completer::columns() {
                                 ? fold(itemLastTok->value)
                                 : std::string{};
             if (itemLastTok->kind == TokenKind::Identifier ||
-                !nonProjIdentKeywords.count(kw)) {
+                !quesail::sql::compiler::containsSortedWord(nonProjIdentKeywords, kw)) {
               projNames.push_back(itemLastTok->value);
             }
           }

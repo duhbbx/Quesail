@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 
@@ -911,18 +912,10 @@ auto Completer::hintedTableName(std::size_t end, StatementKind *site) -> std::ve
     };
     auto name = afterName(end);
     if (name.empty() && end && ident(before[end - 1])) {
-      static const std::set<std::string> nonAliasClauseKeywords{
-          "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS", "OUTER",
-          "NATURAL", "STRAIGHT_JOIN", "APPLY", "ON", "USING", "GROUP", "ORDER",
-          "HAVING", "LIMIT", "OFFSET", "FETCH", "UNION", "INTERSECT", "EXCEPT",
-          "MINUS", "SET", "VALUES", "INTO", "RETURNING", "OUTPUT", "WINDOW",
-          "QUALIFY", "PREWHERE", "FOR", "WITH", "WHEN", "THEN", "ELSE", "END",
-          "AND", "OR", "NOT", "AS", "SELECT", "FROM", "OPTION", "TOP",
-          "DISTINCT", "PIVOT", "UNPIVOT", "TABLESAMPLE", "CONNECT", "START",
-          "PARTITION", "CLUSTER", "DISTRIBUTE", "SORT", "LATERAL", "INDEXED",
-          "USE", "FORCE", "IGNORE"};
+      static constexpr std::array<std::string_view, 60> nonAliasClauseKeywords{{"AND","APPLY","AS","CLUSTER","CONNECT","CROSS","DISTINCT","DISTRIBUTE","ELSE","END","EXCEPT","FETCH","FOR","FORCE","FROM","FULL","GROUP","HAVING","IGNORE","INDEXED","INNER","INTERSECT","INTO","JOIN","LATERAL","LEFT","LIMIT","MINUS","NATURAL","NOT","OFFSET","ON","OPTION","OR","ORDER","OUTER","OUTPUT","PARTITION","PIVOT","PREWHERE","QUALIFY","RETURNING","RIGHT","SELECT","SET","SORT","START","STRAIGHT_JOIN","TABLESAMPLE","THEN","TOP","UNION","UNPIVOT","USE","USING","VALUES","WHEN","WHERE","WINDOW","WITH"}};
+      static_assert(quesail::sql::compiler::isSortedWords(nonAliasClauseKeywords));
       const bool clauseKeyword = before[end - 1].kind == TokenKind::Word &&
-          nonAliasClauseKeywords.count(fold(before[end - 1].value));
+          quesail::sql::compiler::containsSortedWord(nonAliasClauseKeywords, fold(before[end - 1].value));
       if (end >= 2 && hintWord(end - 2, "AS"))
         name = afterName(end - 2);
       else if (!clauseKeyword)

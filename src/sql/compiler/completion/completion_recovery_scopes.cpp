@@ -1,4 +1,5 @@
 #include "completion_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "mysql_variables.hpp"
 #include "postgres_body_prefix.hpp"
@@ -686,12 +687,12 @@ void Completer::findCaseFrames() {
       auto *active=!caseFrames.empty() && caseFrames.back().depth==depth?&caseFrames.back():nullptr;
       if (wordAt(before,i,"CASE") && i) {
         const auto &previous=before[i-1];
-        static const std::set<std::string> operators{
-            "(", "[", ",", "=", ":=", "+", "-", "*", "/", "||", ">", "<", ">=", "<=", "<>", "!="};
-        static const std::set<std::string> expressionAfter{
-            "SELECT","DISTINCT","ALL","WHEN","WHERE","AND","OR","NOT","ON","HAVING","RETURN","RETURNING","DEFAULT"};
-        const bool beginsExpression=(previous.kind==TokenKind::Symbol && operators.count(previous.value)) ||
-            (previous.kind==TokenKind::Word && expressionAfter.count(fold(previous.value))) ||
+        static constexpr std::array<std::string_view, 16> operators{{"!=","(","*","+",",","-","/",":=","<","<=","<>","=",">",">=","[","||"}};
+        static_assert(quesail::sql::compiler::isSortedWords(operators));
+        static constexpr std::array<std::string_view, 13> expressionAfter{{"ALL","AND","DEFAULT","DISTINCT","HAVING","NOT","ON","OR","RETURN","RETURNING","SELECT","WHEN","WHERE"}};
+        static_assert(quesail::sql::compiler::isSortedWords(expressionAfter));
+        const bool beginsExpression=(previous.kind==TokenKind::Symbol && quesail::sql::compiler::containsSortedWord(operators, previous.value)) ||
+            (previous.kind==TokenKind::Word && quesail::sql::compiler::containsSortedWord(expressionAfter, fold(previous.value))) ||
             (active && active->anchor==i-1 &&
              (active->phase==CasePhase::Result || active->phase==CasePhase::Fallback));
         if (beginsExpression && caseFrames.size()<options.language.limits.nesting)

@@ -1,4 +1,5 @@
 #include "printer_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
 #include "quesail/sql/compiler/dialect_render_spec.hpp"
 namespace quesail::sql::compiler::printer_detail {
@@ -294,9 +295,8 @@ void Printer::literal(const std::string &value, bool unicode) {
   }
 
 auto Printer::operatorAllowed(const std::string &op) const -> bool {
-    static const std::unordered_set<std::string> operators = {
-        "+", "-",  "*",  "/",   "%",  "=",    "<>",   "<",
-        ">", "<=", ">=", "AND", "OR", "LIKE", "ILIKE"};
+    static constexpr std::array<std::string_view, 15> operators{{"%","*","+","-","/","<","<=","<>","=",">",">=","AND","ILIKE","LIKE","OR"}};
+    static_assert(quesail::sql::compiler::isSortedWords(operators));
     if (op == "DIV") return mysql();
     if (op == "//") return targetExtension == SqlExtension::DuckDb && program.sourceExtension == targetExtension;
     if (op == "XOR") return mysql();
@@ -309,7 +309,7 @@ auto Printer::operatorAllowed(const std::string &op) const -> bool {
       return pg() && usesCoreSqlGrammar(program.sourceProfile().extension) &&
              program.sourceDialect == dialect;
     if (op == "IS DISTINCT FROM" || op == "IS NOT DISTINCT FROM") return pg() || sqlite() || mssql() || firebird() || trino() || h2(); if (firebird() && (op == "STARTING WITH" || op == "NOT STARTING WITH" || op == "CONTAINING" || op == "NOT CONTAINING" || op == "SIMILAR TO" || op == "NOT SIMILAR TO")) return true;
-    return operators.count(op);
+    return quesail::sql::compiler::containsSortedWord(operators, op);
   }
 
 auto Printer::sourceWindowMatches(const ModelStatement &q,const WindowSpec &resolved,

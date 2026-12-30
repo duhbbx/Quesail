@@ -1,4 +1,5 @@
 #include "hep_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/optimizer/rel_rule.hpp"
 #include "quesail/sql/optimizer/rex_algebra.hpp"
 #include "quesail/sql/optimizer/rex_equivalence.hpp"
@@ -212,10 +213,9 @@ bool HepPlanner::valuesPredicate(RexId ref, const RelNode &input, std::size_t de
             [&](const auto &out) { return same(out, *column); }) == 1;
   }
   if (fixedLiteral(ref)) return true;
-  static const std::set<std::string_view> binary = {
-      "AND", "OR", "=", "<>", "!=", "<", "<=", ">", ">=",
-      "IS DISTINCT FROM", "IS NOT DISTINCT FROM"};
-  const bool comparison = e.kind == ModelExprKind::Binary && e.operands.size() == 2 && binary.count(e.value);
+  static constexpr std::array<std::string_view, 11> binary{{"!=","<","<=","<>","=",">",">=","AND","IS DISTINCT FROM","IS NOT DISTINCT FROM","OR"}};
+  static_assert(quesail::sql::compiler::isSortedWords(binary));
+  const bool comparison = e.kind == ModelExprKind::Binary && e.operands.size() == 2 && quesail::sql::compiler::containsSortedWord(binary, e.value);
   const bool negation = e.kind == ModelExprKind::Unary && e.operands.size() == 1 && e.value == "NOT";
   const bool nullTest = e.kind == ModelExprKind::IsNull && e.operands.size() == 1 &&
       (e.value == "IS NULL" || e.value == "IS NOT NULL");

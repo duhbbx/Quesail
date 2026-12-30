@@ -1,4 +1,5 @@
 #include "doris_signature.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "olap_explain.hpp"
 #include "frontends/frontends_mysql.hpp"
 #include "frontends/frontends_other.hpp"
@@ -810,15 +811,12 @@ ModelStatement MySQLParser::inspectionStatement() {
       }
       return s;
     } else {
-      static const std::unordered_set<std::string> kLegacyShows = {
-          "AUTHORS", "CONTRIBUTORS", "CLIENT_STATISTICS", "INDEX_STATISTICS",
-          "TABLE_STATISTICS", "USER_STATISTICS", "WSREP_STATUS", "WSREP_MEMBERSHIP",
-          "LOCALES", "EXPLAIN", "PACKAGE", "PACKAGES", "ALL", "INNODB", "MUTEX",
-          "QUERY_RESPONSE_TIME", "PARSE_TREE"};
+      static constexpr std::array<std::string_view, 17> kLegacyShows{{"ALL","AUTHORS","CLIENT_STATISTICS","CONTRIBUTORS","EXPLAIN","INDEX_STATISTICS","INNODB","LOCALES","MUTEX","PACKAGE","PACKAGES","PARSE_TREE","QUERY_RESPONSE_TIME","TABLE_STATISTICS","USER_STATISTICS","WSREP_MEMBERSHIP","WSREP_STATUS"}};
+      static_assert(quesail::sql::compiler::isSortedWords(kLegacyShows));
       const bool mariaRepl = dialectPrinterTraits(context_.dialect).isMariaDbEngine &&
           (showWord == "SLAVE" || showWord == "SLAVES" || showWord == "REPLICA" ||
            showWord == "REPLICAS" || showWord == "MASTER" || showWord == "BINARY");
-      if (!kLegacyShows.count(showWord) && !mariaRepl)
+      if (!quesail::sql::compiler::containsSortedWord(kLegacyShows, showWord) && !mariaRepl)
         fail("this SHOW form is not implemented in the local parser", DiagnosticCode::UnsupportedSyntax);
       out.kind = InspectionKind::Tables;
       int depth = 0;

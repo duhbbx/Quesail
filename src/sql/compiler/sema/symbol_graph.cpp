@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/symbol_graph.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/cst/editor.hpp"
@@ -93,15 +94,9 @@ SourceRange findDdlTargetRange(const Compilation &compilation,
 }
 
 bool isSqlReservedWordUpper(std::string_view up) {
-  static const std::set<std::string_view> reserved{
-      "SELECT", "FROM", "WHERE", "JOIN", "INNER", "LEFT", "RIGHT", "FULL", "CROSS",
-      "ON", "USING", "GROUP", "ORDER", "BY", "HAVING", "LIMIT", "OFFSET", "FETCH",
-      "WITH", "AS", "AND", "OR", "NOT", "NULL", "TRUE", "FALSE", "IN", "IS",
-      "BETWEEN", "LIKE", "ILIKE", "EXISTS", "CASE", "WHEN", "THEN", "ELSE", "END",
-      "INTO", "VALUES", "SET", "UPDATE", "DELETE", "INSERT", "MERGE", "CREATE",
-      "DROP", "ALTER", "TABLE", "VIEW", "INDEX", "UNION", "INTERSECT", "EXCEPT",
-      "ALL", "DISTINCT", "FOR", "OVER", "PARTITION", "QUALIFY", "PREWHERE"};
-  return reserved.count(up) != 0;
+  static constexpr std::array<std::string_view, 60> reserved{{"ALL","ALTER","AND","AS","BETWEEN","BY","CASE","CREATE","CROSS","DELETE","DISTINCT","DROP","ELSE","END","EXCEPT","EXISTS","FALSE","FETCH","FOR","FROM","FULL","GROUP","HAVING","ILIKE","IN","INDEX","INNER","INSERT","INTERSECT","INTO","IS","JOIN","LEFT","LIKE","LIMIT","MERGE","NOT","NULL","OFFSET","ON","OR","ORDER","OVER","PARTITION","PREWHERE","QUALIFY","RIGHT","SELECT","SET","TABLE","THEN","TRUE","UNION","UPDATE","USING","VALUES","VIEW","WHEN","WHERE","WITH"}};
+  static_assert(quesail::sql::compiler::isSortedWords(reserved));
+  return quesail::sql::compiler::containsSortedWord(reserved, up) != 0;
 }
 
 bool isPlainIdentifier(std::string_view name) {

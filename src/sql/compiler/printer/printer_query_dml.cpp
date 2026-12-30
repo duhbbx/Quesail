@@ -1,4 +1,5 @@
 #include "printer_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
 #include <cstdint>
 namespace quesail::sql::compiler::printer_detail {
@@ -863,10 +864,9 @@ void Printer::insert(const ModelStatement &q) {
       put("DELAYED ");
     }
     for (const auto &modifier : q.modifiers) {
-      static const std::unordered_set<std::string> allowed = {
-          "IGNORE",     "LOW_PRIORITY", "HIGH_PRIORITY", "OR IGNORE",
-          "OR REPLACE", "OR ABORT",     "OR ROLLBACK",   "OR FAIL"};
-      if (!allowed.count(modifier))
+      static constexpr std::array<std::string_view, 8> allowed{{"HIGH_PRIORITY","IGNORE","LOW_PRIORITY","OR ABORT","OR FAIL","OR IGNORE","OR REPLACE","OR ROLLBACK"}};
+      static_assert(quesail::sql::compiler::isSortedWords(allowed));
+      if (!quesail::sql::compiler::containsSortedWord(allowed, modifier))
         fail("unsupported INSERT modifier");
       put(modifier);
       put(" ");

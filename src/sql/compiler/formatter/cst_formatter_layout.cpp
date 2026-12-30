@@ -1,4 +1,5 @@
 #include "cst_formatter_internal.hpp"
+#include "quesail/sql/compiler/static_lookup.hpp"
 #include "cst_formatter_postprocess.hpp"
 #include "cst_formatter_tokens.hpp"
 #include "quesail/sql/compiler/dialect_printer_traits.hpp"
@@ -45,17 +46,15 @@ class Layout {
     return i < tokens.size() && tokens[i].symbol(word);
   }
   bool startsStatement(std::size_t i) const {
-    static const std::unordered_set<std::string> words = {
-        "ALTER",     "ANALYZE",   "BEGIN",     "CALL",      "CHECKPOINT",
-        "CLUSTER",   "COMMENT",   "COMMIT",    "COPY",      "CREATE",
-        "DEALLOCATE", "DELETE",   "DISCARD",   "DO",        "DROP",
-        "EXECUTE",   "EXPLAIN",   "GRANT",     "INSERT",    "LISTEN",
-        "LOCK",      "MERGE",     "NOTIFY",    "PREPARE",   "REFRESH",
-        "REINDEX",   "RELEASE",   "RESET",     "REVOKE",    "ROLLBACK",
-        "SAVEPOINT", "SELECT",    "SET",       "SHOW",      "TRUNCATE",
-        "UNLISTEN",  "UPDATE",    "VACUUM"};
+    static constexpr std::array<std::string_view, 38> words{{
+        "ALTER", "ANALYZE", "BEGIN", "CALL", "CHECKPOINT", "CLUSTER", "COMMENT", "COMMIT",
+        "COPY", "CREATE", "DEALLOCATE", "DELETE", "DISCARD", "DO", "DROP", "EXECUTE",
+        "EXPLAIN", "GRANT", "INSERT", "LISTEN", "LOCK", "MERGE", "NOTIFY", "PREPARE",
+        "REFRESH", "REINDEX", "RELEASE", "RESET", "REVOKE", "ROLLBACK", "SAVEPOINT", "SELECT",
+        "SET", "SHOW", "TRUNCATE", "UNLISTEN", "UPDATE", "VACUUM"}};
+    static_assert(isSortedWords(words));
     return i < tokens.size() && tokens[i].kind == TokenKind::Word &&
-           !tokens[i].identifier && words.count(tokens[i].up) != 0;
+           !tokens[i].identifier && containsSortedWord(words, tokens[i].up) != 0;
   }
   std::size_t nextCodeToken(std::size_t i) const {
     while (i < tokens.size() && tokens[i].kind == TokenKind::Comment) ++i;
@@ -181,55 +180,51 @@ class Layout {
             pt.isOracleEngine);
   }
   std::string spelling(const FToken &token) const {
-    static const std::unordered_set<std::string> keywords = {
-        "OVER", "WINDOW", "QUALIFY", "FILTER", "WITHIN", "PARTITION", "RANGE", "GROUPS", "UNBOUNDED", "PRECEDING", "FOLLOWING", "EXCLUDE", "CURRENT", "NULLS", "OTHERS", "TIES", "NO",
-        "SELECT",    "FROM",        "WHERE",     "GROUP",      "BY",
-        "HAVING",    "ORDER",       "ASC",       "DESC",       "LIMIT",
-        "OFFSET",    "FETCH",       "FIRST",     "NEXT",       "ROWS",
-        "ROW",       "ARRAY",       "ONLY",       "WITH",      "RECURSIVE", "AS",
-        "PARTITIONS", "SUBPARTITION", "SUBPARTITIONS", "LINEAR", "HASH", "ALGORITHM", "PIVOT", "UNPIVOT", "INCLUDE",
-        "CONCURRENTLY", "TABLESPACE", "REFRESH",
-        "UNION",     "ALL",         "DISTINCT",  "INTERSECT",  "EXCEPT",
-        "JOIN",      "STRAIGHT_JOIN", "LEFT",    "RIGHT",      "FULL",       "INNER",
-        "OUTER",     "CROSS",       "APPLY",     "NATURAL",    "ON",         "USING",
-        "AND",       "OR",          "NOT",       "IN",         "EXISTS", "AT",
-        "BETWEEN",   "SYMMETRIC",   "ASYMMETRIC", "LIKE",      "ILIKE", "SIMILAR", "IS", "NULL", "UNKNOWN",
-        "TRUE",      "FALSE",       "CASE",      "WHEN",       "THEN",
-        "ELSE",      "END",         "INSERT",    "UPSERT",    "INTO",       "VALUES",
-        "DEFAULT",   "UPDATE",      "SET",       "DELETE",     "RETURNING",
-        "OUTPUT",    "CONFLICT",    "DO",        "NOTHING",    "DUPLICATE",
-        "KEY",       "IGNORE",      "CREATE",    "OR",         "REPLACE",
-        "ALTER",     "DROP",        "TRUNCATE",  "RENAME",     "TO",
-        "TABLE",     "VIEW",        "INDEX",     "SCHEMA",     "DATABASE", "DBCOMPATIBILITY",
-        "SEQUENCE",  "TEMP",        "TEMPORARY", "UNIQUE",     "PRIMARY",
-        "FOREIGN",   "REFERENCES",  "CHECK",     "CONSTRAINT", "GENERATED",
-        "ALWAYS",    "IDENTITY",    "STORED",    "VIRTUAL",    "ADD",
-        "COLUMN",    "MODIFY",      "CHANGE",    "IF",         "CASCADE",
-        "RESTRICT",  "ENGINE",      "CHARSET",   "COLLATE",    "COMMENT",
-        "LANGUAGE",  "FUNCTION",    "PROCEDURE", "PROC",       "PACKAGE",
-        "BODY",      "TRIGGER",     "BEGIN",     "DECLARE",    "RETURN",
-        "RETURNS",   "SONAME",      "AGGREGATE", "ELSIF",      "ELSEIF",    "LOOP",       "WHILE",
-        "FOR",       "FOREACH", "SLICE", "REVERSE", "EACH", "DO", "REPEAT", "UNTIL", "EXIT", "CONTINUE", "LEAVE", "ITERATE",
-        "LOCK", "UNLOCK", "READ", "WRITE", "CONCURRENT", "LOW_PRIORITY", "SHARE", "MODE",
-        "HANDLER", "OPEN", "CLOSE", "PREV", "LAST",
-        "NOWAIT", "NO_WAIT", "SKIP", "LOCKED", "WAIT",
-        "EXCEPTION", "RAISE", "ASSERT", "DEBUG", "LOG", "INFO", "NOTICE", "WARNING",
-        "SQLSTATE", "MESSAGE", "DETAIL", "HINT", "ERRCODE", "DATATYPE", "EXECUTE", "EXEC", "CALL",
-        "SIGNAL", "RESIGNAL",
-        "MERGE",     "MATCHED",     "TOP",       "PERCENT",    "TRY",
-        "CATCH",     "TRANSACTION", "TRAN",      "COMMIT",     "ROLLBACK",
-        "SAVEPOINT", "RELEASE",     "START",     "WORK",       "CHAIN",
-        "PREPARE",   "EXECUTE",     "DEALLOCATE", "ROLE", "NONE", "PRAGMA",
-        "VACUUM", "ANALYZE", "ANALYSE", "REINDEX", "FREEZE", "VERBOSE", "DISABLE_PAGE_SKIPPING",
-        "SKIP_LOCKED", "INDEX_CLEANUP", "PROCESS_TOAST", "PARALLEL", "AUTO", "OFF",
-        "COPY", "STDIN", "STDOUT", "FORMAT", "HEADER", "DELIMITER", "ENCODING",
-        "QUOTE", "ESCAPE", "FORCE_QUOTE", "FORCE_NOT_NULL", "FORCE_NULL",
-        "JSON_TABLE","COLUMNS",     "NESTED",    "PATH",       "ORDINALITY",
-        "ISOLATION", "LEVEL",       "DEFERRED",  "IMMEDIATE",  "EXCLUSIVE",
-        "CONSISTENT","SNAPSHOT",    "READ",      "WRITE",      "SERIALIZABLE",
-        "REPEATABLE","UNCOMMITTED", "COMMITTED", "INOUT",      "OUT", "IN",
-        "OF",        "BEFORE",      "AFTER",     "INSTEAD",    "ENABLE",
-        "EXTRACT", "YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND", "MICROSECOND", "YEAR_MONTH", "DAY_HOUR", "DAY_MINUTE", "DAY_SECOND", "HOUR_MINUTE", "HOUR_SECOND", "MINUTE_SECOND", "DAY_MICROSECOND", "HOUR_MICROSECOND", "MINUTE_MICROSECOND", "SECOND_MICROSECOND", "EPOCH", "DOW", "DOY", "ISODOW", "ISOYEAR", "TIMEZONE", "TIMEZONE_HOUR", "TIMEZONE_MINUTE", "TIMEZONE_REGION", "TIMEZONE_ABBR", "DATE", "TIME", "TIMESTAMP", "INTERVAL", "ZONE", "WITHOUT", "LOCAL", "DISABLE", "SHOW", "DESCRIBE", "DATABASES", "SCHEMAS", "TABLES", "COLUMNS", "FIELDS", "INDEXES", "KEYS", "STATUS", "VARIABLES", "GLOBAL", "SESSION", "PROCESSLIST", "EXTENDED", "EVENT", "SCHEDULE", "EVERY", "STARTS", "ENDS", "COMPLETION", "PRESERVE", "REPLICA"};
+    static constexpr std::array<std::string_view, 337> keywords{{
+        "ADD", "AFTER", "AGGREGATE", "ALGORITHM", "ALL", "ALTER", "ALWAYS", "ANALYSE",
+        "ANALYZE", "AND", "APPLY", "ARRAY", "AS", "ASC", "ASSERT", "ASYMMETRIC",
+        "AT", "AUTO", "BEFORE", "BEGIN", "BETWEEN", "BODY", "BY", "CALL",
+        "CASCADE", "CASE", "CATCH", "CHAIN", "CHANGE", "CHARSET", "CHECK", "CLOSE",
+        "COLLATE", "COLUMN", "COLUMNS", "COMMENT", "COMMIT", "COMMITTED", "COMPLETION", "CONCURRENT",
+        "CONCURRENTLY", "CONFLICT", "CONSISTENT", "CONSTRAINT", "CONTINUE", "COPY", "CREATE", "CROSS",
+        "CURRENT", "DATABASE", "DATABASES", "DATATYPE", "DATE", "DAY", "DAY_HOUR", "DAY_MICROSECOND",
+        "DAY_MINUTE", "DAY_SECOND", "DBCOMPATIBILITY", "DEALLOCATE", "DEBUG", "DECLARE", "DEFAULT", "DEFERRED",
+        "DELETE", "DELIMITER", "DESC", "DESCRIBE", "DETAIL", "DISABLE", "DISABLE_PAGE_SKIPPING", "DISTINCT",
+        "DO", "DOW", "DOY", "DROP", "DUPLICATE", "EACH", "ELSE", "ELSEIF",
+        "ELSIF", "ENABLE", "ENCODING", "END", "ENDS", "ENGINE", "EPOCH", "ERRCODE",
+        "ESCAPE", "EVENT", "EVERY", "EXCEPT", "EXCEPTION", "EXCLUDE", "EXCLUSIVE", "EXEC",
+        "EXECUTE", "EXISTS", "EXIT", "EXTENDED", "EXTRACT", "FALSE", "FETCH", "FIELDS",
+        "FILTER", "FIRST", "FOLLOWING", "FOR", "FORCE_NOT_NULL", "FORCE_NULL", "FORCE_QUOTE", "FOREACH",
+        "FOREIGN", "FORMAT", "FREEZE", "FROM", "FULL", "FUNCTION", "GENERATED", "GLOBAL",
+        "GROUP", "GROUPS", "HANDLER", "HASH", "HAVING", "HEADER", "HINT", "HOUR",
+        "HOUR_MICROSECOND", "HOUR_MINUTE", "HOUR_SECOND", "IDENTITY", "IF", "IGNORE", "ILIKE", "IMMEDIATE",
+        "IN", "INCLUDE", "INDEX", "INDEXES", "INDEX_CLEANUP", "INFO", "INNER", "INOUT",
+        "INSERT", "INSTEAD", "INTERSECT", "INTERVAL", "INTO", "IS", "ISODOW", "ISOLATION",
+        "ISOYEAR", "ITERATE", "JOIN", "JSON_TABLE", "KEY", "KEYS", "LANGUAGE", "LAST",
+        "LEAVE", "LEFT", "LEVEL", "LIKE", "LIMIT", "LINEAR", "LOCAL", "LOCK",
+        "LOCKED", "LOG", "LOOP", "LOW_PRIORITY", "MATCHED", "MERGE", "MESSAGE", "MICROSECOND",
+        "MINUTE", "MINUTE_MICROSECOND", "MINUTE_SECOND", "MODE", "MODIFY", "MONTH", "NATURAL", "NESTED",
+        "NEXT", "NO", "NONE", "NOT", "NOTHING", "NOTICE", "NOWAIT", "NO_WAIT",
+        "NULL", "NULLS", "OF", "OFF", "OFFSET", "ON", "ONLY", "OPEN",
+        "OR", "ORDER", "ORDINALITY", "OTHERS", "OUT", "OUTER", "OUTPUT", "OVER",
+        "PACKAGE", "PARALLEL", "PARTITION", "PARTITIONS", "PATH", "PERCENT", "PIVOT", "PRAGMA",
+        "PRECEDING", "PREPARE", "PRESERVE", "PREV", "PRIMARY", "PROC", "PROCEDURE", "PROCESSLIST",
+        "PROCESS_TOAST", "QUALIFY", "QUARTER", "QUOTE", "RAISE", "RANGE", "READ", "RECURSIVE",
+        "REFERENCES", "REFRESH", "REINDEX", "RELEASE", "RENAME", "REPEAT", "REPEATABLE", "REPLACE",
+        "REPLICA", "RESIGNAL", "RESTRICT", "RETURN", "RETURNING", "RETURNS", "REVERSE", "RIGHT",
+        "ROLE", "ROLLBACK", "ROW", "ROWS", "SAVEPOINT", "SCHEDULE", "SCHEMA", "SCHEMAS",
+        "SECOND", "SECOND_MICROSECOND", "SELECT", "SEQUENCE", "SERIALIZABLE", "SESSION", "SET", "SHARE",
+        "SHOW", "SIGNAL", "SIMILAR", "SKIP", "SKIP_LOCKED", "SLICE", "SNAPSHOT", "SONAME",
+        "SQLSTATE", "START", "STARTS", "STATUS", "STDIN", "STDOUT", "STORED", "STRAIGHT_JOIN",
+        "SUBPARTITION", "SUBPARTITIONS", "SYMMETRIC", "TABLE", "TABLES", "TABLESPACE", "TEMP", "TEMPORARY",
+        "THEN", "TIES", "TIME", "TIMESTAMP", "TIMEZONE", "TIMEZONE_ABBR", "TIMEZONE_HOUR", "TIMEZONE_MINUTE",
+        "TIMEZONE_REGION", "TO", "TOP", "TRAN", "TRANSACTION", "TRIGGER", "TRUE", "TRUNCATE",
+        "TRY", "UNBOUNDED", "UNCOMMITTED", "UNION", "UNIQUE", "UNKNOWN", "UNLOCK", "UNPIVOT",
+        "UNTIL", "UPDATE", "UPSERT", "USING", "VACUUM", "VALUES", "VARIABLES", "VERBOSE",
+        "VIEW", "VIRTUAL", "WAIT", "WARNING", "WEEK", "WHEN", "WHERE", "WHILE",
+        "WINDOW", "WITH", "WITHIN", "WITHOUT", "WORK", "WRITE", "YEAR", "YEAR_MONTH",
+        "ZONE"}};
+    static_assert(isSortedWords(keywords));
     const bool cnosDbKeyword = pt.isCnosDbEngine &&
         (token.up == "CODEC" || token.up == "FIELD" || token.up == "TAG" || token.up == "TAGS" ||
          token.up == "TTL" || token.up == "SHARD" || token.up == "VNODE_DURATION" ||
@@ -251,25 +246,28 @@ class Layout {
     const bool exasolPreference = pt.isExasolEngine &&
         (token.up == "PREFERRING" || token.up == "HIGH" || token.up == "LOW" ||
          token.up == "PLUS" || token.up == "PRIOR" || token.up == "INVERSE");
-    static const std::unordered_set<std::string> tidbKeywords = {
-        "AUTO_RANDOM", "AUTO_RANDOM_BASE", "SHARD_ROW_ID_BITS", "PRE_SPLIT_REGIONS",
-        "CLUSTERED", "NONCLUSTERED", "PLACEMENT", "POLICY", "ADMIN", "DDL", "JOBS"};
+    static constexpr std::array<std::string_view, 11> tidbKeywords{{
+        "ADMIN", "AUTO_RANDOM", "AUTO_RANDOM_BASE", "CLUSTERED", "DDL", "JOBS", "NONCLUSTERED", "PLACEMENT",
+        "POLICY", "PRE_SPLIT_REGIONS", "SHARD_ROW_ID_BITS"}};
+    static_assert(isSortedWords(tidbKeywords));
     const DialectProfile profile{dialect, options.language.extension};
-    const bool distributedKeyword = (pt.isTiDbEngine && tidbKeywords.count(token.up)) ||
+    const bool distributedKeyword = (pt.isTiDbEngine && containsSortedWord(tidbKeywords, token.up)) ||
         (token.up == "NOCHECK_CONSTRAINT" && hasFeatureGrammar(profile, SqlFeature::PolarDbSkipPartitionConstraintValidation)) ||
         (token.up == "TABLEGROUP" && hasFeatureGrammar(profile, SqlFeature::OceanBaseTableGroup)) ||
         (token.up == "TABLEGROUPS" && hasFeatureGrammar(profile, SqlFeature::OceanBaseShowTableGroups)) ||
         (token.up == "SHARDING" && featureStatus(dialect, options.language,
             SqlFeature::OceanBaseTableGroupSharding) == FeatureStatus::Available);
-    static const std::unordered_set<std::string> hierarchyKeywords = {
-        "CONNECT", "NOCYCLE", "PRIOR", "CONNECT_BY_ROOT", "CONNECT_BY_ISLEAF", "CONNECT_BY_ISCYCLE", "SIBLINGS"};
+    static constexpr std::array<std::string_view, 7> hierarchyKeywords{{
+        "CONNECT", "CONNECT_BY_ISCYCLE", "CONNECT_BY_ISLEAF", "CONNECT_BY_ROOT", "NOCYCLE", "PRIOR", "SIBLINGS"}};
+    static_assert(isSortedWords(hierarchyKeywords));
     const bool hierarchyKeyword = (pt.isOracleEngine || pt.isExasolEngine) &&
-                                  hierarchyKeywords.count(token.up);
+                                  containsSortedWord(hierarchyKeywords, token.up);
     const bool h2Keyword = pt.isH2Engine && token.up == "MINUS";
-    static const std::unordered_set<std::string> db2Keywords = {
-        "OPTIMIZE", "UR", "CS", "RS", "RR", "USE", "KEEP", "LOCKS", "SQLID", "RESET", "DIRTY", "STABILITY",
-        "SQLSTATE", "MESSAGE_TEXT", "CONCAT"};
-    const bool db2Keyword = pt.isDb2Engine && (db2Keywords.count(token.up) ||
+    static constexpr std::array<std::string_view, 15> db2Keywords{{
+        "CONCAT", "CS", "DIRTY", "KEEP", "LOCKS", "MESSAGE_TEXT", "OPTIMIZE", "RESET",
+        "RR", "RS", "SQLID", "SQLSTATE", "STABILITY", "UR", "USE"}};
+    static_assert(isSortedWords(db2Keywords));
+    const bool db2Keyword = pt.isDb2Engine && (containsSortedWord(db2Keywords, token.up) ||
         db2SpecialRegister(token.up) || db2SpecialRegister("CURRENT " + token.up));
     const bool firebirdKeyword = pt.isFirebirdEngine &&
         (token.up == "DECFLOAT" || token.up == "INT128" || token.up == "ROUND" || token.up == "TRAPS" ||
@@ -287,11 +285,11 @@ class Layout {
     const bool oracleTypeKeyword = pt.isOracleEngine &&
         (token.up == "TYPE" || token.up == "REF" || token.up == "CURSOR" || token.up == "ROWTYPE" ||
          token.up == "RECORD");
-    static const std::unordered_set<std::string> oracleCompileKeywords = {
-        "COMPILE", "DEBUG", "SPECIFICATION", "REUSE", "SETTINGS", "EDITIONABLE", "NONEDITIONABLE",
-        "PLSQL_OPTIMIZE_LEVEL", "PLSQL_CODE_TYPE", "PLSQL_DEBUG", "PLSQL_WARNINGS",
-        "PLSQL_CCFLAGS", "PLSCOPE_SETTINGS", "NLS_LENGTH_SEMANTICS", "INTERPRETED", "NATIVE"};
-    const bool oracleCompileKeyword = pt.isOracleEngine && oracleCompileKeywords.count(token.up);
+    static constexpr std::array<std::string_view, 16> oracleCompileKeywords{{
+        "COMPILE", "DEBUG", "EDITIONABLE", "INTERPRETED", "NATIVE", "NLS_LENGTH_SEMANTICS", "NONEDITIONABLE", "PLSCOPE_SETTINGS",
+        "PLSQL_CCFLAGS", "PLSQL_CODE_TYPE", "PLSQL_DEBUG", "PLSQL_OPTIMIZE_LEVEL", "PLSQL_WARNINGS", "REUSE", "SETTINGS", "SPECIFICATION",}};
+    static_assert(isSortedWords(oracleCompileKeywords));
+    const bool oracleCompileKeyword = pt.isOracleEngine && containsSortedWord(oracleCompileKeywords, token.up);
     const bool oracleWaitKeyword =
         (token.up == "FOREVER" || token.up == "SECONDS" ||
          token.up == "MILLISECONDS" || token.up == "MICROSECONDS") &&
@@ -309,20 +307,21 @@ class Layout {
     const bool yugabyteLayoutKeyword = options.language.extension == SqlExtension::YugabyteDb &&
         (token.up == "SPLIT" || token.up == "TABLETS" || token.up == "HASH" ||
          token.up == "AT" || token.up == "MINVALUE" || token.up == "MAXVALUE" || token.up == "NONCONCURRENTLY");
-    static const std::unordered_set<std::string> sqlServerStatisticsKeywords = {
-        "STATISTICS", "FULLSCAN", "SAMPLE", "RESAMPLE", "NORECOMPUTE",
-        "PERSIST_SAMPLE_PERCENT", "INCREMENTAL", "MAXDOP", "AUTO_DROP"};
+    static constexpr std::array<std::string_view, 9> sqlServerStatisticsKeywords{{
+        "AUTO_DROP", "FULLSCAN", "INCREMENTAL", "MAXDOP", "NORECOMPUTE", "PERSIST_SAMPLE_PERCENT", "RESAMPLE", "SAMPLE",
+        "STATISTICS"}};
+    static_assert(isSortedWords(sqlServerStatisticsKeywords));
     const bool hsqlPeriodKeyword = pt.isHsqlDbEngine &&
         (token.up == "PERIOD" || token.up == "CONTAINS" || token.up == "EQUALS" || token.up == "OVERLAPS" ||
          token.up == "PRECEDES" || token.up == "SUCCEEDS" || token.up == "IMMEDIATELY");
     const bool sqlServerStatisticsKeyword = pt.isSqlServerEngine &&
-        sqlServerStatisticsKeywords.count(token.up);
+        containsSortedWord(sqlServerStatisticsKeywords, token.up);
     if (style.keywordCase == KeywordCase::Preserve || !keywordAllowed(token) ||
         (!token.contextualKeyword && !monetDbKeyword && !arithmeticKeyword && !questDbJoinKeyword &&
          !cnosDbKeyword && !informixSession && !exasolPreference && !teradataSample && !distributedKeyword && !hierarchyKeyword &&
          !hsqlPeriodKeyword && !identityOverrideKeyword && !damengKeyword && !postgresStatisticsKeyword && !h2Keyword && !db2Keyword && !firebirdKeyword &&
          !oracleTypeKeyword && !oracleCompileKeyword && !oracleWaitKeyword && !mysqlFullTextKeyword && !mysqlIndexVisibilityKeyword && !cockroachIndexKeyword &&
-         !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !keywords.count(token.up)))
+         !yugabyteLayoutKeyword && !sqlServerStatisticsKeyword && !windowNullKeyword && !containsSortedWord(keywords, token.up)))
       return token.raw;
     return cst::fmt_post::applyKeywordCase(token.raw, style.keywordCase);
   }
