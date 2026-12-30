@@ -100,6 +100,97 @@ def check_hot_model_functions(rel: str, raw_lines: list[str], clean_lines: list[
     return violations
 
 
+STYLE_CHANGE_RE = re.compile(r"\bQEvent::StyleChange\b")
+BARE_SET_STYLESHEET_RE = re.compile(r"(?<![>\.\w])setStyleSheet\s*\(")
+STYLE_GUARD_RE = re.compile(
+    r"styleSheet\s*\(\s*\)\s*(?:==|!=)|"
+    r"\b(?:appliedThemeSig_|themeSig_)\s*(?:==|!=)|"
+    r"\b(?:applying|updating|refreshing)\w*(?:Theme|Style)\w*|"
+    r"\binStyleChange\b|\bstyleGuard\b"
+)
+HELPER_CALL_RE = re.compile(r"\b([a-zA-Z_]\w*)\s*\(\s*\)")
+METHOD_DEF_RE = re.compile(r"^\s*(?:void|bool)\s+(?:[A-Za-z_]\w*::)?([A-Za-z_]\w*)\s*\(\s*\)\s*(?:const\s*)?\{")
+
+
+def check_style_change_recursion(rel: str, raw_lines: list[str], clean_lines: list[str]) -> list[str]:
+    """Catch changeEvent(QEvent::StyleChange) calling a method with unguarded bare setStyleSheet()."""
+    if not any("changeEvent" in l for l in clean_lines) or not any(STYLE_CHANGE_RE.search(l) for l in clean_lines):
+        return []
+    # Collect method bodies in file: name -> (start_line, raw_text, clean_text)
+    methods: dict[str, tuple[int, str, str]] = {}
+    cur_name: str | None = None
+    cur_start = 0
+    depth = 0
+    entered = False
+    cur_raw: list[str] = []
+    cur_clean: list[str] = []
+    change_event_calls: list[tuple[int, str]] = []
+    in_change_event = False
+    ce_depth = 0
+    ce_entered = False
+
+    for i, (raw, clean) in enumerate(zip(raw_lines, clean_lines)):
+        if cur_name is None:
+            m = METHOD_DEF_RE.match(clean)
+            if m:
+                cur_name = m.group(1)
+                cur_start = i + 1
+                depth = clean.count("{") - clean.count("}")
+                entered = "{" in clean
+                cur_raw = [raw]
+                cur_clean = [clean]
+                if entered and depth <= 0:
+                    methods[cur_name] = (cur_start, "\n".join(cur_raw), "\n".join(cur_clean))
+                    cur_name = None
+        else:
+            cur_raw.append(raw)
+            cur_clean.append(clean)
+            if not entered and "{" in clean:
+                entered = True
+            depth += clean.count("{") - clean.count("}")
+            if entered and depth <= 0:
+                methods[cur_name] = (cur_start, "\n".join(cur_raw), "\n".join(cur_clean))
+                cur_name = None
+
+        if not in_change_event and re.search(r"\bchangeEvent\s*\(", clean) and not clean.strip().endswith(";"):
+            in_change_event = True
+            ce_depth = clean.count("{") - clean.count("}")
+            ce_entered = "{" in clean
+            continue
+        if in_change_event:
+            if not ce_entered and "{" in clean:
+                ce_entered = True
+            ce_depth += clean.count("{") - clean.count("}")
+            if STYLE_CHANGE_RE.search(clean):
+                # Look ahead briefly inside changeEvent for helper calls.
+                for j in range(i, min(len(clean_lines), i + 6)):
+                    if ALLOW_MARKER in raw_lines[j]:
+                        continue
+                    for cm in HELPER_CALL_RE.finditer(clean_lines[j]):
+                        callee = cm.group(1)
+                        if callee not in ("type", "event", "update", "repaint", "changeEvent"):
+                            change_event_calls.append((j + 1, callee))
+            if ce_entered and ce_depth <= 0:
+                in_change_event = False
+
+    violations: list[str] = []
+    reported: set[str] = set()
+    for lineno, callee in change_event_calls:
+        if callee in reported or callee not in methods:
+            continue
+        m_start, m_raw, m_clean = methods[callee]
+        if ALLOW_MARKER in m_raw:
+            continue
+        if BARE_SET_STYLESHEET_RE.search(m_clean) and not STYLE_GUARD_RE.search(m_clean):
+            violations.append(
+                f"{rel}:{lineno}: changeEvent(QEvent::StyleChange) calls '{callee}()' "
+                f"(line {m_start}) which invokes bare setStyleSheet() without a re-entrancy or "
+                f"styleSheet() equality guard (infinite StyleChange loop / crash risk)"
+            )
+            reported.add(callee)
+    return violations
+
+
 def check_file(path: Path) -> list[str]:
     rel = path.relative_to(ROOT).as_posix()
     raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -126,6 +217,7 @@ def check_file(path: Path) -> list[str]:
             )
 
     violations.extend(check_hot_model_functions(rel, raw_lines, clean_lines))
+    violations.extend(check_style_change_recursion(rel, raw_lines, clean_lines))
     return violations
 
 
