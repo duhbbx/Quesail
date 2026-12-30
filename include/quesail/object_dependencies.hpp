@@ -40,6 +40,10 @@ QString catalogDependencyObjectLabel(const CatalogDependencyObject &);
 QString catalogDependencyLocation(const CatalogDependencyObject &);
 bool catalogDependencyMatches(const CatalogDependencyObject &object,
                               const CatalogDependencyObject &focus);
+bool isDependencySystemSchema(DatabaseKind driver, const QString &schema);
+bool isDependencySystemObject(DatabaseKind driver, const CatalogDependencyObject &object);
+QString dependencyPostgresSystemSchemaSql(DatabaseKind driver, const QString &column);
+QString dependencyOracleSystemOwnerSql(DatabaseKind driver, const QString &column);
 // Reads the direct dependencies and dependents of one object, or the complete
 // dependency graph of its database when completeGraph is true.
 CatalogDependencyResult readCatalogDependencies(Database &, const ConnectionProfile &,

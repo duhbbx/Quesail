@@ -43,12 +43,6 @@ bool isRoutineKind(const QString &kind) {
     return kind == "function" || kind == "procedure" || kind == "package" || kind == "packageBody";
 }
 
-QString systemSchemaSql(const QString &column) {
-    return column + " NOT IN ('information_schema','pg_catalog','pg_toast','sys','system','mysql',"
-                    "'performance_schema','sysaux','xdb','mdsys','ctxsys','ordsys','wmsys','dbsnmp',"
-                    "'outln','audsys','lbacsys','dvsys','olapsys','orddata','appqossys','anonymous')";
-}
-
 QString kindFromSqlType(QString type) {
     static const QHash<QString, QString> kMap{
         {"view", "view"}, {"materialized view", "materializedView"}, {"materializedview", "materializedView"},
@@ -491,6 +485,9 @@ bool addEdge(Collector &collector, CatalogDependencyObject dependent,
     referenced = resolveKind(collector, referenced);
     registerKnown(collector, dependent);
     registerKnown(collector, referenced);
+    const bool focusIsSys = isDependencySystemObject(collector.profile.driver, collector.focus);
+    if (!focusIsSys && (isDependencySystemObject(collector.profile.driver, dependent) || isDependencySystemObject(collector.profile.driver, referenced)))
+        return false;
     if (collector.focusOnly &&
         !catalogDependencyMatches(dependent, collector.focus) &&
         !catalogDependencyMatches(referenced, collector.focus))
@@ -822,6 +819,7 @@ void collectMysql(Collector &collector) {
 
 void collectPostgres(Collector &collector) {
     bool metadata = false;
+    const auto pgFilter = [&](const QString &col) { return dependencyPostgresSystemSchemaSql(collector.profile.driver, col); };
     if (const auto views = tryQuery(collector,
             "SELECT CASE WHEN v.relkind='m' THEN 'materialized view' ELSE 'view' END,"
             "n.nspname,v.relname,"
@@ -835,8 +833,7 @@ void collectPostgres(Collector &collector) {
             "JOIN pg_catalog.pg_class rc ON rc.oid=d.refobjid "
             "JOIN pg_catalog.pg_namespace rn ON rn.oid=rc.relnamespace "
             "WHERE v.relkind IN ('v','m') AND rc.relkind IN ('r','p','f','v','m','S') "
-            "AND rc.oid<>v.oid AND " + systemSchemaSql("n.nspname") + " AND " +
-            systemSchemaSql("rn.nspname"), 4000)) {
+            "AND rc.oid<>v.oid AND " + pgFilter("n.nspname") + " AND " + pgFilter("rn.nspname"), 4000)) {
         metadata = true;
         for (const auto &row : views->rows) {
             CatalogDependencyObject dependent{kindFromSqlType(row.value(0).toString()), {}, row.value(1).toString(),
@@ -853,8 +850,7 @@ void collectPostgres(Collector &collector) {
             "JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace "
             "JOIN pg_catalog.pg_class rc ON rc.oid=con.confrelid "
             "JOIN pg_catalog.pg_namespace rn ON rn.oid=rc.relnamespace "
-            "WHERE con.contype='f' AND " + systemSchemaSql("n.nspname") + " AND " +
-            systemSchemaSql("rn.nspname"), 4000)) {
+            "WHERE con.contype='f' AND " + pgFilter("n.nspname") + " AND " + pgFilter("rn.nspname"), 4000)) {
         metadata = true;
         for (const auto &row : keys->rows)
             addRowEdge(collector, *keys, int(&row - keys->rows.constData()), 0, -1, 1, 2, 3, -1, 4, 5, true);
@@ -866,7 +862,7 @@ void collectPostgres(Collector &collector) {
             "JOIN pg_catalog.pg_namespace tn ON tn.oid=tc.relnamespace "
             "JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid "
             "JOIN pg_catalog.pg_namespace pn ON pn.oid=p.pronamespace "
-            "WHERE NOT t.tgisinternal AND " + systemSchemaSql("tn.nspname"), 4000)) {
+            "WHERE NOT t.tgisinternal AND " + pgFilter("tn.nspname"), 4000)) {
         metadata = true;
         for (const auto &row : triggers->rows) {
             const auto schema = row.value(0).toString(), name = row.value(1).toString();
@@ -889,7 +885,7 @@ void collectPostgres(Collector &collector) {
             "d.refclassid='pg_catalog.pg_class'::pg_catalog.regclass "
             "JOIN pg_catalog.pg_namespace sn ON sn.oid=sc.relnamespace "
             "WHERE sc.relkind='S' AND d.refobjsubid>0 AND tc.relkind IN ('r','p','f') AND " +
-            systemSchemaSql("tn.nspname"), 4000)) {
+            pgFilter("tn.nspname"), 4000)) {
         metadata = true;
         for (const auto &row : sequences->rows) {
             CatalogDependencyObject dependent{"table", {}, row.value(1).toString(), row.value(2).toString(), {}, {}};
@@ -905,12 +901,12 @@ void collectPostgres(Collector &collector) {
         "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
         "JOIN pg_catalog.pg_language l ON l.oid=p.prolang "
         "WHERE p.prokind IN ('f','p') AND l.lanname IN ('sql','plpgsql') AND " +
-        systemSchemaSql("n.nspname") + " ORDER BY n.nspname,p.proname LIMIT 600", 600, maxDefinitionBytes);
+        pgFilter("n.nspname") + " ORDER BY n.nspname,p.proname LIMIT 600", 600, maxDefinitionBytes);
     if (!functions) {
         functions = tryQuery(collector,
             "SELECT n.nspname,p.proname,'function',pg_catalog.pg_get_functiondef(p.oid) "
             "FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace "
-            "WHERE " + systemSchemaSql("n.nspname") + " ORDER BY n.nspname,p.proname LIMIT 600",
+            "WHERE " + pgFilter("n.nspname") + " ORDER BY n.nspname,p.proname LIMIT 600",
             600, maxDefinitionBytes);
     }
     if (functions) {
@@ -925,8 +921,8 @@ void collectPostgres(Collector &collector) {
     }
     if (!metadata) {
         if (const auto views = tryQuery(collector,
-                "SELECT table_schema,table_name,view_definition FROM information_schema.views",
-                2000, maxDefinitionBytes)) {
+                "SELECT table_schema,table_name,view_definition FROM information_schema.views WHERE " +
+                pgFilter("table_schema"), 2000, maxDefinitionBytes)) {
             metadata = true;
             for (const auto &row : views->rows) {
                 const auto schema = row.value(0).toString();
@@ -1015,15 +1011,11 @@ void collectSqlServer(Collector &collector) {
 
 void collectOracle(Collector &collector) {
     bool metadata = false;
-    const auto systemOwners = QString("OWNER NOT IN ('SYS','SYSTEM','XDB','MDSYS','CTXSYS','ORDSYS',"
-        "'WMSYS','DBSNMP','OUTLN','AUDSYS','LBACSYS','DVSYS','OLAPSYS','ORDDATA','APPQOSSYS','ANONYMOUS')");
+    const auto ownerFilter = [&](const QString &col) { return dependencyOracleSystemOwnerSql(collector.profile.driver, col); };
+    const auto systemOwners = ownerFilter("OWNER");
     if (const auto dependencies = tryQuery(collector,
-            "SELECT OWNER,NAME,TYPE,REFERENCED_OWNER,REFERENCED_NAME,REFERENCED_TYPE "
-            "FROM ALL_DEPENDENCIES WHERE " + systemOwners +
-            " AND TYPE IN ('VIEW','TABLE','PROCEDURE','FUNCTION','PACKAGE','PACKAGE BODY','TRIGGER',"
-            "'MATERIALIZED VIEW','SYNONYM') AND REFERENCED_TYPE IN "
-            "('TABLE','VIEW','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','MATERIALIZED VIEW',"
-            "'SEQUENCE','SYNONYM')", 4000)) {
+            "SELECT OWNER,NAME,TYPE,REFERENCED_OWNER,REFERENCED_NAME,REFERENCED_TYPE FROM ALL_DEPENDENCIES WHERE " + systemOwners + " AND " + ownerFilter("REFERENCED_OWNER") +
+            " AND TYPE IN ('VIEW','TABLE','PROCEDURE','FUNCTION','PACKAGE','PACKAGE BODY','TRIGGER','MATERIALIZED VIEW','SYNONYM') AND REFERENCED_TYPE IN ('TABLE','VIEW','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','MATERIALIZED VIEW','SEQUENCE','SYNONYM')", 4000)) {
         metadata = true;
         for (const auto &row : dependencies->rows) {
             CatalogDependencyObject dependent{kindFromSqlType(row.value(2).toString()), {},
@@ -1036,7 +1028,8 @@ void collectOracle(Collector &collector) {
     if (const auto keys = tryQuery(collector,
             "SELECT c.OWNER,c.TABLE_NAME,rc.OWNER,rc.TABLE_NAME FROM ALL_CONSTRAINTS c "
             "JOIN ALL_CONSTRAINTS rc ON rc.OWNER=c.R_OWNER AND rc.CONSTRAINT_NAME=c.R_CONSTRAINT_NAME "
-            "WHERE c.CONSTRAINT_TYPE='R' AND " + systemOwners, 4000)) {
+            "WHERE c.CONSTRAINT_TYPE='R' AND " + ownerFilter("c.OWNER") + " AND " +
+            ownerFilter("rc.OWNER"), 4000)) {
         metadata = true;
         for (const auto &row : keys->rows) {
             CatalogDependencyObject dependent{"table", {}, row.value(0).toString(), row.value(1).toString(), {}, {}};
@@ -1125,8 +1118,7 @@ void collectDb2(Collector &collector) {
             addEdge(collector, dependent, referenced, true);
         }
     }
-    if (const auto keys = tryQuery(collector,
-            "SELECT TABSCHEMA,TABNAME,REFTABSCHEMA,REFTABNAME FROM SYSCAT.REFERENCES", 4000)) {
+    if (const auto keys = tryQuery(collector, "SELECT TABSCHEMA,TABNAME,REFTABSCHEMA,REFTABNAME FROM SYSCAT.REFERENCES WHERE TABSCHEMA NOT LIKE 'SYS%' AND REFTABSCHEMA NOT LIKE 'SYS%'", 4000)) {
         metadata = true;
         for (const auto &row : keys->rows) {
             CatalogDependencyObject dependent{"table", {}, row.value(0).toString(), row.value(1).toString(), {}, {}};
@@ -1134,8 +1126,7 @@ void collectDb2(Collector &collector) {
             addEdge(collector, dependent, referenced, true);
         }
     }
-    if (const auto triggers = tryQuery(collector,
-            "SELECT TRIGSCHEMA,TRIGNAME,TABSCHEMA,TABNAME FROM SYSCAT.TRIGGERS", 4000)) {
+    if (const auto triggers = tryQuery(collector, "SELECT TRIGSCHEMA,TRIGNAME,TABSCHEMA,TABNAME FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA NOT LIKE 'SYS%'", 4000)) {
         metadata = true;
         for (const auto &row : triggers->rows)
             addTriggerTable(collector, row.value(0).toString(), row.value(1).toString(),
@@ -1159,9 +1150,7 @@ void collectDb2(Collector &collector) {
 
 void collectFirebird(Collector &collector) {
     bool metadata = false;
-    if (const auto views = tryQuery(collector,
-            "SELECT v.RDB$VIEW_NAME,r.RDB$RELATION_NAME FROM RDB$VIEW_RELATIONS v "
-            "JOIN RDB$RELATIONS r ON r.RDB$RELATION_NAME=v.RDB$RELATION_NAME", 4000)) {
+    if (const auto views = tryQuery(collector, "SELECT v.RDB$VIEW_NAME,r.RDB$RELATION_NAME FROM RDB$VIEW_RELATIONS v JOIN RDB$RELATIONS r ON r.RDB$RELATION_NAME=v.RDB$RELATION_NAME WHERE COALESCE(r.RDB$SYSTEM_FLAG,0)=0", 4000)) {
         metadata = true;
         for (const auto &row : views->rows) {
             CatalogDependencyObject dependent{"view", {}, {}, row.value(0).toString().trimmed(), {}, {}};
@@ -1170,9 +1159,7 @@ void collectFirebird(Collector &collector) {
         }
     }
     if (const auto dependencies = tryQuery(collector,
-            "SELECT RDB$DEPENDENT_NAME,RDB$DEPENDENT_TYPE,RDB$DEPENDED_ON_NAME,RDB$DEPENDED_ON_TYPE "
-            "FROM RDB$DEPENDENCIES WHERE RDB$DEPENDENT_TYPE IN (0,1,2,5,11) "
-            "AND RDB$DEPENDED_ON_TYPE IN (0,1,5,11)", 4000)) {
+            "SELECT RDB$DEPENDENT_NAME,RDB$DEPENDENT_TYPE,RDB$DEPENDED_ON_NAME,RDB$DEPENDED_ON_TYPE FROM RDB$DEPENDENCIES WHERE RDB$DEPENDENT_TYPE IN (0,1,2,5,11) AND RDB$DEPENDED_ON_TYPE IN (0,1,5,11) AND RDB$DEPENDENT_NAME NOT LIKE 'RDB$%' AND RDB$DEPENDENT_NAME NOT LIKE 'MON$%' AND RDB$DEPENDENT_NAME NOT LIKE 'SEC$%' AND RDB$DEPENDED_ON_NAME NOT LIKE 'RDB$%' AND RDB$DEPENDED_ON_NAME NOT LIKE 'MON$%' AND RDB$DEPENDED_ON_NAME NOT LIKE 'SEC$%'", 4000)) {
         metadata = true;
         const auto kind = [](int type) {
             switch (type) {
@@ -1192,12 +1179,7 @@ void collectFirebird(Collector &collector) {
             addEdge(collector, dependent, referenced, true);
         }
     }
-    if (const auto keys = tryQuery(collector,
-            "SELECT f.RDB$RELATION_NAME,p.RDB$RELATION_NAME "
-            "FROM RDB$RELATION_CONSTRAINTS f "
-            "JOIN RDB$REF_CONSTRAINTS r ON r.RDB$CONSTRAINT_NAME=f.RDB$CONSTRAINT_NAME "
-            "JOIN RDB$RELATION_CONSTRAINTS p ON p.RDB$CONSTRAINT_NAME=r.RDB$CONST_NAME_UQ "
-            "WHERE f.RDB$CONSTRAINT_TYPE='FOREIGN KEY'", 4000)) {
+    if (const auto keys = tryQuery(collector, "SELECT f.RDB$RELATION_NAME,p.RDB$RELATION_NAME FROM RDB$RELATION_CONSTRAINTS f JOIN RDB$REF_CONSTRAINTS r ON r.RDB$CONSTRAINT_NAME=f.RDB$CONSTRAINT_NAME JOIN RDB$RELATION_CONSTRAINTS p ON p.RDB$CONSTRAINT_NAME=r.RDB$CONST_NAME_UQ WHERE f.RDB$CONSTRAINT_TYPE='FOREIGN KEY' AND f.RDB$RELATION_NAME NOT LIKE 'RDB$%' AND p.RDB$RELATION_NAME NOT LIKE 'RDB$%'", 4000)) {
         metadata = true;
         for (const auto &row : keys->rows) {
             CatalogDependencyObject dependent{"table", {}, {}, row.value(0).toString().trimmed(), {}, {}};
@@ -1225,7 +1207,8 @@ void collectDerby(Collector &collector) {
     if (const auto views = tryQuery(collector,
             "SELECT s.SCHEMANAME,t.TABLENAME,v.VIEWDEFINITION FROM SYS.SYSVIEWS v "
             "JOIN SYS.SYSTABLES t ON t.TABLEID=v.TABLEID "
-            "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID", 2000, maxDefinitionBytes)) {
+            "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID "
+            "WHERE s.SCHEMANAME NOT LIKE 'SYS%' AND s.SCHEMANAME NOT IN ('SQLJ','NULLID','SESSION')", 2000, maxDefinitionBytes)) {
         any = true;
         for (const auto &row : views->rows) {
             const auto schema = row.value(0).toString();
@@ -1237,7 +1220,8 @@ void collectDerby(Collector &collector) {
     if (const auto triggers = tryQuery(collector,
             "SELECT s.SCHEMANAME,tr.TRIGGERNAME,t.TABLENAME,tr.TRIGGERDEFINITION "
             "FROM SYS.SYSTRIGGERS tr JOIN SYS.SYSTABLES t ON t.TABLEID=tr.EVENTOBJECTID "
-            "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID", 2000, maxDefinitionBytes)) {
+            "JOIN SYS.SYSSCHEMAS s ON s.SCHEMAID=t.SCHEMAID "
+            "WHERE s.SCHEMANAME NOT LIKE 'SYS%' AND s.SCHEMANAME NOT IN ('SQLJ','NULLID','SESSION')", 2000, maxDefinitionBytes)) {
         any = true;
         for (const auto &row : triggers->rows) {
             const auto schema = row.value(0).toString();
@@ -1399,9 +1383,7 @@ void collectBigQuery(Collector &collector) {
 
 void collectDatabend(Collector &collector) {
     bool any = false;
-    if (const auto tables = tryQuery(collector,
-            "SELECT database,name,engine,create_table_query FROM system.tables", 2000,
-            maxDefinitionBytes)) {
+    if (const auto tables = tryQuery(collector, "SELECT database,name,engine,create_table_query FROM system.tables WHERE database NOT IN ('system','information_schema','INFORMATION_SCHEMA')", 2000, maxDefinitionBytes)) {
         any = true;
         for (const auto &row : tables->rows) {
             const auto database = row.value(0).toString();
@@ -1418,9 +1400,7 @@ void collectDatabend(Collector &collector) {
 }
 
 void collectTrinoFamily(Collector &collector) {
-    if (const auto views = tryQuery(collector,
-            "SELECT table_schema,table_name,view_definition FROM information_schema.views",
-            2000, maxDefinitionBytes)) {
+    if (const auto views = tryQuery(collector, "SELECT table_schema,table_name,view_definition FROM information_schema.views WHERE table_schema NOT IN ('information_schema','system','sys')", 2000, maxDefinitionBytes)) {
         for (const auto &row : views->rows) {
             const auto schema = row.value(0).toString();
             CatalogDependencyObject dependent{"view", collector.scopeDatabase, schema,
@@ -1435,9 +1415,7 @@ void collectTrinoFamily(Collector &collector) {
 
 void collectHiveFamily(Collector &collector) {
     bool any = false;
-    if (const auto views = tryQuery(collector,
-            "SELECT table_schema,table_name,view_definition FROM information_schema.views",
-            2000, maxDefinitionBytes)) {
+    if (const auto views = tryQuery(collector, "SELECT table_schema,table_name,view_definition FROM information_schema.views WHERE table_schema NOT IN ('information_schema','system','sys')", 2000, maxDefinitionBytes)) {
         any = true;
         for (const auto &row : views->rows) {
             const auto schema = row.value(0).toString();
@@ -1487,9 +1465,7 @@ void collectTeradata(Collector &collector) {
 }
 
 void collectVertica(Collector &collector) {
-    if (const auto views = tryQuery(collector,
-            "SELECT table_schema,table_name,view_definition FROM v_catalog.views", 2000,
-            maxDefinitionBytes)) {
+    if (const auto views = tryQuery(collector, "SELECT table_schema,table_name,view_definition FROM v_catalog.views WHERE table_schema NOT IN ('v_catalog','v_monitor','v_internal','information_schema')", 2000, maxDefinitionBytes)) {
         for (const auto &row : views->rows) {
             const auto schema = row.value(0).toString();
             CatalogDependencyObject dependent{"view", collector.scopeDatabase, schema,
@@ -1503,8 +1479,7 @@ void collectVertica(Collector &collector) {
 }
 
 void collectExasol(Collector &collector) {
-    if (const auto views = tryQuery(collector,
-            "SELECT VIEW_SCHEMA,VIEW_NAME,VIEW_TEXT FROM EXA_ALL_VIEWS", 2000, maxDefinitionBytes)) {
+    if (const auto views = tryQuery(collector, "SELECT VIEW_SCHEMA,VIEW_NAME,VIEW_TEXT FROM EXA_ALL_VIEWS WHERE VIEW_SCHEMA NOT IN ('SYS','EXA_STATISTICS','INFORMATION_SCHEMA')", 2000, maxDefinitionBytes)) {
         for (const auto &row : views->rows) {
             const auto schema = row.value(0).toString();
             CatalogDependencyObject dependent{"view", collector.scopeDatabase, schema,
@@ -1521,7 +1496,9 @@ void collectHana(Collector &collector) {
     if (const auto dependencies = tryQuery(collector,
             "SELECT BASE_SCHEMA_NAME,BASE_OBJECT_NAME,BASE_OBJECT_TYPE,"
             "DEPENDENT_SCHEMA_NAME,DEPENDENT_OBJECT_NAME,DEPENDENT_OBJECT_TYPE "
-            "FROM SYS.OBJECT_DEPENDENCIES", 4000)) {
+            "FROM SYS.OBJECT_DEPENDENCIES WHERE BASE_SCHEMA_NAME NOT IN ('SYS','SYSTEM','INFORMATION_SCHEMA') "
+            "AND BASE_SCHEMA_NAME NOT LIKE '_SYS_%' AND DEPENDENT_SCHEMA_NAME NOT IN ('SYS','SYSTEM','INFORMATION_SCHEMA') "
+            "AND DEPENDENT_SCHEMA_NAME NOT LIKE '_SYS_%'", 4000)) {
         for (const auto &row : dependencies->rows) {
             CatalogDependencyObject dependent{kindFromSqlType(row.value(5).toString()), {},
                                              row.value(3).toString(), row.value(4).toString(), {}, {}};
@@ -1531,8 +1508,7 @@ void collectHana(Collector &collector) {
         }
         return;
     }
-    if (const auto views = tryQuery(collector,
-            "SELECT SCHEMA_NAME,VIEW_NAME,DEFINITION FROM SYS.VIEWS", 2000, maxDefinitionBytes)) {
+    if (const auto views = tryQuery(collector, "SELECT SCHEMA_NAME,VIEW_NAME,DEFINITION FROM SYS.VIEWS WHERE SCHEMA_NAME NOT IN ('SYS','SYSTEM','INFORMATION_SCHEMA') AND SCHEMA_NAME NOT LIKE '_SYS_%'", 2000, maxDefinitionBytes)) {
         for (const auto &row : views->rows) {
             const auto schema = row.value(0).toString();
             CatalogDependencyObject dependent{"view", collector.scopeDatabase, schema,
@@ -1573,8 +1549,7 @@ void collectInformix(Collector &collector) {
 }
 
 void collectCql(Collector &collector) {
-    if (const auto views = tryQuery(collector,
-            "SELECT keyspace_name,view_name,base_table_name FROM system_schema.views", 4000)) {
+    if (const auto views = tryQuery(collector, "SELECT keyspace_name,view_name,base_table_name FROM system_schema.views WHERE keyspace_name NOT IN ('system','system_schema','system_auth','system_distributed','system_traces','system_views','system_virtual_schema')", 4000)) {
         for (const auto &row : views->rows) {
             const auto keyspace = row.value(0).toString();
             CatalogDependencyObject dependent{"view", keyspace, keyspace, row.value(1).toString(), {}, {}};

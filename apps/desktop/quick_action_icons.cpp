@@ -46,6 +46,7 @@ const std::unordered_map<Icon, Glyph> glyphs{
     {Icon::Export, {"download", Tone::Blue}},
     {Icon::Refresh, {"refresh-cw", Tone::Blue}},
     {Icon::Add, {"plus", Tone::Teal}},
+    {Icon::Minus, {"minus", Tone::Teal}},
     {Icon::Remove, {"trash-2", Tone::Red}},
     {Icon::Undo, {"undo-2", Tone::Slate}},
     {Icon::Check, {"check", Tone::Teal}},
@@ -227,6 +228,15 @@ void drawRestorePanelArtwork(QPainter& painter, const QRectF& box, const QColor&
     corner(1.0, 1.0);
 }
 
+void drawMinusArtwork(QPainter& painter, const QRectF& box, const QColor& stroke) {
+    const auto pt = [&box](qreal nx, qreal ny) {
+        return QPointF(box.left() + nx * box.width(), box.top() + ny * box.height());
+    };
+    const qreal penW = qMax<qreal>(1.8, qMin(box.width(), box.height()) * 0.085);
+    painter.setPen(QPen(stroke, penW, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    painter.drawLine(pt(5.0 / 24.0, 12.0 / 24.0), pt(19.0 / 24.0, 12.0 / 24.0));
+}
+
 void drawConnectionLinkArtwork(QPainter& painter, const QRectF& box, const QColor& stroke) {
     const auto pt = [&box](qreal nx, qreal ny) {
         return QPointF(box.left() + nx * box.width(), box.top() + ny * box.height());
@@ -278,7 +288,8 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
     const auto& palette = palettes[static_cast<int>(tone)];
     const QColor effectiveStroke = foreground.isValid() ? foreground : palette.stroke;
     const bool customArtwork = (action == Icon::Transpose || action == Icon::Dashboard ||
-                                action == Icon::RestorePanel || action == Icon::ConnectionLink);
+                                action == Icon::RestorePanel || action == Icon::ConnectionLink ||
+                                action == Icon::Minus);
     const auto symbol = customArtwork ? QPixmap{} : tintedGlyph(path, effectiveStroke);
     if (!customArtwork && symbol.isNull()) return {};
 
@@ -302,6 +313,8 @@ QIcon quickActionIcon(QuickActionIcon action, bool withTile, const QColor& foreg
             drawRestorePanelArtwork(painter, QRectF(area), effectiveStroke);
         else if (action == Icon::ConnectionLink)
             drawConnectionLinkArtwork(painter, QRectF(area), effectiveStroke);
+        else if (action == Icon::Minus)
+            drawMinusArtwork(painter, QRectF(area), effectiveStroke);
         else
             painter.drawPixmap(area, symbol);
         if (action == Icon::NewTable || action == Icon::EditTable) {

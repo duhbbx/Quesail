@@ -1089,7 +1089,7 @@ QWidget *GraphWorkbenchPane::buildGraphTab() {
 
     fitBtn_ = new Button(quesail::trText(QStringLiteral("适应画布")), QStringLiteral("graphFitBtn"), Icon::Focus);
     zoomInBtn_ = new Button(quesail::trText(QStringLiteral("放大")), QStringLiteral("graphZoomInBtn"), Icon::Add);
-    zoomOutBtn_ = new Button(quesail::trText(QStringLiteral("缩小")), QStringLiteral("graphZoomOutBtn"), Icon::Remove);
+    zoomOutBtn_ = new Button(quesail::trText(QStringLiteral("缩小")), QStringLiteral("graphZoomOutBtn"), Icon::Minus);
     exportPngBtn_ = new Button(quesail::trText(QStringLiteral("导出 PNG")), QStringLiteral("graphExportPngBtn"), Icon::Export);
     exportSvgBtn_ = new Button(quesail::trText(QStringLiteral("导出 SVG")), QStringLiteral("graphExportSvgBtn"), Icon::Export);
     exportJsonBtn_ = new Button(quesail::trText(QStringLiteral("导出 JSON")), QStringLiteral("graphExportJsonBtn"), Icon::Export);

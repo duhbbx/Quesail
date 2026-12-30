@@ -988,6 +988,10 @@ quesail_add_desktop_test(quesail-hover-locate-and-index-ddl-tests quesail-hover-
     SOURCES tests/hover_locate_and_index_ddl_test.cpp
     PCH)
 
+quesail_add_desktop_test(quesail-object-dependencies-filter-tests quesail-object-dependencies-filter
+    SOURCES tests/object_dependencies_filter_test.cpp
+    PCH)
+
 quesail_add_desktop_test(quesail-app-lock-tests quesail-app-lock
     SOURCES tests/app_lock_test.cpp
     PCH)

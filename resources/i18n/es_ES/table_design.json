@@ -960,6 +960,7 @@
     "完整 ACID 事务": "Transacciones ACID completas",
     "完整 SQL": "SQL completo",
     "完整依赖图：%1 个对象，%2 条关系。": "Grafo completo de dependencias: %1 objetos, %2 relaciones.",
+    "完整依赖图：未发现与当前对象直接或间接相关的依赖关系。": "Grafo completo de dependencias: no se encontraron dependencias directas o indirectas para el objeto actual.",
     "完整备份 (FULL)": "Copia completa (FULL)",
     "完整定义（高级）": "Definición completa (avanzado)",
     "完整建模 SQL（CREATE）": "SQL completo de modelado (CREATE)",
