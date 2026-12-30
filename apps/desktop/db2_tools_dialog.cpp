@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dba_cluster_attach.hpp"
 #include "db2_tools_dialog.hpp"
 
 #include "quesail/i18n.hpp"
@@ -177,6 +178,7 @@ void Db2ToolsDialog::buildUi() {
     pages_->addWidget(buildMaintenancePage());
     pages_->addWidget(buildBackupAndTransferPage());
     topLayout->addWidget(pages_, 1);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendConsole(msg); });
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
     sidebar_->setCurrentRow(0);

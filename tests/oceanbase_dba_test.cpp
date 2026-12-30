@@ -289,8 +289,8 @@ private slots:
             QVERIFY(sidebar != nullptr);
             QVERIFY(pages != nullptr);
             QVERIFY(console != nullptr);
-            QCOMPARE(sidebar->count(), 4);
-            QCOMPARE(pages->count(), 4);
+            QCOMPARE(sidebar->count(), 6);
+            QCOMPARE(pages->count(), 6);
 
             if (kind == DatabaseKind::OceanBaseOracle) {
                 QVERIFY(modeBadge->text().contains(QStringLiteral("Oracle")));

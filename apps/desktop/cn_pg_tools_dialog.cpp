@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "cn_pg_tools_dialog.hpp"
+#include "dba_cluster_attach.hpp"
 #include "opengauss_cluster_pages.hpp"
 
 #include "quesail/i18n.hpp"
@@ -144,6 +145,8 @@ void CnPgToolsDialog::buildUi() {
             pages_);
         pages_->addWidget(clusterMonitorPage_);
         pages_->addWidget(clusterBroadcastPage_);
+    } else {
+        attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendConsole(msg); });
     }
     topLayout->addWidget(pages_, 1);
 

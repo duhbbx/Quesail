@@ -2,6 +2,7 @@
 #include "quesail/driver_packages.hpp"
 #include "quesail/i18n.hpp"
 #include "editor.hpp"
+#include "connection_cluster_options_helper.hpp"
 #include "connection_options_editor.hpp"
 #include "sqlite_connection_panel.hpp"
 #include "duckdb_connection_panel.hpp"
@@ -291,6 +292,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
         recheck->setSpecialValueText("默认 (10s)");
         recheck->setToolTip("映射 JDBC hostRecheckSeconds 参数。主备切换场景建议设置为 2 秒。");
     }
+    clusterOptions_ = std::make_unique<quesail::ui::ConnectionClusterOptionsHelper>(advancedForm, [this] { notify(); });
     select(advancedForm,"kafkaSasl","SASL 机制",{"PLAIN","SCRAM-SHA-256","SCRAM-SHA-512"},false);
     input(sessionForm, "applicationName", "应用名称");
     initialSql_ = new SqlEditor;
@@ -632,6 +634,7 @@ ConnectionOptionsEditor::ConnectionOptionsEditor(QWidget* parent) : QObject(pare
     serviceName=new QRadioButton("服务名称");sid=new QRadioButton("SID");serviceName->setChecked(true);connect(serviceName,&QRadioButton::toggled,this,[this]{notify();});
     connect(check_["useSsh"],&QCheckBox::toggled,this,[this](bool enabled){if(enabled)check_["useHttp"]->setChecked(false);});connect(check_["useHttp"],&QCheckBox::toggled,this,[this](bool enabled){if(enabled)check_["useSsh"]->setChecked(false);});
 }
+ConnectionOptionsEditor::~ConnectionOptionsEditor() = default;
 void ConnectionOptionsEditor::resetHostKey(){hostKey.clear();notify();}
 void ConnectionOptionsEditor::setSshDefaults(const quesail::SshSessionOptions &options) {
     sshDefaults_ = options;
@@ -697,6 +700,8 @@ void ConnectionOptionsEditor::setProfile(const quesail::ConnectionProfile& p){
         roleSel->setCurrentIndex(qMax(0, roleSel->findData(targetType)));
         balSel->setCurrentIndex(qMax(0, balSel->findData(autoBal)));
         recheck->setValue(recheckSec);
+        if (clusterOptions_)
+            clusterOptions_->loadFromExtraOptions(parsedProps);
     }
     updateKind(p.driver);select_["charset"]->setCurrentText(quesail::connectionCharset(p));
     {
@@ -820,7 +825,7 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
     } else {
         a.extraOptions = extraOptions_->toPlainText();
     }
-    if (kind_ == K::OpenGauss || kind_ == K::GaussDb) {
+    if (kind_ == K::OpenGauss || kind_ == K::GaussDb || kind_ == K::MogDb) {
         QVector<QPair<QString, QString>> props = parseJdbcDriverProperties(a.extraOptions);
         const auto upsertOrRemove = [&props](const QString& key, const QString& val) {
             bool found = false;
@@ -839,6 +844,13 @@ void ConnectionOptionsEditor::apply(quesail::ConnectionProfile& p)const {
         const int recheckSec = number_["gaussHostRecheckSeconds"]->value();
         upsertOrRemove(QStringLiteral("hostRecheckSeconds"), recheckSec > 0 ? QString::number(recheckSec) : QString{});
         a.extraOptions = formatJdbcDriverProperties(props);
+    }
+    if (clusterOptions_) {
+        QVector<QPair<QString, QString>> before = parseJdbcDriverProperties(a.extraOptions);
+        QVector<QPair<QString, QString>> props = before;
+        clusterOptions_->applyToExtraOptions(kind_, props);
+        if (props != before)
+            a.extraOptions = formatJdbcDriverProperties(props);
     }
     p.tdWsLibrary=kind_==K::Tdengine?text_["tdWsLibrary"]->text().trimmed():QString{};
     p.cnosTenant=kind_==K::CnosDb?text_["cnosTenant"]->text().trimmed():QString{};
@@ -969,10 +981,12 @@ void ConnectionOptionsEditor::updateKind(K kind){kind_=kind;
     showRow(advancedForm,text_["cassandraContactPoints"],quesail::isCqlFamily(kind));
     showRow(advancedForm,text_["cassandraLocalDc"],quesail::isCqlFamily(kind));
     showRow(advancedForm,rows_["cassandraSecureBundle"],quesail::isCqlFamily(kind));
-    const bool gaussClusterUi = (kind == K::OpenGauss || kind == K::GaussDb);
+    const bool gaussClusterUi = (kind == K::OpenGauss || kind == K::GaussDb || kind == K::MogDb);
     showRow(advancedForm, select_["gaussTargetServerType"], gaussClusterUi);
     showRow(advancedForm, select_["gaussAutoBalance"], gaussClusterUi);
     showRow(advancedForm, number_["gaussHostRecheckSeconds"], gaussClusterUi);
+    if (clusterOptions_)
+        clusterOptions_->updateVisibility(advancedForm, kind);
     auto* charset=select_["charset"];auto previous=charset->currentText();{QSignalBlocker block(charset);charset->clear();charset->addItems(mysql?QStringList{"utf8mb4","utf8mb3","latin1","gbk","gb18030","big5","sjis","ascii"}:pg?QStringList{"UTF8","LATIN1","WIN1252","GBK","GB18030","BIG5","SJIS"}:QStringList{"UTF8"});if(charset->findText(previous)>=0)charset->setCurrentText(previous);charset->setEditable(mysql || pg);}
     auto* ssl = sslForm_;
     const bool dameng = kind == K::Dameng;

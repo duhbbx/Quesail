@@ -351,8 +351,8 @@ private slots:
         QVERIFY(sidebar != nullptr);
         QVERIFY(pages != nullptr);
         QVERIFY(console != nullptr);
-        QCOMPARE(sidebar->count(), 4);
-        QCOMPARE(pages->count(), 4);
+        QCOMPARE(sidebar->count(), 6);
+        QCOMPARE(pages->count(), 6);
 
         for (int i = 0; i < 4; ++i) {
             dlg->switchToPage(i);

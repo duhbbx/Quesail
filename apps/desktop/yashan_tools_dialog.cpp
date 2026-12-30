@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dba_cluster_attach.hpp"
 #include "yashan_tools_dialog.hpp"
 
 #include "quesail/i18n.hpp"
@@ -215,6 +216,7 @@ void YashanToolsDialog::buildUi() {
     pages_->addWidget(buildSessionsPage());
     pages_->addWidget(buildBackupPage());
     topLayout->addWidget(pages_, 1);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendConsole(msg); });
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
     sidebar_->setCurrentRow(0);

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dba_cluster_attach.hpp"
 #include "mariadb_tools_dialog.hpp"
 
 #include "components.hpp"
@@ -457,6 +458,7 @@ void MariaDbToolsDialog::buildUi() {
     rbacBtns->addStretch(1);
     rbacLayout->addLayout(rbacBtns);
     tabs_->addTab(rbacTab, quesail::trText(QStringLiteral("角色与复合认证")));
+    quesail::ui::attachClusterTabsToTabWidget(tabs_, profile_, [this](const QString &msg) { appendLog(msg); });
 
     root->addWidget(tabs_);
 

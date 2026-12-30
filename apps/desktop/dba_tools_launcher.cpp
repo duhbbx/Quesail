@@ -359,6 +359,12 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
             if (driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb)
                 return new NewSqlToolsDialog(profile, parent);
             if (driver == DatabaseKind::YashanDb) return new YashanToolsDialog(profile, parent);
+            if (driver == DatabaseKind::Db2) return new Db2ToolsDialog(profile, parent);
+            if (driver == DatabaseKind::SapHana) return new SapHanaToolsDialog(profile, parent);
+            if (driver == DatabaseKind::Tdengine) return new TdengineToolsDialog(profile, parent);
+            if (driver == DatabaseKind::Trino || driver == DatabaseKind::PrestoSql)
+                return new TrinoToolsDialog(profile, parent);
+            if (driver == DatabaseKind::RisingWave) return new RisingWaveToolsDialog(profile, parent);
             if (driver == DatabaseKind::GBase8c) return new GbaseToolsDialog(profile, parent);
             if (driver == DatabaseKind::HighGo || driver == DatabaseKind::Vastbase ||
                 driver == DatabaseKind::UxDb || driver == DatabaseKind::IvorySql ||
@@ -402,6 +408,51 @@ void attachDbaToolsMenuActions(QMenu *menu, const ConnectionProfile &profile, QW
                                            [profile, parent] { (new DbaHealthReportDialog(profile, parent))->show(); });
         if (repAction)
             repAction->setObjectName(QStringLiteral("dbaHealthReportAction"));
+    }
+}
+
+void openClusterMonitorForProfile(const ConnectionProfile &profile, QWidget *parent) {
+    const DatabaseKind driver = profile.driver;
+    if (isGaussFamilyEngine(driver)) {
+        auto *dlg = new CnPgToolsDialog(profile, parent);
+        dlg->switchToPage(4);
+        dlg->show();
+        return;
+    }
+    QDialog *dlg = nullptr;
+    if (driver == DatabaseKind::SQLServer) dlg = new SqlServerToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::Dameng) dlg = new DamengToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::Oracle) dlg = new OracleToolsDialog(profile, parent);
+    else if (isPostgresDbaTarget(driver)) dlg = new PostgresToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::MariaDB) dlg = new MariaDbToolsDialog(profile, profile.database, parent);
+    else if (driver == DatabaseKind::PolarDbX || driver == DatabaseKind::PolarDbXStandard ||
+             driver == DatabaseKind::GoldenDb || driver == DatabaseKind::TdSql)
+        dlg = new DistMysqlToolsDialog(profile, parent);
+    else if (isMysqlDbaTarget(driver)) dlg = new MysqlToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::OceanBase || driver == DatabaseKind::OceanBaseOracle)
+        dlg = new OceanBaseToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::TiDB) dlg = new TidbToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::Kingbase) dlg = new CnPgToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::ClickHouse) dlg = new ClickHouseToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::Doris || driver == DatabaseKind::StarRocks || driver == DatabaseKind::SelectDb)
+        dlg = new DorisToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb)
+        dlg = new NewSqlToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::YashanDb) dlg = new YashanToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::Db2) dlg = new Db2ToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::SapHana) dlg = new SapHanaToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::Tdengine) dlg = new TdengineToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::Trino || driver == DatabaseKind::PrestoSql)
+        dlg = new TrinoToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::RisingWave) dlg = new RisingWaveToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::GBase8c) dlg = new GbaseToolsDialog(profile, parent);
+    else if (driver == DatabaseKind::HighGo || driver == DatabaseKind::Vastbase ||
+             driver == DatabaseKind::UxDb || driver == DatabaseKind::IvorySql ||
+             driver == DatabaseKind::Cloudberry || driver == DatabaseKind::OpenTenBase)
+        dlg = new CnPgExtToolsDialog(profile, parent);
+    if (dlg) {
+        selectDbaDialogPageByObjectName(dlg, QStringLiteral("clusterMonitorPage"));
+        dlg->show();
     }
 }
 

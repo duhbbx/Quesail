@@ -8,6 +8,7 @@
 #include "query_surface_spec.hpp"
 #include "query_toolbar_extensions.hpp"
 #include "query_pane_cql_bar.hpp"
+#include "query_pane_cluster_bar.hpp"
 #include "query_pane_dialect_bar.hpp"
 #include "query_pane_ts_bar.hpp"
 #include "quesail/sql_dialect_override.hpp"
@@ -258,8 +259,8 @@ void QueryPane::connectControls() {
         connect(searchCommandMenu_, &QMenu::aboutToShow, this, &QueryPane::rebuildSearchCommandMenu);
         rebuildSearchCommandMenu();
     }
-    updateMongoViewControls();
-    updateResultColumnActions();
+    updateMongoViewControls(); updateResultColumnActions();
+    quesail::ui::attachQueryPaneClusterBar(this, [this] { resetSession(); });
 
     connect(editor, &SqlEditor::largeDocumentChanged, this, [this] {
         updateScriptPolicy();
@@ -3351,7 +3352,7 @@ void QueryPane::applyOutcome(const quesail::QueryOutcome &outcome,
                              const QString &summaryText,
                              const quesail::ConnectionProfile *profile,
                              const QueryMessageSource& source) {
-    executing = false;
+    executing = false; quesail::ui::syncQueryPaneClusterBar(this, profile, outcome.result.error);
     if (outcome.sessionClosed) {
         redisSessionDatabase->clear();
         redisSessionDatabase->hide();

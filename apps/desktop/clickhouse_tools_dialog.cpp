@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "clickhouse_tools_dialog.hpp"
+#include "dba_cluster_attach.hpp"
 
 #include "olap_deep_ops_widgets.hpp"
 #include "quesail/i18n.hpp"
@@ -179,6 +180,7 @@ void ClickHouseToolsDialog::buildUi() {
     pages_->addWidget(buildReplicasAndStoragePage());
     pages_->addWidget(buildQueriesAndProcessesPage());
     topLayout->addWidget(pages_, 1);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendConsole(msg); });
 
     connect(sidebar_, &CategoryList::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
     sidebar_->setCurrentRow(0);

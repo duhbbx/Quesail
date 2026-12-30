@@ -313,7 +313,7 @@ private slots:
         QVERIFY(console != nullptr);
         QVERIFY(computeCard != nullptr);
         QVERIFY(computeCard->isHidden());
-        QCOMPARE(pages->count(), 11);
+        QCOMPARE(pages->count(), 13);
 
         for (int i = 0; i < 11; ++i) {
             sidebar->setCurrentRow(i);

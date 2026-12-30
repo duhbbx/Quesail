@@ -350,6 +350,7 @@ set(quesail_desktop_library_sources
     apps/desktop/rename_connection_dialog.cpp
     apps/desktop/rename_namespace_dialog.cpp
     apps/desktop/rename_namespace_launcher.cpp
+    apps/desktop/connection_cluster_options_helper.cpp
     apps/desktop/connection_options_editor.cpp
     apps/desktop/connection_transport_tester.cpp
     apps/desktop/ssh_jump_route_dialog.cpp
@@ -406,6 +407,11 @@ set(quesail_desktop_library_sources
     apps/desktop/oceanbase_tools_dialog.cpp
     apps/desktop/tidb_tools_dialog.cpp
     apps/desktop/cn_pg_tools_dialog.cpp
+    apps/desktop/cluster_broadcast_page.cpp
+    apps/desktop/cluster_monitor_page.cpp
+    apps/desktop/cluster_probe_dialog.cpp
+    apps/desktop/query_pane_cluster_bar.cpp
+    apps/desktop/dba_cluster_attach.cpp
     apps/desktop/opengauss_cluster_pages.cpp
     apps/desktop/clickhouse_tools_dialog.cpp
     apps/desktop/doris_tools_dialog.cpp

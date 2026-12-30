@@ -2,6 +2,7 @@
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "quesail/search_index.hpp"
+#include "cluster_probe_dialog.hpp"
 #include "connection_dialog.hpp"
 #include "connection_jdbc_fill.hpp"
 #include "quesail/jdbc_url_parser.hpp"
@@ -1275,26 +1276,16 @@ void ConnectionDialog::buildSettings() {
     buttonIcon(back_, "arrow-left");
     if (editing_) back_->hide();
     footer->addWidget(back_);
-    drivers_ = new PushButton("驱动与运行时", actions);
-    drivers_->setObjectName("manageConnectionDriver");
-    buttonIcon(drivers_, "settings-2");
-    footer->addWidget(drivers_);
-    footer->addStretch();
-    auto* settingsCancel = new PushButton(readOnlyView_ ? "关闭" : "取消", actions);
-    settingsCancel->setObjectName("cancelConnection");
-    cancel_ = settingsCancel;
-    footer->addWidget(settingsCancel);
+    drivers_ = new PushButton("驱动与运行时", actions); drivers_->setObjectName("manageConnectionDriver"); buttonIcon(drivers_, "settings-2"); footer->addWidget(drivers_); footer->addStretch();
+    auto* settingsCancel = new PushButton(readOnlyView_ ? "关闭" : "取消", actions); settingsCancel->setObjectName("cancelConnection"); cancel_ = settingsCancel; footer->addWidget(settingsCancel);
     connect(settingsCancel, &QPushButton::clicked, this, &ConnectionDialog::reject);
-    test_ = new PushButton("测试连接", actions);
-    test_->setObjectName("testConnection");
-    buttonIcon(test_, "plug-zap");
-    footer->addWidget(test_);
-    save_ = new PushButton("保存连接", actions);
-    save_->setObjectName("saveConnection");
-    save_->setProperty("primary", true);
-    buttonIcon(save_, "check");
-    footer->addWidget(save_);
-    for (auto* button : {back_, drivers_, settingsCancel, test_, save_}) {
+    test_ = new PushButton("测试连接", actions); test_->setObjectName("testConnection"); buttonIcon(test_, "plug-zap"); footer->addWidget(test_);
+    auto *probeClusterBtn = new PushButton(quesail::trText(QStringLiteral("探测集群")), actions); probeClusterBtn->setObjectName(QStringLiteral("probeClusterSeedsBtn")); probeClusterBtn->hide(); footer->addWidget(probeClusterBtn);
+    auto syncProbeBtn = [this, probeClusterBtn] { probeClusterBtn->setVisible(host_->text().contains(QLatin1Char(',')) || (jdbcUrl_ && jdbcUrl_->toPlainText().contains(QLatin1Char(',')))); };
+    connect(host_, &QLineEdit::textChanged, probeClusterBtn, syncProbeBtn); connect(jdbcUrl_, &QPlainTextEdit::textChanged, probeClusterBtn, syncProbeBtn);
+    connect(probeClusterBtn, &QPushButton::clicked, this, [this] { if (!testing_) quesail::ui::openClusterSeedProbeDialog(profile(), this); });
+    save_ = new PushButton("保存连接", actions); save_->setObjectName("saveConnection"); save_->setProperty("primary", true); buttonIcon(save_, "check"); footer->addWidget(save_);
+    for (auto* button : {back_, drivers_, settingsCancel, test_, probeClusterBtn, save_}) {
         button->setAutoDefault(button == save_);
         // Use the painted widget bounds instead of macOS style layout insets.
         button->setAttribute(Qt::WA_LayoutUsesWidgetRect);
@@ -1746,7 +1737,7 @@ void ConnectionDialog::updateDriver() {
     }
     if (auto *epLabel = qobject_cast<QLabel *>(general_->labelForField(endpoint_)))
         epLabel->setText(QStringLiteral("主机与端口："));
-    host_->setPlaceholderText(QStringLiteral("主机名或 IP 地址"));
+    host_->setPlaceholderText(quesail::ui::clusterHostPlaceholderFor(kind_));
     passwordless_->setVisible(true);
     drivers_->show();
     tabs_->addTab(generalPage_, icon("server"), "常规");

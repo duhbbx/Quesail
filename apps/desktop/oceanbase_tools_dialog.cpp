@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "dba_cluster_attach.hpp"
 #include "oceanbase_tools_dialog.hpp"
 
 #include "quesail/i18n.hpp"
@@ -171,6 +172,7 @@ void OceanBaseToolsDialog::buildUi() {
     pages_->addWidget(buildLocationsPage(pages_));
     pages_->addWidget(buildSqlAuditPage(pages_));
     topLayout->addWidget(pages_, 1);
+    attachClusterPagesToDbaDialog(sidebar_, pages_, profile_, [this](const QString &msg) { appendLog(msg); });
 
     connect(sidebar_, &QListWidget::currentRowChanged, pages_, &QStackedWidget::setCurrentIndex);
     sidebar_->setCurrentRow(0);

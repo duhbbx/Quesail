@@ -8,11 +8,14 @@
 #include <QRadioButton>
 #include <QMap>
 #include <functional>
+#include <memory>
 class QTableWidget;
 class SqlEditor;
+namespace quesail::ui { class ConnectionClusterOptionsHelper; }
 class ConnectionOptionsEditor final:public QObject {
 public:
     explicit ConnectionOptionsEditor(QWidget* parent);
+    ~ConnectionOptionsEditor() override;
     static QVector<QPair<QString, QString>> parseJdbcDriverProperties(const QString& extraOptions);
     static QString formatJdbcDriverProperties(const QVector<QPair<QString, QString>>& properties);
     QWidget *advancedPage,*sslPage,*sshPage,*httpPage,*proxyPage,*notesPage;
@@ -68,6 +71,7 @@ private:
     QTableWidget *jdbcPropsTable_ = nullptr;
     QWidget *sqlitePanel_ = nullptr;
     QWidget *duckDbPanel_ = nullptr;
+    std::unique_ptr<quesail::ui::ConnectionClusterOptionsHelper> clusterOptions_;
     bool syncingJdbcProps_ = false;
     SqlEditor *initialSql_;
     QFormLayout *behaviorForm_, *sslForm_, *sshAuthForm_, *sshSessionForm_;

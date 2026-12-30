@@ -229,8 +229,8 @@ private slots:
         QVERIFY(sidebar != nullptr);
         QVERIFY(pages != nullptr);
         QVERIFY(console != nullptr);
-        QCOMPARE(sidebar->count(), 5);
-        QCOMPARE(pages->count(), 5);
+        QCOMPARE(sidebar->count(), 7);
+        QCOMPARE(pages->count(), 7);
 
         for (int i = 0; i < 5; ++i) {
             sidebar->setCurrentRow(i);
