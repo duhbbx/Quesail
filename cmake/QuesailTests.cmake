@@ -969,6 +969,14 @@ quesail_add_core_test(quesail-firebird-extended-objects-tests quesail-firebird-e
     SOURCES tests/firebird_extended_objects_test.cpp
     TIMEOUT 120)
 
+quesail_add_core_test(quesail-trigger-header-firebird-tests quesail-trigger-header-firebird
+    SOURCES tests/trigger_header_and_firebird_test.cpp
+    TIMEOUT 60)
+
+quesail_add_core_test(quesail-gbase8s-mysql-temporal-tests quesail-gbase8s-mysql-temporal
+    SOURCES tests/gbase8s_mysql_mode_and_temporal_test.cpp
+    TIMEOUT 60)
+
 quesail_add_desktop_test(quesail-column-hover-view-trace-tests quesail-column-hover-view-trace
     SOURCES tests/column_hover_view_trace_test.cpp
     PCH)

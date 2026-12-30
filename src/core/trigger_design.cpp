@@ -1,5 +1,7 @@
 #include "postgres_catalog_names.hpp"
 #include "firebird_extended_ddl.hpp"
+#include "firebird_trigger_design.hpp"
+#include "quesail/trigger_metadata.hpp"
 #include "hsql_objects.hpp"
 #include "derby_objects.hpp"
 #include "quesail/database_tools.hpp"
@@ -439,26 +441,27 @@ void restoreState(Database &db, const ConnectionProfile &p, const SourceDefiniti
                   const CatalogNode &n, const Cancellation &c) {
     if (!before.exists)
         return;
-    if (supportsTriggerState(p.driver)) {
-        auto d = before;
-        d.node = n;
-        run(db, triggerStateSql(p, d, before.creationContext["enabled"].toBool(true)), c);
+    if (supportsTriggerState(p.driver) && p.driver != K::Firebird) {
+        auto d = before; d.node = n;
+        const auto modeKey = n.tableProperties.value(QStringLiteral("triggerActivationMode")).toString();
+        const bool wantEnabled = usesPostgresTriggers(p.driver) && !modeKey.isEmpty() ? modeKey != "D" : before.creationContext["enabled"].toBool(true);
+        run(db, triggerStateSql(p, d, wantEnabled), c);
         if (usesPostgresTriggers(p.driver)) {
-            const auto state = before.creationContext["state"].toString();
+            const auto state = modeKey.isEmpty() ? before.creationContext["state"].toString() : modeKey;
             if (state == "A" || state == "R")
-                run(db,
-                    "ALTER TABLE " + qualified(n.schema, n.key, p.driver) + " ENABLE " +
-                        (state == "A" ? "ALWAYS" : "REPLICA") + " TRIGGER " + q(n.object, p.driver),
-                    c);
+                run(db, "ALTER TABLE " + qualified(n.schema, n.key, p.driver) + " ENABLE " + (state == "A" ? "ALWAYS" : "REPLICA") + " TRIGGER " + q(n.object, p.driver), c);
         }
     }
-    if (usesPostgresTriggers(p.driver)) {
-        const auto comment = before.creationContext["comment"].toString();
-        if (!comment.isEmpty())
-            run(db,
-                "COMMENT ON TRIGGER " + q(n.object, p.driver) + " ON " +
-                    qualified(n.schema, n.key, p.driver) + " IS " + lit(comment, p.driver),
-                c);
+    const bool fbOrPgOrDb2OrMs = p.driver == K::Firebird || usesPostgresTriggers(p.driver) || p.driver == K::Db2 || p.driver == K::SQLServer;
+    if (fbOrPgOrDb2OrMs) {
+        const auto prevComment = before.creationContext["comment"].toString();
+        const bool edited = n.tableProperties.value(QStringLiteral("triggerCommentEdited")).toBool();
+        const QString desiredComment = edited ? n.comment : prevComment;
+        const bool shouldWrite = edited ? (desiredComment != prevComment) : (usesPostgresTriggers(p.driver) && !prevComment.isEmpty());
+        if (shouldWrite) {
+            const auto cSql = triggerCommentSql(p.driver, n, before.creationContext["tableSchema"].toString(n.schema), n.key, desiredComment, !prevComment.isEmpty());
+            if (!cSql.isEmpty()) run(db, cSql, c);
+        }
     }
     if (p.driver == K::SQLServer) {
         const auto events =
@@ -527,20 +530,12 @@ bool supportsTriggerState(K k) {
 }
 bool supportsTriggerToggle(K k) {
     switch (k) {
-    case K::Firebird:
-    case K::Oracle:
-    case K::OceanBaseOracle:
-    case K::Dameng:
-    case K::YashanDb:
-    case K::PostgreSQL:
-    case K::OpenGauss:
-    case K::Kingbase:
-    case K::HighGo:
-    case K::IvorySql:
-    case K::SQLServer:
+    case K::Firebird: case K::Oracle: case K::OceanBaseOracle: case K::Dameng: case K::YashanDb:
+    case K::PostgreSQL: case K::OpenGauss: case K::Kingbase: case K::HighGo: case K::IvorySql:
+    case K::SQLServer: case K::SapHana: case K::GreatSql: case K::GoldenDb: case K::Teradata:
+    case K::XuguDb: case K::Oscar:
         return true;
-    default:
-        return false;
+    default: return false;
     }
 }
 QString triggerDesignHint(K k) {
@@ -603,8 +598,7 @@ QString triggerTemplate(const ConnectionProfile &p, const CatalogNode &n) {
                "();";
     }
     if (k == K::Firebird)
-        return "CREATE TRIGGER " + name + " ACTIVE\nBEFORE INSERT POSITION 0 ON " + table +
-               "\nAS\nBEGIN\n    " + quesail::trText(QStringLiteral("-- 在这里编写 NEW / OLD 触发逻辑")) + "\nEND";
+        return firebirdTriggerTemplate(n, n.key.isEmpty() && n.tableProperties.value(QStringLiteral("firebirdTriggerScope")).toString() == QLatin1String("database"));
     if (k == K::SQLite) {
         const QString target = q(n.key.isEmpty() ? QString("table_name") : n.key, k);
         if (n.tableProperties.value(QStringLiteral("targetKind")).toString() == QLatin1String("view"))
@@ -881,25 +875,11 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
               (table.isEmpty() ? QString{} : " AND EVENT_OBJECT_TABLE=" + lit(table, k)) +
               " ORDER BY EVENT_OBJECT_TABLE,TRIGGER_NAME";
     else if (k == K::Dameng)
-        sql = "SELECT t.trigger_name,t.table_name,t.owner,CASE WHEN t.status='ENABLED' THEN 'O' ELSE 'D' "
-              "END,o.status FROM all_triggers t LEFT JOIN all_objects o ON o.owner=t.owner "
-              "AND o.object_name=t.trigger_name AND o.object_type='TRIGGER' WHERE t.owner=" +
-              lit(scope, k) + " AND t.table_name IS NOT NULL" +
-              (table.isEmpty() ? QString{} : " AND t.table_name=" + lit(table, k)) +
-              " ORDER BY t.table_name,t.trigger_name";
+        sql = "SELECT t.trigger_name,COALESCE(t.table_name,''),t.owner,CASE WHEN t.status='ENABLED' THEN 'O' ELSE 'D' END,o.status FROM all_triggers t LEFT JOIN all_objects o ON o.owner=t.owner AND o.object_name=t.trigger_name AND o.object_type='TRIGGER' WHERE t.owner=" + lit(scope, k) + (table.isEmpty() ? QString{} : " AND t.table_name=" + lit(table, k)) + " ORDER BY t.table_name,t.trigger_name";
     else if (usesOracleSql(k) || k == K::YashanDb)
-        sql = "SELECT t.trigger_name,t.table_name,t.owner,CASE WHEN t.status='ENABLED' THEN 'O' ELSE 'D' "
-              "END,o.status,t.trigger_type,t.triggering_event,'' FROM all_triggers t LEFT JOIN all_objects o ON o.owner=t.owner "
-              "AND o.object_name=t.trigger_name AND o.object_type='TRIGGER' WHERE t.owner=" +
-              lit(scope, k) + " AND t.table_name IS NOT NULL" +
-              (table.isEmpty() ? QString{} : " AND t.table_name=" + lit(table, k)) +
-              " ORDER BY t.table_name,t.trigger_name";
+        sql = "SELECT t.trigger_name,COALESCE(t.table_name,''),t.owner,CASE WHEN t.status='ENABLED' THEN 'O' ELSE 'D' END,o.status,t.trigger_type,t.triggering_event,'' FROM all_triggers t LEFT JOIN all_objects o ON o.owner=t.owner AND o.object_name=t.trigger_name AND o.object_type='TRIGGER' WHERE t.owner=" + lit(scope, k) + (table.isEmpty() ? QString{} : " AND t.table_name=" + lit(table, k)) + " ORDER BY t.table_name,t.trigger_name";
     else
-        sql = "SELECT trigger_name,table_name,owner,CASE WHEN status='ENABLED' THEN 'O' ELSE 'D' "
-              "END FROM all_triggers WHERE owner=" +
-              lit(scope, k) + " AND table_name IS NOT NULL" +
-              (table.isEmpty() ? QString{} : " AND table_name=" + lit(table, k)) +
-              " ORDER BY table_name,trigger_name";
+        sql = "SELECT trigger_name,COALESCE(table_name,''),owner,CASE WHEN status='ENABLED' THEN 'O' ELSE 'D' END FROM all_triggers WHERE owner=" + lit(scope, k) + (table.isEmpty() ? QString{} : " AND table_name=" + lit(table, k)) + " ORDER BY table_name,trigger_name";
     const auto result = run(db, sql, c);
     QHash<QString, QString> damengActions;
     if (k == K::Dameng && !result.rows.isEmpty() && !c->load()) {
@@ -941,7 +921,7 @@ CatalogResult loadTriggerCatalog(Database &db, const ConnectionProfile &p,
                            : row[3].toString() == "A"                             ? "ALWAYS"
                            : row[3].toString() == "X" || row[3].toString() == "N" ? "无效"
                                                                                   : "已启用";
-        n.detail = n.key + " · " + statusText;
+        n.detail = n.key.isEmpty() ? statusText : (n.key + " · " + statusText);
         QString actionText;
         QString commentText;
         if (k == K::SQLite) {
@@ -1154,32 +1134,8 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
     }
     if (d.sql.trimmed().isEmpty() || d.sql.trimmed() == "CREATE OR REPLACE")
         fail("无法读取完整触发器定义，请检查权限或加密状态");
-    if(k==K::Firebird) {
-        const auto r=run(db,"SELECT COALESCE(TRIM(RDB$RELATION_NAME),''),RDB$TRIGGER_INACTIVE,RDB$TRIGGER_TYPE,RDB$TRIGGER_SEQUENCE,RDB$VALID_BLR FROM RDB$TRIGGERS WHERE RDB$TRIGGER_NAME="+lit(input.object,k)+" AND COALESCE(RDB$SYSTEM_FLAG,0)=0",c,2);
-        if(r.rows.size()!=1)fail("触发器不存在或身份发生变化");
-        const auto& row=r.rows[0];d.node.key=row[0].toString();
-        const int rawType=row[2].toInt();
-        const bool isDbOrDdl=d.node.key.isEmpty() || rawType>=8192;
-        int encoded=rawType+1;const bool after=(encoded&1)!=0;
-        QStringList events;const QStringList names{QString{},"INSERT","UPDATE","DELETE"};
-        for(int shift:{1,3,5}){const auto event=(encoded>>shift)&3;if(event)events<<names[event];}
-        if(!isDbOrDdl && (events.isEmpty() || encoded>=128))fail("此处只管理表和视图的 DML 触发器");
-        QString security;
-        const auto match=QRegularExpression("(?:V|^)([0-9]+)\\.").match(db.serverVersion());
-        if(match.hasMatch() && match.captured(1).toInt()>=4) {
-            const auto r2=run(db,"SELECT RDB$SQL_SECURITY FROM RDB$TRIGGERS WHERE RDB$TRIGGER_NAME="+lit(input.object,k),c,2);
-            if(r2.rows.size()!=1)fail("未能读取触发器 SQL SECURITY");
-            if(!r2.rows[0][0].isNull())security=r2.rows[0][0].toBool()?"\nSQL SECURITY DEFINER":"\nSQL SECURITY INVOKER";
-        }
-        const QString evLabel=isDbOrDdl?decodeFirebirdTriggerEvent(rawType):events.join(" OR ");
-        d.creationContext={{"table",d.node.key},{"tableSchema",QString{}},{"enabled",row[1].toInt()==0},
-            {"timing",isDbOrDdl?QStringLiteral("DATABASE"):(after?QStringLiteral("AFTER"):QStringLiteral("BEFORE"))},{"event",evLabel},{"position",row[3].toString()},
-            {"valid",row[4].toString()}};
-        const QString body=d.sql.trimmed().remove(QRegularExpression("^AS\\b\\s*",QRegularExpression::CaseInsensitiveOption));
-        d.sql="CREATE OR ALTER TRIGGER "+q(input.object,k)+(row[1].toInt()==0?" ACTIVE":" INACTIVE")+"\n"+
-            (isDbOrDdl?(evLabel+" POSITION "+row[3].toString()):((after?"AFTER ":"BEFORE ")+evLabel+" POSITION "+row[3].toString()+" ON "+q(d.node.key,k)))+security+"\nAS\n"+body;
-        d.exists=true;return d;
-    }
+    if (k == K::Firebird)
+        return readFirebirdTriggerDefinition(db, p, input, c, d.sql);
     if(k==K::CockroachDb) {
         const auto state=run(db,"SELECT enabled FROM [SHOW TRIGGERS FROM "+qualified(scope,input.key,k)+"] WHERE trigger_name="+lit(input.object,k),c,2);
         if(state.rows.size()!=1)fail("触发器身份已变化，请刷新目录");
@@ -1227,56 +1183,21 @@ SourceDefinition readTriggerDefinition(Database &db, const ConnectionProfile &p,
                              {"functionName", row[5].toString()},
                              {"comment", row[6].toString()}};
     } else if (k == K::SQLServer) {
-        const auto r =
-            run(db,
-                "SELECT o.name,s.name,t.is_disabled,m.uses_ansi_nulls,m.uses_quoted_identifier "
-                "FROM sys.triggers t JOIN sys.objects o ON o.object_id=t.parent_id JOIN "
-                "sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.sql_modules m ON "
-                "m.object_id=t.object_id WHERE t.parent_class=1 AND t.object_id=OBJECT_ID(" +
-                    lit(qualified(scope, input.object, k), k) + ")",
-                c, 2);
-        if (r.rows.size() != 1)
-            fail("未找到 DML 触发器");
-        const auto &row = r.rows[0];
-        d.node.key = row[0].toString();
-        d.creationContext = {{"table", d.node.key},
-                             {"tableSchema", row[1].toString()},
-                             {"enabled", !row[2].toBool()},
-                             {"ansiNulls", row[3].toBool()},
-                             {"quotedIdentifier", row[4].toBool()},
-                             {"order", sqlServerOrder(db, p, d.node, c)}};
+        const auto r = run(db, "SELECT o.name,s.name,t.is_disabled,m.uses_ansi_nulls,m.uses_quoted_identifier,COALESCE(CONVERT(nvarchar(4000),ep.value),'') FROM sys.triggers t JOIN sys.objects o ON o.object_id=t.parent_id JOIN sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.sql_modules m ON m.object_id=t.object_id LEFT JOIN sys.extended_properties ep ON ep.class=1 AND ep.major_id=t.object_id AND ep.minor_id=0 AND ep.name=N'MS_Description' WHERE t.parent_class=1 AND t.object_id=OBJECT_ID(" + lit(qualified(scope, input.object, k), k) + ")", c, 2);
+        if (r.rows.size() != 1) fail("未找到 DML 触发器");
+        const auto &row = r.rows[0]; d.node.key = row[0].toString(); d.node.comment = row[5].toString();
+        d.creationContext = {{"table", d.node.key}, {"tableSchema", row[1].toString()}, {"enabled", !row[2].toBool()}, {"ansiNulls", row[3].toBool()}, {"quotedIdentifier", row[4].toBool()}, {"comment", row[5].toString()}, {"order", sqlServerOrder(db, p, d.node, c)}};
     } else if (usesOracleTriggers(k)) {
-        auto r = run(db,
-                     (k==K::Dameng?QString("SELECT table_name,table_owner,status,'','' FROM "):QString("SELECT table_name,table_owner,status,trigger_type,triggering_event FROM "))+
-                     "all_triggers WHERE owner=" +
-                         lit(scope, k) + " AND trigger_name=" + lit(input.object, k),
-                     c, 2);
-        if (r.rows.size() != 1)
-            fail("触发器不存在");
-        auto row = r.rows[0];
-        if (row[0].toString().isEmpty())
-            fail("此处管理表与视图的 DML 触发器");
-        d.node.key = row[0].toString();
-        d.creationContext = {{"table", d.node.key},
-                             {"tableSchema", row[1].toString()},
-                             {"enabled", row[2].toString() == "ENABLED"},
-                             {"timing", row[3].toString()},
-                             {"event", row[4].toString()}};
+        auto r = run(db, (k==K::Dameng ? QString("SELECT COALESCE(table_name,''),COALESCE(table_owner,''),status,'','',COALESCE(base_object_type,'') FROM ") : QString("SELECT COALESCE(table_name,''),COALESCE(table_owner,''),status,trigger_type,triggering_event,COALESCE(base_object_type,'') FROM ")) + "all_triggers WHERE owner=" + lit(scope, k) + " AND trigger_name=" + lit(input.object, k), c, 2);
+        if (r.rows.size() != 1) fail("触发器不存在");
+        auto row = r.rows[0]; d.node.key = row[0].toString();
+        d.creationContext = {{"table", d.node.key}, {"tableSchema", row[1].toString()}, {"enabled", row[2].toString() == "ENABLED"}, {"timing", row[3].toString()}, {"event", row[4].toString()}, {"scope", row[5].toString()}};
+        if (d.node.key.isEmpty()) { d.creationContext["readOnlyDefinition"] = true; d.creationContext["readOnlyReason"] = quesail::trText(QStringLiteral("数据库级、模式级或 DDL 触发器仅供查看、启用/禁用与删除，避免误改系统级事件定义。")); }
     } else if (k == K::Db2) {
-        auto r = run(db,
-                     "SELECT TABNAME,TABSCHEMA,QUALIFIER,FUNC_PATH,VALID FROM SYSCAT.TRIGGERS "
-                     "WHERE TRIGSCHEMA=" +
-                         lit(scope, k) + " AND TRIGNAME=" + lit(input.object, k),
-                     c, 2);
-        if (r.rows.size() != 1)
-            fail("触发器不存在");
-        const auto &row = r.rows[0];
-        d.node.key = row[0].toString();
-        d.creationContext = {{"table", d.node.key},
-                             {"tableSchema", row[1].toString()},
-                             {"qualifier", row[2].toString()},
-                             {"path", row[3].toString()},
-                             {"valid", row[4].toString()}};
+        auto r = run(db, "SELECT TABNAME,TABSCHEMA,QUALIFIER,FUNC_PATH,VALID,COALESCE(REMARKS,'') FROM SYSCAT.TRIGGERS WHERE TRIGSCHEMA=" + lit(scope, k) + " AND TRIGNAME=" + lit(input.object, k), c, 2);
+        if (r.rows.size() != 1) fail("触发器不存在");
+        const auto &row = r.rows[0]; d.node.key = row[0].toString(); d.node.comment = row[5].toString();
+        d.creationContext = {{"table", d.node.key}, {"tableSchema", row[1].toString()}, {"qualifier", row[2].toString()}, {"path", row[3].toString()}, {"valid", row[4].toString()}, {"comment", row[5].toString()}};
     } else {
         auto h = header(d.sql, k);
         d.node.key = h.table.name;
@@ -1330,8 +1251,25 @@ QString triggerToggleSql(K k, const CatalogNode &node, bool enable) {
     case K::OceanBaseOracle:
     case K::Dameng:
     case K::YashanDb:
-        return QStringLiteral("ALTER TRIGGER ") + qualified(triggerSchema, triggerName, k) +
+    case K::XuguDb:
+    case K::Oscar:
+    case K::GoldenDb:
+        return QStringLiteral("ALTER TRIGGER ") + qualified(k == K::GoldenDb ? node.database : triggerSchema, triggerName, k == K::GoldenDb ? K::Oracle : k) +
                (enable ? QStringLiteral(" ENABLE") : QStringLiteral(" DISABLE"));
+    case K::GreatSql:
+        return QStringLiteral("ALTER TRIGGER ") + qualified(node.database, triggerName, k) +
+               (enable ? QStringLiteral(" ENABLE") : QStringLiteral(" DISABLE"));
+    case K::Teradata:
+        return node.database.isEmpty() ? QString{} : QStringLiteral("ALTER TRIGGER ") + qualified(node.database, triggerName, k) +
+               (enable ? QStringLiteral(" ENABLED") : QStringLiteral(" DISABLED"));
+    case K::SapHana: {
+        QString tbl = node.tableProperties.value(QStringLiteral("table")).toString().trimmed();
+        if (tbl.isEmpty()) tbl = node.key.trimmed();
+        if (tbl.isEmpty()) return {};
+        const QString tSchema = node.tableProperties.value(QStringLiteral("tableSchema")).toString().trimmed();
+        return QStringLiteral("ALTER TABLE ") + qualified(tSchema.isEmpty() ? triggerSchema : tSchema, tbl, k) +
+               (enable ? QStringLiteral(" ENABLE TRIGGER ") : QStringLiteral(" DISABLE TRIGGER ")) + q(triggerName, k);
+    }
     case K::PostgreSQL:
     case K::OpenGauss:
     case K::Kingbase:
@@ -1423,6 +1361,7 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             fail("JDBC 触发器身份已变化，请重新读取。");
         if(!remove && before.creationContext["readOnlyDefinition"].toBool())fail(before.creationContext["readOnlyReason"].toString());
         QStringList sql;
+        bool fbUpdateComment = false;
         if (!remove) {
             if (text.contains(QChar(0)) || text.toUtf8().size() > 4 * 1024 * 1024)
                 fail("定义无效或超过 4 MB 上限");
@@ -1430,76 +1369,57 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
             if (sql.isEmpty() || sql.size() > 2 ||
                 (sql.size() == 2 && (!usesPostgresTriggers(k) || before.exists)))
                 fail("一次仅保存一个触发器；新建 PostgreSQL 触发器可附带一个新触发函数");
-            auto h = header(sql.back(), k);
-            if (generic && !h.table.catalog.isEmpty())
-                fail("JDBC 触发器需要使用同一数据库中的 Schema 和表名。");
-            if(!h.table.catalog.isEmpty() && h.table.catalog!=p.database)fail("触发器目标表必须位于当前数据库");
-            if (h.name.name != n.object || (!h.name.scope.isEmpty() && h.name.scope != n.schema) ||
-                (usesPostgresTriggers(k) && !h.name.scope.isEmpty()))
-                fail("定义中的触发器名称或 Schema 与当前对象不一致");
-            if (!h.table.scope.isEmpty() && h.table.scope != n.schema &&
-                (usesPostgresTriggers(k) || k==K::SQLite || k==K::HsqlDb || isH2Family(k)))
-                fail("触发器目标表必须位于当前 Schema");
-            if (k==K::XuguDb) {
-                if (n.schema.isEmpty() || isSystemCatalogNode(k,n) ||
-                    (!h.table.scope.isEmpty() && h.table.scope!=before.creationContext["tableSchema"].toString(n.schema)) ||
-                    (before.exists && h.table.name!=before.node.key))
-                    fail("请选择原模式中的虚谷触发器及所属表。");
-                if (QRegularExpression(R"(\bTRIGGER\s+IF\s+NOT\s+EXISTS\b)",QRegularExpression::CaseInsensitiveOption).match(sql.back()).hasMatch())
-                    fail("保存触发器时请移除 IF NOT EXISTS。");
-            }
-            if (k==K::Derby && before.exists &&
-                (h.table.name!=before.node.key || (!h.table.scope.isEmpty() && h.table.scope!=before.creationContext.value("tableSchema").toString())))
-                fail("编辑 Derby 触发器时请保留原所属表。");
-            if (h.table.scope.isEmpty() && k != K::SQLite) {
-                auto bytes = sql.back().toUtf8();
-                const auto owner = before.exists
-                                       ? before.creationContext["tableSchema"].toString(n.schema)
-                                       : n.schema;
-                bytes.replace(h.table.begin, h.table.end - h.table.begin,
-                              qualified(owner, h.table.name, k).toUtf8());
-                sql.back() = QString::fromUtf8(bytes);
-            }
-            if (before.exists && (usesPostgresTriggers(k) || k == K::SQLServer || k==K::Firebird || k==K::SapHana || k==K::HsqlDb) &&
-                (h.table.name != before.node.key || (k==K::SapHana && !h.table.scope.isEmpty() && h.table.scope!=before.creationContext["tableSchema"].toString())))
-                fail("已有触发器不能更换所属表，请新建触发器");
-            n.key = h.table.name;
-            if (sql.size() == 2) {
-                if (hasGaussDatabaseNode(k)) fail("请先单独保存触发函数，再保存引用它的触发器。");
-                auto f = header(sql.front(), k, "FUNCTION");
-                if (f.replace || (!f.name.scope.isEmpty() && f.name.scope != n.schema))
-                    fail("附带函数必须是同 Schema 的新函数，不能替换共享函数");
-                Tokens triggerTokens(sql.back(), k);
-                bool referenced = false;
-                for (int i = 0; i < triggerTokens.values.size() - 2; ++i)
-                    if (triggerTokens.word(i, "EXECUTE") &&
-                        (triggerTokens.word(i + 1, "FUNCTION") ||
-                         triggerTokens.word(i + 1, "PROCEDURE"))) {
-                        const auto call = triggerTokens.part(i + 2, k);
-                        referenced = call.name == f.name.name &&
-                                     (call.scope.isEmpty() || call.scope == n.schema);
-                        if (referenced && call.scope.isEmpty()) {
-                            auto bytes = sql.back().toUtf8();
-                            bytes.replace(call.begin, call.end - call.begin,
-                                          qualified(n.schema, call.name, k).toUtf8());
-                            sql.back() = QString::fromUtf8(bytes);
-                        }
-                        break;
-                    }
-                if (!referenced)
-                    fail("新建的触发函数必须由当前触发器引用");
-                if (f.name.scope.isEmpty()) {
-                    auto bytes = sql.front().toUtf8();
-                    bytes.replace(f.name.begin, f.name.end - f.name.begin,
-                                  qualified(n.schema, f.name.name, k).toUtf8());
-                    sql.front() = QString::fromUtf8(bytes);
+            if (k == K::Firebird) {
+                fbUpdateComment = prepareFirebirdTriggerSave(before, n, sql.back(), sql);
+            } else {
+                auto h = header(sql.back(), k);
+                if (generic && !h.table.catalog.isEmpty())
+                    fail("JDBC 触发器需要使用同一数据库中的 Schema 和表名。");
+                if(!h.table.catalog.isEmpty() && h.table.catalog!=p.database)fail("触发器目标表必须位于当前数据库");
+                if (h.name.name != n.object || (!h.name.scope.isEmpty() && h.name.scope != n.schema) ||
+                    (usesPostgresTriggers(k) && !h.name.scope.isEmpty()))
+                    fail("定义中的触发器名称或 Schema 与当前对象不一致");
+                if (!h.table.scope.isEmpty() && h.table.scope != n.schema &&
+                    (usesPostgresTriggers(k) || k==K::SQLite || k==K::HsqlDb || isH2Family(k)))
+                    fail("触发器目标表必须位于当前 Schema");
+                if (k==K::XuguDb) {
+                    if (n.schema.isEmpty() || isSystemCatalogNode(k,n) || (!h.table.scope.isEmpty() && h.table.scope!=before.creationContext["tableSchema"].toString(n.schema)) || (before.exists && h.table.name!=before.node.key))
+                        fail("请选择原模式中的虚谷触发器及所属表。");
+                    if (QRegularExpression(R"(\bTRIGGER\s+IF\s+NOT\s+EXISTS\b)",QRegularExpression::CaseInsensitiveOption).match(sql.back()).hasMatch())
+                        fail("保存触发器时请移除 IF NOT EXISTS。");
                 }
-                sql.front() = mode(sql.front(), k, false);
+                if (k==K::Derby && before.exists && (h.table.name!=before.node.key || (!h.table.scope.isEmpty() && h.table.scope!=before.creationContext.value("tableSchema").toString())))
+                    fail("编辑 Derby 触发器时请保留原所属表。");
+                if (h.table.scope.isEmpty() && k != K::SQLite) {
+                    auto bytes = sql.back().toUtf8();
+                    const auto owner = before.exists ? before.creationContext["tableSchema"].toString(n.schema) : n.schema;
+                    bytes.replace(h.table.begin, h.table.end - h.table.begin, qualified(owner, h.table.name, k).toUtf8());
+                    sql.back() = QString::fromUtf8(bytes);
+                }
+                if (before.exists && (usesPostgresTriggers(k) || k == K::SQLServer || k==K::SapHana || k==K::HsqlDb) && (h.table.name != before.node.key || (k==K::SapHana && !h.table.scope.isEmpty() && h.table.scope!=before.creationContext["tableSchema"].toString())))
+                    fail("已有触发器不能更换所属表，请新建触发器");
+                n.key = h.table.name;
+                if (sql.size() == 2) {
+                    if (hasGaussDatabaseNode(k)) fail("请先单独保存触发函数，再保存引用它的触发器。");
+                    auto f = header(sql.front(), k, "FUNCTION");
+                    if (f.replace || (!f.name.scope.isEmpty() && f.name.scope != n.schema))
+                        fail("附带函数必须是同 Schema 的新函数，不能替换共享函数");
+                    Tokens triggerTokens(sql.back(), k); bool referenced = false;
+                    for (int i = 0; i < triggerTokens.values.size() - 2; ++i)
+                        if (triggerTokens.word(i, "EXECUTE") && (triggerTokens.word(i + 1, "FUNCTION") || triggerTokens.word(i + 1, "PROCEDURE"))) {
+                            const auto call = triggerTokens.part(i + 2, k);
+                            referenced = call.name == f.name.name && (call.scope.isEmpty() || call.scope == n.schema);
+                            if (referenced && call.scope.isEmpty()) { auto bytes = sql.back().toUtf8(); bytes.replace(call.begin, call.end - call.begin, qualified(n.schema, call.name, k).toUtf8()); sql.back() = QString::fromUtf8(bytes); }
+                            break;
+                        }
+                    if (!referenced) fail("新建的触发函数必须由当前触发器引用");
+                    if (f.name.scope.isEmpty()) { auto bytes = sql.front().toUtf8(); bytes.replace(f.name.begin, f.name.end - f.name.begin, qualified(n.schema, f.name.name, k).toUtf8()); sql.front() = QString::fromUtf8(bytes); }
+                    sql.front() = mode(sql.front(), k, false);
+                }
+                const bool replace = before.exists && (usesOracleTriggers(k) || k == K::SQLServer || k == K::Db2 || k==K::SapHana);
+                sql.back() = mode(sql.back(), k, replace);
+                if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
             }
-            const bool replace =
-                before.exists && (usesOracleTriggers(k) || k == K::SQLServer || k == K::Db2 || k==K::Firebird || k==K::SapHana);
-            sql.back() = mode(sql.back(), k, replace);
-            if(k==K::SapHana && sql.back().trimmed().endsWith(';')){sql.back()=sql.back().trimmed();sql.back().chop(1);}
         }
         auto connection = p;
         if (generic) connection.advanced.initialSql.clear();
@@ -1616,6 +1536,10 @@ SourceDesignResult applyTriggerChanges(const ConnectionProfile &p, const SourceD
                     fail(quesail::trText(QStringLiteral("触发器编译失败：\n%1")).arg(errors));
             }
             restoreState(*db, syntax, before, n, c);
+            if ((!before.exists || fbUpdateComment) && (k == K::Firebird || usesPostgresTriggers(k) || k == K::Db2 || k == K::SQLServer) && (fbUpdateComment || n.tableProperties.value(QStringLiteral("triggerCommentEdited")).toBool() || (!before.exists && !n.comment.trimmed().isEmpty()))) {
+                const auto cSql = triggerCommentSql(k, n, before.creationContext["tableSchema"].toString(n.schema), n.key, n.comment, !before.creationContext["comment"].toString().isEmpty());
+                if (!cSql.isEmpty() && (!before.exists || fbUpdateComment)) run(*db, cSql, c);
+            }
             if (k==K::Derby) n.tableProperties.remove("derbyTriggerId");
             if (k==K::XuguDb) n.tableProperties.remove("xuguTriggerId");
             if(k==K::SapHana){n.tableProperties.remove("triggerOid");const auto checked=readTriggerDefinition(*db,p,n,c);if(checked.creationContext.value("valid").toString().compare("TRUE",Qt::CaseInsensitive)!=0)fail("服务器报告触发器处于无效状态");}

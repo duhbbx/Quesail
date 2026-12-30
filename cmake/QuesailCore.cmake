@@ -192,6 +192,7 @@ set(quesail_core_sources
     src/core/firebird_schema_compare.cpp
     src/core/firebird_services.cpp
     src/core/firebird_table_design_ext.cpp
+    src/core/firebird_trigger_design.cpp
     src/core/server_dashboard_firebird.cpp
     src/core/generation_configuration.cpp
     src/core/generation_regex.cpp
@@ -311,6 +312,7 @@ set(quesail_core_sources
     src/core/tablespaces.cpp
     src/core/tablespaces_extended.cpp
     src/core/trigger_design.cpp
+    src/core/trigger_metadata.cpp
     src/core/vendor_routines.cpp
     src/core/vertica_routines.cpp
     src/core/view_design.cpp

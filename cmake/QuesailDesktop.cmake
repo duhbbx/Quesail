@@ -531,6 +531,7 @@ set(quesail_desktop_library_sources
     apps/desktop/search_workbench_pane.cpp
     apps/desktop/source_controller.cpp
     apps/desktop/source_pane.cpp
+    apps/desktop/trigger_header_bar.cpp
     apps/desktop/application_settings_editor.cpp
     apps/desktop/application_settings_statement_frame.cpp
     apps/desktop/application_settings_editor_behavior.cpp

@@ -295,6 +295,8 @@ bool supportsExtendedObjectToggle(DatabaseKind driver, const QString &kind) {
 bool supportsExtendedObjectEdit(DatabaseKind driver, const QString &kind) {
     if (driver == K::Firebird)
         return kind == "domain" || kind == "exception";
+    if (driver == K::SQLServer)
+        return kind == "ddlTrigger";
     if (!isPgFamily(driver))
         return false;
     return kind == "domain" || kind == "foreignTable" || kind == "collation" ||
@@ -1067,8 +1069,21 @@ QString extendedObjectEditScript(const ConnectionProfile &profile, const Catalog
     if (k == "eventTrigger") {
         return ref +
                QStringLiteral("ALTER EVENT TRIGGER %1 ENABLE;\n"
+                              "-- ALTER EVENT TRIGGER %1 ENABLE ALWAYS;\n"
+                              "-- ALTER EVENT TRIGGER %1 ENABLE REPLICA;\n"
                               "-- ALTER EVENT TRIGGER %1 DISABLE;\n"
-                              "-- ALTER EVENT TRIGGER %1 RENAME TO new_trigger_name;\n").arg(qName);
+                              "-- ALTER EVENT TRIGGER %1 RENAME TO new_trigger_name;\n"
+                              "-- COMMENT ON EVENT TRIGGER %1 IS '';\n").arg(qName);
+    }
+    if (k == "ddlTrigger" && d == K::SQLServer) {
+        const QString trimmed = currentDefinitionSql.trimmed();
+        if (trimmed.startsWith(QStringLiteral("CREATE TRIGGER "), Qt::CaseInsensitive))
+            return QStringLiteral("ALTER TRIGGER ") + trimmed.mid(15);
+        return ref +
+               QStringLiteral("ALTER TRIGGER %1 ON DATABASE\n"
+                              "-- ENABLE TRIGGER %1 ON DATABASE;\n"
+                              "-- DISABLE TRIGGER %1 ON DATABASE;\n"
+                              "FOR DDL_DATABASE_LEVEL_EVENTS\nAS\nBEGIN\n    SET NOCOUNT ON;\nEND;\n").arg(qName);
     }
     if (k == "dynamicTable") {
         return ref +
