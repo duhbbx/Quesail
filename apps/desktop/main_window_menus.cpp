@@ -1411,7 +1411,7 @@ void MainWindow::setupMenus() {
     applicationHelp_ =
         new ApplicationHelp(help, this, dataDirectory_, startupTiming_);
     applicationHelp_->setOpenUpdateCenterCallback([this] { openUpdateCenter(0); });
-    retranslateUi();
+    if (quesail::currentUiLanguage() != quesail::UiLanguage::ZhCn) retranslateUi(); else refreshDynamicLanguageLabels();
 }
 
 void MainWindow::rebuildThemeMenu() {

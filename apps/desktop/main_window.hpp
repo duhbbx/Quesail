@@ -141,7 +141,9 @@ class MainWindow final : public QMainWindow {
   public:
     explicit MainWindow(const QString &dataDirectory, QWidget *parent = nullptr,
                         StartupTiming *startup = nullptr, bool autoConnectOnStartup = true,
-                        bool primaryInstance = true);
+                        bool primaryInstance = true,
+                        std::optional<ApplicationSettings> preloadedSettings = std::nullopt,
+                        const QString &preloadedSettingsWarning = {});
     ~MainWindow() override;
     void runCurrent();
     void prepareDocumentationScreenshot();
@@ -175,6 +177,7 @@ class MainWindow final : public QMainWindow {
     void openAiAssistant();
     void toggleAiAssistant();
     void setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit);
+    ScriptRepoDock *ensureScriptRepoDock();
     void setScriptRepoDockVisible(bool visible);
     void toggleScriptRepoDock();
     void syncTopUtilityBarState();

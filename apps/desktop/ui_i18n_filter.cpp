@@ -737,7 +737,7 @@ protected:
 
     bool eventFilter(QObject *watched, QEvent *event) override {
         const QEvent::Type type = event->type();
-        if (type == QEvent::Polish || type == QEvent::Show ||
+        if (type == QEvent::Show ||
             type == QEvent::MouseButtonPress || type == QEvent::ContextMenu) {
             if (auto *label = qobject_cast<QLabel *>(watched)) {
                 if (type != QEvent::ContextMenu &&

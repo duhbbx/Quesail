@@ -506,80 +506,90 @@ void MainWindow::toggleAiAssistant() {
     }
 }
 
-void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
-    if (workspaceSplit && !scriptRepoDock_) {
-        scriptRepoDock_ = new ScriptRepoDock(dataDirectory_, workspaceSplit);
-        workspaceSplit->addWidget(scriptRepoDock_);
-        workspaceSplit->setStretchFactor(0, 0);
-        workspaceSplit->setStretchFactor(1, 1);
-        workspaceSplit->setStretchFactor(2, 0);
-        scriptRepoDock_->hide();
-        connect(scriptRepoDock_, &ScriptRepoDock::closeRequested, this, [this] {
-            setScriptRepoDockVisible(false);
-        });
-        auto *repos = scriptRepoDock_->scriptRepos();
-        repos->setQueryLibraryInputProvider([this] {
-            return quesail::desktop::captureQueryLibraryMetadataInput(
-                profiles_,
-                snippets_ ? snippets_->library() : quesail::QuerySnippetLibrary{},
-                metadata_.get());
-        });
-        connect(repos, &ScriptRepoSidebar::openScriptRequested, this,
-                [this](const QString &repo, const QString &abs, const QString &rel) {
-                    for (int i = 0; i < tabs_->count(); ++i) {
-                        if (auto *q = qobject_cast<QueryPane *>(tabs_->widget(i));
-                            q && QDir::cleanPath(q->script.path) == QDir::cleanPath(abs)) {
-                            tabs_->setCurrentIndex(i);
-                            return;
-                        }
-                    }
-                    const auto t = resolveRepoScriptTarget(
-                        dataDirectory_, repo, abs, rel, profiles_,
-                        connection_->currentData().toString(), {}, {});
-                    newQuery({}, t.profileId, t.database, quesail::WorkspaceTabKind::Query, t.schema, true);
-                    if (auto *qp = currentPane())
-                        qp->openScriptFile(abs);
-                });
-        connect(repos, &ScriptRepoSidebar::insertScriptReferenceRequested, this,
-                [this](const QString &repo, const QString &abs, const QString &) {
-                    auto *qp = currentPane();
-                    if (!qp) {
-                        newQuery();
-                        qp = currentPane();
-                    }
-                    if (!qp || !qp->editor)
+ScriptRepoDock *MainWindow::ensureScriptRepoDock() {
+    if (scriptRepoDock_)
+        return scriptRepoDock_;
+    auto *workspaceSplit = findChild<QSplitter *>(QStringLiteral("workspaceSplitter"));
+    if (!workspaceSplit)
+        return nullptr;
+    const QList<int> prevSizes = workspaceSplit->sizes();
+    scriptRepoDock_ = new ScriptRepoDock(dataDirectory_, workspaceSplit);
+    scriptRepoDock_->hide();
+    workspaceSplit->addWidget(scriptRepoDock_);
+    workspaceSplit->setStretchFactor(0, 0);
+    workspaceSplit->setStretchFactor(1, 1);
+    workspaceSplit->setStretchFactor(2, 0);
+    if (prevSizes.size() == 2)
+        workspaceSplit->setSizes({prevSizes.at(0), prevSizes.at(1), 0});
+    connect(scriptRepoDock_, &ScriptRepoDock::closeRequested, this, [this] {
+        setScriptRepoDockVisible(false);
+    });
+    auto *repos = scriptRepoDock_->scriptRepos();
+    repos->setQueryLibraryInputProvider([this] {
+        return quesail::desktop::captureQueryLibraryMetadataInput(
+            profiles_,
+            snippets_ ? snippets_->library() : quesail::QuerySnippetLibrary{},
+            metadata_.get());
+    });
+    connect(repos, &ScriptRepoSidebar::openScriptRequested, this,
+            [this](const QString &repo, const QString &abs, const QString &rel) {
+                for (int i = 0; i < tabs_->count(); ++i) {
+                    if (auto *q = qobject_cast<QueryPane *>(tabs_->widget(i));
+                        q && QDir::cleanPath(q->script.path) == QDir::cleanPath(abs)) {
+                        tabs_->setCurrentIndex(i);
                         return;
-                    const QString directive = quesail::ui::formatScriptIncludeReference(abs, repo, qp->script.path);
-                    auto cursor = qp->editor->textCursor();
-                    if (cursor.positionInBlock() > 0)
-                        cursor.insertText(QStringLiteral("\n"));
-                    cursor.insertText(directive + QStringLiteral("\n"));
-                    qp->editor->setTextCursor(cursor);
-                    qp->editor->setFocus();
-                    status_->setText(quesail::trText(QStringLiteral("已插入脚本引用：%1")).arg(directive));
-                });
-        connect(repos, &ScriptRepoSidebar::openGitWorkspaceRequested, this, [this](const QString &repo) {
-            openGitWorkspace();
-            if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget()))
-                gp->setRepositoryPath(repo);
-        });
-        connect(repos, &ScriptRepoSidebar::openDiffRequested, this,
-                [this](const QString &repo, const QString &rel, bool staged) {
-                    openGitWorkspace();
-                    if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget())) {
-                        gp->setRepositoryPath(repo);
-                        gp->selectFileDiff(rel, staged);
                     }
-                });
-        connect(repos, &ScriptRepoSidebar::initQueryLibraryRequested, this, [this] {
-            QString r;
-            if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && scriptRepoDock_) {
-                scriptRepoDock_->scriptRepos()->mountAndActivateRepo(r, quesail::trText(QStringLiteral("查询库")));
-                setScriptRepoDockVisible(true);
-            }
-        });
-    }
+                }
+                const auto t = resolveRepoScriptTarget(
+                    dataDirectory_, repo, abs, rel, profiles_,
+                    connection_->currentData().toString(), {}, {});
+                newQuery({}, t.profileId, t.database, quesail::WorkspaceTabKind::Query, t.schema, true);
+                if (auto *qp = currentPane())
+                    qp->openScriptFile(abs);
+            });
+    connect(repos, &ScriptRepoSidebar::insertScriptReferenceRequested, this,
+            [this](const QString &repo, const QString &abs, const QString &) {
+                auto *qp = currentPane();
+                if (!qp) {
+                    newQuery();
+                    qp = currentPane();
+                }
+                if (!qp || !qp->editor)
+                    return;
+                const QString directive = quesail::ui::formatScriptIncludeReference(abs, repo, qp->script.path);
+                auto cursor = qp->editor->textCursor();
+                if (cursor.positionInBlock() > 0)
+                    cursor.insertText(QStringLiteral("\n"));
+                cursor.insertText(directive + QStringLiteral("\n"));
+                qp->editor->setTextCursor(cursor);
+                qp->editor->setFocus();
+                status_->setText(quesail::trText(QStringLiteral("已插入脚本引用：%1")).arg(directive));
+            });
+    connect(repos, &ScriptRepoSidebar::openGitWorkspaceRequested, this, [this](const QString &repo) {
+        openGitWorkspace();
+        if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget()))
+            gp->setRepositoryPath(repo);
+    });
+    connect(repos, &ScriptRepoSidebar::openDiffRequested, this,
+            [this](const QString &repo, const QString &rel, bool staged) {
+                openGitWorkspace();
+                if (auto *gp = qobject_cast<GitWorkspacePane *>(tabs_->currentWidget())) {
+                    gp->setRepositoryPath(repo);
+                    gp->selectFileDiff(rel, staged);
+                }
+            });
+    connect(repos, &ScriptRepoSidebar::initQueryLibraryRequested, this, [this] {
+        QString r;
+        if (initAndMountQueryLibraryGit(this, dataDirectory_, &r) && ensureScriptRepoDock()) {
+            scriptRepoDock_->scriptRepos()->mountAndActivateRepo(r, quesail::trText(QStringLiteral("查询库")));
+            setScriptRepoDockVisible(true);
+        }
+    });
+    return scriptRepoDock_;
+}
 
+void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
+    Q_UNUSED(workspaceSplit);
     auto *bar = quickEntries_ ? quickEntries_->utilityBar() : nullptr;
     if (!bar)
         return;
@@ -680,6 +690,8 @@ void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
 }
 
 void MainWindow::setScriptRepoDockVisible(bool visible) {
+    if (visible && !scriptRepoDock_)
+        ensureScriptRepoDock();
     if (!scriptRepoDock_)
         return;
     QPointer<ScriptRepoDock> dockGuard(scriptRepoDock_);

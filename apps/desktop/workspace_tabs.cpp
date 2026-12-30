@@ -143,7 +143,7 @@ protected:
         const int textW = fontMetrics().horizontalAdvance(tabText(index));
         const int iconW = tabIcon(index).isNull() ? 0 : iconSize().width() + 4;
         const auto* closeBtn = tabButton(index, QTabBar::RightSide);
-        const int closeW = closeBtn ? closeBtn->sizeHint().width() + 3 : 0;
+        const int closeW = closeBtn ? closeBtn->sizeHint().width() + 3 : (!tabData(index).toBool() ? 19 : 0);
         const int pad = compact ? 14 : 20;
         const int idealWidth = textW + iconW + closeW + pad;
         const int minW = compact ? 48 : 60;
@@ -446,6 +446,8 @@ void WorkspaceTabs::setCurrentIndex(int index) {
         return;
     if (!isTabVisible(index))
         setTabVisible(index, true);
+    if (!isPinned(index) && !tabBar()->tabButton(index, QTabBar::RightSide))
+        addCloseButton(index);
     QTabWidget::setCurrentIndex(index);
 }
 
@@ -516,9 +518,13 @@ int WorkspaceTabs::pinnedCount() const {
 
 void WorkspaceTabs::setRestoring(bool restoring) {
     restoring_ = restoring;
-    if (!restoring && currentWidget())
-        currentWidget()->setProperty(recentProperty, ++clock_);
-    scheduleLayout();
+    if (auto *bar = tabBar())
+        bar->setUpdatesEnabled(!restoring);
+    if (!restoring) {
+        if (currentWidget())
+            currentWidget()->setProperty(recentProperty, ++clock_);
+        scheduleLayout();
+    }
 }
 
 void WorkspaceTabs::restoreTabState(int index, bool pinned, qulonglong recent) {
@@ -562,6 +568,8 @@ void WorkspaceTabs::resizeEvent(QResizeEvent* event) {
 }
 
 void WorkspaceTabs::tabInserted(int index) {
+    if (restoring_)
+        return;
     addCloseButton(index);
     scheduleLayout();
 }
@@ -860,8 +868,13 @@ void WorkspaceTabs::fitTabs() {
             visible.insert(index);
     // Restore newly eligible tabs first so Qt always has an available selection.
     for (int i = 0; i < count(); ++i)
-        if (visible.contains(i) && !isTabVisible(i))
+        if (visible.contains(i) && !isTabVisible(i)) {
+            if (!isPinned(i) && !bar->tabButton(i, QTabBar::RightSide))
+                addCloseButton(i);
             setTabVisible(i, true);
+        } else if (visible.contains(i) && !isPinned(i) && !bar->tabButton(i, QTabBar::RightSide)) {
+            addCloseButton(i);
+        }
     for (int i = 0; i < count(); ++i)
         if (!visible.contains(i) && isTabVisible(i))
             setTabVisible(i, false);
