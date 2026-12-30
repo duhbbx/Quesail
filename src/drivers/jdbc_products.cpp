@@ -215,8 +215,13 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
     const QString directUrl = supportsDirectJdbcUrlMode(p.driver) ? p.jdbcConnectionUrl.trimmed() : QString{};
     if (!directUrl.isEmpty()) {
         spec.isolatedProcess = true;
-        spec.url = directUrl;
+        spec.url = (usesPostgresCompatibleSql(p.driver) && !p.database.isEmpty())
+            ? rewritePostgresJdbcUrlDatabase(directUrl, p.database) : directUrl;
         spec.supportsTransactions = !isHiveThrift(p.driver) && !isTrinoFamily(p.driver) && p.driver != DatabaseKind::Neo4j && p.driver != DatabaseKind::Memgraph;
+        if (usesPostgresCompatibleSql(p.driver)) {
+            spec.properties.insert("connectTimeout", QString::number(p.advanced.connectTimeout));
+            spec.properties.insert("socketTimeout", QString::number(p.advanced.readTimeout));
+        }
         if (isHiveThrift(p.driver)) {
             spec.cancelGraceMs = 8000;
             spec.expectedProduct = p.driver == DatabaseKind::Hive ? "Apache Hive" : "Spark SQL";
@@ -296,7 +301,11 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
             throw std::runtime_error("H2 文件路径不能包含 JDBC 选项分隔符");
         spec.url = "jdbc:h2:file:" + path.left(path.size() - 6) + ";IFEXISTS=TRUE;AUTO_SERVER=TRUE";
     } else {
-        const auto endpoint = serverEndpoint(p);
+        const bool clusterHost = (p.driver == DatabaseKind::OpenGauss || p.driver == DatabaseKind::GaussDb) &&
+            p.transportHost.isEmpty() && p.host.contains(QLatin1Char(','));
+        const auto endpoint = clusterHost
+            ? formatPostgresClusterEndpoints(p.host, p.transportPort ? p.transportPort : p.port)
+            : serverEndpoint(p);
         if (p.driver == DatabaseKind::H2) {
             const auto name = p.database;
             if (name.contains(QChar(0)) || name.contains(';') || name.contains('\\'))
@@ -311,7 +320,16 @@ static std::unique_ptr<Database> connectJdbcProductImpl(const ConnectionProfile&
             if (usesPostgresCompatibleSql(p.driver)) {
                 spec.properties.insert("connectTimeout", QString::number(p.advanced.connectTimeout));
                 spec.properties.insert("socketTimeout", QString::number(p.advanced.readTimeout));
-                spec.properties.insert("sslmode", "disable");
+                if (!p.tls) {
+                    spec.properties.insert("sslmode", "disable");
+                } else {
+                    const char* sslMode = p.ssl.verification == SslVerification::Identity ? "verify-full"
+                        : p.ssl.verification == SslVerification::CertificateAuthority ? "verify-ca" : "require";
+                    spec.properties.insert("sslmode", QString::fromLatin1(sslMode));
+                    if (!p.ssl.caFile.isEmpty()) spec.properties.insert("sslrootcert", p.ssl.caFile);
+                    if (!p.ssl.certificateFile.isEmpty()) spec.properties.insert("sslcert", p.ssl.certificateFile);
+                    if (!p.ssl.keyFile.isEmpty()) spec.properties.insert("sslkey", p.ssl.keyFile);
+                }
             }
         }
     }

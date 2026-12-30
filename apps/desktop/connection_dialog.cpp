@@ -1783,7 +1783,7 @@ void ConnectionDialog::updateDriver() {
     showRow(general_, jdbcMode_, directJdbcCapable); showRow(general_, jdbcUrlRow_, inUrlMode); showRow(general_, endpoint_, !local && !fileMode && !inUrlMode); showRow(general_, sqlDialect_, quesail::supportsUserDialectSelection(kind_));
     if (const auto* manual = quesail::manualJdbcProfile(kind_)) jdbcUrl_->setPlaceholderText(kind_ == K::Kyuubi ? QStringLiteral("jdbc:kyuubi://host:10009/default（支持 ZooKeeper HA：jdbc:kyuubi://zk1:2181,zk2:2181/db;serviceDiscoveryMode=zooKeeper;zooKeeperNamespace=kyuubi）") : QString::fromLatin1(manual->exampleUrl));
     else if (kind_ == K::Hive || kind_ == K::SparkSql) jdbcUrl_->setPlaceholderText(QStringLiteral("jdbc:hive2://zk1:2181,zk2:2181/default;serviceDiscoveryMode=zooKeeper;zooKeeperNamespace=hiveserver2"));
-    else jdbcUrl_->setPlaceholderText(kind_ == K::Dameng ? QStringLiteral("jdbc:dm://host1:5236,host2:5236/DMSERVER") : QStringLiteral("jdbc:<protocol>://host:port/database"));
+    else jdbcUrl_->setPlaceholderText(kind_ == K::Dameng ? QStringLiteral("jdbc:dm://host1:5236,host2:5236/DMSERVER") : kind_ == K::OpenGauss ? QStringLiteral("jdbc:opengauss://host1:5432,host2:5432/postgres?targetServerType=master") : kind_ == K::GaussDb ? QStringLiteral("jdbc:gaussdb://host1:8000,host2:8000/postgres?targetServerType=master") : QStringLiteral("jdbc:<protocol>://host:port/database"));
     if (jdbcUriFillBtn_) jdbcUriFillBtn_->setVisible(!local && !fileMode && !redis && !inUrlMode && !standaloneSsh);
     credentials_->parentWidget()->setVisible(hasCredentials);
     if (auto* label = qobject_cast<QLabel*>(credentials_->labelForField(user_)))

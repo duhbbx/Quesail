@@ -4,8 +4,10 @@
 
 #include "quesail/sql_dialect_override.hpp"
 
+#include <QHostAddress>
 #include <QRegularExpression>
 #include <QUrl>
+#include <stdexcept>
 
 namespace quesail {
 namespace {
@@ -68,8 +70,12 @@ DatabaseKind driverFromJdbcProtocol(const QString &protocol, DatabaseKind hintKi
         return DatabaseKind::MariaDB;
     if (protocol == QLatin1String("postgresql") || protocol == QLatin1String("pgsql"))
         return DatabaseKind::PostgreSQL;
-    if (protocol == QLatin1String("opengauss"))
-        return hintKind == DatabaseKind::MogDb ? DatabaseKind::MogDb : DatabaseKind::GaussDb;
+    if (protocol == QLatin1String("opengauss")) {
+        if (hintKind == DatabaseKind::MogDb || hintKind == DatabaseKind::GaussDb ||
+            hintKind == DatabaseKind::OpenGauss)
+            return hintKind;
+        return DatabaseKind::OpenGauss;
+    }
     if (protocol == QLatin1String("kingbase8") || protocol == QLatin1String("kingbase"))
         return DatabaseKind::Kingbase;
     if (protocol == QLatin1String("dm"))
@@ -526,6 +532,7 @@ bool supportsDirectJdbcUrlMode(DatabaseKind kind) {
     switch (kind) {
     case DatabaseKind::Dameng:
     case DatabaseKind::Db2:
+    case DatabaseKind::OpenGauss:
     case DatabaseKind::GaussDb:
     case DatabaseKind::Kingbase:
     case DatabaseKind::UxDb:
@@ -534,6 +541,100 @@ bool supportsDirectJdbcUrlMode(DatabaseKind kind) {
     default:
         return false;
     }
+}
+
+QString formatPostgresClusterEndpoints(const QString &rawHost, int defaultPort) {
+    const auto failInvalid = [] {
+        throw std::runtime_error("数据库主机名或 IP 地址无效");
+    };
+    if (defaultPort < 1 || defaultPort > 65535)
+        failInvalid();
+    const QString trimmedAll = rawHost.trimmed();
+    if (trimmedAll.isEmpty())
+        failInvalid();
+    static const QRegularExpression validHostname(QStringLiteral("^[A-Za-z0-9_.-]+$"));
+    const QStringList rawTokens = trimmedAll.split(QLatin1Char(','), Qt::KeepEmptyParts);
+    QStringList formatted;
+    formatted.reserve(int(rawTokens.size()));
+    for (const QString &rawToken : rawTokens) {
+        const QString token = rawToken.trimmed();
+        if (token.isEmpty())
+            failInvalid();
+        QString host;
+        int port = defaultPort;
+        bool isIpv6 = false;
+        if (token.startsWith(QLatin1Char('['))) {
+            const int closeIdx = token.indexOf(QLatin1Char(']'));
+            if (closeIdx <= 1)
+                failInvalid();
+            host = token.mid(1, closeIdx - 1);
+            if (QHostAddress(host).protocol() != QAbstractSocket::IPv6Protocol || host.contains(QLatin1Char('%')))
+                failInvalid();
+            isIpv6 = true;
+            if (closeIdx + 1 < int(token.size())) {
+                if (token[closeIdx + 1] != QLatin1Char(':'))
+                    failInvalid();
+                bool ok = false;
+                port = token.mid(closeIdx + 2).toInt(&ok);
+                if (!ok || port < 1 || port > 65535)
+                    failInvalid();
+            }
+        } else if (int(rawTokens.size()) == 1 &&
+                   QHostAddress(token).protocol() == QAbstractSocket::IPv6Protocol) {
+            if (token.contains(QLatin1Char('%')))
+                failInvalid();
+            host = token;
+            isIpv6 = true;
+        } else {
+            const int colonIdx = token.lastIndexOf(QLatin1Char(':'));
+            if (colonIdx > 0 && token.indexOf(QLatin1Char(':')) == colonIdx) {
+                host = token.left(colonIdx).trimmed();
+                bool ok = false;
+                port = token.mid(colonIdx + 1).toInt(&ok);
+                if (!ok || port < 1 || port > 65535)
+                    failInvalid();
+            } else {
+                host = token;
+            }
+            if (!validHostname.match(host).hasMatch())
+                failInvalid();
+        }
+        formatted.append((isIpv6 ? (QLatin1Char('[') + host + QLatin1Char(']')) : host) +
+                         QLatin1Char(':') + QString::number(port));
+    }
+    return formatted.join(QLatin1Char(','));
+}
+
+QString rewritePostgresJdbcUrlDatabase(const QString &jdbcUrl, const QString &database) {
+    const QString trimmed = jdbcUrl.trimmed();
+    if (trimmed.isEmpty() || database.isEmpty())
+        return jdbcUrl;
+    const int schemeSep = trimmed.indexOf(QLatin1String("://"));
+    if (schemeSep < 0)
+        return jdbcUrl;
+    const int authorityStart = schemeSep + 3;
+    int authorityEnd = int(trimmed.size());
+    for (int i = authorityStart; i < int(trimmed.size()); ++i) {
+        const QChar ch = trimmed[i];
+        if (ch == QLatin1Char('/') || ch == QLatin1Char('?') ||
+            ch == QLatin1Char(';') || ch == QLatin1Char('#')) {
+            authorityEnd = i;
+            break;
+        }
+    }
+    const QString encoded = QString::fromLatin1(QUrl::toPercentEncoding(database));
+    if (authorityEnd < int(trimmed.size()) && trimmed[authorityEnd] == QLatin1Char('/')) {
+        int pathEnd = int(trimmed.size());
+        for (int i = authorityEnd + 1; i < int(trimmed.size()); ++i) {
+            const QChar ch = trimmed[i];
+            if (ch == QLatin1Char('?') || ch == QLatin1Char(';') || ch == QLatin1Char('#')) {
+                pathEnd = i;
+                break;
+            }
+        }
+        return trimmed.left(authorityEnd) + QLatin1Char('/') + encoded + trimmed.mid(pathEnd);
+    }
+    return trimmed.left(authorityEnd) + QLatin1Char('/') + encoded + trimmed.mid(authorityEnd);
 }
 
 QString validateDirectJdbcUrl(const QString &rawUrl) {

@@ -1,4 +1,5 @@
 #include "quesail/intersystems.hpp"
+#include "quesail/partition_spec.hpp"
 #include "quesail/sql/compiler/language_options.hpp"
 #include "h2_objects.hpp"
 #include "quesail/redshift_catalog.hpp"
@@ -14,6 +15,7 @@
 #include "jdbc_catalog.hpp"
 #include "quesail/postgres_routine.hpp"
 #include "postgres_catalog_names.hpp"
+#include "jdbc_catalog_gauss.hpp"
 #include "jdbc_catalog_views.hpp"
 #include <QHash>
 #include <QRegularExpression>
@@ -816,27 +818,24 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
     } else if (parent.kind == "connection" && usesPostgresDatabaseCatalogJdbc(profile.driver)) {
         const PostgresCatalogNames names(profile.driver);
         const auto databases = db.execute("SELECT datname,oid::text FROM "+names.object("database")+
-            " WHERE datallowconn AND NOT datistemplate AND "+names.builtin("has_database_privilege")+"(datname,'CONNECT') "
-            "ORDER BY datname", {1000,1048576,2048}, cancel);
-        out.error=databases.error;
-        out.cancelled=databases.cancelled;
-        out.truncated=databases.truncated || databases.cellTruncated;
+            " WHERE datallowconn AND NOT datistemplate AND "+names.builtin("has_database_privilege")+"(datname,'CONNECT') ORDER BY datname",
+            {1000,1048576,2048}, cancel);
+        out.error=databases.error; out.cancelled=databases.cancelled; out.truncated=databases.truncated || databases.cellTruncated;
         for (const auto& row:databases.rows) {
             const auto name=row.value(0).toString();
             if (name.isEmpty()) continue;
-            add("database",name);
-            out.nodes.last().database=name;
-            out.nodes.last().key=row.value(1).toString();
+            add("database",name); out.nodes.last().database=name; out.nodes.last().key=row.value(1).toString();
         }
+        if (usesGaussJdbc(profile.driver) && out.error.isEmpty() && !out.cancelled)
+            jdbc_gauss_detail::ensureGaussJdbcConfiguredDatabase(profile, parent, out.nodes);
     } else if (parent.kind == "connection" && profile.driver == DatabaseKind::MogDb) {
         const auto database=requirePostgresJdbcDatabase(db,{},cancel);
-        add("database",database);
-        out.nodes.last().database=database;
+        add("database",database); out.nodes.last().database=database;
     } else if (parent.kind == "connection" ||
                (parent.kind == "database" && (hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver)))) {
         const bool scoped = hasGaussDatabaseNode(profile.driver) || usesPostgresDatabaseCatalogJdbc(profile.driver);
-        const auto database = scoped
-            ? requirePostgresJdbcDatabase(db,parent.database,cancel,profile.driver) : parent.database;
+        const auto database = scoped ? requirePostgresJdbcDatabase(db,parent.database,cancel,profile.driver) : parent.database;
+        if (usesGaussJdbc(profile.driver) && jdbc_gauss_detail::tryLoadGaussJdbcSchemas(db, parent, database, out, cancel)) return out;
         const auto rows = load(JdbcMetadata::Schemas);
         if (profile.driver==DatabaseKind::Phoenix) {
             add("functions","函数");
@@ -981,6 +980,7 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
                 }
             }
         }
+        if (usesGaussJdbc(profile.driver) && jdbc_gauss_detail::tryLoadGaussJdbcRelations(db, parent, out, cancel)) return out;
         const auto rows = load(JdbcMetadata::Tables);
         for (const auto& row : rows.result.rows) {
             if (((profile.driver==DatabaseKind::Phoenix || usesVerifiedJdbcBaseTables(profile.driver)) && rows.get(row,"TABLE_SCHEM").toString()!=parent.schema) ||
@@ -1016,15 +1016,13 @@ CatalogResult loadJdbcCatalog(Database& db, const ConnectionProfile& profile, co
             add("indexes","索引");
         }
         if(supportsCrossDatabaseTriggers(profile.driver))add("triggers","触发器");
-        if (usesGaussJdbc(profile.driver) && parent.kind == "table")
+        if (usesGaussJdbc(profile.driver) && parent.kind == "table") {
             add("constraints", "约束");
+            if (supportsRelationalTablePartitions(profile.driver)) add("partitions", "分区");
+        }
         if (profile.driver==DatabaseKind::DatabricksSql) {
             out.nodes.last().tableProperties["databricksRelationKind"]=parent.kind;
-            if (parent.kind=="table" && parent.database!="hive_metastore") {
-                add("indexes","主键");
-                add("foreignKeys","外键");
-                add("checks","检查");
-            }
+            if (parent.kind=="table" && parent.database!="hive_metastore") { add("indexes","主键"); add("foreignKeys","外键"); add("checks","检查"); }
         }
         if (profile.driver==DatabaseKind::Teradata && parent.kind=="table") {
             add("indexes","索引");
@@ -1542,9 +1540,10 @@ MetadataSnapshot collectJdbcMetadata(Database& db, const ConnectionProfile& p, c
         out.objects << std::move(object);
     }
     if (scopedPostgres) {
+        if (usesGaussJdbc(p.driver)) jdbc_gauss_detail::supplementGaussJdbcMetadataRelations(db, scope, out, relations, cancel);
         const auto views=db.executeBound(
             "SELECT n.nspname,c.relname FROM " +
-            (hasGaussDatabaseNode(p.driver) ? "pg_catalog.gs_matview m JOIN pg_catalog.pg_class c ON c.oid=m.matviewid" : names.object("class") + " c") +
+            (usesGaussJdbc(p.driver) ? "pg_catalog.gs_matview m JOIN pg_catalog.pg_class c ON c.oid=m.matviewid" : names.object("class") + " c") +
             " JOIN " + names.object("namespace") + " n ON n.oid=c.relnamespace WHERE c.relkind='m'" +
             QString(scope.isEmpty() ? "" : " AND n.nspname=?")+" ORDER BY n.nspname,c.relname",
             scope.isEmpty() ? QVector<QVariant>{} : QVector<QVariant>{scope},{2000,2097152,2048},cancel);
