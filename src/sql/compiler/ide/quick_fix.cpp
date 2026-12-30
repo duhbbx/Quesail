@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/quick_fix.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
 #include "quesail/sql/compiler/cpct_repair.hpp"
@@ -926,9 +927,9 @@ std::vector<QuickFix> computeSqlQuickFixes(Dialect dialect,
           for (unsigned char ch : num.value) {
             if (!std::isdigit(ch)) return std::nullopt;
           }
-          const int yr = std::stoi(num.value);
-          if (yr < 1900 || yr > 9998) return std::nullopt;
-          return std::make_pair(colSql, yr);
+          const auto yrOpt = parseStrictInt(num.value);
+          if (!yrOpt || *yrOpt < 1900 || *yrOpt > 9998) return std::nullopt;
+          return std::make_pair(colSql, *yrOpt);
         };
         auto parsed = extractYearPair(e.operands[0], e.operands[1]);
         if (!parsed) parsed = extractYearPair(e.operands[1], e.operands[0]);

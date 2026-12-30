@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/sql/optimizer/smt_arithmetic_solver.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -81,8 +82,7 @@ std::vector<Tok> lexPredicate(std::string_view src) {
       const std::size_t start = i;
       while (i < n && (std::isdigit(static_cast<unsigned char>(src[i])) || src[i] == '.')) ++i;
       const std::string txt(src.substr(start, i - start));
-      double v = 0.0;
-      try { v = std::stod(txt); } catch (...) { v = 0.0; }
+      const double v = compiler::parseStrictDouble(txt).value_or(0.0);
       out.push_back(Tok{TokKind::Number, txt, txt, v});
       continue;
     }

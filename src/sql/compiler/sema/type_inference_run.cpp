@@ -1,6 +1,7 @@
 #include "type_inference_internal.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <cmath>
 #include <cstdint>
 namespace quesail::sql::compiler {
@@ -497,15 +498,10 @@ void TypeInferenceEngine::run(const std::vector<QueryId> &bindingOrder,
           // represented literal fractions; defer dynamic input/range coercion.
           if (literal->kind==ExprKind::Number && literal->value.size()<=128 &&
               literal->value.find_first_of(".eE")!=std::string::npos) {
-            try {
-              std::size_t consumed=0;
-              const auto number=std::stod(literal->value,&consumed);
-              if (consumed==literal->value.size() && std::isfinite(number) &&
-                  std::abs(number)<=9007199254740991.0 && std::floor(number)!=number)
+            if (const auto number = parseStrictDouble(literal->value)) {
+              if (std::abs(*number)<=9007199254740991.0 && std::floor(*number)!=*number)
                 c.report(DiagnosticCode::InvalidQueryShape,bound.origin,
                          "SQLite pagination literal cannot be losslessly converted to an integer");
-            } catch (const std::exception &) {
-              // Overflow and platform-dependent input parsing need native facts.
             }
           }
         }

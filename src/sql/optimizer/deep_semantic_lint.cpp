@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/dialect_spec.hpp"
 #include "quesail/sql/compiler/lexer_bridge.hpp"
 #include "quesail/sql/compiler/semistructured_fd_analysis.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
@@ -228,7 +229,9 @@ std::vector<compiler::Diagnostic> runDeepSemanticLint(
           toks[i + 3].raw == ")" && toks[i + 4].raw == "=" &&
           toks[i + 5].kind == compiler::lexer_bridge::BridgeTokenKind::Number &&
           isAllDigits(toks[i + 5].raw)) {
-        const int yr = std::stoi(toks[i + 5].raw);
+        const auto yrOpt = compiler::parseStrictInt(toks[i + 5].raw);
+        if (!yrOpt) continue;
+        const int yr = *yrOpt;
         const std::string repl = toks[i + 2].raw + " >= '" + std::to_string(yr) +
                                  "-01-01' AND " + toks[i + 2].raw + " < '" +
                                  std::to_string(yr + 1) + "-01-01'";
@@ -284,8 +287,11 @@ std::vector<compiler::Diagnostic> runDeepSemanticLint(
            toks[i + 3].raw == "<=" || toks[i + 3].raw == "=") &&
           toks[i + 4].kind == compiler::lexer_bridge::BridgeTokenKind::Number &&
           isAllDigits(toks[i + 2].raw) && isAllDigits(toks[i + 4].raw)) {
-        const long long n = std::stoll(toks[i + 2].raw);
-        const long long m = std::stoll(toks[i + 4].raw);
+        const auto nOpt = compiler::parseStrictInt64(toks[i + 2].raw);
+        const auto mOpt = compiler::parseStrictInt64(toks[i + 4].raw);
+        if (!nOpt || !mOpt) continue;
+        const long long n = *nOpt;
+        const long long m = *mOpt;
         const long long rhsVal = (toks[i + 1].raw == "+") ? (m - n) : (m + n);
         const std::string repl = toks[i].raw + " " + toks[i + 3].raw + " " + std::to_string(rhsVal);
         compiler::Diagnostic d;

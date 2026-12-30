@@ -1,5 +1,6 @@
 #pragma once
 
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -304,13 +305,13 @@ private:
         if (pos_ < s_.size() && (s_[pos_] == '+' || s_[pos_] == '-')) ++pos_;
         while (pos_ < s_.size() && std::isdigit(static_cast<unsigned char>(s_[pos_]))) ++pos_;
       }
-      try {
-        out = std::stod(std::string(s_.substr(start, pos_ - start)));
-        return true;
-      } catch (...) {
+      const auto parsed = compiler::parseStrictDouble(s_.substr(start, pos_ - start));
+      if (!parsed) {
         err = "JSON number out of range";
         return false;
       }
+      out = *parsed;
+      return true;
     }
     err = std::string("unexpected JSON character '") + c + "'";
     return false;

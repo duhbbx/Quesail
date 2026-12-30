@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/mysql_numeric.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "mysql_array_index.hpp"
 #include "mysql_json_functions.hpp"
 #include "mysql_generated.hpp"
@@ -354,13 +355,7 @@ class Semantics {
             value.value.find_first_not_of("0123456789") == std::string::npos;
         const bool integralFrame =
             spec.frameUnit == "ROWS" || spec.frameUnit == "GROUPS";
-        std::optional<long double> numeric;
-        try {
-          const auto v = std::stold(value.value);
-          if (std::isfinite(v))
-            numeric = v;
-        } catch (...) {
-        }
+        const std::optional<long double> numeric = parseStrictLongDouble(value.value);
         // PostgreSQL coerces ROWS/GROUPS expressions to int8 (including
         // numeric literals); rejecting every decimal would be a false error.
         const bool pgIntegerCoercion =

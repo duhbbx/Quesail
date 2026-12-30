@@ -1,4 +1,5 @@
 #include "quesail/sql/compiler/formatter.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -286,13 +287,12 @@ bool applySingleOption(const std::string &key,
       errorOut = "expected unsigned integer in SQL format config";
       return false;
     }
-    unsigned long number = 0;
-    try {
-      number = std::stoul(value);
-    } catch (...) {
+    const auto parsed = compiler::parseStrictUlong(value);
+    if (!parsed) {
       errorOut = "SQL format option is out of range";
       return false;
     }
+    const unsigned long number = *parsed;
     if (number < min || number > max) {
       errorOut = "SQL format option is out of range";
       return false;
@@ -980,14 +980,18 @@ void applyEditorConfigForPath(std::string_view scriptPath, FormatStyle &style) {
         if (v == "tab") style.useTabs = true;
         else if (v == "space") style.useTabs = false;
       } else if (k == "indent_size" && !v.empty() && v.find_first_not_of("0123456789") == std::string::npos) {
-        const unsigned n = static_cast<unsigned>(std::clamp(std::stoul(v), 1ul, 8ul));
-        style.indentWidth = n;
-        sawIndentSize = true;
+        if (const auto parsed = compiler::parseStrictUlong(v)) {
+          style.indentWidth = static_cast<unsigned>(std::clamp(*parsed, 1ul, 8ul));
+          sawIndentSize = true;
+        }
       } else if (k == "tab_width" && !v.empty() && v.find_first_not_of("0123456789") == std::string::npos) {
-        style.tabWidth = static_cast<unsigned>(std::clamp(std::stoul(v), 1ul, 8ul));
+        if (const auto parsed = compiler::parseStrictUlong(v))
+          style.tabWidth = static_cast<unsigned>(std::clamp(*parsed, 1ul, 8ul));
       } else if (k == "continuation_indent_size" && !v.empty() && v.find_first_not_of("0123456789") == std::string::npos) {
-        style.continuationIndentWidth = static_cast<unsigned>(std::clamp(std::stoul(v), 0ul, 16ul));
-        sawContIndent = true;
+        if (const auto parsed = compiler::parseStrictUlong(v)) {
+          style.continuationIndentWidth = static_cast<unsigned>(std::clamp(*parsed, 0ul, 16ul));
+          sawContIndent = true;
+        }
       } else if (k == "end_of_line") {
         if (v == "lf") style.lineEnding = LineEnding::LF;
         else if (v == "crlf") style.lineEnding = LineEnding::CRLF;
@@ -996,8 +1000,8 @@ void applyEditorConfigForPath(std::string_view scriptPath, FormatStyle &style) {
         else if (v == "false") style.finalNewline = false;
       } else if (k == "max_line_length") {
         if (v == "off") style.columnLimit = 0;
-        else if (!v.empty() && v.find_first_not_of("0123456789") == std::string::npos)
-          style.columnLimit = static_cast<unsigned>(std::clamp(std::stoul(v), 40ul, 240ul));
+        else if (const auto parsed = compiler::parseStrictUlong(v))
+          style.columnLimit = static_cast<unsigned>(std::clamp(*parsed, 40ul, 240ul));
       }
     }
     if (sawIndentSize && !sawContIndent) {

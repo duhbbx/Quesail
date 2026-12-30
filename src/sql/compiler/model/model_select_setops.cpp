@@ -3,6 +3,8 @@
 #include "model_internal.hpp"
 #include "mysql_variables.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
+#include <cstdint>
 #include <functional>
 
 namespace quesail::sql::compiler::model_detail {
@@ -227,17 +229,11 @@ bool Lowering::lowerCtesAndSetOp(const ModelStatement &s, ModelSelect &m,
           c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
                    "set ORDER BY cannot use an operand table qualifier");
         else if (expression.kind == ExprKind::Number) {
-          bool valid = false;
-          try {
-            auto n = std::stoull(expression.value);
-            valid = expression.value.find_first_not_of("0123456789") ==
-                        std::string::npos &&
-                    n > 0 &&
-                    (!definition.arityKnown || n <= definition.columns.size());
-            if (valid && definition.arityKnown)
-              expression.outputColumn = std::size_t(n - 1);
-          } catch (...) {
-          }
+          const auto n = parseStrictUint64(expression.value);
+          const bool valid = n && *n > 0 &&
+                             (!definition.arityKnown || *n <= definition.columns.size());
+          if (valid && definition.arityKnown)
+            expression.outputColumn = std::size_t(*n - 1);
           if (!valid)
             c.report(DiagnosticCode::InvalidQueryShape, expression.origin,
                      "set ORDER BY position is outside the output column list");

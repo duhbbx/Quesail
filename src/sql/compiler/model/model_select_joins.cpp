@@ -3,6 +3,7 @@
 #include "model_internal.hpp"
 #include "mysql_variables.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -433,8 +434,15 @@ void Lowering::bindSelectAndDmlBlock(const ModelStatement &s, ModelSelect &m, co
       }
       if (!positions || !integer)
         return;
-      try {
-        auto number = std::stoull(literal.value);
+      const auto parsedNumber = parseStrictUint64(literal.value);
+      if (!parsedNumber) {
+        c.report(DiagnosticCode::InvalidQueryShape, e.origin,
+                 std::string(clause) +
+                     " position is outside the SELECT list");
+        return;
+      }
+      {
+        auto number = *parsedNumber;
         if (!number || (h2Group && e.kind == ExprKind::Unary && e.value == "-") || (!starOutput && number > m.projections.size()) ||
             (outputWidth && number > *outputWidth)) {
           if (c.options.extension == SqlExtension::ClickHouse && std::string_view(clause) == "GROUP BY") return; c.report(DiagnosticCode::InvalidQueryShape, e.origin,
@@ -458,9 +466,6 @@ void Lowering::bindSelectAndDmlBlock(const ModelStatement &s, ModelSelect &m, co
             number -= width;
           }
         }
-      } catch (const std::out_of_range &) {
-        c.report(DiagnosticCode::InvalidQueryShape, e.origin,
-                 std::string(clause) + " position is outside the SELECT list");
       }
     };
     if (m.kind == StatementKind::Select) {

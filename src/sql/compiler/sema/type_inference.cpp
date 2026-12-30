@@ -1,6 +1,7 @@
 #include "type_inference_internal.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/dialect_semantic_traits.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 namespace quesail::sql::compiler {
 namespace type_inference_detail {
 
@@ -344,7 +345,7 @@ SqlType TypeInferenceEngine::expression(QueryId query,ExprId id,std::size_t dept
         type.bits = reg->size;
         type.unsignedInteger = false;
       } else if (reg->type == TypeFamily::Timestamp) {
-        type.precision = e.operands.empty() ? reg->size : std::stoi(q.expressions.at(e.operands.front()).value);
+        type.precision = e.operands.empty() ? reg->size : parseStrictInt(q.expressions.at(e.operands.front()).value).value_or(reg->size);
         type.timeZone = TimeZoneKind::Without;
       } else if (reg->type == TypeFamily::Time) {
         type.precision = 0;

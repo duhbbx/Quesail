@@ -1,5 +1,6 @@
 #include "quesail/sql/compiler/dialect_features.hpp"
 #include "quesail/sql/compiler/operator_catalog.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
 #include "quesail/sql/optimizer/rex_semantic.hpp"
 #include "optimizer_internal.hpp"
@@ -118,11 +119,9 @@ class Builder {
     if (e.kind != ModelExprKind::Number || e.value.empty() ||
         e.value.find_first_not_of("0123456789") != std::string::npos)
       return {};
-    try {
-      auto n = std::stod(e.value);
-      if (std::isfinite(n) && n <= 9007199254740991.0)
-        return n;
-    } catch (...) {
+    if (const auto n = compiler::parseStrictDouble(e.value)) {
+      if (*n <= 9007199254740991.0)
+        return *n;
     }
     return {};
   }

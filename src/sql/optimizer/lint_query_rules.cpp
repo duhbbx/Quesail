@@ -4,6 +4,7 @@
 #include "quesail/sql/optimizer/lint.hpp"
 #include "quesail/sql/optimizer/lint_custom_rules.hpp"
 #include "quesail/sql/optimizer/procedural_flow.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "quesail/sql/compiler/quick_fix.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
@@ -113,18 +114,15 @@ RexId StatementRexEnv::lowerWithFallback(const ModelStatement &stmt, ExprId id, 
       return internFallbackCol(e);
     case ModelExprKind::Number: {
       RexNode n;
-      try {
+      if (const auto v = compiler::parseStrictInt64(e.value)) {
+        n.kind = RexKind::Int64;
+        n.intValue = *v;
+      } else {
         std::size_t parsed = 0;
-        const auto v = std::stoll(e.value, &parsed, 10);
-        if (parsed == e.value.size()) {
-          n.kind = RexKind::Int64;
-          n.intValue = v;
-        } else {
-          n.kind = RexKind::Double;
-          n.doubleValue = std::stod(e.value);
-        }
-      } catch (...) {
-        return 0;
+        const auto dv = compiler::parsePrefixDouble(e.value, parsed);
+        if (!dv) return 0;
+        n.kind = RexKind::Double;
+        n.doubleValue = *dv;
       }
       n.sqlType = e.sqlType;
       n.origin = e.origin;

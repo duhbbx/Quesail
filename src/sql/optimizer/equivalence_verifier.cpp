@@ -4,6 +4,7 @@
 #include "quesail/sql/compiler/compiler.hpp"
 #include "quesail/sql/compiler/dialect_registry.hpp"
 #include "quesail/sql/compiler/query_inspection.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include "quesail/sql/optimizer/colored_egraph.hpp"
 #include "quesail/sql/optimizer/egglog_lattice.hpp"
 #include "quesail/sql/optimizer/rel_egraph.hpp"
@@ -11,6 +12,7 @@
 #include "quesail/sql/optimizer/usemiring_equivalence.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <map>
 #include <sstream>
 #include <unordered_set>
@@ -64,15 +66,10 @@ void extractGuidedConstants(const compiler::ModelProgram &program, GuidedConstan
       if (compiler::isModelNumberExpr(ex) && !ex.value.empty()) {
         if (ex.value.find('.') == std::string::npos && ex.value.find('e') == std::string::npos &&
             ex.value.find('E') == std::string::npos) {
-          try {
-            std::size_t idx = 0;
-            const long long v = std::stoll(ex.value, &idx, 10);
-            if (idx == ex.value.size()) {
-              if (v > std::numeric_limits<std::int64_t>::min()) addInt(v - 1);
-              addInt(v);
-              if (v < std::numeric_limits<std::int64_t>::max()) addInt(v + 1);
-            }
-          } catch (...) {
+          if (const auto v = compiler::parseStrictInt64(ex.value)) {
+            if (*v > std::numeric_limits<std::int64_t>::min()) addInt(*v - 1);
+            addInt(*v);
+            if (*v < std::numeric_limits<std::int64_t>::max()) addInt(*v + 1);
           }
         }
       } else if (compiler::isModelStringExpr(ex)) {

@@ -1,5 +1,6 @@
 #include "quesail/sql/optimizer/plan_compare.hpp"
 #include "quesail/sql/optimizer/dialect_policy.hpp"
+#include "quesail/sql/compiler/number_parse.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -11,17 +12,7 @@
 namespace quesail::sql::optimizer {
 namespace {
 
-std::optional<double> parseStrictDouble(std::string_view text) noexcept {
-  if (text.empty())
-    return std::nullopt;
-  std::string buf(text);
-  char *end = nullptr;
-  errno = 0;
-  const double v = std::strtod(buf.c_str(), &end);
-  if (errno == ERANGE || end != buf.c_str() + buf.size() || !std::isfinite(v))
-    return std::nullopt;
-  return v;
-}
+using compiler::parseStrictDouble;
 
 std::string toLowerCopy(std::string_view s) {
   std::string out(s);
