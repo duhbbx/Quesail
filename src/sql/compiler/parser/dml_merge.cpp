@@ -129,9 +129,8 @@ void Parser::conflict(ModelStatement &s) {
           checkStop(context_);
           if (assigned.count(id)) continue;
           const auto &value = astExpr(id);
-          context_.report(DiagnosticCode::InvalidQueryShape, value.origin,
+          failAt(DiagnosticCode::InvalidQueryShape, value.origin,
                           "VALUES(column) must stand alone in this openGauss compatibility mode");
-          throw ParseFailure{};
         }
       }
     }

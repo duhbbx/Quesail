@@ -286,9 +286,8 @@ std::string mySqlLiteralCharacterSet(std::string_view introducer) {
 ExprId Parser::mySqlJsonCall(QualifiedName name, std::size_t begin, const MySqlJsonFunction &fn) {
   const std::string label(fn.name);
   if (!fn.available(context_.dialect, context_.options)) {
-    context_.report(DiagnosticCode::UnsupportedVersion, name.front().range,
+    failAt(DiagnosticCode::UnsupportedVersion, name.front().range,
                     label + " is unavailable in the selected database version");
-    throw ParseFailure{};
   }
   auto call = makeExpr(ExprKind::Call, {begin, begin}, "", std::move(name));
   if (!at(")")) {

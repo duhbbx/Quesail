@@ -78,9 +78,8 @@ IndexElement Parser::defaultMysqlIndexKey(const ModelDdl &owner, bool special, b
       const auto &root = astExpr(key.expression);
       if (root.origin.begin != cast.begin || (root.kind != ExprKind::Cast &&
           !(root.kind == ExprKind::Convert && root.value == "CAST CHARACTER SET"))) {
-        context_.report(DiagnosticCode::InvalidQueryShape, key.mysqlArray->keyword,
+        failAt(DiagnosticCode::InvalidQueryShape, key.mysqlArray->keyword,
                         "多值索引的 CAST 必须是整个键表达式");
-        throw ParseFailure{};
       }
     }
     expect(")");
@@ -96,8 +95,7 @@ IndexElement Parser::defaultMysqlIndexKey(const ModelDdl &owner, bool special, b
       const auto location = current().range;
       const auto length = ddlUnsignedInteger();
       if (!length || length > UINT32_MAX) {
-        context_.report(DiagnosticCode::InvalidQueryShape, location, "index prefix length requires a positive integer");
-        throw ParseFailure{};
+        failAt(DiagnosticCode::InvalidQueryShape, location, "index prefix length requires a positive integer");
       }
       key.prefixLength = node(ExprKind::Number, location, std::to_string(length), {}, {});
       expect(")");
@@ -375,9 +373,8 @@ BasicTableIndex<std::string> Parser::tableIndex(const ModelDdl &owner, bool *ifN
     index.visibility = vis;
   }
   if (ifNotExists && syn.isOceanBase && index.visibility && !index.visibility->visible) {
-    context_.report(DiagnosticCode::UnsupportedSyntax, index.visibility->origin,
+    failAt(DiagnosticCode::UnsupportedSyntax, index.visibility->origin,
                     "OceanBase ADD INDEX ignores INVISIBLE; set it with ALTER INDEX after creation");
-    throw ParseFailure{};
   }
   index.origin.end=previous().range.end;
   return index;

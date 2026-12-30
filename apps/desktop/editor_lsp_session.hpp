@@ -108,6 +108,12 @@ public:
       std::string_view sourceSql,
       std::string_view targetSql) const;
 
+  sql::optimizer::MigrationSafetyReport proveMigrationSafety(
+      const std::string &uri,
+      sql::compiler::DialectProfile profile,
+      std::string_view upMigrationSql,
+      const sql::optimizer::MigrationSafetyOptions &options = {}) const;
+
   bool hasDocument(const std::string &uri) const;
 
   bool loadSchemaSql(

@@ -374,8 +374,7 @@ ModelStatement Parser::merge() {
         fail("Db2 MERGE SIGNAL requires a five-character SQLSTATE literal");
       const auto state = take();
       if (!validDb2MergeSqlState(state.value)) {
-        context_.report(DiagnosticCode::InvalidQueryShape, state.range, "invalid SQLSTATE for Db2 MERGE SIGNAL");
-        throw ParseFailure{};
+        failAt(DiagnosticCode::InvalidQueryShape, state.range, "invalid SQLSTATE for Db2 MERGE SIGNAL");
       }
       auto &signal = clause.db2Signal.emplace(Db2MergeSignal{state.value, state.range, 0});
       offer({"SET MESSAGE_TEXT"});
@@ -446,9 +445,8 @@ ModelStatement Parser::merge() {
         const auto &value = astExpr(roots.back());
         roots.pop_back();
         if (value.query) {
-          context_.report(DiagnosticCode::InvalidQueryShape, value.origin,
+          failAt(DiagnosticCode::InvalidQueryShape, value.origin,
                           "Derby MERGE WHEN branches do not support subqueries");
-          throw ParseFailure{};
         }
         roots.insert(roots.end(), value.operands.begin(), value.operands.end());
       }

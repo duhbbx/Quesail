@@ -36,9 +36,8 @@ ExprId Parser::starRocksQualify(const ModelStatement &select) {
   for (const auto &projection : select.projections) {
     const auto &item = astExpr(projection.expression);
     if (item.kind != ExprKind::Name) {
-      context_.report(DiagnosticCode::ExpectedToken, item.origin,
+      failAt(DiagnosticCode::ExpectedToken, item.origin,
                       "StarRocks QUALIFY requires named columns in the SELECT list");
-      throw ParseFailure{};
     }
   }
 
@@ -496,9 +495,8 @@ Parser::PendingWindow Parser::inheritWindow(PendingWindow child,
         !child.spec.ordering.empty() && !parent.spec.ordering.empty() ? "ORDER BY" :
         !child.spec.frameUnit.empty() && !parent.spec.frameUnit.empty() ? "frame" : nullptr;
     if (conflict) {
-      context_.report(DiagnosticCode::InvalidQueryShape, location,
+      failAt(DiagnosticCode::InvalidQueryShape, location,
                       std::string("a named window cannot redefine ") + conflict);
-      throw ParseFailure{};
     }
     const auto &partition = child.spec.partitions ? child : parent;
     const auto &order = child.spec.ordering.empty() ? parent : child;
@@ -859,9 +857,8 @@ ExprId Parser::window(ExprId base) {
           (fraction.value == "-" || fraction.value == "+");
       const auto &literal = signedLiteral ? astExpr(fraction.operands.front()) : fraction;
       if (literal.kind != ExprKind::Number || !unitFraction(literal.value, signedLiteral && fraction.value == "-")) {
-        context_.report(DiagnosticCode::InvalidQueryShape, fraction.origin,
+        failAt(DiagnosticCode::InvalidQueryShape, fraction.origin,
                         "SQL Server percentile requires a numeric literal between 0 and 1");
-        throw ParseFailure{};
       }
     }
     const auto withinBegin = current().range.begin;
@@ -1046,9 +1043,8 @@ void Parser::windowClause(ModelStatement &) {
     }
     if (!scope->definitions.emplace(key, std::move(definition)).second) {
       if(deferWindowError(DiagnosticCode::DuplicateAlias,name.range,"duplicate window name: "+key)) continue;
-      context_.report(DiagnosticCode::DuplicateAlias, name.range,
+      failAt(DiagnosticCode::DuplicateAlias, name.range,
                       "duplicate window name: " + key);
-      throw ParseFailure{};
     }
     scope->names.push_back(name);
   } while (eat(","));
@@ -1072,18 +1068,16 @@ void Parser::resolveWindows(ModelStatement &statement) {
     auto found = scope->definitions.find(key);
     if (found == scope->definitions.end()) {
       if(deferWindowError(DiagnosticCode::InvalidQueryShape,name.range,"window not found in this SELECT scope: "+key)) return {};
-      context_.report(DiagnosticCode::InvalidQueryShape, name.range,
+      failAt(DiagnosticCode::InvalidQueryShape, name.range,
                       "window not found in this SELECT scope: " + key);
-      throw ParseFailure{};
     }
     if (depth > context_.options.limits.nesting)
       fail("named window inheritance depth exceeded",
            DiagnosticCode::ResourceLimit);
     if (state[key] == 1) {
       if(deferWindowError(DiagnosticCode::InvalidQueryShape,name.range,"cyclic named window inheritance: "+key)) return {};
-      context_.report(DiagnosticCode::InvalidQueryShape, name.range,
+      failAt(DiagnosticCode::InvalidQueryShape, name.range,
                       "cyclic named window inheritance: " + key);
-      throw ParseFailure{};
     }
     if (state[key] == 2)
       return found->second;
@@ -1205,8 +1199,7 @@ void Parser::setTail(ModelStatement &left, int minimum, bool mysqlOuterResult, s
     const auto syn = syntaxDialectTraits(profile);
     const auto oracleModern = featureStatus(dialect, context_.options, SqlFeature::OracleModernSetOperators);
     const auto indicate = [&](std::string message, DiagnosticCode code) {
-      context_.report(code, token.range, std::move(message));
-      throw ParseFailure{};
+      failAt(code, token.range, std::move(message));
     };
     if (left.ext().mysqlFileOutput || left.ext().mysqlSelectInto)
       indicate("INTO belongs to the final operand or end of a set query", DiagnosticCode::InvalidQueryShape);
@@ -1289,9 +1282,8 @@ void Parser::setTail(ModelStatement &left, int minimum, bool mysqlOuterResult, s
       if ((right.ext().mysqlSelectInto && right.ext().mysqlSelectInto->placement != MySqlIntoPlacement::Projection) ||
           (right.ext().mysqlFileOutput && right.ext().mysqlFileOutput->placement != MySqlIntoPlacement::Projection)) {
         const auto origin = right.ext().mysqlSelectInto ? right.ext().mysqlSelectInto->origin : right.ext().mysqlFileOutput->origin;
-        context_.report(DiagnosticCode::InvalidQueryShape, origin,
+        failAt(DiagnosticCode::InvalidQueryShape, origin,
                         "a trailing INTO belongs outside the parenthesized set operand");
-        throw ParseFailure{};
       }
       expect(")");
     } else {
@@ -1314,9 +1306,8 @@ void Parser::setTail(ModelStatement &left, int minimum, bool mysqlOuterResult, s
       const bool rightDestination = right.ddl && right.ddl->fabricWarehouseTable &&
                                     right.ddl->fabricWarehouseTable->selectInto;
       if (leftDestination && rightDestination) {
-        context_.report(DiagnosticCode::InvalidQueryShape, *right.ddl->fabricWarehouseTable->selectInto,
+        failAt(DiagnosticCode::InvalidQueryShape, *right.ddl->fabricWarehouseTable->selectInto,
                         "Fabric Warehouse set queries allow only one SELECT INTO destination");
-        throw ParseFailure{};
       }
       if (leftDestination) parent.ddl = std::exchange(left.ddl, std::nullopt);
       if (rightDestination) parent.ddl = std::exchange(right.ddl, std::nullopt);

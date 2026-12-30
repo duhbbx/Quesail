@@ -367,6 +367,19 @@ export const sqlKernelApi = {
       method: 'POST',
       body: JSON.stringify(payload)
     }),
+  proveMigrationSafety: (payload: {
+    dialect: string;
+    sql: string;
+    overlayScript?: string;
+    catalog?: V16Catalog;
+    existingViews?: Array<{ viewName: string; definitionSql: string }>;
+    engineVersion?: string;
+    requireOnlineDdl?: boolean;
+  }) =>
+    request<MigrationSafetyResponse>('/sql/migration-safety', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    }),
   explainFeedback: (payload: {
     dialect: string;
     sql?: string;
@@ -519,6 +532,27 @@ export interface DiffTestSynthResponse {
     probeValueHint: string;
   }>;
   verificationChecklist: string;
+  error?: string;
+}
+
+export interface MigrationSafetyResponse {
+  ok: boolean;
+  abiVersion: number;
+  zeroDowntimeSafe: boolean;
+  reversible: boolean;
+  roundTripEquivalent: boolean;
+  statementsAnalyzed: number;
+  hazards: Array<{
+    code: string;
+    severity: 'info' | 'warning' | 'blocking';
+    statementIndex: number;
+    objectName: string;
+    message: string;
+    remediationHint: string;
+  }>;
+  downMigrationStatements: string[];
+  irreversibleReasons: string[];
+  roundTripDiffs: string[];
   error?: string;
 }
 

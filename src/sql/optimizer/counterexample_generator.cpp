@@ -5,6 +5,7 @@
 #include "quesail/sql/compiler/lexer_bridge.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/rex_lowering.hpp"
+#include "quesail/sql/optimizer/smt_arithmetic_solver.hpp"
 #include <algorithm>
 #include <cctype>
 #include <set>
@@ -443,6 +444,85 @@ ExtendedEquivalenceReport checkEquivalenceWithCounterexample(
         hasDistinctWord(rhsUp) ? std::vector<std::string>{"(v)"}
                                : std::vector<std::string>{"(v)", "(v)"};
     return report;
+  }
+
+  // 6.5 Built-in LIA/LRA + Difference-Logic + 3VL SMT solver for single-table WHERE clauses.
+  if (lhsTables == rhsTables && lhsTables.size() == 1 && primaryTbl &&
+      !containsWordCI(lhsUp, "JOIN") && !containsWordCI(rhsUp, "JOIN") &&
+      !containsWordCI(lhsUp, "GROUP") && !containsWordCI(rhsUp, "GROUP") &&
+      !containsWordCI(lhsUp, "UNION") && !containsWordCI(rhsUp, "UNION")) {
+    auto extractWhere = [](std::string_view raw) -> std::string_view {
+      const std::string up = toUpperAscii(raw);
+      const std::size_t wp = up.find(" WHERE ");
+      if (wp == std::string::npos) return {};
+      std::size_t start = wp + 7;
+      std::size_t end = raw.size();
+      for (const std::string_view kw : {" ORDER BY ", " GROUP BY ", " HAVING ", " LIMIT ", " FETCH ", ";"}) {
+        const std::size_t kp = up.find(kw, start);
+        if (kp != std::string::npos && kp < end) end = kp;
+      }
+      while (start < end && std::isspace(static_cast<unsigned char>(raw[start]))) ++start;
+      while (end > start && std::isspace(static_cast<unsigned char>(raw[end - 1]))) --end;
+      return raw.substr(start, end - start);
+    };
+    const std::string_view lw = extractWhere(lhsSql);
+    const std::string_view rw = extractWhere(rhsSql);
+    if (!lw.empty() && !rw.empty() && toUpperAscii(lw) != toUpperAscii(rw)) {
+      std::vector<SmtVarDecl> vars;
+      for (const auto &col : primaryTbl->columns) {
+        SmtDomainKind dom = SmtDomainKind::Real;
+        if (col.sqlType) {
+          switch (col.sqlType->family) {
+          case compiler::TypeFamily::Integer: dom = SmtDomainKind::Integer; break;
+          case compiler::TypeFamily::Decimal: dom = SmtDomainKind::Real; break;
+          case compiler::TypeFamily::Boolean: dom = SmtDomainKind::Boolean; break;
+          case compiler::TypeFamily::Character:
+          case compiler::TypeFamily::VarCharacter: dom = SmtDomainKind::String; break;
+          default: dom = SmtDomainKind::Real; break;
+          }
+        } else if (col.type == compiler::ValueType::Integer) {
+          dom = SmtDomainKind::Integer;
+        }
+        vars.push_back(SmtVarDecl{col.name, dom, !col.nonNullKnown});
+      }
+      const auto smtRes = checkPredicateEquivalenceSmt(lw, rw, vars);
+      if (smtRes.status == SmtStatus::ProvenEquivalent) {
+        report.usedExtendedAggregateOrOuterRules = true;
+        report.verdict.status = USemiringStatus::ProvenEquivalent;
+        report.verdict.proofSummary = "SMT (LIA/LRA/3VL): " + smtRes.explanation;
+        return report;
+      }
+      if (smtRes.status == SmtStatus::ProvenNotEquivalent) {
+        report.usedExtendedAggregateOrOuterRules = true;
+        report.verdict.status = USemiringStatus::ProvenNotEquivalent;
+        report.verdict.divergenceReason = "SMT (LIA/LRA/3VL): " + smtRes.explanation;
+        CounterexampleTable tbl;
+        tbl.tableName = primaryTblName;
+        std::vector<CounterexampleCell> row;
+        for (const auto &kv : smtRes.witnessAssignment) {
+          tbl.columns.push_back(kv.first);
+          CounterexampleCell cell;
+          if (kv.second.isNull) {
+            cell.isNull = true;
+          } else if (kv.second.isInteger) {
+            cell.value = std::to_string(static_cast<std::int64_t>(std::llround(kv.second.numericValue)));
+          } else if (!kv.second.stringValue.empty()) {
+            cell.value = kv.second.stringValue;
+          } else {
+            cell.value = std::to_string(kv.second.numericValue);
+          }
+          row.push_back(std::move(cell));
+        }
+        tbl.rows.push_back(std::move(row));
+        report.counterexample.found = true;
+        report.counterexample.divergenceCategory = "smt_predicate_divergence";
+        report.counterexample.explanation = smtRes.explanation;
+        report.counterexample.inputTables.push_back(std::move(tbl));
+        report.counterexample.lhsOutputRows = smtRes.lhsEvalTrue ? std::vector<std::string>{"(matched)"} : std::vector<std::string>{};
+        report.counterexample.rhsOutputRows = smtRes.rhsEvalTrue ? std::vector<std::string>{"(matched)"} : std::vector<std::string>{};
+        return report;
+      }
+    }
   }
 
   // 7. Fallback to formal U-Semiring verification over LogicalPlan.

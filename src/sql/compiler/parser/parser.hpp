@@ -1,6 +1,7 @@
 #pragma once
 #include "parser_types.hpp"
 #include "parser_hooks.hpp"
+#include "quesail/sql/compiler/parser_symbol_index.hpp"
 #include "quesail/sql/compiler/speculative_fork.hpp"
 namespace quesail::sql::compiler {
 class Parser {
@@ -27,6 +28,7 @@ protected:
   DialectCapabilities caps_;
   ParserHooks hooks_;
   std::vector<Token> tokens_;
+  ParserTokenIndex tokenIndex_;
   std::size_t cursor_ = 0, depth_ = 0, syntaxNodes_ = 0, caseDepth_ = 0; friend class ParserCheckpoint; ParserCheckpoint makeCheckpoint() noexcept; void advanceCursorTo(std::size_t nextCursor) noexcept;
   void checkCaseDepth() const;
   std::vector<std::size_t> mysqlClosingParens_;
@@ -115,6 +117,8 @@ protected:
   [[noreturn]] void fail(std::string message,
                          DiagnosticCode code = DiagnosticCode::ExpectedToken,
                          std::string expected = {}) const;
+  [[noreturn]] void failAt(DiagnosticCode code, SourceRange range, std::string message,
+                           std::string expected = {}) const;
   bool unreservedNameAhead(std::size_t ahead) const;
   virtual bool nameToken() const;
   bool functionNameToken() const { return hooks_.expr.functionNameToken ? hooks_.expr.functionNameToken(*this) : nameToken(); }

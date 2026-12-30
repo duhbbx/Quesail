@@ -262,6 +262,19 @@ sql::optimizer::DifferentialTestSuite EditorLspSession::synthesizeDifferentialTe
   }
 }
 
+sql::optimizer::MigrationSafetyReport EditorLspSession::proveMigrationSafety(
+    const std::string &uri,
+    sql::compiler::DialectProfile profile,
+    std::string_view upMigrationSql,
+    const sql::optimizer::MigrationSafetyOptions &options) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  try {
+    return server_.proveMigrationSafety(uri, profile, upMigrationSql, options);
+  } catch (const std::exception &) {
+    return {};
+  }
+}
+
 bool EditorLspSession::hasDocument(const std::string &uri) const {
   if (uri.empty()) return false;
   std::lock_guard<std::mutex> lock(mutex_);

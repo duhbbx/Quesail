@@ -15,6 +15,7 @@ import {
 import {
   sqlKernelApi,
   type DiffTestSynthResponse,
+  type MigrationSafetyResponse,
   type MultiDialectExtractResponse,
   type ProceduralDeepLowerResponse,
   type SemanticOptimizeResponse,
@@ -377,6 +378,140 @@ export const SqlV16MigrationDiffPanel: React.FC<MigrationDiffPanelProps> = ({ di
             </Button>
           </Space>
         </Card>
+      )}
+    </Space>
+  );
+};
+
+interface MigrationSafetyPanelProps {
+  dialect: string;
+  sql: string;
+}
+
+export const SqlV16MigrationSafetyPanel: React.FC<MigrationSafetyPanelProps> = ({
+  dialect,
+  sql
+}) => {
+  const [migrationSql, setMigrationSql] = useState(sql);
+  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<MigrationSafetyResponse | null>(null);
+
+  const runProve = async () => {
+    const ddl = (migrationSql || sql).trim();
+    if (!ddl) {
+      message.warning('请输入待验证的 DDL 迁移脚本');
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await sqlKernelApi.proveMigrationSafety({
+        dialect,
+        sql: ddl,
+        requireOnlineDdl: true
+      });
+      setResult(res);
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '迁移安全证明失败');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Space direction="vertical" style={{ width: '100%' }} size={12}>
+      <Typography.Text type="secondary">
+        基于 OverlayCatalog 校验零停机锁表/重写风险、破坏性变更与下游外键/视图依赖，自动合成回滚 SQL 并验证 Up+Down 结构往返等价性。
+      </Typography.Text>
+      <Input.TextArea
+        rows={6}
+        value={migrationSql}
+        onChange={(e) => setMigrationSql(e.target.value)}
+        placeholder="ALTER TABLE orders ADD COLUMN tenant_id INT NOT NULL;"
+        style={{ fontFamily: 'monospace' }}
+      />
+      <Button type="primary" loading={loading} onClick={() => void runProve()}>
+        执行迁移安全证明
+      </Button>
+      {result && (
+        <Space direction="vertical" style={{ width: '100%' }} size={10}>
+          <Space wrap>
+            <Tag color={result.zeroDowntimeSafe ? 'green' : 'red'}>
+              {result.zeroDowntimeSafe ? '零停机安全' : '存在锁表/破坏性风险'}
+            </Tag>
+            <Tag color={result.reversible ? 'blue' : 'orange'}>
+              {result.reversible ? '可自动回滚' : '不可完全回滚'}
+            </Tag>
+            <Tag color={result.roundTripEquivalent ? 'green' : 'red'}>
+              {result.roundTripEquivalent ? 'Up+Down 往返等价' : '往返存在差异'}
+            </Tag>
+            <Typography.Text type="secondary">
+              已分析 {result.statementsAnalyzed} 条语句
+            </Typography.Text>
+          </Space>
+
+          {(result.hazards || []).length > 0 && (
+            <List
+              size="small"
+              bordered
+              header="检测到的迁移风险"
+              dataSource={result.hazards}
+              renderItem={(h) => (
+                <List.Item>
+                  <List.Item.Meta
+                    title={
+                      <Space wrap size={6}>
+                        <Tag
+                          color={
+                            h.severity === 'blocking'
+                              ? 'red'
+                              : h.severity === 'warning'
+                                ? 'orange'
+                                : 'blue'
+                          }
+                        >
+                          {h.code}
+                        </Tag>
+                        {h.objectName && <Tag>{h.objectName}</Tag>}
+                        <span>{h.message}</span>
+                      </Space>
+                    }
+                    description={h.remediationHint}
+                  />
+                </List.Item>
+              )}
+            />
+          )}
+
+          {(result.irreversibleReasons || []).map((r, i) => (
+            <Alert key={`irrev-${i}`} type="warning" showIcon message={`不可逆原因：${r}`} />
+          ))}
+
+          {(result.roundTripDiffs || []).map((d, i) => (
+            <Alert key={`diff-${i}`} type="error" showIcon message={`往返结构差异：${d}`} />
+          ))}
+
+          <Card size="small" title="自动合成回滚 SQL（Down Migration）">
+            <Space direction="vertical" style={{ width: '100%' }} size={8}>
+              <Input.TextArea
+                rows={5}
+                readOnly
+                value={(result.downMigrationStatements || []).join('\n')}
+                placeholder="无可自动生成的回滚语句"
+                style={{ fontFamily: 'monospace' }}
+              />
+              <Button
+                size="small"
+                disabled={(result.downMigrationStatements || []).length === 0}
+                onClick={() => {
+                  navigator.clipboard?.writeText((result.downMigrationStatements || []).join('\n'));
+                  message.success('已复制回滚 SQL');
+                }}
+              >
+                复制回滚 SQL
+              </Button>
+            </Space>
+          </Card>
+        </Space>
       )}
     </Space>
   );

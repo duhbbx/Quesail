@@ -13,6 +13,7 @@
 #include "quesail/sql/optimizer/deep_semantic_lint.hpp"
 #include "quesail/sql/optimizer/dialect_cost_extractor.hpp"
 #include "quesail/sql/optimizer/differential_test_synth.hpp"
+#include "quesail/sql/optimizer/migration_safety_prover.hpp"
 #include "quesail/sql/optimizer/semantic_query_opt.hpp"
 #include "quesail/sql/optimizer/sql_pattern_dsl.hpp"
 #include "quesail/sql/optimizer/workload_index_advisor.hpp"
@@ -381,6 +382,20 @@ optimizer::DifferentialTestSuite SqlLspServer::synthesizeDifferentialTests(
     return optimizer::synthesizeDifferentialTestSuite(source, target, sourceSql, targetSql, &overlay);
   }
   return optimizer::synthesizeDifferentialTestSuite(source, target, sourceSql, targetSql, &effectiveCatalog_);
+}
+
+optimizer::MigrationSafetyReport SqlLspServer::proveMigrationSafety(
+    std::string_view uri,
+    compiler::DialectProfile profile,
+    std::string_view upMigrationSql,
+    const optimizer::MigrationSafetyOptions &options) const {
+  const auto it = documents_.find(std::string(uri));
+  if (it != documents_.end()) {
+    const auto overlay = detail::buildDocumentOverlayCatalog(
+        effectiveCatalog_, profile, it->second.text, std::string_view::npos);
+    return optimizer::proveMigrationSafety(profile, upMigrationSql, &overlay, options);
+  }
+  return optimizer::proveMigrationSafety(profile, upMigrationSql, &effectiveCatalog_, options);
 }
 
 } // namespace quesail::sql::lsp

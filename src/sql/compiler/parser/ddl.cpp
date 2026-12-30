@@ -610,8 +610,7 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
       col.type.name.size()==1 && !col.type.arrayDimensions &&
       !col.type.isQuoted(0) && col.type.arguments.empty() &&
       asciiUpper(col.type.name.front())=="VARCHAR") {
-    context_.report(DiagnosticCode::ExpectedToken,col.type.origin,"MySQL VARCHAR columns require a length");
-    throw ParseFailure{};
+    failAt(DiagnosticCode::ExpectedToken,col.type.origin,"MySQL VARCHAR columns require a length");
   }
   const auto mysqlGeneration = featureStatus(context_.dialect, context_.options, SqlFeature::MySqlGeneratedColumns);
   const bool mysqlComputed = mysqlGeneration == FeatureStatus::Available;
@@ -831,14 +830,12 @@ Parser::columnSpec(bool allowMissingType, bool postgresForeign) {
         "MEDIUMTEXT", "LONGTEXT", "JSON", "GEOMETRY", "POINT", "LINESTRING",
         "POLYGON", "MULTIPOINT", "MULTILINESTRING", "MULTIPOLYGON", "GEOMETRYCOLLECTION"};
     if (!col.defaultParenthesized && value.kind != ExprKind::Null && expressionTypes.count(type)) {
-      context_.report(DiagnosticCode::ExpectedToken, value.origin,
+      failAt(DiagnosticCode::ExpectedToken, value.origin,
                       type + " DEFAULT requires a parenthesized expression or NULL in MySQL");
-      throw ParseFailure{};
     }
     if (!col.defaultParenthesized && value.kind == ExprKind::Null && col.nullable == false) {
-      context_.report(DiagnosticCode::ExpectedToken, value.origin,
+      failAt(DiagnosticCode::ExpectedToken, value.origin,
                       "NOT NULL MySQL column cannot have a literal NULL default");
-      throw ParseFailure{};
     }
   }
   col.origin.end = previous().range.end;

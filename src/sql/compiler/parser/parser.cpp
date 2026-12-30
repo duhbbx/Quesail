@@ -78,6 +78,7 @@ Parser::Parser(Compilation &c) : context_(c) {
   for (const auto &token : c.tokens)
     if (token.kind != TokenKind::Comment)
       tokens_.push_back(token);
+  tokenIndex_.build(tokens_);
   if (c.options.expectedTokensCursor.has_value() && !tokens_.empty()) {
     const std::size_t target = *c.options.expectedTokensCursor;
     c.expectedTokens.cursorOffset = target;
@@ -97,6 +98,7 @@ void Parser::setTypeTokenStream(const std::vector<Token> &tokens) {
   if(tokens.empty() || tokens.back().kind!=TokenKind::End || tokens.size()-1>context_.options.limits.tokens)
     throw std::invalid_argument("invalid type token stream");
   tokens_.clear();for(const auto &token:tokens)if(token.kind!=TokenKind::Comment)tokens_.push_back(token);
+  tokenIndex_.build(tokens_);
   speculativeFork_.clear();
   mysqlClosingParens_.clear();
   lookaheadMemo_.clear();
@@ -127,10 +129,8 @@ const Token &Parser::previous() const {
 bool Parser::at(std::string_view value, std::size_t ahead) const {
   if (recordingExpected_ && ahead == 0 && cursor_ == expectedTokenIndex_)
     recordExpectedSpelling(value);
-  const auto &t = tokens_[std::min(cursor_ + ahead, tokens_.size() - 1)];
-  return t.kind == TokenKind::Word
-             ? asciiUpper(t.value) == value
-             : t.kind == TokenKind::Symbol && t.value == value;
+  const std::size_t idx = std::min(cursor_ + ahead, tokens_.size() - 1);
+  return tokenIndex_.matchesAt(idx, tokens_[idx], value);
 }
 std::size_t Parser::keywordPhraseLength(std::string_view words) const {
   std::size_t offset = 0;
@@ -190,10 +190,16 @@ void Parser::reportDiagnostic(DiagnosticCode code, SourceRange range, std::strin
   reportDiagnostic(code, current().range, std::move(message), std::move(expected));
   throw ParseFailure{};
 }
+[[noreturn]] void Parser::failAt(DiagnosticCode code, SourceRange range, std::string message,
+                                 std::string expected) const {
+  context_.report(code, range, std::move(message), std::move(expected));
+  throw ParseFailure{};
+}
 bool Parser::unreservedNameAhead(std::size_t ahead) const {
   if (ahead >= tokens_.size() - cursor_) return false;
-  const auto &token = tokens_[cursor_ + ahead];
-  return token.kind == TokenKind::Identifier || (token.kind == TokenKind::Word && !reserved(token.value));
+  const std::size_t idx = cursor_ + ahead;
+  const auto &token = tokens_[idx];
+  return token.kind == TokenKind::Identifier || (token.kind == TokenKind::Word && !tokenIndex_.isReserved(idx));
 }
 bool Parser::nameToken() const {
   if (recordingExpected_ && cursor_ == expectedTokenIndex_)
@@ -201,7 +207,7 @@ bool Parser::nameToken() const {
   return current().kind == TokenKind::Identifier ||
          (current().kind == TokenKind::Word &&
           !(dmlGrammar().mysql && at("XOR")) &&
-          (!reserved(current().value) ||
+          (!tokenIndex_.isReserved(cursor_) ||
            contextualIdentifier(current().value) ||
            (dmlGrammar().mysql && (at("VALUE") || (at("CHARSET") && at("(", 1)))) ||
            (dialectSpecFor(context_.dialect).supportsSqliteLooseKeywords && (at("TRUE") || at("FALSE") || at("KEY") || at("VALUE")))));
@@ -938,8 +944,7 @@ ExprId Parser::oracleAssociativeExpression(QualifiedName type, std::size_t begin
                            valueCategory(*definition.oracleAssociativeIndex) == ValueType::String)) {
       const auto message = indexed ? "positional choices cannot follow indexed choices"
                                    : "a string-indexed associative array requires an explicit index";
-      context_.report(DiagnosticCode::InvalidQueryShape, astExpr(choice).origin, message);
-      throw ParseFailure{};
+      failAt(DiagnosticCode::InvalidQueryShape, astExpr(choice).origin, message);
     }
     choices.push_back(choice);
   } while (eat(","));

@@ -1,6 +1,7 @@
 package sqlkernel
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -205,5 +206,98 @@ func TestV16Wave2Operations(t *testing.T) {
 	})
 	if err != nil || !diffResp.OK || len(diffResp.Hazards) == 0 || len(diffResp.SeedInserts) == 0 {
 		t.Fatalf("DiffTestSynth unexpected: err=%v resp=%+v", err, diffResp)
+	}
+}
+
+func TestV17MigrationSafetyAndSmtEquivalence(t *testing.T) {
+	lib := findBuildLib(t)
+	if lib == "" {
+		t.Skip("libquesail_sql_c not built; skipping native v17 C ABI test")
+	}
+	t.Setenv("QUESAIL_SQL_C_LIB", lib)
+	k := Default()
+	if !k.Available() {
+		t.Fatalf("expected sqlkernel to load %s", lib)
+	}
+
+	// 1. Safe reversible migration (CREATE TABLE + CREATE INDEX CONCURRENTLY)
+	safeResp, err := k.ProveMigrationSafety(MigrationSafetyRequest{
+		Dialect: "postgresql",
+		SQL:     "CREATE TABLE invoices (id INT NOT NULL, amount DECIMAL(10, 2)); CREATE INDEX CONCURRENTLY idx_invoices_amount ON invoices (amount);",
+	})
+	if err != nil || !safeResp.OK || !safeResp.ZeroDowntimeSafe || !safeResp.Reversible || !safeResp.RoundTripEquivalent || len(safeResp.DownMigrationStatements) == 0 {
+		t.Fatalf("ProveMigrationSafety (safe) unexpected: err=%v resp=%+v", err, safeResp)
+	}
+
+	// 2. Unsafe migration (NOT NULL without DEFAULT, blocking index, destructive drop, broken view)
+	cat := &V16Catalog{
+		Tables: []V16CatalogTable{
+			{
+				Name:       "orders",
+				PrimaryKey: []string{"id"},
+				Columns: []V16CatalogColumn{
+					{Name: "id", Type: "int", Nullable: boolPtr(false)},
+					{Name: "amount", Type: "decimal", Nullable: boolPtr(true)},
+					{Name: "legacy_note", Type: "varchar", Nullable: boolPtr(true)},
+				},
+			},
+		},
+	}
+	unsafeResp, err := k.ProveMigrationSafety(MigrationSafetyRequest{
+		Dialect: "postgresql",
+		Catalog: cat,
+		SQL:     "ALTER TABLE orders ADD COLUMN tenant_id INT NOT NULL; CREATE INDEX idx_orders_amount ON orders (amount); ALTER TABLE orders DROP COLUMN legacy_note;",
+		ExistingViews: []MigrationViewDependency{
+			{ViewName: "v_orders_legacy", DefinitionSQL: "SELECT id, legacy_note FROM orders"},
+		},
+	})
+	if err != nil || !unsafeResp.OK || unsafeResp.ZeroDowntimeSafe || len(unsafeResp.Hazards) < 3 {
+		t.Fatalf("ProveMigrationSafety (unsafe) unexpected: err=%v resp=%+v", err, unsafeResp)
+	}
+
+	// 3. SMT LRA separating witness on DECIMAL (5.5 satisfies > 5 AND < 10 but not BETWEEN 6 AND 9)
+	decCat := &V16Catalog{
+		Tables: []V16CatalogTable{
+			{
+				Name: "metrics",
+				Columns: []V16CatalogColumn{
+					{Name: "id", Type: "int", Nullable: boolPtr(false)},
+					{Name: "amount", Type: "decimal", Nullable: boolPtr(false)},
+				},
+			},
+		},
+	}
+	decResp, err := k.CheckEquivalence(CheckEquivalenceRequest{
+		Dialect: "postgresql",
+		Catalog: decCat,
+		LHSSQL:  "SELECT id FROM metrics WHERE amount BETWEEN 6 AND 9",
+		RHSSQL:  "SELECT id FROM metrics WHERE amount > 5 AND amount < 10",
+	})
+	if err != nil || !decResp.OK || decResp.Status != "proven_not_equivalent" || !decResp.Counterexample.Found {
+		t.Fatalf("SMT DECIMAL CheckEquivalence unexpected: err=%v resp=%+v", err, decResp)
+	}
+	foundWitness := false
+	for _, tbl := range decResp.Counterexample.InputTables {
+		for _, row := range tbl.Rows {
+			for _, cell := range row {
+				if cell != nil && strings.Contains(fmt.Sprint(cell), "5.5") {
+					foundWitness = true
+				}
+			}
+		}
+	}
+	if !foundWitness && !strings.Contains(decResp.Counterexample.Explanation, "5.5") {
+		t.Fatalf("expected 5.5 separating witness in DECIMAL counterexample, got: %+v", decResp.Counterexample)
+	}
+
+	// 4. SMT LIA equivalence proof on INT (id BETWEEN 6 AND 9 <=> id > 5 AND id < 10)
+	intResp, err := k.CheckEquivalence(CheckEquivalenceRequest{
+		Dialect: "postgresql",
+		Catalog: decCat,
+		LHSSQL:  "SELECT id FROM metrics WHERE id BETWEEN 6 AND 9",
+		RHSSQL:  "SELECT id FROM metrics WHERE id > 5 AND id < 10",
+	})
+	if err != nil || !intResp.OK || intResp.Status != "proven_equivalent" {
+		t.Fatalf("SMT INT CheckEquivalence unexpected: err=%v resp=%+v", err, intResp)
 	}
 }

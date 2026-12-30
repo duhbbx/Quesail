@@ -8,6 +8,7 @@
 #include "quesail/sql/compiler/procedural_deep_lowering.hpp"
 #include "quesail/sql/optimizer/dialect_cost_extractor.hpp"
 #include "quesail/sql/optimizer/differential_test_synth.hpp"
+#include "quesail/sql/optimizer/migration_safety_prover.hpp"
 #include "quesail/sql/optimizer/semantic_query_opt.hpp"
 #include "quesail/sql/optimizer/workload_index_advisor.hpp"
 
@@ -419,6 +420,67 @@ std::string handleDiffTestSynth(const json::Value &req) {
   return json::dump(resp);
 }
 
+std::string handleProveMigrationSafety(const json::Value &req) {
+  Wave2Ctx ctx;
+  std::string err;
+  if (!loadWave2Ctx(req, ctx, err)) return json::dump(makeErr(err));
+
+  compiler::OverlayCatalog overlay(&ctx.baseCatalog, ctx.profile);
+  if (!ctx.overlayScript.empty()) (void)overlay.applyScript(ctx.overlayScript);
+
+  optimizer::MigrationSafetyOptions opts;
+  opts.requireOnlineDdl = req.getBool("requireOnlineDdl", true);
+  if (const std::string verStr = req.getString("engineVersion"); !verStr.empty()) {
+    if (const auto ver = compiler::parseEngineVersion(verStr)) {
+      opts.engineVersion = *ver;
+    }
+  }
+  if (const auto *viewsArr = req.find("existingViews"); viewsArr && viewsArr->isArray()) {
+    for (const auto &vv : *viewsArr->asArray()) {
+      if (!vv.isObject()) continue;
+      optimizer::MigrationViewDependency dep;
+      dep.viewName = vv.getString("viewName");
+      dep.definitionSql = vv.getString("definitionSql");
+      if (!dep.viewName.empty() && !dep.definitionSql.empty()) {
+        opts.existingViews.push_back(std::move(dep));
+      }
+    }
+  }
+
+  const std::string sql = req.getString("sql");
+  const auto rep = optimizer::proveMigrationSafety(ctx.profile, sql, &overlay, opts);
+
+  json::Value hazards = json::Value::array();
+  for (const auto &h : rep.hazards) {
+    json::Value ho = json::Value::object();
+    ho.set("code", h.code);
+    const char *sev = (h.severity == optimizer::MigrationHazardSeverity::Blocking)
+                          ? "blocking"
+                          : (h.severity == optimizer::MigrationHazardSeverity::Warning)
+                                ? "warning"
+                                : "info";
+    ho.set("severity", sev);
+    ho.set("statementIndex", static_cast<std::int64_t>(h.statementIndex));
+    ho.set("objectName", h.objectName);
+    ho.set("message", h.message);
+    ho.set("remediationHint", h.remediationHint);
+    hazards.push(std::move(ho));
+  }
+
+  json::Value resp = json::Value::object();
+  resp.set("ok", true);
+  resp.set("abiVersion", static_cast<std::int64_t>(QUESAIL_SQL_C_ABI_VERSION));
+  resp.set("zeroDowntimeSafe", rep.zeroDowntimeSafe);
+  resp.set("reversible", rep.reversible);
+  resp.set("roundTripEquivalent", rep.roundTripEquivalent);
+  resp.set("statementsAnalyzed", static_cast<std::int64_t>(rep.statementsAnalyzed));
+  resp.set("hazards", std::move(hazards));
+  resp.set("downMigrationStatements", toStringArray(rep.downMigrationStatements));
+  resp.set("irreversibleReasons", toStringArray(rep.irreversibleReasons));
+  resp.set("roundTripDiffs", toStringArray(rep.roundTripDiffs));
+  return json::dump(resp);
+}
+
 } // namespace
 
 bool tryHandleV16Wave2CapiOp(std::string_view opLower,
@@ -435,6 +497,8 @@ bool tryHandleV16Wave2CapiOp(std::string_view opLower,
     handler = handleProceduralDeepLower;
   } else if (opLower == "diff_test_synth" || opLower == "diff-test-synth") {
     handler = handleDiffTestSynth;
+  } else if (opLower == "prove_migration_safety" || opLower == "prove-migration-safety") {
+    handler = handleProveMigrationSafety;
   } else {
     return false;
   }

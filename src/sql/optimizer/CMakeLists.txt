@@ -105,6 +105,8 @@ add_library(quesail_sql_optimizer ${_quesail_sql_optimizer_type}
     workload_index_advisor.cpp
     dialect_cost_extractor.cpp
     differential_test_synth.cpp
+    migration_safety_prover.cpp
+    smt_arithmetic_solver.cpp
 )
 target_link_libraries(quesail_sql_optimizer PUBLIC quesail_sql_ir)
 quesail_configure_sql_lib(quesail_sql_optimizer)
@@ -415,4 +417,10 @@ if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)
  set_target_properties(quesail-sql-v16-lsp-stdio PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
  add_test(NAME quesail-sql-v16-lsp-stdio COMMAND quesail-sql-v16-lsp-stdio)
  set_tests_properties(quesail-sql-v16-lsp-stdio PROPERTIES TIMEOUT 30 LABELS "sql;unit")
+
+ add_executable(quesail-sql-v17-track3-4-core "${CMAKE_CURRENT_SOURCE_DIR}/../../../tests/sql/v17_track3_4_core_test.cpp")
+ target_link_libraries(quesail-sql-v17-track3-4-core PRIVATE quesail_sql_optimizer Threads::Threads)
+ set_target_properties(quesail-sql-v17-track3-4-core PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF AUTOMOC OFF)
+ add_test(NAME quesail-sql-v17-track3-4-core COMMAND quesail-sql-v17-track3-4-core)
+ set_tests_properties(quesail-sql-v17-track3-4-core PROPERTIES TIMEOUT 30 LABELS "sql;unit")
 endif()

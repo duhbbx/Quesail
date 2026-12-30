@@ -1116,9 +1116,8 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
       const auto &value = astExpr(order.expression);
       if (value.kind == ExprKind::Number && value.value.find_first_not_of("0123456789") == std::string::npos)
         continue;
-      context_.report(DiagnosticCode::InvalidQueryShape, value.origin,
+      failAt(DiagnosticCode::InvalidQueryShape, value.origin,
                       "Firebird UNION ORDER BY requires a column position");
-      throw ParseFailure{};
     }
   if (dialectParserTraits(context_.dialect).supportsColonAssign && parenthesized && !s.rowLocks.empty() &&
       (at("FOR") || at("LOCK")))
@@ -1148,9 +1147,8 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
     }
     if ((s.ext().mysqlFileOutput || s.ext().mysqlSelectInto) && !mysqlOuterResult) {
       const auto range = s.ext().mysqlFileOutput ? s.ext().mysqlFileOutput->origin : s.ext().mysqlSelectInto->origin;
-      context_.report(DiagnosticCode::InvalidQueryShape, range,
+      failAt(DiagnosticCode::InvalidQueryShape, range,
                       "INTO belongs to the outer SELECT result");
-      throw ParseFailure{};
     }
   } else if (mariaDbLayered && mySqlSelectIntoAhead()) {
     mySqlSelectDestination(s, MySqlIntoPlacement::Trailing);
@@ -1165,19 +1163,16 @@ ModelStatement Parser::select(bool nested, bool embedded, bool setOperand, bool 
     cstRecorder_->recordSpan(s.limitBy && !s.limit && !s.offset && !s.rowNumberRange ? cst::SyntaxKind::LimitByClause : cst::SyntaxKind::LimitClause, {tailByteStart, previous().range.end});
   }
   if (s.ext().fabricWarehouseSnapshot && (nested || setOperand || setPrecedence() != 0)) {
-    context_.report(DiagnosticCode::UnsupportedSyntax, s.ext().fabricWarehouseSnapshot->origin,
+    failAt(DiagnosticCode::UnsupportedSyntax, s.ext().fabricWarehouseSnapshot->origin,
                     "Fabric Warehouse time travel requires the outer query");
-    throw ParseFailure{};
   }
   if (s.ext().derbyCursor && (nested || embedded || setPrecedence() != 0)) {
-    context_.report(DiagnosticCode::ExpectedToken, s.ext().derbyCursor->origin,
+    failAt(DiagnosticCode::ExpectedToken, s.ext().derbyCursor->origin,
                     "Derby cursor and isolation clauses require the outer query");
-    throw ParseFailure{};
   }
   if (s.ext().db2Read && (nested || embedded || setPrecedence() != 0)) {
-    context_.report(DiagnosticCode::UnsupportedSyntax, s.ext().db2Read->origin,
+    failAt(DiagnosticCode::UnsupportedSyntax, s.ext().db2Read->origin,
                     "Db2 cursor and isolation clauses require the outer SELECT statement");
-    throw ParseFailure{};
   }
   if (!s.rowLocks.empty() && setPrecedence() != 0)
     fail("parenthesize a locked SELECT when using it as a set operand");

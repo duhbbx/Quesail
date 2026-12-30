@@ -302,6 +302,77 @@ void openSqlMigrationAndDiffDialog(QWidget *parent,
         QApplication::clipboard()->setText(diffOutput->toPlainText());
     });
 
+    // Tab 4: Multi-Step DDL Migration Safety Prover & Auto-Rollback
+    auto *migPage = new QWidget(tabs);
+    auto *migLayout = new QVBoxLayout(migPage);
+    auto *migInput = new QPlainTextEdit(migPage);
+    migInput->setPlaceholderText(quesail::trText(QStringLiteral("粘贴待验证的 DDL 迁移脚本")));
+    migInput->setPlainText(initialSql);
+    auto *migBtnRow = new QHBoxLayout();
+    auto *migBtn = new QPushButton(quesail::trText(QStringLiteral("执行迁移安全证明")), migPage);
+    migBtn->setProperty("primary", true);
+    auto *migCopyDown = new QPushButton(quesail::trText(QStringLiteral("复制回滚 SQL")), migPage);
+    auto *migSummary = new QLabel(quesail::trText(QStringLiteral("等待验证")), migPage);
+    migBtnRow->addWidget(migBtn);
+    migBtnRow->addWidget(migCopyDown);
+    migBtnRow->addWidget(migSummary, 1);
+    auto *migOutput = new QPlainTextEdit(migPage);
+    migOutput->setReadOnly(true);
+    migOutput->setPlaceholderText(quesail::trText(QStringLiteral("迁移风险与自动合成的回滚 SQL 将显示在此处")));
+    migLayout->addWidget(migInput, 2);
+    migLayout->addLayout(migBtnRow);
+    migLayout->addWidget(migOutput, 3);
+    tabs->addTab(migPage, quesail::trText(QStringLiteral("迁移安全与自动回滚")));
+
+    QObject::connect(migBtn, &QPushButton::clicked, dlg,
+                     [activeUri, sourceDialect, srcCombo, migInput, migOutput, migSummary] {
+        const auto d = selectedDialect(srcCombo, sourceDialect);
+        const auto rep = quesail::desktop::EditorLspSession::shared().proveMigrationSafety(
+            activeUri.toStdString(),
+            {d, sql::compiler::SqlExtension::None},
+            migInput->toPlainText().toStdString());
+        QStringList out;
+        for (const auto &h : rep.hazards) {
+            const QString sevLabel = (h.severity == sql::optimizer::MigrationHazardSeverity::Blocking)
+                                         ? QStringLiteral("BLOCKING")
+                                         : (h.severity == sql::optimizer::MigrationHazardSeverity::Warning)
+                                               ? QStringLiteral("WARNING")
+                                               : QStringLiteral("INFO");
+            out.append(QStringLiteral("-- [%1 %2] %3")
+                           .arg(sevLabel,
+                                QString::fromStdString(h.code),
+                                QString::fromStdString(h.message)));
+            if (!h.remediationHint.empty()) {
+                out.append(QStringLiteral("--   fix: %1").arg(QString::fromStdString(h.remediationHint)));
+            }
+        }
+        for (const auto &r : rep.irreversibleReasons) {
+            out.append(QStringLiteral("-- [IRREVERSIBLE] %1").arg(QString::fromStdString(r)));
+        }
+        for (const auto &diff : rep.roundTripDiffs) {
+            out.append(QStringLiteral("-- [ROUNDTRIP-DIFF] %1").arg(QString::fromStdString(diff)));
+        }
+        out.append(QStringLiteral("-- Down Migration SQL"));
+        for (const auto &s : rep.downMigrationStatements) {
+            out.append(QString::fromStdString(s));
+        }
+        migOutput->setPlainText(out.join(QLatin1Char('\n')));
+        const QString statusText = rep.zeroDowntimeSafe
+                                       ? quesail::trText(QStringLiteral("零停机安全"))
+                                       : quesail::trText(QStringLiteral("存在阻断风险"));
+        const QString revText = rep.reversible
+                                    ? quesail::trText(QStringLiteral("可回滚"))
+                                    : quesail::trText(QStringLiteral("不可完全回滚"));
+        migSummary->setText(quesail::trText(QStringLiteral("%1 | %2 | 风险 %3 | 语句 %4"))
+                                .arg(statusText,
+                                     revText,
+                                     QString::number(int(rep.hazards.size())),
+                                     QString::number(int(rep.statementsAnalyzed))));
+    });
+    QObject::connect(migCopyDown, &QPushButton::clicked, dlg, [migOutput] {
+        QApplication::clipboard()->setText(migOutput->toPlainText());
+    });
+
     dlg->show();
 }
 

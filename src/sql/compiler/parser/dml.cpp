@@ -385,9 +385,8 @@ ModelStatement Parser::statement(bool nested) {
   if (!ctes.empty() && dmlGrammar().openGaussDuplicateKey &&
       std::any_of(s.conflicts.begin(), s.conflicts.end(),
                   [](const auto &arm) { return isDuplicateKeyAction(arm.action); })) {
-    context_.report(DiagnosticCode::InvalidQueryShape, s.conflicts.front().origin,
+    failAt(DiagnosticCode::InvalidQueryShape, s.conflicts.front().origin,
                     "openGauss ON DUPLICATE KEY UPDATE cannot be combined with WITH");
-    throw ParseFailure{};
   }
   if (s.kind == StatementKind::Insert || s.kind == StatementKind::Update ||
       s.kind == StatementKind::Delete) {
@@ -839,17 +838,15 @@ void Parser::returning(ModelStatement &s) {
     if (mariaDb) {
       const auto returningOrigin = previous().range;
       const auto versionError = [&](const char *message) {
-        context_.report(DiagnosticCode::UnsupportedVersion, returningOrigin, message);
-        throw ParseFailure{};
+        failAt(DiagnosticCode::UnsupportedVersion, returningOrigin, message);
       };
       if (s.kind == StatementKind::Update && !context_.options.mariaDbAtLeast(13))
         versionError("UPDATE RETURNING requires MariaDB 13.0 or later");
       if (s.kind == StatementKind::Insert && !context_.options.mariaDbAtLeast(10, 5))
         versionError("INSERT or REPLACE RETURNING requires MariaDB 10.5 or later");
       if (multiTable) {
-        context_.report(DiagnosticCode::ExpectedToken, returningOrigin,
+        failAt(DiagnosticCode::ExpectedToken, returningOrigin,
                         "MariaDB RETURNING is available only for single-table UPDATE or DELETE");
-        throw ParseFailure{};
       }
     }
     if (postgresReturning_ && !context_.options.postgresAtLeast(18) && at("WITH"))

@@ -223,3 +223,51 @@ func (c *Client) DiffTestSynth(req DiffTestSynthRequest) (DiffTestSynthResponse,
 	err := c.call("diff_test_synth", req, &resp)
 	return resp, err
 }
+
+// MigrationViewDependency describes an existing view whose definition is checked against DDL changes.
+type MigrationViewDependency struct {
+	ViewName      string `json:"viewName"`
+	DefinitionSQL string `json:"definitionSql"`
+}
+
+// MigrationSafetyRequest runs multi-step DDL migration safety proving over OverlayCatalog.
+type MigrationSafetyRequest struct {
+	Dialect          string                    `json:"dialect"`
+	SQL              string                    `json:"sql"`
+	OverlayScript    string                    `json:"overlayScript,omitempty"`
+	Catalog          *V16Catalog               `json:"catalog,omitempty"`
+	ExistingViews    []MigrationViewDependency `json:"existingViews,omitempty"`
+	EngineVersion    string                    `json:"engineVersion,omitempty"`
+	RequireOnlineDDL *bool                     `json:"requireOnlineDdl,omitempty"`
+}
+
+// MigrationSafetyHazard describes one detected zero-downtime or destructive migration risk.
+type MigrationSafetyHazard struct {
+	Code            string `json:"code"`
+	Severity        string `json:"severity"`
+	StatementIndex  int    `json:"statementIndex"`
+	ObjectName      string `json:"objectName"`
+	Message         string `json:"message"`
+	RemediationHint string `json:"remediationHint"`
+}
+
+// MigrationSafetyResponse returns safety verdict, hazards, down migration SQL, and round-trip proof.
+type MigrationSafetyResponse struct {
+	OK                      bool                    `json:"ok"`
+	ABIVersion              uint32                  `json:"abiVersion"`
+	ZeroDowntimeSafe        bool                    `json:"zeroDowntimeSafe"`
+	Reversible              bool                    `json:"reversible"`
+	RoundTripEquivalent     bool                    `json:"roundTripEquivalent"`
+	StatementsAnalyzed      int                     `json:"statementsAnalyzed"`
+	Hazards                 []MigrationSafetyHazard `json:"hazards"`
+	DownMigrationStatements []string                `json:"downMigrationStatements"`
+	IrreversibleReasons     []string                `json:"irreversibleReasons"`
+	RoundTripDiffs          []string                `json:"roundTripDiffs"`
+	Error                   string                  `json:"error,omitempty"`
+}
+
+func (c *Client) ProveMigrationSafety(req MigrationSafetyRequest) (MigrationSafetyResponse, error) {
+	var resp MigrationSafetyResponse
+	err := c.call("prove_migration_safety", req, &resp)
+	return resp, err
+}

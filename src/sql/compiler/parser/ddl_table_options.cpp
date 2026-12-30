@@ -314,8 +314,7 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<std:
       }
       const auto column = namePart();
       if (!seen.insert(asciiUpper(column.text)).second) {
-        context_.report(DiagnosticCode::InvalidQueryShape, column.range, "duplicate column in Doris ALTER TABLE ORDER BY");
-        throw ParseFailure{};
+        failAt(DiagnosticCode::InvalidQueryShape, column.range, "duplicate column in Doris ALTER TABLE ORDER BY");
       }
       change.order.push_back(canon(column));
     } while (eat(","));
@@ -332,8 +331,7 @@ void Parser::dorisColumnChange(const QualifiedName &table, BasicAlterAction<std:
       change.after = canon(after);
       if (asciiUpper(after.text) ==
           asciiUpper(action.column->name)) {
-        context_.report(DiagnosticCode::InvalidQueryShape, after.range, "a column cannot follow itself");
-        throw ParseFailure{};
+        failAt(DiagnosticCode::InvalidQueryShape, after.range, "a column cannot follow itself");
       }
     }
   }

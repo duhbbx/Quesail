@@ -100,3 +100,22 @@ func (s *Server) handleSQLKernelDiffTestSynth(w http.ResponseWriter, r *http.Req
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
+
+func (s *Server) handleSQLKernelMigrationSafety(w http.ResponseWriter, r *http.Request) {
+	var req sqlkernel.MigrationSafetyRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	k := sqlkernel.Default()
+	if !k.Available() {
+		writeError(w, http.StatusServiceUnavailable, "sql_kernel_unavailable", sqlkernel.ErrUnavailable.Error())
+		return
+	}
+	resp, err := k.ProveMigrationSafety(req)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "sql_kernel_error", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, resp)
+}

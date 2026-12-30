@@ -337,6 +337,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sql/multi-dialect-extract", s.rbac.Middleware("", s.handleSQLKernelMultiDialectExtract))
 	mux.HandleFunc("POST /api/v1/sql/procedural-lower", s.rbac.Middleware("", s.handleSQLKernelProceduralLower))
 	mux.HandleFunc("POST /api/v1/sql/diff-test-synth", s.rbac.Middleware("", s.handleSQLKernelDiffTestSynth))
+	mux.HandleFunc("POST /api/v1/sql/migration-safety", s.rbac.Middleware("", s.handleSQLKernelMigrationSafety))
 	mux.HandleFunc("POST /api/v1/sql/rewrite-pack/apply", s.rbac.Middleware("", s.handleApplyRewritePack))
 	mux.HandleFunc("GET /api/v1/sql/rewrite-packs", s.rbac.Middleware("", s.handleGetRewritePacks))
 	mux.HandleFunc("PUT /api/v1/sql/rewrite-packs", s.rbac.Middleware("policies:manage", s.handlePutRewritePacks))

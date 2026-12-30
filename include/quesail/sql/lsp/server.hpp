@@ -17,6 +17,7 @@
 #include "quesail/sql/optimizer/dialect_cost_extractor.hpp"
 #include "quesail/sql/optimizer/differential_test_synth.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/migration_safety_prover.hpp"
 #include "quesail/sql/optimizer/query_graph.hpp"
 #include "quesail/sql/optimizer/semantic_query_opt.hpp"
 #include "quesail/sql/optimizer/workload_index_advisor.hpp"
@@ -167,6 +168,11 @@ public:
       compiler::DialectProfile target,
       std::string_view sourceSql,
       std::string_view targetSql) const;
+  optimizer::MigrationSafetyReport proveMigrationSafety(
+      std::string_view uri,
+      compiler::DialectProfile profile,
+      std::string_view upMigrationSql,
+      const optimizer::MigrationSafetyOptions &options = {}) const;
 
   // Blocking stdio transport loop using standard `Content-Length` framing.
   int runStdioLoop(std::istream &in, std::ostream &out);

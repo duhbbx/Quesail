@@ -39,7 +39,7 @@ QUESAIL_SQL_C_API void quesail_sql_free(char *ptr);
  * "validate_ai_sql", "check_equivalence", "deep_lint",
  * "infer_format_style", "fk_join_suggestions", "dirty_format",
  * "workload_index_plan", "semantic_optimize", "multi_dialect_extract",
- * "procedural_deep_lower", "diff_test_synth".
+ * "procedural_deep_lower", "diff_test_synth", "prove_migration_safety".
  */
 QUESAIL_SQL_C_API char *quesail_sql_invoke(const char *op, const char *request_json);
 

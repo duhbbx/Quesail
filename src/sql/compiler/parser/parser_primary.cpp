@@ -692,9 +692,8 @@ ExprId Parser::primary() {
       if (at("BULK_ROWCOUNT") || at("BULK_EXCEPTIONS")) {
         const auto bulk = take();
         if (owner != "SQL" || context_.options.extension != SqlExtension::None) {
-          context_.report(DiagnosticCode::InvalidQueryShape, bulk.range,
+          failAt(DiagnosticCode::InvalidQueryShape, bulk.range,
                           "bulk cursor attributes belong to the native Oracle implicit SQL cursor");
-          throw ParseFailure{};
         }
         std::vector<ExprId> operands;
         const bool exceptions = asciiUpper(bulk.value) == "BULK_EXCEPTIONS";
@@ -1038,15 +1037,13 @@ ExprId Parser::primary() {
       }
       if (const auto date = dateFunctionSyntax({context_.dialect, context_.options.extension}, nativeName)) {
         if (date->sqlServerSince && !context_.options.sqlServerAtLeast(date->sqlServerSince)) {
-          context_.report(DiagnosticCode::UnsupportedVersion, name.front().range,
+          failAt(DiagnosticCode::UnsupportedVersion, name.front().range,
                           nativeName + " requires SQL Server major version " + std::to_string(date->sqlServerSince));
-          throw ParseFailure{};
         }
         if (args.size() < date->minArgs || args.size() > date->maxArgs) {
-          context_.report(DiagnosticCode::ExpectedToken, name.front().range,
+          failAt(DiagnosticCode::ExpectedToken, name.front().range,
                           nativeName + (date->minArgs != date->maxArgs ? " expects two or three arguments" :
                                         date->maxArgs == 2 ? " expects two arguments" : " expects three arguments"));
-          throw ParseFailure{};
         }
         if (distinct || all || aggregateOrder) fail(nativeName + " requires positional scalar arguments");
         for (const auto arg : args) {
@@ -1062,9 +1059,8 @@ ExprId Parser::primary() {
           auto &unit = astExprMut(args.back());
           const auto spelling = asciiUpper(unit.value);
           if (!date->acceptsPart(nativeName, spelling)) {
-            context_.report(DiagnosticCode::ExpectedToken, unit.origin,
+            failAt(DiagnosticCode::ExpectedToken, unit.origin,
                             "DATE_PART requires a quoted DM8 date part as its second argument", "date part");
-            throw ParseFailure{};
           }
           unit = makeExpr(ExprKind::DatePart, unit.origin, spelling, {}, {}); if (cstRecorder_ && unit.origin.end > unit.origin.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, unit.origin);
         } else if (date->usesPart(args.size())) {
@@ -1073,10 +1069,9 @@ ExprId Parser::primary() {
           const auto spelling = asciiUpper(first.value);
           if (first.kind != TokenKind::Word || unit.kind != ExprKind::Name ||
               first.range.end != unit.origin.end || !date->acceptsPart(nativeName, spelling)) {
-            context_.report(DiagnosticCode::ExpectedToken, unit.origin,
+            failAt(DiagnosticCode::ExpectedToken, unit.origin,
                             nativeName + " requires a supported " + std::string(date->label()) +
                             " date part as its first argument", "date part");
-            throw ParseFailure{};
           }
           unit = makeExpr(ExprKind::DatePart, first.range, spelling, {}, {}); if (cstRecorder_ && first.range.end > first.range.begin) cstRecorder_->recordSpan(cst::SyntaxKind::DatePartExpr, first.range);
         }

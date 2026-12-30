@@ -24,6 +24,7 @@ import {
 } from '../../api/sqlKernelApi';
 import {
   SqlV16MigrationDiffPanel,
+  SqlV16MigrationSafetyPanel,
   SqlV16WorkloadSqoPanel
 } from './SqlV16MigrationOptPanel';
 
@@ -403,6 +404,11 @@ export const SqlV16InsightsDrawer: React.FC<SqlV16InsightsDrawerProps> = ({
             key: 'migration-diff',
             label: '跨库迁移与差分',
             children: <SqlV16MigrationDiffPanel dialect={dialect} sql={sql} />
+          },
+          {
+            key: 'migration-safety',
+            label: '迁移安全证明',
+            children: <SqlV16MigrationSafetyPanel dialect={dialect} sql={sql} />
           }
         ]}
       />

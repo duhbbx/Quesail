@@ -11,6 +11,7 @@
 #include "quesail/sql/optimizer/counterexample_generator.hpp"
 #include "quesail/sql/optimizer/deep_semantic_lint.hpp"
 #include "quesail/sql/optimizer/lint.hpp"
+#include "quesail/sql/optimizer/migration_safety_prover.hpp"
 #include "quesail/sql/optimizer/optimizer.hpp"
 #include "quesail/sql/optimizer/sql_pattern_dsl.hpp"
 #include "quesail/sql/optimizer/interpreter.hpp"
@@ -240,7 +241,7 @@ int main(int argc, char **argv) {
   std::optional<Dialect> dialect;
   SqlExtension extension = SqlExtension::None;
   bool ast = false, format = false, dumpStyle = false, optimize = false, evaluate = false;
-  bool lsp = false, lint = false, deepLint = false, inferStyle = false;
+  bool lsp = false, lint = false, deepLint = false, inferStyle = false, checkMigration = false;
   std::string lintFormat = "text", lintConfigPath, patternDslPath, checkEquivPath, cApiOp;
   std::vector<std::string> lspSchemaPaths;
   std::string stylePath, preset = "Readable";
@@ -420,6 +421,8 @@ int main(int argc, char **argv) {
       deepLint = true;
     else if (arg == "--infer-style")
       inferStyle = true;
+    else if (arg == "--check-migration")
+      checkMigration = true;
     else if (arg == "--pattern-dsl" && i + 1 < argc)
       patternDslPath = argv[++i];
     else if (arg == "--check-equiv" && i + 1 < argc)
@@ -631,6 +634,51 @@ int main(int argc, char **argv) {
   }
   if (!materializationPath.empty())
     return rewriteUsingDeclarations(materializationPath, std::move(source), options, allowPartialMaterialization);
+  if (checkMigration) {
+    const auto rep = quesail::sql::optimizer::proveMigrationSafety({*dialect, extension}, source);
+    auto jsonEscape = [](std::string_view s) {
+      std::string out;
+      out.reserve(s.size() + 8);
+      for (unsigned char c : s) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default: out.push_back(static_cast<char>(c)); break;
+        }
+      }
+      return out;
+    };
+    std::cout << "{\"ok\":true,\"zeroDowntimeSafe\":" << (rep.zeroDowntimeSafe ? "true" : "false")
+              << ",\"reversible\":" << (rep.reversible ? "true" : "false")
+              << ",\"roundTripEquivalent\":" << (rep.roundTripEquivalent ? "true" : "false")
+              << ",\"statementsAnalyzed\":" << rep.statementsAnalyzed
+              << ",\"hazards\":[";
+    for (std::size_t i = 0; i < rep.hazards.size(); ++i) {
+      const auto &h = rep.hazards[i];
+      const char *sev = (h.severity == quesail::sql::optimizer::MigrationHazardSeverity::Blocking)
+                            ? "blocking"
+                            : (h.severity == quesail::sql::optimizer::MigrationHazardSeverity::Warning)
+                                  ? "warning"
+                                  : "info";
+      if (i > 0) std::cout << ',';
+      std::cout << "{\"code\":\"" << jsonEscape(h.code)
+                << "\",\"severity\":\"" << sev
+                << "\",\"statementIndex\":" << h.statementIndex
+                << ",\"objectName\":\"" << jsonEscape(h.objectName)
+                << "\",\"message\":\"" << jsonEscape(h.message)
+                << "\",\"remediationHint\":\"" << jsonEscape(h.remediationHint) << "\"}";
+    }
+    std::cout << "],\"downMigrationStatements\":[";
+    for (std::size_t i = 0; i < rep.downMigrationStatements.size(); ++i) {
+      if (i > 0) std::cout << ',';
+      std::cout << '"' << jsonEscape(rep.downMigrationStatements[i]) << '"';
+    }
+    std::cout << "]}\n";
+    return rep.zeroDowntimeSafe ? 0 : 1;
+  }
   if (inferStyle) {
     const std::vector<std::string_view> samples{source};
     const auto rep = inferFormatStyleFromCorpus({*dialect, extension}, samples);

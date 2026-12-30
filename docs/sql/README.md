@@ -4,6 +4,7 @@
 
 ## 核心架构评审与对比
 
+- **[sql-syntax-roadmap-v17.md](sql-syntax-roadmap-v17.md)** — v17 演进路线图（Track 3 整数 `SymbolId` Token 索引 + `Parser::failAt` 异常集中化；Track 4 多步 DDL 迁移安全证明 + 内置 LIA/LRA 差分逻辑与 3VL SMT 求解器）
 - **[sql-syntax-roadmap-v16.md](sql-syntax-roadmap-v16.md)** — v16 演进路线图（3 波次 × 3 条深水正交轨道：64B SIMD 结构位图、SoA Token/Interner、Hash-Consing + CST Query、投机歧义分叉、Overlay Catalog、SQO + 反例生成器、三态注释锚定与语义 Lint）
 - **[sql-syntax-roadmap-v15.md](sql-syntax-roadmap-v15.md)** — v15 语法层架构演进路线图（组合式 Clause Mixin、Event-Driven CST + 零拷贝 Typed AST 视图、Pratt 解析、有界 Packrat、Resilient LL / CPCT+、微语法 DSL 与 CST Fuzzing）
 - **[sql-architecture-roadmap-v13.md](sql-architecture-roadmap-v13.md)** — v13 演进路线图（SWAR 预扫描、函数签名类型求值、Doc IR 打印器、常量引导等价验证、双向/流敏感类型、Braun 最小 SSA、`QSQL054`/`QSQL055`、Salsa Durability、冷区 `GreenArena` 压缩与 Schema 代码生成）
