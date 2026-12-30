@@ -53,6 +53,7 @@ NodeRole classifyNodeKindRole(const QString &kind) {
         {QStringLiteral("packages"), NodeRole::Folder},
         {QStringLiteral("sequences"), NodeRole::Folder},
         {QStringLiteral("events"), NodeRole::Folder},
+        {QStringLiteral("scheduledJobs"), NodeRole::Folder},
         {QStringLiteral("types"), NodeRole::Folder},
         {QStringLiteral("domains"), NodeRole::Folder},
         {QStringLiteral("collations"), NodeRole::Folder},
@@ -197,7 +198,6 @@ quint32 nodeActionAllowedRoles(NodeAction action) {
     case A::DuplicateConnection:
     case A::ServerAccounts:
     case A::ServerDashboard:
-    case A::OpenScheduledJobs:
     case A::Connect:
     case A::Disconnect:
     case A::DisconnectAll:
@@ -210,6 +210,9 @@ quint32 nodeActionAllowedRoles(NodeAction action) {
     case A::FlushRedisAllDatabases:
     case A::OpenQueryLibrary:
         return kConn;
+
+    case A::OpenScheduledJobs:
+        return kConn | kFolder;
 
     // Group-only
     case A::RenameGroup:
