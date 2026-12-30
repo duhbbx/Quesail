@@ -251,6 +251,7 @@ private slots:
 
         dlg.setCurrentTab(UpdateCenterDialog::AppTab);
         QCOMPARE(dlg.currentTab(), int(UpdateCenterDialog::AppTab));
+        QVERIFY(dlg.findChild<QWidget *>(QStringLiteral("updateAppSafetyCard")) == nullptr);
     }
 
     void normalizeSha256HandlesRawBinaryAndHex() {

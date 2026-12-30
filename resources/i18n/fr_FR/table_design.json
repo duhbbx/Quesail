@@ -1198,7 +1198,6 @@
     "当前已保存值": "Valeur enregistrée actuelle",
     "当前序列参数只读；可以查看定义、复制 SQL 或新建序列。": "Les paramètres de la séquence actuelle sont en lecture seule ; vous pouvez afficher la définition, copier le SQL ou créer une nouvelle séquence.",
     "当前数据库没有可读取的依赖关系。": "La base de données actuelle ne contient aucune dépendance lisible.",
-    "当前有 %1 个未保存标签页、%2 个运行中任务；重启更新前会自动保存查询现场。": "%1 onglet(s) non enregistré(s) et %2 tâche(s) active(s). Votre session sera sauvegardée avant le redémarrage.",
     "当前有数据库操作正在进行，请稍后重试。": "Une opération de base de données est actuellement en cours ; veuillez réessayer plus tard.",
     "当前服务不支持或无权读取版本控制": "Versionnement non pris en charge ou accès refusé",
     "当前未检测到字段重命名、删除或收窄变更。": "Aucun renommage, suppression ou rétrécissement de colonne détecté.",

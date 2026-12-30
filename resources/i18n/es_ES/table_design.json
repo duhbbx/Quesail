@@ -1198,7 +1198,6 @@
     "当前已保存值": "Valor guardado actual",
     "当前序列参数只读；可以查看定义、复制 SQL 或新建序列。": "Los parámetros de la secuencia actual son de solo lectura; puede ver la definición, copiar el SQL o crear una nueva secuencia.",
     "当前数据库没有可读取的依赖关系。": "La base de datos actual no tiene dependencias legibles.",
-    "当前有 %1 个未保存标签页、%2 个运行中任务；重启更新前会自动保存查询现场。": "%1 pestaña(s) sin guardar y %2 tarea(s) activa(s). La sesión se guardará automáticamente antes de reiniciar.",
     "当前有数据库操作正在进行，请稍后重试。": "Hay una operación de base de datos en curso; inténtelo de nuevo más tarde.",
     "当前服务不支持或无权读取版本控制": "Versionado no compatible o sin permiso",
     "当前未检测到字段重命名、删除或收窄变更。": "No se detectaron cambios de renombrado, eliminación ni reducción de columnas.",

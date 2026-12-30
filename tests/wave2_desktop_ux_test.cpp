@@ -369,6 +369,7 @@ private slots:
         auto *utilityBar = window.findChild<quesail::ui::TopUtilityToolbar *>(QStringLiteral("topUtilityToolbar"));
         QVERIFY(globalBar && utilityBar);
         QVERIFY(globalBar->isAncestorOf(utilityBar));
+        QVERIFY(window.findChild<QWidget *>(QStringLiteral("globalToolbarDivider")) == nullptr);
         QVERIFY(!utilityBar->isExpanded());
         auto *updateBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityUpdateButton"));
         auto *repoBtn = utilityBar->findChild<QToolButton *>(QStringLiteral("utilityScriptRepoButton"));

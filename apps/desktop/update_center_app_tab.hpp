@@ -21,8 +21,6 @@ class UpdateCenterAppTab final : public QWidget {
 
 public:
     explicit UpdateCenterAppTab(quesail::UpdateService *service,
-                                int dirtyTabCount,
-                                int activeTaskCount,
                                 QWidget *parent = nullptr);
 
     void refresh();
@@ -36,8 +34,6 @@ signals:
 
 private:
     quesail::UpdateService *service_ = nullptr;
-    int dirtyTabCount_ = 0;
-    int activeTaskCount_ = 0;
 
     QFrame *versionCard_ = nullptr;
     QLabel *titleLabel_ = nullptr;
@@ -48,9 +44,6 @@ private:
 
     QProgressBar *progressBar_ = nullptr;
     QLabel *progressLabel_ = nullptr;
-
-    QFrame *safetyCard_ = nullptr;
-    QLabel *safetyLabel_ = nullptr;
 
     quesail::ui::Select *channelSelect_ = nullptr;
     quesail::ui::PreferenceSwitch *autoSilentSwitch_ = nullptr;
