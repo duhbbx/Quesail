@@ -61,9 +61,10 @@ std::vector<compiler::SourceRange> collectProtectedLiteralRanges(
         ranges.push_back(tk.range);
       }
     }
+  } catch (const std::exception &) {
+    // Non-fatal pass failure; downstream verifier guards rewritten SQL.
   } catch (...) {
-    // Lexing errors simply leave protected ranges empty; downstream verifier
-    // guards against invalid SQL.
+    // Unexpected non-std exception during optional range scan.
   }
   return ranges;
 }
@@ -215,7 +216,7 @@ SmartAdvisorReport analyzeSqlWithAdvisor(const SmartAdvisorRequest &request) {
         compiler::DiagnosticSeverity::Warning,
         "cst-anti-pattern"});
   } catch (...) {
-    // Keep advisor resilient on unexpected parser shapes.
+    // Unexpected non-std exception during CST anti-pattern pass.
   }
 
   // Stage 2: Declarative rewrite rule packs (optimization + optional cross-dialect).
@@ -310,7 +311,7 @@ SmartAdvisorReport analyzeSqlWithAdvisor(const SmartAdvisorRequest &request) {
           compiler::DiagnosticSeverity::Warning,
           "egglog-lattice"});
     } catch (...) {
-      // Non-fatal.
+      // Unexpected non-std exception in optional advisor pass.
     }
 
     try {
@@ -347,7 +348,7 @@ SmartAdvisorReport analyzeSqlWithAdvisor(const SmartAdvisorRequest &request) {
           compiler::DiagnosticSeverity::Warning,
           "egglog-cte"});
     } catch (...) {
-      // Non-fatal.
+      // Unexpected non-std exception in optional advisor pass.
     }
   }
 
@@ -403,7 +404,7 @@ SmartAdvisorReport analyzeSqlWithAdvisor(const SmartAdvisorRequest &request) {
       } catch (...) {
         EquivalenceVerdict fallback;
         fallback.status = EquivalenceStatus::Unsupported;
-        fallback.proofSummary = "verification aborted unexpectedly";
+        fallback.proofSummary = "verification aborted with non-standard exception";
         item.equivalence = std::move(fallback);
       }
     }
@@ -431,7 +432,7 @@ SmartAdvisorReport analyzeSqlWithAdvisor(const SmartAdvisorRequest &request) {
           compiler::DiagnosticSeverity::Warning,
           "explain-feedback"});
     } catch (...) {
-      // Non-fatal; continue with uncalibrated index recommendation.
+      // Unexpected non-std exception during explain feedback pass.
     }
   }
 
@@ -459,7 +460,7 @@ SmartAdvisorReport analyzeSqlWithAdvisor(const SmartAdvisorRequest &request) {
           compiler::DiagnosticSeverity::Warning,
           "virtual-index-advisor"});
     } catch (...) {
-      // Non-fatal.
+      // Unexpected non-std exception in optional advisor pass.
     }
   }
 

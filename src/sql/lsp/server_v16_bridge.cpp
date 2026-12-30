@@ -168,7 +168,10 @@ void augmentDiagnosticsAndHintsV16(
       }
       bundle.diagnostics.push_back(std::move(d));
     }
+  } catch (const std::exception &) {
+    // Optional v16 refinement pass failed; base diagnostics remain intact.
   } catch (...) {
+    // Unexpected non-std exception in optional v16 refinement pass.
   }
 
   // 2. Semi-structured JSON/STRUCT/VARIANT path issues.
@@ -187,7 +190,10 @@ void augmentDiagnosticsAndHintsV16(
                     : compiler::SourceRange{0, std::min<std::size_t>(docText.size(), 1)};
       bundle.diagnostics.push_back(std::move(d));
     }
+  } catch (const std::exception &) {
+    // Optional v16 refinement pass failed; base diagnostics remain intact.
   } catch (...) {
+    // Unexpected non-std exception in optional v16 refinement pass.
   }
 
   // 3. RVSDG procedural abstract interpretation & SQL injection taint analysis.
@@ -206,7 +212,10 @@ void augmentDiagnosticsAndHintsV16(
         d.range = compiler::SourceRange{0, std::min<std::size_t>(docText.size(), 1)};
         bundle.diagnostics.push_back(std::move(d));
       }
+    } catch (const std::exception &) {
+      // Optional v16 RVSDG/taint pass failed; base diagnostics remain intact.
     } catch (...) {
+      // Unexpected non-std exception in optional v16 RVSDG/taint pass.
     }
   }
 
@@ -225,7 +234,10 @@ void augmentDiagnosticsAndHintsV16(
       out.label = sh.label;
       bundle.inlayHints.push_back(std::move(out));
     }
+  } catch (const std::exception &) {
+    // Optional v16 refinement pass failed; base diagnostics remain intact.
   } catch (...) {
+    // Unexpected non-std exception in optional v16 refinement pass.
   }
 }
 
