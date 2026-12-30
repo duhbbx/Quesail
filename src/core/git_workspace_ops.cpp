@@ -7,11 +7,13 @@
 #include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QSet>
 #include <algorithm>
+#include <cstring>
 
 namespace quesail {
 namespace {
@@ -63,6 +65,15 @@ QString findGitRepoRoot(const QString &fileOrDir, const Cancellation &cancel) {
     const QString startDir = info.isDir() ? info.absoluteFilePath() : info.absolutePath();
     if (startDir.isEmpty())
         return {};
+
+    // Fast path: direct .git/ directory with HEAD avoids spawning git rev-parse.
+    const QDir directDir(startDir);
+    const QFileInfo directDotGit(directDir.filePath(QStringLiteral(".git")));
+    if (directDotGit.exists() && directDotGit.isDir() &&
+        QFileInfo::exists(directDir.filePath(QStringLiteral(".git/HEAD")))) {
+        const QString canon = QFileInfo(startDir).canonicalFilePath();
+        return QDir::cleanPath(canon.isEmpty() ? startDir : canon);
+    }
 
     // Fast upward walk to avoid spawning git for files outside any repo.
     QDir dir(startDir);
@@ -331,16 +342,19 @@ GitOperationResult commitGitChanges(const QString &repoRoot, const QString &mess
     return toOpResult(runGitCommand(repoRoot, args, cancel), QStringLiteral("Git 提交失败"));
 }
 
-QVector<GitBranchInfo> listGitBranches(const QString &repoRoot, const Cancellation &cancel) {
+QVector<GitBranchInfo> listGitBranches(const QString &repoRoot, const Cancellation &cancel, bool includeRemotes) {
     QVector<GitBranchInfo> result;
     if (isCancelled(cancel) || repoRoot.trimmed().isEmpty())
         return result;
-    const auto res = runGitCommand(
-        repoRoot,
-        {QStringLiteral("for-each-ref"),
-         QStringLiteral("--format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(refname)"),
-         QStringLiteral("refs/heads"), QStringLiteral("refs/remotes")},
-        cancel, 512 * 1024);
+    QStringList args{
+        QStringLiteral("--no-optional-locks"),
+        QStringLiteral("for-each-ref"),
+        QStringLiteral("--format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(refname)"),
+        QStringLiteral("refs/heads"),
+    };
+    if (includeRemotes)
+        args.append(QStringLiteral("refs/remotes"));
+    const auto res = runGitCommand(repoRoot, args, cancel, 512 * 1024, 5000);
     if (!res.normalExit || res.exitCode != 0)
         return result;
     const QStringList lines = QString::fromUtf8(res.stdoutData).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
@@ -686,15 +700,26 @@ static bool isKnownBinaryExtension(const QString &fileNameLower) {
 static bool shouldPruneDirectory(const QString &dirName, const QString &absDirPath) {
     static const QSet<QString> kAlwaysPruneDirs = {
         QStringLiteral(".git"),
+        QStringLiteral(".svn"),
+        QStringLiteral(".hg"),
         QStringLiteral("node_modules"),
         QStringLiteral(".idea"),
+        QStringLiteral(".vscode"),
+        QStringLiteral(".vs"),
         QStringLiteral("__pycache__"),
+        QStringLiteral(".mypy_cache"),
+        QStringLiteral(".pytest_cache"),
+        QStringLiteral(".tox"),
         QStringLiteral(".venv"),
         QStringLiteral("venv"),
         QStringLiteral(".pio"),
         QStringLiteral(".next"),
         QStringLiteral(".nuxt"),
         QStringLiteral(".cache"),
+        QStringLiteral(".cargo"),
+        QStringLiteral(".espressif"),
+        QStringLiteral("esp-idf"),
+        QStringLiteral("toolchains"),
         QStringLiteral("CMakeFiles"),
         QStringLiteral(".gradle"),
         QStringLiteral(".dart_tool"),
@@ -711,7 +736,9 @@ static bool shouldPruneDirectory(const QString &dirName, const QString &absDirPa
         QStringLiteral("out"),
         QStringLiteral("target"),
     };
-    if (kConditionalBuildDirs.contains(dirName)) {
+    if (kConditionalBuildDirs.contains(dirName) ||
+        dirName.startsWith(QLatin1String("build-")) ||
+        dirName.startsWith(QLatin1String("build_"))) {
         static const QStringList kBuildMarkers = {
             QStringLiteral("CMakeCache.txt"),
             QStringLiteral("build.ninja"),
@@ -731,15 +758,17 @@ static bool shouldPruneDirectory(const QString &dirName, const QString &absDirPa
     return false;
 }
 
-static int countFileLinesBounded(const QString &absPath, qint64 maxBytes = 2 * 1024 * 1024) {
-    QFileInfo fi(absPath);
+int countScriptFileLinesBounded(const QString &absolutePath, qint64 maxBytes) {
+    if (maxBytes <= 0)
+        return -1;
+    QFileInfo fi(absolutePath);
     if (!fi.exists() || !fi.isFile() || fi.size() > maxBytes)
         return -1;
     if (isKnownBinaryExtension(fi.fileName().toLower()))
         return -1;
     if (fi.size() == 0)
         return 0;
-    QFile f(absPath);
+    QFile f(absolutePath);
     if (!f.open(QIODevice::ReadOnly))
         return -1;
     int newlines = 0;
@@ -750,9 +779,14 @@ static int countFileLinesBounded(const QString &absPath, qint64 maxBytes = 2 * 1
         const qint64 n = f.read(buf, std::min<qint64>(sizeof(buf), remaining));
         if (n <= 0)
             break;
-        for (qint64 i = 0; i < n; ++i) {
-            if (buf[i] == '\n')
-                ++newlines;
+        const char *p = buf;
+        const char *end = buf + n;
+        while (p < end) {
+            const void *hit = std::memchr(p, '\n', static_cast<size_t>(end - p));
+            if (!hit)
+                break;
+            ++newlines;
+            p = static_cast<const char *>(hit) + 1;
         }
         lastByte = buf[n - 1];
         remaining -= n;
@@ -764,7 +798,8 @@ static int countFileLinesBounded(const QString &absPath, qint64 maxBytes = 2 * 1
 
 QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool sqlOnly,
                                                  const QVector<GitFileStatus> &statusFiles,
-                                                 int maxEntries, const Cancellation &cancel) {
+                                                 int maxEntries, const Cancellation &cancel,
+                                                 bool computeLineCounts) {
     QVector<GitRepoTreeEntry> entries;
     const QString cleanRoot = QDir::cleanPath(repoRoot.trimmed());
     if (cleanRoot.isEmpty() || !QFileInfo(cleanRoot).isDir())
@@ -782,25 +817,161 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
         }
     }
 
-    // Iterative DFS stack so ignored/build subdirectories are pruned before descending.
+    QElapsedTimer lineCountTimer;
+    lineCountTimer.start();
+    int countedFiles = 0;
+    constexpr int kSyncLineCountLimit = 120;
+    constexpr qint64 kSyncLineCountBudgetMs = 35;
+    auto maybeCountLines = [&](const QString &absPath, const QString &fileNameLower) -> int {
+        if (!computeLineCounts || isCancelled(cancel) || countedFiles >= kSyncLineCountLimit ||
+            lineCountTimer.elapsed() >= kSyncLineCountBudgetMs ||
+            isKnownBinaryExtension(fileNameLower)) {
+            return -1;
+        }
+        ++countedFiles;
+        return countScriptFileLinesBounded(absPath);
+    };
+
+    auto sortEntries = [](QVector<GitRepoTreeEntry> &list) {
+        std::sort(list.begin(), list.end(), [](const GitRepoTreeEntry &a, const GitRepoTreeEntry &b) {
+            if (a.isDir != b.isDir)
+                return a.isDir;
+            return QString::compare(a.relativePath, b.relativePath, Qt::CaseInsensitive) < 0;
+        });
+    };
+
+    // Git fast path: respect .gitignore via `git ls-files` instead of raw filesystem walking.
+    const QDir rootDir(cleanRoot);
+    const bool hasRepoMarker = QFileInfo::exists(rootDir.filePath(QStringLiteral(".git/HEAD"))) ||
+                               QFileInfo(rootDir.filePath(QStringLiteral(".git"))).isFile();
+    if (hasRepoMarker && isGitExecutableAvailable()) {
+        const auto lsRes = runGitCommand(
+            cleanRoot,
+            {QStringLiteral("--no-optional-locks"), QStringLiteral("ls-files"),
+             QStringLiteral("-z"), QStringLiteral("--cached"),
+             QStringLiteral("--others"), QStringLiteral("--exclude-standard")},
+            cancel, 8 * 1024 * 1024, 5000);
+        if (isCancelled(cancel))
+            return entries;
+        if (lsRes.normalExit && !lsRes.failedToStart && lsRes.exitCode == 0) {
+            QSet<QString> seenFiles;
+            QSet<QString> seenDirs;
+            auto ensureAncestorDirs = [&](const QString &relPath) {
+                int slash = relPath.lastIndexOf(QLatin1Char('/'));
+                while (slash > 0) {
+                    const QString dirRel = relPath.left(slash);
+                    if (seenDirs.contains(dirRel))
+                        break;
+                    seenDirs.insert(dirRel);
+                    GitRepoTreeEntry dirEntry;
+                    dirEntry.relativePath = dirRel;
+                    dirEntry.absolutePath = cleanRoot + QLatin1Char('/') + dirRel;
+                    dirEntry.isDir = true;
+                    dirEntry.isSql = false;
+                    dirEntry.hasDirtyChild = dirtyDirs.contains(dirRel);
+                    entries.append(std::move(dirEntry));
+                    slash = relPath.lastIndexOf(QLatin1Char('/'), slash - 1);
+                }
+            };
+            auto addListedFile = [&](const QString &relPath) {
+                if (relPath.isEmpty() || seenFiles.contains(relPath) || int(entries.size()) >= maxEntries)
+                    return;
+                const bool isSql = isSqlFileExtension(relPath);
+                const bool hasStatus = statusByPath.contains(relPath);
+                if (sqlOnly && !isSql && !hasStatus)
+                    return;
+                seenFiles.insert(relPath);
+                const int slash = relPath.lastIndexOf(QLatin1Char('/'));
+                const QString fileName = slash >= 0 ? relPath.mid(slash + 1) : relPath;
+                const QString absPath = cleanRoot + QLatin1Char('/') + relPath;
+                GitRepoTreeEntry entry;
+                entry.relativePath = relPath;
+                entry.absolutePath = absPath;
+                entry.isDir = false;
+                entry.isSql = isSql;
+                entry.lineCount = maybeCountLines(absPath, fileName.toLower());
+                if (hasStatus) {
+                    const auto &st = statusByPath.value(relPath);
+                    entry.statusCode = st.statusCode;
+                    entry.staged = st.staged;
+                    entry.unstaged = st.unstaged;
+                }
+                entries.append(std::move(entry));
+                ensureAncestorDirs(relPath);
+            };
+
+            const QList<QByteArray> tokens = lsRes.stdoutData.split('\0');
+            for (const QByteArray &raw : tokens) {
+                if (isCancelled(cancel) || int(entries.size()) >= maxEntries)
+                    break;
+                if (raw.isEmpty())
+                    continue;
+                addListedFile(normalizeRelPath(QString::fromUtf8(raw)));
+            }
+            for (auto it = statusByPath.constBegin(); it != statusByPath.constEnd(); ++it) {
+                if (isCancelled(cancel) || int(entries.size()) >= maxEntries)
+                    break;
+                addListedFile(it.key());
+            }
+            if (!sqlOnly && !isCancelled(cancel)) {
+                const QFileInfoList topDirs = rootDir.entryInfoList(
+                    QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::NoSort);
+                for (const QFileInfo &fi : topDirs) {
+                    if (int(entries.size()) >= maxEntries)
+                        break;
+                    const QString name = fi.fileName();
+                    const QString absPath = cleanRoot + QLatin1Char('/') + name;
+                    if (seenDirs.contains(name) || shouldPruneDirectory(name, absPath))
+                        continue;
+                    seenDirs.insert(name);
+                    GitRepoTreeEntry dirEntry;
+                    dirEntry.relativePath = name;
+                    dirEntry.absolutePath = absPath;
+                    dirEntry.isDir = true;
+                    dirEntry.isSql = false;
+                    dirEntry.hasDirtyChild = dirtyDirs.contains(name);
+                    entries.append(std::move(dirEntry));
+                }
+            }
+            sortEntries(entries);
+            return entries;
+        }
+    }
+
+    // Hardened fallback DFS for plain local folders or when `git ls-files` is unavailable.
     struct WalkFrame {
         QString abs;
         QString rel;
         int depth = 0;
     };
     constexpr int kMaxWalkDepth = 16;
+    constexpr int kMaxVisitedEntries = 40000;
+    constexpr qint64 kMaxWalkMs = 1500;
+    QElapsedTimer walkTimer;
+    walkTimer.start();
+    int visited = 0;
+    bool budgetExceeded = false;
+
     QVector<WalkFrame> stack;
     stack.append(WalkFrame{cleanRoot, QString(), 0});
-    while (!stack.isEmpty() && int(entries.size()) < maxEntries) {
+    while (!stack.isEmpty() && int(entries.size()) < maxEntries && !budgetExceeded) {
         if (isCancelled(cancel))
             break;
         const WalkFrame current = stack.takeLast();
         const QDir dir(current.abs);
         const QFileInfoList children = dir.entryInfoList(
-            QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden | QDir::NoSymLinks);
+            QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden | QDir::NoSymLinks,
+            QDir::NoSort);
         for (const QFileInfo &fi : children) {
-            if (isCancelled(cancel) || int(entries.size()) >= maxEntries)
+            ++visited;
+            if ((visited & 255) == 0 && (isCancelled(cancel) || walkTimer.elapsed() >= kMaxWalkMs)) {
+                budgetExceeded = true;
                 break;
+            }
+            if (visited >= kMaxVisitedEntries || int(entries.size()) >= maxEntries) {
+                budgetExceeded = true;
+                break;
+            }
             const QString name = fi.fileName();
             const QString absPath = QDir::cleanPath(fi.absoluteFilePath());
             const QString relPath = current.rel.isEmpty()
@@ -816,7 +987,7 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
                 entry.isDir = true;
                 entry.isSql = false;
                 entry.hasDirtyChild = dirtyDirs.contains(relPath);
-                entries.append(entry);
+                entries.append(std::move(entry));
                 stack.append(WalkFrame{absPath, relPath, current.depth + 1});
                 continue;
             }
@@ -828,16 +999,14 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
             entry.absolutePath = absPath;
             entry.isDir = false;
             entry.isSql = isSql;
-            entry.lineCount = isKnownBinaryExtension(name.toLower())
-                                  ? -1
-                                  : countFileLinesBounded(absPath);
+            entry.lineCount = maybeCountLines(absPath, name.toLower());
             if (statusByPath.contains(relPath)) {
                 const auto &st = statusByPath.value(relPath);
                 entry.statusCode = st.statusCode;
                 entry.staged = st.staged;
                 entry.unstaged = st.unstaged;
             }
-            entries.append(entry);
+            entries.append(std::move(entry));
         }
     }
 
@@ -862,11 +1031,7 @@ QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool s
         entries = std::move(filtered);
     }
 
-    std::sort(entries.begin(), entries.end(), [](const GitRepoTreeEntry &a, const GitRepoTreeEntry &b) {
-        if (a.isDir != b.isDir)
-            return a.isDir;
-        return QString::compare(a.relativePath, b.relativePath, Qt::CaseInsensitive) < 0;
-    });
+    sortEntries(entries);
     return entries;
 }
 

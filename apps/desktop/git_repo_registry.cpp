@@ -135,6 +135,24 @@ void removeMountedGitRepo(const QString &dataDirectory, const QString &repoPath)
 }
 
 void setActiveGitRepoPath(const QString &dataDirectory, const QString &repoPath) {
-    const QVector<MountedGitRepo> repos = loadMountedGitRepos(dataDirectory);
-    saveMountedGitRepos(dataDirectory, repos, repoPath);
+    if (dataDirectory.trimmed().isEmpty())
+        return;
+    const QString clean = cleanRepoPath(repoPath);
+    try {
+        quesail::LocalStore store(quesail::localStorePath(dataDirectory));
+        QJsonObject root;
+        if (const auto bytes = store.document(QLatin1String(kRegistryKey))) {
+            const QJsonDocument doc = QJsonDocument::fromJson(*bytes);
+            if (doc.isObject())
+                root = doc.object();
+        }
+        if (root.isEmpty())
+            root.insert(QStringLiteral("version"), 1);
+        if (!root.contains(QStringLiteral("repos")))
+            root.insert(QStringLiteral("repos"), QJsonArray{});
+        root.insert(QStringLiteral("activePath"), clean);
+        store.putDocument(QLatin1String(kRegistryKey), QJsonDocument(root).toJson(QJsonDocument::Compact));
+    } catch (...) {
+        // Non-fatal persistence failure.
+    }
 }

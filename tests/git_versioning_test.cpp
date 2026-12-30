@@ -459,7 +459,58 @@ private slots:
         combo->setCurrentIndex(idxB);
         QCOMPARE(sidebar.activeRepoPath(), QFileInfo(repoB).canonicalFilePath());
         QTRY_VERIFY_WITH_TIMEOUT(treeContains(QStringLiteral("beta.sql")), 150);
+
+        // Rapid A -> B -> A -> B switches must never stall on scanning and must converge on repoB.
+        combo->setCurrentIndex(idxA);
+        combo->setCurrentIndex(idxB);
+        combo->setCurrentIndex(idxA);
+        combo->setCurrentIndex(idxB);
+        QCOMPARE(sidebar.activeRepoPath(), QFileInfo(repoB).canonicalFilePath());
+        QTRY_VERIFY_WITH_TIMEOUT(treeContains(QStringLiteral("beta.sql")), 500);
+        for (QLabel *l : sidebar.findChildren<QLabel *>(QStringLiteral("muted"))) {
+            QVERIFY(!l->text().contains(QStringLiteral("正在扫描")));
+        }
         QTRY_COMPARE_WITH_TIMEOUT(loadActiveGitRepoPath(dataDir), QFileInfo(repoB).canonicalFilePath(), 5000);
+    }
+
+    void gitLsFilesRespectsGitignoreAndLocalOnlyBranches() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString repo = tmp.path();
+        QVERIFY(initTempRepo(repo));
+        QVERIFY(writeUtf8File(repo + QStringLiteral("/.gitignore"), QStringLiteral("ignored_build/\n")));
+        QVERIFY(writeUtf8File(repo + QStringLiteral("/sql/tracked.sql"), QStringLiteral("SELECT 1;\n")));
+        QVERIFY(writeUtf8File(repo + QStringLiteral("/ignored_build/huge.sql"), QStringLiteral("SELECT 2;\n")));
+        QVERIFY(writeUtf8File(repo + QStringLiteral("/src/main.c"), QStringLiteral("int main(void) { return 0; }\n")));
+        QVERIFY(runLocalGit(repo, QStringList{QStringLiteral("add"), QStringLiteral(".gitignore"),
+                                              QStringLiteral("sql/tracked.sql"), QStringLiteral("src/main.c")}));
+        QVERIFY(runLocalGit(repo, QStringList{QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("init")}));
+        QVERIFY(writeUtf8File(repo + QStringLiteral("/sql/untracked.sql"), QStringLiteral("SELECT 3;\n")));
+
+        // Add a fake remote ref to verify includeRemotes=false skips refs/remotes.
+        QVERIFY(runLocalGit(repo, QStringList{QStringLiteral("update-ref"), QStringLiteral("refs/remotes/origin/main"), QStringLiteral("HEAD")}));
+        const auto allBranches = quesail::listGitBranches(repo, quesail::cancellation(), true);
+        const auto localBranches = quesail::listGitBranches(repo, quesail::cancellation(), false);
+        bool sawRemoteInAll = false;
+        for (const auto &b : allBranches) {
+            if (b.isRemote)
+                sawRemoteInAll = true;
+        }
+        QVERIFY(sawRemoteInAll);
+        QVERIFY(!localBranches.isEmpty());
+        for (const auto &b : localBranches)
+            QVERIFY(!b.isRemote);
+
+        const auto entries = quesail::listGitRepositoryFiles(repo, true, {}, 500);
+        QStringList rels;
+        for (const auto &e : entries)
+            rels.append(e.relativePath);
+        QVERIFY(rels.contains(QStringLiteral("sql/tracked.sql")));
+        QVERIFY(rels.contains(QStringLiteral("sql/untracked.sql")));
+        QVERIFY(!rels.contains(QStringLiteral("ignored_build/huge.sql")));
+        QVERIFY(!rels.contains(QStringLiteral("src/main.c")));
+
+        QCOMPARE(quesail::countScriptFileLinesBounded(repo + QStringLiteral("/sql/tracked.sql")), 1);
     }
 };
 

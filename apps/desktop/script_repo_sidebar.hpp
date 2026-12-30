@@ -8,6 +8,7 @@
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QStringList>
+#include <QThreadPool>
 #include <QTimer>
 #include <QWidget>
 #include <atomic>
@@ -51,6 +52,10 @@ private:
         QVector<quesail::GitBranchInfo> branches;
         QVector<quesail::GitRepoTreeEntry> entries;
         QStringList watchFiles;
+        qint64 fetchedAtMs = 0;
+        qint64 gitFetchedAtMs = 0;
+        bool gitEnriched = false;
+        bool dirty = false;
         bool dirExists = false;
         bool hasDotGit = false;
         bool sqlOnly = true;
@@ -58,8 +63,16 @@ private:
 
     static QString cacheKey(const QString &repoPath, bool sqlOnly);
     bool snapshotMatchesCurrent(const CachedRepoSnapshot &snap) const;
+    void markRepoCacheDirty(const QString &repoPath);
     void applySnapshot(const CachedRepoSnapshot &snap, bool preserveExpanded);
     void startRepoScan(bool silent);
+    void startGitEnrichment(quint64 gen, const QString &repo, bool sqlOnly);
+    void applyGitEnrichment(const QString &repo, bool sqlOnly,
+                            const quesail::GitWorkspaceSummary &summary,
+                            const QVector<quesail::GitBranchInfo> &branches,
+                            const QStringList &watchFiles);
+    void scheduleShallowLineCounts();
+    void scheduleLazyLineCounts(QTreeWidgetItem *parentItem);
     void persistActiveRepoAsync(const QString &repoPath);
     void rebuildRepoCombo();
     void rebuildTree(bool preserveExpanded = false);
@@ -111,13 +124,22 @@ private:
     QTimer watchDebounce_;
     QTimer watcherUpdateTimer_;
     QTimer prewarmTimer_;
+    QTimer persistTimer_;
+    QTimer staleRefreshTimer_;
+    QTimer gitEnrichTimer_;
+    QTimer lazyLineTimer_;
+    QString pendingPersistRepo_;
     QElapsedTimer lastScanCompleted_;
+    QThreadPool scanPool_;
     quesail::Cancellation cancel_;
+    quesail::Cancellation gitCancel_;
     quesail::Cancellation prewarmCancel_;
+    quesail::Cancellation lineCountCancel_;
     std::shared_ptr<std::atomic<quint64>> persistSeq_;
     quint64 generation_ = 0;
     bool scanning_ = false;
     bool prewarming_ = false;
+    bool gitEnriched_ = false;
     bool lastScanSqlOnly_ = true;
     bool dirExists_ = false;
     bool hasDotGitMarker_ = false;

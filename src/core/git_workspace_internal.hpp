@@ -28,6 +28,7 @@ struct GitCommandResult {
 bool isCancelled(const Cancellation &cancel);
 bool isSqlFileExtension(const QString &path);
 bool isSafePathInsideRoot(const QString &repoRoot, const QString &relativePath, QString *resolvedPath = nullptr);
+QString resolvedGitExecutable();
 
 GitCommandResult runGitCommand(const QString &workingDir,
                                const QStringList &args,

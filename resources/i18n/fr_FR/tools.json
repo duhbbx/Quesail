@@ -84,6 +84,7 @@
     "%1 个文件 · %2": "%1 fichier(s) · %2",
     "%1 个服务": "%1 services",
     "%1 个目标导出失败": "%1 cible(s) en échec",
+    "%1 个脚本 · 分支 %2": "%1 scripts · Branche %2",
     "%1 分析型数仓 DBA 工具箱": "Boîte à outils DBA d'entrepôt de données analytique %1",
     "%1 列 · %2 标签 · %3 子表": "%1 colonnes · %2 balises · %3 sous-tables",
     "%1 处编辑": "%1 modification(s)",

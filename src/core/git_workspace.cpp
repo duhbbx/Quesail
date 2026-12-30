@@ -55,6 +55,13 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
         return result;
     }
 
+    const QString gitBin = resolvedGitExecutable();
+    if (gitBin.isEmpty()) {
+        result.failedToStart = true;
+        result.error = QStringLiteral("无法启动 git 命令，请确认已安装 Git");
+        return result;
+    }
+
     QProcess process;
     process.setWorkingDirectory(dirInfo.absoluteFilePath());
     if (stdinData.isEmpty())
@@ -71,7 +78,7 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
     QElapsedTimer timer;
     timer.start();
 
-    process.start(QStringLiteral("git"), fullArgs);
+    process.start(gitBin, fullArgs);
     if (!process.waitForStarted(3000)) {
         result.failedToStart = true;
         result.error = process.errorString().isEmpty()
@@ -88,14 +95,14 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
     while (process.state() != QProcess::NotRunning) {
         if (isCancelled(cancel)) {
             process.kill();
-            process.waitForFinished(2000);
+            process.waitForFinished(300);
             result.cancelled = true;
             result.error = QStringLiteral("操作已取消");
             return result;
         }
         if (timer.elapsed() > timeoutMs) {
             process.kill();
-            process.waitForFinished(2000);
+            process.waitForFinished(300);
             result.error = QStringLiteral("Git 命令执行超时");
             return result;
         }
@@ -114,8 +121,33 @@ GitCommandResult runGitCommand(const QString &workingDir, const QStringList &arg
     return result;
 }
 
+QString resolvedGitExecutable() {
+    static QMutex mutex;
+    static QByteArray cachedPathEnv;
+    static QString cachedExecutable;
+    static bool initialized = false;
+    const QByteArray currentPathEnv = qgetenv("PATH");
+    {
+        QMutexLocker locker(&mutex);
+        if (initialized && cachedPathEnv == currentPathEnv)
+            return cachedExecutable;
+    }
+    const QString executable = QStandardPaths::findExecutable(QStringLiteral("git"));
+    {
+        QMutexLocker locker(&mutex);
+        initialized = true;
+        cachedPathEnv = currentPathEnv;
+        cachedExecutable = executable;
+    }
+    return executable;
+}
+
 bool isSqlFileExtension(const QString &path) {
-    const QString ext = QFileInfo(path).suffix().toLower();
+    const int slash = qMax(path.lastIndexOf(QLatin1Char('/')), path.lastIndexOf(QLatin1Char('\\')));
+    const int dot = path.lastIndexOf(QLatin1Char('.'));
+    if (dot <= slash || dot + 1 >= int(path.size()))
+        return false;
+    const QString ext = path.mid(dot + 1).toLower();
     static const QStringList kSqlExtensions = {
         QStringLiteral("sql"),   QStringLiteral("ddl"),   QStringLiteral("dml"),
         QStringLiteral("psql"),  QStringLiteral("plsql"), QStringLiteral("tsql"),
@@ -241,27 +273,10 @@ QString formatUntrackedPreview(const QString &repoRoot, const QString &relativeP
 } // namespace
 
 bool isGitExecutableAvailable() {
-    static QMutex mutex;
-    static QByteArray cachedPathEnv;
-    static bool cachedAvailable = false;
-    static bool initialized = false;
-    const QByteArray currentPathEnv = qgetenv("PATH");
-    {
-        QMutexLocker locker(&mutex);
-        if (initialized && cachedPathEnv == currentPathEnv)
-            return cachedAvailable;
-    }
-    const bool available = !QStandardPaths::findExecutable(QStringLiteral("git")).isEmpty();
-    {
-        QMutexLocker locker(&mutex);
-        initialized = true;
-        cachedPathEnv = currentPathEnv;
-        cachedAvailable = available;
-    }
-    return available;
+    return !git_internal::resolvedGitExecutable().isEmpty();
 }
 
-GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancellation &cancel) {
+GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancellation &cancel, int timeoutMs) {
     GitWorkspaceSummary summary;
     if (isCancelled(cancel)) {
         summary.error = QStringLiteral("操作已取消");
@@ -282,16 +297,26 @@ GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancella
     const QString workDir = dirInfo.isDir() ? dirInfo.absoluteFilePath() : dirInfo.absolutePath();
     const QString cleanWorkDir = QDir::cleanPath(workDir);
 
-    // Fast upward .git marker walk to avoid spawning git for plain local folders.
+    // Fast path: direct .git/ directory with HEAD avoids spawning git rev-parse.
+    const QDir directRootDir(cleanWorkDir);
+    const QFileInfo directDotGit(directRootDir.filePath(QStringLiteral(".git")));
+    bool usedDirectRoot = false;
     bool foundMarker = false;
-    QDir markerDir(cleanWorkDir);
-    for (int depth = 0; depth < 64; ++depth) {
-        if (markerDir.exists(QStringLiteral(".git"))) {
-            foundMarker = true;
-            break;
+    if (directDotGit.exists() && directDotGit.isDir() &&
+        QFileInfo::exists(directRootDir.filePath(QStringLiteral(".git/HEAD")))) {
+        foundMarker = true;
+        usedDirectRoot = true;
+    } else {
+        // Fast upward .git marker walk to avoid spawning git for plain local folders.
+        QDir markerDir(cleanWorkDir);
+        for (int depth = 0; depth < 64; ++depth) {
+            if (markerDir.exists(QStringLiteral(".git"))) {
+                foundMarker = true;
+                break;
+            }
+            if (!markerDir.cdUp())
+                break;
         }
-        if (!markerDir.cdUp())
-            break;
     }
     if (!foundMarker) {
         summary.isGitRepo = false;
@@ -309,52 +334,71 @@ GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancella
         return summary;
     }
 
-    const auto topRes =
-        runGitCommand(workDir, {QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel")}, cancel, 65536);
-    if (topRes.cancelled) {
-        summary.error = QStringLiteral("操作已取消");
-        return summary;
+    const int effectiveTimeoutMs = qMax(1000, timeoutMs);
+    QString candidateRoot;
+    if (usedDirectRoot) {
+        const QString canon = QFileInfo(cleanWorkDir).canonicalFilePath();
+        candidateRoot = QDir::cleanPath(canon.isEmpty() ? cleanWorkDir : canon);
+    } else {
+        const auto topRes =
+            runGitCommand(workDir, {QStringLiteral("rev-parse"), QStringLiteral("--show-toplevel")},
+                          cancel, 65536, qMin(effectiveTimeoutMs, 5000));
+        if (topRes.cancelled) {
+            summary.error = QStringLiteral("操作已取消");
+            return summary;
+        }
+        if (topRes.failedToStart || !topRes.normalExit || topRes.exitCode != 0) {
+            summary.isGitRepo = false;
+            summary.gitAvailable = !topRes.failedToStart;
+            summary.repoRoot = cleanWorkDir;
+            const QString errText = QString::fromUtf8(topRes.stderrData).trimmed();
+            if (!topRes.error.isEmpty())
+                summary.error = topRes.error;
+            else if (errText.contains(QLatin1String("not a git repository"), Qt::CaseInsensitive))
+                summary.error = QStringLiteral("当前目录不是 Git 仓库");
+            else
+                summary.error = errText.isEmpty() ? QStringLiteral("无法识别 Git 仓库") : errText;
+            return summary;
+        }
+        candidateRoot = QDir::cleanPath(QString::fromUtf8(topRes.stdoutData).trimmed());
     }
-    if (topRes.failedToStart || !topRes.normalExit || topRes.exitCode != 0) {
-        summary.isGitRepo = false;
-        summary.gitAvailable = !topRes.failedToStart;
-        summary.repoRoot = cleanWorkDir;
-        const QString errText = QString::fromUtf8(topRes.stderrData).trimmed();
-        if (!topRes.error.isEmpty())
-            summary.error = topRes.error;
-        else if (errText.contains(QLatin1String("not a git repository"), Qt::CaseInsensitive))
-            summary.error = QStringLiteral("当前目录不是 Git 仓库");
-        else
-            summary.error = errText.isEmpty() ? QStringLiteral("无法识别 Git 仓库") : errText;
-        return summary;
-    }
-
-    summary.isGitRepo = true;
-    summary.repoRoot = QDir::cleanPath(QString::fromUtf8(topRes.stdoutData).trimmed());
 
     auto statusRes = runGitCommand(
-        summary.repoRoot,
+        candidateRoot,
         {QStringLiteral("--no-optional-locks"), QStringLiteral("status"),
-         QStringLiteral("--porcelain=v2"), QStringLiteral("--branch"), QStringLiteral("-z")},
-        cancel, 4 * 1024 * 1024);
+         QStringLiteral("--porcelain=v2"), QStringLiteral("--branch"), QStringLiteral("-z"),
+         QStringLiteral("--no-renames"), QStringLiteral("--ignore-submodules=dirty")},
+        cancel, 4 * 1024 * 1024, effectiveTimeoutMs);
     if (!statusRes.cancelled && !statusRes.failedToStart && statusRes.exitCode == 129) {
         statusRes = runGitCommand(
-            summary.repoRoot,
+            candidateRoot,
             {QStringLiteral("status"), QStringLiteral("--porcelain=v2"),
              QStringLiteral("--branch"), QStringLiteral("-z")},
-            cancel, 4 * 1024 * 1024);
+            cancel, 4 * 1024 * 1024, effectiveTimeoutMs);
     }
     if (statusRes.cancelled) {
+        summary.isGitRepo = false;
         summary.error = QStringLiteral("操作已取消");
         return summary;
     }
     if (statusRes.failedToStart || !statusRes.normalExit || statusRes.exitCode != 0) {
         const QString errText = QString::fromUtf8(statusRes.stderrData).trimmed();
+        summary.repoRoot = candidateRoot;
+        if (usedDirectRoot && errText.contains(QLatin1String("not a git repository"), Qt::CaseInsensitive)) {
+            summary.isGitRepo = false;
+            summary.error = QStringLiteral("当前目录不是 Git 仓库");
+            return summary;
+        }
+        summary.isGitRepo = !usedDirectRoot && !statusRes.failedToStart;
+        summary.gitAvailable = !statusRes.failedToStart;
         summary.error = !statusRes.error.isEmpty() ? statusRes.error
                         : !errText.isEmpty()        ? errText
                                                     : QStringLiteral("读取 Git 工作区状态失败");
         return summary;
     }
+
+    summary.isGitRepo = true;
+    summary.repoRoot = candidateRoot;
 
     const QList<QByteArray> tokens = statusRes.stdoutData.split('\0');
     for (qsizetype i = 0; i < tokens.size(); ++i) {

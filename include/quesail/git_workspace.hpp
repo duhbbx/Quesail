@@ -94,7 +94,8 @@ struct GitCommitSafetyWarning {
 bool isGitExecutableAvailable();
 
 /// Inspects the Git repository containing `directory`, returning branch, ahead/behind counts, and working tree status.
-GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancellation &cancel = cancellation());
+GitWorkspaceSummary inspectGitWorkspace(const QString &directory, const Cancellation &cancel = cancellation(),
+                                        int timeoutMs = 15000);
 
 /// Quickly finds the Git repository root enclosing `fileOrDir` (empty string if not inside a repo).
 QString findGitRepoRoot(const QString &fileOrDir, const Cancellation &cancel = cancellation());
@@ -135,7 +136,8 @@ GitOperationResult discardGitFileChanges(const QString &repoRoot, const QStringL
 GitOperationResult commitGitChanges(const QString &repoRoot, const QString &message,
                                     bool amend = false, const Cancellation &cancel = cancellation());
 
-QVector<GitBranchInfo> listGitBranches(const QString &repoRoot, const Cancellation &cancel = cancellation());
+QVector<GitBranchInfo> listGitBranches(const QString &repoRoot, const Cancellation &cancel = cancellation(),
+                                       bool includeRemotes = true);
 GitOperationResult checkoutGitBranch(const QString &repoRoot, const QString &branchName,
                                      const Cancellation &cancel = cancellation());
 GitOperationResult createGitBranch(const QString &repoRoot, const QString &branchName,
@@ -177,11 +179,15 @@ GitOperationResult applyOrPopGitStash(const QString &repoRoot, const QString &re
 GitOperationResult dropGitStash(const QString &repoRoot, const QString &ref,
                                 const Cancellation &cancel = cancellation());
 
+/// Counts lines in a text file up to `maxBytes`, returning -1 for missing, oversized, or binary files.
+int countScriptFileLinesBounded(const QString &absolutePath, qint64 maxBytes = 2 * 1024 * 1024);
+
 /// Scans `repoRoot` and merges Git status markers onto files and ancestor directories.
 QVector<GitRepoTreeEntry> listGitRepositoryFiles(const QString &repoRoot, bool sqlOnly,
                                                  const QVector<GitFileStatus> &statusFiles,
                                                  int maxEntries = 10000,
-                                                 const Cancellation &cancel = cancellation());
+                                                 const Cancellation &cancel = cancellation(),
+                                                 bool computeLineCounts = true);
 
 /// Flags oversized or potentially sensitive files before commit.
 QVector<GitCommitSafetyWarning> checkGitCommitSafety(const QString &repoRoot,
