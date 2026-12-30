@@ -15,6 +15,7 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <cmath>
+#include <cstdint>
 
 namespace {
 namespace opt = quesail::sql::optimizer;

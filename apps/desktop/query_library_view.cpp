@@ -28,6 +28,7 @@
 #include <QShortcut>
 #include <QSignalBlocker>
 #include <QTemporaryDir>
+#include <stdexcept>
 #include <QThreadPool>
 #include <QVBoxLayout>
 #include <algorithm>

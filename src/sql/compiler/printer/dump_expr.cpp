@@ -1,4 +1,6 @@
 #include "dump_internal.hpp"
+#include <cstdint>
+#include <stdexcept>
 
 namespace quesail::sql::compiler::dump_detail {
 namespace {

@@ -7,6 +7,7 @@
 
 #include <QMap>
 #include <QRegularExpression>
+#include <stdexcept>
 
 namespace quesail {
 namespace {

@@ -8,6 +8,8 @@
 #include "quesail/sql/optimizer/smt_arithmetic_solver.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdint>
 #include <set>
 #include <string>
 #include <string_view>
