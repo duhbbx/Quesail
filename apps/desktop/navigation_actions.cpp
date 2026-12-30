@@ -211,7 +211,7 @@ Icon nodeActionIcon(quesail::NodeAction action, const QString &nodeKind = {}) {
   case A::OpenMqWorkbench: return Icon::Message;
   case A::OpenGraphWorkbench: return Icon::Network;
   case A::ManticoreManageObject: return Icon::Settings;
-  case A::OpenKvBrowser: case A::EtcdKeyCommands: return Icon::Key;
+  case A::OpenKvBrowser: case A::EtcdKeyCommands: case A::ConsulAclCommands: case A::NacosCommands: return Icon::Key;
   case A::ZooKeeperCommands: return Icon::Network;
   case A::KafkaCommands:
   case A::PulsarCommands:
