@@ -4,6 +4,7 @@
 #include "quesail/native_wire_profiles.hpp"
 #include <QRegularExpression>
 #include <array>
+#include <cstdint>
 namespace quesail {
 namespace {
 using K=DatabaseKind; using V=DatabaseVersion;

@@ -238,8 +238,10 @@ bool isCompactNavTreeWidget(const QWidget *widget) {
 int ChromeStyle::pixelMetric(PixelMetric metric, const QStyleOption *option, const QWidget *widget) const {
     if (metric == QStyle::PM_FocusFrameHMargin && isCompactNavTreeWidget(widget))
         return 0;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 2, 0)
     if (metric == QStyle::PM_LineEditIconMargin)
         return 2;
+#endif
     return QProxyStyle::pixelMetric(metric, option, widget);
 }
 

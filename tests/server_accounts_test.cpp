@@ -8,6 +8,7 @@
 #include <QTest>
 #include <QUuid>
 #include <algorithm>
+#include <stdexcept>
 
 using namespace quesail;
 using K = DatabaseKind;

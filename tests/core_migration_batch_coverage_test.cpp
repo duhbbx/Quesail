@@ -170,7 +170,8 @@ private slots:
         QVERIFY(accountEngine(DatabaseKind::OpenGauss) != AccountEngine::None);
         QVERIFY(accountEngine(DatabaseKind::MySQL) != AccountEngine::None);
         QVERIFY(accountEngine(DatabaseKind::Oracle) != AccountEngine::None);
-        QVERIFY(accountEngine(DatabaseKind::SQLite) == AccountEngine::None);
+        QCOMPARE(accountEngine(DatabaseKind::SQLite), AccountEngine::File);
+        QCOMPARE(accountEngine(DatabaseKind::Ssh), AccountEngine::None);
     }
 };
 

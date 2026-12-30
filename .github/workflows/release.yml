@@ -21,6 +21,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tagged-release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify-tag:
     name: Verify Release Tag, Notes & Standards

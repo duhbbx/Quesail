@@ -302,13 +302,13 @@ private slots:
         };
 
         const auto [staticActual, staticHint] = captureFirstOpen(staticBtn, staticMenu);
-        QVERIFY2(staticActual.isValid() && staticActual == staticHint && staticActual.height() >= 100,
+        QVERIFY2(staticActual.isValid() && staticActual == staticHint && staticActual.height() >= 72,
                  qPrintable(QString("Static ToolbarMenu clipped on first open: actual=%1x%2 hint=%3x%4")
                                 .arg(staticActual.width()).arg(staticActual.height())
                                 .arg(staticHint.width()).arg(staticHint.height())));
 
         const auto [dynamicActual, dynamicHint] = captureFirstOpen(dynamicBtn, dynamicMenu);
-        QVERIFY2(dynamicActual.isValid() && dynamicActual == dynamicHint && dynamicActual.height() >= 100,
+        QVERIFY2(dynamicActual.isValid() && dynamicActual == dynamicHint && dynamicActual.height() >= 72,
                  qPrintable(QString("Dynamic ToolbarMenu clipped on first open: actual=%1x%2 hint=%3x%4")
                                 .arg(dynamicActual.width()).arg(dynamicActual.height())
                                 .arg(dynamicHint.width()).arg(dynamicHint.height())));

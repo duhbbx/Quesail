@@ -24,7 +24,7 @@ constexpr quint32 kObject = kRel | kRoutine | kChild | kSecondary | kKv | kUnkno
 } // namespace
 
 NodeRole classifyNodeKindRole(const QString &kind) {
-    if (kind == QLatin1String("connection")) return NodeRole::Connection;
+    if (kind == QLatin1String("connection") || kind == QLatin1String("root")) return NodeRole::Connection;
     if (kind == QLatin1String("group")) return NodeRole::Group;
 
     static const QHash<QString, NodeRole> kRoles{
@@ -53,6 +53,7 @@ NodeRole classifyNodeKindRole(const QString &kind) {
         {QStringLiteral("packages"), NodeRole::Folder},
         {QStringLiteral("sequences"), NodeRole::Folder},
         {QStringLiteral("events"), NodeRole::Folder},
+        {QStringLiteral("scheduledJobs"), NodeRole::Folder},
         {QStringLiteral("types"), NodeRole::Folder},
         {QStringLiteral("domains"), NodeRole::Folder},
         {QStringLiteral("collations"), NodeRole::Folder},
@@ -60,6 +61,7 @@ NodeRole classifyNodeKindRole(const QString &kind) {
         {QStringLiteral("exceptions"), NodeRole::Folder},
         {QStringLiteral("partitions"), NodeRole::Folder},
         {QStringLiteral("tablespaces"), NodeRole::Folder},
+        {QStringLiteral("filegroups"), NodeRole::Folder},
         {QStringLiteral("mongoCollections"), NodeRole::Folder},
         {QStringLiteral("kafkaTopics"), NodeRole::Folder},
         {QStringLiteral("kafkaGroups"), NodeRole::Folder},
@@ -140,6 +142,7 @@ NodeRole classifyNodeKindRole(const QString &kind) {
         {QStringLiteral("synonym"), NodeRole::SecondaryObject},
         {QStringLiteral("databaseLink"), NodeRole::SecondaryObject},
         {QStringLiteral("tablespace"), NodeRole::SecondaryObject},
+        {QStringLiteral("filegroup"), NodeRole::SecondaryObject},
         {QStringLiteral("placementPolicy"), NodeRole::SecondaryObject},
         {QStringLiteral("resourceGroup"), NodeRole::SecondaryObject},
         {QStringLiteral("parameter"), NodeRole::SecondaryObject},
@@ -195,7 +198,6 @@ quint32 nodeActionAllowedRoles(NodeAction action) {
     case A::DuplicateConnection:
     case A::ServerAccounts:
     case A::ServerDashboard:
-    case A::OpenScheduledJobs:
     case A::Connect:
     case A::Disconnect:
     case A::DisconnectAll:
@@ -208,6 +210,9 @@ quint32 nodeActionAllowedRoles(NodeAction action) {
     case A::FlushRedisAllDatabases:
     case A::OpenQueryLibrary:
         return kConn;
+
+    case A::OpenScheduledJobs:
+        return kConn | kFolder;
 
     // Group-only
     case A::RenameGroup:

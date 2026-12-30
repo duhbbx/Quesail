@@ -1845,7 +1845,7 @@ void TableDdlPaneTest::objectDetailsDialogAutoFitsPropertyColumns() {
         QVERIFY(fittedWidth <= quesail::ui::kDefaultMaxGridColumnWidth);
 
         details.properties = {
-            {QStringLiteral("这是一个超级超级超级超级超级超级超级超级长的属性名称用于验证最大宽度限制"), QStringLiteral("v")},
+            {QStringLiteral("这是一个超级超级超级超级超级超级超级超级长的属性名称用于验证最大宽度限制").repeated(2), QStringLiteral("v")},
         };
         dialog->showDetails(details);
         QApplication::processEvents();

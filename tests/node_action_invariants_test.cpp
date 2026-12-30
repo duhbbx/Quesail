@@ -40,7 +40,7 @@ private slots:
             int(NodeAction::NewConnection), int(NodeAction::ViewConnection),
             int(NodeAction::DuplicateConnection), int(NodeAction::NewGroup),
             int(NodeAction::ServerAccounts), int(NodeAction::ServerDashboard),
-            int(NodeAction::OpenScheduledJobs), int(NodeAction::Connect),
+            int(NodeAction::Connect),
             int(NodeAction::Disconnect), int(NodeAction::DisconnectAll),
             int(NodeAction::EditConnection), int(NodeAction::RenameConnection),
             int(NodeAction::MoveConnection), int(NodeAction::DeleteConnection),

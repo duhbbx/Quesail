@@ -7,6 +7,7 @@
 #include "quesail/sql/compiler/number_parse.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include <set>

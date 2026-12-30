@@ -386,6 +386,47 @@ def added_lines_from_diff(root: pathlib.Path, diff_args: list[str], staged: bool
     return added
 
 
+def check_jdbc_bridge_guards(root: pathlib.Path) -> list[str]:
+    """Ensure #include '...jdbc_bridge.hpp' in src/core/ and apps/ is guarded by #ifdef QUESAIL_HAS_JDBC."""
+    issues: list[str] = []
+    jdbc_inc_re = re.compile(r'^\s*#\s*include\s*[<"](?:[^>"]*/)?jdbc_bridge\.hpp[>"]')
+    pp_if_re = re.compile(r"^\s*#\s*(?:if|ifdef|ifndef)\b")
+    pp_jdbc_re = re.compile(r"^\s*#\s*(?:ifdef\s+QUESAIL_HAS_JDBC\b|if\b.*\bdefined\s*\(\s*QUESAIL_HAS_JDBC\s*\))")
+    pp_else_re = re.compile(r"^\s*#\s*else\b")
+    pp_elif_re = re.compile(r"^\s*#\s*elif\b")
+    pp_endif_re = re.compile(r"^\s*#\s*endif\b")
+    for base in ("src/core", "apps"):
+        base_dir = root / base
+        if not base_dir.is_dir():
+            continue
+        for path in sorted(base_dir.rglob("*")):
+            if path.suffix not in ALLOWED_EXTS or not path.is_file():
+                continue
+            rel = path.relative_to(root).as_posix()
+            stack: list[bool] = []
+            for lineno, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
+                if pp_if_re.match(line):
+                    stack.append(bool(pp_jdbc_re.match(line)))
+                    continue
+                if pp_elif_re.match(line):
+                    if stack:
+                        stack[-1] = bool(pp_jdbc_re.match(line))
+                    continue
+                if pp_else_re.match(line):
+                    if stack:
+                        stack[-1] = False
+                    continue
+                if pp_endif_re.match(line):
+                    if stack:
+                        stack.pop()
+                    continue
+                if jdbc_inc_re.match(line) and not any(stack):
+                    issues.append(
+                        f"{rel}:{lineno}: Including jdbc_bridge.hpp requires #ifdef QUESAIL_HAS_JDBC guard (fails to link on non-JDK builds)"
+                    )
+    return issues
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
@@ -427,18 +468,25 @@ def main() -> int:
             header_findings.extend(check_std_headers_text(root, rel, content, line_set or None))
 
     dll_issues = check_windows_dll_allowlists(root)
+    jdbc_issues = check_jdbc_bridge_guards(root)
 
-    if header_findings or dll_issues:
-        print(f"Found {len(header_findings)} std-header issue(s) and {len(dll_issues)} Windows DLL allowlist issue(s):")
+    if header_findings or dll_issues or jdbc_issues:
+        print(
+            f"Found {len(header_findings)} std-header issue(s), "
+            f"{len(dll_issues)} Windows DLL allowlist issue(s), "
+            f"and {len(jdbc_issues)} unguarded jdbc_bridge.hpp issue(s):"
+        )
         for rel, lineno, msg in header_findings:
             print(f"  - {rel}:{lineno}: {msg}")
         for msg in dll_issues:
+            print(f"  - {msg}")
+        for msg in jdbc_issues:
             print(f"  - {msg}")
         return 1
 
     print(
         f"Cross-platform hygiene check passed ({checked_count} file(s) inspected, "
-        f"Windows DLL allowlists in sync)."
+        f"Windows DLL allowlists in sync, jdbc_bridge.hpp guarded)."
     )
     return 0
 

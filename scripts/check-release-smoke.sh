@@ -85,26 +85,100 @@ if [[ "$MODE" == "qt5-docker" ]]; then
     echo "docker is required for --qt5-docker (e.g. OrbStack)." >&2
     exit 1
   fi
-  echo "==> Running Qt 5.15 / GCC cross-check inside debian:11 container..."
+  echo "==> Running Qt 5.15 / GCC 10 cross-check inside debian:11 (glibc231 mirror)..."
   docker volume create quesail-ccache-debian11 >/dev/null
+
+  DOCKER_PROXY_ARGS=()
+  for var in HTTP_PROXY http_proxy HTTPS_PROXY https_proxy; do
+    val="${!var:-}"
+    if [[ -n "$val" ]]; then
+      rewritten="$(printf '%s' "$val" | sed -E 's#://(127\.0\.0\.1|localhost)(:|/|$)#://host.docker.internal\2#g')"
+      DOCKER_PROXY_ARGS+=(-e "${var}=${rewritten}")
+    fi
+  done
+
+  DEV_IMAGE="${QUESAIL_QT5_DOCKER_IMAGE:-quesail-qt5-dev:debian11}"
+  if ! docker image inspect "$DEV_IMAGE" >/dev/null 2>&1; then
+    echo "==> Building reusable dev image $DEV_IMAGE (one-time apt install)..."
+    DEBIAN_MIRROR="${QUESAIL_DEBIAN_MIRROR:-http://mirrors.tuna.tsinghua.edu.cn}"
+    docker rm -f quesail-qt5-setup >/dev/null 2>&1 || true
+    docker run --name quesail-qt5-setup \
+      ${DOCKER_PROXY_ARGS[@]+"${DOCKER_PROXY_ARGS[@]}"} \
+      -e DEBIAN_FRONTEND=noninteractive \
+      -e DEBIAN_MIRROR="$DEBIAN_MIRROR" \
+      debian:11 bash -lc '
+        set -euo pipefail
+        write_sources() {
+          local base="$1"
+          local sec="$2"
+          printf "%s\n" \
+            "deb ${base}/debian bullseye main" \
+            "deb ${sec}/debian-security bullseye-security main" >/etc/apt/sources.list
+          rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources
+        }
+        write_sources "$DEBIAN_MIRROR" "${DEBIAN_SECURITY_MIRROR:-http://archive.debian.org}"
+        if ! apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 -o Acquire::http::Timeout=60 update; then
+          write_sources "http://archive.debian.org" "http://archive.debian.org"
+          apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 -o Acquire::http::Timeout=60 update
+        fi
+        apt-get -o Acquire::Check-Valid-Until=false -o Acquire::Retries=5 -o Acquire::http::Timeout=60 -o Acquire::http::Pipeline-Depth=0 install -y --no-install-recommends \
+          ccache build-essential ninja-build python3 pkg-config ca-certificates curl unzip git \
+          qtbase5-dev qtbase5-dev-tools libqt5svg5-dev libssl-dev libpq-dev \
+          default-libmysqlclient-dev libhiredis-dev libssh2-1-dev unixodbc-dev zlib1g-dev
+        rm -rf /var/lib/apt/lists/*
+      '
+    docker commit quesail-qt5-setup "$DEV_IMAGE" >/dev/null
+    docker rm -f quesail-qt5-setup >/dev/null
+  fi
+
   docker run --rm \
+    ${DOCKER_PROXY_ARGS[@]+"${DOCKER_PROXY_ARGS[@]}"} \
     -v "$ROOT_DIR:/src:ro" \
     -v quesail-ccache-debian11:/ccache \
     -e CCACHE_DIR=/ccache \
     -e DEBIAN_FRONTEND=noninteractive \
-    debian:11 bash -lc '
+    "$DEV_IMAGE" bash -lc '
       set -euo pipefail
-      apt-get update -qq
-      apt-get install -y --no-install-recommends \
-        build-essential cmake ninja-build ccache pkg-config git python3 \
-        qtbase5-dev qtbase5-dev-tools libqt5websockets5-dev libsqlite3-dev libssl-dev zlib1g-dev >/dev/null
+      mkdir -p /ccache/tools
+      arch_name="$(uname -m)"
+      if [[ "$arch_name" == "x86_64" ]]; then
+        cmake_sha="5a1133ff103c71eb5120e2cc3de922733e7d8a26a98ae716397e8676adb367bf"
+      elif [[ "$arch_name" == "aarch64" ]]; then
+        cmake_sha="b4cc788d63112b2749b40627e719eb5d3b8ed8f00c36d77189f4019cfe64bc9e"
+      else
+        echo "Unsupported debian:11 architecture: $arch_name" >&2
+        exit 1
+      fi
+      cmake_tgz="/ccache/tools/cmake-3.31.6-linux-${arch_name}.tar.gz"
+      if [[ ! -f "$cmake_tgz" ]]; then
+        curl -fsSL --retry 2 "https://github.com/Kitware/CMake/releases/download/v3.31.6/cmake-3.31.6-linux-${arch_name}.tar.gz" -o "$cmake_tgz"
+      fi
+      echo "$cmake_sha  $cmake_tgz" | sha256sum -c -
+      mkdir -p /tmp/quesail-cmake
+      tar -xzf "$cmake_tgz" -C /tmp/quesail-cmake
+      export PATH="/tmp/quesail-cmake/cmake-3.31.6-linux-${arch_name}/bin:$PATH"
+
+      sqlite_zip="/ccache/tools/sqlite-amalgamation-3510000.zip"
+      if [[ ! -f "$sqlite_zip" ]]; then
+        curl -fsSL --retry 2 "https://www.sqlite.org/2025/sqlite-amalgamation-3510000.zip" -o "$sqlite_zip"
+      fi
+      echo "1caf7116f2910600d04473ad69d37ec538fa62fa36adccd37b5e0e43647c98be  $sqlite_zip" | sha256sum -c -
+      mkdir -p /tmp/sqlite-src
+      unzip -qo "$sqlite_zip" -d /tmp/sqlite-src
+
       cmake -S /src -B /tmp/build-qt5 -G Ninja \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         -DCMAKE_C_COMPILER_LAUNCHER=ccache \
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
         -DQUESAIL_USE_QT5=ON \
+        -DQUESAIL_SQLITE_SOURCE=/tmp/sqlite-src/sqlite-amalgamation-3510000 \
         -DBUILD_TESTING=ON
-      cmake --build /tmp/build-qt5 --target quesail quesail-cli quesail-tests -j"$(nproc)"
+      cmake --build /tmp/build-qt5 \
+        --target quesail quesail-cli quesail-worker quesail-snippet-tests quesail-sql-lab-wave70 \
+        -j"$(nproc)" -- -k 0
+      QT_QPA_PLATFORM=offscreen ctest --test-dir /tmp/build-qt5 --output-on-failure \
+        -R "^(quesail-query-snippets|quesail-sql-lab-wave70)$"
+      ccache -s || true
     '
   echo "==> Qt 5.15 docker smoke check passed."
   exit 0
