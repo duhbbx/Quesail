@@ -2,6 +2,7 @@
 #include "completion_table_alias.hpp"
 #include "quesail/sql/compiler/ide_routine_bridge.hpp"
 #include "mysql_variables.hpp"
+#include <cstdint>
 
 namespace quesail::sql::compiler::completion_detail {
 

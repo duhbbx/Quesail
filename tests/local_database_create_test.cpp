@@ -28,6 +28,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <stdexcept>
 #include <QFormLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>

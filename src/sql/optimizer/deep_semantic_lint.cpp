@@ -6,6 +6,7 @@
 #include "quesail/sql/compiler/semistructured_fd_analysis.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <map>
 #include <set>

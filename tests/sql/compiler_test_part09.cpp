@@ -1,4 +1,5 @@
 #include "compiler_test_common.hpp"
+#include <cstdint>
 
 void operatorCatalogAndRoutineFacts() {
   using RK=RoutineKind;using FV=FunctionVolatility;

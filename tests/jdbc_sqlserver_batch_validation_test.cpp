@@ -5,6 +5,7 @@
 #include "quesail/sql.hpp"
 
 #include <QTest>
+#include <cstdint>
 #include <stdexcept>
 #include <string_view>
 

@@ -2,6 +2,8 @@
 #include "quesail/types.hpp"
 #include "quesail/sql.hpp"
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 namespace quesail::native {
 [[noreturn]] inline void fail(const QString& s) { throw std::runtime_error(s.toUtf8().constData()); }
