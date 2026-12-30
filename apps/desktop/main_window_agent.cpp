@@ -2,6 +2,7 @@
 #include "app_lock_controller.hpp"
 #include "editor_script_includes.hpp"
 #include "git_repo_registry.hpp"
+#include "script_repo_query_tree.hpp"
 #include "quesail/app_lock.hpp"
 #include "application_settings_editor_prefs.hpp"
 #include "ui_motion.hpp"
@@ -516,6 +517,12 @@ void MainWindow::setupRightScriptRepoAndUtilityBar(QSplitter *workspaceSplit) {
             setScriptRepoDockVisible(false);
         });
         auto *repos = scriptRepoDock_->scriptRepos();
+        repos->setQueryLibraryTreeResolver([this] {
+            return quesail::desktop::resolveQueryLibraryRepoMetadata(
+                dataDirectory_, profiles_,
+                snippets_ ? snippets_->library() : quesail::QuerySnippetLibrary{},
+                metadata_.get());
+        });
         connect(repos, &ScriptRepoSidebar::openScriptRequested, this,
                 [this](const QString &repo, const QString &abs, const QString &rel) {
                     for (int i = 0; i < tabs_->count(); ++i) {

@@ -290,6 +290,7 @@ set(quesail_quick_entry_sources
     apps/desktop/git_file_history_dialog.cpp
     apps/desktop/query_pane_git_bar.cpp
     apps/desktop/script_repo_sidebar.cpp
+    apps/desktop/script_repo_query_tree.cpp
     apps/desktop/script_repo_dock.cpp
     apps/desktop/top_utility_toolbar.cpp
     apps/desktop/editor_script_includes.cpp
