@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QPixmap>
+#include <QScrollBar>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTextCursor>
@@ -339,6 +340,66 @@ private slots:
             }
         }
         setCurrentThemeId(QStringLiteral("light"));
+    }
+
+    void compactFrameWidthUsesFullStatementAcrossScrolling() {
+        SqlEditor editor;
+        ConnectionProfile pgProfile;
+        pgProfile.driver = DatabaseKind::PostgreSQL;
+        editor.setDatabaseContext(pgProfile, {}, {});
+        editor.setLineWrapMode(QPlainTextEdit::NoWrap);
+        editor.setStatementFrameEnabled(true);
+        editor.setStatementFrameRiskHighlightEnabled(false);
+        editor.setStatementFrameStyle(StatementFrameStyle::Compact);
+        editor.resize(900, 180);
+
+        QStringList lines;
+        lines << QStringLiteral("SELECT");
+        for (int i = 0; i < 23; ++i)
+            lines << QStringLiteral("    col_%1,").arg(i);
+        lines << QStringLiteral("    COALESCE(very_long_column_name_outside_viewport_initially, 'fallback') AS long_col");
+        lines << QStringLiteral("FROM demo_table;");
+        editor.setPlainText(lines.join(QLatin1Char('\n')));
+        editor.show();
+        QTest::qWait(40);
+
+        QTextCursor cursor = editor.textCursor();
+        cursor.setPosition(3);
+        editor.setTextCursor(cursor);
+        editor.verticalScrollBar()->setValue(editor.verticalScrollBar()->minimum());
+        QTest::qWait(20);
+
+        const QRectF topRect = computeEditorStatementFrameRect(editor);
+        QVERIFY(topRect.isValid());
+
+        editor.verticalScrollBar()->setValue(editor.verticalScrollBar()->maximum());
+        QTest::qWait(20);
+
+        const QRectF bottomRect = computeEditorStatementFrameRect(editor);
+        QVERIFY(bottomRect.isValid());
+        QVERIFY2(qAbs(topRect.left() - bottomRect.left()) <= 2.0,
+                 qPrintable(QStringLiteral("left changed on scroll: %1 vs %2").arg(topRect.left()).arg(bottomRect.left())));
+        QVERIFY2(qAbs(topRect.right() - bottomRect.right()) <= 2.0,
+                 qPrintable(QStringLiteral("right changed on scroll: %1 vs %2").arg(topRect.right()).arg(bottomRect.right())));
+
+        // When the furthest line exceeds viewport width, the right edge extends past the viewport until scrolled right.
+        editor.resize(320, 180);
+        editor.horizontalScrollBar()->setValue(0);
+        QTest::qWait(20);
+        QVERIFY(editor.horizontalScrollBar()->maximum() > 0);
+        const QRectF narrowRect = computeEditorStatementFrameRect(editor);
+        QVERIFY(narrowRect.isValid());
+        QVERIFY2(narrowRect.right() > qreal(editor.viewport()->width()),
+                 qPrintable(QStringLiteral("expected right edge > vpWidth (%1), got %2")
+                                .arg(editor.viewport()->width()).arg(narrowRect.right())));
+
+        editor.horizontalScrollBar()->setValue(editor.horizontalScrollBar()->maximum());
+        QTest::qWait(20);
+        const QRectF scrolledRightRect = computeEditorStatementFrameRect(editor);
+        QVERIFY(scrolledRightRect.isValid());
+        QVERIFY2(scrolledRightRect.right() <= qreal(editor.viewport()->width()),
+                 qPrintable(QStringLiteral("expected right edge <= vpWidth (%1) at max HScroll, got %2")
+                                .arg(editor.viewport()->width()).arg(scrolledRightRect.right())));
     }
 };
 

@@ -173,6 +173,7 @@ qreal riskBadgeWidth(StatementFrameRisk risk, const QFont &baseFont) {
 
 void drawRiskBadge(QPainter &painter,
                    const QRectF &frameRect,
+                   qreal vpWidth,
                    qreal firstLineRight,
                    qreal firstLineTop,
                    qreal firstLineBottom,
@@ -186,7 +187,7 @@ void drawRiskBadge(QPainter &painter,
     const qreal badgeW = riskBadgeWidth(risk, baseFont);
     const qreal lineH = qMax(14.0, firstLineBottom - firstLineTop);
     const qreal badgeH = qMin(16.0, qMax(12.0, lineH - 2.0));
-    const qreal badgeRight = frameRect.right() - 6.0;
+    const qreal badgeRight = qMin(frameRect.right(), vpWidth - kFrameRightInset) - 6.0;
     const qreal badgeLeft = badgeRight - badgeW;
     if (badgeLeft <= firstLineRight + 14.0)
         return;
@@ -488,7 +489,7 @@ void paintStatementFrameMockup(QPainter &painter,
                              qMax(40.0, dmlRight - (codeLeft - 4.0)), lineH + 3.0);
         drawOpenOrClosedFrame(painter, dmlRect, 2.0, false, false, dmlPal);
         if (riskHighlight) {
-            drawRiskBadge(painter, dmlRect, l4Right, lineY(4), lineY(4) + lineH,
+            drawRiskBadge(painter, dmlRect, dmlRect.right() + kFrameRightInset, l4Right, lineY(4), lineY(4) + lineH,
                           StatementFrameRisk::Danger, dmlPal, codeFont);
         }
     }
@@ -622,8 +623,146 @@ const ActiveStatementFrame &ensureEditorStatementFrame(const SqlEditor &editor) 
     return cache;
 }
 
+bool measureUnlaidBlockHorizontalSpan(const QString &text,
+                                      const QFontMetricsF &fm,
+                                      qreal tabStop,
+                                      qreal &leftOut,
+                                      qreal &rightOut) {
+    const int textLen = int(text.size());
+    int firstNonSpace = 0;
+    while (firstNonSpace < textLen && text.at(firstNonSpace).isSpace())
+        ++firstNonSpace;
+    int trimmedEnd = textLen;
+    while (trimmedEnd > firstNonSpace && text.at(trimmedEnd - 1).isSpace())
+        --trimmedEnd;
+    if (trimmedEnd <= firstNonSpace)
+        return false;
+
+    const qreal safeTab = tabStop > 1.0 ? tabStop : qMax(1.0, fm.horizontalAdvance(QLatin1Char(' ')) * 4.0);
+    qreal x = 0.0;
+    int segStart = 0;
+    auto advanceSegment = [&](int endPos) {
+        if (endPos > segStart) {
+            x += fm.horizontalAdvance(text.mid(segStart, endPos - segStart));
+            segStart = endPos;
+        }
+    };
+
+    leftOut = 0.0;
+    for (int i = 0; i < trimmedEnd; ++i) {
+        if (i == firstNonSpace) {
+            advanceSegment(i);
+            leftOut = x;
+        }
+        if (text.at(i) == QLatin1Char('\t')) {
+            advanceSegment(i);
+            const qreal nextTab = (std::floor(x / safeTab) + 1.0) * safeTab;
+            x = nextTab;
+            segStart = i + 1;
+        }
+    }
+    advanceSegment(trimmedEnd);
+    rightOut = qMax(leftOut, x);
+    return true;
+}
+
+void ensureStatementHorizontalBounds(const SqlEditor &editor, const ActiveStatementFrame &frame) {
+    const QTextDocument *doc = editor.document();
+    const QWidget *vp = editor.viewport();
+    if (!doc || !vp || !frame.valid)
+        return;
+
+    const int wrapMode = int(editor.lineWrapMode());
+    const qreal docMargin = doc->documentMargin();
+    const qreal wrapWidth = wrapMode == int(QPlainTextEdit::NoWrap)
+                                ? -1.0
+                                : qMax(1.0, qreal(vp->width()) - docMargin * 2.0);
+    const qreal tabStop = editor.tabStopDistance();
+    const QFont measureFont = doc->defaultFont();
+    const QString fontKey = measureFont.key();
+
+    if (frame.horizontalBoundsComputed &&
+        frame.cachedFontKey == fontKey &&
+        frame.cachedLineWrapMode == wrapMode &&
+        qFuzzyCompare(frame.cachedWrapWidth + 1.0, wrapWidth + 1.0) &&
+        qFuzzyCompare(frame.cachedTabStopDistance + 1.0, tabStop + 1.0)) {
+        return;
+    }
+
+    const QFontMetricsF fm(measureFont);
+    bool hasNonBlank = false;
+    qreal minDocLeft = 0.0;
+    qreal maxDocRight = 0.0;
+
+    QTextBlock block = doc->findBlockByNumber(frame.startBlock);
+    for (; block.isValid() && block.blockNumber() <= frame.endBlock; block = block.next()) {
+        if (!block.isVisible())
+            continue;
+        const QString blockText = block.text();
+        const int textLen = int(blockText.size());
+        const QTextLayout *layout = block.layout();
+        if (layout && layout->lineCount() > 0) {
+            const int lineCount = layout->lineCount();
+            for (int i = 0; i < lineCount; ++i) {
+                const QTextLine line = layout->lineAt(i);
+                const int segStart = qBound(0, line.textStart(), textLen);
+                const int segEnd = qBound(segStart, segStart + line.textLength(), textLen);
+                int firstNonSpace = segStart;
+                while (firstNonSpace < segEnd && blockText.at(firstNonSpace).isSpace())
+                    ++firstNonSpace;
+                int trimmedEnd = segEnd;
+                while (trimmedEnd > firstNonSpace && blockText.at(trimmedEnd - 1).isSpace())
+                    --trimmedEnd;
+                if (trimmedEnd <= firstNonSpace)
+                    continue;
+                const qreal leftEdge = docMargin + line.cursorToX(firstNonSpace);
+                const qreal rightEdge = docMargin + line.cursorToX(trimmedEnd);
+                const qreal lineLo = qMin(leftEdge, rightEdge);
+                const qreal lineHi = qMax(leftEdge, rightEdge);
+                if (!hasNonBlank) {
+                    hasNonBlank = true;
+                    minDocLeft = lineLo;
+                    maxDocRight = lineHi;
+                } else {
+                    minDocLeft = qMin(minDocLeft, lineLo);
+                    maxDocRight = qMax(maxDocRight, lineHi);
+                }
+            }
+        } else {
+            qreal spanLo = 0.0;
+            qreal spanHi = 0.0;
+            if (measureUnlaidBlockHorizontalSpan(blockText, fm, tabStop, spanLo, spanHi)) {
+                qreal lineLo = docMargin + spanLo;
+                qreal lineHi = docMargin + spanHi;
+                if (wrapWidth > 0.0) {
+                    lineLo = qMin(lineLo, docMargin + wrapWidth);
+                    lineHi = qMin(lineHi, docMargin + wrapWidth);
+                }
+                if (!hasNonBlank) {
+                    hasNonBlank = true;
+                    minDocLeft = lineLo;
+                    maxDocRight = lineHi;
+                } else {
+                    minDocLeft = qMin(minDocLeft, lineLo);
+                    maxDocRight = qMax(maxDocRight, lineHi);
+                }
+            }
+        }
+    }
+
+    frame.horizontalBoundsComputed = true;
+    frame.hasNonBlankHorizontalBounds = hasNonBlank;
+    frame.minDocLeft = hasNonBlank ? minDocLeft : docMargin;
+    frame.maxDocRight = hasNonBlank ? maxDocRight : docMargin;
+    frame.cachedFontKey = fontKey;
+    frame.cachedLineWrapMode = wrapMode;
+    frame.cachedWrapWidth = wrapWidth;
+    frame.cachedTabStopDistance = tabStop;
+}
+
 struct StatementFrameHelper {
     static FrameGeometry compute(const SqlEditor &editor, const ActiveStatementFrame &frame);
+    static QRectF computeActiveRect(const SqlEditor &editor);
 };
 
 FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const ActiveStatementFrame &frame) {
@@ -639,11 +778,8 @@ FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const Activ
     const qreal docMargin = doc->documentMargin();
 
     bool foundAny = false;
-    bool hasNonBlankLine = false;
     qreal minTop = 0.0;
     qreal maxBottom = 0.0;
-    qreal minLineLeft = 0.0;
-    qreal maxLineRight = 0.0;
     int firstVisibleNum = -1;
     int lastVisibleNum = -1;
 
@@ -667,16 +803,10 @@ FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const Activ
             geom.firstLineTop = bounds.top();
             geom.firstLineBottom = bounds.bottom();
             geom.firstLineRight = offset.x() + docMargin;
-        }
-        maxBottom = qMax(maxBottom, bounds.bottom());
-        lastVisibleNum = num;
-
-        if (const QTextLayout *layout = block.layout()) {
-            const QString blockText = block.text();
-            const int textLen = int(blockText.size());
-            const int lineCount = layout->lineCount();
-            for (int i = 0; i < lineCount; ++i) {
-                const QTextLine line = layout->lineAt(i);
+            if (const QTextLayout *layout = block.layout(); layout && layout->lineCount() > 0) {
+                const QString blockText = block.text();
+                const int textLen = int(blockText.size());
+                const QTextLine line = layout->lineAt(0);
                 const int segStart = qBound(0, line.textStart(), textLen);
                 const int segEnd = qBound(segStart, segStart + line.textLength(), textLen);
                 int firstNonSpace = segStart;
@@ -685,40 +815,25 @@ FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const Activ
                 int trimmedEnd = segEnd;
                 while (trimmedEnd > firstNonSpace && blockText.at(trimmedEnd - 1).isSpace())
                     --trimmedEnd;
-
                 if (trimmedEnd > firstNonSpace) {
                     const qreal leftEdge = offset.x() + docMargin + line.cursorToX(firstNonSpace);
                     const qreal rightEdge = offset.x() + docMargin + line.cursorToX(trimmedEnd);
-                    const qreal lineLo = qMin(leftEdge, rightEdge);
-                    const qreal lineHi = qMax(leftEdge, rightEdge);
-                    if (!hasNonBlankLine) {
-                        hasNonBlankLine = true;
-                        minLineLeft = lineLo;
-                        maxLineRight = lineHi;
-                    } else {
-                        minLineLeft = qMin(minLineLeft, lineLo);
-                        maxLineRight = qMax(maxLineRight, lineHi);
-                    }
-                    if (num == firstVisibleNum && i == 0)
-                        geom.firstLineRight = lineHi;
-                } else if (num == firstVisibleNum && i == 0) {
-                    geom.firstLineRight = offset.x() + docMargin;
+                    geom.firstLineRight = qMax(leftEdge, rightEdge);
                 }
-
-                if (num == firstVisibleNum && i == 0) {
-                    geom.firstLineTop = bounds.top() + line.y();
-                    geom.firstLineBottom = geom.firstLineTop + line.height();
-                }
+                geom.firstLineTop = bounds.top() + line.y();
+                geom.firstLineBottom = geom.firstLineTop + line.height();
             }
         }
+        maxBottom = qMax(maxBottom, bounds.bottom());
+        lastVisibleNum = num;
     }
 
     if (!foundAny)
         return geom;
-    if (!hasNonBlankLine) {
-        minLineLeft = offset.x() + docMargin;
-        maxLineRight = minLineLeft;
-    }
+
+    ensureStatementHorizontalBounds(editor, frame);
+    const qreal minLineLeft = offset.x() + frame.minDocLeft;
+    const qreal maxLineRight = offset.x() + frame.maxDocRight;
 
     const QTextBlock startBlk = doc->findBlockByNumber(frame.startBlock);
     const QTextBlock endBlk = doc->findBlockByNumber(frame.endBlock);
@@ -739,13 +854,14 @@ FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const Activ
     qreal right = maxRight;
     if (editor.statementFrameStyle() == StatementFrameStyle::Compact) {
         const qreal desiredLeft = minLineLeft - kFrameCompactPadLeft;
-        const bool atOriginX = (!editor.horizontalScrollBar() || editor.horizontalScrollBar()->value() == 0) &&
-                               minLineLeft >= 0.0;
-        if (atOriginX && desiredLeft < 0.0) {
+        const bool atOriginX = (!editor.horizontalScrollBar() || editor.horizontalScrollBar()->value() == 0);
+        if (atOriginX && desiredLeft < 0.0 && minLineLeft >= 0.0) {
             // Allow symmetric left cap to sit cleanly inside the right edge of the gutter margin.
             left = qMax(-kFrameCompactPadLeft, desiredLeft);
+        } else if (desiredLeft < 0.0) {
+            left = -2.0;
         } else {
-            left = qBound(0.0, desiredLeft, qMax(0.0, vpWidth - kFrameRightInset - 12.0));
+            left = desiredLeft;
         }
         qreal contentRight = maxLineRight + kFrameCompactPadRight;
         if (editor.statementFrameRiskHighlight_ &&
@@ -754,7 +870,15 @@ FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const Activ
             contentRight = qMax(contentRight,
                                 geom.firstLineRight + riskBadgeWidth(frame.risk, editor.font()) + 20.0);
         }
-        right = qBound(left + kFrameMinWidth, contentRight, maxRight);
+        const QScrollBar *hbar = editor.horizontalScrollBar();
+        const bool atMaxHScroll = hbar && hbar->maximum() > 0 && hbar->value() >= hbar->maximum();
+        contentRight = qMax(contentRight, left + kFrameMinWidth);
+        if (contentRight > maxRight && (maxLineRight <= vpWidth + 1.0 || atMaxHScroll))
+            right = maxRight;
+        else
+            right = contentRight > maxRight ? (vpWidth + 2.0) : contentRight;
+        if (right <= 0.0 || left >= vpWidth)
+            return geom;
     }
 
     const qreal snappedLeft = std::floor(left) + 0.5;
@@ -768,6 +892,22 @@ FrameGeometry StatementFrameHelper::compute(const SqlEditor &editor, const Activ
                        qMax(12.0, snappedRight - snappedLeft),
                        qMax(6.0, snappedBottom - snappedTop));
     return geom;
+}
+
+QRectF StatementFrameHelper::computeActiveRect(const SqlEditor &editor) {
+    if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext() ||
+        !editor.document() || !editor.viewport() || editor.textCursor().hasSelection()) {
+        return {};
+    }
+    const ActiveStatementFrame &frame = ensureEditorStatementFrame(editor);
+    if (!frame.valid)
+        return {};
+    const FrameGeometry geom = compute(editor, frame);
+    return geom.visible ? geom.rect : QRectF{};
+}
+
+QRectF computeEditorStatementFrameRect(const SqlEditor &editor) {
+    return StatementFrameHelper::computeActiveRect(editor);
 }
 
 void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
@@ -801,15 +941,16 @@ void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect) {
 
     if (editor.statementFrameRiskHighlight_ && frame.risk != StatementFrameRisk::Normal &&
         !geom.topClipped) {
-        drawRiskBadge(painter, geom.rect, geom.firstLineRight, geom.firstLineTop,
-                      geom.firstLineBottom, frame.risk, pal, editor.font());
+        drawRiskBadge(painter, geom.rect, qreal(editor.viewport()->width()), geom.firstLineRight,
+                      geom.firstLineTop, geom.firstLineBottom, frame.risk, pal, editor.font());
     }
 }
 
 void paintEditorStatementFrameGutterCap(const SqlEditor &editor, QPainter &painter, const QRect &clipRect) {
     if (!editor.statementFrameEnabled_ || editor.largeDocument_ || editor.isJsonContext() ||
         !editor.document() || !editor.viewport() || !editor.sqlGutter() || clipRect.isEmpty() ||
-        editor.textCursor().hasSelection()) {
+        editor.textCursor().hasSelection() ||
+        (editor.horizontalScrollBar() && editor.horizontalScrollBar()->value() != 0)) {
         return;
     }
     const ActiveStatementFrame &frame = ensureEditorStatementFrame(editor);

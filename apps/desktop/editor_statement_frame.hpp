@@ -49,6 +49,14 @@ struct ActiveStatementFrame {
     int endBlock = -1;
     StatementFrameRisk risk = StatementFrameRisk::Normal;
     QString riskReason;
+    mutable bool horizontalBoundsComputed = false;
+    mutable bool hasNonBlankHorizontalBounds = false;
+    mutable qreal minDocLeft = 0.0;
+    mutable qreal maxDocRight = 0.0;
+    mutable QString cachedFontKey;
+    mutable int cachedLineWrapMode = -1;
+    mutable qreal cachedWrapWidth = -1.0;
+    mutable qreal cachedTabStopDistance = -1.0;
 };
 
 StatementFramePalette resolveStatementFramePalette(StatementFrameRisk risk,
@@ -74,6 +82,7 @@ void paintStatementFrameMockup(QPainter &painter,
                                const quesail::ThemeSpec &spec);
 
 const ActiveStatementFrame &ensureEditorStatementFrame(const SqlEditor &editor);
+QRectF computeEditorStatementFrameRect(const SqlEditor &editor);
 void paintEditorStatementFrame(const SqlEditor &editor, const QRect &clipRect);
 void paintEditorStatementFrameGutterCap(const SqlEditor &editor, QPainter &painter, const QRect &clipRect);
 void onEditorStatementFrameCursorMoved(SqlEditor &editor);
