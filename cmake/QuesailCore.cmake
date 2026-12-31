@@ -265,6 +265,7 @@ set(quesail_core_sources
     src/core/semantic_graph_layers.cpp
     src/core/semantic_graph_queries.cpp
     src/core/capability_catalog.cpp
+    src/core/change_plan_pipeline.cpp
     src/core/database_storage_memory.cpp
     src/core/storage_waste_advisor.cpp
     src/core/snowflake_dba.cpp
