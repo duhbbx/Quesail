@@ -30,21 +30,16 @@ constexpr auto cacheSchema = "result";
 [[noreturn]] void fail(const QString& message) { throw std::runtime_error(message.toStdString()); }
 
 bool usesLocalSqlResultFilter(DatabaseKind driver) {
-    using K=DatabaseKind;
-    switch (driver) {
-    case K::Kafka:
-    case K::Pulsar:
-    case K::RocketMq:
-    case K::RabbitMq:
-    case K::Nats:
-    case K::Artemis:
-    case K::Sqs:
-    case K::ServiceBus:
-    case K::PubSub:
-    case K::Mqtt:
-    case K::Salesforce: return true;
-    default: return false;
+    using K = DatabaseKind;
+    static constexpr K kLocalFilterKinds[] = {
+        K::Kafka, K::Pulsar, K::RocketMq, K::RabbitMq, K::Nats, K::Artemis,
+        K::Sqs, K::ServiceBus, K::PubSub, K::Mqtt, K::Salesforce,
+    };
+    for (int i = 0; i < int(sizeof(kLocalFilterKinds) / sizeof(kLocalFilterKinds[0])); ++i) {
+        if (kLocalFilterKinds[i] == driver)
+            return true;
     }
+    return false;
 }
 
 QString sqliteAffinity(const QString& declaration) {

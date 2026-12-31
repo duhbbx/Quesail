@@ -34,6 +34,26 @@ void applyCapabilitiesOverride(const QJsonObject &capsObj, EngineCapabilities &c
         caps.distributed = capsObj.value(QStringLiteral("distributed")).toBool(caps.distributed);
     if (capsObj.contains(QStringLiteral("tableDesignJdbc")))
         caps.tableDesignJdbc = capsObj.value(QStringLiteral("tableDesignJdbc")).toBool(caps.tableDesignJdbc);
+    if (capsObj.contains(QStringLiteral("supportsSchemas")))
+        caps.supportsSchemas = capsObj.value(QStringLiteral("supportsSchemas")).toBool(caps.supportsSchemas);
+    if (capsObj.contains(QStringLiteral("supportsSequences")))
+        caps.supportsSequences = capsObj.value(QStringLiteral("supportsSequences")).toBool(caps.supportsSequences);
+    if (capsObj.contains(QStringLiteral("supportsExplain")))
+        caps.supportsExplain = capsObj.value(QStringLiteral("supportsExplain")).toBool(caps.supportsExplain);
+    if (capsObj.contains(QStringLiteral("supportsTransactionalDdl")))
+        caps.supportsTransactionalDdl = capsObj.value(QStringLiteral("supportsTransactionalDdl")).toBool(caps.supportsTransactionalDdl);
+    if (capsObj.contains(QStringLiteral("supportsReturning")))
+        caps.supportsReturning = capsObj.value(QStringLiteral("supportsReturning")).toBool(caps.supportsReturning);
+    if (capsObj.contains(QStringLiteral("isNoSql")))
+        caps.isNoSql = capsObj.value(QStringLiteral("isNoSql")).toBool(caps.isNoSql);
+    if (capsObj.contains(QStringLiteral("isSearchEngine")))
+        caps.isSearchEngine = capsObj.value(QStringLiteral("isSearchEngine")).toBool(caps.isSearchEngine);
+    if (capsObj.contains(QStringLiteral("isMessageQueue")))
+        caps.isMessageQueue = capsObj.value(QStringLiteral("isMessageQueue")).toBool(caps.isMessageQueue);
+    if (capsObj.contains(QStringLiteral("isTimeSeries")))
+        caps.isTimeSeries = capsObj.value(QStringLiteral("isTimeSeries")).toBool(caps.isTimeSeries);
+    if (capsObj.contains(QStringLiteral("isGraphDb")))
+        caps.isGraphDb = capsObj.value(QStringLiteral("isGraphDb")).toBool(caps.isGraphDb);
 }
 
 void setError(QString *errorOut, const QString &message) {
@@ -53,6 +73,7 @@ const EngineRegistry &EngineRegistry::instance() {
             QStringLiteral(":/engines/oracle_family.json"),
             QStringLiteral(":/engines/core_sql_family.json"),
             QStringLiteral(":/engines/redis_family.json"),
+            QStringLiteral(":/engines/nosql_extended_family.json"),
         };
         for (int i = 0; i < int(packs.size()); ++i) {
             QString err;
@@ -163,6 +184,16 @@ bool EngineRegistry::loadManifestJson(const QByteArray &jsonBytes, QString *erro
             manifest.upsertStyle = obj.value(QStringLiteral("upsertStyle")).toString().trimmed();
         if (obj.contains(QStringLiteral("dummyFromClause")))
             manifest.dummyFromClause = obj.value(QStringLiteral("dummyFromClause")).toString();
+        if (obj.contains(QStringLiteral("identifierQuoteOpen")))
+            manifest.identifierQuoteOpen = obj.value(QStringLiteral("identifierQuoteOpen")).toString();
+        if (obj.contains(QStringLiteral("identifierQuoteClose")))
+            manifest.identifierQuoteClose = obj.value(QStringLiteral("identifierQuoteClose")).toString();
+        if (obj.contains(QStringLiteral("paginationStyle")))
+            manifest.paginationStyle = obj.value(QStringLiteral("paginationStyle")).toString().trimmed();
+        if (obj.contains(QStringLiteral("defaultSchema")))
+            manifest.defaultSchema = obj.value(QStringLiteral("defaultSchema")).toString().trimmed();
+        if (obj.contains(QStringLiteral("uriScheme")))
+            manifest.uriScheme = obj.value(QStringLiteral("uriScheme")).toString().trimmed();
         if (obj.contains(QStringLiteral("defaultPort")))
             manifest.defaultPort = obj.value(QStringLiteral("defaultPort")).toInt(manifest.defaultPort);
         if (obj.contains(QStringLiteral("capabilities")) && obj.value(QStringLiteral("capabilities")).isObject())

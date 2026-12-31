@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "quesail/catalog_filter.hpp"
+#include "quesail/engine_registry.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QJsonArray>
@@ -46,44 +47,12 @@ QString buildScopeKey(const QString &profileId,
 }
 
 bool isMysqlPushdownFamily(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::MySQL:
-    case DatabaseKind::MariaDB:
-    case DatabaseKind::TiDB:
-    case DatabaseKind::OceanBase:
-    case DatabaseKind::PolarDbMySql:
-    case DatabaseKind::PolarDbX:
-    case DatabaseKind::PolarDbXStandard:
-    case DatabaseKind::GoldenDb:
-    case DatabaseKind::GreatSql:
-    case DatabaseKind::Doris:
-    case DatabaseKind::StarRocks:
-        return true;
-    default:
-        return false;
-    }
+    return EngineRegistry::instance().isInFamily(kind, QStringLiteral("mysql"));
 }
 
 bool isPostgresPushdownFamily(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::CustomPostgres:
-    case DatabaseKind::PolarDbPostgres:
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::GaussDb:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::HighGo:
-    case DatabaseKind::IvorySql:
-    case DatabaseKind::TimescaleDb:
-    case DatabaseKind::CockroachDb:
-    case DatabaseKind::YugabyteDb:
-    case DatabaseKind::OpenTenBase:
-    case DatabaseKind::DuckDb:
-    case DatabaseKind::Doltgres:
-        return true;
-    default:
-        return false;
-    }
+    return EngineRegistry::instance().isInFamily(kind, QStringLiteral("postgres")) ||
+           kind == DatabaseKind::DuckDb;
 }
 
 bool patternSafeForSqlPushdown(const QString &pattern) {

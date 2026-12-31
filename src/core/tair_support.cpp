@@ -54,19 +54,16 @@ bool isTairTextPreviewType(const QString &rawType) {
 }
 
 bool isTairEditKind(RedisEditKind kind) {
-    switch (kind) {
-    case RedisEditKind::TairString:
-    case RedisEditKind::TairHashField:
-    case RedisEditKind::TairZsetMember:
-    case RedisEditKind::TairDoc:
-    case RedisEditKind::TairGisField:
-    case RedisEditKind::TairBloomItem:
-    case RedisEditKind::TairRoaringBit:
-    case RedisEditKind::TairCpcItem:
-        return true;
-    default:
-        return false;
+    static constexpr RedisEditKind kTairKinds[] = {
+        RedisEditKind::TairString, RedisEditKind::TairHashField, RedisEditKind::TairZsetMember,
+        RedisEditKind::TairDoc, RedisEditKind::TairGisField, RedisEditKind::TairBloomItem,
+        RedisEditKind::TairRoaringBit, RedisEditKind::TairCpcItem,
+    };
+    for (int i = 0; i < int(sizeof(kTairKinds) / sizeof(kTairKinds[0])); ++i) {
+        if (kTairKinds[i] == kind)
+            return true;
     }
+    return false;
 }
 
 std::optional<RedisEditKind> tairEditKindForRawType(const QString &rawType) {

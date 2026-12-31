@@ -81,15 +81,18 @@ bool sameCellValue(const QVariant &a, const QVariant &b) {
 }
 
 QString diffKindLabel(ResultDiffRowKind kind) {
-    switch (kind) {
-    case ResultDiffRowKind::Added:
-        return quesail::trText(QStringLiteral("新增"));
-    case ResultDiffRowKind::Removed:
-        return quesail::trText(QStringLiteral("移除"));
-    case ResultDiffRowKind::Modified:
-        return quesail::trText(QStringLiteral("修改"));
-    case ResultDiffRowKind::Unchanged:
-        return quesail::trText(QStringLiteral("一致"));
+    static constexpr struct {
+        ResultDiffRowKind kind;
+        const char *label;
+    } kTable[] = {
+        {ResultDiffRowKind::Added, "新增"},
+        {ResultDiffRowKind::Removed, "移除"},
+        {ResultDiffRowKind::Modified, "修改"},
+        {ResultDiffRowKind::Unchanged, "一致"},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return quesail::trText(QString::fromUtf8(kTable[i].label));
     }
     return {};
 }
@@ -219,33 +222,24 @@ public:
             const QColor surface(c.bgSurface);
             const qreal softBlend = spec.isDark ? 0.20 : 0.14;
             const qreal strongBlend = spec.isDark ? 0.36 : 0.28;
-            switch (row.kind) {
-            case ResultDiffRowKind::Added:
+            if (row.kind == ResultDiffRowKind::Added)
                 return blendColors(surface, QColor(c.success), softBlend);
-            case ResultDiffRowKind::Removed:
+            if (row.kind == ResultDiffRowKind::Removed)
                 return blendColors(surface, QColor(c.danger), softBlend);
-            case ResultDiffRowKind::Modified: {
+            if (row.kind == ResultDiffRowKind::Modified) {
                 const int dataCol = col - 2;
                 const bool changedCell = dataCol >= 0 && row.changedColumns.contains(dataCol);
                 return blendColors(surface, QColor(c.warning), changedCell ? strongBlend : softBlend);
             }
-            case ResultDiffRowKind::Unchanged:
-                return {};
-            }
+            return {};
         }
 
         if (role == Qt::ForegroundRole) {
             if (col == 0) {
-                switch (row.kind) {
-                case ResultDiffRowKind::Added:
-                    return QColor(c.success);
-                case ResultDiffRowKind::Removed:
-                    return QColor(c.danger);
-                case ResultDiffRowKind::Modified:
-                    return QColor(c.warning);
-                case ResultDiffRowKind::Unchanged:
-                    return QColor(c.textMuted);
-                }
+                if (row.kind == ResultDiffRowKind::Added) return QColor(c.success);
+                if (row.kind == ResultDiffRowKind::Removed) return QColor(c.danger);
+                if (row.kind == ResultDiffRowKind::Modified) return QColor(c.warning);
+                return QColor(c.textMuted);
             }
             const int dataCol = col - 2;
             if (row.kind == ResultDiffRowKind::Modified && dataCol >= 0 && row.changedColumns.contains(dataCol))

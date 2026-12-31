@@ -128,19 +128,17 @@ QString formatByteRate(const QString &raw, const QString &label) {
 // ---------------------------------------------------------------------------
 
 SearchDbaEngine SearchDbaResolveEngine(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::OpenSearch:
-        return SearchDbaEngine::OpenSearch;
-    case DatabaseKind::Easysearch:
-        return SearchDbaEngine::Easysearch;
-    case DatabaseKind::Solr:
-        return SearchDbaEngine::Solr;
-    case DatabaseKind::Meilisearch:
-        return SearchDbaEngine::Meilisearch;
-    case DatabaseKind::Elasticsearch:
-    default:
-        return SearchDbaEngine::Elasticsearch;
+    static constexpr struct { DatabaseKind kind; SearchDbaEngine engine; } kTable[] = {
+        {DatabaseKind::OpenSearch, SearchDbaEngine::OpenSearch},
+        {DatabaseKind::Easysearch, SearchDbaEngine::Easysearch},
+        {DatabaseKind::Solr, SearchDbaEngine::Solr},
+        {DatabaseKind::Meilisearch, SearchDbaEngine::Meilisearch},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return kTable[i].engine;
     }
+    return SearchDbaEngine::Elasticsearch;
 }
 
 bool SearchDbaSupportsLiveRest(DatabaseKind kind) {

@@ -31,13 +31,9 @@ constexpr int kDefaultWorkflowTimeoutMs = 15000;
 constexpr int kMaxWorkflowItems = 1000;
 
 int defaultWorkflowPort(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Airflow: return 8080;
-    case DatabaseKind::DolphinScheduler: return 12345;
-    case DatabaseKind::Temporal: return 7233;
-    case DatabaseKind::XxlJob: return 8080;
-    default: return 8080;
-    }
+    if (kind == DatabaseKind::DolphinScheduler) return 12345;
+    if (kind == DatabaseKind::Temporal) return 7233;
+    return 8080;
 }
 
 void setError(QString *errorOut, const QString &message) {

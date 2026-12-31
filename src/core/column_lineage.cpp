@@ -117,14 +117,10 @@ private:
     }
 
     QString kindKey(LineageNodeKind kind) const {
-        switch (kind) {
-        case LineageNodeKind::SourceTable: return QStringLiteral("src");
-        case LineageNodeKind::Cte: return QStringLiteral("cte");
-        case LineageNodeKind::Subquery: return QStringLiteral("sub");
-        case LineageNodeKind::Output: return QStringLiteral("out");
-        case LineageNodeKind::TargetTable: return QStringLiteral("tgt");
-        case LineageNodeKind::Unknown: return QStringLiteral("unk");
-        }
+        static constexpr struct { LineageNodeKind k; const char *s; } t[] = {
+            {LineageNodeKind::SourceTable, "src"}, {LineageNodeKind::Cte, "cte"}, {LineageNodeKind::Subquery, "sub"},
+            {LineageNodeKind::Output, "out"}, {LineageNodeKind::TargetTable, "tgt"}, {LineageNodeKind::Unknown, "unk"}};
+        for (int i = 0; i < 6; ++i) if (t[i].k == kind) return QString::fromLatin1(t[i].s);
         return QStringLiteral("node");
     }
 

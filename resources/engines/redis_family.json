@@ -9,6 +9,8 @@
       "dialect": "redis",
       "scopeMode": "db_index",
       "upsertStyle": "fallback_insert",
+      "paginationStyle": "none",
+      "uriScheme": "redis",
       "defaultPort": 6379,
       "capabilities": {
         "transactions": false,
@@ -18,7 +20,9 @@
         "gaussCatalog": false,
         "renamedCatalog": false,
         "distributed": false,
-        "tableDesignJdbc": false
+        "tableDesignJdbc": false,
+        "supportsExplain": false,
+        "isNoSql": true
       }
     },
     {

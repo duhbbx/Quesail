@@ -37,11 +37,8 @@ SqlLiveTemplate makeTpl(const char *id,
 }
 
 QString scopeKindToString(TemplateScopeKind kind) {
-    switch (kind) {
-    case TemplateScopeKind::Global: return QStringLiteral("global");
-    case TemplateScopeKind::DialectFamily: return QStringLiteral("family");
-    case TemplateScopeKind::DatabaseKind: return QStringLiteral("dialect");
-    }
+    if (kind == TemplateScopeKind::DialectFamily) return QStringLiteral("family");
+    if (kind == TemplateScopeKind::DatabaseKind) return QStringLiteral("dialect");
     return QStringLiteral("global");
 }
 

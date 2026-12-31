@@ -23,6 +23,16 @@ struct EngineCapabilities {
     bool renamedCatalog = false;
     bool distributed = false;
     bool tableDesignJdbc = false;
+    bool supportsSchemas = false;
+    bool supportsSequences = false;
+    bool supportsExplain = true;
+    bool supportsTransactionalDdl = false;
+    bool supportsReturning = false;
+    bool isNoSql = false;
+    bool isSearchEngine = false;
+    bool isMessageQueue = false;
+    bool isTimeSeries = false;
+    bool isGraphDb = false;
 };
 
 struct EngineManifest {
@@ -35,6 +45,11 @@ struct EngineManifest {
     QString scopeMode;
     QString upsertStyle;
     QString dummyFromClause;
+    QString identifierQuoteOpen;
+    QString identifierQuoteClose;
+    QString paginationStyle;
+    QString defaultSchema;
+    QString uriScheme;
     int defaultPort = 0;
     EngineCapabilities capabilities;
 };

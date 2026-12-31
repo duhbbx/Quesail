@@ -27,14 +27,14 @@ std::string_view tokenSlice(std::string_view src, const sql::Token &tok) {
 }
 
 int kindPriority(SqlFoldKind kind) {
-    switch (kind) {
-    case SqlFoldKind::NamedRegion: return 6;
-    case SqlFoldKind::Cte: return 5;
-    case SqlFoldKind::Join: return 3;
-    case SqlFoldKind::Subquery: return 4;
-    case SqlFoldKind::Block: return 3;
-    case SqlFoldKind::Comment: return 2;
-    case SqlFoldKind::Statement: return 1;
+    static constexpr struct { SqlFoldKind kind; int prio; } kTable[] = {
+        {SqlFoldKind::NamedRegion, 6}, {SqlFoldKind::Cte, 5}, {SqlFoldKind::Join, 3},
+        {SqlFoldKind::Subquery, 4}, {SqlFoldKind::Block, 3}, {SqlFoldKind::Comment, 2},
+        {SqlFoldKind::Statement, 1},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return kTable[i].prio;
     }
     return 0;
 }

@@ -200,19 +200,11 @@ QString formatTablespacePropertyDisplay(const QString &propertyLabel, const QStr
 }
 
 QString formatTablespaceStatusLabel(TablespaceStatusKind kind, const QString &rawStatus) {
-    switch (kind) {
-    case TablespaceStatusKind::Online:
-        return quesail::trText(QStringLiteral("在线"));
-    case TablespaceStatusKind::Offline:
-        return quesail::trText(QStringLiteral("脱机"));
-    case TablespaceStatusKind::ReadOnly:
-        return quesail::trText(QStringLiteral("只读"));
-    case TablespaceStatusKind::Alert:
-        return quesail::trText(QStringLiteral("异常"));
-    case TablespaceStatusKind::Unknown:
-        return rawStatus.trimmed().isEmpty() ? quesail::trText(QStringLiteral("未知")) : rawStatus.trimmed();
-    }
-    return quesail::trText(QStringLiteral("未知"));
+    if (kind == TablespaceStatusKind::Online) return quesail::trText(QStringLiteral("在线"));
+    if (kind == TablespaceStatusKind::Offline) return quesail::trText(QStringLiteral("脱机"));
+    if (kind == TablespaceStatusKind::ReadOnly) return quesail::trText(QStringLiteral("只读"));
+    if (kind == TablespaceStatusKind::Alert) return quesail::trText(QStringLiteral("异常"));
+    return rawStatus.trimmed().isEmpty() ? quesail::trText(QStringLiteral("未知")) : rawStatus.trimmed();
 }
 
 TablespaceRowMetrics extractTablespaceRowMetrics(const quesail::CatalogNode &node,

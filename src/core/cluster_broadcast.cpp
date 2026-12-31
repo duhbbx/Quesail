@@ -3,6 +3,7 @@
 #include "quesail/cluster_broadcast.hpp"
 
 #include "quesail/cluster_endpoints.hpp"
+#include "quesail/engine_registry.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/jdbc_url_parser.hpp"
 
@@ -134,57 +135,19 @@ QString stripSqlComments(const QString &sql) {
 } // namespace
 
 bool supportsClusterBroadcast(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::GaussDb:
-    case DatabaseKind::MogDb:
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::CustomPostgres:
-    case DatabaseKind::TimescaleDb:
-    case DatabaseKind::PolarDbPostgres:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::Vastbase:
-    case DatabaseKind::HighGo:
-    case DatabaseKind::UxDb:
-    case DatabaseKind::IvorySql:
-    case DatabaseKind::Cloudberry:
-    case DatabaseKind::OpenTenBase:
-    case DatabaseKind::GBase8c:
-    case DatabaseKind::MySQL:
-    case DatabaseKind::CustomMySql:
-    case DatabaseKind::MariaDB:
-    case DatabaseKind::PolarDbMySql:
-    case DatabaseKind::PolarDbX:
-    case DatabaseKind::PolarDbXStandard:
-    case DatabaseKind::GreatSql:
-    case DatabaseKind::GoldenDb:
-    case DatabaseKind::TdSql:
-    case DatabaseKind::Dameng:
-    case DatabaseKind::Oracle:
-    case DatabaseKind::SQLServer:
-    case DatabaseKind::OceanBase:
-    case DatabaseKind::OceanBaseOracle:
-    case DatabaseKind::TiDB:
-    case DatabaseKind::Doris:
-    case DatabaseKind::StarRocks:
-    case DatabaseKind::SelectDb:
-    case DatabaseKind::ClickHouse:
-    case DatabaseKind::CockroachDb:
-    case DatabaseKind::YugabyteDb:
-    case DatabaseKind::YashanDb:
-    case DatabaseKind::Db2:
-    case DatabaseKind::SapHana:
-    case DatabaseKind::Tdengine:
-    case DatabaseKind::Trino:
-    case DatabaseKind::PrestoSql:
-    case DatabaseKind::RisingWave:
-    case DatabaseKind::Redis:
-    case DatabaseKind::Valkey:
-    case DatabaseKind::AliyunTair:
+    const auto &reg = EngineRegistry::instance();
+    if (reg.isInFamily(kind, QStringLiteral("postgres")) ||
+        reg.isInFamily(kind, QStringLiteral("mysql")) ||
+        reg.isInFamily(kind, QStringLiteral("oracle")) ||
+        reg.isInFamily(kind, QStringLiteral("redis")))
         return true;
-    default:
-        return false;
-    }
+    static const QSet<int> kExtra{
+        int(DatabaseKind::SQLServer), int(DatabaseKind::ClickHouse),
+        int(DatabaseKind::Db2), int(DatabaseKind::SapHana),
+        int(DatabaseKind::Tdengine), int(DatabaseKind::Trino),
+        int(DatabaseKind::PrestoSql),
+    };
+    return kExtra.contains(int(kind));
 }
 
 QVector<ClusterBroadcastPreset> clusterBroadcastPresetsFor(DatabaseKind kind) {

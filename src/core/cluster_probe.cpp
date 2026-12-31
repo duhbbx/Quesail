@@ -3,6 +3,7 @@
 #include "quesail/cluster_probe.hpp"
 
 #include "quesail/cluster_broadcast.hpp"
+#include "quesail/engine_registry.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QElapsedTimer>
@@ -24,71 +25,49 @@ bool isTrueText(const QString &v) {
 } // namespace
 
 QString buildQuickRoleProbeSql(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::MySQL:
-    case DatabaseKind::CustomMySql:
-    case DatabaseKind::MariaDB:
-    case DatabaseKind::PolarDbMySql:
-    case DatabaseKind::PolarDbX:
-    case DatabaseKind::PolarDbXStandard:
-    case DatabaseKind::GreatSql:
-    case DatabaseKind::GoldenDb:
-    case DatabaseKind::TdSql:
-        return QStringLiteral("SELECT @@read_only, @@super_read_only");
-    case DatabaseKind::Dameng:
-        return QStringLiteral("SELECT ROLE$, MODE$ FROM V$INSTANCE");
-    case DatabaseKind::Oracle:
-    case DatabaseKind::YashanDb:
-        return QStringLiteral("SELECT DATABASE_ROLE FROM V$DATABASE");
-    case DatabaseKind::SQLServer:
-        return QStringLiteral("SELECT SERVERPROPERTY('IsHadrEnabled'), DATABASEPROPERTYEX(DB_NAME(), 'Updateability')");
-    case DatabaseKind::Redis:
-    case DatabaseKind::Valkey:
-    case DatabaseKind::AliyunTair:
-        return QStringLiteral("INFO replication");
-    case DatabaseKind::ClickHouse:
-        return QStringLiteral("SELECT version()");
-    case DatabaseKind::Doris:
-    case DatabaseKind::StarRocks:
-    case DatabaseKind::SelectDb:
-        return QStringLiteral("SELECT 1");
-    case DatabaseKind::OceanBase:
-    case DatabaseKind::OceanBaseOracle:
-        return QStringLiteral("SELECT 1");
-    case DatabaseKind::TiDB:
+    const auto &reg = EngineRegistry::instance();
+    if (kind == DatabaseKind::TiDB)
         return QStringLiteral("SELECT TIDB_VERSION()");
-    default:
-        return QStringLiteral("SELECT pg_is_in_recovery()");
-    }
+    if (kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks || kind == DatabaseKind::SelectDb ||
+        kind == DatabaseKind::OceanBase || kind == DatabaseKind::OceanBaseOracle)
+        return QStringLiteral("SELECT 1");
+    if (kind == DatabaseKind::ClickHouse)
+        return QStringLiteral("SELECT version()");
+    if (reg.isInFamily(kind, QStringLiteral("mysql")))
+        return QStringLiteral("SELECT @@read_only, @@super_read_only");
+    if (kind == DatabaseKind::Dameng)
+        return QStringLiteral("SELECT ROLE$, MODE$ FROM V$INSTANCE");
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::YashanDb)
+        return QStringLiteral("SELECT DATABASE_ROLE FROM V$DATABASE");
+    if (kind == DatabaseKind::SQLServer)
+        return QStringLiteral("SELECT SERVERPROPERTY('IsHadrEnabled'), DATABASEPROPERTYEX(DB_NAME(), 'Updateability')");
+    if (reg.isInFamily(kind, QStringLiteral("redis")))
+        return QStringLiteral("INFO replication");
+    return QStringLiteral("SELECT pg_is_in_recovery()");
 }
 
 QString parseQuickRoleProbeResult(DatabaseKind kind, const QueryResult &res) {
     if (res.rows.isEmpty() || res.rows.first().isEmpty())
         return QStringLiteral("Online");
+    const auto &reg = EngineRegistry::instance();
     const auto &row = res.rows.first();
-    switch (kind) {
-    case DatabaseKind::MySQL:
-    case DatabaseKind::CustomMySql:
-    case DatabaseKind::MariaDB:
-    case DatabaseKind::PolarDbMySql:
-    case DatabaseKind::PolarDbX:
-    case DatabaseKind::PolarDbXStandard:
-    case DatabaseKind::GreatSql:
-    case DatabaseKind::GoldenDb:
-    case DatabaseKind::TdSql: {
+    if (kind == DatabaseKind::ClickHouse || kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks ||
+        kind == DatabaseKind::SelectDb || kind == DatabaseKind::OceanBase || kind == DatabaseKind::OceanBaseOracle ||
+        kind == DatabaseKind::TiDB)
+        return QStringLiteral("Online");
+    if (reg.isInFamily(kind, QStringLiteral("mysql"))) {
         const bool ro = isTrueText(row.value(0).toString()) ||
                         (int(row.size()) > 1 && isTrueText(row.value(1).toString()));
         return ro ? QStringLiteral("Replica (Read-Only)") : QStringLiteral("Primary (Writable)");
     }
-    case DatabaseKind::Dameng: {
+    if (kind == DatabaseKind::Dameng) {
         const QString role = row.value(0).toString().trimmed();
         const QString mode = int(row.size()) > 1 ? row.value(1).toString().trimmed() : QString{};
         return role.isEmpty() ? mode : role;
     }
-    case DatabaseKind::Oracle:
-    case DatabaseKind::YashanDb:
+    if (kind == DatabaseKind::Oracle || kind == DatabaseKind::YashanDb)
         return row.value(0).toString().trimmed();
-    case DatabaseKind::SQLServer: {
+    if (kind == DatabaseKind::SQLServer) {
         const bool hadr = isTrueText(row.value(0).toString());
         const QString upd = int(row.size()) > 1 ? row.value(1).toString().trimmed() : QString{};
         if (hadr)
@@ -96,9 +75,7 @@ QString parseQuickRoleProbeResult(DatabaseKind kind, const QueryResult &res) {
                 ? QStringLiteral("AG Secondary") : QStringLiteral("AG Primary");
         return upd.isEmpty() ? QStringLiteral("Standalone") : upd;
     }
-    case DatabaseKind::Redis:
-    case DatabaseKind::Valkey:
-    case DatabaseKind::AliyunTair: {
+    if (reg.isInFamily(kind, QStringLiteral("redis"))) {
         for (const auto &r : res.rows) {
             const QString txt = r.value(0).toString();
             for (const QString &line : txt.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
@@ -109,17 +86,7 @@ QString parseQuickRoleProbeResult(DatabaseKind kind, const QueryResult &res) {
         }
         return QStringLiteral("Online");
     }
-    case DatabaseKind::ClickHouse:
-    case DatabaseKind::Doris:
-    case DatabaseKind::StarRocks:
-    case DatabaseKind::SelectDb:
-    case DatabaseKind::OceanBase:
-    case DatabaseKind::OceanBaseOracle:
-    case DatabaseKind::TiDB:
-        return QStringLiteral("Online");
-    default:
-        return isTrueText(row.value(0).toString()) ? QStringLiteral("Standby") : QStringLiteral("Primary");
-    }
+    return isTrueText(row.value(0).toString()) ? QStringLiteral("Standby") : QStringLiteral("Primary");
 }
 
 ClusterSeedProbeSummary probeClusterSeeds(const ConnectionProfile &profile,

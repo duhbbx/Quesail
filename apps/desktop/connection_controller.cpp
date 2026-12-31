@@ -688,33 +688,46 @@ bool ConnectionController::persistRememberedSecret(quesail::ConnectionProfile &p
     if (!p.proxy.password.isEmpty()) target.proxy.password = p.proxy.password;
     if (!p.ssl.damengKeystorePassword.isEmpty()) target.ssl.damengKeystorePassword = p.ssl.damengKeystorePassword;
 
-    bool hasValue = false;
-    switch (kind) {
-    case RememberedSecretKind::DatabasePassword:
-        hasValue = !target.password.isEmpty();
-        target.savePassword = hasValue;
-        break;
-    case RememberedSecretKind::SshPassword:
-        hasValue = !target.ssh.password.isEmpty();
-        target.ssh.savePassword = hasValue;
-        break;
-    case RememberedSecretKind::SshPassphrase:
-        hasValue = !target.ssh.passphrase.isEmpty();
-        target.ssh.savePassphrase = hasValue;
-        break;
-    case RememberedSecretKind::HttpPassword:
-        hasValue = !target.http.password.isEmpty();
-        target.http.savePassword = hasValue;
-        break;
-    case RememberedSecretKind::ProxyPassword:
-        hasValue = !target.proxy.password.isEmpty();
-        target.proxy.savePassword = hasValue;
-        break;
-    case RememberedSecretKind::DamengKeystorePassword:
-        hasValue = !target.ssl.damengKeystorePassword.isEmpty();
-        target.ssl.saveDamengKeystorePassword = hasValue;
-        break;
-    }
+    const auto applySecretField = [&](quesail::ConnectionProfile &dst, const quesail::ConnectionProfile &src) -> bool {
+        if (kind == RememberedSecretKind::DatabasePassword) {
+            if (src.password.isEmpty()) return false;
+            dst.savePassword = true;
+            dst.password = src.password;
+            return true;
+        }
+        if (kind == RememberedSecretKind::SshPassword) {
+            if (src.ssh.password.isEmpty()) return false;
+            dst.ssh.savePassword = true;
+            dst.ssh.password = src.ssh.password;
+            return true;
+        }
+        if (kind == RememberedSecretKind::SshPassphrase) {
+            if (src.ssh.passphrase.isEmpty()) return false;
+            dst.ssh.savePassphrase = true;
+            dst.ssh.passphrase = src.ssh.passphrase;
+            return true;
+        }
+        if (kind == RememberedSecretKind::HttpPassword) {
+            if (src.http.password.isEmpty()) return false;
+            dst.http.savePassword = true;
+            dst.http.password = src.http.password;
+            return true;
+        }
+        if (kind == RememberedSecretKind::ProxyPassword) {
+            if (src.proxy.password.isEmpty()) return false;
+            dst.proxy.savePassword = true;
+            dst.proxy.password = src.proxy.password;
+            return true;
+        }
+        if (kind == RememberedSecretKind::DamengKeystorePassword) {
+            if (src.ssl.damengKeystorePassword.isEmpty()) return false;
+            dst.ssl.saveDamengKeystorePassword = true;
+            dst.ssl.damengKeystorePassword = src.ssl.damengKeystorePassword;
+            return true;
+        }
+        return false;
+    };
+    const bool hasValue = applySecretField(target, target);
     if (!hasValue)
         return false;
 
@@ -734,32 +747,7 @@ bool ConnectionController::persistRememberedSecret(quesail::ConnectionProfile &p
     auto applyFlags = [&](quesail::ConnectionProfile &dst) {
         dst.credentialSource = quesail::CredentialSource::LocalEncrypted;
         dst.credentialStorePath = storePath_;
-        switch (kind) {
-        case RememberedSecretKind::DatabasePassword:
-            dst.savePassword = true;
-            dst.password = target.password;
-            break;
-        case RememberedSecretKind::SshPassword:
-            dst.ssh.savePassword = true;
-            dst.ssh.password = target.ssh.password;
-            break;
-        case RememberedSecretKind::SshPassphrase:
-            dst.ssh.savePassphrase = true;
-            dst.ssh.passphrase = target.ssh.passphrase;
-            break;
-        case RememberedSecretKind::HttpPassword:
-            dst.http.savePassword = true;
-            dst.http.password = target.http.password;
-            break;
-        case RememberedSecretKind::ProxyPassword:
-            dst.proxy.savePassword = true;
-            dst.proxy.password = target.proxy.password;
-            break;
-        case RememberedSecretKind::DamengKeystorePassword:
-            dst.ssl.saveDamengKeystorePassword = true;
-            dst.ssl.damengKeystorePassword = target.ssl.damengKeystorePassword;
-            break;
-        }
+        applySecretField(dst, target);
         if (target.secretsLoaded)
             dst.secretsLoaded = true;
     };

@@ -318,31 +318,33 @@ int objectStorageDefaultPort(ObjectStorageProvider provider) {
 }
 
 ObjectStorageProvider objectStorageProviderForKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::AliyunOss: return ObjectStorageProvider::AliyunOss;
-    case DatabaseKind::TencentCos: return ObjectStorageProvider::TencentCos;
-    case DatabaseKind::QiniuKodo: return ObjectStorageProvider::QiniuKodo;
-    case DatabaseKind::MinIo: return ObjectStorageProvider::MinIo;
-    case DatabaseKind::RustFs: return ObjectStorageProvider::RustFs;
-    case DatabaseKind::CephRgw: return ObjectStorageProvider::CephRgw;
-    case DatabaseKind::HuaweiObs: return ObjectStorageProvider::HuaweiObs;
-    case DatabaseKind::CloudflareR2: return ObjectStorageProvider::CloudflareR2;
-    case DatabaseKind::CustomS3: return ObjectStorageProvider::CustomS3;
-    case DatabaseKind::WebDav: return ObjectStorageProvider::WebDav;
-    case DatabaseKind::AzureBlob: return ObjectStorageProvider::AzureBlob;
-    case DatabaseKind::GoogleCloudStorage: return ObjectStorageProvider::GoogleCloudStorage;
-    case DatabaseKind::WebHdfs: return ObjectStorageProvider::WebHdfs;
-    case DatabaseKind::Ftp: return ObjectStorageProvider::Ftp;
-    case DatabaseKind::Smb: return ObjectStorageProvider::Smb;
-    case DatabaseKind::Sftp: return ObjectStorageProvider::Sftp;
-    case DatabaseKind::BackblazeB2: return ObjectStorageProvider::BackblazeB2;
-    case DatabaseKind::Wasabi: return ObjectStorageProvider::Wasabi;
-    case DatabaseKind::BaiduBos: return ObjectStorageProvider::BaiduBos;
-    case DatabaseKind::JdOss: return ObjectStorageProvider::JdOss;
-    case DatabaseKind::AmazonS3:
-    default:
-        return ObjectStorageProvider::AmazonS3;
+    static constexpr struct { DatabaseKind kind; ObjectStorageProvider provider; } kTable[] = {
+        {DatabaseKind::AliyunOss, ObjectStorageProvider::AliyunOss},
+        {DatabaseKind::TencentCos, ObjectStorageProvider::TencentCos},
+        {DatabaseKind::QiniuKodo, ObjectStorageProvider::QiniuKodo},
+        {DatabaseKind::MinIo, ObjectStorageProvider::MinIo},
+        {DatabaseKind::RustFs, ObjectStorageProvider::RustFs},
+        {DatabaseKind::CephRgw, ObjectStorageProvider::CephRgw},
+        {DatabaseKind::HuaweiObs, ObjectStorageProvider::HuaweiObs},
+        {DatabaseKind::CloudflareR2, ObjectStorageProvider::CloudflareR2},
+        {DatabaseKind::CustomS3, ObjectStorageProvider::CustomS3},
+        {DatabaseKind::WebDav, ObjectStorageProvider::WebDav},
+        {DatabaseKind::AzureBlob, ObjectStorageProvider::AzureBlob},
+        {DatabaseKind::GoogleCloudStorage, ObjectStorageProvider::GoogleCloudStorage},
+        {DatabaseKind::WebHdfs, ObjectStorageProvider::WebHdfs},
+        {DatabaseKind::Ftp, ObjectStorageProvider::Ftp},
+        {DatabaseKind::Smb, ObjectStorageProvider::Smb},
+        {DatabaseKind::Sftp, ObjectStorageProvider::Sftp},
+        {DatabaseKind::BackblazeB2, ObjectStorageProvider::BackblazeB2},
+        {DatabaseKind::Wasabi, ObjectStorageProvider::Wasabi},
+        {DatabaseKind::BaiduBos, ObjectStorageProvider::BaiduBos},
+        {DatabaseKind::JdOss, ObjectStorageProvider::JdOss},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return kTable[i].provider;
     }
+    return ObjectStorageProvider::AmazonS3;
 }
 
 ObjectStorageProfile objectStorageProfileFromConnection(const ConnectionProfile &conn) {

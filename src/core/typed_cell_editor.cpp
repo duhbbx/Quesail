@@ -219,64 +219,41 @@ bool isValidJsonScalarFallback(const QString &trimmed, QString *prettyOut) {
 
 } // namespace
 
-QString cellEditorKindKey(CellEditorKind kind) {
-    switch (kind) {
-    case CellEditorKind::PlainText:
-        return QStringLiteral("plain_text");
-    case CellEditorKind::Boolean:
-        return QStringLiteral("boolean");
-    case CellEditorKind::Date:
-        return QStringLiteral("date");
-    case CellEditorKind::Time:
-        return QStringLiteral("time");
-    case CellEditorKind::DateTime:
-        return QStringLiteral("datetime");
-    case CellEditorKind::Enum:
-        return QStringLiteral("enum");
-    case CellEditorKind::Set:
-        return QStringLiteral("set");
-    case CellEditorKind::Json:
-        return QStringLiteral("json");
-    case CellEditorKind::MultilineText:
-        return QStringLiteral("multiline_text");
-    case CellEditorKind::Uuid:
-        return QStringLiteral("uuid");
-    case CellEditorKind::ForeignKey:
-        return QStringLiteral("foreign_key");
-    case CellEditorKind::Numeric:
-        return QStringLiteral("numeric");
+struct CellEditorKindMeta {
+    CellEditorKind kind;
+    const char *key;
+    const char *label;
+};
+
+constexpr CellEditorKindMeta kCellEditorKindMeta[] = {
+    {CellEditorKind::PlainText, "plain_text", "文本"},
+    {CellEditorKind::Boolean, "boolean", "布尔值"},
+    {CellEditorKind::Date, "date", "日期"},
+    {CellEditorKind::Time, "time", "时间"},
+    {CellEditorKind::DateTime, "datetime", "日期时间"},
+    {CellEditorKind::Enum, "enum", "枚举"},
+    {CellEditorKind::Set, "set", "集合"},
+    {CellEditorKind::Json, "json", "JSON"},
+    {CellEditorKind::MultilineText, "multiline_text", "多行文本"},
+    {CellEditorKind::Uuid, "uuid", "UUID"},
+    {CellEditorKind::ForeignKey, "foreign_key", "外键关联"},
+    {CellEditorKind::Numeric, "numeric", "数值"},
+};
+
+const CellEditorKindMeta &findCellEditorKindMeta(CellEditorKind kind) {
+    for (int i = 0; i < int(sizeof(kCellEditorKindMeta) / sizeof(kCellEditorKindMeta[0])); ++i) {
+        if (kCellEditorKindMeta[i].kind == kind)
+            return kCellEditorKindMeta[i];
     }
-    return QStringLiteral("plain_text");
+    return kCellEditorKindMeta[0];
+}
+
+QString cellEditorKindKey(CellEditorKind kind) {
+    return QString::fromLatin1(findCellEditorKindMeta(kind).key);
 }
 
 QString cellEditorKindDisplayName(CellEditorKind kind) {
-    switch (kind) {
-    case CellEditorKind::PlainText:
-        return trText(QStringLiteral("文本"));
-    case CellEditorKind::Boolean:
-        return trText(QStringLiteral("布尔值"));
-    case CellEditorKind::Date:
-        return trText(QStringLiteral("日期"));
-    case CellEditorKind::Time:
-        return trText(QStringLiteral("时间"));
-    case CellEditorKind::DateTime:
-        return trText(QStringLiteral("日期时间"));
-    case CellEditorKind::Enum:
-        return trText(QStringLiteral("枚举"));
-    case CellEditorKind::Set:
-        return trText(QStringLiteral("集合"));
-    case CellEditorKind::Json:
-        return trText(QStringLiteral("JSON"));
-    case CellEditorKind::MultilineText:
-        return trText(QStringLiteral("多行文本"));
-    case CellEditorKind::Uuid:
-        return trText(QStringLiteral("UUID"));
-    case CellEditorKind::ForeignKey:
-        return trText(QStringLiteral("外键关联"));
-    case CellEditorKind::Numeric:
-        return trText(QStringLiteral("数值"));
-    }
-    return trText(QStringLiteral("文本"));
+    return trText(QString::fromUtf8(findCellEditorKindMeta(kind).label));
 }
 
 QStringList parseEnumValuesFromColumnType(const QString &typeDecl) {
@@ -440,35 +417,29 @@ CellEditorSpec classifyColumnEditorSpec(const TableColumn &col,
 
 QVariant generateCellQuickValue(CellQuickValueKind kind, DatabaseKind dialect) {
     Q_UNUSED(dialect);
-    switch (kind) {
-    case CellQuickValueKind::Null:
+    if (kind == CellQuickValueKind::Null)
         return QVariant();
-    case CellQuickValueKind::NowUtc:
+    if (kind == CellQuickValueKind::NowUtc)
         return QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    case CellQuickValueKind::NowLocal:
+    if (kind == CellQuickValueKind::NowLocal)
         return QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    case CellQuickValueKind::TodayDate:
+    if (kind == CellQuickValueKind::TodayDate)
         return QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"));
-    case CellQuickValueKind::UuidV4:
+    if (kind == CellQuickValueKind::UuidV4)
         return QUuid::createUuid().toString(QUuid::WithoutBraces).toLower();
-    case CellQuickValueKind::EmptyString:
+    if (kind == CellQuickValueKind::EmptyString)
         return QStringLiteral("");
-    }
     return QVariant();
 }
 
 QString formatEditedDateTimeValue(const QDateTime &dt, CellEditorKind kind) {
     if (!dt.isValid())
         return {};
-    switch (kind) {
-    case CellEditorKind::Date:
+    if (kind == CellEditorKind::Date)
         return dt.date().toString(QStringLiteral("yyyy-MM-dd"));
-    case CellEditorKind::Time:
+    if (kind == CellEditorKind::Time)
         return dt.time().toString(QStringLiteral("HH:mm:ss"));
-    case CellEditorKind::DateTime:
-    default:
-        return dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
-    }
+    return dt.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"));
 }
 
 bool parseCellDateTimeValue(const QVariant &value, CellEditorKind kind, QDateTime *out) {

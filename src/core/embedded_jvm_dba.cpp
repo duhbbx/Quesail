@@ -133,34 +133,33 @@ bool EmbeddedJvmDbaIsSupported(DatabaseKind kind) {
     return isH2Family(kind) || kind == DatabaseKind::HsqlDb || kind == DatabaseKind::Derby;
 }
 
+struct EmbeddedJvmMeta {
+    DatabaseKind kind;
+    const char *key;
+    const char *displayName;
+};
+
+constexpr EmbeddedJvmMeta kEmbeddedJvmMeta[] = {
+    {DatabaseKind::H2, "h2", "H2"},
+    {DatabaseKind::H2Legacy, "h2_legacy", "H2 (Legacy 1.x)"},
+    {DatabaseKind::HsqlDb, "hsqldb", "HSQLDB"},
+    {DatabaseKind::Derby, "derby", "Apache Derby"},
+};
+
 QString EmbeddedJvmDbaEngineKey(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::H2:
-        return QStringLiteral("h2");
-    case DatabaseKind::H2Legacy:
-        return QStringLiteral("h2_legacy");
-    case DatabaseKind::HsqlDb:
-        return QStringLiteral("hsqldb");
-    case DatabaseKind::Derby:
-        return QStringLiteral("derby");
-    default:
-        return QStringLiteral("unsupported");
+    for (int i = 0; i < int(sizeof(kEmbeddedJvmMeta) / sizeof(kEmbeddedJvmMeta[0])); ++i) {
+        if (kEmbeddedJvmMeta[i].kind == kind)
+            return QString::fromLatin1(kEmbeddedJvmMeta[i].key);
     }
+    return QStringLiteral("unsupported");
 }
 
 QString EmbeddedJvmDbaEngineDisplayName(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::H2:
-        return QStringLiteral("H2");
-    case DatabaseKind::H2Legacy:
-        return QStringLiteral("H2 (Legacy 1.x)");
-    case DatabaseKind::HsqlDb:
-        return QStringLiteral("HSQLDB");
-    case DatabaseKind::Derby:
-        return QStringLiteral("Apache Derby");
-    default:
-        return databaseKindName(kind);
+    for (int i = 0; i < int(sizeof(kEmbeddedJvmMeta) / sizeof(kEmbeddedJvmMeta[0])); ++i) {
+        if (kEmbeddedJvmMeta[i].kind == kind)
+            return QString::fromLatin1(kEmbeddedJvmMeta[i].displayName);
     }
+    return databaseKindName(kind);
 }
 
 QString EmbeddedJvmDbaDefaultJdbcUrl(const ConnectionProfile &profile) {

@@ -360,22 +360,31 @@ QString redactSqlCredentialLiterals(const QString &text) {
 
 } // namespace
 
-QString piiRuleKindKey(PiiRuleKind kind) {
-    switch (kind) {
-    case PiiRuleKind::MobilePhone:
-        return QStringLiteral("mobile_phone");
-    case PiiRuleKind::IdCard:
-        return QStringLiteral("id_card");
-    case PiiRuleKind::Email:
-        return QStringLiteral("email");
-    case PiiRuleKind::BankCard:
-        return QStringLiteral("bank_card");
-    case PiiRuleKind::SecretToken:
-        return QStringLiteral("secret_token");
-    case PiiRuleKind::CustomRegex:
-        break;
+struct PiiRuleKindMeta {
+    PiiRuleKind kind;
+    const char *key;
+    const char *label;
+};
+
+constexpr PiiRuleKindMeta kPiiRuleKindMeta[] = {
+    {PiiRuleKind::MobilePhone, "mobile_phone", "手机号"},
+    {PiiRuleKind::IdCard, "id_card", "身份证号"},
+    {PiiRuleKind::Email, "email", "电子邮箱"},
+    {PiiRuleKind::BankCard, "bank_card", "银行卡号"},
+    {PiiRuleKind::SecretToken, "secret_token", "密钥与令牌"},
+    {PiiRuleKind::CustomRegex, "custom_regex", "自定义正则"},
+};
+
+const PiiRuleKindMeta &findPiiRuleKindMeta(PiiRuleKind kind) {
+    for (int i = 0; i < int(sizeof(kPiiRuleKindMeta) / sizeof(kPiiRuleKindMeta[0])); ++i) {
+        if (kPiiRuleKindMeta[i].kind == kind)
+            return kPiiRuleKindMeta[i];
     }
-    return QStringLiteral("custom_regex");
+    return kPiiRuleKindMeta[5];
+}
+
+QString piiRuleKindKey(PiiRuleKind kind) {
+    return QString::fromLatin1(findPiiRuleKindMeta(kind).key);
 }
 
 PiiRuleKind piiRuleKindFromKey(const QString &key) {
@@ -394,21 +403,7 @@ PiiRuleKind piiRuleKindFromKey(const QString &key) {
 }
 
 QString piiRuleKindLabel(PiiRuleKind kind) {
-    switch (kind) {
-    case PiiRuleKind::MobilePhone:
-        return QStringLiteral("手机号");
-    case PiiRuleKind::IdCard:
-        return QStringLiteral("身份证号");
-    case PiiRuleKind::Email:
-        return QStringLiteral("电子邮箱");
-    case PiiRuleKind::BankCard:
-        return QStringLiteral("银行卡号");
-    case PiiRuleKind::SecretToken:
-        return QStringLiteral("密钥与令牌");
-    case PiiRuleKind::CustomRegex:
-        break;
-    }
-    return QStringLiteral("自定义正则");
+    return QString::fromUtf8(findPiiRuleKindMeta(kind).label);
 }
 
 bool PiiMaskRule::operator==(const PiiMaskRule &other) const {

@@ -17,8 +17,17 @@
 #include <algorithm>
 namespace quesail {
 using namespace design;
-QString tableObjectKindKey(TableObjectKind kind){switch(kind){case TableObjectKind::Index:return "index";case TableObjectKind::ForeignKey:return "foreignKey";case TableObjectKind::Check:return "check";case TableObjectKind::Trigger:return "trigger";}return {};}
-QString tableObjectKindName(TableObjectKind kind){switch(kind){case TableObjectKind::Index:return "索引";case TableObjectKind::ForeignKey:return "外键";case TableObjectKind::Check:return "检查";case TableObjectKind::Trigger:return "触发器";}return {};}
+namespace {
+struct TableObjectKindMeta { TableObjectKind kind; const char* key; const char* name; };
+constexpr TableObjectKindMeta kTableObjectKindMeta[] = {
+    {TableObjectKind::Index, "index", "索引"},
+    {TableObjectKind::ForeignKey, "foreignKey", "外键"},
+    {TableObjectKind::Check, "check", "检查"},
+    {TableObjectKind::Trigger, "trigger", "触发器"},
+};
+}
+QString tableObjectKindKey(TableObjectKind kind){for(int i=0;i<4;++i)if(kTableObjectKindMeta[i].kind==kind)return QString::fromLatin1(kTableObjectKindMeta[i].key);return {};}
+QString tableObjectKindName(TableObjectKind kind){for(int i=0;i<4;++i)if(kTableObjectKindMeta[i].kind==kind)return QString::fromUtf8(kTableObjectKindMeta[i].name);return {};}
 static QString unquoteTableIdentifier(const QString& token, K kind) {
     if (kind == K::HighGo && token.startsWith("U&\"", Qt::CaseInsensitive))
         return decodeIvorySqlIdentifier(token);

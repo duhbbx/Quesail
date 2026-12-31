@@ -1876,23 +1876,15 @@ IndexStorageType classifyIndexStorageType(const QString &rawMethod, bool *cluste
 }
 
 QString indexStorageTypeLabel(IndexStorageType kind, bool clustered) {
-    switch (kind) {
-    case IndexStorageType::BTree:
+    if (kind == IndexStorageType::BTree)
         return clustered ? QStringLiteral("聚集 B-Tree 索引") : QStringLiteral("B-Tree 索引");
-    case IndexStorageType::Hash:
-        return QStringLiteral("Hash 索引");
-    case IndexStorageType::Bitmap:
-        return QStringLiteral("位图索引 (Bitmap)");
-    case IndexStorageType::ColumnStore:
+    if (kind == IndexStorageType::Hash) return QStringLiteral("Hash 索引");
+    if (kind == IndexStorageType::Bitmap) return QStringLiteral("位图索引 (Bitmap)");
+    if (kind == IndexStorageType::ColumnStore)
         return clustered ? QStringLiteral("聚集列存储索引") : QStringLiteral("非聚集列存储索引");
-    case IndexStorageType::Spatial:
-        return QStringLiteral("空间索引 (Spatial)");
-    case IndexStorageType::FullText:
-        return QStringLiteral("全文索引 (FullText)");
-    case IndexStorageType::Unknown:
-        return QStringLiteral("专有存储索引");
-    }
-    return QStringLiteral("B-Tree 索引");
+    if (kind == IndexStorageType::Spatial) return QStringLiteral("空间索引 (Spatial)");
+    if (kind == IndexStorageType::FullText) return QStringLiteral("全文索引 (FullText)");
+    return QStringLiteral("专有存储索引");
 }
 
 QString conversionDispositionLabel(ConversionDisposition disposition) {

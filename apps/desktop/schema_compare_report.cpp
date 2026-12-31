@@ -61,46 +61,38 @@ QString reportTargetDesc(const SchemaComparePane::ChangeReviewReportInput &input
              quesail::connectionEnvironmentLabel(input.targetEnvironment));
 }
 
-QString diffKindKey(quesail::SchemaDiffKind kind) {
-    switch (kind) {
-    case quesail::SchemaDiffKind::OnlyInSource:
-        return QStringLiteral("only-source");
-    case quesail::SchemaDiffKind::OnlyInTarget:
-        return QStringLiteral("only-target");
-    case quesail::SchemaDiffKind::Modified:
-        return QStringLiteral("modified");
-    case quesail::SchemaDiffKind::Identical:
-        return QStringLiteral("identical");
+struct SchemaDiffKindMeta {
+    quesail::SchemaDiffKind kind;
+    const char *key;
+    const char *symbol;
+    const char *label;
+};
+
+constexpr SchemaDiffKindMeta kSchemaDiffKindMeta[] = {
+    {quesail::SchemaDiffKind::OnlyInSource, "only-source", "+", "仅源端"},
+    {quesail::SchemaDiffKind::OnlyInTarget, "only-target", "-", "仅目标"},
+    {quesail::SchemaDiffKind::Modified, "modified", "~", "有差异"},
+    {quesail::SchemaDiffKind::Identical, "identical", "=", "完全一致"},
+};
+
+const SchemaDiffKindMeta &findSchemaDiffMeta(quesail::SchemaDiffKind kind) {
+    for (int i = 0; i < int(sizeof(kSchemaDiffKindMeta) / sizeof(kSchemaDiffKindMeta[0])); ++i) {
+        if (kSchemaDiffKindMeta[i].kind == kind)
+            return kSchemaDiffKindMeta[i];
     }
-    return QStringLiteral("identical");
+    return kSchemaDiffKindMeta[3];
+}
+
+QString diffKindKey(quesail::SchemaDiffKind kind) {
+    return QString::fromLatin1(findSchemaDiffMeta(kind).key);
 }
 
 QString diffKindSymbol(quesail::SchemaDiffKind kind) {
-    switch (kind) {
-    case quesail::SchemaDiffKind::OnlyInSource:
-        return QStringLiteral("+");
-    case quesail::SchemaDiffKind::OnlyInTarget:
-        return QStringLiteral("-");
-    case quesail::SchemaDiffKind::Modified:
-        return QStringLiteral("~");
-    case quesail::SchemaDiffKind::Identical:
-        return QStringLiteral("=");
-    }
-    return QStringLiteral("=");
+    return QString::fromLatin1(findSchemaDiffMeta(kind).symbol);
 }
 
 QString diffKindLabel(quesail::SchemaDiffKind kind) {
-    switch (kind) {
-    case quesail::SchemaDiffKind::OnlyInSource:
-        return quesail::trText(QStringLiteral("仅源端"));
-    case quesail::SchemaDiffKind::OnlyInTarget:
-        return quesail::trText(QStringLiteral("仅目标"));
-    case quesail::SchemaDiffKind::Modified:
-        return quesail::trText(QStringLiteral("有差异"));
-    case quesail::SchemaDiffKind::Identical:
-        return quesail::trText(QStringLiteral("完全一致"));
-    }
-    return quesail::trText(QStringLiteral("完全一致"));
+    return quesail::trText(QString::fromUtf8(findSchemaDiffMeta(kind).label));
 }
 
 QString objectKindLabel(const QString &kind) {
@@ -115,27 +107,25 @@ QString objectKindLabel(const QString &kind) {
 }
 
 QString diffSummaryText(const quesail::SchemaObjectDiff &diff) {
-    switch (diff.kind) {
-    case quesail::SchemaDiffKind::Identical:
+    if (diff.kind == quesail::SchemaDiffKind::Identical)
         return quesail::trText(QStringLiteral("结构完全一致"));
-    case quesail::SchemaDiffKind::OnlyInSource: {
+    if (diff.kind == quesail::SchemaDiffKind::OnlyInSource) {
         const int cols = diff.sourceTable ? int(diff.sourceTable->columns.size()) : 0;
         return cols > 0
                    ? quesail::trText(QStringLiteral("源端独有（%1 个字段）")).arg(cols)
                    : quesail::trText(QStringLiteral("源端独有"));
     }
-    case quesail::SchemaDiffKind::OnlyInTarget: {
+    if (diff.kind == quesail::SchemaDiffKind::OnlyInTarget) {
         const int cols = diff.targetTable ? int(diff.targetTable->columns.size()) : 0;
         return cols > 0
                    ? quesail::trText(QStringLiteral("目标独有（%1 个字段）")).arg(cols)
                    : quesail::trText(QStringLiteral("目标独有"));
     }
-    case quesail::SchemaDiffKind::Modified: {
+    if (diff.kind == quesail::SchemaDiffKind::Modified) {
         const QString prefix = diff.sourceMatchedName.isEmpty()
                                    ? QString()
                                    : quesail::trText(QStringLiteral("重命名自 %1；")).arg(diff.sourceMatchedName);
         return prefix + quesail::trText(QStringLiteral("%1 项差异")).arg(int(diff.properties.size()));
-    }
     }
     return {};
 }

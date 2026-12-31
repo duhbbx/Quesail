@@ -61,19 +61,13 @@ QString formatSingleHostPort(const QString &rawToken, int defaultPort) {
 bool isFileOnlyProfile(const ConnectionProfile &p) {
     if (p.http.enabled)
         return false;
-    switch (p.driver) {
-    case DatabaseKind::SQLite:
-    case DatabaseKind::DuckDb:
-    case DatabaseKind::Access:
+    if (p.driver == DatabaseKind::SQLite || p.driver == DatabaseKind::DuckDb || p.driver == DatabaseKind::Access)
         return true;
-    case DatabaseKind::H2:
-    case DatabaseKind::H2Legacy:
+    if (p.driver == DatabaseKind::H2 || p.driver == DatabaseKind::H2Legacy)
         return p.h2File;
-    case DatabaseKind::Firebird:
+    if (p.driver == DatabaseKind::Firebird)
         return p.firebirdEmbedded;
-    default:
-        return false;
-    }
+    return false;
 }
 
 QString extractAuthorityHostPortFromUrl(const QString &rawUrl) {
@@ -827,30 +821,34 @@ ConnectionCopyText formatConnectionCopyText(const ConnectionProfile &profile, Co
                                profile.password.isEmpty() &&
                                hasRememberedSecrets(profile);
     ConnectionCopyText out;
-    switch (kind) {
-    case ConnectionCopyKind::ConnectionUrl:
+    if (kind == ConnectionCopyKind::ConnectionUrl) {
         out.text = formatConnectionUrl(profile, false, scope);
         out.available = !out.text.isEmpty();
         return out;
-    case ConnectionCopyKind::ConnectionUrlWithPassword:
+    }
+    if (kind == ConnectionCopyKind::ConnectionUrlWithPassword) {
         out.text = formatConnectionUrl(profile, true, scope);
         out.available = !out.text.isEmpty();
         out.requiresSecret = mayLoadSecret;
         return out;
-    case ConnectionCopyKind::JdbcUrl:
+    }
+    if (kind == ConnectionCopyKind::JdbcUrl) {
         out.text = formatConnectionJdbcUrl(profile, false, scope);
         out.available = !out.text.isEmpty();
         return out;
-    case ConnectionCopyKind::JdbcUrlWithCredentials:
+    }
+    if (kind == ConnectionCopyKind::JdbcUrlWithCredentials) {
         out.text = formatConnectionJdbcUrl(profile, true, scope);
         out.available = !out.text.isEmpty();
         out.requiresSecret = mayLoadSecret;
         return out;
-    case ConnectionCopyKind::HostPort:
+    }
+    if (kind == ConnectionCopyKind::HostPort) {
         out.text = formatConnectionHostPort(profile);
         out.available = !out.text.isEmpty();
         return out;
-    case ConnectionCopyKind::PasswordPlaintext:
+    }
+    if (kind == ConnectionCopyKind::PasswordPlaintext) {
         out.text = profile.password;
         out.requiresSecret = true;
         out.available = !profile.password.isEmpty() ||

@@ -86,29 +86,30 @@ quesail::sql::compiler::WorkspaceDocKind externalImpactDocKind(
     quesail::ColumnChangeImpactKind kind) {
   using K = quesail::ColumnChangeImpactKind;
   using DK = quesail::sql::compiler::WorkspaceDocKind;
-  switch (kind) {
-  case K::ExternalView:
+  if (kind == K::ExternalView)
     return DK::DatabaseView;
-  case K::Trigger:
+  if (kind == K::Trigger)
     return DK::DatabaseTrigger;
-  case K::WorkspaceScript:
+  if (kind == K::WorkspaceScript)
     return DK::ScriptFile;
-  default:
-    return DK::DatabaseRoutine;
-  }
+  return DK::DatabaseRoutine;
 }
 
 std::string externalImpactObjectKind(quesail::ColumnChangeImpactKind kind) {
   using K = quesail::ColumnChangeImpactKind;
-  switch (kind) {
-  case K::ExternalView: return "view";
-  case K::Trigger: return "trigger";
-  case K::ExternalForeignKey:
-  case K::ForeignKey: return "foreign_key";
-  case K::ExternalRoutine: return "routine";
-  case K::WorkspaceScript: return "script";
-  default: return "table";
+  static constexpr struct { K kind; const char *name; } kTable[] = {
+      {K::ExternalView, "view"},
+      {K::Trigger, "trigger"},
+      {K::ExternalForeignKey, "foreign_key"},
+      {K::ForeignKey, "foreign_key"},
+      {K::ExternalRoutine, "routine"},
+      {K::WorkspaceScript, "script"},
+  };
+  for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+    if (kTable[i].kind == kind)
+      return kTable[i].name;
   }
+  return "table";
 }
 
 QString semanticDisplayName(const quesail::EntityId &id) {

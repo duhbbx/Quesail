@@ -416,55 +416,44 @@ bool AutomationPipeline::operator==(const AutomationPipeline &other) const {
            std::tie(other.id, other.name, other.stopOnError, other.steps, other.variables, other.scheduleCron);
 }
 
-QString automationStepKindKey(AutomationStepKind kind) {
-    switch (kind) {
-    case AutomationStepKind::RunSqlScript:
-        return QStringLiteral("runSqlScript");
-    case AutomationStepKind::SchemaCompareCheck:
-        return QStringLiteral("schemaCompareCheck");
-    case AutomationStepKind::DataCompareCheck:
-        return QStringLiteral("dataCompareCheck");
-    case AutomationStepKind::DataTransfer:
-        return QStringLiteral("dataTransfer");
-    case AutomationStepKind::ExportQueryResult:
-        return QStringLiteral("exportQueryResult");
-    case AutomationStepKind::WebhookNotify:
-        return QStringLiteral("webhookNotify");
+struct AutomationStepKindMeta {
+    AutomationStepKind kind;
+    const char *key;
+    const char *label;
+};
+
+constexpr AutomationStepKindMeta kAutomationStepKindMeta[] = {
+    {AutomationStepKind::RunSqlScript, "runSqlScript", "执行 SQL 脚本"},
+    {AutomationStepKind::SchemaCompareCheck, "schemaCompareCheck", "结构比对检查"},
+    {AutomationStepKind::DataCompareCheck, "dataCompareCheck", "数据比对检查"},
+    {AutomationStepKind::DataTransfer, "dataTransfer", "跨库数据迁移"},
+    {AutomationStepKind::ExportQueryResult, "exportQueryResult", "导出查询结果"},
+    {AutomationStepKind::WebhookNotify, "webhookNotify", "Webhook 通知"},
+};
+
+const AutomationStepKindMeta &findAutomationStepKindMeta(AutomationStepKind kind) {
+    for (int i = 0; i < int(sizeof(kAutomationStepKindMeta) / sizeof(kAutomationStepKindMeta[0])); ++i) {
+        if (kAutomationStepKindMeta[i].kind == kind)
+            return kAutomationStepKindMeta[i];
     }
-    return QStringLiteral("runSqlScript");
+    return kAutomationStepKindMeta[0];
+}
+
+QString automationStepKindKey(AutomationStepKind kind) {
+    return QString::fromLatin1(findAutomationStepKindMeta(kind).key);
 }
 
 AutomationStepKind automationStepKindFromKey(const QString &key) {
     const QString trimmed = key.trimmed();
-    if (trimmed == QLatin1String("schemaCompareCheck"))
-        return AutomationStepKind::SchemaCompareCheck;
-    if (trimmed == QLatin1String("dataCompareCheck"))
-        return AutomationStepKind::DataCompareCheck;
-    if (trimmed == QLatin1String("dataTransfer"))
-        return AutomationStepKind::DataTransfer;
-    if (trimmed == QLatin1String("exportQueryResult"))
-        return AutomationStepKind::ExportQueryResult;
-    if (trimmed == QLatin1String("webhookNotify"))
-        return AutomationStepKind::WebhookNotify;
+    for (int i = 0; i < int(sizeof(kAutomationStepKindMeta) / sizeof(kAutomationStepKindMeta[0])); ++i) {
+        if (trimmed == QLatin1String(kAutomationStepKindMeta[i].key))
+            return kAutomationStepKindMeta[i].kind;
+    }
     return AutomationStepKind::RunSqlScript;
 }
 
 QString automationStepKindLabel(AutomationStepKind kind) {
-    switch (kind) {
-    case AutomationStepKind::RunSqlScript:
-        return QStringLiteral("执行 SQL 脚本");
-    case AutomationStepKind::SchemaCompareCheck:
-        return QStringLiteral("结构比对检查");
-    case AutomationStepKind::DataCompareCheck:
-        return QStringLiteral("数据比对检查");
-    case AutomationStepKind::DataTransfer:
-        return QStringLiteral("跨库数据迁移");
-    case AutomationStepKind::ExportQueryResult:
-        return QStringLiteral("导出查询结果");
-    case AutomationStepKind::WebhookNotify:
-        return QStringLiteral("Webhook 通知");
-    }
-    return QStringLiteral("执行 SQL 脚本");
+    return QString::fromUtf8(findAutomationStepKindMeta(kind).label);
 }
 
 QString resultExportFormatKey(ResultExportFormat format) {

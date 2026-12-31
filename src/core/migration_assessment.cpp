@@ -590,72 +590,43 @@ TargetCaseRule describeTargetCaseRule(DatabaseKind kind, Database *dstDb, const 
 
 } // namespace
 
-QString migrationObjectKindKey(MigrationObjectKind kind) {
-    switch (kind) {
-    case MigrationObjectKind::Table:
-        return QStringLiteral("table");
-    case MigrationObjectKind::View:
-        return QStringLiteral("view");
-    case MigrationObjectKind::MaterializedView:
-        return QStringLiteral("materializedView");
-    case MigrationObjectKind::Function:
-        return QStringLiteral("function");
-    case MigrationObjectKind::Procedure:
-        return QStringLiteral("procedure");
-    case MigrationObjectKind::Trigger:
-        return QStringLiteral("trigger");
-    case MigrationObjectKind::Sequence:
-        return QStringLiteral("sequence");
-    case MigrationObjectKind::Type:
-        return QStringLiteral("type");
-    case MigrationObjectKind::Package:
-        return QStringLiteral("package");
-    case MigrationObjectKind::DbLink:
-        return QStringLiteral("dbLink");
-    case MigrationObjectKind::TableData:
-        return QStringLiteral("table_data");
-    case MigrationObjectKind::Index:
-        return QStringLiteral("index");
-    case MigrationObjectKind::Constraint:
-        return QStringLiteral("constraint");
-    case MigrationObjectKind::ForeignKey:
-        return QStringLiteral("foreign_key");
+struct MigrationObjectKindMeta {
+    MigrationObjectKind kind;
+    const char *key;
+    const char *label;
+};
+
+constexpr MigrationObjectKindMeta kMigrationObjectKindMeta[] = {
+    {MigrationObjectKind::Table, "table", "表"},
+    {MigrationObjectKind::View, "view", "视图"},
+    {MigrationObjectKind::MaterializedView, "materializedView", "物化视图"},
+    {MigrationObjectKind::Function, "function", "函数"},
+    {MigrationObjectKind::Procedure, "procedure", "存储过程"},
+    {MigrationObjectKind::Trigger, "trigger", "触发器"},
+    {MigrationObjectKind::Sequence, "sequence", "序列"},
+    {MigrationObjectKind::Type, "type", "自定义类型"},
+    {MigrationObjectKind::Package, "package", "包"},
+    {MigrationObjectKind::DbLink, "dbLink", "DBLink"},
+    {MigrationObjectKind::TableData, "table_data", "表数据"},
+    {MigrationObjectKind::Index, "index", "二级索引"},
+    {MigrationObjectKind::Constraint, "constraint", "表约束"},
+    {MigrationObjectKind::ForeignKey, "foreign_key", "外键约束"},
+};
+
+const MigrationObjectKindMeta &findMigrationObjectKindMeta(MigrationObjectKind kind) {
+    for (int i = 0; i < int(sizeof(kMigrationObjectKindMeta) / sizeof(kMigrationObjectKindMeta[0])); ++i) {
+        if (kMigrationObjectKindMeta[i].kind == kind)
+            return kMigrationObjectKindMeta[i];
     }
-    return QStringLiteral("table");
+    return kMigrationObjectKindMeta[0];
+}
+
+QString migrationObjectKindKey(MigrationObjectKind kind) {
+    return QString::fromLatin1(findMigrationObjectKindMeta(kind).key);
 }
 
 QString migrationObjectKindLabel(MigrationObjectKind kind) {
-    switch (kind) {
-    case MigrationObjectKind::Table:
-        return quesail::trText(QStringLiteral("表"));
-    case MigrationObjectKind::View:
-        return quesail::trText(QStringLiteral("视图"));
-    case MigrationObjectKind::MaterializedView:
-        return quesail::trText(QStringLiteral("物化视图"));
-    case MigrationObjectKind::Function:
-        return quesail::trText(QStringLiteral("函数"));
-    case MigrationObjectKind::Procedure:
-        return quesail::trText(QStringLiteral("存储过程"));
-    case MigrationObjectKind::Trigger:
-        return quesail::trText(QStringLiteral("触发器"));
-    case MigrationObjectKind::Sequence:
-        return quesail::trText(QStringLiteral("序列"));
-    case MigrationObjectKind::Type:
-        return quesail::trText(QStringLiteral("自定义类型"));
-    case MigrationObjectKind::Package:
-        return quesail::trText(QStringLiteral("包"));
-    case MigrationObjectKind::DbLink:
-        return quesail::trText(QStringLiteral("DBLink"));
-    case MigrationObjectKind::TableData:
-        return quesail::trText(QStringLiteral("表数据"));
-    case MigrationObjectKind::Index:
-        return quesail::trText(QStringLiteral("二级索引"));
-    case MigrationObjectKind::Constraint:
-        return quesail::trText(QStringLiteral("表约束"));
-    case MigrationObjectKind::ForeignKey:
-        return quesail::trText(QStringLiteral("外键约束"));
-    }
-    return quesail::trText(QStringLiteral("表"));
+    return quesail::trText(QString::fromUtf8(findMigrationObjectKindMeta(kind).label));
 }
 
 MigrationObjectKind migrationObjectKindFromKey(const QString &key) {

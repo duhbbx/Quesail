@@ -9,16 +9,10 @@ namespace quesail {
 namespace {
 
 QString tableObjectKindLabel(TableObjectKind kind) {
-    switch (kind) {
-    case TableObjectKind::Index:
-        return quesail::trText(QStringLiteral("索引"));
-    case TableObjectKind::ForeignKey:
-        return quesail::trText(QStringLiteral("外键"));
-    case TableObjectKind::Check:
-        return quesail::trText(QStringLiteral("检查约束"));
-    case TableObjectKind::Trigger:
-        return quesail::trText(QStringLiteral("触发器"));
-    }
+    if (kind == TableObjectKind::Index) return quesail::trText(QStringLiteral("索引"));
+    if (kind == TableObjectKind::ForeignKey) return quesail::trText(QStringLiteral("外键"));
+    if (kind == TableObjectKind::Check) return quesail::trText(QStringLiteral("检查约束"));
+    if (kind == TableObjectKind::Trigger) return quesail::trText(QStringLiteral("触发器"));
     return quesail::trText(QStringLiteral("对象"));
 }
 

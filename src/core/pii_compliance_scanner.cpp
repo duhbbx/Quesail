@@ -494,12 +494,11 @@ QString transactionCommitStatement(DatabaseKind kind) {
 }
 
 QString extractFirstMatchForRedaction(const QString &raw, ComplianceFindingKind kind) {
-    switch (kind) {
-    case ComplianceFindingKind::ChinaMobilePhone: {
+    if (kind == ComplianceFindingKind::ChinaMobilePhone) {
         const QRegularExpressionMatch m = mobilePhoneRegex().match(raw);
         return m.hasMatch() ? m.captured(0) : QString();
     }
-    case ComplianceFindingKind::ChinaIdCard: {
+    if (kind == ComplianceFindingKind::ChinaIdCard) {
         QRegularExpressionMatchIterator it = idCardCandidateRegex().globalMatch(raw);
         while (it.hasNext()) {
             const QString candidate = it.next().captured(0);
@@ -508,7 +507,7 @@ QString extractFirstMatchForRedaction(const QString &raw, ComplianceFindingKind 
         }
         return {};
     }
-    case ComplianceFindingKind::BankCard: {
+    if (kind == ComplianceFindingKind::BankCard) {
         QRegularExpressionMatchIterator it = bankCardCandidateRegex().globalMatch(raw);
         while (it.hasNext()) {
             const QString candidate = it.next().captured(0);
@@ -517,16 +516,9 @@ QString extractFirstMatchForRedaction(const QString &raw, ComplianceFindingKind 
         }
         return {};
     }
-    case ComplianceFindingKind::Email: {
+    if (kind == ComplianceFindingKind::Email) {
         const QRegularExpressionMatch m = emailRegex().match(raw);
         return m.hasMatch() ? m.captured(0) : QString();
-    }
-    case ComplianceFindingKind::JwtToken:
-    case ComplianceFindingKind::PrivateKey:
-    case ComplianceFindingKind::CloudApiKey:
-    case ComplianceFindingKind::PlaintextCredential:
-    case ComplianceFindingKind::CustomRegex:
-        break;
     }
     return {};
 }
@@ -550,34 +542,39 @@ int riskSortWeight(ComplianceRiskLevel risk) {
 
 } // namespace
 
-QString complianceFindingKindKey(ComplianceFindingKind kind) {
-    switch (kind) {
-    case ComplianceFindingKind::ChinaMobilePhone: return QStringLiteral("china_mobile_phone");
-    case ComplianceFindingKind::ChinaIdCard: return QStringLiteral("china_id_card");
-    case ComplianceFindingKind::BankCard: return QStringLiteral("bank_card");
-    case ComplianceFindingKind::Email: return QStringLiteral("email");
-    case ComplianceFindingKind::JwtToken: return QStringLiteral("jwt_token");
-    case ComplianceFindingKind::PrivateKey: return QStringLiteral("private_key");
-    case ComplianceFindingKind::CloudApiKey: return QStringLiteral("cloud_api_key");
-    case ComplianceFindingKind::PlaintextCredential: return QStringLiteral("plaintext_credential");
-    case ComplianceFindingKind::CustomRegex: break;
+struct ComplianceFindingKindMeta {
+    ComplianceFindingKind kind;
+    const char *key;
+    const char *label;
+    ComplianceRiskLevel risk;
+};
+
+constexpr ComplianceFindingKindMeta kComplianceFindingMeta[] = {
+    {ComplianceFindingKind::ChinaMobilePhone, "china_mobile_phone", "手机号", ComplianceRiskLevel::Medium},
+    {ComplianceFindingKind::ChinaIdCard, "china_id_card", "身份证号", ComplianceRiskLevel::High},
+    {ComplianceFindingKind::BankCard, "bank_card", "银行卡号", ComplianceRiskLevel::High},
+    {ComplianceFindingKind::Email, "email", "电子邮箱", ComplianceRiskLevel::Low},
+    {ComplianceFindingKind::JwtToken, "jwt_token", "JWT 令牌", ComplianceRiskLevel::Critical},
+    {ComplianceFindingKind::PrivateKey, "private_key", "私钥凭据", ComplianceRiskLevel::Critical},
+    {ComplianceFindingKind::CloudApiKey, "cloud_api_key", "云密钥/API Key", ComplianceRiskLevel::Critical},
+    {ComplianceFindingKind::PlaintextCredential, "plaintext_credential", "明文口令", ComplianceRiskLevel::Critical},
+    {ComplianceFindingKind::CustomRegex, "custom_regex", "自定义规则", ComplianceRiskLevel::Medium},
+};
+
+const ComplianceFindingKindMeta &findComplianceMeta(ComplianceFindingKind kind) {
+    for (int i = 0; i < int(sizeof(kComplianceFindingMeta) / sizeof(kComplianceFindingMeta[0])); ++i) {
+        if (kComplianceFindingMeta[i].kind == kind)
+            return kComplianceFindingMeta[i];
     }
-    return QStringLiteral("custom_regex");
+    return kComplianceFindingMeta[8];
+}
+
+QString complianceFindingKindKey(ComplianceFindingKind kind) {
+    return QString::fromLatin1(findComplianceMeta(kind).key);
 }
 
 QString complianceFindingKindLabel(ComplianceFindingKind kind) {
-    switch (kind) {
-    case ComplianceFindingKind::ChinaMobilePhone: return quesail::trText(QStringLiteral("手机号"));
-    case ComplianceFindingKind::ChinaIdCard: return quesail::trText(QStringLiteral("身份证号"));
-    case ComplianceFindingKind::BankCard: return quesail::trText(QStringLiteral("银行卡号"));
-    case ComplianceFindingKind::Email: return quesail::trText(QStringLiteral("电子邮箱"));
-    case ComplianceFindingKind::JwtToken: return quesail::trText(QStringLiteral("JWT 令牌"));
-    case ComplianceFindingKind::PrivateKey: return quesail::trText(QStringLiteral("私钥凭据"));
-    case ComplianceFindingKind::CloudApiKey: return quesail::trText(QStringLiteral("云密钥/API Key"));
-    case ComplianceFindingKind::PlaintextCredential: return quesail::trText(QStringLiteral("明文口令"));
-    case ComplianceFindingKind::CustomRegex: break;
-    }
-    return quesail::trText(QStringLiteral("自定义规则"));
+    return quesail::trText(QString::fromUtf8(findComplianceMeta(kind).label));
 }
 
 QString complianceRiskLevelKey(ComplianceRiskLevel risk) {
@@ -601,22 +598,7 @@ QString complianceRiskLevelLabel(ComplianceRiskLevel risk) {
 }
 
 ComplianceRiskLevel complianceFindingRiskLevel(ComplianceFindingKind kind) {
-    switch (kind) {
-    case ComplianceFindingKind::PrivateKey:
-    case ComplianceFindingKind::CloudApiKey:
-    case ComplianceFindingKind::JwtToken:
-    case ComplianceFindingKind::PlaintextCredential:
-        return ComplianceRiskLevel::Critical;
-    case ComplianceFindingKind::ChinaIdCard:
-    case ComplianceFindingKind::BankCard:
-        return ComplianceRiskLevel::High;
-    case ComplianceFindingKind::ChinaMobilePhone:
-    case ComplianceFindingKind::CustomRegex:
-        return ComplianceRiskLevel::Medium;
-    case ComplianceFindingKind::Email:
-        return ComplianceRiskLevel::Low;
-    }
-    return ComplianceRiskLevel::Medium;
+    return findComplianceMeta(kind).risk;
 }
 
 bool isValidChinaIdCardChecksum(const QString &id18) {

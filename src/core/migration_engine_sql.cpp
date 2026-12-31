@@ -734,38 +734,23 @@ QString buildDropObjectSql(const ConnectionProfile &scopedDst, MigrationObjectKi
                                        ? QStringLiteral(" FORCE")
                                        : cascade;
 
-    switch (kind) {
-    case MigrationObjectKind::Table:
-        return QStringLiteral("DROP TABLE ") + ifExists + qualified + cascade;
-    case MigrationObjectKind::View:
-        return QStringLiteral("DROP VIEW ") + ifExists + qualified + cascade;
-    case MigrationObjectKind::MaterializedView:
+    if (kind == MigrationObjectKind::Table) return QStringLiteral("DROP TABLE ") + ifExists + qualified + cascade;
+    if (kind == MigrationObjectKind::View) return QStringLiteral("DROP VIEW ") + ifExists + qualified + cascade;
+    if (kind == MigrationObjectKind::MaterializedView) {
         if (isSqliteFamily(k) || isMySqlFamily(k))
             return QStringLiteral("DROP VIEW ") + ifExists + qualified;
         return QStringLiteral("DROP MATERIALIZED VIEW ") + ifExists + qualified + cascade;
-    case MigrationObjectKind::Function:
-        return QStringLiteral("DROP FUNCTION ") + ifExists + qualified + cascade;
-    case MigrationObjectKind::Procedure:
-        return QStringLiteral("DROP PROCEDURE ") + ifExists + qualified + cascade;
-    case MigrationObjectKind::Trigger:
-        if (isPostgresFamily(k))
-            return {}; // PG DROP TRIGGER requires ON table_name
-        return QStringLiteral("DROP TRIGGER ") + ifExists + qualified;
-    case MigrationObjectKind::Sequence:
-        return migration_caps::capabilitiesFor(k).supportsNativeSequences ? (QStringLiteral("DROP SEQUENCE ") + ifExists + qualified + cascade) : QString{};
-    case MigrationObjectKind::Type:
-        return QStringLiteral("DROP TYPE ") + ifExists + qualified + typeDropSuffix;
-    case MigrationObjectKind::Package:
-        return migration_caps::capabilitiesFor(k).supportsPackages ? (QStringLiteral("DROP PACKAGE ") + ifExists + qualified) : QString{};
-    case MigrationObjectKind::DbLink:
-        return QStringLiteral("DROP DATABASE LINK ") + quoteIdentifier(name, k);
-    case MigrationObjectKind::Index:
-        return QStringLiteral("DROP INDEX ") + ifExists + qualified;
-    case MigrationObjectKind::TableData:
-    case MigrationObjectKind::Constraint:
-    case MigrationObjectKind::ForeignKey:
-        return {};
     }
+    if (kind == MigrationObjectKind::Function) return QStringLiteral("DROP FUNCTION ") + ifExists + qualified + cascade;
+    if (kind == MigrationObjectKind::Procedure) return QStringLiteral("DROP PROCEDURE ") + ifExists + qualified + cascade;
+    if (kind == MigrationObjectKind::Trigger) return isPostgresFamily(k) ? QString{} : (QStringLiteral("DROP TRIGGER ") + ifExists + qualified);
+    if (kind == MigrationObjectKind::Sequence)
+        return migration_caps::capabilitiesFor(k).supportsNativeSequences ? (QStringLiteral("DROP SEQUENCE ") + ifExists + qualified + cascade) : QString{};
+    if (kind == MigrationObjectKind::Type) return QStringLiteral("DROP TYPE ") + ifExists + qualified + typeDropSuffix;
+    if (kind == MigrationObjectKind::Package)
+        return migration_caps::capabilitiesFor(k).supportsPackages ? (QStringLiteral("DROP PACKAGE ") + ifExists + qualified) : QString{};
+    if (kind == MigrationObjectKind::DbLink) return QStringLiteral("DROP DATABASE LINK ") + quoteIdentifier(name, k);
+    if (kind == MigrationObjectKind::Index) return QStringLiteral("DROP INDEX ") + ifExists + qualified;
     return {};
 }
 
@@ -773,26 +758,26 @@ QString rewriteObjectNameInDdl(const QString &ddl, MigrationObjectKind kind, con
                                const QString &newName, DatabaseKind targetKind) {
     if (oldName.compare(newName, Qt::CaseSensitive) == 0 || newName.trimmed().isEmpty())
         return ddl;
-    const QString kindWord = [&]() -> QString {
-        switch (kind) {
-        case MigrationObjectKind::Table: return QStringLiteral("TABLE");
-        case MigrationObjectKind::View: return QStringLiteral("VIEW");
-        case MigrationObjectKind::MaterializedView: return QStringLiteral("MATERIALIZED\\s+VIEW");
-        case MigrationObjectKind::Function: return QStringLiteral("FUNCTION");
-        case MigrationObjectKind::Procedure: return QStringLiteral("PROCEDURE");
-        case MigrationObjectKind::Trigger: return QStringLiteral("TRIGGER");
-        case MigrationObjectKind::Sequence: return QStringLiteral("SEQUENCE");
-        case MigrationObjectKind::Type: return QStringLiteral("TYPE");
-        case MigrationObjectKind::Package: return QStringLiteral("PACKAGE(?:\\s+BODY)?");
-        case MigrationObjectKind::DbLink: return QStringLiteral("(?:PUBLIC\\s+)?DATABASE\\s+LINK");
-        case MigrationObjectKind::Index: return QStringLiteral("(?:UNIQUE\\s+)?INDEX");
-        case MigrationObjectKind::TableData:
-        case MigrationObjectKind::Constraint:
-        case MigrationObjectKind::ForeignKey:
-            return QStringLiteral("TABLE");
+    static constexpr struct { MigrationObjectKind kind; const char *pattern; } kKindWords[] = {
+        {MigrationObjectKind::Table, "TABLE"},
+        {MigrationObjectKind::View, "VIEW"},
+        {MigrationObjectKind::MaterializedView, "MATERIALIZED\\s+VIEW"},
+        {MigrationObjectKind::Function, "FUNCTION"},
+        {MigrationObjectKind::Procedure, "PROCEDURE"},
+        {MigrationObjectKind::Trigger, "TRIGGER"},
+        {MigrationObjectKind::Sequence, "SEQUENCE"},
+        {MigrationObjectKind::Type, "TYPE"},
+        {MigrationObjectKind::Package, "PACKAGE(?:\\s+BODY)?"},
+        {MigrationObjectKind::DbLink, "(?:PUBLIC\\s+)?DATABASE\\s+LINK"},
+        {MigrationObjectKind::Index, "(?:UNIQUE\\s+)?INDEX"},
+    };
+    QString kindWord = QStringLiteral("TABLE");
+    for (int i = 0; i < int(sizeof(kKindWords) / sizeof(kKindWords[0])); ++i) {
+        if (kKindWords[i].kind == kind) {
+            kindWord = QString::fromLatin1(kKindWords[i].pattern);
+            break;
         }
-        return QStringLiteral("TABLE");
-    }();
+    }
     const QString escapedOld = QRegularExpression::escape(oldName);
     const QRegularExpression rx(
         QStringLiteral("^(\\s*CREATE\\s+(?:OR\\s+REPLACE\\s+)?(?:TEMP(?:ORARY)?\\s+)?") + kindWord +

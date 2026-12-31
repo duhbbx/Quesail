@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 1,
+  "family": "nosql-extended",
+  "engines": [
+    {
+      "key": "mongodb",
+      "family": "mongodb",
+      "protocol": "mongodb",
+      "dialect": "mongodb",
+      "scopeMode": "database_only",
+      "paginationStyle": "none",
+      "uriScheme": "mongodb",
+      "defaultPort": 27017,
+      "capabilities": {
+        "transactions": true,
+        "storageUsage": true,
+        "catalogDdl": false,
+        "supportsExplain": true,
+        "isNoSql": true
+      }
+    },
+    {
+      "key": "cassandra",
+      "family": "cassandra",
+      "protocol": "cql",
+      "dialect": "cql",
+      "scopeMode": "schema_only",
+      "identifierQuoteOpen": "\"",
+      "identifierQuoteClose": "\"",
+      "paginationStyle": "limit_offset",
+      "uriScheme": "cassandra",
+      "defaultPort": 9042,
+      "capabilities": {
+        "transactions": false,
+        "catalogDdl": true,
+        "distributed": true,
+        "supportsExplain": false,
+        "isNoSql": true
+      }
+    },
+    {
+      "key": "kafka",
+      "family": "messaging",
+      "protocol": "kafka",
+      "dialect": "kafka",
+      "paginationStyle": "none",
+      "uriScheme": "kafka",
+      "defaultPort": 9092,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true,
+        "supportsExplain": false,
+        "isNoSql": true,
+        "isMessageQueue": true
+      }
+    },
+    {
+      "key": "rabbitmq",
+      "family": "messaging",
+      "protocol": "amqp",
+      "dialect": "rabbitmq",
+      "paginationStyle": "none",
+      "uriScheme": "amqp",
+      "defaultPort": 5672,
+      "capabilities": {
+        "transactions": false,
+        "supportsExplain": false,
+        "isNoSql": true,
+        "isMessageQueue": true
+      }
+    },
+    {
+      "key": "rocketmq",
+      "family": "messaging",
+      "protocol": "rocketmq",
+      "dialect": "rocketmq",
+      "paginationStyle": "none",
+      "uriScheme": "rocketmq",
+      "defaultPort": 9876,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true,
+        "supportsExplain": false,
+        "isNoSql": true,
+        "isMessageQueue": true
+      }
+    },
+    {
+      "key": "neo4j",
+      "family": "graph",
+      "protocol": "bolt",
+      "dialect": "cypher",
+      "identifierQuoteOpen": "`",
+      "identifierQuoteClose": "`",
+      "paginationStyle": "limit_offset",
+      "uriScheme": "neo4j",
+      "defaultPort": 7687,
+      "capabilities": {
+        "transactions": true,
+        "supportsExplain": true,
+        "isNoSql": true,
+        "isGraphDb": true
+      }
+    },
+    {
+      "key": "nebula-graph",
+      "family": "graph",
+      "protocol": "nebula",
+      "dialect": "ngql",
+      "identifierQuoteOpen": "`",
+      "identifierQuoteClose": "`",
+      "paginationStyle": "limit_offset",
+      "uriScheme": "nebula",
+      "defaultPort": 9669,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true,
+        "supportsExplain": true,
+        "isNoSql": true,
+        "isGraphDb": true
+      }
+    },
+    {
+      "key": "tdengine",
+      "family": "timeseries",
+      "protocol": "http",
+      "dialect": "tdengine",
+      "identifierQuoteOpen": "`",
+      "identifierQuoteClose": "`",
+      "paginationStyle": "limit_offset",
+      "uriScheme": "taos",
+      "defaultPort": 6041,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true,
+        "supportsExplain": true,
+        "isTimeSeries": true
+      }
+    },
+    {
+      "key": "cnosdb",
+      "family": "timeseries",
+      "protocol": "http",
+      "dialect": "cnosdb",
+      "identifierQuoteOpen": "\"",
+      "identifierQuoteClose": "\"",
+      "paginationStyle": "limit_offset",
+      "uriScheme": "cnosdb",
+      "defaultPort": 8902,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true,
+        "supportsExplain": true,
+        "isTimeSeries": true
+      }
+    },
+    {
+      "key": "meilisearch",
+      "family": "search",
+      "protocol": "http",
+      "dialect": "meilisearch",
+      "paginationStyle": "none",
+      "uriScheme": "http",
+      "defaultPort": 7700,
+      "capabilities": {
+        "transactions": false,
+        "supportsExplain": false,
+        "isNoSql": true,
+        "isSearchEngine": true
+      }
+    },
+    {
+      "key": "etcd",
+      "family": "kv",
+      "protocol": "http",
+      "dialect": "etcd",
+      "paginationStyle": "none",
+      "uriScheme": "http",
+      "defaultPort": 2379,
+      "capabilities": {
+        "transactions": true,
+        "distributed": true,
+        "supportsExplain": false,
+        "isNoSql": true
+      }
+    },
+    {
+      "key": "etcd-v2",
+      "inherits": "etcd"
+    },
+    {
+      "key": "zookeeper",
+      "family": "kv",
+      "protocol": "zookeeper",
+      "dialect": "zookeeper",
+      "paginationStyle": "none",
+      "uriScheme": "zk",
+      "defaultPort": 2181,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true,
+        "supportsExplain": false,
+        "isNoSql": true
+      }
+    },
+    {
+      "key": "trino",
+      "family": "analytical",
+      "protocol": "jdbc",
+      "dialect": "trino",
+      "identifierQuoteOpen": "\"",
+      "identifierQuoteClose": "\"",
+      "paginationStyle": "limit_offset",
+      "uriScheme": "trino",
+      "defaultPort": 8080,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true,
+        "supportsSchemas": true,
+        "supportsExplain": true
+      }
+    },
+    {
+      "key": "prestosql",
+      "inherits": "trino"
+    },
+    {
+      "key": "bigquery",
+      "family": "analytical",
+      "protocol": "http",
+      "dialect": "bigquery",
+      "identifierQuoteOpen": "`",
+      "identifierQuoteClose": "`",
+      "paginationStyle": "limit_offset",
+      "uriScheme": "bigquery",
+      "defaultPort": 443,
+      "capabilities": {
+        "transactions": false,
+        "distributed": true,
+        "supportsSchemas": true,
+        "supportsExplain": true
+      }
+    }
+  ]
+}

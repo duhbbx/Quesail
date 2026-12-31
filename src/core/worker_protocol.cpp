@@ -6138,30 +6138,16 @@ QString joinFormattedSqlStatements(const QStringList &rawStatements) {
 }
 
 QString schemaDiffKindKey(SchemaDiffKind kind) {
-    switch (kind) {
-    case SchemaDiffKind::Identical:
-        return QStringLiteral("identical");
-    case SchemaDiffKind::OnlyInSource:
-        return QStringLiteral("only_source");
-    case SchemaDiffKind::OnlyInTarget:
-        return QStringLiteral("only_target");
-    case SchemaDiffKind::Modified:
-        return QStringLiteral("modified");
-    }
+    if (kind == SchemaDiffKind::OnlyInSource) return QStringLiteral("only_source");
+    if (kind == SchemaDiffKind::OnlyInTarget) return QStringLiteral("only_target");
+    if (kind == SchemaDiffKind::Modified) return QStringLiteral("modified");
     return QStringLiteral("identical");
 }
 
 QString dataDiffKindKey(DataRowDiffKind kind) {
-    switch (kind) {
-    case DataRowDiffKind::Identical:
-        return QStringLiteral("identical");
-    case DataRowDiffKind::OnlyInSource:
-        return QStringLiteral("only_source");
-    case DataRowDiffKind::OnlyInTarget:
-        return QStringLiteral("only_target");
-    case DataRowDiffKind::Different:
-        return QStringLiteral("modified");
-    }
+    if (kind == DataRowDiffKind::OnlyInSource) return QStringLiteral("only_source");
+    if (kind == DataRowDiffKind::OnlyInTarget) return QStringLiteral("only_target");
+    if (kind == DataRowDiffKind::Different) return QStringLiteral("modified");
     return QStringLiteral("identical");
 }
 

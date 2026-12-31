@@ -675,13 +675,19 @@ QString Neo4jDbaBuildCreateIndexCypher(const Neo4jDbaIndexSpec &spec) {
         ? QStringLiteral("()-[item:%1]-()").arg(quotedTokens.join(QLatin1Char('|')))
         : QStringLiteral("(item:%1)").arg(quotedTokens.join(QLatin1Char('|')));
 
+    static constexpr struct { Neo4jDbaIndexKind kind; const char *kw; } kIdxKw[] = {
+        {Neo4jDbaIndexKind::Range, "RANGE"},
+        {Neo4jDbaIndexKind::Text, "TEXT"},
+        {Neo4jDbaIndexKind::Point, "POINT"},
+        {Neo4jDbaIndexKind::Fulltext, "FULLTEXT"},
+        {Neo4jDbaIndexKind::Vector, "VECTOR"},
+    };
     QString kindKeyword;
-    switch (spec.kind) {
-    case Neo4jDbaIndexKind::Range: kindKeyword = QStringLiteral("RANGE"); break;
-    case Neo4jDbaIndexKind::Text: kindKeyword = QStringLiteral("TEXT"); break;
-    case Neo4jDbaIndexKind::Point: kindKeyword = QStringLiteral("POINT"); break;
-    case Neo4jDbaIndexKind::Fulltext: kindKeyword = QStringLiteral("FULLTEXT"); break;
-    case Neo4jDbaIndexKind::Vector: kindKeyword = QStringLiteral("VECTOR"); break;
+    for (int i = 0; i < int(sizeof(kIdxKw) / sizeof(kIdxKw[0])); ++i) {
+        if (kIdxKw[i].kind == spec.kind) {
+            kindKeyword = QString::fromLatin1(kIdxKw[i].kw);
+            break;
+        }
     }
 
     const QString onExpr = (spec.kind == Neo4jDbaIndexKind::Fulltext)
@@ -736,12 +742,18 @@ QString Neo4jDbaBuildCreateConstraintCypher(const Neo4jDbaConstraintSpec &spec) 
         ? QStringLiteral("()-[item:%1]-()").arg(token)
         : QStringLiteral("(item:%1)").arg(token);
 
+    static constexpr struct { Neo4jDbaConstraintKind kind; const char *req; } kConReq[] = {
+        {Neo4jDbaConstraintKind::Unique, "IS UNIQUE"},
+        {Neo4jDbaConstraintKind::NotNull, "IS NOT NULL"},
+        {Neo4jDbaConstraintKind::NodeKey, "IS NODE KEY"},
+        {Neo4jDbaConstraintKind::RelationshipKey, "IS RELATIONSHIP KEY"},
+    };
     QString requirement;
-    switch (spec.kind) {
-    case Neo4jDbaConstraintKind::Unique: requirement = QStringLiteral("IS UNIQUE"); break;
-    case Neo4jDbaConstraintKind::NotNull: requirement = QStringLiteral("IS NOT NULL"); break;
-    case Neo4jDbaConstraintKind::NodeKey: requirement = QStringLiteral("IS NODE KEY"); break;
-    case Neo4jDbaConstraintKind::RelationshipKey: requirement = QStringLiteral("IS RELATIONSHIP KEY"); break;
+    for (int i = 0; i < int(sizeof(kConReq) / sizeof(kConReq[0])); ++i) {
+        if (kConReq[i].kind == spec.kind) {
+            requirement = QString::fromLatin1(kConReq[i].req);
+            break;
+        }
     }
 
     return QStringLiteral("CREATE CONSTRAINT%1%2 FOR %3 REQUIRE %4 %5")

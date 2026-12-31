@@ -62,20 +62,15 @@ bool canDirectExecuteRenameStep(K driver, const BatchRenameStep &step) {
             return true;
         if (usesPostgresCompatibleSql(driver) && driver != K::RisingWave && driver != K::Materialize)
             return true;
-        switch (driver) {
-        case K::Dameng:
-        case K::DuckDb:
-        case K::Firebird:
-        case K::YashanDb:
-        case K::Oscar:
-        case K::XuguDb:
-        case K::SunDb:
-        case K::GBase8a:
-        case K::GBase8s:
-            return true;
-        default:
-            return false;
+        static constexpr K kDirectRenameTableKinds[] = {
+            K::Dameng, K::DuckDb, K::Firebird, K::YashanDb,
+            K::Oscar, K::XuguDb, K::SunDb, K::GBase8a, K::GBase8s,
+        };
+        for (int i = 0; i < int(sizeof(kDirectRenameTableKinds) / sizeof(kDirectRenameTableKinds[0])); ++i) {
+            if (kDirectRenameTableKinds[i] == driver)
+                return true;
         }
+        return false;
     }
     if (usesOracleSql(driver)) {
         return kind == QLatin1String("index") || kind == QLatin1String("trigger") ||

@@ -355,12 +355,10 @@ HttpFetchOutcome httpGetBounded(const ConnectionProfile &profile, const QString 
 }
 
 int defaultPortForKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Prometheus: return 9090;
-    case DatabaseKind::GrafanaLoki: return 3100;
-    case DatabaseKind::VictoriaLogs: return 9428;
-    default: return 0;
-    }
+    if (kind == DatabaseKind::Prometheus) return 9090;
+    if (kind == DatabaseKind::GrafanaLoki) return 3100;
+    if (kind == DatabaseKind::VictoriaLogs) return 9428;
+    return 0;
 }
 
 } // namespace

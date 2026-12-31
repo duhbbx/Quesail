@@ -17,30 +17,26 @@ struct ResolvedTable {
 };
 
 QString joinKeyword(VisualJoinKind kind) {
-    switch (kind) {
-    case VisualJoinKind::Inner:
-        return QStringLiteral("INNER JOIN");
-    case VisualJoinKind::Left:
-        return QStringLiteral("LEFT JOIN");
-    case VisualJoinKind::Right:
-        return QStringLiteral("RIGHT JOIN");
-    case VisualJoinKind::Full:
-        return QStringLiteral("FULL OUTER JOIN");
-    case VisualJoinKind::Cross:
-        return QStringLiteral("CROSS JOIN");
+    static constexpr struct { VisualJoinKind kind; const char *kw; } kTable[] = {
+        {VisualJoinKind::Inner, "INNER JOIN"},
+        {VisualJoinKind::Left, "LEFT JOIN"},
+        {VisualJoinKind::Right, "RIGHT JOIN"},
+        {VisualJoinKind::Full, "FULL OUTER JOIN"},
+        {VisualJoinKind::Cross, "CROSS JOIN"},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return QString::fromLatin1(kTable[i].kw);
     }
     return QStringLiteral("INNER JOIN");
 }
 
 VisualJoinKind flipJoinKind(VisualJoinKind kind) {
-    switch (kind) {
-    case VisualJoinKind::Left:
+    if (kind == VisualJoinKind::Left)
         return VisualJoinKind::Right;
-    case VisualJoinKind::Right:
+    if (kind == VisualJoinKind::Right)
         return VisualJoinKind::Left;
-    default:
-        return kind;
-    }
+    return kind;
 }
 
 QString qualifiedTableName(const VisualTableNode &node, DatabaseKind dialect) {

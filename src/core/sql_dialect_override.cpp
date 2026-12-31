@@ -30,21 +30,11 @@ const QVector<SqlDialectChoice> &kyuubiDialectChoices() {
 } // namespace
 
 bool supportsUserDialectSelection(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Kyuubi:
-        return true;
-    default:
-        return false;
-    }
+    return kind == DatabaseKind::Kyuubi;
 }
 
 QVector<SqlDialectChoice> availableDialectChoices(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Kyuubi:
-        return kyuubiDialectChoices();
-    default:
-        return {};
-    }
+    return kind == DatabaseKind::Kyuubi ? kyuubiDialectChoices() : QVector<SqlDialectChoice>{};
 }
 
 QString dialectChoiceLabel(DatabaseKind kind, const QString &key) {

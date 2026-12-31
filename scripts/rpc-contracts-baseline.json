@@ -1,7 +1,7 @@
 {
   "description": "Legacy hand-written RPC monolith line-count ceilings (ADR-0010). New RPC contracts must be added under schemas/rpc/ instead of growing these files.",
   "legacy_files": {
-    "src/core/worker_protocol.cpp": 6966,
+    "src/core/worker_protocol.cpp": 6951,
     "apps/web/src/types/api.ts": 4676,
     "services/web-api/internal/worker/types.go": 997
   }

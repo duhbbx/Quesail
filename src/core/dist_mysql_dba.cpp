@@ -255,18 +255,17 @@ bool DistMysqlDbaIsSupported(DatabaseKind kind) {
 }
 
 DistMysqlDbaEngine DistMysqlDbaEngineFor(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::PolarDbX:
-        return DistMysqlDbaEngine::PolarDbX;
-    case DatabaseKind::PolarDbXStandard:
-        return DistMysqlDbaEngine::PolarDbXStandard;
-    case DatabaseKind::GoldenDb:
-        return DistMysqlDbaEngine::GoldenDb;
-    case DatabaseKind::TdSql:
-        return DistMysqlDbaEngine::TdSql;
-    default:
-        return DistMysqlDbaEngine::PolarDbX;
+    static constexpr struct { DatabaseKind kind; DistMysqlDbaEngine engine; } kTable[] = {
+        {DatabaseKind::PolarDbX, DistMysqlDbaEngine::PolarDbX},
+        {DatabaseKind::PolarDbXStandard, DistMysqlDbaEngine::PolarDbXStandard},
+        {DatabaseKind::GoldenDb, DistMysqlDbaEngine::GoldenDb},
+        {DatabaseKind::TdSql, DistMysqlDbaEngine::TdSql},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return kTable[i].engine;
     }
+    return DistMysqlDbaEngine::PolarDbX;
 }
 
 QString DistMysqlDbaEngineKey(DistMysqlDbaEngine engine) {

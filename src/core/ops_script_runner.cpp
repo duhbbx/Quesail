@@ -887,25 +887,29 @@ QString opsScriptDialectName(OpsScriptDialect dialect) {
 }
 
 QString opsScriptStepKindName(OpsScriptStepKind kind) {
-    switch (kind) {
-    case OpsScriptStepKind::Sql: return trText(QStringLiteral("SQL"));
-    case OpsScriptStepKind::PlSqlBlock: return trText(QStringLiteral("PL/SQL 块"));
-    case OpsScriptStepKind::Exec: return trText(QStringLiteral("EXEC 调用"));
-    case OpsScriptStepKind::Prompt: return trText(QStringLiteral("PROMPT 输出"));
-    case OpsScriptStepKind::SpoolStart: return trText(QStringLiteral("SPOOL 开始"));
-    case OpsScriptStepKind::SpoolOff: return trText(QStringLiteral("SPOOL 结束"));
-    case OpsScriptStepKind::Define: return trText(QStringLiteral("定义变量"));
-    case OpsScriptStepKind::Undefine: return trText(QStringLiteral("取消变量"));
-    case OpsScriptStepKind::SetDefine: return trText(QStringLiteral("SET DEFINE"));
-    case OpsScriptStepKind::Variable: return trText(QStringLiteral("绑定变量"));
-    case OpsScriptStepKind::Include: return trText(QStringLiteral("包含脚本"));
-    case OpsScriptStepKind::Copy: return trText(QStringLiteral("\\copy 传输"));
-    case OpsScriptStepKind::MetaCommand: return trText(QStringLiteral("元命令"));
-    case OpsScriptStepKind::DelimiterChange: return trText(QStringLiteral("DELIMITER"));
-    case OpsScriptStepKind::UseDatabase: return trText(QStringLiteral("USE 切换库"));
-    case OpsScriptStepKind::Timing: return trText(QStringLiteral("计时设置"));
-    case OpsScriptStepKind::Comment: return trText(QStringLiteral("注释"));
-    case OpsScriptStepKind::Notice: return trText(QStringLiteral("提示"));
+    static constexpr struct { OpsScriptStepKind kind; const char *label; } kTable[] = {
+        {OpsScriptStepKind::Sql, "SQL"},
+        {OpsScriptStepKind::PlSqlBlock, "PL/SQL 块"},
+        {OpsScriptStepKind::Exec, "EXEC 调用"},
+        {OpsScriptStepKind::Prompt, "PROMPT 输出"},
+        {OpsScriptStepKind::SpoolStart, "SPOOL 开始"},
+        {OpsScriptStepKind::SpoolOff, "SPOOL 结束"},
+        {OpsScriptStepKind::Define, "定义变量"},
+        {OpsScriptStepKind::Undefine, "取消变量"},
+        {OpsScriptStepKind::SetDefine, "SET DEFINE"},
+        {OpsScriptStepKind::Variable, "绑定变量"},
+        {OpsScriptStepKind::Include, "包含脚本"},
+        {OpsScriptStepKind::Copy, "\\copy 传输"},
+        {OpsScriptStepKind::MetaCommand, "元命令"},
+        {OpsScriptStepKind::DelimiterChange, "DELIMITER"},
+        {OpsScriptStepKind::UseDatabase, "USE 切换库"},
+        {OpsScriptStepKind::Timing, "计时设置"},
+        {OpsScriptStepKind::Comment, "注释"},
+        {OpsScriptStepKind::Notice, "提示"},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return trText(QString::fromUtf8(kTable[i].label));
     }
     return trText(QStringLiteral("步骤"));
 }

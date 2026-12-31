@@ -255,6 +255,7 @@ set(quesail_core_sources
     src/core/doris_governance.cpp
     src/core/database_storage_usage.cpp
     src/core/engine_registry.cpp
+    src/core/engine_dialect_profile.cpp
     src/core/semantic_graph.cpp
     src/core/semantic_graph_layers.cpp
     src/core/semantic_graph_queries.cpp

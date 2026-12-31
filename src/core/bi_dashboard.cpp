@@ -21,17 +21,15 @@ constexpr qint64 kMaxDashboardFileBytes = 16 * 1024 * 1024;
 constexpr int kMaxHtmlTableRows = 100;
 
 QString chartKindToKey(ChartKind kind) {
-    switch (kind) {
-    case ChartKind::Bar: return QStringLiteral("bar");
-    case ChartKind::Line: return QStringLiteral("line");
-    case ChartKind::Area: return QStringLiteral("area");
-    case ChartKind::Pie: return QStringLiteral("pie");
-    case ChartKind::Scatter: return QStringLiteral("scatter");
-    case ChartKind::HorizontalBar: return QStringLiteral("hbar");
-    case ChartKind::StackedBar: return QStringLiteral("stacked_bar");
-    case ChartKind::Donut: return QStringLiteral("donut");
-    case ChartKind::Combo: return QStringLiteral("combo");
-    case ChartKind::Kpi: return QStringLiteral("kpi");
+    static constexpr struct { ChartKind kind; const char *key; } kTable[] = {
+        {ChartKind::Bar, "bar"}, {ChartKind::Line, "line"}, {ChartKind::Area, "area"},
+        {ChartKind::Pie, "pie"}, {ChartKind::Scatter, "scatter"}, {ChartKind::HorizontalBar, "hbar"},
+        {ChartKind::StackedBar, "stacked_bar"}, {ChartKind::Donut, "donut"},
+        {ChartKind::Combo, "combo"}, {ChartKind::Kpi, "kpi"},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return QString::fromLatin1(kTable[i].key);
     }
     return QStringLiteral("bar");
 }

@@ -44,15 +44,15 @@ QString diffCategoryLabel(const QString &category) {
 }
 
 QString diffKindLabel(quesail::TeamDiffKind kind) {
-    switch (kind) {
-    case quesail::TeamDiffKind::OnlyLocal:
-        return QStringLiteral("仅本地");
-    case quesail::TeamDiffKind::OnlyRemote:
-        return QStringLiteral("仅远程");
-    case quesail::TeamDiffKind::Modified:
-        return QStringLiteral("已变更");
-    case quesail::TeamDiffKind::Identical:
-        return QStringLiteral("一致");
+    static constexpr struct { quesail::TeamDiffKind kind; const char *label; } kTable[] = {
+        {quesail::TeamDiffKind::OnlyLocal, "仅本地"},
+        {quesail::TeamDiffKind::OnlyRemote, "仅远程"},
+        {quesail::TeamDiffKind::Modified, "已变更"},
+        {quesail::TeamDiffKind::Identical, "一致"},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return QString::fromUtf8(kTable[i].label);
     }
     return {};
 }
@@ -313,16 +313,10 @@ public:
         }
         if (role == Qt::ForegroundRole && index.column() == 2) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-            switch (d.kind) {
-            case quesail::TeamDiffKind::OnlyRemote:
-                return QColor(p.success);
-            case quesail::TeamDiffKind::Modified:
-                return QColor(p.warning);
-            case quesail::TeamDiffKind::OnlyLocal:
-                return QColor(p.accent);
-            case quesail::TeamDiffKind::Identical:
-                return QColor(p.textMuted);
-            }
+            if (d.kind == quesail::TeamDiffKind::OnlyRemote) return QColor(p.success);
+            if (d.kind == quesail::TeamDiffKind::Modified) return QColor(p.warning);
+            if (d.kind == quesail::TeamDiffKind::OnlyLocal) return QColor(p.accent);
+            return QColor(p.textMuted);
         }
         return {};
     }

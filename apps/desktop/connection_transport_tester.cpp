@@ -61,23 +61,11 @@ void ConnectionTransportTester::startTask(
     QThread *thread = QThread::create([self, kind, profile, token, onFinished = std::move(onFinished)]() mutable {
         TransportTestResult res;
         try {
-            switch (kind) {
-            case TransportTestKind::Ssh:
-                res = testSshTransport(profile, token, true);
-                break;
-            case TransportTestKind::Ssl:
-                res = testSslTransport(profile, token);
-                break;
-            case TransportTestKind::HttpTunnel:
-                res = testHttpTunnelTransport(profile, token);
-                break;
-            case TransportTestKind::HttpTunnelProxy:
-                res = testHttpTunnelProxyTransport(profile, token);
-                break;
-            case TransportTestKind::NetworkProxy:
-                res = testNetworkProxyTransport(profile, token);
-                break;
-            }
+            if (kind == TransportTestKind::Ssh) res = testSshTransport(profile, token, true);
+            else if (kind == TransportTestKind::Ssl) res = testSslTransport(profile, token);
+            else if (kind == TransportTestKind::HttpTunnel) res = testHttpTunnelTransport(profile, token);
+            else if (kind == TransportTestKind::HttpTunnelProxy) res = testHttpTunnelProxyTransport(profile, token);
+            else if (kind == TransportTestKind::NetworkProxy) res = testNetworkProxyTransport(profile, token);
         } catch (const std::exception &e) {
             res.ok = false;
             res.cancelled = token && token->load();
@@ -143,23 +131,19 @@ void ConnectionTransportTester::executeForDialog(
     std::function<void()> retryCallback) {
     if (busy_)
         return;
+    static constexpr struct { TransportTestKind kind; const char *busyKey; } kBusyTable[] = {
+        {TransportTestKind::Ssh, "正在测试 SSH 连接"},
+        {TransportTestKind::Ssl, "正在测试 SSL 连接"},
+        {TransportTestKind::HttpTunnel, "正在测试 HTTP 隧道"},
+        {TransportTestKind::HttpTunnelProxy, "正在测试 HTTP 代理"},
+        {TransportTestKind::NetworkProxy, "正在测试网络代理"},
+    };
     QString busyKey = QStringLiteral("正在测试 SSH 连接");
-    switch (kind) {
-    case TransportTestKind::Ssh:
-        busyKey = QStringLiteral("正在测试 SSH 连接");
-        break;
-    case TransportTestKind::Ssl:
-        busyKey = QStringLiteral("正在测试 SSL 连接");
-        break;
-    case TransportTestKind::HttpTunnel:
-        busyKey = QStringLiteral("正在测试 HTTP 隧道");
-        break;
-    case TransportTestKind::HttpTunnelProxy:
-        busyKey = QStringLiteral("正在测试 HTTP 代理");
-        break;
-    case TransportTestKind::NetworkProxy:
-        busyKey = QStringLiteral("正在测试网络代理");
-        break;
+    for (int i = 0; i < int(sizeof(kBusyTable) / sizeof(kBusyTable[0])); ++i) {
+        if (kBusyTable[i].kind == kind) {
+            busyKey = QString::fromUtf8(kBusyTable[i].busyKey);
+            break;
+        }
     }
     const QString busyText = trText(busyKey);
     if (setBusy) setBusy(true);

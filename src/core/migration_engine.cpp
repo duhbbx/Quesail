@@ -125,21 +125,25 @@ QString makeObjectKey(MigrationObjectKind kind, const QString &schema, const QSt
 }
 
 int objectKindOrderRank(MigrationObjectKind kind) {
-    switch (kind) {
-    case MigrationObjectKind::Sequence: return 0;
-    case MigrationObjectKind::Type: return 1;
-    case MigrationObjectKind::Table: return 2;
-    case MigrationObjectKind::TableData: return 3;
-    case MigrationObjectKind::Index: return 4;
-    case MigrationObjectKind::Constraint: return 5;
-    case MigrationObjectKind::ForeignKey: return 6;
-    case MigrationObjectKind::View: return 7;
-    case MigrationObjectKind::MaterializedView: return 8;
-    case MigrationObjectKind::Function: return 9;
-    case MigrationObjectKind::Procedure: return 10;
-    case MigrationObjectKind::Package: return 11;
-    case MigrationObjectKind::Trigger: return 12;
-    case MigrationObjectKind::DbLink: return 13;
+    static constexpr MigrationObjectKind kOrder[] = {
+        MigrationObjectKind::Sequence,
+        MigrationObjectKind::Type,
+        MigrationObjectKind::Table,
+        MigrationObjectKind::TableData,
+        MigrationObjectKind::Index,
+        MigrationObjectKind::Constraint,
+        MigrationObjectKind::ForeignKey,
+        MigrationObjectKind::View,
+        MigrationObjectKind::MaterializedView,
+        MigrationObjectKind::Function,
+        MigrationObjectKind::Procedure,
+        MigrationObjectKind::Package,
+        MigrationObjectKind::Trigger,
+        MigrationObjectKind::DbLink,
+    };
+    for (int i = 0; i < int(sizeof(kOrder) / sizeof(kOrder[0])); ++i) {
+        if (kOrder[i] == kind)
+            return i;
     }
     return 14;
 }
@@ -517,19 +521,25 @@ QString qualifyUnqualifiedCreateObjectHeader(const QString &ddl, MigrationObject
     if (ddl.trimmed().isEmpty() || trimmedSchema.isEmpty() || isSqliteFamily(targetKind))
         return ddl;
 
+    static constexpr struct { MigrationObjectKind kind; const char *pattern; } kKindPatterns[] = {
+        {MigrationObjectKind::View, "VIEW"},
+        {MigrationObjectKind::MaterializedView, "MATERIALIZED\\s+VIEW"},
+        {MigrationObjectKind::Trigger, "TRIGGER"},
+        {MigrationObjectKind::Function, "FUNCTION"},
+        {MigrationObjectKind::Procedure, "PROCEDURE"},
+        {MigrationObjectKind::Package, "PACKAGE(?:\\s+BODY)?"},
+        {MigrationObjectKind::Sequence, "SEQUENCE"},
+        {MigrationObjectKind::Type, "TYPE(?:\\s+BODY)?"},
+    };
     QString kindPattern;
-    switch (kind) {
-    case MigrationObjectKind::View: kindPattern = QStringLiteral("VIEW"); break;
-    case MigrationObjectKind::MaterializedView: kindPattern = QStringLiteral("MATERIALIZED\\s+VIEW"); break;
-    case MigrationObjectKind::Trigger: kindPattern = QStringLiteral("TRIGGER"); break;
-    case MigrationObjectKind::Function: kindPattern = QStringLiteral("FUNCTION"); break;
-    case MigrationObjectKind::Procedure: kindPattern = QStringLiteral("PROCEDURE"); break;
-    case MigrationObjectKind::Package: kindPattern = QStringLiteral("PACKAGE(?:\\s+BODY)?"); break;
-    case MigrationObjectKind::Sequence: kindPattern = QStringLiteral("SEQUENCE"); break;
-    case MigrationObjectKind::Type: kindPattern = QStringLiteral("TYPE(?:\\s+BODY)?"); break;
-    default:
-        return ddl;
+    for (int i = 0; i < int(sizeof(kKindPatterns) / sizeof(kKindPatterns[0])); ++i) {
+        if (kKindPatterns[i].kind == kind) {
+            kindPattern = QString::fromLatin1(kKindPatterns[i].pattern);
+            break;
+        }
     }
+    if (kindPattern.isEmpty())
+        return ddl;
 
     // Skip leading whitespace and SQL comments (-- line, /* block */) to reach the first keyword.
     const int n = ddl.size();

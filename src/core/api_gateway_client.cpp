@@ -24,11 +24,7 @@ namespace quesail {
 namespace {
 
 int defaultGatewayPort(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Apisix: return 9180;
-    case DatabaseKind::Kong: return 8001;
-    default: return 9180;
-    }
+    return kind == DatabaseKind::Kong ? 8001 : 9180;
 }
 
 void setError(QString *errorOut, const QString &message) {
@@ -507,12 +503,16 @@ QString buildApiGatewayBaseUrl(const ConnectionProfile &profile) {
 }
 
 QString apiGatewayResourceDisplayName(ApiGatewayResourceKind kind) {
-    switch (kind) {
-    case ApiGatewayResourceKind::Routes: return quesail::trText(QStringLiteral("路由"));
-    case ApiGatewayResourceKind::Services: return quesail::trText(QStringLiteral("服务"));
-    case ApiGatewayResourceKind::Upstreams: return quesail::trText(QStringLiteral("上游"));
-    case ApiGatewayResourceKind::Plugins: return quesail::trText(QStringLiteral("插件"));
-    case ApiGatewayResourceKind::Consumers: return quesail::trText(QStringLiteral("消费者"));
+    static constexpr struct { ApiGatewayResourceKind kind; const char *label; } kTable[] = {
+        {ApiGatewayResourceKind::Routes, "路由"},
+        {ApiGatewayResourceKind::Services, "服务"},
+        {ApiGatewayResourceKind::Upstreams, "上游"},
+        {ApiGatewayResourceKind::Plugins, "插件"},
+        {ApiGatewayResourceKind::Consumers, "消费者"},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return quesail::trText(QString::fromUtf8(kTable[i].label));
     }
     return {};
 }

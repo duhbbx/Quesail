@@ -67,15 +67,18 @@ QString formatCellValue(const QVariant &value, int maxChars) {
 }
 
 QString diffKindLabel(quesail::DataRowDiffKind kind) {
-    switch (kind) {
-    case quesail::DataRowDiffKind::Identical:
-        return QStringLiteral("一致");
-    case quesail::DataRowDiffKind::OnlyInSource:
-        return QStringLiteral("仅源端");
-    case quesail::DataRowDiffKind::OnlyInTarget:
-        return QStringLiteral("仅目标");
-    case quesail::DataRowDiffKind::Different:
-        return QStringLiteral("差异");
+    static constexpr struct {
+        quesail::DataRowDiffKind kind;
+        const char *label;
+    } kTable[] = {
+        {quesail::DataRowDiffKind::Identical, "一致"},
+        {quesail::DataRowDiffKind::OnlyInSource, "仅源端"},
+        {quesail::DataRowDiffKind::OnlyInTarget, "仅目标"},
+        {quesail::DataRowDiffKind::Different, "差异"},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return QString::fromUtf8(kTable[i].label);
     }
     return {};
 }
@@ -287,20 +290,12 @@ public:
             }
             if (dataCol < 0 || dataCol >= result_->columns.size())
                 return {};
-            switch (diff.kind) {
-            case quesail::DataRowDiffKind::Identical:
-            case quesail::DataRowDiffKind::OnlyInSource:
-                return formatCellValue(diff.sourceValues.value(dataCol), kMaxPreviewCellChars);
-            case quesail::DataRowDiffKind::OnlyInTarget:
+            if (diff.kind == quesail::DataRowDiffKind::OnlyInTarget)
                 return formatCellValue(diff.targetValues.value(dataCol), kMaxPreviewCellChars);
-            case quesail::DataRowDiffKind::Different: {
-                const QString src = formatCellValue(diff.sourceValues.value(dataCol), kMaxPreviewCellChars);
-                if (!isChangedCell)
-                    return src;
-                const QString dst = formatCellValue(diff.targetValues.value(dataCol), kMaxPreviewCellChars);
-                return src + QStringLiteral(" -> ") + dst;
-            }
-            }
+            const QString src = formatCellValue(diff.sourceValues.value(dataCol), kMaxPreviewCellChars);
+            if (diff.kind == quesail::DataRowDiffKind::Different && isChangedCell)
+                return src + QStringLiteral(" -> ") + formatCellValue(diff.targetValues.value(dataCol), kMaxPreviewCellChars);
+            return src;
         }
 
         if (role == Qt::ToolTipRole) {
@@ -319,31 +314,20 @@ public:
 
         if (role == Qt::BackgroundRole) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-            switch (diff.kind) {
-            case quesail::DataRowDiffKind::OnlyInSource:
-                return QColor(p.badgeDevBg);
-            case quesail::DataRowDiffKind::OnlyInTarget:
-                return QColor(p.badgeProdBg);
-            case quesail::DataRowDiffKind::Different:
+            if (diff.kind == quesail::DataRowDiffKind::OnlyInSource) return QColor(p.badgeDevBg);
+            if (diff.kind == quesail::DataRowDiffKind::OnlyInTarget) return QColor(p.badgeProdBg);
+            if (diff.kind == quesail::DataRowDiffKind::Different)
                 return QColor(isChangedCell ? p.badgeStagingBg : p.badgeTestBg);
-            case quesail::DataRowDiffKind::Identical:
-                return QColor(p.bgSurface);
-            }
+            return QColor(p.bgSurface);
         }
 
         if (role == Qt::ForegroundRole) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
             if (col == 0) {
-                switch (diff.kind) {
-                case quesail::DataRowDiffKind::OnlyInSource:
-                    return QColor(p.badgeDevFg);
-                case quesail::DataRowDiffKind::OnlyInTarget:
-                    return QColor(p.badgeProdFg);
-                case quesail::DataRowDiffKind::Different:
-                    return QColor(p.badgeTestFg);
-                case quesail::DataRowDiffKind::Identical:
-                    return QColor(p.textMuted);
-                }
+                if (diff.kind == quesail::DataRowDiffKind::OnlyInSource) return QColor(p.badgeDevFg);
+                if (diff.kind == quesail::DataRowDiffKind::OnlyInTarget) return QColor(p.badgeProdFg);
+                if (diff.kind == quesail::DataRowDiffKind::Different) return QColor(p.badgeTestFg);
+                return QColor(p.textMuted);
             }
             if (isChangedCell)
                 return QColor(p.badgeStagingFg);
@@ -1622,27 +1606,22 @@ QVector<DataComparePane::SideBySideFieldDiff> DataComparePane::buildRowSideBySid
         SideBySideFieldDiff row;
         row.column = result.columns.at(c);
         row.rowKind = diff.kind;
-        switch (diff.kind) {
-        case quesail::DataRowDiffKind::OnlyInSource:
+        if (diff.kind == quesail::DataRowDiffKind::OnlyInSource) {
             row.sourceValue = formatCellValue(diff.sourceValues.value(c), kMaxTooltipCellChars);
             row.targetValue = QStringLiteral("—");
             row.changed = true;
-            break;
-        case quesail::DataRowDiffKind::OnlyInTarget:
+        } else if (diff.kind == quesail::DataRowDiffKind::OnlyInTarget) {
             row.sourceValue = QStringLiteral("—");
             row.targetValue = formatCellValue(diff.targetValues.value(c), kMaxTooltipCellChars);
             row.changed = true;
-            break;
-        case quesail::DataRowDiffKind::Different:
+        } else if (diff.kind == quesail::DataRowDiffKind::Different) {
             row.sourceValue = formatCellValue(diff.sourceValues.value(c), kMaxTooltipCellChars);
             row.targetValue = formatCellValue(diff.targetValues.value(c), kMaxTooltipCellChars);
             row.changed = diff.changedColumns.contains(c);
-            break;
-        case quesail::DataRowDiffKind::Identical:
+        } else {
             row.sourceValue = formatCellValue(diff.sourceValues.value(c), kMaxTooltipCellChars);
             row.targetValue = row.sourceValue;
             row.changed = false;
-            break;
         }
         if (onlyChanged && !row.changed)
             continue;

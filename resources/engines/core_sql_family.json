@@ -9,6 +9,11 @@
       "dialect": "sqlite",
       "scopeMode": "single_file",
       "upsertStyle": "postgres_on_conflict",
+      "identifierQuoteOpen": "\"",
+      "identifierQuoteClose": "\"",
+      "paginationStyle": "limit_offset",
+      "defaultSchema": "main",
+      "uriScheme": "sqlite",
       "defaultPort": 0,
       "capabilities": {
         "transactions": true,
@@ -18,7 +23,12 @@
         "gaussCatalog": false,
         "renamedCatalog": false,
         "distributed": false,
-        "tableDesignJdbc": false
+        "tableDesignJdbc": false,
+        "supportsSchemas": false,
+        "supportsSequences": false,
+        "supportsExplain": true,
+        "supportsTransactionalDdl": true,
+        "supportsReturning": true
       }
     },
     {
@@ -62,6 +72,11 @@
       "dialect": "tsql",
       "scopeMode": "database_and_schema",
       "upsertStyle": "sql_merge",
+      "identifierQuoteOpen": "[",
+      "identifierQuoteClose": "]",
+      "paginationStyle": "top",
+      "defaultSchema": "dbo",
+      "uriScheme": "sqlserver",
       "defaultPort": 1433,
       "capabilities": {
         "transactions": true,
@@ -71,7 +86,12 @@
         "gaussCatalog": false,
         "renamedCatalog": false,
         "distributed": false,
-        "tableDesignJdbc": false
+        "tableDesignJdbc": false,
+        "supportsSchemas": true,
+        "supportsSequences": true,
+        "supportsExplain": true,
+        "supportsTransactionalDdl": true,
+        "supportsReturning": false
       }
     },
     {
@@ -128,12 +148,18 @@
       "dialect": "clickhouse",
       "scopeMode": "database_only",
       "upsertStyle": "fallback_insert",
+      "identifierQuoteOpen": "`",
+      "identifierQuoteClose": "`",
+      "paginationStyle": "limit_offset",
+      "defaultSchema": "default",
+      "uriScheme": "clickhouse",
       "defaultPort": 8123,
       "capabilities": {
         "transactions": false,
         "storageUsage": true,
         "catalogDdl": true,
-        "distributed": true
+        "distributed": true,
+        "supportsExplain": true
       }
     }
   ]

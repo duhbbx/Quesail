@@ -369,24 +369,18 @@ void computeHotspots(RoutineProfileReport &report) {
 } // namespace
 
 bool supportsRoutineTestWindow(DatabaseKind driver) {
-    switch (driver) {
-    case DatabaseKind::Oracle:
-    case DatabaseKind::OceanBaseOracle:
-    case DatabaseKind::Dameng:
-    case DatabaseKind::YashanDb:
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::CustomPostgres:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::UxDb:
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::GaussDb:
-    case DatabaseKind::MogDb:
-    case DatabaseKind::HighGo:
-    case DatabaseKind::Vastbase:
-        return true;
-    default:
-        return false;
+    static constexpr DatabaseKind kSupported[] = {
+        DatabaseKind::Oracle, DatabaseKind::OceanBaseOracle, DatabaseKind::Dameng,
+        DatabaseKind::YashanDb, DatabaseKind::PostgreSQL, DatabaseKind::CustomPostgres,
+        DatabaseKind::Kingbase, DatabaseKind::UxDb, DatabaseKind::OpenGauss,
+        DatabaseKind::GaussDb, DatabaseKind::MogDb, DatabaseKind::HighGo,
+        DatabaseKind::Vastbase,
+    };
+    for (int i = 0; i < int(sizeof(kSupported) / sizeof(kSupported[0])); ++i) {
+        if (kSupported[i] == driver)
+            return true;
     }
+    return false;
 }
 
 QString routineParamDirectionName(RoutineParamDirection direction) {

@@ -491,28 +491,35 @@ QString formatUnifiedConfigDiff(const QString &oldTitle,
 // Watch events
 // ---------------------------------------------------------------------------
 
-QString configWatchEventKindKey(ConfigWatchEventKind kind) {
-    switch (kind) {
-    case ConfigWatchEventKind::Put: return QStringLiteral("PUT");
-    case ConfigWatchEventKind::Delete: return QStringLiteral("DELETE");
-    case ConfigWatchEventKind::Expire: return QStringLiteral("EXPIRE");
-    case ConfigWatchEventKind::NodeCreated: return QStringLiteral("NodeCreated");
-    case ConfigWatchEventKind::NodeDataChanged: return QStringLiteral("NodeDataChanged");
-    case ConfigWatchEventKind::HealthChanged: return QStringLiteral("HealthChanged");
+struct ConfigWatchEventKindMeta {
+    ConfigWatchEventKind kind;
+    const char *key;
+    const char *label;
+};
+
+constexpr ConfigWatchEventKindMeta kConfigWatchEventKindMeta[] = {
+    {ConfigWatchEventKind::Put, "PUT", "写入"},
+    {ConfigWatchEventKind::Delete, "DELETE", "删除"},
+    {ConfigWatchEventKind::Expire, "EXPIRE", "过期"},
+    {ConfigWatchEventKind::NodeCreated, "NodeCreated", "节点创建"},
+    {ConfigWatchEventKind::NodeDataChanged, "NodeDataChanged", "数据变更"},
+    {ConfigWatchEventKind::HealthChanged, "HealthChanged", "健康变更"},
+};
+
+const ConfigWatchEventKindMeta &findConfigWatchEventKindMeta(ConfigWatchEventKind kind) {
+    for (int i = 0; i < int(sizeof(kConfigWatchEventKindMeta) / sizeof(kConfigWatchEventKindMeta[0])); ++i) {
+        if (kConfigWatchEventKindMeta[i].kind == kind)
+            return kConfigWatchEventKindMeta[i];
     }
-    return QStringLiteral("PUT");
+    return kConfigWatchEventKindMeta[0];
+}
+
+QString configWatchEventKindKey(ConfigWatchEventKind kind) {
+    return QString::fromLatin1(findConfigWatchEventKindMeta(kind).key);
 }
 
 QString configWatchEventKindLabel(ConfigWatchEventKind kind) {
-    switch (kind) {
-    case ConfigWatchEventKind::Put: return trText(QStringLiteral("写入"));
-    case ConfigWatchEventKind::Delete: return trText(QStringLiteral("删除"));
-    case ConfigWatchEventKind::Expire: return trText(QStringLiteral("过期"));
-    case ConfigWatchEventKind::NodeCreated: return trText(QStringLiteral("节点创建"));
-    case ConfigWatchEventKind::NodeDataChanged: return trText(QStringLiteral("数据变更"));
-    case ConfigWatchEventKind::HealthChanged: return trText(QStringLiteral("健康变更"));
-    }
-    return trText(QStringLiteral("写入"));
+    return trText(QString::fromUtf8(findConfigWatchEventKindMeta(kind).label));
 }
 
 QVector<ConfigWatchEvent> parseConfigWatchEvents(DatabaseKind kind,

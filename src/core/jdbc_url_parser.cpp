@@ -529,18 +529,16 @@ ParsedJdbcUrl parseJdbcConnectionUrl(const QString &rawUrl, DatabaseKind hintKin
 bool supportsDirectJdbcUrlMode(DatabaseKind kind) {
     if (isManualJdbc(kind) || isHiveThrift(kind) || isTrinoFamily(kind) || isInterSystems(kind))
         return true;
-    switch (kind) {
-    case DatabaseKind::Dameng:
-    case DatabaseKind::Db2:
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::GaussDb:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::UxDb:
-    case DatabaseKind::Ignite2:
-        return true;
-    default:
-        return false;
+    static constexpr DatabaseKind kDirectKinds[] = {
+        DatabaseKind::Dameng, DatabaseKind::Db2, DatabaseKind::OpenGauss,
+        DatabaseKind::GaussDb, DatabaseKind::Kingbase, DatabaseKind::UxDb,
+        DatabaseKind::Ignite2,
+    };
+    for (int i = 0; i < int(sizeof(kDirectKinds) / sizeof(kDirectKinds[0])); ++i) {
+        if (kDirectKinds[i] == kind)
+            return true;
     }
+    return false;
 }
 
 QString formatPostgresClusterEndpoints(const QString &rawHost, int defaultPort) {

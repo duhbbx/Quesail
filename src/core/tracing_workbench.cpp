@@ -49,11 +49,9 @@ QString escapeDoubleQuoted(const QString &value) {
 }
 
 int defaultPortForTracingKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Jaeger: return 16686;
-    case DatabaseKind::GrafanaTempo: return 3200;
-    default: return 0;
-    }
+    if (kind == DatabaseKind::Jaeger) return 16686;
+    if (kind == DatabaseKind::GrafanaTempo) return 3200;
+    return 0;
 }
 
 QString jsonValueToString(const QJsonValue &val) {

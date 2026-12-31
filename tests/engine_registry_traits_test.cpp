@@ -6,6 +6,7 @@
 #include "quesail/database_storage_usage.hpp"
 #include "quesail/database_types.hpp"
 #include "quesail/driver_traits.hpp"
+#include "quesail/engine_dialect_profile.hpp"
 #include "quesail/engine_registry.hpp"
 #include "quesail/table_crud_templates.hpp"
 
@@ -199,12 +200,13 @@ private slots:
         const auto &registry = EngineRegistry::instance();
         QVERIFY2(registry.loadErrors().isEmpty(),
                  qPrintable(registry.loadErrors().join(QStringLiteral("; "))));
-        QCOMPARE(registry.count(), 59);
+        QCOMPARE(registry.count(), 75);
         QCOMPARE(int(registry.allEngines().size()), registry.count());
 
         const QStringList families = registry.families();
         for (const char *expected : {"postgres", "mysql", "oracle", "sqlite", "sqlserver",
-                                     "redis", "db2", "firebird", "saphana", "clickhouse"}) {
+                                     "redis", "db2", "firebird", "saphana", "clickhouse",
+                                     "mongodb", "cassandra", "messaging", "graph", "timeseries", "search", "kv"}) {
             QVERIFY2(families.contains(QString::fromLatin1(expected)), expected);
         }
 
@@ -226,8 +228,36 @@ private slots:
             const auto &m = all.at(i);
             QVERIFY2(m.kind != DatabaseKind::Unknown, qPrintable(m.key));
             QCOMPARE(databaseKindKey(m.kind), m.key);
-            QVERIFY2(!m.upsertStyle.isEmpty(), qPrintable(m.key));
+            if (!m.capabilities.isNoSql && !m.capabilities.isTimeSeries && m.family != QLatin1String("analytical"))
+                QVERIFY2(!m.upsertStyle.isEmpty(), qPrintable(m.key));
         }
+
+        // Verify expanded EngineDialectProfile helpers driven by EngineRegistry manifests.
+        QCOMPARE(engineFamilyKind(DatabaseKind::PostgreSQL), SqlDialectFamily::Postgres);
+        QCOMPARE(engineFamilyKind(DatabaseKind::OpenGauss), SqlDialectFamily::Postgres);
+        QCOMPARE(engineFamilyKind(DatabaseKind::MariaDB), SqlDialectFamily::MySql);
+        QCOMPARE(engineFamilyKind(DatabaseKind::Dameng), SqlDialectFamily::Oracle);
+        QCOMPARE(engineFamilyKind(DatabaseKind::DuckDb), SqlDialectFamily::DuckDb);
+        QCOMPARE(engineFamilyKind(DatabaseKind::MongoDb), SqlDialectFamily::Mongo);
+        QCOMPARE(engineFamilyKind(DatabaseKind::Kafka), SqlDialectFamily::MessageQueue);
+        QCOMPARE(engineFamilyKind(DatabaseKind::Neo4j), SqlDialectFamily::Graph);
+        QCOMPARE(quoteEngineIdentifier(DatabaseKind::PostgreSQL, QStringLiteral("my\"col")),
+                 QStringLiteral("\"my\"\"col\""));
+        QCOMPARE(quoteEngineIdentifier(DatabaseKind::MySQL, QStringLiteral("col`x")),
+                 QStringLiteral("`col``x`"));
+        QCOMPARE(quoteEngineIdentifier(DatabaseKind::SQLServer, QStringLiteral("a]b")),
+                 QStringLiteral("[a]]b]"));
+        QCOMPARE(formatEngineLimitClause(DatabaseKind::PostgreSQL, QStringLiteral("SELECT * FROM t;"), 10, 5),
+                 QStringLiteral("SELECT * FROM t LIMIT 10 OFFSET 5"));
+        QCOMPARE(formatEngineLimitClause(DatabaseKind::Oracle, QStringLiteral("SELECT * FROM t"), 10, 0),
+                 QStringLiteral("SELECT * FROM t FETCH FIRST 10 ROWS ONLY"));
+        QCOMPARE(formatEngineLimitClause(DatabaseKind::SQLServer, QStringLiteral("SELECT * FROM t"), 10, 0),
+                 QStringLiteral("SELECT TOP 10 * FROM (SELECT * FROM t) AS q"));
+        QCOMPARE(engineUriScheme(DatabaseKind::PostgreSQL), QStringLiteral("postgresql"));
+        QCOMPARE(engineDefaultSchema(DatabaseKind::PostgreSQL), QStringLiteral("public"));
+        QCOMPARE(engineDefaultSchema(DatabaseKind::SQLServer), QStringLiteral("dbo"));
+        QVERIFY(engineSupportsTransactionalDdl(DatabaseKind::PostgreSQL));
+        QVERIFY(!engineSupportsTransactionalDdl(DatabaseKind::MySQL));
 
         // Verify manifest-driven UPSERT / MERGE SQL matches legacy behavior.
         TableDefinition def;

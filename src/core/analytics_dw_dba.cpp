@@ -206,17 +206,16 @@ bool isAnalyticsDwDbaKind(DatabaseKind kind) {
 }
 
 AnalyticsDwDbaEngine analyticsDwDbaEngineForKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Vertica:
-        return AnalyticsDwDbaEngine::Vertica;
-    case DatabaseKind::Teradata:
-        return AnalyticsDwDbaEngine::Teradata;
-    case DatabaseKind::Exasol:
-        return AnalyticsDwDbaEngine::Exasol;
-    case DatabaseKind::Databend:
-    default:
-        return AnalyticsDwDbaEngine::Databend;
+    static constexpr struct { DatabaseKind kind; AnalyticsDwDbaEngine engine; } kTable[] = {
+        {DatabaseKind::Vertica, AnalyticsDwDbaEngine::Vertica},
+        {DatabaseKind::Teradata, AnalyticsDwDbaEngine::Teradata},
+        {DatabaseKind::Exasol, AnalyticsDwDbaEngine::Exasol},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return kTable[i].engine;
     }
+    return AnalyticsDwDbaEngine::Databend;
 }
 
 QString analyticsDwDbaEngineKey(AnalyticsDwDbaEngine engine) {

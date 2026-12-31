@@ -50,37 +50,38 @@ QString truncateTooltip(const QString &text) {
 }
 
 QString diffKindText(quesail::SchemaDiffKind kind) {
-    switch (kind) {
-    case quesail::SchemaDiffKind::Identical:
-        return QStringLiteral("一致");
-    case quesail::SchemaDiffKind::OnlyInSource:
-        return QStringLiteral("仅源端");
-    case quesail::SchemaDiffKind::OnlyInTarget:
-        return QStringLiteral("仅目标");
-    case quesail::SchemaDiffKind::Modified:
-        return QStringLiteral("有差异");
+    static constexpr struct {
+        quesail::SchemaDiffKind kind;
+        const char *label;
+    } kTable[] = {
+        {quesail::SchemaDiffKind::Identical, "一致"},
+        {quesail::SchemaDiffKind::OnlyInSource, "仅源端"},
+        {quesail::SchemaDiffKind::OnlyInTarget, "仅目标"},
+        {quesail::SchemaDiffKind::Modified, "有差异"},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return QString::fromUtf8(kTable[i].label);
     }
     return {};
 }
 
 QString summarizeObjectDiff(const quesail::SchemaObjectDiff &diff) {
-    switch (diff.kind) {
-    case quesail::SchemaDiffKind::Identical:
+    if (diff.kind == quesail::SchemaDiffKind::Identical)
         return QStringLiteral("结构完全一致");
-    case quesail::SchemaDiffKind::OnlyInSource: {
+    if (diff.kind == quesail::SchemaDiffKind::OnlyInSource) {
         const int cols = diff.sourceTable ? diff.sourceTable->columns.size() : 0;
         return cols > 0 ? quesail::trText(QStringLiteral("源端独有（%1 个字段）")).arg(cols) : QStringLiteral("源端独有");
     }
-    case quesail::SchemaDiffKind::OnlyInTarget: {
+    if (diff.kind == quesail::SchemaDiffKind::OnlyInTarget) {
         const int cols = diff.targetTable ? diff.targetTable->columns.size() : 0;
         return cols > 0 ? quesail::trText(QStringLiteral("目标独有（%1 个字段）")).arg(cols) : QStringLiteral("目标独有");
     }
-    case quesail::SchemaDiffKind::Modified: {
+    if (diff.kind == quesail::SchemaDiffKind::Modified) {
         const QString prefix = diff.sourceMatchedName.isEmpty()
                                    ? QString()
                                    : quesail::trText(QStringLiteral("重命名自 %1；")).arg(diff.sourceMatchedName);
         return prefix + quesail::trText(QStringLiteral("%1 项差异")).arg(diff.properties.size());
-    }
     }
     return {};
 }
@@ -300,16 +301,10 @@ public:
 
         if (role == Qt::ForegroundRole && index.column() == 2) {
             const auto p = quesail::ui::themePalette(quesail::ui::currentThemeMode());
-            switch (diff->kind) {
-            case quesail::SchemaDiffKind::OnlyInSource:
-                return QColor(p.success);
-            case quesail::SchemaDiffKind::OnlyInTarget:
-                return QColor(p.danger);
-            case quesail::SchemaDiffKind::Modified:
-                return QColor(p.warning);
-            case quesail::SchemaDiffKind::Identical:
-                return QColor(p.textMuted);
-            }
+            if (diff->kind == quesail::SchemaDiffKind::OnlyInSource) return QColor(p.success);
+            if (diff->kind == quesail::SchemaDiffKind::OnlyInTarget) return QColor(p.danger);
+            if (diff->kind == quesail::SchemaDiffKind::Modified) return QColor(p.warning);
+            return QColor(p.textMuted);
         }
 
         return {};

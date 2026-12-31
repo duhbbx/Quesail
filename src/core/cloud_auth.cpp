@@ -391,14 +391,29 @@ QString cloudAuthProviderLabel(CloudAuthProvider provider) {
     return QStringLiteral("不使用云原生认证");
 }
 
-QString secretManagerKindKey(SecretManagerKind kind) {
-    switch (kind) {
-    case SecretManagerKind::None: return QStringLiteral("none");
-    case SecretManagerKind::HashiCorpVault: return QStringLiteral("hashicorp-vault");
-    case SecretManagerKind::OnePasswordCli: return QStringLiteral("1password-cli");
-    case SecretManagerKind::BitwardenCli: return QStringLiteral("bitwarden-cli");
+struct SecretManagerKindMeta {
+    SecretManagerKind kind;
+    const char *key;
+    const char *label;
+};
+
+constexpr SecretManagerKindMeta kSecretManagerKindMeta[] = {
+    {SecretManagerKind::None, "none", "不使用外部密钥管理"},
+    {SecretManagerKind::HashiCorpVault, "hashicorp-vault", "HashiCorp Vault"},
+    {SecretManagerKind::OnePasswordCli, "1password-cli", "1Password CLI (op)"},
+    {SecretManagerKind::BitwardenCli, "bitwarden-cli", "Bitwarden CLI (bw)"},
+};
+
+const SecretManagerKindMeta &findSecretManagerKindMeta(SecretManagerKind kind) {
+    for (int i = 0; i < int(sizeof(kSecretManagerKindMeta) / sizeof(kSecretManagerKindMeta[0])); ++i) {
+        if (kSecretManagerKindMeta[i].kind == kind)
+            return kSecretManagerKindMeta[i];
     }
-    return QStringLiteral("none");
+    return kSecretManagerKindMeta[0];
+}
+
+QString secretManagerKindKey(SecretManagerKind kind) {
+    return QString::fromLatin1(findSecretManagerKindMeta(kind).key);
 }
 
 SecretManagerKind secretManagerKindFromKey(const QString &key) {
@@ -415,13 +430,7 @@ SecretManagerKind secretManagerKindFromKey(const QString &key) {
 }
 
 QString secretManagerKindLabel(SecretManagerKind kind) {
-    switch (kind) {
-    case SecretManagerKind::None: return QStringLiteral("不使用外部密钥管理");
-    case SecretManagerKind::HashiCorpVault: return QStringLiteral("HashiCorp Vault");
-    case SecretManagerKind::OnePasswordCli: return QStringLiteral("1Password CLI (op)");
-    case SecretManagerKind::BitwardenCli: return QStringLiteral("Bitwarden CLI (bw)");
-    }
-    return QStringLiteral("不使用外部密钥管理");
+    return QString::fromUtf8(findSecretManagerKindMeta(kind).label);
 }
 
 QString vaultTransportModeKey(VaultTransportMode mode) {

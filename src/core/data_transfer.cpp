@@ -904,341 +904,127 @@ QString mapColumnTypeBetweenDialects(const QString &sourceType, DatabaseKind sou
     const int n = parsed.lengthOrPrecision;
     const int s = parsed.scale;
 
-    if (isSqliteFamily(targetKind)) {
-        switch (parsed.kind) {
-        case CanonType::Bool:
-        case CanonType::TinyInt:
-        case CanonType::SmallInt:
-        case CanonType::Int:
-        case CanonType::BigInt:
-            return QStringLiteral("INTEGER");
-        case CanonType::Float:
-        case CanonType::Double:
-            return QStringLiteral("REAL");
-        case CanonType::Decimal:
-            return QStringLiteral("NUMERIC");
-        case CanonType::Blob:
-            return QStringLiteral("BLOB");
-        case CanonType::Char:
-        case CanonType::VarChar:
-        case CanonType::Text:
-        case CanonType::Clob:
-        case CanonType::Date:
-        case CanonType::Time:
-        case CanonType::DateTime:
-        case CanonType::Timestamp:
-        case CanonType::Json:
-        case CanonType::Uuid:
-            return QStringLiteral("TEXT");
-        case CanonType::Unknown:
-            return trimmed;
-        }
-    }
+    struct TypeMapping {
+        const char *boolT;
+        const char *tinyIntT;
+        const char *smallIntT;
+        const char *intT;
+        const char *bigIntT;
+        const char *decimalBase;
+        int decDefaultP;
+        int decDefaultS;
+        const char *floatT;
+        const char *doubleT;
+        const char *charFmt;
+        int charMax;
+        const char *varCharFmt;
+        const char *varCharFallback;
+        int varCharMax;
+        const char *varCharOverflow;
+        const char *textT;
+        const char *clobT;
+        const char *blobT;
+        const char *dateT;
+        const char *timeT;
+        const char *dateTimeT;
+        const char *timestampT;
+        const char *timestampTzT;
+        const char *jsonT;
+        const char *uuidT;
+    };
 
-    if (isMySqlFamily(targetKind)) {
-        switch (parsed.kind) {
-        case CanonType::Bool:
-            return QStringLiteral("TINYINT(1)");
-        case CanonType::TinyInt:
-            return QStringLiteral("TINYINT");
-        case CanonType::SmallInt:
-            return QStringLiteral("SMALLINT");
-        case CanonType::Int:
-            return QStringLiteral("INT");
-        case CanonType::BigInt:
-            return QStringLiteral("BIGINT");
-        case CanonType::Decimal:
-            return formatDecimal(QStringLiteral("DECIMAL"), n, s, 18, 2);
-        case CanonType::Float:
-            return QStringLiteral("FLOAT");
-        case CanonType::Double:
-            return QStringLiteral("DOUBLE");
-        case CanonType::Char:
-            return QStringLiteral("CHAR(%1)").arg(n > 0 ? qMin(n, 255) : 1);
-        case CanonType::VarChar:
-            if (n > 16383)
-                return QStringLiteral("TEXT");
-            return QStringLiteral("VARCHAR(%1)").arg(n > 0 ? n : 255);
-        case CanonType::Text:
-            return QStringLiteral("TEXT");
-        case CanonType::Clob:
-            return QStringLiteral("LONGTEXT");
-        case CanonType::Blob:
-            return QStringLiteral("LONGBLOB");
-        case CanonType::Date:
-            return QStringLiteral("DATE");
-        case CanonType::Time:
-            return QStringLiteral("TIME");
-        case CanonType::DateTime:
-        case CanonType::Timestamp:
-            return QStringLiteral("DATETIME");
-        case CanonType::Json:
-            return QStringLiteral("JSON");
-        case CanonType::Uuid:
-            return QStringLiteral("CHAR(36)");
-        case CanonType::Unknown:
-            return trimmed;
-        }
-    }
+    static const TypeMapping kSqlite{"INTEGER", "INTEGER", "INTEGER", "INTEGER", "INTEGER",
+                                     "NUMERIC", -1, 0, "REAL", "REAL",
+                                     "TEXT", 0, "TEXT", "TEXT", 0, "TEXT",
+                                     "TEXT", "TEXT", "BLOB", "TEXT", "TEXT", "TEXT", "TEXT", "TEXT", "TEXT", "TEXT"};
+    static const TypeMapping kMySql{"TINYINT(1)", "TINYINT", "SMALLINT", "INT", "BIGINT",
+                                    "DECIMAL", 18, 2, "FLOAT", "DOUBLE",
+                                    "CHAR(%1)", 255, "VARCHAR(%1)", "VARCHAR(255)", 16383, "TEXT",
+                                    "TEXT", "LONGTEXT", "LONGBLOB", "DATE", "TIME", "DATETIME", "DATETIME", "DATETIME", "JSON", "CHAR(36)"};
+    static const TypeMapping kPostgres{"BOOLEAN", "SMALLINT", "SMALLINT", "INTEGER", "BIGINT",
+                                       "NUMERIC", 0, 0, "REAL", "DOUBLE PRECISION",
+                                       "CHAR(%1)", 0, "VARCHAR(%1)", "TEXT", 0, "TEXT",
+                                       "TEXT", "TEXT", "BYTEA", "DATE", "TIME", "TIMESTAMP", "TIMESTAMP", "TIMESTAMPTZ", "JSONB", "UUID"};
+    static const TypeMapping kSqlServer{"BIT", "TINYINT", "SMALLINT", "INT", "BIGINT",
+                                        "DECIMAL", 18, 2, "REAL", "FLOAT",
+                                        "NCHAR(%1)", 4000, "NVARCHAR(%1)", "NVARCHAR(255)", 4000, "NVARCHAR(MAX)",
+                                        "NVARCHAR(MAX)", "NVARCHAR(MAX)", "VARBINARY(MAX)", "DATE", "TIME", "DATETIME2", "DATETIME2", "DATETIMEOFFSET", "NVARCHAR(MAX)", "UNIQUEIDENTIFIER"};
+    static const TypeMapping kOracle{"NUMBER(1)", "NUMBER(3)", "NUMBER(5)", "NUMBER(10)", "NUMBER(19)",
+                                     "NUMBER", 0, 0, "BINARY_FLOAT", "BINARY_DOUBLE",
+                                     "CHAR(%1)", 2000, "VARCHAR2(%1)", "VARCHAR2(255)", 4000, "CLOB",
+                                     "CLOB", "CLOB", "BLOB", "DATE", "VARCHAR2(32)", "TIMESTAMP", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "CLOB", "VARCHAR2(36)"};
+    static const TypeMapping kDameng{"BIT", "TINYINT", "SMALLINT", "INT", "BIGINT",
+                                     "DECIMAL", 18, 2, "FLOAT", "DOUBLE",
+                                     "CHAR(%1)", 0, "VARCHAR(%1)", "VARCHAR(255)", 0, "VARCHAR(255)",
+                                     "TEXT", "CLOB", "BLOB", "DATE", "TIME", "TIMESTAMP", "TIMESTAMP", "TIMESTAMP WITH TIME ZONE", "TEXT", "VARCHAR(36)"};
+    static const TypeMapping kDuckDb{"BOOLEAN", "TINYINT", "SMALLINT", "INTEGER", "BIGINT",
+                                     "DECIMAL", 18, 3, "FLOAT", "DOUBLE",
+                                     "VARCHAR(%1)", 0, "VARCHAR(%1)", "VARCHAR", 0, "VARCHAR",
+                                     "VARCHAR", "VARCHAR", "BLOB", "DATE", "TIME", "TIMESTAMP", "TIMESTAMP", "TIMESTAMPTZ", "JSON", "UUID"};
+    static const TypeMapping kGeneric{"BOOLEAN", "SMALLINT", "SMALLINT", "INTEGER", "BIGINT",
+                                      "DECIMAL", 18, 2, "REAL", "DOUBLE PRECISION",
+                                      "CHAR(%1)", 0, "VARCHAR(%1)", "VARCHAR(255)", 0, "VARCHAR(255)",
+                                      "TEXT", "CLOB", "BLOB", "DATE", "TIME", "TIMESTAMP", "TIMESTAMP", "TIMESTAMP", "TEXT", "VARCHAR(36)"};
 
-    if (isPostgresFamily(targetKind)) {
-        switch (parsed.kind) {
-        case CanonType::Bool:
-            return QStringLiteral("BOOLEAN");
-        case CanonType::TinyInt:
-        case CanonType::SmallInt:
-            return QStringLiteral("SMALLINT");
-        case CanonType::Int:
-            return QStringLiteral("INTEGER");
-        case CanonType::BigInt:
-            return QStringLiteral("BIGINT");
-        case CanonType::Decimal:
-            return formatDecimal(QStringLiteral("NUMERIC"), n, s, 0, 0);
-        case CanonType::Float:
-            return QStringLiteral("REAL");
-        case CanonType::Double:
-            return QStringLiteral("DOUBLE PRECISION");
-        case CanonType::Char:
-            return QStringLiteral("CHAR(%1)").arg(n > 0 ? n : 1);
-        case CanonType::VarChar:
-            return n > 0 ? QStringLiteral("VARCHAR(%1)").arg(n) : QStringLiteral("TEXT");
-        case CanonType::Text:
-        case CanonType::Clob:
-            return QStringLiteral("TEXT");
-        case CanonType::Blob:
-            return QStringLiteral("BYTEA");
-        case CanonType::Date:
-            return QStringLiteral("DATE");
-        case CanonType::Time:
-            return QStringLiteral("TIME");
-        case CanonType::DateTime:
-            return QStringLiteral("TIMESTAMP");
-        case CanonType::Timestamp:
-            return parsed.withTimeZone ? QStringLiteral("TIMESTAMPTZ") : QStringLiteral("TIMESTAMP");
-        case CanonType::Json:
-            return QStringLiteral("JSONB");
-        case CanonType::Uuid:
-            return QStringLiteral("UUID");
-        case CanonType::Unknown:
-            return trimmed;
-        }
-    }
+    const TypeMapping *m = &kGeneric;
+    if (isSqliteFamily(targetKind))
+        m = &kSqlite;
+    else if (isMySqlFamily(targetKind))
+        m = &kMySql;
+    else if (isPostgresFamily(targetKind))
+        m = &kPostgres;
+    else if (targetKind == K::SQLServer)
+        m = &kSqlServer;
+    else if (isOracleFamily(targetKind))
+        m = &kOracle;
+    else if (targetKind == K::Dameng)
+        m = &kDameng;
+    else if (targetKind == K::DuckDb)
+        m = &kDuckDb;
 
-    if (targetKind == K::SQLServer) {
-        switch (parsed.kind) {
-        case CanonType::Bool:
-            return QStringLiteral("BIT");
-        case CanonType::TinyInt:
-            return QStringLiteral("TINYINT");
-        case CanonType::SmallInt:
-            return QStringLiteral("SMALLINT");
-        case CanonType::Int:
-            return QStringLiteral("INT");
-        case CanonType::BigInt:
-            return QStringLiteral("BIGINT");
-        case CanonType::Decimal:
-            return formatDecimal(QStringLiteral("DECIMAL"), n, s, 18, 2);
-        case CanonType::Float:
-            return QStringLiteral("REAL");
-        case CanonType::Double:
-            return QStringLiteral("FLOAT");
-        case CanonType::Char:
-            return QStringLiteral("NCHAR(%1)").arg(n > 0 ? qMin(n, 4000) : 1);
-        case CanonType::VarChar:
-            if (n > 4000)
-                return QStringLiteral("NVARCHAR(MAX)");
-            return QStringLiteral("NVARCHAR(%1)").arg(n > 0 ? n : 255);
-        case CanonType::Text:
-        case CanonType::Clob:
-        case CanonType::Json:
-            return QStringLiteral("NVARCHAR(MAX)");
-        case CanonType::Blob:
-            return QStringLiteral("VARBINARY(MAX)");
-        case CanonType::Date:
-            return QStringLiteral("DATE");
-        case CanonType::Time:
-            return QStringLiteral("TIME");
-        case CanonType::DateTime:
-        case CanonType::Timestamp:
-            return parsed.withTimeZone ? QStringLiteral("DATETIMEOFFSET") : QStringLiteral("DATETIME2");
-        case CanonType::Uuid:
-            return QStringLiteral("UNIQUEIDENTIFIER");
-        case CanonType::Unknown:
-            return trimmed;
-        }
-    }
+    const auto fmtChar = [&](const char *fmt, int maxLen) -> QString {
+        const QString f = QString::fromLatin1(fmt);
+        if (!f.contains(QLatin1String("%1")))
+            return f;
+        const int len = n > 0 ? (maxLen > 0 ? qMin(n, maxLen) : n) : 1;
+        return f.arg(len);
+    };
+    const auto fmtVarChar = [&]() -> QString {
+        const QString f = QString::fromLatin1(m->varCharFmt);
+        if (!f.contains(QLatin1String("%1")))
+            return f;
+        if (m->varCharMax > 0 && n > m->varCharMax)
+            return QString::fromLatin1(m->varCharOverflow);
+        return n > 0 ? f.arg(n) : QString::fromLatin1(m->varCharFallback);
+    };
 
-    if (isOracleFamily(targetKind)) {
-        switch (parsed.kind) {
-        case CanonType::Bool:
-            return QStringLiteral("NUMBER(1)");
-        case CanonType::TinyInt:
-            return QStringLiteral("NUMBER(3)");
-        case CanonType::SmallInt:
-            return QStringLiteral("NUMBER(5)");
-        case CanonType::Int:
-            return QStringLiteral("NUMBER(10)");
-        case CanonType::BigInt:
-            return QStringLiteral("NUMBER(19)");
-        case CanonType::Decimal:
-            return formatDecimal(QStringLiteral("NUMBER"), n, s, 0, 0);
-        case CanonType::Float:
-            return QStringLiteral("BINARY_FLOAT");
-        case CanonType::Double:
-            return QStringLiteral("BINARY_DOUBLE");
-        case CanonType::Char:
-            return QStringLiteral("CHAR(%1)").arg(n > 0 ? qMin(n, 2000) : 1);
-        case CanonType::VarChar:
-            if (n > 4000)
-                return QStringLiteral("CLOB");
-            return QStringLiteral("VARCHAR2(%1)").arg(n > 0 ? n : 255);
-        case CanonType::Text:
-        case CanonType::Clob:
-        case CanonType::Json:
-            return QStringLiteral("CLOB");
-        case CanonType::Blob:
-            return QStringLiteral("BLOB");
-        case CanonType::Date:
-            return QStringLiteral("DATE");
-        case CanonType::Time:
-            return QStringLiteral("VARCHAR2(32)");
-        case CanonType::DateTime:
-            return QStringLiteral("TIMESTAMP");
-        case CanonType::Timestamp:
-            return parsed.withTimeZone ? QStringLiteral("TIMESTAMP WITH TIME ZONE") : QStringLiteral("TIMESTAMP");
-        case CanonType::Uuid:
-            return QStringLiteral("VARCHAR2(36)");
-        case CanonType::Unknown:
-            return trimmed;
-        }
+    if (parsed.kind == CanonType::Bool) return QString::fromLatin1(m->boolT);
+    if (parsed.kind == CanonType::TinyInt) return QString::fromLatin1(m->tinyIntT);
+    if (parsed.kind == CanonType::SmallInt) return QString::fromLatin1(m->smallIntT);
+    if (parsed.kind == CanonType::Int) return QString::fromLatin1(m->intT);
+    if (parsed.kind == CanonType::BigInt) return QString::fromLatin1(m->bigIntT);
+    if (parsed.kind == CanonType::Decimal) {
+        return m->decDefaultP < 0 ? QString::fromLatin1(m->decimalBase)
+                                  : formatDecimal(QString::fromLatin1(m->decimalBase), n, s, m->decDefaultP, m->decDefaultS);
     }
-
-    if (targetKind == K::Dameng) {
-        switch (parsed.kind) {
-        case CanonType::Bool:
-            return QStringLiteral("BIT");
-        case CanonType::TinyInt:
-            return QStringLiteral("TINYINT");
-        case CanonType::SmallInt:
-            return QStringLiteral("SMALLINT");
-        case CanonType::Int:
-            return QStringLiteral("INT");
-        case CanonType::BigInt:
-            return QStringLiteral("BIGINT");
-        case CanonType::Decimal:
-            return formatDecimal(QStringLiteral("DECIMAL"), n, s, 18, 2);
-        case CanonType::Float:
-            return QStringLiteral("FLOAT");
-        case CanonType::Double:
-            return QStringLiteral("DOUBLE");
-        case CanonType::Char:
-            return QStringLiteral("CHAR(%1)").arg(n > 0 ? n : 1);
-        case CanonType::VarChar:
-            return QStringLiteral("VARCHAR(%1)").arg(n > 0 ? n : 255);
-        case CanonType::Text:
-        case CanonType::Json:
-            return QStringLiteral("TEXT");
-        case CanonType::Clob:
-            return QStringLiteral("CLOB");
-        case CanonType::Blob:
-            return QStringLiteral("BLOB");
-        case CanonType::Date:
-            return QStringLiteral("DATE");
-        case CanonType::Time:
-            return QStringLiteral("TIME");
-        case CanonType::DateTime:
-        case CanonType::Timestamp:
-            return parsed.withTimeZone ? QStringLiteral("TIMESTAMP WITH TIME ZONE") : QStringLiteral("TIMESTAMP");
-        case CanonType::Uuid:
-            return QStringLiteral("VARCHAR(36)");
-        case CanonType::Unknown:
-            return trimmed;
-        }
+    if (parsed.kind == CanonType::Float) return QString::fromLatin1(m->floatT);
+    if (parsed.kind == CanonType::Double) return QString::fromLatin1(m->doubleT);
+    if (parsed.kind == CanonType::Char) {
+        return (targetKind == K::DuckDb && n <= 0) ? QString::fromLatin1(m->varCharFallback)
+                                                   : fmtChar(m->charFmt, m->charMax);
     }
-
-    if (targetKind == K::DuckDb) {
-        switch (parsed.kind) {
-        case CanonType::Bool:
-            return QStringLiteral("BOOLEAN");
-        case CanonType::TinyInt:
-            return QStringLiteral("TINYINT");
-        case CanonType::SmallInt:
-            return QStringLiteral("SMALLINT");
-        case CanonType::Int:
-            return QStringLiteral("INTEGER");
-        case CanonType::BigInt:
-            return QStringLiteral("BIGINT");
-        case CanonType::Decimal:
-            return formatDecimal(QStringLiteral("DECIMAL"), n, s, 18, 3);
-        case CanonType::Float:
-            return QStringLiteral("FLOAT");
-        case CanonType::Double:
-            return QStringLiteral("DOUBLE");
-        case CanonType::Char:
-        case CanonType::VarChar:
-            return n > 0 ? QStringLiteral("VARCHAR(%1)").arg(n) : QStringLiteral("VARCHAR");
-        case CanonType::Text:
-        case CanonType::Clob:
-            return QStringLiteral("VARCHAR");
-        case CanonType::Blob:
-            return QStringLiteral("BLOB");
-        case CanonType::Date:
-            return QStringLiteral("DATE");
-        case CanonType::Time:
-            return QStringLiteral("TIME");
-        case CanonType::DateTime:
-            return QStringLiteral("TIMESTAMP");
-        case CanonType::Timestamp:
-            return parsed.withTimeZone ? QStringLiteral("TIMESTAMPTZ") : QStringLiteral("TIMESTAMP");
-        case CanonType::Json:
-            return QStringLiteral("JSON");
-        case CanonType::Uuid:
-            return QStringLiteral("UUID");
-        case CanonType::Unknown:
-            return trimmed;
-        }
+    if (parsed.kind == CanonType::VarChar) return fmtVarChar();
+    if (parsed.kind == CanonType::Text) return QString::fromLatin1(m->textT);
+    if (parsed.kind == CanonType::Clob) return QString::fromLatin1(m->clobT);
+    if (parsed.kind == CanonType::Blob) return QString::fromLatin1(m->blobT);
+    if (parsed.kind == CanonType::Date) return QString::fromLatin1(m->dateT);
+    if (parsed.kind == CanonType::Time) return QString::fromLatin1(m->timeT);
+    if (parsed.kind == CanonType::DateTime) return QString::fromLatin1(m->dateTimeT);
+    if (parsed.kind == CanonType::Timestamp) {
+        return QString::fromLatin1(parsed.withTimeZone ? m->timestampTzT : m->timestampT);
     }
-
-    // Generic SQL fallback.
-    switch (parsed.kind) {
-    case CanonType::Bool:
-        return QStringLiteral("BOOLEAN");
-    case CanonType::TinyInt:
-    case CanonType::SmallInt:
-        return QStringLiteral("SMALLINT");
-    case CanonType::Int:
-        return QStringLiteral("INTEGER");
-    case CanonType::BigInt:
-        return QStringLiteral("BIGINT");
-    case CanonType::Decimal:
-        return formatDecimal(QStringLiteral("DECIMAL"), n, s, 18, 2);
-    case CanonType::Float:
-        return QStringLiteral("REAL");
-    case CanonType::Double:
-        return QStringLiteral("DOUBLE PRECISION");
-    case CanonType::Char:
-        return QStringLiteral("CHAR(%1)").arg(n > 0 ? n : 1);
-    case CanonType::VarChar:
-        return QStringLiteral("VARCHAR(%1)").arg(n > 0 ? n : 255);
-    case CanonType::Text:
-    case CanonType::Json:
-        return QStringLiteral("TEXT");
-    case CanonType::Clob:
-        return QStringLiteral("CLOB");
-    case CanonType::Blob:
-        return QStringLiteral("BLOB");
-    case CanonType::Date:
-        return QStringLiteral("DATE");
-    case CanonType::Time:
-        return QStringLiteral("TIME");
-    case CanonType::DateTime:
-    case CanonType::Timestamp:
-        return QStringLiteral("TIMESTAMP");
-    case CanonType::Uuid:
-        return QStringLiteral("VARCHAR(36)");
-    case CanonType::Unknown:
-        return trimmed;
-    }
+    if (parsed.kind == CanonType::Json) return QString::fromLatin1(m->jsonT);
+    if (parsed.kind == CanonType::Uuid) return QString::fromLatin1(m->uuidT);
     return trimmed;
 }
 

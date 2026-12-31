@@ -64,71 +64,43 @@ constexpr int kTitleRangesRole = Qt::UserRole + 6;
 constexpr int kShortcutRole = Qt::UserRole + 7;
 constexpr int kMaxQueryLength = 512;
 
-QString kindDisplayLabel(QuickJumpKind kind) {
-    switch (kind) {
-    case QuickJumpKind::Tab:
-        return quesail::trText(QStringLiteral("标签页"));
-    case QuickJumpKind::Connection:
-        return quesail::trText(QStringLiteral("连接"));
-    case QuickJumpKind::Table:
-        return quesail::trText(QStringLiteral("表"));
-    case QuickJumpKind::View:
-        return quesail::trText(QStringLiteral("视图"));
-    case QuickJumpKind::Routine:
-        return quesail::trText(QStringLiteral("程序"));
-    case QuickJumpKind::Action:
-        return quesail::trText(QStringLiteral("动作"));
-    case QuickJumpKind::History:
-        return quesail::trText(QStringLiteral("历史"));
-    case QuickJumpKind::Snippet:
-        return quesail::trText(QStringLiteral("片段"));
+struct QuickJumpKindMeta {
+    QuickJumpKind kind;
+    int index;
+    const char *label;
+    const char *objectSuffix;
+    quesail::ui::QuickActionIcon icon;
+};
+
+constexpr QuickJumpKindMeta kQuickJumpKindMeta[] = {
+    {QuickJumpKind::Tab, 0, "标签页", "Tab", quesail::ui::QuickActionIcon::Document},
+    {QuickJumpKind::Connection, 1, "连接", "Connection", quesail::ui::QuickActionIcon::Plug},
+    {QuickJumpKind::Table, 2, "表", "Table", quesail::ui::QuickActionIcon::Tables},
+    {QuickJumpKind::View, 3, "视图", "View", quesail::ui::QuickActionIcon::Views},
+    {QuickJumpKind::Routine, 4, "程序", "Routine", quesail::ui::QuickActionIcon::Functions},
+    {QuickJumpKind::Action, 5, "动作", "Action", quesail::ui::QuickActionIcon::Run},
+    {QuickJumpKind::History, 6, "历史", "History", quesail::ui::QuickActionIcon::Query},
+    {QuickJumpKind::Snippet, 7, "片段", "Snippet", quesail::ui::QuickActionIcon::Folder},
+};
+
+const QuickJumpKindMeta &findQuickJumpMeta(QuickJumpKind kind) {
+    for (int i = 0; i < int(sizeof(kQuickJumpKindMeta) / sizeof(kQuickJumpKindMeta[0])); ++i) {
+        if (kQuickJumpKindMeta[i].kind == kind)
+            return kQuickJumpKindMeta[i];
     }
-    return quesail::trText(QStringLiteral("对象"));
+    return kQuickJumpKindMeta[0];
+}
+
+QString kindDisplayLabel(QuickJumpKind kind) {
+    return quesail::trText(QString::fromUtf8(findQuickJumpMeta(kind).label));
 }
 
 QString kindObjectSuffix(QuickJumpKind kind) {
-    switch (kind) {
-    case QuickJumpKind::Tab:
-        return QStringLiteral("Tab");
-    case QuickJumpKind::Connection:
-        return QStringLiteral("Connection");
-    case QuickJumpKind::Table:
-        return QStringLiteral("Table");
-    case QuickJumpKind::View:
-        return QStringLiteral("View");
-    case QuickJumpKind::Routine:
-        return QStringLiteral("Routine");
-    case QuickJumpKind::Action:
-        return QStringLiteral("Action");
-    case QuickJumpKind::History:
-        return QStringLiteral("History");
-    case QuickJumpKind::Snippet:
-        return QStringLiteral("Snippet");
-    }
-    return QStringLiteral("Other");
+    return QString::fromLatin1(findQuickJumpMeta(kind).objectSuffix);
 }
 
 QIcon kindDisplayIcon(QuickJumpKind kind) {
-    using Icon = quesail::ui::QuickActionIcon;
-    switch (kind) {
-    case QuickJumpKind::Tab:
-        return quesail::ui::quickActionIcon(Icon::Document, false);
-    case QuickJumpKind::Connection:
-        return quesail::ui::quickActionIcon(Icon::Plug, false);
-    case QuickJumpKind::Table:
-        return quesail::ui::quickActionIcon(Icon::Tables, false);
-    case QuickJumpKind::View:
-        return quesail::ui::quickActionIcon(Icon::Views, false);
-    case QuickJumpKind::Routine:
-        return quesail::ui::quickActionIcon(Icon::Functions, false);
-    case QuickJumpKind::Action:
-        return quesail::ui::quickActionIcon(Icon::Run, false);
-    case QuickJumpKind::History:
-        return quesail::ui::quickActionIcon(Icon::Query, false);
-    case QuickJumpKind::Snippet:
-        return quesail::ui::quickActionIcon(Icon::Folder, false);
-    }
-    return quesail::ui::quickActionIcon(Icon::Document, false);
+    return quesail::ui::quickActionIcon(findQuickJumpMeta(kind).icon, false);
 }
 
 struct BadgeColors {
@@ -138,25 +110,17 @@ struct BadgeColors {
 };
 
 BadgeColors kindBadgeColors(QuickJumpKind kind, const ThemeColorTokens &c) {
-    switch (kind) {
-    case QuickJumpKind::Tab:
-        return {QColor(c.bgSelected), QColor(c.accent), QColor(c.accentBorder)};
-    case QuickJumpKind::Connection:
-        return {QColor(c.badgeDevBg), QColor(c.badgeDevFg), QColor(c.badgeDevFg)};
-    case QuickJumpKind::Table:
-        return {QColor(c.bgSubtle), QColor(c.textSecondary), QColor(c.border)};
-    case QuickJumpKind::View:
-        return {QColor(c.badgeStagingBg), QColor(c.badgeStagingFg), QColor(c.badgeStagingFg)};
-    case QuickJumpKind::Routine:
-        return {QColor(c.badgeTestBg), QColor(c.badgeTestFg), QColor(c.badgeTestFg)};
-    case QuickJumpKind::Action:
-        return {QColor(c.accentSoft), QColor(c.accent), QColor(c.accentBorder)};
-    case QuickJumpKind::History:
-        return {QColor(c.bgSubtle), QColor(c.warning), QColor(c.border)};
-    case QuickJumpKind::Snippet:
-        return {QColor(c.badgeDevBg), QColor(c.success), QColor(c.border)};
-    }
-    return {QColor(c.bgSubtle), QColor(c.textSecondary), QColor(c.border)};
+    const BadgeColors table[] = {
+        {QColor(c.bgSelected), QColor(c.accent), QColor(c.accentBorder)},
+        {QColor(c.badgeDevBg), QColor(c.badgeDevFg), QColor(c.badgeDevFg)},
+        {QColor(c.bgSubtle), QColor(c.textSecondary), QColor(c.border)},
+        {QColor(c.badgeStagingBg), QColor(c.badgeStagingFg), QColor(c.badgeStagingFg)},
+        {QColor(c.badgeTestBg), QColor(c.badgeTestFg), QColor(c.badgeTestFg)},
+        {QColor(c.accentSoft), QColor(c.accent), QColor(c.accentBorder)},
+        {QColor(c.bgSubtle), QColor(c.warning), QColor(c.border)},
+        {QColor(c.badgeDevBg), QColor(c.success), QColor(c.border)},
+    };
+    return table[findQuickJumpMeta(kind).index];
 }
 
 struct MatchOutcome {
@@ -883,25 +847,7 @@ void QuickJumpDialog::showEvent(QShowEvent *event) {
 }
 
 int QuickJumpDialog::kindIndex(QuickJumpKind kind) {
-    switch (kind) {
-    case QuickJumpKind::Tab:
-        return 0;
-    case QuickJumpKind::Connection:
-        return 1;
-    case QuickJumpKind::Table:
-        return 2;
-    case QuickJumpKind::View:
-        return 3;
-    case QuickJumpKind::Routine:
-        return 4;
-    case QuickJumpKind::Action:
-        return 5;
-    case QuickJumpKind::History:
-        return 6;
-    case QuickJumpKind::Snippet:
-        return 7;
-    }
-    return 0;
+    return findQuickJumpMeta(kind).index;
 }
 
 void QuickJumpDialog::onScopeAllClicked() {

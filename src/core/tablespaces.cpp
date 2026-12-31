@@ -766,46 +766,23 @@ CatalogObjectDetails readDatabaseTablespaceSettings(Database& db, const Connecti
 }
 
 TablespaceFamily tablespaceFamily(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::PostgreSQL: case DatabaseKind::CustomPostgres: case DatabaseKind::TimescaleDb:
-    case DatabaseKind::PolarDbPostgres: case DatabaseKind::IvorySql: case DatabaseKind::HighGo:
-    case DatabaseKind::Vastbase: case DatabaseKind::GBase8c: case DatabaseKind::OpenTenBase:
-    case DatabaseKind::Cloudberry: case DatabaseKind::OpenGauss: case DatabaseKind::MogDb:
-    case DatabaseKind::GaussDb: case DatabaseKind::Kingbase: case DatabaseKind::UxDb:
-        return Family::PostgreSql;
-    case DatabaseKind::YugabyteDb:
-        return Family::Yugabyte;
-    case DatabaseKind::Oracle:
-        return Family::Oracle;
-    case DatabaseKind::OceanBaseOracle:
-        return Family::OceanBaseOracle;
-    case DatabaseKind::OceanBase:
-        return Family::OceanBaseMySql;
-    case DatabaseKind::MySQL:
-    case DatabaseKind::CustomMySql:
-    case DatabaseKind::PolarDbMySql:
-    case DatabaseKind::PolarDbXStandard:
-    case DatabaseKind::GreatSql:
-        return Family::MySql;
-    case DatabaseKind::MariaDB:
-        return Family::MariaDb;
-    case DatabaseKind::Dameng:
-        return Family::Dameng;
-    case DatabaseKind::Db2:
-        return Family::Db2;
-    case DatabaseKind::YashanDb:
-        return Family::YashanDb;
-    case DatabaseKind::GoldenDb:
-        return Family::GoldenDb;
-    case DatabaseKind::GBase8a: return Family::GBase8a;
-    case DatabaseKind::SQLServer: return Family::SqlServer;
-    case DatabaseKind::Informix:
-    case DatabaseKind::GBase8s: return Family::Informix;
-    case DatabaseKind::Oscar: return Family::Oscar;
-    case DatabaseKind::XuguDb: return Family::XuguDb;
-    case DatabaseKind::ClickHouse: return Family::ClickHouse;
-    default: return Family::Unsupported;
-    }
+    static constexpr struct { DatabaseKind kind; Family family; } kTable[] = {
+        {DatabaseKind::PostgreSQL, Family::PostgreSql}, {DatabaseKind::CustomPostgres, Family::PostgreSql}, {DatabaseKind::TimescaleDb, Family::PostgreSql},
+        {DatabaseKind::PolarDbPostgres, Family::PostgreSql}, {DatabaseKind::IvorySql, Family::PostgreSql}, {DatabaseKind::HighGo, Family::PostgreSql},
+        {DatabaseKind::Vastbase, Family::PostgreSql}, {DatabaseKind::GBase8c, Family::PostgreSql}, {DatabaseKind::OpenTenBase, Family::PostgreSql},
+        {DatabaseKind::Cloudberry, Family::PostgreSql}, {DatabaseKind::OpenGauss, Family::PostgreSql}, {DatabaseKind::MogDb, Family::PostgreSql},
+        {DatabaseKind::GaussDb, Family::PostgreSql}, {DatabaseKind::Kingbase, Family::PostgreSql}, {DatabaseKind::UxDb, Family::PostgreSql},
+        {DatabaseKind::YugabyteDb, Family::Yugabyte}, {DatabaseKind::Oracle, Family::Oracle}, {DatabaseKind::OceanBaseOracle, Family::OceanBaseOracle},
+        {DatabaseKind::OceanBase, Family::OceanBaseMySql}, {DatabaseKind::MySQL, Family::MySql}, {DatabaseKind::CustomMySql, Family::MySql},
+        {DatabaseKind::PolarDbMySql, Family::MySql}, {DatabaseKind::PolarDbXStandard, Family::MySql}, {DatabaseKind::GreatSql, Family::MySql},
+        {DatabaseKind::MariaDB, Family::MariaDb}, {DatabaseKind::Dameng, Family::Dameng}, {DatabaseKind::Db2, Family::Db2},
+        {DatabaseKind::YashanDb, Family::YashanDb}, {DatabaseKind::GoldenDb, Family::GoldenDb}, {DatabaseKind::GBase8a, Family::GBase8a},
+        {DatabaseKind::SQLServer, Family::SqlServer}, {DatabaseKind::Informix, Family::Informix}, {DatabaseKind::GBase8s, Family::Informix},
+        {DatabaseKind::Oscar, Family::Oscar}, {DatabaseKind::XuguDb, Family::XuguDb}, {DatabaseKind::ClickHouse, Family::ClickHouse},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i)
+        if (kTable[i].kind == kind) return kTable[i].family;
+    return Family::Unsupported;
 }
 
 bool oceanBaseTablespaceDdlLimited(const ConnectionProfile& profile, const CatalogNode& node) {

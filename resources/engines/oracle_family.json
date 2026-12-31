@@ -10,6 +10,11 @@
       "scopeMode": "schema_only",
       "upsertStyle": "sql_merge",
       "dummyFromClause": " FROM DUAL",
+      "identifierQuoteOpen": "\"",
+      "identifierQuoteClose": "\"",
+      "paginationStyle": "fetch_first",
+      "defaultSchema": "",
+      "uriScheme": "oracle",
       "defaultPort": 1521,
       "capabilities": {
         "transactions": true,
@@ -19,7 +24,12 @@
         "gaussCatalog": false,
         "renamedCatalog": false,
         "distributed": false,
-        "tableDesignJdbc": false
+        "tableDesignJdbc": false,
+        "supportsSchemas": true,
+        "supportsSequences": true,
+        "supportsExplain": true,
+        "supportsTransactionalDdl": false,
+        "supportsReturning": false
       }
     },
     {

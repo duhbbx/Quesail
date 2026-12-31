@@ -5,5 +5,6 @@
     <file>oracle_family.json</file>
     <file>core_sql_family.json</file>
     <file>redis_family.json</file>
+    <file>nosql_extended_family.json</file>
   </qresource>
 </RCC>

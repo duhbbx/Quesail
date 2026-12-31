@@ -21,11 +21,11 @@ SWITCH_RE = re.compile(r"\bswitch\s*\([^)]*(?:driver|kind|DatabaseKind)[^)]*\)")
 # Ratchet ceilings (only tighten downward; never raise without an ADR update).
 MAX_DATABASE_VIRTUALS = 33
 SWITCH_LIMITS = {
-    "src/core": 154,
+    "src/core": 81,
     "src/drivers": 12,
-    "apps/desktop": 80,
+    "apps/desktop": 51,
 }
-MAX_SWITCH_TOTAL = 246
+MAX_SWITCH_TOTAL = 144
 
 
 def count_database_virtuals() -> int:

@@ -40,18 +40,17 @@ struct HttpResponse {
 };
 
 int defaultPortForKind(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Alertmanager:
-        return 9093;
-    case DatabaseKind::Grafana:
-        return 3000;
-    case DatabaseKind::Sentry:
-        return 443;
-    case DatabaseKind::Pyroscope:
-        return 4040;
-    default:
-        return 80;
+    static constexpr struct { DatabaseKind kind; int port; } kTable[] = {
+        {DatabaseKind::Alertmanager, 9093},
+        {DatabaseKind::Grafana, 3000},
+        {DatabaseKind::Sentry, 443},
+        {DatabaseKind::Pyroscope, 4040},
+    };
+    for (int i = 0; i < int(sizeof(kTable) / sizeof(kTable[0])); ++i) {
+        if (kTable[i].kind == kind)
+            return kTable[i].port;
     }
+    return 80;
 }
 
 int clampTimeoutMs(int timeoutMs) {

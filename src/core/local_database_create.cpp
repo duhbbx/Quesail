@@ -131,18 +131,16 @@ void createSqliteFile(const QString& absPath, const LocalDatabaseCreateOptions& 
 }
 
 QString stageExtensionFor(const LocalDatabaseCreateOptions& options) {
-    switch (options.driver) {
-    case DatabaseKind::SQLite: return QStringLiteral(".db");
-    case DatabaseKind::DuckDb: return QStringLiteral(".duckdb");
-    case DatabaseKind::H2:
-    case DatabaseKind::H2Legacy: return QStringLiteral(".mv.db");
-    case DatabaseKind::Firebird: return QStringLiteral(".fdb");
-    case DatabaseKind::Access:
+    if (options.driver == DatabaseKind::SQLite) return QStringLiteral(".db");
+    if (options.driver == DatabaseKind::DuckDb) return QStringLiteral(".duckdb");
+    if (options.driver == DatabaseKind::H2 || options.driver == DatabaseKind::H2Legacy) return QStringLiteral(".mv.db");
+    if (options.driver == DatabaseKind::Firebird) return QStringLiteral(".fdb");
+    if (options.driver == DatabaseKind::Access) {
         return isAccessMdbVersion(effectiveAccessFormatVersion(options.accessFormatVersion))
                    ? QStringLiteral(".mdb")
                    : QStringLiteral(".accdb");
-    default: return QString{};
     }
+    return QString{};
 }
 
 bool duckDbDriverReady() {
