@@ -123,6 +123,9 @@ run_check "[24/24] Checking Schema-First RPC contracts & legacy monolith ratchet
 run_check "[25/25] Checking navigation menu capability boundary & handler coverage..." \
   python3 scripts/check-nav-menu-boundary.py
 
+run_check "[26/26] Checking SQL dialect compatibility & folded-driver hygiene..." \
+  python3 scripts/check-sql-compat.py "${DIFF_ARGS[@]}"
+
 echo ""
 echo "=== UI / i18n / Theme Standards Summary ==="
 for line in "${SUMMARY_LINES[@]}"; do
