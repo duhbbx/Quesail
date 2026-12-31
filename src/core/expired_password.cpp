@@ -5,6 +5,7 @@
 #include "quesail/app_logger.hpp"
 #include "quesail/connection_options.hpp"
 #include "quesail/credentials.hpp"
+#include "database_plugin_dispatch.hpp"
 #include "quesail/driver_plugin_registry.hpp"
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
@@ -18,31 +19,12 @@
 #include <QRegularExpression>
 #include <stdexcept>
 
-#ifdef QUESAIL_HAS_MYSQL
-#include <mysql.h>
-#endif
-
 namespace quesail {
 
 #ifdef QUESAIL_HAS_ORACLE
 void changeOracleExpiredPasswordNative(const ConnectionProfile &p,
                                        const QString &oldPassword,
                                        const QString &newPassword);
-#endif
-#ifdef QUESAIL_HAS_SQLSERVER
-QString microsoftOdbcDriver(SqlServerOdbcDriver);
-void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile &p,
-                                        const QString &oldPassword,
-                                        const QString &newPassword);
-#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-static QString microsoftOdbcDriver(SqlServerOdbcDriver preferred) {
-    return DriverPluginRegistry::instance().sqlServerOdbcDriver(preferred);
-}
-static void changeSqlServerExpiredPasswordOdbc(const ConnectionProfile &p,
-                                               const QString &oldPassword,
-                                               const QString &newPassword) {
-    DriverPluginRegistry::instance().changeSqlServerExpiredPassword(p, oldPassword, newPassword);
-}
 #endif
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
 bool oceanBaseOracleClientAvailable();
@@ -128,94 +110,13 @@ bool resolveSqlServerWillUseJdbcThin(const ConnectionProfile &p) {
 #ifdef QUESAIL_HAS_JDBC
     if (!useThin && p.advanced.sqlServerDriverMode == SqlServerDriverMode::Automatic &&
         p.advanced.sqlServerOdbcDriver == SqlServerOdbcDriver::Automatic) {
-#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-        useThin = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty();
-#else
-        useThin = true;
-#endif
+        useThin = hasSqlServerNativeDriver()
+            ? resolveMicrosoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty()
+            : true;
     }
 #endif
     return useThin;
 }
-
-#ifdef QUESAIL_HAS_MYSQL
-void changeMySqlExpiredPasswordDirect(const ConnectionProfile &p,
-                                      const QString &oldPassword,
-                                      const QString &newPassword) {
-    MYSQL *conn = mysql_init(nullptr);
-    if (!conn)
-        throw std::runtime_error(trText(QStringLiteral("无法创建 MySQL 连接")).toUtf8().constData());
-    struct Guard {
-        MYSQL *db = nullptr;
-        ~Guard() { if (db) mysql_close(db); }
-    } guard{conn};
-
-    const unsigned connectTimeout = unsigned(p.advanced.connectTimeout);
-    const unsigned readTimeout = unsigned(p.advanced.readTimeout);
-    const unsigned writeTimeout = unsigned(p.advanced.writeTimeout);
-    const unsigned protocol = p.advanced.socketFile.isEmpty() ? MYSQL_PROTOCOL_TCP : MYSQL_PROTOCOL_SOCKET;
-    mysql_options(conn, MYSQL_OPT_CONNECT_TIMEOUT, &connectTimeout);
-    mysql_options(conn, MYSQL_OPT_READ_TIMEOUT, &readTimeout);
-    mysql_options(conn, MYSQL_OPT_WRITE_TIMEOUT, &writeTimeout);
-    mysql_options(conn, MYSQL_OPT_PROTOCOL, &protocol);
-    const QByteArray charset = (p.advanced.charset.trimmed().isEmpty() ? QStringLiteral("utf8mb4") : p.advanced.charset.trimmed()).toUtf8();
-    mysql_options(conn, MYSQL_SET_CHARSET_NAME, charset.constData());
-#ifdef MYSQL_OPT_CAN_HANDLE_EXPIRED_PASSWORDS
-#ifdef MARIADB_BASE_VERSION
-    const my_bool canHandle = 1;
-#else
-    const bool canHandle = true;
-#endif
-    mysql_options(conn, MYSQL_OPT_CAN_HANDLE_EXPIRED_PASSWORDS, &canHandle);
-#endif
-#ifdef QUESAIL_MYSQL_HAS_SSL_MODE
-    const auto ssl = !p.tls ? SSL_MODE_DISABLED
-        : p.ssl.verification == SslVerification::Identity && p.ssl.serverName.isEmpty() && p.transportHost.isEmpty()
-            ? SSL_MODE_VERIFY_IDENTITY
-            : p.ssl.verification != SslVerification::Encryption ? SSL_MODE_VERIFY_CA : SSL_MODE_REQUIRED;
-    mysql_options(conn, MYSQL_OPT_SSL_MODE, &ssl);
-#endif
-    if (!p.ssl.caFile.isEmpty()) mysql_options(conn, MYSQL_OPT_SSL_CA, p.ssl.caFile.toUtf8().constData());
-    if (!p.ssl.certificateFile.isEmpty()) mysql_options(conn, MYSQL_OPT_SSL_CERT, p.ssl.certificateFile.toUtf8().constData());
-    if (!p.ssl.keyFile.isEmpty()) mysql_options(conn, MYSQL_OPT_SSL_KEY, p.ssl.keyFile.toUtf8().constData());
-
-    const QByteArray host = (p.transportHost.isEmpty() ? p.host : p.transportHost).toUtf8();
-    const QByteArray user = p.user.toUtf8();
-    QByteArray oldPwd = oldPassword.toUtf8();
-    const QByteArray db = p.database.toUtf8();
-    const QByteArray sock = p.advanced.socketFile.toUtf8();
-    const unsigned port = unsigned(p.transportPort ? p.transportPort : p.port);
-    if (!mysql_real_connect(conn, host.constData(), user.constData(), oldPwd.constData(),
-                            db.isEmpty() ? nullptr : db.constData(), port,
-                            sock.isEmpty() ? nullptr : sock.constData(), CLIENT_FOUND_ROWS)) {
-        oldPwd.fill('\0');
-        throw std::runtime_error(mysql_error(conn));
-    }
-    oldPwd.fill('\0');
-
-    const QString sql = mysqlChangeExpiredPasswordSql(newPassword);
-    QByteArray sqlBytes = sql.toUtf8();
-    if (mysql_real_query(conn, sqlBytes.constData(), static_cast<unsigned long>(sqlBytes.size())) != 0) {
-        const QString firstErr = QString::fromUtf8(mysql_error(conn));
-        const unsigned firstCode = mysql_errno(conn);
-        sqlBytes.fill('\0');
-        // Legacy MySQL 5.6 fallback for syntax error on ALTER USER USER() IDENTIFIED BY
-        if (firstCode == 1064) {
-            QString escaped = newPassword;
-            escaped.replace(QLatin1Char('\\'), QStringLiteral("\\\\"));
-            escaped.replace(QLatin1Char('\''), QStringLiteral("''"));
-            QByteArray fallbackSql = (QStringLiteral("SET PASSWORD = PASSWORD('") + escaped + QStringLiteral("')")).toUtf8();
-            const int rc = mysql_real_query(conn, fallbackSql.constData(), static_cast<unsigned long>(fallbackSql.size()));
-            fallbackSql.fill('\0');
-            if (rc == 0)
-                return;
-            throw std::runtime_error(mysql_error(conn));
-        }
-        throw std::runtime_error(firstErr.toUtf8().constData());
-    }
-    sqlBytes.fill('\0');
-}
-#endif
 
 } // namespace
 
@@ -414,13 +315,9 @@ PasswordChangeResult changeExpiredDatabasePassword(const ConnectionProfile &prof
 #endif
         }
         if (isMySqlProtocolEngine(kind)) {
-#ifdef QUESAIL_HAS_MYSQL
-            changeMySqlExpiredPasswordDirect(p, p.password, newPassword);
+            changeMySqlExpiredPasswordDispatch(p, p.password, newPassword);
             out.succeeded = true;
             return out;
-#else
-            throw std::runtime_error(trText(QStringLiteral("此构建未包含 MySQL 客户端驱动。")).toUtf8().constData());
-#endif
         }
         if (kind == DatabaseKind::OceanBaseOracle) {
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
@@ -445,13 +342,9 @@ PasswordChangeResult changeExpiredDatabasePassword(const ConnectionProfile &prof
                 throw std::runtime_error(
                     trText(QStringLiteral("SQL Server 过期密码在线修改目前仅支持 ODBC 模式，请在连接高级设置中切换为 ODBC 驱动，或联系管理员重置密码。")).toUtf8().constData());
             }
-#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-            changeSqlServerExpiredPasswordOdbc(p, p.password, newPassword);
+            changeSqlServerExpiredPasswordDispatch(p, p.password, newPassword);
             out.succeeded = true;
             return out;
-#else
-            throw std::runtime_error(trText(QStringLiteral("此构建未包含 SQL Server ODBC 驱动。")).toUtf8().constData());
-#endif
         }
         if (kind == DatabaseKind::Db2) {
 #ifdef QUESAIL_HAS_JDBC

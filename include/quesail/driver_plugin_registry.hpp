@@ -45,12 +45,16 @@ public:
     QVector<DriverPluginManifest> availablePlugins() const;
     QStringList loadedPluginIds() const;
     bool supports(DatabaseKind kind) const;
+    bool hasPluginId(const QString &pluginId) const;
     bool isPluginLoaded(const QString &pluginId) const;
 
     // Loads the matching plugin lazily on first call and returns a Database
     // wrapper that destroys the underlying instance inside the plugin module.
     std::unique_ptr<Database> createDatabase(const ConnectionProfile &profile,
                                              QString *errorOut = nullptr);
+    std::unique_ptr<Database> createDatabaseByPluginId(const QString &pluginId,
+                                                       const ConnectionProfile &profile,
+                                                       QString *errorOut = nullptr);
 
     // Loads the matching plugin lazily and invokes an optional C ABI hook.
     bool invokeHook(DatabaseKind kind,
@@ -58,6 +62,11 @@ public:
                     const void *argPtr,
                     QString *outValue = nullptr,
                     QString *errorOut = nullptr);
+    bool invokeHookByPluginId(const QString &pluginId,
+                              const char *hookName,
+                              const void *argPtr,
+                              QString *outValue = nullptr,
+                              QString *errorOut = nullptr);
 
     // Unloads any loaded plugins with zero active Database instances.
     int unloadUnusedPlugins();
@@ -68,6 +77,9 @@ public:
     void changeSqlServerExpiredPassword(const ConnectionProfile &profile,
                                         const QString &oldPassword,
                                         const QString &newPassword);
+    void changeMySqlExpiredPassword(const ConnectionProfile &profile,
+                                    const QString &oldPassword,
+                                    const QString &newPassword);
 
 private:
     DriverPluginRegistry();

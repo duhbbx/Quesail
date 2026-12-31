@@ -1,0 +1,21 @@
+{
+  "abiVersion": 1,
+  "pluginId": "quesail.driver.mysql",
+  "displayName": "MySQL Family Native Driver (libmysqlclient)",
+  "pluginVersion": "1.0.0",
+  "library": "@PLUGIN_LIBRARY_FILE@",
+  "drivers": [
+    "mysql",
+    "mariadb",
+    "tidb",
+    "oceanbase",
+    "polardb-mysql",
+    "doris",
+    "starrocks",
+    "greatsql",
+    "goldendb",
+    "tdsql",
+    "dolt",
+    "custom-mysql"
+  ]
+}

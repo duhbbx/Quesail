@@ -49,6 +49,48 @@ function(quesail_add_driver_plugin target_name output_dir manifest_in)
     file(GENERATE OUTPUT "${output_dir}/${_manifest_out_name}" CONTENT "${_manifest_content}")
 endfunction()
 
+set(_quesail_built_plugins "")
+
+if(QUESAIL_POSTGRES_PLUGIN_ENABLED)
+    set(_quesail_pg_plugin_libs PostgreSQL::PostgreSQL ${QUESAIL_QT}::Network)
+    if(QUESAIL_QT STREQUAL "Qt6")
+        list(APPEND _quesail_pg_plugin_libs Qt6::Core5Compat)
+    endif()
+    quesail_add_driver_plugin(quesail_driver_postgres
+        "${QUESAIL_DRIVER_PLUGINS_DIR}"
+        "${CMAKE_SOURCE_DIR}/src/drivers/plugins/postgres.driver.json.in"
+        OUTPUT_NAME "quesail_driver_postgres"
+        SOURCES
+            src/drivers/plugins/postgres_driver_plugin.cpp
+            src/drivers/postgres.cpp
+        DEFS QUESAIL_HAS_POSTGRES=1
+        LIBS ${_quesail_pg_plugin_libs})
+    list(APPEND _quesail_built_plugins quesail_driver_postgres)
+endif()
+
+if(QUESAIL_MYSQL_PLUGIN_ENABLED)
+    set(_quesail_my_plugin_libs ${QUESAIL_MYSQL_PLUGIN_LINK} ${QUESAIL_QT}::Network)
+    set(_quesail_my_plugin_incs ${QUESAIL_MYSQL_PLUGIN_INC})
+    if(QUESAIL_QT STREQUAL "Qt6")
+        list(APPEND _quesail_my_plugin_libs Qt6::Core5Compat)
+    endif()
+    if(QUESAIL_MYSQL_PLUGIN_NEEDS_OPENSSL)
+        list(APPEND _quesail_my_plugin_libs OpenSSL::SSL OpenSSL::Crypto)
+        list(APPEND _quesail_my_plugin_incs ${OPENSSL_INCLUDE_DIR})
+    endif()
+    quesail_add_driver_plugin(quesail_driver_mysql
+        "${QUESAIL_DRIVER_PLUGINS_DIR}"
+        "${CMAKE_SOURCE_DIR}/src/drivers/plugins/mysql.driver.json.in"
+        OUTPUT_NAME "quesail_driver_mysql"
+        SOURCES
+            src/drivers/plugins/mysql_driver_plugin.cpp
+            src/drivers/mysql.cpp
+        INCLUDES ${_quesail_my_plugin_incs}
+        DEFS QUESAIL_HAS_MYSQL=1 ${QUESAIL_MYSQL_PLUGIN_DEFS}
+        LIBS ${_quesail_my_plugin_libs})
+    list(APPEND _quesail_built_plugins quesail_driver_mysql)
+endif()
+
 if(QUESAIL_ODBC_PLUGIN_ENABLED)
     quesail_add_driver_plugin(quesail_driver_odbc
         "${QUESAIL_DRIVER_PLUGINS_DIR}"
@@ -58,6 +100,7 @@ if(QUESAIL_ODBC_PLUGIN_ENABLED)
             src/drivers/plugins/odbc_driver_plugin.cpp
             src/drivers/sqlserver.cpp
         LIBS ODBC::ODBC)
+    list(APPEND _quesail_built_plugins quesail_driver_odbc)
 endif()
 
 if(QUESAIL_REDIS_PLUGIN_ENABLED)
@@ -73,6 +116,11 @@ if(QUESAIL_REDIS_PLUGIN_ENABLED)
             src/drivers/plugins/redis_driver_plugin.cpp
             src/drivers/redis.cpp
         LIBS ${_quesail_redis_plugin_libs})
+    list(APPEND _quesail_built_plugins quesail_driver_redis)
+endif()
+
+if(_quesail_built_plugins)
+    add_custom_target(quesail_driver_plugins ALL DEPENDS ${_quesail_built_plugins})
 endif()
 
 if(BUILD_TESTING AND QUESAIL_BUILD_TESTS)

@@ -208,6 +208,8 @@ struct DriverPluginRegistry::Impl {
         }
 
         auto lib = std::make_unique<QLibrary>(rec->manifest.libraryPath);
+        // Strictly RTLD_LOCAL on Unix: never export plugin symbols globally.
+        lib->setLoadHints(QLibrary::LoadHints{});
         if (!lib->load()) {
             rec->manifest.error = trText(QStringLiteral("加载驱动插件失败：%1")).arg(lib->errorString());
             if (errorOut)
@@ -460,6 +462,12 @@ bool DriverPluginRegistry::supports(DatabaseKind kind) const {
     return impl_->pluginIndexByKind.contains(kind);
 }
 
+bool DriverPluginRegistry::hasPluginId(const QString &pluginId) const {
+    QMutexLocker locker(&impl_->mutex);
+    impl_->ensureDiscoveredLocked();
+    return impl_->pluginIndexById.contains(pluginId);
+}
+
 bool DriverPluginRegistry::isPluginLoaded(const QString &pluginId) const {
     QMutexLocker locker(&impl_->mutex);
     const auto it = impl_->pluginIndexById.constFind(pluginId);
@@ -492,6 +500,50 @@ std::unique_ptr<Database> DriverPluginRegistry::createDatabase(const ConnectionP
         destroyFn = rec->descriptor->destroyDatabase;
         loadedId = rec->manifest.pluginId;
         // Pin plugin before releasing mutex so unloadUnusedPlugins() cannot unload it mid-call.
+        ++rec->manifest.activeInstances;
+    }
+
+    Impl *implPtr = impl_.get();
+    char errBuf[1024]{};
+    void *raw = createFn(&profile, errBuf, sizeof(errBuf));
+    if (!raw) {
+        implPtr->releaseInstance(loadedId);
+        const QString err = utf8BufferToString(errBuf, sizeof(errBuf));
+        if (errorOut)
+            *errorOut = err.isEmpty() ? trText(QStringLiteral("驱动插件创建连接失败")) : err;
+        return nullptr;
+    }
+
+    return std::make_unique<PluginOwnedDatabase>(
+        static_cast<Database *>(raw),
+        destroyFn,
+        [implPtr, loadedId] { implPtr->releaseInstance(loadedId); });
+}
+
+std::unique_ptr<Database> DriverPluginRegistry::createDatabaseByPluginId(
+    const QString &pluginId,
+    const ConnectionProfile &profile,
+    QString *errorOut) {
+    void *(*createFn)(const void *, char *, size_t) = nullptr;
+    void (*destroyFn)(void *) = nullptr;
+    QString loadedId;
+    {
+        QMutexLocker locker(&impl_->mutex);
+        impl_->ensureDiscoveredLocked();
+        const auto it = impl_->pluginIndexById.constFind(pluginId);
+        if (it == impl_->pluginIndexById.constEnd()) {
+            if (errorOut)
+                *errorOut = trText(QStringLiteral("未找到支持该数据库的驱动插件"));
+            return nullptr;
+        }
+
+        LoadedPluginRecord *rec = impl_->ensureLoadedLocked(it.value(), errorOut);
+        if (!rec || !rec->descriptor || !rec->descriptor->createDatabase || !rec->descriptor->destroyDatabase)
+            return nullptr;
+
+        createFn = rec->descriptor->createDatabase;
+        destroyFn = rec->descriptor->destroyDatabase;
+        loadedId = rec->manifest.pluginId;
         ++rec->manifest.activeInstances;
     }
 
@@ -552,6 +604,45 @@ bool DriverPluginRegistry::invokeHook(DatabaseKind kind,
     return rc != 0;
 }
 
+bool DriverPluginRegistry::invokeHookByPluginId(const QString &pluginId,
+                                                const char *hookName,
+                                                const void *argPtr,
+                                                QString *outValue,
+                                                QString *errorOut) {
+    int (*invokeFn)(const char *, const void *, char *, size_t, char *, size_t) = nullptr;
+    QString loadedId;
+    {
+        QMutexLocker locker(&impl_->mutex);
+        impl_->ensureDiscoveredLocked();
+        const auto it = impl_->pluginIndexById.constFind(pluginId);
+        if (it == impl_->pluginIndexById.constEnd()) {
+            if (errorOut)
+                *errorOut = trText(QStringLiteral("未找到支持该数据库的驱动插件"));
+            return false;
+        }
+
+        LoadedPluginRecord *rec = impl_->ensureLoadedLocked(it.value(), errorOut);
+        if (!rec || !rec->descriptor || !rec->descriptor->invokeHook || !hookName)
+            return false;
+
+        invokeFn = rec->descriptor->invokeHook;
+        loadedId = rec->manifest.pluginId;
+        ++rec->manifest.activeInstances;
+    }
+
+    Impl *implPtr = impl_.get();
+    const auto unpin = qScopeGuard([implPtr, &loadedId] { implPtr->releaseInstance(loadedId); });
+
+    char outBuf[1024]{};
+    char errBuf[1024]{};
+    const int rc = invokeFn(hookName, argPtr, outBuf, sizeof(outBuf), errBuf, sizeof(errBuf));
+    if (outValue)
+        *outValue = utf8BufferToString(outBuf, sizeof(outBuf));
+    if (errorOut && rc == 0)
+        *errorOut = utf8BufferToString(errBuf, sizeof(errBuf));
+    return rc != 0;
+}
+
 int DriverPluginRegistry::unloadUnusedPlugins() {
     QMutexLocker locker(&impl_->mutex);
     int unloaded = 0;
@@ -595,6 +686,25 @@ void DriverPluginRegistry::changeSqlServerExpiredPassword(const ConnectionProfil
     if (!invokeHook(DatabaseKind::SQLServer, "changeExpiredPassword", &args, nullptr, &err)) {
         const QString msg = err.isEmpty()
             ? trText(QStringLiteral("此构建未包含 SQL Server ODBC 驱动。"))
+            : err;
+        throw std::runtime_error(msg.toUtf8().constData());
+    }
+}
+
+void DriverPluginRegistry::changeMySqlExpiredPassword(const ConnectionProfile &profile,
+                                                      const QString &oldPassword,
+                                                      const QString &newPassword) {
+    const QByteArray oldUtf8 = oldPassword.toUtf8();
+    const QByteArray newUtf8 = newPassword.toUtf8();
+    QuesailExpiredPasswordHookArgs args{};
+    args.connectionProfilePtr = &profile;
+    args.oldPasswordUtf8 = oldUtf8.constData();
+    args.newPasswordUtf8 = newUtf8.constData();
+    QString err;
+    if (!invokeHookByPluginId(QStringLiteral("quesail.driver.mysql"),
+                              "changeExpiredPassword", &args, nullptr, &err)) {
+        const QString msg = err.isEmpty()
+            ? trText(QStringLiteral("此构建未包含 MySQL 客户端驱动。"))
             : err;
         throw std::runtime_error(msg.toUtf8().constData());
     }

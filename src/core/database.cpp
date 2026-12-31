@@ -10,7 +10,7 @@
 #include "quesail/database.hpp"
 #include "quesail/driver_traits.hpp"
 #include "quesail/driver_isolation.hpp"
-#include "quesail/driver_plugin_registry.hpp"
+#include "database_plugin_dispatch.hpp"
 #include "quesail/namespace_design.hpp"
 #include "quesail/http_services.hpp"
 #include "quesail/questdb.hpp"
@@ -53,23 +53,6 @@
 #include <QHash>
 #include <QScopeGuard>
 #include <QSet>
-#ifdef QUESAIL_HAS_POSTGRES
-#include <libpq-fe.h>
-#endif
-#ifdef QUESAIL_HAS_MYSQL
-#include "socket_options.hpp"
-#include "mysql_server_error.hpp"
-#include <mysql.h>
-#if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
-#include "mysql_native_auth.hpp"
-#include <mysql/client_plugin.h>
-#endif
-#ifdef QUESAIL_MYSQL_HAS_SSL_SESSION_DATA
-#include <openssl/ssl.h>
-#include <openssl/pem.h>
-#include <openssl/x509v3.h>
-#endif
-#endif
 
 namespace quesail {
 NamespaceResult Database::dropDb2Schema(const QString&, const Cancellation&) {
@@ -102,13 +85,6 @@ void configureSqliteCompiler(sql::compiler::LanguageOptions &options) {
     options.sqliteBinaryJsonWalk = modules.binary;
 }
 
-#ifdef QUESAIL_HAS_SQLSERVER
-std::unique_ptr<Database> connectSqlServer(const ConnectionProfile&);
-QString microsoftOdbcDriver(SqlServerOdbcDriver);
-#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-static QString microsoftOdbcDriver(SqlServerOdbcDriver p){return DriverPluginRegistry::instance().sqlServerOdbcDriver(p);}
-static std::unique_ptr<Database> connectSqlServer(const ConnectionProfile& p){QString e;if(auto d=DriverPluginRegistry::instance().createDatabase(p,&e))return d;throw std::runtime_error((e.isEmpty()?QStringLiteral("未找到 SQL Server ODBC 驱动插件"):e).toStdString());}
-#endif
 #ifdef QUESAIL_HAS_ORACLE
 std::unique_ptr<Database> connectOracle(const ConnectionProfile&);
 #endif
@@ -394,725 +370,6 @@ public:
         QStringList out; for (const auto& row : result.rows) out << row[0].toString(); return out;
     }
 };
-#ifdef QUESAIL_HAS_POSTGRES
-QString postgresResultType(Oid oid,int modifier) {
-    // Built-in OIDs are stable. Extension/domain/composite types keep their OID
-    // instead of guessing a name or issuing extra SQL inside the user's transaction.
-    switch(oid){
-    case 16:return "boolean";case 17:return "bytea";case 18:return "\"char\"";case 19:return "name";
-    case 20:return "bigint";case 21:return "smallint";case 23:return "integer";case 25:return "text";case 26:return "oid";
-    case 114:return "json";case 142:return "xml";case 700:return "real";case 701:return "double precision";case 790:return "money";
-    case 1042:return modifier>=4?QString("character(%1)").arg(modifier-4):"character";
-    case 1043:return modifier>=4?QString("varchar(%1)").arg(modifier-4):"varchar";
-    case 1082:return "date";case 1083:return "time";case 1114:return "timestamp";case 1184:return "timestamptz";case 1186:return "interval";case 1266:return "timetz";
-    case 1560:return "bit";case 1562:return "bit varying";
-    case 1700:{
-        if (modifier<4) return "numeric";
-        const auto packed=modifier-4;
-        const auto precision=(packed>>16)&0xffff;
-        const auto scale=((packed&0x7ff)^1024)-1024;
-        return QStringLiteral("numeric(%1,%2)").arg(precision).arg(scale);
-    }
-    case 2950:return "uuid";case 3802:return "jsonb";
-    case 1000:return "boolean[]";case 1005:return "smallint[]";case 1007:return "integer[]";case 1009:return "text[]";case 1015:return "varchar[]";case 1016:return "bigint[]";case 1021:return "real[]";case 1022:return "double precision[]";case 1231:return "numeric[]";case 2951:return "uuid[]";case 3807:return "jsonb[]";
-    default:return QString("OID %1").arg(oid);
-    }
-}
-class PostgresDatabase final : public Database, private ITableDesigner, private IBulkIngest {
-    const DatabaseKind driver_;
-    const bool streamingReadOnly_;
-    PGconn* db_ = nullptr;
-    ClientCodec codec_;
-    ServerMessageBuffer noticeBuffer_;
-    bool collectNotices_ = false;
-    QString version_;
-    int readTimeout_=0,writeTimeout_=0;
-    static void postgresNoticeReceiver(void* arg, const PGresult* res) {
-        auto* self = static_cast<PostgresDatabase*>(arg);
-        if (!self || !self->collectNotices_) return;
-        const QString formatted = detail::postgresNoticeFromResult(res, self->codec_);
-        if (!formatted.isEmpty()) self->noticeBuffer_.append(formatted);
-    }
-    void requestCancel() {
-        if (auto* request = PQgetCancel(db_)) { char error[256]; PQcancel(request, error, sizeof error); PQfreeCancel(request); }
-    }
-public:
-    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; } BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::postgresCopyIn(db_, r, p, c); } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
-    explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),streamingReadOnly_(isStreamingSql(p.driver) && p.readOnly),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
-        const auto hasControlChars = [](const QString &value) {
-            for (const QChar ch : value) {
-                const ushort code = ch.unicode();
-                if (code < 0x20 || code == 0x7f)
-                    return true;
-            }
-            return false;
-        };
-        QString effectiveUser = p.user;
-        QString krb5ConfigPath;
-        const bool kerberosAuth = p.cloudAuth.provider == CloudAuthProvider::KerberosGssapi;
-        if (kerberosAuth) {
-            CloudAuthSpec krbSpec = p.cloudAuth;
-            if (krbSpec.endpointHost.trimmed().isEmpty())
-                krbSpec.endpointHost = p.transportHost.isEmpty() ? p.host : p.transportHost;
-            if (krbSpec.endpointPort <= 0)
-                krbSpec.endpointPort = p.transportPort ? p.transportPort : p.port;
-            if (krbSpec.dbUser.trimmed().isEmpty())
-                krbSpec.dbUser = p.user;
-            if (hasControlChars(krbSpec.krb5ConfigPath) || hasControlChars(krbSpec.kerberosServiceName))
-                fail("Kerberos 配置包含非法控制字符");
-            const CloudAuthToken krbToken = resolveCloudAuthToken(krbSpec);
-            if (!krbToken.error.isEmpty())
-                fail(quesail::trText(QStringLiteral("Kerberos / GSSAPI 认证失败：%1")).arg(krbToken.error));
-            if (effectiveUser.trimmed().isEmpty() && !krbToken.username.trimmed().isEmpty())
-                effectiveUser = krbToken.username.trimmed();
-            krb5ConfigPath = krbSpec.krb5ConfigPath.trimmed();
-        }
-        QVector<QByteArray> keys,values;
-        auto add=[&](QByteArray key,QByteArray value){keys<<key;values<<value;};
-        const auto pgMulti = resolvePostgresLibpqMultiHost(p);
-        if (pgMulti.isMultiHost) { add("host", pgMulti.hostsCsv.toUtf8()); add("port", pgMulti.portsCsv.toUtf8()); }
-        else { add("host",p.ssl.serverName.isEmpty()?p.host.toUtf8():p.ssl.serverName.toUtf8()); if(!p.transportHost.isEmpty())add("hostaddr",p.transportHost.toUtf8());else if(!p.ssl.serverName.isEmpty()){auto host=p.host;if(QHostAddress(host).isNull()){const auto addresses=cachedHostAddressLookup(host);if(addresses.isEmpty())fail("无法解析数据库主机");host=addresses.first();}add("hostaddr",host.toUtf8());} add("port",QByteArray::number(p.transportPort?p.transportPort:p.port)); }
-        add("dbname",p.database.toUtf8());add("user",effectiveUser.toUtf8());
-        if (!kerberosAuth || !p.password.isEmpty())
-            add("password",p.password.toUtf8());
-        add("connect_timeout",QByteArray::number(p.advanced.connectTimeout));add("application_name",p.advanced.applicationName.toUtf8());
-        if (kerberosAuth) {
-            const QString srvName = p.cloudAuth.kerberosServiceName.trimmed().isEmpty()
-                                        ? QStringLiteral("postgres")
-                                        : p.cloudAuth.kerberosServiceName.trimmed();
-            add("krbsrvname", srvName.toUtf8());
-            add("gssencmode", "prefer");
-        }
-        add("sslmode",!p.tls?"disable":p.ssl.verification==SslVerification::Identity?"verify-full":p.ssl.verification==SslVerification::CertificateAuthority?"verify-ca":"require");
-        if(!p.ssl.caFile.isEmpty())add("sslrootcert",QFile::encodeName(p.ssl.caFile));if(!p.ssl.certificateFile.isEmpty())add("sslcert",QFile::encodeName(p.ssl.certificateFile));if(!p.ssl.keyFile.isEmpty())add("sslkey",QFile::encodeName(p.ssl.keyFile));
-        if(!p.ssl.tlsVersions.isEmpty()){auto versions=p.ssl.tlsVersions.split(',',Qt::SkipEmptyParts);for(auto v:versions)if(v.trimmed()!="TLSv1.2" && v.trimmed()!="TLSv1.3")fail("PostgreSQL TLS 版本仅支持 TLSv1.2 / TLSv1.3");add("ssl_min_protocol_version",versions.contains("TLSv1.2")?"TLSv1.2":"TLSv1.3");add("ssl_max_protocol_version",versions.contains("TLSv1.3")?"TLSv1.3":"TLSv1.2");}
-        if(p.advanced.keepAlive){add("keepalives","1");add("keepalives_idle",QByteArray::number(p.advanced.keepAliveSeconds));add("keepalives_interval","10");add("keepalives_count","3");}
-        QString pgOptions;
-        if (p.advanced.readTimeout)
-            pgOptions = "-c statement_timeout=" + QString::number(p.advanced.readTimeout * 1000);
-        if (!p.advanced.extraOptions.trimmed().isEmpty()) {
-            static const QSet<QString> reservedPgParams{
-                "host", "hostaddr", "port", "dbname", "user", "password",
-                "sslmode", "sslrootcert", "sslcert", "sslkey",
-                "ssl_min_protocol_version", "ssl_max_protocol_version"
-            };
-            for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions)) {
-                const QString lowerKey = entry.first.toLower();
-                if (reservedPgParams.contains(lowerKey) ||
-                    (kerberosAuth && (lowerKey == QLatin1String("krbsrvname") || lowerKey == QLatin1String("gssencmode"))))
-                    fail(quesail::trText(QStringLiteral("附加连接选项不能覆盖核心连接或 TLS 参数：%1")).arg(entry.first));
-                if (entry.first == "options")
-                    pgOptions = pgOptions.isEmpty() ? entry.second : pgOptions + " " + entry.second;
-                else
-                    add(entry.first.toUtf8(), entry.second.toUtf8());
-            }
-        }
-        if (!pgOptions.isEmpty()) add("options", pgOptions.toUtf8());
-        QVector<const char*> keyPointers,valuePointers;for(int i=0;i<keys.size();++i){keyPointers<<keys[i].constData();valuePointers<<values[i].constData();}keyPointers<<nullptr;valuePointers<<nullptr;
-        {
-            struct Krb5EnvGuard {
-                std::unique_lock<std::mutex> lock;
-                bool hadPrevious = false;
-                QByteArray previous;
-                bool modified = false;
-                explicit Krb5EnvGuard(const QString &path) {
-                    if (path.isEmpty())
-                        return;
-                    static std::mutex envMutex;
-                    lock = std::unique_lock<std::mutex>(envMutex);
-                    hadPrevious = qEnvironmentVariableIsSet("KRB5_CONFIG");
-                    if (hadPrevious)
-                        previous = qgetenv("KRB5_CONFIG");
-                    qputenv("KRB5_CONFIG", QFile::encodeName(path));
-                    modified = true;
-                }
-                ~Krb5EnvGuard() {
-                    if (!modified)
-                        return;
-                    if (hadPrevious)
-                        qputenv("KRB5_CONFIG", previous);
-                    else
-                        qunsetenv("KRB5_CONFIG");
-                }
-            } krb5EnvGuard(krb5ConfigPath);
-            db_=PQconnectdbParams(keyPointers.constData(),valuePointers.constData(),0);
-        }
-        if(!db_ || PQstatus(db_)!=CONNECTION_OK){auto error=db_?codec_.decode(PQerrorMessage(db_)):QString("无法创建 PostgreSQL 连接");if(db_)PQfinish(db_);db_=nullptr;fail(error);}
-        const auto requestedCharset = normalizePostgresClientEncoding(connectionCharset(p));
-        const auto currentCharset = QString::fromUtf8(PQparameterStatus(db_, "client_encoding")
-            ? PQparameterStatus(db_, "client_encoding") : "");
-        const bool alreadyMatched = !currentCharset.isEmpty() &&
-            normalizePostgresClientEncoding(currentCharset) == requestedCharset;
-        if (!alreadyMatched) {
-            auto encoding = requestedCharset.toUtf8();
-            bool encodingApplied = (PQsetClientEncoding(db_, encoding.constData()) == 0);
-            if (!encodingApplied) {
-                const bool safeIdent = !requestedCharset.isEmpty() &&
-                    std::all_of(requestedCharset.cbegin(), requestedCharset.cend(), [](QChar ch) {
-                        return ch.isUpper() || ch.isDigit() || ch == QLatin1Char('_');
-                    });
-                if (safeIdent) {
-                    const QByteArray sql = "SET client_encoding TO '" + encoding + "'";
-                    auto* r = PQexec(db_, sql.constData());
-                    encodingApplied = r && PQresultStatus(r) == PGRES_COMMAND_OK;
-                    if (r) PQclear(r);
-                }
-            }
-            if (!encodingApplied) {
-                bool recovered = false;
-                if (p.advanced.charset.isEmpty()) {
-                    if (PQsetClientEncoding(db_, "UNICODE") == 0) {
-                        recovered = true;
-                    } else {
-                        auto* r = PQexec(db_, "SET client_encoding TO 'UTF8'");
-                        recovered = r && PQresultStatus(r) == PGRES_COMMAND_OK;
-                        if (r) PQclear(r);
-                    }
-                }
-                if (!recovered) {
-                    const auto pgError = codec_.decode(PQerrorMessage(db_)).trimmed();
-                    PQfinish(db_);
-                    db_ = nullptr;
-                    fail(pgError.isEmpty()
-                        ? QString("无法设置 PostgreSQL 客户端字符集")
-                        : quesail::trText(QString("无法设置 PostgreSQL 客户端字符集：%1")).arg(pgError));
-                }
-            }
-        }
-        if (const char* effective = PQparameterStatus(db_, "client_encoding"); effective && *effective)
-            codec_ = ClientCodec(QString::fromUtf8(effective));
-        if (p.readOnly && !streamingReadOnly_) {
-            auto* r = PQexec(db_, "SET default_transaction_read_only = on");
-            const bool ok = r && PQresultStatus(r) == PGRES_COMMAND_OK;
-            if (r) PQclear(r);
-            if (!ok) { PQfinish(db_); db_ = nullptr; fail("无法设置只读会话"); }
-        }
-        version_ = QString::fromUtf8(PQparameterStatus(db_, "server_version"));
-        if (driver_ == DatabaseKind::QuestDb) {
-            std::unique_ptr<PGresult, decltype(&PQclear)> build(PQexec(db_, "SELECT build()"), PQclear);
-            if (build && PQresultStatus(build.get()) == PGRES_TUPLES_OK && PQntuples(build.get()) == 1)
-                version_ = questDbRelease(QString::fromUtf8(PQgetvalue(build.get(), 0, 0)));
-            else version_.clear();
-            if (version_.isEmpty()) {
-                PQfinish(db_);
-                db_ = nullptr;
-                fail("无法确认 QuestDB 产品及版本");
-            }
-        }
-        if (p.driver == DatabaseKind::TimescaleDb || isStreamingSql(p.driver)) {
-            const char *probe = "SELECT extversion FROM pg_extension WHERE extname='timescaledb'";
-            if (p.driver == DatabaseKind::RisingWave) probe = "SELECT version() FROM rw_catalog.rw_sources LIMIT 0";
-            if (p.driver == DatabaseKind::Materialize) probe = "SELECT mz_version() WHERE EXISTS (SELECT 1 FROM mz_catalog.mz_clusters)";
-            std::unique_ptr<PGresult, decltype(&PQclear)> check(PQexec(db_, probe), PQclear);
-            if (!check || PQresultStatus(check.get()) != PGRES_TUPLES_OK ||
-                (p.driver == DatabaseKind::TimescaleDb && PQntuples(check.get()) != 1)) {
-                PQfinish(db_);
-                db_ = nullptr;
-                fail(quesail::trText(QStringLiteral("无法确认 %1 产品及系统目录，请核对数据库和权限")).arg(databaseKindName(p.driver)));
-            }
-            if (p.driver == DatabaseKind::TimescaleDb || (p.driver==DatabaseKind::Materialize && PQntuples(check.get())==1))
-                version_ = QString::fromUtf8(PQgetvalue(check.get(), 0, 0));
-        }
-        if (isDistributedPostgres(p.driver)) {
-            if (auto* raw = PQexec(db_, "SELECT version()")) {
-                if (PQresultStatus(raw) == PGRES_TUPLES_OK && PQntuples(raw) == 1)
-                    version_ = QString::fromUtf8(PQgetvalue(raw, 0, 0));
-                PQclear(raw);
-            }
-        }
-        PQsetNoticeReceiver(db_, &PostgresDatabase::postgresNoticeReceiver, this);
-        PQsetnonblocking(db_, 1);
-    }
-    bool healthy()const override{auto state=PQtransactionStatus(db_);return PQstatus(db_)==CONNECTION_OK && (state==PQTRANS_IDLE || state==PQTRANS_INTRANS || state==PQTRANS_INERROR);}
-    TransactionState transactionState()const override{switch(PQtransactionStatus(db_)){case PQTRANS_IDLE:return TransactionState::Idle;case PQTRANS_INTRANS:return TransactionState::Active;case PQTRANS_INERROR:return TransactionState::Failed;default:return TransactionState::Unknown;}}
-    QString serverVersion() override { return version_; }
-    ~PostgresDatabase() override { if (db_) PQfinish(db_); }
-    QueryResult execute(const QString& query, QueryLimits limits, const Cancellation& cancel) override { return executeBound(query,{},limits,cancel); }
-    QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
-        const auto lexical = driver_ == DatabaseKind::QuestDb ? sql::Dialect::QuestDb :
-                             driver_ == DatabaseKind::CockroachDb ? sql::Dialect::CockroachDb : sql::Dialect::PostgreSQL;
-        validate(query, lexical, definitionMode_);
-        if (streamingReadOnly_) {
-            const auto bytes=query.toUtf8();
-            const auto parsed=sql::lex(bytes.toStdString(),sql::Dialect::PostgreSQL);
-            QStringList words;
-            for (const auto& token : parsed.tokens)
-                if (token.kind==sql::TokenKind::Word)
-                    words<<QString::fromUtf8(bytes.mid(token.begin,token.end-token.begin)).toUpper();
-            static const QSet<QString> writes{"INSERT","UPDATE","DELETE","MERGE","CREATE","DROP","ALTER",
-                "GRANT","REVOKE","TRUNCATE","FLUSH","COPY","INTO","CALL","VACUUM","RECOVER","COMMENT","ANALYZE"};
-            const auto first=words.value(0);
-            const bool showCreate=first=="SHOW" && words.value(1)=="CREATE";
-            const bool catalog=first=="SHOW" || first=="DESCRIBE" ||
-                ((first=="SELECT" || first=="WITH" || first=="VALUES" || first=="EXPLAIN") &&
-                 std::none_of(words.cbegin(),words.cend(),[](const auto& word) { return writes.contains(word); }));
-            const bool scope=words==QStringList{"BEGIN","READ","ONLY"} || words==QStringList{"COMMIT"} ||
-                words==QStringList{"ROLLBACK"} || (first=="SET" && words.value(1)=="SEARCH_PATH");
-            if (!(showCreate || catalog || scope)) fail("只读流式 SQL 连接仅允许读取和切换 Schema。");
-        }
-        Collector c(limits,&codec_); c.preview = &preview_; auto bytes = codec_.encode(query);
-        noticeBuffer_.clear(); collectNotices_ = limits.collectServerOutput;
-        const auto resetNoticeGuard = qScopeGuard([this] { collectNotices_ = false; });
-        if(parameters.size()>32767)fail("绑定参数过多");
-        QVector<QByteArray> storage;QVector<const char*> values;QVector<int> lengths,formats;QVector<Oid> types;
-        storage.reserve(parameters.size());
-        for(const auto& value:parameters)storage<< (value.userType()==QMetaType::QByteArray?value.toByteArray():codec_.encode(value.toString()));
-        for(int i=0;i<parameters.size();++i) {
-            const auto& value=parameters[i];bool binary=value.userType()==QMetaType::QByteArray;
-            if(!binary && storage[i].contains('\0'))fail("PostgreSQL 文本值不能包含空字符");
-            values<<(!value.isValid() || value.isNull()?nullptr:storage[i].constData());lengths<<storage[i].size();formats<<(binary?1:0);types<<(binary?17:0);
-        }
-        if (!PQsendQueryParams(db_, bytes.constData(), parameters.size(), types.constData(), values.constData(), lengths.constData(), formats.constData(), 0)) fail(codec_.decode(PQerrorMessage(db_)));
-        if (!PQsetSingleRowMode(db_)) fail("无法启用 PostgreSQL 流式结果模式");
-        QElapsedTimer timer; timer.start();
-        for (;;) {
-            if (cancel->load()) {
-                requestCancel();
-                QElapsedTimer drainTimer;
-                drainTimer.start();
-                while (drainTimer.elapsed() < 2000) {
-                    if (!PQconsumeInput(db_))
-                        break;
-                    if (PQisBusy(db_)) {
-                        QThread::msleep(5);
-                        continue;
-                    }
-                    auto* leftover = PQgetResult(db_);
-                    if (!leftover)
-                        break;
-                    PQclear(leftover);
-                }
-                c.result.cancelled = true;
-                c.result.rows.clear();
-                return c.result;
-            }
-            if (readTimeout_>0 && timer.elapsed()>readTimeout_*1000LL+2000) { requestCancel(); fail("查询超过配置的读取超时"); }
-            const int flush = PQflush(db_);
-            if(flush==1 && writeTimeout_>0 && timer.elapsed()>writeTimeout_*1000LL){requestCancel();fail("发送查询超过配置的写入超时");}
-            if (flush < 0 || !PQconsumeInput(db_)) fail(codec_.decode(PQerrorMessage(db_)));
-            if (flush == 1 || PQisBusy(db_)) { QThread::msleep(5); continue; }
-            auto* raw = PQgetResult(db_); if (!raw) break;
-            std::unique_ptr<PGresult, decltype(&PQclear)> result(raw, PQclear);
-            const auto status = PQresultStatus(raw);
-            if (status != PGRES_SINGLE_TUPLE && status != PGRES_TUPLES_OK && status != PGRES_COMMAND_OK) {
-                c.result.rows.clear();auto message=codec_.decode(PQresultErrorMessage(raw));
-                if(status==PGRES_FATAL_ERROR || status==PGRES_NONFATAL_ERROR) {
-                    // Finish consuming the command so a caller can issue ROLLBACK on this session.
-                    while(auto* remaining=PQgetResult(db_))PQclear(remaining);
-                }
-                if (limits.collectServerOutput && PQstatus(db_) == CONNECTION_OK && !noticeBuffer_.messages.isEmpty()) {
-                    c.result.error = message.isEmpty() ? QStringLiteral("当前版本不支持 COPY 或此类结果") : message;
-                    noticeBuffer_.applyTo(c.result); return c.result;
-                }
-                fail(message.isEmpty()?"当前版本不支持 COPY 或此类结果":message);
-            }
-            if (c.result.columns.isEmpty() && PQnfields(raw) > 0) {
-                for (int i = 0; i < PQnfields(raw); ++i) {
-                    c.result.columns << codec_.decode(PQfname(raw, i));
-                    c.result.columnTypes << postgresResultType(PQftype(raw, i), PQfmod(raw, i));
-                    c.result.columnTableOids << PQftable(raw, i);
-                }
-                for (const auto* key : {"DateStyle", "IntervalStyle", "TimeZone"}) {
-                    if (const auto* setting = PQparameterStatus(db_, key))
-                        c.result.postgresOutputSettings.insert(QString::fromLatin1(key), codec_.decode(setting));
-                }
-            }
-            if (status == PGRES_COMMAND_OK) c.result.affectedRows = QString::fromUtf8(PQcmdTuples(raw)).toLongLong();
-            if (status == PGRES_SINGLE_TUPLE && c.wantsRow()) {
-                QVector<QVariant> row;
-                for (int i = 0; i < PQnfields(raw); ++i) {
-                    if(PQgetisnull(raw,0,i)){row.push_back({});continue;}
-                    const auto* value=PQgetvalue(raw,0,i);const auto length=PQgetlength(raw,0,i);
-                    if(PQftype(raw,i)==17) {
-                        if(length>=2 && value[0]=='\\' && value[1]=='x') {
-                            int take=std::min(length-2,limits.maxCellBytes*2);row<<QByteArray::fromHex(QByteArray(value+2,take));if(take<length-2)c.result.cellTruncated=true;
-                        } else if(length<=limits.maxCellBytes) {size_t n=0;auto* decoded=PQunescapeBytea(reinterpret_cast<const unsigned char*>(value),&n);if(!decoded)fail("无法读取二进制字段");row<<QByteArray(reinterpret_cast<const char*>(decoded),n);PQfreemem(decoded);}
-                        else {row<<QByteArray(value,limits.maxCellBytes);c.result.cellTruncated=true;}
-                    } else row<<c.text(value,length);
-                }
-                c.add(std::move(row));
-            }
-        }
-        if (limits.collectServerOutput) noticeBuffer_.applyTo(c.result);
-        return c.result;
-    }
-    QStringList tables() override {
-        const auto query = driver_ == DatabaseKind::QuestDb ?
-            "SELECT table_name FROM tables() ORDER BY table_name LIMIT 1000" :
-            "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = current_schema() UNION SELECT viewname FROM pg_catalog.pg_views WHERE schemaname = current_schema() ORDER BY 1 LIMIT 1000";
-        auto result = execute(query, {}, cancellation());
-        QStringList out; for (const auto& row : result.rows) out << row[0].toString(); return out;
-    }
-};
-#endif
-#ifdef QUESAIL_HAS_MYSQL
-using detail::mysqlResultType;
-using detail::mysqlBinaryResult;
-#if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
-extern "C" int quesailMySqlNativePasswordAuthClient(MYSQL_PLUGIN_VIO* vio, MYSQL* mysql) {
-    if (!vio || !mysql)
-        return CR_ERROR;
-    unsigned char* pkt = nullptr;
-    const int pktLen = vio->read_packet(vio, &pkt);
-    if (pktLen < 0)
-        return CR_ERROR;
-
-    if (!mysql->passwd || mysql->passwd[0] == '\0') {
-        const unsigned char empty = 0;
-        return vio->write_packet(vio, &empty, 0) ? CR_ERROR : CR_OK;
-    }
-
-    if (!pkt || static_cast<std::size_t>(pktLen) < kMySqlNativePasswordScrambleLength)
-        return CR_ERROR;
-
-    std::array<unsigned char, kMySqlNativePasswordScrambleLength> scrambled{};
-    const auto pwLen = std::strlen(mysql->passwd);
-    const bool ok = computeMySqlNativePasswordScramble(
-        reinterpret_cast<const unsigned char*>(mysql->passwd),
-        pwLen,
-        pkt,
-        static_cast<std::size_t>(pktLen),
-        scrambled);
-    if (!ok) {
-        OPENSSL_cleanse(scrambled.data(), scrambled.size());
-        return CR_ERROR;
-    }
-
-    const int writeFailed = vio->write_packet(
-        vio, scrambled.data(), static_cast<int>(scrambled.size()));
-    OPENSSL_cleanse(scrambled.data(), scrambled.size());
-    return writeFailed ? CR_ERROR : CR_OK;
-}
-
-void ensureBuiltinMySqlNativePasswordPluginRegistered() noexcept {
-    static std::once_flag registered;
-    std::call_once(registered, []() noexcept {
-        static st_mysql_client_plugin_AUTHENTICATION plugin{};
-        plugin.type = MYSQL_CLIENT_AUTHENTICATION_PLUGIN;
-        plugin.interface_version = MYSQL_CLIENT_AUTHENTICATION_PLUGIN_INTERFACE_VERSION;
-        plugin.name = "mysql_native_password";
-        plugin.author = "Quesail";
-        plugin.desc = "Native MySQL authentication";
-        plugin.version[0] = 1;
-        plugin.version[1] = 0;
-        plugin.version[2] = 0;
-        plugin.license = "GPL";
-        plugin.authenticate_user = &quesailMySqlNativePasswordAuthClient;
-        if (MYSQL* probe = mysql_init(nullptr)) {
-            (void)mysql_client_register_plugin(
-                probe, reinterpret_cast<struct st_mysql_client_plugin*>(&plugin));
-            mysql_close(probe);
-        }
-    });
-}
-#endif
-
-class MySqlDatabase final : public Database, private ITableDesigner, private IBulkIngest {
-    MYSQL* db_ = nullptr;
-    ClientCodec codec_;
-    DatabaseKind kind_;
-    bool manticoreReadOnly_;
-    QString version_;
-    bool broken_=false;
-    int readTimeout_=0;
-    void abortConnectionSocket() {
-#ifdef MARIADB_BASE_VERSION
-        const auto sock = mysql_get_socket(db_);
-        if (sock != static_cast<decltype(sock)>(MARIADB_INVALID_SOCKET))
-            abortSocket(sock);
-#else
-        abortSocket(db_->net.fd);
-#endif
-    }
-    void interrupted(){broken_=true;abortConnectionSocket();}
-public:
-    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; } BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::mysqlLoadDataLocal(db_, r, p, c); } bool supportsTransactionalDdl() const override { return false; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('`'), QStringLiteral("``")); return QLatin1Char('`') + s + QLatin1Char('`'); }
-    explicit MySqlDatabase(const ConnectionProfile& p):codec_(effectiveMySqlTextCodecName(p)),kind_(p.driver),
-        manticoreReadOnly_(p.driver==DatabaseKind::ManticoreSearch && p.readOnly),readTimeout_(p.advanced.readTimeout) {
-        static std::once_flag init;
-        std::call_once(init, [] { if (mysql_library_init(0, nullptr, nullptr)) fail("MySQL 客户端初始化失败"); });
-        struct ThreadRuntime {ThreadRuntime(){if(mysql_thread_init())fail("MySQL 线程初始化失败");}~ThreadRuntime(){mysql_thread_end();}};
-        thread_local ThreadRuntime runtime;
-#if defined(QUESAIL_MYSQL_HAS_CLIENT_PLUGIN_API) && !defined(MARIADB_BASE_VERSION)
-        ensureBuiltinMySqlNativePasswordPluginRegistered();
-#endif
-        db_ = mysql_init(nullptr); if (!db_) fail("无法创建 MySQL 连接");
-        unsigned connectTimeout=p.advanced.connectTimeout,readTimeout=p.advanced.readTimeout,writeTimeout=p.advanced.writeTimeout; auto option=[&](mysql_option key,const void* value){if(mysql_options(db_,key,value))fail("MySQL 客户端选项不被当前驱动支持");};
-        try {
-            option(MYSQL_OPT_CONNECT_TIMEOUT,&connectTimeout);option(MYSQL_OPT_READ_TIMEOUT,&readTimeout);option(MYSQL_OPT_WRITE_TIMEOUT,&writeTimeout);auto charset=connectionCharset(p).toUtf8();option(MYSQL_SET_CHARSET_NAME,charset.constData());
-            unsigned protocol=p.advanced.socketFile.isEmpty()?MYSQL_PROTOCOL_TCP:MYSQL_PROTOCOL_SOCKET;option(MYSQL_OPT_PROTOCOL,&protocol); unsigned localInfile=1;mysql_options(db_,MYSQL_OPT_LOCAL_INFILE,&localInfile);
-#ifdef QUESAIL_MYSQL_HAS_SSL_MODE
-            auto ssl=!p.tls?SSL_MODE_DISABLED:p.ssl.verification==SslVerification::Identity && p.ssl.serverName.isEmpty() && p.transportHost.isEmpty()?SSL_MODE_VERIFY_IDENTITY:p.ssl.verification!=SslVerification::Encryption?SSL_MODE_VERIFY_CA:SSL_MODE_REQUIRED;option(MYSQL_OPT_SSL_MODE,&ssl);
-#else
-            if (p.tls) {
-#ifdef MYSQL_OPT_SSL_ENFORCE
-                bool enforce = true;
-                option(MYSQL_OPT_SSL_ENFORCE, &enforce);
-#endif
-                bool verify = (p.ssl.verification != SslVerification::Encryption);
-#ifdef MYSQL_OPT_SSL_VERIFY_SERVER_CERT
-                option(MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
-#else
-                Q_UNUSED(verify);
-#endif
-            } else {
-#ifdef MYSQL_OPT_SSL_VERIFY_SERVER_CERT
-                bool verify = false;
-                option(MYSQL_OPT_SSL_VERIFY_SERVER_CERT, &verify);
-#endif
-            }
-#endif
-            auto textOption=[&](mysql_option key,const QString& text){if(!text.isEmpty()){auto value=text.toUtf8();option(key,value.constData());}};
-            textOption(MYSQL_OPT_SSL_CA,p.ssl.caFile);textOption(MYSQL_OPT_SSL_CERT,p.ssl.certificateFile);textOption(MYSQL_OPT_SSL_KEY,p.ssl.keyFile);textOption(MYSQL_OPT_SSL_CIPHER,p.ssl.ciphers);
-#ifdef MYSQL_OPT_TLS_VERSION
-            textOption(MYSQL_OPT_TLS_VERSION,p.ssl.tlsVersions);
-#else
-            if (p.tls && !p.ssl.tlsVersions.isEmpty())
-                fail("当前 MySQL 客户端不支持指定 TLS 版本");
-#endif
-#ifdef QUESAIL_MYSQL_HAS_SNI
-            if(p.tls){auto server=p.ssl.serverName.isEmpty()?p.host:p.ssl.serverName;if(QHostAddress(server).isNull())textOption(MYSQL_OPT_TLS_SNI_SERVERNAME,server);}
-#else
-            if (p.tls && !p.ssl.serverName.isEmpty())
-                fail("当前 MySQL 客户端不支持设置 TLS 服务器名称");
-#endif
-            if(p.advanced.compression){bool compressed=true;option(MYSQL_OPT_COMPRESS,&compressed);}
-            auto host=(p.transportHost.isEmpty()?p.host:p.transportHost).toUtf8(),name=p.driver==DatabaseKind::ManticoreSearch?QByteArray{}:p.database.toUtf8(),user=p.user.toUtf8(),password=p.password.toUtf8(),socket=QFile::encodeName(p.advanced.socketFile);
-            if(!mysql_real_connect(db_,host.constData(),user.constData(),password.constData(),name.isEmpty()?nullptr:name.constData(),p.transportPort?p.transportPort:p.port,socket.isEmpty()?nullptr:socket.constData(),CLIENT_FOUND_ROWS | CLIENT_LOCAL_FILES))fail(codec_.decode(mysql_error(db_)));
-            if(p.advanced.keepAlive && p.advanced.socketFile.isEmpty()) {
-#ifdef MARIADB_BASE_VERSION
-                const auto sock = mysql_get_socket(db_);
-                if (sock != static_cast<decltype(sock)>(MARIADB_INVALID_SOCKET))
-                    configureKeepAlive(sock, p.advanced.keepAliveSeconds);
-#else
-                configureKeepAlive(db_->net.fd,p.advanced.keepAliveSeconds);
-#endif
-            }
-            if(p.tls && p.ssl.verification==SslVerification::Identity && (!p.ssl.serverName.isEmpty() || !p.transportHost.isEmpty())){
-#ifdef QUESAIL_MYSQL_HAS_SSL_SESSION_DATA
-                unsigned int length=0;void* pem=mysql_get_ssl_session_data(db_,0,&length);if(!pem)fail("当前 MySQL TLS 会话未提供可验证的证书");
-                struct SessionData {MYSQL* mysql;void* data;~SessionData(){mysql_free_ssl_session_data(mysql,data);}} sessionData{db_,pem};
-                std::unique_ptr<BIO,decltype(&BIO_free)> bio(BIO_new_mem_buf(pem,length),BIO_free);std::unique_ptr<SSL_SESSION,decltype(&SSL_SESSION_free)> session(PEM_read_bio_SSL_SESSION(bio.get(),nullptr,nullptr,nullptr),SSL_SESSION_free);auto* certificate=session?SSL_SESSION_get0_peer(session.get()):nullptr;
-                auto server=(p.ssl.serverName.isEmpty()?p.host:p.ssl.serverName).toUtf8();bool ip=!QHostAddress(QString::fromUtf8(server)).isNull();if(!certificate || (ip?X509_check_ip_asc(certificate,server.constData(),0):X509_check_host(certificate,server.constData(),server.size(),0,nullptr))!=1)fail(quesail::trText(QStringLiteral("MySQL 服务器证书与主机身份不匹配：%1")).arg(QString::fromUtf8(server)));
-#else
-                fail("使用隧道和服务器身份验证需要 MySQL 客户端 8.0.29 或更新版本");
-#endif
-            }
-        }catch(...){mysql_close(db_);db_=nullptr;throw;}
-        if (p.readOnly && !manticoreReadOnly_ && mysql_query(db_, "SET SESSION TRANSACTION READ ONLY")) {
-            const auto code = mysql_errno(db_);
-            auto error = codec_.decode(mysql_error(db_));
-            mysql_close(db_);
-            db_ = nullptr;
-            if (isMySqlExpiredPasswordError(code, error))
-                error += QStringLiteral("（MySQL 账号密码已过期，请执行 ALTER USER USER() IDENTIFIED BY '新密码' 修改密码后重新连接）");
-            fail(error);
-        }
-        if (!p.advanced.extraOptions.trimmed().isEmpty() && p.driver != DatabaseKind::ManticoreSearch) {
-            try {
-                static const QRegularExpression sqlIdent(QStringLiteral("^[A-Za-z_][A-Za-z0-9_]*$"));
-                static const QRegularExpression unquotedLiteral(QStringLiteral("^(?:-?\\d+(?:\\.\\d+)?|ON|OFF|TRUE|FALSE|DEFAULT)$"),
-                    QRegularExpression::CaseInsensitiveOption);
-                for (const auto& entry : parseConnectionExtraOptions(p.advanced.extraOptions)) {
-                    if (isClientSideClusterExtraOptionKey(entry.first)) continue;
-                    if (!sqlIdent.match(entry.first).hasMatch())
-                        fail(quesail::trText(QStringLiteral("MySQL 会话选项名称无效：%1")).arg(entry.first));
-                    auto val = entry.second;
-                    const QString formatted = unquotedLiteral.match(val).hasMatch()
-                        ? val
-                        : ("'" + val.replace('\\', "\\\\").replace('\'', "''") + "'");
-                    const auto stmt = QString("SET SESSION %1 = %2").arg(entry.first, formatted).toUtf8();
-                    if (mysql_query(db_, stmt.constData()))
-                        fail(quesail::trText(QStringLiteral("应用连接选项失败（%1）：%2")).arg(entry.first, codec_.decode(mysql_error(db_))));
-                }
-            } catch (...) {
-                mysql_close(db_);
-                db_ = nullptr;
-                throw;
-            }
-        }
-        if(p.driver==DatabaseKind::OceanBase) {
-            try { auto r=execute("SELECT OB_VERSION()",{},cancellation()); if(!r.rows.isEmpty())version_=r.rows[0][0].toString(); }
-            catch(...) { mysql_close(db_);db_=nullptr;throw; }
-        }
-    }
-    QString serverVersion() override {
-        if (!version_.isEmpty()) return version_;
-        version_ = QString::fromUtf8(mysql_get_server_info(db_));
-        if (isAnalyticalMySql(kind_)) {
-            try {
-                const auto product = execute("SELECT @@version_comment", {1, 1024}, cancellation());
-                const auto reported = product.rows.value(0).value(0).toString();
-                if (!reported.isEmpty() && detectVersion(kind_, reported) != DatabaseVersion::Unknown)
-                    version_ = reported;
-            } catch (const std::exception&) {
-                // A compatible server can restrict or omit this optional variable.
-            }
-        }
-        return version_;
-    }
-    bool healthy()const override{auto code=mysql_errno(db_);return !broken_ && code!=2006 && code!=2013 && code!=2014 && code!=2055;}
-    TransactionState transactionState()const override{return (db_->server_status & SERVER_STATUS_IN_TRANS)?TransactionState::Active:TransactionState::Idle;}
-    ~MySqlDatabase() override { if (db_) mysql_close(db_); }
-    QueryResult execute(const QString& query,QueryLimits limits,const Cancellation& cancel)override{
-        if (manticoreReadOnly_ && !manticoreReadOnlySql(query)) fail("Manticore 只读连接仅允许读取语句。");
-        validate(query,sql::Dialect::MySQL,definitionMode_);Collector guard(limits,&codec_);auto bytes=codec_.encode(query);if(cancel->load()){guard.result.cancelled=true;return guard.result;}
-        auto mysqlFailure = [this] {
-            const auto code = mysql_errno(db_);
-            const QString msg = codec_.decode(mysql_error(db_));
-            if (isMySqlExpiredPasswordError(code, msg))
-                return quesail::trText(QStringLiteral("%1（MySQL 账号密码已过期，请执行 ALTER USER USER() IDENTIFIED BY '新密码' 修改密码后重新连接）")).arg(msg);
-            return msg;
-        };
-#ifdef QUESAIL_MYSQL_HAS_NONBLOCKING
-        QElapsedTimer waiting;waiting.start();net_async_status status;
-        while((status=mysql_real_query_nonblocking(db_,bytes.constData(),bytes.size()))==NET_ASYNC_NOT_READY){if(cancel->load()){interrupted();guard.result.cancelled=true;return guard.result;}if(readTimeout_>0 && waiting.elapsed()>readTimeout_*1000LL){interrupted();fail("MySQL 查询超过读取超时");}QThread::msleep(2);}if(status!=NET_ASYNC_COMPLETE)fail(mysqlFailure());
-#else
-        if(mysql_real_query(db_,bytes.constData(),bytes.size()))fail(mysqlFailure());
-#endif
-        QueryResult first;qint64 remaining=limits.maxBytes;int set=0;
-        for(;;){auto current=limits;current.maxBytes=qMax<qint64>(128,remaining);Collector c(current,&codec_);if(set==0)c.preview=&preview_;auto* raw=mysql_use_result(db_);
-            if(!raw){if(mysql_field_count(db_))fail(codec_.decode(mysql_error(db_)));c.result.affectedRows=static_cast<qint64>(mysql_affected_rows(db_));}
-            else {std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> owned(raw,mysql_free_result);auto count=mysql_num_fields(raw);auto* fields=mysql_fetch_fields(raw);if(count>4096)fail("结果列数超出上限");for(unsigned i=0;i<count;++i){c.result.columns<<codec_.decode(fields[i].name);c.result.columnTypes<<mysqlResultType(fields[i]);}MYSQL_ROW row=nullptr;
-                for(;;){
-#ifdef QUESAIL_MYSQL_HAS_NONBLOCKING
-                    QElapsedTimer receiving;receiving.start();net_async_status fetch;
-                    while((fetch=mysql_fetch_row_nonblocking(raw,&row))==NET_ASYNC_NOT_READY){if(cancel->load()){interrupted();c.result.cancelled=true;break;}if(readTimeout_>0 && receiving.elapsed()>readTimeout_*1000LL){interrupted();fail("MySQL 结果读取超时");}QThread::msleep(2);}if(c.result.cancelled)break;if(fetch==NET_ASYNC_ERROR)fail(codec_.decode(mysql_error(db_)));
-#else
-                    row=mysql_fetch_row(raw);
-#endif
-                    if(!row)break;if(cancel->load()){interrupted();c.result.cancelled=true;break;}if(!c.wantsRow() || set>=32 || remaining<128){c.result.truncated=true;continue;}auto* lengths=mysql_fetch_lengths(raw);QVector<QVariant> values;
-                    for(unsigned i=0;i<count;++i){if(!row[i])values<<QVariant{};else if(kind_!=DatabaseKind::ManticoreSearch && mysqlBinaryResult(fields[i])){auto take=std::min<unsigned long>(lengths[i],limits.maxCellBytes);values<<QByteArray(row[i],take);c.result.cellTruncated|=take<lengths[i];}else values<<c.text(row[i],lengths[i]);}c.add(std::move(values));
-                }if(!c.result.cancelled && mysql_errno(db_))fail(codec_.decode(mysql_error(db_)));
-            }
-            remaining-=c.result.cachedBytes;if(set==0)first=std::move(c.result);else if(set<32)first.moreResults<<std::move(c.result);else first.truncated=true;++set;
-            if(first.cancelled || cancel->load()){first.cancelled=true;first.rows.clear();interrupted();return first;}
-#ifdef QUESAIL_MYSQL_HAS_NONBLOCKING
-            QElapsedTimer moving;moving.start();net_async_status transition;
-            while((transition=mysql_next_result_nonblocking(db_))==NET_ASYNC_NOT_READY){if(cancel->load()){interrupted();first.cancelled=true;return first;}if(readTimeout_>0 && moving.elapsed()>readTimeout_*1000LL){interrupted();fail("MySQL 后续结果读取超时");}QThread::msleep(2);}if(transition==NET_ASYNC_ERROR)fail(codec_.decode(mysql_error(db_)));if(transition==NET_ASYNC_COMPLETE_NO_MORE_RESULTS)break;
-#else
-            auto next=mysql_next_result(db_);if(next>0)fail(codec_.decode(mysql_error(db_)));if(next<0)break;
-#endif
-        }
-        if (limits.collectServerOutput) detail::collectMySqlServerOutput(db_, codec_, kind_, query, first, cancel);
-        return first;
-    }
-    QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel)override{
-        if (manticoreReadOnly_ && !manticoreReadOnlySql(query)) fail("Manticore 只读连接仅允许读取语句。");
-        if(parameters.isEmpty())return execute(query,limits,cancel);
-        validate(query,sql::Dialect::MySQL);Collector guard(limits,&codec_);auto rewritten=mysqlParameters(query,parameters);auto bytes=codec_.encode(QString::fromUtf8(rewritten.sql));auto* statement=mysql_stmt_init(db_);if(!statement)fail("无法创建 MySQL 参数语句");struct Release{MYSQL_STMT* statement;~Release(){mysql_stmt_close(statement);}}release{statement};auto check=[&](int status){if(status){auto code=mysql_stmt_errno(statement);if(code==2006 || code==2013 || code==2014 || code==2055)broken_=true;throw MySqlServerError(code,codec_.decode(mysql_stmt_error(statement)));}};check(mysql_stmt_prepare(statement,bytes.constData(),bytes.size()));if(mysql_stmt_param_count(statement)!=static_cast<unsigned long>(rewritten.values.size()))fail("绑定参数数量不匹配");
-        struct Value{QByteArray bytes;long long integer=0;double real=0;};std::vector<Value> storage(rewritten.values.size());std::vector<MYSQL_BIND> bindings(rewritten.values.size());std::vector<unsigned long> lengths(rewritten.values.size());
-        for(int i=0;i<rewritten.values.size();++i){const auto& value=rewritten.values[i];auto& bound=bindings[i];auto& saved=storage[i];if(!value.isValid() || value.isNull())bound.buffer_type=MYSQL_TYPE_NULL;else if(value.userType()==QMetaType::Int || value.userType()==QMetaType::LongLong || value.userType()==QMetaType::Bool){saved.integer=value.toLongLong();bound.buffer_type=MYSQL_TYPE_LONGLONG;bound.buffer=&saved.integer;}else if(value.userType()==QMetaType::Double){saved.real=value.toDouble();bound.buffer_type=MYSQL_TYPE_DOUBLE;bound.buffer=&saved.real;}else{bool binary=value.userType()==QMetaType::QByteArray;saved.bytes=binary?value.toByteArray():codec_.encode(value.toString());lengths[i]=saved.bytes.size();bound.buffer_type=binary?MYSQL_TYPE_BLOB:MYSQL_TYPE_STRING;bound.buffer=saved.bytes.data();bound.buffer_length=saved.bytes.size();bound.length=&lengths[i];}}
-        if (!bindings.empty()) check(mysql_stmt_bind_param(statement, bindings.data()));
-        if (cancel->load()) {
-            guard.result.cancelled = true;
-            return guard.result;
-        }
-        check(mysql_stmt_execute(statement));
-
-        // CALL can change the number and types of columns at each step.
-        // Keep the result buffers alive until their cursor is released.
-        const auto readPart = [&](QueryLimits part, bool primary) {
-            Collector c(part, &codec_);
-            if (primary) c.preview = &preview_;
-            std::unique_ptr<MYSQL_RES,decltype(&mysql_free_result)> metadata(
-                mysql_stmt_result_metadata(statement), mysql_free_result);
-            if (!metadata) {
-                if (mysql_stmt_field_count(statement)) check(1);
-                c.result.affectedRows = mysql_stmt_affected_rows(statement);
-                return std::move(c.result);
-            }
-            const auto count = mysql_num_fields(metadata.get());
-            if (count > 4096) fail("结果列数超出上限");
-            auto *fields = mysql_fetch_fields(metadata.get());
-            std::vector<QByteArray> buffers(count);
-            std::vector<MYSQL_BIND> outputs(count);
-            std::vector<unsigned long> sizes(count);
-            using Flag = std::remove_pointer_t<decltype(MYSQL_BIND{}.is_null)>;
-            auto nulls = std::make_unique<Flag[]>(count);
-            auto errors = std::make_unique<Flag[]>(count);
-            for (unsigned i = 0; i < count; ++i) {
-                c.result.columns << codec_.decode(fields[i].name);
-                c.result.columnTypes << mysqlResultType(fields[i]);
-                buffers[i].resize(qMin(256, part.maxCellBytes));
-                auto& output = outputs[i];
-                output.buffer_type = MYSQL_TYPE_STRING;
-                output.buffer = buffers[i].data();
-                output.buffer_length = buffers[i].size();
-                output.length = &sizes[i];
-                output.is_null = &nulls[i];
-                output.error = &errors[i];
-            }
-            check(mysql_stmt_bind_result(statement, outputs.data()));
-            for (;;) {
-                if (cancel->load()) break;
-                const auto status = mysql_stmt_fetch(statement);
-                if (status == MYSQL_NO_DATA) break;
-                if (status != 0 && status != MYSQL_DATA_TRUNCATED) check(status);
-                if (!c.wantsRow()) continue;
-                QVector<QVariant> values;
-                for (unsigned i = 0; i < count; ++i) {
-                    if (nulls[i]) {
-                        values << QVariant{};
-                        continue;
-                    }
-                    const auto take = std::min<unsigned long>(sizes[i], part.maxCellBytes);
-                    QByteArray value;
-                    if (take <= static_cast<unsigned long>(buffers[i].size())) {
-                        value = QByteArray(buffers[i].constData(), take);
-                    } else {
-                        value.resize(take);
-                        auto column = outputs[i];
-                        column.buffer = value.data();
-                        column.buffer_length = take;
-                        check(mysql_stmt_fetch_column(statement, &column, i, 0));
-                    }
-                    c.result.cellTruncated |= take < sizes[i];
-                    if (kind_ != DatabaseKind::ManticoreSearch && mysqlBinaryResult(fields[i]))
-                        values << value;
-                    else
-                        values << codec_.decode(value.constData(), value.size());
-                }
-                c.add(std::move(values));
-            }
-            if (!cancel->load()) check(mysql_stmt_free_result(statement));
-            return std::move(c.result);
-        };
-
-        auto first = readPart(limits, true);
-        auto remaining = limits.maxBytes - first.cachedBytes;
-        // Even when the display budget is exhausted the session must advance
-        // to the final status packet, including any late procedure error.
-        while (!cancel->load()) {
-            const auto next = mysql_stmt_next_result(statement);
-            if (next < 0) break;
-            check(next);
-            if (first.moreResults.size() >= 31 || remaining < 128) {
-                first.truncated = true;
-                check(mysql_stmt_free_result(statement));
-                continue;
-            }
-            auto part = limits;
-            part.maxBytes = remaining;
-            auto extra = readPart(part, false);
-            remaining -= extra.cachedBytes;
-            first.moreResults << std::move(extra);
-        }
-        if (cancel->load()) {
-            interrupted();
-            first.cancelled = true;
-            first.rows.clear();
-            first.moreResults.clear();
-        } else if (limits.collectServerOutput) detail::collectMySqlServerOutput(db_, codec_, kind_, query, first, cancel);
-        return first;
-    }
-    QStringList tables() override {
-        auto result = execute(kind_==DatabaseKind::ManticoreSearch ? "SHOW TABLES" :
-            "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE() ORDER BY table_name LIMIT 1000", {}, cancellation());
-        QStringList out; for (const auto& row : result.rows) out << row[0].toString(); return out;
-    }
-};
-#endif
 }
 #ifdef QUESAIL_HAS_OCEANBASE_ORACLE
 std::unique_ptr<Database> connectOceanBaseOracle(const ConnectionProfile&);
@@ -1128,13 +385,6 @@ std::unique_ptr<Database> connectZooKeeperWorker(const ConnectionProfile&);
 std::unique_ptr<Database> connectDuckDbWorker(const ConnectionProfile&);
 #ifdef QUESAIL_HAS_NATS
 std::unique_ptr<Database> connectNats(const ConnectionProfile&);
-#endif
-#ifdef QUESAIL_HAS_REDIS
-std::unique_ptr<Database> connectRedis(const ConnectionProfile&);
-bool redisDriverAvailable();
-#elif defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-static bool redisDriverAvailable(){return DriverPluginRegistry::instance().isDriverAvailable(DatabaseKind::Redis);}
-static std::unique_ptr<Database> connectRedis(const ConnectionProfile& p){QString e;if(auto d=DriverPluginRegistry::instance().createDatabase(p,&e))return d;throw std::runtime_error((e.isEmpty()?QStringLiteral("未找到 Redis 原生驱动插件"):e).toStdString());}
 #endif
 #ifdef QUESAIL_HAS_DUCKDB
 QString duckDbClientVersion();
@@ -1229,18 +479,10 @@ QVector<DatabaseKind> availableDrivers() {
 #endif
     if (!out.contains(DatabaseKind::Firebird) && probeFirebirdEmbeddedRuntime().available)
         out << DatabaseKind::Firebird;
-#if defined(QUESAIL_HAS_REDIS) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-    if (redisDriverAvailable()) out << DatabaseKind::Redis << DatabaseKind::Valkey << DatabaseKind::AliyunTair << DatabaseKind::Dragonfly << DatabaseKind::Garnet << DatabaseKind::FalkorDb << DatabaseKind::Kvrocks;
-#endif
-#ifdef QUESAIL_HAS_POSTGRES
-    out << DatabaseKind::PostgreSQL << DatabaseKind::PolarDbPostgres << DatabaseKind::CockroachDb << DatabaseKind::YugabyteDb;
-#endif
-#ifdef QUESAIL_HAS_MYSQL
-    out << DatabaseKind::MySQL << DatabaseKind::OceanBase << DatabaseKind::MariaDB << DatabaseKind::TiDB << DatabaseKind::PolarDbMySql << DatabaseKind::Doris << DatabaseKind::StarRocks;
-#endif
-#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-    out << DatabaseKind::SQLServer;
-#endif
+    if (hasRedisNativeDriver()) out << DatabaseKind::Redis << DatabaseKind::Valkey << DatabaseKind::AliyunTair << DatabaseKind::Dragonfly << DatabaseKind::Garnet << DatabaseKind::FalkorDb << DatabaseKind::Kvrocks;
+    if (hasPostgresNativeDriver()) out << DatabaseKind::PostgreSQL << DatabaseKind::PolarDbPostgres << DatabaseKind::CockroachDb << DatabaseKind::YugabyteDb;
+    if (hasMySqlNativeDriver()) out << DatabaseKind::MySQL << DatabaseKind::OceanBase << DatabaseKind::MariaDB << DatabaseKind::TiDB << DatabaseKind::PolarDbMySql << DatabaseKind::Doris << DatabaseKind::StarRocks;
+    if (hasSqlServerNativeDriver()) out << DatabaseKind::SQLServer;
 #ifdef QUESAIL_HAS_ORACLE
     out << DatabaseKind::Oracle;
 #endif
@@ -1259,12 +501,12 @@ QVector<DatabaseKind> availableDrivers() {
                                 DatabaseKind::Firebird, DatabaseKind::Ignite3, DatabaseKind::IoTDb}) {
             if (!out.contains(kind)) out << kind;
         }
-#ifndef QUESAIL_HAS_POSTGRES
-        for (const auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::PolarDbPostgres,
-                                DatabaseKind::CockroachDb, DatabaseKind::YugabyteDb}) {
-            if (!out.contains(kind)) out << kind;
+        if (!hasPostgresNativeDriver()) {
+            for (const auto kind : {DatabaseKind::PostgreSQL, DatabaseKind::PolarDbPostgres,
+                                    DatabaseKind::CockroachDb, DatabaseKind::YugabyteDb}) {
+                if (!out.contains(kind)) out << kind;
+            }
         }
-#endif
     }
 #endif
     for (const auto &profile:nativeWireProfiles()) if (out.contains(profile.protocol)) out << profile.kind;
@@ -1351,17 +593,9 @@ bool hasNativeDriverCompiled(DatabaseKind kind) {
 #endif
     case DatabaseKind::Redis:
     case DatabaseKind::Valkey: case DatabaseKind::AliyunTair: case DatabaseKind::Dragonfly: case DatabaseKind::Garnet: case DatabaseKind::FalkorDb: case DatabaseKind::Kvrocks:
-#if defined(QUESAIL_HAS_REDIS) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-        return redisDriverAvailable();
-#else
-        return false;
-#endif
+        return hasRedisNativeDriver();
     case DatabaseKind::SQLServer:
-#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-        return true;
-#else
-        return false;
-#endif
+        return hasSqlServerNativeDriver();
     case DatabaseKind::Oracle:
 #ifdef QUESAIL_HAS_ORACLE
         return true;
@@ -1378,21 +612,12 @@ bool hasNativeDriverCompiled(DatabaseKind kind) {
         break;
     }
     if (httpServiceInfo(kind) != nullptr) return true;
-    if (isPostgresWireKind(kind)) {
-#ifdef QUESAIL_HAS_POSTGRES
-        return true;
-#else
-        return false;
-#endif
-    }
+    if (isPostgresWireKind(kind))
+        return hasPostgresNativeDriver();
     const auto* wire = nativeWireProfile(kind);
     if (quesail::isMySqlFamily(kind) || isAnalyticalMySql(kind) ||
         (wire && wire->protocol == DatabaseKind::MySQL)) {
-#ifdef QUESAIL_HAS_MYSQL
-        return true;
-#else
-        return false;
-#endif
+        return hasMySqlNativeDriver();
     }
     return false;
 }
@@ -1620,9 +845,8 @@ QVector<DriverInfo> driverRegistry() {
         }
         if (driver.id == DatabaseKind::SQLServer) {
             QString odbc;
-#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-            if (driver.ready) odbc = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic);
-#endif
+            if (driver.ready && hasSqlServerNativeDriver())
+                odbc = resolveMicrosoftOdbcDriver(SqlServerOdbcDriver::Automatic);
 #ifdef QUESAIL_HAS_JDBC
             driver.tier = DriverTier::ManagedJdbc; driver.componentKind = DriverComponentKind::JdbcJar;
             const bool hasThin = !managedJdbcJar(DatabaseKind::SQLServer).isEmpty();
@@ -1634,8 +858,11 @@ QVector<DriverInfo> driverRegistry() {
             else if (jdbcReady) driver.status = "可在驱动与运行时一键下载 mssql-jdbc（免装 ODBC），或安装 Microsoft ODBC 18";
             else if (jdbcBridgeSupported()) driver.status = "可在驱动与运行时安装 Java 与 mssql-jdbc（免装 ODBC），或安装 Microsoft ODBC 18";
             else driver.status = "未安装 Microsoft ODBC Driver 18 / 17";
-#elif defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-            if (driver.ready) { driver.ready = !odbc.isEmpty(); driver.status = driver.ready ? odbc : "未安装 Microsoft ODBC Driver 18 / 17"; }
+#else
+            if (driver.ready && hasSqlServerNativeDriver()) {
+                driver.ready = !odbc.isEmpty();
+                driver.status = driver.ready ? odbc : "未安装 Microsoft ODBC Driver 18 / 17";
+            }
 #endif
         }
         if (driver.id == DatabaseKind::OceanBaseOracle || driver.id == DatabaseKind::Firebird ||
@@ -1660,9 +887,7 @@ QVector<DriverInfo> driverRegistry() {
                 hasNative = true;
 # endif
             } else if (isPostgresWireKind(driver.id)) {
-# ifdef QUESAIL_HAS_POSTGRES
-                hasNative = true;
-# endif
+                hasNative = hasPostgresNativeDriver();
             }
             if (!hasNative) {
                 driver.tier = DriverTier::ManagedJdbc;
@@ -1786,34 +1011,29 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
         return connectMongoWorker(p);
 #endif
     }
-#ifdef QUESAIL_HAS_POSTGRES
-    if (isPostgresWireKind(p.driver)) return std::make_unique<PostgresDatabase>(p);
-#elif defined(QUESAIL_HAS_JDBC)
-    if (isPostgresWireKind(p.driver)) return connectPostgresJdbc(p, isolatedProcess);
+    if (isPostgresWireKind(p.driver)) {
+        if (hasPostgresNativeDriver())
+            return openNativeDriverWithIsolationSeam(p, [&] { return openPostgresNative(p); });
+#ifdef QUESAIL_HAS_JDBC
+        return connectPostgresJdbc(p, isolatedProcess);
 #endif
-#ifdef QUESAIL_HAS_MYSQL
-    if (quesail::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver) ||
-        (nativeWireProfile(p.driver) && nativeWireProfile(p.driver)->protocol==DatabaseKind::MySQL))
-        return openWithClusterSeedFailover(p, 3306, true, [](const ConnectionProfile& s){ return std::make_unique<MySqlDatabase>(s); });
-#endif
+    }
+    if (hasMySqlNativeDriver() && (quesail::isMySqlFamily(p.driver) || isAnalyticalMySql(p.driver) ||
+        (nativeWireProfile(p.driver) && nativeWireProfile(p.driver)->protocol == DatabaseKind::MySQL))) {
+        return openWithClusterSeedFailover(p, 3306, true, [](const ConnectionProfile& s) { return openMySqlNative(s); });
+    }
     if (p.driver == quesail::DatabaseKind::SQLServer) {
 #ifdef QUESAIL_HAS_JDBC
         bool useThin = sqlServerUsesJdbcThin(p);
         if (!useThin && p.advanced.sqlServerDriverMode == SqlServerDriverMode::Automatic &&
             p.advanced.sqlServerOdbcDriver == SqlServerOdbcDriver::Automatic) {
-#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-            useThin = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty();
-#else
-            useThin = true;
-#endif
+            useThin = hasSqlServerNativeDriver()
+                ? resolveMicrosoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty()
+                : true;
         }
         if (useThin) return connectSqlServerJdbc(p, isolatedProcess);
 #endif
-#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-        return openNativeDriverWithIsolationSeam(p, [&] { return connectSqlServer(p); });
-#else
-        fail("此构建未包含 SQL Server ODBC 适配器，请使用免客户端 JDBC Thin 模式");
-#endif
+        return openNativeDriverWithIsolationSeam(p, [&] { return openSqlServerNative(p); });
     }
     if (p.driver == quesail::DatabaseKind::Oracle) {
 #ifdef QUESAIL_HAS_JDBC
@@ -1825,10 +1045,8 @@ std::unique_ptr<Database> connectDirect(const ConnectionProfile& p,bool isolated
         fail("此构建未包含 Oracle 本地客户端适配器，请使用免客户端 JDBC Thin 模式");
 #endif
     }
-#if defined(QUESAIL_HAS_REDIS) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-    if (isRedisFamily(p.driver))
-        return openNativeDriverWithIsolationSeam(p, [&] { return connectRedis(p); });
-#endif
+    if (isRedisFamily(p.driver) && hasRedisNativeDriver())
+        return openNativeDriverWithIsolationSeam(p, [&] { return openRedisNative(p); });
     if (usesJdbcDriver(p.driver)) {
 #ifdef QUESAIL_HAS_JDBC
         return p.driver == DatabaseKind::Dameng ? connectDameng(p) : connectJdbcProduct(p,isolatedProcess);
@@ -2674,13 +1892,8 @@ bool usesDualModeJdbcFallback(DatabaseKind kind) {
         return true;
 #endif
     }
-    if (isPostgresWireKind(kind)) {
-#ifdef QUESAIL_HAS_POSTGRES
-        return false;
-#else
-        return true;
-#endif
-    }
+    if (isPostgresWireKind(kind))
+        return !hasPostgresNativeDriver();
     return false;
 }
 
@@ -2745,11 +1958,9 @@ MissingDriverCheck checkMissingDriverForConnection(const ConnectionProfile &prof
         if (!usesJdbc &&
             profile.advanced.sqlServerDriverMode == SqlServerDriverMode::Automatic &&
             profile.advanced.sqlServerOdbcDriver == SqlServerOdbcDriver::Automatic) {
-#if defined(QUESAIL_HAS_SQLSERVER) || defined(QUESAIL_DYNAMIC_NATIVE_DRIVERS)
-            usesJdbc = microsoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty();
-#else
-            usesJdbc = true;
-#endif
+            usesJdbc = hasSqlServerNativeDriver()
+                ? resolveMicrosoftOdbcDriver(SqlServerOdbcDriver::Automatic).isEmpty()
+                : true;
         }
     }
 

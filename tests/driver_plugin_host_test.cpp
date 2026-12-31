@@ -54,6 +54,14 @@ private slots:
         QVERIFY(reg.supports(DatabaseKind::Redis));
         QVERIFY(reg.supports(DatabaseKind::AliyunTair));
 #endif
+#ifdef QUESAIL_POSTGRES_PLUGIN_ENABLED
+        QVERIFY(ids.contains(QStringLiteral("quesail.driver.postgres")));
+        QVERIFY(reg.hasPluginId(QStringLiteral("quesail.driver.postgres")));
+#endif
+#ifdef QUESAIL_MYSQL_PLUGIN_ENABLED
+        QVERIFY(ids.contains(QStringLiteral("quesail.driver.mysql")));
+        QVERIFY(reg.hasPluginId(QStringLiteral("quesail.driver.mysql")));
+#endif
 #endif
     }
 

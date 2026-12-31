@@ -27,6 +27,7 @@ set(quesail_core_sources
     src/core/expired_password.cpp
     src/core/custom_jdbc_registry.cpp
     src/core/database.cpp
+    src/core/database_plugin_dispatch.cpp
     src/core/database_search_commands.cpp
     src/core/database_search_metadata.cpp
     src/core/database_tools.cpp
