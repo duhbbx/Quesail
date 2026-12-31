@@ -75,7 +75,7 @@ struct ConnectionProxyOptions {
     }
 };
 struct AdvancedConnectionOptions {
-    int connectTimeout=10,readTimeout=0,writeTimeout=30,keepAliveSeconds=60,maxSessions=0;
+    int connectTimeout=10,readTimeout=0,writeTimeout=30,keepAliveSeconds=60,maxSessions=0,idleSessionTimeoutMinutes=-1;
     bool keepAlive=true,compression=false,autoConnect=false;
     QString charset,socketFile,initialSql,applicationName="Quesail",extraOptions;
     SqlServerDriverMode sqlServerDriverMode=SqlServerDriverMode::Automatic;
@@ -86,7 +86,7 @@ struct AdvancedConnectionOptions {
     QString clientTextEncoding;
     bool restrictDdl = false;
     int catalogObjectLimit = 0;
-    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerDriverMode,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile,clientTextEncoding,restrictDdl,catalogObjectLimit)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerDriverMode,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile,p.clientTextEncoding,p.restrictDdl,p.catalogObjectLimit);}
+    bool operator==(const AdvancedConnectionOptions& p)const{return std::tie(connectTimeout,readTimeout,writeTimeout,keepAliveSeconds,maxSessions,idleSessionTimeoutMinutes,keepAlive,compression,autoConnect,charset,socketFile,initialSql,applicationName,extraOptions,sqlServerDriverMode,sqlServerOdbcDriver,sqlServerAuthMode,snowflakeAuthMode,snowflakePrivateKeyFile,clientTextEncoding,restrictDdl,catalogObjectLimit)==std::tie(p.connectTimeout,p.readTimeout,p.writeTimeout,p.keepAliveSeconds,p.maxSessions,p.idleSessionTimeoutMinutes,p.keepAlive,p.compression,p.autoConnect,p.charset,p.socketFile,p.initialSql,p.applicationName,p.extraOptions,p.sqlServerDriverMode,p.sqlServerOdbcDriver,p.sqlServerAuthMode,p.snowflakeAuthMode,p.snowflakePrivateKeyFile,p.clientTextEncoding,p.restrictDdl,p.catalogObjectLimit);}
 };
 struct SslConnectionOptions {
     SslVerification verification=SslVerification::Encryption;

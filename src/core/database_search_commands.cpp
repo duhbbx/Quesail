@@ -625,7 +625,7 @@ DatabaseSearchResult vectorObjects(const ConnectionProfile& profile, const QStri
                 continue;
             }
         } catch (const std::exception&) { warn("无法读取向量对象缓存。"); }
-        if (!canRefresh) { warn("请打开连接以刷新向量对象目录。"); continue; }
+        if (!canRefresh) { warn("请完成连接认证以刷新向量对象目录。"); continue; }
         try {
             auto& db = connection();
             MetadataSnapshot snapshot;

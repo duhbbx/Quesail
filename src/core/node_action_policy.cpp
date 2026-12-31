@@ -224,6 +224,7 @@ quint32 nodeActionAllowedRoles(NodeAction action) {
     case A::NewQuery:
         return kConn | kNs | kRel | kRoutine | kQuery | kUnknown;
     case A::CopyConnectionInfo:
+    case A::SyncMetadata:
         return kConn | kNs;
     case A::DbaTools:
         return kConn | kNs;
@@ -427,6 +428,7 @@ QString nodeActionName(NodeAction action) {
     case A::Disconnect: return QStringLiteral("Disconnect");
     case A::DisconnectGroup: return QStringLiteral("DisconnectGroup");
     case A::DisconnectAll: return QStringLiteral("DisconnectAll");
+    case A::SyncMetadata: return QStringLiteral("SyncMetadata");
     case A::EditConnection: return QStringLiteral("EditConnection");
     case A::RenameConnection: return QStringLiteral("RenameConnection");
     case A::MoveConnection: return QStringLiteral("MoveConnection");

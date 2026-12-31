@@ -816,7 +816,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         DatabaseSearchResult unavailable;
         if (!canRefresh) {
             unavailable.skipped=1;
-            unavailable.warnings << "请先打开连接，再搜索当前目录。";
+            unavailable.warnings << "需要连接认证以搜索当前目录。";
             return unavailable;
         }
         auto target=profile;
@@ -850,7 +850,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         }
         if (canRefresh) return search_detail::commands(profile, database, request, cancel, onHit);
         DatabaseSearchResult unavailable; unavailable.skipped=1;
-        unavailable.warnings << "此数据库的搜索需要先打开连接";
+        unavailable.warnings << "此数据库的搜索需要连接认证";
         return unavailable;
     }
     const bool dataSearch = !listAll && request.scope.testFlag(DatabaseSearchScope::Data);
@@ -1034,7 +1034,7 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
     const Scope preferred{profile.database, ownerCatalog ? profile.user.toUpper() : QString{}};
     if (scopes.removeAll(preferred)) scopes.prepend(preferred);
     qint64 resultBytes = 0;
-    if (dataSearch && !canRefresh) warn("数据搜索需要打开连接，当前仅搜索已缓存的对象");
+    if (dataSearch && !canRefresh) warn("数据搜索需要连接认证，当前仅搜索已缓存的对象");
     constexpr int hitLimit = 2000;
     const auto publish = [&](DatabaseSearchHit hit) {
         const auto& node = hit.node;
@@ -1444,9 +1444,9 @@ DatabaseSearchResult searchDatabaseObjects(const ConnectionProfile& profile, con
         }
     }
     if (!out.cachedScopes && !out.refreshedScopes && !cancel->load() && !canRefresh)
-        warn("此范围没有可用的对象缓存，请先打开连接再查找");
+        warn("此范围暂无对象缓存，请完成连接认证后再查找");
     else if (wholeConnection && !canRefresh && !cancel->load())
-        warn("当前仅查找已有缓存的范围，打开连接后可查找其余对象");
+        warn("当前仅查找已有缓存的范围，认证连接后可查找其余对象");
     return out;
 }
 

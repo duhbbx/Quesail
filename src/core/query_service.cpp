@@ -63,7 +63,7 @@ public:
         CatalogDatabaseSet pendingCatalogDatabases;
         QuerySourceCache sourceCache;
         void resetCatalogContext() { catalogChangesPending = false; catalogDatabase.clear(); pendingCatalogDatabases = {}; sourceCache.clear(); }
-        bool autoCommit=true,protectedSessionContext=false;
+        bool autoCommit=true,protectedSessionContext=false; qint64 lastUsedMs=0;
     };
     std::map<QString, Session> sessions;
     Session& session(const ConnectionProfile& profile,const QString& sessionId={},bool* reusedOut=nullptr) {
@@ -83,7 +83,18 @@ public:
             session.db.reset(); session.resetCatalogContext();session.autoCommit=true;session.protectedSessionContext=false;
             session.db = connectDatabase(profile); session.profile = profile;session.schema.clear();
         }
-        return session;
+        session.lastUsedMs = QDateTime::currentMSecsSinceEpoch(); return session;
+    }
+    template <class Fn> auto runPooled(const ConnectionProfile& target, const Cancellation& token, Fn&& fn) {
+        const auto sessionKey = target.id + QChar(0x1f) + target.database; const bool reused = sessions.find(sessionKey) != sessions.end();
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            try { auto& s = session(target); auto res = fn(*s.db); s.lastUsedMs = QDateTime::currentMSecsSinceEpoch(); if (!s.db->healthy()) sessions.erase(sessionKey); return res; }
+            catch (const std::exception& e) { const bool retry = attempt == 0 && shouldRetryCatalogDisconnect(reused, token->load(), true, QString::fromUtf8(e.what())); sessions.erase(sessionKey); if (!retry) throw; }
+        }
+        return decltype(fn(*static_cast<Database*>(nullptr))){};
+    }
+    QStringList reapIdleSessions(qint64 nowMs, qint64 defaultIdleMs, qint64 overrideIdleMs) {
+        QStringList reaped; for (auto it = sessions.begin(); it != sessions.end();) { const auto& s = it->second; qint64 eff = overrideIdleMs; if (eff < 0) { const int per = s.profile.advanced.idleSessionTimeoutMinutes; eff = per == 0 ? -1 : (per > 0 ? qint64(per) * 60000LL : defaultIdleMs); } if (eff >= 0 && s.db && s.lastUsedMs > 0 && (nowMs - s.lastUsedMs) >= eff && s.autoCommit && !s.protectedSessionContext && s.db->transactionState() == TransactionState::Idle) { if (!reaped.contains(s.profile.id)) reaped << s.profile.id; it = sessions.erase(it); } else ++it; } return reaped;
     }
     QStringList connectedProfiles() const {
         QStringList ids;
@@ -137,7 +148,7 @@ public:
                          const std::function<void(const QueryResult &)> &flushPreview={},
                          DeferredResultSourceTask *deferredSources = nullptr) {
         const OperationTimer timing(options.analyzeOnly ? TimedOperation::SqlAnalyze : options.explain ? TimedOperation::Explain : TimedOperation::QueryExecute);
-        QElapsedTimer timer;timer.start();qint64 sqlElapsedMs=0;QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.executionId=options.executionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId);
+        QElapsedTimer timer;timer.start();qint64 sqlElapsedMs=0;QueryOutcome outcome;outcome.profileId=profile.id;outcome.database=profile.database;outcome.sessionId=options.sessionId;outcome.executionId=options.executionId;outcome.transactionAction=options.transaction;const auto key=profile.id+QChar(0x1f)+profile.database+(options.sessionId.isEmpty()?QString{}:QChar(0x1f)+options.sessionId); const auto touchLastUsed = qScopeGuard([&]{ if (auto it=sessions.find(key); it!=sessions.end()) it->second.lastUsedMs = QDateTime::currentMSecsSinceEpoch(); });
         auto cancelledBeforeExecution=[&]{outcome.result.cancelled=true;outcome.result.elapsedMs=timer.elapsed();auto existing=sessions.find(key);if(existing!=sessions.end() && existing->second.db)outcome.transactionState=existing->second.db->transactionState();return outcome;};
         auto resetAttempt=[&]{outcome.result={};outcome.results.clear();outcome.statements.clear();outcome.statementTrace.clear();outcome.attemptedStatements=0;outcome.executedStatements=0;outcome.failedStatement=-1;outcome.failedStatements=0;outcome.metadataChanged=false;outcome.sessionContextChanged=false;outcome.sessionClosed=false;outcome.resultDataSources.clear();outcome.dataSource.reset();};
         if (((isCommandDatabase(profile.driver) && !isRedisFamily(profile.driver)) ||
@@ -770,6 +781,7 @@ QueryService::QueryService(QObject* parent) : QObject(parent), worker_(new Query
     connect(&metadataDiskThread_, &QThread::finished, metadataDiskWorker_, &QObject::deleteLater);
     metadataDiskThread_.setObjectName("quesail-metadata-disk");
     metadataDiskThread_.start();
+    idleReapTimer_ = new QTimer(this); idleReapTimer_->setInterval(60000); connect(idleReapTimer_, &QTimer::timeout, this, [this] { reapIdleSessions(); }); idleReapTimer_->start(); setIdleSessionTimeoutMinutes(15);
 }
 QueryService::~QueryService() {
     if (metadataCancellation_)
@@ -1049,13 +1061,13 @@ bool QueryService::tableDefinition(const ConnectionProfile &profile, const Catal
                 result.error = QString::fromUtf8(error.what());
             }
         }
-        QMetaObject::invokeMethod(this, [this, id, token, result = std::move(result)]() mutable {
+        QMetaObject::invokeMethod(this, [this, id, pid = target.id, token, result = std::move(result)]() mutable {
             dataReads_.remove(id);
             if (token->load()) {
                 result = {};
                 result.cancelled = true;
             }
-            emit tableDesignCompleted(id, std::move(result));
+            emit tableDesignCompleted(id, std::move(result)); if (!token->load()) emit profileActivityDetected(pid);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
     return true;
@@ -1115,13 +1127,13 @@ bool QueryService::dataPage(const ConnectionProfile &profile, const DataPageRequ
     QMetaObject::invokeMethod(lane->worker, [this, lane, profile, request, id, token] {
         const OperationTimer timing(TimedOperation::ReadTableData);
         auto result = lane->pageReader().read(profile, request, token);
-        QMetaObject::invokeMethod(this, [this, id, token, result = std::move(result)]() mutable {
+        QMetaObject::invokeMethod(this, [this, id, pid = profile.id, token, result = std::move(result)]() mutable {
             dataReads_.remove(id);
             if (token->load()) {
                 result = {};
                 result.cancelled = true;
             }
-            emit dataPageCompleted(id, std::move(result));
+            emit dataPageCompleted(id, std::move(result)); if (!token->load()) emit profileActivityDetected(pid);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
     return true;
@@ -1146,53 +1158,42 @@ bool QueryService::objectDetails(const ConnectionProfile& profile, const Catalog
     busy_ = true;
     const auto token = cancellation_ = cancellation();
     QMetaObject::invokeMethod(worker_, [this, profile, node, id, token, indexTablespace] {
-        const OperationTimer timing(TimedOperation::ReadSourceDefinition);
-        CatalogObjectDetails result;
+        const OperationTimer timing(TimedOperation::ReadSourceDefinition); CatalogObjectDetails result;
+        const bool poolable = !isNonDatabaseConnection(profile.driver) && !isInterSystems(profile.driver) && !isGenericJdbc(profile.driver) && !indexTablespace && !(profile.driver==DatabaseKind::Neo4j && node.kind=="database");
         try {
             auto connection = isGenericJdbc(profile.driver) ? profile : scopeDatabase(profile, node);
             if (indexTablespace || isInterSystems(profile.driver)) connection.advanced.initialSql.clear();
-            if (profile.driver==DatabaseKind::Neo4j && node.kind=="database") {
-                connection.database="system";
-                connection.advanced.initialSql.clear();
-            }
-            auto db = connectDatabase(connection);
-            result = indexTablespace ? readIndexTablespaceSettings(*db, profile, node, token)
-                                    : readCatalogObjectDetails(*db, connection, node, token);
-        } catch (const std::exception& error) {
-            result.error = QString::fromUtf8(error.what());
-        }
-        result.cancelled = token->load();
-        QMetaObject::invokeMethod(this, [this, id, pid = profile.id, drv = profile.driver, nd = node, result = std::move(result)] {
-            busy_ = false;
+            if (profile.driver==DatabaseKind::Neo4j && node.kind=="database") { connection.database="system"; connection.advanced.initialSql.clear(); }
+            if (poolable) result = worker_->runPooled(connection, token, [&](Database& db) { return readCatalogObjectDetails(db, connection, node, token); });
+            else { auto db = connectDatabase(connection); result = indexTablespace ? readIndexTablespaceSettings(*db, profile, node, token) : readCatalogObjectDetails(*db, connection, node, token); }
+        } catch (const std::exception& error) { result.error = QString::fromUtf8(error.what()); }
+        result.cancelled = token->load(); if (result.cancelled && poolable) worker_->sessions.erase((isGenericJdbc(profile.driver) ? profile : scopeDatabase(profile, node)).id + QChar(0x1f) + (isGenericJdbc(profile.driver) ? profile : scopeDatabase(profile, node)).database);
+        const int count = int(worker_->sessions.size()); const auto ids = worker_->connectedProfiles();
+        QMetaObject::invokeMethod(this, [this, id, pid = profile.id, drv = profile.driver, nd = node, count, ids, result = std::move(result)] {
+            busy_ = false; updateSessions(count, ids);
             emit objectDetailsCompleted(id, result); if (!result.cancelled && result.error.isEmpty() && !result.sql.trimmed().isEmpty()) emit objectDefinitionCaptured(pid, drv, nd.database, nd.schema, nd.kind, nd.object.isEmpty() ? nd.name : nd.object, result.sql);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
     return true;
 }
 
-bool QueryService::objectDependencies(const ConnectionProfile& profile, const CatalogNode& node,
-                                     bool completeGraph, QString id) {
+bool QueryService::objectDependencies(const ConnectionProfile& profile, const CatalogNode& node, bool completeGraph, QString id) {
     if (busy()) return false;
     busy_ = true;
     const auto token = cancellation_ = cancellation();
     QMetaObject::invokeMethod(worker_, [this, profile, node, completeGraph, id, token] {
-        const OperationTimer timing(TimedOperation::ReadSourceDefinition);
-        CatalogDependencyResult result;
+        const OperationTimer timing(TimedOperation::ReadSourceDefinition); CatalogDependencyResult result;
+        const bool poolable = !isNonDatabaseConnection(profile.driver) && !isInterSystems(profile.driver) && !isGenericJdbc(profile.driver);
         try {
-            auto connection = profile.driver == DatabaseKind::Kylin
-                ? scopeKylinProject(profile, node.database) : profile;
-            if (isInterSystems(profile.driver)) {
-                connection = scopeDatabase(profile, node);
-                connection.advanced.initialSql.clear();
-            }
-            auto db = connectDatabase(connection);
-            result = readCatalogDependencies(*db, connection, node, completeGraph, token);
-        } catch (const std::exception& error) {
-            result.error = QString::fromUtf8(error.what());
-        }
+            auto connection = profile.driver == DatabaseKind::Kylin ? scopeKylinProject(profile, node.database) : profile;
+            if (isInterSystems(profile.driver)) { connection = scopeDatabase(profile, node); connection.advanced.initialSql.clear(); }
+            if (poolable) result = worker_->runPooled(connection, token, [&](Database& db) { return readCatalogDependencies(db, connection, node, completeGraph, token); });
+            else { auto db = connectDatabase(connection); result = readCatalogDependencies(*db, connection, node, completeGraph, token); }
+        } catch (const std::exception& error) { result.error = QString::fromUtf8(error.what()); }
         result.cancelled = token->load();
-        QMetaObject::invokeMethod(this, [this, id, pid = profile.id, drv = profile.driver, result = std::move(result)] {
-            busy_ = false;
+        const int count = int(worker_->sessions.size()); const auto ids = worker_->connectedProfiles();
+        QMetaObject::invokeMethod(this, [this, id, pid = profile.id, drv = profile.driver, count, ids, result = std::move(result)] {
+            busy_ = false; updateSessions(count, ids);
             emit objectDependenciesCompleted(id, result); if (!result.cancelled && result.error.isEmpty()) emit objectDependenciesCaptured(pid, drv, result);
         }, Qt::QueuedConnection);
     }, Qt::QueuedConnection);
@@ -1240,23 +1241,19 @@ bool QueryService::dropObjects(const ConnectionProfile& profile, const QVector<C
 
 bool QueryService::sourceDefinition(const ConnectionProfile& p,const CatalogNode& node,QString id){
     if(busy())return false;busy_=true;cancellation_=cancellation();auto token=cancellation_;QMetaObject::invokeMethod(worker_,[this,p,node,id,token]{
-        const OperationTimer timing(TimedOperation::ReadSourceDefinition);
-        SourceDesignResult result;
+        const OperationTimer timing(TimedOperation::ReadSourceDefinition); SourceDesignResult result;
+        const bool poolable = !isNonDatabaseConnection(p.driver) && !isInterSystems(p.driver) && !isGenericJdbc(p.driver);
+        auto target = p;
         try {
-            auto target=p;
-            if (isInterSystems(p.driver)) {
-                target=scopeDatabase(p,node);
-                target.advanced.initialSql.clear();
-            } else if (isGenericJdbc(p.driver)) {
-                target.advanced.initialSql.clear();
-            }
-            auto db=connectDatabase(target);
-            result.definition=readSourceForEditor(*db,target,node,token);
-        } catch(const std::exception& error) {
-            result.error=QString::fromUtf8(error.what());
-        }
-        result.cancelled=token->load();
-        QMetaObject::invokeMethod(this,[this,id,pid=p.id,drv=p.driver,nd=node,result]{busy_=false;emit sourceDesignCompleted(id,result);if(!result.cancelled&&result.error.isEmpty()&&!result.definition.sql.trimmed().isEmpty())emit objectDefinitionCaptured(pid,drv,nd.database,nd.schema,nd.kind,nd.object.isEmpty()?nd.name:nd.object,result.definition.sql);},Qt::QueuedConnection);
+            if (isInterSystems(p.driver)) { target = scopeDatabase(p, node); target.advanced.initialSql.clear(); }
+            else if (isGenericJdbc(p.driver)) target.advanced.initialSql.clear();
+            else if (poolable) target = resolveCatalogSessionProfile(p, node);
+            if (!poolable) { auto db = connectDatabase(target); result.definition = readSourceForEditor(*db, target, node, token); }
+            else result.definition = worker_->runPooled(target, token, [&](Database& db) { return readSourceForEditor(db, target, node, token); });
+        } catch (const std::exception& error) { result.error = QString::fromUtf8(error.what()); }
+        result.cancelled = token->load(); if (result.cancelled && poolable) worker_->sessions.erase(target.id + QChar(0x1f) + target.database);
+        const int count = int(worker_->sessions.size()); const auto ids = worker_->connectedProfiles();
+        QMetaObject::invokeMethod(this,[this,id,pid=p.id,drv=p.driver,nd=node,count,ids,result]{busy_=false;updateSessions(count,ids);emit sourceDesignCompleted(id,result);if(!result.cancelled&&result.error.isEmpty()&&!result.definition.sql.trimmed().isEmpty())emit objectDefinitionCaptured(pid,drv,nd.database,nd.schema,nd.kind,nd.object.isEmpty()?nd.name:nd.object,result.definition.sql);},Qt::QueuedConnection);
     },Qt::QueuedConnection);
     return true;
 }
@@ -1583,3 +1580,11 @@ void QueryService::cancel() {
 }
 
 void quesail::QueryService::cancelCatalog(){if(catalogBusy_ && cancellation_)cancellation_->store(true);}
+void quesail::QueryService::setIdleSessionTimeoutMinutes(int minutes) { idleSessionTimeoutMinutes_ = qBound(0, minutes, 240); if (idleReapTimer_ && !idleReapTimer_->isActive()) idleReapTimer_->start(); }
+void quesail::QueryService::reapIdleSessions(qint64 idleMsOverride) {
+    if (busy_ || catalogBusy_ || (idleMsOverride < 0 && sessionCount_ <= 0)) return;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const qint64 defaultIdleMs = idleSessionTimeoutMinutes_ > 0 ? qint64(idleSessionTimeoutMinutes_) * 60000LL : -1;
+    QMetaObject::invokeMethod(worker_, [this, nowMs, defaultIdleMs, idleMsOverride] { const auto reaped = worker_->reapIdleSessions(nowMs, defaultIdleMs, idleMsOverride); const int count = int(worker_->sessions.size()); const auto ids = worker_->connectedProfiles(); QMetaObject::invokeMethod(this, [this, reaped, count, ids] { updateSessions(count, ids); if (!reaped.isEmpty()) emit idleSessionsReaped(reaped); }, Qt::QueuedConnection); }, Qt::QueuedConnection);
+    for (auto& entry : queryLanes_) { if (!entry.second || entry.second->busy || entry.second->closing) continue; const auto key = entry.first; auto* lw = entry.second->worker; QMetaObject::invokeMethod(lw, [this, key, lw, nowMs, defaultIdleMs, idleMsOverride] { const auto reaped = lw->reapIdleSessions(nowMs, defaultIdleMs, idleMsOverride); const int count = int(lw->sessions.size()); QMetaObject::invokeMethod(this, [this, key, reaped, count] { if (const auto f = queryLanes_.find(key); f != queryLanes_.end() && !f->second->busy && !f->second->closing) { if (count) f->second->count = count; else queryLanes_.erase(f); publishSessions(); } if (!reaped.isEmpty()) emit idleSessionsReaped(reaped); }, Qt::QueuedConnection); }, Qt::QueuedConnection); }
+}

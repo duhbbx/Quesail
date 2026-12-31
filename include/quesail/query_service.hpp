@@ -22,6 +22,7 @@
 #include <map>
 #include <array>
 
+class QTimer;
 namespace quesail {
 struct StatementExecutionProgress {
     QString sessionId;
@@ -141,6 +142,9 @@ public:
     void disconnectProfile(const QString& id);
     void disconnectDatabase(const QString& id,const QString& database);
     void disconnectSession(const QString& id,const QString& database,const QString& sessionId);
+    void setIdleSessionTimeoutMinutes(int minutes);
+    int idleSessionTimeoutMinutes() const { return idleSessionTimeoutMinutes_; }
+    void reapIdleSessions(qint64 idleMsOverride = -1);
     void cancel();
     void cancelCatalog();
     void cancelRead(const QString &requestId);
@@ -161,6 +165,8 @@ signals:
     void catalogCountsCompleted(const QString &requestId, const QVector<quesail::CatalogChildCount> &counts);
     void sessionCountChanged(int count);
     void connectionStatesChanged(QStringList profileIds);
+    void idleSessionsReaped(QStringList profileIds);
+    void profileActivityDetected(QString profileId);
     void connectionTestCompleted(QString requestId, quesail::QueryOutcome result);
     void namespaceOptionsCompleted(QString requestId,quesail::NamespaceOptions result);
     void tableTaskCompleted(QString requestId,quesail::TableTaskResult result);
@@ -215,6 +221,8 @@ private:
     Cancellation metadataCancellation_;
     QString metadataProfileId_,metadataDatabase_;
     int sessionCount_ = 0;
+    int idleSessionTimeoutMinutes_ = 15;
+    QTimer *idleReapTimer_ = nullptr;
     QStringList connectedProfiles_;
     int metadataCount_=0;
     QStringList metadataProfiles_;

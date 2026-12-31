@@ -151,7 +151,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
                     "storage_bucket", "k8s_resource_kind", "ldap_entry"}.contains(kind))
         return {A::Preview, A::CopyName};
     if(kind=="connection") {
-        QVector<A> a={opened?A::Disconnect:A::Connect,A::Separator,A::ViewConnection,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::CopyConnectionInfo,A::Separator};
+        QVector<A> a={A::ViewConnection,A::EditConnection,A::NewConnection,A::DeleteConnection,A::DuplicateConnection,A::RenameConnection,A::ExportConnection,A::CopyConnectionInfo,A::Separator};
         if(supportsNamespace(driver,NamespaceKind::Database))a<<A::NewDatabase;
         if(usesOracleSql(driver) || driver==DatabaseKind::Hive || usesTranswarpWarehouse(driver) || driver==DatabaseKind::DuckDb ||
            driver==DatabaseKind::Iris || supportsRestrictedSchemaDdl(driver) || isCqlFamily(driver) || driver==DatabaseKind::BigQuery || isSpanner(driver) || driver==DatabaseKind::SapHana || driver==DatabaseKind::Ignite3 || driver==DatabaseKind::Phoenix || driver==DatabaseKind::Vertica || driver==DatabaseKind::Exasol)a<<A::NewSchema;
@@ -173,7 +173,7 @@ inline QVector<NodeAction> baseNodeActions(const QString& kind,bool opened=false
         if(isEtcd(driver)||driver==DatabaseKind::ZooKeeper||driver==DatabaseKind::Consul||driver==DatabaseKind::Nacos||driver==DatabaseKind::Apollo)a<<A::OpenKvBrowser;
         if(accountEngine(driver)!=AccountEngine::None)a<<A::ServerAccounts;if(supportsServerDashboard(driver))a<<A::ServerDashboard;a<<A::DbaTools;if(supportsBatchCompile(driver))a<<A::BatchCompileInvalid;
         if(driver!=DatabaseKind::Unknown && driver!=DatabaseKind::RabbitMq && driver!=DatabaseKind::Kafka && driver!=DatabaseKind::RocketMq && driver!=DatabaseKind::ZooKeeper && !isEtcd(driver) && !isGraphDatabase(driver) && !isHttpMetadataService(driver) && driver!=DatabaseKind::Mqtt && driver!=DatabaseKind::Nats && !isStreamingSql(driver) && (!isManualJdbc(driver) || usesSparkObjectDialect(driver) || driver==DatabaseKind::Impala || driver==DatabaseKind::Kylin || driver==DatabaseKind::SapHana || usesTranswarpWarehouse(driver) || usesSchemaOnlyJdbc(driver) || driver == DatabaseKind::MogDb || driver==DatabaseKind::Snowflake || driver==DatabaseKind::DatabricksSql) && !isTrinoFamily(driver) && (!isHiveThrift(driver) || driver==DatabaseKind::Hive || driver==DatabaseKind::SparkSql) && driver != DatabaseKind::Databend && driver!=DatabaseKind::Tdengine && driver!=DatabaseKind::Ignite2 && driver!=DatabaseKind::Ignite3)a<<A::SearchDatabase;
-        return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
+        if(!isCommandDatabase(driver))a<<A::SyncMetadata;if(opened)a<<A::Separator<<A::Disconnect;return a<<A::Separator<<A::MoveConnection<<A::Separator<<A::Refresh;
     }
     if (driver==DatabaseKind::ManticoreSearch) {
         if (kind=="tables") return {A::NewTable,A::ManticoreManageObject,A::ClearAllTables,A::DropAllTables,A::Refresh};
@@ -1509,7 +1509,7 @@ inline QVector<NodeAction> rawNodeActions(const CatalogNode& n,bool opened=false
         const auto refresh = actions.indexOf(A::Refresh);
         actions.insert(refresh < 0 ? actions.size() : refresh, A::BatchCompileInvalid);
     }
-    if ((n.kind == "database" || n.kind == "schema" || n.kind == "redisDatabase") && !actions.contains(A::CopyConnectionInfo)) { const auto copyAt = actions.indexOf(A::CopyName); actions.insert(copyAt >= 0 ? copyAt + 1 : actions.size(), A::CopyConnectionInfo); }
+    if ((n.kind == "database" || n.kind == "schema" || n.kind == "redisDatabase") && !actions.contains(A::CopyConnectionInfo)) { const auto copyAt = actions.indexOf(A::CopyName); actions.insert(copyAt >= 0 ? copyAt + 1 : actions.size(), A::CopyConnectionInfo); } if ((n.kind == "database" || n.kind == "schema") && !isCommandDatabase(driver) && !actions.contains(A::SyncMetadata)) { const auto refAt = actions.indexOf(A::Refresh); actions.insert(refAt >= 0 ? refAt : actions.size(), A::SyncMetadata); }
     return actions;
 }
 inline QVector<NodeAction> nodeActions(const CatalogNode& n,bool opened=false,DatabaseKind driver=DatabaseKind::Unknown) { return sanitizeNodeActions(rawNodeActions(n,opened,driver),n.kind,driver); }
