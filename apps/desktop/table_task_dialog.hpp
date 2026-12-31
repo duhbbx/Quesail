@@ -38,7 +38,13 @@ private:
     QString requestId_,catalogId_,metadataId_,metadataTable_;
     bool running_=false,loading_=false,succeeded_=false,metadataReady_=true,estimating_=false;
     bool requireNameConfirm_=true;
+    bool dropCascadeSupported_=false;
     quesail::ui::DropImpactPanel* dropImpact_=nullptr;
+    QLabel* dropNoteLabel_=nullptr;
+    quesail::ui::CheckBox* dropCascade_=nullptr;
+    QLabel* dropCascadeHint_=nullptr;
+    QWidget* dropCascadePrompt_=nullptr;
+    quesail::ui::Button* switchToCascadeBtn_=nullptr;
     QWidget* fields_;
     quesail::ui::Select *table_,*dimension_,*grantee_;
     quesail::ui::TextInput *granteeHost_;
@@ -80,6 +86,7 @@ private:
     void selectGenerationConfiguration();
     void importGenerationConfiguration();
     void exportGenerationConfiguration();
-    void finishRequest(const quesail::TableTaskResult&);
+    void applyDropCascadeMode(bool cascade);
+    Q_INVOKABLE void finishRequest(const quesail::TableTaskResult&);
     void showProgress(const quesail::TaskInfo&);
 };

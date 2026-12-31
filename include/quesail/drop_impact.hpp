@@ -47,6 +47,14 @@ DropImpactResult analyzeDropImpact(
     bool cascade,
     const Cancellation &cancel);
 
+// Returns true when a DROP error/diagnostics indicates dependent objects blocked
+// the non-cascade DROP (checks structured SQLSTATE/vendor codes first, then
+// multi-language error message patterns as fallback).
+bool isDependencyBlockingDropError(
+    DatabaseKind driver,
+    const QString &error,
+    const QString &diagnostics = {});
+
 } // namespace quesail
 
 Q_DECLARE_METATYPE(quesail::DropImpactItem)

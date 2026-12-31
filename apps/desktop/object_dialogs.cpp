@@ -621,8 +621,40 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
                        CatalogObjectChange change, const QString& sql,
                        std::function<bool(ObjectDropFinished)> submit,
                        bool requireNameConfirm, bool canCheckDependencies) {
-    const bool cascade = change == CatalogObjectChange::DropCascade;
-    const auto action = cascade ? QString("级联删除") : QString("删除");
+    ObjectDropSubmit wrappedSubmit;
+    if (submit) {
+        wrappedSubmit = [fn = std::move(submit)](bool, ObjectDropFinished finished) {
+            return fn(std::move(finished));
+        };
+    }
+    return confirmObjectDrop(parent, profile, node, change, sql, std::move(wrappedSubmit), {},
+                             requireNameConfirm, canCheckDependencies);
+}
+
+bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const CatalogNode& node,
+                       CatalogObjectChange change, const QString& sql,
+                       ObjectDropSubmit submit, ObjectDropSqlBuilder sqlBuilder,
+                       bool requireNameConfirm, bool canCheckDependencies) {
+    bool currentCascade = (change == CatalogObjectChange::DropCascade);
+    const auto resolveSql = [&](bool cascadeMode) -> QString {
+        if (sqlBuilder) return sqlBuilder(cascadeMode);
+        if (cascadeMode == (change == CatalogObjectChange::DropCascade) && !sql.isEmpty())
+            return sql;
+        return catalogObjectChangeSql(
+            profile, node, cascadeMode ? CatalogObjectChange::DropCascade : CatalogObjectChange::Drop);
+    };
+    bool cascadeSupported = quesail::supportsObjectCascade(profile.driver, node.kind);
+    if (cascadeSupported && !currentCascade) {
+        try {
+            if (resolveSql(true).trimmed().isEmpty())
+                cascadeSupported = false;
+        } catch (const std::exception&) {
+            cascadeSupported = false;
+        }
+    }
+    if (currentCascade)
+        cascadeSupported = true;
+
     class DropDialog final : public Dialog {
     public:
         using Dialog::Dialog;
@@ -634,38 +666,64 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     dialog.setObjectName("sourceDropDialog");
     const auto type = isCqlFamily(profile.driver) && node.kind == "view"
         ? QStringLiteral("物化视图") : catalogObjectTypeName(node.kind);
-    const QString actionText = quesail::trText(action);
     const QString typeText = quesail::trText(type);
-    const QString dialogTitle = quesail::trText(action + type);
-    dialog.setWindowTitle(dialogTitle);
+    const auto actionFor = [](bool cascadeMode) -> QString {
+        return cascadeMode ? QStringLiteral("级联删除") : QStringLiteral("删除");
+    };
+    const auto buildTitle = [&](bool cascadeMode) -> QString {
+        return quesail::trText(actionFor(cascadeMode) + type);
+    };
+    const auto buildMessage = [&](bool cascadeMode) -> QString {
+        const QString actionText = quesail::trText(actionFor(cascadeMode));
+        auto msg = quesail::trText(QStringLiteral("将%1 %2“%3”。")).arg(actionText, typeText, node.object);
+        if (isCqlFamily(profile.driver) && node.kind == "table")
+            msg += QLatin1Char(' ') + quesail::trText(QStringLiteral("表及其数据将永久删除，数据库会检查物化视图依赖。"));
+        if (node.kind == "package" || node.kind == "packageSpec")
+            msg += QLatin1Char(' ') + quesail::trText(QStringLiteral("删除包头会同时删除包体及包内所有子程序。"));
+        if (node.kind == "packageBody")
+            msg += QLatin1Char(' ') + quesail::trText(QStringLiteral("仅删除包体，保留包头声明。"));
+        if (cascadeMode) {
+            msg += QLatin1Char(' ') + quesail::trText(
+                (usesOracleSql(profile.driver) || profile.driver == DatabaseKind::YashanDb ||
+                 profile.driver == DatabaseKind::Exasol)
+                    ? QStringLiteral("数据库会同时删除引用该对象的外键约束。")
+                    : QStringLiteral("这也可能删除其他 Schema 中的依赖对象。"));
+        }
+        return msg;
+    };
+
+    const QString initialTitle = buildTitle(currentCascade);
+    dialog.setWindowTitle(initialTitle);
     dialog.resize(690, 420);
-    auto* layout = databaseActionForm::layout(dialog, dialogTitle, profile.name + " · " + node.object, "database");
-    auto message = quesail::trText(QStringLiteral("将%1 %2“%3”。")).arg(actionText, typeText, node.object);
-    if (isCqlFamily(profile.driver) && node.kind == "table")
-        message += QLatin1Char(' ') + quesail::trText(QStringLiteral("表及其数据将永久删除，数据库会检查物化视图依赖。"));
-    if (node.kind == "package" || node.kind == "packageSpec")
-        message += QLatin1Char(' ') + quesail::trText(QStringLiteral("删除包头会同时删除包体及包内所有子程序。"));
-    if (node.kind == "packageBody")
-        message += QLatin1Char(' ') + quesail::trText(QStringLiteral("仅删除包体，保留包头声明。"));
-    if (cascade) {
-        message += QLatin1Char(' ') + quesail::trText(
-            profile.driver == DatabaseKind::Oracle
-                ? QStringLiteral("数据库会同时删除引用该对象的外键约束。")
-                : QStringLiteral("这也可能删除其他 Schema 中的依赖对象。"));
-    }
+    auto* layout = databaseActionForm::layout(dialog, initialTitle, profile.name + " · " + node.object, "database");
+    auto* titleLabel = dialog.findChild<QLabel*>(QStringLiteral("databaseActionTitle"));
     auto* warningPanel = databaseActionForm::panel(layout, "databaseActionWarning");
-    auto* summary = databaseActionForm::message(message, "databaseActionWarningText");
+    auto* summary = databaseActionForm::message(buildMessage(currentCascade), "databaseActionWarningText");
     warningPanel->addWidget(summary);
 
     DropImpactPanel* impactPanel = nullptr;
     if (canCheckDependencies && quesail::supportsDependencyGraph(profile.driver) && node.kind != "database") {
-        impactPanel = new DropImpactPanel(profile, {node}, cascade, true, &dialog);
+        impactPanel = new DropImpactPanel(profile, {node}, currentCascade, true, &dialog);
         layout->addWidget(impactPanel);
-        dialog.resize(740, 560);
+        dialog.resize(740, 580);
     }
 
     auto* preview = databaseActionForm::sqlPreview(layout, profile.driver, "dropObjectSqlPreview");
     preview->setSourceSql(sql + ";");
+
+    CheckBox* cascadeCheck = nullptr;
+    QLabel* cascadeHint = nullptr;
+    if (cascadeSupported) {
+        auto* optionPanel = databaseActionForm::panel(layout, "databaseActionPanel");
+        cascadeCheck = new CheckBox(quesail::trText(QStringLiteral("级联删除依赖对象 (CASCADE)")), &dialog);
+        cascadeCheck->setObjectName(QStringLiteral("objectDropCascadeCheck"));
+        cascadeCheck->setChecked(currentCascade);
+        optionPanel->addWidget(cascadeCheck);
+        cascadeHint = databaseActionForm::message({}, "databaseActionHint");
+        cascadeHint->setObjectName(QStringLiteral("objectDropCascadeHint"));
+        optionPanel->addWidget(cascadeHint);
+        cascadeHint->hide();
+    }
 
     auto* confirmation = new TextInput(&dialog);
     confirmation->setObjectName("confirmObjectDrop");
@@ -677,8 +735,33 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     } else {
         confirmation->hide();
     }
+
+    QWidget* cascadePrompt = nullptr;
+    Button* switchToCascadeBtn = nullptr;
+    if (cascadeSupported) {
+        cascadePrompt = new QWidget(&dialog);
+        cascadePrompt->setObjectName(QStringLiteral("objectDropCascadePrompt"));
+        auto* promptOuter = new QVBoxLayout(cascadePrompt);
+        promptOuter->setContentsMargins(0, 0, 0, 0);
+        auto* promptFrame = databaseActionForm::panel(promptOuter, "databaseActionWarning");
+        auto* promptRow = new QHBoxLayout;
+        promptRow->setContentsMargins(0, 0, 0, 0);
+        promptRow->setSpacing(10);
+        auto* promptText = databaseActionForm::message(
+            quesail::trText(QStringLiteral("其他对象依赖此对象导致无法直接删除。可切换为级联删除，核对影响对象与 SQL 后再确认执行。")),
+            "databaseActionWarningText");
+        promptRow->addWidget(promptText, 1);
+        switchToCascadeBtn = new Button(quesail::trText(QStringLiteral("切换为级联删除")),
+                                        QStringLiteral("switchToCascadeDrop"), Icon::Remove);
+        switchToCascadeBtn->setParent(cascadePrompt);
+        promptRow->addWidget(switchToCascadeBtn);
+        promptFrame->addLayout(promptRow);
+        layout->addWidget(cascadePrompt);
+        cascadePrompt->hide();
+    }
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
-    auto* remove = buttons->addButton(actionText, QDialogButtonBox::AcceptRole);
+    auto* remove = buttons->addButton(quesail::trText(actionFor(currentCascade)), QDialogButtonBox::AcceptRole);
     remove->setObjectName("executeObjectDrop");
     remove->setProperty("destructive", true);
     remove->setEnabled(!requireNameConfirm);
@@ -690,6 +773,57 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
     }
     auto* status = databaseActionForm::message({});
     layout->addWidget(status);
+
+    const auto applyCascadeMode = [&](bool cascadeMode) {
+        currentCascade = cascadeMode;
+        const QString newTitle = buildTitle(cascadeMode);
+        dialog.setWindowTitle(newTitle);
+        if (titleLabel) titleLabel->setText(newTitle);
+        summary->setText(buildMessage(cascadeMode));
+        QString nextSql = sql;
+        try {
+            nextSql = resolveSql(cascadeMode);
+        } catch (const std::exception& error) {
+            status->setText(QString::fromUtf8(error.what()));
+        }
+        preview->setSourceSql(nextSql + QLatin1Char(';'));
+        if (impactPanel) impactPanel->setCascade(cascadeMode);
+        remove->setText(quesail::trText(actionFor(cascadeMode)));
+        if (cascadeHint && cascadeMode) cascadeHint->hide();
+        if (cascadePrompt && cascadeMode) cascadePrompt->hide();
+    };
+
+    if (cascadeCheck) {
+        QObject::connect(cascadeCheck, &QCheckBox::toggled, &dialog, [&](bool checked) {
+            if (dialog.running) return;
+            applyCascadeMode(checked);
+        });
+    }
+    if (switchToCascadeBtn && cascadeCheck) {
+        QObject::connect(switchToCascadeBtn, &QToolButton::clicked, &dialog, [&] {
+            if (dialog.running) return;
+            if (!cascadeCheck->isChecked())
+                cascadeCheck->setChecked(true);
+            else
+                applyCascadeMode(true);
+            if (cascadePrompt) cascadePrompt->hide();
+            status->setText(quesail::trText(QStringLiteral("已切换为级联删除，请核对上方依赖对象与 SQL 预览后再次点击“级联删除”确认执行。")));
+        });
+    }
+    if (impactPanel && cascadeHint) {
+        QObject::connect(impactPanel, &DropImpactPanel::analysisFinished, &dialog,
+                         [&, cascadeHint](int, int blockingItems) {
+            if (!currentCascade && blockingItems > 0) {
+                cascadeHint->setText(quesail::trText(
+                    QStringLiteral("检测到 %1 个依赖对象可能阻止直接删除，可勾选上方选项使用 CASCADE 级联删除。"))
+                    .arg(blockingItems));
+                cascadeHint->show();
+            } else {
+                cascadeHint->hide();
+            }
+        });
+    }
+
     QObject::connect(confirmation, &QLineEdit::textChanged, remove, [remove, &node, requireNameConfirm](const QString& value) {
         remove->setEnabled(!requireNameConfirm || value == node.object);
     });
@@ -702,16 +836,31 @@ bool confirmObjectDrop(QWidget* parent, const ConnectionProfile& profile, const 
             confirmation->setEnabled(!value);
             cancel->setEnabled(!value);
             remove->setEnabled(!value);
+            if (cascadeCheck) cascadeCheck->setEnabled(!value);
+            if (switchToCascadeBtn) switchToCascadeBtn->setEnabled(!value);
         };
+        if (cascadePrompt) cascadePrompt->hide();
         setRunning(true);
         status->setText(quesail::trText(QStringLiteral("正在删除，等待数据库返回结果…")));
-        const bool started = submit([guard = QPointer<Dialog>(&dialog), setRunning, status](const CatalogObjectChangeResult& result) {
-            if (!guard) return;
-            setRunning(false);
-            if (result.applied) guard->accept();
-            else status->setText(result.cancelled ? quesail::trText(QStringLiteral("删除已停止，请刷新目录核对结果")) :
-                result.error + (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
-        });
+        const bool started = submit(currentCascade,
+            [guard = QPointer<Dialog>(&dialog), setRunning, status, cascadePrompt, cascadeSupported,
+             &currentCascade, driver = profile.driver](const CatalogObjectChangeResult& result) {
+                if (!guard) return;
+                setRunning(false);
+                if (result.applied) {
+                    guard->accept();
+                    return;
+                }
+                if (result.cancelled) {
+                    status->setText(quesail::trText(QStringLiteral("删除已停止，请刷新目录核对结果")));
+                    return;
+                }
+                status->setText(result.error + (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics));
+                if (cascadePrompt && !currentCascade && cascadeSupported &&
+                    quesail::isDependencyBlockingDropError(driver, result.error, result.diagnostics)) {
+                    cascadePrompt->show();
+                }
+            });
         if (!started) {
             setRunning(false);
             status->setText(quesail::trText(QStringLiteral("删除未启动，请检查连接状态后重试。")));

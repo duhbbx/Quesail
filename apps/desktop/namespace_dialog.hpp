@@ -52,14 +52,37 @@ public:
                       bool canCheckDependencies = false);
   void done(int result) override;
   void setSubmit(std::function<bool()> submit);
+  void setSubmitWithCascade(std::function<bool(bool cascade)> submit);
+  void setSqlBuilder(std::function<QString(bool cascade)> builder);
+  bool isCascade() const { return cascade_; }
   void finish(const quesail::NamespaceResult&);
 
 private:
   void setApplying(bool);
+  void refreshCascadeAvailability();
+  void applyCascadeMode(bool cascade);
+  QString buildWarningText(bool cascade) const;
+  QString buildCommandTitle(bool cascade) const;
   std::function<bool()> submit_;
+  std::function<bool(bool cascade)> submitWithCascade_;
+  std::function<QString(bool cascade)> sqlBuilder_;
+  quesail::DatabaseKind driver_ = quesail::DatabaseKind::Unknown;
+  quesail::NamespaceKind kind_ = quesail::NamespaceKind::Schema;
+  bool cascade_ = false;
+  bool cascadeSupported_ = false;
+  QString initialSql_;
+  std::optional<quesail::ConnectionProfile> impactProfile_;
   bool applying_ = false;
   bool requireNameConfirm_ = true;
   quesail::ui::DropImpactPanel *impactPanel_ = nullptr;
+  QLabel *titleLabel_ = nullptr;
+  QLabel *warningLabel_ = nullptr;
+  SqlReadOnlyView *preview_ = nullptr;
+  QWidget *cascadePanel_ = nullptr;
+  quesail::ui::CheckBox *cascadeCheck_ = nullptr;
+  QLabel *cascadeHint_ = nullptr;
+  QWidget *cascadePrompt_ = nullptr;
+  quesail::ui::Button *switchToCascadeBtn_ = nullptr;
   QPushButton *drop_ = nullptr, *cancel_ = nullptr;
   QLabel* feedback_ = nullptr;
   const QString name_;

@@ -59,6 +59,11 @@ private:
     QString dependencyNotice(const CatalogDependencyResult &) const;
 };
 using ObjectDropFinished = std::function<void(const CatalogObjectChangeResult &)>;
+using ObjectDropSubmit = std::function<bool(bool cascade, ObjectDropFinished)>;
+using ObjectDropSqlBuilder = std::function<QString(bool cascade)>;
+bool confirmObjectDrop(QWidget *parent, const ConnectionProfile &, const CatalogNode &, CatalogObjectChange,
+                       const QString &sql, ObjectDropSubmit submit, ObjectDropSqlBuilder sqlBuilder = {},
+                       bool requireNameConfirm = true, bool canCheckDependencies = false);
 bool confirmObjectDrop(QWidget *parent, const ConnectionProfile &, const CatalogNode &, CatalogObjectChange,
                        const QString &sql, std::function<bool(ObjectDropFinished)> submit = {},
                        bool requireNameConfirm = true, bool canCheckDependencies = false);

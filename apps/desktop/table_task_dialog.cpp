@@ -12,6 +12,8 @@
 #include "quesail/navigation_display.hpp"
 #include "quesail/database.hpp"
 #include "quesail/database_tools.hpp"
+#include "quesail/drop_impact.hpp"
+#include "quesail/object_management.hpp"
 #include "quesail/server_accounts.hpp"
 #include <QCompleter>
 #include <QCoreApplication>
@@ -515,11 +517,37 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
         label->setWordWrap(true);
         label->setTextFormat(Qt::PlainText);
         if (task.action==A::GrantPrivileges) label->setObjectName("muted");
+        if (task.action==A::Drop) dropNoteLabel_=label;
         layout->addWidget(label);
     }
     if (task.action == A::Drop && quesail::supportsDependencyGraph(p.driver)) {
         dropImpact_ = new quesail::ui::DropImpactPanel(p, {task.node}, task.cascade, true, this);
         layout->addWidget(dropImpact_);
+    }
+    if (task.action == A::Drop) {
+        dropCascadeSupported_ = task.cascade;
+        if (!dropCascadeSupported_ && quesail::supportsObjectCascade(p.driver, QStringLiteral("table"))) {
+            try {
+                auto probe = task;
+                probe.cascade = true;
+                dropCascadeSupported_ = !quesail::tableTaskSql(p, probe).trimmed().isEmpty();
+            } catch (const std::exception&) {
+                dropCascadeSupported_ = false;
+            }
+        }
+        if (dropCascadeSupported_) {
+            dropCascade_ = new quesail::ui::CheckBox(quesail::trText(QStringLiteral("级联删除依赖对象 (CASCADE)")), this);
+            dropCascade_->setObjectName(QStringLiteral("taskDropCascadeCheck"));
+            dropCascade_->setChecked(task.cascade);
+            layout->addWidget(dropCascade_);
+            dropCascadeHint_ = new QLabel(this);
+            dropCascadeHint_->setObjectName(QStringLiteral("taskDropCascadeHint"));
+            dropCascadeHint_->setProperty("muted", true);
+            dropCascadeHint_->setTextFormat(Qt::PlainText);
+            dropCascadeHint_->setWordWrap(true);
+            layout->addWidget(dropCascadeHint_);
+            dropCascadeHint_->hide();
+        }
     }
     if (task.action == A::GenerateData) {
         auto* grid = new quesail::ui::ObjectGrid(this);
@@ -580,7 +608,58 @@ TableTaskDialog::TableTaskDialog(const quesail::ConnectionProfile& p,quesail::Ta
     if (task.action == A::GrantPrivileges) message_->hide();
     layout->addWidget(message_);
     if (!rules_ && task.action != A::GrantPrivileges) layout->addStretch();
-    buttons_=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons_->button(QDialogButtonBox::Ok)->setText("执行");buttons_->button(QDialogButtonBox::Ok)->setProperty(task.action==A::Drop ? "destructive" : "primary",true);buttons_->button(QDialogButtonBox::Cancel)->setText("取消");if (task.action==A::Drop && !requireNameConfirm_) { buttons_->button(QDialogButtonBox::Cancel)->setDefault(true); buttons_->button(QDialogButtonBox::Ok)->setAutoDefault(false); }layout->addWidget(buttons_);
+    if (dropCascadeSupported_) {
+        auto* promptFrame = new QFrame(this);
+        promptFrame->setObjectName(QStringLiteral("taskDropCascadePrompt"));
+        promptFrame->setFrameShape(QFrame::StyledPanel);
+        auto* promptRow = new QHBoxLayout(promptFrame);
+        promptRow->setContentsMargins(10, 8, 10, 8);
+        promptRow->setSpacing(10);
+        auto* promptText = new QLabel(
+            quesail::trText(QStringLiteral("其他对象依赖此对象导致无法直接删除。可切换为级联删除，核对影响对象与 SQL 后再确认执行。")),
+            promptFrame);
+        promptText->setTextFormat(Qt::PlainText);
+        promptText->setWordWrap(true);
+        promptRow->addWidget(promptText, 1);
+        switchToCascadeBtn_ = new quesail::ui::Button(
+            quesail::trText(QStringLiteral("切换为级联删除")),
+            QStringLiteral("switchTaskToCascadeDrop"),
+            quesail::ui::QuickActionIcon::Remove);
+        switchToCascadeBtn_->setParent(promptFrame);
+        promptRow->addWidget(switchToCascadeBtn_);
+        dropCascadePrompt_ = promptFrame;
+        layout->addWidget(dropCascadePrompt_);
+        dropCascadePrompt_->hide();
+    }
+    buttons_=new QDialogButtonBox(QDialogButtonBox::Ok|QDialogButtonBox::Cancel);buttons_->button(QDialogButtonBox::Ok)->setText(task.action==A::Drop && task.cascade ? quesail::trText(QStringLiteral("级联删除")) : quesail::trText(QStringLiteral("执行")));buttons_->button(QDialogButtonBox::Ok)->setProperty(task.action==A::Drop ? "destructive" : "primary",true);buttons_->button(QDialogButtonBox::Cancel)->setText("取消");if (task.action==A::Drop && !requireNameConfirm_) { buttons_->button(QDialogButtonBox::Cancel)->setDefault(true); buttons_->button(QDialogButtonBox::Ok)->setAutoDefault(false); }layout->addWidget(buttons_);
+    if (dropCascade_) {
+        connect(dropCascade_, &QCheckBox::toggled, this, [this](bool checked) {
+            if (running_) return;
+            applyDropCascadeMode(checked);
+        });
+    }
+    if (switchToCascadeBtn_ && dropCascade_) {
+        connect(switchToCascadeBtn_, &QToolButton::clicked, this, [this] {
+            if (running_) return;
+            if (!dropCascade_->isChecked()) dropCascade_->setChecked(true);
+            else applyDropCascadeMode(true);
+            if (dropCascadePrompt_) dropCascadePrompt_->hide();
+            setMessage(quesail::trText(QStringLiteral("已切换为级联删除，请核对上方依赖对象与 SQL 预览后再次点击“级联删除”确认执行。")));
+        });
+    }
+    if (dropImpact_ && dropCascadeHint_) {
+        connect(dropImpact_, &quesail::ui::DropImpactPanel::analysisFinished, this,
+                [this](int, int blockingItems) {
+            if (!original_.cascade && blockingItems > 0) {
+                dropCascadeHint_->setText(quesail::trText(
+                    QStringLiteral("检测到 %1 个依赖对象可能阻止直接删除，可勾选上方选项使用 CASCADE 级联删除。"))
+                    .arg(blockingItems));
+                dropCascadeHint_->show();
+            } else {
+                dropCascadeHint_->hide();
+            }
+        });
+    }
     if (tasks_ || rules_) {
         taskProgress_ = new QProgressBar(this);
         taskProgress_->setObjectName("tableTaskProgress");
@@ -960,6 +1039,27 @@ void TableTaskDialog::showProgress(const quesail::TaskInfo& info) {
         message_->setText(message);
     }
 }
+void TableTaskDialog::applyDropCascadeMode(bool cascade) {
+    original_.cascade = cascade;
+    if (dropNoteLabel_) {
+        const bool fkOnly = quesail::usesOracleSql(profile_.driver) ||
+                            profile_.driver == quesail::DatabaseKind::SQLServer ||
+                            profile_.driver == quesail::DatabaseKind::YashanDb ||
+                            profile_.driver == quesail::DatabaseKind::Exasol;
+        dropNoteLabel_->setText(quesail::trText(cascade
+            ? (fkOnly ? QStringLiteral("将删除表、数据及引用这张表的外键约束。")
+                      : QStringLiteral("将删除表和数据。数据库也会删除依赖视图、外键等依赖对象，范围可能跨 Schema。"))
+            : QStringLiteral("将删除表及其中的数据。数据库会按普通删除规则检查依赖。")));
+    }
+    if (dropImpact_) dropImpact_->setCascade(cascade);
+    buttons_->button(QDialogButtonBox::Ok)->setText(
+        quesail::trText(cascade ? QStringLiteral("级联删除") : QStringLiteral("执行")));
+    if (cascade) {
+        if (dropCascadeHint_) dropCascadeHint_->hide();
+        if (dropCascadePrompt_) dropCascadePrompt_->hide();
+    }
+    updatePreview();
+}
 void TableTaskDialog::finishRequest(const quesail::TableTaskResult& outcome) {
     if (taskProgress_) taskProgress_->hide();
     if (stop_) stop_->hide();
@@ -968,6 +1068,8 @@ void TableTaskDialog::finishRequest(const quesail::TableTaskResult& outcome) {
     running_ = false;
     outcome_ = outcome;
     fields_->setEnabled(true);
+    if (dropCascade_) dropCascade_->setEnabled(true);
+    if (switchToCascadeBtn_) switchToCascadeBtn_->setEnabled(true);
     buttons_->button(QDialogButtonBox::Cancel)->setEnabled(true);
     buttons_->button(QDialogButtonBox::Cancel)->setText("关闭");
     if (!outcome.result.columns.isEmpty()) {
@@ -980,6 +1082,10 @@ void TableTaskDialog::finishRequest(const quesail::TableTaskResult& outcome) {
         setMessage(outcome.error + (outcome.rolledBack ? "\n本批修改已回滚。" : "") +
             (outcome.partial ? "\n数据库可能已发生部分变更，请刷新核对。" : "") +
             (outcome.commitUnknown ? "\n提交结果未确认，请核对数据库后再操作。" : ""));
+        if (dropCascadePrompt_ && original_.action == A::Drop && !original_.cascade &&
+            quesail::isDependencyBlockingDropError(profile_.driver, outcome.error)) {
+            dropCascadePrompt_->show();
+        }
         if (tasks_ && !isVisible()) { QDialog::reject(); return; }
         updatePreview();
         if ((!tasks_ || estimated) && original_.action != A::Drop) quesail::ui::MessageDialog::warning(this, "操作失败", message_->text());
@@ -1075,6 +1181,9 @@ void TableTaskDialog::startTask(bool isPreview) {
     }
     estimating_ = isPreview;
     running_ = true;
+    if (dropCascadePrompt_) dropCascadePrompt_->hide();
+    if (dropCascade_) dropCascade_->setEnabled(false);
+    if (switchToCascadeBtn_) switchToCascadeBtn_->setEnabled(false);
     if (auto* grid = findChild<QTableView*>("generationRules")) grid->setEnabled(false);
     fields_->setEnabled(false);
     buttons_->button(QDialogButtonBox::Cancel)->setEnabled(true);

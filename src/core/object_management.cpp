@@ -1000,6 +1000,7 @@ bool supportsObjectCascade(K driver, const QString& kind) {
     if (driver == K::Oracle) return kind == "table" || kind == "view" || kind == "schema";
     if (driver == K::OceanBaseOracle || driver == K::YashanDb) return kind == "table";
     if (driver == K::Dameng) return kind == "schema" || kind == "view" || kind == "table";
+    if (driver == K::Oscar || driver == K::XuguDb) return kind == "table" || kind == "view" || kind == "schema";
     if (driver == K::SQLServer) return kind == "database" || kind == "table" || kind == "schema";
     if (usesPostgresJdbcBindings(driver)) return QStringList{"schema","table","view","materializedView","function","procedure"}.contains(kind);
     if (usesTypedPgwireValues(driver) && kind == "database") return driver!=K::HighGo && !usesGaussWireCatalog(driver) && !usesPostgresCoordinator(driver);
@@ -2496,10 +2497,11 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
             details.sql = definition.rows.front().value(0).toString();
             return details;
         }
-        if (usesNativePostgres(profile.driver) && routine(node.kind)) {
-            addRow(details, read(db, "SELECT pg_get_userbyid(p.proowner) AS \"所有者\",l.lanname AS \"语言\", "
-                "obj_description(p.oid,'pg_proc') AS \"注释\" FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang "
-                "JOIN pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=" + literal(node.key, profile.driver) +
+        if ((usesNativePostgres(profile.driver) || usesGaussJdbc(profile.driver) || usesRenamedPostgresCatalog(profile.driver)) && routine(node.kind)) {
+            addRow(details, read(db, PostgresCatalogNames(profile.driver).qualifyCatalogSql(
+                "SELECT pg_catalog.pg_get_userbyid(p.proowner) AS \"所有者\",l.lanname AS \"语言\", "
+                "pg_catalog.obj_description(p.oid,'pg_proc') AS \"注释\" FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_language l ON l.oid=p.prolang "
+                "JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace WHERE p.oid=") + literal(node.key, profile.driver) +
                 "::oid AND n.nspname=" + literal(node.schema, profile.driver) +
                 " AND p.proname=" + literal(node.object, profile.driver), cancel, 2));
         }
@@ -2688,11 +2690,12 @@ CatalogObjectDetails readCatalogObjectDetails(Database& db, const ConnectionProf
                 add(props, "并行度", row.value(6).toString());
                 add(props, "注释", row.value(7).toString());
             }
-        } else if (usesNativePostgres(profile.driver) && isSourceRelation(node.kind)) {
-            addRow(details, read(db, "SELECT pg_get_userbyid(c.relowner) AS \"所有者\", "
-                "obj_description(c.oid,'pg_class') AS \"注释\", "
+        } else if ((usesNativePostgres(profile.driver) || usesPostgresJdbcBindings(profile.driver)) && isSourceRelation(node.kind)) {
+            addRow(details, read(db, PostgresCatalogNames(profile.driver).qualifyCatalogSql(
+                "SELECT pg_catalog.pg_get_userbyid(c.relowner) AS \"所有者\", "
+                "pg_catalog.obj_description(c.oid,'pg_class') AS \"注释\", "
                 "CASE WHEN c.relkind='m' THEN c.relispopulated::text END AS \"已填充\" "
-                "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=" +
+                "FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=") +
                 literal(node.schema, profile.driver) + " AND c.relname=" + literal(node.object, profile.driver), cancel, 2));
         }
         const auto definition = readSourceDefinition(db, original, node, cancel);

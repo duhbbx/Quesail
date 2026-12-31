@@ -67,8 +67,10 @@ DropImpactPanel::DropImpactPanel(const ConnectionProfile &profile,
     auto *headerRow = new QHBoxLayout;
     headerRow->setContentsMargins(0, 0, 0, 0);
     headerRow->setSpacing(8);
-    const QString titleText = cascade_ ? QStringLiteral("级联删除影响预览") : QStringLiteral("依赖对象检查");
-    headerRow->addWidget(connectionForm::iconHeading(QStringLiteral("layers"), titleText, "databaseActionSection"));
+    const QString titleText = quesail::trText(cascade_ ? QStringLiteral("级联删除影响预览") : QStringLiteral("依赖对象检查"));
+    auto *heading = connectionForm::iconHeading(QStringLiteral("layers"), titleText, "databaseActionSection");
+    titleLabel_ = heading->findChild<QLabel *>(QStringLiteral("databaseActionSection"));
+    headerRow->addWidget(heading);
 
     pillsContainer_ = new QWidget(this);
     pillsLayout_ = new QHBoxLayout(pillsContainer_);
@@ -251,6 +253,30 @@ void DropImpactPanel::startAnalysis() {
         }));
 }
 
+void DropImpactPanel::setCascade(bool cascade) {
+    if (cascade_ == cascade)
+        return;
+    cascade_ = cascade;
+    if (titleLabel_) {
+        titleLabel_->setText(quesail::trText(
+            cascade_ ? QStringLiteral("级联删除影响预览") : QStringLiteral("依赖对象检查")));
+    }
+    rebuildSummaryPills();
+    if (!items_.isEmpty()) {
+        rebuildTree();
+        applyFilter();
+    }
+}
+
+int DropImpactPanel::blockingDependencyCount() const {
+    int count = 0;
+    for (const auto &it : items_) {
+        if (it.role == DropImpactRole::CascadeDropped || it.role == DropImpactRole::ConstraintRemoved)
+            ++count;
+    }
+    return count;
+}
+
 void DropImpactPanel::applyResult(const DropImpactResult &result) {
     running_ = false;
     lastResult_ = result;
@@ -273,6 +299,7 @@ void DropImpactPanel::applyResult(const DropImpactResult &result) {
         statusLabel_->show();
         tree_->hide();
         filter_->hide();
+        emit analysisFinished(int(items_.size()), blockingDependencyCount());
         return;
     }
     if (!result.error.isEmpty()) {
@@ -280,6 +307,7 @@ void DropImpactPanel::applyResult(const DropImpactResult &result) {
         statusLabel_->show();
         tree_->setVisible(!items_.isEmpty());
         filter_->setVisible(items_.size() >= 6);
+        emit analysisFinished(int(items_.size()), blockingDependencyCount());
         return;
     }
 
@@ -291,6 +319,7 @@ void DropImpactPanel::applyResult(const DropImpactResult &result) {
         statusLabel_->show();
         tree_->hide();
         filter_->hide();
+        emit analysisFinished(0, 0);
         return;
     }
 
@@ -304,6 +333,7 @@ void DropImpactPanel::applyResult(const DropImpactResult &result) {
     tree_->show();
     filter_->setVisible(items_.size() >= 6);
     applyFilter();
+    emit analysisFinished(int(items_.size()), blockingDependencyCount());
 }
 
 void DropImpactPanel::rebuildSummaryPills() {

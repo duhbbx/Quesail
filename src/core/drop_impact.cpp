@@ -5,6 +5,7 @@
 #include "quesail/object_management.hpp"
 #include <QHash>
 #include <QQueue>
+#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 #include <stdexcept>
@@ -464,6 +465,55 @@ DropImpactResult analyzeDropImpact(
     result.truncated = result.truncated || deps.truncated || schemaTruncated;
     result.warning = cleanupBoilerplateWarning(deps.warning);
     return result;
+}
+
+bool isDependencyBlockingDropError(DatabaseKind driver,
+                                   const QString &error,
+                                   const QString &diagnostics) {
+    Q_UNUSED(driver);
+    const QString combined = (error + QLatin1Char('\n') + diagnostics).trimmed();
+    if (combined.isEmpty())
+        return false;
+
+    // 1. Structured SQLSTATE / vendor error codes (language-independent).
+    static const QRegularExpression codePattern(
+        QStringLiteral("(?i)(?:\\b(?:2BP01|ORA-02449|ORA-02303|ORA-02266|SQL0478N|42893|90107|CANNOT_DROP_2|Msg\\s*3726|Msg\\s*3729)\\b"
+                       "|\\[-?(?:2665|2103)\\]"
+                       "|SAP\\s+DBTech\\s+JDBC:\\s*\\[397\\])"));
+    if (codePattern.match(combined).hasMatch())
+        return true;
+
+    static const QRegularExpression sqlServerFkCode(
+        QStringLiteral("(?i)\\b3726\\b.*\\bFOREIGN\\s+KEY\\b|\\bFOREIGN\\s+KEY\\b.*\\b3726\\b"));
+    if (sqlServerFkCode.match(combined).hasMatch())
+        return true;
+
+    // 2. Multi-language message fallback for drivers that omit SQLSTATE.
+    static const QRegularExpression messagePattern(
+        QStringLiteral("(?is)(?:"
+                       "use\\s+drop\\b[^\\n]*\\bcascade"
+                       "|because\\s+other\\s+objects\\s+depend\\s+on"
+                       "|dependent\\s+objects\\s+still\\s+exist"
+                       "|dependent\\s+objects\\s+exist"
+                       "|other\\s+objects\\s+depend\\s+on"
+                       "|cannot\\s+drop\\b[^\\n]*\\bdepends?\\s+on"
+                       "|dependency\\s+error:\\s*cannot\\s+drop"
+                       "|there\\s+are\\s+entries\\s+that\\s+depend\\s+on\\s+it"
+                       "|is\\s+referenced\\s+by\\b"
+                       "|referenced\\s+by\\s+(?:a\\s+)?foreign\\s+key"
+                       "|(?:schema|database)\\b[^\\n]*\\b(?:is\\s+)?not\\s+empty"
+                       "|cannot\\s+drop\\s+(?:schema|database)\\b[^\\n]*\\b(?:not\\s+empty|contains\\s+objects)"
+                       "|specify\\s+cascade"
+                       "|有其[它他]对象依赖于"
+                       "|存在依赖对象"
+                       "|存在引用对象"
+                       "|(?:模式|数据库)[^\\n]*不为空"
+                       "|仍包含对象"
+                       "|请使用\\s*DROP[^\\n]*CASCADE"
+                       "|使用\\s*CASCADE"
+                       "|被外键引用"
+                       ")"));
+    return messagePattern.match(combined).hasMatch();
 }
 
 } // namespace quesail

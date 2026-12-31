@@ -57,7 +57,11 @@ SourcePane *MainWindow::createSourcePane(const quesail::ConnectionProfile &profi
     if (!workspaceCoordinator_) workspaceCoordinator_ = new quesail::desktop::SqlWorkspaceCoordinator(this);
     workspaceCoordinator_->registerEditor(pane->editor, QStringLiteral("source://%1").arg(reinterpret_cast<quintptr>(pane->editor), 0, 16), quesail::sql::compiler::WorkspaceDocKind::DatabaseView);
     connect(pane->editor, &SqlEditor::workspaceUsagesRequested, this, [this](const QString &objName, const QString &colName) { openWorkspaceUsagesDialog(objName, colName); });
+    pane->editor->setHoverDdlPreviewEnabled(preferences_.hoverDdlPreview); pane->editor->setEmacsKeybindingsEnabled(keymapProfile_.preset == quesail::KeymapPreset::Emacs);
     pane->editor->setLocateInNavigationEnabled(!profile.id.isEmpty()); connect(pane->editor, &SqlEditor::locateInNavigationRequested, this, [this, pane](const quesail::CachedObjectName &target) { quesail::ui::openAndLocateObjectInNavigation(this, pane->profileId, target); });
+    connect(pane->editor, &SqlEditor::objectNavigationRequested, this, [this, pane](const QString &navSchema, const QString &navObject, bool openDesign, const QString &kind) {
+        quesail::ui::navigateFromSqlEditor(this, pane->profileId, pane->database, pane->node.schema, navSchema, navObject, openDesign, kind);
+    });
     connect(pane, &SourcePane::formatRequested, this, [this, pane] { formatWorkspaceEditor(pane); });
     connect(pane, &SourcePane::saveRequested, this, [this, pane] { saveSource(pane); });
     connect(pane, &SourcePane::compileRequested, this, [this, pane] { if (pane->loaded && pane->baseline.exists && !pane->dirty()) changeObject(pane->profileId, pane->baseline.node, quesail::CatalogObjectChange::Compile); });
@@ -165,7 +169,7 @@ SourcePane *MainWindow::findSourceEditor(const QString &id, const quesail::Catal
             if (pane->profileId == id && (pane->baseline.exists || includeDraft) &&
                 pane->node.kind == node.kind && pane->node.database == node.database &&
                 pane->node.schema == node.schema && pane->node.object == node.object &&
-                (quesail::isPackageObject(node.kind) || pane->node.key == node.key) && pane->node.tableProperties.value("packageName")==node.tableProperties.value("packageName"))
+                (quesail::isPackageObject(node.kind) || pane->node.key == node.key || (node.key.isEmpty() && quesail::isRoutineObject(node.kind))) && pane->node.tableProperties.value("packageName")==node.tableProperties.value("packageName"))
                 return pane;
     return nullptr;
 }
@@ -714,18 +718,19 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
             if (!chosen) return;
             newName = *chosen;
         }
-        const auto submit = [&](quesail::ui::ObjectDropFinished finished) -> bool {
+        const auto submit = [&](quesail::ui::ObjectDropFinished finished, std::optional<Change> overrideChange = {}) -> bool {
+            const Change activeChange = overrideChange.value_or(change);
             const auto target = databaseToolProfile(id, node);
             if (!target || service_.busy() || workspaceCloseFlow_ || target->driver != previewProfile.driver ||
-                (change != Change::Compile && change != Change::RefreshMaterializedView && change != Change::RefreshIndexStatistics && hasDirtyDraft()))
+                (activeChange != Change::Compile && activeChange != Change::RefreshMaterializedView && activeChange != Change::RefreshIndexStatistics && hasDirtyDraft()))
                 return false;
             const auto request = QUuid::createUuid().toString(QUuid::Id128);
-            if (!service_.changeObject(*target, node, change, request, newName)) return false;
+            if (!service_.changeObject(*target, node, activeChange, request, newName)) return false;
             auto completion = std::make_shared<QMetaObject::Connection>();
-            const auto refreshTimer = (change == Change::RefreshMaterializedView) ? std::make_shared<QElapsedTimer>() : std::shared_ptr<QElapsedTimer>{};
+            const auto refreshTimer = (activeChange == Change::RefreshMaterializedView) ? std::make_shared<QElapsedTimer>() : std::shared_ptr<QElapsedTimer>{};
             QPointer<QTimer> progressTimer = refreshTimer ? startMaterializedViewRefreshProgress(node.name, refreshTimer) : nullptr;
             *completion = connect(&service_, &quesail::QueryService::objectChangeCompleted, this,
-                [this, request, completion, change, id, node, matches, newName, finished = std::move(finished), driver = target->driver, refreshTimer, progressTimer](const QString& done, const quesail::CatalogObjectChangeResult& result) {
+                [this, request, completion, change = activeChange, id, node, matches, newName, finished = std::move(finished), driver = target->driver, refreshTimer, progressTimer](const QString& done, const quesail::CatalogObjectChangeResult& result) {
                     if (done != request) return;
                     disconnect(*completion);
                     if (progressTimer) { progressTimer->stop(); progressTimer->deleteLater(); }
@@ -790,7 +795,7 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
             status_->setText(change==Change::RefreshIndexStatistics ? "正在刷新索引统计信息…" : change==Change::RefreshMaterializedView ? "正在刷新物化视图数据…" : change==Change::Compile ? "正在编译对象…" : change==Change::Rename ? "正在重命名对象…" : change==Change::EnableTrigger ? "正在启用触发器…" : change==Change::DisableTrigger ? "正在禁用触发器…" : "正在删除对象…");
             return true;
         };
-        if (change == Change::Drop || change == Change::DropCascade) { auto depProfile = previewProfile; const bool canCheckDeps = connectionController_->prepareSilentCredentials(depProfile); quesail::ui::confirmObjectDrop(this, depProfile, node, change, quesail::catalogObjectChangeSql(previewProfile, node, change), submit, preferences_.requireNameConfirmOnDrop, canCheckDeps); }
+        if (change == Change::Drop || change == Change::DropCascade) { auto depProfile = previewProfile; const bool canCheckDeps = connectionController_->prepareSilentCredentials(depProfile); quesail::ui::confirmObjectDrop(this, depProfile, node, change, quesail::catalogObjectChangeSql(previewProfile, node, change), [&](bool cascade, quesail::ui::ObjectDropFinished done) { return submit(std::move(done), cascade ? Change::DropCascade : Change::Drop); }, [&](bool cascade) { return quesail::catalogObjectChangeSql(previewProfile, node, cascade ? Change::DropCascade : Change::Drop); }, preferences_.requireNameConfirmOnDrop, canCheckDeps); }
         else { if (change != Change::Rename && !(previewProfile.driver==quesail::DatabaseKind::Trino && change==Change::Compile)) quesail::catalogObjectChangeSql(previewProfile, node, change); submit({}); }
     } catch (const std::exception& error) {
         showError("无法操作对象", QString::fromUtf8(error.what()));

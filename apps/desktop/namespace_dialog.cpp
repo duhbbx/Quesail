@@ -3,7 +3,10 @@
 #include "database_action_form.hpp"
 #include "export_paths.hpp"
 #include "message_dialog.hpp"
+#include "quesail/drop_impact.hpp"
 #include "quesail/i18n.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/object_management.hpp"
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -511,17 +514,14 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
                                          bool requireNameConfirm,
                                          const std::optional<quesail::ConnectionProfile> &impactProfile,
                                          bool canCheckDependencies)
-    : Dialog(parent), requireNameConfirm_(requireNameConfirm), name_(name),
+    : Dialog(parent), driver_(driver), kind_(kind), cascade_(cascade),
+      initialSql_(sql), impactProfile_(impactProfile),
+      requireNameConfirm_(requireNameConfirm), name_(name),
       confirmation_(new quesail::ui::TextInput(this)) {
-  const bool database = kind == quesail::NamespaceKind::Database;
-  const bool keyspace = quesail::isCqlFamily(driver);
-  const auto object = keyspace ? QString("键空间") : database ? QString("数据库")
-                      : driver == quesail::DatabaseKind::Oracle
-                          ? QString("用户 / Schema") : QString("Schema");
   using namespace quesail::ui;
   namespace appearance = databaseActionForm;
-  const bool force=database && cascade && driver==quesail::DatabaseKind::CustomPostgres;
-  const auto command = quesail::trText((force ? QStringLiteral("强制删除") : cascade ? QStringLiteral("级联删除") : QStringLiteral("删除")) + object);
+  const bool database = kind == quesail::NamespaceKind::Database;
+  const auto command = buildCommandTitle(cascade_);
   setObjectName("namespaceDropDialog");
   setProperty("databaseAction", true);
   setWindowTitle(command);
@@ -529,27 +529,10 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
   resize(650, 460);
 
   auto *layout = appearance::layout(*this, command, name);
+  titleLabel_ = findChild<QLabel *>(QStringLiteral("databaseActionTitle"));
   auto *warning = appearance::panel(layout, "databaseActionWarning");
-  warning->addWidget(appearance::message(
-      keyspace ? "将永久删除此键空间及其中的表、视图以及数据。本地标签和草稿会保留。"
-      : quesail::isMongoFamily(driver) ? "将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。"
-      : driver == quesail::DatabaseKind::Dolt ? "将删除整个 Dolt 仓库，影响所有分支、提交历史和数据。目标会话会关闭，本地标签和草稿会保留。"
-      : driver == quesail::DatabaseKind::Firebird ? "将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。"
-      : driver == quesail::DatabaseKind::Snowflake
-          ? (cascade ? "将删除此命名空间及其中对象，并级联删除引用其主键或唯一键的外键。"
-                     : "将删除此命名空间及其中对象。存在引用其主键或唯一键的外键时，Snowflake 会拒绝删除。")
-      : force ? "将永久删除数据库及其内容。服务器会尝试终止连接到目标数据库的其他会话，未提交事务会回滚。"
-      : database
-          ? "将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。"
-          : cascade && driver == quesail::DatabaseKind::Db2
-                    ? "将删除此 Schema 及其中对象。发现其他 Schema 中的目录依赖时，应用会停止。操作需要 Db2 的 ADMIN_DROP_SCHEMA 权限和 SYSTOOLSPACE 表空间。"
-          : cascade && driver == quesail::DatabaseKind::SQLServer
-                    ? "将删除此 Schema 及其对象。发现范围外的依赖后回滚操作。"
-          : cascade && driver == quesail::DatabaseKind::DuckDb
-                    ? "将删除此 Schema 及其中的对象。其他 Schema 中引用这些对象的视图可能失效。"
-          : cascade ? "将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。"
-                    : "将删除此对象。数据库会拒绝删除仍有对象或被依赖的 Schema。",
-      "databaseActionWarningText"));
+  warningLabel_ = appearance::message(buildWarningText(cascade_), "databaseActionWarningText");
+  warning->addWidget(warningLabel_);
 
   if (!database && impactProfile && quesail::supportsDependencyGraph(driver)) {
     quesail::CatalogNode schemaNode;
@@ -558,13 +541,30 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
     schemaNode.schema = name;
     schemaNode.object = name;
     schemaNode.name = name;
-    impactPanel_ = new DropImpactPanel(*impactProfile, {schemaNode}, cascade, canCheckDependencies, this);
+    impactPanel_ = new DropImpactPanel(*impactProfile, {schemaNode}, cascade_, canCheckDependencies, this);
     layout->addWidget(impactPanel_);
     resize(720, 580);
   }
 
-  auto *preview = appearance::sqlPreview(layout, driver, "dropNamespaceSqlPreview");
-  preview->setSourceSql(sql);
+  preview_ = appearance::sqlPreview(layout, driver, "dropNamespaceSqlPreview");
+  preview_->setSourceSql(sql);
+
+  auto *cascadeHost = new QWidget(this);
+  auto *cascadeOuter = new QVBoxLayout(cascadeHost);
+  cascadeOuter->setContentsMargins(0, 0, 0, 0);
+  auto *cascadeBox = appearance::panel(cascadeOuter, "databaseActionPanel");
+  cascadeCheck_ = new CheckBox(quesail::trText(QStringLiteral("级联删除依赖对象 (CASCADE)")), cascadeHost);
+  cascadeCheck_->setObjectName(QStringLiteral("namespaceDropCascadeCheck"));
+  cascadeCheck_->setChecked(cascade_);
+  cascadeBox->addWidget(cascadeCheck_);
+  cascadeHint_ = appearance::message({}, "databaseActionHint");
+  cascadeHint_->setObjectName(QStringLiteral("namespaceDropCascadeHint"));
+  cascadeBox->addWidget(cascadeHint_);
+  cascadeHint_->hide();
+  cascadePanel_ = cascadeHost;
+  layout->addWidget(cascadePanel_);
+  cascadePanel_->hide();
+
   confirmation_->setObjectName("confirmNamespaceDrop");
   confirmation_->setPlaceholderText(name);
   if (requireNameConfirm_) {
@@ -577,6 +577,26 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
   } else {
     confirmation_->hide();
   }
+
+  cascadePrompt_ = new QWidget(this);
+  cascadePrompt_->setObjectName(QStringLiteral("namespaceDropCascadePrompt"));
+  auto *promptOuter = new QVBoxLayout(cascadePrompt_);
+  promptOuter->setContentsMargins(0, 0, 0, 0);
+  auto *promptFrame = appearance::panel(promptOuter, "databaseActionWarning");
+  auto *promptRow = new QHBoxLayout;
+  promptRow->setContentsMargins(0, 0, 0, 0);
+  promptRow->setSpacing(10);
+  promptRow->addWidget(appearance::message(
+      quesail::trText(QStringLiteral("其他对象依赖此对象导致无法直接删除。可切换为级联删除，核对影响对象与 SQL 后再确认执行。")),
+      "databaseActionWarningText"), 1);
+  switchToCascadeBtn_ = new Button(quesail::trText(QStringLiteral("切换为级联删除")),
+                                   QStringLiteral("switchNamespaceToCascadeDrop"),
+                                   QuickActionIcon::Remove);
+  switchToCascadeBtn_->setParent(cascadePrompt_);
+  promptRow->addWidget(switchToCascadeBtn_);
+  promptFrame->addLayout(promptRow);
+  layout->addWidget(cascadePrompt_);
+  cascadePrompt_->hide();
 
   auto *footer = new QHBoxLayout;
   auto *feedback = feedback_ = appearance::message({}, "databaseActionHint");
@@ -594,17 +614,130 @@ NamespaceDropDialog::NamespaceDropDialog(quesail::DatabaseKind driver,
     drop->setEnabled(match);
     feedback->setText(value.isEmpty() || match ? QString{} : QString("名称不匹配"));
   });
+  connect(cascadeCheck_, &QCheckBox::toggled, this, [this](bool checked) {
+    if (applying_) return;
+    applyCascadeMode(checked);
+  });
+  connect(switchToCascadeBtn_, &QToolButton::clicked, this, [this] {
+    if (applying_) return;
+    if (!cascadeCheck_->isChecked()) cascadeCheck_->setChecked(true);
+    else applyCascadeMode(true);
+    if (cascadePrompt_) cascadePrompt_->hide();
+    feedback_->setText(quesail::trText(QStringLiteral("已切换为级联删除，请核对上方依赖对象与 SQL 预览后再次点击“级联删除”确认执行。")));
+  });
+  if (impactPanel_) {
+    connect(impactPanel_, &DropImpactPanel::analysisFinished, this, [this](int, int blockingItems) {
+      if (cascadeSupported_ && !cascade_ && blockingItems > 0) {
+        cascadeHint_->setText(quesail::trText(
+            QStringLiteral("检测到 %1 个依赖对象可能阻止直接删除，可勾选上方选项使用 CASCADE 级联删除。"))
+            .arg(blockingItems));
+        cascadeHint_->show();
+      } else {
+        cascadeHint_->hide();
+      }
+    });
+  }
   connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
   connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
   footer->addWidget(buttons);
   layout->addLayout(footer);
+  refreshCascadeAvailability();
   if (impactPanel_) impactPanel_->startAnalysis();
   if (requireNameConfirm_) confirmation_->setFocus();
   else cancel_->setFocus();
 }
 
+QString NamespaceDropDialog::buildCommandTitle(bool cascade) const {
+  const bool database = kind_ == quesail::NamespaceKind::Database;
+  const bool keyspace = quesail::isCqlFamily(driver_);
+  const auto object = keyspace ? QStringLiteral("键空间") : database ? QStringLiteral("数据库")
+                      : driver_ == quesail::DatabaseKind::Oracle
+                          ? QStringLiteral("用户 / Schema") : QStringLiteral("Schema");
+  const bool force = database && cascade && driver_ == quesail::DatabaseKind::CustomPostgres;
+  return quesail::trText((force ? QStringLiteral("强制删除") : cascade ? QStringLiteral("级联删除") : QStringLiteral("删除")) + object);
+}
+
+QString NamespaceDropDialog::buildWarningText(bool cascade) const {
+  const bool database = kind_ == quesail::NamespaceKind::Database;
+  const bool keyspace = quesail::isCqlFamily(driver_);
+  const bool force = database && cascade && driver_ == quesail::DatabaseKind::CustomPostgres;
+  return quesail::trText(
+      keyspace ? QStringLiteral("将永久删除此键空间及其中的表、视图以及数据。本地标签和草稿会保留。")
+      : quesail::isMongoFamily(driver_) ? QStringLiteral("将永久删除此数据库及其中的集合、索引和数据。目标数据库会话会关闭，本地标签和草稿会保留。")
+      : driver_ == quesail::DatabaseKind::Dolt ? QStringLiteral("将删除整个 Dolt 仓库，影响所有分支、提交历史和数据。目标会话会关闭，本地标签和草稿会保留。")
+      : driver_ == quesail::DatabaseKind::Firebird ? QStringLiteral("将永久删除服务器上的数据库文件及关联文件。Firebird 会拒绝删除仍有其他活动连接的数据库。")
+      : driver_ == quesail::DatabaseKind::Snowflake
+          ? (cascade ? QStringLiteral("将删除此命名空间及其中对象，并级联删除引用其主键或唯一键的外键。")
+                     : QStringLiteral("将删除此命名空间及其中对象。存在引用其主键或唯一键的外键时，Snowflake 会拒绝删除。"))
+      : force ? QStringLiteral("将永久删除数据库及其内容。服务器会尝试终止连接到目标数据库的其他会话，未提交事务会回滚。")
+      : database
+          ? QStringLiteral("将永久删除数据库及其内容。目标库会话会关闭，未提交事务会回滚。本地标签和草稿会保留。")
+          : cascade && driver_ == quesail::DatabaseKind::Db2
+                    ? QStringLiteral("将删除此 Schema 及其中对象。发现其他 Schema 中的目录依赖时，应用会停止。操作需要 Db2 的 ADMIN_DROP_SCHEMA 权限和 SYSTOOLSPACE 表空间。")
+          : cascade && driver_ == quesail::DatabaseKind::SQLServer
+                    ? QStringLiteral("将删除此 Schema 及其中对象。发现范围外的依赖后回滚操作。")
+          : cascade && driver_ == quesail::DatabaseKind::DuckDb
+                    ? QStringLiteral("将删除此 Schema 及其中的对象。其他 Schema 中引用这些对象的视图可能失效。")
+          : cascade ? QStringLiteral("将删除此对象及其中的内容，也可能删除其他 Schema 中的依赖对象。")
+                    : QStringLiteral("将删除此对象。数据库会拒绝删除仍有对象或被依赖的 Schema。"));
+}
+
+void NamespaceDropDialog::refreshCascadeAvailability() {
+  const bool database = kind_ == quesail::NamespaceKind::Database;
+  const QString kindKey = database ? QStringLiteral("database") : QStringLiteral("schema");
+  bool supported = cascade_;
+  if (!supported && !(database && driver_ == quesail::DatabaseKind::CustomPostgres) &&
+      quesail::supportsObjectCascade(driver_, kindKey)) {
+    try {
+      if (sqlBuilder_)
+        supported = !sqlBuilder_(true).trimmed().isEmpty();
+      else if (impactProfile_)
+        supported = !quesail::dropNamespaceSql(*impactProfile_, kind_, name_, true).trimmed().isEmpty();
+    } catch (const std::exception &) {
+      supported = false;
+    }
+  }
+  cascadeSupported_ = supported;
+  if (cascadeCheck_) {
+    const QSignalBlocker blocker(cascadeCheck_);
+    cascadeCheck_->setChecked(cascade_);
+  }
+  if (cascadePanel_) cascadePanel_->setVisible(cascadeSupported_);
+}
+
+void NamespaceDropDialog::applyCascadeMode(bool cascade) {
+  cascade_ = cascade;
+  const QString command = buildCommandTitle(cascade_);
+  setWindowTitle(command);
+  if (titleLabel_) titleLabel_->setText(command);
+  if (warningLabel_) warningLabel_->setText(buildWarningText(cascade_));
+  QString nextSql = initialSql_;
+  try {
+    if (sqlBuilder_) nextSql = sqlBuilder_(cascade_);
+    else if (impactProfile_) nextSql = quesail::dropNamespaceSql(*impactProfile_, kind_, name_, cascade_);
+  } catch (const std::exception &e) {
+    feedback_->setText(QString::fromUtf8(e.what()));
+  }
+  if (preview_) preview_->setSourceSql(nextSql);
+  if (impactPanel_) impactPanel_->setCascade(cascade_);
+  if (drop_) drop_->setText(command);
+  if (cascade_) {
+    if (cascadeHint_) cascadeHint_->hide();
+    if (cascadePrompt_) cascadePrompt_->hide();
+  }
+}
+
+void NamespaceDropDialog::setSqlBuilder(std::function<QString(bool cascade)> builder) {
+  sqlBuilder_ = std::move(builder);
+  refreshCascadeAvailability();
+}
+
 void NamespaceDropDialog::setSubmit(std::function<bool()> submit) {
   submit_ = std::move(submit);
+}
+
+void NamespaceDropDialog::setSubmitWithCascade(std::function<bool(bool cascade)> submit) {
+  submitWithCascade_ = std::move(submit);
 }
 
 void NamespaceDropDialog::setApplying(bool value) {
@@ -612,6 +745,8 @@ void NamespaceDropDialog::setApplying(bool value) {
   confirmation_->setEnabled(!value);
   cancel_->setEnabled(!value);
   drop_->setEnabled(!value && (!requireNameConfirm_ || confirmation_->text() == name_));
+  if (cascadeCheck_) cascadeCheck_->setEnabled(!value);
+  if (switchToCascadeBtn_) switchToCascadeBtn_->setEnabled(!value);
 }
 
 void NamespaceDropDialog::done(int result) {
@@ -623,13 +758,15 @@ void NamespaceDropDialog::done(int result) {
   }
   if (requireNameConfirm_ && confirmation_->text() != name_) return;
   if (impactPanel_) impactPanel_->cancel();
-  if (!submit_) {
+  if (!submit_ && !submitWithCascade_) {
     Dialog::done(result);
     return;
   }
+  if (cascadePrompt_) cascadePrompt_->hide();
   setApplying(true);
   feedback_->setText("正在删除，等待数据库返回结果…");
-  if (!submit_()) {
+  const bool started = submitWithCascade_ ? submitWithCascade_(cascade_) : submit_();
+  if (!started) {
     setApplying(false);
     feedback_->setText("删除未启动，请检查连接状态后重试。");
   }
@@ -637,6 +774,17 @@ void NamespaceDropDialog::done(int result) {
 
 void NamespaceDropDialog::finish(const quesail::NamespaceResult& result) {
   setApplying(false);
-  if (result.applied) Dialog::done(QDialog::Accepted);
-  else feedback_->setText(result.cancelled ? "删除已停止，请刷新目录核对结果" : result.error);
+  if (result.applied) {
+    Dialog::done(QDialog::Accepted);
+    return;
+  }
+  if (result.cancelled) {
+    feedback_->setText("删除已停止，请刷新目录核对结果");
+    return;
+  }
+  feedback_->setText(result.error);
+  if (cascadePrompt_ && !cascade_ && cascadeSupported_ &&
+      quesail::isDependencyBlockingDropError(driver_, result.error)) {
+    cascadePrompt_->show();
+  }
 }

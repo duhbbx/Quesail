@@ -30,9 +30,15 @@ public:
 
     void startAnalysis();
     void setTargets(const QVector<CatalogNode> &targets);
+    void setCascade(bool cascade);
+    bool isCascade() const { return cascade_; }
     void applyResult(const DropImpactResult &result);
     void cancel();
     int itemCount() const { return items_.size(); }
+    int blockingDependencyCount() const;
+
+signals:
+    void analysisFinished(int totalItems, int blockingItems);
 
 protected:
     void changeEvent(QEvent *event) override;
@@ -61,6 +67,7 @@ private:
     TextInput *filter_ = nullptr;
     Button *refresh_ = nullptr;
     QProgressBar *progress_ = nullptr;
+    QLabel *titleLabel_ = nullptr;
     QLabel *statusLabel_ = nullptr;
     QTreeWidget *tree_ = nullptr;
 };

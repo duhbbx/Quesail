@@ -7,16 +7,24 @@
 #include "quesail/database.hpp"
 #include "quesail/drop_impact.hpp"
 #include "quesail/local_store.hpp"
+#include "quesail/namespace_design.hpp"
+#include "quesail/object_management.hpp"
+#include "quesail/query_service.hpp"
+#include "quesail/sequence_design.hpp"
+#include "table_task_dialog.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QTimer>
+#include <QToolButton>
 #include <QTreeWidget>
 #include <sqlite3.h>
 
@@ -310,6 +318,380 @@ private slots:
                                             false));
             QVERIFY(enabledOnOpen);
         }
+    }
+
+    void dependencyBlockingDropErrorDetection() {
+        // Exact openGauss screenshot error (message + diagnostics).
+        QVERIFY(isDependencyBlockingDropError(
+            DatabaseKind::OpenGauss,
+            QStringLiteral("ERROR: cannot drop function audit_customers_trigger() because other objects depend on it"),
+            QStringLiteral("详细: trigger trg_audit_customers on table customers depends on function audit_customers_trigger()\n"
+                           "建议: Use DROP ... CASCADE to drop the dependent objects too.")));
+        // Language-independent SQLSTATE & vendor codes.
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::PostgreSQL, QStringLiteral("SQLSTATE 2BP01: error")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::Oracle, QStringLiteral("ORA-02449: unique/primary keys in table referenced by foreign keys")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::Db2, QStringLiteral("SQL0478N The object cannot be dropped because other objects depend on it")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::SQLServer, QStringLiteral("Msg 3726, Level 16: Could not drop object")));
+        // Chinese message fallback.
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::OpenGauss, QStringLiteral("无法删除函数，因为有其它对象依赖于它")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::Kingbase, QStringLiteral("存在依赖对象，请使用 DROP ... CASCADE")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::Dameng, QStringLiteral("存在引用对象，无法删除")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::PostgreSQL, QStringLiteral("模式 \"sales\" 不为空")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::PostgreSQL, QStringLiteral("该 Schema 仍包含对象")));
+        // Dameng, DuckDB, H2/HSQLDB, SAP HANA, non-empty schema.
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::Dameng, QStringLiteral("dm.jdbc.driver.DMException: [-2665]: 表被引用")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::Dameng, QStringLiteral("[-2103]: 对象存在依赖")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::DuckDb, QStringLiteral("Dependency Error: Cannot drop entry \"t1\" because there are entries that depend on it")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::H2, QStringLiteral("Cannot drop \"T1\" because \"V1\" depends on it [90107-224]")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::HsqlDb, QStringLiteral("object is referenced by FK_ORDERS in statement")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::SapHana, QStringLiteral("SAP DBTech JDBC: [397]: invalid object name or dependent objects")));
+        QVERIFY(isDependencyBlockingDropError(DatabaseKind::Vertica, QStringLiteral("Cannot drop schema \"sales\" because it is not empty")));
+        // Negative cases.
+        QVERIFY(!isDependencyBlockingDropError(DatabaseKind::PostgreSQL, QStringLiteral("ERROR: syntax error at or near \"DROP\"")));
+        QVERIFY(!isDependencyBlockingDropError(DatabaseKind::OpenGauss, QStringLiteral("ERROR: permission denied for function foo")));
+        QVERIFY(!isDependencyBlockingDropError(DatabaseKind::PostgreSQL, QStringLiteral("ERROR: function foo() does not exist")));
+        QVERIFY(!isDependencyBlockingDropError(DatabaseKind::PostgreSQL, QStringLiteral("connection timed out")));
+        QVERIFY(!isDependencyBlockingDropError(DatabaseKind::PostgreSQL, QString()));
+    }
+
+    void dropImpactPanelSwitchesCascadeLive() {
+        ConnectionProfile og;
+        og.driver = DatabaseKind::OpenGauss;
+        og.name = QStringLiteral("og-test");
+        CatalogNode target;
+        target.kind = QStringLiteral("function");
+        target.schema = QStringLiteral("public");
+        target.object = QStringLiteral("audit_customers_trigger");
+
+        DropImpactPanel panel(og, {target}, false, false);
+        DropImpactResult res;
+        DropImpactItem item;
+        item.object.kind = QStringLiteral("trigger");
+        item.object.schema = QStringLiteral("public");
+        item.object.container = QStringLiteral("customers");
+        item.object.object = QStringLiteral("trg_audit_customers");
+        item.role = DropImpactRole::CascadeDropped;
+        item.depth = 1;
+        res.items.append(item);
+
+        int finishedTotal = -1;
+        int finishedBlocking = -1;
+        QObject::connect(&panel, &DropImpactPanel::analysisFinished, &panel,
+                         [&](int total, int blocking) {
+            finishedTotal = total;
+            finishedBlocking = blocking;
+        });
+
+        panel.applyResult(res);
+        QCOMPARE(finishedTotal, 1);
+        QCOMPARE(finishedBlocking, 1);
+        QVERIFY(!panel.isCascade());
+
+        auto *tree = panel.findChild<QTreeWidget *>(QStringLiteral("dropImpactTree"));
+        auto *title = panel.findChild<QLabel *>(QStringLiteral("databaseActionSection"));
+        QVERIFY(tree && title && tree->topLevelItemCount() == 1);
+        QCOMPARE(title->text(), quesail::trText(QStringLiteral("依赖对象检查")));
+        QCOMPARE(tree->topLevelItem(0)->text(2), quesail::trText(QStringLiteral("依赖此对象（可能阻止删除）")));
+
+        panel.setCascade(true);
+        QVERIFY(panel.isCascade());
+        QCOMPARE(title->text(), quesail::trText(QStringLiteral("级联删除影响预览")));
+        QCOMPARE(tree->topLevelItem(0)->text(2), quesail::trText(QStringLiteral("将被级联删除")));
+
+        panel.setCascade(false);
+        QCOMPARE(title->text(), quesail::trText(QStringLiteral("依赖对象检查")));
+        QCOMPARE(tree->topLevelItem(0)->text(2), quesail::trText(QStringLiteral("依赖此对象（可能阻止删除）")));
+    }
+
+    void confirmObjectDropOptionACascadeFlow() {
+        QWidget host;
+        ConnectionProfile og;
+        og.driver = DatabaseKind::OpenGauss;
+        og.name = QStringLiteral("openGauss 5.0");
+        CatalogNode fn;
+        fn.kind = QStringLiteral("function");
+        fn.schema = QStringLiteral("public");
+        fn.object = QStringLiteral("audit_customers_trigger");
+
+        int submitCount = 0;
+        QVector<bool> submitCascades;
+        bool sawUncheckedInitially = false;
+        bool sawPromptAfterError = false;
+        bool sawCascadeSqlAfterSwitch = false;
+        bool sawCascadeButtonAfterSwitch = false;
+        bool noAutoSubmitOnSwitch = false;
+
+        const auto sqlBuilder = [](bool cascade) {
+            return cascade
+                ? QStringLiteral("DROP FUNCTION \"public\".\"audit_customers_trigger\"() CASCADE")
+                : QStringLiteral("DROP FUNCTION \"public\".\"audit_customers_trigger\"()");
+        };
+
+        const auto submit = [&](bool cascade, ObjectDropFinished done) -> bool {
+            ++submitCount;
+            submitCascades.append(cascade);
+            QTimer::singleShot(0, &host, [cascade, done = std::move(done)] {
+                CatalogObjectChangeResult r;
+                if (!cascade) {
+                    r.applied = false;
+                    r.error = QStringLiteral("ERROR: cannot drop function audit_customers_trigger() because other objects depend on it");
+                    r.diagnostics = QStringLiteral("建议: Use DROP ... CASCADE to drop the dependent objects too.");
+                } else {
+                    r.applied = true;
+                }
+                done(r);
+            });
+            return true;
+        };
+
+        QTimer::singleShot(0, &host, [&] {
+            auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dlg) return;
+            auto *check = dlg->findChild<QCheckBox *>(QStringLiteral("objectDropCascadeCheck"));
+            auto *preview = dlg->findChild<QPlainTextEdit *>(QStringLiteral("dropObjectSqlPreview"));
+            auto *removeBtn = dlg->findChild<QPushButton *>(QStringLiteral("executeObjectDrop"));
+            auto *prompt = dlg->findChild<QWidget *>(QStringLiteral("objectDropCascadePrompt"));
+            auto *switchBtn = dlg->findChild<QToolButton *>(QStringLiteral("switchToCascadeDrop"));
+            if (!check || !preview || !removeBtn || !prompt || !switchBtn) {
+                dlg->reject();
+                return;
+            }
+            sawUncheckedInitially = !check->isChecked() &&
+                                    !preview->toPlainText().contains(QStringLiteral("CASCADE")) &&
+                                    prompt->isHidden() &&
+                                    removeBtn->text() == quesail::trText(QStringLiteral("删除"));
+            removeBtn->click();
+
+            QTimer::singleShot(40, dlg, [dlg, check, preview, removeBtn, prompt, switchBtn,
+                                         &submitCount, &sawPromptAfterError,
+                                         &sawCascadeSqlAfterSwitch, &sawCascadeButtonAfterSwitch,
+                                         &noAutoSubmitOnSwitch] {
+                sawPromptAfterError = !prompt->isHidden() && !switchBtn->isHidden();
+                const int beforeSwitch = submitCount;
+                switchBtn->click();
+                noAutoSubmitOnSwitch = (submitCount == beforeSwitch);
+                sawCascadeSqlAfterSwitch = check->isChecked() &&
+                                           preview->toPlainText().contains(QStringLiteral("CASCADE"));
+                sawCascadeButtonAfterSwitch = (removeBtn->text() == quesail::trText(QStringLiteral("级联删除")));
+                removeBtn->click();
+            });
+        });
+
+        const bool accepted = confirmObjectDrop(
+            &host, og, fn, CatalogObjectChange::Drop, sqlBuilder(false), submit, sqlBuilder, false, false);
+        QVERIFY(accepted);
+        QVERIFY(sawUncheckedInitially);
+        QVERIFY(sawPromptAfterError);
+        QVERIFY(noAutoSubmitOnSwitch);
+        QVERIFY(sawCascadeSqlAfterSwitch);
+        QVERIFY(sawCascadeButtonAfterSwitch);
+        QCOMPARE(submitCount, 2);
+        QCOMPARE(submitCascades, (QVector<bool>{false, true}));
+
+        // Unsupported engine/object (SQLite table): cascade checkbox must not appear.
+        ConnectionProfile sq;
+        sq.driver = DatabaseKind::SQLite;
+        sq.name = QStringLiteral("sqlite-local");
+        CatalogNode tbl;
+        tbl.kind = QStringLiteral("table");
+        tbl.object = QStringLiteral("items");
+        bool sqliteNoCheckbox = false;
+        QTimer::singleShot(0, &host, [&] {
+            auto *dlg = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dlg) return;
+            sqliteNoCheckbox = (dlg->findChild<QCheckBox *>(QStringLiteral("objectDropCascadeCheck")) == nullptr) &&
+                               (dlg->findChild<QWidget *>(QStringLiteral("objectDropCascadePrompt")) == nullptr);
+            dlg->reject();
+        });
+        QVERIFY(!confirmObjectDrop(&host, sq, tbl, CatalogObjectChange::Drop,
+                                   QStringLiteral("DROP TABLE \"items\""), {}, {}, false, false));
+        QVERIFY(sqliteNoCheckbox);
+    }
+
+    void cascadeCapabilitiesAcrossDatabases() {
+        // Positive multi-database checks.
+        for (const auto d : {DatabaseKind::PostgreSQL, DatabaseKind::OpenGauss, DatabaseKind::Kingbase,
+                             DatabaseKind::CockroachDb, DatabaseKind::TimescaleDb}) {
+            QVERIFY2(supportsObjectCascade(d, QStringLiteral("schema")), qPrintable(databaseKindKey(d)));
+            QVERIFY2(supportsObjectCascade(d, QStringLiteral("table")), qPrintable(databaseKindKey(d)));
+            QVERIFY2(supportsObjectCascade(d, QStringLiteral("view")), qPrintable(databaseKindKey(d)));
+            QVERIFY2(supportsObjectCascade(d, QStringLiteral("function")), qPrintable(databaseKindKey(d)));
+            QVERIFY2(supportsObjectCascade(d, QStringLiteral("sequence")), qPrintable(databaseKindKey(d)));
+        }
+        for (const auto d : {DatabaseKind::Oscar, DatabaseKind::XuguDb}) {
+            QVERIFY2(supportsObjectCascade(d, QStringLiteral("table")), qPrintable(databaseKindKey(d)));
+            QVERIFY2(supportsObjectCascade(d, QStringLiteral("view")), qPrintable(databaseKindKey(d)));
+            QVERIFY2(supportsObjectCascade(d, QStringLiteral("schema")), qPrintable(databaseKindKey(d)));
+            QVERIFY2(supportsSequenceCascade(d), qPrintable(databaseKindKey(d)));
+        }
+        QVERIFY(supportsObjectCascade(DatabaseKind::Oracle, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Oracle, QStringLiteral("view")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Oracle, QStringLiteral("schema")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Dameng, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Dameng, QStringLiteral("view")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Dameng, QStringLiteral("schema")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::OceanBaseOracle, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::YashanDb, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::SQLServer, QStringLiteral("database")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::SQLServer, QStringLiteral("schema")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::SQLServer, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::SQLServer, QStringLiteral("sequence")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Db2, QStringLiteral("schema")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::DuckDb, QStringLiteral("schema")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::DuckDb, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::DuckDb, QStringLiteral("view")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::DuckDb, QStringLiteral("sequence")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::H2, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::HsqlDb, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::SapHana, QStringLiteral("schema")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Vertica, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Exasol, QStringLiteral("table")));
+        QVERIFY(supportsObjectCascade(DatabaseKind::Snowflake, QStringLiteral("schema")));
+
+        // Negative checks (must not advertise unsupported CASCADE).
+        QVERIFY(!supportsObjectCascade(DatabaseKind::MySQL, QStringLiteral("table")));
+        QVERIFY(!supportsObjectCascade(DatabaseKind::MariaDB, QStringLiteral("table")));
+        QVERIFY(!supportsObjectCascade(DatabaseKind::SQLite, QStringLiteral("table")));
+        QVERIFY(!supportsObjectCascade(DatabaseKind::Firebird, QStringLiteral("table")));
+        QVERIFY(!supportsObjectCascade(DatabaseKind::Doltgres, QStringLiteral("table")));
+        QVERIFY(!supportsObjectCascade(DatabaseKind::OceanBaseOracle, QStringLiteral("view")));
+        QVERIFY(!supportsSequenceCascade(DatabaseKind::Dameng));
+    }
+
+    void tableTaskDialogOptionACascadeFlow() {
+        QWidget host;
+        QueryService service;
+
+        // OpenGauss DROP TABLE: checkbox present, error reveals prompt, click switches without auto-submit.
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-1");
+        og.driver = DatabaseKind::OpenGauss;
+        og.database = QStringLiteral("postgres");
+        og.name = QStringLiteral("openGauss 5.0");
+        TableTask task;
+        task.action = TableAction::Drop;
+        task.node.kind = QStringLiteral("table");
+        task.node.database = QStringLiteral("postgres");
+        task.node.schema = QStringLiteral("public");
+        task.node.object = QStringLiteral("customers");
+        task.node.name = QStringLiteral("customers");
+        task.cascade = false;
+
+        TableTaskDialog dlg(og, task, service, &host, {}, false);
+        auto *check = dlg.findChild<QCheckBox *>(QStringLiteral("taskDropCascadeCheck"));
+        auto *preview = dlg.findChild<QPlainTextEdit *>(QStringLiteral("taskSqlPreview"));
+        auto *prompt = dlg.findChild<QWidget *>(QStringLiteral("taskDropCascadePrompt"));
+        auto *switchBtn = dlg.findChild<QToolButton *>(QStringLiteral("switchTaskToCascadeDrop"));
+        auto *buttons = dlg.findChild<QDialogButtonBox *>();
+        QVERIFY(check && preview && prompt && switchBtn && buttons);
+        QVERIFY(!check->isChecked());
+        QVERIFY(!dlg.task().cascade);
+        QVERIFY(!preview->toPlainText().contains(QStringLiteral("CASCADE")));
+        QVERIFY(prompt->isHidden());
+
+        TableTaskResult failRes;
+        failRes.error = QStringLiteral("ERROR: cannot drop table customers because other objects depend on it");
+        QVERIFY(QMetaObject::invokeMethod(&dlg, "finishRequest", Qt::DirectConnection,
+                                          Q_ARG(quesail::TableTaskResult, failRes)));
+        QVERIFY(!prompt->isHidden());
+        QVERIFY(!switchBtn->isHidden());
+
+        switchBtn->click();
+        QVERIFY(check->isChecked());
+        QVERIFY(dlg.task().cascade);
+        QVERIFY(preview->toPlainText().contains(QStringLiteral("CASCADE")));
+        QVERIFY(prompt->isHidden());
+        QCOMPARE(buttons->button(QDialogButtonBox::Ok)->text(), quesail::trText(QStringLiteral("级联删除")));
+
+        // SQLite DROP TABLE: cascade checkbox must not exist.
+        ConnectionProfile sq;
+        sq.id = QStringLiteral("sq-1");
+        sq.driver = DatabaseKind::SQLite;
+        sq.database = QStringLiteral(":memory:");
+        TableTask sqTask;
+        sqTask.action = TableAction::Drop;
+        sqTask.node.kind = QStringLiteral("table");
+        sqTask.node.schema = QStringLiteral("main");
+        sqTask.node.object = QStringLiteral("items");
+        sqTask.node.name = QStringLiteral("items");
+        TableTaskDialog sqDlg(sq, sqTask, service, &host, {}, false);
+        QCOMPARE(sqDlg.findChild<QCheckBox *>(QStringLiteral("taskDropCascadeCheck")), nullptr);
+        QCOMPARE(sqDlg.findChild<QWidget *>(QStringLiteral("taskDropCascadePrompt")), nullptr);
+    }
+
+    void namespaceDropDialogOptionACascadeFlow() {
+        QWidget host;
+        ConnectionProfile og;
+        og.driver = DatabaseKind::OpenGauss;
+        og.database = QStringLiteral("postgres");
+        og.name = QStringLiteral("openGauss 5.0");
+        const auto sqlBuilder = [&](bool useCascade) {
+            return dropNamespaceSql(og, NamespaceKind::Schema, QStringLiteral("sales"), useCascade);
+        };
+
+        NamespaceDropDialog dlg(og.driver, NamespaceKind::Schema, QStringLiteral("sales"),
+                                sqlBuilder(false), &host, false, false, og, false);
+        dlg.setSqlBuilder(sqlBuilder);
+
+        int submitCount = 0;
+        QVector<bool> submitCascades;
+        dlg.setSubmitWithCascade([&](bool useCascade) {
+            ++submitCount;
+            submitCascades.append(useCascade);
+            QTimer::singleShot(0, &dlg, [&dlg, useCascade] {
+                NamespaceResult r;
+                if (!useCascade) {
+                    r.error = QStringLiteral("ERROR: cannot drop schema sales because other objects depend on it (2BP01)");
+                } else {
+                    r.applied = true;
+                }
+                dlg.finish(r);
+            });
+            return true;
+        });
+
+        auto *check = dlg.findChild<QCheckBox *>(QStringLiteral("namespaceDropCascadeCheck"));
+        auto *preview = dlg.findChild<QPlainTextEdit *>(QStringLiteral("dropNamespaceSqlPreview"));
+        auto *dropBtn = dlg.findChild<QPushButton *>(QStringLiteral("executeNamespaceDrop"));
+        auto *prompt = dlg.findChild<QWidget *>(QStringLiteral("namespaceDropCascadePrompt"));
+        auto *switchBtn = dlg.findChild<QToolButton *>(QStringLiteral("switchNamespaceToCascadeDrop"));
+        QVERIFY(check && preview && dropBtn && prompt && switchBtn);
+        QVERIFY(!check->isHidden());
+        QVERIFY(!check->isChecked());
+        QVERIFY(!preview->toPlainText().contains(QStringLiteral("CASCADE")));
+        QVERIFY(prompt->isHidden());
+
+        bool sawPrompt = false;
+        bool noAutoSubmit = false;
+        bool sawCascadeSql = false;
+        bool sawCascadeTitle = false;
+        QTimer::singleShot(0, &dlg, [&] {
+            dropBtn->click();
+            QTimer::singleShot(40, &dlg, [&] {
+                sawPrompt = !prompt->isHidden() && !switchBtn->isHidden();
+                const int beforeSwitch = submitCount;
+                switchBtn->click();
+                noAutoSubmit = (submitCount == beforeSwitch);
+                sawCascadeSql = check->isChecked() && dlg.isCascade() &&
+                                preview->toPlainText().contains(QStringLiteral("CASCADE"));
+                sawCascadeTitle = (dropBtn->text() == quesail::trText(QStringLiteral("级联删除Schema")));
+                dropBtn->click();
+            });
+        });
+
+        QCOMPARE(dlg.exec(), int(QDialog::Accepted));
+        QVERIFY(sawPrompt);
+        QVERIFY(noAutoSubmit);
+        QVERIFY(sawCascadeSql);
+        QVERIFY(sawCascadeTitle);
+        QCOMPARE(submitCount, 2);
+        QCOMPARE(submitCascades, (QVector<bool>{false, true}));
+
+        // MySQL database drop: cascade checkbox must stay hidden.
+        NamespaceDropDialog myDlg(DatabaseKind::MySQL, NamespaceKind::Database, QStringLiteral("app"),
+                                  QStringLiteral("DROP DATABASE `app`;"), &host, false, false);
+        auto *myCheck = myDlg.findChild<QCheckBox *>(QStringLiteral("namespaceDropCascadeCheck"));
+        QVERIFY(myCheck && !myCheck->isVisibleTo(&myDlg));
     }
 };
 
