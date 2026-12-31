@@ -10,7 +10,6 @@
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "script_repo_query_tree.hpp"
-#include "ui_motion.hpp"
 
 #include <QAction>
 #include <QCoreApplication>
@@ -27,12 +26,9 @@
 #include <QMenu>
 #include <QMetaObject>
 #include <QPair>
-#include <QPainter>
 #include <QPointer>
 #include <QRunnable>
 #include <QSignalBlocker>
-#include <QStyle>
-#include <QStyledItemDelegate>
 #include <QThreadPool>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -41,65 +37,6 @@
 
 namespace {
 using namespace quesail::desktop::script_repo_roles;
-
-class ScriptRepoItemDelegate final : public QStyledItemDelegate {
-public:
-    explicit ScriptRepoItemDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
-
-    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-        const QSize base = QStyledItemDelegate::sizeHint(option, index);
-        const int targetH = qMax(20, qMin(base.height(), option.fontMetrics.height() + 5));
-        return QSize(base.width(), targetH);
-    }
-
-    void paint(QPainter *painter, const QStyleOptionViewItem &option,
-               const QModelIndex &index) const override {
-        const bool isDir = index.data(kRoleIsDir).toBool();
-        const int lines = index.data(kRoleLineCount).toInt();
-        if (isDir || lines < 0) {
-            QStyledItemDelegate::paint(painter, option, index);
-            return;
-        }
-
-        QStyleOptionViewItem opt(option);
-        initStyleOption(&opt, index);
-        const QString fullText = opt.text;
-        const QString sub = quesail::trText(QStringLiteral("%1 行")).arg(lines);
-
-        QFont subFont = opt.font;
-        const qreal basePt = subFont.pointSizeF() > 0.0
-                                 ? subFont.pointSizeF()
-                                 : (subFont.pixelSize() > 0 ? subFont.pixelSize() * 72.0 / 96.0 : 12.0);
-        subFont.setPointSizeF(qMax(8.5, basePt - 1.0));
-        const QFontMetrics subFm(subFont);
-        const int subWidth = subFm.horizontalAdvance(sub);
-
-        const QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
-        opt.text.clear();
-        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
-
-        const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, opt.widget);
-        const auto &c = quesail::activeThemeSpec().colors;
-        const bool selected = opt.state.testFlag(QStyle::State_Selected);
-
-        painter->save();
-        const int availMain = qMax(0, textRect.width() - subWidth - 10);
-        const QString elided = opt.fontMetrics.elidedText(fullText, Qt::ElideRight, availMain);
-        QColor mainColor = selected ? QColor(c.textSelected) : index.data(Qt::ForegroundRole).value<QColor>();
-        if (!mainColor.isValid())
-            mainColor = QColor(c.textPrimary);
-        painter->setPen(mainColor);
-        painter->setFont(opt.font);
-        painter->drawText(QRect(textRect.left(), textRect.top(), availMain, textRect.height()),
-                          Qt::AlignVCenter | Qt::AlignLeft, elided);
-
-        painter->setFont(subFont);
-        painter->setPen(selected ? QColor(c.textSecondary) : QColor(c.textMuted));
-        painter->drawText(QRect(textRect.right() - subWidth, textRect.top(), subWidth, textRect.height()),
-                          Qt::AlignVCenter | Qt::AlignRight, sub);
-        painter->restore();
-    }
-};
 
 bool hasDotGitMarkerUpward(const QString &dirPath) {
     QDir dir(QDir::cleanPath(dirPath));
@@ -285,7 +222,13 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
     tree_->setAnimated(false);
     tree_->setIconSize(QSize(14, 14));
     tree_->setIndentation(14);
-    tree_->setItemDelegate(new ScriptRepoItemDelegate(tree_));
+    tree_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    if (auto *hdr = tree_->header())
+        hdr->setSectionResizeMode(0, QHeaderView::Stretch);
+    tree_->setItemDelegate(quesail::desktop::createScriptRepoItemDelegate(tree_));
+    tree_->setMouseTracking(true);
+    if (auto *vp = tree_->viewport())
+        vp->setMouseTracking(true);
     tree_->setContextMenuPolicy(Qt::CustomContextMenu);
     root->addWidget(tree_, 1);
 
@@ -304,7 +247,7 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
     watcherUpdateTimer_.setInterval(800);
     connect(&watcherUpdateTimer_, &QTimer::timeout, this, &ScriptRepoSidebar::applyWatcherPaths);
     prewarmTimer_.setSingleShot(true);
-    prewarmTimer_.setInterval(1200);
+    prewarmTimer_.setInterval(2500);
     connect(&prewarmTimer_, &QTimer::timeout, this, &ScriptRepoSidebar::schedulePrewarmOtherRepos);
     persistTimer_.setSingleShot(true);
     persistTimer_.setInterval(350);
@@ -376,9 +319,8 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
         lazyLineTimer_.stop();
         const quint64 gen = ++generation_;
         QPointer<ScriptRepoSidebar> self(this);
-        const int deferMs = (quesail::ui::prefersReducedMotion() || !repoSelect_->isVisible()) ? 0 : 50;
-        // Defer switch past popup dismissal so the macOS dropdown closes cleanly without stuttering.
-        QTimer::singleShot(deferMs, this, [self, gen, path] {
+        // Defer switch by one event loop turn so snapshot application stays off QComboBox's signal stack.
+        QTimer::singleShot(0, this, [self, gen, path] {
             if (!self || gen != self->generation_ || path != self->activeRepoRoot_)
                 return;
             self->persistActiveRepoAsync(path);
@@ -439,8 +381,7 @@ ScriptRepoSidebar::ScriptRepoSidebar(const QString &dataDirectory, QWidget *pare
         const bool sqlOnly = filterMode_->currentData().toString() != QLatin1String("all");
         const QString repo = activeRepoRoot_;
         QPointer<ScriptRepoSidebar> self(this);
-        const int deferMs = (quesail::ui::prefersReducedMotion() || !filterMode_->isVisible()) ? 0 : 40;
-        QTimer::singleShot(deferMs, this, [self, repo, sqlOnly] {
+        QTimer::singleShot(0, this, [self, repo, sqlOnly] {
             if (!self || repo != self->activeRepoRoot_)
                 return;
             if (!repo.isEmpty() && sqlOnly != self->lastScanSqlOnly_) {
@@ -520,9 +461,13 @@ bool ScriptRepoSidebar::isCanonicalQueryLibPath(const QString &repoPath) const {
     const QString cleaned = QDir::cleanPath(repoPath.trimmed());
     if (cleaned == canonicalQueryRoot_)
         return true;
+    if (auto it = queryLibPathCache_.constFind(cleaned); it != queryLibPathCache_.constEnd())
+        return it.value();
     const QFileInfo fi(cleaned);
     const QString canon = fi.canonicalFilePath();
-    return QDir::cleanPath(canon.isEmpty() ? fi.absoluteFilePath() : canon) == canonicalQueryRoot_;
+    const bool match = QDir::cleanPath(canon.isEmpty() ? fi.absoluteFilePath() : canon) == canonicalQueryRoot_;
+    queryLibPathCache_.insert(cleaned, match);
+    return match;
 }
 
 void ScriptRepoSidebar::mountAndActivateRepo(const QString &repoPath, const QString &label) {
@@ -604,11 +549,9 @@ void ScriptRepoSidebar::persistActiveRepoAsync(const QString &repoPath) {
 }
 
 void ScriptRepoSidebar::applySnapshot(const CachedRepoSnapshot &snap, bool preserveExpanded) {
-    struct SidebarUpdatesGuard {
-        QWidget *w;
-        explicit SidebarUpdatesGuard(QWidget *widget) : w(widget) { w->setUpdatesEnabled(false); }
-        ~SidebarUpdatesGuard() { w->setUpdatesEnabled(true); }
-    } guard(this);
+    const QString prevRepoRoot = summary_.repoRoot;
+    const QStringList prevWatchFiles = watchFiles_;
+    const bool prevIsGitRepo = summary_.isGitRepo;
 
     dirExists_ = snap.dirExists;
     hasDotGitMarker_ = snap.hasDotGit;
@@ -633,7 +576,8 @@ void ScriptRepoSidebar::applySnapshot(const CachedRepoSnapshot &snap, bool prese
     }
     updateModeChrome();
     rebuildTree(preserveExpanded);
-    updateWatcher();
+    if (prevRepoRoot != summary_.repoRoot || prevWatchFiles != watchFiles_ || prevIsGitRepo != summary_.isGitRepo)
+        updateWatcher();
 
     if (!dirExists_) {
         quesail::ui::setStatusLabelText(statusLabel_, summary_.error.isEmpty()
@@ -792,6 +736,8 @@ void ScriptRepoSidebar::startGitEnrichment(quint64 gen, const QString &repo, boo
         quesail::GitWorkspaceSummary summary;
         QVector<quesail::GitBranchInfo> branches;
         QStringList watchFiles;
+        QHash<QString, quesail::GitFileStatus> statusByPath;
+        QSet<QString> dirtyDirs;
         try {
             summary = quesail::inspectGitWorkspace(repo, cancel, 5000);
             if (summary.isGitRepo && !(cancel && cancel->load())) {
@@ -802,6 +748,15 @@ void ScriptRepoSidebar::startGitEnrichment(quint64 gen, const QString &repo, boo
                 const QString gitIndex = QDir(summary.repoRoot).filePath(QStringLiteral(".git/index"));
                 if (QFileInfo::exists(gitIndex))
                     watchFiles.append(gitIndex);
+                for (const auto &st : summary.files) {
+                    const QString rel = QDir::fromNativeSeparators(st.path);
+                    statusByPath.insert(rel, st);
+                    int slash = rel.lastIndexOf(QLatin1Char('/'));
+                    while (slash > 0) {
+                        dirtyDirs.insert(rel.left(slash));
+                        slash = rel.lastIndexOf(QLatin1Char('/'), slash - 1);
+                    }
+                }
             }
         } catch (const std::exception &ex) {
             summary.isGitRepo = false;
@@ -811,10 +766,11 @@ void ScriptRepoSidebar::startGitEnrichment(quint64 gen, const QString &repo, boo
             return;
         if (auto *app = QCoreApplication::instance()) {
             QMetaObject::invokeMethod(app, [self, gen, repo, sqlOnly, cancel, summary = std::move(summary),
-                                            branches = std::move(branches), watchFiles = std::move(watchFiles)] {
+                                            branches = std::move(branches), watchFiles = std::move(watchFiles),
+                                            statusByPath = std::move(statusByPath), dirtyDirs = std::move(dirtyDirs)] {
                 if (!self || gen != self->generation_ || repo != self->activeRepoRoot_ || (cancel && cancel->load()))
                     return;
-                self->applyGitEnrichment(repo, sqlOnly, summary, branches, watchFiles);
+                self->applyGitEnrichment(repo, sqlOnly, summary, branches, watchFiles, statusByPath, dirtyDirs);
             }, Qt::QueuedConnection);
         }
     }));
@@ -823,35 +779,27 @@ void ScriptRepoSidebar::startGitEnrichment(quint64 gen, const QString &repo, boo
 void ScriptRepoSidebar::applyGitEnrichment(const QString &repo, bool sqlOnly,
                                            const quesail::GitWorkspaceSummary &summary,
                                            const QVector<quesail::GitBranchInfo> &branches,
-                                           const QStringList &watchFiles) {
+                                           const QStringList &watchFiles,
+                                           const QHash<QString, quesail::GitFileStatus> &statusByPath,
+                                           const QSet<QString> &dirtyDirs) {
     if (!summary.error.isEmpty() && summary.isGitRepo) {
         quesail::ui::setStatusLabelText(statusLabel_, summary.error, quesail::ui::StatusTone::Error);
         return;
     }
+    const QString prevRepoRoot = summary_.repoRoot;
+    const QStringList prevWatchFiles = watchFiles_;
+    const bool prevIsGitRepo = summary_.isGitRepo;
+
     summary_ = summary;
     branches_ = branches;
     watchFiles_ = watchFiles;
     gitEnriched_ = true;
 
-    QHash<QString, quesail::GitFileStatus> statusByPath;
-    QSet<QString> dirtyDirs;
-    for (const auto &st : summary_.files) {
-        const QString rel = QDir::fromNativeSeparators(st.path);
-        statusByPath.insert(rel, st);
-        int slash = rel.lastIndexOf(QLatin1Char('/'));
-        while (slash > 0) {
-            dirtyDirs.insert(rel.left(slash));
-            slash = rel.lastIndexOf(QLatin1Char('/'), slash - 1);
-        }
-    }
-    bool missingDirtyFile = false;
-    QSet<QString> seenPaths;
     for (auto &e : entries_) {
         if (e.isDir) {
             e.hasDirtyChild = dirtyDirs.contains(e.relativePath);
             continue;
         }
-        seenPaths.insert(e.relativePath);
         if (auto it = statusByPath.constFind(e.relativePath); it != statusByPath.constEnd()) {
             e.statusCode = it->statusCode;
             e.staged = it->staged;
@@ -861,10 +809,6 @@ void ScriptRepoSidebar::applyGitEnrichment(const QString &repo, bool sqlOnly,
             e.staged = false;
             e.unstaged = false;
         }
-    }
-    for (auto it = statusByPath.constBegin(); it != statusByPath.constEnd(); ++it) {
-        if (!seenPaths.contains(it.key()) && (!sqlOnly || it->isSql))
-            missingDirtyFile = true;
     }
     if (auto cacheIt = repoCache_.find(cacheKey(repo, sqlOnly)); cacheIt != repoCache_.end()) {
         cacheIt->summary = summary_;
@@ -884,10 +828,11 @@ void ScriptRepoSidebar::applyGitEnrichment(const QString &repo, bool sqlOnly,
                                   .arg(summary_.branch.isEmpty() ? QStringLiteral("HEAD") : summary_.branch));
     }
     updateModeChrome();
-    updateWatcher();
+    if (prevRepoRoot != summary_.repoRoot || prevWatchFiles != watchFiles_ || prevIsGitRepo != summary_.isGitRepo)
+        updateWatcher();
 
     const QString mode = filterMode_->currentData().toString();
-    if (mode == QLatin1String("dirty") || missingDirtyFile) {
+    if (mode == QLatin1String("dirty")) {
         rebuildTree(true);
         return;
     }
@@ -1051,25 +996,35 @@ void ScriptRepoSidebar::scheduleLazyLineCounts(QTreeWidgetItem *parentItem) {
                         return;
                 }
                 bool anyUpdated = false;
-                std::function<void(QTreeWidgetItem *, int)> apply = [&](QTreeWidgetItem *p, int depth) {
-                    if (depth > maxDepth)
-                        return;
-                    const int n = p ? p->childCount() : self->tree_->topLevelItemCount();
-                    for (int i = 0; i < n; ++i) {
-                        QTreeWidgetItem *ch = p ? p->child(i) : self->tree_->topLevelItem(i);
-                        if (!ch)
-                            continue;
-                        if (ch->data(0, kRoleIsDir).toBool()) {
-                            if (depth < maxDepth) apply(ch, depth + 1);
-                            continue;
+                {
+                    struct LineUpdatesGuard {
+                        QWidget *w;
+                        explicit LineUpdatesGuard(QWidget *widget) : w(widget) { w->setUpdatesEnabled(false); }
+                        ~LineUpdatesGuard() { w->setUpdatesEnabled(true); }
+                    } guard(self->tree_);
+                    const QSignalBlocker blocker(self->tree_);
+                    std::function<void(QTreeWidgetItem *, int)> apply = [&](QTreeWidgetItem *p, int depth) {
+                        if (depth > maxDepth)
+                            return;
+                        const int n = p ? p->childCount() : self->tree_->topLevelItemCount();
+                        for (int i = 0; i < n; ++i) {
+                            QTreeWidgetItem *ch = p ? p->child(i) : self->tree_->topLevelItem(i);
+                            if (!ch)
+                                continue;
+                            if (ch->data(0, kRoleIsDir).toBool()) {
+                                if (depth < maxDepth) apply(ch, depth + 1);
+                                continue;
+                            }
+                            if (auto it = counts.constFind(ch->data(0, kRoleRelPath).toString()); it != counts.constEnd()) {
+                                if (ch->data(0, kRoleLineCount).toInt() != it.value()) {
+                                    ch->setData(0, kRoleLineCount, it.value());
+                                    anyUpdated = true;
+                                }
+                            }
                         }
-                        if (auto it = counts.constFind(ch->data(0, kRoleRelPath).toString()); it != counts.constEnd()) {
-                            ch->setData(0, kRoleLineCount, it.value());
-                            anyUpdated = true;
-                        }
-                    }
-                };
-                apply(container, 0);
+                    };
+                    apply(container, 0);
+                }
                 if (anyUpdated && self->tree_->viewport())
                     self->tree_->viewport()->update();
             }, Qt::QueuedConnection);

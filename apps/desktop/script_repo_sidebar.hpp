@@ -77,7 +77,9 @@ private:
     void applyGitEnrichment(const QString &repo, bool sqlOnly,
                             const quesail::GitWorkspaceSummary &summary,
                             const QVector<quesail::GitBranchInfo> &branches,
-                            const QStringList &watchFiles);
+                            const QStringList &watchFiles,
+                            const QHash<QString, quesail::GitFileStatus> &statusByPath,
+                            const QSet<QString> &dirtyDirs);
     void scheduleShallowLineCounts();
     void scheduleLazyLineCounts(QTreeWidgetItem *parentItem);
     void persistActiveRepoAsync(const QString &repoPath);
@@ -132,6 +134,7 @@ private:
     QStringList watchFiles_;
     QHash<QString, CachedRepoSnapshot> repoCache_;
     QStringList repoCacheOrder_;
+    mutable QHash<QString, bool> queryLibPathCache_;
 
     QFileSystemWatcher watcher_;
     QTimer watchDebounce_;

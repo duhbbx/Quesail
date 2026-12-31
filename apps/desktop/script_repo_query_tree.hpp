@@ -16,6 +16,7 @@
 #include <functional>
 
 class MetadataController;
+class QStyledItemDelegate;
 class QTreeWidget;
 class QTreeWidgetItem;
 class QWidget;
@@ -121,5 +122,7 @@ bool createScopedQueryLibraryFile(QWidget *parent,
 void patchScriptRepoTreeGitStatus(QTreeWidget *tree,
                                     const QHash<QString, quesail::GitFileStatus> &statusByPath,
                                     const QSet<QString> &dirtyDirs);
+
+QStyledItemDelegate *createScriptRepoItemDelegate(QObject *parent = nullptr);
 
 } // namespace quesail::desktop

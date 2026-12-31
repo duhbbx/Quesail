@@ -4,15 +4,21 @@
 #include "editor_git_gutter.hpp"
 #include "git_repo_registry.hpp"
 #include "navigation_pane.hpp"
+#include "popup_surface.hpp"
 #include "quesail/git_diff_engine.hpp"
 #include "quesail/git_workspace.hpp"
 #include "script_repo_sidebar.hpp"
 #include "sql_diff_view.hpp"
+#include "theme_style.hpp"
 
+#include <QAbstractItemView>
+#include <QApplication>
+#include <QComboBox>
 #include <QDir>
 #include <QFile>
 #include <QLabel>
 #include <QProcess>
+#include <QStyle>
 #include <QTemporaryDir>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -566,6 +572,110 @@ private slots:
         QVERIFY(dir00Again != nullptr);
         QCOMPARE(dir00Again->childCount(), 1);
         QVERIFY(dir00Again->child(0)->data(0, Qt::UserRole + 12).toBool());
+        QCOMPARE(tree->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+        dir00Again->setExpanded(true);
+        QCOMPARE(dir00Again->childCount(), 20);
+        tree->viewport()->repaint();
+        QCoreApplication::processEvents();
+        QVERIFY(dir00Again->isExpanded());
+    }
+
+    void scriptRepoSidebarPatchesGitStatusInPlaceAndUsesLazyThreshold() {
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dataDir = tmp.filePath(QStringLiteral("appdata"));
+        const QString repoDir = tmp.filePath(QStringLiteral("medium-repo"));
+        QVERIFY(initTempRepo(repoDir));
+        for (int d = 0; d < 6; ++d) {
+            for (int f = 0; f < 10; ++f) {
+                QVERIFY(writeUtf8File(
+                    QStringLiteral("%1/d%2/f%3.sql").arg(repoDir).arg(d).arg(f),
+                    QStringLiteral("SELECT %1;\n").arg(f)));
+            }
+        }
+        QVERIFY(runLocalGit(repoDir, QStringList{QStringLiteral("add"), QStringLiteral(".")}));
+        QVERIFY(runLocalGit(repoDir, QStringList{QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("init")}));
+
+        ScriptRepoSidebar sidebar(dataDir);
+        sidebar.resize(300, 480);
+        sidebar.mountAndActivateRepo(repoDir, QStringLiteral("medium"));
+        sidebar.show();
+
+        auto *tree = sidebar.findChild<QTreeWidget *>(QStringLiteral("scriptRepoTree"));
+        QVERIFY(tree != nullptr);
+        QTRY_COMPARE_WITH_TIMEOUT(tree->topLevelItemCount(), 6, 5000);
+        QTreeWidgetItem *d0 = tree->topLevelItem(0);
+        QVERIFY(d0 != nullptr && d0->childCount() == 1);
+        QVERIFY(d0->child(0)->data(0, Qt::UserRole + 12).toBool());
+        d0->setExpanded(true);
+        QCOMPARE(d0->childCount(), 10);
+
+        // Modify a file and trigger silent refresh; expanded folder must stay expanded and reflect status.
+        QVERIFY(writeUtf8File(repoDir + QStringLiteral("/d0/f0.sql"), QStringLiteral("SELECT 999;\n")));
+        sidebar.refreshIfStale(0);
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItemCount() == 6 &&
+                                 tree->topLevelItem(0)->isExpanded() &&
+                                 tree->topLevelItem(0)->childCount() == 10 &&
+                                 tree->topLevelItem(0)->child(0)->text(0).contains(QStringLiteral("[M]")), 5000);
+        tree->viewport()->repaint();
+        QVERIFY(tree->topLevelItem(0)->isExpanded());
+    }
+
+    void selectPopupClosesSynchronouslyWithoutHoverDeadZone() {
+        if (!dynamic_cast<quesail::ui::ChromeStyle *>(QApplication::style()))
+            QApplication::setStyle(new quesail::ui::ChromeStyle);
+        quesail::ui::MenuPopupStyle menuPopupStyle;
+        qApp->installEventFilter(&menuPopupStyle);
+        const auto removeFilter = qScopeGuard([&] { qApp->removeEventFilter(&menuPopupStyle); });
+        QCOMPARE(QApplication::style()->styleHint(QStyle::SH_Menu_FlashTriggeredItem), 0);
+        QCOMPARE(QApplication::style()->styleHint(QStyle::SH_Menu_FadeOutOnHide), 0);
+
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString dataDir = tmp.filePath(QStringLiteral("appdata"));
+        const QString plainDir = tmp.filePath(QStringLiteral("plain-folder"));
+        const QString gitDir = tmp.filePath(QStringLiteral("git-folder"));
+        QVERIFY(writeUtf8File(plainDir + QStringLiteral("/a.sql"), QStringLiteral("SELECT 1;\n")));
+        QVERIFY(initTempRepo(gitDir));
+        QVERIFY(writeUtf8File(gitDir + QStringLiteral("/b.sql"), QStringLiteral("SELECT 2;\n")));
+        QVERIFY(runLocalGit(gitDir, QStringList{QStringLiteral("add"), QStringLiteral(".")}));
+        QVERIFY(runLocalGit(gitDir, QStringList{QStringLiteral("commit"), QStringLiteral("-m"), QStringLiteral("init")}));
+
+        ScriptRepoSidebar sidebar(dataDir);
+        sidebar.resize(300, 480);
+        sidebar.mountAndActivateRepo(plainDir, QStringLiteral("plain"));
+        sidebar.mountAndActivateRepo(gitDir, QStringLiteral("git"));
+        sidebar.show();
+
+        auto *tree = sidebar.findChild<QTreeWidget *>(QStringLiteral("scriptRepoTree"));
+        auto *repoSelect = sidebar.findChild<QComboBox *>(QStringLiteral("scriptRepoSelect"));
+        QVERIFY(tree != nullptr && repoSelect != nullptr);
+        QVERIFY(tree->hasMouseTracking());
+        QVERIFY(tree->viewport() != nullptr && tree->viewport()->hasMouseTracking());
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItemCount() == 1, 5000);
+
+        const int idxPlain = repoSelect->findData(QFileInfo(plainDir).canonicalFilePath());
+        const int idxGit = repoSelect->findData(QFileInfo(gitDir).canonicalFilePath());
+        QVERIFY(idxPlain >= 0 && idxGit >= 0);
+
+        // Switching repo via showPopup/hidePopup must dismiss popup synchronously with no stale grab.
+        repoSelect->showPopup();
+        QWidget *popup = repoSelect->view() ? repoSelect->view()->window() : nullptr;
+        QVERIFY(popup != nullptr);
+        repoSelect->hidePopup();
+        QVERIFY(!popup->isVisible());
+        QVERIFY(QApplication::activePopupWidget() == nullptr);
+
+        // Switch plain <-> git and verify the tree remains enabled with updatesEnabled.
+        repoSelect->setCurrentIndex(idxPlain);
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItemCount() == 1 &&
+                                 tree->topLevelItem(0)->text(0).contains(QStringLiteral("a.sql")), 5000);
+        QVERIFY(tree->isEnabled() && tree->updatesEnabled());
+
+        repoSelect->setCurrentIndex(idxGit);
+        QTRY_VERIFY_WITH_TIMEOUT(tree->topLevelItemCount() == 1 &&
+                                 tree->topLevelItem(0)->text(0).contains(QStringLiteral("b.sql")), 5000);
+        QVERIFY(tree->isEnabled() && tree->updatesEnabled());
     }
 };
 

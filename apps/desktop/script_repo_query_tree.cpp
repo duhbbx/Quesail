@@ -10,15 +10,22 @@
 #include "quesail/query_library_index.hpp"
 #include "quesail/ui_theme.hpp"
 
+#include <QApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFontMetrics>
 #include <QInputDialog>
 #include <QLineEdit>
 #include <QList>
+#include <QPainter>
+#include <QSignalBlocker>
+#include <QStyle>
+#include <QStyledItemDelegate>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <sqlite3.h>
 
@@ -573,6 +580,13 @@ void patchScriptRepoTreeGitStatus(QTreeWidget *tree,
     const QColor dangerColor(c.danger);
     const QColor successColor(c.success);
     const QColor defaultColor(c.textPrimary);
+    struct TreeUpdatesGuard {
+        QWidget *w;
+        explicit TreeUpdatesGuard(QWidget *widget) : w(widget) { w->setUpdatesEnabled(false); }
+        ~TreeUpdatesGuard() { w->setUpdatesEnabled(true); }
+    } guard(tree);
+    const QSignalBlocker blocker(tree);
+    bool anyChanged = false;
     std::function<bool(QTreeWidgetItem *)> patchItem = [&](QTreeWidgetItem *p) -> bool {
         bool anyDirty = false;
         const int n = p ? p->childCount() : tree->topLevelItemCount();
@@ -586,32 +600,136 @@ void patchScriptRepoTreeGitStatus(QTreeWidget *tree,
                 const bool isDirty = it->data(0, kRoleIsVirtualDir).toBool()
                                          ? childDirty
                                          : (dirtyDirs.contains(rel) || childDirty);
-                it->setForeground(0, isDirty ? warningColor : defaultColor);
+                const QColor desired = isDirty ? warningColor : defaultColor;
+                if (it->data(0, Qt::ForegroundRole).value<QColor>() != desired) {
+                    it->setForeground(0, desired);
+                    anyChanged = true;
+                }
                 anyDirty = anyDirty || isDirty;
                 continue;
             }
             const int slash = rel.lastIndexOf(QLatin1Char('/'));
             const QString fileName = slash >= 0 ? rel.mid(slash + 1) : rel;
+            const QString curStatus = it->data(0, kRoleStatus).toString();
+            const bool curStaged = it->data(0, kRoleStaged).toBool();
+            const bool curUnstaged = it->data(0, kRoleUnstaged).toBool();
             if (auto st = statusByPath.constFind(rel); st != statusByPath.constEnd()) {
-                it->setText(0, fileName + QStringLiteral("  [%1]").arg(st->statusCode));
-                it->setData(0, kRoleStatus, st->statusCode);
-                it->setData(0, kRoleStaged, st->staged);
-                it->setData(0, kRoleUnstaged, st->unstaged);
-                it->setForeground(0, tintForStatus(st->statusCode, warningColor, dangerColor, successColor));
+                if (curStatus != st->statusCode || curStaged != st->staged || curUnstaged != st->unstaged) {
+                    it->setText(0, fileName + QStringLiteral("  [%1]").arg(st->statusCode));
+                    it->setData(0, kRoleStatus, st->statusCode);
+                    it->setData(0, kRoleStaged, st->staged);
+                    it->setData(0, kRoleUnstaged, st->unstaged);
+                    it->setForeground(0, tintForStatus(st->statusCode, warningColor, dangerColor, successColor));
+                    anyChanged = true;
+                }
                 anyDirty = true;
-            } else if (!it->data(0, kRoleStatus).toString().isEmpty()) {
+            } else if (!curStatus.isEmpty() || curStaged || curUnstaged) {
                 it->setText(0, fileName);
                 it->setData(0, kRoleStatus, QString());
                 it->setData(0, kRoleStaged, false);
                 it->setData(0, kRoleUnstaged, false);
                 it->setForeground(0, defaultColor);
+                anyChanged = true;
             }
         }
         return anyDirty;
     };
     patchItem(nullptr);
-    if (tree->viewport())
+    if (anyChanged && tree->viewport())
         tree->viewport()->update();
+}
+
+namespace {
+class ScriptRepoItemDelegate final : public QStyledItemDelegate {
+public:
+    explicit ScriptRepoItemDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+
+    QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &) const override {
+        return QSize(0, qMax(20, option.fontMetrics.height() + 5));
+    }
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override {
+        const bool isDir = index.data(kRoleIsDir).toBool();
+        const int lines = index.data(kRoleLineCount).toInt();
+        if (isDir || lines < 0) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+
+        const std::uint64_t themeGen = quesail::activeThemeGeneration();
+        if (themeGen != cachedThemeGen_) {
+            const auto &c = quesail::activeThemeSpec().colors;
+            textPrimary_ = QColor(c.textPrimary);
+            textSelected_ = QColor(c.textSelected);
+            textSecondary_ = QColor(c.textSecondary);
+            textMuted_ = QColor(c.textMuted);
+            cachedThemeGen_ = themeGen;
+        }
+        const int lang = static_cast<int>(quesail::currentUiLanguage());
+        if (lang != cachedLang_) {
+            lineFmt_ = quesail::trText(QStringLiteral("%1 行"));
+            cachedLang_ = lang;
+        }
+
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        const QString baseFontKey = opt.font.key();
+        if (baseFontKey != cachedBaseFontKey_) {
+            subFont_ = opt.font;
+            const qreal basePt = subFont_.pointSizeF() > 0.0
+                                     ? subFont_.pointSizeF()
+                                     : (subFont_.pixelSize() > 0 ? subFont_.pixelSize() * 72.0 / 96.0 : 12.0);
+            subFont_.setPointSizeF(qMax(8.5, basePt - 1.0));
+            subFm_ = QFontMetrics(subFont_);
+            cachedBaseFontKey_ = baseFontKey;
+        }
+
+        const QString fullText = opt.text;
+        const QString sub = lineFmt_.arg(lines);
+        const int subWidth = subFm_.horizontalAdvance(sub);
+
+        const QStyle *style = opt.widget ? opt.widget->style() : QApplication::style();
+        opt.text.clear();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+
+        const QRect textRect = style->subElementRect(QStyle::SE_ItemViewItemText, &opt, opt.widget);
+        const bool selected = opt.state.testFlag(QStyle::State_Selected);
+
+        painter->save();
+        const int availMain = qMax(0, textRect.width() - subWidth - 10);
+        const QString elided = opt.fontMetrics.elidedText(fullText, Qt::ElideRight, availMain);
+        QColor mainColor = selected ? textSelected_ : index.data(Qt::ForegroundRole).value<QColor>();
+        if (!mainColor.isValid())
+            mainColor = textPrimary_;
+        painter->setPen(mainColor);
+        painter->setFont(opt.font);
+        painter->drawText(QRect(textRect.left(), textRect.top(), availMain, textRect.height()),
+                          Qt::AlignVCenter | Qt::AlignLeft, elided);
+
+        painter->setFont(subFont_);
+        painter->setPen(selected ? textSecondary_ : textMuted_);
+        painter->drawText(QRect(textRect.right() - subWidth, textRect.top(), subWidth, textRect.height()),
+                          Qt::AlignVCenter | Qt::AlignRight, sub);
+        painter->restore();
+    }
+
+private:
+    mutable std::uint64_t cachedThemeGen_ = 0;
+    mutable QColor textPrimary_;
+    mutable QColor textSelected_;
+    mutable QColor textSecondary_;
+    mutable QColor textMuted_;
+    mutable int cachedLang_ = -1;
+    mutable QString lineFmt_;
+    mutable QString cachedBaseFontKey_;
+    mutable QFont subFont_;
+    mutable QFontMetrics subFm_{QFont()};
+};
+} // namespace
+
+QStyledItemDelegate *createScriptRepoItemDelegate(QObject *parent) {
+    return new ScriptRepoItemDelegate(parent);
 }
 
 namespace {
@@ -747,7 +865,7 @@ int buildFilesystemRepoTree(QTreeWidget *tree,
 
     const bool useLazy = searchQuery.isEmpty() &&
                          filterMode != QLatin1String("dirty") &&
-                         int(entries.size()) > 120 &&
+                         int(entries.size()) > 30 &&
                          !childrenByDir.isEmpty();
     if (useLazy) {
         int visibleCount = 0;
