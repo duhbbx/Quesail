@@ -1,4 +1,5 @@
 #include "quick_jump_dialog.hpp"
+#include "command_registry.hpp"
 #include "editor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/local_store.hpp"
@@ -570,6 +571,51 @@ void QuickJumpDialog::applyPaletteTheme() {
         resultList_->viewport()->update();
 }
 
+QList<QuickJumpEntry> QuickJumpDialog::collectRegisteredCommandEntries(QWidget *rootWindow,
+                                                                        QSet<QString> *claimedActionNames) {
+    QList<QuickJumpEntry> out;
+    if (!rootWindow)
+        return out;
+    QWidget *win = rootWindow->window() ? rootWindow->window() : rootWindow;
+    auto *registry = win->findChild<quesail::ui::CommandRegistry *>();
+    if (!registry)
+        return out;
+    const auto commands = registry->allCommands();
+    for (int i = 0; i < int(commands.size()); ++i) {
+        const auto &desc = commands.at(i);
+        if (claimedActionNames) {
+            if (!desc.actionObjectName.isEmpty())
+                claimedActionNames->insert(desc.actionObjectName);
+            if (!desc.id.isEmpty())
+                claimedActionNames->insert(desc.id);
+        }
+        if (!registry->isEnabled(desc.id))
+            continue;
+        QuickJumpEntry entry;
+        entry.kind = QuickJumpKind::Action;
+        entry.id = QStringLiteral("cmd:%1").arg(desc.id);
+        entry.title = quesail::trText(desc.titleKey);
+        entry.subtitle = desc.categoryPath.isEmpty()
+            ? quesail::trText(QStringLiteral("菜单命令"))
+            : quesail::trText(QStringLiteral("菜单 · %1")).arg(quesail::trText(desc.categoryPath));
+        entry.shortcutText = desc.defaultShortcut.isEmpty()
+            ? QString{}
+            : QKeySequence(desc.defaultShortcut).toString(QKeySequence::NativeText);
+        QPointer<quesail::ui::CommandRegistry> regGuard(registry);
+        const QString cmdId = desc.id;
+        entry.callback = [regGuard, cmdId] {
+            if (!regGuard)
+                return;
+            QTimer::singleShot(0, regGuard, [regGuard, cmdId] {
+                if (regGuard)
+                    regGuard->execute(cmdId);
+            });
+        };
+        out.append(std::move(entry));
+    }
+    return out;
+}
+
 QList<QuickJumpEntry> QuickJumpDialog::collectMenuActionEntries(QWidget *rootWindow) {
     QList<QuickJumpEntry> out;
     if (!rootWindow)
@@ -729,6 +775,10 @@ void QuickJumpDialog::populateUnifiedPaletteSources(QWidget *parentWidget) {
         }
     };
 
+    QSet<QString> claimedActions;
+    appendUnique(collectRegisteredCommandEntries(parentWidget, &claimedActions));
+    for (const QString &name : claimedActions)
+        existingIds.insert(QStringLiteral("act:") + name);
     appendUnique(collectMenuActionEntries(parentWidget));
     const QString dataDir = resolveDataDirectoryFromWidget(parentWidget);
     if (!dataDir.isEmpty()) {

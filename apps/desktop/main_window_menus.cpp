@@ -1,4 +1,5 @@
 #include "main_window_internal.hpp"
+#include "command_registry.hpp"
 #include "main_window_wave2_tools.hpp"
 #include "quesail/node_actions.hpp"
 #include "ui_motion.hpp"
@@ -1107,6 +1108,10 @@ void MainWindow::setupMenus() {
     using Icon = quesail::ui::QuickActionIcon;
     using quesail::ui::addIconAction;
     using quesail::ui::addIconMenu;
+    if (!commandRegistry_) {
+        commandRegistry_ = new quesail::ui::CommandRegistry(this);
+        commandRegistry_->setObjectName(QStringLiteral("mainWindowCommandRegistry"));
+    }
     auto addTopMenu = [&](const QString &title) -> QMenu * {
         auto *m = menuBar()->addMenu(quesail::trText(title));
         m->menuAction()->setProperty("i18nKey", title);

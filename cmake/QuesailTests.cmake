@@ -83,6 +83,7 @@ quesail_add_desktop_test(quesail-redis-flush-action-tests quesail-redis-flush-ac
 quesail_add_core_test(quesail-aliyun-tair-tests quesail-aliyun-tair SOURCES tests/aliyun_tair_test.cpp)
 quesail_add_core_test(quesail-database-storage-usage-tests quesail-database-storage-usage SOURCES tests/database_storage_usage_test.cpp)
 quesail_add_desktop_test(quesail-task-scope-tests quesail-task-scope SOURCES tests/task_scope_test.cpp PCH TIMEOUT 30)
+quesail_add_desktop_test(quesail-command-registry-tests quesail-command-registry SOURCES tests/command_registry_test.cpp PCH TIMEOUT 30)
 quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)

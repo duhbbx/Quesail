@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "command_registry.hpp"
+
+#include <QAction>
+#include <QKeySequence>
+#include <QMenu>
+
+namespace quesail::ui {
+
+CommandRegistry::CommandRegistry(QObject *parent)
+    : QObject(parent) {}
+
+CommandRegistry::~CommandRegistry() = default;
+
+bool CommandRegistry::registerCommand(CommandDescriptor descriptor) {
+    const QString id = descriptor.id.trimmed();
+    if (id.isEmpty() || commands_.contains(id))
+        return false;
+    descriptor.id = id;
+    order_.append(id);
+    commands_.insert(id, std::move(descriptor));
+    emit commandRegistered(id);
+    return true;
+}
+
+bool CommandRegistry::unregisterCommand(const QString &id) {
+    const auto it = commands_.find(id);
+    if (it == commands_.end())
+        return false;
+    commands_.erase(it);
+    boundActions_.remove(id);
+    order_.removeAll(id);
+    emit commandUnregistered(id);
+    return true;
+}
+
+bool CommandRegistry::contains(const QString &id) const {
+    return commands_.contains(id);
+}
+
+int CommandRegistry::count() const {
+    return int(commands_.size());
+}
+
+std::optional<CommandDescriptor> CommandRegistry::descriptor(const QString &id) const {
+    const auto it = commands_.constFind(id);
+    if (it == commands_.constEnd())
+        return std::nullopt;
+    return it.value();
+}
+
+QVector<CommandDescriptor> CommandRegistry::allCommands() const {
+    QVector<CommandDescriptor> result;
+    result.reserve(int(order_.size()));
+    for (int i = 0; i < int(order_.size()); ++i) {
+        const auto it = commands_.constFind(order_.at(i));
+        if (it != commands_.constEnd())
+            result.append(it.value());
+    }
+    return result;
+}
+
+QVector<CommandDescriptor> CommandRegistry::commandsByCategory(CommandCategory category) const {
+    QVector<CommandDescriptor> result;
+    for (int i = 0; i < int(order_.size()); ++i) {
+        const auto it = commands_.constFind(order_.at(i));
+        if (it != commands_.constEnd() && it.value().category == category)
+            result.append(it.value());
+    }
+    return result;
+}
+
+QVector<CommandDescriptor> CommandRegistry::aiCallableCommands() const {
+    QVector<CommandDescriptor> result;
+    for (int i = 0; i < int(order_.size()); ++i) {
+        const auto it = commands_.constFind(order_.at(i));
+        if (it != commands_.constEnd() && it.value().aiCallable)
+            result.append(it.value());
+    }
+    return result;
+}
+
+bool CommandRegistry::isEnabled(const QString &id) const {
+    const auto it = commands_.constFind(id);
+    if (it == commands_.constEnd())
+        return false;
+    if (!it.value().isEnabled)
+        return true;
+    return it.value().isEnabled();
+}
+
+bool CommandRegistry::execute(const QString &id) {
+    const auto it = commands_.constFind(id);
+    if (it == commands_.constEnd() || !it.value().execute)
+        return false;
+    if (it.value().isEnabled && !it.value().isEnabled())
+        return false;
+    const auto handler = it.value().execute;
+    handler();
+    emit commandExecuted(id);
+    return true;
+}
+
+QAction *CommandRegistry::bindToMenu(const QString &id, QMenu &menu, QObject *owner) {
+    const auto it = commands_.constFind(id);
+    if (it == commands_.constEnd())
+        return nullptr;
+    const CommandDescriptor &desc = it.value();
+    QAction *action = addIconAction(menu, desc.icon, desc.titleKey);
+    action->setObjectName(desc.actionObjectName.isEmpty() ? desc.id : desc.actionObjectName);
+    action->setProperty("commandId", desc.id);
+    if (!desc.defaultShortcut.isEmpty())
+        action->setShortcut(QKeySequence(desc.defaultShortcut));
+    action->setEnabled(isEnabled(desc.id));
+
+    QPointer<CommandRegistry> self(this);
+    const QString cmdId = desc.id;
+    QObject *ctx = owner ? owner : static_cast<QObject *>(this);
+    QObject::connect(action, &QAction::triggered, ctx, [self, cmdId] {
+        if (self)
+            self->execute(cmdId);
+    });
+
+    boundActions_[desc.id].append(QPointer<QAction>(action));
+
+    bool alreadyConnected = false;
+    for (int i = int(connectedMenus_.size()) - 1; i >= 0; --i) {
+        if (!connectedMenus_.at(i)) {
+            connectedMenus_.removeAt(i);
+            continue;
+        }
+        if (connectedMenus_.at(i).data() == &menu)
+            alreadyConnected = true;
+    }
+    if (!alreadyConnected) {
+        connectedMenus_.append(QPointer<QMenu>(&menu));
+        QObject::connect(&menu, &QMenu::aboutToShow, this, [self] {
+            if (self)
+                self->syncActionStates();
+        });
+    }
+
+    return action;
+}
+
+void CommandRegistry::syncActionState(const QString &id) {
+    const auto it = boundActions_.find(id);
+    if (it == boundActions_.end())
+        return;
+    const bool enabled = isEnabled(id);
+    auto &actions = it.value();
+    for (int i = int(actions.size()) - 1; i >= 0; --i) {
+        if (!actions.at(i)) {
+            actions.removeAt(i);
+            continue;
+        }
+        actions.at(i)->setEnabled(enabled);
+    }
+    if (actions.isEmpty())
+        boundActions_.erase(it);
+}
+
+void CommandRegistry::syncActionStates() {
+    const QStringList keys = boundActions_.keys();
+    for (int i = 0; i < int(keys.size()); ++i)
+        syncActionState(keys.at(i));
+}
+
+} // namespace quesail::ui

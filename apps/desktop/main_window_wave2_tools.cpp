@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "main_window_wave2_tools.hpp"
+#include "command_registry.hpp"
 #include "main_window_app_lock.hpp"
 #include "components.hpp"
 #include "data_pane.hpp"
@@ -57,30 +58,77 @@ private:
 void appendWave2ToolsMenuActions(QMenu *tableMenu, QMenu *queryMenu, QMenu *toolsMenu, MainWindow *window) {
     if (!toolsMenu || !window)
         return;
+    CommandRegistry *registry = window->commandRegistry();
+    if (!registry)
+        return;
+    auto registerAndBind = [&](QMenu *menu,
+                               const QString &id,
+                               const QString &objectName,
+                               QuickActionIcon icon,
+                               const QString &titleKey,
+                               const QString &categoryKey,
+                               CommandCategory category,
+                               bool aiCallable,
+                               std::function<void()> fn) {
+        CommandDescriptor desc;
+        desc.id = id;
+        desc.actionObjectName = objectName;
+        desc.titleKey = titleKey;
+        desc.categoryPath = categoryKey;
+        desc.icon = icon;
+        desc.category = category;
+        desc.riskTier = CommandRiskTier::ReadOnly;
+        desc.aiCallable = aiCallable;
+        desc.execute = std::move(fn);
+        registry->registerCommand(std::move(desc));
+        if (menu)
+            registry->bindToMenu(id, *menu, window);
+    };
+
     if (tableMenu) {
-        addIconAction(*tableMenu, QuickActionIcon::Search,
-                      quesail::trText(QStringLiteral("全库数据全文检索")),
-                      window, [window] { openFullTextDataSearchDialog(window); })
-            ->setObjectName(QStringLiteral("toolFullTextDataSearch"));
+        registerAndBind(tableMenu,
+                        QStringLiteral("tools.fullTextDataSearch"),
+                        QStringLiteral("toolFullTextDataSearch"),
+                        QuickActionIcon::Search,
+                        QStringLiteral("全库数据全文检索"),
+                        QStringLiteral("表"),
+                        CommandCategory::Table,
+                        true,
+                        [window] { openFullTextDataSearchDialog(window); });
     }
     if (queryMenu) {
-        addIconAction(*queryMenu, QuickActionIcon::Outline,
-                      quesail::trText(QStringLiteral("自动替换与实时模板")),
-                      window, [window] { openLiveTemplateManagerDialog(window); })
-            ->setObjectName(QStringLiteral("toolLiveTemplates"));
+        registerAndBind(queryMenu,
+                        QStringLiteral("query.liveTemplates"),
+                        QStringLiteral("toolLiveTemplates"),
+                        QuickActionIcon::Outline,
+                        QStringLiteral("自动替换与实时模板"),
+                        QStringLiteral("查询"),
+                        CommandCategory::Query,
+                        false,
+                        [window] { openLiveTemplateManagerDialog(window); });
     }
     if (tableMenu) {
         tableMenu->addSeparator();
-        addIconAction(*tableMenu, QuickActionIcon::Network,
-                      quesail::trText(QStringLiteral("跨库迁移降级与差分验证")),
-                      window, [window] {
-                          openSqlMigrationAndDiffDialog(window, {}, sql::compiler::Dialect::Oracle);
-                      })
-            ->setObjectName(QStringLiteral("toolSqlMigrationDiff"));
-        addIconAction(*tableMenu, QuickActionIcon::Copy,
-                      quesail::trText(QStringLiteral("参照完整脱敏子集抽取")),
-                      window, [window] { openReferentialSubsetPane(window); })
-            ->setObjectName(QStringLiteral("toolReferentialSubset"));
+        registerAndBind(tableMenu,
+                        QStringLiteral("table.sqlMigrationDiff"),
+                        QStringLiteral("toolSqlMigrationDiff"),
+                        QuickActionIcon::Network,
+                        QStringLiteral("跨库迁移降级与差分验证"),
+                        QStringLiteral("表"),
+                        CommandCategory::Table,
+                        false,
+                        [window] {
+                            openSqlMigrationAndDiffDialog(window, {}, sql::compiler::Dialect::Oracle);
+                        });
+        registerAndBind(tableMenu,
+                        QStringLiteral("table.referentialSubset"),
+                        QStringLiteral("toolReferentialSubset"),
+                        QuickActionIcon::Copy,
+                        QStringLiteral("参照完整脱敏子集抽取"),
+                        QStringLiteral("表"),
+                        CommandCategory::Table,
+                        false,
+                        [window] { openReferentialSubsetPane(window); });
     }
     if (queryMenu) {
         QMenu *diagMenu = queryMenu->findChild<QMenu *>(QStringLiteral("menuSqlDiagnosticsSubmenu"));
@@ -91,53 +139,98 @@ void appendWave2ToolsMenuActions(QMenu *tableMenu, QMenu *queryMenu, QMenu *tool
             diagMenu->menuAction()->setObjectName(QStringLiteral("menuSqlDiagnosticsSubmenu"));
             diagMenu->setObjectName(QStringLiteral("menuSqlDiagnosticsSubmenu"));
         }
-        addIconAction(*diagMenu, QuickActionIcon::Check,
-                      quesail::trText(QStringLiteral("SQL 等价性与反例验证")),
-                      window, [window] { openSqlEquivalenceWitnessDialog(window, {}); })
-            ->setObjectName(QStringLiteral("toolSqlEquivalenceWitness"));
-        addIconAction(*diagMenu, QuickActionIcon::Outline,
-                      quesail::trText(QStringLiteral("SQL 风格学习与模式检测")),
-                      window, [window] {
-                          openSqlStyleAndPatternDslDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
-                      })
-            ->setObjectName(QStringLiteral("toolSqlStylePatternDsl"));
-        addIconAction(*diagMenu, QuickActionIcon::Check,
-                      quesail::trText(QStringLiteral("工作负载索引与语义优化")),
-                      window, [window] {
-                          openSqlWorkloadAndSqoDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
-                      })
-            ->setObjectName(QStringLiteral("toolSqlWorkloadSqo"));
+        registerAndBind(diagMenu,
+                        QStringLiteral("query.sqlEquivalenceWitness"),
+                        QStringLiteral("toolSqlEquivalenceWitness"),
+                        QuickActionIcon::Check,
+                        QStringLiteral("SQL 等价性与反例验证"),
+                        QStringLiteral("SQL 诊断与分析"),
+                        CommandCategory::Query,
+                        true,
+                        [window] { openSqlEquivalenceWitnessDialog(window, {}); });
+        registerAndBind(diagMenu,
+                        QStringLiteral("query.sqlStylePatternDsl"),
+                        QStringLiteral("toolSqlStylePatternDsl"),
+                        QuickActionIcon::Outline,
+                        QStringLiteral("SQL 风格学习与模式检测"),
+                        QStringLiteral("SQL 诊断与分析"),
+                        CommandCategory::Query,
+                        true,
+                        [window] {
+                            openSqlStyleAndPatternDslDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
+                        });
+        registerAndBind(diagMenu,
+                        QStringLiteral("query.sqlWorkloadSqo"),
+                        QStringLiteral("toolSqlWorkloadSqo"),
+                        QuickActionIcon::Check,
+                        QStringLiteral("工作负载索引与语义优化"),
+                        QStringLiteral("SQL 诊断与分析"),
+                        CommandCategory::Query,
+                        true,
+                        [window] {
+                            openSqlWorkloadAndSqoDialog(window, {}, sql::compiler::Dialect::PostgreSQL);
+                        });
     }
     if (QMenu *govMenu = toolsMenu->findChild<QMenu *>(QStringLiteral("menuGovernanceSecuritySubmenu"))) {
-        addIconAction(*govMenu, QuickActionIcon::Database,
-                      quesail::trText(QStringLiteral("磁盘与内存占用")),
-                      window, [window] { openDatabaseStoragePane(window); })
-            ->setObjectName(QStringLiteral("toolDatabaseStorageUsage"));
-        addIconAction(*govMenu, QuickActionIcon::Check,
-                      quesail::trText(QStringLiteral("存储瘦身与成本顾问")),
-                      window, [window] { openStorageWastePane(window); })
-            ->setObjectName(QStringLiteral("toolStorageWasteAdvisor"));
-        addIconAction(*govMenu, QuickActionIcon::Protection,
-                      quesail::trText(QStringLiteral("隐私合规残留扫描")),
-                      window, [window] { openPiiCompliancePane(window); })
-            ->setObjectName(QStringLiteral("toolPiiComplianceScanner"));
+        registerAndBind(govMenu,
+                        QStringLiteral("tools.databaseStorageUsage"),
+                        QStringLiteral("toolDatabaseStorageUsage"),
+                        QuickActionIcon::Database,
+                        QStringLiteral("磁盘与内存占用"),
+                        QStringLiteral("治理与安全"),
+                        CommandCategory::Governance,
+                        true,
+                        [window] { openDatabaseStoragePane(window); });
+        registerAndBind(govMenu,
+                        QStringLiteral("tools.storageWasteAdvisor"),
+                        QStringLiteral("toolStorageWasteAdvisor"),
+                        QuickActionIcon::Check,
+                        QStringLiteral("存储瘦身与成本顾问"),
+                        QStringLiteral("治理与安全"),
+                        CommandCategory::Governance,
+                        true,
+                        [window] { openStorageWastePane(window); });
+        registerAndBind(govMenu,
+                        QStringLiteral("tools.piiComplianceScanner"),
+                        QStringLiteral("toolPiiComplianceScanner"),
+                        QuickActionIcon::Protection,
+                        QStringLiteral("隐私合规残留扫描"),
+                        QStringLiteral("治理与安全"),
+                        CommandCategory::Governance,
+                        true,
+                        [window] { openPiiCompliancePane(window); });
         appendAppLockMenuActions(govMenu, window);
     } else {
         appendAppLockMenuActions(toolsMenu, window);
     }
     if (QMenu *advMenu = toolsMenu->findChild<QMenu *>(QStringLiteral("menuAdvancedDevToolsSubmenu"))) {
-        addIconAction(*advMenu, QuickActionIcon::Network,
-                      quesail::trText(QStringLiteral("本地 SQL 透明代理抓包")),
-                      window, [window] { openWireProxyPane(window); })
-            ->setObjectName(QStringLiteral("toolLocalWireProxy"));
-        addIconAction(*advMenu, QuickActionIcon::Type,
-                      quesail::trText(QStringLiteral("二进制 Schema 解码")),
-                      window, [window] { openSchemaPayloadDialog(window); })
-            ->setObjectName(QStringLiteral("toolSchemaPayloadCodec"));
-        addIconAction(*advMenu, QuickActionIcon::Database,
-                      quesail::trText(QStringLiteral("本地 KV 文件浏览器")),
-                      window, [window] { openLocalKvBrowserPane(window); })
-            ->setObjectName(QStringLiteral("toolLocalKvBrowser"));
+        registerAndBind(advMenu,
+                        QStringLiteral("tools.localWireProxy"),
+                        QStringLiteral("toolLocalWireProxy"),
+                        QuickActionIcon::Network,
+                        QStringLiteral("本地 SQL 透明代理抓包"),
+                        QStringLiteral("进阶开发与排障"),
+                        CommandCategory::Advanced,
+                        false,
+                        [window] { openWireProxyPane(window); });
+        registerAndBind(advMenu,
+                        QStringLiteral("tools.schemaPayloadCodec"),
+                        QStringLiteral("toolSchemaPayloadCodec"),
+                        QuickActionIcon::Type,
+                        QStringLiteral("二进制 Schema 解码"),
+                        QStringLiteral("进阶开发与排障"),
+                        CommandCategory::Advanced,
+                        false,
+                        [window] { openSchemaPayloadDialog(window); });
+        registerAndBind(advMenu,
+                        QStringLiteral("tools.localKvBrowser"),
+                        QStringLiteral("toolLocalKvBrowser"),
+                        QuickActionIcon::Database,
+                        QStringLiteral("本地 KV 文件浏览器"),
+                        QStringLiteral("进阶开发与排障"),
+                        CommandCategory::Advanced,
+                        false,
+                        [window] { openLocalKvBrowserPane(window); });
     }
 }
 

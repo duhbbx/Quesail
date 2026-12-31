@@ -17,7 +17,7 @@
 #include <optional>
 #include <utility>
 
-namespace quesail::ui { class TaskCenter; class MainWindowUpdatesController; class AppLockController; }
+namespace quesail::ui { class TaskCenter; class MainWindowUpdatesController; class AppLockController; class CommandRegistry; }
 namespace quesail {
 enum class Db2MqtAction;
 enum class CqlTableAction;
@@ -153,6 +153,7 @@ class MainWindow final : public QMainWindow {
     void analyzeCurrent();
     void scheduleUpdateCheck();
     bool restoredSession() const { return restoredSession_; }
+    quesail::ui::CommandRegistry *commandRegistry() const { return commandRegistry_; }
   signals:
     void queryFinished();
 
@@ -163,6 +164,7 @@ class MainWindow final : public QMainWindow {
     quesail::QueryService service_;
     quesail::BackgroundTasks* tasks_;
     quesail::ui::TaskCenter* taskCenter_;
+    quesail::ui::CommandRegistry *commandRegistry_ = nullptr;
     std::unique_ptr<MetadataController> metadata_;
     AiAssistant *aiAssistant_ = nullptr;
     quesail::ui::AppLockController *appLock_ = nullptr;

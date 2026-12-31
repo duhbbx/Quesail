@@ -5,6 +5,7 @@
 #include <QAction>
 #include <QList>
 #include <QPointer>
+#include <QSet>
 #include <QString>
 
 #include <array>
@@ -53,6 +54,8 @@ public:
     explicit QuickJumpDialog(const QList<QuickJumpEntry> &entries, QWidget *parent = nullptr);
     ~QuickJumpDialog() override;
 
+    static QList<QuickJumpEntry> collectRegisteredCommandEntries(QWidget *rootWindow,
+                                                                 QSet<QString> *claimedActionNames = nullptr);
     static QList<QuickJumpEntry> collectMenuActionEntries(QWidget *rootWindow);
     static QList<QuickJumpEntry> collectHistoryEntries(const QString &historyDbPath, int limit = 60);
     static QList<QuickJumpEntry> collectSnippetEntries(const QString &localStoreFilePath, int limit = 100);
