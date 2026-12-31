@@ -5,10 +5,14 @@
 #include "quesail/database.hpp"
 #include "quesail/database_scope.hpp"
 #include "quesail/postgres_routine.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/sql/compiler/compiler.hpp"
+#include "jdbc_catalog_gauss.hpp"
 #include "quesail/table_actions.hpp"
 #include "quesail/table_design.hpp"
 #include "sqlite_fixture.hpp"
 
+#include <QDateTime>
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QTemporaryDir>
@@ -684,6 +688,114 @@ private slots:
             QVERIFY(sql.contains(QStringLiteral("sys_catalog.sys_proc")));
             QVERIFY(sql.contains(QStringLiteral("sys_catalog.sys_namespace")));
             QVERIFY(sql.contains(QStringLiteral("sys_catalog.sys_type")));
+        }
+    }
+
+    void selectFromSequenceInPostgresOpenGaussAndMariaDb() {
+        struct MockSeqDb final : Database {
+            std::function<QueryResult(const QString&)> handler;
+            QStringList queries;
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                queries.append(sql);
+                return handler ? handler(sql) : QueryResult{};
+            }
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("openGauss 5.0.0"); }
+        };
+
+        // 1. End-to-end openGauss JDBC sequence metadata + compiler check
+        {
+            MockSeqDb db;
+            db.handler = [](const QString& sql) {
+                Q_UNUSED(sql);
+                QueryResult r;
+                r.rows.append(QVector<QVariant>{
+                    QStringLiteral("public"),
+                    QStringLiteral("audit_log_log_id_seq"),
+                    QStringLiteral("audit seq"),
+                    QStringLiteral("16401")
+                });
+                return r;
+            };
+            MetadataSnapshot snap;
+            snap.driver = DatabaseKind::OpenGauss;
+            snap.database = QStringLiteral("test");
+            snap.schema = QStringLiteral("public");
+            snap.searchPath = QStringList{QStringLiteral("public")};
+            snap.tablesComplete = true;
+            snap.columnsComplete = true;
+            snap.verified = true;
+            snap.refreshedMs = QDateTime::currentMSecsSinceEpoch();
+            jdbc_gauss_detail::supplementScopedPostgresMetadataSequences(
+                db, DatabaseKind::OpenGauss,
+                QStringLiteral("pg_catalog.pg_class"),
+                QStringLiteral("pg_catalog.pg_namespace"),
+                QStringLiteral("pg_catalog.obj_description"),
+                QStringLiteral("pg_catalog"),
+                snap, cancellation());
+            QVERIFY(db.queries.size() == 1);
+            QVERIFY(db.queries.first().contains(QStringLiteral("c.relkind IN ('S','L')")));
+            QCOMPARE(snap.objects.size(), 1);
+            QCOMPARE(snap.objects.first().kind, QStringLiteral("sequence"));
+            QCOMPARE(snap.objects.first().name, QStringLiteral("audit_log_log_id_seq"));
+
+            auto snapPtr = std::make_shared<MetadataSnapshot>(std::move(snap));
+            MetadataCatalog catalog(snapPtr);
+            sql::compiler::LanguageOptions opts;
+            opts.extension = sql::compiler::SqlExtension::OpenGauss;
+            sql::compiler::NameResolutionContext ctx;
+            ctx.database = "test";
+            ctx.schema = "public";
+            ctx.postgresSearchPath = std::make_shared<std::vector<sql::compiler::PgSearchPathEntry>>(
+                std::vector<sql::compiler::PgSearchPathEntry>{{"public", false}});
+
+            const auto q1 = sql::compiler::compile(
+                sql::compiler::Dialect::PostgreSQL,
+                R"(SELECT last_value, is_called FROM "public"."audit_log_log_id_seq";)",
+                opts, &catalog, ctx);
+            QVERIFY2(q1->diagnostics.empty(),
+                     q1->diagnostics.empty() ? "" : q1->diagnostics.front().message.c_str());
+
+            const auto q2 = sql::compiler::compile(
+                sql::compiler::Dialect::PostgreSQL,
+                "SELECT last_value, is_called, log_cnt, uuid FROM audit_log_log_id_seq;",
+                opts, &catalog, ctx);
+            QVERIFY2(q2->diagnostics.empty(),
+                     q2->diagnostics.empty() ? "" : q2->diagnostics.front().message.c_str());
+
+            const auto qMissing = sql::compiler::compile(
+                sql::compiler::Dialect::PostgreSQL,
+                R"(SELECT last_value FROM "public"."missing_seq";)",
+                opts, &catalog, ctx);
+            QVERIFY(!qMissing->diagnostics.empty());
+            QCOMPARE(qMissing->diagnostics.front().code, sql::compiler::DiagnosticCode::UnknownTable);
+
+            const auto qDelete = sql::compiler::compile(
+                sql::compiler::Dialect::PostgreSQL,
+                R"(DELETE FROM "public"."audit_log_log_id_seq";)",
+                opts, &catalog, ctx);
+            QVERIFY(!qDelete->diagnostics.empty());
+            QCOMPARE(qDelete->diagnostics.front().code, sql::compiler::DiagnosticCode::UnknownTable);
+        }
+
+        // 2. MariaDB sequence SELECT check
+        {
+            sql::compiler::MemoryCatalog catalog;
+            sql::compiler::CatalogObjectDefinition seq;
+            seq.kind = sql::compiler::CatalogObjectKind::Sequence;
+            seq.database = "app";
+            seq.schema = "app";
+            seq.name = "seq_order";
+            catalog.objects.push_back(std::move(seq));
+            sql::compiler::NameResolutionContext ctx;
+            ctx.database = "app";
+            ctx.schema = "app";
+            const auto res = sql::compiler::compile(
+                sql::compiler::Dialect::MariaDB,
+                "SELECT next_not_cached_value, `increment`, cache_size FROM seq_order;",
+                {}, &catalog, ctx);
+            QVERIFY2(res->diagnostics.empty(),
+                     res->diagnostics.empty() ? "" : res->diagnostics.front().message.c_str());
         }
     }
 };

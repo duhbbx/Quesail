@@ -588,4 +588,138 @@ void lowerAndAnalyze(Compilation &c, ParsedProgram &&parsed,
     c.sqlServerBatch = lower.sqlServerBatchResults();
   lower.finishOutputUsage();
 }
+
+std::optional<TableDefinition> resolveQueryableSequenceRelation(
+    const CatalogSnapshot *catalog,
+    const NameResolutionContext &ctx,
+    const std::vector<std::string> &name) {
+  if (!catalog || name.empty() || name.size() > 3) return {};
+  const auto traits = dialectSemanticTraits(ctx.dialect);
+  if (!traits.isPostgres && !traits.isMariaDb) return {};
+  if (traits.isPostgres) {
+    const auto accept = [&](const std::string &db, const std::string &schema,
+                            const std::string &obj, const std::string &) {
+      if (!catalog->relationNameEquals(obj, name.back())) return false;
+      if (name.size() == 3)
+        return (db.empty() || catalog->relationNameEquals(db, name[0])) &&
+               catalog->relationNameEquals(schema, name[1]);
+      if (name.size() == 2)
+        return catalog->relationNameEquals(schema, name[0]);
+      if (!ctx.schema.empty() && catalog->relationNameEquals(schema, ctx.schema))
+        return true;
+      if (ctx.postgresSearchPath) {
+        for (const auto &entry : *ctx.postgresSearchPath) {
+          if (catalog->relationNameEquals(schema, entry.name)) return true;
+        }
+        return false;
+      }
+      return ctx.schema.empty();
+    };
+    const auto hits = catalog->matchingObjects(ctx, CatalogObjectKind::Sequence, 1, accept);
+    if (hits.empty()) return {};
+    TableDefinition def;
+    def.database = hits.front().database;
+    def.schema = hits.front().schema;
+    def.name = hits.front().name;
+    def.comment = hits.front().comment;
+    def.kind = ObjectKind::Sequence;
+    def.kindKnown = true;
+    def.complete = false;
+    def.arityKnown = false;
+    def.columns = {
+        {"last_value", ValueType::Integer},
+        {"log_cnt", ValueType::Integer},
+        {"is_called", ValueType::Boolean},
+        {"sequence_name", ValueType::String},
+        {"start_value", ValueType::Integer},
+        {"increment_by", ValueType::Integer},
+        {"max_value", ValueType::Integer},
+        {"min_value", ValueType::Integer},
+        {"cache_value", ValueType::Integer},
+        {"is_cycled", ValueType::Boolean},
+    };
+    return def;
+  }
+  if (name.size() > 2) return {};
+  const std::string owner = name.size() == 2 ? name[0] : ctx.database;
+  const auto accept = [&](const std::string &db, const std::string &schema,
+                          const std::string &obj, const std::string &) {
+    if (!catalog->relationNameEquals(obj, name.back())) return false;
+    return owner.empty() || catalog->relationNameEquals(db, owner) ||
+           catalog->relationNameEquals(schema, owner);
+  };
+  const auto hits = catalog->matchingObjects(ctx, CatalogObjectKind::Sequence, 1, accept);
+  if (hits.empty()) return {};
+  TableDefinition def;
+  def.database = hits.front().database;
+  def.schema = hits.front().schema;
+  def.name = hits.front().name;
+  def.comment = hits.front().comment;
+  def.kind = ObjectKind::Sequence;
+  def.kindKnown = true;
+  def.complete = true;
+  def.arityKnown = true;
+  def.columns = {
+      {"next_not_cached_value", ValueType::Integer},
+      {"minimum_value", ValueType::Integer},
+      {"maximum_value", ValueType::Integer},
+      {"start_value", ValueType::Integer},
+      {"increment", ValueType::Integer},
+      {"cache_size", ValueType::Integer},
+      {"cycle_option", ValueType::Integer},
+      {"cycle_count", ValueType::Integer},
+  };
+  return def;
+}
+
+std::optional<TableDefinition> resolveQueryableSynonymRelation(
+    const CatalogSnapshot *catalog,
+    const NameResolutionContext &ctx,
+    const std::vector<std::string> &name) {
+  if (!catalog || name.empty() || name.size() > 3) return {};
+  const auto accept = [&](const std::string &db, const std::string &schema,
+                          const std::string &obj, const std::string &) {
+    if (!catalog->relationNameEquals(obj, name.back())) return false;
+    if (name.size() == 3)
+      return (db.empty() || catalog->relationNameEquals(db, name[0])) &&
+             catalog->relationNameEquals(schema, name[1]);
+    if (name.size() == 2)
+      return catalog->relationNameEquals(schema, name[0]) ||
+             (schema.empty() && catalog->relationNameEquals(db, name[0]));
+    if (!ctx.schema.empty() && catalog->relationNameEquals(schema, ctx.schema))
+      return true;
+    if (catalog->relationNameEquals(schema, "PUBLIC"))
+      return true;
+    if (ctx.postgresSearchPath) {
+      for (const auto &entry : *ctx.postgresSearchPath) {
+        if (catalog->relationNameEquals(schema, entry.name)) return true;
+      }
+      return false;
+    }
+    return ctx.schema.empty() || schema.empty();
+  };
+  const auto hits = catalog->matchingObjects(ctx, CatalogObjectKind::Synonym, 1, accept);
+  if (hits.empty()) return {};
+  const auto &hit = hits.front();
+  if (hit.oracleSynonym && !hit.oracleSynonym->remote && !hit.oracleSynonym->target.empty()) {
+    std::vector<std::string> targetName;
+    for (const auto &part : hit.oracleSynonym->target) {
+      if (!part.empty()) targetName.push_back(part);
+    }
+    if (!targetName.empty() && targetName != name) {
+      if (auto resolved = catalog->findTable(ctx, targetName)) return resolved;
+      if (auto seq = resolveQueryableSequenceRelation(catalog, ctx, targetName)) return seq;
+    }
+  }
+  TableDefinition def;
+  def.database = hit.database;
+  def.schema = hit.schema;
+  def.name = hit.name;
+  def.comment = hit.comment;
+  def.kind = ObjectKind::Table;
+  def.kindKnown = false;
+  def.complete = false;
+  def.arityKnown = false;
+  return def;
+}
 } // namespace quesail::sql::compiler

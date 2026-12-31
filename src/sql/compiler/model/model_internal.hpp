@@ -795,4 +795,6 @@ void lowerSelectStatementHeader(
 namespace quesail::sql::compiler {
 bool resolveDamengBuiltinRelation(const std::vector<std::string> &name,
                                   std::optional<TableDefinition> &out);
+std::optional<TableDefinition> resolveQueryableSequenceRelation(const CatalogSnapshot *catalog, const NameResolutionContext &ctx, const std::vector<std::string> &name);
+std::optional<TableDefinition> resolveQueryableSynonymRelation(const CatalogSnapshot *catalog, const NameResolutionContext &ctx, const std::vector<std::string> &name);
 } // namespace quesail::sql::compiler

@@ -804,19 +804,10 @@ void Lowering::lowerTablesBlock(const ModelStatement &s, ModelSelect &m,
       }
       if (!definition && dialectSemanticTraits(c.dialect).isExasol && !out.name.empty() && out.name.back() == "DUAL" &&
           (out.name.size() == 1 || (out.name.size() == 2 && out.name.front() == "SYS"))) {
-        definition.emplace();
-        definition->database = names.database;
-        definition->schema = "SYS";
-        definition->name = "DUAL";
-        definition->columns.push_back({"DUMMY", ValueType::Null});
+        definition.emplace(); definition->database = names.database; definition->schema = "SYS"; definition->name = "DUAL"; definition->columns.push_back({"DUMMY", ValueType::Null});
       }
-      if (!definition && dialectSemanticTraits(c.dialect).isFirebird && out.name.size() == 1 &&
-          out.name.front() == "RDB$DATABASE") {
-        definition.emplace();
-        definition->name = out.name.front();
-        // System column availability varies by server version.
-        definition->complete = false;
-        definition->arityKnown = false;
+      if (!definition && dialectSemanticTraits(c.dialect).isFirebird && out.name.size() == 1 && out.name.front() == "RDB$DATABASE") {
+        definition.emplace(); definition->name = out.name.front(); definition->complete = false; definition->arityKnown = false;
       }
       if (!definition && dialectSemanticTraits(c.dialect).isFirebird && s.kind == StatementKind::Select) {
         definition = firebirdProcedureOutput(out.name, 0, out.sourceNameOrigin, false);
@@ -829,6 +820,10 @@ void Lowering::lowerTablesBlock(const ModelStatement &s, ModelSelect &m,
           definition = sqliteJsonWalkOutput(out.alias.empty() ? out.name.back() : out.alias);
         }
       }
+      if (!definition && s.kind == StatementKind::Select && catalog && !lookupName.empty())
+        definition = resolveQueryableSequenceRelation(catalog, lookupContext, lookupName);
+      if (!definition && catalog && !lookupName.empty() && out.oracleSynonym == OracleSynonymResolution::None)
+        definition = resolveQueryableSynonymRelation(catalog, lookupContext, lookupName);
       if (definition && out.couchbaseSource &&
           (definition->name != out.name.back() ||
            (out.name.size() == 3 && (definition->database != out.name[0] || definition->schema != out.name[1]))))
