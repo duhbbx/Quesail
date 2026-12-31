@@ -3,27 +3,86 @@
 #include "bi_dashboard_dialogs.hpp"
 #include "chart_view_widget.hpp"
 #include "message_dialog.hpp"
+#include "quesail/catalog.hpp"
+#include "quesail/database.hpp"
+#include "quesail/database_sql.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QFontDatabase>
 #include <QFormLayout>
+#include <QFrame>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
+#include <QLineEdit>
+#include <QMetaObject>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QPushButton>
+#include <QSignalBlocker>
 #include <QTableWidget>
+#include <QThread>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <algorithm>
+#include <atomic>
+#include <memory>
 
 namespace quesail::ui {
 namespace {
 
+constexpr int kCardLabelMinWidth = 72;
+
 QString newUuid() {
     return QUuid::createUuid().toString(QUuid::WithoutBraces);
+}
+
+void configureFormLayout(QFormLayout *form) {
+    form->setFormAlignment(Qt::AlignLeft | Qt::AlignTop);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setHorizontalSpacing(12);
+    form->setVerticalSpacing(8);
+}
+
+QLabel *makeFieldLabel(const QString &text, QWidget *parent, bool inlineGap = false) {
+    auto *label = new QLabel(text, parent);
+    label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    if (inlineGap)
+        label->setContentsMargins(10, 0, 0, 0);
+    else
+        label->setMinimumWidth(kCardLabelMinWidth);
+    return label;
+}
+
+QFrame *makeCardSection(QWidget *parent, const QString &title, QVBoxLayout **outBody,
+                        QWidget *headerTrailing = nullptr) {
+    auto *card = new QFrame(parent);
+    styleCardPanel(card);
+    auto *body = new QVBoxLayout(card);
+    body->setContentsMargins(14, 12, 14, 12);
+    body->setSpacing(10);
+
+    auto *header = new QHBoxLayout;
+    header->setContentsMargins(0, 0, 0, 0);
+    header->setSpacing(8);
+    auto *titleLabel = new QLabel(title, card);
+    titleLabel->setObjectName(QStringLiteral("sectionTitle"));
+    header->addWidget(titleLabel);
+    header->addStretch(1);
+    if (headerTrailing) {
+        headerTrailing->setParent(card);
+        header->addWidget(headerTrailing);
+    }
+    body->addLayout(header);
+
+    if (outBody)
+        *outBody = body;
+    return card;
 }
 
 void populateChartKinds(Select *sel) {
@@ -52,20 +111,28 @@ DashboardSettingsDialog::DashboardSettingsDialog(const BiDashboard *existing, QW
     root->setContentsMargins(18, 16, 18, 14);
     root->setSpacing(12);
 
-    auto *form = new QFormLayout;
-    form->setSpacing(8);
-    nameInput_ = new TextInput(this);
+    auto *basicCard = new QFrame(this);
+    styleCardPanel(basicCard);
+    auto *form = new QFormLayout(basicCard);
+    form->setContentsMargins(14, 12, 14, 12);
+    configureFormLayout(form);
+    nameInput_ = new TextInput(basicCard);
     nameInput_->setPlaceholderText(QStringLiteral("例如：核心业务指标看板"));
-    descInput_ = new TextInput(this);
+    descInput_ = new TextInput(basicCard);
     descInput_->setPlaceholderText(QStringLiteral("可选说明"));
-    autoRefreshInput_ = new NumberInput(this);
+    autoRefreshInput_ = new NumberInput(basicCard);
     autoRefreshInput_->setRange(0, 86400);
+    autoRefreshInput_->setMinimumWidth(150);
     autoRefreshInput_->setSuffix(QStringLiteral(" 秒"));
     autoRefreshInput_->setSpecialValueText(QStringLiteral("不自动刷新"));
+    auto *refreshRow = new QHBoxLayout;
+    refreshRow->setContentsMargins(0, 0, 0, 0);
+    refreshRow->addWidget(autoRefreshInput_);
+    refreshRow->addStretch(1);
     form->addRow(QStringLiteral("看板名称"), nameInput_);
     form->addRow(QStringLiteral("看板描述"), descInput_);
-    form->addRow(QStringLiteral("默认刷新间隔"), autoRefreshInput_);
-    root->addLayout(form);
+    form->addRow(QStringLiteral("默认刷新间隔"), refreshRow);
+    root->addWidget(basicCard);
 
     auto *paramHeader = new QHBoxLayout;
     auto *paramTitle = new QLabel(QStringLiteral("全局筛选参数"), this);
@@ -181,33 +248,41 @@ EditBiCardDialog::EditBiCardDialog(const QVector<ConnectionProfile> &connections
                                    const QVector<BiDashboardParam> &activeParams,
                                    const BiDashboardCard *existing,
                                    BiCardType defaultType,
-                                   QWidget *parent)
-    : Dialog(parent) {
+                                   QWidget *parent,
+                                   BiNamespaceProviders namespaceProviders)
+    : Dialog(parent),
+      connections_(connections),
+      namespaceProviders_(std::move(namespaceProviders)),
+      cancel_(std::make_shared<std::atomic_bool>(false)) {
     setWindowTitle(existing ? QStringLiteral("编辑看板卡片") : QStringLiteral("添加看板卡片"));
-    setMinimumSize(620, 560);
+    setMinimumSize(680, 580);
+    resize(720, 640);
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(18, 16, 18, 14);
     root->setSpacing(10);
 
-    auto *form = new QFormLayout;
-    form->setSpacing(8);
+    // Section 1: Basic information
+    QVBoxLayout *basicBody = nullptr;
+    auto *basicCard = makeCardSection(this, QStringLiteral("基本信息"), &basicBody);
+    auto *basicGrid = new QGridLayout;
+    basicGrid->setContentsMargins(0, 0, 0, 0);
+    basicGrid->setHorizontalSpacing(10);
+    basicGrid->setVerticalSpacing(8);
 
-    cardTypeSelect_ = new Select(this);
+    titleInput_ = new TextInput(basicCard);
+    titleInput_->setPlaceholderText(QStringLiteral("例如：每日订单金额统计"));
+    basicGrid->addWidget(makeFieldLabel(QStringLiteral("卡片标题"), basicCard), 0, 0);
+    basicGrid->addWidget(titleInput_, 0, 1, 1, 5);
+
+    cardTypeSelect_ = new Select(basicCard);
     cardTypeSelect_->addItem(QStringLiteral("图表卡片"), static_cast<int>(BiCardType::Chart));
     cardTypeSelect_->addItem(QStringLiteral("KPI 指标卡"), static_cast<int>(BiCardType::Kpi));
     cardTypeSelect_->addItem(QStringLiteral("数据表卡片"), static_cast<int>(BiCardType::Table));
     cardTypeSelect_->addItem(QStringLiteral("Markdown 说明卡"), static_cast<int>(BiCardType::Markdown));
     cardTypeSelect_->setCurrentIndex(cardTypeSelect_->findData(static_cast<int>(defaultType)));
-    form->addRow(QStringLiteral("卡片类型"), cardTypeSelect_);
 
-    titleInput_ = new TextInput(this);
-    titleInput_->setPlaceholderText(QStringLiteral("例如：每日订单金额统计"));
-    form->addRow(QStringLiteral("卡片标题"), titleInput_);
-
-    auto *layoutRow = new QHBoxLayout;
-    layoutRow->setSpacing(8);
-    colSpanSelect_ = new Select(this);
+    colSpanSelect_ = new Select(basicCard);
     colSpanSelect_->addItem(QStringLiteral("1/4 宽 (3 列)"), 3);
     colSpanSelect_->addItem(QStringLiteral("1/3 宽 (4 列)"), 4);
     colSpanSelect_->addItem(QStringLiteral("1/2 宽 (6 列)"), 6);
@@ -215,34 +290,49 @@ EditBiCardDialog::EditBiCardDialog(const QVector<ConnectionProfile> &connections
     colSpanSelect_->addItem(QStringLiteral("整行 (12 列)"), 12);
     colSpanSelect_->setCurrentIndex(colSpanSelect_->findData(defaultType == BiCardType::Kpi ? 4 : 6));
 
-    heightSelect_ = new Select(this);
+    heightSelect_ = new Select(basicCard);
     heightSelect_->addItem(QStringLiteral("紧凑 (210px)"), 210);
     heightSelect_->addItem(QStringLiteral("标准 (360px)"), 360);
     heightSelect_->addItem(QStringLiteral("宽敞 (480px)"), 480);
     heightSelect_->setCurrentIndex(heightSelect_->findData(defaultType == BiCardType::Kpi ? 210 : 360));
 
-    refreshInput_ = new NumberInput(this);
+    basicGrid->addWidget(makeFieldLabel(QStringLiteral("卡片类型"), basicCard), 1, 0);
+    basicGrid->addWidget(cardTypeSelect_, 1, 1);
+    basicGrid->addWidget(makeFieldLabel(QStringLiteral("卡片宽度"), basicCard, true), 1, 2);
+    basicGrid->addWidget(colSpanSelect_, 1, 3);
+    basicGrid->addWidget(makeFieldLabel(QStringLiteral("卡片高度"), basicCard, true), 1, 4);
+    basicGrid->addWidget(heightSelect_, 1, 5);
+
+    refreshInput_ = new NumberInput(basicCard);
     refreshInput_->setRange(0, 86400);
+    refreshInput_->setMinimumWidth(140);
     refreshInput_->setSuffix(QStringLiteral(" 秒"));
     refreshInput_->setSpecialValueText(QStringLiteral("跟随看板"));
+    auto *refreshRow = new QHBoxLayout;
+    refreshRow->setContentsMargins(0, 0, 0, 0);
+    refreshRow->addWidget(refreshInput_);
+    refreshRow->addStretch(1);
+    basicGrid->addWidget(makeFieldLabel(QStringLiteral("自动刷新"), basicCard), 2, 0);
+    basicGrid->addLayout(refreshRow, 2, 1, 1, 5);
 
-    layoutRow->addWidget(colSpanSelect_);
-    layoutRow->addWidget(heightSelect_);
-    layoutRow->addWidget(refreshInput_);
-    form->addRow(QStringLiteral("尺寸与刷新"), layoutRow);
-    root->addLayout(form);
+    basicGrid->setColumnStretch(1, 1);
+    basicGrid->setColumnStretch(3, 1);
+    basicGrid->setColumnStretch(5, 1);
+    basicBody->addLayout(basicGrid);
+    root->addWidget(basicCard);
 
-    // Chart options group
-    chartOptionsGroup_ = new QWidget(this);
-    auto *cForm = new QFormLayout(chartOptionsGroup_);
-    cForm->setContentsMargins(0, 0, 0, 0);
-    cForm->setSpacing(8);
+    // Section 2: Chart options
+    QVBoxLayout *chartBody = nullptr;
+    auto *chartCard = makeCardSection(this, QStringLiteral("图表配置"), &chartBody);
+    chartOptionsGroup_ = chartCard;
+    auto *chartGrid = new QGridLayout;
+    chartGrid->setContentsMargins(0, 0, 0, 0);
+    chartGrid->setHorizontalSpacing(10);
+    chartGrid->setVerticalSpacing(8);
 
-    auto *r1 = new QHBoxLayout;
-    r1->setSpacing(6);
-    kindSelect_ = new Select(chartOptionsGroup_);
+    kindSelect_ = new Select(chartCard);
     populateChartKinds(kindSelect_);
-    aggSelect_ = new Select(chartOptionsGroup_);
+    aggSelect_ = new Select(chartCard);
     aggSelect_->addItem(QStringLiteral("原始值"), static_cast<int>(ChartAggregation::Raw));
     aggSelect_->addItem(QStringLiteral("求和"), static_cast<int>(ChartAggregation::Sum));
     aggSelect_->addItem(QStringLiteral("计数"), static_cast<int>(ChartAggregation::Count));
@@ -250,75 +340,118 @@ EditBiCardDialog::EditBiCardDialog(const QVector<ConnectionProfile> &connections
     aggSelect_->addItem(QStringLiteral("最小值"), static_cast<int>(ChartAggregation::Min));
     aggSelect_->addItem(QStringLiteral("最大值"), static_cast<int>(ChartAggregation::Max));
     aggSelect_->setCurrentIndex(1);
-    sortSelect_ = new Select(chartOptionsGroup_);
+
+    sortSelect_ = new Select(chartCard);
     sortSelect_->addItem(QStringLiteral("原序"), static_cast<int>(ChartSortOrder::Original));
     sortSelect_->addItem(QStringLiteral("降序"), static_cast<int>(ChartSortOrder::Descending));
     sortSelect_->addItem(QStringLiteral("升序"), static_cast<int>(ChartSortOrder::Ascending));
-    formatSelect_ = new Select(chartOptionsGroup_);
+    formatSelect_ = new Select(chartCard);
     formatSelect_->addItem(QStringLiteral("自动"), static_cast<int>(ChartNumberFormat::AutoCompact));
     formatSelect_->addItem(QStringLiteral("万/亿"), static_cast<int>(ChartNumberFormat::CompactZh));
     formatSelect_->addItem(QStringLiteral("K/M/B"), static_cast<int>(ChartNumberFormat::CompactEn));
     formatSelect_->addItem(QStringLiteral("千分位"), static_cast<int>(ChartNumberFormat::Exact));
     formatSelect_->addItem(QStringLiteral("百分比"), static_cast<int>(ChartNumberFormat::Percent));
-    r1->addWidget(kindSelect_, 1);
-    r1->addWidget(aggSelect_, 1);
-    r1->addWidget(sortSelect_);
-    r1->addWidget(formatSelect_);
-    cForm->addRow(QStringLiteral("图表配置"), r1);
 
-    auto *r2 = new QHBoxLayout;
-    r2->setSpacing(6);
-    xColInput_ = new NumberInput(chartOptionsGroup_);
+    chartGrid->addWidget(makeFieldLabel(QStringLiteral("图表类型"), chartCard), 0, 0);
+    chartGrid->addWidget(kindSelect_, 0, 1);
+    chartGrid->addWidget(makeFieldLabel(QStringLiteral("聚合方式"), chartCard, true), 0, 2);
+    chartGrid->addWidget(aggSelect_, 0, 3);
+
+    chartGrid->addWidget(makeFieldLabel(QStringLiteral("排序方式"), chartCard), 1, 0);
+    chartGrid->addWidget(sortSelect_, 1, 1);
+    chartGrid->addWidget(makeFieldLabel(QStringLiteral("数值格式"), chartCard, true), 1, 2);
+    chartGrid->addWidget(formatSelect_, 1, 3);
+
+    auto *mappingGrid = new QGridLayout;
+    mappingGrid->setContentsMargins(0, 0, 0, 0);
+    mappingGrid->setHorizontalSpacing(8);
+    mappingGrid->setVerticalSpacing(3);
+
+    auto makeMappingCaption = [&](const QString &text) {
+        auto *cap = new QLabel(text, chartCard);
+        cap->setObjectName(QStringLiteral("muted"));
+        return cap;
+    };
+    auto setupMappingSpin = [&](NumberInput *spin) {
+        spin->setMinimumWidth(76);
+        spin->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        return spin;
+    };
+
+    xColInput_ = setupMappingSpin(new NumberInput(chartCard));
     xColInput_->setRange(0, 255);
-    yColInput_ = new NumberInput(chartOptionsGroup_);
+    yColInput_ = setupMappingSpin(new NumberInput(chartCard));
     yColInput_->setRange(0, 255);
     yColInput_->setValue(1);
-    seriesColInput_ = new NumberInput(chartOptionsGroup_);
+    seriesColInput_ = setupMappingSpin(new NumberInput(chartCard));
     seriesColInput_->setRange(-1, 255);
     seriesColInput_->setValue(-1);
     seriesColInput_->setSpecialValueText(QStringLiteral("无"));
-    y2ColInput_ = new NumberInput(chartOptionsGroup_);
+    y2ColInput_ = setupMappingSpin(new NumberInput(chartCard));
     y2ColInput_->setRange(-1, 255);
     y2ColInput_->setValue(-1);
     y2ColInput_->setSpecialValueText(QStringLiteral("无"));
-    maxCatInput_ = new NumberInput(chartOptionsGroup_);
+    maxCatInput_ = setupMappingSpin(new NumberInput(chartCard));
     maxCatInput_->setRange(5, 500);
     maxCatInput_->setValue(25);
-    r2->addWidget(new QLabel(QStringLiteral("X"), chartOptionsGroup_));
-    r2->addWidget(xColInput_);
-    r2->addWidget(new QLabel(QStringLiteral("Y"), chartOptionsGroup_));
-    r2->addWidget(yColInput_);
-    r2->addWidget(new QLabel(QStringLiteral("系列"), chartOptionsGroup_));
-    r2->addWidget(seriesColInput_);
-    r2->addWidget(new QLabel(QStringLiteral("副轴"), chartOptionsGroup_));
-    r2->addWidget(y2ColInput_);
-    r2->addWidget(new QLabel(QStringLiteral("Top-N"), chartOptionsGroup_));
-    r2->addWidget(maxCatInput_);
-    cForm->addRow(QStringLiteral("列映射"), r2);
 
-    auto *r3 = new QHBoxLayout;
-    r3->setSpacing(12);
-    groupOtherCheck_ = new QCheckBox(QStringLiteral("合并其他"), chartOptionsGroup_);
-    labelsCheck_ = new QCheckBox(QStringLiteral("显示标签"), chartOptionsGroup_);
+    const QStringList mappingLabels{QStringLiteral("X 列"), QStringLiteral("Y 列"),
+                                    QStringLiteral("系列列"), QStringLiteral("副轴列"),
+                                    QStringLiteral("Top-N")};
+    NumberInput *mappingInputs[] = {xColInput_, yColInput_, seriesColInput_, y2ColInput_, maxCatInput_};
+    for (int i = 0; i < 5; ++i) {
+        mappingGrid->addWidget(makeMappingCaption(mappingLabels.at(i)), 0, i);
+        mappingGrid->addWidget(mappingInputs[i], 1, i);
+        mappingGrid->setColumnStretch(i, 1);
+    }
+    chartGrid->addWidget(makeFieldLabel(QStringLiteral("列映射"), chartCard), 2, 0, Qt::AlignLeft | Qt::AlignBottom);
+    chartGrid->addLayout(mappingGrid, 2, 1, 1, 3);
+
+    auto *optionsRow = new QHBoxLayout;
+    optionsRow->setContentsMargins(0, 2, 0, 0);
+    optionsRow->setSpacing(16);
+    groupOtherCheck_ = new QCheckBox(QStringLiteral("合并其他"), chartCard);
+    labelsCheck_ = new QCheckBox(QStringLiteral("显示标签"), chartCard);
     labelsCheck_->setChecked(true);
-    gridCheck_ = new QCheckBox(QStringLiteral("显示网格"), chartOptionsGroup_);
+    gridCheck_ = new QCheckBox(QStringLiteral("显示网格"), chartCard);
     gridCheck_->setChecked(true);
-    smoothCheck_ = new QCheckBox(QStringLiteral("平滑曲线"), chartOptionsGroup_);
-    r3->addWidget(groupOtherCheck_);
-    r3->addWidget(labelsCheck_);
-    r3->addWidget(gridCheck_);
-    r3->addWidget(smoothCheck_);
-    r3->addStretch(1);
-    cForm->addRow(QStringLiteral("显示选项"), r3);
-    root->addWidget(chartOptionsGroup_);
+    smoothCheck_ = new QCheckBox(QStringLiteral("平滑曲线"), chartCard);
+    optionsRow->addWidget(groupOtherCheck_);
+    optionsRow->addWidget(labelsCheck_);
+    optionsRow->addWidget(gridCheck_);
+    optionsRow->addWidget(smoothCheck_);
+    optionsRow->addStretch(1);
+    chartGrid->addWidget(makeFieldLabel(QStringLiteral("显示选项"), chartCard), 3, 0);
+    chartGrid->addLayout(optionsRow, 3, 1, 1, 3);
 
-    // SQL data source group
-    sqlGroup_ = new QWidget(this);
-    auto *sLay = new QVBoxLayout(sqlGroup_);
-    sLay->setContentsMargins(0, 0, 0, 0);
-    sLay->setSpacing(6);
-    auto *connRow = new QHBoxLayout;
-    connectionSelect_ = new Select(sqlGroup_);
+    chartGrid->setColumnStretch(1, 1);
+    chartGrid->setColumnStretch(3, 1);
+    chartBody->addLayout(chartGrid);
+    root->addWidget(chartCard);
+
+    // Section 3: SQL data source
+    paramsHint_ = new QLabel(this);
+    paramsHint_->setObjectName(QStringLiteral("muted"));
+    if (!activeParams.isEmpty()) {
+        QStringList vars;
+        for (const auto &p : activeParams)
+            vars.push_back(QStringLiteral("{{%1}}").arg(p.name));
+        paramsHint_->setText(trText(QStringLiteral("可用全局参数：%1")).arg(vars.join(QStringLiteral("  "))));
+        paramsHint_->setVisible(true);
+    } else {
+        paramsHint_->setVisible(false);
+    }
+
+    QVBoxLayout *sqlBody = nullptr;
+    auto *sqlCard = makeCardSection(this, QStringLiteral("数据源与 SQL"), &sqlBody, paramsHint_);
+    sqlGroup_ = sqlCard;
+
+    auto *sourceGrid = new QGridLayout;
+    sourceGrid->setContentsMargins(0, 0, 0, 0);
+    sourceGrid->setHorizontalSpacing(10);
+    sourceGrid->setVerticalSpacing(8);
+
+    connectionSelect_ = new Select(sqlCard);
     connectionSelect_->setSearchMode(Select::SearchMode::Always);
     for (const auto &profile : connections) {
         const QString lbl = profile.database.isEmpty()
@@ -328,44 +461,47 @@ EditBiCardDialog::EditBiCardDialog(const QVector<ConnectionProfile> &connections
     }
     if (connectionSelect_->count() == 0)
         connectionSelect_->addItem(QStringLiteral("暂无可用连接"), QString());
-    schemaInput_ = new TextInput(sqlGroup_);
-    schemaInput_->setPlaceholderText(QStringLiteral("可选 Schema"));
-    connRow->addWidget(new QLabel(QStringLiteral("连接"), sqlGroup_));
-    connRow->addWidget(connectionSelect_, 2);
-    connRow->addWidget(new QLabel(QStringLiteral("Schema"), sqlGroup_));
-    connRow->addWidget(schemaInput_, 1);
-    sLay->addLayout(connRow);
 
-    paramsHint_ = new QLabel(sqlGroup_);
-    paramsHint_->setObjectName(QStringLiteral("muted"));
-    if (!activeParams.isEmpty()) {
-        QStringList vars;
-        for (const auto &p : activeParams)
-            vars.push_back(QStringLiteral("{{%1}}").arg(p.name));
-        paramsHint_->setText(trText(QStringLiteral("可用全局参数：%1")).arg(vars.join(QStringLiteral("  "))));
-    } else {
-        paramsHint_->setText(QStringLiteral("查询 SQL"));
-    }
-    sLay->addWidget(paramsHint_);
+    databaseSelect_ = new Select(sqlCard);
+    databaseSelect_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    databaseSelect_->setMinimumContentsLength(0);
+    databaseSelect_->enableInlineFilter(true);
+    if (auto *edit = databaseSelect_->lineEdit())
+        edit->setPlaceholderText(QStringLiteral("可选数据库"));
 
-    sqlEdit_ = new QPlainTextEdit(sqlGroup_);
+    schemaSelect_ = new Select(sqlCard);
+    schemaSelect_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    schemaSelect_->setMinimumContentsLength(0);
+    schemaSelect_->enableInlineFilter(true);
+    if (auto *edit = schemaSelect_->lineEdit())
+        edit->setPlaceholderText(QStringLiteral("可选 Schema"));
+
+    sourceGrid->addWidget(makeFieldLabel(QStringLiteral("数据源"), sqlCard), 0, 0);
+    sourceGrid->addWidget(connectionSelect_, 0, 1, 1, 3);
+    sourceGrid->addWidget(makeFieldLabel(QStringLiteral("数据库"), sqlCard), 1, 0);
+    sourceGrid->addWidget(databaseSelect_, 1, 1);
+    sourceGrid->addWidget(makeFieldLabel(QStringLiteral("Schema"), sqlCard, true), 1, 2);
+    sourceGrid->addWidget(schemaSelect_, 1, 3);
+    sourceGrid->setColumnStretch(1, 1);
+    sourceGrid->setColumnStretch(3, 1);
+    sqlBody->addLayout(sourceGrid);
+
+    sqlEdit_ = new QPlainTextEdit(sqlCard);
     sqlEdit_->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
     sqlEdit_->setPlaceholderText(QStringLiteral("SELECT category, SUM(amount) AS total FROM sales GROUP BY category"));
-    sqlEdit_->setMinimumHeight(130);
-    sLay->addWidget(sqlEdit_, 1);
-    root->addWidget(sqlGroup_, 1);
+    sqlEdit_->setMinimumHeight(140);
+    sqlBody->addWidget(sqlEdit_, 1);
+    root->addWidget(sqlCard, 1);
 
-    // Markdown editor group
-    mdGroup_ = new QWidget(this);
-    auto *mLay = new QVBoxLayout(mdGroup_);
-    mLay->setContentsMargins(0, 0, 0, 0);
-    mLay->setSpacing(6);
-    mLay->addWidget(new QLabel(QStringLiteral("Markdown 内容"), mdGroup_));
-    mdEdit_ = new QPlainTextEdit(mdGroup_);
+    // Alternative Section 3: Markdown editor
+    QVBoxLayout *mdBody = nullptr;
+    auto *mdCard = makeCardSection(this, QStringLiteral("Markdown 内容"), &mdBody);
+    mdGroup_ = mdCard;
+    mdEdit_ = new QPlainTextEdit(mdCard);
     mdEdit_->setPlaceholderText(QStringLiteral("## 数据口径说明\n- 统计周期：近 30 天"));
-    mdEdit_->setMinimumHeight(140);
-    mLay->addWidget(mdEdit_, 1);
-    root->addWidget(mdGroup_, 1);
+    mdEdit_->setMinimumHeight(160);
+    mdBody->addWidget(mdEdit_, 1);
+    root->addWidget(mdCard, 1);
 
     if (existing) {
         const int typeIdx = cardTypeSelect_->findData(static_cast<int>(existing->cardType));
@@ -379,7 +515,6 @@ EditBiCardDialog::EditBiCardDialog(const QVector<ConnectionProfile> &connections
 
         const int connIdx = connectionSelect_->findData(existing->connectionId);
         if (connIdx >= 0) connectionSelect_->setCurrentIndex(connIdx);
-        schemaInput_->setText(existing->schema);
         sqlEdit_->setPlainText(existing->sql);
         mdEdit_->setPlainText(existing->markdownContent);
 
@@ -397,6 +532,28 @@ EditBiCardDialog::EditBiCardDialog(const QVector<ConnectionProfile> &connections
         labelsCheck_->setChecked(sp.showDataLabels);
         gridCheck_->setChecked(sp.showGrid);
         smoothCheck_->setChecked(sp.smoothLine);
+    }
+
+    const QString initialDb = existing
+                                  ? existing->database
+                                  : (selectedProfile() ? selectedProfile()->database : QString{});
+    const QString initialSchema = existing ? existing->schema : QString{};
+    refreshDatabasesForCurrentConnection(initialDb, true);
+    refreshSchemasForCurrentDatabase(initialSchema, true);
+
+    connect(connectionSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this] {
+        lastSchemaFetchKey_.clear();
+        const QString defaultDb = selectedProfile() ? selectedProfile()->database : QString{};
+        refreshDatabasesForCurrentConnection(defaultDb, true);
+        refreshSchemasForCurrentDatabase(QString{}, true);
+    });
+    connect(databaseSelect_, QOverload<int>::of(&QComboBox::activated), this, [this](int) {
+        refreshSchemasForCurrentDatabase(schemaSelect_->currentText().trimmed(), true);
+    });
+    if (auto *dbEdit = databaseSelect_->lineEdit()) {
+        connect(dbEdit, &QLineEdit::editingFinished, this, [this] {
+            refreshSchemasForCurrentDatabase(schemaSelect_->currentText().trimmed(), true);
+        });
     }
 
     connect(cardTypeSelect_, QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -421,6 +578,219 @@ EditBiCardDialog::EditBiCardDialog(const QVector<ConnectionProfile> &connections
     });
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);
+}
+
+EditBiCardDialog::~EditBiCardDialog() {
+    if (cancel_)
+        cancel_->store(true);
+}
+
+const ConnectionProfile *EditBiCardDialog::selectedProfile() const {
+    if (!connectionSelect_)
+        return nullptr;
+    const QString id = connectionSelect_->currentData().toString();
+    if (id.isEmpty())
+        return nullptr;
+    for (int i = 0; i < int(connections_.size()); ++i) {
+        if (connections_.at(i).id == id)
+            return &connections_.at(i);
+    }
+    return nullptr;
+}
+
+void EditBiCardDialog::mergeComboItems(Select *combo, const QStringList &items, const QString &preserveText) {
+    if (!combo)
+        return;
+    QStringList merged;
+    merged.reserve(combo->count() + int(items.size()) + 1);
+    for (int i = 0; i < combo->count(); ++i)
+        merged << combo->itemText(i).trimmed();
+    for (const QString &item : items)
+        merged << item.trimmed();
+    merged.removeAll(QString{});
+    merged.removeDuplicates();
+    merged.sort(Qt::CaseInsensitive);
+
+    const QSignalBlocker blocker(combo);
+    combo->clear();
+    for (const QString &name : merged)
+        combo->addItem(name, name);
+    const QString keep = preserveText.trimmed();
+    if (keep.isEmpty()) {
+        combo->setCurrentIndex(-1);
+        combo->setEditText(QString{});
+        return;
+    }
+    const int idx = combo->findData(keep);
+    if (idx >= 0) {
+        combo->setCurrentIndex(idx);
+    } else {
+        combo->setCurrentIndex(-1);
+        combo->setEditText(keep);
+    }
+}
+
+void EditBiCardDialog::refreshDatabasesForCurrentConnection(const QString &preferredDatabase, bool fetchLive) {
+    if (!databaseSelect_)
+        return;
+    const ConnectionProfile *profile = selectedProfile();
+    QStringList cached;
+    if (profile) {
+        if (namespaceProviders_.cachedDatabases)
+            cached = namespaceProviders_.cachedDatabases(profile->id);
+        if (!profile->database.trimmed().isEmpty())
+            cached << profile->database.trimmed();
+    }
+    if (!preferredDatabase.trimmed().isEmpty())
+        cached << preferredDatabase.trimmed();
+    cached.removeAll(QString{});
+    cached.removeDuplicates();
+    cached.sort(Qt::CaseInsensitive);
+
+    {
+        const QSignalBlocker blocker(databaseSelect_);
+        databaseSelect_->clear();
+    }
+    mergeComboItems(databaseSelect_, cached, preferredDatabase);
+
+    const quint64 gen = ++dbLoadGen_;
+    if (!fetchLive || !profile || !namespaceProviders_.silentProfile || quesail::isFileDatabase(profile->driver))
+        return;
+    const auto authOpt = namespaceProviders_.silentProfile(profile->id);
+    if (!authOpt)
+        return;
+
+    ConnectionProfile profileCopy = *authOpt;
+    QPointer<EditBiCardDialog> guard(this);
+    QObject *dispatchTarget = QCoreApplication::instance();
+    const auto cancel = cancel_;
+    auto *worker = QThread::create([guard, dispatchTarget, gen, profileCopy, cancel]() {
+        QStringList liveDbs;
+        QStringList liveSchemas;
+        try {
+            if (!cancel || !cancel->load()) {
+                auto db = quesail::connectDatabase(profileCopy);
+                if (db) {
+                    CatalogNode rootNode;
+                    rootNode.kind = QStringLiteral("connection");
+                    const auto res = quesail::loadCatalog(*db, profileCopy, rootNode, cancel);
+                    const bool schemaAtConn = quesail::usesSchemaAtConnection(profileCopy.driver);
+                    for (const auto &n : res.nodes) {
+                        if (n.kind == QLatin1String("database") || n.kind == QLatin1String("nebulaSpace") ||
+                            n.kind == QLatin1String("nacosNamespace")) {
+                            if (!n.database.trimmed().isEmpty())
+                                liveDbs << n.database.trimmed();
+                        } else if (schemaAtConn && n.kind == QLatin1String("schema") &&
+                                   !n.schema.trimmed().isEmpty()) {
+                            liveSchemas << n.schema.trimmed();
+                        }
+                    }
+                }
+            }
+        } catch (...) {
+        }
+        if ((liveDbs.isEmpty() && liveSchemas.isEmpty()) || (cancel && cancel->load()) || !dispatchTarget)
+            return;
+        QMetaObject::invokeMethod(
+            dispatchTarget,
+            [guard, gen, liveDbs = std::move(liveDbs), liveSchemas = std::move(liveSchemas)]() {
+                if (!guard || guard->dbLoadGen_ != gen)
+                    return;
+                if (!liveDbs.isEmpty())
+                    guard->mergeComboItems(guard->databaseSelect_, liveDbs,
+                                           guard->databaseSelect_->currentText());
+                if (!liveSchemas.isEmpty())
+                    guard->mergeComboItems(guard->schemaSelect_, liveSchemas,
+                                           guard->schemaSelect_->currentText());
+            },
+            Qt::QueuedConnection);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
+}
+
+void EditBiCardDialog::refreshSchemasForCurrentDatabase(const QString &preferredSchema, bool fetchLive) {
+    if (!schemaSelect_)
+        return;
+    const ConnectionProfile *profile = selectedProfile();
+    const QString dbName = databaseSelect_ ? databaseSelect_->currentText().trimmed() : QString{};
+    QStringList cached;
+    if (profile && namespaceProviders_.cachedSchemas)
+        cached = namespaceProviders_.cachedSchemas(profile->id, dbName);
+    if (!preferredSchema.trimmed().isEmpty())
+        cached << preferredSchema.trimmed();
+    cached.removeAll(QString{});
+    cached.removeDuplicates();
+    cached.sort(Qt::CaseInsensitive);
+
+    {
+        const QSignalBlocker blocker(schemaSelect_);
+        schemaSelect_->clear();
+    }
+    mergeComboItems(schemaSelect_, cached, preferredSchema);
+
+    if (!fetchLive || !profile || !namespaceProviders_.silentProfile || quesail::isFileDatabase(profile->driver))
+        return;
+    const bool schemaAtConn = quesail::usesSchemaAtConnection(profile->driver);
+    if (dbName.isEmpty() && !schemaAtConn)
+        return;
+    const QString fetchKey = profile->id + QChar(0x1f) + dbName;
+    if (fetchKey == lastSchemaFetchKey_)
+        return;
+    lastSchemaFetchKey_ = fetchKey;
+
+    const auto authOpt = namespaceProviders_.silentProfile(profile->id);
+    if (!authOpt)
+        return;
+
+    const quint64 gen = ++schemaLoadGen_;
+    ConnectionProfile profileCopy = *authOpt;
+    if (!dbName.isEmpty() && profileCopy.driver != quesail::DatabaseKind::Kyuubi &&
+        profileCopy.driver != quesail::DatabaseKind::BigQuery &&
+        !quesail::isFileDatabase(profileCopy.driver) &&
+        !quesail::usesOracleSql(profileCopy.driver)) {
+        profileCopy.database = dbName;
+    }
+    QPointer<EditBiCardDialog> guard(this);
+    QObject *dispatchTarget = QCoreApplication::instance();
+    const auto cancel = cancel_;
+    auto *worker = QThread::create([guard, dispatchTarget, gen, profileCopy, dbName, cancel]() {
+        QStringList liveSchemas;
+        try {
+            if (!cancel || !cancel->load()) {
+                auto db = quesail::connectDatabase(profileCopy);
+                if (db) {
+                    CatalogNode target;
+                    if (dbName.isEmpty()) {
+                        target.kind = QStringLiteral("connection");
+                    } else {
+                        target.kind = QStringLiteral("database");
+                        target.database = dbName;
+                        target.name = dbName;
+                    }
+                    const auto res = quesail::loadCatalog(*db, profileCopy, target, cancel);
+                    for (const auto &n : res.nodes) {
+                        if (n.kind == QLatin1String("schema") && !n.schema.trimmed().isEmpty())
+                            liveSchemas << n.schema.trimmed();
+                    }
+                }
+            }
+        } catch (...) {
+        }
+        if (liveSchemas.isEmpty() || (cancel && cancel->load()) || !dispatchTarget)
+            return;
+        QMetaObject::invokeMethod(
+            dispatchTarget,
+            [guard, gen, liveSchemas = std::move(liveSchemas)]() {
+                if (!guard || guard->schemaLoadGen_ != gen)
+                    return;
+                guard->mergeComboItems(guard->schemaSelect_, liveSchemas,
+                                       guard->schemaSelect_->currentText());
+            },
+            Qt::QueuedConnection);
+    });
+    connect(worker, &QThread::finished, worker, &QObject::deleteLater);
+    worker->start();
 }
 
 void EditBiCardDialog::updateTypeVisibility() {
@@ -451,7 +821,8 @@ BiDashboardCard EditBiCardDialog::cardData(const QString &existingId) const {
     card.heightPx = heightSelect_->currentData().toInt();
     card.refreshSeconds = refreshInput_->value();
     card.connectionId = connectionSelect_->currentData().toString();
-    card.schema = schemaInput_->text().trimmed();
+    card.database = databaseSelect_->currentText().trimmed();
+    card.schema = schemaSelect_->currentText().trimmed();
     card.sql = sqlEdit_->toPlainText().trimmed();
     card.markdownContent = mdEdit_->toPlainText();
     card.spec.kind = card.cardType == BiCardType::Kpi
@@ -491,7 +862,7 @@ public:
         root->setSpacing(10);
 
         auto *form = new QFormLayout;
-        form->setSpacing(8);
+        configureFormLayout(form);
 
         dashboardSelect_ = new Select(this);
         for (const auto &d : dashboards)
@@ -612,6 +983,7 @@ PinToBiResult pinChartToDashboardWorkflow(QWidget *parent, const PinToBiRequest 
     card.cardType = dlg.cardType();
     card.title = dlg.cardTitle().isEmpty() ? QStringLiteral("查询图表") : dlg.cardTitle();
     card.connectionId = req.connectionId;
+    card.database = req.database;
     card.schema = req.schema;
     card.sql = req.sql;
     card.spec = req.spec;
@@ -673,7 +1045,7 @@ BiTemplateDialog::BiTemplateDialog(const QVector<ConnectionProfile> &connections
     root->setSpacing(10);
 
     auto *form = new QFormLayout;
-    form->setSpacing(8);
+    configureFormLayout(form);
 
     nameInput_ = new TextInput(this);
     nameInput_->setText(QStringLiteral("核心业务总览"));

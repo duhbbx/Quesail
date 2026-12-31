@@ -28,6 +28,7 @@ struct BiDashboardCard {
     QString title;
     BiCardType cardType = BiCardType::Chart;
     QString connectionId;
+    QString database;
     QString schema;
     QString sql;
     QString markdownContent;

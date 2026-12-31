@@ -358,7 +358,8 @@ ChartViewWidget::ChartViewWidget(QWidget *parent) : QWidget(parent) {
     topNSpin_ = new quesail::ui::NumberInput(advancedBar_);
     topNSpin_->setRange(5, 500);
     topNSpin_->setValue(25);
-    topNSpin_->setFixedWidth(64);
+    topNSpin_->setMinimumWidth(76);
+    topNSpin_->setMaximumWidth(92);
     aRow->addWidget(topNSpin_);
 
     groupOtherCheck_ = new QCheckBox(QStringLiteral("合并其他"), advancedBar_);

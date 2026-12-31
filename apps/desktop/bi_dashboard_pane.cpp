@@ -795,7 +795,9 @@ void BiDashboardPane::addCard(quesail::BiCardType defaultType) {
     if (!dash)
         return;
     const auto profiles = connectionsProvider ? connectionsProvider() : QVector<quesail::ConnectionProfile>{};
-    quesail::ui::EditBiCardDialog dlg(profiles, dash->params, nullptr, defaultType, this);
+    const quesail::ui::BiNamespaceProviders nsProviders{cachedDatabasesProvider, cachedSchemasProvider,
+                                                        silentProfileProvider};
+    quesail::ui::EditBiCardDialog dlg(profiles, dash->params, nullptr, defaultType, this, nsProviders);
     if (dlg.exec() != QDialog::Accepted)
         return;
 
@@ -814,7 +816,9 @@ void BiDashboardPane::editCard(const QString &cardId) {
     if (!dash || !card)
         return;
     const auto profiles = connectionsProvider ? connectionsProvider() : QVector<quesail::ConnectionProfile>{};
-    quesail::ui::EditBiCardDialog dlg(profiles, dash->params, card, card->cardType, this);
+    const quesail::ui::BiNamespaceProviders nsProviders{cachedDatabasesProvider, cachedSchemasProvider,
+                                                        silentProfileProvider};
+    quesail::ui::EditBiCardDialog dlg(profiles, dash->params, card, card->cardType, this, nsProviders);
     if (dlg.exec() != QDialog::Accepted)
         return;
 
@@ -848,7 +852,7 @@ void BiDashboardPane::openCardSqlInQuery(const QString &cardId) {
     if (!card || !dash || card->cardType == quesail::BiCardType::Markdown || !openSqlInQueryHandler)
         return;
     const QString resolvedSql = quesail::substituteBiDashboardParams(card->sql, dash->params);
-    openSqlInQueryHandler(card->connectionId, card->schema, resolvedSql, card->title);
+    openSqlInQueryHandler(card->connectionId, card->database, card->schema, resolvedSql, card->title);
 }
 
 void BiDashboardPane::removeCard(const QString &cardId) {
@@ -889,12 +893,16 @@ void BiDashboardPane::refreshCard(const QString &cardId) {
         return;
 
     reapFinishedWorkers();
-    const auto profiles = connectionsProvider ? connectionsProvider() : QVector<quesail::ConnectionProfile>{};
     std::optional<quesail::ConnectionProfile> matchedProfile;
-    for (const auto &p : profiles) {
-        if (p.id == card->connectionId) {
-            matchedProfile = p;
-            break;
+    if (authenticatedProfileProvider)
+        matchedProfile = authenticatedProfileProvider(card->connectionId);
+    if (!matchedProfile.has_value()) {
+        const auto profiles = connectionsProvider ? connectionsProvider() : QVector<quesail::ConnectionProfile>{};
+        for (const auto &p : profiles) {
+            if (p.id == card->connectionId) {
+                matchedProfile = p;
+                break;
+            }
         }
     }
     if (!matchedProfile.has_value()) {
@@ -925,8 +933,15 @@ void BiDashboardPane::refreshCard(const QString &cardId) {
     }
     updatePaneStatus();
 
-    const quesail::ConnectionProfile profileCopy = *matchedProfile;
-    const QString schema = card->schema;
+    quesail::ConnectionProfile profileCopy = *matchedProfile;
+    const QString database = card->database.trimmed();
+    if (!database.isEmpty() && profileCopy.driver != quesail::DatabaseKind::Kyuubi &&
+        profileCopy.driver != quesail::DatabaseKind::BigQuery &&
+        !quesail::isFileDatabase(profileCopy.driver) &&
+        !quesail::usesOracleSql(profileCopy.driver)) {
+        profileCopy.database = database;
+    }
+    const QString schema = card->schema.trimmed();
     const QString sql = quesail::substituteBiDashboardParams(card->sql, dash->params);
     QPointer<BiDashboardPane> guard(this);
     QObject *dispatchTarget = QCoreApplication::instance();

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "bi_dashboard_dialogs.hpp"
 #include "bi_dashboard_pane.hpp"
 #include "chart_view_widget.hpp"
 #include "chrome_buttons.hpp"
@@ -13,6 +14,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QClipboard>
+#include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QImage>
@@ -930,6 +932,23 @@ private slots:
         const QPixmap compactPm = chart.grab();
         QVERIFY(!compactPm.isNull());
         chart.setCompactMode(false);
+
+        // Verify Top-N NumberInput inner QLineEdit has enough width without double-padding clipping.
+        applyTheme(&chart);
+        auto *topN = chart.findChild<QSpinBox *>();
+        QVERIFY(topN);
+        topN->setValue(500);
+        chart.resize(1100, 620);
+        chart.show();
+        QApplication::processEvents();
+        auto *innerEdit = topN->findChild<QLineEdit *>();
+        QVERIFY(innerEdit);
+        const int neededW = innerEdit->fontMetrics().horizontalAdvance(QStringLiteral("500")) + 4;
+        QVERIFY2(innerEdit->contentsRect().width() >= neededW,
+                 qPrintable(QStringLiteral("innerEdit=%1 needed=%2 topN=%3")
+                                .arg(innerEdit->contentsRect().width())
+                                .arg(neededW)
+                                .arg(topN->width())));
     }
 
     void biDashboardPaneSupportsV2CardsFiltersAndPresentationMode() {
@@ -978,6 +997,128 @@ private slots:
         QVERIFY(!pane.isPresentationMode());
         const QPixmap pm = pane.grab();
         QVERIFY(!pm.isNull());
+
+        // Verify DashboardSettingsDialog QFormLayout is left-aligned and stretches fields.
+        DashboardSettingsDialog settingsDlg(&d);
+        settingsDlg.resize(620, 480);
+        settingsDlg.show();
+        QApplication::processEvents();
+        auto *form = settingsDlg.findChild<QFormLayout *>();
+        QVERIFY(form);
+        QVERIFY(form->formAlignment().testFlag(Qt::AlignLeft));
+        QCOMPARE(form->fieldGrowthPolicy(), QFormLayout::AllNonFixedFieldsGrow);
+        auto *nameEdit = settingsDlg.findChild<QLineEdit *>();
+        QVERIFY(nameEdit);
+        QVERIFY2(nameEdit->width() >= 360,
+                 qPrintable(QStringLiteral("nameEdit width=%1").arg(nameEdit->width())));
+
+        // Verify EditBiCardDialog uses flat cardPanel sections, full-width title, and unclipped spinboxes,
+        // and supports switching connection -> database -> schema via searchable Select dropdowns.
+        ConnectionProfile sampleConn;
+        sampleConn.id = QStringLiteral("conn-1");
+        sampleConn.name = QStringLiteral("Prod DB");
+        sampleConn.driver = DatabaseKind::PostgreSQL;
+        sampleConn.database = QStringLiteral("analytics");
+
+        ConnectionProfile secondConn;
+        secondConn.id = QStringLiteral("conn-2");
+        secondConn.name = QStringLiteral("Sales DB");
+        secondConn.driver = DatabaseKind::PostgreSQL;
+        secondConn.database = QStringLiteral("sales_db");
+
+        quesail::ui::BiNamespaceProviders nsProviders;
+        nsProviders.cachedDatabases = [](const QString &connId) -> QStringList {
+            if (connId == QLatin1String("conn-1"))
+                return QStringList{QStringLiteral("opengauss"), QStringLiteral("test"), QStringLiteral("analytics")};
+            if (connId == QLatin1String("conn-2"))
+                return QStringList{QStringLiteral("sales_db")};
+            return {};
+        };
+        nsProviders.cachedSchemas = [](const QString &connId, const QString &db) -> QStringList {
+            if (connId == QLatin1String("conn-1") && db == QLatin1String("test"))
+                return QStringList{QStringLiteral("public"), QStringLiteral("hr")};
+            if (connId == QLatin1String("conn-1") && db == QLatin1String("opengauss"))
+                return QStringList{QStringLiteral("public")};
+            return {};
+        };
+
+        EditBiCardDialog cardDlg({sampleConn, secondConn}, d.params, nullptr, BiCardType::Chart, nullptr, nsProviders);
+        cardDlg.resize(720, 640);
+        cardDlg.show();
+        QApplication::processEvents();
+
+        int visibleCardPanels = 0;
+        for (auto *frame : cardDlg.findChildren<QFrame *>()) {
+            if (frame->isVisible() && frame->property("cardPanel").toBool())
+                ++visibleCardPanels;
+        }
+        QCOMPARE(visibleCardPanels, 3);
+
+        QLineEdit *cardTitleEdit = nullptr;
+        for (auto *edit : cardDlg.findChildren<QLineEdit *>()) {
+            if (edit->placeholderText().contains(QStringLiteral("每日订单"))) {
+                cardTitleEdit = edit;
+                break;
+            }
+        }
+        QVERIFY(cardTitleEdit);
+        QVERIFY2(cardTitleEdit->width() >= 480,
+                 qPrintable(QStringLiteral("cardTitleEdit width=%1").arg(cardTitleEdit->width())));
+
+        int checkedSpins = 0;
+        for (auto *spin : cardDlg.findChildren<QSpinBox *>()) {
+            if (!spin->isVisible() || spin->maximum() > 500)
+                continue;
+            auto *innerEdit = spin->findChild<QLineEdit *>();
+            QVERIFY(innerEdit);
+            const int neededW = innerEdit->fontMetrics().horizontalAdvance(QStringLiteral("500")) + 4;
+            QVERIFY2(innerEdit->contentsRect().width() >= neededW,
+                     qPrintable(QStringLiteral("spin innerEdit=%1 needed=%2 spinW=%3 max=%4")
+                                    .arg(innerEdit->contentsRect().width())
+                                    .arg(neededW)
+                                    .arg(spin->width())
+                                    .arg(spin->maximum())));
+            ++checkedSpins;
+        }
+        QCOMPARE(checkedSpins, 5);
+
+        // Locate connection, database, and schema Select dropdowns.
+        QComboBox *connSel = nullptr;
+        QComboBox *dbSel = nullptr;
+        QComboBox *schemaSel = nullptr;
+        for (auto *sel : cardDlg.findChildren<QComboBox *>()) {
+            if (sel->findData(QStringLiteral("conn-1")) >= 0)
+                connSel = sel;
+            else if (sel->lineEdit() && sel->lineEdit()->placeholderText() == QStringLiteral("可选数据库"))
+                dbSel = sel;
+            else if (sel->lineEdit() && sel->lineEdit()->placeholderText() == QStringLiteral("可选 Schema"))
+                schemaSel = sel;
+        }
+        QVERIFY(connSel && dbSel && schemaSel);
+        QCOMPARE(dbSel->count(), 3);
+        QVERIFY(dbSel->findData(QStringLiteral("test")) >= 0);
+        QVERIFY(dbSel->findData(QStringLiteral("opengauss")) >= 0);
+        QVERIFY(dbSel->findData(QStringLiteral("analytics")) >= 0);
+
+        // Switch database from analytics -> test and verify schema dropdown updates.
+        const int testDbIdx = dbSel->findData(QStringLiteral("test"));
+        dbSel->setCurrentIndex(testDbIdx);
+        emit dbSel->activated(testDbIdx);
+        QApplication::processEvents();
+        QVERIFY(schemaSel->findData(QStringLiteral("hr")) >= 0);
+        const int hrIdx = schemaSel->findData(QStringLiteral("hr"));
+        schemaSel->setCurrentIndex(hrIdx);
+
+        const BiDashboardCard data = cardDlg.cardData({});
+        QCOMPARE(data.connectionId, QStringLiteral("conn-1"));
+        QCOMPARE(data.database, QStringLiteral("test"));
+        QCOMPARE(data.schema, QStringLiteral("hr"));
+
+        // Switch connection -> conn-2 and verify database dropdown updates to sales_db.
+        connSel->setCurrentIndex(connSel->findData(QStringLiteral("conn-2")));
+        QApplication::processEvents();
+        QCOMPARE(dbSel->count(), 1);
+        QCOMPARE(dbSel->currentText(), QStringLiteral("sales_db"));
     }
 };
 

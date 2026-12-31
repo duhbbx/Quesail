@@ -4,11 +4,14 @@
 
 #include "components.hpp"
 #include "quesail/bi_dashboard.hpp"
+#include "quesail/cancellation.hpp"
 #include "quesail/types.hpp"
 
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <functional>
+#include <optional>
 
 class ChartViewWidget;
 class QCheckBox;
@@ -40,23 +43,43 @@ private:
     bool deleteRequested_ = false;
 };
 
+struct BiNamespaceProviders {
+    std::function<QStringList(const QString &connectionId)> cachedDatabases;
+    std::function<QStringList(const QString &connectionId, const QString &database)> cachedSchemas;
+    std::function<std::optional<ConnectionProfile>(const QString &connectionId)> silentProfile;
+};
+
 class EditBiCardDialog final : public Dialog {
 public:
     EditBiCardDialog(const QVector<ConnectionProfile> &connections,
                      const QVector<BiDashboardParam> &activeParams,
                      const BiDashboardCard *existing,
                      BiCardType defaultType = BiCardType::Chart,
-                     QWidget *parent = nullptr);
+                     QWidget *parent = nullptr,
+                     BiNamespaceProviders namespaceProviders = {});
+    ~EditBiCardDialog() override;
 
     BiDashboardCard cardData(const QString &existingId) const;
 
 private:
     void updateTypeVisibility();
+    const ConnectionProfile *selectedProfile() const;
+    void mergeComboItems(Select *combo, const QStringList &items, const QString &preserveText);
+    void refreshDatabasesForCurrentConnection(const QString &preferredDatabase, bool fetchLive);
+    void refreshSchemasForCurrentDatabase(const QString &preferredSchema, bool fetchLive);
+
+    QVector<ConnectionProfile> connections_;
+    BiNamespaceProviders namespaceProviders_;
+    quesail::Cancellation cancel_;
+    quint64 dbLoadGen_ = 0;
+    quint64 schemaLoadGen_ = 0;
+    QString lastSchemaFetchKey_;
 
     Select *cardTypeSelect_ = nullptr;
     Select *connectionSelect_ = nullptr;
     TextInput *titleInput_ = nullptr;
-    TextInput *schemaInput_ = nullptr;
+    Select *databaseSelect_ = nullptr;
+    Select *schemaSelect_ = nullptr;
     QWidget *chartOptionsGroup_ = nullptr;
     Select *kindSelect_ = nullptr;
     Select *aggSelect_ = nullptr;
@@ -84,6 +107,7 @@ private:
 struct PinToBiRequest {
     QString storagePath;
     QString connectionId;
+    QString database;
     QString schema;
     QString sql;
     QString defaultTitle;

@@ -590,7 +590,9 @@ void applyTheme(QWidget *widget, const quesail::ThemeSpec &spec) {
         QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:hover, QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions:open, QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]:hover { background:%5; border-color:%6; color:%7; }
         QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions[optionsActive="true"], QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"][optionsActive="true"], QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]:checked { background:%21; border-color:%22; color:%23; font-weight:600; }
         QFrame[unifiedSearchBox="true"] QToolButton#navSearchOptions::menu-indicator, QFrame[unifiedSearchBox="true"] QToolButton[searchOptionToggle="true"]::menu-indicator { image:none; width:0px; height:0px; }
-        QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { padding-right:22px; }
+        QSpinBox, QDoubleSpinBox, QDateEdit, QTimeEdit, QDateTimeEdit { padding:2px 4px 2px 8px; }
+        QAbstractSpinBox QLineEdit, QAbstractSpinBox QLineEdit:focus, QAbstractSpinBox QLineEdit:disabled { border:0; border-radius:0; background:transparent; padding:0; min-height:0; }
+        QAbstractSpinBox QLineEdit:disabled { color:%15; }
         QSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::up-button, QDoubleSpinBox::down-button, QDateEdit::up-button, QDateEdit::down-button, QTimeEdit::up-button, QTimeEdit::down-button, QDateTimeEdit::up-button, QDateTimeEdit::down-button { subcontrol-origin:border; width:20px; border:0; background:transparent; }
         QSpinBox::up-button, QDoubleSpinBox::up-button, QDateEdit::up-button, QTimeEdit::up-button, QDateTimeEdit::up-button { subcontrol-position:top right; }
         QSpinBox::down-button, QDoubleSpinBox::down-button, QDateEdit::down-button, QTimeEdit::down-button, QDateTimeEdit::down-button { subcontrol-position:bottom right; }

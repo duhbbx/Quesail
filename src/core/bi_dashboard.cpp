@@ -212,6 +212,7 @@ QJsonObject cardToJson(const BiDashboardCard &card) {
         {QStringLiteral("title"), card.title},
         {QStringLiteral("cardType"), cardTypeToKey(card.cardType)},
         {QStringLiteral("connectionId"), card.connectionId},
+        {QStringLiteral("database"), card.database},
         {QStringLiteral("schema"), card.schema},
         {QStringLiteral("sql"), card.sql},
         {QStringLiteral("markdownContent"), card.markdownContent},
@@ -228,6 +229,7 @@ BiDashboardCard cardFromJson(const QJsonObject &obj, int gridVersion) {
     card.title = obj.value(QStringLiteral("title")).toString();
     card.cardType = cardTypeFromValue(obj.value(QStringLiteral("cardType")));
     card.connectionId = obj.value(QStringLiteral("connectionId")).toString();
+    card.database = obj.value(QStringLiteral("database")).toString();
     card.schema = obj.value(QStringLiteral("schema")).toString();
     card.sql = obj.value(QStringLiteral("sql")).toString();
     card.markdownContent = obj.value(QStringLiteral("markdownContent")).toString();

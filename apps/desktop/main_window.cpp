@@ -977,9 +977,10 @@ void MainWindow::newQuery(const QString &sql, const QString &explicitProfile,
     quesail::ui::bindChartViewBiWorkflow(
         this, pane->chartView, dataDirectory_,
         [pane](const quesail::ChartSpec &sp, const quesail::QueryResult &res) {
-            return quesail::ui::PinToBiRequest{{}, pane->profileId, pane->schema,
-                pane->editor ? pane->editor->toPlainText().trimmed() : QString(),
-                pane->property("queryBaseTitle").toString(), sp, res};
+            const QString sel = pane->editor ? pane->editor->textCursor().selectedText().replace(QChar::ParagraphSeparator, QLatin1Char('\n')).trimmed() : QString();
+            const QString sql = !sel.isEmpty() ? sel : (pane->editor ? pane->editor->toPlainText().trimmed() : QString());
+            return quesail::ui::PinToBiRequest{{}, pane->profileId, !pane->database.isEmpty() ? pane->database : pane->resultExportContext.database,
+                !pane->schema.isEmpty() ? pane->schema : pane->resultExportContext.schema, sql, pane->property("queryBaseTitle").toString(), sp, res};
         },
         [this](const QString &id, bool open) {
             if (open) openBiDashboard();

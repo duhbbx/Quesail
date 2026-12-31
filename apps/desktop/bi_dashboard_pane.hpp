@@ -40,7 +40,11 @@ public:
     ~BiDashboardPane() override;
 
     std::function<QVector<quesail::ConnectionProfile>()> connectionsProvider;
-    std::function<void(const QString &connId, const QString &schema,
+    std::function<std::optional<quesail::ConnectionProfile>(const QString &)> authenticatedProfileProvider;
+    std::function<QStringList(const QString &connId)> cachedDatabasesProvider;
+    std::function<QStringList(const QString &connId, const QString &database)> cachedSchemasProvider;
+    std::function<std::optional<quesail::ConnectionProfile>(const QString &connId)> silentProfileProvider;
+    std::function<void(const QString &connId, const QString &database, const QString &schema,
                        const QString &sql, const QString &title)> openSqlInQueryHandler;
     std::function<void(const QString &prompt)> aiPromptHandler;
 

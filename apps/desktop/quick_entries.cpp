@@ -520,6 +520,7 @@ void MainWindow::showQuickBi() {
     quesail::QueryResult result;
     quesail::ui::ExportContext context;
     QString sourceConnId;
+    QString sourceDatabase;
     QString sourceSchema;
     QString sourceSql;
     QString sourceTitle;
@@ -528,8 +529,13 @@ void MainWindow::showQuickBi() {
         if (model) result = model->displayedResult();
         context = query->resultExportContext;
         sourceConnId = query->profileId;
-        sourceSchema = query->schema;
-        sourceSql = query->editor ? query->editor->toPlainText().trimmed() : QString();
+        sourceDatabase = !query->database.isEmpty() ? query->database : context.database;
+        sourceSchema = !query->schema.isEmpty() ? query->schema : context.schema;
+        if (query->editor) {
+            const QString sel = query->editor->textCursor().selectedText()
+                                    .replace(QChar::ParagraphSeparator, QLatin1Char('\n')).trimmed();
+            sourceSql = !sel.isEmpty() ? sel : query->editor->toPlainText().trimmed();
+        }
         sourceTitle = query->property("queryBaseTitle").toString();
     } else if (const auto* data = dynamic_cast<DataPane*>(tabs_->currentWidget())) {
         result = data->cachedRows();
@@ -560,11 +566,12 @@ void MainWindow::showQuickBi() {
     if (!sourceSql.isEmpty()) {
         const QString biStorePath = QDir(dataDirectory_).filePath(QStringLiteral("bi-dashboards.json"));
         chart->setPinToDashboardHandler(
-            [this, dialog, biStorePath, sourceConnId, sourceSchema, sourceSql, sourceTitle]
+            [this, dialog, biStorePath, sourceConnId, sourceDatabase, sourceSchema, sourceSql, sourceTitle]
             (const quesail::ChartSpec &sp, const quesail::QueryResult &res) {
                 quesail::ui::PinToBiRequest req;
                 req.storagePath = biStorePath;
                 req.connectionId = sourceConnId;
+                req.database = sourceDatabase;
                 req.schema = sourceSchema;
                 req.sql = sourceSql;
                 req.defaultTitle = sourceTitle;

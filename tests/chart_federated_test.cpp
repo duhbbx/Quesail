@@ -507,6 +507,8 @@ private slots:
         kpi.id = QStringLiteral("c1");
         kpi.title = QStringLiteral("GMV");
         kpi.cardType = BiCardType::Kpi;
+        kpi.database = QStringLiteral("analytics_db");
+        kpi.schema = QStringLiteral("sales");
         kpi.colSpan = 4;
         kpi.heightPx = 210;
         kpi.sql = QStringLiteral("SELECT SUM(amount) FROM orders WHERE d >= {{days}}");
@@ -536,6 +538,8 @@ private slots:
         QCOMPARE(loadedDash[0].params.size(), 1);
         QCOMPARE(loadedDash[0].cards.size(), 3);
         QCOMPARE(loadedDash[0].cards[0].cardType, BiCardType::Kpi);
+        QCOMPARE(loadedDash[0].cards[0].database, QStringLiteral("analytics_db"));
+        QCOMPARE(loadedDash[0].cards[0].schema, QStringLiteral("sales"));
         QCOMPARE(loadedDash[0].cards[0].colSpan, 4);
         QCOMPARE(loadedDash[0].cards[1].cardType, BiCardType::Markdown);
         QCOMPARE(loadedDash[0].cards[2].cardType, BiCardType::Table);

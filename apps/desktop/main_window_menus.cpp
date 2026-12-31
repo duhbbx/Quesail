@@ -1,6 +1,7 @@
 #include "main_window_internal.hpp"
 #include "command_registry.hpp"
 #include "main_window_wave2_tools.hpp"
+#include "quesail/kyuubi_backend.hpp"
 #include "quesail/node_actions.hpp"
 #include "ui_motion.hpp"
 using quesail::desktop::main_window_detail::connectionsDigest;
@@ -481,9 +482,61 @@ void MainWindow::openBiDashboard() {
     const QString storePath = QDir(dataDirectory_).filePath(QStringLiteral("bi-dashboards.json"));
     auto *pane = new BiDashboardPane(storePath);
     pane->connectionsProvider = [this] { return profiles_; };
-    pane->openSqlInQueryHandler = [this](const QString &connId, const QString &schema,
+    pane->authenticatedProfileProvider = [this](const QString &id) {
+        return connectionController_ ? connectionController_->authenticatedProfile(id)
+                                     : std::optional<quesail::ConnectionProfile>{};
+    };
+    auto findProfile = [this](const QString &connId) -> const quesail::ConnectionProfile * {
+        const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
+                                     [&](const auto &p) { return p.id == connId; });
+        return it == profiles_.cend() ? nullptr : &(*it);
+    };
+    pane->cachedDatabasesProvider = [this, findProfile](const QString &connId) -> QStringList {
+        const auto *p = findProfile(connId);
+        if (!p) return {};
+        QStringList dbs = queryDatabases_.value(connId);
+        if (!quesail::canUseSparkObjectDialect(*p) && !p->database.isEmpty()) dbs << p->database;
+        if (navigation_)
+            for (const auto &n : navigation_->namespaces(connId))
+                if (n.kind == QLatin1String("database") || n.kind == QLatin1String("nebulaSpace") ||
+                    n.kind == QLatin1String("nacosNamespace")) dbs << n.database;
+        dbs.removeAll(QString{});
+        dbs.removeDuplicates();
+        dbs.erase(std::remove_if(dbs.begin(), dbs.end(), [&](const QString &name) {
+            return !showNamespaceChoice(p->driver, {QStringLiteral("database"), name, name});
+        }), dbs.end());
+        dbs.sort(Qt::CaseInsensitive);
+        return dbs;
+    };
+    pane->cachedSchemasProvider = [this, findProfile](const QString &connId, const QString &database) -> QStringList {
+        const auto *p = findProfile(connId);
+        if (!p) return {};
+        QStringList schemas = querySchemas_.value(connId + QChar(0x1f) + database);
+        if (navigation_)
+            for (const auto &n : navigation_->namespaces(connId))
+                if (n.kind == QLatin1String("schema") &&
+                    (quesail::usesSchemaAtConnection(p->driver) || database.isEmpty() || n.database == database))
+                    schemas << n.schema;
+        schemas.removeAll(QString{});
+        schemas.removeDuplicates();
+        schemas.erase(std::remove_if(schemas.begin(), schemas.end(), [&](const QString &name) {
+            return !showNamespaceChoice(p->driver, {QStringLiteral("schema"), name, database, name});
+        }), schemas.end());
+        schemas.sort(Qt::CaseInsensitive);
+        return schemas;
+    };
+    pane->silentProfileProvider = [this, findProfile](const QString &connId) -> std::optional<quesail::ConnectionProfile> {
+        const auto *p = findProfile(connId);
+        if (!p) return std::nullopt;
+        quesail::ConnectionProfile copy = *p;
+        if (quesail::isFileDatabase(copy.driver) ||
+            (connectionController_ && connectionController_->prepareSilentCredentials(copy)))
+            return copy;
+        return std::nullopt;
+    };
+    pane->openSqlInQueryHandler = [this](const QString &connId, const QString &database, const QString &schema,
                                          const QString &sql, const QString &title) {
-        newQuery(sql, connId, {}, quesail::WorkspaceTabKind::Query, schema, true);
+        newQuery(sql, connId, database, quesail::WorkspaceTabKind::Query, schema, true);
         if (!title.isEmpty() && tabs_->currentIndex() >= 0)
             tabs_->setTabText(tabs_->currentIndex(), title);
     };
