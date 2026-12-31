@@ -389,6 +389,7 @@ set(quesail_desktop_library_sources
     apps/desktop/consul_acl_editor.cpp
     apps/desktop/cql_index_dialog.cpp
     apps/desktop/cql_table_dialog.cpp
+    apps/desktop/data_generator_multi_table.cpp
     apps/desktop/data_generator_pane.cpp
     apps/desktop/data_generator_rule_helpers.cpp
     apps/desktop/data_grid_model.cpp

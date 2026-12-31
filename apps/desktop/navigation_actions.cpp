@@ -10,6 +10,7 @@
 #include "main_window.hpp"
 #include "data_transfer_pane.hpp"
 #include "quesail/data_transfer.hpp"
+#include "quesail/document_data_generation.hpp"
 #include "query_snippet_controller.hpp"
 #include "connection_copy_menu.hpp"
 #include "connection_controller.hpp"
@@ -2590,16 +2591,10 @@ void MainWindow::populateCatalogMenu(QMenu *contextMenu, QTreeWidgetItem *item,
       }
       break;
     case A::GenerateTableData:
-      if (quesail::supportsSearchIndexManagement(driver) || quesail::isMongoFamily(driver)) {
+      if (quesail::supportsUnifiedDataGeneration(driver) ||
+          quesail::supportsTableAction(driver, quesail::TableAction::GenerateData)) {
         added = menu.addAction("数据生成", this, [this, id, node] {
           openDataGenerator(id, node);
-        });
-        added->setEnabled(idle);
-        added = nullptr;
-      } else if (quesail::supportsTableAction(driver,
-                                       quesail::TableAction::GenerateData)) {
-        added = menu.addAction("数据生成", this, [this, item] {
-          tableTaskDialog(item, quesail::TableAction::GenerateData);
         });
         added->setEnabled(idle);
         added = nullptr;

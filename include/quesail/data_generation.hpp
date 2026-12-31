@@ -12,15 +12,33 @@ namespace quesail {
 
 enum class GenerationSizeMode { Rows, Capacity };
 
+enum class GenerationConflictPolicy {
+    RegenerateRetry = 0,
+    Skip,
+    AbortRollback
+};
+
+enum class GenerationCommitMode {
+    BatchCommit = 0,
+    SingleTransaction
+};
+
 struct GenerationRequest {
     GenerationSizeMode sizeMode = GenerationSizeMode::Rows;
     QString size;
     quint64 seed = 1;
     bool preview = false;
+    GenerationConflictPolicy conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
+    GenerationCommitMode commitMode = GenerationCommitMode::BatchCommit;
+    int batchCommitRows = 1000;
+    int maxRowRetries = 5;
 };
 
 inline constexpr qint64 maximumGenerationRows = 1000000;
 using GenerationProgress = std::function<void(qint64 done, qint64 total)>;
+
+bool isUniqueConstraintViolationError(const QString& error, DatabaseKind kind = DatabaseKind::Unknown);
+QString extractViolatedConstraintName(const QString& error);
 
 QJsonObject suggestedGenerationRules(const TableDefinition&, DatabaseKind);
 QString validateGenerationFieldRule(const TableDefinition&, const TableColumn&, DatabaseKind, const QJsonObject& ruleConfig);

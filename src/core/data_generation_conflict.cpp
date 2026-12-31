@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 Quesail Contributors
+#include "data_generation_conflict.hpp"
+
+#include "quesail/i18n.hpp"
+
+#include <QRegularExpression>
+
+namespace quesail {
+
+bool isUniqueConstraintViolationError(const QString& error, DatabaseKind kind) {
+    Q_UNUSED(kind);
+    if (error.isEmpty())
+        return false;
+    const QString lower = error.toLower();
+    // Dameng
+    if (error.contains(QStringLiteral("唯一性约束")) ||
+        lower.contains(QStringLiteral("violate unique")) ||
+        lower.contains(QStringLiteral("[-6602]")) ||
+        lower.contains(QStringLiteral("code=-6602")) ||
+        lower.contains(QStringLiteral("sqlcode=-6602"))) {
+        return true;
+    }
+    // PostgreSQL / openGauss / Kingbase / GaussDB / CockroachDB / YugabyteDB / Greenplum
+    if (lower.contains(QStringLiteral("23505")) ||
+        lower.contains(QStringLiteral("duplicate key")) ||
+        lower.contains(QStringLiteral("unique constraint")) ||
+        error.contains(QStringLiteral("唯一约束")) ||
+        error.contains(QString::fromUtf8("\xe8\xbf\x9d\xe5\x8f\x8d\xe5\x94\xaf\xe4\xb8\x80"))) {
+        return true;
+    }
+    static const QRegularExpression kPgZhDup(QString::fromUtf8("\xe9\x94\xae\xe5\x80\xbc.*\xe5\xb7\xb2\xe5\xad\x98\xe5\x9c\xa8"));
+    if (kPgZhDup.match(error).hasMatch())
+        return true;
+    // MySQL / MariaDB / TiDB / OceanBase / Doris / StarRocks
+    if (lower.contains(QStringLiteral("duplicate entry")) ||
+        (lower.contains(QStringLiteral("1062")) && lower.contains(QStringLiteral("for key")))) {
+        return true;
+    }
+    // Oracle / OceanBaseOracle
+    if (lower.contains(QStringLiteral("ora-00001")))
+        return true;
+    // SQL Server
+    if (lower.contains(QStringLiteral("violation of primary key")) ||
+        lower.contains(QStringLiteral("violation of unique key")) ||
+        lower.contains(QStringLiteral("cannot insert duplicate key")) ||
+        lower.contains(QStringLiteral("error 2627")) ||
+        lower.contains(QStringLiteral("error 2601"))) {
+        return true;
+    }
+    // SQLite / DuckDB
+    if (lower.contains(QStringLiteral("unique constraint failed")) ||
+        lower.contains(QStringLiteral("primary key constraint failed"))) {
+        return true;
+    }
+    // DB2 / Firebird / H2 / HSQLDB / Informix
+    if (lower.contains(QStringLiteral("sql0803n")) ||
+        lower.contains(QStringLiteral("sqlcode=-803")) ||
+        lower.contains(QStringLiteral("violation of primary or unique key")) ||
+        lower.contains(QStringLiteral("unique index or primary key violation")) ||
+        lower.contains(QStringLiteral("duplicate value for a record with unique key"))) {
+        return true;
+    }
+    return false;
+}
+
+QString extractViolatedConstraintName(const QString& error) {
+    if (error.isEmpty())
+        return {};
+    static const QRegularExpression kDmConstraint(QStringLiteral(R"(唯一性约束(?:条件)?\[([^\]]+)\])"));
+    if (const auto m = kDmConstraint.match(error); m.hasMatch())
+        return m.captured(1).trimmed();
+
+    static const QRegularExpression kPgConstraint(QStringLiteral(R"(unique constraint \"([^\"]+)\")"),
+                                                  QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = kPgConstraint.match(error); m.hasMatch())
+        return m.captured(1).trimmed();
+
+    static const QRegularExpression kOracleConstraint(QStringLiteral(R"(ORA-00001:[^(]*\(([^)]+)\))"),
+                                                      QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = kOracleConstraint.match(error); m.hasMatch())
+        return m.captured(1).trimmed();
+
+    static const QRegularExpression kMySqlKey(QStringLiteral(R"(for key '([^']+)')"),
+                                              QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = kMySqlKey.match(error); m.hasMatch())
+        return m.captured(1).trimmed();
+
+    static const QRegularExpression kMssqlConstraint(QStringLiteral(R"(constraint '([^']+)')"),
+                                                     QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = kMssqlConstraint.match(error); m.hasMatch())
+        return m.captured(1).trimmed();
+
+    static const QRegularExpression kSqliteCols(QStringLiteral(R"(UNIQUE constraint failed:\s*([^\n\r]+))"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = kSqliteCols.match(error); m.hasMatch())
+        return m.captured(1).trimmed();
+
+    return {};
+}
+
+} // namespace quesail
+
+namespace quesail::generation {
+namespace {
+
+QueryResult runRaw(Database& db, const QString& sql, const Cancellation& cancel,
+                   const QVector<QVariant>& args = {}) {
+    if (cancel && cancel->load())
+        fail(QStringLiteral("操作已停止"));
+    QueryLimits limits;
+    return args.isEmpty() ? db.execute(sql, limits, cancel)
+                          : db.executeBound(sql, args, limits, cancel);
+}
+
+QString buildInsertSql(const BatchFlushContext& ctx, const QVector<PendingGeneratedRow>& rows) {
+    if (ctx.emptyInsert) {
+        return ctx.insertPrefix + (isMySqlFamily(ctx.driver)
+            ? QStringLiteral(" () VALUES ()") : QStringLiteral(" DEFAULT VALUES"));
+    }
+    QStringList tuples;
+    tuples.reserve(rows.size());
+    for (const auto& r : rows)
+        tuples.append(r.tupleSql);
+    if (ctx.warehouse) {
+        return ctx.insertPrefix + QStringLiteral(" (") + ctx.insertColumns.join(QStringLiteral(", ")) +
+               QStringLiteral(") ") + tuples.join(QStringLiteral(" UNION ALL "));
+    }
+    return ctx.headerSql + tuples.join(QStringLiteral(", "));
+}
+
+QVector<QVariant> collectArgs(const QVector<PendingGeneratedRow>& rows) {
+    QVector<QVariant> args;
+    for (const auto& r : rows) {
+        for (const auto& a : r.boundArgs)
+            args.append(a);
+    }
+    return args;
+}
+
+void execOrThrow(const QueryResult& res) {
+    if (res.cancelled)
+        fail(QStringLiteral("操作已停止"));
+    if (!res.error.isEmpty())
+        fail(res.error);
+}
+
+void tryExecSavepoint(Database& db, const QString& sql, const Cancellation& cancel) {
+    if (sql.isEmpty())
+        return;
+    QueryLimits limits;
+    db.execute(sql, limits, cancel);
+}
+
+} // namespace
+
+bool supportsSavepointForGeneration(DatabaseKind driver) {
+    if (driver == DatabaseKind::SQLite || driver == DatabaseKind::SQLServer ||
+        driver == DatabaseKind::Firebird || driver == DatabaseKind::Db2 ||
+        driver == DatabaseKind::Informix || driver == DatabaseKind::GBase8s ||
+        driver == DatabaseKind::HsqlDb || driver == DatabaseKind::H2 ||
+        driver == DatabaseKind::H2Legacy || driver == DatabaseKind::Dameng ||
+        driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb) {
+        return true;
+    }
+    return usesNativePostgres(driver) || usesPostgresCompatibleSql(driver) ||
+           isMySqlFamily(driver) || usesOracleSql(driver);
+}
+
+QString savepointSql(DatabaseKind driver, const QString& name) {
+    if (driver == DatabaseKind::SQLServer)
+        return QStringLiteral("SAVE TRANSACTION ") + name;
+    return QStringLiteral("SAVEPOINT ") + name;
+}
+
+QString rollbackToSavepointSql(DatabaseKind driver, const QString& name) {
+    if (driver == DatabaseKind::SQLServer)
+        return QStringLiteral("ROLLBACK TRANSACTION ") + name;
+    return QStringLiteral("ROLLBACK TO SAVEPOINT ") + name;
+}
+
+QString releaseSavepointSql(DatabaseKind driver, const QString& name) {
+    if (driver == DatabaseKind::SQLServer || usesOracleSql(driver) ||
+        driver == DatabaseKind::Dameng || driver == DatabaseKind::Db2 ||
+        driver == DatabaseKind::Informix || driver == DatabaseKind::GBase8s) {
+        return {};
+    }
+    return QStringLiteral("RELEASE SAVEPOINT ") + name;
+}
+
+void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
+                                    QVector<PendingGeneratedRow>& batch) {
+    if (batch.isEmpty() || !ctx.db || !ctx.outcome)
+        return;
+
+    const bool canSavepoint = ctx.inTransaction && supportsSavepointForGeneration(ctx.driver);
+    const bool recover = ctx.conflictPolicy != GenerationConflictPolicy::AbortRollback &&
+                         !ctx.warehouse && !ctx.trino && !ctx.emptyInsert;
+
+    if (ctx.warehouse || ctx.trino) {
+        if (ctx.beginWrite)
+            ctx.beginWrite();
+        execOrThrow(runRaw(*ctx.db, buildInsertSql(ctx, batch), *ctx.cancel, collectArgs(batch)));
+        ctx.outcome->rows += int(batch.size());
+        batch.clear();
+        return;
+    }
+
+    // Fast path: execute entire batch at once (guarded by savepoint when recovery is enabled).
+    const QString spBatch = QStringLiteral("qg_b");
+    if (recover && canSavepoint)
+        tryExecSavepoint(*ctx.db, savepointSql(ctx.driver, spBatch), *ctx.cancel);
+
+    const auto fastRes = runRaw(*ctx.db, buildInsertSql(ctx, batch), *ctx.cancel, collectArgs(batch));
+    if (fastRes.cancelled)
+        fail(QStringLiteral("操作已停止"));
+    if (fastRes.error.isEmpty()) {
+        if (recover && canSavepoint)
+            tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+        ctx.outcome->rows += int(batch.size());
+        batch.clear();
+        return;
+    }
+
+    if (!isUniqueConstraintViolationError(fastRes.error, ctx.driver) || !recover) {
+        const QString cName = extractViolatedConstraintName(fastRes.error);
+        if (!cName.isEmpty() && isUniqueConstraintViolationError(fastRes.error, ctx.driver)) {
+            fail(quesail::trText(QStringLiteral("%1（冲突约束：%2；可在“唯一冲突”中选择自动重生成重试或跳过冲突行）"))
+                     .arg(fastRes.error, cName));
+        }
+        fail(fastRes.error);
+    }
+
+    // Roll back failed batch to savepoint before isolating individual rows.
+    if (canSavepoint)
+        tryExecSavepoint(*ctx.db, rollbackToSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+
+    const QString spRow = QStringLiteral("qg_r");
+    for (int i = 0; i < int(batch.size()); ++i) {
+        if (ctx.cancel && (*ctx.cancel)->load())
+            fail(QStringLiteral("操作已停止"));
+
+        PendingGeneratedRow candidate = ctx.formatSingleRow
+            ? ctx.formatSingleRow(batch.at(i).rawValues, batch.at(i).rowOrdinal)
+            : batch.at(i);
+        bool inserted = false;
+        const int maxAttempts = (ctx.conflictPolicy == GenerationConflictPolicy::RegenerateRetry && ctx.buildRetryRow)
+            ? std::max(1, ctx.maxRowRetries) : 0;
+
+        for (int attempt = 0; attempt <= maxAttempts; ++attempt) {
+            QVector<PendingGeneratedRow> single{candidate};
+            if (canSavepoint)
+                tryExecSavepoint(*ctx.db, savepointSql(ctx.driver, spRow), *ctx.cancel);
+            const auto rowRes = runRaw(*ctx.db, buildInsertSql(ctx, single), *ctx.cancel, collectArgs(single));
+            if (rowRes.cancelled)
+                fail(QStringLiteral("操作已停止"));
+            if (rowRes.error.isEmpty()) {
+                if (canSavepoint)
+                    tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spRow), *ctx.cancel);
+                if (ctx.uniqueTracker)
+                    ctx.uniqueTracker->record(candidate.rawValues);
+                ++ctx.outcome->rows;
+                inserted = true;
+                break;
+            }
+            if (canSavepoint)
+                tryExecSavepoint(*ctx.db, rollbackToSavepointSql(ctx.driver, spRow), *ctx.cancel);
+            if (!isUniqueConstraintViolationError(rowRes.error, ctx.driver))
+                fail(rowRes.error);
+
+            if (ctx.uniqueTracker)
+                ctx.uniqueTracker->record(candidate.rawValues);
+
+            if (attempt < maxAttempts && ctx.buildRetryRow && ctx.nextRetryOrdinal) {
+                ++ctx.outcome->conflictRetries;
+                const qint64 nextOrd = (*ctx.nextRetryOrdinal)++;
+                candidate = ctx.buildRetryRow(nextOrd);
+            }
+        }
+        if (!inserted)
+            ++ctx.outcome->skippedRows;
+    }
+
+    if (canSavepoint)
+        tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+    batch.clear();
+}
+
+QString formatGenerationSummaryReport(qint64 insertedRows,
+                                      qint64 conflictRetries,
+                                      qint64 skippedRows) {
+    if (conflictRetries == 0 && skippedRows == 0)
+        return quesail::trText(QStringLiteral("已生成并写入 %1 行。")).arg(insertedRows);
+    QStringList extras;
+    if (conflictRetries > 0)
+        extras.append(quesail::trText(QStringLiteral("冲突自动重生成 %1 次")).arg(conflictRetries));
+    if (skippedRows > 0)
+        extras.append(quesail::trText(QStringLiteral("跳过冲突 %1 行")).arg(skippedRows));
+    return quesail::trText(QStringLiteral("已生成并写入 %1 行（%2）。"))
+        .arg(insertedRows)
+        .arg(extras.join(QStringLiteral("，")));
+}
+
+} // namespace quesail::generation

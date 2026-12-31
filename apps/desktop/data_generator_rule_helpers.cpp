@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "data_generator_rule_helpers.hpp"
+#include "data_generator_multi_table.hpp"
 
 #include "quesail/data_generation.hpp"
 #include "quesail/i18n.hpp"
@@ -104,12 +105,20 @@ void decorateRelationalRuleRows(QTableWidget *tableWidget,
         return;
     const auto &colors = quesail::activeThemeSpec().colors;
     const QColor dangerColor(colors.danger);
+    const QColor warningColor(colors.warning);
     const int rowCount = qMin(tableWidget->rowCount(), int(def.columns.size()));
 
     for (int r = 0; r < rowCount; ++r) {
         const auto &col = def.columns.at(r);
+        const QString ukInfo = describeUniqueKeyForColumn(def, r, driver);
+        if (auto *nameItem = tableWidget->item(r, 0)) {
+            nameItem->setToolTip(ukInfo);
+        }
         if (auto *typeItem = tableWidget->item(r, 1)) {
-            typeItem->setToolTip(quesail::describeColumnTypeForGeneration(def, col, driver));
+            QString tip = quesail::describeColumnTypeForGeneration(def, col, driver);
+            if (!ukInfo.isEmpty())
+                tip = ukInfo + QLatin1Char('\n') + tip;
+            typeItem->setToolTip(tip);
         }
 
         auto *ruleItem = tableWidget->item(r, 2);
@@ -118,8 +127,9 @@ void decorateRelationalRuleRows(QTableWidget *tableWidget,
         if (!ruleItem)
             continue;
 
+        const QString ruleKey = ruleCellKey(ruleItem);
         QJsonObject config;
-        config.insert(QStringLiteral("kind"), ruleCellKey(ruleItem));
+        config.insert(QStringLiteral("kind"), ruleKey);
         config.insert(QStringLiteral("value"), paramItem ? paramItem->text().trimmed() : QString{});
         config.insert(QStringLiteral("distribution"), ruleCellKey(distItem));
 
@@ -130,6 +140,14 @@ void decorateRelationalRuleRows(QTableWidget *tableWidget,
             ruleItem->setToolTip(tip);
             if (paramItem) {
                 paramItem->setForeground(QBrush(dangerColor));
+                paramItem->setToolTip(tip);
+            }
+        } else if (!ukInfo.isEmpty() && ruleKey == QLatin1String("constant")) {
+            const QString tip = quesail::trText(QStringLiteral("提示：该列存在唯一约束，固定值在多行生成时可能触发冲突。"));
+            ruleItem->setForeground(QBrush(warningColor));
+            ruleItem->setToolTip(tip);
+            if (paramItem) {
+                paramItem->setForeground(QBrush(warningColor));
                 paramItem->setToolTip(tip);
             }
         } else {

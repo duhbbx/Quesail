@@ -23,6 +23,8 @@ struct TableTaskResult {
     QueryResult result;
     QJsonObject document;
     qint64 rows=0;
+    qint64 conflictRetries=0;
+    qint64 skippedRows=0;
     bool applied=false,cancelled=false,rolledBack=false,partial=false,commitUnknown=false;
 };
 QString tableActionName(TableAction);

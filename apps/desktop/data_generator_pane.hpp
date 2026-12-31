@@ -64,6 +64,9 @@ public:
     void restoreView(const QJsonObject &state);
     quesail::TaskSpec buildBackgroundTaskSpec(const QString &title, const QString &scope) const;
 
+signals:
+    void tabTitleChanged(const QString &title);
+
 private:
     enum class OutputActionKind { None, OpenSql, OpenMongo, OpenEsRest };
 
@@ -71,14 +74,21 @@ private:
     void applyThemeStyles();
     void onConnectionChanged();
     void onScopeChanged();
+    void onSchemaFilterChanged();
     void onTargetObjectChanged();
     void onTargetObjectSelected(int index);
     void updateEngineUi();
     void loadScopesAsync(const QString &desiredScope = {});
+    void loadSchemasAsync(const QString &desiredSchema = {});
     void loadObjectsAsync(const QString &desiredObject = {});
     void loadTargetSchemaAsync(bool authenticateIfNeeded = true);
+    void emitTabTitle();
+    void updateFieldsHeaderTitle(const quesail::TableDefinition *def = nullptr);
+    void saveActiveMultiTableRules();
+    void onMultiTableRowSelectionChanged();
+    void displayMultiTableRowFields(const quesail::CatalogNode &node);
     void populateDefaultStarterFields();
-    void populateRelationalTableFields(const quesail::TableDefinition &def);
+    void populateRelationalTableFields(const quesail::TableDefinition &def, const QJsonObject &overrideRules = {});
     void populateDocumentFields(const QVector<quesail::DocumentFieldSpec> &fields);
     void addCustomFieldRow(const quesail::DocumentFieldSpec &spec = {});
     void applyFieldsColumnWidths(bool relationalMode);
@@ -135,6 +145,8 @@ private:
     QLabel *engineBadge_ = nullptr;
     QLabel *scopeLabel_ = nullptr;
     quesail::ui::Select *scopeSelect_ = nullptr;
+    QLabel *schemaLabel_ = nullptr;
+    quesail::ui::Select *schemaSelect_ = nullptr;
     QLabel *objectLabel_ = nullptr;
     quesail::ui::Select *objectSelect_ = nullptr;
     quesail::ui::Button *loadSchemaBtn_ = nullptr;
@@ -151,6 +163,8 @@ private:
     quesail::ui::TextInput *relSizeInput_ = nullptr;
     quesail::ui::TextInput *relSeedInput_ = nullptr;
     quesail::ui::Select *relOutputMode_ = nullptr;
+    quesail::ui::Select *relConflictPolicy_ = nullptr;
+    quesail::ui::Select *relCommitMode_ = nullptr;
     QWidget *relMultiTablePanel_ = nullptr;
     quesail::ui::Button *multiSelectAllBtn_ = nullptr;
     quesail::ui::Button *multiSelectNoneBtn_ = nullptr;
@@ -180,6 +194,7 @@ private:
     quesail::ui::Select *mongoOutputMode_ = nullptr;
 
     // Field rules grid + preview
+    QLabel *fieldsTitleLabel_ = nullptr;
     quesail::ui::Button *addFieldBtn_ = nullptr;
     quesail::ui::Button *removeFieldBtn_ = nullptr;
     quesail::ui::Button *resetFieldsBtn_ = nullptr;
@@ -213,11 +228,15 @@ private:
     std::optional<quesail::TableDefinition> relTableDef_;
     QVector<quesail::CatalogNode> relAvailableTables_;
     QHash<QString, quesail::TableDefinition> relCachedTableDefs_;
+    QHash<QString, QJsonObject> multiTableRuleOverrides_;
+    QString editingMultiTableKey_;
+    bool switchingMultiTableRow_ = false;
     bool lastMultiTableHasCycles_ = false;
     bool multiTableSelectionTouched_ = false;
     QStringList lastMultiTableCycleTables_;
     QString fullGeneratedScript_;
     QString pendingDesiredScope_;
+    QString pendingDesiredSchema_;
     QString pendingDesiredObject_;
     QString activeSchemaRequestKey_;
     QJsonArray pendingMultiTablePreset_;
@@ -225,6 +244,7 @@ private:
     QTimer *previewRefreshTimer_ = nullptr;
     QVector<QThread *> activeWorkers_;
     quint64 connectionRequestSeq_ = 0;
+    quint64 schemaListRequestSeq_ = 0;
     quint64 objectRequestSeq_ = 0;
     quint64 schemaRequestSeq_ = 0;
     quint64 multiTableRequestSeq_ = 0;

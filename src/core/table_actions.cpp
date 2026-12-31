@@ -3242,22 +3242,18 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             if (backgroundProgress) backgroundProgress({0, 0, TaskUnit::Rows, "正在校验字段规则与外键"});
             generation::generateTable(*db, p, task, cancel, out, [&](qint64 done, qint64 total) {
                 if (progress) progress(done, total);
-                if (backgroundProgress)
-                    backgroundProgress({done, total, TaskUnit::Rows,
-                                        done == total && p.driver!=K::IoTDb && p.driver!=K::Tdengine ? "正在提交事务" : "正在生成并写入"});
+                if (backgroundProgress) backgroundProgress({done, total, TaskUnit::Rows,
+                    done == total && p.driver!=K::IoTDb && p.driver!=K::Tdengine ? "正在提交事务" : "正在生成并写入"});
             }, literal, p.driver==K::DatabricksSql ? std::function<void()>(begin) :
-                p.driver==K::RisingWave ? std::function<void()>([&] {
-                    run("SET RW_IMPLICIT_FLUSH = true");
-                    irreversibleStarted=true;
-                }) :
-                warehouse || singleRequestTransport || isTrinoFamily(p.driver) || p.driver==K::Dremio ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{});
-            if (cql || p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb ||
-                kwdbSeries) return out;
+                p.driver==K::RisingWave ? std::function<void()>([&] { run("SET RW_IMPLICIT_FLUSH = true"); irreversibleStarted=true; }) :
+                warehouse || singleRequestTransport || isTrinoFamily(p.driver) || p.driver==K::Dremio ? std::function<void()>([&] { irreversibleStarted=true; }) : std::function<void()>{},
+                transaction ? std::function<void()>([&] { commit(); if (p.driver==K::SQLite) { run("BEGIN IMMEDIATE"); transaction=true; } else begin(); }) : std::function<void()>{}, transaction);
+            if (cql || p.driver==K::Tdengine || p.driver==K::IoTDb || p.driver==K::CnosDb || kwdbSeries) return out;
             if (!task.generation.preview) {
                 if (cancel->load()) fail("操作已停止");
                 if (p.driver!=K::RisingWave) commit();
                 out.applied = true;
-                out.report = quesail::trText(QString("已生成并写入 %1 行。")).arg(out.rows);
+                if (out.report.isEmpty()) out.report = quesail::trText(QString("已生成并写入 %1 行。")).arg(out.rows);
             }
         } else if (isInterSystems(p.driver) && (a==A::CopyStructure || a==A::CopyData)) {
             const auto source=readInterSystemsTable(*db,connection,task.node,cancel,true);

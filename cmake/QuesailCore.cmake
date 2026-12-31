@@ -182,6 +182,8 @@ set(quesail_core_sources
     src/core/data_edit_policy.cpp
     src/core/data_edit_warehouse.cpp
     src/core/data_generation.cpp
+    src/core/data_generation_conflict.cpp
+    src/core/data_generation_unique.cpp
     src/core/databend_routines.cpp
     src/core/document_data_generation.cpp
     src/core/exasol_routines.cpp

@@ -1,4 +1,5 @@
 #include "generation_rules.hpp"
+#include "data_generation_unique.hpp"
 #include "quesail/i18n.hpp"
 #include "generation_regex.hpp"
 #include <QDateTime>
@@ -1318,7 +1319,10 @@ Rule prepareRule(const TableColumn& column, const FieldType& type, DatabaseKind 
     }
     if (kind == QLatin1String("series")) {
         if (type.family != Family::Text) fail(QStringLiteral("文本加序号需要字符字段"));
-        return {kind, [value](qint64 row, Random&) { return value + QString::number(quint64(row) + 1); }, {}};
+        const qint64 start = nextId ? *nextId : 1;
+        return {kind, [value, start, type](qint64 row, Random&) {
+            return formatSeriesValue(value, start + row, type);
+        }, start};
     }
     if (kind == QLatin1String("number")) {
         if (type.family != Family::Integer && type.family != Family::Decimal && type.family != Family::Year)
