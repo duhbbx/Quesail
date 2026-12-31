@@ -1,3 +1,4 @@
+#include "quesail/migration_runtime.hpp"
 #include "quesail/version.hpp"
 #include "quesail/worker_protocol.hpp"
 
@@ -126,6 +127,7 @@ int main(int argc, char *argv[]) {
         return 2;
     }
 
+    quesail::installMigrationRuntimeHooks();
     quesail::WorkerRpcServer server(config);
     QString startError;
     if (!server.start(&startError)) {

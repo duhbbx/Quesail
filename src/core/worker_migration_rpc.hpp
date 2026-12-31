@@ -1,8 +1,7 @@
 #pragma once
 
 #include "quesail/cancellation.hpp"
-#include "quesail/database_types.hpp"
-#include "quesail/types.hpp"
+#include "quesail/worker_migration_hooks.hpp"
 
 #include <QJsonObject>
 #include <QJsonValue>
@@ -11,16 +10,6 @@
 #include <optional>
 
 namespace quesail {
-
-struct WorkerMigrationHelpers {
-    DatabaseKind (*parseDriverKind)(const QString &) = nullptr;
-    bool (*parseConnectionProfile)(const QJsonObject &,
-                                   const QString &,
-                                   ConnectionProfile &,
-                                   QString *) = nullptr;
-    QJsonObject (*makeSuccess)(const QJsonValue &, const QJsonValue &) = nullptr;
-    QJsonObject (*makeError)(const QJsonValue &, int, const QString &) = nullptr;
-};
 
 bool isMigrationFastLaneMethod(const QString &method);
 bool isMigrationQueryLaneMethod(const QString &method);

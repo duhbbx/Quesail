@@ -35,5 +35,5 @@ if(NOT QUESAIL_HARMONYOS)
     endif()
 
     add_executable(quesail-worker apps/tools/quesail_worker.cpp)
-    target_link_libraries(quesail-worker PRIVATE quesail_core)
+    target_link_libraries(quesail-worker PRIVATE quesail_core quesail_migration)
 endif()

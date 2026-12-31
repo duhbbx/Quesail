@@ -7,6 +7,7 @@
 #include "table_design.hpp"
 #include "types.hpp"
 
+#include <QHash>
 #include <QMetaType>
 #include <QString>
 #include <QStringList>
@@ -67,6 +68,26 @@ struct DataTransferReport {
     bool cancelled = false;
     QString error;
 };
+
+struct DataTransferMigrationHooks {
+    void (*reconcileColumnTypeAndDefault)(TableColumn &col,
+                                          DatabaseKind sourceKind,
+                                          DatabaseKind targetKind,
+                                          const QString &columnLabel,
+                                          QStringList &warnings) = nullptr;
+    void (*evaluateAndRewriteIndex)(TableObject &obj,
+                                    DatabaseKind sourceKind,
+                                    DatabaseKind targetKind,
+                                    const QVector<TableColumn> &targetColumns,
+                                    const QString &tableName,
+                                    QStringList &warnings) = nullptr;
+    bool (*rewriteRenamedIndexKeys)(TableObject &tobj,
+                                    DatabaseKind targetKind,
+                                    const QHash<QString, QString> &renamedIndexColumns) = nullptr;
+};
+
+void registerDataTransferMigrationHooks(const DataTransferMigrationHooks &hooks);
+DataTransferMigrationHooks dataTransferMigrationHooks();
 
 /** Maps a SQL column type string from sourceKind to an equivalent targetKind type. */
 QString mapColumnTypeBetweenDialects(const QString &sourceType, DatabaseKind sourceKind, DatabaseKind targetKind);

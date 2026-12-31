@@ -16,6 +16,7 @@ This directory documents durable engineering and architecture decisions for Ques
 | [0010](0010-schema-first-rpc-contracts.md) | Schema-First RPC Contracts & Legacy Monolith Ratchet | Accepted |
 | [0011](0011-quesail-engine-dual-mode-control-plane.md) | `QuesailEngine` Dual-Mode Headless Control Plane | Accepted |
 | [0012](0012-quesail-dba-modular-target.md) | Extract `quesail_dba` Standalone CMake Target | Accepted |
+| [0013](0013-quesail-migration-modular-target.md) | Extract `quesail_migration` Standalone CMake Target | Accepted |
 
 ## Strategic Blueprint
 

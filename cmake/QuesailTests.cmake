@@ -73,7 +73,7 @@ quesail_add_core_test(quesail-protocol-family-contract-tests quesail-protocol-fa
     LIBS ${QUESAIL_QT}::Network)
 quesail_add_desktop_test(quesail-all-connectors-ui-smoke-tests quesail-all-connectors-ui-smoke
     SOURCES tests/all_connectors_ui_smoke_test.cpp PCH)
-quesail_add_core_test(quesail-schema-compare-tests quesail-schema-compare SOURCES tests/schema_compare_test.cpp)
+quesail_add_core_test(quesail-schema-compare-tests quesail-schema-compare SOURCES tests/schema_compare_test.cpp LIBS quesail_migration)
 quesail_add_core_test(quesail-data-compare-tests quesail-data-compare SOURCES tests/data_compare_test.cpp)
 quesail_add_core_test(quesail-schema-data-compare-tests quesail-schema-data-compare SOURCES tests/schema_data_compare_test.cpp)
 quesail_add_core_test(quesail-schema-payload-codec-tests quesail-schema-payload-codec SOURCES tests/schema_payload_codec_test.cpp)
@@ -98,6 +98,7 @@ set_tests_properties(quesail-change-plan-card PROPERTIES ENVIRONMENT "QT_QPA_PLA
 quesail_add_core_test(quesail-rpc-contracts-tests quesail-rpc-contracts SOURCES tests/rpc_contracts_test.cpp)
 quesail_add_core_test(quesail-engine-tests quesail-engine SOURCES tests/quesail_engine_test.cpp TIMEOUT 30)
 quesail_add_core_test(quesail-dba-module-tests quesail-dba-module SOURCES tests/dba_module_boundary_test.cpp LIBS quesail_dba TIMEOUT 30)
+quesail_add_core_test(quesail-migration-module-tests quesail-migration-module SOURCES tests/migration_module_boundary_test.cpp LIBS quesail_migration TIMEOUT 30)
 quesail_add_desktop_test(quesail-search-index-ux-tests quesail-search-index-ux SOURCES tests/search_index_ux_test.cpp PCH)
 quesail_add_core_test(quesail-query-history-tests quesail-query-history SOURCES tests/query_history_test.cpp)
 quesail_add_core_test(quesail-xlsx-codec-tests quesail-xlsx-codec SOURCES tests/xlsx_codec_test.cpp)
@@ -177,7 +178,7 @@ quesail_add_core_test(quesail-sql-folding-dashboard-tests quesail-sql-folding-da
 quesail_add_core_test(quesail-sql-script-includes-tests quesail-sql-script-includes SOURCES tests/sql_script_includes_test.cpp)
 quesail_add_core_test(quesail-automation-team-sync-tests quesail-automation-team-sync SOURCES tests/automation_team_sync_test.cpp)
 quesail_add_core_test(quesail-automation-orchestration-tests quesail-automation-orchestration SOURCES tests/automation_orchestration_test.cpp)
-quesail_add_core_test(quesail-i18n-fk-tests quesail-i18n-fk SOURCES tests/i18n_fk_test.cpp)
+quesail_add_core_test(quesail-i18n-fk-tests quesail-i18n-fk SOURCES tests/i18n_fk_test.cpp LIBS quesail_migration)
 quesail_add_core_test(quesail-security-logging-tests quesail-security-logging SOURCES tests/security_logging_test.cpp TIMEOUT 60)
 quesail_add_core_test(quesail-git-keymap-tests quesail-git-keymap SOURCES tests/git_keymap_test.cpp)
 quesail_add_core_test(quesail-packaging-manifest-tests quesail-packaging-manifest
@@ -215,7 +216,7 @@ quesail_add_core_test(quesail-fault-injection-tests quesail-fault-injection
     TIMEOUT 30)
 quesail_add_core_test(quesail-worker-migration-rpc-tests quesail-worker-migration-rpc
     SOURCES tests/worker_migration_rpc_test.cpp
-    LIBS ${QUESAIL_QT}::Network SQLite::SQLite3
+    LIBS quesail_migration ${QUESAIL_QT}::Network SQLite::SQLite3
     TIMEOUT 90)
 quesail_add_core_test(quesail-ai-rag-mq-ssh-tests quesail-ai-rag-mq-ssh SOURCES tests/ai_rag_mq_ssh_test.cpp)
 quesail_add_core_test(quesail-enterprise-guard-tests quesail-enterprise-guard SOURCES tests/enterprise_guard_inspection_test.cpp)
@@ -411,11 +412,12 @@ quesail_add_core_test(quesail-mariadb-ops-tests quesail-mariadb-ops
 quesail_add_core_test(quesail-mariadb-deep-features-tests quesail-mariadb-deep-features
     SOURCES tests/mariadb_deep_features_test.cpp
     INCLUDES src/core
-    LIBS quesail_sql_lint
+    LIBS quesail_migration quesail_sql_lint
     TIMEOUT 30)
 
 quesail_add_core_test(quesail-mariadb-backup-rbac-tests quesail-mariadb-backup-rbac
     SOURCES tests/mariadb_backup_rbac_test.cpp
+    LIBS quesail_migration
     TIMEOUT 30)
 
 quesail_add_core_test(quesail-sqlite-table-metadata-tests quesail-sqlite-table-metadata
@@ -1023,7 +1025,8 @@ quesail_add_core_test(quesail-sql-optimizer-coverage-tests quesail-sql-optimizer
     SOURCES tests/sql_optimizer_coverage_test.cpp)
 
 quesail_add_core_test(quesail-core-migration-batch-coverage-tests quesail-core-migration-batch-coverage
-    SOURCES tests/core_migration_batch_coverage_test.cpp)
+    SOURCES tests/core_migration_batch_coverage_test.cpp
+    LIBS quesail_migration)
 
 quesail_add_desktop_test(quesail-navigation-actions-dispatch-tests quesail-navigation-actions-dispatch
     SOURCES tests/navigation_actions_dispatch_test.cpp

@@ -5,8 +5,6 @@
 #include "quesail/catalog.hpp"
 #include "quesail/data_edit.hpp"
 #include "quesail/database.hpp"
-#include "quesail/migration_ir.hpp"
-#include "migration_dialect_caps.hpp"
 #include "quesail/sql.hpp"
 #include "table_design_internal.hpp"
 
@@ -845,15 +843,11 @@ TableDefinition resolveEffectiveTargetDefinition(const DataTransferTablePlan &tp
     if (!renamedCols.isEmpty()) {
         for (auto &tobj : def.objects) {
             if (tobj.kind == TableObjectKind::Index && tobj.migrationIssue.isEmpty()) {
-                if (auto keys = parseIndexKeysToIr(tobj, targetKind); keys && !renamedIndexColumns.isEmpty()) {
-                    tobj.columns.clear();
-                    for (auto &key : *keys) {
-                        key.column = renamedIndexColumns.value(key.column.toCaseFolded(), key.column);
-                        tobj.columns.append(key.column);
-                    }
-                    tobj.expression = renderIndexKeysFromIr(*keys, targetKind);
+                const auto hooks = dataTransferMigrationHooks();
+                if (hooks.rewriteRenamedIndexKeys &&
+                    hooks.rewriteRenamedIndexKeys(tobj, targetKind, renamedIndexColumns)) {
+                    continue;
                 }
-                continue;
             }
             for (QString &c : tobj.columns) {
                 const auto it = renamedCols.constFind(c.toCaseFolded());
@@ -1394,10 +1388,13 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
                 if (col.autoIncrement) {
                     col.defaultExpression.clear();
                 } else if (!col.defaultExpression.trimmed().isEmpty()) {
-                    migration_caps::reconcileColumnTypeAndDefaultForTarget(
-                        col, source.driver, target.driver,
-                        srcDef.node.object + QLatin1Char('.') + col.name, plan.warnings);
-                    mappedType = col.type;
+                    const auto hooks = dataTransferMigrationHooks();
+                    if (hooks.reconcileColumnTypeAndDefault) {
+                        hooks.reconcileColumnTypeAndDefault(
+                            col, source.driver, target.driver,
+                            srcDef.node.object + QLatin1Char('.') + col.name, plan.warnings);
+                        mappedType = col.type;
+                    }
                 }
             } else if (col.autoIncrement && (isPostgresFamily(target.driver) || isOracleFamily(target.driver))) {
                 col.generation = QStringLiteral("BY DEFAULT");
@@ -1433,19 +1430,11 @@ DataTransferPlan planDataTransfer(const ConnectionProfile &source, const QString
                 if (!sameDialect) {
                     obj.tablespace.clear();
                     if (!obj.constraint) {
-                        const auto decision = evaluateIndexMigration(obj, source.driver, target.driver, dstDef.columns);
-                        obj.migrationIssue = decision.reason;
-                        if (decision.disposition == ConversionDisposition::Equivalent) {
-                            obj.expression = renderIndexKeysFromIr(decision.ir.keyColumns, target.driver);
-                            obj.columns.clear();
-                            for (const auto &key : decision.ir.keyColumns)
-                                obj.columns.append(key.column);
-                            if (decision.ir.storageKind == IndexStorageType::BTree && !decision.ir.clustered)
-                                obj.method.clear();
-                        } else {
-                            plan.warnings << quesail::trText(QStringLiteral("表 %1 的索引 %2（%3）：%4"))
-                                                 .arg(srcDef.node.object, obj.name,
-                                                      conversionDispositionLabel(decision.disposition), decision.reason);
+                        const auto hooks = dataTransferMigrationHooks();
+                        if (hooks.evaluateAndRewriteIndex) {
+                            hooks.evaluateAndRewriteIndex(
+                                obj, source.driver, target.driver, dstDef.columns,
+                                srcDef.node.object, plan.warnings);
                         }
                     }
                 }

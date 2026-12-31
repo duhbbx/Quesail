@@ -225,7 +225,6 @@ set(quesail_core_sources
     src/core/mariadb_ops.cpp
     src/core/mariadb_table_features.cpp
     src/core/mariadb_schema_compare.cpp
-    src/core/mariadb_migration.cpp
     src/core/mariadb_backup.cpp
     src/core/mariadb_rbac.cpp
     src/core/dameng_dba.cpp
@@ -416,8 +415,7 @@ set(quesail_core_sources
     src/core/service_bus_commands.cpp
     src/core/sqs_commands.cpp
     src/core/web_workbench.cpp
-    src/core/worker_migration_rpc.hpp
-    src/core/worker_migration_rpc.cpp
+    src/core/worker_migration_hooks.cpp
     src/core/worker_web_sync_rpc.hpp
     src/core/worker_web_sync_rpc.cpp
     src/core/worker_sql_outline.hpp
@@ -483,23 +481,6 @@ set(quesail_core_sources
     src/core/local_file_analytics.cpp
     src/core/config_watch_ops.cpp
     src/core/memory_diagnostics.cpp
-    src/core/migration_agent.cpp
-    src/core/migration_assessment.cpp
-    src/core/migration_dialect_caps.cpp
-    src/core/migration_procedural_lower.cpp
-    src/core/migration_sequence_emulation.cpp
-    src/core/migration_procedural_control.cpp
-    src/core/migration_package_decompose.cpp
-    src/core/migration_query_rewrite.cpp
-    src/core/migration_engine.cpp
-    src/core/migration_engine_context.cpp
-    src/core/migration_engine_exec.cpp
-    src/core/migration_engine_sql.cpp
-    src/core/migration_engine_verify.cpp
-    src/core/migration_ir.cpp
-    src/core/migration_partition.cpp
-    src/core/migration_memory.cpp
-    src/core/migration_task.cpp
     src/core/mq_payload_codec.cpp
     src/core/schema_payload_codec.cpp
     src/core/local_wire_proxy.cpp

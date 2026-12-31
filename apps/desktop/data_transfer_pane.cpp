@@ -1,4 +1,5 @@
 #include "data_transfer_internal.hpp"
+#include "quesail/migration_runtime.hpp"
 #include "task_tracker.hpp"
 
 using namespace quesail::desktop::data_transfer_detail;
@@ -8,12 +9,10 @@ DataTransferPane::DataTransferPane(
     std::function<std::optional<quesail::ConnectionProfile>(const QString &)> authenticate,
     QString dataDirectory,
     QWidget *parent)
-    : WorkspacePane(parent),
-      profiles_(profiles),
-      authenticate_(std::move(authenticate)),
+    : WorkspacePane(parent), profiles_(profiles), authenticate_(std::move(authenticate)),
       dataDirectory_(std::move(dataDirectory)) {
     kind = quesail::WorkspaceTabKind::Definition;
-    setObjectName(QStringLiteral("dataTransferPane"));
+    setObjectName(QStringLiteral("dataTransferPane")); quesail::installMigrationRuntimeHooks();
     savedTasks_ = quesail::listMigrationTasks(taskDirectory());
     currentTask_.taskId = generateUniqueTaskId(savedTasks_);
     currentTask_.title = quesail::generateUniqueMigrationTaskTitle(taskDirectory());

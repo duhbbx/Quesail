@@ -1,3 +1,4 @@
+#include "quesail/migration_runtime.hpp"
 #include "quesail/worker_protocol.hpp"
 
 #include <QDir>
@@ -48,6 +49,10 @@ class WorkerMigrationRpcTest final : public QObject {
     Q_OBJECT
 
 private slots:
+    void initTestCase() {
+        quesail::installMigrationRuntimeHooks();
+    }
+
     void sqlBatchAssessAndLiveMigrationRoundTrip() {
         QTemporaryDir dir;
         QVERIFY(dir.isValid());

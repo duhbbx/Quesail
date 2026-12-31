@@ -1,5 +1,5 @@
 #include "quesail/worker_protocol.hpp"
-#include "worker_migration_rpc.hpp"
+#include "quesail/worker_migration_hooks.hpp"
 #include "worker_web_sync_rpc.hpp"
 #include "worker_protocol_ext.hpp"
 #include "worker_sql_outline.hpp"
@@ -287,7 +287,7 @@ bool isFastLaneMethod(const QString &method) {
            method == QLatin1String("worker.rollback_plan") || method == QLatin1String("worker.format_sql") ||
            method == QLatin1String("worker.outline_sql") ||
            method == QLatin1String("worker.export_result") || method == QLatin1String("worker.server_ops_parse") ||
-           method == QLatin1String("worker.cancel") || isMigrationFastLaneMethod(method) || isWebSyncFastLaneMethod(method);
+           method == QLatin1String("worker.cancel") || (workerMigrationRpcHook().isFastLane && workerMigrationRpcHook().isFastLane(method)) || isWebSyncFastLaneMethod(method);
 }
 
 bool isQueryLaneMethod(const QString &method) {
@@ -296,7 +296,7 @@ bool isQueryLaneMethod(const QString &method) {
            method == QLatin1String("worker.schema_compare") || method == QLatin1String("worker.data_compare") ||
            method == QLatin1String("worker.object_dependencies") || method == QLatin1String("worker.health_inspect") ||
            method == QLatin1String("worker.slow_sql") || method == QLatin1String("worker.db_monitor") ||
-           method == QLatin1String("worker.kill_session") || method == QLatin1String("worker.table_child_batch") || isMigrationQueryLaneMethod(method) || isWebSyncQueryLaneMethod(method);
+           method == QLatin1String("worker.kill_session") || method == QLatin1String("worker.table_child_batch") || (workerMigrationRpcHook().isQueryLane && workerMigrationRpcHook().isQueryLane(method)) || isWebSyncQueryLaneMethod(method);
 }
 
 QString catalogObjectHealthKey(CatalogObjectHealth health) {
@@ -2415,10 +2415,9 @@ QJsonObject WorkerRpcServer::Impl::executeMethod(const QString &method,
     if (method == QLatin1String("worker.cancel"))
         return handleCancel(id, params);
 
-    if (auto mig = dispatchMigrationWorkerRpc(method, id, params, cancel,
-            {&parseWorkerDriverKind, &parseWorkerConnectionProfile, &makeRpcSuccessObject,
-             [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); }}))
-        return *mig;
+    if (const auto migHook = workerMigrationRpcHook(); migHook.dispatch)
+        if (auto mig = migHook.dispatch(method, id, params, cancel, {&parseWorkerDriverKind, &parseWorkerConnectionProfile, &makeRpcSuccessObject, [](const QJsonValue &i, int c, const QString &m) { return makeRpcErrorObject(i, c, m); }}))
+            return *mig;
     if (auto ws = dispatchWebSyncWorkerRpc(method, id, params, cancel,
             {&parseWorkerDriverKind, &parseWorkerConnectionProfile,
              [this](const QString &t, const QString &cid, const QString &db, const QString &sc) { return lookupCachedMetadata(t, cid, db, sc); },

@@ -27,6 +27,7 @@ endif()
 
 include(cmake/QuesailCore.cmake)
 include(cmake/QuesailDba.cmake)
+include(cmake/QuesailMigration.cmake)
 include(cmake/QuesailRedis.cmake)
 include(cmake/QuesailExtendedDrivers.cmake)
 include(cmake/QuesailNativeDrivers.cmake)
