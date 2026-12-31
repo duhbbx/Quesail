@@ -427,6 +427,38 @@ private slots:
         QVERIFY(submenu->findChild<QAction *>(QStringLiteral("dbaLiveMonitorAction")) != nullptr);
         QVERIFY(submenu->findChild<QAction *>(QStringLiteral("dbaHealthReportAction")) != nullptr);
     }
+
+    void loopbackClusterSkipsUnreachableContainerReplicationIps() {
+        ConnectionProfile p;
+        p.driver = DatabaseKind::OpenGauss;
+        p.host = QStringLiteral("127.0.0.1:25434,127.0.0.1:25435,127.0.0.1:25436");
+        p.port = 25434;
+        p.database = QStringLiteral("postgres");
+
+        OpenGaussClusterMember m1;
+        m1.nodeName = QStringLiteral("WalSender to Standby1");
+        m1.role = QStringLiteral("Standby");
+        m1.peerAddr = QStringLiteral("172.29.0.11:25432");
+
+        OpenGaussClusterMember m2;
+        m2.nodeName = QStringLiteral("WalSender to Standby2");
+        m2.role = QStringLiteral("Standby");
+        m2.peerAddr = QStringLiteral("172.29.0.12:25432");
+
+        OpenGaussClusterMember mLocal;
+        mLocal.nodeName = QStringLiteral("dn_local_extra");
+        mLocal.role = QStringLiteral("Standby");
+        mLocal.peerAddr = QStringLiteral("127.0.0.1:25437");
+
+        const auto targets = resolveClusterTargetsFromProfile(p, {m1, m2, mLocal});
+        QCOMPARE(int(targets.size()), 4);
+        for (const auto &t : targets) {
+            QVERIFY2(t.host == QLatin1String("127.0.0.1"),
+                     qPrintable(QStringLiteral("Unexpected non-loopback endpoint: %1").arg(t.host)));
+        }
+        QCOMPARE(targets.at(3).port, 25437);
+        QCOMPARE(targets.at(3).label, QStringLiteral("dn_local_extra"));
+    }
 };
 
 QTEST_MAIN(OpenGaussClusterTest)

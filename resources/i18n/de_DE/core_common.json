@@ -6318,6 +6318,7 @@
     "无效的远程或本地文件路径": "Ungültiger entfernter oder lokaler Dateipfad",
     "无效的远程文件路径": "Ungültiger entfernter Dateipfad",
     "无效视图 · %1": "Ungültige View · %1",
+    "无权访问 snapshot 模式": "Keine Berechtigung für das Schema snapshot",
     "无法为此 JDBC 会话启用可串行化事务。": "Für diese JDBC-Sitzung konnte keine serialisierbare Transaktion aktiviert werden.",
     "无法从 Hive 视图定义确定安全的创建顺序。": "Aus den Hive-Ansichtsdefinitionen konnte keine sichere Erstellungsreihenfolge ermittelt werden.",
     "无法从此处管理 Nacos 全局管理员角色。": "Die globale Nacos-Administratorrolle kann von hier aus nicht verwaltet werden.",

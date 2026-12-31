@@ -3,6 +3,7 @@
 #include "cluster_broadcast_page.hpp"
 
 #include "components.hpp"
+#include "dba_cluster_attach.hpp"
 #include "editor.hpp"
 #include "message_dialog.hpp"
 #include "quesail/cluster_endpoints.hpp"
@@ -90,6 +91,7 @@ QTableWidget *ClusterSqlBroadcastPage::makeTable(const QStringList &headers,
     t->horizontalHeader()->setStretchLastSection(true);
     for (int i = 0; i < int(widths.size()) && i < t->columnCount(); ++i)
         t->setColumnWidth(i, widths.at(i));
+    autoFitTableColumns(t);
     return t;
 }
 
@@ -258,17 +260,26 @@ int ClusterSqlBroadcastPage::targetCount() const {
 }
 
 void ClusterSqlBroadcastPage::reloadTargetsTable() {
+    QHash<QString, Qt::CheckState> savedStates;
+    for (int r = 0; r < targetsTable_->rowCount(); ++r) {
+        auto *chkItem = targetsTable_->item(r, 0);
+        auto *addrItem = targetsTable_->item(r, 2);
+        if (chkItem && addrItem && !addrItem->text().trimmed().isEmpty())
+            savedStates.insert(addrItem->text().trimmed().toLower(), chkItem->checkState());
+    }
     targetsTable_->setRowCount(int(targets_.size()));
     for (int r = 0; r < int(targets_.size()); ++r) {
         const auto &t = targets_.at(r);
+        const QString addr = t.host + QLatin1Char(':') + QString::number(t.port);
         auto *chk = new QTableWidgetItem();
         chk->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
-        chk->setCheckState(Qt::Checked);
+        chk->setCheckState(savedStates.value(addr.toLower(), Qt::Checked));
         targetsTable_->setItem(r, 0, chk);
         targetsTable_->setItem(r, 1, roItem(t.label));
-        targetsTable_->setItem(r, 2, roItem(t.host + QLatin1Char(':') + QString::number(t.port)));
+        targetsTable_->setItem(r, 2, roItem(addr));
         targetsTable_->setItem(r, 3, roItem(t.role));
     }
+    autoFitTableColumns(targetsTable_);
 }
 
 void ClusterSqlBroadcastPage::mergeDiscoveredEndpoints(const QVector<ClusterMemberEndpoint> &endpoints) {
@@ -479,6 +490,7 @@ void ClusterSqlBroadcastPage::populateResults(const ClusterSqlBroadcastResult &r
             o.targetLabel, o.endpoint, o.role, status,
             QString::number(o.durationMs), QString::number(int(o.rows.size())), info});
     }
+    autoFitTableColumns(outcomeTable_);
     if (outcomeTable_->rowCount() > 0) {
         outcomeTable_->selectRow(0);
         showNodeDetail(0);
@@ -513,6 +525,7 @@ void ClusterSqlBroadcastPage::populateResults(const ClusterSqlBroadcastResult &r
             setRowCells(mergedTable_, mr, cells);
         }
     }
+    autoFitTableColumns(mergedTable_);
 
     if (driftKeySelect_) {
         const QSignalBlocker blocker(driftKeySelect_);
@@ -575,6 +588,7 @@ void ClusterSqlBroadcastPage::rebuildDriftView() {
     driftSummaryLabel_->setText(
         trText(QStringLiteral("共 %1 项 · 差异 %2 项 · 一致 %3 项"))
             .arg(lastDrift_.totalKeys).arg(lastDrift_.driftedKeys).arg(lastDrift_.consistentKeys));
+    autoFitTableColumns(driftTable_);
 }
 
 void ClusterSqlBroadcastPage::showNodeDetail(int row) {
@@ -587,6 +601,7 @@ void ClusterSqlBroadcastPage::showNodeDetail(int row) {
         detailTable_->setHorizontalHeaderLabels(QStringList{trText(QStringLiteral("详情"))});
         detailTable_->setRowCount(1);
         detailTable_->setItem(0, 0, roItem(o.succeeded ? trText(QStringLiteral("影响 %1 行")).arg(o.affectedRows) : o.error));
+        autoFitTableColumns(detailTable_);
         return;
     }
     detailTable_->setColumnCount(int(o.columns.size()));
@@ -597,6 +612,7 @@ void ClusterSqlBroadcastPage::showNodeDetail(int row) {
         for (int c = 0; c < int(o.columns.size()) && c < int(rowData.size()); ++c)
             detailTable_->setItem(r, c, roItem(rowData.at(c).isNull() ? QString{} : rowData.at(c).toString()));
     }
+    autoFitTableColumns(detailTable_);
 }
 
 void ClusterSqlBroadcastPage::refreshThemeStyles() {

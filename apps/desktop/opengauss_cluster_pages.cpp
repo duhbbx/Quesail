@@ -3,6 +3,7 @@
 #include "opengauss_cluster_pages.hpp"
 
 #include "components.hpp"
+#include "dba_cluster_attach.hpp"
 #include "editor.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/i18n.hpp"
@@ -149,6 +150,7 @@ QTableWidget *OpenGaussClusterMonitorPage::makeTable(const QStringList &headers,
     t->horizontalHeader()->setStretchLastSection(true);
     for (int i = 0; i < int(widths.size()) && i < t->columnCount(); ++i)
         t->setColumnWidth(i, widths.at(i));
+    autoFitTableColumns(t);
     return t;
 }
 
@@ -390,6 +392,7 @@ void OpenGaussClusterMonitorPage::populateTopology(const QVector<OpenGaussCluste
             ? QStringLiteral("-") : (m.senderLsn + QStringLiteral(" / ") + m.replayLsn);
         setRowCells(topologyTable_, r, QStringList{m.nodeName, m.role, m.dbState, m.syncState, m.localAddr, m.peerAddr, lsn});
     }
+    autoFitTableColumns(topologyTable_);
 }
 
 void OpenGaussClusterMonitorPage::populateOsMetrics(const OpenGaussOsSummary &summary) {
@@ -398,6 +401,7 @@ void OpenGaussClusterMonitorPage::populateOsMetrics(const OpenGaussOsSummary &su
         const auto &m = summary.metrics.at(r);
         setRowCells(osTable_, r, QStringList{m.name, m.category, m.value, m.comments});
     }
+    autoFitTableColumns(osTable_);
 }
 
 void OpenGaussClusterMonitorPage::populateFileIo(const QVector<OpenGaussFileIoStat> &stats) {
@@ -409,6 +413,7 @@ void OpenGaussClusterMonitorPage::populateFileIo(const QVector<OpenGaussFileIoSt
             QString::number(s.avgReadMs, 'f', 2), QString::number(s.avgWriteMs, 'f', 2),
             fmtBytes(s.readBytes), fmtBytes(s.writeBytes)});
     }
+    autoFitTableColumns(ioTable_);
 }
 
 void OpenGaussClusterMonitorPage::populateStorage(const QVector<OpenGaussStorageEntry> &entries) {
@@ -417,6 +422,7 @@ void OpenGaussClusterMonitorPage::populateStorage(const QVector<OpenGaussStorage
         const auto &e = entries.at(r);
         setRowCells(storageTable_, r, QStringList{e.name, e.kind, e.sizePretty, e.location});
     }
+    autoFitTableColumns(storageTable_);
 }
 
 void OpenGaussClusterMonitorPage::populatePartitions(const QVector<OpenGaussPartitionTableSummary> &parts) {
@@ -427,6 +433,7 @@ void OpenGaussClusterMonitorPage::populatePartitions(const QVector<OpenGaussPart
             ? QStringLiteral("-") : (p.distributionType + (p.distributionColumns.isEmpty() ? QString{} : (QStringLiteral("(") + p.distributionColumns + QLatin1Char(')'))));
         setRowCells(partTable_, r, QStringList{p.schema, p.tableName, p.strategy, QString::number(p.partitionCount), dist, p.sizePretty});
     }
+    autoFitTableColumns(partTable_);
 }
 
 void OpenGaussClusterMonitorPage::refreshThemeStyles() {

@@ -147,6 +147,7 @@ private:
 
     // Page 1: WDR & Top SQL
     QLabel *wdrNoteLabel_ = nullptr;
+    QFrame *wdrPermBanner_ = nullptr;
     NumberInput *wdrLimitSpin_ = nullptr;
     PushButton *wdrRefreshBtn_ = nullptr;
     PushButton *wdrCreateBtn_ = nullptr;

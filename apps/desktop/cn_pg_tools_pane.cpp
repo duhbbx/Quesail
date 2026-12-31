@@ -232,6 +232,7 @@ QTableWidget *CnPgToolsPane::makeStyledTable(const QStringList &headers,
         if (widths.at(i) > 0)
             table->setColumnWidth(i, widths.at(i));
     }
+    autoFitTableColumns(table);
     return table;
 }
 
@@ -436,6 +437,30 @@ QWidget *CnPgToolsPane::buildWdrAndSlowSqlPage() {
     wBar->addWidget(wdrRefreshBtn_);
     wBar->addWidget(wdrCreateBtn_);
     wLayout->addLayout(wBar);
+
+    wdrPermBanner_ = makeCard(wdrCard);
+    wdrPermBanner_->setObjectName(QStringLiteral("cnPgWdrPermBanner"));
+    auto *pLay = new QVBoxLayout(wdrPermBanner_);
+    pLay->setContentsMargins(12, 10, 12, 10); pLay->setSpacing(6);
+    auto *pTop = new QHBoxLayout();
+    pTop->addWidget(makeBadgeLabel(trText(QStringLiteral("权限不足")), QStringLiteral("warning"), wdrPermBanner_));
+    auto *pHint = new QLabel(trText(QStringLiteral("WDR 需要 monitoradmin / sysadmin 权限，可用管理员账号执行以下授权 SQL：")), wdrPermBanner_);
+    pHint->setWordWrap(true); pTop->addWidget(pHint, 1);
+    auto *copyGrantBtn = new PushButton(trText(QStringLiteral("复制授权 SQL")), wdrPermBanner_);
+    copyGrantBtn->setObjectName(QStringLiteral("cnPgCopyWdrGrantBtn"));
+    const QString grantSql = buildCnPgWdrGrantGuidanceSql(profile_.user);
+    connect(copyGrantBtn, &PushButton::clicked, this, [this, grantSql] {
+        if (auto *cb = QApplication::clipboard()) cb->setText(grantSql);
+        setStatusMessage(trText(QStringLiteral("已复制 WDR 授权 SQL")));
+    });
+    pTop->addWidget(copyGrantBtn); pLay->addLayout(pTop);
+    auto *grantLabel = new QLabel(grantSql, wdrPermBanner_);
+    grantLabel->setObjectName(QStringLiteral("cnPgWdrGrantSql"));
+    grantLabel->setProperty("i18nSkip", true);
+    grantLabel->setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
+    grantLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    pLay->addWidget(grantLabel); wLayout->addWidget(wdrPermBanner_);
+    wdrPermBanner_->setVisible(false);
 
     wdrTable_ = makeStyledTable(
         QStringList{trText(QStringLiteral("快照 ID")), trText(QStringLiteral("开始时间")),
@@ -970,6 +995,7 @@ void CnPgToolsPane::startWorker(
 }
 
 void CnPgToolsPane::finishWorkerWithError(const QString &error) {
+    if (wdrPermBanner_ && isCnPgWdrPermissionError(error)) wdrPermBanner_->setVisible(true);
     appendConsole(error);
     setHeaderBadge(trText(QStringLiteral("失败")), QStringLiteral("danger"));
     setStatusMessage(error, QStringLiteral("danger"));
@@ -1154,6 +1180,7 @@ void CnPgToolsPane::onLoadWdrSnapshots() {
                             self->finishWorkerWithError(err);
                             return;
                         }
+                        if (self->wdrPermBanner_) self->wdrPermBanner_->setVisible(false);
                         self->populateWdrTable(snaps);
                         self->setHeaderBadge(trText(QStringLiteral("在线")), QStringLiteral("success"));
                         self->setStatusMessage(trText(QStringLiteral("已读取 %1 个 WDR 快照")).arg(int(snaps.size())));
@@ -1355,6 +1382,7 @@ void CnPgToolsPane::populateParamsTable(const QVector<CnPgParamEntry> &entries) 
         paramsTable_->setItem(r, 4, makeTextItem(healthBadgeText(e.healthLevel), Qt::AlignCenter));
         paramsTable_->setItem(r, 5, makeTextItem(e.healthHint));
     }
+    autoFitTableColumns(paramsTable_);
 }
 
 void CnPgToolsPane::populateWdrTable(const QVector<CnPgWdrSnapshot> &snapshots) {
@@ -1366,6 +1394,7 @@ void CnPgToolsPane::populateWdrTable(const QVector<CnPgWdrSnapshot> &snapshots) 
         wdrTable_->setItem(r, 2, makeTextItem(s.endTime));
         wdrTable_->setItem(r, 3, makeTextItem(s.status, Qt::AlignCenter));
     }
+    autoFitTableColumns(wdrTable_);
 }
 
 void CnPgToolsPane::populateTopSqlTable(const QVector<CnPgTopSqlEntry> &entries) {
@@ -1381,6 +1410,7 @@ void CnPgToolsPane::populateTopSqlTable(const QVector<CnPgTopSqlEntry> &entries)
         topSqlTable_->setItem(r, 6, makeTextItem(e.dbName));
         topSqlTable_->setItem(r, 7, makeTextItem(e.queryText.simplified().left(160)));
     }
+    autoFitTableColumns(topSqlTable_);
 }
 
 void CnPgToolsPane::populateReplicationTable(const QVector<CnPgReplicationEntry> &entries) {
@@ -1398,6 +1428,7 @@ void CnPgToolsPane::populateReplicationTable(const QVector<CnPgReplicationEntry>
         replTable_->setItem(r, 8, makeTextItem(e.sentLsn));
         replTable_->setItem(r, 9, makeTextItem(e.replayLsn));
     }
+    autoFitTableColumns(replTable_);
 }
 
 void CnPgToolsPane::populateLockWaitsTable(const QVector<CnPgLockWaitEntry> &entries) {
@@ -1414,6 +1445,7 @@ void CnPgToolsPane::populateLockWaitsTable(const QVector<CnPgLockWaitEntry> &ent
         lockTable_->setItem(r, 7, makeTextItem(e.lockMode, Qt::AlignCenter));
         lockTable_->setItem(r, 8, makeTextItem(e.relationName));
     }
+    autoFitTableColumns(lockTable_);
 }
 
 void CnPgToolsPane::populateTablespacesTable(const QVector<CnPgTablespaceInfo> &entries) {
@@ -1426,6 +1458,7 @@ void CnPgToolsPane::populateTablespacesTable(const QVector<CnPgTablespaceInfo> &
         tsTable_->setItem(r, 3, makeTextItem(QString::number(t.sizeBytes), Qt::AlignRight | Qt::AlignVCenter));
         tsTable_->setItem(r, 4, makeTextItem(t.sizePretty, Qt::AlignRight | Qt::AlignVCenter));
     }
+    autoFitTableColumns(tsTable_);
 }
 
 void openCnPgToolsPane(MainWindow *window, const ConnectionProfile &profile, int initialPage) {

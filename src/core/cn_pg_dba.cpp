@@ -5,6 +5,7 @@
 #include "quesail/database.hpp"
 #include "quesail/i18n.hpp"
 
+#include <QRegularExpression>
 #include <QStringList>
 #include <QVariant>
 
@@ -460,6 +461,39 @@ QString cnPgTopSqlFallbackNote(DatabaseKind kind) {
         return trText(QStringLiteral("KingbaseES 使用 sys_stat_statements 采集 Top SQL；若视图不存在，请在 shared_preload_libraries 中加载 sys_stat_statements 并执行 CREATE EXTENSION sys_stat_statements;（WDR 快照为 openGauss/GaussDB/MogDB 专属特性）"));
     }
     return trText(QStringLiteral("openGauss / GaussDB / MogDB 使用 DBE_PERF.statement 与 snapshot.snapshot；查看或创建快照需要 enable_wdr_snapshot = on 且账号具备 sysadmin / monitoradmin 权限（或 snapshot 模式授权）"));
+}
+
+bool isCnPgWdrPermissionError(const QString &error) {
+    const QString lower = error.toLower();
+    if (lower.contains(QLatin1String("permission denied")) &&
+        (lower.contains(QLatin1String("snapshot")) || lower.contains(QLatin1String("create_wdr_snapshot")))) {
+        return true;
+    }
+    return error.contains(QStringLiteral("无权访问 snapshot 模式"));
+}
+
+QString buildCnPgWdrGrantGuidanceSql(const QString &username) {
+    const QString trimmed = username.trimmed();
+    QString ident;
+    if (trimmed.isEmpty()) {
+        ident = QStringLiteral("<username>");
+    } else {
+        static const QRegularExpression kSimpleIdent(QStringLiteral("^[a-z_][a-z0-9_]*$"));
+        if (kSimpleIdent.match(trimmed).hasMatch()) {
+            ident = trimmed;
+        } else {
+            QString escaped = trimmed;
+            escaped.replace(QLatin1Char('"'), QStringLiteral("\"\""));
+            ident = QLatin1Char('"') + escaped + QLatin1Char('"');
+        }
+    }
+    return QStringLiteral(
+               "-- Option 1 (recommended): grant monitoradmin role\n"
+               "ALTER USER %1 MONADMIN;\n"
+               "-- Option 2 (read-only WDR list in postgres database)\n"
+               "GRANT USAGE ON SCHEMA snapshot TO %1;\n"
+               "GRANT SELECT ON snapshot.snapshot TO %1;")
+        .arg(ident);
 }
 
 QString formatCnPgWdrErrorMessage(const QString &rawError) {

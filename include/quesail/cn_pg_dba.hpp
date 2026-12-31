@@ -77,6 +77,8 @@ struct CnPgTopSqlEntry {
 };
 
 QString cnPgTopSqlFallbackNote(DatabaseKind kind);
+bool isCnPgWdrPermissionError(const QString &error);
+QString buildCnPgWdrGrantGuidanceSql(const QString &username);
 QString formatCnPgWdrErrorMessage(const QString &rawError);
 QString buildCnPgWdrSnapshotListSql(DatabaseKind kind, int limit = 30);
 QString buildCnPgCreateWdrSnapshotSql(DatabaseKind kind);

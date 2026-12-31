@@ -7,6 +7,9 @@
 #include "theme_style.hpp"
 
 #include <QApplication>
+#include <QClipboard>
+#include <QFrame>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QPlainTextEdit>
@@ -450,6 +453,41 @@ private slots:
         QCOMPARE(hostEdit->text(), QStringLiteral("127.0.0.1"));
         QCOMPARE(portSpin->value(), 25432);
         QVERIFY(pane.findChild<QPushButton *>(QStringLiteral("cnPgCloseBtn")) == nullptr);
+    }
+
+    void wdrPermissionGuidanceHelperAndBanner() {
+        QVERIFY(isCnPgWdrPermissionError(QStringLiteral("ERROR: permission denied for schema snapshot")));
+        QVERIFY(isCnPgWdrPermissionError(QStringLiteral("ERROR: permission denied for function create_wdr_snapshot")));
+        QVERIFY(isCnPgWdrPermissionError(formatCnPgWdrErrorMessage(QStringLiteral("permission denied for schema snapshot"))));
+        QVERIFY(!isCnPgWdrPermissionError(QStringLiteral("ERROR: relation \"snapshot.snapshot\" does not exist")));
+        QVERIFY(!isCnPgWdrPermissionError(QStringLiteral("timeout")));
+
+        const QString simple = buildCnPgWdrGrantGuidanceSql(QStringLiteral("app_user"));
+        QVERIFY(simple.contains(QStringLiteral("ALTER USER app_user MONADMIN;")));
+        QVERIFY(simple.contains(QStringLiteral("GRANT USAGE ON SCHEMA snapshot TO app_user;")));
+        QVERIFY(simple.contains(QStringLiteral("GRANT SELECT ON snapshot.snapshot TO app_user;")));
+
+        const QString special = buildCnPgWdrGrantGuidanceSql(QStringLiteral("App\"Admin"));
+        QVERIFY(special.contains(QStringLiteral("ALTER USER \"App\"\"Admin\" MONADMIN;")));
+
+        const QString empty = buildCnPgWdrGrantGuidanceSql(QString{});
+        QVERIFY(empty.contains(QStringLiteral("ALTER USER <username> MONADMIN;")));
+
+        ConnectionProfile og;
+        og.id = QStringLiteral("og-wdr-test");
+        og.driver = DatabaseKind::OpenGauss;
+        og.user = QStringLiteral("ops_reader");
+        ui::CnPgToolsPane pane(og, true);
+        auto *banner = pane.findChild<QFrame *>(QStringLiteral("cnPgWdrPermBanner"));
+        auto *sqlLabel = pane.findChild<QLabel *>(QStringLiteral("cnPgWdrGrantSql"));
+        auto *copyBtn = pane.findChild<QPushButton *>(QStringLiteral("cnPgCopyWdrGrantBtn"));
+        QVERIFY(banner && sqlLabel && copyBtn);
+        QVERIFY(banner->isHidden());
+        QVERIFY(sqlLabel->text().contains(QStringLiteral("ops_reader")));
+        if (auto *cb = QApplication::clipboard()) cb->clear();
+        copyBtn->click();
+        if (auto *cb = QApplication::clipboard())
+            QCOMPARE(cb->text(), buildCnPgWdrGrantGuidanceSql(QStringLiteral("ops_reader")));
     }
 };
 

@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <exception>
@@ -21,6 +22,16 @@
 
 namespace quesail {
 namespace {
+
+bool isLoopbackHost(const QString &rawHost) {
+    QString host = rawHost.trimmed().toLower();
+    if (host.startsWith(QLatin1Char('[')) && host.endsWith(QLatin1Char(']')))
+        host = host.mid(1, int(host.size()) - 2);
+    return host == QLatin1String("localhost") ||
+           host.startsWith(QLatin1String("127.")) ||
+           host == QLatin1String("::1") ||
+           host == QLatin1String("0:0:0:0:0:0:0:1");
+}
 
 QString rewriteSingleNodeUrl(const QString &rawUrl,
                              const QString &host,
@@ -420,9 +431,19 @@ QVector<ClusterSqlTarget> resolveGenericClusterTargets(
         for (const auto &ep : parseClusterEndpoints(profile.host, defaultPort))
             addEndpoint(ep.host, ep.port > 0 ? ep.port : defaultPort, {}, {});
     }
+    const bool allConfiguredLoopback = !targets.isEmpty() &&
+        std::all_of(targets.cbegin(), targets.cend(),
+                    [](const ClusterSqlTarget &t) { return isLoopbackHost(t.host); });
     for (const auto &m : discovered) {
-        if (!m.host.trimmed().isEmpty())
-            addEndpoint(m.host, m.port > 0 ? m.port : defaultPort, m.role, m.nodeName);
+        if (m.host.trimmed().isEmpty())
+            continue;
+        const int fallback = m.port > 0 ? m.port : defaultPort;
+        const auto parsed = parseClusterEndpoints(m.host, fallback);
+        if (parsed.isEmpty())
+            continue;
+        if (allConfiguredLoopback && !isLoopbackHost(parsed.first().host))
+            continue;
+        addEndpoint(m.host, fallback, m.role, m.nodeName);
     }
     return targets;
 }

@@ -32,11 +32,13 @@
 #include <QComboBox>
 #include <QContextMenuEvent>
 #include <QGridLayout>
+#include <QHeaderView>
 #include <QLineEdit>
 #include <QMenu>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QTableWidget>
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -961,6 +963,35 @@ private slots:
         QVERIFY(capturedRef.key.isEmpty());
         QCOMPARE(capturedTable.object, QStringLiteral("customers"));
     }
+
+    void autoFitTableColumnsFitsHeadersAndContentWithoutResizeToContents() {
+        QTableWidget table(2, 3);
+        table.setHorizontalHeaderLabels(QStringList{
+            QStringLiteral("节点"),
+            QStringLiteral("耗时(ms) 较长表头"),
+            QStringLiteral("摘要/错误"),
+        });
+        const QString longNode = QStringLiteral("WalSender to Standby[dn_6002]");
+        table.setItem(0, 0, new QTableWidgetItem(longNode));
+        table.setItem(0, 1, new QTableWidgetItem(QStringLiteral("15")));
+        table.setItem(0, 2, new QTableWidgetItem(QStringLiteral("x").repeated(200)));
+        table.setColumnWidth(0, 60);
+        table.setColumnWidth(1, 50);
+
+        quesail::ui::autoFitTableColumns(&table, 56, 360);
+
+        QCOMPARE(table.horizontalHeader()->sectionResizeMode(0), QHeaderView::Interactive);
+        const int neededNodeW = table.fontMetrics().horizontalAdvance(longNode) + 24;
+        QVERIFY2(table.columnWidth(0) >= neededNodeW,
+                 qPrintable(QStringLiteral("col0=%1 needed=%2").arg(table.columnWidth(0)).arg(neededNodeW)));
+        const int neededHeaderW = QFontMetrics(table.horizontalHeader()->font())
+                                      .horizontalAdvance(QStringLiteral("耗时(ms) 较长表头")) + 28;
+        QVERIFY2(table.columnWidth(1) >= neededHeaderW,
+                 qPrintable(QStringLiteral("col1=%1 needed=%2").arg(table.columnWidth(1)).arg(neededHeaderW)));
+        QVERIFY2(table.columnWidth(2) <= 360,
+                 qPrintable(QStringLiteral("col2=%1 exceeded max 360").arg(table.columnWidth(2))));
+    }
+
 };
 
 QTEST_MAIN(ClusterSupportTest)

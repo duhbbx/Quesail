@@ -6318,6 +6318,7 @@
     "无效的远程或本地文件路径": "Ruta de archivo remota o local no válida",
     "无效的远程文件路径": "Ruta de archivo remota no válida",
     "无效视图 · %1": "Vista no válida · %1",
+    "无权访问 snapshot 模式": "Sin permiso para acceder al esquema snapshot",
     "无法为此 JDBC 会话启用可串行化事务。": "No se pudo habilitar la transacción serializable para esta sesión JDBC.",
     "无法从 Hive 视图定义确定安全的创建顺序。": "No se puede determinar un orden de creación seguro a partir de las definiciones de vista de Hive.",
     "无法从此处管理 Nacos 全局管理员角色。": "No se puede administrar el rol de administrador global de Nacos desde aquí.",

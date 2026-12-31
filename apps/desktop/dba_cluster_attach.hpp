@@ -11,6 +11,7 @@
 class QDialog;
 class QStackedWidget;
 class QTabWidget;
+class QTableWidget;
 class QWidget;
 
 namespace quesail::ui {
@@ -33,5 +34,7 @@ void attachClusterTabsToTabWidget(
 void refreshAttachedClusterPagesTheme(const QVector<QWidget *> &pages);
 
 bool selectDbaDialogPageByObjectName(QDialog *dialog, const QString &pageObjectName);
+
+void autoFitTableColumns(QTableWidget *table, int minColWidth = 56, int maxColWidth = 360);
 
 } // namespace quesail::ui

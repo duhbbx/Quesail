@@ -3,6 +3,7 @@
 #include "cluster_monitor_page.hpp"
 
 #include "components.hpp"
+#include "dba_cluster_attach.hpp"
 #include "quesail/cluster_endpoints.hpp"
 #include "quesail/db_monitor.hpp"
 #include "quesail/i18n.hpp"
@@ -43,6 +44,7 @@ void fillTable(QTableWidget *table, const QStringList &cols, const QVector<QStri
         for (int c = 0; c < int(cols.size()) && c < int(row.size()); ++c)
             table->setItem(r, c, roCell(row.at(c)));
     }
+    autoFitTableColumns(table);
 }
 
 } // namespace
@@ -104,6 +106,7 @@ QTableWidget *GenericClusterMonitorPage::makeTable(const QStringList &headers, Q
     t->setSelectionMode(QAbstractItemView::SingleSelection);
     t->setEditTriggers(QAbstractItemView::NoEditTriggers);
     t->horizontalHeader()->setStretchLastSection(true);
+    autoFitTableColumns(t);
     return t;
 }
 
