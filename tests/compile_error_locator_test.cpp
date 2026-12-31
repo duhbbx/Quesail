@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
 #include "../apps/desktop/batch_compile_controls.hpp"
+#include "../apps/desktop/batch_compile_pane.hpp"
+#include "../apps/desktop/catalog_surface_spec.hpp"
 #include "../apps/desktop/compile_error_locator.hpp"
+#include "../apps/desktop/data_compare_pane.hpp"
+#include "../apps/desktop/data_generator_pane.hpp"
+#include "../apps/desktop/data_transfer_pane.hpp"
 #include "../apps/desktop/editor.hpp"
+#include "../apps/desktop/fulltext_data_search_pane.hpp"
+#include "../apps/desktop/pii_compliance_pane.hpp"
+#include "../apps/desktop/referential_subset_pane.hpp"
+#include "../apps/desktop/save_result_as_table_dialog.hpp"
+#include "../apps/desktop/schema_compare_pane.hpp"
+#include "../apps/desktop/scope_catalog_service.hpp"
 #include "../apps/desktop/source_pane.hpp"
+#include "../apps/desktop/storage_waste_pane.hpp"
+#include "../apps/desktop/visual_query_builder_pane.hpp"
+#include "quesail/credentials.hpp"
 #include "../apps/desktop/trigger_header_bar.hpp"
 #include "quesail/metadata_cache.hpp"
+#include "quesail/query_service.hpp"
 #include "quesail/sql/compiler/conversion.hpp"
 
 #include <QApplication>
@@ -608,6 +623,151 @@ private slots:
         def.sql = QStringLiteral("CREATE OR REPLACE PROCEDURE \"dm000\".\"NEW_PROCEDURE\" AS BEGIN NULL; END;");
         pane.acceptDefinition(def);
         QCOMPARE(msg->statusTone(), quesail::ui::StatusTone::Normal);
+    }
+
+    void removedManualScopeRefreshButtonsAndAutoScope() {
+        QVector<ConnectionProfile> profiles;
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-auto-scope");
+        pg.name = QStringLiteral("PG Auto Scope");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.host = QStringLiteral("127.0.0.1");
+        pg.database = QStringLiteral("postgres");
+        pg.credentialSource = quesail::CredentialSource::Prompt;
+        profiles.push_back(pg);
+
+        BatchCompilePane batchPane(&profiles, {}, {}, {}, {}, {}, {});
+        QVERIFY(!batchPane.findChild<QWidget *>(QStringLiteral("batchCompileRefreshScope")));
+
+        SchemaComparePane schemaPane(&profiles, {}, {});
+        QVERIFY(!schemaPane.findChild<QWidget *>(QStringLiteral("refreshSchemaSourceNamespaces")));
+        QVERIFY(!schemaPane.findChild<QWidget *>(QStringLiteral("refreshSchemaTargetNamespaces")));
+
+        DataComparePane dataPane(&profiles, {}, {});
+        QVERIFY(!dataPane.findChild<QWidget *>(QStringLiteral("refreshDataSourceNamespaces")));
+        QVERIFY(!dataPane.findChild<QWidget *>(QStringLiteral("refreshDataTargetNamespaces")));
+
+        DataTransferPane transferPane(&profiles, {});
+        QVERIFY(!transferPane.findChild<QWidget *>(QStringLiteral("transferLoadSchemas")));
+
+        quesail::ui::FullTextDataSearchPane ftdsPane(profiles);
+        QVERIFY(!ftdsPane.findChild<QWidget *>(QStringLiteral("ftdsLoadTables")));
+
+        quesail::QueryService queryService;
+        DataGeneratorPane dgPane(&profiles, {}, queryService, {}, {}, {}, {});
+        QVERIFY(!dgPane.findChild<QWidget *>(QStringLiteral("dgLoadSchemaBtn")));
+    }
+
+    void silentCredentialsAndScopeNamespaceSpecSingleSource() {
+        ConnectionProfile sqlite;
+        sqlite.driver = DatabaseKind::SQLite;
+        QVERIFY(quesail::tryPrepareSilentCredentials(sqlite));
+        const auto sqliteSpec = quesail::scopeNamespaceSpec(sqlite);
+        QVERIFY(!sqliteSpec.hasDatabase && !sqliteSpec.hasSchema);
+
+        ConnectionProfile duck;
+        duck.driver = DatabaseKind::DuckDb;
+        QVERIFY(quesail::tryPrepareSilentCredentials(duck));
+        const auto duckSpec = quesail::scopeNamespaceSpec(duck);
+        QVERIFY(!duckSpec.hasDatabase && duckSpec.hasSchema && duckSpec.schemaAtRoot);
+
+        ConnectionProfile pg;
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.credentialSource = quesail::CredentialSource::Prompt;
+        QVERIFY(!quesail::tryPrepareSilentCredentials(pg));
+        pg.password = QStringLiteral("session-secret");
+        QVERIFY(quesail::tryPrepareSilentCredentials(pg));
+        const auto pgSpec = quesail::scopeNamespaceSpec(pg);
+        QVERIFY(pgSpec.hasDatabase && pgSpec.hasSchema && pgSpec.defaultSchema == QLatin1String("public"));
+
+        ConnectionProfile dm;
+        dm.driver = DatabaseKind::Dameng;
+        dm.password = QStringLiteral("session-secret");
+        dm.tls = true;
+        QVERIFY(!quesail::tryPrepareSilentCredentials(dm));
+        dm.ssl.damengKeystorePassword = QStringLiteral("keystore-secret");
+        QVERIFY(quesail::tryPrepareSilentCredentials(dm));
+        const auto dmSpec = quesail::scopeNamespaceSpec(dm);
+        QVERIFY(!dmSpec.hasDatabase && dmSpec.hasSchema && dmSpec.schemaAtRoot);
+
+        ConnectionProfile mysql;
+        mysql.driver = DatabaseKind::MySQL;
+        mysql.credentialSource = quesail::CredentialSource::Passwordless;
+        QVERIFY(quesail::tryPrepareSilentCredentials(mysql));
+        const auto mysqlSpec = quesail::scopeNamespaceSpec(mysql);
+        QVERIFY(mysqlSpec.hasDatabase && !mysqlSpec.hasSchema);
+
+        ConnectionProfile docker;
+        docker.driver = DatabaseKind::PostgreSQL;
+        docker.credentialSource = quesail::CredentialSource::LocalDocker;
+        QVERIFY(!quesail::tryPrepareSilentCredentials(docker));
+
+        ConnectionProfile ssh = pg;
+        ssh.ssh.enabled = true;
+        ssh.ssh.authentication = quesail::SshAuthentication::Password;
+        QVERIFY(!quesail::tryPrepareSilentCredentials(ssh));
+
+        ConnectionProfile databricks;
+        databricks.driver = DatabaseKind::DatabricksSql;
+        QCOMPARE(quesail::scopeNamespaceSpec(databricks).databaseLabel, QStringLiteral("Catalog"));
+
+        ConnectionProfile nacos;
+        nacos.driver = DatabaseKind::Nacos;
+        QCOMPARE(quesail::scopeNamespaceSpec(nacos).databaseLabel, QStringLiteral("命名空间"));
+    }
+
+    void scopeCatalogServiceCacheAndAuthBus() {
+        auto &svc = quesail::ui::ScopeCatalogService::instance();
+        QSignalSpy spy(&svc, &quesail::ui::ScopeCatalogService::profileAuthenticated);
+        svc.notifyProfileAuthenticated(QStringLiteral("p-auth-test"));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.takeFirst().at(0).toString(), QStringLiteral("p-auth-test"));
+
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-needs-auth");
+        pg.name = QStringLiteral("PG Needs Auth");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.credentialSource = quesail::CredentialSource::Prompt;
+        bool gotNeedsCreds = false;
+        svc.fetchDatabases(pg, true, this, [&](const quesail::ui::ScopeListResult &r) {
+            gotNeedsCreds = r.needsCredentials;
+        });
+        QVERIFY(gotNeedsCreds);
+        svc.invalidateProfile(pg.id);
+    }
+
+    void scopeCascadeControllerAndUpgradedPanes() {
+        QVector<ConnectionProfile> profiles;
+        ConnectionProfile pg;
+        pg.id = QStringLiteral("pg-upgraded");
+        pg.name = QStringLiteral("PG Upgraded");
+        pg.driver = DatabaseKind::PostgreSQL;
+        pg.host = QStringLiteral("127.0.0.1");
+        pg.database = QStringLiteral("postgres");
+        pg.credentialSource = quesail::CredentialSource::Prompt;
+        profiles.push_back(pg);
+
+        VisualQueryBuilderPane vqPane;
+        QVERIFY(!vqPane.findChild<QWidget *>(QStringLiteral("vqLoadTables")));
+
+        ReferentialSubsetPane subsetPane(profiles, pg.id);
+        QVERIFY(subsetPane.findChild<QComboBox *>(QStringLiteral("referentialSubsetDbInput")) != nullptr);
+        QVERIFY(subsetPane.findChild<QComboBox *>(QStringLiteral("referentialSubsetSchemaInput")) != nullptr);
+
+        PiiCompliancePane piiPane(profiles, pg.id);
+        QVERIFY(piiPane.findChild<QComboBox *>(QStringLiteral("piiComplianceDbInput")) != nullptr);
+        QVERIFY(piiPane.findChild<QComboBox *>(QStringLiteral("piiComplianceSchemaInput")) != nullptr);
+
+        StorageWastePane wastePane(profiles, pg.id);
+        QVERIFY(wastePane.findChild<QComboBox *>(QStringLiteral("storageWasteDbInput")) != nullptr);
+        QVERIFY(wastePane.findChild<QComboBox *>(QStringLiteral("storageWasteSchemaInput")) != nullptr);
+
+        quesail::QueryResult qr;
+        qr.columns = QStringList{QStringLiteral("id")};
+        quesail::ui::SaveResultAsTableDialog saveDlg(
+            DatabaseKind::PostgreSQL, QStringLiteral("PG"), qr, {}, QStringLiteral("public"), QStringLiteral("tmp_out"));
+        saveDlg.setSchemaChoices(QStringList{QStringLiteral("public"), QStringLiteral("analytics")});
+        QCOMPARE(saveDlg.currentOptions().schema, QStringLiteral("public"));
     }
 };
 
