@@ -17,6 +17,7 @@ struct PendingGeneratedRow {
     QVector<QVariant> rawValues;
     QString tupleSql;
     QVector<QVariant> boundArgs;
+    QVector<QVariant> preparedArgs;
     qint64 rowOrdinal = 0;
 };
 
@@ -25,12 +26,15 @@ struct BatchFlushContext {
     DatabaseKind driver = DatabaseKind::Unknown;
     QString insertPrefix;
     QString headerSql;
+    QString preparedBatchSql;
     QStringList insertColumns;
     bool warehouse = false;
     bool trino = false;
     bool snowflake = false;
     bool emptyInsert = false;
     bool inTransaction = false;
+    bool singleRowFallbackOnly = false;
+    bool* preparedBatchSupported = nullptr;
     GenerationConflictPolicy conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
     int maxRowRetries = 5;
     CompositeUniqueTracker* uniqueTracker = nullptr;
@@ -43,12 +47,25 @@ struct BatchFlushContext {
 };
 
 bool supportsSavepointForGeneration(DatabaseKind driver);
+bool requiresSavepointOnStatementError(DatabaseKind driver);
+bool supportsPreparedBatchGeneration(DatabaseKind driver, int insertColumnCount,
+                                     bool warehouse, bool trino, bool phoenix);
+int generationBatchSize(DatabaseKind driver, int insertColumnCount,
+                        bool warehouse, bool trino, bool snowflake, bool phoenix);
+QString buildPreparedBatchInsertSql(DatabaseKind driver, const QString& prefix,
+                                    const QStringList& insertColumns,
+                                    const QStringList& preparedMarkers);
+QString preparedBatchMarker(DatabaseKind driver, bool isDate, bool isDateTime, bool hasTimeZone,
+                            const QString& pgFallbackMarker);
+bool appendPreparedBatchArg(DatabaseKind driver, bool typedBind, bool isDateOrDateTime, bool isDecimal,
+                            const QVariant& val, const TableColumn& column,
+                            QVector<QVariant>& preparedArgs);
 QString savepointSql(DatabaseKind driver, const QString& name);
 QString rollbackToSavepointSql(DatabaseKind driver, const QString& name);
 QString releaseSavepointSql(DatabaseKind driver, const QString& name);
 
-// Executes a batch of generated rows with fast-path multi-row INSERT and
-// savepoint-isolated conflict recovery (RegenerateRetry / Skip / AbortRollback).
+// Executes a batch of generated rows using prepared-batch fast path (when supported),
+// multi-row INSERT fallback, and savepoint-isolated conflict recovery.
 void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
                                     QVector<PendingGeneratedRow>& batch);
 

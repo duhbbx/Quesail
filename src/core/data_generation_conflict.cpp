@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "data_generation_conflict.hpp"
 
+#include "quesail/data_edit.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QRegularExpression>
@@ -154,6 +155,78 @@ void tryExecSavepoint(Database& db, const QString& sql, const Cancellation& canc
 
 } // namespace
 
+bool requiresSavepointOnStatementError(DatabaseKind driver) {
+    // Only PostgreSQL-family servers abort the entire enclosing transaction on a statement error.
+    // Statement-level-rollback engines (Oracle, Dameng, MySQL, SQL Server, SQLite, DB2, etc.)
+    // do not need per-statement SAVEPOINT round-trips.
+    return usesNativePostgres(driver) || usesPostgresCompatibleSql(driver) ||
+           driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb;
+}
+
+bool supportsPreparedBatchGeneration(DatabaseKind driver, int insertColumnCount,
+                                     bool warehouse, bool trino, bool phoenix) {
+    if (insertColumnCount < 1 || insertColumnCount > 1024 || warehouse || trino || phoenix)
+        return false;
+    return usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || usesPostgresJdbcBindings(driver) ||
+           driver == DatabaseKind::Db2 || isH2Family(driver) || driver == DatabaseKind::HsqlDb ||
+           driver == DatabaseKind::Derby || driver == DatabaseKind::Snowflake ||
+           driver == DatabaseKind::Teradata || driver == DatabaseKind::Vertica ||
+           driver == DatabaseKind::Exasol || driver == DatabaseKind::SapHana ||
+           driver == DatabaseKind::GBase8a;
+}
+
+int generationBatchSize(DatabaseKind driver, int insertColumnCount,
+                        bool warehouse, bool trino, bool snowflake, bool phoenix) {
+    Q_UNUSED(snowflake);
+    if (warehouse || trino || driver == DatabaseKind::RisingWave)
+        return 1000;
+    if (insertColumnCount <= 0 || driver == DatabaseKind::Access || phoenix)
+        return 1;
+    if (supportsPreparedBatchGeneration(driver, insertColumnCount, warehouse, trino, phoenix))
+        return std::max(1, std::min(500, 4096 / insertColumnCount));
+    if (driver == DatabaseKind::SQLite)
+        return std::max(1, std::min(250, 900 / insertColumnCount));
+    return std::max(1, std::min(500, 2000 / insertColumnCount));
+}
+
+QString buildPreparedBatchInsertSql(DatabaseKind driver, const QString& prefix,
+                                    const QStringList& insertColumns,
+                                    const QStringList& preparedMarkers) {
+    Q_UNUSED(driver);
+    if (insertColumns.isEmpty() || insertColumns.size() != preparedMarkers.size())
+        return {};
+    return prefix + QStringLiteral(" (") + insertColumns.join(QStringLiteral(", ")) +
+           QStringLiteral(") VALUES (") + preparedMarkers.join(QStringLiteral(", ")) + QLatin1Char(')');
+}
+
+QString preparedBatchMarker(DatabaseKind driver, bool isDate, bool isDateTime, bool hasTimeZone,
+                            const QString& pgFallbackMarker) {
+    if (usesOracleSql(driver) || usesSchemaOnlyJdbc(driver)) {
+        if (isDate) return QStringLiteral("TO_DATE(?, 'YYYY-MM-DD')");
+        if (isDateTime)
+            return hasTimeZone ? QStringLiteral("TO_TIMESTAMP_TZ(?, 'YYYY-MM-DD HH24:MI:SS TZH:TZM')")
+                               : QStringLiteral("TO_TIMESTAMP(?, 'YYYY-MM-DD HH24:MI:SS')");
+        return QStringLiteral("?");
+    }
+    if (usesPostgresJdbcBindings(driver))
+        return pgFallbackMarker;
+    return QStringLiteral("?");
+}
+
+bool appendPreparedBatchArg(DatabaseKind driver, bool typedBind, bool isDateOrDateTime, bool isDecimal,
+                            const QVariant& val, const TableColumn& column,
+                            QVector<QVariant>& preparedArgs) {
+    const bool useBind = (typedBind && !(usesSchemaOnlyJdbc(driver) && isDateOrDateTime)) ||
+                         (driver == DatabaseKind::OceanBaseOracle && isDecimal);
+    if (!useBind) {
+        preparedArgs << val;
+        return true;
+    }
+    const int before = int(preparedArgs.size());
+    return bindDataColumn(preparedArgs, val, driver, column) == QLatin1String("?") &&
+           int(preparedArgs.size()) == before + 1;
+}
+
 bool supportsSavepointForGeneration(DatabaseKind driver) {
     if (driver == DatabaseKind::SQLite || driver == DatabaseKind::SQLServer ||
         driver == DatabaseKind::Firebird || driver == DatabaseKind::Db2 ||
@@ -188,53 +261,19 @@ QString releaseSavepointSql(DatabaseKind driver, const QString& name) {
     return QStringLiteral("RELEASE SAVEPOINT ") + name;
 }
 
-void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
-                                    QVector<PendingGeneratedRow>& batch) {
-    if (batch.isEmpty() || !ctx.db || !ctx.outcome)
-        return;
-
-    const bool canSavepoint = ctx.inTransaction && supportsSavepointForGeneration(ctx.driver);
-    const bool recover = ctx.conflictPolicy != GenerationConflictPolicy::AbortRollback &&
-                         !ctx.warehouse && !ctx.trino && !ctx.emptyInsert;
-
-    if (ctx.warehouse || ctx.trino) {
-        if (ctx.beginWrite)
-            ctx.beginWrite();
-        execOrThrow(runRaw(*ctx.db, buildInsertSql(ctx, batch), *ctx.cancel, collectArgs(batch)));
-        ctx.outcome->rows += int(batch.size());
-        batch.clear();
-        return;
+namespace {
+[[noreturn]] void failUniqueOrError(const QString& error, DatabaseKind driver) {
+    const QString cName = extractViolatedConstraintName(error);
+    if (!cName.isEmpty() && isUniqueConstraintViolationError(error, driver)) {
+        fail(quesail::trText(QStringLiteral("%1（冲突约束：%2；可在“唯一冲突”中选择自动重生成重试或跳过冲突行）"))
+                 .arg(error, cName));
     }
+    fail(error);
+}
 
-    // Fast path: execute entire batch at once (guarded by savepoint when recovery is enabled).
-    const QString spBatch = QStringLiteral("qg_b");
-    if (recover && canSavepoint)
-        tryExecSavepoint(*ctx.db, savepointSql(ctx.driver, spBatch), *ctx.cancel);
-
-    const auto fastRes = runRaw(*ctx.db, buildInsertSql(ctx, batch), *ctx.cancel, collectArgs(batch));
-    if (fastRes.cancelled)
-        fail(QStringLiteral("操作已停止"));
-    if (fastRes.error.isEmpty()) {
-        if (recover && canSavepoint)
-            tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
-        ctx.outcome->rows += int(batch.size());
-        batch.clear();
-        return;
-    }
-
-    if (!isUniqueConstraintViolationError(fastRes.error, ctx.driver) || !recover) {
-        const QString cName = extractViolatedConstraintName(fastRes.error);
-        if (!cName.isEmpty() && isUniqueConstraintViolationError(fastRes.error, ctx.driver)) {
-            fail(quesail::trText(QStringLiteral("%1（冲突约束：%2；可在“唯一冲突”中选择自动重生成重试或跳过冲突行）"))
-                     .arg(fastRes.error, cName));
-        }
-        fail(fastRes.error);
-    }
-
-    // Roll back failed batch to savepoint before isolating individual rows.
-    if (canSavepoint)
-        tryExecSavepoint(*ctx.db, rollbackToSavepointSql(ctx.driver, spBatch), *ctx.cancel);
-
+void recoverBatchRows(const BatchFlushContext& ctx,
+                      const QVector<PendingGeneratedRow>& batch,
+                      bool needStmtSavepoint) {
     const QString spRow = QStringLiteral("qg_r");
     for (int i = 0; i < int(batch.size()); ++i) {
         if (ctx.cancel && (*ctx.cancel)->load())
@@ -249,13 +288,13 @@ void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
 
         for (int attempt = 0; attempt <= maxAttempts; ++attempt) {
             QVector<PendingGeneratedRow> single{candidate};
-            if (canSavepoint)
+            if (needStmtSavepoint)
                 tryExecSavepoint(*ctx.db, savepointSql(ctx.driver, spRow), *ctx.cancel);
             const auto rowRes = runRaw(*ctx.db, buildInsertSql(ctx, single), *ctx.cancel, collectArgs(single));
             if (rowRes.cancelled)
                 fail(QStringLiteral("操作已停止"));
             if (rowRes.error.isEmpty()) {
-                if (canSavepoint)
+                if (needStmtSavepoint)
                     tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spRow), *ctx.cancel);
                 if (ctx.uniqueTracker)
                     ctx.uniqueTracker->record(candidate.rawValues);
@@ -263,7 +302,7 @@ void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
                 inserted = true;
                 break;
             }
-            if (canSavepoint)
+            if (needStmtSavepoint)
                 tryExecSavepoint(*ctx.db, rollbackToSavepointSql(ctx.driver, spRow), *ctx.cancel);
             if (!isUniqueConstraintViolationError(rowRes.error, ctx.driver))
                 fail(rowRes.error);
@@ -280,8 +319,125 @@ void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
         if (!inserted)
             ++ctx.outcome->skippedRows;
     }
+}
+} // namespace
 
-    if (canSavepoint)
+void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
+                                    QVector<PendingGeneratedRow>& batch) {
+    if (batch.isEmpty() || !ctx.db || !ctx.outcome)
+        return;
+
+    const bool canSavepoint = ctx.inTransaction && supportsSavepointForGeneration(ctx.driver);
+    const bool needStmtSavepoint = canSavepoint && requiresSavepointOnStatementError(ctx.driver);
+    const bool recover = ctx.conflictPolicy != GenerationConflictPolicy::AbortRollback &&
+                         !ctx.warehouse && !ctx.trino && !ctx.emptyInsert;
+
+    if (ctx.warehouse || ctx.trino) {
+        if (ctx.beginWrite)
+            ctx.beginWrite();
+        execOrThrow(runRaw(*ctx.db, buildInsertSql(ctx, batch), *ctx.cancel, collectArgs(batch)));
+        ctx.outcome->rows += int(batch.size());
+        batch.clear();
+        return;
+    }
+
+    const QString spBatch = QStringLiteral("qg_b");
+
+    // Fast path A: native prepared batch (JDBC addBatch/executeBatch or Oracle OCI array bind).
+    const int expectedCols = int(ctx.insertColumns.size());
+    const bool canTryPrepared = !ctx.preparedBatchSql.isEmpty() &&
+                                (!ctx.preparedBatchSupported || *ctx.preparedBatchSupported) &&
+                                !ctx.emptyInsert && int(batch.size()) >= 2 && expectedCols > 0;
+    if (canTryPrepared) {
+        bool argsValid = true;
+        QVector<QVector<QVariant>> paramRows;
+        paramRows.reserve(int(batch.size()));
+        for (const auto& r : batch) {
+            if (int(r.preparedArgs.size()) != expectedCols) {
+                argsValid = false;
+                break;
+            }
+            paramRows.append(r.preparedArgs);
+        }
+        if (argsValid) {
+            // One batch savepoint guards partial rows on conflict recovery even on Oracle/Dameng.
+            if (recover && canSavepoint)
+                tryExecSavepoint(*ctx.db, savepointSql(ctx.driver, spBatch), *ctx.cancel);
+            const auto batchRes = ctx.db->executePreparedBatch(ctx.preparedBatchSql, paramRows, *ctx.cancel);
+            if (batchRes.cancelled)
+                fail(QStringLiteral("操作已停止"));
+            if (batchRes.supported) {
+                if (batchRes.failedIndex < 0 && batchRes.error.isEmpty()) {
+                    if (recover && canSavepoint)
+                        tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+                    ctx.outcome->rows += int(batch.size());
+                    batch.clear();
+                    return;
+                }
+                if (!isUniqueConstraintViolationError(batchRes.error, ctx.driver) || !recover)
+                    failUniqueOrError(batchRes.error, ctx.driver);
+                if (canSavepoint)
+                    tryExecSavepoint(*ctx.db, rollbackToSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+                recoverBatchRows(ctx, batch, needStmtSavepoint);
+                if (canSavepoint)
+                    tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+                batch.clear();
+                return;
+            }
+            if (recover && canSavepoint)
+                tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+            if (ctx.preparedBatchSupported)
+                *ctx.preparedBatchSupported = false;
+        }
+    }
+
+    // Fallback for engines without multi-row VALUES syntax when executePreparedBatch is unsupported.
+    if (ctx.singleRowFallbackOnly && int(batch.size()) > 1) {
+        if (recover) {
+            recoverBatchRows(ctx, batch, needStmtSavepoint);
+            batch.clear();
+            return;
+        }
+        for (int i = 0; i < int(batch.size()); ++i) {
+            if (ctx.cancel && (*ctx.cancel)->load())
+                fail(QStringLiteral("操作已停止"));
+            const PendingGeneratedRow singleRow = ctx.formatSingleRow
+                ? ctx.formatSingleRow(batch.at(i).rawValues, batch.at(i).rowOrdinal)
+                : batch.at(i);
+            const QVector<PendingGeneratedRow> single{singleRow};
+            const auto rowRes = runRaw(*ctx.db, buildInsertSql(ctx, single), *ctx.cancel, collectArgs(single));
+            if (rowRes.cancelled)
+                fail(QStringLiteral("操作已停止"));
+            if (!rowRes.error.isEmpty())
+                failUniqueOrError(rowRes.error, ctx.driver);
+            ++ctx.outcome->rows;
+        }
+        batch.clear();
+        return;
+    }
+
+    // Fast path B: execute entire multi-row VALUES batch (or single row) at once.
+    if (recover && needStmtSavepoint)
+        tryExecSavepoint(*ctx.db, savepointSql(ctx.driver, spBatch), *ctx.cancel);
+
+    const auto fastRes = runRaw(*ctx.db, buildInsertSql(ctx, batch), *ctx.cancel, collectArgs(batch));
+    if (fastRes.cancelled)
+        fail(QStringLiteral("操作已停止"));
+    if (fastRes.error.isEmpty()) {
+        if (recover && needStmtSavepoint)
+            tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+        ctx.outcome->rows += int(batch.size());
+        batch.clear();
+        return;
+    }
+
+    if (!isUniqueConstraintViolationError(fastRes.error, ctx.driver) || !recover)
+        failUniqueOrError(fastRes.error, ctx.driver);
+
+    if (needStmtSavepoint)
+        tryExecSavepoint(*ctx.db, rollbackToSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+    recoverBatchRows(ctx, batch, needStmtSavepoint);
+    if (needStmtSavepoint)
         tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
     batch.clear();
 }

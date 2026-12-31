@@ -393,6 +393,7 @@ set(quesail_desktop_library_sources
     apps/desktop/cql_table_dialog.cpp
     apps/desktop/data_generator_multi_table.cpp
     apps/desktop/data_generator_pane.cpp
+    apps/desktop/data_generator_turbo_bar.cpp
     apps/desktop/data_generator_rule_helpers.cpp
     apps/desktop/data_grid_model.cpp
     apps/desktop/data_pane.cpp

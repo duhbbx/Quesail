@@ -345,6 +345,315 @@ private slots:
             QCOMPARE(scalarCount(*db, QStringLiteral("SELECT COUNT(*) FROM mix_uq")), qint64(7));
         }
     }
+
+    void preparedBatchAcceleratesDamengOracleAndPostgresJdbc() {
+        using K = DatabaseKind;
+        for (const auto k : {K::Dameng, K::Oracle, K::OceanBaseOracle, K::YashanDb,
+                             K::OpenGauss, K::Kingbase, K::Db2, K::Snowflake, K::Teradata}) {
+            QVERIFY(generation::supportsPreparedBatchGeneration(k, 5, false, false, false));
+            QVERIFY(generation::generationBatchSize(k, 5, false, false, k == K::Snowflake, false) > 100);
+        }
+        QCOMPARE(generation::generationBatchSize(K::Dameng, 4, false, false, false, false), 500);
+        QCOMPARE(generation::generationBatchSize(K::Dameng, 20, false, false, false, false), 204);
+        QCOMPARE(generation::generationBatchSize(K::SQLite, 5, false, false, false, false), 180);
+        QCOMPARE(generation::generationBatchSize(K::MySQL, 5, false, false, false, false), 400);
+
+        // Only PG-family servers need per-statement savepoints.
+        for (const auto k : {K::PostgreSQL, K::OpenGauss, K::Kingbase, K::CockroachDb, K::YugabyteDb})
+            QVERIFY(generation::requiresSavepointOnStatementError(k));
+        for (const auto k : {K::Dameng, K::Oracle, K::OceanBaseOracle, K::YashanDb,
+                             K::MySQL, K::SQLServer, K::SQLite, K::Db2})
+            QVERIFY(!generation::requiresSavepointOnStatementError(k));
+
+        struct MockBatchDb final : Database {
+            QStringList executedSql;
+            int preparedBatchCalls = 0;
+            int preparedBatchRows = 0;
+            QString lastPreparedSql;
+            QStringList tables() override { return {}; }
+            QString serverVersion() override { return QStringLiteral("8.0"); }
+            QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                executedSql.append(sql);
+                return {};
+            }
+            QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits,
+                                     const Cancellation&) override {
+                executedSql.append(sql);
+                return {};
+            }
+            BatchExecutionResult executePreparedBatch(const QString& sql,
+                                                      const QVector<QVector<QVariant>>& rows,
+                                                      const Cancellation&) override {
+                ++preparedBatchCalls;
+                preparedBatchRows += int(rows.size());
+                lastPreparedSql = sql;
+                BatchExecutionResult res;
+                res.supported = true;
+                res.succeeded = int(rows.size());
+                return res;
+            }
+        };
+
+        auto makeBatch = [](int n) {
+            QVector<generation::PendingGeneratedRow> out;
+            out.reserve(n);
+            for (int i = 0; i < n; ++i) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = i;
+                r.rawValues = {i, QStringLiteral("v%1").arg(i)};
+                r.preparedArgs = r.rawValues;
+                r.tupleSql = QStringLiteral("(?,?)");
+                r.boundArgs = r.rawValues;
+                out.append(std::move(r));
+            }
+            return out;
+        };
+
+        const auto cancel = cancellation();
+        // 1. Dameng AbortRollback: 1 prepared batch call, 0 savepoints.
+        {
+            MockBatchDb db;
+            TableTaskResult outcome;
+            bool supported = true;
+            generation::BatchFlushContext ctx;
+            ctx.db = &db;
+            ctx.driver = K::Dameng;
+            ctx.insertPrefix = QStringLiteral("INSERT INTO T");
+            ctx.headerSql = QStringLiteral("INSERT INTO T (ID, NAME) VALUES ");
+            ctx.preparedBatchSql = QStringLiteral("INSERT INTO T (ID, NAME) VALUES (?, ?)");
+            ctx.insertColumns = QStringList{QStringLiteral("ID"), QStringLiteral("NAME")};
+            ctx.inTransaction = true;
+            ctx.singleRowFallbackOnly = true;
+            ctx.preparedBatchSupported = &supported;
+            ctx.conflictPolicy = GenerationConflictPolicy::AbortRollback;
+            ctx.outcome = &outcome;
+            ctx.cancel = &cancel;
+            auto batch = makeBatch(100);
+            generation::flushBatchWithConflictRecovery(ctx, batch);
+            QCOMPARE(outcome.rows, qint64(100));
+            QCOMPARE(db.preparedBatchCalls, 1);
+            QCOMPARE(db.preparedBatchRows, 100);
+            QVERIFY(db.executedSql.isEmpty());
+        }
+
+        // 2. Oracle RegenerateRetry: 1 SAVEPOINT + 1 prepared batch call for 100 rows.
+        {
+            MockBatchDb db;
+            TableTaskResult outcome;
+            bool supported = true;
+            generation::BatchFlushContext ctx;
+            ctx.db = &db;
+            ctx.driver = K::Oracle;
+            ctx.insertPrefix = QStringLiteral("INSERT INTO T");
+            ctx.headerSql = QStringLiteral("INSERT INTO T (ID, NAME) VALUES ");
+            ctx.preparedBatchSql = QStringLiteral("INSERT INTO T (ID, NAME) VALUES (?, ?)");
+            ctx.insertColumns = QStringList{QStringLiteral("ID"), QStringLiteral("NAME")};
+            ctx.inTransaction = true;
+            ctx.singleRowFallbackOnly = true;
+            ctx.preparedBatchSupported = &supported;
+            ctx.conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
+            ctx.outcome = &outcome;
+            ctx.cancel = &cancel;
+            auto batch = makeBatch(100);
+            generation::flushBatchWithConflictRecovery(ctx, batch);
+            QCOMPARE(outcome.rows, qint64(100));
+            QCOMPARE(db.preparedBatchCalls, 1);
+            QCOMPARE(db.executedSql.size(), 1);
+            QVERIFY(db.executedSql.first().startsWith(QStringLiteral("SAVEPOINT")));
+        }
+
+        // 3. MySQL / SQLite multi-row VALUES with RegenerateRetry: 0 savepoints.
+        for (const auto k : {K::MySQL, K::SQLite}) {
+            MockBatchDb db;
+            TableTaskResult outcome;
+            generation::BatchFlushContext ctx;
+            ctx.db = &db;
+            ctx.driver = k;
+            ctx.insertPrefix = QStringLiteral("INSERT INTO t");
+            ctx.headerSql = QStringLiteral("INSERT INTO t (id, name) VALUES ");
+            ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("name")};
+            ctx.inTransaction = true;
+            ctx.conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
+            ctx.outcome = &outcome;
+            ctx.cancel = &cancel;
+            auto batch = makeBatch(10);
+            generation::flushBatchWithConflictRecovery(ctx, batch);
+            QCOMPARE(outcome.rows, qint64(10));
+            QCOMPARE(db.executedSql.size(), 1);
+            QVERIFY(!db.executedSql.first().contains(QStringLiteral("SAVEPOINT")));
+        }
+
+        // 4. OpenGauss multi-row VALUES with RegenerateRetry: keeps SAVEPOINT + RELEASE.
+        {
+            MockBatchDb db;
+            TableTaskResult outcome;
+            generation::BatchFlushContext ctx;
+            ctx.db = &db;
+            ctx.driver = K::OpenGauss;
+            ctx.insertPrefix = QStringLiteral("INSERT INTO t");
+            ctx.headerSql = QStringLiteral("INSERT INTO t (id, name) VALUES ");
+            ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("name")};
+            ctx.inTransaction = true;
+            ctx.conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
+            ctx.outcome = &outcome;
+            ctx.cancel = &cancel;
+            auto batch = makeBatch(10);
+            generation::flushBatchWithConflictRecovery(ctx, batch);
+            QCOMPARE(outcome.rows, qint64(10));
+            QCOMPARE(db.executedSql.size(), 3);
+            QVERIFY(db.executedSql.at(0).startsWith(QStringLiteral("SAVEPOINT")));
+            QVERIFY(db.executedSql.at(2).startsWith(QStringLiteral("RELEASE SAVEPOINT")));
+        }
+    }
+
+    void preparedBatchConflictRecoveryAndUnsupportedFallback() {
+        using K = DatabaseKind;
+        const auto cancel = cancellation();
+
+        // 1. Dameng partial batch unique conflict rolls back batch savepoint and retries row without per-row savepoint.
+        {
+            struct ConflictMockDb final : Database {
+                QStringList sqlLog;
+                int batchAttempts = 0;
+                int rowAttempts = 0;
+                QStringList tables() override { return {}; }
+                QString serverVersion() override { return QStringLiteral("DM8"); }
+                QueryResult execute(const QString& sql, QueryLimits, const Cancellation&) override {
+                    sqlLog.append(sql);
+                    return {};
+                }
+                QueryResult executeBound(const QString& sql, const QVector<QVariant>& args, QueryLimits,
+                                         const Cancellation&) override {
+                    sqlLog.append(sql);
+                    ++rowAttempts;
+                    if (args.value(0).toInt() == 1) {
+                        QueryResult err;
+                        err.error = QStringLiteral("违反表[AAA]唯一性约束条件[CONS1]");
+                        return err;
+                    }
+                    return {};
+                }
+                BatchExecutionResult executePreparedBatch(const QString&, const QVector<QVector<QVariant>>&,
+                                                          const Cancellation&) override {
+                    ++batchAttempts;
+                    BatchExecutionResult err;
+                    err.supported = true;
+                    err.failedIndex = 1;
+                    err.error = QStringLiteral("违反表[AAA]唯一性约束条件[CONS1]");
+                    return err;
+                }
+            };
+            ConflictMockDb db;
+            TableTaskResult outcome;
+            qint64 nextRetry = 100;
+            bool supported = true;
+            generation::BatchFlushContext ctx;
+            ctx.db = &db;
+            ctx.driver = K::Dameng;
+            ctx.insertPrefix = QStringLiteral("INSERT INTO AAA");
+            ctx.headerSql = QStringLiteral("INSERT INTO AAA (ID) VALUES ");
+            ctx.preparedBatchSql = QStringLiteral("INSERT INTO AAA (ID) VALUES (?)");
+            ctx.insertColumns = QStringList{QStringLiteral("ID")};
+            ctx.inTransaction = true;
+            ctx.singleRowFallbackOnly = true;
+            ctx.preparedBatchSupported = &supported;
+            ctx.conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
+            ctx.maxRowRetries = 3;
+            ctx.outcome = &outcome;
+            ctx.cancel = &cancel;
+            ctx.nextRetryOrdinal = &nextRetry;
+            ctx.formatSingleRow = [](const QVector<QVariant>& raw, qint64 ord) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = ord;
+                r.rawValues = raw;
+                r.tupleSql = QStringLiteral("(?)");
+                r.boundArgs = raw;
+                return r;
+            };
+            ctx.buildRetryRow = [](qint64 ord) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = ord;
+                r.rawValues = {int(ord)};
+                r.tupleSql = QStringLiteral("(?)");
+                r.boundArgs = r.rawValues;
+                return r;
+            };
+            QVector<generation::PendingGeneratedRow> batch;
+            for (int i = 0; i < 3; ++i) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = i;
+                r.rawValues = {i};
+                r.preparedArgs = {i};
+                batch.append(std::move(r));
+            }
+            generation::flushBatchWithConflictRecovery(ctx, batch);
+            QCOMPARE(db.batchAttempts, 1);
+            QCOMPARE(outcome.rows, qint64(3));
+            QCOMPARE(outcome.conflictRetries, qint64(1));
+            QVERIFY(db.sqlLog.contains(QStringLiteral("SAVEPOINT qg_b")));
+            QVERIFY(db.sqlLog.contains(QStringLiteral("ROLLBACK TO SAVEPOINT qg_b")));
+            QVERIFY(!db.sqlLog.contains(QStringLiteral("SAVEPOINT qg_r")));
+        }
+
+        // 2. Oracle driver returning supported=false flips flag and executes single-row fallback (no multi-row VALUES).
+        {
+            struct UnsupportedBatchDb final : Database {
+                QStringList inserts;
+                QStringList tables() override { return {}; }
+                QString serverVersion() override { return QStringLiteral("19.0.0"); }
+                QueryResult execute(const QString&, QueryLimits, const Cancellation&) override { return {}; }
+                QueryResult executeBound(const QString& sql, const QVector<QVariant>&, QueryLimits,
+                                         const Cancellation&) override {
+                    inserts.append(sql);
+                    return {};
+                }
+                BatchExecutionResult executePreparedBatch(const QString&, const QVector<QVector<QVariant>>&,
+                                                          const Cancellation&) override {
+                    BatchExecutionResult r;
+                    r.supported = false;
+                    return r;
+                }
+            };
+            UnsupportedBatchDb db;
+            TableTaskResult outcome;
+            bool supported = true;
+            generation::BatchFlushContext ctx;
+            ctx.db = &db;
+            ctx.driver = K::Oracle;
+            ctx.insertPrefix = QStringLiteral("INSERT INTO T");
+            ctx.headerSql = QStringLiteral("INSERT INTO T (ID) VALUES ");
+            ctx.preparedBatchSql = QStringLiteral("INSERT INTO T (ID) VALUES (?)");
+            ctx.insertColumns = QStringList{QStringLiteral("ID")};
+            ctx.inTransaction = true;
+            ctx.singleRowFallbackOnly = true;
+            ctx.preparedBatchSupported = &supported;
+            ctx.conflictPolicy = GenerationConflictPolicy::AbortRollback;
+            ctx.outcome = &outcome;
+            ctx.cancel = &cancel;
+            ctx.formatSingleRow = [](const QVector<QVariant>& raw, qint64 ord) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = ord;
+                r.rawValues = raw;
+                r.tupleSql = QStringLiteral("(:1)");
+                r.boundArgs = raw;
+                return r;
+            };
+            QVector<generation::PendingGeneratedRow> batch;
+            for (int i = 0; i < 4; ++i) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = i;
+                r.rawValues = {i};
+                r.preparedArgs = {i};
+                batch.append(std::move(r));
+            }
+            generation::flushBatchWithConflictRecovery(ctx, batch);
+            QVERIFY(!supported);
+            QCOMPARE(outcome.rows, qint64(4));
+            QCOMPARE(db.inserts.size(), 4);
+            for (const auto& s : db.inserts)
+                QVERIFY(!s.contains(QStringLiteral("), (")));
+        }
+    }
 };
 
 QTEST_MAIN(DataGenerationUniqueTest)

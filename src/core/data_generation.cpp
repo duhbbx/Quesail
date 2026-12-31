@@ -14,6 +14,7 @@
 #include "quesail/warehouse_data_edit.hpp"
 #include "data_generation_internal.hpp"
 #include "data_generation_conflict.hpp"
+#include "data_generation_scale.hpp"
 #include "data_generation_unique.hpp"
 #include "generation_rules.hpp"
 #include "quesail/data_edit.hpp"
@@ -1257,8 +1258,11 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         fail("此引擎至少需要一列显式值才能使用本工具写入");
     const bool snowflake=driver==K::Snowflake;
     const auto header = prefix + " (" + insertColumns.join(", ") + (snowflake ? ") SELECT " : ") VALUES ");
-    const int batchSize = warehouse || trino || driver==K::RisingWave ? 1000 : driver==K::Access || usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || phoenix || insertIndices.isEmpty() ? 1 :
-        std::max(1, std::min(250, 900 / int(insertIndices.size())));
+    const int batchSize = generationBatchSize(driver, int(insertIndices.size()), warehouse, trino, snowflake, phoenix);
+    bool preparedBatchSupported = supportsPreparedBatchGeneration(driver, int(insertIndices.size()), warehouse, trino, phoenix);
+    const bool singleRowFallbackOnly = usesOracleSql(driver) || usesSchemaOnlyJdbc(driver) || snowflake || driver == K::Teradata || driver == K::Access || phoenix;
+    QStringList prepMarkers; if (preparedBatchSupported) for (const int idx : insertIndices) prepMarkers << preparedBatchMarker(driver, fields[idx].type.family == Family::Date, fields[idx].type.family == Family::DateTime, fields[idx].type.timeZone, usesPostgresJdbcBindings(driver) ? parameter(1, driver, fields[idx].type, *fields[idx].definition, true) : QString{});
+    const QString preparedBatchSql = preparedBatchSupported ? buildPreparedBatchInsertSql(driver, prefix, insertColumns, prepMarkers) : QString{};
     CompositeUniqueTracker uniqueTracker(uniqueSpecs, driver);
     uniqueTracker.preloadExistingBaselines(db, profile, table, insertIndices, sequenceAutoCols, cancel);
     const auto buildRowSql = [&](const QVector<QVariant>& values, int argOffset, QVector<QVariant>& rowArgs) -> QString {
@@ -1289,9 +1293,10 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     const qint64 commitEvery = std::max(1, task.generation.batchCommitRows);
     QElapsedTimer elapsed; elapsed.start();
     BatchFlushContext flushCtx;
-    flushCtx.db = &db; flushCtx.driver = driver; flushCtx.insertPrefix = prefix; flushCtx.headerSql = header; flushCtx.insertColumns = insertColumns;
+    flushCtx.db = &db; flushCtx.driver = driver; flushCtx.insertPrefix = prefix; flushCtx.headerSql = header; flushCtx.preparedBatchSql = preparedBatchSql; flushCtx.insertColumns = insertColumns;
     flushCtx.warehouse = warehouse; flushCtx.trino = trino; flushCtx.snowflake = snowflake; flushCtx.emptyInsert = insertIndices.isEmpty();
-    flushCtx.inTransaction = inTransaction; flushCtx.conflictPolicy = task.generation.conflictPolicy; flushCtx.maxRowRetries = task.generation.maxRowRetries;
+    flushCtx.inTransaction = inTransaction; flushCtx.singleRowFallbackOnly = singleRowFallbackOnly; flushCtx.preparedBatchSupported = &preparedBatchSupported;
+    flushCtx.conflictPolicy = task.generation.conflictPolicy; flushCtx.maxRowRetries = task.generation.maxRowRetries;
     flushCtx.uniqueTracker = &uniqueTracker; flushCtx.outcome = &outcome; flushCtx.cancel = &cancel; flushCtx.beginWrite = beginWrite;
     flushCtx.nextRetryOrdinal = &nextRetryOrdinal;
     flushCtx.formatSingleRow = [&](const QVector<QVariant>& raw, qint64 ord) {
@@ -1324,6 +1329,36 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
             pool.rows = execute(db, sql, cancel).rows;
         }
     };
+    const bool prepTypedBind = snowflake || isH2Family(driver) || driver==K::HsqlDb || driver==K::Derby || driver==K::Vertica || driver==K::Teradata || driver==K::Exasol || driver==K::GBase8a || usesSchemaOnlyJdbc(driver);
+    if (!phoenix && !warehouse && !trino && task.generation.engineMode != GenerationEngineMode::Standard) {
+        TurboGenerationContext turboCtx;
+        turboCtx.db = &db; turboCtx.profile = &profile; turboCtx.table = &table; turboCtx.rules = &task.generationRules;
+        turboCtx.driver = driver; turboCtx.totalRows = count; turboCtx.seed = task.generation.seed;
+        turboCtx.insertColumns = insertColumns; turboCtx.insertIndices = insertIndices;
+        turboCtx.engineMode = task.generation.engineMode; turboCtx.parallelWorkers = task.generation.parallelWorkers;
+        turboCtx.fastLoadSessionOptions = task.generation.fastLoadSessionOptions;
+        turboCtx.inTransaction = inTransaction; turboCtx.singleTransaction = (task.generation.commitMode == GenerationCommitMode::SingleTransaction);
+        turboCtx.hasForeignRule = std::any_of(fields.cbegin(), fields.cend(), [](const Field& f) { return f.rule.kind == QLatin1String("foreign"); });
+        turboCtx.hasSelfReference = std::any_of(pools.cbegin(), pools.cend(), [](const ForeignPool& p) { return p.selfReferencing; });
+        turboCtx.hasDynamicSequenceRule = !sequenceAutoCols.isEmpty();
+        turboCtx.cancel = &cancel; turboCtx.progress = &progress; turboCtx.beginWrite = beginWrite;
+        turboCtx.generateRow = [&](qint64 ord, Random& rng) { qsizetype tb = 0; return makeRow(fields, pools, driver, ord, rng, true, tb, nullptr); };
+        const auto turbo = tryRunTurboGeneration(turboCtx, [&](const ConnectionProfile& sp, const TableDefinition&, qint64 start, qint64 shardCount, quint64 sseed, bool, const Cancellation& tok, std::atomic<qint64>& sharedDone, qint64& outIns) {
+            auto sc = connectDatabase(sp); Random srng(sseed); bool pbs = preparedBatchSupported; qsizetype sb = 0;
+            QVector<PendingGeneratedRow> sbatch; TableTaskResult sres; qint64 snext = start + shardCount;
+            BatchFlushContext sctx = flushCtx; sctx.db = sc.get(); sctx.outcome = &sres; sctx.cancel = &tok; sctx.uniqueTracker = nullptr; sctx.preparedBatchSupported = &pbs; sctx.nextRetryOrdinal = &snext; sctx.inTransaction = false; sctx.beginWrite = {}; sctx.conflictPolicy = GenerationConflictPolicy::AbortRollback; sctx.formatSingleRow = {}; sctx.buildRetryRow = {};
+            for (qint64 i = 0; i < shardCount && !tok->load(); ++i) {
+                PendingGeneratedRow pr; pr.rowOrdinal = start + i; pr.rawValues = makeRow(fields, pools, driver, pr.rowOrdinal, srng, true, sb, nullptr);
+                if (pbs && !preparedBatchSql.isEmpty()) for (const int idx : insertIndices) if (!appendPreparedBatchArg(driver, prepTypedBind, fields[idx].type.family == Family::Date || fields[idx].type.family == Family::DateTime, fields[idx].type.family == Family::Decimal, pr.rawValues[idx], *fields[idx].definition, pr.preparedArgs)) { pr.preparedArgs.clear(); break; }
+                if (!pbs || pr.preparedArgs.isEmpty() || batchSize == 1 || singleRowFallbackOnly) pr.tupleSql = buildRowSql(pr.rawValues, int(sbatch.size()) * int(insertIndices.size()), pr.boundArgs);
+                sbatch << std::move(pr);
+                if (int(sbatch.size()) >= batchSize) { const qint64 pv = sres.rows; flushBatchWithConflictRecovery(sctx, sbatch); sharedDone.fetch_add(sres.rows - pv); }
+            }
+            if (!sbatch.isEmpty()) { const qint64 pv = sres.rows; flushBatchWithConflictRecovery(sctx, sbatch); sharedDone.fetch_add(sres.rows - pv); }
+            outIns = sres.rows;
+        });
+        if (turbo.handled) { outcome.rows = turbo.rowsInserted; outcome.cancelled = cancel && cancel->load(); outcome.report = turbo.report; return; }
+    }
     for (qint64 row = 0; row < count; ++row) {
         if (cancel->load()) fail("操作已停止");
         if (hasSelfRefEmpty && row == selfRefRootCount) { flush(); loadSelfRefPools(); }
@@ -1331,13 +1366,15 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
         qsizetype bytes = 0;
         for (const int index : insertIndices) { const auto& v = values[index]; bytes += (v.userType() == QMetaType::QByteArray ? v.toByteArray().size() : v.toString().size() * 2) + 24; }
         if (bytes > batchBytesLimit) fail("生成的单行数据超过写入内存上限");
-        if (pendingBatch.size() >= (driver==K::Teradata ? 1 : batchSize) || batchBytes + bytes > batchBytesLimit) {
+        if (pendingBatch.size() >= batchSize || batchBytes + bytes > batchBytesLimit) {
             if (warehouse || trino || driver==K::RisingWave) fail("生成数据超出单条写入上限。");
             flush();
         }
         if (phoenix) requirePhoenixNewRow(db,profile,table,values,cancel);
         PendingGeneratedRow pr; pr.rowOrdinal = row; pr.rawValues = std::move(values);
-        pr.tupleSql = buildRowSql(pr.rawValues, batchArgCount, pr.boundArgs);
+        if (preparedBatchSupported && !preparedBatchSql.isEmpty())
+            for (const int idx : insertIndices) if (!appendPreparedBatchArg(driver, prepTypedBind, fields[idx].type.family == Family::Date || fields[idx].type.family == Family::DateTime, fields[idx].type.family == Family::Decimal, pr.rawValues[idx], *fields[idx].definition, pr.preparedArgs)) { pr.preparedArgs.clear(); break; }
+        if (!preparedBatchSupported || pr.preparedArgs.isEmpty() || batchSize == 1 || singleRowFallbackOnly) pr.tupleSql = buildRowSql(pr.rawValues, batchArgCount, pr.boundArgs);
         batchArgCount += int(pr.boundArgs.size()); batchBytes += bytes;
         if (warehouse) { batchBytes += pr.tupleSql.toUtf8().size() - bytes; if (batchBytes > (driver==K::Databend?384*1024:8*1024*1024)) fail("生成数据超出单条写入上限。"); }
         pendingBatch << std::move(pr);
@@ -1442,51 +1479,5 @@ QString formatQuickTimestampLiteral(const QDateTime& utcDateTime,
     if (usesPostgresCompatibleSql(kind) || kind == DatabaseKind::PostgreSQL)
         return QStringLiteral("TIMESTAMP '%1'").arg(ts);
     return QStringLiteral("'%1'").arg(ts);
-}
-
-QString generateAutoRecordId(AutoIdKind kind, int length) {
-    switch (kind) {
-    case AutoIdKind::UuidV4:
-        return generateQuickUuid(QuickUuidVersion::V4);
-    case AutoIdKind::UuidV7:
-        return generateQuickUuid(QuickUuidVersion::V7);
-    case AutoIdKind::Ulid: {
-        static constexpr char kCrockford[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-        const quint64 nowMs = quint64(qMax<qint64>(0, QDateTime::currentMSecsSinceEpoch()));
-        QString ulid(26, QLatin1Char('0'));
-        quint64 ts = nowMs;
-        for (int i = 9; i >= 0; --i) {
-            ulid[i] = QLatin1Char(kCrockford[ts & 0x1F]);
-            ts >>= 5;
-        }
-        for (int i = 10; i < 26; ++i) {
-            const quint32 r = QRandomGenerator::global()->bounded(32);
-            ulid[i] = QLatin1Char(kCrockford[r & 0x1F]);
-        }
-        return ulid;
-    }
-    case AutoIdKind::Cuid2: {
-        static constexpr char kLowerAlpha[] = "abcdefghijklmnopqrstuvwxyz";
-        static constexpr char kBase36[] = "0123456789abcdefghijklmnopqrstuvwxyz";
-        const int capLen = qBound(10, length, 32);
-        QString cuid;
-        cuid.reserve(capLen);
-        cuid.append(QLatin1Char(kLowerAlpha[QRandomGenerator::global()->bounded(26)]));
-        for (int i = 1; i < capLen; ++i)
-            cuid.append(QLatin1Char(kBase36[QRandomGenerator::global()->bounded(36)]));
-        return cuid;
-    }
-    case AutoIdKind::NanoId: {
-        static constexpr char kAlphabet[] =
-            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
-        const int capLen = qBound(8, length, 64);
-        QString id;
-        id.reserve(capLen);
-        for (int i = 0; i < capLen; ++i)
-            id.append(QLatin1Char(kAlphabet[QRandomGenerator::global()->bounded(64)]));
-        return id;
-    }
-    }
-    return generateQuickUuid(QuickUuidVersion::V4);
 }
 }

@@ -21,6 +21,7 @@ class QTableWidget;
 class QThread;
 class QTimer;
 class SqlEditor;
+class DataGeneratorTurboBar;
 
 namespace quesail {
 class QueryService;
@@ -164,6 +165,7 @@ private:
     quesail::ui::Select *relOutputMode_ = nullptr;
     quesail::ui::Select *relConflictPolicy_ = nullptr;
     quesail::ui::Select *relCommitMode_ = nullptr;
+    DataGeneratorTurboBar *turboBar_ = nullptr;
     QWidget *relMultiTablePanel_ = nullptr;
     quesail::ui::Button *multiSelectAllBtn_ = nullptr;
     quesail::ui::Button *multiSelectNoneBtn_ = nullptr;

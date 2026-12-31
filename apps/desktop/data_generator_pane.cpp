@@ -1,4 +1,6 @@
 #include "data_generator_pane.hpp"
+#include "data_generator_turbo_bar.hpp"
+#include <QElapsedTimer>
 #include "scope_catalog_service.hpp"
 #include "data_generator_multi_table.hpp"
 #include "data_generator_rule_helpers.hpp"
@@ -451,6 +453,9 @@ void DataGeneratorPane::buildUi() {
     relGrid->addWidget(relConflictPolicy_, 1, 1);
     relGrid->addWidget(new QLabel(trText(QStringLiteral("提交方式")), relPage), 1, 2);
     relGrid->addWidget(relCommitMode_, 1, 3, 1, 2);
+    turboBar_ = new DataGeneratorTurboBar(relPage);
+    turboBar_->setExportLoaderHandler([this] { const auto prof = resolveSelectedProfile(false); if (!prof || !relTableLoaded_ || !relTableDef_) { quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("请先读取目标表结构")), trText(QStringLiteral("导出高速装载包前，请先选择连接与目标表并读取结构。"))); return; } DataGeneratorTurboBar::showExportLoaderBundleDialog(this, *prof, *relTableDef_, quesail::ui::collectRelationalRulesFromTable(fieldsTable_), buildRelationalTask(false).generation); });
+    relGrid->addWidget(turboBar_, 1, 5, 1, 4);
 
     relMultiTablePanel_ = new QWidget(relPage);
     relMultiTablePanel_->setObjectName(QStringLiteral("dgRelMultiTablePanel"));
@@ -861,6 +866,7 @@ void DataGeneratorPane::buildUi() {
 
 void DataGeneratorPane::applyThemeStyles() {
     if (previewEditor_) previewEditor_->refreshTheme();
+    if (turboBar_) turboBar_->applyThemeStyles();
 }
 
 void DataGeneratorPane::refreshConnections() {
@@ -1096,6 +1102,7 @@ void DataGeneratorPane::updateEngineUi() {
         previewEditor_->setDiagnosticContext(driver);
     } else {
         configStack_->setCurrentIndex(0);
+        if (turboBar_) turboBar_->updateForDriver(driver);
         engineBadge_->setText(trText(QStringLiteral("关系型数据库 · 表数据生成")));
         const bool twoLevel = quesail::ui::driverHasDatabaseAndSchema(driver);
         const bool schemaOnly = quesail::ui::driverIsSchemaOnlyScope(driver);
@@ -1772,6 +1779,7 @@ quesail::TableTask DataGeneratorPane::buildRelationalTask(bool preview) const {
     task.generation.commitMode = cm == QLatin1String("single_tx")
         ? quesail::GenerationCommitMode::SingleTransaction : quesail::GenerationCommitMode::BatchCommit;
     task.generation.batchCommitRows = 1000;
+    if (turboBar_) turboBar_->applyToRequest(task.generation);
     task.generationRules = quesail::ui::collectRelationalRulesFromTable(fieldsTable_);
     return task;
 }
@@ -1889,10 +1897,10 @@ void DataGeneratorPane::startGeneration(bool preview) {
     }
 
     if (wantsDirect && profile.readOnly) {
-        quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("只读连接")),
-                                            trText(QStringLiteral("当前连接处于只读模式，可切换为“仅生成脚本”输出方式。")));
+        quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("只读连接")), trText(QStringLiteral("当前连接处于只读模式，可切换为“仅生成脚本”输出方式。")));
         return;
     }
+    if (wantsDirect && targetKind == quesail::DataGenerationTargetKind::Relational && turboBar_) { const auto chk = buildRelationalTask(false).generation; if (chk.sizeMode == quesail::GenerationSizeMode::Rows && !DataGeneratorTurboBar::confirmHighVolumeGeneration(this, chk.size.toLongLong(), turboBar_->selectedEngineLabel(), chk.fastLoadSessionOptions)) return; }
 
     if (cancel_) cancel_->store(true);
     cancel_ = quesail::cancellation();
@@ -1914,43 +1922,30 @@ void DataGeneratorPane::startGeneration(bool preview) {
 
         auto *worker = quesail::ui::createGuardedThread("data-generator", [guard, scoped, task, def, scriptOnly, token]() {
             quesail::TableTaskResult outcome;
+            auto runStart = std::make_shared<QElapsedTimer>(); runStart->start();
             try {
                 outcome = quesail::runTableTask(
                     scoped, task, token, {},
-                    [guard](const quesail::TaskProgress &progress) {
-                        const qint64 done = progress.done;
-                        const qint64 total = progress.total;
-                        QMetaObject::invokeMethod(qApp, [guard, done, total]() {
-                            if (!guard || !guard->running_) return;
-                            if (total > 0) {
-                                guard->progressBar_->setValue(int(std::clamp(100.0 * double(done) / double(total), 0.0, 100.0)));
-                                guard->statusLabel_->setStatus(quesail::trText(QStringLiteral("正在生成：%1 / %2 行"))
-                                                                 .arg(QLocale().toString(done), QLocale().toString(total)), quesail::ui::StatusTone::Normal);
-                            }
+                    [guard, runStart](const quesail::TaskProgress &progress) {
+                        const qint64 done = progress.done, total = progress.total, ms = qMax<qint64>(1, runStart->elapsed());
+                        QMetaObject::invokeMethod(qApp, [guard, done, total, ms]() {
+                            if (!guard || !guard->running_ || total <= 0) return;
+                            guard->progressBar_->setValue(int(std::clamp(100.0 * double(done) / double(total), 0.0, 100.0)));
+                            guard->statusLabel_->setStatus(quesail::trText(QStringLiteral("正在生成：%1 / %2 行 · %3 行/秒"))
+                                .arg(QLocale().toString(done), QLocale().toString(total), QLocale().toString(qint64(double(done) * 1000.0 / double(ms)))), quesail::ui::StatusTone::Normal);
                         }, Qt::QueuedConnection);
                     });
-            } catch (const std::exception &e) {
-                outcome.error = QString::fromUtf8(e.what());
-            } catch (...) {
-                outcome.error = quesail::trText(QStringLiteral("未知内部异常"));
-            }
-
+            } catch (const std::exception &e) { outcome.error = QString::fromUtf8(e.what());
+            } catch (...) { outcome.error = quesail::trText(QStringLiteral("未知内部异常")); }
             QString sqlPreview;
-            if (!outcome.result.columns.isEmpty() && !outcome.result.rows.isEmpty()) {
-                sqlPreview = formatGenerationPreviewSql(scoped.driver, task.node, def, outcome.result, 128);
-            }
+            if (!outcome.result.columns.isEmpty() && !outcome.result.rows.isEmpty()) sqlPreview = formatGenerationPreviewSql(scoped.driver, task.node, def, outcome.result, 128);
             QMetaObject::invokeMethod(qApp, [guard, outcome, sqlPreview, scriptOnly, id = scoped.id, taskNode = task.node, def]() {
                 if (!guard) return;
                 guard->running_ = false;
                 guard->progressBar_->setVisible(false);
                 if (!outcome.error.isEmpty()) {
                     guard->statusLabel_->setError(quesail::trText(QStringLiteral("生成失败：%1")).arg(outcome.error));
-                    guard->showGenerationErrorDialog(
-                        quesail::trText(QStringLiteral("数据生成失败")),
-                        outcome.error,
-                        id,
-                        taskNode,
-                        def);
+                    guard->showGenerationErrorDialog(quesail::trText(QStringLiteral("数据生成失败")), outcome.error, id, taskNode, def);
                 } else {
                     if (!sqlPreview.isEmpty()) {
                         guard->fullGeneratedScript_ = sqlPreview;
@@ -2226,6 +2221,7 @@ QJsonObject DataGeneratorPane::sessionState() const {
         {QStringLiteral("object"), objectSelect_->currentText().trimmed()},
         {QStringLiteral("preset"), presetSelect_ ? presetSelect_->currentData().toString() : QString{}},
         {QStringLiteral("presetSnapshot"), buildPresetJson(QStringLiteral("__session__"))},
+        {QStringLiteral("turbo"), turboBar_ ? turboBar_->toJson() : QJsonObject{}},
         {QStringLiteral("spec"), quesail::serializeDocumentGenerationSpec(buildDocumentSpec(false))}
     };
 }
@@ -2239,6 +2235,7 @@ void DataGeneratorPane::restoreView(const QJsonObject &state) {
     configureTarget(pid, node, false);
     const QJsonObject snap = state.value(QLatin1String("presetSnapshot")).toObject();
     if (!snap.isEmpty()) applyPresetJson(snap);
+    if (turboBar_) turboBar_->loadFromJson(state.value(QLatin1String("turbo")).toObject());
     const QString presetName = state.value(QLatin1String("preset")).toString();
     if (!presetName.isEmpty() && presetSelect_) {
         if (const int idx = presetSelect_->findData(presetName); idx >= 0) { const QSignalBlocker b(presetSelect_); presetSelect_->setCurrentIndex(idx); }
@@ -3100,10 +3097,11 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
     }
     const quesail::ConnectionProfile profile = *profOpt;
     if (wantsDirect && profile.readOnly) {
-        quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("只读连接")),
-                                            trText(QStringLiteral("当前连接处于只读模式，可切换为“仅生成脚本”输出方式。")));
+        quesail::ui::MessageDialog::warning(this, trText(QStringLiteral("只读连接")), trText(QStringLiteral("当前连接处于只读模式，可切换为“仅生成脚本”输出方式。")));
         return;
     }
+    quesail::GenerationRequest turboReq; if (turboBar_) turboBar_->applyToRequest(turboReq);
+    if (wantsDirect && turboBar_) { qint64 estTotal = 0; for (const auto &it : selected) estTotal += it.rowCount; if (!DataGeneratorTurboBar::confirmHighVolumeGeneration(this, estTotal, turboBar_->selectedEngineLabel(), turboReq.fastLoadSessionOptions)) return; }
 
     bool seedOk = false;
     const quint64 seed = qMax<quint64>(1, relSeedInput_->text().trimmed().toULongLong(&seedOk));
@@ -3133,7 +3131,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
     const auto token = cancel_;
     const auto tracked = preview ? std::shared_ptr<quesail::ui::TrackedExternalTask>{}
         : quesail::ui::trackBackgroundTask(this, buildBackgroundTaskSpec(QStringLiteral("批量生成测试数据"), quesail::trText(QStringLiteral("%1 · %2 张表")).arg(profile.name).arg(selected.size())), token);
-    auto *worker = QThread::create([guard, profile, selected, preview, scriptOnly, seed, ruleOverrides, conflictPolicy, commitMode, token, seq, connSeq, tracked]() {
+    auto *worker = QThread::create([guard, profile, selected, preview, scriptOnly, seed, ruleOverrides, conflictPolicy, commitMode, turboReq, token, seq, connSeq, tracked]() {
         QString error;
         quesail::CatalogNode failedNode;
         std::optional<quesail::TableDefinition> failedDef;
@@ -3200,6 +3198,7 @@ void DataGeneratorPane::startMultiTableGeneration(bool preview) {
                     task.generation.preview = scriptOnly;
                     task.generation.conflictPolicy = conflictPolicy;
                     task.generation.commitMode = commitMode;
+                    task.generation.engineMode = turboReq.engineMode; task.generation.parallelWorkers = turboReq.parallelWorkers; task.generation.fastLoadSessionOptions = turboReq.fastLoadSessionOptions;
                     task.generation.batchCommitRows = 1000;
                     const QString tableKey = multiTableNodeKey(def.node);
                     task.generationRules = ruleOverrides.contains(tableKey)

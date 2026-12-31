@@ -237,6 +237,10 @@ quesail_add_core_test(quesail-data-generation-unique-tests quesail-data-generati
     SOURCES tests/data_generation_unique_test.cpp
     INCLUDES src/core
     TIMEOUT 30)
+quesail_add_core_test(quesail-data-generation-turbo-tests quesail-data-generation-turbo
+    SOURCES tests/data_generation_turbo_test.cpp
+    INCLUDES src/core
+    TIMEOUT 60)
 quesail_add_desktop_test(quesail-status-label-tests quesail-status-label
     SOURCES tests/status_label_test.cpp
     PCH
