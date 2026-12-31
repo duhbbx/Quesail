@@ -4,6 +4,8 @@
 
 #include <QByteArray>
 #include <QElapsedTimer>
+#include <QString>
+#include <QStringList>
 #include <limits>
 
 namespace quesail {

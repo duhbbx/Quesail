@@ -8,6 +8,7 @@
 #include <QObject>
 #include <QMap>
 #include <QPointer>
+#include <QStringList>
 #include <QUrl>
 #include <functional>
 #include <optional>

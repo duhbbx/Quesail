@@ -3,6 +3,7 @@
 #pragma once
 #include <QJsonArray>
 #include <QString>
+#include <QStringList>
 #include <QByteArray>
 #include <QVector>
 #include <optional>
