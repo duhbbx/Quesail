@@ -402,387 +402,284 @@ void collectSqliteSnapshot(Database &db, const Cancellation &cancel, DbMonitorSn
 
 } // namespace
 
+namespace {
+
+struct MonitorFamilySpec {
+    MonitorFamily family;
+    bool supportsKill;
+    const char *sessionsSql;
+    const char *sessionsGaussSql;
+    const char *locksSql;
+    const char *locksGaussSql;
+    const char *metricsSql;
+    const char *slowSql;
+    const char *slowGaussSql;
+};
+
+constexpr MonitorFamilySpec kMonitorFamilySpecs[] = {
+    {
+        MonitorFamily::MySql, true,
+        "SELECT CAST(ID AS CHAR) AS session_id, COALESCE(USER, '') AS user_name, COALESCE(HOST, '') AS host, "
+        "COALESCE(DB, '') AS database_name, COALESCE(COMMAND, '') AS command, COALESCE(STATE, '') AS state, "
+        "COALESCE(TIME, 0) * 1000 AS duration_ms, '' AS wait_event, '' AS blocking_session_id, "
+        "COALESCE(INFO, '') AS sql_text FROM information_schema.PROCESSLIST ORDER BY TIME DESC LIMIT 500",
+        nullptr,
+        "SELECT CAST(r.trx_mysql_thread_id AS CHAR) AS blocked_session_id, "
+        "CAST(b.trx_mysql_thread_id AS CHAR) AS blocking_session_id, "
+        "COALESCE(CONCAT(dl.OBJECT_SCHEMA, '.', dl.OBJECT_NAME, ' ', dl.LOCK_MODE), 'InnoDB Lock') AS wait_resource, "
+        "COALESCE(dl.LOCK_TYPE, 'RECORD') AS wait_type, "
+        "GREATEST(0, COALESCE(TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()), 0) * 1000) AS wait_ms, "
+        "COALESCE(r.trx_query, '') AS blocked_sql, COALESCE(b.trx_query, p.INFO, '') AS blocking_sql "
+        "FROM performance_schema.data_lock_waits w "
+        "JOIN information_schema.INNODB_TRX r ON r.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID "
+        "JOIN information_schema.INNODB_TRX b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID "
+        "LEFT JOIN performance_schema.data_locks dl ON dl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID "
+        "LEFT JOIN information_schema.PROCESSLIST p ON p.ID = b.trx_mysql_thread_id LIMIT 500",
+        nullptr,
+        "SHOW GLOBAL STATUS WHERE Variable_name IN ("
+        "'Threads_connected', 'Threads_running', 'Questions', 'Uptime', "
+        "'Innodb_buffer_pool_reads', 'Innodb_buffer_pool_read_requests', 'Innodb_row_lock_current_waits')",
+        "SELECT COALESCE(DIGEST_TEXT, '') AS sql_digest, COUNT_STAR AS exec_count, "
+        "ROUND(SUM_TIMER_WAIT / 1000000000.0, 2) AS total_time_ms, "
+        "ROUND(MAX_TIMER_WAIT / 1000000000.0, 2) AS max_time_ms, SUM_ROWS_EXAMINED AS rows_examined "
+        "FROM performance_schema.events_statements_summary_by_digest "
+        "WHERE DIGEST_TEXT IS NOT NULL ORDER BY SUM_TIMER_WAIT DESC LIMIT 50",
+        nullptr,
+    },
+    {
+        MonitorFamily::Postgres, true,
+        "SELECT CAST(pid AS TEXT) AS session_id, COALESCE(usename, '') AS user_name, "
+        "COALESCE(host(client_addr), 'local') AS host, COALESCE(datname, '') AS database_name, "
+        "COALESCE(backend_type, '') AS command, COALESCE(state, '') AS state, "
+        "CASE WHEN state = 'active' AND query_start IS NOT NULL "
+        "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
+        "ELSE 0 END AS duration_ms, "
+        "COALESCE(NULLIF(CONCAT_WS(':', wait_event_type, wait_event), ''), '') AS wait_event, "
+        "COALESCE(CAST((pg_blocking_pids(pid))[1] AS TEXT), '') AS blocking_session_id, "
+        "COALESCE(query, '') AS sql_text FROM pg_stat_activity ORDER BY duration_ms DESC, pid ASC LIMIT 500",
+        "SELECT CAST(pid AS TEXT) AS session_id, COALESCE(usename, '') AS user_name, "
+        "COALESCE(host(client_addr), 'local') AS host, COALESCE(datname, '') AS database_name, "
+        "COALESCE(application_name, '') AS command, COALESCE(state, '') AS state, "
+        "CASE WHEN state = 'active' AND query_start IS NOT NULL "
+        "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
+        "ELSE 0 END AS duration_ms, CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event, "
+        "'' AS blocking_session_id, COALESCE(query, '') AS sql_text "
+        "FROM pg_stat_activity ORDER BY duration_ms DESC, pid ASC LIMIT 500",
+        "SELECT CAST(blocked.pid AS TEXT) AS blocked_session_id, CAST(blocker_pid AS TEXT) AS blocking_session_id, "
+        "COALESCE(l.locktype || COALESCE(':' || l.relation::regclass::text, ''), 'lock') AS wait_resource, "
+        "COALESCE(l.mode, COALESCE(blocked.wait_event, 'Lock')) AS wait_type, "
+        "CASE WHEN blocked.state_change IS NOT NULL "
+        "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - blocked.state_change)) * 1000 AS BIGINT)) "
+        "ELSE 0 END AS wait_ms, COALESCE(blocked.query, '') AS blocked_sql, "
+        "COALESCE(blocker.query, '') AS blocking_sql "
+        "FROM pg_stat_activity blocked "
+        "CROSS JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS blocker_pid "
+        "LEFT JOIN pg_stat_activity blocker ON blocker.pid = blocker_pid "
+        "LEFT JOIN LATERAL (SELECT locktype, mode, relation FROM pg_locks "
+        "WHERE pid = blocked.pid AND NOT granted LIMIT 1) l ON true LIMIT 500",
+        "SELECT CAST(bl.pid AS TEXT) AS blocked_session_id, CAST(kl.pid AS TEXT) AS blocking_session_id, "
+        "COALESCE(bl.locktype || COALESCE(':' || c.relname, ''), 'lock') AS wait_resource, "
+        "COALESCE(bl.mode, 'Lock') AS wait_type, "
+        "CASE WHEN ba.state_change IS NOT NULL "
+        "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - ba.state_change)) * 1000 AS BIGINT)) "
+        "ELSE 0 END AS wait_ms, COALESCE(ba.query, '') AS blocked_sql, COALESCE(ka.query, '') AS blocking_sql "
+        "FROM pg_locks bl JOIN pg_stat_activity ba ON ba.pid = bl.pid "
+        "JOIN pg_locks kl ON kl.locktype = bl.locktype "
+        "AND kl.database IS NOT DISTINCT FROM bl.database "
+        "AND kl.relation IS NOT DISTINCT FROM bl.relation "
+        "AND kl.page IS NOT DISTINCT FROM bl.page "
+        "AND kl.tuple IS NOT DISTINCT FROM bl.tuple "
+        "AND kl.virtualxid IS NOT DISTINCT FROM bl.virtualxid "
+        "AND kl.transactionid IS NOT DISTINCT FROM bl.transactionid "
+        "AND kl.classid IS NOT DISTINCT FROM bl.classid "
+        "AND kl.objid IS NOT DISTINCT FROM bl.objid "
+        "AND kl.objsubid IS NOT DISTINCT FROM bl.objsubid "
+        "AND kl.pid <> bl.pid AND kl.granted "
+        "JOIN pg_stat_activity ka ON ka.pid = kl.pid "
+        "LEFT JOIN pg_class c ON c.oid = bl.relation WHERE NOT bl.granted LIMIT 500",
+        "SELECT COALESCE(SUM(numbackends), 0) AS active_connections, "
+        "COALESCE(SUM(xact_commit + xact_rollback), 0) AS total_xacts, "
+        "COALESCE(SUM(blks_hit), 0) AS blks_hit, COALESCE(SUM(blks_read), 0) AS blks_read "
+        "FROM pg_stat_database",
+        "SELECT COALESCE(query, '') AS sql_digest, calls AS exec_count, "
+        "ROUND(CAST(total_exec_time AS NUMERIC), 2) AS total_time_ms, "
+        "ROUND(CAST(max_exec_time AS NUMERIC), 2) AS max_time_ms, COALESCE(rows, 0) AS rows_examined "
+        "FROM pg_stat_statements ORDER BY total_exec_time DESC LIMIT 50",
+        "SELECT COALESCE(query, '') AS sql_digest, n_calls AS exec_count, "
+        "ROUND(CAST(total_elapse_time / 1000.0 AS NUMERIC), 2) AS total_time_ms, "
+        "ROUND(CAST(CASE WHEN n_calls > 0 THEN (total_elapse_time / 1000.0) / n_calls ELSE 0 END AS NUMERIC), 2) AS max_time_ms, "
+        "COALESCE(n_returned_rows, 0) AS rows_examined "
+        "FROM dbe_perf.statement WHERE n_calls > 0 ORDER BY total_elapse_time DESC LIMIT 50",
+    },
+    {
+        MonitorFamily::SqlServer, true,
+        "SELECT TOP 500 CAST(s.session_id AS NVARCHAR(32)) AS session_id, COALESCE(s.login_name, N'') AS user_name, "
+        "COALESCE(s.host_name, N'') AS host, COALESCE(DB_NAME(COALESCE(r.database_id, s.database_id)), N'') AS database_name, "
+        "COALESCE(r.command, N'SLEEPING') AS command, COALESCE(r.status, s.status, N'') AS state, "
+        "CAST(COALESCE(r.total_elapsed_time, 0) AS BIGINT) AS duration_ms, COALESCE(r.wait_type, N'') AS wait_event, "
+        "CASE WHEN COALESCE(r.blocking_session_id, 0) > 0 "
+        "THEN CAST(r.blocking_session_id AS NVARCHAR(32)) ELSE N'' END AS blocking_session_id, "
+        "COALESCE(t.text, N'') AS sql_text FROM sys.dm_exec_sessions s "
+        "LEFT JOIN sys.dm_exec_requests r ON s.session_id = r.session_id "
+        "OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t "
+        "WHERE s.is_user_process = 1 ORDER BY duration_ms DESC, s.session_id ASC",
+        nullptr,
+        "SELECT TOP 500 CAST(r.session_id AS NVARCHAR(32)) AS blocked_session_id, "
+        "CAST(r.blocking_session_id AS NVARCHAR(32)) AS blocking_session_id, "
+        "COALESCE(wt.resource_description, N'') AS wait_resource, "
+        "COALESCE(r.wait_type, wt.wait_type, N'') AS wait_type, "
+        "CAST(COALESCE(wt.wait_duration_ms, r.wait_time, 0) AS BIGINT) AS wait_ms, "
+        "COALESCE(bt.text, N'') AS blocked_sql, COALESCE(lt.text, N'') AS blocking_sql "
+        "FROM sys.dm_exec_requests r "
+        "LEFT JOIN sys.dm_os_waiting_tasks wt ON wt.session_id = r.session_id "
+        "LEFT JOIN sys.dm_exec_requests lr ON lr.session_id = r.blocking_session_id "
+        "OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) bt "
+        "OUTER APPLY sys.dm_exec_sql_text(lr.sql_handle) lt WHERE r.blocking_session_id > 0",
+        nullptr,
+        "SELECT (SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE is_user_process = 1) AS active_connections, "
+        "(SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id > 50 AND status <> N'background') AS active_queries, "
+        "(SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id > 0) AS blocked_sessions, "
+        "(SELECT TOP 1 CAST(cntr_value AS FLOAT) FROM sys.dm_os_performance_counters "
+        "WHERE counter_name = N'Buffer cache hit ratio') AS hit_ratio_num, "
+        "(SELECT TOP 1 CAST(cntr_value AS FLOAT) FROM sys.dm_os_performance_counters "
+        "WHERE counter_name = N'Buffer cache hit ratio base') AS hit_ratio_den",
+        "SELECT TOP 50 COALESCE(SUBSTRING(t.text, (qs.statement_start_offset / 2) + 1, "
+        "((CASE qs.statement_end_offset WHEN -1 THEN DATALENGTH(t.text) "
+        "ELSE qs.statement_end_offset END - qs.statement_start_offset) / 2) + 1), t.text, N'') AS sql_digest, "
+        "qs.execution_count AS exec_count, CAST(qs.total_elapsed_time / 1000.0 AS FLOAT) AS total_time_ms, "
+        "CAST(qs.max_elapsed_time / 1000.0 AS FLOAT) AS max_time_ms, qs.total_logical_reads AS rows_examined "
+        "FROM sys.dm_exec_query_stats qs CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t "
+        "ORDER BY qs.total_elapsed_time DESC",
+        nullptr,
+    },
+    {
+        MonitorFamily::Oracle, true,
+        "SELECT * FROM (SELECT TO_CHAR(s.sid) || ',' || TO_CHAR(s.serial#) AS session_id, "
+        "NVL(s.username, '') AS user_name, NVL(s.machine, '') AS host, NVL(s.schemaname, '') AS database_name, "
+        "NVL(TO_CHAR(s.command), '') AS command, NVL(s.status, '') AS state, "
+        "NVL(s.last_call_et, 0) * 1000 AS duration_ms, NVL(s.event, '') AS wait_event, "
+        "CASE WHEN s.blocking_session IS NOT NULL THEN TO_CHAR(s.blocking_session) ELSE '' END AS blocking_session_id, "
+        "NVL(q.sql_text, '') AS sql_text FROM v$session s "
+        "LEFT JOIN v$sql q ON s.sql_id = q.sql_id AND s.sql_child_number = q.child_number "
+        "WHERE s.type = 'USER' ORDER BY NVL(s.last_call_et, 0) DESC) WHERE ROWNUM <= 500",
+        nullptr,
+        "SELECT * FROM (SELECT TO_CHAR(w.sid) || ',' || TO_CHAR(w.serial#) AS blocked_session_id, "
+        "TO_CHAR(b.sid) || ',' || TO_CHAR(b.serial#) AS blocking_session_id, "
+        "NVL(w.event, 'Lock') AS wait_resource, NVL(w.wait_class, 'Application') AS wait_type, "
+        "NVL(w.seconds_in_wait, 0) * 1000 AS wait_ms, NVL(wq.sql_text, '') AS blocked_sql, "
+        "NVL(bq.sql_text, '') AS blocking_sql FROM v$session w JOIN v$session b ON w.blocking_session = b.sid "
+        "LEFT JOIN v$sql wq ON w.sql_id = wq.sql_id AND w.sql_child_number = wq.child_number "
+        "LEFT JOIN v$sql bq ON b.sql_id = bq.sql_id AND b.sql_child_number = bq.child_number "
+        "WHERE w.blocking_session IS NOT NULL) WHERE ROWNUM <= 500",
+        nullptr,
+        "SELECT (SELECT COUNT(*) FROM v$session WHERE type = 'USER') AS active_connections, "
+        "(SELECT COUNT(*) FROM v$session WHERE type = 'USER' AND status = 'ACTIVE') AS active_queries, "
+        "(SELECT COUNT(*) FROM v$session WHERE blocking_session IS NOT NULL) AS blocked_sessions, "
+        "(SELECT NVL(SUM(value), 0) FROM v$sysstat WHERE name IN ('db block gets', 'consistent gets')) AS logical_reads, "
+        "(SELECT NVL(SUM(value), 0) FROM v$sysstat WHERE name = 'physical reads') AS physical_reads FROM dual",
+        "SELECT * FROM (SELECT NVL(sql_text, '') AS sql_digest, NVL(executions, 0) AS exec_count, "
+        "ROUND(NVL(elapsed_time, 0) / 1000.0, 2) AS total_time_ms, "
+        "ROUND(NVL(elapsed_time, 0) / GREATEST(NVL(executions, 1), 1) / 1000.0, 2) AS max_time_ms, "
+        "NVL(rows_processed, 0) AS rows_examined FROM v$sql WHERE executions > 0 ORDER BY elapsed_time DESC) WHERE ROWNUM <= 50",
+        nullptr,
+    },
+    {
+        MonitorFamily::Firebird, true,
+        "SELECT FIRST 500 CAST(a.MON$ATTACHMENT_ID AS VARCHAR(32)) AS session_id, "
+        "COALESCE(TRIM(TRAILING FROM a.MON$USER), '') AS user_name, "
+        "COALESCE(TRIM(TRAILING FROM a.MON$REMOTE_ADDRESS), '') AS host, "
+        "COALESCE(TRIM(TRAILING FROM a.MON$ROLE), '') AS database_name, "
+        "COALESCE(TRIM(TRAILING FROM a.MON$REMOTE_PROCESS), '') AS command, "
+        "CASE WHEN a.MON$STATE = 1 THEN 'ACTIVE' ELSE 'IDLE' END AS state, "
+        "0 AS duration_ms, '' AS wait_event, '' AS blocking_session_id, "
+        "COALESCE(TRIM(TRAILING FROM CAST(SUBSTRING(s.MON$SQL_TEXT FROM 1 FOR 4000) AS VARCHAR(4000))), '') AS sql_text "
+        "FROM MON$ATTACHMENTS a "
+        "LEFT JOIN MON$STATEMENTS s ON s.MON$ATTACHMENT_ID = a.MON$ATTACHMENT_ID AND s.MON$STATE = 1 "
+        "ORDER BY a.MON$STATE DESC, a.MON$ATTACHMENT_ID ASC",
+        nullptr,
+        "SELECT FIRST 500 CAST(t.MON$ATTACHMENT_ID AS VARCHAR(32)) AS blocked_session_id, "
+        "'' AS blocking_session_id, 'TX #' || CAST(t.MON$TRANSACTION_ID AS VARCHAR(32)) AS wait_resource, "
+        "CASE t.MON$ISOLATION_MODE WHEN 0 THEN 'CONSISTENCY' WHEN 1 THEN 'CONCURRENCY' "
+        "WHEN 2 THEN 'READ COMMITTED REC_VER' WHEN 3 THEN 'READ COMMITTED NO_REC_VER' "
+        "ELSE 'TRANSACTION' END AS wait_type, 0 AS wait_ms, '' AS blocked_sql, '' AS blocking_sql "
+        "FROM MON$TRANSACTIONS t WHERE t.MON$STATE = 1 ORDER BY t.MON$TRANSACTION_ID ASC",
+        nullptr,
+        "SELECT (SELECT COUNT(*) FROM MON$ATTACHMENTS) AS active_connections, "
+        "(SELECT COUNT(*) FROM MON$ATTACHMENTS WHERE MON$STATE = 1) AS active_queries, "
+        "(SELECT COUNT(*) FROM MON$TRANSACTIONS WHERE MON$STATE = 1) AS blocked_sessions, "
+        "(SELECT COALESCE(MON$PAGE_FETCHES, 0) FROM MON$IO_STATS WHERE MON$STAT_GROUP = 0) AS logical_reads, "
+        "(SELECT COALESCE(MON$PAGE_READS, 0) FROM MON$IO_STATS WHERE MON$STAT_GROUP = 0) AS physical_reads FROM RDB$DATABASE",
+        "SELECT FIRST 50 COALESCE(TRIM(TRAILING FROM CAST(SUBSTRING(s.MON$SQL_TEXT FROM 1 FOR 4000) AS VARCHAR(4000))), '') AS sql_digest, "
+        "1 AS exec_count, 0 AS total_time_ms, 0 AS max_time_ms, 0 AS rows_examined "
+        "FROM MON$STATEMENTS s WHERE s.MON$SQL_TEXT IS NOT NULL ORDER BY s.MON$TIMESTAMP DESC",
+        nullptr,
+    },
+    {
+        MonitorFamily::Sqlite, false,
+        "PRAGMA database_list",
+        nullptr,
+        nullptr,
+        nullptr,
+        "SELECT (SELECT page_count FROM pragma_page_count) AS page_count, "
+        "(SELECT cache_size FROM pragma_cache_size) AS cache_size",
+        nullptr,
+        nullptr,
+    },
+    {
+        MonitorFamily::Cassandra, false,
+        "SELECT JSON address,port,username,driver_name,driver_version,connection_stage,request_count,ssl_enabled FROM system_views.clients",
+        nullptr,
+        nullptr,
+        nullptr,
+        "SELECT JSON p99th_ms FROM system_views.coordinator_read_latency",
+        nullptr,
+        nullptr,
+    },
+};
+
+const MonitorFamilySpec *findMonitorFamilySpec(DatabaseKind kind) {
+    const MonitorFamily fam = monitorFamily(kind);
+    for (const auto &spec : kMonitorFamilySpecs) {
+        if (spec.family == fam)
+            return &spec;
+    }
+    return nullptr;
+}
+
+QString pickMonitorSql(DatabaseKind kind, const char *baseSql, const char *gaussSql) {
+    const char *chosen = (gaussSql && usesGaussCatalog(kind)) ? gaussSql : baseSql;
+    return chosen ? QString::fromUtf8(chosen) : QString{};
+}
+
+} // namespace
+
 bool supportsDbMonitor(DatabaseKind kind) {
     return monitorFamily(kind) != MonitorFamily::Unsupported;
 }
 
 bool supportsSessionTermination(DatabaseKind kind) {
-    switch (monitorFamily(kind)) {
-    case MonitorFamily::MySql:
-    case MonitorFamily::Postgres:
-    case MonitorFamily::SqlServer:
-    case MonitorFamily::Oracle:
-    case MonitorFamily::Firebird:
-        return true;
-    case MonitorFamily::Sqlite:
-    case MonitorFamily::Cassandra:
-    case MonitorFamily::Unsupported:
-        return false;
-    }
-    return false;
+    const auto *spec = findMonitorFamilySpec(kind);
+    return spec && spec->supportsKill;
 }
 
 QString sessionsQuerySql(DatabaseKind kind) {
-    switch (monitorFamily(kind)) {
-    case MonitorFamily::MySql:
-        return QStringLiteral(
-            "SELECT CAST(ID AS CHAR) AS session_id, "
-            "COALESCE(USER, '') AS user_name, "
-            "COALESCE(HOST, '') AS host, "
-            "COALESCE(DB, '') AS database_name, "
-            "COALESCE(COMMAND, '') AS command, "
-            "COALESCE(STATE, '') AS state, "
-            "COALESCE(TIME, 0) * 1000 AS duration_ms, "
-            "'' AS wait_event, "
-            "'' AS blocking_session_id, "
-            "COALESCE(INFO, '') AS sql_text "
-            "FROM information_schema.PROCESSLIST "
-            "ORDER BY TIME DESC "
-            "LIMIT 500");
-    case MonitorFamily::Postgres:
-        if (usesGaussCatalog(kind)) {
-            return QStringLiteral(
-                "SELECT CAST(pid AS TEXT) AS session_id, "
-                "COALESCE(usename, '') AS user_name, "
-                "COALESCE(host(client_addr), 'local') AS host, "
-                "COALESCE(datname, '') AS database_name, "
-                "COALESCE(application_name, '') AS command, "
-                "COALESCE(state, '') AS state, "
-                "CASE WHEN state = 'active' AND query_start IS NOT NULL "
-                "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
-                "ELSE 0 END AS duration_ms, "
-                "CASE WHEN waiting THEN 'Lock' ELSE '' END AS wait_event, "
-                "'' AS blocking_session_id, "
-                "COALESCE(query, '') AS sql_text "
-                "FROM pg_stat_activity "
-                "ORDER BY duration_ms DESC, pid ASC "
-                "LIMIT 500");
-        }
-        return QStringLiteral(
-            "SELECT CAST(pid AS TEXT) AS session_id, "
-            "COALESCE(usename, '') AS user_name, "
-            "COALESCE(host(client_addr), 'local') AS host, "
-            "COALESCE(datname, '') AS database_name, "
-            "COALESCE(backend_type, '') AS command, "
-            "COALESCE(state, '') AS state, "
-            "CASE WHEN state = 'active' AND query_start IS NOT NULL "
-            "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - query_start)) * 1000 AS BIGINT)) "
-            "ELSE 0 END AS duration_ms, "
-            "COALESCE(NULLIF(CONCAT_WS(':', wait_event_type, wait_event), ''), '') AS wait_event, "
-            "COALESCE(CAST((pg_blocking_pids(pid))[1] AS TEXT), '') AS blocking_session_id, "
-            "COALESCE(query, '') AS sql_text "
-            "FROM pg_stat_activity "
-            "ORDER BY duration_ms DESC, pid ASC "
-            "LIMIT 500");
-    case MonitorFamily::SqlServer:
-        return QStringLiteral(
-            "SELECT TOP 500 "
-            "CAST(s.session_id AS NVARCHAR(32)) AS session_id, "
-            "COALESCE(s.login_name, N'') AS user_name, "
-            "COALESCE(s.host_name, N'') AS host, "
-            "COALESCE(DB_NAME(COALESCE(r.database_id, s.database_id)), N'') AS database_name, "
-            "COALESCE(r.command, N'SLEEPING') AS command, "
-            "COALESCE(r.status, s.status, N'') AS state, "
-            "CAST(COALESCE(r.total_elapsed_time, 0) AS BIGINT) AS duration_ms, "
-            "COALESCE(r.wait_type, N'') AS wait_event, "
-            "CASE WHEN COALESCE(r.blocking_session_id, 0) > 0 "
-            "THEN CAST(r.blocking_session_id AS NVARCHAR(32)) ELSE N'' END AS blocking_session_id, "
-            "COALESCE(t.text, N'') AS sql_text "
-            "FROM sys.dm_exec_sessions s "
-            "LEFT JOIN sys.dm_exec_requests r ON s.session_id = r.session_id "
-            "OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) t "
-            "WHERE s.is_user_process = 1 "
-            "ORDER BY duration_ms DESC, s.session_id ASC");
-    case MonitorFamily::Oracle:
-        return QStringLiteral(
-            "SELECT * FROM ("
-            "SELECT TO_CHAR(s.sid) || ',' || TO_CHAR(s.serial#) AS session_id, "
-            "NVL(s.username, '') AS user_name, "
-            "NVL(s.machine, '') AS host, "
-            "NVL(s.schemaname, '') AS database_name, "
-            "NVL(TO_CHAR(s.command), '') AS command, "
-            "NVL(s.status, '') AS state, "
-            "NVL(s.last_call_et, 0) * 1000 AS duration_ms, "
-            "NVL(s.event, '') AS wait_event, "
-            "CASE WHEN s.blocking_session IS NOT NULL "
-            "THEN TO_CHAR(s.blocking_session) ELSE '' END AS blocking_session_id, "
-            "NVL(q.sql_text, '') AS sql_text "
-            "FROM v$session s "
-            "LEFT JOIN v$sql q ON s.sql_id = q.sql_id AND s.sql_child_number = q.child_number "
-            "WHERE s.type = 'USER' "
-            "ORDER BY NVL(s.last_call_et, 0) DESC"
-            ") WHERE ROWNUM <= 500");
-    case MonitorFamily::Firebird:
-        return QStringLiteral(
-            "SELECT FIRST 500 "
-            "CAST(a.MON$ATTACHMENT_ID AS VARCHAR(32)) AS session_id, "
-            "COALESCE(TRIM(TRAILING FROM a.MON$USER), '') AS user_name, "
-            "COALESCE(TRIM(TRAILING FROM a.MON$REMOTE_ADDRESS), '') AS host, "
-            "COALESCE(TRIM(TRAILING FROM a.MON$ROLE), '') AS database_name, "
-            "COALESCE(TRIM(TRAILING FROM a.MON$REMOTE_PROCESS), '') AS command, "
-            "CASE WHEN a.MON$STATE = 1 THEN 'ACTIVE' ELSE 'IDLE' END AS state, "
-            "0 AS duration_ms, "
-            "'' AS wait_event, "
-            "'' AS blocking_session_id, "
-            "COALESCE(TRIM(TRAILING FROM CAST(SUBSTRING(s.MON$SQL_TEXT FROM 1 FOR 4000) AS VARCHAR(4000))), '') AS sql_text "
-            "FROM MON$ATTACHMENTS a "
-            "LEFT JOIN MON$STATEMENTS s ON s.MON$ATTACHMENT_ID = a.MON$ATTACHMENT_ID AND s.MON$STATE = 1 "
-            "ORDER BY a.MON$STATE DESC, a.MON$ATTACHMENT_ID ASC");
-    case MonitorFamily::Sqlite:
-        return QStringLiteral("PRAGMA database_list");
-    case MonitorFamily::Cassandra:
-        return QStringLiteral("SELECT JSON address,port,username,driver_name,driver_version,connection_stage,request_count,ssl_enabled FROM system_views.clients");
-    case MonitorFamily::Unsupported:
-        return {};
-    }
-    return {};
+    const auto *spec = findMonitorFamilySpec(kind);
+    return spec ? pickMonitorSql(kind, spec->sessionsSql, spec->sessionsGaussSql) : QString{};
 }
 
 QString locksQuerySql(DatabaseKind kind) {
-    switch (monitorFamily(kind)) {
-    case MonitorFamily::MySql:
-        return QStringLiteral(
-            "SELECT CAST(r.trx_mysql_thread_id AS CHAR) AS blocked_session_id, "
-            "CAST(b.trx_mysql_thread_id AS CHAR) AS blocking_session_id, "
-            "COALESCE(CONCAT(dl.OBJECT_SCHEMA, '.', dl.OBJECT_NAME, ' ', dl.LOCK_MODE), 'InnoDB Lock') AS wait_resource, "
-            "COALESCE(dl.LOCK_TYPE, 'RECORD') AS wait_type, "
-            "GREATEST(0, COALESCE(TIMESTAMPDIFF(SECOND, r.trx_wait_started, NOW()), 0) * 1000) AS wait_ms, "
-            "COALESCE(r.trx_query, '') AS blocked_sql, "
-            "COALESCE(b.trx_query, p.INFO, '') AS blocking_sql "
-            "FROM performance_schema.data_lock_waits w "
-            "JOIN information_schema.INNODB_TRX r ON r.trx_id = w.REQUESTING_ENGINE_TRANSACTION_ID "
-            "JOIN information_schema.INNODB_TRX b ON b.trx_id = w.BLOCKING_ENGINE_TRANSACTION_ID "
-            "LEFT JOIN performance_schema.data_locks dl ON dl.ENGINE_LOCK_ID = w.REQUESTING_ENGINE_LOCK_ID "
-            "LEFT JOIN information_schema.PROCESSLIST p ON p.ID = b.trx_mysql_thread_id "
-            "LIMIT 500");
-    case MonitorFamily::Postgres:
-        if (usesGaussCatalog(kind)) {
-            return QStringLiteral(
-                "SELECT CAST(bl.pid AS TEXT) AS blocked_session_id, "
-                "CAST(kl.pid AS TEXT) AS blocking_session_id, "
-                "COALESCE(bl.locktype || COALESCE(':' || c.relname, ''), 'lock') AS wait_resource, "
-                "COALESCE(bl.mode, 'Lock') AS wait_type, "
-                "CASE WHEN ba.state_change IS NOT NULL "
-                "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - ba.state_change)) * 1000 AS BIGINT)) "
-                "ELSE 0 END AS wait_ms, "
-                "COALESCE(ba.query, '') AS blocked_sql, "
-                "COALESCE(ka.query, '') AS blocking_sql "
-                "FROM pg_locks bl "
-                "JOIN pg_stat_activity ba ON ba.pid = bl.pid "
-                "JOIN pg_locks kl ON kl.locktype = bl.locktype "
-                "AND kl.database IS NOT DISTINCT FROM bl.database "
-                "AND kl.relation IS NOT DISTINCT FROM bl.relation "
-                "AND kl.page IS NOT DISTINCT FROM bl.page "
-                "AND kl.tuple IS NOT DISTINCT FROM bl.tuple "
-                "AND kl.virtualxid IS NOT DISTINCT FROM bl.virtualxid "
-                "AND kl.transactionid IS NOT DISTINCT FROM bl.transactionid "
-                "AND kl.classid IS NOT DISTINCT FROM bl.classid "
-                "AND kl.objid IS NOT DISTINCT FROM bl.objid "
-                "AND kl.objsubid IS NOT DISTINCT FROM bl.objsubid "
-                "AND kl.pid <> bl.pid "
-                "AND kl.granted "
-                "JOIN pg_stat_activity ka ON ka.pid = kl.pid "
-                "LEFT JOIN pg_class c ON c.oid = bl.relation "
-                "WHERE NOT bl.granted "
-                "LIMIT 500");
-        }
-        return QStringLiteral(
-            "SELECT CAST(blocked.pid AS TEXT) AS blocked_session_id, "
-            "CAST(blocker_pid AS TEXT) AS blocking_session_id, "
-            "COALESCE(l.locktype || COALESCE(':' || l.relation::regclass::text, ''), 'lock') AS wait_resource, "
-            "COALESCE(l.mode, COALESCE(blocked.wait_event, 'Lock')) AS wait_type, "
-            "CASE WHEN blocked.state_change IS NOT NULL "
-            "THEN GREATEST(0, CAST(EXTRACT(EPOCH FROM (clock_timestamp() - blocked.state_change)) * 1000 AS BIGINT)) "
-            "ELSE 0 END AS wait_ms, "
-            "COALESCE(blocked.query, '') AS blocked_sql, "
-            "COALESCE(blocker.query, '') AS blocking_sql "
-            "FROM pg_stat_activity blocked "
-            "CROSS JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS blocker_pid "
-            "LEFT JOIN pg_stat_activity blocker ON blocker.pid = blocker_pid "
-            "LEFT JOIN LATERAL (SELECT locktype, mode, relation FROM pg_locks "
-            "WHERE pid = blocked.pid AND NOT granted LIMIT 1) l ON true "
-            "LIMIT 500");
-    case MonitorFamily::SqlServer:
-        return QStringLiteral(
-            "SELECT TOP 500 "
-            "CAST(r.session_id AS NVARCHAR(32)) AS blocked_session_id, "
-            "CAST(r.blocking_session_id AS NVARCHAR(32)) AS blocking_session_id, "
-            "COALESCE(wt.resource_description, N'') AS wait_resource, "
-            "COALESCE(r.wait_type, wt.wait_type, N'') AS wait_type, "
-            "CAST(COALESCE(wt.wait_duration_ms, r.wait_time, 0) AS BIGINT) AS wait_ms, "
-            "COALESCE(bt.text, N'') AS blocked_sql, "
-            "COALESCE(lt.text, N'') AS blocking_sql "
-            "FROM sys.dm_exec_requests r "
-            "LEFT JOIN sys.dm_os_waiting_tasks wt ON wt.session_id = r.session_id "
-            "LEFT JOIN sys.dm_exec_requests lr ON lr.session_id = r.blocking_session_id "
-            "OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) bt "
-            "OUTER APPLY sys.dm_exec_sql_text(lr.sql_handle) lt "
-            "WHERE r.blocking_session_id > 0");
-    case MonitorFamily::Oracle:
-        return QStringLiteral(
-            "SELECT * FROM ("
-            "SELECT TO_CHAR(w.sid) || ',' || TO_CHAR(w.serial#) AS blocked_session_id, "
-            "TO_CHAR(b.sid) || ',' || TO_CHAR(b.serial#) AS blocking_session_id, "
-            "NVL(w.event, 'Lock') AS wait_resource, "
-            "NVL(w.wait_class, 'Application') AS wait_type, "
-            "NVL(w.seconds_in_wait, 0) * 1000 AS wait_ms, "
-            "NVL(wq.sql_text, '') AS blocked_sql, "
-            "NVL(bq.sql_text, '') AS blocking_sql "
-            "FROM v$session w "
-            "JOIN v$session b ON w.blocking_session = b.sid "
-            "LEFT JOIN v$sql wq ON w.sql_id = wq.sql_id AND w.sql_child_number = wq.child_number "
-            "LEFT JOIN v$sql bq ON b.sql_id = bq.sql_id AND b.sql_child_number = bq.child_number "
-            "WHERE w.blocking_session IS NOT NULL"
-            ") WHERE ROWNUM <= 500");
-    case MonitorFamily::Firebird:
-        return QStringLiteral(
-            "SELECT FIRST 500 "
-            "CAST(t.MON$ATTACHMENT_ID AS VARCHAR(32)) AS blocked_session_id, "
-            "'' AS blocking_session_id, "
-            "'TX #' || CAST(t.MON$TRANSACTION_ID AS VARCHAR(32)) AS wait_resource, "
-            "CASE t.MON$ISOLATION_MODE WHEN 0 THEN 'CONSISTENCY' WHEN 1 THEN 'CONCURRENCY' "
-            "WHEN 2 THEN 'READ COMMITTED REC_VER' WHEN 3 THEN 'READ COMMITTED NO_REC_VER' "
-            "ELSE 'TRANSACTION' END AS wait_type, "
-            "0 AS wait_ms, "
-            "'' AS blocked_sql, "
-            "'' AS blocking_sql "
-            "FROM MON$TRANSACTIONS t WHERE t.MON$STATE = 1 ORDER BY t.MON$TRANSACTION_ID ASC");
-    case MonitorFamily::Sqlite:
-    case MonitorFamily::Cassandra:
-    case MonitorFamily::Unsupported:
-        return {};
-    }
-    return {};
+    const auto *spec = findMonitorFamilySpec(kind);
+    return spec ? pickMonitorSql(kind, spec->locksSql, spec->locksGaussSql) : QString{};
 }
 
 QString metricsQuerySql(DatabaseKind kind) {
-    switch (monitorFamily(kind)) {
-    case MonitorFamily::MySql:
-        return QStringLiteral(
-            "SHOW GLOBAL STATUS WHERE Variable_name IN ("
-            "'Threads_connected', 'Threads_running', 'Questions', 'Uptime', "
-            "'Innodb_buffer_pool_reads', 'Innodb_buffer_pool_read_requests', 'Innodb_row_lock_current_waits')");
-    case MonitorFamily::Postgres:
-        return QStringLiteral(
-            "SELECT COALESCE(SUM(numbackends), 0) AS active_connections, "
-            "COALESCE(SUM(xact_commit + xact_rollback), 0) AS total_xacts, "
-            "COALESCE(SUM(blks_hit), 0) AS blks_hit, "
-            "COALESCE(SUM(blks_read), 0) AS blks_read "
-            "FROM pg_stat_database");
-    case MonitorFamily::SqlServer:
-        return QStringLiteral(
-            "SELECT "
-            "(SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE is_user_process = 1) AS active_connections, "
-            "(SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id > 50 AND status <> N'background') AS active_queries, "
-            "(SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id > 0) AS blocked_sessions, "
-            "(SELECT TOP 1 CAST(cntr_value AS FLOAT) FROM sys.dm_os_performance_counters "
-            "WHERE counter_name = N'Buffer cache hit ratio') AS hit_ratio_num, "
-            "(SELECT TOP 1 CAST(cntr_value AS FLOAT) FROM sys.dm_os_performance_counters "
-            "WHERE counter_name = N'Buffer cache hit ratio base') AS hit_ratio_den");
-    case MonitorFamily::Oracle:
-        return QStringLiteral(
-            "SELECT "
-            "(SELECT COUNT(*) FROM v$session WHERE type = 'USER') AS active_connections, "
-            "(SELECT COUNT(*) FROM v$session WHERE type = 'USER' AND status = 'ACTIVE') AS active_queries, "
-            "(SELECT COUNT(*) FROM v$session WHERE blocking_session IS NOT NULL) AS blocked_sessions, "
-            "(SELECT NVL(SUM(value), 0) FROM v$sysstat WHERE name IN ('db block gets', 'consistent gets')) AS logical_reads, "
-            "(SELECT NVL(SUM(value), 0) FROM v$sysstat WHERE name = 'physical reads') AS physical_reads "
-            "FROM dual");
-    case MonitorFamily::Firebird:
-        return QStringLiteral(
-            "SELECT "
-            "(SELECT COUNT(*) FROM MON$ATTACHMENTS) AS active_connections, "
-            "(SELECT COUNT(*) FROM MON$ATTACHMENTS WHERE MON$STATE = 1) AS active_queries, "
-            "(SELECT COUNT(*) FROM MON$TRANSACTIONS WHERE MON$STATE = 1) AS blocked_sessions, "
-            "(SELECT COALESCE(MON$PAGE_FETCHES, 0) FROM MON$IO_STATS WHERE MON$STAT_GROUP = 0) AS logical_reads, "
-            "(SELECT COALESCE(MON$PAGE_READS, 0) FROM MON$IO_STATS WHERE MON$STAT_GROUP = 0) AS physical_reads "
-            "FROM RDB$DATABASE");
-    case MonitorFamily::Sqlite:
-        return QStringLiteral(
-            "SELECT (SELECT page_count FROM pragma_page_count) AS page_count, "
-            "(SELECT cache_size FROM pragma_cache_size) AS cache_size");
-    case MonitorFamily::Cassandra:
-        return QStringLiteral("SELECT JSON p99th_ms FROM system_views.coordinator_read_latency");
-    case MonitorFamily::Unsupported:
-        return {};
-    }
-    return {};
+    const auto *spec = findMonitorFamilySpec(kind);
+    return spec && spec->metricsSql ? QString::fromUtf8(spec->metricsSql) : QString{};
 }
 
 QString slowQueriesSql(DatabaseKind kind) {
-    switch (monitorFamily(kind)) {
-    case MonitorFamily::MySql:
-        return QStringLiteral(
-            "SELECT COALESCE(DIGEST_TEXT, '') AS sql_digest, "
-            "COUNT_STAR AS exec_count, "
-            "ROUND(SUM_TIMER_WAIT / 1000000000.0, 2) AS total_time_ms, "
-            "ROUND(MAX_TIMER_WAIT / 1000000000.0, 2) AS max_time_ms, "
-            "SUM_ROWS_EXAMINED AS rows_examined "
-            "FROM performance_schema.events_statements_summary_by_digest "
-            "WHERE DIGEST_TEXT IS NOT NULL "
-            "ORDER BY SUM_TIMER_WAIT DESC "
-            "LIMIT 50");
-    case MonitorFamily::Postgres:
-        if (usesGaussCatalog(kind)) {
-            return QStringLiteral(
-                "SELECT COALESCE(query, '') AS sql_digest, "
-                "n_calls AS exec_count, "
-                "ROUND(CAST(total_elapse_time / 1000.0 AS NUMERIC), 2) AS total_time_ms, "
-                "ROUND(CAST(CASE WHEN n_calls > 0 THEN (total_elapse_time / 1000.0) / n_calls ELSE 0 END AS NUMERIC), 2) AS max_time_ms, "
-                "COALESCE(n_returned_rows, 0) AS rows_examined "
-                "FROM dbe_perf.statement "
-                "WHERE n_calls > 0 "
-                "ORDER BY total_elapse_time DESC "
-                "LIMIT 50");
-        }
-        return QStringLiteral(
-            "SELECT COALESCE(query, '') AS sql_digest, "
-            "calls AS exec_count, "
-            "ROUND(CAST(total_exec_time AS NUMERIC), 2) AS total_time_ms, "
-            "ROUND(CAST(max_exec_time AS NUMERIC), 2) AS max_time_ms, "
-            "COALESCE(rows, 0) AS rows_examined "
-            "FROM pg_stat_statements "
-            "ORDER BY total_exec_time DESC "
-            "LIMIT 50");
-    case MonitorFamily::SqlServer:
-        return QStringLiteral(
-            "SELECT TOP 50 "
-            "COALESCE(SUBSTRING(t.text, (qs.statement_start_offset / 2) + 1, "
-            "((CASE qs.statement_end_offset WHEN -1 THEN DATALENGTH(t.text) "
-            "ELSE qs.statement_end_offset END - qs.statement_start_offset) / 2) + 1), t.text, N'') AS sql_digest, "
-            "qs.execution_count AS exec_count, "
-            "CAST(qs.total_elapsed_time / 1000.0 AS FLOAT) AS total_time_ms, "
-            "CAST(qs.max_elapsed_time / 1000.0 AS FLOAT) AS max_time_ms, "
-            "qs.total_logical_reads AS rows_examined "
-            "FROM sys.dm_exec_query_stats qs "
-            "CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) t "
-            "ORDER BY qs.total_elapsed_time DESC");
-    case MonitorFamily::Oracle:
-        return QStringLiteral(
-            "SELECT * FROM ("
-            "SELECT NVL(sql_text, '') AS sql_digest, "
-            "NVL(executions, 0) AS exec_count, "
-            "ROUND(NVL(elapsed_time, 0) / 1000.0, 2) AS total_time_ms, "
-            "ROUND(NVL(elapsed_time, 0) / GREATEST(NVL(executions, 1), 1) / 1000.0, 2) AS max_time_ms, "
-            "NVL(rows_processed, 0) AS rows_examined "
-            "FROM v$sql "
-            "WHERE executions > 0 "
-            "ORDER BY elapsed_time DESC"
-            ") WHERE ROWNUM <= 50");
-    case MonitorFamily::Firebird:
-        return QStringLiteral(
-            "SELECT FIRST 50 "
-            "COALESCE(TRIM(TRAILING FROM CAST(SUBSTRING(s.MON$SQL_TEXT FROM 1 FOR 4000) AS VARCHAR(4000))), '') AS sql_digest, "
-            "1 AS exec_count, 0 AS total_time_ms, 0 AS max_time_ms, 0 AS rows_examined "
-            "FROM MON$STATEMENTS s "
-            "WHERE s.MON$SQL_TEXT IS NOT NULL "
-            "ORDER BY s.MON$TIMESTAMP DESC");
-    case MonitorFamily::Sqlite:
-    case MonitorFamily::Cassandra:
-    case MonitorFamily::Unsupported:
-        return {};
-    }
-    return {};
+    const auto *spec = findMonitorFamilySpec(kind);
+    return spec ? pickMonitorSql(kind, spec->slowSql, spec->slowGaussSql) : QString{};
 }
 
 QString killSessionSql(DatabaseKind kind, const QString &sessionId, bool queryOnly) {

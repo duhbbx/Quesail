@@ -342,36 +342,41 @@ bool isNumericTimeSeriesColumn(const QueryResult &result, int col, int timeCol) 
     return checked > 0 && numericHits == checked;
 }
 
+struct OlapTsEngineSpec {
+    DatabaseKind kind;
+    OlapTsWorkbenchMode mode;
+    const char *databasesSql;
+};
+
+constexpr OlapTsEngineSpec kOlapTsEngineSpecs[] = {
+    {DatabaseKind::ClickHouse, OlapTsWorkbenchMode::OlapAnalytics, nullptr},
+    {DatabaseKind::Doris, OlapTsWorkbenchMode::OlapAnalytics, nullptr},
+    {DatabaseKind::StarRocks, OlapTsWorkbenchMode::OlapAnalytics, nullptr},
+    {DatabaseKind::SelectDb, OlapTsWorkbenchMode::OlapAnalytics, nullptr},
+    {DatabaseKind::Tdengine, OlapTsWorkbenchMode::TimeSeries, "SHOW DATABASES"},
+    {DatabaseKind::IoTDb, OlapTsWorkbenchMode::TimeSeries, "SHOW DATABASES"},
+    {DatabaseKind::QuestDb, OlapTsWorkbenchMode::TimeSeries, "SELECT DISTINCT table_name FROM tables() ORDER BY table_name"},
+    {DatabaseKind::CnosDb, OlapTsWorkbenchMode::TimeSeries, "SHOW DATABASES"},
+    {DatabaseKind::KwDb, OlapTsWorkbenchMode::TimeSeries, "SHOW DATABASES"},
+};
+
+const OlapTsEngineSpec *findOlapTsEngineSpec(DatabaseKind kind) {
+    for (const auto &spec : kOlapTsEngineSpecs) {
+        if (spec.kind == kind)
+            return &spec;
+    }
+    return nullptr;
+}
+
 } // namespace
 
 bool supportsOlapTsWorkbench(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::ClickHouse:
-    case DatabaseKind::Doris:
-    case DatabaseKind::StarRocks:
-    case DatabaseKind::SelectDb:
-    case DatabaseKind::Tdengine:
-    case DatabaseKind::IoTDb:
-    case DatabaseKind::QuestDb:
-    case DatabaseKind::CnosDb:
-    case DatabaseKind::KwDb:
-        return true;
-    default:
-        return false;
-    }
+    return findOlapTsEngineSpec(kind) != nullptr;
 }
 
 OlapTsWorkbenchMode olapTsWorkbenchMode(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Tdengine:
-    case DatabaseKind::IoTDb:
-    case DatabaseKind::QuestDb:
-    case DatabaseKind::CnosDb:
-    case DatabaseKind::KwDb:
-        return OlapTsWorkbenchMode::TimeSeries;
-    default:
-        return OlapTsWorkbenchMode::OlapAnalytics;
-    }
+    const auto *spec = findOlapTsEngineSpec(kind);
+    return spec ? spec->mode : OlapTsWorkbenchMode::OlapAnalytics;
 }
 
 QString olapTsWorkbenchModeKey(OlapTsWorkbenchMode mode) {
@@ -1010,126 +1015,282 @@ QVector<OlapTopologyEntry> parseOlapTopology(DatabaseKind kind, const QueryResul
 
 QString buildTimeSeriesDatabasesSql(DatabaseKind kind, bool iotdbTable) {
     Q_UNUSED(iotdbTable);
-    switch (kind) {
-    case DatabaseKind::QuestDb:
-        return QStringLiteral("SELECT DISTINCT table_name FROM tables() ORDER BY table_name");
-    default:
-        return QStringLiteral("SHOW DATABASES");
-    }
+    const auto *spec = findOlapTsEngineSpec(kind);
+    if (spec && spec->databasesSql)
+        return QString::fromLatin1(spec->databasesSql);
+    return QStringLiteral("SHOW DATABASES");
 }
+
+namespace {
+
+using TsCatalogBuilder = QString (*)(const QString &db, bool supertables, bool iotdbTable);
+using TsDescribeBuilder = QString (*)(DatabaseKind kind, const QString &db, const QString &target, bool iotdbTable);
+using TsQueryBuilder = QString (*)(const TimeSeriesQueryOptions &options,
+                                   const QString &db,
+                                   const QString &targetRaw,
+                                   const QString &agg,
+                                   const QString &range,
+                                   const QString &interval,
+                                   int limit,
+                                   const QStringList &cleanCols);
+using TsStorageBuilder = QString (*)(const QString &db);
+
+QStringList buildTsAggProjections(DatabaseKind kind, const QStringList &cleanCols, const QString &agg, bool aliasSameName) {
+    if (cleanCols.isEmpty())
+        return QStringList{QStringLiteral("COUNT(*) AS total_count")};
+    QStringList exprs;
+    for (const QString &col : cleanCols) {
+        const QString qCol = quoteIdentifier(col, kind);
+        if (aliasSameName)
+            exprs << QStringLiteral("%1(%2) AS %2").arg(agg, qCol);
+        else
+            exprs << QStringLiteral("%1(%2)").arg(agg, qCol);
+    }
+    return exprs;
+}
+
+QString tsCatalogTdengine(const QString &db, bool supertables, bool) {
+    if (supertables) {
+        return db.isEmpty()
+            ? QStringLiteral("SELECT db_name, stable_name, columns, tags, tables FROM information_schema.ins_stables ORDER BY db_name, stable_name LIMIT 1000")
+            : QStringLiteral("SELECT stable_name, created_time, columns, tags, tables FROM information_schema.ins_stables WHERE db_name = %1 ORDER BY stable_name LIMIT 1000")
+                  .arg(sqlStringLiteral(db));
+    }
+    if (db.isEmpty()) {
+        return QStringLiteral(
+            "SELECT db_name, table_name, stable_name, type, table_comment "
+            "FROM information_schema.ins_tables ORDER BY db_name, table_name LIMIT 1000");
+    }
+    return QStringLiteral(
+               "SELECT table_name, stable_name, type, table_comment "
+               "FROM information_schema.ins_tables WHERE db_name = %1 ORDER BY table_name LIMIT 1000")
+        .arg(sqlStringLiteral(db));
+}
+
+QString tsCatalogIoTDb(const QString &db, bool, bool iotdbTable) {
+    if (iotdbTable) {
+        if (db.isEmpty())
+            return QStringLiteral("SHOW DATABASES");
+        return QStringLiteral("SHOW TABLES FROM ") + quoteIdentifier(db, DatabaseKind::IoTDb);
+    }
+    const QString prefix = db.isEmpty() ? QStringLiteral("root") : db;
+    return QStringLiteral("SHOW DEVICES %1.** LIMIT 500").arg(prefix);
+}
+
+QString tsCatalogQuestDb(const QString &, bool, bool) {
+    return QStringLiteral(
+        "SELECT table_name, designatedTimestamp, partitionBy, walEnabled "
+        "FROM tables() ORDER BY table_name");
+}
+
+QString tsCatalogCnosDb(const QString &db, bool, bool) {
+    QString sql = QStringLiteral("SELECT table_name, table_engine FROM information_schema.tables");
+    if (!db.isEmpty())
+        sql += QStringLiteral(" WHERE table_database = %1").arg(sqlStringLiteral(db));
+    sql += QStringLiteral(" ORDER BY table_name LIMIT 1000");
+    return sql;
+}
+
+QString tsCatalogKwDb(const QString &db, bool, bool) {
+    const QString prefix = db.isEmpty()
+        ? QStringLiteral("information_schema.tables")
+        : (quoteIdentifier(db, DatabaseKind::KwDb) + QStringLiteral(".information_schema.tables"));
+    return QStringLiteral(
+               "SELECT table_name, table_type FROM %1 "
+               "WHERE table_schema = 'public' ORDER BY table_name LIMIT 1000")
+        .arg(prefix);
+}
+
+QString tsDescribeQualified(DatabaseKind kind, const QString &db, const QString &target, bool) {
+    const QString qTarget = db.isEmpty()
+        ? quoteIdentifier(target, kind)
+        : (quoteIdentifier(db, kind) + QLatin1Char('.') + quoteIdentifier(target, kind));
+    return QStringLiteral("DESCRIBE ") + qTarget;
+}
+
+QString tsDescribeIoTDb(DatabaseKind kind, const QString &db, const QString &target, bool iotdbTable) {
+    if (iotdbTable) {
+        const QString qTarget = db.isEmpty()
+            ? quoteIdentifier(target, kind)
+            : (quoteIdentifier(db, kind) + QLatin1Char('.') + quoteIdentifier(target, kind));
+        return QStringLiteral("DESCRIBE %1 DETAILS").arg(qTarget);
+    }
+    return QStringLiteral("SHOW TIMESERIES %1.* LIMIT 500").arg(iotdbTreePath(db, target));
+}
+
+QString tsDescribeQuestDb(DatabaseKind kind, const QString &, const QString &target, bool) {
+    return QStringLiteral("SHOW COLUMNS FROM ") + quoteIdentifier(target, kind);
+}
+
+QString tsDescribeKwDb(DatabaseKind kind, const QString &db, const QString &target, bool) {
+    const QString qTarget = db.isEmpty()
+        ? (QStringLiteral("public.") + quoteIdentifier(target, kind))
+        : (quoteIdentifier(db, kind) + QStringLiteral(".public.") + quoteIdentifier(target, kind));
+    return QStringLiteral("SHOW COLUMNS FROM ") + qTarget;
+}
+
+QString tsQueryTdengine(const TimeSeriesQueryOptions &options, const QString &db, const QString &targetRaw,
+                        const QString &agg, const QString &range, const QString &interval, int limit, const QStringList &cleanCols) {
+    const QString timeCol = quoteIdentifier(
+        options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("ts") : options.timestampColumn.trimmed(),
+        DatabaseKind::Tdengine);
+    const QString target = db.isEmpty()
+        ? quoteIdentifier(targetRaw, DatabaseKind::Tdengine)
+        : (quoteIdentifier(db, DatabaseKind::Tdengine) + QLatin1Char('.') + quoteIdentifier(targetRaw, DatabaseKind::Tdengine));
+    const QStringList proj = buildTsAggProjections(DatabaseKind::Tdengine, cleanCols, agg, true);
+    return QStringLiteral(
+               "SELECT _wstart AS ts, %1 FROM %2 "
+               "WHERE %3 >= NOW - %4 INTERVAL(%5) LIMIT %6")
+        .arg(proj.join(QStringLiteral(", ")), target, timeCol, range, interval)
+        .arg(limit);
+}
+
+QString tsQueryIoTDb(const TimeSeriesQueryOptions &options, const QString &db, const QString &targetRaw,
+                     const QString &agg, const QString &range, const QString &interval, int limit, const QStringList &cleanCols) {
+    if (options.iotdbTable) {
+        const QString timeCol = quoteIdentifier(
+            options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("time") : options.timestampColumn.trimmed(),
+            DatabaseKind::IoTDb);
+        const QString target = db.isEmpty()
+            ? quoteIdentifier(targetRaw, DatabaseKind::IoTDb)
+            : (quoteIdentifier(db, DatabaseKind::IoTDb) + QLatin1Char('.') + quoteIdentifier(targetRaw, DatabaseKind::IoTDb));
+        const QStringList proj = buildTsAggProjections(DatabaseKind::IoTDb, cleanCols, agg, true);
+        return QStringLiteral(
+                   "SELECT DATE_BIN(%1, %2) AS ts, %3 FROM %4 "
+                   "WHERE %2 >= NOW() - %5 GROUP BY 1 ORDER BY 1 LIMIT %6")
+            .arg(interval, timeCol, proj.join(QStringLiteral(", ")), target, range)
+            .arg(limit);
+    }
+    const QString path = iotdbTreePath(db, targetRaw);
+    QStringList proj;
+    if (cleanCols.isEmpty()) {
+        proj << QStringLiteral("COUNT(*)");
+    } else {
+        for (const QString &col : cleanCols)
+            proj << QStringLiteral("%1(%2)").arg(agg, iotdbPlainColumnExpr(col));
+    }
+    return QStringLiteral(
+               "SELECT %1 FROM %2 GROUP BY ([now() - %3, now()), %4) LIMIT %5")
+        .arg(proj.join(QStringLiteral(", ")), path, range, interval)
+        .arg(limit);
+}
+
+QString tsQueryQuestDb(const TimeSeriesQueryOptions &options, const QString &, const QString &targetRaw,
+                       const QString &agg, const QString &range, const QString &interval, int limit, const QStringList &cleanCols) {
+    const QString timeCol = quoteIdentifier(
+        options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("timestamp") : options.timestampColumn.trimmed(),
+        DatabaseKind::QuestDb);
+    const QString target = quoteIdentifier(targetRaw, DatabaseKind::QuestDb);
+    const QStringList proj = buildTsAggProjections(DatabaseKind::QuestDb, cleanCols, agg, true);
+    return QStringLiteral(
+               "SELECT %1 AS ts, %2 FROM %3 "
+               "WHERE %1 >= %4 SAMPLE BY %5 ALIGN TO CALENDAR LIMIT %6")
+        .arg(timeCol, proj.join(QStringLiteral(", ")), target, questDbDateAddExpr(range), interval)
+        .arg(limit);
+}
+
+QString tsQueryCnosDb(const TimeSeriesQueryOptions &options, const QString &db, const QString &targetRaw,
+                      const QString &agg, const QString &range, const QString &interval, int limit, const QStringList &cleanCols) {
+    const QString timeCol = quoteIdentifier(
+        options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("time") : options.timestampColumn.trimmed(),
+        DatabaseKind::CnosDb);
+    const QString target = db.isEmpty()
+        ? quoteIdentifier(targetRaw, DatabaseKind::CnosDb)
+        : (quoteIdentifier(db, DatabaseKind::CnosDb) + QLatin1Char('.') + quoteIdentifier(targetRaw, DatabaseKind::CnosDb));
+    const QStringList proj = buildTsAggProjections(DatabaseKind::CnosDb, cleanCols, agg, true);
+    return QStringLiteral(
+               "SELECT DATE_BIN(INTERVAL '%1', %2) AS ts, %3 FROM %4 "
+               "WHERE %2 >= NOW() - INTERVAL '%5' GROUP BY ts ORDER BY ts ASC LIMIT %6")
+        .arg(intervalToWords(interval), timeCol, proj.join(QStringLiteral(", ")), target, intervalToWords(range))
+        .arg(limit);
+}
+
+QString tsQueryKwDb(const TimeSeriesQueryOptions &options, const QString &db, const QString &targetRaw,
+                    const QString &agg, const QString &range, const QString &interval, int limit, const QStringList &cleanCols) {
+    const QString timeCol = quoteIdentifier(
+        options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("k_timestamp") : options.timestampColumn.trimmed(),
+        DatabaseKind::KwDb);
+    const QString target = db.isEmpty()
+        ? (QStringLiteral("public.") + quoteIdentifier(targetRaw, DatabaseKind::KwDb))
+        : (quoteIdentifier(db, DatabaseKind::KwDb) + QStringLiteral(".public.") + quoteIdentifier(targetRaw, DatabaseKind::KwDb));
+    const QStringList proj = buildTsAggProjections(DatabaseKind::KwDb, cleanCols, agg, true);
+    return QStringLiteral(
+               "SELECT time_bucket(%1, '%2') AS ts, %3 FROM %4 "
+               "WHERE %1 >= now() - INTERVAL '%5' GROUP BY ts ORDER BY ts ASC LIMIT %6")
+        .arg(timeCol, interval, proj.join(QStringLiteral(", ")), target, intervalToWords(range))
+        .arg(limit);
+}
+
+QString tsStorageTdengine(const QString &db) {
+    QString sql = QStringLiteral(
+        "SELECT name, ntables, vgroups, replica, strict, duration, keep, blocks, comp, status "
+        "FROM information_schema.ins_databases");
+    if (!db.isEmpty())
+        sql += QStringLiteral(" WHERE name = %1").arg(sqlStringLiteral(db));
+    sql += QStringLiteral(" ORDER BY name");
+    return sql;
+}
+
+QString tsStorageIoTDb(const QString &) { return QStringLiteral("SHOW DATABASES DETAILS"); }
+QString tsStorageQuestDb(const QString &) {
+    return QStringLiteral(
+        "SELECT table_name, designatedTimestamp, partitionBy, walEnabled, maxUncommittedRows, o3MaxLag "
+        "FROM tables() ORDER BY table_name");
+}
+QString tsStorageShowDatabases(const QString &) { return QStringLiteral("SHOW DATABASES"); }
+
+struct TsSqlDispatchSpec {
+    DatabaseKind kind;
+    TsCatalogBuilder catalog;
+    TsDescribeBuilder describe;
+    TsQueryBuilder query;
+    TsStorageBuilder storage;
+};
+
+constexpr TsSqlDispatchSpec kTsSqlDispatchSpecs[] = {
+    {DatabaseKind::Tdengine, &tsCatalogTdengine, &tsDescribeQualified, &tsQueryTdengine, &tsStorageTdengine},
+    {DatabaseKind::IoTDb, &tsCatalogIoTDb, &tsDescribeIoTDb, &tsQueryIoTDb, &tsStorageIoTDb},
+    {DatabaseKind::QuestDb, &tsCatalogQuestDb, &tsDescribeQuestDb, &tsQueryQuestDb, &tsStorageQuestDb},
+    {DatabaseKind::CnosDb, &tsCatalogCnosDb, &tsDescribeQualified, &tsQueryCnosDb, &tsStorageShowDatabases},
+    {DatabaseKind::KwDb, &tsCatalogKwDb, &tsDescribeKwDb, &tsQueryKwDb, &tsStorageShowDatabases},
+};
+
+const TsSqlDispatchSpec *findTsSqlDispatchSpec(DatabaseKind kind) {
+    for (const auto &spec : kTsSqlDispatchSpecs) {
+        if (spec.kind == kind)
+            return &spec;
+    }
+    return nullptr;
+}
+
+} // namespace
 
 QString buildTimeSeriesCatalogSql(DatabaseKind kind,
                                   const QString &database,
                                   bool supertables,
                                   bool iotdbTable) {
-    const QString db = database.trimmed();
-    switch (kind) {
-    case DatabaseKind::Tdengine: {
-        if (supertables) {
-            QString sql = db.isEmpty()
-                ? QStringLiteral("SELECT db_name, stable_name, columns, tags, tables FROM information_schema.ins_stables ORDER BY db_name, stable_name LIMIT 1000")
-                : QStringLiteral("SELECT stable_name, created_time, columns, tags, tables FROM information_schema.ins_stables WHERE db_name = %1 ORDER BY stable_name LIMIT 1000")
-                      .arg(sqlStringLiteral(db));
-            return sql;
-        }
-        if (db.isEmpty()) {
-            return QStringLiteral(
-                "SELECT db_name, table_name, stable_name, type, table_comment "
-                "FROM information_schema.ins_tables ORDER BY db_name, table_name LIMIT 1000");
-        }
-        return QStringLiteral(
-                   "SELECT table_name, stable_name, type, table_comment "
-                   "FROM information_schema.ins_tables WHERE db_name = %1 ORDER BY table_name LIMIT 1000")
-            .arg(sqlStringLiteral(db));
-    }
-    case DatabaseKind::IoTDb: {
-        if (iotdbTable) {
-            if (db.isEmpty())
-                return QStringLiteral("SHOW DATABASES");
-            return QStringLiteral("SHOW TABLES FROM ") + quoteIdentifier(db, DatabaseKind::IoTDb);
-        }
-        const QString prefix = db.isEmpty() ? QStringLiteral("root") : db;
-        return QStringLiteral("SHOW DEVICES %1.** LIMIT 500").arg(prefix);
-    }
-    case DatabaseKind::QuestDb:
-        return QStringLiteral(
-            "SELECT table_name, designatedTimestamp, partitionBy, walEnabled "
-            "FROM tables() ORDER BY table_name");
-    case DatabaseKind::CnosDb: {
-        QString sql = QStringLiteral("SELECT table_name, table_engine FROM information_schema.tables");
-        if (!db.isEmpty())
-            sql += QStringLiteral(" WHERE table_database = %1").arg(sqlStringLiteral(db));
-        sql += QStringLiteral(" ORDER BY table_name LIMIT 1000");
-        return sql;
-    }
-    case DatabaseKind::KwDb: {
-        const QString prefix = db.isEmpty()
-            ? QStringLiteral("information_schema.tables")
-            : (quoteIdentifier(db, DatabaseKind::KwDb) + QStringLiteral(".information_schema.tables"));
-        return QStringLiteral(
-                   "SELECT table_name, table_type FROM %1 "
-                   "WHERE table_schema = 'public' ORDER BY table_name LIMIT 1000")
-            .arg(prefix);
-    }
-    default:
-        return QString();
-    }
+    const auto *spec = findTsSqlDispatchSpec(kind);
+    return spec ? spec->catalog(database.trimmed(), supertables, iotdbTable) : QString();
 }
 
 QString buildTimeSeriesDescribeSql(DatabaseKind kind,
                                    const QString &database,
                                    const QString &tableOrDevice,
                                    bool iotdbTable) {
-    const QString db = database.trimmed();
     const QString target = tableOrDevice.trimmed();
     if (target.isEmpty())
         return QString();
-
-    switch (kind) {
-    case DatabaseKind::Tdengine: {
-        const QString qTarget = db.isEmpty()
-            ? quoteIdentifier(target, kind)
-            : (quoteIdentifier(db, kind) + QLatin1Char('.') + quoteIdentifier(target, kind));
-        return QStringLiteral("DESCRIBE ") + qTarget;
-    }
-    case DatabaseKind::IoTDb: {
-        if (iotdbTable) {
-            const QString qTarget = db.isEmpty()
-                ? quoteIdentifier(target, kind)
-                : (quoteIdentifier(db, kind) + QLatin1Char('.') + quoteIdentifier(target, kind));
-            return QStringLiteral("DESCRIBE %1 DETAILS").arg(qTarget);
-        }
-        return QStringLiteral("SHOW TIMESERIES %1.* LIMIT 500").arg(iotdbTreePath(db, target));
-    }
-    case DatabaseKind::QuestDb:
-        return QStringLiteral("SHOW COLUMNS FROM ") + quoteIdentifier(target, kind);
-    case DatabaseKind::CnosDb: {
-        const QString qTarget = db.isEmpty()
-            ? quoteIdentifier(target, kind)
-            : (quoteIdentifier(db, kind) + QLatin1Char('.') + quoteIdentifier(target, kind));
-        return QStringLiteral("DESCRIBE ") + qTarget;
-    }
-    case DatabaseKind::KwDb: {
-        const QString qTarget = db.isEmpty()
-            ? (QStringLiteral("public.") + quoteIdentifier(target, kind))
-            : (quoteIdentifier(db, kind) + QStringLiteral(".public.") + quoteIdentifier(target, kind));
-        return QStringLiteral("SHOW COLUMNS FROM ") + qTarget;
-    }
-    default:
-        return QString();
-    }
+    const auto *spec = findTsSqlDispatchSpec(kind);
+    return spec ? spec->describe(kind, database.trimmed(), target, iotdbTable) : QString();
 }
 
 QString buildTimeSeriesQuerySql(const TimeSeriesQueryOptions &options) {
     const QString targetRaw = options.tableOrDevice.trimmed();
     if (targetRaw.isEmpty())
         return QString();
-
-    const QString agg = normalizeAggregation(options.aggregation);
-    const QString range = normalizeTimeRange(options.timeRange);
-    const QString interval = normalizeInterval(options.interval);
-    const int limit = qBound(1, options.limit, 2000);
-    const QString db = options.database.trimmed();
+    const auto *spec = findTsSqlDispatchSpec(options.kind);
+    if (!spec)
+        return QString();
 
     QStringList cleanCols;
     for (const QString &c : options.valueColumns) {
@@ -1137,134 +1298,20 @@ QString buildTimeSeriesQuerySql(const TimeSeriesQueryOptions &options) {
         if (!trimmed.isEmpty())
             cleanCols << trimmed;
     }
-
-    auto buildAggProjections = [&](DatabaseKind kind, bool aliasSameName) {
-        if (cleanCols.isEmpty())
-            return QStringList{QStringLiteral("COUNT(*) AS total_count")};
-        QStringList exprs;
-        for (const QString &col : cleanCols) {
-            const QString qCol = quoteIdentifier(col, kind);
-            if (aliasSameName)
-                exprs << QStringLiteral("%1(%2) AS %2").arg(agg, qCol);
-            else
-                exprs << QStringLiteral("%1(%2)").arg(agg, qCol);
-        }
-        return exprs;
-    };
-
-    switch (options.kind) {
-    case DatabaseKind::Tdengine: {
-        const QString timeCol = quoteIdentifier(
-            options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("ts") : options.timestampColumn.trimmed(),
-            DatabaseKind::Tdengine);
-        const QString target = db.isEmpty()
-            ? quoteIdentifier(targetRaw, DatabaseKind::Tdengine)
-            : (quoteIdentifier(db, DatabaseKind::Tdengine) + QLatin1Char('.') + quoteIdentifier(targetRaw, DatabaseKind::Tdengine));
-        const QStringList proj = buildAggProjections(DatabaseKind::Tdengine, true);
-        return QStringLiteral(
-                   "SELECT _wstart AS ts, %1 FROM %2 "
-                   "WHERE %3 >= NOW - %4 INTERVAL(%5) LIMIT %6")
-            .arg(proj.join(QStringLiteral(", ")), target, timeCol, range, interval)
-            .arg(limit);
-    }
-    case DatabaseKind::IoTDb: {
-        if (options.iotdbTable) {
-            const QString timeCol = quoteIdentifier(
-                options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("time") : options.timestampColumn.trimmed(),
-                DatabaseKind::IoTDb);
-            const QString target = db.isEmpty()
-                ? quoteIdentifier(targetRaw, DatabaseKind::IoTDb)
-                : (quoteIdentifier(db, DatabaseKind::IoTDb) + QLatin1Char('.') + quoteIdentifier(targetRaw, DatabaseKind::IoTDb));
-            const QStringList proj = buildAggProjections(DatabaseKind::IoTDb, true);
-            return QStringLiteral(
-                       "SELECT DATE_BIN(%1, %2) AS ts, %3 FROM %4 "
-                       "WHERE %2 >= NOW() - %5 GROUP BY 1 ORDER BY 1 LIMIT %6")
-                .arg(interval, timeCol, proj.join(QStringLiteral(", ")), target, range)
-                .arg(limit);
-        }
-        const QString path = iotdbTreePath(db, targetRaw);
-        QStringList proj;
-        if (cleanCols.isEmpty()) {
-            proj << QStringLiteral("COUNT(*)");
-        } else {
-            for (const QString &col : cleanCols)
-                proj << QStringLiteral("%1(%2)").arg(agg, iotdbPlainColumnExpr(col));
-        }
-        return QStringLiteral(
-                   "SELECT %1 FROM %2 GROUP BY ([now() - %3, now()), %4) LIMIT %5")
-            .arg(proj.join(QStringLiteral(", ")), path, range, interval)
-            .arg(limit);
-    }
-    case DatabaseKind::QuestDb: {
-        const QString timeCol = quoteIdentifier(
-            options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("timestamp") : options.timestampColumn.trimmed(),
-            DatabaseKind::QuestDb);
-        const QString target = quoteIdentifier(targetRaw, DatabaseKind::QuestDb);
-        const QStringList proj = buildAggProjections(DatabaseKind::QuestDb, true);
-        return QStringLiteral(
-                   "SELECT %1 AS ts, %2 FROM %3 "
-                   "WHERE %1 >= %4 SAMPLE BY %5 ALIGN TO CALENDAR LIMIT %6")
-            .arg(timeCol, proj.join(QStringLiteral(", ")), target, questDbDateAddExpr(range), interval)
-            .arg(limit);
-    }
-    case DatabaseKind::CnosDb: {
-        const QString timeCol = quoteIdentifier(
-            options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("time") : options.timestampColumn.trimmed(),
-            DatabaseKind::CnosDb);
-        const QString target = db.isEmpty()
-            ? quoteIdentifier(targetRaw, DatabaseKind::CnosDb)
-            : (quoteIdentifier(db, DatabaseKind::CnosDb) + QLatin1Char('.') + quoteIdentifier(targetRaw, DatabaseKind::CnosDb));
-        const QStringList proj = buildAggProjections(DatabaseKind::CnosDb, true);
-        return QStringLiteral(
-                   "SELECT DATE_BIN(INTERVAL '%1', %2) AS ts, %3 FROM %4 "
-                   "WHERE %2 >= NOW() - INTERVAL '%5' GROUP BY ts ORDER BY ts ASC LIMIT %6")
-            .arg(intervalToWords(interval), timeCol, proj.join(QStringLiteral(", ")), target, intervalToWords(range))
-            .arg(limit);
-    }
-    case DatabaseKind::KwDb: {
-        const QString timeCol = quoteIdentifier(
-            options.timestampColumn.trimmed().isEmpty() ? QStringLiteral("k_timestamp") : options.timestampColumn.trimmed(),
-            DatabaseKind::KwDb);
-        const QString target = db.isEmpty()
-            ? (QStringLiteral("public.") + quoteIdentifier(targetRaw, DatabaseKind::KwDb))
-            : (quoteIdentifier(db, DatabaseKind::KwDb) + QStringLiteral(".public.") + quoteIdentifier(targetRaw, DatabaseKind::KwDb));
-        const QStringList proj = buildAggProjections(DatabaseKind::KwDb, true);
-        return QStringLiteral(
-                   "SELECT time_bucket(%1, '%2') AS ts, %3 FROM %4 "
-                   "WHERE %1 >= now() - INTERVAL '%5' GROUP BY ts ORDER BY ts ASC LIMIT %6")
-            .arg(timeCol, interval, proj.join(QStringLiteral(", ")), target, intervalToWords(range))
-            .arg(limit);
-    }
-    default:
-        return QString();
-    }
+    return spec->query(options,
+                       options.database.trimmed(),
+                       targetRaw,
+                       normalizeAggregation(options.aggregation),
+                       normalizeTimeRange(options.timeRange),
+                       normalizeInterval(options.interval),
+                       qBound(1, options.limit, 2000),
+                       cleanCols);
 }
 
 QString buildTimeSeriesStorageSql(DatabaseKind kind, const QString &database, bool iotdbTable) {
     Q_UNUSED(iotdbTable);
-    const QString db = database.trimmed();
-    switch (kind) {
-    case DatabaseKind::Tdengine: {
-        QString sql = QStringLiteral(
-            "SELECT name, ntables, vgroups, replica, strict, duration, keep, blocks, comp, status "
-            "FROM information_schema.ins_databases");
-        if (!db.isEmpty())
-            sql += QStringLiteral(" WHERE name = %1").arg(sqlStringLiteral(db));
-        sql += QStringLiteral(" ORDER BY name");
-        return sql;
-    }
-    case DatabaseKind::IoTDb:
-        return QStringLiteral("SHOW DATABASES DETAILS");
-    case DatabaseKind::QuestDb:
-        return QStringLiteral(
-            "SELECT table_name, designatedTimestamp, partitionBy, walEnabled, maxUncommittedRows, o3MaxLag "
-            "FROM tables() ORDER BY table_name");
-    case DatabaseKind::CnosDb:
-    case DatabaseKind::KwDb:
-        return QStringLiteral("SHOW DATABASES");
-    default:
-        return QString();
-    }
+    const auto *spec = findTsSqlDispatchSpec(kind);
+    return spec ? spec->storage(database.trimmed()) : QString();
 }
 
 TimeSeriesPlotData extractTimeSeriesPlot(const QueryResult &result, int maxPoints) {

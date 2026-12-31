@@ -2,11 +2,15 @@
 // Copyright (c) 2026 Quesail Contributors
 #include <QtTest>
 
+#include "quesail/cn_pg_ext_dba.hpp"
+#include "quesail/db_monitor.hpp"
 #include "quesail/dba_health_report.hpp"
 #include "quesail/dba_live_monitor.hpp"
 #include "quesail/gbase_dba.hpp"
+#include "quesail/lakehouse_dba.hpp"
 #include "quesail/legacy_cn_dba.hpp"
 #include "quesail/mysql_dba.hpp"
+#include "quesail/olap_ts_workbench.hpp"
 #include "quesail/postgres_dba.hpp"
 #include "quesail/timeseries_dba.hpp"
 
@@ -87,6 +91,72 @@ private slots:
         vmProfile.port = 8428;
         QVERIFY(TimeSeriesDbaBuildCurlDiagnosticsTemplate(vmProfile, {}, {})
                     .contains(QStringLiteral("/api/v1/status/tsdb")));
+    }
+
+    void dataDrivenM45aDbaAndMonitorSpecTablesWork() {
+        // cn_pg_ext_dba
+        QVERIFY(isCnPgExtDbaEngine(DatabaseKind::HighGo));
+        QVERIFY(isCnPgExtDbaEngine(DatabaseKind::Vastbase));
+        QVERIFY(isCnPgExtDbaEngine(DatabaseKind::Doltgres));
+        QVERIFY(!isCnPgExtDbaEngine(DatabaseKind::Unknown));
+        QCOMPARE(CnPgExtDbaEngineDisplayName(DatabaseKind::IvorySql), QStringLiteral("IvorySQL"));
+        QCOMPARE(CnPgExtDbaEngineFamily(DatabaseKind::Cloudberry), QStringLiteral("mpp-distributed"));
+        QVERIFY(CnPgExtDbaCapabilities(DatabaseKind::Vastbase).isOpenGaussBased);
+        QVERIFY(CnPgExtDbaCapabilities(DatabaseKind::Doltgres).hasDoltVersionControl);
+        QVERIFY(!CnPgExtDbaCompatFallbackNote(DatabaseKind::HighGo).isEmpty());
+        QVERIFY(CnPgExtDbaBuildOverviewSql(DatabaseKind::IvorySql).contains(QStringLiteral("ivorysql.compatible_mode")));
+        QCOMPARE(CnPgExtDbaBuildCompatModeSql(DatabaseKind::Vastbase), QStringLiteral("SHOW sql_compatibility;"));
+        QVERIFY(CnPgExtDbaBuildClusterNodesSql(DatabaseKind::Cloudberry, 20).contains(QStringLiteral("gp_segment_configuration")));
+        QVERIFY(CnPgExtDbaBuildClusterNodesSql(DatabaseKind::OpenTenBase, 20).contains(QStringLiteral("pgxc_node")));
+        QVERIFY(CnPgExtDbaBuildClusterNodesSql(DatabaseKind::Unknown, 10).contains(QStringLiteral("pg_stat_replication")));
+
+        // dba_live_monitor
+        QVERIFY(supportsDbaTelemetry(DatabaseKind::PostgreSQL));
+        QVERIFY(supportsDbaTelemetry(DatabaseKind::CockroachDb));
+        QVERIFY(supportsDbaTelemetry(DatabaseKind::Doris));
+        QVERIFY(supportsDbaTelemetry(DatabaseKind::OceanBaseOracle));
+        QVERIFY(supportsDbaTelemetry(DatabaseKind::SapHana));
+        QVERIFY(!supportsDbaTelemetry(DatabaseKind::Unknown));
+        QCOMPARE(dbaTelemetryFamilyKey(DatabaseKind::CockroachDb), QStringLiteral("postgresql"));
+        QCOMPARE(dbaTelemetryFamilyLabel(DatabaseKind::Doris), QStringLiteral("OLAP MySQL"));
+        QCOMPARE(dbaTelemetryFamilyKey(DatabaseKind::Unknown), QStringLiteral("generic"));
+        QVERIFY(buildDbaTelemetryProbes(DatabaseKind::Oracle).isValid());
+        QVERIFY(buildDbaTelemetryProbes(DatabaseKind::ClickHouse).isValid());
+        QVERIFY(buildDbaTelemetryProbes(DatabaseKind::CockroachDb).connectionsSql.contains(QStringLiteral("SHOW CLUSTER SESSIONS")));
+        QVERIFY(!buildDbaTelemetryProbes(DatabaseKind::Unknown).isValid());
+
+        // lakehouse_dba
+        QCOMPARE(lakehouseDbaEngineFamily(DatabaseKind::DatabricksSql), LakehouseDbaEngineFamily::Databricks);
+        QCOMPARE(lakehouseDbaEngineFamily(DatabaseKind::Unknown), LakehouseDbaEngineFamily::Unknown);
+        QVERIFY(isLakehouseDbaKind(DatabaseKind::Hive));
+        QVERIFY(!isLakehouseDbaKind(DatabaseKind::Unknown));
+        QCOMPARE(lakehouseDbaEngineLabel(DatabaseKind::Kyuubi), QStringLiteral("Kyuubi"));
+        QVERIFY(buildLakehouseDbaCancelQueryPreview(DatabaseKind::Hive, QStringLiteral("q_123")).contains(QStringLiteral("KILL QUERY")));
+        QVERIFY(buildLakehouseDbaCancelQueryPreview(DatabaseKind::Impala, QStringLiteral("q_123")).contains(QStringLiteral("cancel_query")));
+
+        // olap_ts_workbench
+        QVERIFY(supportsOlapTsWorkbench(DatabaseKind::ClickHouse));
+        QVERIFY(supportsOlapTsWorkbench(DatabaseKind::Tdengine));
+        QVERIFY(!supportsOlapTsWorkbench(DatabaseKind::Unknown));
+        QCOMPARE(olapTsWorkbenchMode(DatabaseKind::QuestDb), OlapTsWorkbenchMode::TimeSeries);
+        QCOMPARE(olapTsWorkbenchMode(DatabaseKind::Doris), OlapTsWorkbenchMode::OlapAnalytics);
+        QVERIFY(buildTimeSeriesDatabasesSql(DatabaseKind::QuestDb, false).contains(QStringLiteral("tables()")));
+        QVERIFY(buildTimeSeriesCatalogSql(DatabaseKind::Tdengine, QStringLiteral("db1"), true, false).contains(QStringLiteral("ins_stables")));
+        QVERIFY(buildTimeSeriesDescribeSql(DatabaseKind::KwDb, QStringLiteral("d"), QStringLiteral("t"), false).contains(QStringLiteral("SHOW COLUMNS")));
+        QVERIFY(buildTimeSeriesStorageSql(DatabaseKind::IoTDb, {}, false).contains(QStringLiteral("SHOW DATABASES DETAILS")));
+        QVERIFY(buildTimeSeriesCatalogSql(DatabaseKind::Unknown, {}, false, false).isEmpty());
+
+        // db_monitor
+        QVERIFY(supportsSessionTermination(DatabaseKind::PostgreSQL));
+        QVERIFY(supportsSessionTermination(DatabaseKind::MySQL));
+        QVERIFY(!supportsSessionTermination(DatabaseKind::SQLite));
+        QVERIFY(!supportsSessionTermination(DatabaseKind::Unknown));
+        QVERIFY(sessionsQuerySql(DatabaseKind::OpenGauss).contains(QStringLiteral("pg_stat_activity")));
+        QVERIFY(locksQuerySql(DatabaseKind::MySQL).contains(QStringLiteral("data_lock_waits")));
+        QVERIFY(metricsQuerySql(DatabaseKind::Oracle).contains(QStringLiteral("v$session")));
+        QVERIFY(slowQueriesSql(DatabaseKind::OpenGauss).contains(QStringLiteral("dbe_perf.statement")));
+        QVERIFY(slowQueriesSql(DatabaseKind::SQLite).isEmpty());
+        QVERIFY(sessionsQuerySql(DatabaseKind::Unknown).isEmpty());
     }
 };
 

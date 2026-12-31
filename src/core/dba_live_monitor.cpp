@@ -29,46 +29,235 @@ QueryLimits telemetryQueryLimits() {
     return limits;
 }
 
-bool isPgTelemetryFamily(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::PostgreSQL:
-    case DatabaseKind::CustomPostgres:
-    case DatabaseKind::TimescaleDb:
-    case DatabaseKind::PolarDbPostgres:
-    case DatabaseKind::Kingbase:
-    case DatabaseKind::OpenGauss:
-    case DatabaseKind::GaussDb:
-    case DatabaseKind::MogDb:
-    case DatabaseKind::CockroachDb:
-    case DatabaseKind::YugabyteDb:
-        return true;
-    default:
-        return false;
+enum class TelemetryProfile : quint8 {
+    Unsupported = 0,
+    Postgres,
+    CockroachDb,
+    MySql,
+    OlapMySql,
+    OceanBaseOracle,
+    SqlServer,
+    Oracle,
+    Dameng,
+    ClickHouse,
+    Db2,
+    SapHana,
+};
+
+struct TelemetryKindMapping {
+    DatabaseKind kind;
+    TelemetryProfile profile;
+};
+
+constexpr TelemetryKindMapping kTelemetryKindMappings[] = {
+    {DatabaseKind::PostgreSQL, TelemetryProfile::Postgres},
+    {DatabaseKind::CustomPostgres, TelemetryProfile::Postgres},
+    {DatabaseKind::TimescaleDb, TelemetryProfile::Postgres},
+    {DatabaseKind::PolarDbPostgres, TelemetryProfile::Postgres},
+    {DatabaseKind::Kingbase, TelemetryProfile::Postgres},
+    {DatabaseKind::OpenGauss, TelemetryProfile::Postgres},
+    {DatabaseKind::GaussDb, TelemetryProfile::Postgres},
+    {DatabaseKind::MogDb, TelemetryProfile::Postgres},
+    {DatabaseKind::YugabyteDb, TelemetryProfile::Postgres},
+    {DatabaseKind::CockroachDb, TelemetryProfile::CockroachDb},
+    {DatabaseKind::MySQL, TelemetryProfile::MySql},
+    {DatabaseKind::CustomMySql, TelemetryProfile::MySql},
+    {DatabaseKind::MariaDB, TelemetryProfile::MySql},
+    {DatabaseKind::TiDB, TelemetryProfile::MySql},
+    {DatabaseKind::OceanBase, TelemetryProfile::MySql},
+    {DatabaseKind::PolarDbMySql, TelemetryProfile::MySql},
+    {DatabaseKind::GreatSql, TelemetryProfile::MySql},
+    {DatabaseKind::GoldenDb, TelemetryProfile::MySql},
+    {DatabaseKind::TdSql, TelemetryProfile::MySql},
+    {DatabaseKind::Doris, TelemetryProfile::OlapMySql},
+    {DatabaseKind::StarRocks, TelemetryProfile::OlapMySql},
+    {DatabaseKind::SelectDb, TelemetryProfile::OlapMySql},
+    {DatabaseKind::OceanBaseOracle, TelemetryProfile::OceanBaseOracle},
+    {DatabaseKind::SQLServer, TelemetryProfile::SqlServer},
+    {DatabaseKind::Oracle, TelemetryProfile::Oracle},
+    {DatabaseKind::Dameng, TelemetryProfile::Dameng},
+    {DatabaseKind::ClickHouse, TelemetryProfile::ClickHouse},
+    {DatabaseKind::Db2, TelemetryProfile::Db2},
+    {DatabaseKind::SapHana, TelemetryProfile::SapHana},
+};
+
+struct TelemetryProfileSpec {
+    TelemetryProfile profile;
+    const char *familyKey;
+    const char *familyLabel;
+    const char *connectionsSql;
+    const char *queryCountSql;
+    const char *lockWaitsSql;
+    const char *cacheHitSql;
+    const char *replicationLagSql;
+};
+
+constexpr TelemetryProfileSpec kTelemetryProfileSpecs[] = {
+    {
+        TelemetryProfile::Postgres, "postgresql", "PostgreSQL",
+        "SELECT (SELECT COUNT(*) FROM pg_stat_activity) AS active_connections, "
+        "COALESCE(current_setting('max_connections')::bigint, 100) AS max_connections",
+        "SELECT COALESCE(SUM(xact_commit + xact_rollback), 0) AS query_count FROM pg_stat_database",
+        "SELECT COUNT(*) AS lock_waits FROM pg_locks WHERE NOT granted",
+        "SELECT CASE WHEN SUM(blks_hit + blks_read) > 0 "
+        "THEN ROUND(SUM(blks_hit)::numeric * 100.0 / SUM(blks_hit + blks_read), 2) "
+        "ELSE 100.0 END AS cache_hit_pct FROM pg_stat_database",
+        "SELECT COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())), 0.0) "
+        "AS replication_lag_sec",
+    },
+    {
+        TelemetryProfile::CockroachDb, "postgresql", "PostgreSQL",
+        "SELECT COUNT(*) AS active_connections, 1000 AS max_connections FROM [SHOW CLUSTER SESSIONS]",
+        "SELECT COUNT(*) AS query_count FROM crdb_internal.cluster_queries",
+        "SELECT COUNT(*) AS lock_waits FROM crdb_internal.cluster_locks WHERE granted = false",
+        "SELECT 99.0 AS cache_hit_pct",
+        "SELECT 0.0 AS replication_lag_sec",
+    },
+    {
+        TelemetryProfile::MySql, "mysql", "MySQL",
+        "SELECT (SELECT CAST(VARIABLE_VALUE AS UNSIGNED) FROM information_schema.GLOBAL_STATUS "
+        "WHERE VARIABLE_NAME = 'Threads_connected') AS active_connections, "
+        "(SELECT CAST(VARIABLE_VALUE AS UNSIGNED) FROM information_schema.GLOBAL_VARIABLES "
+        "WHERE VARIABLE_NAME = 'max_connections') AS max_connections",
+        "SELECT CAST(VARIABLE_VALUE AS UNSIGNED) AS query_count "
+        "FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = 'Queries'",
+        "SELECT COUNT(*) AS lock_waits FROM information_schema.PROCESSLIST WHERE STATE LIKE '%lock%'",
+        "SELECT CASE WHEN (r.val + rd.val) > 0 "
+        "THEN ROUND((1.0 - (rd.val / (r.val + rd.val))) * 100.0, 2) ELSE 100.0 END AS cache_hit_pct "
+        "FROM (SELECT CAST(VARIABLE_VALUE AS DECIMAL(30,2)) AS val FROM information_schema.GLOBAL_STATUS "
+        "WHERE VARIABLE_NAME = 'Innodb_buffer_pool_read_requests') r, "
+        "(SELECT CAST(VARIABLE_VALUE AS DECIMAL(30,2)) AS val FROM information_schema.GLOBAL_STATUS "
+        "WHERE VARIABLE_NAME = 'Innodb_buffer_pool_reads') rd",
+        "SELECT COALESCE(MAX(SECONDS_BEHIND_MASTER), 0.0) AS replication_lag_sec "
+        "FROM information_schema.PROCESSLIST WHERE COMMAND = 'Binlog Dump'",
+    },
+    {
+        TelemetryProfile::OlapMySql, "mysql", "OLAP MySQL",
+        "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected', 'Max_used_connections')",
+        "SHOW GLOBAL STATUS WHERE Variable_name = 'Queries'",
+        "SELECT 0 AS lock_waits",
+        "SELECT 98.0 AS cache_hit_pct",
+        "SELECT 0.0 AS replication_lag_sec",
+    },
+    {
+        TelemetryProfile::OceanBaseOracle, "oceanbase_oracle", "OceanBase Oracle",
+        "SELECT (SELECT COUNT(*) FROM GV$OB_PROCESSLIST) AS active_connections, "
+        "COALESCE((SELECT TO_NUMBER(VALUE) FROM GV$OB_PARAMETERS WHERE NAME = 'max_user_connections' "
+        "AND ROWNUM = 1), 1000) AS max_connections FROM DUAL",
+        "SELECT COALESCE(SUM(VALUE), 0) AS query_count FROM GV$SYSSTAT "
+        "WHERE NAME IN ('sql select count', 'sql insert count', 'sql update count', 'sql delete count')",
+        "SELECT COUNT(*) AS lock_waits FROM GV$OB_LOCKS WHERE BLOCK = 1",
+        "SELECT ROUND(COALESCE((SELECT AVG(HIT_RATIO) * 100 FROM GV$OB_PLAN_CACHE_STAT), 99.0), 2) "
+        "AS cache_hit_pct FROM DUAL",
+        "SELECT 0.0 AS replication_lag_sec FROM DUAL",
+    },
+    {
+        TelemetryProfile::SqlServer, "sqlserver", "SQL Server",
+        "SELECT (SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE is_user_process = 1) AS active_connections, "
+        "COALESCE((SELECT CAST(value_in_use AS bigint) FROM sys.configurations "
+        "WHERE name = 'user connections' AND CAST(value_in_use AS bigint) > 0), 32767) AS max_connections",
+        "SELECT COALESCE(SUM(cntr_value), 0) AS query_count FROM sys.dm_os_performance_counters "
+        "WHERE counter_name = 'Batch Requests/sec'",
+        "SELECT COUNT(*) AS lock_waits FROM sys.dm_exec_requests WHERE blocking_session_id <> 0",
+        "SELECT COALESCE((SELECT TOP 1 CAST(a.cntr_value AS float) * 100.0 / NULLIF(b.cntr_value, 0) "
+        "FROM sys.dm_os_performance_counters a JOIN sys.dm_os_performance_counters b "
+        "ON a.object_name = b.object_name "
+        "WHERE a.counter_name = 'Buffer cache hit ratio' "
+        "AND b.counter_name = 'Buffer cache hit ratio base'), 100.0) AS cache_hit_pct",
+        "SELECT COALESCE(MAX(DATEDIFF(second, last_commit_time, GETUTCDATE())), 0.0) "
+        "AS replication_lag_sec FROM sys.dm_hadr_database_replica_states",
+    },
+    {
+        TelemetryProfile::Oracle, "oracle", "Oracle",
+        "SELECT (SELECT COUNT(*) FROM V$SESSION WHERE TYPE = 'USER') AS active_connections, "
+        "COALESCE((SELECT TO_NUMBER(VALUE) FROM V$PARAMETER WHERE NAME = 'sessions'), 500) AS max_connections "
+        "FROM DUAL",
+        "SELECT COALESCE(SUM(VALUE), 0) AS query_count FROM V$SYSSTAT WHERE NAME = 'execute count'",
+        "SELECT COUNT(*) AS lock_waits FROM V$SESSION WHERE BLOCKING_SESSION IS NOT NULL",
+        "SELECT ROUND(COALESCE((SELECT (1 - (phys.value / NULLIF(db.value + cons.value, 0))) * 100 "
+        "FROM V$SYSSTAT phys, V$SYSSTAT db, V$SYSSTAT cons "
+        "WHERE phys.name = 'physical reads' AND db.name = 'db block gets' "
+        "AND cons.name = 'consistent gets'), 99.0), 2) AS cache_hit_pct FROM DUAL",
+        "SELECT COALESCE((SELECT EXTRACT(SECOND FROM NUMTODSINTERVAL(0, 'SECOND')) FROM DUAL), 0.0) "
+        "AS replication_lag_sec FROM DUAL",
+    },
+    {
+        TelemetryProfile::Dameng, "dameng", "Dameng DM8",
+        "SELECT (SELECT COUNT(*) FROM V$SESSIONS) AS active_connections, "
+        "COALESCE((SELECT TO_NUMBER(PARA_VALUE) FROM V$DM_INI WHERE PARA_NAME = 'MAX_SESSIONS'), 500) "
+        "AS max_connections FROM DUAL",
+        "SELECT COALESCE(SUM(EXEC_CNT), 0) AS query_count FROM V$SQL_HISTORY",
+        "SELECT COUNT(*) AS lock_waits FROM V$TRXWAIT",
+        "SELECT ROUND(COALESCE((SELECT AVG(RAT_HIT) * 100 FROM V$BUFFERPOOL), 99.0), 2) "
+        "AS cache_hit_pct FROM DUAL",
+        "SELECT 0.0 AS replication_lag_sec FROM DUAL",
+    },
+    {
+        TelemetryProfile::ClickHouse, "clickhouse", "ClickHouse",
+        "SELECT (SELECT count() FROM system.processes) AS active_connections, "
+        "COALESCE((SELECT toInt64OrZero(value) FROM system.settings "
+        "WHERE name = 'max_concurrent_queries'), 100) AS max_connections",
+        "SELECT COALESCE(sum(value), 0) AS query_count FROM system.events WHERE event = 'Query'",
+        "SELECT COALESCE(sum(value), 0) AS lock_waits FROM system.metrics WHERE metric = 'LockWait'",
+        "SELECT if((h + m) > 0, round(h * 100.0 / (h + m), 2), 100.0) AS cache_hit_pct FROM ("
+        "SELECT sumIf(value, event = 'MarkCacheHits') AS h, "
+        "sumIf(value, event = 'MarkCacheMisses') AS m FROM system.events)",
+        "SELECT COALESCE(max(absolute_delay), 0.0) AS replication_lag_sec FROM system.replicas",
+    },
+    {
+        TelemetryProfile::Db2, "db2", "IBM Db2",
+        "SELECT COALESCE(APPLS_CUR_CONS, 0) AS active_connections, "
+        "COALESCE(MAX_APPLS, 100) AS max_connections FROM TABLE(MON_GET_DATABASE(-2)) AS T",
+        "SELECT COALESCE(SUM(TOTAL_APP_COMMITS + TOTAL_APP_ROLLBACKS), 0) AS query_count "
+        "FROM TABLE(MON_GET_DATABASE(-2)) AS T",
+        "SELECT COALESCE(SUM(NUM_LOCKS_WAITING), 0) AS lock_waits FROM TABLE(MON_GET_DATABASE(-2)) AS T",
+        "SELECT CASE WHEN (POOL_DATA_L_READS + POOL_INDEX_L_READS) > 0 "
+        "THEN ROUND((1.0 - DOUBLE(POOL_DATA_P_READS + POOL_INDEX_P_READS) / "
+        "(POOL_DATA_L_READS + POOL_INDEX_L_READS)) * 100.0, 2) ELSE 100.0 END AS cache_hit_pct "
+        "FROM TABLE(MON_GET_BUFFERPOOL('', -2)) AS T FETCH FIRST 1 ROW ONLY",
+        "SELECT 0.0 AS replication_lag_sec FROM SYSIBM.SYSDUMMY1",
+    },
+    {
+        TelemetryProfile::SapHana, "saphana", "SAP HANA",
+        "SELECT (SELECT COUNT(*) FROM M_CONNECTIONS WHERE CONNECTION_STATUS = 'RUNNING') AS active_connections, "
+        "COALESCE((SELECT TO_BIGINT(VALUE) FROM M_INIFILE_CONTENTS "
+        "WHERE SECTION = 'session' AND KEY = 'maximum_connections' LIMIT 1), 1000) "
+        "AS max_connections FROM DUMMY",
+        "SELECT COALESCE(SUM(EXECUTION_COUNT), 0) AS query_count FROM M_SQL_PLAN_CACHE",
+        "SELECT COUNT(*) AS lock_waits FROM M_BLOCKED_TRANSACTIONS",
+        "SELECT COALESCE(ROUND((SELECT AVG(CASE WHEN ACCESS_COUNT > 0 "
+        "THEN HIT_COUNT * 100.0 / ACCESS_COUNT ELSE 100.0 END) "
+        "FROM M_BUFFER_CACHE_STATISTICS), 2), 100.0) AS cache_hit_pct FROM DUMMY",
+        "SELECT COALESCE((SELECT MAX(SECONDS_BETWEEN(LAST_LOG_POSITION_TIME, CURRENT_UTCTIMESTAMP)) "
+        "FROM M_SERVICE_REPLICATION), 0.0) AS replication_lag_sec FROM DUMMY",
+    },
+};
+
+const TelemetryProfileSpec *findTelemetryProfileSpec(DatabaseKind kind) {
+    TelemetryProfile profile = TelemetryProfile::Unsupported;
+    for (const auto &mapping : kTelemetryKindMappings) {
+        if (mapping.kind == kind) {
+            profile = mapping.profile;
+            break;
+        }
     }
+    if (profile == TelemetryProfile::Unsupported)
+        return nullptr;
+    for (const auto &spec : kTelemetryProfileSpecs) {
+        if (spec.profile == profile)
+            return &spec;
+    }
+    return nullptr;
+}
+
+bool isPgTelemetryFamily(DatabaseKind kind) {
+    const auto *spec = findTelemetryProfileSpec(kind);
+    return spec && (spec->profile == TelemetryProfile::Postgres || spec->profile == TelemetryProfile::CockroachDb);
 }
 
 bool isMySqlTelemetryFamily(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::MySQL:
-    case DatabaseKind::CustomMySql:
-    case DatabaseKind::MariaDB:
-    case DatabaseKind::TiDB:
-    case DatabaseKind::OceanBase:
-    case DatabaseKind::PolarDbMySql:
-    case DatabaseKind::GreatSql:
-    case DatabaseKind::GoldenDb:
-    case DatabaseKind::TdSql:
-    case DatabaseKind::Doris:
-    case DatabaseKind::StarRocks:
-    case DatabaseKind::SelectDb:
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool isOlapMySqlProbe(DatabaseKind kind) {
-    return kind == DatabaseKind::Doris || kind == DatabaseKind::StarRocks || kind == DatabaseKind::SelectDb;
+    const auto *spec = findTelemetryProfileSpec(kind);
+    return spec && (spec->profile == TelemetryProfile::MySql || spec->profile == TelemetryProfile::OlapMySql);
 }
 
 bool parseDoubleVariant(const QVariant &v, double &out) {
@@ -229,265 +418,29 @@ bool DbaTelemetryProbeSql::isValid() const {
 }
 
 bool supportsDbaTelemetry(DatabaseKind kind) {
-    if (isPgTelemetryFamily(kind) || isMySqlTelemetryFamily(kind))
-        return true;
-    switch (kind) {
-    case DatabaseKind::OceanBaseOracle:
-    case DatabaseKind::SQLServer:
-    case DatabaseKind::Oracle:
-    case DatabaseKind::Dameng:
-    case DatabaseKind::ClickHouse:
-    case DatabaseKind::Db2:
-    case DatabaseKind::SapHana:
-        return true;
-    default:
-        return false;
-    }
+    return findTelemetryProfileSpec(kind) != nullptr;
 }
 
 QString dbaTelemetryFamilyKey(DatabaseKind kind) {
-    if (isPgTelemetryFamily(kind))
-        return QStringLiteral("postgresql");
-    if (kind == DatabaseKind::OceanBaseOracle)
-        return QStringLiteral("oceanbase_oracle");
-    if (isMySqlTelemetryFamily(kind))
-        return QStringLiteral("mysql");
-    switch (kind) {
-    case DatabaseKind::SQLServer: return QStringLiteral("sqlserver");
-    case DatabaseKind::Oracle: return QStringLiteral("oracle");
-    case DatabaseKind::Dameng: return QStringLiteral("dameng");
-    case DatabaseKind::ClickHouse: return QStringLiteral("clickhouse");
-    case DatabaseKind::Db2: return QStringLiteral("db2");
-    case DatabaseKind::SapHana: return QStringLiteral("saphana");
-    default: return QStringLiteral("generic");
-    }
+    const auto *spec = findTelemetryProfileSpec(kind);
+    return spec ? QString::fromLatin1(spec->familyKey) : QStringLiteral("generic");
 }
 
 QString dbaTelemetryFamilyLabel(DatabaseKind kind) {
-    if (isPgTelemetryFamily(kind))
-        return QStringLiteral("PostgreSQL");
-    if (kind == DatabaseKind::OceanBaseOracle)
-        return QStringLiteral("OceanBase Oracle");
-    if (isMySqlTelemetryFamily(kind))
-        return isOlapMySqlProbe(kind) ? QStringLiteral("OLAP MySQL") : QStringLiteral("MySQL");
-    switch (kind) {
-    case DatabaseKind::SQLServer: return QStringLiteral("SQL Server");
-    case DatabaseKind::Oracle: return QStringLiteral("Oracle");
-    case DatabaseKind::Dameng: return QStringLiteral("Dameng DM8");
-    case DatabaseKind::ClickHouse: return QStringLiteral("ClickHouse");
-    case DatabaseKind::Db2: return QStringLiteral("IBM Db2");
-    case DatabaseKind::SapHana: return QStringLiteral("SAP HANA");
-    default: return databaseKindName(kind);
-    }
+    const auto *spec = findTelemetryProfileSpec(kind);
+    return spec ? QString::fromLatin1(spec->familyLabel) : databaseKindName(kind);
 }
 
 DbaTelemetryProbeSql buildDbaTelemetryProbes(DatabaseKind kind) {
     DbaTelemetryProbeSql probe;
-    if (isPgTelemetryFamily(kind)) {
-        if (kind == DatabaseKind::CockroachDb) {
-            probe.connectionsSql = QStringLiteral(
-                "SELECT COUNT(*) AS active_connections, 1000 AS max_connections "
-                "FROM [SHOW CLUSTER SESSIONS]");
-            probe.queryCountSql = QStringLiteral(
-                "SELECT COUNT(*) AS query_count FROM crdb_internal.cluster_queries");
-            probe.lockWaitsSql = QStringLiteral(
-                "SELECT COUNT(*) AS lock_waits FROM crdb_internal.cluster_locks WHERE granted = false");
-            probe.cacheHitSql = QStringLiteral(
-                "SELECT 99.0 AS cache_hit_pct");
-            probe.replicationLagSql = QStringLiteral(
-                "SELECT 0.0 AS replication_lag_sec");
-            return probe;
-        }
-        probe.connectionsSql = QStringLiteral(
-            "SELECT (SELECT COUNT(*) FROM pg_stat_activity) AS active_connections, "
-            "COALESCE(current_setting('max_connections')::bigint, 100) AS max_connections");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT COALESCE(SUM(xact_commit + xact_rollback), 0) AS query_count "
-            "FROM pg_stat_database");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COUNT(*) AS lock_waits FROM pg_locks WHERE NOT granted");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT CASE WHEN SUM(blks_hit + blks_read) > 0 "
-            "THEN ROUND(SUM(blks_hit)::numeric * 100.0 / SUM(blks_hit + blks_read), 2) "
-            "ELSE 100.0 END AS cache_hit_pct FROM pg_stat_database");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT COALESCE(EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp())), 0.0) "
-            "AS replication_lag_sec");
+    const auto *spec = findTelemetryProfileSpec(kind);
+    if (!spec)
         return probe;
-    }
-
-    if (kind == DatabaseKind::OceanBaseOracle) {
-        probe.connectionsSql = QStringLiteral(
-            "SELECT (SELECT COUNT(*) FROM GV$OB_PROCESSLIST) AS active_connections, "
-            "COALESCE((SELECT TO_NUMBER(VALUE) FROM GV$OB_PARAMETERS WHERE NAME = 'max_user_connections' "
-            "AND ROWNUM = 1), 1000) AS max_connections FROM DUAL");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT COALESCE(SUM(VALUE), 0) AS query_count FROM GV$SYSSTAT "
-            "WHERE NAME IN ('sql select count', 'sql insert count', 'sql update count', 'sql delete count')");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COUNT(*) AS lock_waits FROM GV$OB_LOCKS WHERE BLOCK = 1");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT ROUND(COALESCE((SELECT AVG(HIT_RATIO) * 100 FROM GV$OB_PLAN_CACHE_STAT), 99.0), 2) "
-            "AS cache_hit_pct FROM DUAL");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT 0.0 AS replication_lag_sec FROM DUAL");
-        return probe;
-    }
-
-    if (isMySqlTelemetryFamily(kind)) {
-        if (isOlapMySqlProbe(kind)) {
-            probe.connectionsSql = QStringLiteral(
-                "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected', 'Max_used_connections')");
-            probe.queryCountSql = QStringLiteral(
-                "SHOW GLOBAL STATUS WHERE Variable_name = 'Queries'");
-            probe.lockWaitsSql = QStringLiteral("SELECT 0 AS lock_waits");
-            probe.cacheHitSql = QStringLiteral("SELECT 98.0 AS cache_hit_pct");
-            probe.replicationLagSql = QStringLiteral("SELECT 0.0 AS replication_lag_sec");
-            return probe;
-        }
-        probe.connectionsSql = QStringLiteral(
-            "SELECT (SELECT CAST(VARIABLE_VALUE AS UNSIGNED) FROM information_schema.GLOBAL_STATUS "
-            "WHERE VARIABLE_NAME = 'Threads_connected') AS active_connections, "
-            "(SELECT CAST(VARIABLE_VALUE AS UNSIGNED) FROM information_schema.GLOBAL_VARIABLES "
-            "WHERE VARIABLE_NAME = 'max_connections') AS max_connections");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT CAST(VARIABLE_VALUE AS UNSIGNED) AS query_count "
-            "FROM information_schema.GLOBAL_STATUS WHERE VARIABLE_NAME = 'Queries'");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COUNT(*) AS lock_waits FROM information_schema.PROCESSLIST "
-            "WHERE STATE LIKE '%lock%'");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT CASE WHEN (r.val + rd.val) > 0 "
-            "THEN ROUND((1.0 - (rd.val / (r.val + rd.val))) * 100.0, 2) ELSE 100.0 END AS cache_hit_pct "
-            "FROM (SELECT CAST(VARIABLE_VALUE AS DECIMAL(30,2)) AS val FROM information_schema.GLOBAL_STATUS "
-            "WHERE VARIABLE_NAME = 'Innodb_buffer_pool_read_requests') r, "
-            "(SELECT CAST(VARIABLE_VALUE AS DECIMAL(30,2)) AS val FROM information_schema.GLOBAL_STATUS "
-            "WHERE VARIABLE_NAME = 'Innodb_buffer_pool_reads') rd");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT COALESCE(MAX(SECONDS_BEHIND_MASTER), 0.0) AS replication_lag_sec "
-            "FROM information_schema.PROCESSLIST WHERE COMMAND = 'Binlog Dump'");
-        return probe;
-    }
-
-    switch (kind) {
-    case DatabaseKind::SQLServer:
-        probe.connectionsSql = QStringLiteral(
-            "SELECT (SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE is_user_process = 1) AS active_connections, "
-            "COALESCE((SELECT CAST(value_in_use AS bigint) FROM sys.configurations "
-            "WHERE name = 'user connections' AND CAST(value_in_use AS bigint) > 0), 32767) AS max_connections");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT COALESCE(SUM(cntr_value), 0) AS query_count FROM sys.dm_os_performance_counters "
-            "WHERE counter_name = 'Batch Requests/sec'");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COUNT(*) AS lock_waits FROM sys.dm_exec_requests WHERE blocking_session_id <> 0");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT COALESCE((SELECT TOP 1 CAST(a.cntr_value AS float) * 100.0 / NULLIF(b.cntr_value, 0) "
-            "FROM sys.dm_os_performance_counters a JOIN sys.dm_os_performance_counters b "
-            "ON a.object_name = b.object_name "
-            "WHERE a.counter_name = 'Buffer cache hit ratio' "
-            "AND b.counter_name = 'Buffer cache hit ratio base'), 100.0) AS cache_hit_pct");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT COALESCE(MAX(DATEDIFF(second, last_commit_time, GETUTCDATE())), 0.0) "
-            "AS replication_lag_sec FROM sys.dm_hadr_database_replica_states");
-        return probe;
-
-    case DatabaseKind::Oracle:
-        probe.connectionsSql = QStringLiteral(
-            "SELECT (SELECT COUNT(*) FROM V$SESSION WHERE TYPE = 'USER') AS active_connections, "
-            "COALESCE((SELECT TO_NUMBER(VALUE) FROM V$PARAMETER WHERE NAME = 'sessions'), 500) AS max_connections "
-            "FROM DUAL");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT COALESCE(SUM(VALUE), 0) AS query_count FROM V$SYSSTAT WHERE NAME = 'execute count'");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COUNT(*) AS lock_waits FROM V$SESSION WHERE BLOCKING_SESSION IS NOT NULL");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT ROUND(COALESCE((SELECT (1 - (phys.value / NULLIF(db.value + cons.value, 0))) * 100 "
-            "FROM V$SYSSTAT phys, V$SYSSTAT db, V$SYSSTAT cons "
-            "WHERE phys.name = 'physical reads' AND db.name = 'db block gets' "
-            "AND cons.name = 'consistent gets'), 99.0), 2) AS cache_hit_pct FROM DUAL");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT COALESCE((SELECT EXTRACT(SECOND FROM NUMTODSINTERVAL(0, 'SECOND')) FROM DUAL), 0.0) "
-            "AS replication_lag_sec FROM DUAL");
-        return probe;
-
-    case DatabaseKind::Dameng:
-        probe.connectionsSql = QStringLiteral(
-            "SELECT (SELECT COUNT(*) FROM V$SESSIONS) AS active_connections, "
-            "COALESCE((SELECT TO_NUMBER(PARA_VALUE) FROM V$DM_INI WHERE PARA_NAME = 'MAX_SESSIONS'), 500) "
-            "AS max_connections FROM DUAL");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT COALESCE(SUM(EXEC_CNT), 0) AS query_count FROM V$SQL_HISTORY");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COUNT(*) AS lock_waits FROM V$TRXWAIT");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT ROUND(COALESCE((SELECT AVG(RAT_HIT) * 100 FROM V$BUFFERPOOL), 99.0), 2) "
-            "AS cache_hit_pct FROM DUAL");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT 0.0 AS replication_lag_sec FROM DUAL");
-        return probe;
-
-    case DatabaseKind::ClickHouse:
-        probe.connectionsSql = QStringLiteral(
-            "SELECT (SELECT count() FROM system.processes) AS active_connections, "
-            "COALESCE((SELECT toInt64OrZero(value) FROM system.settings "
-            "WHERE name = 'max_concurrent_queries'), 100) AS max_connections");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT COALESCE(sum(value), 0) AS query_count FROM system.events WHERE event = 'Query'");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COALESCE(sum(value), 0) AS lock_waits FROM system.metrics "
-            "WHERE metric = 'LockWait'");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT if((h + m) > 0, round(h * 100.0 / (h + m), 2), 100.0) AS cache_hit_pct FROM ("
-            "SELECT sumIf(value, event = 'MarkCacheHits') AS h, "
-            "sumIf(value, event = 'MarkCacheMisses') AS m FROM system.events)");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT COALESCE(max(absolute_delay), 0.0) AS replication_lag_sec FROM system.replicas");
-        return probe;
-
-    case DatabaseKind::Db2:
-        probe.connectionsSql = QStringLiteral(
-            "SELECT COALESCE(APPLS_CUR_CONS, 0) AS active_connections, "
-            "COALESCE(MAX_APPLS, 100) AS max_connections "
-            "FROM TABLE(MON_GET_DATABASE(-2)) AS T");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT COALESCE(SUM(TOTAL_APP_COMMITS + TOTAL_APP_ROLLBACKS), 0) AS query_count "
-            "FROM TABLE(MON_GET_DATABASE(-2)) AS T");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COALESCE(SUM(NUM_LOCKS_WAITING), 0) AS lock_waits "
-            "FROM TABLE(MON_GET_DATABASE(-2)) AS T");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT CASE WHEN (POOL_DATA_L_READS + POOL_INDEX_L_READS) > 0 "
-            "THEN ROUND((1.0 - DOUBLE(POOL_DATA_P_READS + POOL_INDEX_P_READS) / "
-            "(POOL_DATA_L_READS + POOL_INDEX_L_READS)) * 100.0, 2) ELSE 100.0 END AS cache_hit_pct "
-            "FROM TABLE(MON_GET_BUFFERPOOL('', -2)) AS T FETCH FIRST 1 ROW ONLY");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT 0.0 AS replication_lag_sec FROM SYSIBM.SYSDUMMY1");
-        return probe;
-
-    case DatabaseKind::SapHana:
-        probe.connectionsSql = QStringLiteral(
-            "SELECT (SELECT COUNT(*) FROM M_CONNECTIONS WHERE CONNECTION_STATUS = 'RUNNING') "
-            "AS active_connections, "
-            "COALESCE((SELECT TO_BIGINT(VALUE) FROM M_INIFILE_CONTENTS "
-            "WHERE SECTION = 'session' AND KEY = 'maximum_connections' LIMIT 1), 1000) "
-            "AS max_connections FROM DUMMY");
-        probe.queryCountSql = QStringLiteral(
-            "SELECT COALESCE(SUM(EXECUTION_COUNT), 0) AS query_count FROM M_SQL_PLAN_CACHE");
-        probe.lockWaitsSql = QStringLiteral(
-            "SELECT COUNT(*) AS lock_waits FROM M_BLOCKED_TRANSACTIONS");
-        probe.cacheHitSql = QStringLiteral(
-            "SELECT COALESCE(ROUND((SELECT AVG(CASE WHEN ACCESS_COUNT > 0 "
-            "THEN HIT_COUNT * 100.0 / ACCESS_COUNT ELSE 100.0 END) "
-            "FROM M_BUFFER_CACHE_STATISTICS), 2), 100.0) AS cache_hit_pct FROM DUMMY");
-        probe.replicationLagSql = QStringLiteral(
-            "SELECT COALESCE((SELECT MAX(SECONDS_BETWEEN(LAST_LOG_POSITION_TIME, CURRENT_UTCTIMESTAMP)) "
-            "FROM M_SERVICE_REPLICATION), 0.0) AS replication_lag_sec FROM DUMMY");
-        return probe;
-
-    default:
-        break;
-    }
-
+    probe.connectionsSql = QString::fromUtf8(spec->connectionsSql);
+    probe.queryCountSql = QString::fromUtf8(spec->queryCountSql);
+    probe.lockWaitsSql = QString::fromUtf8(spec->lockWaitsSql);
+    probe.cacheHitSql = QString::fromUtf8(spec->cacheHitSql);
+    probe.replicationLagSql = QString::fromUtf8(spec->replicationLagSql);
     return probe;
 }
 

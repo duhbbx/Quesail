@@ -201,35 +201,112 @@ QString formatSkewRecommendation(double ratio) {
 } // namespace
 
 // 0. Engine Classification, Capabilities, Quoting & Redaction Helpers
-bool isCnPgExtDbaEngine(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::HighGo: case DatabaseKind::Vastbase: case DatabaseKind::UxDb:
-    case DatabaseKind::IvorySql: case DatabaseKind::Cloudberry: case DatabaseKind::OpenTenBase:
-    case DatabaseKind::Doltgres: return true;
-    default: return false;
+namespace {
+
+struct CnPgExtEngineSpec {
+    DatabaseKind kind;
+    const char *displayName;
+    const char *family;
+    bool hasCompatMode;
+    bool hasTopologyView;
+    bool hasReplicationSlots;
+    bool hasPreparedXacts;
+    bool hasDistributionSkew;
+    bool hasWalSendersFunc;
+    bool hasDoltVersionControl;
+    bool isOpenGaussBased;
+    const char *overviewSql;
+    const char *compatModeSql;
+};
+
+constexpr CnPgExtEngineSpec kCnPgExtEngineSpecs[] = {
+    {
+        DatabaseKind::HighGo, "HighGo", "standalone-ha",
+        true, false, true, true, false, false, false, false,
+        "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
+        "COALESCE(current_setting('compatible_mode', true), current_setting('highgo.compatible_mode', true), 'pg') AS compatibility_mode, "
+        "'compatible_mode / highgo.compatible_mode' AS mode_source, "
+        "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
+        "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();",
+        "SELECT name, setting, short_desc FROM pg_settings WHERE name IN ('compatible_mode', 'highgo.compatible_mode', 'server_version') ORDER BY name;",
+    },
+    {
+        DatabaseKind::Vastbase, "Vastbase", "gauss-compat",
+        true, false, true, true, false, true, false, true,
+        "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
+        "COALESCE(datcompatibility::text, (SELECT setting FROM pg_settings WHERE name = 'sql_compatibility' LIMIT 1), 'A') AS compatibility_mode, "
+        "'pg_database.datcompatibility / sql_compatibility' AS mode_source, "
+        "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
+        "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();",
+        "SHOW sql_compatibility;",
+    },
+    {
+        DatabaseKind::UxDb, "UXDB", "standalone-ha",
+        true, false, true, true, false, false, false, false,
+        "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
+        "COALESCE(current_setting('compatible_mode', true), 'pg') AS compatibility_mode, 'pg_settings / pg_extension' AS mode_source, "
+        "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
+        "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();",
+        "SELECT name, setting, short_desc FROM pg_settings WHERE name IN ('compatible_mode', 'search_path', 'server_version', 'max_connections') ORDER BY name;",
+    },
+    {
+        DatabaseKind::IvorySql, "IvorySQL", "standalone-ha",
+        true, false, true, true, false, false, false, false,
+        "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
+        "COALESCE(current_setting('ivorysql.compatible_mode', true), 'pg') AS compatibility_mode, 'ivorysql.compatible_mode' AS mode_source, "
+        "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
+        "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();",
+        "SHOW ivorysql.compatible_mode;",
+    },
+    {
+        DatabaseKind::Cloudberry, "Cloudberry", "mpp-distributed",
+        false, true, true, true, true, false, false, false,
+        "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
+        "'MPP (Greenplum/Cloudberry)' AS compatibility_mode, 'gp_segment_configuration' AS mode_source, 'coordinator' AS ha_role, "
+        "(SELECT count(*)::text || ' segments' FROM gp_segment_configuration) AS extension_summary FROM pg_database WHERE datname = current_database();",
+        "SELECT name, setting, short_desc FROM pg_settings WHERE name IN ('optimizer', 'gp_resource_manager', 'server_version') ORDER BY name;",
+    },
+    {
+        DatabaseKind::OpenTenBase, "OpenTenBase", "mpp-distributed",
+        false, true, true, true, true, false, false, false,
+        "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
+        "'PGXC (OpenTenBase)' AS compatibility_mode, 'pgxc_node' AS mode_source, "
+        "COALESCE((SELECT setting FROM pg_settings WHERE name = 'pgxc_node_name' LIMIT 1), 'coordinator') AS ha_role, "
+        "(SELECT count(*)::text || ' nodes' FROM pgxc_node) AS extension_summary FROM pg_database WHERE datname = current_database();",
+        "SELECT name, setting, short_desc FROM pg_settings WHERE name IN ('pgxc_node_name', 'enable_distribute_transaction', 'server_version') ORDER BY name;",
+    },
+    {
+        DatabaseKind::Doltgres, "Doltgres", "version-control",
+        false, true, false, false, false, false, true, false,
+        "SELECT version() AS server_version, current_database() AS current_db, 'UTF8' AS encoding, "
+        "COALESCE(active_branch(), 'main') AS compatibility_mode, 'active_branch() / dolt_status' AS mode_source, 'versioned' AS ha_role, "
+        "(SELECT count(*)::text || ' dirty tables' FROM dolt_status) AS extension_summary;",
+        "SELECT active_branch() AS active_branch, (SELECT count(*) FROM dolt_status) AS dirty_tables;",
+    },
+};
+
+const CnPgExtEngineSpec *findCnPgExtEngineSpec(DatabaseKind kind) {
+    for (const auto &spec : kCnPgExtEngineSpecs) {
+        if (spec.kind == kind)
+            return &spec;
     }
+    return nullptr;
+}
+
+} // namespace
+
+bool isCnPgExtDbaEngine(DatabaseKind kind) {
+    return findCnPgExtEngineSpec(kind) != nullptr;
 }
 
 QString CnPgExtDbaEngineDisplayName(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::HighGo: return QStringLiteral("HighGo");
-    case DatabaseKind::Vastbase: return QStringLiteral("Vastbase");
-    case DatabaseKind::UxDb: return QStringLiteral("UXDB");
-    case DatabaseKind::IvorySql: return QStringLiteral("IvorySQL");
-    case DatabaseKind::Cloudberry: return QStringLiteral("Cloudberry");
-    case DatabaseKind::OpenTenBase: return QStringLiteral("OpenTenBase");
-    case DatabaseKind::Doltgres: return QStringLiteral("Doltgres");
-    default: return QStringLiteral("PostgreSQL");
-    }
+    const auto *spec = findCnPgExtEngineSpec(kind);
+    return spec ? QString::fromLatin1(spec->displayName) : QStringLiteral("PostgreSQL");
 }
 
 QString CnPgExtDbaEngineFamily(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::Vastbase: return QStringLiteral("gauss-compat");
-    case DatabaseKind::Cloudberry: case DatabaseKind::OpenTenBase: return QStringLiteral("mpp-distributed");
-    case DatabaseKind::Doltgres: return QStringLiteral("version-control");
-    default: return QStringLiteral("standalone-ha");
-    }
+    const auto *spec = findCnPgExtEngineSpec(kind);
+    return spec ? QString::fromLatin1(spec->family) : QStringLiteral("standalone-ha");
 }
 
 QString CnPgExtDbaDumpBinaryName(DatabaseKind kind) {
@@ -254,17 +331,15 @@ QString CnPgExtDbaCliClientBinaryName(DatabaseKind kind) {
 
 CnPgExtDbaEngineCaps CnPgExtDbaCapabilities(DatabaseKind kind) {
     CnPgExtDbaEngineCaps caps;
-    switch (kind) {
-    case DatabaseKind::Vastbase:
-        caps.hasCompatMode = true; caps.hasWalSendersFunc = true; caps.isOpenGaussBased = true; break;
-    case DatabaseKind::HighGo: case DatabaseKind::UxDb: case DatabaseKind::IvorySql:
-        caps.hasCompatMode = true; break;
-    case DatabaseKind::Cloudberry: case DatabaseKind::OpenTenBase:
-        caps.hasTopologyView = true; caps.hasDistributionSkew = true; break;
-    case DatabaseKind::Doltgres:
-        caps.hasTopologyView = true; caps.hasDoltVersionControl = true;
-        caps.hasReplicationSlots = false; caps.hasPreparedXacts = false; break;
-    default: break;
+    if (const auto *spec = findCnPgExtEngineSpec(kind)) {
+        caps.hasCompatMode = spec->hasCompatMode;
+        caps.hasTopologyView = spec->hasTopologyView;
+        caps.hasReplicationSlots = spec->hasReplicationSlots;
+        caps.hasPreparedXacts = spec->hasPreparedXacts;
+        caps.hasDistributionSkew = spec->hasDistributionSkew;
+        caps.hasWalSendersFunc = spec->hasWalSendersFunc;
+        caps.hasDoltVersionControl = spec->hasDoltVersionControl;
+        caps.isOpenGaussBased = spec->isOpenGaussBased;
     }
     return caps;
 }
@@ -326,112 +401,76 @@ QString CnPgExtDbaRedactText(const QString &text) {
 
 // 1. Cluster Nodes, Replication & Compatibility Mode
 QString CnPgExtDbaCompatFallbackNote(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::HighGo: return trText(QStringLiteral("瀚高 HighGo：支持查看 pg_stat_replication 主备流复制、兼容模式参数及 HA 只读角色。"));
-    case DatabaseKind::Vastbase: return trText(QStringLiteral("海量 Vastbase（openGauss 内核）：使用 pg_stat_get_wal_senders() 查看复制通道，并支持 Oracle/MySQL 兼容模式检查。"));
-    case DatabaseKind::UxDb: return trText(QStringLiteral("优炫 UXDB：支持版本、主备状态、扩展清单与兼容参数诊断。"));
-    case DatabaseKind::IvorySql: return trText(QStringLiteral("IvorySQL：支持查看 ivorysql.compatible_mode（Oracle/PG 双兼容模式）及流复制槽。"));
-    case DatabaseKind::Cloudberry: return trText(QStringLiteral("Apache Cloudberry（MPP）：通过 gp_segment_configuration 巡检 Coordinator 与 Segment 节点状态及分布倾斜。"));
-    case DatabaseKind::OpenTenBase: return trText(QStringLiteral("OpenTenBase（PGXC 分布式）：通过 pgxc_node 巡检 CN/DN/GTM 拓扑节点与分布键倾斜。"));
-    case DatabaseKind::Doltgres: return trText(QStringLiteral("Doltgres（版本控制 PG）：通过 dolt_branches / dolt_status / dolt_log 管理分支与提交，不支持传统流复制槽。"));
-    default: return trText(QStringLiteral("通用 PostgreSQL 兼容诊断视图。"));
-    }
+    if (kind == DatabaseKind::HighGo)
+        return trText(QStringLiteral("瀚高 HighGo：支持查看 pg_stat_replication 主备流复制、兼容模式参数及 HA 只读角色。"));
+    if (kind == DatabaseKind::Vastbase)
+        return trText(QStringLiteral("海量 Vastbase（openGauss 内核）：使用 pg_stat_get_wal_senders() 查看复制通道，并支持 Oracle/MySQL 兼容模式检查。"));
+    if (kind == DatabaseKind::UxDb)
+        return trText(QStringLiteral("优炫 UXDB：支持版本、主备状态、扩展清单与兼容参数诊断。"));
+    if (kind == DatabaseKind::IvorySql)
+        return trText(QStringLiteral("IvorySQL：支持查看 ivorysql.compatible_mode（Oracle/PG 双兼容模式）及流复制槽。"));
+    if (kind == DatabaseKind::Cloudberry)
+        return trText(QStringLiteral("Apache Cloudberry（MPP）：通过 gp_segment_configuration 巡检 Coordinator 与 Segment 节点状态及分布倾斜。"));
+    if (kind == DatabaseKind::OpenTenBase)
+        return trText(QStringLiteral("OpenTenBase（PGXC 分布式）：通过 pgxc_node 巡检 CN/DN/GTM 拓扑节点与分布键倾斜。"));
+    if (kind == DatabaseKind::Doltgres)
+        return trText(QStringLiteral("Doltgres（版本控制 PG）：通过 dolt_branches / dolt_status / dolt_log 管理分支与提交，不支持传统流复制槽。"));
+    return trText(QStringLiteral("通用 PostgreSQL 兼容诊断视图。"));
 }
 
 QString CnPgExtDbaBuildOverviewSql(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::IvorySql:
-        return QStringLiteral(
-            "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
-            "COALESCE(current_setting('ivorysql.compatible_mode', true), 'pg') AS compatibility_mode, 'ivorysql.compatible_mode' AS mode_source, "
-            "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
-            "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();");
-    case DatabaseKind::Vastbase:
-        return QStringLiteral(
-            "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
-            "COALESCE(datcompatibility::text, (SELECT setting FROM pg_settings WHERE name = 'sql_compatibility' LIMIT 1), 'A') AS compatibility_mode, "
-            "'pg_database.datcompatibility / sql_compatibility' AS mode_source, "
-            "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
-            "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();");
-    case DatabaseKind::HighGo:
-        return QStringLiteral(
-            "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
-            "COALESCE(current_setting('compatible_mode', true), current_setting('highgo.compatible_mode', true), 'pg') AS compatibility_mode, "
-            "'compatible_mode / highgo.compatible_mode' AS mode_source, "
-            "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
-            "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();");
-    case DatabaseKind::Cloudberry:
-        return QStringLiteral(
-            "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
-            "'MPP (Greenplum/Cloudberry)' AS compatibility_mode, 'gp_segment_configuration' AS mode_source, 'coordinator' AS ha_role, "
-            "(SELECT count(*)::text || ' segments' FROM gp_segment_configuration) AS extension_summary FROM pg_database WHERE datname = current_database();");
-    case DatabaseKind::OpenTenBase:
-        return QStringLiteral(
-            "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
-            "'PGXC (OpenTenBase)' AS compatibility_mode, 'pgxc_node' AS mode_source, "
-            "COALESCE((SELECT setting FROM pg_settings WHERE name = 'pgxc_node_name' LIMIT 1), 'coordinator') AS ha_role, "
-            "(SELECT count(*)::text || ' nodes' FROM pgxc_node) AS extension_summary FROM pg_database WHERE datname = current_database();");
-    case DatabaseKind::Doltgres:
-        return QStringLiteral(
-            "SELECT version() AS server_version, current_database() AS current_db, 'UTF8' AS encoding, "
-            "COALESCE(active_branch(), 'main') AS compatibility_mode, 'active_branch() / dolt_status' AS mode_source, 'versioned' AS ha_role, "
-            "(SELECT count(*)::text || ' dirty tables' FROM dolt_status) AS extension_summary;");
-    default:
-        return QStringLiteral(
-            "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
-            "COALESCE(current_setting('compatible_mode', true), 'pg') AS compatibility_mode, 'pg_settings / pg_extension' AS mode_source, "
-            "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
-            "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();");
-    }
+    if (const auto *spec = findCnPgExtEngineSpec(kind))
+        return QString::fromUtf8(spec->overviewSql);
+    return QStringLiteral(
+        "SELECT version() AS server_version, current_database() AS current_db, pg_encoding_to_char(encoding) AS encoding, "
+        "COALESCE(current_setting('compatible_mode', true), 'pg') AS compatibility_mode, 'pg_settings / pg_extension' AS mode_source, "
+        "CASE WHEN pg_is_in_recovery() THEN 'standby' ELSE 'primary' END AS ha_role, "
+        "(SELECT count(*)::text || ' extensions' FROM pg_extension) AS extension_summary FROM pg_database WHERE datname = current_database();");
 }
 
 QString CnPgExtDbaBuildCompatModeSql(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::IvorySql: return QStringLiteral("SHOW ivorysql.compatible_mode;");
-    case DatabaseKind::Vastbase: return QStringLiteral("SHOW sql_compatibility;");
-    case DatabaseKind::HighGo: return QStringLiteral("SELECT name, setting, short_desc FROM pg_settings WHERE name IN ('compatible_mode', 'highgo.compatible_mode', 'server_version') ORDER BY name;");
-    case DatabaseKind::UxDb: return QStringLiteral("SELECT name, setting, short_desc FROM pg_settings WHERE name IN ('compatible_mode', 'search_path', 'server_version', 'max_connections') ORDER BY name;");
-    case DatabaseKind::Cloudberry: return QStringLiteral("SELECT name, setting, short_desc FROM pg_settings WHERE name IN ('optimizer', 'gp_resource_manager', 'server_version') ORDER BY name;");
-    case DatabaseKind::OpenTenBase: return QStringLiteral("SELECT name, setting, short_desc FROM pg_settings WHERE name IN ('pgxc_node_name', 'enable_distribute_transaction', 'server_version') ORDER BY name;");
-    case DatabaseKind::Doltgres: return QStringLiteral("SELECT active_branch() AS active_branch, (SELECT count(*) FROM dolt_status) AS dirty_tables;");
-    default: return QStringLiteral("SELECT current_setting('server_version') AS server_version;");
-    }
+    if (const auto *spec = findCnPgExtEngineSpec(kind))
+        return QString::fromUtf8(spec->compatModeSql);
+    return QStringLiteral("SELECT current_setting('server_version') AS server_version;");
 }
 
 QString CnPgExtDbaBuildClusterNodesSql(DatabaseKind kind, int limit) {
     const int n = clampLimit(limit, 1, 500);
-    switch (kind) {
-    case DatabaseKind::Cloudberry:
-        return QStringLiteral(
-            "SELECT dbid::text AS node_id, CASE role WHEN 'p' THEN 'primary' WHEN 'm' THEN 'mirror' ELSE role::text END AS role, "
-            "content::text AS content, CASE status WHEN 'u' THEN 'up' WHEN 'd' THEN 'down' ELSE status::text END AS status, "
-            "preferred_role::text AS preferred_role, mode::text AS mode, hostname, port, address, 'segment' AS details "
-            "FROM gp_segment_configuration ORDER BY content, role LIMIT %1;").arg(n);
-    case DatabaseKind::OpenTenBase:
-        return QStringLiteral(
-            "SELECT node_id::text AS node_id, CASE node_type WHEN 'C' THEN 'CN' WHEN 'D' THEN 'DN' WHEN 'G' THEN 'GTM' ELSE node_type::text END AS role, "
-            "node_name AS content, CASE WHEN nodeis_primary THEN 'primary' ELSE 'active' END AS status, "
-            "CASE WHEN nodeis_preferred THEN 'preferred' ELSE 'normal' END AS preferred_role, node_cluster_name AS mode, "
-            "node_host AS hostname, node_port AS port, node_host || ':' || node_port::text AS address, node_name AS details "
-            "FROM pgxc_node ORDER BY node_type, node_name LIMIT %1;").arg(n);
-    case DatabaseKind::Doltgres:
-        return QStringLiteral(
-            "SELECT hash AS node_id, 'branch' AS role, name AS content, CASE WHEN name = active_branch() THEN 'active' ELSE 'branch' END AS status, "
-            "latest_committer AS preferred_role, latest_commit_date::text AS mode, '' AS hostname, 0 AS port, "
-            "latest_committer_email AS address, latest_commit_message AS details FROM dolt_branches ORDER BY name LIMIT %1;").arg(n);
-    case DatabaseKind::Vastbase:
-        return QStringLiteral(
-            "SELECT pid::text AS node_id, 'standby' AS role, COALESCE(application_name, '') AS content, COALESCE(state, '') AS status, "
-            "COALESCE(sync_state, '') AS preferred_role, 'wal_sender' AS mode, COALESCE(client_addr::text, '') AS hostname, "
-            "COALESCE(client_port, 0) AS port, COALESCE(client_addr::text, '') AS address, COALESCE(sync_state, '') AS details "
-            "FROM pg_stat_get_wal_senders() LIMIT %1;").arg(n);
-    default:
-        return QStringLiteral(
-            "SELECT pid::text AS node_id, 'standby' AS role, COALESCE(application_name, '') AS content, COALESCE(state, '') AS status, "
-            "COALESCE(sync_state, '') AS preferred_role, 'streaming' AS mode, COALESCE(client_addr::text, '') AS hostname, "
-            "COALESCE(client_port, 0) AS port, COALESCE(client_addr::text, '') AS address, COALESCE(replay_lsn::text, '') AS details "
-            "FROM pg_stat_replication ORDER BY pid LIMIT %1;").arg(n);
+    struct ClusterNodesTemplate {
+        DatabaseKind kind;
+        const char *sql;
+    };
+    static constexpr ClusterNodesTemplate kTemplates[] = {
+        {DatabaseKind::Cloudberry,
+         "SELECT dbid::text AS node_id, CASE role WHEN 'p' THEN 'primary' WHEN 'm' THEN 'mirror' ELSE role::text END AS role, "
+         "content::text AS content, CASE status WHEN 'u' THEN 'up' WHEN 'd' THEN 'down' ELSE status::text END AS status, "
+         "preferred_role::text AS preferred_role, mode::text AS mode, hostname, port, address, 'segment' AS details "
+         "FROM gp_segment_configuration ORDER BY content, role LIMIT %1;"},
+        {DatabaseKind::OpenTenBase,
+         "SELECT node_id::text AS node_id, CASE node_type WHEN 'C' THEN 'CN' WHEN 'D' THEN 'DN' WHEN 'G' THEN 'GTM' ELSE node_type::text END AS role, "
+         "node_name AS content, CASE WHEN nodeis_primary THEN 'primary' ELSE 'active' END AS status, "
+         "CASE WHEN nodeis_preferred THEN 'preferred' ELSE 'normal' END AS preferred_role, node_cluster_name AS mode, "
+         "node_host AS hostname, node_port AS port, node_host || ':' || node_port::text AS address, node_name AS details "
+         "FROM pgxc_node ORDER BY node_type, node_name LIMIT %1;"},
+        {DatabaseKind::Doltgres,
+         "SELECT hash AS node_id, 'branch' AS role, name AS content, CASE WHEN name = active_branch() THEN 'active' ELSE 'branch' END AS status, "
+         "latest_committer AS preferred_role, latest_commit_date::text AS mode, '' AS hostname, 0 AS port, "
+         "latest_committer_email AS address, latest_commit_message AS details FROM dolt_branches ORDER BY name LIMIT %1;"},
+        {DatabaseKind::Vastbase,
+         "SELECT pid::text AS node_id, 'standby' AS role, COALESCE(application_name, '') AS content, COALESCE(state, '') AS status, "
+         "COALESCE(sync_state, '') AS preferred_role, 'wal_sender' AS mode, COALESCE(client_addr::text, '') AS hostname, "
+         "COALESCE(client_port, 0) AS port, COALESCE(client_addr::text, '') AS address, COALESCE(sync_state, '') AS details "
+         "FROM pg_stat_get_wal_senders() LIMIT %1;"},
+    };
+    for (const auto &entry : kTemplates) {
+        if (entry.kind == kind)
+            return QString::fromUtf8(entry.sql).arg(n);
     }
+    return QStringLiteral(
+        "SELECT pid::text AS node_id, 'standby' AS role, COALESCE(application_name, '') AS content, COALESCE(state, '') AS status, "
+        "COALESCE(sync_state, '') AS preferred_role, 'streaming' AS mode, COALESCE(client_addr::text, '') AS hostname, "
+        "COALESCE(client_port, 0) AS port, COALESCE(client_addr::text, '') AS address, COALESCE(replay_lsn::text, '') AS details "
+        "FROM pg_stat_replication ORDER BY pid LIMIT %1;").arg(n);
 }
 
 QString CnPgExtDbaBuildReplicationSql(DatabaseKind kind, int limit) {

@@ -259,43 +259,82 @@ QString validateConfFilter(const QString &filterKey) {
 // Engine Family & Identifier Validation / Quoting
 // ---------------------------------------------------------------------------
 
-LakehouseDbaEngineFamily lakehouseDbaEngineFamily(DatabaseKind kind) {
-    switch (kind) {
-    case DatabaseKind::DatabricksSql:
-        return LakehouseDbaEngineFamily::Databricks;
-    case DatabaseKind::SparkSql:
-        return LakehouseDbaEngineFamily::Spark;
-    case DatabaseKind::Hive:
-        return LakehouseDbaEngineFamily::Hive;
-    case DatabaseKind::Kyuubi:
-        return LakehouseDbaEngineFamily::Kyuubi;
-    case DatabaseKind::Impala:
-        return LakehouseDbaEngineFamily::Impala;
-    default:
-        return LakehouseDbaEngineFamily::Unknown;
+namespace {
+
+struct LakehouseEngineSpec {
+    DatabaseKind kind;
+    LakehouseDbaEngineFamily family;
+    const char *label;
+    QString (*buildCancelPreview)(const QString &cleanId);
+};
+
+QString cancelHivePreview(const QString &cleanId) {
+    return trText(QStringLiteral("-- HiveServer2 终止查询（需要管理员权限）\nKILL QUERY %1;"))
+        .arg(quoteLakehouseDbaStringLiteral(cleanId, trText(QStringLiteral("查询 ID"))));
+}
+
+QString cancelDatabricksPreview(const QString &cleanId) {
+    return trText(QStringLiteral(
+                      "-- Databricks SQL Statement Execution API 取消预览（请勿在命令行明文写入令牌）\n"
+                      "export DATABRICKS_TOKEN=\"<PASSWORD>\"\n"
+                      "curl -sS -X POST \"https://<WORKSPACE_HOST>/api/2.0/sql/statements/%1/cancel\" \\\n"
+                      "  -H \"Authorization: Bearer ${DATABRICKS_TOKEN}\""))
+        .arg(cleanId);
+}
+
+QString cancelImpalaPreview(const QString &cleanId) {
+    return trText(QStringLiteral(
+                      "-- Impala Daemon 查询取消预览（请替换为实际 Coordinator 地址）\n"
+                      "curl -sS -X POST \"http://<IMPALAD_HOST>:25000/cancel_query?query_id=%1\""))
+        .arg(cleanId);
+}
+
+QString cancelKyuubiPreview(const QString &cleanId) {
+    return trText(QStringLiteral(
+                      "-- Kyuubi REST API 取消语句预览（请勿在命令行明文写入凭据）\n"
+                      "curl -sS -X PUT \"http://<KYUUBI_HOST>:10099/api/v1/operations/%1\" \\\n"
+                      "  -H \"Content-Type: application/json\" \\\n"
+                      "  -d '{\"action\":\"cancel\"}'"))
+        .arg(cleanId);
+}
+
+QString cancelSparkPreview(const QString &cleanId) {
+    return trText(QStringLiteral(
+                      "-- Spark ThriftServer / UI 取消查询预览（按 Statement/Job ID 终止）\n"
+                      "curl -sS \"http://<SPARK_UI_HOST>:4040/jobs/job/kill/?id=%1\""))
+        .arg(cleanId);
+}
+
+constexpr LakehouseEngineSpec kLakehouseEngineSpecs[] = {
+    {DatabaseKind::DatabricksSql, LakehouseDbaEngineFamily::Databricks, "Databricks SQL", &cancelDatabricksPreview},
+    {DatabaseKind::SparkSql, LakehouseDbaEngineFamily::Spark, "Spark SQL", &cancelSparkPreview},
+    {DatabaseKind::Hive, LakehouseDbaEngineFamily::Hive, "Hive", &cancelHivePreview},
+    {DatabaseKind::Kyuubi, LakehouseDbaEngineFamily::Kyuubi, "Kyuubi", &cancelKyuubiPreview},
+    {DatabaseKind::Impala, LakehouseDbaEngineFamily::Impala, "Impala", &cancelImpalaPreview},
+};
+
+const LakehouseEngineSpec *findLakehouseEngineSpec(DatabaseKind kind) {
+    for (const auto &spec : kLakehouseEngineSpecs) {
+        if (spec.kind == kind)
+            return &spec;
     }
+    return nullptr;
+}
+
+} // namespace
+
+LakehouseDbaEngineFamily lakehouseDbaEngineFamily(DatabaseKind kind) {
+    const auto *spec = findLakehouseEngineSpec(kind);
+    return spec ? spec->family : LakehouseDbaEngineFamily::Unknown;
 }
 
 bool isLakehouseDbaKind(DatabaseKind kind) {
-    return lakehouseDbaEngineFamily(kind) != LakehouseDbaEngineFamily::Unknown;
+    return findLakehouseEngineSpec(kind) != nullptr;
 }
 
 QString lakehouseDbaEngineLabel(DatabaseKind kind) {
-    switch (lakehouseDbaEngineFamily(kind)) {
-    case LakehouseDbaEngineFamily::Databricks:
-        return QStringLiteral("Databricks SQL");
-    case LakehouseDbaEngineFamily::Spark:
-        return QStringLiteral("Spark SQL");
-    case LakehouseDbaEngineFamily::Hive:
-        return QStringLiteral("Hive");
-    case LakehouseDbaEngineFamily::Kyuubi:
-        return QStringLiteral("Kyuubi");
-    case LakehouseDbaEngineFamily::Impala:
-        return QStringLiteral("Impala");
-    case LakehouseDbaEngineFamily::Unknown:
-        break;
-    }
-    return databaseKindName(kind);
+    const auto *spec = findLakehouseEngineSpec(kind);
+    return spec ? QString::fromLatin1(spec->label) : databaseKindName(kind);
 }
 
 QString quoteLakehouseDbaIdentifier(const QString &identifier,
@@ -847,39 +886,8 @@ QString buildLakehouseDbaCancelQueryPreview(DatabaseKind kind,
                                             const QString &queryId) {
     ensureSupportedLakehouseKind(kind);
     validateQueryId(queryId);
-    const QString cleanId = queryId.trimmed();
-    switch (lakehouseDbaEngineFamily(kind)) {
-    case LakehouseDbaEngineFamily::Hive:
-        return trText(QStringLiteral("-- HiveServer2 终止查询（需要管理员权限）\nKILL QUERY %1;"))
-            .arg(quoteLakehouseDbaStringLiteral(cleanId, trText(QStringLiteral("查询 ID"))));
-    case LakehouseDbaEngineFamily::Databricks:
-        return trText(QStringLiteral(
-                          "-- Databricks SQL Statement Execution API 取消预览（请勿在命令行明文写入令牌）\n"
-                          "export DATABRICKS_TOKEN=\"<PASSWORD>\"\n"
-                          "curl -sS -X POST \"https://<WORKSPACE_HOST>/api/2.0/sql/statements/%1/cancel\" \\\n"
-                          "  -H \"Authorization: Bearer ${DATABRICKS_TOKEN}\""))
-            .arg(cleanId);
-    case LakehouseDbaEngineFamily::Impala:
-        return trText(QStringLiteral(
-                          "-- Impala Daemon 查询取消预览（请替换为实际 Coordinator 地址）\n"
-                          "curl -sS -X POST \"http://<IMPALAD_HOST>:25000/cancel_query?query_id=%1\""))
-            .arg(cleanId);
-    case LakehouseDbaEngineFamily::Kyuubi:
-        return trText(QStringLiteral(
-                          "-- Kyuubi REST API 取消语句预览（请勿在命令行明文写入凭据）\n"
-                          "curl -sS -X PUT \"http://<KYUUBI_HOST>:10099/api/v1/operations/%1\" \\\n"
-                          "  -H \"Content-Type: application/json\" \\\n"
-                          "  -d '{\"action\":\"cancel\"}'"))
-            .arg(cleanId);
-    case LakehouseDbaEngineFamily::Spark:
-        return trText(QStringLiteral(
-                          "-- Spark ThriftServer / UI 取消查询预览（按 Statement/Job ID 终止）\n"
-                          "curl -sS \"http://<SPARK_UI_HOST>:4040/jobs/job/kill/?id=%1\""))
-            .arg(cleanId);
-    case LakehouseDbaEngineFamily::Unknown:
-        break;
-    }
-    return {};
+    const auto *spec = findLakehouseEngineSpec(kind);
+    return spec && spec->buildCancelPreview ? spec->buildCancelPreview(queryId.trimmed()) : QString{};
 }
 
 QVector<LakehouseDbaConfEntry> parseLakehouseDbaConf(const QueryResult &result) {
