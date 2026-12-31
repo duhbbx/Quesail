@@ -58,7 +58,7 @@ public:
     ~DataGeneratorPane() override;
 
     void refreshConnections();
-    void configureTarget(const QString &profileId, const quesail::CatalogNode &node = {});
+    void configureTarget(const QString &profileId, const quesail::CatalogNode &node = {}, bool authenticateIfNeeded = true);
     void setOpenObjectDefinitionHandler(OpenObjectDefinitionFn handler);
     QJsonObject sessionState() const override;
     void restoreView(const QJsonObject &state);

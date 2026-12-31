@@ -1052,7 +1052,7 @@ void DataGeneratorPane::showGenerationErrorDialog(const QString &title,
     }
 }
 
-void DataGeneratorPane::configureTarget(const QString &profileId, const quesail::CatalogNode &node) {
+void DataGeneratorPane::configureTarget(const QString &profileId, const quesail::CatalogNode &node, bool authenticateIfNeeded) {
     refreshConnections();
     if (!profileId.isEmpty()) {
         const int idx = connectionSelect_->findData(profileId);
@@ -1070,7 +1070,7 @@ void DataGeneratorPane::configureTarget(const QString &profileId, const quesail:
         const QSignalBlocker objBlocker(objectSelect_);
         objectSelect_->addItem(node.object, QVariant::fromValue(node));
         objectSelect_->setCurrentIndex(0);
-        loadTargetSchemaAsync();
+        loadTargetSchemaAsync(authenticateIfNeeded);
     }
 }
 
@@ -2242,7 +2242,7 @@ void DataGeneratorPane::exportGenerationConfig() {
 }
 
 QJsonObject DataGeneratorPane::sessionState() const {
-    return QJsonObject{
+    return QJsonObject{{QStringLiteral("kind"), QStringLiteral("dataGenerator")},
         {QStringLiteral("profileId"), currentProfileId()},
         {QStringLiteral("database"), scopeSelect_->isVisible() ? scopeSelect_->currentText() : QString{}},
         {QStringLiteral("object"), objectSelect_->currentText().trimmed()},
@@ -2257,7 +2257,7 @@ void DataGeneratorPane::restoreView(const QJsonObject &state) {
     quesail::CatalogNode node;
     node.database = state.value(QLatin1String("database")).toString();
     node.object = state.value(QLatin1String("object")).toString();
-    configureTarget(pid, node);
+    configureTarget(pid, node, false);
     const QJsonObject snap = state.value(QLatin1String("presetSnapshot")).toObject();
     if (!snap.isEmpty())
         applyPresetJson(snap);

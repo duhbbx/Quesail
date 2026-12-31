@@ -31,6 +31,10 @@ struct PreparedWorkspaceSession {
     bool pruneOrphanDrafts = true;
 };
 
+QString normalizeRestoredSessionKind(const QJsonObject &entry);
+bool isConnectionIndependentSessionKind(const QString &kind);
+bool isRestorableSessionKind(const QString &kind);
+
 class WorkspaceSessionStore final {
 public:
     explicit WorkspaceSessionStore(const QString &dataDirectory);

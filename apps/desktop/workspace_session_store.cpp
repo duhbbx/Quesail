@@ -36,6 +36,78 @@ QThreadPool &workspaceSessionWritePool() {
 }
 } // namespace
 
+QString normalizeRestoredSessionKind(const QJsonObject &entry) {
+    const QString kind = entry.value(QLatin1String("kind")).toString();
+    if (!kind.isEmpty())
+        return kind;
+    if (entry.contains(QLatin1String("presetSnapshot")) ||
+        entry.contains(QLatin1String("spec"))) {
+        return QStringLiteral("dataGenerator");
+    }
+    if (entry.contains(QLatin1String("sql")) ||
+        entry.contains(QLatin1String("externalSql")) ||
+        entry.contains(QLatin1String("file"))) {
+        return QStringLiteral("query");
+    }
+    return {};
+}
+
+bool isConnectionIndependentSessionKind(const QString &kind) {
+    static const QSet<QString> kIndependentKinds{
+        QStringLiteral("erModel"),
+        QStringLiteral("queryLibrary"),
+        QStringLiteral("driverManager"),
+        QStringLiteral("taskCenter"),
+        QStringLiteral("dataGenerator"),
+        QStringLiteral("biDashboard"),
+    };
+    return kIndependentKinds.contains(kind);
+}
+
+bool isRestorableSessionKind(const QString &kind) {
+    static const QSet<QString> kRestorableKinds{
+        QStringLiteral("redisBrowser"),
+        QStringLiteral("redisConsole"),
+        QStringLiteral("searchWorkbench"),
+        QStringLiteral("mongoWorkbench"),
+        QStringLiteral("mqWorkbench"),
+        QStringLiteral("graphWorkbench"),
+        QStringLiteral("olapTsWorkbench"),
+        QStringLiteral("kvBrowser"),
+        QStringLiteral("ssh"),
+        QStringLiteral("erModel"),
+        QStringLiteral("querySnippet"),
+        QStringLiteral("driverManager"),
+        QStringLiteral("taskCenter"),
+        QStringLiteral("queryLibrary"),
+        QStringLiteral("databaseSearch"),
+        QStringLiteral("databaseConsole"),
+        QStringLiteral("serverAccounts"),
+        QStringLiteral("mysqlAccounts"),
+        QStringLiteral("mysqlEventEditor"),
+        QStringLiteral("mysqlEventList"),
+        QStringLiteral("scheduledJobs"),
+        QStringLiteral("scheduledJobEditor"),
+        QStringLiteral("sequenceDesigner"),
+        QStringLiteral("sqlServerIndexedView"),
+        QStringLiteral("cqlIndex"),
+        QStringLiteral("cqlView"),
+        QStringLiteral("objects"),
+        QStringLiteral("data"),
+        QStringLiteral("source"),
+        QStringLiteral("packageSplit"),
+        QStringLiteral("tableDdl"),
+        QStringLiteral("createTable"),
+        QStringLiteral("alterTable"),
+        QStringLiteral("dataGenerator"),
+        QStringLiteral("biDashboard"),
+        QStringLiteral("query"),
+        QStringLiteral("preview"),
+        QStringLiteral("definition"),
+    };
+    return kRestorableKinds.contains(kind);
+}
+
 WorkspaceSessionStore::WorkspaceSessionStore(const QString &dataDirectory)
     : path_(quesail::localStorePath(dataDirectory)),
       legacyPath_(QDir(dataDirectory).filePath("session.json")) {}
@@ -84,6 +156,8 @@ PreparedWorkspaceSession WorkspaceSessionStore::prepareSave(const QMainWindow &w
         if (!pane)
             continue;
         auto state = pane->sessionState();
+        if (state.isEmpty())
+            continue;
         if (dropUnsavedSqlDrafts) {
             if (const auto *query = dynamic_cast<const QueryPane *>(pane);
                 query && query->kind == quesail::WorkspaceTabKind::Query && query->dirty()) {

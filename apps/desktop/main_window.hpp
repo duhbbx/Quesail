@@ -461,7 +461,7 @@ class MainWindow final : public QMainWindow {
     void openSchemaCompare();
     void openDataCompare();
     BatchCompilePane *openBatchCompile(const QString &profileId = {}, const quesail::CatalogNode &context = {});
-    DataGeneratorPane *openDataGenerator(const QString &profileId = {}, const quesail::CatalogNode &node = {});
+    DataGeneratorPane *openDataGenerator(const QString &profileId = {}, const quesail::CatalogNode &node = {}, bool inferContext = true);
     void openObjectDefinitionFromError(const QString &profileId,
                                        const quesail::CatalogNode &targetNode,
                                        const quesail::CatalogNode &contextTableNode);

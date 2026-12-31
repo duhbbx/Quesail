@@ -1,4 +1,6 @@
+#include "bi_dashboard_pane.hpp"
 #include "components.hpp"
+#include "data_generator_pane.hpp"
 #include "dependency_graph_view.hpp"
 #include "dump_config_dialog.hpp"
 #include "editor.hpp"
@@ -709,6 +711,110 @@ private slots:
         QVERIFY(qFuzzyCompare(view.scale(), 1.0));
         view.zoomOut();
         QVERIFY(view.scale() < 1.0);
+    }
+
+    void sessionRestorePreservesDataGeneratorBiDashboardAndSkipsTransientPanes() {
+        using namespace quesail;
+        // 1. WorkspaceSessionStore::prepareSave skips transient panes with empty sessionState().
+        {
+            struct TransientPane final : WorkspacePane {
+                QJsonObject sessionState() const override { return {}; }
+            };
+            struct SampleQueryPane final : WorkspacePane {
+                QJsonObject sessionState() const override {
+                    return QJsonObject{{QStringLiteral("kind"), QStringLiteral("query")},
+                                       {QStringLiteral("sql"), QStringLiteral("SELECT 1;")}};
+                }
+            };
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            QMainWindow holder;
+            QTabWidget tabs(&holder);
+            tabs.addTab(new TransientPane, QStringLiteral("Transient"));
+            tabs.addTab(new SampleQueryPane, QStringLiteral("SQL"));
+            const auto prepared = WorkspaceSessionStore(dir.path()).prepareSave(holder, tabs, true, false);
+            const QJsonArray saved = prepared.document.value(QStringLiteral("queries")).toArray();
+            QCOMPARE(saved.size(), 1);
+            QCOMPARE(saved.at(0).toObject().value(QStringLiteral("kind")).toString(), QStringLiteral("query"));
+        }
+
+        // 2. Modern session restores DataGeneratorPane (lazy + materialized), BiDashboardPane, and QueryPane,
+        //    while dropping unknown and empty/kind-less transient entries.
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            QJsonArray entries;
+            entries.append(QJsonObject{
+                {QStringLiteral("kind"), QStringLiteral("query")},
+                {QStringLiteral("sql"), QStringLiteral("SELECT 42;")},
+                {QStringLiteral("title"), QStringLiteral("SQL Tab")},
+            });
+            entries.append(QJsonObject{
+                {QStringLiteral("kind"), QStringLiteral("dataGenerator")},
+                {QStringLiteral("title"), QStringLiteral("数据生成")},
+            });
+            entries.append(QJsonObject{
+                {QStringLiteral("kind"), QStringLiteral("biDashboard")},
+                {QStringLiteral("title"), QStringLiteral("BI 看板")},
+            });
+            entries.append(QJsonObject{
+                {QStringLiteral("kind"), QStringLiteral("unknownTool")},
+                {QStringLiteral("title"), QStringLiteral("Unknown")},
+            });
+            entries.append(QJsonObject{
+                {QStringLiteral("title"), QStringLiteral("结构同步")},
+            });
+
+            LocalStore(localStorePath(dir.path())).putDocument(
+                QStringLiteral("workspace-session"),
+                QJsonDocument(QJsonObject{
+                    {QStringLiteral("version"), 4},
+                    {QStringLiteral("queries"), entries},
+                    {QStringLiteral("active"), 0},
+                }).toJson(QJsonDocument::Compact));
+
+            MainWindow window(dir.path(), nullptr, nullptr, false);
+            auto *tabs = window.findChild<ui::WorkspaceTabs *>(QStringLiteral("queryTabs"));
+            QVERIFY(tabs);
+            QCOMPARE(tabs->count(), 3);
+            QVERIFY(qobject_cast<QueryPane *>(tabs->widget(0)) != nullptr);
+
+            tabs->setCurrentIndex(1);
+            auto *dgPane = qobject_cast<DataGeneratorPane *>(tabs->widget(1));
+            QVERIFY2(dgPane != nullptr, "DataGeneratorPane restored as wrong pane type!");
+            QCOMPARE(dgPane->sessionState().value(QStringLiteral("kind")).toString(),
+                     QStringLiteral("dataGenerator"));
+
+            tabs->setCurrentIndex(2);
+            QVERIFY2(qobject_cast<BiDashboardPane *>(tabs->widget(2)) != nullptr,
+                     "BiDashboardPane restored as wrong pane type!");
+        }
+
+        // 3. Legacy DataGeneratorPane entry (no "kind", has presetSnapshot/spec) auto-heals to DataGeneratorPane.
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            QJsonArray entries;
+            entries.append(QJsonObject{
+                {QStringLiteral("presetSnapshot"), QJsonObject{{QStringLiteral("format"), QStringLiteral("quesail-data-generator-preset")}}},
+                {QStringLiteral("spec"), QJsonObject{}},
+                {QStringLiteral("title"), QStringLiteral("数据生成")},
+            });
+            LocalStore(localStorePath(dir.path())).putDocument(
+                QStringLiteral("workspace-session"),
+                QJsonDocument(QJsonObject{
+                    {QStringLiteral("version"), 4},
+                    {QStringLiteral("queries"), entries},
+                    {QStringLiteral("active"), 0},
+                }).toJson(QJsonDocument::Compact));
+
+            MainWindow window(dir.path(), nullptr, nullptr, false);
+            auto *tabs = window.findChild<ui::WorkspaceTabs *>(QStringLiteral("queryTabs"));
+            QVERIFY(tabs);
+            QCOMPARE(tabs->count(), 1);
+            QVERIFY2(qobject_cast<DataGeneratorPane *>(tabs->widget(0)) != nullptr,
+                     "Legacy DataGeneratorPane entry did not heal to DataGeneratorPane!");
+        }
     }
 };
 

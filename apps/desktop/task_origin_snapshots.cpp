@@ -968,7 +968,7 @@ bool MainWindow::restoreDataGeneratorPane(const quesail::TaskInfo &task) {
         return false;
     if (!snap->profileId.isEmpty() && !quesail::ui::hasProfile(profiles_, snap->profileId))
         return false;
-    if (auto *pane = openDataGenerator()) {
+    if (auto *pane = openDataGenerator({}, {}, false)) {
         pane->restoreView(snap->state);
         return true;
     }

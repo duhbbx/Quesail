@@ -9,6 +9,7 @@
 #include "mq_workbench_pane.hpp"
 #include "graph_workbench_pane.hpp"
 #include "olap_ts_workbench_pane.hpp"
+#include "bi_dashboard_pane.hpp"
 #include "table_ddl_pane.hpp"
 #include "database_job.hpp"
 #include "quesail/extended_objects.hpp"
@@ -653,7 +654,8 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
         }
     });
     auto id = q["profileId"].toString();
-    auto kind = q["kind"].toString("query");
+    auto kind = normalizeRestoredSessionKind(q);
+    if (!isRestorableSessionKind(kind)) return false;
     if (quesail::isRetiredDemoConnection(id) &&
         (kind == "query" || kind == "preview" || kind == "definition")) {
         id.clear();
@@ -662,8 +664,7 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
         q.remove("schema");
     }
     const bool unboundQuery = kind == "query" && id.isEmpty();
-    if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" && kind != "taskCenter" &&
-        !unboundQuery &&
+    if (!isConnectionIndependentSessionKind(kind) && !unboundQuery &&
         std::none_of(profiles_.begin(), profiles_.end(),
                      [&](auto &p) { return p.id == id; }))
         return false;
@@ -782,16 +783,19 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
             n.tableProperties.insert(QStringLiteral("table"), tbl);
         createTableDdlPane(*p, n);
     } else if (kind == "createTable" || kind == "alterTable") {
-        auto p = *std::find_if(profiles_.begin(), profiles_.end(),
-                               [&](auto p) { return p.id == id; });
+        auto p = *std::find_if(profiles_.begin(), profiles_.end(), [&](auto p) { return p.id == id; });
         quesail::CatalogNode n;
-        n.kind = "table";
-        n.name = n.object = q["object"].toString();
-        n.database = q["database"].toString();
-        n.schema = q["schema"].toString();
-        auto *pane = createTablePane(p, n, kind == "alterTable");
-        pane->restoreState(q);
-    } else {
+        n.kind = "table"; n.name = n.object = q["object"].toString();
+        n.database = q["database"].toString(); n.schema = q["schema"].toString();
+        createTablePane(p, n, kind == "alterTable")->restoreState(q);
+    } else if (kind == "dataGenerator") {
+        if (auto *pane = openDataGenerator({}, {}, false)) pane->restoreView(q);
+        else return false;
+    } else if (kind == "biDashboard") {
+        openBiDashboard();
+        if (auto *pane = qobject_cast<BiDashboardPane *>(tabs_->currentWidget()))
+            if (const QString dashId = q["dashboardId"].toString(); !dashId.isEmpty()) pane->reloadFromDiskAndSelect(dashId);
+    } else if (kind == "query" || kind == "preview" || kind == "definition") {
         QString sql = q["sql"].toString();
         if (kind == "definition") {
             const auto found = std::find_if(profiles_.cbegin(), profiles_.cend(),
@@ -804,30 +808,26 @@ bool MainWindow::restoreSessionEntry(QJsonObject q) {
             return tabs_->count() > previousCount;
         newQuery(sql, id, q["database"].toString(),
                  kind == "preview" ? quesail::WorkspaceTabKind::Preview
-                 : kind == "definition"
-                     ? quesail::WorkspaceTabKind::Definition
-                     : quesail::WorkspaceTabKind::Query,
+                 : kind == "definition" ? quesail::WorkspaceTabKind::Definition : quesail::WorkspaceTabKind::Query,
                  q["schema"].toString(), true, false);
         auto *pane = currentPane();
-        if (sql.isEmpty())
-            pane->editor->clear();
+        if (sql.isEmpty()) pane->editor->clear();
         if (q["externalSql"].toBool())
             pane->restoreLargeScript(q, WorkspaceSessionStore(dataDirectory_).sqlDraftPath(q["draft"].toString()));
-        else
-            pane->restoreScriptState(q);
+        else pane->restoreScriptState(q);
         pane->setResultsLayout(q["resultLayout"].toString() == "beside");
         pane->setEditorFocus(q["editorFocus"].toBool());
         pane->restoreOutlineState(q);
-        auto limit = pane->limit->findData(q["rowLimit"].toInt(1000));
+        const auto limit = pane->limit->findData(q["rowLimit"].toInt(1000));
         pane->limit->setCurrentIndex(limit < 0 ? 0 : limit);
-        {
-            QSignalBlocker blocker(pane->autoCommit);
-            pane->autoCommit->setChecked(q["autoCommit"].toBool(true));
-        }
+        { QSignalBlocker blocker(pane->autoCommit); pane->autoCommit->setChecked(q["autoCommit"].toBool(true)); }
         pane->setContinueOnError(q["continueOnError"].toBool(preferences_.queryContinueOnError));
+    } else {
+        return false;
     }
     if (tabs_->count() > previousCount) {
-        tabs_->setTabText(previousCount, q["title"].toString("查询"));
+        if (const QString savedTitle = q["title"].toString(); !savedTitle.isEmpty())
+            tabs_->setTabText(previousCount, savedTitle);
         return true;
     }
     return false;
@@ -931,23 +931,19 @@ void MainWindow::restoreSession() {
     for (int rawIdx = 0; rawIdx < queries.size(); ++rawIdx) {
         auto q = queries.at(rawIdx).toObject();
         auto id = q["profileId"].toString();
-        auto kind = q["kind"].toString("query");
+        auto kind = normalizeRestoredSessionKind(q);
+        if (!isRestorableSessionKind(kind)) continue;
+        if (q["kind"].toString().isEmpty() && !kind.isEmpty()) q["kind"] = kind;
         if (quesail::isRetiredDemoConnection(id) &&
             (kind == "query" || kind == "preview" || kind == "definition")) {
-            id.clear();
-            kind = "query";
-            q["profileId"] = QString{};
-            q["kind"] = kind;
-            q.remove("database");
-            q.remove("schema");
+            id.clear(); kind = "query";
+            q["profileId"] = QString{}; q["kind"] = kind;
+            q.remove("database"); q.remove("schema");
         }
         const bool unboundQuery = (kind == "query" && id.isEmpty());
-        if (kind != "erModel" && kind != "queryLibrary" && kind != "driverManager" && kind != "taskCenter" &&
-            !unboundQuery &&
+        if (!isConnectionIndependentSessionKind(kind) && !unboundQuery &&
             std::none_of(profiles_.begin(), profiles_.end(),
-                         [&](const auto &p) { return p.id == id; })) {
-            continue;
-        }
+                         [&](const auto &p) { return p.id == id; })) continue;
         if (rawIdx == session->activeTab)
             targetActiveFiltered = validEntries.size();
         validEntries.push_back(std::move(q));

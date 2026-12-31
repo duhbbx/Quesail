@@ -108,10 +108,10 @@ BatchCompilePane *MainWindow::openBatchCompile(const QString &profileId,
     return pane;
 }
 
-DataGeneratorPane *MainWindow::openDataGenerator(const QString &profileId, const quesail::CatalogNode &node) {
+DataGeneratorPane *MainWindow::openDataGenerator(const QString &profileId, const quesail::CatalogNode &node, bool inferContext) {
     QString effectiveId = profileId;
     quesail::CatalogNode effectiveNode = node;
-    if (effectiveId.isEmpty() && tabs_) {
+    if (inferContext && effectiveId.isEmpty() && tabs_) {
         if (auto *sw = qobject_cast<SearchWorkbenchPane *>(tabs_->currentWidget())) {
             effectiveId = sw->profileId;
         } else if (auto *dp = qobject_cast<DataPane *>(tabs_->currentWidget())) {
@@ -125,7 +125,7 @@ DataGeneratorPane *MainWindow::openDataGenerator(const QString &profileId, const
             effectiveNode.database = qp->database;
         }
     }
-    if (effectiveId.isEmpty() && navigation_) {
+    if (inferContext && effectiveId.isEmpty() && navigation_) {
         if (auto *item = navigation_->currentItem()) {
             effectiveId = item->data(0, Qt::UserRole).toString();
             effectiveNode = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
