@@ -3653,11 +3653,19 @@ CatalogObjectChangeResult changeCatalogObjectWithSession(Database* sharedDb, con
             if (profile.driver==K::Oscar && isPackageObject(node.kind)) return result;
             if(node.kind=="package" || (isPackageObject(node.kind) && profile.driver==K::Dameng)) {
                 auto spec=node;spec.kind="packageSpec";auto body=node;body.kind="packageBody";
-                result.diagnostics=compileMessages(*db,profile,spec,cancel);
+                const auto specMessages=compileMessages(*db,profile,spec,cancel);
                 const auto bodyMessages=compileMessages(*db,profile,body,cancel);
-                if(!bodyMessages.isEmpty())result.diagnostics+="\n"+bodyMessages;
+                QStringList parts;
+                if(!specMessages.isEmpty()) parts << quesail::trText(QStringLiteral("[包头]")) + QLatin1Char('\n') + specMessages;
+                if(!bodyMessages.isEmpty()) parts << quesail::trText(QStringLiteral("[包体]")) + QLatin1Char('\n') + bodyMessages;
+                result.diagnostics=parts.join(QLatin1Char('\n'));
                 const auto invalid=read(*db,"SELECT object_type FROM "+QString(profile.driver==K::SunDb?"DICTIONARY_SCHEMA.ALL_OBJECTS WHERE schema_name=":"all_objects WHERE owner=")+literal(profile.driver==K::GoldenDb && node.schema.isEmpty() ? node.database : node.schema,profile.driver)+" AND object_name="+literal(node.object,profile.driver)+" AND object_type IN('PACKAGE','PACKAGE BODY') AND status<>'VALID'",cancel,2);
-                if(!invalid.rows.isEmpty())result.error="服务器编译后包头或包体仍处于无效状态";
+                bool hasSpecInvalid=false, hasBodyInvalid=false;
+                for(const auto& r:invalid.rows){const auto t=r.value(0).toString().trimmed().toUpper();if(t=="PACKAGE")hasSpecInvalid=true;else if(t=="PACKAGE BODY")hasBodyInvalid=true;}
+                if(hasSpecInvalid && hasBodyInvalid) result.error="服务器编译后包头和包体均处于无效状态";
+                else if(hasSpecInvalid) result.error="服务器编译后包头仍处于无效状态";
+                else if(hasBodyInvalid) result.error="服务器编译后包体仍处于无效状态";
+                else if(!invalid.rows.isEmpty()) result.error="服务器编译后包头或包体仍处于无效状态";
                 return result;
             }
             result.diagnostics = compileMessages(*db, profile, node, cancel);

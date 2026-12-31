@@ -451,19 +451,7 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
     };
     options.unreferencedOutputLimit = usableCatalog ? 0 : maxUnused;
     std::shared_ptr<const Compilation> c;
-    if (matchesDocSnapshot &&
-        docSnapshot->dialect() == dialect &&
-        docSnapshot->extension() == options.extension) {
-      c = docSnapshot->syntaxCompilation(
-          options, {database.toStdString(), schema.toStdString()});
-    } else {
-      c = std::shared_ptr<const Compilation>(
-          compile(dialect,
-                  std::string(bytes.constData(), bytes.size()), options,
-                  nullptr, {database.toStdString(), schema.toStdString()}));
-    }
-    std::vector<Diagnostic> diagnostics = c ? c->diagnostics : std::vector<Diagnostic>{};
-    options.unreferencedOutputLimit = 0;
+    std::vector<Diagnostic> diagnostics;
     const auto lexicalKind =
         dialect == Dialect::PostgreSQL ? quesail::sql::Dialect::PostgreSQL
         : dialect == Dialect::Oracle  ? quesail::sql::Dialect::Oracle
@@ -688,6 +676,18 @@ SqlCheckResult checkEditorSql(const QString &text, quesail::DatabaseKind kind,
           word == "RENAME")
         declarations = true;
     const auto usesScriptContext = [&] { return procedural || declarations || dynamicBatch; };
+    if (!usesScriptContext()) {
+      c = (matchesDocSnapshot && docSnapshot->dialect() == dialect && docSnapshot->extension() == options.extension)
+          ? docSnapshot->syntaxCompilation(options, {database.toStdString(), schema.toStdString()})
+          : std::shared_ptr<const Compilation>(compile(dialect, source, options, nullptr, {database.toStdString(), schema.toStdString()}));
+      if (c) diagnostics.insert(diagnostics.begin(), c->diagnostics.begin(), c->diagnostics.end());
+      options.unreferencedOutputLimit = 0;
+    } else {
+      options.shouldStop = [cancel, extDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(450)] {
+        return (cancel && cancel->load()) || std::chrono::steady_clock::now() >= extDeadline;
+      };
+      options.unreferencedOutputLimit = 0;
+    }
     for (std::size_t i = 0; i < words.size(); ++i)
       if (words[i] == "CREATE" || (dialect == Dialect::SQLServer && words[i] == "ALTER")) {
         auto j = i + 1;

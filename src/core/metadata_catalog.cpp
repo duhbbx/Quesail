@@ -1333,16 +1333,12 @@ bool MetadataCatalog::tableLookupComplete(
     // Native collection deliberately omits session-local temporary schemas.
     if (usesNativePostgres(snapshot_->driver) && schema.compare(0, 8, "pg_temp_") == 0)
       return false;
-    bool known = snapshot_->searchPath.contains(QString::fromStdString(schema));
-    if (!known && ctx.olapCatalogs && isAnalyticalMySql(snapshot_->driver)) {
-      // A suggested schema or a partial external catalog is not proof
-      // that its tables were loaded. Only trust covered database paths.
-      return false;
-    }
-    // Schema-scoped JDBC reads may enumerate owners or pattern matches
-    // outside the requested schema. A miss elsewhere is inconclusive.
-    if (!known && (usesPostgresJdbcBindings(snapshot_->driver) ||
-                   snapshot_->driver == DatabaseKind::SapHana)) return false;
+    const QString schemaQ = QString::fromStdString(schema);
+    const auto cs = (effectiveCaseSensitive(*snapshot_) && snapshot_->driver != DatabaseKind::Dameng) ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    bool known = snapshot_->searchPath.contains(schemaQ, cs) || (!snapshot_->schema.isEmpty() && snapshot_->schema.compare(schemaQ, cs) == 0);
+    if (!known && ctx.olapCatalogs && isAnalyticalMySql(snapshot_->driver)) return false;
+    // Schema-scoped JDBC reads may enumerate owners or pattern matches outside the requested schema.
+    if (!known && (usesPostgresJdbcBindings(snapshot_->driver) || snapshot_->driver == DatabaseKind::SapHana)) return false;
     if (!known && (usesNativePostgres(snapshot_->driver) || snapshot_->driver == DatabaseKind::Db2)) {
       if (!lookup_ || !lookup_->relationOwners.count(schema)) return false;
       continue;

@@ -403,7 +403,7 @@ class MainWindow final : public QMainWindow {
     void focusSourceEditor(SourcePane *);
     SourcePane *findSourceEditor(const QString &, const quesail::CatalogNode &, bool includeDraft = false) const;
     PackageSplitPane *addPackageSplitTab(SourcePane *, SourcePane *, bool restored = false);
-    void openPackageSplit(const QString &, const quesail::CatalogNode &);
+    void openPackageSplit(const QString &, const quesail::CatalogNode &, std::function<void(PackageSplitPane *)> = {});
     void openNewPackageSplit(const QString &, const quesail::CatalogNode &);
     void restoreSourceTab(const quesail::ConnectionProfile &, const QJsonObject &);
     void withPackageBody(const QString &, const quesail::CatalogNode &,

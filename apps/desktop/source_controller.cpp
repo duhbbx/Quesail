@@ -1,6 +1,7 @@
 #include "quesail/postgres_routine.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/package_design.hpp"
+#include "quesail/package_members.hpp"
 #include "quesail/routine_design.hpp"
 #include "quesail/jdbc_routine_call.hpp"
 #include "quesail/vendor_routines.hpp"
@@ -65,7 +66,11 @@ SourcePane *MainWindow::createSourcePane(const quesail::ConnectionProfile &profi
     });
     connect(pane, &SourcePane::formatRequested, this, [this, pane] { formatWorkspaceEditor(pane); });
     connect(pane, &SourcePane::saveRequested, this, [this, pane] { saveSource(pane); });
-    connect(pane, &SourcePane::compileRequested, this, [this, pane] { if (pane->loaded && pane->baseline.exists && !pane->dirty()) changeObject(pane->profileId, pane->baseline.node, quesail::CatalogObjectChange::Compile); });
+    connect(pane, &SourcePane::compileRequested, this, [this, pane] {
+        if (!pane->loaded || !pane->baseline.exists || pane->dirty()) return;
+        quesail::ui::setStatusLabelText(pane->message, quesail::trText(QStringLiteral("正在编译对象…")), quesail::ui::StatusTone::Info);
+        changeObject(pane->profileId, pane->baseline.node, quesail::CatalogObjectChange::Compile);
+    });
     connect(pane, &SourcePane::propertiesRequested, this, [this, pane] { if (pane->loaded && pane->baseline.exists) showObjectProperties(pane->profileId, pane->baseline.node); });
     connect(pane, &SourcePane::materializedViewRevisionRequested, this, [this, pane] {
         if (service_.busy() || workspaceCloseFlow_ || !pane->loaded || pane->needsReload)
@@ -189,6 +194,7 @@ PackageSplitPane *MainWindow::addPackageSplitTab(SourcePane *spec, SourcePane *b
     if (pinned)
         tabs_->setPinned(index, true);
     tabs_->setCurrentWidget(split);
+    if (metadata_) metadata_->updateContext(*split);
     connect(split->detachButton, &QToolButton::clicked, this, [this, split] {
         if (service_.busy() || workspaceCloseFlow_)
             return;
@@ -728,13 +734,19 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
             const auto request = QUuid::createUuid().toString(QUuid::Id128);
             if (!service_.changeObject(*target, node, activeChange, request, newName)) return false;
             auto completion = std::make_shared<QMetaObject::Connection>();
+            const auto compileTimer = (activeChange == Change::Compile) ? std::make_shared<QElapsedTimer>() : std::shared_ptr<QElapsedTimer>{};
+            if (compileTimer) compileTimer->start();
             const auto refreshTimer = (activeChange == Change::RefreshMaterializedView) ? std::make_shared<QElapsedTimer>() : std::shared_ptr<QElapsedTimer>{};
             QPointer<QTimer> progressTimer = refreshTimer ? startMaterializedViewRefreshProgress(node.name, refreshTimer) : nullptr;
             *completion = connect(&service_, &quesail::QueryService::objectChangeCompleted, this,
-                [this, request, completion, change = activeChange, id, node, matches, newName, finished = std::move(finished), driver = target->driver, refreshTimer, progressTimer](const QString& done, const quesail::CatalogObjectChangeResult& result) {
+                [this, request, completion, change = activeChange, id, node, matches, newName, finished = std::move(finished), driver = target->driver, refreshTimer, compileTimer, progressTimer](const QString& done, const quesail::CatalogObjectChangeResult& result) {
                     if (done != request) return;
                     disconnect(*completion);
                     if (progressTimer) { progressTimer->stop(); progressTimer->deleteLater(); }
+                    auto notifyCompilePanes = [&](const QString &msg, quesail::ui::StatusTone tone) {
+                        for (int i = 0; i < tabs_->count(); ++i) for (auto *src : sourceEditors(tabs_->widget(i)))
+                            if (matches(*src) || (quesail::isPackageObject(node.kind) && src->profileId == id && src->node.schema == node.schema && src->node.object == node.object && quesail::isPackageObject(src->node.kind))) quesail::ui::setStatusLabelText(src->message, msg, tone);
+                    };
                     if (result.applied || result.cancelled || change == Change::Compile) {
                         if (change == Change::Compile || change == Change::RefreshMaterializedView || change == Change::RefreshIndexStatistics || change == Change::EnableTrigger || change == Change::DisableTrigger)
                             navigation_->refreshFolder(id, node,
@@ -743,23 +755,30 @@ void MainWindow::changeObject(const QString& id, const quesail::CatalogNode& nod
                     }
                     if(change==Change::RefreshMaterializedView && (result.applied || result.cancelled))
                         for(int i=0;i<tabs_->count();++i)if(auto* data=qobject_cast<DataPane*>(tabs_->widget(i));data && data->matchesTable(id,node))data->invalidateTable();
-                    if (result.cancelled) status_->setText("操作已停止，正在刷新目录核对");
+                    if (result.cancelled) { status_->setText("操作已停止，正在刷新目录核对"); if (change == Change::Compile) notifyCompilePanes(quesail::trText(QStringLiteral("编译已停止")), quesail::ui::StatusTone::Warning); }
                     else if (!result.error.isEmpty()) {
                         const QString title = change==Change::RefreshIndexStatistics ? "刷新索引统计信息失败" : change==Change::RefreshMaterializedView ? "刷新数据失败" : change==Change::Compile ? "编译失败" : change==Change::Rename ? "重命名失败" : change==Change::EnableTrigger || change==Change::DisableTrigger ? "触发器状态修改失败" : "删除失败";
                         const QString detail = result.error + (result.diagnostics.isEmpty() ? QString{} : "\n" + result.diagnostics);
                         status_->setText(title);
+                        if (change == Change::Compile) notifyCompilePanes(quesail::trText(QStringLiteral("编译失败：%1")).arg(quesail::ui::formatCompactCompileErrorLine(detail, 2)), quesail::ui::StatusTone::Error);
                         const bool canLocate = change == Change::Compile && (quesail::supportsSourceDesign(driver, node) || ((driver == quesail::DatabaseKind::OpenGauss || driver == quesail::DatabaseKind::GaussDb) && quesail::isRoutineObject(node.kind)));
-                        if (!finished) { if (canLocate) showErrorWithJumps(title, detail, quesail::ui::buildCompileErrorJumpTargets(detail, [this, id, node, detail](int line, int col) { openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col, detail); })); else showError(title, detail); }
+                        if (!finished) { if (canLocate) showErrorWithJumps(title, detail, quesail::ui::buildCompileErrorJumpTargets(detail, [this, id, node, detail](int line, int col) { if (quesail::isPackageObject(node.kind) || quesail::isPackageMember(node)) { openPackageSplit(id, quesail::isPackageMember(node) ? quesail::packageMemberBody(node) : node, [node, line, col, detail](PackageSplitPane *s) { quesail::ui::schedulePackageSplitLocationJump(s, node.kind, line, col, detail); }); return; } openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col, detail); })); else showError(title, detail); }
                     } else if (change == Change::Compile) {
-                        status_->setText(driver==quesail::DatabaseKind::SQLServer ? "已通过服务器模块刷新验证" :
-                            driver==quesail::DatabaseKind::Db2 ? (node.kind=="packageBody" ? "Db2 包体已重新编译" : "Db2 对象已通过重验证") :
-                            (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ? "服务器已验证例程定义" :
-                            (driver==quesail::DatabaseKind::IvorySql || driver==quesail::DatabaseKind::OpenGauss) ? "服务器已验证定义" :
-                            driver==quesail::DatabaseKind::PolarDbPostgres && !quesail::isPackageObject(node.kind) && !quesail::isPackageMember(node) ? "服务器已处理例程定义" : "服务器已编译对象");
+                        const qint64 ms = compileTimer ? compileTimer->elapsed() : 0;
+                        const QString okBase = driver==quesail::DatabaseKind::SQLServer ? quesail::trText(QStringLiteral("已通过服务器模块刷新验证")) :
+                            driver==quesail::DatabaseKind::Db2 ? (node.kind=="packageBody" ? quesail::trText(QStringLiteral("Db2 包体已重新编译")) : quesail::trText(QStringLiteral("Db2 对象已通过重验证"))) :
+                            (quesail::usesUpstreamPostgres(driver) || driver==quesail::DatabaseKind::YugabyteDb) ? quesail::trText(QStringLiteral("服务器已验证例程定义")) :
+                            (driver==quesail::DatabaseKind::IvorySql || driver==quesail::DatabaseKind::OpenGauss) ? quesail::trText(QStringLiteral("服务器已验证定义")) :
+                            driver==quesail::DatabaseKind::PolarDbPostgres && !quesail::isPackageObject(node.kind) && !quesail::isPackageMember(node) ? quesail::trText(QStringLiteral("服务器已处理例程定义")) : quesail::trText(QStringLiteral("编译成功"));
                         if (!result.diagnostics.isEmpty()) {
+                            const QString warnMsg = quesail::trText(QStringLiteral("编译完成，存在提示（耗时 %1 ms）")).arg(ms);
+                            status_->setText(warnMsg); notifyCompilePanes(warnMsg, quesail::ui::StatusTone::Warning);
                             if (quesail::supportsSourceDesign(driver, node) || ((driver == quesail::DatabaseKind::OpenGauss || driver == quesail::DatabaseKind::GaussDb) && quesail::isRoutineObject(node.kind)))
-                                showErrorWithJumps("服务器编译信息", result.diagnostics, quesail::ui::buildCompileErrorJumpTargets(result.diagnostics, [this, id, node, diag = result.diagnostics](int line, int col) { openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col, diag); }));
+                                showErrorWithJumps("服务器编译信息", result.diagnostics, quesail::ui::buildCompileErrorJumpTargets(result.diagnostics, [this, id, node, diag = result.diagnostics](int line, int col) { if (quesail::isPackageObject(node.kind) || quesail::isPackageMember(node)) { openPackageSplit(id, quesail::isPackageMember(node) ? quesail::packageMemberBody(node) : node, [node, line, col, diag](PackageSplitPane *s) { quesail::ui::schedulePackageSplitLocationJump(s, node.kind, line, col, diag); }); return; } openSource(id, node, true); if (auto *p = findSourceEditor(id, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(p, line, col, diag); }));
                             else showError("服务器编译信息", result.diagnostics);
+                        } else {
+                            const QString okMsg = quesail::trText(QStringLiteral("%1（耗时 %2 ms）")).arg(okBase).arg(ms);
+                            status_->setText(okMsg); notifyCompilePanes(okMsg, quesail::ui::StatusTone::Success);
                         }
                     } else if(result.applied && (change==Change::EnableTrigger || change==Change::DisableTrigger)){status_->setText(change==Change::EnableTrigger?"触发器已启用":"触发器已禁用");
                     } else if(result.applied && change==Change::RefreshIndexStatistics){ status_->setText("索引统计信息已刷新"); } else if(result.applied && change==Change::RefreshMaterializedView){
@@ -1234,64 +1253,47 @@ void MainWindow::openPackageBody(const QString &id, const quesail::CatalogNode &
     });
 }
 
-void MainWindow::openPackageSplit(const QString &id, const quesail::CatalogNode &package) {
-    withPackageBody(id, package, [this, id, package](const quesail::CatalogNode &bodyNode, bool bodyExists) {
-        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(),
-            [&](const auto &entry) { return entry.id == id; });
-        if (profile == profiles_.cend() || !quesail::supportsPackages(profile->driver) ||
-            service_.busy() || workspaceCloseFlow_)
-            return;
-        auto specNode = package;
-        specNode.kind = "packageSpec";
-        specNode.name = "包头";
-        specNode.expandable = false;
-        specNode.key.clear();
+void MainWindow::openPackageSplit(const QString &id, const quesail::CatalogNode &package, std::function<void(PackageSplitPane *)> onReady) {
+    withPackageBody(id, package, [this, id, package, onReady](const quesail::CatalogNode &bodyNode, bool bodyExists) {
+        const auto profile = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &entry) { return entry.id == id; });
+        if (profile == profiles_.cend() || !quesail::supportsPackages(profile->driver) || service_.busy() || workspaceCloseFlow_) return;
+        auto specNode = package; specNode.kind = "packageSpec"; specNode.name = "包头"; specNode.expandable = false; specNode.key.clear();
         auto *spec = findSourceEditor(id, specNode);
         auto *body = findSourceEditor(id, bodyNode, true);
         if (auto *split = dynamic_cast<PackageSplitPane *>(sourceWorkspace(spec))) {
             auto *selected = package.kind == "packageBody" ? split->body : split->spec;
             focusSourceEditor(selected);
-            if (!selected->loaded && !selected->dirty())
-                loadSource(selected);
+            if (!selected->loaded && !selected->dirty()) loadSource(selected);
+            else if (onReady && !split->body->loaded && !split->body->dirty() && split->body->baseline.exists) loadSource(split->body);
+            else if (onReady && !split->spec->loaded && !split->spec->dirty()) loadSource(split->spec);
+            if (onReady) onReady(split);
             return;
         }
-        if (!spec)
-            spec = createSourcePane(*profile, specNode, true, false);
+        if (!spec) spec = createSourcePane(*profile, specNode, true, false);
         if (!body) {
             body = createSourcePane(*profile, bodyNode, bodyExists, false);
             if (!bodyExists && (profile->readOnly || profile->http.enabled)) {
-                quesail::SourceDefinition missing;
-                missing.node = bodyNode;
-                missing.creationContext["readOnlyDefinition"] = true;
-                body->acceptDefinition(missing);
-                body->message->setText("此包没有包体。当前连接仅供读取。");
+                quesail::SourceDefinition missing; missing.node = bodyNode; missing.creationContext["readOnlyDefinition"] = true;
+                body->acceptDefinition(missing); body->message->setText("此包没有包体。当前连接仅供读取。");
             }
         }
-        addPackageSplitTab(spec, body);
+        auto *split = addPackageSplitTab(spec, body);
         focusSourceEditor(package.kind == "packageBody" ? body : spec);
+        if (onReady) onReady(split);
         if (!spec->loaded && !body->loaded) {
             loadSource(spec);
             if (spec->loading) {
-                const QPointer<SourcePane> pending(body);
-                const auto request = spec->requestId;
+                const QPointer<SourcePane> pending(body); const auto request = spec->requestId;
                 auto connection = std::make_shared<QMetaObject::Connection>();
                 *connection = connect(&service_, &quesail::QueryService::sourceDesignCompleted, body,
                     [this, pending, request, connection](const QString &done, const quesail::SourceDesignResult &result) {
-                        if (done != request)
-                            return;
+                        if (done != request) return;
                         disconnect(*connection);
-                        if (!result.cancelled)
-                            QTimer::singleShot(0, this, [this, pending] {
-                                if (pending && tabs_->indexOf(sourceWorkspace(pending)) >= 0 && !pending->loaded)
-                                    loadSource(pending);
-                            });
+                        if (!result.cancelled) QTimer::singleShot(0, this, [this, pending] { if (pending && tabs_->indexOf(sourceWorkspace(pending)) >= 0 && !pending->loaded) loadSource(pending); });
                     });
             }
-        } else if (!spec->loaded) {
-            loadSource(spec);
-        } else if (!body->loaded) {
-            loadSource(body);
-        }
+        } else if (!spec->loaded) loadSource(spec);
+        else if (!body->loaded) loadSource(body);
     });
 }
 

@@ -106,6 +106,8 @@ private:
     quesail::ui::Select* routineOutline_ = nullptr;
     QTimer* routineOutlineTimer_ = nullptr;
     QTimer* diffHighlightTimer_ = nullptr;
+    QTimer* editSyncTimer_ = nullptr;
+    bool lastReportedDirty_ = false, lastReportedNonEmpty_ = false;
     bool showModifiedLineHighlights_ = false;
     quesail::DatabaseKind syntaxDriver_ = quesail::DatabaseKind::Unknown;
     bool outlineBeforeSplit_ = false;

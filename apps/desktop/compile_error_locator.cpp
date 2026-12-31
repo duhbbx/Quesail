@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "compile_error_locator.hpp"
 
+#include "editor.hpp"
 #include "quesail/i18n.hpp"
 #include "quesail/ui_theme.hpp"
 #include "source_pane.hpp"
@@ -776,6 +777,200 @@ CalibratedCompileLocation calibrateCompileErrorLocation(
     return out;
 }
 
+QString formatCompactCompileErrorLine(const QString &errorText, int maxLogicalSegments) {
+    const QString normalized = normalizeLineEndings(errorText);
+    if (normalized.trimmed().isEmpty())
+        return {};
+    const QStringList rawLines = normalized.split(QLatin1Char('\n'));
+    QStringList nonEmpty;
+    nonEmpty.reserve(rawLines.size());
+    for (const QString &raw : rawLines) {
+        const QString t = raw.trimmed();
+        if (!t.isEmpty())
+            nonEmpty.push_back(t);
+    }
+    if (nonEmpty.isEmpty())
+        return {};
+    QStringList segments;
+    for (int i = 0; i < int(nonEmpty.size()); ++i) {
+        QString seg = nonEmpty.at(i);
+        while ((seg.endsWith(QLatin1Char(':')) || seg.endsWith(QChar(0xFF1A))) &&
+               i + 1 < int(nonEmpty.size())) {
+            const QString &next = nonEmpty.at(i + 1);
+            if (next.startsWith(QLatin1Char('[')) || next.startsWith(QChar(0x00D7)))
+                break;
+            seg += QLatin1Char(' ') + next;
+            ++i;
+        }
+        segments.push_back(seg);
+        if (maxLogicalSegments > 0 && int(segments.size()) >= maxLogicalSegments)
+            break;
+    }
+    return segments.join(QStringLiteral(" ; "));
+}
+
+PackageCompileErrorTarget inferPackageCompileErrorTarget(
+    const QString &nodeKind, const QString &errorContext) {
+    if (!errorContext.trimmed().isEmpty()) {
+        // Use Unicode escapes so regexes are not extracted as i18n literals.
+        // \x{5305}\x{5934} = 包头, \x{5305}\x{4f53} = 包体
+        static const QRegularExpression bodyRe(
+            QStringLiteral("(?:\\bPACKAGE\\s+BODY\\b|\\x{5305}\\x{4f53})"),
+            QRegularExpression::CaseInsensitiveOption);
+        static const QRegularExpression specTagRe(
+            QStringLiteral("(?:\\[\\s*\\x{5305}\\x{5934}\\s*\\]|\\x{5305}\\x{5934})"),
+            QRegularExpression::CaseInsensitiveOption);
+        const bool hasBody = bodyRe.match(errorContext).hasMatch();
+        const bool hasSpec = specTagRe.match(errorContext).hasMatch();
+        if (hasBody && !hasSpec)
+            return PackageCompileErrorTarget::Body;
+        if (hasSpec && !hasBody)
+            return PackageCompileErrorTarget::Spec;
+        if (hasSpec && hasBody)
+            return PackageCompileErrorTarget::Auto;
+    }
+    if (nodeKind == QLatin1String("packageBody"))
+        return PackageCompileErrorTarget::Body;
+    if (nodeKind == QLatin1String("packageSpec"))
+        return PackageCompileErrorTarget::Spec;
+    return PackageCompileErrorTarget::Auto;
+}
+
+static int countEditorLines(const QString &text) {
+    const QString norm = normalizeLineEndings(text);
+    if (norm.isEmpty())
+        return 0;
+    return int(norm.count(QLatin1Char('\n'))) + 1;
+}
+
+PackageCompileErrorTarget choosePackageSplitErrorTarget(
+    const QString &nodeKind, int rawLine, int rawColumn,
+    const QString &errorContext,
+    const CompileErrorCalibrationContext &specCtx,
+    const CompileErrorCalibrationContext &bodyCtx,
+    bool bodyExists) {
+    if (!bodyExists)
+        return PackageCompileErrorTarget::Spec;
+    const auto hint = inferPackageCompileErrorTarget(nodeKind, errorContext);
+    if (hint == PackageCompileErrorTarget::Spec || hint == PackageCompileErrorTarget::Body)
+        return hint;
+
+    const auto specLoc = calibrateCompileErrorLocation(rawLine, rawColumn, specCtx);
+    const auto bodyLoc = calibrateCompileErrorLocation(rawLine, rawColumn, bodyCtx);
+    const bool specMatched = !specLoc.matchedToken.isEmpty();
+    const bool bodyMatched = !bodyLoc.matchedToken.isEmpty();
+    if (bodyMatched && !specMatched)
+        return PackageCompileErrorTarget::Body;
+    if (specMatched && !bodyMatched)
+        return PackageCompileErrorTarget::Spec;
+
+    const int specLines = countEditorLines(specCtx.editorText);
+    const int bodyLines = countEditorLines(bodyCtx.editorText);
+    if (specMatched && bodyMatched) {
+        if (rawLine > 0) {
+            const int specDist = std::abs(specLoc.line - rawLine);
+            const int bodyDist = std::abs(bodyLoc.line - rawLine);
+            if (bodyDist < specDist)
+                return PackageCompileErrorTarget::Body;
+            if (specDist < bodyDist)
+                return PackageCompileErrorTarget::Spec;
+        }
+        return (rawLine > specLines && bodyLines >= rawLine)
+            ? PackageCompileErrorTarget::Body
+            : PackageCompileErrorTarget::Spec;
+    }
+
+    if (rawLine > 0) {
+        if (rawLine > specLines && rawLine <= bodyLines)
+            return PackageCompileErrorTarget::Body;
+        if (rawLine <= specLines && rawLine > bodyLines)
+            return PackageCompileErrorTarget::Spec;
+    }
+    if (!bodyCtx.editorText.trimmed().isEmpty() && rawLine > specLines)
+        return PackageCompileErrorTarget::Body;
+    return PackageCompileErrorTarget::Spec;
+}
+
+static CompileErrorCalibrationContext buildCalibrationContext(const SourcePane *pane,
+                                                              const QString &errorContext) {
+    CompileErrorCalibrationContext ctx;
+    if (!pane || !pane->editor)
+        return ctx;
+    ctx.driver = pane->profile.driver;
+    ctx.objectKind = pane->node.kind;
+    ctx.editorText = pane->editor->toPlainText();
+    ctx.fullDdlText = ctx.editorText;
+    ctx.serverDebugSql = pane->baseline.debugSql;
+    ctx.errorText = errorContext;
+    return ctx;
+}
+
+static void dispatchPendingPackageSplitJump(PackageSplitPane *split, SourcePane *fallbackPane) {
+    if (!split || !split->spec || !split->body)
+        return;
+    const int line = split->property("pendingSplitJumpLine").toInt();
+    const QString errorContext = split->property("pendingSplitJumpContext").toString();
+    if (line <= 0 && errorContext.trimmed().isEmpty())
+        return;
+    const bool specReady = split->spec->loaded;
+    const bool bodyReady = split->body->loaded || (!split->body->loading && !split->body->baseline.exists);
+    if (!specReady || !bodyReady)
+        return;
+    const QString nodeKind = split->property("pendingSplitJumpKind").toString();
+    const int col = split->property("pendingSplitJumpColumn").toInt();
+    split->setProperty("pendingSplitJumpKind", QVariant{});
+    split->setProperty("pendingSplitJumpLine", QVariant{});
+    split->setProperty("pendingSplitJumpColumn", QVariant{});
+    split->setProperty("pendingSplitJumpContext", QVariant{});
+
+    const auto specCtx = buildCalibrationContext(split->spec, errorContext);
+    const auto bodyCtx = buildCalibrationContext(split->body, errorContext);
+    const auto target = choosePackageSplitErrorTarget(
+        nodeKind, line, col, errorContext, specCtx, bodyCtx, split->body->baseline.exists);
+    SourcePane *winner = (target == PackageCompileErrorTarget::Body) ? split->body : split->spec;
+    if (!winner)
+        winner = fallbackPane;
+    if (!winner)
+        return;
+    split->selectEditor(winner);
+    QPointer<SourcePane> guard(winner);
+    QTimer::singleShot(0, winner, [guard, line, col, errorContext] {
+        if (guard)
+            jumpSourcePaneToLocation(guard.data(), line, col, errorContext);
+    });
+}
+
+void schedulePackageSplitLocationJump(PackageSplitPane *split, const QString &nodeKind,
+                                      int line, int column, const QString &errorContext) {
+    if (!split || !split->spec || !split->body)
+        return;
+    if (line <= 0 && errorContext.trimmed().isEmpty())
+        return;
+    const auto hint = inferPackageCompileErrorTarget(nodeKind, errorContext);
+    if (hint == PackageCompileErrorTarget::Spec) {
+        split->selectEditor(split->spec);
+        scheduleSourcePaneLocationJump(split->spec, line, column, errorContext);
+        return;
+    }
+    if (hint == PackageCompileErrorTarget::Body) {
+        split->selectEditor(split->body);
+        scheduleSourcePaneLocationJump(split->body, line, column, errorContext);
+        return;
+    }
+    split->setProperty("pendingSplitJumpKind", nodeKind);
+    split->setProperty("pendingSplitJumpLine", line);
+    split->setProperty("pendingSplitJumpColumn", qMax(0, column));
+    split->setProperty("pendingSplitJumpContext", errorContext);
+    dispatchPendingPackageSplitJump(split, split->spec);
+}
+
+void applyPendingPackageSplitJump(SourcePane *loadedPane) {
+    if (!loadedPane)
+        return;
+    if (auto *split = dynamic_cast<PackageSplitPane *>(sourceWorkspace(loadedPane)))
+        dispatchPendingPackageSplitJump(split, loadedPane);
+}
+
 bool jumpSourcePaneToLocation(SourcePane *pane, int line, int column, const QString &errorContext) {
     if (!pane || (line <= 0 && errorContext.trimmed().isEmpty()))
         return false;
@@ -797,6 +992,7 @@ void scheduleSourcePaneLocationJump(SourcePane *pane, int line, int column, cons
 void applyPendingSourcePaneJump(SourcePane *pane) {
     if (!pane)
         return;
+    applyPendingPackageSplitJump(pane);
     const int line = pane->property("pendingCompileJumpLine").toInt();
     const QString errorContext = pane->property("pendingCompileJumpContext").toString();
     if (line <= 0 && errorContext.trimmed().isEmpty())
@@ -856,52 +1052,17 @@ BatchCompileSummaryDoc buildBatchCompileSummaryDocument(
 
     for (int i = 0; i < int(failedEntries.size()); ++i) {
         const auto &entry = failedEntries.at(i);
-        QString normalized = entry.errorText;
-        normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-        normalized.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-
+        const QString normalized = normalizeLineEndings(entry.errorText);
         const QVector<CompileErrorLocation> locs = parseCompileErrorLocations(normalized);
-        QHash<int, QPair<int, int>> lineToLoc;
-        const QStringList rawLines = normalized.split(QLatin1Char('\n'));
-        for (const auto &loc : locs) {
-            if (loc.blockIndex < 0)
-                continue;
-            lineToLoc.insert(loc.blockIndex, qMakePair(loc.line, loc.column));
-            const QString hdr = rawLines.value(loc.blockIndex).trimmed();
-            if (hdr.endsWith(QLatin1Char(':')) || hdr.endsWith(QChar(0xFF1A))) {
-                const int nextIdx = loc.blockIndex + 1;
-                if (nextIdx < int(rawLines.size()) && !lineToLoc.contains(nextIdx)) {
-                    const QString nextTrimmed = rawLines.at(nextIdx).trimmed();
-                    if (!nextTrimmed.isEmpty() && !nextTrimmed.startsWith(QLatin1Char('[')) &&
-                        !nextTrimmed.startsWith(QChar(0x00D7))) {
-                        lineToLoc.insert(nextIdx, qMakePair(loc.line, loc.column));
-                    }
-                }
-            }
-        }
         const int fallbackLine = locs.isEmpty() ? 0 : locs.first().line;
         const int fallbackCol = locs.isEmpty() ? 0 : locs.first().column;
-
-        bool emittedFirst = false;
-        for (int r = 0; r < int(rawLines.size()); ++r) {
-            const QString trimmed = rawLines.at(r).trimmed();
-            if (trimmed.isEmpty())
-                continue;
-            const auto locPair = lineToLoc.value(r, qMakePair(fallbackLine, fallbackCol));
-            const int blockNum = int(outLines.size());
-            if (!emittedFirst) {
-                outLines << QStringLiteral("\u00D7 %1: %2").arg(entry.displayName, trimmed);
-                emittedFirst = true;
-            } else {
-                outLines << QStringLiteral("  %1").arg(trimmed);
-            }
-            doc.blockTargets.insert(blockNum, BatchCompileSummaryBlockTarget{i, locPair.first, locPair.second});
-        }
-        if (!emittedFirst) {
-            const int blockNum = int(outLines.size());
+        const QString compact = formatCompactCompileErrorLine(normalized);
+        const int blockNum = int(outLines.size());
+        if (!compact.isEmpty())
+            outLines << QStringLiteral("\u00D7 %1: %2").arg(entry.displayName, compact);
+        else
             outLines << QStringLiteral("\u00D7 %1").arg(entry.displayName);
-            doc.blockTargets.insert(blockNum, BatchCompileSummaryBlockTarget{i, fallbackLine, fallbackCol});
-        }
+        doc.blockTargets.insert(blockNum, BatchCompileSummaryBlockTarget{i, fallbackLine, fallbackCol});
     }
     doc.text = outLines.join(QLatin1Char('\n'));
     return doc;

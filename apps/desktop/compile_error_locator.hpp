@@ -12,6 +12,7 @@
 #include <QVector>
 #include <functional>
 
+class PackageSplitPane;
 class QPlainTextEdit;
 class SourcePane;
 
@@ -59,11 +60,23 @@ struct CalibratedCompileLocation {
     QString matchedToken;
 };
 
+enum class PackageCompileErrorTarget { Auto, Spec, Body };
+
 QVector<CompileErrorLocation> parseCompileErrorLocations(const QString &text);
+QString formatCompactCompileErrorLine(const QString &errorText, int maxLogicalSegments = 0);
 QStringList extractCompileErrorTokens(const QString &errorText);
 bool isPostgresPlPgSqlBodyRelativeError(const QString &errorText);
 CalibratedCompileLocation calibrateCompileErrorLocation(
     int rawLine, int rawColumn, const CompileErrorCalibrationContext &ctx);
+
+PackageCompileErrorTarget inferPackageCompileErrorTarget(
+    const QString &nodeKind, const QString &errorContext);
+PackageCompileErrorTarget choosePackageSplitErrorTarget(
+    const QString &nodeKind, int rawLine, int rawColumn,
+    const QString &errorContext,
+    const CompileErrorCalibrationContext &specCtx,
+    const CompileErrorCalibrationContext &bodyCtx,
+    bool bodyExists);
 
 BatchCompileSummaryDoc buildBatchCompileSummaryDocument(
     int attempted, int succeeded, int failed, bool cancelled,
@@ -74,6 +87,10 @@ bool jumpSourcePaneToLocation(SourcePane *pane, int line, int column = 0,
 void scheduleSourcePaneLocationJump(SourcePane *pane, int line, int column = 0,
                                     const QString &errorContext = {});
 void applyPendingSourcePaneJump(SourcePane *pane);
+void schedulePackageSplitLocationJump(
+    PackageSplitPane *split, const QString &nodeKind,
+    int line, int column = 0, const QString &errorContext = {});
+void applyPendingPackageSplitJump(SourcePane *loadedPane);
 
 QVector<DatabaseErrorJumpTarget> buildCompileErrorJumpTargets(
     const QString &errorText,

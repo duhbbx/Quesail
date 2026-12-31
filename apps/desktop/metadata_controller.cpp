@@ -361,6 +361,7 @@ void MetadataController::updateContext(WorkspacePane &pane) {
     connect(editor, &SqlEditor::metadataRefreshRequested, this,
             &MetadataController::onEditorRefreshRequested, Qt::UniqueConnection);
   if (dynamic_cast<QueryPane *>(&pane) || dynamic_cast<QuerySnippetPane *>(&pane) ||
+      dynamic_cast<SourcePane *>(&pane) || dynamic_cast<PackageSplitPane *>(&pane) ||
       pane.metadataEditor().editor)
     for (auto *editor : context.editors)
       connect(editor, &QPlainTextEdit::textChanged, this,

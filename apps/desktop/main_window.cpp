@@ -784,7 +784,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                     split->body->setPackageBodyNameEditable(false);
                 }
                 pane->needsReload = !result.refreshError.isEmpty();
-                pane->message->setText(
+                quesail::ui::setStatusLabelText(pane->message,
                     !result.refreshError.isEmpty()
                         ? quesail::trText(QStringLiteral("定义已提交，但刷新失败：%1")).arg(result.refreshError)
                     : !result.warning.isEmpty()
@@ -793,7 +793,7 @@ MainWindow::MainWindow(const QString &dataDirectory, QWidget *parent,
                         ? (saved ? quesail::trText(QStringLiteral("当前成员源码已保存，并已编译所属类。"))
                                  : quesail::trText(QStringLiteral("已读取当前类成员的源码体；参数与成员属性由所属类维护。")))
                     : saved ? quesail::trText(QStringLiteral("对象定义已保存"))
-                            : quesail::trText(QStringLiteral("完整定义已读取")));
+                            : quesail::trText(QStringLiteral("完整定义已读取")), saved && result.refreshError.isEmpty() && result.warning.isEmpty() ? quesail::ui::StatusTone::Success : (!result.refreshError.isEmpty() || !result.warning.isEmpty() ? quesail::ui::StatusTone::Warning : quesail::ui::StatusTone::Normal));
                 if(!saved && pane->profile.driver==quesail::DatabaseKind::MariaDB &&
                    quesail::isPackageObject(pane->node.kind) && pane->node.kind!="packageBody")
                     pane->message->setText(quesail::trText(QStringLiteral("%1\nMariaDB 替换包头会删除包体。保存前会完整读取并保留包体草稿，保存包头后需要重新保存包体。")).arg(pane->message->text()));
@@ -1516,7 +1516,7 @@ DataPane *MainWindow::createDataPane(const quesail::ConnectionProfile &p,
         showObjectProperties(pane->profileId, pane->tableNode());
     });
     connect(pane, &DataPane::tableTaskRequested, this, [this, pane](quesail::TableAction task) {
-        tableTaskDialog(pane->profileId, pane->tableNode(), task);
+        if (task == quesail::TableAction::GenerateData) openDataGenerator(pane->profileId, pane->tableNode()); else tableTaskDialog(pane->profileId, pane->tableNode(), task);
     });
     connect(pane, &DataPane::newTableQueryRequested, this, [this, pane](const QString &sql) {
         newQuery(sql, pane->profileId, pane->database, quesail::WorkspaceTabKind::Query,

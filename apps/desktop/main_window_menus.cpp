@@ -1,9 +1,11 @@
 #include "main_window_internal.hpp"
 #include "command_registry.hpp"
 #include "compile_error_locator.hpp"
+#include "data_generator_multi_table.hpp"
 #include "main_window_wave2_tools.hpp"
 #include "quesail/kyuubi_backend.hpp"
 #include "quesail/node_actions.hpp"
+#include "quesail/package_members.hpp"
 #include "ui_motion.hpp"
 using quesail::desktop::main_window_detail::connectionsDigest;
 
@@ -106,9 +108,12 @@ BatchCompilePane *MainWindow::openBatchCompile(const QString &profileId,
         pane->configureScope(effectiveId, effectiveContext, !effectiveId.isEmpty());
     pane->setOpenObjectAtLocation([this](const QString &pid, const quesail::CatalogNode &node, int line, int col, const QString &errCtx) {
         if (pid.isEmpty()) return;
+        if (quesail::isPackageObject(node.kind) || quesail::isPackageMember(node)) {
+            openPackageSplit(pid, quesail::isPackageMember(node) ? quesail::packageMemberBody(node) : node, [node, line, col, errCtx](PackageSplitPane *s) { quesail::ui::schedulePackageSplitLocationJump(s, node.kind, line, col, errCtx); });
+            return;
+        }
         openSource(pid, node, true);
-        if (auto *sp = findSourceEditor(pid, node, node.kind == QLatin1String("packageBody")))
-            quesail::ui::scheduleSourcePaneLocationJump(sp, line, col, errCtx);
+        if (auto *sp = findSourceEditor(pid, node, node.kind == QLatin1String("packageBody"))) quesail::ui::scheduleSourcePaneLocationJump(sp, line, col, errCtx);
     });
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("批量编译对象"));
     tabs_->setCurrentIndex(index);
@@ -118,66 +123,40 @@ BatchCompilePane *MainWindow::openBatchCompile(const QString &profileId,
 DataGeneratorPane *MainWindow::openDataGenerator(const QString &profileId, const quesail::CatalogNode &node, bool inferContext) {
     QString effectiveId = profileId;
     quesail::CatalogNode effectiveNode = node;
-    if (inferContext && effectiveId.isEmpty() && tabs_) {
-        if (auto *sw = qobject_cast<SearchWorkbenchPane *>(tabs_->currentWidget())) {
-            effectiveId = sw->profileId;
-        } else if (auto *dp = qobject_cast<DataPane *>(tabs_->currentWidget())) {
-            effectiveId = dp->profileId;
-            effectiveNode = dp->tableNode();
-        } else if (auto *tp = qobject_cast<TablePane *>(tabs_->currentWidget())) {
-            effectiveId = tp->profileId;
-            effectiveNode = tp->tableNode();
-        } else if (auto *qp = qobject_cast<QueryPane *>(tabs_->currentWidget())) {
-            effectiveId = qp->profileId;
-            effectiveNode.database = qp->database;
-        }
-    }
     if (inferContext && effectiveId.isEmpty() && navigation_) {
-        if (auto *item = navigation_->currentItem()) {
-            effectiveId = item->data(0, Qt::UserRole).toString();
-            effectiveNode = item->data(0, Qt::UserRole + 2).value<quesail::CatalogNode>();
+        const auto navCtx = quesail::ui::resolveNavigationGeneratorContext(navigation_->currentItem(), profiles_);
+        effectiveId = navCtx.profileId;
+        effectiveNode = navCtx.node;
+    }
+    if (inferContext && effectiveId.isEmpty() && tabs_) {
+        if (auto *sw = qobject_cast<SearchWorkbenchPane *>(tabs_->currentWidget())) effectiveId = sw->profileId;
+        else if (auto *dp = qobject_cast<DataPane *>(tabs_->currentWidget())) { effectiveId = dp->profileId; effectiveNode = dp->tableNode(); }
+        else if (auto *tp = qobject_cast<TablePane *>(tabs_->currentWidget())) { effectiveId = tp->profileId; effectiveNode = tp->tableNode(); }
+        else if (auto *qp = qobject_cast<QueryPane *>(tabs_->currentWidget())) {
+            effectiveId = qp->profileId; effectiveNode.database = qp->database; effectiveNode.schema = qp->schema;
         }
     }
     if (!effectiveId.isEmpty()) {
-        const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(),
-                                     [&](const auto &p) { return p.id == effectiveId; });
-        if (it == profiles_.cend() || !quesail::supportsUnifiedDataGeneration(it->driver)) {
-            effectiveId.clear();
-            effectiveNode = {};
-        }
-    }
-    for (int i = 0; i < tabs_->count(); ++i) {
-        if (auto *existing = qobject_cast<DataGeneratorPane *>(tabs_->widget(i))) {
-            existing->refreshConnections();
-            if (!effectiveId.isEmpty() || !effectiveNode.object.isEmpty())
-                existing->configureTarget(effectiveId, effectiveNode);
-            tabs_->setCurrentIndex(i);
-            return existing;
-        }
+        const auto it = std::find_if(profiles_.cbegin(), profiles_.cend(), [&](const auto &p) { return p.id == effectiveId; });
+        if (it == profiles_.cend() || !quesail::supportsUnifiedDataGeneration(it->driver)) { effectiveId.clear(); effectiveNode = {}; }
     }
     auto *pane = new DataGeneratorPane(
-        &profiles_,
-        [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
-        service_,
-        dataDirectory_,
-        [this](const QString &pid, const QString &db, const QString &sql) {
-            newQuery(sql, pid, db);
-        },
+        &profiles_, [this](const QString &id) { return connectionController_->authenticatedProfile(id); },
+        service_, dataDirectory_,
+        [this](const QString &pid, const QString &db, const QString &sql) { newQuery(sql, pid, db); },
         [this](const QString &pid, const QString &method, const QString &path, const QString &body) {
-            if (auto *wb = openSearchWorkbench(pid, QStringLiteral("console")))
-                wb->openRestRequest(method, path, body);
+            if (auto *wb = openSearchWorkbench(pid, QStringLiteral("console"))) wb->openRestRequest(method, path, body);
         },
-        [this](const QString &pid) {
-            if (navigation_) navigation_->queueRefresh(pid);
-        },
-        tabs_);
-    pane->setOpenObjectDefinitionHandler(
-        [this](const QString &pid, const quesail::CatalogNode &target, const quesail::CatalogNode &ctx) {
-            openObjectDefinitionFromError(pid, target, ctx);
-        });
-    if (!effectiveId.isEmpty() || !effectiveNode.object.isEmpty())
-        pane->configureTarget(effectiveId, effectiveNode);
+        [this](const QString &pid) { if (navigation_) navigation_->queueRefresh(pid); }, tabs_);
+    pane->setOpenObjectDefinitionHandler([this](const QString &pid, const quesail::CatalogNode &target, const quesail::CatalogNode &ctx) {
+        openObjectDefinitionFromError(pid, target, ctx);
+    });
     const int index = addTranslatedWorkspaceTab(pane, QStringLiteral("数据生成"));
+    connect(pane, &DataGeneratorPane::tabTitleChanged, this, [this, pane](const QString &title) {
+        if (const int idx = tabs_->indexOf(pane); idx >= 0) tabs_->setTabText(idx, title);
+    });
+    if (!effectiveId.isEmpty() || !effectiveNode.object.isEmpty()) pane->configureTarget(effectiveId, effectiveNode);
+    tabs_->setTabText(index, quesail::ui::formatDataGeneratorTabTitle(false, 0, effectiveNode, {}, {}));
     tabs_->setCurrentIndex(index);
     return pane;
 }

@@ -9,6 +9,7 @@
 #include "cluster_probe_dialog.hpp"
 #include "compile_error_locator.hpp"
 #include "connection_options_editor.hpp"
+#include "data_generator_multi_table.hpp"
 #include "data_generator_pane.hpp"
 #include "dba_cluster_attach.hpp"
 #include "dba_tools_dialogs.hpp"
@@ -1874,17 +1875,17 @@ private slots:
         pane.resize(900, 600);
         pane.show();
         QCoreApplication::processEvents();
-        // Verify block 2 (continuation line of P_ALPHA: 非法的基类名[T_EMP_IDS]) jumps to P_ALPHA line 23.
-        const QTextBlock b2 = diagText->document()->findBlockByNumber(2);
-        const QRect r2 = diagText->cursorRect(QTextCursor(b2));
-        QTest::mouseClick(diagText->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r2.left() + 8, r2.center().y()));
+        // Single-line summary per failed object: block 1 is P_ALPHA, block 2 is F_ZETA.
+        QCOMPARE(doc.text.split(QLatin1Char('\n')).size(), 3);
+        const QTextBlock b1 = diagText->document()->findBlockByNumber(1);
+        const QRect r1 = diagText->cursorRect(QTextCursor(b1));
+        QTest::mouseClick(diagText->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r1.left() + 8, r1.center().y()));
         QCoreApplication::processEvents();
         QCOMPARE(jumpedObj, QStringLiteral("P_ALPHA"));
         QCOMPARE(jumpedLine, 23);
-        // Verify block 4 (continuation line of F_ZETA) jumps to F_ZETA line 11.
-        const QTextBlock b4 = diagText->document()->findBlockByNumber(4);
-        const QRect r4 = diagText->cursorRect(QTextCursor(b4));
-        QTest::mouseClick(diagText->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r4.left() + 8, r4.center().y()));
+        const QTextBlock b2 = diagText->document()->findBlockByNumber(2);
+        const QRect r2 = diagText->cursorRect(QTextCursor(b2));
+        QTest::mouseClick(diagText->viewport(), Qt::LeftButton, Qt::NoModifier, QPoint(r2.left() + 8, r2.center().y()));
         QCoreApplication::processEvents();
         QCOMPARE(jumpedObj, QStringLiteral("F_ZETA"));
         QCOMPARE(jumpedLine, 11);
@@ -1915,6 +1916,65 @@ private slots:
         QCOMPARE(vis, (QVector<int>{2, 0, 1}));
         quesail::ui::sortBatchCompileVisibleIndices(rows, vis, 3, 5, Qt::DescendingOrder);
         QCOMPARE(vis, (QVector<int>{0, 2, 1}));
+    }
+
+    void dataGeneratorMultiTablePerRowAndNavContext() {
+        using namespace quesail;
+        QVERIFY(ui::driverHasDatabaseAndSchema(DatabaseKind::PostgreSQL));
+        QVERIFY(ui::driverHasDatabaseAndSchema(DatabaseKind::OpenGauss));
+        QVERIFY(ui::driverHasDatabaseAndSchema(DatabaseKind::SQLServer));
+        QVERIFY(!ui::driverHasDatabaseAndSchema(DatabaseKind::MySQL));
+        QVERIFY(ui::driverIsSchemaOnlyScope(DatabaseKind::Dameng));
+        QVERIFY(ui::driverIsSchemaOnlyScope(DatabaseKind::Oracle));
+        CatalogNode n; n.database = QStringLiteral("appdb"); n.schema = QStringLiteral("public"); n.object = QStringLiteral("orders");
+        QVERIFY(ui::formatDataGeneratorTabTitle(false, 0, n, {}, {}).contains(QStringLiteral("public.orders")));
+        QVERIFY(ui::formatDataGeneratorTabTitle(true, 3, n, {}, {}).contains(QStringLiteral("3")));
+        ConnectionProfile pg; pg.id = QStringLiteral("pg1"); pg.name = QStringLiteral("PG"); pg.driver = DatabaseKind::PostgreSQL;
+        QVector<ConnectionProfile> profiles{pg};
+        QTreeWidget tree;
+        auto *connItem = new QTreeWidgetItem(&tree); connItem->setData(0, Qt::UserRole, pg.id);
+        CatalogNode cn; cn.kind = QStringLiteral("connection"); connItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(cn));
+        auto *dbItem = new QTreeWidgetItem(connItem);
+        CatalogNode dbn; dbn.kind = QStringLiteral("database"); dbn.database = QStringLiteral("appdb"); dbItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(dbn));
+        auto *schItem = new QTreeWidgetItem(dbItem);
+        CatalogNode schn; schn.kind = QStringLiteral("schema"); schn.database = QStringLiteral("appdb"); schn.schema = QStringLiteral("sales"); schItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(schn));
+        auto *tblItem = new QTreeWidgetItem(schItem);
+        CatalogNode tbn; tbn.kind = QStringLiteral("table"); tbn.database = QStringLiteral("appdb"); tbn.schema = QStringLiteral("sales"); tbn.object = QStringLiteral("orders"); tblItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(tbn));
+        auto *colItem = new QTreeWidgetItem(tblItem);
+        CatalogNode coln; coln.kind = QStringLiteral("column"); coln.database = QStringLiteral("appdb"); coln.schema = QStringLiteral("sales"); coln.object = QStringLiteral("id"); colItem->setData(0, Qt::UserRole + 2, QVariant::fromValue(coln));
+        const auto ctxFromCol = ui::resolveNavigationGeneratorContext(colItem, profiles);
+        QCOMPARE(ctxFromCol.profileId, pg.id);
+        QCOMPARE(ctxFromCol.node.database, QStringLiteral("appdb"));
+        QCOMPARE(ctxFromCol.node.schema, QStringLiteral("sales"));
+        QCOMPARE(ctxFromCol.node.object, QStringLiteral("orders"));
+        const auto ctxFromSch = ui::resolveNavigationGeneratorContext(schItem, profiles);
+        QCOMPARE(ctxFromSch.node.schema, QStringLiteral("sales"));
+        QVERIFY(ctxFromSch.node.object.isEmpty());
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        QueryService service;
+        DataGeneratorPane pane(&profiles, {}, service, dir.path(), {}, {}, {});
+        TableDefinition t1; t1.node.database = QStringLiteral("appdb"); t1.node.schema = QStringLiteral("public"); t1.node.object = QStringLiteral("users");
+        TableColumn uName; uName.name = QStringLiteral("username"); uName.type = QStringLiteral("VARCHAR(64)"); t1.columns = {uName};
+        TableDefinition t2; t2.node.database = QStringLiteral("appdb"); t2.node.schema = QStringLiteral("public"); t2.node.object = QStringLiteral("items");
+        TableColumn iCode; iCode.name = QStringLiteral("sku"); iCode.type = QStringLiteral("VARCHAR(32)"); t2.columns = {iCode};
+        pane.relAvailableTables_ = {t1.node, t2.node};
+        pane.relCachedTableDefs_.insert(QStringLiteral("public.users"), t1);
+        pane.relCachedTableDefs_.insert(QStringLiteral("public.items"), t2);
+        pane.syncMultiTableListFromAvailable();
+        const int multiIdx = pane.relGenMode_->findData(QStringLiteral("multi")); QVERIFY(multiIdx >= 0);
+        pane.relGenMode_->setCurrentIndex(multiIdx);
+        pane.relMultiTableList_->selectRow(0); pane.onMultiTableRowSelectionChanged();
+        QCOMPARE(pane.editingMultiTableKey_, QStringLiteral("public.users"));
+        QVERIFY(pane.fieldsTable_->isEnabled());
+        pane.fieldsTable_->item(0, 3)->setText(QStringLiteral("usr_custom_")); pane.saveActiveMultiTableRules();
+        pane.relMultiTableList_->selectRow(1); pane.onMultiTableRowSelectionChanged();
+        QCOMPARE(pane.editingMultiTableKey_, QStringLiteral("public.items"));
+        QCOMPARE(pane.fieldsTable_->item(0, 0)->text(), QStringLiteral("sku"));
+        pane.fieldsTable_->item(0, 3)->setText(QStringLiteral("sku_custom_")); pane.saveActiveMultiTableRules();
+        pane.relMultiTableList_->selectRow(0); pane.onMultiTableRowSelectionChanged();
+        QCOMPARE(pane.fieldsTable_->item(0, 3)->text(), QStringLiteral("usr_custom_"));
+        QCOMPARE(pane.relMultiTableList_->item(0, 4)->text(), trText(QStringLiteral("已自定义")));
+        QCOMPARE(pane.relMultiTableList_->item(1, 4)->text(), trText(QStringLiteral("已自定义")));
     }
 };
 

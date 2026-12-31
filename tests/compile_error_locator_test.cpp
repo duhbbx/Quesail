@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "../apps/desktop/batch_compile_controls.hpp"
 #include "../apps/desktop/compile_error_locator.hpp"
 #include "../apps/desktop/editor.hpp"
 #include "../apps/desktop/source_pane.hpp"
 #include "../apps/desktop/trigger_header_bar.hpp"
+#include "quesail/metadata_cache.hpp"
+#include "quesail/sql/compiler/conversion.hpp"
 
 #include <QApplication>
+#include <QDateTime>
 #include <QLabel>
 #include <QTextCursor>
+#include <QToolButton>
 #include <QtTest>
 
 using quesail::CatalogNode;
@@ -15,10 +20,15 @@ using quesail::ConnectionProfile;
 using quesail::DatabaseKind;
 using quesail::SourceDefinition;
 using quesail::ui::CompileErrorCalibrationContext;
+using quesail::ui::PackageCompileErrorTarget;
 using quesail::ui::applyPendingSourcePaneJump;
 using quesail::ui::calibrateCompileErrorLocation;
+using quesail::ui::choosePackageSplitErrorTarget;
 using quesail::ui::extractCompileErrorTokens;
+using quesail::ui::formatCompactCompileErrorLine;
+using quesail::ui::inferPackageCompileErrorTarget;
 using quesail::ui::isPostgresPlPgSqlBodyRelativeError;
+using quesail::ui::schedulePackageSplitLocationJump;
 using quesail::ui::scheduleSourcePaneLocationJump;
 
 class CompileErrorLocatorTest final : public QObject {
@@ -388,6 +398,216 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(pane.editor->textCursor().selectedText(), QStringLiteral("legacy_flag"));
         QCOMPARE(pane.editor->textCursor().blockNumber() + 1, 3);
+    }
+
+    void compactErrorLineAndBatchRowSummary() {
+        const QString err = QStringLiteral("第22 行附近出现错误:\n无效的变量名[SYNC_FLAG]\n");
+        QCOMPARE(formatCompactCompileErrorLine(err, 2),
+                 QStringLiteral("第22 行附近出现错误: 无效的变量名[SYNC_FLAG]"));
+
+        quesail::ui::BatchCompileRow row;
+        row.attempted = true;
+        row.succeeded = false;
+        row.error = err;
+        QCOMPARE(quesail::ui::batchCompileFirstLineSummary(row),
+                 QStringLiteral("第22 行附近出现错误: 无效的变量名[SYNC_FLAG]"));
+
+        CatalogNode n1;
+        n1.kind = QStringLiteral("procedure");
+        n1.schema = QStringLiteral("demo002");
+        n1.object = n1.name = QStringLiteral("DEPT_DEEP_AUDIT");
+        const auto doc = quesail::ui::buildBatchCompileSummaryDocument(
+            1, 0, 1, false,
+            {{n1, QStringLiteral("demo002.DEPT_DEEP_AUDIT"), QStringLiteral("第23 行附近出现错误:\n非法的基类名[T_EMP_IDS]")}});
+        const QStringList outLines = doc.text.split(QLatin1Char('\n'));
+        QCOMPARE(outLines.size(), 2);
+        QCOMPARE(outLines.at(1),
+                 QStringLiteral("\u00D7 demo002.DEPT_DEEP_AUDIT: 第23 行附近出现错误: 非法的基类名[T_EMP_IDS]"));
+        QCOMPARE(doc.blockTargets.value(1).line, 23);
+    }
+
+    void packageCompileErrorTargetInferenceAndDualPaneChoice() {
+        QCOMPARE(inferPackageCompileErrorTarget(QStringLiteral("package"), QStringLiteral("[包头]\n第3 行错误")),
+                 PackageCompileErrorTarget::Spec);
+        QCOMPARE(inferPackageCompileErrorTarget(QStringLiteral("package"), QStringLiteral("[包体]\n第23 行错误")),
+                 PackageCompileErrorTarget::Body);
+        QCOMPARE(inferPackageCompileErrorTarget(QStringLiteral("package"), QStringLiteral("PACKAGE BODY error line 10")),
+                 PackageCompileErrorTarget::Body);
+        QCOMPARE(inferPackageCompileErrorTarget(QStringLiteral("packageBody"), QStringLiteral("第12 行错误")),
+                 PackageCompileErrorTarget::Body);
+        QCOMPARE(inferPackageCompileErrorTarget(QStringLiteral("packageSpec"), QStringLiteral("第2 行错误")),
+                 PackageCompileErrorTarget::Spec);
+        QCOMPARE(inferPackageCompileErrorTarget(QStringLiteral("package"), QStringLiteral("第23 行附近出现错误:\n非法的基类名[T_EMP_IDS]")),
+                 PackageCompileErrorTarget::Auto);
+
+        const QString specSql = QStringLiteral(
+            "CREATE OR REPLACE PACKAGE demo001.PKG_AUDIT AS\n"
+            "  PROCEDURE p_run;\n"
+            "END PKG_AUDIT;");
+        QStringList bodyLines;
+        bodyLines << QStringLiteral("CREATE OR REPLACE PACKAGE BODY demo001.PKG_AUDIT AS");
+        for (int i = 2; i <= 22; ++i)
+            bodyLines << QStringLiteral("  -- pad %1").arg(i);
+        bodyLines << QStringLiteral("  v_ids T_EMP_IDS;"); // line 23
+        for (int i = 24; i <= 30; ++i)
+            bodyLines << QStringLiteral("  -- pad %1").arg(i);
+        bodyLines << QStringLiteral("END PKG_AUDIT;");
+        const QString bodySql = bodyLines.join(QLatin1Char('\n'));
+
+        CompileErrorCalibrationContext specCtx;
+        specCtx.driver = DatabaseKind::Dameng;
+        specCtx.objectKind = QStringLiteral("packageSpec");
+        specCtx.editorText = specSql;
+        specCtx.fullDdlText = specSql;
+
+        CompileErrorCalibrationContext bodyCtx;
+        bodyCtx.driver = DatabaseKind::Dameng;
+        bodyCtx.objectKind = QStringLiteral("packageBody");
+        bodyCtx.editorText = bodySql;
+        bodyCtx.fullDdlText = bodySql;
+
+        // Token match chooses Body.
+        QCOMPARE(choosePackageSplitErrorTarget(
+                     QStringLiteral("package"), 23, 0,
+                     QStringLiteral("第23 行附近出现错误:\n非法的基类名[T_EMP_IDS]"),
+                     specCtx, bodyCtx, true),
+                 PackageCompileErrorTarget::Body);
+        // Line count > spec lines chooses Body even without token.
+        QCOMPARE(choosePackageSplitErrorTarget(
+                     QStringLiteral("package"), 25, 0,
+                     QStringLiteral("第25 行附近出现错误: 语法错误"),
+                     specCtx, bodyCtx, true),
+                 PackageCompileErrorTarget::Body);
+
+        // End-to-end PackageSplitPane deferred jump selects Body and highlights T_EMP_IDS.
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("dm-pkg");
+        profile.name = QStringLiteral("DM");
+        profile.driver = DatabaseKind::Dameng;
+        CatalogNode specNode;
+        specNode.kind = QStringLiteral("packageSpec");
+        specNode.schema = QStringLiteral("demo001");
+        specNode.object = specNode.name = QStringLiteral("PKG_AUDIT");
+        CatalogNode bodyNode = specNode;
+        bodyNode.kind = QStringLiteral("packageBody");
+
+        auto *specPane = new SourcePane(profile, specNode, true);
+        auto *bodyPane = new SourcePane(profile, bodyNode, true);
+        specPane->loaded = false;
+        bodyPane->loaded = false;
+        PackageSplitPane split(specPane, bodyPane);
+        schedulePackageSplitLocationJump(
+            &split, QStringLiteral("package"), 23, 0,
+            QStringLiteral("第23 行附近出现错误:\n非法的基类名[T_EMP_IDS]"));
+
+        SourceDefinition specDef; specDef.node = specNode; specDef.exists = true; specDef.sql = specSql;
+        SourceDefinition bodyDef; bodyDef.node = bodyNode; bodyDef.exists = true; bodyDef.sql = bodySql;
+        specPane->acceptDefinition(specDef);
+        bodyPane->acceptDefinition(bodyDef);
+        QCoreApplication::processEvents();
+        QVERIFY(split.activeEditor() == bodyPane);
+        QCOMPARE(bodyPane->editor->textCursor().blockNumber() + 1, 23);
+        QCOMPARE(bodyPane->editor->textCursor().selectedText(), QStringLiteral("T_EMP_IDS"));
+    }
+
+    void damengEmptySchemaMetadataValidatesProcedureSelect() {
+        auto snap = std::make_shared<quesail::MetadataSnapshot>();
+        snap->profileId = QStringLiteral("dm-empty");
+        snap->driver = DatabaseKind::Dameng;
+        snap->database = QStringLiteral("DM");
+        snap->schema = QStringLiteral("dm000");
+        snap->searchPath = QStringList{QStringLiteral("DM000")};
+        snap->caseSensitive = true;
+        snap->verified = true;
+        snap->tablesComplete = true;
+        snap->columnsComplete = true;
+        snap->refreshedMs = QDateTime::currentMSecsSinceEpoch();
+
+        quesail::MetadataCatalog catalog(snap);
+        quesail::sql::compiler::NameResolutionContext ctx;
+        ctx.database = "DM";
+        ctx.schema = "dm000";
+        ctx.dialect = quesail::sql::compiler::Dialect::Oracle;
+        QVERIFY(catalog.tableLookupComplete(ctx, {"abc"}));
+
+        quesail::sql::compiler::LanguageOptions opts;
+        opts.extension = quesail::sql::compiler::SqlExtension::Dameng;
+        const std::string procSql =
+            "CREATE OR REPLACE PROCEDURE \"dm000\".\"NEW_PROCEDURE\"(p_value IN NUMBER) AS\n"
+            "BEGIN\n"
+            "  select * from abc;\n"
+            "END;";
+        const auto res = quesail::sql::compiler::checkSqlScript(
+            quesail::sql::compiler::Dialect::Oracle, procSql, opts, &catalog, ctx);
+        bool sawUnknownTable = false;
+        for (const auto &d : res.diagnostics) {
+            if (d.code == quesail::sql::compiler::DiagnosticCode::UnknownTable)
+                sawUnknownTable = true;
+        }
+        QVERIFY(sawUnknownTable);
+    }
+
+    void sourcePaneDebouncedTextEditUpdatesDirtyState() {
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("dm-debounce");
+        profile.name = QStringLiteral("DM");
+        profile.driver = DatabaseKind::Dameng;
+        CatalogNode node;
+        node.kind = QStringLiteral("procedure");
+        node.schema = QStringLiteral("dm000");
+        node.object = node.name = QStringLiteral("NEW_PROCEDURE");
+
+        SourcePane pane(profile, node, true);
+        SourceDefinition def;
+        def.node = node;
+        def.exists = true;
+        def.sql = QStringLiteral("CREATE OR REPLACE PROCEDURE \"dm000\".\"NEW_PROCEDURE\" AS\nBEGIN\n  NULL;\nEND;");
+        pane.acceptDefinition(def);
+        QVERIFY(!pane.dirty());
+        QVERIFY(!pane.save->isEnabled());
+
+        pane.editor->setPlainText(def.sql + QStringLiteral("\n-- edited"));
+        QVERIFY(pane.dirty());
+        QTest::qWait(180);
+        QVERIFY(pane.save->isEnabled());
+        QVERIFY(pane.tabTitle().endsWith(QLatin1Char('*')));
+    }
+
+    void sourcePaneBottomLeftStatusBarAndCompileTones() {
+        ConnectionProfile profile;
+        profile.id = QStringLiteral("dm-status");
+        profile.name = QStringLiteral("DM");
+        profile.driver = DatabaseKind::Dameng;
+        CatalogNode node;
+        node.kind = QStringLiteral("procedure");
+        node.schema = QStringLiteral("dm000");
+        node.object = node.name = QStringLiteral("NEW_PROCEDURE");
+
+        SourcePane pane(profile, node, true);
+        auto *statusBar = pane.findChild<QWidget *>(QStringLiteral("sourceStatusBar"));
+        auto *msg = dynamic_cast<quesail::ui::SingleLineStatusLabel *>(
+            pane.findChild<QLabel *>(QStringLiteral("sourceMessage")));
+        auto *checkStatus = pane.findChild<QLabel *>(QStringLiteral("sourceSqlCheckStatus"));
+        QVERIFY(statusBar && msg && checkStatus);
+        QCOMPARE(msg->parentWidget(), statusBar);
+        QCOMPARE(checkStatus->parentWidget(), statusBar);
+
+        quesail::ui::setStatusLabelText(
+            pane.message, QStringLiteral("编译成功（耗时 12 ms）"), quesail::ui::StatusTone::Success);
+        QCOMPARE(msg->statusTone(), quesail::ui::StatusTone::Success);
+
+        quesail::SourceCompileError err;
+        err.line = 1;
+        err.text = QStringLiteral("第1 行附近出现错误: 语法错误");
+        pane.showCompileErrors({err});
+        QCOMPARE(msg->statusTone(), quesail::ui::StatusTone::Error);
+
+        SourceDefinition def;
+        def.node = node;
+        def.exists = true;
+        def.sql = QStringLiteral("CREATE OR REPLACE PROCEDURE \"dm000\".\"NEW_PROCEDURE\" AS BEGIN NULL; END;");
+        pane.acceptDefinition(def);
+        QCOMPARE(msg->statusTone(), quesail::ui::StatusTone::Normal);
     }
 };
 

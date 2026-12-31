@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "batch_compile_controls.hpp"
 
+#include "compile_error_locator.hpp"
 #include "components.hpp"
 #include "popup_surface.hpp"
 #include "quesail/catalog.hpp"
@@ -99,11 +100,9 @@ QString batchCompileStatusDisplayText(const BatchCompileRow &row) {
 }
 
 QString batchCompileFirstLineSummary(const BatchCompileRow &row) {
-    QString text = (!row.error.isEmpty() ? row.error : row.diagnostics).trimmed();
-    if (!text.isEmpty()) {
-        const int nl = text.indexOf(QLatin1Char('\n'));
-        return nl >= 0 ? text.left(nl).trimmed() : text;
-    }
+    const QString text = (!row.error.isEmpty() ? row.error : row.diagnostics).trimmed();
+    if (!text.isEmpty())
+        return formatCompactCompileErrorLine(text, 2);
     if (row.attempted && row.succeeded)
         return trText(QStringLiteral("编译通过"));
     return row.node.detail;
