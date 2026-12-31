@@ -295,7 +295,7 @@ public:
         }
         const int rowCount = paramRows.size();
         const int paramCount = paramRows.front().size();
-        if (sql.isEmpty() || sql.contains(QChar::Null) || rowCount > 2048 || paramCount < 1 || paramCount > 1024) {
+        if (sql.isEmpty() || sql.contains(QChar::Null) || rowCount > 8192 || paramCount < 1 || paramCount > 1024) {
             result.supported = false;
             return result;
         }

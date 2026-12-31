@@ -3,6 +3,7 @@
 #include "quesail/i18n.hpp"
 #include "collector.hpp"
 #include "jdbc_bridge.hpp"
+#include "jdbc_bulk_helpers.hpp"
 #include "jdbc_output_helpers.hpp"
 #include "quesail/driver_packages.hpp"
 #include "quesail/namespace_design.hpp"
@@ -36,7 +37,7 @@ namespace quesail {
 namespace {
 constexpr quint32 maxFrame = 64 * 1024 * 1024;
 constexpr int maxColumns = 4096;
-enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch, ExecutePreparedBatch, FirebirdPreparedPlan, FirebirdService, QueryWithOutput, RoutineCallWithOutput };
+enum class Operation : quint8 { Cancel, Open, Close, Query, AutoCommit, Commit, Rollback, Tables, Metadata, DamengPlanText, IrisSource, Db2SchemaDdl, Db2DropSchema, RoutineCall, YashanDebug, Db2TableDdl, SetSchema, Page, Serializable, QueryWarnings, MemoryInfo, TriggerGc, ExecuteBatch, ExecutePreparedBatch, FirebirdPreparedPlan, FirebirdService, QueryWithOutput, RoutineCallWithOutput, CopyIn };
 
 std::mutex &sharedDirectoryMutex() {
     static std::mutex mutex;
@@ -722,8 +723,9 @@ std::shared_ptr<Bridge> bridgeForConnection(const JdbcConnectionSpec& spec) {
     return active;
 }
 
-class JdbcDatabase final : public Database {
+class JdbcDatabase final : public Database, private IBulkIngest {
 public:
+    void *queryTrait(DriverTraitId id) override { return id == DriverTraitId::BulkIngest ? static_cast<IBulkIngest *>(this) : nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; } BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::runJdbcCopyInStream(r, p, c, readTimeout_, accessReadOnly_, [this](const QByteArray &payload, int waitMs, const Cancellation &tok, auto &&cb) { return exchange(Operation::CopyIn, payload, waitMs, tok, std::forward<decltype(cb)>(cb)); }, configure); }
     explicit JdbcDatabase(const JdbcConnectionSpec& spec)
         : bridge_(bridgeForConnection(spec)), dialect_(spec.scriptDialect), readTimeout_(spec.readTimeout),
           accessReadOnly_(spec.verification==JdbcTransportVerification::AccessReadOnly),
@@ -882,7 +884,7 @@ public:
                                               const Cancellation& token) override {
         BatchExecutionResult result;
         if (paramRows.isEmpty()) return result;
-        if (sql.isEmpty() || sql.contains(QChar::Null) || paramRows.size() > 2048 || accessReadOnly_) {
+        if (sql.isEmpty() || sql.contains(QChar::Null) || paramRows.size() > detail::kMaxJdbcPreparedBatchRows || accessReadOnly_) {
             result.supported = false; return result;
         }
         const int paramCount = paramRows.front().size();

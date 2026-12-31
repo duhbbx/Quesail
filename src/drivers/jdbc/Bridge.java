@@ -32,7 +32,7 @@ public final class Bridge {
         DB2_TABLE_DDL = 15, SET_SCHEMA = 16, PAGE = 17, SERIALIZABLE = 18, QUERY_WARNINGS = 19,
         MEMORY_INFO = 20, TRIGGER_GC = 21, EXECUTE_BATCH = 22, EXECUTE_PREPARED_BATCH = 23,
         FIREBIRD_PREPARED_PLAN = 24, FIREBIRD_SERVICE = 25,
-        QUERY_WITH_OUTPUT = 26, ROUTINE_CALL_WITH_OUTPUT = 27;
+        QUERY_WITH_OUTPUT = 26, ROUTINE_CALL_WITH_OUTPUT = 27, COPY_IN = 28;
     private static final int OK = 0, ERROR = 1, DISCONNECTED = 2, CANCELLED = 3;
     private static final DataOutputStream output = new DataOutputStream(
         new BufferedOutputStream(new FileOutputStream(FileDescriptor.out)));
@@ -450,6 +450,7 @@ public final class Bridge {
                             case FIREBIRD_PREPARED_PLAN -> firebirdPreparedPlan(request, connection, data, response);
                             case EXECUTE_BATCH -> executeBatch(request, connection, data, response);
                             case EXECUTE_PREPARED_BATCH -> executePreparedBatch(request, connection, data, response);
+                            case COPY_IN -> copyIn(request, connection, data, response);
                             case AUTO_COMMIT -> connection.setAutoCommit(data.readBoolean());
                             case COMMIT -> connection.commit();
                             case ROLLBACK -> connection.rollback();
@@ -1214,13 +1215,86 @@ public final class Bridge {
         }
     }
 
+    private static Object resolveCopyApi(Connection connection) {
+        if (connection == null) return null;
+        try {
+            var m = connection.getClass().getMethod("getCopyAPI");
+            Object api = m.invoke(connection);
+            if (api != null) return api;
+        } catch (Exception ignored) {}
+        String[] candidateInterfaces = {
+            "org.postgresql.PGConnection",
+            "org.opengauss.PGConnection",
+            "com.kingbase8.PGConnection",
+            "com.huawei.gauss200.jdbc.PGConnection"
+        };
+        for (String name : candidateInterfaces) {
+            try {
+                Class<?> iface = Class.forName(name, false, connection.getClass().getClassLoader());
+                Object unwrapped = connection.unwrap(iface);
+                if (unwrapped != null) {
+                    var m = iface.getMethod("getCopyAPI");
+                    Object api = m.invoke(unwrapped);
+                    if (api != null) return api;
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    private static void copyIn(Request request, Connection connection, DataInputStream in, Bytes response)
+            throws SQLException, IOException {
+        int timeout = in.readInt();
+        String copySql = readText(in);
+        int byteLen = in.readInt();
+        if (byteLen < 0 || byteLen > 32 * 1024 * 1024)
+            throw new IOException("JDBC COPY_IN 数据块超出上限");
+        byte[] csvBytes = new byte[byteLen];
+        in.readFully(csvBytes);
+        Object copyApi = resolveCopyApi(connection);
+        if (copyApi == null) {
+            response.data.writeByte(0);
+            response.data.writeLong(0L);
+            writeText(response.data, "");
+            return;
+        }
+        if (timeout > 0) {
+            try { connection.setNetworkTimeout(Runnable::run, timeout * 1000); }
+            catch (Throwable ignored) {}
+        }
+        try {
+            request.checkCancelled();
+            var copyInMethod = copyApi.getClass().getMethod("copyIn", String.class, InputStream.class);
+            Object ret = copyInMethod.invoke(copyApi, copySql, new ByteArrayInputStream(csvBytes));
+            long rows = (ret instanceof Number n) ? n.longValue() : 0L;
+            response.data.writeByte(1);
+            response.data.writeLong(rows);
+            writeText(response.data, "");
+        } catch (java.lang.reflect.InvocationTargetException ite) {
+            Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
+            if (cause instanceof SQLException sqlErr) {
+                String state = sqlErr.getSQLState();
+                if (request.cancelled || (state != null && state.startsWith("08"))) throw sqlErr;
+            }
+            response.data.writeByte(1);
+            response.data.writeLong(0L);
+            String msg = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+            writeText(response.data, cap(msg, 8192));
+        } catch (Exception err) {
+            response.data.writeByte(1);
+            response.data.writeLong(0L);
+            String msg = err.getMessage() == null ? err.getClass().getSimpleName() : err.getMessage();
+            writeText(response.data, cap(msg, 8192));
+        }
+    }
+
     private static void executePreparedBatch(Request request, Connection connection, DataInputStream in, Bytes response)
             throws SQLException, IOException {
         int timeout = in.readInt();
         String sql = readText(in);
         int paramCount = in.readInt();
         int rowCount = in.readInt();
-        if (paramCount < 1 || paramCount > 1024 || rowCount < 1 || rowCount > 2048)
+        if (paramCount < 1 || paramCount > 1024 || rowCount < 1 || rowCount > 8192)
             throw new IOException("JDBC 预编译批量参数或行数超出上限");
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             request.statement = statement;

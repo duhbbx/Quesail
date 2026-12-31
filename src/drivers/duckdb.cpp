@@ -1,4 +1,5 @@
 #include "quesail/database.hpp"
+#include "quesail/driver_traits.hpp"
 #include "quesail/local_file_analytics.hpp"
 #include "collector.hpp"
 #include "cancel_watch.hpp"
@@ -194,12 +195,112 @@ QVariant cell(const Column &column, duckdb_vector vector, idx_t row, native::Col
     return result;
 }
 
-class DuckDatabase final : public Database {
+class DuckDatabase final : public Database, private IBulkIngest {
     std::shared_ptr<Instance> instance_;
     duckdb_connection connection_ = nullptr;
     bool active_ = false;
 
 public:
+    void *queryTrait(DriverTraitId id) override {
+        return id == DriverTraitId::BulkIngest ? static_cast<IBulkIngest *>(this) : nullptr;
+    }
+    BulkIngestFormat preferredBulkIngestFormat() const override {
+        return BulkIngestFormat::TypedRows;
+    }
+    BulkIngestResult ingestRowBatches(const BulkIngestRequest &req,
+                                      const BulkRowProducer &producer,
+                                      const Cancellation &cancel) override {
+        BulkIngestResult result;
+        result.engineLabel = QStringLiteral("DuckDB Appender");
+        if (!connection_ || req.table.trimmed().isEmpty() || !producer) {
+            result.supported = false;
+            return result;
+        }
+        const QByteArray schemaUtf8 = req.schema.trimmed().toUtf8();
+        const QByteArray tableUtf8 = req.table.trimmed().toUtf8();
+        duckdb_appender appender = nullptr;
+        if (duckdb_appender_create(connection_,
+                                   schemaUtf8.isEmpty() ? nullptr : schemaUtf8.constData(),
+                                   tableUtf8.constData(),
+                                   &appender) != DuckDBSuccess || !appender) {
+            if (appender) duckdb_appender_destroy(&appender);
+            result.supported = false;
+            return result;
+        }
+        struct AppenderGuard {
+            duckdb_appender a = nullptr;
+            ~AppenderGuard() { if (a) duckdb_appender_destroy(&a); }
+        } guard{appender};
+        const int colCount = int(req.columns.size());
+        result.supported = true;
+        QVector<QVector<QVariant>> batch;
+        batch.reserve(4096);
+        while (true) {
+            if (cancel && cancel->load()) {
+                result.cancelled = true;
+                return result;
+            }
+            batch.clear();
+            if (!producer(batch, 4096) || batch.isEmpty())
+                break;
+            for (int r = 0; r < int(batch.size()); ++r) {
+                if (cancel && cancel->load()) {
+                    result.cancelled = true;
+                    return result;
+                }
+                const auto &row = batch.at(r);
+                if (colCount > 0 && int(row.size()) != colCount) {
+                    result.error = QStringLiteral("DuckDB Appender 列数与目标表不一致。");
+                    return result;
+                }
+                for (int c = 0; c < int(row.size()); ++c) {
+                    const QVariant &v = row.at(c);
+                    duckdb_state st = DuckDBSuccess;
+                    if (!v.isValid() || v.isNull()) {
+                        st = duckdb_append_null(appender);
+                    } else {
+                        const int t = v.userType();
+                        if (t == QMetaType::Bool) {
+                            st = duckdb_append_bool(appender, v.toBool());
+                        } else if (t == QMetaType::QByteArray) {
+                            const QByteArray b = v.toByteArray();
+                            st = duckdb_append_blob(appender, b.constData(), idx_t(b.size()));
+                        } else if (t == QMetaType::Double || t == QMetaType::Float) {
+                            st = duckdb_append_double(appender, v.toDouble());
+                        } else if (t == QMetaType::Int || t == QMetaType::UInt ||
+                                   t == QMetaType::LongLong ||
+                                   (t == QMetaType::ULongLong && v.toULongLong() <= quint64(std::numeric_limits<int64_t>::max()))) {
+                            st = duckdb_append_int64(appender, v.toLongLong());
+                        } else {
+                            const QByteArray utf8 = v.toString().toUtf8();
+                            st = duckdb_append_varchar_length(appender, utf8.constData(), idx_t(utf8.size()));
+                        }
+                    }
+                    if (st != DuckDBSuccess) {
+                        const char *err = duckdb_appender_error(appender);
+                        result.error = err ? QString::fromUtf8(err) : QStringLiteral("DuckDB Appender 写入字段失败。");
+                        return result;
+                    }
+                }
+                if (duckdb_appender_end_row(appender) != DuckDBSuccess) {
+                    const char *err = duckdb_appender_error(appender);
+                    result.error = err ? QString::fromUtf8(err) : QStringLiteral("DuckDB Appender 提交行失败。");
+                    return result;
+                }
+                ++result.rowsInserted;
+            }
+            if (duckdb_appender_flush(appender) != DuckDBSuccess) {
+                const char *err = duckdb_appender_error(appender);
+                result.error = err ? QString::fromUtf8(err) : QStringLiteral("DuckDB Appender 刷盘失败。");
+                return result;
+            }
+        }
+        if (duckdb_appender_close(appender) != DuckDBSuccess) {
+            const char *err = duckdb_appender_error(appender);
+            result.error = err ? QString::fromUtf8(err) : QStringLiteral("DuckDB Appender 关闭失败。");
+        }
+        return result;
+    }
     explicit DuckDatabase(const ConnectionProfile& profile) : instance_(openInstance(profile)) {
         if (duckdb_connect(instance_->handle, &connection_) != DuckDBSuccess) native::fail("无法创建 DuckDB 会话");
         if (profile.duckdb.encrypted) {

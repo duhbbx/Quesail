@@ -26,6 +26,7 @@
 #include "quesail/session_reconnect.hpp"
 #include "quesail/sql.hpp"
 #include "client_codec.hpp"
+#include "database_bulk_ingest.hpp"
 #include "database_server_output.hpp"
 #include "parameter_markers.hpp"
 #include "sqlite_runtime.hpp"
@@ -254,7 +255,7 @@ void validate(const QString& query, sql::Dialect dialect,bool definitionMode=fal
     if (definitionMode && sql::isCompoundDefinition(std::string_view(bytes.constData(),bytes.size()),dialect)) return;
     if (!sql::isSingleStatement(std::string_view(bytes.constData(), bytes.size()), dialect, error)) fail(QString::fromStdString(error));
 }
-class SQLiteDatabase final : public Database, private IStorageInspector, private ITableDesigner {
+class SQLiteDatabase final : public Database, private IStorageInspector, private ITableDesigner, private IBulkIngest {
     sqlite3* db_ = nullptr;
     bool agentRead_ = false;
 
@@ -335,7 +336,7 @@ public:
         });
         return executeBound(query, parameters, limits, cancel);
     }
-    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::StorageInspector) return static_cast<IStorageInspector *>(this); if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); return nullptr; } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
+    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::StorageInspector) return static_cast<IStorageInspector *>(this); if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::TypedRows; } BulkIngestResult ingestRowBatches(const BulkIngestRequest &r, const BulkRowProducer &p, const Cancellation &c) override { return detail::sqliteTightRowIngest(db_, r, p, c); } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
     bool inspectStorageUsage(const StorageInspectionRequest &req, const Cancellation &cancel, DatabaseStorageSnapshot &out) override { detail::collectFileDbStorageSnapshot(*this, req.profile, cancel, out); return true; }
     QueryResult executeBound(const QString& query,const QVector<QVariant>& parameters,QueryLimits limits,const Cancellation& cancel) override {
         validate(query, sql::Dialect::SQLite,definitionMode_); Collector c(limits); c.preview = &preview_;
@@ -417,7 +418,7 @@ QString postgresResultType(Oid oid,int modifier) {
     default:return QString("OID %1").arg(oid);
     }
 }
-class PostgresDatabase final : public Database, private ITableDesigner {
+class PostgresDatabase final : public Database, private ITableDesigner, private IBulkIngest {
     const DatabaseKind driver_;
     const bool streamingReadOnly_;
     PGconn* db_ = nullptr;
@@ -436,7 +437,7 @@ class PostgresDatabase final : public Database, private ITableDesigner {
         if (auto* request = PQgetCancel(db_)) { char error[256]; PQcancel(request, error, sizeof error); PQfreeCancel(request); }
     }
 public:
-    void *queryTrait(DriverTraitId id) override { return id == DriverTraitId::TableDesigner ? static_cast<ITableDesigner *>(this) : nullptr; } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
+    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; } BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::postgresCopyIn(db_, r, p, c); } bool supportsTransactionalDdl() const override { return true; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('"'), QStringLiteral("\"\"")); return QLatin1Char('"') + s + QLatin1Char('"'); }
     explicit PostgresDatabase(const ConnectionProfile& p):driver_(p.driver),streamingReadOnly_(isStreamingSql(p.driver) && p.readOnly),codec_(connectionCharset(p).compare("LATIN1",Qt::CaseInsensitive)==0?"ISO-8859-1":connectionCharset(p)),readTimeout_(p.advanced.readTimeout),writeTimeout_(p.advanced.writeTimeout) {
         const auto hasControlChars = [](const QString &value) {
             for (const QChar ch : value) {
@@ -806,7 +807,7 @@ void ensureBuiltinMySqlNativePasswordPluginRegistered() noexcept {
 }
 #endif
 
-class MySqlDatabase final : public Database, private ITableDesigner {
+class MySqlDatabase final : public Database, private ITableDesigner, private IBulkIngest {
     MYSQL* db_ = nullptr;
     ClientCodec codec_;
     DatabaseKind kind_;
@@ -825,7 +826,7 @@ class MySqlDatabase final : public Database, private ITableDesigner {
     }
     void interrupted(){broken_=true;abortConnectionSocket();}
 public:
-    void *queryTrait(DriverTraitId id) override { return id == DriverTraitId::TableDesigner ? static_cast<ITableDesigner *>(this) : nullptr; } bool supportsTransactionalDdl() const override { return false; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('`'), QStringLiteral("``")); return QLatin1Char('`') + s + QLatin1Char('`'); }
+    void *queryTrait(DriverTraitId id) override { if (id == DriverTraitId::TableDesigner) return static_cast<ITableDesigner *>(this); if (id == DriverTraitId::BulkIngest) return static_cast<IBulkIngest *>(this); return nullptr; } BulkIngestFormat preferredBulkIngestFormat() const override { return BulkIngestFormat::Csv; } BulkIngestResult ingestCsvStream(const BulkIngestRequest &r, const BulkChunkProducer &p, const Cancellation &c) override { return detail::mysqlLoadDataLocal(db_, r, p, c); } bool supportsTransactionalDdl() const override { return false; } QString quoteIdentifier(const QString &name) const override { QString s = name; s.replace(QLatin1Char('`'), QStringLiteral("``")); return QLatin1Char('`') + s + QLatin1Char('`'); }
     explicit MySqlDatabase(const ConnectionProfile& p):codec_(effectiveMySqlTextCodecName(p)),kind_(p.driver),
         manticoreReadOnly_(p.driver==DatabaseKind::ManticoreSearch && p.readOnly),readTimeout_(p.advanced.readTimeout) {
         static std::once_flag init;
@@ -836,11 +837,10 @@ public:
         ensureBuiltinMySqlNativePasswordPluginRegistered();
 #endif
         db_ = mysql_init(nullptr); if (!db_) fail("无法创建 MySQL 连接");
-        unsigned connectTimeout=p.advanced.connectTimeout,readTimeout=p.advanced.readTimeout,writeTimeout=p.advanced.writeTimeout;
-        auto option=[&](mysql_option key,const void* value){if(mysql_options(db_,key,value))fail("MySQL 客户端选项不被当前驱动支持");};
+        unsigned connectTimeout=p.advanced.connectTimeout,readTimeout=p.advanced.readTimeout,writeTimeout=p.advanced.writeTimeout; auto option=[&](mysql_option key,const void* value){if(mysql_options(db_,key,value))fail("MySQL 客户端选项不被当前驱动支持");};
         try {
             option(MYSQL_OPT_CONNECT_TIMEOUT,&connectTimeout);option(MYSQL_OPT_READ_TIMEOUT,&readTimeout);option(MYSQL_OPT_WRITE_TIMEOUT,&writeTimeout);auto charset=connectionCharset(p).toUtf8();option(MYSQL_SET_CHARSET_NAME,charset.constData());
-            unsigned protocol=p.advanced.socketFile.isEmpty()?MYSQL_PROTOCOL_TCP:MYSQL_PROTOCOL_SOCKET;option(MYSQL_OPT_PROTOCOL,&protocol);
+            unsigned protocol=p.advanced.socketFile.isEmpty()?MYSQL_PROTOCOL_TCP:MYSQL_PROTOCOL_SOCKET;option(MYSQL_OPT_PROTOCOL,&protocol); unsigned localInfile=1;mysql_options(db_,MYSQL_OPT_LOCAL_INFILE,&localInfile);
 #ifdef QUESAIL_MYSQL_HAS_SSL_MODE
             auto ssl=!p.tls?SSL_MODE_DISABLED:p.ssl.verification==SslVerification::Identity && p.ssl.serverName.isEmpty() && p.transportHost.isEmpty()?SSL_MODE_VERIFY_IDENTITY:p.ssl.verification!=SslVerification::Encryption?SSL_MODE_VERIFY_CA:SSL_MODE_REQUIRED;option(MYSQL_OPT_SSL_MODE,&ssl);
 #else
@@ -878,7 +878,7 @@ public:
 #endif
             if(p.advanced.compression){bool compressed=true;option(MYSQL_OPT_COMPRESS,&compressed);}
             auto host=(p.transportHost.isEmpty()?p.host:p.transportHost).toUtf8(),name=p.driver==DatabaseKind::ManticoreSearch?QByteArray{}:p.database.toUtf8(),user=p.user.toUtf8(),password=p.password.toUtf8(),socket=QFile::encodeName(p.advanced.socketFile);
-            if(!mysql_real_connect(db_,host.constData(),user.constData(),password.constData(),name.isEmpty()?nullptr:name.constData(),p.transportPort?p.transportPort:p.port,socket.isEmpty()?nullptr:socket.constData(),CLIENT_FOUND_ROWS))fail(codec_.decode(mysql_error(db_)));
+            if(!mysql_real_connect(db_,host.constData(),user.constData(),password.constData(),name.isEmpty()?nullptr:name.constData(),p.transportPort?p.transportPort:p.port,socket.isEmpty()?nullptr:socket.constData(),CLIENT_FOUND_ROWS | CLIENT_LOCAL_FILES))fail(codec_.decode(mysql_error(db_)));
             if(p.advanced.keepAlive && p.advanced.socketFile.isEmpty()) {
 #ifdef MARIADB_BASE_VERSION
                 const auto sock = mysql_get_socket(db_);
