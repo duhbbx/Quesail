@@ -17,7 +17,10 @@
 namespace quesail::generation {
 
 // Builds an RFC-4180 CSV row UTF-8 representation using \N for NULL values.
-void appendCsvRowUtf8(QByteArray &out, const QVector<QVariant> &row, const char *nullMarker = "\\N");
+// Set escapeBackslash=true only for readers that interpret backslash escapes (e.g. MySQL LOAD DATA).
+// Set pgByteaHexPrefix=true for PostgreSQL-family COPY CSV so BYTEA hex values use \x prefix.
+void appendCsvRowUtf8(QByteArray &out, const QVector<QVariant> &row, const char *nullMarker = "\\N",
+                      bool escapeBackslash = false, bool pgByteaHexPrefix = false);
 // Builds a TSV row UTF-8 representation (for ClickHouse/Doris TabSeparated) using \N for NULL.
 void appendTsvRowUtf8(QByteArray &out, const QVector<QVariant> &row);
 
@@ -32,15 +35,19 @@ bool isEmbeddedSingleWriterEngine(DatabaseKind driver);
 // and restoring defaults on destruction.
 class FastLoadSessionGuard {
 public:
-    FastLoadSessionGuard(Database &db, DatabaseKind driver, bool enabled, const Cancellation &cancel);
+    FastLoadSessionGuard(Database &db, DatabaseKind driver, bool enabled, const Cancellation &cancel,
+                         bool inTransaction = false);
     ~FastLoadSessionGuard();
     FastLoadSessionGuard(const FastLoadSessionGuard &) = delete;
     FastLoadSessionGuard &operator=(const FastLoadSessionGuard &) = delete;
 
 private:
+    bool tryExecSafe(const QString &sql, const Cancellation &cancel) const;
+
     Database *db_ = nullptr;
     DatabaseKind driver_ = DatabaseKind::Unknown;
     bool applied_ = false;
+    bool inTransaction_ = false;
     Cancellation cancel_;
 };
 
@@ -77,6 +84,16 @@ struct TurboGenerationResult {
     QString engineLabel;
     QString report;
 };
+
+// Returns true when falling back from a failed turbo tier would duplicate partial writes
+// or continue inside an aborted/unsafe transaction instead of surfacing the root error.
+bool shouldAbortTurboFallbackOnError(GenerationEngineMode mode,
+                                     GenerationEngineMode explicitTargetMode,
+                                     bool savepointArmed,
+                                     qint64 partialRows,
+                                     bool abortsTxOnError,
+                                     bool txAlreadyFailed,
+                                     const QString &error);
 
 // Dispatches Phase 3A (ServerPushdown) -> Phase 2 (IBulkIngest / ClickHouse TSV)
 // -> Phase 1 (Parallel multi-connection sharded writes). Returns handled=false when

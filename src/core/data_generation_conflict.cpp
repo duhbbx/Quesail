@@ -3,6 +3,8 @@
 #include "data_generation_conflict.hpp"
 
 #include "quesail/data_edit.hpp"
+#include "quesail/engine_dialect_profile.hpp"
+#include "quesail/engine_registry.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QRegularExpression>
@@ -156,11 +158,7 @@ void tryExecSavepoint(Database& db, const QString& sql, const Cancellation& canc
 } // namespace
 
 bool requiresSavepointOnStatementError(DatabaseKind driver) {
-    // Only PostgreSQL-family servers abort the entire enclosing transaction on a statement error.
-    // Statement-level-rollback engines (Oracle, Dameng, MySQL, SQL Server, SQLite, DB2, etc.)
-    // do not need per-statement SAVEPOINT round-trips.
-    return usesNativePostgres(driver) || usesPostgresCompatibleSql(driver) ||
-           driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb;
+    return engineStatementErrorAbortsTransaction(driver);
 }
 
 bool supportsPreparedBatchGeneration(DatabaseKind driver, int insertColumnCount,
@@ -228,37 +226,85 @@ bool appendPreparedBatchArg(DatabaseKind driver, bool typedBind, bool isDateOrDa
 }
 
 bool supportsSavepointForGeneration(DatabaseKind driver) {
-    if (driver == DatabaseKind::SQLite || driver == DatabaseKind::SQLServer ||
-        driver == DatabaseKind::Firebird || driver == DatabaseKind::Db2 ||
-        driver == DatabaseKind::Informix || driver == DatabaseKind::GBase8s ||
-        driver == DatabaseKind::HsqlDb || driver == DatabaseKind::H2 ||
-        driver == DatabaseKind::H2Legacy || driver == DatabaseKind::Dameng ||
-        driver == DatabaseKind::CockroachDb || driver == DatabaseKind::YugabyteDb) {
-        return true;
-    }
-    return usesNativePostgres(driver) || usesPostgresCompatibleSql(driver) ||
-           isMySqlFamily(driver) || usesOracleSql(driver);
+    return engineSupportsSavepoints(driver);
 }
 
 QString savepointSql(DatabaseKind driver, const QString& name) {
-    if (driver == DatabaseKind::SQLServer)
-        return QStringLiteral("SAVE TRANSACTION ") + name;
-    return QStringLiteral("SAVEPOINT ") + name;
+    return engineSavepointSql(driver, name);
 }
 
 QString rollbackToSavepointSql(DatabaseKind driver, const QString& name) {
-    if (driver == DatabaseKind::SQLServer)
-        return QStringLiteral("ROLLBACK TRANSACTION ") + name;
-    return QStringLiteral("ROLLBACK TO SAVEPOINT ") + name;
+    return engineRollbackToSavepointSql(driver, name);
 }
 
 QString releaseSavepointSql(DatabaseKind driver, const QString& name) {
-    if (driver == DatabaseKind::SQLServer || usesOracleSql(driver) ||
-        driver == DatabaseKind::Dameng || driver == DatabaseKind::Db2 ||
-        driver == DatabaseKind::Informix || driver == DatabaseKind::GBase8s) {
-        return {};
+    return engineReleaseSavepointSql(driver, name);
+}
+
+ScopedGenerationSavepoint::ScopedGenerationSavepoint(Database& db,
+                                                     DatabaseKind driver,
+                                                     const QString& name,
+                                                     bool active,
+                                                     const Cancellation& cancel,
+                                                     bool allowProbedStandard)
+    : db_(&db), driver_(driver), name_(name), cancel_(cancel) {
+    if (!active || !db_ || name_.isEmpty())
+        return;
+    QString sql;
+    if (supportsSavepointForGeneration(driver_)) {
+        sql = savepointSql(driver_, name_);
+    } else if (allowProbedStandard && !EngineRegistry::instance().contains(driver_)) {
+        sql = QStringLiteral("SAVEPOINT ") + name_;
+        probedStandard_ = true;
     }
-    return QStringLiteral("RELEASE SAVEPOINT ") + name;
+    if (sql.isEmpty())
+        return;
+    try {
+        QueryLimits limits;
+        limits.maxRows = 1;
+        limits.maxBytes = 4096;
+        limits.maxCellBytes = 256;
+        const auto res = db_->execute(sql, limits, cancel_ ? cancel_ : cancellation());
+        if (res.error.isEmpty() && !res.cancelled)
+            armed_ = true;
+    } catch (...) {
+        armed_ = false;
+    }
+}
+
+ScopedGenerationSavepoint::~ScopedGenerationSavepoint() {
+    rollback();
+}
+
+void ScopedGenerationSavepoint::release() {
+    if (!armed_ || !db_)
+        return;
+    armed_ = false;
+    try {
+        const QString sql = probedStandard_
+            ? (QStringLiteral("RELEASE SAVEPOINT ") + name_)
+            : releaseSavepointSql(driver_, name_);
+        tryExecSavepoint(*db_, sql, cancel_ ? cancel_ : cancellation());
+    } catch (...) {
+    }
+}
+
+void ScopedGenerationSavepoint::rollback() {
+    if (!armed_ || !db_)
+        return;
+    armed_ = false;
+    try {
+        const Cancellation tok = cancel_ ? cancel_ : cancellation();
+        const QString rbSql = probedStandard_
+            ? (QStringLiteral("ROLLBACK TO SAVEPOINT ") + name_)
+            : rollbackToSavepointSql(driver_, name_);
+        const QString relSql = probedStandard_
+            ? (QStringLiteral("RELEASE SAVEPOINT ") + name_)
+            : releaseSavepointSql(driver_, name_);
+        tryExecSavepoint(*db_, rbSql, tok);
+        tryExecSavepoint(*db_, relSql, tok);
+    } catch (...) {
+    }
 }
 
 namespace {
@@ -328,9 +374,12 @@ void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
         return;
 
     const bool canSavepoint = ctx.inTransaction && supportsSavepointForGeneration(ctx.driver);
+    const bool abortsWithoutSavepoint = ctx.inTransaction &&
+        requiresSavepointOnStatementError(ctx.driver) && !canSavepoint;
     const bool needStmtSavepoint = canSavepoint && requiresSavepointOnStatementError(ctx.driver);
     const bool recover = ctx.conflictPolicy != GenerationConflictPolicy::AbortRollback &&
-                         !ctx.warehouse && !ctx.trino && !ctx.emptyInsert;
+                         !ctx.warehouse && !ctx.trino && !ctx.emptyInsert &&
+                         !abortsWithoutSavepoint;
 
     if (ctx.warehouse || ctx.trino) {
         if (ctx.beginWrite)
@@ -384,8 +433,11 @@ void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,
                 batch.clear();
                 return;
             }
-            if (recover && canSavepoint)
+            if (recover && canSavepoint) {
+                if (!batchRes.error.isEmpty() && needStmtSavepoint)
+                    tryExecSavepoint(*ctx.db, rollbackToSavepointSql(ctx.driver, spBatch), *ctx.cancel);
                 tryExecSavepoint(*ctx.db, releaseSavepointSql(ctx.driver, spBatch), *ctx.cancel);
+            }
             if (ctx.preparedBatchSupported)
                 *ctx.preparedBatchSupported = false;
         }

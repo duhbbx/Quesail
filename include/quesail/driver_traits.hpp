@@ -73,6 +73,7 @@ struct BulkIngestRequest {
     BulkIngestFormat format = BulkIngestFormat::Csv;
     QString nullMarker = QStringLiteral("\\N");
     qint64 expectedRows = 0;
+    int tableColumnCount = 0;
     bool fastLoadSession = false;
 };
 

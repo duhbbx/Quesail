@@ -48,7 +48,8 @@ qint64 querySeriesStartOffset(Database& db,
                               const TableDefinition& table,
                               const TableColumn& column,
                               const QString& pattern,
-                              const Cancellation& cancel);
+                              const Cancellation& cancel,
+                              bool inTransaction = false);
 
 // Tracks both single-column and composite unique key tuples within a bounded memory budget.
 class CompositeUniqueTracker {
@@ -71,7 +72,8 @@ public:
                                   const TableDefinition& table,
                                   const QVector<int>& activeFieldIndices,
                                   const QSet<int>& sequenceAutoColumns,
-                                  const Cancellation& cancel);
+                                  const Cancellation& cancel,
+                                  bool inTransaction = false);
 
 private:
     QString tupleKey(const UniqueKeySpec& spec, const QVector<QVariant>& row, bool& skipNull) const;

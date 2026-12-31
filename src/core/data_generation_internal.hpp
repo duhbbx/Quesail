@@ -1,4 +1,5 @@
 #pragma once
+#include "data_generation_scale.hpp"
 #include "quesail/table_actions.hpp"
 
 namespace quesail::generation {

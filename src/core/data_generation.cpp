@@ -991,7 +991,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
                 sequenceAutoCols.insert(int(fields.size()));
             } else if (!task.generation.preview && config.value("kind") == "series" &&
                        singleUniqueCols.contains(int(fields.size()))) {
-                start = querySeriesStartOffset(db, profile, table, column, config.value("value").toString(), cancel);
+                start = querySeriesStartOffset(db, profile, table, column, config.value("value").toString(), cancel, inTransaction);
             }
             if (cql && column.type=="uuid" && config.value("kind").toString("default")=="default") {
                 field.rule = {"cqlUuid",[](qint64,Random& random) {
@@ -1264,7 +1264,7 @@ void generateTable(Database& db, const ConnectionProfile& profile, const TableTa
     QStringList prepMarkers; if (preparedBatchSupported) for (const int idx : insertIndices) prepMarkers << preparedBatchMarker(driver, fields[idx].type.family == Family::Date, fields[idx].type.family == Family::DateTime, fields[idx].type.timeZone, usesPostgresJdbcBindings(driver) ? parameter(1, driver, fields[idx].type, *fields[idx].definition, true) : QString{});
     const QString preparedBatchSql = preparedBatchSupported ? buildPreparedBatchInsertSql(driver, prefix, insertColumns, prepMarkers) : QString{};
     CompositeUniqueTracker uniqueTracker(uniqueSpecs, driver);
-    uniqueTracker.preloadExistingBaselines(db, profile, table, insertIndices, sequenceAutoCols, cancel);
+    uniqueTracker.preloadExistingBaselines(db, profile, table, insertIndices, sequenceAutoCols, cancel, inTransaction);
     const auto buildRowSql = [&](const QVector<QVariant>& values, int argOffset, QVector<QVariant>& rowArgs) -> QString {
         QStringList markers;
         for (const int index : insertIndices) {

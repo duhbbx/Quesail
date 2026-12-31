@@ -3,6 +3,8 @@
 #include "data_generation_scale.hpp"
 
 #include "data_generation_conflict.hpp"
+#include "quesail/engine_dialect_profile.hpp"
+#include "quesail/engine_registry.hpp"
 #include "quesail/i18n.hpp"
 
 #include <QElapsedTimer>
@@ -159,7 +161,7 @@ namespace generation {
 
 namespace {
 
-void appendEscapedCsvField(QByteArray &out, const QByteArray &raw) {
+void appendEscapedCsvField(QByteArray &out, const QByteArray &raw, bool escapeBackslash) {
     bool needsQuote = false;
     for (int i = 0; i < int(raw.size()); ++i) {
         const char ch = raw.at(i);
@@ -177,7 +179,7 @@ void appendEscapedCsvField(QByteArray &out, const QByteArray &raw) {
         const char ch = raw.at(i);
         if (ch == '"')
             out.append("\"\"");
-        else if (ch == '\\')
+        else if (escapeBackslash && ch == '\\')
             out.append("\\\\");
         else
             out.append(ch);
@@ -196,10 +198,12 @@ void appendEscapedTsvField(QByteArray &out, const QByteArray &raw) {
     }
 }
 
-QByteArray variantToUtf8Text(const QVariant &v) {
+QByteArray variantToUtf8Text(const QVariant &v, bool pgByteaHexPrefix = false) {
     const int t = v.userType();
-    if (t == QMetaType::QByteArray)
-        return v.toByteArray().toHex();
+    if (t == QMetaType::QByteArray) {
+        const QByteArray hex = v.toByteArray().toHex();
+        return pgByteaHexPrefix ? (QByteArrayLiteral("\\x") + hex) : hex;
+    }
     if (t == QMetaType::Bool)
         return v.toBool() ? QByteArrayLiteral("1") : QByteArrayLiteral("0");
     if (t == QMetaType::Double || t == QMetaType::Float)
@@ -298,6 +302,7 @@ bool tryRunNativeBulkIngest(Database &db,
     req.format = bulk->preferredBulkIngestFormat();
     req.nullMarker = QStringLiteral("\\N");
     req.expectedRows = rowCount;
+    req.tableColumnCount = int(table.columns.size());
     req.fastLoadSession = fastLoad;
 
     const quint64 shardSeed = seed ^ splitMix64(quint64(startOrdinal) + 1);
@@ -351,7 +356,9 @@ bool tryRunNativeBulkIngest(Database &db,
                 if (req.format == BulkIngestFormat::TabSeparated)
                     appendTsvRowUtf8(chunk, projected);
                 else
-                    appendCsvRowUtf8(chunk, projected, "\\N");
+                    appendCsvRowUtf8(chunk, projected, "\\N",
+                                     isMySqlFamily(driver) || isAnalyticalMySql(driver),
+                                     engineFamilyKind(driver) == SqlDialectFamily::Postgres);
                 ++produced;
             }
             if (onDeltaProgress && produced > lastReported) {
@@ -371,6 +378,7 @@ bool tryRunNativeBulkIngest(Database &db,
         return true;
     }
     if (!res.error.isEmpty()) {
+        outInserted = res.rowsInserted;
         outError = res.error;
         outEngineLabel = res.engineLabel;
         return false;
@@ -384,7 +392,8 @@ bool tryRunNativeBulkIngest(Database &db,
 
 } // namespace
 
-void appendCsvRowUtf8(QByteArray &out, const QVector<QVariant> &row, const char *nullMarker) {
+void appendCsvRowUtf8(QByteArray &out, const QVector<QVariant> &row, const char *nullMarker,
+                      bool escapeBackslash, bool pgByteaHexPrefix) {
     const int n = int(row.size());
     for (int i = 0; i < n; ++i) {
         if (i > 0) out.append(',');
@@ -392,7 +401,7 @@ void appendCsvRowUtf8(QByteArray &out, const QVector<QVariant> &row, const char 
         if (!v.isValid() || v.isNull()) {
             out.append(nullMarker ? nullMarker : "\\N");
         } else {
-            appendEscapedCsvField(out, variantToUtf8Text(v));
+            appendEscapedCsvField(out, variantToUtf8Text(v, pgByteaHexPrefix), escapeBackslash);
         }
     }
     out.append('\n');
@@ -448,50 +457,79 @@ bool isEmbeddedSingleWriterEngine(DatabaseKind driver) {
            driver == DatabaseKind::Derby;
 }
 
+bool FastLoadSessionGuard::tryExecSafe(const QString &sql, const Cancellation &cancel) const {
+    if (!db_ || sql.isEmpty())
+        return false;
+    const Cancellation tok = cancel ? cancel : cancellation();
+    try {
+        ScopedGenerationSavepoint sp(*db_, driver_, QStringLiteral("qg_fl"),
+                                     inTransaction_ && requiresSavepointOnStatementError(driver_), tok);
+        const auto res = db_->execute(sql, {1, 4096, 256}, tok);
+        if (res.error.isEmpty() && !res.cancelled) {
+            sp.release();
+            return true;
+        }
+        sp.rollback();
+        return false;
+    } catch (...) {
+        return false;
+    }
+}
+
 FastLoadSessionGuard::FastLoadSessionGuard(Database &db,
                                            DatabaseKind driver,
                                            bool enabled,
-                                           const Cancellation &cancel)
-    : db_(&db), driver_(driver), cancel_(cancel) {
+                                           const Cancellation &cancel,
+                                           bool inTransaction)
+    : db_(&db), driver_(driver), inTransaction_(inTransaction), cancel_(cancel) {
     if (!enabled || !db_)
         return;
-    const auto tryExec = [&](const QString &sql) {
-        try {
-            db_->execute(sql, {1, 4096, 256}, cancel_ ? cancel_ : cancellation());
-        } catch (...) {
-        }
-    };
     if (usesPostgresCompatibleSql(driver_) || driver_ == DatabaseKind::PostgreSQL) {
-        tryExec(QStringLiteral("SET synchronous_commit = off"));
-        applied_ = true;
+        if (inTransaction_) {
+            // SET LOCAL automatically reverts at transaction end; never leave applied_=true inside tx.
+            tryExecSafe(QStringLiteral("SET LOCAL synchronous_commit = off"), cancel_);
+        } else {
+            applied_ = tryExecSafe(QStringLiteral("SET synchronous_commit = off"), cancel_);
+        }
     } else if (isMySqlFamily(driver_)) {
-        tryExec(QStringLiteral("SET SESSION foreign_key_checks = 0"));
-        tryExec(QStringLiteral("SET SESSION unique_checks = 0"));
-        applied_ = true;
+        const bool fkOk = tryExecSafe(QStringLiteral("SET SESSION foreign_key_checks = 0"), cancel_);
+        const bool uqOk = tryExecSafe(QStringLiteral("SET SESSION unique_checks = 0"), cancel_);
+        applied_ = fkOk || uqOk;
     } else if (driver_ == DatabaseKind::SQLite) {
-        tryExec(QStringLiteral("PRAGMA synchronous = OFF"));
-        tryExec(QStringLiteral("PRAGMA temp_store = MEMORY"));
-        applied_ = true;
+        if (!inTransaction_) {
+            const bool syncOk = tryExecSafe(QStringLiteral("PRAGMA synchronous = OFF"), cancel_);
+            tryExecSafe(QStringLiteral("PRAGMA temp_store = MEMORY"), cancel_);
+            applied_ = syncOk;
+        }
     }
 }
 
 FastLoadSessionGuard::~FastLoadSessionGuard() {
     if (!applied_ || !db_)
         return;
-    const auto tryExec = [&](const QString &sql) {
-        try {
-            db_->execute(sql, {1, 4096, 256}, cancellation());
-        } catch (...) {
-        }
-    };
     if (usesPostgresCompatibleSql(driver_) || driver_ == DatabaseKind::PostgreSQL) {
-        tryExec(QStringLiteral("SET synchronous_commit = on"));
+        if (!inTransaction_)
+            tryExecSafe(QStringLiteral("SET synchronous_commit = on"), cancellation());
     } else if (isMySqlFamily(driver_)) {
-        tryExec(QStringLiteral("SET SESSION foreign_key_checks = 1"));
-        tryExec(QStringLiteral("SET SESSION unique_checks = 1"));
+        tryExecSafe(QStringLiteral("SET SESSION foreign_key_checks = 1"), cancellation());
+        tryExecSafe(QStringLiteral("SET SESSION unique_checks = 1"), cancellation());
     } else if (driver_ == DatabaseKind::SQLite) {
-        tryExec(QStringLiteral("PRAGMA synchronous = NORMAL"));
+        tryExecSafe(QStringLiteral("PRAGMA synchronous = NORMAL"), cancellation());
     }
+}
+
+bool shouldAbortTurboFallbackOnError(GenerationEngineMode mode,
+                                     GenerationEngineMode explicitTargetMode,
+                                     bool savepointArmed,
+                                     qint64 partialRows,
+                                     bool abortsTxOnError,
+                                     bool txAlreadyFailed,
+                                     const QString &error) {
+    if (error.isEmpty())
+        return false;
+    if (mode == explicitTargetMode)
+        return true;
+    return !savepointArmed && (partialRows > 0 || abortsTxOnError || txAlreadyFailed);
 }
 
 TurboGenerationResult tryRunTurboGeneration(
@@ -515,31 +553,50 @@ TurboGenerationResult tryRunTurboGeneration(
     QElapsedTimer timer;
     timer.start();
 
+    const bool canSavepoint = ctx.inTransaction && supportsSavepointForGeneration(ctx.driver);
+    const bool abortsTxOnError = ctx.inTransaction && requiresSavepointOnStatementError(ctx.driver);
+    const bool allowUnregisteredSavepoint = ctx.inTransaction && !EngineRegistry::instance().contains(ctx.driver);
+
     const bool canPushdown = !ctx.hasForeignRule && !ctx.hasSelfReference;
     const bool wantsPushdown = ctx.engineMode == GenerationEngineMode::ServerPushdown ||
                                (ctx.engineMode == GenerationEngineMode::Auto && ctx.totalRows >= 5000);
     if (wantsPushdown && canPushdown) {
-        qint64 pushed = 0;
-        QString err;
-        QString strategy;
-        if (executeServerSidePushdown(*ctx.db, *ctx.table, ctx.driver, *ctx.rules,
-                                      ctx.totalRows, ctx.seed, ctx.fastLoadSessionOptions,
-                                      cancel, ctx.progress ? *ctx.progress : GenerationProgress{},
-                                      pushed, err, strategy)) {
-            out.handled = true;
-            out.rowsInserted = pushed;
-            out.engineLabel = strategy;
-            out.report = formatThroughputReport(pushed, timer.elapsed(), strategy, 1);
-            return out;
-        }
-        if (ctx.engineMode == GenerationEngineMode::ServerPushdown) {
-            if (!err.isEmpty())
+        const auto plan = planServerSidePushdown(*ctx.table, ctx.driver, *ctx.rules,
+                                                 ctx.totalRows, ctx.seed, ctx.fastLoadSessionOptions);
+        if (!plan.eligible) {
+            if (ctx.engineMode == GenerationEngineMode::ServerPushdown) {
+                throw std::runtime_error(plan.reason.isEmpty()
+                    ? QStringLiteral("当前表规则暂不支持服务端 SQL 直生。").toStdString()
+                    : plan.reason.toStdString());
+            }
+        } else {
+            qint64 pushed = 0;
+            QString err;
+            QString strategy;
+            ScopedGenerationSavepoint sp(*ctx.db, ctx.driver, QStringLiteral("qg_push"), canSavepoint, cancel);
+            const bool spArmed = sp.isArmed();
+            if (executeServerSidePushdown(*ctx.db, *ctx.table, ctx.driver, *ctx.rules,
+                                          ctx.totalRows, ctx.seed, ctx.fastLoadSessionOptions,
+                                          cancel, ctx.progress ? *ctx.progress : GenerationProgress{},
+                                          pushed, err, strategy, ctx.inTransaction)) {
+                if (spArmed) sp.release();
+                out.handled = true;
+                out.rowsInserted = pushed;
+                out.engineLabel = strategy;
+                out.report = formatThroughputReport(pushed, timer.elapsed(), strategy, 1);
+                return out;
+            }
+            if (spArmed) sp.rollback();
+            if (shouldAbortTurboFallbackOnError(ctx.engineMode, GenerationEngineMode::ServerPushdown,
+                                                spArmed, pushed, abortsTxOnError,
+                                                ctx.db->transactionState() == TransactionState::Failed, err)) {
                 throw std::runtime_error(err.toStdString());
-            const auto plan = planServerSidePushdown(*ctx.table, ctx.driver, *ctx.rules,
-                                                     ctx.totalRows, ctx.seed, ctx.fastLoadSessionOptions);
-            throw std::runtime_error(plan.reason.isEmpty()
-                ? QStringLiteral("当前表规则暂不支持服务端 SQL 直生。").toStdString()
-                : plan.reason.toStdString());
+            }
+            if (ctx.engineMode == GenerationEngineMode::ServerPushdown) {
+                throw std::runtime_error(plan.reason.isEmpty()
+                    ? QStringLiteral("当前表规则暂不支持服务端 SQL 直生。").toStdString()
+                    : plan.reason.toStdString());
+            }
         }
     }
 
@@ -602,6 +659,9 @@ TurboGenerationResult tryRunTurboGeneration(
                         totalInserted.fetch_add(shardInserted);
                         std::lock_guard<std::mutex> lk(errMu);
                         if (engineLabel.isEmpty()) engineLabel = shardLabel;
+                    } else if (shouldAbortTurboFallbackOnError(ctx.engineMode, GenerationEngineMode::StreamingBulk,
+                                                               false, shardInserted, false, false, shardErr)) {
+                        throw std::runtime_error(shardErr.toStdString());
                     } else if (runShardFallback) {
                         qint64 fallbackInserted = 0;
                         runShardFallback(*ctx.profile, *ctx.table, start, count,
@@ -644,16 +704,21 @@ TurboGenerationResult tryRunTurboGeneration(
                 out.report = formatThroughputReport(chInserted, timer.elapsed(), out.engineLabel, 1);
                 return out;
             }
-            if (ctx.engineMode == GenerationEngineMode::StreamingBulk && !chErr.isEmpty())
+            if (shouldAbortTurboFallbackOnError(ctx.engineMode, GenerationEngineMode::StreamingBulk,
+                                                false, chInserted, false, false, chErr)) {
                 throw std::runtime_error(chErr.toStdString());
+            }
         }
         if (ctx.beginWrite && !ctx.inTransaction)
             ctx.beginWrite();
-        FastLoadSessionGuard guard(*ctx.db, ctx.driver, ctx.fastLoadSessionOptions, cancel);
+        FastLoadSessionGuard guard(*ctx.db, ctx.driver, ctx.fastLoadSessionOptions, cancel, ctx.inTransaction);
         qint64 bulkInserted = 0;
         QString bulkLabel;
         QString bulkErr;
         qint64 bulkDone = 0;
+        ScopedGenerationSavepoint sp(*ctx.db, ctx.driver, QStringLiteral("qg_bulk"),
+                                     canSavepoint || allowUnregisteredSavepoint, cancel, allowUnregisteredSavepoint);
+        const bool spArmed = sp.isArmed();
         const bool ok = tryRunNativeBulkIngest(*ctx.db, ctx.driver, *ctx.table, ctx.insertColumns, ctx.insertIndices,
                                                0, ctx.totalRows, ctx.seed, ctx.fastLoadSessionOptions,
                                                cancel, ctx.generateRow,
@@ -664,14 +729,19 @@ TurboGenerationResult tryRunTurboGeneration(
                                                },
                                                bulkInserted, bulkLabel, bulkErr);
         if (ok) {
+            if (spArmed) sp.release();
             out.handled = true;
             out.rowsInserted = bulkInserted;
             out.engineLabel = bulkLabel;
             out.report = formatThroughputReport(bulkInserted, timer.elapsed(), bulkLabel, 1);
             return out;
         }
-        if (!bulkErr.isEmpty() && ctx.engineMode == GenerationEngineMode::StreamingBulk)
+        if (spArmed) sp.rollback();
+        if (shouldAbortTurboFallbackOnError(ctx.engineMode, GenerationEngineMode::StreamingBulk,
+                                            spArmed, bulkInserted, abortsTxOnError,
+                                            ctx.db->transactionState() == TransactionState::Failed, bulkErr)) {
             throw std::runtime_error(bulkErr.toStdString());
+        }
     }
 
     return out;

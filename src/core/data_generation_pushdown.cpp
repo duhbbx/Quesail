@@ -517,7 +517,8 @@ bool executeServerSidePushdown(Database &db,
                                const GenerationProgress &progress,
                                qint64 &outInserted,
                                QString &outError,
-                               QString &outStrategyLabel) {
+                               QString &outStrategyLabel,
+                               bool inTransaction) {
     outInserted = 0;
     outError.clear();
     const ServerPushdownPlan plan = planServerSidePushdown(table, kind, rules, rowCount, seed, fastLoadHint);
@@ -527,7 +528,7 @@ bool executeServerSidePushdown(Database &db,
     }
     outStrategyLabel = plan.dialectStrategy;
 
-    generation::FastLoadSessionGuard guard(db, kind, fastLoadHint, cancel);
+    generation::FastLoadSessionGuard guard(db, kind, fastLoadHint, cancel, inTransaction);
     qint64 offset = 0;
     while (offset < rowCount) {
         if (cancel && cancel->load())

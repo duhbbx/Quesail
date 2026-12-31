@@ -212,7 +212,8 @@ public:
                                       const Cancellation &cancel) override {
         BulkIngestResult result;
         result.engineLabel = QStringLiteral("DuckDB Appender");
-        if (!connection_ || req.table.trimmed().isEmpty() || !producer) {
+        if (!connection_ || req.table.trimmed().isEmpty() || !producer ||
+            (req.tableColumnCount > 0 && int(req.columns.size()) != req.tableColumnCount)) {
             result.supported = false;
             return result;
         }

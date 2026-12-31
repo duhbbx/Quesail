@@ -2,6 +2,7 @@
 // Copyright (c) 2026 Quesail Contributors
 #include "data_generation_unique.hpp"
 
+#include "data_generation_conflict.hpp"
 #include "quesail/data_edit.hpp"
 
 #include <QRegularExpression>
@@ -233,7 +234,8 @@ qint64 querySeriesStartOffset(Database& db,
                               const TableDefinition& table,
                               const TableColumn& column,
                               const QString& pattern,
-                              const Cancellation& cancel) {
+                              const Cancellation& cancel,
+                              bool inTransaction) {
     if (cancel && cancel->load())
         return 1;
     const QString tableName = tableQualifiedName(profile, table.node);
@@ -247,9 +249,17 @@ qint64 querySeriesStartOffset(Database& db,
     QueryLimits limits;
     limits.maxRows = kBaselineRowLimit;
     limits.maxBytes = 4 * 1024 * 1024;
+    ScopedGenerationSavepoint sp(db, profile.driver, QStringLiteral("qg_pre"),
+                                 inTransaction && requiresSavepointOnStatementError(profile.driver), cancel);
+    const bool spArmed = sp.isArmed();
     const auto res = db.execute(sql, limits, cancel);
-    if (!res.error.isEmpty())
+    if (!res.error.isEmpty()) {
+        sp.rollback();
+        if (!spArmed && inTransaction && requiresSavepointOnStatementError(profile.driver))
+            fail(res.error);
         return 1;
+    }
+    sp.release();
 
     qint64 maxFound = 0;
     for (const auto& row : res.rows) {
@@ -356,7 +366,8 @@ void CompositeUniqueTracker::preloadExistingBaselines(Database& db,
                                                       const TableDefinition& table,
                                                       const QVector<int>& activeFieldIndices,
                                                       const QSet<int>& sequenceAutoColumns,
-                                                      const Cancellation& cancel) {
+                                                      const Cancellation& cancel,
+                                                      bool inTransaction) {
     if (keys_.isEmpty())
         return;
     QSet<int> activeSet;
@@ -401,11 +412,18 @@ void CompositeUniqueTracker::preloadExistingBaselines(Database& db,
         QueryLimits limits;
         limits.maxRows = kBaselineRowLimit;
         limits.maxBytes = bytesBudget;
+        ScopedGenerationSavepoint sp(db, profile.driver, QStringLiteral("qg_pre"),
+                                     inTransaction && requiresSavepointOnStatementError(profile.driver), cancel);
+        const bool spArmed = sp.isArmed();
         const auto res = db.execute(sql, limits, cancel);
         if (!res.error.isEmpty()) {
+            sp.rollback();
+            if (!spArmed && inTransaction && requiresSavepointOnStatementError(profile.driver))
+                fail(res.error);
             baselineIncomplete_ = true;
             continue;
         }
+        sp.release();
         if (res.truncated)
             baselineIncomplete_ = true;
         bytesBudget -= res.cachedBytes;

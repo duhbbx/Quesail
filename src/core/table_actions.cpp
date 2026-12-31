@@ -3194,8 +3194,7 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             out.document={{"table",tableQualifiedName(p,task.node)},{"columns",columns},{"references",refs},{"indexes",indexes}};out.applied=true;out.report="已读取表结构、索引及外键关系。";
         } else if (a == A::GenerateData) {
             const bool kwdbSeries=p.driver==K::KwDb && kwdbTimeSeries(readKwDbTable(*db,connection,task.node,cancel,false).node);
-            QString gbaseIdentity;
-            QString phoenixIdentity;
+            QString gbaseIdentity, phoenixIdentity;
             if (p.driver==K::Phoenix && !task.generation.preview) {
                 phoenixIdentity=phoenixWritableTableId(*db,task.node,cancel);
                 if (phoenixIdentity.isEmpty())
@@ -3208,11 +3207,12 @@ TableTaskResult runTableTask(const ConnectionProfile& p,const TableTask& task,co
             }
             if (!task.generation.preview && p.driver==K::Dremio && !dremioIcebergTable(*db,task.node,cancel))
                 fail("测试数据写入需要可写 Iceberg 表。");
+            std::optional<generation::FastLoadSessionGuard> sqliteFastGuard;
             if (!task.generation.preview && !isTrinoFamily(p.driver) && p.driver!=K::Dremio && p.driver!=K::DatabricksSql && p.driver!=K::CnosDb && p.driver!=K::IoTDb && p.driver!=K::Tdengine &&
                 !singleRequestTransport && !warehouse && !cql && !kwdbSeries && p.driver!=K::RisingWave) {
                 if (p.driver == K::SQLite) {
-                    run("BEGIN IMMEDIATE");
-                    transaction = true;
+                    if (task.generation.fastLoadSessionOptions) sqliteFastGuard.emplace(*db, p.driver, true, cancel, false);
+                    run("BEGIN IMMEDIATE"); transaction = true;
                 } else {
                     if (mysql(p.driver) && p.driver != K::TdSql) {
                         run("SET SESSION foreign_key_checks = 1");

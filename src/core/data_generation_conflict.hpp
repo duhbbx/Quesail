@@ -64,6 +64,29 @@ QString savepointSql(DatabaseKind driver, const QString& name);
 QString rollbackToSavepointSql(DatabaseKind driver, const QString& name);
 QString releaseSavepointSql(DatabaseKind driver, const QString& name);
 
+// RAII savepoint guard isolating speculative or fallback work inside an open transaction.
+class ScopedGenerationSavepoint {
+public:
+    ScopedGenerationSavepoint(Database& db, DatabaseKind driver, const QString& name,
+                              bool active, const Cancellation& cancel,
+                              bool allowProbedStandard = false);
+    ~ScopedGenerationSavepoint();
+    ScopedGenerationSavepoint(const ScopedGenerationSavepoint&) = delete;
+    ScopedGenerationSavepoint& operator=(const ScopedGenerationSavepoint&) = delete;
+
+    void release();
+    void rollback();
+    bool isArmed() const { return armed_; }
+
+private:
+    Database* db_ = nullptr;
+    DatabaseKind driver_ = DatabaseKind::Unknown;
+    QString name_;
+    Cancellation cancel_;
+    bool armed_ = false;
+    bool probedStandard_ = false;
+};
+
 // Executes a batch of generated rows using prepared-batch fast path (when supported),
 // multi-row INSERT fallback, and savepoint-isolated conflict recovery.
 void flushBatchWithConflictRecovery(const BatchFlushContext& ctx,

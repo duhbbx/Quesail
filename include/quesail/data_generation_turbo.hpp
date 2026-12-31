@@ -54,7 +54,8 @@ bool executeServerSidePushdown(Database &db,
                                const GenerationProgress &progress,
                                qint64 &outInserted,
                                QString &outError,
-                               QString &outStrategyLabel);
+                               QString &outStrategyLabel,
+                               bool inTransaction = false);
 
 struct ExternalLoaderSpec {
     bool supported = false;

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 Quesail Contributors
+#include "data_generation_conflict.hpp"
 #include "data_generation_pushdown.hpp"
 #include "data_generation_scale.hpp"
+#include "data_generation_unique.hpp"
 #include "quesail/data_generation.hpp"
 #include "quesail/data_generation_turbo.hpp"
 #include "quesail/database.hpp"
@@ -149,6 +151,229 @@ public:
     QStringList tables() override { return {}; }
     QString serverVersion() override { return QStringLiteral("mock-1.0"); }
     TransactionState transactionState() const override { return TransactionState::Idle; }
+};
+
+class StrictPgTransactionMockDb final : public Database, private IBulkIngest {
+public:
+    struct SavepointFrame {
+        QString name;
+        qint64 insertedRows = 0;
+        bool aborted = false;
+    };
+
+    bool inTx = false;
+    bool txAborted = false;
+    qint64 insertedRows = 0;
+    QVector<SavepointFrame> savepoints;
+    QStringList executedSql;
+    int copyInCalls = 0;
+    int preparedBatchCalls = 0;
+    int sawAbortedErrorCount = 0;
+
+    bool rejectSetLocal = false;
+    bool failBaselineSelect = false;
+    bool failPushdownInsert = false;
+    bool failPushdownAfterPartial = false;
+    QString copyInError;
+    QString standardInsertError;
+    bool failPreparedBatchOnce = false;
+    int preparedBatchFailCount = 0;
+    bool preparedBatchSupported = true;
+    int pushdownChunkCount = 0;
+
+    static QString abortedMsg() {
+        return QStringLiteral("ERROR: current transaction is aborted, commands ignored until end of transaction block, firstChar[P]");
+    }
+
+    void *queryTrait(DriverTraitId id) override {
+        return id == DriverTraitId::BulkIngest ? static_cast<IBulkIngest *>(this) : nullptr;
+    }
+    BulkIngestFormat preferredBulkIngestFormat() const override {
+        return BulkIngestFormat::Csv;
+    }
+
+    BulkIngestResult ingestCsvStream(const BulkIngestRequest &,
+                                     const BulkChunkProducer &producer,
+                                     const Cancellation &) override {
+        ++copyInCalls;
+        BulkIngestResult res;
+        res.engineLabel = QStringLiteral("Mock COPY IN");
+        res.supported = true;
+        if (inTx && txAborted) {
+            ++sawAbortedErrorCount;
+            res.error = abortedMsg();
+            return res;
+        }
+        qint64 rows = 0;
+        while (true) {
+            const QByteArray chunk = producer();
+            if (chunk.isEmpty())
+                break;
+            if (!copyInError.isEmpty()) {
+                if (inTx)
+                    txAborted = true;
+                res.error = copyInError;
+                return res;
+            }
+            rows += chunk.count('\n');
+        }
+        insertedRows += rows;
+        res.rowsInserted = rows;
+        return res;
+    }
+
+    BatchExecutionResult executePreparedBatch(const QString &,
+                                              const QVector<QVector<QVariant>> &rows,
+                                              const Cancellation &) override {
+        ++preparedBatchCalls;
+        BatchExecutionResult res;
+        if (!preparedBatchSupported) {
+            res.supported = false;
+            return res;
+        }
+        res.supported = true;
+        if (inTx && txAborted) {
+            ++sawAbortedErrorCount;
+            res.error = abortedMsg();
+            res.failedIndex = 0;
+            return res;
+        }
+        if (failPreparedBatchOnce && preparedBatchFailCount == 0) {
+            ++preparedBatchFailCount;
+            if (inTx)
+                txAborted = true;
+            res.error = QStringLiteral("ERROR: duplicate key value violates unique constraint \"customers_pkey\"");
+            res.failedIndex = 0;
+            return res;
+        }
+        if (!standardInsertError.isEmpty()) {
+            if (inTx)
+                txAborted = true;
+            res.error = standardInsertError;
+            res.failedIndex = 0;
+            return res;
+        }
+        insertedRows += int(rows.size());
+        res.succeeded = int(rows.size());
+        return res;
+    }
+
+    QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+        executedSql.append(sql);
+        QueryResult r;
+        const QString trimmed = sql.trimmed();
+        const QString upper = trimmed.toUpper();
+
+        if (upper == QStringLiteral("BEGIN")) {
+            inTx = true;
+            txAborted = false;
+            savepoints.clear();
+            return r;
+        }
+        if (upper == QStringLiteral("COMMIT")) {
+            if (inTx && txAborted) {
+                ++sawAbortedErrorCount;
+                r.error = abortedMsg();
+            }
+            inTx = false;
+            txAborted = false;
+            savepoints.clear();
+            return r;
+        }
+        if (upper == QStringLiteral("ROLLBACK")) {
+            inTx = false;
+            txAborted = false;
+            savepoints.clear();
+            return r;
+        }
+        if (upper.startsWith(QStringLiteral("SAVEPOINT "))) {
+            if (inTx && txAborted) {
+                ++sawAbortedErrorCount;
+                r.error = abortedMsg();
+                return r;
+            }
+            const QString name = trimmed.mid(10).trimmed();
+            savepoints.append(SavepointFrame{name, insertedRows, txAborted});
+            return r;
+        }
+        if (upper.startsWith(QStringLiteral("ROLLBACK TO SAVEPOINT "))) {
+            const QString name = trimmed.mid(22).trimmed();
+            for (int i = int(savepoints.size()) - 1; i >= 0; --i) {
+                if (savepoints.at(i).name.compare(name, Qt::CaseInsensitive) == 0) {
+                    insertedRows = savepoints.at(i).insertedRows;
+                    txAborted = savepoints.at(i).aborted;
+                    savepoints.resize(i + 1);
+                    return r;
+                }
+            }
+            r.error = QStringLiteral("ERROR: savepoint \"%1\" does not exist").arg(name);
+            return r;
+        }
+        if (upper.startsWith(QStringLiteral("RELEASE SAVEPOINT "))) {
+            const QString name = trimmed.mid(18).trimmed();
+            for (int i = int(savepoints.size()) - 1; i >= 0; --i) {
+                if (savepoints.at(i).name.compare(name, Qt::CaseInsensitive) == 0) {
+                    savepoints.resize(i);
+                    return r;
+                }
+            }
+            r.error = QStringLiteral("ERROR: savepoint \"%1\" does not exist").arg(name);
+            return r;
+        }
+
+        if (inTx && txAborted) {
+            ++sawAbortedErrorCount;
+            r.error = abortedMsg();
+            return r;
+        }
+
+        if (upper.startsWith(QStringLiteral("SET ")) && rejectSetLocal) {
+            if (inTx)
+                txAborted = true;
+            r.error = QStringLiteral("ERROR: permission denied to set parameter \"synchronous_commit\"");
+            return r;
+        }
+        if (upper.startsWith(QStringLiteral("SELECT ")) && failBaselineSelect) {
+            if (inTx)
+                txAborted = true;
+            r.error = QStringLiteral("ERROR: permission denied for table customers");
+            return r;
+        }
+        if (upper.startsWith(QStringLiteral("INSERT "))) {
+            const bool isPushdown = upper.contains(QStringLiteral("GENERATE_SERIES"));
+            if (isPushdown) {
+                ++pushdownChunkCount;
+                if (failPushdownInsert && (!failPushdownAfterPartial || pushdownChunkCount >= 2)) {
+                    if (inTx)
+                        txAborted = true;
+                    r.error = QStringLiteral("ERROR: function generate_series error on chunk %1").arg(pushdownChunkCount);
+                    return r;
+                }
+                insertedRows += failPushdownAfterPartial ? 200000 : 1000;
+                r.affectedRows = failPushdownAfterPartial ? 200000 : 1000;
+                return r;
+            }
+            if (!standardInsertError.isEmpty()) {
+                if (inTx)
+                    txAborted = true;
+                r.error = standardInsertError;
+                return r;
+            }
+            insertedRows += 1;
+            r.affectedRows = 1;
+            return r;
+        }
+        r.affectedRows = 1;
+        return r;
+    }
+
+    QStringList tables() override { return {}; }
+    QString serverVersion() override { return QStringLiteral("openGauss 5.0 mock"); }
+    TransactionState transactionState() const override {
+        if (!inTx)
+            return TransactionState::Idle;
+        return txAborted ? TransactionState::Failed : TransactionState::Active;
+    }
 };
 
 qint64 scalarCount(Database &db, const QString &sql) {
@@ -544,6 +769,677 @@ private slots:
         QFile csv(exported.dataFilePath);
         QVERIFY(csv.open(QIODevice::ReadOnly));
         QCOMPARE(qint64(csv.readAll().count('\n')), qint64(1000));
+    }
+
+    void testCsvBackslashEscapingPerDialect() {
+        QByteArray rfcCsv;
+        QVector<QVariant> row;
+        row.append(QVariant(QStringLiteral("a\\b")));
+        row.append(QVariant(QStringLiteral("\\N")));
+        row.append(QVariant(QStringLiteral("{\"k\":\"v\\\"1\"}")));
+        row.append(QVariant());
+        generation::appendCsvRowUtf8(rfcCsv, row, "\\N", false);
+        QCOMPARE(rfcCsv, QByteArray("\"a\\b\",\"\\N\",\"{\"\"k\"\":\"\"v\\\"\"1\"\"}\",\\N\n"));
+
+        QByteArray mysqlCsv;
+        generation::appendCsvRowUtf8(mysqlCsv, row, "\\N", true);
+        QCOMPARE(mysqlCsv, QByteArray("\"a\\\\b\",\"\\\\N\",\"{\"\"k\"\":\"\"v\\\\\"\"1\"\"}\",\\N\n"));
+    }
+
+    void testPgAbortSafetySavepoints() {
+        for (DatabaseKind kind : {DatabaseKind::OpenGauss, DatabaseKind::PostgreSQL}) {
+            ConnectionProfile profile;
+            profile.driver = kind;
+            TableDefinition table = makeSimpleTable(QStringLiteral("public"), QStringLiteral("customers"));
+            TableObject pk;
+            pk.kind = TableObjectKind::Index;
+            pk.name = QStringLiteral("customers_pkey");
+            pk.unique = true;
+            pk.columns = QStringList{QStringLiteral("id")};
+            table.objects.append(pk);
+            const QJsonObject rules = makePushdownRules();
+            const Cancellation cancel = cancellation();
+
+            // 1. Failed COPY_IN in Auto mode inside active tx rolls back savepoint, leaves tx healthy.
+            {
+                StrictPgTransactionMockDb db;
+                db.execute(QStringLiteral("BEGIN"), {}, cancel);
+                db.copyInError = QStringLiteral("ERROR: invalid input syntax for COPY");
+
+                generation::TurboGenerationContext ctx;
+                ctx.db = &db;
+                ctx.profile = &profile;
+                ctx.table = &table;
+                ctx.rules = &rules;
+                ctx.driver = kind;
+                ctx.totalRows = 100;
+                ctx.seed = 1;
+                ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+                ctx.insertIndices = {0, 1};
+                ctx.engineMode = GenerationEngineMode::Auto;
+                ctx.inTransaction = true;
+                ctx.singleTransaction = true;
+                ctx.cancel = &cancel;
+                ctx.generateRow = [](qint64 ord, generation::Random &) {
+                    return QVector<QVariant>{ord + 1, QStringLiteral("C%1").arg(ord)};
+                };
+
+                const auto turbo = generation::tryRunTurboGeneration(ctx, {});
+                QVERIFY(!turbo.handled);
+                QCOMPARE(db.copyInCalls, 1);
+                QVERIFY(!db.txAborted);
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+                QVERIFY(db.savepoints.isEmpty());
+
+                // Follow-up standard batch succeeds cleanly without 25P02.
+                TableTaskResult outcome;
+                generation::BatchFlushContext fctx;
+                fctx.db = &db;
+                fctx.driver = kind;
+                fctx.headerSql = QStringLiteral("INSERT INTO \"public\".\"customers\" (\"id\", \"code\") VALUES ");
+                fctx.preparedBatchSql = QStringLiteral("INSERT INTO \"public\".\"customers\" (\"id\", \"code\") VALUES ($1, $2)");
+                fctx.insertColumns = ctx.insertColumns;
+                fctx.inTransaction = true;
+                fctx.outcome = &outcome;
+                fctx.cancel = &cancel;
+                QVector<generation::PendingGeneratedRow> batch;
+                for (int i = 0; i < 3; ++i) {
+                    generation::PendingGeneratedRow r;
+                    r.rowOrdinal = i;
+                    r.rawValues = QVector<QVariant>{i + 1, QStringLiteral("C%1").arg(i)};
+                    r.preparedArgs = r.rawValues;
+                    batch.append(r);
+                }
+                generation::flushBatchWithConflictRecovery(fctx, batch);
+                QCOMPARE(outcome.rows, qint64(3));
+                QVERIFY(!db.txAborted);
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+            }
+
+            // 2. Real trigger error on COPY_IN + standard INSERT surfaces trigger error, never 25P02.
+            {
+                StrictPgTransactionMockDb db;
+                db.execute(QStringLiteral("BEGIN"), {}, cancel);
+                const QString triggerErr = QStringLiteral(
+                    "ERROR: function to_jsonb(customers) does not exist\n"
+                    "PL/pgSQL function audit_customers_trigger() line 4 at SQL statement");
+                db.copyInError = triggerErr;
+                db.standardInsertError = triggerErr;
+
+                generation::TurboGenerationContext ctx;
+                ctx.db = &db;
+                ctx.profile = &profile;
+                ctx.table = &table;
+                ctx.rules = &rules;
+                ctx.driver = kind;
+                ctx.totalRows = 10;
+                ctx.seed = 2;
+                ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+                ctx.insertIndices = {0, 1};
+                ctx.engineMode = GenerationEngineMode::Auto;
+                ctx.inTransaction = true;
+                ctx.singleTransaction = true;
+                ctx.cancel = &cancel;
+                ctx.generateRow = [](qint64 ord, generation::Random &) {
+                    return QVector<QVariant>{ord + 1, QStringLiteral("C%1").arg(ord)};
+                };
+
+                const auto turbo = generation::tryRunTurboGeneration(ctx, {});
+                QVERIFY(!turbo.handled);
+                QVERIFY(!db.txAborted);
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+
+                TableTaskResult outcome;
+                generation::BatchFlushContext fctx;
+                fctx.db = &db;
+                fctx.driver = kind;
+                fctx.headerSql = QStringLiteral("INSERT INTO \"public\".\"customers\" (\"id\", \"code\") VALUES ");
+                fctx.preparedBatchSql = QStringLiteral("INSERT INTO \"public\".\"customers\" (\"id\", \"code\") VALUES ($1, $2)");
+                fctx.insertColumns = ctx.insertColumns;
+                fctx.inTransaction = true;
+                fctx.outcome = &outcome;
+                fctx.cancel = &cancel;
+                QVector<generation::PendingGeneratedRow> batch;
+                for (int i = 0; i < 2; ++i) {
+                    generation::PendingGeneratedRow r;
+                    r.rowOrdinal = i;
+                    r.rawValues = QVector<QVariant>{i + 1, QStringLiteral("C%1").arg(i)};
+                    r.preparedArgs = r.rawValues;
+                    batch.append(r);
+                }
+                QString caught;
+                try {
+                    generation::flushBatchWithConflictRecovery(fctx, batch);
+                } catch (const std::exception &ex) {
+                    caught = QString::fromUtf8(ex.what());
+                }
+                QVERIFY(caught.contains(QStringLiteral("audit_customers_trigger")));
+                QVERIFY(!caught.contains(QStringLiteral("current transaction is aborted")));
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+            }
+
+            // 3. Failed ServerPushdown after partial chunk rolls back savepoint cleanly, no duplicates or 25P02.
+            {
+                StrictPgTransactionMockDb db;
+                db.execute(QStringLiteral("BEGIN"), {}, cancel);
+                db.failPushdownInsert = true;
+                db.failPushdownAfterPartial = true;
+
+                generation::TurboGenerationContext ctx;
+                ctx.db = &db;
+                ctx.profile = &profile;
+                ctx.table = &table;
+                ctx.rules = &rules;
+                ctx.driver = kind;
+                ctx.totalRows = 250000;
+                ctx.seed = 3;
+                ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+                ctx.insertIndices = {0, 1};
+                ctx.engineMode = GenerationEngineMode::Auto;
+                ctx.inTransaction = true;
+                ctx.singleTransaction = true;
+                ctx.cancel = &cancel;
+                ctx.generateRow = [](qint64 ord, generation::Random &) {
+                    return QVector<QVariant>{ord + 1, QStringLiteral("C%1").arg(ord)};
+                };
+
+                const auto turbo = generation::tryRunTurboGeneration(ctx, {});
+                QVERIFY(turbo.handled);
+                QCOMPARE(turbo.rowsInserted, qint64(250000));
+                QCOMPARE(db.insertedRows, qint64(250000));
+                QVERIFY(db.pushdownChunkCount >= 2);
+                QCOMPARE(db.copyInCalls, 1);
+                QVERIFY(!db.txAborted);
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+                QVERIFY(db.savepoints.isEmpty());
+            }
+
+            // 4. Rejected FastLoadSessionGuard SET LOCAL inside active tx does not abort tx.
+            {
+                StrictPgTransactionMockDb db;
+                db.execute(QStringLiteral("BEGIN"), {}, cancel);
+                db.rejectSetLocal = true;
+                {
+                    generation::FastLoadSessionGuard guard(db, kind, true, cancel, true);
+                }
+                QVERIFY(!db.txAborted);
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+                QVERIFY(db.savepoints.isEmpty());
+                bool sawSetLocal = false;
+                for (const QString &sql : db.executedSql) {
+                    if (sql.contains(QStringLiteral("SET LOCAL synchronous_commit"), Qt::CaseInsensitive))
+                        sawSetLocal = true;
+                }
+                QVERIFY(sawSetLocal);
+            }
+
+            // 5. Failed querySeriesStartOffset and preloadExistingBaselines inside active tx do not abort tx.
+            {
+                StrictPgTransactionMockDb db;
+                db.execute(QStringLiteral("BEGIN"), {}, cancel);
+                db.failBaselineSelect = true;
+                const qint64 offset = generation::querySeriesStartOffset(
+                    db, profile, table, table.columns.at(1), QStringLiteral("ORD_"), cancel, true);
+                QCOMPARE(offset, qint64(1));
+                QVERIFY(!db.txAborted);
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+
+                const auto keys = generation::collectUniqueKeys(table, kind);
+                generation::CompositeUniqueTracker tracker(keys, kind);
+                tracker.preloadExistingBaselines(db, profile, table, {0, 1}, {}, cancel, true);
+                QVERIFY(tracker.baselineIncomplete());
+                QVERIFY(!db.txAborted);
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+                QVERIFY(db.savepoints.isEmpty());
+            }
+
+            // 6. Failed executePreparedBatch rolls back savepoint and runs row-by-row recovery without 25P02.
+            {
+                StrictPgTransactionMockDb db;
+                db.execute(QStringLiteral("BEGIN"), {}, cancel);
+                db.failPreparedBatchOnce = true;
+
+                TableTaskResult outcome;
+                generation::BatchFlushContext fctx;
+                fctx.db = &db;
+                fctx.driver = kind;
+                fctx.headerSql = QStringLiteral("INSERT INTO \"public\".\"customers\" (\"id\", \"code\") VALUES ");
+                fctx.preparedBatchSql = QStringLiteral("INSERT INTO \"public\".\"customers\" (\"id\", \"code\") VALUES ($1, $2)");
+                fctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+                fctx.inTransaction = true;
+                fctx.conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
+                fctx.outcome = &outcome;
+                fctx.cancel = &cancel;
+                QVector<generation::PendingGeneratedRow> batch;
+                for (int i = 0; i < 3; ++i) {
+                    generation::PendingGeneratedRow r;
+                    r.rowOrdinal = i;
+                    r.rawValues = QVector<QVariant>{i + 1, QStringLiteral("C%1").arg(i)};
+                    r.tupleSql = QStringLiteral("(%1, 'C%1')").arg(i + 1);
+                    r.preparedArgs = r.rawValues;
+                    batch.append(r);
+                }
+                generation::flushBatchWithConflictRecovery(fctx, batch);
+                QCOMPARE(outcome.rows, qint64(3));
+                QCOMPARE(db.insertedRows, qint64(3));
+                QVERIFY(!db.txAborted);
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+                QVERIFY(db.savepoints.isEmpty());
+            }
+        }
+    }
+
+    void testMultiEngineCapabilitySavepointGuards() {
+        const Cancellation cancel = cancellation();
+        const QJsonObject rules = makePushdownRules();
+
+        // 1. DuckDB & Redshift (abort-on-error, no savepoints): Auto mode must surface real error, never fall back.
+        for (DatabaseKind kind : {DatabaseKind::DuckDb, DatabaseKind::Redshift}) {
+            ConnectionProfile profile;
+            profile.driver = kind;
+            TableDefinition table = makeSimpleTable(QStringLiteral("main"), QStringLiteral("items"));
+
+            // 1a. Pushdown failure (DuckDB executes generate_series; Redshift has no pushdown planner so Auto falls through cleanly to bulk ingest)
+            {
+                StrictPgTransactionMockDb db;
+                db.execute(QStringLiteral("BEGIN"), {}, cancel);
+                db.failPushdownInsert = true;
+                db.copyInError = (kind == DatabaseKind::Redshift)
+                    ? QStringLiteral("ERROR: redshift COPY failed")
+                    : QString{};
+                generation::TurboGenerationContext ctx;
+                ctx.db = &db;
+                ctx.profile = &profile;
+                ctx.table = &table;
+                ctx.rules = &rules;
+                ctx.driver = kind;
+                ctx.totalRows = 10000;
+                ctx.seed = 11;
+                ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+                ctx.insertIndices = {0, 1};
+                ctx.engineMode = GenerationEngineMode::Auto;
+                ctx.inTransaction = true;
+                ctx.singleTransaction = true;
+                ctx.cancel = &cancel;
+                ctx.generateRow = [](qint64 ord, generation::Random &) {
+                    return QVector<QVariant>{ord + 1, QStringLiteral("I%1").arg(ord)};
+                };
+                QString caught;
+                try {
+                    (void)generation::tryRunTurboGeneration(ctx, {});
+                } catch (const std::exception &ex) {
+                    caught = QString::fromUtf8(ex.what());
+                }
+                if (kind == DatabaseKind::DuckDb) {
+                    QVERIFY2(caught.contains(QStringLiteral("generate_series error")), qPrintable(caught));
+                    QCOMPARE(db.copyInCalls, 0);
+                } else {
+                    QVERIFY2(caught.contains(QStringLiteral("redshift COPY failed")), qPrintable(caught));
+                    QCOMPARE(db.pushdownChunkCount, 0);
+                    QCOMPARE(db.copyInCalls, 1);
+                }
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+            }
+
+            // 1b. Bulk ingest failure
+            {
+                StrictPgTransactionMockDb db;
+                db.execute(QStringLiteral("BEGIN"), {}, cancel);
+                db.copyInError = QStringLiteral("ERROR: appender constraint violation");
+                generation::TurboGenerationContext ctx;
+                ctx.db = &db;
+                ctx.profile = &profile;
+                ctx.table = &table;
+                ctx.rules = &rules;
+                ctx.driver = kind;
+                ctx.totalRows = 50;
+                ctx.seed = 12;
+                ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+                ctx.insertIndices = {0, 1};
+                ctx.engineMode = GenerationEngineMode::Auto;
+                ctx.inTransaction = true;
+                ctx.singleTransaction = true;
+                ctx.cancel = &cancel;
+                ctx.generateRow = [](qint64 ord, generation::Random &) {
+                    return QVector<QVariant>{ord + 1, QStringLiteral("I%1").arg(ord)};
+                };
+                QString caught;
+                try {
+                    (void)generation::tryRunTurboGeneration(ctx, {});
+                } catch (const std::exception &ex) {
+                    caught = QString::fromUtf8(ex.what());
+                }
+                QVERIFY2(caught.contains(QStringLiteral("appender constraint violation")), qPrintable(caught));
+                QCOMPARE(db.sawAbortedErrorCount, 0);
+            }
+        }
+
+        // 2. DB2 requires ON ROLLBACK RETAIN CURSORS and must not emit RELEASE SAVEPOINT.
+        {
+            StrictPgTransactionMockDb db;
+            db.execute(QStringLiteral("BEGIN"), {}, cancel);
+            {
+                generation::ScopedGenerationSavepoint sp(db, DatabaseKind::Db2, QStringLiteral("qg_push"), true, cancel);
+                QVERIFY(sp.isArmed());
+                sp.rollback();
+            }
+            bool sawDb2Savepoint = false;
+            bool sawRelease = false;
+            for (const QString &sql : db.executedSql) {
+                if (sql == QStringLiteral("SAVEPOINT qg_push ON ROLLBACK RETAIN CURSORS"))
+                    sawDb2Savepoint = true;
+                if (sql.startsWith(QStringLiteral("RELEASE SAVEPOINT")))
+                    sawRelease = true;
+            }
+            QVERIFY(sawDb2Savepoint);
+            QVERIFY(!sawRelease);
+            QCOMPARE(db.sawAbortedErrorCount, 0);
+        }
+
+        // 3. YashanDB partial OracleConnectBy pushdown failure rolls back via savepoint.
+        {
+            struct YashanMockDb final : Database {
+                QVector<QPair<QString, qint64>> frames;
+                qint64 rows = 0;
+                int chunk = 0;
+                QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                    QueryResult r;
+                    const QString upper = sql.trimmed().toUpper();
+                    if (upper.startsWith(QStringLiteral("SAVEPOINT "))) {
+                        frames.append({sql.trimmed().mid(10).trimmed(), rows});
+                    } else if (upper.startsWith(QStringLiteral("ROLLBACK TO SAVEPOINT "))) {
+                        const QString name = sql.trimmed().mid(22).trimmed();
+                        for (int i = int(frames.size()) - 1; i >= 0; --i) {
+                            if (frames.at(i).first == name) {
+                                rows = frames.at(i).second;
+                                frames.resize(i + 1);
+                                break;
+                            }
+                        }
+                    } else if (upper.startsWith(QStringLiteral("INSERT "))) {
+                        ++chunk;
+                        if (chunk >= 2) {
+                            r.error = QStringLiteral("YAS-02011: unique constraint violated");
+                        } else {
+                            rows += 200000;
+                            r.affectedRows = 200000;
+                        }
+                    }
+                    return r;
+                }
+                QStringList tables() override { return {}; }
+                QString serverVersion() override { return QStringLiteral("YashanDB mock"); }
+            } db;
+
+            ConnectionProfile profile;
+            profile.driver = DatabaseKind::YashanDb;
+            TableDefinition table = makeSimpleTable(QStringLiteral("APP"), QStringLiteral("orders"));
+            generation::TurboGenerationContext ctx;
+            ctx.db = &db;
+            ctx.profile = nullptr; // stay on single-connection TSV path to exercise chunk-2 partial-write guard
+            ctx.table = &table;
+            ctx.rules = &rules;
+            ctx.driver = DatabaseKind::YashanDb;
+            ctx.totalRows = 250000;
+            ctx.seed = 13;
+            ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+            ctx.insertIndices = {0, 1};
+            ctx.engineMode = GenerationEngineMode::Auto;
+            ctx.inTransaction = true;
+            ctx.singleTransaction = true;
+            ctx.cancel = &cancel;
+            ctx.generateRow = [](qint64 ord, generation::Random &) {
+                return QVector<QVariant>{ord + 1, QStringLiteral("Y%1").arg(ord)};
+            };
+            const auto res = generation::tryRunTurboGeneration(ctx, {});
+            QVERIFY(!res.handled);
+            QCOMPARE(db.chunk, 2);
+            QCOMPARE(db.rows, qint64(0));
+        }
+
+        // 4. CustomJdbc (unregistered) probes standard SAVEPOINT when running COPY_IN inside PG tx.
+        {
+            StrictPgTransactionMockDb db;
+            db.execute(QStringLiteral("BEGIN"), {}, cancel);
+            db.copyInError = QStringLiteral("ERROR: COPY failed on custom jdbc");
+            ConnectionProfile profile;
+            profile.driver = DatabaseKind::CustomJdbc;
+            TableDefinition table = makeSimpleTable(QStringLiteral("public"), QStringLiteral("customers"));
+            generation::TurboGenerationContext ctx;
+            ctx.db = &db;
+            ctx.profile = nullptr; // stay on single-connection TSV path to exercise chunk-2 partial-write guard
+            ctx.table = &table;
+            ctx.rules = &rules;
+            ctx.driver = DatabaseKind::CustomJdbc;
+            ctx.totalRows = 50;
+            ctx.seed = 14;
+            ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+            ctx.insertIndices = {0, 1};
+            ctx.engineMode = GenerationEngineMode::Auto;
+            ctx.inTransaction = true;
+            ctx.singleTransaction = true;
+            ctx.cancel = &cancel;
+            ctx.generateRow = [](qint64 ord, generation::Random &) {
+                return QVector<QVariant>{ord + 1, QStringLiteral("J%1").arg(ord)};
+            };
+            const auto res = generation::tryRunTurboGeneration(ctx, {});
+            QVERIFY(!res.handled);
+            QCOMPARE(db.copyInCalls, 1);
+            QVERIFY(!db.txAborted);
+            QCOMPARE(db.sawAbortedErrorCount, 0);
+            QVERIFY(db.savepoints.isEmpty());
+        }
+
+        // 5. ClickHouse non-transactional partial TSV failure must throw real error (no duplicate fallback).
+        {
+            struct ClickHouseMockDb final : Database {
+                int inserts = 0;
+                QueryResult execute(const QString &sql, QueryLimits, const Cancellation &) override {
+                    QueryResult r;
+                    if (sql.contains(QStringLiteral("FORMAT TabSeparated"), Qt::CaseInsensitive)) {
+                        ++inserts;
+                        if (inserts >= 2)
+                            r.error = QStringLiteral("ClickHouse HTTP 500: chunk 2 failed");
+                        else
+                            r.affectedRows = 50000;
+                    }
+                    return r;
+                }
+                QStringList tables() override { return {}; }
+                QString serverVersion() override { return QStringLiteral("ClickHouse mock"); }
+            } db;
+
+            ConnectionProfile profile;
+            profile.driver = DatabaseKind::ClickHouse;
+            TableDefinition table = makeSimpleTable(QStringLiteral("default"), QStringLiteral("events"));
+            generation::TurboGenerationContext ctx;
+            ctx.db = &db;
+            ctx.profile = nullptr; // stay on single-connection TSV path to exercise chunk-2 partial-write guard
+            ctx.table = &table;
+            ctx.rules = &rules;
+            ctx.driver = DatabaseKind::ClickHouse;
+            ctx.totalRows = 60000;
+            ctx.seed = 15;
+            ctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+            ctx.insertIndices = {0, 1};
+            ctx.engineMode = GenerationEngineMode::Auto;
+            ctx.hasForeignRule = true; // bypass Tier 0 numbers() pushdown to exercise Tier 1 TSV partial-write guard
+            ctx.inTransaction = false;
+            ctx.singleTransaction = false;
+            ctx.cancel = &cancel;
+            ctx.generateRow = [](qint64 ord, generation::Random &) {
+                return QVector<QVariant>{ord + 1, QStringLiteral("E%1").arg(ord)};
+            };
+            QString caught;
+            try {
+                (void)generation::tryRunTurboGeneration(ctx, {});
+            } catch (const std::exception &ex) {
+                caught = QString::fromUtf8(ex.what());
+            }
+            QCOMPARE(db.inserts, 2);
+            QVERIFY2(caught.contains(QStringLiteral("chunk 2 failed")), qPrintable(caught));
+        }
+
+        // 6. SQLite FastLoadSessionGuard skips PRAGMA synchronous inside tx, runs it outside tx.
+        {
+            StrictPgTransactionMockDb dbInTx;
+            {
+                generation::FastLoadSessionGuard g(dbInTx, DatabaseKind::SQLite, true, cancel, true);
+            }
+            for (const QString &sql : dbInTx.executedSql)
+                QVERIFY(!sql.contains(QStringLiteral("PRAGMA synchronous"), Qt::CaseInsensitive));
+
+            StrictPgTransactionMockDb dbOutside;
+            {
+                generation::FastLoadSessionGuard g(dbOutside, DatabaseKind::SQLite, true, cancel, false);
+            }
+            QVERIFY(dbOutside.executedSql.contains(QStringLiteral("PRAGMA synchronous = OFF")));
+            QVERIFY(dbOutside.executedSql.contains(QStringLiteral("PRAGMA synchronous = NORMAL")));
+        }
+    }
+
+    void testSecondPassAuditGuards() {
+        const Cancellation cancel = cancellation();
+
+        // 1. DuckDB & Redshift unique conflict in RegenerateRetry mode surfaces real error, no secondary abort.
+        for (DatabaseKind kind : {DatabaseKind::DuckDb, DatabaseKind::Redshift}) {
+            StrictPgTransactionMockDb db;
+            db.execute(QStringLiteral("BEGIN"), {}, cancel);
+            db.failPreparedBatchOnce = true;
+
+            TableTaskResult outcome;
+            generation::BatchFlushContext fctx;
+            fctx.db = &db;
+            fctx.driver = kind;
+            fctx.headerSql = QStringLiteral("INSERT INTO \"main\".\"customers\" (\"id\", \"code\") VALUES ");
+            fctx.preparedBatchSql = QStringLiteral("INSERT INTO \"main\".\"customers\" (\"id\", \"code\") VALUES ($1, $2)");
+            fctx.insertColumns = QStringList{QStringLiteral("id"), QStringLiteral("code")};
+            fctx.inTransaction = true;
+            fctx.conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
+            fctx.outcome = &outcome;
+            fctx.cancel = &cancel;
+            QVector<generation::PendingGeneratedRow> batch;
+            for (int i = 0; i < 3; ++i) {
+                generation::PendingGeneratedRow r;
+                r.rowOrdinal = i;
+                r.rawValues = QVector<QVariant>{i + 1, QStringLiteral("C%1").arg(i)};
+                r.preparedArgs = r.rawValues;
+                batch.append(r);
+            }
+            QString caught;
+            try {
+                generation::flushBatchWithConflictRecovery(fctx, batch);
+            } catch (const std::exception &ex) {
+                caught = QString::fromUtf8(ex.what());
+            }
+            QVERIFY2(caught.contains(QStringLiteral("duplicate key")), qPrintable(caught));
+            QVERIFY(!caught.contains(QStringLiteral("current transaction is aborted")));
+            QCOMPARE(db.sawAbortedErrorCount, 0);
+        }
+
+        // 2. Parallel shard partial-bulk failure policy helper.
+        QVERIFY(generation::shouldAbortTurboFallbackOnError(
+            GenerationEngineMode::Auto, GenerationEngineMode::StreamingBulk, false, 100, false, false,
+            QStringLiteral("chunk 2 failed")));
+        QVERIFY(generation::shouldAbortTurboFallbackOnError(
+            GenerationEngineMode::StreamingBulk, GenerationEngineMode::StreamingBulk, false, 0, false, false,
+            QStringLiteral("explicit bulk failed")));
+        QVERIFY(!generation::shouldAbortTurboFallbackOnError(
+            GenerationEngineMode::Auto, GenerationEngineMode::StreamingBulk, false, 0, false, false,
+            QStringLiteral("recoverable bulk error")));
+        QVERIFY(!generation::shouldAbortTurboFallbackOnError(
+            GenerationEngineMode::StreamingBulk, GenerationEngineMode::StreamingBulk, false, 500, true, true,
+            QString{}));
+
+        // 3. DuckDB real temporary file E2E with omitted DEFAULT column (must opt out of appender cleanly).
+        {
+            QTemporaryDir dir;
+            QVERIFY(dir.isValid());
+            ConnectionProfile p;
+            p.id = QStringLiteral("duckdb-audit-test");
+            p.name = QStringLiteral("DuckDB Audit Test");
+            p.driver = DatabaseKind::DuckDb;
+            p.database = dir.filePath(QStringLiteral("audit.duckdb"));
+            std::unique_ptr<Database> db;
+            try {
+                db = connectDatabase(p);
+            } catch (const std::exception &ex) {
+                QSKIP(ex.what());
+            }
+            const auto ddlRes = db->execute(
+                QStringLiteral("CREATE TABLE t (id INTEGER PRIMARY KEY, note VARCHAR DEFAULT 'auto', score INTEGER)"),
+                {}, cancel);
+            QVERIFY2(ddlRes.error.isEmpty(), qPrintable(ddlRes.error));
+
+            TableTask task;
+            task.action = TableAction::GenerateData;
+            task.node.kind = QStringLiteral("table");
+            task.node.schema = QStringLiteral("main");
+            task.node.object = QStringLiteral("t");
+            task.node.name = QStringLiteral("t");
+            task.generation.sizeMode = GenerationSizeMode::Rows;
+            task.generation.size = QStringLiteral("200");
+            task.generation.seed = 9;
+            task.generation.engineMode = GenerationEngineMode::Auto;
+            task.generation.conflictPolicy = GenerationConflictPolicy::RegenerateRetry;
+            task.generationRules.insert(QStringLiteral("id"),
+                QJsonObject{{QStringLiteral("kind"), QStringLiteral("sequence")}, {QStringLiteral("value"), QStringLiteral("1")}});
+            task.generationRules.insert(QStringLiteral("note"),
+                QJsonObject{{QStringLiteral("kind"), QStringLiteral("default")}});
+            task.generationRules.insert(QStringLiteral("score"),
+                QJsonObject{{QStringLiteral("kind"), QStringLiteral("number")}, {QStringLiteral("value"), QStringLiteral("1..100")}});
+
+            const auto taskRes = runTableTask(p, task, cancel);
+            QVERIFY2(taskRes.error.isEmpty(), qPrintable(taskRes.error));
+            QCOMPARE(taskRes.rows, qint64(200));
+            QCOMPARE(scalarCount(*db, QStringLiteral("SELECT COUNT(*) FROM main.t WHERE note = 'auto'")), qint64(200));
+        }
+
+        // 4. Pre-flight queries throw real error on abort-without-savepoint engines inside active tx.
+        for (DatabaseKind kind : {DatabaseKind::DuckDb, DatabaseKind::Redshift}) {
+            ConnectionProfile profile;
+            profile.driver = kind;
+            TableDefinition table = makeSimpleTable(QStringLiteral("main"), QStringLiteral("customers"));
+
+            StrictPgTransactionMockDb db1;
+            db1.execute(QStringLiteral("BEGIN"), {}, cancel);
+            db1.failBaselineSelect = true;
+            QString caughtOffset;
+            try {
+                (void)generation::querySeriesStartOffset(
+                    db1, profile, table, table.columns.at(1), QStringLiteral("ORD_"), cancel, true);
+            } catch (const std::exception &ex) {
+                caughtOffset = QString::fromUtf8(ex.what());
+            }
+            QVERIFY2(caughtOffset.contains(QStringLiteral("permission denied")), qPrintable(caughtOffset));
+            QCOMPARE(db1.sawAbortedErrorCount, 0);
+
+            StrictPgTransactionMockDb db2;
+            db2.execute(QStringLiteral("BEGIN"), {}, cancel);
+            db2.failBaselineSelect = true;
+            const auto keys = generation::collectUniqueKeys(table, kind);
+            generation::CompositeUniqueTracker tracker(keys, kind);
+            QString caughtBaseline;
+            try {
+                tracker.preloadExistingBaselines(db2, profile, table, {0, 1}, {}, cancel, true);
+            } catch (const std::exception &ex) {
+                caughtBaseline = QString::fromUtf8(ex.what());
+            }
+            QVERIFY2(caughtBaseline.contains(QStringLiteral("permission denied")), qPrintable(caughtBaseline));
+            QCOMPARE(db2.sawAbortedErrorCount, 0);
+        }
+
+        // 5. PostgreSQL-family CSV BYTEA uses \x hex prefix; non-PG keeps bare hex.
+        {
+            const QVector<QVariant> binRow{QVariant(QByteArray::fromHex("deadbeef"))};
+            QByteArray pgCsv;
+            generation::appendCsvRowUtf8(pgCsv, binRow, "\\N", false, true);
+            QCOMPARE(pgCsv, QByteArray("\"\\xdeadbeef\"\n"));
+
+            QByteArray otherCsv;
+            generation::appendCsvRowUtf8(otherCsv, binRow, "\\N", false, false);
+            QCOMPARE(otherCsv, QByteArray("deadbeef\n"));
+        }
     }
 };
 
